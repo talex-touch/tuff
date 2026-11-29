@@ -10,7 +10,6 @@ import {
   type PluginHostCapabilityDefinition
 } from './plugin-host-capabilities'
 import { hasControlCharacter } from './plugin-host-text-validation'
-import { isPrivilegedPluginFor } from '../../../../shared/privileged-plugins'
 
 export type PluginImageToolsFormat = 'png' | 'webp' | 'jpeg' | 'ico'
 export interface PluginImageToolsSaveRequest {
@@ -553,7 +552,6 @@ export function createPluginImageToolsCapabilities(
   ] as const)
     if (typeof o[k] !== 'function' || utilTypes.isProxy(o[k])) bad()
   const expected = active(o.activation)
-  if (!isPrivilegedPluginFor('imageTools', expected.name)) bad()
   const fs = Object.freeze({ ...fsDefault, ...(o.filesystem ?? {}) })
   for (const k of ['lstat', 'realpath', 'open', 'rename', 'unlink'] as const)
     if (typeof fs[k] !== 'function' || utilTypes.isProxy(fs[k])) bad()
@@ -881,7 +879,7 @@ export function createPluginImageToolsCapabilities(
     PluginImageToolsSaveResult
   > = Object.freeze({
     id: 'media.image-tools',
-    permission: 'fs.read',
+    permission: 'media.image-tools',
     timeoutMs: 120_000,
     maxConcurrency: 1,
     callbackLifetime: 'transient',

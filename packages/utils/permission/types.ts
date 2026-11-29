@@ -48,6 +48,8 @@ export interface PermissionDefinition {
   descKey: string;
   /** Icon name (lucide icon) */
   icon?: string;
+  /** Minimum plugin sdkapi marker required to authorize this permission (e.g. 261130 for high-risk host capabilities) */
+  minSdkApi?: number;
 }
 
 /**

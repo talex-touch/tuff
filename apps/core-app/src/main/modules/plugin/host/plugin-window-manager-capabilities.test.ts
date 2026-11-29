@@ -777,13 +777,7 @@ describe('isolated window manager capability', () => {
         service: { ...harness.service }
       } as never)
     ).toThrow('PLUGIN_WINDOW_MANAGER_INVALID')
-    expect(() =>
-      createPluginWindowManagerCapabilities({
-        ...base,
-        activation: { ...activation, name: 'touch-window-presets' },
-        service: harness.service
-      })
-    ).toThrow('PLUGIN_WINDOW_MANAGER_INVALID')
+    expect(harness.capability.definitions[0]?.permission).toBe('window.manage')
     for (const windowsDirectory of ['\\\\server\\Windows', 'C:\\Temp', 'C:\\Windows\\..\\Temp']) {
       expect(() =>
         createFixedPluginWindowManagerService({

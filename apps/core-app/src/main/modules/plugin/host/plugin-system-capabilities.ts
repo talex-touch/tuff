@@ -7,10 +7,8 @@ import {
   type PluginHostCapabilityDefinition
 } from './plugin-host-capabilities'
 import type { PluginHostCapabilityResourceContext } from './plugin-host-resources'
-import {
-  isPrivilegedPluginFor,
-  SYSTEM_ACTION_PLUGIN_NAMES
-} from '../../../../shared/privileged-plugins'
+
+export type PluginSystemActionTier = 'basic' | 'advanced'
 
 export const PLUGIN_SYSTEM_ACTION_IDS = Object.freeze([
   'restart',
@@ -55,7 +53,6 @@ export const PLUGIN_SYSTEM_ACTION_POLICIES: Readonly<
 })
 
 export const PLUGIN_SYSTEM_ACTION_TIMEOUT_MS = 15_000
-const SYSTEM_ACTION_PLUGIN_NAME_SET = new Set(SYSTEM_ACTION_PLUGIN_NAMES)
 const SYSTEM_WINDOW_ACTION = 'open-main-window' satisfies PluginSystemActionId
 const QUICK_ACTION_IDS = new Set<PluginSystemActionId>([
   'restart',
@@ -108,9 +105,11 @@ export interface PluginSystemActionWindowService {
 export interface PluginSystemActionCapabilitiesOptions {
   readonly activation: PluginActivationIdentity
   readonly platform: NodeJS.Platform
+  readonly allowedTiers?: readonly PluginSystemActionTier[]
   resolveCurrentActivation(pluginName: string): PluginActivationIdentity | undefined
   resolveHostGeneration(activation: PluginActivationIdentity): number | undefined
   authorizeShell(pluginName: string): boolean
+  authorizeTier?(pluginName: string, tier: PluginSystemActionTier): boolean
   watchShellPermissionRevoked(pluginName: string, onRevoke: () => void): () => void
   readonly executor: PluginSystemActionExecutor
   readonly confirmation: PluginSystemActionConfirmationService
@@ -385,11 +384,22 @@ function isActionId(value: unknown): value is PluginSystemActionId {
   )
 }
 
-function isActionAllowedForPlugin(pluginName: string, actionId: PluginSystemActionId): boolean {
-  return isPrivilegedPluginFor('systemActionsBasic', pluginName)
-    ? QUICK_ACTION_IDS.has(actionId)
-    : isPrivilegedPluginFor('systemActionsAdvanced', pluginName) &&
-        ADVANCED_SYSTEM_ACTION_IDS.has(actionId)
+function isActionAllowedForTiers(
+  allowedTiers: ReadonlySet<PluginSystemActionTier>,
+  actionId: PluginSystemActionId
+): boolean {
+  if (allowedTiers.has('basic') && QUICK_ACTION_IDS.has(actionId)) return true
+  if (allowedTiers.has('advanced') && ADVANCED_SYSTEM_ACTION_IDS.has(actionId)) return true
+  return false
+}
+
+function requiredTierForAction(
+  allowedTiers: ReadonlySet<PluginSystemActionTier>,
+  actionId: PluginSystemActionId
+): PluginSystemActionTier | null {
+  if (allowedTiers.has('basic') && QUICK_ACTION_IDS.has(actionId)) return 'basic'
+  if (allowedTiers.has('advanced') && ADVANCED_SYSTEM_ACTION_IDS.has(actionId)) return 'advanced'
+  return null
 }
 
 function isShellAction(actionId: PluginSystemActionId): boolean {
@@ -607,17 +617,33 @@ async function executeProcess(
 export function createPluginSystemActionCapabilities(
   rawOptions: PluginSystemActionCapabilitiesOptions
 ): PluginSystemActionCapabilities {
-  const options = exactRecord(rawOptions, [
-    'activation',
-    'platform',
-    'resolveCurrentActivation',
-    'resolveHostGeneration',
-    'authorizeShell',
-    'watchShellPermissionRevoked',
-    'executor',
-    'confirmation',
-    'window'
-  ])
+  const options = exactRecord(
+    rawOptions,
+    [
+      'activation',
+      'platform',
+      'allowedTiers',
+      'resolveCurrentActivation',
+      'resolveHostGeneration',
+      'authorizeShell',
+      'authorizeTier',
+      'watchShellPermissionRevoked',
+      'executor',
+      'confirmation',
+      'window'
+    ],
+    [
+      'activation',
+      'platform',
+      'resolveCurrentActivation',
+      'resolveHostGeneration',
+      'authorizeShell',
+      'watchShellPermissionRevoked',
+      'executor',
+      'confirmation',
+      'window'
+    ]
+  )
   if (
     typeof options.platform !== 'string' ||
     typeof options.resolveCurrentActivation !== 'function' ||
@@ -626,6 +652,8 @@ export function createPluginSystemActionCapabilities(
     utilTypes.isProxy(options.resolveHostGeneration) ||
     typeof options.authorizeShell !== 'function' ||
     utilTypes.isProxy(options.authorizeShell) ||
+    (options.authorizeTier !== undefined &&
+      (typeof options.authorizeTier !== 'function' || utilTypes.isProxy(options.authorizeTier))) ||
     typeof options.watchShellPermissionRevoked !== 'function' ||
     utilTypes.isProxy(options.watchShellPermissionRevoked)
   ) {
@@ -637,6 +665,8 @@ export function createPluginSystemActionCapabilities(
     options.resolveHostGeneration as PluginSystemActionCapabilitiesOptions['resolveHostGeneration']
   const authorizeShell =
     options.authorizeShell as PluginSystemActionCapabilitiesOptions['authorizeShell']
+  const authorizeTier =
+    options.authorizeTier as PluginSystemActionCapabilitiesOptions['authorizeTier']
   const watchShellPermissionRevoked =
     options.watchShellPermissionRevoked as PluginSystemActionCapabilitiesOptions['watchShellPermissionRevoked']
   const start = dataMethod<PluginSystemActionExecutor['start']>(options.executor, 'start')
@@ -665,7 +695,17 @@ export function createPluginSystemActionCapabilities(
     })
   const platform = options.platform as NodeJS.Platform
   const expectedActivation = snapshotActivation(options.activation)
-  if (!SYSTEM_ACTION_PLUGIN_NAME_SET.has(expectedActivation.name)) invalid()
+  const allowedTierList: PluginSystemActionTier[] = []
+  if (options.allowedTiers !== undefined) {
+    if (!Array.isArray(options.allowedTiers) || options.allowedTiers.length === 0) invalid()
+    for (const tier of options.allowedTiers) {
+      if (tier !== 'basic' && tier !== 'advanced') invalid()
+      allowedTierList.push(tier)
+    }
+  } else {
+    allowedTierList.push('basic', 'advanced')
+  }
+  const allowedTiers = new Set<PluginSystemActionTier>(allowedTierList)
 
   const assertAuthority = (context: PluginSecurityContext): number => {
     if (!isAuthoritativePluginContext(context)) invalid()
@@ -700,7 +740,7 @@ export function createPluginSystemActionCapabilities(
     callbackFields: Object.freeze([]),
     validateRequest(value) {
       const request = validateRequest(value)
-      if (!isActionAllowedForPlugin(expectedActivation.name, request.actionId)) invalid()
+      if (!isActionAllowedForTiers(allowedTiers, request.actionId)) invalid()
       return request
     },
     validateResult,
@@ -708,6 +748,27 @@ export function createPluginSystemActionCapabilities(
       const hostGeneration = assertAuthority(context)
       assertSignal(signal)
       const normalized = request as SystemActionRequest
+      if (authorizeTier) {
+        const requiredTier = requiredTierForAction(allowedTiers, normalized.actionId)
+        if (!requiredTier) invalid()
+        let tierAllowed: unknown
+        try {
+          tierAllowed = authorizeTier.call(rawOptions, expectedActivation.name, requiredTier)
+        } catch {
+          return Object.freeze({
+            actionId: normalized.actionId,
+            status: 'blocked',
+            reason: 'permission-unavailable'
+          })
+        }
+        if (tierAllowed !== true) {
+          return Object.freeze({
+            actionId: normalized.actionId,
+            status: 'blocked',
+            reason: 'permission-denied'
+          })
+        }
+      }
       if (!isActionSupported(normalized.actionId, platform)) {
         return Object.freeze({
           actionId: normalized.actionId,

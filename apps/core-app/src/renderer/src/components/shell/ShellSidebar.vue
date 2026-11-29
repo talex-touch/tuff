@@ -82,7 +82,7 @@ const appVersion = computed(() =>
   packageJson.value?.version ? `v${packageJson.value.version}` : ''
 )
 
-const isStoreActive = computed(() => route.path === '/store')
+const isStoreActive = computed(() => route.path === '/store' || route.path.startsWith('/store/'))
 const isSettingsActive = computed(() => route.path.startsWith('/setting'))
 
 function openCoreBox(): void {
@@ -98,6 +98,7 @@ onMounted(() => {
     class="ShellSidebar fake-background"
     :class="{ 'is-rail': collapsed, 'is-snapping': snapping }"
   >
+    <div class="ShellSidebar-Backdrop" aria-hidden="true" />
     <ShellChromeBar />
 
     <!--
@@ -202,9 +203,11 @@ onMounted(() => {
 <style lang="scss" scoped>
 .ShellSidebar {
   z-index: 10;
-  position: relative;
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
   display: flex;
-  flex: 0 0 var(--shell-sidebar-width);
   flex-direction: column;
   gap: 6px;
   width: var(--shell-sidebar-width);
@@ -213,7 +216,7 @@ onMounted(() => {
   overflow: hidden;
   padding: 10px;
   box-sizing: border-box;
-  border-right: 1px solid var(--shell-border);
+  border-right: 1px solid color-mix(in srgb, var(--shell-border) 78%, transparent);
   // Chrome, not content: selecting a nav label has no use, and a stray drag-select across the
   // column while reaching for the resize grip looks like the app broke.
   user-select: none;
@@ -224,7 +227,6 @@ onMounted(() => {
    * column has to sit exactly under the pointer.
    */
   transition:
-    flex-basis 0.2s cubic-bezier(0.32, 0.72, 0, 1),
     width 0.2s cubic-bezier(0.32, 0.72, 0, 1),
     padding 0.2s cubic-bezier(0.32, 0.72, 0, 1);
 
@@ -232,7 +234,7 @@ onMounted(() => {
   // painting a partly-transparent fill via `.fake-background`'s ::before rather than from a
   // solid `background`. A solid fill here would cover the whole window and kill the effect.
   // `--fake-opacity` is set per window preference on `.AppShell`; under `.touch-blur` it
-  // overrides `--fake-inner-opacity`, so pure stays opaque and refraction/filter go through.
+  // overrides `--fake-inner-opacity`, so window refraction/filter passes straight through untouched.
   background: transparent;
   --fake-color: var(--shell-surface);
   --fake-radius: 0;
@@ -254,6 +256,29 @@ onMounted(() => {
    * page's 1.5 line-height — so rows measure 33.5px, and each gets that from its own label's line.
    */
   --shell-row-min-height: calc(var(--shell-row-icon) + 2 * var(--shell-row-pad-y) + 2px);
+}
+
+// Only in pure (non-refraction) mode on bleed-left routes, let horizontally scrolled cards softly
+// show through the blurred sidebar without altering window-refraction / window-filter opacity.
+:global(.AppShell.window-pure.has-bleed-left) .ShellSidebar {
+  --fake-inner-opacity: 0.74;
+}
+
+/**
+ * Dedicated backdrop-blur surface separated from `-webkit-app-region: drag` on `<aside>`.
+ * Sits at z-index: -2 (behind `.fake-background::before` at -1), so scrolled DOM shelves entering
+ * the sidebar strip are heavily blurred before the translucent surface veil paints on top, while
+ * empty transparent pixels (`alpha: 0`) continue to pass native macOS/window refraction through.
+ */
+.ShellSidebar-Backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  -webkit-app-region: none;
+  backdrop-filter: blur(42px) saturate(180%);
+  -webkit-backdrop-filter: blur(42px) saturate(180%);
+  transform: translateZ(0);
 }
 
 .ShellSidebar.is-rail {
@@ -280,7 +305,6 @@ onMounted(() => {
 // …except while the rail snap plays, which is a jump the pointer never made.
 .AppShell.is-resizing .ShellSidebar.is-snapping {
   transition:
-    flex-basis 0.2s cubic-bezier(0.32, 0.72, 0, 1),
     width 0.2s cubic-bezier(0.32, 0.72, 0, 1),
     padding 0.2s cubic-bezier(0.32, 0.72, 0, 1);
 }

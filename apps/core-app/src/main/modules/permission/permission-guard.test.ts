@@ -217,4 +217,30 @@ describe('unmapped API inventory', () => {
     await store.grant(TEST_PLUGIN_ID, 'fs.execute', 'user')
     expect(guard.check(TEST_PLUGIN_ID, 'native:file:open', SDK_VERSION).allowed).toBe(true)
   })
+
+  it('requires sdkapi >= 261130 for high-risk host capability permissions while allowing non-high-risk permissions at older supported SDKs', async () => {
+    store.setDeclaredPermissions(TEST_PLUGIN_ID, {
+      required: ['system.hosts', 'system.actions.advanced', 'system.browser-open'],
+      optional: []
+    })
+    await store.grant(TEST_PLUGIN_ID, 'system.hosts', 'user')
+    await store.grant(TEST_PLUGIN_ID, 'system.actions.advanced', 'user')
+    await store.grant(TEST_PLUGIN_ID, 'system.browser-open', 'user')
+
+    // Non-high-risk host capability works on existing supported SDK 261011
+    expect(guard.check(TEST_PLUGIN_ID, 'system.browser-open', 261011).allowed).toBe(true)
+
+    // High-risk host capabilities are blocked with SDKAPI_BLOCKED on sdkapi < 261130
+    const hostsBlocked = guard.check(TEST_PLUGIN_ID, 'system.hosts', 261011)
+    expect(hostsBlocked.allowed).toBe(false)
+    expect(hostsBlocked.code).toBe('SDKAPI_BLOCKED')
+
+    const actionsBlocked = guard.check(TEST_PLUGIN_ID, 'system.actions.advanced', 261011)
+    expect(actionsBlocked.allowed).toBe(false)
+    expect(actionsBlocked.code).toBe('SDKAPI_BLOCKED')
+
+    // High-risk host capabilities succeed once sdkapi >= 261130 and permission is declared & granted
+    expect(guard.check(TEST_PLUGIN_ID, 'system.hosts', 261130).allowed).toBe(true)
+    expect(guard.check(TEST_PLUGIN_ID, 'system.actions.advanced', 261130).allowed).toBe(true)
+  })
 })

@@ -3,7 +3,7 @@
   "name": "touch-batch-rename",
   "version": "1.0.0",
   "author": "TalexTouch Team",
-  "sdkapi": 261011,
+  "sdkapi": 261130,
   "category": "utilities",
   "icon": {
     "type": "file",
@@ -12,14 +12,21 @@
   "description": "文件批量重命名：前后缀、编号、正则替换",
   "main": "index.js",
   "permissions": {
-    "required": ["fs.read", "fs.write", "search.root-results", "storage.plugin"],
+    "required": [
+      "fs.read",
+      "fs.write",
+      "search.root-results",
+      "storage.plugin",
+      "fs.batch-rename"
+    ],
     "optional": []
   },
   "permissionReasons": {
     "fs.read": "读取选中文件信息用于生成重命名计划",
     "fs.write": "执行文件重命名操作",
     "search.root-results": "将批量重命名入口推送到 CoreBox 根搜索结果",
-    "storage.plugin": "保存最近一次批量重命名事务以支持撤销"
+    "storage.plugin": "保存最近一次批量重命名事务以支持撤销",
+    "fs.batch-rename": "在选定目录内按规则批量重命名文件（需 SDK 261130+ 高危授权）"
   },
   "searchProviders": [
     {
@@ -31,7 +38,9 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 100,
-      "permissionScopes": ["root-results"],
+      "permissionScopes": [
+        "root-results"
+      ],
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true
@@ -58,10 +67,18 @@
         "type": "file",
         "value": "assets/logo.svg"
       },
-      "keywords": ["rename", "批量重命名", "文件", "重命名"],
+      "keywords": [
+        "rename",
+        "批量重命名",
+        "文件",
+        "重命名"
+      ],
       "push": true,
       "priority": 8,
-      "acceptedInputTypes": ["files", "text"],
+      "acceptedInputTypes": [
+        "files",
+        "text"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,
@@ -70,7 +87,11 @@
       "commands": [
         {
           "type": "over",
-          "value": ["rename", "批量重命名", "rename-files"]
+          "value": [
+            "rename",
+            "批量重命名",
+            "rename-files"
+          ]
         }
       ]
     }

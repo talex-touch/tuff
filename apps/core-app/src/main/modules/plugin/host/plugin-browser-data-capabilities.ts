@@ -7,7 +7,6 @@ import { lstat, mkdir, mkdtemp, open, opendir, realpath, rm, stat } from 'node:f
 import path from 'node:path'
 import { types as utilTypes } from 'node:util'
 import { PluginSqliteWorkerClient } from '../runtime/plugin-sqlite-worker-client'
-import { isPrivilegedPluginFor } from '../../../../shared/privileged-plugins'
 import {
   PluginHostCapabilityError,
   type PluginHostCapabilityDefinition
@@ -1309,7 +1308,6 @@ export function createPluginBrowserDataCapabilities(
     invalid()
   }
   const expectedActivation = snapshotActivation(options.activation)
-  if (!isPrivilegedPluginFor('browserData', expectedActivation.name)) invalid()
   const service = options.service as TrustedPluginBrowserDataService
   const scanService = dataMethod<TrustedPluginBrowserDataService['scan']>(service, 'scan')
   const resolveCurrentActivation =
@@ -1420,7 +1418,7 @@ export function createPluginBrowserDataCapabilities(
 
   const definition: PluginHostCapabilityDefinition = Object.freeze<PluginHostCapabilityDefinition>({
     id: 'browser-data.scan',
-    permission: 'fs.read',
+    permission: 'system.browser-data',
     timeoutMs: PLUGIN_BROWSER_DATA_TIMEOUT_MS,
     maxConcurrency: 1,
     callbackLifetime: 'transient',

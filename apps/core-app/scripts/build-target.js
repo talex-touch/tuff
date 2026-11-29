@@ -5,6 +5,7 @@ const path = require('path')
 const os = require('os')
 const { postProcessMacArtifacts } = require('./build-target/postprocess-mac')
 const {
+  BUNDLED_PLUGIN_BUILD_TARGETS,
   buildOfficialPluginPackages,
   syncOfficialPluginBundledRuntimes
 } = require('./lib/touch-translation-runtime-sync')
@@ -550,21 +551,32 @@ function build() {
     console.log(`Setting BUILD_TARGET=${normalizedTarget}, BUILD_ARCH=${effectiveArch}`)
     verifyMacFileEventsBackend(normalizedTarget)
 
-    const officialPluginBuildOrder = buildOfficialPluginPackages({ projectRoot, workspaceRoot })
-    console.log(
-      `[build-target] Built official plugin toolchain and packages: ${officialPluginBuildOrder.join(', ')}`
-    )
+    let officialPluginBuildOrder = []
+    if (BUNDLED_PLUGIN_BUILD_TARGETS.length > 0) {
+      officialPluginBuildOrder = buildOfficialPluginPackages({ projectRoot, workspaceRoot })
+      console.log(
+        `[build-target] Built official plugin toolchain and packages: ${officialPluginBuildOrder.join(', ')}`
+      )
 
-    const runtimeSyncResults = syncOfficialPluginBundledRuntimes({ projectRoot, workspaceRoot })
-    for (const runtimeSyncResult of runtimeSyncResults) {
-      if (!runtimeSyncResult.synced) {
-        throw new Error(
-          `[build-target] Official plugin runtime sync failed for ${runtimeSyncResult.pluginName}: ${runtimeSyncResult.reason}`
+      const runtimeSyncResults = syncOfficialPluginBundledRuntimes({
+        projectRoot,
+        workspaceRoot,
+        pluginNames: BUNDLED_PLUGIN_BUILD_TARGETS.map((entry) => entry.pluginName)
+      })
+      for (const runtimeSyncResult of runtimeSyncResults) {
+        if (!runtimeSyncResult.synced) {
+          throw new Error(
+            `[build-target] Official plugin runtime sync failed for ${runtimeSyncResult.pluginName}: ${runtimeSyncResult.reason}`
+          )
+        }
+        console.log(
+          `[build-target] Synced ${runtimeSyncResult.pluginName} bundled runtime seed ` +
+            `v${runtimeSyncResult.canonicalVersion} from ${runtimeSyncResult.canonicalBuildRoot}`
         )
       }
+    } else {
       console.log(
-        `[build-target] Synced ${runtimeSyncResult.pluginName} bundled runtime seed ` +
-          `v${runtimeSyncResult.canonicalVersion} from ${runtimeSyncResult.canonicalBuildRoot}`
+        '[build-target] No bundled official plugins configured (SDK 261130 unbundled mode); skipping bundled plugin sync.'
       )
     }
 

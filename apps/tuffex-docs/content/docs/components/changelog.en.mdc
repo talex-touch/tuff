@@ -13,11 +13,23 @@ verified: false
 
 | Item | Value |
 |------|-------|
-| Source version | **0.9.8** |
-| Release version | **0.9.8** (latest npm release) |
+| Source version | **0.9.9** |
+| Release version | **0.9.9** (latest npm release) |
 | Component modules | **197**: Base 99 · Pro 61 · AI 37 |
 
 ## Release History
+
+### Version 0.9.9 (2026-11-29)
+
+Fix `TxDrawer` background surface collapsing transparent under stylesheet load ordering, add `TxChoiceCard` confirm beat, anchor `TxProgressBar` sparkle cleanly outside the clipped track, and harden `TxBaseSurface` / `TxCard` GPU and ripple stability.
+
+- **New components**: none
+- **Main updated components**: base-surface, card, choice-card, drawer, progress-bar
+- **Key features & fixes**:
+  - **Drawer surface specificity fix (`TxDrawer`)**: raised `.tx-drawer__surface` to `.tx-drawer__panel > .tx-drawer__surface` so later-loaded `.tx-base-surface { position: relative }` rules cannot override `position: absolute; inset: 0` and collapse the drawer backdrop surface to 0px height.
+  - **ChoiceCard confirm beat (`TxChoiceCard`)**: added selection confirmation beat motion with reduced-motion fallback.
+  - **ProgressBar sparkle anchoring (`TxProgressBar`)**: anchored the sparkle tip cleanly outside the clipped track with reduced-motion parity.
+  - **GPU & ripple stability (`TxBaseSurface` / `TxCard`)**: tightened surface compositing rules and ripple controller cleanup to prevent visual flicker.
 
 ### Version 0.9.8 (2026-11-28)
 

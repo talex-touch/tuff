@@ -262,14 +262,15 @@ describe('plugin host fixed request/reply capabilities', () => {
     expect(authState).not.toHaveBeenCalled()
   })
 
-  it('publishes with the account credential only for the bundled snippets plugin', async () => {
+  it('publishes with the account credential only when account.cloud-publish is granted', async () => {
     const other = createRegistry({
       activation: {
         name: 'community-snippets',
         pluginInstanceId: 'community-instance',
         activationGeneration: 1,
         key: 'community-key'
-      }
+      },
+      authorize: (_pluginName, permissionId) => permissionId !== 'account.cloud-publish'
     })
 
     await expect(

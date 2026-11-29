@@ -58,7 +58,7 @@ function readManifest(manifestPath: string): PackagedPluginManifest | null {
 
 function collectOfficialPluginSeeds(seedRoot: string): OfficialPluginSeedDescriptor[] {
   if (!fse.pathExistsSync(seedRoot)) {
-    throw new Error(`Bundled official plugin seed root is missing: ${seedRoot}`)
+    return []
   }
 
   const entries = fse.readdirSync(seedRoot, { withFileTypes: true })
@@ -67,7 +67,7 @@ function collectOfficialPluginSeeds(seedRoot: string): OfficialPluginSeedDescrip
     .sort((a, b) => a.name.localeCompare(b.name))
 
   if (pluginEntries.length === 0) {
-    throw new Error(`Bundled official plugin seed root is empty: ${seedRoot}`)
+    return []
   }
 
   const descriptors: OfficialPluginSeedDescriptor[] = []

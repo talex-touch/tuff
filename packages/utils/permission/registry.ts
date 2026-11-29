@@ -5,6 +5,7 @@
  */
 
 import type { PermissionDefinition } from './types'
+import { HIGH_RISK_HOST_CAPABILITY_MIN_VERSION } from '../plugin/sdk-version'
 import { PermissionCategory, PermissionRiskLevel } from './types'
 
 /**
@@ -51,6 +52,23 @@ export const PERMISSIONS: PermissionDefinition[] = [
     nameKey: 'permission.fs.index.name',
     descKey: 'permission.fs.index.desc',
     icon: 'FolderSearch',
+  },
+  {
+    id: 'fs.vscode-projects',
+    category: PermissionCategory.FILESYSTEM,
+    risk: PermissionRiskLevel.MEDIUM,
+    nameKey: 'permission.fs.vscodeProjects.name',
+    descKey: 'permission.fs.vscodeProjects.desc',
+    icon: 'FolderGit2',
+  },
+  {
+    id: 'fs.batch-rename',
+    category: PermissionCategory.FILESYSTEM,
+    risk: PermissionRiskLevel.HIGH,
+    nameKey: 'permission.fs.batchRename.name',
+    descKey: 'permission.fs.batchRename.desc',
+    icon: 'FilePen',
+    minSdkApi: HIGH_RISK_HOST_CAPABILITY_MIN_VERSION,
   },
 
   // Clipboard permissions
@@ -130,6 +148,76 @@ export const PERMISSIONS: PermissionDefinition[] = [
     descKey: 'permission.system.tray.desc',
     icon: 'PanelTop',
   },
+  {
+    id: 'system.browser-open',
+    category: PermissionCategory.SYSTEM,
+    risk: PermissionRiskLevel.MEDIUM,
+    nameKey: 'permission.system.browserOpen.name',
+    descKey: 'permission.system.browserOpen.desc',
+    icon: 'Globe',
+  },
+  {
+    id: 'system.orca',
+    category: PermissionCategory.SYSTEM,
+    risk: PermissionRiskLevel.MEDIUM,
+    nameKey: 'permission.system.orca.name',
+    descKey: 'permission.system.orca.desc',
+    icon: 'Layers',
+  },
+  {
+    id: 'system.hosts',
+    category: PermissionCategory.SYSTEM,
+    risk: PermissionRiskLevel.HIGH,
+    nameKey: 'permission.system.hosts.name',
+    descKey: 'permission.system.hosts.desc',
+    icon: 'Network',
+    minSdkApi: HIGH_RISK_HOST_CAPABILITY_MIN_VERSION,
+  },
+  {
+    id: 'system.actions.basic',
+    category: PermissionCategory.SYSTEM,
+    risk: PermissionRiskLevel.HIGH,
+    nameKey: 'permission.system.actionsBasic.name',
+    descKey: 'permission.system.actionsBasic.desc',
+    icon: 'Sliders',
+    minSdkApi: HIGH_RISK_HOST_CAPABILITY_MIN_VERSION,
+  },
+  {
+    id: 'system.actions.advanced',
+    category: PermissionCategory.SYSTEM,
+    risk: PermissionRiskLevel.HIGH,
+    nameKey: 'permission.system.actionsAdvanced.name',
+    descKey: 'permission.system.actionsAdvanced.desc',
+    icon: 'Power',
+    minSdkApi: HIGH_RISK_HOST_CAPABILITY_MIN_VERSION,
+  },
+  {
+    id: 'system.browser-data',
+    category: PermissionCategory.SYSTEM,
+    risk: PermissionRiskLevel.HIGH,
+    nameKey: 'permission.system.browserData.name',
+    descKey: 'permission.system.browserData.desc',
+    icon: 'Bookmark',
+    minSdkApi: HIGH_RISK_HOST_CAPABILITY_MIN_VERSION,
+  },
+  {
+    id: 'system.workspace-scripts',
+    category: PermissionCategory.SYSTEM,
+    risk: PermissionRiskLevel.HIGH,
+    nameKey: 'permission.system.workspaceScripts.name',
+    descKey: 'permission.system.workspaceScripts.desc',
+    icon: 'Terminal',
+    minSdkApi: HIGH_RISK_HOST_CAPABILITY_MIN_VERSION,
+  },
+  {
+    id: 'system.snipaste',
+    category: PermissionCategory.SYSTEM,
+    risk: PermissionRiskLevel.HIGH,
+    nameKey: 'permission.system.snipaste.name',
+    descKey: 'permission.system.snipaste.desc',
+    icon: 'Scissors',
+    minSdkApi: HIGH_RISK_HOST_CAPABILITY_MIN_VERSION,
+  },
 
   // Intelligence permissions
   {
@@ -163,6 +251,14 @@ export const PERMISSIONS: PermissionDefinition[] = [
     nameKey: 'permission.intelligence.context.name',
     descKey: 'permission.intelligence.context.desc',
     icon: 'MessagesSquare',
+  },
+  {
+    id: 'intelligence.sessions',
+    category: PermissionCategory.INTELLIGENCE,
+    risk: PermissionRiskLevel.MEDIUM,
+    nameKey: 'permission.intelligence.sessions.name',
+    descKey: 'permission.intelligence.sessions.desc',
+    icon: 'History',
   },
 
   // Voice permissions
@@ -218,6 +314,24 @@ export const PERMISSIONS: PermissionDefinition[] = [
     descKey: 'permission.window.capture.desc',
     icon: 'Camera',
   },
+  {
+    id: 'window.manage',
+    category: PermissionCategory.WINDOW,
+    risk: PermissionRiskLevel.HIGH,
+    nameKey: 'permission.window.manage.name',
+    descKey: 'permission.window.manage.desc',
+    icon: 'LayoutGrid',
+    minSdkApi: HIGH_RISK_HOST_CAPABILITY_MIN_VERSION,
+  },
+  {
+    id: 'window.presets',
+    category: PermissionCategory.WINDOW,
+    risk: PermissionRiskLevel.HIGH,
+    nameKey: 'permission.window.presets.name',
+    descKey: 'permission.window.presets.desc',
+    icon: 'LayoutPanelLeft',
+    minSdkApi: HIGH_RISK_HOST_CAPABILITY_MIN_VERSION,
+  },
 
   // Media permissions
   {
@@ -227,6 +341,14 @@ export const PERMISSIONS: PermissionDefinition[] = [
     nameKey: 'permission.media.read.name',
     descKey: 'permission.media.read.desc',
     icon: 'Images',
+  },
+  {
+    id: 'media.image-tools',
+    category: PermissionCategory.MEDIA,
+    risk: PermissionRiskLevel.MEDIUM,
+    nameKey: 'permission.media.imageTools.name',
+    descKey: 'permission.media.imageTools.desc',
+    icon: 'Image',
   },
 
   // Localization and Domain Lexicon permissions
@@ -263,6 +385,14 @@ export const PERMISSIONS: PermissionDefinition[] = [
     nameKey: 'permission.account.read.name',
     descKey: 'permission.account.read.desc',
     icon: 'CircleUser',
+  },
+  {
+    id: 'account.cloud-publish',
+    category: PermissionCategory.ACCOUNT,
+    risk: PermissionRiskLevel.MEDIUM,
+    nameKey: 'permission.account.cloudPublish.name',
+    descKey: 'permission.account.cloudPublish.desc',
+    icon: 'CloudUpload',
   },
 
   // Search permissions
@@ -353,6 +483,8 @@ export const PermissionIds = {
   FS_EXECUTE: 'fs.execute',
   FS_TFILE: 'fs.tfile',
   FS_INDEX: 'fs.index',
+  FS_VSCODE_PROJECTS: 'fs.vscode-projects',
+  FS_BATCH_RENAME: 'fs.batch-rename',
 
   // Clipboard
   CLIPBOARD_READ: 'clipboard.read',
@@ -368,12 +500,21 @@ export const PermissionIds = {
   SYSTEM_SHELL: 'system.shell',
   SYSTEM_NOTIFICATION: 'system.notification',
   SYSTEM_TRAY: 'system.tray',
+  SYSTEM_BROWSER_OPEN: 'system.browser-open',
+  SYSTEM_ORCA: 'system.orca',
+  SYSTEM_HOSTS: 'system.hosts',
+  SYSTEM_ACTIONS_BASIC: 'system.actions.basic',
+  SYSTEM_ACTIONS_ADVANCED: 'system.actions.advanced',
+  SYSTEM_BROWSER_DATA: 'system.browser-data',
+  SYSTEM_WORKSPACE_SCRIPTS: 'system.workspace-scripts',
+  SYSTEM_SNIPASTE: 'system.snipaste',
 
   // Intelligence
   INTELLIGENCE_BASIC: 'intelligence.basic',
   INTELLIGENCE_ADMIN: 'intelligence.admin',
   INTELLIGENCE_AGENTS: 'intelligence.agents',
   INTELLIGENCE_CONTEXT: 'intelligence.context',
+  INTELLIGENCE_SESSIONS: 'intelligence.sessions',
 
   // Storage
   STORAGE_PLUGIN: 'storage.plugin',
@@ -383,9 +524,12 @@ export const PermissionIds = {
   // Window
   WINDOW_CREATE: 'window.create',
   WINDOW_CAPTURE: 'window.capture',
+  WINDOW_MANAGE: 'window.manage',
+  WINDOW_PRESETS: 'window.presets',
 
   // Media
   MEDIA_READ: 'media.read',
+  MEDIA_IMAGE_TOOLS: 'media.image-tools',
 
   // Voice
   VOICE_DICTATION: 'voice.dictation',
@@ -400,6 +544,7 @@ export const PermissionIds = {
 
   // Account
   ACCOUNT_READ: 'account.read',
+  ACCOUNT_CLOUD_PUBLISH: 'account.cloud-publish',
 } as const
 
 export type PermissionId = (typeof PermissionIds)[keyof typeof PermissionIds]

@@ -27,7 +27,7 @@
       "en": "Batch Rename",
       "zh": "批量重命名"
     },
-    "sdkapi": 261011,
+    "sdkapi": 261130,
     "category": "utilities",
     "icon": {
       "type": "file",

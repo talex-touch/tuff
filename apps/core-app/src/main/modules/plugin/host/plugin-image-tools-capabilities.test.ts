@@ -126,7 +126,8 @@ async function harness(
     owner: { protocolVersion: 2, activationHandle: 'image-tools-host', hostGeneration: 7 },
     activation,
     resolveCurrentActivation: () => current,
-    authorize: (_pluginName, permission) => permission === 'fs.read' && readAllowed,
+    authorize: (_pluginName, permission) =>
+      (permission === 'fs.read' || permission === 'media.image-tools') && readAllowed,
     watchPermissionRevoked: (_pluginName, permission, listener) => {
       const listeners = watches.get(permission) ?? new Set<() => void>()
       listeners.add(listener)
@@ -245,7 +246,7 @@ describe('media.image-tools isolated capability', () => {
     }
   })
 
-  it('grants the capability only to touch-image and refuses stale or denied activation authority', async () => {
+  it('refuses stale or denied activation authority and enforces media.image-tools permission', async () => {
     const h = await harness()
     await expect(
       h.registry.dispatch('media.image-tools', {
@@ -253,19 +254,7 @@ describe('media.image-tools isolated capability', () => {
         format: 'png'
       })
     ).resolves.toEqual({ status: 'blocked', reason: 'token-invalid' })
-    expect(() =>
-      createPluginImageToolsCapabilities({
-        activation: { ...activation, name: 'not-touch-image' },
-        resolveCurrentActivation: () => activation,
-        resolveHostGeneration: () => 7,
-        authorizeRead: () => true,
-        authorizeWrite: () => true,
-        watchReadPermissionRevoked: () => () => undefined,
-        watchWritePermissionRevoked: () => () => undefined,
-        nativeSaveDialog: { save: async () => ({ cancelled: true }) },
-        imageRenderer: h.renderer
-      })
-    ).toThrow(capabilityError('PLUGIN_HOST_CAPABILITY_INVALID_REQUEST'))
+    expect(h.capability.definitions[0]?.permission).toBe('media.image-tools')
 
     h.rotate()
     await expect(h.capability.prepareLifecycleQuery(fileQuery(h.source))).rejects.toMatchObject(

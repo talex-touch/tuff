@@ -9,7 +9,6 @@ import {
   PluginHostCapabilityError,
   type PluginHostCapabilityDefinition
 } from './plugin-host-capabilities'
-import { isPrivilegedPluginFor } from '../../../../shared/privileged-plugins'
 import { hasControlCharacter } from './plugin-host-text-validation'
 
 export interface PluginHostsEntry {
@@ -444,7 +443,6 @@ export function createPluginHostsCapabilities(
     if (typeof options[key] !== 'function' || utilTypes.isProxy(options[key])) invalid()
   }
   const expected = snapshotActivation(options.activation)
-  if (!isPrivilegedPluginFor('hosts', expected.name)) invalid()
   assertTrustedService(options.service)
   const service = options.service
   const resolveCurrentActivation = options.resolveCurrentActivation
@@ -557,7 +555,7 @@ export function createPluginHostsCapabilities(
     PluginHostsSnapshot | PluginHostsMutationResult
   > = Object.freeze({
     id: 'system.hosts',
-    permission: 'fs.read',
+    permission: 'system.hosts',
     timeoutMs: 30_000,
     maxConcurrency: 1,
     callbackLifetime: 'transient',

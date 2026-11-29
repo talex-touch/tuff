@@ -3760,6 +3760,8 @@
     "searchPlaceholder": "搜索插件...",
     "unnamedItem": "未命名插件",
     "noDescription": "暂无描述",
+    "noPluginsFound": "未找到匹配的插件",
+    "tryDifferentSearch": "换个关键词或调整筛选条件试试。",
     "sourceCount": "{count} 个来源",
     "loading": "正在加载官方插件...",
     "refresh": "刷新",
@@ -3885,7 +3887,49 @@
       "productivity": "生产力"
     },
     "clientManaged": "随客户端更新",
+    "clientManagedShort": "内置",
     "clientManagedHint": "此内置插件由 Tuff 客户端管理，不能从市场单独安装或升级。请更新 Tuff 客户端。",
+    "viewAll": "查看全部",
+    "details": "详情",
+    "allSources": "全部来源",
+    "sourceLabel": "来源",
+    "sort": {
+      "label": "排序",
+      "default": "默认",
+      "popular": "最热",
+      "latest": "最新",
+      "name": "名称"
+    },
+    "discover": {
+      "title": "探索插件",
+      "featured": "今日推荐",
+      "editorsPick": "编辑精选",
+      "trendingNow": "社区热门",
+      "essentials": "装机必备",
+      "pluginsWeLove": "精选好插件",
+      "getStarted": "高效入门",
+      "productivityBoost": "效率进阶",
+      "tryThesePlugins": "初遇 Tuff？试试这些插件",
+      "loveRightNow": "大家正在用的插件",
+      "scrollLeft": "向左滚动",
+      "scrollRight": "向右滚动",
+      "topOfficial": "精选排行",
+      "recentlyUpdated": "最新动态",
+      "officialSub": "官方认证",
+      "communitySub": "社区精选",
+      "downloadsLabel": "安装量",
+      "categoryLabel": "类型",
+      "versionLabel": "版本",
+      "sourceLabel": "来源",
+      "moreSourcesTitle": "还有 {count} 个社区来源未开启",
+      "moreSourcesDesc": "开启 NPM 或 GitHub 社区源，发现更多官方作用域与社区插件。",
+      "manageSources": "管理来源",
+      "quickInstallLabel": "已有想装的？",
+      "quickInstallPlaceholder": "输入 npm 包名、GitHub 仓库（github:owner/repo）或插件地址",
+      "quickInstallSubmit": "安装",
+      "quickInstallSuccess": "已提交安装任务",
+      "quickInstallFailed": "安装请求失败"
+    },
     "detailDialog": {
       "author": "作者",
       "version": "版本",
@@ -4376,6 +4420,14 @@
           "execute": {
             "name": "执行文件",
             "desc": "运行可执行文件或脚本"
+          },
+          "vscode-projects": {
+            "name": "VS Code 最近项目",
+            "desc": "读取 VS Code 最近打开的项目元数据并打开宿主签发的目标"
+          },
+          "batch-rename": {
+            "name": "批量重命名文件",
+            "desc": "在用户选定目录内按规则批量重命名文件（需 SDK 261130+ 高危授权）"
           }
         },
         "clipboard": {
@@ -4422,6 +4474,40 @@
           "shortcut": {
             "name": "全局快捷键",
             "desc": "注册系统级全局快捷键"
+          },
+          "browser-open": {
+            "name": "指定浏览器打开链接",
+            "desc": "检测已安装浏览器并在选定浏览器中打开网页链接"
+          },
+          "orca": {
+            "name": "Orca 应用协同",
+            "desc": "读取有界 Orca 状态摘要并唤起 Orca 应用"
+          },
+          "hosts": {
+            "name": "编辑系统 Hosts 文件",
+            "desc": "读取并原子更新操作系统 hosts 文件（需 SDK 261130+ 高危授权）"
+          },
+          "actions": {
+            "basic": {
+              "name": "系统快捷控制",
+              "desc": "执行常用系统控制动作，如锁屏、静音与打开系统设置（需 SDK 261130+ 高危授权）"
+            },
+            "advanced": {
+              "name": "高级系统控制",
+              "desc": "执行关机、重启等破坏性系统级控制动作（需 SDK 261130+ 高危授权）"
+            }
+          },
+          "browser-data": {
+            "name": "读取浏览器数据",
+            "desc": "扫描本地浏览器配置与书签数据（需 SDK 261130+ 高危授权）"
+          },
+          "workspace-scripts": {
+            "name": "执行工作区脚本",
+            "desc": "读取并执行所选工作区目录内的脚本命令（需 SDK 261130+ 高危授权）"
+          },
+          "snipaste": {
+            "name": "截屏助手进程控制",
+            "desc": "启动并管理外部截屏辅助进程（需 SDK 261130+ 高危授权）"
           }
         },
         "intelligence": {
@@ -4440,6 +4526,10 @@
           "context": {
             "name": "Intelligence 上下文",
             "desc": "在 Context 会话中调用 Intelligence，会使用对话历史、已保存的记忆与检索到的上下文"
+          },
+          "sessions": {
+            "name": "本地 AI 会话索引",
+            "desc": "读取脱敏后的本地 AI 会话元数据用于检索与引用"
           }
         },
         "voice": {
@@ -4466,6 +4556,14 @@
           "capture": {
             "name": "屏幕截图",
             "desc": "捕获屏幕内容"
+          },
+          "manage": {
+            "name": "操作系统窗口管理",
+            "desc": "枚举、切换、调整或关闭系统窗口（需 SDK 261130+ 高危授权）"
+          },
+          "presets": {
+            "name": "应用窗口布局预设",
+            "desc": "批量调整并应用已保存的系统窗口几何预设（需 SDK 261130+ 高危授权）"
           }
         },
         "search": {
@@ -4478,6 +4576,10 @@
           "read": {
             "name": "读取媒体",
             "desc": "读取媒体元数据和缩略图"
+          },
+          "image-tools": {
+            "name": "宿主图像处理",
+            "desc": "通过宿主有界渲染器转换已授权的本地图像格式"
           }
         },
         "i18n": {
@@ -4500,6 +4602,10 @@
           "read": {
             "name": "读取账户信息",
             "desc": "读取你的账户资料（含邮箱）、套餐和用量，得知你登录和退出，并可打开登录页和账户页面"
+          },
+          "cloud-publish": {
+            "name": "发布云端内容包",
+            "desc": "使用当前登录账号凭据将片段内容包发布到 Tuff Nexus"
           }
         }
       },

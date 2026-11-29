@@ -5,7 +5,6 @@ import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { types as utilTypes } from 'node:util'
-import { isPrivilegedPluginFor } from '../../../../shared/privileged-plugins'
 import {
   PluginHostCapabilityError,
   type PluginHostCapabilityDefinition
@@ -1140,7 +1139,6 @@ export function createPluginWindowManagerCapabilities(
     invalid()
   }
   const expectedActivation = snapshotActivation(options.activation)
-  if (!isPrivilegedPluginFor('windowManager', expectedActivation.name)) invalid()
   const platform = options.platform as NodeJS.Platform
   const service = options.service as TrustedPluginWindowManagerService
   if (service.platform !== platform) invalid()
@@ -1387,7 +1385,7 @@ export function createPluginWindowManagerCapabilities(
 
   const definition: PluginHostCapabilityDefinition = Object.freeze<PluginHostCapabilityDefinition>({
     id: 'system.window-manager',
-    permission: 'system.shell',
+    permission: 'window.manage',
     timeoutMs: PLUGIN_WINDOW_MANAGER_TIMEOUT_MS,
     maxConcurrency: 1,
     callbackLifetime: 'transient',

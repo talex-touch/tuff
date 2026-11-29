@@ -35,7 +35,7 @@ import {
   recordWidgetFailure,
   recordWidgetSandboxEvidence
 } from './widget-diagnostics'
-import { PRIVILEGED_PLUGIN_NAMES } from '../../../../shared/privileged-plugins'
+import { TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES } from '../../../../shared/privileged-plugins'
 import {
   WIDGET_SANDBOX_AUDIT_MAX_ENTRIES,
   WIDGET_SANDBOX_QUOTA_MAX_CALLS,
@@ -58,7 +58,7 @@ export { getWidgetSandboxAuditLog } from './widget-sandbox-policy'
 const widgetRegistryLog = createRendererLogger('WidgetRegistry')
 const injectedStyles = new Map<string, HTMLStyleElement>()
 const activeWidgetTimers = new Map<string, { timeouts: Set<number>; intervals: Set<number> }>()
-const TRUSTED_IN_PROCESS_WIDGET_PLUGINS = new Set<string>(PRIVILEGED_PLUGIN_NAMES)
+const TRUSTED_IN_PROCESS_WIDGET_PLUGINS = new Set<string>(TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES)
 const widgetSetupStatePatchLogCache = new Set<string>()
 
 export function isTrustedInProcessWidgetPlugin(pluginName: string | undefined): boolean {

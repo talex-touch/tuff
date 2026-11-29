@@ -278,7 +278,8 @@ const routes: RouteRecordRaw[] = [
     meta: {
       index: 2,
       keepAlive: true,
-      keepAliveKey: STORE_ROUTE_CACHE_KEY
+      keepAliveKey: STORE_ROUTE_CACHE_KEY,
+      underSidebarBleed: true
     }
   },
   {
@@ -288,7 +289,8 @@ const routes: RouteRecordRaw[] = [
     meta: {
       index: 2,
       keepAlive: true,
-      keepAliveKey: STORE_ROUTE_CACHE_KEY
+      keepAliveKey: STORE_ROUTE_CACHE_KEY,
+      underSidebarBleed: true
     }
   },
   {
@@ -298,7 +300,8 @@ const routes: RouteRecordRaw[] = [
     meta: {
       index: 2,
       keepAlive: true,
-      keepAliveKey: STORE_ROUTE_CACHE_KEY
+      keepAliveKey: STORE_ROUTE_CACHE_KEY,
+      underSidebarBleed: true
     }
   },
   {
@@ -308,7 +311,8 @@ const routes: RouteRecordRaw[] = [
     meta: {
       index: 2,
       keepAlive: true,
-      keepAliveKey: STORE_ROUTE_CACHE_KEY
+      keepAliveKey: STORE_ROUTE_CACHE_KEY,
+      underSidebarBleed: true
     }
   },
   {
@@ -318,18 +322,20 @@ const routes: RouteRecordRaw[] = [
     meta: {
       index: 2,
       keepAlive: true,
-      keepAliveKey: STORE_ROUTE_CACHE_KEY
+      keepAliveKey: STORE_ROUTE_CACHE_KEY,
+      underSidebarBleed: true
     }
   },
   {
-    path: '/store/:id',
+    path: '/store/:id(.+)',
     name: '$I18n:router.storeDetail',
     component: withRouteComponentPerf('/store/:id', () => import('../views/base/Store.vue')),
     meta: {
       index: 2,
       parentRoute: '/store',
       keepAlive: true,
-      keepAliveKey: STORE_ROUTE_CACHE_KEY
+      keepAliveKey: STORE_ROUTE_CACHE_KEY,
+      underSidebarBleed: true
     }
   },
   {

@@ -1,57 +1,68 @@
 import type { Ref } from 'vue'
 import type { StorePluginListItem } from './useStoreData'
 import { computed, ref } from 'vue'
+import { normalizeStoreCategoryKey } from '~/components/store/store-card-badges'
 
-interface CategoryTag {
+export interface StoreCategoryTag {
   tag: string
   filter: string
   label?: string
+  count: number
+}
+
+const CATEGORY_KEY_MAP: Record<string, string> = {
+  utilities: 'store.categories.utilities',
+  productivity: 'store.categories.productivity',
+  development: 'store.categories.development',
+  design: 'store.categories.design',
+  media: 'store.categories.media',
+  writing: 'store.categories.writing',
+  dev: 'store.categories.dev',
+  creativity: 'store.categories.creativity',
+  ai: 'store.categories.ai',
+  automation: 'store.categories.automation',
+  communication: 'store.categories.communication',
+  analytics: 'store.categories.analytics',
+  education: 'store.categories.education',
+  finance: 'store.categories.finance'
 }
 
 /**
- * Composable for managing store categories
- * Handles category filtering and tag management
+ * Composable for managing store categories with normalized aliases and item counts.
  */
 export function useStoreCategories(plugins: Ref<StorePluginListItem[]>) {
   const tagInd = ref(0)
-  const tags = ref<CategoryTag[]>([{ tag: 'store.categories.all', filter: '' }])
+  const tags = ref<StoreCategoryTag[]>([{ tag: 'store.categories.all', filter: '', count: 0 }])
 
   const selectedTag = computed(() => tags.value[tagInd.value] ?? tags.value[0])
 
   function updateCategoryTags(): void {
-    const categories = Array.from(
-      new Set(
-        plugins.value
-          .map((plugin) => plugin.category)
-          .filter(
-            (category): category is string =>
-              typeof category === 'string' && category.trim().length > 0
-          )
-      )
-    )
+    const counts = new Map<string, { raw: string; count: number }>()
 
-    const base: CategoryTag[] = [{ tag: 'store.categories.all', filter: '' }]
-
-    for (const category of categories) {
-      const lower = category.toLowerCase()
-
-      // Map common category names to i18n keys
-      const categoryKeyMap: Record<string, string> = {
-        tools: 'store.categories.utilities',
-        productivity: 'store.categories.productivity',
-        development: 'store.categories.development',
-        design: 'store.categories.design',
-        media: 'store.categories.media',
-        writing: 'store.categories.writing',
-        dev: 'store.categories.dev'
+    for (const plugin of plugins.value) {
+      const raw = typeof plugin.category === 'string' ? plugin.category.trim() : ''
+      if (!raw) continue
+      const normalized = normalizeStoreCategoryKey(raw)
+      if (!normalized) continue
+      const existing = counts.get(normalized)
+      if (existing) {
+        existing.count += 1
+      } else {
+        counts.set(normalized, { raw, count: 1 })
       }
+    }
 
-      const tag = categoryKeyMap[lower] || ''
+    const base: StoreCategoryTag[] = [
+      { tag: 'store.categories.all', filter: '', count: plugins.value.length }
+    ]
 
+    for (const [normalized, info] of counts.entries()) {
+      const tag = CATEGORY_KEY_MAP[normalized] || ''
       base.push({
         tag,
-        filter: lower,
-        label: tag ? undefined : category
+        filter: normalized,
+        label: tag ? undefined : info.raw,
+        count: info.count
       })
     }
 

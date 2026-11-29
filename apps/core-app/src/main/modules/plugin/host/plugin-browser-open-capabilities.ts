@@ -4,7 +4,6 @@ import { isAuthoritativePluginContext } from '@talex-touch/utils/transport/secur
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { types as utilTypes } from 'node:util'
-import { isPrivilegedPluginFor } from '../../../../shared/privileged-plugins'
 import {
   PluginHostCapabilityError,
   type PluginHostCapabilityDefinition
@@ -956,7 +955,6 @@ export function createPluginBrowserOpenCapabilities(
     invalid()
   }
   const expectedActivation = snapshotActivation(options.activation)
-  if (!isPrivilegedPluginFor('browserOpen', expectedActivation.name)) invalid()
   const service = options.service as TrustedBrowserOpenService
   const listBrowsers = dataMethod<TrustedBrowserOpenService['list']>(service, 'list')
   const revalidateBrowser = dataMethod<TrustedBrowserOpenService['revalidate']>(
@@ -1219,7 +1217,7 @@ export function createPluginBrowserOpenCapabilities(
 
   const definition: PluginHostCapabilityDefinition = Object.freeze<PluginHostCapabilityDefinition>({
     id: 'system.browser-open',
-    permission: 'system.shell',
+    permission: 'system.browser-open',
     timeoutMs: PLUGIN_BROWSER_OPEN_TIMEOUT_MS,
     maxConcurrency: 2,
     callbackLifetime: 'transient',

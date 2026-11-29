@@ -70,6 +70,11 @@ export interface StorePluginManifestMeta {
   name?: string
   /** Declared plugin SDK marker (YYMMDD). */
   sdkapi?: number
+  /** Declared permission sets when catalog metadata exposes manifest permissions. */
+  permissions?: {
+    required?: string[]
+    optional?: string[]
+  }
 }
 
 export interface StorePlugin {

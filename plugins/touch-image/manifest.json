@@ -3,7 +3,7 @@
   "name": "touch-image",
   "version": "1.0.0",
   "author": "TalexTouch Team",
-  "sdkapi": 261011,
+  "sdkapi": 261130,
   "category": "utilities",
   "icon": {
     "type": "file",
@@ -12,13 +12,19 @@
   "description": "快速修改图片分辨率、压缩并转换为 PNG、WebP、JPEG 或 ICO",
   "main": "index.js",
   "permissions": {
-    "required": ["search.root-results", "fs.read", "fs.write"],
+    "required": [
+      "search.root-results",
+      "fs.read",
+      "fs.write",
+      "media.image-tools"
+    ],
     "optional": []
   },
   "permissionReasons": {
     "search.root-results": "将图片导出工具展示在 CoreBox 根搜索结果",
     "fs.read": "由宿主读取用户明确提供且经批准的图片输入",
-    "fs.write": "由宿主在用户确认后将转换结果保存到选定位置"
+    "fs.write": "由宿主在用户确认后将转换结果保存到选定位置",
+    "media.image-tools": "通过宿主有界渲染器转换已授权的本地图像格式"
   },
   "searchProviders": [
     {
@@ -30,7 +36,9 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 86,
-      "permissionScopes": ["root-results"],
+      "permissionScopes": [
+        "root-results"
+      ],
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true
@@ -78,7 +86,10 @@
       ],
       "push": true,
       "priority": 8,
-      "acceptedInputTypes": ["image", "files"],
+      "acceptedInputTypes": [
+        "image",
+        "files"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,

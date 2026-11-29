@@ -435,22 +435,9 @@ describe('system.hosts capability and fixed service', () => {
     await expect(h.registry.dispatch('system.hosts', { operation: 'read' })).resolves.toMatchObject(
       { status: 'ready' }
     )
-    expect(() =>
-      createPluginHostsCapabilities({
-        activation: { ...activation, name: 'not-hosts' },
-        resolveCurrentActivation: () => activation,
-        resolveHostGeneration: () => 7,
-        authorizeRead: () => true,
-        authorizeWrite: () => true,
-        authorizeShell: () => true,
-        watchReadPermissionRevoked: () => () => undefined,
-        watchWritePermissionRevoked: () => () => undefined,
-        watchShellPermissionRevoked: () => () => undefined,
-        service: serviceFor(data, async () => true)
-      })
-    ).toThrow(error('PLUGIN_HOST_CAPABILITY_INVALID_REQUEST'))
     const forged = issuePluginSecurityContext(activation, 'plugin-host', { hostGeneration: 7 })
     const definition = h.capability.definitions[0]!
+    expect(definition.permission).toBe('system.hosts')
     await expect(
       definition.invoke(
         { ...forged, identity: { ...forged.identity } } as PluginSecurityContext,

@@ -3,7 +3,7 @@
   "name": "touch-browser-data",
   "version": "1.0.0",
   "author": "TalexTouch Team",
-  "sdkapi": 261011,
+  "sdkapi": 261130,
   "category": "utilities",
   "icon": {
     "type": "file",
@@ -17,15 +17,24 @@
     "source": false
   },
   "permissions": {
-    "required": ["fs.read", "fs.index", "search.root-results"],
-    "optional": ["clipboard.write", "network.internet"]
+    "required": [
+      "fs.read",
+      "fs.index",
+      "search.root-results",
+      "system.browser-data"
+    ],
+    "optional": [
+      "clipboard.write",
+      "network.internet"
+    ]
   },
   "permissionReasons": {
     "fs.read": "只读扫描本机浏览器 Bookmarks JSON 文件与 History 数据库",
     "fs.index": "创建并清理临时只读 SQLite 副本，以受限窗口扫描浏览器历史并维护浏览器数据 indexed source 生命周期",
     "search.root-results": "将匹配到的浏览器书签与历史推送到 CoreBox 根搜索结果",
     "clipboard.write": "复制浏览器网址到剪贴板",
-    "network.internet": "使用默认浏览器打开本地浏览器网址"
+    "network.internet": "使用默认浏览器打开本地浏览器网址",
+    "system.browser-data": "扫描本地浏览器书签与历史记录数据（需 SDK 261130+ 高危授权）"
   },
   "indexedSources": [
     {
@@ -69,7 +78,10 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 60,
-      "permissionScopes": ["root-results", "browser-data"],
+      "permissionScopes": [
+        "root-results",
+        "browser-data"
+      ],
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true,
@@ -84,7 +96,10 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 61,
-      "permissionScopes": ["root-results", "browser-data"],
+      "permissionScopes": [
+        "root-results",
+        "browser-data"
+      ],
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true,
@@ -127,7 +142,9 @@
       ],
       "push": true,
       "priority": 8,
-      "acceptedInputTypes": ["text"],
+      "acceptedInputTypes": [
+        "text"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,

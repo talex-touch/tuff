@@ -442,7 +442,7 @@ onUnmounted(() => {
     transition: transform var(--tx-drawer-transition);
   }
 
-  &__surface {
+  &__panel > &__surface {
     position: absolute;
     inset: 0;
     z-index: -1;

@@ -57,7 +57,7 @@ function createHarness(
 ) {
   const initial = activation(options.generation ?? 1)
   let current = initial
-  const permissions = new Set(['fs.read', 'fs.write'])
+  const permissions = new Set(['fs.read', 'fs.write', 'fs.batch-rename'])
   const revokeWatchers = new Map<string, Set<() => void>>()
   const capability = createPluginBatchRenameFilesystemCapability({
     activation: initial,

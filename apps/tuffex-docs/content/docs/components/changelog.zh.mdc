@@ -13,11 +13,23 @@ verified: false
 
 | 项目 | 值 |
 |------|----|
-| 源码版本 | **0.9.8** |
-| 发布版本 | **0.9.8**（最近一次 npm 发布） |
+| 源码版本 | **0.9.9** |
+| 发布版本 | **0.9.9**（最近一次 npm 发布） |
 | 组件模块 | **197**：基础 99 · 进阶 61 · AI 37 |
 
 ## 版本更新历程
+
+### 0.9.9 版本（2026-11-29）
+
+修复 `TxDrawer` 背景表面在样式加载顺序变化时塌陷透明的问题，强化 `TxChoiceCard` 确认节拍、`TxProgressBar` 星芒锚点，并加固 `TxBaseSurface` / `TxCard` GPU 与水波纹稳定性。
+
+- **新增组件**：无
+- **主要更新组件**：base-surface、card、choice-card、drawer、progress-bar
+- **关键特性与修复**：
+  - **抽屉表面样式优先级修复（`TxDrawer`）**：将 `.tx-drawer__surface` 提升为 `.tx-drawer__panel > .tx-drawer__surface`，避免 `.tx-base-surface { position: relative }` 覆盖 `position: absolute; inset: 0` 导致抽屉背景高度塌陷透明。
+  - **选项确认节拍（`TxChoiceCard`）**：新增确认节拍动效反馈并完善减少动态效果降级逻辑。
+  - **进度条星芒定位（`TxProgressBar`）**：将星芒尖端锚定于裁切轨道之外并补齐减弱动效降级处理。
+  - **GPU 与水波纹稳定性加固（`TxBaseSurface` / `TxCard`）**：收紧表面合成层属性与水波纹生命周期清理，减少渲染闪烁。
 
 ### 0.9.8 版本（2026-11-28）
 

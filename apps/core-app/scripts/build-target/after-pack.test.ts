@@ -160,10 +160,15 @@ afterEach(async () => {
 })
 
 describe('verifyPackagedOfficialPluginSeeds', () => {
-  it('accepts every canonical official plugin seed in packaged Resources', async () => {
+  it('succeeds as a no-op by default when BUNDLED_PLUGIN_RELEASE_TARGETS is empty (SDK 261130 unbundled)', async () => {
+    const { context } = await createPackagedSeedFixture()
+    expect(() => verifyPackagedOfficialPluginSeeds(context)).not.toThrow()
+  })
+
+  it('accepts every canonical official plugin seed in packaged Resources when explicit targets are supplied', async () => {
     const { context, resourcesDir } = await createPackagedSeedFixture()
 
-    expect(() => verifyPackagedOfficialPluginSeeds(context)).not.toThrow()
+    expect(() => verifyPackagedOfficialPluginSeeds(context, officialPlugins)).not.toThrow()
     for (const { pluginName, version } of officialPlugins) {
       const manifest = JSON.parse(
         await fs.readFile(
@@ -180,7 +185,7 @@ describe('verifyPackagedOfficialPluginSeeds', () => {
     const plugin = officialPlugins.find(({ pluginName }) => pluginName === 'touch-orca')!
     await fs.rm(path.join(resourcesDir, 'bundled-plugins', plugin.pluginName, 'manifest.json'))
 
-    expect(() => verifyPackagedOfficialPluginSeeds(context)).toThrow(
+    expect(() => verifyPackagedOfficialPluginSeeds(context, officialPlugins)).toThrow(
       `Missing packaged official plugin seed: ${plugin.pluginName}`
     )
   })
@@ -193,7 +198,7 @@ describe('verifyPackagedOfficialPluginSeeds', () => {
       JSON.stringify({ name: plugin.packageName, version: '2.0.0' })
     )
 
-    expect(() => verifyPackagedOfficialPluginSeeds(context)).toThrow(
+    expect(() => verifyPackagedOfficialPluginSeeds(context, officialPlugins)).toThrow(
       `Official plugin seed mismatch for ${plugin.pluginName}`
     )
   })
@@ -211,7 +216,7 @@ describe('verifyPackagedOfficialPluginSeeds', () => {
     await fs.mkdir(path.dirname(nestedRuntimeArtifact), { recursive: true })
     await fs.writeFile(nestedRuntimeArtifact, 'stale build output')
 
-    expect(() => verifyPackagedOfficialPluginSeeds(context)).toThrow(
+    expect(() => verifyPackagedOfficialPluginSeeds(context, officialPlugins)).toThrow(
       /Official plugin seed contains generated package artifacts for touch-intelligence: dist/
     )
   })
@@ -223,7 +228,7 @@ describe('verifyPackagedOfficialPluginSeeds', () => {
       'stale archive'
     )
 
-    expect(() => verifyPackagedOfficialPluginSeeds(context)).toThrow(
+    expect(() => verifyPackagedOfficialPluginSeeds(context, officialPlugins)).toThrow(
       /Official plugin seed contains generated package artifacts for touch-translation: stale\.tpex/
     )
   })

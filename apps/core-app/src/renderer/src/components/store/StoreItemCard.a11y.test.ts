@@ -86,4 +86,45 @@ describe('the store card is reachable without a mouse', () => {
 
     expect(wrapper.emitted('open')).toBeUndefined()
   })
+
+  it('过滤 verified / official / official-scope 冗余标签并用 TxStatusBadge 展示分类与已安装状态', async () => {
+    const wrapper = mount(StoreItemCard, {
+      props: {
+        item: {
+          id: 'npm:@talex-touch/touch-ai-sessions',
+          name: 'touch-ai-sessions',
+          version: '1.0.0',
+          category: 'npm',
+          official: true,
+          metadata: { badges: ['official', 'verified', 'official-scope', 'npm'] }
+        } as never,
+        isInstalled: true,
+        hasUpgrade: false
+      },
+      global: {
+        stubs: {
+          TxPopover: { template: '<div><slot name="reference" /></div>' },
+          StoreIcon: true,
+          StoreInstallButton: {
+            template: '<button class="install-stub">Install</button>'
+          }
+        },
+        directives: { sharedElement: {} }
+      }
+    })
+
+    const badgeTexts = wrapper.findAll('.tx-status-badge__text').map((el) => el.text())
+    expect(badgeTexts).toContain('npm')
+    expect(badgeTexts).toContain('store.installed')
+    expect(badgeTexts).not.toContain('verified')
+    expect(badgeTexts).not.toContain('official')
+    expect(badgeTexts).not.toContain('official-scope')
+    expect(wrapper.find('.install-stub').exists()).toBe(false)
+
+    // Clicking the passive TxStatusBadge bubbles to the card and opens the detail dialog.
+    await wrapper.get('.StoreItemCard-StatusBadge').trigger('click')
+    const emitted = wrapper.emitted('open')
+    expect(emitted).toHaveLength(1)
+    expect(emitted?.[0]?.[0]).toBeInstanceOf(HTMLElement)
+  })
 })

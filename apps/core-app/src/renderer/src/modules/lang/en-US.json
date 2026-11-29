@@ -3760,6 +3760,8 @@
     "searchPlaceholder": "Search plugins",
     "unnamedItem": "Unnamed plugin",
     "noDescription": "No description yet",
+    "noPluginsFound": "No plugins found",
+    "tryDifferentSearch": "Try a different keyword or adjust your filters.",
     "sourceCount": "{count} source | {count} sources",
     "loading": "Loading official plugins...",
     "refresh": "Refresh",
@@ -3885,7 +3887,49 @@
       "productivity": "Productivity"
     },
     "clientManaged": "Updated with Tuff",
+    "clientManagedShort": "Built-in",
     "clientManagedHint": "This built-in plugin is managed by Tuff and cannot be installed or upgraded separately from the store. Update the Tuff client instead.",
+    "viewAll": "See all",
+    "details": "Details",
+    "allSources": "All sources",
+    "sourceLabel": "Source",
+    "sort": {
+      "label": "Sort",
+      "default": "Featured",
+      "popular": "Popular",
+      "latest": "Latest",
+      "name": "Name"
+    },
+    "discover": {
+      "title": "Discover",
+      "featured": "Today's Pick",
+      "editorsPick": "Editors' Choice",
+      "trendingNow": "Trending Now",
+      "essentials": "Essentials",
+      "pluginsWeLove": "Plugins We Love",
+      "getStarted": "Get Started",
+      "productivityBoost": "Productivity Boost",
+      "tryThesePlugins": "New to Tuff? Try these plugins.",
+      "loveRightNow": "Plugins We Love Right Now",
+      "scrollLeft": "Scroll left",
+      "scrollRight": "Scroll right",
+      "topOfficial": "Top Picks",
+      "recentlyUpdated": "Recently Updated",
+      "officialSub": "Official",
+      "communitySub": "Community",
+      "downloadsLabel": "Installs",
+      "categoryLabel": "Category",
+      "versionLabel": "Version",
+      "sourceLabel": "Source",
+      "moreSourcesTitle": "{count} more community source available | {count} more community sources available",
+      "moreSourcesDesc": "Enable NPM or GitHub sources to discover more official-scope and community plugins.",
+      "manageSources": "Manage sources",
+      "quickInstallLabel": "Install directly",
+      "quickInstallPlaceholder": "npm package, GitHub repo (github:owner/repo), or package URL",
+      "quickInstallSubmit": "Install",
+      "quickInstallSuccess": "Installation started",
+      "quickInstallFailed": "Install request failed"
+    },
     "detailDialog": {
       "author": "Author",
       "version": "Version",
@@ -4376,6 +4420,14 @@
           "execute": {
             "name": "Execute Files",
             "desc": "Run executable files or scripts"
+          },
+          "vscode-projects": {
+            "name": "VS Code Recent Projects",
+            "desc": "Read recent VS Code project metadata and open host-issued targets"
+          },
+          "batch-rename": {
+            "name": "Batch Rename Files",
+            "desc": "Rename files in a user-chosen directory (requires SDK 261130+ high-risk approval)"
           }
         },
         "clipboard": {
@@ -4422,6 +4474,40 @@
           "shortcut": {
             "name": "Global Shortcuts",
             "desc": "Register system-wide global shortcuts"
+          },
+          "browser-open": {
+            "name": "Open URL in Chosen Browser",
+            "desc": "Detect installed browsers and open web URLs in a selected browser"
+          },
+          "orca": {
+            "name": "Orca Integration",
+            "desc": "Read bounded Orca status summaries and launch the Orca application"
+          },
+          "hosts": {
+            "name": "Edit System Hosts File",
+            "desc": "Read and atomically update the OS hosts file (requires SDK 261130+ high-risk approval)"
+          },
+          "actions": {
+            "basic": {
+              "name": "Basic System Controls",
+              "desc": "Run everyday system actions such as screen lock, mute, and settings (requires SDK 261130+ high-risk approval)"
+            },
+            "advanced": {
+              "name": "Advanced System Controls",
+              "desc": "Run destructive system actions such as shutdown and restart (requires SDK 261130+ high-risk approval)"
+            }
+          },
+          "browser-data": {
+            "name": "Read Browser Data",
+            "desc": "Scan local browser profile data and bookmarks (requires SDK 261130+ high-risk approval)"
+          },
+          "workspace-scripts": {
+            "name": "Run Workspace Scripts",
+            "desc": "List and execute scripts in a chosen workspace directory (requires SDK 261130+ high-risk approval)"
+          },
+          "snipaste": {
+            "name": "Screenshot Helper Process",
+            "desc": "Spawn and track the external screenshot helper process (requires SDK 261130+ high-risk approval)"
           }
         },
         "intelligence": {
@@ -4440,6 +4526,10 @@
           "context": {
             "name": "Intelligence Context",
             "desc": "Run Intelligence requests in Context sessions that use conversation history, saved memories and retrieved context"
+          },
+          "sessions": {
+            "name": "Local AI Session Index",
+            "desc": "Read sanitized local AI session metadata for search and citation"
           }
         },
         "voice": {
@@ -4466,6 +4556,14 @@
           "capture": {
             "name": "Screen Capture",
             "desc": "Capture screen content"
+          },
+          "manage": {
+            "name": "OS Window Management",
+            "desc": "Enumerate, focus, resize, or close OS windows (requires SDK 261130+ high-risk approval)"
+          },
+          "presets": {
+            "name": "Window Layout Presets",
+            "desc": "Apply saved OS window geometry presets (requires SDK 261130+ high-risk approval)"
           }
         },
         "search": {
@@ -4478,6 +4576,10 @@
           "read": {
             "name": "Read Media",
             "desc": "Read media metadata and thumbnails"
+          },
+          "image-tools": {
+            "name": "Host Image Processing",
+            "desc": "Convert approved local image files through the bounded host renderer"
           }
         },
         "i18n": {
@@ -4500,6 +4602,10 @@
           "read": {
             "name": "Read Account",
             "desc": "Read your profile (including email), plan and usage, see when you sign in or out, and open the sign-in and account pages"
+          },
+          "cloud-publish": {
+            "name": "Publish Cloud Content Packs",
+            "desc": "Publish snippet packs to Tuff Nexus signed with your account credentials"
           }
         }
       },

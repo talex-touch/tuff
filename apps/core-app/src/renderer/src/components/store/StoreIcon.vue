@@ -16,10 +16,27 @@ interface StoreIconProps {
     metadata?: Record<string, unknown>
   }
   size?: number
+  /** Outer square container size in px (defaults to 56 when omitted). */
+  boxSize?: number
   viewTransitionName?: string
 }
 
 const props = defineProps<StoreIconProps>()
+
+const containerStyle = computed(() => {
+  const style: Record<string, string | undefined> = {
+    viewTransitionName: props.viewTransitionName
+  }
+  if (typeof props.boxSize === 'number' && props.boxSize > 0) {
+    style.width = `${props.boxSize}px`
+    style.height = `${props.boxSize}px`
+    style.borderRadius = `${Math.max(7, Math.round(props.boxSize * 0.27))}px`
+    style.fontSize = `${props.size ?? Math.round(props.boxSize * 0.54)}px`
+  } else if (props.size) {
+    style.fontSize = `${props.size}px`
+  }
+  return style
+})
 const failedIconUrl = ref('')
 const hydratedSvgDataUrl = ref('')
 const hydratingSvgUrl = ref('')
@@ -157,14 +174,7 @@ function handleIconError(): void {
 </script>
 
 <template>
-  <div
-    class="store-icon"
-    :style="{
-      viewTransitionName,
-      fontSize: size ? `${size}px` : undefined
-    }"
-    @error.capture="handleIconError"
-  >
+  <div class="store-icon" :style="containerStyle" @error.capture="handleIconError">
     <TuffIcon :colorful="shouldPreserveIconColor" :icon="tuffIcon" />
   </div>
 </template>
@@ -177,16 +187,11 @@ function handleIconError(): void {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--tx-fill-color-light, #eef1f5) 88%, var(--tx-bg-color, #fff)),
-    color-mix(in srgb, var(--tx-fill-color-lighter, #f5f7fa) 72%, var(--tx-bg-color, #fff))
-  );
-  border-radius: 16px;
-  border: 1px solid rgba(var(--tx-color-primary-rgb), 0.18);
-  transition: all 0.25s ease;
+  background: var(--tx-fill-color-lighter);
+  border-radius: 14px;
+  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter);
   font-size: 30px;
-  color: var(--tx-text-color, currentColor);
-  --icon-color: var(--tx-text-color, currentColor);
+  color: var(--tx-text-color-primary, currentColor);
+  --icon-color: var(--tx-text-color-primary, currentColor);
 }
 </style>

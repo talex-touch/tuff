@@ -118,25 +118,27 @@ describe('plugin host child workspace scripts facade', () => {
     runtime.shutdown()
   })
 
-  it('does not project the facade for another plugin (even at sdkapi 261011) or without the declaration', async () => {
-    for (const input of [
-      payload('module.exports={onInit(){return typeof plugin.workspaceScripts}}', 'touch-snipaste'),
+  it('projects the facade only when process.workspace-scripts is declared by the host', async () => {
+    const declaredExternal = loadPluginPrelude(
       payload(
         'module.exports={onInit(){return typeof plugin.workspaceScripts}}',
         'community-external-plugin',
         true,
-        261011
-      ),
+        261130
+      )
+    )
+    await expect(declaredExternal.callLifecycle('onInit', []).promise).resolves.toBe('object')
+    declaredExternal.shutdown()
+
+    const undeclared = loadPluginPrelude(
       payload(
         'module.exports={onInit(){return typeof plugin.workspaceScripts}}',
         'touch-workspace-scripts',
         false,
-        261011
+        261130
       )
-    ]) {
-      const runtime = loadPluginPrelude(input)
-      await expect(runtime.callLifecycle('onInit', []).promise).resolves.toBe('undefined')
-      runtime.shutdown()
-    }
+    )
+    await expect(undeclared.callLifecycle('onInit', []).promise).resolves.toBe('undefined')
+    undeclared.shutdown()
   })
 })

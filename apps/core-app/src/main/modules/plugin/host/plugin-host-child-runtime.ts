@@ -1379,43 +1379,23 @@ const CONTEXT_BOOTSTRAP = String.raw`
     hasIntelligenceContextInvokeFacade ||
     hasIntelligenceContextStreamFacade
   const hasSnipasteFacade = hasDeclaredCapability('process.spawn')
-  const hasWorkspaceScriptsFacade =
-    snapshot.manifest.name === ${JSON.stringify(privilegedPluginFor('workspaceScripts'))} &&
-    hasDeclaredCapability('process.workspace-scripts')
+  const hasWorkspaceScriptsFacade = hasDeclaredCapability('process.workspace-scripts')
   const hasSystemFacade = hasDeclaredCapability('system.invoke')
-  const hasBrowserDataFacade =
-    snapshot.manifest.name === ${JSON.stringify(privilegedPluginFor('browserData'))} &&
-    hasDeclaredCapability('browser-data.scan')
-  const hasBrowserOpenFacade =
-    snapshot.manifest.name === ${JSON.stringify(privilegedPluginFor('browserOpen'))} &&
-    hasDeclaredCapability('system.browser-open')
-  const hasWindowPresetFacade =
-    snapshot.manifest.name === ${JSON.stringify(privilegedPluginFor('windowPresets'))} &&
-    hasDeclaredCapability('system.window-presets')
-  const hasWindowManagerFacade =
-    snapshot.manifest.name === ${JSON.stringify(privilegedPluginFor('windowManager'))} &&
-    hasDeclaredCapability('system.window-manager')
-  const hasHostsFacade =
-    snapshot.manifest.name === ${JSON.stringify(privilegedPluginFor('hosts'))} &&
-    hasDeclaredCapability('system.hosts')
-  const hasVscodeProjectsFacade =
-    snapshot.manifest.name === ${JSON.stringify(privilegedPluginFor('vscodeProjects'))} &&
-    hasDeclaredCapability('filesystem.vscode-projects')
-  const hasOrcaFacade =
-    snapshot.manifest.name === ${JSON.stringify(privilegedPluginFor('orca'))} &&
-    hasDeclaredCapability('orchestration.orca')
-  const hasAiSessionsFacade =
-    snapshot.manifest.name === ${JSON.stringify(privilegedPluginFor('aiSessions'))} &&
-    hasDeclaredCapability('intelligence.sessions')
-  const hasImageToolsFacade =
-    snapshot.manifest.name === ${JSON.stringify(privilegedPluginFor('imageTools'))} &&
-    hasDeclaredCapability('media.image-tools')
+  const hasBrowserDataFacade = hasDeclaredCapability('browser-data.scan')
+  const hasBrowserOpenFacade = hasDeclaredCapability('system.browser-open')
+  const hasWindowPresetFacade = hasDeclaredCapability('system.window-presets')
+  const hasWindowManagerFacade = hasDeclaredCapability('system.window-manager')
+  const hasHostsFacade = hasDeclaredCapability('system.hosts')
+  const hasVscodeProjectsFacade = hasDeclaredCapability('filesystem.vscode-projects')
+  const hasOrcaFacade = hasDeclaredCapability('orchestration.orca')
+  const hasAiSessionsFacade = hasDeclaredCapability('intelligence.sessions')
+  const hasImageToolsFacade = hasDeclaredCapability('media.image-tools')
   const hidesRawHostCapabilities =
-    hasDeclaredCapability('system.hosts') ||
-    hasDeclaredCapability('filesystem.vscode-projects') ||
-    hasDeclaredCapability('orchestration.orca') ||
-    hasDeclaredCapability('intelligence.sessions') ||
-    hasDeclaredCapability('media.image-tools') ||
+    hasHostsFacade ||
+    hasVscodeProjectsFacade ||
+    hasOrcaFacade ||
+    hasAiSessionsFacade ||
+    hasImageToolsFacade ||
     snapshot.manifest.name === ${JSON.stringify(privilegedPluginFor('hosts'))} ||
     snapshot.manifest.name === ${JSON.stringify(privilegedPluginFor('vscodeProjects'))} ||
     snapshot.manifest.name === ${JSON.stringify(privilegedPluginFor('orca'))} ||

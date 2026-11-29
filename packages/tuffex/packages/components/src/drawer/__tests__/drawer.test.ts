@@ -457,6 +457,39 @@ describe('txDrawer', () => {
     }
   })
 
+  it('keeps the drawer backdrop surface selector more specific than .tx-base-surface', async () => {
+    const css = shippedDrawerCss()
+    const ruleMatch = css.match(/([^\n{}]*\.tx-drawer__surface[^\n{}]*)\{([^}]*)\}/)
+    expect(ruleMatch).not.toBeNull()
+
+    const selector = ruleMatch![1]!.trim()
+    const body = ruleMatch![2]!
+    const classCount = (selector.match(/\.[\w-]+/g) || []).length
+
+    // `.tx-base-surface` sits at (0,1,0) and sets `position: relative`. When bundled after
+    // `TxDrawer`, a single-class `.tx-drawer__surface` rule loses on cascade order and collapses
+    // the backdrop surface to 0px height. Two classes (`>= 2`) guarantee `position: absolute`
+    // wins regardless of stylesheet order.
+    expect(classCount).toBeGreaterThanOrEqual(2)
+    expect(body).toMatch(/position:\s*absolute/)
+    expect(body).toMatch(/inset:\s*0/)
+
+    const wrapper = mount(TxDrawer, {
+      props: {
+        visible: true,
+        direction: 'right',
+      },
+      attachTo: document.body,
+    })
+
+    await nextTick()
+    const surface = document.body.querySelector<HTMLElement>('.tx-drawer__surface')!
+    expect(surface).not.toBeNull()
+    expect(surface.matches(selector)).toBe(true)
+
+    wrapper.unmount()
+  })
+
   it('defers slot content until first open and keeps it mounted across close', async () => {
     // Gating content on `visible` alone would tear it down mid-close - dropping the panel's
     // contents while it is still sliding out - and would re-run child `setup` on every reopen.

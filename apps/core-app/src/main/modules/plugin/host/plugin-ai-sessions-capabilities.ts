@@ -6,7 +6,6 @@ import {
   PluginHostCapabilityError,
   type PluginHostCapabilityDefinition
 } from './plugin-host-capabilities'
-import { isPrivilegedPluginFor } from '../../../../shared/privileged-plugins'
 import { hasControlCharacter } from './plugin-host-text-validation'
 
 export type PluginAiSessionsPlatform =
@@ -363,7 +362,6 @@ export function createPluginAiSessionsCapabilities(
     if (typeof options[key] !== 'function' || utilTypes.isProxy(options[key])) invalid()
   }
   const expected = snapshotActivation(options.activation)
-  if (!isPrivilegedPluginFor('aiSessions', expected.name)) invalid()
   const list = serviceMethod<TrustedPluginAiSessionsService['list']>(options.service, 'list')
   const disposers: Array<() => void> = []
   const controllers = new Set<AbortController>()
@@ -433,7 +431,7 @@ export function createPluginAiSessionsCapabilities(
     PluginAiSessionsSnapshot
   > = Object.freeze({
     id: 'intelligence.sessions',
-    permission: 'intelligence.basic',
+    permission: 'intelligence.sessions',
     timeoutMs: 30_000,
     maxConcurrency: 2,
     callbackLifetime: 'transient',

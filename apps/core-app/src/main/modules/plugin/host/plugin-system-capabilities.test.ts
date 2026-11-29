@@ -61,6 +61,7 @@ function createHarness(
     process?: PluginSystemActionProcess
     start?: (actionId: PluginSystemActionId) => PluginSystemActionProcess
     activation?: PluginActivationIdentity
+    allowedTiers?: readonly ('basic' | 'advanced')[]
     platform?: NodeJS.Platform
     showMainWindow?: (
       activation: PluginActivationIdentity,
@@ -86,6 +87,9 @@ function createHarness(
   const system = createPluginSystemActionCapabilities({
     activation: expectedActivation,
     platform: options.platform ?? 'darwin',
+    allowedTiers:
+      options.allowedTiers ??
+      (expectedActivation.name === 'touch-system-actions' ? ['advanced'] : ['basic']),
     resolveCurrentActivation: () => current,
     resolveHostGeneration: () => options.hostGeneration ?? 7,
     executor,

@@ -7,7 +7,6 @@ import {
   PluginHostCapabilityError,
   type PluginHostCapabilityDefinition
 } from './plugin-host-capabilities'
-import { isPrivilegedPluginFor } from '../../../../shared/privileged-plugins'
 
 export const PLUGIN_SNIPASTE_ACTION_IDS = Object.freeze([
   'launch',
@@ -587,7 +586,6 @@ export function createPluginSnipasteProcessCapability(
     invalid()
   }
   const expectedActivation = snapshotActivation(options.activation)
-  if (!isPrivilegedPluginFor('snipasteProcess', expectedActivation.name)) invalid()
   const platform = options.platform as NodeJS.Platform
   const resolveCurrentActivation =
     options.resolveCurrentActivation as PluginSnipasteProcessCapabilityOptions['resolveCurrentActivation']
@@ -710,7 +708,7 @@ export function createPluginSnipasteProcessCapability(
 
   const definition: PluginHostCapabilityDefinition = Object.freeze<PluginHostCapabilityDefinition>({
     id: 'process.spawn',
-    permission: 'system.shell',
+    permission: 'system.snipaste',
     timeoutMs: PLUGIN_SNIPASTE_PROCESS_TIMEOUT_MS,
     maxConcurrency: 1,
     callbackLifetime: 'transient',

@@ -159,7 +159,10 @@ const { dockHost: rightSidebarDockHost } = useShellRightSidebar()
 
 function resolveSidePanelAvailableWidth(): number | undefined {
   if (!props.browserLanding && rightSidebarDockHost.value) {
-    const mainWidth = pageRef.value?.closest<HTMLElement>('.AppShell-Main')?.clientWidth ?? 0
+    const mainWidth =
+      pageRef.value?.closest<HTMLElement>('.AppShell-View')?.clientWidth ??
+      pageRef.value?.closest<HTMLElement>('.AppShell-Main')?.clientWidth ??
+      0
     const rightWidth = rightSidebarDockHost.value.clientWidth
     const combined = mainWidth + rightWidth
     if (combined > 0) return combined

@@ -11,7 +11,6 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 import { types as utilTypes } from 'node:util'
-import { isPrivilegedPluginFor } from '../../../../shared/privileged-plugins'
 import {
   PluginHostCapabilityError,
   type PluginHostCapabilityDefinition
@@ -1022,7 +1021,6 @@ export function createPluginWorkspaceScriptCapabilities(
     invalid()
   }
   const expectedActivation = snapshotActivation(options.activation)
-  if (!isPrivilegedPluginFor('workspaceScripts', expectedActivation.name)) invalid()
   const resolveCurrentActivation =
     options.resolveCurrentActivation as PluginWorkspaceScriptCapabilitiesOptions['resolveCurrentActivation']
   const resolveHostGeneration =
@@ -1297,7 +1295,7 @@ export function createPluginWorkspaceScriptCapabilities(
 
   const definition: PluginHostCapabilityDefinition = Object.freeze<PluginHostCapabilityDefinition>({
     id: 'process.workspace-scripts',
-    permission: 'fs.read',
+    permission: 'system.workspace-scripts',
     timeoutMs: PLUGIN_WORKSPACE_SCRIPT_TIMEOUT_MS,
     maxConcurrency: 1,
     callbackLifetime: 'transient',
