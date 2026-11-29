@@ -123,7 +123,7 @@ function loadPersistedState(): {
   browserTabBindings: Record<string, BrowserTabScopeBinding>
 } {
   const fallback = {
-    lastScope: BROWSER_SCOPE_KEY,
+    lastScope: TEMPORARY_SPACE_KEY,
     spaceTabs: {} as Record<string, SpaceWorkspaceTab[]>,
     browserTabBindings: {} as Record<string, BrowserTabScopeBinding>
   }
@@ -199,10 +199,9 @@ function loadPersistedState(): {
     }
 
     const lastScope =
-      typeof parsed.lastScope === 'string' &&
-      (parsed.lastScope === BROWSER_SCOPE_KEY || isSpaceScopeKey(parsed.lastScope))
+      typeof parsed.lastScope === 'string' && isSpaceScopeKey(parsed.lastScope)
         ? parsed.lastScope
-        : BROWSER_SCOPE_KEY
+        : TEMPORARY_SPACE_KEY
 
     return { lastScope, spaceTabs, browserTabBindings }
   } catch {
@@ -245,10 +244,24 @@ function setSpaceList(spaceKey: string, tabs: SpaceWorkspaceTab[]): void {
 }
 
 export function setLastWorkspaceScope(scopeKey: string): void {
-  if (scopeKey !== BROWSER_SCOPE_KEY && !isSpaceScopeKey(scopeKey)) return
+  if (!isSpaceScopeKey(scopeKey)) return
   if (lastWorkspaceScope.value === scopeKey) return
   lastWorkspaceScope.value = scopeKey
   persistState()
+}
+
+export function resolvePreferredSpaceKey(activeProjectId?: string | null): string {
+  if (isSpaceScopeKey(lastWorkspaceScope.value)) {
+    if (
+      lastWorkspaceScope.value === TEMPORARY_SPACE_KEY &&
+      typeof activeProjectId === 'string' &&
+      activeProjectId.trim()
+    ) {
+      return projectSpaceKey(activeProjectId)
+    }
+    return lastWorkspaceScope.value
+  }
+  return projectSpaceKey(activeProjectId)
 }
 
 export function getSpaceTabs(spaceKey: string): SpaceWorkspaceTab[] {
@@ -744,7 +757,7 @@ export function reorderSpaceTab(
 }
 
 export function resetShellWorkspaceTabsForTests(): void {
-  lastWorkspaceScope.value = BROWSER_SCOPE_KEY
+  lastWorkspaceScope.value = TEMPORARY_SPACE_KEY
   spaceTabsMap.value = {}
   browserTabBindings.value = {}
   dismissedHerdrTabsByScope.value = {}

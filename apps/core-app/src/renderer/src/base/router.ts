@@ -208,7 +208,7 @@ const HomePageRouteComponent = withRouteComponentPerf(
 const routes: RouteRecordRaw[] = [
   {
     path: '/',
-    redirect: APP_SURFACE_ROUTES.browser
+    redirect: APP_SURFACE_ROUTES.home
   },
   {
     path: APP_SURFACE_ROUTES.browser,

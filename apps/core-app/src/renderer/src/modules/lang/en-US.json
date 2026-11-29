@@ -8027,7 +8027,7 @@
       "desc": "Experimental capabilities in development or Beta, turned off by default with zero impact on everyday experience.",
       "browserWorkspace": {
         "title": "Modern Browser Workspace",
-        "desc": "Enable the WebContentsView-based modern browser workspace with tabs, frameless viewport, and fast navigation. Turning it off keeps the classic launcher layout without a sidebar icon."
+        "desc": "Enable the WebContentsView-based modern browser workspace with Space-scoped web tabs, frameless viewport, and fast navigation. Turning it off hides the top tab strip and built-in browser, keeping the classic launcher layout."
       },
       "herdrRuntime": {
         "title": "herdr-core persistent terminal & task runtime",

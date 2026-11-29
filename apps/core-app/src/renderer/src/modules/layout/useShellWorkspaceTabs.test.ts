@@ -27,11 +27,14 @@ import {
   reorderSpaceTab,
   resetShellWorkspaceTabsForTests,
   resolveBrowserTabSpaceKey,
+  resolvePreferredSpaceKey,
   setLastHerdrAddressForGroup,
+  setLastWorkspaceScope,
   spaceBrowserTabId,
   syncBrowserTabsWithSpaces,
   syncHerdrProjectTabs,
-  TEMPORARY_SPACE_KEY
+  TEMPORARY_SPACE_KEY,
+  useShellWorkspaceTabs
 } from './useShellWorkspaceTabs'
 
 describe('useShellWorkspaceTabs', () => {
@@ -202,5 +205,20 @@ describe('useShellWorkspaceTabs', () => {
 
     closeHerdrTabEverywhere('t87')
     expect(getSpaceTabs(singSpace).map((t) => t.id)).toEqual([herdrTabId('t85'), herdrTabId('t96')])
+  })
+
+  it('defaults workspace scope to a Space, ignores standalone browser scope, and prefers active project Space', () => {
+    const { lastWorkspaceScope } = useShellWorkspaceTabs()
+    expect(lastWorkspaceScope.value).toBe(TEMPORARY_SPACE_KEY)
+    expect(resolvePreferredSpaceKey(null)).toBe(TEMPORARY_SPACE_KEY)
+    expect(resolvePreferredSpaceKey('proj-active')).toBe('space:project:proj-active')
+
+    setLastWorkspaceScope(BROWSER_SCOPE_KEY)
+    expect(lastWorkspaceScope.value).toBe(TEMPORARY_SPACE_KEY)
+
+    const projectScope = projectSpaceKey('proj-pinned')
+    setLastWorkspaceScope(projectScope)
+    expect(lastWorkspaceScope.value).toBe(projectScope)
+    expect(resolvePreferredSpaceKey('proj-other')).toBe(projectScope)
   })
 })

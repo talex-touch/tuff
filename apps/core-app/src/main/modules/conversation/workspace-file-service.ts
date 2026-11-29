@@ -15,8 +15,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BrowserWindow, dialog, shell } from 'electron'
-import { getProject } from '../project/project-store'
-import { peekConversationWorkspaceRoot } from '../local-ai-cli/workspace-root'
+import { getProject, listProjects } from '../project/project-store'
+import {
+  getTemporarySpacesRoot,
+  peekConversationWorkspaceRoot
+} from '../local-ai-cli/workspace-root'
 import { getConversation } from './conversation-store'
 import { PathLockRegistry, writeFileAtomically } from './file-review-fs'
 
@@ -235,8 +238,15 @@ const BLOCKED_HOME_SUBPATHS = [
 const approvedPickedPaths = new Set<string>()
 const workspaceWriteLocks = new PathLockRegistry()
 
+export interface WorkspaceConversationRootContext {
+  isProject: boolean
+  root: string | null
+}
+
 export interface WorkspaceFileServicePorts {
   resolveConversationRoot?: (conversationId: string) => Promise<string | null>
+  resolveConversationContext?: (conversationId: string) => Promise<WorkspaceConversationRootContext>
+  listProjectRoots?: () => Promise<string[]>
   allowedRoots?: string[]
   openDialog?: typeof dialog.showOpenDialog
   openPath?: (target: string) => Promise<string>
@@ -292,6 +302,28 @@ function isLaunchableBundleDir(targetPath: string): boolean {
   return Boolean(ext && LAUNCHABLE_BUNDLE_EXTENSIONS.has(ext))
 }
 
+async function defaultResolveConversationContext(
+  conversationId: string
+): Promise<WorkspaceConversationRootContext> {
+  const conversation = await getConversation(conversationId).catch(() => null)
+  if (conversation?.projectId) {
+    const project = await getProject(conversation.projectId).catch(() => null)
+    return { isProject: true, root: project?.rootPath ?? null }
+  }
+  const root = await peekConversationWorkspaceRoot(conversationId).catch(() => null)
+  return { isProject: false, root }
+}
+
+async function defaultResolveConversationRoot(conversationId: string): Promise<string | null> {
+  const ctx = await defaultResolveConversationContext(conversationId)
+  return ctx.root
+}
+
+async function defaultListProjectRoots(): Promise<string[]> {
+  const projects = await listProjects().catch(() => [])
+  return projects.filter((project) => !project.archived && project.rootPath).map((p) => p.rootPath)
+}
+
 async function resolveAllowedRoots(
   conversationId: string | null | undefined,
   ports: WorkspaceFileServicePorts
@@ -301,9 +333,25 @@ async function resolveAllowedRoots(
     roots.push(...ports.allowedRoots)
   }
   if (conversationId) {
-    const rootResolver = ports.resolveConversationRoot ?? defaultResolveConversationRoot
-    const root = await rootResolver(conversationId)
-    if (root) roots.push(root)
+    if (ports.resolveConversationRoot) {
+      const root = await ports.resolveConversationRoot(conversationId)
+      if (root) roots.push(root)
+    } else {
+      const resolveContext = ports.resolveConversationContext ?? defaultResolveConversationContext
+      const ctx = await resolveContext(conversationId)
+      if (ctx.root) roots.push(ctx.root)
+      // All non-project conversations share the Temporary Space (`tuff-spaces`), so forked or
+      // sibling temporary conversations and persisted Space tabs can access files across it.
+      if (!ctx.isProject) {
+        roots.push(getTemporarySpacesRoot())
+      }
+    }
+  } else if (!ports.allowedRoots?.length && !ports.resolveConversationRoot) {
+    // Blank Space tabs (conversationId is null) and tuff://preview without conversationId can still
+    // view/edit files inside Tuff's managed Temporary Spaces and active registered project roots.
+    roots.push(getTemporarySpacesRoot())
+    const listRoots = ports.listProjectRoots ?? defaultListProjectRoots
+    roots.push(...(await listRoots()))
   }
   return roots
 }
@@ -337,15 +385,6 @@ function normalizeInputPath(raw: string): string {
   return trimmed
 }
 
-async function defaultResolveConversationRoot(conversationId: string): Promise<string | null> {
-  const conversation = await getConversation(conversationId).catch(() => null)
-  if (conversation?.projectId) {
-    const project = await getProject(conversation.projectId).catch(() => null)
-    if (project?.rootPath) return project.rootPath
-  }
-  return await peekConversationWorkspaceRoot(conversationId)
-}
-
 async function resolveTargetPath(
   rawPath: string,
   conversationId: string | null | undefined,
@@ -360,7 +399,11 @@ async function resolveTargetPath(
     return path.resolve(path.join(home, normalized.slice(1)))
   }
   if (conversationId) {
-    const rootResolver = ports.resolveConversationRoot ?? defaultResolveConversationRoot
+    const rootResolver =
+      ports.resolveConversationRoot ??
+      (ports.resolveConversationContext
+        ? async (id: string) => (await ports.resolveConversationContext!(id)).root
+        : defaultResolveConversationRoot)
     const root = await rootResolver(conversationId)
     if (root) {
       return path.resolve(root, normalized)

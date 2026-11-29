@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setTemporarySpaceBase } from '../local-ai-cli/workspace-root'
 import {
   isBlockedSensitivePath,
   isExecutableFilePath,
@@ -21,6 +22,7 @@ async function makeTempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  setTemporarySpaceBase(null)
   vi.restoreAllMocks()
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })))
 })
@@ -359,5 +361,92 @@ describe('workspace-file-service', () => {
 
     expect(result.size).toBe(Buffer.byteLength(ourContent, 'utf-8'))
     expect(result.mtimeMs).toBeLessThan(futureTimeMs - 10_000)
+  })
+
+  it('allows forked or sibling temporary-space conversations and blank space previews to access files under tuff-spaces while blocking escapes and project crossover', async () => {
+    const tempBase = await makeTempDir()
+    setTemporarySpaceBase(tempBase)
+    const sourceSpace = path.join(tempBase, 'tuff-spaces', 'conv-source')
+    await fs.mkdir(sourceSpace, { recursive: true })
+    const docPath = path.join(sourceSpace, '无名.md')
+    await fs.writeFile(docPath, '# 无名\n\n星光不动。\n', 'utf-8')
+
+    // Outside file next to tuff-spaces must remain blocked.
+    const outsideFile = path.join(tempBase, 'outside.md')
+    await fs.writeFile(outsideFile, 'outside', 'utf-8')
+
+    // Symlink inside tuff-spaces pointing outside must remain blocked.
+    const escapeLink = path.join(sourceSpace, 'escape-link.md')
+    if (process.platform !== 'win32') {
+      await fs.symlink(outsideFile, escapeLink)
+    }
+
+    // Forked / sibling conversation in Temporary Space (its own directory may not even exist yet).
+    const readFromFork = await readWorkspaceFile({
+      path: docPath,
+      conversationId: 'conv-forked'
+    })
+    expect(readFromFork.kind).toBe('text')
+    expect(readFromFork.name).toBe('无名.md')
+    expect(readFromFork.text).toContain('星光不动')
+
+    const writtenFromFork = await writeWorkspaceFile({
+      path: docPath,
+      content: '# 无名\n\n扩写后的正文。\n',
+      conversationId: 'conv-forked',
+      expectedMtimeMs: readFromFork.mtimeMs
+    })
+    expect(writtenFromFork.size).toBeGreaterThan(0)
+
+    const openPath = vi.fn(async () => '')
+    const openRes = await openWorkspaceFileExternal(
+      { path: docPath, conversationId: 'conv-forked' },
+      { openPath, showItemInFolder: vi.fn() }
+    )
+    expect(openRes).toEqual({ opened: true })
+    expect(openPath).toHaveBeenCalledOnce()
+
+    // Blank Temporary Space / tuff://preview without conversationId can also read tuff-spaces files
+    // and active registered project roots, while rejecting unregistered directories.
+    const readWithoutConv = await readWorkspaceFile({ path: docPath, conversationId: null })
+    expect(readWithoutConv.kind).toBe('text')
+    expect(readWithoutConv.text).toContain('扩写后的正文')
+
+    const registeredProject = await makeTempDir()
+    const projectFile = path.join(registeredProject, 'README.md')
+    await fs.writeFile(projectFile, '# Project\n', 'utf-8')
+    const readProjectWithoutConv = await readWorkspaceFile(
+      { path: projectFile, conversationId: null },
+      { listProjectRoots: async () => [registeredProject] }
+    )
+    expect(readProjectWithoutConv.kind).toBe('text')
+    expect(readProjectWithoutConv.text).toBe('# Project\n')
+
+    // Escaping tuff-spaces directly or via symlink remains forbidden.
+    await expect(
+      readWorkspaceFile({ path: outsideFile, conversationId: 'conv-forked' })
+    ).rejects.toThrow('WORKSPACE_FILE_FORBIDDEN')
+    await expect(
+      readWorkspaceFile(
+        { path: outsideFile, conversationId: null },
+        { listProjectRoots: async () => [registeredProject] }
+      )
+    ).rejects.toThrow('WORKSPACE_FILE_FORBIDDEN')
+    if (process.platform !== 'win32') {
+      await expect(
+        readWorkspaceFile({ path: escapeLink, conversationId: 'conv-forked' })
+      ).rejects.toThrow('WORKSPACE_FILE_FORBIDDEN')
+    }
+
+    // A conversation bound to a specific project must stay confined to that project root.
+    const projectRoot = await makeTempDir()
+    await expect(
+      readWorkspaceFile(
+        { path: docPath, conversationId: 'conv-project' },
+        {
+          resolveConversationContext: async () => ({ isProject: true, root: projectRoot })
+        }
+      )
+    ).rejects.toThrow('WORKSPACE_FILE_FORBIDDEN')
   })
 })
