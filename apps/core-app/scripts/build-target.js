@@ -551,8 +551,9 @@ function build() {
     console.log(`Setting BUILD_TARGET=${normalizedTarget}, BUILD_ARCH=${effectiveArch}`)
     verifyMacFileEventsBackend(normalizedTarget)
 
+    let officialPluginBuildOrder = []
     if (BUNDLED_PLUGIN_BUILD_TARGETS.length > 0) {
-      const officialPluginBuildOrder = buildOfficialPluginPackages({ projectRoot, workspaceRoot })
+      officialPluginBuildOrder = buildOfficialPluginPackages({ projectRoot, workspaceRoot })
       console.log(
         `[build-target] Built official plugin toolchain and packages: ${officialPluginBuildOrder.join(', ')}`
       )
