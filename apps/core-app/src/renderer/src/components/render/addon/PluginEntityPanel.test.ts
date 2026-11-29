@@ -264,6 +264,61 @@ describe('installed plugin inspection pane', () => {
     expect(wrapper.get('.tx-markdown-stub').text()).toBe('# Touch Notes\n\nHello')
   })
 
+  it('invalidates cached README when the same plugin snapshot is replaced and allows mouse selection in README body', async () => {
+    transportState.send.mockResolvedValueOnce({ readme: '# v1 README' })
+    wrapper = mount(PluginEntityPanel, {
+      props: {
+        item: entityItem({
+          name: 'touch-image',
+          displayName: 'touch-image',
+          version: '1.0.0',
+          hasReadme: true
+        })
+      }
+    })
+
+    await wrapper.get('[data-tab-trigger="readme"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.tx-markdown-stub').text()).toBe('# v1 README')
+
+    // Mouse-down inside README body keeps default selection behavior; tab trigger keeps preventDefault.
+    const readmeEvent = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    wrapper.get('.PluginEntityPanel-ReadmeBody').element.dispatchEvent(readmeEvent)
+    expect(readmeEvent.defaultPrevented).toBe(false)
+
+    const tabEvent = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    wrapper.get('[data-tab-trigger="features"]').element.dispatchEvent(tabEvent)
+    expect(tabEvent.defaultPrevented).toBe(true)
+
+    // Reloading the same plugin while on the README tab immediately fetches the updated README.
+    const reloadFetch = Promise.withResolvers<{ readme: string }>()
+    transportState.send.mockReturnValueOnce(reloadFetch.promise)
+    await wrapper.setProps({
+      item: entityItem({
+        name: 'touch-image',
+        displayName: 'touch-image',
+        version: '1.0.1',
+        hasReadme: true
+      })
+    })
+    expect(transportState.send).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.tx-skeleton-stub').exists()).toBe(true)
+
+    // A second snapshot replacement before the first reload finishes drops the stale response.
+    transportState.send.mockResolvedValueOnce({ readme: '# v1.0.2 README' })
+    await wrapper.setProps({
+      item: entityItem({
+        name: 'touch-image',
+        displayName: 'touch-image',
+        version: '1.0.2',
+        hasReadme: true
+      })
+    })
+    reloadFetch.resolve({ readme: '# Stale v1.0.1 README' })
+    await flushPromises()
+    expect(wrapper.get('.tx-markdown-stub').text()).toBe('# v1.0.2 README')
+  })
+
   it('draws no panel for a malformed IPC snapshot', () => {
     const item = entityItem()
     item.meta!.extension!.pluginEntity = {

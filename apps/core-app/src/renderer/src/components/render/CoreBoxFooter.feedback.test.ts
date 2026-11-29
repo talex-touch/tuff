@@ -360,6 +360,16 @@ describe('CoreBox footer feedback', () => {
     expect(wrapper.emitted('primaryAction')).toHaveLength(1)
     expect(wrapper.emitted('openActions')).toHaveLength(1)
 
+    // Measurement row mirrors TxButton markup for primary/meta hints while staying out of tab order.
+    const measuredPrimary = wrapper.get('.FooterHintMeasure [data-hint-id="primary"]')
+    const measuredMeta = wrapper.get('.FooterHintMeasure [data-hint-id="meta"]')
+    expect(measuredPrimary.element.tagName).toBe('BUTTON')
+    expect(measuredPrimary.classes()).toContain('FooterHintButton')
+    expect(measuredPrimary.attributes('tabindex')).toBe('-1')
+    expect(measuredMeta.element.tagName).toBe('BUTTON')
+    expect(measuredMeta.classes()).toContain('FooterHintButton')
+    expect(measuredMeta.attributes('tabindex')).toBe('-1')
+
     wrapper.unmount()
   })
 })
@@ -417,6 +427,7 @@ describe('CoreBox footer on screen', () => {
     await nextTick()
     expect(host.onScreen()).toBe(false)
     expect(host.slidIn()).toBe(false)
+    expect(host.wrapper.get('.CoreBoxFooter').attributes('inert')).toBeDefined()
 
     showCoreBoxFooterFeedback('已复制')
     await nextTick()

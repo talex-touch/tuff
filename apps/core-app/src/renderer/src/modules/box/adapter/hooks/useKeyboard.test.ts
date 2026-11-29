@@ -1417,3 +1417,85 @@ describe('useKeyboard focus scroll', () => {
     expect(scrollTo).not.toHaveBeenCalled()
   })
 })
+
+describe('useKeyboard footer control focus and activation', () => {
+  beforeEach(() => {
+    vi.stubGlobal('requestAnimationFrame', () => 0)
+  })
+
+  afterEach(() => {
+    activeGridKeyboardHarness?.cleanup()
+    activeGridKeyboardHarness = undefined
+    document.body.classList.remove('core-box')
+    document.body.replaceChildren()
+    vi.unstubAllGlobals()
+  })
+
+  function mountVisibleFooter(options: { errorFeedback?: boolean } = {}): HTMLButtonElement {
+    const footer = document.createElement('div')
+    footer.className = options.errorFeedback
+      ? 'CoreBoxFooter display is-error-feedback'
+      : 'CoreBoxFooter display'
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = 'Action'
+    footer.appendChild(button)
+    document.body.appendChild(footer)
+    return button
+  }
+
+  it('lets a focused footer button own Enter instead of executing the selected result', () => {
+    const button = mountVisibleFooter()
+    activeGridKeyboardHarness = mountGridKeyboardHarness(0, undefined, null, [ACTION_FILE_ITEM])
+
+    button.focus()
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' })
+    button.dispatchEvent(event)
+
+    expect(activeGridKeyboardHarness.handleExecute).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it('preserves Tab autocomplete on first press and allows Tab traversal into footer controls afterward', () => {
+    mountVisibleFooter()
+    const searchVal = ref('rep')
+    activeGridKeyboardHarness = mountGridKeyboardHarness(0, undefined, null, [ACTION_FILE_ITEM], {
+      searchVal
+    })
+
+    const completeEvent = dispatchGridKey('Tab')
+    expect(searchVal.value).toBe('report.pdf')
+    expect(completeEvent.defaultPrevented).toBe(true)
+
+    const traverseEvent = dispatchGridKey('Tab')
+    expect(traverseEvent.defaultPrevented).toBe(false)
+  })
+
+  it('allows Tab from the input straight into error-feedback controls and keeps Tab unintercepted while focused in the footer', () => {
+    const button = mountVisibleFooter({ errorFeedback: true })
+    const searchVal = ref('rep')
+    activeGridKeyboardHarness = mountGridKeyboardHarness(0, undefined, null, [ACTION_FILE_ITEM], {
+      searchVal
+    })
+
+    const errorTab = dispatchGridKey('Tab')
+    expect(errorTab.defaultPrevented).toBe(false)
+    expect(searchVal.value).toBe('rep')
+
+    button.focus()
+    const focusedTab = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Tab' })
+    button.dispatchEvent(focusedTab)
+    expect(focusedTab.defaultPrevented).toBe(false)
+    expect(searchVal.value).toBe('rep')
+  })
+
+  it('keeps Tab prevented when no completion and no focusable footer controls are on screen', () => {
+    const searchVal = ref('report.pdf')
+    activeGridKeyboardHarness = mountGridKeyboardHarness(0, undefined, null, [ACTION_FILE_ITEM], {
+      searchVal
+    })
+
+    const tabEvent = dispatchGridKey('Tab')
+    expect(tabEvent.defaultPrevented).toBe(true)
+  })
+})

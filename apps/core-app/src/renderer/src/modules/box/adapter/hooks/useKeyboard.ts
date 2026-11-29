@@ -483,6 +483,40 @@ function serializeKeyEvent(event: KeyboardEvent): ForwardedKeyEvent {
   }
 }
 
+const COREBOX_INTERACTIVE_CONTROL_SELECTOR =
+  '.CoreBoxFooter button, .CoreBoxFooter [role="button"], .PluginEntityPanel button, .PluginEntityPanel [role="tab"]'
+
+function resolveFocusedCoreBoxControl(event: KeyboardEvent): HTMLElement | null {
+  const candidate =
+    event.target instanceof Element &&
+    event.target !== document.body &&
+    event.target !== document.documentElement
+      ? event.target
+      : document.activeElement instanceof Element
+        ? document.activeElement
+        : null
+  if (!candidate) return null
+  return candidate.closest<HTMLElement>(COREBOX_INTERACTIVE_CONTROL_SELECTOR)
+}
+
+function hasFocusableCoreBoxControls(): boolean {
+  const footer = document.querySelector<HTMLElement>('.CoreBoxFooter.display')
+  if (
+    footer &&
+    !footer.hasAttribute('inert') &&
+    footer.querySelector(
+      'button:not([disabled]):not([tabindex="-1"]), [role="button"]:not([aria-disabled="true"]):not([tabindex="-1"])'
+    )
+  ) {
+    return true
+  }
+  return Boolean(
+    document.querySelector(
+      '.PluginEntityPanel button:not([disabled]):not([tabindex="-1"]), .PluginEntityPanel [role="tab"]:not([tabindex="-1"])'
+    )
+  )
+}
+
 export function useKeyboard(
   boxOptions: IBoxOptions,
   res: Ref<TuffItem[]>,
@@ -777,8 +811,10 @@ export function useKeyboard(
       return
     }
 
+    const focusedControl = resolveFocusedCoreBoxControl(event)
+
     const focusedItem = res.value[boxOptions.focus]
-    if (!uiMode && shouldSubmitActivePluginFeature(event)) {
+    if (!uiMode && !focusedControl && shouldSubmitActivePluginFeature(event)) {
       handleExecute(getActivePluginFeatureItem())
       event.preventDefault()
       return
@@ -835,11 +871,19 @@ export function useKeyboard(
       if (event.isComposing || event.keyCode === 229) {
         return
       }
+      // Let a focused footer or plugin-panel button/tab handle its own Enter activation instead
+      // of also executing the selected search result.
+      if (focusedControl) {
+        return
+      }
       select.value = boxOptions.focus
       const target = res.value[boxOptions.focus]
 
       handleExecute(target)
     } else if (event.key === 'ArrowDown') {
+      if (focusedControl?.closest('.CoreBoxFooter')) {
+        inputEl.value?.focus()
+      }
       const isGrid = boxOptions.layout?.mode === 'grid'
       const cols = resolveVisibleGridColumns(boxOptions)
       const sections = boxOptions.layout?.sections
@@ -860,6 +904,9 @@ export function useKeyboard(
       }
       event.preventDefault()
     } else if (event.key === 'ArrowUp') {
+      if (focusedControl?.closest('.CoreBoxFooter')) {
+        inputEl.value?.focus()
+      }
       const isGrid = boxOptions.layout?.mode === 'grid'
       const cols = resolveVisibleGridColumns(boxOptions)
       const sections = boxOptions.layout?.sections
@@ -921,11 +968,26 @@ export function useKeyboard(
         return
       }
     } else if (event.key === 'Tab') {
-      if (res.value[boxOptions.focus]) {
-        const completion =
-          res.value[boxOptions.focus].render.completion ??
-          res.value[boxOptions.focus].render.basic?.title ??
-          ''
+      // Focus is already on an interactive footer or plugin-panel control: let Tab / Shift+Tab
+      // move focus natively instead of overwriting the search query with a completion.
+      if (focusedControl) {
+        return
+      }
+
+      const errorFeedbackVisible = Boolean(
+        document.querySelector('.CoreBoxFooter.display.is-error-feedback')
+      )
+      const currentItem = res.value[boxOptions.focus]
+      const completion = currentItem
+        ? (currentItem.render?.completion ?? currentItem.render?.basic?.title ?? '')
+        : ''
+      const canComplete =
+        !event.shiftKey &&
+        !errorFeedbackVisible &&
+        Boolean(completion) &&
+        searchVal.value !== completion
+
+      if (canComplete) {
         searchVal.value = completion
 
         if (inputEl.value) {
@@ -933,7 +995,16 @@ export function useKeyboard(
             inputEl.value!.setSelectionRange(completion.length, completion.length)
           })
         }
+        event.preventDefault()
+        return
       }
+
+      // No pending input completion (or Shift+Tab / active error feedback): allow Tab to reach
+      // visible footer or plugin-panel buttons rather than trapping focus in the input.
+      if (hasFocusableCoreBoxControls()) {
+        return
+      }
+
       event.preventDefault()
     } else {
       const flowShortcut = resolveCoreBoxFlowShortcutFromBindings(

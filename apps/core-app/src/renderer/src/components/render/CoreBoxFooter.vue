@@ -9,7 +9,7 @@ import { normalizeCoreBoxQuickSelectAction } from '@talex-touch/utils/common/sto
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
 import { useDebounce, useElementSize, useResizeObserver } from '@vueuse/core'
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DefaultIcon from '~/assets/svg/EmptyAppPlaceholder.svg'
 import { useFileIndexMonitor } from '~/composables/useFileIndexMonitor'
@@ -273,6 +273,13 @@ function measureHints(): void {
   hintWidths.value = widths
 }
 useResizeObserver(hintMeasure, measureHints)
+watch(
+  [candidateHints, () => props.pluginPaneVisible],
+  () => {
+    void nextTick(measureHints)
+  },
+  { flush: 'post' }
+)
 
 const hintDropOrder = computed<FooterHintId[]>(() => {
   if (props.sidePaneVisible) return ['quick', 'meta', 'primary']
@@ -315,6 +322,7 @@ function handleFeedbackAction(): void {
 <template>
   <div
     ref="footerRoot"
+    :inert="!onScreen || undefined"
     :class="{
       display: onScreen,
       'is-error-feedback': isErrorFeedback,
@@ -474,12 +482,39 @@ function handleFeedbackAction(): void {
       </TransitionGroup>
     </div>
 
-    <!-- Every candidate hint, laid out out of sight so `keyHints` knows what fits. -->
+    <!-- Every candidate hint, laid out out of sight with the same markup as the visible branch so
+         `keyHints` measures button padding accurately. -->
     <div ref="hintMeasure" class="FooterHintMeasure" aria-hidden="true">
-      <div v-for="hint in candidateHints" :key="hint.id" :data-hint-id="hint.id" class="FooterHint">
-        <TxKbd size="sm" class="HintKey">{{ hint.key }}</TxKbd>
-        <span class="HintLabel">{{ hint.label }}</span>
-      </div>
+      <template v-for="hint in candidateHints" :key="hint.id">
+        <TxButton
+          v-if="hint.id === 'primary'"
+          size="sm"
+          :variant="pluginPaneVisible ? 'primary' : 'ghost'"
+          :data-hint-id="hint.id"
+          class="FooterHint FooterHintButton"
+          tabindex="-1"
+        >
+          <span class="HintLabel">{{ hint.label }}</span>
+          <TxKbd size="sm" :tone="pluginPaneVisible ? 'primary' : 'default'" class="HintKey">
+            {{ hint.key }}
+          </TxKbd>
+        </TxButton>
+        <TxButton
+          v-else-if="hint.id === 'meta'"
+          size="sm"
+          :variant="pluginPaneVisible ? 'secondary' : 'ghost'"
+          :data-hint-id="hint.id"
+          class="FooterHint FooterHintButton"
+          tabindex="-1"
+        >
+          <span class="HintLabel">{{ hint.label }}</span>
+          <TxKbd size="sm" class="HintKey">{{ hint.key }}</TxKbd>
+        </TxButton>
+        <div v-else :data-hint-id="hint.id" class="FooterHint">
+          <TxKbd size="sm" class="HintKey">{{ hint.key }}</TxKbd>
+          <span class="HintLabel">{{ hint.label }}</span>
+        </div>
+      </template>
     </div>
   </div>
 </template>
@@ -694,6 +729,11 @@ function handleFeedbackAction(): void {
 }
 
 .CoreBoxFooter {
+  :deep(button:focus-visible) {
+    outline: 2px solid var(--tx-color-primary);
+    outline-offset: 1px;
+  }
+
   &.display {
     transform: translateY(0%);
 

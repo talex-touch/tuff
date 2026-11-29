@@ -885,8 +885,10 @@ function handlePreviewOpen(): void {
 const pluginEntityActionPending = ref(false)
 
 /** A management step on the plugin the pane shows, through the same path as its ⌘K row. */
-async function handlePluginEntityAction(actionId: PluginEntityActionId): Promise<void> {
-  const item = addonItem.value ?? activeItem.value
+async function handlePluginEntityAction(
+  actionId: PluginEntityActionId,
+  item: TuffItem | undefined = addonItem.value ?? activeItem.value
+): Promise<void> {
   if (!item || pluginEntityActionPending.value) return
   pluginEntityActionPending.value = true
   try {
@@ -903,7 +905,7 @@ function handleFooterPrimaryAction(): void {
   if (addonType.value === 'plugin' && readPluginEntitySnapshot(target)) {
     const snapshot = readPluginEntitySnapshot(target)
     if (snapshot && snapshot.primaryAction !== 'plugin-entity:run-feature') {
-      void handlePluginEntityAction(snapshot.primaryAction)
+      void handlePluginEntityAction(snapshot.primaryAction, target)
       return
     }
   }
@@ -1205,6 +1207,30 @@ function getCanvasAreaStyle(area: CoreBoxCanvasArea): Record<string, string> | u
     gridRow: `${item.y + 1} / span ${item.h}`
   }
 }
+
+/**
+ * Places the unified footer inside `.CoreBoxRes`'s canvas grid when canvas layout is active.
+ * A canvas preset without an explicit `footer` item still spans the full grid width rather than
+ * hiding the footer or collapsing it into a single narrow auto-placed column.
+ */
+const footerCanvasStyle = computed((): Record<string, string> | undefined => {
+  if (!isCanvasLayout.value) {
+    return undefined
+  }
+
+  const item = canvasAreaMap.value.get('footer')
+  if (!item) {
+    return { gridColumn: '1 / -1' }
+  }
+  if (item.visible === false) {
+    return { display: 'none' }
+  }
+
+  return {
+    gridColumn: `${item.x + 1} / span ${item.w}`,
+    gridRow: `${item.y + 1} / span ${item.h}`
+  }
+})
 
 const wrapperStyle = computed<Record<string, string>>(() => {
   const style: Record<string, string> = {
@@ -1512,13 +1538,14 @@ const customCss = computed(() => {
           :plugin-pane-visible="addonType === 'plugin' && !isWidgetMode"
           :plugin-action-pending="pluginEntityActionPending"
           :animated="shouldAnimate()"
+          :style="footerCanvasStyle"
           :class="[
             'CoreBoxFooter-Sticky',
             { 'CoreBoxFooter-Canvas': isCanvasLayout, 'CoreBoxFooter-Widget': isWidgetMode }
           ]"
           @primary-action="handleFooterPrimaryAction"
           @open-actions="handleFooterOpenActions"
-          @plugin-action="handlePluginEntityAction"
+          @plugin-action="handlePluginEntityAction($event, widgetItemToRender ?? activeItem)"
         />
       </template>
     </div>

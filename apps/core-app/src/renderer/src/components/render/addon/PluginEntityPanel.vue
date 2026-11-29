@@ -124,15 +124,23 @@ async function loadReadme(pluginName: string): Promise<void> {
   }
 }
 
-watch(
-  () => entity.value?.name,
-  () => {
-    readmeRequestVersion += 1
+watch(entity, (next, prev) => {
+  const samePlugin = Boolean(next?.name && next.name === prev?.name)
+  readmeRequestVersion += 1
+  readmeState.value = 'idle'
+  readmeContent.value = ''
+  if (!samePlugin) {
     activeTab.value = 'features'
-    readmeState.value = 'idle'
-    readmeContent.value = ''
+    return
   }
-)
+  if (activeTab.value === 'readme') {
+    if (!next?.hasReadme) {
+      activeTab.value = 'features'
+    } else {
+      void loadReadme(next.name)
+    }
+  }
+})
 
 watch(
   () => [activeTab.value, entity.value?.name, hasReadme.value] as const,
@@ -155,6 +163,16 @@ function featureTitle(name: string): string {
 function handleFeatureClick(featureItem: TuffItem | undefined): void {
   if (!featureItem) return
   emit('runFeature', featureItem)
+}
+
+/**
+ * Keep search-input focus when clicking tab triggers or feature cards, while leaving mouse events
+ * inside the README untouched so users can drag-select and copy documentation or commands.
+ */
+function handleTabsMouseDown(event: MouseEvent): void {
+  const target = event.target instanceof Element ? event.target : null
+  if (target?.closest('.PluginEntityPanel-ReadmeBody')) return
+  event.preventDefault()
 }
 </script>
 
@@ -209,7 +227,7 @@ function handleFeatureClick(featureItem: TuffItem | undefined): void {
       </TxAlert>
     </div>
 
-    <div class="PluginEntityPanel-Tabs" @mousedown.prevent>
+    <div class="PluginEntityPanel-Tabs" @mousedown="handleTabsMouseDown">
       <TxTabs
         v-model="activeTab"
         placement="top"
@@ -330,6 +348,9 @@ function handleFeatureClick(featureItem: TuffItem | undefined): void {
   gap: 10px;
   padding: 16px 18px 10px;
   flex-shrink: 0;
+  max-height: 45%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .PluginEntityPanel-Header {
