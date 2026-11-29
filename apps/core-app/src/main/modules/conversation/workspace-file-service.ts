@@ -246,6 +246,7 @@ export interface WorkspaceConversationRootContext {
 export interface WorkspaceFileServicePorts {
   resolveConversationRoot?: (conversationId: string) => Promise<string | null>
   resolveConversationContext?: (conversationId: string) => Promise<WorkspaceConversationRootContext>
+  getConversation?: (conversationId: string) => Promise<{ projectId?: string | null } | null>
   listProjectRoots?: () => Promise<string[]>
   allowedRoots?: string[]
   openDialog?: typeof dialog.showOpenDialog
@@ -303,9 +304,12 @@ function isLaunchableBundleDir(targetPath: string): boolean {
 }
 
 async function defaultResolveConversationContext(
-  conversationId: string
+  conversationId: string,
+  lookupConversation: NonNullable<WorkspaceFileServicePorts['getConversation']> = getConversation
 ): Promise<WorkspaceConversationRootContext> {
-  const conversation = await getConversation(conversationId).catch(() => null)
+  // Keep lookup failures distinct from missing/temporary conversations so a DB error on a
+  // project conversation never falls through to authorize the shared `tuff-spaces` root.
+  const conversation = await lookupConversation(conversationId)
   if (conversation?.projectId) {
     const project = await getProject(conversation.projectId).catch(() => null)
     return { isProject: true, root: project?.rootPath ?? null }
@@ -314,9 +318,17 @@ async function defaultResolveConversationContext(
   return { isProject: false, root }
 }
 
-async function defaultResolveConversationRoot(conversationId: string): Promise<string | null> {
-  const ctx = await defaultResolveConversationContext(conversationId)
-  return ctx.root
+async function resolveConversationRootForPorts(
+  conversationId: string,
+  ports: WorkspaceFileServicePorts
+): Promise<string | null> {
+  if (ports.resolveConversationRoot) {
+    return ports.resolveConversationRoot(conversationId)
+  }
+  if (ports.resolveConversationContext) {
+    return (await ports.resolveConversationContext(conversationId)).root
+  }
+  return (await defaultResolveConversationContext(conversationId, ports.getConversation)).root
 }
 
 async function defaultListProjectRoots(): Promise<string[]> {
@@ -337,7 +349,9 @@ async function resolveAllowedRoots(
       const root = await ports.resolveConversationRoot(conversationId)
       if (root) roots.push(root)
     } else {
-      const resolveContext = ports.resolveConversationContext ?? defaultResolveConversationContext
+      const resolveContext =
+        ports.resolveConversationContext ??
+        ((id: string) => defaultResolveConversationContext(id, ports.getConversation))
       const ctx = await resolveContext(conversationId)
       if (ctx.root) roots.push(ctx.root)
       // All non-project conversations share the Temporary Space (`tuff-spaces`), so forked or
@@ -399,12 +413,7 @@ async function resolveTargetPath(
     return path.resolve(path.join(home, normalized.slice(1)))
   }
   if (conversationId) {
-    const rootResolver =
-      ports.resolveConversationRoot ??
-      (ports.resolveConversationContext
-        ? async (id: string) => (await ports.resolveConversationContext!(id)).root
-        : defaultResolveConversationRoot)
-    const root = await rootResolver(conversationId)
+    const root = await resolveConversationRootForPorts(conversationId, ports)
     if (root) {
       return path.resolve(root, normalized)
     }
@@ -703,8 +712,9 @@ export async function pickWorkspaceFile(
 ): Promise<WorkspacePickFileResult> {
   let defaultPath = request?.defaultPath?.trim()
   if (!defaultPath && request?.conversationId) {
-    const rootResolver = ports.resolveConversationRoot ?? defaultResolveConversationRoot
-    defaultPath = (await rootResolver(request.conversationId)) ?? undefined
+    defaultPath =
+      (await resolveConversationRootForPorts(request.conversationId, ports).catch(() => null)) ??
+      undefined
   }
   if (defaultPath) {
     const exists = await fs
