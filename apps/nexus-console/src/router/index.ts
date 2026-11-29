@@ -20,7 +20,11 @@ export const consoleRoutes: RouteRecordRaw[] = [
   },
   {
     path: '/login',
-    redirect: '/sign-in',
+    redirect: to => ({ path: '/sign-in', query: to.query }),
+  },
+  {
+    path: '/sign-up',
+    redirect: to => ({ path: '/sign-in', query: to.query }),
   },
   {
     path: '/sign-in',

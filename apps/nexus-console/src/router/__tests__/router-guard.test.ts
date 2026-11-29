@@ -76,11 +76,35 @@ describe('console router guards & route inventory', () => {
     expect(router.currentRoute.value.path).toBe('/dashboard/devices')
   })
 
+  it('preserves redirect_url and state query params across /login and /sign-up aliases', async () => {
+    setSessionUserForTest(null)
+    const router = createConsoleRouter(createMemoryHistory())
+
+    for (const alias of ['/login', '/sign-up']) {
+      await router.push(`${alias}?redirect_url=%2Fdevice-auth%3Fcode%3D570962e36ded&state=abc123`)
+      await router.isReady()
+
+      expect(router.currentRoute.value.path).toBe('/sign-in')
+      expect(router.currentRoute.value.query.redirect_url).toBe('/device-auth?code=570962e36ded')
+      expect(router.currentRoute.value.query.state).toBe('abc123')
+    }
+
+    setSessionUserForTest(USER_ACCOUNT)
+    const signedInRouter = createConsoleRouter(createMemoryHistory())
+    await signedInRouter.push('/sign-up?redirect_url=%2Fdevice-auth%3Fcode%3D570962e36ded&state=abc123')
+    await signedInRouter.isReady()
+
+    expect(signedInRouter.currentRoute.value.path).toBe('/device-auth')
+    expect(signedInRouter.currentRoute.value.query.code).toBe('570962e36ded')
+  })
+
   it('sanitizes open redirects and auth-loop targets', () => {
     expect(resolveSafeRedirectUrl('https://evil.example/steal')).toBe('/dashboard')
     expect(resolveSafeRedirectUrl('//evil.example/steal')).toBe('/dashboard')
     expect(resolveSafeRedirectUrl('/\\evil.example')).toBe('/dashboard')
     expect(resolveSafeRedirectUrl('/sign-in?foo=1')).toBe('/dashboard')
+    expect(resolveSafeRedirectUrl('/sign-up?foo=1')).toBe('/dashboard')
+    expect(resolveSafeRedirectUrl('/login?foo=1')).toBe('/dashboard')
     expect(resolveSafeRedirectUrl('/verify?token=abc')).toBe('/dashboard')
     expect(resolveSafeRedirectUrl('/device-auth?code=1234')).toBe('/device-auth?code=1234')
   })

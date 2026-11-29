@@ -5,9 +5,9 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch 
 import { toastHostRequestedEvent } from '~/constants'
 import {
   buildCanonicalWebUrl,
-  hasExplicitLocalePrefix,
   resolveLocaleFromPath,
   ROOT_LOCALE_AUTO_REDIRECT_SCRIPT,
+  shouldEmitRootLocaleRedirect,
   toLocalizedWebPath,
 } from '~/utils/web-route'
 
@@ -18,7 +18,7 @@ const route = useRoute()
 const { locale } = useI18n()
 
 const routeLocale = computed(() => resolveLocaleFromPath(route.path))
-const isUnprefixedRoute = computed(() => !hasExplicitLocalePrefix(route.path))
+const isUnprefixedRoute = computed(() => shouldEmitRootLocaleRedirect(route.path))
 const searchOpen = useState<boolean>('tuff-web-search-open', () => false)
 const searchMounted = ref(false)
 const toastMounted = ref(false)

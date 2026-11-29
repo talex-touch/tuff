@@ -1,4 +1,4 @@
-const AUTH_LOOP_PREFIXES = ['/sign-in', '/login', '/verify']
+const AUTH_LOOP_PREFIXES = ['/sign-in', '/sign-up', '/login', '/verify']
 
 /**
  * Validates a post-auth redirect target so it is strictly a safe same-origin
