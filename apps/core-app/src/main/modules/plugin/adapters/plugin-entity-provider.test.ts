@@ -227,6 +227,17 @@ describe('installed plugin provider', () => {
     })
   })
 
+  it('exposes hasReadme without embedding the markdown body in search snapshots', async () => {
+    plugin('with-doc', PluginStatus.ENABLED, { readme: '# Notes\n\nDetails' })
+    plugin('without-doc', PluginStatus.ENABLED, { readme: '   ' })
+    const result = await rows(new PluginEntityProvider())
+    const withDoc = result.find((item) => item.id.endsWith(':with-doc'))!
+    const withoutDoc = result.find((item) => item.id.endsWith(':without-doc'))!
+    expect(readPluginEntitySnapshot(withDoc)?.hasReadme).toBe(true)
+    expect(readPluginEntitySnapshot(withoutDoc)?.hasReadme).toBe(false)
+    expect(Object.hasOwn(readPluginEntitySnapshot(withDoc)!, 'readme')).toBe(false)
+  })
+
   it('offers reload for a failed load even when runtime status says enabled, and never offers reload while loading', async () => {
     plugin('failed', PluginStatus.ENABLED, {
       loadState: 'load_failed',

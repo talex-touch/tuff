@@ -44,6 +44,10 @@ interface SearchStream {
 const state = vi.hoisted(() => ({
   listeners: new Map<string, (payload?: unknown) => void>(),
   lowBatteryMode: undefined as unknown as Ref<boolean>,
+  canvasEnabled: undefined as unknown as Ref<boolean>,
+  canvasItems: undefined as unknown as Ref<
+    Array<{ area: string; x: number; y: number; w: number; h: number; visible?: boolean }>
+  >,
   searchStreams: [] as SearchStream[],
   /** CoreBox's window, or a DivisionBox with a config: reactive, as the real one is. */
   windowState: undefined as unknown as {
@@ -206,7 +210,9 @@ vi.mock('../../modules/box/adapter/hooks/flip-layout', () => ({
 }))
 
 vi.mock('./theme', async () => {
-  const { ref } = await vi.importActual<typeof Vue>('vue')
+  const { computed, ref } = await vi.importActual<typeof Vue>('vue')
+  state.canvasEnabled = ref(false)
+  state.canvasItems = ref([])
   return {
     useCoreBoxTheme: () => ({
       themeConfig: ref({
@@ -216,15 +222,15 @@ vi.mock('./theme', async () => {
         customCSS: ''
       }),
       themeCSSVars: ref({}),
-      canvasConfig: ref({
-        items: [],
-        columns: 1,
-        rowHeight: 1,
-        gap: 0,
+      canvasConfig: computed(() => ({
+        items: state.canvasItems.value,
+        columns: 12,
+        rowHeight: 24,
+        gap: 8,
         colorVars: undefined,
         customCSS: ''
-      }),
-      canvasEnabled: ref(false)
+      })),
+      canvasEnabled: state.canvasEnabled
     })
   }
 })
@@ -346,6 +352,8 @@ beforeEach(() => {
   state.listeners.clear()
   state.searchStreams.length = 0
   state.lowBatteryMode.value = false
+  state.canvasEnabled.value = false
+  state.canvasItems.value = []
   state.windowState.type = 'corebox'
   delete state.windowState.divisionBox
   footerOnScreen.value = true
@@ -863,6 +871,26 @@ describe('CoreBox action feedback', () => {
     changes.push(...observer.takeRecords())
     observer.disconnect()
     expect(changes).toEqual([])
+  })
+
+  it('routes action feedback to the header when canvas mode explicitly hides the footer, and keeps it in the footer for the unconfigured fallback', async () => {
+    state.canvasEnabled.value = true
+    state.canvasItems.value = [
+      { area: 'results', x: 0, y: 0, w: 12, h: 8 },
+      { area: 'footer', x: 0, y: 8, w: 12, h: 1, visible: false }
+    ]
+    const coreBox = await openList()
+
+    showCoreBoxFooterFeedback('已复制')
+    await flush()
+    expect(coreBox.get('.footer-stub').attributes('style')).toContain('display: none')
+    expect(accessibleText(headerFeedback(coreBox))).toBe('已复制')
+
+    // Removing the hidden footer item falls back to a full-width canvas footer, so feedback returns there.
+    state.canvasItems.value = [{ area: 'results', x: 0, y: 0, w: 12, h: 8 }]
+    await flush()
+    expect(coreBox.get('.footer-stub').attributes('style')).toContain('grid-column: 1 / -1')
+    expect(headerFeedback(coreBox).exists()).toBe(false)
   })
 
   it('announces from outside the header, which a DivisionBox can hide', async () => {

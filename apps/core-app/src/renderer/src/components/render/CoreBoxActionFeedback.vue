@@ -4,9 +4,9 @@ import { TxStatusHint } from '@talex-touch/tuffex/status-hint'
 import { computed } from 'vue'
 
 /**
- * What an action did ("已复制", "固定失败"), drawn as TuffEx's status hint: over the footer's left
- * half while the footer is on screen, and header-sized in the header's status slot while it is not.
- * CoreBox decides which.
+ * What an action did ("已复制", "固定失败"), drawn as TuffEx's status hint: across the unified
+ * full-width footer while the footer is on screen, and header-sized in the header's status slot
+ * while it is not. CoreBox decides which.
  *
  * Visual only. CoreBox announces the message from one always-mounted live region on its wrapper, so
  * the hint carries none (`live=false`) and moving between the footer and the header never
@@ -47,10 +47,10 @@ const isError = computed(() => props.feedback.tone === 'error')
 </template>
 
 <style scoped lang="scss">
-// Across the whole footer, the full height of the bar, so the wash rises out of the footer's own
-// edge. The footer (`.CoreBoxFooter-Sticky`) is positioned, so it is the containing block. The
-// footer drops its key hints while an outcome shows, so the words get the full width. It takes no
-// pointer, since nothing it covers is a control and a leaving hint must not catch a click.
+// Across the whole unified footer, the full height of the bar, so the wash rises out of the
+// footer's own edge. The footer (`.CoreBoxFooter-Sticky`) is positioned, so it is the containing
+// block. The footer drops its key hints while an outcome shows, so the words get the full width.
+// It takes no pointer, since right-side interactive controls sit in a sibling container above it.
 .CoreBoxActionFeedback.is-footer {
   --tx-status-hint-radius: 0;
   // The footer's `px-3`: the glyph lines up with the item icon it stands in for.
@@ -61,6 +61,31 @@ const isError = computed(() => props.feedback.tone === 'error')
   inset-inline-start: 0;
   inset-inline-end: 0;
   pointer-events: none;
+}
+
+// High-contrast full-width error banner (Option C): opaque-backed danger surface + inset left
+// indicator strip + WCAG AA danger-mixed ink (55% danger into primary text clears >= 4.58:1 across
+// light, dark and both high-contrast theme blocks per tuffex-design-rules.md).
+.CoreBoxActionFeedback.is-footer.is-error {
+  --tx-status-hint-wash-strength: 0.34;
+
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--tx-color-danger, #f56c6c) 18%, var(--tx-bg-color, #ffffff)) 0%,
+    var(--tx-color-danger-light-9, #fef0f0) 52%,
+    color-mix(in srgb, var(--tx-color-danger-light-9, #fef0f0) 86%, var(--tx-bg-color, #ffffff))
+      100%
+  );
+  box-shadow: inset 3.5px 0 0 var(--tx-status-chip-danger, var(--tx-color-danger, #f56c6c));
+  color: color-mix(
+    in srgb,
+    var(--tx-color-danger, #f56c6c) 55%,
+    var(--tx-text-color-primary, #303133)
+  );
+}
+
+.CoreBoxActionFeedback.is-footer.is-error.has-controls {
+  padding-inline-end: 260px;
 }
 
 // First in the header's Configure row: it gives up width before the buttons beside it do.

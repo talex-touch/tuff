@@ -37,6 +37,20 @@ function resolveErrorCode(error: unknown): string | undefined {
   return typeof error.code === 'string' ? error.code : undefined
 }
 
+/**
+ * TuffTransport and Electron IPC wrap thrown main-process errors with prefixes
+ * (`[TuffTransport] Failed to send "...": Error invoking remote method ...`), so exact
+ * `error.message === ...` misses permission-required rejections on real IPC paths.
+ */
+function isPluginEntityPermissionRequiredError(error: unknown): boolean {
+  if (resolveErrorCode(error) === PLUGIN_ENTITY_PERMISSION_REQUIRED) return true
+  if (!(error instanceof Error)) return false
+  return (
+    error.message === PLUGIN_ENTITY_PERMISSION_REQUIRED ||
+    error.message.includes(PLUGIN_ENTITY_PERMISSION_REQUIRED)
+  )
+}
+
 function getActionPayloadString(payload: unknown, key: string): string {
   if (!payload || typeof payload !== 'object') return ''
   const record = payload as Record<string, unknown>
@@ -147,7 +161,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
     } catch (error) {
       // Enabling can wait on the plugin's permission card, which main has brought forward in the
       // main window. CoreBox steps aside so the card is what the user sees.
-      if (error instanceof Error && error.message === PLUGIN_ENTITY_PERMISSION_REQUIRED) {
+      if (isPluginEntityPermissionRequiredError(error)) {
         showCoreBoxFooterFeedback(t('corebox.pluginEntity.feedback.permissionRequired', { name }))
         await transport.send(CoreBoxEvents.ui.hide, undefined).catch(() => {})
         return
@@ -155,7 +169,28 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
       actionPanelLog.warn('Plugin management action failed', {
         meta: { actionId, code: resolveErrorCode(error) }
       })
-      showCoreBoxFooterFeedback(t('corebox.pluginEntity.feedback.failed', { name }), 'error')
+      showCoreBoxFooterFeedback(t('corebox.pluginEntity.feedback.failed', { name }), 'error', {
+        detail: t('corebox.pluginEntity.feedback.failedHint'),
+        action:
+          actionId === PLUGIN_ENTITY_ACTION_IDS.openDetail
+            ? undefined
+            : {
+                label: t('corebox.pluginEntity.actions.openDetailShort'),
+                icon: 'i-ri-information-line',
+                onClick: () => {
+                  void runPluginEntityAction(PLUGIN_ENTITY_ACTION_IDS.openDetail, targetItem)
+                }
+              }
+      })
+      // A failed enable/disable/reload may have recorded a new `loadError` or issue in main;
+      // refresh the row so the right pane surfaces the updated state and problem alert.
+      if (
+        actionId === PLUGIN_ENTITY_ACTION_IDS.enable ||
+        actionId === PLUGIN_ENTITY_ACTION_IDS.disable ||
+        actionId === PLUGIN_ENTITY_ACTION_IDS.reload
+      ) {
+        await refreshSearch?.({ force: true, preserveSelection: true })
+      }
       return
     }
 

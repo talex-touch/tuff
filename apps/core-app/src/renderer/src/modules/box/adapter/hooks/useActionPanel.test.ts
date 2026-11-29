@@ -190,16 +190,46 @@ describe('useActionPanel MetaOverlay item action bridge', () => {
   })
 
   it.each([
-    [PLUGIN_ENTITY_PERMISSION_REQUIRED, 'success', true],
-    ['PLUGIN_ENTITY_ACTION_FAILED', 'error', false]
-  ] as const)('handles %s without refreshing an unchanged plugin', async (message, tone, hide) => {
+    ['raw permission error', PLUGIN_ENTITY_PERMISSION_REQUIRED],
+    [
+      'TuffTransport-wrapped permission error',
+      `[TuffTransport] Failed to send "core-box:item:execute": Error invoking remote method 'tuff:ipc': Error: ${PLUGIN_ENTITY_PERMISSION_REQUIRED}`
+    ]
+  ])('handles %s by hiding CoreBox without refreshing the plugin row', async (_label, message) => {
     state.send.mockImplementation(async (event: unknown) => {
       if (event === CoreBoxEvents.item.execute) throw new Error(message)
     })
     const panel = useActionPanel({ refreshSearch: state.refreshSearch })
     await panel.executeAction(pluginActions.enable, pluginItem())
-    expect(footerFeedback.value?.tone).toBe(tone)
-    expect(state.send.mock.calls.some(([event]) => event === CoreBoxEvents.ui.hide)).toBe(hide)
+    expect(footerFeedback.value?.tone).toBe('success')
+    expect(state.send.mock.calls.some(([event]) => event === CoreBoxEvents.ui.hide)).toBe(true)
+    expect(state.refreshSearch).not.toHaveBeenCalled()
+  })
+
+  it('refreshes the plugin row and attaches a detail recovery action when enable/disable/reload fails', async () => {
+    state.send.mockImplementation(async (event: unknown) => {
+      if (event === CoreBoxEvents.item.execute) throw new Error('PLUGIN_ENTITY_ACTION_FAILED')
+    })
+    const panel = useActionPanel({ refreshSearch: state.refreshSearch })
+    await panel.executeAction(pluginActions.enable, pluginItem())
+    expect(footerFeedback.value?.tone).toBe('error')
+    expect(footerFeedback.value?.detail).toBeTruthy()
+    expect(footerFeedback.value?.action?.label).toBeTruthy()
+    expect(state.send.mock.calls.some(([event]) => event === CoreBoxEvents.ui.hide)).toBe(false)
+    expect(state.refreshSearch).toHaveBeenCalledExactlyOnceWith({
+      force: true,
+      preserveSelection: true
+    })
+  })
+
+  it('omits the detail recovery action and refresh when openDetail itself fails', async () => {
+    state.send.mockImplementation(async (event: unknown) => {
+      if (event === CoreBoxEvents.item.execute) throw new Error('PLUGIN_ENTITY_ACTION_FAILED')
+    })
+    const panel = useActionPanel({ refreshSearch: state.refreshSearch })
+    await panel.executeAction(pluginActions.openDetail, pluginItem())
+    expect(footerFeedback.value?.tone).toBe('error')
+    expect(footerFeedback.value?.action).toBeUndefined()
     expect(state.refreshSearch).not.toHaveBeenCalled()
   })
 

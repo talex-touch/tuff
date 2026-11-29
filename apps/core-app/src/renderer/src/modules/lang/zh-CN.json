@@ -9768,13 +9768,23 @@
         "disable": "停用插件",
         "reload": "重新加载插件",
         "openFolder": "打开插件目录",
+        "openFolderShort": "目录",
         "openDetail": "在主窗口查看详情",
+        "openDetailShort": "详情",
         "run": "运行"
       },
       "manage": "插件管理",
+      "installedPlugin": "已安装插件",
+      "featureCount": "{count} 项功能",
+      "tabs": {
+        "features": "功能",
+        "readme": "说明"
+      },
       "features": "功能 · {count}",
       "noFeatures": "这个插件没有能在 CoreBox 里运行的功能。",
-      "featuresNeedEnable": "启用插件后才能运行这些功能。",
+      "featuresNeedEnable": "当前已停用，启用插件后可直接在 CoreBox 中运行以下功能。",
+      "readmeEmpty": "该插件未提供说明文档。",
+      "readmeLoadFailed": "说明文档加载失败，可在主窗口查看详情。",
       "dev": "开发模式",
       "feedback": {
         "enabled": "已启用「{name}」",
@@ -9782,7 +9792,8 @@
         "reloaded": "已重新加载「{name}」",
         "folderOpened": "已打开「{name}」的插件目录",
         "permissionRequired": "请在主窗口确认「{name}」需要的权限，确认后会自动启用",
-        "failed": "「{name}」的操作没有完成"
+        "failed": "「{name}」的操作没有完成",
+        "failedHint": "可在主窗口查看详情或重试"
       }
     },
     "reason": {

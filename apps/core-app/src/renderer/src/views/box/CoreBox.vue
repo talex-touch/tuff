@@ -632,7 +632,7 @@ function setItemRef(el: Element | ComponentPublicInstance | null, index: number)
   }
 }
 
-const { scrollActiveItemIntoView } = useKeyboard(
+const { scrollActiveItemIntoView, openMetaOverlay } = useKeyboard(
   boxOptions,
   res,
   select,
@@ -882,11 +882,41 @@ function handlePreviewOpen(): void {
   handleExecute(addonItem.value)
 }
 
+const pluginEntityActionPending = ref(false)
+
 /** A management step on the plugin the pane shows, through the same path as its ⌘K row. */
-async function handlePluginEntityAction(actionId: PluginEntityActionId): Promise<void> {
-  const item = addonItem.value
-  if (!item) return
-  await actionPanel.executeAction(actionId, item)
+async function handlePluginEntityAction(
+  actionId: PluginEntityActionId,
+  item: TuffItem | undefined = addonItem.value ?? activeItem.value
+): Promise<void> {
+  if (!item || pluginEntityActionPending.value) return
+  pluginEntityActionPending.value = true
+  try {
+    await actionPanel.executeAction(actionId, item)
+  } finally {
+    pluginEntityActionPending.value = false
+  }
+}
+
+/** Clicking the unified footer's primary ↵ button runs the exact same path as pressing Enter. */
+function handleFooterPrimaryAction(): void {
+  const target = widgetItemToRender.value ?? activeItem.value
+  if (!target) return
+  if (addonType.value === 'plugin' && readPluginEntitySnapshot(target)) {
+    const snapshot = readPluginEntitySnapshot(target)
+    if (snapshot && snapshot.primaryAction !== 'plugin-entity:run-feature') {
+      void handlePluginEntityAction(snapshot.primaryAction, target)
+      return
+    }
+  }
+  handleExecute(target)
+}
+
+/** Clicking the unified footer's ⌘K button opens MetaOverlay via the same path as the shortcut. */
+function handleFooterOpenActions(): void {
+  const target = widgetItemToRender.value ?? activeItem.value ?? null
+  if (!target) return
+  openMetaOverlay?.(target)
 }
 
 /**
@@ -1043,22 +1073,35 @@ const resultHoverClass = computed(
 
 const shouldShowResultArea = computed(() => !isUIMode.value && res.value.length > 0)
 
+type CoreBoxCanvasArea = 'logo' | 'input' | 'tags' | 'actions' | 'results' | 'addon' | 'footer'
+
+const isCanvasLayout = computed(() => canvasEnabled.value && !isDivisionBox.value)
+const canvasAreaMap = computed(() => {
+  const map = new Map<string, { x: number; y: number; w: number; h: number; visible?: boolean }>()
+  for (const item of canvasConfig.value.items) {
+    map.set(item.area, item)
+  }
+  return map
+})
+const isCanvasFooterHidden = computed(
+  () => isCanvasLayout.value && canvasAreaMap.value.get('footer')?.visible === false
+)
+
 /**
  * What an action did ("已复制") shows in the footer while the footer is on screen. When it is not,
  * the header's status slot shows it instead, so a ⌘K action is never silent. The footer is off
  * screen when it is not rendered (no result area: a plugin view fills the box, or there are no
- * rows) and when it is parked below the results for an item that hides its hints (a plugin widget,
- * an item hiding every hint). One live region, the wrapper's, announces it wherever it shows:
- * never twice, and not again when it changes place.
+ * rows), when a canvas layout explicitly hides its `footer` area, and when it is parked below the
+ * results for an item that hides its hints (a plugin widget, an item hiding every hint). One live
+ * region, the wrapper's, announces it wherever it shows: never twice, and not again when it
+ * changes place.
  */
 const actionFeedback = useCoreBoxFooterFeedback()
 const footerRef = ref<InstanceType<typeof CoreBoxFooter> | null>(null)
-const footerOnScreen = computed(() => footerRef.value?.onScreen === true)
+const footerOnScreen = computed(
+  () => !isCanvasFooterHidden.value && footerRef.value?.onScreen === true
+)
 const headerActionFeedback = computed(() => (footerOnScreen.value ? null : actionFeedback.value))
-
-type CoreBoxCanvasArea = 'logo' | 'input' | 'tags' | 'actions' | 'results' | 'addon' | 'footer'
-
-const isCanvasLayout = computed(() => canvasEnabled.value && !isDivisionBox.value)
 
 /**
  * Fraction of the results row the list keeps when the preview pane is open; mirrors
@@ -1154,14 +1197,6 @@ useListFlip({
  */
 const listFlipEnabled = computed(() => resultTransitionEnabled.value && shouldAnimate())
 
-const canvasAreaMap = computed(() => {
-  const map = new Map<string, { x: number; y: number; w: number; h: number; visible?: boolean }>()
-  for (const item of canvasConfig.value.items) {
-    map.set(item.area, item)
-  }
-  return map
-})
-
 function getCanvasAreaStyle(area: CoreBoxCanvasArea): Record<string, string> | undefined {
   if (!isCanvasLayout.value) {
     return undefined
@@ -1177,6 +1212,30 @@ function getCanvasAreaStyle(area: CoreBoxCanvasArea): Record<string, string> | u
     gridRow: `${item.y + 1} / span ${item.h}`
   }
 }
+
+/**
+ * Places the unified footer inside `.CoreBoxRes`'s canvas grid when canvas layout is active.
+ * A canvas preset without an explicit `footer` item still spans the full grid width rather than
+ * hiding the footer or collapsing it into a single narrow auto-placed column.
+ */
+const footerCanvasStyle = computed((): Record<string, string> | undefined => {
+  if (!isCanvasLayout.value) {
+    return undefined
+  }
+
+  const item = canvasAreaMap.value.get('footer')
+  if (!item) {
+    return { gridColumn: '1 / -1' }
+  }
+  if (item.visible === false) {
+    return { display: 'none' }
+  }
+
+  return {
+    gridColumn: `${item.x + 1} / span ${item.w}`,
+    gridRow: `${item.y + 1} / span ${item.h}`
+  }
+})
 
 const wrapperStyle = computed<Record<string, string>>(() => {
   const style: Record<string, string> = {
@@ -1461,31 +1520,37 @@ const customCss = computed(() => {
               </div>
             </div>
           </TxScroll>
-          <CoreBoxFooter
-            ref="footerRef"
-            :display="isWidgetMode || !!res.length"
-            :item="widgetItemToRender ?? activeItem ?? null"
-            :active-activations="activeActivations"
-            :result-count="res.length"
-            :is-recommendation="!searchVal && !activeActivations?.length"
-            :preview-visible="addonType === 'preview' && !isWidgetMode"
-            :side-pane-visible="hasPreview && !isWidgetMode"
-            :animated="shouldAnimate()"
-            :class="[
-              'CoreBoxFooter-Sticky',
-              { 'CoreBoxFooter-Canvas': isCanvasLayout, 'CoreBoxFooter-Widget': isWidgetMode }
-            ]"
-          />
         </div>
         <TuffItemAddon
           :type="addonType"
           :item="addonItem"
           :search-query="searchVal"
-          :run-plugin-action="handlePluginEntityAction"
+          :has-footer="footerOnScreen && !isCanvasLayout"
           :style="getCanvasAreaStyle('addon')"
           @open-item="handlePreviewOpen"
           @open-with="handlePreviewOpenWith"
           @run-feature="handleExecute"
+        />
+        <CoreBoxFooter
+          ref="footerRef"
+          :display="isWidgetMode || !!res.length"
+          :item="widgetItemToRender ?? activeItem ?? null"
+          :active-activations="activeActivations"
+          :result-count="res.length"
+          :is-recommendation="!searchVal && !activeActivations?.length"
+          :preview-visible="addonType === 'preview' && !isWidgetMode"
+          :side-pane-visible="hasPreview && !isWidgetMode"
+          :plugin-pane-visible="addonType === 'plugin' && !isWidgetMode"
+          :plugin-action-pending="pluginEntityActionPending"
+          :animated="shouldAnimate()"
+          :style="footerCanvasStyle"
+          :class="[
+            'CoreBoxFooter-Sticky',
+            { 'CoreBoxFooter-Canvas': isCanvasLayout, 'CoreBoxFooter-Widget': isWidgetMode }
+          ]"
+          @primary-action="handleFooterPrimaryAction"
+          @open-actions="handleFooterOpenActions"
+          @plugin-action="handlePluginEntityAction($event, widgetItemToRender ?? activeItem)"
         />
       </template>
     </div>
@@ -1844,7 +1909,7 @@ div.CoreBoxRes.CoreBoxRes--widget {
 // results arrive, shows at once, and so must the band. A class bound from `footerRef` landed a
 // render later and slid the band in under a footer that was already there. A canvas footer sits
 // under the results instead of over them, and gets none.
-.CoreBoxRes-Main:not(.CoreBoxRes-Main--canvas)::before {
+.CoreBoxRes:not(.CoreBoxRes--canvas)::before {
   content: '';
   position: absolute;
   left: 0;
@@ -1858,7 +1923,7 @@ div.CoreBoxRes.CoreBoxRes--widget {
   pointer-events: none;
 }
 
-.CoreBoxRes-Main:not(.CoreBoxRes-Main--canvas):has(> .CoreBoxFooter-Sticky.display)::before {
+.CoreBoxRes:not(.CoreBoxRes--canvas):has(> .CoreBoxFooter-Sticky.display)::before {
   transform: translateY(0);
   transition: transform 0.12s ease-out;
 }

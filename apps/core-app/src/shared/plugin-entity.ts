@@ -88,6 +88,8 @@ export interface PluginEntitySnapshot {
   /** Load error or the first error issue. */
   problem?: PluginEntityProblem
   dev: boolean
+  /** Whether the installed plugin ships a non-empty README; fetched on demand by the pane. */
+  hasReadme?: boolean
   features: PluginEntityFeature[]
 }
 
