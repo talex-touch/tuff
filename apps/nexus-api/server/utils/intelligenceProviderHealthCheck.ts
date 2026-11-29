@@ -1,8 +1,10 @@
 import type { H3Event } from 'h3'
 import type { ProviderCheckOptions, ProviderCheckResult } from './providerCheck'
 import type { ProviderRegistryRecord } from './providerRegistryStore'
+import { isLlmAdapterKey } from '#shared/provider-registry'
 import { invokeIntelligenceVisionOcr } from './intelligenceVisionOcrProvider'
-import { probeIntelligenceLabProvider } from './tuffIntelligenceLabService'
+import { probeLlmProviderDirect } from './llmProtocolAdapter'
+import { getProviderCredential } from './providerCredentialStore'
 import { resolveProviderSceneAdapterKey } from './sceneCapabilityAdapterRegistry'
 
 const DEFAULT_CHECK_CAPABILITY = 'text.chat'
@@ -66,17 +68,42 @@ function normalizeErrorDetail(error: unknown) {
 
 export function isIntelligenceProviderRegistryEntry(provider: ProviderRegistryRecord): boolean {
   const adapterKey = resolveProviderSceneAdapterKey(provider)
-  return adapterKey === 'openai-compatible' || adapterKey === 'openai-responses'
+  return isLlmAdapterKey(adapterKey)
+}
+
+function resolveProviderDefaultModel(provider: ProviderRegistryRecord, override?: string): string {
+  const explicit = readOptionalString(override)
+  if (explicit)
+    return explicit
+  const defaultModel = typeof provider.metadata?.defaultModel === 'string'
+    ? provider.metadata.defaultModel.trim()
+    : ''
+  if (defaultModel)
+    return defaultModel
+  const models = Array.isArray(provider.metadata?.models)
+    ? provider.metadata.models.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : []
+  return models[0]?.trim() || ''
+}
+
+async function resolveProviderApiKeyForCheck(event: H3Event, provider: ProviderRegistryRecord): Promise<string | null> {
+  if (provider.authType === 'none')
+    return null
+  if (provider.authType !== 'api_key' || !provider.authRef)
+    return null
+  const credential = await getProviderCredential(event, provider.authRef)
+  return credential && 'apiKey' in credential && credential.apiKey ? credential.apiKey : null
 }
 
 export async function checkIntelligenceProviderRegistryEntry(
   event: H3Event,
-  userId: string,
+  _userId: string,
   provider: ProviderRegistryRecord,
   options: IntelligenceProviderCheckOptions = {},
 ): Promise<ProviderCheckResult> {
   const capability = normalizeCapability(options.capability)
-  const endpoint = provider.endpoint?.trim() || ''
+  const endpoint = provider.endpoint?.trim()
+    || (typeof provider.metadata?.baseUrl === 'string' ? provider.metadata.baseUrl.trim() : '')
 
   if (provider.status === 'disabled') {
     return {
@@ -102,7 +129,11 @@ export async function checkIntelligenceProviderRegistryEntry(
     }
   }
 
-  if (!providerHasCapability(provider, capability)) {
+  const hasRequestedCapability = options.capability
+    ? providerHasCapability(provider, capability)
+    : provider.capabilities.length === 0 || providerHasCapability(provider, capability) || providerHasCapability(provider, 'chat.completion')
+
+  if (!hasRequestedCapability) {
     return {
       success: false,
       providerId: provider.id,
@@ -114,11 +145,7 @@ export async function checkIntelligenceProviderRegistryEntry(
     }
   }
 
-
   const startedAt = Date.now()
-  const effectiveUserId = provider.ownerScope === 'user' && provider.ownerId
-    ? provider.ownerId
-    : userId
 
   if (capability === VISION_OCR_CAPABILITY) {
     try {
@@ -143,6 +170,7 @@ export async function checkIntelligenceProviderRegistryEntry(
         capability,
         latency: result.latencyMs,
         endpoint,
+        model: result.model,
         requestId: result.providerRequestId,
         message: 'Intelligence vision OCR check succeeded.',
       }
@@ -166,39 +194,52 @@ export async function checkIntelligenceProviderRegistryEntry(
     }
   }
 
-  try {
-    const result = await probeIntelligenceLabProvider(event, effectiveUserId, {
-      providerId: provider.id,
-      model: options.model,
-      prompt: options.prompt,
-      timeoutMs: options.timeoutMs,
-    })
-
-    return {
-      success: true,
-      providerId: provider.id,
-      capability,
-      latency: result.latency,
-      endpoint: result.endpoint || endpoint,
-      requestId: result.traceId,
-      message: result.message || 'Intelligence provider check succeeded.',
-    }
-  }
-  catch (error) {
-    const detail = normalizeErrorDetail(error)
-    const message = detail.message || 'Intelligence provider check failed.'
+  const apiKey = await resolveProviderApiKeyForCheck(event, provider)
+  if (provider.authType !== 'none' && !apiKey) {
     return {
       success: false,
       providerId: provider.id,
       capability,
-      latency: Date.now() - startedAt,
-      endpoint: detail.endpoint || endpoint,
-      message,
+      latency: 0,
+      endpoint,
+      message: 'Provider API key credential is missing.',
       error: {
-        code: errorCodeForMessage(message),
-        message,
-        status: detail.status,
+        code: 'AUTH_REQUIRED',
+        message: 'Provider API key credential is missing.',
       },
     }
+  }
+
+  const model = resolveProviderDefaultModel(provider, options.model)
+  const adapterKey = resolveProviderSceneAdapterKey(provider) ?? 'llm-auto'
+  const probe = await probeLlmProviderDirect({
+    adapterKey,
+    vendor: provider.vendor,
+    endpoint,
+    apiKey,
+    model,
+    prompt: options.prompt,
+    timeoutMs: options.timeoutMs,
+    resolvedProtocol: typeof provider.metadata?.resolvedProtocol === 'string'
+      ? provider.metadata.resolvedProtocol
+      : null,
+    transport: typeof provider.metadata?.transport === 'string'
+      ? provider.metadata.transport
+      : null,
+  })
+
+  return {
+    success: probe.success,
+    providerId: provider.id,
+    capability,
+    latency: probe.latency,
+    endpoint: probe.endpoint || endpoint,
+    requestId: probe.traceId,
+    protocol: probe.protocol,
+    model: probe.model,
+    output: probe.output,
+    attempts: probe.attempts,
+    message: probe.message,
+    ...(probe.error ? { error: probe.error } : {}),
   }
 }

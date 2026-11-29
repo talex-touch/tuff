@@ -1,6 +1,9 @@
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from './http'
 import type {
+  AdminAiAdapterProtocol,
+  AdminAiModelsDiscoveryResponse,
   AdminAiProvider,
+  AdminAiProviderTestResult,
   AdminAiScene,
   AdminAiSceneBinding,
   AdminAiUsageResponse,
@@ -93,8 +96,11 @@ export const API_ROUTES = {
     exchangeLatest: '/api/exchange/latest',
     exchangeRefresh: '/api/admin/exchange/refresh',
     aiProviders: '/api/admin/ai/providers',
+    aiProviderModels: '/api/admin/ai/providers/models',
+    aiProviderTest: '/api/admin/ai/providers/test',
     aiProviderById: (id: string) => `/api/admin/ai/providers/${encodeURIComponent(id)}`,
     aiProviderCheck: (id: string) => `/api/admin/ai/providers/${encodeURIComponent(id)}/check`,
+    aiProviderModelsById: (id: string) => `/api/admin/ai/providers/${encodeURIComponent(id)}/models`,
     aiScenes: '/api/admin/ai/scenes',
     aiSceneById: (id: string) => `/api/admin/ai/scenes/${encodeURIComponent(id)}`,
     aiUsage: '/api/admin/ai/usage',
@@ -267,12 +273,13 @@ export const consoleApi = {
 
   // ─── Admin: Unified AI Gateway ────────────────────────────────────────────
   listAiProviders: (params?: { vendor?: string, status?: string, ownerScope?: string }) =>
-    apiGet<{ providers: AdminAiProvider[], adapters?: unknown[] }>(API_ROUTES.admin.aiProviders, params),
+    apiGet<{ providers: AdminAiProvider[], adapters?: AdminAiAdapterProtocol[] }>(API_ROUTES.admin.aiProviders, params),
   createAiProvider: (payload: {
     name: string
     displayName?: string
     vendor: string
-    endpoint?: string
+    endpoint?: string | null
+    region?: string | null
     authType?: string
     status?: 'enabled' | 'disabled'
     capabilities: Array<{ capability: string }>
@@ -285,6 +292,7 @@ export const consoleApi = {
     displayName?: string
     vendor?: string
     endpoint?: string | null
+    region?: string | null
     authType?: string
     status?: 'enabled' | 'disabled'
     capabilities?: Array<{ capability: string }>
@@ -294,11 +302,32 @@ export const consoleApi = {
   }) => apiPatch<{ provider: AdminAiProvider }>(API_ROUTES.admin.aiProviderById(id), payload),
   deleteAiProvider: (id: string) =>
     apiDelete<{ success?: boolean }>(API_ROUTES.admin.aiProviderById(id)),
-  checkAiProvider: (id: string) =>
-    apiPost<{ success?: boolean, ok?: boolean, latency?: number, latencyMs?: number, message?: string, error?: { code?: string, message?: string } | string }>(
+  checkAiProvider: (id: string, payload?: { capability?: string, model?: string, prompt?: string }) =>
+    apiPost<AdminAiProviderTestResult>(
       API_ROUTES.admin.aiProviderCheck(id),
-      {},
+      payload ?? {},
     ),
+  fetchAiProviderModels: (payload: {
+    providerId?: string
+    adapterKey?: string
+    vendor?: string
+    endpoint?: string
+    apiKey?: string
+  }) => apiPost<AdminAiModelsDiscoveryResponse>(API_ROUTES.admin.aiProviderModels, payload),
+  testAiProvider: (payload: {
+    providerId?: string
+    adapterKey?: string
+    vendor?: string
+    authType?: string
+    endpoint?: string
+    apiKey?: string
+    credentials?: Record<string, unknown>
+    model?: string
+    defaultModel?: string
+    models?: string[]
+    prompt?: string
+    resolvedProtocol?: string | null
+  }) => apiPost<AdminAiProviderTestResult>(API_ROUTES.admin.aiProviderTest, payload),
   listAiScenes: () => apiGet<{ scenes: AdminAiScene[] }>(API_ROUTES.admin.aiScenes),
   upsertAiScene: (payload: {
     id: string

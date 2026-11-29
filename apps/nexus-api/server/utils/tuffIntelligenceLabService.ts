@@ -299,8 +299,16 @@ function toRuntimeProviderRecord(
 ): IntelligenceProviderRecord {
   const models = readProviderModels(provider);
   const defaultModel = readOptionalString(provider.metadata?.defaultModel) ?? models[0] ?? null;
+  const adapterKey = readOptionalString(provider.metadata?.adapterKey)?.toLowerCase();
   const intelligenceType = readOptionalString(provider.metadata?.intelligenceType)
-    ?? (provider.vendor === "deepseek" ? IntelligenceProviderType.DEEPSEEK : IntelligenceProviderType.CUSTOM);
+    ?? (adapterKey === "anthropic-messages" || provider.vendor === "anthropic"
+      ? IntelligenceProviderType.ANTHROPIC
+      : provider.vendor === "deepseek"
+        ? IntelligenceProviderType.DEEPSEEK
+        : provider.vendor === "openai"
+          ? IntelligenceProviderType.OPENAI
+          : IntelligenceProviderType.CUSTOM);
+  const endpoint = provider.endpoint ?? readOptionalString(provider.metadata?.baseUrl) ?? null;
   return {
     id: provider.id,
     userId: provider.ownerId ?? userId,
@@ -308,7 +316,7 @@ function toRuntimeProviderRecord(
     name: provider.displayName,
     enabled: provider.status === "enabled",
     hasApiKey: provider.authType === "none" || Boolean(provider.authRef),
-    baseUrl: provider.endpoint,
+    baseUrl: endpoint,
     models,
     defaultModel,
     instructions: readOptionalString(provider.metadata?.instructions) ?? null,
@@ -837,7 +845,8 @@ async function invokeWithResolvedContext(
   reasoningEffort?: IntelligenceReasoningEffort,
 ): Promise<InvokeModelResult> {
   try {
-    const adapter = resolveIntelligenceProviderAdapter(context.provider.type);
+    const adapterKey = readOptionalString(context.provider.metadata?.adapterKey);
+    const adapter = resolveIntelligenceProviderAdapter(context.provider.type, adapterKey);
     if (!adapter) {
       throw new Error(`Unsupported provider type: ${context.provider.type}`);
     }
@@ -873,8 +882,10 @@ async function streamWithResolvedContext(
   reasoningEffort?: IntelligenceReasoningEffort,
 ): Promise<InvokeModelResult> {
   try {
+    const adapterKey = readOptionalString(context.provider.metadata?.adapterKey);
     const adapter = resolveIntelligenceProviderStreamAdapter(
       context.provider.type,
+      adapterKey,
     );
     if (!adapter)
       throw new Error(

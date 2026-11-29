@@ -74,6 +74,8 @@ describe('API client contract & deleted-route guard', () => {
 
     await consoleApi.getAdminUsage(30)
     await consoleApi.listAiProviders()
+    await consoleApi.fetchAiProviderModels({ endpoint: 'https://api.openai.com/v1', apiKey: 'sk-test' })
+    await consoleApi.testAiProvider({ endpoint: 'https://api.openai.com/v1', apiKey: 'sk-test', model: 'gpt-4o-mini' })
     await consoleApi.checkAiProvider('prov-1')
     await consoleApi.upsertAiScene({
       id: 'nexus.intelligence.text.chat',
@@ -101,6 +103,8 @@ describe('API client contract & deleted-route guard', () => {
     expect(calls).toEqual([
       'GET /api/admin/usage?days=30',
       'GET /api/admin/ai/providers',
+      'POST /api/admin/ai/providers/models',
+      'POST /api/admin/ai/providers/test',
       'POST /api/admin/ai/providers/prov-1/check',
       'PUT /api/admin/ai/scenes',
       'GET /api/admin/ai/usage?days=30',

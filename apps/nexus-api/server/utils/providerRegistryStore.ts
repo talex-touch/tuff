@@ -3,6 +3,7 @@ import type { H3Event } from 'h3'
 import { toRegistryCapabilityId } from '@talex-touch/tuff-intelligence/light'
 import { randomUUID } from 'node:crypto'
 import { createError } from 'h3'
+import { isLlmWireProtocol } from '#shared/provider-registry'
 import { readCloudflareBindings } from './cloudflare'
 import { normalizeProviderAuthRef } from './providerCredentialStore'
 import {
@@ -18,7 +19,7 @@ const CAPABILITIES_TABLE = 'provider_capabilities'
 const JSON_LIMIT_BYTES = 64 * 1024
 
 
-export const PROVIDER_REGISTRY_VENDORS = ['tencent-cloud', 'openai', 'deepseek', 'dashscope', 'exchange-rate', 'custom'] as const
+export const PROVIDER_REGISTRY_VENDORS = ['tencent-cloud', 'openai', 'anthropic', 'deepseek', 'dashscope', 'exchange-rate', 'custom'] as const
 export const PROVIDER_REGISTRY_STATUSES = ['enabled', 'disabled', 'degraded'] as const
 export const PROVIDER_REGISTRY_AUTH_TYPES = ['api_key', 'secret_pair', 'oauth', 'none'] as const
 export const PROVIDER_REGISTRY_OWNER_SCOPES = ['system', 'workspace', 'user'] as const
@@ -364,6 +365,18 @@ function normalizeProviderMetadata(
     data.defaultModel = defaultModel
   else
     delete data.defaultModel
+
+  const resolvedProtocol = normalizeOptionalString(data.resolvedProtocol, 'metadata.resolvedProtocol', 60)
+  if (resolvedProtocol) {
+    const normalizedProtocol = resolvedProtocol.toLowerCase()
+    if (!isLlmWireProtocol(normalizedProtocol)) {
+      throw createError({ statusCode: 400, statusMessage: 'metadata.resolvedProtocol is invalid.' })
+    }
+    data.resolvedProtocol = normalizedProtocol
+  }
+  else {
+    delete data.resolvedProtocol
+  }
 
   return normalizeOptionalJsonObject(Object.keys(data).length > 0 ? data : null, 'metadata')
 }

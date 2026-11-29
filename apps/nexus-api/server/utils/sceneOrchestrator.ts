@@ -5,7 +5,6 @@ import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { createError } from 'h3'
 import { toRegistryCapabilityId, toRuntimeCapabilityId, type IntelligenceMessage } from '@talex-touch/tuff-intelligence/light'
-import { networkClient } from '@talex-touch/utils/network'
 import { getLatestProviderHealthChecks, type ProviderHealthCheckEntry } from './providerHealthStore'
 import { assertIntelligenceProviderQuota, recordIntelligenceProviderRequest } from './providerQuota'
 import { getProviderRegistryEntry } from './providerRegistryStore'
@@ -15,7 +14,7 @@ import { getSceneRegistryEntry } from './sceneRegistryStore'
 import { uploadSceneAsset } from './sceneAssetStorage'
 import { invokeIntelligenceVisionOcr } from './intelligenceVisionOcrProvider'
 import { buildCapabilityMessages } from './tuffIntelligenceCapabilityMessages'
-import { buildOpenAiCompatBaseUrls, resolveProviderBaseUrl } from './intelligenceModels'
+import { invokeLlmWithAutoAdapt, type LlmAdapterKey } from './llmProtocolAdapter'
 import { invokeTencentImageTranslate, invokeTencentTextTranslate } from './tencentMachineTranslationProvider'
 import {
   clearSceneCapabilityAdapterRegistryForTest,
@@ -360,56 +359,6 @@ async function resolveProviderApiKey(event: H3Event, provider: ProviderRegistryR
   return credential.apiKey
 }
 
-function extractOpenAiResponsesText(data: unknown): string {
-  const record = isRecord(data) ? data : {}
-  const outputText = readString(record.output_text)
-  if (outputText)
-    return outputText
-
-  const output = Array.isArray(record.output) ? record.output : []
-  return output
-    .flatMap((item) => {
-      const content = isRecord(item) && Array.isArray(item.content) ? item.content : []
-      return content.map((part) => {
-        if (!isRecord(part))
-          return ''
-        return readString(part.text) ?? readString(part.content) ?? ''
-      })
-    })
-    .filter(Boolean)
-    .join('\n')
-    .trim()
-}
-
-function summarizeProviderErrorData(data: unknown): string {
-  if (typeof data === 'string')
-    return data.trim().slice(0, 200)
-
-  if (!isRecord(data))
-    return ''
-
-  const error = isRecord(data.error) ? data.error : null
-  const message = readString(error?.message)
-    ?? readString(data.message)
-    ?? readString(data.error)
-  if (message)
-    return message.slice(0, 200)
-
-  return JSON.stringify(data).slice(0, 200)
-}
-
-function extractOpenAiResponsesUsage(data: unknown): SceneRunUsage {
-  const usage = isRecord(data) && isRecord(data.usage) ? data.usage : {}
-  const inputTokens = typeof usage.input_tokens === 'number' ? usage.input_tokens : 0
-  const outputTokens = typeof usage.output_tokens === 'number' ? usage.output_tokens : 0
-  const totalTokens = typeof usage.total_tokens === 'number' ? usage.total_tokens : inputTokens + outputTokens
-  return {
-    unit: 'token',
-    quantity: totalTokens,
-    billable: true,
-  }
-}
-
 function resolveOpenAiSceneModel(provider: ProviderRegistryRecord, input: unknown, bindingModel: string | null): string {
   const record = isRecord(input) ? input : {}
   const model = bindingModel
@@ -425,184 +374,68 @@ function resolveOpenAiSceneModel(provider: ProviderRegistryRecord, input: unknow
   return model
 }
 
-function buildOpenAiResponsesTextInput(messages: IntelligenceMessage[]): string {
-  return messages
-    .filter(message => message.role !== 'system')
-    .map(message => `${message.role}: ${message.content}`)
-    .join('\n')
-    .trim()
-}
-
-function buildOpenAiResponsesInstructions(messages: IntelligenceMessage[], input: unknown): string | null {
-  const explicitInstructions = isRecord(input) ? readString(input.instructions) : null
-  const systemInstructions = messages
-    .filter(message => message.role === 'system')
-    .map(message => message.content)
-    .join('\n')
-    .trim()
-  return explicitInstructions ?? (systemInstructions || null)
-}
-
-async function invokeOpenAiResponsesSceneAdapter(
+async function invokeLlmSceneAdapter(
   event: H3Event,
   provider: ProviderRegistryRecord,
   capability: string,
   input: unknown,
   bindingModel: string | null,
+  adapterKeyOverride?: LlmAdapterKey,
 ): Promise<SceneAdapterResult> {
   const apiKey = await resolveProviderApiKey(event, provider)
   const intelligenceType = readMetadataString(provider, 'intelligenceType') ?? provider.vendor
-  const baseUrl = resolveProviderBaseUrl(intelligenceType, provider.endpoint)
-  const compatBaseUrl = buildOpenAiCompatBaseUrls(baseUrl)[0] ?? baseUrl.replace(/\/+$/, '')
-  const endpoint = `${compatBaseUrl}/responses`
+  const endpoint = provider.endpoint ?? readMetadataString(provider, 'baseUrl')
   const normalizedInput = normalizeIntelligenceScenePayload(capability, input)
   const model = resolveOpenAiSceneModel(provider, normalizedInput, bindingModel)
   const messages = buildSceneIntelligenceMessages(capability, normalizedInput)
-  const instructions = buildOpenAiResponsesInstructions(messages, normalizedInput)
+  const explicitInstructions = isRecord(normalizedInput) ? readString(normalizedInput.instructions) : null
   const timeoutMs = typeof provider.metadata?.timeout === 'number' ? provider.metadata.timeout : 45000
-  const startedAt = Date.now()
-  const response = await networkClient.request<Record<string, unknown> | string>({
-    method: 'POST',
-    url: endpoint,
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: {
-      model,
-      input: buildOpenAiResponsesTextInput(messages),
-      store: false,
-      ...(instructions ? { instructions } : {}),
-    },
+  const adapterKey = adapterKeyOverride ?? resolveProviderSceneAdapterKey(provider) ?? 'llm-auto'
+  const result = await invokeLlmWithAutoAdapt({
+    adapterKey,
+    vendor: provider.vendor,
+    endpoint,
+    apiKey,
+    model,
+    messages,
+    instructions: explicitInstructions,
     timeoutMs,
-    validateStatus: Array.from({ length: 500 }, (_, index) => index + 100),
+    resolvedProtocol: readMetadataString(provider, 'resolvedProtocol'),
+    transport: readMetadataString(provider, 'transport'),
   })
-  if (response.status < 200 || response.status >= 300) {
-    const detail = summarizeProviderErrorData(response.data)
-    throw createError({
-      statusCode: response.status,
-      statusMessage: `OpenAI Responses returned ${response.status}: ${detail}`,
-    })
-  }
-
-  const text = extractOpenAiResponsesText(response.data)
-  if (!text) {
-    throw createError({
-      statusCode: 502,
-      statusMessage: 'OpenAI Responses returned empty content.',
-    })
-  }
 
   return {
-    output: text,
-    providerRequestId: readString(isRecord(response.data) ? response.data.id : undefined) ?? `responses:${Date.now()}`,
-    latencyMs: Date.now() - startedAt,
+    output: result.content,
+    providerRequestId: result.traceId,
+    latencyMs: result.latency,
     usage: [
       {
-        ...extractOpenAiResponsesUsage(response.data),
+        unit: 'token',
+        quantity: result.usage.totalTokens,
+        billable: true,
         providerId: provider.id,
         capability,
-        model,
+        model: result.model,
         providerType: intelligenceType,
       },
     ],
   }
 }
 
-function extractOpenAiChatContent(data: unknown): string {
-  const choices = isRecord(data) && Array.isArray(data.choices) ? data.choices : []
-  for (const choice of choices) {
-    const message = isRecord(choice) ? choice.message : null
-    const content = isRecord(message) ? message.content : null
-    const text = readString(content)
-    if (text)
-      return text
-  }
-  return ''
-}
-
-function extractOpenAiChatUsage(data: unknown): SceneRunUsage {
-  const usage = isRecord(data) && isRecord(data.usage) ? data.usage : {}
-  const promptTokens = typeof usage.prompt_tokens === 'number' ? usage.prompt_tokens : 0
-  const completionTokens = typeof usage.completion_tokens === 'number' ? usage.completion_tokens : 0
-  const totalTokens = typeof usage.total_tokens === 'number' ? usage.total_tokens : promptTokens + completionTokens
-  return {
-    unit: 'token',
-    quantity: totalTokens,
-    billable: true,
-  }
-}
-
-async function invokeOpenAiCompatibleSceneAdapter(
-  event: H3Event,
-  provider: ProviderRegistryRecord,
-  capability: string,
-  input: unknown,
-  bindingModel: string | null,
-): Promise<SceneAdapterResult> {
-  const apiKey = await resolveProviderApiKey(event, provider)
-  const intelligenceType = readMetadataString(provider, 'intelligenceType') ?? provider.vendor
-  const baseUrl = resolveProviderBaseUrl(intelligenceType, provider.endpoint)
-  const compatBaseUrl = buildOpenAiCompatBaseUrls(baseUrl)[0] ?? baseUrl.replace(/\/+$/, '')
-  const endpoint = `${compatBaseUrl}/chat/completions`
-  const normalizedInput = normalizeIntelligenceScenePayload(capability, input)
-  const model = resolveOpenAiSceneModel(provider, normalizedInput, bindingModel)
-  const messages = buildSceneIntelligenceMessages(capability, normalizedInput)
-  const timeoutMs = typeof provider.metadata?.timeout === 'number' ? provider.metadata.timeout : 45000
-  const startedAt = Date.now()
-  const response = await networkClient.request<Record<string, unknown> | string>({
-    method: 'POST',
-    url: endpoint,
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: {
-      model,
-      messages,
-      temperature: 0.2,
-    },
-    timeoutMs,
-    validateStatus: Array.from({ length: 500 }, (_, index) => index + 100),
-  })
-  if (response.status < 200 || response.status >= 300) {
-    const detail = summarizeProviderErrorData(response.data)
-    throw createError({
-      statusCode: response.status,
-      statusMessage: `OpenAI-compatible chat returned ${response.status}: ${detail}`,
-    })
-  }
-
-  const text = extractOpenAiChatContent(response.data)
-  if (!text) {
-    throw createError({
-      statusCode: 502,
-      statusMessage: 'OpenAI-compatible chat returned empty content.',
-    })
-  }
-
-  return {
-    output: text,
-    providerRequestId: readString(isRecord(response.data) ? response.data.id : undefined) ?? `chat:${Date.now()}`,
-    latencyMs: Date.now() - startedAt,
-    usage: [
-      {
-        ...extractOpenAiChatUsage(response.data),
-        providerId: provider.id,
-        capability,
-        model,
-        providerType: intelligenceType,
-      },
-    ],
-  }
+const llmAutoTextAdapter: SceneCapabilityAdapter = async ({ event, provider, input, capability, model }) => {
+  return await invokeLlmSceneAdapter(event, provider, capability, input, model, 'llm-auto')
 }
 
 const openAiCompatibleTextAdapter: SceneCapabilityAdapter = async ({ event, provider, input, capability, model }) => {
-  return await invokeOpenAiCompatibleSceneAdapter(event, provider, capability, input, model)
+  return await invokeLlmSceneAdapter(event, provider, capability, input, model, 'openai-compatible')
 }
 
 const openAiResponsesTextAdapter: SceneCapabilityAdapter = async ({ event, provider, input, capability, model }) => {
-  return await invokeOpenAiResponsesSceneAdapter(event, provider, capability, input, model)
+  return await invokeLlmSceneAdapter(event, provider, capability, input, model, 'openai-responses')
+}
+
+const anthropicMessagesTextAdapter: SceneCapabilityAdapter = async ({ event, provider, input, capability, model }) => {
+  return await invokeLlmSceneAdapter(event, provider, capability, input, model, 'anthropic-messages')
 }
 
 function normalizeFxConvertInput(input: unknown) {
@@ -795,7 +628,7 @@ const localOverlayRenderAdapter: SceneCapabilityAdapter = async ({ input, origin
   }
 }
 
-function registerTextAdapterFamily(adapterKey: 'openai-compatible' | 'openai-responses', adapter: SceneCapabilityAdapter) {
+function registerTextAdapterFamily(adapterKey: LlmAdapterKey, adapter: SceneCapabilityAdapter) {
   const catalog = SCENE_CAPABILITY_ADAPTER_CATALOG.find(entry => entry.key === adapterKey)
   if (!catalog)
     throw new Error(`Missing adapter catalog entry: ${adapterKey}`)
@@ -811,8 +644,10 @@ function registerDefaultSceneCapabilityAdapters() {
   registerSceneCapabilityAdapter('tencent-translation:text.translate', tencentTextTranslateAdapter)
   registerSceneCapabilityAdapter('tencent-translation:image.translate', tencentImageTranslateAdapter)
   registerSceneCapabilityAdapter('tencent-translation:image.translate.e2e', tencentImageTranslateAdapter)
+  registerTextAdapterFamily('llm-auto', llmAutoTextAdapter)
   registerTextAdapterFamily('openai-compatible', openAiCompatibleTextAdapter)
   registerTextAdapterFamily('openai-responses', openAiResponsesTextAdapter)
+  registerTextAdapterFamily('anthropic-messages', anthropicMessagesTextAdapter)
   registerSceneCapabilityAdapter('local-overlay:overlay.render', localOverlayRenderAdapter)
 }
 
