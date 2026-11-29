@@ -3,6 +3,7 @@ import type {
   ConversationWorkspaceState,
   ConversationWorkspaceStatus,
   WorkspaceExecutionProjection,
+  WorkspaceExternalCliState,
   WorkspaceForkRequest,
   WorkspaceHostMessage,
   WorkspaceQueuedInput,
@@ -37,6 +38,7 @@ import {
 } from '../../db/schema'
 import { databaseModule } from '../database'
 import { aiOrchestratorStore } from '../ai/ai-orchestrator-store'
+import { cliProviderIdForKind, resolveCliProfileKind } from '../ai/cli-runtime'
 import { isContextInputProviderSafe } from '../ai/intelligence-context-hygiene'
 import { getProject } from '../project/project-store'
 import { getLocalAiCliSessionForConversation } from '../local-ai-cli/session-store'
@@ -172,6 +174,11 @@ export interface WorkspaceServiceOptions {
   resolveVoiceRecording?: (recordingId: string) => string | null
   /** The clip has been copied into the conversation; its kept original can go. */
   releaseVoiceRecording?: (recordingId: string) => Promise<void> | void
+  /** Optional projection of live/persisted external CLI session state for agent workspaces. */
+  readExternalCliState?: (
+    conversationId: string,
+    profileId?: string
+  ) => WorkspaceExternalCliState | null | Promise<WorkspaceExternalCliState | null>
 }
 
 interface PendingAdmission {
@@ -1141,11 +1148,17 @@ export class ConversationWorkspaceService {
     const workspaceRoot = conversation.projectId
       ? ((await getProject(conversation.projectId).catch(() => null))?.rootPath ?? undefined)
       : await peekConversationWorkspaceRoot(conversationId).catch(() => undefined)
+    const settings = settingsSchema.parse(JSON.parse(row.settingsJson))
+    const externalCli =
+      settings.mode === 'agent' && this.options.readExternalCliState
+        ? ((await this.options.readExternalCliState(conversationId, settings.profileId)) ??
+          undefined)
+        : undefined
     return {
       conversationId,
       projectId: conversation.projectId,
       ...(workspaceRoot ? { workspaceRoot } : {}),
-      settings: settingsSchema.parse(JSON.parse(row.settingsJson)),
+      settings,
       status: row.status as ConversationWorkspaceStatus,
       ...(row.activeTurnId ? { activeTurnId: row.activeTurnId } : {}),
       ...(row.runId ? { runId: row.runId } : {}),
@@ -1154,6 +1167,7 @@ export class ConversationWorkspaceService {
       messages,
       ...(row.contextJson ? { context: JSON.parse(row.contextJson) } : {}),
       ...(row.pendingRunJson ? { pendingRun: JSON.parse(row.pendingRunJson) } : {}),
+      ...(externalCli ? { externalCli } : {}),
       revision: row.revision,
       updatedAt: row.updatedAt
     }
@@ -1180,6 +1194,18 @@ export class ConversationWorkspaceService {
   async get(conversationId: string): Promise<ConversationWorkspaceState | null> {
     idSchema.parse(conversationId)
     return this.serial(conversationId, () => this.readState(conversationId))
+  }
+
+  async notifyExternalCliStateChanged(
+    conversationId: string
+  ): Promise<ConversationWorkspaceState | null> {
+    idSchema.parse(conversationId)
+    return this.serial(conversationId, async () => {
+      const state = await this.readState(conversationId)
+      if (!state) return null
+      this.options.onChanged?.(state)
+      return state
+    })
   }
 
   async configure(
@@ -2204,13 +2230,24 @@ export class ConversationWorkspaceService {
       if (prefix.some((message) => message.status === 'streaming'))
         throw new Error('WORKSPACE_FORK_ANCHOR_INVALID')
       const pointer = await getLocalAiCliSessionForConversation(source.id)
-      if (pointer && request.messageId) throw new Error('WORKSPACE_FORK_NATIVE_UNSAFE')
+      const isPiNativePointer = pointer?.provider === 'pi'
+      if (isPiNativePointer && request.messageId) throw new Error('WORKSPACE_FORK_NATIVE_UNSAFE')
       const childId = randomUUID()
       const cloned = cloneMessagesForFork(prefix, randomUUID)
-      const settings = {
+      const settings: ConversationWorkspaceSettings = {
         ...state.settings,
         ...(request.mode ? { mode: request.mode } : {}),
         ...(request.profileId ? { profileId: request.profileId } : {})
+      }
+      // Clear stale cross-CLI provider/model when branching into an external CLI scheduler.
+      const childExternalKind =
+        settings.mode === 'agent' ? resolveCliProfileKind(settings.profileId) : null
+      if (childExternalKind) {
+        const expectedProviderId = cliProviderIdForKind(childExternalKind)
+        if (settings.providerId !== expectedProviderId) {
+          delete settings.providerId
+          delete settings.model
+        }
       }
       const completedTurns = new Set(
         prefix
@@ -2247,7 +2284,7 @@ export class ConversationWorkspaceService {
       try {
         for (const asset of sourceAssets)
           copiedAssets.push(await this.attachments.clone(asset, childId))
-        if (pointer) {
+        if (isPiNativePointer && pointer && !childExternalKind) {
           const root = source.projectId
             ? (await getProject(source.projectId))?.rootPath
             : await resolveConversationWorkspaceRoot(source.id)

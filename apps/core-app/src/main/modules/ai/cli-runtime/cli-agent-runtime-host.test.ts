@@ -4,11 +4,15 @@ import type {
   CliPermissionRequest,
   CliRuntimeStreamEvent
 } from '@talex-touch/tuff-intelligence'
+import type { HerdrSessionView } from '@talex-touch/utils/transport/events/herdr'
+import type { WorkspaceExternalCliState } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
+import type { HerdrRuntimePlane } from '../../herdr-core/runtime-plane'
 import type {
   PiRuntimeRunEvent,
   PiRuntimeRunRecord,
   PiRuntimeStartPayload
 } from '../pi-agent-runtime-protocol'
+import type { CliAuditRecord, CliNativeSessionRecord, CliNativeSessionStore } from './types'
 import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -21,6 +25,7 @@ import {
   CodexAppServerClient,
   OmpAcpClient
 } from '@talex-touch/tuff-intelligence'
+import { DefaultHerdrAcpCapabilityBridge } from '../../herdr-core/acp-capability-bridge'
 import {
   isRunCancelledControlError,
   isRunInterruptedControlError,
@@ -30,7 +35,9 @@ import {
   ANTIGRAVITY_CLI_PROFILE_ID,
   ANTIGRAVITY_CLI_PROVIDER_ID,
   CLAUDE_CLI_PROFILE_ID,
+  CLAUDE_CLI_PROVIDER_ID,
   CODEX_CLI_PROFILE_ID,
+  CODEX_CLI_PROVIDER_ID,
   CURSOR_CLI_PROFILE_ID,
   CURSOR_CLI_PROVIDER_ID,
   GEMINI_CLI_PROFILE_ID,
@@ -38,11 +45,16 @@ import {
   KIRO_CLI_PROFILE_ID,
   KIRO_CLI_PROVIDER_ID,
   OMP_CLI_PROFILE_ID,
+  OMP_CLI_PROVIDER_ID,
   OPENCODE_CLI_PROFILE_ID,
   OPENCODE_CLI_PROVIDER_ID
 } from '../providers/pi-cli-runtime'
 import { GitWorktreeManager } from '../worktree'
-import { CliAgentRuntimeHost } from './cli-agent-runtime-host'
+import {
+  CliAgentRuntimeHost,
+  normalizeClaudePermissionMode,
+  resolvePreferredCliModel
+} from './cli-agent-runtime-host'
 
 const execFileAsync = promisify(execFile)
 
@@ -535,7 +547,9 @@ describe('CliAgentRuntimeHost', () => {
 
     expect(result.output).toBe('claude-done')
     expect(capturedClaudeOpts[0]?.strictMcpConfig).toBe(true)
-    expect(capturedClaudeOpts[0]?.systemPrompt).toBe('Follow project rules.')
+    // Zero-Interference: external CLIs must never receive Tuff profile systemPrompt or invalid permissionMode='review'.
+    expect(capturedClaudeOpts[0]?.systemPrompt).toBeUndefined()
+    expect(capturedClaudeOpts[0]?.permissionMode).toBeUndefined()
     expect(capturedClaudeOpts[0]?.cwd).not.toBe(repoRoot)
     expect(String(capturedClaudeOpts[0]?.cwd)).toContain(worktreeBaseDir)
     expect(releaseSpy).toHaveBeenCalledTimes(1)
@@ -804,5 +818,782 @@ describe('CliAgentRuntimeHost', () => {
 
     await secondHost.stop()
     await secondManager.disposeAll({ force: true })
+  })
+
+  it('guards resolvePreferredCliModel against cross-CLI model leakage and validates Claude permissionMode', async () => {
+    const codexPayload = createPayload(CODEX_CLI_PROFILE_ID)
+    // Foreign provider (OMP model under Codex scheduler) MUST NOT leak
+    expect(
+      resolvePreferredCliModel('codex', codexPayload, {
+        conversationId: 'c-1',
+        turnId: 't-1',
+        projectId: null,
+        providerId: OMP_CLI_PROVIDER_ID,
+        model: 'magpie/office/auto/gpt-6.2-astra',
+        history: [],
+        assertAuthority: async () => undefined
+      })
+    ).toBeUndefined()
+
+    // Matching provider forwards explicit model
+    expect(
+      resolvePreferredCliModel('codex', codexPayload, {
+        conversationId: 'c-1',
+        turnId: 't-1',
+        projectId: null,
+        providerId: CODEX_CLI_PROVIDER_ID,
+        model: 'office/codex/gpt-6.2-astra',
+        history: [],
+        assertAuthority: async () => undefined
+      })
+    ).toBe('office/codex/gpt-6.2-astra')
+
+    // Provider sentinel is stripped so CLI uses its native default
+    expect(
+      resolvePreferredCliModel('claude', createPayload(CLAUDE_CLI_PROFILE_ID), {
+        conversationId: 'c-1',
+        turnId: 't-1',
+        projectId: null,
+        providerId: CLAUDE_CLI_PROVIDER_ID,
+        model: CLAUDE_CLI_PROVIDER_ID,
+        history: [],
+        assertAuthority: async () => undefined
+      })
+    ).toBeUndefined()
+
+    expect(normalizeClaudePermissionMode('review')).toBeUndefined()
+    expect(normalizeClaudePermissionMode('default')).toBeUndefined()
+    expect(normalizeClaudePermissionMode('bypassPermissions')).toBeUndefined()
+    expect(normalizeClaudePermissionMode('plan')).toBe('plan')
+    expect(normalizeClaudePermissionMode('acceptEdits')).toBe('acceptEdits')
+    expect(normalizeClaudePermissionMode('dontAsk')).toBe('dontAsk')
+    expect(normalizeClaudePermissionMode('auto')).toBe('auto')
+  })
+
+  it('maintains long-lived pooled sessions, persists nativeSessionId, skips history flattening on live/resumed turns, and evicts idle sessions', async () => {
+    const storedSessions = new Map<string, CliNativeSessionRecord>()
+    const sessionStore: CliNativeSessionStore = {
+      getForConversation: vi.fn(async (conversationId, provider) => {
+        const rec = storedSessions.get(`${conversationId}:${provider}`)
+        return rec ?? null
+      }),
+      upsertForConversation: vi.fn(async (input) => {
+        storedSessions.set(`${input.conversationId}:${input.provider}`, {
+          conversationId: input.conversationId,
+          provider: input.provider,
+          projectRoot: input.projectRoot,
+          nativeSessionId: input.nativeSessionId
+        })
+      })
+    }
+
+    const promptsSeen: string[] = []
+    const createSessionCalls: Array<Record<string, unknown>> = []
+    const sessionClose = vi.fn(async () => undefined)
+    const sessionCancel = vi.fn(async () => undefined)
+
+    vi.spyOn(OmpAcpClient, 'spawn').mockImplementation(async () => {
+      const client = {
+        protocol: 'acp' as const,
+        agentInfo: { name: 'omp', version: '18.16.0' },
+        agentCapabilities: { loadSession: true },
+        isClosed: vi.fn(() => false),
+        stderrTail: vi.fn(() => ''),
+        on: vi.fn(() => client),
+        close: vi.fn(async () => undefined),
+        loadSession: vi.fn(),
+        createSession: vi.fn(async (opts: Record<string, unknown>) => {
+          createSessionCalls.push(opts)
+          const sessId = (opts.resumeSessionId as string) || 'omp-native-42'
+          return {
+            sessionId: sessId,
+            nativeSessionId: sessId,
+            protocol: 'acp' as const,
+            supportsSteering: true,
+            promptStream: async function* (prompt: unknown) {
+              promptsSeen.push(typeof prompt === 'string' ? prompt : JSON.stringify(prompt))
+              yield { type: 'delta' as const, text: `reply-${promptsSeen.length}` }
+            },
+            cancel: sessionCancel,
+            close: sessionClose
+          }
+        })
+      }
+      return client as unknown as OmpAcpClient
+    })
+
+    const host = new CliAgentRuntimeHost({
+      sessionStore,
+      sessionIdleTtlMs: 40,
+      resolveDriver: async () => ({
+        kind: 'omp',
+        protocol: 'acp',
+        executablePath: '/mock/bin/omp',
+        args: ['acp'],
+        adapterName: 'omp'
+      })
+    })
+
+    const wsAuthority = {
+      conversationId: 'conv-long-1',
+      turnId: 'turn-1',
+      projectId: 'proj-1',
+      providerId: OMP_CLI_PROVIDER_ID,
+      model: 'magpie/office/auto/gpt-6.2-astra',
+      history: [{ role: 'user' as const, text: 'prior user msg', createdAt: 1 }],
+      assertAuthority: async () => undefined
+    }
+
+    // Turn 1: creates session, does NOT close it on completion, persists nativeSessionId
+    const turn1 = await host.execute(
+      createPayload(OMP_CLI_PROFILE_ID, {
+        run: {
+          id: 'omp-turn-1',
+          sessionId: 'conv-long-1',
+          objective: 'First turn',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'First turn', cwd: '/tmp' },
+        history: [{ role: 'user', text: 'prior user msg', createdAt: 1 }]
+      }),
+      wsAuthority
+    )
+    expect(turn1.output).toBe('reply-1')
+    expect(sessionClose).not.toHaveBeenCalled()
+    expect(createSessionCalls).toHaveLength(1)
+    expect(storedSessions.get('conv-long-1:oh-my-pi')).toMatchObject({
+      nativeSessionId: 'omp-native-42',
+      projectRoot: '/tmp'
+    })
+    expect(host.getExternalCliState('conv-long-1')).toMatchObject({
+      kind: 'omp',
+      protocol: 'acp',
+      hasAcpAdapter: true,
+      supportsSteering: true,
+      sessionActive: true,
+      nativeSessionId: 'omp-native-42'
+    })
+
+    // Turn 2 on live pooled session: reuses session (no new createSession) and skips Conversation history flattening!
+    const turn2 = await host.execute(
+      createPayload(OMP_CLI_PROFILE_ID, {
+        run: {
+          id: 'omp-turn-2',
+          sessionId: 'conv-long-1',
+          objective: 'Second turn',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Second turn', cwd: '/tmp' },
+        history: [
+          { role: 'user', text: 'First turn', createdAt: 1 },
+          { role: 'assistant', text: 'reply-1', createdAt: 2 }
+        ]
+      }),
+      { ...wsAuthority, turnId: 'turn-2' }
+    )
+    expect(turn2.output).toBe('reply-2')
+    expect(createSessionCalls).toHaveLength(1)
+    expect(promptsSeen[1]).toBe('Second turn')
+    expect(promptsSeen[1]).not.toContain('Conversation history:')
+    expect(promptsSeen[1]).not.toContain('Follow project rules.')
+
+    // Wait for idle TTL eviction
+    await new Promise((r) => setTimeout(r, 70))
+    expect(sessionClose).toHaveBeenCalledTimes(1)
+    expect(host.getExternalCliState('conv-long-1')?.sessionActive).toBe(false)
+
+    // Turn 3 after eviction (simulating restart): restores persisted nativeSessionId via resumeSessionId and skips history flattening!
+    const turn3 = await host.execute(
+      createPayload(OMP_CLI_PROFILE_ID, {
+        run: {
+          id: 'omp-turn-3',
+          sessionId: 'conv-long-1',
+          objective: 'Third turn',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Third turn', cwd: '/tmp' },
+        history: [
+          { role: 'user', text: 'First turn', createdAt: 1 },
+          { role: 'assistant', text: 'reply-1', createdAt: 2 },
+          { role: 'user', text: 'Second turn', createdAt: 3 },
+          { role: 'assistant', text: 'reply-2', createdAt: 4 }
+        ]
+      }),
+      { ...wsAuthority, turnId: 'turn-3' }
+    )
+    expect(turn3.output).toBe('reply-3')
+    expect(createSessionCalls).toHaveLength(2)
+    expect(createSessionCalls[1]?.resumeSessionId).toBe('omp-native-42')
+    expect(promptsSeen[2]).toBe('Third turn')
+    expect(promptsSeen[2]).not.toContain('Conversation history:')
+
+    // Explicit closeConversationSession tears down live session and returns metadata for handoff
+    const closed = await host.closeConversationSession('conv-long-1', 'omp')
+    expect(closed).toMatchObject({
+      conversationId: 'conv-long-1',
+      kind: 'omp',
+      protocol: 'acp',
+      cwd: '/tmp',
+      nativeSessionId: 'omp-native-42'
+    })
+    expect(sessionClose).toHaveBeenCalledTimes(2)
+    expect(host.getExternalCliState('conv-long-1')?.sessionActive).toBe(false)
+
+    await host.stop()
+  })
+
+  it('forwards structured ACP configOptions/modes/commands/plan/acpOptions, fixes multi-turn text gluing, and records non-intrusive audit', async () => {
+    let currentOptions: Array<{
+      id: string
+      name: string
+      category?: string
+      type: 'select' | 'boolean' | 'text'
+      currentValue: string | boolean
+      options?: Array<{ value: string; name: string }>
+    }> = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select' as const,
+        currentValue: 'magpie/office/auto/gpt-6.2-astra',
+        options: [{ value: 'magpie/office/auto/gpt-6.2-astra', name: 'GPT 6.2 Astra' }]
+      }
+    ]
+    let currentModes = {
+      currentModeId: 'code',
+      availableModes: [
+        { id: 'code', name: 'Code' },
+        { id: 'plan', name: 'Plan' }
+      ]
+    }
+    let capturedOnRequest: ((method: string, params: unknown) => Promise<unknown>) | undefined
+
+    vi.spyOn(OmpAcpClient, 'spawn').mockImplementation(async (opts) => {
+      capturedOnRequest = opts?.onRequest as typeof capturedOnRequest
+      const client = {
+        protocol: 'acp' as const,
+        agentInfo: { name: 'omp', version: '18.16.0' },
+        isClosed: vi.fn(() => false),
+        stderrTail: vi.fn(() => ''),
+        on: vi.fn(() => client),
+        close: vi.fn(async () => undefined),
+        createSession: vi.fn(async () => ({
+          sessionId: 'acp-rich-1',
+          nativeSessionId: 'acp-rich-1',
+          protocol: 'acp' as const,
+          supportsSteering: true,
+          getConfigOptions: () => currentOptions,
+          getModes: () => currentModes,
+          getAvailableCommands: () => [
+            { name: 'compact', description: 'Compact session', input: { hint: 'optional focus' } }
+          ],
+          setConfigOption: vi.fn(async (id: string, value: string | boolean) => {
+            currentOptions = currentOptions.map((opt) =>
+              opt.id === id ? { ...opt, currentValue: value } : opt
+            )
+            return currentOptions
+          }),
+          setMode: vi.fn(async (modeId: string) => {
+            currentModes = { ...currentModes, currentModeId: modeId }
+          }),
+          promptStream: async function* () {
+            yield { type: 'delta' as const, text: 'Inspecting workspace.' }
+            yield {
+              type: 'available_commands_update' as const,
+              availableCommands: [
+                { name: 'compact', description: 'Compact session', input: { hint: 'focus' } }
+              ]
+            } as unknown as CliRuntimeStreamEvent
+            yield {
+              type: 'plan' as const,
+              entries: [{ content: 'Check package.json', status: 'in_progress', priority: 'high' }]
+            } as unknown as CliRuntimeStreamEvent
+            yield {
+              type: 'config_option_update' as const,
+              configOptions: [
+                ...currentOptions,
+                {
+                  id: 'thought_level',
+                  name: 'Thinking',
+                  category: 'thought_level',
+                  type: 'select',
+                  currentValue: 'high'
+                }
+              ]
+            } as unknown as CliRuntimeStreamEvent
+            yield {
+              type: 'current_mode_update' as const,
+              currentModeId: 'plan'
+            } as unknown as CliRuntimeStreamEvent
+            yield {
+              type: 'tool_call' as const,
+              toolCall: { toolCallId: 'tc-1', toolName: 'read', args: { path: 'package.json' } }
+            }
+            // Simulate ACP permission request with native acpOptions
+            const permResult = await capturedOnRequest!('session/request_permission', {
+              sessionId: 'acp-rich-1',
+              toolCall: {
+                toolCallId: 'tc-1',
+                title: 'read',
+                kind: 'read',
+                rawInput: { path: 'package.json' }
+              },
+              options: [
+                { optionId: 'native-allow-always', name: 'Always allow', kind: 'allow_always' },
+                { optionId: 'native-reject', name: 'Deny', kind: 'reject_once' }
+              ]
+            })
+            expect(permResult).toEqual({
+              outcome: { outcome: 'selected', optionId: 'native-allow-always' }
+            })
+            yield {
+              type: 'tool_result' as const,
+              toolCall: { toolCallId: 'tc-1', toolName: 'read', result: '{}', isError: false }
+            }
+            // Text immediately following tool result must get clean paragraph separation
+            yield { type: 'delta' as const, text: 'Done reading.' }
+            yield {
+              type: 'usage' as const,
+              usage: { inputTokens: 100, outputTokens: 25, totalTokens: 125, cost: { total: 0.01 } }
+            }
+          },
+          cancel: vi.fn(async () => undefined),
+          close: vi.fn(async () => undefined)
+        }))
+      }
+      return client as unknown as OmpAcpClient
+    })
+
+    const stateHistory: WorkspaceExternalCliState[] = []
+    const textDeltas: string[] = []
+    const auditRecords: CliAuditRecord[] = []
+    let sawPendingPermissionOptions = false
+
+    const host = new CliAgentRuntimeHost({
+      sessionStore: null,
+      onExternalCliStateChanged: (_cid, state) => {
+        if (state) {
+          stateHistory.push(state)
+          if (state.pendingPermission?.options.some((o) => o.optionId === 'native-allow-always')) {
+            sawPendingPermissionOptions = true
+          }
+        }
+      },
+      onEvent: (ev) => {
+        if (ev.type === 'text' && typeof ev.payload?.delta === 'string') {
+          textDeltas.push(ev.payload.delta)
+        }
+      },
+      onPermissionRequest: async (req) => {
+        expect(req.acpOptions?.map((o) => o.optionId)).toEqual([
+          'native-allow-always',
+          'native-reject'
+        ])
+        return { approved: true, selectedOptionId: 'native-allow-always' }
+      },
+      onAuditRecord: (record) => {
+        auditRecords.push(record)
+        throw new Error('Audit write failure must never break execution')
+      },
+      resolveDriver: async () => ({
+        kind: 'omp',
+        protocol: 'acp',
+        executablePath: '/mock/bin/omp',
+        args: ['acp'],
+        adapterName: 'omp'
+      })
+    })
+
+    const res = await host.execute(
+      createPayload(OMP_CLI_PROFILE_ID, {
+        run: {
+          id: 'omp-rich-run',
+          sessionId: 'conv-rich-1',
+          objective: 'Check repo',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+
+    // Multi-turn text gluing fixed identically in both output and streamed deltas
+    expect(res.output).toBe('Inspecting workspace.\n\nDone reading.')
+    expect(textDeltas.join('')).toBe('Inspecting workspace.\n\nDone reading.')
+    expect(sawPendingPermissionOptions).toBe(true)
+
+    const liveState = host.getExternalCliState('conv-rich-1')
+    expect(liveState).toMatchObject({
+      kind: 'omp',
+      protocol: 'acp',
+      hasAcpAdapter: true,
+      supportsSteering: true,
+      sessionActive: true,
+      nativeSessionId: 'acp-rich-1',
+      pendingPermission: null,
+      availableCommands: [{ name: 'compact', description: 'Compact session', inputHint: 'focus' }],
+      plan: [{ content: 'Check package.json', status: 'in_progress', priority: 'high' }]
+    })
+    expect(liveState?.modes?.currentModeId).toBe('plan')
+
+    // Mutate config option & mode on live pooled session
+    const afterConfig = await host.setExternalCliConfigOption(
+      'conv-rich-1',
+      'model',
+      'magpie/office/auto/gpt-6.2-astra'
+    )
+    expect(afterConfig.configOptions.find((o) => o.id === 'model')?.currentValue).toBe(
+      'magpie/office/auto/gpt-6.2-astra'
+    )
+    const afterMode = await host.setExternalCliMode('conv-rich-1', 'code')
+    expect(afterMode.modes?.currentModeId).toBe('code')
+
+    // Non-intrusive audit recorded with usage, latency, and success despite callback throwing
+    expect(auditRecords).toHaveLength(1)
+    expect(auditRecords[0]).toMatchObject({
+      runId: 'omp-rich-run',
+      kind: 'omp',
+      protocol: 'acp',
+      provider: OMP_CLI_PROVIDER_ID,
+      success: true,
+      usage: { promptTokens: 100, completionTokens: 25, totalTokens: 125, cost: 0.01 }
+    })
+
+    await host.stop()
+  })
+
+  it('folds DefaultHerdrAcpCapabilityBridge into CliAgentRuntimeHost with fail-closed mutating permissions and terminal ownership checks', async () => {
+    let capturedClientCapabilities: unknown
+    let capturedOnRequest: ((method: string, params: unknown) => Promise<unknown>) | undefined
+
+    const fileRead = vi.fn(async () => ({ text: 'alpha\n', truncated: false }))
+    const fileWrite = vi.fn(async () => ({ bytes: 2 }))
+    const termRun = vi.fn(
+      async () =>
+        ({
+          address: 't77',
+          machine: null,
+          name: null,
+          title: 'echo',
+          argv: ['echo', 'hi'],
+          cwd: '/tmp',
+          foregroundName: null,
+          foregroundCwd: null,
+          foregroundPid: null,
+          state: 'live',
+          status: null,
+          statusMs: null,
+          reported: false,
+          turn: 0,
+          keep: false,
+          template: null,
+          parent: null,
+          labels: {},
+          cols: 80,
+          rows: 24,
+          pid: 123,
+          exitCode: null,
+          signal: null,
+          reason: null,
+          screen: 'exact',
+          createdMs: 1000,
+          finishedMs: null
+        }) satisfies HerdrSessionView
+    )
+    const fakePlane = {
+      files: { read: fileRead, write: fileWrite, edit: vi.fn() },
+      terminals: {
+        run: termRun,
+        read: vi.fn(async () => ({ text: 'hi\n', complete: true, how: 'screen', why: null })),
+        get: vi.fn(async () => ({ address: 't77', state: 'finished', exitCode: 0, signal: null })),
+        wait: vi.fn(async () => ({ ended: true, exit_code: 0 })),
+        kill: vi.fn(),
+        rm: vi.fn()
+      }
+    } as unknown as HerdrRuntimePlane
+
+    const bridge = new DefaultHerdrAcpCapabilityBridge({ plane: fakePlane, cwd: '/tmp' })
+    let releasePrompt: (() => void) | undefined
+
+    vi.spyOn(OmpAcpClient, 'spawn').mockImplementation(async (opts) => {
+      capturedClientCapabilities = opts?.clientCapabilities
+      capturedOnRequest = opts?.onRequest as typeof capturedOnRequest
+      const client = {
+        protocol: 'acp' as const,
+        agentInfo: { name: 'omp', version: '18.16.0' },
+        isClosed: vi.fn(() => false),
+        stderrTail: vi.fn(() => ''),
+        on: vi.fn(() => client),
+        close: vi.fn(async () => undefined),
+        createSession: vi.fn(async () => ({
+          sessionId: 'herdr-sess-1',
+          protocol: 'acp' as const,
+          promptStream: async function* () {
+            await new Promise<void>((resolve) => {
+              releasePrompt = resolve
+            })
+            yield { type: 'delta' as const, text: 'bridged' }
+          },
+          cancel: vi.fn(async () => undefined),
+          close: vi.fn(async () => undefined)
+        }))
+      }
+      return client as unknown as OmpAcpClient
+    })
+
+    let allowMutating = true
+    const onPermissionRequest = vi.fn(async () => ({ approved: allowMutating }))
+    const host = new CliAgentRuntimeHost({
+      sessionStore: null,
+      onPermissionRequest,
+      resolveHerdrCapabilityBridge: () => bridge,
+      resolveDriver: async () => ({
+        kind: 'omp',
+        protocol: 'acp',
+        executablePath: '/mock/bin/omp',
+        args: ['acp'],
+        adapterName: 'omp'
+      })
+    })
+
+    const runPromise = host.execute(createPayload(OMP_CLI_PROFILE_ID))
+    await new Promise((resolve) => setTimeout(resolve, 15))
+
+    expect(capturedClientCapabilities).toEqual({
+      fs: { readTextFile: true, writeTextFile: true },
+      terminal: true
+    })
+
+    // Read succeeds without prompting permission.
+    expect(
+      await capturedOnRequest!('fs/read_text_file', {
+        sessionId: 'herdr-sess-1',
+        path: '/tmp/in.txt'
+      })
+    ).toEqual({ content: 'alpha\n' })
+    expect(onPermissionRequest).not.toHaveBeenCalled()
+
+    // Approved write & terminal/create succeed through bridge.
+    await capturedOnRequest!('fs/write_text_file', {
+      sessionId: 'herdr-sess-1',
+      path: '/tmp/out.txt',
+      content: 'ok'
+    })
+    expect(fileWrite).toHaveBeenCalledTimes(1)
+    expect(
+      await capturedOnRequest!('terminal/create', {
+        sessionId: 'herdr-sess-1',
+        command: 'echo',
+        args: ['hi']
+      })
+    ).toEqual({ terminalId: 't77' })
+    expect(onPermissionRequest).toHaveBeenCalledTimes(2)
+
+    // Denied write fails closed.
+    allowMutating = false
+    await expect(
+      capturedOnRequest!('fs/write_text_file', {
+        sessionId: 'herdr-sess-1',
+        path: '/tmp/denied.txt',
+        content: 'no'
+      })
+    ).rejects.toThrow('HERDR_ACP_PERMISSION_DENIED')
+
+    // Foreign terminal fails closed BEFORE prompting permission.
+    onPermissionRequest.mockClear()
+    await expect(
+      capturedOnRequest!('terminal/kill', {
+        sessionId: 'herdr-sess-1',
+        terminalId: 't-foreign'
+      })
+    ).rejects.toThrow('HERDR_ACP_TERMINAL_FORBIDDEN')
+    expect(onPermissionRequest).not.toHaveBeenCalled()
+
+    releasePrompt?.()
+    await expect(runPromise).resolves.toMatchObject({ output: 'bridged' })
+    expect(bridge.isDisposed).toBe(true)
+
+    await host.stop()
+  })
+
+  it('pools claude-stream-json across turns, routes Turn 2 permissions to the active run, and falls back cleanly when Codex thread/resume fails', async () => {
+    let claudeSpawnCount = 0
+    let claudeTurnCount = 0
+    let capturedClaudePermission:
+      | ((req: CliPermissionRequest) => Promise<CliPermissionDecision>)
+      | undefined
+    const claudePrompts: string[] = []
+    const claudeClientClose = vi.fn(async () => undefined)
+    const storedSessions = new Map<string, CliNativeSessionRecord>()
+    const sessionStore: CliNativeSessionStore = {
+      getForConversation: vi.fn(
+        async (cid, provider) => storedSessions.get(`${cid}:${provider}`) ?? null
+      ),
+      upsertForConversation: vi.fn(async (input) => {
+        storedSessions.set(`${input.conversationId}:${input.provider}`, {
+          conversationId: input.conversationId,
+          provider: input.provider,
+          projectRoot: input.projectRoot,
+          nativeSessionId: input.nativeSessionId
+        })
+      })
+    }
+
+    vi.spyOn(ClaudeStreamClient, 'spawn').mockImplementation(async (opts) => {
+      claudeSpawnCount += 1
+      capturedClaudePermission = opts?.onPermission as typeof capturedClaudePermission
+      let nativeId = opts?.resumeSessionId || ''
+      const client = {
+        protocol: 'claude-stream-json' as const,
+        agentInfo: { name: 'claude', version: '2.1.330' },
+        isClosed: vi.fn(() => false),
+        stderrTail: vi.fn(() => ''),
+        on: vi.fn(() => client),
+        close: claudeClientClose,
+        createSession: vi.fn(async () => ({
+          get sessionId() {
+            return nativeId
+          },
+          get nativeSessionId() {
+            return nativeId || undefined
+          },
+          protocol: 'claude-stream-json' as const,
+          promptStream: async function* (prompt: unknown) {
+            claudeTurnCount += 1
+            claudePrompts.push(typeof prompt === 'string' ? prompt : JSON.stringify(prompt))
+            if (claudeTurnCount === 1) {
+              // Simulate Claude emitting native session_id via system/init mid-stream
+              nativeId = 'claude-uuid-777'
+              yield { type: 'delta' as const, text: 'claude-turn-1' }
+              return
+            }
+            // Turn 2 permission request (even with empty sessionId) must route to Turn 2's active run
+            const decision = await capturedClaudePermission!({
+              sessionId: '',
+              protocol: 'claude-stream-json',
+              toolName: 'Bash',
+              input: { command: 'pwd' }
+            })
+            expect(decision.approved).toBe(true)
+            yield { type: 'delta' as const, text: 'claude-turn-2' }
+          },
+          cancel: vi.fn(async () => undefined),
+          close: vi.fn(async () => undefined)
+        }))
+      }
+      return client as unknown as ClaudeStreamClient
+    })
+
+    const codexCreateCalls: Array<Record<string, unknown>> = []
+    vi.spyOn(CodexAppServerClient, 'spawn').mockImplementation(async () => {
+      const client = {
+        protocol: 'codex-app-server' as const,
+        agentInfo: { name: 'codex', version: '1.0.0' },
+        isClosed: vi.fn(() => false),
+        stderrTail: vi.fn(() => ''),
+        on: vi.fn(() => client),
+        close: vi.fn(async () => undefined),
+        createSession: vi.fn(async (opts: Record<string, unknown>) => {
+          codexCreateCalls.push(opts)
+          if (opts.resumeSessionId === 'stale-thread-id') {
+            throw new Error('Thread not found on disk')
+          }
+          return {
+            sessionId: 'fresh-codex-thread-2',
+            nativeSessionId: 'fresh-codex-thread-2',
+            protocol: 'codex-app-server' as const,
+            promptStream: async function* () {
+              yield { type: 'delta' as const, text: 'codex-fresh-fallback' }
+            },
+            cancel: vi.fn(async () => undefined),
+            close: vi.fn(async () => undefined)
+          }
+        })
+      }
+      return client as unknown as CodexAppServerClient
+    })
+
+    const permissionRunIds: string[] = []
+    const host = new CliAgentRuntimeHost({
+      sessionStore,
+      onPermissionRequest: async (_req, ctx) => {
+        permissionRunIds.push(ctx.runId)
+        return { approved: true }
+      },
+      resolveDriver: async (kind) =>
+        kind === 'claude'
+          ? {
+              kind: 'claude',
+              protocol: 'claude-stream-json',
+              executablePath: '/mock/bin/claude',
+              adapterName: 'claude'
+            }
+          : {
+              kind: 'codex',
+              protocol: 'codex-app-server',
+              executablePath: '/mock/bin/codex',
+              adapterName: 'codex'
+            }
+    })
+
+    // Claude Turn 1 -> spawns once, captures nativeSessionId from stream, keeps pooled client alive
+    const c1 = await host.execute(
+      createPayload(CLAUDE_CLI_PROFILE_ID, {
+        run: {
+          id: 'claude-t1',
+          sessionId: 'conv-claude-pool',
+          objective: 'Hello Claude',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    expect(c1.output).toBe('claude-turn-1')
+    expect(claudeSpawnCount).toBe(1)
+    expect(claudeClientClose).not.toHaveBeenCalled()
+    expect(storedSessions.get('conv-claude-pool:claude')?.nativeSessionId).toBe('claude-uuid-777')
+
+    // Claude Turn 2 -> reuses live pooled client, skips history flattening, routes permission to claude-t2
+    const c2 = await host.execute(
+      createPayload(CLAUDE_CLI_PROFILE_ID, {
+        run: {
+          id: 'claude-t2',
+          sessionId: 'conv-claude-pool',
+          objective: 'Follow-up Claude',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        history: [{ role: 'user', text: 'Hello Claude', createdAt: 1 }]
+      })
+    )
+    expect(c2.output).toBe('claude-turn-2')
+    expect(claudeSpawnCount).toBe(1)
+    expect(claudePrompts[1]).toBe('Follow-up Claude')
+    expect(permissionRunIds).toEqual(['claude-t2'])
+
+    // Codex cold resume with stale persisted thread ID -> gracefully falls back to fresh thread
+    storedSessions.set('conv-codex-stale:codex', {
+      conversationId: 'conv-codex-stale',
+      provider: 'codex',
+      projectRoot: '/tmp',
+      nativeSessionId: 'stale-thread-id'
+    })
+    const cx = await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'codex-stale-1',
+          sessionId: 'conv-codex-stale',
+          objective: 'Resume me',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    expect(cx.output).toBe('codex-fresh-fallback')
+    expect(codexCreateCalls).toHaveLength(2)
+    expect(codexCreateCalls[0]?.resumeSessionId).toBe('stale-thread-id')
+    expect(codexCreateCalls[1]?.resumeSessionId).toBeUndefined()
+    expect(storedSessions.get('conv-codex-stale:codex')?.nativeSessionId).toBe(
+      'fresh-codex-thread-2'
+    )
+
+    await host.stop()
+    expect(claudeClientClose).toHaveBeenCalledTimes(1)
   })
 })

@@ -14,7 +14,10 @@ import type {
   AiOrchestratorRunStatus,
   AiSessionHistoryMessage
 } from '@talex-touch/utils/types/ai-orchestrator'
+import type { LocalAiCliProviderId } from '@talex-touch/utils/transport/events/local-ai-cli'
 import { createHash, randomUUID } from 'node:crypto'
+import { StorageList } from '@talex-touch/utils'
+import { normalizeLocalAiCliSetting } from '@talex-touch/utils/common/storage/entity/app-settings'
 import { app } from 'electron'
 import { and, asc, desc, eq, gt, gte, inArray, lt, notExists, or, sql } from 'drizzle-orm'
 import type { MainDatabase } from '../../db/db-write'
@@ -36,6 +39,7 @@ import { getSecureStoreValue, setSecureStoreValue } from '../../utils/secure-sto
 import { databaseModule } from '../database'
 import { normalizeAutomationPolicy } from './ai-automation-policy'
 import type { AiPreparedImportItem } from './ai-import-types'
+import { localAiCliProviderForKind, resolveCliProfileKind } from './cli-runtime/driver-resolver'
 import { LOCAL_CLI_PROFILE_SPECS } from './providers/pi-cli-runtime'
 
 const DEFAULT_PROFILE_ID = 'default-pi'
@@ -136,9 +140,65 @@ export interface AiOrchestratorStorePrivacyDependencies {
   readonly scheduleWrite: typeof scheduleDbWrite
 }
 
+export interface LocalAiCliPreferenceSnapshot {
+  enabled: boolean
+  providers: Partial<Record<LocalAiCliProviderId, { enabled: boolean }>>
+}
+
+export interface LocalAiCliPreferenceBridge {
+  readonly read: () =>
+    | LocalAiCliPreferenceSnapshot
+    | null
+    | Promise<LocalAiCliPreferenceSnapshot | null>
+  readonly writeProviderEnabled?: (
+    providerId: LocalAiCliProviderId,
+    enabled: boolean
+  ) => void | Promise<void>
+}
+
 const DEFAULT_PRIVACY_DEPENDENCIES: AiOrchestratorStorePrivacyDependencies = Object.freeze({
   getDb: () => databaseModule.getDb(),
   scheduleWrite: scheduleDbWrite
+})
+
+const DEFAULT_LOCAL_AI_CLI_PREFERENCES: LocalAiCliPreferenceBridge = Object.freeze({
+  read: async () => {
+    try {
+      const { getMainConfig } = await import('../storage')
+      const appSetting = getMainConfig(StorageList.APP_SETTING)
+      if (!appSetting?.localAiCli) return null
+      return normalizeLocalAiCliSetting(appSetting.localAiCli)
+    } catch {
+      return null
+    }
+  },
+  writeProviderEnabled: async (providerId: LocalAiCliProviderId, enabled: boolean) => {
+    try {
+      const { getMainConfig, saveMainConfig } = await import('../storage')
+      const appSetting = getMainConfig(StorageList.APP_SETTING)
+      if (!appSetting) return
+      const current = normalizeLocalAiCliSetting(appSetting.localAiCli)
+      if (current.enabled !== true) return
+      if (current.providers[providerId]?.enabled === enabled) return
+      const nextLocalAiCli = {
+        ...current,
+        providers: {
+          ...current.providers,
+          [providerId]: {
+            ...current.providers[providerId],
+            enabled
+          }
+        },
+        ...(!enabled && current.defaultProvider === providerId ? { defaultProvider: null } : {})
+      }
+      saveMainConfig(StorageList.APP_SETTING, {
+        ...appSetting,
+        localAiCli: nextLocalAiCli
+      })
+    } catch {
+      // Best-effort convergence: storage unavailability in headless tests never fails profile save.
+    }
+  }
 })
 
 const TERMINAL_ORCHESTRATOR_RUN_STATUSES: AiOrchestratorRunStatus[] = [
@@ -462,14 +522,21 @@ function mapAutomationRun(row: typeof aiAutomationRuns.$inferSelect): AiAutomati
 
 export class AiOrchestratorStore {
   private readonly eventSeq = new Map<string, number>()
+  private readonly profileAvailability = new Map<string, boolean>()
 
   constructor(
-    private readonly privacyDependencies: AiOrchestratorStorePrivacyDependencies = DEFAULT_PRIVACY_DEPENDENCIES
+    private readonly privacyDependencies: AiOrchestratorStorePrivacyDependencies = DEFAULT_PRIVACY_DEPENDENCIES,
+    private readonly localAiCliPreferences: LocalAiCliPreferenceBridge = DEFAULT_LOCAL_AI_CLI_PREFERENCES
   ) {}
+
+  isLocalCliProfileAvailable(profileId: string): boolean | undefined {
+    return this.profileAvailability.get(profileId)
+  }
 
   async syncLocalCliProfiles(): Promise<void> {
     const db = databaseModule.getDb()
     const now = Date.now()
+    const prefs = await Promise.resolve(this.localAiCliPreferences.read()).catch(() => null)
     const defaultTools = [
       'file.read',
       'file.write',
@@ -494,6 +561,16 @@ export class AiOrchestratorStore {
 
     for (const spec of LOCAL_CLI_PROFILE_SPECS) {
       const isAvailable = Boolean(spec.getExecutable())
+      this.profileAvailability.set(spec.id, isAvailable)
+      const externalKind = spec.id === DEFAULT_PROFILE_ID ? null : resolveCliProfileKind(spec.id)
+      const localProviderId = externalKind ? localAiCliProviderForKind(externalKind) : null
+      const explicitProviderEnabled =
+        localProviderId &&
+        prefs?.enabled === true &&
+        typeof prefs.providers?.[localProviderId]?.enabled === 'boolean'
+          ? prefs.providers[localProviderId]!.enabled
+          : undefined
+
       const existing = await db
         .select()
         .from(aiAgentProfiles)
@@ -501,7 +578,9 @@ export class AiOrchestratorStore {
         .limit(1)
 
       if (existing.length === 0) {
-        if (isAvailable || spec.id === DEFAULT_PROFILE_ID) {
+        if (isAvailable || spec.id === DEFAULT_PROFILE_ID || explicitProviderEnabled === true) {
+          const initialEnabled =
+            spec.id === DEFAULT_PROFILE_ID ? true : (explicitProviderEnabled ?? true)
           await scheduleDbWrite(
             `ai-orchestrator.profile.sync.${spec.id}`,
             async () => {
@@ -510,7 +589,7 @@ export class AiOrchestratorStore {
                 name: spec.name,
                 description: spec.description,
                 runtimeProvider: 'pi-core',
-                enabled: true,
+                enabled: initialEnabled,
                 systemPrompt: spec.systemPrompt,
                 modelPreference: JSON.stringify([spec.providerId]),
                 allowedToolIds: JSON.stringify(defaultTools),
@@ -529,13 +608,20 @@ export class AiOrchestratorStore {
         }
       } else {
         const row = existing[0]
-        if (spec.id !== DEFAULT_PROFILE_ID && row.enabled !== isAvailable) {
+        // Control-Plane Convergence: NEVER clobber a user-disabled CLI profile with `isAvailable`.
+        // Availability is tracked separately in `profileAvailability`; only explicit unified
+        // `localAiCli.providers.*.enabled` user preference converges `row.enabled`.
+        if (
+          spec.id !== DEFAULT_PROFILE_ID &&
+          explicitProviderEnabled !== undefined &&
+          row.enabled !== explicitProviderEnabled
+        ) {
           await scheduleDbWrite(
             `ai-orchestrator.profile.sync.${spec.id}.status`,
             async () => {
               await db
                 .update(aiAgentProfiles)
-                .set({ enabled: isAvailable, updatedAt: now })
+                .set({ enabled: explicitProviderEnabled, updatedAt: now })
                 .where(eq(aiAgentProfiles.id, spec.id))
             },
             { priority: 'background' }
@@ -684,6 +770,16 @@ export class AiOrchestratorStore {
           }
         })
     })
+    const externalKind =
+      normalized.id !== DEFAULT_PROFILE_ID ? resolveCliProfileKind(normalized.id) : null
+    if (externalKind && this.localAiCliPreferences.writeProviderEnabled) {
+      await Promise.resolve(
+        this.localAiCliPreferences.writeProviderEnabled(
+          localAiCliProviderForKind(externalKind),
+          normalized.enabled
+        )
+      ).catch(() => undefined)
+    }
     return normalized
   }
 

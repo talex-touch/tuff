@@ -1,41 +1,71 @@
-export { AcpAgentRuntimeHost, CliAgentRuntimeHost } from './cli-agent-runtime-host'
+export {
+  AcpAgentRuntimeHost,
+  CliAgentRuntimeHost,
+  normalizeClaudePermissionMode,
+  resolvePreferredCliModel
+} from './cli-agent-runtime-host'
 export {
   CLI_DRIVER_REGISTRY,
   cliCapabilityProviderForKind,
   cliDefaultModelLabel,
   cliDisplayNameForKind,
+  cliKindForLocalAiCliProvider,
   cliProviderIdForKind,
   DEFAULT_GEMINI_ACP_ARGS,
   GEMINI_ACP_ARGS_ENV,
+  localAiCliProviderForKind,
   parseWorktreeRequestOptions,
   resolveCliDriver,
   resolveCliPermissionRisk,
   resolveCliProfileKind,
   resolveGeminiAcpArgs
 } from './driver-resolver'
+export {
+  ExternalCliHandoffService,
+  type ExternalCliHandoffDeps,
+  type ExternalCliHandoffRequest,
+  type HerdrLaunchableCliKind,
+  type HerdrLaunchExternalCliRequest,
+  type HerdrLaunchExternalCliResult
+} from './external-cli-handoff'
 export type {
+  AcpClientCapabilities,
+  AcpConfigOption,
   AcpMcpServerConfig,
   AcpPermissionOption,
   AcpPermissionRequestParams,
   AcpPermissionRequestResult,
   AcpPromptContent,
+  AcpSessionModeState,
+  ClaudePermissionMode,
   CliAgentRuntimeHostOptions,
+  CliAuditRecord,
+  CliAvailableCommand,
   CliDriverCandidateSpec,
   CliDriverDescriptor,
   CliDriverResolution,
   CliExecuteRuntimeOptions,
+  CliNativeSessionRecord,
+  CliNativeSessionStore,
   CliPermissionDecision,
+  CliPermissionDecisionWithOption,
   CliPermissionRequest,
   CliPermissionRequestContext,
   CliPermissionRiskKind,
+  CliPlanEntry,
   CliRuntimeClient,
   CliRuntimeKind,
   CliRuntimeProtocol,
   CliRuntimeSession,
   CliRuntimeStreamEvent,
   CliWorktreeRequestOptions,
+  ClosedCliConversationSession,
+  ExtendedCliRuntimeClient,
+  ExtendedCliRuntimeSession,
+  ExtendedCliRuntimeStreamEvent,
   ReleaseWorktreeOptions,
   ReleaseWorktreeResult,
+  ValidClaudePermissionMode,
   WorktreeDiffResult,
   WorktreeLease
 } from './types'

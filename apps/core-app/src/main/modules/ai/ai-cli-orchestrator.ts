@@ -42,12 +42,18 @@ import type {
 } from './pi-agent-runtime-protocol'
 import type { IntelligenceMessageAttachment } from '@talex-touch/utils/types/intelligence'
 import type {
+  WorkspaceExternalCliState,
+  WorkspaceHandoffToTerminalResult
+} from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
+import type {
   CliExecuteRuntimeOptions,
   CliPermissionDecision,
   CliPermissionRequest,
   CliPermissionRequestContext,
   CliRuntimeKind,
-  CliWorktreeRequestOptions
+  CliWorktreeRequestOptions,
+  ClosedCliConversationSession,
+  ExternalCliHandoffRequest
 } from './cli-runtime'
 import type {
   ReleaseWorktreeOptions,
@@ -89,6 +95,8 @@ import {
   cliCapabilityProviderForKind,
   cliDefaultModelLabel,
   cliDisplayNameForKind,
+  ExternalCliHandoffService,
+  normalizeClaudePermissionMode,
   parseWorktreeRequestOptions,
   resolveCliPermissionRisk,
   resolveCliProfileKind
@@ -682,12 +690,19 @@ export class AiCliOrchestrator {
     })
   }
 
+  private readonly externalCliStateListeners = new Set<
+    (conversationId: string, state: WorkspaceExternalCliState | null) => void
+  >()
+
   private async resolveExternalCliMcpServers(payload: {
     request: AiOrchestratorExecuteRequest
   }): Promise<AcpMcpServerConfig[]> {
-    const automationPolicy = toRecord(payload.request.metadata).automationPolicy as
-      | AiAutomationPolicy
-      | undefined
+    const metadata = toRecord(payload.request.metadata)
+    // Zero-Interference: never force-inject Tuff MCP into external CLIs unless explicitly opted in.
+    if (metadata.bridgeTuffMcp !== true) {
+      return []
+    }
+    const automationPolicy = metadata.automationPolicy as AiAutomationPolicy | undefined
     if (automationPolicy && !automationPolicy.allowedMcpServerIds.includes('tuff-host')) {
       return []
     }
@@ -783,15 +798,46 @@ export class AiCliOrchestrator {
     })
   }
 
+  private async resolveExternalCliHerdrBridge(
+    payload: { run: { cwd: string } },
+    _workspace?: PiWorkspaceAuthority,
+    effectiveCwd?: string
+  ) {
+    try {
+      const { herdrCoreModule } = await import('../herdr-core')
+      return herdrCoreModule.createAcpCapabilityBridge({
+        cwd: effectiveCwd ?? payload.run.cwd
+      })
+    } catch {
+      return null
+    }
+  }
+
   private readonly cliRuntimeHost = new CliAgentRuntimeHost({
     onRecord: (runId, record) => this.handleRuntimeRecord(runId, record),
     onEvent: (event) => this.handleRuntimeEvent(event),
     onWorktreeBound: (runId, lease) => this.handleExternalCliWorktreeBound(runId, lease),
+    onExternalCliStateChanged: (conversationId, state) => {
+      for (const listener of this.externalCliStateListeners) {
+        try {
+          listener(conversationId, state)
+        } catch {
+          // Listener failure must never disturb CLI runtime execution.
+        }
+      }
+    },
     sanitizeToolOutput: sanitizeToolOutputForRuntime,
     resolveMcpServers: (payload) => this.resolveExternalCliMcpServers(payload),
+    resolveHerdrCapabilityBridge: (payload, workspace, effectiveCwd) =>
+      this.resolveExternalCliHerdrBridge(payload, workspace, effectiveCwd),
     onPermissionRequest: (request, context) =>
       this.handleExternalCliPermissionRequest(request, context),
     worktreeManager: gitWorktreeManager
+  })
+
+  private readonly externalCliHandoffService = new ExternalCliHandoffService({
+    closeConversationSession: (conversationId, kind) =>
+      this.cliRuntimeHost.closeConversationSession(conversationId, kind)
   })
 
   private readonly runtimeHost = new PiAgentRuntimeHost({
@@ -1904,11 +1950,17 @@ export class AiCliOrchestrator {
     })
     await workspace?.onRunCreated?.(run)
 
+    const bridgeTuffMcp = !isPluginCaller && rawMetadata.bridgeTuffMcp === true
+    const claudePermissionMode = !isPluginCaller
+      ? normalizeClaudePermissionMode(rawMetadata.claudePermissionMode)
+      : undefined
     const preparedMetadata: Record<string, unknown> | undefined =
-      automationPolicy || worktreeOption
+      automationPolicy || worktreeOption || bridgeTuffMcp || claudePermissionMode
         ? {
             ...(automationPolicy ? { automationPolicy } : {}),
-            ...(worktreeOption ? { worktree: worktreeOption } : {})
+            ...(worktreeOption ? { worktree: worktreeOption } : {}),
+            ...(bridgeTuffMcp ? { bridgeTuffMcp: true } : {}),
+            ...(claudePermissionMode ? { claudePermissionMode } : {})
           }
         : undefined
     const result = await this.executePreparedRun(
@@ -2049,30 +2101,40 @@ export class AiCliOrchestrator {
         await aiOrchestratorStore.appendOrchestratorEvent(run.id, 'run.started')
 
         await workspace?.assertAuthority()
+        const useExternalCliRuntime = this.resolveExternalCliKind(profile.id) !== null
         const history =
           workspace?.history ??
           (await aiOrchestratorStore.listSessionHistory(run.sessionId, run.id))
-        const importedSystemPrompt = await aiImportedConfigRuntime.buildSystemPrompt(
-          profile,
-          run.cwd,
-          run.objective
-        )
-        const runtimeProfile: AiAgentProfile = {
-          ...profile,
-          // Workspace authority is Main-owned; renderer/plugin metadata cannot opt into Home UI.
-          systemPrompt: [
-            profile.systemPrompt,
-            importedSystemPrompt,
-            workspace ? openUIPrompt() : '',
-            workspace && shouldInjectTdsDesignPrompt(run.objective) ? tdsDesignArtifactPrompt : ''
-          ]
-            .filter(Boolean)
-            .join('\n\n')
+        let runtimeProfile: AiAgentProfile
+        if (useExternalCliRuntime) {
+          // Strict Zero-Interference Boundary: external CLIs (`profile:cli:*`) run with their own
+          // native prompts & config — never inject Tuff/Pi system prompts, OpenUI, or TDS prompts.
+          runtimeProfile = {
+            ...profile,
+            systemPrompt: undefined
+          }
+        } else {
+          const importedSystemPrompt = await aiImportedConfigRuntime.buildSystemPrompt(
+            profile,
+            run.cwd,
+            run.objective
+          )
+          runtimeProfile = {
+            ...profile,
+            // Workspace authority is Main-owned; renderer/plugin metadata cannot opt into Home UI.
+            systemPrompt: [
+              profile.systemPrompt,
+              importedSystemPrompt,
+              workspace ? openUIPrompt() : '',
+              workspace && shouldInjectTdsDesignPrompt(run.objective) ? tdsDesignArtifactPrompt : ''
+            ]
+              .filter(Boolean)
+              .join('\n\n')
+          }
         }
         if (this.closing) throw createRunInterruptedError()
         if (this.cancelledRecoveryRunIds.has(run.id)) throw createRunCancelledError()
         this.admittedRecoveryRunIds.delete(run.id)
-        const useExternalCliRuntime = this.resolveExternalCliKind(profile.id) !== null
         const resume = !useExternalCliRuntime ? this.resumePlans.get(run.id) : undefined
         this.resumePlans.delete(run.id)
         const reattachWorktreeId = this.recoveryWorktreeIds.get(run.id)
@@ -2089,7 +2151,7 @@ export class AiCliOrchestrator {
           run: { ...run, status: 'running' as const, startedAt, updatedAt: startedAt },
           request,
           profile: runtimeProfile,
-          tools: resolvePiRuntimeToolSpecs(allowedToolIds),
+          tools: useExternalCliRuntime ? [] : resolvePiRuntimeToolSpecs(allowedToolIds),
           history,
           ...(resume ? { resume } : {}),
           budget
@@ -2285,6 +2347,47 @@ export class AiCliOrchestrator {
     options?: ReleaseWorktreeOptions
   ): Promise<ReleaseWorktreeResult | null> {
     return await this.cliRuntimeHost.releaseRunWorktree(runId, options)
+  }
+
+  subscribeExternalCliState(
+    listener: (conversationId: string, state: WorkspaceExternalCliState | null) => void
+  ): () => void {
+    this.externalCliStateListeners.add(listener)
+    return () => {
+      this.externalCliStateListeners.delete(listener)
+    }
+  }
+
+  getExternalCliState(conversationId: string): WorkspaceExternalCliState | null {
+    return this.cliRuntimeHost.getExternalCliState(conversationId)
+  }
+
+  async setExternalCliConfigOption(
+    conversationId: string,
+    configId: string,
+    value: string | boolean
+  ): Promise<WorkspaceExternalCliState> {
+    return await this.cliRuntimeHost.setExternalCliConfigOption(conversationId, configId, value)
+  }
+
+  async setExternalCliMode(
+    conversationId: string,
+    modeId: string
+  ): Promise<WorkspaceExternalCliState> {
+    return await this.cliRuntimeHost.setExternalCliMode(conversationId, modeId)
+  }
+
+  async closeExternalCliSession(
+    conversationId: string,
+    kind?: CliRuntimeKind
+  ): Promise<ClosedCliConversationSession | null> {
+    return await this.cliRuntimeHost.closeConversationSession(conversationId, kind)
+  }
+
+  async handoffExternalCliToTerminal(
+    request: ExternalCliHandoffRequest
+  ): Promise<WorkspaceHandoffToTerminalResult> {
+    return await this.externalCliHandoffService.handoffToTerminal(request)
   }
 
   async cancelPersistedRun(runId: string): Promise<boolean> {

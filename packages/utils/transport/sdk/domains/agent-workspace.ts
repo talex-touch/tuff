@@ -51,7 +51,7 @@ export interface WorkspaceQueuedInput {
   /** Delivery timing when a turn is already running (`'steer'` injects at next tool/step boundary). */
   deliveryMode?: WorkspaceQueueDeliveryMode
   attachments?: WorkspaceAttachmentRef[]
-  lead?: { text: string; note: string }
+  lead?: { text: string, note: string }
   retryOfMessageId?: string
   answersToolCallId?: string
 }
@@ -63,7 +63,7 @@ export interface WorkspaceHostMessage {
   status: 'complete' | 'streaming' | 'failed'
   meta?: Record<string, unknown>
   parts?: unknown[]
-  error?: { code: string; detail: string }
+  error?: { code: string, detail: string }
   attachments?: WorkspaceAttachmentRef[]
   seq: number
   createdAt: number
@@ -88,7 +88,7 @@ export interface WorkspaceContextProjection {
     ok?: boolean
     at: number
   }>
-  checkpoints?: Array<{ id: string; type: string; createdAt?: number; status?: string }>
+  checkpoints?: Array<{ id: string, type: string, createdAt?: number, status?: string }>
 }
 
 export interface WorkspacePendingRun {
@@ -96,6 +96,105 @@ export interface WorkspacePendingRun {
   profileId: string
   approvalReason?: string
   requestedAt: number
+}
+
+export type WorkspaceExternalCliProtocol
+  = | 'acp'
+    | 'claude-stream-json'
+    | 'codex-app-server'
+    | 'herdr-pty'
+
+export interface WorkspaceExternalCliConfigOptionChoice {
+  value: string
+  name: string
+  description?: string
+}
+
+export interface WorkspaceExternalCliConfigOption {
+  id: string
+  name: string
+  category?: string
+  type: 'select' | 'boolean' | 'text'
+  currentValue: string | boolean
+  options?: WorkspaceExternalCliConfigOptionChoice[]
+}
+
+export interface WorkspaceExternalCliMode {
+  id: string
+  name?: string
+  description?: string
+}
+
+export interface WorkspaceExternalCliModeState {
+  currentModeId?: string
+  availableModes: WorkspaceExternalCliMode[]
+}
+
+export interface WorkspaceExternalCliCommand {
+  name: string
+  description?: string
+  inputHint?: string
+}
+
+export interface WorkspaceExternalCliPlanEntry {
+  content: string
+  status?: 'pending' | 'in_progress' | 'completed' | (string & {})
+  priority?: 'low' | 'medium' | 'high' | (string & {})
+}
+
+export interface WorkspaceExternalCliPermissionOption {
+  optionId: string
+  name: string
+  kind: string
+}
+
+export interface WorkspaceExternalCliPendingPermission {
+  requestId: string
+  toolCallId?: string
+  toolName: string
+  summary?: string
+  risk: 'read' | 'write' | 'execute'
+  options: WorkspaceExternalCliPermissionOption[]
+}
+
+export interface WorkspaceExternalCliState {
+  kind: string
+  protocol: WorkspaceExternalCliProtocol
+  hasAcpAdapter: boolean
+  supportsSteering: boolean
+  sessionActive: boolean
+  nativeSessionId?: string
+  configOptions: WorkspaceExternalCliConfigOption[]
+  modes?: WorkspaceExternalCliModeState
+  availableCommands: WorkspaceExternalCliCommand[]
+  plan?: WorkspaceExternalCliPlanEntry[]
+  pendingPermission?: WorkspaceExternalCliPendingPermission | null
+  updatedAt: number
+}
+
+export interface WorkspaceHandoffToTerminalRequest {
+  conversationId: string
+  cols?: number
+  rows?: number
+}
+
+export interface WorkspaceHandoffToTerminalResult {
+  address: string
+  mode: 'herdr' | 'local-pty'
+  kind: string
+  cwd: string
+  nativeSessionId?: string
+}
+
+export interface WorkspaceSetExternalCliConfigOptionRequest {
+  conversationId: string
+  configId: string
+  value: string | boolean
+}
+
+export interface WorkspaceSetExternalCliModeRequest {
+  conversationId: string
+  modeId: string
 }
 
 export interface ConversationWorkspaceState {
@@ -112,6 +211,7 @@ export interface ConversationWorkspaceState {
   messages: WorkspaceHostMessage[]
   pendingRun?: WorkspacePendingRun
   context?: WorkspaceContextProjection
+  externalCli?: WorkspaceExternalCliState
   revision: number
   updatedAt: number
 }
@@ -136,8 +236,8 @@ export interface WorkspaceSubmitRequest {
    * model reads — no adapter carries audio.
    */
   voiceRecordingId?: string
-  create?: { projectId: string | null; title: string }
-  lead?: { text: string; note: string }
+  create?: { projectId: string | null, title: string }
+  lead?: { text: string, note: string }
   retryOfMessageId?: string
   answersToolCallId?: string
   /** Optional delivery timing when submitting while a turn is already running. */
@@ -240,13 +340,13 @@ export interface WorkspaceOpenFileExternalResult {
 
 export const AgentWorkspaceEvents = {
   get: defineEvent('agent-workspace').module('api').event('get').define<{ conversationId: string }, ConversationWorkspaceState | null>(),
-  configure: defineEvent('agent-workspace').module('api').event('configure').define<{ conversationId: string; settings: ConversationWorkspaceSettings }, ConversationWorkspaceState>(),
+  configure: defineEvent('agent-workspace').module('api').event('configure').define<{ conversationId: string, settings: ConversationWorkspaceSettings }, ConversationWorkspaceState>(),
   submit: defineEvent('agent-workspace').module('api').event('submit').define<WorkspaceSubmitRequest, WorkspaceSubmitResult>(),
   pause: defineEvent('agent-workspace').module('api').event('pause').define<{ conversationId: string }, ConversationWorkspaceState>(),
   resume: defineEvent('agent-workspace').module('api').event('resume').define<{ conversationId: string }, ConversationWorkspaceState>(),
-  removeQueued: defineEvent('agent-workspace').module('api').event('queue:remove').define<{ conversationId: string; queueId: string }, ConversationWorkspaceState>(),
-  reorderQueued: defineEvent('agent-workspace').module('api').event('queue:reorder').define<{ conversationId: string; queueId: string; direction: 'up' | 'down' }, ConversationWorkspaceState>(),
-  promoteQueued: defineEvent('agent-workspace').module('api').event('queue:promote').define<{ conversationId: string; queueId: string }, ConversationWorkspaceState>(),
+  removeQueued: defineEvent('agent-workspace').module('api').event('queue:remove').define<{ conversationId: string, queueId: string }, ConversationWorkspaceState>(),
+  reorderQueued: defineEvent('agent-workspace').module('api').event('queue:reorder').define<{ conversationId: string, queueId: string, direction: 'up' | 'down' }, ConversationWorkspaceState>(),
+  promoteQueued: defineEvent('agent-workspace').module('api').event('queue:promote').define<{ conversationId: string, queueId: string }, ConversationWorkspaceState>(),
   updateQueued: defineEvent('agent-workspace').module('api').event('queue:update').define<WorkspaceUpdateQueuedRequest, ConversationWorkspaceState>(),
   fork: defineEvent('agent-workspace').module('api').event('fork').define<WorkspaceForkRequest, ConversationWorkspaceState>(),
   approveRun: defineEvent('agent-workspace').module('api').event('run:approve').define<WorkspaceRunDecisionRequest, ConversationWorkspaceState>(),
@@ -255,8 +355,12 @@ export const AgentWorkspaceEvents = {
   writeFile: defineEvent('agent-workspace').module('api').event('file:write').define<WorkspaceWriteFileRequest, WorkspaceWriteFileResult>(),
   pickFile: defineEvent('agent-workspace').module('api').event('file:pick').define<WorkspacePickFileRequest, WorkspacePickFileResult>(),
   openFileExternal: defineEvent('agent-workspace').module('api').event('file:open-external').define<WorkspaceOpenFileExternalRequest, WorkspaceOpenFileExternalResult>(),
+  handoffToTerminal: defineEvent('agent-workspace').module('api').event('cli:handoff-terminal').define<WorkspaceHandoffToTerminalRequest, WorkspaceHandoffToTerminalResult>(),
+  getExternalCliState: defineEvent('agent-workspace').module('api').event('cli:state').define<{ conversationId: string }, WorkspaceExternalCliState | null>(),
+  setExternalCliConfigOption: defineEvent('agent-workspace').module('api').event('cli:set-config-option').define<WorkspaceSetExternalCliConfigOptionRequest, WorkspaceExternalCliState>(),
+  setExternalCliMode: defineEvent('agent-workspace').module('api').event('cli:set-mode').define<WorkspaceSetExternalCliModeRequest, WorkspaceExternalCliState>(),
   changed: defineEvent('agent-workspace').module('push').event('changed').define<ConversationWorkspaceState, void>(),
-  messageUpdate: defineEvent('agent-workspace').module('push').event('message:update').define<WorkspaceMessageUpdate, void>()
+  messageUpdate: defineEvent('agent-workspace').module('push').event('message:update').define<WorkspaceMessageUpdate, void>(),
 } as const
 
 export interface AgentWorkspaceSdk {
@@ -276,6 +380,10 @@ export interface AgentWorkspaceSdk {
   writeFile: (request: WorkspaceWriteFileRequest) => Promise<WorkspaceWriteFileResult>
   pickFile: (request?: WorkspacePickFileRequest) => Promise<WorkspacePickFileResult>
   openFileExternal: (request: WorkspaceOpenFileExternalRequest) => Promise<WorkspaceOpenFileExternalResult>
+  handoffToTerminal: (request: WorkspaceHandoffToTerminalRequest) => Promise<WorkspaceHandoffToTerminalResult>
+  getExternalCliState: (request: { conversationId: string }) => Promise<WorkspaceExternalCliState | null>
+  setExternalCliConfigOption: (request: WorkspaceSetExternalCliConfigOptionRequest) => Promise<WorkspaceExternalCliState>
+  setExternalCliMode: (request: WorkspaceSetExternalCliModeRequest) => Promise<WorkspaceExternalCliState>
   onChanged: (listener: (state: ConversationWorkspaceState) => void) => () => void
   onMessageUpdate: (listener: (update: WorkspaceMessageUpdate) => void) => () => void
 }
@@ -298,7 +406,11 @@ export function createAgentWorkspaceSdk(transport: Pick<ITuffTransport, 'send' |
     writeFile: request => transport.send(AgentWorkspaceEvents.writeFile, request),
     pickFile: request => transport.send(AgentWorkspaceEvents.pickFile, request ?? {}),
     openFileExternal: request => transport.send(AgentWorkspaceEvents.openFileExternal, request),
+    handoffToTerminal: request => transport.send(AgentWorkspaceEvents.handoffToTerminal, request),
+    getExternalCliState: request => transport.send(AgentWorkspaceEvents.getExternalCliState, request),
+    setExternalCliConfigOption: request => transport.send(AgentWorkspaceEvents.setExternalCliConfigOption, request),
+    setExternalCliMode: request => transport.send(AgentWorkspaceEvents.setExternalCliMode, request),
     onChanged: listener => transport.on(AgentWorkspaceEvents.changed, listener),
-    onMessageUpdate: listener => transport.on(AgentWorkspaceEvents.messageUpdate, listener)
+    onMessageUpdate: listener => transport.on(AgentWorkspaceEvents.messageUpdate, listener),
   }
 }
