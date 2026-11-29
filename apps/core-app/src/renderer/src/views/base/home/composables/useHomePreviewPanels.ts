@@ -40,7 +40,7 @@ const URL_TOKEN_PATTERN = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'`<>|]+/g
 const ABS_PATH_PATTERN =
   /(?:\/[^\s"'`<>|()[\]{},;:!?，。！？；：“”‘’（）【】《》、]+|[A-Za-z]:\\[^\s"'`<>|()[\]{},;:!?，。！？；：“”‘’（）【】《》、]+)/g
 
-function collectMentionedAbsolutePaths(messages: ConversationMessage[]): string[] {
+export function collectMentionedAbsolutePaths(messages: ConversationMessage[]): string[] {
   const found: string[] = []
   const seen = new Set<string>()
   const scan = (source: string) => {
@@ -50,7 +50,7 @@ function collectMentionedAbsolutePaths(messages: ConversationMessage[]): string[
     for (const match of withoutUrls.matchAll(ABS_PATH_PATTERN)) {
       const candidate = match[0]
       if (!candidate || candidate.startsWith('//')) continue
-      const cleaned = candidate.replace(/[.,;:!?)'"`\]}>]+$/, '')
+      const cleaned = candidate.replace(/[.,;:!?)'"`\]}>*]+$/, '')
       if (!cleaned || seen.has(cleaned)) continue
       seen.add(cleaned)
       found.push(cleaned)
