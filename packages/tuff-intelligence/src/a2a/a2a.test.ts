@@ -217,11 +217,20 @@ describe('a2a protocol validators & security primitives', () => {
     }
   })
 
-  it('parses SSE frames split across arbitrary chunk boundaries', () => {
+  it('parses SSE frames split across arbitrary chunk boundaries including split CRLF', () => {
     const parser = new SseEventParser()
     expect(parser.feed(': keep-alive\r\ndata: {"a":')).toEqual([])
     expect(parser.feed('1}\r\n\r\ndata: line1\ndata: line2\n')).toEqual(['{"a":1}'])
     expect(parser.flush()).toEqual(['line1\nline2'])
+
+    // Split \r\n across two chunks inside a multi-line event must NOT become \n\n
+    const splitCrlf = new SseEventParser()
+    expect(splitCrlf.feed('data: part1\r')).toEqual([])
+    expect(splitCrlf.feed('\ndata: part2\r')).toEqual([])
+    expect(splitCrlf.feed('\n')).toEqual([])
+    expect(splitCrlf.feed('data: part3\r\n\r')).toEqual(['part1\npart2\npart3'])
+    expect(splitCrlf.feed('\ndata: second\r\n\r\n')).toEqual(['second'])
+    expect(splitCrlf.flush()).toEqual([])
   })
 })
 
@@ -615,6 +624,13 @@ describe('a2a server + client end-to-end (sealed loopback)', () => {
           ctx.updateStatus('working')
           return
         }
+        if (ctx.task.id === 'bad-terminal-artifact') {
+          ctx.updateStatus('working')
+          ctx.updateStatus('completed')
+          // Illegal artifact mutation on already-terminal task
+          ctx.addArtifact({ name: 'late', parts: [{ type: 'text', text: 'mutated' }] })
+          return
+        }
         ctx.updateStatus('working')
         ctx.updateStatus('completed')
       },
@@ -680,6 +696,26 @@ describe('a2a server + client end-to-end (sealed loopback)', () => {
     expect(badTransition.json).toMatchObject({
       error: { code: A2A_JSON_RPC_ERRORS.INVALID_STATE_TRANSITION },
     })
+
+    const badTerminalArtifact = await rawHttpRequest(activeHandle.origin, {
+      headers: authHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tasks/send',
+        params: {
+          id: 'bad-terminal-artifact',
+          message: { role: 'user', parts: [{ type: 'text', text: 'trigger artifact' }] },
+        },
+      }),
+    })
+    expect(badTerminalArtifact.json).toMatchObject({
+      error: { code: A2A_JSON_RPC_ERRORS.INVALID_STATE_TRANSITION },
+    })
+    const client = new A2AClient({ baseUrl: activeHandle.origin, token: TEST_TOKEN })
+    const untouchedTask = await client.getTask({ id: 'bad-terminal-artifact' })
+    expect(untouchedTask.status.state).toBe('completed')
+    expect(untouchedTask.artifacts).toEqual([])
 
     const wrongPath = await rawHttpRequest(activeHandle.origin, {
       path: '/nope',

@@ -278,6 +278,13 @@ export class A2ATaskStore {
     artifact: A2AArtifact,
     options: { final?: boolean, metadata?: Record<string, unknown> } = {},
   ): A2ATask {
+    if (isTerminalTaskState(record.task.status.state)) {
+      throw new A2AProtocolError(
+        A2A_JSON_RPC_ERRORS.INVALID_STATE_TRANSITION,
+        `Cannot add artifact to terminal task ${record.task.id} (${record.task.status.state})`,
+        { from: record.task.status.state, to: record.task.status.state },
+      )
+    }
     const validated = validateA2AArtifact(artifact)
     const index = validated.index ?? (record.task.artifacts?.length ?? 0)
     const normalized: A2AArtifact = { ...validated, index }

@@ -65,9 +65,9 @@ External Personal Agent / Tuffer            CoreApp Main Process (Host-Only)
 | `submitted` | `working`, `input-required`, `completed`, `failed`, `canceled` | 其他目标抛 `-32006` |
 | `working` | `working`, `input-required`, `completed`, `failed`, `canceled` | 回退 `submitted` 抛 `-32006` |
 | `input-required` | `working`, `failed`, `canceled` | 跳过 `working` 直达 `completed` 或回退 `submitted` 抛 `-32006` |
-| `completed`（终态） | 无（`[]`） | 任意跃迁或继续 `tasks/send` 抛 `-32006`；`tasks/cancel` 抛 `-32002` |
-| `failed`（终态） | 无（`[]`） | 任意跃迁或继续 `tasks/send` 抛 `-32006`；`tasks/cancel` 抛 `-32002` |
-| `canceled`（终态） | 无（`[]`） | 任意跃迁或继续 `tasks/send` 抛 `-32006`；`tasks/cancel` 抛 `-32002` |
+| `completed`（终态） | 无（`[]`） | 任意跃迁、追加 Artifact 或继续 `tasks/send` 抛 `-32006`；`tasks/cancel` 抛 `-32002` |
+| `failed`（终态） | 无（`[]`） | 任意跃迁、追加 Artifact 或继续 `tasks/send` 抛 `-32006`；`tasks/cancel` 抛 `-32002` |
+| `canceled`（终态） | 无（`[]`） | 任意跃迁、追加 Artifact 或继续 `tasks/send` 抛 `-32006`；`tasks/cancel` 抛 `-32002` |
 
 ### 4.2 `input-required` 暂停与恢复语义
 
@@ -78,7 +78,7 @@ External Personal Agent / Tuffer            CoreApp Main Process (Host-Only)
 | `skill-required` | 消息中未提供有效 `skill` 标识 | 补充 `{ skill, arguments }` 恢复任务 |
 | `missing-input` | 缺少技能声明的必填参数（附带 `missingFields[]`） | 补充缺失字段恢复任务；校验前不触发审批窗 |
 | `confirmation-unavailable` | `toolGatewayModule.requestConfirmation` 抛出 `ToolConfirmationUnavailableError` | 用户打开 Tuff 审批界面后用同一 `task.id` 恢复；绝不静默批准，也绝不伪报“用户拒绝” |
-| `secret-input-required` | 任务携带未就绪的 `secretRef`（匹配 `^[A-Z][A-Z0-9_]{1,63}$`） | 引导用户在 Tuff 本地 Vault 完成注入（`handoff: 'tuff-local-vault'`，`plaintextInChatForbidden: true`） |
+| `secret-input-required` | 任务携带 `secretRef`（匹配 `^[A-Z][A-Z0-9_]{1,63}$`）且宿主侧 `isSecretAvailable(keyName)` 返回非 `true`（默认 fail-closed `false`，禁止信任调用方载荷伪造已就绪标记） | 引导用户在 Tuff 本地 Vault 完成注入（`handoff: 'tuff-local-vault'`，`plaintextInChatForbidden: true`） |
 
 ### 4.3 流式传输（`tasks/sendSubscribe`）与取消
 

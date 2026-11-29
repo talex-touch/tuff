@@ -64,6 +64,7 @@ interface TestHarness {
   persistedSettings: Map<string, unknown>
   saveShouldFail: { value: boolean }
   secureStoreAvailable: { value: boolean }
+  availableSecrets: Set<string>
   confirmMock: ReturnType<
     typeof vi.fn<
       (
@@ -100,6 +101,7 @@ async function createHarness(
 
   const saveShouldFail = { value: false }
   const secureStoreAvailable = { value: true }
+  const availableSecrets = new Set<string>()
   const searchExecute = vi.fn(async (args: Record<string, unknown>) => ({
     output: `report.md\t/workspace/${String(args.query ?? '')}`,
     isError: false
@@ -173,6 +175,7 @@ async function createHarness(
     },
     createToolRegistry: () => registry,
     requestConfirmation: confirmMock,
+    isSecretAvailable: (keyName) => availableSecrets.has(keyName),
     listLocalSkills: async () => [
       {
         id: 'local:abc123def456',
@@ -197,6 +200,7 @@ async function createHarness(
     persistedSettings,
     saveShouldFail,
     secureStoreAvailable,
+    availableSecrets,
     confirmMock,
     searchExecute,
     writeExecute
@@ -481,8 +485,11 @@ describe('a2a-host lifecycle, Agent Card, and fail-closed confirmation gate', ()
     expect(differentArgs.status.state).toBe('completed')
     expect(harness.confirmMock).toHaveBeenCalledTimes(3)
 
-    // 4. Secret reference handoff -> input-required instructing local Tuff vault entry
+    // 4. Secret reference handoff ignores forged caller secretResolved=true and stays input-required
+    const confirmCallsBeforeSecret = harness.confirmMock.mock.calls.length
+    const searchCallsBeforeSecret = harness.searchExecute.mock.calls.length
     const secretHandoff = await client.sendTask({
+      id: 'secret-handoff-1',
       message: {
         role: 'user',
         parts: [
@@ -491,7 +498,8 @@ describe('a2a-host lifecycle, Agent Card, and fail-closed confirmation gate', ()
             data: {
               skill: 'tuff.search.files',
               arguments: { query: 'deploy' },
-              secretRef: 'CF_API_TOKEN'
+              secretRef: 'CF_API_TOKEN',
+              secretResolved: true
             }
           }
         ]
@@ -511,6 +519,18 @@ describe('a2a-host lifecycle, Agent Card, and fail-closed confirmation gate', ()
         })
       ])
     )
+    expect(harness.confirmMock.mock.calls.length).toBe(confirmCallsBeforeSecret)
+    expect(harness.searchExecute.mock.calls.length).toBe(searchCallsBeforeSecret)
+
+    // Once host-owned secret readiness flips true, resuming proceeds through confirmation
+    harness.availableSecrets.add('CF_API_TOKEN')
+    harness.confirmMock.mockResolvedValueOnce({ approved: true, remember: false })
+    const secretResumed = await client.sendTask({
+      id: 'secret-handoff-1',
+      message: { role: 'user', parts: [{ type: 'text', text: 'secret added in Tuff' }] }
+    })
+    expect(secretResumed.status.state).toBe('completed')
+    expect(harness.searchExecute.mock.calls.length).toBe(searchCallsBeforeSecret + 1)
 
     // 5. Disabled mutating skill fails without invoking confirmation or tool
     const disabledWrite = await client.sendTask({
@@ -601,5 +621,80 @@ describe('a2a-host lifecycle, Agent Card, and fail-closed confirmation gate', ()
     expect(harness.module.getState().running).toBe(false)
     await expect(freshClient.discoverAgentCard()).rejects.toThrow()
     await expect(oldClient.discoverAgentCard()).rejects.toThrow()
+  })
+
+  it('settles cleanly as canceled with zero artifacts when tasks/cancel fires while tool.execute is in flight', async () => {
+    const harness = await createHarness()
+    await harness.module.setEnabled(true)
+    const live = harness.module.getActiveServerConfig()!
+    const client = new A2AClient({ baseUrl: new URL(live.url).origin, token: live.token })
+
+    // Case A: tool.execute resolves AFTER tasks/cancel already canceled the task
+    let markResolveStarted!: () => void
+    const resolveStarted = new Promise<void>((resolve) => {
+      markResolveStarted = resolve
+    })
+    let releaseResolveTool!: () => void
+    const resolveBarrier = new Promise<void>((resolve) => {
+      releaseResolveTool = resolve
+    })
+
+    harness.confirmMock.mockResolvedValueOnce({ approved: true, remember: false })
+    harness.searchExecute.mockImplementationOnce(async () => {
+      markResolveStarted()
+      await resolveBarrier
+      return { output: 'late-result-must-not-mutate', isError: false }
+    })
+
+    const inflightResolve = client.sendTask({
+      id: 'cancel-inflight-resolve',
+      message: {
+        role: 'user',
+        parts: [{ type: 'data', data: { skill: 'tuff.search.files', arguments: { query: 'a' } } }]
+      }
+    })
+    await resolveStarted
+
+    const canceledA = await client.cancelTask({ id: 'cancel-inflight-resolve' })
+    expect(canceledA.status.state).toBe('canceled')
+
+    releaseResolveTool()
+    const settledA = await inflightResolve
+    expect(settledA.status.state).toBe('canceled')
+    expect(settledA.artifacts).toEqual([])
+
+    // Case B: tool.execute rejects AFTER tasks/cancel already canceled the task
+    let markRejectStarted!: () => void
+    const rejectStarted = new Promise<void>((resolve) => {
+      markRejectStarted = resolve
+    })
+    let releaseRejectTool!: () => void
+    const rejectBarrier = new Promise<void>((resolve) => {
+      releaseRejectTool = resolve
+    })
+
+    harness.confirmMock.mockResolvedValueOnce({ approved: true, remember: false })
+    harness.searchExecute.mockImplementationOnce(async () => {
+      markRejectStarted()
+      await rejectBarrier
+      throw new Error('late-tool-error')
+    })
+
+    const inflightReject = client.sendTask({
+      id: 'cancel-inflight-reject',
+      message: {
+        role: 'user',
+        parts: [{ type: 'data', data: { skill: 'tuff.search.files', arguments: { query: 'b' } } }]
+      }
+    })
+    await rejectStarted
+
+    const canceledB = await client.cancelTask({ id: 'cancel-inflight-reject' })
+    expect(canceledB.status.state).toBe('canceled')
+
+    releaseRejectTool()
+    const settledB = await inflightReject
+    expect(settledB.status.state).toBe('canceled')
+    expect(settledB.artifacts).toEqual([])
   })
 })

@@ -15,6 +15,7 @@
 
 import { createHash } from 'node:crypto'
 import type { A2AMessage, A2ATaskExecutor } from '@talex-touch/tuff-intelligence'
+import { isTerminalTaskState } from '@talex-touch/tuff-intelligence'
 import type { ConfirmationDecision, ConfirmationRequest } from '../tool-gateway/gateway-server'
 import { ToolConfirmationUnavailableError } from '../tool-gateway/gateway-server'
 import type { ToolDefinition } from '../tool-gateway/tool-registry'
@@ -32,6 +33,11 @@ export interface A2AHostExecutorDeps {
     request: Omit<ConfirmationRequest, 'callId'>,
     signal: AbortSignal
   ) => Promise<ConfirmationDecision>
+  /**
+   * Host-owned secret readiness check. Defaults to fail-closed `false` so
+   * untrusted callers can never bypass the local vault `input-required` gate.
+   */
+  isSecretAvailable?: (keyName: string) => Promise<boolean> | boolean
   rememberedReadApprovals: Set<string>
   onLog?: (message: string) => void
 }
@@ -40,7 +46,6 @@ interface ParsedTaskIntent {
   skill?: string
   arguments: Record<string, unknown>
   secretRef?: string
-  secretResolved?: boolean
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -62,7 +67,6 @@ function extractIntentFromMessage(message: A2AMessage): ParsedTaskIntent {
   let skill: string | undefined
   let args: Record<string, unknown> = {}
   let secretRef: string | undefined
-  let secretResolved: boolean | undefined
 
   for (const part of message.parts) {
     if (part.type !== 'data') continue
@@ -79,16 +83,12 @@ function extractIntentFromMessage(message: A2AMessage): ParsedTaskIntent {
     if (typeof data.secretRef === 'string' && data.secretRef.trim()) {
       secretRef = data.secretRef.trim()
     }
-    if (typeof data.secretResolved === 'boolean') {
-      secretResolved = data.secretResolved
-    }
   }
 
   return {
     ...(skill ? { skill } : {}),
     arguments: args,
-    ...(secretRef ? { secretRef } : {}),
-    ...(secretResolved !== undefined ? { secretResolved } : {})
+    ...(secretRef ? { secretRef } : {})
   }
 }
 
@@ -142,8 +142,7 @@ export function createA2AHostExecutor(deps: A2AHostExecutorDeps): A2ATaskExecuto
         ...(previous?.arguments ?? {}),
         ...incoming.arguments
       },
-      secretRef: incoming.secretRef ?? previous?.secretRef,
-      secretResolved: incoming.secretResolved ?? previous?.secretResolved
+      secretRef: incoming.secretRef ?? previous?.secretRef
     }
 
     context.updateStatus('working', agentMessage('Processing A2A task in Tuff host.'), {
@@ -208,7 +207,7 @@ export function createA2AHostExecutor(deps: A2AHostExecutorDeps): A2ATaskExecuto
       return
     }
 
-    if (intent.secretRef && intent.secretResolved !== true) {
+    if (intent.secretRef) {
       if (!SECRET_KEY_PATTERN.test(intent.secretRef)) {
         pendingIntents.delete(taskId)
         context.updateStatus(
@@ -221,22 +220,34 @@ export function createA2AHostExecutor(deps: A2AHostExecutorDeps): A2ATaskExecuto
         )
         return
       }
-      rememberIntent(taskId, intent)
-      context.updateStatus(
-        'input-required',
-        agentMessage(
-          `Credential ${intent.secretRef} must be provided locally inside Tuff; never send plaintext secrets over A2A chat.`,
-          {
-            reason: 'secret-input-required',
-            skill: spec.id,
-            keyName: intent.secretRef,
-            handoff: 'tuff-local-vault',
-            plaintextInChatForbidden: true
-          }
-        ),
-        { final: true }
-      )
-      return
+      let secretReady = false
+      try {
+        secretReady = (await deps.isSecretAvailable?.(intent.secretRef)) === true
+      } catch {
+        secretReady = false
+      }
+      if (context.signal.aborted || isTerminalTaskState(context.task.status.state)) {
+        pendingIntents.delete(taskId)
+        return
+      }
+      if (!secretReady) {
+        rememberIntent(taskId, intent)
+        context.updateStatus(
+          'input-required',
+          agentMessage(
+            `Credential ${intent.secretRef} must be provided locally inside Tuff; never send plaintext secrets over A2A chat.`,
+            {
+              reason: 'secret-input-required',
+              skill: spec.id,
+              keyName: intent.secretRef,
+              handoff: 'tuff-local-vault',
+              plaintextInChatForbidden: true
+            }
+          ),
+          { final: true }
+        )
+        return
+      }
     }
 
     const missing = missingRequiredArgs(spec, intent.arguments)
@@ -309,9 +320,9 @@ export function createA2AHostExecutor(deps: A2AHostExecutorDeps): A2ATaskExecuto
         return
       }
 
-      if (context.signal.aborted) {
+      if (context.signal.aborted || isTerminalTaskState(context.task.status.state)) {
         pendingIntents.delete(taskId)
-        if (context.task.status.state !== 'canceled') {
+        if (!isTerminalTaskState(context.task.status.state)) {
           context.updateStatus('canceled', agentMessage('Task canceled before execution.'), {
             final: true
           })
@@ -339,9 +350,9 @@ export function createA2AHostExecutor(deps: A2AHostExecutorDeps): A2ATaskExecuto
       }
     }
 
-    if (context.signal.aborted) {
+    if (context.signal.aborted || isTerminalTaskState(context.task.status.state)) {
       pendingIntents.delete(taskId)
-      if (context.task.status.state !== 'canceled') {
+      if (!isTerminalTaskState(context.task.status.state)) {
         context.updateStatus('canceled', agentMessage('Task canceled before execution.'), {
           final: true
         })
@@ -353,6 +364,9 @@ export function createA2AHostExecutor(deps: A2AHostExecutorDeps): A2ATaskExecuto
 
     try {
       const outcome = await tool.execute(intent.arguments)
+      if (context.signal.aborted || isTerminalTaskState(context.task.status.state)) {
+        return
+      }
       const safeOutput = truncateForModel(outcome.output)
       if (outcome.isError) {
         context.updateStatus(
@@ -387,6 +401,9 @@ export function createA2AHostExecutor(deps: A2AHostExecutorDeps): A2ATaskExecuto
         { final: true }
       )
     } catch {
+      if (context.signal.aborted || isTerminalTaskState(context.task.status.state)) {
+        return
+      }
       log(`A2A skill execution threw for skill=${spec.id}`)
       context.updateStatus(
         'failed',

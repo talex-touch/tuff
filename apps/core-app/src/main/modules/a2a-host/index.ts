@@ -110,6 +110,8 @@ export interface A2AHostModuleDeps {
     request: Omit<ConfirmationRequest, 'callId'>,
     signal: AbortSignal
   ) => Promise<ConfirmationDecision>
+  /** Host-owned secret readiness check (defaults to fail-closed `false`). */
+  isSecretAvailable?: (keyName: string) => Promise<boolean> | boolean
   listLocalSkills?: () => Promise<LocalSkillEntry[]>
   listImportedSkills?: () => Promise<A2AHostImportedSkill[]>
   getMcpEndpoint?: () => string | null
@@ -158,6 +160,7 @@ export class A2AHostModule extends BaseModule<TalexEvents> {
       requestConfirmation:
         deps.requestConfirmation ??
         ((request, signal) => toolGatewayModule.requestConfirmation(request, signal)),
+      isSecretAvailable: deps.isSecretAvailable ?? (() => false),
       listLocalSkills: deps.listLocalSkills ?? (() => listEnabledLocalSkills()),
       listImportedSkills:
         deps.listImportedSkills ??
@@ -342,6 +345,7 @@ export class A2AHostModule extends BaseModule<TalexEvents> {
       isSkillEnabled: (spec) => this.isSkillEnabled(spec),
       resolveTool: (spec) => this.resolveToolForSpec(spec),
       requestConfirmation: (request, signal) => this.deps.requestConfirmation(request, signal),
+      isSecretAvailable: (keyName) => this.deps.isSecretAvailable(keyName),
       rememberedReadApprovals: this.rememberedReadApprovals,
       onLog: (message) => a2aHostLog.info(message)
     })

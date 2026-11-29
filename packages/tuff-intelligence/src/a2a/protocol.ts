@@ -907,10 +907,23 @@ export function formatSseDataEvent(payload: unknown): string {
 export class SseEventParser {
   private buffer = ''
   private dataLines: string[] = []
+  private pendingCarriageReturn = false
 
   feed(chunk: string): string[] {
     if (!chunk) return []
-    this.buffer += chunk.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+    let text = chunk
+    if (this.pendingCarriageReturn) {
+      this.pendingCarriageReturn = false
+      if (text.startsWith('\n')) {
+        text = text.slice(1)
+      }
+    }
+    if (!text) return []
+    if (text.endsWith('\r')) {
+      this.pendingCarriageReturn = true
+    }
+
+    this.buffer += text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
     const events: string[] = []
 
     let newlineIndex = this.buffer.indexOf('\n')
@@ -925,6 +938,7 @@ export class SseEventParser {
   }
 
   flush(): string[] {
+    this.pendingCarriageReturn = false
     const events: string[] = []
     if (this.buffer.length > 0) {
       this.processLine(this.buffer, events)
