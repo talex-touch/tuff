@@ -246,9 +246,51 @@ export interface ExchangeLatestResponse {
   rates: Record<string, number>
 }
 
+export interface AdminAiAdapterProtocol {
+  key: string
+  label: string
+  vendor: string
+  authType: 'api_key' | 'secret_pair' | 'oauth' | 'none' | string
+  capabilities: readonly string[]
+  supportsStreaming: boolean
+}
+
 export interface AdminAiProviderCapability {
   id?: string
   capability: string
+}
+
+export interface AdminAiProviderProtocolAttempt {
+  protocol: string
+  endpoint: string
+  ok: boolean
+  status?: number
+  latencyMs: number
+  error?: string
+}
+
+export interface AdminAiProviderTestResult {
+  success?: boolean
+  ok?: boolean
+  providerId?: string
+  adapterKey?: string
+  protocol?: string | null
+  model?: string
+  endpoint?: string
+  latency?: number
+  latencyMs?: number
+  output?: string
+  traceId?: string
+  attempts?: AdminAiProviderProtocolAttempt[]
+  message?: string
+  error?: { code?: string, message?: string, status?: number } | string
+}
+
+export interface AdminAiModelsDiscoveryResponse {
+  models: string[]
+  endpoint?: string
+  detectedAuthStyle?: 'bearer' | 'anthropic'
+  detectedProtocolHint?: string | null
 }
 
 export interface AdminAiProvider {
@@ -257,11 +299,15 @@ export interface AdminAiProvider {
   displayName?: string
   vendor?: string
   endpoint?: string | null
+  region?: string | null
+  description?: string | null
   authType?: 'api_key' | 'secret_pair' | 'oauth' | 'none' | string
   ownerScope?: 'system' | 'user' | 'workspace' | string
   status?: 'enabled' | 'disabled' | 'degraded' | string
   metadata?: {
     adapterKey?: string
+    resolvedProtocol?: string
+    transport?: string
     models?: string[]
     defaultModel?: string
     quota?: Record<string, unknown>
@@ -271,8 +317,9 @@ export interface AdminAiProvider {
   hasCredential?: boolean
   credentialConfigured?: boolean
   quota?: {
-    requestsPerDay?: number
-    tokensPerDay?: number
+    requestsPerMinute?: number | null
+    requestsPerDay?: number | null
+    tokensPerDay?: number | null
     [key: string]: unknown
   } | null
   latestHealth?: {

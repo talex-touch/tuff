@@ -78,11 +78,13 @@ export function resolveProviderSceneAdapterKey(provider: ProviderRegistryRecord)
     ? 'tencent-translation'
     : provider.vendor === 'exchange-rate'
       ? 'exchange-rate'
-      : provider.vendor === 'dashscope'
-        ? transport === 'filetrans' ? 'dashscope-filetrans-asr' : 'dashscope-qwen-audio-asr'
-        : provider.vendor === 'custom' && providerHasCapability(provider, 'overlay.render')
-          ? 'local-overlay'
-          : transport === 'responses' ? 'openai-responses' : 'openai-compatible'
+      : provider.vendor === 'anthropic'
+        ? 'anthropic-messages'
+        : provider.vendor === 'dashscope'
+          ? transport === 'filetrans' ? 'dashscope-filetrans-asr' : 'dashscope-qwen-audio-asr'
+          : provider.vendor === 'custom' && providerHasCapability(provider, 'overlay.render')
+            ? 'local-overlay'
+            : transport === 'responses' ? 'openai-responses' : 'openai-compatible'
   return provider.capabilities.every(capability => sceneCapabilityAdapterSupports(inferred, capability.capability))
     ? inferred
     : null

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createError, defineEventHandler, readBody } from 'h3'
+import { resolveProviderProtocol } from '#shared/provider-registry'
 import { requireAdmin } from '../../../../utils/auth'
 import { storeProviderCredential } from '../../../../utils/providerCredentialStore'
 import { extractProviderQuotaConfig } from '../../../../utils/providerQuota'
@@ -24,29 +25,48 @@ export default defineEventHandler(async (event) => {
   }
 
   const { credentials, quota, protocol, baseUrl, models, ...rest } = rawBody
-  const authType = typeof rest.authType === 'string' ? rest.authType.trim() : 'api_key'
-  let authRef = typeof rest.authRef === 'string' && rest.authRef.trim() ? rest.authRef.trim() : undefined
-
-  if (credentials !== undefined && authType !== 'none') {
-    authRef ??= `secure://providers/${toSlug(rest.name)}-${randomUUID().slice(0, 6)}`
-  }
-
   const baseMetadata = rest.metadata && typeof rest.metadata === 'object' && !Array.isArray(rest.metadata)
     ? { ...(rest.metadata as Record<string, unknown>) }
     : {}
   if (typeof protocol === 'string' && protocol.trim() && !baseMetadata.adapterKey)
     baseMetadata.adapterKey = protocol.trim()
+
+  const resolvedProtocolDef = typeof baseMetadata.adapterKey === 'string'
+    ? resolveProviderProtocol(baseMetadata.adapterKey.trim())
+    : undefined
+  const authType = typeof rest.authType === 'string' && rest.authType.trim()
+    ? rest.authType.trim()
+    : (resolvedProtocolDef?.authType ?? 'api_key')
+  const vendor = typeof rest.vendor === 'string' && rest.vendor.trim()
+    ? rest.vendor.trim()
+    : (resolvedProtocolDef?.vendor ?? 'custom')
+  let authRef = typeof rest.authRef === 'string' && rest.authRef.trim() ? rest.authRef.trim() : undefined
+
+  if (authType !== 'none' && !authRef) {
+    authRef = `secure://providers/${toSlug(rest.name)}-${randomUUID().slice(0, 6)}`
+  }
+
   if (typeof baseUrl === 'string' && baseUrl.trim() && !baseMetadata.baseUrl)
     baseMetadata.baseUrl = baseUrl.trim()
   if (Array.isArray(models) && !baseMetadata.models)
     baseMetadata.models = models
   if (quota !== undefined) {
-    baseMetadata.quota = quota
+    if (quota === null)
+      delete baseMetadata.quota
+    else
+      baseMetadata.quota = quota
   }
+
+  const endpoint = rest.endpoint !== undefined
+    ? rest.endpoint
+    : (typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl.trim() : undefined)
 
   const sanitizedInput: CreateProviderRegistryInput = {
     ...(rest as unknown as CreateProviderRegistryInput),
+    vendor,
+    authType,
     authRef,
+    ...(endpoint !== undefined ? { endpoint } : {}),
     metadata: Object.keys(baseMetadata).length > 0 ? baseMetadata : rest.metadata,
   }
 

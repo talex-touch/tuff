@@ -35,16 +35,22 @@ export default defineEventHandler(async (event) => {
     ? (typeof rest.authRef === 'string' ? rest.authRef.trim() || null : null)
     : existing.authRef
 
-  if (credentials !== undefined && nextAuthType !== 'none' && !nextAuthRef) {
+  if (nextAuthType !== 'none' && !nextAuthRef) {
     nextAuthRef = `secure://providers/${existing.name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 48)}-${randomUUID().slice(0, 6)}`
   }
 
   let nextMetadata = rest.metadata
-  if (quota !== undefined || protocol !== undefined || baseUrl !== undefined || models !== undefined) {
-    const baseMeta = (rest.metadata !== undefined ? rest.metadata : existing.metadata)
-    const metaObj = baseMeta && typeof baseMeta === 'object' && !Array.isArray(baseMeta)
-      ? { ...(baseMeta as Record<string, unknown>) }
+  if (rest.metadata !== undefined || quota !== undefined || protocol !== undefined || baseUrl !== undefined || models !== undefined) {
+    const existingMeta = existing.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
+      ? existing.metadata
       : {}
+    const incomingMeta = rest.metadata && typeof rest.metadata === 'object' && !Array.isArray(rest.metadata)
+      ? (rest.metadata as Record<string, unknown>)
+      : null
+    const metaObj: Record<string, unknown> = {
+      ...existingMeta,
+      ...(incomingMeta ?? {}),
+    }
     if (typeof protocol === 'string' && protocol.trim())
       metaObj.adapterKey = protocol.trim()
     if (typeof baseUrl === 'string' && baseUrl.trim())
@@ -58,8 +64,13 @@ export default defineEventHandler(async (event) => {
     nextMetadata = metaObj
   }
 
+  const endpoint = rest.endpoint !== undefined
+    ? rest.endpoint
+    : (typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl.trim() : undefined)
+
   const patchInput: UpdateProviderRegistryInput = {
     ...(rest as UpdateProviderRegistryInput),
+    ...(endpoint !== undefined ? { endpoint } : {}),
     ...(nextAuthRef !== existing.authRef ? { authRef: nextAuthRef } : {}),
     ...(nextMetadata !== undefined ? { metadata: nextMetadata } : {}),
   }

@@ -1,11 +1,50 @@
+export const LLM_WIRE_PROTOCOLS = [
+  'openai-compatible',
+  'openai-responses',
+  'anthropic-messages',
+] as const
+
+export type LlmWireProtocol = typeof LLM_WIRE_PROTOCOLS[number]
+
+export const LLM_ADAPTER_KEYS = [
+  'llm-auto',
+  ...LLM_WIRE_PROTOCOLS,
+] as const
+
+export type LlmAdapterKey = typeof LLM_ADAPTER_KEYS[number]
+
+const LLM_TEXT_CAPABILITIES = [
+  'text.chat',
+  'chat.completion',
+  'text.translate',
+  'text.summarize',
+  'text.rewrite',
+  'content.extract',
+  'keywords.extract',
+  'intent.detect',
+  'code.explain',
+  'code.review',
+  'vision.ocr',
+] as const
+
 export const PROVIDER_PROTOCOLS = [
+  { key: 'llm-auto', label: 'Auto (Completions / Responses / Messages)', vendor: 'custom', authType: 'api_key', capabilities: LLM_TEXT_CAPABILITIES, supportsStreaming: true },
+  { key: 'openai-compatible', label: 'OpenAI Chat Completions (/chat/completions)', vendor: 'custom', authType: 'api_key', capabilities: LLM_TEXT_CAPABILITIES, supportsStreaming: true },
+  { key: 'openai-responses', label: 'OpenAI Responses (/responses)', vendor: 'custom', authType: 'api_key', capabilities: LLM_TEXT_CAPABILITIES, supportsStreaming: true },
+  { key: 'anthropic-messages', label: 'Anthropic Messages (/messages)', vendor: 'anthropic', authType: 'api_key', capabilities: LLM_TEXT_CAPABILITIES, supportsStreaming: true },
   { key: 'tencent-translation', label: 'Tencent Cloud Translation', vendor: 'tencent-cloud', authType: 'secret_pair', capabilities: ['text.translate', 'image.translate', 'image.translate.e2e'], supportsStreaming: false },
-  { key: 'openai-compatible', label: 'OpenAI-compatible Chat Completions', vendor: 'custom', authType: 'api_key', capabilities: ['text.chat', 'chat.completion', 'text.translate', 'text.summarize', 'text.rewrite', 'content.extract', 'keywords.extract', 'intent.detect', 'code.explain', 'code.review', 'vision.ocr'], supportsStreaming: true },
-  { key: 'openai-responses', label: 'OpenAI Responses', vendor: 'custom', authType: 'api_key', capabilities: ['text.chat', 'chat.completion', 'text.translate', 'text.summarize', 'text.rewrite', 'content.extract', 'keywords.extract', 'intent.detect', 'code.explain', 'code.review'], supportsStreaming: true },
   { key: 'dashscope-filetrans-asr', label: 'DashScope Filetrans ASR', vendor: 'dashscope', authType: 'api_key', capabilities: ['audio.transcribe'], supportsStreaming: false },
   { key: 'dashscope-qwen-audio-asr', label: 'DashScope Qwen Audio ASR', vendor: 'dashscope', authType: 'api_key', capabilities: ['audio.stt', 'audio.transcribe'], supportsStreaming: false },
   { key: 'local-overlay', label: 'Local Screenshot Overlay', vendor: 'custom', authType: 'none', capabilities: ['overlay.render'], supportsStreaming: false },
 ] as const
+
+export function isLlmWireProtocol(value: unknown): value is LlmWireProtocol {
+  return typeof value === 'string' && (LLM_WIRE_PROTOCOLS as readonly string[]).includes(value.trim().toLowerCase())
+}
+
+export function isLlmAdapterKey(value: unknown): value is LlmAdapterKey {
+  return typeof value === 'string' && (LLM_ADAPTER_KEYS as readonly string[]).includes(value.trim().toLowerCase())
+}
 
 export function resolveProviderProtocol(key: string) {
   return PROVIDER_PROTOCOLS.find(protocol => protocol.key === key)

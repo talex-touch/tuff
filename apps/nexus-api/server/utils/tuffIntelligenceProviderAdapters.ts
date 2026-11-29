@@ -4,6 +4,11 @@ import type {
   IntelligenceUsageInfo,
 } from "@talex-touch/tuff-intelligence/light";
 import type { ReasoningEffortPlan } from "@talex-touch/utils/intelligence/reasoning-effort";
+import { isLlmAdapterKey } from "#shared/provider-registry";
+import {
+  invokeLlmWithAutoAdapt,
+  streamLlmWithAutoAdapt,
+} from "./llmProtocolAdapter";
 import {
   invokeAnthropicProviderAdapter,
   invokeOpenAiCompatibleProviderAdapter,
@@ -117,11 +122,74 @@ export function clearIntelligenceProviderAdaptersForTest(): void {
   streamAdapterRegistry.clear();
 }
 
+const invokeAutoProtocolAdapter: IntelligenceProviderAdapter = async (payload) => {
+  const { context, messages, maxTokens, signal, reasoning } = payload;
+  const meta = context.provider.metadata ?? {};
+  const result = await invokeLlmWithAutoAdapt({
+    adapterKey: typeof meta.adapterKey === "string" ? meta.adapterKey : "llm-auto",
+    vendor: context.provider.type,
+    endpoint: context.provider.baseUrl,
+    apiKey: context.apiKey,
+    model: context.model,
+    messages,
+    instructions: context.provider.instructions,
+    maxTokens,
+    timeoutMs: context.timeoutMs,
+    signal,
+    reasoning,
+    resolvedProtocol: typeof meta.resolvedProtocol === "string" ? meta.resolvedProtocol : null,
+    transport: typeof meta.transport === "string" ? meta.transport : null,
+  });
+  return {
+    content: result.content,
+    model: result.model,
+    traceId: result.traceId,
+    endpoint: result.endpoint,
+    status: result.status,
+    latency: result.latency,
+    usage: result.usage,
+  };
+};
+
+const streamAutoProtocolAdapter: IntelligenceProviderStreamAdapter = async function* (payload) {
+  const { context, messages, maxTokens, signal, reasoning } = payload;
+  const meta = context.provider.metadata ?? {};
+  for await (const chunk of streamLlmWithAutoAdapt({
+    adapterKey: typeof meta.adapterKey === "string" ? meta.adapterKey : "llm-auto",
+    vendor: context.provider.type,
+    endpoint: context.provider.baseUrl,
+    apiKey: context.apiKey,
+    model: context.model,
+    messages,
+    instructions: context.provider.instructions,
+    maxTokens,
+    timeoutMs: context.timeoutMs,
+    signal,
+    reasoning,
+    resolvedProtocol: typeof meta.resolvedProtocol === "string" ? meta.resolvedProtocol : null,
+    transport: typeof meta.transport === "string" ? meta.transport : null,
+  })) {
+    yield {
+      delta: chunk.delta,
+      done: chunk.done,
+      model: chunk.model,
+      traceId: chunk.traceId,
+      endpoint: chunk.endpoint,
+      status: chunk.status,
+      latency: chunk.latency,
+      usage: chunk.usage,
+    };
+  }
+};
+
 export function resolveIntelligenceProviderAdapter(
   providerType: string,
+  adapterKey?: string | null,
 ): IntelligenceProviderAdapter | null {
   const registered = adapterRegistry.get(providerType);
   if (registered) return registered;
+  if (adapterKey && isLlmAdapterKey(adapterKey))
+    return invokeAutoProtocolAdapter;
   if (providerType === IntelligenceProviderType.ANTHROPIC)
     return invokeAnthropicProviderAdapter;
   if (providerType === IntelligenceProviderType.LOCAL)
@@ -133,9 +201,12 @@ export function resolveIntelligenceProviderAdapter(
 
 export function resolveIntelligenceProviderStreamAdapter(
   providerType: string,
+  adapterKey?: string | null,
 ): IntelligenceProviderStreamAdapter | null {
   const registered = streamAdapterRegistry.get(providerType);
   if (registered) return registered;
+  if (adapterKey && isLlmAdapterKey(adapterKey))
+    return streamAutoProtocolAdapter;
   if (providerType === IntelligenceProviderType.ANTHROPIC)
     return streamAnthropicProviderAdapter;
   if (providerType === IntelligenceProviderType.LOCAL)

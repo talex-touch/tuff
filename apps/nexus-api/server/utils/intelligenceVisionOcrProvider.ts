@@ -7,12 +7,13 @@ import type { H3Event } from 'h3'
 import type { ProviderRegistryRecord } from './providerRegistryStore'
 import { createError } from 'h3'
 import { networkClient } from '@talex-touch/utils/network'
+import { isLlmAdapterKey } from '#shared/provider-registry'
 import { buildOpenAiCompatBaseUrls, resolveProviderBaseUrl } from './intelligenceModels'
 import { getProviderCredential } from './providerCredentialStore'
 import { resolveProviderSceneAdapterKey } from './sceneCapabilityAdapterRegistry'
 
 const VISION_OCR_CAPABILITY = 'vision.ocr'
-const OPENAI_COMPATIBLE_TYPES = new Set(['openai', 'deepseek', 'siliconflow', 'custom', 'local'])
+const OPENAI_COMPATIBLE_TYPES = new Set(['openai', 'anthropic', 'deepseek', 'dashscope', 'siliconflow', 'custom', 'local'])
 const DEFAULT_TIMEOUT_MS = 30000
 
 interface OpenAiChatCompletionResponse {
@@ -85,7 +86,7 @@ function providerHasCapability(provider: ProviderRegistryRecord) {
 
 function resolveIntelligenceType(provider: ProviderRegistryRecord): string {
   const adapterKey = resolveProviderSceneAdapterKey(provider)
-  if (adapterKey !== 'openai-compatible' && adapterKey !== 'openai-responses') {
+  if (!isLlmAdapterKey(adapterKey)) {
     throw createError({
       statusCode: 400,
       statusMessage: 'Provider adapter does not support Intelligence OCR.',

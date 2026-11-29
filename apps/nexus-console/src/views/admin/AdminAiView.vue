@@ -14,7 +14,15 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { consoleApi } from '@/api/endpoints'
 import { resolveErrorMessage } from '@/api/http'
-import type { AdminAiProvider, AdminAiScene, AdminAiSceneBinding, AdminAiUsageResponse, AdminAiUsageRow } from '@/api/types'
+import type {
+  AdminAiAdapterProtocol,
+  AdminAiProvider,
+  AdminAiScene,
+  AdminAiSceneBinding,
+  AdminAiUsageResponse,
+  AdminAiUsageRow,
+} from '@/api/types'
+import AdminAiProviderDrawer from '@/components/AdminAiProviderDrawer.vue'
 import ConsoleConfirmDialog from '@/components/ConsoleConfirmDialog.vue'
 import ConsoleFilterBar from '@/components/ConsoleFilterBar.vue'
 import ConsoleFormField from '@/components/ConsoleFormField.vue'
@@ -30,14 +38,7 @@ const { t, locale } = useI18n()
 
 const activeTab = ref<'providers' | 'scenes' | 'usage'>('providers')
 const feedback = ref<{ type: 'success' | 'error', message: string } | null>(null)
-
-const adapterOptions = [
-  { value: 'openai', label: 'OpenAI' },
-  { value: 'deepseek', label: 'DeepSeek' },
-  { value: 'dashscope', label: 'DashScope' },
-  { value: 'tencent-cloud', label: 'Tencent Cloud' },
-  { value: 'custom', label: 'Custom / Compatible' },
-]
+const adaptersCatalog = ref<AdminAiAdapterProtocol[]>([])
 
 function extractCapabilities(provider: AdminAiProvider): string[] {
   return (provider.capabilities ?? []).map(item =>
@@ -51,7 +52,11 @@ function extractModels(provider: AdminAiProvider): string[] {
 }
 
 function extractAdapterKey(provider: AdminAiProvider): string {
-  return String(provider.metadata?.adapterKey || provider.vendor || 'custom')
+  const adapterKey = String(provider.metadata?.adapterKey || provider.vendor || 'custom')
+  const resolved = typeof provider.metadata?.resolvedProtocol === 'string'
+    ? provider.metadata.resolvedProtocol.trim()
+    : ''
+  return adapterKey === 'llm-auto' && resolved ? `${adapterKey} → ${resolved}` : adapterKey
 }
 
 function isCredentialConfigured(provider: AdminAiProvider): boolean {
@@ -67,24 +72,11 @@ function resolveReadinessStatus(scene: AdminAiScene): string {
 // ─── Tab 1: Providers ─────────────────────────────────────────────────────────
 const providersCache = ref<AdminAiProvider[] | null>(null)
 const checkingId = ref<string | null>(null)
-const checkResults = reactive<Record<string, { ok: boolean, latencyMs?: number, error?: string }>>({})
-const providerModalOpen = ref(false)
+const checkResults = reactive<Record<string, { ok: boolean, latencyMs?: number, protocol?: string | null, error?: string }>>({})
+const providerDrawerOpen = ref(false)
 const editingProvider = ref<AdminAiProvider | null>(null)
-const savingProvider = ref(false)
 const deleteProviderTarget = ref<AdminAiProvider | null>(null)
 const deletingProvider = ref(false)
-
-const providerForm = reactive({
-  name: '',
-  vendor: 'openai',
-  endpoint: '',
-  enabled: true,
-  capabilities: 'text.chat',
-  models: 'gpt-4o-mini',
-  defaultModel: 'gpt-4o-mini',
-  quotaLimit: '',
-  secretValue: '',
-})
 
 const providerList = useConsoleList<AdminAiProvider, { q: string }>({
   defaults: { q: '' },
@@ -95,6 +87,8 @@ const providerList = useConsoleList<AdminAiProvider, { q: string }>({
     if (!providersCache.value) {
       const res = await consoleApi.listAiProviders()
       providersCache.value = res.providers ?? []
+      if (Array.isArray(res.adapters) && res.adapters.length > 0)
+        adaptersCatalog.value = res.adapters
     }
     const q = filters.q.toLowerCase()
     const filtered = q
@@ -117,76 +111,17 @@ const providerColumns = computed<DataTableColumn<AdminAiProvider>[]>(() => [
 
 function openCreateProvider() {
   editingProvider.value = null
-  providerForm.name = ''
-  providerForm.vendor = 'openai'
-  providerForm.endpoint = ''
-  providerForm.enabled = true
-  providerForm.capabilities = 'text.chat'
-  providerForm.models = 'gpt-4o-mini'
-  providerForm.defaultModel = 'gpt-4o-mini'
-  providerForm.quotaLimit = ''
-  providerForm.secretValue = ''
-  providerModalOpen.value = true
+  providerDrawerOpen.value = true
 }
 
 function openEditProvider(provider: AdminAiProvider) {
   editingProvider.value = provider
-  providerForm.name = provider.displayName || provider.name
-  providerForm.vendor = provider.vendor || extractAdapterKey(provider)
-  providerForm.endpoint = provider.endpoint ?? ''
-  providerForm.enabled = provider.status !== 'disabled'
-  providerForm.capabilities = extractCapabilities(provider).join(', ')
-  const models = extractModels(provider)
-  providerForm.models = models.join(', ')
-  providerForm.defaultModel = String(provider.metadata?.defaultModel || models[0] || '')
-  providerForm.quotaLimit = provider.quota?.requestsPerDay ? String(provider.quota.requestsPerDay) : ''
-  // Write-only credential input: NEVER prefill or read raw secrets.
-  providerForm.secretValue = ''
-  providerModalOpen.value = true
+  providerDrawerOpen.value = true
 }
 
-async function saveProvider() {
-  if (!providerForm.name.trim())
-    return
-  savingProvider.value = true
-  feedback.value = null
-  try {
-    const capabilities = providerForm.capabilities.split(',').map(s => s.trim()).filter(Boolean)
-    const models = providerForm.models.split(',').map(s => s.trim()).filter(Boolean)
-    const quotaNum = providerForm.quotaLimit.trim() ? Number(providerForm.quotaLimit) : null
-    const payload = {
-      name: providerForm.name.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-'),
-      displayName: providerForm.name.trim(),
-      vendor: providerForm.vendor,
-      endpoint: providerForm.endpoint.trim() || undefined,
-      authType: 'api_key',
-      status: providerForm.enabled ? ('enabled' as const) : ('disabled' as const),
-      capabilities: capabilities.map(capability => ({ capability })),
-      metadata: {
-        adapterKey: providerForm.vendor,
-        models,
-        defaultModel: providerForm.defaultModel.trim() || models[0],
-      },
-      quota: quotaNum !== null && Number.isFinite(quotaNum) ? { requestsPerDay: quotaNum } : null,
-      ...(providerForm.secretValue.trim() ? { credentials: { apiKey: providerForm.secretValue.trim() } } : {}),
-    }
-
-    if (editingProvider.value)
-      await consoleApi.updateAiProvider(editingProvider.value.id, payload)
-    else
-      await consoleApi.createAiProvider(payload)
-
-    providerModalOpen.value = false
-    providerForm.secretValue = ''
-    providersCache.value = null
-    await providerList.refresh()
-  }
-  catch (cause) {
-    feedback.value = { type: 'error', message: resolveErrorMessage(cause, t('common.unknownError')) }
-  }
-  finally {
-    savingProvider.value = false
-  }
+async function handleProviderSaved() {
+  providersCache.value = null
+  await providerList.refresh()
 }
 
 async function runConnectivityCheck(provider: AdminAiProvider) {
@@ -194,14 +129,21 @@ async function runConnectivityCheck(provider: AdminAiProvider) {
   feedback.value = null
   try {
     const res = await consoleApi.checkAiProvider(provider.id)
+    const ok = Boolean(res.success ?? res.ok)
+    const errorMsg = typeof res.error === 'string' ? res.error : (res.error?.message ?? (!ok ? res.message : undefined))
     checkResults[provider.id] = {
-      ok: Boolean(res.success ?? res.ok),
+      ok,
       latencyMs: res.latency ?? res.latencyMs ?? 0,
-      error: typeof res.error === 'string' ? res.error : res.error?.message,
+      protocol: res.protocol ?? null,
+      error: errorMsg,
     }
+    if (!ok && errorMsg)
+      feedback.value = { type: 'error', message: errorMsg }
   }
   catch (cause) {
-    checkResults[provider.id] = { ok: false, error: resolveErrorMessage(cause, t('admin.checkFail')) }
+    const errorMsg = resolveErrorMessage(cause, t('admin.checkFail'))
+    checkResults[provider.id] = { ok: false, error: errorMsg }
+    feedback.value = { type: 'error', message: errorMsg }
   }
   finally {
     checkingId.value = null
@@ -618,61 +560,12 @@ onMounted(() => void loadAiUsage())
       </TxTabItem>
     </TxTabs>
 
-    <TxModal
-      v-model="providerModalOpen"
-      :title="editingProvider ? t('admin.editProvider') : t('admin.newProvider')"
-      :close-label="t('common.close')"
-      width="560px"
-    >
-      <div class="console-form-stack">
-        <div class="console-form-grid">
-          <ConsoleFormField :label="t('admin.providerName')" for-id="ai-p-name">
-            <TuffInput id="ai-p-name" v-model="providerForm.name" />
-          </ConsoleFormField>
-          <ConsoleFormField :label="t('admin.adapterKey')">
-            <TxSelect v-model="providerForm.vendor" :options="adapterOptions" />
-          </ConsoleFormField>
-        </div>
-        <ConsoleFormField :label="t('admin.baseUrl')" for-id="ai-p-url">
-          <TuffInput id="ai-p-url" v-model="providerForm.endpoint" placeholder="https://api.openai.com/v1" />
-        </ConsoleFormField>
-        <div class="console-form-grid">
-          <ConsoleFormField :label="t('admin.capabilitiesLabel')" for-id="ai-p-caps">
-            <TuffInput id="ai-p-caps" v-model="providerForm.capabilities" />
-          </ConsoleFormField>
-          <ConsoleFormField :label="t('admin.defaultModelLabel')" for-id="ai-p-def">
-            <TuffInput id="ai-p-def" v-model="providerForm.defaultModel" />
-          </ConsoleFormField>
-        </div>
-        <ConsoleFormField :label="t('admin.modelsLabel')" for-id="ai-p-models">
-          <TuffInput id="ai-p-models" v-model="providerForm.models" />
-        </ConsoleFormField>
-        <div class="console-form-grid">
-          <ConsoleFormField :label="t('admin.quotaLimitLabel')" for-id="ai-p-quota">
-            <TuffInput id="ai-p-quota" v-model="providerForm.quotaLimit" type="number" />
-          </ConsoleFormField>
-          <ConsoleFormField
-            :label="t('admin.credentialLabel')"
-            :hint="t('admin.credentialHint')"
-            for-id="ai-p-secret"
-          >
-            <TuffInput id="ai-p-secret" v-model="providerForm.secretValue" type="password" autocomplete="new-password" />
-          </ConsoleFormField>
-        </div>
-        <div class="AiSwitchRow">
-          <span>{{ t('common.active') }}</span>
-          <TxSwitch v-model="providerForm.enabled" />
-        </div>
-      </div>
-      <template #footer>
-        <TxButton variant="secondary" size="sm" @click="providerModalOpen = false">
-          {{ t('common.cancel') }}
-        </TxButton>
-        <TxButton variant="primary" size="sm" :loading="savingProvider" :disabled="!providerForm.name.trim()" @click="saveProvider">
-          {{ t('common.save') }}
-        </TxButton>
-      </template>
-    </TxModal>
+    <AdminAiProviderDrawer
+      v-model:open="providerDrawerOpen"
+      :provider="editingProvider"
+      :adapters="adaptersCatalog"
+      @saved="handleProviderSaved"
+    />
 
     <TxModal
       v-model="sceneModalOpen"
