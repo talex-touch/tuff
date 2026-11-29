@@ -37,7 +37,6 @@ import { useShellTerminal } from '~/modules/layout/useShellTerminal'
 import { vTdsLiveAnimation } from '~/modules/style/live-animation-clock'
 import {
   attachBrowserTabToSpace,
-  BROWSER_SCOPE_KEY,
   closeSpaceTabsBulk,
   conversationTabId,
   draftTabId,
@@ -57,6 +56,7 @@ import {
   removeSpaceTab,
   reorderSpaceTab,
   resolveBrowserTabSpaceKey,
+  resolvePreferredSpaceKey,
   setLastHerdrAddressForGroup,
   setLastWorkspaceScope,
   spaceBrowserTabId,
@@ -144,6 +144,8 @@ const tabMenu = ref<InstanceType<typeof TxContextMenu> | null>(null)
 const tablistRef = ref<HTMLElement | null>(null)
 const tabElements = new Map<string, HTMLElement>()
 const closingDeprecatedIds = new Set<string>()
+const observedBrowserTabIds = new Set<string>()
+let closingSpaceBrowserTabCount = 0
 const canScrollLeft = ref(false)
 const canScrollRight = ref(false)
 const activePill = ref({ left: 0, top: 0, width: 0, height: 0, visible: false })
@@ -274,13 +276,13 @@ const currentLiveScope = computed<string | null>(() => {
       const boundSpace = resolveBrowserTabSpaceKey(tab, resolveConversationSpace)
       if (boundSpace) return boundSpace
     }
-    return BROWSER_SCOPE_KEY
+    return resolvePreferredSpaceKey(projectStore?.activeProjectId ?? null)
   }
   return null
 })
 
 const displayedScopeKey = computed<string>(
-  () => currentLiveScope.value ?? workspaceTabs.lastWorkspaceScope.value ?? BROWSER_SCOPE_KEY
+  () => currentLiveScope.value ?? resolvePreferredSpaceKey(projectStore?.activeProjectId ?? null)
 )
 const isSpaceScope = computed(() => isSpaceScopeKey(displayedScopeKey.value))
 const isHerdrScope = computed(() => isHerdrSpaceKey(displayedScopeKey.value))
@@ -669,7 +671,9 @@ function activateOrOpenTab(tab: StripTab): void {
   }
   const browserTab = tab.browserTab
   if (!browserTab) return
-  setLastWorkspaceScope(tab.spaceKey ?? BROWSER_SCOPE_KEY)
+  setLastWorkspaceScope(
+    tab.spaceKey ?? resolvePreferredSpaceKey(projectStore?.activeProjectId ?? null)
+  )
   if (onBrowserRoute.value && browserTab.id === state.value?.activeTabId && !browserTab.error) {
     return
   }
@@ -697,7 +701,13 @@ async function closeStripTab(tab: StripTab): Promise<void> {
         ? (currentList[closingIndex + 1] ?? currentList[closingIndex - 1] ?? null)
         : null
 
-    const accepted = await command(() => sdk.closeTab(browserTabId))
+    closingSpaceBrowserTabCount += 1
+    let accepted = false
+    try {
+      accepted = await command(() => sdk.closeTab(browserTabId))
+    } finally {
+      closingSpaceBrowserTabCount = Math.max(0, closingSpaceBrowserTabCount - 1)
+    }
     if (!accepted) return
 
     const { nextTab } = removeSpaceTab(scope, tab.id)
@@ -714,24 +724,22 @@ async function closeStripTab(tab: StripTab): Promise<void> {
       return
     }
     if (isHerdrSpaceKey(scope)) {
-      setLastWorkspaceScope(BROWSER_SCOPE_KEY)
-      void router.push(APP_SURFACE_ROUTES.browser)
+      void openSpaceConversationDraft(projectSpaceKey(projectStore?.activeProjectId ?? null))
       return
     }
     void openSpaceConversationDraft(scope)
     return
   }
 
-  const { removed, nextTab } = removeSpaceTab(scope, tab.id)
+  const { nextTab } = removeSpaceTab(scope, tab.id)
   if (!wasActive) return
 
   if (nextTab) {
     activateSpaceEntry(nextTab)
     return
   }
-  if (removed?.kind === 'draft' || isHerdrSpaceKey(scope)) {
-    setLastWorkspaceScope(BROWSER_SCOPE_KEY)
-    void router.push(APP_SURFACE_ROUTES.browser)
+  if (isHerdrSpaceKey(scope)) {
+    void openSpaceConversationDraft(projectSpaceKey(projectStore?.activeProjectId ?? null))
     return
   }
   void openSpaceConversationDraft(scope)
@@ -912,39 +920,44 @@ async function selectTabMenuAction(action: BrowserTabMenuAction): Promise<void> 
 
   if (hasBrowserTabsToClose) {
     const runSpaceBulkClose = async (): Promise<BrowserWorkspaceState> => {
-      const currentList = getSpaceTabs(scope)
-      const targetIndex = currentList.findIndex((item) => item.id === target.id)
-      if (targetIndex < 0) {
-        return state.value ?? (await sdk.getState())
-      }
-      const toRemove = currentList.filter((_item, idx) =>
-        action === 'close-others'
-          ? idx !== targetIndex
-          : action === 'close-left'
-            ? idx < targetIndex
-            : idx > targetIndex
-      )
-
-      let latestState = state.value
-      for (const entry of toRemove) {
-        if (entry.kind === 'browser') {
-          latestState = await sdk.closeTab(entry.browserTabId)
+      closingSpaceBrowserTabCount += 1
+      try {
+        const currentList = getSpaceTabs(scope)
+        const targetIndex = currentList.findIndex((item) => item.id === target.id)
+        if (targetIndex < 0) {
+          return state.value ?? (await sdk.getState())
         }
-        removeSpaceTab(scope, entry.id)
-      }
+        const toRemove = currentList.filter((_item, idx) =>
+          action === 'close-others'
+            ? idx !== targetIndex
+            : action === 'close-left'
+              ? idx < targetIndex
+              : idx > targetIndex
+        )
 
-      if (shouldActivateTarget()) {
-        if (target.kind === 'browser' && target.browserTab) {
-          setLastWorkspaceScope(scope)
-          latestState = await sdk.activateTab(target.browserTab.id)
-          if (!onBrowserRoute.value) {
-            void router.push(APP_SURFACE_ROUTES.browser)
+        let latestState = state.value
+        for (const entry of toRemove) {
+          if (entry.kind === 'browser') {
+            latestState = await sdk.closeTab(entry.browserTabId)
           }
-        } else {
-          activateOrOpenTab(target)
+          removeSpaceTab(scope, entry.id)
         }
+
+        if (shouldActivateTarget()) {
+          if (target.kind === 'browser' && target.browserTab) {
+            setLastWorkspaceScope(scope)
+            latestState = await sdk.activateTab(target.browserTab.id)
+            if (!onBrowserRoute.value) {
+              void router.push(APP_SURFACE_ROUTES.browser)
+            }
+          } else {
+            activateOrOpenTab(target)
+          }
+        }
+        return latestState ?? (await sdk.getState())
+      } finally {
+        closingSpaceBrowserTabCount = Math.max(0, closingSpaceBrowserTabCount - 1)
       }
-      return latestState ?? (await sdk.getState())
     }
     await command(runSpaceBulkClose)
   } else {
@@ -1114,13 +1127,44 @@ const activePillStyle = computed(() => ({
   transform: `translate3d(${activePill.value.left}px, ${activePill.value.top}px, 0)`
 }))
 
-// Automatically clean up legacy persisted `tuff://store` and `tuff://settings` tabs
-// and keep space-scoped browser tabs synchronized with live BrowserWorkspaceState.
+// Automatically clean up legacy persisted `tuff://store` and `tuff://settings` tabs,
+// keep space-scoped browser tabs synchronized with live BrowserWorkspaceState, and ensure
+// browser tabs opened directly on `/browser` (e.g. guest popups, guest ⌘T, or legacy tabs)
+// attach to the active Space instead of drifting into an orphaned standalone browser scope.
 watch(
-  () => [state.value?.tabs, history.conversations.value] as const,
+  () =>
+    [
+      state.value?.tabs,
+      state.value?.activeTabId,
+      onBrowserRoute.value,
+      history.conversations.value
+    ] as const,
   ([tabs]) => {
     if (!tabs) return
+    const firstSnapshot = observedBrowserTabIds.size === 0
+    const liveIds = new Set(tabs.map((tab) => tab.id))
+    let removedAny = false
+    for (const id of observedBrowserTabIds) {
+      if (!liveIds.has(id)) removedAny = true
+    }
+
     syncBrowserTabsWithSpaces(tabs, resolveConversationSpace)
+
+    if (onBrowserRoute.value && closingSpaceBrowserTabCount === 0) {
+      const active = activeBrowserTab.value
+      if (active && !resolveBrowserTabSpaceKey(active, resolveConversationSpace)) {
+        const isNewlyCreated = !observedBrowserTabIds.has(active.id)
+        if (firstSnapshot || isNewlyCreated || !removedAny) {
+          const targetSpace = resolvePreferredSpaceKey(projectStore?.activeProjectId ?? null)
+          attachBrowserTabToSpace(active.id, targetSpace)
+          setLastWorkspaceScope(targetSpace)
+        }
+      }
+    }
+
+    observedBrowserTabIds.clear()
+    for (const id of liveIds) observedBrowserTabIds.add(id)
+
     for (const tab of tabs) {
       if (!isDeprecatedInternalBrowserUrl(tab.url)) continue
       if (closingDeprecatedIds.has(tab.id)) continue
@@ -1271,6 +1315,8 @@ onBeforeUnmount(() => {
   tablistResizeObserver = null
   tabElements.clear()
   closingDeprecatedIds.clear()
+  observedBrowserTabIds.clear()
+  closingSpaceBrowserTabCount = 0
   resetTabDrag()
 })
 </script>

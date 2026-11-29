@@ -197,12 +197,22 @@ vi.mock('~/components/preview/WorkspaceFileViewer.vue', () => ({
   }
 }))
 
+import {
+  attachBrowserTabToSpace,
+  getSpaceTabs,
+  projectSpaceKey,
+  resetShellWorkspaceTabsForTests,
+  resolveBrowserTabSpaceKey,
+  setLastWorkspaceScope,
+  spaceBrowserTabId
+} from '~/modules/layout/useShellWorkspaceTabs'
 import BrowserPage from './BrowserPage.vue'
 
 describe('BrowserPage shortcuts & lifecycle hygiene', () => {
   let disposeCapture: (() => void) | null = null
 
   beforeEach(() => {
+    resetShellWorkspaceTabsForTests()
     route.path = '/browser'
     route.query = {}
     platformState.isMac.value = true
@@ -268,7 +278,10 @@ describe('BrowserPage shortcuts & lifecycle hygiene', () => {
     )
     expect(sendMock).not.toHaveBeenCalledWith(BrowserEvents.createTab, expect.anything())
 
-    // Ctrl+T creates a new tab and focuses address bar.
+    // Ctrl+T creates a new tab bound to the active Space and focuses address bar.
+    const projSpace = projectSpaceKey('proj-browser-shortcut')
+    attachBrowserTabToSpace('t1', projSpace)
+    setLastWorkspaceScope(projSpace)
     window.dispatchEvent(
       new KeyboardEvent('keydown', {
         key: 't',
@@ -281,6 +294,8 @@ describe('BrowserPage shortcuts & lifecycle hygiene', () => {
     await nextTick()
     expect(sendMock).toHaveBeenCalledWith(BrowserEvents.createTab, {})
     expect(document.activeElement).toBe(wrapper.find('input').element)
+    expect(resolveBrowserTabSpaceKey({ id: 'tab-2', url: '' })).toBe(projSpace)
+    expect(getSpaceTabs(projSpace).map((tab) => tab.id)).toContain(spaceBrowserTabId('tab-2'))
 
     // Ctrl+W closes the active tab.
     window.dispatchEvent(

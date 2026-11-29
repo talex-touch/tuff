@@ -113,21 +113,17 @@ describe('ShellSidebar search entry', () => {
   })
 })
 
-describe('ShellSidebar browser workspace beta gate', () => {
-  it('hides the browser nav item when browserWorkspace is off', async () => {
+describe('ShellSidebar browser workspace entry removal', () => {
+  it('never renders a standalone /browser sidebar nav item even when browserWorkspace is on', async () => {
     appSettingMock.betaFeatures.browserWorkspace = false
-    const wrapper = mount(ShellSidebar)
+    const wrapperOff = mount(ShellSidebar)
     await nextTick()
+    expect(wrapperOff.find('[data-to="/browser"]').exists()).toBe(false)
 
-    expect(wrapper.find('[data-to="/browser"]').exists()).toBe(false)
-  })
-
-  it('shows the browser nav item when browserWorkspace is on', async () => {
     appSettingMock.betaFeatures.browserWorkspace = true
-    const wrapper = mount(ShellSidebar)
+    const wrapperOn = mount(ShellSidebar)
     await nextTick()
-
-    expect(wrapper.find('[data-to="/browser"]').exists()).toBe(true)
+    expect(wrapperOn.find('[data-to="/browser"]').exists()).toBe(false)
   })
 })
 

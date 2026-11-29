@@ -1,27 +1,14 @@
 <script lang="ts" name="ShellSidebar" setup>
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
-import {
-  createBrowserSdk,
-  type BrowserWorkspaceState
-} from '@talex-touch/utils/transport/sdk/domains/browser'
 import { useConversationEntry } from '~/modules/conversation/useConversationEntry'
-import { useConversationHistory } from '~/modules/conversation/useConversationHistory'
 import { useShellSidebar } from '~/modules/layout/useShellSidebar'
-import {
-  BROWSER_SCOPE_KEY,
-  isDeprecatedInternalBrowserUrl,
-  projectSpaceKey,
-  resolveBrowserTabSpaceKey,
-  setLastWorkspaceScope
-} from '~/modules/layout/useShellWorkspaceTabs'
 import { groupedSettingNavigation } from '~/modules/settings/categories'
 import { useCoreBoxShortcut } from '~/modules/shortcuts/useCoreBoxShortcut'
 import { appSetting } from '~/modules/storage/app-storage'
-import { isBetaFeatureEnabled } from '../../../../shared/beta-features'
 import { useEnv } from '~/modules/hooks/env-hooks'
 import { useProjectStore } from '~/stores/projects'
 import MetaHintBadge from './MetaHintBadge.vue'
@@ -37,7 +24,6 @@ const SNAP_DURATION = 200
 
 const { t } = useI18n()
 const route = useRoute()
-const router = useRouter()
 const projectStore = useProjectStore()
 const transport = useTuffTransport()
 const { packageJson } = useEnv()
@@ -60,10 +46,6 @@ const contextTransition = computed(() =>
   isSettingsContext.value ? 'ShellSidebar-forward' : 'ShellSidebar-back'
 )
 
-const browserEnabled = computed(() => isBetaFeatureEnabled(appSetting, 'browserWorkspace'))
-const browserSdk = createBrowserSdk(transport)
-const browserState = shallowRef<BrowserWorkspaceState | null>(null)
-let unsubBrowser: (() => void) | undefined
 /**
  * A width transition is off while the grip is held so the edge stays under the pointer. Snapping
  * to and from the rail is the exception: that jump is one the pointer never made, and with no
@@ -86,7 +68,6 @@ watch(collapsed, () => {
 
 onBeforeUnmount(() => {
   if (snapTimer !== null) window.clearTimeout(snapTimer)
-  unsubBrowser?.()
 })
 
 /**
@@ -101,54 +82,8 @@ const appVersion = computed(() =>
   packageJson.value?.version ? `v${packageJson.value.version}` : ''
 )
 
-const history = useConversationHistory()
-const activeBrowserTab = computed(() =>
-  browserState.value?.tabs.find((tab) => tab.id === browserState.value?.activeTabId)
-)
-function resolveConversationSpace(conversationId: string): string | null {
-  const record = history.conversations.value.find((item) => item.id === conversationId)
-  return record ? projectSpaceKey(record.projectId) : null
-}
 const isStoreActive = computed(() => route.path === '/store')
 const isSettingsActive = computed(() => route.path.startsWith('/setting'))
-const isBrowserActive = computed(() => {
-  if (route.path !== '/browser') return false
-  const active = activeBrowserTab.value
-  if (!active) return true
-  if (isDeprecatedInternalBrowserUrl(active.url)) return false
-  return !resolveBrowserTabSpaceKey(active, resolveConversationSpace)
-})
-
-function isStandaloneBrowserTab(tab: { id: string; url: string }): boolean {
-  return (
-    !isDeprecatedInternalBrowserUrl(tab.url) &&
-    !resolveBrowserTabSpaceKey(tab, resolveConversationSpace)
-  )
-}
-
-async function openBrowserWorkspace(): Promise<void> {
-  setLastWorkspaceScope(BROWSER_SCOPE_KEY)
-  if (route.path !== '/browser') {
-    await router.push('/browser')
-  }
-  try {
-    const s = await browserSdk.getState()
-    const active = s.tabs.find((tab) => tab.id === s.activeTabId)
-    if (active && isStandaloneBrowserTab(active)) {
-      return
-    }
-    const existing =
-      s.tabs.find((tab) => isStandaloneBrowserTab(tab) && !tab.url) ??
-      s.tabs.find((tab) => isStandaloneBrowserTab(tab))
-    if (existing) {
-      await browserSdk.activateTab(existing.id)
-    } else {
-      await browserSdk.createTab('')
-    }
-  } catch (err) {
-    void err
-  }
-}
 
 function openCoreBox(): void {
   transport.send(CoreBoxEvents.ui.show).catch(() => {})
@@ -156,17 +91,6 @@ function openCoreBox(): void {
 
 onMounted(() => {
   void projectStore.initialize()
-  if (browserEnabled.value) {
-    void browserSdk
-      .getState()
-      .then((s) => {
-        browserState.value = s
-      })
-      .catch(() => {})
-    unsubBrowser = browserSdk.onChanged((s) => {
-      browserState.value = s
-    })
-  }
 })
 </script>
 <template>
@@ -222,14 +146,6 @@ onMounted(() => {
         />
 
         <nav class="ShellSidebar-Nav">
-          <ShellNavItem
-            v-if="browserEnabled"
-            icon="i-ri-global-line"
-            :label="t('shell.browser')"
-            to="/browser"
-            :active="isBrowserActive"
-            @select="openBrowserWorkspace"
-          />
           <!--
             Expanded, New Project is the + on the Projects section title. The rail hides that whole
             list, so without this row the action would have no button there at all.

@@ -37,7 +37,8 @@ export interface UseHomePreviewPanelsOptions {
 }
 
 const URL_TOKEN_PATTERN = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'`<>|]+/g
-const ABS_PATH_PATTERN = /(?:\/[A-Za-z0-9._@+\-/]+|[A-Za-z]:\\[^\s"'`<>|]+)/g
+const ABS_PATH_PATTERN =
+  /(?:\/[^\s"'`<>|()[\]{},;:!?，。！？；：“”‘’（）【】《》、]+|[A-Za-z]:\\[^\s"'`<>|()[\]{},;:!?，。！？；：“”‘’（）【】《》、]+)/g
 
 function collectMentionedAbsolutePaths(messages: ConversationMessage[]): string[] {
   const found: string[] = []

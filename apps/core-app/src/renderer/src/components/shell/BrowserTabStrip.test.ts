@@ -234,7 +234,9 @@ import {
   attachBrowserTabToSpace,
   getSpaceTabs,
   projectSpaceKey,
-  resetShellWorkspaceTabsForTests
+  resetShellWorkspaceTabsForTests,
+  setLastWorkspaceScope,
+  TEMPORARY_SPACE_KEY
 } from '~/modules/layout/useShellWorkspaceTabs'
 import BrowserTabStrip from './BrowserTabStrip.vue'
 
@@ -273,16 +275,22 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
   })
 
   it('keeps drag regions separated from interactive tabs, add-tab button, and trailing chrome', async () => {
+    const spaceKey = projectSpaceKey('proj-layout')
+    attachBrowserTabToSpace('t1', spaceKey)
+    attachBrowserTabToSpace('t2', spaceKey)
+    setLastWorkspaceScope(spaceKey)
+
     const wrapper = mount(BrowserTabStrip)
     await flushPromises()
 
     const tabbar = wrapper.find('[data-browser-tabbar]')
     const tablist = wrapper.find('[role="tablist"]')
     const dragHandle = wrapper.find('[data-browser-window-drag]')
-    const addButton = wrapper.find('button[aria-label="browser.addTab"]')
+    const addButton = wrapper.find('button[aria-label="shell.newChat"]')
     const actions = wrapper.find('.BrowserTabStrip-Actions')
 
     expect(tabbar.classes()).toContain('BrowserTabStrip')
+    expect(tabbar.attributes('data-tab-scope')).toBe(spaceKey)
     expect(dragHandle.classes()).toContain('BrowserTabStrip-DragRegion')
     expect(dragHandle.classes()).toContain('flex-1')
     expect(dragHandle.classes()).toContain('min-w-12')
@@ -290,7 +298,7 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     // role="tablist" must own only tab elements and must opt itself out of window dragging.
     expect(tablist.classes()).toContain('BrowserTabStrip-NoDrag')
     expect(tablist.findAll('[role="tab"]')).toHaveLength(2)
-    expect(tablist.find('button[aria-label="browser.addTab"]').exists()).toBe(false)
+    expect(tablist.find('button[aria-label="shell.newChat"]').exists()).toBe(false)
 
     // Add-tab button sits outside tablist in a no-drag wrapper so it remains reachable on overflow.
     expect(addButton.exists()).toBe(true)
@@ -352,12 +360,17 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     )
   })
 
-  it('keeps browser tabs visible yet unselected on /store and /setting, closing in place and jumping back on click', async () => {
+  it('keeps Space browser tabs visible yet unselected on /store and /setting, closing in place and opening new Space web tabs from the dropdown', async () => {
+    const spaceKey = projectSpaceKey('proj-store')
+    attachBrowserTabToSpace('t1', spaceKey)
+    attachBrowserTabToSpace('t2', spaceKey)
+    setLastWorkspaceScope(spaceKey)
+
     route.path = '/store'
     const wrapper = mount(BrowserTabStrip)
     await flushPromises()
 
-    // On /store, browser tabs remain visible but none is active.
+    // On /store, Space browser tabs remain visible but none is active.
     const tabs = wrapper.findAll('.BrowserTabStrip-Tab')
     expect(tabs).toHaveLength(2)
     expect(wrapper.findAll('.BrowserTabStrip-Tab.is-active')).toHaveLength(0)
@@ -368,21 +381,26 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     expect(sendMock).toHaveBeenCalledWith(BrowserEvents.closeTab, { tabId: 't2' })
     expect(route.path).toBe('/store')
 
-    // Clicking + from /store switches to /browser and creates a tab.
-    await wrapper.find('button[aria-label="browser.addTab"]').trigger('click')
+    // Opening a new web tab from the + dropdown on /store switches to /browser inside the same Space.
+    await wrapper.find('[data-testid="browser-add-tab-menu-trigger"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="space-add-menu-new-web"]').trigger('click')
     await flushPromises()
     expect(routerPush).toHaveBeenCalledWith('/browser')
     expect(sendMock).toHaveBeenCalledWith(BrowserEvents.createTab, {})
+    expect(getSpaceTabs(spaceKey).map((tab) => tab.id)).toContain(
+      `browser:${workspaceState.activeTabId}`
+    )
 
     // Clicking an already-active tab while on /browser skips redundant activateTab IPC.
     sendMock.mockClear()
-    const activeTabButton = wrapper.find(`#browser-tab-${workspaceState.activeTabId}`)
+    const activeTabButton = wrapper.find(`[id="browser-tab-browser:${workspaceState.activeTabId}"]`)
     await activeTabButton.trigger('click')
     await flushPromises()
     expect(sendMock).not.toHaveBeenCalledWith(BrowserEvents.activateTab, expect.anything())
   })
 
-  it('scopes top tabs by Space and conversation, isolates Spaces from Browser, and clears active state on /setting', async () => {
+  it('scopes top tabs by Space and conversation, adopts unbound /browser tabs into active Space, and clears active state on /setting', async () => {
     mockConversations.value = [
       { id: 'c-todo', title: '你能看到目前 todo 吗', projectId: 'proj-talex', updatedAt: 10 },
       { id: 'c-hello', title: '问候与待命', projectId: 'proj-talex', updatedAt: 9 },
@@ -407,13 +425,16 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     await flushPromises()
 
     // Deprecated tuff://store and tuff://settings tabs are hidden and auto-closed;
-    // the preview tab belongs to proj-talex, so Browser scope only shows 'One'.
+    // the unbound active tab 'One' is adopted into Temporary Space instead of a standalone Browser scope.
+    expect(wrapper.find('[data-browser-tabbar]').attributes('data-tab-scope')).toBe(
+      TEMPORARY_SPACE_KEY
+    )
     expect(wrapper.findAll('.BrowserTabStrip-TabTitle').map((n) => n.text())).toEqual(['One'])
     expect(sendMock).toHaveBeenCalledWith(BrowserEvents.closeTab, { tabId: 't-store' })
     expect(sendMock).toHaveBeenCalledWith(BrowserEvents.closeTab, { tabId: 't-settings' })
 
     // Opening a conversation in proj-talex switches the top strip to proj-talex tabs
-    // (showing its file preview + the opened conversation).
+    // (showing its file preview + the opened conversation, isolated from Temporary Space's 'One').
     route.path = '/home/c/c-todo'
     route.params = { id: 'c-todo' }
     await nextTick()
@@ -425,6 +446,28 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
       '你能看到目前 todo 吗'
     )
 
+    // A guest-opened popup/tab arriving while viewing proj-talex's browser tab stays inside proj-talex.
+    route.path = '/browser'
+    route.params = {}
+    for (const listener of changedListeners) {
+      listener(
+        makeState(
+          [...workspaceState.tabs, { id: 't-popup', url: 'https://docs.example/', title: 'Docs' }],
+          't-popup',
+          workspaceState.revision + 1
+        )
+      )
+    }
+    await nextTick()
+    expect(wrapper.find('[data-browser-tabbar]').attributes('data-tab-scope')).toBe(
+      'space:project:proj-talex'
+    )
+    expect(wrapper.findAll('.BrowserTabStrip-TabTitle').map((n) => n.text())).toEqual([
+      'TODO.md',
+      '你能看到目前 todo 吗',
+      'Docs'
+    ])
+
     // Opening a second conversation in the same Space appends its tab alongside.
     route.path = '/home/c/c-hello'
     route.params = { id: 'c-hello' }
@@ -432,6 +475,7 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     expect(wrapper.findAll('.BrowserTabStrip-TabTitle').map((n) => n.text())).toEqual([
       'TODO.md',
       '你能看到目前 todo 吗',
+      'Docs',
       '问候与待命'
     ])
 
@@ -442,6 +486,7 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     expect(wrapper.findAll('.BrowserTabStrip-TabTitle').map((n) => n.text())).toEqual([
       'TODO.md',
       '你能看到目前 todo 吗',
+      'Docs',
       '问候与待命'
     ])
     expect(wrapper.findAll('.BrowserTabStrip-Tab.is-active')).toHaveLength(0)
@@ -451,11 +496,12 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     await flushPromises()
     expect(routerPush).toHaveBeenCalledWith('/home/c/c-todo')
 
-    // Switching to temporary space replaces the strip with temporary space's tabs.
+    // Switching to temporary space replaces the strip with temporary space's own tabs.
     route.path = '/home/c/c-calc'
     route.params = { id: 'c-calc' }
     await nextTick()
     expect(wrapper.findAll('.BrowserTabStrip-TabTitle').map((n) => n.text())).toEqual([
+      'One',
       '极简计算器'
     ])
   })
@@ -484,6 +530,11 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
   })
 
   it('closes an open tab context menu if its target tab disappears', async () => {
+    const spaceKey = projectSpaceKey('proj-menu')
+    attachBrowserTabToSpace('t1', spaceKey)
+    attachBrowserTabToSpace('t2', spaceKey)
+    setLastWorkspaceScope(spaceKey)
+
     const wrapper = mount(BrowserTabStrip)
     await flushPromises()
 
@@ -498,7 +549,12 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     expect(wrapper.find('[data-testid="tab-context-menu"]').attributes('data-open')).toBe('false')
   })
 
-  it('renders right-side shortcut keycaps and hint icons in tab context menu and supports add-tab dropdown actions', async () => {
+  it('renders right-side shortcut keycaps and hint icons in tab context menu and supports Space add-tab dropdown actions', async () => {
+    const spaceKey = projectSpaceKey('proj-actions')
+    attachBrowserTabToSpace('t1', spaceKey)
+    attachBrowserTabToSpace('t2', spaceKey)
+    attachBrowserTabToSpace('t3', spaceKey)
+    setLastWorkspaceScope(spaceKey)
     workspaceState = makeState(
       [
         { id: 't1', url: 'https://one.example/', title: 'One' },
@@ -526,41 +582,49 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
       '1'
     ])
 
-    // Open + add-tab dropdown: store/settings are gone; New Tab works cleanly.
+    // Open + add-tab dropdown: store/settings are gone; Space New Web Tab creates and binds to Space.
     await wrapper.find('[data-testid="browser-add-tab-menu-trigger"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="add-tab-dropdown-menu"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="browser-add-menu-store"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="browser-add-menu-setting"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="space-add-menu-new-chat"]').exists()).toBe(true)
 
-    await wrapper.find('[data-testid="browser-add-menu-new-tab"]').trigger('click')
+    await wrapper.find('[data-testid="space-add-menu-new-web"]').trigger('click')
     await flushPromises()
     expect(sendMock).toHaveBeenCalledWith(BrowserEvents.createTab, {})
+    expect(getSpaceTabs(spaceKey).map((tab) => tab.id)).toContain(
+      `browser:${workspaceState.activeTabId}`
+    )
   })
 
-  it('protects Space-bound tabs from standalone bulk close and keeps Space entries intact on close failure', async () => {
-    const spaceKey = projectSpaceKey('proj-safe')
+  it('protects other Space-bound tabs from bulk close and keeps Space entries intact on close failure', async () => {
+    const spaceA = projectSpaceKey('proj-alpha')
+    const spaceSafe = projectSpaceKey('proj-safe')
     mockConversations.value = [
       { id: 'c-1', title: 'Main Chat', projectId: 'proj-safe', updatedAt: 10 }
     ]
-    attachBrowserTabToSpace('space-w', spaceKey, 'c-1')
+    attachBrowserTabToSpace('alpha-a', spaceA)
+    attachBrowserTabToSpace('alpha-b', spaceA)
+    attachBrowserTabToSpace('space-w', spaceSafe, 'c-1')
+    setLastWorkspaceScope(spaceA)
     workspaceState = makeState(
       [
-        { id: 'standalone-a', url: 'https://a.example/', title: 'A' },
+        { id: 'alpha-a', url: 'https://a.example/', title: 'A' },
         { id: 'space-w', url: 'https://space.example/', title: 'Space Web' },
-        { id: 'standalone-b', url: 'https://b.example/', title: 'B' }
+        { id: 'alpha-b', url: 'https://b.example/', title: 'B' }
       ],
-      'standalone-a',
+      'alpha-a',
       20
     )
 
     const wrapper = mount(BrowserTabStrip)
     await flushPromises()
 
-    // Standalone strip shows [A, B], hiding Space W.
+    // Space Alpha strip shows [A, B], hiding Space Safe's Space Web.
     expect(wrapper.findAll('.BrowserTabStrip-TabTitle').map((n) => n.text())).toEqual(['A', 'B'])
 
-    // Open context menu on A and invoke "close right" -> closes ONLY standalone-b, never space-w.
+    // Open context menu on A and invoke "close right" -> closes ONLY alpha-b, never space-w.
     await wrapper.findAll('.BrowserTabStrip-Tab')[0]!.trigger('contextmenu')
     await nextTick()
     const menuButtons = wrapper.findAll('[data-testid="tab-context-menu"] button')
@@ -571,9 +635,9 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     await closeRightBtn!.trigger('click')
     await flushPromises()
 
-    expect(sendMock).toHaveBeenCalledWith(BrowserEvents.closeTab, { tabId: 'standalone-b' })
+    expect(sendMock).toHaveBeenCalledWith(BrowserEvents.closeTab, { tabId: 'alpha-b' })
     expect(sendMock).not.toHaveBeenCalledWith(BrowserEvents.closeTab, { tabId: 'space-w' })
-    expect(getSpaceTabs(spaceKey).map((tab) => tab.id)).toContain('browser:space-w')
+    expect(getSpaceTabs(spaceSafe).map((tab) => tab.id)).toContain('browser:space-w')
 
     // Switch into proj-safe Space and fail sdk.closeTab on space-w -> space-w stays in Space.
     route.path = '/home/c/c-1'
@@ -587,7 +651,7 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     await closeSpaceWebBtn.trigger('click')
     await flushPromises()
 
-    expect(getSpaceTabs(spaceKey).map((tab) => tab.id)).toContain('browser:space-w')
+    expect(getSpaceTabs(spaceSafe).map((tab) => tab.id)).toContain('browser:space-w')
   })
 
   it('gives each Herdr project its own top tab strip populated with all of that project terminals', async () => {

@@ -7,6 +7,7 @@ import { createBrowserSdk } from '@talex-touch/utils/transport/sdk/domains/brows
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { TxButton, TxIconButton } from '@talex-touch/tuffex/button'
 import { TxSkeleton } from '@talex-touch/tuffex/skeleton'
+import { getActivePinia } from 'pinia'
 import {
   computed,
   nextTick,
@@ -35,10 +36,13 @@ import {
 import { useBrowserWorkspace } from '~/modules/browser-workspace/useBrowserWorkspace'
 import { useConversationHistory } from '~/modules/conversation/useConversationHistory'
 import {
+  attachBrowserTabToSpace,
   getSpaceTabs,
   projectSpaceKey,
   removeSpaceTab,
   resolveBrowserTabSpaceKey,
+  resolvePreferredSpaceKey,
+  setLastWorkspaceScope,
   spaceBrowserTabId
 } from '~/modules/layout/useShellWorkspaceTabs'
 import { SETTING_CATEGORIES } from '~/modules/settings/categories'
@@ -51,6 +55,7 @@ import { useRendererPlatform } from '~/modules/platform/renderer-platform'
 import { themeStyle } from '~/modules/storage/theme-style'
 import { registerMainWindowCommandHandlers } from '~/modules/shortcuts/main-window-shortcuts'
 import { commandModifierHeld } from '~/modules/shortcuts/shortcut-chord'
+import { useProjectStore } from '~/stores/projects'
 import Store from '~/views/base/Store.vue'
 import HomePage from '../home/HomePage.vue'
 import BrowserSettingsTab from './BrowserSettingsTab.vue'
@@ -65,9 +70,30 @@ const router = useRouter()
 const { isMac } = useRendererPlatform()
 const sdk = createBrowserSdk(useTuffTransport())
 const history = useConversationHistory()
+const projectStore = getActivePinia() ? useProjectStore() : null
 function resolveConversationSpace(conversationId: string): string | null {
   const record = history.conversations.value.find((item) => item.id === conversationId)
   return record ? projectSpaceKey(record.projectId) : null
+}
+function resolveCurrentSpaceKey(): string {
+  const current = activeTab.value
+  if (current) {
+    const bound = resolveBrowserTabSpaceKey(current, resolveConversationSpace)
+    if (bound) return bound
+  }
+  return resolvePreferredSpaceKey(projectStore?.activeProjectId ?? null)
+}
+async function createSpaceBrowserTab(input?: string): Promise<boolean> {
+  const spaceKey = resolveCurrentSpaceKey()
+  return command(async () => {
+    const next = await sdk.createTab(input)
+    const createdTabId = next.createdTabId || next.activeTabId
+    if (createdTabId) {
+      attachBrowserTabToSpace(createdTabId, spaceKey)
+      setLastWorkspaceScope(spaceKey)
+    }
+    return next
+  })
 }
 const {
   state,
@@ -498,12 +524,12 @@ function dateLabel(page: BrowserSavedPage): string {
 }
 
 async function openSaved(page: BrowserSavedPage): Promise<void> {
-  if (await command(() => sdk.createTab(page.url))) panel.value = null
+  if (await createSpaceBrowserTab(page.url)) panel.value = null
 }
 
 /** An explicit copy of a Chrome page in Tuff's own session (its own website sign-ins). */
 async function openCopyInTuff(url: string): Promise<boolean> {
-  const opened = await command(() => sdk.createTab(url))
+  const opened = await createSpaceBrowserTab(url)
   if (opened) panel.value = null
   return opened
 }
@@ -654,7 +680,7 @@ function onKeydown(event: KeyboardEvent): void {
   } else if (modifier && !event.shiftKey && (event.code === 'KeyT' || key === 't')) {
     event.preventDefault()
     panel.value = null
-    void command(() => sdk.createTab()).then((accepted) => {
+    void createSpaceBrowserTab().then((accepted) => {
       if (accepted) focusAddress()
     })
   } else if (
