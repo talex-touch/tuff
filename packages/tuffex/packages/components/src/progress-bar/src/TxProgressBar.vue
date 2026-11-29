@@ -253,10 +253,8 @@ const showIndicator = computed(() => {
 
 const indicatorStyle = computed<Record<string, string>>(() => {
   const x = Math.max(0, Math.min(100, resolvedPercentage.value))
-  const tx = x <= 0 ? '0%' : x >= 100 ? '-100%' : '-50%'
   return {
     left: `${x}%`,
-    transform: `translate3d(${tx}, -50%, 0)`,
   }
 })
 
@@ -396,14 +394,6 @@ watch(
             <span v-if="glowMounted" class="tx-progress-bar__glow" :class="{ 'is-visible': showGlow }" />
           </span>
 
-          <span
-            v-if="showIndicator"
-            class="tx-progress-bar__indicator"
-            :class="[`tx-progress-bar__indicator--${indicatorEffect}`]"
-            :style="indicatorStyle"
-            aria-hidden="true"
-          />
-
           <template v-if="insideWanted">
             <span class="tx-progress-bar__text">
               <span ref="insideLabelRef" class="tx-progress-bar__label">{{ displayText }}</span>
@@ -414,6 +404,13 @@ watch(
           </template>
         </span>
 
+        <span
+          v-if="showIndicator"
+          class="tx-progress-bar__indicator"
+          :class="[`tx-progress-bar__indicator--${indicatorEffect}`]"
+          :style="indicatorStyle"
+          aria-hidden="true"
+        />
       </span>
 
       <span v-if="showBottomText" class="tx-progress-bar__head">
@@ -459,14 +456,6 @@ watch(
           <span v-if="glowMounted" class="tx-progress-bar__glow" :class="{ 'is-visible': showGlow }" />
         </span>
 
-        <span
-          v-if="showIndicator"
-          class="tx-progress-bar__indicator"
-          :class="[`tx-progress-bar__indicator--${indicatorEffect}`]"
-          :style="indicatorStyle"
-          aria-hidden="true"
-        />
-
         <template v-if="insideWanted">
           <span class="tx-progress-bar__text">
             <span ref="insideLabelRef" class="tx-progress-bar__label">{{ displayText }}</span>
@@ -477,6 +466,13 @@ watch(
         </template>
       </span>
 
+      <span
+        v-if="showIndicator"
+        class="tx-progress-bar__indicator"
+        :class="[`tx-progress-bar__indicator--${indicatorEffect}`]"
+        :style="indicatorStyle"
+        aria-hidden="true"
+      />
     </span>
 
     <span v-if="showBottomText" class="tx-progress-bar__head">
@@ -599,20 +595,14 @@ watch(
 }
 
 @keyframes tx-progress-indicator-burst {
-  0% {
-    opacity: 0.45;
-    transform: translate3d(0, -50%, 0) scale(0.92);
-    filter: blur(0px);
-  }
-  45% {
-    opacity: 0.95;
-    transform: translate3d(0, -50%, 0) scale(1.06);
-    filter: blur(0.2px);
-  }
+  0%,
   100% {
-    opacity: 0.6;
-    transform: translate3d(0, -50%, 0) scale(0.94);
-    filter: blur(0px);
+    opacity: 0.72;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
   }
 }
 
@@ -632,17 +622,14 @@ watch(
 }
 
 @keyframes tx-progress-sparkle {
-  0% {
-    opacity: 0.6;
-    transform: translate3d(-50%, -50%, 0) scale(0.92) rotate(0deg);
+  0%,
+  100% {
+    opacity: 0.82;
+    transform: translate3d(-50%, -50%, 0) scale(0.84) rotate(0deg);
   }
   50% {
     opacity: 1;
-    transform: translate3d(-50%, -50%, 0) scale(1.06) rotate(14deg);
-  }
-  100% {
-    opacity: 0.7;
-    transform: translate3d(-50%, -50%, 0) scale(0.94) rotate(0deg);
+    transform: translate3d(-50%, -50%, 0) scale(1.12) rotate(18deg);
   }
 }
 
@@ -1160,16 +1147,17 @@ watch(
   padding: 0 8px;
 }
 
-/*
- * Known defect, deliberately left in place: the indicator sits inside the
- * track, whose `overflow: hidden` clips this 28×18 box to the track height.
- */
+// Anchored outside the clipped track inside `.tx-progress-bar__body`, centered on
+// the rounded leading cap of the fill and riding the same 480ms curve as the fill width.
 .tx-progress-bar__indicator {
   position: absolute;
   top: 50%;
-  width: 28px;
-  height: 18px;
-  z-index: 2;
+  width: 22px;
+  height: 22px;
+  margin-left: calc(var(--tx-progress-height, 5px) * -0.45);
+  transform: translate3d(-50%, -50%, 0);
+  transition: left 480ms var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
+  z-index: 4;
   pointer-events: none;
 }
 
@@ -1181,19 +1169,28 @@ watch(
   content: '';
   position: absolute;
   inset: 0;
-  transform: translate3d(0, -50%, 0);
-  top: 50%;
   border-radius: 999px;
-  background:
-    radial-gradient(circle at 8% 50%, color-mix(in srgb, var(--tx-progress-color, var(--tx-color-primary, #409eff)) 80%, transparent) 0 2px, transparent 3px),
-    radial-gradient(circle at 24% 30%, color-mix(in srgb, var(--tx-progress-color, var(--tx-color-primary, #409eff)) 68%, transparent) 0 1.6px, transparent 2.6px),
-    radial-gradient(circle at 42% 70%, color-mix(in srgb, var(--tx-progress-color, var(--tx-color-primary, #409eff)) 62%, transparent) 0 1.4px, transparent 2.4px),
-    radial-gradient(circle at 58% 45%, color-mix(in srgb, var(--tx-progress-color, var(--tx-color-primary, #409eff)) 72%, transparent) 0 1.8px, transparent 2.8px),
-    radial-gradient(circle at 74% 62%, color-mix(in srgb, var(--tx-progress-color, var(--tx-color-primary, #409eff)) 58%, transparent) 0 1.4px, transparent 2.4px),
-    radial-gradient(circle at 92% 38%, color-mix(in srgb, var(--tx-progress-color, var(--tx-color-primary, #409eff)) 76%, transparent) 0 2.2px, transparent 3.2px);
-  background-size: 120% 100%;
-  animation: tx-progress-indicator-burst 0.85s infinite ease-in-out;
-  filter: saturate(1.22);
+  background: radial-gradient(
+    circle,
+    var(--tx-color-white, #fff) 0 1.8px,
+    color-mix(in srgb, var(--tx-color-white, #fff) 72%, var(--tx-progress-glow, var(--tx-color-primary, #409eff))) 3.5px,
+    color-mix(in srgb, var(--tx-progress-glow, var(--tx-color-primary, #409eff)) 44%, transparent) 6.5px,
+    transparent 11px
+  );
+  animation: tx-progress-indicator-burst 1.6s ease-in-out infinite;
+}
+
+.tx-progress-bar__indicator--sparkle::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: clamp(10px, calc(var(--tx-progress-height, 5px) + 3px), 16px);
+  height: clamp(10px, calc(var(--tx-progress-height, 5px) + 3px), 16px);
+  background: var(--tx-color-white, #fff);
+  clip-path: polygon(50% 0%, 60% 40%, 100% 50%, 60% 60%, 50% 100%, 40% 60%, 0% 50%, 40% 40%);
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--tx-progress-glow, var(--tx-color-primary, #409eff)) 85%, transparent));
+  animation: tx-progress-sparkle 1.8s ease-in-out infinite;
 }
 
 /*
@@ -1207,8 +1204,8 @@ watch(
     9px 18px 48px color-mix(in srgb, var(--tx-progress-color, var(--tx-color-primary, #409eff)) 30%, transparent);
 }
 
-.tx-progress-bar-wrapper--hover-glow:hover .tx-progress-bar__indicator--sparkle::before {
-  filter: saturate(1.35) drop-shadow(0 0 10px color-mix(in srgb, var(--tx-progress-color, var(--tx-color-primary, #409eff)) 45%, transparent));
+.tx-progress-bar-wrapper--hover-glow:hover .tx-progress-bar__indicator--sparkle::after {
+  filter: drop-shadow(0 0 6px var(--tx-progress-glow, var(--tx-color-primary, #409eff)));
 }
 
 // Beside the track. A long label wraps and stops at two lines, within half the
@@ -1237,10 +1234,12 @@ watch(
   .tx-progress-bar--flow-wave::after,
   .tx-progress-bar--flow-stardust::before,
   .tx-progress-bar--flow-stardust::after,
-  .tx-progress-bar__indicator--sparkle::before {
+  .tx-progress-bar__indicator--sparkle::before,
+  .tx-progress-bar__indicator--sparkle::after {
     animation: none;
   }
 
+  .tx-progress-bar__indicator,
   .tx-progress-bar__segment,
   .tx-progress-bar__segment-fill,
   .tx-progress-bar__segment::after {

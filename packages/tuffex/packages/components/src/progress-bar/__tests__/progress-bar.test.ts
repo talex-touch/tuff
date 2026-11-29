@@ -531,4 +531,21 @@ describe('txProgressBar motion contract', () => {
     const tip = ruleBody(source, '.tx-progress-bar__segment::after {').body
     expect(tip).toContain('content: attr(data-tip)')
   })
+
+  it('anchors the sparkle indicator outside the clipped track on the fill leading cap', () => {
+    const plain = mount(TxProgressBar, { props: { percentage: 48, indicatorEffect: 'sparkle' } })
+    const indicator = plain.find('.tx-progress-bar__body > .tx-progress-bar__indicator--sparkle')
+    expect(indicator.exists()).toBe(true)
+    expect(plain.find('.tx-progress-bar__track .tx-progress-bar__indicator').exists()).toBe(false)
+    expect(indicator.attributes('style')).toContain('left: 48%')
+
+    const wrapped = mount(TxProgressBar, { props: { percentage: 48, indicatorEffect: 'sparkle', tooltip: true } })
+    expect(wrapped.find('.tx-progress-bar__body > .tx-progress-bar__indicator--sparkle').exists()).toBe(true)
+    expect(wrapped.find('.tx-progress-bar__track .tx-progress-bar__indicator').exists()).toBe(false)
+
+    const rule = ruleBody(source, '.tx-progress-bar__indicator {').body
+    expect(rule).toMatch(/transition:[^;]*\bleft\b[^;]*480ms/)
+    const reduced = ruleBody(source, '@media (prefers-reduced-motion: reduce)').body
+    expect(reduced).toContain('.tx-progress-bar__indicator--sparkle::after')
+  })
 })
