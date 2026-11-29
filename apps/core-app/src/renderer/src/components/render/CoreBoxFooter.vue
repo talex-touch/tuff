@@ -1,18 +1,26 @@
 <script lang="ts" name="CoreBoxFooter" setup>
 import type { IProviderActivate, ITuffIcon, TuffFooterHints, TuffItem } from '@talex-touch/utils'
-import { useDebounce, useElementSize, useResizeObserver } from '@vueuse/core'
+import type { PluginEntityActionId } from '../../../../shared/plugin-entity'
+import { TxButton, TxIconButton } from '@talex-touch/tuffex/button'
+import { TxDivider } from '@talex-touch/tuffex/divider'
+import { TxIcon as TuffIcon } from '@talex-touch/tuffex/icon'
+import { TxKbd } from '@talex-touch/tuffex/kbd'
 import { normalizeCoreBoxQuickSelectAction } from '@talex-touch/utils/common/storage/entity/app-settings'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
+import { useDebounce, useElementSize, useResizeObserver } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DefaultIcon from '~/assets/svg/EmptyAppPlaceholder.svg'
-import { TxIcon as TuffIcon } from '@talex-touch/tuffex/icon'
 import { useFileIndexMonitor } from '~/composables/useFileIndexMonitor'
-import { useCoreBoxFooterFeedback } from '~/modules/box/meta-actions/footer-feedback'
+import {
+  clearCoreBoxFooterFeedback,
+  useCoreBoxFooterFeedback
+} from '~/modules/box/meta-actions/footer-feedback'
 import { useRendererPlatform } from '~/modules/platform/renderer-platform'
 import { appSetting } from '~/modules/storage/app-storage'
 import { uiPreferenceStorage } from '~/modules/storage/ui-preference-storage'
+import { PLUGIN_ENTITY_ACTION_IDS } from '../../../../shared/plugin-entity'
 import CoreBoxActionFeedback from './CoreBoxActionFeedback.vue'
 import { resolveCoreBoxFooterTitle } from './coreBoxFooterDisplay'
 import {
@@ -43,11 +51,27 @@ const props = withDefaults(
     previewVisible?: boolean
     /** Something is open in the pane beside the results (a preview or a plugin's detail). */
     sidePaneVisible?: boolean
+    /** The side pane is showing an installed plugin's management pane (`M3` unified footer mode). */
+    pluginPaneVisible?: boolean
+    /** A plugin management action is currently running. */
+    pluginActionPending?: boolean
     /** CoreBox's motion gate (`shouldAnimate()`): false lands an action's outcome in place. */
     animated?: boolean
   }>(),
-  { animated: true, previewVisible: false, sidePaneVisible: false }
+  {
+    animated: true,
+    previewVisible: false,
+    sidePaneVisible: false,
+    pluginPaneVisible: false,
+    pluginActionPending: false
+  }
 )
+
+const emit = defineEmits<{
+  (event: 'primaryAction'): void
+  (event: 'openActions'): void
+  (event: 'pluginAction', actionId: PluginEntityActionId): void
+}>()
 
 const displayValue = computed(() => props.display)
 const debouncedDisplay = useDebounce(displayValue, 100)
@@ -56,8 +80,8 @@ const { t } = useI18n()
 const { isMac } = useRendererPlatform()
 
 /**
- * What the last action did ("已复制"), shown in place of the item for a moment while the footer is
- * on screen. CoreBox announces it, and shows it in its header while the footer is not on screen.
+ * What the last action did ("已复制"), shown across the full unified footer while it is on screen.
+ * CoreBox announces it, and shows it in its header while the footer is not on screen.
  */
 const feedback = useCoreBoxFooterFeedback()
 
@@ -80,6 +104,7 @@ const debouncedFooterDisplay = useDebounce(shouldDisplayFooter, 100)
  */
 const onScreen = computed(() => Boolean(debouncedFooterDisplay.value || isIndexing.value))
 const shownFeedback = computed(() => (onScreen.value ? feedback.value : null))
+const isErrorFeedback = computed(() => shownFeedback.value?.tone === 'error')
 
 defineExpose({ onScreen })
 
@@ -120,7 +145,6 @@ const isPluginItem = computed(() => {
 
 /** 主操作按钮文案 */
 const primaryActionLabel = computed(() => {
-  // 优先使用 item 配置的文案
   const customLabel = footerHintsConfig.value?.primary?.label
   if (customLabel) return customLabel
 
@@ -141,11 +165,9 @@ const secondaryVisible = computed(() => {
 
 /** Meta+K 辅助操作文案 */
 const secondaryLabel = computed(() => {
-  // 如果 item 有自定义配置，使用配置
   if (footerHintsConfig.value?.secondary?.label) {
     return footerHintsConfig.value.secondary.label
   }
-  // 默认显示"操作"
   return t('coreBox.hints.actions', '操作')
 })
 
@@ -158,24 +180,32 @@ const secondaryLabel = computed(() => {
  * - item 显式配置优先级最高
  */
 const quickSelectVisible = computed(() => {
-  // 有激活的 provider 时默认隐藏（如 AI 模式）
   if (props.activeActivations && props.activeActivations.length > 0) {
     return resolveQuickSelectFooterHintVisible(props.item, false)
   }
 
-  // 推荐模式或有搜索结果时显示
   return resolveQuickSelectFooterHintVisible(
     props.item,
     Boolean(props.isRecommendation || (props.resultCount ?? 0) > 0)
   )
 })
 
+/** Show the middle plugin quick-access links (`目录`, `详情`) in M3 unified footer mode. */
+const showPluginQuickActions = computed(() => {
+  return props.pluginPaneVisible && !shownFeedback.value
+})
+
+const hasPluginFolderAction = computed(() =>
+  Boolean(props.item?.actions?.some((action) => action.id === PLUGIN_ENTITY_ACTION_IDS.openFolder))
+)
+const hasPluginDetailAction = computed(() =>
+  Boolean(props.item?.actions?.some((action) => action.id === PLUGIN_ENTITY_ACTION_IDS.openDetail))
+)
+
 type FooterHintId = 'primary' | 'meta' | 'quick'
 
 /** Every hint the item offers, before the footer decides which of them fit. */
 const candidateHints = computed(() => {
-  // The digits run the numbered result or only move onto it — the setting decides, so the hint has
-  // to name what the key does now; a fixed label teaches half the profiles the wrong gesture.
   const quickSelectLabelKey =
     normalizeCoreBoxQuickSelectAction(appSetting.coreBox?.quickSelectAction) === 'execute'
       ? 'coreBox.hints.quickSelectExecute'
@@ -197,8 +227,8 @@ const candidateHints = computed(() => {
     hints.push({ id: 'meta', key: aiHotkey, label: secondaryLabel.value })
   }
 
-  // 快速选择（Meta+1-0）
-  if (quickSelectVisible.value && !props.previewVisible) {
+  // 快速选择（Meta+1-0）：插件侧栏展开时底部收口给插件动作和 ⌘K，列表行本身已带数字快捷键
+  if (quickSelectVisible.value && !props.previewVisible && !props.pluginPaneVisible) {
     hints.push({
       id: 'quick',
       key: quickSelectHotkey,
@@ -210,14 +240,12 @@ const candidateHints = computed(() => {
 })
 
 // --- Fitting the hints ---
-// When the bar is too narrow for every hint, the ones the user needs least go first: ⌘K once they
-// have opened the panel (they know the key), ⌘1-0 first while the side pane is open (the numbered
-// rows sit right beside it). ↵ goes last; the item itself keeps at least FOOTER_INFO_MIN_WIDTH.
 const META_PANEL_LEARNED_KEY = 'corebox.footer.metaPanelLearned'
 const FOOTER_PADDING_X = 24 // px-3 on both sides
 const FOOTER_GAP = 12 // gap-3 between the item and the hints
-const FOOTER_HINT_GAP = 12 // `.FooterHints` gap
+const FOOTER_HINT_GAP = 8 // `.FooterHints` gap
 const FOOTER_INFO_MIN_WIDTH = 96 // the item's icon and a few characters of its title
+const PLUGIN_QUICK_ACTIONS_RESERVE = 148
 
 const metaPanelLearned = shallowRef(
   uiPreferenceStorage.getJson<boolean>(META_PANEL_LEARNED_KEY) === true
@@ -237,8 +265,6 @@ const hintMeasure = ref<HTMLElement | null>(null)
 const { width: footerWidth } = useElementSize(footerRoot)
 const hintWidths = shallowRef<Partial<Record<FooterHintId, number>>>({})
 
-// Every candidate is laid out once, out of sight, so a dropped hint still has a width to come back
-// with; the observer re-measures when a label or the platform's key names change it.
 function measureHints(): void {
   const widths: Partial<Record<FooterHintId, number>> = {}
   hintMeasure.value?.querySelectorAll<HTMLElement>('[data-hint-id]').forEach((node) => {
@@ -254,16 +280,17 @@ const hintDropOrder = computed<FooterHintId[]>(() => {
 })
 
 const keyHints = computed(() => {
-  // An action's outcome takes the footer: the hints step aside so its words have the room, and come
-  // back (through `footer-hint`) once it clears.
   if (shownFeedback.value) return []
 
   const hints = candidateHints.value
   const widths = hintWidths.value
-  // Not laid out yet: show them all rather than guess.
   if (!footerWidth.value || hints.some((hint) => widths[hint.id] === undefined)) return hints
 
-  const available = footerWidth.value - FOOTER_PADDING_X - FOOTER_GAP - FOOTER_INFO_MIN_WIDTH
+  const quickReserve = props.pluginPaneVisible ? PLUGIN_QUICK_ACTIONS_RESERVE : 0
+  const infoReserve = props.sidePaneVisible
+    ? Math.max(FOOTER_INFO_MIN_WIDTH, footerWidth.value * 0.4)
+    : FOOTER_INFO_MIN_WIDTH
+  const available = footerWidth.value - FOOTER_PADDING_X - FOOTER_GAP - infoReserve - quickReserve
   const kept = new Set(hints.map((hint) => hint.id))
   const usedWidth = (): number => {
     const shown = hints.filter((hint) => kept.has(hint.id))
@@ -276,30 +303,69 @@ const keyHints = computed(() => {
   }
   return hints.filter((hint) => kept.has(hint.id))
 })
+
+function handleFeedbackAction(): void {
+  const action = shownFeedback.value?.action
+  if (!action) return
+  clearCoreBoxFooterFeedback()
+  action.onClick()
+}
 </script>
 
 <template>
   <div
     ref="footerRoot"
-    :class="{ display: onScreen }"
+    :class="{
+      display: onScreen,
+      'is-error-feedback': isErrorFeedback,
+      'is-split-aligned': sidePaneVisible && !shownFeedback
+    }"
     class="CoreBoxFooter transition-cubic fake-background flex-shrink-0 absolute overflow-hidden z-0 flex items-center justify-between gap-3 h-44px px-3 border-t border-[var(--tx-border-color-lighter)] bg-transparent text-12px text-[color:var(--tx-text-color-secondary)]"
   >
-    <!-- What the last action did, over the footer's left half. Kept mounted while messages change,
-         not keyed by id: the next message's words morph out of the last one's, and a new id replays
-         the emphasis. When it clears, the item is back in the same render and the hint fades out
-         over it. -->
+    <!-- What the last action did, across the full unified footer. Kept mounted while messages
+         change, not keyed by id: the next message's words morph out of the last one's, and a new
+         id replays the emphasis. -->
     <Transition name="tx-status-hint">
       <CoreBoxActionFeedback
         v-if="shownFeedback"
         class="FooterFeedback"
+        :class="{ 'has-controls': isErrorFeedback }"
         placement="footer"
         :feedback="shownFeedback"
         :animated="animated"
       />
     </Transition>
-    <!-- Empty while an outcome covers it, but kept: it holds the hints on the right. -->
-    <div class="FooterInfo">
-      <!-- Indexing indicator takes priority when no search results -->
+
+    <!-- Full-width Error C secondary detail, optional recovery button and explicit dismiss. -->
+    <div v-if="shownFeedback && isErrorFeedback" class="FooterFeedbackControls">
+      <span v-if="shownFeedback.detail" class="FooterFeedbackDetail">
+        {{ shownFeedback.detail }}
+      </span>
+      <TxButton
+        v-if="shownFeedback.action"
+        size="sm"
+        variant="secondary"
+        :icon="shownFeedback.action.icon"
+        class="FooterFeedbackAction"
+        data-footer-feedback-action
+        @mousedown.prevent
+        @click="handleFeedbackAction"
+      >
+        {{ shownFeedback.action.label }}
+      </TxButton>
+      <TxIconButton
+        size="xs"
+        icon="i-ri-close-line"
+        :label="t('corebox.actions.close', '关闭')"
+        class="FooterFeedbackDismiss"
+        data-footer-feedback-dismiss
+        @mousedown.prevent
+        @click="clearCoreBoxFooterFeedback"
+      />
+    </div>
+
+    <!-- Empty while an outcome covers it, but kept: it holds the right-hand hints in place. -->
+    <div class="FooterInfo" :class="{ 'is-aligned-left': sidePaneVisible && !shownFeedback }">
       <template v-if="!shownFeedback && isIndexing && !debouncedDisplay">
         <span class="IndexingDot" />
         <span class="IndexingLabel">{{ indexingLabel }}</span>
@@ -328,25 +394,90 @@ const keyHints = computed(() => {
         </template>
       </template>
     </div>
-    <TransitionGroup name="footer-hint" tag="div" class="FooterHints" :css="animated">
-      <!-- Show indexing label on the right when search results are visible -->
-      <span
-        v-if="isIndexing && debouncedDisplay && !shownFeedback"
-        key="indexing"
-        class="IndexingHint"
-      >
-        <span class="IndexingDot" />
-        <span>{{ indexingLabel }}</span>
-      </span>
-      <div v-for="hint in keyHints" :key="hint.key" class="FooterHint">
-        <span class="HintKey">{{ hint.key }}</span>
-        <span class="HintLabel">{{ hint.label }}</span>
-      </div>
-    </TransitionGroup>
+
+    <!-- M3 unified bar right-pane zone: vertical divider aligned to 40/60 split + quick plugin
+         utilities + primary & MetaK (⌘K) actions. -->
+    <div class="FooterRightZone" :class="{ 'is-split-zone': sidePaneVisible && !shownFeedback }">
+      <template v-if="showPluginQuickActions">
+        <TxDivider direction="vertical" class="FooterSplitDivider" />
+        <div class="FooterQuickActions" role="group" :aria-label="t('corebox.pluginEntity.manage')">
+          <TxButton
+            v-if="hasPluginFolderAction"
+            size="sm"
+            variant="ghost"
+            icon="i-ri-folder-line"
+            :disabled="pluginActionPending"
+            data-footer-plugin-action="plugin-entity:open-folder"
+            @mousedown.prevent
+            @click="emit('pluginAction', PLUGIN_ENTITY_ACTION_IDS.openFolder)"
+          >
+            {{ t('corebox.pluginEntity.actions.openFolderShort') }}
+          </TxButton>
+          <TxButton
+            v-if="hasPluginDetailAction"
+            size="sm"
+            variant="ghost"
+            icon="i-ri-information-line"
+            :disabled="pluginActionPending"
+            data-footer-plugin-action="plugin-entity:open-detail"
+            @mousedown.prevent
+            @click="emit('pluginAction', PLUGIN_ENTITY_ACTION_IDS.openDetail)"
+          >
+            {{ t('corebox.pluginEntity.actions.openDetailShort') }}
+          </TxButton>
+        </div>
+      </template>
+
+      <TransitionGroup name="footer-hint" tag="div" class="FooterHints" :css="animated">
+        <span
+          v-if="isIndexing && debouncedDisplay && !shownFeedback"
+          key="indexing"
+          class="IndexingHint"
+        >
+          <span class="IndexingDot" />
+          <span>{{ indexingLabel }}</span>
+        </span>
+        <template v-for="hint in keyHints" :key="hint.key">
+          <TxButton
+            v-if="hint.id === 'primary'"
+            size="sm"
+            :variant="pluginPaneVisible ? 'primary' : 'ghost'"
+            :loading="pluginPaneVisible && pluginActionPending"
+            :disabled="pluginActionPending"
+            class="FooterHint FooterHintButton"
+            data-footer-hint="primary"
+            @mousedown.prevent
+            @click="emit('primaryAction')"
+          >
+            <span class="HintLabel">{{ hint.label }}</span>
+            <TxKbd size="sm" :tone="pluginPaneVisible ? 'primary' : 'default'" class="HintKey">
+              {{ hint.key }}
+            </TxKbd>
+          </TxButton>
+          <TxButton
+            v-else-if="hint.id === 'meta'"
+            size="sm"
+            :variant="pluginPaneVisible ? 'secondary' : 'ghost'"
+            class="FooterHint FooterHintButton"
+            data-footer-hint="meta"
+            @mousedown.prevent
+            @click="emit('openActions')"
+          >
+            <span class="HintLabel">{{ hint.label }}</span>
+            <TxKbd size="sm" class="HintKey">{{ hint.key }}</TxKbd>
+          </TxButton>
+          <div v-else class="FooterHint">
+            <TxKbd size="sm" class="HintKey">{{ hint.key }}</TxKbd>
+            <span class="HintLabel">{{ hint.label }}</span>
+          </div>
+        </template>
+      </TransitionGroup>
+    </div>
+
     <!-- Every candidate hint, laid out out of sight so `keyHints` knows what fits. -->
     <div ref="hintMeasure" class="FooterHintMeasure" aria-hidden="true">
       <div v-for="hint in candidateHints" :key="hint.id" :data-hint-id="hint.id" class="FooterHint">
-        <span class="HintKey">{{ hint.key }}</span>
+        <TxKbd size="sm" class="HintKey">{{ hint.key }}</TxKbd>
         <span class="HintLabel">{{ hint.label }}</span>
       </div>
     </div>
@@ -359,6 +490,70 @@ const keyHints = computed(() => {
   align-items: center;
   gap: 8px;
   min-width: 0;
+
+  &.is-aligned-left {
+    // Mirrors `.CoreBoxRes-Main.compressed { width: 40% }` minus the footer's 12px leading padding,
+    // so the vertical divider in M3 lines up cleanly with the 40/60 column seam above.
+    width: calc(40% - 12px);
+    flex-shrink: 0;
+  }
+}
+
+.FooterRightZone {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+
+  &.is-split-zone {
+    flex: 1;
+  }
+}
+
+.FooterSplitDivider {
+  height: 16px;
+  margin: 0 2px 0 0;
+}
+
+.FooterQuickActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-end: auto;
+  flex-shrink: 0;
+}
+
+.FooterFeedbackControls {
+  position: relative;
+  z-index: 2;
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 52%;
+  flex-shrink: 0;
+}
+
+.FooterFeedbackDetail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: color-mix(
+    in srgb,
+    var(--tx-color-danger, #f56c6c) 45%,
+    var(--tx-text-color-regular, #606266)
+  );
+}
+
+.FooterFeedbackDismiss {
+  color: color-mix(
+    in srgb,
+    var(--tx-color-danger, #f56c6c) 55%,
+    var(--tx-text-color-primary, #303133)
+  );
 }
 
 .FooterIcon {
@@ -412,7 +607,8 @@ const keyHints = computed(() => {
   display: flex;
   position: relative;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 // Out of sight and out of the footer's flow: it only gives each candidate hint a width.
@@ -421,7 +617,7 @@ const keyHints = computed(() => {
   top: 0;
   left: 0;
   display: flex;
-  gap: 12px;
+  gap: 8px;
   visibility: hidden;
   pointer-events: none;
 }
@@ -461,10 +657,14 @@ const keyHints = computed(() => {
 }
 
 .FooterHint {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+}
+
+.FooterHintButton {
+  font-size: 12px;
 }
 
 .footer-hint-enter-active,
@@ -489,21 +689,8 @@ const keyHints = computed(() => {
   }
 }
 
-.HintKey {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: var(--tx-fill-color-dark);
-  color: var(--tx-text-color-primary);
-  font-weight: 600;
-  font-size: 12px;
-}
-
 .HintLabel {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .CoreBoxFooter {
@@ -513,13 +700,13 @@ const keyHints = computed(() => {
     transition: transform 0.12s ease-out;
   }
 
+  &.is-error-feedback {
+    border-top-color: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 42%, transparent);
+  }
+
   transition: none;
   transform: translateY(100%);
 
-  // The tint over the frost. CoreBox lays an opaque band under the rows here
-  // (`.CoreBoxRes-Main::before`), so the backdrop filter has something to blur and the tint can let
-  // it through. Both variables: tuffex's `.fake-background::before` takes `--fake-opacity` with
-  // `!important` in every window, not only under `.touch-blur` as CoreApp's own rule does.
   --fake-inner-opacity: 0.5;
   --fake-opacity: 0.5;
   --fake-radius: 0;

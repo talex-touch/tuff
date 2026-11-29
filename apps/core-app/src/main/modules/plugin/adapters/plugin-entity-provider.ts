@@ -168,6 +168,7 @@ export function buildPluginEntitySnapshot(plugin: ITouchPlugin): PluginEntitySna
     primaryAction: resolvePluginEntityPrimaryAction(state, features.length > 0 && runnable),
     problem: resolveProblem(plugin),
     dev: Boolean(plugin.dev?.enable),
+    hasReadme: Boolean(plugin.readme?.trim()),
     features
   }
 }

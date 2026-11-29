@@ -1,20 +1,27 @@
 <script setup lang="ts" name="PluginEntityPanel">
+import type { StatusTone } from '@talex-touch/tuffex/status-badge'
 import type { TuffItem } from '@talex-touch/utils'
-import type { PluginEntityActionId } from '../../../../../shared/plugin-entity'
+import type { PluginEntityState } from '../../../../../shared/plugin-entity'
+import { TxAlert } from '@talex-touch/tuffex/alert'
 import { TxButton } from '@talex-touch/tuffex/button'
+import { TxCardItem } from '@talex-touch/tuffex/card-item'
 import { TxIcon } from '@talex-touch/tuffex/icon'
+import { TxMarkdownView } from '@talex-touch/tuffex/markdown-view'
 import { TxScroll } from '@talex-touch/tuffex/scroll'
-import { computed, ref } from 'vue'
+import { TxSkeleton } from '@talex-touch/tuffex/skeleton'
+import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
+import { TxTabItem, TxTabs } from '@talex-touch/tuffex/tabs'
+import { TxTag } from '@talex-touch/tuffex/tag'
+import { isElectronRenderer } from '@talex-touch/utils/env'
+import { useTuffTransport } from '@talex-touch/utils/transport'
+import { PluginEvents } from '@talex-touch/utils/transport/events'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DefaultIcon from '~/assets/svg/EmptyAppPlaceholder.svg'
 import { resolveI18nText } from '~/modules/lang/resolve-i18n-text'
 import { getCurrentRendererPlatformState } from '~/modules/platform/renderer-platform'
 import { describePluginIssue } from '~/modules/plugin/plugin-issue-display'
-import {
-  isPluginEntityActionId,
-  PLUGIN_ENTITY_ACTION_IDS,
-  readPluginEntitySnapshot
-} from '../../../../../shared/plugin-entity'
+import { readPluginEntitySnapshot } from '../../../../../shared/plugin-entity'
 import {
   normalizeCoreBoxIcon,
   resolveCoreBoxIconColor,
@@ -22,41 +29,35 @@ import {
 } from '../icon-color-mode'
 
 /**
- * The management pane of an installed plugin's CoreBox row.
+ * The inspection pane of an installed plugin's CoreBox row.
  *
- * Everything it shows comes from the row (`meta.extension.pluginEntity` and `actions`), so it
- * never disagrees with the ⌘K panel: after a step the row is searched again and the pane redraws
- * from the new one. The buttons keep the input's focus (`mousedown.prevent`) — Enter belongs to
- * the result list, and a focused button would answer it a second time.
+ * Management controls live in the unified full-width CoreBox footer and the ⌘K MetaOverlay so
+ * primary/secondary actions are never duplicated. This pane focuses on identity, problem alerts,
+ * executable features, and an on-demand README tab rendered via `TxMarkdownView`.
+ *
+ * Interactive controls keep the search input focused (`mousedown.prevent`) so Enter stays bound to
+ * the result list.
  */
 const props = defineProps<{
   item: TuffItem
-  runAction: (actionId: PluginEntityActionId) => Promise<void>
 }>()
 
 const emit = defineEmits<{
   (event: 'runFeature', item: TuffItem): void
 }>()
 
-/** Kept in the SFC on purpose: UnoCSS extracts icon classes from `.vue` sources only. */
-const ACTION_ICONS: Readonly<Record<PluginEntityActionId, string>> = {
-  'plugin-entity:run-feature': 'i-ri-play-line',
-  'plugin-entity:enable': 'i-ri-play-circle-line',
-  'plugin-entity:disable': 'i-ri-stop-circle-line',
-  'plugin-entity:reload': 'i-ri-refresh-line',
-  'plugin-entity:open-folder': 'i-ri-folder-line',
-  'plugin-entity:open-detail': 'i-ri-information-line'
-}
-
-interface PaneAction {
-  id: PluginEntityActionId
-  label: string
-  icon: string
-  primary: boolean
+const STATE_BADGE_TONE: Readonly<Record<PluginEntityState, StatusTone>> = {
+  enabled: 'success',
+  disabled: 'muted',
+  loading: 'warning',
+  'dev-disconnected': 'warning',
+  failed: 'danger',
+  crashed: 'danger'
 }
 
 const { t, locale } = useI18n()
 const isMac = getCurrentRendererPlatformState().isMac
+const transport = isElectronRenderer() ? useTuffTransport() : null
 
 const entity = computed(() => readPluginEntitySnapshot(props.item))
 const problem = computed(() =>
@@ -69,159 +70,266 @@ const headerIconStyle = computed(() => ({
 const stateLabel = computed(() =>
   entity.value ? t(`corebox.pluginEntity.state.${entity.value.state}`) : ''
 )
-
-/** The row's own management actions; running a feature is the feature list's job. */
-const actions = computed<PaneAction[]>(() =>
-  (props.item.actions ?? []).flatMap((action) => {
-    if (!isPluginEntityActionId(action.id)) return []
-    if (action.id === PLUGIN_ENTITY_ACTION_IDS.runFeature) return []
-    return [
-      {
-        id: action.id,
-        label: action.label ?? action.id,
-        icon: ACTION_ICONS[action.id],
-        primary: action.primary === true
-      }
-    ]
-  })
+const statusTone = computed<StatusTone>(() =>
+  entity.value ? STATE_BADGE_TONE[entity.value.state] : 'muted'
 )
 
-const pending = ref<PluginEntityActionId | null>(null)
+const identitySubline = computed(() => {
+  const snapshot = entity.value
+  if (!snapshot) return ''
+  const parts: string[] = []
+  if (snapshot.name && snapshot.name !== snapshot.displayName) {
+    parts.push(snapshot.name)
+  } else {
+    parts.push(t('corebox.pluginEntity.installedPlugin'))
+  }
+  parts.push(t('corebox.pluginEntity.featureCount', { count: snapshot.features.length }))
+  return parts.join(' · ')
+})
 
-async function run(actionId: PluginEntityActionId): Promise<void> {
-  if (pending.value) return
-  pending.value = actionId
+const hasReadme = computed(() => entity.value?.hasReadme === true)
+
+type PanelTab = 'features' | 'readme'
+const activeTab = ref<PanelTab>('features')
+const readmeState = ref<'idle' | 'loading' | 'loaded' | 'empty' | 'error'>('idle')
+const readmeContent = ref('')
+let readmeRequestVersion = 0
+
+async function loadReadme(pluginName: string): Promise<void> {
+  const requestVersion = ++readmeRequestVersion
+  readmeState.value = 'loading'
+  readmeContent.value = ''
+
+  if (!transport) {
+    if (requestVersion === readmeRequestVersion) {
+      readmeState.value = 'empty'
+    }
+    return
+  }
+
   try {
-    await props.runAction(actionId)
-  } finally {
-    pending.value = null
+    const plugin = await transport.send(PluginEvents.api.get, { name: pluginName })
+    if (requestVersion !== readmeRequestVersion) return
+    const text = typeof plugin?.readme === 'string' ? plugin.readme.trim() : ''
+    if (text) {
+      readmeContent.value = text
+      readmeState.value = 'loaded'
+    } else {
+      readmeState.value = 'empty'
+    }
+  } catch {
+    if (requestVersion === readmeRequestVersion) {
+      readmeState.value = 'error'
+    }
   }
 }
 
+watch(
+  () => entity.value?.name,
+  () => {
+    readmeRequestVersion += 1
+    activeTab.value = 'features'
+    readmeState.value = 'idle'
+    readmeContent.value = ''
+  }
+)
+
+watch(
+  () => [activeTab.value, entity.value?.name, hasReadme.value] as const,
+  ([tab, pluginName, available]) => {
+    if (tab !== 'readme') return
+    if (!available) {
+      activeTab.value = 'features'
+      return
+    }
+    if (pluginName && readmeState.value === 'idle') {
+      void loadReadme(pluginName)
+    }
+  }
+)
+
 function featureTitle(name: string): string {
   return resolveI18nText(name, t)
+}
+
+function handleFeatureClick(featureItem: TuffItem | undefined): void {
+  if (!featureItem) return
+  emit('runFeature', featureItem)
 }
 </script>
 
 <template>
   <div v-if="entity" class="PluginEntityPanel">
-    <TxScroll class="h-full w-full" no-padding :native="isMac" :native-auto-fallback="!isMac">
-      <div class="PluginEntityPanel-Body">
-        <header class="PluginEntityPanel-Header">
-          <TxIcon
-            class="PluginEntityPanel-Icon"
-            :empty="DefaultIcon"
-            :icon="headerIcon"
-            :alt="entity.displayName"
-            :size="40"
-            :colorful="shouldRenderCoreBoxIconColorful(item.render?.basic?.icon)"
-            :style="headerIconStyle"
-          />
-          <div class="PluginEntityPanel-Identity">
+    <div class="PluginEntityPanel-Top">
+      <header class="PluginEntityPanel-Header">
+        <TxIcon
+          class="PluginEntityPanel-Icon"
+          :empty="DefaultIcon"
+          :icon="headerIcon"
+          :alt="entity.displayName"
+          :size="40"
+          :colorful="shouldRenderCoreBoxIconColorful(item.render?.basic?.icon)"
+          :style="headerIconStyle"
+        />
+        <div class="PluginEntityPanel-Identity">
+          <div class="PluginEntityPanel-TitleRow">
             <h3 class="PluginEntityPanel-Title">{{ entity.displayName }}</h3>
-            <p class="PluginEntityPanel-Meta">
-              <span>{{ entity.name }}</span>
-              <span>v{{ entity.version }}</span>
-              <span v-if="entity.dev">{{ t('corebox.pluginEntity.dev') }}</span>
-            </p>
+            <TxTag size="sm" variant="plain" :label="`v${entity.version}`" />
+            <TxTag
+              v-if="entity.dev"
+              size="sm"
+              variant="outline"
+              :label="t('corebox.pluginEntity.dev')"
+            />
           </div>
-          <span class="PluginEntityPanel-State" :data-state="entity.state">{{ stateLabel }}</span>
-        </header>
-
-        <p v-if="entity.description" class="PluginEntityPanel-Description">
-          {{ entity.description }}
-        </p>
-        <div v-if="problem" class="PluginEntityPanel-Problem" role="status">
-          <p class="PluginEntityPanel-ProblemTitle">{{ problem.title }}</p>
-          <p v-if="problem.advice">{{ problem.advice }}</p>
-          <p v-if="problem.detail" class="PluginEntityPanel-ProblemDetail">{{ problem.detail }}</p>
+          <p class="PluginEntityPanel-Meta">{{ identitySubline }}</p>
         </div>
+        <TxStatusBadge
+          class="PluginEntityPanel-State"
+          size="sm"
+          :status="statusTone"
+          :text="stateLabel"
+          :data-state="entity.state"
+        />
+      </header>
 
-        <div
-          v-if="actions.length"
-          class="PluginEntityPanel-Actions"
-          role="group"
-          :aria-label="t('corebox.pluginEntity.manage')"
-        >
-          <TxButton
-            v-for="action in actions"
-            :key="action.id"
-            size="sm"
-            :variant="action.primary ? 'primary' : 'secondary'"
-            :icon="action.icon"
-            :loading="pending === action.id"
-            :disabled="pending !== null"
-            :data-plugin-entity-action="action.id"
-            @mousedown.prevent
-            @click="run(action.id)"
-          >
-            {{ action.label }}
-          </TxButton>
-        </div>
+      <p v-if="entity.description" class="PluginEntityPanel-Description">
+        {{ entity.description }}
+      </p>
 
-        <section class="PluginEntityPanel-Features">
-          <h4 class="PluginEntityPanel-SectionTitle">
-            {{ t('corebox.pluginEntity.features', { count: entity.features.length }) }}
-          </h4>
-          <p v-if="!entity.features.length" class="PluginEntityPanel-Hint">
-            {{ t('corebox.pluginEntity.noFeatures') }}
-          </p>
-          <template v-else>
-            <p v-if="entity.state !== 'enabled'" class="PluginEntityPanel-Hint">
-              {{ t('corebox.pluginEntity.featuresNeedEnable') }}
-            </p>
-            <ul class="PluginEntityPanel-FeatureList">
-              <li
-                v-for="feature in entity.features"
-                :key="feature.id"
-                class="PluginEntityPanel-Feature"
-                :data-plugin-entity-feature="feature.id"
-              >
-                <TxIcon
-                  class="PluginEntityPanel-FeatureIcon"
-                  :empty="DefaultIcon"
-                  :icon="normalizeCoreBoxIcon(feature.icon)"
-                  :alt="featureTitle(feature.name)"
-                  :size="20"
-                />
-                <div class="PluginEntityPanel-FeatureText">
-                  <span class="PluginEntityPanel-FeatureName">{{
-                    featureTitle(feature.name)
-                  }}</span>
-                  <span v-if="feature.desc" class="PluginEntityPanel-FeatureDesc">
-                    {{ featureTitle(feature.desc) }}
-                  </span>
-                </div>
-                <TxButton
-                  v-if="feature.item"
-                  size="sm"
-                  variant="ghost"
-                  icon="i-ri-play-line"
-                  @mousedown.prevent
-                  @click="emit('runFeature', feature.item)"
-                >
-                  {{ t('corebox.pluginEntity.actions.run') }}
-                </TxButton>
-              </li>
-            </ul>
+      <TxAlert
+        v-if="problem"
+        class="PluginEntityPanel-Problem"
+        type="error"
+        :closable="false"
+        :title="problem.title"
+      >
+        <p v-if="problem.advice" class="PluginEntityPanel-ProblemAdvice">{{ problem.advice }}</p>
+        <p v-if="problem.detail" class="PluginEntityPanel-ProblemDetail">{{ problem.detail }}</p>
+      </TxAlert>
+    </div>
+
+    <div class="PluginEntityPanel-Tabs" @mousedown.prevent>
+      <TxTabs
+        v-model="activeTab"
+        placement="top"
+        indicator-variant="line"
+        :content-padding="0"
+        :content-scrollable="false"
+        borderless
+      >
+        <TxTabItem icon-class="i-ri-function-line" name="features">
+          <template #name>
+            <span class="PluginEntityPanel-TabLabel">
+              <span>{{ t('corebox.pluginEntity.tabs.features') }}</span>
+              <span class="PluginEntityPanel-TabCount">{{ entity.features.length }}</span>
+            </span>
           </template>
-        </section>
-      </div>
-    </TxScroll>
+          <TxScroll
+            class="PluginEntityPanel-TabScroll"
+            no-padding
+            :native="isMac"
+            :native-auto-fallback="!isMac"
+          >
+            <div class="PluginEntityPanel-TabBody">
+              <p v-if="!entity.features.length" class="PluginEntityPanel-Hint">
+                {{ t('corebox.pluginEntity.noFeatures') }}
+              </p>
+              <template v-else>
+                <TxAlert
+                  v-if="entity.state !== 'enabled' && !problem"
+                  type="info"
+                  :closable="false"
+                  :message="t('corebox.pluginEntity.featuresNeedEnable')"
+                />
+                <ul class="PluginEntityPanel-FeatureList">
+                  <li
+                    v-for="feature in entity.features"
+                    :key="feature.id"
+                    :data-plugin-entity-feature="feature.id"
+                  >
+                    <TxCardItem
+                      :title="featureTitle(feature.name)"
+                      :description="feature.desc ? featureTitle(feature.desc) : undefined"
+                      :clickable="Boolean(feature.item)"
+                      :disabled="!feature.item"
+                      :avatar-size="28"
+                      avatar-shape="rounded"
+                      align="center"
+                      @click="handleFeatureClick(feature.item)"
+                    >
+                      <template #avatar>
+                        <TxIcon
+                          :empty="DefaultIcon"
+                          :icon="normalizeCoreBoxIcon(feature.icon)"
+                          :alt="featureTitle(feature.name)"
+                          :size="24"
+                        />
+                      </template>
+                      <template v-if="feature.item" #right>
+                        <TxButton
+                          size="sm"
+                          variant="ghost"
+                          icon="i-ri-play-line"
+                          @mousedown.prevent
+                          @click.stop="emit('runFeature', feature.item)"
+                        >
+                          {{ t('corebox.pluginEntity.actions.run') }}
+                        </TxButton>
+                      </template>
+                    </TxCardItem>
+                  </li>
+                </ul>
+              </template>
+            </div>
+          </TxScroll>
+        </TxTabItem>
+
+        <TxTabItem v-if="hasReadme" icon-class="i-ri-file-text-line" name="readme">
+          <template #name>{{ t('corebox.pluginEntity.tabs.readme') }}</template>
+          <TxScroll
+            class="PluginEntityPanel-TabScroll"
+            no-padding
+            :native="isMac"
+            :native-auto-fallback="!isMac"
+          >
+            <div class="PluginEntityPanel-TabBody PluginEntityPanel-ReadmeBody">
+              <TxSkeleton v-if="readmeState === 'loading'" :lines="5" />
+              <TxMarkdownView
+                v-else-if="readmeState === 'loaded'"
+                class="PluginEntityPanel-Readme"
+                :content="readmeContent"
+                theme="auto"
+              />
+              <p v-else-if="readmeState === 'error'" class="PluginEntityPanel-Hint">
+                {{ t('corebox.pluginEntity.readmeLoadFailed') }}
+              </p>
+              <p v-else class="PluginEntityPanel-Hint">
+                {{ t('corebox.pluginEntity.readmeEmpty') }}
+              </p>
+            </div>
+          </TxScroll>
+        </TxTabItem>
+      </TxTabs>
+    </div>
   </div>
 </template>
 
 <style lang="scss" scoped>
 .PluginEntityPanel {
-  width: 100%;
-  height: 100%;
-}
-
-.PluginEntityPanel-Body {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.PluginEntityPanel-Top {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px 10px;
+  flex-shrink: 0;
 }
 
 .PluginEntityPanel-Header {
@@ -240,6 +348,13 @@ function featureTitle(name: string): string {
   min-width: 0;
 }
 
+.PluginEntityPanel-TitleRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .PluginEntityPanel-Title {
   margin: 0;
   overflow: hidden;
@@ -252,40 +367,17 @@ function featureTitle(name: string): string {
 }
 
 .PluginEntityPanel-Meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 8px;
   margin: 2px 0 0;
+  overflow: hidden;
   color: var(--tx-text-color-secondary);
   font-size: 12px;
   line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .PluginEntityPanel-State {
   flex-shrink: 0;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background-color: var(--tx-fill-color-light);
-  color: var(--tx-text-color-secondary);
-  font-size: 12px;
-  line-height: 16px;
-
-  &[data-state='enabled'] {
-    background-color: var(--tx-color-success-light-9);
-    color: var(--tx-color-success);
-  }
-
-  &[data-state='failed'],
-  &[data-state='crashed'] {
-    background-color: var(--tx-color-danger-light-9);
-    color: var(--tx-color-danger);
-  }
-
-  &[data-state='dev-disconnected'],
-  &[data-state='loading'] {
-    background-color: var(--tx-color-warning-light-9);
-    color: var(--tx-color-warning);
-  }
 }
 
 .PluginEntityPanel-Description {
@@ -293,56 +385,61 @@ function featureTitle(name: string): string {
   color: var(--tx-text-color-regular);
   font-size: 13px;
   line-height: 20px;
+  text-wrap: pretty;
 }
 
-.PluginEntityPanel-Problem {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background-color: var(--tx-color-danger-light-9);
-  color: var(--tx-color-danger);
+.PluginEntityPanel-ProblemAdvice {
+  margin: 0;
   font-size: 12px;
   line-height: 18px;
-  word-break: break-word;
-
-  p {
-    margin: 0;
-  }
-}
-
-.PluginEntityPanel-ProblemTitle {
-  font-weight: 600;
 }
 
 .PluginEntityPanel-ProblemDetail {
+  margin: 4px 0 0;
   color: var(--tx-text-color-secondary);
   font-family: var(--tx-font-family-mono, monospace);
   font-size: 11px;
   overflow-wrap: anywhere;
 }
 
-.PluginEntityPanel-Actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.PluginEntityPanel-Features {
+.PluginEntityPanel-Tabs {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-top: 12px;
-  border-top: 1px solid var(--tx-border-color-lighter, var(--tx-border-color));
 }
 
-.PluginEntityPanel-SectionTitle {
-  margin: 0;
+.PluginEntityPanel-TabLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.PluginEntityPanel-TabCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background-color: var(--tx-fill-color);
   color: var(--tx-text-color-secondary);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
-  line-height: 16px;
+  line-height: 1;
+}
+
+.PluginEntityPanel-TabScroll {
+  width: 100%;
+  height: 100%;
+}
+
+.PluginEntityPanel-TabBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 18px 16px;
 }
 
 .PluginEntityPanel-Hint {
@@ -355,51 +452,14 @@ function featureTitle(name: string): string {
 .PluginEntityPanel-FeatureList {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.PluginEntityPanel-Feature {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 40px;
-  padding: 4px 6px;
-  border-radius: 8px;
-
-  &:hover {
-    background-color: var(--tx-fill-color-light);
-  }
-}
-
-.PluginEntityPanel-FeatureIcon {
-  flex-shrink: 0;
-}
-
-.PluginEntityPanel-FeatureText {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.PluginEntityPanel-FeatureName {
-  overflow: hidden;
-  color: var(--tx-text-color-primary);
+.PluginEntityPanel-Readme {
   font-size: 13px;
-  line-height: 18px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.PluginEntityPanel-FeatureDesc {
-  overflow: hidden;
-  color: var(--tx-text-color-secondary);
-  font-size: 12px;
-  line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.6;
 }
 </style>

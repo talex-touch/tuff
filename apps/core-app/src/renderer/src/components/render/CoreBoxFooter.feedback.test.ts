@@ -7,10 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, defineComponent, h, nextTick, shallowRef } from 'vue'
 import {
   clearCoreBoxFooterFeedback,
+  COREBOX_FOOTER_ERROR_FEEDBACK_MS,
   COREBOX_FOOTER_FEEDBACK_MS,
   showCoreBoxFooterFeedback,
   useCoreBoxFooterFeedback
 } from '~/modules/box/meta-actions/footer-feedback'
+import { PLUGIN_ENTITY_ACTION_IDS } from '../../../../shared/plugin-entity'
 import CoreBoxFooter from './CoreBoxFooter.vue'
 
 const monitor = vi.hoisted(() => ({
@@ -109,7 +111,16 @@ describe('CoreBox footer feedback', () => {
     vi.useRealTimers()
   })
 
-  function mountFooter(props: { animated?: boolean; previewVisible?: boolean } = {}) {
+  function mountFooter(
+    props: {
+      item?: TuffItem
+      animated?: boolean
+      previewVisible?: boolean
+      sidePaneVisible?: boolean
+      pluginPaneVisible?: boolean
+      pluginActionPending?: boolean
+    } = {}
+  ) {
     return mount(CoreBoxFooter, { props: { display: true, item, resultCount: 1, ...props } })
   }
 
@@ -265,6 +276,89 @@ describe('CoreBox footer feedback', () => {
       '⌘K',
       '⌘1-0'
     ])
+
+    wrapper.unmount()
+  })
+
+  it('keeps error feedback visible longer with detail, recovery action, and explicit dismiss', async () => {
+    const onRecover = vi.fn()
+    const wrapper = mountFooter()
+
+    showCoreBoxFooterFeedback('「touch-image」的操作没有完成', 'error', {
+      detail: '可在主窗口查看详情或重试',
+      action: { label: '详情', onClick: onRecover }
+    })
+    await nextTick()
+
+    expect(wrapper.get('.CoreBoxFooter').classes()).toContain('is-error-feedback')
+    expect(wrapper.get('.FooterFeedbackDetail').text()).toBe('可在主窗口查看详情或重试')
+    // Survives past the 1200ms success dwell time.
+    vi.advanceTimersByTime(COREBOX_FOOTER_FEEDBACK_MS + 500)
+    await nextTick()
+    expect(wrapper.find('.FooterFeedback').exists()).toBe(true)
+
+    // Clicking the recovery action clears feedback and runs the callback.
+    await wrapper.get('[data-footer-feedback-action]').trigger('click')
+    await nextTick()
+    expect(onRecover).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.FooterFeedback').exists()).toBe(false)
+
+    // Clicking dismiss clears an error before COREBOX_FOOTER_ERROR_FEEDBACK_MS expires.
+    showCoreBoxFooterFeedback('操作失败', 'error')
+    await nextTick()
+    await wrapper.get('[data-footer-feedback-dismiss]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('.FooterFeedback').exists()).toBe(false)
+
+    // Auto-clears at COREBOX_FOOTER_ERROR_FEEDBACK_MS when left alone.
+    showCoreBoxFooterFeedback('操作失败', 'error')
+    await nextTick()
+    vi.advanceTimersByTime(COREBOX_FOOTER_ERROR_FEEDBACK_MS)
+    await nextTick()
+    expect(wrapper.find('.FooterFeedback').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('merges plugin quick actions and MetaK controls into the M3 unified footer', async () => {
+    const pluginItem = {
+      id: 'plugin-entity:touch-image',
+      kind: 'plugin',
+      source: { type: 'system', id: 'plugin-entities', name: 'Plugins' },
+      render: { mode: 'default', basic: { title: 'touch-image' } },
+      actions: [
+        { id: PLUGIN_ENTITY_ACTION_IDS.enable, type: 'execute', label: '启用插件', primary: true },
+        { id: PLUGIN_ENTITY_ACTION_IDS.openFolder, type: 'execute', label: '打开插件目录' },
+        { id: PLUGIN_ENTITY_ACTION_IDS.openDetail, type: 'execute', label: '在主窗口查看详情' }
+      ],
+      meta: { footerHints: { primary: { label: '启用插件' } } }
+    } as unknown as TuffItem
+
+    const wrapper = mountFooter({
+      item: pluginItem,
+      sidePaneVisible: true,
+      pluginPaneVisible: true
+    })
+    await nextTick()
+
+    expect(wrapper.get('.FooterInfo').classes()).toContain('is-aligned-left')
+    expect(wrapper.findAll('.FooterHints .HintKey').map((node) => node.text())).toEqual(['↵', '⌘K'])
+
+    await wrapper
+      .get(`[data-footer-plugin-action="${PLUGIN_ENTITY_ACTION_IDS.openFolder}"]`)
+      .trigger('click')
+    await wrapper
+      .get(`[data-footer-plugin-action="${PLUGIN_ENTITY_ACTION_IDS.openDetail}"]`)
+      .trigger('click')
+    await wrapper.get('[data-footer-hint="primary"]').trigger('click')
+    await wrapper.get('[data-footer-hint="meta"]').trigger('click')
+
+    expect(wrapper.emitted('pluginAction')).toEqual([
+      [PLUGIN_ENTITY_ACTION_IDS.openFolder],
+      [PLUGIN_ENTITY_ACTION_IDS.openDetail]
+    ])
+    expect(wrapper.emitted('primaryAction')).toHaveLength(1)
+    expect(wrapper.emitted('openActions')).toHaveLength(1)
 
     wrapper.unmount()
   })

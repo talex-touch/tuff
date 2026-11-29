@@ -679,6 +679,26 @@ export function useKeyboard(
     return true
   }
 
+  /** Opens the ⌘K MetaOverlay anchored to the unified CoreBox footer (or corner when hidden). */
+  function openMetaOverlay(explicitItem?: TuffItem | null): void {
+    if (document.body.classList.contains('division-box')) return
+    const uiMode = isInUIMode()
+    const currentItem =
+      explicitItem ?? resolveQuickActionsItem(res.value, boxOptions.focus, activeActivations.value)
+    if (!currentItem) return
+
+    transport
+      .send(
+        MetaOverlayEvents.ui.show,
+        buildCoreBoxMetaShowRequest(currentItem, {
+          footerShown: !uiMode && isCoreBoxFooterShown()
+        })
+      )
+      .catch((error) => {
+        coreBoxKeyboardLog.error('Failed to open MetaOverlay:', error)
+      })
+  }
+
   /**
    * Global keyboard event handler for CoreBox window
    * @param event - KeyboardEvent from user interaction
@@ -724,31 +744,9 @@ export function useKeyboard(
       !event.shiftKey &&
       (event.key === 'k' || event.key === 'K')
     ) {
-      if (isDivisionBoxHost) {
-        event.preventDefault()
-        return
+      if (!isDivisionBoxHost) {
+        openMetaOverlay()
       }
-
-      const currentItem = resolveQuickActionsItem(
-        res.value,
-        boxOptions.focus,
-        activeActivations.value
-      )
-      if (!currentItem) {
-        event.preventDefault()
-        return
-      }
-
-      transport
-        .send(
-          MetaOverlayEvents.ui.show,
-          buildCoreBoxMetaShowRequest(currentItem, {
-            footerShown: !uiMode && isCoreBoxFooterShown()
-          })
-        )
-        .catch((error) => {
-          coreBoxKeyboardLog.error('Failed to open MetaOverlay:', error)
-        })
 
       event.preventDefault()
       return
@@ -1106,5 +1104,5 @@ export function useKeyboard(
     window.removeEventListener('focus', forgetEnterPress)
   })
 
-  return { scrollActiveItemIntoView }
+  return { scrollActiveItemIntoView, openMetaOverlay }
 }

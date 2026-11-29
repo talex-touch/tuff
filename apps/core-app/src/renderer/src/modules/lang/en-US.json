@@ -9768,13 +9768,23 @@
         "disable": "Disable plugin",
         "reload": "Reload plugin",
         "openFolder": "Open plugin folder",
+        "openFolderShort": "Folder",
         "openDetail": "Show details in the main window",
+        "openDetailShort": "Details",
         "run": "Run"
       },
       "manage": "Plugin management",
+      "installedPlugin": "Installed plugin",
+      "featureCount": "{count} feature | {count} features",
+      "tabs": {
+        "features": "Features",
+        "readme": "README"
+      },
       "features": "Features · {count}",
       "noFeatures": "This plugin has no feature that runs in CoreBox.",
-      "featuresNeedEnable": "Enable the plugin to run these features.",
+      "featuresNeedEnable": "Currently disabled. Enable the plugin to run these features directly in CoreBox.",
+      "readmeEmpty": "This plugin does not include a README.",
+      "readmeLoadFailed": "Could not load the README. View full details in the main window.",
       "dev": "Dev mode",
       "feedback": {
         "enabled": "Enabled “{name}”",
@@ -9782,7 +9792,8 @@
         "reloaded": "Reloaded “{name}”",
         "folderOpened": "Opened the folder of “{name}”",
         "permissionRequired": "Confirm the permissions “{name}” needs in the main window; it enables once you do",
-        "failed": "The action on “{name}” did not complete"
+        "failed": "The action on “{name}” did not complete",
+        "failedHint": "View details in the main window or try again"
       }
     },
     "reason": {

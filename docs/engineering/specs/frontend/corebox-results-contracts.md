@@ -1062,15 +1062,20 @@ watch(activeItem, (item) => { /* open, hold or close */ }, { immediate: true })
 
 - **Open at once.** Selecting a file opens the pane on it, or switches the open pane to it, and
   cancels a pending close.
-- **A plugin row is a pane row too (2026-10-13).** An installed plugin's row (`kind: 'plugin'`, a
+- **A plugin row is a pane row too (2026-10-13; unified M3 footer + TxTabs README, 2026-11-29).** An installed plugin's row (`kind: 'plugin'`, a
   snapshot readable by `readPluginEntitySnapshot`) opens `TuffItemAddon type="plugin"` —
   `PluginEntityPanel` — under the same open/hold/close rules; "off files" below reads "off pane
-  rows". The pane draws only the row (`meta.extension.pluginEntity` and `actions`), runs its
-  buttons through `useActionPanel.executeAction` (the ⌘K path), and keeps the input focused
-  (`mousedown.prevent`) so Enter stays the list's. After a management step the query is re-run with
-  `{ force: true, preserveSelection: true }`, and the pane redraws from the new row; it never holds
-  state of its own. `previewVisible` stays `addonType === 'preview'`: on a plugin row Enter is still
-  the row's own action (run its first feature, or enable/reload it), so its hint stays.
+  rows". The pane is an inspection surface built from TuffEx primitives (`TxStatusBadge`, `TxTag`,
+  `TxAlert`, `TxTabs`, `TxCardItem`, `TxMarkdownView`, `TxSkeleton`): it pins header identity and
+  any active `problem` above `TxTabs` (`功能` and on-demand `说明` README fetched via
+  `PluginEvents.api.get` when `hasReadme` is true, never embedded in search rows). Management
+  actions are merged into the unified full-width `CoreBoxFooter` (quick `目录` / `详情` links
+  aligned to the 40/60 split seam plus clickable `↵` primary and `⌘K` MetaOverlay buttons) so
+  primary actions never duplicate across the pane and footer. Every control keeps the input focused
+  (`mousedown.prevent`). After a management step — including a failed enable/disable/reload that may
+  have updated `loadError` / `issues` — the query is re-run with `{ force: true, preserveSelection: true }`
+  and the pane redraws from the new row. `previewVisible` stays `addonType === 'preview'`: on a
+  plugin row Enter is still the row's own action, so its primary button stays.
 - **Close after a rest.** Off files, the pane stays open showing the last file, not the row selected
   now, until the selection has rested off files for 200ms. Every off-file step restarts the wait.
   The results column flips at most once per rest.
@@ -1210,9 +1215,15 @@ addonCloseTimer = setTimeout(closeAddon, PREVIEW_CLOSE_DELAY_MS)
   execution failures and feedback". The look itself is TuffEx's `TxStatusHint`
   (`packages/tuffex/.../status-hint`, docs `status-hint.{zh,en}.mdc`); established by
   `09-27-corebox-action-feedback-hint`.
-- **One message.** `showCoreBoxFooterFeedback(message, tone)` holds it for
-  `COREBOX_FOOTER_FEEDBACK_MS` (1200); a newer one replaces it and restarts the clock. No toast:
-  CoreBox mounts no toast host.
+- **One message.** `showCoreBoxFooterFeedback(message, tone, options)` holds success messages for
+  `COREBOX_FOOTER_FEEDBACK_MS` (1200) and error messages for `COREBOX_FOOTER_ERROR_FEEDBACK_MS`
+  (4500), with optional `detail` and recovery `action`; a newer message replaces it and restarts the
+  clock. No toast: CoreBox mounts no toast host.
+- **Unified full-width footer and Error C takeover.** `CoreBoxFooter` sits directly inside
+  `.CoreBoxRes` so it spans the full 720px launcher width across both the result list and any open
+  side pane. Error outcomes (`tone === 'error'`) paint a high-contrast danger banner (inset 3.5px
+  left indicator, opaque-backed danger fill, WCAG AA danger-mixed ink) with optional `detail`,
+  recovery `TxButton`, and explicit `TxIconButton` dismiss.
 - **One component for both copies.** `CoreBoxActionFeedback` renders `TxStatusHint` from the
   on-demand subpath `@talex-touch/tuffex/status-hint`:
 
