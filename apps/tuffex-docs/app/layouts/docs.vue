@@ -334,16 +334,10 @@ await currentDoc.ready
   position: sticky;
   top: 92px;
   height: calc(100vh - 92px);
-  overflow-y: auto;
-  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   padding-right: 6px;
-  padding-bottom: calc(var(--docs-edge-bottom-height, 56px) + 2rem);
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
-}
-
-.docs-sidebar:hover {
-  scrollbar-color: color-mix(in srgb, var(--docs-ink) 14%, transparent) transparent;
 }
 
 .docs-layout-main {

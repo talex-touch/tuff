@@ -170,7 +170,7 @@ code: |
 ## 技术实现
 
 - 填充默认是由淡到饱和的 `linear-gradient`，端点柔光只在 0% 与 100% 之间显示；渐变 `color` 的柔光为白色。轨道内标签的两份副本在 `--tx-progress-width` 处裁切，并沿填充自身的 `480ms` 曲线过渡，颜色分界始终贴着填充边缘。
-- `hoverEffect="glow"` 与 `indicatorEffect="sparkle"` 位于 `overflow: hidden` 的轨道内，会被裁到轨道高度。
+- `indicatorEffect="sparkle"` 挂载在 `.tx-progress-bar__body` 上并对齐填充圆角端点，不会被轨道的 `overflow: hidden` 裁切；`hoverEffect="glow"` 位于填充层内，仍会被裁到轨道高度。
 - 文本是否放得进轨道，SSR 与首帧按 `height` 判断：`px` 直接比较，`rem`、`em` 按每单位 `16px` 换算，`%`、`calc()`、`var()` 视为放得下。挂载后由 `ResizeObserver` 同时观察轨道与标签，比较轨道的实际高度与标签行高、轨道宽度与标签宽度；文本移到下方时标签隐藏保留，以便再次测量；卸载时断开。
 - 源码：`packages/tuffex/packages/components/src/progress-bar/`。
 

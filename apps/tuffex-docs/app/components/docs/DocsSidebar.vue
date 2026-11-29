@@ -699,7 +699,7 @@ function scrollActiveIntoView() {
   const activeLink = navRef.value.querySelector<HTMLElement>('.docs-nav-link.is-active, .DocSection-Header--page.is-active')
   if (!activeLink)
     return
-  const container = activeLink.closest<HTMLElement>('.docs-sidebar')
+  const container = activeLink.closest<HTMLElement>('.docs-nav-body') ?? activeLink.closest<HTMLElement>('.docs-sidebar')
   if (!container)
     return
   const linkRect = activeLink.getBoundingClientRect()
@@ -921,6 +921,8 @@ await navReady
   position: relative;
   display: flex;
   flex-direction: column;
+  height: 100%;
+  min-height: 0;
 }
 
 :global(.dark .docs-nav),
@@ -934,16 +936,14 @@ await navReady
 }
 
 .docs-nav-head {
-  position: sticky;
-  top: 0;
-  z-index: 10;
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-bottom: 10px;
   padding: 2px 0 12px;
   border-bottom: 1px solid var(--docs-border-light, #ebeef5);
-  background: var(--docs-surface, #ffffff);
+  background: transparent;
 }
 
 .docs-nav-sections {
@@ -987,9 +987,21 @@ await navReady
 }
 
 .docs-nav-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding-right: 4px;
+  padding-bottom: calc(var(--docs-edge-bottom-height, 56px) + 2rem);
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.docs-nav-body:hover {
+  scrollbar-color: color-mix(in srgb, var(--docs-ink) 14%, transparent) transparent;
 }
 
 .docs-nav-error {
