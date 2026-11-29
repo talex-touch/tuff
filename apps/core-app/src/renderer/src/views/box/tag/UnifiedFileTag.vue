@@ -89,7 +89,7 @@ const fileCount = computed(() => filePaths.value.length)
  * First file name for display
  */
 const firstFileName = computed(() => {
-  if (filePaths.value.length === 0) return t('boxTag.preparingFiles', '文件准备中...')
+  if (filePaths.value.length === 0) return t('boxTag.preparingFiles')
   return displayBasename(filePaths.value[0])
 })
 

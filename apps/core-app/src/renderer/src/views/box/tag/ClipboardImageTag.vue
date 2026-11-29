@@ -48,7 +48,7 @@ const stackWidth = computed(() => {
       />
     </div>
     <span class="label">{{
-      imageCount > 1 ? t('boxTag.imageCount', { count: imageCount }) : t('boxTag.image', '图像')
+      imageCount > 1 ? t('boxTag.imageCount', { count: imageCount }) : t('boxTag.image')
     }}</span>
   </div>
 </template>

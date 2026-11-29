@@ -99,6 +99,19 @@ describe('WhatsChangedDialog', () => {
     expect(wrapper.text()).toContain('Release summary three')
   })
 
+  it('selects Chinese summaries when locale normalizes to zh-CN', () => {
+    mocks.useI18n.mockReturnValue({
+      t: (key: string) => key,
+      locale: ref('zh')
+    })
+    setupRuntime()
+    const wrapper = mount(WhatsChangedDialog)
+
+    expect(wrapper.text()).toContain('测试摘要一')
+    expect(wrapper.text()).toContain('正式摘要三')
+    expect(wrapper.text()).not.toContain('Beta summary one')
+  })
+
   it('closes and acknowledges from the only dialog action', async () => {
     const closeDialog = setupRuntime()
     const wrapper = mount(WhatsChangedDialog)

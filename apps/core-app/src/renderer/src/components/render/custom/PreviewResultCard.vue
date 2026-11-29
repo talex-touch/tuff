@@ -58,14 +58,14 @@ const accentStyle = computed(() => {
       <div class="card-actions">
         <TxButton variant="bare" class="hint" native-type="button" @click="emit('copy-primary')">
           <span class="hint-key">↵</span>
-          {{ t('previewCard.common.copyResult', '复制结果') }}
+          {{ t('previewCard.common.copyResult') }}
         </TxButton>
       </div>
     </div>
     <div class="card-body">
       <div class="primary">
         <div class="primary-label">
-          {{ resolvedPayload?.primaryLabel || t('previewCard.common.result', '结果') }}
+          {{ resolvedPayload?.primaryLabel || t('previewCard.common.result') }}
         </div>
         <div v-if="qrCodeSrc" class="qr-preview">
           <img :src="qrCodeSrc" :alt="t('previewCard.common.qrAlt')" />

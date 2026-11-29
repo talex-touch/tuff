@@ -134,6 +134,28 @@ vi.mock('vue-i18n', () => ({
         'settingUser.syncStatus.parts.queue': `队列：${String(values.count ?? '')}`,
         'settingUser.syncStatus.parts.blocked': `阻塞：${String(values.reason ?? '')}`,
         'settingUser.syncStatus.parts.error': `错误：${String(values.code ?? '')}`,
+        'settingUser.nexusBaseUrlTitle': 'Nexus 服务地址',
+        'settingUser.nexusBaseUrlEdit': '修改',
+        'settingUser.nexusBaseUrlSourceCustom': '自定义地址',
+        'settingUser.nexusBaseUrlSourceStale': '已保存的地址未生效',
+        'settingUser.nexusBaseUrlSourceDefault': '运行时服务地址',
+        'settingUser.nexusBaseUrlErrorEmpty': '请输入 Nexus 服务地址',
+        'settingUser.nexusBaseUrlErrorInvalid': '地址格式无效，请填写完整的 http(s) 地址',
+        'settingUser.nexusBaseUrlErrorProtocol': '仅支持 http(s) 地址',
+        'settingUser.nexusBaseUrlErrorInsecure':
+          '远程地址必须使用 https（http 仅限 localhost/127.0.0.1）',
+        'settingUser.nexusBaseUrlErrorCredentials': '地址中不能包含用户名或密码，请只填写服务地址',
+        'settingUser.nexusBaseUrlErrorPath':
+          '地址不能带路径，请填写到域名（含端口），例如 https://tuff.tagzxia.com',
+        'settingUser.nexusBaseUrlErrorSave': '保存失败，请重试',
+        'settingUser.nexusBaseUrlUnchanged': '当前生效地址未变化',
+        'settingUser.nexusBaseUrlSignOutFailed': '地址已更新，但退出登录失败，请手动退出后重新登录',
+        'settingUser.nexusBaseUrlUpdated': '服务地址已更新，请重新登录',
+        'settingUser.nexusBaseUrlEnvHint':
+          '构建期环境变量 TUFF_NEXUS_BASE_URL 优先级最高，存在时会覆盖此处设置（远程地址必须是 https，http 仅限本机地址，否则会被忽略）。',
+        'settingUser.nexusBaseUrlStaleHint': '已保存的地址当前未生效，请重新保存或恢复默认。',
+        'settingUser.nexusBaseUrlReset': '恢复默认',
+        'settingUser.nexusBaseUrlSave': '保存',
         'common.close': '关闭'
       }
       return messages[key] ?? (typeof params === 'string' ? params : key)

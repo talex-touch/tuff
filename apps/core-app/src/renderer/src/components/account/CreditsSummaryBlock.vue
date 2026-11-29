@@ -18,16 +18,9 @@ withDefaults(
 const { t, locale } = useI18n()
 const credits = useCreditsSummary()
 
-const title = computed(() => t('creditsSummary.title', 'AI 积分'))
-const description = computed(() =>
-  t('creditsSummary.description', '查看 Nexus AI credits 的剩余、已用和总额度。')
-)
-const notice = computed(() =>
-  t(
-    'creditsSummary.notice',
-    'Nexus 官方能力按能力自身的计价单位扣费：文本按 1K tokens、图片按张、语音转写按音频秒（长静音与密集语音取较高者）。调用前会先占用一笔预留额度，结算后自动退回多占部分。'
-  )
-)
+const title = computed(() => t('creditsSummary.title'))
+const description = computed(() => t('creditsSummary.description'))
+const notice = computed(() => t('creditsSummary.notice'))
 /**
  * Live status only. Signed out, the row says nothing: the dedicated "需要登录" row below it is the
  * whole message, and a hint repeating it is a second opaque line under the same icon.
@@ -40,10 +33,10 @@ const statusDescription = computed(() => {
     return credits.error.value
   }
   if (credits.loading.value && !credits.summary.value) {
-    return t('creditsSummary.loading', '正在获取积分信息。')
+    return t('creditsSummary.loading')
   }
   if (!credits.summary.value) {
-    return t('creditsSummary.empty', '暂无积分信息。')
+    return t('creditsSummary.empty')
   }
   return t('creditsSummary.month', {
     month: credits.summary.value.month || '-'
@@ -108,7 +101,7 @@ onUnmounted(() => {
           :loading="credits.loading.value"
           @click.stop="refreshCredits"
         >
-          <span>{{ t('creditsSummary.refresh', '刷新') }}</span>
+          <span>{{ t('creditsSummary.refresh') }}</span>
         </TxButton>
         <TxButton
           v-if="credits.isLoggedIn.value"
@@ -118,7 +111,7 @@ onUnmounted(() => {
           @click.stop="credits.openCreditsDashboard"
         >
           <i class="i-carbon-launch" />
-          <span>{{ t('creditsSummary.openDashboard', '打开 Nexus') }}</span>
+          <span>{{ t('creditsSummary.openDashboard') }}</span>
         </TxButton>
       </div>
     </TuffBlockSlot>
@@ -129,33 +122,25 @@ onUnmounted(() => {
       :class="{ 'credits-summary--personal': !credits.hasTeamPool.value }"
     >
       <div class="credits-metric credits-metric--primary">
-        <span class="credits-metric__label">{{
-          t('creditsSummary.personalRemaining', '个人剩余')
-        }}</span>
+        <span class="credits-metric__label">{{ t('creditsSummary.personalRemaining') }}</span>
         <strong class="credits-metric__value">{{
           formatCredits(credits.personalRemaining.value)
         }}</strong>
       </div>
       <div class="credits-metric">
-        <span class="credits-metric__label">{{
-          t('creditsSummary.personalUsed', '个人已用')
-        }}</span>
+        <span class="credits-metric__label">{{ t('creditsSummary.personalUsed') }}</span>
         <strong class="credits-metric__value">{{
           formatCredits(credits.personalUsed.value)
         }}</strong>
       </div>
       <div class="credits-metric">
-        <span class="credits-metric__label">{{
-          t('creditsSummary.personalQuota', '个人总额')
-        }}</span>
+        <span class="credits-metric__label">{{ t('creditsSummary.personalQuota') }}</span>
         <strong class="credits-metric__value">{{
           formatCredits(credits.personalQuota.value)
         }}</strong>
       </div>
       <div v-if="credits.hasTeamPool.value" class="credits-metric">
-        <span class="credits-metric__label">{{
-          t('creditsSummary.teamRemaining', '团队池剩余')
-        }}</span>
+        <span class="credits-metric__label">{{ t('creditsSummary.teamRemaining') }}</span>
         <strong class="credits-metric__value">{{
           formatCredits(credits.teamRemaining.value)
         }}</strong>
@@ -164,14 +149,14 @@ onUnmounted(() => {
 
     <TuffBlockSlot
       v-if="!credits.isLoggedIn.value"
-      :title="t('creditsSummary.loginTitle', '需要登录')"
+      :title="t('creditsSummary.loginTitle')"
       default-icon="i-carbon-login"
       active-icon="i-carbon-login"
     />
 
     <TuffBlockSlot
       v-else-if="credits.error.value"
-      :title="t('creditsSummary.errorTitle', '积分信息不可用')"
+      :title="t('creditsSummary.errorTitle')"
       :description="credits.error.value"
       default-icon="i-carbon-warning"
       active-icon="i-carbon-warning"
@@ -184,13 +169,13 @@ onUnmounted(() => {
         @click.stop="refreshCredits"
       >
         <i class="i-carbon-renew" />
-        <span>{{ t('creditsSummary.retry', '重试') }}</span>
+        <span>{{ t('creditsSummary.retry') }}</span>
       </TxButton>
     </TuffBlockSlot>
 
     <TuffBlockSlot
       v-if="context === 'intelligence'"
-      :title="t('creditsSummary.billingNoticeTitle', '计费提示')"
+      :title="t('creditsSummary.billingNoticeTitle')"
       :description="notice"
       default-icon="i-carbon-information"
       active-icon="i-carbon-information"

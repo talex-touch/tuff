@@ -120,9 +120,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
       })
       if (response?.success) {
         const pinned = response.isPinned
-        showCoreBoxFooterFeedback(
-          pinned ? t('corebox.pinned', '已固定') : t('corebox.unpinned', '已取消固定')
-        )
+        showCoreBoxFooterFeedback(pinned ? t('corebox.pinned') : t('corebox.unpinned'))
         if (targetItem.meta) {
           targetItem.meta.pinned = pinned ? { isPinned: true, pinnedAt: Date.now() } : undefined
         }
@@ -133,7 +131,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
       }
     } catch (error) {
       devLog('[useActionPanel] Failed to toggle pin:', error)
-      showCoreBoxFooterFeedback(t('corebox.pinFailed', '固定失败'), 'error')
+      showCoreBoxFooterFeedback(t('corebox.pinFailed'), 'error')
     }
   }
 
@@ -225,18 +223,15 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
         eventId: crypto.randomUUID()
       })
       if (result?.success === false) {
-        showCoreBoxFooterFeedback(
-          result.message || t('corebox.actionUnsupported', '暂不支持该操作'),
-          'error'
-        )
+        showCoreBoxFooterFeedback(result.message || t('corebox.actionUnsupported'), 'error')
         return true
       }
       if (!autoPaste) {
-        showCoreBoxFooterFeedback(t('corebox.copied', '已复制'))
+        showCoreBoxFooterFeedback(t('corebox.copied'))
       }
     } catch (error) {
       devLog('[useActionPanel] Clipboard apply failed:', error)
-      showCoreBoxFooterFeedback(t('corebox.actionUnsupported', '暂不支持该操作'), 'error')
+      showCoreBoxFooterFeedback(t('corebox.actionUnsupported'), 'error')
     }
     return true
   }
@@ -287,7 +282,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
           const message =
             res?.errorCode === 'FILE_INDEX_OPEN_WITH_NAVIGATION_UNSUPPORTED'
               ? t('fileInfo.deepMatchNavigationUnsupported')
-              : t('corebox.actions.failed', '操作失败')
+              : t('corebox.actions.failed')
           showCoreBoxFooterFeedback(message, 'error')
         }
       } else {
@@ -314,7 +309,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
             type: 'text',
             value
           })
-          showCoreBoxFooterFeedback(t('corebox.copied', '已复制'))
+          showCoreBoxFooterFeedback(t('corebox.copied'))
         }
         break
       }
@@ -330,8 +325,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
         const path = targetItem.meta?.file?.path || targetItem.meta?.app?.path
         if (path) {
           const res = await transport.send(AppEvents.fileIndex.quickLook, { path })
-          if (!res?.success)
-            showCoreBoxFooterFeedback(t('corebox.actions.failed', '操作失败'), 'error')
+          if (!res?.success) showCoreBoxFooterFeedback(t('corebox.actions.failed'), 'error')
         }
         break
       }
@@ -339,8 +333,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
         const path = targetItem.meta?.app?.path || targetItem.meta?.file?.path
         if (path) {
           const res = await transport.send(AppEvents.fileIndex.showPackageContents, { path })
-          if (!res?.success)
-            showCoreBoxFooterFeedback(t('corebox.actions.failed', '操作失败'), 'error')
+          if (!res?.success) showCoreBoxFooterFeedback(t('corebox.actions.failed'), 'error')
         }
         break
       }
@@ -348,8 +341,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
         const path = targetItem.meta?.file?.path || targetItem.meta?.app?.path
         if (path) {
           const res = await transport.send(AppEvents.fileIndex.getInfo, { path })
-          if (!res?.success)
-            showCoreBoxFooterFeedback(t('corebox.actions.failed', '操作失败'), 'error')
+          if (!res?.success) showCoreBoxFooterFeedback(t('corebox.actions.failed'), 'error')
         }
         break
       }
@@ -357,8 +349,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
         const path = targetItem.meta?.file?.path || targetItem.meta?.app?.path
         if (path) {
           const res = await transport.send(AppEvents.fileIndex.openInTerminal, { path })
-          if (!res?.success)
-            showCoreBoxFooterFeedback(t('corebox.actions.failed', '操作失败'), 'error')
+          if (!res?.success) showCoreBoxFooterFeedback(t('corebox.actions.failed'), 'error')
         }
         break
       }
@@ -366,8 +357,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
         const path = targetItem.meta?.file?.path || targetItem.meta?.app?.path
         if (path) {
           const res = await transport.send(AppEvents.fileIndex.systemShare, { path })
-          if (!res?.success)
-            showCoreBoxFooterFeedback(t('corebox.actions.failed', '操作失败'), 'error')
+          if (!res?.success) showCoreBoxFooterFeedback(t('corebox.actions.failed'), 'error')
         }
         break
       }
@@ -378,9 +368,9 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
             await transport.send(ClipboardEvents.write, {
               files: [path]
             })
-            showCoreBoxFooterFeedback(t('corebox.copied', '已复制'))
+            showCoreBoxFooterFeedback(t('corebox.copied'))
           } catch {
-            showCoreBoxFooterFeedback(t('corebox.actions.failed', '操作失败'), 'error')
+            showCoreBoxFooterFeedback(t('corebox.actions.failed'), 'error')
           }
         }
         break
@@ -390,7 +380,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
       case 'move-to-trash': {
         const sourcePath = targetItem.meta?.file?.path
         if (!sourcePath) {
-          showCoreBoxFooterFeedback(t('corebox.actions.failed', '操作失败'), 'error')
+          showCoreBoxFooterFeedback(t('corebox.actions.failed'), 'error')
           break
         }
         const action =
@@ -409,10 +399,10 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
           } else if (response?.partial) {
             showCoreBoxFooterFeedback(t('corebox.actions.filePartiallyMoved'), 'error')
           } else if (!response?.canceled) {
-            showCoreBoxFooterFeedback(t('corebox.actions.failed', '操作失败'), 'error')
+            showCoreBoxFooterFeedback(t('corebox.actions.failed'), 'error')
           }
         } catch {
-          showCoreBoxFooterFeedback(t('corebox.actions.failed', '操作失败'), 'error')
+          showCoreBoxFooterFeedback(t('corebox.actions.failed'), 'error')
         }
         break
       }
@@ -438,12 +428,9 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
           targetLang: 'zh'
         })
         if (response?.success) {
-          showCoreBoxFooterFeedback(t('corebox.imageTranslated', '图片翻译已写入剪贴板'))
+          showCoreBoxFooterFeedback(t('corebox.imageTranslated'))
         } else {
-          showCoreBoxFooterFeedback(
-            response?.error || t('corebox.imageTranslateFailed', '图片翻译失败'),
-            'error'
-          )
+          showCoreBoxFooterFeedback(response?.error || t('corebox.imageTranslateFailed'), 'error')
         }
         break
       }
@@ -454,12 +441,9 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
           openPinWindow: true
         })
         if (response?.success) {
-          showCoreBoxFooterFeedback(t('corebox.imageTranslatePinned', '图片翻译已置顶'))
+          showCoreBoxFooterFeedback(t('corebox.imageTranslatePinned'))
         } else {
-          showCoreBoxFooterFeedback(
-            response?.error || t('corebox.imageTranslateFailed', '图片翻译失败'),
-            'error'
-          )
+          showCoreBoxFooterFeedback(response?.error || t('corebox.imageTranslateFailed'), 'error')
         }
         break
       }
@@ -482,7 +466,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
               type: 'text',
               value
             })
-            showCoreBoxFooterFeedback(t('corebox.copied', '已复制'))
+            showCoreBoxFooterFeedback(t('corebox.copied'))
             return
           }
         }
@@ -519,7 +503,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
           applyActivationState(activationState)
         } catch (error) {
           devLog('[useActionPanel] Fallback execute failed:', error)
-          showCoreBoxFooterFeedback(t('corebox.actionUnsupported', '暂不支持该操作'), 'error')
+          showCoreBoxFooterFeedback(t('corebox.actionUnsupported'), 'error')
         }
         break
     }
@@ -579,7 +563,7 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
     void executeAction(actionId, targetItem, flow).catch((error: unknown) => {
       // The action id and a projected code only: a raw error can carry the item's path.
       actionPanelLog.error('Action failed', { actionId, code: resolveErrorCode(error) })
-      showCoreBoxFooterFeedback(t('corebox.actions.failed', '操作失败'), 'error')
+      showCoreBoxFooterFeedback(t('corebox.actions.failed'), 'error')
     })
   }
 

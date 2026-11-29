@@ -18,6 +18,7 @@ import { TxSpinner } from '@talex-touch/tuffex/spinner'
 import { segmentWords, useStreamPacer, type StreamPacer } from '@talex-touch/tuffex/stream-text'
 import { TxTouchSurface } from '@talex-touch/tuffex/touch-surface'
 import { hasDocument, hasWindow, isElectronRenderer } from '@talex-touch/utils/env'
+import { normalizeLocale } from '@talex-touch/utils/i18n'
 import { useAppSdk } from '@talex-touch/utils/renderer'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { AgentWorkspaceEvents } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
@@ -199,11 +200,7 @@ const MARKDOWN_EDITOR_ZH_LABELS: Partial<MarkdownEditorLabels> = {
 }
 
 const markdownEditorLabels = computed<Partial<MarkdownEditorLabels> | undefined>(() =>
-  String(locale?.value ?? '')
-    .toLowerCase()
-    .startsWith('zh')
-    ? MARKDOWN_EDITOR_ZH_LABELS
-    : undefined
+  normalizeLocale(String(locale?.value ?? '')) === 'zh-CN' ? MARKDOWN_EDITOR_ZH_LABELS : undefined
 )
 
 function resolveAppSdk() {

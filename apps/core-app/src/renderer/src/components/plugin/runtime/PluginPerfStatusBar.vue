@@ -136,7 +136,7 @@ const health = computed(() => {
     <div class="left">
       <i class="i-ri-pulse-line" />
       <div class="left-title">
-        <span class="title">{{ t('plugin.perf', '性能') }}</span>
+        <span class="title">{{ t('plugin.perf') }}</span>
         <span v-if="error" class="error-text">· {{ error }}</span>
         <span v-else class="hint">Updated {{ lastUpdatedAgeLabel }} ago</span>
       </div>

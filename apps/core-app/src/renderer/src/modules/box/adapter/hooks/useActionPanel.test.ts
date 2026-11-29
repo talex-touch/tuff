@@ -60,7 +60,7 @@ vi.mock('vue', async (importOriginal) => {
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (_key: string, fallback?: string) => fallback ?? _key
+    t: (key: string) => key
   })
 }))
 
@@ -247,7 +247,7 @@ describe('useActionPanel MetaOverlay item action bridge', () => {
       value: 'CC Switch 2'
     })
     // CoreBox mounts no toast host, so the footer is where a copy is confirmed.
-    expect(footerFeedback.value).toMatchObject({ tone: 'success', message: '已复制' })
+    expect(footerFeedback.value).toMatchObject({ tone: 'success', message: 'corebox.copied' })
   })
 
   it('routes MetaOverlay pin actions through the renderer toggle-pin request', async () => {
@@ -273,7 +273,7 @@ describe('useActionPanel MetaOverlay item action bridge', () => {
     })
     expect(item.meta?.pinned?.isPinned).toBe(true)
     expect(state.refreshSearch).toHaveBeenCalledTimes(1)
-    expect(footerFeedback.value).toMatchObject({ tone: 'success', message: '已固定' })
+    expect(footerFeedback.value).toMatchObject({ tone: 'success', message: 'corebox.pinned' })
   })
 
   it('reports a failed pin in the footer as an error', async () => {
@@ -289,7 +289,7 @@ describe('useActionPanel MetaOverlay item action bridge', () => {
     })
     await flushAsyncAction()
 
-    expect(footerFeedback.value).toMatchObject({ tone: 'error', message: '固定失败' })
+    expect(footerFeedback.value).toMatchObject({ tone: 'error', message: 'corebox.pinFailed' })
   })
 
   it('executes item open actions through the app sdk instead of falling back to default execute', async () => {
@@ -467,7 +467,7 @@ describe('useActionPanel MetaOverlay item action bridge', () => {
       ClipboardEvents.apply,
       expect.objectContaining({ id: 7, autoPaste: false })
     )
-    expect(footerFeedback.value).toMatchObject({ tone: 'success', message: '已复制' })
+    expect(footerFeedback.value).toMatchObject({ tone: 'success', message: 'corebox.copied' })
   })
 
   it('reports the main process refusal of a clipboard apply instead of a success', async () => {
@@ -537,7 +537,7 @@ describe('useActionPanel MetaOverlay item action bridge', () => {
       type: 'text',
       value: 'CC Switch 2'
     })
-    expect(footerFeedback.value).toMatchObject({ tone: 'success', message: '已复制' })
+    expect(footerFeedback.value).toMatchObject({ tone: 'success', message: 'corebox.copied' })
   })
 
   it('stops running result-list shortcuts once CoreBox unmounts it', async () => {
@@ -600,7 +600,7 @@ describe('useActionPanel MetaOverlay item action bridge', () => {
     })
     await settle()
 
-    expect(footerFeedback.value).toMatchObject({ tone: 'error', message: '操作失败' })
+    expect(footerFeedback.value).toMatchObject({ tone: 'error', message: 'corebox.actions.failed' })
     expect(state.logError).toHaveBeenCalledExactlyOnceWith('Action failed', {
       actionId: 'reveal-in-finder',
       code: undefined
@@ -624,7 +624,7 @@ describe('useActionPanel MetaOverlay item action bridge', () => {
     )
     await settle()
 
-    expect(footerFeedback.value).toMatchObject({ tone: 'error', message: '操作失败' })
+    expect(footerFeedback.value).toMatchObject({ tone: 'error', message: 'corebox.actions.failed' })
     expect(state.logError).toHaveBeenCalledExactlyOnceWith('Action failed', {
       actionId: 'copy-title',
       code: 'CLIPBOARD_WRITE_DENIED'

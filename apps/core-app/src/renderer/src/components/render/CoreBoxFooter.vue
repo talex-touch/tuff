@@ -168,7 +168,7 @@ const secondaryLabel = computed(() => {
   if (footerHintsConfig.value?.secondary?.label) {
     return footerHintsConfig.value.secondary.label
   }
-  return t('coreBox.hints.actions', '操作')
+  return t('coreBox.hints.actions')
 })
 
 /**
@@ -364,7 +364,7 @@ function handleFeedbackAction(): void {
       <TxIconButton
         size="xs"
         icon="i-ri-close-line"
-        :label="t('corebox.actions.close', '关闭')"
+        :label="t('corebox.actions.close')"
         class="FooterFeedbackDismiss"
         data-footer-feedback-dismiss
         @mousedown.prevent

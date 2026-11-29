@@ -71,7 +71,7 @@ const devDisconnectIssue = computed(() =>
 const devDisconnectMessage = computed(() => {
   const issue = devDisconnectIssue.value
   if (issue?.message) return resolveI18nMessage(issue.message)
-  return t('plugin.devServerDisconnected', '开发服务器已断开连接')
+  return t('plugin.devServerDisconnected')
 })
 const devDisconnectSuggestion = computed(() => {
   const suggestion = devDisconnectIssue.value?.suggestion
@@ -331,7 +331,7 @@ const previewWidgetItem = computed<TuffItem | null>(() => {
       mode: 'custom',
       basic: {
         title,
-        subtitle: t('plugin.widgetPreview', 'Widget 预览')
+        subtitle: t('plugin.widgetPreview')
       },
       custom: {
         type: 'vue',
@@ -752,7 +752,7 @@ async function reloadPreviewWidget(): Promise<void> {
   }
   const success = await requestWidgetRegister(widgetId, { emitAsUpdate: true, force: true })
   if (!success) {
-    toast.warning(t('plugin.widgetReloadFailed', 'Widget 重新加载失败'))
+    toast.warning(t('plugin.widgetReloadFailed'))
   }
 }
 
@@ -765,7 +765,7 @@ async function reloadAllWidgets(): Promise<void> {
     }
     await requestWidgetRegister(option.value, { emitAsUpdate: true, force: true })
   }
-  toast.success(t('plugin.widgetReloadAllTriggered', '已触发全部 Widget 重新加载'))
+  toast.success(t('plugin.widgetReloadAllTriggered'))
 }
 
 function handlePreviewRenderError(error: Error): void {
