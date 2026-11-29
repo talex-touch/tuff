@@ -1,9 +1,29 @@
 # Indexing Runtime V1 Plan
 
-> 更新时间：2026-06-21
-> 状态：架构基线 / Phase 1 skeleton 已开始
+> 更新时间：2026-11-29
+> 状态：架构基线 / 5 个内置源已注册，实时收口进度以 [`TODO-R3.md`](../../TODO-R3.md) 与 [`search-crossplatform-audit.md`](../../../engineering/reports/search-crossplatform-audit.md) 为准
 > 范围：CoreBox App/File/Everything/Browser Data/Quicklinks 等本地搜索源的 indexing、watch、reconcile、diagnostics 统一抽象。
 > 非目标：一次性重写 SearchEngineCore、绕过平台权限读取敏感 App 数据、把业务明文 dump 成 JSON 同步。
+
+## 0. 2026-11-29 实时状态同步
+
+> [!NOTE]
+> 本文下文 §1–§10 保留 2026-06 架构设计与分阶段落地详述；当前实时状态、门禁证据与缺陷跟踪以 [`TODO-R3.md`](../../TODO-R3.md) 及 [`search-crossplatform-audit.md`](../../../engineering/reports/search-crossplatform-audit.md) 为准（SoT），全局执行顺序服从 [`TODO.md`](../../TODO.md)。
+
+### 已落地核心基线
+
+- **5 个已注册数据源**：`apps/core-app/src/main/modules/box-tool/search-engine/indexing-runtime-sources.ts` 当前注册 `app-provider`、`file-provider`、`everything-provider`、`quicklinks` 与 `browser-bookmarks`（其中 `quicklinks` 与 `browser-bookmarks` 仍为受控/桥接骨架，官方插件持久源与真实平台证据待补）。
+- **分库写路径（Search Split）打包验证**：`TUFF_DB_SEARCH_SPLIT_ENABLED` 默认开启；`2026-11-23` 在 `v2.4.15-beta.13`（`darwin/arm64`，`645e8a01a`）完成隔离打包 3 阶段门禁 `search-split:app-evidence` **62/62** 全通过（`bootstrap` 19/19、`split` 20/20、`rollback` 16/16、`parity` 7/7，记录见 [`search-index-split-write-acceptance.md`](../../../engineering/reports/search-index-split-write-acceptance.md)；dev-launch 路径与非 macOS 打包验证仍开放）。
+- **索引存储与检索减容**：`0055_search_keyword_postings.sql`（A10，`WITHOUT ROWID` 整数 `doc_id` 倒排）已合入主线，同批 4,251 个文件关键词表连索引实测 **−81.8%**；`float32 BLOB` 向量存储（`d4bd5f915`）、`FILE_CONTENT_MAX_CHARS = 50_000`、`PRAGMA auto_vacuum = INCREMENTAL` 以及 `A14`/`A15`/`A16`/`A6`/`B1`/`E2`/`E3`/`E5` 均已合入（详述见 [`FILE-AND-APP-INDEX-ROADMAP.md`](./FILE-AND-APP-INDEX-ROADMAP.md)）。
+- **`utilityProcess` 搜索内核 Phase 1（R12）**：已合入同包体 `utilityProcess` 搜索内核宿主与读写客户端桥接（`apps/core-app/src/main/modules/box-tool/search-engine/kernel/`，PR `#2279` `d73e7cb1c` + PR `#2280` `5f3439b6f`），通过 `TUFF_SEARCH_KERNEL_UTILITY_PROCESS=1` 显式开启（默认仍为 `worker_threads`），纯 Node 跨进程基准主进程峰值 RSS `-71.94%`。
+
+### 当前仍开放项摘要
+
+- **R3（大目录内存与迁移收口）**：PR `#2333`（`9c75810aa`）已合入真实 libSQL 100k 分页对账 + 持久化内存基准（未见无界分配），但 `#318` / `#480` 仍待真实大目录复核；真实 profile `search:index-migration:evidence-verify -- --strict`、`scan_progress` 真实迁移执行、attach-only 自然 recent task Settings 截图、`indexing-diagnostics-probe` cold-start `SIGABRT` 修复，以及 Quicklinks / Browser Bookmarks 持久源与平台证据仍开放。
+- **R9（分库写路径尾项）**：`AppProvider` 尚未迁入 search-index worker typed persistence port，`db/utils.ts` 写路径、libSQL client/session owner registry，以及 dev-launch 与非 macOS 打包 split 验收仍开放。
+- **R1（原生截图/OCR 跨平台打包运行）**：macOS arm64 官方签名包截图运行实证已完成，PR `#2333` 已修复 Windows / Linux `install-app-deps` 剥离 `tuff_native_screenshot.node` 与 `tuff-native-ocr(.exe)`；Windows / Linux `v2.4.15-beta.15+` 发布产物核验与实机截图验收（`#321` / `#322`）仍开放。
+- **R12（搜索内核默认切换与 Provider 迁出）**：`TUFF_SEARCH_KERNEL_UTILITY_PROCESS=1` 默认切换待 Phase 0 Metric 2 与 `v2.4.15-beta.15` 打包 Electron soak 验收；`SearchEngineCore` 与文件/应用 Provider 整体迁出主进程仍开放。
+- **R13（安装版持续低能耗）**：Phase 2 空闲预算协调器（PR `#2322`）与 Phase 3 后台 0 Hz 停帧（PR `#2281`）已合入；Phase 0 Metric 2（`sudo powermetrics`）与 `v2.4.15-beta.15` 安装版真实 profile 持续低能耗复测仍开放。
 
 ## 1. 背景判断
 

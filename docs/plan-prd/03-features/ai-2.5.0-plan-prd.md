@@ -1,10 +1,11 @@
 # PRD: Tuff 2.5.0 AI 桌面入口收口
 
-> 更新时间：2026-07-11
-> 状态：Stable Gate Closed / Productization Follow-up / R9.2 P0/P1 Closed
+> 更新时间：2026-11-29
+> 状态：Historical Stable Gate Passed (13/13, baseline `2.4.12-beta.8`) / Current-Version Recapture Open / R9.2 P0-P1 Implemented
 > 目标版本：2.5.0
-> 当前路线：`../04-implementation/Roadmap-vNext-2026-06-18.md`
-> 当前验收矩阵：`../04-implementation/Evidence-Matrix-AI-Stable-2026-06-18.md`
+> 实时执行追踪：[`../TODO-AI.md`](../TODO-AI.md)（全局顺序服从 [`../TODO.md`](../TODO.md)）
+> 当前路线：[`../04-implementation/Roadmap-vNext-2026-06-18.md`](../04-implementation/Roadmap-vNext-2026-06-18.md)
+> 当前验收矩阵：[`../04-implementation/Evidence-Matrix-AI-Stable-2026-06-18.md`](../04-implementation/Evidence-Matrix-AI-Stable-2026-06-18.md)
 
 ## 1. 最终目标
 
@@ -41,8 +42,9 @@
 
 ## 4. Experimental / 2.5.x 后续
 
-- Assistant 悬浮球与截图翻译已有 historical packaged evidence；2026-07-13 code path 已新增 VoicePanel 打开自动聚焦、Enter 发送、Shift+Enter/IME 编辑保护、in-flight 去重与 Escape 关闭，Web Speech 麦克风拒绝后的系统设置深链 + 显式语音重试、macOS Screen Recording 权限恢复、指针/指定显示器/区域来源选择、image translate scene route metadata、`vision.ocr -> text.translate` 文本降级、provider/login/quota/OCR/文本翻译失败后直达 `/intelligence/channels` 的一键恢复，以及 pin window host-owned copy/close、work-area 限界、75%–200% 缩放和受支持平台透明度预设。区域 overlay 采用 typed submit/cancel、sender 校验与全局 DIP 映射，取消不触发后续动作。仍需 current-version packaged recapture 与多显示器/HiDPI 可见采证；语音唤醒继续作为 Experimental follow-up。
-- Assistant screenshot 的 `vision.ocr -> text.translate` 降级链统一携带 `caller: core.assistant.screenshot-translate` 与稳定 source metadata，确保 CoreApp Intelligence quota guard、audit 与 provider routing 同时覆盖两阶段调用；不得以 host-internal source 省略 caller 绕过配额校验。
+- **已退役（Retired，2026-10-08）— `assistant-floating-ball-entry` 与 `assistant-screenshot-translate`**：2026-10-08 起 Assistant 悬浮球与截图/翻译入口及处理函数已从代码库移除，这两个 surface 已退出登记表，不再作为活跃范围或 current-version 重采项（以下两段仅保留 2026-07-13 历史代码记录）。
+  - *历史记录（已退役）*：Assistant 悬浮球与截图翻译曾有 historical packaged evidence；2026-07-13 code path 曾新增 VoicePanel 自动聚焦/快捷键保护、麦克风拒绝恢复、截图来源选择、`vision.ocr -> text.translate` 降级与 pin window 控制。
+  - *历史记录（已退役）*：原 Assistant screenshot 的 `vision.ocr -> text.translate` 降级链曾使用 `caller: core.assistant.screenshot-translate` 纳入配额与审计治理；当前截图能力独立以截图会话为准，语音唤醒继续作为 Experimental follow-up。
 - `@talex-touch/utils/transport/events/types` 现统一导出 `IntelligenceErrorCode` 与 runtime guard；CoreBox image scene、Assistant clipboard/screenshot、OCR/text fallback 和 VoicePanel 共享 typed `code/reason/recovery`。已识别的登录、provider、quota、model/capability、permission、network 失败不再折叠成 `SCENE_UNAVAILABLE` / `OCR_UNAVAILABLE`，但仍允许 screenshot 先尝试 OCR/text degraded path；未知 stage 异常保持原兼容错误码。
 - Official `touch-intelligence` 已清理 `AUTH_REQUIRED` / `QUOTA_EXCEEDED` 私有别名：显式与 message-only 失败统一输出 canonical `NEXUS_AUTH_REQUIRED`、`QUOTA_EXHAUSTED`、`QUOTA_CHECK_UNAVAILABLE`、`CAPABILITY_UNSUPPORTED`、`NETWORK_FAILURE`、`INVALID_REQUEST` 等 code。CoreBox result signal 同步提供对应中英文 reason/action；quota verification 不再显示 credits exhausted 建议。
 - Plugin Intelligence SDK 已将 chat AI Command 的 `promptTemplate` / `promptVariables` 从 legacy metadata 提升为 typed invoke options：显式字段优先于旧 metadata 与 capability binding，primary/fallback provider 共用同一渲染 prompt。`touch-intelligence@1.1.0` 新增 CoreBox Rewrite、Summarize、Explain 三组 text-only stateless feature；`1.2.0` 再新增 bounded 本地 `ai-commands.json` registry、动态 text/html command feature、按 id 原子 reload/reconcile，以及可视化 create/update/delete/import/export/open/reload editor；editor 已新增与 host simple Mustache 语义一致的 live System Prompt 预览，明确 nested key、缺失变量空文本与 invalid JSON 状态，并提供语法修正、专业语气、友好语气、代码审查四个 host-owned starter preset。内置/自定义命令均复用 ask widget、provider/model 选择、copy/retry 与 host quota/audit/fallback，不读写 AI Ask history/Memory/handoff；显式后缀为空时消费 CoreBox 附带 text/html 剪贴板输入，默认 AI Ask 不隐式读取该输入。2026-07-13 `2.4.13-beta.4` partial packaged capture 已覆盖 editor ready/save、missing registry 初始化、VM-safe 变量 byte 校验与 dynamic exact/suffix CoreBox result；仍缺 provider-backed current-version command invocation 与 share-link / one-click install preset 分发，全局 current-version gate 未关闭。
@@ -71,10 +73,18 @@
 
 ## 7. 当前状态
 
-- CoreBox AI Ask 的 `AI-STABLE-01..08` 已绑定 historical packaged JSON/PNG；artifact/schema/tag/file verifier 为 13/13 passed。manifest baseline 为 `2.4.12-beta.8`，当前 CoreApp 版本以 `apps/core-app/package.json` 为准，`--requireCurrentVersion` 当前 fail-closed；新版本 recapture 前不再称为“当前 strict visible gate passed”。
-- `text.chat`、`vision.ocr -> text.chat`、Local/Ollama routing、未登录、provider unavailable、quota exhausted、model/capability unsupported、permission denied 与 copy failure 均已关闭 Stable evidence；后续变更必须复验，不能回退。
-- OmniPanel Writing Tools、Assistant、Workflow Use Model / Review Queue 与 Provider registry observability 已有 packaged surface evidence，但仍按 Beta / Experimental 产品化，不反向扩大 CoreBox Stable 契约。
-- R9.2 ContextHygiene P0/P1 已闭合，并完成 inactive continuation、metadata-only tombstone explain、Workflow clone/context lifecycle 与 OmniPanel packaged context follow-up：Memory governance/Review、CompressionSnapshot、CoreBox `new/continue/stateless`、Workflow run isolation、OmniPanel/Assistant `new + light` 与 CoreBox 单次 dispatch 均有 contract evidence；isolated packaged context evidence 已覆盖 CoreBox + Assistant + Workflow + OmniPanel。下一批只跟踪 real-profile 与 gated `scopeRef` migration，不把这些 open level 写成 production 完成。
+- **R2 Stable 当前未关闭门禁（2026-11-29 实查，与 [`TODO.md`](../TODO.md#L39) / [`TODO-AI.md`](../TODO-AI.md) 对齐）**：
+  - `docs/engineering/reports/coreapp-visible-ai-stable-2026-06-18/coreapp-visible-experience-manifest.json` 仍停留在历史基线 `baselineVersion: 2.4.12-beta.8`（历史 artifact/schema/tag/file verifier 为 13/13 passed），与当前 `apps/core-app/package.json` 版本 `2.4.15-beta.15` 不一致，`--requireCurrentVersion` 当前 fail-closed；在按当前版本重采并更新基线前，不得宣称当前版本 strict visible gate 通过。
+  - `AI-STABLE-06`（`model/capability unsupported`）的历史截图 `packaged-ai-ask-provider-enabled-after-enter.png` 记录的是 2026-07-13 前客户端硬编码 `NEXUS_STREAM_UNSUPPORTED` 失败源（现已随 authenticated token SSE 移除）；当前版本重采必须补齐真实 server/model capability denial 负向样本。
+  - `assistant-floating-ball-entry` 与 `assistant-screenshot-translate` 已于 **2026-10-08 Retired（退役）**，不再纳入 current-version 重采范围。
+- **2026-10 ~ 11 已合入主线的非 Stable-manifest 增量（实时明细以 [`TODO-AI.md`](../TODO-AI.md) 为准）**：
+  - **Nexus 供应商配置简化（2026-10-18）**：供应商改为按协议推导能力与调用格式、支持编辑页换 Key 与按勾选合并拉取模型，补齐 `corebox.selection.translate` / `corebox.fx.*` 等生产场景种子。
+  - **本地 CLI / ACP 底座与调度不变量**：`local-ai-cli`、`providers/pi-cli-provider.ts` 与 `providers/cli-config-provider.ts` 确立“调度器决定执行器”不变量（第三方 CLI 仅在 `profile:cli:{codex,claude,omp}` 下启动，其余仅复用 `codex-config` / `claude-config` / `omp-config` 端点）；`models.dev` 定价目录、`usage-ledger` 全局账本、`openai-responses`、`PiAgentRuntimeHost`（`@earendil-works/pi-agent-core@0.85.1`）与 Pi 轮中 steering 已落地；`OmpAcpClient` / `OmpAgentRuntimeHost` 及统一 ACP 多 CLI 持久宿主（可选 Git worktree 隔离，PR `#2254` / `#2282` / `#2289`）已接入，其中 `omp` 从宿主 `PATH` 解析、未随包内置。
+  - **Herdr Space 与 HomePage UIKit 收敛**：`herdr-core` 运行平面与 Herdr Space 主舞台/项目标签组已入主线（PR `#2290`–`#2317`）；`HomeRunDock` 与 `HomeMessageRail` 完成向 `@talex-touch/intelligence-uikit` 对齐，`HomePage.vue` 收敛至 781 行（PR `#2261` / `#2264`）。
+  - **macOS 原生 OCR / 翻译与语音历史**：常驻 Rust `tuff-native-ocr` helper（macOS Apple Vision + Windows WinRT，Windows CI `6/6` 通过且 PR `#2333` 修复打包剥离，仍待非沙盒 macOS 实图冒烟与发布包复核）；macOS 26+ 原生 `TranslationSession` 与 `NLLanguageRecognizer` 翻译已接入（macOS 27 真机验证，macOS 26 与正式安装包验收待补）；`#1880` 语音转写历史与词库 Option A 已随 PR `#2339` 合入（实机/打包验收待补）。上述增量均不替代 R2 Stable `--requireCurrentVersion` 重采。
+- 历史 `text.chat`、`vision.ocr -> text.chat`、Local/Ollama routing、未登录、provider unavailable、quota exhausted、permission denied 与 copy failure 已绑定 `2.4.12-beta.8` 基线证据；后续变更须复验且不得回退。
+- OmniPanel Writing Tools、Workflow Use Model / Review Queue 与 Provider registry observability 已有历史 packaged surface 证据，继续按 Beta 产品化，不反向扩大 CoreBox Stable 契约。
+- R9.2 ContextHygiene P0/P1 已完成，并补齐独立 `IntelligenceMemoryPage` UI、inactive continuation、metadata-only tombstone explain、Workflow clone/context lifecycle 与 OmniPanel packaged context 证据：四入口（CoreBox / Assistant / Workflow / OmniPanel）隔离打包上下文证据已齐备；`real-profile` 验收与 `workspace`/`project` `scope_ref` schema 迁移继续保持开放，不宣称生产全量完成。
 - 2026-07-13 默认 Nexus provider 的 authenticated token SSE、split UTF-8 frame 解析、后端 metadata、terminal usage 与治理计费已有 Core/Nexus focused tests；CoreApp Intelligence SDK 另以首个 emitted delta 为 fallback commit point，输出后错误直接传播且不调用下一 provider。这是代码级最近路径修复，不替代登录态 Nexus packaged success、真实 token pacing 或 server/model unsupported recapture。
 - 2026-07-13 CoreApp plugin lifecycle 已为注入的 `IntelligenceSdk` 恢复 stream-capable typed transport，并与 renderer SDK 共用 least-privilege facade：`contextStream()` 保留 verified plugin actor 与 `_sdkapi`，进入 host-owned ContextHygiene token stream；prepare-turn、CompressionSnapshot 与 Memory 管理方法在属性读取、`in` 和枚举面均不可见，host handler 继续 fail-closed。官方 `touch-intelligence` 只在首个 widget-visible delta 前允许 stream-to-`contextInvoke()` compatibility；feature query/send/retry supersede 会取消旧 StreamController，晚返回 controller 自取消，旧 callback 不得覆盖新请求。FeatureSDK 透传首次 push 的 awaitable host completion，stream 状态随后复用既有 widget 做同步 update，不再逐 token clear+async push/file-icon resolve。focused tests/smoke 覆盖 hard-cut、start envelope、delta/end、fallback commit boundary、cancellation 与 in-place update；真实 provider token pacing 仍待 current-version packaged recapture。
 - R9.3 Local Model Runtime 与完整 R9.4 ASR Provider Runtime 继续后置；2026-07-13 VoicePanel provider-backed short ASR 只计受治理 code/focused 小切片，不代表本地 runtime、隐私策略、artifact lifecycle 或 packaged provider 完成，避免在 ContextHygiene 边界稳定前扩大运行时面。
@@ -121,9 +131,9 @@
 
 ## 9. 关联入口
 
-- 当前执行清单：`../TODO.md`
-- Roadmap vNext：`../04-implementation/Roadmap-vNext-2026-06-18.md`
-- AI Stable Evidence Matrix：`../04-implementation/Evidence-Matrix-AI-Stable-2026-06-18.md`
-- 产品路线图：`../04-implementation/Roadmap-vNext-2026-06-18.md`
-- 质量基线：`../docs/PRD-QUALITY-BASELINE.md`
-- Nexus Provider Scene PRD：`../02-architecture/nexus-provider-scene-aggregation-prd.md`
+- 当前执行清单：[`../TODO.md`](../TODO.md)
+- AI 实时进度追踪：[`../TODO-AI.md`](../TODO-AI.md)
+- Roadmap vNext：[`../04-implementation/Roadmap-vNext-2026-06-18.md`](../04-implementation/Roadmap-vNext-2026-06-18.md)
+- AI Stable Evidence Matrix：[`../04-implementation/Evidence-Matrix-AI-Stable-2026-06-18.md`](../04-implementation/Evidence-Matrix-AI-Stable-2026-06-18.md)
+- 质量基线：[`../PRD-QUALITY-BASELINE.md`](../PRD-QUALITY-BASELINE.md)
+- Nexus Provider Scene PRD：[`../02-architecture/nexus-provider-scene-aggregation-prd.md`](../02-architecture/nexus-provider-scene-aggregation-prd.md)

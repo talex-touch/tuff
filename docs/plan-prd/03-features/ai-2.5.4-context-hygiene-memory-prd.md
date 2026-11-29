@@ -1,7 +1,7 @@
 # PRD: Tuff 2.5.4 ContextHygiene 与自动记忆治理
 
-> 更新时间：2026-07-11
-> 状态：P0/P1 Closure Implemented / P2-P3 Follow-up Open
+> 更新时间：2026-11-29
+> 状态：P0/P1 & 4-Entrypoint Isolated Packaged Evidence Implemented / P2-P3 Follow-up Open
 > 目标版本：2.5.4
 > 适用范围：Tuff Intelligence 会话上下文、自动压缩、记忆沉淀、检索注入与 Prompt 预算治理
 
@@ -405,13 +405,27 @@ LangChain 可以作为执行与编排工具，但不能成为 Tuff 上下文治�
 
 2026-07-13 credential classifier follow-up：共享 ContextHygiene secret policy 已补齐设计文档列出的两类明确凭证：大小写不敏感的 `Bearer` scheme + 至少 16 个标准 token 字符，以及具有 JSON-like base64url header/payload 和非平凡签名的三段 JWT。两者统一触发 MemoryPolicy reject、turn secret/redaction/ContextPackage exclusion 与数据库降级 invoke/stream fail-closed；`Bearer token`、`Bearer <token>` 和 `foo.bar.baz` 保持 safe，避免文档占位符误报。focused ContextHygiene/context-execution 2 files / 78 tests、targeted ESLint 与 CoreApp node typecheck passed；本项不宣称通用 DLP 或覆盖所有 vendor credential。
 
+### 2026-11-29 状态同步
+
+- **已落地实现与隔离验收**：
+  - 独立记忆管理界面已合入主线：`apps/core-app/src/renderer/src/views/base/intelligence/IntelligenceMemoryPage.vue` 组合 `MemoryList.vue`、`MemoryDetail.vue`、`MemoryEditor.vue`（位于 `apps/core-app/src/renderer/src/components/intelligence/memory/`），支持服务端分页检索、按 `type` / `scope` / `status` 筛选、创建与编辑后策略重评估、启用/停用切换以及写入 tombstone 的删除确认，配套组件单测齐备。
+  - 四入口隔离打包上下文证据已齐备：CoreBox（`new / retrieval`）、Assistant（`new / light`）、Workflow（每 run 独立 session）与 OmniPanel（`owner=omni-panel`、`new / light`）均已通过元数据隐私扫描与单次 Provider dispatch 验证。
+- **P2 剩余待办（开放）**：
+  - `workspace` / `project` 作用域记忆的 `scope_ref` schema 迁移尚未实施：当前 `apps/core-app/src/main/modules/ai/intelligence-context-hygiene.ts:594-605` 对非 `global` 且非当前 `session` 作用域的记忆一律 fail-closed 返回 `memory-scope-mismatch`，不向 ContextPackage 注入。
+  - 真实用户 `real-profile` 打包上下文验收尚未采集（不以 isolated packaged 证据替代）。
+  - 旧内存态 `apps/core-app/src/main/modules/ai/agents/memory/`（`MemoryStore` Map 与 `AgentContextManager`，当前主进程无外部调用方）待清理移除。
+- **P3 后置项（0 代码实现，继续延后）**：
+  - `intelligence_memory_links` 关系表与 `supersedes` 冲突替代链（当前 `0023_intelligence_context_knowledge.sql` 仅建有 `intelligence_memory_items` 与 `intelligence_memory_tombstones`）。
+  - 按 TTL / 使用次数 / 冲突的记忆衰减调度（当前仅在注入前基于 `ttl` 字段做硬过期排除 `memory-expired`）。
+  - 跨设备加密 tombstone 同步与回放（待 Sync / Key 管线满足安全约束）。
+
 ## 16. 关联入口
 
-- 详细设计：`./ai-2.5.4-context-hygiene-memory-details.md`
-- AI 2.5.0 主线：`./ai-2.5.0-plan-prd.md`
-- 本地知识检索：`./ai-2.5.3-local-knowledge-retrieval-prd.md`
-- 本地模型运行时：`./ai-2.5.5-local-model-runtime-prd.md`
-- ASR Provider Runtime：`./ai-2.5.8-asr-provider-runtime-prd.md`
-- 当前执行清单：`../TODO.md`
-- 产品路线图：`../04-implementation/Roadmap-vNext-2026-06-18.md`
-- 质量基线：`../docs/PRD-QUALITY-BASELINE.md`
+- 详细设计：[`./ai-2.5.4-context-hygiene-memory-details.md`](./ai-2.5.4-context-hygiene-memory-details.md)
+- AI 2.5.0 主线：[`./ai-2.5.0-plan-prd.md`](./ai-2.5.0-plan-prd.md)
+- 本地知识检索：[`./ai-2.5.3-local-knowledge-retrieval-prd.md`](./ai-2.5.3-local-knowledge-retrieval-prd.md)
+- 本地模型运行时：[`./ai-2.5.5-local-model-runtime-prd.md`](./ai-2.5.5-local-model-runtime-prd.md)
+- ASR Provider Runtime：[`./ai-2.5.8-asr-provider-runtime-prd.md`](./ai-2.5.8-asr-provider-runtime-prd.md)
+- 当前执行清单：[`../TODO.md`](../TODO.md)
+- 产品路线图：[`../04-implementation/Roadmap-vNext-2026-06-18.md`](../04-implementation/Roadmap-vNext-2026-06-18.md)
+- 质量基线：[`../PRD-QUALITY-BASELINE.md`](../PRD-QUALITY-BASELINE.md)
