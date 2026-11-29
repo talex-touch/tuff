@@ -598,4 +598,65 @@ describe('HerdrConversationStage', () => {
     await flushPromises()
     expect(mocks.lastSpaceKeyRef?.value).toBe('space:herdr:hs:sp-alpha')
   })
+
+  it('shows local-pty indicator, instant Chat<->Terminal toggle, and linked Home conversation navigation', async () => {
+    routeState.path = '/home/herdr/local-pty-1'
+    routeState.params.address = 'local-pty-1'
+    sessionsRef.value = [
+      makeSession({
+        address: 'local-pty-1',
+        appName: 'omp',
+        displayTitle: 'OMP · Workspace',
+        labels: {
+          'tuff.backend': 'local-pty',
+          'tuff.provider': 'oh-my-pi',
+          'tuff.cliKind': 'omp',
+          'tuff.conversationId': 'conv-home-88'
+        }
+      })
+    ]
+    projectionsMap['local-pty-1'] = {
+      address: 'local-pty-1',
+      provider: 'oh-my-pi',
+      nativeSessionId: 'omp-88',
+      filePath: '/tmp/omp-88.jsonl',
+      available: true,
+      truncated: false,
+      updatedAt: 1_700_000_005_000,
+      messages: [
+        { id: 'u1', role: 'user', text: 'Continue in terminal', timestamp: 1_700_000_001_000 }
+      ]
+    }
+
+    const wrapper = mount(HerdrConversationStage, {
+      global: { stubs: COMPONENT_STUBS }
+    })
+    await flushPromises()
+
+    // Local-PTY backend indicator renders cleanly in status bar and composer.
+    const backendPill = wrapper.get('[data-testid="herdr-stage-backend"]')
+    expect(backendPill.attributes('data-backend')).toBe('local-pty')
+    expect(backendPill.text()).toContain('herdr.space.connection.fallback')
+
+    // Linked Home conversation button navigates back to /home/c/<conversationId>.
+    const homeConvBtn = wrapper.get('[data-testid="herdr-stage-open-home-conversation"]')
+    await homeConvBtn.trigger('click')
+    expect(mocks.routerPush).toHaveBeenCalledWith('/home/c/conv-home-88')
+
+    // Instant Chat <-> Terminal switcher toggles view mode in one click.
+    expect(wrapper.find('[data-testid="home-conversation-stream"]').exists()).toBe(true)
+    const modeToggle = wrapper.get('[data-testid="herdr-stage-mode-toggle"]')
+    await modeToggle.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="herdr-stage-terminal-pane"]').exists()).toBe(true)
+    expect(mocks.attach).toHaveBeenCalledWith(
+      'local-pty-1',
+      expect.objectContaining({ cols: 100, rows: 30 })
+    )
+
+    await modeToggle.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="home-conversation-stream"]').exists()).toBe(true)
+    expect(mocks.detachHandle).toHaveBeenCalled()
+  })
 })

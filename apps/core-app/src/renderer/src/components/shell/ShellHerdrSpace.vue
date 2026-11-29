@@ -20,6 +20,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { herdrConversationRoute } from '../../../../shared/app-surface-routes'
+import { isLocalPtyHerdrSession } from '~/modules/herdr/herdr-conversation-adapter'
 import {
   buildHerdrProjectTabTitles,
   buildNewTerminalRequestForGroup,
@@ -184,6 +185,10 @@ function resolveSessionIcon(session: HerdrProjectedSession): string {
 
 function resolveOscState(session: HerdrProjectedSession): HerdrOscState {
   return session.status?.state ?? 'idle'
+}
+
+function isLocalPtySession(session: HerdrProjectedSession): boolean {
+  return isLocalPtyHerdrSession(session)
 }
 
 function statusPillClass(session: HerdrProjectedSession): string {
@@ -792,6 +797,13 @@ const infoRows = computed(() => {
                       aria-hidden="true"
                     />
                     <span class="ShellHerdrSpace-HoverTitle">{{ projectDisplayName(group) }}</span>
+                    <span
+                      v-if="group.hasLocalPty"
+                      class="ShellHerdrSpace-Badge is-local-pty"
+                      data-testid="herdr-group-local-pty-badge"
+                    >
+                      {{ t('herdr.space.connection.fallback') }}
+                    </span>
                     <span class="ShellHerdrSpace-Badge">
                       {{ t('herdr.space.terminalCount', { count: group.sessions.length }) }}
                     </span>
@@ -820,6 +832,13 @@ const infoRows = computed(() => {
                         {{
                           projectSessionTitles(group).get(session.address) || session.displayTitle
                         }}
+                      </span>
+                      <span
+                        v-if="isLocalPtySession(session)"
+                        class="ShellHerdrSpace-Badge is-local-pty"
+                        data-testid="herdr-session-backend-badge"
+                      >
+                        {{ t('herdr.space.connection.fallback') }}
                       </span>
                       <span
                         class="ShellHerdrSpace-StatusPill ShellHerdrSpace-StatusPill--compact"
@@ -1933,6 +1952,11 @@ html[data-live-anim-state='paused'] .ShellHerdrSpace-StatusIcon.is-spin {
   color: var(--tx-text-color-regular);
   font-size: 11px;
   line-height: 1;
+
+  &.is-local-pty {
+    background: var(--tx-color-warning-light-9);
+    color: color-mix(in srgb, var(--tx-color-warning) 45%, var(--tx-text-color-primary));
+  }
 }
 
 .ShellHerdrSpace-HoverHint {

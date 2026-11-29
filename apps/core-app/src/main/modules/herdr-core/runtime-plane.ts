@@ -31,6 +31,7 @@ import type { HerdrResizePayload } from './frame-codec'
 import type { HerdrFramedClient } from './framed-client'
 import type { HerdrDocEvent, HerdrRuntimeStore, HerdrSessionRestartedEvent } from './runtime-store'
 import { HerdrClientError } from './framed-client'
+import { HerdrLocalPtyAdapter } from './local-pty-adapter'
 import { normalizeWireMachine, normalizeWireTerminal } from './runtime-store'
 
 export interface HerdrTerminalWaitRequest {
@@ -69,6 +70,7 @@ export interface HerdrTerminalsApi {
   }) => Promise<HerdrSessionView[]>
   get: (terminal: string) => Promise<HerdrSessionView>
   run: (request: HerdrTerminalRunRequest) => Promise<HerdrSessionView>
+  runLocalPty: (request: HerdrTerminalRunRequest) => Promise<HerdrSessionView>
   send: (request: HerdrTerminalSendRequest) => Promise<HerdrSendResult>
   keys: (request: HerdrTerminalKeysRequest) => Promise<HerdrTerminalKeysResult>
   control: (request: HerdrTerminalControlRequest) => Promise<HerdrTerminalControlResult>
@@ -158,10 +160,14 @@ function computeTimeoutMs(seconds: number | null | undefined, defaultSeconds: nu
   return Math.ceil(effectiveSeconds * 1000) + 10_000
 }
 
+export interface HerdrRuntimePlaneOptions {
+  localPty?: HerdrLocalPtyAdapter
+}
+
 /**
  * Universal main-process service for `herdr-core`.
  * Exposes 5 sibling APIs (`terminals`, `files`, `exec`, `machines`, `docs`)
- * plus P3 pre-reserved slots (`HerdrAcpCapabilityBridge`, `HerdrContentProjector`).
+ * plus unified local-PTY fallback and P3 pre-reserved slots (`HerdrAcpCapabilityBridge`, `HerdrContentProjector`).
  */
 export class HerdrRuntimePlane {
   readonly terminals: HerdrTerminalsApi
@@ -169,27 +175,68 @@ export class HerdrRuntimePlane {
   readonly exec: HerdrExecApi
   readonly machines: HerdrMachinesApi
   readonly docs: HerdrDocsApi
+  readonly localPty: HerdrLocalPtyAdapter
 
   private acpBridge: HerdrAcpCapabilityBridge | null = null
   private readonly projectors = new Map<string, HerdrContentProjector>()
+  private readonly snapshotListeners = new Set<(snapshot: HerdrRuntimeSnapshot) => void>()
+  private readonly upsertListeners = new Set<(payload: HerdrSessionUpsertPayload) => void>()
   private readonly storeDisposers: Array<() => void> = []
+  private localRevision = 0
 
-  constructor(private readonly store: HerdrRuntimeStore) {
+  constructor(
+    private readonly store: HerdrRuntimeStore,
+    options: HerdrRuntimePlaneOptions = {}
+  ) {
+    this.localPty = options.localPty ?? new HerdrLocalPtyAdapter()
+
+    const publishSnapshot = (snapshot: HerdrRuntimeSnapshot): void => {
+      for (const listener of [...this.snapshotListeners]) {
+        listener(snapshot)
+      }
+      for (const projector of this.projectors.values()) {
+        void Promise.resolve(projector.projectSnapshot?.(snapshot)).catch(() => undefined)
+      }
+    }
+
+    const publishUpsert = (payload: HerdrSessionUpsertPayload): void => {
+      for (const listener of [...this.upsertListeners]) {
+        listener(payload)
+      }
+      for (const projector of this.projectors.values()) {
+        void Promise.resolve(projector.projectSession?.(payload)).catch(() => undefined)
+      }
+    }
+
     this.storeDisposers.push(
       this.store.onSnapshotChanged((snapshot) => {
-        for (const projector of this.projectors.values()) {
-          void Promise.resolve(projector.projectSnapshot?.(snapshot)).catch(() => undefined)
-        }
+        publishSnapshot(this.mergeSnapshot(snapshot))
       }),
       this.store.onSessionUpsert((payload) => {
-        for (const projector of this.projectors.values()) {
-          void Promise.resolve(projector.projectSession?.(payload)).catch(() => undefined)
-        }
+        publishUpsert({
+          ...payload,
+          revision: payload.revision + this.localRevision
+        })
       }),
       this.store.onDocChanged((event) => {
         for (const projector of this.projectors.values()) {
           void Promise.resolve(projector.projectDoc?.(event)).catch(() => undefined)
         }
+      }),
+      this.localPty.onSessionUpsert((event) => {
+        this.localRevision += 1
+        const base = this.store.getSnapshot()
+        publishUpsert({
+          revision: base.revision + this.localRevision,
+          seq: base.seq,
+          kind: event.kind,
+          address: event.address,
+          session: event.session
+        })
+      }),
+      this.localPty.onChanged(() => {
+        this.localRevision += 1
+        publishSnapshot(this.getSnapshot())
       })
     )
 
@@ -326,6 +373,9 @@ export class HerdrRuntimePlane {
     const control = async (
       request: HerdrTerminalControlRequest
     ): Promise<HerdrTerminalControlResult> => {
+      if (this.localPty.has(request.terminal)) {
+        return await this.localPty.control(request)
+      }
       const client = this.requireClient()
       switch (request.action) {
         case 'interrupt': {
@@ -384,18 +434,28 @@ export class HerdrRuntimePlane {
 
     this.terminals = {
       list: async (options) => {
-        const client = this.requireClient()
-        const raw = await client.request<{ terminals?: Record<string, unknown>[] }>(
+        const localSessions = this.localPty.listSessions(options)
+        const client = this.store.getClient()
+        if (!client) {
+          if (localSessions.length > 0 || this.localPty.listSessions({ all: true }).length > 0) {
+            return localSessions
+          }
+          this.requireClient()
+        }
+        const raw = await client!.request<{ terminals?: Record<string, unknown>[] }>(
           'terminal.list',
           stripUndefined({
             all: options?.all,
             labels: options?.labels
           })
         )
-        return Array.isArray(raw?.terminals) ? raw.terminals.map(normalizeWireTerminal) : []
+        const remote = Array.isArray(raw?.terminals) ? raw.terminals.map(normalizeWireTerminal) : []
+        return [...remote, ...localSessions]
       },
 
       get: async (terminal) => {
+        const local = this.localPty.get(terminal)
+        if (local) return local
         const client = this.requireClient()
         const raw = await client.request<Record<string, unknown>>('terminal.get', { terminal })
         return normalizeWireTerminal(raw)
@@ -444,7 +504,14 @@ export class HerdrRuntimePlane {
         return session
       },
 
+      runLocalPty: async (request) => {
+        return await this.localPty.run(request)
+      },
+
       send: async (request) => {
+        if (this.localPty.has(request.terminal)) {
+          return this.localPty.send(request)
+        }
         const client = this.requireClient()
         const params = stripUndefined({
           terminal: request.terminal,
@@ -470,6 +537,9 @@ export class HerdrRuntimePlane {
       },
 
       keys: async (request) => {
+        if (this.localPty.has(request.terminal)) {
+          return this.localPty.keys(request)
+        }
         const client = this.requireClient()
         const raw = await client.request<{ turn: number; status?: string | null }>(
           'terminal.keys',
@@ -500,6 +570,9 @@ export class HerdrRuntimePlane {
       keep: (terminal, enabled) => control({ terminal, action: enabled ? 'keep-on' : 'keep-off' }),
 
       label: async (terminal, labels) => {
+        if (this.localPty.has(terminal)) {
+          return this.localPty.label(terminal, labels)
+        }
         const client = this.requireClient()
         const raw = await client.request<Record<string, unknown>>('terminal.label', {
           terminal,
@@ -511,6 +584,9 @@ export class HerdrRuntimePlane {
       },
 
       read: async (request) => {
+        if (this.localPty.has(request.terminal)) {
+          return this.localPty.read(request)
+        }
         const client = this.requireClient()
         const raw = await client.request<{
           text: string
@@ -533,6 +609,9 @@ export class HerdrRuntimePlane {
       },
 
       put: async (request) => {
+        if (this.localPty.has(request.terminal)) {
+          return await this.localPty.put(request)
+        }
         const client = this.requireClient()
         const raw = await client.request<HerdrTerminalPutResult>('terminal.put', {
           terminal: request.terminal,
@@ -560,6 +639,9 @@ export class HerdrRuntimePlane {
       },
 
       attach: async (request, callbacks) => {
+        if (this.localPty.has(request.terminal)) {
+          return this.localPty.attach(request, callbacks)
+        }
         const client = this.requireClient()
         const raw = await client.request<{
           channel: number
@@ -639,24 +721,36 @@ export class HerdrRuntimePlane {
     }
   }
 
+  getSession(address: string): HerdrSessionView | null {
+    return this.localPty.get(address) ?? this.store.getSession(address)
+  }
+
   getSnapshot(): HerdrRuntimeSnapshot {
-    return this.store.getSnapshot()
+    return this.mergeSnapshot(this.store.getSnapshot())
   }
 
-  ensureStarted(request?: HerdrEnsureStartedRequest): Promise<HerdrRuntimeSnapshot> {
-    return this.store.ensureStarted(request)
+  async ensureStarted(request?: HerdrEnsureStartedRequest): Promise<HerdrRuntimeSnapshot> {
+    const base = await this.store.ensureStarted(request)
+    return this.mergeSnapshot(base)
   }
 
-  reconnect(): Promise<HerdrRuntimeSnapshot> {
-    return this.store.reconnect()
+  async reconnect(): Promise<HerdrRuntimeSnapshot> {
+    const base = await this.store.reconnect()
+    return this.mergeSnapshot(base)
   }
 
   onSnapshotChanged(listener: (snapshot: HerdrRuntimeSnapshot) => void): () => void {
-    return this.store.onSnapshotChanged(listener)
+    this.snapshotListeners.add(listener)
+    return () => {
+      this.snapshotListeners.delete(listener)
+    }
   }
 
   onSessionUpsert(listener: (payload: HerdrSessionUpsertPayload) => void): () => void {
-    return this.store.onSessionUpsert(listener)
+    this.upsertListeners.add(listener)
+    return () => {
+      this.upsertListeners.delete(listener)
+    }
   }
 
   onSessionRestarted(listener: (event: HerdrSessionRestartedEvent) => void): () => void {
@@ -696,7 +790,32 @@ export class HerdrRuntimePlane {
       projector.dispose?.()
     }
     this.projectors.clear()
+    this.snapshotListeners.clear()
+    this.upsertListeners.clear()
+    this.localPty.dispose()
     this.acpBridge = null
+  }
+
+  private mergeSnapshot(base: HerdrRuntimeSnapshot): HerdrRuntimeSnapshot {
+    const localSessions = this.localPty.listSessions({ all: true })
+    const effectiveRevision = base.revision + this.localRevision
+    if (localSessions.length === 0) {
+      return effectiveRevision === base.revision ? base : { ...base, revision: effectiveRevision }
+    }
+    const mergedSessions = [...base.sessions, ...localSessions].sort((a, b) => {
+      if (a.state !== b.state) return a.state === 'live' ? -1 : 1
+      return a.createdMs - b.createdMs || a.address.localeCompare(b.address)
+    })
+    const connection =
+      base.connection === 'disconnected' || base.connection === 'unavailable'
+        ? 'fallback-pty'
+        : base.connection
+    return {
+      ...base,
+      revision: effectiveRevision,
+      connection,
+      sessions: mergedSessions
+    }
   }
 
   private requireClient(): HerdrFramedClient {

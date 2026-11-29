@@ -30,12 +30,16 @@ import { migrate } from 'drizzle-orm/libsql/migrator'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as schema from '../../db/schema'
 import {
+  clearExternalCliSessionForConversation,
   forgetLocalAiCliSession,
+  getExternalCliSessionForConversation,
   getLocalAiCliSession,
   getLocalAiCliSessionForConversation,
   listLocalAiCliSessions,
   markLocalAiCliSessionState,
+  normalizeLocalAiCliProviderId,
   touchLocalAiCliSession,
+  upsertConversationExternalCliSession,
   upsertDiscoveredLocalAiCliSessions,
   upsertLocalAiCliSession
 } from './session-store'
@@ -374,5 +378,72 @@ describe('local AI CLI session pointer store', () => {
       'kiro',
       'opencode'
     ])
+  })
+
+  it('normalizes external CLI provider aliases and upserts/queries conversation-scoped sessions cleanly', async () => {
+    expect(normalizeLocalAiCliProviderId('omp')).toBe('oh-my-pi')
+    expect(normalizeLocalAiCliProviderId('omp-cli')).toBe('oh-my-pi')
+    expect(normalizeLocalAiCliProviderId('oh-my-pi')).toBe('oh-my-pi')
+    expect(normalizeLocalAiCliProviderId('claude-cli')).toBe('claude')
+    expect(normalizeLocalAiCliProviderId('claude-code')).toBe('claude')
+    expect(normalizeLocalAiCliProviderId('codex-cli')).toBe('codex')
+    expect(normalizeLocalAiCliProviderId('cursor-agent')).toBe('cursor')
+    expect(normalizeLocalAiCliProviderId('unknown-cli')).toBeNull()
+
+    const ompSession = await upsertConversationExternalCliSession({
+      conversationId: 'conv-omp-1',
+      provider: 'omp',
+      projectRoot: '/projects/repo',
+      nativeSessionId: 'omp-native-1',
+      title: 'Fix auth token refresh'
+    })
+    expect(ompSession.provider).toBe('oh-my-pi')
+    expect(ompSession.conversationId).toBe('conv-omp-1')
+    expect(ompSession.nativeSessionId).toBe('omp-native-1')
+
+    // Provider-filtered lookup matches aliases and rejects mismatched providers.
+    expect((await getExternalCliSessionForConversation('conv-omp-1', 'omp'))?.nativeSessionId).toBe(
+      'omp-native-1'
+    )
+    expect(
+      (await getExternalCliSessionForConversation('conv-omp-1', 'oh-my-pi'))?.nativeSessionId
+    ).toBe('omp-native-1')
+    expect(await getExternalCliSessionForConversation('conv-omp-1', 'codex')).toBeNull()
+
+    // Rotating a conversation to a new nativeSessionId updates safely without UNIQUE conflicts.
+    const rotated = await upsertConversationExternalCliSession({
+      conversationId: 'conv-omp-1',
+      provider: 'omp',
+      projectRoot: '/projects/repo',
+      nativeSessionId: 'omp-native-2',
+      title: 'Ignored overwrite'
+    })
+    expect(rotated.id).toBe(ompSession.id)
+    expect(rotated.nativeSessionId).toBe('omp-native-2')
+    expect(rotated.title).toBe('Fix auth token refresh')
+
+    // Rebinding to an already-existing native row detaches the previous conversation row cleanly.
+    const existingClaude = await upsert({
+      provider: 'claude',
+      projectRoot: '/projects/repo',
+      nativeSessionId: 'claude-existing-1',
+      prompt: 'Claude existing'
+    })
+    const rebound = await upsertConversationExternalCliSession({
+      conversationId: 'conv-omp-1',
+      provider: 'claude',
+      projectRoot: '/projects/repo',
+      nativeSessionId: 'claude-existing-1'
+    })
+    expect(rebound.id).toBe(existingClaude.id)
+    expect(rebound.conversationId).toBe('conv-omp-1')
+    expect((await getExternalCliSessionForConversation('conv-omp-1', 'claude'))?.id).toBe(
+      existingClaude.id
+    )
+
+    // Clearing a tuff-owned binding removes it cleanly.
+    expect(await clearExternalCliSessionForConversation('conv-omp-1')).toBe(true)
+    expect(await getExternalCliSessionForConversation('conv-omp-1')).toBeNull()
+    expect(await clearExternalCliSessionForConversation('conv-omp-1')).toBe(false)
   })
 })

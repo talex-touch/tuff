@@ -31,12 +31,14 @@ import {
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { APP_SURFACE_ROUTES } from '../../../../../shared/app-surface-routes'
+import { APP_SURFACE_ROUTES, conversationRoute } from '../../../../../shared/app-surface-routes'
 import { buildActivityTurns } from '~/modules/conversation/workspace-activity'
 import {
   composeHerdrMessageWithAttachments,
   formatHerdrProviderLabel,
+  getLinkedHomeConversationId,
   herdrProjectionToConversationMessages,
+  isLocalPtyHerdrSession,
   resolveHerdrRunStep
 } from '~/modules/herdr/herdr-conversation-adapter'
 import { groupHerdrSessions } from '~/modules/herdr/herdr-project-groups'
@@ -155,8 +157,21 @@ const viewMode = computed<HerdrStageViewMode>(() => {
   return 'chat'
 })
 
+const isLocalPty = computed(() => isLocalPtyHerdrSession(session.value))
+const linkedConversationId = computed(() => getLinkedHomeConversationId(session.value))
+const backendLabel = computed(() => {
+  if (isLocalPty.value) return t('herdr.space.connection.fallback')
+  return session.value?.machine ? `Herdr · ${session.value.machine}` : 'Herdr'
+})
+
 const providerLabel = computed(() =>
-  formatHerdrProviderLabel(projection.value?.provider ?? session.value?.appName ?? null)
+  formatHerdrProviderLabel(
+    projection.value?.provider ??
+      session.value?.labels?.['tuff.provider'] ??
+      session.value?.labels?.['tuff.cliKind'] ??
+      session.value?.appName ??
+      null
+  )
 )
 const stageTitle = computed(
   () => session.value?.displayTitle || address.value || t('herdr.space.name')
@@ -351,7 +366,7 @@ provide(homeMessageContextKey, {
 
 const composerModel = computed(() => ({
   label: providerLabel.value,
-  scheduler: session.value?.machine ? `Herdr · ${session.value.machine}` : 'Herdr',
+  scheduler: backendLabel.value,
   effort: address.value || undefined
 }))
 
@@ -837,6 +852,15 @@ function navigateHome(): void {
   void router.push(APP_SURFACE_ROUTES.home)
 }
 
+function openLinkedHomeConversation(): void {
+  if (!linkedConversationId.value) return
+  void router.push(conversationRoute(linkedConversationId.value))
+}
+
+function toggleViewMode(): void {
+  setViewMode(viewMode.value === 'chat' ? 'terminal' : 'chat')
+}
+
 async function runFileAiAction(payload: WorkspaceFileAiActionPayload): Promise<boolean> {
   const prompt = payload.prompt.trim()
   if (!prompt) return false
@@ -1176,6 +1200,20 @@ function handleFileAiAction(payload: WorkspaceFileAiActionPayload): void {
           <span>{{ session.machine }}</span>
         </span>
 
+        <span
+          v-else
+          class="HerdrStage-BackendPill"
+          :class="isLocalPty ? 'is-local-pty' : 'is-herdr'"
+          :data-backend="isLocalPty ? 'local-pty' : 'herdr'"
+          data-testid="herdr-stage-backend"
+        >
+          <span
+            :class="isLocalPty ? 'i-ri-terminal-box-line' : 'i-ri-stack-line'"
+            aria-hidden="true"
+          />
+          <span>{{ backendLabel }}</span>
+        </span>
+
         <button
           v-if="compactSessionCwd"
           type="button"
@@ -1199,6 +1237,38 @@ function handleFileAiAction(payload: WorkspaceFileAiActionPayload): void {
           <span class="i-ri-information-line" aria-hidden="true" />
           <span>{{ t('herdr.stage.autoTerminalShort') }}</span>
         </span>
+
+        <button
+          v-if="linkedConversationId"
+          type="button"
+          class="HerdrStage-StatusAction"
+          :title="t('herdr.stage.backToHome')"
+          data-testid="herdr-stage-open-home-conversation"
+          @click="openLinkedHomeConversation"
+        >
+          <span class="i-ri-chat-history-line" aria-hidden="true" />
+          <span>{{ t('herdr.stage.backToHome') }}</span>
+        </button>
+
+        <button
+          type="button"
+          class="HerdrStage-StatusAction"
+          :class="{ 'is-active': viewMode === 'terminal' }"
+          :aria-label="t('herdr.stage.viewModeLabel')"
+          :aria-pressed="viewMode === 'terminal'"
+          data-testid="herdr-stage-mode-toggle"
+          @click="toggleViewMode"
+        >
+          <span
+            :class="viewMode === 'terminal' ? 'i-ri-chat-3-line' : 'i-ri-terminal-line'"
+            aria-hidden="true"
+          />
+          <span>
+            {{
+              viewMode === 'terminal' ? t('herdr.stage.modeChat') : t('herdr.stage.modeTerminal')
+            }}
+          </span>
+        </button>
 
         <span class="HerdrStage-StatusMeta">
           {{ providerLabel }}
@@ -1411,7 +1481,8 @@ function handleFileAiAction(payload: WorkspaceFileAiActionPayload): void {
   font-variant-numeric: tabular-nums;
 }
 
-.HerdrStage-MachinePill {
+.HerdrStage-MachinePill,
+.HerdrStage-BackendPill {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -1424,6 +1495,43 @@ function handleFileAiAction(payload: WorkspaceFileAiActionPayload): void {
   font-size: var(--shell-fs-caption);
   font-weight: 500;
   white-space: nowrap;
+}
+
+.HerdrStage-BackendPill.is-local-pty {
+  background: var(--tx-color-warning-light-9, var(--shell-warning-soft));
+  color: color-mix(in srgb, var(--tx-color-warning) 50%, var(--tx-text-color-primary));
+}
+
+.HerdrStage-StatusAction {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 17px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tx-text-color-secondary);
+  font: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--tx-fill-color-darker);
+    color: var(--tx-text-color-primary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1.5px var(--tx-color-primary);
+  }
+
+  &.is-active {
+    background: var(--tx-fill-color-darker);
+    color: var(--tx-text-color-primary);
+  }
 }
 
 .HerdrStage-StatusIcon {

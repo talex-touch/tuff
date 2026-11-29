@@ -6,9 +6,11 @@ import {
   composeHerdrMessageWithAttachments,
   fileToHerdrBase64,
   formatHerdrProviderLabel,
+  getLinkedHomeConversationId,
   HERDR_ATTACHMENT_TOO_LARGE_CODE,
   HERDR_PUT_MAX_BYTES,
   herdrProjectionToConversationMessages,
+  isLocalPtyHerdrSession,
   resolveHerdrRunStep,
   sanitizeHerdrUploadName,
   summarizeHerdrToolArgs
@@ -202,6 +204,25 @@ describe('herdr-conversation-adapter', () => {
 
   it('formats providers, tool summaries, upload names, base64 payloads, and attachment messages safely', async () => {
     expect(formatHerdrProviderLabel('oh-my-pi')).toBe('Oh-My-Pi')
+    expect(formatHerdrProviderLabel('omp')).toBe('Oh-My-Pi')
+    expect(formatHerdrProviderLabel('opencode')).toBe('OpenCode')
+    expect(formatHerdrProviderLabel('gemini')).toBe('Gemini CLI')
+    expect(formatHerdrProviderLabel('kiro')).toBe('Kiro')
+    expect(formatHerdrProviderLabel('cursor')).toBe('Cursor')
+    expect(isLocalPtyHerdrSession({ address: 'local-pty-1', labels: {} })).toBe(true)
+    expect(isLocalPtyHerdrSession({ address: 't1', labels: { 'tuff.backend': 'local-pty' } })).toBe(
+      true
+    )
+    expect(isLocalPtyHerdrSession({ address: 't1', labels: { 'tuff.backend': 'herdr' } })).toBe(
+      false
+    )
+    expect(getLinkedHomeConversationId({ labels: { 'tuff.conversationId': 'conv-42' } })).toBe(
+      'conv-42'
+    )
+    expect(getLinkedHomeConversationId({ labels: { conversationId: 'conv-legacy' } })).toBe(
+      'conv-legacy'
+    )
+    expect(getLinkedHomeConversationId({ labels: {} })).toBeNull()
     expect(summarizeHerdrToolArgs('{"file_path":"/a/b/c.ts"}')).toBe('/a/b/c.ts')
     expect(sanitizeHerdrUploadName('../evil/dir/photo\u0000.png')).toBe('photo.png')
 

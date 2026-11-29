@@ -26,6 +26,7 @@ import type {
 } from '@talex-touch/utils/transport/sdk/domains/herdr'
 import type { ShellTerminalTab } from '~/modules/layout/useShellTerminal'
 import { useTuffTransport } from '@talex-touch/utils/transport'
+import { defineEvent } from '@talex-touch/utils/transport/event/builder'
 import { createHerdrSdk } from '@talex-touch/utils/transport/sdk/domains/herdr'
 import { computed, getCurrentScope, onScopeDispose, reactive, ref, shallowRef } from 'vue'
 import { isBetaFeatureEnabled } from '../../../../shared/beta-features'
@@ -36,7 +37,49 @@ import {
 import { closeHerdrTabEverywhere } from '~/modules/layout/useShellWorkspaceTabs'
 import { appSetting } from '~/modules/storage/app-storage'
 import { useProjectStore } from '~/stores/projects'
+import { getLinkedHomeConversationId, isLocalPtyHerdrSession } from './herdr-conversation-adapter'
 import { groupHerdrSessions, type HerdrProjectGroup } from './herdr-project-groups'
+
+export { getLinkedHomeConversationId, isLocalPtyHerdrSession }
+
+export type HerdrExternalCliKind =
+  | 'omp'
+  | 'oh-my-pi'
+  | 'claude'
+  | 'codex'
+  | 'opencode'
+  | 'gemini'
+  | 'kiro'
+  | 'cursor'
+  | 'pi'
+
+export interface HerdrLaunchExternalCliRequest {
+  kind: HerdrExternalCliKind | (string & {})
+  cwd?: string
+  nativeSessionId?: string
+  label?: string
+  conversationId?: string
+  title?: string
+  on?: string | null
+  labels?: Record<string, string>
+  cols?: number
+  rows?: number
+}
+
+export interface HerdrLaunchExternalCliResult {
+  address: string
+  mode: 'herdr' | 'local-pty'
+  kind: string
+  provider: string
+  cwd: string
+  nativeSessionId?: string
+  session: HerdrSessionView
+}
+
+export const HERDR_LAUNCH_EXTERNAL_CLI_EVENT = defineEvent('herdr')
+  .module('terminal')
+  .event('launch-cli')
+  .define<HerdrLaunchExternalCliRequest, HerdrLaunchExternalCliResult>()
 
 export interface HerdrProjectedSession extends HerdrSessionView {
   projectId: string | null
@@ -48,6 +91,10 @@ export interface HerdrProjectedSession extends HerdrSessionView {
   locationLabel?: string | null
   /** Effective working directory (`foregroundCwd || cwd`). */
   effectiveCwd?: string
+  /** Runtime backend backing this session (`herdr-core` daemon vs local `node-pty` fallback). */
+  backend?: 'herdr' | 'local-pty'
+  /** Linked Home structured conversation id when launched/handed off from Home. */
+  linkedConversationId?: string | null
 }
 
 export type HerdrTabViewMode = 'structured' | 'terminal'
@@ -270,6 +317,7 @@ export function sortFinishedSessions<T extends HerdrSessionView>(list: readonly 
 
 // Module-level singleton state shared across sidebar, terminal drawer, and settings.
 let sdkInstance: HerdrSdk | null = null
+let transportInstance: ReturnType<typeof useTuffTransport> | null = null
 const snapshot = shallowRef<HerdrRuntimeSnapshot | null>(null)
 const loading = ref(true)
 const error = ref<string | null>(null)
@@ -294,9 +342,16 @@ let unsubSnapshot: (() => void) | null = null
 let unsubUpsert: (() => void) | null = null
 let unsubProjection: (() => void) | null = null
 
+function getTransport(): ReturnType<typeof useTuffTransport> {
+  if (!transportInstance) {
+    transportInstance = useTuffTransport()
+  }
+  return transportInstance
+}
+
 function getSdk(): HerdrSdk {
   if (!sdkInstance) {
-    sdkInstance = createHerdrSdk(useTuffTransport())
+    sdkInstance = createHerdrSdk(getTransport())
   }
   return sdkInstance
 }
@@ -406,13 +461,14 @@ function applySnapshot(next: HerdrRuntimeSnapshot): void {
 
 function upsertSessionLocally(session: HerdrSessionView): void {
   const current = snapshot.value
+  const isLocalPty = isLocalPtyHerdrSession(session)
   if (!current) {
     snapshot.value = {
       revision: 0,
       seq: 0,
       enabled: isBetaFeatureEnabled(appSetting, 'herdrRuntime'),
-      connection: 'connected',
-      ownership: 'external',
+      connection: isLocalPty ? 'fallback-pty' : 'connected',
+      ownership: isLocalPty ? 'none' : 'external',
       socketPath: null,
       session: appSetting?.herdrCore?.session || 'default',
       binaryPath: null,
@@ -492,12 +548,13 @@ function applySessionUpsert(payload: HerdrSessionUpsertPayload): void {
     }
   } else {
     if (payload.kind === 'removed') return
+    const isLocalPty = isLocalPtyHerdrSession(payload.session)
     snapshot.value = {
       revision: payload.revision,
       seq: payload.seq,
       enabled: isBetaFeatureEnabled(appSetting, 'herdrRuntime'),
-      connection: 'connected',
-      ownership: 'external',
+      connection: isLocalPty ? 'fallback-pty' : 'connected',
+      ownership: isLocalPty ? 'none' : 'external',
       socketPath: null,
       session: appSetting?.herdrCore?.session || 'default',
       binaryPath: null,
@@ -837,6 +894,7 @@ export function __resetHerdrRuntimeForTesting(): void {
   }
   teardownSubscriptions()
   sdkInstance = null
+  transportInstance = null
   snapshot.value = null
   loading.value = true
   error.value = null
@@ -887,6 +945,8 @@ export function useHerdrRuntime(options: { subscribe?: boolean } = {}) {
       const appName = resolveHerdrSessionApp(session)
       const locationLabel = resolveHerdrSessionLocation(session, matched.projectName)
       const effectiveCwd = session.foregroundCwd || session.cwd || ''
+      const backend = isLocalPtyHerdrSession(session) ? 'local-pty' : 'herdr'
+      const linkedConversationId = getLinkedHomeConversationId(session)
       return {
         ...session,
         projectId: matched.projectId,
@@ -894,7 +954,9 @@ export function useHerdrRuntime(options: { subscribe?: boolean } = {}) {
         displayTitle: resolveHerdrSessionTitle(session, matched.projectName),
         appName,
         locationLabel,
-        effectiveCwd
+        effectiveCwd,
+        backend,
+        linkedConversationId
       }
     })
   })
@@ -982,6 +1044,16 @@ export function useHerdrRuntime(options: { subscribe?: boolean } = {}) {
     const session = await getSdk().run(request)
     upsertSessionLocally(session)
     return session
+  }
+
+  async function launchExternalCli(
+    request: HerdrLaunchExternalCliRequest
+  ): Promise<HerdrLaunchExternalCliResult> {
+    const result = await getTransport().send(HERDR_LAUNCH_EXTERNAL_CLI_EVENT, request)
+    if (result?.session) {
+      upsertSessionLocally(result.session)
+    }
+    return result
   }
 
   async function send(
@@ -1167,6 +1239,7 @@ export function useHerdrRuntime(options: { subscribe?: boolean } = {}) {
     ensureStarted,
     reconnect,
     run,
+    launchExternalCli,
     send,
     keys,
     put,

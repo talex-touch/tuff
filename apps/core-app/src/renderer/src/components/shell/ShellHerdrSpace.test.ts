@@ -599,4 +599,38 @@ describe('ShellHerdrSpace', () => {
     await projectRow.find('[data-testid="herdr-menu-interrupt"]').trigger('click')
     expect(mocks.interrupt).toHaveBeenCalledWith('t2')
   })
+
+  it('renders local-pty fallback sessions inside project groups with Local PTY badges when herdr-core is offline', async () => {
+    isConnectedRef.value = false
+    isFallbackRef.value = true
+    liveSessionsRef.value = [
+      makeProjectedSession({
+        address: 'local-pty-1',
+        appName: 'omp',
+        displayTitle: 'OMP · Workspace',
+        effectiveCwd: '/Users/dev/my-app',
+        projectId: 'proj-my-app',
+        projectName: 'my-app',
+        labels: {
+          'tuff.backend': 'local-pty',
+          'tuff.provider': 'oh-my-pi',
+          'tuff.conversationId': 'conv-1'
+        },
+        status: { state: 'idle', app: 'omp' }
+      })
+    ]
+
+    const wrapper = mount(ShellHerdrSpace)
+    expect(wrapper.find('[data-testid="herdr-fallback-hint"]').exists()).toBe(false)
+    const row = wrapper.get('[data-testid="herdr-project-row"]')
+    expect(row.get('[data-testid="herdr-group-local-pty-badge"]').text()).toContain(
+      'herdr.space.connection.fallback'
+    )
+    expect(row.get('[data-testid="herdr-session-backend-badge"]').text()).toContain(
+      'herdr.space.connection.fallback'
+    )
+
+    await row.get('[data-testid="herdr-project-open"]').trigger('click')
+    expect(mocks.routerPush).toHaveBeenCalledWith('/home/herdr/local-pty-1')
+  })
 })
