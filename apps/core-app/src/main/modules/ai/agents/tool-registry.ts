@@ -47,6 +47,11 @@ export interface ToolExecutionContext {
    * mutations then run through the conversation file review lifecycle.
    */
   workspace?: PiWorkspaceAuthority
+  /**
+   * Optional incremental output hook for long-running tools (such as shell execution) so the host
+   * can surface bounded live stdout/stderr updates while the call is still running.
+   */
+  onOutput?: (chunk: string) => void
 }
 
 /**

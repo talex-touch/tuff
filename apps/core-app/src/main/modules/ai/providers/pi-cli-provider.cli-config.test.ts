@@ -295,6 +295,43 @@ describe.each(CLIS)('PiCliProvider routing for $cli', ({ cli, id, origin, schedu
     expect(seenPayloads[0].messages[0]?.role).toBe('system')
     expect(seenPayloads[0].messages[0]?.content).toContain('"type":"tool"')
   })
+
+  it('adapts CLI reasoning plan wire to the reused HTTP endpoint wire', async () => {
+    const { readReasoningPlan, withReasoningPlan } = await import('../reasoning-effort-runtime')
+    const seenOptions: IntelligenceInvokeOptions[] = []
+    resolveCliConfigEndpoint.mockReturnValue({
+      providerId: 'reused-config',
+      modelId: 'office/auto/gpt-6.2-astra',
+      provider: {
+        type: IntelligenceProviderType.CUSTOM,
+        supportsNativeTools: true,
+        chatStream: async function* (
+          _payload: IntelligenceChatPayload,
+          opts: IntelligenceInvokeOptions
+        ) {
+          seenOptions.push(opts)
+          yield { delta: 'ok', done: false } as IntelligenceStreamChunk
+        }
+      } as unknown as IntelligenceProvider
+    })
+    const provider = new PiCliProvider(cliConfig(id, origin), () => false)
+    const plannedOptions = withReasoningPlan(
+      {
+        metadata: { profileId: 'default-pi' },
+        modelPreference: ['magpie/office/auto/gpt-6.2-astra'],
+        reasoningEffort: 'max'
+      } as IntelligenceInvokeOptions,
+      {
+        wire: 'cli-thinking',
+        decision: { requested: 'max', applied: 'max', status: 'applied' }
+      }
+    )
+    await collect(provider.chatStream(PAYLOAD, plannedOptions))
+    expect(readReasoningPlan(seenOptions[0])).toEqual({
+      wire: 'openai-reasoning-effort',
+      decision: { requested: 'max', applied: 'max', status: 'applied' }
+    })
+  })
 })
 
 describe.each(ACP_ONLY_CLIS)(

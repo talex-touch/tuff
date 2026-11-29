@@ -3,12 +3,13 @@ import type { AiSourceItem } from '../../ai-elements/src/types'
 import type { StreamInline, StreamMark } from '../../stream-text/src/types'
 import type { StreamListItem, StreamPart } from './types'
 import { Marked } from 'marked'
+import { cjkEmphasisExtension } from '../../stream-markdown/src/cjk-emphasis-extension'
 import { completeInlineMarkup } from '../../stream-markdown/src/complete-inline-markup'
 import { mathExtension } from '../../stream-markdown/src/math-extension'
 
 // One lexer for every element; it keeps nothing between calls. Math is
 // registered so `$…$` and `$$…$$` are recognised, and handed on whole.
-const markdown = new Marked({ gfm: true }).use(mathExtension())
+const markdown = new Marked({ gfm: true }).use(cjkEmphasisExtension()).use(mathExtension())
 
 /** Inline tokens the element does not render itself: their paragraph is delegated whole. */
 const DELEGATED_INLINE = new Set(['image', 'mathInline', 'html'])

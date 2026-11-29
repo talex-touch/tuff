@@ -538,7 +538,7 @@ onBeforeUnmount(() => {
             <div v-if="toolCall.status === 'done'" ref="resultRef" class="tx-tool-call-card__result">
               <slot name="result" :tool-call="toolCall">
                 <pre v-if="toolCall.output" class="tx-tool-call-card__pre">{{ toolCall.output }}</pre>
-                <div v-else-if="!toolCall.input" class="tx-tool-call-card__empty-result">
+                <div v-else class="tx-tool-call-card__empty-result">
                   {{ emptyResultLabel }}
                 </div>
               </slot>

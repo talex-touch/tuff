@@ -90,6 +90,19 @@ export function createAgentRunStreamMapper(
             { type: 'part', capabilityId, partEvent: { kind: 'tool-input-end', callId, input } }
           ]
         }
+        case 'tool_execution_update': {
+          const callId = asText(payload.toolCallId)
+          if (!callId || payload.partialResult === undefined) return []
+          const output = toolResultText(payload.partialResult, sanitize)
+          if (!output) return []
+          return [
+            {
+              type: 'part',
+              capabilityId,
+              partEvent: { kind: 'tool-output-delta', callId, output }
+            }
+          ]
+        }
         case 'tool_execution_end': {
           const callId = asText(payload.toolCallId)
           const name = asText(payload.toolName)

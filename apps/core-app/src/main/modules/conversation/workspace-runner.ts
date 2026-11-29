@@ -54,6 +54,27 @@ const PERSIST_INTERVAL_MS = 250
 const RECOVERY_CONTINUATION_BYTE_LIMIT = 8 * 1024
 const RECOVERY_TRUNCATION_NOTICE = '\n[truncated]'
 
+function extractToolResultText(result: unknown): string {
+  if (typeof result === 'string') return result
+  if (!result || typeof result !== 'object') return ''
+  if ('content' in result && Array.isArray(result.content)) {
+    return result.content
+      .flatMap((block) =>
+        block &&
+        typeof block === 'object' &&
+        'type' in block &&
+        block.type === 'text' &&
+        'text' in block &&
+        typeof block.text === 'string'
+          ? [block.text]
+          : []
+      )
+      .join('\n')
+  }
+  const safe = sanitizeToolOutputForRuntime(result)
+  return typeof safe === 'string' ? safe : (JSON.stringify(safe) ?? '')
+}
+
 interface SteerHistoryEntry {
   role: 'user' | 'assistant'
   text: string
@@ -1006,6 +1027,9 @@ export class ConversationWorkspaceRunner {
           if (slot.ended) return
           if (run.status === 'pending_approval') {
             slot.pendingApproval = true
+            if (slot.assembler?.suspendOpenToolsForApproval()) {
+              this.snapshot(slot)
+            }
             await this.persist(slot, true)
             await this.service.patchExecution(slot.conversationId, turn.input.id, {
               status: 'pending_approval',
@@ -1046,6 +1070,8 @@ export class ConversationWorkspaceRunner {
     const payload = event.payload ?? {}
     const readString = (key: string): string | undefined =>
       typeof payload[key] === 'string' ? payload[key] : undefined
+    const hadSuspended = slot.assembler.hasApprovalSuspendedTools
+    let needsSnapshot = false
     if (event.type === 'provider_response') {
       const response = providerResponseSchema.safeParse(payload)
       if (response.success) {
@@ -1075,18 +1101,22 @@ export class ConversationWorkspaceRunner {
       ) {
         if (update.type === 'text_delta') {
           slot.assembler.delta(update.delta)
-          this.delta(slot, update.delta)
+          if (hadSuspended && !slot.assembler.hasApprovalSuspendedTools) needsSnapshot = true
+          else this.delta(slot, update.delta)
         } else if (update.type === 'thinking_delta') {
           slot.assembler.part({ kind: 'reasoning-delta', delta: update.delta })
-          this.delta(slot, undefined, update.delta)
+          if (hadSuspended && !slot.assembler.hasApprovalSuspendedTools) needsSnapshot = true
+          else this.delta(slot, undefined, update.delta)
         }
       }
     } else if (event.type === 'text' && typeof payload.delta === 'string') {
       slot.assembler.delta(payload.delta)
-      this.delta(slot, payload.delta)
+      if (hadSuspended && !slot.assembler.hasApprovalSuspendedTools) needsSnapshot = true
+      else this.delta(slot, payload.delta)
     } else if (event.type === 'reasoning' && typeof payload.delta === 'string') {
       slot.assembler.part({ kind: 'reasoning-delta', delta: payload.delta })
-      this.delta(slot, undefined, payload.delta)
+      if (hadSuspended && !slot.assembler.hasApprovalSuspendedTools) needsSnapshot = true
+      else this.delta(slot, undefined, payload.delta)
     } else if (event.type === 'message_end') {
       const message = payload.message
       if (
@@ -1105,28 +1135,19 @@ export class ConversationWorkspaceRunner {
         slot.assembler.part({ kind: 'tool-start', callId: id, name })
         slot.assembler.part({ kind: 'tool-input-end', callId: id, input: payload.args })
       }
+    } else if (event.type === 'tool_execution_update') {
+      const id = readString('toolCallId')
+      if (id && payload.partialResult !== undefined) {
+        const output = extractToolResultText(payload.partialResult)
+        if (output) {
+          slot.assembler.part({ kind: 'tool-output-delta', callId: id, output })
+        }
+      }
     } else if (event.type === 'tool_execution_end') {
       const id = readString('toolCallId'),
         name = readString('toolName')
       if (id && name) {
-        const output =
-          payload.result &&
-          typeof payload.result === 'object' &&
-          'content' in payload.result &&
-          Array.isArray(payload.result.content)
-            ? payload.result.content
-                .flatMap((block) =>
-                  block &&
-                  typeof block === 'object' &&
-                  'type' in block &&
-                  block.type === 'text' &&
-                  'text' in block &&
-                  typeof block.text === 'string'
-                    ? [block.text]
-                    : []
-                )
-                .join('\n')
-            : ''
+        const output = extractToolResultText(payload.result)
         slot.assembler.part({
           kind: 'tool-result',
           callId: id,
@@ -1155,7 +1176,10 @@ export class ConversationWorkspaceRunner {
       this.snapshot(slot)
       return
     }
-    if (event.type !== 'message_update' && event.type !== 'text' && event.type !== 'reasoning')
+    if (
+      needsSnapshot ||
+      (event.type !== 'message_update' && event.type !== 'text' && event.type !== 'reasoning')
+    )
       this.snapshot(slot)
     await this.persist(slot, event.type === 'message_end' || event.type === 'tool_execution_end')
   }
@@ -1237,6 +1261,7 @@ export class ConversationWorkspaceRunner {
       throw new Error('WORKSPACE_RUN_NOT_PENDING')
     if (!approved) return this.pause(request.conversationId)
     slot.pendingApproval = false
+    slot.assembler?.markApprovalResumed()
     await this.service.patchExecution(request.conversationId, slot.turn!.input.id, {
       status: 'running',
       pendingRun: null

@@ -3067,6 +3067,17 @@
       "linesMore": "{count} more lines",
       "linesLess": "Show less"
     },
+    "working": {
+      "working": "Working",
+      "worked": "Worked",
+      "workedFor": "Worked for {duration}",
+      "activeTool": "Running {name}",
+      "pendingTool": "Waiting for approval on {name}",
+      "summaryCommands": "Ran {count} command(s)",
+      "summaryFiles": "Explored {count} file(s)",
+      "summaryTools": "Used {count} tool(s)",
+      "summaryThoughts": "{count} reasoning step(s)"
+    },
     "git": {
       "title": "Git",
       "views": "Git views",

@@ -145,6 +145,40 @@ describe('resolveCliConfigEndpoint', () => {
     expect(resolveCliConfigEndpoint('omp', 'nope/some-model')).toBeNull()
     expect(resolveCliConfigEndpoint('omp', 'gemini-3.8-flash')).toBeNull()
   })
+
+  it('respects per-model api transport and thinking.mode overrides in OMP models.yml', async () => {
+    await writeAt(
+      join(root, 'omp'),
+      'models.yml',
+      [
+        'providers:',
+        '  magpie:',
+        '    baseUrl: https://gateway.example/v1',
+        '    api: openai-completions',
+        '    models:',
+        '      - id: office/auto/gpt-6.2-astra',
+        '        api: openai-responses',
+        '        thinking:',
+        '          efforts: [low, medium, high, xhigh, max]',
+        '          mode: effort',
+        '      - id: office/claude/opus',
+        '        api: anthropic-messages',
+        '        thinking:',
+        '          efforts: [low, medium, high, max]',
+        '          mode: adaptive'
+      ].join('\n')
+    )
+
+    const gpt = resolveCliConfigEndpoint('omp', 'magpie/office/auto/gpt-6.2-astra')
+    expect(gpt?.providerId).toBe('omp-config')
+    expect(gpt?.modelId).toBe('office/auto/gpt-6.2-astra')
+    expect(gpt?.provider).toBeInstanceOf(CliConfigProvider)
+    expect(gpt?.provider.getConfig().metadata?.transport).toBe('responses')
+
+    const claude = resolveCliConfigEndpoint('omp', 'magpie/office/claude/opus')
+    expect(claude?.provider).toBeInstanceOf(AnthropicProvider)
+    expect(claude?.thinkingProtocol).toBe('adaptive')
+  })
 })
 
 describe('withExtraHeaders', () => {

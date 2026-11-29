@@ -7,6 +7,7 @@ import {
   listCodexCliModels,
   listOmpCliModels,
   listPiCliModels,
+  readOmpCliModelCatalog,
   resetCliModelCatalogCache,
   resetPiModelCatalogCache
 } from './pi-model-catalog'
@@ -224,6 +225,58 @@ describe('catalogue value boundary', () => {
     expect(listOmpCliModels()).toEqual(['codex/gpt-5.6-luna'])
     expect(listClaudeCliModels()).toEqual(['opus', 'sonnet', 'haiku'])
     expect(listCodexCliModels()).not.toContain('gpt-5.5\ngpt-4o')
+  })
+
+  it('reads modern OMP thinking.efforts and thinking.mode into the catalog entry', () => {
+    const ompDir = join(agentDir, 'omp-efforts')
+    const { mkdirSync } = require('node:fs')
+    mkdirSync(ompDir, { recursive: true })
+    process.env.TUFF_OMP_AGENT_DIR = ompDir
+    writeFileSync(
+      join(ompDir, 'models.yml'),
+      [
+        'providers:',
+        '  magpie:',
+        '    baseUrl: https://gateway.example/v1',
+        '    models:',
+        '      - id: office/auto/gpt-6.2-astra',
+        '        api: openai-responses',
+        '        contextWindow: 922000',
+        '        reasoning: true',
+        '        thinking:',
+        '          efforts: [low, medium, high, xhigh, max]',
+        '          mode: effort',
+        '      - id: claude-adaptive',
+        '        reasoning: true',
+        '        thinking:',
+        '          efforts: [low, medium, high, max]',
+        '          mode: adaptive'
+      ].join('\n')
+    )
+    resetCliModelCatalogCache()
+
+    const catalog = readOmpCliModelCatalog()
+    expect(catalog.get('magpie/office/auto/gpt-6.2-astra')).toEqual({
+      contextWindow: 922000,
+      reasoning: true,
+      thinkingLevelMap: {
+        low: 'low',
+        medium: 'medium',
+        high: 'high',
+        xhigh: 'xhigh',
+        max: 'max'
+      }
+    })
+    expect(catalog.get('magpie/claude-adaptive')).toEqual({
+      reasoning: true,
+      thinkingProtocol: 'adaptive',
+      thinkingLevelMap: {
+        low: 'low',
+        medium: 'medium',
+        high: 'high',
+        max: 'max'
+      }
+    })
   })
 })
 

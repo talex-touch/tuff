@@ -91,15 +91,21 @@ describe('workflow clipboard and browser tools', () => {
     expect(toolRegistry.getTool('system.exec')?.permissions).toEqual(['system:exec'])
     expect(toolRegistry.getTool('bash')?.permissions).toEqual(['system:exec'])
 
+    const streamed: string[] = []
     const result = await toolRegistry.executeTool(
       'system.exec',
       { command: 'echo "hello tuff"' },
-      { taskId: 'task-shell', agentId: 'agent-workflow' }
+      {
+        taskId: 'task-shell',
+        agentId: 'agent-workflow',
+        onOutput: (chunk) => streamed.push(chunk)
+      }
     )
     expect(result.success).toBe(true)
     const output = result.output as { stdout: string; exitCode: number }
     expect(output.stdout.trim()).toBe('hello tuff')
     expect(output.exitCode).toBe(0)
+    expect(streamed.join('').trim()).toBe('hello tuff')
   })
 
   it('rejects pre-aborted AbortSignal in system.exec without running the command and removes abort listener', async () => {

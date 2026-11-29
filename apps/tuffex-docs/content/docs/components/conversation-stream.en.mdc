@@ -95,6 +95,7 @@ code: |
 
 - The component is generic over `T`: the element type of `items` flows to the `item` slot's scope without casts.
 - At the bottom, new content is followed; once the user scrolls up, the view stays put and shows a scroll-to-bottom button.
+- Bottom-following pauses while a pointer is pressed inside the scroller so live growth does not shift click targets; opening a collapsed disclosure outside a `[data-tx-bounded-scroll]` viewport disengages follow to keep the expanded card in place.
 - `streaming` only drives the button's new-content state; it doesn't decide whether the view sticks.
 - While the stream glides to the bottom on its own (after a send, or a programmatic scroll), the button doesn't show.
 - A prepend keeps the viewport anchored.

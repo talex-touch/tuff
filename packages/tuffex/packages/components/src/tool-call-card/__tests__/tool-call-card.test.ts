@@ -239,4 +239,16 @@ describe('txToolCallCard', () => {
     })
     expect(summarised.find('.tx-tool-call-card__summary').text()).toBe('sleep 10')
   })
+
+  it('still displays emptyResultLabel when a completed call has input but no output', () => {
+    const wrapper = mount(TxToolCallCard, {
+      props: {
+        toolCall: toolCall({ status: 'done', input: '{"command":"true"}', output: '' }),
+        emptyResultLabel: 'No output',
+      },
+    })
+
+    expect(wrapper.find('.tx-tool-call-card__section').text()).toContain('"command":"true"')
+    expect(wrapper.find('.tx-tool-call-card__empty-result').text()).toBe('No output')
+  })
 })

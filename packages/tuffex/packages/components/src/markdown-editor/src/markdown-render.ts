@@ -4,6 +4,7 @@ import type { CalloutToken, MarkdownCalloutTitles } from './markdown-callout'
 import type { MarkdownEditorLabels } from './types'
 import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
+import { cjkEmphasisExtension } from '../../stream-markdown/src/cjk-emphasis-extension'
 import { hasWindow } from '../../../../utils/env'
 import { createMathExtension } from '../../../../utils/markdown-math-syntax'
 import { markdownEmojiText } from './emoji'
@@ -152,7 +153,7 @@ function highlightExtension(): TokenizerAndRendererExtension {
 }
 
 export class MarkdownRenderer {
-  private readonly marked = new Marked({ gfm: true, breaks: true })
+  private readonly marked = new Marked({ gfm: true, breaks: true }).use(cjkEmphasisExtension())
   private readonly html = new Map<string, string>()
   private readonly typeset = new Map<string, string>()
   private linksKey = '{}'

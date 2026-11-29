@@ -17,9 +17,17 @@ vi.mock('vue-i18n', () => ({
 vi.mock('@talex-touch/intelligence-uikit', () => ({
   formatTokenCount: (n: number) => String(n),
   TxAiAssistantTurn: {
-    props: ['segments', 'streaming', 'elementProps'],
+    props: [
+      'segments',
+      'streaming',
+      'elementProps',
+      'groupWork',
+      'workingStartedAt',
+      'workingDurationMs',
+      'workingLabels'
+    ],
     template:
-      '<div data-testid="ai-turn-stub" :data-reveal="elementProps?.reveal" :data-md-reveal="elementProps?.markdownProps?.reveal" />'
+      '<div data-testid="ai-turn-stub" :data-reveal="elementProps?.reveal" :data-md-reveal="elementProps?.markdownProps?.reveal" :data-group-work="String(groupWork)" :data-working-label="workingLabels?.working" />'
   }
 }))
 
@@ -49,6 +57,7 @@ function provideMessageContext() {
       showToolPayload: false,
       payloadFor: ref(null),
       toolCallLabels: {},
+      workingLabels: ref({ working: 'home.working.working' }),
       markdownLabels: ref({}),
       codePartProps: {},
       chartProps: {},
@@ -140,5 +149,7 @@ describe('HomeMessageRow quote card & monochrome AI stream', () => {
     const turn = wrapper.get('[data-testid="ai-turn-stub"]')
     expect(turn.attributes('data-reveal')).toBe('blur')
     expect(turn.attributes('data-md-reveal')).toBe('blur')
+    expect(turn.attributes('data-group-work')).toBe('true')
+    expect(turn.attributes('data-working-label')).toBe('home.working.working')
   })
 })

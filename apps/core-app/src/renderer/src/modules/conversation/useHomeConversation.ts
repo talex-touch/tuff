@@ -565,10 +565,20 @@ export function useHomeConversation(
           }
           break
         }
+        case 'tool-output-delta': {
+          const tool = findToolCall(event.callId)
+          if (tool && (tool.status === 'running' || tool.status === 'pending')) {
+            const next =
+              event.output !== undefined ? event.output : `${tool.logs ?? ''}${event.delta ?? ''}`
+            tool.logs = next || undefined
+          }
+          break
+        }
         case 'tool-result': {
           const tool = findToolCall(event.callId)
           if (tool) {
             tool.status = event.isError ? 'error' : 'done'
+            tool.logs = undefined
             const startedAt = toolStartedAt.get(event.callId)
             if (startedAt !== undefined) {
               tool.durationMs = Date.now() - startedAt

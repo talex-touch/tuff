@@ -413,6 +413,7 @@ export function registerWorkflowTools(capabilities: WorkflowToolCapabilities): v
         }
         stdoutBytes += chunk.byteLength
         stdoutChunks.push(chunk)
+        ctx?.onOutput?.(chunk.toString('utf8'))
       })
 
       child.stderr?.on('data', (chunk: Buffer) => {
@@ -423,6 +424,7 @@ export function registerWorkflowTools(capabilities: WorkflowToolCapabilities): v
         }
         stderrBytes += chunk.byteLength
         stderrChunks.push(chunk)
+        ctx?.onOutput?.(chunk.toString('utf8'))
       })
 
       child.on('error', () => {

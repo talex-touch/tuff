@@ -633,4 +633,55 @@ describe('WorkspaceMessageAssembler durable consumer output', () => {
     })
     expect(parts[3]).toEqual({ type: 'text', text: 'Here is your single-page HTML.' })
   })
+
+  it('suspends open tools on pending_approval, resumes matching callId or settles superseded pre-approval tools, and streams live tool-output-delta', () => {
+    assembler.part({ kind: 'tool-start', callId: 'bash-1', name: 'bash' })
+    assembler.part({ kind: 'tool-input-end', callId: 'bash-1', input: { command: 'ls' } })
+    assembler.part({ kind: 'tool-output-delta', callId: 'bash-1', output: 'line 1\n' })
+    expect(persisted().meta.parts).toEqual([
+      {
+        type: 'tool-call',
+        id: 'bash-1',
+        name: 'bash',
+        status: 'running',
+        input: '{\n  "command": "ls"\n}',
+        logs: 'line 1\n'
+      }
+    ])
+
+    // Run enters pending_approval -> tool stops spinning and moves to pending.
+    expect(assembler.suspendOpenToolsForApproval()).toBe(true)
+    expect(assembler.hasApprovalSuspendedTools).toBe(true)
+    expect(persisted().meta.parts[0]).toMatchObject({ id: 'bash-1', status: 'pending' })
+
+    // User approves and resumed run replans with new text & a different callId -> bash-1 is closed.
+    assembler.markApprovalResumed()
+    assembler.delta('Retrying with refined command.')
+    expect(assembler.hasApprovalSuspendedTools).toBe(false)
+    expect(persisted().meta.parts[0]).toMatchObject({
+      id: 'bash-1',
+      status: 'error',
+      error: 'TOOL_EXECUTION_INTERRUPTED'
+    })
+
+    // Second tool suspends and then replays the exact same callId -> resumes to running, then settles cleanly.
+    assembler.part({ kind: 'tool-start', callId: 'bash-2', name: 'bash' })
+    expect(assembler.suspendOpenToolsForApproval()).toBe(true)
+    assembler.markApprovalResumed()
+    assembler.part({ kind: 'tool-start', callId: 'bash-2', name: 'bash' })
+    expect(assembler.hasApprovalSuspendedTools).toBe(false)
+    assembler.part({ kind: 'tool-output-delta', callId: 'bash-2', delta: 'chunk a\n' })
+    assembler.part({ kind: 'tool-output-delta', callId: 'bash-2', delta: 'chunk b\n' })
+    const runningTool = persisted().meta.parts.find(
+      (part) => part.type === 'tool-call' && part.id === 'bash-2'
+    )
+    expect(runningTool).toMatchObject({ status: 'running', logs: 'chunk a\nchunk b\n' })
+
+    result('bash-2', 'chunk a\nchunk b\n')
+    const settledTool = persisted().meta.parts.find(
+      (part) => part.type === 'tool-call' && part.id === 'bash-2'
+    )
+    expect(settledTool).toMatchObject({ status: 'done', output: 'chunk a\nchunk b\n' })
+    expect((settledTool as { logs?: string }).logs).toBeUndefined()
+  })
 })

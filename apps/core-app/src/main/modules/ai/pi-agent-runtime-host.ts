@@ -1243,14 +1243,68 @@ export class PiAgentRuntimeHost {
       throw createInterruptedToolCallError(request.toolCallId)
     }
 
-    const result = await toolRegistry.executeTool(request.toolId, request.input, {
-      taskId: request.runId,
-      agentId: 'tuff.pi-coordinator',
-      workingDirectory: context.run.cwd,
-      signal: context.controller.signal,
-      errorProjection: 'stable',
-      ...(context.workspace ? { workspace: context.workspace } : {})
-    })
+    const TOOL_LIVE_OUTPUT_LIMIT = 8 * 1024
+    const TOOL_LIVE_OUTPUT_INTERVAL_MS = 120
+    let liveOutputBuffer = ''
+    let liveOutputTimer: NodeJS.Timeout | undefined
+    let liveOutputDirty = false
+    let liveOutputDisposed = false
+
+    const flushLiveOutput = (): void => {
+      if (liveOutputTimer) {
+        clearTimeout(liveOutputTimer)
+        liveOutputTimer = undefined
+      }
+      if (liveOutputDisposed || !liveOutputDirty || !liveOutputBuffer) return
+      liveOutputDirty = false
+      const text = liveOutputBuffer
+      context.pendingEvents = context.pendingEvents.then(async () => {
+        if (liveOutputDisposed || context.controller.signal.aborted) return
+        await this.onEvent?.({
+          runId: request.runId,
+          type: 'tool_execution_update',
+          payload: {
+            toolCallId: request.toolCallId,
+            toolName: request.toolId,
+            args: request.input,
+            partialResult: {
+              content: [{ type: 'text', text }]
+            }
+          }
+        })
+      })
+    }
+
+    const onOutput = (chunk: string): void => {
+      if (!chunk || liveOutputDisposed || context.controller.signal.aborted) return
+      liveOutputBuffer += chunk
+      if (liveOutputBuffer.length > TOOL_LIVE_OUTPUT_LIMIT) {
+        liveOutputBuffer = liveOutputBuffer.slice(-TOOL_LIVE_OUTPUT_LIMIT)
+      }
+      liveOutputDirty = true
+      if (!liveOutputTimer) {
+        liveOutputTimer = setTimeout(flushLiveOutput, TOOL_LIVE_OUTPUT_INTERVAL_MS)
+      }
+    }
+
+    let result: Awaited<ReturnType<typeof toolRegistry.executeTool>>
+    try {
+      result = await toolRegistry.executeTool(request.toolId, request.input, {
+        taskId: request.runId,
+        agentId: 'tuff.pi-coordinator',
+        workingDirectory: context.run.cwd,
+        signal: context.controller.signal,
+        errorProjection: 'stable',
+        ...(context.workspace ? { workspace: context.workspace } : {}),
+        ...(this.onEvent ? { onOutput } : {})
+      })
+    } finally {
+      liveOutputDisposed = true
+      if (liveOutputTimer) {
+        clearTimeout(liveOutputTimer)
+        liveOutputTimer = undefined
+      }
+    }
     if (!result.success) {
       if (result.runtimeControl && result.error) {
         const approvalRequirement = parseApprovalRequirement(result.error)

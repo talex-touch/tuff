@@ -596,9 +596,42 @@ export interface TxAiErrorBlockProps {
   retryLabel?: string
 }
 
+export interface TxAiWorkingLabels {
+  /** Header label while the turn is running without a specific active tool title. */
+  working?: string
+  /** Header label once settled when no duration is known. */
+  worked?: string
+  /** Header label once settled with formatted duration (e.g. `Worked for 36s` / `已工作 36s`). */
+  workedFor?: (duration: string) => string
+  /** Header label while a tool is actively executing (e.g. `Running bash` / `正在调用 bash`). */
+  activeTool?: (name: string) => string
+  /** Header label while a tool is waiting on user approval. */
+  pendingTool?: (name: string) => string
+  /** Collapsed digest formatter for shell/command calls. */
+  summaryCommands?: (count: number) => string
+  /** Collapsed digest formatter for file/search calls. */
+  summaryFiles?: (count: number) => string
+  /** Collapsed digest formatter for other tool calls. */
+  summaryTools?: (count: number) => string
+  /** Collapsed digest formatter when only thinking steps ran. */
+  summaryThoughts?: (count: number) => string
+}
+
 export interface TxAiAssistantTurnProps {
   segments: TxAiSegment[]
   streaming?: boolean
+  /**
+   * Collapses intermediate reasoning, process tool calls, steers, and inter-tool
+   * preambles into a bounded-height Working panel that auto-folds on completion,
+   * leaving the final answer and interactive faces (chart/form/widget) below.
+   */
+  groupWork?: boolean
+  /** Epoch ms when the turn started, used for the live Working elapsed clock. */
+  workingStartedAt?: number
+  /** Settled turn duration in ms, used for the collapsed Working header. */
+  workingDurationMs?: number
+  /** Localized wording for the Working panel header and collapsed digest. */
+  workingLabels?: TxAiWorkingLabels
   elementProps?: Record<string, unknown>
   toolCallProps?: Record<string, unknown>
   /** Optional predicate limiting which calls are handled by the host tool slot. */

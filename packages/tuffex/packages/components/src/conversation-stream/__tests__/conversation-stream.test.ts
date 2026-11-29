@@ -658,4 +658,60 @@ describe('txConversationStream', () => {
 
     expect(wrapper.find('.tx-conversation-stream__spacer').attributes('style')).toBe(spacerBeforeHide)
   })
+
+  it('holds streaming bottom-follow during pointer interaction and disengages when opening a disclosure outside bounded scroll', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mount(TxConversationStream, {
+        props: {
+          items: makeMessages(0, 3),
+          itemKey: (m: Message) => m.id,
+          estimatedItemHeight: 100,
+          streaming: true,
+        },
+        slots: {
+          item: ({ item }: { item: Message }) =>
+            h('div', { class: 'row-body' }, [
+              h('button', { type: 'button', class: 'outside-toggle', 'aria-expanded': 'false' }, item.text),
+              h('div', { 'data-tx-bounded-scroll': 'true' }, [
+                h('button', { type: 'button', class: 'inside-toggle', 'aria-expanded': 'false' }, 'Inner'),
+              ]),
+            ]),
+        },
+      })
+      const control = stubScroller(wrapper, { clientHeight: 400, scrollHeight: 1000 })
+      fireResize(control.element, 400)
+      await nextTick()
+      // Park at the real bottom (scrollHeight - clientHeight = 600) after initial mount flush.
+      ;(control.element as any).scrollTop = 600
+      expect(wrapper.vm.following).toBe(true)
+
+      // Pressing inside a bounded-scroll panel holds auto-follow temporarily without disengaging.
+      await wrapper.find('.inside-toggle').trigger('pointerdown')
+      expect(wrapper.vm.following).toBe(true)
+      control.setScrollHeight(1200)
+      fireResize(wrapper.find('.tx-conversation-stream__item').element, 200)
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(120)
+      // While pointer is held, scrollTop must stay put so the click target does not drift.
+      expect((control.element as any).scrollTop).toBe(600)
+
+      window.dispatchEvent(new Event('pointerup'))
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.vm.following).toBe(true)
+      // Once released past the click window, deferred follow resumes toward the new bottom (800).
+      await vi.advanceTimersByTimeAsync(500)
+      expect((control.element as any).scrollTop).toBeGreaterThan(600)
+
+      // Pressing a collapsed disclosure directly in the stream disengages follow so the expanded card stays visible.
+      await wrapper.find('.outside-toggle').trigger('pointerdown')
+      expect(wrapper.vm.following).toBe(false)
+      window.dispatchEvent(new Event('pointerup'))
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.vm.following).toBe(false)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
 })

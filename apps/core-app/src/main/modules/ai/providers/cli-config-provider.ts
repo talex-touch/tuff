@@ -27,6 +27,8 @@ export interface ReusedEndpoint {
   /** The model id the endpoint expects. */
   modelId: string
   provider: IntelligenceProvider
+  /** Optional thinking protocol declared by the CLI model record (`adaptive` / `legacy`). */
+  thinkingProtocol?: 'adaptive' | 'legacy'
 }
 
 export function resolveCliConfigEndpoint(
@@ -55,7 +57,8 @@ export function resolveCliConfigEndpoint(
     ? {
         providerId: found.config.id,
         modelId: found.modelId,
-        provider: endpointProvider(found.config)
+        provider: endpointProvider(found.config),
+        ...(found.thinkingProtocol ? { thinkingProtocol: found.thinkingProtocol } : {})
       }
     : null
 }
@@ -155,7 +158,11 @@ function buildClaudeEndpointConfig(
 function buildOmpEndpoint(
   modelConfig: Record<string, unknown> | null,
   requestedModel: string
-): { config: IntelligenceProviderConfig; modelId: string } | null {
+): {
+  config: IntelligenceProviderConfig
+  modelId: string
+  thinkingProtocol?: 'adaptive' | 'legacy'
+} | null {
   const providers = modelConfig?.providers
   if (!providers || typeof providers !== 'object') return null
   const slash = requestedModel.indexOf('/')
@@ -164,11 +171,43 @@ function buildOmpEndpoint(
   const modelId = requestedModel.slice(slash + 1)
   const entry = (providers as Record<string, unknown>)[providerKey]
   if (!modelId || !entry || typeof entry !== 'object') return null
-  const { baseUrl, api, apiKey, headers } = entry as Record<string, unknown>
+  const { baseUrl, api, apiKey, headers, models } = entry as Record<string, unknown>
   if (typeof baseUrl !== 'string' || !baseUrl.trim()) return null
-  const rawApi = typeof api === 'string' ? api.trim() : 'openai-completions'
+  const matchedModel = Array.isArray(models)
+    ? models.find(
+        (candidate): candidate is Record<string, unknown> =>
+          Boolean(candidate) &&
+          typeof candidate === 'object' &&
+          !Array.isArray(candidate) &&
+          typeof (candidate as Record<string, unknown>).id === 'string' &&
+          ((candidate as Record<string, unknown>).id as string).trim() === modelId
+      )
+    : undefined
+  const modelApi =
+    matchedModel && typeof matchedModel.api === 'string' && matchedModel.api.trim()
+      ? matchedModel.api.trim()
+      : undefined
+  const rawApi =
+    modelApi || (typeof api === 'string' && api.trim() ? api.trim() : 'openai-completions')
+  let thinkingProtocol: 'adaptive' | 'legacy' | undefined
+  const rawThinking = matchedModel?.thinking
+  if (rawThinking && typeof rawThinking === 'object' && !Array.isArray(rawThinking)) {
+    const mode = (rawThinking as Record<string, unknown>).mode
+    if (typeof mode === 'string') {
+      const normalized = mode.trim().toLowerCase()
+      if (normalized === 'adaptive') thinkingProtocol = 'adaptive'
+      else if (normalized === 'budget') thinkingProtocol = 'legacy'
+    }
+  }
+  if (
+    !thinkingProtocol &&
+    (matchedModel?.thinkingProtocol === 'adaptive' || matchedModel?.thinkingProtocol === 'legacy')
+  ) {
+    thinkingProtocol = matchedModel.thinkingProtocol
+  }
   return {
     modelId,
+    ...(thinkingProtocol ? { thinkingProtocol } : {}),
     config: {
       id: OMP_CONFIG_PROVIDER_ID,
       type:

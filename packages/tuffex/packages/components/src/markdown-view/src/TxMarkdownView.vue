@@ -3,6 +3,7 @@ import type { MarkdownViewProps } from './types'
 import { hasDocument, hasWindow } from '@talex-touch/tuffex-core'
 import { Marked } from 'marked'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { cjkEmphasisExtension } from '../../stream-markdown/src/cjk-emphasis-extension'
 
 defineOptions({
   name: 'TxMarkdownView',
@@ -18,7 +19,7 @@ const props = withDefaults(defineProps<MarkdownViewProps>(), {
 const markedInstance = new Marked({
   gfm: true,
   breaks: true,
-})
+}).use(cjkEmphasisExtension())
 
 const sanitizer = ref<null | ((html: string) => string)>(null)
 const sanitizerReady = ref(false)

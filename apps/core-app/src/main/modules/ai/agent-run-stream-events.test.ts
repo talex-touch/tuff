@@ -32,6 +32,15 @@ describe('createAgentRunStreamMapper', () => {
       { kind: 'tool-input-end', callId: 'c1', input: { path: 'a.txt' } }
     ])
 
+    const updated = run('tool_execution_update', {
+      toolCallId: 'c1',
+      toolName: 'file.read',
+      partialResult: { content: [{ type: 'text', text: 'hel' }] }
+    })
+    expect(updated.map((event) => event.partEvent)).toEqual([
+      { kind: 'tool-output-delta', callId: 'c1', output: 'hel' }
+    ])
+
     const ended = run('tool_execution_end', {
       toolCallId: 'c1',
       toolName: 'file.read',

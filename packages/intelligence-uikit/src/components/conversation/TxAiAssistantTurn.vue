@@ -3,17 +3,19 @@
 import type { FormFieldValue } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 import type { AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
 import type { TxAiAssistantTurnProps, TxAiSegment } from '../../types'
-import { computed, reactive } from 'vue'
+import { computed, reactive, ref, useSlots } from 'vue'
 import { TxChainOfThought } from '@talex-touch/tuffex/chain-of-thought'
 import { TxStreamElement } from '@talex-touch/tuffex/stream-element'
 import { TxToolCallCard } from '@talex-touch/tuffex/tool-call-card'
 import { TxTextMorph } from '@talex-touch/tuffex/text-morph'
 import { TxThinkingOrb } from '@talex-touch/tuffex/thinking-orb'
 import { toolFaceOf } from '../../utils/tool-payload'
+import { formatToolCallOutput, partitionAssistantSegments } from '../../utils/working-segments'
 import TxAiToolChart from '../tool-agent/TxAiToolChart.vue'
 import TxAiToolForm from '../tool-agent/TxAiToolForm.vue'
 import TxAiToolWidget from '../tool-agent/TxAiToolWidget.vue'
 import TxAiTurnFooter from './TxAiTurnFooter.vue'
+import TxAiWorkingPanel from './TxAiWorkingPanel.vue'
 import TxAiErrorBlock from './TxAiErrorBlock.vue'
 import TxAiOpenUI from '../openui/TxAiOpenUI.vue'
 import { splitOpenUIFences } from '../openui/fences'
@@ -22,6 +24,10 @@ import type { OpenUIAction } from '../openui'
 defineOptions({ name: 'TxAiAssistantTurn' })
 const props = withDefaults(defineProps<TxAiAssistantTurnProps>(), {
   streaming: false,
+  groupWork: false,
+  workingStartedAt: undefined,
+  workingDurationMs: undefined,
+  workingLabels: () => ({}),
   elementProps: () => ({}),
   toolCallProps: () => ({}),
   payloadLabel: 'View payload',
@@ -51,22 +57,66 @@ defineSlots<{
   error?: () => unknown
   default?: () => unknown
 }>()
+const slots = useSlots()
 const chainOpen = reactive(new Map<string, boolean>())
 const toolOpen = reactive(new Map<string, boolean>())
+const workingOpen = ref<boolean | undefined>(undefined)
+const workingRowOpen = reactive(new Map<string, boolean>())
 // Parse result envelopes once per update, never repeatedly in a template branch.
 const toolFaces = computed(() => new Map(props.segments.flatMap(segment =>
   segment.kind === 'tool' ? [[segment.id, toolFaceOf(segment.part)] as const] : [],
 )))
+
+function isExternalToolPart(part: AiToolCallPart): boolean {
+  if (slots.tool && (!props.hasToolFace || props.hasToolFace(part))) return true
+  const face = toolFaces.value.get(part.id)
+  return Boolean(face && (face.kind !== 'widget' || props.widgetSandbox))
+}
+
+const partitioned = computed(() => {
+  if (!props.groupWork) {
+    return { workSegments: [] as TxAiSegment[], externalSegments: props.segments, hasActiveWork: false }
+  }
+  return partitionAssistantSegments({
+    segments: props.segments,
+    streaming: props.streaming,
+    isExternalTool: isExternalToolPart,
+  })
+})
+
+const renderedSegments = computed(() => partitioned.value.externalSegments)
+
+function displayToolCall(part: AiToolCallPart): AiToolCallPart {
+  if (part.status !== 'done' || !part.output) return part
+  const formatted = formatToolCallOutput(part.name, part.output)
+  return formatted === part.output ? part : { ...part, output: formatted }
+}
+
 // Prose and ```openui fences, split once per delta. Keys are `segment:index`, so a settled
 // block is never re-mounted by the text that streams in after it.
-const textParts = computed(() => new Map(props.segments.flatMap(segment =>
+const textParts = computed(() => new Map(renderedSegments.value.flatMap(segment =>
   segment.kind === 'text' && props.openui ? [[segment.id, splitOpenUIFences(segment.text)] as const] : [],
 )))
 </script>
 
 <template>
   <div class="tx-ai-turn" :data-motion="motion">
-    <template v-for="segment in segments" :key="segment.id">
+    <TxAiWorkingPanel
+      v-if="partitioned.workSegments.length > 0"
+      class="tx-ai-turn__working"
+      :segments="partitioned.workSegments"
+      :streaming="streaming"
+      :started-at="workingStartedAt"
+      :duration-ms="workingDurationMs"
+      :user-open="workingOpen"
+      :row-open-map="workingRowOpen"
+      :tool-call-props="toolCallProps"
+      :steer-label="steerLabel"
+      :labels="workingLabels"
+      @toggle="workingOpen = $event"
+      @toggle-row="(id, next) => workingRowOpen.set(id, next)"
+    />
+    <template v-for="segment in renderedSegments" :key="segment.id">
       <TxChainOfThought
         v-if="segment.kind === 'reasoning'"
         class="tx-ai-turn__chain"
@@ -150,7 +200,7 @@ const textParts = computed(() => new Map(props.segments.flatMap(segment =>
         v-else
         class="tx-ai-turn__tool"
         v-bind="toolCallProps"
-        :tool-call="segment.part"
+        :tool-call="displayToolCall(segment.part)"
         :user-open="toolOpen.get(segment.id)"
         @toggle="toolOpen.set(segment.id, $event)"
       />

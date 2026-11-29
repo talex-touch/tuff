@@ -43,7 +43,7 @@ import {
   readHostInvokePurpose,
   readSchedulerProfileAuthority
 } from '../intelligence-invoke-purpose'
-import { readReasoningPlan } from '../reasoning-effort-runtime'
+import { readReasoningPlan, withReasoningPlan } from '../reasoning-effort-runtime'
 import { IntelligenceProvider } from '../runtime/base-provider'
 import { foldToolsIntoPrompt } from '../tool-text-protocol'
 import { collectMessageAttachments } from './attachment-spill'
@@ -399,10 +399,29 @@ export class PiCliProvider extends IntelligenceProvider {
       const endpointPayload = endpoint.provider.supportsNativeTools
         ? payload
         : foldToolsIntoPrompt(payload)
-      for await (const chunk of endpoint.provider.chatStream(endpointPayload, {
-        ...options,
-        modelPreference: [endpoint.modelId]
-      })) {
+      const incomingPlan = readReasoningPlan(options)
+      const adaptedPlan =
+        incomingPlan && incomingPlan.decision.applied
+          ? {
+              ...incomingPlan,
+              wire:
+                endpoint.provider.type === IntelligenceProviderType.ANTHROPIC
+                  ? endpoint.thinkingProtocol === 'adaptive' ||
+                    incomingPlan.decision.applied === 'xhigh' ||
+                    incomingPlan.decision.applied === 'max'
+                    ? ('anthropic-adaptive' as const)
+                    : ('anthropic-budget' as const)
+                  : ('openai-reasoning-effort' as const)
+            }
+          : incomingPlan
+      const endpointOptions = withReasoningPlan(
+        {
+          ...options,
+          modelPreference: [endpoint.modelId]
+        },
+        adaptedPlan
+      )
+      for await (const chunk of endpoint.provider.chatStream(endpointPayload, endpointOptions)) {
         yield { ...chunk, provider: endpoint.providerId }
       }
       return
