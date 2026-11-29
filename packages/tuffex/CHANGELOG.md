@@ -1,5 +1,21 @@
 # TouchX UI 更新日志
 
+## [0.9.9] - 2026-11-29
+
+### 📦 组件变动 (Components)
+
+- **更新组件**: `base-surface`, `card`, `choice-card`, `drawer`, `progress-bar`
+
+### ✨ 组件增强
+
+- **确认节拍与动态加固（`TxChoiceCard`）**：新增选项确认节拍动画与可访问性反馈，并在减弱动态效果下平滑降级。
+- **进度条星芒锚点优化（`TxProgressBar`）**：将星芒尖端移至裁切轨道外侧干净锚定，并适配 `prefers-reduced-motion` 降级表现。
+
+### 🐛 组件修复
+
+- **抽屉表面样式优先级修复（`TxDrawer`）**：将内部 `.tx-drawer__surface` 选择器提升为 `.tx-drawer__panel > .tx-drawer__surface`，避免后加载的 `.tx-base-surface { position: relative }` 覆盖 `position: absolute; inset: 0` 导致抽屉背景表面高度塌陷为 0、呈现透明的问题。
+- **GPU 合成层与水波纹稳定性修复（`TxBaseSurface` / `TxCard`）**：优化基础表面合成属性与卡片交互水波纹生命周期清理，提升高刷新率动画下的渲染稳定性。
+
 ## [0.9.8] - 2026-11-28
 
 ### 📦 组件变动 (Components)

@@ -1,8 +1,21 @@
 {
   "$schema": "./components-lifecycle.schema.json",
-  "currentVersion": "0.9.8",
+  "currentVersion": "0.9.9",
   "totalComponents": 197,
   "versions": [
+    {
+      "version": "0.9.9",
+      "date": "2026-11-29",
+      "title": "抽屉表面定位优先级修复、ChoiceCard 确认节拍与 ProgressBar 星芒锚点加固 (TxDrawer Surface Specificity Fix, ChoiceCard Confirm Beat & ProgressBar Sparkle Hardening)",
+      "newComponents": [],
+      "updatedComponents": [
+        "base-surface",
+        "card",
+        "choice-card",
+        "drawer",
+        "progress-bar"
+      ]
+    },
     {
       "version": "0.9.8",
       "date": "2026-11-28",
