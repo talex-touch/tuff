@@ -93,7 +93,7 @@ export interface ExtendedCliRuntimeSession extends CliRuntimeSession {
   getConfigOptions?: () => AcpConfigOption[]
   getModes?: () => AcpSessionModeState | undefined
   getAvailableCommands?: () => CliAvailableCommand[]
-  setConfigOption?: (configId: string, value: string | boolean) => Promise<AcpConfigOption[] | void>
+  setConfigOption?: (configId: string, value: string | boolean) => Promise<AcpConfigOption[]>
   setMode?: (modeId: string) => Promise<void>
   setModel?: (model: string) => Promise<void>
 }

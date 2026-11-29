@@ -165,20 +165,6 @@ function catalogEntry(record: Record<string, unknown>): IntelligenceModelCatalog
   }
   const thinking = record.thinking
   if (isPlainRecord(thinking)) {
-    if (!entry.thinkingLevelMap && Array.isArray(thinking.efforts)) {
-      const map: NonNullable<IntelligenceModelCatalogEntry['thinkingLevelMap']> = {}
-      const validLevels = new Set<string>(CATALOG_THINKING_LEVELS)
-      for (const raw of thinking.efforts) {
-        if (typeof raw !== 'string') continue
-        const normalized = raw.trim().toLowerCase()
-        if (validLevels.has(normalized)) {
-          map[normalized as (typeof CATALOG_THINKING_LEVELS)[number]] = normalized
-        }
-      }
-      if (Object.keys(map).length > 0) {
-        entry.thinkingLevelMap = map
-      }
-    }
     if (!entry.thinkingProtocol && typeof thinking.mode === 'string') {
       const mode = thinking.mode.trim().toLowerCase()
       if (mode === 'adaptive') entry.thinkingProtocol = 'adaptive'
