@@ -1073,22 +1073,35 @@ const resultHoverClass = computed(
 
 const shouldShowResultArea = computed(() => !isUIMode.value && res.value.length > 0)
 
+type CoreBoxCanvasArea = 'logo' | 'input' | 'tags' | 'actions' | 'results' | 'addon' | 'footer'
+
+const isCanvasLayout = computed(() => canvasEnabled.value && !isDivisionBox.value)
+const canvasAreaMap = computed(() => {
+  const map = new Map<string, { x: number; y: number; w: number; h: number; visible?: boolean }>()
+  for (const item of canvasConfig.value.items) {
+    map.set(item.area, item)
+  }
+  return map
+})
+const isCanvasFooterHidden = computed(
+  () => isCanvasLayout.value && canvasAreaMap.value.get('footer')?.visible === false
+)
+
 /**
  * What an action did ("已复制") shows in the footer while the footer is on screen. When it is not,
  * the header's status slot shows it instead, so a ⌘K action is never silent. The footer is off
  * screen when it is not rendered (no result area: a plugin view fills the box, or there are no
- * rows) and when it is parked below the results for an item that hides its hints (a plugin widget,
- * an item hiding every hint). One live region, the wrapper's, announces it wherever it shows:
- * never twice, and not again when it changes place.
+ * rows), when a canvas layout explicitly hides its `footer` area, and when it is parked below the
+ * results for an item that hides its hints (a plugin widget, an item hiding every hint). One live
+ * region, the wrapper's, announces it wherever it shows: never twice, and not again when it
+ * changes place.
  */
 const actionFeedback = useCoreBoxFooterFeedback()
 const footerRef = ref<InstanceType<typeof CoreBoxFooter> | null>(null)
-const footerOnScreen = computed(() => footerRef.value?.onScreen === true)
+const footerOnScreen = computed(
+  () => !isCanvasFooterHidden.value && footerRef.value?.onScreen === true
+)
 const headerActionFeedback = computed(() => (footerOnScreen.value ? null : actionFeedback.value))
-
-type CoreBoxCanvasArea = 'logo' | 'input' | 'tags' | 'actions' | 'results' | 'addon' | 'footer'
-
-const isCanvasLayout = computed(() => canvasEnabled.value && !isDivisionBox.value)
 
 /**
  * Fraction of the results row the list keeps when the preview pane is open; mirrors
@@ -1183,14 +1196,6 @@ useListFlip({
  * default anchoring keeps rows on screen where they are.
  */
 const listFlipEnabled = computed(() => resultTransitionEnabled.value && shouldAnimate())
-
-const canvasAreaMap = computed(() => {
-  const map = new Map<string, { x: number; y: number; w: number; h: number; visible?: boolean }>()
-  for (const item of canvasConfig.value.items) {
-    map.set(item.area, item)
-  }
-  return map
-})
 
 function getCanvasAreaStyle(area: CoreBoxCanvasArea): Record<string, string> | undefined {
   if (!isCanvasLayout.value) {
