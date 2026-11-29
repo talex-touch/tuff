@@ -23,6 +23,7 @@ function cloneDefinition(definition: StoreProviderDefinition): StoreProviderDefi
 }
 
 const ACTIVE_BUILTIN_PROVIDER_IDS = new Set<string>(['tuff-nexus', 'github-releases', 'npm-scope'])
+const STORE_SOURCES_V2_VERSION = 2
 const LEGACY_TALEX_OFFICIAL_URL =
   'https://raw.githubusercontent.com/talex-touch/tuff-official-plugins/main/plugins.json'
 
@@ -59,7 +60,8 @@ function isLegacyPlaceholderToPrune(source: StoreProviderDefinition): boolean {
 
 function normalizeBuiltinSource(
   source: StoreProviderDefinition,
-  baseUrl: string
+  baseUrl: string,
+  options: { enableDefaultCommunitySources?: boolean } = {}
 ): StoreProviderDefinition {
   if (source.id === 'tuff-nexus' && source.isOfficial === true) {
     const runtimeSource = getRuntimeDefaultProvider('tuff-nexus', baseUrl)
@@ -99,6 +101,7 @@ function normalizeBuiltinSource(
         source.description === '从 GitHub 仓库 releases / manifest 中读取插件。'
           ? (runtimeSource?.description ?? source.description)
           : source.description,
+      enabled: options.enableDefaultCommunitySources && shouldUseSearchMode ? true : source.enabled,
       priority:
         source.priority === 80 && !currentUrl ? (runtimeSource?.priority ?? 90) : source.priority,
       outdated: false,
@@ -153,6 +156,10 @@ function normalizeBuiltinSource(
         !source.description || source.description === '基于 NPM 关键字或 scope 的插件发布渠道。'
           ? (runtimeSource?.description ?? source.description)
           : source.description,
+      enabled:
+        options.enableDefaultCommunitySources && nextUrl === DEFAULT_NPM_REGISTRY_URL
+          ? true
+          : source.enabled,
       priority:
         source.priority === 60 && isDefaultRegistryUrl
           ? (runtimeSource?.priority ?? 80)
@@ -184,12 +191,13 @@ function resolveOutdatedFlag(source: StoreProviderDefinition): boolean | undefin
 
 export function normalizeStoreSourceDefinitions(
   sources: StoreProviderDefinition[],
-  baseUrl = getRuntimeNexusBaseUrl()
+  baseUrl = getRuntimeNexusBaseUrl(),
+  options: { enableDefaultCommunitySources?: boolean } = {}
 ): StoreProviderDefinition[] {
   return sources
     .filter((source) => Boolean(source && source.id && source.name))
     .map((source) => {
-      const runtimeSource = normalizeBuiltinSource(source, baseUrl)
+      const runtimeSource = normalizeBuiltinSource(source, baseUrl, options)
 
       return {
         id: runtimeSource.id,
@@ -219,20 +227,21 @@ export function normalizeStoreSourcesPayload(
 ): StoreSourcesPayload {
   const baseUrl = options.baseUrl ?? getRuntimeNexusBaseUrl()
   const storedVersion = typeof payload?.version === 'number' ? payload.version : 0
-  const isUpgradingFromLegacy = storedVersion < STORE_SOURCES_STORAGE_VERSION
+  const isUpgradingFromV1 = storedVersion < STORE_SOURCES_V2_VERSION
+  const isUpgradingDefaultEnabled = storedVersion < STORE_SOURCES_STORAGE_VERSION
   const runtimeDefaults = getRuntimeDefaultProviders(baseUrl)
 
   let workingSources = Array.isArray(payload?.sources)
     ? payload.sources.map((item) => cloneDefinition(item))
     : []
 
-  if (isUpgradingFromLegacy) {
+  if (isUpgradingFromV1) {
     workingSources = workingSources.filter((item) => !isLegacyPlaceholderToPrune(item))
   }
 
   const existingIds = new Set<string>(workingSources.map((item) => item.id))
   const shouldSeedAllDefaults =
-    options.restoreMissingDefaults === true || workingSources.length === 0 || isUpgradingFromLegacy
+    options.restoreMissingDefaults === true || workingSources.length === 0 || isUpgradingFromV1
 
   if (shouldSeedAllDefaults) {
     for (const preset of runtimeDefaults) {
@@ -254,8 +263,10 @@ export function normalizeStoreSourcesPayload(
     workingSources.push(cloneDefinition(runtimeDefaults[0]))
   }
 
-  const normalizedSources = normalizeStoreSourceDefinitions(workingSources, baseUrl)
-  if (isUpgradingFromLegacy) {
+  const normalizedSources = normalizeStoreSourceDefinitions(workingSources, baseUrl, {
+    enableDefaultCommunitySources: isUpgradingDefaultEnabled
+  })
+  if (isUpgradingFromV1) {
     normalizedSources.sort((a, b) => {
       const aOutdated = a.outdated ? 1 : 0
       const bOutdated = b.outdated ? 1 : 0

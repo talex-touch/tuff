@@ -100,9 +100,9 @@ describe('StoreSourceEditor default channels & interactions', () => {
     const wrapper = mountEditor(defaults)
 
     const switches = wrapper.findAll('button.stub-switch')
-    expect(storageMock.sources[1]?.enabled).toBe(false)
-    await switches[1]!.trigger('click')
     expect(storageMock.sources[1]?.enabled).toBe(true)
+    await switches[1]!.trigger('click')
+    expect(storageMock.sources[1]?.enabled).toBe(false)
   })
 
   it('shows Restore defaults button when a built-in channel is removed and restores it', async () => {

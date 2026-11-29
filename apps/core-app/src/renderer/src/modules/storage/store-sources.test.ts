@@ -26,13 +26,13 @@ describe('store-sources normalization and migration', () => {
     const github = result.sources.find((s) => s.id === 'github-releases')!
     expect(github.name).toBe('GitHub')
     expect(github.url).toBe(DEFAULT_GITHUB_STORE_URL)
-    expect(github.enabled).toBe(false)
+    expect(github.enabled).toBe(true)
     expect(github.config?.mode).toBe('search')
 
     const npm = result.sources.find((s) => s.id === 'npm-scope')!
     expect(npm.name).toBe('NPM Registry')
     expect(npm.url).toBe(DEFAULT_NPM_REGISTRY_URL)
-    expect(npm.enabled).toBe(false)
+    expect(npm.enabled).toBe(true)
     expect(npm.config?.registryUrl).toBe(DEFAULT_NPM_REGISTRY_URL)
     expect(npm.config?.keywords).toEqual(['tuff-plugin', 'talex-touch-plugin'])
   })
@@ -125,12 +125,14 @@ describe('store-sources normalization and migration', () => {
     const github = migrated.sources[1]!
     expect(github.name).toBe('GitHub')
     expect(github.url).toBe(DEFAULT_GITHUB_STORE_URL)
+    expect(github.enabled).toBe(true)
     expect(github.outdated).toBe(false)
     expect(github.priority).toBe(90)
 
     const npm = migrated.sources[2]!
     expect(npm.name).toBe('NPM Registry')
     expect(npm.url).toBe(DEFAULT_NPM_REGISTRY_URL)
+    expect(npm.enabled).toBe(true)
     expect(npm.outdated).toBe(false)
     expect(npm.priority).toBe(80)
   })
@@ -240,5 +242,77 @@ describe('store-sources normalization and migration', () => {
       'github-releases',
       'npm-scope'
     ])
+    expect(restored.sources.every((s) => s.enabled)).toBe(true)
+  })
+
+  it('upgrades v2 default community sources to enabled while keeping custom order, deletions, and custom disabled mirrors', () => {
+    const v2Payload = {
+      version: 2,
+      sources: [
+        {
+          id: 'npm-scope',
+          name: 'NPM Registry',
+          type: 'npmPackage' as const,
+          url: DEFAULT_NPM_REGISTRY_URL,
+          config: {
+            registryUrl: DEFAULT_NPM_REGISTRY_URL,
+            keyword: 'tuff-plugin',
+            keywords: ['tuff-plugin', 'talex-touch-plugin']
+          },
+          enabled: false,
+          priority: 80
+        },
+        {
+          id: 'tuff-nexus',
+          name: 'Tuff Nexus',
+          type: 'tpexApi' as const,
+          url: 'https://tuff.tagzxia.com',
+          enabled: true,
+          priority: 110,
+          isOfficial: true,
+          readOnly: true
+        }
+      ]
+    }
+
+    const upgraded = normalizeStoreSourcesPayload(v2Payload, {
+      ensureDefaults: true,
+      baseUrl: 'https://tuff.tagzxia.com'
+    })
+
+    expect(upgraded.version).toBe(STORE_SOURCES_STORAGE_VERSION)
+    // Preserves v2 user ordering and does not re-seed deleted github-releases.
+    expect(upgraded.sources.map((s) => s.id)).toEqual(['npm-scope', 'tuff-nexus'])
+    expect(upgraded.sources[0]?.enabled).toBe(true)
+
+    // Once on v3, turning a default community source off is respected across future boots.
+    const disabledOnV3 = normalizeStoreSourcesPayload(
+      {
+        version: STORE_SOURCES_STORAGE_VERSION,
+        sources: upgraded.sources.map((s) => (s.id === 'npm-scope' ? { ...s, enabled: false } : s))
+      },
+      { ensureDefaults: true, baseUrl: 'https://tuff.tagzxia.com' }
+    )
+    expect(disabledOnV3.sources.find((s) => s.id === 'npm-scope')?.enabled).toBe(false)
+
+    // Custom mirror URLs that were disabled on v2 remain disabled during v2 -> v3 migration.
+    const customMirrorV2 = normalizeStoreSourcesPayload(
+      {
+        version: 2,
+        sources: [
+          {
+            id: 'npm-scope',
+            name: 'Disabled Mirror',
+            type: 'npmPackage',
+            url: 'https://registry.npmmirror.com',
+            config: { registryUrl: 'https://registry.npmmirror.com', keyword: 'tuff-plugin' },
+            enabled: false,
+            priority: 80
+          }
+        ]
+      },
+      { ensureDefaults: true, baseUrl: 'https://tuff.tagzxia.com' }
+    )
+    expect(customMirrorV2.sources.find((s) => s.id === 'npm-scope')?.enabled).toBe(false)
   })
 })

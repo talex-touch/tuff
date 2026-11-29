@@ -802,13 +802,17 @@ describe('npm plugin contract', () => {
 
   describe('unified providers and store constants', () => {
     it('aligns DEFAULT_STORE_PROVIDERS npm-scope defaults with canonical keyword and registry URL', () => {
+      expect(DEFAULT_STORE_PROVIDERS.every(provider => provider.enabled)).toBe(true)
+
       const npmSource = DEFAULT_STORE_PROVIDERS.find(provider => provider.id === 'npm-scope')
       expect(npmSource).toBeDefined()
+      expect(npmSource?.enabled).toBe(true)
       expect(npmSource?.url).toBe(DEFAULT_NPM_REGISTRY_URL)
       expect(npmSource?.config?.registryUrl).toBe(DEFAULT_NPM_REGISTRY_URL)
       expect(npmSource?.config?.keyword).toBe(NPM_PLUGIN_CANONICAL_KEYWORD)
 
       const customProviders = createDefaultStoreProviders('https://nexus.example.test')
+      expect(customProviders.every(provider => provider.enabled)).toBe(true)
       const customNpmSource = customProviders.find(provider => provider.id === 'npm-scope')
       expect(customNpmSource?.url).toBe(DEFAULT_NPM_REGISTRY_URL)
       expect(customNpmSource?.config?.keyword).toBe('tuff-plugin')
