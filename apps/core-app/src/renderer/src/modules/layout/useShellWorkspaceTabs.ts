@@ -43,6 +43,7 @@ interface BrowserTabScopeBinding {
 
 interface PersistedWorkspaceTabs {
   lastScope?: string
+  hasExplicitScope?: boolean
   spaceTabs?: Record<string, SpaceWorkspaceTab[]>
   browserTabBindings?: Record<string, BrowserTabScopeBinding>
 }
@@ -119,11 +120,13 @@ function isValidPersistedTab(candidate: unknown, spaceKey: string): candidate is
 
 function loadPersistedState(): {
   lastScope: string
+  hasExplicitScope: boolean
   spaceTabs: Record<string, SpaceWorkspaceTab[]>
   browserTabBindings: Record<string, BrowserTabScopeBinding>
 } {
   const fallback = {
     lastScope: TEMPORARY_SPACE_KEY,
+    hasExplicitScope: false,
     spaceTabs: {} as Record<string, SpaceWorkspaceTab[]>,
     browserTabBindings: {} as Record<string, BrowserTabScopeBinding>
   }
@@ -202,8 +205,12 @@ function loadPersistedState(): {
       typeof parsed.lastScope === 'string' && isSpaceScopeKey(parsed.lastScope)
         ? parsed.lastScope
         : TEMPORARY_SPACE_KEY
+    const hasExplicitScope =
+      typeof parsed.hasExplicitScope === 'boolean'
+        ? parsed.hasExplicitScope
+        : lastScope !== TEMPORARY_SPACE_KEY
 
-    return { lastScope, spaceTabs, browserTabBindings }
+    return { lastScope, hasExplicitScope, spaceTabs, browserTabBindings }
   } catch {
     return fallback
   }
@@ -211,6 +218,7 @@ function loadPersistedState(): {
 
 const initial = loadPersistedState()
 const lastWorkspaceScope = ref<string>(initial.lastScope)
+const hasExplicitWorkspaceScope = ref<boolean>(initial.hasExplicitScope)
 const spaceTabsMap = ref<Record<string, SpaceWorkspaceTab[]>>(initial.spaceTabs)
 const browserTabBindings = ref<Record<string, BrowserTabScopeBinding>>(initial.browserTabBindings)
 /** In-memory per-project memory of dismissed Herdr tabs so closing a tab hides it without killing the terminal. */
@@ -223,6 +231,7 @@ function persistState(): void {
   try {
     const payload: PersistedWorkspaceTabs = {
       lastScope: lastWorkspaceScope.value,
+      hasExplicitScope: hasExplicitWorkspaceScope.value,
       spaceTabs: spaceTabsMap.value,
       browserTabBindings: browserTabBindings.value
     }
@@ -243,17 +252,31 @@ function setSpaceList(spaceKey: string, tabs: SpaceWorkspaceTab[]): void {
   persistState()
 }
 
-export function setLastWorkspaceScope(scopeKey: string): void {
+export function setLastWorkspaceScope(
+  scopeKey: string,
+  options: { explicit?: boolean } = {}
+): void {
   if (!isSpaceScopeKey(scopeKey)) return
-  if (lastWorkspaceScope.value === scopeKey) return
+  const markExplicit = options.explicit ?? true
+  const scopeChanged = lastWorkspaceScope.value !== scopeKey
+  const explicitChanged = markExplicit && !hasExplicitWorkspaceScope.value
+  if (!scopeChanged && !explicitChanged) return
   lastWorkspaceScope.value = scopeKey
+  if (markExplicit) {
+    hasExplicitWorkspaceScope.value = true
+  } else if (scopeChanged && scopeKey === TEMPORARY_SPACE_KEY) {
+    hasExplicitWorkspaceScope.value = false
+  }
   persistState()
 }
 
 export function resolvePreferredSpaceKey(activeProjectId?: string | null): string {
   if (isSpaceScopeKey(lastWorkspaceScope.value)) {
+    // Only fall back to the active project when Temporary Space is the implicit default;
+    // an explicit Temporary Space selection stays pinned even while activeProjectId is still set.
     if (
       lastWorkspaceScope.value === TEMPORARY_SPACE_KEY &&
+      !hasExplicitWorkspaceScope.value &&
       typeof activeProjectId === 'string' &&
       activeProjectId.trim()
     ) {
@@ -758,6 +781,7 @@ export function reorderSpaceTab(
 
 export function resetShellWorkspaceTabsForTests(): void {
   lastWorkspaceScope.value = TEMPORARY_SPACE_KEY
+  hasExplicitWorkspaceScope.value = false
   spaceTabsMap.value = {}
   browserTabBindings.value = {}
   dismissedHerdrTabsByScope.value = {}

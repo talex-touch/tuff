@@ -216,9 +216,20 @@ describe('useShellWorkspaceTabs', () => {
     setLastWorkspaceScope(BROWSER_SCOPE_KEY)
     expect(lastWorkspaceScope.value).toBe(TEMPORARY_SPACE_KEY)
 
+    // Automatic sync of default Temporary Space must not disable the activeProjectId fallback.
+    setLastWorkspaceScope(TEMPORARY_SPACE_KEY, { explicit: false })
+    expect(resolvePreferredSpaceKey('proj-active')).toBe('space:project:proj-active')
+
     const projectScope = projectSpaceKey('proj-pinned')
     setLastWorkspaceScope(projectScope)
     expect(lastWorkspaceScope.value).toBe(projectScope)
     expect(resolvePreferredSpaceKey('proj-other')).toBe(projectScope)
+
+    // Explicit Temporary Space selection must not be overridden by a lingering activeProjectId,
+    // and subsequent automatic sync of Temporary Space keeps the explicit flag intact.
+    setLastWorkspaceScope(TEMPORARY_SPACE_KEY)
+    setLastWorkspaceScope(TEMPORARY_SPACE_KEY, { explicit: false })
+    expect(lastWorkspaceScope.value).toBe(TEMPORARY_SPACE_KEY)
+    expect(resolvePreferredSpaceKey('proj-active')).toBe(TEMPORARY_SPACE_KEY)
   })
 })

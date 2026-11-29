@@ -62,6 +62,7 @@ import {
   spaceBrowserTabId,
   syncBrowserTabsWithSpaces,
   syncHerdrProjectTabs,
+  TEMPORARY_SPACE_KEY,
   useShellWorkspaceTabs,
   type SpaceWorkspaceTab
 } from '~/modules/layout/useShellWorkspaceTabs'
@@ -145,7 +146,8 @@ const tablistRef = ref<HTMLElement | null>(null)
 const tabElements = new Map<string, HTMLElement>()
 const closingDeprecatedIds = new Set<string>()
 const observedBrowserTabIds = new Set<string>()
-let closingSpaceBrowserTabCount = 0
+let hasObservedInitialBrowserSnapshot = false
+const closingSpaceBrowserTabCount = ref(0)
 const canScrollLeft = ref(false)
 const canScrollRight = ref(false)
 const activePill = ref({ left: 0, top: 0, width: 0, height: 0, visible: false })
@@ -153,6 +155,7 @@ const activePillAnimated = ref(false)
 let tablistResizeObserver: ResizeObserver | null = null
 let activePillRaf = 0
 let lastObservedRoutePath = ''
+let lastObservedActiveProjectId: string | null = null
 let userSelectionSeq = 0
 const tabMenuTargetId = ref('')
 const draggedTabId = ref<string | null>(null)
@@ -165,7 +168,8 @@ const onHerdrRoute = computed(() => route.path.startsWith('/home/herdr/'))
 const onHomeBlankRoute = computed(() => route.path === APP_SURFACE_ROUTES.home)
 const onHomeRoute = computed(() => onHomeBlankRoute.value || onHomeConversationRoute.value)
 const onUnfocusedShellRoute = computed(
-  () => route.path === '/store' || route.path.startsWith('/setting')
+  () =>
+    route.path === '/store' || route.path.startsWith('/store/') || route.path.startsWith('/setting')
 )
 
 const activeStageActions = computed(() => {
@@ -519,6 +523,7 @@ function openAddTabMenu(): void {
 
 async function openSpaceConversationDraft(spaceKey: string): Promise<void> {
   addTabMenuOpen.value = false
+  userSelectionSeq += 1
   setLastWorkspaceScope(spaceKey)
   ensureDraftTab(spaceKey)
   projectStore?.beginConversation(projectIdFromSpaceKey(spaceKey))
@@ -528,6 +533,7 @@ async function openSpaceConversationDraft(spaceKey: string): Promise<void> {
 async function openSpaceWebTab(spaceKey: string, url?: string): Promise<void> {
   addTabMenuOpen.value = false
   if (!state.value) return
+  userSelectionSeq += 1
   await runInBrowser(async () => {
     const next = await sdk.createTab(url)
     const createdTabId = next.createdTabId || next.activeTabId
@@ -542,6 +548,7 @@ async function openSpaceWebTab(spaceKey: string, url?: string): Promise<void> {
 async function openNewHerdrSession(): Promise<void> {
   addTabMenuOpen.value = false
   if (creatingHerdrSession.value || !herdr.isConnected.value) return
+  userSelectionSeq += 1
   creatingHerdrSession.value = true
   try {
     const targetGroup = displayedHerdrGroup.value
@@ -563,6 +570,7 @@ async function openNewHerdrSession(): Promise<void> {
 
 async function reopenHerdrSession(address: string): Promise<void> {
   addTabMenuOpen.value = false
+  userSelectionSeq += 1
   const targetGroup = displayedHerdrGroup.value
   const targetScope = targetGroup ? herdrProjectSpaceKey(targetGroup.key) : displayedScopeKey.value
   setLastWorkspaceScope(targetScope)
@@ -693,6 +701,7 @@ async function closeStripTab(tab: StripTab): Promise<void> {
 
   if (tab.kind === 'browser' && tab.browserTab) {
     const startRoutePath = route.path
+    const startSelectionSeq = userSelectionSeq
     const browserTabId = tab.browserTab.id
     const currentList = getSpaceTabs(scope)
     const closingIndex = currentList.findIndex((item) => item.id === tab.id)
@@ -701,17 +710,18 @@ async function closeStripTab(tab: StripTab): Promise<void> {
         ? (currentList[closingIndex + 1] ?? currentList[closingIndex - 1] ?? null)
         : null
 
-    closingSpaceBrowserTabCount += 1
+    closingSpaceBrowserTabCount.value += 1
     let accepted = false
     try {
       accepted = await command(() => sdk.closeTab(browserTabId))
     } finally {
-      closingSpaceBrowserTabCount = Math.max(0, closingSpaceBrowserTabCount - 1)
+      closingSpaceBrowserTabCount.value = Math.max(0, closingSpaceBrowserTabCount.value - 1)
     }
     if (!accepted) return
 
     const { nextTab } = removeSpaceTab(scope, tab.id)
-    if (!wasActive || route.path !== startRoutePath) return
+    if (!wasActive || route.path !== startRoutePath || userSelectionSeq !== startSelectionSeq)
+      return
 
     const remaining = getSpaceTabs(scope)
     const resolvedNext =
@@ -920,7 +930,7 @@ async function selectTabMenuAction(action: BrowserTabMenuAction): Promise<void> 
 
   if (hasBrowserTabsToClose) {
     const runSpaceBulkClose = async (): Promise<BrowserWorkspaceState> => {
-      closingSpaceBrowserTabCount += 1
+      closingSpaceBrowserTabCount.value += 1
       try {
         const currentList = getSpaceTabs(scope)
         const targetIndex = currentList.findIndex((item) => item.id === target.id)
@@ -956,7 +966,7 @@ async function selectTabMenuAction(action: BrowserTabMenuAction): Promise<void> 
         }
         return latestState ?? (await sdk.getState())
       } finally {
-        closingSpaceBrowserTabCount = Math.max(0, closingSpaceBrowserTabCount - 1)
+        closingSpaceBrowserTabCount.value = Math.max(0, closingSpaceBrowserTabCount.value - 1)
       }
     }
     await command(runSpaceBulkClose)
@@ -1137,33 +1147,71 @@ watch(
       state.value?.tabs,
       state.value?.activeTabId,
       onBrowserRoute.value,
-      history.conversations.value
+      history.conversations.value,
+      closingSpaceBrowserTabCount.value
     ] as const,
   ([tabs]) => {
     if (!tabs) return
-    const firstSnapshot = observedBrowserTabIds.size === 0
     const liveIds = new Set(tabs.map((tab) => tab.id))
-    let removedAny = false
-    for (const id of observedBrowserTabIds) {
-      if (!liveIds.has(id)) removedAny = true
-    }
 
     syncBrowserTabsWithSpaces(tabs, resolveConversationSpace)
 
-    if (onBrowserRoute.value && closingSpaceBrowserTabCount === 0) {
+    // While a Space browser tab close is in flight, leave `observedBrowserTabIds` and initial
+    // snapshot state untouched so tabs arriving during the close stay pending until the reactive
+    // `closingSpaceBrowserTabCount` returns to 0 and re-triggers adoption.
+    if (closingSpaceBrowserTabCount.value === 0) {
+      const firstSnapshot = !hasObservedInitialBrowserSnapshot
+      hasObservedInitialBrowserSnapshot = true
+      let removedAny = false
+      for (const id of observedBrowserTabIds) {
+        if (!liveIds.has(id)) removedAny = true
+      }
+
+      const deferredIds = new Set<string>()
       const active = activeBrowserTab.value
-      if (active && !resolveBrowserTabSpaceKey(active, resolveConversationSpace)) {
-        const isNewlyCreated = !observedBrowserTabIds.has(active.id)
-        if (firstSnapshot || isNewlyCreated || !removedAny) {
-          const targetSpace = resolvePreferredSpaceKey(projectStore?.activeProjectId ?? null)
-          attachBrowserTabToSpace(active.id, targetSpace)
-          setLastWorkspaceScope(targetSpace)
+      const activeBoundSpace = active
+        ? resolveBrowserTabSpaceKey(active, resolveConversationSpace)
+        : null
+      const preferredSpace = resolvePreferredSpaceKey(projectStore?.activeProjectId ?? null)
+      const restoreTargetSpace = onBrowserRoute.value
+        ? (activeBoundSpace ?? preferredSpace)
+        : TEMPORARY_SPACE_KEY
+      const liveTargetSpace = currentLiveScope.value ?? preferredSpace
+      const hasLoadedConversations = history.conversations.value.length > 0
+
+      for (const tab of tabs) {
+        if (isDeprecatedInternalBrowserUrl(tab.url)) continue
+        if (resolveBrowserTabSpaceKey(tab, resolveConversationSpace)) continue
+
+        // Defer conversation-scoped preview tabs until conversation history has loaded so
+        // `syncBrowserTabsWithSpaces` can bind them to their authoritative project Space.
+        const preview = parseBrowserFilePreviewUrl(tab.url)
+        if (preview?.conversationId && !hasLoadedConversations) {
+          deferredIds.add(tab.id)
+          continue
+        }
+
+        const isNewlyCreated = !observedBrowserTabIds.has(tab.id)
+        const isActiveFallback = onBrowserRoute.value && active?.id === tab.id && !removedAny
+
+        if (firstSnapshot) {
+          attachBrowserTabToSpace(tab.id, restoreTargetSpace)
+          if (onBrowserRoute.value && active?.id === tab.id) {
+            setLastWorkspaceScope(restoreTargetSpace, { explicit: false })
+          }
+        } else if (isNewlyCreated || isActiveFallback) {
+          attachBrowserTabToSpace(tab.id, liveTargetSpace)
+          if (onBrowserRoute.value && active?.id === tab.id) {
+            setLastWorkspaceScope(liveTargetSpace, { explicit: false })
+          }
         }
       }
-    }
 
-    observedBrowserTabIds.clear()
-    for (const id of liveIds) observedBrowserTabIds.add(id)
+      observedBrowserTabIds.clear()
+      for (const id of liveIds) {
+        if (!deferredIds.has(id)) observedBrowserTabIds.add(id)
+      }
+    }
 
     for (const tab of tabs) {
       if (!isDeprecatedInternalBrowserUrl(tab.url)) continue
@@ -1202,7 +1250,9 @@ watch(
     liveScope
   ]) => {
     const previousPath = lastObservedRoutePath
+    const previousActiveProjectId = lastObservedActiveProjectId
     lastObservedRoutePath = path
+    lastObservedActiveProjectId = activeProjectId
 
     if (onHerdrRoute.value && herdrAddress) {
       if (routeGroup) {
@@ -1230,12 +1280,16 @@ watch(
     }
     if (onHomeBlankRoute.value) {
       const spaceKey = projectSpaceKey(activeProjectId)
-      setLastWorkspaceScope(spaceKey)
+      const isRouteChangedToHome = previousPath !== '' && previousPath !== path
+      const isProjectClearedOnHome = previousActiveProjectId !== null && activeProjectId === null
+      setLastWorkspaceScope(spaceKey, {
+        explicit: spaceKey !== TEMPORARY_SPACE_KEY || isRouteChangedToHome || isProjectClearedOnHome
+      })
       ensureDraftTab(spaceKey)
       return
     }
     if (liveScope) {
-      setLastWorkspaceScope(liveScope)
+      setLastWorkspaceScope(liveScope, { explicit: false })
     }
     if (displayedGroup && isHerdrSpaceKey(displayedScopeKey.value)) {
       syncHerdrProjectTabs(
@@ -1316,7 +1370,10 @@ onBeforeUnmount(() => {
   tabElements.clear()
   closingDeprecatedIds.clear()
   observedBrowserTabIds.clear()
-  closingSpaceBrowserTabCount = 0
+  hasObservedInitialBrowserSnapshot = false
+  lastObservedRoutePath = ''
+  lastObservedActiveProjectId = null
+  closingSpaceBrowserTabCount.value = 0
   resetTabDrag()
 })
 </script>

@@ -381,27 +381,34 @@ describe('workspace-file-service', () => {
       await fs.symlink(outsideFile, escapeLink)
     }
 
-    // Forked / sibling conversation in Temporary Space (its own directory may not even exist yet).
-    const readFromFork = await readWorkspaceFile({
-      path: docPath,
-      conversationId: 'conv-forked'
-    })
+    // Forked / sibling conversation in Temporary Space (successful lookup returns null / no projectId).
+    const lookupTemporary = async () => null
+    const readFromFork = await readWorkspaceFile(
+      {
+        path: docPath,
+        conversationId: 'conv-forked'
+      },
+      { getConversation: lookupTemporary }
+    )
     expect(readFromFork.kind).toBe('text')
     expect(readFromFork.name).toBe('无名.md')
     expect(readFromFork.text).toContain('星光不动')
 
-    const writtenFromFork = await writeWorkspaceFile({
-      path: docPath,
-      content: '# 无名\n\n扩写后的正文。\n',
-      conversationId: 'conv-forked',
-      expectedMtimeMs: readFromFork.mtimeMs
-    })
+    const writtenFromFork = await writeWorkspaceFile(
+      {
+        path: docPath,
+        content: '# 无名\n\n扩写后的正文。\n',
+        conversationId: 'conv-forked',
+        expectedMtimeMs: readFromFork.mtimeMs
+      },
+      { getConversation: lookupTemporary }
+    )
     expect(writtenFromFork.size).toBeGreaterThan(0)
 
     const openPath = vi.fn(async () => '')
     const openRes = await openWorkspaceFileExternal(
       { path: docPath, conversationId: 'conv-forked' },
-      { openPath, showItemInFolder: vi.fn() }
+      { getConversation: lookupTemporary, openPath, showItemInFolder: vi.fn() }
     )
     expect(openRes).toEqual({ opened: true })
     expect(openPath).toHaveBeenCalledOnce()
@@ -424,7 +431,10 @@ describe('workspace-file-service', () => {
 
     // Escaping tuff-spaces directly or via symlink remains forbidden.
     await expect(
-      readWorkspaceFile({ path: outsideFile, conversationId: 'conv-forked' })
+      readWorkspaceFile(
+        { path: outsideFile, conversationId: 'conv-forked' },
+        { getConversation: lookupTemporary }
+      )
     ).rejects.toThrow('WORKSPACE_FILE_FORBIDDEN')
     await expect(
       readWorkspaceFile(
@@ -434,7 +444,10 @@ describe('workspace-file-service', () => {
     ).rejects.toThrow('WORKSPACE_FILE_FORBIDDEN')
     if (process.platform !== 'win32') {
       await expect(
-        readWorkspaceFile({ path: escapeLink, conversationId: 'conv-forked' })
+        readWorkspaceFile(
+          { path: escapeLink, conversationId: 'conv-forked' },
+          { getConversation: lookupTemporary }
+        )
       ).rejects.toThrow('WORKSPACE_FILE_FORBIDDEN')
     }
 
@@ -448,5 +461,22 @@ describe('workspace-file-service', () => {
         }
       )
     ).rejects.toThrow('WORKSPACE_FILE_FORBIDDEN')
+
+    // A conversation lookup failure must propagate and never fall through to grant tuff-spaces.
+    const failingLookup = async () => {
+      throw new Error('DB_LOOKUP_FAILED')
+    }
+    await expect(
+      readWorkspaceFile(
+        { path: docPath, conversationId: 'conv-project' },
+        { getConversation: failingLookup }
+      )
+    ).rejects.toThrow('DB_LOOKUP_FAILED')
+    await expect(
+      writeWorkspaceFile(
+        { path: docPath, content: 'should-not-write', conversationId: 'conv-project' },
+        { getConversation: failingLookup }
+      )
+    ).rejects.toThrow('DB_LOOKUP_FAILED')
   })
 })
