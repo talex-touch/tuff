@@ -495,6 +495,34 @@ describe('txChoiceCard keyboard', () => {
     expect(() => vi.advanceTimersByTime(400)).not.toThrow()
   })
 
+  it('drops confirmation immediately when the held page is removed or replaced, and reconciles rejected pager clicks', async () => {
+    vi.useFakeTimers()
+    const replaced = mountCard({
+      steps: [start, report],
+      step: 1,
+      onSelect: () => replaced.setProps({ steps: [gridStep(2)], step: 0 }),
+    })
+    optionButtons(replaced)[0]!.click()
+    await nextTick()
+    expect(replaced.find('h3').text()).toBe('Pick one')
+
+    const third = gridStep(2)
+    const rejected = mountCard({
+      steps: [start, report, third],
+      step: 1,
+      onSelect: () => rejected.setProps({ step: 2 }),
+      // Host intentionally ignores update:step from the pager.
+    })
+    optionButtons(rejected)[0]!.click()
+    await nextTick()
+    expect(rejected.find('h3').text()).toBe('Which report?')
+
+    navButtons(rejected).prev.click()
+    await nextTick()
+    await nextTick()
+    expect(rejected.find('h3').text()).toBe('Pick one')
+  })
+
   it('hands focus to the other arrow when the one in use is disabled by the move', async () => {
     const wrapper = mountCard({
       'steps': [start, report],

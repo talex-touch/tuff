@@ -1187,6 +1187,7 @@ watch(
   left: 50%;
   width: clamp(10px, calc(var(--tx-progress-height, 5px) + 3px), 16px);
   height: clamp(10px, calc(var(--tx-progress-height, 5px) + 3px), 16px);
+  transform: translate3d(-50%, -50%, 0);
   background: var(--tx-color-white, #fff);
   clip-path: polygon(50% 0%, 60% 40%, 100% 50%, 60% 60%, 50% 100%, 40% 60%, 0% 50%, 40% 40%);
   filter: drop-shadow(0 0 4px color-mix(in srgb, var(--tx-progress-glow, var(--tx-color-primary, #409eff)) 85%, transparent));
@@ -1239,6 +1240,8 @@ watch(
     animation: none;
   }
 
+  .tx-progress-bar,
+  .tx-progress-bar__text,
   .tx-progress-bar__indicator,
   .tx-progress-bar__segment,
   .tx-progress-bar__segment-fill,

@@ -98,9 +98,15 @@ const stepIndex = computed(() => {
 // confirmation state before the next page slides in.
 const displayedStepIndex = ref(stepIndex.value)
 const confirmingOptionId = ref<string | null>(null)
+let confirmingStepId: string | null = null
 let advanceTimer: ReturnType<typeof setTimeout> | null = null
-let pendingChoice: { stepIndex: number, optionId: string, token: number } | null = null
+let pendingChoice: { stepIndex: number, stepId: string, optionId: string, token: number } | null = null
 let choiceToken = 0
+
+function heldPageStillPresent(index: number, stepId: string, optionId: string): boolean {
+  const heldStep = props.steps[index]
+  return Boolean(heldStep && heldStep.id === stepId && heldStep.options.some(option => option.id === optionId))
+}
 
 function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined'
@@ -123,12 +129,14 @@ function cancelPendingAdvance(): void {
     advanceTimer = null
   }
   confirmingOptionId.value = null
+  confirmingStepId = null
   pendingChoice = null
 }
 
 function commitPendingAdvance(): void {
   advanceTimer = null
   confirmingOptionId.value = null
+  confirmingStepId = null
   displayedStepIndex.value = stepIndex.value
 }
 
@@ -141,9 +149,10 @@ watch(stepIndex, (nextIndex) => {
     return
   }
 
-  const delay = chosen && chosen.stepIndex === displayedStepIndex.value
-    ? resolvedSelectAdvanceDelay()
-    : 0
+  const canHold = chosen !== null
+    && chosen.stepIndex === displayedStepIndex.value
+    && heldPageStillPresent(displayedStepIndex.value, chosen.stepId, chosen.optionId)
+  const delay = canHold ? resolvedSelectAdvanceDelay() : 0
 
   if (delay > 0 && chosen) {
     if (advanceTimer !== null) {
@@ -151,12 +160,25 @@ watch(stepIndex, (nextIndex) => {
       advanceTimer = null
     }
     confirmingOptionId.value = chosen.optionId
+    confirmingStepId = chosen.stepId
     advanceTimer = setTimeout(commitPendingAdvance, delay)
     return
   }
 
   cancelPendingAdvance()
   displayedStepIndex.value = nextIndex
+}, { flush: 'sync' })
+
+// If the held page is removed or replaced mid-confirmation, stop holding and show the live step.
+watch(() => props.steps, () => {
+  if (
+    confirmingOptionId.value !== null
+    && confirmingStepId !== null
+    && !heldPageStillPresent(displayedStepIndex.value, confirmingStepId, confirmingOptionId.value)
+  ) {
+    cancelPendingAdvance()
+    displayedStepIndex.value = stepIndex.value
+  }
 }, { flush: 'sync' })
 
 onBeforeUnmount(cancelPendingAdvance)
@@ -185,6 +207,7 @@ function goTo(index: number): void {
   if (index < 0 || index >= total.value || index === displayedStepIndex.value)
     return
 
+  const wasConfirming = advanceTimer !== null || confirmingOptionId.value !== null
   cancelPendingAdvance()
   if (index === stepIndex.value) {
     displayedStepIndex.value = index
@@ -193,6 +216,14 @@ function goTo(index: number): void {
 
   internalStep.value = index
   emit('update:step', index)
+  // If a controlled host ignores `update:step` after cancelling a pending confirmation,
+  // reconcile back to the controlled step on the next tick.
+  if (wasConfirming && props.step !== undefined) {
+    void nextTick(() => {
+      if (advanceTimer === null && displayedStepIndex.value !== stepIndex.value)
+        displayedStepIndex.value = stepIndex.value
+    })
+  }
 }
 
 /* ─── entrance ─── */
@@ -263,7 +294,7 @@ function choose(option: ChoiceOption, index: number): void {
 
   activeIndex.value = index
   const token = ++choiceToken
-  pendingChoice = { stepIndex: displayedStepIndex.value, optionId: option.id, token }
+  pendingChoice = { stepIndex: displayedStepIndex.value, stepId: step.id, optionId: option.id, token }
   // The host decides what a choice leads to — the next step, or done — so the card
   // reports it and holds the page for a brief confirmation beat if the host advances now.
   emit('select', { step, stepIndex: displayedStepIndex.value, option })
