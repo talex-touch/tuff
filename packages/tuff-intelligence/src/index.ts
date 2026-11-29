@@ -1,3 +1,4 @@
+export * from "./a2a/index";
 export * from "./acp/index";
 export * from "./adapters/index";
 export * from "./client";
