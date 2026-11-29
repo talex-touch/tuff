@@ -62,6 +62,7 @@ const {
   showToolPayload,
   payloadFor,
   toolCallLabels,
+  workingLabels,
   markdownLabels,
   codePartProps,
   chartProps,
@@ -232,6 +233,10 @@ function copyReply(text: string): void {
           ...codePartProps
         }"
         :tool-call-props="{ class: 'HomePage-Tool', ...toolCallLabels }"
+        :group-work="true"
+        :working-started-at="message.createdAt"
+        :working-duration-ms="message.meta?.latencyMs"
+        :working-labels="workingLabels ? unref(workingLabels) : undefined"
         :chart-props="chartProps"
         :form-props="formProps"
         :widget-props="widgetProps"

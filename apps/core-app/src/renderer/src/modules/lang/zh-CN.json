@@ -3067,6 +3067,17 @@
       "linesMore": "还有 {count} 行",
       "linesLess": "收起"
     },
+    "working": {
+      "working": "工作中",
+      "worked": "已完成工作过程",
+      "workedFor": "已工作 {duration}",
+      "activeTool": "正在调用 {name}",
+      "pendingTool": "等待批准 {name}",
+      "summaryCommands": "执行了 {count} 次命令",
+      "summaryFiles": "检查了 {count} 项文件",
+      "summaryTools": "调用了 {count} 个工具",
+      "summaryThoughts": "思考了 {count} 步"
+    },
     "git": {
       "title": "Git",
       "views": "Git 视图",

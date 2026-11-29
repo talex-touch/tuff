@@ -96,6 +96,8 @@ export class WorkspaceMessageAssembler {
   private parts: WorkspaceMessagePart[] | undefined
   private readonly tools = new Map<string, AiToolCallPart>()
   private readonly toolStartedAt = new Map<string, number>()
+  private readonly approvalSuspendedToolIds = new Set<string>()
+  private approvalResumed = false
   private openReasoning: AiReasoningPart | undefined
   private reasoningStartedAt: number | undefined
   private committed = { contentLength: 0, partsLength: 0, textLength: 0 }
@@ -142,6 +144,57 @@ export class WorkspaceMessageAssembler {
     return this.content
   }
 
+  get hasApprovalSuspendedTools(): boolean {
+    return this.approvalSuspendedToolIds.size > 0
+  }
+
+  /**
+   * Pauses any in-flight tools while the run waits on explicit user approval so their elapsed
+   * timers stop spinning as if execution were still active.
+   */
+  suspendOpenToolsForApproval(): boolean {
+    let changed = false
+    this.approvalResumed = false
+    for (const [id, tool] of this.tools.entries()) {
+      if (tool.status === 'running') {
+        tool.status = 'pending'
+        this.approvalSuspendedToolIds.add(id)
+        changed = true
+      } else if (tool.status === 'pending') {
+        this.approvalSuspendedToolIds.add(id)
+      }
+    }
+    return changed
+  }
+
+  /** Marks that the user approved the pending run and execution is about to resume. */
+  markApprovalResumed(): void {
+    if (this.approvalSuspendedToolIds.size > 0) {
+      this.approvalResumed = true
+    }
+  }
+
+  private settleSuspendedApprovalTools(keepCallId?: string): boolean {
+    if (!this.approvalResumed || this.approvalSuspendedToolIds.size === 0) return false
+    let changed = false
+    for (const id of Array.from(this.approvalSuspendedToolIds)) {
+      if (keepCallId && id === keepCallId) continue
+      this.approvalSuspendedToolIds.delete(id)
+      const tool = this.tools.get(id)
+      if (tool && (tool.status === 'pending' || tool.status === 'running')) {
+        tool.status = 'error'
+        tool.error = 'TOOL_EXECUTION_INTERRUPTED'
+        tool.logs = undefined
+        this.toolStartedAt.delete(id)
+        changed = true
+      }
+    }
+    if (this.approvalSuspendedToolIds.size === 0) {
+      this.approvalResumed = false
+    }
+    return changed
+  }
+
   private markFirstToken(): void {
     if (!this.firstTokenAt) {
       this.firstTokenAt = Date.now()
@@ -168,6 +221,7 @@ export class WorkspaceMessageAssembler {
 
   delta(delta: string): void {
     if (!delta) return
+    this.settleSuspendedApprovalTools()
     this.closeReasoning()
     this.markFirstToken()
     this.providerActivity = true
@@ -267,11 +321,13 @@ export class WorkspaceMessageAssembler {
     if (!event.kind.startsWith('reasoning')) this.closeReasoning()
     switch (event.kind) {
       case 'reasoning-start': {
+        this.settleSuspendedApprovalTools()
         if (this.openReasoning && !this.openReasoning.done) return
         this.openReasoningSpan()
         return
       }
       case 'reasoning-delta': {
+        this.settleSuspendedApprovalTools()
         this.markFirstToken()
         const span = this.openReasoning ?? this.openReasoningSpan()
         span.text += event.delta
@@ -291,9 +347,21 @@ export class WorkspaceMessageAssembler {
         return
       case 'tool-start': {
         this.markFirstToken()
-        // A replayed start names the same call; it does not create another card or
-        // downgrade a result already observed for that identity.
-        if (this.tools.has(event.callId)) return
+        this.settleSuspendedApprovalTools(event.callId)
+        const existing = this.tools.get(event.callId)
+        if (existing) {
+          if (this.approvalSuspendedToolIds.delete(event.callId)) {
+            if (this.approvalSuspendedToolIds.size === 0) {
+              this.approvalResumed = false
+            }
+            if (existing.status === 'pending') {
+              existing.status = 'running'
+              existing.error = undefined
+              this.toolStartedAt.set(event.callId, Date.now())
+            }
+          }
+          return
+        }
         const tool: AiToolCallPart = {
           type: 'tool-call',
           id: event.callId,
@@ -319,7 +387,20 @@ export class WorkspaceMessageAssembler {
         }
         return
       }
+      case 'tool-output-delta': {
+        const tool = this.tools.get(event.callId)
+        if (tool && (tool.status === 'running' || tool.status === 'pending')) {
+          const next =
+            event.output !== undefined ? event.output : `${tool.logs ?? ''}${event.delta ?? ''}`
+          tool.logs = next ? boundedPartText(next) : undefined
+        }
+        return
+      }
       case 'tool-result': {
+        this.approvalSuspendedToolIds.delete(event.callId)
+        if (this.approvalSuspendedToolIds.size === 0) {
+          this.approvalResumed = false
+        }
         let tool = this.tools.get(event.callId)
         if (!tool) {
           tool = { type: 'tool-call', id: event.callId, name: event.name, status: 'pending' }
@@ -327,6 +408,7 @@ export class WorkspaceMessageAssembler {
           this.ensureParts().push(tool)
         }
         tool.status = event.isError ? 'error' : 'done'
+        tool.logs = undefined
         const startedAt = this.toolStartedAt.get(event.callId)
         if (startedAt !== undefined) {
           tool.durationMs = Date.now() - startedAt

@@ -28,6 +28,8 @@ export function useStickToBottom(
   const following = ref(true)
   let programmatic = false
   let lastScrollTop = 0
+  let interactionHeld = false
+  let deferredGlideMs: number | null = null
   /** Bumped to cancel an in-flight tween; also true-flagged so growth follows defer to it. */
   let tweenSeq = 0
   let tweening = false
@@ -60,9 +62,12 @@ export function useStickToBottom(
     springRaf = 0
     const el = element.value
     // A tween that started after us owns the motion; the user walking away
-    // ends the chase outright.
-    if (!el || tweening || !following.value) {
+    // or holding a pointer press ends the chase immediately so targets never
+    // slide out from under a click.
+    if (!el || tweening || !following.value || interactionHeld) {
       springV = 0
+      if (interactionHeld && following.value)
+        deferredGlideMs = 220
       return
     }
     const target = Math.max(0, el.scrollHeight - el.clientHeight)
@@ -368,6 +373,10 @@ export function useStickToBottom(
       return
     if (!following.value)
       return
+    if (interactionHeld) {
+      deferredGlideMs = Math.max(deferredGlideMs ?? 0, glideMs)
+      return
+    }
     if (glideMs > 0 && typeof requestAnimationFrame === 'function') {
       springFollow()
       return
@@ -375,5 +384,52 @@ export function useStickToBottom(
     scrollToBottom('auto')
   }
 
-  return { atBottom, following, handleScroll, handleWheel, syncPosition, scrollToBottom, tweenToBottom, followIfSticking }
+  /**
+   * Freezes follow-to-bottom while the reader has a pointer pressed inside the
+   * scroller (clicking a tool card, selecting text, dragging) so live streaming
+   * growth cannot shift the target between `pointerdown` and `click`.
+   */
+  function setInteractionHold(held: boolean): void {
+    if (interactionHeld === held)
+      return
+    interactionHeld = held
+    if (held) {
+      programmatic = false
+      stopSpring()
+      return
+    }
+    const pendingGlide = deferredGlideMs
+    deferredGlideMs = null
+    if (pendingGlide !== null && following.value && !tweening) {
+      followIfSticking(pendingGlide)
+    }
+  }
+
+  /** Yields auto-follow cleanly (for example when expanding a collapsed card mid-stream). */
+  function disengage(): void {
+    programmatic = false
+    deferredGlideMs = null
+    tweenSeq += 1
+    tweening = false
+    stopSpring()
+    following.value = false
+    if (element.value) {
+      lastScrollTop = element.value.scrollTop
+      springPos = element.value.scrollTop
+    }
+    atBottom.value = measure()
+  }
+
+  return {
+    atBottom,
+    following,
+    handleScroll,
+    handleWheel,
+    syncPosition,
+    scrollToBottom,
+    tweenToBottom,
+    followIfSticking,
+    setInteractionHold,
+    disengage,
+  }
 }

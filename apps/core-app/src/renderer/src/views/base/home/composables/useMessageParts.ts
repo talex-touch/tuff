@@ -1,6 +1,6 @@
 import type { AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
 import type { FormFieldValue } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
-import type { OpenUIAction, TxAiSegment } from '@talex-touch/intelligence-uikit'
+import type { OpenUIAction, TxAiSegment, TxAiWorkingLabels } from '@talex-touch/intelligence-uikit'
 import {
   describeToolCallError,
   rollThinkingVerb,
@@ -159,6 +159,18 @@ export function useMessageParts(options: MessagePartsOptions) {
       expanded ? t('home.toolCall.linesLess') : t('home.toolCall.linesMore', { count: hiddenCount })
   }))
 
+  const workingLabels = computed<TxAiWorkingLabels>(() => ({
+    working: t('home.working.working'),
+    worked: t('home.working.worked'),
+    workedFor: (duration: string) => t('home.working.workedFor', { duration }),
+    activeTool: (name: string) => t('home.working.activeTool', { name }),
+    pendingTool: (name: string) => t('home.working.pendingTool', { name }),
+    summaryCommands: (count: number) => t('home.working.summaryCommands', { count }),
+    summaryFiles: (count: number) => t('home.working.summaryFiles', { count }),
+    summaryTools: (count: number) => t('home.working.summaryTools', { count }),
+    summaryThoughts: (count: number) => t('home.working.summaryThoughts', { count })
+  }))
+
   /**
    * Remote images in a reply are held back until the reader asks for them: an
    * image fetches with no click, so an unreviewed `src` reports their IP to
@@ -269,6 +281,7 @@ export function useMessageParts(options: MessagePartsOptions) {
     payloadFor,
     payloadJson,
     toolCallLabels,
+    workingLabels,
     markdownLabels,
     codePartProps
   }

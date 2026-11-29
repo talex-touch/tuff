@@ -10,10 +10,14 @@ import install, {
   formatAiContextWindow,
   formatAiElapsed,
   formatMetricLatency,
+  formatToolCallOutput,
+  formatWorkingDuration,
   metricModelTitle,
   normalizeComposerAttachments,
   parseToolResult,
+  partitionAssistantSegments,
   splitTurnModelLabel,
+  summarizeWorkingSegments,
   toMessageSegments,
   toolFaceOf,
   TxAiAssistantTurn,
@@ -40,6 +44,7 @@ import install, {
   TxAiToolWidget,
   TxAiTurnFooter,
   TxAiVoiceDraft,
+  TxAiWorkingPanel,
   useThinkingTicker,
   useTurnFooterState,
 } from '../index'
@@ -53,7 +58,7 @@ describe('intelligence-uikit exports', () => {
       TxAiComposerSendIsland, TxAiRunStatus, TxAiContextMeter, TxAiVoiceDraft,
       TxAiTokenMenu, TxAiSuggestion, TxAiMarkdown, TxAiCodeBlock, TxAiRichBlock,
       TxAiThinking, TxAiTurnFooter, TxAiErrorBlock, TxAiToolCall,
-      TxAiToolChart, TxAiToolForm, TxAiToolWidget,
+      TxAiToolChart, TxAiToolForm, TxAiToolWidget, TxAiWorkingPanel,
     ]) expect(component).toBeTruthy()
   })
 
@@ -63,6 +68,7 @@ describe('intelligence-uikit exports', () => {
       formatMetricLatency, calculateTokenSpeed, metricModelTitle, splitTurnModelLabel, useThinkingTicker, useTurnFooterState,
       deriveAiSendState, deriveAiRunStep, formatAiElapsed, formatAiContextWindow,
       calculateAiContextPercent, normalizeComposerAttachments, buildMessageRailTurns,
+      partitionAssistantSegments, formatToolCallOutput, formatWorkingDuration, summarizeWorkingSegments,
     ]) expect(helper).toBeTypeOf('function')
     expect(utils.toMessageSegments).toBe(toMessageSegments)
     expect(utils.toolFaceOf).toBe(toolFaceOf)

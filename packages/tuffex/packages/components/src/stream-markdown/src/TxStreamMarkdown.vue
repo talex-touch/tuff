@@ -15,6 +15,7 @@ import type {
   StreamMarkdownProps,
 } from './types'
 import { Marked } from 'marked'
+import { cjkEmphasisExtension } from './cjk-emphasis-extension'
 import { computed, onBeforeUnmount, ref, shallowRef, toRaw, watch } from 'vue'
 import { hasWindow } from '../../../../utils/env'
 import { useReducedMotion } from '../../../../utils/use-reduced-motion'
@@ -67,6 +68,7 @@ const emit = defineEmits<{
 // A getter, not a snapshot: the renderer is built once but has to see the
 // current prop values and the live policy on every block it renders.
 const markedInstance = new Marked({ gfm: true, breaks: true })
+  .use(cjkEmphasisExtension())
   .use(mathExtension())
   .use(
     hardenHtmlExtension(() => ({

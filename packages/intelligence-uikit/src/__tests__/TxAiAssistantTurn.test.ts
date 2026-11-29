@@ -162,3 +162,88 @@ describe('txAiAssistantTurn presentation and actions', () => {
     }
   })
 })
+
+describe('txAiAssistantTurn grouped Working panel', () => {
+  it('groups trace steps inside a bounded Working panel while streaming, expands rows inline, penetrates interactive forms, and folds on completion', async () => {
+    const runningBash = segment(tool({
+      id: 'bash-1',
+      name: 'bash',
+      status: 'running',
+      input: JSON.stringify({ command: 'pwd; ls -la' }),
+      logs: 'step 1\nstep 2\nstep 3',
+    }))
+    const failedTool = segment(tool({
+      id: 'err-1',
+      name: 'read_file',
+      status: 'error',
+      error: 'ENOENT: missing.ts',
+    }))
+    const interactiveForm = segment(tool({
+      id: 'form-1',
+      name: 'tuff_render_form',
+      status: 'done',
+      output: FORM_RESULT_PREFIX + JSON.stringify(formSpec),
+    }))
+    const preamble: TxAiSegment = { kind: 'text', id: 'pre-1', text: '我会先确认目录结构。', streaming: true }
+
+    const wrapper = mountTurn({
+      groupWork: true,
+      streaming: true,
+      workingDurationMs: 36_000,
+      workingLabels: {
+        working: '工作中',
+        workedFor: d => `已工作 ${d}`,
+        activeTool: n => `正在调用 ${n}`,
+        summaryCommands: n => `执行了 ${n} 次命令`,
+        summaryFiles: n => `检查了 ${n} 项文件`,
+      },
+      segments: [preamble, runningBash, failedTool, interactiveForm],
+    })
+
+    // While streaming, Working panel is open and shows the active tool label.
+    const working = wrapper.get('.tx-ai-working')
+    expect(working.attributes('data-tx-bounded-scroll')).toBe('true')
+    expect(working.get('.tx-ai-working__header').attributes('aria-expanded')).toBe('true')
+    expect(working.get('.tx-ai-working__header-label').text()).toBe('正在调用 bash')
+
+    // Running tool shows a 2-line live output tail; error tool shows its danger badge.
+    expect(working.get('.tx-ai-working__tail').text()).toBe('step 2\nstep 3')
+    expect(working.find('.tx-ai-working__row-badge.is-error').exists()).toBe(true)
+
+    // Interactive form penetrates outside Working so it stays directly usable.
+    expect(wrapper.find('.tx-ai-tool-form').exists()).toBe(true)
+    expect(working.find('.tx-ai-tool-form').exists()).toBe(false)
+
+    // Clicking a compact row mounts its inline detail drawer with input and live logs.
+    const bashRow = working.findAll('.tx-ai-working__row')[0]!
+    await bashRow.trigger('click')
+    expect(bashRow.attributes('aria-expanded')).toBe('true')
+    expect(working.get('.tx-ai-working__detail-logs').text()).toContain('step 1')
+
+    // When the turn settles, Working collapses automatically into Worked for 36s + clickable digest,
+    // and the final summary renders full-width underneath.
+    const doneBash = segment(tool({
+      id: 'bash-1',
+      name: 'bash',
+      status: 'done',
+      input: JSON.stringify({ command: 'pwd; ls -la' }),
+      output: JSON.stringify({ stdout: 'package.json\n', stderr: '', exitCode: 0 }),
+      durationMs: 240,
+    }))
+    const finalSummary: TxAiSegment = { kind: 'text', id: 'final-1', text: '## 结论\n\n已完成分析。', streaming: false }
+    await wrapper.setProps({
+      streaming: false,
+      segments: [preamble, doneBash, failedTool, interactiveForm, finalSummary],
+    })
+
+    expect(working.get('.tx-ai-working__header').attributes('aria-expanded')).toBe('false')
+    expect(working.get('.tx-ai-working__header-label').text()).toBe('已工作 36s')
+    expect(working.get('.tx-ai-working__digest').text()).toContain('执行了 1 次命令')
+    expect(wrapper.text()).toContain('已完成分析')
+
+    // Clicking the digest re-opens Working and the previously opened bash row renders unwrapped stdout.
+    await working.get('.tx-ai-working__digest').trigger('click')
+    expect(working.get('.tx-ai-working__header').attributes('aria-expanded')).toBe('true')
+    expect(working.get('.tx-ai-working__detail-result').text()).toContain('package.json')
+  })
+})

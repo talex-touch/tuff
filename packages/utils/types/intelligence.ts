@@ -714,6 +714,7 @@ export type IntelligencePartEvent =
   | { kind: 'tool-start'; callId: string; name: string }
   | { kind: 'tool-input-delta'; callId: string; delta: string }
   | { kind: 'tool-input-end'; callId: string; input: unknown }
+  | { kind: 'tool-output-delta'; callId: string; delta?: string; output?: string }
   | {
       kind: 'tool-result'
       callId: string

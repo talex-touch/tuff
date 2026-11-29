@@ -4,6 +4,7 @@ import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
 import { computed, ref, watch } from 'vue'
 import { hasWindow } from '../../../../utils/env'
+import { cjkEmphasisExtension } from '../../stream-markdown/src/cjk-emphasis-extension'
 import { completeInlineMarkup } from '../../stream-markdown/src/complete-inline-markup'
 import { usePacedText } from './use-paced-text'
 
@@ -21,7 +22,7 @@ const props = withDefaults(
 
 // Per-component parser, mirroring TxStreamMarkdown's reasoning: a shared mutable `marked`
 // singleton would leak configuration across consumers.
-const thinkingMarked = new Marked({ gfm: true, breaks: true })
+const thinkingMarked = new Marked({ gfm: true, breaks: true }).use(cjkEmphasisExtension())
 
 const paced = usePacedText({
   text: () => props.text,

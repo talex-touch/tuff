@@ -516,6 +516,50 @@ function onWheel(event: WheelEvent): void {
     interactedSinceAutoLoad = true
 }
 
+let pointerHoldReleaseTimer: ReturnType<typeof setTimeout> | null = null
+let windowPointerCleanup: (() => void) | null = null
+
+function clearPointerHoldReleaseTimer(): void {
+  if (pointerHoldReleaseTimer !== null) {
+    clearTimeout(pointerHoldReleaseTimer)
+    pointerHoldReleaseTimer = null
+  }
+}
+
+function releasePointerHold(): void {
+  windowPointerCleanup?.()
+  windowPointerCleanup = null
+  clearPointerHoldReleaseTimer()
+  // Keep follow paused one macrotask past `pointerup` so the browser's `click`
+  // event lands before any queued streaming spring resumes.
+  pointerHoldReleaseTimer = setTimeout(() => {
+    pointerHoldReleaseTimer = null
+    stick.setInteractionHold(false)
+  }, 60)
+}
+
+function onPointerDown(event: PointerEvent): void {
+  clearPointerHoldReleaseTimer()
+  stick.setInteractionHold(true)
+  // Expanding a collapsed disclosure (e.g. a completed tool card) mid-stream
+  // outside an internally bounded viewport should keep the newly opened detail
+  // anchored under the reader instead of yanking them back to the bottom.
+  const target = event.target instanceof Element ? event.target : null
+  const disclosure = target?.closest('button[aria-expanded="false"]')
+  if (disclosure && !disclosure.closest('[data-tx-bounded-scroll]')) {
+    stick.disengage()
+  }
+  if (!windowPointerCleanup && typeof window !== 'undefined') {
+    const onEnd = (): void => releasePointerHold()
+    window.addEventListener('pointerup', onEnd, { passive: true, once: true })
+    window.addEventListener('pointercancel', onEnd, { passive: true, once: true })
+    windowPointerCleanup = () => {
+      window.removeEventListener('pointerup', onEnd)
+      window.removeEventListener('pointercancel', onEnd)
+    }
+  }
+}
+
 function scrollToBottom(behavior: ScrollBehavior = 'auto'): void {
   stick.scrollToBottom(behavior)
   const scroller = scrollerRef.value
@@ -596,6 +640,10 @@ watch(liveRef, (next, previous) => {
 })
 
 onBeforeUnmount(() => {
+  windowPointerCleanup?.()
+  windowPointerCleanup = null
+  clearPointerHoldReleaseTimer()
+  stick.setInteractionHold(false)
   observer?.disconnect()
   observer = null
   intersectionObserver?.disconnect()
@@ -625,6 +673,7 @@ defineExpose({
       class="tx-conversation-stream__scroller"
       @scroll.passive="onScroll"
       @wheel.passive="onWheel"
+      @pointerdown.passive="onPointerDown"
     >
       <div ref="headerRef" class="tx-conversation-stream__header">
         <slot name="header" />
