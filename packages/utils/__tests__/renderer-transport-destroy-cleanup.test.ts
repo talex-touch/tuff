@@ -147,8 +147,27 @@ describe('destroy releases the channel registrations on() made', () => {
         eventName: 'storage:app:save',
         durationMs: 1,
         at: Date.now()
-      })
+      }, { fireAndForget: true })
     ).rejects.toThrow('transport has been destroyed')
     expect(send).not.toHaveBeenCalled()
+  })
+
+  it('fireAndForget 选项透传到底层 channel.send', async () => {
+    const { transport, channel } = createTransport()
+    const send = vi.spyOn(channel, 'send')
+    const report = {
+      kind: 'channel.send.slow' as const,
+      eventName: 'storage:app:save',
+      durationMs: 600,
+      at: Date.now()
+    }
+
+    await transport.send(AppEvents.analytics.perfReport, report, { fireAndForget: true })
+
+    expect(send).toHaveBeenCalledWith(
+      AppEvents.analytics.perfReport.toEventName(),
+      report,
+      { fireAndForget: true }
+    )
   })
 })

@@ -51,11 +51,33 @@ export class StorageManager {
   }
 }
 
-window.onbeforeunload = () => {
-  for (const storage of storages.values()) {
-    storage.saveSync()
+const STORAGE_BEFORE_UNLOAD_LISTENER_KEY = '__talex_touch_storage_beforeunload__'
+const BEFORE_UNLOAD_SLOW_FLUSH_MS = 50
+
+function flushDirtyStoragesBeforeUnload(): void {
+  const startedAt = performance.now()
+  const flushedKeys: string[] = []
+  for (const [key, storage] of storages.entries()) {
+    if (storage.saveSync()) {
+      flushedKeys.push(key)
+    }
+  }
+  const durationMs = performance.now() - startedAt
+  if (flushedKeys.length > 0 && durationMs >= BEFORE_UNLOAD_SLOW_FLUSH_MS) {
+    storageLog.warn(
+      `beforeunload dirty storage flush took ${durationMs.toFixed(1)}ms (${flushedKeys.join(', ')})`
+    )
   }
 }
+
+const globalScope = globalThis as typeof globalThis & {
+  [STORAGE_BEFORE_UNLOAD_LISTENER_KEY]?: () => void
+}
+if (globalScope[STORAGE_BEFORE_UNLOAD_LISTENER_KEY]) {
+  window.removeEventListener('beforeunload', globalScope[STORAGE_BEFORE_UNLOAD_LISTENER_KEY])
+}
+globalScope[STORAGE_BEFORE_UNLOAD_LISTENER_KEY] = flushDirtyStoragesBeforeUnload
+window.addEventListener('beforeunload', flushDirtyStoragesBeforeUnload)
 
 export const storageManager = new StorageManager()
 export const appSetting = appSettingsData

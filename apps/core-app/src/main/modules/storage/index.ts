@@ -243,16 +243,18 @@ export class StorageModule extends BaseModule {
   private normalizeAppSettingPayload(
     name: string,
     value: unknown
-  ): { normalized: object; changed: boolean } {
+  ): { normalized: object; changed: boolean; serialized?: string } {
     if (name !== StorageList.APP_SETTING) {
       return { normalized: (value ?? {}) as object, changed: false }
     }
 
     const normalized = resolveMainStorageValue(StorageList.APP_SETTING as MainStorageKey, value)
-    const changed = safeJsonStringify(value) !== safeJsonStringify(normalized)
+    const normalizedSerialized = safeJsonStringify(normalized)
+    const changed = safeJsonStringify(value) !== normalizedSerialized
     return {
       normalized: normalized as unknown as object,
-      changed
+      changed,
+      serialized: normalizedSerialized !== '[unserializable]' ? normalizedSerialized : undefined
     }
   }
 
@@ -479,15 +481,15 @@ export class StorageModule extends BaseModule {
       return payload
     }
 
+    const current =
+      this.cache.peekRaw(StorageList.APP_SETTING) ?? this.getConfig(StorageList.APP_SETTING)
     if (typeof payload !== 'string') {
-      return preserveMainOwnedAuthSettings(payload, this.getConfig(StorageList.APP_SETTING))
+      return preserveMainOwnedAuthSettings(payload, current)
     }
 
     try {
       const parsed = JSON.parse(payload)
-      return JSON.stringify(
-        preserveMainOwnedAuthSettings(parsed, this.getConfig(StorageList.APP_SETTING))
-      )
+      return JSON.stringify(preserveMainOwnedAuthSettings(parsed, current))
     } catch {
       return payload
     }
@@ -878,7 +880,9 @@ export class StorageModule extends BaseModule {
       const normalizedResult = this.normalizeAppSettingPayload(name, parsed ?? {})
       parsed = normalizedResult.normalized
       if (normalizedResult.changed) {
-        serialized = undefined
+        serialized = normalizedResult.serialized
+      } else if (!serialized && normalizedResult.serialized) {
+        serialized = normalizedResult.serialized
       }
 
       // Conflict detection: if client has older version, reject the save
@@ -892,11 +896,21 @@ export class StorageModule extends BaseModule {
       // Smart deduplication: check if content actually changed (unless force=true)
       if (!force && !this.deletedConfigs.has(name)) {
         const cachedData = this.cache.getRaw(name)
-        const cachedSerialized = serialized ? this.cache.getSerialized(name) : undefined
-        if (serialized && cachedSerialized && cachedSerialized === serialized) {
-          return { success: true, version: currentVersion }
+        let nextSerialized = serialized
+        if (nextSerialized === undefined) {
+          nextSerialized = JSON.stringify(parsed)
+          serialized = nextSerialized
         }
-        if (cachedData && JSON.stringify(cachedData) === JSON.stringify(parsed)) {
+        let cachedSerialized = this.cache.getSerialized(name)
+        if (cachedSerialized === undefined && cachedData !== undefined) {
+          cachedSerialized = JSON.stringify(cachedData)
+          this.cache.setSerialized(name, cachedSerialized)
+        }
+        if (
+          nextSerialized !== undefined &&
+          cachedSerialized !== undefined &&
+          cachedSerialized === nextSerialized
+        ) {
           // Content hasn't changed, skip save but return current version
           return { success: true, version: currentVersion }
         }

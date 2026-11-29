@@ -18,6 +18,7 @@ import {
 } from '../../core/eventbus/touch-event'
 import { useAliveTarget } from '../../hooks/use-electron-guard'
 import { t } from '../../utils/i18n-helper'
+import { enterPerfContext } from '../../utils/perf-context'
 import { BaseModule } from '../abstract-base-module'
 import { DivisionBoxManager } from '../division-box/manager'
 import { shortcutModule } from '../global-shortcon'
@@ -95,6 +96,11 @@ export class TrayManager extends BaseModule {
   }
 
   private setMacActivationPolicy(policy: 'regular' | 'accessory'): void {
+    const disposePolicy = enterPerfContext(
+      'Tray.setActivationPolicy',
+      { policy },
+      { mode: 'blocking' }
+    )
     try {
       app.setActivationPolicy(policy)
       trayManagerLog.info('Activation policy updated', { meta: { policy } })
@@ -102,6 +108,8 @@ export class TrayManager extends BaseModule {
       trayManagerLog.warn('Failed to set activation policy', {
         meta: { policy, error }
       })
+    } finally {
+      disposePolicy()
     }
   }
 

@@ -69,7 +69,11 @@ export interface ITouchClientChannel {
     eventName: string,
     callback: (data: StandardChannelData) => any,
   ) => boolean;
-  send: (eventName: string, arg?: any, options?: { timeout?: number }) => Promise<any>;
+  send: (
+    eventName: string,
+    arg?: any,
+    options?: { timeout?: number; fireAndForget?: boolean },
+  ) => Promise<any>;
 }
 
 export interface RawChannelSyncData {
@@ -81,6 +85,7 @@ export interface RawChannelSyncData {
 export interface RawChannelHeaderData {
   status: "reply" | "request";
   type: ChannelType;
+  noReply?: boolean;
   _originData?: any;
   uniqueKey?: string;
   event?:

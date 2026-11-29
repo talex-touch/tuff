@@ -44,9 +44,11 @@ interface RecentEventLoopLag {
 }
 
 let recentEventLoopLag: RecentEventLoopLag | null = null
+let nextContextSeq = 0
 
 function buildContextId(label: string): string {
-  return `${label}:${Date.now()}:${Math.random().toString(16).slice(2)}`
+  nextContextSeq = (nextContextSeq + 1) % Number.MAX_SAFE_INTEGER
+  return `${label}:${nextContextSeq}`
 }
 
 function summarizeMeta(meta?: Record<string, unknown>): string | undefined {

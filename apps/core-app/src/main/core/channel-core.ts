@@ -73,6 +73,7 @@ interface RawChannelSyncData {
 interface RawChannelHeaderData {
   status: 'reply' | 'request'
   type: ChannelType
+  noReply?: boolean
   _originData?: unknown
   uniqueKey?: string
   /**
@@ -296,11 +297,13 @@ class TouchChannel {
             : undefined)
         const channelType = pluginName ? ChannelType.PLUGIN : ChannelType.MAIN
 
+        const noReply = (header as Record<string, unknown>).noReply === true ? true : undefined
         const parsed: RawStandardChannelData = {
           header: {
             status:
               ((header as Record<string, unknown>).status as 'reply' | 'request') || 'request',
             type: channelType,
+            ...(noReply ? { noReply: true } : {}),
             _originData: arg,
             event: e,
             uniqueKey,
@@ -386,7 +389,7 @@ class TouchChannel {
     rawData: RawStandardChannelData,
     policy: MissingHandlerPolicy
   ): boolean {
-    if (!rawData.sync) return false
+    if (!rawData.sync && !rawData.header.noReply) return false
     if (!this.startupPending) return false
     if (policy.suppressWarning || policy.replyAsSuccess) return false
 
@@ -457,6 +460,13 @@ class TouchChannel {
         })
       }
 
+      if (rawData.header.noReply) {
+        if (!missingHandlerPolicy.suppressWarning) {
+          channelLog.warn(`[Channel] No handler registered for "${rawData.name}"`)
+        }
+        return
+      }
+
       const rData = this.__parse_sender(
         missingHandlerPolicy.replyAsSuccess ? DataCode.SUCCESS : DataCode.ERROR,
         rawData,
@@ -520,13 +530,17 @@ class TouchChannel {
 
     handlers.forEach((func) => {
       const handlerStartedAt = performance.now()
+      const isNoReply = rawData.header.noReply === true
       let _replied = false
       const handInData: StandardChannelData = {
         reply: (code: DataCode, data: unknown) => {
           if (_replied) {
-            channelLog.warn(`[Channel] Attempted to reply twice for ${rawData.name}`)
+            if (!isNoReply) {
+              channelLog.warn(`[Channel] Attempted to reply twice for ${rawData.name}`)
+            }
             return
           }
+          _replied = true
 
           const durationMs = performance.now() - handlerStartedAt
           perfMonitor.recordIpcHandler(rawData.name, durationMs, {
@@ -535,6 +549,10 @@ class TouchChannel {
             sync: Boolean(rawData.sync),
             code
           })
+
+          if (isNoReply) {
+            return
+          }
 
           const rData = this.__parse_sender(code, rawData, data, rawData.sync)
 
@@ -620,7 +638,6 @@ class TouchChannel {
               )
             }
           }
-          _replied = true
         },
         ...rawData
       }
@@ -634,6 +651,14 @@ class TouchChannel {
       }
 
       let res: unknown
+      const disposeSyncHandler = enterPerfContext(
+        `Channel.handler.sync:${rawData.name}`,
+        {
+          channelType: rawData.header.type,
+          noReply: isNoReply || undefined
+        },
+        { mode: 'blocking' }
+      )
       try {
         res = func(handInData)
       } catch (error) {
@@ -646,6 +671,8 @@ class TouchChannel {
         }
         channelLog.error(`[Channel] Handler threw for ${rawData.name}:`, error)
         return
+      } finally {
+        disposeSyncHandler()
       }
 
       if (res && res instanceof Promise) {
@@ -693,8 +720,7 @@ class TouchChannel {
       header: {
         event: rawData.header.event,
         status: 'reply',
-        type: rawData.header.type,
-        _originData: rawData.header._originData
+        type: rawData.header.type
       }
     }
   }

@@ -100,4 +100,55 @@ describe('channel-core defers requests that arrive before the runtime is initial
     // Replay already cleared startupPending, so a handler that truly never registers cannot loop.
     expect(send).toHaveBeenCalledTimes(1)
   })
+
+  it('noReply 单向通知会执行处理器，且不序列化回包也不写 returnValue', () => {
+    const returnValueSetter = vi.fn()
+    const send = vi.fn()
+    const event = {
+      sender: { id: 2, isDestroyed: () => false, send },
+      set returnValue(value: unknown) {
+        returnValueSetter(value)
+      },
+      get returnValue(): unknown {
+        return undefined
+      }
+    }
+    const received: unknown[] = []
+    channel.regChannel('main', 'app:analytics:perf-report', (data) => {
+      received.push((data as { data?: unknown }).data)
+    })
+
+    channel.__handle_main(event, {
+      name: 'app:analytics:perf-report',
+      data: { kind: 'channel.send.slow', eventName: 'storage:app:save', durationMs: 800, at: 1 },
+      header: { status: 'request', noReply: true }
+    })
+
+    expect(received).toHaveLength(1)
+    expect(send).not.toHaveBeenCalled()
+    expect(returnValueSetter).not.toHaveBeenCalled()
+  })
+
+  it('主进程回复不把原始请求体 _originData 原样回传给渲染进程', () => {
+    const { event, send } = fakeSenderEvent()
+    channel.regChannel('main', 'storage:app:save-echo-check', () => ({
+      success: true,
+      version: 42
+    }))
+
+    channel.__handle_main(event, {
+      name: 'storage:app:save-echo-check',
+      data: { key: 'app-setting.ini', value: { blob: 'x'.repeat(2048) } },
+      header: { status: 'request' },
+      sync: { id: 'req-no-echo', timeStamp: Date.now(), timeout: 60_000 }
+    })
+
+    expect(send).toHaveBeenCalledTimes(1)
+    const [, replyEnvelope] = send.mock.calls[0] as [
+      string,
+      { data: unknown; header: Record<string, unknown> }
+    ]
+    expect(replyEnvelope.data).toEqual({ success: true, version: 42 })
+    expect(replyEnvelope.header._originData).toBeUndefined()
+  })
 })
