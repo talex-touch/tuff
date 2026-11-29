@@ -42,9 +42,9 @@ Several agents work in this checkout at once on the user's own workstation, next
 Before touching **search / file-indexing / cross-platform** code, read the living audit backlog — it tracks confirmed defects and prioritized risks with `file:line` references so you don't re-discover or re-introduce them:
 
 - **Search & cross-platform audit** → [`docs/engineering/reports/search-crossplatform-audit.md`](docs/engineering/reports/search-crossplatform-audit.md)
-  - **B1**: the main-process embedding writer is wired; real embedding Provider write/recall acceptance remains open. The 2026-09-18 zero-row measurement is a pre-fix baseline, not the current write-path status. **B2** completion weighting is fixed (`01546fdea`).
+  - **B1** (`[x]` in audit): local `EmbeddingGemma 2` page-level PDF (2026-10-11) and image (2026-10-12) write/recall acceptance passed in isolated and dev runtimes, and `LocalKnowledgeEngine` now reuses the same local embedding runtime for hybrid recall; packaged helper release-bundle acceptance remains tracked separately. **B2** completion weighting is fixed (`01546fdea`).
   - **R1**: native screenshot/audio build contracts and audio release packaging were connected; screenshot packaged-runtime acceptance remains open. **R2** architecture policy and cross-platform release evidence remain unresolved. **R3** large-directory scan/reconcile memory peaks remain tracked.
   - 🟡/🟢 Arch debt & cleanup: R4–R9, C1–C6.
-  - Resume B1 from its current audit evidence: prove configured Provider writes and semantic recall; do not reimplement the existing writer based on the old zero-row baseline.
+  - B1 note: do not reopen dev write/recall acceptance or reimplement the writer based on the pre-fix 2026-09-18 zero-row baseline; only packaged helper release acceptance remains open.
 
 Keep this list current: when a finding is fixed or invalidated, check it off in the living audit with a reason.

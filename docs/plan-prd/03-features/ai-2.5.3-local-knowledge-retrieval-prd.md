@@ -1,7 +1,7 @@
 # PRD: Tuff 2.5.3 本地知识检索与上下文构建
 
-> 更新时间：2026-06-24
-> 状态：In Progress / Foundation Landed
+> 更新时间：2026-11-29
+> 状态：In Progress / Hybrid Local Retrieval Landed (Packaged Helper Acceptance Pending)
 > 目标版本：2.5.3
 
 ## 1. 最终目标
@@ -30,8 +30,8 @@
 
 ### Beta / Experimental
 
-- Embeddings 语义召回：复用现有 `embedding.generate` capability，为 chunks 生成可选向量。
-- Rerank：复用 `search.rerank` capability 对候选 chunk 重排。
+- Embeddings 语义召回（2026-11-29 已接入本地 runtime）：已通过 `KnowledgeEmbeddingPort` 复用本地 `EmbeddingGemma 2`（`local-embedding-runtime`）为知识 chunks 生成可选 float32 BLOB 向量并支持 FTS5 + 语义混合召回；packaged helper 发布包端到端验收仍待单独收口。
+- Rerank：复用 `search.rerank` capability 对候选 chunk 重排（尚未接入）。
 - 权限图 / 引用图：记录文档之间的引用关系、插件来源与访问策略。
 - Tantivy / HNSW / sqlite-vss：仅在 FTS5 + embeddings 应用层扫描不能满足规模和性能时评估。
 
@@ -66,6 +66,14 @@ MVP `search` 必须支持 query、limit、sourceType、timeRange、permissionSco
 - 2026-07-13 multilingual token-estimate hardening：ContextHygiene 与 LocalKnowledgeEngine 已统一使用 tokenizer-independent Unicode-aware estimator；连续 ASCII 仍按 `ceil(codePoints / 4)` 近似，CJK 等非 ASCII 至少各计 1、emoji 更保守。旧 knowledge row 在读取/预算打包时使用 `max(stored, current-content estimate)`，不改写 SQLite 且不允许遗留低值绕过预算；该 estimate 不宣称等同任何 Provider 的实际 token/计费结果。
 - 2026-07-13 runtime budget normalization：`buildContext()` 不再通过 `Number(...)` 强制转换 untrusted runtime 值；有限 number 向下取整且最小为 1，非 number、`NaN` 与正负无穷统一 fail-closed 到预算 1。数字字符串不能把 typed SDK 外输入变成更大预算，valid finite caller budget 与 SDK/API 类型保持不变。
 
+2026-11-29 进展（LocalKnowledgeEngine + 本地语义运行时融合）：
+
+- 统一本地 Embedding 端口：`apps/core-app/src/main/modules/ai/local-knowledge-embedding-port.ts` 定义可注入、fail-soft 的 `KnowledgeEmbeddingPort` 及默认宿主适配器 `createLocalRuntimeKnowledgeEmbeddingPort()`，复用已落地的 `local-embedding-runtime`（`EmbeddingGemma 2` / `localEmbeddingRuntime: 'llama.cpp'`），由 `IntelligenceModule.onInit()` 注入并在 `onDestroy()` 解除；检索查询走 `interactive` 优先级队列并附带检索提示词，分块索引走 `background` 优先级队列，严格离线且绝不隐式回退到云端 Provider。
+- 零迁移 float32 BLOB 持久化：直接复用主库 `database.db` 既有 `embeddings` 表（独立 `source_type = 'knowledge_chunk'`、`source_id = chunk.id`、`model = spaceKey`、`content_hash = chunk.contentHash`）与 `embedding-vector-codec.ts` 小端 float32 BLOB 编解码，不与 `source_type = 'file'` 冲突；`indexDocument` / `indexChunk` 在 DB 写锁外异步推理、写入时带 `content_hash` 围栏防并发脏写，重索引及 `deleteDocument` / `deleteChunk` 同步清理旧向量。
+- Hybrid Retrieval（FTS5 BM25 + 余弦相似度 RRF 融合）：`search()` 与 `buildContext()` 支持 FTS5 与语义候选有界融合（`(0, 1]` 区间），在 SQL 与评分阶段对两路检索同时强制 `permissionScope`、`sourceType`、`timeRange`、dotted nested metadata 过滤与 `model` 向量空间隔离；当本地 embedder 不可用或抛错时自动降级回 FTS5 并显式暴露 `status: 'degraded'` + `degradedReason`（如 `semantic-unavailable` / `semantic-embedding-failed` / `semantic-search-failed`），绝不伪造语义成功。
+- 宿主有界摄入：`apps/core-app/src/main/modules/ai/local-knowledge-ingestion.ts` 提供 host-only 本地 Markdown/文本文件及 ContextHygiene artifact 摄入能力，包含确定性段落/字符重叠分块、最大字节上限、二进制/扩展名校验，以及 canonical root 路径越界与符号链接（`lstat` + `O_NOFOLLOW`）拒绝。
+- 验证与未收口边界：已通过 L1 纯内存单测与 L2 隔离 tempdir 真实 libSQL 测试覆盖混合排序提升、跨插件 `permissionScope` 双路隔离、不可用/抛错降级、float32 BLOB 往返与模型空间隔离及摄入边界；**packaged Electron `local-embedding` helper 发布包端到端验收仍未完成**（与 `docs/engineering/reports/search-crossplatform-audit.md` B1 packaged helper 边界一致，且本轮遵守共享开发机纪律未在交互 dev 运行期间另起 Electron），`search.rerank` 与 UI explain drawer 仍留待后续收口。
+
 ## 5. 质量与安全约束
 
 - Storage：SQLite 是唯一权威源；JSON 只允许密文同步载荷或引用。
@@ -77,11 +85,12 @@ MVP `search` 必须支持 query、limit、sourceType、timeRange、permissionSco
 
 ## 6. 验收清单
 
-- [ ] 未配置 embeddings 时，FTS5 + metadata 检索可独立完成最近路径召回。
+- [x] 未配置 embeddings 或本地 runtime 不可用时，FTS5 + metadata 检索可独立完成召回，并显式返回 `degraded / semantic-unavailable`。
 - [x] Context Builder 可在 token budget 内返回带 citation 的上下文片段。
-- [ ] 权限/来源/时间过滤在 search 和 buildContext 两层生效。
-- [ ] embeddings / rerank 不可用时系统降级为关键词检索，并展示 degraded reason。
-- [ ] 索引与检索性能有可观测日志，不阻塞 CoreApp 启动。
+- [x] 权限/来源/时间与嵌套 metadata 过滤在 search（FTS5 + 语义向量双路）和 buildContext 两层生效。
+- [x] embeddings 不可用或抛错时系统降级为 FTS5 关键词检索，并显式暴露 degraded reason（`search.rerank` 接入待后续迭代）。
+- [ ] packaged Electron `local-embedding` helper 发布包端到端运行验收（与 B1 packaged helper 边界对齐）。
+- [ ] 索引与检索性能有可观测日志且完成大库实测，不阻塞 CoreApp 启动。
 - [ ] README/TODO/CHANGES/INDEX/Roadmap/Quality Baseline 按影响同步。
 
 ## 7. 关联入口
@@ -91,4 +100,4 @@ MVP `search` 必须支持 query、limit、sourceType、timeRange、permissionSco
 - ASR Provider Runtime：`./ai-2.5.8-asr-provider-runtime-prd.md`
 - 当前执行清单：`../TODO.md`
 - 产品路线图：`../04-implementation/Roadmap-vNext-2026-06-18.md`
-- 质量基线：`../docs/PRD-QUALITY-BASELINE.md`
+- 质量基线：`../PRD-QUALITY-BASELINE.md`

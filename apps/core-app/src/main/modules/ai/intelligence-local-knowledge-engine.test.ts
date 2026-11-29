@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { LocalKnowledgeEngine } from './intelligence-local-knowledge-engine'
+import type { KnowledgeEmbeddingPort } from './local-knowledge-embedding-port'
 
 const dbMock = vi.hoisted(() => ({
   client: {
@@ -24,7 +25,7 @@ describe('LocalKnowledgeEngine', () => {
     vi.clearAllMocks()
   })
 
-  it('indexes a document into document and chunk rows', async () => {
+  it('indexes a document into document and chunk rows and reports semantic-unavailable without an embedder', async () => {
     dbMock.client.execute.mockResolvedValue({ rows: [] })
     const engine = new LocalKnowledgeEngine()
 
@@ -39,6 +40,14 @@ describe('LocalKnowledgeEngine', () => {
     expect(result.document.title).toBe('Project AI Notes')
     expect(result.document.permissionScope).toBe('workspace:tuff')
     expect(result.chunks).toHaveLength(1)
+    expect(result.status).toBe('degraded')
+    expect(result.degradedReason).toBe('semantic-unavailable')
+    expect(result.embeddingStatus).toEqual({
+      status: 'degraded',
+      indexedCount: 0,
+      totalCount: 1,
+      degradedReason: 'semantic-unavailable'
+    })
     expect(dbMock.client.execute).toHaveBeenCalledWith(
       expect.objectContaining({
         sql: expect.stringContaining('INSERT INTO intelligence_knowledge_documents')
@@ -51,7 +60,7 @@ describe('LocalKnowledgeEngine', () => {
     )
   })
 
-  it('searches FTS with metadata filters and returns citations', async () => {
+  it('searches FTS with metadata filters, returns citations, and exposes semantic-unavailable when embedder is absent', async () => {
     dbMock.client.execute.mockResolvedValueOnce({
       rows: [
         {
@@ -107,7 +116,8 @@ describe('LocalKnowledgeEngine', () => {
       limit: 5
     })
 
-    expect(result.status).toBe('ok')
+    expect(result.status).toBe('degraded')
+    expect(result.degradedReason).toBe('semantic-unavailable')
     expect(result.hits).toHaveLength(1)
     expect(result.hits[0]?.citation).toMatchObject({
       documentId: 'doc-1',
@@ -178,7 +188,8 @@ describe('LocalKnowledgeEngine', () => {
       limit: 5
     })
 
-    expect(result.status).toBe('ok')
+    expect(result.status).toBe('degraded')
+    expect(result.degradedReason).toBe('semantic-unavailable')
     expect(result.hits).toHaveLength(1)
     expect(result.hits[0]?.citation).toMatchObject({
       documentId: 'doc-1',
@@ -241,10 +252,55 @@ describe('LocalKnowledgeEngine', () => {
       dedupe: true
     })
 
-    expect(result.status).toBe('ok')
+    expect(result.status).toBe('degraded')
+    expect(result.degradedReason).toBe('semantic-unavailable')
     expect(result.chunks).toHaveLength(1)
     expect(result.contextText).toContain('[1] Doc 1')
     expect(result.citations).toHaveLength(1)
+  })
+
+  it('returns ok status from buildContext when hybrid embedder and semantic scan succeed', async () => {
+    const embeddingPort: KnowledgeEmbeddingPort = {
+      isAvailable: () => true,
+      embed: vi.fn(async () => ({ vector: [1, 0, 0], model: 'test-embed' }))
+    }
+    dbMock.client.execute
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            chunk_id: 'chunk-1',
+            document_id: 'doc-1',
+            chunk_index: 0,
+            content: 'first hit',
+            chunk_hash: 'a',
+            token_estimate: 3,
+            chunk_metadata: null,
+            chunk_created_at: 10,
+            chunk_updated_at: 20,
+            source_type: 'manual',
+            source_uri: null,
+            title: 'Doc 1',
+            document_hash: 'doc-hash',
+            permission_scope: 'default',
+            document_metadata: null,
+            document_created_at: 10,
+            document_updated_at: 20,
+            score: 2
+          }
+        ]
+      })
+      .mockResolvedValueOnce({ rows: [] })
+
+    const engine = new LocalKnowledgeEngine({ embeddingPort })
+    const result = await engine.buildContext({
+      query: 'hit',
+      tokenBudget: 8,
+      maxChunks: 4
+    })
+
+    expect(result.status).toBe('ok')
+    expect(result.degradedReason).toBeUndefined()
+    expect(result.chunks).toHaveLength(1)
   })
 
   it('skips an oversized first hit and retains a later fitting citation within budget', async () => {
@@ -300,7 +356,8 @@ describe('LocalKnowledgeEngine', () => {
       maxChunks: 2
     })
 
-    expect(result.status).toBe('ok')
+    expect(result.status).toBe('degraded')
+    expect(result.degradedReason).toBe('semantic-unavailable')
     expect(result.tokenEstimate).toBe(4)
     expect(result.chunks).toHaveLength(1)
     expect(result.chunks[0]?.chunk).toMatchObject({

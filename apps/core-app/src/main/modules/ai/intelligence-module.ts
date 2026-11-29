@@ -92,6 +92,15 @@ import {
 } from './auto-resume-setting'
 import { projectAiImportError } from './ai-import-error-projection'
 import { localKnowledgeEngine } from './intelligence-local-knowledge-engine'
+import { createLocalRuntimeKnowledgeEmbeddingPort } from './local-knowledge-embedding-port'
+import {
+  ingestContextHygieneArtifact,
+  ingestLocalKnowledgeFile,
+  type IngestContextArtifactInput,
+  type IngestLocalDocumentResult,
+  type IngestLocalFileInput
+} from './local-knowledge-ingestion'
+import { LOCAL_EMBEDDING_MODEL_KEY } from './local-embedding-model'
 import { intelligenceMcpRegistry } from './intelligence-mcp-registry'
 import { projectMemoryReplaceError } from './memory-error-projection'
 import { registerMcpServerAdminChannels } from './mcp-server-admin-runtime'
@@ -849,6 +858,28 @@ export class IntelligenceModule extends BaseModule<TalexEvents> {
       executeWorkflowCapability: (payload, options) =>
         aiCliOrchestrator.executeWorkflowCapability(payload, options)
     })
+    if (typeof localKnowledgeEngine.setEmbeddingPort === 'function') {
+      localKnowledgeEngine.setEmbeddingPort(
+        createLocalRuntimeKnowledgeEmbeddingPort({
+          invokeLocalEmbedding: async (text, signal) => {
+            const response = await tuffIntelligence.embedding.generate(
+              { text },
+              {
+                signal,
+                metadata: {
+                  caller: 'core.knowledge.embedding',
+                  localEmbeddingRuntime: 'llama.cpp'
+                }
+              }
+            )
+            return {
+              vector: response.result,
+              model: response.model || LOCAL_EMBEDDING_MODEL_KEY
+            }
+          }
+        })
+      )
+    }
     intelligenceLog.info('Provider manager injected')
 
     // 注册 IPC 通道
@@ -888,6 +919,9 @@ export class IntelligenceModule extends BaseModule<TalexEvents> {
 
   async onDestroy(): Promise<void> {
     conversationModule.beginShutdown()
+    if (typeof localKnowledgeEngine.setEmbeddingPort === 'function') {
+      localKnowledgeEngine.setEmbeddingPort(null)
+    }
     getLocalEmbeddingRuntime().close()
     closeSystemTranslation()
     stopPricingCatalogSchedule()
@@ -1690,6 +1724,16 @@ export class IntelligenceModule extends BaseModule<TalexEvents> {
       },
       CAPABILITY_CALL_FAILURES
     )
+  }
+
+  ingestLocalKnowledgeFile(input: IngestLocalFileInput): Promise<IngestLocalDocumentResult> {
+    return ingestLocalKnowledgeFile(localKnowledgeEngine, input)
+  }
+
+  ingestContextHygieneArtifact(
+    input: IngestContextArtifactInput
+  ): Promise<IngestLocalDocumentResult> {
+    return ingestContextHygieneArtifact(localKnowledgeEngine, input)
   }
 
   private registerKnowledgeChannels(

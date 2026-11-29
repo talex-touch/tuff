@@ -15,15 +15,62 @@ import type {
 } from '@talex-touch/utils/types/intelligence'
 import crypto from 'node:crypto'
 import { scheduleDbWrite } from '../../db/db-write'
+import { encodeVectorBlob, readStoredVector } from '../../db/embedding-vector-codec'
 import { withSqliteRetry } from '../../db/sqlite-retry'
 import { createLogger } from '../../utils/logger'
 import { databaseModule } from '../database'
 import { estimateContextTokens, normalizeContextTokenBudget } from './intelligence-token-estimate'
+import {
+  cosineSimilarity,
+  fuseHybridCandidates,
+  KNOWLEDGE_EMBEDDING_SOURCE_TYPE,
+  MIN_KNOWLEDGE_SEMANTIC_SIMILARITY,
+  normalizeEmbeddingResult,
+  type HybridFtsCandidate,
+  type HybridSemanticCandidate,
+  type KnowledgeEmbeddingPort,
+  type KnowledgeEmbeddingResult
+} from './local-knowledge-embedding-port'
+import { chunkLocalKnowledgeText } from './local-knowledge-ingestion'
 
 const log = createLogger('IntelligenceKnowledge')
 const DEFAULT_CHUNK_SIZE = 1_600
 const DEFAULT_SEARCH_LIMIT = 8
 const DEFAULT_CONTEXT_MAX_CHUNKS = 8
+const SEMANTIC_SCAN_PAGE_SIZE = 256
+const MAX_SEMANTIC_SCAN_PAGES = 40
+
+export interface KnowledgeEmbeddingStatus {
+  readonly status: 'indexed' | 'degraded'
+  readonly indexedCount: number
+  readonly totalCount: number
+  readonly model?: string
+  readonly space?: string
+  readonly degradedReason?: string
+}
+
+export interface LocalIndexDocumentInput extends IndexDocumentInput {
+  readonly chunkOverlap?: number
+  readonly precomputedChunks?: readonly string[]
+}
+
+export interface LocalIndexDocumentResult extends IndexDocumentResult {
+  readonly status: 'ok' | 'degraded'
+  readonly degradedReason?: string
+  readonly embeddingStatus: KnowledgeEmbeddingStatus
+}
+
+export interface LocalIndexChunkResult extends IndexChunkResult {
+  readonly status: 'ok' | 'degraded'
+  readonly degradedReason?: string
+  readonly embeddingStatus: KnowledgeEmbeddingStatus
+}
+
+export interface LocalKnowledgeEngineOptions {
+  readonly getClient?: () => Client | null
+  readonly withDbWrite?: <T>(label: string, operation: () => Promise<T>) => Promise<T>
+  readonly embeddingPort?: KnowledgeEmbeddingPort | null
+}
 
 interface KnowledgeRow {
   chunk_id: string
@@ -44,6 +91,18 @@ interface KnowledgeRow {
   document_created_at: number
   document_updated_at: number
   score: number
+}
+
+interface SemanticKnowledgeRow extends Omit<KnowledgeRow, 'score'> {
+  embedding_row_id: number | bigint
+  embedding: unknown
+  embedding_model: string
+  embedding_content_hash: string | null
+}
+
+interface GeneratedChunkEmbedding {
+  readonly chunk: KnowledgeChunk
+  readonly embedding: KnowledgeEmbeddingResult
 }
 
 function stableId(prefix: string, value: string): string {
@@ -120,7 +179,7 @@ function buildFtsQuery(query: string): string {
   return terms.map((term) => `"${term}"*`).join(' OR ')
 }
 
-function rowToHit(row: KnowledgeRow): KnowledgeSearchHit {
+function rowToHit(row: Omit<KnowledgeRow, 'score'> & { score?: number }): KnowledgeSearchHit {
   const document: KnowledgeDocument = {
     id: row.document_id,
     sourceType: row.source_type,
@@ -191,7 +250,7 @@ function readMetadataValue(metadata: Record<string, unknown>, key: string): unkn
 }
 
 function matchesMetadataFilters(
-  row: KnowledgeRow,
+  row: Pick<KnowledgeRow, 'document_metadata' | 'chunk_metadata'>,
   metadata?: Record<string, string | number | boolean>
 ): boolean {
   const entries = Object.entries(metadata ?? {})
@@ -206,9 +265,84 @@ function matchesMetadataFilters(
   )
 }
 
+function buildSharedDocumentFilters(input: KnowledgeSearchInput): {
+  clause: string
+  args: InValue[]
+} {
+  const sourceTypes = normalizeSourceTypes(input.sourceType)
+  const scopes = normalizeScopes(input.permissionScope)
+  const filters: string[] = []
+  const args: InValue[] = []
+
+  if (sourceTypes.length > 0) {
+    filters.push(`d.source_type IN (${sourceTypes.map(() => '?').join(', ')})`)
+    args.push(...sourceTypes)
+  }
+  if (scopes.length > 0) {
+    filters.push(`d.permission_scope IN (${scopes.map(() => '?').join(', ')})`)
+    args.push(...scopes)
+  }
+  if (typeof input.timeRange?.from === 'number' && Number.isFinite(input.timeRange.from)) {
+    filters.push('d.updated_at >= ?')
+    args.push(input.timeRange.from)
+  }
+  if (typeof input.timeRange?.to === 'number' && Number.isFinite(input.timeRange.to)) {
+    filters.push('d.updated_at <= ?')
+    args.push(input.timeRange.to)
+  }
+
+  return {
+    clause: filters.length > 0 ? `AND ${filters.join(' AND ')}` : '',
+    args
+  }
+}
+
+function safeIsPortAvailable(port: KnowledgeEmbeddingPort | null): boolean {
+  if (!port) return false
+  try {
+    return Boolean(port.isAvailable())
+  } catch {
+    return false
+  }
+}
+
+function isMissingEmbeddingsTableError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /no such table:\s*["'`]?embeddings["'`]?/i.test(message)
+}
+
+function buildChunkEmbeddingText(title: string | undefined, content: string): string {
+  const trimmedTitle = title?.trim()
+  return trimmedTitle ? `${trimmedTitle}\n\n${content}` : content
+}
+
 export class LocalKnowledgeEngine {
+  private readonly resolveClient: () => Client | null
+  private readonly runDbWrite: <T>(label: string, operation: () => Promise<T>) => Promise<T>
+  private embeddingPort: KnowledgeEmbeddingPort | null
+
+  constructor(options: LocalKnowledgeEngineOptions = {}) {
+    this.resolveClient = options.getClient ?? (() => databaseModule.getClient())
+    this.runDbWrite =
+      options.withDbWrite ??
+      ((label, operation) =>
+        scheduleDbWrite(label, operation, {
+          priority: 'background',
+          maxQueueWaitMs: 8_000
+        }))
+    this.embeddingPort = options.embeddingPort ?? null
+  }
+
+  setEmbeddingPort(port: KnowledgeEmbeddingPort | null): void {
+    this.embeddingPort = port
+  }
+
+  getEmbeddingPort(): KnowledgeEmbeddingPort | null {
+    return this.embeddingPort
+  }
+
   private getClient(): Client | null {
-    return databaseModule.getClient()
+    return this.resolveClient()
   }
 
   private requireClient(): Client {
@@ -221,13 +355,172 @@ export class LocalKnowledgeEngine {
 
   // Option-bundling wrapper only: busy retry is scheduler-owned.
   private async withDbWrite<T>(label: string, operation: () => Promise<T>): Promise<T> {
-    return scheduleDbWrite(label, operation, {
-      priority: 'background',
-      maxQueueWaitMs: 8_000
-    })
+    return this.runDbWrite(label, operation)
   }
 
-  async indexDocument(input: IndexDocumentInput): Promise<IndexDocumentResult> {
+  private async deleteEmbeddingsForDocument(client: Client, documentId: string): Promise<void> {
+    try {
+      await client.execute({
+        sql: `
+          DELETE FROM embeddings
+          WHERE source_type = ?
+            AND source_id IN (SELECT id FROM intelligence_knowledge_chunks WHERE document_id = ?)
+        `,
+        args: [KNOWLEDGE_EMBEDDING_SOURCE_TYPE, documentId]
+      })
+    } catch (error) {
+      if (isMissingEmbeddingsTableError(error)) return
+      throw error
+    }
+  }
+
+  private async deleteEmbeddingForChunk(client: Client, chunkId: string): Promise<void> {
+    try {
+      await client.execute({
+        sql: 'DELETE FROM embeddings WHERE source_type = ? AND source_id = ?',
+        args: [KNOWLEDGE_EMBEDDING_SOURCE_TYPE, chunkId]
+      })
+    } catch (error) {
+      if (isMissingEmbeddingsTableError(error)) return
+      throw error
+    }
+  }
+
+  private async generateChunkEmbeddingsFailSoft(
+    chunks: readonly KnowledgeChunk[],
+    title?: string
+  ): Promise<{
+    generated: GeneratedChunkEmbedding[]
+    degradedReason?: string
+  }> {
+    const port = this.embeddingPort
+    if (!safeIsPortAvailable(port)) {
+      return { generated: [], degradedReason: 'semantic-unavailable' }
+    }
+
+    const generated: GeneratedChunkEmbedding[] = []
+    let degradedReason: string | undefined
+
+    for (const chunk of chunks) {
+      if (!safeIsPortAvailable(port)) {
+        degradedReason = 'semantic-unavailable'
+        break
+      }
+      try {
+        const raw = await port!.embed(buildChunkEmbeddingText(title, chunk.content), {
+          purpose: 'document'
+        })
+        const embedding = normalizeEmbeddingResult(raw)
+        generated.push({ chunk, embedding })
+      } catch (error) {
+        log.warn('Local knowledge chunk embedding failed; retaining FTS5 index', {
+          meta: {
+            documentId: chunk.documentId,
+            chunkId: chunk.id,
+            error: error instanceof Error ? error.message : String(error)
+          }
+        })
+        degradedReason = 'semantic-embedding-failed'
+      }
+    }
+
+    return { generated, degradedReason }
+  }
+
+  private async persistChunkEmbeddingsFailSoft(
+    client: Client,
+    generated: readonly GeneratedChunkEmbedding[],
+    nowMs: number,
+    totalCount: number,
+    priorDegradedReason?: string
+  ): Promise<KnowledgeEmbeddingStatus> {
+    if (generated.length === 0) {
+      const reason = priorDegradedReason ?? 'semantic-unavailable'
+      return {
+        status: 'degraded',
+        indexedCount: 0,
+        totalCount,
+        degradedReason: reason
+      }
+    }
+
+    const createdAtSeconds = Math.floor(nowMs / 1000)
+    let persistedCount = 0
+    let lastModel: string | undefined
+    let lastSpace: string | undefined
+
+    try {
+      await this.withDbWrite('intelligence.knowledge.persistEmbeddings', async () => {
+        for (const item of generated) {
+          await client.execute({
+            sql: 'DELETE FROM embeddings WHERE source_type = ? AND source_id = ?',
+            args: [KNOWLEDGE_EMBEDDING_SOURCE_TYPE, item.chunk.id]
+          })
+          const writeResult = await client.execute({
+            sql: `
+              INSERT INTO embeddings (source_id, source_type, embedding, model, content_hash, created_at)
+              SELECT c.id, ?, ?, ?, ?, ?
+              FROM intelligence_knowledge_chunks c
+              WHERE c.id = ? AND c.content_hash = ?
+            `,
+            args: [
+              KNOWLEDGE_EMBEDDING_SOURCE_TYPE,
+              encodeVectorBlob(item.embedding.vector),
+              item.embedding.space,
+              item.chunk.contentHash,
+              createdAtSeconds,
+              item.chunk.id,
+              item.chunk.contentHash
+            ]
+          })
+          if (writeResult.rowsAffected === undefined || writeResult.rowsAffected > 0) {
+            persistedCount += 1
+            lastModel = item.embedding.model
+            lastSpace = item.embedding.space
+          }
+        }
+      })
+    } catch (error) {
+      log.warn('Local knowledge embedding persistence failed; retaining FTS5 index', {
+        meta: {
+          chunkCount: generated.length,
+          error: error instanceof Error ? error.message : String(error)
+        }
+      })
+      const reason = isMissingEmbeddingsTableError(error)
+        ? 'semantic-storage-unavailable'
+        : 'semantic-persist-failed'
+      return {
+        status: 'degraded',
+        indexedCount: persistedCount,
+        totalCount,
+        model: lastModel,
+        space: lastSpace,
+        degradedReason: reason
+      }
+    }
+
+    if (!priorDegradedReason && persistedCount === totalCount) {
+      return {
+        status: 'indexed',
+        indexedCount: persistedCount,
+        totalCount,
+        model: lastModel,
+        space: lastSpace
+      }
+    }
+
+    return {
+      status: 'degraded',
+      indexedCount: persistedCount,
+      totalCount,
+      model: lastModel,
+      space: lastSpace,
+      degradedReason: priorDegradedReason ?? 'semantic-chunk-stale'
+    }
+  }
+
+  async indexDocument(input: LocalIndexDocumentInput): Promise<LocalIndexDocumentResult> {
     const content = String(input.content || '').trim()
     if (!content) {
       throw new Error('Invalid knowledge document: content is required')
@@ -241,7 +534,37 @@ export class LocalKnowledgeEngine {
     const contentHash = hashContent(content)
     const documentId =
       input.id || stableId('kdoc', `${input.sourceType}:${input.sourceUri ?? title}:${contentHash}`)
-    const chunks = chunkText(content, input.chunkSize ?? DEFAULT_CHUNK_SIZE)
+    const normalizedChunkSize =
+      typeof input.chunkSize === 'number' &&
+      Number.isFinite(input.chunkSize) &&
+      input.chunkSize >= 1
+        ? Math.floor(input.chunkSize)
+        : DEFAULT_CHUNK_SIZE
+    const chunkTexts = input.precomputedChunks
+      ? input.precomputedChunks.map((piece) => String(piece || '').trim()).filter(Boolean)
+      : input.chunkOverlap !== undefined && input.chunkOverlap > 0
+        ? chunkLocalKnowledgeText(content, {
+            chunkSize: normalizedChunkSize,
+            overlap: input.chunkOverlap
+          })
+        : chunkText(content, normalizedChunkSize)
+    if (chunkTexts.length === 0) {
+      throw new Error('Invalid knowledge document: content is required')
+    }
+
+    const builtChunks: KnowledgeChunk[] = chunkTexts.map((chunk, index) => {
+      const chunkHash = hashContent(chunk)
+      return {
+        id: stableId('kchunk', `${documentId}:${index}:${chunkHash}`),
+        documentId,
+        chunkIndex: index,
+        content: chunk,
+        contentHash: chunkHash,
+        tokenEstimate: estimateContextTokens(chunk),
+        createdAt: now,
+        updatedAt: now
+      }
+    })
     const client = this.requireClient()
 
     await this.withDbWrite('intelligence.knowledge.indexDocument', async () => {
@@ -271,13 +594,12 @@ export class LocalKnowledgeEngine {
           now
         ]
       })
+      await this.deleteEmbeddingsForDocument(client, documentId)
       await client.execute({
         sql: 'DELETE FROM intelligence_knowledge_chunks WHERE document_id = ?',
         args: [documentId]
       })
-      for (let index = 0; index < chunks.length; index += 1) {
-        const chunk = chunks[index]!
-        const chunkHash = hashContent(chunk)
+      for (const chunk of builtChunks) {
         await client.execute({
           sql: `
             INSERT INTO intelligence_knowledge_chunks
@@ -285,19 +607,32 @@ export class LocalKnowledgeEngine {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           `,
           args: [
-            stableId('kchunk', `${documentId}:${index}:${chunkHash}`),
-            documentId,
-            index,
-            chunk,
-            chunkHash,
-            estimateContextTokens(chunk),
+            chunk.id,
+            chunk.documentId,
+            chunk.chunkIndex,
+            chunk.content,
+            chunk.contentHash,
+            chunk.tokenEstimate,
             null,
-            now,
-            now
+            chunk.createdAt,
+            chunk.updatedAt
           ]
         })
       }
     })
+
+    // Generate embeddings outside the DB write lock so inference never stalls unrelated SQLite writes.
+    const { generated, degradedReason } = await this.generateChunkEmbeddingsFailSoft(
+      builtChunks,
+      title
+    )
+    const embeddingStatus = await this.persistChunkEmbeddingsFailSoft(
+      client,
+      generated,
+      now,
+      builtChunks.length,
+      degradedReason
+    )
 
     const document: KnowledgeDocument = {
       id: documentId,
@@ -313,20 +648,14 @@ export class LocalKnowledgeEngine {
 
     return {
       document,
-      chunks: chunks.map((chunk, index) => ({
-        id: stableId('kchunk', `${documentId}:${index}:${hashContent(chunk)}`),
-        documentId,
-        chunkIndex: index,
-        content: chunk,
-        contentHash: hashContent(chunk),
-        tokenEstimate: estimateContextTokens(chunk),
-        createdAt: now,
-        updatedAt: now
-      }))
+      chunks: builtChunks,
+      status: embeddingStatus.status === 'indexed' ? 'ok' : 'degraded',
+      ...(embeddingStatus.degradedReason ? { degradedReason: embeddingStatus.degradedReason } : {}),
+      embeddingStatus
     }
   }
 
-  async indexChunk(input: IndexChunkInput): Promise<IndexChunkResult> {
+  async indexChunk(input: IndexChunkInput): Promise<LocalIndexChunkResult> {
     const content = String(input.content || '').trim()
     if (!content) {
       throw new Error('Invalid knowledge chunk: content is required')
@@ -336,6 +665,18 @@ export class LocalKnowledgeEngine {
     const chunkIndex = Number.isFinite(input.chunkIndex) ? Number(input.chunkIndex) : 0
     const id = input.id || stableId('kchunk', `${input.documentId}:${chunkIndex}:${contentHash}`)
     const client = this.requireClient()
+
+    const chunk: KnowledgeChunk = {
+      id,
+      documentId: input.documentId,
+      chunkIndex,
+      content,
+      contentHash,
+      tokenEstimate: estimateContextTokens(content),
+      metadata: input.metadata,
+      createdAt: now,
+      updatedAt: now
+    }
 
     await this.withDbWrite('intelligence.knowledge.indexChunk', async () => {
       await client.execute({
@@ -352,84 +693,91 @@ export class LocalKnowledgeEngine {
             updated_at = excluded.updated_at
         `,
         args: [
-          id,
-          input.documentId,
-          chunkIndex,
-          content,
-          contentHash,
-          estimateContextTokens(content),
+          chunk.id,
+          chunk.documentId,
+          chunk.chunkIndex,
+          chunk.content,
+          chunk.contentHash,
+          chunk.tokenEstimate,
           stringifyJson(input.metadata),
-          now,
-          now
+          chunk.createdAt,
+          chunk.updatedAt
         ]
       })
+      await this.deleteEmbeddingForChunk(client, chunk.id)
     })
 
+    const { generated, degradedReason } = await this.generateChunkEmbeddingsFailSoft([chunk])
+    const embeddingStatus = await this.persistChunkEmbeddingsFailSoft(
+      client,
+      generated,
+      now,
+      1,
+      degradedReason
+    )
+
     return {
-      chunk: {
-        id,
-        documentId: input.documentId,
-        chunkIndex,
-        content,
-        contentHash,
-        tokenEstimate: estimateContextTokens(content),
-        metadata: input.metadata,
-        createdAt: now,
-        updatedAt: now
-      }
+      chunk,
+      status: embeddingStatus.status === 'indexed' ? 'ok' : 'degraded',
+      ...(embeddingStatus.degradedReason ? { degradedReason: embeddingStatus.degradedReason } : {}),
+      embeddingStatus
     }
   }
 
-  async search(input: KnowledgeSearchInput): Promise<KnowledgeSearchResult> {
-    const query = String(input.query || '').trim()
-    if (!query) {
-      return { status: 'unavailable', hits: [], degradedReason: 'empty-query' }
+  async deleteDocument(documentId: string): Promise<void> {
+    const normalizedId = String(documentId || '').trim()
+    if (!normalizedId) {
+      throw new Error('Invalid knowledge document: id is required')
     }
+    const client = this.requireClient()
+    await this.withDbWrite('intelligence.knowledge.deleteDocument', async () => {
+      await this.deleteEmbeddingsForDocument(client, normalizedId)
+      await client.execute({
+        sql: 'DELETE FROM intelligence_knowledge_chunks WHERE document_id = ?',
+        args: [normalizedId]
+      })
+      await client.execute({
+        sql: 'DELETE FROM intelligence_knowledge_documents WHERE id = ?',
+        args: [normalizedId]
+      })
+    })
+  }
 
-    const client = this.getClient()
-    if (!client) {
-      return { status: 'unavailable', hits: [], degradedReason: 'database-unavailable' }
+  async deleteChunk(chunkId: string): Promise<void> {
+    const normalizedId = String(chunkId || '').trim()
+    if (!normalizedId) {
+      throw new Error('Invalid knowledge chunk: id is required')
     }
+    const client = this.requireClient()
+    await this.withDbWrite('intelligence.knowledge.deleteChunk', async () => {
+      await this.deleteEmbeddingForChunk(client, normalizedId)
+      await client.execute({
+        sql: 'DELETE FROM intelligence_knowledge_chunks WHERE id = ?',
+        args: [normalizedId]
+      })
+    })
+  }
 
-    const ftsQuery = buildFtsQuery(query)
-    if (!ftsQuery) {
-      return { status: 'unavailable', hits: [], degradedReason: 'empty-fts-query' }
-    }
+  private async scanSemanticCandidates(
+    client: Client,
+    queryEmbedding: KnowledgeEmbeddingResult,
+    input: KnowledgeSearchInput,
+    sharedFilters: { clause: string; args: InValue[] },
+    candidateLimit: number
+  ): Promise<HybridSemanticCandidate<KnowledgeSearchHit>[]> {
+    const bestByChunk = new Map<string, HybridSemanticCandidate<KnowledgeSearchHit>>()
+    let cursor = -1
 
-    const limit = normalizeLimit(input.limit, DEFAULT_SEARCH_LIMIT)
-    const sourceTypes = normalizeSourceTypes(input.sourceType)
-    const scopes = normalizeScopes(input.permissionScope)
-    const filters: string[] = []
-    const args: InValue[] = [ftsQuery]
-
-    if (sourceTypes.length > 0) {
-      filters.push(`d.source_type IN (${sourceTypes.map(() => '?').join(', ')})`)
-      args.push(...sourceTypes)
-    }
-    if (scopes.length > 0) {
-      filters.push(`d.permission_scope IN (${scopes.map(() => '?').join(', ')})`)
-      args.push(...scopes)
-    }
-    if (input.timeRange?.from) {
-      filters.push('d.updated_at >= ?')
-      args.push(input.timeRange.from)
-    }
-    if (input.timeRange?.to) {
-      filters.push('d.updated_at <= ?')
-      args.push(input.timeRange.to)
-    }
-
-    const where = filters.length > 0 ? `AND ${filters.join(' AND ')}` : ''
-    const queryLimit =
-      input.metadata && Object.keys(input.metadata).length > 0 ? Math.min(50, limit * 4) : limit
-    args.push(queryLimit)
-
-    try {
+    for (let page = 0; page < MAX_SEMANTIC_SCAN_PAGES; page += 1) {
       const result = await withSqliteRetry(
         () =>
           client.execute({
             sql: `
               SELECT
+                e.id AS embedding_row_id,
+                e.embedding,
+                e.model AS embedding_model,
+                e.content_hash AS embedding_content_hash,
                 c.id AS chunk_id,
                 c.document_id,
                 c.chunk_index,
@@ -446,31 +794,235 @@ export class LocalKnowledgeEngine {
                 d.permission_scope,
                 d.metadata AS document_metadata,
                 d.created_at AS document_created_at,
-                d.updated_at AS document_updated_at,
-                bm25(intelligence_knowledge_chunks_fts) * -1 AS score
-              FROM intelligence_knowledge_chunks_fts
-              JOIN intelligence_knowledge_chunks c ON c.id = intelligence_knowledge_chunks_fts.chunk_id
+                d.updated_at AS document_updated_at
+              FROM embeddings e
+              JOIN intelligence_knowledge_chunks c ON c.id = e.source_id
               JOIN intelligence_knowledge_documents d ON d.id = c.document_id
-              WHERE intelligence_knowledge_chunks_fts MATCH ?
-              ${where}
-              ORDER BY score DESC, c.updated_at DESC
+              WHERE e.source_type = ?
+                AND e.model = ?
+                AND e.id > ?
+                ${sharedFilters.clause}
+              ORDER BY e.id ASC
               LIMIT ?
             `,
-            args
+            args: [
+              KNOWLEDGE_EMBEDDING_SOURCE_TYPE,
+              queryEmbedding.space,
+              cursor,
+              ...sharedFilters.args,
+              SEMANTIC_SCAN_PAGE_SIZE
+            ]
           }),
-        { label: 'intelligence.knowledge.search' }
+        { label: 'intelligence.knowledge.search.semantic' }
       )
-      const hits = (result.rows as unknown as KnowledgeRow[])
-        .filter((row) => matchesMetadataFilters(row, input.metadata))
-        .slice(0, limit)
-        .map(rowToHit)
-      return { status: 'ok', hits }
+
+      const rows = result.rows as unknown as SemanticKnowledgeRow[]
+      let progressed = false
+
+      for (const row of rows) {
+        const rowId = Number(row.embedding_row_id)
+        if (!Number.isFinite(rowId) || rowId <= cursor) continue
+        cursor = rowId
+        progressed = true
+
+        if (row.embedding_content_hash && row.embedding_content_hash !== row.chunk_hash) {
+          continue
+        }
+        if (!matchesMetadataFilters(row, input.metadata)) {
+          continue
+        }
+
+        const storedVector = readStoredVector(row.embedding, queryEmbedding.dimension)
+        if (!storedVector) continue
+
+        const cosine = cosineSimilarity(queryEmbedding.vector, storedVector)
+        if (!Number.isFinite(cosine) || cosine <= MIN_KNOWLEDGE_SEMANTIC_SIMILARITY) {
+          continue
+        }
+
+        const existing = bestByChunk.get(row.chunk_id)
+        if (existing && cosine <= existing.cosine) continue
+
+        const hit = rowToHit({ ...row, score: cosine })
+        bestByChunk.set(row.chunk_id, {
+          id: row.chunk_id,
+          item: hit,
+          cosine,
+          updatedAt: hit.chunk.updatedAt
+        })
+
+        if (bestByChunk.size > candidateLimit) {
+          let worstKey: string | undefined
+          let worstCosine = Number.POSITIVE_INFINITY
+          for (const [key, entry] of bestByChunk.entries()) {
+            if (entry.cosine < worstCosine) {
+              worstCosine = entry.cosine
+              worstKey = key
+            }
+          }
+          if (worstKey) bestByChunk.delete(worstKey)
+        }
+      }
+
+      if (rows.length < SEMANTIC_SCAN_PAGE_SIZE || !progressed) {
+        break
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+
+    return [...bestByChunk.values()].sort(
+      (left, right) =>
+        right.cosine - left.cosine ||
+        right.updatedAt - left.updatedAt ||
+        left.id.localeCompare(right.id)
+    )
+  }
+
+  async search(input: KnowledgeSearchInput): Promise<KnowledgeSearchResult> {
+    const query = String(input.query || '').trim()
+    if (!query) {
+      return { status: 'unavailable', hits: [], degradedReason: 'empty-query' }
+    }
+
+    const client = this.getClient()
+    if (!client) {
+      return { status: 'unavailable', hits: [], degradedReason: 'database-unavailable' }
+    }
+
+    const port = this.embeddingPort
+    const semanticAvailable = safeIsPortAvailable(port)
+    const ftsQuery = buildFtsQuery(query)
+    if (!ftsQuery && !semanticAvailable) {
+      return { status: 'unavailable', hits: [], degradedReason: 'empty-fts-query' }
+    }
+
+    const limit = normalizeLimit(input.limit, DEFAULT_SEARCH_LIMIT)
+    const sharedFilters = buildSharedDocumentFilters(input)
+    const hasMetadataFilters = Boolean(input.metadata && Object.keys(input.metadata).length > 0)
+    const queryLimit = hasMetadataFilters || semanticAvailable ? Math.min(50, limit * 4) : limit
+
+    let ftsHits: KnowledgeSearchHit[] = []
+    let ftsFailed = false
+
+    if (ftsQuery) {
+      try {
+        const result = await withSqliteRetry(
+          () =>
+            client.execute({
+              sql: `
+                SELECT
+                  c.id AS chunk_id,
+                  c.document_id,
+                  c.chunk_index,
+                  c.content,
+                  c.content_hash AS chunk_hash,
+                  c.token_estimate,
+                  c.metadata AS chunk_metadata,
+                  c.created_at AS chunk_created_at,
+                  c.updated_at AS chunk_updated_at,
+                  d.source_type,
+                  d.source_uri,
+                  d.title,
+                  d.content_hash AS document_hash,
+                  d.permission_scope,
+                  d.metadata AS document_metadata,
+                  d.created_at AS document_created_at,
+                  d.updated_at AS document_updated_at,
+                  bm25(intelligence_knowledge_chunks_fts) * -1 AS score
+                FROM intelligence_knowledge_chunks_fts
+                JOIN intelligence_knowledge_chunks c ON c.id = intelligence_knowledge_chunks_fts.chunk_id
+                JOIN intelligence_knowledge_documents d ON d.id = c.document_id
+                WHERE intelligence_knowledge_chunks_fts MATCH ?
+                ${sharedFilters.clause}
+                ORDER BY score DESC, c.updated_at DESC
+                LIMIT ?
+              `,
+              args: [ftsQuery, ...sharedFilters.args, queryLimit]
+            }),
+          { label: 'intelligence.knowledge.search' }
+        )
+        ftsHits = (result.rows as unknown as KnowledgeRow[])
+          .filter((row) => matchesMetadataFilters(row, input.metadata))
+          .slice(0, semanticAvailable ? queryLimit : limit)
+          .map(rowToHit)
+      } catch (error) {
+        ftsFailed = true
+        log.warn('Local knowledge FTS search degraded', {
+          meta: { error: error instanceof Error ? error.message : String(error) }
+        })
+      }
+    }
+
+    if (!semanticAvailable) {
+      if (ftsFailed) {
+        return { status: 'degraded', hits: [], degradedReason: 'fts-search-failed' }
+      }
+      return {
+        status: 'degraded',
+        hits: ftsHits.slice(0, limit),
+        degradedReason: 'semantic-unavailable'
+      }
+    }
+
+    let queryEmbedding: KnowledgeEmbeddingResult
+    try {
+      const raw = await port!.embed(query, { purpose: 'query' })
+      queryEmbedding = normalizeEmbeddingResult(raw)
     } catch (error) {
-      log.warn('Local knowledge FTS search degraded', {
+      log.warn('Local knowledge query embedding failed; degrading to FTS5', {
         meta: { error: error instanceof Error ? error.message : String(error) }
       })
-      return { status: 'degraded', hits: [], degradedReason: 'fts-search-failed' }
+      if (ftsFailed) {
+        return { status: 'degraded', hits: [], degradedReason: 'fts-search-failed' }
+      }
+      return {
+        status: 'degraded',
+        hits: ftsHits.slice(0, limit),
+        degradedReason: 'semantic-embedding-failed'
+      }
     }
+
+    let semanticCandidates: HybridSemanticCandidate<KnowledgeSearchHit>[]
+    try {
+      semanticCandidates = await this.scanSemanticCandidates(
+        client,
+        queryEmbedding,
+        input,
+        sharedFilters,
+        queryLimit
+      )
+    } catch (error) {
+      log.warn('Local knowledge semantic scan failed; degrading to FTS5', {
+        meta: { error: error instanceof Error ? error.message : String(error) }
+      })
+      if (ftsFailed) {
+        return { status: 'degraded', hits: [], degradedReason: 'fts-search-failed' }
+      }
+      return {
+        status: 'degraded',
+        hits: ftsHits.slice(0, limit),
+        degradedReason: 'semantic-search-failed'
+      }
+    }
+
+    const ftsCandidates: HybridFtsCandidate<KnowledgeSearchHit>[] = ftsHits.map((hit) => ({
+      id: hit.chunk.id,
+      item: hit,
+      score: hit.score,
+      updatedAt: hit.chunk.updatedAt
+    }))
+
+    const fused = fuseHybridCandidates(ftsCandidates, semanticCandidates, limit)
+    const hits: KnowledgeSearchHit[] = fused.map((entry) => ({
+      ...entry.item,
+      score: entry.score
+    }))
+
+    if (ftsFailed) {
+      return { status: 'degraded', hits, degradedReason: 'fts-search-failed' }
+    }
+
+    return { status: 'ok', hits }
   }
 
   async buildContext(input: BuildContextInput): Promise<BuildContextResult> {
@@ -503,8 +1055,7 @@ export class LocalKnowledgeEngine {
       tokenEstimate += hit.chunk.tokenEstimate
       if (selected.length >= (input.maxChunks ?? DEFAULT_CONTEXT_MAX_CHUNKS)) break
     }
-    const tokenBudgetExhausted =
-      searchResult.status === 'ok' && searchResult.hits.length > 0 && selected.length === 0
+    const tokenBudgetExhausted = searchResult.hits.length > 0 && selected.length === 0
 
     return {
       status: tokenBudgetExhausted ? 'degraded' : searchResult.status,
