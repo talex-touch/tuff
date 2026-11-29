@@ -3,7 +3,7 @@ import type { TuffItem } from '@talex-touch/utils'
 import type { PluginEntitySnapshot } from '../../../../../shared/plugin-entity'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, inject, provide, ref } from 'vue'
+import { h, inject, provide } from 'vue'
 import { PLUGIN_ENTITY_ACTION_IDS as actions } from '../../../../../shared/plugin-entity'
 import PluginEntityPanel from './PluginEntityPanel.vue'
 
@@ -71,48 +71,56 @@ vi.mock('@talex-touch/tuffex/tag', () => ({
 }))
 vi.mock('@talex-touch/tuffex/tabs', () => {
   const TAB_CTX = Symbol('tab-ctx')
-  const TxTabs = defineComponent({
-    name: 'TxTabs',
-    props: { modelValue: { type: String, default: '' } },
-    emits: ['update:modelValue'],
-    setup(props, { emit, slots }) {
-      const active = ref(props.modelValue)
-      const select = (name: string) => {
-        active.value = name
-        emit('update:modelValue', name)
+  return {
+    TxTabs: {
+      name: 'TxTabs',
+      props: { modelValue: { type: String, default: '' } },
+      emits: ['update:modelValue'],
+      setup(
+        props: { modelValue: string },
+        {
+          emit,
+          slots
+        }: {
+          emit: (event: 'update:modelValue', value: string) => void
+          slots: { default?: () => unknown }
+        }
+      ) {
+        provide(TAB_CTX, {
+          isActive: (name: string) => props.modelValue === name,
+          select: (name: string) => emit('update:modelValue', name)
+        })
+        return () => h('div', { class: 'tx-tabs-stub' }, slots.default?.() as never)
       }
-      provide(TAB_CTX, {
-        isActive: (name: string) => props.modelValue === name,
-        select
-      })
-      return () => h('div', { class: 'tx-tabs-stub' }, slots.default?.())
+    },
+    TxTabItem: {
+      name: 'TxTabItem',
+      props: { name: { type: String, required: true } },
+      setup(
+        props: { name: string },
+        { slots }: { slots: { name?: () => unknown; default?: () => unknown } }
+      ) {
+        const ctx = inject<{ isActive: (name: string) => boolean; select: (name: string) => void }>(
+          TAB_CTX
+        )!
+        return () =>
+          h('div', { class: 'tx-tab-item-stub', 'data-tab-name': props.name }, [
+            h(
+              'button',
+              {
+                type: 'button',
+                'data-tab-trigger': props.name,
+                onClick: () => ctx.select(props.name)
+              },
+              slots.name?.() as never
+            ),
+            ctx.isActive(props.name)
+              ? h('div', { class: 'tx-tab-panel-stub' }, slots.default?.() as never)
+              : null
+          ])
+      }
     }
-  })
-  const TxTabItem = defineComponent({
-    name: 'TxTabItem',
-    props: { name: { type: String, required: true } },
-    setup(props, { slots }) {
-      const ctx = inject<{ isActive: (name: string) => boolean; select: (name: string) => void }>(
-        TAB_CTX
-      )!
-      return () =>
-        h('div', { class: 'tx-tab-item-stub', 'data-tab-name': props.name }, [
-          h(
-            'button',
-            {
-              type: 'button',
-              'data-tab-trigger': props.name,
-              onClick: () => ctx.select(props.name)
-            },
-            slots.name?.()
-          ),
-          ctx.isActive(props.name)
-            ? h('div', { class: 'tx-tab-panel-stub' }, slots.default?.())
-            : null
-        ])
-    }
-  })
-  return { TxTabs, TxTabItem }
+  }
 })
 
 let wrapper: VueWrapper | undefined
