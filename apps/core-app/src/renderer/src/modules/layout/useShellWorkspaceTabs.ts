@@ -252,13 +252,21 @@ function setSpaceList(spaceKey: string, tabs: SpaceWorkspaceTab[]): void {
   persistState()
 }
 
-export function setLastWorkspaceScope(scopeKey: string): void {
+export function setLastWorkspaceScope(
+  scopeKey: string,
+  options: { explicit?: boolean } = {}
+): void {
   if (!isSpaceScopeKey(scopeKey)) return
+  const markExplicit = options.explicit ?? true
   const scopeChanged = lastWorkspaceScope.value !== scopeKey
-  const explicitChanged = !hasExplicitWorkspaceScope.value
+  const explicitChanged = markExplicit && !hasExplicitWorkspaceScope.value
   if (!scopeChanged && !explicitChanged) return
   lastWorkspaceScope.value = scopeKey
-  hasExplicitWorkspaceScope.value = true
+  if (markExplicit) {
+    hasExplicitWorkspaceScope.value = true
+  } else if (scopeChanged && scopeKey === TEMPORARY_SPACE_KEY) {
+    hasExplicitWorkspaceScope.value = false
+  }
   persistState()
 }
 

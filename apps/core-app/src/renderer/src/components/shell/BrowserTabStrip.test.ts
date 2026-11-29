@@ -247,6 +247,8 @@ import {
   getSpaceTabs,
   projectSpaceKey,
   resetShellWorkspaceTabsForTests,
+  resolveBrowserTabSpaceKey,
+  resolvePreferredSpaceKey,
   setLastWorkspaceScope,
   TEMPORARY_SPACE_KEY
 } from '~/modules/layout/useShellWorkspaceTabs'
@@ -1136,5 +1138,96 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     // Fallback B must NOT be activated over the user's explicit selection C.
     expect(sendMock).not.toHaveBeenCalledWith(BrowserEvents.activateTab, { tabId: 'tb' })
     expect(wrapper.findAll('.BrowserTabStrip-TabTitle').map((n) => n.text())).toEqual(['B', 'C'])
+  })
+
+  it('adopts background tabs that arrive while a Space browser tab close is in flight', async () => {
+    const spaceKey = projectSpaceKey('proj-close-bg')
+    attachBrowserTabToSpace('ta', spaceKey)
+    attachBrowserTabToSpace('tb', spaceKey)
+    setLastWorkspaceScope(spaceKey)
+    workspaceState = makeState(
+      [
+        { id: 'ta', url: 'https://a.example/', title: 'A' },
+        { id: 'tb', url: 'https://b.example/', title: 'B' }
+      ],
+      'ta',
+      20
+    )
+
+    const wrapper = mount(BrowserTabStrip)
+    await flushPromises()
+
+    let resolveClose!: () => void
+    sendMock.mockImplementationOnce(async (event: unknown, payload?: { tabId?: string }) => {
+      if (event === BrowserEvents.closeTab) {
+        return new Promise((resolve) => {
+          resolveClose = () => {
+            workspaceState = makeState(
+              workspaceState.tabs.filter((t) => t.id !== payload?.tabId),
+              workspaceState.activeTabId === payload?.tabId ? 'tb' : workspaceState.activeTabId,
+              workspaceState.revision + 1
+            )
+            for (const listener of changedListeners) listener(workspaceState)
+            resolve(structuredClone(workspaceState))
+          }
+        })
+      }
+      return workspaceState
+    })
+
+    // Start closing tab A.
+    await wrapper.find('button[aria-label="browser.closeTab:A"]').trigger('click')
+
+    // A new background tab arrives while closeTab is still pending.
+    workspaceState = makeState(
+      [
+        ...workspaceState.tabs,
+        { id: 't-bg-during-close', url: 'https://bg-close.example/', title: 'BG During Close' }
+      ],
+      'ta',
+      workspaceState.revision + 1
+    )
+    for (const listener of changedListeners) listener(workspaceState)
+    await flushPromises()
+    await nextTick()
+
+    // Finish closing tab A — the pending background tab must be adopted automatically.
+    resolveClose()
+    await flushPromises()
+    await nextTick()
+
+    expect(
+      resolveBrowserTabSpaceKey(
+        { id: 't-bg-during-close', url: 'https://bg-close.example/' },
+        () => null
+      )
+    ).toBe(spaceKey)
+    expect(wrapper.findAll('.BrowserTabStrip-TabTitle').map((n) => n.text())).toEqual([
+      'B',
+      'BG During Close'
+    ])
+  })
+
+  it('keeps activeProjectId fallback intact after automatic /browser boot synchronization', async () => {
+    route.path = '/browser'
+    route.params = {}
+    mockProjectStore.activeProjectId = null
+    workspaceState = makeState(
+      [{ id: 't-boot', url: 'https://boot.example/', title: 'Boot Tab' }],
+      't-boot',
+      30
+    )
+
+    mount(BrowserTabStrip)
+    await flushPromises()
+    await nextTick()
+
+    // Initial automatic sync on /browser adopted into Temporary Space without marking it explicit.
+    expect(
+      resolveBrowserTabSpaceKey({ id: 't-boot', url: 'https://boot.example/' }, () => null)
+    ).toBe(TEMPORARY_SPACE_KEY)
+
+    // Selecting a project later must still resolve preferred space to that project.
+    expect(resolvePreferredSpaceKey('proj-later')).toBe(projectSpaceKey('proj-later'))
   })
 })
