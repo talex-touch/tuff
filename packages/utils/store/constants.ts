@@ -15,7 +15,7 @@ import {
 export { DEFAULT_NPM_REGISTRY_URL }
 
 export const STORE_SOURCES_STORAGE_KEY = StorageList.STORE_SOURCES
-export const STORE_SOURCES_STORAGE_VERSION = 2
+export const STORE_SOURCES_STORAGE_VERSION = 3
 
 export const DEFAULT_GITHUB_STORE_URL = 'https://github.com/topics/tuff-plugin'
 export const DEFAULT_STORE_DISCOVERY_KEYWORDS = NPM_PLUGIN_DISCOVERY_KEYWORDS
@@ -56,7 +56,7 @@ export function createDefaultStoreProviders(baseUrl = getTuffBaseUrl()): StorePr
       type: 'repository',
       url: DEFAULT_GITHUB_STORE_URL,
       description: '从 GitHub 开源插件仓库与 Releases 发现插件。',
-      enabled: false,
+      enabled: true,
       priority: 90,
       trustLevel: 'unverified',
       isOfficial: false,
@@ -76,7 +76,7 @@ export function createDefaultStoreProviders(baseUrl = getTuffBaseUrl()): StorePr
       type: 'npmPackage',
       url: DEFAULT_NPM_REGISTRY_URL,
       description: '从 NPM 官方源发现带有 tuff-plugin 关键字的插件包。',
-      enabled: false,
+      enabled: true,
       priority: 80,
       trustLevel: 'unverified',
       isOfficial: false,
