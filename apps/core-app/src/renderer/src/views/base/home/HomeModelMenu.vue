@@ -12,12 +12,17 @@ let closeActiveModelMenu: (() => void) | null = null
 import type { ITuffIcon } from '@talex-touch/utils'
 import type { FilterChipItem } from '@talex-touch/tuffex/filter-chips'
 import type { IntelligenceReasoningLevel } from '@talex-touch/utils/intelligence/reasoning-effort'
+import type {
+  WorkspaceExternalCliConfigOption,
+  WorkspaceExternalCliConfigOptionChoice
+} from '~/modules/conversation/useAgentWorkspace'
 import type { ModelChoice } from '~/modules/conversation/useModelOptions'
 import { TxFilterChips } from '@talex-touch/tuffex/filter-chips'
 import { TxIcon } from '@talex-touch/tuffex/icon'
 import { TxPopover } from '@talex-touch/tuffex/popover'
 import { TxSearchInput } from '@talex-touch/tuffex/search-input'
 import { TxSkeleton } from '@talex-touch/tuffex/skeleton'
+import { TxSwitch } from '@talex-touch/tuffex/switch'
 import {
   normalizeReasoningEffortSetting,
   REASONING_EFFORT_SETTINGS
@@ -42,9 +47,17 @@ import { focusWhenShown } from './focus-when-shown'
  * models themselves on the right — and the reasoning effort pinned at the bottom. Only the columns
  * scroll, so the search field and the effort row are always whole.
  *
+ * When an external CLI scheduler (`profile:cli:<kind>`) is active:
+ * - If the live session exposes ACP `configOptions`, those CLI-native options render as the
+ *   authoritative selector (native model choices in the list, thought_level / mode / flags in the
+ *   footer).
+ * - Otherwise, the catalog is strictly isolated to that CLI's own provider plus an explicit
+ *   「CLI Default」 action so cross-CLI models never leak.
+ *
  * Each caller hands its pill in through the `trigger` slot; this control owns the rest. The left
  * column is a vertical tablist (a source selects what the right column lists, selection following
- * focus); 「自动选择」 above it is an action, not a source. The right column is a listbox.
+ * focus); 「自动选择」 / 「CLI 默认」 above it is an action, not a source. The right column is a
+ * listbox.
  */
 const props = withDefaults(defineProps<{ placement?: 'bottom-start' | 'top-end' }>(), {
   placement: 'bottom-start'
@@ -52,19 +65,85 @@ const props = withDefaults(defineProps<{ placement?: 'bottom-start' | 'top-end' 
 
 const { t } = useI18n()
 const router = useRouter()
-const { choices, loaded, ensureLoaded } = useModelOptions()
+const { loaded, ensureLoaded } = useModelOptions()
 /**
- * Whose choice the rows and the effort strip edit: the open conversation's own settings when Main
- * holds it, the global default on a blank Home (`home-model-scope`).
+ * Whose choice and scheduler-scoped catalog the rows and effort strip edit: the open
+ * conversation's own settings when Main holds it, the global default on a blank Home
+ * (`home-model-scope`).
  */
-const { select, isSelected, resolvedChoice, effortSetting, effortRow, selectEffort } =
-  useHomeModelScope()
+const {
+  choices,
+  isExternalCli,
+  externalCliProviderId,
+  externalCliName,
+  acpConfigOptions,
+  acpModes,
+  acpSaving,
+  setAcpConfigOption,
+  setAcpMode,
+  select,
+  isSelected,
+  resolvedChoice,
+  effortSetting,
+  effortRow,
+  selectEffort
+} = useHomeModelScope()
 const { recents, record } = useRecentModels()
 /**
- * Routing is automatic. Not before the first list lands: until then a pinned model reads as
- * unresolved, and the check would claim 「自动选择」 for a conversation that has a model.
+ * Routing is automatic (or CLI Default under an external CLI). Not before the first list lands:
+ * until then a pinned model reads as unresolved, and the check would claim 「自动选择」 for a
+ * conversation that has a model.
  */
 const autoSelected = computed(() => loaded.value && !resolvedChoice.value)
+
+const acpModelOption = computed<WorkspaceExternalCliConfigOption | null>(() => {
+  if (!isExternalCli.value) return null
+  return (
+    acpConfigOptions.value.find(
+      (option) =>
+        (option.category === 'model' || option.id === 'model') &&
+        option.type === 'select' &&
+        Array.isArray(option.options) &&
+        option.options.length > 0
+    ) ?? null
+  )
+})
+
+const acpSecondaryOptions = computed<WorkspaceExternalCliConfigOption[]>(() => {
+  if (!isExternalCli.value) return []
+  const modelId = acpModelOption.value?.id
+  return acpConfigOptions.value.filter((option) => option.id !== modelId)
+})
+
+const hasAcpThoughtOption = computed(() =>
+  acpSecondaryOptions.value.some(
+    (option) =>
+      option.category === 'thought_level' ||
+      option.id === 'thought_level' ||
+      option.id === 'reasoning_effort'
+  )
+)
+
+const hasAcpModeOption = computed(() =>
+  acpSecondaryOptions.value.some((option) => option.category === 'mode' || option.id === 'mode')
+)
+
+const standaloneAcpModeChips = computed<FilterChipItem[]>(() => {
+  if (!isExternalCli.value || hasAcpModeOption.value) return []
+  const modes = acpModes.value?.availableModes ?? []
+  if (!modes.length) return []
+  return modes.map((mode) => ({
+    value: mode.id,
+    label: mode.name?.trim() || mode.id
+  }))
+})
+
+function acpOptionChips(option: WorkspaceExternalCliConfigOption): FilterChipItem[] {
+  return (option.options ?? []).map((item) => ({
+    value: item.value,
+    label: item.name
+  }))
+}
 /** Both pills keep their panel mounted, so the list's id has to be this instance's own. */
 const listId = `home-model-list-${useId()}`
 
@@ -211,6 +290,60 @@ let restoreFocusOnClose = false
 
 const trimmedQuery = computed(() => query.value.trim())
 const searching = computed(() => trimmedQuery.value.length > 0)
+
+const filteredAcpModelChoices = computed<WorkspaceExternalCliConfigOptionChoice[]>(() => {
+  const option = acpModelOption.value
+  if (!option?.options) return []
+  if (!searching.value) return option.options
+  const needle = trimmedQuery.value.toLowerCase()
+  return option.options.filter(
+    (item) =>
+      item.name.toLowerCase().includes(needle) ||
+      item.value.toLowerCase().includes(needle) ||
+      (item.description?.toLowerCase().includes(needle) ?? false)
+  )
+})
+
+function isAcpModelSelected(choice: WorkspaceExternalCliConfigOptionChoice): boolean {
+  const option = acpModelOption.value
+  return option !== null && String(option.currentValue) === choice.value
+}
+
+function acpModelTabIndex(choice: WorkspaceExternalCliConfigOptionChoice): 0 | -1 {
+  const rows = filteredAcpModelChoices.value
+  const hasSelected = rows.some((row) => isAcpModelSelected(row))
+  if (hasSelected) return isAcpModelSelected(choice) ? 0 : -1
+  return rows[0]?.value === choice.value ? 0 : -1
+}
+
+function acpModelRowIcon(choice: WorkspaceExternalCliConfigOptionChoice): ITuffIcon {
+  return (
+    modelFamilyIconFor(choice.value) ??
+    modelFamilyIconFor(choice.name) ?? { type: 'class', value: 'i-ri-terminal-box-line' }
+  )
+}
+
+async function chooseAcpModel(choice: WorkspaceExternalCliConfigOptionChoice): Promise<void> {
+  const option = acpModelOption.value
+  if (!option || acpSaving.value !== null) return
+  await setAcpConfigOption(option.id, choice.value)
+  close()
+}
+
+async function pickAcpConfigOption(configId: string, value: string | boolean): Promise<void> {
+  if (acpSaving.value !== null) return
+  await setAcpConfigOption(configId, value)
+}
+
+function onAcpSelectChange(configId: string, event: Event): void {
+  const target = event.target as HTMLSelectElement
+  void pickAcpConfigOption(configId, target.value)
+}
+
+async function pickAcpMode(modeId: string | number): Promise<void> {
+  if (acpSaving.value !== null) return
+  await setAcpMode(String(modeId))
+}
 
 /** Where the column opens: the pinned model's source, else 「最近使用」 when it has rows, else the first source. */
 function defaultRail(): string {
@@ -551,6 +684,13 @@ watch(choices, () => {
   if (!handsOn) void nextTick(revealPinned)
 })
 
+/** Switching the scheduler inside the open menu immediately re-roots the rail to that scheduler. */
+watch([isExternalCli, externalCliProviderId], () => {
+  if (!open.value) return
+  railPinned = false
+  activeRail.value = defaultRail()
+})
+
 onBeforeUnmount(() => {
   focusRun++
   if (closeActiveModelMenu === closeSelf) closeActiveModelMenu = null
@@ -606,9 +746,61 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div class="HomeModelMenu-Body">
-        <!-- Left: 「自动选择」 (an action) above the sources (a tablist). Inert while searching:
-             a search runs across every source, so none of them is selected. -->
+      <!-- Authoritative live ACP model selector when the active external CLI session exposes
+           native ACP `configOptions` for model selection. -->
+      <div v-if="acpModelOption" class="HomeModelMenu-AcpBody" data-testid="acp-config-model-list">
+        <div class="HomeModelMenu-AcpHead">
+          <span class="i-ri-terminal-box-line HomeModelMenu-AcpHeadIcon" aria-hidden="true" />
+          <span class="HomeModelMenu-AcpHeadTitle">
+            {{
+              t('home.externalCli.nativeOptions', {
+                name: externalCliName || 'CLI'
+              })
+            }}
+          </span>
+          <span class="HomeModelMenu-AcpBadge">ACP</span>
+        </div>
+        <div
+          :id="listId"
+          class="HomeModelMenu-List"
+          role="listbox"
+          :aria-label="acpModelOption.name || t('home.modelList')"
+          :aria-busy="acpSaving === acpModelOption.id || undefined"
+          @keydown="onListKeydown"
+        >
+          <p v-if="filteredAcpModelChoices.length === 0" class="HomeModelMenu-Hint">
+            {{ t('home.modelNoResults') }}
+          </p>
+          <button
+            v-for="item in filteredAcpModelChoices"
+            :key="item.value"
+            class="HomeModelMenu-Option"
+            :class="{ 'is-selected': isAcpModelSelected(item) }"
+            type="button"
+            role="option"
+            data-home-model-option
+            :data-acp-config-id="acpModelOption.id"
+            :data-acp-option-value="item.value"
+            :aria-selected="isAcpModelSelected(item)"
+            :tabindex="acpModelTabIndex(item)"
+            :disabled="acpSaving !== null"
+            :title="item.description ? `${item.value} — ${item.description}` : item.value"
+            @click="chooseAcpModel(item)"
+          >
+            <TxIcon class="HomeModelMenu-OptionIcon" :icon="acpModelRowIcon(item)" :size="15" />
+            <span class="HomeModelMenu-OptionLabel">{{ item.name }}</span>
+            <span
+              v-if="isAcpModelSelected(item)"
+              class="i-ri-check-line HomeModelMenu-Check"
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      </div>
+
+      <div v-else class="HomeModelMenu-Body">
+        <!-- Left: 「自动选择」 / 「CLI 默认」 (an action) above the sources (a tablist). Inert
+             while searching: a search runs across every source, so none of them is selected. -->
         <div
           class="HomeModelMenu-Rail"
           :class="{ 'is-dimmed': searching }"
@@ -620,8 +812,16 @@ onBeforeUnmount(() => {
             :aria-pressed="autoSelected"
             @click="choose(null)"
           >
-            <span class="i-ri-magic-line HomeModelMenu-RailIcon" aria-hidden="true" />
-            <span class="HomeModelMenu-RailLabel">{{ t('home.modelAuto') }}</span>
+            <span
+              :class="[
+                isExternalCli ? 'i-ri-terminal-box-line' : 'i-ri-magic-line',
+                'HomeModelMenu-RailIcon'
+              ]"
+              aria-hidden="true"
+            />
+            <span class="HomeModelMenu-RailLabel">
+              {{ isExternalCli ? t('home.externalCli.cliDefault') : t('home.modelAuto') }}
+            </span>
             <span
               v-if="autoSelected"
               class="i-ri-check-line HomeModelMenu-RailCheck"
@@ -730,7 +930,9 @@ onBeforeUnmount(() => {
           </template>
 
           <div v-else-if="!choices.length" class="HomeModelMenu-Empty">
-            <p>{{ t('home.modelEmpty') }}</p>
+            <p>
+              {{ isExternalCli ? t('home.externalCli.cliDefaultHint') : t('home.modelEmpty') }}
+            </p>
             <button class="HomeModelMenu-Link" type="button" @click="openSettings">
               {{ t('home.modelOpenSettings') }}
             </button>
@@ -778,25 +980,89 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- Reasoning effort, pinned under the columns so it never scrolls away with a list. A caller
-           may lead it with its own rows (the composer's scheduler) through `foot-lead`. -->
+      <!-- Footer: scheduler lead, CLI-native ACP options/modes when live, and reasoning effort. -->
       <div class="HomeModelMenu-Foot">
         <slot name="foot-lead" />
-        <div class="HomeModelMenu-Effort" :class="{ 'is-disabled': effortRow.disabled }">
+        <template v-for="option in acpSecondaryOptions" :key="option.id">
+          <div
+            v-if="option.type === 'select' && (option.options?.length ?? 0) > 0"
+            class="HomeModelMenu-AcpOptionRow"
+            :data-acp-option-row="option.id"
+          >
+            <span class="HomeModelMenu-EffortLabel" aria-hidden="true">{{ option.name }}</span>
+            <TxFilterChips
+              v-if="(option.options?.length ?? 0) <= 6"
+              class="HomeModelMenu-EffortChips"
+              role="toolbar"
+              :aria-label="option.name"
+              :items="acpOptionChips(option)"
+              :model-value="String(option.currentValue)"
+              :disabled="acpSaving !== null"
+              @update:model-value="pickAcpConfigOption(option.id, String($event))"
+            />
+            <select
+              v-else
+              class="HomeModelMenu-AcpSelect"
+              :aria-label="option.name"
+              :value="String(option.currentValue)"
+              :disabled="acpSaving !== null"
+              @change="onAcpSelectChange(option.id, $event)"
+            >
+              <option v-for="choice in option.options" :key="choice.value" :value="choice.value">
+                {{ choice.name }}
+              </option>
+            </select>
+          </div>
+          <div
+            v-else-if="option.type === 'boolean'"
+            class="HomeModelMenu-AcpOptionRow"
+            :data-acp-option-row="option.id"
+          >
+            <span class="HomeModelMenu-EffortLabel">{{ option.name }}</span>
+            <TxSwitch
+              size="small"
+              :model-value="Boolean(option.currentValue)"
+              :disabled="acpSaving !== null"
+              :aria-label="option.name"
+              @update:model-value="pickAcpConfigOption(option.id, $event)"
+            />
+          </div>
+        </template>
+        <div
+          v-if="standaloneAcpModeChips.length > 0"
+          class="HomeModelMenu-AcpOptionRow"
+          data-acp-mode-row
+        >
           <span class="HomeModelMenu-EffortLabel" aria-hidden="true">
-            {{ t('home.reasoning.label') }}
+            {{ t('home.externalCli.mode') }}
           </span>
           <TxFilterChips
             class="HomeModelMenu-EffortChips"
             role="toolbar"
-            :aria-label="t('home.reasoning.label')"
-            :items="effortChips"
-            :model-value="effortSetting"
-            :disabled="effortRow.disabled"
-            @update:model-value="pickEffort"
+            :aria-label="t('home.externalCli.mode')"
+            :items="standaloneAcpModeChips"
+            :model-value="acpModes?.currentModeId ?? ''"
+            :disabled="acpSaving !== null"
+            @update:model-value="pickAcpMode"
           />
         </div>
-        <p v-if="effortNote" class="HomeModelMenu-EffortNote">{{ effortNote }}</p>
+        <template v-if="!hasAcpThoughtOption">
+          <div class="HomeModelMenu-Effort" :class="{ 'is-disabled': effortRow.disabled }">
+            <span class="HomeModelMenu-EffortLabel" aria-hidden="true">
+              {{ t('home.reasoning.label') }}
+            </span>
+            <TxFilterChips
+              class="HomeModelMenu-EffortChips"
+              role="toolbar"
+              :aria-label="t('home.reasoning.label')"
+              :items="effortChips"
+              :model-value="effortSetting"
+              :disabled="effortRow.disabled"
+              @update:model-value="pickEffort"
+            />
+          </div>
+          <p v-if="effortNote" class="HomeModelMenu-EffortNote">{{ effortNote }}</p>
+        </template>
       </div>
     </div>
   </TxPopover>
@@ -1190,5 +1456,82 @@ onBeforeUnmount(() => {
   color: var(--shell-text-muted);
   font-size: var(--shell-fs-caption);
   line-height: 1.35;
+}
+
+.HomeModelMenu-AcpBody {
+  display: flex;
+  flex: 0 1 316px;
+  flex-direction: column;
+  min-height: 132px;
+  border-top: 1px solid var(--shell-border);
+}
+
+.HomeModelMenu-AcpHead {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 12px 4px;
+  border-bottom: 1px solid var(--shell-border);
+  color: var(--shell-text-secondary);
+  font-size: var(--shell-fs-caption);
+}
+
+.HomeModelMenu-AcpHeadIcon {
+  display: inline-flex;
+  flex: none;
+  color: var(--shell-primary);
+  font-size: 13px;
+}
+
+.HomeModelMenu-AcpHeadTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.HomeModelMenu-AcpBadge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-primary-soft);
+  color: var(--shell-primary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.HomeModelMenu-AcpOptionRow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.HomeModelMenu-AcpSelect {
+  max-width: 240px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-surface-2);
+  color: var(--shell-text-primary);
+  font-family: inherit;
+  font-size: var(--shell-fs-sm);
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-primary);
+    outline-offset: -1px;
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
 }
 </style>

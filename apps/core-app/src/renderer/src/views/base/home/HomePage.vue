@@ -5,8 +5,11 @@ import type {
   WorkspaceQueuedInput
 } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
 import type { WorkspaceFileAiActionPayload } from '~/components/preview/workspace-file-tree'
+import type { WorkspaceExternalCliCommand } from '~/modules/conversation/useAgentWorkspace'
 import { TxSelectionActions } from '@talex-touch/tuffex/selection-actions'
 import { useIntelligenceSdk } from '@talex-touch/utils/renderer'
+import { useTuffTransport } from '@talex-touch/utils/transport'
+import { defineEvent } from '@talex-touch/utils/transport/event/builder'
 import {
   computed,
   nextTick,
@@ -19,9 +22,13 @@ import {
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import { toast } from 'vue-sonner'
 import { isBetaFeatureEnabled } from '../../../../../shared/beta-features'
+import { readPersistedModel } from '~/modules/conversation/conversation-settings'
+import { splitModelId } from '~/modules/conversation/model-display'
 import { WORKSPACE_QUEUE_LIMIT } from '~/modules/conversation/useAgentWorkspace'
 import { useConversationHistory } from '~/modules/conversation/useConversationHistory'
+import { isModelCompatibleWithScheduler } from '~/modules/conversation/useModelOptions'
 import { useShellRightSidebar } from '~/modules/layout/useShellRightSidebar'
 import { useShellStageActions } from '~/modules/layout/useShellStageActions'
 import { useShellTerminal } from '~/modules/layout/useShellTerminal'
@@ -62,7 +69,38 @@ import HomePet from './pet/HomePet.vue'
 import { petEnabled } from './pet/pet-settings'
 import TuffAIComposer from './TuffAIComposer.vue'
 import HomeWorkspaceQueue from './workspace/HomeWorkspaceQueue.vue'
-import { selectedSchedulerName } from './workspace/scheduler'
+import {
+  canLaunchProfileInHerdr,
+  formatChannelProtocolLabel,
+  herdrLaunchKindForProfile,
+  HOME_EXTERNAL_CLI_ACTIONS_KEY,
+  isExternalCliProfile,
+  selectedSchedulerName,
+  type HerdrLaunchableCliKind
+} from './workspace/scheduler'
+
+interface HerdrLaunchCliRequest {
+  kind: HerdrLaunchableCliKind
+  cwd?: string
+  nativeSessionId?: string
+  label?: string
+  conversationId?: string
+  title?: string
+}
+
+interface HerdrLaunchCliResult {
+  address: string
+  mode: 'herdr' | 'local-pty'
+  kind: string
+  provider: string
+  cwd: string
+  nativeSessionId?: string
+}
+
+const HERDR_LAUNCH_CLI_EVENT = defineEvent('herdr')
+  .module('terminal')
+  .event('launch-cli')
+  .define<HerdrLaunchCliRequest, HerdrLaunchCliResult>()
 
 /**
  * The empty state and message stream share one composer node, preserving focus across the first
@@ -364,21 +402,209 @@ const {
   focusInput: () => inputRef.value?.focus()
 })
 
+const transport = useTuffTransport()
 const history = useConversationHistory()
 /** Which composer slot hosts the mode controls (see the `#[composerModeSlot]` template). */
 const composerModeSlot = computed(() => (props.browserLanding ? 'mode' : 'scheduler'))
-/** The model pill also names the scheduler: 「Tuff Pi › model · 档位」. */
-const composerPill = computed(() => ({
-  ...composerModel.value,
-  scheduler: props.browserLanding
-    ? undefined
-    : selectedSchedulerName(
-        workspace.settings.value.mode,
-        workspace.settings.value.profileId,
-        workspace.profiles.value,
-        t('home.workspace.mode.coordinator')
-      )
-}))
+
+const activeSchedulerName = computed(() =>
+  selectedSchedulerName(
+    workspace.settings.value.mode,
+    workspace.settings.value.profileId,
+    workspace.profiles.value,
+    t('home.workspace.mode.coordinator')
+  )
+)
+
+const isExternalCliActive = computed(
+  () =>
+    !props.browserLanding &&
+    workspace.settings.value.mode === 'agent' &&
+    isExternalCliProfile(workspace.settings.value.profileId)
+)
+
+const externalCliState = computed(() =>
+  isExternalCliActive.value ? workspace.externalCli.value : null
+)
+
+modelScope.bindSchedulerContext({
+  mode: () => workspace.settings.value.mode,
+  profileId: () => workspace.settings.value.profileId,
+  schedulerName: () => activeSchedulerName.value,
+  externalCli: () => workspace.externalCli.value,
+  externalCliSaving: () => workspace.externalCliConfigSaving.value,
+  setExternalCliConfigOption: (configId, value) =>
+    workspace.setExternalCliConfigOption(configId, value),
+  setExternalCliMode: (modeId) => workspace.setExternalCliMode(modeId)
+})
+
+const externalCliChannelLabel = computed(() =>
+  formatChannelProtocolLabel(externalCliState.value?.protocol)
+)
+
+const externalCliActiveMode = computed(() => {
+  const cli = externalCliState.value
+  if (!cli) return ''
+  const modeOption = cli.configOptions.find(
+    (option) => option.category === 'mode' || option.id === 'mode'
+  )
+  if (modeOption && modeOption.type === 'select') {
+    const current = String(modeOption.currentValue ?? '')
+    const matched = modeOption.options?.find((choice) => choice.value === current)
+    if (matched?.name) return matched.name
+    if (current) return current
+  }
+  const currentModeId = cli.modes?.currentModeId
+  if (!currentModeId) return ''
+  const matched = cli.modes?.availableModes.find((mode) => mode.id === currentModeId)
+  return matched?.name?.trim() || currentModeId
+})
+
+const canHandoffToTerminal = computed(
+  () =>
+    !props.browserLanding &&
+    Boolean(conversationId.value) &&
+    Boolean(workspace.state.value) &&
+    isExternalCliActive.value &&
+    canLaunchProfileInHerdr(workspace.settings.value.profileId)
+)
+
+async function handleHandoffToTerminal(): Promise<void> {
+  if (!canHandoffToTerminal.value || workspace.handoffPending.value) return
+  const result = await workspace.handoffToTerminal()
+  if (!result?.address) return
+  await router.push(`/home/herdr/${encodeURIComponent(result.address)}`)
+}
+
+const launchingCliProfileId = ref<string | null>(null)
+
+async function launchExternalCliInHerdr(profileId: string): Promise<void> {
+  const kind = herdrLaunchKindForProfile(profileId)
+  if (!kind || launchingCliProfileId.value) return
+  launchingCliProfileId.value = profileId
+  try {
+    const cwd = effectiveWorkspaceRoot.value || currentProject.value?.rootPath || undefined
+    const label = currentProject.value?.name || undefined
+    const result = await transport.send(HERDR_LAUNCH_CLI_EVENT, {
+      kind,
+      ...(cwd ? { cwd } : {}),
+      ...(label ? { label } : {})
+    })
+    if (!result?.address) {
+      throw new Error('HERDR_LAUNCH_NO_ADDRESS')
+    }
+    await router.push(`/home/herdr/${encodeURIComponent(result.address)}`)
+  } catch (error) {
+    toast.error(t('home.externalCli.launchTerminalFailed'), {
+      description: error instanceof Error ? error.message : String(error ?? '')
+    })
+  } finally {
+    launchingCliProfileId.value = null
+  }
+}
+
+provide(HOME_EXTERNAL_CLI_ACTIONS_KEY, {
+  launchingProfileId: launchingCliProfileId,
+  launchTerminal: launchExternalCliInHerdr
+})
+
+watch(
+  () => [workspace.state.value?.conversationId, isExternalCliActive.value] as const,
+  ([id, externalActive]) => {
+    if (!id || !externalActive || workspace.externalCli.value) return
+    void workspace.refreshExternalCliState()
+  }
+)
+
+/** The model pill also names the scheduler: 「Tuff Pi › model · 档位」 or live ACP native option. */
+const composerPill = computed(() => {
+  const base = composerModel.value
+  if (props.browserLanding) {
+    return { ...base, scheduler: undefined }
+  }
+  if (!isExternalCliActive.value) {
+    return { ...base, scheduler: activeSchedulerName.value }
+  }
+  const cli = externalCliState.value
+  const acpModelOpt = cli?.configOptions.find(
+    (option) => (option.category === 'model' || option.id === 'model') && option.type === 'select'
+  )
+  const acpThoughtOpt = cli?.configOptions.find(
+    (option) =>
+      (option.category === 'thought_level' ||
+        option.id === 'thought_level' ||
+        option.id === 'reasoning_effort') &&
+      option.type === 'select'
+  )
+  let label = base.label
+  let effort = base.effort
+  if (acpModelOpt && acpModelOpt.currentValue !== undefined && acpModelOpt.currentValue !== '') {
+    const current = String(acpModelOpt.currentValue)
+    const matched = acpModelOpt.options?.find((item) => item.value === current)
+    label = matched?.name || splitModelId(current).name
+  } else if (!modelScope.resolvedChoice.value) {
+    label = t('home.externalCli.cliDefault')
+  }
+  if (
+    acpThoughtOpt &&
+    acpThoughtOpt.currentValue !== undefined &&
+    acpThoughtOpt.currentValue !== ''
+  ) {
+    const current = String(acpThoughtOpt.currentValue)
+    const matched = acpThoughtOpt.options?.find((item) => item.value === current)
+    effort = matched?.name || current
+  }
+  return {
+    ...base,
+    label,
+    effort,
+    scheduler: activeSchedulerName.value
+  }
+})
+
+/** ACP slash command autocomplete sourced from `externalCli.availableCommands`. */
+const slashDismissed = ref(false)
+const slashActiveIndex = ref(0)
+
+const slashQuery = computed<string | null>(() => {
+  if (!isExternalCliActive.value || slashDismissed.value) return null
+  const commands = externalCliState.value?.availableCommands ?? []
+  if (commands.length === 0) return null
+  const match = /^\/([^\s]*)$/.exec(draft.value)
+  return match ? (match[1] ?? '').toLowerCase() : null
+})
+
+const matchedSlashCommands = computed<WorkspaceExternalCliCommand[]>(() => {
+  const needle = slashQuery.value
+  if (needle === null) return []
+  const commands = externalCliState.value?.availableCommands ?? []
+  if (!needle) return commands
+  return commands.filter(
+    (command) =>
+      command.name.toLowerCase().includes(needle) ||
+      (command.description?.toLowerCase().includes(needle) ?? false)
+  )
+})
+
+watch(draft, () => {
+  slashDismissed.value = false
+  slashActiveIndex.value = 0
+})
+
+function applySlashCommand(command: WorkspaceExternalCliCommand): void {
+  const cleanName = command.name.replace(/^\/+/, '')
+  draft.value = `/${cleanName} `
+  slashDismissed.value = true
+  void nextTick(() => {
+    autoGrow()
+    const input = inputRef.value
+    if (input) {
+      input.focus()
+      input.selectionStart = input.value.length
+      input.selectionEnd = input.value.length
+    }
+  })
+}
 const { generatedTitle, conversationTitle } = useConversationTitle({
   messages,
   conversationId,
@@ -444,14 +670,25 @@ const {
 })
 
 const steerDeliveryMode = ref<WorkspaceQueueDeliveryMode>('steer')
+/**
+ * Mid-turn steering is enabled ONLY for built-in Tuff Coordinator (`default-pi`) or when the
+ * active external CLI session explicitly advertises `supportsSteering: true`; otherwise inputs
+ * queue or cancel cleanly.
+ */
+const activeSchedulerSupportsSteering = computed(() => {
+  if (workspace.settings.value.mode !== 'agent') return false
+  if (!isExternalCliActive.value) return true
+  return workspace.externalCli.value?.supportsSteering === true
+})
 const canSteer = computed(
   () =>
-    workspace.settings.value.mode === 'agent' &&
+    activeSchedulerSupportsSteering.value &&
     isStreaming.value &&
     !(workspace.state.value?.queueHeld ?? false)
 )
-watch(isStreaming, (live) => {
-  if (live) steerDeliveryMode.value = 'steer'
+watch([isStreaming, canSteer], ([live, steerAllowed]) => {
+  if (live) steerDeliveryMode.value = steerAllowed ? 'steer' : 'queue'
+  else if (!steerAllowed) steerDeliveryMode.value = 'queue'
 })
 watch(
   () => workspace.queue.value.length,
@@ -528,8 +765,44 @@ const {
   messages,
   conversationId,
   history,
-  onSubmitError: reportSubmitError
+  onSubmitError: reportSubmitError,
+  onClearMismatchedModel: (targetProfileId) => {
+    const persisted = readPersistedModel()
+    if (persisted && !isModelCompatibleWithScheduler(persisted, 'agent', targetProfileId)) {
+      modelScope.select(null)
+    }
+  }
 })
+
+function handleComposerInputKeydown(event: KeyboardEvent): void {
+  const list = matchedSlashCommands.value
+  if (list.length > 0) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      slashActiveIndex.value = (slashActiveIndex.value + 1) % list.length
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      slashActiveIndex.value = (slashActiveIndex.value - 1 + list.length) % list.length
+      return
+    }
+    if ((event.key === 'Tab' || event.key === 'Enter') && !event.shiftKey) {
+      const selected = list[slashActiveIndex.value] ?? list[0]
+      if (selected) {
+        event.preventDefault()
+        applySlashCommand(selected)
+        return
+      }
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      slashDismissed.value = true
+      return
+    }
+  }
+  handleKeydown(event)
+}
 
 const {
   activityTurns,
@@ -633,7 +906,56 @@ useHomeCommands({
       :branching="branching"
       @toggle-panel="panelOpen = !panelOpen"
       @branch="branchTo({})"
-    />
+    >
+      <template
+        v-if="isExternalCliActive && (externalCliChannelLabel || externalCliActiveMode)"
+        #left-extra
+      >
+        <span
+          v-if="externalCliChannelLabel"
+          class="HomePage-CliChannelBadge"
+          data-testid="external-cli-channel-badge"
+          :title="`${t('home.externalCli.channel')}: ${externalCliChannelLabel}`"
+        >
+          {{ externalCliChannelLabel }}
+        </span>
+        <span
+          v-if="externalCliActiveMode"
+          class="HomePage-CliModeBadge"
+          data-testid="external-cli-mode-badge"
+          :title="`${t('home.externalCli.mode')}: ${externalCliActiveMode}`"
+        >
+          {{ externalCliActiveMode }}
+        </span>
+      </template>
+      <template v-if="canHandoffToTerminal" #actions-lead>
+        <button
+          class="HomePage-HandoffBtn"
+          type="button"
+          data-testid="external-cli-handoff-btn"
+          :disabled="workspace.handoffPending.value"
+          :aria-busy="workspace.handoffPending.value || undefined"
+          :title="t('home.externalCli.takeOverInTerminalHint')"
+          @click="handleHandoffToTerminal"
+        >
+          <span
+            :class="
+              workspace.handoffPending.value
+                ? 'i-ri-loader-4-line HomePage-HandoffSpin'
+                : 'i-ri-terminal-box-line'
+            "
+            aria-hidden="true"
+          />
+          <span>
+            {{
+              workspace.handoffPending.value
+                ? t('home.externalCli.takingOver')
+                : t('home.externalCli.takeOverInTerminal')
+            }}
+          </span>
+        </button>
+      </template>
+    </HomeTopBar>
 
     <div class="HomePage-Split">
       <div ref="bodyRef" class="HomePage-Body">
@@ -738,6 +1060,35 @@ useHomeCommands({
                 />
               </Transition>
 
+              <div
+                v-if="matchedSlashCommands.length > 0"
+                class="HomePage-SlashCommands"
+                role="listbox"
+                data-testid="external-cli-slash-commands"
+                :aria-label="t('home.externalCli.slashCommands')"
+              >
+                <button
+                  v-for="(command, index) in matchedSlashCommands"
+                  :key="command.name"
+                  class="HomePage-SlashCommandItem"
+                  :class="{ 'is-active': index === slashActiveIndex }"
+                  type="button"
+                  role="option"
+                  :aria-selected="index === slashActiveIndex"
+                  @click="applySlashCommand(command)"
+                >
+                  <span class="HomePage-SlashCommandName">
+                    /{{ command.name.replace(/^\/+/, '') }}
+                  </span>
+                  <span v-if="command.inputHint" class="HomePage-SlashCommandHint">
+                    {{ command.inputHint }}
+                  </span>
+                  <span v-if="command.description" class="HomePage-SlashCommandDesc">
+                    {{ command.description }}
+                  </span>
+                </button>
+              </div>
+
               <TuffAIComposer
                 ref="composerEl"
                 v-model:draft="draft"
@@ -761,7 +1112,7 @@ useHomeCommands({
                 :delivery-mode="canSteer ? steerDeliveryMode : 'queue'"
                 @update:delivery-mode="steerDeliveryMode = $event"
                 @input="autoGrow"
-                @input-keydown="handleKeydown"
+                @input-keydown="handleComposerInputKeydown"
                 @box-keydown="handleComposerKeydown"
                 @paste="onPaste"
                 @dragenter="onDragEnter"
@@ -798,6 +1149,59 @@ useHomeCommands({
                   />
                 </template>
               </TuffAIComposer>
+            </div>
+
+            <div
+              v-if="
+                !showHomeTopBar &&
+                !browserLanding &&
+                !isEmpty &&
+                isExternalCliActive &&
+                (externalCliChannelLabel || externalCliActiveMode || canHandoffToTerminal)
+              "
+              class="HomePage-ExternalCliDock"
+              data-testid="external-cli-dock"
+            >
+              <span
+                v-if="externalCliChannelLabel"
+                class="HomePage-CliChannelBadge"
+                data-testid="external-cli-channel-badge"
+              >
+                {{ externalCliChannelLabel }}
+              </span>
+              <span
+                v-if="externalCliActiveMode"
+                class="HomePage-CliModeBadge"
+                data-testid="external-cli-mode-badge"
+              >
+                {{ externalCliActiveMode }}
+              </span>
+              <button
+                v-if="canHandoffToTerminal"
+                class="HomePage-HandoffBtn"
+                type="button"
+                data-testid="external-cli-handoff-btn"
+                :disabled="workspace.handoffPending.value"
+                :aria-busy="workspace.handoffPending.value || undefined"
+                :title="t('home.externalCli.takeOverInTerminalHint')"
+                @click="handleHandoffToTerminal"
+              >
+                <span
+                  :class="
+                    workspace.handoffPending.value
+                      ? 'i-ri-loader-4-line HomePage-HandoffSpin'
+                      : 'i-ri-terminal-box-line'
+                  "
+                  aria-hidden="true"
+                />
+                <span>
+                  {{
+                    workspace.handoffPending.value
+                      ? t('home.externalCli.takingOver')
+                      : t('home.externalCli.takeOverInTerminal')
+                  }}
+                </span>
+              </button>
             </div>
 
             <HomeRunDock
@@ -1036,6 +1440,163 @@ useHomeCommands({
   pointer-events: none;
 }
 
+.HomePage-CliChannelBadge,
+.HomePage-CliModeBadge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--shell-radius-sm);
+  font-size: var(--shell-fs-caption);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.HomePage-CliChannelBadge {
+  background: var(--shell-primary-soft);
+  color: var(--shell-primary);
+}
+
+.HomePage-CliModeBadge {
+  background: var(--shell-surface-2);
+  color: var(--shell-text-secondary);
+}
+
+.HomePage-HandoffBtn {
+  display: inline-flex;
+  flex: none;
+  gap: 5px;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-surface);
+  color: var(--shell-text-primary);
+  font-family: inherit;
+  font-size: var(--shell-fs-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+
+  &:hover:not(:disabled) {
+    border-color: var(--shell-primary);
+    background: var(--shell-primary-soft);
+    color: var(--shell-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-primary);
+    outline-offset: 1px;
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: progress;
+  }
+}
+
+.HomePage-HandoffSpin {
+  display: inline-flex;
+  animation: home-handoff-spin 1s linear infinite;
+}
+
+@keyframes home-handoff-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+.HomePage-ExternalCliDock {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+  width: var(--home-chat-lane-width);
+  min-width: 0;
+  padding: 0 12px;
+  box-sizing: border-box;
+  pointer-events: none;
+
+  .HomePage-CliChannelBadge,
+  .HomePage-CliModeBadge {
+    pointer-events: auto;
+  }
+}
+
+.HomePage-SlashCommands {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: var(--home-chat-lane-width);
+  max-height: 200px;
+  margin-bottom: 6px;
+  padding: 6px;
+  overflow-y: auto;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--shell-radius-lg);
+  background: var(--shell-bg);
+  box-shadow: 0 8px 24px var(--shell-shadow);
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+
+.HomePage-SlashCommandItem {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--shell-radius-sm);
+  background: transparent;
+  color: var(--shell-text-primary);
+  text-align: left;
+  font-family: inherit;
+  font-size: var(--shell-fs-sm);
+  cursor: pointer;
+
+  &:hover,
+  &.is-active {
+    background: var(--shell-surface-2);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-primary);
+    outline-offset: -2px;
+  }
+}
+
+.HomePage-SlashCommandName {
+  flex: none;
+  color: var(--shell-primary);
+  font-family: var(--shell-font-mono, monospace);
+  font-weight: 600;
+}
+
+.HomePage-SlashCommandHint {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-surface);
+  color: var(--shell-text-muted);
+  font-family: var(--shell-font-mono, monospace);
+  font-size: var(--shell-fs-caption);
+}
+
+.HomePage-SlashCommandDesc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--shell-text-secondary);
+  font-size: var(--shell-fs-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .home-queue-enter-active {
     transition:
@@ -1125,6 +1686,10 @@ useHomeCommands({
   .home-queue-enter-active,
   .home-queue-leave-active {
     transition: none;
+  }
+
+  .HomePage-HandoffSpin {
+    animation: none;
   }
 }
 </style>

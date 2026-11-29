@@ -2608,6 +2608,21 @@
         "WORKSPACE_ATTACHMENT_UNSAFE": "此会话中的附件已在磁盘上被改动，无法使用。"
       }
     },
+    "externalCli": {
+      "cliDefault": "CLI 默认",
+      "cliDefaultHint": "将使用该 CLI 的原生默认模型；会话启动后会显示实时原生选项。",
+      "nativeOptions": "{name} · 原生选项",
+      "mode": "模式",
+      "channel": "通道",
+      "takeOverInTerminal": "在终端中接管",
+      "takeOverInTerminalHint": "挂起无头会话并在终端中无缝接管原生会话",
+      "takingOver": "正在打开终端…",
+      "handoffFailed": "无法切换到终端接管",
+      "launchHerdrTerminal": "在终端中打开 {name}",
+      "launchTerminalShort": "终端",
+      "launchTerminalFailed": "无法打开 CLI 终端",
+      "slashCommands": "CLI 命令"
+    },
     "greeting": "今天想做点什么？",
     "placeholder": "塔芙来帮你做任何事",
     "permission": "权限",

@@ -2608,6 +2608,21 @@
         "WORKSPACE_ATTACHMENT_UNSAFE": "An attachment in this conversation was changed on disk and can't be used."
       }
     },
+    "externalCli": {
+      "cliDefault": "CLI Default",
+      "cliDefaultHint": "Uses this CLI's native default model. Live options appear once a session starts.",
+      "nativeOptions": "{name} · Native options",
+      "mode": "Mode",
+      "channel": "Channel",
+      "takeOverInTerminal": "Take over in Terminal",
+      "takeOverInTerminalHint": "Suspend headless session and continue natively in terminal",
+      "takingOver": "Opening terminal…",
+      "handoffFailed": "Couldn't hand off to terminal",
+      "launchHerdrTerminal": "Open {name} in Terminal",
+      "launchTerminalShort": "Terminal",
+      "launchTerminalFailed": "Couldn't open CLI terminal",
+      "slashCommands": "CLI commands"
+    },
     "greeting": "What shall we do today?",
     "placeholder": "Ask Tuff to do anything",
     "permission": "Permissions",

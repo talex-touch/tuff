@@ -1,9 +1,11 @@
+import type { ConversationWorkspaceMode } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
 import type { IntelligenceEffectiveModel } from '@talex-touch/utils/types/intelligence'
 import type { ModelDisplayFields, ModelRef } from './model-display'
 import { useIntelligenceSdk } from '@talex-touch/utils/renderer'
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
 import { appSettingStore } from '~/modules/storage/app-storage'
 import { waitForHydrationSoftTimeout } from '~/modules/startup/hydration-timeout'
+import { cliProviderIdForProfile } from '~/views/base/home/workspace/scheduler'
 import {
   readPersistedModel,
   toModelRef,
@@ -127,6 +129,43 @@ function toChoice(option: ProviderModelOption, model: string, index: number): Mo
     displayName: binding.alias ?? name,
     binding
   }
+}
+
+/**
+ * Whether a model selection is compatible with the active scheduler.
+ *
+ * - Under `default-pi` (Tuff Coordinator), chat mode, or custom Pi profiles: every provider is
+ *   valid (including `cli-config` endpoints).
+ * - Under an external CLI scheduler (`profile:cli:<kind>`): ONLY that CLI's own `<kind>-cli`
+ *   provider (or `null` / CLI Default) is valid. Cross-CLI models are rejected so OMP models never
+ *   leak into Codex/Claude or vice versa.
+ */
+export function isModelCompatibleWithScheduler(
+  ref: ModelRef | null | undefined,
+  mode: ConversationWorkspaceMode,
+  profileId?: string
+): boolean {
+  if (mode !== 'agent') return true
+  const expectedProviderId = cliProviderIdForProfile(profileId)
+  if (!expectedProviderId) return true
+  if (!ref) return true
+  return ref.providerId === expectedProviderId
+}
+
+/**
+ * Filters the loaded model choices for the active scheduler:
+ * - `default-pi` / chat mode: full multi-provider catalog preserved.
+ * - `profile:cli:<kind>`: strictly isolated to `<kind>-cli`.
+ */
+export function filterChoicesForScheduler(
+  allChoices: readonly ModelChoice[],
+  mode: ConversationWorkspaceMode,
+  profileId?: string
+): ModelChoice[] {
+  if (mode !== 'agent') return [...allChoices]
+  const expectedProviderId = cliProviderIdForProfile(profileId)
+  if (!expectedProviderId) return [...allChoices]
+  return allChoices.filter((choice) => choice.providerId === expectedProviderId)
 }
 
 export function useModelOptions(): UseModelOptionsReturn {

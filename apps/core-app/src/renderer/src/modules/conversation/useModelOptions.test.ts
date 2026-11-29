@@ -430,3 +430,109 @@ describe('ensureLoaded', () => {
     expect(mocks.getProviderModelOptions).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('scheduler model scoping', () => {
+  function multiCliOptions(): ProviderModelOption[] {
+    return [
+      ...providerOptions(),
+      {
+        providerId: 'omp-cli',
+        providerName: 'OMP (local CLI)',
+        providerType: 'custom',
+        models: ['magpie/office/auto/gpt-6.2-astra'],
+        available: true
+      },
+      {
+        providerId: 'codex-cli',
+        providerName: 'Codex (local CLI)',
+        providerType: 'custom',
+        models: ['office/codex/gpt-6.2-astra'],
+        available: true
+      },
+      {
+        providerId: 'claude-cli',
+        providerName: 'Claude Code (local CLI)',
+        providerType: 'custom',
+        models: ['claude-sonnet-4-6'],
+        available: true
+      }
+    ].map((option) =>
+      'effectiveModels' in option
+        ? option
+        : {
+            ...option,
+            effectiveModels: option.models.map((model) =>
+              resolveProviderEffectiveModel(
+                {
+                  id: option.providerId,
+                  name: option.providerName,
+                  type: option.providerType as IntelligenceProviderType,
+                  enabled: option.available,
+                  models: option.models.map((id) => ({ id }))
+                },
+                model
+              )
+            )
+          }
+    )
+  }
+
+  it('preserves full multi-provider catalog for default-pi and chat mode', async () => {
+    mocks.getProviderModelOptions.mockResolvedValue(multiCliOptions())
+    const mod = await import('./useModelOptions')
+    const { choices, load } = mod.useModelOptions()
+    await load()
+
+    expect(mod.filterChoicesForScheduler(choices.value, 'agent', 'default-pi')).toHaveLength(
+      choices.value.length
+    )
+    expect(mod.filterChoicesForScheduler(choices.value, 'chat', 'profile:cli:codex')).toHaveLength(
+      choices.value.length
+    )
+    expect(
+      mod.isModelCompatibleWithScheduler(
+        { providerId: 'omp-cli', model: 'magpie/office/auto/gpt-6.2-astra' },
+        'agent',
+        'default-pi'
+      )
+    ).toBe(true)
+  })
+
+  it('strictly isolates external CLI schedulers to their own matching provider', async () => {
+    mocks.getProviderModelOptions.mockResolvedValue(multiCliOptions())
+    const mod = await import('./useModelOptions')
+    const { choices, load } = mod.useModelOptions()
+    await load()
+
+    const codexOnly = mod.filterChoicesForScheduler(choices.value, 'agent', 'profile:cli:codex')
+    expect(codexOnly.map((c) => `${c.providerId}:${c.model}`)).toEqual([
+      'codex-cli:office/codex/gpt-6.2-astra'
+    ])
+
+    const ompOnly = mod.filterChoicesForScheduler(choices.value, 'agent', 'profile:cli:omp')
+    expect(ompOnly.map((c) => `${c.providerId}:${c.model}`)).toEqual([
+      'omp-cli:magpie/office/auto/gpt-6.2-astra'
+    ])
+
+    const claudeOnly = mod.filterChoicesForScheduler(choices.value, 'agent', 'profile:cli:claude')
+    expect(claudeOnly.map((c) => `${c.providerId}:${c.model}`)).toEqual([
+      'claude-cli:claude-sonnet-4-6'
+    ])
+
+    expect(
+      mod.isModelCompatibleWithScheduler(
+        { providerId: 'omp-cli', model: 'magpie/office/auto/gpt-6.2-astra' },
+        'agent',
+        'profile:cli:codex'
+      )
+    ).toBe(false)
+    expect(
+      mod.isModelCompatibleWithScheduler(
+        { providerId: 'codex-cli', model: 'office/codex/gpt-6.2-astra' },
+        'agent',
+        'profile:cli:codex'
+      )
+    ).toBe(true)
+    expect(mod.isModelCompatibleWithScheduler(null, 'agent', 'profile:cli:codex')).toBe(true)
+  })
+})
