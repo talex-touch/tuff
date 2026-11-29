@@ -54,4 +54,46 @@ describe('createRippleEffect', () => {
     teardown()
     expect(button.querySelector('.tx-ripple-container')).toBeNull()
   })
+
+  it('caps concurrent waves on rapid clicks and cancels WAAPI animations on eviction and destroy', () => {
+    const button = document.createElement('button')
+    document.body.appendChild(button)
+
+    const cancelSpies: Array<ReturnType<typeof vi.fn>> = []
+    const origAnimate = HTMLElement.prototype.animate
+    HTMLElement.prototype.animate = vi.fn(() => {
+      const cancel = vi.fn()
+      cancelSpies.push(cancel)
+      return {
+        cancel,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      } as unknown as Animation
+    })
+
+    try {
+      const ripple = createRippleEffect({ duration: 420 })
+      ripple.attach(button)
+
+      for (let i = 0; i < 5; i++)
+        button.dispatchEvent(new MouseEvent('pointerdown', { clientX: 10 + i, clientY: 10, button: 0 }))
+
+      // At most 2 waves stay mounted at once; the first 3 were evicted and cancelled.
+      expect(button.querySelectorAll('.tx-ripple-container')).toHaveLength(2)
+      expect(cancelSpies).toHaveLength(5)
+      expect(cancelSpies[0]).toHaveBeenCalledTimes(1)
+      expect(cancelSpies[1]).toHaveBeenCalledTimes(1)
+      expect(cancelSpies[2]).toHaveBeenCalledTimes(1)
+      expect(cancelSpies[3]).not.toHaveBeenCalled()
+      expect(cancelSpies[4]).not.toHaveBeenCalled()
+
+      ripple.destroy()
+      expect(button.querySelectorAll('.tx-ripple-container')).toHaveLength(0)
+      expect(cancelSpies[3]).toHaveBeenCalledTimes(1)
+      expect(cancelSpies[4]).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      HTMLElement.prototype.animate = origAnimate
+    }
+  })
 })

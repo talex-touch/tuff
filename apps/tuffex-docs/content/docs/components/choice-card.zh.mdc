@@ -172,6 +172,7 @@ code: |
 | `loadingRows` | `number` | `3` | `loading` 时绘制的骨架行数。 |
 | `columns` | `1 \| 2` | `1` | `2` 时选项两个一行；卡片窄于 480px 时退回一列。 |
 | `appear` | `boolean` | `true` | 首次渲染与 `loading` 结束时选项逐行浮现。 |
+| `selectAdvanceDelay` | `number` | `320` | 宿主在 `select` 中立刻翻页时，先在当前页保留已选确认态的毫秒数；设为 `0` 或系统开启减少动态效果时立即翻页。 |
 | `prevLabel` | `string` | `'Previous'` | 后退箭头的可访问名称。 |
 | `nextLabel` | `string` | `'Next'` | 前进箭头的可访问名称。 |
 | `stepLabel` | `(current: number, total: number) => string` | `` `${current} / ${total}` `` | 分页计数文字，两个数字都从 1 开始。 |
@@ -240,7 +241,7 @@ code: |
 ## 概述
 
 - 语义：以问题命名的 `<section>`，选项是 `<ul role="list">` 中的原生 `<button>`，名称取自标题、描述取自说明；已选项打勾并带 `aria-current="true"`，颜色不是唯一标记。
-- `select` 从不翻页。不传 `step` 时卡片自行记页并派发 `update:step`；至少两页才渲染分页，计数是 `role="status"` 区域。
+- `select` 从不自行翻页；当宿主在 `select` 回调中同步更新 `step` 时，卡片默认先停留 `selectAdvanceDelay`（320ms）展示已选勾选反馈并锁定重复点击，再水平滑入下一页；点击分页箭头会立即打断停留并切页。不传 `step` 时卡片自行记页并派发 `update:step`；至少两页才渲染分页，计数是 `role="status"` 区域。
 - 键盘：列表只占一个 Tab 落点（已选项，否则第一个可用项）；上下键循环移动，两列时左右键按阅读顺序移动，Home / End 到首尾，跳过禁用项。
 - 翻页时焦点若在列表内，移到新页的落点；正在使用的箭头变为禁用时，焦点移到另一个箭头。
 - 两列在卡片窄于 480px 时退回一列（容器查询），方向键按实际渲染的列数移动。
