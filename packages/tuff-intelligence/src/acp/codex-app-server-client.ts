@@ -317,8 +317,13 @@ interface CodexNotificationEntry {
 
 export class CodexAppServerSession implements CliRuntimeSession {
   readonly protocol = 'codex-app-server' as const
+  readonly supportsSteering = false
   private activeTurnId: string | undefined
   private turnInFlight = false
+
+  get nativeSessionId(): string {
+    return this.sessionId
+  }
 
   constructor(
     readonly sessionId: string,
@@ -522,13 +527,15 @@ export class CodexAppServerSession implements CliRuntimeSession {
     )
 
     const input = formatCodexInput(content)
+    const model = readNonEmptyString(this.sessionOptions.model)
+    const reasoningEffort = readNonEmptyString(this.sessionOptions.reasoningEffort)
     const startPromise = this.client
       .sendRequest<Record<string, unknown>>('turn/start', {
         threadId: this.sessionId,
         input,
         cwd: this.sessionOptions.cwd,
-        ...(this.sessionOptions.model ? { model: this.sessionOptions.model } : {}),
-        ...(this.sessionOptions.reasoningEffort ? { effort: this.sessionOptions.reasoningEffort } : {}),
+        ...(model ? { model } : {}),
+        ...(reasoningEffort ? { effort: reasoningEffort } : {}),
         // Per agent-tool-gateway-contracts.md §4: always route approvals per call.
         approvalPolicy: 'untrusted',
         sandboxPolicy: {
@@ -954,13 +961,16 @@ export class CodexAppServerClient extends EventEmitter implements CliRuntimeClie
 
   async createSession(options: CliRuntimeSessionOptions): Promise<CodexAppServerSession> {
     const cwd = options.cwd || process.cwd()
-    const method = options.resumeSessionId ? 'thread/resume' : 'thread/start'
-    const params = options.resumeSessionId
+    const resumeSessionId = readNonEmptyString(options.resumeSessionId)
+    const model = readNonEmptyString(options.model)
+    const developerInstructions = readNonEmptyString(options.systemPrompt)
+    const method = resumeSessionId ? 'thread/resume' : 'thread/start'
+    const params = resumeSessionId
       ? {
-          threadId: options.resumeSessionId,
+          threadId: resumeSessionId,
           cwd,
-          ...(options.model ? { model: options.model } : {}),
-          ...(options.systemPrompt ? { developerInstructions: options.systemPrompt } : {}),
+          ...(model ? { model } : {}),
+          ...(developerInstructions ? { developerInstructions } : {}),
           // Per agent-tool-gateway-contracts.md §4: always route approvals per call.
           approvalPolicy: 'untrusted',
           sandbox: 'workspace-write',
@@ -968,8 +978,8 @@ export class CodexAppServerClient extends EventEmitter implements CliRuntimeClie
         }
       : {
           cwd,
-          ...(options.model ? { model: options.model } : {}),
-          ...(options.systemPrompt ? { developerInstructions: options.systemPrompt } : {}),
+          ...(model ? { model } : {}),
+          ...(developerInstructions ? { developerInstructions } : {}),
           // Per agent-tool-gateway-contracts.md §4: always route approvals per call.
           approvalPolicy: 'untrusted',
           sandbox: 'workspace-write',
@@ -980,7 +990,7 @@ export class CodexAppServerClient extends EventEmitter implements CliRuntimeClie
     const result = await this.sendRequest<Record<string, unknown>>(method, params)
     const record = asRecord(result)
     const thread = asRecord(record?.thread)
-    const threadId = readNonEmptyString(thread?.id, record?.threadId, options.resumeSessionId)
+    const threadId = readNonEmptyString(thread?.id, record?.threadId, resumeSessionId)
     if (!threadId) {
       throw new Error('Codex app-server did not return a thread id')
     }

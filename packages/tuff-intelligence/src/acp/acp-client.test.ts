@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import process from 'node:process'
 import { describe, expect, it } from 'vitest'
 import { OmpAcpClient, OmpAcpSession } from '../omp/omp-acp-client'
-import { AcpClient, AcpSession, mapDecisionToAcpPermissionResult } from './acp-client'
+import { AcpClient, AcpSession, mapDecisionToAcpPermissionResult, normalizeAcpUsage } from './acp-client'
 import { CLI_RUNTIME_KINDS } from './types'
 
 /**
@@ -868,6 +868,335 @@ rl.on('line', (line) => {
           // consume
         }
       }).rejects.toMatchObject({ code: 'PROTOCOL_INVALID' })
+    }
+    finally {
+      await client.close()
+    }
+  })
+
+  it('normalizes OMP camelCase cachedReadTokens/cachedWriteTokens and cost.amount/currency', () => {
+    expect(normalizeAcpUsage({
+      inputTokens: 120,
+      outputTokens: 30,
+      totalTokens: 150,
+      cachedReadTokens: 80,
+      cachedWriteTokens: 15,
+      cost: { amount: 0.0042, currency: 'USD' },
+    })).toEqual({
+      inputTokens: 120,
+      outputTokens: 30,
+      totalTokens: 150,
+      cacheReadTokens: 80,
+      cacheWriteTokens: 15,
+      cost: { total: 0.0042, currency: 'USD' },
+    })
+
+    // Top-level cost fallback when update.usage omits cost
+    expect(normalizeAcpUsage(
+      { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      { amount: 0.001, currency: 'USD' },
+    )).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      totalTokens: 15,
+      cost: { total: 0.001, currency: 'USD' },
+    })
+
+    // Cost-only ACP usage_update notification
+    expect(normalizeAcpUsage({ used: 5000, size: 200000, cost: { amount: 0.012 } })).toEqual({
+      cost: { total: 0.012 },
+    })
+  })
+
+  it('updates configOptions immediately on set_config_option, emits structured ACP metadata/plan events, exposes steering & loadSession(sessionId, cwd, mcpServers)', async () => {
+    const richAcpServer = `
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
+
+function send(obj) {
+  process.stdout.write(JSON.stringify(obj) + '\\n');
+}
+
+const initialConfig = [
+  { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] },
+  { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'model-a', options: [{ value: 'model-a', name: 'Model A' }, { value: 'model-b', name: 'Model B' }] },
+];
+
+const expandedConfigAfterModelB = [
+  { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] },
+  { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'model-b', options: [{ value: 'model-a', name: 'Model A' }, { value: 'model-b', name: 'Model B' }] },
+  { id: 'thinking', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: 'auto', options: [{ value: 'auto', name: 'Auto' }, { value: 'max', name: 'Max' }] },
+];
+
+let currentConfig = initialConfig;
+
+rl.on('line', (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  const msg = JSON.parse(trimmed);
+
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: 'omp', version: '18.16.0' },
+        agentCapabilities: { loadSession: true },
+        _meta: { steering: { supported: true } },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/new') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: 'omp-sess-1',
+        configOptions: initialConfig,
+        modes: {
+          currentModeId: 'default',
+          availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }],
+        },
+      },
+    });
+    // Emit available_commands_update right after session/new (before any prompt)
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'omp-sess-1',
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [
+            { name: 'model', description: 'Show current model' },
+            { name: 'switch', description: 'Switch model', input: { hint: '[model]' } },
+          ],
+        },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/load') {
+    // Emit buffered update before response to verify zero-race capture
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: msg.params.sessionId,
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [{ name: 'resume-cmd', description: 'Loaded command' }],
+        },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: msg.params.sessionId,
+        configOptions: expandedConfigAfterModelB,
+        modes: {
+          currentModeId: 'plan',
+          availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }],
+        },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/set_config_option') {
+    if (msg.params.configId === 'model' && msg.params.value === 'model-b') {
+      currentConfig = expandedConfigAfterModelB;
+    } else {
+      currentConfig = currentConfig.map((opt) =>
+        opt.id === msg.params.configId ? { ...opt, currentValue: msg.params.value } : opt
+      );
+    }
+    send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: currentConfig } });
+    return;
+  }
+
+  if (msg.method === 'session/set_mode') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    return;
+  }
+
+  if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId;
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: 'current_mode_update',
+          currentModeId: 'plan',
+        },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: currentConfig.map((opt) =>
+            opt.id === 'mode' ? { ...opt, currentValue: 'plan' } : opt
+          ),
+        },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [{ name: 'plan', description: 'Plan mode' }],
+        },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: 'plan',
+          entries: [
+            { content: 'Inspect files', priority: 'high', status: 'completed' },
+            { content: 'Apply fix', priority: 'medium', status: 'in_progress' },
+          ],
+        },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: 'usage_update',
+          usage: {
+            inputTokens: 200,
+            outputTokens: 50,
+            totalTokens: 250,
+            cachedReadTokens: 140,
+            cost: { amount: 0.0085, currency: 'USD' },
+          },
+        },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { stopReason: 'end_turn' },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/close') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { closed: true } });
+  }
+});
+`
+    const client = await spawnFakeAcpClient(richAcpServer)
+    try {
+      expect(client.supportsSteering).toBe(true)
+
+      // Switching to model-b dynamically introduces the `thinking` option before reasoningEffort='max' is set!
+      const session = await client.createSession({
+        cwd: process.cwd(),
+        model: 'model-b',
+        reasoningEffort: 'max',
+      })
+      expect(session.nativeSessionId).toBe('omp-sess-1')
+      expect(session.supportsSteering).toBe(true)
+      expect(session.currentModel).toBe('model-b')
+      expect(session.getConfigOptions()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: 'model', currentValue: 'model-b' }),
+          expect.objectContaining({ id: 'thinking', currentValue: 'max' }),
+        ]),
+      )
+
+      // Wait briefly for post-session/new available_commands_update notification
+      await new Promise(resolve => setTimeout(resolve, 25))
+      expect(session.getAvailableCommands()).toEqual([
+        { name: 'model', description: 'Show current model' },
+        { name: 'switch', description: 'Switch model', input: { hint: '[model]' } },
+      ])
+
+      const events: CliRuntimeStreamEvent[] = []
+      for await (const ev of session.promptStream('run-structured')) {
+        events.push(ev)
+      }
+
+      expect(events).toEqual([
+        expect.objectContaining({
+          type: 'current_mode_update',
+          currentModeId: 'plan',
+          modes: expect.objectContaining({ currentModeId: 'plan' }),
+        }),
+        expect.objectContaining({
+          type: 'config_option_update',
+          configOptions: expect.arrayContaining([
+            expect.objectContaining({ id: 'mode', currentValue: 'plan' }),
+          ]),
+        }),
+        expect.objectContaining({
+          type: 'available_commands_update',
+          availableCommands: [{ name: 'plan', description: 'Plan mode' }],
+        }),
+        expect.objectContaining({
+          type: 'plan',
+          entries: [
+            { content: 'Inspect files', priority: 'high', status: 'completed' },
+            { content: 'Apply fix', priority: 'medium', status: 'in_progress' },
+          ],
+        }),
+        expect.objectContaining({
+          type: 'usage',
+          usage: {
+            inputTokens: 200,
+            outputTokens: 50,
+            totalTokens: 250,
+            cacheReadTokens: 140,
+            cost: { total: 0.0085, currency: 'USD' },
+          },
+        }),
+      ])
+      expect(session.getModes()?.currentModeId).toBe('plan')
+      expect(session.getAvailableCommands()).toEqual([{ name: 'plan', description: 'Plan mode' }])
+
+      // Positional loadSession(sessionId, cwd, mcpServers) restores persisted session & buffered commands
+      const loaded = await client.loadSession('omp-persisted-42', process.cwd(), [])
+      expect(loaded.sessionId).toBe('omp-persisted-42')
+      expect(loaded.nativeSessionId).toBe('omp-persisted-42')
+      expect(loaded.supportsSteering).toBe(true)
+      expect(loaded.getModes()?.currentModeId).toBe('plan')
+      expect(loaded.getConfigOptions()).toEqual([
+        expect.objectContaining({ id: 'mode', currentValue: 'default' }),
+        expect.objectContaining({ id: 'model', currentValue: 'model-b' }),
+        expect.objectContaining({ id: 'thinking', currentValue: 'auto' }),
+      ])
+      expect(loaded.getAvailableCommands()).toEqual([
+        { name: 'resume-cmd', description: 'Loaded command' },
+      ])
+
+      const updatedOpts = await loaded.setConfigOption('thinking', 'max')
+      expect(updatedOpts).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: 'thinking', currentValue: 'max' })]),
+      )
+
+      await loaded.close()
+      await session.close()
     }
     finally {
       await client.close()

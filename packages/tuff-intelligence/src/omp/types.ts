@@ -1,6 +1,10 @@
 import type {
+  AcpAvailableCommand,
+  AcpConfigOption,
+  AcpPlanEntry,
   AcpPromptStreamOptions,
   AcpSessionCreateOptions,
+  AcpSessionModeState,
   AcpSpawnOptions,
   AcpUsageUpdate,
   CliRuntimeToolCall,
@@ -8,6 +12,8 @@ import type {
 
 export type {
   AcpAgentInfo,
+  AcpAvailableCommand,
+  AcpAvailableCommandInput,
   AcpClientCapabilities,
   AcpClientCapabilityMethod,
   AcpClientFsCapabilities,
@@ -24,6 +30,7 @@ export type {
   AcpPermissionOption,
   AcpPermissionRequestParams,
   AcpPermissionRequestResult,
+  AcpPlanEntry,
   AcpPromptContent,
   AcpPromptResult,
   AcpPromptStreamOptions,
@@ -31,12 +38,15 @@ export type {
   AcpSessionCreateOptions,
   AcpSessionLoadParams,
   AcpSessionLoadResult,
+  AcpSessionMode,
+  AcpSessionModeState,
   AcpSessionNewParams,
   AcpSessionNewResult,
   AcpSessionPromptParams,
   AcpSessionUpdateNotification,
   AcpSessionUpdateType,
   AcpSetConfigOptionParams,
+  AcpSetConfigOptionResult,
   AcpSpawnOptions,
   AcpTerminalCreateParams,
   AcpTerminalCreateResult,
@@ -56,11 +66,26 @@ export type {
 export type OmpStreamToolCall = CliRuntimeToolCall
 
 export interface OmpStreamEvent {
-  type: 'thinking' | 'delta' | 'usage' | 'tool_call' | 'tool_result' | 'status'
+  type:
+    | 'thinking'
+    | 'delta'
+    | 'usage'
+    | 'tool_call'
+    | 'tool_result'
+    | 'config_option_update'
+    | 'current_mode_update'
+    | 'available_commands_update'
+    | 'plan'
+    | 'status'
   text?: string
   status?: string
   usage?: AcpUsageUpdate
   toolCall?: OmpStreamToolCall
+  configOptions?: AcpConfigOption[]
+  currentModeId?: string
+  modes?: AcpSessionModeState
+  availableCommands?: AcpAvailableCommand[]
+  entries?: AcpPlanEntry[]
   raw?: unknown
 }
 

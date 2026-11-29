@@ -302,6 +302,14 @@ describe('codexAppServerClient unit & fake-subprocess tests', () => {
     expect(config.args).toContain('mcp_servers.local-stdio.command="/usr/bin/mcp-tool"')
     expect(config.args).toContain('mcp_servers.local-stdio.args=["--serve"]')
     expect(config.args).toContain('mcp_servers.local-stdio.env_vars=["MCP_API_KEY"]')
+
+    // Zero-interference: empty mcpServers + strictMcpServers false emits ZERO mcp_servers overrides
+    const zeroInterference = buildCodexAppServerSpawnConfig({
+      mcpServers: [],
+      strictMcpServers: false,
+    })
+    expect(zeroInterference.args).toEqual(['app-server', '--stdio'])
+    expect(zeroInterference.args.join(' ')).not.toContain('mcp_servers')
   })
 
   it('streams reasoning, tool calls, non-duplicated agent deltas, non-fatal error items, and OpenAI usage over real stdio', async () => {
@@ -388,12 +396,15 @@ describe('codexAppServerClient unit & fake-subprocess tests', () => {
         { type: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' },
       ])
 
-      // Verify thread/resume
+      // Verify thread/resume and nativeSessionId
       const resumed = await client.createSession({
         cwd: process.cwd(),
         resumeSessionId: 'thread-prev-42',
       })
       expect(resumed.sessionId).toBe('thread-prev-42')
+      expect(resumed.nativeSessionId).toBe('thread-prev-42')
+      expect(resumed.supportsSteering).toBe(false)
+      expect(session.nativeSessionId).toBe('thread-1')
     }
     finally {
       await client.close()
@@ -650,5 +661,65 @@ describe('codexAppServerClient unit & fake-subprocess tests', () => {
     await expect(
       CodexAppServerClient.spawn({ executablePath: missingBin, initTimeoutMs: 500 }),
     ).rejects.toThrow(/ENOENT/)
+  })
+
+  it('omits developerInstructions unless systemPrompt is explicitly non-empty on thread/start and thread/resume', async () => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    const proc = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr,
+      exitCode: null,
+      signalCode: null,
+      kill: () => true,
+      unref: () => undefined,
+    }) as any
+
+    const receivedRequests: Array<{ method: string, params: Record<string, unknown> }> = []
+    stdin.on('data', (chunk) => {
+      for (const line of chunk.toString().split('\n')) {
+        if (!line.trim())
+          continue
+        const msg = JSON.parse(line)
+        if (msg.method) {
+          receivedRequests.push({ method: msg.method, params: msg.params ?? {} })
+        }
+        if (msg.method === 'initialize') {
+          stdout.write(`${JSON.stringify({ id: msg.id, result: { serverInfo: { name: 'codex' } } })}\n`)
+        }
+        else if (msg.method === 'thread/start') {
+          stdout.write(`${JSON.stringify({ id: msg.id, result: { thread: { id: 't-clean' } } })}\n`)
+        }
+        else if (msg.method === 'thread/resume') {
+          stdout.write(`${JSON.stringify({ id: msg.id, result: { thread: { id: msg.params.threadId } } })}\n`)
+        }
+      }
+    })
+
+    const client = new CodexAppServerClient(proc)
+    await client.initialize()
+
+    const s1 = await client.createSession({ cwd: '/tmp/repo', systemPrompt: '   ' })
+    expect(s1.nativeSessionId).toBe('t-clean')
+
+    const s2 = await client.createSession({
+      cwd: '/tmp/repo',
+      resumeSessionId: '  t-resumed-7  ',
+      systemPrompt: 'Explicit instructions',
+    })
+    expect(s2.nativeSessionId).toBe('t-resumed-7')
+
+    const startReq = receivedRequests.find(r => r.method === 'thread/start')
+    expect(startReq?.params).not.toHaveProperty('developerInstructions')
+
+    const resumeReq = receivedRequests.find(r => r.method === 'thread/resume')
+    expect(resumeReq?.params).toMatchObject({
+      threadId: 't-resumed-7',
+      developerInstructions: 'Explicit instructions',
+    })
+
+    await client.close()
   })
 })

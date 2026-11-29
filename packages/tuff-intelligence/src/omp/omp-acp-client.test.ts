@@ -406,4 +406,59 @@ describe('ompAcpClient unit tests', () => {
       await fs.rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('restores a persisted OMP session via loadSession(sessionId, cwd, mcpServers) with steering and getters', async () => {
+    const { proc, stdin, stdout } = createMockChildProcess()
+    const client = new OmpAcpClient(proc)
+
+    let buffer = ''
+    stdin.on('data', (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const line of lines) {
+        if (!line.trim())
+          continue
+        const req = JSON.parse(line)
+        if (req.method === 'initialize') {
+          stdout.write(
+            `${JSON.stringify({
+              jsonrpc: '2.0',
+              id: req.id,
+              result: {
+                protocolVersion: 1,
+                agentInfo: { name: 'omp', version: '18.16.0' },
+                agentCapabilities: { loadSession: true },
+                _meta: { steering: { supported: true } },
+              },
+            })}\n`,
+          )
+        }
+        else if (req.method === 'session/load') {
+          stdout.write(
+            `${JSON.stringify({
+              jsonrpc: '2.0',
+              id: req.id,
+              result: {
+                sessionId: req.params.sessionId,
+                configOptions: [
+                  { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'magpie/office/auto/gpt-6.2-astra' },
+                ],
+                modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'plan' }] },
+              },
+            })}\n`,
+          )
+        }
+      }
+    })
+
+    await client.initialize()
+    const session = await client.loadSession('omp-native-99', '/tmp/work', [])
+    expect(session).toBeInstanceOf(OmpAcpSession)
+    expect(session.nativeSessionId).toBe('omp-native-99')
+    expect(session.supportsSteering).toBe(true)
+    expect(session.getModes()?.currentModeId).toBe('default')
+    expect(session.getConfigOptions()[0]?.currentValue).toBe('magpie/office/auto/gpt-6.2-astra')
+    await client.close()
+  })
 })

@@ -1,14 +1,17 @@
 import type { ChildProcess } from 'node:child_process'
 import type { ProcessLifecycleController, StderrTailCollector } from './process-utils'
 import type {
+  AcpAvailableCommand,
   AcpClientCapabilities,
   AcpClientInfo,
   AcpConfigOption,
   AcpInitializeParams,
   AcpInitializeResult,
+  AcpMcpServerConfig,
   AcpPermissionOption,
   AcpPermissionRequestParams,
   AcpPermissionRequestResult,
+  AcpPlanEntry,
   AcpPromptContent,
   AcpPromptResult,
   AcpPromptStreamOptions,
@@ -19,6 +22,7 @@ import type {
   AcpSessionModeState,
   AcpSessionNewResult,
   AcpSessionUpdateNotification,
+  AcpSetConfigOptionResult,
   AcpSpawnOptions,
   AcpUsageUpdate,
   CliPermissionDecision,
@@ -206,33 +210,40 @@ function extractUpdateText(update: Record<string, unknown>): string | undefined 
   return readRawNonEmptyString(contentRecord?.text, update.text, update.delta)
 }
 
-function normalizeAcpUsage(value: unknown): AcpUsageUpdate | undefined {
+export function normalizeAcpUsage(
+  value: unknown,
+  fallbackCost?: unknown,
+): AcpUsageUpdate | undefined {
   const record = asRecord(value)
-  if (!record)
+  const costRecord = asRecord(record?.cost) ?? asRecord(fallbackCost)
+  if (!record && !costRecord)
     return undefined
-  const inputTokens = readFiniteNumber(record.inputTokens, record.input_tokens)
-  const outputTokens = readFiniteNumber(record.outputTokens, record.output_tokens)
-  const totalTokens = readFiniteNumber(record.totalTokens, record.total_tokens)
+  const inputTokens = readFiniteNumber(record?.inputTokens, record?.input_tokens)
+  const outputTokens = readFiniteNumber(record?.outputTokens, record?.output_tokens)
+  const totalTokens = readFiniteNumber(record?.totalTokens, record?.total_tokens)
   const cacheReadTokens = readFiniteNumber(
-    record.cacheReadTokens,
-    record.cache_read_tokens,
-    record.cached_read_tokens,
+    record?.cacheReadTokens,
+    record?.cachedReadTokens,
+    record?.cache_read_tokens,
+    record?.cached_read_tokens,
   )
   const cacheWriteTokens = readFiniteNumber(
-    record.cacheWriteTokens,
-    record.cache_write_tokens,
-    record.cached_write_tokens,
+    record?.cacheWriteTokens,
+    record?.cachedWriteTokens,
+    record?.cache_write_tokens,
+    record?.cached_write_tokens,
   )
-  const costRecord = asRecord(record.cost)
   const costInput = readFiniteNumber(costRecord?.input)
   const costOutput = readFiniteNumber(costRecord?.output)
-  const costTotal = readFiniteNumber(costRecord?.total)
+  const costTotal = readFiniteNumber(costRecord?.total, costRecord?.amount)
+  const costCurrency = readNonEmptyString(costRecord?.currency)
   const cost
     = costInput !== undefined || costOutput !== undefined || costTotal !== undefined
       ? {
           ...(costInput !== undefined ? { input: costInput } : {}),
           ...(costOutput !== undefined ? { output: costOutput } : {}),
           ...(costTotal !== undefined ? { total: costTotal } : {}),
+          ...(costCurrency ? { currency: costCurrency } : {}),
         }
       : undefined
 
@@ -255,6 +266,131 @@ function normalizeAcpUsage(value: unknown): AcpUsageUpdate | undefined {
     ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
     ...(cost ? { cost } : {}),
   }
+}
+
+const BUFFERED_META_UPDATE_TYPES = new Set([
+  'config_option_update',
+  'current_mode_update',
+  'available_commands_update',
+])
+const MAX_BUFFERED_META_SESSIONS = 16
+const MAX_BUFFERED_META_UPDATES_PER_SESSION = 8
+
+function extractConfigOptions(value: unknown): AcpConfigOption[] | undefined {
+  if (!Array.isArray(value))
+    return undefined
+  const result: AcpConfigOption[] = []
+  for (const item of value) {
+    const rec = asRecord(item)
+    const id = readNonEmptyString(rec?.id)
+    if (!rec || !id)
+      continue
+    const name = readNonEmptyString(rec.name) ?? id
+    const category = readNonEmptyString(rec.category)
+    const rawType = readNonEmptyString(rec.type)
+    const type: AcpConfigOption['type'] = rawType === 'boolean' || rawType === 'text' ? rawType : 'select'
+    const currentValue = typeof rec.currentValue === 'boolean' || typeof rec.currentValue === 'string'
+      ? rec.currentValue
+      : ''
+    const options = Array.isArray(rec.options)
+      ? rec.options.flatMap((opt) => {
+          const optRec = asRecord(opt)
+          const optValue = readNonEmptyString(optRec?.value)
+          if (!optRec || !optValue)
+            return []
+          const optName = readNonEmptyString(optRec.name) ?? optValue
+          const description = readNonEmptyString(optRec.description)
+          return [{
+            value: optValue,
+            name: optName,
+            ...(description ? { description } : {}),
+          }]
+        })
+      : undefined
+    result.push({
+      id,
+      name,
+      ...(category ? { category } : {}),
+      type,
+      currentValue,
+      ...(options ? { options } : {}),
+    })
+  }
+  return result
+}
+
+function extractSessionModeState(value: unknown): AcpSessionModeState | undefined {
+  const record = asRecord(value)
+  if (!record || !Array.isArray(record.availableModes))
+    return undefined
+  const availableModes = record.availableModes.flatMap((entry) => {
+    const item = asRecord(entry)
+    const id = readNonEmptyString(item?.id)
+    if (!id)
+      return []
+    const name = readNonEmptyString(item?.name)
+    const description = readNonEmptyString(item?.description)
+    return [{
+      id,
+      ...(name ? { name } : {}),
+      ...(description ? { description } : {}),
+    }]
+  })
+  const currentModeId = readNonEmptyString(record.currentModeId)
+  return {
+    ...(currentModeId ? { currentModeId } : {}),
+    availableModes,
+  }
+}
+
+function extractAvailableCommands(value: unknown): AcpAvailableCommand[] | undefined {
+  if (!Array.isArray(value))
+    return undefined
+  const commands: AcpAvailableCommand[] = []
+  for (const item of value) {
+    const rec = asRecord(item)
+    const name = readNonEmptyString(rec?.name)
+    if (!rec || !name)
+      continue
+    const description = readNonEmptyString(rec.description)
+    const inputRec = asRecord(rec.input)
+    const hint = readNonEmptyString(inputRec?.hint)
+    commands.push({
+      name,
+      ...(description ? { description } : {}),
+      ...(hint ? { input: { hint } } : {}),
+    })
+  }
+  return commands
+}
+
+function extractPlanEntries(value: unknown): AcpPlanEntry[] | undefined {
+  if (!Array.isArray(value))
+    return undefined
+  const entries: AcpPlanEntry[] = []
+  for (const item of value) {
+    const rec = asRecord(item)
+    const content = readNonEmptyString(rec?.content)
+    if (!rec || !content)
+      continue
+    const priority = readNonEmptyString(rec.priority)
+    const status = readNonEmptyString(rec.status)
+    entries.push({
+      content,
+      ...(priority ? { priority } : {}),
+      ...(status ? { status } : {}),
+    })
+  }
+  return entries
+}
+
+function parseSupportsSteering(meta: unknown): boolean | undefined {
+  const metaRecord = asRecord(meta)
+  const steering = asRecord(metaRecord?.steering)
+  if (typeof steering?.supported === 'boolean') {
+    return steering.supported
+  }
+  return undefined
 }
 
 function createProtocolInvalidError(message: string): Error {
@@ -287,9 +423,18 @@ export interface AcpClientOptions {
 
 export class AcpSession implements CliRuntimeSession {
   readonly protocol = 'acp' as const
+  readonly supportsSteering: boolean
   private _currentModel?: string
   private _lastStopReason?: string
+  public configOptions: AcpConfigOption[]
   public modes?: AcpSessionModeState
+  public availableCommands: AcpAvailableCommand[] = []
+  private activeEventSink: ((event: CliRuntimeStreamEvent) => void) | null = null
+  private readonly unsubscribeUpdates: () => void
+
+  get nativeSessionId(): string {
+    return this.sessionId
+  }
 
   get currentModel(): string | undefined {
     return this._currentModel
@@ -302,10 +447,58 @@ export class AcpSession implements CliRuntimeSession {
   constructor(
     readonly sessionId: string,
     protected readonly client: AcpClient,
-    public configOptions: AcpConfigOption[] = [],
+    configOptions: AcpConfigOption[] = [],
     modes?: AcpSessionModeState,
+    supportsSteering?: boolean,
   ) {
+    this.configOptions = [...configOptions]
     this.modes = modes
+      ? { ...modes, availableModes: [...modes.availableModes] }
+      : undefined
+    this.supportsSteering = supportsSteering ?? client.supportsSteering
+    this.syncDerivedStateFromConfigOptions(false)
+    this.unsubscribeUpdates = this.client.onSessionUpdate(this.sessionId, (notification) => {
+      this.handleSessionUpdate(notification)
+    })
+    for (const buffered of this.client.drainBufferedSessionUpdates(this.sessionId)) {
+      this.handleSessionUpdate(buffered)
+    }
+  }
+
+  private syncDerivedStateFromConfigOptions(overwriteMode: boolean): void {
+    for (const opt of this.configOptions) {
+      if ((opt.id === 'model' || opt.category === 'model') && typeof opt.currentValue === 'string' && opt.currentValue.trim()) {
+        this._currentModel = opt.currentValue
+      }
+      if (
+        (opt.id === 'mode' || opt.category === 'mode')
+        && typeof opt.currentValue === 'string'
+        && opt.currentValue.trim()
+        && this.modes
+        && (overwriteMode || !this.modes.currentModeId)
+      ) {
+        this.modes = { ...this.modes, currentModeId: opt.currentValue }
+      }
+    }
+  }
+
+  private applyConfigOptions(options: AcpConfigOption[]): void {
+    this.configOptions = [...options]
+    this.syncDerivedStateFromConfigOptions(true)
+  }
+
+  getConfigOptions(): AcpConfigOption[] {
+    return [...this.configOptions]
+  }
+
+  getModes(): AcpSessionModeState | undefined {
+    return this.modes
+      ? { ...this.modes, availableModes: [...this.modes.availableModes] }
+      : undefined
+  }
+
+  getAvailableCommands(): AcpAvailableCommand[] {
+    return [...this.availableCommands]
   }
 
   async setMode(modeId: string): Promise<void> {
@@ -313,18 +506,46 @@ export class AcpSession implements CliRuntimeSession {
       sessionId: this.sessionId,
       modeId,
     })
-    if (this.modes) {
-      this.modes = { ...this.modes, currentModeId: modeId }
+    this.modes = this.modes
+      ? { ...this.modes, currentModeId: modeId }
+      : { currentModeId: modeId, availableModes: [] }
+    this.configOptions = this.configOptions.map(opt =>
+      opt.id === 'mode' || opt.category === 'mode'
+        ? { ...opt, currentValue: modeId }
+        : opt,
+    )
+  }
+
+  async setConfigOption(configId: string, value: string | boolean): Promise<AcpConfigOption[]> {
+    const result = await this.client.sendRequest<AcpSetConfigOptionResult | undefined>(
+      'session/set_config_option',
+      {
+        sessionId: this.sessionId,
+        configId,
+        value,
+      },
+    )
+    const updatedOptions = extractConfigOptions(asRecord(result)?.configOptions)
+    if (updatedOptions) {
+      this.applyConfigOptions(updatedOptions)
     }
+    else {
+      this.configOptions = this.configOptions.map(opt =>
+        opt.id === configId ? { ...opt, currentValue: value } : opt,
+      )
+      if (configId === 'model' && typeof value === 'string') {
+        this._currentModel = value
+      }
+      if (configId === 'mode' && typeof value === 'string' && this.modes) {
+        this.modes = { ...this.modes, currentModeId: value }
+      }
+    }
+    return this.getConfigOptions()
   }
 
   async setModel(model: string): Promise<void> {
     try {
-      await this.client.sendRequest('session/set_config_option', {
-        sessionId: this.sessionId,
-        configId: 'model',
-        value: model,
-      })
+      await this.setConfigOption('model', model)
     }
     catch (error) {
       if (!isJsonRpcMethodNotFoundError(error)) {
@@ -340,11 +561,207 @@ export class AcpSession implements CliRuntimeSession {
   }
 
   async setConfig(configId: string, value: string | boolean): Promise<void> {
-    await this.client.sendRequest('session/set_config_option', {
-      sessionId: this.sessionId,
-      configId,
-      value,
-    })
+    await this.setConfigOption(configId, value)
+  }
+
+  private handleSessionUpdate(notification: AcpSessionUpdateNotification): void {
+    const update = notification.update
+    const updateType = update.sessionUpdate
+    const emit = this.activeEventSink
+
+    if (updateType === 'config_option_update') {
+      const configOptions = extractConfigOptions(update.configOptions)
+      if (configOptions) {
+        this.applyConfigOptions(configOptions)
+        emit?.({
+          type: 'config_option_update',
+          configOptions: this.getConfigOptions(),
+          raw: update,
+        })
+      }
+      else {
+        emit?.({
+          type: 'status',
+          status: updateType,
+          raw: update,
+        })
+      }
+      return
+    }
+
+    if (updateType === 'current_mode_update') {
+      const incomingModes = extractSessionModeState(update.modes)
+      if (incomingModes) {
+        this.modes = incomingModes
+      }
+      const currentModeId = readNonEmptyString(
+        update.currentModeId,
+        update.modeId,
+        incomingModes?.currentModeId,
+      )
+      if (currentModeId) {
+        this.modes = this.modes
+          ? { ...this.modes, currentModeId }
+          : { currentModeId, availableModes: [] }
+        this.configOptions = this.configOptions.map(opt =>
+          opt.id === 'mode' || opt.category === 'mode'
+            ? { ...opt, currentValue: currentModeId }
+            : opt,
+        )
+        emit?.({
+          type: 'current_mode_update',
+          currentModeId,
+          ...(this.modes ? { modes: this.getModes() } : {}),
+          raw: update,
+        })
+      }
+      else {
+        emit?.({
+          type: 'status',
+          status: updateType,
+          raw: update,
+        })
+      }
+      return
+    }
+
+    if (updateType === 'available_commands_update') {
+      const availableCommands = extractAvailableCommands(update.availableCommands)
+      if (availableCommands !== undefined) {
+        this.availableCommands = availableCommands
+        emit?.({
+          type: 'available_commands_update',
+          availableCommands: this.getAvailableCommands(),
+          raw: update,
+        })
+      }
+      else {
+        emit?.({
+          type: 'status',
+          status: updateType,
+          raw: update,
+        })
+      }
+      return
+    }
+
+    if (!emit)
+      return
+
+    if (updateType === 'plan') {
+      const entries = extractPlanEntries(update.entries)
+      if (entries !== undefined) {
+        emit({
+          type: 'plan',
+          entries,
+          raw: update,
+        })
+      }
+      else {
+        emit({
+          type: 'status',
+          status: updateType,
+          raw: update,
+        })
+      }
+      return
+    }
+
+    if (updateType === 'agent_thought_chunk') {
+      const text = extractUpdateText(update)
+      if (text) {
+        emit({
+          type: 'thinking',
+          text,
+          raw: update,
+        })
+      }
+    }
+    else if (updateType === 'agent_message_chunk') {
+      const text = extractUpdateText(update)
+      if (text) {
+        emit({
+          type: 'delta',
+          text,
+          raw: update,
+        })
+      }
+    }
+    else if (updateType === 'usage_update') {
+      const usage = normalizeAcpUsage(update.usage ?? update, update.cost)
+      if (usage) {
+        emit({
+          type: 'usage',
+          usage,
+          raw: update,
+        })
+      }
+    }
+    else if (updateType === 'tool_call') {
+      const toolCall = extractToolCall(update)
+      if (toolCall) {
+        emit({
+          type: 'tool_call',
+          toolCall,
+          raw: update,
+        })
+      }
+      else {
+        emit({
+          type: 'status',
+          status: updateType,
+          raw: update,
+        })
+      }
+    }
+    else if (updateType === 'tool_result') {
+      const toolCall = extractToolCall(update)
+      if (toolCall) {
+        emit({
+          type: 'tool_result',
+          toolCall,
+          raw: update,
+        })
+      }
+      else {
+        emit({
+          type: 'status',
+          status: updateType,
+          raw: update,
+        })
+      }
+    }
+    else if (updateType === 'tool_call_update') {
+      const toolCall = extractToolCall(update)
+      if (toolCall && (toolCall.status === 'completed' || toolCall.status === 'failed' || toolCall.status === 'error')) {
+        emit({
+          type: 'tool_result',
+          toolCall,
+          raw: update,
+        })
+      }
+      else if (toolCall) {
+        emit({
+          type: 'tool_call',
+          toolCall,
+          raw: update,
+        })
+      }
+      else {
+        emit({
+          type: 'status',
+          status: updateType,
+          raw: update,
+        })
+      }
+    }
+    else {
+      emit({
+        type: 'status',
+        status: readNonEmptyString(updateType),
+        raw: update,
+      })
+    }
   }
 
   async prompt(
@@ -408,109 +825,7 @@ export class AcpSession implements CliRuntimeSession {
     }
     signal?.addEventListener('abort', onAbort, { once: true })
 
-    const unsubscribe = this.client.onSessionUpdate(this.sessionId, (notification) => {
-      const update = notification.update
-      const updateType = update.sessionUpdate
-
-      if (updateType === 'agent_thought_chunk') {
-        const text = extractUpdateText(update)
-        if (text) {
-          pushEvent({
-            type: 'thinking',
-            text,
-            raw: update,
-          })
-        }
-      }
-      else if (updateType === 'agent_message_chunk') {
-        const text = extractUpdateText(update)
-        if (text) {
-          pushEvent({
-            type: 'delta',
-            text,
-            raw: update,
-          })
-        }
-      }
-      else if (updateType === 'usage_update') {
-        const usage = normalizeAcpUsage(update.usage ?? update)
-        if (usage) {
-          pushEvent({
-            type: 'usage',
-            usage,
-            raw: update,
-          })
-        }
-      }
-      else if (updateType === 'config_option_update' && update.configOptions) {
-        this.configOptions = update.configOptions
-      }
-      else if (updateType === 'tool_call') {
-        const toolCall = extractToolCall(update)
-        if (toolCall) {
-          pushEvent({
-            type: 'tool_call',
-            toolCall,
-            raw: update,
-          })
-        }
-        else {
-          pushEvent({
-            type: 'status',
-            status: updateType,
-            raw: update,
-          })
-        }
-      }
-      else if (updateType === 'tool_result') {
-        const toolCall = extractToolCall(update)
-        if (toolCall) {
-          pushEvent({
-            type: 'tool_result',
-            toolCall,
-            raw: update,
-          })
-        }
-        else {
-          pushEvent({
-            type: 'status',
-            status: updateType,
-            raw: update,
-          })
-        }
-      }
-      else if (updateType === 'tool_call_update') {
-        const toolCall = extractToolCall(update)
-        if (toolCall && (toolCall.status === 'completed' || toolCall.status === 'failed' || toolCall.status === 'error')) {
-          pushEvent({
-            type: 'tool_result',
-            toolCall,
-            raw: update,
-          })
-        }
-        else if (toolCall) {
-          pushEvent({
-            type: 'tool_call',
-            toolCall,
-            raw: update,
-          })
-        }
-        else {
-          pushEvent({
-            type: 'status',
-            status: updateType,
-            raw: update,
-          })
-        }
-      }
-      else {
-        pushEvent({
-          type: 'status',
-          status: readNonEmptyString(updateType),
-          raw: update,
-        })
-      }
-    })
+    this.activeEventSink = pushEvent
 
     const requestPromise = this.client
       .sendRequest<AcpPromptResult>('session/prompt', {
@@ -570,7 +885,9 @@ export class AcpSession implements CliRuntimeSession {
     }
     finally {
       signal?.removeEventListener('abort', onAbort)
-      unsubscribe()
+      if (this.activeEventSink === pushEvent) {
+        this.activeEventSink = null
+      }
     }
   }
 
@@ -583,6 +900,7 @@ export class AcpSession implements CliRuntimeSession {
   }
 
   async close(): Promise<void> {
+    this.unsubscribeUpdates()
     if (this.client.isClosed())
       return
     await this.client.sendRequest('session/close', {
@@ -604,6 +922,8 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
     Set<(notification: AcpSessionUpdateNotification) => void>
   >()
 
+  private readonly bufferedMetaUpdates = new Map<string, AcpSessionUpdateNotification[]>()
+
   private rl: readline.Interface | null = null
   private stderrCollector: StderrTailCollector | null = null
   private lifecycle: ProcessLifecycleController | null = null
@@ -614,6 +934,7 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
   protected readonly label: string
   public agentInfo?: AcpInitializeResult['agentInfo']
   public capabilities?: AcpInitializeResult['agentCapabilities']
+  public supportsSteering = false
 
   constructor(
     protected readonly childProcess: ChildProcess,
@@ -697,6 +1018,7 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
         const error = formatProcessExitError(this.label, code, signal, this.stderrTail())
         this.rejectAllPending(error)
         this.sessionListeners.clear()
+        this.bufferedMetaUpdates.clear()
         if (!wasClosed || this.listenerCount('close') > 0) {
           this.emit('close', code, signal)
         }
@@ -710,6 +1032,7 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
         this.stderrCollector?.detach()
         this.rejectAllPending(error)
         this.sessionListeners.clear()
+        this.bufferedMetaUpdates.clear()
         if (this.listenerCount('error') > 0) {
           this.emit('error', error)
         }
@@ -837,9 +1160,29 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
       if (notif.method === 'session/update' && notif.params) {
         const payload = notif.params as AcpSessionUpdateNotification
         const listeners = this.sessionListeners.get(payload.sessionId)
-        if (listeners) {
+        if (listeners && listeners.size > 0) {
           for (const listener of listeners) {
             listener(payload)
+          }
+        }
+        else if (
+          payload.sessionId
+          && BUFFERED_META_UPDATE_TYPES.has(payload.update?.sessionUpdate)
+        ) {
+          let queue = this.bufferedMetaUpdates.get(payload.sessionId)
+          if (!queue) {
+            while (this.bufferedMetaUpdates.size >= MAX_BUFFERED_META_SESSIONS) {
+              const oldest = this.bufferedMetaUpdates.keys().next().value
+              if (oldest === undefined)
+                break
+              this.bufferedMetaUpdates.delete(oldest)
+            }
+            queue = []
+            this.bufferedMetaUpdates.set(payload.sessionId, queue)
+          }
+          queue.push(payload)
+          if (queue.length > MAX_BUFFERED_META_UPDATES_PER_SESSION) {
+            queue.shift()
           }
         }
       }
@@ -905,6 +1248,14 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
     }
   }
 
+  drainBufferedSessionUpdates(sessionId: string): AcpSessionUpdateNotification[] {
+    const queue = this.bufferedMetaUpdates.get(sessionId)
+    if (!queue)
+      return []
+    this.bufferedMetaUpdates.delete(sessionId)
+    return queue
+  }
+
   async initialize(
     clientInfoOrParams?: AcpClientInfo | AcpInitializeParams,
     timeoutMs: number = DEFAULT_INIT_TIMEOUT_MS,
@@ -938,19 +1289,42 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
     }
     this.agentInfo = result.agentInfo
     this.capabilities = result.agentCapabilities
+    this.supportsSteering = parseSupportsSteering(result._meta) === true
     return result
   }
 
   protected createSessionInstance(
     sessionId: string,
     configOptions: AcpConfigOption[],
+    modes?: AcpSessionModeState,
+    supportsSteering?: boolean,
   ): AcpSession {
-    return new AcpSession(sessionId, this, configOptions)
+    return new AcpSession(sessionId, this, configOptions, modes, supportsSteering)
   }
 
   async loadSession(
+    sessionId: string,
+    cwd: string,
+    mcpServers?: AcpMcpServerConfig[],
+  ): Promise<AcpSession>
+  async loadSession(
     options: AcpSessionLoadParams & { model?: string, reasoningEffort?: string },
+  ): Promise<AcpSession>
+  async loadSession(
+    sessionIdOrOptions:
+      | string
+      | (AcpSessionLoadParams & { model?: string, reasoningEffort?: string }),
+    cwd?: string,
+    mcpServers?: AcpMcpServerConfig[],
   ): Promise<AcpSession> {
+    const options: AcpSessionLoadParams & { model?: string, reasoningEffort?: string }
+      = typeof sessionIdOrOptions === 'string'
+        ? {
+            sessionId: sessionIdOrOptions,
+            cwd: cwd || process.cwd(),
+            mcpServers: mcpServers ?? [],
+          }
+        : sessionIdOrOptions
     const result = await this.sendRequest<AcpSessionLoadResult>('session/load', {
       sessionId: options.sessionId,
       cwd: options.cwd,
@@ -961,17 +1335,17 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
       throw createProtocolInvalidError(`${this.label} session/load returned invalid result`)
     }
     const sessionId = readNonEmptyString(result.sessionId) ?? options.sessionId
-    const session = this.createSessionInstance(sessionId, result.configOptions ?? [])
-    if (result.modes && Array.isArray(result.modes.availableModes)) {
-      session.modes = result.modes
-    }
+    const configOptions = extractConfigOptions(result.configOptions) ?? []
+    const modes = extractSessionModeState(result.modes)
+    const supportsSteering = parseSupportsSteering(result._meta) ?? this.supportsSteering
+    const session = this.createSessionInstance(sessionId, configOptions, modes, supportsSteering)
     if (options.model) {
       await session.setModel(options.model)
     }
     if (options.reasoningEffort) {
       const reasoningOpt = findReasoningConfigOption(session.configOptions)
       if (reasoningOpt) {
-        await session.setConfig(reasoningOpt.id, options.reasoningEffort)
+        await session.setConfigOption(reasoningOpt.id, options.reasoningEffort)
       }
     }
     return session
@@ -979,9 +1353,10 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
 
   async createSession(options: AcpSessionCreateOptions = {}): Promise<AcpSession> {
     const cwd = options.cwd || process.cwd()
-    if (options.resumeSessionId) {
+    const resumeSessionId = readNonEmptyString(options.resumeSessionId)
+    if (resumeSessionId) {
       return await this.loadSession({
-        sessionId: options.resumeSessionId,
+        sessionId: resumeSessionId,
         cwd,
         mcpServers: options.mcpServers ?? [],
         ...(options._meta ? { _meta: options._meta } : {}),
@@ -999,17 +1374,17 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
       throw createProtocolInvalidError(`${this.label} session/new returned invalid result`)
     }
 
-    const session = this.createSessionInstance(result.sessionId, result.configOptions || [])
-    if (result.modes && Array.isArray(result.modes.availableModes)) {
-      session.modes = result.modes
-    }
+    const configOptions = extractConfigOptions(result.configOptions) ?? []
+    const modes = extractSessionModeState(result.modes)
+    const supportsSteering = parseSupportsSteering(result._meta) ?? this.supportsSteering
+    const session = this.createSessionInstance(result.sessionId, configOptions, modes, supportsSteering)
     if (options.model) {
       await session.setModel(options.model)
     }
     if (options.reasoningEffort) {
       const reasoningOpt = findReasoningConfigOption(session.configOptions)
       if (reasoningOpt) {
-        await session.setConfig(reasoningOpt.id, options.reasoningEffort)
+        await session.setConfigOption(reasoningOpt.id, options.reasoningEffort)
       }
     }
     return session
@@ -1024,6 +1399,7 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
       this.lifecycle?.markClosed()
       this.rejectAllPending(new Error(`${this.label} client closed`))
       this.sessionListeners.clear()
+      this.bufferedMetaUpdates.clear()
       const rl = this.rl
       this.rl = null
       await terminateChildProcess(this.childProcess, {

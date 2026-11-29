@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import YAML from 'yaml'
 import type { IntelligenceModelCatalogEntry } from '@talex-touch/utils/intelligence/model-binding'
 import { createLogger } from '../../../utils/logger'
@@ -48,7 +48,13 @@ export function listPiCliModels(): string[] {
   return patterns
 }
 let ompCache: { signature: string; patterns: string[] } | null = null
-let codexCache: { signature: string; patterns: string[] } | null = null
+let codexCache: {
+  configPath: string
+  configSignature: string
+  catalogPath: string | null
+  catalogSignature: string
+  patterns: string[]
+} | null = null
 let claudeCache: { signature: string; patterns: string[] } | null = null
 
 /** Test seam: drops the memoised read and the warn-once marker for all CLI model catalogs. */
@@ -115,6 +121,36 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
+function parseCatalogThinkingLevelMap(
+  record: Record<string, unknown>
+): IntelligenceModelCatalogEntry['thinkingLevelMap'] | undefined {
+  const levelMap = record.thinkingLevelMap
+  if (isPlainRecord(levelMap)) {
+    const map: NonNullable<IntelligenceModelCatalogEntry['thinkingLevelMap']> = {}
+    for (const level of CATALOG_THINKING_LEVELS) {
+      const value = levelMap[level]
+      if (value === null || typeof value === 'string') map[level] = value
+    }
+    if (Object.keys(map).length > 0) return map
+  }
+
+  const thinking = record.thinking
+  if (isPlainRecord(thinking) && Array.isArray(thinking.efforts)) {
+    const map: NonNullable<IntelligenceModelCatalogEntry['thinkingLevelMap']> = {}
+    for (const rawEffort of thinking.efforts) {
+      if (typeof rawEffort !== 'string') continue
+      const normalized = rawEffort.trim().toLowerCase()
+      if ((CATALOG_THINKING_LEVELS as readonly string[]).includes(normalized)) {
+        const level = normalized as (typeof CATALOG_THINKING_LEVELS)[number]
+        map[level] = level
+      }
+    }
+    if (Object.keys(map).length > 0) return map
+  }
+
+  return undefined
+}
+
 function catalogEntry(record: Record<string, unknown>): IntelligenceModelCatalogEntry {
   const entry: IntelligenceModelCatalogEntry = {}
   if (typeof record.contextWindow === 'number') entry.contextWindow = record.contextWindow
@@ -123,14 +159,9 @@ function catalogEntry(record: Record<string, unknown>): IntelligenceModelCatalog
   if (Array.isArray(record.input)) {
     entry.input = record.input.filter((value): value is string => typeof value === 'string')
   }
-  const levelMap = record.thinkingLevelMap
-  if (isPlainRecord(levelMap)) {
-    const map: NonNullable<IntelligenceModelCatalogEntry['thinkingLevelMap']> = {}
-    for (const level of CATALOG_THINKING_LEVELS) {
-      const value = levelMap[level]
-      if (value === null || typeof value === 'string') map[level] = value
-    }
-    entry.thinkingLevelMap = map
+  const thinkingLevelMap = parseCatalogThinkingLevelMap(record)
+  if (thinkingLevelMap) {
+    entry.thinkingLevelMap = thinkingLevelMap
   }
   const thinking = record.thinking
   if (isPlainRecord(thinking)) {
@@ -227,48 +258,94 @@ export function listOmpCliModels(): string[] {
   return all
 }
 
+const STANDARD_CODEX_MODELS = [
+  'gpt-5.5',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-5.6-luna',
+  'gpt-6-astra',
+  'gpt-4o',
+  'o3-mini',
+  'o1'
+] as const
+
+function resolveCodexCatalogPath(rawPath: string, configPath: string): string {
+  const expanded =
+    rawPath === '~'
+      ? homedir()
+      : rawPath.startsWith('~/') || rawPath.startsWith('~\\')
+        ? join(homedir(), rawPath.slice(2))
+        : rawPath
+  return isAbsolute(expanded) ? expanded : resolve(dirname(configPath), expanded)
+}
+
+function readCodexConfig(configPath: string): {
+  configuredModel: string | null
+  catalogPath: string | null
+} {
+  try {
+    const raw = readFileSync(configPath, 'utf8')
+    const modelMatch = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(raw)
+    const catalogMatch = /^\s*model_catalog_json\s*=\s*["']([^"']+)["']/m.exec(raw)
+    const configuredModel = modelMatch?.[1]?.trim() || null
+    const rawCatalog = catalogMatch?.[1]?.trim() || null
+    const catalogPath = rawCatalog ? resolveCodexCatalogPath(rawCatalog, configPath) : null
+    return { configuredModel, catalogPath }
+  } catch {
+    return { configuredModel: null, catalogPath: null }
+  }
+}
+
+function readCodexModelCatalogPatterns(catalogPath: string): string[] | null {
+  const parsed = readJsonRecord(catalogPath)
+  if (!parsed || !Array.isArray(parsed.models)) return null
+
+  const ids: string[] = []
+  for (const item of parsed.models) {
+    if (!isPlainRecord(item)) continue
+    if (item.visibility === 'hide' || item.visibility === 'none') continue
+    if (item.supported_in_api === false) continue
+    const slug = typeof item.slug === 'string' && item.slug.trim() ? item.slug.trim() : null
+    const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : null
+    const value = slug ?? id
+    if (value) ids.push(value)
+  }
+
+  const patterns = dedupe(ids)
+  return patterns.length > 0 ? patterns : null
+}
+
 /**
  * The model `codex` runs when it is handed no `-m`: the `model` its own `~/.codex/config.toml`
  * names, or null when the file or the key is missing.
  */
 export function readCodexConfiguredModel(): string | null {
-  try {
-    const raw = readFileSync(join(codexDir(), 'config.toml'), 'utf8')
-    const match = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(raw)
-    return match?.[1]?.trim() || null
-  } catch {
-    // Config missing or unreadable
-    return null
-  }
+  return readCodexConfig(join(codexDir(), 'config.toml')).configuredModel
 }
 
 export function listCodexCliModels(): string[] {
   const dir = codexDir()
   const configPath = join(dir, 'config.toml')
-  const signature = fileSignature(configPath)
+  const configSignature = fileSignature(configPath)
 
-  if (codexCache && codexCache.signature === signature) {
+  if (
+    codexCache &&
+    codexCache.configPath === configPath &&
+    codexCache.configSignature === configSignature &&
+    codexCache.catalogSignature ===
+      (codexCache.catalogPath ? fileSignature(codexCache.catalogPath) : 'none')
+  ) {
     return codexCache.patterns
   }
 
-  const configuredModel = readCodexConfiguredModel()
+  const { configuredModel, catalogPath } = readCodexConfig(configPath)
+  const catalogSignature = catalogPath ? fileSignature(catalogPath) : 'none'
+  const catalogModels = catalogPath ? readCodexModelCatalogPatterns(catalogPath) : null
+  const baseModels = catalogModels ?? [...STANDARD_CODEX_MODELS]
 
-  const standardCodexModels = [
-    'gpt-5.5',
-    'gpt-5.6-sol',
-    'gpt-5.6-terra',
-    'gpt-5.6-luna',
-    'gpt-6-astra',
-    'gpt-4o',
-    'o3-mini',
-    'o1'
-  ]
+  const patterns = dedupe(configuredModel ? [configuredModel, ...baseModels] : baseModels)
 
-  const patterns = dedupe(
-    configuredModel ? [configuredModel, ...standardCodexModels] : standardCodexModels
-  )
-
-  codexCache = { signature, patterns }
+  codexCache = { configPath, configSignature, catalogPath, catalogSignature, patterns }
   return patterns
 }
 
