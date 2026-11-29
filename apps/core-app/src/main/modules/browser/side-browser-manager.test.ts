@@ -1,5 +1,11 @@
 import type { BrowserSideState } from '@talex-touch/utils/transport/sdk/domains/browser'
-import type { BrowserWindow, WebContentsView } from 'electron'
+import type {
+  BrowserWindow,
+  ContextMenuParams,
+  MenuItemConstructorOptions,
+  WebContentsView
+} from 'electron'
+import type { BrowserGuestContextMenuOptions } from './context-menu'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import { SideBrowserManager } from './side-browser-manager'
@@ -34,7 +40,7 @@ function createFakeView() {
   return view
 }
 
-function createHarness() {
+function createHarness(contextMenu?: BrowserGuestContextMenuOptions) {
   const createdViews: ReturnType<typeof createFakeView>[] = []
   const childViews = new Set<unknown>()
   const states: BrowserSideState[] = []
@@ -55,7 +61,8 @@ function createHarness() {
       createdViews.push(view)
       return view as unknown as WebContentsView
     },
-    notify: (state) => states.push(state)
+    notify: (state) => states.push(state),
+    contextMenu
   })
   return { manager, owner, createdViews, childViews, states }
 }
@@ -143,6 +150,38 @@ describe('SideBrowserManager', () => {
     owner.emit('resize')
     expect(createdViews).toHaveLength(2)
     expect(childViews.size).toBe(0)
+
+    manager.dispose()
+  })
+
+  it('attaches selection AI context menu to the side browser guest and removes listener on close()', () => {
+    const popups: MenuItemConstructorOptions[][] = []
+    const dispatched: Array<{ action: string; text: string }> = []
+    const { manager, createdViews } = createHarness({
+      popupMenu: (template) => popups.push(template),
+      onSelectionAiAction: (action, text) => {
+        dispatched.push({ action, text })
+      }
+    })
+
+    manager.navigate('https://example.com/article')
+    const wc = createdViews[0]!.webContents
+    expect(wc.listenerCount('context-menu')).toBe(1)
+
+    const event = { preventDefault: vi.fn() }
+    wc.emit('context-menu', event, {
+      selectionText: 'Side pane excerpt'
+    } as ContextMenuParams)
+    expect(event.preventDefault).toHaveBeenCalledTimes(1)
+    expect(popups).toHaveLength(1)
+
+    const translateItem = popups[0]!.find((item) => item.id === 'browser-ai-translate')
+    expect(translateItem).toBeDefined()
+    translateItem!.click!(undefined as never, undefined as never, undefined as never)
+    expect(dispatched).toEqual([{ action: 'translate', text: 'Side pane excerpt' }])
+
+    manager.close()
+    expect(wc.listenerCount('context-menu')).toBe(0)
 
     manager.dispose()
   })

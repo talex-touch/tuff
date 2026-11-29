@@ -3,6 +3,8 @@ import type {
   BrowserViewportRequest
 } from '@talex-touch/utils/transport/sdk/domains/browser'
 import type { BrowserWindow, WebContentsView } from 'electron'
+import type { BrowserGuestContextMenuOptions } from './context-menu'
+import { attachBrowserGuestContextMenu } from './context-menu'
 import {
   clampBrowserViewport,
   isAllowedBrowserUrl,
@@ -15,6 +17,7 @@ export interface SideBrowserDependencies {
   createView: () => WebContentsView
   notify: (state: BrowserSideState) => void
   notifySnapshot?: (snapshot: string) => void
+  contextMenu?: BrowserGuestContextMenuOptions
 }
 
 interface ActiveGuest {
@@ -137,6 +140,16 @@ export class SideBrowserManager {
       block(event, event.url)
     )
     on('will-attach-webview', (event: { preventDefault: () => void }) => event.preventDefault())
+    if (this.deps.contextMenu) {
+      guest.disposers.push(
+        attachBrowserGuestContextMenu({
+          webContents: wc,
+          owner: this.deps.owner,
+          isCurrent,
+          ...this.deps.contextMenu
+        })
+      )
+    }
 
     wc.setWindowOpenHandler(({ url }) => {
       if (isCurrent() && isAllowedBrowserUrl(url) && isRemoteWebUrl(url)) {

@@ -1,18 +1,29 @@
 import type { ModuleInitContext } from '@talex-touch/utils'
 import type { Event as ElectronEvent, Session } from 'electron'
 import type { TalexEvents } from '../../core/eventbus/touch-event'
+import type { BrowserGuestContextMenuOptions } from './context-menu'
 import { BrowserEvents } from '@talex-touch/utils/transport/sdk/domains/browser'
-import { app, session, WebContentsView } from 'electron'
+import { app, Menu, session, WebContentsView } from 'electron'
 import { resolveMainRuntime } from '../../core/runtime-accessor'
 import { buildWindowWebPreferences } from '../../core/window-security-profile'
+import { t } from '../../utils/i18n-helper'
+import { createLogger } from '../../utils/logger'
 import { BaseModule } from '../abstract-base-module'
+import { coreBoxManager } from '../box-tool/core-box/manager'
+import {
+  getCoreBoxWindow,
+  windowManager as coreBoxWindowManager
+} from '../box-tool/core-box/window'
 import { useMainStorage } from '../storage'
 import { resolveAppConfigBackend } from '../storage/app-config-repository'
 import { BROWSER_WORKSPACE_STORAGE_KEY } from '../storage/main-storage-registry'
+import { dispatchBrowserSelectionToCoreBox, resolveBrowserContextMenuLabels } from './context-menu'
 import { registerBrowserHandlers } from './handlers'
 import { isAllowedGuestNavigationUrl } from './policy'
 import { SideBrowserManager } from './side-browser-manager'
 import { BrowserWorkspaceManager } from './workspace-manager'
+
+const browserLog = createLogger('Browser')
 
 // Local-only: intentionally absent from sync's explicit SYNC_STORAGE_KEYS allowlist.
 export { BROWSER_WORKSPACE_STORAGE_KEY } from '../storage/main-storage-registry'
@@ -67,6 +78,36 @@ export class BrowserModule extends BaseModule<TalexEvents> {
           safeDialogs: true
         })
       })
+    const contextMenu: BrowserGuestContextMenuOptions = {
+      popupMenu: (template, targetOwner) => {
+        if (targetOwner.isDestroyed()) return
+        Menu.buildFromTemplate(template).popup({ window: targetOwner })
+      },
+      resolveLabels: () => resolveBrowserContextMenuLabels(t),
+      onSelectionAiAction: async (action, selectionText) => {
+        const delivered = await dispatchBrowserSelectionToCoreBox(action, selectionText, {
+          triggerCoreBox: () => coreBoxManager.trigger(true, { triggeredByShortcut: true }),
+          getCoreBoxWindow,
+          ensureCoreBoxWindow: () => coreBoxWindowManager.ensureCreated(),
+          notifyTo: (webContents, event, payload) =>
+            runtime.transport.notifyTo(webContents, event, payload)
+        })
+        if (!delivered) {
+          browserLog.warn('Browser selection AI action could not be delivered to CoreBox', {
+            meta: { action }
+          })
+        }
+      },
+      onError: (action, error) => {
+        browserLog.warn('Browser selection AI action failed', {
+          error,
+          meta: { action }
+        })
+      },
+      onMenuError: (error) => {
+        browserLog.warn('Browser guest context menu failed', { error })
+      }
+    }
     const manager = new BrowserWorkspaceManager(
       {
         owner,
@@ -85,7 +126,8 @@ export class BrowserModule extends BaseModule<TalexEvents> {
         },
         notifySnapshot: (tabId, snapshot) => {
           runtime.transport.notifyTo(owner.webContents, BrowserEvents.snapshot, { tabId, snapshot })
-        }
+        },
+        contextMenu
       },
       storage.getConfig(BROWSER_WORKSPACE_STORAGE_KEY)
     )
@@ -97,7 +139,8 @@ export class BrowserModule extends BaseModule<TalexEvents> {
       },
       notifySnapshot: (snapshot) => {
         runtime.transport.notifyTo(owner.webContents, BrowserEvents.sideSnapshot, { snapshot })
-      }
+      },
+      contextMenu
     })
     this.manager = manager
     this.sideManager = sideManager
