@@ -155,6 +155,7 @@ const activePillAnimated = ref(false)
 let tablistResizeObserver: ResizeObserver | null = null
 let activePillRaf = 0
 let lastObservedRoutePath = ''
+let lastObservedActiveProjectId: string | null = null
 let userSelectionSeq = 0
 const tabMenuTargetId = ref('')
 const draggedTabId = ref<string | null>(null)
@@ -522,6 +523,7 @@ function openAddTabMenu(): void {
 
 async function openSpaceConversationDraft(spaceKey: string): Promise<void> {
   addTabMenuOpen.value = false
+  userSelectionSeq += 1
   setLastWorkspaceScope(spaceKey)
   ensureDraftTab(spaceKey)
   projectStore?.beginConversation(projectIdFromSpaceKey(spaceKey))
@@ -531,6 +533,7 @@ async function openSpaceConversationDraft(spaceKey: string): Promise<void> {
 async function openSpaceWebTab(spaceKey: string, url?: string): Promise<void> {
   addTabMenuOpen.value = false
   if (!state.value) return
+  userSelectionSeq += 1
   await runInBrowser(async () => {
     const next = await sdk.createTab(url)
     const createdTabId = next.createdTabId || next.activeTabId
@@ -545,6 +548,7 @@ async function openSpaceWebTab(spaceKey: string, url?: string): Promise<void> {
 async function openNewHerdrSession(): Promise<void> {
   addTabMenuOpen.value = false
   if (creatingHerdrSession.value || !herdr.isConnected.value) return
+  userSelectionSeq += 1
   creatingHerdrSession.value = true
   try {
     const targetGroup = displayedHerdrGroup.value
@@ -566,6 +570,7 @@ async function openNewHerdrSession(): Promise<void> {
 
 async function reopenHerdrSession(address: string): Promise<void> {
   addTabMenuOpen.value = false
+  userSelectionSeq += 1
   const targetGroup = displayedHerdrGroup.value
   const targetScope = targetGroup ? herdrProjectSpaceKey(targetGroup.key) : displayedScopeKey.value
   setLastWorkspaceScope(targetScope)
@@ -1245,7 +1250,9 @@ watch(
     liveScope
   ]) => {
     const previousPath = lastObservedRoutePath
+    const previousActiveProjectId = lastObservedActiveProjectId
     lastObservedRoutePath = path
+    lastObservedActiveProjectId = activeProjectId
 
     if (onHerdrRoute.value && herdrAddress) {
       if (routeGroup) {
@@ -1273,8 +1280,10 @@ watch(
     }
     if (onHomeBlankRoute.value) {
       const spaceKey = projectSpaceKey(activeProjectId)
+      const isRouteChangedToHome = previousPath !== '' && previousPath !== path
+      const isProjectClearedOnHome = previousActiveProjectId !== null && activeProjectId === null
       setLastWorkspaceScope(spaceKey, {
-        explicit: spaceKey !== TEMPORARY_SPACE_KEY || previousPath !== ''
+        explicit: spaceKey !== TEMPORARY_SPACE_KEY || isRouteChangedToHome || isProjectClearedOnHome
       })
       ensureDraftTab(spaceKey)
       return
@@ -1362,6 +1371,8 @@ onBeforeUnmount(() => {
   closingDeprecatedIds.clear()
   observedBrowserTabIds.clear()
   hasObservedInitialBrowserSnapshot = false
+  lastObservedRoutePath = ''
+  lastObservedActiveProjectId = null
   closingSpaceBrowserTabCount.value = 0
   resetTabDrag()
 })

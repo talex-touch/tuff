@@ -1230,4 +1230,82 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     // Selecting a project later must still resolve preferred space to that project.
     expect(resolvePreferredSpaceKey('proj-later')).toBe(projectSpaceKey('proj-later'))
   })
+
+  it('keeps activeProjectId fallback intact across /home re-runs and preserves new web tabs opened during close', async () => {
+    route.path = '/home'
+    route.params = {}
+    mockProjectStore.activeProjectId = null
+    workspaceState = makeState([], '', 40)
+
+    const wrapper = mount(BrowserTabStrip)
+    await flushPromises()
+    await nextTick()
+
+    // Trigger a watcher re-run while remaining on blank /home (e.g. conversation history loads).
+    mockConversations.value = [
+      { id: 'c-other', title: 'Other', projectId: 'proj-later', updatedAt: 1 }
+    ]
+    await flushPromises()
+    await nextTick()
+
+    expect(resolvePreferredSpaceKey('proj-later')).toBe(projectSpaceKey('proj-later'))
+    wrapper.unmount()
+
+    // Verify creating a Space web tab while closing an active browser tab suppresses fallback activation.
+    resetShellWorkspaceTabsForTests()
+    route.path = '/browser'
+    route.params = {}
+    const spaceKey = projectSpaceKey('proj-open-during-close')
+    attachBrowserTabToSpace('ta', spaceKey)
+    attachBrowserTabToSpace('tb', spaceKey)
+    setLastWorkspaceScope(spaceKey)
+    workspaceState = makeState(
+      [
+        { id: 'ta', url: 'https://a.example/', title: 'A' },
+        { id: 'tb', url: 'https://b.example/', title: 'B' }
+      ],
+      'ta',
+      41
+    )
+
+    const strip = mount(BrowserTabStrip)
+    await flushPromises()
+
+    let resolveClose!: () => void
+    sendMock.mockImplementationOnce(async (event: unknown, payload?: { tabId?: string }) => {
+      if (event === BrowserEvents.closeTab) {
+        return new Promise((resolve) => {
+          resolveClose = () => {
+            workspaceState = makeState(
+              workspaceState.tabs.filter((t) => t.id !== payload?.tabId),
+              workspaceState.activeTabId === payload?.tabId
+                ? (workspaceState.tabs.find((t) => t.id !== payload?.tabId)?.id ?? '')
+                : workspaceState.activeTabId,
+              workspaceState.revision + 1
+            )
+            for (const listener of changedListeners) listener(workspaceState)
+            resolve(structuredClone(workspaceState))
+          }
+        })
+      }
+      return workspaceState
+    })
+
+    // Start closing active tab A.
+    await strip.find('button[aria-label="browser.closeTab:A"]').trigger('click')
+    // While closeTab is in flight, create a new Space web tab from the add-tab dropdown.
+    await strip.find('[data-testid="browser-add-tab-menu-trigger"]').trigger('click')
+    await nextTick()
+    await strip.find('[data-testid="space-add-menu-new-web"]').trigger('click')
+    await flushPromises()
+    expect(sendMock).toHaveBeenCalledWith(BrowserEvents.createTab, {})
+
+    sendMock.mockClear()
+    resolveClose()
+    await flushPromises()
+    await nextTick()
+
+    // Fallback neighbor B must NOT override the newly created web tab.
+    expect(sendMock).not.toHaveBeenCalledWith(BrowserEvents.activateTab, { tabId: 'tb' })
+  })
 })
