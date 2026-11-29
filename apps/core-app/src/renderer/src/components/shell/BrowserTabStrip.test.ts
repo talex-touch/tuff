@@ -37,6 +37,15 @@ const mockConversations = ref<
 const mockHerdrSessions = ref<HerdrProjectedSession[]>([])
 const mockHerdrConnected = ref(true)
 const mockHerdrStartSession = vi.fn(async () => ({ address: 't99' }))
+const mockProjectStore = reactive<{
+  activeProjectId: string | null
+  setActiveProject: ReturnType<typeof vi.fn>
+}>({
+  activeProjectId: null,
+  setActiveProject: vi.fn((id: string | null) => {
+    mockProjectStore.activeProjectId = id
+  })
+})
 
 let workspaceState: BrowserWorkspaceState
 const changedListeners = new Set<(state: BrowserWorkspaceState) => void>()
@@ -125,6 +134,9 @@ vi.mock('vue-router', () => ({
 }))
 vi.mock('~/modules/platform/renderer-platform', () => ({
   useRendererPlatform: () => platformState
+}))
+vi.mock('~/stores/projects', () => ({
+  useProjectStore: () => mockProjectStore
 }))
 vi.mock('~/modules/conversation/useConversationHistory', () => ({
   useConversationHistory: () => ({
@@ -259,6 +271,8 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     mockHerdrSessions.value = []
     mockHerdrConnected.value = true
     mockHerdrStartSession.mockClear()
+    mockProjectStore.activeProjectId = null
+    mockProjectStore.setActiveProject.mockClear()
     platformState.isMac.value = true
     platformState.platform.value = 'darwin'
     sendMock.mockClear()
@@ -1024,5 +1038,103 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     expect(panelOpen.value).toBe(true)
 
     dispose()
+  })
+
+  it('adopts all restored and background unbound browser tabs and respects explicit Temporary Space over activeProjectId', async () => {
+    mockProjectStore.activeProjectId = 'proj-lingering'
+    setLastWorkspaceScope(TEMPORARY_SPACE_KEY)
+
+    workspaceState = makeState(
+      [
+        { id: 't1', url: 'https://one.example/', title: 'One' },
+        { id: 't2', url: 'https://two.example/', title: 'Two' }
+      ],
+      't1',
+      10
+    )
+
+    const wrapper = mount(BrowserTabStrip)
+    await flushPromises()
+
+    // Both restored unbound tabs (active 'One' and inactive 'Two') are adopted into Temporary Space.
+    expect(wrapper.find('[data-browser-tabbar]').attributes('data-tab-scope')).toBe(
+      TEMPORARY_SPACE_KEY
+    )
+    expect(wrapper.findAll('.BrowserTabStrip-TabTitle').map((n) => n.text())).toEqual([
+      'One',
+      'Two'
+    ])
+
+    // A background newly created tab (not active) also attaches to Temporary Space, not proj-lingering.
+    for (const listener of changedListeners) {
+      listener(
+        makeState(
+          [...workspaceState.tabs, { id: 't-bg', url: 'https://bg.example/', title: 'Background' }],
+          't1',
+          workspaceState.revision + 1
+        )
+      )
+    }
+    await nextTick()
+    expect(wrapper.findAll('.BrowserTabStrip-TabTitle').map((n) => n.text())).toEqual([
+      'One',
+      'Two',
+      'Background'
+    ])
+    expect(getSpaceTabs(projectSpaceKey('proj-lingering'))).toEqual([])
+  })
+
+  it('preserves a user tab selection made while closing an active Space browser tab', async () => {
+    const spaceKey = projectSpaceKey('proj-close-race')
+    attachBrowserTabToSpace('ta', spaceKey)
+    attachBrowserTabToSpace('tb', spaceKey)
+    attachBrowserTabToSpace('tc', spaceKey)
+    setLastWorkspaceScope(spaceKey)
+    workspaceState = makeState(
+      [
+        { id: 'ta', url: 'https://a.example/', title: 'A' },
+        { id: 'tb', url: 'https://b.example/', title: 'B' },
+        { id: 'tc', url: 'https://c.example/', title: 'C' }
+      ],
+      'ta',
+      10
+    )
+
+    const wrapper = mount(BrowserTabStrip)
+    await flushPromises()
+
+    let resolveClose!: () => void
+    sendMock.mockImplementationOnce(async (event: unknown, payload?: { tabId?: string }) => {
+      if (event === BrowserEvents.closeTab) {
+        return new Promise((resolve) => {
+          resolveClose = () => {
+            workspaceState = makeState(
+              workspaceState.tabs.filter((t) => t.id !== payload?.tabId),
+              workspaceState.activeTabId === payload?.tabId
+                ? (workspaceState.tabs.find((t) => t.id !== payload?.tabId)?.id ?? '')
+                : workspaceState.activeTabId,
+              workspaceState.revision + 1
+            )
+            for (const listener of changedListeners) listener(workspaceState)
+            resolve(structuredClone(workspaceState))
+          }
+        })
+      }
+      return workspaceState
+    })
+
+    // Start closing active tab A.
+    await wrapper.find('button[aria-label="browser.closeTab:A"]').trigger('click')
+    // Before closeTab finishes, user explicitly clicks tab C.
+    await wrapper.find('[id="browser-tab-browser:tc"]').trigger('click')
+    expect(sendMock).toHaveBeenCalledWith(BrowserEvents.activateTab, { tabId: 'tc' })
+
+    sendMock.mockClear()
+    resolveClose()
+    await flushPromises()
+
+    // Fallback B must NOT be activated over the user's explicit selection C.
+    expect(sendMock).not.toHaveBeenCalledWith(BrowserEvents.activateTab, { tabId: 'tb' })
+    expect(wrapper.findAll('.BrowserTabStrip-TabTitle').map((n) => n.text())).toEqual(['B', 'C'])
   })
 })

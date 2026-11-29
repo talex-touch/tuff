@@ -220,5 +220,10 @@ describe('useShellWorkspaceTabs', () => {
     setLastWorkspaceScope(projectScope)
     expect(lastWorkspaceScope.value).toBe(projectScope)
     expect(resolvePreferredSpaceKey('proj-other')).toBe(projectScope)
+
+    // Explicit Temporary Space selection must not be overridden by a lingering activeProjectId.
+    setLastWorkspaceScope(TEMPORARY_SPACE_KEY)
+    expect(lastWorkspaceScope.value).toBe(TEMPORARY_SPACE_KEY)
+    expect(resolvePreferredSpaceKey('proj-active')).toBe(TEMPORARY_SPACE_KEY)
   })
 })
