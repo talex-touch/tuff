@@ -330,10 +330,7 @@ export function inferEventLoopLagCause(input: EventLoopLagCauseInput): EventLoop
     return 'polling_queue_backlog'
   }
 
-  if (
-    typeof input.cpuTotalMs === 'number' &&
-    input.cpuTotalMs < Math.max(80, input.lagMs * 0.15)
-  ) {
+  if (typeof input.cpuTotalMs === 'number' && input.cpuTotalMs < Math.max(80, input.lagMs * 0.15)) {
     return 'cpu_starvation_or_native_wait'
   }
 
@@ -1099,7 +1096,10 @@ export class PerfMonitor {
         }))
       const recentGcTotalMs = recentGc.reduce((sum, item) => sum + item.durationMs, 0)
       const recentIpc = this.recentMainIpc
-        .filter((entry) => now - entry.at <= Math.max(RECENT_IPC_WINDOW_MS, lagMs + RECENT_CONTEXT_LAG_SLACK_MS))
+        .filter(
+          (entry) =>
+            now - entry.at <= Math.max(RECENT_IPC_WINDOW_MS, lagMs + RECENT_CONTEXT_LAG_SLACK_MS)
+        )
         .slice(-5)
         .reverse()
         .map((entry) => ({
