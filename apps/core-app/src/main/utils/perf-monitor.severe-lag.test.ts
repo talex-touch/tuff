@@ -204,6 +204,27 @@ describe('inferEventLoopLagCause attribution', () => {
       ])?.label
     ).toBe('Intelligence.invoke')
   })
+
+  it('classifies V8 GC pauses, wall-clock skew, and low-CPU stalls explicitly', () => {
+    const base = {
+      lagMs: 3000,
+      contextsCount: 0,
+      recentContextsCount: 0,
+      pollingActiveCount: 1,
+      queueDepthByLane: { ...idleLanes, io: { queued: 0, inFlight: 1 } },
+      pollingRecentMaxDurationMs: 1,
+      pollingRecentMaxSchedulerDelayMs: 700
+    }
+
+    expect(inferEventLoopLagCause({ ...base, gcTotalMs: 1500 })).toBe('v8_gc_pause')
+    expect(inferEventLoopLagCause({ ...base, wallSkewMs: 2400 })).toBe('os_clock_skew_or_sleep')
+    expect(inferEventLoopLagCause({ ...base, cpuTotalMs: 40 })).toBe(
+      'cpu_starvation_or_native_wait'
+    )
+    expect(inferEventLoopLagCause({ ...base, cpuTotalMs: 2400 })).toBe(
+      'unattributed_main_thread_block'
+    )
+  })
 })
 
 describe('perf-monitor idle budget gating', () => {

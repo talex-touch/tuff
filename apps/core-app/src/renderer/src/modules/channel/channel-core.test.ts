@@ -192,8 +192,90 @@ describe('touchChannel.send slow-IPC suspension suppression', () => {
         kind: 'channel.send.slow',
         eventName: 'clipboard:get-history',
         durationMs: 2_500,
-        level: 'error'
+        level: 'error',
+        meta: expect.objectContaining({
+          wallDurationMs: 2_500,
+          startedWhileHidden: false,
+          endedWhileHidden: false,
+          pendingCount: 0
+        })
       })
     )
+  })
+
+  it('sends fire-and-forget requests with header.noReply and no sync/timeout/slow logging', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+
+    await expect(
+      touchChannel.send(
+        'app:analytics:perf-report',
+        { kind: 'channel.send.slow', eventName: 'storage:app:save', durationMs: 800, at: 1 },
+        { fireAndForget: true }
+      )
+    ).resolves.toBeUndefined()
+
+    expect(mocks.ipcSend).toHaveBeenCalledTimes(1)
+    const [channelName, envelope] = mocks.ipcSend.mock.calls[0] as [
+      string,
+      { name: string; sync?: unknown; header: { status: string; type: string; noReply?: boolean } }
+    ]
+    expect(channelName).toBe(RAW_MAIN_PROCESS_CHANNEL)
+    expect(envelope.name).toBe('app:analytics:perf-report')
+    expect(envelope.sync).toBeUndefined()
+    expect(envelope.header).toEqual({ status: 'request', type: 'main', noReply: true })
+    expect(setTimeoutSpy).not.toHaveBeenCalled()
+    expect(console.warn).not.toHaveBeenCalled()
+    expect(console.error).not.toHaveBeenCalled()
+    expect(mocks.reportPerfToMain).not.toHaveBeenCalled()
+  })
+
+  it('never logs slow warnings or re-reports telemetry for app:analytics:perf-report replies', async () => {
+    let monoNow = 20_000
+    let wallNow = 1_700_000_030_000
+    vi.spyOn(performance, 'now').mockImplementation(() => monoNow)
+    vi.spyOn(Date, 'now').mockImplementation(() => wallNow)
+
+    const pending = touchChannel.send('app:analytics:perf-report', {
+      kind: 'channel.send.slow',
+      eventName: 'storage:app:save',
+      durationMs: 8_022,
+      at: wallNow
+    })
+    monoNow += 800
+    wallNow += 800
+    emitMainReplyForLastSend(null)
+
+    await expect(pending).resolves.toBeNull()
+    expect(console.warn).not.toHaveBeenCalled()
+    expect(console.error).not.toHaveBeenCalled()
+    expect(mocks.reportPerfToMain).not.toHaveBeenCalled()
+  })
+
+  it('omits _originData when replying to main-initiated channel requests', async () => {
+    const dispose = touchChannel.regChannel('renderer:echo-test', () => ({ ok: true }))
+    try {
+      const mainListener = mocks.ipcListeners.get(RAW_MAIN_PROCESS_CHANNEL)
+      expect(mainListener).toBeTypeOf('function')
+      mainListener?.(
+        {},
+        {
+          code: 200,
+          name: 'renderer:echo-test',
+          data: { huge: 'x'.repeat(1024) },
+          header: { status: 'request', type: 'main' },
+          sync: { id: 'sync-1', timeStamp: Date.now(), timeout: 60_000 }
+        }
+      )
+
+      expect(mocks.ipcSend).toHaveBeenCalledTimes(1)
+      const [, replyEnvelope] = mocks.ipcSend.mock.calls[0] as [
+        string,
+        { header: Record<string, unknown>; data: unknown }
+      ]
+      expect(replyEnvelope.data).toEqual({ ok: true })
+      expect(replyEnvelope.header._originData).toBeUndefined()
+    } finally {
+      dispose()
+    }
   })
 })

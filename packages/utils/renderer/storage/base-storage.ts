@@ -231,6 +231,7 @@ export class TouchStorage<T extends object> {
   #pendingSave = false
   #localDirty = false
   #lastSyncedSnapshot: T | null = null
+  #inFlightSnapshot: unknown = null
   #updateListenerMode: 'transport' | null = null
   #updateListenerToken = 0
   #updateStreamController: StreamController | null = null
@@ -606,11 +607,17 @@ export class TouchStorage<T extends object> {
     }
 
     const rawData = toPlainStorageValue(this.data)
-    if (!isEqual(this.#lastSyncedSnapshot, rawData)) {
+    const hasLocalChanges = !isEqual(this.#lastSyncedSnapshot, rawData)
+    if (hasLocalChanges) {
       this.#localDirty = true
+    }
+    else if (!options?.force) {
+      this.#localDirty = false
+      return
     }
 
     this.savingState.value = true
+    this.#inFlightSnapshot = rawData
     try {
       const result = await this.#saveRemote({
         key: this.#qualifiedName,
@@ -667,6 +674,7 @@ export class TouchStorage<T extends object> {
       }
     }
     finally {
+      this.#inFlightSnapshot = null
       this.savingState.value = false
     }
   }
@@ -976,18 +984,28 @@ export class TouchStorage<T extends object> {
   }
 
   /**
-   * Save data synchronously (for window close)
-   * This bypasses debouncing and saves immediately
+   * Flush unsaved changes immediately (for window close / reload).
+   * Skips unhydrated, clean, or already-in-flight identical snapshots so
+   * `beforeunload` does not blast redundant full-document IPC saves.
+   * @returns `true` if a dirty save was dispatched, `false` if skipped.
    */
-  saveSync(): void {
-    if (!transport)
-      return
-    if (this.#isRemoteUpdate)
-      return
+  saveSync(): boolean {
+    if (!transport || this.#isRemoteUpdate || !this.#hydrated)
+      return false
 
+    const rawData = toPlainStorageValue(this.data)
+    if (!this.#pendingSave && isEqual(this.#lastSyncedSnapshot, rawData)) {
+      this.#localDirty = false
+      return false
+    }
+    if (this.savingState.value && isEqual(this.#inFlightSnapshot, rawData))
+      return false
+
+    this.#localDirty = true
     void this.#executeSave({ force: true }).catch((error) => {
       this.#handleBackgroundSaveError(error)
     })
+    return true
   }
 
   /**

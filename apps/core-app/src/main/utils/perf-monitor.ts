@@ -1,6 +1,8 @@
 import type { IpcMainEvent } from 'electron'
 import type { Primitive } from './logger'
-import { performance } from 'node:perf_hooks'
+import os from 'node:os'
+import { constants as perfConstants, PerformanceObserver, performance } from 'node:perf_hooks'
+import process from 'node:process'
 import { formatPayloadPreview } from '@talex-touch/utils/common/utils/payload-preview'
 import { PollingService } from '@talex-touch/utils/common/utils/polling'
 import { BROWSER_CONNECTION_EVENT_PREFIX } from '@talex-touch/utils/transport/sdk/domains/browser-connection'
@@ -131,6 +133,9 @@ type SevereLagBurstListener = (event: SevereLagBurstEvent) => void
 export type EventLoopLagCause =
   | 'native_or_system_stall'
   | 'polling_queue_backlog'
+  | 'v8_gc_pause'
+  | 'os_clock_skew_or_sleep'
+  | 'cpu_starvation_or_native_wait'
   | 'unattributed_main_thread_block'
 
 interface EventLoopLagCauseInput {
@@ -142,6 +147,51 @@ interface EventLoopLagCauseInput {
   queueDepthByLane: Record<string, { queued: number; inFlight: number }>
   pollingRecentMaxDurationMs: number
   pollingRecentMaxSchedulerDelayMs: number
+  cpuTotalMs?: number
+  gcTotalMs?: number
+  wallSkewMs?: number
+}
+
+interface EventLoopTickSample {
+  wallSkewMs: number
+  cpuUserMs: number
+  cpuSystemMs: number
+  cpuTotalMs: number
+  cpuRatio: number
+}
+
+interface RecentGcPause {
+  kind: 'minor' | 'major' | 'incremental' | 'weakcb' | 'unknown'
+  durationMs: number
+  at: number
+}
+
+interface RecentMainIpcEntry {
+  eventName: string
+  durationMs: number
+  sync: boolean
+  at: number
+}
+
+const RECENT_GC_MIN_DURATION_MS = 20
+const RECENT_GC_CAP = 8
+const RECENT_IPC_CAP = 8
+const RECENT_IPC_WINDOW_MS = 10_000
+const WALL_SKEW_SUSPECT_MS = 1_500
+
+function formatGcKind(kind: number | undefined): RecentGcPause['kind'] {
+  switch (kind) {
+    case perfConstants.NODE_PERFORMANCE_GC_MINOR:
+      return 'minor'
+    case perfConstants.NODE_PERFORMANCE_GC_MAJOR:
+      return 'major'
+    case perfConstants.NODE_PERFORMANCE_GC_INCREMENTAL:
+      return 'incremental'
+    case perfConstants.NODE_PERFORMANCE_GC_WEAKCB:
+      return 'weakcb'
+    default:
+      return 'unknown'
+  }
 }
 
 const perfLog = createLogger('Perf')
@@ -246,6 +296,14 @@ export function inferEventLoopLagCause(input: EventLoopLagCauseInput): EventLoop
     return null
   }
 
+  if (typeof input.gcTotalMs === 'number' && input.gcTotalMs >= Math.max(250, input.lagMs * 0.4)) {
+    return 'v8_gc_pause'
+  }
+
+  if (typeof input.wallSkewMs === 'number' && Math.abs(input.wallSkewMs) >= WALL_SKEW_SUSPECT_MS) {
+    return 'os_clock_skew_or_sleep'
+  }
+
   const laneTotals = Object.values(input.queueDepthByLane).reduce(
     (acc, lane) => {
       acc.queued += Math.max(0, Math.round(Number(lane?.queued ?? 0)))
@@ -270,6 +328,13 @@ export function inferEventLoopLagCause(input: EventLoopLagCauseInput): EventLoop
   // every lag line for a whole evening (2026-10-07) while it merely waited on the network.
   if (laneTotals.queued > 0) {
     return 'polling_queue_backlog'
+  }
+
+  if (
+    typeof input.cpuTotalMs === 'number' &&
+    input.cpuTotalMs < Math.max(80, input.lagMs * 0.15)
+  ) {
+    return 'cpu_starvation_or_native_wait'
   }
 
   return 'unattributed_main_thread_block'
@@ -321,6 +386,11 @@ export class PerfMonitor {
   }
 
   private lastLoopTick = 0
+  private lastWallTick = 0
+  private lastCpuUsage: NodeJS.CpuUsage | null = null
+  private gcObserver: PerformanceObserver | null = null
+  private recentGcPauses: RecentGcPause[] = []
+  private recentMainIpc: RecentMainIpcEntry[] = []
   private lastSlowIpc: {
     kind: string
     eventName: string
@@ -371,17 +441,55 @@ export class PerfMonitor {
   private startActiveTimers(): void {
     if (!this.started) return
 
+    if (!this.gcObserver && typeof PerformanceObserver === 'function') {
+      try {
+        const observer = new PerformanceObserver((list) => {
+          const observedAt = Date.now()
+          for (const entry of list.getEntries()) {
+            if (entry.duration < RECENT_GC_MIN_DURATION_MS) continue
+            const detail = (entry as { detail?: { kind?: number } }).detail
+            pushWithCap(
+              this.recentGcPauses,
+              {
+                kind: formatGcKind(detail?.kind),
+                durationMs: Math.round(entry.duration),
+                at: observedAt
+              },
+              RECENT_GC_CAP
+            )
+          }
+        })
+        observer.observe({ entryTypes: ['gc'] })
+        this.gcObserver = observer
+      } catch {
+        this.gcObserver = null
+      }
+    }
+
     if (!this.loopMonitorTimer) {
       this.lastLoopTick = performance.now()
+      this.lastWallTick = Date.now()
+      this.lastCpuUsage = process.cpuUsage()
       this.loopMonitorTimer = setInterval(() => {
         const now = performance.now()
-        const expected = this.lastLoopTick + 100
+        const nowAt = Date.now()
+        const prevLoopTick = this.lastLoopTick
+        const prevWallTick = this.lastWallTick
+        const monoDeltaMs = Math.max(0, now - prevLoopTick)
+        const wallDeltaMs = nowAt - prevWallTick
+        const expected = prevLoopTick + 100
         const lag = Math.max(0, now - expected)
+        const cpuNow = process.cpuUsage()
+        const prevCpu = this.lastCpuUsage ?? cpuNow
+        const cpuUserMs = Math.max(0, Math.round((cpuNow.user - prevCpu.user) / 1000))
+        const cpuSystemMs = Math.max(0, Math.round((cpuNow.system - prevCpu.system) / 1000))
+        const cpuTotalMs = cpuUserMs + cpuSystemMs
         this.lastLoopTick = now
+        this.lastWallTick = nowAt
+        this.lastCpuUsage = cpuNow
 
         if (this.isLagFromSystemSleep(lag)) {
           const durationSec = Math.round(lag / 1000)
-          const nowAt = Date.now()
           const shouldLogSleep = this.shouldLog(
             'event_loop.sleep_skip',
             LOOP_SLEEP_SKIP_LOG_THROTTLE_MS,
@@ -395,7 +503,6 @@ export class PerfMonitor {
           return
         }
 
-        const nowAt = Date.now()
         if (
           PerfMonitor.STARTUP_LAG_GRACE_MS > 0 &&
           nowAt - this.monitorStartedAt < PerfMonitor.STARTUP_LAG_GRACE_MS
@@ -405,7 +512,13 @@ export class PerfMonitor {
         recordEventLoopLagSample(lag)
         if (lag >= LOOP_LAG_WARN_MS) {
           const severity = lag >= LOOP_LAG_ERROR_MS ? 'error' : 'warn'
-          this.recordEventLoopLag(lag, severity)
+          this.recordEventLoopLag(lag, severity, {
+            wallSkewMs: Math.round(wallDeltaMs - monoDeltaMs),
+            cpuUserMs,
+            cpuSystemMs,
+            cpuTotalMs,
+            cpuRatio: Number((cpuTotalMs / Math.max(1, monoDeltaMs)).toFixed(2))
+          })
         }
       }, 100)
       this.loopMonitorTimer.unref?.()
@@ -460,6 +573,14 @@ export class PerfMonitor {
     if (this.loopMonitorTimer) {
       clearInterval(this.loopMonitorTimer)
       this.loopMonitorTimer = null
+    }
+    if (this.gcObserver) {
+      try {
+        this.gcObserver.disconnect()
+      } catch {
+        // ignore observer cleanup errors
+      }
+      this.gcObserver = null
     }
   }
 
@@ -517,6 +638,8 @@ export class PerfMonitor {
       // Reset the tick baseline so the first check after wake doesn't
       // produce a false positive lag equal to the sleep duration.
       this.lastLoopTick = performance.now()
+      this.lastWallTick = Date.now()
+      this.lastCpuUsage = process.cpuUsage()
       loopPerfLog.info('System resumed (powerMonitor)')
     }
 
@@ -552,6 +675,16 @@ export class PerfMonitor {
 
   recordIpcHandler(eventName: string, durationMs: number, meta: Record<string, unknown>): void {
     const now = Date.now()
+    pushWithCap(
+      this.recentMainIpc,
+      {
+        eventName,
+        durationMs: Math.round(durationMs),
+        sync: Boolean(meta.sync),
+        at: now
+      },
+      RECENT_IPC_CAP
+    )
 
     const severity =
       durationMs >= IPC_ERROR_MS ? 'error' : durationMs >= IPC_WARN_MS ? 'warn' : null
@@ -809,7 +942,11 @@ export class PerfMonitor {
     }
   }
 
-  private recordEventLoopLag(lagMs: number, severity: 'warn' | 'error'): void {
+  private recordEventLoopLag(
+    lagMs: number,
+    severity: 'warn' | 'error',
+    tickSample?: EventLoopTickSample
+  ): void {
     const now = Date.now()
     this.lastEventLoopLag = {
       lagMs: Math.round(lagMs),
@@ -952,6 +1089,26 @@ export class PerfMonitor {
         (max, item) => Math.max(max, item.schedulerDelayMs ?? 0),
         0
       )
+      const gcSince = now - (lagMs + RECENT_CONTEXT_LAG_SLACK_MS)
+      const recentGc = this.recentGcPauses
+        .filter((pause) => pause.at >= gcSince)
+        .map((pause) => ({
+          kind: pause.kind,
+          durationMs: pause.durationMs,
+          ageMs: Math.max(0, now - pause.at)
+        }))
+      const recentGcTotalMs = recentGc.reduce((sum, item) => sum + item.durationMs, 0)
+      const recentIpc = this.recentMainIpc
+        .filter((entry) => now - entry.at <= Math.max(RECENT_IPC_WINDOW_MS, lagMs + RECENT_CONTEXT_LAG_SLACK_MS))
+        .slice(-5)
+        .reverse()
+        .map((entry) => ({
+          eventName: entry.eventName,
+          durationMs: entry.durationMs,
+          sync: entry.sync,
+          ageMs: Math.max(0, now - entry.at)
+        }))
+      const loadAvg1m = Number((os.loadavg()[0] ?? 0).toFixed(2))
       const suspectedCause = inferEventLoopLagCause({
         lagMs,
         contextsCount: contexts.length,
@@ -959,7 +1116,10 @@ export class PerfMonitor {
         pollingActiveCount: pollingActive.length,
         queueDepthByLane,
         pollingRecentMaxDurationMs,
-        pollingRecentMaxSchedulerDelayMs
+        pollingRecentMaxSchedulerDelayMs,
+        cpuTotalMs: tickSample?.cpuTotalMs,
+        gcTotalMs: recentGcTotalMs > 0 ? recentGcTotalMs : undefined,
+        wallSkewMs: tickSample?.wallSkewMs
       })
       const diagnosticKey = `${primaryContext ?? 'none'}|${primaryRecentContext ?? 'none'}|${primaryPollingRecent ?? 'none'}|${suspectedCause ?? 'none'}`
       const diagnosticCauseChanged = diagnosticKey !== this.lastLoopDiagnosticKey
@@ -988,6 +1148,13 @@ export class PerfMonitor {
         primaryRecentContext ? `ended=${primaryRecentContext}` : null,
         primaryPollingActive ? `polling=${primaryPollingActive}` : null,
         primaryPollingRecent ? `recent=${primaryPollingRecent}` : null,
+        tickSample
+          ? `cpu=${tickSample.cpuTotalMs}ms(u${tickSample.cpuUserMs}/s${tickSample.cpuSystemMs})`
+          : null,
+        recentGcTotalMs >= 50 ? `gc=${recentGcTotalMs}ms` : null,
+        tickSample && Math.abs(tickSample.wallSkewMs) >= 500
+          ? `skew=${tickSample.wallSkewMs}ms`
+          : null,
         suspectedCause ? `suspect=${suspectedCause}` : null
       ].filter(Boolean)
       const message = messageHints.length
@@ -1021,6 +1188,18 @@ export class PerfMonitor {
             ? Math.round(pollingDiagnostics.coalescedCount)
             : undefined,
         suspectedCause,
+        cpu: tickSample
+          ? {
+              userMs: tickSample.cpuUserMs,
+              systemMs: tickSample.cpuSystemMs,
+              totalMs: tickSample.cpuTotalMs,
+              ratio: tickSample.cpuRatio
+            }
+          : undefined,
+        wallSkewMs: tickSample?.wallSkewMs,
+        loadAvg1m,
+        recentGc: recentGc.length > 0 ? recentGc : undefined,
+        recentIpc: recentIpc.length > 0 ? recentIpc : undefined,
         lastSlowIpc,
         slowPollingRecent,
         heap: heapStats
@@ -1057,6 +1236,11 @@ export class PerfMonitor {
             recentContexts,
             pollingActive,
             pollingRecent,
+            cpu: tickSample,
+            wallSkewMs: tickSample?.wallSkewMs,
+            loadAvg1m,
+            recentGc,
+            recentIpc,
             lastSlowIpc,
             slowPollingRecent
           }

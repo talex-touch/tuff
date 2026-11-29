@@ -741,4 +741,101 @@ describe("renderer storage transport bootstrap", () => {
       },
     });
   });
+
+  it("skips saveSync IPC for unhydrated or clean storages and flushes only dirty edits", async () => {
+    let resolveHydrate:
+      | ((value: { data: { theme: string }; version: number }) => void)
+      | undefined;
+    const hydratePromise = new Promise<{
+      data: { theme: string };
+      version: number;
+    }>((resolve) => {
+      resolveHydrate = resolve;
+    });
+    const transport = createTransportMock();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let saveCalls = 0;
+
+    transport.send.mockImplementation(
+      async (event: unknown, payload?: { key?: string }) => {
+        if (event === StorageEvents.app.save) {
+          saveCalls++;
+          return { success: true, version: 2 };
+        }
+        if (
+          event === StorageEvents.app.getVersioned &&
+          payload?.key === "beforeunload-sync.ini"
+        ) {
+          return await hydratePromise;
+        }
+        return null;
+      },
+    );
+
+    initializeRendererStorage(transport as any);
+    const storage = new TouchStorage("beforeunload-sync.ini", {
+      theme: "light",
+    });
+
+    // Unhydrated beforeunload must not emit warnings or IPC saves.
+    storage.saveSync();
+    await Promise.resolve();
+    expect(saveCalls).toBe(0);
+    expect(warnSpy).not.toHaveBeenCalled();
+
+    resolveHydrate?.({ data: { theme: "light" }, version: 1 });
+    await storage.whenHydrated();
+
+    // Clean hydrated storage must not blast storage:app:save on beforeunload.
+    storage.saveSync();
+    await Promise.resolve();
+    expect(saveCalls).toBe(0);
+
+    // Synchronous local edit (even with autoSave off) MUST still flush on saveSync().
+    storage.data.theme = "dark";
+    storage.saveSync();
+    await vi.waitFor(() => expect(saveCalls).toBe(1));
+    expect(transport.send).toHaveBeenLastCalledWith(StorageEvents.app.save, {
+      key: "beforeunload-sync.ini",
+      value: { theme: "dark" },
+      clear: false,
+      version: 1,
+    });
+
+    // After the edit is synced, another beforeunload saveSync() is a no-op again.
+    storage.saveSync();
+    await Promise.resolve();
+    expect(saveCalls).toBe(1);
+  });
+
+  it("skips non-forced saveToRemote when data matches last synced snapshot", async () => {
+    const transport = createTransportMock();
+    let saveCalls = 0;
+
+    transport.send.mockImplementation(
+      async (event: unknown, payload?: { key?: string }) => {
+        if (event === StorageEvents.app.save) {
+          saveCalls++;
+          return { success: true, version: 2 };
+        }
+        if (
+          event === StorageEvents.app.getVersioned &&
+          payload?.key === "reverted-edit.ini"
+        ) {
+          return { data: { mode: "off" }, version: 1 };
+        }
+        return null;
+      },
+    );
+
+    initializeRendererStorage(transport as any);
+    const storage = new TouchStorage("reverted-edit.ini", { mode: "off" });
+
+    await storage.whenHydrated();
+    storage.data.mode = "review";
+    storage.data.mode = "off";
+    await storage.saveToRemote();
+
+    expect(saveCalls).toBe(0);
+  });
 });

@@ -273,11 +273,12 @@ export class TuffRendererTransport implements ITuffTransport {
     eventName: string,
     payload?: TReq | void,
     timeout?: number,
+    fireAndForget?: boolean,
   ): Promise<TRes> {
     if (this.destroyed) {
       throw new Error(`[TuffTransport] Renderer transport has been destroyed; cannot send "${eventName}".`)
     }
-    const invoke = this.getInvokeSender()
+    const invoke = fireAndForget ? null : this.getInvokeSender()
     if (invoke) {
       if (payload !== undefined) {
         return await invoke(eventName, payload) as TRes
@@ -286,10 +287,17 @@ export class TuffRendererTransport implements ITuffTransport {
     }
 
     const shouldPassPayload = payload !== undefined
+    const channelOptions =
+      timeout !== undefined || fireAndForget
+        ? {
+            ...(timeout !== undefined ? { timeout } : {}),
+            ...(fireAndForget ? { fireAndForget: true } : {}),
+          }
+        : undefined
     return await this.channel.send(
       eventName,
       shouldPassPayload ? payload : undefined,
-      timeout === undefined ? undefined : { timeout },
+      channelOptions,
     )
   }
 
@@ -347,7 +355,7 @@ export class TuffRendererTransport implements ITuffTransport {
       }
     }
 
-    const isImmediate = options?.immediate === true || Boolean(cacheConfig)
+    const isImmediate = options?.immediate === true || options?.fireAndForget === true || Boolean(cacheConfig)
 
     const batch = event._batch
     if (!isImmediate && batch?.enabled === true) {
@@ -360,6 +368,7 @@ export class TuffRendererTransport implements ITuffTransport {
         eventName,
         shouldPassPayload ? payload : undefined,
         options?.timeout,
+        options?.fireAndForget,
       )
       if (cacheConfig && cacheKey !== null) {
         this.writeCache(cacheKey, result, cacheConfig.ttlMs)

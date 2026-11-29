@@ -36,6 +36,13 @@ export interface SendOptions {
   timeout?: number
 
   /**
+   * Send as a one-way notification without waiting for a reply, allocating a
+   * timeout timer, or reporting slow round-trip telemetry.
+   * @defaultValue false
+   */
+  fireAndForget?: boolean
+
+  /**
    * Optional cache control for transport responses.
    * Only used when explicitly enabled.
    */

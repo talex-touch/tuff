@@ -19,6 +19,7 @@ const CHANNEL_SUSPENSION_SKEW_MS = 1_500
 const CHANNEL_ROUTE_MAIN = 'main' as const
 const DATA_CODE_SUCCESS = 200
 const DATA_CODE_ERROR = 100
+const SILENT_TELEMETRY_EVENTS = new Set<string>(['app:analytics:perf-report'])
 
 export type ChannelSendSuspensionReason =
   | 'timer-overshoot'
@@ -116,6 +117,7 @@ interface RawChannelSyncData {
 interface RawChannelHeaderData {
   status: 'reply' | 'request'
   type: ChannelRouteType
+  noReply?: boolean
   _originData?: unknown
   event?: IpcRendererEvent
 }
@@ -144,7 +146,8 @@ interface TouchClientChannelLike {
   ) => boolean
   send: <TRequest = unknown, TResponse = unknown>(
     eventName: string,
-    arg?: TRequest
+    arg?: TRequest,
+    options?: { timeout?: number; fireAndForget?: boolean }
   ) => Promise<TResponse>
 }
 
@@ -254,8 +257,7 @@ class TouchChannel implements TouchClientChannelLike {
       plugin: rawData.plugin,
       header: {
         status: 'reply',
-        type: rawData.header.type,
-        _originData: rawData.header._originData
+        type: rawData.header.type
       }
     }
   }
@@ -293,8 +295,45 @@ class TouchChannel implements TouchClientChannelLike {
   send<TRequest = unknown, TResponse = unknown>(
     eventName: string,
     arg?: TRequest,
-    options?: { timeout?: number }
+    options?: { timeout?: number; fireAndForget?: boolean }
   ): Promise<TResponse> {
+    if (options?.fireAndForget) {
+      const oneWayData = {
+        code: DATA_CODE_SUCCESS,
+        data: arg,
+        name: eventName,
+        header: {
+          status: 'request',
+          type: CHANNEL_ROUTE_MAIN,
+          noReply: true
+        }
+      } as RawStandardChannelData
+      try {
+        ipcRenderer.send(RAW_MAIN_PROCESS_CHANNEL, oneWayData)
+        return Promise.resolve(undefined as TResponse)
+      } catch (error) {
+        const errorMessage = eventName.startsWith(BROWSER_CONNECTION_EVENT_PREFIX)
+          ? 'BROWSER_CONNECTION_SEND_FAILED'
+          : error instanceof Error
+            ? error.message
+            : String(error)
+        const meta: Record<string, unknown> = {
+          payloadPreview: this.formatPayloadPreview(arg, eventName)
+        }
+        if (!eventName.startsWith(BROWSER_CONNECTION_EVENT_PREFIX) && isCloneError(error)) {
+          meta.cloneIssue = findCloneIssue(arg)
+          meta.payloadSummary = summarizeClonePayload(arg)
+        }
+        console.error(`[Channel] Failed to send \"${eventName}\": ${errorMessage}`, meta)
+        return Promise.reject(
+          Object.assign(
+            new Error(`Failed to send channel message \"${eventName}\": ${errorMessage}`),
+            { code: 'channel_send_failed' }
+          )
+        )
+      }
+    }
+
     ensureFreezeListener()
     const uniqueId = `${new Date().getTime()}#${eventName}@${Math.random().toString(12)}`
     const requestTimeoutMs =
@@ -305,7 +344,15 @@ class TouchChannel implements TouchClientChannelLike {
     const startedWallAt = Date.now()
     const startedFreezeEpoch = freezeEpoch
     const startedWhileHidden = hasDocument() && Boolean(document.hidden)
-    const stack = new Error().stack
+    const stackHolder = new Error()
+    let formattedStack: string | undefined
+    const getStack = () => {
+      if (formattedStack === undefined) {
+        formattedStack = stackHolder.stack
+      }
+      return formattedStack
+    }
+    const suppressTelemetry = SILENT_TELEMETRY_EVENTS.has(eventName)
 
     const data = {
       code: DATA_CODE_SUCCESS,
@@ -356,20 +403,30 @@ class TouchChannel implements TouchClientChannelLike {
           new Error(`Channel request \"${eventName}\" timed out after ${timeoutMs}ms`),
           { code: 'channel_timeout' }
         )
-        console.warn(error.message, {
-          payloadPreview: this.formatPayloadPreview(arg, eventName),
-          stack
-        })
-        reportPerfToMain({
-          kind: 'channel.send.timeout',
-          eventName,
-          durationMs: timeoutMs,
-          at: Date.now(),
-          level: 'error',
-          payloadPreview: this.formatPayloadPreview(arg, eventName),
-          stack,
-          meta: { timeoutMs, syncId: uniqueId }
-        })
+        if (!suppressTelemetry) {
+          const stack = getStack()
+          console.warn(error.message, {
+            payloadPreview: this.formatPayloadPreview(arg, eventName),
+            stack
+          })
+          reportPerfToMain({
+            kind: 'channel.send.timeout',
+            eventName,
+            durationMs: timeoutMs,
+            at: Date.now(),
+            level: 'error',
+            payloadPreview: this.formatPayloadPreview(arg, eventName),
+            stack,
+            meta: {
+              timeoutMs,
+              syncId: uniqueId,
+              wallDurationMs: Math.round(Date.now() - startedWallAt),
+              startedWhileHidden,
+              endedWhileHidden: hasDocument() && Boolean(document.hidden),
+              pendingCount: this.pendingMap.size
+            }
+          })
+        }
         reject(error)
       }, timeoutMs)
 
@@ -379,15 +436,18 @@ class TouchChannel implements TouchClientChannelLike {
 
         const duration = performance.now() - startedAt
         const wallDurationMs = Date.now() - startedWallAt
-        const suspensionReason = detectChannelSendSuspension({
-          eventName,
-          durationMs: duration,
-          wallDurationMs,
-          timeoutMs,
-          startedWhileHidden,
-          freezeOccurred: freezeEpoch !== startedFreezeEpoch
-        })
-        if (suspensionReason === null && duration >= CHANNEL_SEND_ERROR_MS) {
+        const suspensionReason = suppressTelemetry
+          ? null
+          : detectChannelSendSuspension({
+              eventName,
+              durationMs: duration,
+              wallDurationMs,
+              timeoutMs,
+              startedWhileHidden,
+              freezeOccurred: freezeEpoch !== startedFreezeEpoch
+            })
+        if (!suppressTelemetry && suspensionReason === null && duration >= CHANNEL_SEND_ERROR_MS) {
+          const stack = getStack()
           const logSlow = eventName === 'store:http-request' ? console.warn : console.error
           logSlow(`[Channel][send][slow] \"${eventName}\" took ${duration.toFixed(1)}ms`, {
             payloadPreview: this.formatPayloadPreview(arg, eventName),
@@ -401,9 +461,21 @@ class TouchChannel implements TouchClientChannelLike {
             level: 'error',
             payloadPreview: this.formatPayloadPreview(arg, eventName),
             stack,
-            meta: { threshold: CHANNEL_SEND_ERROR_MS, syncId: uniqueId }
+            meta: {
+              threshold: CHANNEL_SEND_ERROR_MS,
+              syncId: uniqueId,
+              wallDurationMs: Math.round(wallDurationMs),
+              startedWhileHidden,
+              endedWhileHidden: hasDocument() && Boolean(document.hidden),
+              pendingCount: this.pendingMap.size
+            }
           })
-        } else if (suspensionReason === null && duration >= CHANNEL_SEND_WARN_MS) {
+        } else if (
+          !suppressTelemetry &&
+          suspensionReason === null &&
+          duration >= CHANNEL_SEND_WARN_MS
+        ) {
+          const stack = getStack()
           console.warn(`[Channel][send][slow] \"${eventName}\" took ${duration.toFixed(1)}ms`, {
             payloadPreview: this.formatPayloadPreview(arg, eventName),
             stack
@@ -416,29 +488,39 @@ class TouchChannel implements TouchClientChannelLike {
             level: 'warn',
             payloadPreview: this.formatPayloadPreview(arg, eventName),
             stack,
-            meta: { threshold: CHANNEL_SEND_WARN_MS, syncId: uniqueId }
+            meta: {
+              threshold: CHANNEL_SEND_WARN_MS,
+              syncId: uniqueId,
+              wallDurationMs: Math.round(wallDurationMs),
+              startedWhileHidden,
+              endedWhileHidden: hasDocument() && Boolean(document.hidden),
+              pendingCount: this.pendingMap.size
+            }
           })
         }
 
         if (res.code !== DATA_CODE_SUCCESS) {
-          console.warn(`[Channel][send][errorReply] "${eventName}" replied with ERROR`, {
-            payloadPreview: this.formatPayloadPreview(arg, eventName),
-            replyPreview: this.formatPayloadPreview(res.data, eventName),
-            stack
-          })
-          reportPerfToMain({
-            kind: 'channel.send.errorReply',
-            eventName,
-            durationMs: duration,
-            at: Date.now(),
-            level: 'error',
-            payloadPreview: this.formatPayloadPreview(arg, eventName),
-            stack,
-            meta: {
+          if (!suppressTelemetry) {
+            const stack = getStack()
+            console.warn(`[Channel][send][errorReply] "${eventName}" replied with ERROR`, {
+              payloadPreview: this.formatPayloadPreview(arg, eventName),
               replyPreview: this.formatPayloadPreview(res.data, eventName),
-              syncId: uniqueId
-            }
-          })
+              stack
+            })
+            reportPerfToMain({
+              kind: 'channel.send.errorReply',
+              eventName,
+              durationMs: duration,
+              at: Date.now(),
+              level: 'error',
+              payloadPreview: this.formatPayloadPreview(arg, eventName),
+              stack,
+              meta: {
+                replyPreview: this.formatPayloadPreview(res.data, eventName),
+                syncId: uniqueId
+              }
+            })
+          }
           reject(createChannelReplyError(eventName, res.code, res.data))
           return
         }

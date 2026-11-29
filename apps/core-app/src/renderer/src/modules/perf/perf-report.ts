@@ -30,7 +30,9 @@ export function reportPerfToMain(report: RendererPerfReport): void {
   if (report.eventName === PERF_REPORT_EVENT_NAME) return
   try {
     const transport = useTuffTransport()
-    void transport.send(AppEvents.analytics.perfReport, report).catch(() => {})
+    void transport
+      .send(AppEvents.analytics.perfReport, report, { fireAndForget: true })
+      .catch(() => {})
   } catch {
     // ignore perf reporting failures
   }
