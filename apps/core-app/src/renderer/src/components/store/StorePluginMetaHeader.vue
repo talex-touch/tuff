@@ -1,6 +1,6 @@
 <script setup lang="ts" name="StorePluginMetaHeader">
 import type { StorePluginListItem } from '~/composables/store/useStoreData'
-import { TxPluginMetaHeader } from '@talex-touch/tuff-business'
+import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import StoreIcon from '~/components/store/StoreIcon.vue'
@@ -9,100 +9,105 @@ const props = defineProps<{
   plugin: StorePluginListItem
 }>()
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 
 const isOfficial = computed(
   () => props.plugin.official === true || props.plugin.providerTrustLevel === 'official'
 )
-
-const updatedText = computed(() => {
-  const value = props.plugin.timestamp
-  if (value === undefined || value === null) return ''
-
-  const date = typeof value === 'number' ? new Date(value) : new Date(String(value))
-  if (Number.isNaN(date.getTime())) return String(value)
-
-  return new Intl.DateTimeFormat(locale.value === 'zh-CN' ? 'zh-CN' : 'en-US', {
-    dateStyle: 'medium'
-  }).format(date)
-})
-
-const metaItems = computed(() => {
-  const items: string[] = [props.plugin.id]
-  if (props.plugin.version) {
-    items.push(`v${props.plugin.version}`)
-  }
-  if (props.plugin.category) {
-    items.push(props.plugin.category)
-  }
-  if (props.plugin.providerName) {
-    items.push(props.plugin.providerName)
-  }
-  if (updatedText.value) {
-    items.push(t('store.updatedAt', { time: updatedText.value }))
-  }
-  return items
-})
 </script>
 
 <template>
-  <TxPluginMetaHeader
-    class="StorePluginMetaHeader"
-    :title="plugin.name"
-    :description="plugin.description"
-    :meta-items="metaItems"
-    :icon-framed="false"
-  >
-    <template #icon>
-      <StoreIcon class="StorePluginMetaHeader-Icon" :item="plugin" />
-    </template>
-    <template #title-extra>
-      <span v-if="isOfficial" class="StorePluginMetaHeader-OfficialBadge">
-        {{ t('store.official') }}
-      </span>
-    </template>
-  </TxPluginMetaHeader>
+  <div class="StorePluginMetaHeader">
+    <StoreIcon class="StorePluginMetaHeader-Icon" :item="plugin" :box-size="50" :size="28" />
+    <div class="StorePluginMetaHeader-Content">
+      <div class="StorePluginMetaHeader-TitleRow">
+        <h2 class="StorePluginMetaHeader-Title" :title="plugin.name">
+          {{ plugin.name }}
+        </h2>
+        <TxStatusBadge
+          v-if="isOfficial"
+          :text="t('store.officialBadge')"
+          status="success"
+          icon="i-ri-verified-badge-fill"
+          size="sm"
+        />
+      </div>
+      <p
+        v-if="plugin.author || plugin.providerName"
+        class="StorePluginMetaHeader-Author"
+        :title="plugin.author || plugin.providerName"
+      >
+        {{ plugin.author || plugin.providerName }}
+      </p>
+      <p
+        v-if="plugin.description"
+        class="StorePluginMetaHeader-Description"
+        :title="plugin.description"
+      >
+        {{ plugin.description }}
+      </p>
+    </div>
+  </div>
 </template>
 
 <style lang="scss" scoped>
+.StorePluginMetaHeader {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
 .StorePluginMetaHeader-Icon {
   flex-shrink: 0;
 }
 
-.StorePluginMetaHeader-OfficialBadge {
-  flex-shrink: 0;
-  border-radius: 9999px;
-  padding: 2px 8px;
-  font-size: 11px;
-  font-weight: 600;
-  color: color-mix(
-    in srgb,
-    var(--tx-color-success, #22c55e) 88%,
-    var(--tx-text-color, #111827) 12%
-  );
-  background: color-mix(in srgb, var(--tx-color-success, #22c55e) 18%, transparent);
-  border: 1px solid color-mix(in srgb, var(--tx-color-success, #22c55e) 34%, transparent);
+.StorePluginMetaHeader-Content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-:deep(.TxPluginMetaHeader) {
-  align-items: flex-start;
-  gap: 12px;
+.StorePluginMetaHeader-TitleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
-:deep(.TxPluginMetaHeader-Title) {
-  font-size: 1.05rem;
-  line-height: 1.25;
+.StorePluginMetaHeader-Title {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+  color: var(--tx-text-color-primary);
 }
 
-:deep(.TxPluginMetaHeader-Description) {
-  margin-top: 6px;
-  font-size: 13px;
-  line-height: 1.45;
-  color: color-mix(in srgb, var(--tx-text-color, #111827) 82%, transparent);
-}
-
-:deep(.TxPluginMetaHeader-MetaRow) {
+.StorePluginMetaHeader-Author {
+  margin: 0;
   font-size: 12px;
-  color: color-mix(in srgb, var(--tx-text-color-secondary, #4b5563) 90%, transparent);
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--tx-text-color-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.StorePluginMetaHeader-Description {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--tx-text-color-regular);
 }
 </style>

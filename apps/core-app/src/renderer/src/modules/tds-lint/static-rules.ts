@@ -57,6 +57,7 @@ export const TDS_CANONICAL_SHELL_TOKENS: ReadonlySet<string> = new Set([
   '--shell-space-7',
   // Chrome metrics
   '--shell-sidebar-width',
+  '--shell-sidebar-safe-left',
   '--shell-window-controls-inset',
   '--shell-window-controls-height',
   // Motion

@@ -45,6 +45,10 @@ function mountEditor(sources: Array<Record<string, unknown>>) {
         TxInput: true,
         TxSelect: true,
         TxSelectItem: true,
+        TxDrawer: {
+          props: ['visible'],
+          template: '<div v-if="visible"><slot name="header" :close="() => {}" /><slot /></div>'
+        },
         FlipDialog: { template: '<div><slot /></div>' }
       },
       directives: { draggable: {}, sharedElement: {} }

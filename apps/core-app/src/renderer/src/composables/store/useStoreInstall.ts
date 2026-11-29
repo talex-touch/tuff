@@ -3,7 +3,7 @@ import type {
   PluginInstallSourceResponse
 } from '@talex-touch/utils/transport/events/types'
 import type { StorePluginListItem } from './useStoreData'
-import { formatNpmPluginSource } from '@talex-touch/utils/plugin'
+import { formatNpmPluginSource, parseNpmPluginSource } from '@talex-touch/utils/plugin'
 import { PluginProviderType } from '@talex-touch/utils/plugin/providers/types'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { createPluginSdk } from '@talex-touch/utils/transport/sdk/domains/plugin'
@@ -338,9 +338,62 @@ export function useStoreInstall() {
     }
   }
 
+  async function installBySource(rawSource: string): Promise<boolean> {
+    const trimmed = rawSource.trim()
+    if (!trimmed) return false
+
+    let source = trimmed
+    let hintType: PluginProviderType | undefined
+
+    const githubShortMatch = trimmed.match(/^github:([\w.-]+\/[\w.-]+)$/i)
+    if (githubShortMatch?.[1]) {
+      source = `https://github.com/${githubShortMatch[1].replace(/\.git$/i, '')}`
+      hintType = PluginProviderType.GITHUB
+    } else if (isGithubUrl(trimmed)) {
+      hintType = PluginProviderType.GITHUB
+    } else {
+      const parsedNpm = parseNpmPluginSource(trimmed, { allowAnyBarePackageName: true })
+      if (parsedNpm) {
+        source = formatNpmPluginSource(parsedNpm.packageName, parsedNpm.spec)
+        hintType = PluginProviderType.NPM
+      }
+    }
+
+    try {
+      const result: PluginInstallSourceResponse = await pluginSdk.installFromSource({
+        source,
+        ...(hintType ? { hintType } : {})
+      })
+
+      if (result?.status === 'success') {
+        await forTouchTip(
+          t('store.installation.successTitle'),
+          t('store.installation.successMessage', { name: trimmed }),
+          [{ content: t('common.confirm'), type: 'info', onClick: async () => true }]
+        )
+        return true
+      }
+
+      throw new Error(result?.message || 'INSTALL_FAILED')
+    } catch (error: unknown) {
+      storeInstallLog.error('Direct source install failed:', error)
+      const errorMessage = getErrorMessage(error)
+      await forTouchTip(
+        t('store.installation.failureTitle'),
+        t('store.installation.failureMessage', {
+          name: trimmed,
+          reason: resolveStoreInstallFailureReason(errorMessage, t)
+        }),
+        [{ content: t('common.confirm'), type: 'info', onClick: async () => true }]
+      )
+      return false
+    }
+  }
+
   return {
     getInstallTask,
     isPluginInstalling,
-    handleInstall
+    handleInstall,
+    installBySource
   }
 }

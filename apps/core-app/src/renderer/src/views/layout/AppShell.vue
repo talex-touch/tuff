@@ -1,6 +1,6 @@
 <script lang="ts" name="AppShell" setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import MainWindowCommandPalette from '~/components/shell/MainWindowCommandPalette.vue'
 import ShellSidebar from '~/components/shell/ShellSidebar.vue'
 import ShellWindowControls from '~/components/shell/ShellWindowControls.vue'
@@ -99,13 +99,19 @@ const windowOpacityVars = computed<Record<string, string>>(() => {
       }
   }
 })
+const currentRoute = useRoute()
+const isUnderSidebarBleedRoute = computed(() =>
+  Boolean((currentRoute.meta as { underSidebarBleed?: boolean } | undefined)?.underSidebarBleed)
+)
+
 const wrapperStyle = computed<Record<string, string | number>>(() => {
   const style: Record<string, string | number> = {
     ...windowOpacityVars.value,
-    // Written as a CSS variable rather than pushed onto the sidebar element so a resize is a
-    // pure style recalculation — the main area is `flex: 1 1 auto` and reflows on its own,
-    // without any component seeing a prop change.
+    // Written as CSS variables rather than pushed onto elements so a resize is a pure style
+    // recalculation — ShellSidebar floats over AppShell-Main while safe-left keeps non-bleed
+    // content aligned to its right edge.
     '--shell-sidebar-width': `${sidebarWidth.value}px`,
+    '--shell-sidebar-safe-left': `${sidebarWidth.value}px`,
     '--shell-top-strip-height': browserWorkspaceEnabled.value ? '44px' : '52px'
   }
   if (wallpaperActive.value) {
@@ -221,6 +227,7 @@ const { paletteOpen, commands, runCommand } = useMainWindowCommands()
         coloring,
         contrast,
         'touch-blur': touchBlur,
+        'has-bleed-left': isUnderSidebarBleedRoute,
         'has-right-sidebar': rightSidebarOpen,
         'is-resizing': isResizingSidebar,
         'is-resizing-right-panel': isResizingRightSidebar,
@@ -235,7 +242,7 @@ const { paletteOpen, commands, runCommand } = useMainWindowCommands()
 
     <main class="AppShell-Main fake-background">
       <BrowserTabStrip v-if="browserWorkspaceEnabled" />
-      <div class="AppShell-View">
+      <div class="AppShell-View" :class="{ 'is-bleed-left': isUnderSidebarBleedRoute }">
         <router-view v-slot="{ Component, route }">
           <!-- `out-in`, not the default overlap: overlapped route swaps leave
                both pages mounted for the transition window, and an interrupted
@@ -404,6 +411,13 @@ const { paletteOpen, commands, runCommand } = useMainWindowCommands()
     [data-browser-window-drag] {
       -webkit-app-region: no-drag;
     }
+
+    .AppShell-Main::before,
+    .AppShell-Main > .BrowserTabStrip,
+    .AppShell-Main > .ShellTerminalPanel,
+    .AppShell-View {
+      transition: none;
+    }
   }
 
   &.is-resizing-right-panel {
@@ -463,6 +477,27 @@ const { paletteOpen, commands, runCommand } = useMainWindowCommands()
    * The remaining sliver keeps a hint of what is behind under the blur-backed window modes.
    */
   --fake-opacity: 0.94;
+
+  // Keep the left strip under the floating ShellSidebar completely clear of AppShell-Main's
+  // 0.94 backdrop so native macOS/window refraction and wallpaper show through the sidebar
+  // untouched. Only scrolled horizontal carousel cards pass through that strip.
+  &.fake-background::before {
+    left: var(--shell-sidebar-safe-left);
+    width: calc(100% - var(--shell-sidebar-safe-left));
+    transition:
+      left 0.2s cubic-bezier(0.32, 0.72, 0, 1),
+      width 0.2s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+}
+
+.AppShell-Main > .BrowserTabStrip {
+  margin-left: var(--shell-sidebar-safe-left);
+  transition: margin-left 0.2s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.AppShell-Main > .ShellTerminalPanel {
+  margin-left: var(--shell-sidebar-safe-left);
+  transition: margin-left 0.2s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 /**
@@ -480,8 +515,14 @@ const { paletteOpen, commands, runCommand } = useMainWindowCommands()
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
+  margin-left: var(--shell-sidebar-safe-left);
   overflow: hidden;
   box-sizing: border-box;
   -webkit-app-region: no-drag;
+  transition: margin-left 0.2s cubic-bezier(0.32, 0.72, 0, 1);
+
+  &.is-bleed-left {
+    margin-left: 0;
+  }
 }
 </style>

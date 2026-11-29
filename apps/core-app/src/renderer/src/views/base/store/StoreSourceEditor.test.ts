@@ -63,6 +63,12 @@ function mountEditor(
           template: '<div><slot /></div>'
         },
         TxSelectItem: { template: '<div><slot /></div>' },
+        TxDrawer: {
+          props: ['visible', 'title', 'direction'],
+          emits: ['update:visible'],
+          template:
+            '<div v-if="visible" class="stub-drawer"><slot name="header" :close="() => $emit(\'update:visible\', false)" /><slot /></div>'
+        },
         FlipDialog: {
           props: ['modelValue', 'headerTitle'],
           template:

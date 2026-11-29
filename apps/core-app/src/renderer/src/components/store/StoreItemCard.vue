@@ -1,19 +1,26 @@
 <script setup lang="ts" name="StoreItemCard">
 import type { PluginInstallProgressEvent } from '@talex-touch/utils/plugin'
+import type { ComponentPublicInstance } from 'vue'
 /**
- * StoreItemCard - Card component for displaying a plugin in the store list
+ * StoreItemCard - Compact Apple Store-inspired plugin card built on TuffEx TxCard & TxStatusBadge.
  *
- * Shows plugin icon, name, description and install button.
- * Delegates installation state logic to StoreInstallButton component.
+ * Shows plugin icon, title with verified checkmark, author/source, top-right status badge or
+ * install button, full-width 2-line description with hover preview, and compact bottom meta strip.
  */
+import { TxCard } from '@talex-touch/tuffex/card'
 import { TxPopover } from '@talex-touch/tuffex/popover'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
-import { TxTag } from '@talex-touch/tuffex/tag'
-import { TxPluginMetaHeader } from '@talex-touch/tuff-business'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import StoreIcon from '~/components/store/StoreIcon.vue'
 import StoreInstallButton from '~/components/store/StoreInstallButton.vue'
+import {
+  resolveCardStatusBadge,
+  resolveCategoryBadge,
+  resolveExtraStoreBadges,
+  resolveStoreDownloadsText,
+  resolveStoreRatingText
+} from './store-card-badges'
 
 interface StoreItem {
   id?: string
@@ -21,12 +28,14 @@ interface StoreItem {
   description?: string
   version?: string
   author?: string
-  downloads?: string
+  downloads?: string | number
   rating?: number
   icon?: string
   iconUrl?: string
   category?: string
   official?: boolean
+  providerName?: string
+  providerType?: string
   providerTrustLevel?: string
   metadata?: Record<string, unknown>
 }
@@ -50,7 +59,12 @@ interface StoreItemCardProps {
   isBundledManaged?: boolean
 }
 
-const props = defineProps<StoreItemCardProps>()
+const props = withDefaults(defineProps<StoreItemCardProps>(), {
+  isInstalled: false,
+  hasUpgrade: false,
+  isCompatible: true,
+  isBundledManaged: false
+})
 
 const emit = defineEmits<{
   /** Emitted when install button is clicked */
@@ -60,358 +74,279 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const cardRef = ref<ComponentPublicInstance | HTMLElement | null>(null)
 
-const CATEGORY_ALIASES: Record<string, string> = {
-  tools: 'utilities',
-  tool: 'utilities'
-}
-
-const categoryLabel = computed(() => {
-  const raw = props.item.category
-  if (!raw) return ''
-  const normalized = raw.trim().toLowerCase()
-  if (!normalized) return raw
-  const resolved = CATEGORY_ALIASES[normalized] ?? normalized
-  const key = `store.categories.${resolved}`
-  const translated = t(key)
-  return translated === key ? raw : translated
-})
-
-const footerMetaItems = computed(() => {
-  const items: string[] = []
-  if (props.item.author) {
-    items.push(props.item.author)
-  }
-  if (props.item.version) {
-    items.push(`v${props.item.version}`)
-  }
-  return items
-})
-
+const displayTitle = computed(() => props.item.name || t('store.unnamedItem'))
 const descriptionText = computed(() => props.item.description || t('store.noDescription'))
+const subtitleText = computed(() => props.item.author || props.item.providerName || '')
 
-/**
- * Handles card click to open plugin details
- */
+const categoryBadge = computed(() => resolveCategoryBadge(props.item.category, t))
+
+const extraBadges = computed(() =>
+  resolveExtraStoreBadges(props.item, categoryBadge.value?.text ?? '', 1)
+)
+
+const statusBadge = computed(() =>
+  resolveCardStatusBadge(
+    {
+      isInstalled: props.isInstalled,
+      hasUpgrade: props.hasUpgrade,
+      isCompatible: props.isCompatible,
+      isBundledManaged: props.isBundledManaged,
+      installTask: props.installTask
+    },
+    t
+  )
+)
+
+const versionText = computed(() => (props.item.version ? `v${props.item.version}` : ''))
+const downloadsText = computed(() => resolveStoreDownloadsText(props.item))
+const ratingText = computed(() => resolveStoreRatingText(props.item))
+
+function resolveCardElement(event?: MouseEvent | KeyboardEvent): HTMLElement | null {
+  if (cardRef.value instanceof HTMLElement) {
+    return cardRef.value
+  }
+  const componentEl = (cardRef.value as ComponentPublicInstance | null)?.$el
+  if (componentEl instanceof HTMLElement) {
+    return componentEl
+  }
+  return event?.currentTarget instanceof HTMLElement ? event.currentTarget : null
+}
+
 function handleOpen(event: MouseEvent | KeyboardEvent): void {
-  const source = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
-  emit('open', source)
+  emit('open', resolveCardElement(event))
 }
 
-/**
- * Enter/Space open the card, matching what `role="button"` promises a screen reader.
- *
- * The card is not a native `<button>` because it contains one (StoreInstallButton), and nesting
- * interactive elements is invalid. The target check is what keeps that safe: a native button fires
- * `click` from Enter/Space, and StoreInstallButton stops only that click - its keydown still
- * bubbles here, so without the check installing with the keyboard would also open the card.
- */
-function handleOpenKeydown(event: KeyboardEvent): void {
-  if (event.target !== event.currentTarget) return
-  if (event.key !== 'Enter' && event.key !== ' ') return
-  event.preventDefault()
-  handleOpen(event)
-}
-
-/**
- * Handles install button click
- */
 function handleInstall(): void {
   emit('install')
 }
 </script>
 
 <template>
-  <div
+  <TxCard
+    ref="cardRef"
     class="store-item-card"
-    :class="{ 'official-provider': item.providerTrustLevel === 'official' }"
-    role="button"
-    tabindex="0"
-    :aria-label="t('store.openPluginDetails', { name: item.name || t('store.unnamedItem') })"
+    variant="solid"
+    background="refraction"
+    shadow="none"
+    :radius="14"
+    :padding="12"
+    clickable
+    :aria-label="t('store.openPluginDetails', { name: displayTitle })"
     @click="handleOpen"
-    @keydown="handleOpenKeydown"
   >
     <div class="StoreItemCard-Inner">
-      <TxPluginMetaHeader
-        class="StoreItemCard-MetaHeader"
-        :title="item.name || t('store.unnamedItem')"
-        :description="null"
-        :meta-items="[]"
-        :icon-framed="false"
-        :official="false"
-      >
-        <template #icon>
+      <div class="StoreItemCard-Header">
+        <div class="StoreItemCard-Identity">
           <StoreIcon
             v-shared-element:plugin-store-icon
+            class="StoreItemCard-Icon"
             :item="item"
-            :size="30"
+            :box-size="34"
+            :size="18"
             :view-transition-name="`store-icon-${item.id}`"
           />
-        </template>
-        <template #title-extra>
-          <i
-            v-if="item.official"
-            class="i-ri-verified-badge-fill block official-badge"
-            :title="t('store.officialBadge')"
-          />
-        </template>
-        <template #badges>
-          <TxPopover
-            trigger="hover"
-            placement="bottom-start"
-            :max-width="360"
-            :width="320"
-            :open-delay="180"
-            :close-delay="80"
-            reference-full-width
-            panel-background="refraction"
-            panel-shadow="soft"
-          >
-            <template #reference>
-              <p class="StoreItemCard-Description">
-                {{ descriptionText }}
-              </p>
-            </template>
-            <p class="StoreItemCard-DescriptionPopover">
-              {{ descriptionText }}
+          <div class="StoreItemCard-Heading">
+            <div class="StoreItemCard-TitleRow">
+              <h3 class="StoreItemCard-Title" :title="displayTitle">
+                {{ displayTitle }}
+              </h3>
+              <i
+                v-if="item.official"
+                class="i-ri-verified-badge-fill StoreItemCard-Verified"
+                :title="t('store.officialBadge')"
+                aria-hidden="true"
+              />
+            </div>
+            <p v-if="subtitleText" class="StoreItemCard-Subtitle" :title="subtitleText">
+              {{ subtitleText }}
             </p>
-          </TxPopover>
-        </template>
-      </TxPluginMetaHeader>
-
-      <div class="StoreItemCard-Tags">
-        <TxStatusBadge
-          v-if="categoryLabel"
-          class="StoreItemCard-CategoryTag"
-          icon="i-ri-file-2-line"
-          :text="categoryLabel"
-          size="sm"
-        />
-        <TxTag
-          v-for="tag in item.metadata?.badges"
-          :key="tag"
-          class="StoreItemCard-Tag"
-          :label="tag"
-          size="sm"
-        />
-      </div>
-
-      <div class="StoreItemCard-Footer">
-        <div class="StoreItemCard-FooterInfo">
-          <div class="StoreItemCard-Stats">
-            <p class="StoreItemCard-Stat">
-              <i class="i-ri-download-2-line" />
-              {{ item.downloads ?? 0 }}
-            </p>
-            <p class="StoreItemCard-Stat">
-              <i class="i-ri-star-fill" />
-              {{ item.rating ?? 0 }}
-            </p>
-          </div>
-          <div v-if="footerMetaItems.length" class="StoreItemCard-FooterMeta">
-            <template v-for="(meta, metaIndex) in footerMetaItems" :key="`${metaIndex}-${meta}`">
-              <span v-if="metaIndex > 0" aria-hidden="true">•</span>
-              <span>{{ meta }}</span>
-            </template>
           </div>
         </div>
-        <StoreInstallButton
-          class="StoreItemCard-InstallButton"
-          :plugin-name="item.name"
-          :is-installed="isInstalled"
-          :has-upgrade="hasUpgrade"
-          :is-compatible="isCompatible"
-          :is-bundled-managed="isBundledManaged"
-          :installed-version="installedVersion"
-          :store-version="item.version"
-          :install-task="installTask"
-          @install="handleInstall"
-        />
+
+        <div class="StoreItemCard-Action">
+          <TxStatusBadge
+            v-if="statusBadge"
+            class="StoreItemCard-StatusBadge"
+            :text="statusBadge.text"
+            :status="statusBadge.status"
+            :icon="statusBadge.icon"
+            :title="statusBadge.title"
+            size="sm"
+          />
+          <StoreInstallButton
+            v-else
+            class="StoreItemCard-InstallButton"
+            :plugin-name="item.name"
+            :is-installed="isInstalled"
+            :has-upgrade="hasUpgrade"
+            :is-compatible="isCompatible"
+            :is-bundled-managed="isBundledManaged"
+            :installed-version="installedVersion"
+            :store-version="item.version"
+            :install-task="installTask"
+            @install="handleInstall"
+          />
+        </div>
+      </div>
+
+      <TxPopover
+        class="StoreItemCard-DescWrap"
+        trigger="hover"
+        placement="bottom-start"
+        :max-width="340"
+        :width="300"
+        :open-delay="240"
+        :close-delay="80"
+        reference-full-width
+        panel-background="refraction"
+        panel-shadow="soft"
+      >
+        <template #reference>
+          <p class="StoreItemCard-Description">
+            {{ descriptionText }}
+          </p>
+        </template>
+        <p class="StoreItemCard-DescriptionPopover">
+          {{ descriptionText }}
+        </p>
+      </TxPopover>
+
+      <div class="StoreItemCard-Footer">
+        <div class="StoreItemCard-Badges">
+          <TxStatusBadge
+            v-if="categoryBadge"
+            :text="categoryBadge.text"
+            :status="categoryBadge.status"
+            :icon="categoryBadge.icon"
+            size="sm"
+          />
+          <TxStatusBadge
+            v-for="badge in extraBadges"
+            :key="badge.key"
+            :text="badge.text"
+            :status="badge.status"
+            :icon="badge.icon"
+            size="sm"
+          />
+        </div>
+
+        <div class="StoreItemCard-Metrics">
+          <span v-if="downloadsText" class="StoreItemCard-Metric">
+            <i class="i-ri-download-2-line" aria-hidden="true" />
+            <span>{{ downloadsText }}</span>
+          </span>
+          <span v-if="ratingText" class="StoreItemCard-Metric">
+            <i class="i-ri-star-fill" aria-hidden="true" />
+            <span>{{ ratingText }}</span>
+          </span>
+          <span v-if="versionText" class="StoreItemCard-Version">
+            {{ versionText }}
+          </span>
+        </div>
       </div>
     </div>
-  </div>
+  </TxCard>
 </template>
 
 <style lang="scss" scoped>
 .store-item-card {
-  &.official-provider {
-    &::before {
-      content: '';
-      position: absolute;
-
-      inset: 0;
-
-      border-radius: 22px;
-      border-style: solid;
-      border-image-slice: 1;
-      border-image-source: linear-gradient(100deg, #3f5c1e 0%, #4d9375 68%);
-      border-width: 8px;
-
-      margin: -7px;
-
-      opacity: 0.5;
-      filter: blur(4px);
-      mix-blend-mode: hard-light;
-    }
-  }
-
-  position: relative;
-  min-height: 188px;
-  border-radius: 22px;
-  border: 1px solid
-    color-mix(in srgb, var(--tx-border-color, #d1d5db) 78%, var(--tx-color-primary, #409eff) 22%);
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--tx-fill-color-lighter, #f5f7fa) 62%, var(--tx-bg-color, #fff)),
-      color-mix(in srgb, var(--tx-fill-color-light, #eef1f5) 70%, var(--tx-bg-color, #fff))
-    ),
-    color-mix(in srgb, var(--tx-fill-color-light, #eef1f5) 82%, transparent);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.44),
-    0 10px 24px rgba(15, 23, 42, 0.045);
-  cursor: pointer;
-  overflow: hidden;
-  transition: box-shadow 0.25s ease;
-
-  &:hover {
-    border-color: color-mix(
-      in srgb,
-      var(--tx-color-primary, #409eff) 55%,
-      var(--tx-border-color, #d1d5db)
-    );
-    background:
-      linear-gradient(
-        180deg,
-        color-mix(in srgb, var(--tx-fill-color-lighter, #f5f7fa) 74%, var(--tx-bg-color, #fff)),
-        color-mix(in srgb, var(--tx-fill-color-light, #eef1f5) 82%, var(--tx-bg-color, #fff))
-      ),
-      color-mix(in srgb, var(--tx-fill-color-light, #eef1f5) 88%, transparent);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.5),
-      0 14px 30px rgba(15, 23, 42, 0.08);
-  }
+  height: 100%;
+  min-height: 126px;
 }
 
 .StoreItemCard-Inner {
-  position: relative;
-  z-index: 1;
   height: 100%;
-  min-height: inherit;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 20px 20px 16px;
+  gap: 8px;
 }
 
-.StoreItemCard-Tags {
-  min-height: 24px;
+.StoreItemCard-Header {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
+  justify-content: space-between;
   gap: 6px;
-}
-
-.StoreItemCard-Footer {
-  margin-top: auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-}
-
-.StoreItemCard-FooterInfo {
   min-width: 0;
+}
+
+.StoreItemCard-Identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  min-width: 0;
 }
 
-.StoreItemCard-Stats,
-.StoreItemCard-FooterMeta {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+.StoreItemCard-Icon {
+  flex-shrink: 0;
 }
 
-.StoreItemCard-Stat {
-  margin: 0;
-  display: inline-flex;
+.StoreItemCard-Heading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.StoreItemCard-TitleRow {
+  display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.82rem;
-  line-height: 1;
-  color: color-mix(in srgb, var(--tx-text-color-secondary, #6b7280) 90%, transparent);
-
-  i {
-    flex-shrink: 0;
-    font-size: 0.95rem;
-  }
-}
-
-.StoreItemCard-FooterMeta {
   min-width: 0;
-  justify-content: flex-end;
-  gap: 6px;
-  overflow: hidden;
-  font-size: 0.76rem;
-  line-height: 1.2;
-  font-weight: 600;
-  color: color-mix(in srgb, var(--tx-text-color-secondary, #6b7280) 88%, transparent);
-
-  span:not([aria-hidden='true']) {
-    min-width: 0;
-    max-width: 116px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
 }
 
+.StoreItemCard-Title {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--tx-text-color-primary);
+}
+
+.StoreItemCard-Verified {
+  flex-shrink: 0;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--tx-color-success);
+}
+
+.StoreItemCard-Subtitle {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  line-height: 1.25;
+  color: var(--tx-text-color-secondary);
+}
+
+.StoreItemCard-Action {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+.StoreItemCard-StatusBadge,
 .StoreItemCard-InstallButton {
   flex-shrink: 0;
-  max-width: 42%;
-}
-
-.official-badge {
-  flex-shrink: 0;
-  font-size: 1rem;
-  color: #4d9375;
-}
-
-:deep(.StoreItemCard-MetaHeader.TxPluginMetaHeader) {
-  align-items: flex-start;
-  gap: 16px;
-}
-
-:deep(.StoreItemCard-MetaHeader .TxPluginMetaHeader-Content) {
-  padding-top: 2px;
-}
-
-:deep(.StoreItemCard-MetaHeader .TxPluginMetaHeader-Title) {
-  font-size: 1.02rem;
-  line-height: 1.25;
-}
-
-:deep(.StoreItemCard-MetaHeader .TxPluginMetaHeader-MetaRow) {
-  display: none;
-}
-
-:deep(.StoreItemCard-MetaHeader .TxPluginMetaHeader-Badges) {
-  display: block;
-  margin-top: 6px;
 }
 
 .StoreItemCard-Description {
   margin: 0;
   color: var(--tx-text-color-regular);
-  opacity: 0.82;
-  font-size: 0.82rem;
-  line-height: 1.35;
+  font-size: 12px;
+  line-height: 1.45;
+  text-wrap: pretty;
+  min-height: 2.9em;
   display: -webkit-box;
-  min-height: 2.1em;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
@@ -420,47 +355,53 @@ function handleInstall(): void {
 .StoreItemCard-DescriptionPopover {
   margin: 0;
   max-width: 320px;
-  font-size: 0.82rem;
-  line-height: 1.55;
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--tx-text-color-primary);
   word-break: break-word;
 }
 
-:deep(.StoreItemCard-CategoryTag.tx-status-badge) {
-  gap: 4px;
-  border-radius: 9px;
-  padding: 3px 8px;
-  font-size: 0.72rem;
-  letter-spacing: 0.01em;
+.StoreItemCard-Footer {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
-:deep(.StoreItemCard-CategoryTag .tx-status-badge__chip) {
-  --tx-status-chip-size: 0.86rem;
+.StoreItemCard-Badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
 }
 
-:deep(.StoreItemCard-Tag.tx-tag) {
-  gap: 4px;
-  border-radius: 9px;
-  padding: 3px 7px;
-  font-size: 0.7rem;
-  letter-spacing: 0.035em;
+.StoreItemCard-Metrics {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--tx-text-color-secondary);
 }
 
-:global(.store-grid.list-view) {
-  .store-item-card {
-    min-height: 146px;
-  }
+.StoreItemCard-Metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
 
-  .StoreItemCard-Footer {
-    align-items: center;
+  i {
+    font-size: 12px;
   }
+}
 
-  .StoreItemCard-Inner {
-    padding: 16px 18px;
-  }
-
-  .StoreItemCard-Tags {
-    display: none;
-  }
+.StoreItemCard-Version {
+  font-family: var(--tx-font-mono, ui-monospace, 'SF Mono', monospace);
+  font-size: 11px;
+  color: var(--tx-text-color-secondary);
 }
 </style>

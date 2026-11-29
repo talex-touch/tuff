@@ -11,6 +11,7 @@ import {
   DEFAULT_STORE_PROVIDERS
 } from '@talex-touch/utils/store'
 import { TxButton } from '@talex-touch/tuffex/button'
+import { TxDrawer } from '@talex-touch/tuffex/drawer'
 import { TxInput } from '@talex-touch/tuffex/input'
 import { TxScroll } from '@talex-touch/tuffex/scroll'
 import { TxSelect, TxSelectItem } from '@talex-touch/tuffex/select'
@@ -617,28 +618,44 @@ watch(
 </script>
 
 <template>
-  <FlipDialog
-    v-model="visible"
-    :reference="source"
-    :header-title="t('store.sourceEditor.title')"
-    :header-desc="t('store.sourceEditor.subtitle')"
-    size="lg"
+  <TxDrawer
+    v-model:visible="visible"
+    direction="right"
+    size="480px"
+    mask-effect="blur"
+    :title="t('store.sourceEditor.title')"
+    :close-label="t('common.close')"
+    :show-footer="false"
   >
-    <template #header-actions>
-      <div class="StoreSourceEditor-HeaderActions">
-        <TxButton
-          v-if="missingDefaultCount > 0"
-          variant="flat"
-          size="sm"
-          @click="handleRestoreDefaults()"
-        >
-          <div class="i-carbon-reset" />
-          <span>{{ t('store.sourceEditor.restoreDefaults') }}</span>
-        </TxButton>
-        <TxButton variant="flat" size="sm" @click="openCreateDialog($event)">
-          <div class="i-carbon-add" />
-          <span>{{ t('store.sourceEditor.addSource') }}</span>
-        </TxButton>
+    <template #header="{ close }">
+      <div class="StoreSourceEditor-DrawerHeader">
+        <div class="StoreSourceEditor-DrawerHeading">
+          <h2 class="StoreSourceEditor-DrawerTitle">{{ t('store.sourceEditor.title') }}</h2>
+          <p class="StoreSourceEditor-DrawerSubtitle">{{ t('store.sourceEditor.subtitle') }}</p>
+        </div>
+        <div class="StoreSourceEditor-HeaderActions">
+          <TxButton
+            v-if="missingDefaultCount > 0"
+            variant="flat"
+            size="sm"
+            @click="handleRestoreDefaults()"
+          >
+            <div class="i-carbon-reset" />
+            <span>{{ t('store.sourceEditor.restoreDefaults') }}</span>
+          </TxButton>
+          <TxButton variant="flat" size="sm" @click="openCreateDialog($event)">
+            <div class="i-carbon-add" />
+            <span>{{ t('store.sourceEditor.addSource') }}</span>
+          </TxButton>
+          <button
+            type="button"
+            class="StoreSourceEditor-DrawerClose"
+            :aria-label="t('common.close')"
+            @click="close"
+          >
+            <i class="i-ri-close-line" aria-hidden="true" />
+          </button>
+        </div>
       </div>
     </template>
     <template #default>
@@ -854,7 +871,7 @@ watch(
         </div>
       </div>
     </template>
-  </FlipDialog>
+  </TxDrawer>
 
   <FlipDialog
     v-model="showFormDialog"
@@ -950,16 +967,79 @@ watch(
 </template>
 
 <style scoped lang="scss">
+/* Ensure TxDrawer's background surface beats `.tx-base-surface { position: relative }` regardless of CSS chunk order. */
+:global(.tx-drawer__panel > .tx-drawer__surface) {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+
 .StoreSourceEditor {
   display: flex;
   flex-direction: column;
   height: 100%;
 }
 
+.StoreSourceEditor-DrawerHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.StoreSourceEditor-DrawerHeading {
+  min-width: 0;
+  flex: 1;
+}
+
+.StoreSourceEditor-DrawerTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--tx-text-color-primary);
+}
+
+.StoreSourceEditor-DrawerSubtitle {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--tx-text-color-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .StoreSourceEditor-HeaderActions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.StoreSourceEditor-DrawerClose {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--tx-border-color-lighter) 80%, transparent);
+  background: transparent;
+  color: var(--tx-text-color-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+
+  i {
+    font-size: 16px;
+  }
+
+  &:hover {
+    background: var(--tx-fill-color-light);
+    color: var(--tx-text-color-primary);
+  }
 }
 
 .StoreSourceEditor-Container {
