@@ -116,11 +116,20 @@ export interface ChoiceCardProps {
 
   /**
    * Options rise in one after another when they first render (and when `loading` ends).
-   * A step change always blur-fades the new page in instead.
+   * A step change always slides the new page in instead.
    *
    * @default true
    */
   appear?: boolean
+
+  /**
+   * Milliseconds to keep the chosen option highlighted on the current step before sliding
+   * to the next page when the host advances in response to `select`. Set `0` to advance
+   * immediately; reduced-motion users always advance immediately.
+   *
+   * @default 320
+   */
+  selectAdvanceDelay?: number
 
   /** @default 'Previous' */
   prevLabel?: string

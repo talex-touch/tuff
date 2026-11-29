@@ -40,6 +40,8 @@ function isElementDisabled(el: HTMLElement, optionDisabled?: boolean | (() => bo
   return el.getAttribute('aria-disabled') === 'true' || el.classList.contains('disabled') || el.classList.contains('is-disabled')
 }
 
+const MAX_ACTIVE_WAVES = 2
+
 /**
  * Pure DOM tactile ripple/wave effect (replaces Vue-only `v-wave`).
  * Works identically in Vue, React, Web Components, and Shadow DOM.
@@ -49,8 +51,19 @@ export function createRippleEffect(initialOptions: RippleOptions = {}): RippleEf
   let host: HTMLElement | null = null
   const activeTimers = new Set<ReturnType<typeof setTimeout>>()
   const activeWaves = new Set<HTMLElement>()
+  const activeAnimations = new Map<HTMLElement, Animation>()
 
   function cleanupWave(container: HTMLElement): void {
+    const anim = activeAnimations.get(container)
+    if (anim) {
+      activeAnimations.delete(container)
+      try {
+        anim.cancel()
+      }
+      catch {
+        // Ignore cancel errors in detached or polyfilled runtimes.
+      }
+    }
     activeWaves.delete(container)
     if (container.parentNode)
       container.parentNode.removeChild(container)
@@ -59,6 +72,15 @@ export function createRippleEffect(initialOptions: RippleOptions = {}): RippleEf
   function trigger(point?: RippleTriggerPoint): void {
     if (!host || !hasDocument() || isReducedMotion() || isElementDisabled(host, opts.disabled))
       return
+
+    // Cap concurrent waves per control so rapid clicks never pile up WAAPI animations
+    // or compositor layers.
+    while (activeWaves.size >= MAX_ACTIVE_WAVES) {
+      const oldest = activeWaves.values().next().value
+      if (!oldest)
+        break
+      cleanupWave(oldest)
+    }
 
     const rect = host.getBoundingClientRect()
     const width = rect.width || host.offsetWidth || 80
@@ -106,7 +128,6 @@ export function createRippleEffect(initialOptions: RippleOptions = {}): RippleEf
       transform: 'scale(0)',
       transformOrigin: 'center center',
       pointerEvents: 'none',
-      willChange: 'transform, opacity',
     })
 
     container.appendChild(wave)
@@ -133,7 +154,11 @@ export function createRippleEffect(initialOptions: RippleOptions = {}): RippleEf
           fill: 'forwards',
         },
       )
-      const finish = () => cleanupWave(container)
+      activeAnimations.set(container, animation)
+      const finish = () => {
+        if (activeWaves.has(container) || activeAnimations.has(container))
+          cleanupWave(container)
+      }
       animation.addEventListener('finish', finish, { once: true })
       animation.addEventListener('cancel', finish, { once: true })
       return

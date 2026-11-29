@@ -9,7 +9,7 @@ import type {
   ChoiceStep,
   ChoiceStepLabelFormatter,
 } from './types'
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import TxAutoSizer from '../../auto-sizer/src/TxAutoSizer.vue'
 import TxButton from '../../button/src/button.vue'
 import TxCard from '../../card/src/TxCard.vue'
@@ -29,6 +29,7 @@ const props = defineProps({
   loadingRows: { type: Number, default: 3 },
   columns: { type: Number as PropType<ChoiceCardColumns>, default: 1 },
   appear: { type: Boolean, default: true },
+  selectAdvanceDelay: { type: Number, default: 320 },
   prevLabel: { type: String, default: 'Previous' },
   nextLabel: { type: String, default: 'Next' },
   // A Function-typed prop's default is the value itself, not a factory. Inline: defineProps
@@ -91,16 +92,85 @@ const stepIndex = computed(() => {
   const index = Number.isFinite(raw) ? Math.trunc(raw) : 0
   return Math.min(Math.max(0, total.value - 1), Math.max(0, index))
 })
-const current = computed<ChoiceStep | undefined>(() => props.steps[stepIndex.value])
+
+// Mirrors `stepIndex`, except when the host advances right after an option click: the
+// current page stays put for `selectAdvanceDelay` so the user sees the chosen option's
+// confirmation state before the next page slides in.
+const displayedStepIndex = ref(stepIndex.value)
+const confirmingOptionId = ref<string | null>(null)
+let advanceTimer: ReturnType<typeof setTimeout> | null = null
+let pendingChoice: { stepIndex: number, optionId: string, token: number } | null = null
+let choiceToken = 0
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && Boolean(window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+}
+
+function resolvedSelectAdvanceDelay(): number {
+  if (prefersReducedMotion())
+    return 0
+  const raw = Number(props.selectAdvanceDelay)
+  if (!Number.isFinite(raw) || raw <= 0)
+    return 0
+  return Math.trunc(raw)
+}
+
+function cancelPendingAdvance(): void {
+  if (advanceTimer !== null) {
+    clearTimeout(advanceTimer)
+    advanceTimer = null
+  }
+  confirmingOptionId.value = null
+  pendingChoice = null
+}
+
+function commitPendingAdvance(): void {
+  advanceTimer = null
+  confirmingOptionId.value = null
+  displayedStepIndex.value = stepIndex.value
+}
+
+watch(stepIndex, (nextIndex) => {
+  const chosen = pendingChoice
+  pendingChoice = null
+
+  if (nextIndex === displayedStepIndex.value) {
+    cancelPendingAdvance()
+    return
+  }
+
+  const delay = chosen && chosen.stepIndex === displayedStepIndex.value
+    ? resolvedSelectAdvanceDelay()
+    : 0
+
+  if (delay > 0 && chosen) {
+    if (advanceTimer !== null) {
+      clearTimeout(advanceTimer)
+      advanceTimer = null
+    }
+    confirmingOptionId.value = chosen.optionId
+    advanceTimer = setTimeout(commitPendingAdvance, delay)
+    return
+  }
+
+  cancelPendingAdvance()
+  displayedStepIndex.value = nextIndex
+}, { flush: 'sync' })
+
+onBeforeUnmount(cancelPendingAdvance)
+
+const current = computed<ChoiceStep | undefined>(() => props.steps[displayedStepIndex.value])
 const options = computed<ChoiceOption[]>(() => current.value?.options ?? [])
-const hasPrev = computed(() => stepIndex.value > 0)
-const hasNext = computed(() => stepIndex.value < total.value - 1)
-const counter = computed(() => props.stepLabel(stepIndex.value + 1, total.value))
+const hasPrev = computed(() => displayedStepIndex.value > 0)
+const hasNext = computed(() => displayedStepIndex.value < total.value - 1)
+const counter = computed(() => props.stepLabel(displayedStepIndex.value + 1, total.value))
 // Every row keeps an icon column when any row has an icon, so the labels stay aligned.
 const hasIcons = computed(() => options.value.some(option => Boolean(option.icon)))
 // Identity of the page on screen: the heading and the list remount on a change, which is
 // what replays their entrance.
-const pageKey = computed(() => (current.value ? `${stepIndex.value}:${current.value.id}` : ''))
+const pageKey = computed(() => (current.value ? `${displayedStepIndex.value}:${current.value.id}` : ''))
 
 const skeletonRows = computed(() => {
   const requested = Math.floor(Number(props.loadingRows) || 0)
@@ -112,8 +182,14 @@ const skeletonRows = computed(() => {
 })
 
 function goTo(index: number): void {
-  if (index < 0 || index >= total.value || index === stepIndex.value)
+  if (index < 0 || index >= total.value || index === displayedStepIndex.value)
     return
+
+  cancelPendingAdvance()
+  if (index === stepIndex.value) {
+    displayedStepIndex.value = index
+    return
+  }
 
   internalStep.value = index
   emit('update:step', index)
@@ -136,19 +212,19 @@ const slideTransitionName = computed(() => {
   return ''
 })
 
-let lastStepIndex = stepIndex.value
+let lastStepIndex = displayedStepIndex.value
 
 // Sync flush so `<Transition :name="slideTransitionName">` already carries the new
 // direction on the exact render that swaps `pageKey`.
 watch(pageKey, (nextKey, prevKey) => {
   if (!prevKey || !nextKey || prevKey === nextKey)
     slideDirection.value = 'none'
-  else if (stepIndex.value < lastStepIndex)
+  else if (displayedStepIndex.value < lastStepIndex)
     slideDirection.value = 'prev'
   else
     slideDirection.value = 'next'
 
-  lastStepIndex = stepIndex.value
+  lastStepIndex = displayedStepIndex.value
 }, { flush: 'sync' })
 
 /* ─── selection and roving focus ─── */
@@ -156,15 +232,19 @@ watch(pageKey, (nextKey, prevKey) => {
 // The option that last held focus. Only it is in the Tab order (roving tabindex).
 const activeIndex = ref(-1)
 
+const effectiveSelected = computed(() =>
+  confirmingOptionId.value !== null ? confirmingOptionId.value : props.selected,
+)
+
 const rovingIndex = computed(() => {
   const list = options.value
   const focused = list[activeIndex.value]
   if (focused && !focused.disabled)
     return activeIndex.value
 
-  const chosen = props.selected === undefined
+  const chosen = effectiveSelected.value === undefined
     ? -1
-    : list.findIndex(option => option.id === props.selected && !option.disabled)
+    : list.findIndex(option => option.id === effectiveSelected.value && !option.disabled)
   return chosen >= 0 ? chosen : list.findIndex(option => !option.disabled)
 })
 
@@ -173,18 +253,24 @@ function iconSource(icon: TxIconSource | string): TxIconSource {
 }
 
 function isSelected(option: ChoiceOption): boolean {
-  return props.selected !== undefined && option.id === props.selected
+  return effectiveSelected.value !== undefined && option.id === effectiveSelected.value
 }
 
 function choose(option: ChoiceOption, index: number): void {
   const step = current.value
-  if (!step || option.disabled)
+  if (!step || option.disabled || confirmingOptionId.value !== null)
     return
 
   activeIndex.value = index
+  const token = ++choiceToken
+  pendingChoice = { stepIndex: displayedStepIndex.value, optionId: option.id, token }
   // The host decides what a choice leads to — the next step, or done — so the card
-  // reports it and stays where it is.
-  emit('select', { step, stepIndex: stepIndex.value, option })
+  // reports it and holds the page for a brief confirmation beat if the host advances now.
+  emit('select', { step, stepIndex: displayedStepIndex.value, option })
+  void nextTick(() => {
+    if (pendingChoice?.token === token)
+      pendingChoice = null
+  })
 }
 
 function optionButtons(): HTMLButtonElement[] {
@@ -325,6 +411,11 @@ watch(pageKey, async (key, previous) => {
 // Declared after the page watcher so that, when a page and its options arrive together,
 // the options' first appearance wins.
 watch(() => props.loading, (loading, was) => {
+  if (loading) {
+    cancelPendingAdvance()
+    displayedStepIndex.value = stepIndex.value
+    return
+  }
   if (was && !loading) {
     slideDirection.value = 'none'
     entrance.value = props.appear ? 'appear' : 'none'
@@ -358,7 +449,7 @@ watch(() => props.loading, (loading, was) => {
               class="tx-choice-card__heading"
               :class="{ 'is-stepping': entrance === 'step' }"
             >
-              <slot v-if="current" name="header" :step="current" :step-index="stepIndex" :total="total">
+              <slot v-if="current" name="header" :step="current" :step-index="displayedStepIndex" :total="total">
                 <h3 class="tx-choice-card__title">
                   {{ current.title }}
                 </h3>
@@ -378,7 +469,7 @@ watch(() => props.loading, (loading, was) => {
             class="tx-choice-card__nav"
             :aria-label="prevLabel"
             :disabled="!hasPrev"
-            @click="goTo(stepIndex - 1)"
+            @click="goTo(displayedStepIndex - 1)"
           >
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M15 18l-6-6 6-6" />
@@ -392,7 +483,7 @@ watch(() => props.loading, (loading, was) => {
             class="tx-choice-card__nav"
             :aria-label="nextLabel"
             :disabled="!hasNext"
-            @click="goTo(stepIndex + 1)"
+            @click="goTo(displayedStepIndex + 1)"
           >
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M9 6l6 6-6 6" />
@@ -453,7 +544,7 @@ watch(() => props.loading, (loading, was) => {
                 variant="bare"
                 :border="false"
                 class="tx-choice-card__option"
-                :class="{ 'is-selected': isSelected(option) }"
+                :class="{ 'is-selected': isSelected(option), 'is-confirming': confirmingOptionId === option.id }"
                 :disabled="option.disabled"
                 :tabindex="index === rovingIndex ? 0 : -1"
                 :aria-current="isSelected(option) ? 'true' : undefined"
@@ -499,6 +590,13 @@ watch(() => props.loading, (loading, was) => {
   }
 }
 
+@keyframes tx-choice-card-check-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
 .tx-choice-card {
   // Sizes are read, never set, here: a host overrides them on the card or any ancestor.
   //   --tx-choice-card-pad            inset between the TxCard edge and the options (12px)
@@ -516,12 +614,19 @@ watch(() => props.loading, (loading, was) => {
 
 .tx-choice-card__card.tx-card {
   // Concentric with the options and pager: outer radius = inner radius + card inset.
-  // Set padding and radius directly too so host overrides of --tx-choice-card-*
-  // win over TxCard's inline prop variables.
+  // Keep circular corners (`corner-shape: round`) on both the card and its inner surface so
+  // the outer rim matches TxButton's circular corners and avoids Chromium superellipse +
+  // backdrop-filter clipping artefacts during step slides and height transitions.
   --tx-card-radius: calc(var(--tx-choice-card-option-radius, 12px) + var(--tx-choice-card-pad, 12px));
   --tx-card-padding: var(--tx-choice-card-pad, 12px);
   padding: var(--tx-choice-card-pad, 12px);
   border-radius: calc(var(--tx-choice-card-option-radius, 12px) + var(--tx-choice-card-pad, 12px));
+  corner-shape: round;
+
+  > .tx-card__surface {
+    border-radius: max(0px, calc(var(--tx-card-radius, 24px) - var(--tx-card-border-width, 1px)));
+    corner-shape: round;
+  }
 }
 
 .tx-choice-card__head {
@@ -695,6 +800,18 @@ watch(() => props.loading, (loading, was) => {
     }
   }
 
+  // Brief post-click confirmation beat before sliding to the next step so the choice reads
+  // clearly even if the row was already selected on a prior visit.
+  &.is-confirming {
+    background: color-mix(in srgb, var(--tx-color-primary, #409eff) 16%, var(--tx-fill-color-light, #f5f7fa));
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--tx-color-primary, #409eff) 68%, transparent);
+
+    .tx-choice-card__check {
+      background: color-mix(in srgb, var(--tx-color-primary, #409eff) 24%, transparent);
+      color: var(--tx-color-primary, #409eff);
+    }
+  }
+
   &.is-placeholder {
     --tx-skeleton-base-color: var(--tx-fill-color-darker, #ebeef5);
 
@@ -789,7 +906,10 @@ watch(() => props.loading, (loading, was) => {
     transition:
       transform 280ms var(--tx-ease-out-strong, cubic-bezier(0.22, 1, 0.36, 1)),
       opacity 220ms ease;
-    will-change: transform, opacity;
+  }
+
+  .tx-choice-card__check {
+    animation: tx-choice-card-check-pop 200ms var(--tx-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) both;
   }
 
   .tx-choice-card__heading.tx-choice-card-slide-next-leave-active,

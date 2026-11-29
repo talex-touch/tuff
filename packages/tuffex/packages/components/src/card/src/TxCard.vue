@@ -634,11 +634,14 @@ function onKeydown(ev: KeyboardEvent) {
     scale 0.13s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
   transform: translate3d(var(--tx-card-dx, 0px), var(--tx-card-dy, 0px), 0);
   scale: var(--tx-card-press-scale, 1);
-  will-change: transform;
   touch-action: pan-y;
   // Read by the layers inside the border; set on every card so a nested one never inherits it.
   --tx-card-border-width: 0px;
   @include tx-squircle(var(--tx-card-radius, 14px));
+
+  &.is-inertial {
+    will-change: transform;
+  }
 
   // With the SVG glass layer the card and its surface keep circular corners of their plain radii.
   // Chromium drops a backdrop `url()` filter under a smooth-corner (`corner-shape`) overflow clip in

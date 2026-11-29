@@ -9,6 +9,7 @@ import TxChoiceCard from '../src/TxChoiceCard.vue'
 enableAutoUnmount(afterEach)
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -399,22 +400,99 @@ describe('txChoiceCard keyboard', () => {
     expect(focusedIndex(wrapper)).toBe(3)
   })
 
-  it('carries focus to the next page when the host advances after a choice', async () => {
+  it('holds the selected confirmation briefly and carries focus to the next page when the host advances after a choice', async () => {
+    vi.useFakeTimers()
     const wrapper = mountCard({
       steps: [start, report],
       step: 0,
-      onSelect: () => wrapper.setProps({ step: 1 }),
+      onSelect: () => wrapper.setProps({ step: 1, selected: undefined }),
     })
     const plan = optionButtons(wrapper)[1]!
     plan.focus()
 
     plan.click()
     await nextTick()
+
+    // Confirmation beat: stays on page 1 with the chosen option visibly selected and checked.
+    expect(wrapper.find('h3').text()).toBe('Where do we start?')
+    expect(wrapper.find('.tx-choice-card__count').text()).toBe('1 / 2')
+    expect(plan.classList.contains('is-selected')).toBe(true)
+    expect(plan.classList.contains('is-confirming')).toBe(true)
+    expect(plan.getAttribute('aria-current')).toBe('true')
+    expect(plan.querySelector('.tx-choice-card__check')).not.toBeNull()
+
+    // Duplicate clicks on outgoing options are ignored during the confirmation beat.
+    optionButtons(wrapper)[0]!.click()
+    expect(wrapper.emitted('select')).toHaveLength(1)
+
+    vi.advanceTimersByTime(320)
+    await nextTick()
     await nextTick()
 
     expect(wrapper.find('h3').text()).toBe('Which report?')
+    expect(wrapper.find('.tx-choice-card__count').text()).toBe('2 / 2')
     expect(document.activeElement).toBe(optionButtons(wrapper)[0])
     expect(document.activeElement!.textContent).toContain('Team update')
+  })
+
+  it('advances immediately when selectAdvanceDelay is 0 or reduced motion is requested', async () => {
+    const immediate = mountCard({
+      steps: [start, report],
+      step: 0,
+      selectAdvanceDelay: 0,
+      onSelect: () => immediate.setProps({ step: 1 }),
+    })
+    optionButtons(immediate)[0]!.click()
+    await nextTick()
+    expect(immediate.find('h3').text()).toBe('Which report?')
+
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('prefers-reduced-motion: reduce'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }) as MediaQueryList)
+
+    const reduced = mountCard({
+      steps: [start, report],
+      step: 0,
+      onSelect: () => reduced.setProps({ step: 1 }),
+    })
+    optionButtons(reduced)[0]!.click()
+    await nextTick()
+    expect(reduced.find('h3').text()).toBe('Which report?')
+  })
+
+  it('cancels a pending confirmation delay when the pager moves manually or on unmount', async () => {
+    vi.useFakeTimers()
+    const wrapper = mountCard({
+      'steps': [start, report],
+      'step': 0,
+      'onSelect': () => wrapper.setProps({ step: 1 }),
+      'onUpdate:step': (index: number) => wrapper.setProps({ step: index }),
+    })
+
+    optionButtons(wrapper)[0]!.click()
+    await nextTick()
+    expect(wrapper.find('h3').text()).toBe('Where do we start?')
+
+    navButtons(wrapper).next.click()
+    await nextTick()
+    expect(wrapper.find('h3').text()).toBe('Which report?')
+
+    const unmounting = mountCard({
+      steps: [start, report],
+      step: 0,
+      onSelect: () => unmounting.setProps({ step: 1 }),
+    })
+    optionButtons(unmounting)[0]!.click()
+    await nextTick()
+    unmounting.unmount()
+    expect(() => vi.advanceTimersByTime(400)).not.toThrow()
   })
 
   it('hands focus to the other arrow when the one in use is disabled by the move', async () => {
