@@ -11,6 +11,7 @@ export const SESSION_HINT_COOKIE_NAME = 'nexus_session_hint'
 export const EXTERNAL_APP_PREFIXES = [
   '/tuffex',
   '/sign-in',
+  '/sign-up',
   '/login',
   '/verify',
   '/verify-waiting',
@@ -111,6 +112,18 @@ export function isExternalAppPath(rawPath: string | null | undefined): boolean {
     return false
   const clean = stripTrailingSlash(rawPath.split(/[?#]/, 1)[0] || '/')
   return EXTERNAL_APP_PREFIXES.some(prefix => clean === prefix || clean.startsWith(`${prefix}/`))
+}
+
+/**
+ * Only unprefixed public pages should emit the pre-paint zh locale redirect script.
+ * Never emit on `/__not-found` (`404.html`) or external console/API paths to avoid
+ * 404 <-> `_redirects` redirect loops.
+ */
+export function shouldEmitRootLocaleRedirect(rawPath: string | null | undefined): boolean {
+  const clean = stripTrailingSlash((rawPath || '/').split(/[?#]/, 1)[0] || '/')
+  if (clean === '/__not-found' || isExternalAppPath(clean))
+    return false
+  return !hasExplicitLocalePrefix(clean)
 }
 
 export function buildCanonicalWebUrl(rawPath: string, origin = SITE_ORIGIN): string {

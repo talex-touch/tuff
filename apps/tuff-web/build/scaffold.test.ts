@@ -157,6 +157,21 @@ describe('tuff-web pure-SSG architecture & contracts', () => {
     expect(storeViewSource).toContain("requestJson<{ id?: string, user?: { id?: string } | null }>('/api/auth/me')")
     expect(storeViewSource).toContain('Boolean(res?.id || res?.user?.id)')
   })
+
+  it('never emits root locale auto-redirect on /__not-found or external console routes', async () => {
+    const appSource = readFileSync(join(APP_ROOT, 'app/app.vue'), 'utf8')
+    expect(appSource).toContain('shouldEmitRootLocaleRedirect')
+
+    const { shouldEmitRootLocaleRedirect } = await import('../app/utils/web-route')
+    expect(shouldEmitRootLocaleRedirect('/')).toBe(true)
+    expect(shouldEmitRootLocaleRedirect('/pricing')).toBe(true)
+    expect(shouldEmitRootLocaleRedirect('/en')).toBe(false)
+    expect(shouldEmitRootLocaleRedirect('/zh/docs/guide/start')).toBe(false)
+    expect(shouldEmitRootLocaleRedirect('/__not-found')).toBe(false)
+    expect(shouldEmitRootLocaleRedirect('/sign-in')).toBe(false)
+    expect(shouldEmitRootLocaleRedirect('/sign-up')).toBe(false)
+    expect(shouldEmitRootLocaleRedirect('/device-auth')).toBe(false)
+  })
 })
 
 describe('prerender routes, navigation & link rewriting', () => {

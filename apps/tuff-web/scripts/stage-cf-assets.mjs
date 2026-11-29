@@ -562,7 +562,7 @@ function runHardAssertions(stageRoot) {
       errors.push(`Missing or empty required artifact: .dist-cf/${rel}`)
   }
 
-  // Verify SSR 404 is rendered, not an empty CSR shell
+  // Verify SSR 404 is rendered, not an empty CSR shell, and never emits root locale redirect
   const notFoundFile = join(stageRoot, '404.html')
   if (existsSync(notFoundFile)) {
     const html404 = readFileSync(notFoundFile, 'utf8')
@@ -570,6 +570,8 @@ function runHardAssertions(stageRoot) {
       errors.push('404.html is an empty CSR shell (<div id="__nuxt"></div>); must be SSR-rendered from /__not-found')
     if (!html404.includes('aria-label="404"'))
       errors.push('404.html does not contain rendered not-found marker (aria-label="404")')
+    if (html404.includes('tuff-web-locale-redirect'))
+      errors.push('404.html must not contain tuff-web-locale-redirect script')
   }
 
   // Verify llms.txt never leaks localhost
