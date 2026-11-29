@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CURRENT_SDK_VERSION,
+  HIGH_RISK_HOST_CAPABILITY_MIN_VERSION,
   SdkApi,
   checkSdkCompatibility,
   isSupportedSdkVersion,
@@ -7,6 +9,19 @@ import {
 } from '../plugin'
 
 describe('sdk version markers', () => {
+  it('sets 261130 as the current SDK and high-risk host capability baseline', () => {
+    expect(CURRENT_SDK_VERSION).toBe(SdkApi.V261130)
+    expect(HIGH_RISK_HOST_CAPABILITY_MIN_VERSION).toBe(SdkApi.V261130)
+    expect(isSupportedSdkVersion(SdkApi.V261130)).toBe(true)
+    expect(resolveSdkApiVersion(261130)).toBe(SdkApi.V261130)
+    expect(resolveSdkApiVersion(20261130)).toBe(SdkApi.V261130)
+    expect(resolveSdkApiVersion('20261130')).toBe(SdkApi.V261130)
+    expect(checkSdkCompatibility(261130, 'touch-high-risk-plugin')).toEqual({
+      compatible: true,
+      enforcePermissions: true,
+    })
+  })
+
   it('accepts the 261011 marker (and 20261011) with permission enforcement', () => {
     expect(isSupportedSdkVersion(SdkApi.V261011)).toBe(true)
     expect(resolveSdkApiVersion(261011)).toBe(SdkApi.V261011)

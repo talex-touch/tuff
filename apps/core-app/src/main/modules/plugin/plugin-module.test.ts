@@ -784,6 +784,7 @@ describe('PluginModule facade', () => {
     mocks.healthMonitor.destroy.mockReset()
     mocks.plugin.disable.mockReset()
     mocks.plugin.disable.mockResolvedValue(true)
+    mocks.plugin.sdkapi = 260215
     mocks.plugin.declaredPermissions = {
       required: ['clipboard.read', 'search.root-results', 'storage.plugin'],
       optional: []
@@ -1059,8 +1060,12 @@ describe('PluginModule facade', () => {
         factory as (activation: typeof input) => { definitions: ReadonlyArray<{ id: string }> }
       )(input)
       expect(created.definitions.map((entry) => entry.id)).toContain(capabilityId)
+      const thirdPartyCreated = (
+        factory as (activation: typeof input) => { definitions: ReadonlyArray<{ id: string }> }
+      )({ ...input, name: 'calendar' })
+      expect(thirdPartyCreated.definitions.map((entry) => entry.id)).toContain(capabilityId)
       expect(() =>
-        (factory as (activation: typeof input) => unknown)({ ...input, name: 'calendar' })
+        (factory as (activation: typeof input) => unknown)({ ...input, name: '' })
       ).toThrow('PLUGIN_HOST_CAPABILITY_INVALID_REQUEST')
     }
 
@@ -1663,7 +1668,11 @@ describe('PluginModule facade', () => {
     try {
       const module = new PluginModule()
       mocks.manager.getPluginByName.mockReturnValue(mocks.plugin)
-      mocks.plugin.declaredPermissions = { required: ['system.shell'], optional: [] }
+      mocks.plugin.sdkapi = 261130
+      mocks.plugin.declaredPermissions = {
+        required: ['system.shell', 'system.actions.basic', 'system.actions.advanced'],
+        optional: []
+      }
       mocks.permissionHasPermission.mockReturnValue(true)
       await initializeModule(module)
       const activation = Object.freeze({
@@ -1740,11 +1749,14 @@ describe('PluginModule facade', () => {
   it('shows the configured main window for the current system-actions activation without shell permission', async () => {
     const module = new PluginModule()
     mocks.manager.getPluginByName.mockReturnValue(mocks.plugin)
+    mocks.plugin.sdkapi = 261130
     mocks.plugin.declaredPermissions = {
-      required: ['search.root-results'],
+      required: ['search.root-results', 'system.actions.advanced'],
       optional: ['system.shell']
     }
-    mocks.permissionHasPermission.mockReturnValue(false)
+    mocks.permissionHasPermission.mockImplementation(
+      (_pluginName: string, permissionId: string) => permissionId === 'system.actions.advanced'
+    )
     await initializeModule(module)
     const activation = Object.freeze({
       name: 'touch-system-actions',
@@ -1781,7 +1793,11 @@ describe('PluginModule facade', () => {
         { register: vi.fn() }
       )
     ).resolves.toEqual({ actionId: 'open-main-window', status: 'started' })
-    expect(mocks.permissionHasPermission).not.toHaveBeenCalled()
+    expect(mocks.permissionHasPermission).not.toHaveBeenCalledWith(
+      'touch-system-actions',
+      'system.shell',
+      expect.anything()
+    )
     // The plugin delegates to the shared destination service; it no longer sequences the window.
     // The generation guard is handed over as `beforeEffect`, and it is clean while the identity
     // still resolves to this activation.
@@ -1801,11 +1817,14 @@ describe('PluginModule facade', () => {
   it('fails the plugin main-window action when the host generation rotates during the reveal', async () => {
     const module = new PluginModule()
     mocks.manager.getPluginByName.mockReturnValue(mocks.plugin)
+    mocks.plugin.sdkapi = 261130
     mocks.plugin.declaredPermissions = {
-      required: ['search.root-results'],
+      required: ['search.root-results', 'system.actions.advanced'],
       optional: ['system.shell']
     }
-    mocks.permissionHasPermission.mockReturnValue(false)
+    mocks.permissionHasPermission.mockImplementation(
+      (_pluginName: string, permissionId: string) => permissionId === 'system.actions.advanced'
+    )
     await initializeModule(module)
     const activation = Object.freeze({
       name: 'touch-system-actions',
@@ -2030,7 +2049,7 @@ describe('PluginModule facade', () => {
     expect(mocks.manager.uninstallPlugin).toHaveBeenCalledExactlyOnceWith(request)
   })
 
-  it('rejects a host uninstall request for the privileged hosts plugin before the manager', async () => {
+  it('routes a host uninstall request for an unbundled official plugin (touch-hosts) to the manager', async () => {
     const module = new PluginModule()
     const request: PluginApiUninstallRequest = {
       version: 1,
@@ -2045,13 +2064,30 @@ describe('PluginModule facade', () => {
         portableSecretBackup: { enabled: false }
       }
     }
+    const result = {
+      version: 1,
+      plugin: request.plugin,
+      status: 'completed',
+      code: 'PLUGIN_UNINSTALL_COMPLETED',
+      retryable: false,
+      installed: false,
+      stages: [
+        {
+          stage: 'verification',
+          status: 'completed',
+          code: 'PLUGIN_UNINSTALL_VERIFIED',
+          retryable: false
+        }
+      ]
+    }
+    mocks.manager.uninstallPlugin.mockResolvedValue(result)
     await initializeModule(module)
     await module.start()
 
-    await expect(invokeTransportHandler(PluginEvents.api.uninstall, request, {})).rejects.toThrow(
-      'PRIVILEGED_PLUGIN_UNINSTALL_DENIED'
+    await expect(invokeTransportHandler(PluginEvents.api.uninstall, request, {})).resolves.toEqual(
+      result
     )
-    expect(mocks.manager.uninstallPlugin).not.toHaveBeenCalled()
+    expect(mocks.manager.uninstallPlugin).toHaveBeenCalledExactlyOnceWith(request)
   })
 
   it('rejects plugin callers before uninstall owner resolution', async () => {

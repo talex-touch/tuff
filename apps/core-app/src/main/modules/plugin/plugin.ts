@@ -1811,7 +1811,7 @@ export class TouchPlugin implements ITouchPlugin {
   }
 
   private canUse(capability: privileges.PrivilegedPluginCapability): boolean {
-    return privileges.isPrivilegedPluginFor(capability, this.name)
+    return privileges.isHostCapabilityPermitted(capability, this.declaredPermissions, this.sdkapi)
   }
 
   private declaresPermission(permissionId: string): boolean {
@@ -1865,13 +1865,16 @@ export class TouchPlugin implements ITouchPlugin {
   private createSystemActionCapability(
     activation: PluginActivationIdentity
   ): PluginSystemActionCapabilities | null {
-    if (!this.canUse('systemActionsBasic') && !this.canUse('systemActionsAdvanced')) return null
+    const allowedTiers: Array<'basic' | 'advanced'> = []
+    if (this.canUse('systemActionsBasic')) allowedTiers.push('basic')
+    if (this.canUse('systemActionsAdvanced')) allowedTiers.push('advanced')
+    if (allowedTiers.length === 0) return null
     const factory = TouchPlugin.capability('systemAction')
     if (!factory) {
       const code = 'PLUGIN_SYSTEM_ACTION_CAPABILITY_UNAVAILABLE'
       throw Object.assign(new Error(code), { code })
     }
-    return factory(activation)
+    return factory(activation, allowedTiers)
   }
 
   private createBrowserOpenCapability(
@@ -2065,7 +2068,8 @@ export class TouchPlugin implements ITouchPlugin {
       const windowPresetCapability = this.createWindowPresetCapability(currentActivation)
       const workspaceScriptCapability = this.createWorkspaceScriptCapability(currentActivation)
       const classicUtilityCapabilities = createPluginClassicUtilityCapabilityBundle(
-        this.name,
+        this.declaredPermissions,
+        this.sdkapi,
         currentActivation,
         TouchPlugin._capabilities
       )

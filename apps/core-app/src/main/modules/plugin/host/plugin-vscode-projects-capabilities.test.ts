@@ -355,21 +355,8 @@ describe('filesystem.vscode-projects capability and fixed service', () => {
     await expect(
       h.registry.dispatch('filesystem.vscode-projects', { operation: 'list' })
     ).resolves.toMatchObject({ status: 'ready' })
-    expect(() =>
-      createPluginVscodeProjectsCapabilities({
-        activation: { ...activation, name: 'other' },
-        resolveCurrentActivation: () => activation,
-        resolveHostGeneration: () => 7,
-        authorizeRead: () => true,
-        authorizeIndex: () => true,
-        authorizeShell: () => true,
-        watchReadPermissionRevoked: () => () => undefined,
-        watchIndexPermissionRevoked: () => () => undefined,
-        watchShellPermissionRevoked: () => () => undefined,
-        service
-      })
-    ).toThrow(error('PLUGIN_HOST_CAPABILITY_INVALID_REQUEST'))
     const definition = h.capability.definitions[0]!
+    expect(definition.permission).toBe('fs.vscode-projects')
     const forged = issuePluginSecurityContext(activation, 'plugin-host', { hostGeneration: 7 })
     await expect(
       definition.invoke(

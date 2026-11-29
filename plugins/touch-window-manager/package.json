@@ -28,7 +28,7 @@
       "en": "Window Manager",
       "zh": "窗口管理"
     },
-    "sdkapi": 261011,
+    "sdkapi": 261130,
     "category": "utilities",
     "icon": {
       "type": "file",

@@ -3,7 +3,7 @@
   "name": "touch-hosts",
   "version": "0.1.0",
   "author": "TalexTouch Team",
-  "sdkapi": 261011,
+  "sdkapi": 261130,
   "category": "utilities",
   "icon": {
     "type": "file",
@@ -12,14 +12,22 @@
   "description": "受限 Hosts 配置预览与确认写入",
   "main": "index.js",
   "permissions": {
-    "required": ["search.root-results", "fs.read"],
-    "optional": ["fs.write", "system.shell"]
+    "required": [
+      "search.root-results",
+      "fs.read",
+      "system.hosts"
+    ],
+    "optional": [
+      "fs.write",
+      "system.shell"
+    ]
   },
   "permissionReasons": {
     "search.root-results": "将 Hosts 配置入口推送到 CoreBox 根搜索结果",
     "fs.read": "读取宿主受限的 Hosts 配置摘要",
     "fs.write": "在确认后原子更新 Hosts 配置",
-    "system.shell": "由宿主执行受治理的 Hosts 写入流程"
+    "system.shell": "由宿主执行受治理的 Hosts 写入流程",
+    "system.hosts": "读取并原子更新操作系统 hosts 文件（需 SDK 261130+ 高危授权）"
   },
   "searchProviders": [
     {
@@ -31,7 +39,9 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 89,
-      "permissionScopes": ["root-results"],
+      "permissionScopes": [
+        "root-results"
+      ],
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true
@@ -58,10 +68,19 @@
         "type": "file",
         "value": "assets/logo.svg"
       },
-      "keywords": ["hosts", "host", "dns", "域名", "解析", "配置"],
+      "keywords": [
+        "hosts",
+        "host",
+        "dns",
+        "域名",
+        "解析",
+        "配置"
+      ],
       "push": true,
       "priority": 7,
-      "acceptedInputTypes": ["text"],
+      "acceptedInputTypes": [
+        "text"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,
@@ -70,7 +89,13 @@
       "commands": [
         {
           "type": "over",
-          "value": ["hosts", "host", "hosts配置", "hosts 配置", "域名解析"]
+          "value": [
+            "hosts",
+            "host",
+            "hosts配置",
+            "hosts 配置",
+            "域名解析"
+          ]
         }
       ]
     }

@@ -3,7 +3,7 @@
   "name": "touch-browser-open",
   "version": "1.1.0",
   "author": "TalexTouch Team",
-  "sdkapi": 261011,
+  "sdkapi": 261130,
   "category": "utilities",
   "icon": {
     "type": "file",
@@ -17,15 +17,24 @@
     "source": false
   },
   "permissions": {
-    "required": ["system.shell", "network.internet", "search.root-results", "storage.plugin"],
-    "optional": ["clipboard.write"]
+    "required": [
+      "system.shell",
+      "network.internet",
+      "search.root-results",
+      "storage.plugin",
+      "system.browser-open"
+    ],
+    "optional": [
+      "clipboard.write"
+    ]
   },
   "permissionReasons": {
     "system.shell": "通过宿主固定启动策略打开浏览器",
     "network.internet": "在默认或选定浏览器中打开网址与搜索结果；显式进入搜索模式后获取搜索建议",
     "search.root-results": "将浏览器打开与网页搜索结果推送到 CoreBox 根搜索结果",
     "storage.plugin": "保存搜索引擎、热搜入口与最近浏览器设置",
-    "clipboard.write": "复制链接到剪贴板"
+    "clipboard.write": "复制链接到剪贴板",
+    "system.browser-open": "检测已安装浏览器并在选定浏览器中打开网页链接"
   },
   "searchProviders": [
     {
@@ -37,7 +46,9 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 70,
-      "permissionScopes": ["root-results"],
+      "permissionScopes": [
+        "root-results"
+      ],
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true
@@ -51,7 +62,10 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 71,
-      "permissionScopes": ["root-results", "network"],
+      "permissionScopes": [
+        "root-results",
+        "network"
+      ],
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true
@@ -78,10 +92,22 @@
         "type": "file",
         "value": "assets/logo.svg"
       },
-      "keywords": ["url", "link", "open", "浏览器", "网页", "打开链接", "browser", "chrome", "edge"],
+      "keywords": [
+        "url",
+        "link",
+        "open",
+        "浏览器",
+        "网页",
+        "打开链接",
+        "browser",
+        "chrome",
+        "edge"
+      ],
       "push": true,
       "priority": 6,
-      "acceptedInputTypes": ["text"],
+      "acceptedInputTypes": [
+        "text"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,
@@ -90,7 +116,13 @@
       "commands": [
         {
           "type": "over",
-          "value": ["url", "link", "open", "浏览器", "网页"]
+          "value": [
+            "url",
+            "link",
+            "open",
+            "浏览器",
+            "网页"
+          ]
         }
       ]
     },
@@ -114,10 +146,20 @@
         "type": "file",
         "value": "assets/logo.svg"
       },
-      "keywords": ["search", "web", "google", "bing", "duckduckgo", "搜索", "网页搜索"],
+      "keywords": [
+        "search",
+        "web",
+        "google",
+        "bing",
+        "duckduckgo",
+        "搜索",
+        "网页搜索"
+      ],
       "push": true,
       "priority": 1,
-      "acceptedInputTypes": ["text"],
+      "acceptedInputTypes": [
+        "text"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,
@@ -126,7 +168,15 @@
       "commands": [
         {
           "type": "over",
-          "value": ["search", "web", "google", "bing", "duckduckgo", "搜索", "网页搜索"]
+          "value": [
+            "search",
+            "web",
+            "google",
+            "bing",
+            "duckduckgo",
+            "搜索",
+            "网页搜索"
+          ]
         }
       ]
     },
@@ -150,7 +200,12 @@
         "type": "file",
         "value": "assets/logo.svg"
       },
-      "keywords": ["browser settings", "搜索引擎设置", "热搜设置", "浏览器设置"],
+      "keywords": [
+        "browser settings",
+        "搜索引擎设置",
+        "热搜设置",
+        "浏览器设置"
+      ],
       "push": false,
       "priority": 0,
       "platform": {
@@ -168,7 +223,11 @@
       "commands": [
         {
           "type": "contain",
-          "value": ["浏览器打开设置", "搜索引擎设置", "热搜设置"]
+          "value": [
+            "浏览器打开设置",
+            "搜索引擎设置",
+            "热搜设置"
+          ]
         }
       ]
     }

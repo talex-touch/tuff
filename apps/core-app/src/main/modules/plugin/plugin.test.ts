@@ -2442,9 +2442,15 @@ describe('touchPlugin.enable', () => {
         {},
         { skipDataInit: true }
       )
-      plugin.sdkapi = SdkApi.V260713
+      plugin.sdkapi = SdkApi.V261130
       plugin.declaredPermissions = {
-        required: ['fs.read', 'fs.write', 'search.root-results', 'storage.plugin'],
+        required: [
+          'fs.read',
+          'fs.write',
+          'fs.batch-rename',
+          'search.root-results',
+          'storage.plugin'
+        ],
         optional: [],
         reasons: {}
       }
@@ -2456,7 +2462,7 @@ describe('touchPlugin.enable', () => {
       expect(startOptions.capabilityDefinitions?.map((definition) => definition.id)).toEqual([
         'filesystem.write'
       ])
-      expect(startOptions.capabilityDefinitions?.[0]?.permission).toBe('fs.write')
+      expect(startOptions.capabilityDefinitions?.[0]?.permission).toBe('fs.batch-rename')
       expect(startOptions.closeResources).toEqual(expect.any(Function))
 
       await plugin.triggerFeature(
@@ -2469,7 +2475,7 @@ describe('touchPlugin.enable', () => {
       expect(permissionModuleMock.hasPermission).toHaveBeenCalledWith(
         'touch-batch-rename',
         'fs.read',
-        SdkApi.V260713
+        SdkApi.V261130
       )
       expect(runtime.lifecycle.onFeatureTriggered).toHaveBeenCalledOnce()
       await expect(startOptions.closeResources?.()).resolves.toBeUndefined()
@@ -2540,7 +2546,7 @@ describe('touchPlugin.enable', () => {
       )
       plugin.sdkapi = SdkApi.V260713
       plugin.declaredPermissions = {
-        required: ['fs.read', 'fs.write', 'search.root-results'],
+        required: ['fs.read', 'fs.write', 'media.image-tools', 'search.root-results'],
         optional: [],
         reasons: {}
       }
@@ -2743,6 +2749,16 @@ describe('touchPlugin.enable', () => {
           {},
           { skipDataInit: true }
         )
+        plugin.sdkapi = SdkApi.V261130
+        plugin.declaredPermissions = {
+          required: [
+            pluginName === 'touch-system-actions'
+              ? 'system.actions.advanced'
+              : 'system.actions.basic'
+          ],
+          optional: [],
+          reasons: {}
+        }
         plugin.setPreludeContract({ main: 'index.js' })
 
         await expect(plugin.enable()).resolves.toBe(true)
@@ -2813,6 +2829,8 @@ describe('touchPlugin.enable', () => {
         {},
         { skipDataInit: true }
       )
+      plugin.sdkapi = SdkApi.V261130
+      plugin.declaredPermissions = { required: ['window.manage'], optional: [], reasons: {} }
       plugin.setPreludeContract({ main: 'index.js' })
 
       await expect(plugin.enable()).resolves.toBe(true)
@@ -2883,6 +2901,8 @@ describe('touchPlugin.enable', () => {
         {},
         { skipDataInit: true }
       )
+      plugin.sdkapi = SdkApi.V261130
+      plugin.declaredPermissions = { required: ['window.manage'], optional: [], reasons: {} }
       plugin.setPreludeContract({ main: 'index.js' })
 
       await expect(plugin.enable()).resolves.toBe(false)
@@ -2934,6 +2954,8 @@ describe('touchPlugin.enable', () => {
         {},
         { skipDataInit: true }
       )
+      plugin.sdkapi = SdkApi.V261130
+      plugin.declaredPermissions = { required: ['window.presets'], optional: [], reasons: {} }
       plugin.setPreludeContract({ main: 'index.js' })
 
       await expect(plugin.enable()).resolves.toBe(true)
@@ -3003,6 +3025,8 @@ describe('touchPlugin.enable', () => {
         {},
         { skipDataInit: true }
       )
+      plugin.sdkapi = SdkApi.V261130
+      plugin.declaredPermissions = { required: ['system.browser-open'], optional: [], reasons: {} }
       plugin.setPreludeContract({ main: 'index.js' })
 
       await expect(plugin.enable()).resolves.toBe(true)
@@ -3072,6 +3096,8 @@ describe('touchPlugin.enable', () => {
         {},
         { skipDataInit: true }
       )
+      plugin.sdkapi = SdkApi.V261130
+      plugin.declaredPermissions = { required: ['system.browser-data'], optional: [], reasons: {} }
       plugin.setPreludeContract({ main: 'index.js' })
 
       await expect(plugin.enable()).resolves.toBe(true)
@@ -3137,6 +3163,12 @@ describe('touchPlugin.enable', () => {
         {},
         { skipDataInit: true }
       )
+      plugin.sdkapi = SdkApi.V261130
+      plugin.declaredPermissions = {
+        required: ['system.workspace-scripts'],
+        optional: [],
+        reasons: {}
+      }
       plugin.setPreludeContract({ main: 'index.js' })
 
       await expect(plugin.enable()).resolves.toBe(true)
@@ -3206,6 +3238,8 @@ describe('touchPlugin.enable', () => {
         {},
         { skipDataInit: true }
       )
+      plugin.sdkapi = SdkApi.V261130
+      plugin.declaredPermissions = { required: ['system.snipaste'], optional: [], reasons: {} }
       plugin.setPreludeContract({ main: 'index.js' })
 
       await expect(plugin.enable()).resolves.toBe(true)
@@ -3314,7 +3348,7 @@ describe('touchPlugin.enable', () => {
     }
   })
 
-  it('grants only its own privileged capability to a named official sdkapi 261011 plugin', async () => {
+  it('grants declared non-high-risk capability at sdkapi 261011 while refusing undeclared or <261130 high-risk capabilities', async () => {
     const root = fse.mkdtempSync(path.join(os.tmpdir(), 'tuff-official-261011-'))
     try {
       fse.writeFileSync(path.join(root, 'index.js'), 'module.exports = {}')
@@ -3329,7 +3363,9 @@ describe('touchPlugin.enable', () => {
         sendToPlugin: vi.fn().mockResolvedValue(undefined)
       } as unknown as ITuffTransportMain)
       const browserOpenFactory = vi.fn(() => ({
-        definitions: Object.freeze([{ id: 'system.browser-open', permission: 'system.shell' }]),
+        definitions: Object.freeze([
+          { id: 'system.browser-open', permission: 'system.browser-open' }
+        ]),
         close: vi.fn(async () => undefined)
       }))
       const unrelatedFactories = {
@@ -3373,7 +3409,8 @@ describe('touchPlugin.enable', () => {
       )
       plugin.sdkapi = SdkApi.V261011
       plugin.declaredPermissions = {
-        required: ['system.shell', 'network.internet'],
+        // Declares non-high-risk browser-open (allowed at 261011) AND high-risk hosts (blocked at < 261130)
+        required: ['system.browser-open', 'system.hosts', 'network.internet'],
         optional: [],
         reasons: {}
       }

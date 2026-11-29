@@ -3,7 +3,7 @@
   "name": "touch-snipaste",
   "version": "1.0.0",
   "author": "TalexTouch Team",
-  "sdkapi": 261011,
+  "sdkapi": 261130,
   "category": "utilities",
   "icon": {
     "type": "file",
@@ -12,12 +12,17 @@
   "description": "Snipaste 快捷控制：截图、贴图、取色",
   "main": "index.js",
   "permissions": {
-    "required": ["system.shell", "search.root-results"],
+    "required": [
+      "system.shell",
+      "search.root-results",
+      "system.snipaste"
+    ],
     "optional": []
   },
   "permissionReasons": {
     "system.shell": "通过 spawn 启动 Snipaste 程序执行截图、贴图等命令",
-    "search.root-results": "将 Snipaste 快捷控制入口推送到 CoreBox 根搜索结果"
+    "search.root-results": "将 Snipaste 快捷控制入口推送到 CoreBox 根搜索结果",
+    "system.snipaste": "启动并跟踪外部截屏辅助进程（需 SDK 261130+ 高危授权）"
   },
   "searchProviders": [
     {
@@ -29,7 +34,9 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 94,
-      "permissionScopes": ["root-results"],
+      "permissionScopes": [
+        "root-results"
+      ],
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true
@@ -50,10 +57,18 @@
         "type": "file",
         "value": "assets/logo.svg"
       },
-      "keywords": ["snipaste", "snip", "截图", "贴图", "取色"],
+      "keywords": [
+        "snipaste",
+        "snip",
+        "截图",
+        "贴图",
+        "取色"
+      ],
       "push": true,
       "priority": 8,
-      "acceptedInputTypes": ["text"],
+      "acceptedInputTypes": [
+        "text"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,
@@ -62,7 +77,14 @@
       "commands": [
         {
           "type": "over",
-          "value": ["snipaste", "snip", "截图", "贴图", "取色", "贴图管理"]
+          "value": [
+            "snipaste",
+            "snip",
+            "截图",
+            "贴图",
+            "取色",
+            "贴图管理"
+          ]
         }
       ]
     }

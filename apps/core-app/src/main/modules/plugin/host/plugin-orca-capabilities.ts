@@ -8,7 +8,6 @@ import {
   PluginHostCapabilityError,
   type PluginHostCapabilityDefinition
 } from './plugin-host-capabilities'
-import { isPrivilegedPluginFor } from '../../../../shared/privileged-plugins'
 import { hasControlCharacter } from './plugin-host-text-validation'
 
 export type PluginOrcaReason =
@@ -253,7 +252,6 @@ export function createPluginOrcaCapabilities(
     if (typeof options[key] !== 'function' || utilTypes.isProxy(options[key])) invalid()
   }
   const expected = snapshotActivation(options.activation)
-  if (!isPrivilegedPluginFor('orca', expected.name)) invalid()
   const snapshotService = serviceMethod<TrustedPluginOrcaService['snapshot']>(
     options.service,
     'snapshot'
@@ -354,7 +352,7 @@ export function createPluginOrcaCapabilities(
     PluginOrcaSnapshot | PluginOrcaOpenResult
   > = Object.freeze({
     id: 'orchestration.orca',
-    permission: 'system.applications',
+    permission: 'system.orca',
     timeoutMs: 15_000,
     maxConcurrency: 1,
     callbackLifetime: 'transient',

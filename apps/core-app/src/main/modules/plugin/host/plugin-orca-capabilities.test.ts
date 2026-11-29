@@ -192,17 +192,8 @@ describe('orchestration.orca capability and fixed service', () => {
     await expect(
       h.registry.dispatch('orchestration.orca', { operation: 'snapshot' })
     ).resolves.toMatchObject({ status: 'ready' })
-    expect(() =>
-      createPluginOrcaCapabilities({
-        activation: { ...activation, name: 'other' },
-        resolveCurrentActivation: () => activation,
-        resolveHostGeneration: () => 7,
-        authorizeApplications: () => true,
-        watchApplicationsPermissionRevoked: () => () => undefined,
-        service: orca
-      })
-    ).toThrow(error('PLUGIN_HOST_CAPABILITY_INVALID_REQUEST'))
     const definition = h.capability.definitions[0]!
+    expect(definition.permission).toBe('system.orca')
     const forged = issuePluginSecurityContext(activation, 'plugin-host', { hostGeneration: 7 })
     await expect(
       definition.invoke(

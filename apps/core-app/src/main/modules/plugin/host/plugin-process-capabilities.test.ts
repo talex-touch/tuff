@@ -582,18 +582,17 @@ describe('isolated Snipaste process capability', () => {
 
     for (const name of ['community-snipaste', 'touch-browser-open']) {
       const foreignActivation = Object.freeze({ ...activation, name })
-      expect(() =>
-        createPluginSnipasteProcessCapability({
-          activation: foreignActivation,
-          platform: 'darwin',
-          resolveCurrentActivation: () => foreignActivation,
-          resolveHostGeneration: () => 7,
-          authorizeShell: () => true,
-          watchShellPermissionRevoked: () => () => undefined,
-          discovery,
-          executor
-        })
-      ).toThrow('PLUGIN_SNIPASTE_PROCESS_INVALID')
+      const capability = createPluginSnipasteProcessCapability({
+        activation: foreignActivation,
+        platform: 'darwin',
+        resolveCurrentActivation: () => foreignActivation,
+        resolveHostGeneration: () => 7,
+        authorizeShell: () => true,
+        watchShellPermissionRevoked: () => () => undefined,
+        discovery,
+        executor
+      })
+      expect(capability.definitions[0]?.permission).toBe('system.snipaste')
     }
   })
 

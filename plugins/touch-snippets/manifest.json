@@ -3,7 +3,7 @@
   "name": "touch-snippets",
   "version": "1.0.1",
   "author": "TalexTouch Team",
-  "sdkapi": 261011,
+  "sdkapi": 261130,
   "category": "utilities",
   "icon": {
     "type": "file",
@@ -12,15 +12,24 @@
   "description": "统一片段库：搜索、保存并复制文本、代码与提示词模板",
   "main": "index.js",
   "permissions": {
-    "required": ["clipboard.write", "search.root-results", "storage.plugin"],
-    "optional": ["clipboard.read", "network.internet"]
+    "required": [
+      "clipboard.write",
+      "search.root-results",
+      "storage.plugin"
+    ],
+    "optional": [
+      "clipboard.read",
+      "network.internet",
+      "account.cloud-publish"
+    ]
   },
   "permissionReasons": {
     "search.root-results": "将片段搜索、保存与管理入口推送到 CoreBox 根搜索结果",
     "clipboard.write": "复制片段内容到剪贴板",
     "clipboard.read": "支持 {{clipboard}} 占位符与从剪贴板保存片段",
     "storage.plugin": "保存片段库与本地管理状态",
-    "network.internet": "通过宿主代理浏览、发布和安装 CloudShare 片段包"
+    "network.internet": "通过宿主代理浏览、发布和安装 CloudShare 片段包",
+    "account.cloud-publish": "使用当前登录账号凭据将片段内容包发布到云端"
   },
   "searchProviders": [
     {
@@ -32,7 +41,9 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 80,
-      "permissionScopes": ["root-results"],
+      "permissionScopes": [
+        "root-results"
+      ],
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true
@@ -46,7 +57,9 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 81,
-      "permissionScopes": ["root-results"],
+      "permissionScopes": [
+        "root-results"
+      ],
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true
@@ -60,7 +73,9 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 82,
-      "permissionScopes": ["root-results"],
+      "permissionScopes": [
+        "root-results"
+      ],
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true
@@ -87,10 +102,20 @@
         "type": "file",
         "value": "assets/logo.svg"
       },
-      "keywords": ["snippet", "snippets", "片段", "模板", "话术", "代码", "prompt"],
+      "keywords": [
+        "snippet",
+        "snippets",
+        "片段",
+        "模板",
+        "话术",
+        "代码",
+        "prompt"
+      ],
       "push": true,
       "priority": 8,
-      "acceptedInputTypes": ["text"],
+      "acceptedInputTypes": [
+        "text"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,
@@ -99,7 +124,15 @@
       "commands": [
         {
           "type": "over",
-          "value": ["snippet", "snippets", "片段", "模板", "话术", "代码", "prompt"]
+          "value": [
+            "snippet",
+            "snippets",
+            "片段",
+            "模板",
+            "话术",
+            "代码",
+            "prompt"
+          ]
         }
       ]
     },
@@ -123,10 +156,17 @@
         "type": "file",
         "value": "assets/logo.svg"
       },
-      "keywords": ["snippet-save", "保存片段", "新增片段", "save snippet"],
+      "keywords": [
+        "snippet-save",
+        "保存片段",
+        "新增片段",
+        "save snippet"
+      ],
       "push": true,
       "priority": 6,
-      "acceptedInputTypes": ["text"],
+      "acceptedInputTypes": [
+        "text"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,
@@ -135,7 +175,11 @@
       "commands": [
         {
           "type": "over",
-          "value": ["snippet-save", "保存片段", "新增片段"]
+          "value": [
+            "snippet-save",
+            "保存片段",
+            "新增片段"
+          ]
         }
       ]
     },
@@ -159,10 +203,17 @@
         "type": "file",
         "value": "assets/logo.svg"
       },
-      "keywords": ["snippet-manage", "片段管理", "模板管理", "配置"],
+      "keywords": [
+        "snippet-manage",
+        "片段管理",
+        "模板管理",
+        "配置"
+      ],
       "push": true,
       "priority": 3,
-      "acceptedInputTypes": ["text"],
+      "acceptedInputTypes": [
+        "text"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,
@@ -171,7 +222,11 @@
       "commands": [
         {
           "type": "over",
-          "value": ["snippet-manage", "片段管理", "模板管理"]
+          "value": [
+            "snippet-manage",
+            "片段管理",
+            "模板管理"
+          ]
         }
       ]
     }

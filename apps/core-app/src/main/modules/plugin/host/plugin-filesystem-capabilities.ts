@@ -797,7 +797,7 @@ export function createPluginBatchRenameFilesystemCapability(
 
   const definition: PluginHostCapabilityDefinition = Object.freeze<PluginHostCapabilityDefinition>({
     id: 'filesystem.write',
-    permission: 'fs.write',
+    permission: 'fs.batch-rename',
     timeoutMs: 30_000,
     maxConcurrency: 1,
     validateRequest: (value) => validateRenameRequest(value, platform),

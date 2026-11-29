@@ -3,28 +3,44 @@
   "name": "touch-vscode-projects",
   "version": "1.0.0",
   "author": "TalexTouch Team",
-  "sdkapi": 261011,
+  "sdkapi": 261130,
   "category": "utilities",
-  "icon": { "type": "file", "value": "assets/logo.svg" },
+  "icon": {
+    "type": "file",
+    "value": "assets/logo.svg"
+  },
   "description": "安全列出并打开 VS Code 最近项目",
   "main": "index.js",
   "permissions": {
-    "required": ["search.root-results"],
-    "optional": ["fs.read", "fs.index", "system.shell", "storage.plugin"]
+    "required": [
+      "search.root-results",
+      "fs.vscode-projects"
+    ],
+    "optional": [
+      "fs.read",
+      "fs.index",
+      "system.shell",
+      "storage.plugin"
+    ]
   },
   "permissionReasons": {
     "search.root-results": "将 VS Code 最近项目入口展示在 CoreBox 根搜索结果",
     "fs.read": "读取宿主允许的 VS Code 最近项目元数据",
     "fs.index": "建立和刷新 VS Code 最近项目索引",
     "system.shell": "由宿主通过固定 VS Code 启动器打开项目",
-    "storage.plugin": "保存 VS Code 项目数据源启用与管理状态"
+    "storage.plugin": "保存 VS Code 项目数据源启用与管理状态",
+    "fs.vscode-projects": "读取 VS Code 最近项目元数据并打开宿主签发的目标"
   },
   "indexedSources": [
     {
       "id": "vscode-projects",
       "kind": "vscode-workspace",
       "displayName": "VS Code Projects",
-      "platforms": ["win32", "darwin", "linux"],
+      "platforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ],
       "priority": "fast",
       "storage": "ephemeral",
       "privacy": "high",
@@ -37,7 +53,9 @@
       },
       "admission": {
         "owner": "official-plugin",
-        "permissionScopes": ["file-system"],
+        "permissionScopes": [
+          "file-system"
+        ],
         "defaultState": "disabled",
         "requiresUserConsent": true,
         "clearable": true,
@@ -56,7 +74,10 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 84,
-      "permissionScopes": ["root-results", "file-system"],
+      "permissionScopes": [
+        "root-results",
+        "file-system"
+      ],
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true,
@@ -74,13 +95,39 @@
           "en-US": "Browse and open recent VS Code projects"
         }
       },
-      "icon": { "type": "file", "value": "assets/logo.svg" },
-      "keywords": ["vscode", "visual studio code", "project", "workspace", "项目", "工作区"],
+      "icon": {
+        "type": "file",
+        "value": "assets/logo.svg"
+      },
+      "keywords": [
+        "vscode",
+        "visual studio code",
+        "project",
+        "workspace",
+        "项目",
+        "工作区"
+      ],
       "push": true,
       "priority": 8,
-      "acceptedInputTypes": ["text"],
-      "platform": { "win32": true, "darwin": true, "linux": true },
-      "commands": [{ "type": "over", "value": ["vscode", "vs code", "vscode 项目", "工作区"] }]
+      "acceptedInputTypes": [
+        "text"
+      ],
+      "platform": {
+        "win32": true,
+        "darwin": true,
+        "linux": true
+      },
+      "commands": [
+        {
+          "type": "over",
+          "value": [
+            "vscode",
+            "vs code",
+            "vscode 项目",
+            "工作区"
+          ]
+        }
+      ]
     }
   ]
 }

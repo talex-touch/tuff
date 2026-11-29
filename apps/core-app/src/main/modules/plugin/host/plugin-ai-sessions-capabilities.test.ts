@@ -217,19 +217,8 @@ describe('intelligence.sessions capability and fixed service', () => {
     await expect(
       h.registry.dispatch('intelligence.sessions', { operation: 'list', limit: 2 })
     ).resolves.toMatchObject({ status: 'ready', total: 1 })
-    expect(() =>
-      createPluginAiSessionsCapabilities({
-        activation: { ...activation, name: 'other' },
-        resolveCurrentActivation: () => activation,
-        resolveHostGeneration: () => 7,
-        authorizeIntelligence: () => true,
-        authorizeRead: () => true,
-        watchIntelligencePermissionRevoked: () => () => undefined,
-        watchReadPermissionRevoked: () => () => undefined,
-        service
-      })
-    ).toThrow(error('PLUGIN_HOST_CAPABILITY_INVALID_REQUEST'))
     const definition = h.capability.definitions[0]!
+    expect(definition.permission).toBe('intelligence.sessions')
     const forged = issuePluginSecurityContext(activation, 'plugin-host', { hostGeneration: 7 })
     await expect(
       definition.invoke(

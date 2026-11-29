@@ -2464,15 +2464,24 @@ export class PluginModule extends BaseModule {
         assertCurrent()
       }
     })
-    const createSystemActionCapability = (activation: PluginActivationIdentity) =>
+    const createSystemActionCapability = (
+      activation: PluginActivationIdentity,
+      allowedTiers?: readonly ('basic' | 'advanced')[]
+    ) =>
       createPluginSystemActionCapabilities({
         activation,
         platform: process.platform,
+        allowedTiers,
         resolveCurrentActivation: (pluginName) =>
           ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
         resolveHostGeneration: (activation) =>
           this.runtimeService?.resolve(activation)?.owner.hostGeneration,
         authorizeShell: (pluginName) => authorizePluginCapability(pluginName, 'system.shell'),
+        authorizeTier: (pluginName, tier) =>
+          authorizePluginCapability(
+            pluginName,
+            tier === 'advanced' ? 'system.actions.advanced' : 'system.actions.basic'
+          ),
         watchShellPermissionRevoked: (pluginName, onRevoke) =>
           watchPluginPermissionRevoked(pluginName, 'system.shell', onRevoke),
         executor: systemActionExecutor,
@@ -3137,7 +3146,8 @@ export class PluginModule extends BaseModule {
     })
     TouchPlugin.setCapabilities({
       snipasteProcess: (activation) => createSnipasteProcessCapability(activation),
-      systemAction: (activation) => createSystemActionCapability(activation),
+      systemAction: (activation, allowedTiers) =>
+        createSystemActionCapability(activation, allowedTiers),
       browserOpen: (activation) => createBrowserOpenCapability(activation),
       browserData: (activation) => createBrowserDataCapability(activation),
       intelligence: (activation) => createIntelligenceCapability(activation),

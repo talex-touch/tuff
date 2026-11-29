@@ -121,7 +121,9 @@ function createHarness(
     activation,
     resolveCurrentActivation: () => current,
     authorize: (_pluginName, permissionId) =>
-      permissionId === 'system.shell' ? shellAllowed : networkAllowed,
+      permissionId === 'system.shell' || permissionId === 'system.browser-open'
+        ? shellAllowed
+        : networkAllowed,
     watchPermissionRevoked: (_pluginName, permissionId, onRevoke) => watch(permissionId, onRevoke),
     isActive: () => true,
     onFatalViolation() {}

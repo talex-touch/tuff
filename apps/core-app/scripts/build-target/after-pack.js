@@ -8,7 +8,6 @@ const {
   syncMissingPackagedRuntimeModules,
   syncPackagedResourceModules
 } = require('./runtime-modules')
-const { OFFICIAL_PLUGIN_BUILD_TARGETS } = require('../lib/touch-translation-runtime-sync')
 const { createPackagedBuildAttestation } = require('./build-attestation')
 const { verifyMacUpdateHelper } = require('./native-addons')
 const { verifyBrowserConnectorAssets } = require('./browser-connector')
@@ -168,7 +167,14 @@ function collectGeneratedPluginEntries(rootDir) {
   return generatedEntries
 }
 
-function verifyPackagedOfficialPluginSeeds(context) {
+function verifyPackagedOfficialPluginSeeds(context, explicitTargets) {
+  const {
+    BUNDLED_PLUGIN_RELEASE_TARGETS
+  } = require('../../../../scripts/lib/plugin-release-targets.cjs')
+  const targets = Array.isArray(explicitTargets) ? explicitTargets : BUNDLED_PLUGIN_RELEASE_TARGETS
+  if (!Array.isArray(targets) || targets.length === 0) {
+    return
+  }
   const resourcesDir = findPackagedResourcesDir(context.appOutDir, '[afterPack]')
   if (!resourcesDir) {
     throw new Error('[afterPack] Cannot locate packaged resources for official plugin verification')
@@ -180,7 +186,7 @@ function verifyPackagedOfficialPluginSeeds(context) {
   }
   const workspaceRoot = path.resolve(projectDir, '..', '..')
 
-  for (const target of OFFICIAL_PLUGIN_BUILD_TARGETS) {
+  for (const target of targets) {
     const seedRoot = path.join(resourcesDir, 'bundled-plugins', target.pluginName)
     const seedManifestPath = path.join(seedRoot, 'manifest.json')
     const canonicalPackagePath = path.join(

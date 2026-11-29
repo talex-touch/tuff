@@ -123,28 +123,27 @@ describe('plugin host child window manager facade', () => {
     runtime.shutdown()
   })
 
-  it('does not project the facade for another plugin (even at sdkapi 261011) or without the declaration', async () => {
-    for (const input of [
-      payload(
-        'module.exports={onInit(){return typeof plugin.windowManager}}',
-        'touch-window-presets'
-      ),
+  it('projects the facade only when system.window-manager is declared by the host', async () => {
+    const declaredExternal = loadPluginPrelude(
       payload(
         'module.exports={onInit(){return typeof plugin.windowManager}}',
         'community-external-plugin',
         true,
-        261011
-      ),
+        261130
+      )
+    )
+    await expect(declaredExternal.callLifecycle('onInit', []).promise).resolves.toBe('object')
+    declaredExternal.shutdown()
+
+    const undeclared = loadPluginPrelude(
       payload(
         'module.exports={onInit(){return typeof plugin.windowManager}}',
         'touch-window-manager',
         false,
-        261011
+        261130
       )
-    ]) {
-      const runtime = loadPluginPrelude(input)
-      await expect(runtime.callLifecycle('onInit', []).promise).resolves.toBe('undefined')
-      runtime.shutdown()
-    }
+    )
+    await expect(undeclared.callLifecycle('onInit', []).promise).resolves.toBe('undefined')
+    undeclared.shutdown()
   })
 })

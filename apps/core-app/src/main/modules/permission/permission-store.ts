@@ -16,8 +16,10 @@ import {
   DEFAULT_PERMISSIONS,
   getPermissionIdCandidates,
   getPluginPermissionStatus,
-  normalizePermissionId
+  normalizePermissionId,
+  permissionRegistry
 } from '@talex-touch/utils/permission'
+import { resolveSdkApiVersion } from '@talex-touch/utils/plugin'
 import { getLogger } from '@talex-touch/utils/common/logger'
 import fse from 'fs-extra'
 import { evaluatePermissionPluginSdkHardCutGate } from './permission-ports'
@@ -641,6 +643,18 @@ export class PermissionStore {
         allowed: false,
         reason: 'incompatible-sdk',
         hasHistoricalGrant: false
+      }
+    }
+
+    const permissionDef = permissionRegistry.get(normalizedPermissionId)
+    if (typeof permissionDef?.minSdkApi === 'number') {
+      const resolvedSdk = resolveSdkApiVersion(sdkapi)
+      if (resolvedSdk === undefined || resolvedSdk < permissionDef.minSdkApi) {
+        return {
+          allowed: false,
+          reason: 'incompatible-sdk',
+          hasHistoricalGrant: false
+        }
       }
     }
 

@@ -5,7 +5,6 @@ import {
   PluginHostCapabilityError,
   type PluginHostCapabilityDefinition
 } from './plugin-host-capabilities'
-import { isPrivilegedPluginFor } from '../../../../shared/privileged-plugins'
 
 export const PLUGIN_CHANNEL_OPERATION_IDS = Object.freeze([
   'auth.session.get-state',
@@ -80,7 +79,7 @@ const CHANNEL_PERMISSION_REQUIREMENTS = Object.freeze<
   // Who is signed in is account data, so it takes the account permission rather than network access.
   'auth.session.get-state': Object.freeze(['account.read']),
   'snippets.cloud.list': Object.freeze(['network.internet']),
-  'snippets.cloud.publish': Object.freeze(['network.internet']),
+  'snippets.cloud.publish': Object.freeze(['network.internet', 'account.cloud-publish']),
   'snippets.cloud.download': Object.freeze(['network.internet']),
   'snippets.cloud.install': Object.freeze(['network.internet'])
 })
@@ -1164,14 +1163,6 @@ export function createPluginRequestReplyCapabilities(
       async invoke(context, request, signal) {
         const activation = assertAuthority(context)
         const envelope = request as ReturnType<typeof validateChannelRequest>
-        // Publishing is the one operation signed with the account's credential, so it is not
-        // something `network.internet` alone can grant to any plugin that declares it.
-        if (
-          envelope.operation === 'snippets.cloud.publish' &&
-          !isPrivilegedPluginFor('snippetsCloudPublish', activation.name)
-        ) {
-          throw new PluginHostCapabilityError('PLUGIN_HOST_CAPABILITY_PERMISSION_DENIED')
-        }
         const data = await invokeWithPermissions(
           activation,
           CHANNEL_PERMISSION_REQUIREMENTS[envelope.operation],

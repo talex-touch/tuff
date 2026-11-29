@@ -8,7 +8,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { collectFiles, copyPluginSource, inventoryDigest, parseArgs, runCommand } from './plugin-source-package-audit'
 
 const require = createRequire(import.meta.url)
-const { PLUGIN_RELEASE_PREREQUISITES, PLUGIN_RELEASE_TARGETS } = require('./lib/plugin-release-targets.cjs') as {
+const {
+  BUNDLED_PLUGIN_RELEASE_TARGETS,
+  PLUGIN_RELEASE_PREREQUISITES,
+  PLUGIN_RELEASE_TARGETS,
+} = require('./lib/plugin-release-targets.cjs') as {
+  BUNDLED_PLUGIN_RELEASE_TARGETS: readonly Array<{
+    pluginName: string
+  }>
   PLUGIN_RELEASE_PREREQUISITES: readonly string[]
   PLUGIN_RELEASE_TARGETS: readonly Array<{
     pluginName: string
@@ -34,9 +41,9 @@ afterEach(async () => {
 })
 
 describe('plugin source package audit contracts', () => {
-  it('keeps every bundled plugin release target registered with its package, gates, and projection', async () => {
+  it('keeps official plugin release targets registered and bundled-plugins directory aligned with BUNDLED_PLUGIN_RELEASE_TARGETS', async () => {
     const bundledPluginRoot = path.join(repoRoot, 'apps', 'core-app', 'resources', 'bundled-plugins')
-    const requiredBundledTargets = [
+    const requiredOfficialTargets = [
       { pluginName: 'touch-hosts', packageName: '@talex-touch/touch-hosts-plugin' },
       {
         pluginName: 'touch-vscode-projects',
@@ -54,6 +61,7 @@ describe('plugin source package audit contracts', () => {
       .filter(entry => entry.isDirectory())
       .map(entry => entry.name)
       .sort()
+    const expectedBundledNames = BUNDLED_PLUGIN_RELEASE_TARGETS.map(target => target.pluginName).sort()
 
     expect(PLUGIN_RELEASE_PREREQUISITES).toEqual([
       '@talex-touch/tuff-cli-core',
@@ -61,9 +69,14 @@ describe('plugin source package audit contracts', () => {
       '@talex-touch/tuff-cli',
       '@talex-touch/tuffex',
     ])
-    expect([...registeredTargets.keys()].sort()).toEqual(bundledPluginNames)
+    expect(bundledPluginNames).toEqual(expectedBundledNames)
+    expect(expectedBundledNames).toEqual([])
 
-    for (const { pluginName, packageName } of requiredBundledTargets) {
+    for (const target of PLUGIN_RELEASE_TARGETS) {
+      await expect(fs.stat(path.join(repoRoot, target.root, 'manifest.json'))).resolves.toBeTruthy()
+    }
+
+    for (const { pluginName, packageName } of requiredOfficialTargets) {
       const target = registeredTargets.get(pluginName)!
       expect(target).toMatchObject({
         pluginName,

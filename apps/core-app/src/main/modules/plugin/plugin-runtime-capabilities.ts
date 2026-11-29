@@ -15,7 +15,9 @@ import type { PluginVscodeProjectsCapabilities } from './host/plugin-vscode-proj
 import type { PluginWindowManagerCapabilities } from './host/plugin-window-manager-capabilities'
 import type { PluginWindowPresetCapabilities } from './host/plugin-window-preset-capabilities'
 import type { PluginWorkspaceScriptCapabilities } from './host/plugin-workspace-script-capabilities'
-import { isPrivilegedPluginFor } from '../../../shared/privileged-plugins'
+import { isHostCapabilityPermitted } from '../../../shared/privileged-plugins'
+
+export type SystemActionTier = 'basic' | 'advanced'
 
 /** Everything plugin-module installs on TouchPlugin for one module generation. */
 export interface TouchPluginRuntimeCapabilities {
@@ -23,7 +25,12 @@ export interface TouchPluginRuntimeCapabilities {
   snipasteProcess:
     | ((activation: PluginActivationIdentity) => PluginSnipasteProcessCapability)
     | null
-  systemAction: ((activation: PluginActivationIdentity) => PluginSystemActionCapabilities) | null
+  systemAction:
+    | ((
+        activation: PluginActivationIdentity,
+        allowedTiers?: readonly SystemActionTier[]
+      ) => PluginSystemActionCapabilities)
+    | null
   browserOpen: ((activation: PluginActivationIdentity) => PluginBrowserOpenCapabilities) | null
   browserData: ((activation: PluginActivationIdentity) => PluginBrowserDataCapabilities) | null
   intelligence: ((activation: PluginActivationIdentity) => PluginIntelligenceCapabilities) | null
@@ -89,13 +96,14 @@ export interface PluginClassicUtilityCapabilityBundle {
 }
 
 function createCapability<T extends ClosablePluginCapability>(
-  pluginName: string,
+  declaredPermissions: { required?: readonly string[]; optional?: readonly string[] } | undefined,
+  sdkapi: number | undefined,
   capability: ClassicUtilityCapabilityName,
   factory: ((activation: PluginActivationIdentity) => T) | null | undefined,
   unavailableCode: string,
   activation: PluginActivationIdentity
 ): T | null {
-  if (!isPrivilegedPluginFor(capability, pluginName)) return null
+  if (!isHostCapabilityPermitted(capability, declaredPermissions, sdkapi)) return null
   if (!factory) {
     throw Object.assign(new Error(unavailableCode), { code: unavailableCode })
   }
@@ -103,40 +111,46 @@ function createCapability<T extends ClosablePluginCapability>(
 }
 
 export function createPluginClassicUtilityCapabilityBundle(
-  pluginName: string,
+  declaredPermissions: { required?: readonly string[]; optional?: readonly string[] } | undefined,
+  sdkapi: number | undefined,
   activation: PluginActivationIdentity,
   factories: ClassicUtilityRuntimeFactories | null
 ): PluginClassicUtilityCapabilityBundle | null {
   const hosts = createCapability(
-    pluginName,
+    declaredPermissions,
+    sdkapi,
     'hosts',
     factories?.hosts,
     'PLUGIN_HOSTS_CAPABILITY_UNAVAILABLE',
     activation
   )
   const vscodeProjects = createCapability(
-    pluginName,
+    declaredPermissions,
+    sdkapi,
     'vscodeProjects',
     factories?.vscodeProjects,
     'PLUGIN_VSCODE_PROJECTS_CAPABILITY_UNAVAILABLE',
     activation
   )
   const orca = createCapability(
-    pluginName,
+    declaredPermissions,
+    sdkapi,
     'orca',
     factories?.orca,
     'PLUGIN_ORCA_CAPABILITY_UNAVAILABLE',
     activation
   )
   const aiSessions = createCapability(
-    pluginName,
+    declaredPermissions,
+    sdkapi,
     'aiSessions',
     factories?.aiSessions,
     'PLUGIN_AI_SESSIONS_CAPABILITY_UNAVAILABLE',
     activation
   )
   const imageTools = createCapability(
-    pluginName,
+    declaredPermissions,
+    sdkapi,
     'imageTools',
     factories?.imageTools,
     'PLUGIN_IMAGE_TOOLS_CAPABILITY_UNAVAILABLE',

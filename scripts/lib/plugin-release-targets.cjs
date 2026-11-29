@@ -129,7 +129,14 @@ const PLUGIN_RELEASE_PREREQUISITES = Object.freeze([
   '@talex-touch/tuffex',
 ])
 
+/**
+ * Official plugins bundled into `apps/core-app/resources/bundled-plugins`.
+ * Empty under the SDK 261130 unbundled architecture: all plugins are installed from the Store.
+ */
+const BUNDLED_PLUGIN_RELEASE_TARGETS = Object.freeze([])
+
 module.exports = {
+  BUNDLED_PLUGIN_RELEASE_TARGETS,
   PLUGIN_RELEASE_PREREQUISITES,
   PLUGIN_RELEASE_TARGETS,
 }

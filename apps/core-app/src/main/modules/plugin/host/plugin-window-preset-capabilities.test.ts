@@ -408,13 +408,12 @@ describe('isolated window preset capability', () => {
       authorizeShell: () => true,
       watchShellPermissionRevoked: () => () => undefined
     }
-    expect(() =>
-      createPluginWindowPresetCapabilities({
-        ...base,
-        activation: { ...activation, name: 'touch-system-actions' },
-        executor
-      })
-    ).toThrow('PLUGIN_WINDOW_PRESET_INVALID')
+    const presetCap = createPluginWindowPresetCapabilities({
+      ...base,
+      activation: { ...activation, name: 'community-window-presets' },
+      executor
+    })
+    expect(presetCap.definitions[0]?.permission).toBe('window.presets')
     expect(() =>
       createPluginWindowPresetCapabilities({
         ...base,

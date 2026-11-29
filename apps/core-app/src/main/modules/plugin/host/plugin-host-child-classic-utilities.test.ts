@@ -210,26 +210,30 @@ describe('classic utility plugin host facades', () => {
   )
 
   it.each(facadeCases)(
-    '$name stays hidden for a foreign manifest (including sdkapi 261011) or undeclared capability',
+    '$name projects only when host declares the capability and stays hidden otherwise',
     async (entry) => {
       const script = `module.exports = { onInit() {
       return { facade: typeof plugin.${entry.facade}, raw: typeof hostCapabilities }
     } }`
-      for (const [pluginName, capabilities, sdkapi] of [
-        ['unrelated-plugin', [entry.capability], undefined],
-        ['unrelated-plugin', [entry.capability], 261011],
-        [entry.pluginName, [], 261011]
-      ] as const) {
-        const runtime = loadPluginPrelude({
-          ...payload(pluginName, capabilities, sdkapi),
-          scriptContent: script
-        })
-        await expect(runtime.callLifecycle('onInit', []).promise).resolves.toEqual({
-          facade: 'undefined',
-          raw: 'undefined'
-        })
-        runtime.shutdown()
-      }
+      const declaredExternal = loadPluginPrelude({
+        ...payload('unrelated-plugin', [entry.capability], 261130),
+        scriptContent: script
+      })
+      await expect(declaredExternal.callLifecycle('onInit', []).promise).resolves.toEqual({
+        facade: 'object',
+        raw: 'undefined'
+      })
+      declaredExternal.shutdown()
+
+      const undeclared = loadPluginPrelude({
+        ...payload(entry.pluginName, [], 261130),
+        scriptContent: script
+      })
+      await expect(undeclared.callLifecycle('onInit', []).promise).resolves.toEqual({
+        facade: 'undefined',
+        raw: 'undefined'
+      })
+      undeclared.shutdown()
     }
   )
 })

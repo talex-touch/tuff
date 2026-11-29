@@ -74,12 +74,11 @@ describe('Plugin boundary hardening (#16-2, #16-7, #16-8, #16-20)', () => {
     expect(bundledSymlink).toBeNull()
   })
 
-  it('enforces case-insensitive and Windows trailing-dot/space reservation for privileged plugin names', () => {
-    expect(isReservedPrivilegedPluginName('touch-system-actions')).toBe(true)
-    expect(isReservedPrivilegedPluginName('Touch-System-Actions')).toBe(true)
-    expect(isReservedPrivilegedPluginName('touch-system-actions.')).toBe(true)
-    expect(isReservedPrivilegedPluginName('touch-system-actions.. ')).toBe(true)
-    expect(isReservedPrivilegedPluginName('TOUCH-TRANSLATION.')).toBe(true)
+  it('enforces unsafe edge-char validation while keeping bundled name reservations empty under SDK 261130', () => {
+    expect(isReservedPrivilegedPluginName('touch-system-actions')).toBe(false)
+    expect(isReservedPrivilegedPluginName('Touch-System-Actions')).toBe(false)
+    expect(isReservedPrivilegedPluginName('touch-system-actions.')).toBe(false)
+    expect(isReservedPrivilegedPluginName('TOUCH-TRANSLATION.')).toBe(false)
     expect(hasUnsafePluginNameEdgeChars('touch-system-actions.')).toBe(true)
     expect(hasUnsafePluginNameEdgeChars('demo ')).toBe(true)
     expect(hasUnsafePluginNameEdgeChars(' demo')).toBe(true)

@@ -3,20 +3,31 @@
   "name": "touch-ai-sessions",
   "version": "1.0.0",
   "author": "TalexTouch Team",
-  "sdkapi": 261011,
+  "sdkapi": 261130,
   "category": "utilities",
-  "icon": { "type": "file", "value": "assets/logo.svg" },
+  "icon": {
+    "type": "file",
+    "value": "assets/logo.svg"
+  },
   "description": "安全检索本地 AI 会话元数据并复制脱敏引用",
   "main": "index.js",
   "permissions": {
-    "required": ["search.root-results"],
-    "optional": ["intelligence.basic", "fs.read", "clipboard.write"]
+    "required": [
+      "search.root-results",
+      "intelligence.sessions"
+    ],
+    "optional": [
+      "intelligence.basic",
+      "fs.read",
+      "clipboard.write"
+    ]
   },
   "permissionReasons": {
     "search.root-results": "将 AI 会话检索入口展示在 CoreBox 根搜索结果",
     "intelligence.basic": "读取宿主允许的 AI 会话元数据索引",
     "fs.read": "读取宿主维护的会话索引元数据",
-    "clipboard.write": "在用户明确操作后复制脱敏会话引用"
+    "clipboard.write": "在用户明确操作后复制脱敏会话引用",
+    "intelligence.sessions": "读取脱敏后的本地 AI 会话元数据用于检索与引用"
   },
   "searchProviders": [
     {
@@ -28,7 +39,9 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 85,
-      "permissionScopes": ["root-results"],
+      "permissionScopes": [
+        "root-results"
+      ],
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true
@@ -51,13 +64,39 @@
           "en-US": "Search allowed AI session metadata and copy redacted references"
         }
       },
-      "icon": { "type": "file", "value": "assets/logo.svg" },
-      "keywords": ["ai", "session", "conversation", "chat", "会话", "对话", "历史"],
+      "icon": {
+        "type": "file",
+        "value": "assets/logo.svg"
+      },
+      "keywords": [
+        "ai",
+        "session",
+        "conversation",
+        "chat",
+        "会话",
+        "对话",
+        "历史"
+      ],
       "push": true,
       "priority": 8,
-      "acceptedInputTypes": ["text"],
-      "platform": { "win32": true, "darwin": true, "linux": true },
-      "commands": [{ "type": "over", "value": ["ai sessions", "ai 会话", "会话历史"] }]
+      "acceptedInputTypes": [
+        "text"
+      ],
+      "platform": {
+        "win32": true,
+        "darwin": true,
+        "linux": true
+      },
+      "commands": [
+        {
+          "type": "over",
+          "value": [
+            "ai sessions",
+            "ai 会话",
+            "会话历史"
+          ]
+        }
+      ]
     }
   ]
 }

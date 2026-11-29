@@ -15,6 +15,8 @@ import type { SdkApiVersion } from './index'
  * - >= 260713: plugin i18n/Domain Lexicon facade is available
  * - >= 260817: exact installed-application resolution facade is available
  * - >= 261001: initialization-time SDK calls, one-shot query preservation, and browser discovery fixes
+ * - >= 261011: unified host capability permissions, externalized plugin architecture baseline
+ * - >= 261130: unbundled plugin architecture; high-risk host capabilities require explicit manifest permission + sdkapi >= 261130
  */
 export enum SdkApi {
   /**
@@ -71,6 +73,11 @@ export enum SdkApi {
    * 2026-10-11: unified host capability permissions, externalized plugin architecture baseline.
    */
   V261011 = 261011,
+  /**
+   * 2026-11-30: unbundled plugin runtime; all host capabilities are gated by declared manifest
+   * permissions, with high-risk system/host capabilities requiring sdkapi >= 261130.
+   */
+  V261130 = 261130,
 }
 
 /**
@@ -78,6 +85,7 @@ export enum SdkApi {
  * This list is the canonical allowlist for plugin-declared sdkapi markers.
  */
 export const SUPPORTED_SDK_VERSIONS: readonly SdkApiVersion[] = [
+  SdkApi.V261130,
   SdkApi.V261011,
   SdkApi.V261001,
   SdkApi.V260817,
@@ -97,7 +105,14 @@ export const SUPPORTED_SDK_VERSIONS: readonly SdkApiVersion[] = [
  * Current SDK API version.
  * Updated when a new supported plugin SDK marker is introduced.
  */
-export const CURRENT_SDK_VERSION: SdkApiVersion = SdkApi.V261011
+export const CURRENT_SDK_VERSION: SdkApiVersion = SdkApi.V261130
+
+/**
+ * Minimum SDK version required to authorize high-risk host capability permissions
+ * (hosts editing, system actions, browser data, window management/presets, workspace scripts,
+ * batch rename, and snipaste process control).
+ */
+export const HIGH_RISK_HOST_CAPABILITY_MIN_VERSION: SdkApiVersion = SdkApi.V261130
 
 /**
  * Minimum SDK version required for permission enforcement.

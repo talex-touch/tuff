@@ -246,23 +246,39 @@ function getRisk(permissionId: string): 'low' | 'medium' | 'high' {
   const highRisk = [
     'fs.write',
     'fs.execute',
+    'fs.batch-rename',
     'system.shell',
+    'system.hosts',
+    'system.actions.basic',
+    'system.actions.advanced',
+    'system.browser-data',
+    'system.workspace-scripts',
+    'system.snipaste',
     'intelligence.agents',
     'intelligence.admin',
     'window.capture',
+    'window.manage',
+    'window.presets',
     'search.root-results'
   ]
   const mediumRisk = [
     'fs.read',
+    'fs.vscode-projects',
     'clipboard.read',
     'network.internet',
     'network.download',
     'system.tray',
     'system.shortcut',
+    'system.browser-open',
+    'system.orca',
     'intelligence.basic',
     'intelligence.context',
+    'intelligence.sessions',
+    'media.read',
+    'media.image-tools',
     'storage.shared',
-    'account.read'
+    'account.read',
+    'account.cloud-publish'
   ]
   if (highRisk.includes(permissionId)) return 'high'
   if (mediumRisk.includes(permissionId)) return 'medium'
@@ -274,6 +290,8 @@ function getPermissionIcon(permissionId: string): string {
     'fs.read': 'i-carbon-document',
     'fs.write': 'i-carbon-edit',
     'fs.execute': 'i-carbon-play',
+    'fs.vscode-projects': 'i-carbon-folder-details',
+    'fs.batch-rename': 'i-carbon-edit',
     'clipboard.read': 'i-carbon-copy',
     'clipboard.write': 'i-carbon-paste',
     'network.local': 'i-carbon-wifi',
@@ -283,17 +301,30 @@ function getPermissionIcon(permissionId: string): string {
     'system.notification': 'i-carbon-notification',
     'system.tray': 'i-carbon-overflow-menu-vertical',
     'system.shortcut': 'i-carbon-keyboard',
+    'system.browser-open': 'i-carbon-launch',
+    'system.orca': 'i-carbon-layers',
+    'system.hosts': 'i-carbon-network-2',
+    'system.actions.basic': 'i-carbon-settings-adjust',
+    'system.actions.advanced': 'i-carbon-power',
+    'system.browser-data': 'i-carbon-bookmark',
+    'system.workspace-scripts': 'i-carbon-terminal',
+    'system.snipaste': 'i-carbon-cut',
     'intelligence.basic': 'i-carbon-bot',
     'intelligence.admin': 'i-carbon-shield',
     'intelligence.agents': 'i-carbon-user-multiple',
     'intelligence.context': 'i-carbon-chat',
+    'intelligence.sessions': 'i-carbon-recently-viewed',
     'storage.plugin': 'i-carbon-data-base',
     'storage.shared': 'i-carbon-share',
     'window.create': 'i-carbon-application',
     'window.capture': 'i-carbon-screen',
+    'window.manage': 'i-carbon-grid',
+    'window.presets': 'i-carbon-workspace',
     'search.root-results': 'i-carbon-search',
     'media.read': 'i-carbon-image',
-    'account.read': 'i-carbon-user-profile'
+    'media.image-tools': 'i-carbon-image-service',
+    'account.read': 'i-carbon-user-profile',
+    'account.cloud-publish': 'i-carbon-cloud-upload'
   }
   return icons[permissionId] || 'i-carbon-checkmark'
 }
