@@ -2536,7 +2536,19 @@
           "total": "Total",
           "totalLatency": "Total latency",
           "ttft": "First token (TTFT)",
-          "model": "Model"
+          "model": "Model",
+          "cardTrigger": "View model & token usage",
+          "sessionTotalTab": "Session total",
+          "currentMessageTab": "Current message",
+          "sessionTokens": "Session tokens",
+          "messageTokens": "Message tokens",
+          "modelCalls": "{count} model calls",
+          "modelCallSingle": "1 model call",
+          "cacheHitRate": "Cache hit rate",
+          "promptTokensLabel": "Prompt Token",
+          "cacheHit": "Cache hit",
+          "cacheWrite": "Cache write",
+          "moreParams": "More parameters"
         },
         "turn": {
           "streaming": "Replying",

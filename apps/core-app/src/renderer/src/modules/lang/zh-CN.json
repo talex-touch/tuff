@@ -2536,7 +2536,19 @@
           "total": "总计",
           "totalLatency": "总耗时",
           "ttft": "首字响应 (TTFT)",
-          "model": "模型"
+          "model": "模型",
+          "cardTrigger": "查看模型与 Token 用量",
+          "sessionTotalTab": "会话总计",
+          "currentMessageTab": "当前消息",
+          "sessionTokens": "会话 Token",
+          "messageTokens": "当前消息 Token",
+          "modelCalls": "{count} 次模型调用",
+          "modelCallSingle": "1 次模型调用",
+          "cacheHitRate": "缓存命中率",
+          "promptTokensLabel": "Prompt Token",
+          "cacheHit": "缓存命中",
+          "cacheWrite": "缓存写入",
+          "moreParams": "更多参数"
         },
         "turn": {
           "streaming": "回复中",

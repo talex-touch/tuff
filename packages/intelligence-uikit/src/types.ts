@@ -177,6 +177,8 @@ export interface TxAiMessageProps {
   showFooter?: boolean;
   /** Latest message in the thread: keeps its turn footer expanded by default. */
   latest?: boolean;
+  /** Aggregated session-level metrics passed to the turn footer card. */
+  sessionMetrics?: TxAiTurnMetrics;
   variant?: 'hybrid' | 'bubble' | 'clean';
   motion?: TxAiMotionPreset;
   openui?: boolean;
@@ -557,6 +559,12 @@ export interface TxAiTurnMetrics {
   completionTokens?: number
   totalTokens?: number
   cacheReadTokens?: number
+  /** Prompt tokens written to prompt cache, when reported. */
+  cacheWriteTokens?: number
+  /** Number of underlying model calls represented by this metrics object. */
+  modelCalls?: number
+  /** Context compactions performed during the turn or session. */
+  compactions?: number
   model?: string
   /** Optional display label when distinct from the raw `model` id. */
   modelLabel?: string
@@ -574,6 +582,8 @@ export interface TxAiMetricMessage { meta?: TxAiTurnMetrics }
 export interface TxAiTurnFooterProps {
   content?: string
   metrics?: TxAiTurnMetrics
+  /** Aggregated metrics across the whole conversation for the "Session total" tab. */
+  sessionMetrics?: TxAiTurnMetrics
   resting?: boolean
   regenerable?: boolean
   speakState?: TxAiSpeakState

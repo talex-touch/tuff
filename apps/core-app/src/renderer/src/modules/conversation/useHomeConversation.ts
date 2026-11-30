@@ -66,6 +66,10 @@ export interface ConversationTurnMeta {
   totalTokens?: number
   /** Prompt tokens the provider served from its cache, when it reported any. */
   cacheReadTokens?: number
+  /** Prompt tokens written to the provider cache, when it reported any. */
+  cacheWriteTokens?: number
+  /** Number of underlying model calls represented by this turn, when reported. */
+  modelCalls?: number
   latencyMs?: number
   ttftMs?: number
   coordinator?: string

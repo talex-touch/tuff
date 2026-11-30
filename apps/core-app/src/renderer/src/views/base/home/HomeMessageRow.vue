@@ -1,6 +1,6 @@
 <script lang="ts" name="HomeMessageRow" setup>
 import { TxAiAssistantTurn, formatTokenCount } from '@talex-touch/intelligence-uikit'
-import type { TxAiSpeakState } from '@talex-touch/intelligence-uikit'
+import type { TxAiSpeakState, TxAiTurnMetrics } from '@talex-touch/intelligence-uikit'
 import type { CodeRunPayload, StreamMarkdownCodePreview } from '@talex-touch/tuffex/stream-markdown'
 import { TxAttachmentTray } from '@talex-touch/tuffex/attachment-tray'
 import { TxContextChunk, type ContextChunk } from '@talex-touch/tuffex/context-cards'
@@ -26,6 +26,8 @@ import { parseQuotedUserMessage } from './user-message-quote'
  */
 const props = defineProps<{
   message: ConversationMessage
+  /** Aggregated conversation metrics for the "Session total" tab in the footer card. */
+  sessionMetrics?: TxAiTurnMetrics
   /** Arrived this render: held invisible until its spring takes over. */
   entering: boolean
   /** The last message of the thread. */
@@ -100,6 +102,7 @@ const turnFooter = computed(() =>
     ? {
         content: props.message.content,
         metrics: turnFooterMetrics.value,
+        sessionMetrics: props.sessionMetrics,
         resting: props.resting,
         regenerable: props.latest && !props.streaming,
         speakState: props.speakState,
