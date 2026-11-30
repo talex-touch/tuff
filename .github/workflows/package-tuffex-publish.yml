@@ -8,11 +8,14 @@ on:
     paths:
       - "packages/tuffex/**"
       - "packages/tuffex-core/**"
+      - "packages/tuffex-react/**"
+      - "packages/tuffex-wc/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "scripts/package-publish.config.mjs"
       - "scripts/validate-publish-manifests.mjs"
       - "scripts/publish-package.mjs"
+      - "scripts/check-package-publish-bump.mjs"
       - ".github/workflows/package-tuffex-publish.yml"
   workflow_dispatch:
 
@@ -59,56 +62,7 @@ jobs:
         id: version_check
         env:
           BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-
-          current_version=$(node -e "const fs=require('fs'); const pkg=JSON.parse(fs.readFileSync('packages/tuffex-core/package.json','utf8')); console.log(pkg.version)")
-          before_sha="${BEFORE_SHA:-}"
-
-          echo "current_version=${current_version}" >> "$GITHUB_OUTPUT"
-
-          if npm view "@talex-touch/tuffex-core@${current_version}" version >/dev/null 2>&1; then
-            npm_has_version=true
-          else
-            npm_has_version=false
-          fi
-          echo "npm_has_version=${npm_has_version}" >> "$GITHUB_OUTPUT"
-
-          # workflow_dispatch has no github.event.before; publish only when the
-          # current version is not yet on npm.
-          if [ -z "${before_sha}" ]; then
-            echo "previous_version=" >> "$GITHUB_OUTPUT"
-            if [ "${npm_has_version}" != "true" ]; then
-              echo "should_publish=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "should_publish=false" >> "$GITHUB_OUTPUT"
-            fi
-            exit 0
-          fi
-
-          if [ "${before_sha}" = "0000000000000000000000000000000000000000" ]; then
-            echo "should_publish=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # A force-push (or any branch rewrite) leaves github.event.before pointing at a
-          # commit that is not in the fetched history. Under `set -e`/pipefail an
-          # unguarded `git show` then fails the whole version check, so a real version
-          # bump in that same push is silently never published. Treat an unreachable
-          # before-sha as "no previous version", matching package-tuff-cli-publish.yml.
-          if git cat-file -e "${before_sha}^{commit}" >/dev/null 2>&1; then
-            previous_version=$(git show "${before_sha}:packages/tuffex-core/package.json" 2>/dev/null | node -e "const fs=require('fs'); const input=fs.readFileSync(0,'utf8'); if(!input){process.exit(0)}; const pkg=JSON.parse(input); console.log(pkg.version)" || true)
-          else
-            echo "Previous commit ${before_sha} is unreachable (force-push?); treating as no previous version."
-            previous_version=""
-          fi
-          echo "previous_version=${previous_version}" >> "$GITHUB_OUTPUT"
-
-          if [ "${current_version}" != "${previous_version}" ] || [ "${npm_has_version}" != "true" ]; then
-            echo "should_publish=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_publish=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: node scripts/check-package-publish-bump.mjs --package-dir "packages/tuffex-core"
 
       - name: Skip publish (version unchanged and already on npm)
         if: steps.version_check.outputs.should_publish != 'true'
@@ -194,56 +148,7 @@ jobs:
         id: version_check
         env:
           BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-
-          current_version=$(node -e "const fs=require('fs'); const pkg=JSON.parse(fs.readFileSync('packages/tuffex/package.json','utf8')); console.log(pkg.version)")
-          before_sha="${BEFORE_SHA:-}"
-
-          echo "current_version=${current_version}" >> "$GITHUB_OUTPUT"
-
-          if npm view "@talex-touch/tuffex@${current_version}" version >/dev/null 2>&1; then
-            npm_has_version=true
-          else
-            npm_has_version=false
-          fi
-          echo "npm_has_version=${npm_has_version}" >> "$GITHUB_OUTPUT"
-
-          # workflow_dispatch has no github.event.before; publish only when the
-          # current version is not yet on npm.
-          if [ -z "${before_sha}" ]; then
-            echo "previous_version=" >> "$GITHUB_OUTPUT"
-            if [ "${npm_has_version}" != "true" ]; then
-              echo "should_publish=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "should_publish=false" >> "$GITHUB_OUTPUT"
-            fi
-            exit 0
-          fi
-
-          if [ "${before_sha}" = "0000000000000000000000000000000000000000" ]; then
-            echo "should_publish=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # A force-push (or any branch rewrite) leaves github.event.before pointing at a
-          # commit that is not in the fetched history. Under `set -e`/pipefail an
-          # unguarded `git show` then fails the whole version check, so a real version
-          # bump in that same push is silently never published. Treat an unreachable
-          # before-sha as "no previous version", matching package-tuff-cli-publish.yml.
-          if git cat-file -e "${before_sha}^{commit}" >/dev/null 2>&1; then
-            previous_version=$(git show "${before_sha}:packages/tuffex/package.json" 2>/dev/null | node -e "const fs=require('fs'); const input=fs.readFileSync(0,'utf8'); if(!input){process.exit(0)}; const pkg=JSON.parse(input); console.log(pkg.version)" || true)
-          else
-            echo "Previous commit ${before_sha} is unreachable (force-push?); treating as no previous version."
-            previous_version=""
-          fi
-          echo "previous_version=${previous_version}" >> "$GITHUB_OUTPUT"
-
-          if [ "${current_version}" != "${previous_version}" ] || [ "${npm_has_version}" != "true" ]; then
-            echo "should_publish=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_publish=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: node scripts/check-package-publish-bump.mjs --package-dir "packages/tuffex"
 
       - name: Skip publish (version unchanged and already on npm)
         if: steps.version_check.outputs.should_publish != 'true'
@@ -339,3 +244,167 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/publish-package.mjs --filter "@talex-touch/tuffex" --skip-git-check --skip-build
+
+  publish-react:
+    name: Publish - tuffex-react
+    needs: [publish-core]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # Required for npm OIDC trusted publishing; see package-tuff-cli-publish.yml.
+      id-token: write
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup PNPM
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check version bump
+        id: version_check
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: node scripts/check-package-publish-bump.mjs --package-dir "packages/tuffex-react"
+
+      - name: Skip publish (version unchanged and already on npm)
+        if: steps.version_check.outputs.should_publish != 'true'
+        run: echo "Tuffex React version unchanged and already published. Skipping publish."
+
+      - name: Build tuffex-core dependency
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/tuffex-core" run build
+
+      - name: Run tuffex-react tests
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/tuffex-react" test
+
+      - name: Lint tuffex-react package
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/tuffex-react" lint
+
+      - name: Type-check tuffex-react package
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/tuffex-react" typecheck
+
+      - name: Build tuffex-react package
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/tuffex-react" run build
+
+      - name: Verify npm token
+        if: steps.version_check.outputs.should_publish == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN}" ]; then
+            echo "NPM_TOKEN is empty; relying on OIDC trusted publishing."
+            exit 0
+          fi
+          if ! npm_user=$(npm whoami 2>&1); then
+            echo "NPM_TOKEN is configured but npm whoami failed: ${npm_user}"
+            exit 1
+          fi
+          echo "Authenticated to npm as ${npm_user}."
+
+      - name: Publish to npm
+        if: steps.version_check.outputs.should_publish == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node scripts/publish-package.mjs --filter "@talex-touch/tuffex-react" --skip-git-check --skip-build --skip-tests
+
+  publish-wc:
+    name: Publish - tuffex-wc
+    needs: [publish-core, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # Required for npm OIDC trusted publishing; see package-tuff-cli-publish.yml.
+      id-token: write
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup PNPM
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check version bump
+        id: version_check
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: node scripts/check-package-publish-bump.mjs --package-dir "packages/tuffex-wc"
+
+      - name: Skip publish (version unchanged and already on npm)
+        if: steps.version_check.outputs.should_publish != 'true'
+        run: echo "Tuffex WC version unchanged and already published. Skipping publish."
+
+      - name: Build tuffex-core dependency
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/tuffex-core" run build
+
+      - name: Run tuffex-wc tests
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/tuffex-wc" test
+
+      - name: Lint tuffex-wc package
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/tuffex-wc" lint
+
+      - name: Type-check tuffex-wc package
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/tuffex-wc" typecheck
+
+      - name: Build tuffex-wc package
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/tuffex-wc" run build
+
+      - name: Verify npm token
+        if: steps.version_check.outputs.should_publish == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN}" ]; then
+            echo "NPM_TOKEN is empty; relying on OIDC trusted publishing."
+            exit 0
+          fi
+          if ! npm_user=$(npm whoami 2>&1); then
+            echo "NPM_TOKEN is configured but npm whoami failed: ${npm_user}"
+            exit 1
+          fi
+          echo "Authenticated to npm as ${npm_user}."
+
+      - name: Publish to npm
+        if: steps.version_check.outputs.should_publish == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node scripts/publish-package.mjs --filter "@talex-touch/tuffex-wc" --skip-git-check --skip-build --skip-tests

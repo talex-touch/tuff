@@ -5,6 +5,26 @@
   "description": "First-class native React 18/19 components for TuffEx sharing --tx-* design tokens and .tx-* styles.",
   "author": "TalexDreamSoul <TalexDreamSoul@gmail.com>",
   "license": "MPL-2.0",
+  "homepage": "https://tuff.tagzxia.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/talex-touch/tuff.git",
+    "directory": "packages/tuffex-react"
+  },
+  "bugs": "https://github.com/talex-touch/tuff/issues",
+  "keywords": [
+    "tuff",
+    "tuffex",
+    "tuffex-react",
+    "talex-touch",
+    "react",
+    "react19",
+    "components",
+    "ui-library"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "sideEffects": [
     "**/*.css",
     "**/*.scss"
@@ -25,10 +45,12 @@
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
+    "README.md",
     "dist"
   ],
   "scripts": {
-    "build": "vite build",
+    "prepublishOnly": "pnpm run build",
+    "build": "pnpm -C ../tuffex-core run build && vite build",
     "dev": "vite build --watch",
     "lint": "eslint --cache --max-warnings=0 --no-warn-ignored .",
     "typecheck": "tsc --noEmit -p tsconfig.json",

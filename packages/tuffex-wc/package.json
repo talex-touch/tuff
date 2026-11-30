@@ -11,6 +11,10 @@
     "url": "git+https://github.com/talex-touch/tuff.git",
     "directory": "packages/tuffex-wc"
   },
+  "bugs": "https://github.com/talex-touch/tuff/issues",
+  "publishConfig": {
+    "access": "public"
+  },
   "keywords": [
     "tuff",
     "tuffex",
@@ -43,7 +47,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "vite build",
+    "prepublishOnly": "pnpm run build",
+    "build": "pnpm -C ../tuffex-core run build && vite build",
     "lint": "eslint --cache --max-warnings=0 --no-warn-ignored .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"

@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
+import {
+  evaluatePublishBump,
+  formatGithubOutputs,
+  ZERO_GIT_SHA,
+} from './check-package-publish-bump.mjs'
 import { REGISTRY_MANIFEST_FIELDS, verifyRegistryManifest } from './publish-package.mjs'
 
 const pkg = { name: '@talex-touch/utils' }
@@ -175,5 +180,105 @@ describe('verifyRegistryManifest', () => {
         `expected ${spec} to be rejected`,
       )
     }
+  })
+})
+
+describe('evaluatePublishBump', () => {
+  const pkgJson = JSON.stringify({ name: '@talex-touch/tuffex-react', version: '0.1.0' })
+
+  it('publishes on manual dispatch when npm version does not exist', () => {
+    const result = evaluatePublishBump({
+      packageDir: 'packages/tuffex-react',
+      beforeSha: '',
+      readFileSync: () => pkgJson,
+      checkNpmVersion: () => false,
+      log: () => {},
+    })
+
+    assert.equal(result.shouldPublish, true)
+    assert.equal(result.npmHasVersion, false)
+    assert.equal(result.reason, 'missing_on_npm_manual_dispatch')
+    assert.match(formatGithubOutputs(result), /should_publish=true/)
+  })
+
+  it('skips on manual dispatch when target version is already on npm', () => {
+    const result = evaluatePublishBump({
+      packageDir: 'packages/tuffex-react',
+      beforeSha: '   ',
+      readFileSync: () => pkgJson,
+      checkNpmVersion: () => true,
+      log: () => {},
+    })
+
+    assert.equal(result.shouldPublish, false)
+    assert.equal(result.npmHasVersion, true)
+    assert.equal(result.reason, 'already_published_manual_dispatch')
+    assert.match(formatGithubOutputs(result), /should_publish=false/)
+  })
+
+  it('publishes on initial push with zero sha', () => {
+    const result = evaluatePublishBump({
+      packageDir: 'packages/tuffex-react',
+      beforeSha: ZERO_GIT_SHA,
+      readFileSync: () => pkgJson,
+      checkNpmVersion: () => false,
+      log: () => {},
+    })
+
+    assert.equal(result.shouldPublish, true)
+    assert.equal(result.reason, 'initial_push')
+  })
+
+  it('skips when version matches previous commit and already exists on npm', () => {
+    const result = evaluatePublishBump({
+      packageDir: 'packages/tuffex-react',
+      beforeSha: 'abc1234',
+      readFileSync: () => pkgJson,
+      checkNpmVersion: () => true,
+      readGitFileAtCommit: () => pkgJson,
+      log: () => {},
+    })
+
+    assert.equal(result.shouldPublish, false)
+    assert.equal(result.previousVersion, '0.1.0')
+    assert.equal(result.reason, 'unchanged_and_published')
+  })
+
+  it('publishes when previous commit had no package or older version', () => {
+    const bumped = evaluatePublishBump({
+      packageDir: 'packages/tuffex-react',
+      beforeSha: 'abc1234',
+      readFileSync: () => pkgJson,
+      checkNpmVersion: () => false,
+      readGitFileAtCommit: () => JSON.stringify({ name: '@talex-touch/tuffex-react', version: '0.0.9' }),
+      log: () => {},
+    })
+    assert.equal(bumped.shouldPublish, true)
+    assert.equal(bumped.reason, 'version_changed')
+
+    const brandNew = evaluatePublishBump({
+      packageDir: 'packages/tuffex-react',
+      beforeSha: 'abc1234',
+      readFileSync: () => pkgJson,
+      checkNpmVersion: () => true,
+      readGitFileAtCommit: () => null,
+      log: () => {},
+    })
+    assert.equal(brandNew.shouldPublish, true)
+    assert.equal(brandNew.previousVersion, '')
+  })
+
+  it('publishes when version is unchanged from previous commit but missing on npm', () => {
+    const result = evaluatePublishBump({
+      packageDir: 'packages/tuffex-react',
+      beforeSha: 'abc1234',
+      readFileSync: () => pkgJson,
+      checkNpmVersion: () => false,
+      readGitFileAtCommit: () => pkgJson,
+      log: () => {},
+    })
+
+    assert.equal(result.shouldPublish, true)
+    assert.equal(result.reason, 'missing_on_npm')
   })
 })

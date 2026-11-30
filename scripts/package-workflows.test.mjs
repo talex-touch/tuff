@@ -147,7 +147,13 @@ const CI_WORKFLOWS = [
   },
   {
     file: 'package-tuffex-ci.yml',
-    paths: ['packages/tuffex/**', 'packages/utils/**'],
+    paths: [
+      'packages/tuffex/**',
+      'packages/tuffex-core/**',
+      'packages/tuffex-react/**',
+      'packages/tuffex-wc/**',
+      'packages/utils/**',
+    ],
   },
   {
     file: 'package-unplugin-ci.yml',
@@ -187,7 +193,37 @@ const PACKAGE_GATES = [
   },
   {
     file: 'package-tuffex-ci.yml',
+    job: 'core',
+    expected: {
+      'run-typecheck': true,
+      'run-lint': true,
+      'run-test': true,
+      'run-build': true,
+    },
+  },
+  {
+    file: 'package-tuffex-ci.yml',
     job: 'ci',
+    expected: {
+      'run-typecheck': true,
+      'run-lint': true,
+      'run-test': true,
+      'run-build': true,
+    },
+  },
+  {
+    file: 'package-tuffex-ci.yml',
+    job: 'react',
+    expected: {
+      'run-typecheck': true,
+      'run-lint': true,
+      'run-test': true,
+      'run-build': true,
+    },
+  },
+  {
+    file: 'package-tuffex-ci.yml',
+    job: 'wc',
     expected: {
       'run-typecheck': true,
       'run-lint': true,
@@ -210,7 +246,13 @@ const PACKAGE_GATES = [
 const PUBLISH_WORKFLOWS = [
   {
     file: 'package-tuffex-publish.yml',
-    paths: ['packages/tuffex/**', 'packages/tuffex-core/**'],
+    paths: [
+      'packages/tuffex/**',
+      'packages/tuffex-core/**',
+      'packages/tuffex-react/**',
+      'packages/tuffex-wc/**',
+      'scripts/check-package-publish-bump.mjs',
+    ],
   },
   {
     file: 'package-utils-publish.yml',
@@ -402,6 +444,51 @@ describe('package publish workflow contracts', () => {
     expect(tuffexPackage?.waitForPackages).toEqual(
       expect.arrayContaining(['@talex-touch/utils', '@talex-touch/tuffex-core']),
     )
+  })
+
+  it.each([
+    {
+      job: 'publish-react',
+      packageName: '@talex-touch/tuffex-react',
+      packageDir: 'packages/tuffex-react',
+      expectedNeeds: ['publish-core'],
+      expectedWaits: ['@talex-touch/tuffex-core'],
+    },
+    {
+      job: 'publish-wc',
+      packageName: '@talex-touch/tuffex-wc',
+      packageDir: 'packages/tuffex-wc',
+      expectedNeeds: ['publish-core', 'publish'],
+      expectedWaits: ['@talex-touch/utils', '@talex-touch/tuffex-core', '@talex-touch/tuffex'],
+    },
+  ])('publishes $packageName in dependency order after full package checks', ({
+    job,
+    packageName,
+    packageDir,
+    expectedNeeds,
+    expectedWaits,
+  }) => {
+    const workflow = readWorkflow('package-tuffex-publish.yml')
+    const publishCommand = `scripts/publish-package.mjs --filter "${packageName}"`
+    const publishStep = runSteps(workflow, job).find(step => step.run.includes(publishCommand))
+    const rawNeeds = workflow.jobs?.[job]?.needs
+    const jobNeeds = Array.isArray(rawNeeds) ? rawNeeds : [rawNeeds].filter(Boolean)
+    const configuredPackage = publishPackages.find(packageInfo => packageInfo.name === packageName)
+
+    for (const need of expectedNeeds) {
+      expect(jobNeeds).toContain(need)
+    }
+    expect(publishStep?.run).toContain('--skip-build')
+    expect(missingPrePublishCommands(workflow, job, publishCommand, [
+      `scripts/check-package-publish-bump.mjs --package-dir "${packageDir}"`,
+      'pnpm -C "packages/tuffex-core" run build',
+      `pnpm -C "${packageDir}" test`,
+      `pnpm -C "${packageDir}" lint`,
+      `pnpm -C "${packageDir}" typecheck`,
+      `pnpm -C "${packageDir}" run build`,
+    ])).toEqual([])
+    expect(configuredPackage?.path).toBe(packageDir)
+    expect(configuredPackage?.waitForPackages).toEqual(expect.arrayContaining(expectedWaits))
   })
 
   it('rejects a publish workflow whose real build gate is missing', () => {
