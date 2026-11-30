@@ -1641,7 +1641,6 @@ export class CliAgentRuntimeHost {
 
       const controller = new AbortController()
       let hasNativeSession = false
-      let sessionClient: CliRuntimeClient
 
       // 1. Try reusing an already-live pooled session for (conversationId, kind).
       const existingPooled = poolKey ? this.pooledSessions.get(poolKey) : undefined
@@ -1663,7 +1662,6 @@ export class CliAgentRuntimeHost {
           existingPooled.lastUsedAt = Date.now()
           pooledEntry = existingPooled
           session = existingPooled.session
-          sessionClient = existingPooled.client
           hasNativeSession = true
           if (!existingPooled.ownsClient) {
             retainedPersistentClient = existingPooled.client
@@ -1697,6 +1695,7 @@ export class CliAgentRuntimeHost {
 
       // 2. No live pooled session -> check persisted native session store for resume, else create fresh.
       if (!session) {
+        let sessionClient: CliRuntimeClient
         let persistedNativeId: string | undefined
         if (shouldPoolSession && !reattachWorktreeId && this.sessionStore && conversationId) {
           const stored = await this.sessionStore.getForConversation(
@@ -1851,7 +1850,7 @@ export class CliAgentRuntimeHost {
             cwd: effectiveCwd,
             driverKey,
             mcpFingerprint,
-            client: sessionClient!,
+            client: sessionClient,
             ownsClient: Boolean(runOwnedClient),
             session,
             nativeSessionId: getSessionNativeId(session),
