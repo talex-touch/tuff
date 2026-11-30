@@ -1,4 +1,6 @@
 import type { TxFormHandle } from '../components/base-b'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act, createRef } from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -838,5 +840,12 @@ describe('pack B SSR renderToString smoke across ALL 33 modules', () => {
       if (id !== 'modal-form' && id !== 'drawer-form' && id !== 'image-preview')
         expect(html.length, `SSR empty for ${id}`).toBeGreaterThan(0)
     }
+  })
+
+  it('package entrypoint directly imports base-b.css so Rollup keeps Pack B styles in dist/style.css', () => {
+    const entry = readFileSync(resolve(__dirname, '../index.ts'), 'utf8')
+    expect(entry).toContain(`import './styles/base-a.css'`)
+    expect(entry).toContain(`import './styles/base-b.css'`)
+    expect(entry).toContain(`import './styles/index.scss'`)
   })
 })
