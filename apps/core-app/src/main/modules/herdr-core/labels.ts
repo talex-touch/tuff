@@ -1,0 +1,5 @@
+export const HERDR_LABEL_CONVERSATION_ID = 'tuff.conversationId'
+export const HERDR_LABEL_PROVIDER = 'tuff.provider'
+export const HERDR_LABEL_CLI_KIND = 'tuff.cliKind'
+export const HERDR_LABEL_NATIVE_SESSION_ID = 'tuff.nativeSessionId'
+export const HERDR_LABEL_BACKEND = 'tuff.backend'

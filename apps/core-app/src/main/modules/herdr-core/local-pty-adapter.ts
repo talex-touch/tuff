@@ -24,7 +24,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildDefaultPtyEnv, ptySessionCore } from '../terminal/pty-session-core'
-import { HERDR_LABEL_BACKEND } from './external-cli-launcher'
+import { HERDR_LABEL_BACKEND } from './labels'
 
 export const LOCAL_PTY_ADDRESS_PREFIX = 'local-pty-'
 const MAX_SCROLLBACK_BYTES = 256 * 1024

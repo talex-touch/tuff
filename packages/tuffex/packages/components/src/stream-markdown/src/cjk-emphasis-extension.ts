@@ -68,10 +68,10 @@ export function cjkEmphasisExtension(): MarkedExtension {
     tokenizer: {
       emStrong(src: string, maskedSrc: string, prevChar = ''): Tokens.Em | Tokens.Strong | false | undefined {
         const openMatch = OPEN_ASTERISKS_RE.exec(src)
-        if (!openMatch) {
+        const openRun = openMatch?.[1]
+        if (!openRun) {
           return false
         }
-        const openRun = openMatch[1]
         const openLen = openRun.length
         const afterOpen = src[openLen] ?? ''
         const openCheck = canOpenCjkAsterisk(prevChar, afterOpen)

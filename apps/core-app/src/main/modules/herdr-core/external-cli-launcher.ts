@@ -7,12 +7,21 @@ import { defineEvent } from '@talex-touch/utils/transport/event/builder'
 import { resolveCliExecutable } from '../ai/providers/cli/cli-executable'
 import { getLocalAiCliProviderDefinition } from '../local-ai-cli/provider-registry'
 import { getMainConfig } from '../storage'
+import {
+  HERDR_LABEL_BACKEND,
+  HERDR_LABEL_CLI_KIND,
+  HERDR_LABEL_CONVERSATION_ID,
+  HERDR_LABEL_NATIVE_SESSION_ID,
+  HERDR_LABEL_PROVIDER
+} from './labels'
 
-export const HERDR_LABEL_CONVERSATION_ID = 'tuff.conversationId'
-export const HERDR_LABEL_PROVIDER = 'tuff.provider'
-export const HERDR_LABEL_CLI_KIND = 'tuff.cliKind'
-export const HERDR_LABEL_NATIVE_SESSION_ID = 'tuff.nativeSessionId'
-export const HERDR_LABEL_BACKEND = 'tuff.backend'
+export {
+  HERDR_LABEL_BACKEND,
+  HERDR_LABEL_CLI_KIND,
+  HERDR_LABEL_CONVERSATION_ID,
+  HERDR_LABEL_NATIVE_SESSION_ID,
+  HERDR_LABEL_PROVIDER
+}
 
 export const HERDR_EXTERNAL_CLI_KINDS = [
   'omp',
