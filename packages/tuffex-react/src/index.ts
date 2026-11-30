@@ -1,4 +1,5 @@
 import './styles/base-a.css'
+import './styles/base-b.css'
 import './styles/index.scss'
 
 export * from './components/base-a'
