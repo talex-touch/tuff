@@ -1,5 +1,7 @@
 import type { TxStreamTextHandle } from '../index'
+import { resolve } from 'node:path'
 import { act, createRef, useState } from 'react'
+import { compile } from 'sass'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createReactiveStreamPacer,
@@ -98,6 +100,7 @@ describe('tier B portal overlays (TxTooltip, TxPopover, TxDialog, TxDrawer, TxSe
     const drawer = document.body.querySelector<HTMLDivElement>('.tx-drawer')!
     expect(drawer.className).toContain('tx-drawer--left')
     expect(drawer.className).toContain('tx-drawer--visible')
+    expect(drawer.hasAttribute('inert')).toBe(false)
     expect(drawer.textContent).toContain('Drawer content')
 
     act(() => {
@@ -105,6 +108,47 @@ describe('tier B portal overlays (TxTooltip, TxPopover, TxDialog, TxDrawer, TxSe
     })
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(drawer.className).not.toContain('tx-drawer--visible')
+    expect(drawer.hasAttribute('inert')).toBe(true)
+  })
+
+  it('txDrawer clears inert before focusing on open and preserves caller inert', () => {
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      return (
+        <>
+          <TxButton onClick={() => setOpen(true)}>Open</TxButton>
+          <TxDrawer open={open} onOpenChange={setOpen} title="Managed">
+            <p>Body</p>
+          </TxDrawer>
+          <TxDrawer defaultOpen inert title="Locked">
+            <p>Inert body</p>
+          </TxDrawer>
+        </>
+      )
+    }
+
+    const { container } = mount(<Harness />)
+    const drawers = document.body.querySelectorAll<HTMLDivElement>('.tx-drawer')
+    const managedDrawer = drawers[0]!
+    const lockedDrawer = drawers[1]!
+
+    expect(managedDrawer.hasAttribute('inert')).toBe(true)
+    expect(lockedDrawer.hasAttribute('inert')).toBe(true)
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button')!.click()
+    })
+    expect(managedDrawer.hasAttribute('inert')).toBe(false)
+    expect(document.activeElement).toBe(managedDrawer)
+    expect(lockedDrawer.hasAttribute('inert')).toBe(true)
+  })
+
+  it('txDrawer compiled CSS keeps visible directional drawers above hidden direction transforms', () => {
+    const { css } = compile(resolve(__dirname, '../styles/index.scss'))
+    for (const dir of ['right', 'left', 'top', 'bottom'] as const) {
+      expect(css).toContain(`.tx-drawer--visible.tx-drawer--${dir} .tx-drawer__panel`)
+      expect(css).toMatch(new RegExp(`\\.tx-drawer--visible\\.tx-drawer--${dir} \\.tx-drawer__panel[^{]*\\{[^}]*transform:\\s*translate3d\\(0,\\s*0,\\s*0\\)`))
+    }
   })
 
   it('txSelect + TxSelectItem support single, multiple, and options-driven selection in portal', () => {

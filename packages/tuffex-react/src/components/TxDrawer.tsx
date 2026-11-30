@@ -71,6 +71,7 @@ export const TxDrawer = forwardRef<HTMLDivElement, TxDrawerProps>((
     onClose,
     className,
     style,
+    inert: callerInert,
     children,
     ...rest
   },
@@ -100,6 +101,19 @@ export const TxDrawer = forwardRef<HTMLDivElement, TxDrawerProps>((
       zIndexRef.current = zIndex ?? allocateZIndex()
     }
   }, [isOpen, zIndex])
+
+  const resolvedInert = Boolean(callerInert || !isOpen)
+
+  // Clear inert before useFocusReturn focuses an opening drawer, while respecting caller inert.
+  useEffect(() => {
+    const el = drawerRef.current
+    if (!el)
+      return
+    if (resolvedInert)
+      el.setAttribute('inert', '')
+    else
+      el.removeAttribute('inert')
+  }, [resolvedInert])
 
   useFocusReturn(isOpen, drawerRef)
 
