@@ -279,3 +279,19 @@
   font-weight: 600;
   color: var(--docs-accent);
 }
+
+/* NeonText: the sign is lit for a dark wall, so it gets one whatever the page theme. */
+.docs-gallery__neon-plate {
+  display: grid;
+  place-items: center;
+  width: min(260px, 100%);
+  height: 96px;
+  border-radius: 14px;
+  background: radial-gradient(120% 100% at 50% 35%, #1b1d27, #0b0c11);
+}
+
+.docs-gallery__neon {
+  font-size: 34px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}

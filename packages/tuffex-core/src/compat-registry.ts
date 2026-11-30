@@ -208,6 +208,7 @@ export const COMPAT_REGISTRY: readonly CompatEntry[] = Object.freeze([
   planned('motion-text', 'pro', 'A'),
   tierD('motion-transition', 'pro', REASON_MOTION_PRIMITIVE),
   ready('nav-bar', 'base', 'B', ['TxNavBar']),
+  planned('neon-text', 'pro', 'A'),
   ready('no-data', 'base', 'A', ['TxNoData']),
   ready('no-selection', 'base', 'A', ['TxNoSelection']),
   ready('number-input', 'base', 'B', ['TxNumberInput']),

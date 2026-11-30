@@ -32,7 +32,7 @@ Tuffex（`@talex-touch/tuffex`）是服务 CoreBox、插件界面与本文档站
 | [理念](/zh) | 安装、设计规则、概念手册与工具 | 27 | 纯文档 |
 | [模板](/zh/template-shell) | 应用框架 / 内容运营 / AI 应用 / 数据与流程 | 25 | 组合现有入口 |
 | [基础套件](/zh/base-suite) | 通用 / 表单 / 布局 / 导航 / 数据展示 / 反馈 / 状态占位 | 100 | `@talex-touch/tuffex/base` |
-| [进阶套件](/zh/pro-suite) | 高级交互 / 材质与光效 / 底层原语 | 27 | `@talex-touch/tuffex/pro` |
+| [进阶套件](/zh/pro-suite) | 高级交互 / 材质与光效 / 底层原语 | 28 | `@talex-touch/tuffex/pro` |
 | [AI 套件](/zh/ai-suite) | 对话 / 智能体 / 推理与生成 / 上下文与洞察 | 36 | `@talex-touch/tuffex/ai` |
 | [数据套件](/zh/data-suite) | 图表 / 可视化 | 12 | `@talex-touch/tuffex/pro` + `/charts` |
 | [流程套件](/zh/flow-suite) | 流程编排 | 1 | `@talex-touch/tuffex/ai` |
@@ -261,6 +261,7 @@ code: |
 - [GradualBlur 渐变模糊](/zh/gradual-blur)
 - [EdgeFadeMask 边缘渐隐遮罩](/zh/edge-fade-mask)
 - [GlowText 扫光](/zh/glow-text)
+- [NeonText 霓虹灯管](/zh/neon-text)
 - [FlowLight 流光底](/zh/flow-light)
 - [ImageGeneration 生图占位](/zh/image-generation)
 - [MetalFx 液态金属](/zh/metal-fx)

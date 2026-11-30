@@ -1,0 +1,120 @@
+---
+title: "NeonText 霓虹灯管"
+description: "霓虹灯管文字，通电闪烁点亮、嗡鸣，指针靠近更亮"
+category: Effects
+status: beta
+since: 0.9.10
+tags: [neon, text, glow, light, animation]
+syncStatus: reviewed
+verified: true
+---
+
+## 用法
+
+### 招牌
+`powered` 控制通断电；`replay()` 让灯管从暗处重新点亮，`ignited` / `extinguished` 在一次切换完成时触发。
+:::TuffDemoWrapper{demo="NeonTextSignDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <div class="plate">
+      <TxNeonText
+        ref="sign"
+        text="通宵营业"
+        color="#ff3d8b"
+        :powered="powered"
+        theme="dark"
+        @ignited="lit = true"
+        @extinguished="lit = false"
+      />
+    </div>
+    <TxButton @click="powered = !powered">通断电</TxButton>
+    <TxButton :disabled="!powered" @click="sign?.replay()">重新点亮</TxButton>
+  </template>
+---
+:::
+
+### 闪烁
+`flicker` 决定点亮后的状态：`none` 常亮不动，`hum` 各灯管轻微起伏，`faulty` 在此基础上偶尔让某根灯管掉电。
+:::TuffDemoWrapper{demo="NeonTextFlickerDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxNeonText text="稳定" flicker="none" theme="dark" />
+    <TxNeonText text="嗡鸣" flicker="hum" theme="dark" />
+    <TxNeonText text="接触不良" flicker="faulty" :faulty-glyphs="faultyGlyphs" theme="dark" />
+  </template>
+---
+:::
+
+### 明暗墙面
+`theme="dark"` 让芯线烧到近白、颜色交给辉光；`theme="light"` 保持灯管本色。指针靠近时，辉光从 `glow` 提到满格。
+:::TuffDemoWrapper{demo="NeonTextWallsDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxNeonText :text="'霓虹\n小馆'" :glow="0.45" ignition="instant" theme="light" />
+    <TxNeonText :text="'霓虹\n小馆'" :glow="0.45" ignition="instant" theme="dark" />
+  </template>
+---
+:::
+
+### 最佳实践
+
+- 用于几个词的短标题或招牌；每个字素都是一根独立灯管。
+- 浅色页面里的深色面板上，设置 `theme="dark"`。
+- 大号招牌或频繁切换的场景优先用 `ignition="fade"`；`stutter` 会让每根灯管闪一两下。
+- `faulty` 只给一两根灯管，`faultyGlyphs` 传固定数组，不要写行内数组。
+- 不要用在按钮或链接上；它只装饰文字，不是控件。
+
+## API 参考
+
+### 属性
+
+| 属性名 | 类型 | 默认值 | 说明 |
+|------|------|---------|------|
+| `text` | `string` | - | 绘制成灯管的文字；`\n` 换行。 |
+| `color` | `string` | `--tx-color-primary` | 灯管颜色，任意 CSS 颜色。 |
+| `powered` | `boolean` | `true` | 通电或断电。 |
+| `ignition` | `'stutter' \| 'fade' \| 'instant'` | `stutter` | 点亮方式；除 `instant` 外，断电时都留一段余辉。 |
+| `flicker` | `'none' \| 'hum' \| 'faulty'` | `hum` | 点亮后的状态：常亮、嗡鸣，或嗡鸣并偶尔掉电。 |
+| `faultyGlyphs` | `number[]` | - | `faulty` 下会掉电的灯管序号；省略时按种子选一根。 |
+| `glow` | `number` | `0.45` | 静止辉光强度，0–1；指针靠近时提到满格。 |
+| `interactive` | `boolean` | `true` | 鼠标或触控笔靠近时让附近灯管更亮。 |
+| `reach` | `number` | `2.5` | 指针影响半径，单位 em。 |
+| `backlight` | `boolean` | `true` | 在文字背后的墙面上投出光晕。 |
+| `theme` | `'auto' \| 'light' \| 'dark'` | `auto` | 招牌所在墙面；`auto` 跟随页面主题。 |
+| `seed` | `number` | `text` 的哈希 | 闪烁节奏的种子；同一种子每次闪法相同。 |
+| `tag` | `string` | `span` | 根元素标签。 |
+| `ariaLabel` | `string` | `text` | 无障碍文本。 |
+
+### 事件
+
+| 事件 | 参数 | 说明 |
+| --- | --- | --- |
+| `ignited` | - | 通电后所有灯管都已点亮。 |
+| `extinguished` | - | 断电后余辉已经消失。 |
+
+### 暴露方法
+
+| 方法 | 说明 |
+| --- | --- |
+| `replay()` | 让灯管从暗处重新点亮；`powered` 为 false 时不做任何事。 |
+
+## 概述
+
+- `stutter` 与 `fade` 在服务端渲染为未点亮，进入视口后才点亮；`instant` 直接渲染为点亮。
+- 切换途中反向切换，会从每根灯管当前的亮度接着走，快速连点不会跳变。
+- 指针只认鼠标和触控笔；触摸时辉光停在 `glow`。
+- 减少动态效果时，每次切换都瞬时完成，`hum` 与 `faulty` 静止；指针仍会提亮辉光，但不带缓动。
+- 高对比度模式去掉辉光与背光，只保留点亮的文字。
+- 读屏软件只读一次 `ariaLabel`（或 `text`）；灯管层 `aria-hidden`，复制招牌也只得到一份文字。
+
+## 技术实现
+
+- 每个字素渲染三层：未点亮的玻璃管、宽 `text-shadow` 辉光、带紧贴阴影的高亮芯线；连写文字会断开渲染。
+- 通断电用 Web Animations API 按种子排程动画点亮层的 `opacity`，测试里校验了 WCAG 闪烁上限；嗡鸣是按灯管错相的 CSS 动画。
+- 指针按距离提亮每根灯管的辉光，帧循环在数值稳定后停止；灯管位置只在尺寸变化时测量，不逐帧测量。
+- 源码：`packages/tuffex/packages/components/src/neon-text/`。
+
+<TuffDocSourceLink />

@@ -1,0 +1,120 @@
+---
+title: "NeonText"
+description: "Text lit as neon tubes that strike on, hum, and brighten near the pointer."
+category: Effects
+status: beta
+since: 0.9.10
+tags: [neon, text, glow, light, animation]
+syncStatus: reviewed
+verified: true
+---
+
+## Usage
+
+### Sign
+`powered` switches the sign; `replay()` strikes it again from dark, and `ignited` / `extinguished` report when a switch has finished.
+:::TuffDemoWrapper{demo="NeonTextSignDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <div class="plate">
+      <TxNeonText
+        ref="sign"
+        text="Open Late"
+        color="#ff3d8b"
+        :powered="powered"
+        theme="dark"
+        @ignited="lit = true"
+        @extinguished="lit = false"
+      />
+    </div>
+    <TxButton @click="powered = !powered">Switch</TxButton>
+    <TxButton :disabled="!powered" @click="sign?.replay()">Replay</TxButton>
+  </template>
+---
+:::
+
+### Flicker
+`flicker` sets what a lit sign does: `none` holds still, `hum` wavers tube by tube, `faulty` also drops a tube out now and then.
+:::TuffDemoWrapper{demo="NeonTextFlickerDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxNeonText text="Steady" flicker="none" theme="dark" />
+    <TxNeonText text="Hum" flicker="hum" theme="dark" />
+    <TxNeonText text="Faulty" flicker="faulty" :faulty-glyphs="faultyGlyphs" theme="dark" />
+  </template>
+---
+:::
+
+### Walls
+`theme="dark"` burns the cores near white and lets the halo carry the colour; `theme="light"` keeps the tubes coloured. The pointer lifts the halo from `glow` to full.
+:::TuffDemoWrapper{demo="NeonTextWallsDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxNeonText :text="'Neon\nDiner'" :glow="0.45" ignition="instant" theme="light" />
+    <TxNeonText :text="'Neon\nDiner'" :glow="0.45" ignition="instant" theme="dark" />
+  </template>
+---
+:::
+
+### Best Practices
+
+- Use it for a short heading or sign of a few words; every grapheme is its own tube.
+- Set `theme="dark"` when the sign sits on a dark panel inside a light page.
+- Prefer `ignition="fade"` for large signs and for signs that switch often; `stutter` blinks each tube once or twice.
+- Keep `faulty` to one or two tubes, and pass `faultyGlyphs` a fixed array rather than an inline one.
+- Don't put it on buttons or links; it decorates text and is not a control.
+
+## API Reference
+
+### Props
+
+| Prop | Type | Default | Description |
+|------|------|---------|------|
+| `text` | `string` | - | Text drawn as tubes; `\n` starts a new line. |
+| `color` | `string` | `--tx-color-primary` | Tube colour, any CSS colour. |
+| `powered` | `boolean` | `true` | Switches the sign on or off. |
+| `ignition` | `'stutter' \| 'fade' \| 'instant'` | `stutter` | How the tubes come on; all but `instant` leave an afterglow when switched off. |
+| `flicker` | `'none' \| 'hum' \| 'faulty'` | `hum` | What a lit sign does: hold still, hum, or hum with tubes that drop out. |
+| `faultyGlyphs` | `number[]` | - | Indices of the tubes that drop out under `faulty`; one seeded pick when omitted. |
+| `glow` | `number` | `0.45` | Resting halo strength, 0–1; the pointer lifts it to full. |
+| `interactive` | `boolean` | `true` | Brightens tubes near a mouse or pen pointer. |
+| `reach` | `number` | `2.5` | How far the pointer reaches, in em. |
+| `backlight` | `boolean` | `true` | Spills light on the wall behind the text. |
+| `theme` | `'auto' \| 'light' \| 'dark'` | `auto` | The wall the sign is lit for; `auto` follows the page theme. |
+| `seed` | `number` | hash of `text` | Seeds the stutter; the same seed strikes the same way. |
+| `tag` | `string` | `span` | Root element. |
+| `ariaLabel` | `string` | `text` | Accessible text. |
+
+### Events
+
+| Event | Payload | Description |
+| --- | --- | --- |
+| `ignited` | - | Every tube has struck after the sign was switched on. |
+| `extinguished` | - | The afterglow has faded after the sign was switched off. |
+
+### Exposed Methods
+
+| Method | Description |
+| --- | --- |
+| `replay()` | Strikes the tubes again from dark; does nothing while `powered` is false. |
+
+## Overview
+
+- `stutter` and `fade` signs render dark on the server and strike once they are on screen; `instant` renders lit.
+- A switch turned round mid-way carries on from where each tube is, so toggling fast never jumps.
+- The pointer only counts for mouse and pen; touch leaves the halo at `glow`.
+- Under reduced motion every switch is instant, and `hum` and `faulty` hold still; the pointer still brightens the halo, without easing.
+- High contrast drops the halo and the backlight and keeps the lit letters.
+- Screen readers read `ariaLabel` (or `text`) once; the tubes are `aria-hidden`, and copying the sign copies the text once.
+
+## Technologies
+
+- Each grapheme renders three layers: unlit glass, a wide `text-shadow` halo, and a bright core with a tight one. Cursive scripts render unjoined.
+- Switching animates the lit layer's `opacity` with the Web Animations API on a seeded schedule; WCAG flash limits are checked in the tests. The hum is a CSS animation, phased per tube.
+- The pointer brightens each tube's halo by its distance on a frame loop that stops once settled; tube positions are measured on resize, not on every frame.
+- Source: `packages/tuffex/packages/components/src/neon-text/`.
+
+<TuffDocSourceLink />

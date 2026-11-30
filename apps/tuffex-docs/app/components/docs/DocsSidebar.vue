@@ -230,6 +230,7 @@ const COMPONENT_ORDER: string[] = [
   '/gradual-blur',
   '/edge-fade-mask',
   '/glow-text',
+  '/neon-text',
   '/flow-light',
   '/image-generation',
   '/metal-fx',

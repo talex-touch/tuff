@@ -1,5 +1,23 @@
 # TouchX UI 更新日志
 
+## [0.9.10] - 2026-11-30
+
+### 📦 组件变动 (Components)
+
+- **新增组件**: `metric-card`, `neon-text`
+- **更新组件**: `chain-of-thought`, `conversation-stream`, `markdown-editor`, `markdown-view`, `stream-element`, `stream-markdown`, `tool-call-card`
+
+### ✨ 组件增强
+
+- 新增 `TxNeonText`（`@talex-touch/tuffex/pro`）：原创霓虹灯管文字，每个字素渲染为玻璃管、宽辉光与高亮芯线三层；`theme="dark"` 时芯线烧至近白、颜色交给辉光，浅色墙面保持灯管本色。提供 `stutter` / `fade` / `instant` 三种通电方式（按种子可复现，断电留余辉）、`none` / `hum` / `faulty` 三种闪烁、鼠标与触控笔靠近增亮、墙面背光、`ignited` / `extinguished` 事件与 `replay()`；减少动态效果时瞬时切换且静止，高对比度下去掉辉光与背光，逐管闪烁频率按 WCAG 2.3.1 校验。
+- 新增 `TxMetricCard`（`@talex-touch/tuffex/pro`）：横向双栏遥测指标卡，将核心数值、基线涨跌胶囊与右侧带标注微图表合为一体。
+- **按住时暂停贴底跟随（`TxConversationStream`）**：指针按下期间暂停流式贴底滚动，抬起 60 ms 后恢复，让 `click` 先落地；在有界滚动区域外展开折叠项（`button[aria-expanded="false"]`）会脱离跟随，新展开的内容停在读者眼前。
+
+### 🐛 组件修复
+
+- **CJK 标点旁的强调语法（`TxStreamMarkdown` / `TxMarkdownView` / `TxMarkdownEditor` / `TxStreamElement` / `TxChainOfThought`）**：新增 `cjkEmphasisExtension`，紧贴中日韩标点的 `*` / `**` 现在能正确渲染为斜体与粗体。
+- **工具调用空结果（`TxToolCallCard`）**：没有结果时总是显示空结果状态，不再只在没有输入时显示。
+
 ## [0.9.9] - 2026-11-29
 
 ### 📦 组件变动 (Components)
