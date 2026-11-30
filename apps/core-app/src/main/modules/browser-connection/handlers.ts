@@ -5,7 +5,7 @@ import type { BrowserConnectionManager } from './manager'
 import type { BrowserBridgeInstaller } from './installer'
 import { BrowserConnectionEvents as events } from '@talex-touch/utils/transport/sdk/domains/browser-connection'
 import { assertBrowserOwner } from '../browser/policy'
-import { TUFF_BROWSER_PARTITION } from '../browser'
+import { TUFF_BROWSER_PARTITION } from '../browser/constants'
 
 export function registerBrowserConnectionHandlers(
   transport: ITuffTransportMain,

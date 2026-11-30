@@ -73,6 +73,7 @@ export const DOMAIN_HIERARCHY: readonly DomainSpec[] = [
       'ai',
       'tool-gateway',
       'mcp-host',
+      'a2a-host',
       'local-ai-cli',
       'conversation',
       'project',

@@ -17,6 +17,7 @@ import {
 import { useMainStorage } from '../storage'
 import { resolveAppConfigBackend } from '../storage/app-config-repository'
 import { BROWSER_WORKSPACE_STORAGE_KEY } from '../storage/main-storage-registry'
+import { TUFF_BROWSER_PARTITION } from './constants'
 import { dispatchBrowserSelectionToCoreBox, resolveBrowserContextMenuLabels } from './context-menu'
 import { registerBrowserHandlers } from './handlers'
 import { isAllowedGuestNavigationUrl } from './policy'
@@ -27,7 +28,7 @@ const browserLog = createLogger('Browser')
 
 // Local-only: intentionally absent from sync's explicit SYNC_STORAGE_KEYS allowlist.
 export { BROWSER_WORKSPACE_STORAGE_KEY } from '../storage/main-storage-registry'
-export const TUFF_BROWSER_PARTITION = 'persist:tuff-browser'
+export { TUFF_BROWSER_PARTITION }
 
 /** A fresh, unprivileged session never inherits application protocols, storage or permissions. */
 export function secureBrowserSession(browserSession: Session): () => void {
