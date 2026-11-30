@@ -35,6 +35,16 @@ export interface UpsertLocalAiCliSessionInput {
   expectedHeadId?: string | null
 }
 
+export interface UpsertConversationExternalCliSessionInput {
+  conversationId: string
+  provider: LocalAiCliProviderId | 'omp' | (string & {})
+  projectRoot: string
+  nativeSessionId: string
+  projectId?: string | null
+  title?: string
+  expectedHeadId?: string | null
+}
+
 export interface UpsertDiscoveredLocalAiCliSessionInput {
   projectId: string
   provider: LocalAiCliProviderId
@@ -50,6 +60,42 @@ export interface LocalAiCliSessionMutation {
   sessionRef: string
   projectId: string | null
   type: 'upsert' | 'forget'
+}
+
+const EXTERNAL_CLI_PROVIDER_ALIASES: Readonly<Record<string, LocalAiCliProviderId>> = {
+  pi: 'pi',
+  'pi-cli': 'pi',
+  pie: 'pi',
+  'pi-coding-agent': 'pi',
+  codex: 'codex',
+  'codex-cli': 'codex',
+  claude: 'claude',
+  'claude-cli': 'claude',
+  'claude-code': 'claude',
+  omp: 'oh-my-pi',
+  'omp-cli': 'oh-my-pi',
+  'oh-my-pi': 'oh-my-pi',
+  antigravity: 'antigravity',
+  'antigravity-cli': 'antigravity',
+  opencode: 'opencode',
+  'opencode-cli': 'opencode',
+  gemini: 'gemini',
+  'gemini-cli': 'gemini',
+  kiro: 'kiro',
+  'kiro-cli': 'kiro',
+  cursor: 'cursor',
+  'cursor-cli': 'cursor',
+  'cursor-agent': 'cursor'
+}
+
+export function normalizeLocalAiCliProviderId(
+  raw: string | null | undefined
+): LocalAiCliProviderId | null {
+  if (typeof raw !== 'string') return null
+  const normalized = raw.trim().toLowerCase()
+  if (!normalized) return null
+  if (isLocalAiCliProviderId(normalized)) return normalized
+  return EXTERNAL_CLI_PROVIDER_ALIASES[normalized] ?? null
 }
 
 const mutationListeners = new Set<(mutation: LocalAiCliSessionMutation) => void>()
@@ -144,61 +190,179 @@ export async function upsertLocalAiCliSession(
   const db = databaseModule.getDb()
   const now = Date.now()
   const title = boundedPromptTitle(input.prompt)
-  const session = await scheduleDbWrite('local-ai-cli-session.upsert', async () => {
-    const [existing] = await db
-      .select()
-      .from(localAiCliSessions)
-      .where(
-        and(
-          eq(localAiCliSessions.provider, input.provider),
-          eq(localAiCliSessions.projectRoot, input.projectRoot),
-          eq(localAiCliSessions.nativeSessionId, input.nativeSessionId)
+  const conversationId = input.conversationId?.trim() || undefined
+  const session = await scheduleDbWrite('local-ai-cli-session.upsert', () =>
+    db.transaction(async (tx) => {
+      const [existingByNative] = await tx
+        .select()
+        .from(localAiCliSessions)
+        .where(
+          and(
+            eq(localAiCliSessions.provider, input.provider),
+            eq(localAiCliSessions.projectRoot, input.projectRoot),
+            eq(localAiCliSessions.nativeSessionId, input.nativeSessionId)
+          )
         )
-      )
 
-    if (existing) {
-      const [updated] = await db
-        .update(localAiCliSessions)
-        .set({
-          conversationId:
-            input.conversationId === undefined ? existing.conversationId : input.conversationId,
+      const existingByConversation = conversationId
+        ? (
+            await tx
+              .select()
+              .from(localAiCliSessions)
+              .where(eq(localAiCliSessions.conversationId, conversationId))
+          )[0]
+        : undefined
+
+      if (existingByNative) {
+        if (existingByConversation && existingByConversation.id !== existingByNative.id) {
+          await tx
+            .update(localAiCliSessions)
+            .set({ conversationId: null, updatedAt: now })
+            .where(eq(localAiCliSessions.id, existingByConversation.id))
+        }
+        const [updated] = await tx
+          .update(localAiCliSessions)
+          .set({
+            conversationId:
+              conversationId === undefined ? existingByNative.conversationId : conversationId,
+            projectId: input.projectId,
+            title: existingByNative.title || title,
+            state: 'available',
+            expectedHeadId:
+              input.expectedHeadId === undefined
+                ? existingByNative.expectedHeadId
+                : input.expectedHeadId,
+            updatedAt: now,
+            lastSeenAt: now
+          })
+          .where(eq(localAiCliSessions.id, existingByNative.id))
+          .returning()
+        if (!updated) throw new Error('LOCAL_AI_CLI_SESSION_WRITE_FAILED')
+        return asStoredSession(updated)
+      }
+
+      if (existingByConversation) {
+        if (existingByConversation.origin === 'discovered') {
+          await tx
+            .update(localAiCliSessions)
+            .set({ conversationId: null, updatedAt: now })
+            .where(eq(localAiCliSessions.id, existingByConversation.id))
+        } else {
+          const [rotated] = await tx
+            .update(localAiCliSessions)
+            .set({
+              projectId: input.projectId,
+              provider: input.provider,
+              projectRoot: input.projectRoot,
+              nativeSessionId: input.nativeSessionId,
+              title: existingByConversation.title || title,
+              state: 'available',
+              expectedHeadId: input.expectedHeadId ?? null,
+              updatedAt: now,
+              lastSeenAt: now
+            })
+            .where(eq(localAiCliSessions.id, existingByConversation.id))
+            .returning()
+          if (!rotated) throw new Error('LOCAL_AI_CLI_SESSION_WRITE_FAILED')
+          return asStoredSession(rotated)
+        }
+      }
+
+      const [created] = await tx
+        .insert(localAiCliSessions)
+        .values({
+          id: randomUUID(),
+          conversationId: conversationId ?? null,
           projectId: input.projectId,
-          title: existing.title || title,
+          provider: input.provider,
+          projectRoot: input.projectRoot,
+          nativeSessionId: input.nativeSessionId,
+          title,
           state: 'available',
-          expectedHeadId:
-            input.expectedHeadId === undefined ? existing.expectedHeadId : input.expectedHeadId,
+          origin: 'tuff',
+          expectedHeadId: input.expectedHeadId ?? null,
+          createdAt: now,
           updatedAt: now,
           lastSeenAt: now
         })
-        .where(eq(localAiCliSessions.id, existing.id))
         .returning()
-      if (!updated) throw new Error('LOCAL_AI_CLI_SESSION_WRITE_FAILED')
-      return asStoredSession(updated)
-    }
-
-    const [created] = await db
-      .insert(localAiCliSessions)
-      .values({
-        id: randomUUID(),
-        conversationId: input.conversationId ?? null,
-        projectId: input.projectId,
-        provider: input.provider,
-        projectRoot: input.projectRoot,
-        nativeSessionId: input.nativeSessionId,
-        title,
-        state: 'available',
-        origin: 'tuff',
-        expectedHeadId: input.expectedHeadId ?? null,
-        createdAt: now,
-        updatedAt: now,
-        lastSeenAt: now
-      })
-      .returning()
-    if (!created) throw new Error('LOCAL_AI_CLI_SESSION_WRITE_FAILED')
-    return asStoredSession(created)
-  })
+      if (!created) throw new Error('LOCAL_AI_CLI_SESSION_WRITE_FAILED')
+      return asStoredSession(created)
+    })
+  )
   publishSessionMutation(session, 'upsert')
   return session
+}
+
+export async function upsertConversationExternalCliSession(
+  input: UpsertConversationExternalCliSessionInput
+): Promise<StoredLocalAiCliSession> {
+  const conversationId = input.conversationId.trim()
+  const projectRoot = input.projectRoot.trim()
+  const nativeSessionId = input.nativeSessionId.trim()
+  if (!conversationId || !projectRoot || !nativeSessionId) {
+    throw new Error('LOCAL_AI_CLI_SESSION_INVALID')
+  }
+  const provider = normalizeLocalAiCliProviderId(input.provider)
+  if (!provider) {
+    throw new Error('LOCAL_AI_CLI_PROVIDER_INVALID')
+  }
+  return await upsertLocalAiCliSession({
+    conversationId,
+    projectId: input.projectId ?? null,
+    provider,
+    projectRoot,
+    nativeSessionId,
+    prompt: input.title ?? '',
+    expectedHeadId: input.expectedHeadId
+  })
+}
+
+export async function getExternalCliSessionForConversation(
+  conversationId: string,
+  provider?: string
+): Promise<StoredLocalAiCliSession | null> {
+  const trimmedId = conversationId.trim()
+  if (!trimmedId) return null
+  const stored = await getLocalAiCliSessionForConversation(trimmedId)
+  if (!stored) return null
+  if (provider !== undefined) {
+    const normalized = normalizeLocalAiCliProviderId(provider)
+    if (!normalized || stored.provider !== normalized) {
+      return null
+    }
+  }
+  return stored
+}
+
+export async function clearExternalCliSessionForConversation(
+  conversationId: string
+): Promise<boolean> {
+  const trimmedId = conversationId.trim()
+  if (!trimmedId) return false
+  const db = databaseModule.getDb()
+  const now = Date.now()
+  const mutated = await scheduleDbWrite('local-ai-cli-session.clear-conversation', () =>
+    db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(localAiCliSessions)
+        .where(eq(localAiCliSessions.conversationId, trimmedId))
+      if (!existing) return null
+      if (existing.origin === 'discovered') {
+        await tx
+          .update(localAiCliSessions)
+          .set({ conversationId: null, updatedAt: now })
+          .where(eq(localAiCliSessions.id, existing.id))
+        return { id: existing.id, projectId: existing.projectId, type: 'upsert' as const }
+      }
+      await tx.delete(localAiCliSessions).where(eq(localAiCliSessions.id, existing.id))
+      return { id: existing.id, projectId: existing.projectId, type: 'forget' as const }
+    })
+  )
+  if (!mutated) return false
+  publishSessionMutation(mutated, mutated.type)
+  return true
 }
 
 export async function upsertDiscoveredLocalAiCliSessions(

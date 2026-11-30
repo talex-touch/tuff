@@ -5,12 +5,15 @@ import type { AiAgentProfile } from '@talex-touch/utils/types/ai-orchestrator'
 import { TxFilterChips } from '@talex-touch/tuffex/filter-chips'
 import { TxSkeleton } from '@talex-touch/tuffex/skeleton'
 import { TxSwitch } from '@talex-touch/tuffex/switch'
-import { computed, onMounted, ref } from 'vue'
+import { computed, inject, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
+  canLaunchProfileInHerdr,
   coordinatorIdOf,
   findCoordinator,
+  HOME_EXTERNAL_CLI_ACTIONS_KEY,
   isCoordinatorSelected,
+  isExternalCliProfile,
   schedulerShortName
 } from './scheduler'
 
@@ -41,9 +44,11 @@ const emit = defineEmits<{
   (event: 'select-agent', profileId: string): void
   (event: 'toggle-profile', profile: AiAgentProfile, enabled: boolean): void
   (event: 'load-profiles'): void
+  (event: 'launch-terminal', profileId: string): void
 }>()
 
 const { t } = useI18n()
+const externalCliActions = inject(HOME_EXTERNAL_CLI_ACTIONS_KEY, null)
 
 const managing = ref(false)
 
@@ -53,6 +58,36 @@ const currentId = computed(() =>
     ? coordinatorId.value
     : (props.profileId ?? coordinatorId.value)
 )
+
+const activeExternalCliProfile = computed<AiAgentProfile | null>(() => {
+  if (props.mode !== 'agent' || !isExternalCliProfile(currentId.value)) return null
+  if (!canLaunchProfileInHerdr(currentId.value)) return null
+  const matched = props.profiles.find((profile) => profile.id === currentId.value)
+  if (matched && !matched.enabled) return null
+  return matched ?? null
+})
+
+const canLaunchActiveInTerminal = computed(
+  () =>
+    props.mode === 'agent' && canLaunchProfileInHerdr(currentId.value) && !profileUnavailable.value
+)
+
+const activeExternalCliName = computed(() => {
+  if (activeExternalCliProfile.value) {
+    return schedulerShortName(activeExternalCliProfile.value.name)
+  }
+  return currentId.value.replace(/^profile:cli:/, '').toUpperCase()
+})
+
+const launchingProfileId = computed(() => externalCliActions?.launchingProfileId.value ?? null)
+
+function launchInTerminal(profileId: string): void {
+  if (!canLaunchProfileInHerdr(profileId) || launchingProfileId.value !== null) return
+  emit('launch-terminal', profileId)
+  if (externalCliActions) {
+    void externalCliActions.launchTerminal(profileId)
+  }
+}
 
 const chips = computed<FilterChipItem[]>(() => {
   const coordinator = findCoordinator(props.profiles)
@@ -151,6 +186,25 @@ onMounted(() => emit('load-profiles'))
           @update:model-value="pick"
         />
         <button
+          v-if="canLaunchActiveInTerminal"
+          class="HomeSchedulerRow-TerminalAction"
+          type="button"
+          data-testid="scheduler-launch-terminal"
+          :disabled="launchingProfileId !== null"
+          :aria-busy="launchingProfileId === currentId || undefined"
+          :aria-label="t('home.externalCli.launchHerdrTerminal', { name: activeExternalCliName })"
+          :title="t('home.externalCli.launchHerdrTerminal', { name: activeExternalCliName })"
+          @click="launchInTerminal(currentId)"
+        >
+          <span
+            :class="
+              launchingProfileId === currentId ? 'i-ri-loader-4-line' : 'i-ri-terminal-box-line'
+            "
+            aria-hidden="true"
+          />
+          <span>{{ t('home.externalCli.launchTerminalShort') }}</span>
+        </button>
+        <button
           class="HomeSchedulerRow-Gear"
           :class="{ 'is-open': managing }"
           type="button"
@@ -180,19 +234,45 @@ onMounted(() => emit('load-profiles'))
         :class="{ 'is-disabled': !profile.enabled }"
       >
         <span class="HomeSchedulerRow-ManageName">{{ profile.name }}</span>
-        <TxSwitch
-          size="small"
-          :model-value="profile.enabled"
-          :disabled="profileSaving !== null && profileSaving !== profile.id"
-          :aria-busy="profileSaving === profile.id || undefined"
-          :aria-label="
-            t(
-              profile.enabled ? 'home.workspace.profile.disable' : 'home.workspace.profile.enable',
-              { name: profile.name }
-            )
-          "
-          @update:model-value="toggleProfile(profile, $event)"
-        />
+        <div class="HomeSchedulerRow-ManageActions">
+          <button
+            v-if="profile.enabled && canLaunchProfileInHerdr(profile.id)"
+            class="HomeSchedulerRow-RowTerminalBtn"
+            type="button"
+            :data-launch-profile-id="profile.id"
+            :disabled="launchingProfileId !== null"
+            :aria-busy="launchingProfileId === profile.id || undefined"
+            :aria-label="
+              t('home.externalCli.launchHerdrTerminal', { name: schedulerShortName(profile.name) })
+            "
+            :title="
+              t('home.externalCli.launchHerdrTerminal', { name: schedulerShortName(profile.name) })
+            "
+            @click="launchInTerminal(profile.id)"
+          >
+            <span
+              :class="
+                launchingProfileId === profile.id ? 'i-ri-loader-4-line' : 'i-ri-terminal-box-line'
+              "
+              aria-hidden="true"
+            />
+          </button>
+          <TxSwitch
+            size="small"
+            :model-value="profile.enabled"
+            :disabled="profileSaving !== null && profileSaving !== profile.id"
+            :aria-busy="profileSaving === profile.id || undefined"
+            :aria-label="
+              t(
+                profile.enabled
+                  ? 'home.workspace.profile.disable'
+                  : 'home.workspace.profile.enable',
+                { name: profile.name }
+              )
+            "
+            @update:model-value="toggleProfile(profile, $event)"
+          />
+        </div>
       </div>
     </div>
 
@@ -309,6 +389,76 @@ onMounted(() => emit('load-profiles'))
   font-size: var(--shell-fs-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.HomeSchedulerRow-ManageActions {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+}
+
+.HomeSchedulerRow-TerminalAction {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+  align-items: center;
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-surface-2);
+  color: var(--shell-text-secondary);
+  font-family: inherit;
+  font-size: var(--shell-fs-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--shell-primary-soft);
+    color: var(--shell-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-primary);
+    outline-offset: -2px;
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+}
+
+.HomeSchedulerRow-RowTerminalBtn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--shell-radius-sm);
+  background: transparent;
+  color: var(--shell-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--shell-primary-soft);
+    color: var(--shell-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-primary);
+    outline-offset: -2px;
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
 }
 
 .HomeSchedulerRow-Error {

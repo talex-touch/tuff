@@ -258,6 +258,7 @@ export const STATIC_COMPONENT_SUITE_MAP: Record<string, DocsSuiteKey> = {
   '/matrix-loader': 'ai',
   '/message-actions': 'ai',
   '/metal-fx': 'pro',
+  '/metric-card': 'data',
   '/miko': 'ai',
   '/modal': 'base',
   '/modal-form': 'base',

@@ -2,6 +2,9 @@ import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { IntelligenceProviderType } from '@talex-touch/utils/types/intelligence'
+import { resolveEffectiveModel } from '@talex-touch/utils/intelligence/model-binding'
+import { planReasoningEffortForSupport } from '@talex-touch/utils/intelligence/reasoning-effort'
 import {
   listClaudeCliModels,
   listCodexCliModels,
@@ -164,10 +167,82 @@ describe('listOmpCliModels', () => {
     const models = listOmpCliModels()
     expect(models).toEqual(['codex/gpt-5.6-sol', 'codex/gpt-5.6-luna', 'cpa/grok-4.5'])
   })
+
+  it('reads thinking.efforts arrays in readOmpCliModelCatalog so max effort is preserved', () => {
+    const ompDir = join(agentDir, 'omp-thinking')
+    process.env.TUFF_OMP_AGENT_DIR = ompDir
+    const { mkdirSync } = require('node:fs')
+    mkdirSync(ompDir, { recursive: true })
+    writeFileSync(
+      join(ompDir, 'models.yml'),
+      [
+        'providers:',
+        '  magpie:',
+        '    models:',
+        '      - id: office/auto/gpt-6.2-astra',
+        '        reasoning: true',
+        '        thinking:',
+        '          efforts:',
+        '            - low',
+        '            - medium',
+        '            - high',
+        '            - xhigh',
+        '            - max',
+        '          mode: effort',
+        '      - id: office/explicit-map',
+        '        reasoning: true',
+        '        thinkingLevelMap:',
+        '          high: high',
+        '          max: null',
+        '        thinking:',
+        '          efforts:',
+        '            - low',
+        '            - max'
+      ].join('\n')
+    )
+    resetCliModelCatalogCache()
+
+    const catalog = readOmpCliModelCatalog()
+    const astraEntry = catalog.get('magpie/office/auto/gpt-6.2-astra')
+    expect(astraEntry).toEqual({
+      reasoning: true,
+      thinkingLevelMap: {
+        low: 'low',
+        medium: 'medium',
+        high: 'high',
+        xhigh: 'xhigh',
+        max: 'max'
+      }
+    })
+    const effective = resolveEffectiveModel(
+      {
+        id: 'omp-cli',
+        type: IntelligenceProviderType.LOCAL,
+        metadata: { origin: 'omp-cli' },
+        models: [{ id: 'magpie/office/auto/gpt-6.2-astra' }]
+      },
+      'magpie/office/auto/gpt-6.2-astra',
+      astraEntry
+    )
+    expect(effective.thinking.levels).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(planReasoningEffortForSupport('max', effective.thinking).decision).toEqual({
+      requested: 'max',
+      applied: 'max',
+      status: 'applied'
+    })
+    // Explicit thinkingLevelMap takes precedence (preserving explicit null disables)
+    expect(catalog.get('magpie/office/explicit-map')).toEqual({
+      reasoning: true,
+      thinkingLevelMap: {
+        high: 'high',
+        max: null
+      }
+    })
+  })
 })
 
 describe('listCodexCliModels', () => {
-  it('reads configured model from config.toml and standard models', () => {
+  it('reads configured model from config.toml and falls back to standard models when model_catalog_json is absent', () => {
     const codexDir = join(agentDir, 'codex')
     process.env.CODEX_HOME = codexDir
     const { mkdirSync } = require('node:fs')
@@ -178,6 +253,75 @@ describe('listCodexCliModels', () => {
     const models = listCodexCliModels()
     expect(models[0]).toBe('gpt-5.5')
     expect(models).toContain('gpt-4o')
+  })
+
+  it('reads model_catalog_json from config.toml when present, omits hardcoded fallback, and refreshes on catalog file change', () => {
+    const codexDir = join(agentDir, 'codex-catalog')
+    process.env.CODEX_HOME = codexDir
+    const { mkdirSync } = require('node:fs')
+    mkdirSync(codexDir, { recursive: true })
+    const catalogPath = join(codexDir, 'custom-models.json')
+    writeFileSync(
+      catalogPath,
+      JSON.stringify({
+        models: [
+          { slug: 'office/codex/gpt-6.2-astra', visibility: 'list', supported_in_api: true },
+          { slug: 'office/codex/gpt-6.2-sol', visibility: 'list', supported_in_api: true },
+          { slug: 'hidden-model', visibility: 'hide', supported_in_api: true },
+          { slug: 'api-disabled-model', visibility: 'list', supported_in_api: false },
+          { id: 'office/codex/id-fallback-model' }
+        ]
+      })
+    )
+    clock += 10
+    utimesSync(catalogPath, clock, clock)
+    writeFileSync(
+      join(codexDir, 'config.toml'),
+      `model = "office/codex/gpt-6.2-astra"\nmodel_catalog_json = "${catalogPath}"\n`
+    )
+    resetCliModelCatalogCache()
+
+    const first = listCodexCliModels()
+    expect(first).toEqual([
+      'office/codex/gpt-6.2-astra',
+      'office/codex/gpt-6.2-sol',
+      'office/codex/id-fallback-model'
+    ])
+    expect(first).not.toContain('gpt-4o')
+    expect(listCodexCliModels()).toBe(first)
+
+    // Updating the referenced catalog file invalidates the cache without touching config.toml
+    writeFileSync(
+      catalogPath,
+      JSON.stringify({
+        models: [{ slug: 'office/codex/gpt-6.3-astra', visibility: 'list', supported_in_api: true }]
+      })
+    )
+    clock += 10
+    utimesSync(catalogPath, clock, clock)
+    expect(listCodexCliModels()).toEqual([
+      'office/codex/gpt-6.2-astra',
+      'office/codex/gpt-6.3-astra'
+    ])
+  })
+
+  it('falls back cleanly to standard Codex models when model_catalog_json is unreadable or corrupt', () => {
+    const codexDir = join(agentDir, 'codex-broken-catalog')
+    process.env.CODEX_HOME = codexDir
+    const { mkdirSync } = require('node:fs')
+    mkdirSync(codexDir, { recursive: true })
+    const brokenPath = join(codexDir, 'broken.json')
+    writeFileSync(brokenPath, `{"apiKey": "${FAKE_KEY}", broken`)
+    writeFileSync(
+      join(codexDir, 'config.toml'),
+      `model = "office/codex/gpt-6.2-astra"\nmodel_catalog_json = "broken.json"\n`
+    )
+    resetCliModelCatalogCache()
+
+    const models = listCodexCliModels()
+    expect(models[0]).toBe('office/codex/gpt-6.2-astra')
+    expect(models).toContain('gpt-4o')
+    expect(mocks.warn.mock.calls.flat().map(String).join('\n')).not.toContain(FAKE_KEY)
   })
 })
 

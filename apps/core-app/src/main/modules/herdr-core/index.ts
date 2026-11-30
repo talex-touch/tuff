@@ -24,8 +24,16 @@ import type { WebContents } from 'electron'
 import type { TalexEvents } from '../../core/eventbus/touch-event'
 import type { PtyOwnerWatch } from '../terminal/pty-session-core'
 import type { DefaultHerdrAcpCapabilityBridgeOptions } from './acp-capability-bridge'
+import type {
+  HerdrLaunchExternalCliRequest,
+  HerdrLaunchExternalCliResult,
+  HerdrNormalizedExternalCliKind
+} from './external-cli-launcher'
+import type { HerdrLocalPtyAdapter } from './local-pty-adapter'
 import type { HerdrAttachedStream } from './runtime-plane'
 import { randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
+import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { StorageList } from '@talex-touch/utils'
 import { normalizeHerdrCoreSettings } from '@talex-touch/utils/common/storage/entity/app-settings'
@@ -35,10 +43,19 @@ import { isBetaFeatureEnabled } from '../../../shared/beta-features'
 import { resolveMainRuntime } from '../../core/runtime-accessor'
 import { createLogger } from '../../utils/logger'
 import { BaseModule } from '../abstract-base-module'
+import { withExecutableDirOnPath } from '../ai/providers/cli/cli-executable'
 import { getMainConfig, subscribeMainConfig } from '../storage'
 import { watchPtyOwner } from '../terminal/pty-session-core'
 import { DefaultHerdrAcpCapabilityBridge } from './acp-capability-bridge'
 import { HerdrNativeSessionProjector } from './content-projector'
+import {
+  buildExternalCliLabels,
+  buildZeroInterferenceCliArgv,
+  getExternalCliLaunchSpec,
+  HERDR_LAUNCH_EXTERNAL_CLI_EVENT,
+  resolveExternalCliExecutablePath
+} from './external-cli-launcher'
+import { HerdrClientError } from './framed-client'
 import {
   getRegisteredHerdrRuntimePlane,
   HerdrRuntimePlane,
@@ -49,8 +66,10 @@ import { HerdrRuntimeStore } from './runtime-store'
 export * from './acp-capability-bridge'
 export * from './binary-manager'
 export * from './content-projector'
+export * from './external-cli-launcher'
 export * from './frame-codec'
 export * from './framed-client'
+export * from './local-pty-adapter'
 export * from './runtime-plane'
 export * from './runtime-store'
 export * from './socket-discovery'
@@ -120,7 +139,9 @@ function mapCloseReason(
 export interface HerdrCoreModuleDeps {
   store?: HerdrRuntimeStore
   plane?: HerdrRuntimePlane
+  localPty?: HerdrLocalPtyAdapter
   projector?: HerdrNativeSessionProjector
+  resolveExternalCliExecutable?: (kind: HerdrNormalizedExternalCliKind) => Promise<string>
   readAppSettings?: () => Partial<AppSetting> | null
   subscribeAppSettings?: (listener: (settings: Partial<AppSetting>) => void) => () => void
   autoConnectOnInit?: boolean
@@ -134,6 +155,9 @@ export class HerdrCoreModule extends BaseModule {
   readonly plane: HerdrRuntimePlane
   readonly projector: HerdrNativeSessionProjector
 
+  private readonly resolveExternalCliExecutable: (
+    kind: HerdrNormalizedExternalCliKind
+  ) => Promise<string>
   private readonly readAppSettings: () => Partial<AppSetting> | null
   private readonly subscribeAppSettings: (
     listener: (settings: Partial<AppSetting>) => void
@@ -155,14 +179,18 @@ export class HerdrCoreModule extends BaseModule {
           herdrLog[level](message, meta ? { meta } : undefined)
         }
       })
-    this.plane = deps.plane ?? new HerdrRuntimePlane(this.store)
+    this.plane =
+      deps.plane ??
+      new HerdrRuntimePlane(this.store, deps.localPty ? { localPty: deps.localPty } : undefined)
     this.projector =
       deps.projector ??
       new HerdrNativeSessionProjector({
-        getSession: (address) => this.store.getSession(address)
+        getSession: (address) => this.plane.getSession(address)
       })
     this.plane.registerContentProjector(this.projector)
     registerHerdrRuntimePlane(this.plane)
+    this.resolveExternalCliExecutable =
+      deps.resolveExternalCliExecutable ?? resolveExternalCliExecutablePath
     this.readAppSettings =
       deps.readAppSettings ??
       (() => {
@@ -207,10 +235,10 @@ export class HerdrCoreModule extends BaseModule {
     )
 
     this.disposers.push(
-      this.store.onSnapshotChanged((snapshot) => {
+      this.plane.onSnapshotChanged((snapshot) => {
         this.broadcastHost(HerdrEvents.push.snapshotChanged, snapshot)
       }),
-      this.store.onSessionUpsert((payload) => {
+      this.plane.onSessionUpsert((payload) => {
         this.broadcastHost(HerdrEvents.push.sessionUpsert, payload)
       })
     )
@@ -235,6 +263,9 @@ export class HerdrCoreModule extends BaseModule {
 
     register(HerdrEvents.terminal.run, (payload: HerdrTerminalRunRequest) =>
       this.plane.terminals.run(payload)
+    )
+    register(HERDR_LAUNCH_EXTERNAL_CLI_EVENT, (payload: HerdrLaunchExternalCliRequest) =>
+      this.launchExternalCliTerminal(payload)
     )
     register(HerdrEvents.terminal.send, (payload: HerdrTerminalSendRequest) =>
       this.plane.terminals.send(payload)
@@ -308,6 +339,125 @@ export class HerdrCoreModule extends BaseModule {
       registerHerdrRuntimePlane(null)
     }
     this.transport = null
+  }
+
+  /**
+   * Launches an external coding-agent CLI with a strictly zero-interference argv.
+   *
+   * Uses `herdr-core` (`plane.terminals.run`) when enabled and connected so sessions
+   * persist across window close and appear in Herdr Pocket; automatically falls back
+   * to the unified local `node-pty` adapter when `herdr-core` is unavailable.
+   */
+  async launchExternalCliTerminal(
+    request: HerdrLaunchExternalCliRequest
+  ): Promise<HerdrLaunchExternalCliResult> {
+    if (!request || typeof request !== 'object') {
+      throw new Error('HERDR_EXTERNAL_CLI_REQUEST_INVALID')
+    }
+    const spec = getExternalCliLaunchSpec(request.kind)
+    const cwd = request.cwd?.trim() || homedir() || process.cwd()
+    const on = request.on?.trim() ? request.on.trim() : null
+    const title = request.title?.trim() || undefined
+    const cols =
+      request.cols !== undefined ? validateTerminalDimension(request.cols, 'cols') : undefined
+    const rows =
+      request.rows !== undefined ? validateTerminalDimension(request.rows, 'rows') : undefined
+
+    const executablePath = on ? spec.command : await this.resolveExternalCliExecutable(spec.kind)
+    const built = buildZeroInterferenceCliArgv({
+      kind: spec.kind,
+      executablePath,
+      nativeSessionId: request.nativeSessionId
+    })
+
+    const snapshot = this.plane.getSnapshot()
+    const canUseHerdr = snapshot.enabled && snapshot.connection === 'connected'
+
+    if (on && !canUseHerdr) {
+      throw new HerdrClientError(
+        'CLIENT_DISCONNECTED',
+        `herdr-core is not connected for remote target ${on}`
+      )
+    }
+
+    if (canUseHerdr) {
+      const labels = buildExternalCliLabels({
+        kind: built.kind,
+        provider: built.provider,
+        backend: 'herdr',
+        conversationId: request.conversationId,
+        nativeSessionId: built.nativeSessionId,
+        label: request.label,
+        extraLabels: request.labels
+      })
+      const env: Record<string, string> = { TERM_PROGRAM: 'Bobcat' }
+      if (!on && path.isAbsolute(built.command)) {
+        const nextEnv = withExecutableDirOnPath(process.env, built.command)
+        if (nextEnv.PATH) {
+          env.PATH = nextEnv.PATH
+        }
+      }
+      try {
+        const session = await this.plane.terminals.run({
+          argv: built.argv,
+          cwd,
+          env,
+          ...(title ? { name: title } : {}),
+          ...(on ? { on } : {}),
+          labels,
+          ...(cols !== undefined ? { cols } : {}),
+          ...(rows !== undefined ? { rows } : {})
+        })
+        return {
+          address: session.address,
+          mode: 'herdr',
+          kind: built.kind,
+          provider: built.provider,
+          cwd: session.cwd || cwd,
+          ...(built.nativeSessionId ? { nativeSessionId: built.nativeSessionId } : {}),
+          session
+        }
+      } catch (error) {
+        const disconnected =
+          error instanceof HerdrClientError && error.code === 'CLIENT_DISCONNECTED'
+        if (on || !disconnected) {
+          throw error
+        }
+        herdrLog.warn(
+          'herdr-core disconnected during external CLI launch; falling back to local PTY',
+          {
+            meta: { kind: built.kind, message: error.message }
+          }
+        )
+      }
+    }
+
+    const fallbackLabels = buildExternalCliLabels({
+      kind: built.kind,
+      provider: built.provider,
+      backend: 'local-pty',
+      conversationId: request.conversationId,
+      nativeSessionId: built.nativeSessionId,
+      label: request.label,
+      extraLabels: request.labels
+    })
+    const session = await this.plane.terminals.runLocalPty({
+      argv: built.argv,
+      cwd,
+      ...(title ? { name: title } : {}),
+      labels: fallbackLabels,
+      ...(cols !== undefined ? { cols } : {}),
+      ...(rows !== undefined ? { rows } : {})
+    })
+    return {
+      address: session.address,
+      mode: 'local-pty',
+      kind: built.kind,
+      provider: built.provider,
+      cwd: session.cwd || cwd,
+      ...(built.nativeSessionId ? { nativeSessionId: built.nativeSessionId } : {}),
+      session
+    }
   }
 
   /**
@@ -428,7 +578,7 @@ export class HerdrCoreModule extends BaseModule {
             }
 
             if (!watcher.signal.aborted) {
-              const session = this.store.getSession(terminalAddress)
+              const session = this.plane.getSession(terminalAddress)
               const mappedReason = mapCloseReason(
                 rawReason,
                 session?.state ?? null,
@@ -661,6 +811,12 @@ export function createHerdrAcpCapabilityBridge(
   options?: Omit<DefaultHerdrAcpCapabilityBridgeOptions, 'plane'>
 ): DefaultHerdrAcpCapabilityBridge | null {
   return herdrCoreModule.createAcpCapabilityBridge(options)
+}
+
+export function launchExternalCliTerminal(
+  request: HerdrLaunchExternalCliRequest
+): Promise<HerdrLaunchExternalCliResult> {
+  return herdrCoreModule.launchExternalCliTerminal(request)
 }
 
 export type { HerdrRuntimeSnapshot, HerdrSessionUpsertPayload }

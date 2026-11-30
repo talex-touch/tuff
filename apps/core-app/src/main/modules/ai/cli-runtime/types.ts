@@ -1,9 +1,13 @@
 import type {
+  AcpClientCapabilities,
+  AcpConfigOption,
   AcpMcpServerConfig,
   AcpPermissionOption,
   AcpPermissionRequestParams,
   AcpPermissionRequestResult,
   AcpPromptContent,
+  AcpSessionModeState,
+  ClaudePermissionMode,
   CliPermissionDecision,
   CliPermissionRequest,
   CliPermissionRiskKind,
@@ -13,11 +17,15 @@ import type {
   CliRuntimeSession,
   CliRuntimeStreamEvent
 } from '@talex-touch/tuff-intelligence'
+import type { LocalAiCliProviderId } from '@talex-touch/utils/transport/events/local-ai-cli'
+import type { WorkspaceExternalCliState } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
+import type { DefaultHerdrAcpCapabilityBridge } from '../../herdr-core/acp-capability-bridge'
 import type { PiWorkspaceAuthority } from '../pi-agent-runtime-host'
 import type {
   PiRuntimeRunEvent,
   PiRuntimeRunRecord,
-  PiRuntimeStartPayload
+  PiRuntimeStartPayload,
+  PiRuntimeUsage
 } from '../pi-agent-runtime-protocol'
 import type {
   GitWorktreeManager,
@@ -28,11 +36,15 @@ import type {
 } from '../worktree'
 
 export type {
+  AcpClientCapabilities,
+  AcpConfigOption,
   AcpMcpServerConfig,
   AcpPermissionOption,
   AcpPermissionRequestParams,
   AcpPermissionRequestResult,
   AcpPromptContent,
+  AcpSessionModeState,
+  ClaudePermissionMode,
   CliPermissionDecision,
   CliPermissionRequest,
   CliPermissionRiskKind,
@@ -45,6 +57,113 @@ export type {
   ReleaseWorktreeResult,
   WorktreeDiffResult,
   WorktreeLease
+}
+
+/** Valid Claude CLI `--permission-mode` values aligned with `@protocol`'s `ClaudeStreamClient`. */
+export type ValidClaudePermissionMode = ClaudePermissionMode | 'auto'
+
+export interface CliAvailableCommand {
+  name: string
+  description?: string
+  input?: { hint?: string }
+  inputHint?: string
+}
+
+export interface CliPlanEntry {
+  content: string
+  priority?: 'high' | 'medium' | 'low' | (string & {})
+  status?: 'pending' | 'in_progress' | 'completed' | (string & {})
+}
+
+export type ExtendedCliRuntimeStreamEvent =
+  | CliRuntimeStreamEvent
+  | { type: 'config_option_update'; configOptions: AcpConfigOption[]; raw?: unknown }
+  | {
+      type: 'current_mode_update'
+      currentModeId: string
+      modes?: AcpSessionModeState
+      raw?: unknown
+    }
+  | { type: 'available_commands_update'; availableCommands: CliAvailableCommand[]; raw?: unknown }
+  | { type: 'plan'; entries: CliPlanEntry[]; raw?: unknown }
+
+export interface ExtendedCliRuntimeSession extends CliRuntimeSession {
+  readonly nativeSessionId?: string
+  readonly supportsSteering?: boolean
+  getConfigOptions?: () => AcpConfigOption[]
+  getModes?: () => AcpSessionModeState | undefined
+  getAvailableCommands?: () => CliAvailableCommand[]
+  setConfigOption?: (configId: string, value: string | boolean) => Promise<AcpConfigOption[]>
+  setMode?: (modeId: string) => Promise<void>
+  setModel?: (model: string) => Promise<void>
+}
+
+export interface ExtendedCliRuntimeClient extends CliRuntimeClient {
+  readonly agentCapabilities?: {
+    loadSession?: boolean
+    [key: string]: unknown
+  }
+  loadSession?: (
+    sessionIdOrOptions:
+      | string
+      | {
+          sessionId: string
+          cwd: string
+          mcpServers?: AcpMcpServerConfig[]
+          model?: string
+          reasoningEffort?: string
+          _meta?: Record<string, unknown>
+        },
+    cwd?: string,
+    mcpServers?: AcpMcpServerConfig[]
+  ) => Promise<CliRuntimeSession>
+}
+
+export interface CliPermissionDecisionWithOption extends CliPermissionDecision {
+  selectedOptionId?: string
+}
+
+export interface CliNativeSessionRecord {
+  conversationId: string
+  provider: LocalAiCliProviderId
+  projectRoot: string
+  nativeSessionId: string
+}
+
+export interface CliNativeSessionStore {
+  getForConversation: (
+    conversationId: string,
+    provider: LocalAiCliProviderId
+  ) => Promise<CliNativeSessionRecord | null>
+  upsertForConversation: (input: {
+    conversationId: string
+    projectId: string | null
+    provider: LocalAiCliProviderId
+    projectRoot: string
+    nativeSessionId: string
+    prompt: string
+  }) => Promise<void>
+}
+
+export interface CliAuditRecord {
+  runId: string
+  kind: CliRuntimeKind
+  protocol: CliRuntimeProtocol
+  provider: string
+  model: string
+  caller: string
+  usage: PiRuntimeUsage
+  latencyMs: number
+  success: boolean
+  errorCode?: string
+}
+
+export interface ClosedCliConversationSession {
+  conversationId: string
+  kind: CliRuntimeKind
+  protocol: CliRuntimeProtocol
+  cwd: string
+  nativeSessionId?: string
 }
 
 export interface CliDriverResolution {
@@ -106,6 +225,11 @@ export interface CliAgentRuntimeHostOptions {
   onEvent?: (event: PiRuntimeRunEvent) => void | Promise<void>
   onRecord?: (runId: string, record: PiRuntimeRunRecord) => void | Promise<void>
   onWorktreeBound?: (runId: string, lease: WorktreeLease) => void | Promise<void>
+  onExternalCliStateChanged?: (
+    conversationId: string,
+    state: WorkspaceExternalCliState | null
+  ) => void
+  onAuditRecord?: (record: CliAuditRecord) => void | Promise<void>
   resolveMcpServers?: (
     payload: PiRuntimeStartPayload,
     workspace?: PiWorkspaceAuthority
@@ -113,7 +237,18 @@ export interface CliAgentRuntimeHostOptions {
   onPermissionRequest?: (
     request: CliPermissionRequest,
     context: CliPermissionRequestContext
-  ) => CliPermissionDecision | Promise<CliPermissionDecision>
+  ) => CliPermissionDecisionWithOption | Promise<CliPermissionDecisionWithOption>
+  resolveHerdrCapabilityBridge?: (
+    payload: PiRuntimeStartPayload,
+    workspace?: PiWorkspaceAuthority,
+    effectiveCwd?: string
+  ) => DefaultHerdrAcpCapabilityBridge | null | Promise<DefaultHerdrAcpCapabilityBridge | null>
+  resolveClaudePermissionMode?: (
+    payload: PiRuntimeStartPayload,
+    workspace?: PiWorkspaceAuthority
+  ) => ValidClaudePermissionMode | undefined | Promise<ValidClaudePermissionMode | undefined>
+  sessionStore?: CliNativeSessionStore | null
+  sessionIdleTtlMs?: number
   sanitizeToolOutput?: (value: unknown) => unknown
   worktreeManager?: GitWorktreeManager
   resolveDriver?: (kind: CliRuntimeKind) => Promise<CliDriverResolution>

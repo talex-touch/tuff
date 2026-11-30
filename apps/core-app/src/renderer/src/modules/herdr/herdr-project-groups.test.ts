@@ -167,4 +167,32 @@ describe('herdr-project-groups', () => {
     const [group] = groupHerdrSessions(sessions)
     expect(pickPrimaryHerdrProjectSession(group!)?.address).toBe('t3')
   })
+
+  it('groups local-pty fallback sessions launched from Home and marks hasLocalPty', () => {
+    const sessions = [
+      makeSession({
+        address: 'local-pty-1',
+        cwd: '/Users/dev/project-a',
+        foregroundCwd: '/Users/dev/project-a',
+        effectiveCwd: '/Users/dev/project-a',
+        projectId: 'proj-a',
+        projectName: 'Project A',
+        appName: 'omp',
+        displayTitle: 'OMP · Project A',
+        labels: {
+          'tuff.backend': 'local-pty',
+          'tuff.provider': 'oh-my-pi',
+          'tuff.conversationId': 'conv-1'
+        }
+      })
+    ]
+
+    const groups = groupHerdrSessions(sessions)
+    expect(groups).toHaveLength(1)
+    expect(groups[0]).toMatchObject({
+      key: 'proj:proj-a',
+      name: 'Project A',
+      hasLocalPty: true
+    })
+  })
 })

@@ -91,7 +91,7 @@ function handlePaste(): void {
     <TagSection v-if="!isUIMode" :box-options="boxOptions" :clipboard-options="clipboardOptions" />
 
     <div class="CoreBox-Configure">
-      <TuffIcon :icon="pinIcon" :alt="t('corebox.pin', '固定 CoreBox')" @click="handleTogglePin" />
+      <TuffIcon :icon="pinIcon" :alt="t('corebox.pin')" @click="handleTogglePin" />
     </div>
   </div>
 </template>

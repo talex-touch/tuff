@@ -192,6 +192,7 @@ export const COMPAT_REGISTRY: readonly CompatEntry[] = Object.freeze([
   planned('matrix-loader', 'ai', 'A'),
   planned('message-actions', 'ai', 'B'),
   planned('metal-fx', 'pro', 'C'),
+  planned('metric-card', 'pro', 'A'),
   planned('miko', 'ai', 'A'),
   ready('modal', 'base', 'B', ['TxModal']),
   ready('modal-form', 'base', 'D', ['TxModalForm'], 'tx-modal-form', NOTE_WC_JSON_SLOTS),

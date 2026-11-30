@@ -46,6 +46,7 @@ const VALID_CLAUDE_PERMISSION_MODES = new Set<ClaudePermissionMode>([
   'plan',
   'acceptEdits',
   'dontAsk',
+  'auto',
 ])
 
 export function serializeClaudeMcpConfig(mcpServers: AcpMcpServerConfig[] = []): {
@@ -81,7 +82,8 @@ export function serializeClaudeMcpConfig(mcpServers: AcpMcpServerConfig[] = []):
 /**
  * Builds `claude` persistent stream-json argv.
  * Always passes `--print` and `--permission-prompt-tool stdio`, omits `--permission-mode`
- * by default, and accepts MCP config ONLY via a mode-0600 file path (never inline token JSON).
+ * by default, never wipes Claude's native system prompt (uses `--append-system-prompt` only
+ * when explicitly passed), and accepts MCP config ONLY via a mode-0600 file path.
  */
 export function buildClaudeStreamArgs(
   options: ClaudeStreamSpawnOptions = {},
@@ -100,14 +102,17 @@ export function buildClaudeStreamArgs(
     '--no-chrome',
   ]
 
-  if (options.model) {
-    args.push('--model', options.model)
+  const model = readNonEmptyString(options.model)
+  if (model) {
+    args.push('--model', model)
   }
-  if (options.reasoningEffort) {
-    args.push('--effort', options.reasoningEffort)
+  const reasoningEffort = readNonEmptyString(options.reasoningEffort)
+  if (reasoningEffort) {
+    args.push('--effort', reasoningEffort)
   }
-  if (options.systemPrompt) {
-    args.push('--system-prompt', options.systemPrompt)
+  const appendSystemPrompt = readNonEmptyString(options.systemPrompt)
+  if (appendSystemPrompt) {
+    args.push('--append-system-prompt', appendSystemPrompt)
   }
   if (mcpConfigPath) {
     args.push('--mcp-config', mcpConfigPath)
@@ -115,8 +120,9 @@ export function buildClaudeStreamArgs(
   if (options.strictMcpConfig) {
     args.push('--strict-mcp-config')
   }
-  if (options.resumeSessionId) {
-    args.push('--resume', options.resumeSessionId)
+  const resumeSessionId = readNonEmptyString(options.resumeSessionId)
+  if (resumeSessionId) {
+    args.push('--resume', resumeSessionId)
   }
   if (options.permissionMode !== undefined) {
     if (!VALID_CLAUDE_PERMISSION_MODES.has(options.permissionMode)) {
@@ -204,11 +210,17 @@ export interface ClaudeStreamClientOptions {
 
 export class ClaudeStreamSession implements CliRuntimeSession {
   readonly protocol = 'claude-stream-json' as const
+  readonly supportsSteering = false
   private _sessionId: string
   private turnInFlight = false
 
   get sessionId(): string {
-    return this._sessionId
+    return this._sessionId || this.client.getSessionId()
+  }
+
+  get nativeSessionId(): string | undefined {
+    const id = this.sessionId.trim()
+    return id || undefined
   }
 
   constructor(
@@ -475,7 +487,7 @@ export class ClaudeStreamSession implements CliRuntimeSession {
 
     const blocks = formatClaudeUserBlocks(content)
     const writePromise = this.client
-      .sendUserMessage(this._sessionId, blocks)
+      .sendUserMessage(this.sessionId, blocks)
       .catch((err) => {
         failStream(err instanceof Error ? err : new Error(String(err)))
       })
@@ -885,7 +897,7 @@ export class ClaudeStreamClient extends EventEmitter implements CliRuntimeClient
   async createSession(options: CliRuntimeSessionOptions): Promise<ClaudeStreamSession> {
     if (this.closed)
       throw new Error(`${this.label} client is closed`)
-    const initialSessionId = options.resumeSessionId || this.sessionId
+    const initialSessionId = readNonEmptyString(options.resumeSessionId) || this.sessionId
     if (initialSessionId && !this.sessionId) {
       this.sessionId = initialSessionId
     }
@@ -943,7 +955,7 @@ export class ClaudeStreamClient extends EventEmitter implements CliRuntimeClient
       const client = new ClaudeStreamClient(proc, {
         onPermission: options.onPermission,
         mcpConfigPath,
-        initialSessionId: options.resumeSessionId,
+        initialSessionId: readNonEmptyString(options.resumeSessionId),
       })
 
       try {

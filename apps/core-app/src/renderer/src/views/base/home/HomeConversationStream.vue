@@ -4,8 +4,9 @@ import type { TxConversationStreamInstance } from '@talex-touch/tuffex/conversat
 import type { CodeRunPayload, StreamMarkdownCodePreview } from '@talex-touch/tuffex/stream-markdown'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
 import type { DictationClip } from './composer/useComposerDictation'
+import { aggregateTurnMetrics } from '@talex-touch/intelligence-uikit/utils'
 import { TxConversationStream } from '@talex-touch/tuffex/conversation-stream'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { VOICE_DRAFT_ID } from './composables/useHomeDictation'
 import HomeVoiceDraft from './composer/HomeVoiceDraft.vue'
 import HomeMessageRail from './HomeMessageRail.vue'
@@ -18,7 +19,7 @@ import HomeMessageRow from './HomeMessageRow.vue'
  * Exposes `stream` so `HomePage` keeps driving `scrollToBottom`, `tweenToBottom` and
  * `scrollToIndex` through the same instance ref.
  */
-defineProps<{
+const props = defineProps<{
   visible: boolean
   conversationId: string | null
   streamItems: ConversationMessage[]
@@ -52,6 +53,7 @@ const emit = defineEmits<{
 }>()
 
 const streamRef = ref<TxConversationStreamInstance | null>(null)
+const sessionMetrics = computed(() => aggregateTurnMetrics(props.messages))
 
 defineExpose({ stream: streamRef })
 </script>
@@ -90,6 +92,7 @@ defineExpose({ stream: streamRef })
         <div v-else class="HomePage-StreamRow">
           <HomeMessageRow
             :message="message"
+            :session-metrics="sessionMetrics"
             :entering="enteringMessages.has(message.id)"
             :latest="index === messages.length - 1"
             :streaming="isStreaming"

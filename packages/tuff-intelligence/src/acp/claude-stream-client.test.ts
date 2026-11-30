@@ -197,7 +197,19 @@ rl.on('line', (line) => {
 `
 
 describe('claudeStreamClient unit & fake-subprocess tests', () => {
-  it('builds valid claude argv with --print, omits --permission-mode by default, and rejects invalid modes', () => {
+  it('builds zero-interference claude argv with --append-system-prompt (never --system-prompt), omits --permission-mode by default, and rejects invalid modes', () => {
+    const defaultArgs = buildClaudeStreamArgs({})
+    expect(defaultArgs).not.toContain('--system-prompt')
+    expect(defaultArgs).not.toContain('--append-system-prompt')
+    expect(defaultArgs).not.toContain('--permission-mode')
+    expect(defaultArgs).not.toContain('--resume')
+
+    // Whitespace-only systemPrompt and resumeSessionId are omitted cleanly
+    const whitespaceArgs = buildClaudeStreamArgs({ systemPrompt: '   ', resumeSessionId: '  ' })
+    expect(whitespaceArgs).not.toContain('--system-prompt')
+    expect(whitespaceArgs).not.toContain('--append-system-prompt')
+    expect(whitespaceArgs).not.toContain('--resume')
+
     const args = buildClaudeStreamArgs({
       model: 'claude-sonnet-4-6',
       reasoningEffort: 'high',
@@ -221,7 +233,7 @@ describe('claudeStreamClient unit & fake-subprocess tests', () => {
       'claude-sonnet-4-6',
       '--effort',
       'high',
-      '--system-prompt',
+      '--append-system-prompt',
       'Be concise',
       '--mcp-config',
       '/tmp/tuff-claude-mcp-test.json',
@@ -229,13 +241,17 @@ describe('claudeStreamClient unit & fake-subprocess tests', () => {
       '--resume',
       'prev-1',
     ])
+    expect(args).not.toContain('--system-prompt')
     expect(args).not.toContain('--permission-mode')
 
-    const withMode = buildClaudeStreamArgs({ permissionMode: 'manual' })
-    expect(withMode).toContain('--permission-mode')
-    expect(withMode).toContain('manual')
+    for (const mode of ['manual', 'plan', 'acceptEdits', 'dontAsk', 'auto'] as const) {
+      const withMode = buildClaudeStreamArgs({ permissionMode: mode })
+      expect(withMode).toContain('--permission-mode')
+      expect(withMode).toContain(mode)
+    }
 
     expect(() => buildClaudeStreamArgs({ permissionMode: 'default' as any })).toThrow(/Unsupported Claude permissionMode/)
+    expect(() => buildClaudeStreamArgs({ permissionMode: 'review' as any })).toThrow(/Unsupported Claude permissionMode/)
     expect(() => buildClaudeStreamArgs({ permissionMode: 'bypassPermissions' as any })).toThrow(/Unsupported Claude permissionMode/)
   })
 
@@ -371,6 +387,8 @@ rl.on('line', () => {
       }
 
       expect(session.sessionId).toBe('claude-sess-77')
+      expect(session.nativeSessionId).toBe('claude-sess-77')
+      expect(session.supportsSteering).toBe(false)
       expect(client.agentInfo).toEqual({ name: 'claude', version: '2.1.330' })
       expect(protocolErrors).toEqual(['non-json log line'])
 
@@ -643,6 +661,38 @@ ${FAKE_CLAUDE_SERVER}
         // drain
       }
     }).rejects.toThrow(/stdout closed before result arrived.*unexpected eof reason/)
+
+    await client.close()
+  })
+
+  it('exposes nativeSessionId immediately from resumeSessionId and from early system/init frames', async () => {
+    const { EventEmitter } = await import('node:events')
+    const { PassThrough } = await import('node:stream')
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    const proc = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr,
+      exitCode: null,
+      signalCode: null,
+      kill: () => true,
+      unref: () => undefined,
+    }) as any
+
+    const client = new ClaudeStreamClient(proc)
+    const session = await client.createSession({ cwd: process.cwd() })
+    expect(session.nativeSessionId).toBeUndefined()
+
+    stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'claude-early-init' })}\n`)
+    await new Promise(resolve => setTimeout(resolve, 15))
+    expect(session.sessionId).toBe('claude-early-init')
+    expect(session.nativeSessionId).toBe('claude-early-init')
+
+    const resumed = await client.createSession({ cwd: process.cwd(), resumeSessionId: '  claude-resumed-9  ' })
+    expect(resumed.sessionId).toBe('claude-resumed-9')
+    expect(resumed.nativeSessionId).toBe('claude-resumed-9')
 
     await client.close()
   })

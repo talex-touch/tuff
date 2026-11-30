@@ -5,6 +5,12 @@ import {
   UpdateProviderType,
   hasNavigator
 } from '@talex-touch/utils'
+import {
+  DEFAULT_APP_LOCALE,
+  normalizeLocale,
+  type ShortLocale,
+  toShortLocale
+} from '@talex-touch/utils/i18n'
 import { appSetting } from '~/modules/storage/app-storage'
 import { createRendererLogger } from '~/utils/renderer-log'
 import { normalizeSupportedUpdateChannel } from './channel'
@@ -68,19 +74,20 @@ interface NexusRelease {
   assets?: NexusReleaseAsset[]
 }
 
-function resolveReleaseLocale(): 'zh' | 'en' {
-  const locale = appSetting?.lang?.locale || (hasNavigator() ? navigator.language : 'en')
-  return locale.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+function resolveReleaseLocale(): ShortLocale {
+  const locale =
+    appSetting?.lang?.locale || (hasNavigator() ? navigator.language : DEFAULT_APP_LOCALE)
+  return toShortLocale(normalizeLocale(locale) ?? DEFAULT_APP_LOCALE)
 }
 
-function resolveReleaseNotes(notes: ReleaseNotes, locale: 'zh' | 'en'): string {
+function resolveReleaseNotes(notes: ReleaseNotes, locale: ShortLocale): string {
   return notes[locale] || notes.en || notes.zh
 }
 
 function resolveReleaseNotesHtml(
   notesHtml: ReleaseNotes | null | undefined,
   notes: ReleaseNotes,
-  locale: 'zh' | 'en'
+  locale: ShortLocale
 ): string {
   if (notesHtml) {
     return notesHtml[locale] || notesHtml.en || notesHtml.zh

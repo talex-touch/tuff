@@ -1,6 +1,9 @@
 import type { ChildProcess } from 'node:child_process'
 import type {
   AcpConfigOption,
+  AcpMcpServerConfig,
+  AcpSessionLoadParams,
+  AcpSessionModeState,
   OmpAcpSpawnOptions,
   OmpSessionCreateOptions,
 } from './types'
@@ -14,8 +17,10 @@ export class OmpAcpSession extends AcpSession {
     sessionId: string,
     client: OmpAcpClient,
     configOptions: AcpConfigOption[] = [],
+    modes?: AcpSessionModeState,
+    supportsSteering?: boolean,
   ) {
-    super(sessionId, client, configOptions)
+    super(sessionId, client, configOptions, modes, supportsSteering)
   }
 }
 
@@ -27,8 +32,31 @@ export class OmpAcpClient extends AcpClient {
   protected override createSessionInstance(
     sessionId: string,
     configOptions: AcpConfigOption[],
+    modes?: AcpSessionModeState,
+    supportsSteering?: boolean,
   ): OmpAcpSession {
-    return new OmpAcpSession(sessionId, this, configOptions)
+    return new OmpAcpSession(sessionId, this, configOptions, modes, supportsSteering)
+  }
+
+  override async loadSession(
+    sessionId: string,
+    cwd: string,
+    mcpServers?: AcpMcpServerConfig[],
+  ): Promise<OmpAcpSession>
+  override async loadSession(
+    options: AcpSessionLoadParams & { model?: string, reasoningEffort?: string },
+  ): Promise<OmpAcpSession>
+  override async loadSession(
+    sessionIdOrOptions:
+      | string
+      | (AcpSessionLoadParams & { model?: string, reasoningEffort?: string }),
+    cwd?: string,
+    mcpServers?: AcpMcpServerConfig[],
+  ): Promise<OmpAcpSession> {
+    if (typeof sessionIdOrOptions === 'string') {
+      return (await super.loadSession(sessionIdOrOptions, cwd || process.cwd(), mcpServers)) as OmpAcpSession
+    }
+    return (await super.loadSession(sessionIdOrOptions)) as OmpAcpSession
   }
 
   override async createSession(options: OmpSessionCreateOptions = {}): Promise<OmpAcpSession> {

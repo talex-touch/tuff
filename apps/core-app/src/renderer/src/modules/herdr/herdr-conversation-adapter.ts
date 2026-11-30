@@ -3,7 +3,8 @@ import type {
   HerdrProjectedConversation,
   HerdrProjectedMessage,
   HerdrProjectedProvider,
-  HerdrProjectedToolCall
+  HerdrProjectedToolCall,
+  HerdrSessionView
 } from '@talex-touch/utils/transport/sdk/domains/herdr'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
 import type { RunStep } from '~/views/base/home/composer/run-status'
@@ -15,20 +16,53 @@ export const HERDR_PUT_MAX_BYTES = 8 * 1024 * 1024
 
 export const HERDR_ATTACHMENT_TOO_LARGE_CODE = 'HERDR_ATTACHMENT_TOO_LARGE'
 
-const PROVIDER_DISPLAY_NAMES: Record<HerdrProjectedProvider, string> = {
+const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   claude: 'Claude Code',
+  'claude-code': 'Claude Code',
+  'claude-cli': 'Claude Code',
   codex: 'Codex',
+  'codex-cli': 'Codex',
   pi: 'Pi',
-  'oh-my-pi': 'Oh-My-Pi'
+  'pi-cli': 'Pi',
+  omp: 'Oh-My-Pi',
+  'omp-cli': 'Oh-My-Pi',
+  'oh-my-pi': 'Oh-My-Pi',
+  opencode: 'OpenCode',
+  'opencode-cli': 'OpenCode',
+  gemini: 'Gemini CLI',
+  'gemini-cli': 'Gemini CLI',
+  kiro: 'Kiro',
+  'kiro-cli': 'Kiro',
+  cursor: 'Cursor',
+  'cursor-cli': 'Cursor',
+  'cursor-agent': 'Cursor'
+}
+
+export function isLocalPtyHerdrSession(
+  session: Partial<Pick<HerdrSessionView, 'address' | 'labels'>> | null | undefined
+): boolean {
+  if (!session) return false
+  if (session.labels?.['tuff.backend'] === 'local-pty') return true
+  return typeof session.address === 'string' && session.address.startsWith('local-pty-')
+}
+
+export function getLinkedHomeConversationId(
+  session: Partial<Pick<HerdrSessionView, 'labels'>> | null | undefined
+): string | null {
+  if (!session?.labels) return null
+  const raw = session.labels['tuff.conversationId'] ?? session.labels.conversationId
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  return trimmed || null
 }
 
 export function formatHerdrProviderLabel(
   provider: HerdrProjectedProvider | string | null | undefined
 ): string {
   if (!provider) return 'Herdr'
-  const key = provider.trim().toLowerCase() as HerdrProjectedProvider
-  if (key in PROVIDER_DISPLAY_NAMES) {
-    return PROVIDER_DISPLAY_NAMES[key]
+  const key = provider.trim().toLowerCase()
+  if (Object.hasOwn(PROVIDER_DISPLAY_NAMES, key)) {
+    return PROVIDER_DISPLAY_NAMES[key]!
   }
   return provider.trim() || 'Herdr'
 }

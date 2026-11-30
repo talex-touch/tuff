@@ -117,10 +117,10 @@ const nexusBaseUrlSaving = ref(false)
 const nexusBaseUrlDescription = computed(() => {
   const source =
     nexusBaseUrlSource.value === 'custom'
-      ? t('settingUser.nexusBaseUrlSourceCustom', '自定义地址')
+      ? t('settingUser.nexusBaseUrlSourceCustom')
       : nexusBaseUrlSource.value === 'stale'
-        ? t('settingUser.nexusBaseUrlSourceStale', '已保存的地址未生效')
-        : t('settingUser.nexusBaseUrlSourceDefault', '运行时服务地址')
+        ? t('settingUser.nexusBaseUrlSourceStale')
+        : t('settingUser.nexusBaseUrlSourceDefault')
   return `${source} · ${runtimeServerDescription.value}`
 })
 
@@ -246,28 +246,19 @@ async function handleLogout() {
 function resolveNexusBaseUrlError(error: NexusBaseUrlSaveError): string {
   switch (error) {
     case 'empty':
-      return t('settingUser.nexusBaseUrlErrorEmpty', '请输入 Nexus 服务地址')
+      return t('settingUser.nexusBaseUrlErrorEmpty')
     case 'invalid-url':
-      return t('settingUser.nexusBaseUrlErrorInvalid', '地址格式无效，请填写完整的 http(s) 地址')
+      return t('settingUser.nexusBaseUrlErrorInvalid')
     case 'unsupported-protocol':
-      return t('settingUser.nexusBaseUrlErrorProtocol', '仅支持 http(s) 协议')
+      return t('settingUser.nexusBaseUrlErrorProtocol')
     case 'insecure-transport':
-      return t(
-        'settingUser.nexusBaseUrlErrorInsecure',
-        '远程地址必须使用 https（http 仅限 localhost/127.0.0.1）'
-      )
+      return t('settingUser.nexusBaseUrlErrorInsecure')
     case 'embedded-credentials':
-      return t(
-        'settingUser.nexusBaseUrlErrorCredentials',
-        '地址中不能包含用户名或密码，请只填写服务地址'
-      )
+      return t('settingUser.nexusBaseUrlErrorCredentials')
     case 'unsupported-path':
-      return t(
-        'settingUser.nexusBaseUrlErrorPath',
-        '地址不能带路径，请填写到域名（含端口），例如 https://tuff.tagzxia.com'
-      )
+      return t('settingUser.nexusBaseUrlErrorPath')
     default:
-      return t('settingUser.nexusBaseUrlErrorSave', '保存失败，请重试')
+      return t('settingUser.nexusBaseUrlErrorSave')
   }
 }
 
@@ -293,24 +284,19 @@ async function applyNexusBaseUrl(input: string | null): Promise<boolean> {
 
     nexusBaseUrlInput.value = result.value
     if (!result.changed) {
-      toast.info(t('settingUser.nexusBaseUrlUnchanged', '当前生效地址未变化'))
+      toast.info(t('settingUser.nexusBaseUrlUnchanged'))
       return true
     }
 
     try {
       await signOut()
     } catch {
-      toast.error(
-        t(
-          'settingUser.nexusBaseUrlSignOutFailed',
-          '地址已更新，但退出登录失败，请手动退出后重新登录'
-        )
-      )
+      toast.error(t('settingUser.nexusBaseUrlSignOutFailed'))
       // The address did land; only the session teardown did not. Keeping the dialog open would
       // invite a second save that changes nothing.
       return true
     }
-    toast.success(t('settingUser.nexusBaseUrlUpdated', '服务地址已更新，请重新登录'))
+    toast.success(t('settingUser.nexusBaseUrlUpdated'))
     return true
   } finally {
     nexusBaseUrlSaving.value = false
@@ -418,7 +404,7 @@ function openProfileEditor() {
 
     <TuffBlockSlot
       v-if="showNexusBaseUrlEditor"
-      :title="t('settingUser.nexusBaseUrlTitle', 'Nexus 服务地址')"
+      :title="t('settingUser.nexusBaseUrlTitle')"
       :description="nexusBaseUrlDescription"
       default-icon="i-carbon-network-4"
       active-icon="i-carbon-network-4"
@@ -429,7 +415,7 @@ function openProfileEditor() {
         data-testid="nexus-base-url-edit"
         @click="openNexusBaseUrlDialog"
       >
-        {{ t('settingUser.nexusBaseUrlEdit', '修改') }}
+        {{ t('settingUser.nexusBaseUrlEdit') }}
       </TxButton>
     </TuffBlockSlot>
   </TuffGroupBlock>
@@ -517,7 +503,7 @@ function openProfileEditor() {
   <TModal
     v-if="showNexusBaseUrlEditor"
     v-model="nexusBaseUrlDialogVisible"
-    :title="t('settingUser.nexusBaseUrlTitle', 'Nexus 服务地址')"
+    :title="t('settingUser.nexusBaseUrlTitle')"
     :close-label="t('common.close')"
   >
     <div class="nexus-endpoint">
@@ -528,17 +514,10 @@ function openProfileEditor() {
         :placeholder="t('settingUser.nexusBaseUrlPlaceholder', 'https://tuff.tagzxia.com')"
       />
       <p class="nexus-endpoint__hint">
-        {{
-          t(
-            'settingUser.nexusBaseUrlEnvHint',
-            '构建期环境变量 TUFF_NEXUS_BASE_URL 优先级最高，存在时会覆盖此处设置。'
-          )
-        }}
+        {{ t('settingUser.nexusBaseUrlEnvHint') }}
       </p>
       <p v-if="nexusBaseUrlSource === 'stale'" class="nexus-endpoint__warning">
-        {{
-          t('settingUser.nexusBaseUrlStaleHint', '已保存的地址当前未生效，请重新保存或恢复默认。')
-        }}
+        {{ t('settingUser.nexusBaseUrlStaleHint') }}
       </p>
     </div>
     <template #footer>
@@ -555,7 +534,7 @@ function openProfileEditor() {
         :disabled="nexusBaseUrlSaving"
         @click="submitNexusBaseUrl(null)"
       >
-        {{ t('settingUser.nexusBaseUrlReset', '恢复默认') }}
+        {{ t('settingUser.nexusBaseUrlReset') }}
       </TxButton>
       <TxButton
         variant="flat"
@@ -565,7 +544,7 @@ function openProfileEditor() {
         :disabled="nexusBaseUrlSaving"
         @click="submitNexusBaseUrl(nexusBaseUrlInput)"
       >
-        {{ t('settingUser.nexusBaseUrlSave', '保存') }}
+        {{ t('settingUser.nexusBaseUrlSave') }}
       </TxButton>
     </template>
   </TModal>

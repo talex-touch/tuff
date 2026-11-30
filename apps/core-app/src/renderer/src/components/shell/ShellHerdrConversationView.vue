@@ -9,6 +9,7 @@ import { TxButton } from '@talex-touch/tuffex/button'
 import { TxContextChunk, type ContextChunk } from '@talex-touch/tuffex/context-cards'
 import { TxRowSkeleton } from '@talex-touch/tuffex/skeleton'
 import { TxStreamMarkdown } from '@talex-touch/tuffex/stream-markdown'
+import { normalizeLocale } from '@talex-touch/utils/i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -62,9 +63,7 @@ function resolveUserQuote(
 ): { parsed: ParsedQuotedUserMessage; chunk: ContextChunk } | null {
   const parsed = parseQuotedUserMessage(text)
   if (!parsed) return null
-  const isZh = String(locale?.value ?? '')
-    .toLowerCase()
-    .startsWith('zh')
+  const isZh = normalizeLocale(String(locale?.value ?? '')) === 'zh-CN'
   return {
     parsed,
     chunk: {

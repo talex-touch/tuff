@@ -328,7 +328,7 @@ export function useFileLinkClick(options: FileLinkClickOptions) {
         return
       }
     } catch {
-      toast.error(t('home.preview.openFailed') || '无法使用系统工具打开该文件')
+      toast.error(t('home.preview.openFailed'))
     }
   }
 
@@ -344,7 +344,7 @@ export function useFileLinkClick(options: FileLinkClickOptions) {
         return
       }
     } catch {
-      toast.error(t('home.preview.openFailed') || '打开链接失败')
+      toast.error(t('home.preview.openFailed'))
     }
   }
 
@@ -450,8 +450,8 @@ export function useFileLinkClick(options: FileLinkClickOptions) {
   let hoveredEl: HTMLElement | null = null
 
   function defaultLinkTooltip(targetLabel: string): string {
-    const primary = t('home.fileLink.clickTitle') || '点击在右侧边栏打开'
-    const secondary = t('home.fileLink.optCmdClickTitle') || '⌥⌘ 点击在内置浏览器打开'
+    const primary = t('home.fileLink.clickTitle')
+    const secondary = t('home.fileLink.optCmdClickTitle')
     return `${primary} · ${secondary}: ${targetLabel}`
   }
 
@@ -480,20 +480,11 @@ export function useFileLinkClick(options: FileLinkClickOptions) {
       hoveredEl = el
       el.classList.add('is-command-path-clickable')
       if (isBrowserOpenModifier(event)) {
-        el.setAttribute(
-          'title',
-          `${t('home.fileLink.optCmdClickTitle') || '⌥⌘ 点击在内置浏览器打开'}: ${label}`
-        )
+        el.setAttribute('title', `${t('home.fileLink.optCmdClickTitle')}: ${label}`)
       } else if (isExternalOpenModifier(event)) {
-        el.setAttribute(
-          'title',
-          `${t('home.fileLink.shiftCmdClickTitle') || '⇧⌘ 点击用系统工具打开'}: ${label}`
-        )
+        el.setAttribute('title', `${t('home.fileLink.shiftCmdClickTitle')}: ${label}`)
       } else {
-        el.setAttribute(
-          'title',
-          `${t('home.fileLink.clickTitle') || '点击在右侧边栏打开'}: ${label}`
-        )
+        el.setAttribute('title', `${t('home.fileLink.clickTitle')}: ${label}`)
       }
     } else {
       clearHoverState()

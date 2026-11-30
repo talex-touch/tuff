@@ -746,10 +746,83 @@ describe('AiCliOrchestrator multi-CLI runtime wiring & invariants', () => {
     )
   })
 
-  describe('shared tuff-host MCP injection and fail-closed permission gate', () => {
-    it('bridges tuff-host MCP and toolGatewayModule.requestConfirmation for Codex & Claude', async () => {
+  describe('zero-interference boundary, opt-in tuff-host MCP injection, and fail-closed permission gate', () => {
+    it('skips importedSystemPrompt, OpenUI, TDS, and profile.systemPrompt for external CLIs while keeping them on default-pi', async () => {
+      const { aiImportedConfigRuntime } = await import('./ai-imported-config-runtime')
+      const buildSystemPromptSpy = vi
+        .mocked(aiImportedConfigRuntime.buildSystemPrompt)
+        .mockResolvedValue('IMPORTED_TUFF_INSTRUCTIONS')
+
+      const capturedPrompts: string[] = []
+      const capturedCodexSessionOpts: Array<Record<string, unknown>> = []
+      codexSpawnSpy.mockImplementation(async () => ({
+        protocol: 'codex-app-server',
+        agentInfo: { name: 'codex', version: '1.0.0' },
+        isClosed: vi.fn(() => false),
+        stderrTail: vi.fn(() => ''),
+        on: vi.fn(),
+        close: vi.fn(async () => undefined),
+        createSession: vi.fn(async (opts: Record<string, unknown>) => {
+          capturedCodexSessionOpts.push(opts)
+          return {
+            sessionId: 'codex-zero-int-1',
+            protocol: 'codex-app-server',
+            promptStream: async function* (prompt: unknown) {
+              capturedPrompts.push(typeof prompt === 'string' ? prompt : JSON.stringify(prompt))
+              yield { type: 'delta' as const, text: 'clean-codex' }
+            },
+            cancel: vi.fn(async () => undefined),
+            close: vi.fn(async () => undefined)
+          }
+        })
+      }))
+
+      // External CLI workspace run (even with design/UI objective) gets ZERO Tuff prompt injection
+      const extRun = await orchestrator.executeWorkspace(
+        { objective: 'Design a dashboard UI mockup', profileId: CODEX_CLI_PROFILE_ID },
+        {
+          conversationId: 'conv-zero-int-codex',
+          turnId: 'turn-1',
+          projectId: null,
+          history: [],
+          assertAuthority: async () => undefined
+        }
+      )
+      expect(extRun.status).toBe('completed')
+      expect(buildSystemPromptSpy).not.toHaveBeenCalled()
+      expect(capturedCodexSessionOpts[0]?.systemPrompt).toBeUndefined()
+      expect(capturedPrompts[0]).toBe('Design a dashboard UI mockup')
+
+      // Built-in default-pi STILL receives Tuff systemPrompt + importedSystemPrompt + OpenUI
+      const piRun = await orchestrator.executeWorkspace(
+        { objective: 'Design a dashboard UI mockup', profileId: 'default-pi' },
+        {
+          conversationId: 'conv-pi-enhanced',
+          turnId: 'turn-1',
+          projectId: null,
+          history: [],
+          assertAuthority: async () => undefined
+        }
+      )
+      expect(piRun.status).toBe('completed')
+      expect(buildSystemPromptSpy).toHaveBeenCalledTimes(1)
+      const piPayload = mocks.piExecute.mock.calls[0]?.[0] as PiRuntimeStartPayload
+      expect(piPayload.profile.systemPrompt).toContain('IMPORTED_TUFF_INSTRUCTIONS')
+      expect(piPayload.profile.systemPrompt).toContain('System prompt for default-pi')
+    })
+
+    it('omits tuff-host MCP by default, bridges it only on bridgeTuffMcp=true, and gates toolGatewayModule.requestConfirmation for Codex & Claude', async () => {
       mocks.activeMcpServer = { url: 'http://127.0.0.1:44999/mcp', token: 'tok-multi-secret' }
 
+      // 1. Default run without bridgeTuffMcp -> zero forced MCP injection
+      const defaultCodex = await orchestrator.execute({
+        objective: 'Default zero-interference codex run',
+        profileId: CODEX_CLI_PROFILE_ID
+      })
+      expect(defaultCodex.status).toBe('completed')
+      expect(codexMcpCaptured).toBeUndefined()
+
+      // 2. Explicit opt-in with bridgeTuffMcp: true -> bridges tuff-host MCP
       let releaseCodex: (() => void) | undefined
       codexStreamImpl = async function* () {
         await new Promise<void>((resolve) => {
@@ -760,7 +833,8 @@ describe('AiCliOrchestrator multi-CLI runtime wiring & invariants', () => {
 
       const codexRun = orchestrator.execute({
         objective: 'Codex with gate',
-        profileId: CODEX_CLI_PROFILE_ID
+        profileId: CODEX_CLI_PROFILE_ID,
+        metadata: { bridgeTuffMcp: true }
       })
       await new Promise((r) => setTimeout(r, 20))
 
@@ -812,7 +886,7 @@ describe('AiCliOrchestrator multi-CLI runtime wiring & invariants', () => {
       releaseCodex?.()
       await expect(codexRun).resolves.toMatchObject({ status: 'completed', output: 'codex-ok' })
 
-      // Claude stream-json receives tuff-host MCP and respects full mode per call
+      // Claude stream-json receives tuff-host MCP only when bridgeTuffMcp=true and respects full mode per call
       let releaseClaude: (() => void) | undefined
       claudeStreamImpl = async function* () {
         await new Promise<void>((resolve) => {
@@ -823,7 +897,8 @@ describe('AiCliOrchestrator multi-CLI runtime wiring & invariants', () => {
 
       const claudeRun = orchestrator.execute({
         objective: 'Claude with gate',
-        profileId: CLAUDE_CLI_PROFILE_ID
+        profileId: CLAUDE_CLI_PROFILE_ID,
+        metadata: { bridgeTuffMcp: true }
       })
       await new Promise((r) => setTimeout(r, 20))
 

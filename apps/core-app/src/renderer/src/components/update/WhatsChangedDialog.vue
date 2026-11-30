@@ -4,6 +4,7 @@ import { TxButton } from '@talex-touch/tuffex/button'
 import { TxCollapse, TxCollapseItem } from '@talex-touch/tuffex/collapse'
 import { TxModal } from '@talex-touch/tuffex/modal'
 import { TxTag } from '@talex-touch/tuffex/tag'
+import { normalizeLocale } from '@talex-touch/utils/i18n'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useReleaseNotesRuntime } from '~/modules/hooks/useReleaseNotesRuntime'
@@ -14,7 +15,7 @@ const expandedVersions = ref<string[]>([])
 const busy = ref(false)
 
 const title = computed(() => t('releaseNotes.title'))
-const isChinese = computed(() => locale.value.toLowerCase().startsWith('zh'))
+const isChinese = computed(() => normalizeLocale(locale.value) === 'zh-CN')
 
 watch(
   [dialogVisible, dialogEntries],

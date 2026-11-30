@@ -218,13 +218,13 @@ export function useDetach(options: UseDetachOptions) {
               detachLog.warn('Failed to persist widget payload:', error)
             })
         }
-        toast.success(t('corebox.detached', '已分离到独立窗口'))
+        toast.success(t('corebox.detached'))
       } else {
         throw new Error(response?.error?.message || 'Failed')
       }
     } catch (error) {
       detachLog.error('Failed:', error)
-      toast.error(t('corebox.detachFailed', '分离失败'))
+      toast.error(t('corebox.detachFailed'))
     }
   }
 
@@ -237,13 +237,13 @@ export function useDetach(options: UseDetachOptions) {
         await deactivateProvider(activation.id).catch((error) => {
           detachLog.warn('Detached UI view, but failed to deactivate provider:', error)
         })
-        toast.success(t('corebox.detached', '已分离到独立窗口'))
+        toast.success(t('corebox.detached'))
       } else {
         throw new Error(response?.error?.message || 'Failed')
       }
     } catch (error) {
       detachLog.error('Failed:', error)
-      toast.error(t('corebox.detachFailed', '分离失败'))
+      toast.error(t('corebox.detachFailed'))
     }
   }
 
@@ -312,7 +312,7 @@ export function useDetach(options: UseDetachOptions) {
         options: { preferredTarget: targetId, skipSelector: true, consentToken, confirmationToken }
       })
       if (response?.success) {
-        showCoreBoxFooterFeedback(t('corebox.flowSent', '已发送到目标插件'))
+        showCoreBoxFooterFeedback(t('corebox.flowSent'))
       } else {
         const permissionMessage = getFlowPermissionMessage(response?.error, t)
         if (permissionMessage) {
@@ -323,7 +323,7 @@ export function useDetach(options: UseDetachOptions) {
       }
     } catch (error) {
       detachLog.error('Flow failed:', error)
-      showCoreBoxFooterFeedback(t('corebox.flowFailed', '流转失败'), 'error')
+      showCoreBoxFooterFeedback(t('corebox.flowFailed'), 'error')
     }
   }
 

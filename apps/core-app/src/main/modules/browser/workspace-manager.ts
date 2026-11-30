@@ -6,8 +6,10 @@ import type {
   BrowserWorkspaceState
 } from '@talex-touch/utils/transport/sdk/domains/browser'
 import type { BrowserWindow, Input, WebContentsView } from 'electron'
+import type { BrowserGuestContextMenuOptions } from './context-menu'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { attachBrowserGuestContextMenu } from './context-menu'
 import {
   clampBrowserViewport,
   isAllowedBrowserUrl,
@@ -35,6 +37,7 @@ export interface BrowserWorkspaceDependencies {
   notify: (state: BrowserWorkspaceState) => void
   notifySnapshot?: (tabId: string, snapshot: string) => void
   focusAddress?: () => void
+  contextMenu?: BrowserGuestContextMenuOptions
   now?: () => number
   /** Maximum live background/foreground WebContentsView guests retained at once. */
   maxWarmGuests?: number
@@ -601,6 +604,16 @@ export class BrowserWorkspaceManager {
       block(event, event.url)
     )
     on('will-attach-webview', (event: { preventDefault: () => void }) => event.preventDefault())
+    if (this.deps.contextMenu) {
+      guest.disposers.push(
+        attachBrowserGuestContextMenu({
+          webContents: wc,
+          owner: this.deps.owner,
+          isCurrent: current,
+          ...this.deps.contextMenu
+        })
+      )
+    }
     wc.setWindowOpenHandler(({ url }) => {
       if (current() && isAllowedGuestNavigationUrl(url))
         void this.createTab(url).catch(() => {

@@ -117,12 +117,12 @@ async function handleDebug(): Promise<void> {
       <button
         type="button"
         class="control-btn"
-        :title="t('corebox.opacity', '透明度')"
+        :title="t('corebox.opacity')"
         @click="handleOpacity"
       >
         <TuffIcon
           :icon="{ type: 'class', value: opacityIcon }"
-          :alt="t('corebox.opacity', '透明度')"
+          :alt="t('corebox.opacity')"
           :size="18"
         />
       </button>
@@ -130,12 +130,12 @@ async function handleDebug(): Promise<void> {
         v-if="isAppDev"
         type="button"
         class="control-btn"
-        :title="t('corebox.debug', '调试')"
+        :title="t('corebox.debug')"
         @click="handleDebug"
       >
         <TuffIcon
           :icon="{ type: 'class', value: 'i-carbon-debug' }"
-          :alt="t('corebox.debug', '调试')"
+          :alt="t('corebox.debug')"
           :size="18"
         />
       </button>
@@ -143,12 +143,12 @@ async function handleDebug(): Promise<void> {
         type="button"
         class="control-btn"
         :class="{ active: pinned }"
-        :title="t('corebox.alwaysOnTop', '置顶')"
+        :title="t('corebox.alwaysOnTop')"
         @click="handlePin"
       >
         <TuffIcon
           :icon="{ type: 'class', value: pinned ? 'i-ri-pushpin-2-line' : 'i-ri-pushpin-2-fill' }"
-          :alt="t('corebox.alwaysOnTop', '置顶')"
+          :alt="t('corebox.alwaysOnTop')"
           :size="18"
         />
       </button>

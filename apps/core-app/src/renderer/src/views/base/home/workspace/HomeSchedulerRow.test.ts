@@ -6,9 +6,19 @@
  */
 import type { AiAgentProfile } from '@talex-touch/utils/types/ai-orchestrator'
 import { mount } from '@vue/test-utils'
+import { ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import HomeSchedulerRow from './HomeSchedulerRow.vue'
-import { schedulerShortName, selectedSchedulerName } from './scheduler'
+import {
+  canLaunchProfileInHerdr,
+  cliProviderIdForProfile,
+  formatChannelProtocolLabel,
+  herdrLaunchKindForProfile,
+  HOME_EXTERNAL_CLI_ACTIONS_KEY,
+  isExternalCliProfile,
+  schedulerShortName,
+  selectedSchedulerName
+} from './scheduler'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 
@@ -90,6 +100,70 @@ describe('HomeSchedulerRow', () => {
     expect(wrapper.find('.HomeSchedulerRow-Manage').exists()).toBe(false)
     await wrapper.get('.HomeSchedulerRow-Gear').trigger('click')
     expect(wrapper.findAll('.HomeSchedulerRow-ManageRow')).toHaveLength(3)
+    wrapper.unmount()
+  })
+
+  it('exposes external CLI scheduler helpers and never enables Herdr launch for antigravity', () => {
+    expect(isExternalCliProfile('default-pi')).toBe(false)
+    expect(isExternalCliProfile('profile:cli:omp')).toBe(true)
+    expect(cliProviderIdForProfile('default-pi')).toBeNull()
+    expect(cliProviderIdForProfile('profile:cli:omp')).toBe('omp-cli')
+    expect(cliProviderIdForProfile('profile:cli:codex')).toBe('codex-cli')
+    expect(cliProviderIdForProfile('profile:cli:claude')).toBe('claude-cli')
+    expect(herdrLaunchKindForProfile('profile:cli:codex')).toBe('codex')
+    expect(canLaunchProfileInHerdr('profile:cli:omp')).toBe(true)
+    expect(canLaunchProfileInHerdr('profile:cli:antigravity')).toBe(false)
+    expect(formatChannelProtocolLabel('acp')).toBe('ACP')
+    expect(formatChannelProtocolLabel('claude-stream-json')).toBe('Stream JSON')
+    expect(formatChannelProtocolLabel('codex-app-server')).toBe('App Server')
+    expect(formatChannelProtocolLabel('herdr-pty')).toBe('Herdr PTY')
+  })
+
+  it('launches an enabled external CLI directly into Herdr terminal from both inline button and manage list', async () => {
+    const launchTerminal = vi.fn(async () => {})
+    const profiles = [
+      profile('default-pi', 'Tuff Pi Coordinator', true),
+      profile('profile:cli:codex', 'Codex CLI', true),
+      profile('profile:cli:omp', 'OMP CLI', true),
+      profile('profile:cli:claude', 'Claude CLI', false)
+    ]
+
+    const wrapper = mount(HomeSchedulerRow, {
+      props: {
+        mode: 'agent',
+        profileId: 'profile:cli:codex',
+        profiles,
+        profilesLoading: false,
+        profilesError: false,
+        profileSaving: null,
+        branchOnChange: false,
+        locked: false
+      },
+      global: {
+        provide: {
+          [HOME_EXTERNAL_CLI_ACTIONS_KEY as symbol]: {
+            launchingProfileId: ref<string | null>(null),
+            launchTerminal
+          }
+        }
+      },
+      attachTo: document.body
+    })
+
+    // Inline quick-launch button appears for active external CLI.
+    const inlineBtn = wrapper.get('[data-testid="scheduler-launch-terminal"]')
+    await inlineBtn.trigger('click')
+    expect(wrapper.emitted('launch-terminal')).toEqual([['profile:cli:codex']])
+    expect(launchTerminal).toHaveBeenCalledWith('profile:cli:codex')
+
+    // Inside Manage Agents, enabled external CLIs get a terminal launch button; disabled ones & default-pi do not.
+    await wrapper.get('.HomeSchedulerRow-Gear').trigger('click')
+    expect(wrapper.find('[data-launch-profile-id="default-pi"]').exists()).toBe(false)
+    expect(wrapper.find('[data-launch-profile-id="profile:cli:claude"]').exists()).toBe(false)
+    await wrapper.get('[data-launch-profile-id="profile:cli:omp"]').trigger('click')
+    expect(wrapper.emitted('launch-terminal')).toEqual([['profile:cli:codex'], ['profile:cli:omp']])
+    expect(launchTerminal).toHaveBeenCalledWith('profile:cli:omp')
+
     wrapper.unmount()
   })
 })

@@ -372,13 +372,8 @@ useEventListener(window, 'focus', () => {
       data-testid="voice-custom-words"
       default-icon="i-carbon-character-patterns"
       active-icon="i-carbon-character-patterns"
-      :title="t('settingSpeechRecognition.customWords.title', '热词与专有词库')"
-      :description="
-        t(
-          'settingSpeechRecognition.customWords.description',
-          '输入专用术语、人名或英文缩写（逗号分隔），提高语音识别与AI润色准确率'
-        )
-      "
+      :title="t('settingSpeechRecognition.customWords.title')"
+      :description="t('settingSpeechRecognition.customWords.description')"
     >
       <div class="VoiceDictionary">
         <div class="VoiceDictionary-InputRow">
@@ -386,12 +381,7 @@ useEventListener(window, 'focus', () => {
             v-model="customWordsInput"
             class="custom-words-input"
             type="text"
-            :placeholder="
-              t(
-                'settingSpeechRecognition.customWords.placeholder',
-                '例如: SGLang, vLLM, DeepSeek, Qwen'
-              )
-            "
+            :placeholder="t('settingSpeechRecognition.customWords.placeholder')"
             @change="saveCustomWords"
             @keydown.enter.prevent="saveCustomWords"
           />

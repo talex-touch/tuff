@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { access, readdir, stat } from 'node:fs/promises'
+import { access, readdir, readlink, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
 
@@ -65,6 +65,17 @@ interface VersionManagerRoot {
   bin: string
 }
 
+function miseNodeInstallRoots(home: string): VersionManagerRoot[] {
+  const miseDataDir = process.env.MISE_DATA_DIR?.trim()
+  const xdgDataHome = process.env.XDG_DATA_HOME?.trim()
+  const dirs = new Set<string>([
+    ...(miseDataDir && isAbsolute(miseDataDir) ? [miseDataDir] : []),
+    ...(xdgDataHome && isAbsolute(xdgDataHome) ? [join(xdgDataHome, 'mise')] : []),
+    join(home, '.local', 'share', 'mise')
+  ])
+  return Array.from(dirs, (dir) => ({ root: join(dir, 'installs', 'node'), bin: 'bin' }))
+}
+
 /**
  * Version-manager roots that install CLIs outside any PATH entry Electron inherits. A GUI launch
  * on macOS gets `/usr/bin:/bin:/usr/sbin:/sbin` from launchd — none of these are in it, so
@@ -73,7 +84,7 @@ interface VersionManagerRoot {
  */
 function versionManagerRoots(home: string): VersionManagerRoot[] {
   return [
-    { root: join(home, '.local', 'share', 'mise', 'installs', 'node'), bin: 'bin' },
+    ...miseNodeInstallRoots(home),
     { root: join(home, '.volta', 'tools', 'image', 'node'), bin: 'bin' },
     { root: join(home, '.nvm', 'versions', 'node'), bin: 'bin' },
     ...fnmDirectories(home).map((directory) => ({
@@ -136,15 +147,52 @@ function withPlatformExtensions(command: string): string[] {
   return extensions.map((extension) => `${command}${extension}`)
 }
 
-async function findInDirectories(command: string, directories: string[]): Promise<string | null> {
+function isMiseShimPath(candidate: string): boolean {
+  const dir = dirname(candidate)
+  return basename(dir).toLowerCase() === 'shims' && basename(dirname(dir)).toLowerCase() === 'mise'
+}
+
+/**
+ * Detects a `mise` shim (`.../mise/shims/<cmd>` or a symlink targeting the `mise` binary).
+ * A mise shim can fail at runtime when the active Node version lacks the global CLI package,
+ * even though another installed version under `mise/installs/node/<ver>/bin/<cmd>` has a real
+ * working executable. We still keep the shim as a fallback (never `realpath`ing it to `mise`)
+ * when no real executable is found elsewhere.
+ */
+async function isVersionManagerShim(candidate: string): Promise<boolean> {
+  if (isMiseShimPath(candidate)) return true
+  try {
+    const linkTarget = await readlink(candidate)
+    const targetName = basename(linkTarget).toLowerCase()
+    return targetName === 'mise' || targetName === 'mise.exe'
+  } catch {
+    return false
+  }
+}
+
+interface DirectorySearchResult {
+  real: string | null
+  shim: string | null
+}
+
+async function findInDirectoriesWithShimPreference(
+  command: string,
+  directories: string[]
+): Promise<DirectorySearchResult> {
   const names = withPlatformExtensions(command)
+  let firstShim: string | null = null
   for (const directory of directories) {
     for (const name of names) {
       const candidate = join(directory, name)
-      if (await isExecutable(candidate)) return candidate
+      if (!(await isExecutable(candidate))) continue
+      if (await isVersionManagerShim(candidate)) {
+        firstShim ??= candidate
+        continue
+      }
+      return { real: candidate, shim: firstShim }
     }
   }
-  return null
+  return { real: null, shim: firstShim }
 }
 
 function pathDirectories(): string[] {
@@ -246,10 +294,12 @@ async function discover(
   let roots: string[] | undefined
 
   for (const command of [lookup.command, ...(lookup.fallbackCommands ?? [])]) {
-    let found = await findInDirectories(command, directories)
+    const pathHit = await findInDirectoriesWithShimPreference(command, directories)
+    let found = pathHit.real
     if (!found) {
       roots ??= await fallbackDirectories()
-      found = await findInDirectories(command, roots)
+      const rootHit = await findInDirectoriesWithShimPreference(command, roots)
+      found = rootHit.real ?? pathHit.shim ?? rootHit.shim
     }
     if (found) {
       return {
@@ -400,9 +450,12 @@ export async function findCommandInSearchRoots(command: string): Promise<string 
   }
 
   const startedIn = generation
-  const found =
-    (await findInDirectories(command, pathDirectories())) ??
-    (await findInDirectories(command, await fallbackDirectories()))
+  const pathHit = await findInDirectoriesWithShimPreference(command, pathDirectories())
+  let found = pathHit.real
+  if (!found) {
+    const rootHit = await findInDirectoriesWithShimPreference(command, await fallbackDirectories())
+    found = rootHit.real ?? pathHit.shim ?? rootHit.shim
+  }
   if (found && startedIn === generation) searchRootsCache.set(command, found)
   return found
 }

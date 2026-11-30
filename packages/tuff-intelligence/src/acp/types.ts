@@ -139,6 +139,23 @@ export interface AcpInitializeResult {
       close?: Record<string, unknown>
     }
   }
+  _meta?: Record<string, unknown>
+}
+
+export interface AcpAvailableCommandInput {
+  hint?: string
+}
+
+export interface AcpAvailableCommand {
+  name: string
+  description?: string
+  input?: AcpAvailableCommandInput
+}
+
+export interface AcpPlanEntry {
+  content: string
+  priority?: 'high' | 'medium' | 'low' | (string & {})
+  status?: 'pending' | 'in_progress' | 'completed' | (string & {})
 }
 
 export interface AcpConfigOption {
@@ -191,6 +208,7 @@ export interface AcpSessionNewResult {
   sessionId: string
   configOptions?: AcpConfigOption[]
   modes?: AcpSessionModeState
+  _meta?: Record<string, unknown>
 }
 
 export interface AcpSessionLoadParams {
@@ -204,12 +222,17 @@ export interface AcpSessionLoadResult {
   sessionId?: string
   configOptions?: AcpConfigOption[]
   modes?: AcpSessionModeState
+  _meta?: Record<string, unknown>
 }
 
 export interface AcpSetConfigOptionParams {
   sessionId: string
   configId: string
   value: string | boolean
+}
+
+export interface AcpSetConfigOptionResult {
+  configOptions?: AcpConfigOption[]
 }
 
 export interface AcpPromptContent {
@@ -234,6 +257,7 @@ export interface AcpUsageUpdate {
     input?: number
     output?: number
     total?: number
+    currency?: string
   }
 }
 
@@ -268,6 +292,9 @@ export interface AcpSessionUpdateNotification {
           [key: string]: unknown
         }>
     configOptions?: AcpConfigOption[]
+    currentModeId?: string
+    availableCommands?: AcpAvailableCommand[]
+    entries?: AcpPlanEntry[]
     usage?: AcpUsageUpdate
     [key: string]: unknown
   }
@@ -354,6 +381,10 @@ export type CliRuntimeStreamEvent
     | { type: 'tool_call', toolCall: CliRuntimeToolCall, raw?: unknown }
     | { type: 'tool_result', toolCall: CliRuntimeToolCall, raw?: unknown }
     | { type: 'usage', usage: AcpUsageUpdate, raw?: unknown }
+    | { type: 'config_option_update', configOptions: AcpConfigOption[], raw?: unknown }
+    | { type: 'current_mode_update', currentModeId: string, modes?: AcpSessionModeState, raw?: unknown }
+    | { type: 'available_commands_update', availableCommands: AcpAvailableCommand[], raw?: unknown }
+    | { type: 'plan', entries: AcpPlanEntry[], raw?: unknown }
     | { type: 'status', status?: string, raw?: unknown }
 
 export interface CliPermissionRequest {
@@ -394,13 +425,21 @@ export interface CliRuntimeSessionOptions {
 
 export interface CliRuntimeSession {
   readonly sessionId: string
+  readonly nativeSessionId?: string
   readonly protocol: CliRuntimeProtocol
   readonly lastStopReason?: string
   readonly modes?: AcpSessionModeState
+  readonly supportsSteering?: boolean
   promptStream(
     content: string | AcpPromptContent[],
     options?: AcpPromptStreamOptions,
   ): AsyncIterable<CliRuntimeStreamEvent>
+  getConfigOptions?(): AcpConfigOption[]
+  getModes?(): AcpSessionModeState | undefined
+  getAvailableCommands?(): AcpAvailableCommand[]
+  setConfigOption?(configId: string, value: string | boolean): Promise<AcpConfigOption[]>
+  setMode?(modeId: string): Promise<void>
+  setModel?(model: string): Promise<void>
   cancel(): Promise<void>
   close(): Promise<void>
 }
@@ -414,6 +453,11 @@ export interface CliRuntimeClient {
   on(event: 'error', listener: (error: Error) => void): this
   on(event: 'protocol_error', listener: (error: unknown, rawLine: string) => void): this
   createSession(options: CliRuntimeSessionOptions): Promise<CliRuntimeSession>
+  loadSession?(
+    sessionId: string,
+    cwd: string,
+    mcpServers?: AcpMcpServerConfig[],
+  ): Promise<CliRuntimeSession>
   close(): Promise<void>
 }
 
@@ -442,7 +486,7 @@ export interface CodexAppServerSpawnOptions {
   onPermission?: CliPermissionHandler
 }
 
-export type ClaudePermissionMode = 'manual' | 'plan' | 'acceptEdits' | 'dontAsk'
+export type ClaudePermissionMode = 'manual' | 'plan' | 'acceptEdits' | 'dontAsk' | 'auto'
 
 export interface ClaudeStreamSpawnOptions {
   executablePath?: string

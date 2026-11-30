@@ -29,7 +29,12 @@ const mocks = vi.hoisted(() => {
     }
   )
 
+  const transportSend = vi.fn()
+  const transportOn = vi.fn(() => () => {})
+
   return {
+    transportSend,
+    transportOn,
     snapshotListeners,
     upsertListeners,
     projectionListeners,
@@ -84,7 +89,7 @@ const mocks = vi.hoisted(() => {
 })
 
 vi.mock('@talex-touch/utils/transport', () => ({
-  useTuffTransport: () => ({ send: vi.fn(), on: vi.fn(() => () => {}) })
+  useTuffTransport: () => ({ send: mocks.transportSend, on: mocks.transportOn })
 }))
 
 vi.mock('@talex-touch/utils/transport/sdk/domains/herdr', () => ({
@@ -108,6 +113,7 @@ vi.mock('~/modules/storage/app-storage', () => ({
 import {
   __resetHerdrRuntimeForTesting,
   HERDR_IIP_TERM_PROGRAM,
+  HERDR_LAUNCH_EXTERNAL_CLI_EVENT,
   isBareVersionToken,
   matchSessionProject,
   resolveHerdrSessionApp,
@@ -694,6 +700,62 @@ describe('useHerdrRuntime', () => {
       keys: ['Enter']
     })
     expect(keysResult).toEqual({ turn: 4, status: 'working' })
+
+    scope.stop()
+  })
+
+  it('launches external CLIs via herdr:terminal:launch-cli and projects local-pty backend & linkedConversationId', async () => {
+    const localSession = makeSession({
+      address: 'local-pty-1',
+      cwd: '/Users/dev/project-a',
+      argv: ['/usr/local/bin/omp', '--resume', 'omp-42'],
+      foregroundName: 'omp',
+      labels: {
+        'tuff.backend': 'local-pty',
+        'tuff.provider': 'oh-my-pi',
+        'tuff.cliKind': 'omp',
+        'tuff.conversationId': 'conv-home-9',
+        'tuff.nativeSessionId': 'omp-42'
+      }
+    })
+    mocks.transportSend.mockResolvedValueOnce({
+      address: 'local-pty-1',
+      mode: 'local-pty',
+      kind: 'omp',
+      provider: 'oh-my-pi',
+      cwd: '/Users/dev/project-a',
+      nativeSessionId: 'omp-42',
+      session: localSession
+    })
+
+    const scope = effectScope()
+    const runtime = scope.run(() => useHerdrRuntime({ subscribe: false }))!
+    const launched = await runtime.launchExternalCli({
+      kind: 'omp',
+      cwd: '/Users/dev/project-a',
+      nativeSessionId: 'omp-42',
+      conversationId: 'conv-home-9'
+    })
+
+    expect(mocks.transportSend).toHaveBeenCalledWith(HERDR_LAUNCH_EXTERNAL_CLI_EVENT, {
+      kind: 'omp',
+      cwd: '/Users/dev/project-a',
+      nativeSessionId: 'omp-42',
+      conversationId: 'conv-home-9'
+    })
+    expect(launched.address).toBe('local-pty-1')
+    expect(runtime.connection.value).toBe('fallback-pty')
+    const projected = runtime.sessionByAddress.value.get('local-pty-1')
+    expect(projected).toMatchObject({
+      address: 'local-pty-1',
+      projectId: 'proj-a',
+      backend: 'local-pty',
+      linkedConversationId: 'conv-home-9'
+    })
+    expect(runtime.projectGroups.value[0]).toMatchObject({
+      key: 'proj:proj-a',
+      hasLocalPty: true
+    })
 
     scope.stop()
   })

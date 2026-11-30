@@ -291,6 +291,7 @@ const COMPONENT_ORDER: string[] = [
   '/sankey-chart',
   '/custom-chart',
   '/spark-chart',
+  '/metric-card',
   '/allocation-bar',
   '/diff-table',
   '/signal-meter',

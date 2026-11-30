@@ -172,6 +172,22 @@ export class ConversationModule extends BaseModule<TalexEvents> {
         assertHostOwned(context)
         return openWorkspaceFileExternal(payload)
       }),
+      transport.on(AgentWorkspaceEvents.handoffToTerminal, (payload, context) => {
+        assertHostOwned(context)
+        return runner.handoffToTerminal(payload)
+      }),
+      transport.on(AgentWorkspaceEvents.getExternalCliState, (payload, context) => {
+        assertHostOwned(context)
+        return runner.getExternalCliState(payload.conversationId)
+      }),
+      transport.on(AgentWorkspaceEvents.setExternalCliConfigOption, (payload, context) => {
+        assertHostOwned(context)
+        return runner.setExternalCliConfigOption(payload)
+      }),
+      transport.on(AgentWorkspaceEvents.setExternalCliMode, (payload, context) => {
+        assertHostOwned(context)
+        return runner.setExternalCliMode(payload)
+      }),
       transport.on(WorkspaceGitEvents.status, (payload, context) => {
         assertHostOwned(context)
         return readWorkspaceGitStatus(payload)

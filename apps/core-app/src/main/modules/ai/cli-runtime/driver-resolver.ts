@@ -1,3 +1,4 @@
+import type { LocalAiCliProviderId } from '@talex-touch/utils/transport/events/local-ai-cli'
 import type {
   CliDriverDescriptor,
   CliDriverResolution,
@@ -281,6 +282,35 @@ export function cliCapabilityProviderForKind(kind: CliRuntimeKind): string {
 
 export function cliDisplayNameForKind(kind: CliRuntimeKind): string {
   return CLI_DRIVER_REGISTRY[kind].displayName
+}
+
+const LOCAL_AI_CLI_PROVIDER_BY_KIND: Readonly<Record<CliRuntimeKind, LocalAiCliProviderId>> =
+  Object.freeze({
+    omp: 'oh-my-pi',
+    codex: 'codex',
+    claude: 'claude',
+    antigravity: 'antigravity',
+    opencode: 'opencode',
+    gemini: 'gemini',
+    kiro: 'kiro',
+    cursor: 'cursor'
+  })
+
+const CLI_KIND_BY_LOCAL_AI_CLI_PROVIDER: ReadonlyMap<string, CliRuntimeKind> = new Map(
+  Object.entries(LOCAL_AI_CLI_PROVIDER_BY_KIND).map(([kind, provider]) => [
+    provider,
+    kind as CliRuntimeKind
+  ])
+)
+
+export function localAiCliProviderForKind(kind: CliRuntimeKind): LocalAiCliProviderId {
+  return LOCAL_AI_CLI_PROVIDER_BY_KIND[kind]
+}
+
+export function cliKindForLocalAiCliProvider(provider: string | undefined): CliRuntimeKind | null {
+  if (!provider) return null
+  if (provider === 'omp') return 'omp'
+  return CLI_KIND_BY_LOCAL_AI_CLI_PROVIDER.get(provider) ?? null
 }
 
 export function cliDefaultModelLabel(kind: CliRuntimeKind, protocol?: CliRuntimeProtocol): string {

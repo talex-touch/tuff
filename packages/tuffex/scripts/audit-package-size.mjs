@@ -332,7 +332,11 @@ const LIMITS = {
   // with teach toggle, TxCodeStream Code/Diff toggle, TxChoiceCard TxCard+TxButton redesign, and
   // TxSuggestionChips/TxCellLink harmonization (measured 1031.5 KiB full CSS; chat page CSS
   // shrank 192.0 -> 189.5 KiB with 0 repeated rules). Actuals plus minimal headroom.
-  fullCssBytes: 1034 * 1024,
+  // 1034 -> 1041 on 2026-11-29: adds TxMetricCard (`metric-card/style.css`, ~5.3 KiB unscoped
+  // BEM rules after slimming 1.5 KiB by dropping scoped data-v attributes; 0 repeated rules,
+  // zero impact on button/form/admin/chat page budgets). Measured 1039.3 KiB. Actuals plus
+  // minimal headroom, growth from here fails.
+  fullCssBytes: 1041 * 1024,
   // 96 -> 56 on 2026-09-12: the largest stylesheet was `stream-markdown` at
   // 103.3 KiB carrying a duplicated copy of the markdown sheet; at 50.1 KiB it
   // is back under, and the next largest is `markdown-view` at 40.8. Actuals plus
@@ -354,8 +358,9 @@ const LIMITS = {
     // every tuffex change its build signal, this file's own audits included.
     'border-beam/src/styles.js': 80 * 1024,
     // 48.1 KiB measured in CI on 2026-11-04; 48.7 KiB after matrix-loader (194th) on 2026-11-26;
-    // 49.4 KiB after device-mockup (195th) on 2026-11-27; 51.7 KiB after distortion-wave, pixel-field, and voice-ring (198th) on 2026-11-28.
-    'components.js': 52.2 * 1024,
+    // 49.4 KiB after device-mockup (195th) on 2026-11-27; 51.7 KiB after distortion-wave, pixel-field, and voice-ring on 2026-11-28;
+    // 52.4 KiB after metric-card (198th export module) on 2026-11-29.
+    'components.js': 52.8 * 1024,
   },
   emptyStateAliasCssBytes: 128,
 }

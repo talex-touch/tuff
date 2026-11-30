@@ -1,8 +1,24 @@
 # TUFF UI 迁移优化 PRD
 
-> 版本: 1.0.0
-> 日期: 2024-12-13
-> 状态: 进行中
+> [!WARNING]
+> **状态：Superseded（已被新方案取代，归档停止维护）**
+>
+> - **状态复核日期**：2026-11-29（原文档日期：2024-12-13）
+> - **替代方案**：原 `packages/tuff-ui` 目录已不存在，组件库与文档站已由 `@talex-touch/tuffex@0.9.9`（`packages/tuffex/packages/components/src/` 下共 202 个组件目录）与 `apps/tuffex-docs`（`apps/tuffex-docs/content/docs/components/` 下 498 篇 `.mdc` 组件文档、`apps/tuffex-docs/app/components/content/demos/` 下 599 个 `.vue` 示例）完全取代。
+> - **迁移完成事实（2026-11-29 实查）**：
+>   - 全仓代码与 `package.json` 中 Element Plus 残留（`element-plus` / `<el-` / `--el-`）均为 **0**；
+>   - CoreApp 渲染层（`apps/core-app/src/renderer/`）已有 **394** 个文件引用 `@talex-touch/tuffex`；
+>   - 4 个历史对话框包装副本（`TBlowDialog`、`TBottomDialog`、`TPopperDialog`、`TouchTip`）已随 PR `#2253` 移除并直连 `@talex-touch/tuffex/dialog`；其余历史过渡包装组件（如 `TuffGroupBlock`、`TModal`、`TFormInput`、`TSelectField` 等）及 TuffEx / UIKit 持续对齐项统一追踪于 [`TODO-BACKLOG-LONG-TERM.md`](../../TODO-BACKLOG-LONG-TERM.md)。
+> - **阅读提示**：以下正文仅作为历史方案原文归档（只读），不再作为开发或验收依据。
+
+> 版本：1.0.0
+> 原始日期：2024-12-13
+> 更新时间：2026-11-29
+> 状态：Superseded（已被新方案取代，归档停止维护）
+
+---
+
+<!-- 以下为历史原文归档（只读） -->
 
 ## 1. 背景与目标
 

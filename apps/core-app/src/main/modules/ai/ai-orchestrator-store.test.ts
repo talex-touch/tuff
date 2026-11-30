@@ -6,6 +6,7 @@ const storeMocks = vi.hoisted(() => {
   const imports: Array<Record<string, unknown>> = []
   const scans: Array<Record<string, unknown>> = []
   const revisions: Array<Record<string, unknown>> = []
+  const profiles: Array<Record<string, unknown>> = []
   const secrets = new Map<string, string>()
   let rejectSecretRemovalFor: string | undefined
 
@@ -18,14 +19,30 @@ const storeMocks = vi.hoisted(() => {
         (value): value is string =>
           value === 'ai_import_scans' ||
           value === 'ai_import_items' ||
-          value === 'ai_import_revisions'
+          value === 'ai_import_revisions' ||
+          value === 'ai_agent_profiles'
       )
   }
   const rowsFor = (table: object) => {
     if (tableName(table) === 'ai_import_scans') return scans
     if (tableName(table) === 'ai_import_items') return imports
     if (tableName(table) === 'ai_import_revisions') return revisions
+    if (tableName(table) === 'ai_agent_profiles') return profiles
     return []
+  }
+  const extractEqStringValue = (
+    condition: unknown,
+    seen = new Set<object>()
+  ): string | undefined => {
+    if (!condition || typeof condition !== 'object' || seen.has(condition)) return undefined
+    seen.add(condition)
+    const record = condition as Record<string, unknown>
+    if ('value' in record && typeof record.value === 'string') return record.value
+    for (const value of Object.values(record)) {
+      const found = extractEqStringValue(value, seen)
+      if (found !== undefined) return found
+    }
+    return undefined
   }
   const conditionReferencesCurrent = (condition: unknown, seen = new Set<object>()): boolean => {
     if (!condition || typeof condition !== 'object' || seen.has(condition)) return false
@@ -35,10 +52,16 @@ const storeMocks = vi.hoisted(() => {
   }
   const query = (table: object) => {
     const rows = rowsFor(table)
-    const filteredRows = (condition: unknown) =>
-      tableName(table) === 'ai_import_items' && conditionReferencesCurrent(condition)
-        ? currentImports()
-        : rows
+    const filteredRows = (condition: unknown) => {
+      if (tableName(table) === 'ai_import_items' && conditionReferencesCurrent(condition)) {
+        return currentImports()
+      }
+      if (tableName(table) === 'ai_agent_profiles') {
+        const idValue = extractEqStringValue(condition)
+        return idValue !== undefined ? rows.filter((row) => row.id === idValue) : rows
+      }
+      return rows
+    }
     const awaitableRows = (selectedRows: Array<Record<string, unknown>>) => ({
       limit: async (limit: number) => selectedRows.slice(0, limit),
       orderBy: async () => selectedRows,
@@ -57,17 +80,68 @@ const storeMocks = vi.hoisted(() => {
   const db = {
     select: () => ({ from: query }),
     insert: (table: object) => ({
-      values: async (values: Record<string, unknown> | Array<Record<string, unknown>>) => {
+      values: (values: Record<string, unknown> | Array<Record<string, unknown>>) => {
         const target = rowsFor(table)
-        target.push(...(Array.isArray(values) ? values : [values]))
-        return { onConflictDoUpdate: async () => undefined }
+        const list = Array.isArray(values) ? values : [values]
+        const commitInsert = () => {
+          if (tableName(table) === 'ai_agent_profiles') {
+            for (const entry of list) {
+              const existingIdx = target.findIndex((row) => row.id === entry.id)
+              if (existingIdx >= 0) target[existingIdx] = { ...target[existingIdx], ...entry }
+              else target.push({ ...entry })
+            }
+          } else {
+            target.push(...list)
+          }
+        }
+        let committed = false
+        const ensureCommitted = () => {
+          if (!committed) {
+            committed = true
+            commitInsert()
+          }
+        }
+        return {
+          onConflictDoUpdate: async (opts: { set: Record<string, unknown> }) => {
+            if (tableName(table) === 'ai_agent_profiles' && list.length === 1) {
+              const entry = list[0]!
+              const existingIdx = target.findIndex((row) => row.id === entry.id)
+              if (existingIdx >= 0) {
+                target[existingIdx] = { ...target[existingIdx], ...opts.set }
+              } else {
+                target.push({ ...entry })
+              }
+              committed = true
+              return undefined
+            }
+            ensureCommitted()
+            return undefined
+          },
+          then: <TResult1 = void, TResult2 = never>(
+            onfulfilled?: ((value: void) => TResult1 | PromiseLike<TResult1>) | null,
+            onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+          ) => {
+            ensureCommitted()
+            return Promise.resolve().then(onfulfilled, onrejected)
+          }
+        }
       }
     }),
     update: (table: object) => ({
       set: (values: Record<string, unknown>) => ({
-        where: async () => {
-          if (tableName(table) !== 'ai_import_items') return
-          for (const row of currentImports()) Object.assign(row, values)
+        where: async (condition: unknown) => {
+          if (tableName(table) === 'ai_import_items') {
+            for (const row of currentImports()) Object.assign(row, values)
+            return
+          }
+          if (tableName(table) === 'ai_agent_profiles') {
+            const idValue = extractEqStringValue(condition)
+            for (const row of profiles) {
+              if (idValue === undefined || row.id === idValue) {
+                Object.assign(row, values)
+              }
+            }
+          }
         }
       })
     }),
@@ -89,6 +163,7 @@ const storeMocks = vi.hoisted(() => {
     imports,
     scans,
     revisions,
+    profiles,
     secrets,
     get rejectSecretRemovalFor() {
       return rejectSecretRemovalFor
@@ -121,6 +196,11 @@ vi.mock('../../utils/secure-store', () => ({
 }))
 
 import { AiOrchestratorStore } from './ai-orchestrator-store'
+import {
+  CODEX_CLI_PROFILE_ID,
+  LOCAL_CLI_PROFILE_SPECS,
+  OMP_CLI_PROFILE_ID
+} from './providers/pi-cli-runtime'
 
 function candidate(overrides: Partial<AiImportCandidate> = {}): AiImportCandidate {
   return {
@@ -205,6 +285,7 @@ describe('AiOrchestratorStore imported configuration lifecycle', () => {
     storeMocks.imports.length = 0
     storeMocks.scans.length = 0
     storeMocks.revisions.length = 0
+    storeMocks.profiles.length = 0
     storeMocks.secrets.clear()
     storeMocks.rejectSecretRemovalFor = undefined
     vi.clearAllMocks()
@@ -335,5 +416,91 @@ describe('AiOrchestratorStore imported configuration lifecycle', () => {
       active: false,
       candidateId: 'candidate-release'
     })
+  })
+})
+
+describe('AiOrchestratorStore local CLI profile control-plane convergence', () => {
+  beforeEach(() => {
+    storeMocks.profiles.length = 0
+    vi.clearAllMocks()
+  })
+
+  it('preserves user-disabled external CLI profiles across startup sync and listProfiles even when binaries are installed', async () => {
+    const codexSpec = LOCAL_CLI_PROFILE_SPECS.find((s) => s.id === CODEX_CLI_PROFILE_ID)!
+    const ompSpec = LOCAL_CLI_PROFILE_SPECS.find((s) => s.id === OMP_CLI_PROFILE_ID)!
+    const codexSpy = vi.spyOn(codexSpec, 'getExecutable').mockReturnValue('/mock/bin/codex')
+    const ompSpy = vi.spyOn(ompSpec, 'getExecutable').mockReturnValue('/mock/bin/omp')
+
+    try {
+      const store = new AiOrchestratorStore(undefined, { read: () => null })
+
+      // Initial seed creates available profiles as enabled=true
+      await store.syncLocalCliProfiles()
+      const seededCodex = await store.getProfile(CODEX_CLI_PROFILE_ID)
+      expect(seededCodex?.enabled).toBe(true)
+      expect(store.isLocalCliProfileAvailable(CODEX_CLI_PROFILE_ID)).toBe(true)
+
+      // User disables Codex profile
+      await store.saveProfile({ ...seededCodex!, enabled: false })
+      expect((await store.getProfile(CODEX_CLI_PROFILE_ID))?.enabled).toBe(false)
+
+      // Subsequent startup sync & listProfiles MUST NOT clobber enabled back to true!
+      await store.syncLocalCliProfiles()
+      const listed = await store.listProfiles()
+      expect(listed.find((p) => p.id === CODEX_CLI_PROFILE_ID)?.enabled).toBe(false)
+      expect(listed.find((p) => p.id === OMP_CLI_PROFILE_ID)?.enabled).toBe(true)
+      expect(store.isLocalCliProfileAvailable(CODEX_CLI_PROFILE_ID)).toBe(true)
+    } finally {
+      codexSpy.mockRestore()
+      ompSpy.mockRestore()
+    }
+  })
+
+  it('converges ai_agent_profiles.enabled with localAiCli.providers.*.enabled in both directions', async () => {
+    const codexSpec = LOCAL_CLI_PROFILE_SPECS.find((s) => s.id === CODEX_CLI_PROFILE_ID)!
+    const ompSpec = LOCAL_CLI_PROFILE_SPECS.find((s) => s.id === OMP_CLI_PROFILE_ID)!
+    const codexSpy = vi.spyOn(codexSpec, 'getExecutable').mockReturnValue('/mock/bin/codex')
+    const ompSpy = vi.spyOn(ompSpec, 'getExecutable').mockReturnValue('/mock/bin/omp')
+
+    const settingsState = {
+      enabled: true,
+      providers: {
+        codex: { enabled: false },
+        'oh-my-pi': { enabled: true }
+      }
+    }
+    const writeProviderEnabled = vi.fn((providerId: string, enabled: boolean) => {
+      ;(settingsState.providers as Record<string, { enabled: boolean }>)[providerId] = { enabled }
+    })
+
+    try {
+      const store = new AiOrchestratorStore(undefined, {
+        read: () => settingsState,
+        writeProviderEnabled
+      })
+
+      // First seed honors localAiCli.providers.*.enabled (codex=false, oh-my-pi=true)
+      await store.syncLocalCliProfiles()
+      expect((await store.getProfile(CODEX_CLI_PROFILE_ID))?.enabled).toBe(false)
+      expect((await store.getProfile(OMP_CLI_PROFILE_ID))?.enabled).toBe(true)
+
+      // Turning codex ON in Settings converges profile:cli:codex to enabled=true
+      settingsState.providers.codex.enabled = true
+      await store.syncLocalCliProfiles()
+      expect((await store.getProfile(CODEX_CLI_PROFILE_ID))?.enabled).toBe(true)
+
+      // Disabling OMP via saveProfile mirrors back to localAiCli.providers['oh-my-pi'].enabled
+      const ompProfile = (await store.getProfile(OMP_CLI_PROFILE_ID))!
+      await store.saveProfile({ ...ompProfile, enabled: false })
+      expect(writeProviderEnabled).toHaveBeenCalledWith('oh-my-pi', false)
+      expect(settingsState.providers['oh-my-pi'].enabled).toBe(false)
+
+      // Next sync keeps OMP disabled
+      await store.syncLocalCliProfiles()
+      expect((await store.getProfile(OMP_CLI_PROFILE_ID))?.enabled).toBe(false)
+    } finally {
+      codexSpy.mockRestore()
+      ompSpy.mockRestore()
+    }
   })
 })

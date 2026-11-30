@@ -590,20 +590,31 @@ describe('AiCliOrchestrator OMP ACP runtime wiring', () => {
     })
   })
 
-  it('bridges active Tuff MCP host server and shared toolGateway confirmation gate for OMP runs', async () => {
+  it('skips forced MCP injection by default, bridges tuff-host MCP only on explicit opt-in, and routes shared toolGateway confirmation gate for OMP runs', async () => {
     mocks.activeMcpServer = { url: 'http://127.0.0.1:44221/mcp', token: 'tok-mcp-secret' }
 
+    // 1. Default zero-interference run: zero MCP servers even when mcpHostModule is active
+    const defaultRun = await orchestrator.execute({
+      objective: 'Zero interference default OMP run',
+      profileId: OMP_CLI_PROFILE_ID
+    })
+    expect(defaultRun.status).toBe('completed')
+    expect(capturedMcpServers).toBeUndefined()
+
+    // 2. Explicit opt-in (`bridgeTuffMcp: true`): bridges tuff-host MCP + permission gate
     let releasePrompt: (() => void) | undefined
-    promptStreamImpl = async function* () {
+    promptStreamImpl = async function* (_prompt, opts) {
       await new Promise<void>((resolve) => {
         releasePrompt = resolve
+        opts?.signal?.addEventListener('abort', () => resolve(), { once: true })
       })
       yield { type: 'delta', text: 'done' }
     }
 
     const runPromise = orchestrator.execute({
       objective: 'Run with MCP and approval',
-      profileId: OMP_CLI_PROFILE_ID
+      profileId: OMP_CLI_PROFILE_ID,
+      metadata: { bridgeTuffMcp: true }
     })
 
     await new Promise((resolve) => setTimeout(resolve, 20))

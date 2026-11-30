@@ -1,16 +1,25 @@
 # Tuff 2.6.0 i18n / Domain Lexicon / Cloud Catalog 收敛 PRD
 
-> 更新时间：2026-07-13
-> 状态：In Progress — Phase 0-4 implemented；Phase 5-6 planning
+> 更新时间：2026-11-29
+> 状态：In Progress — Phase 0-4、`voice-provider` Catalog 与 CoreApp 中文 fallback 门禁已落地；Nexus fallback 清理、`domain-lexicon` 远程触发 / 其余 5 域、`catalog.read` 与 `voice-provider` 生产签名验收仍开放
 > 目标版本：2.6.0
 > 定位：统一 CoreApp / Nexus / packages / plugins 的多语言、领域词库、插件本地化与云端 Catalog 下载架构。
 
 ## 0. 当前实现状态
 
-- R8-D Domain Lexicon V1 已于 2026-07-13 完成：`packages/utils/i18n` 提供带 `source` provenance 的只读 `DomainLexiconRegistry`、53 个内置单位 canonical entries 与共享 conversion source，支持跨 locale aliases、确定性排序和当前 locale label 投影。
-- R8-E Plugin SDK facade 已于 2026-07-13 完成：`sdkapi 260713` 暴露 main/renderer 同构 i18n/lexicon facade，typed transport 只接受 verified context，并由 `i18n.read`、`lexicon.read`、`lexicon.register` fail-closed；plugin-local entries 由宿主命名/provenance、原子有界注册且 disable/unload 清理。
-- R8-F CatalogService MVP 的**服务契约**已于 2026-08-20 复核完成：验签、hash、schema/SDK/locale 校验、SQLite 事务导入、activate/rollback 与 official registry 重建全部实现并通过测试。**但触发面未接出** —— 除启动时 seed/activate 内置 pack 外，远程更新链路在运行中的应用里没有任何调用方，诊断状态也没有出口。完整边界见 [`../../engineering/catalog-service-boundary.md`](../../engineering/catalog-service-boundary.md)。
-- Phase 6 Quality Gates 仍保持开放。
+- **R8-D Domain Lexicon V1（已完成，持续扩充）**：`packages/utils/i18n` 提供带 `source` provenance 的只读 `DomainLexiconRegistry`、61 个内置 `unit.*` canonical entries（`UNIT_LEXICON_VERSION = "260100"`，覆盖 `length`/`mass`/`temperature`/`data`/`time`/`area`/`volume`/`speed` 8 类，较 2026-07-13 初版 53 条新增 8 条）与共享 conversion source，支持跨 locale aliases、确定性排序和当前 locale label 投影。其余 5 个非单位域（`currency`、`timezone`、`capability`、`fileType`、`systemAction`）暂未启用。
+- **R8-E Plugin SDK facade（已完成，2026-07-13）**：`sdkapi 260713` 暴露 main/renderer 同构 i18n/lexicon facade，typed transport 只接受 verified context，并由 `i18n.read`、`lexicon.read`、`lexicon.register` fail-closed；plugin-local entries 由宿主命名/provenance、原子有界注册且 disable/unload 清理。`catalog.read` 权限仍开放。
+- **R8-F CatalogService 与 `voice-provider` Cloud Pack**：
+  - `domain-lexicon`：服务契约已于 2026-08-20 复核完成（验签、hash、schema/SDK/locale 校验、SQLite 事务导入、activate/rollback 与 official registry 重建），但远程更新产品触发与渲染诊断出口按 [`../TODO.md`](../TODO.md) 第 41 行继续暂停；详见 [`../../engineering/catalog-service-boundary.md`](../../engineering/catalog-service-boundary.md)。
+  - `voice-provider`：已作为独立 scoped extension 合入主线（`ad49febb0`），落地 Nexus 服务端路由（`apps/nexus/server/api/v1/catalogs/*`）、CoreApp 主进程 `CatalogService` / `CatalogModule`（登录触发同步、A256GCM payload 解密、RSA 验签、SQLite 生命周期与回滚）及设置页状态面板（`apps/core-app/src/renderer/src/views/base/settings/VoiceProviderCatalogSettings.vue`）；仅剩生产签名配置与付费真机调用运维验收（详见 [`voice-provider-cloud-pack-prd.md`](./voice-provider-cloud-pack-prd.md)）。
+- **CoreApp UI Fallback 清理与永久门禁（已完成，2026-11-29）**：
+  - CoreApp renderer 中 90 处内联 `t(key, '...中文...')` fallback 已全部清零，所有引用 key 均已验证存在于 `en-US.json` 与 `zh-CN.json`；`useFileLinkClick.ts` 中 7 处 `t(key) || '...中文...'` 已清除；4 处散写 `startsWith('zh')` 已统一迁移至 `@talex-touch/utils/i18n` 的 `normalizeLocale` / `toShortLocale` / `ShortLocale`。
+  - `apps/core-app/src/renderer/src/modules/lang/translation-coverage.test.ts` 已新增永久防回潮门禁，断言双语 key 严格一致，并阻断任意新增 `t(key, '...中文...')`、逻辑回退 `t(key) || '...中文...'` / `?? '...中文...'` 及散写 `locale === 'zh'` / `locale.startsWith('zh')`（并发避让的 2 处历史文件 `views/base/browser/BrowserPage.vue` 与 `views/base/home/HomeMessageRow.vue` 已在门禁中显式登记，待合并后收口）。
+- **剩余未完成范围**：
+  1. **Nexus 独立清理 slice**：Nexus 仍存在 444 处中文 `t(key, '...')` fallback 与 45 个缺失英文翻译 key，作为下一个独立 slice 清理并接入 CI 门禁。
+  2. **`domain-lexicon` 远程触发与 5 个非单位域**：按 [`../TODO.md`](../TODO.md) 第 41 行继续暂停。
+  3. **`catalog.read` 插件权限**：尚未向插件 SDK 开放。
+  4. **`voice-provider` 生产上线验收**：生产签名配置与付费真机调用运维验收仍开放。
 
 ## 1. Final Goal / North Star
 
@@ -338,11 +347,12 @@ Catalog 数据源：
 - 插件 manifest loader 支持 localized metadata，并保持旧 string manifest 兼容。
 - Store、CoreBox、Plugin detail 使用 resolver 展示 localized plugin metadata。
 
-### Phase 3 - Domain Lexicon V1（已完成，2026-07-13）
+### Phase 3 - Domain Lexicon V1（已完成，2026-07-13；已扩充至 61 条）
 
-- 单位 baseline 已迁入 `unit.*` canonical ids，共 53 个 length/mass/temperature/data/time/area/volume/speed entries。
+- 单位 baseline 已迁入 `unit.*` canonical ids，当前共 61 个内置 length/mass/temperature/data/time/area/volume/speed entries（`packages/utils/i18n/unit-lexicon.ts`，`UNIT_LEXICON_VERSION = "260100"`）。
 - PreviewSDK UnitConversion 与 CoreApp calculation 共用 domain lexicon-backed conversion core。
 - 解析/展示已分离：所有 locale aliases 均可解析，结果按 host locale 展示；专业 symbol 保持精确大小写，`KB` 与 `Kb` 不折叠冲突。
+- 其余 5 个非单位域（`currency`、`timezone`、`capability`、`fileType`、`systemAction`）按 [`../TODO.md`](../TODO.md) 第 41 行暂缓引入。
 
 ### Phase 4 - Plugin SDK Exposure（已完成，2026-07-13）
 
@@ -350,25 +360,23 @@ Catalog 数据源：
 - typed `plugin:i18n:*` / `plugin:lexicon:*` events 只接受 verified plugin context，执行最低 SDK 与三项 permission fail-closed。
 - `lexicon.register()` 由宿主分配 namespace/provenance，执行有界原子提交、跨插件隔离和 lifecycle cleanup；插件开发文档已补完整示例。
 
-### Phase 5 - CatalogService
+### Phase 5 - CatalogService（`voice-provider` 已落地；`domain-lexicon` 远程触发暂停；`catalog.read` 开放）
 
-- 实现内置 baseline catalog loader。
-- 实现 Nexus official catalog manifest/download/verify/import/activate/rollback 流程。
-- 首批 cloud pack 只建议承载 domain lexicon 与 capability/model registry，不承载用户私有数据。
+- 内置 baseline catalog loader、SQLite 持久化、验签、激活与回滚服务契约已完成（`apps/core-app/src/main/modules/catalog/`）。
+- `voice-provider` 云端签名/加密包已落地全链路：Nexus `apps/nexus/server/api/v1/catalogs/*`、主进程 `CatalogService` 与 `VoiceProviderCatalogSettings.vue`；待生产签名配置与付费真机调用运维验收。
+- `domain-lexicon` 远程更新产品触发按 [`../TODO.md`](../TODO.md) 第 41 行保持暂停；`catalog.read` 插件权限仍开放。
 
-### Phase 6 - Quality Gates
+### Phase 6 - Quality Gates（CoreApp 已落地，2026-11-29；Nexus 开放）
 
-- locale key 双语对齐检查。
-- CoreApp/Nexus 禁止新增中文 fallback 与生产双语三元表达式。
-- domain lexicon locale coverage 检查。
-- catalog schema/hash/signature 校验。
-- 插件 manifest localized fields 至少有 `default`。
+- CoreApp locale key 双语严格对齐、禁止新增中文 `t()` fallback（含 `||`/`??` 逻辑回退）与散写 `zh` locale 判断已由 `apps/core-app/src/renderer/src/modules/lang/translation-coverage.test.ts` 强制守卫。
+- domain lexicon locale coverage 与 catalog schema/hash/signature 校验已由 `packages/utils` 与 `apps/core-app/src/main/modules/catalog/` 测试守卫。
+- Nexus 侧 444 处中文 fallback 与 45 个缺失英文 key 的清理及同类门禁留待独立 Nexus slice 完成。
 
-### Phase 7 - Hard-Cut
+### Phase 7 - Hard-Cut（CoreApp 进行中，Nexus 待启动）
 
-- 对高频生产路径清理 fallback 后，新增 lint/CI guard 阻止回潮。
-- `$i18n:key` transport message 和 UI message catalog 保持兼容，但禁止后端新增裸用户可见文案。
-- domain lexicon 成为单位、币种、时区等领域解析的唯一新入口。
+- CoreApp renderer 的 90 处内联 `t(key, '...中文...')` fallback 已清零并加装防回潮测试（仅 2 处并发避让文件待合并后收口）。
+- `$i18n:key` transport message 和 UI message catalog 保持兼容，禁止后端新增裸用户可见文案。
+- domain lexicon 是单位领域解析的唯一入口；其余 5 个非单位域在 `TODO.md:41` 解除暂停后再推进。
 
 ## 8. Quality Constraints
 
@@ -381,7 +389,7 @@ Catalog 数据源：
 
 ## 9. Acceptance Criteria
 
-> 当前完成边界：Phase 3 单位 Domain Lexicon、Phase 4 Plugin SDK facade 与 Phase 5 CatalogService 的服务契约验收均已通过（CatalogService 复核于 2026-08-20）。CatalogService 条目的达成口径是「服务契约成立」而非「能力已交付给用户」：远程更新与状态展示今天没有触发面，逐条边界见 [`../../engineering/catalog-service-boundary.md`](../../engineering/catalog-service-boundary.md)。下列质量门禁条目仍是后续 phase 的最终验收要求。
+> 当前完成边界（2026-11-29）：Phase 3 单位 Domain Lexicon（61 条内置 `unit.*`）、Phase 4 Plugin SDK facade、Phase 5 `CatalogService` 服务契约与 `voice-provider` 云端包代码/本地验证（`apps/nexus/server/api/v1/catalogs/*`、`CatalogService`、`VoiceProviderCatalogSettings.vue`），以及 CoreApp renderer 中文 fallback 清理与 `translation-coverage.test.ts` 永久门禁均已通过验证。仍开放的验收项包括：Nexus 444 处 fallback 与 45 个缺失英文 key 的清理与门禁、`domain-lexicon` 远程触发与 5 个非单位域（按 [`../TODO.md`](../TODO.md) 第 41 行暂停）、`catalog.read` 插件权限，以及 `voice-provider` 生产签名配置与付费真机调用运维验收。详见 [`../../engineering/catalog-service-boundary.md`](../../engineering/catalog-service-boundary.md) 与 [`voice-provider-cloud-pack-prd.md`](./voice-provider-cloud-pack-prd.md)。
 
 功能验收：
 
@@ -413,7 +421,7 @@ Catalog 数据源：
 
 ## 11. Open Decisions
 
-- Catalog official endpoint 是否固定为 `/api/v1/catalog/*`，还是复用 Nexus store/update API 命名空间。
+- ~~Catalog official endpoint 是否固定为 `/api/v1/catalog/*`，还是复用 Nexus store/update API 命名空间。~~（已落地为 `/api/v1/catalogs/:type/*`，见 `apps/nexus/server/api/v1/catalogs/`，当前服务 `voice-provider`，后续 catalog type 复用该命名空间。）
 - 第三方插件 lexicon 是否允许被用户手动提升为 workspace scoped。
 - locale coverage 首期是否只强制 `zh-CN/en-US`，还是同时预留 `ja-JP` / `ko-KR` schema 测试夹具。
 - Catalog pack 是否需要 delta patch，或 2.6.0 首期只支持 whole-pack replacement。

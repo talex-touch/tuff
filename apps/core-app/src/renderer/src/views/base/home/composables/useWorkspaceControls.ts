@@ -8,6 +8,7 @@ import { createLatestOnly } from '~/modules/conversation/latest-only'
 import type { UseAgentWorkspaceReturn } from '~/modules/conversation/useAgentWorkspace'
 import type { UseConversationHistoryReturn } from '~/modules/conversation/useConversationHistory'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
+import { cliProviderIdForProfile } from '../workspace/scheduler'
 
 export interface BranchRequest {
   messageId?: string
@@ -22,6 +23,11 @@ export interface WorkspaceControlsOptions {
   conversationId: Ref<string | null>
   history: Pick<UseConversationHistoryReturn, 'refresh'>
   onSubmitError: (error: unknown) => void
+  /**
+   * Optional hook invoked when switching a blank Home to a target profile so the page can clear a
+   * global model pick that belongs to another provider.
+   */
+  onClearMismatchedModel?: (targetProfileId: string) => void
 }
 
 /**
@@ -56,13 +62,25 @@ export function useWorkspaceControls(options: WorkspaceControlsOptions) {
     return workspace.profiles.value.find((profile) => profile.enabled)?.id
   }
 
-  /** A blank Agent Home starts on a real enabled profile once the list is known, never a placeholder. */
+  /**
+   * A blank Agent Home keeps the user's persisted profile when it is still enabled; once the
+   * orchestrator list arrives, an empty or disabled/removed profile falls back to the first enabled
+   * profile so a blank Home never starts wedged.
+   */
   watch(
     () => [workspace.profiles.value, workspace.settings.value.mode] as const,
-    ([, mode]) => {
-      if (workspace.state.value || mode !== 'agent' || workspace.settings.value.profileId) return
+    ([profiles, mode]) => {
+      if (workspace.state.value || mode !== 'agent' || profiles.length === 0) return
+      const currentProfileId = workspace.settings.value.profileId
+      if (currentProfileId) {
+        const matched = profiles.find((profile) => profile.id === currentProfileId)
+        if (matched?.enabled) return
+      }
       const fallback = firstEnabledProfileId()
-      if (fallback) workspace.setDraftProfile(fallback)
+      if (fallback && fallback !== currentProfileId) {
+        workspace.setDraftProfile(fallback)
+        options.onClearMismatchedModel?.(fallback)
+      }
     }
   )
 
@@ -117,38 +135,59 @@ export function useWorkspaceControls(options: WorkspaceControlsOptions) {
       void branchTo({ mode })
       return
     }
+    const targetProfileId =
+      mode === 'agent' ? (workspace.settings.value.profileId ?? firstEnabledProfileId()) : undefined
+    const expectedProviderId = mode === 'agent' ? cliProviderIdForProfile(targetProfileId) : null
+    const shouldClearModel =
+      Boolean(expectedProviderId) &&
+      Boolean(workspace.settings.value.providerId) &&
+      workspace.settings.value.providerId !== expectedProviderId
     void workspace.configure({
       mode,
-      profileId:
-        mode === 'agent'
-          ? (workspace.settings.value.profileId ?? firstEnabledProfileId())
-          : undefined
+      profileId: targetProfileId,
+      ...(shouldClearModel ? { providerId: undefined, model: undefined } : {})
     })
   }
 
-  function selectProfile(profileId: string): void {
-    if (!workspace.state.value) workspace.setDraftProfile(profileId)
-    else void workspace.configure({ profileId })
+  function applyProfileInPlace(profileId: string, includeAgentMode: boolean): void {
+    if (!workspace.state.value) {
+      workspace.setDraftProfile(profileId)
+      if (includeAgentMode) workspace.setDraftMode('agent')
+      options.onClearMismatchedModel?.(profileId)
+      return
+    }
+    const expectedProviderId = cliProviderIdForProfile(profileId)
+    const currentProviderId = workspace.settings.value.providerId
+    const shouldClearModel =
+      Boolean(expectedProviderId) &&
+      Boolean(currentProviderId) &&
+      currentProviderId !== expectedProviderId
+    void workspace.configure({
+      ...(includeAgentMode ? { mode: 'agent' as const } : {}),
+      profileId,
+      ...(shouldClearModel ? { providerId: undefined, model: undefined } : {})
+    })
   }
 
   /**
-   * The mode menu lists profiles, not modes: picking one is picking Agent mode with that profile. Within
-   * Agent it is a profile change; from Chat it is a mode change, which a thread with history takes as a
-   * branch. Main applies the requested profile only to the child, leaving this thread unchanged.
+   * The scheduler menu lists execution authorities (`default-pi` or `profile:cli:*`). Picking one
+   * on a blank Home or empty thread updates it in place (clearing any cross-CLI model); picking a
+   * different scheduler on a thread with history forks into a new branch so the original thread
+   * keeps its own runtime and native session intact.
    */
   function selectAgentProfile(profileId: string): void {
     const current = workspace.settings.value
     if (current.mode === 'agent') {
-      if (current.profileId !== profileId) selectProfile(profileId)
+      if (current.profileId === profileId) return
+      if (workspace.state.value && hasHistory.value) {
+        void branchTo({ mode: 'agent', profileId })
+        return
+      }
+      applyProfileInPlace(profileId, false)
       return
     }
-    if (!workspace.state.value) {
-      workspace.setDraftProfile(profileId)
-      workspace.setDraftMode('agent')
-      return
-    }
-    if (!hasHistory.value) {
-      void workspace.configure({ mode: 'agent', profileId })
+    if (!workspace.state.value || !hasHistory.value) {
+      applyProfileInPlace(profileId, true)
       return
     }
     void branchTo({ mode: 'agent', profileId })

@@ -1,4 +1,11 @@
-import type { BrowserWindow, Rectangle, WebContentsView } from 'electron'
+import type {
+  BrowserWindow,
+  ContextMenuParams,
+  MenuItemConstructorOptions,
+  Rectangle,
+  WebContentsView
+} from 'electron'
+import type { BrowserGuestContextMenuOptions } from './context-menu'
 import type { BrowserPersistedWorkspace } from './workspace-manager'
 import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -146,6 +153,7 @@ function createWorkspace(
     maxWarmGuests?: number
     idleDiscardMs?: number
     focusAddress?: () => void
+    contextMenu?: BrowserGuestContextMenuOptions
   }
 ) {
   const owner = new OwnerWindow()
@@ -169,6 +177,7 @@ function createWorkspace(
         revisions.push(state.revision)
       },
       focusAddress: options?.focusAddress,
+      contextMenu: options?.contextMenu,
       maxWarmGuests: options?.maxWarmGuests,
       idleDiscardMs: options?.idleDiscardMs,
       now: options?.now ?? (() => 123456)
@@ -1170,5 +1179,63 @@ describe('guest keyboard shortcuts (before-input-event)', () => {
       expect(cmdBack.preventDefault).not.toHaveBeenCalled()
       expect(cmdForward.preventDefault).not.toHaveBeenCalled()
     }
+  })
+
+  it('attaches selection AI context menu to guest views and removes listeners on discard/close', async () => {
+    const popups: MenuItemConstructorOptions[][] = []
+    const dispatched: Array<{ action: string; text: string }> = []
+    const { manager, guests } = createWorkspace(
+      undefined,
+      {
+        tabs: [
+          { id: 'one', url: 'https://one.example/', title: 'One' },
+          { id: 'two', url: 'https://two.example/', title: 'Two' }
+        ],
+        activeTabId: 'one',
+        recent: [],
+        bookmarks: []
+      },
+      undefined,
+      {
+        contextMenu: {
+          popupMenu: (template) => popups.push(template),
+          onSelectionAiAction: (action, text) => {
+            dispatched.push({ action, text })
+          }
+        }
+      }
+    )
+
+    manager.setViewport(visibleViewport)
+    const guestOne = guests[0]!
+    expect(guestOne.webContents.listenerCount('context-menu')).toBe(1)
+
+    const menuEvent = { preventDefault: vi.fn() }
+    guestOne.webContents.emit('context-menu', menuEvent, {
+      selectionText: 'Selected paragraph'
+    } as ContextMenuParams)
+    expect(menuEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(popups).toHaveLength(1)
+
+    const explainItem = popups[0]!.find((item) => item.id === 'browser-ai-explain')
+    const translateItem = popups[0]!.find((item) => item.id === 'browser-ai-translate')
+    expect(explainItem).toBeDefined()
+    expect(translateItem).toBeDefined()
+    explainItem!.click!(undefined as never, undefined as never, undefined as never)
+    translateItem!.click!(undefined as never, undefined as never, undefined as never)
+    expect(dispatched).toEqual([
+      { action: 'explain', text: 'Selected paragraph' },
+      { action: 'translate', text: 'Selected paragraph' }
+    ])
+
+    await manager.activateTab('two')
+    const guestTwo = guests[1]!
+    expect(guestTwo.webContents.listenerCount('context-menu')).toBe(1)
+
+    expect(manager.discardTab('one')).toBe(true)
+    expect(guestOne.webContents.listenerCount('context-menu')).toBe(0)
+
+    await manager.closeTab('two')
+    expect(guestTwo.webContents.listenerCount('context-menu')).toBe(0)
   })
 })

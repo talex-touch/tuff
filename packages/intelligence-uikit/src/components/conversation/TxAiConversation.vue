@@ -9,6 +9,7 @@ import { TxGradualBlur } from '@talex-touch/tuffex/gradual-blur'
 import { TxMiko } from '@talex-touch/tuffex/miko'
 import { computed, onBeforeUnmount, onBeforeUpdate, onMounted, ref, useSlots, watch } from 'vue'
 import { buildMessageRailTurns } from '../../utils/message-rail'
+import { aggregateTurnMetrics } from '../../utils/turn-metrics'
 import TxAiMessage from './TxAiMessage.vue'
 import TxAiMessageRail from './TxAiMessageRail.vue'
 import TxAiSuggestion from './TxAiSuggestion.vue'
@@ -119,6 +120,8 @@ watch(
   },
   { flush: 'post' },
 )
+
+const sessionMetrics = computed(() => aggregateTurnMetrics(props.messages))
 
 const streamEntries = computed<StreamEntry[]>(() => {
   if (!props.messages.length && !hasBeforeSlot.value && !hasAfterSlot.value)
@@ -306,6 +309,7 @@ defineExpose({
           v-else
           :message="item.message"
           :latest="item.messageIndex === messages.length - 1"
+          :session-metrics="sessionMetrics"
           :markdown="markdown"
           :variant="variant"
           :show-avatar="showAvatar"

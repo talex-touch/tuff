@@ -144,6 +144,7 @@ const resolvedFooter = computed<TxAiTurnFooterProps | undefined>(() => {
     resting: !props.latest && !fallbackFooterRevealed.value,
     motion: props.motion,
     metrics: props.message.meta as TxAiTurnFooterProps['metrics'] | undefined,
+    sessionMetrics: props.sessionMetrics,
   }
 })
 

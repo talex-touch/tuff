@@ -28,6 +28,7 @@ verified: false
 | 单色风格的仪表盘小图与活动日历 | [MonoChart 单色图表](/zh/mono-chart) |
 | 漏斗、仪表、热力、雷达、矩形树图等其余类型 | [ECharts 图表](/zh/echart-charts) |
 | 带抖动质感的展示型图表 | [DitherChart 抖动图表](/zh/dither-chart)，归在[动效套件](/zh/motion-suite) |
+| 核心指标搭配带标注内联微图（预测尾段、目标色带、阶梯电价、目标柱图） | [MetricCard 指标微图卡](/zh/metric-card) |
 | 一行之内的趋势、占比、差异或强度 | [SparkChart](/zh/spark-chart)、[AllocationBar](/zh/allocation-bar)、[DiffTable](/zh/diff-table)、[SignalMeter](/zh/signal-meter) |
 
 ## 概述

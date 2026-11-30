@@ -63,7 +63,7 @@ const lastUpdatedAgeLabel = computed(() => {
         <div class="header">
           <div class="title">
             <i class="i-ri-pulse-line" />
-            <span class="text">{{ t('plugin.perfTrend', '性能趋势') }}</span>
+            <span class="text">{{ t('plugin.perfTrend') }}</span>
             <span class="hint">Up {{ uptimeLabel }}</span>
           </div>
           <div class="meta">

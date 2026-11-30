@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -36,6 +36,7 @@ const ENV_KEYS = [
   'USERPROFILE',
   'FNM_DIR',
   'XDG_DATA_HOME',
+  'MISE_DATA_DIR',
   LOOKUP.envOverride,
   'TUFF_PI_CLI_PATH'
 ] as const
@@ -62,6 +63,7 @@ beforeEach(async () => {
   process.env.USERPROFILE = workDir
   delete process.env.FNM_DIR
   delete process.env.XDG_DATA_HOME
+  delete process.env.MISE_DATA_DIR
   delete process.env[LOOKUP.envOverride]
   delete process.env.TUFF_PI_CLI_PATH
   resetCliExecutableCache()
@@ -179,6 +181,76 @@ describe('resolveCliExecutable', () => {
     await chmod(join(binDir, LOOKUP.command), 0o644)
 
     await expect(resolveCliExecutable(LOOKUP)).resolves.toBeNull()
+  })
+
+  describe('mise shim avoidance', () => {
+    it('prefers a real executable under mise/installs/node over a mise/shims path on PATH', async () => {
+      const miseBin = await writeExecutable(join(workDir, '.local', 'bin'), 'mise')
+      const shimsDir = join(workDir, '.local', 'share', 'mise', 'shims')
+      await mkdir(shimsDir, { recursive: true })
+      const shim = join(shimsDir, LOOKUP.command)
+      await symlink(miseBin, shim)
+      process.env.PATH = shimsDir
+
+      const realBin = await writeExecutable(
+        join(workDir, '.local', 'share', 'mise', 'installs', 'node', '24.18.0', 'bin'),
+        LOOKUP.command
+      )
+
+      await expect(resolveCliExecutable(LOOKUP)).resolves.toEqual({
+        path: realBin,
+        command: LOOKUP.command,
+        form: 'primary'
+      })
+      await expect(findCommandInSearchRoots(LOOKUP.command)).resolves.toBe(realBin)
+    })
+
+    it('prefers a later real executable on PATH over an earlier mise shim symlink', async () => {
+      const miseBin = await writeExecutable(join(workDir, 'tools'), 'mise')
+      const shimDir = join(workDir, 'custom-shims')
+      await mkdir(shimDir, { recursive: true })
+      const shim = join(shimDir, LOOKUP.command)
+      await symlink(miseBin, shim)
+      const realDir = join(workDir, 'real-bin')
+      const realBin = await writeExecutable(realDir, LOOKUP.command)
+      process.env.PATH = `${shimDir}:${realDir}`
+
+      await expect(resolveCliExecutable(LOOKUP)).resolves.toEqual({
+        path: realBin,
+        command: LOOKUP.command,
+        form: 'primary'
+      })
+    })
+
+    it('keeps the mise shim as fallback (without realpathing to mise) when no real install exists', async () => {
+      const miseBin = await writeExecutable(join(workDir, 'mise-install', 'bin'), 'mise')
+      const shimsDir = join(workDir, '.local', 'share', 'mise', 'shims')
+      await mkdir(shimsDir, { recursive: true })
+      const shim = join(shimsDir, LOOKUP.command)
+      await symlink(miseBin, shim)
+      process.env.PATH = shimsDir
+
+      await expect(resolveCliExecutable(LOOKUP)).resolves.toEqual({
+        path: shim,
+        command: LOOKUP.command,
+        form: 'primary'
+      })
+    })
+
+    it('honors MISE_DATA_DIR when resolving real node install binaries over a shim', async () => {
+      const miseDataDir = join(workDir, 'custom-mise-data')
+      process.env.MISE_DATA_DIR = miseDataDir
+      const shimsDir = join(workDir, '.local', 'share', 'mise', 'shims')
+      await writeExecutable(shimsDir, LOOKUP.command)
+      process.env.PATH = shimsDir
+
+      const realBin = await writeExecutable(
+        join(miseDataDir, 'installs', 'node', '25.1.0', 'bin'),
+        LOOKUP.command
+      )
+
+      await expect(resolveCliExecutable(LOOKUP)).resolves.toMatchObject({ path: realBin })
+    })
   })
 
   describe('environment override', () => {

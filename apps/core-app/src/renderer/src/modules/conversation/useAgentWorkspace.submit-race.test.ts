@@ -94,7 +94,12 @@ function host(initial: ConversationWorkspaceState[]) {
   const emit = (frame: WorkspaceMessageUpdate) => {
     for (const listener of frameListeners) listener(frame)
   }
-  const sdk: AgentWorkspaceSdk = {
+  const sdk: AgentWorkspaceSdk & {
+    handoffToTerminal: () => Promise<never>
+    getExternalCliState: () => Promise<null>
+    setExternalCliConfigOption: () => Promise<never>
+    setExternalCliMode: () => Promise<never>
+  } = {
     get: async (id) => states.get(id) ?? null,
     updateQueued: async () => {
       throw new Error('updateQueued is not exercised by this test')
@@ -141,6 +146,10 @@ function host(initial: ConversationWorkspaceState[]) {
     writeFile: unexpected,
     pickFile: unexpected,
     openFileExternal: unexpected,
+    handoffToTerminal: unexpected,
+    getExternalCliState: async () => null,
+    setExternalCliConfigOption: unexpected,
+    setExternalCliMode: unexpected,
     onChanged: (listener) => {
       listeners.add(listener)
       return () => {

@@ -822,3 +822,240 @@ describe('reasoning effort row', () => {
     ).toEqual(['home.reasoning.level.high'])
   })
 })
+
+describe('external CLI scheduler isolation & ACP native configOptions', () => {
+  async function openScopedMenu(scopeConfig: {
+    mode?: 'agent' | 'chat'
+    profileId?: string
+    schedulerName?: string
+    sessionSettings?: { providerId?: string; model?: string; reasoningEffort?: 'auto' }
+    externalCli?: {
+      kind: string
+      protocol: 'acp' | 'claude-stream-json' | 'codex-app-server' | 'herdr-pty'
+      hasAcpAdapter: boolean
+      supportsSteering: boolean
+      sessionActive: boolean
+      configOptions: Array<{
+        id: string
+        name: string
+        category?: string
+        type: 'select' | 'boolean' | 'text'
+        currentValue: string | boolean
+        options?: Array<{ value: string; name: string; description?: string }>
+      }>
+      modes?: {
+        currentModeId?: string
+        availableModes: Array<{ id: string; name?: string; description?: string }>
+      }
+      availableCommands: Array<{ name: string; description?: string; inputHint?: string }>
+      updatedAt: number
+    } | null
+    setExternalCliConfigOption?: (configId: string, value: string | boolean) => Promise<null>
+    setExternalCliMode?: (modeId: string) => Promise<null>
+  }) {
+    const { h } = await import('vue')
+    const { provideHomeModelScope } = await import('~/modules/conversation/home-model-scope')
+    const { default: HomeModelMenu } = await import('./HomeModelMenu.vue')
+    const configure = vi.fn()
+    const Host = {
+      setup() {
+        provideHomeModelScope({
+          settings: () => scopeConfig.sessionSettings,
+          configure,
+          scheduler: {
+            mode: () => scopeConfig.mode ?? 'agent',
+            profileId: () => scopeConfig.profileId,
+            schedulerName: () => scopeConfig.schedulerName ?? '',
+            externalCli: () => scopeConfig.externalCli ?? null,
+            setExternalCliConfigOption: scopeConfig.setExternalCliConfigOption,
+            setExternalCliMode: scopeConfig.setExternalCliMode
+          }
+        })
+        return () =>
+          h(
+            HomeModelMenu,
+            { placement: 'top-end' },
+            { trigger: () => h('button', { class: 'pill', type: 'button' }, 'pill') }
+          )
+      }
+    }
+    wrapper = mount(Host, { attachTo: document.body })
+    await wrapper.find('.pill').trigger('click')
+    await flushPromises()
+    await nextTick()
+    return { menu: wrapper, configure }
+  }
+
+  function multiCliProviderOptions(): ProviderModelOption[] {
+    return [
+      ...providerOptions(),
+      withEffectiveModels({
+        providerId: 'omp-cli',
+        providerName: 'OMP (local CLI)',
+        providerType: 'custom',
+        models: ['magpie/office/auto/gpt-6.2-astra'],
+        available: true
+      }),
+      withEffectiveModels({
+        providerId: 'codex-cli',
+        providerName: 'Codex (local CLI)',
+        providerType: 'custom',
+        models: ['office/codex/gpt-6.2-astra', 'office/auto/gpt-6.2-astra'],
+        available: true
+      })
+    ]
+  }
+
+  it('filters rail, options, search, and recent strictly to the active external CLI provider and shows CLI Default', async () => {
+    mocks.getProviderModelOptions.mockResolvedValue(multiCliProviderOptions())
+    resetAppSetting({
+      model: { providerId: 'omp-cli', model: 'magpie/office/auto/gpt-6.2-astra' },
+      favoriteModels: [],
+      recentModels: [
+        { providerId: 'omp-cli', model: 'magpie/office/auto/gpt-6.2-astra' },
+        { providerId: 'codex-cli', model: 'office/codex/gpt-6.2-astra' }
+      ]
+    })
+
+    const { menu } = await openScopedMenu({
+      profileId: 'profile:cli:codex',
+      schedulerName: 'Codex'
+    })
+
+    // Rail shows ONLY Codex provider (never OMP, Pi, or Local Model) and action reads CLI Default.
+    const defaultAction = menu.find('.HomeModelMenu-Rail > .HomeModelMenu-RailItem')
+    expect(defaultAction.text()).toContain('home.externalCli.cliDefault')
+    // Stale OMP model does not resolve under Codex -> CLI Default is active.
+    expect(defaultAction.attributes('aria-pressed')).toBe('true')
+    const railLabels = railText(menu).join(' | ')
+    expect(railLabels).toContain('Codex')
+    expect(railLabels).not.toContain('OMP')
+    expect(railLabels).not.toContain('Local Model')
+    expect(railLabels).not.toContain('Pi')
+
+    // Recent tab only keeps Codex picks, never OMP picks.
+    await tab(menu, 'home.modelRecent').trigger('click')
+    expect(optionNames(menu)).toEqual(['codex/gpt-6.2-astra'])
+    expect(options(menu).every((row) => row.attributes('data-provider-id') === 'codex-cli')).toBe(
+      true
+    )
+
+    // Searching across sources still never leaks OMP or Ollama models.
+    await search(menu, 'qwen')
+    expect(options(menu)).toHaveLength(0)
+    await search(menu, 'magpie')
+    expect(options(menu)).toHaveLength(0)
+  })
+
+  it('shows calm CLI Default hint when the active external CLI has no static models', async () => {
+    mocks.getProviderModelOptions.mockResolvedValue(providerOptions())
+    const { menu } = await openScopedMenu({
+      profileId: 'profile:cli:claude',
+      schedulerName: 'Claude'
+    })
+
+    expect(menu.find('.HomeModelMenu-Empty').text()).toContain('home.externalCli.cliDefaultHint')
+  })
+
+  it('renders live ACP configOptions (model, thought_level, boolean, modes) as authoritative controls', async () => {
+    mocks.getProviderModelOptions.mockResolvedValue(multiCliProviderOptions())
+    const setConfigOption = vi.fn(async () => null)
+    const setMode = vi.fn(async () => null)
+
+    const { menu } = await openScopedMenu({
+      profileId: 'profile:cli:omp',
+      schedulerName: 'OMP',
+      externalCli: {
+        kind: 'omp',
+        protocol: 'acp',
+        hasAcpAdapter: true,
+        supportsSteering: true,
+        sessionActive: true,
+        configOptions: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: 'magpie/office/auto/gpt-6.2-astra',
+            options: [
+              {
+                value: 'magpie/office/auto/gpt-6.2-astra',
+                name: 'GPT-6.2 Astra',
+                description: 'Office GPT'
+              },
+              {
+                value: 'magpie/office/codex/gpt-6.2-mini',
+                name: 'GPT-6.2 Mini'
+              }
+            ]
+          },
+          {
+            id: 'thought_level',
+            name: 'Thinking',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: 'high',
+            options: [
+              { value: 'low', name: 'Low' },
+              { value: 'high', name: 'High' },
+              { value: 'max', name: 'Max' }
+            ]
+          },
+          {
+            id: 'auto_compact',
+            name: 'Auto compact',
+            type: 'boolean',
+            currentValue: true
+          }
+        ],
+        modes: {
+          currentModeId: 'code',
+          availableModes: [
+            { id: 'code', name: 'Code' },
+            { id: 'plan', name: 'Plan' }
+          ]
+        },
+        availableCommands: [],
+        updatedAt: 100
+      },
+      setExternalCliConfigOption: setConfigOption,
+      setExternalCliMode: setMode
+    })
+
+    // Authoritative ACP model listbox replaces multi-provider rail.
+    expect(menu.find('[data-testid="acp-config-model-list"]').exists()).toBe(true)
+    expect(menu.find('.HomeModelMenu-Rail').exists()).toBe(false)
+    expect(optionNames(menu)).toEqual(['GPT-6.2 Astra', 'GPT-6.2 Mini'])
+    expect(options(menu)[0]!.attributes('aria-selected')).toBe('true')
+
+    // Generic Tuff effort row is suppressed because ACP owns thought_level.
+    expect(menu.find('.HomeModelMenu-Effort').exists()).toBe(false)
+    expect(menu.find('[data-acp-option-row="thought_level"]').exists()).toBe(true)
+    expect(menu.find('[data-acp-option-row="auto_compact"]').exists()).toBe(true)
+    expect(menu.find('[data-acp-mode-row]').exists()).toBe(true)
+
+    // Clicking ACP thought_level chip calls setExternalCliConfigOption without closing menu.
+    const thoughtChips = menu.findAll(
+      '[data-acp-option-row="thought_level"] .tx-bui-filter-chips__chip'
+    )
+    await thoughtChips[2]!.trigger('click')
+    await flushPromises()
+    expect(setConfigOption).toHaveBeenCalledWith('thought_level', 'max')
+    expect(panel(menu).exists()).toBe(true)
+
+    // Clicking standalone ACP mode chip calls setExternalCliMode.
+    const modeChips = menu.findAll('[data-acp-mode-row] .tx-bui-filter-chips__chip')
+    await modeChips[1]!.trigger('click')
+    await flushPromises()
+    expect(setMode).toHaveBeenCalledWith('plan')
+
+    // Search filters ACP native model options and clicking selects + closes menu.
+    await search(menu, 'mini')
+    expect(optionNames(menu)).toEqual(['GPT-6.2 Mini'])
+    await options(menu)[0]!.trigger('click')
+    await flushPromises()
+    expect(setConfigOption).toHaveBeenCalledWith('model', 'magpie/office/codex/gpt-6.2-mini')
+    expect(panel(menu).exists()).toBe(false)
+  })
+})

@@ -1,32 +1,56 @@
 import type {
+  AcpClientCapabilities,
+  AcpConfigOption,
   AcpMcpServerConfig,
   AcpPermissionOption,
   AcpPermissionRequestParams,
   AcpPermissionRequestResult,
   AcpPromptContent,
+  AcpSessionModeState,
+  ClaudePermissionMode,
   CliAgentRuntimeHostOptions,
+  CliAuditRecord,
+  CliAvailableCommand,
   CliDriverResolution,
   CliExecuteRuntimeOptions,
+  CliNativeSessionRecord,
+  CliNativeSessionStore,
   CliPermissionDecision,
+  CliPermissionDecisionWithOption,
   CliPermissionRequest,
+  CliPlanEntry,
   CliRuntimeClient,
   CliRuntimeKind,
   CliRuntimeProtocol,
-  CliRuntimeSession,
   CliWorktreeRequestOptions,
+  ClosedCliConversationSession,
+  ExtendedCliRuntimeClient,
+  ExtendedCliRuntimeSession,
+  ExtendedCliRuntimeStreamEvent,
   ReleaseWorktreeOptions,
   ReleaseWorktreeResult,
+  ValidClaudePermissionMode,
   WorktreeDiffResult,
   WorktreeLease
 } from './types'
+import type { LocalAiCliProviderId } from '@talex-touch/utils/transport/events/local-ai-cli'
+import type {
+  WorkspaceExternalCliCommand,
+  WorkspaceExternalCliPendingPermission,
+  WorkspaceExternalCliPlanEntry,
+  WorkspaceExternalCliState
+} from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
+import type { DefaultHerdrAcpCapabilityBridge } from '../../herdr-core/acp-capability-bridge'
 import type { PiWorkspaceAuthority } from '../pi-agent-runtime-host'
 import type {
-  PiRuntimeStartPayload,
   PiRuntimeRunResult,
+  PiRuntimeStartPayload,
   PiRuntimeUsage
 } from '../pi-agent-runtime-protocol'
 import type { GitWorktreeManager } from '../worktree'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { realpath } from 'node:fs/promises'
+import path from 'node:path'
 import process from 'node:process'
 import {
   AcpClient,
@@ -35,6 +59,11 @@ import {
   OmpAcpClient
 } from '@talex-touch/tuff-intelligence'
 import { createLogger } from '../../../utils/logger'
+import {
+  HERDR_ACP_CLIENT_CAPABILITIES,
+  isHerdrAcpCapabilityMethod,
+  isHerdrAcpMutatingMethod
+} from '../../herdr-core/acp-capability-bridge'
 import { buildObjectivePrompt } from '../pi-agent-run-log'
 import {
   createRunCancelledError,
@@ -50,6 +79,7 @@ import {
   CLI_DRIVER_REGISTRY,
   cliDefaultModelLabel,
   cliProviderIdForKind,
+  localAiCliProviderForKind,
   parseWorktreeRequestOptions,
   resolveCliDriver,
   resolveCliPermissionRisk,
@@ -61,9 +91,22 @@ const cliHostLog = createLogger('Intelligence').child('CliAgentRuntimeHost')
 const DATA_URL_IMAGE_PATTERN = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i
 const MAX_CLI_TOOL_OUTPUT_CHARS = 64 * 1024
 const MAX_TRACKED_RUN_PROTOCOLS = 256
+const MAX_TRACKED_CONVERSATION_STATES = 256
+const DEFAULT_SESSION_IDLE_TTL_MS = 15 * 60 * 1000
 const PROVIDER_MODEL_SENTINELS = new Set<string>([
   PI_CLI_PROVIDER_ID,
   ...Object.values(CLI_DRIVER_REGISTRY).map((descriptor) => descriptor.providerId)
+])
+const VALID_CLAUDE_PERMISSION_MODES = new Set<string>([
+  'manual',
+  'plan',
+  'acceptEdits',
+  'dontAsk',
+  'auto'
+])
+const CAPABILITY_PERMISSION_OPTIONS: readonly AcpPermissionOption[] = Object.freeze([
+  { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+  { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' }
 ])
 
 interface PersistentClientEntry {
@@ -72,22 +115,56 @@ interface PersistentClientEntry {
   executablePath: string
   argsKey: string
   mcpFingerprint: string
+  hasHerdrCapabilities: boolean
   client: CliRuntimeClient
+}
+
+interface PooledCliSession {
+  key: string
+  conversationId: string
+  kind: CliRuntimeKind
+  protocol: CliRuntimeProtocol
+  cwd: string
+  driverKey: string
+  mcpFingerprint: string
+  client: CliRuntimeClient
+  ownsClient: boolean
+  session: ExtendedCliRuntimeSession
+  nativeSessionId: string
+  inUse: boolean
+  lastUsedAt: number
+  idleTimer?: NodeJS.Timeout
+  configOptions: AcpConfigOption[]
+  modes?: AcpSessionModeState
+  availableCommands: WorkspaceExternalCliCommand[]
+  plan?: WorkspaceExternalCliPlanEntry[]
+  supportsSteering: boolean
 }
 
 interface ActiveCliRun {
   runId: string
+  conversationId: string
   kind: CliRuntimeKind
   protocol: CliRuntimeProtocol
   sessionId: string
-  session: CliRuntimeSession
+  session: ExtendedCliRuntimeSession
   controller: AbortController
   payload: PiRuntimeStartPayload
   workspace?: PiWorkspaceAuthority
+  herdrBridge: DefaultHerdrAcpCapabilityBridge | null
   cancelled: boolean
   interrupted: boolean
   timedOut: boolean
   timeoutMs: number
+  donePromise: Promise<void>
+  resolveDone: () => void
+}
+
+interface LastConversationMeta {
+  kind: CliRuntimeKind
+  protocol: CliRuntimeProtocol
+  cwd: string
+  nativeSessionId?: string
 }
 
 function toRecord(value: unknown): Record<string, unknown> {
@@ -169,13 +246,27 @@ function normalizeToolResultPayload(
   return { content: [{ type: 'text', text: serialized.slice(0, MAX_CLI_TOOL_OUTPUT_CHARS) }] }
 }
 
-function resolvePreferredCliModel(
+/**
+ * Strict Zero-Interference model forwarding guard:
+ * When running under a workspace, ONLY forward `workspace.model` when
+ * `workspace.providerId === cliProviderIdForKind(kind)` (and not a provider sentinel).
+ * Never pass an OMP model to Codex/Claude or vice versa — omit so the CLI uses its native default.
+ */
+export function resolvePreferredCliModel(
+  kind: CliRuntimeKind,
   payload: PiRuntimeStartPayload,
   workspace?: PiWorkspaceAuthority
 ): string | undefined {
-  const workspaceModel = workspace?.model?.trim()
-  if (workspaceModel && !PROVIDER_MODEL_SENTINELS.has(workspaceModel)) {
-    return workspaceModel
+  const expectedProviderId = cliProviderIdForKind(kind)
+  if (workspace) {
+    if (workspace.providerId !== expectedProviderId) {
+      return undefined
+    }
+    const workspaceModel = workspace.model?.trim()
+    if (workspaceModel && !PROVIDER_MODEL_SENTINELS.has(workspaceModel)) {
+      return workspaceModel
+    }
+    return undefined
   }
   for (const candidate of payload.profile.modelPreference ?? []) {
     const trimmed = typeof candidate === 'string' ? candidate.trim() : ''
@@ -192,33 +283,38 @@ function resolveReasoningEffort(workspace?: PiWorkspaceAuthority): string | unde
   return effort
 }
 
+export function normalizeClaudePermissionMode(raw: unknown): ValidClaudePermissionMode | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!VALID_CLAUDE_PERMISSION_MODES.has(trimmed)) return undefined
+  return trimmed as ValidClaudePermissionMode
+}
+
 function buildCliPromptContent(
   payload: PiRuntimeStartPayload,
   workspace: PiWorkspaceAuthority | undefined,
-  includeSystemPrompt: boolean,
-  resumedFromInterruption: boolean
+  options: {
+    hasNativeSession: boolean
+    resumedFromInterruption: boolean
+  }
 ): string | AcpPromptContent[] {
   const objective = payload.run.objective || payload.request.objective || ''
   const objectiveWithInput = buildObjectivePrompt(objective, payload.request.input)
+  // Eliminate `Conversation history:` plain-text flattening whenever running on a live or
+  // natively resumed CLI session; only fall back to history on cold/unresumed sessions.
   const historyBlock =
-    payload.history.length > 0
+    !options.hasNativeSession && payload.history.length > 0
       ? [
           'Conversation history:',
           ...payload.history.map((entry) => `${entry.role}: ${entry.text}`)
         ].join('\n')
       : ''
-  const recoveryBlock = resumedFromInterruption
+  const recoveryBlock = options.resumedFromInterruption
     ? '[Recovery Notice] A previous attempt of this task was interrupted before completion. Before making changes, inspect the current working directory state (including any partial edits or files already on disk) and continue from where the previous attempt left off without duplicating already-completed work.'
     : ''
 
-  const promptText = [
-    includeSystemPrompt ? payload.profile.systemPrompt : '',
-    historyBlock,
-    recoveryBlock,
-    objectiveWithInput
-  ]
-    .filter(Boolean)
-    .join('\n\n')
+  // Zero-Interference: never inject Tuff/Pi `profile.systemPrompt` into external CLI prompts.
+  const promptText = [historyBlock, recoveryBlock, objectiveWithInput].filter(Boolean).join('\n\n')
 
   const attachments = workspace?.modelAttachments ?? []
   if (attachments.length === 0) return promptText
@@ -285,6 +381,223 @@ function computeMcpFingerprint(
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex')
 }
 
+function normalizeAvailableCommands(
+  commands: readonly CliAvailableCommand[] | undefined
+): WorkspaceExternalCliCommand[] {
+  if (!Array.isArray(commands)) return []
+  const normalized: WorkspaceExternalCliCommand[] = []
+  for (const cmd of commands) {
+    if (!cmd || typeof cmd.name !== 'string') continue
+    const name = cmd.name.trim()
+    if (!name) continue
+    const description = typeof cmd.description === 'string' ? cmd.description.trim() : ''
+    const inputHint =
+      (typeof cmd.inputHint === 'string' ? cmd.inputHint.trim() : '') ||
+      (typeof cmd.input?.hint === 'string' ? cmd.input.hint.trim() : '')
+    normalized.push({
+      name,
+      ...(description ? { description } : {}),
+      ...(inputHint ? { inputHint } : {})
+    })
+  }
+  return normalized
+}
+
+function normalizePlanEntries(
+  entries: readonly CliPlanEntry[] | undefined
+): WorkspaceExternalCliPlanEntry[] | undefined {
+  if (!Array.isArray(entries)) return undefined
+  const normalized: WorkspaceExternalCliPlanEntry[] = []
+  for (const entry of entries) {
+    if (!entry || typeof entry.content !== 'string') continue
+    const content = entry.content.trim()
+    if (!content) continue
+    normalized.push({
+      content,
+      ...(typeof entry.status === 'string' && entry.status.trim()
+        ? { status: entry.status.trim() }
+        : {}),
+      ...(typeof entry.priority === 'string' && entry.priority.trim()
+        ? { priority: entry.priority.trim() }
+        : {})
+    })
+  }
+  return normalized
+}
+
+function getSessionNativeId(session: ExtendedCliRuntimeSession | null | undefined): string {
+  if (!session) return ''
+  const nativeId = typeof session.nativeSessionId === 'string' ? session.nativeSessionId.trim() : ''
+  if (nativeId) return nativeId
+  return typeof session.sessionId === 'string' ? session.sessionId.trim() : ''
+}
+
+function readSessionConfigOptions(session: ExtendedCliRuntimeSession): AcpConfigOption[] {
+  if (typeof session.getConfigOptions === 'function') {
+    const options = session.getConfigOptions()
+    return Array.isArray(options) ? [...options] : []
+  }
+  const direct = (session as { configOptions?: unknown }).configOptions
+  return Array.isArray(direct) ? [...(direct as AcpConfigOption[])] : []
+}
+
+function readSessionModes(session: ExtendedCliRuntimeSession): AcpSessionModeState | undefined {
+  if (typeof session.getModes === 'function') {
+    return session.getModes()
+  }
+  return session.modes
+}
+
+function readSessionAvailableCommands(
+  session: ExtendedCliRuntimeSession
+): WorkspaceExternalCliCommand[] {
+  if (typeof session.getAvailableCommands === 'function') {
+    return normalizeAvailableCommands(session.getAvailableCommands())
+  }
+  return []
+}
+
+async function pathsEquivalent(left: string, right: string): Promise<boolean> {
+  if (path.resolve(left) === path.resolve(right)) return true
+  const [resolvedLeft, resolvedRight] = await Promise.all([
+    realpath(left).catch(() => path.resolve(left)),
+    realpath(right).catch(() => path.resolve(right))
+  ])
+  return resolvedLeft === resolvedRight
+}
+
+function findReasoningConfigOption(
+  options: readonly AcpConfigOption[]
+): AcpConfigOption | undefined {
+  return options.find(
+    (opt) =>
+      opt.category === 'thought_level' ||
+      opt.id === 'thought_level' ||
+      opt.id === 'reasoning_effort' ||
+      opt.id === 'thinking_level'
+  )
+}
+
+function findModelConfigOption(options: readonly AcpConfigOption[]): AcpConfigOption | undefined {
+  return options.find((opt) => opt.category === 'model' || opt.id === 'model')
+}
+
+function createDefaultNativeSessionStore(): CliNativeSessionStore {
+  type SessionStoreModule = typeof import('../../local-ai-cli/session-store') & {
+    getExternalCliSessionForConversation?: (
+      conversationId: string,
+      provider?: LocalAiCliProviderId
+    ) => Promise<{
+      conversationId: string | null
+      provider: LocalAiCliProviderId
+      projectRoot: string
+      nativeSessionId: string
+    } | null>
+    upsertConversationExternalCliSession?: (input: {
+      conversationId: string
+      projectId?: string | null
+      provider: LocalAiCliProviderId
+      projectRoot: string
+      nativeSessionId: string
+      title?: string
+    }) => Promise<unknown>
+  }
+
+  let cachedModule: Promise<SessionStoreModule | null> | null = null
+  const loadStore = (): Promise<SessionStoreModule | null> => {
+    if (!cachedModule) {
+      cachedModule = import('../../local-ai-cli/session-store')
+        .then((mod) => mod as SessionStoreModule)
+        .catch(() => null)
+    }
+    return cachedModule
+  }
+
+  return {
+    async getForConversation(
+      conversationId: string,
+      provider: LocalAiCliProviderId
+    ): Promise<CliNativeSessionRecord | null> {
+      try {
+        const mod = await loadStore()
+        if (!mod) return null
+        const row =
+          typeof mod.getExternalCliSessionForConversation === 'function'
+            ? await mod.getExternalCliSessionForConversation(conversationId, provider)
+            : await mod.getLocalAiCliSessionForConversation(conversationId)
+        if (!row || row.provider !== provider || !row.nativeSessionId) return null
+        return {
+          conversationId,
+          provider: row.provider,
+          projectRoot: row.projectRoot,
+          nativeSessionId: row.nativeSessionId
+        }
+      } catch {
+        return null
+      }
+    },
+    async upsertForConversation(input): Promise<void> {
+      try {
+        const mod = await loadStore()
+        if (!mod) return
+        if (typeof mod.upsertConversationExternalCliSession === 'function') {
+          await mod.upsertConversationExternalCliSession({
+            conversationId: input.conversationId,
+            projectId: input.projectId,
+            provider: input.provider,
+            projectRoot: input.projectRoot,
+            nativeSessionId: input.nativeSessionId,
+            title: input.prompt
+          })
+          return
+        }
+        await mod.upsertLocalAiCliSession({
+          conversationId: input.conversationId,
+          projectId: input.projectId,
+          provider: input.provider,
+          projectRoot: input.projectRoot,
+          nativeSessionId: input.nativeSessionId,
+          prompt: input.prompt
+        })
+      } catch {
+        // Non-intrusive: persistence errors never break CLI execution.
+      }
+    }
+  }
+}
+
+function createDefaultAuditRecorder(): (record: CliAuditRecord) => Promise<void> {
+  return async (record) => {
+    try {
+      const { intelligenceAuditLogger } = await import('../intelligence-audit-logger')
+      await intelligenceAuditLogger.log({
+        traceId: record.runId,
+        timestamp: Date.now(),
+        capabilityId: 'agent.external-cli',
+        provider: record.provider,
+        model: record.model,
+        caller: record.caller,
+        usage: {
+          promptTokens: record.usage.promptTokens,
+          completionTokens: record.usage.completionTokens,
+          totalTokens: record.usage.totalTokens,
+          ...(typeof record.usage.cost === 'number' ? { cost: record.usage.cost } : {})
+        },
+        ...(typeof record.usage.cost === 'number' ? { estimatedCost: record.usage.cost } : {}),
+        latency: record.latencyMs,
+        success: record.success,
+        ...(record.errorCode ? { error: record.errorCode } : {}),
+        metadata: {
+          operation: 'external-cli',
+          source: record.protocol
+        }
+      })
+    } catch {
+      // Non-intrusive: audit logging never interferes with external CLI execution.
+    }
+  }
+}
+
 export class CliAgentRuntimeHost {
   private generation = 0
   private readonly persistentClients = new Map<CliRuntimeKind, PersistentClientEntry>()
@@ -297,12 +610,21 @@ export class CliAgentRuntimeHost {
   private readonly sessionToRunId = new Map<string, string>()
   private readonly runWorktrees = new Map<string, WorktreeLease>()
   private readonly runProtocols = new Map<string, CliRuntimeProtocol>()
+  private readonly pooledSessions = new Map<string, PooledCliSession>()
+  private readonly conversationStates = new Map<string, WorkspaceExternalCliState>()
+  private readonly lastConversationMeta = new Map<string, LastConversationMeta>()
 
   private readonly onEvent?: CliAgentRuntimeHostOptions['onEvent']
   private readonly onRecord?: CliAgentRuntimeHostOptions['onRecord']
   private readonly onWorktreeBound?: CliAgentRuntimeHostOptions['onWorktreeBound']
+  private readonly onExternalCliStateChanged?: CliAgentRuntimeHostOptions['onExternalCliStateChanged']
+  private readonly onAuditRecord: (record: CliAuditRecord) => void | Promise<void>
   private readonly resolveMcpServers?: CliAgentRuntimeHostOptions['resolveMcpServers']
   private readonly onPermissionRequest?: CliAgentRuntimeHostOptions['onPermissionRequest']
+  private readonly resolveHerdrCapabilityBridge?: CliAgentRuntimeHostOptions['resolveHerdrCapabilityBridge']
+  private readonly resolveClaudePermissionMode?: CliAgentRuntimeHostOptions['resolveClaudePermissionMode']
+  private readonly sessionStore: CliNativeSessionStore | null
+  private readonly sessionIdleTtlMs: number
   private readonly sanitizeToolOutput: (value: unknown) => unknown
   private readonly worktreeManager: GitWorktreeManager
   private readonly resolveDriver: (kind: CliRuntimeKind) => Promise<CliDriverResolution>
@@ -311,11 +633,25 @@ export class CliAgentRuntimeHost {
     this.onEvent = options.onEvent
     this.onRecord = options.onRecord
     this.onWorktreeBound = options.onWorktreeBound
+    this.onExternalCliStateChanged = options.onExternalCliStateChanged
+    this.onAuditRecord = options.onAuditRecord ?? createDefaultAuditRecorder()
     this.resolveMcpServers = options.resolveMcpServers
     this.onPermissionRequest = options.onPermissionRequest
+    this.resolveHerdrCapabilityBridge = options.resolveHerdrCapabilityBridge
+    this.resolveClaudePermissionMode = options.resolveClaudePermissionMode
+    this.sessionStore =
+      options.sessionStore === undefined ? createDefaultNativeSessionStore() : options.sessionStore
+    this.sessionIdleTtlMs =
+      typeof options.sessionIdleTtlMs === 'number' && options.sessionIdleTtlMs >= 0
+        ? options.sessionIdleTtlMs
+        : DEFAULT_SESSION_IDLE_TTL_MS
     this.sanitizeToolOutput = options.sanitizeToolOutput ?? defaultSanitizeValue
     this.worktreeManager = options.worktreeManager ?? gitWorktreeManager
     this.resolveDriver = options.resolveDriver ?? resolveCliDriver
+  }
+
+  private poolKey(conversationId: string, kind: CliRuntimeKind): string {
+    return `${conversationId}:${kind}`
   }
 
   private isPersistentEntryReady(kind: CliRuntimeKind): boolean {
@@ -344,6 +680,324 @@ export class CliAgentRuntimeHost {
 
   getRunProtocol(runId: string): CliRuntimeProtocol | undefined {
     return this.runProtocols.get(runId)
+  }
+
+  getExternalCliState(conversationId: string): WorkspaceExternalCliState | null {
+    return this.conversationStates.get(conversationId) ?? null
+  }
+
+  getConversationSessionMeta(conversationId: string): LastConversationMeta | null {
+    for (const entry of this.pooledSessions.values()) {
+      if (entry.conversationId === conversationId) {
+        return {
+          kind: entry.kind,
+          protocol: entry.protocol,
+          cwd: entry.cwd,
+          ...(entry.nativeSessionId ? { nativeSessionId: entry.nativeSessionId } : {})
+        }
+      }
+    }
+    return this.lastConversationMeta.get(conversationId) ?? null
+  }
+
+  private recordConversationState(
+    conversationId: string,
+    state: WorkspaceExternalCliState,
+    runId?: string
+  ): void {
+    if (!conversationId) return
+    this.conversationStates.set(conversationId, state)
+    while (this.conversationStates.size > MAX_TRACKED_CONVERSATION_STATES) {
+      const oldest = this.conversationStates.keys().next().value
+      if (oldest === undefined) break
+      this.conversationStates.delete(oldest)
+    }
+    this.onExternalCliStateChanged?.(conversationId, state)
+    if (runId) {
+      void this.onEvent?.({
+        runId,
+        type: 'external_cli_state',
+        level: 'info',
+        payload: { state: state as unknown as Record<string, unknown> }
+      })
+    }
+  }
+
+  private updatePendingPermission(
+    conversationId: string,
+    runId: string,
+    pendingPermission: WorkspaceExternalCliPendingPermission | null
+  ): void {
+    if (!conversationId) return
+    const current = this.conversationStates.get(conversationId)
+    if (!current) return
+    const next: WorkspaceExternalCliState = {
+      ...current,
+      pendingPermission,
+      updatedAt: Date.now()
+    }
+    this.recordConversationState(conversationId, next, runId)
+  }
+
+  private findLiveSessionForConversation(
+    conversationId: string
+  ): { session: ExtendedCliRuntimeSession; pooled?: PooledCliSession; run?: ActiveCliRun } | null {
+    for (const run of this.activeRuns.values()) {
+      if (run.conversationId === conversationId) {
+        return {
+          session: run.session,
+          pooled: this.pooledSessions.get(this.poolKey(conversationId, run.kind)),
+          run
+        }
+      }
+    }
+    for (const entry of this.pooledSessions.values()) {
+      if (
+        entry.conversationId === conversationId &&
+        !(typeof entry.client.isClosed === 'function' && entry.client.isClosed())
+      ) {
+        return { session: entry.session, pooled: entry }
+      }
+    }
+    return null
+  }
+
+  async setExternalCliConfigOption(
+    conversationId: string,
+    configId: string,
+    value: string | boolean
+  ): Promise<WorkspaceExternalCliState> {
+    const live = this.findLiveSessionForConversation(conversationId)
+    if (!live) {
+      throw new Error('EXTERNAL_CLI_SESSION_INACTIVE')
+    }
+    const { session, pooled, run } = live
+    let updatedOptions: AcpConfigOption[] | undefined
+    if (typeof session.setConfigOption === 'function') {
+      const result = await session.setConfigOption(configId, value)
+      if (Array.isArray(result)) {
+        updatedOptions = result
+      }
+    } else if (
+      configId === 'model' &&
+      typeof value === 'string' &&
+      typeof session.setModel === 'function'
+    ) {
+      await session.setModel(value)
+    } else {
+      throw new Error('EXTERNAL_CLI_CONFIG_UNSUPPORTED')
+    }
+
+    const nextOptions = updatedOptions ?? readSessionConfigOptions(session)
+    if (pooled) {
+      pooled.configOptions = nextOptions
+      pooled.lastUsedAt = Date.now()
+      if (!pooled.inUse) this.armIdleTimer(pooled)
+    }
+    const current = this.conversationStates.get(conversationId)
+    const nextState: WorkspaceExternalCliState = {
+      kind: current?.kind ?? pooled?.kind ?? run?.kind ?? 'omp',
+      protocol: current?.protocol ?? pooled?.protocol ?? run?.protocol ?? 'acp',
+      hasAcpAdapter: (current?.protocol ?? pooled?.protocol ?? run?.protocol) === 'acp',
+      supportsSteering:
+        current?.supportsSteering ?? Boolean(session.supportsSteering ?? pooled?.supportsSteering),
+      sessionActive: true,
+      ...(current?.nativeSessionId ? { nativeSessionId: current.nativeSessionId } : {}),
+      configOptions: nextOptions,
+      ...(current?.modes ? { modes: current.modes } : {}),
+      availableCommands: current?.availableCommands ?? readSessionAvailableCommands(session),
+      ...(current?.plan ? { plan: current.plan } : {}),
+      ...(current?.pendingPermission !== undefined
+        ? { pendingPermission: current.pendingPermission }
+        : {}),
+      updatedAt: Date.now()
+    }
+    this.recordConversationState(conversationId, nextState, run?.runId)
+    return nextState
+  }
+
+  async setExternalCliMode(
+    conversationId: string,
+    modeId: string
+  ): Promise<WorkspaceExternalCliState> {
+    const live = this.findLiveSessionForConversation(conversationId)
+    if (!live) {
+      throw new Error('EXTERNAL_CLI_SESSION_INACTIVE')
+    }
+    const { session, pooled, run } = live
+    if (typeof session.setMode === 'function') {
+      await session.setMode(modeId)
+    } else if (typeof session.setConfigOption === 'function') {
+      await session.setConfigOption('mode', modeId)
+    } else {
+      throw new Error('EXTERNAL_CLI_MODE_UNSUPPORTED')
+    }
+
+    const current = this.conversationStates.get(conversationId)
+    const sessionModes = readSessionModes(session)
+    const nextModes: AcpSessionModeState = {
+      availableModes: sessionModes?.availableModes ?? current?.modes?.availableModes ?? [],
+      currentModeId: sessionModes?.currentModeId ?? modeId
+    }
+    if (pooled) {
+      pooled.modes = nextModes
+      pooled.lastUsedAt = Date.now()
+      if (!pooled.inUse) this.armIdleTimer(pooled)
+    }
+    const nextState: WorkspaceExternalCliState = {
+      kind: current?.kind ?? pooled?.kind ?? run?.kind ?? 'omp',
+      protocol: current?.protocol ?? pooled?.protocol ?? run?.protocol ?? 'acp',
+      hasAcpAdapter: (current?.protocol ?? pooled?.protocol ?? run?.protocol) === 'acp',
+      supportsSteering:
+        current?.supportsSteering ?? Boolean(session.supportsSteering ?? pooled?.supportsSteering),
+      sessionActive: true,
+      ...(current?.nativeSessionId ? { nativeSessionId: current.nativeSessionId } : {}),
+      configOptions: readSessionConfigOptions(session).length
+        ? readSessionConfigOptions(session)
+        : (current?.configOptions ?? []),
+      modes: nextModes,
+      availableCommands: current?.availableCommands ?? readSessionAvailableCommands(session),
+      ...(current?.plan ? { plan: current.plan } : {}),
+      ...(current?.pendingPermission !== undefined
+        ? { pendingPermission: current.pendingPermission }
+        : {}),
+      updatedAt: Date.now()
+    }
+    this.recordConversationState(conversationId, nextState, run?.runId)
+    return nextState
+  }
+
+  private armIdleTimer(entry: PooledCliSession): void {
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer)
+      entry.idleTimer = undefined
+    }
+    if (this.sessionIdleTtlMs <= 0) return
+    entry.idleTimer = setTimeout(() => {
+      void this.evictPooledEntry(entry, 'idle_ttl')
+    }, this.sessionIdleTtlMs)
+    entry.idleTimer.unref?.()
+  }
+
+  private clearIdleTimer(entry: PooledCliSession): void {
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer)
+      entry.idleTimer = undefined
+    }
+  }
+
+  private async evictPooledEntry(entry: PooledCliSession, reason: string): Promise<void> {
+    if (entry.inUse) return
+    if (this.pooledSessions.get(entry.key) !== entry) return
+    this.clearIdleTimer(entry)
+    this.pooledSessions.delete(entry.key)
+    cliHostLog.debug(`Evicting pooled ${entry.kind} session`, {
+      meta: { conversationId: entry.conversationId, reason }
+    })
+    await entry.session.close().catch(() => undefined)
+    if (entry.ownsClient) {
+      this.ephemeralClients.delete(entry.client)
+      await entry.client.close().catch(() => undefined)
+    }
+    const state = this.conversationStates.get(entry.conversationId)
+    if (state && state.kind === entry.kind) {
+      this.recordConversationState(entry.conversationId, {
+        ...state,
+        sessionActive: false,
+        pendingPermission: null,
+        updatedAt: Date.now()
+      })
+    }
+  }
+
+  private purgePooledSessionsForClient(client: CliRuntimeClient): void {
+    for (const [key, entry] of Array.from(this.pooledSessions.entries())) {
+      if (entry.client !== client) continue
+      this.clearIdleTimer(entry)
+      this.pooledSessions.delete(key)
+      const state = this.conversationStates.get(entry.conversationId)
+      if (state && state.kind === entry.kind) {
+        this.recordConversationState(entry.conversationId, {
+          ...state,
+          sessionActive: false,
+          pendingPermission: null,
+          updatedAt: Date.now()
+        })
+      }
+    }
+  }
+
+  /**
+   * Atomically cancels any active run and closes pooled headless sessions for `conversationId`.
+   * Required for Orca-style mutual-exclusion handoff to Herdr/PTY and conversation deletion.
+   */
+  async closeConversationSession(
+    conversationId: string,
+    kind?: CliRuntimeKind
+  ): Promise<ClosedCliConversationSession | null> {
+    const activeMatching = Array.from(this.activeRuns.values()).filter(
+      (run) => run.conversationId === conversationId && (!kind || run.kind === kind)
+    )
+    let closedInfo: ClosedCliConversationSession | null = null
+
+    for (const run of activeMatching) {
+      const nativeSessionId = getSessionNativeId(run.session)
+      closedInfo = {
+        conversationId,
+        kind: run.kind,
+        protocol: run.protocol,
+        cwd: this.lastConversationMeta.get(conversationId)?.cwd ?? run.payload.run.cwd,
+        ...(nativeSessionId ? { nativeSessionId } : {})
+      }
+      this.cancel(run.runId)
+      await run.donePromise.catch(() => undefined)
+    }
+
+    const matchingEntries = Array.from(this.pooledSessions.values()).filter(
+      (entry) => entry.conversationId === conversationId && (!kind || entry.kind === kind)
+    )
+    for (const entry of matchingEntries) {
+      this.clearIdleTimer(entry)
+      this.pooledSessions.delete(entry.key)
+      const nativeSessionId = entry.nativeSessionId || getSessionNativeId(entry.session)
+      closedInfo = {
+        conversationId,
+        kind: entry.kind,
+        protocol: entry.protocol,
+        cwd: entry.cwd,
+        ...(nativeSessionId ? { nativeSessionId } : {})
+      }
+      await entry.session.close().catch(() => undefined)
+      if (entry.ownsClient) {
+        this.ephemeralClients.delete(entry.client)
+        await entry.client.close().catch(() => undefined)
+      }
+    }
+
+    if (!closedInfo) {
+      const last = this.lastConversationMeta.get(conversationId)
+      if (last && (!kind || last.kind === kind)) {
+        closedInfo = {
+          conversationId,
+          kind: last.kind,
+          protocol: last.protocol,
+          cwd: last.cwd,
+          ...(last.nativeSessionId ? { nativeSessionId: last.nativeSessionId } : {})
+        }
+      }
+    }
+
+    const state = this.conversationStates.get(conversationId)
+    if (state && (!kind || state.kind === kind)) {
+      this.recordConversationState(conversationId, {
+        ...state,
+        sessionActive: false,
+        pendingPermission: null,
+        updatedAt: Date.now()
+      })
+    }
+
+    return closedInfo
   }
 
   private recordRunProtocol(runId: string, protocol: CliRuntimeProtocol): void {
@@ -412,6 +1066,7 @@ export class CliAgentRuntimeHost {
   }
 
   private retireClient(client: CliRuntimeClient): void {
+    this.purgePooledSessionsForClient(client)
     const runs = this.clientActiveRuns.get(client)
     if (!runs || runs.size === 0) {
       void client.close().catch(() => undefined)
@@ -422,7 +1077,11 @@ export class CliAgentRuntimeHost {
 
   async start(
     kind: CliRuntimeKind,
-    options?: { mcpServers?: AcpMcpServerConfig[]; strictMcpServers?: boolean }
+    options?: {
+      mcpServers?: AcpMcpServerConfig[]
+      strictMcpServers?: boolean
+      clientCapabilities?: AcpClientCapabilities
+    }
   ): Promise<void> {
     const startGen = this.generation
     const driver = await this.resolveDriver(kind)
@@ -435,13 +1094,18 @@ export class CliAgentRuntimeHost {
     }
     await this.ensurePersistentClient(driver, {
       mcpServers: options?.mcpServers ?? [],
-      strictMcpServers: options?.strictMcpServers === true
+      strictMcpServers: options?.strictMcpServers === true,
+      ...(options?.clientCapabilities ? { clientCapabilities: options.clientCapabilities } : {})
     })
   }
 
   private async ensurePersistentClient(
     driver: CliDriverResolution,
-    options: { mcpServers: AcpMcpServerConfig[]; strictMcpServers: boolean }
+    options: {
+      mcpServers: AcpMcpServerConfig[]
+      strictMcpServers: boolean
+      clientCapabilities?: AcpClientCapabilities
+    }
   ): Promise<PersistentClientEntry> {
     const driverArgs = driver.args ? [...driver.args] : []
     const argsKey = JSON.stringify(driverArgs)
@@ -449,6 +1113,7 @@ export class CliAgentRuntimeHost {
       driver.protocol === 'codex-app-server'
         ? computeMcpFingerprint(options.mcpServers, options.strictMcpServers)
         : ''
+    const hasHerdrCapabilities = Boolean(options.clientCapabilities)
 
     const existing = this.persistentClients.get(driver.kind)
     if (
@@ -457,12 +1122,13 @@ export class CliAgentRuntimeHost {
       existing.protocol === driver.protocol &&
       existing.executablePath === driver.executablePath &&
       existing.argsKey === argsKey &&
-      existing.mcpFingerprint === mcpFingerprint
+      existing.mcpFingerprint === mcpFingerprint &&
+      existing.hasHerdrCapabilities === hasHerdrCapabilities
     ) {
       return existing
     }
 
-    const flightKey = `${driver.kind}:${driver.protocol}:${driver.executablePath}:${argsKey}:${mcpFingerprint}`
+    const flightKey = `${driver.kind}:${driver.protocol}:${driver.executablePath}:${argsKey}:${mcpFingerprint}:${hasHerdrCapabilities ? 'herdr' : 'plain'}`
     const inFlight = this.startPromises.get(flightKey)
     if (inFlight) return inFlight
 
@@ -477,6 +1143,7 @@ export class CliAgentRuntimeHost {
           executablePath: driver.executablePath,
           ...(driverArgs.length > 0 ? { args: driverArgs } : {}),
           env,
+          ...(options.clientCapabilities ? { clientCapabilities: options.clientCapabilities } : {}),
           onRequest: (method, params) => this.handleAcpServerRequest('omp', method, params)
         })
       } else if (driver.protocol === 'acp') {
@@ -485,6 +1152,7 @@ export class CliAgentRuntimeHost {
           args: driverArgs,
           env,
           label: driver.adapterName,
+          ...(options.clientCapabilities ? { clientCapabilities: options.clientCapabilities } : {}),
           onRequest: (method, params) => this.handleAcpServerRequest(driver.kind, method, params)
         })
       } else {
@@ -509,6 +1177,7 @@ export class CliAgentRuntimeHost {
         executablePath: driver.executablePath,
         argsKey,
         mcpFingerprint,
+        hasHerdrCapabilities,
         client: spawned
       }
 
@@ -518,6 +1187,7 @@ export class CliAgentRuntimeHost {
             this.persistentClients.delete(driver.kind)
           }
           this.retiredClients.delete(spawned)
+          this.purgePooledSessionsForClient(spawned)
         })
       }
 
@@ -552,13 +1222,25 @@ export class CliAgentRuntimeHost {
     for (const run of runs) {
       run.interrupted = true
       run.controller.abort()
+      run.herdrBridge?.dispose()
       void run.session.cancel().catch(() => undefined)
       void run.session.close().catch(() => undefined)
     }
     this.activeRuns.clear()
     this.sessionToRunId.clear()
 
+    const pooledEntries = Array.from(this.pooledSessions.values())
+    this.pooledSessions.clear()
     const clientsToClose = new Set<CliRuntimeClient>()
+
+    for (const entry of pooledEntries) {
+      this.clearIdleTimer(entry)
+      void entry.session.close().catch(() => undefined)
+      if (entry.ownsClient) {
+        clientsToClose.add(entry.client)
+      }
+    }
+
     for (const entry of this.persistentClients.values()) {
       clientsToClose.add(entry.client)
     }
@@ -595,11 +1277,82 @@ export class CliAgentRuntimeHost {
     }
   }
 
+  private async handleHerdrCapabilityRequest(
+    kind: CliRuntimeKind,
+    method: string,
+    params: unknown
+  ): Promise<unknown> {
+    const record = params && typeof params === 'object' ? (params as Record<string, unknown>) : null
+    const sessionId = typeof record?.sessionId === 'string' ? record.sessionId : ''
+    const runId = sessionId ? this.sessionToRunId.get(sessionId) : undefined
+    const activeRun = runId ? this.activeRuns.get(runId) : undefined
+    if (!activeRun || activeRun.controller.signal.aborted || !activeRun.herdrBridge) {
+      throw new Error('HERDR_ACP_BRIDGE_UNAVAILABLE')
+    }
+
+    // Enforce terminal ownership BEFORE prompting for permission so foreign IDs fail immediately.
+    if (
+      method === 'terminal/output' ||
+      method === 'terminal/wait_for_exit' ||
+      method === 'terminal/kill' ||
+      method === 'terminal/release'
+    ) {
+      if (!activeRun.herdrBridge.hasOwnedTerminal(record?.terminalId)) {
+        throw new Error('HERDR_ACP_TERMINAL_FORBIDDEN')
+      }
+    }
+
+    if (isHerdrAcpMutatingMethod(method)) {
+      if (!this.onPermissionRequest) {
+        throw new Error('HERDR_ACP_PERMISSION_DENIED')
+      }
+      const risk = method === 'fs/write_text_file' ? 'write' : 'execute'
+      let approved = false
+      try {
+        const decision = await this.onPermissionRequest(
+          {
+            sessionId,
+            protocol: 'acp',
+            toolCallId: `herdr-acp:${method}:${Date.now()}`,
+            toolName: method,
+            kind: method === 'fs/write_text_file' ? 'edit' : 'execute',
+            riskHint: risk,
+            summary: method,
+            input: params,
+            acpOptions: [...CAPABILITY_PERMISSION_OPTIONS],
+            raw: params
+          },
+          {
+            runId: activeRun.runId,
+            kind,
+            protocol: 'acp',
+            payload: activeRun.payload,
+            workspace: activeRun.workspace,
+            signal: activeRun.controller.signal
+          }
+        )
+        approved = decision.approved === true && !decision.cancelled
+      } catch {
+        approved = false
+      }
+      if (!approved || activeRun.controller.signal.aborted) {
+        throw new Error('HERDR_ACP_PERMISSION_DENIED')
+      }
+    }
+
+    return await activeRun.herdrBridge.handleServerRequest(method, params, {
+      signal: activeRun.controller.signal
+    })
+  }
+
   private async handleAcpServerRequest(
     kind: CliRuntimeKind,
     method: string,
     params: unknown
   ): Promise<unknown> {
+    if (isHerdrAcpCapabilityMethod(method)) {
+      return await this.handleHerdrCapabilityRequest(kind, method, params)
+    }
     if (method !== 'session/request_permission') {
       throw new Error(`Unsupported ACP client request: ${method}`)
     }
@@ -647,17 +1400,44 @@ export class CliAgentRuntimeHost {
       raw: requestParams
     }
 
-    try {
-      const decision = await this.onPermissionRequest(permissionReq, {
-        runId: activeRun.runId,
-        kind,
-        protocol: 'acp',
-        payload: activeRun.payload,
-        workspace: activeRun.workspace,
-        signal: activeRun.controller.signal
+    const requestId = randomUUID()
+    if (activeRun.conversationId && options.length > 0) {
+      this.updatePendingPermission(activeRun.conversationId, activeRun.runId, {
+        requestId,
+        ...(permissionReq.toolCallId ? { toolCallId: permissionReq.toolCallId } : {}),
+        toolName,
+        summary: toolName,
+        risk,
+        options: options.map((opt) => ({
+          optionId: opt.optionId,
+          name: opt.name,
+          kind: opt.kind
+        }))
       })
+    }
+
+    try {
+      const decision: CliPermissionDecisionWithOption = await this.onPermissionRequest(
+        permissionReq,
+        {
+          runId: activeRun.runId,
+          kind,
+          protocol: 'acp',
+          payload: activeRun.payload,
+          workspace: activeRun.workspace,
+          signal: activeRun.controller.signal
+        }
+      )
       if (decision.cancelled || activeRun.controller.signal.aborted) {
         return { outcome: { outcome: 'cancelled' } } satisfies AcpPermissionRequestResult
+      }
+      if (
+        typeof decision.selectedOptionId === 'string' &&
+        options.some((opt) => opt.optionId === decision.selectedOptionId)
+      ) {
+        return {
+          outcome: { outcome: 'selected', optionId: decision.selectedOptionId }
+        } satisfies AcpPermissionRequestResult
       }
       if (!decision.approved) {
         return rejectFallback()
@@ -676,6 +1456,10 @@ export class CliAgentRuntimeHost {
       return activeRun.controller.signal.aborted
         ? ({ outcome: { outcome: 'cancelled' } } satisfies AcpPermissionRequestResult)
         : rejectFallback()
+    } finally {
+      if (activeRun.conversationId && options.length > 0) {
+        this.updatePendingPermission(activeRun.conversationId, activeRun.runId, null)
+      }
     }
   }
 
@@ -683,10 +1467,21 @@ export class CliAgentRuntimeHost {
     kind: CliRuntimeKind,
     protocol: CliRuntimeProtocol,
     req: CliPermissionRequest,
-    boundRunId?: string
+    boundRunId?: string,
+    boundConversationId?: string
   ): Promise<CliPermissionDecision> {
-    const resolvedRunId =
-      boundRunId ?? (req.sessionId ? this.sessionToRunId.get(req.sessionId) : undefined)
+    let resolvedRunId = req.sessionId ? this.sessionToRunId.get(req.sessionId) : undefined
+    if (!resolvedRunId && boundConversationId) {
+      for (const candidate of this.activeRuns.values()) {
+        if (candidate.conversationId === boundConversationId && candidate.kind === kind) {
+          resolvedRunId = candidate.runId
+          break
+        }
+      }
+    }
+    if (!resolvedRunId) {
+      resolvedRunId = boundRunId
+    }
     const activeRun = resolvedRunId ? this.activeRuns.get(resolvedRunId) : undefined
     if (!activeRun || activeRun.controller.signal.aborted) {
       return { approved: false, cancelled: true, reason: 'Run is no longer active' }
@@ -729,6 +1524,14 @@ export class CliAgentRuntimeHost {
     }
   }
 
+  private async emitAudit(record: CliAuditRecord): Promise<void> {
+    try {
+      await this.onAuditRecord(record)
+    } catch {
+      // Non-intrusive: audit errors never break execution.
+    }
+  }
+
   async execute(
     payload: PiRuntimeStartPayload,
     workspace?: PiWorkspaceAuthority,
@@ -746,6 +1549,7 @@ export class CliAgentRuntimeHost {
       throw new Error(`Run ${runId} is already active`)
     }
 
+    const startedAt = Date.now()
     const timeoutMs = Math.max(
       1_000,
       payload.request.timeoutMs || payload.profile.timeoutMs || 10 * 60 * 1000
@@ -757,22 +1561,40 @@ export class CliAgentRuntimeHost {
         ? runtimeOptions.reattachWorktreeId.trim()
         : ''
     const resumedFromInterruption = runtimeOptions?.resumedFromInterruption === true
-    let session: CliRuntimeSession | null = null
+    const conversationId = workspace?.conversationId?.trim() || payload.run.sessionId?.trim() || ''
+
+    let driver: CliDriverResolution | null = null
+    let session: ExtendedCliRuntimeSession | null = null
     let runOwnedClient: CliRuntimeClient | null = null
     let retainedPersistentClient: CliRuntimeClient | null = null
+    let pooledEntry: PooledCliSession | null = null
+    let shouldPoolSession = false
+    let keepSessionAlive = false
     let activeRun: ActiveCliRun | null = null
+    let herdrBridge: DefaultHerdrAcpCapabilityBridge | null = null
     let timeoutTimer: NodeJS.Timeout | undefined
     let worktreeLease: WorktreeLease | null = null
     let worktreeOpts: CliWorktreeRequestOptions | null = null
+    let effectiveCwd = payload.run.cwd
+    let preferredModel: string | undefined
+    let usage: PiRuntimeUsage = {
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0
+    }
+    let runSucceeded = false
+    let auditErrorCode: string | undefined
+
+    const doneDeferred = Promise.withResolvers<void>()
 
     try {
       await workspace?.assertAuthority()
 
-      const driver = await this.resolveDriver(kind)
+      driver = await this.resolveDriver(kind)
       if (this.generation !== runGen) throw createRunInterruptedError()
       this.recordRunProtocol(runId, driver.protocol)
 
-      const preferredModel = resolvePreferredCliModel(payload, workspace)
+      preferredModel = resolvePreferredCliModel(kind, payload, workspace)
       const reasoningEffort = resolveReasoningEffort(workspace)
       const mcpServers = (await this.resolveMcpServers?.(payload, workspace)) ?? []
       const requestMetadata = toRecord(payload.request.metadata)
@@ -801,61 +1623,245 @@ export class CliAgentRuntimeHost {
 
       if (this.generation !== runGen) throw createRunInterruptedError()
 
-      const effectiveCwd = worktreeLease?.effectiveCwd ?? payload.run.cwd
-      const controller = new AbortController()
+      effectiveCwd = worktreeLease?.effectiveCwd ?? payload.run.cwd
+      const isEphemeralWorktree = Boolean(
+        worktreeLease && worktreeOpts && worktreeOpts.cleanupOnComplete !== false
+      )
+      shouldPoolSession = Boolean(conversationId) && !isEphemeralWorktree
 
-      if (driver.protocol === 'claude-stream-json') {
-        const systemPrompt = payload.profile.systemPrompt?.trim() || undefined
-        const spawnedClaude = await ClaudeStreamClient.spawn({
-          executablePath: driver.executablePath,
-          cwd: effectiveCwd,
-          env: withExecutableDirOnPath(process.env, driver.executablePath),
-          ...(preferredModel ? { model: preferredModel } : {}),
-          ...(systemPrompt ? { systemPrompt } : {}),
-          ...(reasoningEffort ? { reasoningEffort } : {}),
-          ...(mcpServers.length > 0 ? { mcpServers } : {}),
-          ...(hasAutomationPolicy ? { strictMcpConfig: true } : {}),
-          onPermission: (req) =>
-            this.handleDirectPermissionRequest('claude', 'claude-stream-json', req, runId)
-        })
-        if (this.generation !== runGen) {
-          await spawnedClaude.close().catch(() => undefined)
-          throw createRunInterruptedError()
-        }
-        runOwnedClient = spawnedClaude
-        this.ephemeralClients.add(spawnedClaude)
-        session = await spawnedClaude.createSession({
-          cwd: effectiveCwd,
-          ...(preferredModel ? { model: preferredModel } : {}),
-          ...(systemPrompt ? { systemPrompt } : {}),
-          ...(reasoningEffort ? { reasoningEffort } : {}),
-          ...(mcpServers.length > 0 ? { mcpServers } : {}),
-          permissionMode: 'review'
-        })
-      } else {
-        const entry = await this.ensurePersistentClient(driver, {
-          mcpServers,
-          strictMcpServers: hasAutomationPolicy
-        })
-        if (this.generation !== runGen) throw createRunInterruptedError()
-        retainedPersistentClient = entry.client
-        this.retainClientForRun(entry.client, runId)
-        if (driver.protocol === 'acp') {
-          session = await entry.client.createSession({
-            cwd: effectiveCwd,
-            ...(preferredModel ? { model: preferredModel } : {}),
-            ...(reasoningEffort ? { reasoningEffort } : {}),
-            ...(mcpServers.length > 0 ? { mcpServers } : {})
-          })
+      if (driver.protocol === 'acp' && this.resolveHerdrCapabilityBridge) {
+        herdrBridge =
+          (await this.resolveHerdrCapabilityBridge(payload, workspace, effectiveCwd)) ?? null
+      }
+      const clientCapabilities = herdrBridge ? HERDR_ACP_CLIENT_CAPABILITIES : undefined
+      const driverArgs = driver.args ? [...driver.args] : []
+      const driverKey = `${driver.protocol}:${driver.executablePath}:${JSON.stringify(driverArgs)}:${clientCapabilities ? 'herdr' : 'plain'}`
+      const mcpFingerprint = computeMcpFingerprint(mcpServers, hasAutomationPolicy)
+      const poolKey = conversationId ? this.poolKey(conversationId, kind) : ''
+
+      const controller = new AbortController()
+      let hasNativeSession = false
+
+      // 1. Try reusing an already-live pooled session for (conversationId, kind).
+      const existingPooled = poolKey ? this.pooledSessions.get(poolKey) : undefined
+      if (existingPooled) {
+        const clientClosed =
+          typeof existingPooled.client.isClosed === 'function' && existingPooled.client.isClosed()
+        const canReuse =
+          shouldPoolSession &&
+          !existingPooled.inUse &&
+          !clientClosed &&
+          existingPooled.cwd === effectiveCwd &&
+          existingPooled.protocol === driver.protocol &&
+          existingPooled.driverKey === driverKey &&
+          existingPooled.mcpFingerprint === mcpFingerprint
+
+        if (canReuse) {
+          this.clearIdleTimer(existingPooled)
+          existingPooled.inUse = true
+          existingPooled.lastUsedAt = Date.now()
+          pooledEntry = existingPooled
+          session = existingPooled.session
+          hasNativeSession = true
+          if (!existingPooled.ownsClient) {
+            retainedPersistentClient = existingPooled.client
+            this.retainClientForRun(existingPooled.client, runId)
+          }
+
+          // Best-effort sync of model / reasoning effort if the user changed controls between turns.
+          if (preferredModel) {
+            const currentModelOpt = findModelConfigOption(readSessionConfigOptions(session))
+            if (!currentModelOpt || currentModelOpt.currentValue !== preferredModel) {
+              if (typeof session.setModel === 'function') {
+                await session.setModel(preferredModel).catch(() => undefined)
+              } else if (typeof session.setConfigOption === 'function' && currentModelOpt) {
+                await session
+                  .setConfigOption(currentModelOpt.id, preferredModel)
+                  .catch(() => undefined)
+              }
+            }
+          }
+          if (reasoningEffort && typeof session.setConfigOption === 'function') {
+            const reasoningOpt = findReasoningConfigOption(readSessionConfigOptions(session))
+            if (reasoningOpt && reasoningOpt.currentValue !== reasoningEffort) {
+              await session.setConfigOption(reasoningOpt.id, reasoningEffort).catch(() => undefined)
+            }
+          }
         } else {
-          const systemPrompt = payload.profile.systemPrompt?.trim() || undefined
-          session = await entry.client.createSession({
-            cwd: effectiveCwd,
-            ...(preferredModel ? { model: preferredModel } : {}),
-            ...(systemPrompt ? { systemPrompt } : {}),
-            ...(reasoningEffort ? { reasoningEffort } : {}),
-            permissionMode: 'review'
+          // Stale or mismatched pooled session: close & evict cleanly before opening a replacement.
+          await this.evictPooledEntry(existingPooled, 'stale_or_changed')
+        }
+      }
+
+      // 2. No live pooled session -> check persisted native session store for resume, else create fresh.
+      if (!session) {
+        let sessionClient: CliRuntimeClient
+        let persistedNativeId: string | undefined
+        if (shouldPoolSession && !reattachWorktreeId && this.sessionStore && conversationId) {
+          const stored = await this.sessionStore.getForConversation(
+            conversationId,
+            localAiCliProviderForKind(kind)
+          )
+          if (
+            stored?.nativeSessionId &&
+            (await pathsEquivalent(stored.projectRoot, effectiveCwd))
+          ) {
+            persistedNativeId = stored.nativeSessionId
+          }
+        }
+
+        if (driver.protocol === 'claude-stream-json') {
+          const claudePermissionMode = normalizeClaudePermissionMode(
+            (await this.resolveClaudePermissionMode?.(payload, workspace)) ??
+              requestMetadata.claudePermissionMode
+          )
+          const spawnClaude = async (
+            resumeId?: string
+          ): Promise<{ client: ClaudeStreamClient; session: ExtendedCliRuntimeSession }> => {
+            const spawnedClaude = await ClaudeStreamClient.spawn({
+              executablePath: driver!.executablePath,
+              cwd: effectiveCwd,
+              env: withExecutableDirOnPath(process.env, driver!.executablePath),
+              ...(preferredModel ? { model: preferredModel } : {}),
+              ...(reasoningEffort ? { reasoningEffort } : {}),
+              ...(mcpServers.length > 0 ? { mcpServers } : {}),
+              ...(hasAutomationPolicy ? { strictMcpConfig: true } : {}),
+              ...(claudePermissionMode
+                ? { permissionMode: claudePermissionMode as ClaudePermissionMode }
+                : {}),
+              ...(resumeId ? { resumeSessionId: resumeId } : {}),
+              onPermission: (req) =>
+                this.handleDirectPermissionRequest(
+                  'claude',
+                  'claude-stream-json',
+                  req,
+                  runId,
+                  conversationId || undefined
+                )
+            })
+            if (this.generation !== runGen) {
+              await spawnedClaude.close().catch(() => undefined)
+              throw createRunInterruptedError()
+            }
+            const created = (await spawnedClaude.createSession({
+              cwd: effectiveCwd,
+              ...(preferredModel ? { model: preferredModel } : {}),
+              ...(reasoningEffort ? { reasoningEffort } : {}),
+              ...(mcpServers.length > 0 ? { mcpServers } : {}),
+              ...(resumeId ? { resumeSessionId: resumeId } : {})
+            })) as ExtendedCliRuntimeSession
+            return { client: spawnedClaude, session: created }
+          }
+
+          let claudeResult: { client: ClaudeStreamClient; session: ExtendedCliRuntimeSession }
+          if (persistedNativeId) {
+            try {
+              claudeResult = await spawnClaude(persistedNativeId)
+              hasNativeSession = true
+            } catch (resumeError) {
+              if (this.generation !== runGen) throw resumeError
+              cliHostLog.warn('Claude native session resume failed; starting fresh session', {
+                meta: { conversationId, reason: projectRunFailureDetail(resumeError) }
+              })
+              claudeResult = await spawnClaude(undefined)
+            }
+          } else {
+            claudeResult = await spawnClaude(undefined)
+          }
+
+          runOwnedClient = claudeResult.client
+          sessionClient = claudeResult.client
+          this.ephemeralClients.add(claudeResult.client)
+          if (typeof claudeResult.client.on === 'function') {
+            claudeResult.client.on('close', () => {
+              this.ephemeralClients.delete(claudeResult.client)
+              this.purgePooledSessionsForClient(claudeResult.client)
+            })
+          }
+          session = claudeResult.session
+        } else {
+          const entry = await this.ensurePersistentClient(driver, {
+            mcpServers,
+            strictMcpServers: hasAutomationPolicy,
+            ...(clientCapabilities ? { clientCapabilities } : {})
           })
+          if (this.generation !== runGen) throw createRunInterruptedError()
+          retainedPersistentClient = entry.client
+          sessionClient = entry.client
+          this.retainClientForRun(entry.client, runId)
+          const extClient = entry.client as ExtendedCliRuntimeClient
+
+          const createProtocolSession = async (
+            resumeId?: string
+          ): Promise<ExtendedCliRuntimeSession> => {
+            if (driver!.protocol === 'acp') {
+              if (
+                resumeId &&
+                typeof extClient.loadSession === 'function' &&
+                extClient.agentCapabilities?.loadSession !== false
+              ) {
+                return (await extClient.createSession({
+                  cwd: effectiveCwd,
+                  resumeSessionId: resumeId,
+                  ...(preferredModel ? { model: preferredModel } : {}),
+                  ...(reasoningEffort ? { reasoningEffort } : {}),
+                  ...(mcpServers.length > 0 ? { mcpServers } : {})
+                })) as ExtendedCliRuntimeSession
+              }
+              return (await entry.client.createSession({
+                cwd: effectiveCwd,
+                ...(resumeId ? { resumeSessionId: resumeId } : {}),
+                ...(preferredModel ? { model: preferredModel } : {}),
+                ...(reasoningEffort ? { reasoningEffort } : {}),
+                ...(mcpServers.length > 0 ? { mcpServers } : {})
+              })) as ExtendedCliRuntimeSession
+            }
+            return (await entry.client.createSession({
+              cwd: effectiveCwd,
+              ...(resumeId ? { resumeSessionId: resumeId } : {}),
+              ...(preferredModel ? { model: preferredModel } : {}),
+              ...(reasoningEffort ? { reasoningEffort } : {}),
+              permissionMode: 'review'
+            })) as ExtendedCliRuntimeSession
+          }
+
+          if (persistedNativeId) {
+            try {
+              session = await createProtocolSession(persistedNativeId)
+              hasNativeSession = true
+            } catch (resumeError) {
+              if (this.generation !== runGen) throw resumeError
+              cliHostLog.warn(`${kind} native session resume failed; starting fresh session`, {
+                meta: { conversationId, reason: projectRunFailureDetail(resumeError) }
+              })
+              session = await createProtocolSession(undefined)
+            }
+          } else {
+            session = await createProtocolSession(undefined)
+          }
+        }
+
+        if (shouldPoolSession && poolKey) {
+          pooledEntry = {
+            key: poolKey,
+            conversationId,
+            kind,
+            protocol: driver.protocol,
+            cwd: effectiveCwd,
+            driverKey,
+            mcpFingerprint,
+            client: sessionClient,
+            ownsClient: Boolean(runOwnedClient),
+            session,
+            nativeSessionId: getSessionNativeId(session),
+            inUse: true,
+            lastUsedAt: Date.now(),
+            configOptions: readSessionConfigOptions(session),
+            modes: readSessionModes(session),
+            availableCommands: readSessionAvailableCommands(session),
+            supportsSteering: Boolean(session.supportsSteering)
+          }
+          this.pooledSessions.set(poolKey, pooledEntry)
         }
       }
 
@@ -863,8 +1869,19 @@ export class CliAgentRuntimeHost {
         throw createRunInterruptedError()
       }
 
+      const initialNativeId = getSessionNativeId(session)
+      if (conversationId) {
+        this.lastConversationMeta.set(conversationId, {
+          kind,
+          protocol: driver.protocol,
+          cwd: effectiveCwd,
+          ...(initialNativeId ? { nativeSessionId: initialNativeId } : {})
+        })
+      }
+
       activeRun = {
         runId,
+        conversationId,
         kind,
         protocol: driver.protocol,
         sessionId: session.sessionId,
@@ -872,14 +1889,59 @@ export class CliAgentRuntimeHost {
         controller,
         payload,
         workspace,
+        herdrBridge,
         cancelled: false,
         interrupted: false,
         timedOut: false,
-        timeoutMs
+        timeoutMs,
+        donePromise: doneDeferred.promise,
+        resolveDone: doneDeferred.resolve
       }
       this.activeRuns.set(runId, activeRun)
       if (session.sessionId) {
         this.sessionToRunId.set(session.sessionId, runId)
+      }
+
+      let currentConfigOptions = readSessionConfigOptions(session)
+      let currentModes = readSessionModes(session)
+      let currentAvailableCommands = readSessionAvailableCommands(session)
+      let currentPlan: WorkspaceExternalCliPlanEntry[] | undefined = pooledEntry?.plan
+      let currentNativeSessionId = initialNativeId
+      let sawConfigUpdate = false
+      let sawModeUpdate = false
+      let sawCommandsUpdate = false
+      const supportsSteering = Boolean(session.supportsSteering)
+
+      const publishState = (emitRunEvent: boolean): void => {
+        if (!conversationId) return
+        const state: WorkspaceExternalCliState = {
+          kind,
+          protocol: driver!.protocol,
+          hasAcpAdapter: driver!.protocol === 'acp',
+          supportsSteering,
+          sessionActive: true,
+          ...(currentNativeSessionId ? { nativeSessionId: currentNativeSessionId } : {}),
+          configOptions: currentConfigOptions,
+          ...(currentModes ? { modes: currentModes } : {}),
+          availableCommands: currentAvailableCommands,
+          ...(currentPlan ? { plan: currentPlan } : {}),
+          pendingPermission: this.conversationStates.get(conversationId)?.pendingPermission ?? null,
+          updatedAt: Date.now()
+        }
+        if (pooledEntry) {
+          pooledEntry.configOptions = currentConfigOptions
+          pooledEntry.modes = currentModes
+          pooledEntry.availableCommands = currentAvailableCommands
+          pooledEntry.plan = currentPlan
+          pooledEntry.nativeSessionId = currentNativeSessionId
+          pooledEntry.supportsSteering = supportsSteering
+        }
+        this.recordConversationState(conversationId, state, emitRunEvent ? runId : undefined)
+      }
+
+      // Publish initial channel & ACP state right after session creation/reuse.
+      if (conversationId) {
+        publishState(false)
       }
 
       timeoutTimer = setTimeout(() => {
@@ -905,28 +1967,35 @@ export class CliAgentRuntimeHost {
       }
 
       let output = ''
+      let hadToolActivitySinceText = false
       let toolCallCount = 0
       const startedToolCalls = new Map<string, string>()
       const endedToolCalls = new Set<string>()
-      let usage: PiRuntimeUsage = {
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0
-      }
 
-      // ACP does not accept a standalone system role on prompt input, while Codex app-server
-      // receives `developerInstructions` on `thread/start` and Claude receives `--system-prompt`.
-      const promptContent = buildCliPromptContent(
-        payload,
-        workspace,
-        driver.protocol === 'acp',
+      const promptContent = buildCliPromptContent(payload, workspace, {
+        hasNativeSession,
         resumedFromInterruption
-      )
+      })
 
-      for await (const event of session.promptStream(promptContent, {
+      for await (const rawEvent of session.promptStream(promptContent, {
         signal: controller.signal
       })) {
         if (controller.signal.aborted) break
+        const event = rawEvent as ExtendedCliRuntimeStreamEvent
+
+        const observedNativeId = getSessionNativeId(session)
+        if (observedNativeId && observedNativeId !== currentNativeSessionId) {
+          currentNativeSessionId = observedNativeId
+          if (conversationId) {
+            this.lastConversationMeta.set(conversationId, {
+              kind,
+              protocol: driver.protocol,
+              cwd: effectiveCwd,
+              nativeSessionId: currentNativeSessionId
+            })
+            publishState(true)
+          }
+        }
 
         if (event.type === 'thinking' && event.text) {
           await this.onEvent?.({
@@ -936,14 +2005,25 @@ export class CliAgentRuntimeHost {
             payload: { delta: event.text }
           })
         } else if (event.type === 'delta' && event.text) {
-          output += event.text
+          let textChunk = event.text
+          if (hadToolActivitySinceText) {
+            hadToolActivitySinceText = false
+            if (output.length > 0 && !/\n\n$/.test(output) && !/^\n\n/.test(textChunk)) {
+              const sep = /\n$/.test(output) || /^\n/.test(textChunk) ? '\n' : '\n\n'
+              textChunk = sep + textChunk
+            }
+          }
+          output += textChunk
           await this.onEvent?.({
             runId,
             type: 'text',
             level: 'info',
-            payload: { delta: event.text }
+            payload: { delta: textChunk }
           })
         } else if (event.type === 'tool_call' && event.toolCall) {
+          if (output.length > 0) {
+            hadToolActivitySinceText = true
+          }
           const { toolCallId, toolName, args } = event.toolCall
           if (!startedToolCalls.has(toolCallId)) {
             startedToolCalls.set(toolCallId, toolName)
@@ -960,6 +2040,9 @@ export class CliAgentRuntimeHost {
             })
           }
         } else if (event.type === 'tool_result' && event.toolCall) {
+          if (output.length > 0) {
+            hadToolActivitySinceText = true
+          }
           const { toolCallId, isError, result } = event.toolCall
           const toolName = startedToolCalls.get(toolCallId) ?? event.toolCall.toolName
           if (!endedToolCalls.has(toolCallId)) {
@@ -984,14 +2067,78 @@ export class CliAgentRuntimeHost {
             cacheReadTokens: event.usage.cacheReadTokens ?? usage.cacheReadTokens,
             cost: event.usage.cost?.total ?? usage.cost
           }
+        } else if (event.type === 'config_option_update' && Array.isArray(event.configOptions)) {
+          sawConfigUpdate = true
+          currentConfigOptions = [...event.configOptions]
+          publishState(true)
+        } else if (event.type === 'current_mode_update') {
+          sawModeUpdate = true
+          currentModes = event.modes
+            ? {
+                availableModes: [...event.modes.availableModes],
+                currentModeId: event.modes.currentModeId ?? event.currentModeId
+              }
+            : {
+                availableModes: currentModes?.availableModes ?? [],
+                currentModeId: event.currentModeId
+              }
+          publishState(true)
+        } else if (
+          event.type === 'available_commands_update' &&
+          Array.isArray(event.availableCommands)
+        ) {
+          sawCommandsUpdate = true
+          currentAvailableCommands = normalizeAvailableCommands(event.availableCommands)
+          publishState(true)
+        } else if (event.type === 'plan' && Array.isArray(event.entries)) {
+          currentPlan = normalizePlanEntries(event.entries)
+          publishState(true)
         }
       }
 
-      if (activeRun.interrupted) throw createRunInterruptedError()
+      // Capture final native session id (some CLIs emit it only on completion/init).
+      const finalNativeId = getSessionNativeId(session)
+      if (finalNativeId) {
+        currentNativeSessionId = finalNativeId
+      }
+
+      if (activeRun.interrupted) {
+        auditErrorCode = 'INTELLIGENCE_INTERRUPTED'
+        throw createRunInterruptedError()
+      }
       if (activeRun.timedOut) {
+        auditErrorCode = 'PROVIDER_TIMEOUT'
         throw createRunFailedError(`${kind.toUpperCase()} runtime timed out after ${timeoutMs}ms`)
       }
-      if (activeRun.cancelled || controller.signal.aborted) throw createRunCancelledError()
+      if (activeRun.cancelled || controller.signal.aborted) {
+        auditErrorCode = 'INTELLIGENCE_CANCELLED'
+        throw createRunCancelledError()
+      }
+
+      // Refresh cached state from session getters when no streamed update arrived during the turn.
+      if (!sawConfigUpdate) {
+        const finalConfigOptions = readSessionConfigOptions(session)
+        if (finalConfigOptions.length > 0) currentConfigOptions = finalConfigOptions
+      }
+      if (!sawModeUpdate) {
+        const finalModes = readSessionModes(session)
+        if (finalModes) currentModes = finalModes
+      }
+      if (!sawCommandsUpdate) {
+        const finalCommands = readSessionAvailableCommands(session)
+        if (finalCommands.length > 0) currentAvailableCommands = finalCommands
+      }
+      if (conversationId) {
+        if (currentNativeSessionId) {
+          this.lastConversationMeta.set(conversationId, {
+            kind,
+            protocol: driver.protocol,
+            cwd: effectiveCwd,
+            nativeSessionId: currentNativeSessionId
+          })
+        }
+        publishState(false)
+      }
 
       if (workspace) {
         await this.onEvent?.({
@@ -1031,37 +2178,100 @@ export class CliAgentRuntimeHost {
         costKnown: typeof usage.cost === 'number'
       })
 
+      runSucceeded = true
+      keepSessionAlive =
+        shouldPoolSession &&
+        Boolean(pooledEntry) &&
+        !(typeof pooledEntry!.client.isClosed === 'function' && pooledEntry!.client.isClosed())
+
       return {
         runId,
         output,
         usage
       }
     } catch (error) {
-      if (activeRun?.interrupted) throw createRunInterruptedError()
+      if (activeRun?.interrupted) {
+        auditErrorCode = auditErrorCode ?? 'INTELLIGENCE_INTERRUPTED'
+        throw createRunInterruptedError()
+      }
       if (activeRun?.timedOut) {
+        auditErrorCode = auditErrorCode ?? 'PROVIDER_TIMEOUT'
         throw createRunFailedError(`${kind.toUpperCase()} runtime timed out after ${timeoutMs}ms`)
       }
-      if (activeRun?.cancelled) throw createRunCancelledError()
+      if (activeRun?.cancelled) {
+        auditErrorCode = auditErrorCode ?? 'INTELLIGENCE_CANCELLED'
+        throw createRunCancelledError()
+      }
+      auditErrorCode = auditErrorCode ?? 'INTELLIGENCE_INVOCATION_FAILED'
       if (isPiRuntimeControlError(error)) throw error
       throw createRunFailedError(
         projectRunFailureDetail(error) || `${kind.toUpperCase()} runtime execution failed`
       )
     } finally {
       if (timeoutTimer) clearTimeout(timeoutTimer)
+      herdrBridge?.dispose()
       this.activeRuns.delete(runId)
       if (session?.sessionId && this.sessionToRunId.get(session.sessionId) === runId) {
         this.sessionToRunId.delete(session.sessionId)
       }
-      if (session) {
-        await session.close().catch(() => undefined)
+
+      // Persist native session ID whenever known (even on cancel/error, so resume/handoff works).
+      const persistNativeId = getSessionNativeId(session)
+      if (
+        shouldPoolSession &&
+        conversationId &&
+        persistNativeId &&
+        this.sessionStore &&
+        this.generation === runGen
+      ) {
+        await this.sessionStore
+          .upsertForConversation({
+            conversationId,
+            projectId: workspace?.projectId ?? null,
+            provider: localAiCliProviderForKind(kind),
+            projectRoot: effectiveCwd,
+            nativeSessionId: persistNativeId,
+            prompt: payload.run.objective || payload.request.objective || ''
+          })
+          .catch(() => undefined)
       }
-      if (runOwnedClient) {
-        this.ephemeralClients.delete(runOwnedClient)
-        await runOwnedClient.close().catch(() => undefined)
+
+      if (keepSessionAlive && pooledEntry && this.generation === runGen) {
+        pooledEntry.inUse = false
+        pooledEntry.lastUsedAt = Date.now()
+        if (persistNativeId) pooledEntry.nativeSessionId = persistNativeId
+        this.armIdleTimer(pooledEntry)
+      } else {
+        if (pooledEntry && this.pooledSessions.get(pooledEntry.key) === pooledEntry) {
+          this.clearIdleTimer(pooledEntry)
+          this.pooledSessions.delete(pooledEntry.key)
+        }
+        if (session) {
+          await session.close().catch(() => undefined)
+        }
+        const ownedClientToClose =
+          runOwnedClient ?? (pooledEntry?.ownsClient ? pooledEntry.client : null)
+        if (ownedClientToClose) {
+          this.ephemeralClients.delete(ownedClientToClose)
+          await ownedClientToClose.close().catch(() => undefined)
+        }
+        if (conversationId) {
+          const state = this.conversationStates.get(conversationId)
+          if (state && state.kind === kind) {
+            this.recordConversationState(conversationId, {
+              ...state,
+              sessionActive: false,
+              pendingPermission: null,
+              updatedAt: Date.now()
+            })
+          }
+        }
       }
+
       if (retainedPersistentClient) {
         await this.releaseClientForRun(retainedPersistentClient, runId)
       }
+
       const interruptedByShutdown = activeRun?.interrupted === true || this.generation !== runGen
       if (
         !interruptedByShutdown &&
@@ -1083,6 +2293,23 @@ export class CliAgentRuntimeHost {
           })
         }
       }
+
+      if (driver) {
+        void this.emitAudit({
+          runId,
+          kind,
+          protocol: driver.protocol,
+          provider: cliProviderIdForKind(kind),
+          model: preferredModel ?? cliDefaultModelLabel(kind, driver.protocol),
+          caller: workspace ? 'home-workspace' : 'orchestrator',
+          usage,
+          latencyMs: Math.max(0, Date.now() - startedAt),
+          success: runSucceeded,
+          ...(auditErrorCode ? { errorCode: auditErrorCode } : {})
+        })
+      }
+
+      doneDeferred.resolve()
     }
   }
 

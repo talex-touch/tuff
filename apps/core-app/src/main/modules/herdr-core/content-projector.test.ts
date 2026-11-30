@@ -459,4 +459,97 @@ describe('HerdrNativeSessionProjector', () => {
       { type: 'text', text: 'Found 3 matches.' }
     ])
   })
+
+  it('prefers explicit tuff.nativeSessionId label and parses OMP v3 JSONL metadata records cleanly', async () => {
+    await writeJsonl(join(roots['oh-my-pi'], '2026-11-29T01-00-00Z_omp-target.jsonl'), [
+      { type: 'title', title: 'Target OMP session', updatedAt: '2026-11-29T01:00:00.000Z', v: 1 },
+      {
+        type: 'session',
+        version: 3,
+        id: 'omp-target',
+        cwd: projectRoot,
+        timestamp: '2026-11-29T01:00:00.000Z'
+      },
+      { type: 'model_change', id: 'mc1', model: 'office/gpt-6.2-astra' },
+      { type: 'thinking_level_change', id: 'tl1', thinkingLevel: 'high' },
+      { type: 'custom', customType: 'hook', data: {} },
+      {
+        type: 'message',
+        id: 'm1',
+        message: { role: 'user', content: [{ type: 'text', text: 'Check OMP target' }] }
+      },
+      {
+        type: 'message',
+        id: 'm2',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'Inspecting files', summary: true },
+            { type: 'toolCall', id: 'omp-tc-1', name: 'bash', arguments: { command: 'ls' } }
+          ]
+        }
+      },
+      {
+        type: 'message',
+        id: 'm3',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'omp-tc-1',
+          toolName: 'bash',
+          content: [],
+          details: { output: 'README.md' },
+          isError: false
+        }
+      }
+    ])
+
+    await writeJsonl(join(roots['oh-my-pi'], '2026-11-29T02-00-00Z_omp-other.jsonl'), [
+      {
+        type: 'session',
+        version: 3,
+        id: 'omp-other',
+        cwd: projectRoot,
+        timestamp: '2026-11-29T02:00:00.000Z'
+      },
+      { type: 'message', id: 'o1', message: { role: 'user', content: 'Unrelated session' } }
+    ])
+
+    // Even with a generic wrapper argv, tuff.provider + tuff.nativeSessionId resolves the exact OMP log.
+    const session = makeSession({
+      address: 'local-pty-1',
+      foregroundName: 'custom-wrapper',
+      argv: ['/usr/bin/custom-wrapper'],
+      labels: {
+        'tuff.provider': 'oh-my-pi',
+        'tuff.cliKind': 'omp',
+        'tuff.nativeSessionId': 'omp-target',
+        'tuff.backend': 'local-pty'
+      },
+      createdMs: Date.parse('2026-11-29T02:05:00.000Z')
+    })
+
+    const projector = new HerdrNativeSessionProjector({
+      getSession: (addr) => (addr === 'local-pty-1' ? session : null),
+      roots
+    })
+
+    const conv = await projector.projectAddress('local-pty-1')
+    expect(conv.available).toBe(true)
+    expect(conv.provider).toBe('oh-my-pi')
+    expect(conv.nativeSessionId).toBe('omp-target')
+    expect(conv.messages).toHaveLength(2)
+    expect(conv.messages[0]).toMatchObject({ role: 'user', text: 'Check OMP target' })
+    expect(conv.messages[1]).toMatchObject({
+      role: 'assistant',
+      reasoning: 'Inspecting files',
+      toolCalls: [
+        {
+          id: 'omp-tc-1',
+          name: 'bash',
+          status: 'completed',
+          outputPreview: '{"output":"README.md"}'
+        }
+      ]
+    })
+  })
 })

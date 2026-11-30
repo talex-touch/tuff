@@ -159,7 +159,13 @@ export function detectProjectedProvider(session: HerdrSessionView): HerdrProject
     }
   }
 
-  return matchProviderToken(session.template)
+  const fromTemplate = matchProviderToken(session.template)
+  if (fromTemplate) return fromTemplate
+
+  const fromLabelProvider = matchProviderToken(session.labels?.['tuff.provider'])
+  if (fromLabelProvider) return fromLabelProvider
+
+  return matchProviderToken(session.labels?.['tuff.cliKind'])
 }
 
 function pickClosestCandidate(
@@ -614,7 +620,8 @@ export function parseNativeSessionJsonlLines(
             textParts.push(block.text)
             appendProjectedPart(orderedParts, { type: 'text', text: block.text })
           } else if (block.type === 'thinking') {
-            const thought = asString(block.thinking) ?? asString(block.text)
+            const thought =
+              asString(block.thinking) ?? asString(block.text) ?? asString(block.summary)
             if (thought) {
               reasoningParts.push(thought)
               appendProjectedPart(orderedParts, { type: 'reasoning', text: thought })
@@ -660,7 +667,12 @@ export function parseNativeSessionJsonlLines(
         asString(messageObj.callId) ??
         ''
       const toolName = asString(messageObj.toolName) ?? asString(messageObj.name) ?? 'tool'
-      const output = extractTextFromContent(messageObj.content) || messageObj.content
+      const extractedText = extractTextFromContent(messageObj.content)
+      const fallbackContent =
+        Array.isArray(messageObj.content) && messageObj.content.length === 0
+          ? messageObj.details
+          : messageObj.content
+      const output = extractedText || fallbackContent
       const isError = messageObj.isError === true || messageObj.is_error === true
       applyToolResult(callId, output, isError, msgTimestamp, toolName)
       continue
@@ -767,21 +779,41 @@ export class HerdrNativeSessionProjector implements HerdrContentProjector {
     if (!canonicalCwd) return unavailable()
 
     const effectiveRoots = this.roots ?? resolveNativeSessionDiscoveryRoots()
-    let scanResult
-    try {
-      scanResult = await scanNativeSessionsForProject(canonicalCwd, { roots: effectiveRoots })
-    } catch {
-      return unavailable()
+    let resolvedNativeSessionId: string | null = null
+    let filePath: string | null = null
+
+    const labeledSessionId =
+      session.labels?.['tuff.nativeSessionId']?.trim() ||
+      session.labels?.nativeSessionId?.trim() ||
+      ''
+    if (labeledSessionId && /^[A-Za-z0-9-]{1,128}$/u.test(labeledSessionId)) {
+      const directFile = await findNativeSessionFile(provider, labeledSessionId, canonicalCwd, {
+        roots: effectiveRoots
+      }).catch(() => null)
+      if (directFile) {
+        resolvedNativeSessionId = labeledSessionId
+        filePath = directFile
+      }
     }
 
-    const matching = scanResult.candidates.filter((candidate) => candidate.provider === provider)
-    const best = pickClosestCandidate(matching, session)
-    if (!best) return unavailable()
+    if (!filePath) {
+      let scanResult
+      try {
+        scanResult = await scanNativeSessionsForProject(canonicalCwd, { roots: effectiveRoots })
+      } catch {
+        return unavailable()
+      }
 
-    const filePath = await findNativeSessionFile(provider, best.nativeSessionId, canonicalCwd, {
-      roots: effectiveRoots
-    }).catch(() => null)
-    if (!filePath) return unavailable()
+      const matching = scanResult.candidates.filter((candidate) => candidate.provider === provider)
+      const best = pickClosestCandidate(matching, session)
+      if (!best) return unavailable()
+
+      filePath = await findNativeSessionFile(provider, best.nativeSessionId, canonicalCwd, {
+        roots: effectiveRoots
+      }).catch(() => null)
+      if (!filePath) return unavailable()
+      resolvedNativeSessionId = best.nativeSessionId
+    }
 
     const tail = await readBoundedJsonlTail(filePath, this.maxTailBytes)
     if (!tail) return unavailable()
@@ -794,7 +826,7 @@ export class HerdrNativeSessionProjector implements HerdrContentProjector {
     return {
       address: session.address,
       provider,
-      nativeSessionId: best.nativeSessionId,
+      nativeSessionId: resolvedNativeSessionId,
       filePath,
       available: true,
       messages: parsed.messages,

@@ -1,7 +1,7 @@
 # 文件与应用索引 Roadmap
 
 > 状态：Roadmap / 未排期
-> 更新时间：2026-11-23
+> 更新时间：2026-11-29
 > 范围：应用发现、文件扫描与过滤、名字查询、索引存储
 > 非目标：全局执行顺序（服从 [`TODO.md`](../../TODO.md)）；Windows Everything 路径；正文语义召回的 Provider 验收（活审计 B1）
 
@@ -31,6 +31,8 @@
 | `file-provider.ts` F1 纯记录映射与 F3 清理（11-23） | PR `#2263`（`f22d7f9c6`）：将 F1 纯记录映射抽离至 `file-provider-record-mapper.ts`（批量发布逻辑与变更租约顺序保持原处不动），并完成 F3 清理（删除 4 个无生产调用方的公开成员、抽离重复 yield/abort 异步辅助函数至 `file-provider-async-utils.ts`） | `file-provider.ts` 降至 **2,650 代码行**（`.github/module-size-ratchet.json` 棘轮同步收紧 `2,790 -> 2,650`）；单测与契约回归通过，验证时本机运行着 `/Applications/Tuff.app`，未在隔离 Electron 实例实测 |
 | 索引上限暂停与磁盘不足区分（A6，11-23） | PR `#2268`（`813446aac`）：在 `FileIndexContentStorage['status']` 与 `projectContentStorage` 新增 `'index-full'` 状态；`FileProviderContentCapacityService` 将 `SEARCH_INDEX_RESERVE_REACHED`、`FILE_INDEX_STORAGE_FULL` 以及磁盘剩余 `>= 3 GiB` 时的裸 `SQLITE_FULL` 归类为 `'index-full'`，不再在 30 秒轮询下因磁盘有空而反复恢复撞满，同时保持 `ENOSPC` / 磁盘 `< 3 GiB` / 设置写盘失败走 `'low-space'`；通过 `notifyIndexSpaceFreed()` / `clearIndexFullPause()`（接入容量淘汰 `onCapacityEvicted`、压缩 `compactSearchIndex`、配置清理、索引重建/清空与关闭正文索引清理）及 `getIndexStorage` 低于基线且留出双倍预留余量检测触发恢复并复核磁盘空间；`SettingFileIndex.vue` 与 `en-US.json`/`zh-CN.json` 展示独立的索引已满标题、占用摘要、恢复说明与确认提示，不再误报「磁盘空间不足」 | `packages/utils` `file-index-projection.test.ts`（18/18）与 `apps/core-app` `addon/files/` 全量 + `SettingFileIndex.capacity.test.ts` + `translation-coverage.test.ts` 共 95 个套件 / 956 个用例、`typecheck:node`/`typecheck:web` 与棘轮校验（`file-provider.ts` 保持 `2,650 / 2,650`）全通过；验证时本机运行着 `/Applications/Tuff.app`，未启动隔离 Electron 实例实测 |
 | 应用目录未稳定进入重试阶梯（B1，11-23） | PR `#2267`（`74680997e`）：从 `app-provider.ts` 抽离 `_waitForItemStable` 及探针/稳定窗口常量（`300ms` / `250ms`）至 `apps/core-app/src/main/modules/box-tool/addon/apps/app-provider-item-stability.ts`，提供支持 `AbortSignal` 的结构化 `ItemStabilityResult`（`stable \| changing \| missing \| error \| aborted`）；`AppProvider.processAppPath` 将 `changing` 与非缺失 `error` 接入既有有界、按路径去重的重试阶梯（`2s/8s/30s` + 有界 3 轮死信），保持 `missing`（`ENOENT`/`ENOTDIR`）终止态并在关停时清理在途等待与定时器 | `app-provider.ts` 降至 **3,868 代码行**（`.github/module-size-ratchet.json` 棘轮由 `3,878` 收紧至 `3,868`）；`addon/apps/` 26 个套件 / 298 个用例（含 `app-provider-item-stability.test.ts` 12 项与 `app-provider.realtime-freshness.test.ts` 6 项新增 B1 用例）与 `typecheck:node` 全通过；验证时本机运行着 `/Applications/Tuff.app`，未启动隔离 Electron 实例实测 |
+| 向量改为 Float32 BLOB 存储（A2，已落地 `d4bd5f915`） | `apps/core-app/src/main/db/schema.ts:39-58,290` 与 `embedding-vector-codec.ts` 将 `embeddings.embedding` 新写入改为小端 `float32 BLOB`（768 维 3,072 字节，列亲和性保持 `TEXT` 免重建表），读写两端及 `search-index-read-worker.ts` 均兼容旧 JSON 文本；`file-provider-embedding-blob-migration-service.ts` 在开机任务中分批将存量 JSON 行转为 BLOB（同步记录见 [`TODO.md`](../../TODO.md#L50)） | `embedding-vector-codec.test.ts`、`file-provider-embedding-blob-migration-service.test.ts`、`embedding-service.split.test.ts` 与 `search-index-read-worker.integration.test.ts` 覆盖编解码、分批迁移与双格式读取（未单列线上大库召回 p50/p95 对比数据） |
+| 100k 分页对账与持久化内存基准（R3，11-27） | PR `#2333`（`9c75810aa`）：新增真实 Node + 真实 libSQL 基准 `apps/core-app/scripts/file-reconcile-memory-benchmark.mjs`（驱动 `scanDirectoryBatches`、对账服务、`SqliteFileIndexPersistenceRepository` 与 keyset 分页，`batch=500`、`page=64`、5% 增/改/删） | `25k` steady（`pages=411, peakRSS=202.8 MiB, peakHeap=56.1 MiB, retained=1.4 MiB`）、`25k@64MiB`（`peakRSS=180.1 MiB, peakHeap=54.7 MiB, retained=-0.7 MiB`）、`100k` steady（`pages=1641, peakRSS=241.5 MiB, peakHeap=89.1 MiB, retained=-1.7 MiB`）、`100k@128MiB`（`peakRSS=169.6 MiB, peakHeap=61.4 MiB, retained=-0.6 MiB`）与中途取消（`25k`, `--cancel-at 5000`, `pages=0` 零破坏性删除）全数 `fds=1->1`、`parity=OK`，对账/持久化路径未发现无界分配缺陷；`#318` / `#480` 仍保持开放，待后续发布与真实大目录复核后收口 |
 
 ## 2. 实测：索引为什么这么大（2026-10-20）
 
@@ -78,7 +80,7 @@
 | ID | 事项 | 证据 | 前置与验收 |
 | --- | --- | --- | --- |
 | A1 | 正文只存一份 | 正文同时存在 `files.content`、FTS 内容表和 `content_chunks` | 先查清三份各自的读者（片段、向量、FTS）。FTS 改为 external content 需要迁移和重建。验收：同一组查询的结果与片段不变，体积下降 |
-| A2 | 向量改为 Float32 二进制存储 | 768 维向量每行存成 16 KB 的 JSON，换成 Float32 是 3,072 字节 | 写入和读取两端同时改并迁移旧数据；语义召回 p50/p95 不回退 |
+| A2 | 向量改为 Float32 二进制存储（已完成，`d4bd5f915`，见上方「向量改为 Float32 BLOB 存储」） | 768 维向量原先每行存成 16 KB 的 JSON，换成小端 Float32 BLOB 为 3,072 字节 | 已在 `apps/core-app/src/main/db/schema.ts:39-58,290`、`embedding-vector-codec.ts`、`search-index-read-worker.ts` 与 `file-provider-embedding-blob-migration-service.ts` 落地读写双格式兼容与开机分批迁移（见 [`TODO.md`](../../TODO.md#L50)）；单测与读 worker 集成回归通过，线上大库语义召回 p50/p95 对比未单列采集 |
 | A3 | 收缩 n-gram 关键词 | 已并入 A12，那里有 2026-10-20 的实测和读取路径 | — |
 | A4 | VACUUM 门槛（已完成 10-21，见上方「空间回收」） | 要求空闲空间达到文件大小的 2.5 倍（19 GB），本机只有 14 GB，所以 1.27 GB 空闲页一直回收不了（冗余索引退役后是 1.69 GB）。用户侧的表现：「清理」只做 DELETE，47.2 GB 的那台机器清理几次文件都没变小 | 改为按「2 ×（文件 − 空闲页）+ 余量」计算，或一次性切到 `auto_vacuum = INCREMENTAL` 后用 `incremental_vacuum` 分批回收 |
 | A5 | legacy（非 split）库里的冗余索引 | 在主线程 DROP 会卡住 UI，所以没处理 | split 默认开启，只影响回滚到 `=0` 的用户 |

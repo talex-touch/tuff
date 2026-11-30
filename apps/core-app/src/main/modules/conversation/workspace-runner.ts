@@ -1,9 +1,14 @@
 import type {
   ConversationWorkspaceState,
   WorkspaceContextProjection,
+  WorkspaceExternalCliState,
+  WorkspaceHandoffToTerminalRequest,
+  WorkspaceHandoffToTerminalResult,
   WorkspaceHostMessage,
   WorkspaceMessageUpdate,
   WorkspaceRunDecisionRequest,
+  WorkspaceSetExternalCliConfigOptionRequest,
+  WorkspaceSetExternalCliModeRequest,
   WorkspaceSubmitRequest,
   WorkspaceSubmitResult,
   WorkspaceUpdateQueuedRequest
@@ -39,7 +44,14 @@ import { contextHygieneService } from '../ai/intelligence-context-hygiene'
 import { markHomeChatInvoke } from '../ai/intelligence-invoke-purpose'
 import { aiCliOrchestrator } from '../ai/ai-cli-orchestrator'
 import { aiOrchestratorStore } from '../ai/ai-orchestrator-store'
+import {
+  CLI_DRIVER_REGISTRY,
+  cliProviderIdForKind,
+  localAiCliProviderForKind,
+  resolveCliProfileKind
+} from '../ai/cli-runtime'
 import { sanitizeToolOutputForRuntime } from '../ai/pi-agent-runtime-host'
+import { getLocalAiCliSessionForConversation } from '../local-ai-cli/session-store'
 import { resolveConversationWorkspaceRoot } from '../local-ai-cli/workspace-root'
 import { getProject } from '../project/project-store'
 import { toolGatewayModule } from '../tool-gateway'
@@ -241,12 +253,22 @@ export class ConversationWorkspaceRunner {
   private readonly rollbacks = new Map<string, Set<Promise<FileReviewRollbackResult>>>()
   private closing = false
   private recoveryPromise: Promise<WorkspaceStartupRecoveryResult> | undefined
+  private readonly disposeExternalCliStateListener?: () => void
 
   constructor(private readonly options: WorkspaceRunnerOptions) {
     this.service = new ConversationWorkspaceService({
       validateSettings: async (settings) => {
         ensureIntelligenceConfigLoaded()
         if (!settings.providerId && !settings.model) return
+        const externalKind =
+          settings.mode === 'agent' ? resolveCliProfileKind(settings.profileId) : null
+        if (externalKind && settings.providerId === cliProviderIdForKind(externalKind)) {
+          if (!settings.model) return
+          const provider = getProviderModelOptions().find(
+            (option) => option.providerId === settings.providerId
+          )
+          if (provider && provider.available) return
+        }
         const provider = getProviderModelOptions().find(
           (option) => option.providerId === settings.providerId
         )
@@ -261,8 +283,51 @@ export class ConversationWorkspaceRunner {
       onChanged: (state) => options.onChanged(state),
       autoResumeOnStartup: options.autoResumeOnStartup ?? isAutoResumeOnStartupEnabled,
       resolveVoiceRecording: (recordingId) => voiceKeptRecordings.get(recordingId)?.path ?? null,
-      releaseVoiceRecording: (recordingId) => voiceKeptRecordings.discard(recordingId)
+      releaseVoiceRecording: (recordingId) => voiceKeptRecordings.discard(recordingId),
+      readExternalCliState: (conversationId, profileId) =>
+        this.readExternalCliStateProjection(conversationId, profileId)
     })
+    this.disposeExternalCliStateListener = aiCliOrchestrator.subscribeExternalCliState?.(
+      (conversationId) => {
+        if (this.closing || this.deleting.has(conversationId)) return
+        void this.service.notifyExternalCliStateChanged(conversationId).catch(() => undefined)
+      }
+    )
+  }
+
+  private async readExternalCliStateProjection(
+    conversationId: string,
+    profileId?: string
+  ): Promise<WorkspaceExternalCliState | null> {
+    const kind = resolveCliProfileKind(profileId)
+    if (!kind) return null
+    const live = aiCliOrchestrator.getExternalCliState?.(conversationId) ?? null
+    if (live && live.kind === kind) {
+      return live
+    }
+    const descriptor = CLI_DRIVER_REGISTRY[kind]
+    const defaultProtocol =
+      kind === 'codex'
+        ? 'codex-app-server'
+        : kind === 'claude'
+          ? 'claude-stream-json'
+          : (descriptor.candidates[0]?.protocol ?? 'acp')
+    const persisted = await getLocalAiCliSessionForConversation(conversationId).catch(() => null)
+    const nativeSessionId =
+      persisted && persisted.provider === localAiCliProviderForKind(kind)
+        ? persisted.nativeSessionId
+        : undefined
+    return {
+      kind,
+      protocol: defaultProtocol,
+      hasAcpAdapter: defaultProtocol === 'acp',
+      supportsSteering: false,
+      sessionActive: false,
+      ...(nativeSessionId ? { nativeSessionId } : {}),
+      configOptions: [],
+      availableCommands: [],
+      updatedAt: persisted?.updatedAt ?? Date.now()
+    }
   }
 
   private isAutoResumeEnabled(): boolean {
@@ -947,17 +1012,21 @@ export class ConversationWorkspaceRunner {
       )
     const allowedToolIds = [...profile.allowedToolIds]
     const modelAttachments = await this.service.getModelAttachments(turn.input)
-    const prepared = await this.prepareContext(
-      slot,
-      { messages: [{ role: 'user', content: turn.input.text }] },
-      {
-        signal: slot.controller.signal
-      }
-    )
+    const isExternalCli = resolveCliProfileKind(profile.id) !== null
+    const baseObjective = isExternalCli
+      ? turn.input.text
+      : (
+          await this.prepareContext(
+            slot,
+            { messages: [{ role: 'user', content: turn.input.text }] },
+            {
+              signal: slot.controller.signal
+            }
+          )
+        ).payload.messages.at(-1)!.content
     const continuationBlock = turn.recovery
       ? buildRecoveryContinuationPrompt(turn.recovery, true)
       : null
-    const baseObjective = prepared.payload.messages.at(-1)!.content
     const objective = continuationBlock ? `${baseObjective}\n\n${continuationBlock}` : baseObjective
     await aiCliOrchestrator.executeWorkspace(
       {
@@ -1067,6 +1136,7 @@ export class ConversationWorkspaceRunner {
 
   private async agentEvent(slot: ExecutionSlot, event: PiRuntimeRunEvent): Promise<void> {
     if (!slot.turn || !slot.assembler || slot.ended) return
+    if (event.type === 'external_cli_state') return
     const payload = event.payload ?? {}
     const readString = (key: string): string | undefined =>
       typeof payload[key] === 'string' ? payload[key] : undefined
@@ -1271,6 +1341,74 @@ export class ConversationWorkspaceRunner {
     return (await this.service.get(request.conversationId))!
   }
 
+  async getExternalCliState(conversationId: string): Promise<WorkspaceExternalCliState | null> {
+    const state = await this.service.get(conversationId)
+    return state?.externalCli ?? null
+  }
+
+  async setExternalCliConfigOption(
+    request: WorkspaceSetExternalCliConfigOptionRequest
+  ): Promise<WorkspaceExternalCliState> {
+    const state = await this.service.get(request.conversationId)
+    if (!state) throw new Error('WORKSPACE_NOT_FOUND')
+    if (state.settings.mode !== 'agent' || !resolveCliProfileKind(state.settings.profileId)) {
+      throw new Error('WORKSPACE_EXTERNAL_CLI_REQUIRED')
+    }
+    return await aiCliOrchestrator.setExternalCliConfigOption(
+      request.conversationId,
+      request.configId,
+      request.value
+    )
+  }
+
+  async setExternalCliMode(
+    request: WorkspaceSetExternalCliModeRequest
+  ): Promise<WorkspaceExternalCliState> {
+    const state = await this.service.get(request.conversationId)
+    if (!state) throw new Error('WORKSPACE_NOT_FOUND')
+    if (state.settings.mode !== 'agent' || !resolveCliProfileKind(state.settings.profileId)) {
+      throw new Error('WORKSPACE_EXTERNAL_CLI_REQUIRED')
+    }
+    return await aiCliOrchestrator.setExternalCliMode(request.conversationId, request.modeId)
+  }
+
+  async handoffToTerminal(
+    request: WorkspaceHandoffToTerminalRequest
+  ): Promise<WorkspaceHandoffToTerminalResult> {
+    if (this.closing || this.deleting.has(request.conversationId)) {
+      throw new Error('WORKSPACE_BUSY')
+    }
+    const [state, conversation] = await Promise.all([
+      this.service.get(request.conversationId),
+      getConversation(request.conversationId)
+    ])
+    if (!state || !conversation) throw new Error('WORKSPACE_NOT_FOUND')
+    const kind =
+      state.settings.mode === 'agent' ? resolveCliProfileKind(state.settings.profileId) : null
+    if (!kind) throw new Error('WORKSPACE_EXTERNAL_CLI_REQUIRED')
+
+    if (this.slots.has(request.conversationId)) {
+      await this.pause(request.conversationId)
+    }
+
+    const project = conversation.projectId ? await getProject(conversation.projectId) : null
+    if (conversation.projectId && (!project || project.archived)) {
+      throw new Error('WORKSPACE_PROJECT_UNAVAILABLE')
+    }
+    const defaultRoot =
+      project?.rootPath ?? (await resolveConversationWorkspaceRoot(conversation.id))
+    const root = await realpath(defaultRoot)
+
+    return await aiCliOrchestrator.handoffExternalCliToTerminal({
+      conversationId: request.conversationId,
+      kind,
+      cwd: root,
+      title: conversation.title,
+      ...(typeof request.cols === 'number' ? { cols: request.cols } : {}),
+      ...(typeof request.rows === 'number' ? { rows: request.rows } : {})
+    })
+  }
+
   async rollback(conversationId: string, reviewId: string): Promise<FileReviewRollbackResult> {
     if (this.deleting.has(conversationId) || this.slots.has(conversationId))
       return { ok: false, code: 'REVIEW_AUTHORITY_CHANGED', review: null, restoredPaths: [] }
@@ -1367,6 +1505,7 @@ export class ConversationWorkspaceRunner {
     this.deleting.add(conversationId)
     try {
       if (await this.service.get(conversationId)) await this.pause(conversationId)
+      await aiCliOrchestrator.closeExternalCliSession?.(conversationId).catch(() => undefined)
       await Promise.all(this.rollbacks.get(conversationId) ?? [])
       await this.service.withIdleConversation(conversationId, operation)
       await this.service.cleanup(conversationId)
@@ -1387,6 +1526,7 @@ export class ConversationWorkspaceRunner {
 
   async close(): Promise<void> {
     this.beginShutdown()
+    this.disposeExternalCliStateListener?.()
     const entries = [...this.slots.entries()]
     await Promise.all(
       entries.map(async ([conversationId, slot]) => {

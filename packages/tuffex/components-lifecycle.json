@@ -1,7 +1,7 @@
 {
   "$schema": "./components-lifecycle.schema.json",
   "currentVersion": "0.9.9",
-  "totalComponents": 197,
+  "totalComponents": 198,
   "versions": [
     {
       "version": "0.9.9",
@@ -1135,6 +1135,11 @@
     "metal-fx": {
       "slug": "metal-fx",
       "since": "0.6.2",
+      "suite": "pro"
+    },
+    "metric-card": {
+      "slug": "metric-card",
+      "since": "0.9.9",
       "suite": "pro"
     },
     "miko": {

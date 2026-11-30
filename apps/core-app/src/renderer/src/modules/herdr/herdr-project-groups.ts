@@ -3,6 +3,7 @@ import type {
   HerdrTerminalRunRequest
 } from '@talex-touch/utils/transport/sdk/domains/herdr'
 import type { HerdrProjectedSession } from './useHerdrRuntime'
+import { isLocalPtyHerdrSession } from './herdr-conversation-adapter'
 
 export const HERDR_UNGROUPED_PROJECT_KEY = 'ungrouped'
 
@@ -31,6 +32,7 @@ export interface HerdrProjectGroup {
   hasWorking: boolean
   hasBlocked: boolean
   hasError: boolean
+  hasLocalPty: boolean
   latestActivityMs: number
 }
 
@@ -255,6 +257,7 @@ export function groupHerdrSessions(
     let hasWorking = false
     let hasBlocked = false
     let hasError = false
+    let hasLocalPty = false
     let latestActivityMs = 0
 
     for (const session of orderedSessions) {
@@ -267,6 +270,7 @@ export function groupHerdrSessions(
       if (state === 'working') hasWorking = true
       if (state === 'blocked') hasBlocked = true
       if (state === 'error') hasError = true
+      if (isLocalPtyHerdrSession(session)) hasLocalPty = true
       const ts = session.statusMs ?? session.createdMs
       if (ts > latestActivityMs) latestActivityMs = ts
     }
@@ -284,6 +288,7 @@ export function groupHerdrSessions(
       hasWorking,
       hasBlocked,
       hasError,
+      hasLocalPty,
       latestActivityMs
     })
   }

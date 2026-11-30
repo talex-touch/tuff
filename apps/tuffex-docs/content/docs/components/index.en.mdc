@@ -345,6 +345,7 @@ Partly adapted from [Beautiful UI](https://www.beautifului.dev) (MIT).
 ### Visualization
 
 - [SparkChart](/en/spark-chart)
+- [MetricCard](/en/metric-card)
 - [AllocationBar](/en/allocation-bar)
 - [DiffTable](/en/diff-table)
 - [SignalMeter](/en/signal-meter)
