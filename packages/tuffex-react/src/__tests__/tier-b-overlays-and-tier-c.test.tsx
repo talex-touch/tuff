@@ -100,6 +100,7 @@ describe('tier B portal overlays (TxTooltip, TxPopover, TxDialog, TxDrawer, TxSe
     const drawer = document.body.querySelector<HTMLDivElement>('.tx-drawer')!
     expect(drawer.className).toContain('tx-drawer--left')
     expect(drawer.className).toContain('tx-drawer--visible')
+    expect(drawer.hasAttribute('inert')).toBe(false)
     expect(drawer.textContent).toContain('Drawer content')
 
     act(() => {
@@ -107,6 +108,7 @@ describe('tier B portal overlays (TxTooltip, TxPopover, TxDialog, TxDrawer, TxSe
     })
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(drawer.className).not.toContain('tx-drawer--visible')
+    expect(drawer.hasAttribute('inert')).toBe(true)
   })
 
   it('txDrawer compiled CSS keeps visible directional drawers above hidden direction transforms', () => {

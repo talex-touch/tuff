@@ -103,6 +103,17 @@ export const TxDrawer = forwardRef<HTMLDivElement, TxDrawerProps>((
 
   useFocusReturn(isOpen, drawerRef)
 
+  // Keep closed/exiting drawers inert so Tab cannot re-enter controls during exit transition.
+  useEffect(() => {
+    const el = drawerRef.current
+    if (!el)
+      return
+    if (isOpen)
+      el.removeAttribute('inert')
+    else
+      el.setAttribute('inert', '')
+  }, [isOpen])
+
   useEffect(() => {
     if (!isOpen || !closeOnPressEscape || !hasDocument())
       return
