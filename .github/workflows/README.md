@@ -107,8 +107,9 @@ This is a reusable workflow that can be called by other workflows to standardize
   - Triggers on changes to `packages/tuffex/**`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, or package CI workflow files
   - Runs build process
 
-- **`package-tuffex-publish.yml`** - Publish for `@talex-touch/tuffex`
-  - Triggers on `packages/tuffex/**`, `pnpm-lock.yaml`, workspace catalog, publish scripts, or workflow changes (push to `main` / `master`)
+- **`package-tuffex-publish.yml`** - Publish for `@talex-touch/tuffex-core` and `@talex-touch/tuffex`
+  - Triggers on `packages/tuffex/**`, `packages/tuffex-core/**`, `pnpm-lock.yaml`, workspace catalog, publish scripts, workflow changes (push to `main` / `master`), or manual `workflow_dispatch`
+  - Runs `publish-core` before `publish`, and waits for both `@talex-touch/utils` and `@talex-touch/tuffex-core` on npm before publishing `@talex-touch/tuffex`
   - Publishes when the current version is missing from npm, even if the package version did not change relative to the pushed base
   - Builds and publishes to npm with `latest` / `next` dist-tag selection
   - Skips when the target version already exists on npm

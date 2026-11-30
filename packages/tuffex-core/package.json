@@ -5,6 +5,25 @@
   "description": "Framework-agnostic reactive primitives, DOM/a11y/motion utilities, headless state machines, and multi-framework compatibility registry for TuffEx.",
   "author": "TalexDreamSoul <TalexDreamSoul@gmail.com>",
   "license": "MIT",
+  "homepage": "https://tuff.tagzxia.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/talex-touch/tuff.git",
+    "directory": "packages/tuffex-core"
+  },
+  "bugs": "https://github.com/talex-touch/tuff/issues",
+  "keywords": [
+    "tuff",
+    "tuffex",
+    "tuffex-core",
+    "talex-touch",
+    "reactivity",
+    "headless",
+    "ui-core"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "sideEffects": false,
   "exports": {
     ".": {
@@ -35,6 +54,7 @@
     "node": ">=26.0.0"
   },
   "scripts": {
+    "prepublishOnly": "pnpm run build",
     "build": "vite build",
     "dev": "vite build --watch",
     "lint": "eslint --cache --max-warnings=0 --no-warn-ignored .",
