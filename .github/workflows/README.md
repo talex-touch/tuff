@@ -107,12 +107,12 @@ This is a reusable workflow that can be called by other workflows to standardize
   - Triggers on changes to `packages/tuffex/**`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, or package CI workflow files
   - Runs build process
 
-- **`package-tuffex-publish.yml`** - Publish for `@talex-touch/tuffex-core` and `@talex-touch/tuffex`
-  - Triggers on `packages/tuffex/**`, `packages/tuffex-core/**`, `pnpm-lock.yaml`, workspace catalog, publish scripts, workflow changes (push to `main` / `master`), or manual `workflow_dispatch`
-  - Runs `publish-core` before `publish`, and waits for both `@talex-touch/utils` and `@talex-touch/tuffex-core` on npm before publishing `@talex-touch/tuffex`
-  - Publishes when the current version is missing from npm, even if the package version did not change relative to the pushed base
-  - Builds and publishes to npm with `latest` / `next` dist-tag selection
-  - Skips when the target version already exists on npm
+- **`package-tuffex-publish.yml`** - Publish for `@talex-touch/tuffex-core`, `@talex-touch/tuffex`, `@talex-touch/tuffex-react`, and `@talex-touch/tuffex-wc`
+  - Triggers on `packages/tuffex/**`, `packages/tuffex-core/**`, `packages/tuffex-react/**`, `packages/tuffex-wc/**`, `pnpm-lock.yaml`, workspace catalog, publish scripts (`check-package-publish-bump.mjs` / `publish-package.mjs`), workflow changes (push to `main` / `master`), or manual `workflow_dispatch`
+  - Runs `publish-core` first, then `publish` and `publish-react` (waiting for `@talex-touch/utils` and `@talex-touch/tuffex-core` as needed), and finally `publish-wc` after both `publish-core` and `publish`
+  - Uses `scripts/check-package-publish-bump.mjs` so a package publishes when its version bumped or the current version is missing from npm
+  - Builds, tests, type-checks, lints, and publishes to npm with `latest` / `next` dist-tag selection
+  - Skips when the target version is unchanged and already exists on npm
 
 - **`package-tuff-cli-ci.yml`** - CI for CLI packages
   - Triggers on `packages/tuff-cli/**`, `packages/tuff-cli-core/**`, or `packages/unplugin-export-plugin/**`

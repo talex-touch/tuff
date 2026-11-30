@@ -42,6 +42,7 @@ export default defineConfig({
         'marked',
       ],
       output: {
+        banner: chunk => chunk.name === 'index' ? '\'use client\';\n' : '',
         assetFileNames: (assetInfo) => {
           if (assetInfo.names?.some(n => n.endsWith('.css')))
             return 'style.css'
