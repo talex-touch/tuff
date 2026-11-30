@@ -3,7 +3,7 @@ title: "MetricCard"
 description: "A horizontal split telemetry card pairing a hero metric and delta pill with an annotated inline micro-chart."
 category: Visualization
 status: beta
-since: 0.9.9
+since: 0.9.10
 tags: [data, metric, telemetry, chart, card]
 syncStatus: reviewed
 verified: true

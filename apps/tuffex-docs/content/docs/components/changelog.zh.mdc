@@ -13,11 +13,24 @@ verified: false
 
 | 项目 | 值 |
 |------|----|
-| 源码版本 | **0.9.9** |
-| 发布版本 | **0.9.9**（最近一次 npm 发布） |
-| 组件模块 | **197**：基础 99 · 进阶 61 · AI 37 |
+| 源码版本 | **0.9.10** |
+| 发布版本 | **0.9.10**（最近一次 npm 发布） |
+| 组件模块 | **199**：基础 99 · 进阶 63 · AI 37 |
 
 ## 版本更新历程
+
+### 0.9.10 版本（2026-11-30）
+
+新增原创霓虹灯管文字 `TxNeonText` 与遥测指标卡 `TxMetricCard`，修复紧贴中日韩标点的强调语法，并让 `TxConversationStream` 在指针按住时暂停贴底跟随。
+
+- **新增组件（2 个）**：[metric-card](/zh/metric-card)、[neon-text](/zh/neon-text)
+- **主要更新组件**：chain-of-thought、conversation-stream、markdown-editor、markdown-view、stream-element、stream-markdown、tool-call-card
+- **关键特性与修复**：
+  - **霓虹灯管文字（`TxNeonText`）**：每个字素渲染为玻璃管、宽辉光与高亮芯线三层；`stutter` / `fade` / `instant` 三种通电方式按种子可复现，断电留余辉；`none` / `hum` / `faulty` 三种闪烁；鼠标与触控笔靠近增亮；减少动态效果时瞬时切换且静止，逐管闪烁频率按 WCAG 2.3.1 校验。
+  - **指标微图卡（`TxMetricCard`）**：横向双栏遥测指标卡，将核心数值、基线涨跌胶囊与右侧带标注微图表合为一体。
+  - **按住暂停跟随（`TxConversationStream`）**：指针按下期间暂停贴底滚动，抬起 60 ms 后恢复；在有界滚动区域外展开折叠项会脱离跟随。
+  - **CJK 强调语法（`TxStreamMarkdown` / `TxMarkdownView` / `TxMarkdownEditor` / `TxStreamElement` / `TxChainOfThought`）**：紧贴中日韩标点的 `*` / `**` 现在正确渲染为斜体与粗体。
+  - **工具调用空结果（`TxToolCallCard`）**：没有结果时总是显示空结果状态。
 
 ### 0.9.9 版本（2026-11-29）
 
@@ -384,6 +397,7 @@ TuffEx 独立包初始基线。
 | [`matrix-loader`](/zh/matrix-loader) | ai | 0.9.6 |
 | [`message-actions`](/zh/message-actions) | ai | 0.3.9 |
 | [`metal-fx`](/zh/metal-fx) | pro | 0.6.2 |
+| [`metric-card`](/zh/metric-card) | pro | 0.9.10 |
 | [`miko`](/zh/miko) | ai | 0.9.3 |
 | [`modal`](/zh/modal) | base | 0.3.4 |
 | [`modal-form`](/zh/modal-form) | base | 0.9.2 |
@@ -400,6 +414,7 @@ TuffEx 独立包初始基线。
 | [`motion-toggle`](/zh/motion-button) | pro | 0.7.0 |
 | [`motion-transition`](/zh/motion-transition) | pro | 0.7.0 |
 | [`nav-bar`](/zh/nav-bar) | base | 0.3.4 |
+| [`neon-text`](/zh/neon-text) | pro | 0.9.10 |
 | [`no-data`](/zh/no-data) | base | 0.3.4 |
 | [`no-selection`](/zh/no-selection) | base | 0.3.4 |
 | [`number-input`](/zh/number-input) | base | 0.3.7 |

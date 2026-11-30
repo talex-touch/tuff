@@ -276,6 +276,7 @@ export const STATIC_COMPONENT_SUITE_MAP: Record<string, DocsSuiteKey> = {
   '/motion-text': 'motion',
   '/motion-transition': 'motion',
   '/nav-bar': 'base',
+  '/neon-text': 'pro',
   '/no-data': 'base',
   '/no-selection': 'base',
   '/number-input': 'base',

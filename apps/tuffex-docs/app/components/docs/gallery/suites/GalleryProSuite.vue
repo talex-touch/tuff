@@ -42,10 +42,10 @@ const categoryMeta = computed<Record<ProCategoryKey, { label: string, desc: stri
   effects: {
     label: t('docsSidebar.categories.effects'),
     desc: props.localeKey === 'zh'
-      ? '扫光、流光边框、液态金属、语音光束、玻璃/触感表面与视觉材质层'
-      : 'Glow beams, liquid metal, glass & touch surfaces, borders, and visual shaders',
+      ? '扫光、霓虹灯管、流光边框、液态金属、语音光束、玻璃/触感表面与视觉材质层'
+      : 'Glow beams, neon tubes, liquid metal, glass & touch surfaces, borders, and visual shaders',
     icon: 'i-carbon-flash',
-    count: 14,
+    count: 15,
   },
   primitives: {
     label: t('docsSidebar.categories.primitives'),
@@ -558,6 +558,28 @@ const activeBaseSurfaceMeta = computed(() =>
                 >
                   {{ copy.installBody }}
                 </TxGlowText>
+              </div>
+              <template #fallback>
+                <div class="docs-gallery__ph" />
+              </template>
+            </ClientOnly>
+          </div>
+        </section>
+
+        <section class="docs-gallery__cell">
+          <NuxtLink class="docs-gallery__label" :to="docPath('neon-text')">
+            {{ cellLabel('NeonText', '霓虹灯管') }}
+          </NuxtLink>
+          <div class="docs-gallery__stage not-prose">
+            <ClientOnly>
+              <div class="docs-gallery__neon-plate">
+                <TxNeonText
+                  class="docs-gallery__neon"
+                  text="Tuffex"
+                  color="var(--docs-accent)"
+                  ignition="fade"
+                  theme="dark"
+                />
               </div>
               <template #fallback>
                 <div class="docs-gallery__ph" />

@@ -13,11 +13,24 @@ verified: false
 
 | Item | Value |
 |------|-------|
-| Source version | **0.9.9** |
-| Release version | **0.9.9** (latest npm release) |
-| Component modules | **197**: Base 99 · Pro 61 · AI 37 |
+| Source version | **0.9.10** |
+| Release version | **0.9.10** (latest npm release) |
+| Component modules | **199**: Base 99 · Pro 63 · AI 37 |
 
 ## Release History
+
+### Version 0.9.10 (2026-11-30)
+
+Add the original neon-tube text `TxNeonText` and the telemetry card `TxMetricCard`, fix emphasis next to CJK punctuation, and pause `TxConversationStream` bottom-follow while the pointer is held.
+
+- **New components (2)**: [metric-card](/en/metric-card), [neon-text](/en/neon-text)
+- **Main updated components**: chain-of-thought, conversation-stream, markdown-editor, markdown-view, stream-element, stream-markdown, tool-call-card
+- **Key features & fixes**:
+  - **Neon tube text (`TxNeonText`)**: each grapheme renders as glass, a wide halo and a bright core; `stutter` / `fade` / `instant` ignition is seeded and leaves an afterglow when switched off; `none` / `hum` / `faulty` flicker; mouse and pen proximity brightens the tubes; reduced motion switches instantly and holds still, and per-tube flash rates are checked against WCAG 2.3.1.
+  - **Metric card (`TxMetricCard`)**: a two-column telemetry card that combines the headline value, a baseline delta pill and an annotated micro chart.
+  - **Pointer hold pauses follow (`TxConversationStream`)**: bottom-follow pauses while the pointer is down and resumes 60 ms after release; expanding a collapsed item outside a bounded scroll region disengages follow.
+  - **CJK emphasis (`TxStreamMarkdown` / `TxMarkdownView` / `TxMarkdownEditor` / `TxStreamElement` / `TxChainOfThought`)**: `*` / `**` next to CJK punctuation now render as italic and bold.
+  - **Empty tool result (`TxToolCallCard`)**: the empty-result state shows whenever there is no result.
 
 ### Version 0.9.9 (2026-11-29)
 
@@ -384,6 +397,7 @@ Introduction versions and installation barrels for all 192 component modules. Do
 | [`matrix-loader`](/en/matrix-loader) | ai | 0.9.6 |
 | [`message-actions`](/en/message-actions) | ai | 0.3.9 |
 | [`metal-fx`](/en/metal-fx) | pro | 0.6.2 |
+| [`metric-card`](/en/metric-card) | pro | 0.9.10 |
 | [`miko`](/en/miko) | ai | 0.9.3 |
 | [`modal`](/en/modal) | base | 0.3.4 |
 | [`modal-form`](/en/modal-form) | base | 0.9.2 |
@@ -400,6 +414,7 @@ Introduction versions and installation barrels for all 192 component modules. Do
 | [`motion-toggle`](/en/motion-button) | pro | 0.7.0 |
 | [`motion-transition`](/en/motion-transition) | pro | 0.7.0 |
 | [`nav-bar`](/en/nav-bar) | base | 0.3.4 |
+| [`neon-text`](/en/neon-text) | pro | 0.9.10 |
 | [`no-data`](/en/no-data) | base | 0.3.4 |
 | [`no-selection`](/en/no-selection) | base | 0.3.4 |
 | [`number-input`](/en/number-input) | base | 0.3.7 |

@@ -3,7 +3,7 @@ title: "MetricCard 指标微图卡"
 description: "横向双栏遥测指标卡，将核心数值、基线涨跌胶囊与右侧带标注微图表合为一体。"
 category: Visualization
 status: beta
-since: 0.9.9
+since: 0.9.10
 tags: [data, metric, telemetry, chart, card]
 syncStatus: reviewed
 verified: true

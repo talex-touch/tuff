@@ -1,8 +1,26 @@
 {
   "$schema": "./components-lifecycle.schema.json",
-  "currentVersion": "0.9.9",
-  "totalComponents": 198,
+  "currentVersion": "0.9.10",
+  "totalComponents": 199,
   "versions": [
+    {
+      "version": "0.9.10",
+      "date": "2026-11-30",
+      "title": "NeonText 霓虹灯管、MetricCard 指标微图卡、CJK 强调语法与对话流按住暂停跟随 (NeonText, MetricCard, CJK Emphasis & Conversation Stream Pointer Hold)",
+      "newComponents": [
+        "metric-card",
+        "neon-text"
+      ],
+      "updatedComponents": [
+        "chain-of-thought",
+        "conversation-stream",
+        "markdown-editor",
+        "markdown-view",
+        "stream-element",
+        "stream-markdown",
+        "tool-call-card"
+      ]
+    },
     {
       "version": "0.9.9",
       "date": "2026-11-29",
@@ -1139,7 +1157,7 @@
     },
     "metric-card": {
       "slug": "metric-card",
-      "since": "0.9.9",
+      "since": "0.9.10",
       "suite": "pro"
     },
     "miko": {
@@ -1216,6 +1234,11 @@
       "slug": "nav-bar",
       "since": "0.3.4",
       "suite": "base"
+    },
+    "neon-text": {
+      "slug": "neon-text",
+      "since": "0.9.10",
+      "suite": "pro"
     },
     "no-data": {
       "slug": "no-data",
