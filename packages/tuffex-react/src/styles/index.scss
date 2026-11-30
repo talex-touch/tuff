@@ -856,8 +856,20 @@
   z-index: var(--tx-drawer-z-index, 2000);
   pointer-events: none;
   visibility: hidden;
-  &--visible { pointer-events: auto; visibility: visible; .tx-drawer__mask { opacity: 1; } }
-  &--visible .tx-drawer__panel { transform: translate3d(0, 0, 0); }
+  transition: visibility var(--tx-drawer-transition);
+  &--visible {
+    pointer-events: auto;
+    visibility: visible;
+    transition: none;
+    .tx-drawer__mask { opacity: 1; }
+  }
+  &--visible .tx-drawer__panel,
+  &--visible#{&}--right .tx-drawer__panel,
+  &--visible#{&}--left .tx-drawer__panel,
+  &--visible#{&}--top .tx-drawer__panel,
+  &--visible#{&}--bottom .tx-drawer__panel {
+    transform: translate3d(0, 0, 0);
+  }
   &--right .tx-drawer__panel { top: 0; right: 0; bottom: 0; transform: translate3d(100%, 0, 0); box-shadow: -8px 4px 32px rgba(0, 0, 0, 0.18); }
   &--left .tx-drawer__panel { top: 0; bottom: 0; left: 0; transform: translate3d(-100%, 0, 0); box-shadow: 8px 4px 32px rgba(0, 0, 0, 0.18); }
   &--top .tx-drawer__panel { top: 0; right: 0; left: 0; transform: translate3d(0, -100%, 0); box-shadow: 4px 8px 32px rgba(0, 0, 0, 0.18); }

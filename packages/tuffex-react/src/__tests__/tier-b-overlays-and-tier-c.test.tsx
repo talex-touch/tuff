@@ -1,5 +1,7 @@
 import type { TxStreamTextHandle } from '../index'
+import { resolve } from 'node:path'
 import { act, createRef, useState } from 'react'
+import { compile } from 'sass'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createReactiveStreamPacer,
@@ -105,6 +107,14 @@ describe('tier B portal overlays (TxTooltip, TxPopover, TxDialog, TxDrawer, TxSe
     })
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(drawer.className).not.toContain('tx-drawer--visible')
+  })
+
+  it('txDrawer compiled CSS keeps visible directional drawers above hidden direction transforms', () => {
+    const { css } = compile(resolve(__dirname, '../styles/index.scss'))
+    for (const dir of ['right', 'left', 'top', 'bottom'] as const) {
+      expect(css).toContain(`.tx-drawer--visible.tx-drawer--${dir} .tx-drawer__panel`)
+      expect(css).toMatch(new RegExp(`\\.tx-drawer--visible\\.tx-drawer--${dir} \\.tx-drawer__panel[^{]*\\{[^}]*transform:\\s*translate3d\\(0,\\s*0,\\s*0\\)`))
+    }
   })
 
   it('txSelect + TxSelectItem support single, multiple, and options-driven selection in portal', () => {
