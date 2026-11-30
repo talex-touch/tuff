@@ -88,6 +88,14 @@ export interface TdsCaptureWebContentsLike {
     event: 'render-process-gone',
     listener: (event: unknown, details?: { reason?: string }) => void
   ): unknown
+  removeListener(
+    event: 'will-navigate',
+    listener: (event: { preventDefault: () => void }, url: string) => void
+  ): unknown
+  removeListener(
+    event: 'will-redirect',
+    listener: (event: { preventDefault: () => void }, url: string) => void
+  ): unknown
   setWindowOpenHandler?: (handler: (details: { url: string }) => { action: 'deny' }) => void
   setWebRTCIPHandlingPolicy?: (
     policy:
@@ -117,6 +125,7 @@ export interface TdsCaptureWebContentsLike {
   startPainting?: () => void
   stopPainting?: () => void
   isDestroyed: () => boolean
+  isCrashed?: () => boolean
 }
 
 export interface TdsCaptureWindowLike {
@@ -201,9 +210,14 @@ interface PoolSlot {
   width: number
   height: number
   pixelRatio: number
+  hasLiveView: boolean
+  emulatedWidth: number | null
+  emulatedHeight: number | null
+  emulatedPixelRatio: number | null
   idleTimer: TdsCaptureTimerHandle | null
   destroyAfterRun: boolean
   abortActive: ((reason: string) => void) | null
+  disposeListeners: (() => void) | null
 }
 
 interface QueueWaiter {
@@ -389,28 +403,52 @@ export function normalizeTdsCaptureRequest(
   }
 }
 
+function isWebContentsUsable(webContents: TdsCaptureWebContentsLike): boolean {
+  if (webContents.isDestroyed()) return false
+  if (typeof webContents.isCrashed === 'function' && webContents.isCrashed()) return false
+  return true
+}
+
+/**
+ * Applies device scale emulation only when a main-frame RenderWidgetHostView is known to be live.
+ *
+ * Electron 41's C++ `WebContents::EnableDeviceEmulation` dereferences
+ * `GetPrimaryMainFrame()->GetView()->GetRenderWidgetHost()` without null-checking `GetView()`.
+ * Calling it before the initial navigation finishes loading (or after `render-process-gone`)
+ * causes an immediate browser-process `EXC_BAD_ACCESS` crash.
+ */
 function applyWebContentsDeviceScale(
   webContents: TdsCaptureWebContentsLike,
   width: number,
   height: number,
   pixelRatio: number
 ): boolean {
-  if (typeof webContents.enableDeviceEmulation !== 'function') {
+  if (
+    typeof webContents.enableDeviceEmulation !== 'function' ||
+    !isWebContentsUsable(webContents)
+  ) {
     return false
   }
-  webContents.enableDeviceEmulation({
-    screenPosition: 'desktop',
-    screenSize: { width, height },
-    viewPosition: { x: 0, y: 0 },
-    deviceScaleFactor: pixelRatio,
-    viewSize: { width, height },
-    scale: 1
-  })
-  return true
+  try {
+    webContents.enableDeviceEmulation({
+      screenPosition: 'desktop',
+      screenSize: { width, height },
+      viewPosition: { x: 0, y: 0 },
+      deviceScaleFactor: pixelRatio,
+      viewSize: { width, height },
+      scale: 1
+    })
+    return true
+  } catch (error) {
+    captureLog.warn('Failed to apply device scale emulation on offscreen capture webContents', {
+      error
+    })
+    return false
+  }
 }
 
 function createDefaultCaptureWindow(options: TdsCaptureWindowFactoryOptions): TdsCaptureWindowLike {
-  const win = new BrowserWindow({
+  return new BrowserWindow({
     width: options.width,
     height: options.height,
     show: false,
@@ -421,9 +459,6 @@ function createDefaultCaptureWindow(options: TdsCaptureWindowFactoryOptions): Td
     enableLargerThanScreen: true,
     webPreferences: options.webPreferences
   })
-  win.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
-  applyWebContentsDeviceScale(win.webContents, options.width, options.height, options.pixelRatio)
-  return win
 }
 
 const defaultTimers: TdsCaptureTimers = {
@@ -606,15 +641,20 @@ export class TdsOffscreenCaptureRenderer {
     return this.isolatedSession
   }
 
+  private isSlotDead(slot: PoolSlot | undefined): boolean {
+    if (!slot || slot.window.isDestroyed()) return true
+    return !isWebContentsUsable(slot.window.webContents)
+  }
+
   private pruneDestroyedSlots(): void {
     for (let index = this.slots.length - 1; index >= 0; index -= 1) {
       const slot = this.slots[index]
-      if (!slot || slot.window.isDestroyed()) {
-        if (slot?.idleTimer) {
-          this.timers.clearTimeout(slot.idleTimer)
-          slot.idleTimer = null
+      if (this.isSlotDead(slot)) {
+        if (slot) {
+          this.destroySlot(slot)
+        } else {
+          this.slots.splice(index, 1)
         }
-        this.slots.splice(index, 1)
       }
     }
   }
@@ -691,17 +731,6 @@ export class TdsOffscreenCaptureRenderer {
       webPreferences
     })
 
-    window.webContents.setWebRTCIPHandlingPolicy?.('disable_non_proxied_udp')
-    applyWebContentsDeviceScale(window.webContents, spec.width, spec.height, spec.pixelRatio)
-    window.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }))
-    const guardNavigation = (event: { preventDefault: () => void }, url: string) => {
-      if (!isAllowedTdsCaptureUrl(url)) {
-        event.preventDefault()
-      }
-    }
-    window.webContents.on('will-navigate', guardNavigation)
-    window.webContents.on('will-redirect', guardNavigation)
-
     const slot: PoolSlot = {
       id: this.nextSlotId++,
       window,
@@ -710,10 +739,56 @@ export class TdsOffscreenCaptureRenderer {
       width: spec.width,
       height: spec.height,
       pixelRatio: spec.pixelRatio,
+      hasLiveView: false,
+      emulatedWidth: null,
+      emulatedHeight: null,
+      emulatedPixelRatio: null,
       idleTimer: null,
       destroyAfterRun: false,
-      abortActive: null
+      abortActive: null,
+      disposeListeners: null
     }
+
+    try {
+      window.webContents.setWebRTCIPHandlingPolicy?.('disable_non_proxied_udp')
+      window.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }))
+      const guardNavigation = (event: { preventDefault: () => void }, url: string) => {
+        if (!isAllowedTdsCaptureUrl(url)) {
+          event.preventDefault()
+        }
+      }
+      const handleRenderProcessGone = (_event: unknown, details?: { reason?: string }) => {
+        slot.hasLiveView = false
+        slot.emulatedWidth = null
+        slot.emulatedHeight = null
+        slot.emulatedPixelRatio = null
+        slot.destroyAfterRun = true
+        if (slot.busy) {
+          slot.abortActive?.(`TDS_CAPTURE_RENDER_GONE:${details?.reason ?? 'unknown'}`)
+        } else {
+          this.destroySlot(slot)
+          this.drainWaitQueue()
+        }
+      }
+      window.webContents.on('will-navigate', guardNavigation)
+      window.webContents.on('will-redirect', guardNavigation)
+      window.webContents.on('render-process-gone', handleRenderProcessGone)
+      slot.disposeListeners = () => {
+        window.webContents.removeListener('will-navigate', guardNavigation)
+        window.webContents.removeListener('will-redirect', guardNavigation)
+        window.webContents.removeListener('render-process-gone', handleRenderProcessGone)
+      }
+    } catch (error) {
+      try {
+        if (!window.isDestroyed()) {
+          window.destroy()
+        }
+      } catch {
+        // Best-effort cleanup when window initialization fails before pool registration.
+      }
+      throw error
+    }
+
     this.slots.push(slot)
     return slot
   }
@@ -769,7 +844,7 @@ export class TdsOffscreenCaptureRenderer {
   }
 
   private releaseSlot(slot: PoolSlot): void {
-    if (this.disposed || slot.window.isDestroyed()) {
+    if (this.disposed || this.isSlotDead(slot)) {
       this.destroySlot(slot)
       this.drainWaitQueue()
       return
@@ -847,9 +922,20 @@ export class TdsOffscreenCaptureRenderer {
       this.timers.clearTimeout(slot.idleTimer)
       slot.idleTimer = null
     }
+    slot.hasLiveView = false
+    slot.emulatedWidth = null
+    slot.emulatedHeight = null
+    slot.emulatedPixelRatio = null
     const index = this.slots.indexOf(slot)
     if (index >= 0) {
       this.slots.splice(index, 1)
+    }
+    const disposeListeners = slot.disposeListeners
+    slot.disposeListeners = null
+    try {
+      disposeListeners?.()
+    } catch {
+      // Ignore listener teardown errors on already-destroyed webContents.
     }
     try {
       if (!slot.window.isDestroyed()) {
@@ -869,7 +955,7 @@ export class TdsOffscreenCaptureRenderer {
     startedAt: number
   ): Promise<{ ok: boolean; recycleSlot: boolean; response: TdsCaptureRenderResponse }> {
     const wc = slot.window.webContents
-    if (slot.window.isDestroyed() || wc.isDestroyed()) {
+    if (this.isSlotDead(slot)) {
       return {
         ok: false,
         recycleSlot: true,
@@ -883,18 +969,10 @@ export class TdsOffscreenCaptureRenderer {
       }
     }
 
-    if (
-      slot.width !== spec.width ||
-      slot.height !== spec.height ||
-      slot.pixelRatio !== spec.pixelRatio
-    ) {
-      if (slot.width !== spec.width || slot.height !== spec.height) {
-        slot.window.setContentSize(spec.width, spec.height)
-        slot.width = spec.width
-        slot.height = spec.height
-      }
-      applyWebContentsDeviceScale(wc, spec.width, spec.height, spec.pixelRatio)
-      slot.pixelRatio = spec.pixelRatio
+    if (slot.width !== spec.width || slot.height !== spec.height) {
+      slot.window.setContentSize(spec.width, spec.height)
+      slot.width = spec.width
+      slot.height = spec.height
     }
 
     let aborted = false
@@ -943,7 +1021,10 @@ export class TdsOffscreenCaptureRenderer {
           if (err) reject(err)
           else resolve()
         }
-        const onFinish = () => finish()
+        const onFinish = () => {
+          slot.hasLiveView = true
+          finish()
+        }
         const onFail = (
           _event: unknown,
           errorCode: number,
@@ -955,6 +1036,7 @@ export class TdsOffscreenCaptureRenderer {
           finish(new Error(`TDS_CAPTURE_LOAD_FAILED:${errorCode}:${errorDescription}`))
         }
         const onGone = (_event: unknown, details?: { reason?: string }) => {
+          slot.hasLiveView = false
           finish(new Error(`TDS_CAPTURE_RENDER_GONE:${details?.reason ?? 'unknown'}`))
         }
         cleanupCallbacks.push(() => finish(new Error(abortReason || 'TDS_CAPTURE_ABORTED')))
@@ -969,6 +1051,23 @@ export class TdsOffscreenCaptureRenderer {
           finish(error instanceof Error ? error : new Error(String(error)))
         }
       })
+
+      if (aborted || !slot.hasLiveView || this.isSlotDead(slot)) {
+        throw new Error(abortReason || 'CAPTURE_WINDOW_DESTROYED')
+      }
+
+      if (
+        slot.emulatedWidth !== spec.width ||
+        slot.emulatedHeight !== spec.height ||
+        slot.emulatedPixelRatio !== spec.pixelRatio
+      ) {
+        if (applyWebContentsDeviceScale(wc, spec.width, spec.height, spec.pixelRatio)) {
+          slot.emulatedWidth = spec.width
+          slot.emulatedHeight = spec.height
+          slot.emulatedPixelRatio = spec.pixelRatio
+        }
+        slot.pixelRatio = spec.pixelRatio
+      }
 
       if (spec.settleMs > 0 && !aborted) {
         await new Promise<void>((resolve, reject) => {

@@ -88,6 +88,7 @@ vi.mock('../../core/runtime-accessor', () => ({
   resolveMainRuntime: mockResolveMainRuntime
 }))
 
+import { BrowserWindow, session } from 'electron'
 import {
   assertAppRendererCaller,
   estimateCanvasSessionLowerBoundBytes,
@@ -330,6 +331,8 @@ function createFakeWindow(
 ): FakeWindowHarness {
   const emitter = new EventEmitter()
   let destroyed = false
+  let hasLiveView = false
+  let crashed = false
   const loadedUrls: string[] = []
   const executedScripts: Array<{ code: string; userGesture?: boolean }> = []
   const capturedRects: Array<{ x: number; y: number; width: number; height: number } | undefined> =
@@ -338,6 +341,25 @@ function createFakeWindow(
   const contentSizes: Array<{ width: number; height: number }> = []
   const webRtcPolicies: string[] = []
   const emulationCalls: FakeWindowHarness['emulationCalls'] = []
+
+  // Mirror Chromium/Electron 41 invariant: RenderWidgetHostView is null until a main-frame
+  // navigation finishes loading, and becomes null again on render-process-gone or destroy.
+  emitter.prependListener('did-finish-load', () => {
+    if (!destroyed) {
+      crashed = false
+      hasLiveView = true
+    }
+  })
+  emitter.prependListener('render-process-gone', () => {
+    hasLiveView = false
+    crashed = true
+  })
+
+  const assertLiveRenderWidgetHostView = () => {
+    if (destroyed || crashed || !hasLiveView) {
+      throw new Error('ELECTRON_NULL_RENDER_WIDGET_HOST_VIEW')
+    }
+  }
 
   const harness: FakeWindowHarness = {
     id,
@@ -359,7 +381,7 @@ function createFakeWindow(
     window: null as unknown as TdsCaptureWindowLike
   }
 
-  const webContents: TdsCaptureWebContentsLike = {
+  const webContents: TdsCaptureWebContentsLike & { isCrashed: () => boolean } = {
     on: emitter.on.bind(emitter) as TdsCaptureWebContentsLike['on'],
     removeListener: emitter.removeListener.bind(
       emitter
@@ -373,12 +395,16 @@ function createFakeWindow(
     ...(behavior.supportsDeviceEmulation !== false
       ? {
           enableDeviceEmulation: (params) => {
+            assertLiveRenderWidgetHostView()
             emulationCalls.push({
               screenPosition: params.screenPosition,
               deviceScaleFactor: params.deviceScaleFactor,
               screenSize: params.screenSize,
               viewSize: params.viewSize
             })
+          },
+          disableDeviceEmulation: () => {
+            assertLiveRenderWidgetHostView()
           }
         }
       : {}),
@@ -410,7 +436,8 @@ function createFakeWindow(
     invalidate: () => {},
     startPainting: () => {},
     stopPainting: () => {},
-    isDestroyed: () => destroyed
+    isDestroyed: () => destroyed,
+    isCrashed: () => crashed
   }
 
   harness.window = {
@@ -422,6 +449,7 @@ function createFakeWindow(
     destroy: () => {
       if (!destroyed) {
         destroyed = true
+        hasLiveView = false
         harness.destroyCount += 1
       }
     }
@@ -1089,6 +1117,19 @@ describe('TdsCaptureModule & createTdsCaptureSdk integration', () => {
     expect(windows[0]!.emulationCalls).toHaveLength(1)
     expect(windows[0]!.emulationCalls[0]!.deviceScaleFactor).toBe(2)
 
+    // Reusing the same slot with identical dimensions and DPR avoids redundant emulation IPC
+    const sameSpec = await renderer.renderFrame({
+      srcdoc: '<p>dpr2-again</p>',
+      width: 390,
+      height: 844,
+      pixelRatio: 2,
+      sessionKey: 's-dpr',
+      settleMs: 0
+    })
+    expect(sameSpec.ok).toBe(true)
+    expect(windows).toHaveLength(1)
+    expect(windows[0]!.emulationCalls).toHaveLength(1)
+
     // Reusing the same slot with DPR 1 reconfigures device emulation without recreating the window
     const reused = await renderer.renderFrame({
       srcdoc: '<p>dpr1</p>',
@@ -1102,7 +1143,110 @@ describe('TdsCaptureModule & createTdsCaptureSdk integration', () => {
     expect(windows).toHaveLength(1)
     expect(windows[0]!.emulationCalls).toHaveLength(2)
     expect(windows[0]!.emulationCalls[1]!.deviceScaleFactor).toBe(1)
+
+    // If an idle pooled slot's renderer dies in the background, it is evicted immediately and
+    // never receives enableDeviceEmulation on a null RenderWidgetHostView during the next capture.
+    windows[0]!.emitter.emit('render-process-gone', {}, { reason: 'crashed' })
+    expect(windows[0]!.isDestroyed()).toBe(true)
+    expect(renderer.getActiveSlotCount()).toBe(0)
+
+    const recovered = await renderer.renderFrame({
+      srcdoc: '<p>after-idle-crash</p>',
+      width: 480,
+      height: 640,
+      pixelRatio: 2,
+      sessionKey: 's-dpr',
+      settleMs: 0
+    })
+    expect(recovered.ok).toBe(true)
+    expect(windows).toHaveLength(2)
+    expect(windows[1]!.emulationCalls).toHaveLength(1)
+    expect(windows[1]!.emulationCalls[0]!.screenSize).toEqual({ width: 480, height: 640 })
+
+    // If a renderer crashes mid-settle (after did-finish-load), it aborts immediately instead of waiting for timeoutMs
+    const midSettlePromise = renderer.renderFrame({
+      srcdoc: '<p>crash-mid-settle</p>',
+      width: 480,
+      height: 640,
+      pixelRatio: 2,
+      sessionKey: 's-dpr',
+      settleMs: 500,
+      timeoutMs: 8_000
+    })
+    await flushMicrotasks()
+    windows[1]!.emitter.emit('render-process-gone', {}, { reason: 'killed' })
+    const midSettleRes = await midSettlePromise
+    expect(midSettleRes.ok).toBe(false)
+    expect(midSettleRes.error).toBe('TDS_CAPTURE_RENDER_GONE:killed')
+    expect(windows[1]!.isDestroyed()).toBe(true)
+    expect(renderer.getActiveSlotCount()).toBe(0)
     renderer.disposeAll()
+
+    // Default BrowserWindow factory path must never call enableDeviceEmulation before did-finish-load
+    // and must not duplicate WebRTC policy setup.
+    const defaultCreated: FakeWindowHarness[] = []
+    vi.mocked(session.fromPartition).mockImplementation(
+      () => createFakeSession().session as unknown as Electron.Session
+    )
+    vi.mocked(BrowserWindow).mockImplementation(function FakeBrowserWindowCtor(
+      ctorOpts?: Electron.BrowserWindowConstructorOptions
+    ): BrowserWindow {
+      const harness = createFakeWindow(defaultCreated.length + 1, {
+        width: ctorOpts?.width ?? 1280,
+        height: ctorOpts?.height ?? 720,
+        pixelRatio: 1,
+        session: createFakeSession().session,
+        webPreferences: ctorOpts?.webPreferences ?? {}
+      })
+      defaultCreated.push(harness)
+      return harness.window as unknown as BrowserWindow
+    })
+
+    const defaultFactoryRenderer = new TdsOffscreenCaptureRenderer({
+      timers: clock.timers,
+      now: clock.now
+    })
+    const defaultFactoryRes = await defaultFactoryRenderer.renderFrame({
+      srcdoc: '<p>default-factory</p>',
+      width: 640,
+      height: 360,
+      pixelRatio: 2,
+      settleMs: 0
+    })
+    expect(defaultFactoryRes.ok).toBe(true)
+    expect(defaultCreated).toHaveLength(1)
+    expect(defaultCreated[0]!.webRtcPolicies).toEqual(['disable_non_proxied_udp'])
+    expect(defaultCreated[0]!.emulationCalls).toHaveLength(1)
+    expect(defaultCreated[0]!.emulationCalls[0]!.deviceScaleFactor).toBe(2)
+    defaultFactoryRenderer.disposeAll()
+
+    // Load failure before did-finish-load must never call enableDeviceEmulation on an uninitialized view
+    const failWindows: FakeWindowHarness[] = []
+    const failRenderer = new TdsOffscreenCaptureRenderer({
+      timers: clock.timers,
+      now: clock.now,
+      sessionFactory: () => createFakeSession().session,
+      windowFactory: (options) => {
+        const harness = createFakeWindow(failWindows.length + 1, options, {
+          onLoad: (_url, emitter) => {
+            emitter.emit('did-fail-load', {}, -6, 'ERR_FILE_NOT_FOUND', 'data:text/html,x', true)
+          }
+        })
+        failWindows.push(harness)
+        return harness.window
+      }
+    })
+    const failedRes = await failRenderer.renderFrame({
+      srcdoc: '<p>fail</p>',
+      width: 320,
+      height: 240,
+      pixelRatio: 2,
+      settleMs: 0
+    })
+    expect(failedRes.ok).toBe(false)
+    expect(failWindows[0]!.emulationCalls).toHaveLength(0)
+    expect(failWindows[0]!.isDestroyed()).toBe(true)
+    failRenderer.disposeAll()
 
     // Without enableDeviceEmulation, DPR change replaces the window cleanly
     const legacyWindows: FakeWindowHarness[] = []
