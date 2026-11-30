@@ -1,9 +1,20 @@
 export const publishPackages = [
   {
+    name: '@talex-touch/tuffex-core',
+    path: 'packages/tuffex-core',
+    access: 'public',
+    buildCommand: 'pnpm -C "packages/tuffex-core" run build',
+    testCommand: 'pnpm -C "packages/tuffex-core" test',
+  },
+  {
     name: '@talex-touch/tuffex',
     path: 'packages/tuffex',
     access: 'public',
+    preBuildCommands: [
+      'pnpm -C "packages/tuffex-core" run build',
+    ],
     buildCommand: 'pnpm -C "packages/tuffex" run build',
+    waitForPackages: ['@talex-touch/utils', '@talex-touch/tuffex-core'],
   },
   {
     name: '@talex-touch/utils',

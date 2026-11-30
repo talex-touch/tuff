@@ -210,7 +210,7 @@ const PACKAGE_GATES = [
 const PUBLISH_WORKFLOWS = [
   {
     file: 'package-tuffex-publish.yml',
-    paths: ['packages/tuffex/**'],
+    paths: ['packages/tuffex/**', 'packages/tuffex-core/**'],
   },
   {
     file: 'package-utils-publish.yml',
@@ -368,6 +368,40 @@ describe('package publish workflow contracts', () => {
       const configuredWait = configuredPackage?.waitForPackages?.includes('@talex-touch/utils')
       expect(explicitWait || configuredWait).toBe(true)
     }
+  })
+
+  it('publishes @talex-touch/tuffex-core before @talex-touch/tuffex and supports workflow_dispatch', () => {
+    const workflow = readWorkflow('package-tuffex-publish.yml')
+    const corePublishCommand = 'scripts/publish-package.mjs --filter "@talex-touch/tuffex-core"'
+    const corePublishStep = runSteps(workflow, 'publish-core').find(step => step.run.includes(corePublishCommand))
+    const tuffexText = commandText(workflow, 'publish')
+    const tuffexPackage = publishPackages.find(packageInfo => packageInfo.name === '@talex-touch/tuffex')
+    const corePackage = publishPackages.find(packageInfo => packageInfo.name === '@talex-touch/tuffex-core')
+
+    expect(Object.hasOwn(workflow.on ?? {}, 'workflow_dispatch')).toBe(true)
+    expect(corePackage?.path).toBe('packages/tuffex-core')
+    expect(corePublishStep?.run).toContain('--skip-build')
+    expect(missingPrePublishCommands(workflow, 'publish-core', corePublishCommand, [
+      'pnpm -C "packages/tuffex-core" test',
+      'pnpm -C "packages/tuffex-core" lint',
+      'pnpm -C "packages/tuffex-core" typecheck',
+      'pnpm -C "packages/tuffex-core" run build',
+    ])).toEqual([])
+
+    const publishNeeds = Array.isArray(workflow.jobs?.publish?.needs)
+      ? workflow.jobs.publish.needs
+      : [workflow.jobs?.publish?.needs].filter(Boolean)
+    expect(publishNeeds).toContain('publish-core')
+    expect(missingPrePublishCommands(
+      workflow,
+      'publish',
+      'scripts/publish-package.mjs --filter "@talex-touch/tuffex"',
+      ['pnpm -C "packages/tuffex-core" run build'],
+    )).toEqual([])
+    expect(tuffexText).toContain('Waiting for @talex-touch/tuffex-core@')
+    expect(tuffexPackage?.waitForPackages).toEqual(
+      expect.arrayContaining(['@talex-touch/utils', '@talex-touch/tuffex-core']),
+    )
   })
 
   it('rejects a publish workflow whose real build gate is missing', () => {
