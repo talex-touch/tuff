@@ -51,6 +51,12 @@ export function hashText(text: string): number {
 
 let graphemeSegmenter: Intl.Segmenter | null | undefined
 
+// Where Intl.Segmenter is missing: a flag (two regional indicators) or any one character, then what
+// attaches to it: extending marks (variation selectors, keycaps, emoji tags), spacing marks, skin
+// tones, Thai and Lao AM, and each zero-width joiner with the character it joins on. Marks and emoji
+// come out as Intl.Segmenter has them; conjoining jamo and Indic conjuncts still come apart.
+const GRAPHEME = /(?:\p{Regional_Indicator}{2}|[\s\S])(?:[\p{Grapheme_Extend}\p{Mc}\p{Emoji_Modifier}\u0E33\u0EB3]|\u200D[^\s\p{Grapheme_Extend}\p{Mc}\p{Emoji_Modifier}\u0E33\u0EB3\u200D]?)*/gu
+
 function graphemes(text: string): string[] {
   if (graphemeSegmenter === undefined) {
     graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
@@ -59,7 +65,7 @@ function graphemes(text: string): string[] {
   }
   return graphemeSegmenter
     ? Array.from(graphemeSegmenter.segment(text), part => part.segment)
-    : Array.from(text)
+    : text.match(GRAPHEME) ?? []
 }
 
 /** Words of tubes, one tube per grapheme, numbered across the whole text. */

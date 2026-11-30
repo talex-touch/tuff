@@ -212,8 +212,12 @@ const faulting = computed(() => props.flicker === 'faulty' && lit.value && !swit
 function scheduleFault(): void {
   clearTimeout(faultTimer)
   faultTimer = undefined
-  if (!faulting.value)
+  if (!faulting.value) {
+    // A dropout under way stops with the fault: the tube is back at rest at once.
+    fault?.cancel()
+    fault = undefined
     return
+  }
   faultTimer = setTimeout(() => {
     faultTimer = undefined
     const tubes = lights()

@@ -1,10 +1,10 @@
-import type { NeonCue } from '../src/engine'
+import type { NeonCue, NeonWord } from '../src/engine'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { mount } from '@vue/test-utils'
 import * as sass from 'sass'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { h, nextTick } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import {
@@ -120,6 +120,23 @@ describe('neon text engine', () => {
     expect(words.map(word => word.ws)).toEqual([' ', ' ', '\n', ''])
     expect(words.flatMap(word => word.glyphs.map(glyph => glyph.index))).toEqual([...Array.from({ length: 12 }).keys()])
   })
+
+  it('keeps marks and emoji in one tube without Intl.Segmenter, as with it', async () => {
+    const text = 'Cafe\u0301 👍🏽 👩🏽\u200D💻 🇯🇵 1\uFE0F\u20E3'
+    const tubes = (words: NeonWord[]): string[][] => words.map(word => word.glyphs.map(glyph => glyph.char))
+    const segmented = tubes(signWords(text))
+    expect(segmented).toEqual([['C', 'a', 'f', 'e\u0301'], ['👍🏽'], ['👩🏽\u200D💻'], ['🇯🇵'], ['1\uFE0F\u20E3']])
+    // The segmenters are picked when the engine is first used, so load it afresh without one.
+    vi.stubGlobal('Intl', Object.assign(Object.create(Intl), { Segmenter: undefined }))
+    vi.resetModules()
+    try {
+      const engine = await import('../src/engine')
+      expect(tubes(engine.signWords(text))).toEqual(segmented)
+    }
+    finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe('txNeonText', () => {
@@ -143,6 +160,30 @@ describe('txNeonText', () => {
     expect(wrapper.classes()).not.toContain('is-lit')
     expect(wrapper.emitted('extinguished')).toHaveLength(1)
     wrapper.unmount()
+  })
+
+  it('stops a dropout under way once the sign is no longer faulty', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(TxNeonText, { props: { text: 'OPEN', flicker: 'faulty' } })
+    try {
+      await nextTick()
+      await nextTick()
+      expect(wrapper.classes()).toContain('is-lit')
+      // jsdom has no Web Animations: give the tubes just enough of it for a dropout to start.
+      const cancel = vi.fn()
+      const animate = vi.fn(() => ({ finished: new Promise<Animation>(() => {}), cancel }))
+      for (const light of wrapper.findAll('.tx-neon-text__light'))
+        Object.assign(light.element, { animate })
+      vi.advanceTimersByTime(8000)
+      expect(animate).toHaveBeenCalledTimes(1)
+
+      await wrapper.setProps({ flicker: 'hum' })
+      expect(cancel).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('sets the tube colour only when one is given', () => {
