@@ -28,6 +28,7 @@ Every cell is a live, interactive component; click the name in the top-left corn
 | Monochrome dashboard charts and an activity calendar | [MonoChart](/en/mono-chart) |
 | Funnels, gauges, heatmaps, radars, treemaps and other types | [ECharts](/en/echart-charts) |
 | Presentational charts with a dithered texture | [DitherChart](/en/dither-chart), in the [Motion suite](/en/motion-suite) |
+| A metric paired with an annotated inline micro-chart (forecast, target band, tariff step, or target bars) | [MetricCard](/en/metric-card) |
 | A trend, share, difference or strength within a line | [SparkChart](/en/spark-chart), [AllocationBar](/en/allocation-bar), [DiffTable](/en/diff-table), [SignalMeter](/en/signal-meter) |
 
 ## Overview

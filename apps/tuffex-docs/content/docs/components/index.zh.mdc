@@ -345,6 +345,7 @@ code: |
 ### 可视化
 
 - [SparkChart 迷你折线图](/zh/spark-chart)
+- [MetricCard 指标微图卡](/zh/metric-card)
 - [AllocationBar 占比条](/zh/allocation-bar)
 - [DiffTable 变更表格](/zh/diff-table)
 - [SignalMeter 信号量表](/zh/signal-meter)

@@ -44,6 +44,7 @@ const GalleryEChartFamily = clientAsync(() => import('../GalleryEChartFamily.vue
 const GalleryImageGallery = defineAsyncComponent(() => import('../GalleryImageGallery.vue'))
 const GalleryImagePreview = defineAsyncComponent(() => import('../GalleryImagePreview.vue'))
 const GalleryLearningCurve = clientAsync(() => import('../GalleryLearningCurve.vue'))
+const GalleryMetricCard = clientAsync(() => import('../GalleryMetricCard.vue'))
 const GalleryMonoChart = clientAsync(() => import('../GalleryMonoChart.vue'))
 const GallerySankeyChart = clientAsync(() => import('../GallerySankeyChart.vue'))
 const GallerySparkChart = clientAsync(() => import('../GallerySparkChart.vue'))
@@ -73,10 +74,10 @@ const categoryMeta = computed<Record<DataCategoryKey, { label: string, desc: str
   visualization: {
     label: t('docsSidebar.categories.visualization'),
     desc: props.localeKey === 'zh'
-      ? '迷你折线图、占比条、信号量表与差异表'
-      : 'Sparklines, allocation bars, signal meters, and diff tables',
+      ? '迷你折线图、指标微图卡、占比条、信号量表与差异表'
+      : 'Sparklines, telemetry metric cards, allocation bars, signal meters, and diff tables',
     icon: 'i-carbon-analytics',
-    count: 4,
+    count: 5,
   },
   data: {
     label: t('docsSidebar.categories.data'),
@@ -699,7 +700,7 @@ const galleryItems = computed(() =>
       </div>
     </section>
 
-    <!-- ── 3. Visualization (4) ── -->
+    <!-- ── 3. Visualization (5) ── -->
     <section id="data-cat-visualization" class="docs-gallery__cat-section">
       <header class="docs-gallery__cat-head not-prose">
         <div class="docs-gallery__cat-meta">
@@ -719,6 +720,20 @@ const galleryItems = computed(() =>
           <div class="docs-gallery__stage not-prose">
             <ClientOnly>
               <GallerySparkChart />
+              <template #fallback>
+                <div class="docs-gallery__ph" />
+              </template>
+            </ClientOnly>
+          </div>
+        </section>
+
+        <section class="docs-gallery__cell">
+          <NuxtLink class="docs-gallery__label" :to="docPath('metric-card')">
+            {{ cellLabel('MetricCard', '指标微图卡') }}
+          </NuxtLink>
+          <div class="docs-gallery__stage not-prose">
+            <ClientOnly>
+              <GalleryMetricCard />
               <template #fallback>
                 <div class="docs-gallery__ph" />
               </template>

@@ -1,0 +1,148 @@
+---
+title: "MetricCard 指标微图卡"
+description: "横向双栏遥测指标卡，将核心数值、基线涨跌胶囊与右侧带标注微图表合为一体。"
+category: Visualization
+status: beta
+since: 0.9.9
+tags: [data, metric, telemetry, chart, card]
+syncStatus: reviewed
+verified: true
+---
+
+## 用法
+
+### 遥测指标画廊
+
+一套双栏骨架覆盖六类典型指标视图：实线面积与虚线预测、水平目标带与基线事件标、保留阈值线、背景阶梯电价叠充电计划、谷价时段窗与均值参考线、以及 7 日目标柱状图。
+
+:::TuffDemoWrapper{demo="MetricCardEnergyDemo" code-lang="vue" title="能源遥测指标卡" description="悬停或聚焦右侧图表可逐点检视读数，支持切换表面材质与点击卡片钻取。"}
+---
+code: |
+  <template>
+    <TxMetricCard
+      title="光伏发电"
+      value="1.9"
+      unit="kW"
+      meta="峰值 3.1 kW (13:05)"
+      scope="今日 · kW"
+      icon="i-carbon-solar-panel"
+      tone="amber"
+      :delta="{ value: '0.5 kW', direction: 'up', tone: 'positive' }"
+      :chart="{
+        type: 'area',
+        domain: [0, 3.3],
+        nowIndex: 7,
+        series: [
+          { value: 0.02, label: '06' },
+          { value: 1.45, label: '10' },
+          { value: 3.1, label: '13:05' },
+          { value: 1.9, label: '18' },
+          { value: 0.05, label: '21' },
+        ],
+        callouts: [{ index: 2, label: '3.1', marker: 'ring' }],
+      }"
+      clickable
+    />
+  </template>
+---
+:::
+
+### 尺寸与状态
+
+提供 `sm`、`md`、`lg` 三档密度，并内置与真实双栏对齐的加载骨架屏和禁用态。
+
+:::TuffDemoWrapper{demo="MetricCardStatesDemo" code-lang="vue" title="密度与状态" description="切换 sm / md / lg 密度，并预览骨架屏加载态与禁用态。"}
+---
+code: |
+  <template>
+    <TxMetricCard
+      size="md"
+      title="边缘延迟 P95"
+      value="46"
+      unit="ms"
+      meta="峰值 92 ms (12:00) · 低于 SLA 上限"
+      scope="24 小时 · ms"
+      icon="i-carbon-flash"
+      tone="primary"
+      :delta="{ value: '12 ms', direction: 'down', tone: 'positive' }"
+      :chart="latencyChart"
+      :loading="loading"
+      clickable
+    />
+  </template>
+---
+:::
+
+### 最佳实践
+
+- 每张卡只聚焦一个核心指标和一张辅助微图；需要多序列对比或复杂图例时，改用完整的 `TxTimeseriesChart`。
+- 当「上升」代表成本或延迟恶化时，把 `delta.direction` 与 `delta.tone` 解耦（如 `direction: 'up'`、`tone: 'negative'`），避免误导颜色语义。
+- 通过 `nowIndex` 明确区分实测历史（实线与面积填充）和未来预测（虚线尾段）；纯未来计划（如夜间充电）可设 `nowIndex: 0`。
+- 默认保持 `surface="refraction"` 以维持 TuffEx 材质统一；仅在明确需要哑光暗底数据墙时切换 `surface="pure"`。
+- `meta` 摘要控制在单行并用中点 `·` 分隔，不放多句说明段落。
+
+## API 参考
+
+### 属性
+
+| 属性名 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| `title` | `string` | — | 左上角主标题。 |
+| `value` | `number \| string` | — | 核心大号数值，自动启用等宽数字（`tabular-nums`）。 |
+| `unit` | `string` | — | 与大号数值同基线排布的单位后缀。 |
+| `meta` | `string` | — | 数值下方的单行次级摘要。 |
+| `scope` | `string` | — | 右上角时间范围与维度说明。 |
+| `scopeLegend` | `MetricCardScopeLegend` | — | 追加在 `scope` 后的内联图例标记（`triangle` / `dot` / `dashed`）。 |
+| `icon` | `string` | — | 标题左侧的图标类名，自动继承当前主题强调色。 |
+| `tone` | `MetricCardTone` | `'primary'` | 强调色系（`primary`、`success`、`warning`、`danger`、`info`、`amber`、`lime`、`emerald`、`rose`、`coral`、`violet`）。 |
+| `accentColor` | `string` | — | 覆盖 `tone` 的显式 CSS 颜色或 `--tx-*` 令牌。 |
+| `delta` | `MetricCardDelta` | — | 与数值基线对齐的涨跌胶囊（`{ value, direction?, tone?, ariaLabel? }`）。 |
+| `chart` | `MetricCardChart` | — | 声明式 SVG 微图表配置（支持 `area` / `line` / `step` / `bar`）。 |
+| `size` | `'sm' \| 'md' \| 'lg'` | `'md'` | 密度规格，控制内边距与核心字号。 |
+| `surface` | `TxCardBackground` | `'refraction'` | 透传给 `TxCard` 的表面材质。 |
+| `shadow` | `'none' \| 'soft' \| 'medium'` | `'none'` | 透传给 `TxCard` 的卡片投影层级。 |
+| `specular` | `boolean` | `clickable` | 透传给 `TxCard` 的暗色模式指针高光边缘。 |
+| `refractionTone` | `'mist' \| 'balanced' \| 'vivid'` | `'mist'` | `surface="refraction"` 时的折射色调预设。 |
+| `refractionStrength` | `number` | `44` | `surface="refraction"` 时的折射强度（`0`–`100`）。 |
+| `radius` | `number` | `20` | 外层圆角半径（px）。 |
+| `clickable` | `boolean` | `false` | 开启整卡点击与键盘激活（`Enter` / `Space`），默认同步显示右箭头。 |
+| `showChevron` | `boolean` | `clickable` | 显式控制右上角钻取箭头显隐。 |
+| `disabled` | `boolean` | `false` | 禁用卡片点击与微图刷选交互。 |
+| `loading` | `boolean` | `false` | 显示与双栏结构对齐的骨架屏占位。 |
+| `ariaLabel` | `string` | — | 覆盖默认标题关联的显式无障碍名称。 |
+
+### 事件
+
+| 事件名 | 参数 | 说明 |
+|--------|------|------|
+| `click` | `(ev: MouseEvent \| KeyboardEvent)` | `clickable` 开启后点击或按 `Enter` / `Space` 触发。 |
+| `pointHover` | `({ index: number, point: MetricCardPoint })` | 指针悬停或键盘逐点检视微图采样点时触发。 |
+| `pointLeave` | `—` | 指针离开或按 `Escape` 清除检视态时触发。 |
+
+### 插槽
+
+| 插槽名 | 说明 |
+|--------|------|
+| `icon` | 自定义标题左侧图标。 |
+| `title` | 自定义标题内容。 |
+| `value` | 自定义大号核心数值区域。 |
+| `unit` | 自定义单位后缀。 |
+| `delta` | 自定义涨跌胶囊内容。 |
+| `meta` | 自定义底部摘要区域。 |
+| `scope` | 自定义右上角范围说明。 |
+| `chart` | 替换内置 SVG 微图表为自定义可视化内容。 |
+
+## 概述
+
+- **容器查询双栏响应**：通过 `@container tx-metric-card` 检测卡片自身宽度，宽于 `410px` 时采用左指标右微图双栏布局，窄容器自动堆叠为单栏且无横向溢出。
+- **基线光学对齐**：核心数值、单位和涨跌胶囊共用同一字母基线并启用 `tabular-nums`，避免徽章视觉漂浮在数字上方。
+- **确定性 SVG 几何**：曲线采用 Fritsch–Carlson 单调三次插值（`buildSmoothPath`），极值点不过冲、零基线不穿底；阶梯图按 `step-after` 绘制；柱图采用顶圆底平路径贴合基线。
+- **可刷选与无障碍**：微图 SVG 支持鼠标滑过与键盘方向键（`ArrowLeft` / `ArrowRight` / `Home` / `End` / `Escape`）逐点检视，读数通过右上角 `role="status" aria-live="polite"` 播报且不引发抖动。
+- **令牌配色与减动效**：全部颜色经由 `--tx-*` 变量在浅色、深色与高对比度主题间切换；悬停颜色即时切换，按压缩放与箭头位移在 `prefers-reduced-motion: reduce` 下自动关闭。
+
+## 技术实现
+
+- 组件源码、纯 SVG 几何模块与类型：`packages/tuffex/packages/components/src/metric-card/src/`（`TxMetricCard.vue`、`geometry.ts`、`types.ts`）。
+- 表面材质、边框、投影、暗色指针高光与按压反馈直接复用 `TxCard`（默认 `refraction`），加载骨架复用 `TxSkeleton`。
+
+<TuffDocSourceLink />

@@ -1,0 +1,148 @@
+---
+title: "MetricCard"
+description: "A horizontal split telemetry card pairing a hero metric and delta pill with an annotated inline micro-chart."
+category: Visualization
+status: beta
+since: 0.9.9
+tags: [data, metric, telemetry, chart, card]
+syncStatus: reviewed
+verified: true
+---
+
+## Usage
+
+### Telemetry gallery
+
+Six telemetry archetypes in one split layout: past area with forecast tail, horizontal target band with baseline event markers, reserve threshold, scheduled plan over a background tariff curve, step pricing with cheap window, and a 7-day target bar chart.
+
+:::TuffDemoWrapper{demo="MetricCardEnergyDemo" code-lang="vue" title="Energy telemetry cards" description="Hover or focus any chart to scrub readings, switch surface materials, or click a card to drill down."}
+---
+code: |
+  <template>
+    <TxMetricCard
+      title="Solar"
+      value="1.9"
+      unit="kW"
+      meta="Peak 3.1 kW at 13:05"
+      scope="Today · kW"
+      icon="i-carbon-solar-panel"
+      tone="amber"
+      :delta="{ value: '0.5 kW', direction: 'up', tone: 'positive' }"
+      :chart="{
+        type: 'area',
+        domain: [0, 3.3],
+        nowIndex: 7,
+        series: [
+          { value: 0.02, label: '06' },
+          { value: 1.45, label: '10' },
+          { value: 3.1, label: '13:05' },
+          { value: 1.9, label: '18' },
+          { value: 0.05, label: '21' },
+        ],
+        callouts: [{ index: 2, label: '3.1', marker: 'ring' }],
+      }"
+      clickable
+    />
+  </template>
+---
+:::
+
+### Sizes and states
+
+Three density tiers (`sm`, `md`, `lg`), a layout-matching loading skeleton, and a disabled state that suppresses both card activation and chart scrubbing.
+
+:::TuffDemoWrapper{demo="MetricCardStatesDemo" code-lang="vue" title="Density tiers and states" description="Switch between sm, md, lg and preview the loading skeleton and disabled state."}
+---
+code: |
+  <template>
+    <TxMetricCard
+      size="md"
+      title="Edge latency P95"
+      value="46"
+      unit="ms"
+      meta="Peak 92 ms at 12:00 · inside SLA"
+      scope="24h · ms"
+      icon="i-carbon-flash"
+      tone="primary"
+      :delta="{ value: '12 ms', direction: 'down', tone: 'positive' }"
+      :chart="latencyChart"
+      :loading="loading"
+      clickable
+    />
+  </template>
+---
+:::
+
+### Best Practices
+
+- Keep one card focused on a single metric and one supporting micro-chart. Put multi-series comparisons or dense legends in a full `TxTimeseriesChart`.
+- Decouple `delta.direction` from `delta.tone` whenever "up" is undesirable — an upward latency or electricity price spike (`direction: 'up'`, `tone: 'negative'`) should read as a warning, not a win.
+- Use `nowIndex` to distinguish observed history (solid stroke + area fill) from forward estimates (dashed tail). Set `nowIndex: 0` for pure forward schedules such as overnight charging plans.
+- Keep `surface="refraction"` by default to stay consistent with TuffEx surfaces, and pass `surface="pure"` only when an explicit opaque dark-wall aesthetic is approved.
+- Keep `meta` to one scannable line separated by middle dots (`·`) rather than multi-sentence prose.
+
+## API Reference
+
+### Props
+
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| `title` | `string` | — | Primary metric title rendered at top-left. |
+| `value` | `number \| string` | — | Hero metric figure rendered with `tabular-nums`. |
+| `unit` | `string` | — | Unit suffix aligned on the hero figure baseline. |
+| `meta` | `string` | — | Compact single-line summary beneath the hero figure. |
+| `scope` | `string` | — | Time range and unit caption rendered at top-right. |
+| `scopeLegend` | `MetricCardScopeLegend` | — | Inline legend marker (`triangle`, `dot`, or `dashed`) appended to `scope`. |
+| `icon` | `string` | — | Icon class rendered beside `title` in the active accent tone. |
+| `tone` | `MetricCardTone` | `'primary'` | Accent hue (`primary`, `success`, `warning`, `danger`, `info`, `amber`, `lime`, `emerald`, `rose`, `coral`, `violet`). |
+| `accentColor` | `string` | — | Explicit CSS colour or `--tx-*` token overriding `tone`. |
+| `delta` | `MetricCardDelta` | — | Trend badge (`{ value, direction?, tone?, ariaLabel? }`) aligned on the value baseline. |
+| `chart` | `MetricCardChart` | — | Declarative SVG micro-chart specification (`area`, `line`, `step`, or `bar`). |
+| `size` | `'sm' \| 'md' \| 'lg'` | `'md'` | Density tier controlling padding and hero figure scale. |
+| `surface` | `TxCardBackground` | `'refraction'` | Surface material forwarded to `TxCard`. |
+| `shadow` | `'none' \| 'soft' \| 'medium'` | `'none'` | Elevation shadow forwarded to `TxCard`. |
+| `specular` | `boolean` | `clickable` | Dark-mode pointer specular edge glint forwarded to `TxCard`. |
+| `refractionTone` | `'mist' \| 'balanced' \| 'vivid'` | `'mist'` | Refraction tone preset when `surface="refraction"`. |
+| `refractionStrength` | `number` | `44` | Refraction intensity (`0`–`100`) when `surface="refraction"`. |
+| `radius` | `number` | `20` | Outer corner radius in pixels. |
+| `clickable` | `boolean` | `false` | Enables card activation (`role="button"`, `Enter`/`Space`, press feedback) and shows the chevron. |
+| `showChevron` | `boolean` | `clickable` | Explicitly shows or hides the top-right drill-down chevron. |
+| `disabled` | `boolean` | `false` | Disables card activation and chart scrubbing. |
+| `loading` | `boolean` | `false` | Renders a split skeleton matching the loaded layout. |
+| `ariaLabel` | `string` | — | Explicit accessible label overriding the title association. |
+
+### Events
+
+| Event | Payload | Description |
+|-------|---------|-------------|
+| `click` | `(ev: MouseEvent \| KeyboardEvent)` | Emitted when a `clickable` card is activated by pointer or keyboard (`Enter` / `Space`). |
+| `pointHover` | `({ index: number, point: MetricCardPoint })` | Emitted as pointer or keyboard scrubbing focuses a sample in the micro-chart. |
+| `pointLeave` | `—` | Emitted when pointer or keyboard scrubbing clears. |
+
+### Slots
+
+| Slot | Description |
+|------|-------------|
+| `icon` | Custom icon glyph beside the title. |
+| `title` | Custom title content. |
+| `value` | Custom hero figure rendering. |
+| `unit` | Custom unit rendering beside the figure. |
+| `delta` | Custom delta pill content. |
+| `meta` | Custom bottom-left footnote content. |
+| `scope` | Custom top-right scope caption. |
+| `chart` | Replaces the built-in SVG micro-chart with a custom visual. |
+
+## Overview
+
+- **Responsive split container**: Above `410px` inline width (measured with `@container tx-metric-card`), the card splits into a left narrative column and a right annotated chart column; narrower slots stack cleanly into a single column with zero horizontal overflow.
+- **Baseline optical harmony**: The hero number, unit suffix, and delta pill share one alphabetic baseline with `tabular-nums`, avoiding floating badges above the numeral.
+- **Deterministic SVG geometry**: Smooth curves use Fritsch–Carlson monotone cubic interpolation (`buildSmoothPath`) so bell curves never dip below zero or overshoot peaks; step charts draw exact `step-after` staircases; bar charts render rounded-top, flat-bottom columns.
+- **Scrubbing and accessibility**: Focusing the micro-chart SVG enables `ArrowLeft`, `ArrowRight`, `Home`, `End`, and `Escape` scrubbing, announcing the hovered reading in a `role="status" aria-live="polite"` region in the scope bar without shifting layout.
+- **Reduced motion and token discipline**: All colours resolve through `--tx-*` custom properties across light, dark, and high-contrast themes. Hover colour shifts repaint immediately, and press/chevron motion drops under `prefers-reduced-motion: reduce`.
+
+## Technologies
+
+- Component source, pure SVG geometry, and types: `packages/tuffex/packages/components/src/metric-card/src/` (`TxMetricCard.vue`, `geometry.ts`, `types.ts`).
+- Surface, border, shadow, dark-mode specular rim, and press interaction delegate directly to `TxCard` (`refraction` default), and loading state reuses `TxSkeleton`.
+
+<TuffDocSourceLink />
