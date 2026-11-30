@@ -79,9 +79,13 @@ describe('neon text engine', () => {
     // Positive control: a strobe the counter must catch.
     const strobe: NeonCue = { delay: 0, duration: 800, keyframes: [0, 1, 0, 1, 0, 1, 0, 1, 0].map((opacity, i) => ({ offset: i / 8, opacity })) }
     expect(flashesWithinOneSecond(strobe)).toBe(4)
+    // Struck from dark, and switched back on while the tubes still glow, where the drop to dark is a swing too.
+    const glowing = [1, 0.8, 0.5, 0.32, 0.2, 0.1, 0.05, 0]
     for (let seed = 0; seed < 200; seed++) {
-      for (const cue of ignitionPlan(8, seed, 'stutter').glyphs)
-        expect(flashesWithinOneSecond(cue)).toBeLessThanOrEqual(2)
+      for (const from of [[], glowing]) {
+        for (const cue of ignitionPlan(8, seed, 'stutter', from).glyphs)
+          expect(flashesWithinOneSecond(cue)).toBeLessThanOrEqual(2)
+      }
       expect(flashesWithinOneSecond(faultCue(createRng(seed)))).toBeLessThanOrEqual(2)
     }
   })

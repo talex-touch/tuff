@@ -91,11 +91,16 @@ function toCue(delay: number, points: Point[]): NeonCue {
   }
 }
 
-/** A stuttering strike: the tube drops to dark, blinks once or twice, then catches and holds. */
+/**
+ * A stuttering strike: the tube drops to dark, blinks once or twice, then catches and holds. A tube
+ * still glowing when it strikes blinks once only: its drop to dark is already a swing, and a second
+ * blink would make it three flashes within the second.
+ */
 function stutterCue(rng: () => number, delay: number, from: number): NeonCue {
   const points: Point[] = [[0, from], [30, 0]]
   let time = 30
-  const blips = rng() < 0.55 ? 1 : 2
+  // Drawn either way, so a strike from dark keeps the schedule it had.
+  const blips = rng() < 0.55 || from > 0 ? 1 : 2
   for (let i = 0; i < blips; i++) {
     time += between(rng, 40, 140)
     const level = between(rng, 0.35, 0.95)
