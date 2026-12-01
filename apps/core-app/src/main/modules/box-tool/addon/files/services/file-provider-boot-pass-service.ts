@@ -17,7 +17,10 @@ import { appTaskGate } from '../../../../../service/app-task-gate'
 import { searchIndexWriter } from '../../../search-engine/search-index-writer'
 import { chunkArray, FILE_CONTENT_MAX_CHARS, FILE_CONTENT_TOO_LONG_REASON } from '../constants'
 import type { FileIndexedSourceRuntimeMutationDelegate } from '../file-provider-index-contracts'
-import { findLinkedWorktreeHolding } from '../file-traversal-policy'
+import {
+  findLinkedWorktreeHolding,
+  getDirectoryTraversalExclusionReasonBelowRoots
+} from '../file-traversal-policy'
 import { shouldBootstrapFileReindex } from './file-provider-bootstrap-reindex'
 import {
   FileProviderHotCatchupService,
@@ -340,6 +343,10 @@ export class FileProviderBootPassService {
         },
         isAdmitted: async (directoryPath) =>
           !this.deps.getMaintenance().isStaleExcludedIndexPath(directoryPath) &&
+          (await getDirectoryTraversalExclusionReasonBelowRoots(
+            directoryPath,
+            this.deps.getWatchPaths()
+          )) === null &&
           (await findLinkedWorktreeHolding(directoryPath, this.deps.getWatchPaths())) === null,
         withLane,
         logInfo: (message, meta) => this.deps.logInfo(message, meta),

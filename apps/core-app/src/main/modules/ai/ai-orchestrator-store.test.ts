@@ -195,11 +195,26 @@ vi.mock('../../utils/secure-store', () => ({
   })
 }))
 
-import { AiOrchestratorStore } from './ai-orchestrator-store'
+import type { AppSetting } from '@talex-touch/utils/common/storage/entity/app-settings'
 import {
+  isExplicitLocalAiCliProviderPreference,
+  LOCAL_AI_CLI_PROVIDER_PREFERENCE_VERSION,
+  normalizeLocalAiCliSetting
+} from '@talex-touch/utils/common/storage/entity/app-settings'
+import {
+  AiOrchestratorStore,
+  createStorageLocalAiCliPreferenceBridge,
+  projectLocalAiCliPreferences
+} from './ai-orchestrator-store'
+import {
+  ANTIGRAVITY_CLI_PROFILE_ID,
+  CLAUDE_CLI_PROFILE_ID,
   CODEX_CLI_PROFILE_ID,
+  CURSOR_CLI_PROFILE_ID,
+  GEMINI_CLI_PROFILE_ID,
   LOCAL_CLI_PROFILE_SPECS,
-  OMP_CLI_PROFILE_ID
+  OMP_CLI_PROFILE_ID,
+  OPENCODE_CLI_PROFILE_ID
 } from './providers/pi-cli-runtime'
 
 function candidate(overrides: Partial<AiImportCandidate> = {}): AiImportCandidate {
@@ -501,6 +516,332 @@ describe('AiOrchestratorStore local CLI profile control-plane convergence', () =
     } finally {
       codexSpy.mockRestore()
       ompSpy.mockRestore()
+    }
+  })
+
+  it('reconciles legacy default-false localAiCli.providers once without hiding installed CLIs, while keeping subsequent explicit disables', async () => {
+    const installedPaths: Record<string, string | null> = {
+      'default-pi': '/mock/bin/pi',
+      [CLAUDE_CLI_PROFILE_ID]: '/mock/bin/claude',
+      [CODEX_CLI_PROFILE_ID]: '/mock/bin/codex',
+      [OMP_CLI_PROFILE_ID]: '/mock/bin/omp',
+      [ANTIGRAVITY_CLI_PROFILE_ID]: '/mock/bin/agy',
+      [OPENCODE_CLI_PROFILE_ID]: '/mock/bin/opencode',
+      [CURSOR_CLI_PROFILE_ID]: '/mock/bin/cursor-agent',
+      [GEMINI_CLI_PROFILE_ID]: null,
+      'profile:cli:kiro': null
+    }
+    const spies = LOCAL_CLI_PROFILE_SPECS.map((spec) =>
+      vi.spyOn(spec, 'getExecutable').mockImplementation(() => installedPaths[spec.id] ?? null)
+    )
+
+    // Pre-fix tuff-dev DB state: PR #2377 wrongly flipped installed CLIs to enabled=false
+    // because app-setting.ini had localAiCli.enabled=true and historical default false entries.
+    const seedProfileRow = (id: string, name: string, enabled: boolean) => {
+      storeMocks.profiles.push({
+        id,
+        name,
+        description: name,
+        runtimeProvider: 'pi-core',
+        enabled,
+        systemPrompt: '',
+        modelPreference: '[]',
+        allowedToolIds: '[]',
+        enabledSkillIds: '[]',
+        permissionPolicy: JSON.stringify({ mode: 'manual', allowedPermissions: [] }),
+        timeoutMs: 600_000,
+        createdAt: 1,
+        updatedAt: 2
+      })
+    }
+    seedProfileRow('default-pi', 'Tuff Pi Coordinator', true)
+    seedProfileRow(OMP_CLI_PROFILE_ID, 'OMP', true)
+    seedProfileRow(CLAUDE_CLI_PROFILE_ID, 'Claude Code', false)
+    seedProfileRow(CODEX_CLI_PROFILE_ID, 'Codex', false)
+    seedProfileRow(CURSOR_CLI_PROFILE_ID, 'Cursor', false)
+    seedProfileRow(OPENCODE_CLI_PROFILE_ID, 'OpenCode', false)
+    seedProfileRow(ANTIGRAVITY_CLI_PROFILE_ID, 'Antigravity', false)
+
+    let persistedAppSetting = {
+      localAiCli: {
+        enabled: true,
+        defaultProvider: null,
+        terminalFontFamily: '',
+        providers: {
+          pi: { enabled: false, executableOverride: '' },
+          codex: { enabled: false, executableOverride: '' },
+          claude: { enabled: false, executableOverride: '' },
+          'oh-my-pi': { enabled: true, executableOverride: '' },
+          antigravity: { enabled: false, executableOverride: '' },
+          opencode: { enabled: false, executableOverride: '' },
+          gemini: { enabled: false, executableOverride: '' },
+          kiro: { enabled: false, executableOverride: '' },
+          cursor: { enabled: false, executableOverride: '' }
+        }
+      }
+    } as unknown as AppSetting
+
+    const createBridge = () =>
+      createStorageLocalAiCliPreferenceBridge({
+        getAppSetting: () => persistedAppSetting,
+        saveAppSetting: (next) => {
+          persistedAppSetting = next
+        }
+      })
+
+    try {
+      const store = new AiOrchestratorStore(undefined, createBridge())
+
+      // First boot after upgrade reconciles installed CLIs whose legacy localAiCli entries
+      // were untouched defaults (no enabledSource='user').
+      await store.syncLocalCliProfiles()
+
+      expect((await store.getProfile('default-pi'))?.enabled).toBe(true)
+      expect((await store.getProfile(OMP_CLI_PROFILE_ID))?.enabled).toBe(true)
+      expect((await store.getProfile(CLAUDE_CLI_PROFILE_ID))?.enabled).toBe(true)
+      expect((await store.getProfile(CODEX_CLI_PROFILE_ID))?.enabled).toBe(true)
+      expect((await store.getProfile(CURSOR_CLI_PROFILE_ID))?.enabled).toBe(true)
+      expect((await store.getProfile(OPENCODE_CLI_PROFILE_ID))?.enabled).toBe(true)
+      expect((await store.getProfile(ANTIGRAVITY_CLI_PROFILE_ID))?.enabled).toBe(true)
+      expect(await store.getProfile(GEMINI_CLI_PROFILE_ID)).toBeNull()
+
+      // Migration stamps providerPreferenceVersion and preserves untouched false entries without
+      // marking them as explicit user disables.
+      expect(persistedAppSetting.localAiCli.providerPreferenceVersion).toBe(
+        LOCAL_AI_CLI_PROVIDER_PREFERENCE_VERSION
+      )
+      expect(persistedAppSetting.localAiCli.providers['oh-my-pi'].enabledSource).toBe('user')
+      expect(persistedAppSetting.localAiCli.providers.claude.enabledSource).toBeUndefined()
+      expect(persistedAppSetting.localAiCli.providers.codex.enabledSource).toBeUndefined()
+
+      // User explicitly disables Codex and Antigravity in Home scheduler.
+      const codexProfile = (await store.getProfile(CODEX_CLI_PROFILE_ID))!
+      const agyProfile = (await store.getProfile(ANTIGRAVITY_CLI_PROFILE_ID))!
+      await store.saveProfile({ ...codexProfile, enabled: false })
+      await store.saveProfile({ ...agyProfile, enabled: false })
+
+      expect(persistedAppSetting.localAiCli.providers.codex).toMatchObject({
+        enabled: false,
+        enabledSource: 'user'
+      })
+      expect(persistedAppSetting.localAiCli.providers.antigravity).toMatchObject({
+        enabled: false,
+        enabledSource: 'user'
+      })
+
+      // Simulated restart: explicit disables MUST stay disabled, while Claude/OMP stay enabled.
+      const restartedStore = new AiOrchestratorStore(undefined, createBridge())
+      await restartedStore.syncLocalCliProfiles()
+      const listed = await restartedStore.listProfiles()
+
+      expect(listed.find((p) => p.id === CODEX_CLI_PROFILE_ID)?.enabled).toBe(false)
+      expect(listed.find((p) => p.id === ANTIGRAVITY_CLI_PROFILE_ID)?.enabled).toBe(false)
+      expect(listed.find((p) => p.id === CLAUDE_CLI_PROFILE_ID)?.enabled).toBe(true)
+      expect(listed.find((p) => p.id === OMP_CLI_PROFILE_ID)?.enabled).toBe(true)
+
+      // Later installing Gemini (still default enabled=false, no enabledSource) seeds enabled=true.
+      installedPaths[GEMINI_CLI_PROFILE_ID] = '/mock/bin/gemini'
+      await restartedStore.syncLocalCliProfiles()
+      expect((await restartedStore.getProfile(GEMINI_CLI_PROFILE_ID))?.enabled).toBe(true)
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+    }
+  })
+
+  it('waits until legacy candidate executables are probed before marking reconciliation complete', async () => {
+    const spies = LOCAL_CLI_PROFILE_SPECS.map((spec) =>
+      vi.spyOn(spec, 'getExecutable').mockReturnValue(undefined)
+    )
+    const markLegacyDefaultsReconciled = vi.fn()
+
+    try {
+      const store = new AiOrchestratorStore(undefined, {
+        read: () => ({
+          enabled: true,
+          providers: {},
+          legacyDefaultDisabledProviders: ['claude', 'codex']
+        }),
+        markLegacyDefaultsReconciled
+      })
+
+      // Unprobed (undefined): must not stamp reconciliation complete yet.
+      await store.syncLocalCliProfiles()
+      expect(markLegacyDefaultsReconciled).not.toHaveBeenCalled()
+
+      // Once probed, reconciliation completes and stamps the marker.
+      for (const spy of spies) spy.mockReturnValue('/mock/bin/cli')
+      await store.syncLocalCliProfiles()
+      expect(markLegacyDefaultsReconciled).toHaveBeenCalledTimes(1)
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+    }
+  })
+
+  it('records explicit disable provenance even while localAiCli master switch is off and preserves round-trip normalization', async () => {
+    const claudeSpec = LOCAL_CLI_PROFILE_SPECS.find((s) => s.id === CLAUDE_CLI_PROFILE_ID)!
+    const codexSpec = LOCAL_CLI_PROFILE_SPECS.find((s) => s.id === CODEX_CLI_PROFILE_ID)!
+    const claudeSpy = vi.spyOn(claudeSpec, 'getExecutable').mockReturnValue('/mock/bin/claude')
+    const codexSpy = vi.spyOn(codexSpec, 'getExecutable').mockReturnValue('/mock/bin/codex')
+
+    let persistedAppSetting = {
+      localAiCli: normalizeLocalAiCliSetting({ enabled: false })
+    } as unknown as AppSetting
+
+    const bridge = createStorageLocalAiCliPreferenceBridge({
+      getAppSetting: () => persistedAppSetting,
+      saveAppSetting: (next) => {
+        persistedAppSetting = next
+      }
+    })
+
+    try {
+      expect(
+        isExplicitLocalAiCliProviderPreference(persistedAppSetting.localAiCli.providers.codex)
+      ).toBe(false)
+
+      const store = new AiOrchestratorStore(undefined, bridge)
+      await store.syncLocalCliProfiles()
+      expect((await store.getProfile(CLAUDE_CLI_PROFILE_ID))?.enabled).toBe(true)
+      expect((await store.getProfile(CODEX_CLI_PROFILE_ID))?.enabled).toBe(true)
+
+      // User disables Codex while localAiCli master switch is off.
+      const codex = (await store.getProfile(CODEX_CLI_PROFILE_ID))!
+      await store.saveProfile({ ...codex, enabled: false })
+      expect(persistedAppSetting.localAiCli.enabled).toBe(false)
+      expect(persistedAppSetting.localAiCli.providers.codex).toMatchObject({
+        enabled: false,
+        enabledSource: 'user'
+      })
+      expect(
+        isExplicitLocalAiCliProviderPreference(persistedAppSetting.localAiCli.providers.codex)
+      ).toBe(true)
+
+      // Round-tripping through normalizeLocalAiCliSetting preserves enabledSource='user'.
+      const roundTripped = normalizeLocalAiCliSetting({
+        ...persistedAppSetting.localAiCli,
+        enabled: true,
+        providerPreferenceVersion: LOCAL_AI_CLI_PROVIDER_PREFERENCE_VERSION
+      })
+      expect(roundTripped.providerPreferenceVersion).toBe(LOCAL_AI_CLI_PROVIDER_PREFERENCE_VERSION)
+      expect(roundTripped.providers.codex.enabledSource).toBe('user')
+      expect(roundTripped.providers.claude.enabledSource).toBeUndefined()
+
+      // Enabling localAiCli later honors explicit Codex disable while keeping Claude enabled.
+      persistedAppSetting = { ...persistedAppSetting, localAiCli: roundTripped }
+      const projected = projectLocalAiCliPreferences(persistedAppSetting.localAiCli)
+      expect(projected?.providers.codex).toEqual({ enabled: false })
+      expect(projected?.providers.claude).toBeUndefined()
+
+      await store.syncLocalCliProfiles()
+      expect((await store.getProfile(CODEX_CLI_PROFILE_ID))?.enabled).toBe(false)
+      expect((await store.getProfile(CLAUDE_CLI_PROFILE_ID))?.enabled).toBe(true)
+
+      // Re-enabling Codex while master switch is off clears explicit-disable provenance without
+      // opting Codex into Local AI CLI.
+      persistedAppSetting = {
+        ...persistedAppSetting,
+        localAiCli: { ...persistedAppSetting.localAiCli, enabled: false }
+      }
+      const disabledCodex = (await store.getProfile(CODEX_CLI_PROFILE_ID))!
+      await store.saveProfile({ ...disabledCodex, enabled: true })
+      expect(persistedAppSetting.localAiCli.providers.codex.enabled).toBe(false)
+      expect(persistedAppSetting.localAiCli.providers.codex.enabledSource).toBeUndefined()
+    } finally {
+      claudeSpy.mockRestore()
+      codexSpy.mockRestore()
+    }
+  })
+
+  it('re-checks current preferences inside queued legacy reconciliation so a concurrent disable is never undone', async () => {
+    const claudeSpec = LOCAL_CLI_PROFILE_SPECS.find((s) => s.id === CLAUDE_CLI_PROFILE_ID)!
+    const codexSpec = LOCAL_CLI_PROFILE_SPECS.find((s) => s.id === CODEX_CLI_PROFILE_ID)!
+    const claudeSpy = vi.spyOn(claudeSpec, 'getExecutable').mockReturnValue('/mock/bin/claude')
+    const codexSpy = vi.spyOn(codexSpec, 'getExecutable').mockReturnValue('/mock/bin/codex')
+
+    const seedDisabledRow = (id: string, name: string) => {
+      storeMocks.profiles.push({
+        id,
+        name,
+        description: `${name} desc`,
+        runtimeProvider: 'pi-core',
+        enabled: false,
+        systemPrompt: null,
+        modelPreference: JSON.stringify([id]),
+        allowedToolIds: '[]',
+        enabledSkillIds: '[]',
+        permissionPolicy: JSON.stringify({ mode: 'manual', allowedPermissions: [] }),
+        timeoutMs: 600_000,
+        createdAt: 1,
+        updatedAt: 2
+      })
+    }
+    seedDisabledRow(CLAUDE_CLI_PROFILE_ID, 'Claude Code')
+    seedDisabledRow(CODEX_CLI_PROFILE_ID, 'Codex')
+
+    let persistedAppSetting = {
+      localAiCli: {
+        enabled: true,
+        defaultProvider: null,
+        terminalFontFamily: '',
+        providers: {
+          pi: { enabled: false, executableOverride: '' },
+          codex: { enabled: false, executableOverride: '' },
+          claude: { enabled: false, executableOverride: '' },
+          'oh-my-pi': { enabled: false, executableOverride: '' },
+          antigravity: { enabled: false, executableOverride: '' },
+          opencode: { enabled: false, executableOverride: '' },
+          gemini: { enabled: false, executableOverride: '' },
+          kiro: { enabled: false, executableOverride: '' },
+          cursor: { enabled: false, executableOverride: '' }
+        }
+      }
+    } as unknown as AppSetting
+
+    const baseBridge = createStorageLocalAiCliPreferenceBridge({
+      getAppSetting: () => persistedAppSetting,
+      saveAppSetting: (next) => {
+        persistedAppSetting = next
+      }
+    })
+    let readCount = 0
+    const store = new AiOrchestratorStore(undefined, {
+      ...baseBridge,
+      read: () => {
+        readCount += 1
+        const snapshot = baseBridge.read()
+        // Simulate a user disabling Codex via saveProfile after the initial sync read but
+        // before the queued legacy re-enable write executes (even with master switch off).
+        if (readCount === 1) {
+          persistedAppSetting = {
+            ...persistedAppSetting,
+            localAiCli: {
+              ...persistedAppSetting.localAiCli,
+              enabled: false,
+              providers: {
+                ...persistedAppSetting.localAiCli.providers,
+                codex: {
+                  ...persistedAppSetting.localAiCli.providers.codex,
+                  enabled: false,
+                  enabledSource: 'user'
+                }
+              }
+            }
+          }
+        }
+        return snapshot
+      }
+    })
+
+    try {
+      await store.syncLocalCliProfiles()
+
+      // Codex's explicit disable saved during the race window is preserved;
+      // Claude still gets its legacy restore.
+      expect((await store.getProfile(CODEX_CLI_PROFILE_ID))?.enabled).toBe(false)
+      expect((await store.getProfile(CLAUDE_CLI_PROFILE_ID))?.enabled).toBe(true)
+    } finally {
+      claudeSpy.mockRestore()
+      codexSpy.mockRestore()
     }
   })
 })

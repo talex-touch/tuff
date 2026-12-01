@@ -17,7 +17,13 @@ import type {
 import type { LocalAiCliProviderId } from '@talex-touch/utils/transport/events/local-ai-cli'
 import { createHash, randomUUID } from 'node:crypto'
 import { StorageList } from '@talex-touch/utils'
-import { normalizeLocalAiCliSetting } from '@talex-touch/utils/common/storage/entity/app-settings'
+import {
+  isExplicitLocalAiCliProviderPreference,
+  LOCAL_AI_CLI_PROVIDER_PREFERENCE_VERSION,
+  normalizeLocalAiCliSetting,
+  type AppSetting,
+  type LocalAiCliProviderSetting
+} from '@talex-touch/utils/common/storage/entity/app-settings'
 import { app } from 'electron'
 import { and, asc, desc, eq, gt, gte, inArray, lt, notExists, or, sql } from 'drizzle-orm'
 import type { MainDatabase } from '../../db/db-write'
@@ -142,7 +148,17 @@ export interface AiOrchestratorStorePrivacyDependencies {
 
 export interface LocalAiCliPreferenceSnapshot {
   enabled: boolean
+  /**
+   * Providers with an explicit user preference (enabled=true, or explicitly disabled by user).
+   * Untouched schema-default `false` entries are omitted so they never hide installed CLIs.
+   */
   providers: Partial<Record<LocalAiCliProviderId, { enabled: boolean }>>
+  /**
+   * Untouched legacy default-`false` providers found on a pre-versioned config while
+   * `localAiCli.enabled === true`. Reconciled once to restore installed profiles that the
+   * legacy convergence pass wrongly flipped to disabled.
+   */
+  legacyDefaultDisabledProviders?: readonly LocalAiCliProviderId[]
 }
 
 export interface LocalAiCliPreferenceBridge {
@@ -154,6 +170,158 @@ export interface LocalAiCliPreferenceBridge {
     providerId: LocalAiCliProviderId,
     enabled: boolean
   ) => void | Promise<void>
+  readonly markLegacyDefaultsReconciled?: () => void | Promise<void>
+}
+
+export interface LocalAiCliStorageAdapter {
+  readonly getAppSetting: () => AppSetting | null | undefined
+  readonly saveAppSetting: (next: AppSetting) => void
+}
+
+export function projectLocalAiCliPreferences(
+  rawLocalAiCli: unknown
+): LocalAiCliPreferenceSnapshot | null {
+  if (!rawLocalAiCli) return null
+  const normalized = normalizeLocalAiCliSetting(rawLocalAiCli)
+  const needsLegacyDefaultReconciliation =
+    normalized.enabled === true &&
+    (normalized.providerPreferenceVersion ?? 0) < LOCAL_AI_CLI_PROVIDER_PREFERENCE_VERSION
+
+  const providers: Partial<Record<LocalAiCliProviderId, { enabled: boolean }>> = {}
+  const legacyDefaultDisabledProviders: LocalAiCliProviderId[] = []
+
+  for (const [providerId, entry] of Object.entries(normalized.providers) as Array<
+    [LocalAiCliProviderId, LocalAiCliProviderSetting]
+  >) {
+    if (isExplicitLocalAiCliProviderPreference(entry)) {
+      providers[providerId] = { enabled: entry.enabled }
+    } else if (needsLegacyDefaultReconciliation && entry.enabled === false) {
+      legacyDefaultDisabledProviders.push(providerId)
+    }
+  }
+
+  return {
+    enabled: normalized.enabled,
+    providers,
+    ...(legacyDefaultDisabledProviders.length > 0 ? { legacyDefaultDisabledProviders } : {})
+  }
+}
+
+export function createStorageLocalAiCliPreferenceBridge(
+  storage: LocalAiCliStorageAdapter
+): LocalAiCliPreferenceBridge {
+  return {
+    read: () => {
+      try {
+        const appSetting = storage.getAppSetting()
+        return projectLocalAiCliPreferences(appSetting?.localAiCli)
+      } catch {
+        return null
+      }
+    },
+    writeProviderEnabled: (providerId: LocalAiCliProviderId, enabled: boolean) => {
+      try {
+        const appSetting = storage.getAppSetting()
+        if (!appSetting) return
+        const current = normalizeLocalAiCliSetting(appSetting.localAiCli)
+        const prev = current.providers[providerId]
+        if (!prev) return
+
+        if (current.enabled === true) {
+          if (prev.enabled === enabled && prev.enabledSource === 'user') return
+          const nextLocalAiCli = {
+            ...current,
+            providers: {
+              ...current.providers,
+              [providerId]: {
+                ...prev,
+                enabled,
+                enabledSource: 'user' as const
+              }
+            },
+            ...(!enabled && current.defaultProvider === providerId ? { defaultProvider: null } : {})
+          }
+          storage.saveAppSetting({
+            ...appSetting,
+            localAiCli: nextLocalAiCli
+          })
+          return
+        }
+
+        if (!enabled) {
+          if (prev.enabled === false && prev.enabledSource === 'user') return
+          const nextLocalAiCli = {
+            ...current,
+            providers: {
+              ...current.providers,
+              [providerId]: {
+                ...prev,
+                enabled: false,
+                enabledSource: 'user' as const
+              }
+            },
+            ...(current.defaultProvider === providerId ? { defaultProvider: null } : {})
+          }
+          storage.saveAppSetting({
+            ...appSetting,
+            localAiCli: nextLocalAiCli
+          })
+          return
+        }
+
+        // Master switch is off and the user re-enabled the profile in Home: clear any prior
+        // explicit-disable provenance without silently opting the provider into Local AI CLI.
+        if (prev.enabledSource === 'user' && prev.enabled === false) {
+          const { enabledSource: _omitted, ...clearedProvider } = prev
+          void _omitted
+          storage.saveAppSetting({
+            ...appSetting,
+            localAiCli: {
+              ...current,
+              providers: {
+                ...current.providers,
+                [providerId]: clearedProvider
+              }
+            }
+          })
+        }
+      } catch {
+        // Best-effort convergence: storage unavailability in headless tests never fails profile save.
+      }
+    },
+    markLegacyDefaultsReconciled: () => {
+      try {
+        const appSetting = storage.getAppSetting()
+        if (!appSetting?.localAiCli) return
+        const current = normalizeLocalAiCliSetting(appSetting.localAiCli)
+        if ((current.providerPreferenceVersion ?? 0) >= LOCAL_AI_CLI_PROVIDER_PREFERENCE_VERSION) {
+          return
+        }
+        const nextProviders = Object.fromEntries(
+          (
+            Object.entries(current.providers) as Array<
+              [LocalAiCliProviderId, LocalAiCliProviderSetting]
+            >
+          ).map(([providerId, entry]) => [
+            providerId,
+            entry.enabled === true && entry.enabledSource !== 'user'
+              ? { ...entry, enabledSource: 'user' as const }
+              : entry
+          ])
+        ) as Record<LocalAiCliProviderId, LocalAiCliProviderSetting>
+        storage.saveAppSetting({
+          ...appSetting,
+          localAiCli: {
+            ...current,
+            providerPreferenceVersion: LOCAL_AI_CLI_PROVIDER_PREFERENCE_VERSION,
+            providers: nextProviders
+          }
+        })
+      } catch {
+        // Best-effort convergence: never fail profile sync when storage is unavailable.
+      }
+    }
+  }
 }
 
 const DEFAULT_PRIVACY_DEPENDENCIES: AiOrchestratorStorePrivacyDependencies = Object.freeze({
@@ -164,10 +332,11 @@ const DEFAULT_PRIVACY_DEPENDENCIES: AiOrchestratorStorePrivacyDependencies = Obj
 const DEFAULT_LOCAL_AI_CLI_PREFERENCES: LocalAiCliPreferenceBridge = Object.freeze({
   read: async () => {
     try {
-      const { getMainConfig } = await import('../storage')
-      const appSetting = getMainConfig(StorageList.APP_SETTING)
-      if (!appSetting?.localAiCli) return null
-      return normalizeLocalAiCliSetting(appSetting.localAiCli)
+      const { getMainConfig, saveMainConfig } = await import('../storage')
+      return await createStorageLocalAiCliPreferenceBridge({
+        getAppSetting: () => getMainConfig(StorageList.APP_SETTING),
+        saveAppSetting: (next) => saveMainConfig(StorageList.APP_SETTING, next)
+      }).read()
     } catch {
       return null
     }
@@ -175,28 +344,23 @@ const DEFAULT_LOCAL_AI_CLI_PREFERENCES: LocalAiCliPreferenceBridge = Object.free
   writeProviderEnabled: async (providerId: LocalAiCliProviderId, enabled: boolean) => {
     try {
       const { getMainConfig, saveMainConfig } = await import('../storage')
-      const appSetting = getMainConfig(StorageList.APP_SETTING)
-      if (!appSetting) return
-      const current = normalizeLocalAiCliSetting(appSetting.localAiCli)
-      if (current.enabled !== true) return
-      if (current.providers[providerId]?.enabled === enabled) return
-      const nextLocalAiCli = {
-        ...current,
-        providers: {
-          ...current.providers,
-          [providerId]: {
-            ...current.providers[providerId],
-            enabled
-          }
-        },
-        ...(!enabled && current.defaultProvider === providerId ? { defaultProvider: null } : {})
-      }
-      saveMainConfig(StorageList.APP_SETTING, {
-        ...appSetting,
-        localAiCli: nextLocalAiCli
-      })
+      await createStorageLocalAiCliPreferenceBridge({
+        getAppSetting: () => getMainConfig(StorageList.APP_SETTING),
+        saveAppSetting: (next) => saveMainConfig(StorageList.APP_SETTING, next)
+      }).writeProviderEnabled?.(providerId, enabled)
     } catch {
       // Best-effort convergence: storage unavailability in headless tests never fails profile save.
+    }
+  },
+  markLegacyDefaultsReconciled: async () => {
+    try {
+      const { getMainConfig, saveMainConfig } = await import('../storage')
+      await createStorageLocalAiCliPreferenceBridge({
+        getAppSetting: () => getMainConfig(StorageList.APP_SETTING),
+        saveAppSetting: (next) => saveMainConfig(StorageList.APP_SETTING, next)
+      }).markLegacyDefaultsReconciled?.()
+    } catch {
+      // Best-effort convergence: never fail profile sync when storage is unavailable.
     }
   }
 })
@@ -534,9 +698,12 @@ export class AiOrchestratorStore {
   }
 
   async syncLocalCliProfiles(): Promise<void> {
-    const db = databaseModule.getDb()
     const now = Date.now()
     const prefs = await Promise.resolve(this.localAiCliPreferences.read()).catch(() => null)
+    const legacyDefaultDisabledSet = new Set<LocalAiCliProviderId>(
+      prefs?.enabled === true ? (prefs.legacyDefaultDisabledProviders ?? []) : []
+    )
+    let hasUnprobedLegacyCandidate = false
     const defaultTools = [
       'file.read',
       'file.write',
@@ -560,10 +727,18 @@ export class AiOrchestratorStore {
     ]
 
     for (const spec of LOCAL_CLI_PROFILE_SPECS) {
-      const isAvailable = Boolean(spec.getExecutable())
+      const resolvedExecutable = spec.getExecutable()
+      const isAvailable = Boolean(resolvedExecutable)
       this.profileAvailability.set(spec.id, isAvailable)
       const externalKind = spec.id === DEFAULT_PROFILE_ID ? null : resolveCliProfileKind(spec.id)
       const localProviderId = externalKind ? localAiCliProviderForKind(externalKind) : null
+      if (
+        localProviderId &&
+        legacyDefaultDisabledSet.has(localProviderId) &&
+        resolvedExecutable === undefined
+      ) {
+        hasUnprobedLegacyCandidate = true
+      }
       const explicitProviderEnabled =
         localProviderId &&
         prefs?.enabled === true &&
@@ -571,7 +746,8 @@ export class AiOrchestratorStore {
           ? prefs.providers[localProviderId]!.enabled
           : undefined
 
-      const existing = await db
+      const existing = await databaseModule
+        .getDb()
         .select()
         .from(aiAgentProfiles)
         .where(eq(aiAgentProfiles.id, spec.id))
@@ -584,24 +760,27 @@ export class AiOrchestratorStore {
           await scheduleDbWrite(
             `ai-orchestrator.profile.sync.${spec.id}`,
             async () => {
-              await db.insert(aiAgentProfiles).values({
-                id: spec.id,
-                name: spec.name,
-                description: spec.description,
-                runtimeProvider: 'pi-core',
-                enabled: initialEnabled,
-                systemPrompt: spec.systemPrompt,
-                modelPreference: JSON.stringify([spec.providerId]),
-                allowedToolIds: JSON.stringify(defaultTools),
-                enabledSkillIds: '[]',
-                permissionPolicy: JSON.stringify({
-                  mode: 'manual',
-                  allowedPermissions: []
-                }),
-                timeoutMs: DEFAULT_TIMEOUT_MS,
-                createdAt: now,
-                updatedAt: now
-              })
+              await databaseModule
+                .getDb()
+                .insert(aiAgentProfiles)
+                .values({
+                  id: spec.id,
+                  name: spec.name,
+                  description: spec.description,
+                  runtimeProvider: 'pi-core',
+                  enabled: initialEnabled,
+                  systemPrompt: spec.systemPrompt,
+                  modelPreference: JSON.stringify([spec.providerId]),
+                  allowedToolIds: JSON.stringify(defaultTools),
+                  enabledSkillIds: '[]',
+                  permissionPolicy: JSON.stringify({
+                    mode: 'manual',
+                    allowedPermissions: []
+                  }),
+                  timeoutMs: DEFAULT_TIMEOUT_MS,
+                  createdAt: now,
+                  updatedAt: now
+                })
             },
             { priority: 'critical' }
           )
@@ -609,25 +788,65 @@ export class AiOrchestratorStore {
       } else {
         const row = existing[0]
         // Control-Plane Convergence: NEVER clobber a user-disabled CLI profile with `isAvailable`.
-        // Availability is tracked separately in `profileAvailability`; only explicit unified
-        // `localAiCli.providers.*.enabled` user preference converges `row.enabled`.
-        if (
+        // Availability is tracked separately in `profileAvailability`; only explicit user
+        // preferences converge `row.enabled`, plus a one-time reconciliation for installed CLIs
+        // disabled by untouched pre-version legacy defaults.
+        const isLegacyReconcile =
           spec.id !== DEFAULT_PROFILE_ID &&
-          explicitProviderEnabled !== undefined &&
-          row.enabled !== explicitProviderEnabled
-        ) {
+          explicitProviderEnabled === undefined &&
+          isAvailable &&
+          localProviderId !== null &&
+          legacyDefaultDisabledSet.has(localProviderId) &&
+          !row.enabled
+        const targetEnabled =
+          spec.id === DEFAULT_PROFILE_ID
+            ? undefined
+            : explicitProviderEnabled !== undefined
+              ? explicitProviderEnabled
+              : isLegacyReconcile
+                ? true
+                : undefined
+        if (targetEnabled !== undefined && row.enabled !== targetEnabled) {
           await scheduleDbWrite(
             `ai-orchestrator.profile.sync.${spec.id}.status`,
             async () => {
-              await db
+              if (isLegacyReconcile && localProviderId) {
+                const latestPrefs = await Promise.resolve(this.localAiCliPreferences.read()).catch(
+                  () => null
+                )
+                if (latestPrefs?.providers?.[localProviderId]?.enabled === false) {
+                  return
+                }
+                const latestRows = await databaseModule
+                  .getDb()
+                  .select()
+                  .from(aiAgentProfiles)
+                  .where(eq(aiAgentProfiles.id, spec.id))
+                  .limit(1)
+                if (latestRows.length === 0 || latestRows[0]!.updatedAt !== row.updatedAt) {
+                  return
+                }
+              }
+              await databaseModule
+                .getDb()
                 .update(aiAgentProfiles)
-                .set({ enabled: explicitProviderEnabled, updatedAt: now })
+                .set({ enabled: targetEnabled, updatedAt: now })
                 .where(eq(aiAgentProfiles.id, spec.id))
             },
             { priority: 'background' }
           )
         }
       }
+    }
+
+    if (
+      legacyDefaultDisabledSet.size > 0 &&
+      !hasUnprobedLegacyCandidate &&
+      this.localAiCliPreferences.markLegacyDefaultsReconciled
+    ) {
+      await Promise.resolve(this.localAiCliPreferences.markLegacyDefaultsReconciled()).catch(
+        () => undefined
+      )
     }
   }
 

@@ -818,6 +818,8 @@ export class IntelligenceModule extends BaseModule<TalexEvents> {
   private mcpServerAdminCleanup: (() => void) | null = null
   private skillLocalCleanup: (() => void) | null = null
   private mcpInventoryCleanup: (() => void) | null = null
+  private agentRuntimeBuiltinsRegistered = false
+  private startupRecoveryTriggered = false
   private agentRuntimePromise: Promise<void> | null = null
 
   constructor() {
@@ -936,7 +938,10 @@ export class IntelligenceModule extends BaseModule<TalexEvents> {
       } catch (error) {
         intelligenceLog.warn('Intelligence agent runtime was not ready during destroy', { error })
       }
+      this.agentRuntimePromise = null
     }
+    this.agentRuntimeBuiltinsRegistered = false
+    this.startupRecoveryTriggered = false
     if (this.agentChannelsCleanup) {
       this.agentChannelsCleanup()
       this.agentChannelsCleanup = null
@@ -963,8 +968,16 @@ export class IntelligenceModule extends BaseModule<TalexEvents> {
 
   private startAgentRuntime(): void {
     if (this.agentRuntimePromise) return
-    const task = this.setupAgentRuntime()
-    task.catch((error) => {
+    let task!: Promise<void>
+    task = Promise.resolve()
+      .then(() => this.setupAgentRuntime())
+      .catch((error) => {
+        if (this.agentRuntimePromise === task) {
+          this.agentRuntimePromise = null
+        }
+        throw error
+      })
+    void task.catch((error) => {
       intelligenceLog.error('Intelligence agent runtime initialization failed', { error })
     })
     this.agentRuntimePromise = task
@@ -979,8 +992,11 @@ export class IntelligenceModule extends BaseModule<TalexEvents> {
 
   private async setupAgentRuntime(): Promise<void> {
     intelligenceLog.info('Initializing intelligence agent runtime')
-    registerBuiltinTools()
-    registerBuiltinAgents()
+    if (!this.agentRuntimeBuiltinsRegistered) {
+      registerBuiltinTools()
+      registerBuiltinAgents()
+      this.agentRuntimeBuiltinsRegistered = true
+    }
     intelligenceWorkflowService.setExecutor((ctx) => aiCliOrchestrator.executeWorkflowRun(ctx))
 
     agentManager.setTaskRuntime(
@@ -989,10 +1005,15 @@ export class IntelligenceModule extends BaseModule<TalexEvents> {
     )
 
     await aiCliOrchestrator.initialize()
-    void conversationModule.recoverOnStartup().catch((error) => {
-      intelligenceLog.warn('Home conversation startup recovery failed', { error })
-    })
-    await agentManager.init()
+    if (!this.startupRecoveryTriggered) {
+      this.startupRecoveryTriggered = true
+      void conversationModule.recoverOnStartup().catch((error) => {
+        intelligenceLog.warn('Home conversation startup recovery failed', { error })
+      })
+    }
+    if (!agentManager.isInitialized?.()) {
+      await agentManager.init()
+    }
 
     await intelligenceWorkflowService.initialize()
     this.verifyAgentRuntimeReady()

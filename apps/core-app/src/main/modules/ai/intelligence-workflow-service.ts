@@ -14,6 +14,8 @@ import type {
 } from '@talex-touch/tuff-intelligence'
 import type { SQL } from 'drizzle-orm'
 import { and, asc, desc, eq, inArray } from 'drizzle-orm'
+import type { ScheduleOptions } from '../../db/db-write'
+import { scheduleDbWrite } from '../../db/db-write'
 import {
   intelligenceWorkflowDefinitions,
   intelligenceWorkflowRuns,
@@ -576,82 +578,128 @@ export class IntelligenceWorkflowService {
     return this.hydrateDefinitions(rows, steps)[0] ?? null
   }
 
-  async saveWorkflow(workflow: WorkflowDefinition): Promise<WorkflowDefinition> {
+  async saveWorkflow(
+    workflow: WorkflowDefinition,
+    options?: Pick<ScheduleOptions, 'priority'>
+  ): Promise<WorkflowDefinition> {
     await this.initialize()
     const existing = workflow.id ? await this.getWorkflow(workflow.id) : null
+    const expectedFingerprint = existing ? JSON.stringify(existing) : null
     const normalized = this.normalizeWorkflowDefinition(workflow, existing ?? undefined)
-    const db = databaseModule.getDb()
 
-    await db.transaction(async (tx) => {
-      await tx
-        .insert(intelligenceWorkflowDefinitions)
-        .values({
-          id: normalized.id,
-          name: normalized.name,
-          description: normalized.description ?? null,
-          version: normalized.version ?? null,
-          enabled: normalized.enabled !== false,
-          triggers: toJson(normalized.triggers, []),
-          contextSources: toJson(normalized.contextSources, []),
-          toolSources: toJson(normalized.toolSources, []),
-          approvalPolicy: toJson(normalized.approvalPolicy, {}),
-          metadata: toJson(normalized.metadata, {}),
-          createdAt: new Date(normalized.createdAt ?? now()),
-          updatedAt: new Date(normalized.updatedAt ?? now())
-        })
-        .onConflictDoUpdate({
-          target: intelligenceWorkflowDefinitions.id,
-          set: {
-            name: normalized.name,
-            description: normalized.description ?? null,
-            version: normalized.version ?? null,
-            enabled: normalized.enabled !== false,
-            triggers: toJson(normalized.triggers, []),
-            contextSources: toJson(normalized.contextSources, []),
-            toolSources: toJson(normalized.toolSources, []),
-            approvalPolicy: toJson(normalized.approvalPolicy, {}),
-            metadata: toJson(normalized.metadata, {}),
-            updatedAt: new Date(normalized.updatedAt ?? now())
+    await scheduleDbWrite(
+      'intelligence.workflow.save',
+      async () => {
+        const db = databaseModule.getDb()
+        await db.transaction(async (tx) => {
+          if (existing) {
+            const currentRows = await tx
+              .select()
+              .from(intelligenceWorkflowDefinitions)
+              .where(eq(intelligenceWorkflowDefinitions.id, normalized.id))
+              .limit(1)
+            if (currentRows.length <= 0) {
+              throw new Error('Workflow not found')
+            }
+            const currentSteps = await tx
+              .select()
+              .from(intelligenceWorkflowSteps)
+              .where(eq(intelligenceWorkflowSteps.workflowId, normalized.id))
+              .orderBy(asc(intelligenceWorkflowSteps.stepOrder))
+            const currentWorkflow = this.hydrateDefinitions(currentRows, currentSteps)[0]
+            if (!currentWorkflow || JSON.stringify(currentWorkflow) !== expectedFingerprint) {
+              throw new Error('Workflow was modified concurrently')
+            }
+
+            await tx
+              .update(intelligenceWorkflowDefinitions)
+              .set({
+                name: normalized.name,
+                description: normalized.description ?? null,
+                version: normalized.version ?? null,
+                enabled: normalized.enabled !== false,
+                triggers: toJson(normalized.triggers, []),
+                contextSources: toJson(normalized.contextSources, []),
+                toolSources: toJson(normalized.toolSources, []),
+                approvalPolicy: toJson(normalized.approvalPolicy, {}),
+                metadata: toJson(normalized.metadata, {}),
+                updatedAt: new Date(normalized.updatedAt ?? now())
+              })
+              .where(eq(intelligenceWorkflowDefinitions.id, normalized.id))
+          } else {
+            await tx
+              .insert(intelligenceWorkflowDefinitions)
+              .values({
+                id: normalized.id,
+                name: normalized.name,
+                description: normalized.description ?? null,
+                version: normalized.version ?? null,
+                enabled: normalized.enabled !== false,
+                triggers: toJson(normalized.triggers, []),
+                contextSources: toJson(normalized.contextSources, []),
+                toolSources: toJson(normalized.toolSources, []),
+                approvalPolicy: toJson(normalized.approvalPolicy, {}),
+                metadata: toJson(normalized.metadata, {}),
+                createdAt: new Date(normalized.createdAt ?? now()),
+                updatedAt: new Date(normalized.updatedAt ?? now())
+              })
+              .onConflictDoUpdate({
+                target: intelligenceWorkflowDefinitions.id,
+                set: {
+                  name: normalized.name,
+                  description: normalized.description ?? null,
+                  version: normalized.version ?? null,
+                  enabled: normalized.enabled !== false,
+                  triggers: toJson(normalized.triggers, []),
+                  contextSources: toJson(normalized.contextSources, []),
+                  toolSources: toJson(normalized.toolSources, []),
+                  approvalPolicy: toJson(normalized.approvalPolicy, {}),
+                  metadata: toJson(normalized.metadata, {}),
+                  updatedAt: new Date(normalized.updatedAt ?? now())
+                }
+              })
+          }
+
+          await tx
+            .delete(intelligenceWorkflowSteps)
+            .where(eq(intelligenceWorkflowSteps.workflowId, normalized.id))
+
+          if (normalized.steps.length > 0) {
+            await tx.insert(intelligenceWorkflowSteps).values(
+              normalized.steps.map((step, index) => ({
+                id: step.id ?? `${normalized.id}_step_${index + 1}`,
+                workflowId: normalized.id,
+                stepOrder: index,
+                name: step.name ?? `step-${index + 1}`,
+                kind: step.kind ?? 'prompt',
+                description: step.description ?? null,
+                prompt: step.prompt ?? null,
+                toolId: step.toolId ?? null,
+                toolSource: step.toolSource ?? null,
+                agentId: step.agentId ?? null,
+                input: toJson(step.input, {}),
+                continueOnError: step.continueOnError === true,
+                metadata: toJson(
+                  step.kind === 'model'
+                    ? {
+                        ...omitModelContractMetadata(toRecord(step.metadata)),
+                        modelContract: {
+                          inputSources: step.inputSources ?? [],
+                          output: step.output ?? {}
+                        }
+                      }
+                    : step.metadata,
+                  {}
+                ),
+                createdAt: new Date(normalized.createdAt ?? now()),
+                updatedAt: new Date(normalized.updatedAt ?? now())
+              }))
+            )
           }
         })
-
-      await tx
-        .delete(intelligenceWorkflowSteps)
-        .where(eq(intelligenceWorkflowSteps.workflowId, normalized.id))
-
-      if (normalized.steps.length > 0) {
-        await tx.insert(intelligenceWorkflowSteps).values(
-          normalized.steps.map((step, index) => ({
-            id: step.id ?? `${normalized.id}_step_${index + 1}`,
-            workflowId: normalized.id,
-            stepOrder: index,
-            name: step.name ?? `step-${index + 1}`,
-            kind: step.kind ?? 'prompt',
-            description: step.description ?? null,
-            prompt: step.prompt ?? null,
-            toolId: step.toolId ?? null,
-            toolSource: step.toolSource ?? null,
-            agentId: step.agentId ?? null,
-            input: toJson(step.input, {}),
-            continueOnError: step.continueOnError === true,
-            metadata: toJson(
-              step.kind === 'model'
-                ? {
-                    ...omitModelContractMetadata(toRecord(step.metadata)),
-                    modelContract: {
-                      inputSources: step.inputSources ?? [],
-                      output: step.output ?? {}
-                    }
-                  }
-                : step.metadata,
-              {}
-            ),
-            createdAt: new Date(normalized.createdAt ?? now()),
-            updatedAt: new Date(normalized.updatedAt ?? now())
-          }))
-        )
-      }
-    })
+      },
+      options?.priority ? { priority: options.priority } : undefined
+    )
 
     return (await this.getWorkflow(normalized.id)) ?? normalized
   }
@@ -668,12 +716,26 @@ export class IntelligenceWorkflowService {
       return { deleted: false }
     }
 
-    const db = databaseModule.getDb()
-    await db
-      .delete(intelligenceWorkflowDefinitions)
-      .where(eq(intelligenceWorkflowDefinitions.id, id))
+    const deleted = await scheduleDbWrite('intelligence.workflow.delete', async () => {
+      const db = databaseModule.getDb()
+      return await db.transaction(async (tx) => {
+        const rows = await tx
+          .select({ metadata: intelligenceWorkflowDefinitions.metadata })
+          .from(intelligenceWorkflowDefinitions)
+          .where(eq(intelligenceWorkflowDefinitions.id, id))
+          .limit(1)
+        const currentMetadata = rows[0] ? toRecord(parseJson(rows[0].metadata, {})) : null
+        if (currentMetadata?.builtin === true) {
+          return false
+        }
+        await tx
+          .delete(intelligenceWorkflowDefinitions)
+          .where(eq(intelligenceWorkflowDefinitions.id, id))
+        return true
+      })
+    })
 
-    return { deleted: true }
+    return { deleted }
   }
 
   async getRun(runId: string): Promise<WorkflowRunRecord | null> {
@@ -755,35 +817,61 @@ export class IntelligenceWorkflowService {
       throw new Error('review itemId is required')
     }
 
-    const run = await this.getRun(runId)
-    if (!run) {
-      throw new Error('Workflow run not found')
-    }
-
     const status = normalizeReviewQueueStatus(request.status)
-    const metadata = toRecord(run.metadata)
-    const reviewQueue = toRecord(metadata.reviewQueue)
-    const items = toRecord(reviewQueue.items) as Record<string, WorkflowReviewQueueItemState>
-    const nextRun = this.normalizeRunRecord({
-      ...run,
-      metadata: {
-        ...metadata,
-        reviewQueue: {
-          ...reviewQueue,
-          items: {
-            ...items,
-            [itemId]: {
-              status,
-              error: status === 'failed' ? optionalString(request.error) : undefined,
-              updatedAt: now()
+    const itemError = status === 'failed' ? optionalString(request.error) : undefined
+
+    return await scheduleDbWrite(
+      'intelligence.workflow.run.review-queue',
+      async () => {
+        const db = databaseModule.getDb()
+        return await db.transaction(async (tx) => {
+          const rows = await tx
+            .select()
+            .from(intelligenceWorkflowRuns)
+            .where(eq(intelligenceWorkflowRuns.id, runId))
+            .limit(1)
+          const row = rows[0]
+          if (!row) {
+            throw new Error('Workflow run not found')
+          }
+
+          const metadata = toRecord(parseJson(row.metadata, {}))
+          const reviewQueue = toRecord(metadata.reviewQueue)
+          const items = toRecord(reviewQueue.items) as Record<string, WorkflowReviewQueueItemState>
+          const nextMetadata: Record<string, unknown> = {
+            ...metadata,
+            reviewQueue: {
+              ...reviewQueue,
+              items: {
+                ...items,
+                [itemId]: {
+                  status,
+                  error: itemError,
+                  updatedAt: now()
+                }
+              }
             }
           }
-        }
-      }
-    })
+          const serializedMetadata = toJson(nextMetadata, {})
 
-    await this.persistRun(nextRun)
-    return nextRun
+          await tx
+            .update(intelligenceWorkflowRuns)
+            .set({ metadata: serializedMetadata })
+            .where(eq(intelligenceWorkflowRuns.id, runId))
+
+          const steps = await tx
+            .select()
+            .from(intelligenceWorkflowRunSteps)
+            .where(eq(intelligenceWorkflowRunSteps.runId, runId))
+            .orderBy(asc(intelligenceWorkflowRunSteps.stepOrder))
+
+          return this.normalizeRunRecord(
+            this.hydrateRuns([{ ...row, metadata: serializedMetadata }], steps)[0]!
+          )
+        })
+      },
+      { priority: 'interactive' }
+    )
   }
 
   async runWorkflow(request: WorkflowRunRequest): Promise<WorkflowRunRecord> {
@@ -823,7 +911,7 @@ export class IntelligenceWorkflowService {
         error: 'Workflow executor is not configured',
         completedAt: now()
       }
-      await this.persistRun(failed)
+      await this.persistRun(failed, { priority: 'interactive' })
       return failed
     }
 
@@ -854,7 +942,7 @@ export class IntelligenceWorkflowService {
           (result.status === 'running' || result.status === 'waiting_approval' ? undefined : now())
       })
 
-      await this.persistRun(finalRun)
+      await this.persistRun(finalRun, { priority: 'interactive' })
       return finalRun
     } catch (error) {
       const failed: WorkflowRunRecord = {
@@ -863,75 +951,84 @@ export class IntelligenceWorkflowService {
         error: error instanceof Error ? error.message : String(error),
         completedAt: now()
       }
-      await this.persistRun(failed)
+      await this.persistRun(failed, { priority: 'interactive' })
       return failed
     }
   }
 
-  async persistRun(run: WorkflowRunRecord): Promise<WorkflowRunRecord> {
+  async persistRun(
+    run: WorkflowRunRecord,
+    options?: Pick<ScheduleOptions, 'priority'>
+  ): Promise<WorkflowRunRecord> {
     await this.initialize()
     const normalized = this.normalizeRunRecord(run)
-    const db = databaseModule.getDb()
 
-    await db.transaction(async (tx) => {
-      await tx
-        .insert(intelligenceWorkflowRuns)
-        .values({
-          id: normalized.id,
-          workflowId: normalized.workflowId,
-          workflowName: normalized.workflowName ?? null,
-          triggerType: normalized.triggerType ?? null,
-          status: normalized.status,
-          inputs: toJson(normalized.inputs, {}),
-          outputs: toJson(normalized.outputs, {}),
-          error: normalized.error ?? null,
-          contextSnapshot: toJson(normalized.contextSnapshot, {}),
-          metadata: toJson(normalized.metadata, {}),
-          startedAt: new Date(normalized.startedAt),
-          completedAt: normalized.completedAt ? new Date(normalized.completedAt) : null
-        })
-        .onConflictDoUpdate({
-          target: intelligenceWorkflowRuns.id,
-          set: {
-            workflowName: normalized.workflowName ?? null,
-            triggerType: normalized.triggerType ?? null,
-            status: normalized.status,
-            inputs: toJson(normalized.inputs, {}),
-            outputs: toJson(normalized.outputs, {}),
-            error: normalized.error ?? null,
-            contextSnapshot: toJson(normalized.contextSnapshot, {}),
-            metadata: toJson(normalized.metadata, {}),
-            startedAt: new Date(normalized.startedAt),
-            completedAt: normalized.completedAt ? new Date(normalized.completedAt) : null
+    await scheduleDbWrite(
+      'intelligence.workflow.run.persist',
+      async () => {
+        const db = databaseModule.getDb()
+        await db.transaction(async (tx) => {
+          await tx
+            .insert(intelligenceWorkflowRuns)
+            .values({
+              id: normalized.id,
+              workflowId: normalized.workflowId,
+              workflowName: normalized.workflowName ?? null,
+              triggerType: normalized.triggerType ?? null,
+              status: normalized.status,
+              inputs: toJson(normalized.inputs, {}),
+              outputs: toJson(normalized.outputs, {}),
+              error: normalized.error ?? null,
+              contextSnapshot: toJson(normalized.contextSnapshot, {}),
+              metadata: toJson(normalized.metadata, {}),
+              startedAt: new Date(normalized.startedAt),
+              completedAt: normalized.completedAt ? new Date(normalized.completedAt) : null
+            })
+            .onConflictDoUpdate({
+              target: intelligenceWorkflowRuns.id,
+              set: {
+                workflowName: normalized.workflowName ?? null,
+                triggerType: normalized.triggerType ?? null,
+                status: normalized.status,
+                inputs: toJson(normalized.inputs, {}),
+                outputs: toJson(normalized.outputs, {}),
+                error: normalized.error ?? null,
+                contextSnapshot: toJson(normalized.contextSnapshot, {}),
+                metadata: toJson(normalized.metadata, {}),
+                startedAt: new Date(normalized.startedAt),
+                completedAt: normalized.completedAt ? new Date(normalized.completedAt) : null
+              }
+            })
+
+          await tx
+            .delete(intelligenceWorkflowRunSteps)
+            .where(eq(intelligenceWorkflowRunSteps.runId, normalized.id))
+
+          if (normalized.steps.length > 0) {
+            await tx.insert(intelligenceWorkflowRunSteps).values(
+              normalized.steps.map((step, index) => ({
+                id: step.id ?? `${normalized.id}_step_${index + 1}`,
+                runId: normalized.id,
+                workflowStepId: step.workflowStepId ?? `step_${index + 1}`,
+                stepOrder: index,
+                name: step.name ?? `Step ${index + 1}`,
+                kind: step.kind ?? 'prompt',
+                status: step.status ?? 'pending',
+                toolId: step.toolId ?? null,
+                toolSource: step.toolSource ?? null,
+                input: toJson(step.input, {}),
+                output: toJson(step.output, null),
+                error: step.error ?? null,
+                metadata: toJson(step.metadata, {}),
+                startedAt: step.startedAt ? new Date(step.startedAt) : null,
+                completedAt: step.completedAt ? new Date(step.completedAt) : null
+              }))
+            )
           }
         })
-
-      await tx
-        .delete(intelligenceWorkflowRunSteps)
-        .where(eq(intelligenceWorkflowRunSteps.runId, normalized.id))
-
-      if (normalized.steps.length > 0) {
-        await tx.insert(intelligenceWorkflowRunSteps).values(
-          normalized.steps.map((step, index) => ({
-            id: step.id ?? `${normalized.id}_step_${index + 1}`,
-            runId: normalized.id,
-            workflowStepId: step.workflowStepId ?? `step_${index + 1}`,
-            stepOrder: index,
-            name: step.name ?? `Step ${index + 1}`,
-            kind: step.kind ?? 'prompt',
-            status: step.status ?? 'pending',
-            toolId: step.toolId ?? null,
-            toolSource: step.toolSource ?? null,
-            input: toJson(step.input, {}),
-            output: toJson(step.output, null),
-            error: step.error ?? null,
-            metadata: toJson(step.metadata, {}),
-            startedAt: step.startedAt ? new Date(step.startedAt) : null,
-            completedAt: step.completedAt ? new Date(step.completedAt) : null
-          }))
-        )
-      }
-    })
+      },
+      options?.priority ? { priority: options.priority } : undefined
+    )
 
     return normalized
   }
@@ -950,11 +1047,6 @@ export class IntelligenceWorkflowService {
   }
 
   private async ensureTables(): Promise<void> {
-    const client = databaseModule.getClient()
-    if (!client) {
-      throw new Error('Database client is not ready')
-    }
-
     const statements = [
       `CREATE TABLE IF NOT EXISTS intelligence_workflow_definitions (
         id TEXT PRIMARY KEY NOT NULL,
@@ -1026,9 +1118,19 @@ export class IntelligenceWorkflowService {
       'CREATE INDEX IF NOT EXISTS idx_intelligence_workflow_run_steps_run_order ON intelligence_workflow_run_steps(run_id, step_order)'
     ]
 
-    for (const statement of statements) {
-      await client.execute(statement)
-    }
+    await scheduleDbWrite(
+      'intelligence.workflow.ensure-tables',
+      async () => {
+        const client = databaseModule.getClient()
+        if (!client) {
+          throw new Error('Database client is not ready')
+        }
+        for (const statement of statements) {
+          await client.execute(statement)
+        }
+      },
+      { priority: 'critical' }
+    )
   }
 
   private async seedBuiltinTemplates(): Promise<void> {
@@ -1041,14 +1143,17 @@ export class IntelligenceWorkflowService {
     const existing = await this.getWorkflow(template.id)
     if (existing) {
       if (existing.metadata?.builtin === true) {
-        await this.saveWorkflow({
-          ...template,
-          createdAt: existing.createdAt
-        })
+        await this.saveWorkflow(
+          {
+            ...template,
+            createdAt: existing.createdAt
+          },
+          { priority: 'critical' }
+        )
       }
       return
     }
-    await this.saveWorkflow(template)
+    await this.saveWorkflow(template, { priority: 'critical' })
   }
 
   private createInitialRun(

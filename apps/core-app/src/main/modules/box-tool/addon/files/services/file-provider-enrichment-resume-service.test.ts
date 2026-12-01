@@ -348,6 +348,7 @@ async function openResumeDatabase(fileCount: number): Promise<ResumeDatabase> {
 function createDatabaseHarness(
   database: ResumeDatabase,
   options: {
+    isEnabled?: () => boolean
     scheduleIndexing: (payload: number[], callIndex: number) => ScheduledResult
     waitForSearchIndexDrain?: (callIndex: number, leaseId: string) => Promise<void>
     withMutationLease?: <T>(operation: (leaseId: string) => Promise<T>) => Promise<T>
@@ -376,7 +377,7 @@ function createDatabaseHarness(
   const deps = {
     getSearchIndex: () => database.reader,
     isShuttingDown: () => false,
-    isEnabled: () => true,
+    isEnabled: options.isEnabled ?? (() => true),
     isImageEmbeddingReady: () => false,
     withMutationLease: options.withMutationLease ?? createImmediateLease(),
     scheduleIndexing,
@@ -1466,5 +1467,58 @@ describe('FileProviderEnrichmentResumeService text embedding retries', () => {
     await settleRounds()
 
     expect(scheduledIds(harness.scheduleIndexing)).toEqual([[1]])
+  })
+
+  it('stops cleanly without advancing the cursor or arming a follow-up when drain sees FILE_INDEX_WORKER_CLOSED', async () => {
+    useCooldownClock()
+    database = await openResumeDatabase(3)
+    const harness = createDatabaseHarness(database, {
+      scheduleIndexing: (payload) => ({ accepted: payload.length, deferred: 0 }),
+      waitForSearchIndexDrain: async () => {
+        throw new AggregateError(
+          [new Error('FILE_INDEX_WORKER_CLOSED')],
+          'INDEXED_WORKER_SCHEDULER_DISPATCH_FAILED'
+        )
+      }
+    })
+
+    harness.service.resume('base-maintenance-commit')
+    await settleRounds()
+
+    expect(harness.scheduleIndexing).toHaveBeenCalledTimes(1)
+    expect(harness.logWarn).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('preserves the lane cursor when admission pauses mid-page so storage recovery retries the same rows', async () => {
+    useCooldownClock()
+    database = await openResumeDatabase(205)
+    let enabled = true
+    const harness = createDatabaseHarness(database, {
+      isEnabled: () => enabled,
+      scheduleIndexing: (payload) => ({ accepted: payload.length, deferred: 0 }),
+      waitForSearchIndexDrain: async (callIndex) => {
+        if (callIndex === 0) {
+          enabled = false
+        }
+      }
+    })
+
+    harness.service.resume('before-pause')
+    await settleRounds()
+    expect(pageBounds(harness.scheduleIndexing)).toEqual([[1, 200]])
+    expect(vi.getTimerCount()).toBe(0)
+
+    enabled = true
+    await vi.advanceTimersByTimeAsync(ENRICHMENT_RESUME_ROUND_COOLDOWN_MS)
+    harness.service.resume('content-storage-recovered')
+    await settleRounds()
+
+    // The cursor stayed before page [1, 200], so recovery retries [1, 200] before [201, 205].
+    expect(pageBounds(harness.scheduleIndexing)).toEqual([
+      [1, 200],
+      [1, 200],
+      [201, 205]
+    ])
   })
 })

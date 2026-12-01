@@ -52,7 +52,11 @@ vi.mock('@talex-touch/utils/common/logger', () => ({
   })
 }))
 
-import { FileIndexWorkerClient } from './file-index-worker-client'
+import {
+  FILE_INDEX_WORKER_CANCELLED_ERROR,
+  FILE_INDEX_WORKER_CLOSED_ERROR,
+  FileIndexWorkerClient
+} from './file-index-worker-client'
 
 function taskIdOf(message: unknown): string {
   if (!message || typeof message !== 'object' || !('taskId' in message)) {
@@ -421,5 +425,62 @@ describe('FileIndexWorkerClient batch completion barrier', () => {
     await settleMicrotasks()
     expect(afterBatch).not.toHaveBeenCalled()
     expect(client.hasPendingWork()).toBe(false)
+  })
+
+  it('cancels pending work and terminates the worker without permanently closing the client', async () => {
+    const onFile = vi.fn()
+    const afterBatch = vi.fn(async () => undefined)
+    const client = new FileIndexWorkerClient(onFile, afterBatch)
+
+    const pausedBatch = client.indexFiles('/tmp/search.db', 'local', 'file', [
+      createFile(1, 'paused.txt')
+    ])
+    const firstWorker = workerMock.workers.at(-1)!
+    const pausedTaskId = taskIdOf(firstWorker.messages[0])
+    const pausedExpectation = expect(pausedBatch).rejects.toThrow(FILE_INDEX_WORKER_CANCELLED_ERROR)
+
+    expect(client.cancelPending()).toBe(1)
+    await pausedExpectation
+    expect(firstWorker.terminateCalls).toBe(1)
+    expect(client.isClosed()).toBe(false)
+    expect(client.hasPendingWork()).toBe(false)
+
+    // Late messages from the terminated worker must be ignored and never enter afterBatch.
+    firstWorker.emit('message', { type: 'done', taskId: pausedTaskId, processed: 1, failed: 0 })
+    await settleMicrotasks()
+    expect(onFile).not.toHaveBeenCalled()
+    expect(afterBatch).not.toHaveBeenCalled()
+
+    // Once storage or policy resumes, the next batch spawns a fresh worker and completes cleanly.
+    const resumedBatch = client.indexFiles('/tmp/search.db', 'local', 'file', [
+      createFile(2, 'resumed.txt')
+    ])
+    const secondWorker = workerMock.workers.at(-1)!
+    expect(workerMock.workers).toHaveLength(2)
+    secondWorker.emit('message', {
+      type: 'done',
+      taskId: taskIdOf(secondWorker.messages[0]),
+      processed: 1,
+      failed: 0
+    })
+
+    await expect(resumedBatch).resolves.toEqual({ processed: 1, failed: 0 })
+    expect(afterBatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('marks shutdown as permanently closed and refuses subsequent batches', async () => {
+    const client = new FileIndexWorkerClient()
+    const active = client.indexFiles('/tmp/search.db', 'local', 'file', [
+      createFile(1, 'active.txt')
+    ])
+    const activeExpectation = expect(active).rejects.toThrow(FILE_INDEX_WORKER_CLOSED_ERROR)
+
+    client.shutdown()
+    await activeExpectation
+    expect(client.isClosed()).toBe(true)
+    await expect(
+      client.indexFiles('/tmp/search.db', 'local', 'file', [createFile(2, 'after-shutdown.txt')])
+    ).rejects.toThrow(FILE_INDEX_WORKER_CLOSED_ERROR)
+    expect(workerMock.workers).toHaveLength(1)
   })
 })

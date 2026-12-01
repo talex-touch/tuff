@@ -37,7 +37,10 @@ import {
   type AcpSessionModeState
 } from '@talex-touch/tuff-intelligence'
 import { StorageList } from '@talex-touch/utils/common/storage/constants'
-import { normalizeLocalAiCliSetting } from '@talex-touch/utils/common/storage/entity/app-settings'
+import {
+  LOCAL_AI_CLI_PROVIDER_PREFERENCE_VERSION,
+  normalizeLocalAiCliSetting
+} from '@talex-touch/utils/common/storage/entity/app-settings'
 import { spawnSafe } from '@talex-touch/utils/common/utils/safe-shell'
 import {
   LOCAL_AI_CLI_LIMITS,
@@ -185,6 +188,17 @@ function executableOverrides(
       settings.providers?.[provider.id]?.executableOverride?.trim() ?? ''
     ])
   ) as Record<LocalAiCliProviderId, string>
+}
+
+function providerEnabledSnapshot(
+  settings: AppSetting['localAiCli']
+): Record<LocalAiCliProviderId, boolean> {
+  return Object.fromEntries(
+    LOCAL_AI_CLI_PROVIDERS.map((provider) => [
+      provider.id,
+      settings.providers?.[provider.id]?.enabled === true
+    ])
+  ) as Record<LocalAiCliProviderId, boolean>
 }
 
 /**
@@ -495,6 +509,11 @@ export class LocalAiCliModule extends BaseModule {
   private quickOpenShortcutRegistered = false
   /** The master switch last seen, to tell an open OmniPanel it flipped; `null` before the first read. */
   private lastMasterSwitch: boolean | null = null
+  /** The per-provider toggles last seen, so runtime Settings flips record explicit user provenance. */
+  private lastProviderEnabled: Record<LocalAiCliProviderId, boolean> | null = null
+  private readonly pendingUserSourceProviders = new Set<LocalAiCliProviderId>()
+  private pendingPreferenceVersionStamp = false
+  private preferenceMetadataFlushTimer: ReturnType<typeof setTimeout> | null = null
   /** The picks last seen, to notice one being cleared; `null` until the first settings read. */
   private lastExecutableOverrides: Record<LocalAiCliProviderId, string> | null = null
   /** Its own function per module, as the event bus refuses one handler registered twice. */
@@ -548,8 +567,32 @@ export class LocalAiCliModule extends BaseModule {
     // The panel's 「交给本机代理」 follows the switch too; an open panel reads its actions again.
     if (this.lastMasterSwitch !== null && this.lastMasterSwitch !== enabled) {
       getLocalAiCliSurfacePort().requestFeatureRefresh('local-ai-cli')
+      if (
+        this.lastMasterSwitch === false &&
+        enabled === true &&
+        (normalized.providerPreferenceVersion ?? 0) < LOCAL_AI_CLI_PROVIDER_PREFERENCE_VERSION
+      ) {
+        this.pendingPreferenceVersionStamp = true
+      }
     }
     this.lastMasterSwitch = enabled
+
+    const currentEnabled = providerEnabledSnapshot(normalized)
+    const previousEnabled = this.lastProviderEnabled
+    this.lastProviderEnabled = currentEnabled
+    if (previousEnabled !== null) {
+      for (const provider of LOCAL_AI_CLI_PROVIDERS) {
+        if (
+          previousEnabled[provider.id] !== currentEnabled[provider.id] &&
+          normalized.providers[provider.id]?.enabledSource !== 'user'
+        ) {
+          this.pendingUserSourceProviders.add(provider.id)
+        }
+      }
+    }
+    if (this.pendingUserSourceProviders.size > 0 || this.pendingPreferenceVersionStamp) {
+      this.schedulePendingPreferenceMetadataFlush()
+    }
 
     const overrides = executableOverrides(normalized)
     const previous = this.lastExecutableOverrides
@@ -563,6 +606,70 @@ export class LocalAiCliModule extends BaseModule {
           error
         })
       })
+    }
+  }
+
+  private schedulePendingPreferenceMetadataFlush(): void {
+    if (this.preferenceMetadataFlushTimer) return
+    // Defer past the caller's synchronous `saveDurable` reply so renderer optimistic-version
+    // tracking never collides; `getStatus()` (called right after `saveDurable` in Settings) also
+    // flushes immediately.
+    this.preferenceMetadataFlushTimer = setTimeout(() => {
+      this.preferenceMetadataFlushTimer = null
+      this.flushPendingPreferenceMetadata()
+    }, 100)
+  }
+
+  private flushPendingPreferenceMetadata(): void {
+    if (this.preferenceMetadataFlushTimer) {
+      clearTimeout(this.preferenceMetadataFlushTimer)
+      this.preferenceMetadataFlushTimer = null
+    }
+    if (this.pendingUserSourceProviders.size === 0 && !this.pendingPreferenceVersionStamp) {
+      return
+    }
+    const providersToMark = new Set(this.pendingUserSourceProviders)
+    const shouldStampVersion = this.pendingPreferenceVersionStamp
+
+    try {
+      const appSettings = readSettings()
+      if (!appSettings) return
+      const current = normalizeLocalAiCliSetting(appSettings.localAiCli)
+      let changed = false
+      const nextProviders = { ...current.providers }
+      for (const providerId of providersToMark) {
+        const entry = nextProviders[providerId]
+        if (entry && entry.enabledSource !== 'user') {
+          nextProviders[providerId] = { ...entry, enabledSource: 'user' }
+          changed = true
+        }
+      }
+      const nextVersion =
+        shouldStampVersion &&
+        (current.providerPreferenceVersion ?? 0) < LOCAL_AI_CLI_PROVIDER_PREFERENCE_VERSION
+          ? LOCAL_AI_CLI_PROVIDER_PREFERENCE_VERSION
+          : current.providerPreferenceVersion
+      if (nextVersion !== current.providerPreferenceVersion) {
+        changed = true
+      }
+      if (changed) {
+        saveMainConfig(StorageList.APP_SETTING, {
+          ...appSettings,
+          localAiCli: {
+            ...current,
+            ...(nextVersion !== undefined ? { providerPreferenceVersion: nextVersion } : {}),
+            providers: nextProviders
+          }
+        })
+      }
+      for (const providerId of providersToMark) {
+        this.pendingUserSourceProviders.delete(providerId)
+      }
+      if (shouldStampVersion) {
+        this.pendingPreferenceVersionStamp = false
+      }
+    } catch {
+      // Best-effort provenance persistence: retain pending entries for retry without failing reads.
     }
   }
 
@@ -763,6 +870,7 @@ export class LocalAiCliModule extends BaseModule {
    * the user decides.
    */
   private async getStatus(request: LocalAiCliStatusRequest = {}): Promise<LocalAiCliStatus> {
+    this.flushPendingPreferenceMetadata()
     const settings = readLocalAiCliSettings()
     if (!isLocalAiCliPlatformSupported()) {
       return {
@@ -2498,7 +2606,15 @@ export class LocalAiCliModule extends BaseModule {
     await ptySessionCore.closeScope('local-ai-cli')
     shortcutModule.unregisterMainShortcut(LOCAL_AI_CLI_SHORTCUT_ID)
     this.quickOpenShortcutRegistered = false
+    this.flushPendingPreferenceMetadata()
+    if (this.preferenceMetadataFlushTimer) {
+      clearTimeout(this.preferenceMetadataFlushTimer)
+      this.preferenceMetadataFlushTimer = null
+    }
+    this.pendingUserSourceProviders.clear()
+    this.pendingPreferenceVersionStamp = false
     this.lastMasterSwitch = null
+    this.lastProviderEnabled = null
     this.lastExecutableOverrides = null
     this.approvals.destroy()
     for (const dispose of this.disposers.splice(0)) dispose()
