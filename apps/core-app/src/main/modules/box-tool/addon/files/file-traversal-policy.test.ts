@@ -3,8 +3,10 @@ import {
   findLinkedWorktreeHolding,
   findLinkedWorktreeRootBelow,
   getDirectoryLevelExclusionReason,
+  getDirectoryTraversalExclusionReasonBelowRoots,
   getFileTraversalExclusionReason,
   getScanChildExclusionReason,
+  isBuildOutputSubtreePath,
   isLinkedWorktreeRoot
 } from './file-traversal-policy'
 
@@ -157,6 +159,114 @@ describe('linked worktrees', () => {
     const { readdir } = recordingReaddir()
     expect(
       await getFileTraversalExclusionReason('/Users/someone/Documents/build/notes.txt', readdir)
+    ).toBeNull()
+  })
+})
+
+describe('Gradle and Android build output exclusions', () => {
+  it('recognizes unambiguous Gradle/Android build output subtrees without touching personal folders', () => {
+    expect(
+      isBuildOutputSubtreePath(
+        '/Users/demo/Workspace/android/sdk/vsing/build/test-results/testDebugUnitTest/TEST-a.xml'
+      )
+    ).toBe(true)
+    expect(
+      isBuildOutputSubtreePath(
+        '/Users/demo/Workspace/android/sdk/vsing/build/reports/tests/testDebugUnitTest/index.html'
+      )
+    ).toBe(true)
+    expect(
+      isBuildOutputSubtreePath(
+        '/Users/demo/Workspace/android/app/build/intermediates/compressed_assets/release/out/assets/a.jar'
+      )
+    ).toBe(true)
+    expect(
+      isBuildOutputSubtreePath('/Users/demo/Workspace/android/app/build/generated/source/r/R.java')
+    ).toBe(true)
+    expect(
+      isBuildOutputSubtreePath(
+        '/Users/demo/Workspace/android/app/build/tmp/compileJava/previous-compilation-data.bin'
+      )
+    ).toBe(true)
+    expect(
+      isBuildOutputSubtreePath('/Users/demo/Workspace/android/app/build/outputs/apk/debug/app.apk')
+    ).toBe(true)
+    expect(
+      isBuildOutputSubtreePath('C:\\Work\\android\\app\\build\\intermediates\\dex\\classes.dex')
+    ).toBe(true)
+
+    expect(isBuildOutputSubtreePath('/Users/demo/Documents/build/note.txt')).toBe(false)
+    expect(isBuildOutputSubtreePath('/Users/demo/Documents/build/2026/report.pdf')).toBe(false)
+    expect(isBuildOutputSubtreePath('/Users/demo/Documents/build/reports/q1-summary.pdf')).toBe(
+      false
+    )
+  })
+
+  it('recognizes settings.gradle.kts and gradlew as project markers for build folders', async () => {
+    const gradleTree: Record<string, string[]> = {
+      '/Users/someone/Workspace/android-repo': ['settings.gradle.kts', 'gradlew', 'sdk'],
+      '/Users/someone/Workspace/android-repo/sdk': ['vsing'],
+      '/Users/someone/Workspace/android-repo/sdk/vsing': ['build', 'src']
+    }
+    const readdir = async (dir: string): Promise<string[]> => {
+      const entries = gradleTree[dir]
+      if (!entries) throw new Error(`ENOENT ${dir}`)
+      return entries
+    }
+
+    expect(
+      await getDirectoryLevelExclusionReason(
+        '/Users/someone/Workspace/android-repo/sdk/vsing/build',
+        readdir
+      )
+    ).toBe('development-path')
+  })
+
+  it('excludes Gradle and project build scopes below a watch root while keeping personal build folders and temp roots admitted', async () => {
+    const scopedTree: Record<string, string[]> = {
+      '/private/var/folders/test/root/app': ['build.gradle', 'build', 'src'],
+      '/private/var/folders/test/root/app/build': ['reports', 'classes'],
+      '/private/var/folders/test/root/Documents': ['build'],
+      '/private/var/folders/test/root/Documents/build': ['2026'],
+      '/private/var/folders/test/root': ['app', 'Documents']
+    }
+    const readdir = async (dir: string): Promise<string[]> => scopedTree[dir] ?? []
+    const roots = ['/private/var/folders/test/root']
+
+    expect(
+      await getDirectoryTraversalExclusionReasonBelowRoots(
+        '/private/var/folders/test/root/app/build/reports/custom',
+        roots,
+        readdir
+      )
+    ).toBe('development-path')
+    expect(
+      await getDirectoryTraversalExclusionReasonBelowRoots(
+        '/private/var/folders/test/root/missing/build/test-results/testDebugUnitTest',
+        roots,
+        readdir
+      )
+    ).toBe('development-path')
+    expect(
+      await getDirectoryTraversalExclusionReasonBelowRoots(
+        '/private/var/folders/test/root/app/.gradle/8.7',
+        roots,
+        readdir
+      )
+    ).toBe('hidden-name')
+    expect(
+      await getDirectoryTraversalExclusionReasonBelowRoots(
+        '/private/var/folders/test/root/Documents/build/2026',
+        roots,
+        readdir
+      )
+    ).toBeNull()
+    expect(
+      await getDirectoryTraversalExclusionReasonBelowRoots(
+        '/private/var/folders/test/root',
+        roots,
+        readdir
+      )
     ).toBeNull()
   })
 })

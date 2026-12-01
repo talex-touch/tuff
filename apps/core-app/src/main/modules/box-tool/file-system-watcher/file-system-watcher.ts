@@ -1,10 +1,17 @@
 import type { ModuleKey } from '@talex-touch/utils'
+import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import process from 'node:process'
 import path from 'node:path'
 import { getLogger } from '@talex-touch/utils/common/logger'
-import { FILE_SCAN_MAX_DEPTH } from '@talex-touch/utils/common/file-scan-constants'
-import { fileFilterService } from '@talex-touch/utils/common/file-filter-service'
+import {
+  CONTEXT_DEPENDENT_BLACKLISTED_DIRS,
+  FILE_SCAN_MAX_DEPTH
+} from '@talex-touch/utils/common/file-scan-constants'
+import {
+  fileFilterService,
+  holdsProjectMarker
+} from '@talex-touch/utils/common/file-filter-service'
 import { pollingService } from '@talex-touch/utils/common/utils/polling'
 import * as chokidar from 'chokidar'
 import * as chokidarFsevents from 'chokidar-fsevents'
@@ -24,12 +31,19 @@ import {
   PermissionStatus,
   platformPermissionService
 } from '../../system/platform-permission-service'
+import {
+  holdsExtendedProjectMarker,
+  isBuildOutputSubtreePath,
+  isExtendedProjectMarker
+} from '../addon/files/file-traversal-policy'
 import { MacOSFileWatcher } from './macos-file-watcher'
 
 const isMac = process.platform === 'darwin'
 const MAC_PHOTOS_LIBRARY_MARKER = 'Photos Library.photoslibrary'
 export const FILE_WATCH_STABILITY_THRESHOLD_MS = 500
 export const FILE_WATCH_POLL_INTERVAL_MS = 100
+const WATCH_PROJECT_MARKER_CACHE_TTL_MS = 30_000
+const WATCH_PROJECT_MARKER_CACHE_MAX_ENTRIES = 2_048
 const fileSystemWatcherLog = getLogger('file-system-watcher')
 
 interface PendingPath {
@@ -37,21 +51,116 @@ interface PendingPath {
   depth: number
 }
 
-function isExcludedFileWatchPath(watchPath: string): boolean {
-  let candidate = path.resolve(watchPath)
-  while (true) {
-    // An event backend may ask only about the leaf even when an excluded ancestor was never
-    // surfaced to the callback. Walk upward so node_modules/.git/Library remain closed subtrees.
-    if (
-      fileFilterService.getTraversalExclusionReason(candidate, undefined, {
-        siblingNames: []
-      }) !== null
-    ) {
-      return true
+interface ProjectMarkerCacheEntry {
+  hasMarker: boolean
+  expiresAt: number
+}
+
+export interface FileWatchPathExclusionFilterOptions {
+  readdirSync?: (directoryPath: string) => readonly string[]
+  now?: () => number
+  ttlMs?: number
+  maxEntries?: number
+}
+
+/**
+ * Synchronous exclusion filter for whole-home watchers. Drops unconditional excluded subtrees,
+ * unmistakable Gradle/Android build output subtrees (zero I/O), and project-scoped build/output
+ * folders (`build`, `dist`, `out`, `target`, etc.) backed by a bounded TTL project-marker cache
+ * while leaving personal folders such as `~/Documents/build` observable.
+ */
+export class FileWatchPathExclusionFilter {
+  private readonly cache = new Map<string, ProjectMarkerCacheEntry>()
+  private readonly readdirSync: (directoryPath: string) => readonly string[]
+  private readonly now: () => number
+  private readonly ttlMs: number
+  private readonly maxEntries: number
+
+  constructor(options: FileWatchPathExclusionFilterOptions = {}) {
+    this.readdirSync = options.readdirSync ?? ((dir) => fsSync.readdirSync(dir))
+    this.now = options.now ?? Date.now
+    this.ttlMs = options.ttlMs ?? WATCH_PROJECT_MARKER_CACHE_TTL_MS
+    this.maxEntries = options.maxEntries ?? WATCH_PROJECT_MARKER_CACHE_MAX_ENTRIES
+  }
+
+  isExcluded(watchPath: string): boolean {
+    const resolved = path.resolve(watchPath)
+    if (isBuildOutputSubtreePath(resolved)) return true
+
+    let candidate = resolved
+    while (true) {
+      // An event backend may ask only about the leaf even when an excluded ancestor was never
+      // surfaced to the callback. Walk upward so node_modules/.git/Library remain closed subtrees.
+      if (
+        fileFilterService.getTraversalExclusionReason(candidate, undefined, {
+          siblingNames: []
+        }) !== null
+      ) {
+        return true
+      }
+      const lowerName = path.basename(candidate).toLowerCase()
+      if (CONTEXT_DEPENDENT_BLACKLISTED_DIRS.has(lowerName)) {
+        const parentDir = path.dirname(candidate)
+        if (parentDir !== candidate && this.isInsideProject(parentDir)) {
+          return true
+        }
+      }
+      const parent = path.dirname(candidate)
+      if (parent === candidate) return false
+      candidate = parent
     }
-    const parent = path.dirname(candidate)
-    if (parent === candidate) return false
-    candidate = parent
+  }
+
+  invalidateDirectory(directoryPath: string): void {
+    this.cache.delete(path.resolve(directoryPath))
+  }
+
+  invalidateSubtree(directoryPath: string): void {
+    const resolved = path.resolve(directoryPath)
+    const prefix = resolved.endsWith(path.sep) ? resolved : `${resolved}${path.sep}`
+    for (const key of this.cache.keys()) {
+      if (key === resolved || key.startsWith(prefix)) {
+        this.cache.delete(key)
+      }
+    }
+  }
+
+  clear(): void {
+    this.cache.clear()
+  }
+
+  private isInsideProject(directoryPath: string): boolean {
+    let current = path.resolve(directoryPath)
+    while (holdsProjectMarker(current, ['.git'])) {
+      if (this.directoryHasProjectMarker(current)) return true
+      const parent = path.dirname(current)
+      if (parent === current) return false
+      current = parent
+    }
+    return false
+  }
+
+  private directoryHasProjectMarker(directoryPath: string): boolean {
+    const now = this.now()
+    const cached = this.cache.get(directoryPath)
+    if (cached && cached.expiresAt > now) {
+      return cached.hasMarker
+    }
+
+    let hasMarker = false
+    try {
+      const names = this.readdirSync(directoryPath)
+      hasMarker = holdsExtendedProjectMarker(directoryPath, names)
+    } catch {
+      hasMarker = false
+    }
+
+    if (this.cache.size >= this.maxEntries && !this.cache.has(directoryPath)) {
+      const oldest = this.cache.keys().next()
+      if (!oldest.done) this.cache.delete(oldest.value)
+    }
+    this.cache.set(directoryPath, { hasMarker, expiresAt: now + this.ttlMs })
+    return hasMarker
   }
 }
 
@@ -69,6 +178,7 @@ export class FileSystemWatcherModule extends BaseModule {
   private pendingAdditions: Set<string> = new Set()
   private destroyed = false
   private closeWatchersPromise: Promise<void> | null = null
+  private readonly pathExclusionFilter = new FileWatchPathExclusionFilter()
 
   // Bound so the same reference is used for both on() and off().
   private readonly handlePermissionsRefreshed = (): Promise<string[]> => this.tryPendingPaths()
@@ -116,11 +226,15 @@ export class FileSystemWatcherModule extends BaseModule {
       depth,
       ignored: (watchPath: string) => {
         if (isMac && watchPath.includes(MAC_PHOTOS_LIBRARY_MARKER)) return true
-        if (!isMac || depth !== FILE_SCAN_MAX_DEPTH) return false
-        // A whole-home FSEvents root must not forward private/cache/dependency churn. Supplying an
-        // empty sibling list applies only unconditional traversal exclusions; project-dependent
-        // names such as a personal `build` folder remain observable and are decided downstream.
-        return isExcludedFileWatchPath(watchPath)
+        if (isMac && depth === FILE_SCAN_MAX_DEPTH) {
+          // A whole-home FSEvents root must not forward private/cache/dependency or project
+          // build-output churn while keeping non-project folders such as ~/Documents/build live.
+          return this.pathExclusionFilter.isExcluded(watchPath)
+        }
+        if (!isMac && depth > 1) {
+          return isBuildOutputSubtreePath(watchPath)
+        }
+        return false
       },
       // File updates should become searchable promptly. The queue and parser still provide
       // downstream coalescing; this window only waits for an editor to finish its current write.
@@ -152,6 +266,7 @@ export class FileSystemWatcherModule extends BaseModule {
         reason: 'directory-change' | 'event-loss' | 'overflow' | 'symlink-change'
       }) => {
         if (this.destroyed) return
+        this.pathExclusionFilter.invalidateSubtree(event.path)
         touchEventBus.emit(
           TalexEvents.FILE_WATCH_SUBTREE_INVALIDATED,
           new FileWatchSubtreeInvalidatedEvent(event.path, event.rootPath, event.reason)
@@ -161,6 +276,9 @@ export class FileSystemWatcherModule extends BaseModule {
 
     eventSource.on('add', (filePath: string) => {
       if (this.destroyed) return
+      if (isExtendedProjectMarker(path.basename(filePath))) {
+        this.pathExclusionFilter.invalidateDirectory(path.dirname(filePath))
+      }
       fileSystemWatcherLog.debug(`Raw 'add' event from chokidar for path: ${filePath}`)
       touchEventBus.emit(TalexEvents.FILE_ADDED, new FileAddedEvent(filePath))
     })
@@ -171,11 +289,17 @@ export class FileSystemWatcherModule extends BaseModule {
     })
     eventSource.on('change', (filePath: string) => {
       if (this.destroyed) return
+      if (isExtendedProjectMarker(path.basename(filePath))) {
+        this.pathExclusionFilter.invalidateDirectory(path.dirname(filePath))
+      }
       fileSystemWatcherLog.debug(`Raw 'change' event from chokidar for path: ${filePath}`)
       touchEventBus.emit(TalexEvents.FILE_CHANGED, new FileChangedEvent(filePath))
     })
     eventSource.on('unlink', (filePath: string) => {
       if (this.destroyed) return
+      if (isExtendedProjectMarker(path.basename(filePath))) {
+        this.pathExclusionFilter.invalidateDirectory(path.dirname(filePath))
+      }
       fileSystemWatcherLog.debug(`Raw 'unlink' event from chokidar for path: ${filePath}`)
       touchEventBus.emit(TalexEvents.FILE_UNLINKED, new FileUnlinkedEvent(filePath))
     })
@@ -369,6 +493,7 @@ export class FileSystemWatcherModule extends BaseModule {
     if (this.closeWatchersPromise) return this.closeWatchersPromise
     this.destroyed = true
     this.pendingPaths.clear()
+    this.pathExclusionFilter.clear()
     const watchers = Array.from(this.watchers.values())
     this.watchers.clear()
     this.closeWatchersPromise = (async () => {

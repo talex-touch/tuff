@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TalexEvents, touchEventBus } from '../../../core/eventbus/touch-event'
-import { FileSystemWatcherModule } from './file-system-watcher'
+import { FileSystemWatcherModule, FileWatchPathExclusionFilter } from './file-system-watcher'
 import { FILE_SCAN_MAX_DEPTH } from '@talex-touch/utils/common/file-scan-constants'
 
 const fsAccess = vi.hoisted(() => vi.fn())
@@ -214,12 +214,98 @@ describe('FileSystemWatcherModule', () => {
       ignored('/Users/demo/Workspace/repo/node_modules/x')
     ]).toEqual([true, true, true])
 
-    // A personal `build` folder and ordinary project files stay observable: only unconditional
-    // traversal exclusions apply under the whole-home root.
+    // Gradle/Android build output subtrees and .gradle caches are ignored immediately without
+    // flooding FSEvents, while personal non-project `build` folders stay observable.
+    expect([
+      ignored(
+        '/Users/demo/Workspace/android/sdk/vsing/build/test-results/testDebugUnitTest/TEST.xml'
+      ),
+      ignored(
+        '/Users/demo/Workspace/android/sdk/vsing/build/reports/tests/testDebugUnitTest/index.html'
+      ),
+      ignored(
+        '/Users/demo/Workspace/android/app/build/intermediates/compressed_assets/release/out/a.jar'
+      ),
+      ignored('/Users/demo/Workspace/android/app/build/generated/source/r/R.java'),
+      ignored('/Users/demo/Workspace/android/app/build/tmp/compileJava/data.bin'),
+      ignored('/Users/demo/Workspace/android/app/build/outputs/apk/debug/app.apk'),
+      ignored('/Users/demo/Workspace/android/.gradle/8.7/fileHashes/fileHashes.bin')
+    ]).toEqual([true, true, true, true, true, true, true])
+
+    // A personal `build` folder and ordinary project files stay observable.
     expect([
       ignored('/Users/demo/Workspace/Projects/file.txt'),
-      ignored('/Users/demo/Documents/build/note.txt')
-    ]).toEqual([false, false])
+      ignored('/Users/demo/Documents/build/note.txt'),
+      ignored('/Users/demo/Documents/build/2026/report.pdf')
+    ]).toEqual([false, false, false])
+  })
+
+  it('caches project-marker verdicts for build/dist/out subtrees and respects home boundaries', () => {
+    let now = 1_000
+    const tree: Record<string, string[]> = {
+      '/Users/demo': ['.git', 'Documents', 'Workspace'],
+      '/Users/demo/Documents': ['build'],
+      '/Users/demo/Workspace': ['android', 'monorepo'],
+      '/Users/demo/Workspace/android': ['settings.gradle.kts', 'app'],
+      '/Users/demo/Workspace/android/app': ['build.gradle', 'build', 'src'],
+      '/Users/demo/Workspace/monorepo': ['package.json', 'packages'],
+      '/Users/demo/Workspace/monorepo/packages': ['web'],
+      '/Users/demo/Workspace/monorepo/packages/web': ['dist', 'src']
+    }
+    const readdirSync = vi.fn((directory: string) => {
+      const entries = tree[directory]
+      if (!entries) throw new Error(`ENOENT ${directory}`)
+      return entries
+    })
+    const filter = new FileWatchPathExclusionFilter({
+      readdirSync,
+      now: () => now,
+      ttlMs: 30_000
+    })
+
+    // Project build/dist subtrees are excluded (including custom report folders under build/).
+    expect(filter.isExcluded('/Users/demo/Workspace/android/app/build/reports/custom.html')).toBe(
+      true
+    )
+    expect(filter.isExcluded('/Users/demo/Workspace/android/app/build/classes/Main.class')).toBe(
+      true
+    )
+    expect(filter.isExcluded('/Users/demo/Workspace/monorepo/packages/web/dist/chunk.js')).toBe(
+      true
+    )
+    // Source files in the same projects remain observable.
+    expect(filter.isExcluded('/Users/demo/Workspace/android/app/src/Main.kt')).toBe(false)
+    expect(filter.isExcluded('/Users/demo/Workspace/monorepo/packages/web/src/index.ts')).toBe(
+      false
+    )
+
+    // Repeated events under the same project hit the cache without extra readdirSync calls.
+    const readsAfterWarmup = readdirSync.mock.calls.length
+    for (let index = 0; index < 20; index += 1) {
+      expect(
+        filter.isExcluded(`/Users/demo/Workspace/android/app/build/classes/File${index}.class`)
+      ).toBe(true)
+    }
+    expect(readdirSync).toHaveBeenCalledTimes(readsAfterWarmup)
+
+    // Dotfiles `.git` in the home directory must never classify ~/Documents/build as a project.
+    expect(filter.isExcluded('/Users/demo/Documents/build/note.txt')).toBe(false)
+    expect(readdirSync).not.toHaveBeenCalledWith('/Users/demo')
+
+    // Invalidating the directory (e.g. build.gradle deleted) re-evaluates immediately.
+    tree['/Users/demo/Workspace/android'] = ['app']
+    tree['/Users/demo/Workspace/android/app'] = ['build', 'src']
+    filter.invalidateSubtree('/Users/demo/Workspace/android')
+    expect(filter.isExcluded('/Users/demo/Workspace/android/app/build/reports/custom.html')).toBe(
+      false
+    )
+
+    // Re-adding a project marker after TTL expires re-enables exclusion.
+    tree['/Users/demo/Workspace/android/app'] = ['build.gradle', 'build', 'src']
+    now += 31_000
+    expect(filter.isExcluded('/Users/demo/Workspace/android/app/build/reports/custom.html')).toBe(
+      true
+    )
   })
 
   it('keeps shallow app watches on the existing backend', async () => {

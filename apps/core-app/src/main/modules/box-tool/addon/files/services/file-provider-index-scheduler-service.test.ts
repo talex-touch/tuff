@@ -323,6 +323,48 @@ describe('file-provider-index-scheduler-service', () => {
     expect(indexFiles).toHaveBeenCalledTimes(1)
     expect(service.hasPendingWork()).toBe(false)
   })
+
+  it('halts further scheduling with a single warning when the worker reports FILE_INDEX_WORKER_CLOSED', async () => {
+    const closedError = new Error('FILE_INDEX_WORKER_CLOSED')
+    const { indexFiles, logWarn, service } = createService({ config: { chunkSize: 1 } })
+    indexFiles.mockRejectedValue(closedError)
+
+    service.schedule([file(1, 'a.txt'), file(2, 'b.txt')], 'runtime-writer-ack', 'lease-1')
+    await expect(service.drain()).resolves.toBeUndefined()
+
+    // The queued second chunk must not dispatch, and later schedule() calls must be no-ops.
+    expect(indexFiles).toHaveBeenCalledTimes(1)
+    expect(logWarn).toHaveBeenCalledTimes(1)
+    expect(logWarn).toHaveBeenCalledWith(
+      'File index worker closed; halting scheduler',
+      closedError,
+      { size: 1 }
+    )
+    expect(service.schedule([file(3, 'c.txt')], 'runtime-writer-ack', 'lease-2')).toEqual({
+      accepted: 0,
+      deferred: 0
+    })
+    expect(indexFiles).toHaveBeenCalledTimes(1)
+  })
+
+  it('treats recoverable FILE_INDEX_WORKER_CANCELLED cancellation cleanly without logging a worker failure', async () => {
+    const { indexFiles, logWarn, service } = createService({ config: { chunkSize: 1 } })
+    indexFiles
+      .mockRejectedValueOnce(new Error('FILE_INDEX_WORKER_CANCELLED'))
+      .mockResolvedValueOnce({ processed: 1, failed: 0 })
+
+    service.schedule([file(1, 'paused.txt')], 'enrichment-resume')
+    await expect(service.drain()).resolves.toBeUndefined()
+    expect(logWarn).not.toHaveBeenCalled()
+
+    // Recoverable cancellation keeps the scheduler open for subsequent batches.
+    expect(service.schedule([file(2, 'resumed.txt')], 'enrichment-resume')).toEqual({
+      accepted: 1,
+      deferred: 0
+    })
+    await expect(service.drain()).resolves.toBeUndefined()
+    expect(indexFiles).toHaveBeenCalledTimes(2)
+  })
 })
 
 async function settleMicrotasks(): Promise<void> {

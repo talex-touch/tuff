@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull, notInArray, or } from 'drizzle-orm'
 import { fileIndexProgress, files as filesSchema } from '../../../../../db/schema'
 import type { SearchIndexService } from '../../../search-engine/search-index-service'
 import { IMAGE_EMBEDDING_EXTENSIONS } from '../constants'
+import { isFileIndexWorkerClosedError } from '../workers/file-index-worker-client'
 import type { FileProviderIndexSchedulerFile } from './file-provider-index-scheduler-service'
 
 const RESUME_BATCH_SIZE = 200
@@ -154,7 +155,7 @@ export class FileProviderEnrichmentResumeService {
 
   private async run(reason: string): Promise<ResumeRoundOutcome> {
     const searchIndex = this.deps.getSearchIndex()
-    if (!searchIndex || !this.deps.isEnabled()) return 'stopped'
+    if (!searchIndex || this.deps.isShuttingDown() || !this.deps.isEnabled()) return 'stopped'
 
     const label = `enrichment-resume.${reason}`
     const lanes = {
@@ -256,14 +257,21 @@ export class FileProviderEnrichmentResumeService {
       }
       state.failedPageIds = null
 
-      const { result, dispatchFailed } = await this.deps.withMutationLease(async (leaseId) => {
+      const { result, drainStatus } = await this.deps.withMutationLease(async (leaseId) => {
         // A successor scan/reset must not hold the gate while waiting for this
         // page's publication to acquire it. Own one lease for the entire page.
         const result = await this.deps.scheduleIndexing(rows, label, leaseId)
-        const dispatchFailed = await this.drainPage(label, leaseId)
-        return { result, dispatchFailed }
+        const drainStatus = await this.drainPage(label, leaseId)
+        return { result, drainStatus }
       })
+      const dispatchFailed = drainStatus === 'failed'
       if (dispatchFailed) failedPages += 1
+
+      if (drainStatus === 'closed' || this.deps.isShuttingDown() || !this.deps.isEnabled()) {
+        // Worker closed, storage paused, or shutdown started mid-page: leave the
+        // lane cursor before this page so recovery resumes without skipping rows.
+        break
+      }
 
       if (result.accepted + result.deferred === 0) {
         // Nothing schedulable (provider closed or index unavailable): stop.
@@ -320,24 +328,37 @@ export class FileProviderEnrichmentResumeService {
    * a failed page, not a failed round, so settle the page's flush and move on.
    * Any other error (a drain timeout) still ends the round.
    */
-  private async drainPage(label: string, mutationLeaseId: string): Promise<boolean> {
+  private async drainPage(
+    label: string,
+    mutationLeaseId: string
+  ): Promise<'ok' | 'failed' | 'closed'> {
     try {
       await this.deps.waitForSearchIndexDrain(label, mutationLeaseId)
-      return false
+      return 'ok'
     } catch (error) {
+      if (isWorkerClosedDispatchFailure(error)) return 'closed'
       if (!isSchedulerDispatchFailure(error)) throw error
     }
     try {
       await this.deps.waitForSearchIndexDrain(label, mutationLeaseId)
     } catch (error) {
+      if (isWorkerClosedDispatchFailure(error)) return 'closed'
       if (!isSchedulerDispatchFailure(error)) throw error
     }
-    return true
+    return 'failed'
   }
 }
 
 function isSchedulerDispatchFailure(error: unknown): boolean {
   return error instanceof Error && error.message === SCHEDULER_DISPATCH_FAILED
+}
+
+function isWorkerClosedDispatchFailure(error: unknown): boolean {
+  if (isFileIndexWorkerClosedError(error)) return true
+  if (error instanceof AggregateError) {
+    return error.errors.some((entry) => isFileIndexWorkerClosedError(entry))
+  }
+  return false
 }
 
 function isSamePage(rows: ReadonlyArray<{ id: number }>, ids: readonly number[]): boolean {

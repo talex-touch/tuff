@@ -2,7 +2,12 @@ import type {
   IndexedWorkerScheduleResult,
   IndexedWorkerSchedulerSnapshot
 } from '@talex-touch/utils/search'
-import type { IndexWorkerBatchResult, IndexWorkerFile } from '../workers/file-index-worker-client'
+import {
+  isFileIndexWorkerCancelledError,
+  isFileIndexWorkerClosedError,
+  type IndexWorkerBatchResult,
+  type IndexWorkerFile
+} from '../workers/file-index-worker-client'
 import path from 'node:path'
 import {
   IndexedWorkerSchedulerService,
@@ -111,14 +116,30 @@ export class FileProviderIndexSchedulerService {
     this.scheduler = new IndexedWorkerSchedulerService({
       getWorkerContext: () => this.getDatabaseFilePath(),
       dispatch: async (dbPath, files) => {
-        const result = await this.indexFiles(
-          dbPath,
-          this.getProviderId(),
-          this.getProviderType(),
-          files
-        )
-        if (result.failed > 0) {
-          throw new FileIndexWorkerBatchFailedError(result)
+        try {
+          const result = await this.indexFiles(
+            dbPath,
+            this.getProviderId(),
+            this.getProviderType(),
+            files
+          )
+          if (result.failed > 0) {
+            throw new FileIndexWorkerBatchFailedError(result)
+          }
+        } catch (error) {
+          if (isFileIndexWorkerClosedError(error)) {
+            if (!this.closed) {
+              deps.logWarn('File index worker closed; halting scheduler', error, {
+                size: files.length
+              })
+              this.close()
+            }
+            return
+          }
+          if (isFileIndexWorkerCancelledError(error)) {
+            return
+          }
+          throw error
         }
       },
       logWarn: (message, error, meta) =>
@@ -201,6 +222,10 @@ export class FileProviderIndexSchedulerService {
 
   cancelPending(mutationLeaseId?: string): void {
     this.scheduler.cancelPending(mutationLeaseId)
+  }
+
+  isClosed(): boolean {
+    return this.closed
   }
 
   close(): void {

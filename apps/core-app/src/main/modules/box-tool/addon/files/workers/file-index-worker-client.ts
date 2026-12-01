@@ -83,6 +83,21 @@ type WorkerMessage =
 
 const fileProviderLog = getLogger('file-provider')
 
+export const FILE_INDEX_WORKER_CLOSED_ERROR = 'FILE_INDEX_WORKER_CLOSED'
+export const FILE_INDEX_WORKER_CANCELLED_ERROR = 'FILE_INDEX_WORKER_CANCELLED'
+
+export function isFileIndexWorkerClosedError(error: unknown): boolean {
+  return error instanceof Error && error.message === FILE_INDEX_WORKER_CLOSED_ERROR
+}
+
+export function isFileIndexWorkerCancelledError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.message === FILE_INDEX_WORKER_CANCELLED_ERROR ||
+      error.message.startsWith('FILE_INDEX_WORKER_TASK_CANCELLED:'))
+  )
+}
+
 export class FileIndexWorkerClient {
   private readonly onFile?: (payload: IndexWorkerFileResult) => void
   /**
@@ -165,9 +180,19 @@ export class FileIndexWorkerClient {
     }
   }
 
-  shutdown(): void {
-    this.closed = true
-    const error = new Error('FILE_INDEX_WORKER_CLOSED')
+  isClosed(): boolean {
+    return this.closed
+  }
+
+  /**
+   * Aborts active tasks and terminates the worker thread without permanently closing
+   * the client. Callers can resume indexing later (e.g. after storage capacity recovers
+   * or content indexing is re-enabled) and `ensureWorker()` will lazily respawn.
+   * Use `shutdown()` only for terminal teardown.
+   */
+  cancelPending(reason = FILE_INDEX_WORKER_CANCELLED_ERROR): number {
+    const cancelled = this.pending.size
+    const error = new Error(reason)
     for (const pending of this.pending.values()) pending.reject(error)
     this.pending.clear()
     for (const pending of this.metricsPending.values()) {
@@ -176,6 +201,12 @@ export class FileIndexWorkerClient {
     }
     this.metricsPending.clear()
     this.terminateWorker()
+    return cancelled
+  }
+
+  shutdown(): void {
+    this.closed = true
+    this.cancelPending(FILE_INDEX_WORKER_CLOSED_ERROR)
   }
 
   hasPendingWork(): boolean {
@@ -197,7 +228,7 @@ export class FileIndexWorkerClient {
 
   private ensureWorker(): Worker {
     if (this.closed) {
-      throw new Error('FILE_INDEX_WORKER_CLOSED')
+      throw new Error(FILE_INDEX_WORKER_CLOSED_ERROR)
     }
     this.idleShutdown.cancel()
     if (this.worker) {

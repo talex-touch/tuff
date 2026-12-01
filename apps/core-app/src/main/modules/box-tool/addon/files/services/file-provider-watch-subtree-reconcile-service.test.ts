@@ -230,4 +230,23 @@ describe('watched subtree reconcile against the search index reader', () => {
     expect(harness.finishMissingScope).toHaveBeenCalledTimes(1)
     expect(harness.resumeMaintenance).not.toHaveBeenCalled()
   })
+
+  it('skips Gradle and project build output scopes before querying the read worker or scanning', async () => {
+    const projectApp = path.join(parent, 'android-app')
+    const buildTestResults = path.join(projectApp, 'build', 'test-results', 'testDebugUnitTest')
+    const buildReports = path.join(projectApp, 'build', 'reports')
+    const personalBuild = path.join(parent, 'Documents', 'build')
+    await fs.mkdir(buildTestResults, { recursive: true })
+    await fs.mkdir(buildReports, { recursive: true })
+    await fs.writeFile(path.join(projectApp, 'build.gradle'), '')
+    await fs.mkdir(personalBuild, { recursive: true })
+
+    const harness = createHarness()
+    const result = await reconcile(harness, buildTestResults, buildReports, personalBuild)
+
+    expect(result.skipped).toBe(2)
+    expect(result.added).toBe(1)
+    expect(harness.readFileSubtreeBound).toHaveBeenCalledTimes(1)
+    expect(harness.readFileSubtreeBound).toHaveBeenCalledWith(personalBuild, undefined)
+  })
 })

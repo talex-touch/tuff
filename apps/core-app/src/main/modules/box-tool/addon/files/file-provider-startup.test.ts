@@ -3440,4 +3440,85 @@ describe('runtime writer ack re-admission', () => {
       }
     }
   )
+
+  it('cancels the index worker recoverably on storage pause instead of permanently closing it', async () => {
+    const provider = fileProvider as unknown as FileProviderLeaseRecoveryTestApi & {
+      contentIndexPolicyService: FileProviderContentIndexPolicyService
+      embeddingService: { cancelPending?: () => void } | null
+      fileIndexWorker: {
+        cancelPending: () => number
+        shutdown: () => void
+        isClosed: () => boolean
+      }
+    }
+    const originalWorker = provider.fileIndexWorker
+    const originalEmbeddingService = provider.embeddingService
+    let closed = false
+    const cancelPending = vi.fn(() => 1)
+    const shutdown = vi.fn(() => {
+      closed = true
+    })
+    provider.embeddingService = {
+      semanticSearch: vi.fn(async () => []),
+      cancelPending: vi.fn()
+    }
+    provider.fileIndexWorker = {
+      cancelLease: vi.fn(() => 0),
+      cancelPending,
+      shutdown,
+      isClosed: () => closed
+    }
+    const policyDeps = (
+      provider.contentIndexPolicyService as unknown as {
+        deps: { cancelPending: () => void }
+      }
+    ).deps
+
+    try {
+      policyDeps.cancelPending()
+      expect(cancelPending).toHaveBeenCalledTimes(1)
+      expect(shutdown).not.toHaveBeenCalled()
+      expect(provider.fileIndexWorker.isClosed()).toBe(false)
+    } finally {
+      provider.fileIndexWorker = originalWorker
+      provider.embeddingService = originalEmbeddingService
+    }
+  })
+
+  it('cancels the index worker recoverably on unscoped drain timeout so recovery can respawn', async () => {
+    const provider = fileProvider as unknown as FileProviderLeaseRecoveryTestApi & {
+      fileIndexWorker: {
+        cancelPending: () => number
+        shutdown: () => void
+      }
+    }
+    const originalScheduler = provider.indexSchedulerService
+    const originalWorker = provider.fileIndexWorker
+    const cancelPending = vi.fn(() => 1)
+    const shutdown = vi.fn()
+    const resume = vi
+      .spyOn(FileProviderEnrichmentResumeService.prototype, 'resume')
+      .mockImplementation(() => undefined)
+
+    provider.indexSchedulerService = {
+      drain: vi.fn().mockRejectedValueOnce(new Error('file-index-search-drain-timeout:unscoped')),
+      getDrainTimeoutMs: vi.fn(() => 60_000),
+      cancelPending: vi.fn()
+    } as unknown as typeof provider.indexSchedulerService
+    provider.fileIndexWorker = {
+      cancelPending,
+      shutdown
+    } as unknown as typeof provider.fileIndexWorker
+
+    try {
+      await provider.drainIndexedSourceMutations('unscoped-timeout')
+      expect(cancelPending).toHaveBeenCalledTimes(1)
+      expect(shutdown).not.toHaveBeenCalled()
+      expect(resume).toHaveBeenCalledWith('recovery.unscoped-timeout')
+    } finally {
+      provider.indexSchedulerService = originalScheduler
+      provider.fileIndexWorker = originalWorker
+      resume.mockRestore()
+    }
+  })
 })

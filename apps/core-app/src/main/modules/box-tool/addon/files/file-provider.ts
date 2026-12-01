@@ -836,7 +836,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     })
     this.enrichmentResumeService = new FileProviderEnrichmentResumeService({
       getSearchIndex: () => this.searchIndex,
-      isShuttingDown: () => this.shuttingDown,
+      isShuttingDown: () => this.shuttingDown || this.indexSchedulerService.isClosed(),
       isEnabled: () => this.contentIndexPolicyService.isAdmissionEnabled(),
       isImageEmbeddingReady: () => this.embeddingService?.isImageReady() ?? false,
       withMutationLease: async (operation) =>
@@ -867,7 +867,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
         this.embeddingService?.cancelPending()
         this.indexRuntimeService?.cancelDeferredFlush()
         this.indexSchedulerService.cancelPending()
-        if (this.contentIndexPolicyService.isEnabled()) this.fileIndexWorker?.shutdown()
+        this.fileIndexWorker?.cancelPending?.()
         this.pendingIndexWorkerResults.clear()
       },
       clearData: () => this.clearContentIndexingDataWithLease(),
@@ -1815,7 +1815,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
           })
       } else {
         this.indexSchedulerService.cancelPending()
-        this.fileIndexWorker.shutdown()
+        this.fileIndexWorker.cancelPending()
       }
 
       const pendingFiles: Array<{ id: number }> = []
