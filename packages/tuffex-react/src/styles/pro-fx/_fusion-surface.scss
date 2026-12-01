@@ -1,0 +1,31 @@
+// TxFusionSurface: ported from packages/tuffex/packages/components/src/fusion-surface/src/TxFusionSurface.vue.
+.tx-fusion-surface {
+  position: relative;
+  isolation: isolate;
+}
+
+.tx-fusion-surface__silhouette {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  filter: var(--tx-fusion-surface-filter, drop-shadow(var(--tx-elevation-3, 2px 4px 14px rgba(0, 0, 0, 0.06))));
+}
+
+.tx-fusion-surface__shape {
+  fill: var(--tx-fusion-surface-fill, var(--tx-bg-color-overlay, #fff));
+  stroke: var(--tx-fusion-surface-stroke, none);
+  stroke-width: var(--tx-fusion-surface-stroke-width, 1px);
+  stroke-linejoin: round;
+}
+
+.tx-fusion-surface__bud {
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  transform-origin: 0 0;
+}

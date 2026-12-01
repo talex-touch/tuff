@@ -1,0 +1,10 @@
+// TxMetalFx, TxMetalBadge, TxMetalText: layout + reduced-motion fallback.
+.metal-fx-fallback {
+  display: inline-flex;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-metal-fx {
+    transition: none !important;
+  }
+}
