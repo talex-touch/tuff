@@ -38,6 +38,7 @@
     "icons",
     "index.ts",
     "intelligence",
+    "launcher-import",
     "network",
     "permission",
     "plugin",
@@ -174,6 +175,11 @@
         "types": "./dist/intelligence/index.d.mts",
         "import": "./dist/intelligence/index.mjs",
         "default": "./dist/intelligence/index.mjs"
+      },
+      "./launcher-import": {
+        "types": "./dist/launcher-import/index.d.mts",
+        "import": "./dist/launcher-import/index.mjs",
+        "default": "./dist/launcher-import/index.mjs"
       },
       "./network": {
         "types": "./dist/network/index.d.mts",
