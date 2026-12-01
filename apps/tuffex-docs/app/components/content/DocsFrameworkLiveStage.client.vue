@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { getFrameworkShowcase, type ShowcaseLocale } from '~/data/tuffex-framework-showcases'
+import { getWcShowcase, type ShowcaseLocale } from '~/data/tuffex-framework-showcases'
 
 const props = defineProps<{
   componentSlug: string
@@ -42,7 +42,7 @@ async function mountLiveWebComponent() {
   const token = ++mountToken
   teardownShowcase()
 
-  const showcase = getFrameworkShowcase(props.componentSlug)
+  const showcase = getWcShowcase(props.componentSlug)
   if (!showcase) {
     state.value = 'unlinked'
     emit('runtime-state', 'unlinked')

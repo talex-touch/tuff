@@ -1,9 +1,11 @@
 import './styles/base-a.css'
 import './styles/base-b.css'
 import './styles/index.scss'
+import './styles/pro/index.scss'
 
 export * from './components/base-a'
 export * from './components/base-b'
+export * from './components/pro'
 export { createReactiveStreamPacer, segmentWords } from './components/stream-pacer'
 // Tier A (18)
 export { TxAlert } from './components/TxAlert'

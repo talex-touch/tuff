@@ -1,0 +1,13 @@
+// TxCornerOverlay: ported from packages/tuffex/packages/components/src/corner-overlay/src/TxCornerOverlay.vue.
+
+.tx-corner-overlay {
+  position: relative;
+  display: inline-block;
+}
+
+.tx-corner-overlay__overlay {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}

@@ -1,0 +1,27 @@
+// Adapted from Beautiful UI (https://www.beautifului.dev), © 2026 Shane Levine, MIT.
+// Port of packages/tuffex/packages/components/src/signal-meter/src/TxSignalMeter.vue <style>.
+
+.tx-bui-signal-meter {
+  display: inline-flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 2px;
+
+  .tx-bui-signal-meter__bar {
+    width: var(--tx-bui-signal-meter-width, 4px);
+    height: var(--tx-bui-signal-meter-height, 10px);
+    background: var(--tx-bui-line-strong, #e0e2e5);
+    border-radius: 999px;
+    transition: background-color 0.3s ease;
+  }
+
+  .tx-bui-signal-meter__bar.is-filled {
+    background: var(--tx-bui-signal-meter-tone, currentColor);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-bui-signal-meter .tx-bui-signal-meter__bar {
+    transition: none;
+  }
+}

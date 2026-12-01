@@ -1,0 +1,75 @@
+// Port of packages/tuffex/packages/components/src/keyframe-stroke-text/src/TxKeyframeStrokeText.vue <style scoped>.
+// The colour fallbacks repeat the component's own prop defaults.
+
+.tx-keyframe-stroke-text {
+  display: inline-block;
+  width: auto;
+  height: var(--tx-kf-view-height, var(--tx-kf-font-size, 64px));
+  overflow: visible;
+}
+
+.tx-keyframe-stroke-text text {
+  font-size: var(--tx-kf-font-size, 64px);
+  font-family: var(--tx-kf-font-family, inherit);
+  font-weight: var(--tx-kf-font-weight, 700);
+  letter-spacing: 0.012em;
+  dominant-baseline: alphabetic;
+}
+
+.tx-keyframe-stroke-text__measure {
+  opacity: 0;
+  fill: transparent;
+  stroke: none;
+}
+
+.tx-keyframe-stroke-text__stroke {
+  fill: transparent;
+  stroke: var(--tx-kf-stroke-color, #4C4CFF);
+  stroke-width: var(--tx-kf-stroke-width, 2);
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  paint-order: stroke fill;
+  stroke-dasharray: var(--tx-kf-stroke-length, 100);
+  stroke-dashoffset: var(--tx-kf-stroke-length, 100);
+  animation: tx-kf-stroke-draw var(--tx-kf-duration, 1800ms) cubic-bezier(0.65, 0, 0.35, 1) forwards;
+}
+
+.tx-keyframe-stroke-text__fill {
+  fill: var(--tx-kf-fill-color, #111827);
+  opacity: 0;
+  animation: tx-kf-fill-reveal var(--tx-kf-duration, 1800ms) ease forwards;
+}
+
+@keyframes tx-kf-stroke-draw {
+  0% {
+    stroke-dashoffset: var(--tx-kf-stroke-length, 100);
+  }
+  70% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes tx-kf-fill-reveal {
+  0%,
+  55% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-keyframe-stroke-text__stroke {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+
+  .tx-keyframe-stroke-text__fill {
+    animation: none;
+    opacity: 1;
+  }
+}

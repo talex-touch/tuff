@@ -1,0 +1,14 @@
+// TxFloating / TxFloatingElement: ported from
+// packages/tuffex/packages/components/src/floating/src/TxFloating.vue and TxFloatingElement.vue
+// (scoped styles, global here). The transform is written per frame from script.
+
+.tx-floating {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.tx-floating-element {
+  position: absolute;
+  will-change: transform;
+}

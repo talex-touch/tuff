@@ -1,4 +1,4 @@
-import type { ReadyComponentId } from '../tuffex-framework-matrix'
+import type { BasicsReadyComponentId } from '../tuffex-framework-matrix'
 
 export type ShowcaseLocale = 'zh' | 'en'
 
@@ -8,17 +8,26 @@ export interface ReactModuleLike {
   useState: <T>(initial: T | (() => T)) => [T, (next: T | ((prev: T) => T)) => void]
 }
 
-export interface FrameworkShowcaseDefinition {
-  id: ReadyComponentId
+/** The Web Components half of a showcase: the markup snippet and the live mount. */
+export interface WcShowcasePart {
   wcTag: string
   wcCode: (locale: ShowcaseLocale) => string
-  reactCode: (locale: ShowcaseLocale) => string
   mountWc: (container: HTMLElement, locale: ShowcaseLocale) => () => void
+}
+
+/** The React half of a showcase: the TSX snippet and the live render. */
+export interface ReactShowcasePart {
+  reactCode: (locale: ShowcaseLocale) => string
   renderReact: (
     React: ReactModuleLike,
     TuffexReact: Record<string, unknown>,
     locale: ShowcaseLocale,
   ) => unknown
+}
+
+/** A Basics Suite showcase, which every framework has. */
+export interface FrameworkShowcaseDefinition extends WcShowcasePart, ReactShowcasePart {
+  id: BasicsReadyComponentId
 }
 
 export type ElAttrs = Record<string, string | number | boolean | undefined>

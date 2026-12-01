@@ -4,7 +4,10 @@ export type PropCoerceKind
     | 'number'
     | 'string-or-number'
     | 'boolean-or-string'
+    | 'boolean-or-number'
     | 'boolean-or-json'
+    | 'scalar'
+    | 'function'
     | 'json'
     | 'string-or-json'
     | 'any'
@@ -94,6 +97,77 @@ export function coerceBooleanOrString(raw: unknown): boolean | string | undefine
 }
 
 /**
+ * Coerce optional numbers that `null` clears (e.g. `TxSparkChart` `activeIndex: number | null`):
+ * read like `number`, except that a `null` property stays `null` instead of reading as unset.
+ */
+export function coerceNullableNumber(raw: unknown): number | null | undefined {
+  return raw === null ? null : coerceNumber(raw)
+}
+
+/**
+ * Resolve an attribute string against the values it may name (option values, item IDs): the
+ * value equal to it as written, else the number it spells, else the string as written. `"007"`
+ * stays a string unless only `7` exists, and never merges with a distinct `7`.
+ */
+export function matchCandidateValue(raw: string, candidates: readonly unknown[]): string | number {
+  if (candidates.includes(raw))
+    return raw
+  const parsed = coerceNumber(raw)
+  return parsed !== undefined && candidates.includes(parsed) ? parsed : raw
+}
+
+/**
+ * Coerce boolean or numeric unions (e.g. `TxPieChart` `donut: boolean | number`).
+ * Nonempty numeric strings, `0e0` included, become numbers; anything else is read as a
+ * boolean flag, so a bare attribute is `true` and `"false"` is `false`.
+ */
+export function coerceBooleanOrNumber(raw: unknown): boolean | number | undefined {
+  if (raw === undefined || raw === null)
+    return undefined
+  if (typeof raw === 'number')
+    return Number.isFinite(raw) ? raw : undefined
+  if (typeof raw === 'string') {
+    const parsed = coerceNumber(raw)
+    if (parsed !== undefined)
+      return parsed
+  }
+  return coerceBoolean(raw)
+}
+
+/**
+ * Coerce scalar unions of string, number and boolean, optionally with arrays
+ * (e.g. `TxMotionControl` `modelValue: string | number | boolean`). `"true"` and
+ * `"false"` become booleans, numeric strings numbers, `[..]` / `{..}` JSON is parsed,
+ * and any other string stays as written.
+ */
+export function coerceScalar(raw: unknown): unknown {
+  if (raw === undefined || raw === null)
+    return undefined
+  if (typeof raw !== 'string')
+    return raw
+  const trimmed = raw.trim()
+  const lower = trimmed.toLowerCase()
+  if (lower === 'true')
+    return true
+  if (lower === 'false')
+    return false
+  if (trimmed && NUMERIC_STRING_RE.test(trimmed)) {
+    const parsed = Number(trimmed)
+    if (Number.isFinite(parsed))
+      return parsed
+  }
+  return coerceStringOrJson(raw)
+}
+
+/**
+ * Keep function values only (formatters, callbacks). These can only be set as
+ * properties; an attribute string would otherwise reach the component and be called.
+ */
+export function coerceFunction(raw: unknown): ((...args: never[]) => unknown) | undefined {
+  return typeof raw === 'function' ? raw as (...args: never[]) => unknown : undefined
+}
+
+/**
  * Coerce JSON-serialized HTML attributes into objects or arrays.
  * Passes existing non-string JS values through unchanged.
  */
@@ -179,8 +253,14 @@ export function coercePropValue(kind: PropCoerceKind, raw: unknown): unknown {
       return coerceStringOrNumber(raw)
     case 'boolean-or-string':
       return coerceBooleanOrString(raw)
+    case 'boolean-or-number':
+      return coerceBooleanOrNumber(raw)
     case 'boolean-or-json':
       return coerceBooleanOrJson(raw)
+    case 'scalar':
+      return coerceScalar(raw)
+    case 'function':
+      return coerceFunction(raw)
     case 'json':
       return coerceJson(raw)
     case 'string-or-json':

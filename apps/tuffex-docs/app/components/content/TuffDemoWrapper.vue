@@ -168,7 +168,13 @@ const activeFrameworkStatus = computed(() => {
 const activeShowcase = computed(() => {
   if (framework.value === 'vue' || !frameworkModules.value || activeFrameworkStatus.value !== 'ready')
     return null
-  return frameworkModules.value.showcases.getFrameworkShowcase(resolvedComponentSlug.value)
+  const { showcases } = frameworkModules.value
+  if (framework.value === 'react') {
+    const react = showcases.getReactShowcase(resolvedComponentSlug.value)
+    return react ? { codeFor: (locale: 'zh' | 'en') => react.reactCode(locale) } : null
+  }
+  const wc = showcases.getWcShowcase(resolvedComponentSlug.value)
+  return wc ? { codeFor: (locale: 'zh' | 'en') => wc.wcCode(locale) } : null
 })
 
 const shouldMountFrameworkStage = computed(() =>
@@ -283,11 +289,7 @@ const vueCode = computed(() => (props.code ? decodeHtmlEntities(props.code) : ''
 const frameworkSpecificCode = computed(() => {
   if (!activeShowcase.value || !isPrimaryDemo.value)
     return ''
-  if (framework.value === 'react')
-    return activeShowcase.value.reactCode(localeKey.value)
-  if (framework.value === 'wc')
-    return activeShowcase.value.wcCode(localeKey.value)
-  return ''
+  return activeShowcase.value.codeFor(localeKey.value)
 })
 
 const hasFrameworkCodeSwitch = computed(() =>

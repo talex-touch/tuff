@@ -1,6 +1,8 @@
 // TuffEx Web Components unified stylesheet:
 // 1) Base design tokens (--tx-*), dark & high-contrast themes, and core utilities
 @use '@tuffex-style/index.scss';
+// Host boxes of the Pro Suite elements
+@use 'pro-hosts';
 
 // 2) Semantic container regions (used by <tx-header>, <tx-aside>, <tx-main>, <tx-footer>)
 .tx-header,

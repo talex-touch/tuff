@@ -56,11 +56,10 @@ export interface FrameworkCoverageSummary {
 }
 
 /**
- * All 100 component IDs currently adapted across Vue, React, and Web Components
+ * The 100 modules whose docs showcase is one WC + React pair
  * (all 99 Basics Suite modules + `stream-text`).
- * Derived directly from `@talex-touch/tuffex-core/compat` (Single Source of Truth).
  */
-export type ReadyComponentId
+export type BasicsReadyComponentId
   // Phase-1 Tier A (18)
   = | 'button'
     | 'badge'
@@ -167,6 +166,32 @@ export type ReadyComponentId
     | 'image-preview'
     | 'icon-picker'
 
+/** Pro Suite modules with a native React port. Their WC and React showcases are written separately. */
+export type ProReactReadyComponentId
+  = | 'auto-sizer'
+    | 'corner-overlay'
+    | 'edge-fade-mask'
+    | 'floating'
+    | 'flow-light'
+    | 'fusion'
+    | 'glow-text'
+    | 'gradient-border'
+    | 'keyframe-stroke-text'
+    | 'morph'
+    | 'outline-border'
+    | 'resize-box'
+    | 'signal-meter'
+    | 'stagger'
+    | 'text-transformer'
+    | 'tuff-logo-stroke'
+    | 'virtual-list'
+
+/**
+ * Component IDs adapted across Vue, React, and Web Components.
+ * Derived directly from `@talex-touch/tuffex-core/compat` (Single Source of Truth).
+ */
+export type ReadyComponentId = BasicsReadyComponentId | ProReactReadyComponentId
+
 export type Phase1ReadyComponentId = ReadyComponentId
 
 export const PHASE_1_TIER_A_IDS: readonly ReadyComponentId[] = Object.freeze(
@@ -237,6 +262,30 @@ const COMPOUND_EXPORTS_OVERRIDES: Record<string, {
     vueExports: ['TxButton', 'TxIconButton', 'TxCopyButton', 'TxSplitButton'],
     wcTags: ['tx-button'],
   },
+  charts: {
+    wcTags: [
+      'tx-line-chart',
+      'tx-echart',
+      'tx-bar-chart',
+      'tx-pie-chart',
+      'tx-funnel-chart',
+      'tx-radar-chart',
+      'tx-gauge-chart',
+      'tx-heatmap-chart',
+      'tx-treemap-chart',
+      'tx-scatter-chart',
+      'tx-sankey-chart',
+      'tx-timeseries-chart',
+      'tx-learning-curve',
+      'tx-mono-chart',
+      'tx-dither-chart',
+      'tx-bubble-map',
+      'tx-choropleth-map',
+    ],
+  },
+  'code-editor': {
+    wcTags: ['tx-code-editor', 'tx-code-editor-toolbar'],
+  },
   collapse: {
     vueExports: ['TxCollapse', 'TxCollapseItem'],
     wcTags: ['tx-collapse', 'tx-collapse-item'],
@@ -269,6 +318,12 @@ const COMPOUND_EXPORTS_OVERRIDES: Record<string, {
     vueExports: ['TxFlatSelect', 'TxFlatSelectItem'],
     wcTags: ['tx-flat-select', 'tx-flat-select-item'],
   },
+  floating: {
+    wcTags: ['tx-floating', 'tx-floating-element'],
+  },
+  'fold-page': {
+    wcTags: ['tx-fold-page', 'tx-fold-corner'],
+  },
   form: {
     vueExports: ['TxForm', 'TxFormItem', 'TxFormRow', 'TxFormErrorSummary'],
     wcTags: ['tx-form', 'tx-form-item', 'tx-form-row', 'tx-form-error-summary'],
@@ -281,6 +336,12 @@ const COMPOUND_EXPORTS_OVERRIDES: Record<string, {
     vueExports: ['TxGroupBlock', 'TxBlockLine', 'TxBlockSlot', 'TxBlockSwitch'],
     wcTags: ['tx-group-block', 'tx-block-line', 'tx-block-slot', 'tx-block-switch'],
   },
+  liquid: {
+    wcTags: ['tx-liquid', 'tx-liquid-item'],
+  },
+  'metal-fx': {
+    wcTags: ['tx-metal-fx', 'tx-metal-badge', 'tx-metal-text'],
+  },
   progress: {
     vueExports: ['TuffProgress'],
     wcTags: ['tx-progress'],
@@ -292,6 +353,9 @@ const COMPOUND_EXPORTS_OVERRIDES: Record<string, {
   select: {
     vueExports: ['TxSelect', 'TxSelectItem'],
     wcTags: ['tx-select', 'tx-select-item'],
+  },
+  'spark-chart': {
+    wcTags: ['tx-spark-chart', 'tx-chart-scrubber'],
   },
   steps: {
     vueExports: ['TxSteps', 'TxStep'],
@@ -312,6 +376,19 @@ const COMPOUND_EXPORTS_OVERRIDES: Record<string, {
   toast: {
     vueExports: ['TxToastHost'],
     wcTags: ['tx-toast'],
+  },
+  transition: {
+    wcTags: [
+      'tx-transition',
+      'tx-transition-fade',
+      'tx-transition-push',
+      'tx-transition-rebound',
+      'tx-transition-slide-fade',
+      'tx-transition-smooth-size',
+    ],
+  },
+  'version-capsule': {
+    wcTags: ['tx-version-capsule', 'tx-version-download-panel', 'tx-version-history-panel'],
   },
 }
 
