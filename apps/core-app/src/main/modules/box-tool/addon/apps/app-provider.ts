@@ -56,7 +56,7 @@ import {
   normalizeSearchText
 } from '@talex-touch/utils/search'
 import chalk from 'chalk'
-import { and, eq, inArray, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, or } from 'drizzle-orm'
 
 import { app, BrowserWindow } from 'electron'
 import type {
@@ -67,11 +67,9 @@ import type {
   FileUnlinkedEvent
 } from '../../../../core/eventbus/touch-event'
 import { config as configSchema, fileExtensions, files as filesSchema } from '../../../../db/schema'
-import { type DbWritePriority } from '../../../../db/db-write-scheduler'
-import { scheduleDbWrite } from '../../../../db/db-write'
 import { getStartupDegradeWindowRemainingMs } from '../../../../db/runtime-flags'
 
-import { createDbUtils, type CoreDatabase, type DbUtils } from '../../../../db/utils'
+import { createDbUtils, type DbUtils } from '../../../../db/utils'
 import { appTaskGate } from '../../../../service/app-task-gate'
 import { deviceIdleService } from '../../../../service/device-idle-service'
 import { iconService } from '../../../../service/icon-service'
@@ -93,6 +91,12 @@ import {
 import { AppProviderSourceScanner } from './app-provider-source-scanner'
 import { AppIndexedSourceRecordMapper } from './services/app-index-record-sync-service'
 import { AppIndexMaintenanceService } from './services/app-index-maintenance-service'
+import {
+  APP_INDEX_PERSISTENCE_LABELS,
+  SqliteAppIndexPersistenceService,
+  type AppCatalogMetadataUpdate,
+  type AppIndexPersistencePort
+} from './services/app-index-persistence-service'
 import { AppManagedEntryService } from './services/app-managed-entry-service'
 // Leaf modules: they reach the database, the launcher and the active-app service only, never back
 // into search-core, so they do not re-enter the module cycle documented above. The three stores
@@ -116,7 +120,6 @@ import {
   APP_IDENTITY_KIND_EXTENSION_KEY,
   APP_LAUNCH_KIND_EXTENSION_KEY,
   APP_LAUNCH_TARGET_EXTENSION_KEY,
-  buildManagedEntryExtensions,
   isAppEntryEnabledExtensionMap,
   isManagedEntryExtensionMap,
   normalizeAppDisplayNameQuality,
@@ -125,8 +128,7 @@ import {
   resolveAppItemId,
   resolveAppItemIds,
   shouldScanMdlsDisplayName,
-  syncScannedAppExtensions,
-  upsertAppExtensions
+  syncScannedAppExtensions
 } from './app-index-metadata'
 import { resolveExistingVersionedAppIconCachePath } from './app-icon-cache'
 import { diagnoseAppSearch, reindexAppSearchTarget } from './app-provider-diagnostics'
@@ -174,8 +176,6 @@ type DbAppWithExtensions = DbAppRecord & { extensions: Record<string, string | n
  * keystroke goes back to the three SQL lookups on the read worker shared with the file provider.
  */
 const APP_SEARCH_MEMORY_PATH_ENABLED = true
-type AppFileMutationDb = Pick<CoreDatabase, 'insert' | 'update' | 'delete'>
-type AppDbBatchItem = Parameters<CoreDatabase['batch']>[0][number]
 type AppIndexSyncStats = {
   added: number
   changed: number
@@ -302,8 +302,6 @@ const DEFAULT_APP_INDEX_SETTINGS: AppIndexSettings = {
   fullSyncPersistRetry: 3
 }
 const APP_PROVIDER_SHUTDOWN_DRAIN_TIMEOUT_MS = 30_000
-const APP_ADDITION_COMMIT_CHUNK_SIZE = 50
-const EMPTY_APP_EXTENSION_MAP: Readonly<Record<string, string | null>> = {}
 
 interface PendingDeletionEntry {
   id: number
@@ -324,15 +322,6 @@ interface AppResolutionDeadLetterEntry {
   managedEntry: boolean
   sweeps: number
   lastError: string
-}
-
-interface ScannedAppMetadataUpdate {
-  fileId: number
-  app: ScannedAppInfo
-  existingDisplayName: string | null
-  existingDisplayNameQuality?: ScannedAppInfo['displayNameQuality']
-  existingExtensions: Record<string, string | null>
-  existingName?: string
 }
 
 class AppProvider implements ISearchProvider<ProviderContext> {
@@ -396,8 +385,14 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     getAliases: (app) => this._getAliasesForApp(app),
     resolveToolSourceIds: (app) => this.resolveScannedAppToolSourceIds(app)
   })
+  private readonly persistence: AppIndexPersistencePort = new SqliteAppIndexPersistenceService({
+    getDbUtils: () => this.dbUtils,
+    syncScannedAppExtensions: (fileId, app, writer, existingExtensions, options) =>
+      this.syncScannedAppExtensions(fileId, app, writer, existingExtensions, options)
+  })
   private readonly userAliases = new AppUserAliasService({
     getDbUtils: () => this.dbUtils,
+    setConfigValue: (key, value, options) => this.persistence.setConfigValue(key, value, options),
     onChanged: () => this.searchCatalog.scheduleReload('user-aliases')
   })
   /**
@@ -426,6 +421,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
    */
   public readonly entryActions = new AppManagedEntryActionsService({
     getDbUtils: () => this.dbUtils,
+    setConfigValue: (key, value, options) => this.persistence.setConfigValue(key, value, options),
     listEntries: async () => await this.listManagedEntries(),
     aliases: this.userAliases,
     mapDbAppToScannedInfo: (app) => this._mapDbAppToScannedInfo(app),
@@ -437,6 +433,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
   })
   private readonly managedEntries = new AppManagedEntryService({
     getDbUtils: () => this.dbUtils,
+    persistence: this.persistence,
     fetchExtensions: (apps) => this.fetchExtensionsForFiles(apps),
     mapDbAppToScannedInfo: (app) => this._mapDbAppToScannedInfo(app),
     toExtensionMap: (records) => this.toExtensionMap(records),
@@ -465,170 +462,33 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     logApp('Initializing AppProvider service', LogStyle.info)
   }
 
-  private async runDbMutation<T>(
-    label: string,
-    operation: () => Promise<T>,
-    priority: DbWritePriority = 'background'
-  ): Promise<T> {
-    // Busy retry is scheduler-owned (delayed re-enqueue); no inner withSqliteRetry.
-    return await scheduleDbWrite(label, operation, { priority, dropPolicy: 'none' })
-  }
-
-  private async runAppTransaction<T>(
-    db: CoreDatabase,
-    operation: (
-      writer: AppFileMutationDb,
-      extensionWriter: AppFileWriteDb | undefined
-    ) => Promise<T>
-  ): Promise<T> {
-    if (typeof db.transaction === 'function') {
-      return await db.transaction(async (transaction) =>
-        operation(
-          transaction as unknown as AppFileMutationDb,
-          transaction as unknown as AppFileWriteDb
-        )
-      )
-    }
-    return await operation(db, undefined)
-  }
-
-  private async executeAppBatch(db: CoreDatabase, queries: AppDbBatchItem[]): Promise<void> {
-    const firstQuery = queries[0]
-    if (!firstQuery) return
-    const batch: [AppDbBatchItem, ...AppDbBatchItem[]] = [firstQuery, ...queries.slice(1)]
-    await db.batch(batch)
-  }
-
   private async persistScannedAppAdditions(
     label: string,
     apps: readonly ScannedAppInfo[],
     signal?: AbortSignal
   ): Promise<void> {
-    if (apps.length === 0 || !this.dbUtils) return
-    const db = this.dbUtils.getDb()
-
-    // One transaction for the whole backfill keeps the WAL writer lock for its full duration and
-    // starves every other writer, so commit per chunk and hand the lock back in between. Each row is
-    // an upsert keyed by the unique `files.path`, so a chunk that fails leaves the already committed
-    // apps intact and the next backfill diffs the DB against the scan and re-adds what is missing.
-    for (let offset = 0; offset < apps.length; offset += APP_ADDITION_COMMIT_CHUNK_SIZE) {
-      signal?.throwIfAborted()
-      const chunk = apps.slice(offset, offset + APP_ADDITION_COMMIT_CHUNK_SIZE)
-
-      await this.runDbMutation(label, async () => {
-        await this.runAppTransaction(db, async (tx, extensionWriter) => {
-          for (const appInfo of chunk) {
-            signal?.throwIfAborted()
-            if (!appInfo) continue
-            const [insertedFile] = await tx
-              .insert(filesSchema)
-              .values({
-                path: appInfo.path,
-                name: appInfo.name,
-                displayName: resolveScannedDisplayName(appInfo),
-                type: 'app' as const,
-                mtime: appInfo.lastModified,
-                ctime: new Date()
-              })
-              .onConflictDoUpdate({
-                target: filesSchema.path,
-                set: {
-                  name: sql`excluded.name`,
-                  displayName: sql`excluded.display_name`,
-                  mtime: sql`excluded.mtime`
-                }
-              })
-              .returning()
-
-            if (insertedFile) {
-              // The upsert above turns into an UPDATE for a path already indexed, so neither the
-              // row nor this empty map says whether the app is new here. The install time therefore
-              // relies on the write refusing to overwrite (see `insertMissingAppExtensions`), and
-              // this path never falls back to "now".
-              await this.syncScannedAppExtensions(
-                insertedFile.id,
-                appInfo,
-                extensionWriter,
-                EMPTY_APP_EXTENSION_MAP
-              )
-            }
-          }
-        })
-      })
-
-      logApp(
-        `Processed ${chalk.cyan(offset + chunk.length)}/${chalk.cyan(apps.length)} app additions`,
-        LogStyle.info
-      )
-    }
-  }
-
-  private buildScannedAppUpdateData(
-    update: ScannedAppMetadataUpdate
-  ): Partial<typeof filesSchema.$inferInsert> {
-    const { app: appInfo, existingDisplayName, existingDisplayNameQuality } = update
-    const updateData: Partial<typeof filesSchema.$inferInsert> = {
-      path: appInfo.path,
-      mtime: appInfo.lastModified
-    }
-
-    if (update.existingName !== undefined) {
-      updateData.name = isProbablyCorruptedDisplayName(appInfo.name)
-        ? update.existingName
-        : appInfo.name
-    }
-
-    const nextDisplayName = normalizeDisplayName(resolveScannedDisplayName(appInfo))
-    if (
-      shouldUpdateDisplayName(existingDisplayName, nextDisplayName, {
-        currentQuality: existingDisplayNameQuality,
-        incomingQuality: appInfo.displayNameQuality
-      })
-    ) {
-      updateData.displayName = nextDisplayName
-    }
-    return updateData
+    await this.persistence.upsertScannedAppAdditions(label, apps, {
+      signal,
+      onChunkProcessed: (processed, total) => {
+        logApp(
+          `Processed ${chalk.cyan(processed)}/${chalk.cyan(total)} app additions`,
+          LogStyle.info
+        )
+      }
+    })
   }
 
   private async persistScannedAppMetadataUpdates(
     label: string,
-    updates: readonly ScannedAppMetadataUpdate[],
+    updates: readonly AppCatalogMetadataUpdate[],
     signal?: AbortSignal
   ): Promise<void> {
-    if (updates.length === 0 || !this.dbUtils) return
-    const db = this.dbUtils.getDb()
-
-    // Reuse one LibSQL transaction per bounded chunk. Starting one transaction per app retains a
-    // local database connection until native cleanup runs, while one unbounded transaction holds
-    // the WAL writer lock for too long during large rescans.
-    for (let offset = 0; offset < updates.length; offset += APP_ADDITION_COMMIT_CHUNK_SIZE) {
-      signal?.throwIfAborted()
-      const chunk = updates.slice(offset, offset + APP_ADDITION_COMMIT_CHUNK_SIZE)
-
-      await this.runDbMutation(label, async () => {
-        await this.runAppTransaction(db, async (tx, extensionWriter) => {
-          for (const update of chunk) {
-            signal?.throwIfAborted()
-            const { fileId, app: appInfo } = update
-            await tx
-              .update(filesSchema)
-              .set(this.buildScannedAppUpdateData(update))
-              .where(eq(filesSchema.id, fileId))
-            await this.syncScannedAppExtensions(
-              fileId,
-              appInfo,
-              extensionWriter,
-              update.existingExtensions
-            )
-          }
-        })
-      })
-
-      logApp(
-        `Processed ${chalk.cyan(offset + chunk.length)}/${chalk.cyan(updates.length)} app updates`,
-        LogStyle.info
-      )
-    }
+    await this.persistence.updateScannedAppMetadata(label, updates, {
+      signal,
+      onChunkProcessed: (processed, total) => {
+        logApp(`Processed ${chalk.cyan(processed)}/${chalk.cyan(total)} app updates`, LogStyle.info)
+      }
+    })
   }
 
   public setIndexedSourceRuntimeDelegate(delegate: AppIndexedSourceRuntimeDelegate | null): void {
@@ -1414,48 +1274,9 @@ class AppProvider implements ISearchProvider<ProviderContext> {
 
     if (iconUpserts.length === 0 && staleIconFileIds.length === 0) return
 
-    await this.runDbMutation('app-provider.icon-pointer-repair', async () => {
-      const db = this.dbUtils!.getDb()
-      if (typeof db.batch !== 'function') {
-        await this.runAppTransaction(db, async (tx, extensionWriter) => {
-          const writer = extensionWriter ?? tx
-          await upsertAppExtensions(writer, this.dbUtils!, iconUpserts)
-          if (staleIconFileIds.length > 0) {
-            await writer
-              .delete(fileExtensions)
-              .where(
-                and(
-                  eq(fileExtensions.key, 'icon'),
-                  inArray(fileExtensions.fileId, staleIconFileIds)
-                )
-              )
-          }
-        })
-        return
-      }
-
-      const queries: AppDbBatchItem[] = []
-      if (iconUpserts.length > 0) {
-        queries.push(
-          db
-            .insert(fileExtensions)
-            .values(iconUpserts)
-            .onConflictDoUpdate({
-              target: [fileExtensions.fileId, fileExtensions.key],
-              set: { value: sql`excluded.value` }
-            })
-        )
-      }
-      if (staleIconFileIds.length > 0) {
-        queries.push(
-          db
-            .delete(fileExtensions)
-            .where(
-              and(eq(fileExtensions.key, 'icon'), inArray(fileExtensions.fileId, staleIconFileIds))
-            )
-        )
-      }
-      await this.executeAppBatch(db, queries)
+    await this.persistence.repairIconPointers({
+      upserts: iconUpserts,
+      staleIconFileIds
     })
 
     logApp(
@@ -1469,41 +1290,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
   private async persistHydratedAppIcons(
     entries: ReadonlyArray<{ appInfo: ScannedAppInfo; icon: string }>
   ): Promise<Set<string>> {
-    if (!this.dbUtils || entries.length === 0) return new Set()
-
-    const entriesByPath = new Map(entries.map((entry) => [entry.appInfo.path, entry]))
-    const rows = await this.dbUtils
-      .getDb()
-      .select({ id: filesSchema.id, path: filesSchema.path })
-      .from(filesSchema)
-      .where(inArray(filesSchema.path, [...entriesByPath.keys()]))
-    const extensions = rows.flatMap((row) => {
-      const entry = entriesByPath.get(row.path)
-      return entry ? [{ fileId: row.id, key: 'icon', value: entry.icon }] : []
-    })
-    if (extensions.length === 0) return new Set()
-
-    await this.runDbMutation('app-provider.icon-hydrate-batch', async () => {
-      const db = this.dbUtils!.getDb()
-      if (typeof db.batch !== 'function') {
-        await this.runAppTransaction(db, async (tx, extensionWriter) => {
-          await upsertAppExtensions(extensionWriter ?? tx, this.dbUtils!, extensions)
-        })
-        return
-      }
-
-      await db.batch([
-        db
-          .insert(fileExtensions)
-          .values(extensions)
-          .onConflictDoUpdate({
-            target: [fileExtensions.fileId, fileExtensions.key],
-            set: { value: sql`excluded.value` }
-          })
-      ])
-    })
-
-    return new Set(rows.map((row) => row.path))
+    return await this.persistence.persistHydratedIcons(entries)
   }
 
   private scheduleAppIconHydration(scannedApps: ScannedAppInfo[]): void {
@@ -2812,13 +2599,11 @@ class AppProvider implements ISearchProvider<ProviderContext> {
       LogStyle.info
     )
 
-    const db = this.dbUtils!.getDb()
-
     if (toAdd.length > 0) {
       logApp(`Adding ${chalk.cyan(toAdd.length)} new apps...`, LogStyle.process)
       const addStartTime = startTiming()
 
-      await this.persistScannedAppAdditions('app-provider.batch-add', toAdd)
+      await this.persistScannedAppAdditions(APP_INDEX_PERSISTENCE_LABELS.batchAdd, toAdd)
 
       logAppDuration('AddApps', addStartTime, {
         label: 'New apps added',
@@ -2832,7 +2617,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
       logApp(`Updating ${chalk.cyan(toUpdate.length)} apps...`, LogStyle.process)
       const updateStartTime = startTiming()
 
-      await this.persistScannedAppMetadataUpdates('app-provider.batch-update', toUpdate)
+      await this.persistScannedAppMetadataUpdates(APP_INDEX_PERSISTENCE_LABELS.batchUpdate, toUpdate)
 
       logAppDuration('UpdateApps', updateStartTime, {
         label: 'Apps updated',
@@ -2846,12 +2631,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
       logApp(`Deleting ${chalk.cyan(toDeleteIds.length)} apps...`, LogStyle.process)
 
       const deleteStart = startTiming()
-      await this.runDbMutation('app-provider.batch-delete', async () => {
-        await this.runAppTransaction(db, async (tx) => {
-          await tx.delete(filesSchema).where(inArray(filesSchema.id, toDeleteIds))
-          await tx.delete(fileExtensions).where(inArray(fileExtensions.fileId, toDeleteIds))
-        })
-      })
+      await this.persistence.deleteAppRecords(APP_INDEX_PERSISTENCE_LABELS.batchDelete, toDeleteIds)
 
       logAppDuration('DeleteApps', deleteStart, {
         label: 'Apps deleted successfully',
@@ -2922,107 +2702,27 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     options: { managedEntry?: boolean; discovery?: AppDiscoveryKind } = {}
   ): Promise<'added' | 'updated'> {
     const existingFile = await this.dbUtils!.getFileByPath(appInfo.path)
-    const db = this.dbUtils!.getDb()
-
     if (existingFile) {
       logApp(`Updating existing app: ${chalk.cyan(appInfo.name)}`, LogStyle.process)
       const existingExtensions = this.toExtensionMap(
         await this.dbUtils!.getFileExtensions(existingFile.id)
       )
-
-      const updateData: Partial<typeof filesSchema.$inferInsert> = {
-        name: isProbablyCorruptedDisplayName(appInfo.name) ? existingFile.name : appInfo.name,
-        mtime: appInfo.lastModified,
-        lastIndexedAt: new Date()
-      }
-
-      const normalizedDisplayName = normalizeDisplayName(resolveScannedDisplayName(appInfo))
-      if (
-        shouldUpdateDisplayName(existingFile.displayName, normalizedDisplayName, {
-          currentQuality: normalizeAppDisplayNameQuality(
-            existingExtensions[APP_DISPLAY_NAME_QUALITY_EXTENSION_KEY]
-          ),
-          incomingQuality: appInfo.displayNameQuality
-        })
-      ) {
-        updateData.displayName = normalizedDisplayName
-      }
-
-      await this.runDbMutation(
-        'app-provider.entry-update',
-        async () => {
-          await this.runAppTransaction(db, async (tx, extensionWriter) => {
-            await tx.update(filesSchema).set(updateData).where(eq(filesSchema.id, existingFile.id))
-            if (options.managedEntry === true) {
-              await upsertAppExtensions(
-                extensionWriter,
-                this.dbUtils!,
-                buildManagedEntryExtensions(existingFile.id, appInfo, true)
-              )
-            } else {
-              await this.syncScannedAppExtensions(
-                existingFile.id,
-                appInfo,
-                extensionWriter,
-                existingExtensions,
-                { discovery: options.discovery, insertedRow: false }
-              )
-            }
-          })
-        },
-        options.managedEntry === true ? 'interactive' : 'background'
-      )
-
+      await this.persistence.upsertAppEntry(appInfo, {
+        managedEntry: options.managedEntry,
+        discovery: options.discovery,
+        existingFile,
+        existingExtensions
+      })
       logApp(`App ${chalk.cyan(appInfo.name)} updated successfully`, LogStyle.success)
       return 'updated'
     }
 
     logApp(`Adding new app: ${chalk.cyan(appInfo.name)}`, LogStyle.process)
-
-    const insertedFile = await this.runDbMutation(
-      'app-provider.entry-add',
-      async () => {
-        return await this.runAppTransaction(db, async (tx, extensionWriter) => {
-          const [inserted] = await tx
-            .insert(filesSchema)
-            .values({
-              path: appInfo.path,
-              name: appInfo.name,
-              displayName: resolveScannedDisplayName(appInfo),
-              type: 'app' as const,
-              mtime: appInfo.lastModified,
-              ctime: new Date(),
-              lastIndexedAt: new Date()
-            })
-            .returning()
-
-          if (inserted) {
-            if (options.managedEntry === true) {
-              await upsertAppExtensions(
-                extensionWriter,
-                this.dbUtils!,
-                buildManagedEntryExtensions(inserted.id, appInfo, true)
-              )
-            } else {
-              await this.syncScannedAppExtensions(
-                inserted.id,
-                appInfo,
-                extensionWriter,
-                EMPTY_APP_EXTENSION_MAP,
-                { discovery: options.discovery, insertedRow: true }
-              )
-            }
-          }
-          return inserted
-        })
-      },
-      options.managedEntry === true ? 'interactive' : 'background'
-    )
-
-    if (insertedFile) {
-      logApp(`New app ${chalk.cyan(appInfo.name)} added successfully`, LogStyle.success)
-    }
-
+    await this.persistence.upsertAppEntry(appInfo, {
+      managedEntry: options.managedEntry,
+      discovery: options.discovery
+    })
+    logApp(`New app ${chalk.cyan(appInfo.name)} added successfully`, LogStyle.success)
     return 'added'
   }
 
@@ -3367,12 +3067,9 @@ class AppProvider implements ISearchProvider<ProviderContext> {
         ? resolveAppItemIds(this._mapDbAppToScannedInfo(storedApp))
         : resolveAppItemIds({ path: fileToDelete.path })
 
-      await this.runDbMutation('app-provider.realtime-delete', async () => {
-        await this.runAppTransaction(this.dbUtils!.getDb(), async (tx) => {
-          await tx.delete(filesSchema).where(eq(filesSchema.id, fileToDelete.id))
-          await tx.delete(fileExtensions).where(eq(fileExtensions.fileId, fileToDelete.id))
-        })
-      })
+      await this.persistence.deleteAppRecords(APP_INDEX_PERSISTENCE_LABELS.realtimeDelete, [
+        fileToDelete.id
+      ])
 
       logApp(`App deleted from database: ${chalk.cyan(appPath)}`, LogStyle.success)
       return itemIds
@@ -4050,15 +3747,10 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     const appIds = this.partitionDbApps(appsWithExtensions).scannedApps.map((row) => row.id)
 
     if (appIds.length > 0) {
-      await this.runDbMutation(
-        'app-provider.manual-rebuild-clear',
-        async () => {
-          await this.runAppTransaction(db, async (tx) => {
-            await tx.delete(fileExtensions).where(inArray(fileExtensions.fileId, appIds))
-            await tx.delete(filesSchema).where(inArray(filesSchema.id, appIds))
-          })
-        },
-        'interactive'
+      await this.persistence.deleteAppRecords(
+        APP_INDEX_PERSISTENCE_LABELS.manualRebuildClear,
+        appIds,
+        { priority: 'interactive' }
       )
     }
 
@@ -4098,15 +3790,8 @@ class AppProvider implements ISearchProvider<ProviderContext> {
   private async _setConfigValue(key: string, value: string): Promise<boolean> {
     if (!this.dbUtils) return false
 
-    const db = this.dbUtils.getDb()
     try {
-      await scheduleDbWrite(`app-provider.config.${key}`, () =>
-        db.insert(configSchema).values({ key, value }).onConflictDoUpdate({
-          target: configSchema.key,
-          set: { value }
-        })
-      )
-      return true
+      return await this.persistence.setConfigValue(key, value)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       logApp(`Failed to persist config ${key}: ${message}`, LogStyle.warning)
@@ -4334,7 +4019,6 @@ class AppProvider implements ISearchProvider<ProviderContext> {
       appsWithDisplayName
     )
     const t3 = performance.now()
-    const db = dbUtils.getDb()
 
     const updatedKeys = new Set(updatedApps.map((app) => this.resolveScannedAppKey(app)))
     const metadataOnlyApps =
@@ -4388,19 +4072,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
           `Deleting ${chalk.yellow(deletedIds.length)} missing apps from database`,
           LogStyle.process
         )
-        await this.runDbMutation('app-provider.mdls-delete', async () => {
-          if (typeof db.batch === 'function') {
-            await this.executeAppBatch(db, [
-              db.delete(fileExtensions).where(inArray(fileExtensions.fileId, deletedIds)),
-              db.delete(filesSchema).where(inArray(filesSchema.id, deletedIds))
-            ])
-            return
-          }
-          await this.runAppTransaction(db, async (tx) => {
-            await tx.delete(fileExtensions).where(inArray(fileExtensions.fileId, deletedIds))
-            await tx.delete(filesSchema).where(inArray(filesSchema.id, deletedIds))
-          })
-        })
+        await this.persistence.deleteAppRecords(APP_INDEX_PERSISTENCE_LABELS.mdlsDelete, deletedIds)
         logApp(`Deleted ${chalk.green(deletedIds.length)} missing apps`, LogStyle.success)
       }
     }

@@ -1,6 +1,11 @@
 import type { LibSQLDatabase } from 'drizzle-orm/libsql'
 import { and, desc, eq, gt, gte, inArray, like, lte, notInArray, sql } from 'drizzle-orm'
-import { resolveCurrentAuxDb, scheduleAuxWrite, scheduleDbWrite } from './db-write'
+import {
+  resolveCurrentAuxDb,
+  scheduleAuxWrite,
+  scheduleDbWrite,
+  type ScheduleOptions
+} from './db-write'
 
 /**
  * Largest number of keys to put in one composite-key lookup.
@@ -257,17 +262,25 @@ function createDbUtilsInternal(
 ) {
   // When the search split is enabled, the file-index tables live in
   // search-index.db: reads come from the worker's file (searchDb) and writes are
-  // forwarded to the worker — its sole writer — via execWrite. Off → everything
-  // on the primary db, byte-identical to before. See issue #295.
+  // forwarded to the worker — its sole writer — via execWrite. Off → writes route
+  // through the primary single-writer scheduler (`scheduleDbWrite`, reentrant when
+  // a caller already holds a scheduled write slot) so rollback never leaks
+  // policy-free direct writes onto `database.db`. See issue #295.
   const readDb = split?.enabled ? split.searchDb : db
-  const runWrite = async (query: {
-    toSQL: () => { sql: string; params: unknown[] }
-  }): Promise<unknown> => {
+  const runWrite = async (
+    label: string,
+    queryFactory: () => { toSQL: () => { sql: string; params: unknown[] } },
+    options?: ScheduleOptions
+  ): Promise<unknown> => {
     if (split?.enabled) {
-      const compiled = query.toSQL()
+      const compiled = queryFactory().toSQL()
       return await split.writer.execWrite([{ sql: compiled.sql, args: compiled.params }], 'single')
     }
-    return await (query as unknown as Promise<unknown>)
+    return await scheduleDbWrite(
+      label,
+      async () => await (queryFactory() as unknown as Promise<unknown>),
+      options
+    )
   }
 
   return {
@@ -297,13 +310,13 @@ function createDbUtilsInternal(
 
     // Files
     async addFile(file: typeof schema.files.$inferInsert) {
-      return runWrite(db.insert(schema.files).values(file).returning())
+      return runWrite('db-utils.files.add', () => db.insert(schema.files).values(file).returning())
     },
     async getFileByPath(path: string) {
       return readDb.select().from(schema.files).where(eq(schema.files.path, path)).get()
     },
     async updateFile(path: string, data: Partial<typeof schema.files.$inferInsert>) {
-      return runWrite(
+      return runWrite('db-utils.files.update', () =>
         db.update(schema.files).set(data).where(eq(schema.files.path, path)).returning()
       )
     },
@@ -367,12 +380,14 @@ function createDbUtilsInternal(
       return readDb.select().from(schema.files).where(inArray(schema.files.id, fileIds))
     },
     async clearFilesByType(type: string) {
-      return runWrite(db.delete(schema.files).where(eq(schema.files.type, type)))
+      return runWrite('db-utils.files.clear-by-type', () =>
+        db.delete(schema.files).where(eq(schema.files.type, type))
+      )
     },
 
     // File Extensions
     async addFileExtension(fileId: number, key: string, value: string) {
-      return runWrite(
+      return runWrite('db-utils.file-extensions.upsert', () =>
         db
           .insert(schema.fileExtensions)
           .values({ fileId, key, value })
@@ -384,7 +399,7 @@ function createDbUtilsInternal(
     },
     async addFileExtensions(extensions: { fileId: number; key: string; value: string }[]) {
       if (extensions.length === 0) return
-      return runWrite(
+      return runWrite('db-utils.file-extensions.upsert', () =>
         db
           .insert(schema.fileExtensions)
           .values(extensions)
@@ -436,7 +451,7 @@ function createDbUtilsInternal(
       previousValue: string,
       iconPath: string
     ): Promise<boolean> {
-      const result = await runWrite(
+      const result = await runWrite('db-utils.file-extensions.replace-icon', () =>
         db
           .update(schema.fileExtensions)
           .set({ value: iconPath })
@@ -497,7 +512,7 @@ function createDbUtilsInternal(
      */
     async removeFileExtensions(fileId: number, keys: string[]) {
       if (keys.length === 0) return
-      return runWrite(
+      return runWrite('db-utils.file-extensions.remove', () =>
         db
           .delete(schema.fileExtensions)
           .where(
@@ -515,7 +530,7 @@ function createDbUtilsInternal(
         updatedAt: data.updatedAt ?? new Date()
       }
 
-      return runWrite(
+      return runWrite('db-utils.file-index-progress.set', () =>
         db
           .insert(schema.fileIndexProgress)
           .values({ fileId, ...updatePayload })
@@ -543,7 +558,7 @@ function createDbUtilsInternal(
       )
       if (uniqueIds.length === 0) return
       for (const chunk of chunkKeys(uniqueIds)) {
-        await runWrite(
+        await runWrite('db-utils.file-index-progress.mark-pending', () =>
           db
             .update(schema.fileIndexProgress)
             .set({ status: 'pending', progress: 0, lastError: null, updatedAt })
@@ -610,7 +625,9 @@ function createDbUtilsInternal(
 
     // Embeddings
     async addEmbedding(embedding: typeof schema.embeddings.$inferInsert) {
-      return runWrite(db.insert(schema.embeddings).values(embedding).returning())
+      return runWrite('db-utils.embeddings.add', () =>
+        db.insert(schema.embeddings).values(embedding).returning()
+      )
     },
 
     // Usage Logs

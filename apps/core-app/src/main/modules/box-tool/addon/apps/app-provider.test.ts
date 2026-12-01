@@ -29,6 +29,7 @@ import {
   resetAppRuntimeDelegateMocks,
   resolvePreviousAppContextMock,
   runMdlsUpdateScanMock,
+  scheduleDbWriteMock,
   searchRecordExecuteMock,
   upsertExtensionRows,
   withPlatform,
@@ -2060,17 +2061,26 @@ describe('appProvider rebuild maintenance', () => {
 
     const db = {
       insert: vi.fn((table: unknown) => {
-        expect(table).toBe(files)
+        if (table === files) {
+          return {
+            values: vi.fn((payload: TestFilePayload) => ({
+              returning: vi.fn(async () => {
+                const row = {
+                  id: nextId++,
+                  ...payload,
+                  displayName: payload.displayName ?? null
+                }
+                fileRows.push(row)
+                return [row]
+              })
+            }))
+          }
+        }
+        expect(table).toBe(fileExtensions)
         return {
-          values: vi.fn((payload: TestFilePayload) => ({
-            returning: vi.fn(async () => {
-              const row = {
-                id: nextId++,
-                ...payload,
-                displayName: payload.displayName ?? null
-              }
-              fileRows.push(row)
-              return [row]
+          values: vi.fn((rows: Array<{ fileId: number; key: string; value: string }>) => ({
+            onConflictDoUpdate: vi.fn(async () => {
+              upsertExtensionRows(extensionRows, rows)
             })
           }))
         }
@@ -2089,34 +2099,40 @@ describe('appProvider rebuild maintenance', () => {
           }))
         }
       }),
+      delete: vi.fn((table: unknown) => ({
+        where: vi.fn(async (_predicate: unknown) => {
+          const managedFileId = fileRows.find((row) => row.path === scriptPath)?.id ?? -1
+          if (table === fileExtensions) {
+            for (let index = extensionRows.length - 1; index >= 0; index -= 1) {
+              if (extensionRows[index]?.fileId === managedFileId) {
+                extensionRows.splice(index, 1)
+              }
+            }
+          }
+          if (table === files) {
+            fileRows = fileRows.filter((row) => row.id !== managedFileId)
+          }
+        })
+      })),
       transaction: vi.fn(
         async (
           callback: (tx: {
-            delete: (table: unknown) => { where: (predicate: unknown) => Promise<void> }
-          }) => Promise<void>
+            insert: typeof db.insert
+            update: typeof db.update
+            delete: typeof db.delete
+          }) => Promise<unknown>
         ) => {
-          const managedFileId = fileRows.find((row) => row.path === scriptPath)?.id ?? -1
-          const tx = {
-            delete: vi.fn((table: unknown) => ({
-              where: vi.fn(async (_predicate: unknown) => {
-                if (table === fileExtensions) {
-                  for (let index = extensionRows.length - 1; index >= 0; index -= 1) {
-                    if (extensionRows[index]?.fileId === managedFileId) {
-                      extensionRows.splice(index, 1)
-                    }
-                  }
-                }
-                if (table === files) {
-                  fileRows = fileRows.filter((row) => row.id !== managedFileId)
-                }
-              })
-            }))
-          }
-          await callback(tx)
+          return await callback({
+            insert: db.insert,
+            update: db.update,
+            delete: db.delete
+          })
         }
       )
     }
 
+    const addFileExtensionsMock = vi.fn()
+    const addFileExtensionMock = vi.fn()
     privateProvider.dbUtils = {
       getDb: () => db,
       getFileByPath: vi.fn(async (value: string) => fileRows.find((row) => row.path === value)),
@@ -2125,14 +2141,8 @@ describe('appProvider rebuild maintenance', () => {
           .filter((row) => row.fileId === fileId)
           .map((row) => ({ ...row, value: row.value }))
       ),
-      addFileExtensions: vi.fn(
-        async (rows: Array<{ fileId: number; key: string; value: string }>) => {
-          upsertExtensionRows(extensionRows, rows)
-        }
-      ),
-      addFileExtension: vi.fn(async (fileId: number, key: string, value: string) => {
-        upsertExtensionRows(extensionRows, [{ fileId, key, value }])
-      })
+      addFileExtensions: addFileExtensionsMock,
+      addFileExtension: addFileExtensionMock
     }
     const added = await appProvider.upsertManagedEntry({
       path: scriptPath,
@@ -2159,6 +2169,8 @@ describe('appProvider rebuild maintenance', () => {
         { fileId: 1, key: 'launchTarget', value: scriptPath }
       ])
     )
+    expect(addFileExtensionsMock).not.toHaveBeenCalled()
+    expect(addFileExtensionMock).not.toHaveBeenCalled()
     expect(appRuntimeApplyDeltaMock).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceId: 'app-provider',
@@ -2178,6 +2190,12 @@ describe('appProvider rebuild maintenance', () => {
         enabled: false
       }
     })
+    expect(addFileExtensionMock).not.toHaveBeenCalled()
+    expect(scheduleDbWriteMock).toHaveBeenCalledWith(
+      'app-managed-entry.set-enabled',
+      expect.any(Function),
+      expect.objectContaining({ priority: 'interactive', dropPolicy: 'none' })
+    )
     expect(appRuntimeApplyDeltaMock).toHaveBeenLastCalledWith({
       sourceId: 'app-provider',
       action: 'delete',
@@ -2299,10 +2317,29 @@ describe('appProvider rebuild maintenance', () => {
       { fileId: 7, key: 'launchKind', value: 'path' },
       { fileId: 7, key: 'launchTarget', value: scannedPath }
     ]
-    const addFileExtensionMock = vi.fn(async (fileId: number, key: string, value: string) => {
-      upsertExtensionRows(extensionRows, [{ fileId, key, value }])
+    const { fileExtensions } = await import('../../../../db/schema')
+    const insertMock = vi.fn((table: unknown) => {
+      expect(table).toBe(fileExtensions)
+      return {
+        values: vi.fn((rows: Array<{ fileId: number; key: string; value: string }>) => ({
+          onConflictDoUpdate: vi.fn(async () => {
+            upsertExtensionRows(extensionRows, rows)
+          })
+        }))
+      }
     })
-    const getDbMock = vi.fn()
+    const deleteMock = vi.fn()
+    const transactionMock = vi.fn(
+      async (callback: (tx: { insert: typeof insertMock; delete: typeof deleteMock }) => Promise<void>) => {
+        await callback({ insert: insertMock, delete: deleteMock })
+      }
+    )
+    const addFileExtensionMock = vi.fn()
+    const getDbMock = vi.fn(() => ({
+      insert: insertMock,
+      delete: deleteMock,
+      transaction: transactionMock
+    }))
 
     privateProvider.dbUtils = {
       getDb: getDbMock,
@@ -2326,7 +2363,15 @@ describe('appProvider rebuild maintenance', () => {
         removable: false
       }
     })
-    expect(addFileExtensionMock).toHaveBeenCalledWith(7, 'entryEnabled', '0')
+    expect(addFileExtensionMock).not.toHaveBeenCalled()
+    expect(extensionRows).toEqual(
+      expect.arrayContaining([{ fileId: 7, key: 'entryEnabled', value: '0' }])
+    )
+    expect(scheduleDbWriteMock).toHaveBeenCalledWith(
+      'app-managed-entry.set-enabled',
+      expect.any(Function),
+      expect.objectContaining({ priority: 'interactive', dropPolicy: 'none' })
+    )
     expect(appRuntimeApplyDeltaMock.mock.calls.map(([delta]) => delta)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -2350,6 +2395,7 @@ describe('appProvider rebuild maintenance', () => {
       ])
     )
 
+    getDbMock.mockClear()
     const removed = await appProvider.removeManagedEntry(scannedPath)
 
     expect(removed).toEqual({
@@ -2358,6 +2404,7 @@ describe('appProvider rebuild maintenance', () => {
       reason: 'not-user-managed'
     })
     expect(getDbMock).not.toHaveBeenCalled()
+    expect(deleteMock).not.toHaveBeenCalled()
   })
 
   it('records semantic alias catalog migration while deferring projection to runtime scans', async () => {
