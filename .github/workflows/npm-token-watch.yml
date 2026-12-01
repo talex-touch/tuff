@@ -36,7 +36,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # Opening, refreshing and closing all find the alert by this exact title.
-      ALERT_TITLE: "NPM_TOKEN is not usable — package publishes will fail"
+      # It names only what the check can see: `npm whoami` shows that the token
+      # authenticates, not that it may publish, and nothing short of a publish
+      # does. Closing the alert on authentication therefore matches its title.
+      ALERT_TITLE: "NPM_TOKEN does not authenticate with npm"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -117,9 +120,10 @@ jobs:
             fence='```'
             printf '%s\n%s\n%s\n\n' "${fence}" "${REASON}" "${fence}"
             cat <<'BODY'
-          Every package without an npm trusted publisher will fail at `npm publish` with
-          `E404 ... PUT` — npm's response for a scope the token cannot write to, rather
-          than a missing package. That is everything published by
+          Until the token authenticates again, every package without an npm trusted
+          publisher fails at `npm publish` with `E404 ... PUT` — npm's response for a
+          scope the token cannot write to, rather than a missing package. That is
+          everything published by
           `package-utils-publish.yml`, `package-tuff-intelligence-publish.yml`,
           `package-tuff-cli-publish.yml` and `plugin-npm-publish.yml` until each package
           is moved over. TuffEx (`package-tuffex-publish.yml`) publishes through trusted
@@ -132,7 +136,9 @@ jobs:
           re-run the failed runs; npm revokes 2FA-bypass publish tokens in January 2027,
           so that only buys time.
 
-          This issue closes itself after the next check that authenticates.
+          This issue closes itself after the next check that authenticates. The check
+          cannot see publish rights, so after replacing the token, re-run one failed
+          publish to confirm that it can write to `@talex-touch`.
           BODY
             printf '\nChecked by %s\n' "${RUN_URL}"
           } > "${RUNNER_TEMP}/npm-token-alert.md"
@@ -160,7 +166,7 @@ jobs:
             --jq '.[] | "\(.number)\t\(.title)"' |
             awk -F '\t' -v t="${ALERT_TITLE}" '$2 == t { print $1 }' |
             while read -r number; do
-              gh issue close "${number}" --comment "NPM_TOKEN authenticates again, so this alert is resolved. Checked by ${RUN_URL}"
+              gh issue close "${number}" --comment "NPM_TOKEN authenticates again, so this alert is resolved. That does not show it can publish: if a token-based publish still fails with E404 ... PUT, the token cannot write to the \`@talex-touch\` scope. Checked by ${RUN_URL}"
               echo "Closed #${number}."
             done
 
