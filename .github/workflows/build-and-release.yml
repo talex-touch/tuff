@@ -802,6 +802,7 @@ jobs:
             echo "No .AppImage to launch. The verification step above should already have failed."
             exit 1
           fi
+          APPIMAGE=$(realpath "$APPIMAGE")
           chmod +x "$APPIMAGE"
 
           # Extract the AppImage OUTSIDE the launch timeout. In v2.4.15-beta.13 running
@@ -867,7 +868,10 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: linux-launch-log-${{ github.run_id }}
-          path: /tmp/launch.log
+          path: |
+            /tmp/launch.log
+            /tmp/appimage-extract.log
+            /tmp/deb-launch.log
           if-no-files-found: ignore
 
       # The Linux half of this landed as #1736 and the reasoning is identical here: the verification
