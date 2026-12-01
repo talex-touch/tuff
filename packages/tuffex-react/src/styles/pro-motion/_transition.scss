@@ -1,0 +1,106 @@
+.tx-transition {
+  --tx-transition-duration: 180ms;
+  --tx-transition-easing: cubic-bezier(0.2, 0, 0, 1);
+}
+
+.tx-fade-enter-active,
+.tx-fade-leave-active {
+  transition: opacity var(--tx-transition-duration) var(--tx-transition-easing);
+}
+
+.tx-fade-enter-from,
+.tx-fade-leave-to {
+  opacity: 0;
+}
+
+.tx-slide-fade-enter-active,
+.tx-slide-fade-leave-active {
+  transition:
+    opacity var(--tx-transition-duration) var(--tx-transition-easing),
+    transform var(--tx-transition-duration) var(--tx-transition-easing);
+}
+
+.tx-slide-fade-enter-from,
+.tx-slide-fade-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.tx-rebound-enter-active {
+  transition:
+    opacity var(--tx-transition-duration) cubic-bezier(0.34, 1.56, 0.64, 1),
+    transform var(--tx-transition-duration) cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.tx-rebound-leave-active {
+  transition:
+    opacity var(--tx-transition-duration) var(--tx-transition-easing),
+    transform var(--tx-transition-duration) var(--tx-transition-easing);
+}
+
+.tx-rebound-enter-from,
+.tx-rebound-leave-to {
+  opacity: 0;
+  transform: scale(0.92);
+}
+
+.tx-blur-enter-active,
+.tx-blur-leave-active {
+  transition:
+    opacity var(--tx-transition-duration) var(--tx-transition-easing),
+    filter var(--tx-transition-duration) var(--tx-transition-easing);
+}
+
+.tx-blur-enter-from,
+.tx-blur-leave-to {
+  opacity: 0;
+  filter: blur(4px);
+}
+
+.tx-transition-smooth-size__outer {
+  box-sizing: border-box;
+  width: 100%;
+  overflow: hidden;
+}
+
+.tx-transition-smooth-size__outer.is-width {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.tx-transition-smooth-size__inner {
+  display: flow-root;
+}
+
+.tx-transition-smooth-size__outer.is-width > .tx-transition-smooth-size__inner {
+  width: max-content;
+}
+
+.tx-transition-push {
+  position: relative;
+  display: flow-root;
+}
+
+.tx-transition-push.is-pushing {
+  overflow: clip;
+}
+
+.tx-transition-push__page.is-leaving {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 100%;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-fade-enter-active,
+  .tx-fade-leave-active,
+  .tx-slide-fade-enter-active,
+  .tx-slide-fade-leave-active,
+  .tx-rebound-enter-active,
+  .tx-rebound-leave-active,
+  .tx-blur-enter-active,
+  .tx-blur-leave-active {
+    transition: none;
+  }
+}
