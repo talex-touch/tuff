@@ -197,6 +197,43 @@ describe('tuff vault thin CLI client', () => {
       reason: 'Deploy',
     })
 
+    // run with `-h` / `--help` AFTER `--` passes those flags to the child command instead of printing vault help
+    const psqlCap = createCaptureIo()
+    const psqlRes = await runVaultCommand(
+      [
+        'run',
+        '--with',
+        'PGPASSWORD=DB_PASS',
+        '--reason',
+        'query',
+        '--',
+        'psql',
+        '-h',
+        'prod.db',
+        '--help',
+      ],
+      { cwd: workDir, bridge: { url: bridge.url, token }, io: psqlCap.io },
+    )
+    expect(psqlRes.exitCode).toBe(0)
+    const runCalls = bridge.requests.filter(r => r.pathname === '/vault/run')
+    expect(runCalls[runCalls.length - 1]?.body).toMatchObject({
+      argv: ['psql', '-h', 'prod.db', '--help'],
+      bindings: { PGPASSWORD: 'DB_PASS' },
+      reason: 'query',
+    })
+
+    // `--help` BEFORE `--` still prints help without hitting the bridge
+    const callCountBeforeHelp = bridge.requests.length
+    const helpCap = createCaptureIo()
+    const helpRes = await runVaultCommand(['run', '--help', '--', 'psql', '-h', 'prod.db'], {
+      cwd: workDir,
+      bridge: { url: bridge.url, token },
+      io: helpCap.io,
+    })
+    expect(helpRes.exitCode).toBe(0)
+    expect(helpCap.getStdout()).toContain('Usage: tuff vault <subcommand>')
+    expect(bridge.requests.length).toBe(callCountBeforeHelp)
+
     // write-env
     const envCap = createCaptureIo()
     const envRes = await runVaultCommand(

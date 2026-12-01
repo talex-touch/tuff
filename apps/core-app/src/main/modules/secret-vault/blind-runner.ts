@@ -46,12 +46,14 @@ function terminateProcessTree(pid: number | undefined, sig: NodeJS.Signals): voi
 }
 
 /**
- * Executes a child process with `shell: false`, minimal injected environment
- * bindings, process-group SIGTERM -> SIGKILL cleanup on timeout/abort, and
- * cross-chunk streaming redaction applied BEFORE 64 KiB truncation.
+ * Validates command `argv` and `cwd` up front before any user authorization prompt,
+ * lease grant, or ephemeral secret consumption occurs.
  */
-export async function runBlindCommand(options: BlindRunnerOptions): Promise<VaultRunOutput> {
-  if (!Array.isArray(options.argv) || options.argv.length === 0) {
+export function validateBlindCommandInput(
+  argv: unknown,
+  cwd: unknown
+): { argv: string[]; cwd: string } {
+  if (!Array.isArray(argv) || argv.length === 0) {
     throw new SecretVaultError(
       SecretVaultErrorCode.InvalidInput,
       'Command argv must be a non-empty string array'
@@ -59,7 +61,7 @@ export async function runBlindCommand(options: BlindRunnerOptions): Promise<Vaul
   }
 
   const normalizedArgv: string[] = []
-  for (const part of options.argv) {
+  for (const part of argv) {
     if (typeof part !== 'string' || part.includes('\0')) {
       throw new SecretVaultError(
         SecretVaultErrorCode.InvalidInput,
@@ -77,12 +79,27 @@ export async function runBlindCommand(options: BlindRunnerOptions): Promise<Vaul
     )
   }
 
-  if (typeof options.cwd !== 'string' || !path.isAbsolute(options.cwd)) {
+  if (typeof cwd !== 'string' || cwd.includes('\0') || !path.isAbsolute(cwd)) {
     throw new SecretVaultError(
       SecretVaultErrorCode.InvalidInput,
       'Command cwd must be an absolute path'
     )
   }
+
+  return { argv: normalizedArgv, cwd }
+}
+
+/**
+ * Executes a child process with `shell: false`, minimal injected environment
+ * bindings, process-group SIGTERM -> SIGKILL cleanup on timeout/abort, and
+ * cross-chunk streaming redaction applied BEFORE 64 KiB truncation.
+ */
+export async function runBlindCommand(options: BlindRunnerOptions): Promise<VaultRunOutput> {
+  const { argv: normalizedArgv, cwd: validatedCwd } = validateBlindCommandInput(
+    options.argv,
+    options.cwd
+  )
+  const executable = normalizedArgv[0]!
 
   const timeoutMs = Math.min(
     VAULT_MAX_RUN_TIMEOUT_MS,
@@ -132,7 +149,7 @@ export async function runBlindCommand(options: BlindRunnerOptions): Promise<Vaul
 
     const child = spawn(executable, normalizedArgv.slice(1), {
       shell: false,
-      cwd: options.cwd,
+      cwd: validatedCwd,
       env: childEnv,
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe']

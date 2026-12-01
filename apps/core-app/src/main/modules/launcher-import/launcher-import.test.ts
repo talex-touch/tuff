@@ -653,4 +653,27 @@ describe('LauncherImportService (CoreApp host engine)', () => {
     mod.onDestroy({} as never)
     expect(handlers.size).toBe(0)
   })
+
+  it('guards async fallback transport registration when destroyed before dynamic import resolves', async () => {
+    let registeredCount = 0
+    const fakeTransport = {
+      on: () => {
+        registeredCount += 1
+        return () => {
+          registeredCount -= 1
+        }
+      }
+    }
+    const mod = new LauncherImportModule({
+      hostEnv: { platform: 'linux', homeDir: path.join(tmpRoot, 'race-home'), env: {} }
+    })
+
+    // Trigger the async runtime-accessor fallback branch (ctx has `app`, no direct `transport`),
+    // then tear down immediately before the promise settles.
+    mod.onInit({ app: { channel: { transport: fakeTransport } } } as never)
+    mod.onDestroy({} as never)
+    await Promise.resolve()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(registeredCount).toBe(0)
+  })
 })

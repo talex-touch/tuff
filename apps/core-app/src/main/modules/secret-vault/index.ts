@@ -28,7 +28,7 @@ import {
   useMainStorage,
   waitForMainStorageReady
 } from '../storage'
-import { runBlindCommand } from './blind-runner'
+import { runBlindCommand, validateBlindCommandInput } from './blind-runner'
 import {
   startVaultBridgeServer,
   type VaultBridgeServerHandle,
@@ -578,6 +578,9 @@ export class SecretVaultService {
     const persistedKeysUsed: string[] = []
 
     try {
+      // Validate command argv/cwd up front BEFORE any prompt, lease grant, or ephemeral consumption.
+      const validatedCommand = validateBlindCommandInput(input?.argv, input?.cwd)
+
       for (const vaultKey of vaultKeyNames) {
         const persisted = await this.repository.getEntryByKeyName(vaultKey)
         if (persisted) {
@@ -586,8 +589,8 @@ export class SecretVaultService {
             caller: ctx.caller,
             action: 'run',
             reason,
-            argv: input.argv,
-            cwd: input.cwd,
+            argv: validatedCommand.argv,
+            cwd: validatedCommand.cwd,
             signal: ctx.signal
           })
           const plaintext = await this.cryptoStore.readPersistedSecret(
@@ -621,8 +624,8 @@ export class SecretVaultService {
               caller: ctx.caller,
               action: 'run',
               keyNames: [vaultKey],
-              argv: input.argv,
-              cwd: input.cwd
+              argv: validatedCommand.argv,
+              cwd: validatedCommand.cwd
             },
             callerDeclaredReason: reason
           },
@@ -651,8 +654,8 @@ export class SecretVaultService {
       }
 
       const output = await this.runCommandFn({
-        argv: input.argv,
-        cwd: input.cwd,
+        argv: validatedCommand.argv,
+        cwd: validatedCommand.cwd,
         resolvedBindings,
         timeoutMs: input.timeoutMs,
         signal: ctx.signal
@@ -789,7 +792,7 @@ export class SecretVaultService {
         }
 
         if (!ensureMissing) {
-          skippedKeys.push(vaultKey)
+          // Leave unresolved so the binding-projection pass records each skipped envKey once.
           continue
         }
 
@@ -1214,6 +1217,7 @@ export class SecretVaultModule extends BaseModule<TalexEvents> {
   private bridgeHandle: VaultBridgeServerHandle | null = null
   private bridgeStarting: Promise<void> | null = null
   private lockScreenListener: (() => void) | null = null
+  private destroyed = false
 
   constructor(deps: SecretVaultModuleDeps = {}) {
     super(SecretVaultModule.key, { create: false })
@@ -1277,13 +1281,14 @@ export class SecretVaultModule extends BaseModule<TalexEvents> {
   }
 
   private async ensureBridgeStarted(): Promise<void> {
+    if (this.destroyed) return
     if (this.bridgeHandle || this.bridgeStarting) {
       await this.bridgeStarting
       return
     }
     this.bridgeStarting = (async () => {
       try {
-        this.bridgeHandle = await this.startBridgeFn({
+        const handle = await this.startBridgeFn({
           port: 0,
           descriptorPath: this.descriptorPath,
           handlers: {
@@ -1294,6 +1299,11 @@ export class SecretVaultModule extends BaseModule<TalexEvents> {
           },
           onLog: (message) => vaultLog.info(message)
         })
+        if (this.destroyed) {
+          await handle.close().catch(() => undefined)
+          return
+        }
+        this.bridgeHandle = handle
       } catch (error) {
         vaultLog.warn('Failed to start Secret Vault CLI bridge', {
           error: error instanceof Error ? error.message : String(error)
@@ -1317,6 +1327,7 @@ export class SecretVaultModule extends BaseModule<TalexEvents> {
   }
 
   private async syncRuntimeWithBetaFlag(): Promise<void> {
+    if (this.destroyed) return
     if (this.service.isEnabled()) {
       await this.ensureBridgeStarted()
     } else {
@@ -1326,6 +1337,7 @@ export class SecretVaultModule extends BaseModule<TalexEvents> {
   }
 
   onInit(ctx: ModuleInitContext<TalexEvents>): MaybePromise<void> {
+    this.destroyed = false
     const runtime = resolveMainRuntime(ctx, 'SecretVaultModule.onInit')
     const transport = runtime.transport as unknown as {
       on: (event: unknown, handler: (payload: never, context: never) => unknown) => () => void
@@ -1417,6 +1429,7 @@ export class SecretVaultModule extends BaseModule<TalexEvents> {
     // Non-blocking background sync after storage readiness (zero startup critical-path await).
     void waitForMainStorageReady()
       .then(async () => {
+        if (this.destroyed) return
         const persistedFlags = useMainStorage().getConfig(SECRET_VAULT_SETTINGS_KEY) as
           | Partial<PersistedVaultFlags>
           | undefined
@@ -1424,8 +1437,15 @@ export class SecretVaultModule extends BaseModule<TalexEvents> {
           this.service.hydrateKillSwitch(true)
         }
         const unsubscribe = subscribeMainConfig(StorageList.APP_SETTING, () => {
+          if (this.destroyed) return
           void this.syncRuntimeWithBetaFlag()
         })
+        if (this.destroyed) {
+          if (typeof unsubscribe === 'function') {
+            unsubscribe()
+          }
+          return
+        }
         if (typeof unsubscribe === 'function') {
           this.disposers.push(unsubscribe)
         }
@@ -1439,6 +1459,7 @@ export class SecretVaultModule extends BaseModule<TalexEvents> {
   }
 
   async onDestroy(): Promise<void> {
+    this.destroyed = true
     if (this.lockScreenListener && typeof powerMonitor?.removeListener === 'function') {
       powerMonitor.removeListener('lock-screen', this.lockScreenListener)
       this.lockScreenListener = null

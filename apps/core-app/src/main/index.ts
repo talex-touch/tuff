@@ -103,6 +103,14 @@ protocol.registerSchemesAsPrivileged([
       stream: true,
       corsEnabled: true
     }
+  },
+  {
+    scheme: 'tuff-vault-prompt',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true
+    }
   }
 ])
 

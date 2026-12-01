@@ -814,6 +814,146 @@ describe('Secret Vault Broker Phase 1 (sealed L1/L2 + PBT)', () => {
       await expect(fs.stat(descriptorPath)).rejects.toThrow()
     })
 
+    it('validates argv and cwd up front before prompting, granting leases, or consuming ephemeral secrets', async () => {
+      const { drizzleDb } = await openMigratedDb('validate-run.sqlite')
+      const secretCanary = 'sk-ephemeral-preserved-998877'
+      let promptCalls = 0
+      const { service, cryptoStore } = createHarness({
+        drizzleDb,
+        port: {
+          prompt: async (req) => {
+            promptCalls += 1
+            if (req.mode === 'collect') {
+              return { approved: true, secretValue: secretCanary, storageMode: 'ephemeral' }
+            }
+            return { approved: true }
+          }
+        }
+      })
+
+      await service.ensure(
+        { keys: [{ keyName: 'EPHEMERAL_TOKEN', reason: 'Stage ephemeral' }] },
+        { caller: 'cli' }
+      )
+      expect(promptCalls).toBe(1)
+      expect(cryptoStore.hasEphemeral('EPHEMERAL_TOKEN').present).toBe(true)
+
+      // Empty argv -> rejects with VAULT_INVALID_INPUT, 0 prompts, ephemeral secret preserved
+      await expect(
+        service.run(
+          {
+            argv: [],
+            cwd: tempDir,
+            bindings: { MY_TOKEN: 'EPHEMERAL_TOKEN' },
+            reason: 'Empty argv test'
+          },
+          { caller: 'cli' }
+        )
+      ).rejects.toMatchObject({ code: SecretVaultErrorCode.InvalidInput })
+      expect(promptCalls).toBe(1)
+      expect(cryptoStore.hasEphemeral('EPHEMERAL_TOKEN').present).toBe(true)
+
+      // Non-array argv -> rejects cleanly with VAULT_INVALID_INPUT (not TypeError), 0 prompts
+      await expect(
+        service.run(
+          {
+            argv: 'echo bad' as unknown as string[],
+            cwd: tempDir,
+            bindings: { MY_TOKEN: 'EPHEMERAL_TOKEN' },
+            reason: 'Non-array argv test'
+          },
+          { caller: 'cli' }
+        )
+      ).rejects.toMatchObject({ code: SecretVaultErrorCode.InvalidInput })
+      expect(promptCalls).toBe(1)
+      expect(cryptoStore.hasEphemeral('EPHEMERAL_TOKEN').present).toBe(true)
+
+      // Relative cwd -> rejects with VAULT_INVALID_INPUT, 0 prompts, ephemeral secret preserved
+      await expect(
+        service.run(
+          {
+            argv: [process.execPath, '-e', 'process.stdout.write("ok")'],
+            cwd: 'relative/path',
+            bindings: { MY_TOKEN: 'EPHEMERAL_TOKEN' },
+            reason: 'Relative cwd test'
+          },
+          { caller: 'cli' }
+        )
+      ).rejects.toMatchObject({ code: SecretVaultErrorCode.InvalidInput })
+      expect(promptCalls).toBe(1)
+      expect(cryptoStore.hasEphemeral('EPHEMERAL_TOKEN').present).toBe(true)
+
+      // Subsequent valid run still consumes the preserved ephemeral secret cleanly
+      const valid = await service.run(
+        {
+          argv: [process.execPath, '-e', 'process.stdout.write(process.env.MY_TOKEN || "")'],
+          cwd: tempDir,
+          bindings: { MY_TOKEN: 'EPHEMERAL_TOKEN' },
+          reason: 'Valid follow-up run'
+        },
+        { caller: 'cli' }
+      )
+      expect(valid.exitCode).toBe(0)
+      expect(valid.stdout).toBe('[REDACTED]')
+      expect(promptCalls).toBe(2)
+      expect(cryptoStore.hasEphemeral('EPHEMERAL_TOKEN').present).toBe(false)
+    })
+
+    it('reports only envKey (without duplicating vaultKey) in writeEnv skippedKeys when ensureMissing is false', async () => {
+      const { drizzleDb } = await openMigratedDb('write-env-skipped.sqlite')
+      const workspace = path.join(tempDir, 'ws-skipped')
+      await fs.mkdir(workspace, { recursive: true })
+      await execFileAsync('git', ['init', '-q'], { cwd: workspace })
+      await fs.writeFile(path.join(workspace, '.gitignore'), '.env\n', 'utf8')
+      const envPath = path.join(workspace, '.env')
+
+      const { service } = createHarness({
+        drizzleDb,
+        port: {
+          prompt: async () => ({ approved: true })
+        }
+      })
+
+      await service.upsertEntry({
+        keyName: 'PRESENT_VAULT_KEY',
+        label: 'Present Key',
+        value: 'sk-present-1234',
+        sensitivity: 'standard',
+        approvalPolicy: 'always_ask',
+        leaseTtlSeconds: 0
+      })
+
+      const writeRes = await service.writeEnv(
+        {
+          filePath: envPath,
+          workspaceRoot: workspace,
+          bindings: {
+            PRESENT_ENV: 'PRESENT_VAULT_KEY',
+            ALIAS_ENV: 'MISSING_VAULT_KEY'
+          },
+          reason: 'Sync available keys only',
+          ensureMissing: false
+        },
+        { caller: 'mcp-host' }
+      )
+
+      expect(writeRes.writtenKeys).toEqual(['PRESENT_ENV'])
+      expect(writeRes.skippedKeys).toEqual(['ALIAS_ENV'])
+      expect(writeRes.skippedKeys).not.toContain('MISSING_VAULT_KEY')
+    })
+
+    it('registers tuff-vault-prompt scheme as privileged with supportFetchAPI and without bypassCSP in main/index.ts', async () => {
+      const mainIndexPath = path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../../index.ts'
+      )
+      const source = await fs.readFile(mainIndexPath, 'utf8')
+      const block = /registerSchemesAsPrivileged\(\[([\s\S]*?)\]\)/.exec(source)?.[1] ?? ''
+      expect(block).toContain("scheme: 'tuff-vault-prompt'")
+      expect(block).toContain('supportFetchAPI: true')
+      expect(block).not.toContain('bypassCSP')
+    })
+
     it('contains zero safeStorage, Keychain, or get_plaintext references in secret-vault module sources', async () => {
       const moduleDir = path.dirname(fileURLToPath(import.meta.url))
       const files = (await fs.readdir(moduleDir)).filter(

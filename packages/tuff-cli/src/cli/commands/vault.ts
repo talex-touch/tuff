@@ -467,7 +467,9 @@ export async function runVaultCommand(
     return { exitCode: 0 }
   }
 
-  if (rest.includes('--help') || rest.includes('-h')) {
+  const separatorIndex = rest.indexOf('--')
+  const vaultFlags = separatorIndex >= 0 ? rest.slice(0, separatorIndex) : rest
+  if (vaultFlags.includes('--help') || vaultFlags.includes('-h')) {
     printVaultHelp(io)
     return { exitCode: 0 }
   }

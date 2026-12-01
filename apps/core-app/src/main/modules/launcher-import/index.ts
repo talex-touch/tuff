@@ -641,6 +641,7 @@ export class LauncherImportModule extends BaseModule<TalexEvents> {
     request: LauncherImportPickPathRequest
   ) => Promise<LauncherImportPickPathResult>
   private disposers: Array<() => void> = []
+  private destroyed = false
 
   constructor(options: LauncherImportModuleOptions = {}) {
     super(LauncherImportModule.key, { create: false })
@@ -667,6 +668,7 @@ export class LauncherImportModule extends BaseModule<TalexEvents> {
   }
 
   onInit(ctx: ModuleInitContext<TalexEvents>): void {
+    this.destroyed = false
     // Strictly opt-in: NEVER scan installed launchers during app startup.
     const transport = this.resolveTransport(ctx)
     if (transport) {
@@ -674,9 +676,15 @@ export class LauncherImportModule extends BaseModule<TalexEvents> {
     } else if (ctx && typeof ctx === 'object' && ('app' in ctx || 'runtime' in ctx)) {
       void import('../../core/runtime-accessor')
         .then(({ resolveMainRuntime }) => {
+          if (this.destroyed) return
           const runtime = resolveMainRuntime(ctx, 'LauncherImportModule.onInit')
           const resolved = runtime.transport as unknown as LauncherImportTransport
-          if (resolved && typeof resolved.on === 'function' && this.disposers.length === 0) {
+          if (
+            !this.destroyed &&
+            resolved &&
+            typeof resolved.on === 'function' &&
+            this.disposers.length === 0
+          ) {
             this.registerTransportHandlers(resolved)
           }
         })
@@ -723,6 +731,7 @@ export class LauncherImportModule extends BaseModule<TalexEvents> {
   }
 
   onDestroy(_ctx: ModuleDestroyContext<TalexEvents>): void {
+    this.destroyed = true
     for (const dispose of this.disposers) {
       dispose()
     }
