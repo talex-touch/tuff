@@ -1,4 +1,4 @@
-import type { Component, ComponentInternalInstance, ComponentOptions, VNode } from 'vue'
+import type { App, Component, ComponentInternalInstance, ComponentOptions, Ref, VNode } from 'vue'
 import type { PropCoerceKind, PropSchema } from './coerce'
 import {
   computed,
@@ -54,12 +54,29 @@ export interface TxWrapperConfig {
   component: Component
   /** Prop coercion schema matching the wrapped component's truthful props. */
   props: PropSchema
+  /**
+   * Values handed to the wrapped component while the host leaves a prop unset, for props it
+   * requires (`series`, `text`, `modelValue`): an element declared before its data is set
+   * mounts instead of throwing. Arrays and objects are copied per element, and the host
+   * property keeps reading `undefined` until it is set.
+   */
+  propDefaults?: Record<string, unknown>
   /** Vue event names emitted by the wrapped component that should re-dispatch as bubbling, composed CustomEvents. */
   emits?: string[]
   /** Slot names supported by the wrapped component (`'default'`, `'header'`, etc.). */
   slots?: string[]
+  /**
+   * Prefixes of dynamically named slots (e.g. `'panel-'` for `TxFoldPage`'s `panel-${id}`):
+   * every host slot whose name starts with one is passed through as well.
+   */
+  slotPrefixes?: string[]
   /** Controlled + uncontrolled two-way model binding configuration. */
   model?: ModelSyncConfig
+  /**
+   * Further two-way models for components with several `v-model:*` bindings
+   * (e.g. `v-model:expanded` next to `v-model`). Each one syncs exactly like `model`.
+   */
+  models?: ModelSyncConfig[]
   /**
    * Native DOM event names to stop at the inner component root so the host
    * dispatches a single clean CustomEvent instead of firing both native + custom.
@@ -67,12 +84,18 @@ export interface TxWrapperConfig {
   suppressNativeEvents?: string[]
   /** Method / property names exposed by the inner component to forward onto the custom element host. */
   exposeMethods?: string[]
+  /**
+   * Host names for exposed methods whose own name is taken by a prop, mapped to the inner
+   * name (e.g. `{ playSequence: 'play' }` for `TxDiffTable`, which also has a `play` prop).
+   */
+  exposeAliases?: Record<string, string>
   /** Promote `provide()` keys from the wrapped child component onto the CE root instance for nested custom elements. */
   promoteProvides?: boolean
   /**
    * Use imperative Light DOM slot outlets (`display:contents` ref containers) instead of
    * `<slot>` tags so slots rendered inside child `<Teleport>` / `<Transition>` / `v-if`
    * subtrees (e.g. Dialog, Drawer, Tooltip, Popover) project reliably on every open/close cycle.
+   * Always on for async components, which render after the element's one slot pass.
    */
   teleportSlots?: boolean
   /** Optional transform hook to adjust props before passing them to the wrapped component. */
@@ -149,6 +172,22 @@ export function getHostSlotNodes(host: HTMLElement | null, slotName = 'default')
   return childNodes.filter(
     node => node.nodeType === 1 && (node as Element).getAttribute('slot') === slotName,
   )
+}
+
+/** Names of the slots the host has content for (Light DOM and Shadow DOM). */
+function getHostSlotNames(host: HTMLElement | null): string[] {
+  if (!host)
+    return []
+  const internal = host as VueElementInternals
+  if (internal._slots)
+    return Object.keys(internal._slots)
+  const names = new Set<string>()
+  for (const node of Array.from(host.childNodes)) {
+    const name = node.nodeType === 1 ? (node as Element).getAttribute('slot') : null
+    if (name)
+      names.add(name)
+  }
+  return [...names]
 }
 
 /**
@@ -544,6 +583,48 @@ function propKeyToAttrName(key: string): string {
 }
 
 /**
+ * Host attributes that stay on the custom element. Vue CE hands every host attribute to
+ * the wrapper (camelized), and passing these on as well would duplicate the `id`, apply the
+ * user's class and inline style a second time (doubling margins, padding and borders), and
+ * copy slot placement, `data-*` and inline handlers onto the inner root.
+ */
+const HOST_ONLY_ATTRS: ReadonlySet<string> = new Set(['id', 'class', 'style', 'slot'])
+const DATA_ATTR_RE = /^data[A-Z-]/
+
+function isHostOnlyAttr(key: string): boolean {
+  return HOST_ONLY_ATTRS.has(key)
+    || DATA_ATTR_RE.test(key)
+    // Inline handlers (`onclick="…"`) already run on the host, which inner events bubble to.
+    || (key.startsWith('on') && isNativeElementPropKey(key))
+}
+
+/**
+ * Pick the host attributes to pass to the wrapped component. Schema keys are left out:
+ * they arrive coerced (native-colliding ones such as `blur` or `draggable` through
+ * `useNativeAttrProps`), and the raw attribute string must not override that value.
+ * The rest (`aria-*`, `role`, attributes the component reads from `$attrs`) keep their
+ * attribute names.
+ */
+function pickForwardedAttrs(attrs: Record<string, unknown>, schema: PropSchema): Record<string, unknown> {
+  const forwarded: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(attrs)) {
+    if (isHostOnlyAttr(key) || Object.prototype.hasOwnProperty.call(schema, key))
+      continue
+    forwarded[propKeyToAttrName(key)] = value
+  }
+  return forwarded
+}
+
+function isAsyncComponent(component: Component): boolean {
+  return typeof component === 'object' && component !== null && '__asyncLoader' in component
+}
+
+/** Give each element its own copy of an array or object fallback, so instances never share one. */
+function copyFallback(value: unknown): unknown {
+  return value !== null && typeof value === 'object' ? structuredClone(value) : value
+}
+
+/**
  * Create a slot VNode for the wrapped component.
  * - For standard Light DOM & Shadow DOM slots, returns a native `<slot>` VNode handled by
  *   Vue 3.5's `VueElement._renderSlots` / native Shadow DOM.
@@ -654,21 +735,42 @@ export function buildRawVueProps(schema: PropSchema): Record<string, { default: 
   return defs
 }
 
+interface ModelState {
+  config: ModelSyncConfig
+  hasLocal: Ref<boolean>
+  local: Ref<unknown>
+}
+
 export function createTxWrapperComponent(config: TxWrapperConfig): ComponentOptions {
   const propSchema: PropSchema = { ...config.props }
-  if (config.model?.aliasProp && !(config.model.aliasProp in propSchema)) {
-    propSchema[config.model.aliasProp] = (propSchema[config.model.prop] ?? 'any') as PropCoerceKind
+  const modelConfigs: ModelSyncConfig[] = [
+    ...(config.model ? [config.model] : []),
+    ...(config.models ?? []),
+  ]
+  for (const modelConfig of modelConfigs) {
+    if (modelConfig.aliasProp && !(modelConfig.aliasProp in propSchema))
+      propSchema[modelConfig.aliasProp] = (propSchema[modelConfig.prop] ?? 'any') as PropCoerceKind
   }
+
+  const teleportSlots = Boolean(config.teleportSlots) || isAsyncComponent(config.component)
+  const exposedNames: Array<[hostName: string, innerName: string]> = [
+    ...(config.exposeMethods ?? []).map((name): [string, string] => [name, name]),
+    ...Object.entries(config.exposeAliases ?? {}),
+  ]
 
   return defineComponent({
     name: `Wc_${config.tag}`,
+    // Host attributes are passed on selectively in render (see `pickForwardedAttrs`).
+    inheritAttrs: false,
     props: buildRawVueProps(propSchema),
-    setup(rawProps, { expose }) {
+    setup(rawProps, { attrs, expose }) {
       const host = useHost()
       const wrapperInstance = getCurrentInstance()
       const innerRef = ref<Record<string, unknown> | null>(null)
       const suppressedCleanup: Array<() => void> = []
       const nativeAttrs = useNativeAttrProps(host, propSchema)
+      const propFallbacks = Object.entries(config.propDefaults ?? {})
+        .map(([key, value]): [string, unknown] => [key, copyFallback(value)])
 
       const coercedProps = computed(() => {
         const base = {
@@ -678,12 +780,15 @@ export function createTxWrapperComponent(config: TxWrapperConfig): ComponentOpti
         return config.transformProps ? config.transformProps(base, { host }) : base
       })
 
-      // Controlled + uncontrolled two-way model state
-      const modelConfig = config.model
-      const hasLocalModel = ref(false)
-      const localModel = ref<unknown>(undefined)
+      // Controlled + uncontrolled two-way model state, one entry per model
+      const modelStates: ModelState[] = modelConfigs.map(modelConfig => ({
+        config: modelConfig,
+        hasLocal: ref(false),
+        local: ref<unknown>(undefined),
+      }))
 
-      if (modelConfig) {
+      for (const state of modelStates) {
+        const modelConfig = state.config
         watch(
           () => {
             const primary = coercedProps.value[modelConfig.prop]
@@ -695,34 +800,33 @@ export function createTxWrapperComponent(config: TxWrapperConfig): ComponentOpti
           },
           (next) => {
             if (next !== undefined) {
-              hasLocalModel.value = true
-              localModel.value = next
+              state.hasLocal.value = true
+              state.local.value = next
             }
           },
           { immediate: true },
         )
       }
 
-      function syncHostModel(nextValue: unknown): void {
-        if (!modelConfig)
-          return
-        hasLocalModel.value = true
-        localModel.value = nextValue
-        if (modelConfig.reflectToHost !== false && host) {
+      function syncHostModel(state: ModelState, nextValue: unknown): void {
+        state.hasLocal.value = true
+        state.local.value = nextValue
+        if (state.config.reflectToHost !== false && host) {
           const hostObj = host as unknown as Record<string, unknown>
-          if (hostObj[modelConfig.prop] !== nextValue)
-            hostObj[modelConfig.prop] = nextValue
+          if (hostObj[state.config.prop] !== nextValue)
+            hostObj[state.config.prop] = nextValue
         }
       }
 
       // Build Vue event listeners for the inner component
       const eventListeners: Record<string, (...args: unknown[]) => void> = {}
       const declaredEmits = new Set(config.emits ?? [])
-      if (modelConfig)
-        declaredEmits.add(modelConfig.event)
+      for (const state of modelStates)
+        declaredEmits.add(state.config.event)
 
       for (const emitName of declaredEmits) {
         const listenerKey = toVueListenerProp(emitName)
+        const modelState = modelStates.find(state => state.config.event === emitName)
         eventListeners[listenerKey] = (...args: unknown[]) => {
           const payload = args.length <= 1 ? args[0] : args
 
@@ -731,10 +835,10 @@ export function createTxWrapperComponent(config: TxWrapperConfig): ComponentOpti
             args[0].stopPropagation()
           }
 
-          if (modelConfig && emitName === modelConfig.event) {
-            syncHostModel(args[0])
+          if (modelState) {
+            syncHostModel(modelState, args[0])
             dispatchHostEvent(host, emitName, args[0])
-            for (const extra of modelConfig.extraDomEvents ?? [])
+            for (const extra of modelState.config.extraDomEvents ?? [])
               dispatchHostEvent(host, extra, args[0])
             return
           }
@@ -744,11 +848,11 @@ export function createTxWrapperComponent(config: TxWrapperConfig): ComponentOpti
       }
 
       // Forward exposed methods/refs from inner TuffEx component onto the custom element host
-      if (config.exposeMethods?.length) {
+      if (exposedNames.length) {
         const exposedObj: Record<string, unknown> = {}
-        for (const methodName of config.exposeMethods) {
-          exposedObj[methodName] = (...args: unknown[]) => {
-            const target = innerRef.value?.[methodName]
+        for (const [hostName, innerName] of exposedNames) {
+          exposedObj[hostName] = (...args: unknown[]) => {
+            const target = innerRef.value?.[innerName]
             if (typeof target === 'function')
               return (target as (...a: unknown[]) => unknown)(...args)
             return target
@@ -780,14 +884,19 @@ export function createTxWrapperComponent(config: TxWrapperConfig): ComponentOpti
 
       return () => {
         const forwardedProps: Record<string, unknown> = { ...coercedProps.value }
-        if (modelConfig) {
-          if (modelConfig.aliasProp)
-            delete forwardedProps[modelConfig.aliasProp]
-          if (hasLocalModel.value)
-            forwardedProps[modelConfig.prop] = localModel.value
+        for (const state of modelStates) {
+          if (state.config.aliasProp)
+            delete forwardedProps[state.config.aliasProp]
+          if (state.hasLocal.value)
+            forwardedProps[state.config.prop] = state.local.value
+        }
+        for (const [key, value] of propFallbacks) {
+          if (forwardedProps[key] === undefined)
+            forwardedProps[key] = value
         }
 
         const vnodeProps: Record<string, unknown> = {
+          ...pickForwardedAttrs(attrs, propSchema),
           ...forwardedProps,
           ...eventListeners,
           ref: innerRef,
@@ -807,10 +916,17 @@ export function createTxWrapperComponent(config: TxWrapperConfig): ComponentOpti
           },
         }
 
+        const slotNames = new Set(config.slots ?? [])
+        if (config.slotPrefixes?.length) {
+          for (const name of getHostSlotNames(host)) {
+            if (config.slotPrefixes.some(prefix => name.startsWith(prefix)))
+              slotNames.add(name)
+          }
+        }
         const slotMap: Record<string, () => VNode> = {}
-        for (const slotName of config.slots ?? []) {
+        for (const slotName of slotNames) {
           if (hasHostSlotContent(host, slotName)) {
-            slotMap[slotName] = () => createSlotVNode(host, slotName, Boolean(config.teleportSlots))
+            slotMap[slotName] = () => createSlotVNode(host, slotName, teleportSlots)
           }
         }
 
@@ -842,6 +958,17 @@ export function createTxCustomElement(
   return createTxCustomElementFromComponent(config.tag, wrapperComponent)
 }
 
+let elementAppSequence = 0
+
+/**
+ * Every custom element mounts its own Vue app, and `useId()` counts per app, so two
+ * elements would hand out the same ids and cross-wire `aria-labelledby` / `<label for>`
+ * pairs. A per-app prefix keeps the ids unique on the page.
+ */
+function configureElementApp(app: App): void {
+  app.config.idPrefix = `tx-wc-${++elementAppSequence}`
+}
+
 export function createTxCustomElementFromComponent(
   defaultTag: string,
   wrapperComponent: ComponentOptions,
@@ -854,10 +981,12 @@ export function createTxCustomElementFromComponent(
       return defineCustomElement(wrapperComponent, {
         shadowRoot: true,
         styles: getTuffexShadowStyles(options?.styles),
+        configureApp: configureElementApp,
       }) as unknown as TxCustomElementConstructor
     }
     return defineCustomElement(wrapperComponent, {
       shadowRoot: false,
+      configureApp: configureElementApp,
     }) as unknown as TxCustomElementConstructor
   }
 

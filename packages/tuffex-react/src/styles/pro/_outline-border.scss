@@ -1,0 +1,18 @@
+// TxOutlineBorder: ported from packages/tuffex/packages/components/src/outline-border/src/TxOutlineBorder.vue.
+// The border, ring and clip shape are inline styles; these rules only lay the layers out.
+
+.tx-outline-border {
+  position: relative;
+  display: inline-block;
+  border-radius: var(--tx-outline-radius);
+}
+
+.tx-outline-border__content {
+  display: block;
+  border-radius: var(--tx-outline-radius);
+}
+
+.tx-outline-border__inner {
+  display: block;
+  padding: var(--tx-outline-padding);
+}

@@ -1,0 +1,33 @@
+// TxResizeBox: ported from packages/tuffex/packages/components/src/resize-box/src/TxResizeBox.vue.
+// The component sets the two custom properties inline from `duration` / `easing`; these are the
+// defaults for a box styled before React renders it.
+
+.tx-resize-box {
+  --tx-resize-box-duration: 300ms;
+  --tx-resize-box-easing: cubic-bezier(0.22, 1, 0.36, 1);
+
+  box-sizing: border-box;
+  transition:
+    width var(--tx-resize-box-duration) var(--tx-resize-box-easing),
+    height var(--tx-resize-box-duration) var(--tx-resize-box-easing);
+}
+
+.tx-resize-box--clip {
+  overflow: hidden;
+}
+
+// Scoped to the tween instead of the element's whole life: a permanent will-change keeps
+// the browser holding optimisations for a box that is idle most of the time.
+.tx-resize-box--animating {
+  will-change: width, height;
+}
+
+.tx-resize-box--static {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-resize-box {
+    transition-duration: 0.01ms;
+  }
+}

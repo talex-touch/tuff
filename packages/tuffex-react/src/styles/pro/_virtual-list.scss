@@ -1,0 +1,27 @@
+// TxVirtualList: ported from packages/tuffex/packages/components/src/virtual-list/src/TxVirtualList.vue.
+// The Vue rules are scoped; here they are plain rules on the same BEM classes.
+
+.tx-virtual-list {
+  width: 100%;
+  overflow: auto;
+  position: relative;
+}
+
+.tx-virtual-list__spacer {
+  position: relative;
+  width: 100%;
+}
+
+.tx-virtual-list__items {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+}
+
+.tx-virtual-list__item {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+}

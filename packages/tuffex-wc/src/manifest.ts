@@ -1,6 +1,12 @@
-export type WcTier = 'A' | 'B' | 'C'
+import type { TuffexProElementTagName, WcProComponentId } from './manifest-pro'
+import { WC_PRO_ELEMENT_TAGS, WC_PRO_ELEMENTS_MANIFEST } from './manifest-pro'
 
-export type WcComponentId
+export { WC_PRO_ELEMENT_TAGS, WC_PRO_ELEMENTS_MANIFEST } from './manifest-pro'
+export type { TuffexProElementTagName, WcProComponentId } from './manifest-pro'
+
+export type WcTier = 'A' | 'B' | 'C' | 'D'
+
+export type WcBaseComponentId
   // Tier A (18)
   = | 'button'
     | 'badge'
@@ -107,7 +113,7 @@ export type WcComponentId
     | 'image-preview'
     | 'icon-picker'
 
-export type TuffexElementTagName
+export type TuffexBaseElementTagName
   = | 'tx-button'
     | 'tx-badge'
     | 'tx-tag'
@@ -234,6 +240,11 @@ export type TuffexElementTagName
     | 'tx-image-preview'
     | 'tx-icon-picker'
 
+/** Every module with a Web Component: the 100 Basics modules and the 63 Pro modules. */
+export type WcComponentId = WcBaseComponentId | WcProComponentId
+
+export type TuffexElementTagName = TuffexBaseElementTagName | TuffexProElementTagName
+
 export interface WcElementManifestEntry {
   id: WcComponentId
   tag: TuffexElementTagName
@@ -266,7 +277,7 @@ const EMPTY_STATE_MANIFEST_PROPS = [
 const EMPTY_STATE_MANIFEST_EVENTS = ['primary', 'secondary'] as const
 const EMPTY_STATE_MANIFEST_SLOTS = ['icon', 'title', 'description', 'actions'] as const
 
-export const WC_ELEMENTS_MANIFEST: Record<WcComponentId, WcElementManifestEntry> = {
+const WC_BASE_ELEMENTS_MANIFEST: Record<WcBaseComponentId, WcElementManifestEntry> = {
   // --- Tier A (18) ---
   'button': {
     id: 'button',
@@ -1494,11 +1505,16 @@ export const WC_ELEMENTS_MANIFEST: Record<WcComponentId, WcElementManifestEntry>
   },
 } as const
 
+export const WC_ELEMENTS_MANIFEST: Record<WcComponentId, WcElementManifestEntry> = {
+  ...WC_BASE_ELEMENTS_MANIFEST,
+  ...WC_PRO_ELEMENTS_MANIFEST,
+}
+
 export const WC_READY_COMPONENT_IDS: readonly WcComponentId[] = Object.keys(
   WC_ELEMENTS_MANIFEST,
 ) as WcComponentId[]
 
-export const WC_ELEMENT_TAGS: readonly TuffexElementTagName[] = [
+const WC_BASE_ELEMENT_TAGS: readonly TuffexBaseElementTagName[] = [
   // Tier A (18)
   'tx-button',
   'tx-badge',
@@ -1628,3 +1644,8 @@ export const WC_ELEMENT_TAGS: readonly TuffexElementTagName[] = [
   'tx-image-preview',
   'tx-icon-picker',
 ] as const
+
+export const WC_ELEMENT_TAGS: readonly TuffexElementTagName[] = [
+  ...WC_BASE_ELEMENT_TAGS,
+  ...WC_PRO_ELEMENT_TAGS,
+]

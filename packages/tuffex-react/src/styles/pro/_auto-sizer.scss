@@ -1,0 +1,7 @@
+// TxAutoSizer: ported from packages/tuffex/packages/components/src/auto-sizer/src/TxAutoSizer.vue,
+// which has no stylesheet. Everything the component needs is inline: `box-sizing` and the
+// inline-block layout on the outer element, `display: flow-root` on the inner one, and the sizes
+// the tween writes while it runs.
+//
+// Like the Vue component, the default `outerClass` is `overflow-hidden`, a utility class this
+// package does not define. A host without that utility clips through `style={{ overflow: 'hidden' }}`.

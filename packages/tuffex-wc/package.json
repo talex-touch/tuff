@@ -1,7 +1,7 @@
 {
   "name": "@talex-touch/tuffex-wc",
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "TuffEx Web Components powered by Vue 3.5 defineCustomElement with Light DOM theming and optional Shadow DOM support.",
   "author": "TalexDreamSoul <TalexDreamSoul@gmail.com>",
   "license": "(MIT AND Apache-2.0 AND ISC)",
@@ -54,22 +54,54 @@
     "test": "vitest run"
   },
   "peerDependencies": {
+    "echarts": "^6.1.0",
+    "three": ">=0.149.0",
     "vue": "^3.5.27"
   },
+  "peerDependenciesMeta": {
+    "echarts": {
+      "optional": true
+    },
+    "three": {
+      "optional": true
+    }
+  },
   "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.10.4",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-yaml": "^6.1.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.7",
+    "@codemirror/search": "^6.7.1",
+    "@codemirror/state": "^6.7.1",
+    "@codemirror/view": "^6.43.6",
     "@floating-ui/vue": "catalog:",
+    "@lezer/highlight": "^1.2.3",
     "@talex-touch/tuffex": "workspace:^",
     "@talex-touch/tuffex-core": "workspace:^",
     "@talex-touch/utils": "workspace:^",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-image": "^0.9.0",
+    "@xterm/addon-webgl": "^0.19.0",
+    "@xterm/xterm": "^6.0.0",
+    "d3-geo": "^3.1.1",
+    "d3-sankey": "^0.12.3",
+    "d3-scale": "^4.0.2",
+    "d3-shape": "^3.2.0",
     "dompurify": "^3.4.17",
     "gsap": "catalog:",
-    "marked": "catalog:"
+    "marked": "catalog:",
+    "yaml": "^2.9.0"
   },
   "devDependencies": {
     "@types/node": "catalog:dev",
     "@vitejs/plugin-vue": "^6.0.7",
+    "echarts": "catalog:",
     "jsdom": "^26.1.0",
     "sass": "catalog:",
+    "three": "catalog:",
     "typescript": "catalog:dev",
     "vite": "^7.3.6",
     "vite-plugin-dts": "^4.5.4",

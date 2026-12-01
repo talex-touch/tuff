@@ -1,5 +1,6 @@
 import { BASE_A_REACT_MANIFEST } from './components/base-a/manifest'
 import { BASE_B_REACT_MANIFEST } from './components/base-b/manifest'
+import { PRO_REACT_MANIFEST } from './components/pro/manifest'
 
 export type ReactComponentTier = 'A' | 'B' | 'C' | 'D'
 export type ReactComponentStatus = 'ready'
@@ -13,7 +14,7 @@ export interface ReactComponentManifestEntry {
 }
 
 /**
- * Locked 100-component manifest (99/99 Basics Suite + `stream-text`) for `@talex-touch/tuffex-react`.
+ * Locked 117-module manifest (99/99 Basics Suite + `stream-text` + 17 Pro Suite native ports) for `@talex-touch/tuffex-react`.
  * Matches `tuffex-core/compat`, `tuffex-wc`, and `apps/nexus`.
  */
 export const REACT_COMPONENTS_MANIFEST: Readonly<Record<string, ReactComponentManifestEntry>> = {
@@ -252,6 +253,9 @@ export const REACT_COMPONENTS_MANIFEST: Readonly<Record<string, ReactComponentMa
 
   // Pack B Basics Suite (33)
   ...BASE_B_REACT_MANIFEST,
+
+  // Pro Suite native ports (17)
+  ...PRO_REACT_MANIFEST,
 }
 
 export const REACT_COMPONENT_IDS: readonly string[] = Object.keys(REACT_COMPONENTS_MANIFEST)

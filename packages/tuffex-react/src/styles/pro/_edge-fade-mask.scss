@@ -1,0 +1,32 @@
+// TxEdgeFadeMask: ported from packages/tuffex/packages/components/src/edge-fade-mask/src/TxEdgeFadeMask.vue.
+// The fade itself is an inline mask on the viewport; these rules make the viewport the scroller.
+
+.tx-edge-fade-mask {
+  position: relative;
+  display: block;
+  min-width: 0;
+  min-height: 0;
+}
+
+.tx-edge-fade-mask__viewport {
+  width: 100%;
+  height: 100%;
+  // A host that caps the mask (`max-height` on the root) wants the capped viewport to be the
+  // scroller, not a clipped, unscrollable box.
+  max-height: inherit;
+  -webkit-overflow-scrolling: touch;
+}
+
+.tx-edge-fade-mask--vertical .tx-edge-fade-mask__viewport {
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.tx-edge-fade-mask--horizontal .tx-edge-fade-mask__viewport {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.tx-edge-fade-mask--always .tx-edge-fade-mask__viewport {
+  overflow: hidden;
+}

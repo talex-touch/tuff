@@ -1,0 +1,117 @@
+// Port of packages/tuffex/packages/components/src/text-transformer/src/TxTextTransformer.vue <style scoped>.
+// The React component has no morph engine yet and never sets `is-morph` or renders
+// `__morph`; those two rules stay so the stylesheet matches the Vue contract.
+
+/*
+  Flex, not inline-block: as a block the container opened a line box, and the
+  inline-block layer inside sat on that strut's baseline. The strut reserved
+  descender space the text never used, so the container measured 26px around a
+  21px layer and the text rendered 2.5px above centre — visible as a switch label
+  riding high over its track, while the same label passed through the default
+  slot (no transformer) sat dead centre. A flex container has no strut, so the
+  box is exactly the text.
+*/
+.tx-text-transformer {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  max-width: 100%;
+}
+
+/*
+  The morph root is `inline-block` and sizes itself, so as a flex item it needs
+  the same floor-at-content override the fade layers get, and nothing else: the
+  engine animates its own width and clipping it here would shear the exit.
+*/
+.tx-text-transformer__morph {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/*
+  The `overflow: hidden` above exists for the fade path's ellipsis truncation and
+  to keep its absolutely-positioned previous layer inside the box. A morph has
+  neither: its exiting segments are also absolute, and they sit wherever the old
+  value put them, which is routinely past the new width. Clipping there cuts the
+  exit in half. Truncation is the trade — a value that has to be ellipsised wants
+  `mode="fade"`.
+*/
+.tx-text-transformer.is-morph {
+  overflow: visible;
+}
+
+.tx-text-transformer__layer {
+  display: inline-block;
+  /* Flex items floor at their content width; truncation needs the override. */
+  min-width: 0;
+  transition:
+    opacity var(--tx-tt-duration) cubic-bezier(0.2, 0, 0, 1),
+    filter var(--tx-tt-duration) cubic-bezier(0.2, 0, 0, 1),
+    color var(--tx-tt-duration) cubic-bezier(0.2, 0, 0, 1);
+  will-change: opacity, filter;
+  white-space: nowrap;
+}
+
+.tx-text-transformer:not(.is-wrap) .tx-text-transformer__layer {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tx-text-transformer.is-wrap .tx-text-transformer__layer {
+  white-space: pre-line;
+}
+
+.tx-text-transformer__layer--current {
+  opacity: 1;
+  filter: none;
+}
+
+.tx-text-transformer__layer--prev {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  opacity: 1;
+  filter: none;
+  pointer-events: none;
+}
+
+.tx-text-transformer.is-animating .tx-text-transformer__layer--current {
+  opacity: 1;
+  filter: none;
+}
+
+.tx-text-transformer.has-prev .tx-text-transformer__layer--current {
+  opacity: 0;
+  filter: blur(var(--tx-tt-blur));
+}
+
+.tx-text-transformer.has-prev.is-animating .tx-text-transformer__layer--current {
+  opacity: 1;
+  filter: none;
+}
+
+/*
+  The setup state lands at once. With a tween here the current layer would start
+  easing out, be reversed a frame later, and show the new text without a fade-in.
+*/
+.tx-text-transformer.has-prev:not(.is-animating) .tx-text-transformer__layer {
+  transition: none;
+}
+
+.tx-text-transformer.is-animating .tx-text-transformer__layer--prev {
+  opacity: 0;
+  filter: blur(var(--tx-tt-blur));
+}
+
+/*
+  The class flips still run; the layers just land on their end state. The morph
+  path needs nothing here: its engine checks the same query in script.
+*/
+@media (prefers-reduced-motion: reduce) {
+  .tx-text-transformer__layer {
+    transition: none;
+  }
+}

@@ -19,6 +19,18 @@ const externalDeps = [
   'dompurify',
   'gsap',
   'marked',
+  // Pro Suite runtimes, kept as package imports rather than copied into the bundle.
+  // `katex` stays bundled: Basics' stream-markdown has always shipped it inside the bundle.
+  '@codemirror',
+  '@lezer',
+  '@xterm',
+  'd3-geo',
+  'd3-sankey',
+  'd3-scale',
+  'd3-shape',
+  'echarts',
+  'three',
+  'yaml',
 ]
 
 const TUFFEX_WC_MEDIA_COMPONENTS = new Set([
@@ -92,6 +104,59 @@ const TUFFEX_WC_EXTRAS_COMPONENTS = new Set([
   'toast-panel',
 ])
 
+// Pro Suite modules that no Basics component imports. Each set gets its own chunk so the
+// Pro wrappers depend on the shared chunks one-way and never the other way round. A Pro
+// module that a Basics component does import (liquid, text-morph, base-surface, ...)
+// stays in `tuffex-shared` with its importer.
+const TUFFEX_WC_PRO_CHUNKS: ReadonlyArray<readonly [string, ReadonlySet<string>]> = [
+  ['tuffex-pro-charts', new Set(['charts', 'spark-chart', 'motion-metric'])],
+  ['tuffex-pro-markdown', new Set(['markdown-editor'])],
+  ['tuffex-pro-editors', new Set(['code-editor', 'command-palette', 'diff-table', 'search-panel', 'terminal', 'virtual-list'])],
+  ['tuffex-pro-motion', new Set([
+    'distortion-wave',
+    'flip-overlay',
+    'floating',
+    'morph',
+    'motion',
+    'motion-button',
+    'motion-control',
+    'motion-dock',
+    'motion-form',
+    'motion-loader',
+    'motion-text',
+    'motion-transition',
+    'physics-motion',
+    'resize-box',
+    'transition',
+  ])],
+  ['tuffex-pro-voice', new Set(['voice-beam', 'voice-ring'])],
+  ['tuffex-pro-device', new Set(['device-mockup'])],
+  ['tuffex-pro-fx', new Set([
+    'allocation-bar',
+    'border-beam',
+    'card-spread',
+    'carousel-3d',
+    'corner-overlay',
+    'flip-book',
+    'fold-page',
+    'fusion',
+    'fusion-surface',
+    'glow-text',
+    'gradient-border',
+    'gradual-blur',
+    'keyframe-stroke-text',
+    'metal-fx',
+    'metric-card',
+    'neon-text',
+    'outline-border',
+    'pixel-field',
+    'prism-glow',
+    'touch-surface',
+    'tuff-logo-stroke',
+    'version-capsule',
+  ])],
+]
+
 export default defineConfig({
   resolve: {
     alias: [
@@ -158,6 +223,12 @@ export default defineConfig({
             return 'base-a'
           if (normalized.includes('/src/elements/base-b'))
             return 'base-b'
+          if (normalized.includes('/src/elements/pro-adapters') || normalized.includes('/src/elements/pro-d'))
+            return 'pro-d'
+          if (normalized.includes('/src/elements/pro-a'))
+            return 'pro-a'
+          if (normalized.includes('/src/elements/pro-bc'))
+            return 'pro-bc'
           // Keep dynamically imported icon-picker glyph tables & lazy image-generation effects on-demand
           if (
             normalized.includes('/packages/tuffex/packages/components/src/icon-picker/src/generated/')
@@ -171,6 +242,10 @@ export default defineConfig({
           const tuffexCompMatch = normalized.match(/\/packages\/tuffex\/packages\/components\/src\/([^/]+)\//)
           if (tuffexCompMatch) {
             const comp = tuffexCompMatch[1]!
+            for (const [chunk, components] of TUFFEX_WC_PRO_CHUNKS) {
+              if (components.has(comp))
+                return chunk
+            }
             if (TUFFEX_WC_MEDIA_COMPONENTS.has(comp))
               return 'tuffex-media'
             if (TUFFEX_WC_DATA_COMPONENTS.has(comp))

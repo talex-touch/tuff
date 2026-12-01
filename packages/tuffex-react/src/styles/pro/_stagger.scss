@@ -1,0 +1,23 @@
+// TxStagger: ported from packages/tuffex/packages/components/src/stagger/src/TxStagger.vue <style>.
+//
+// The root carries the timing as custom properties; each item carries its `--tx-stagger-index`,
+// so its enter and leave transition waits `delay-base + index * delay-step`. The class names are
+// the default `name` prefix; a custom `name` brings its own rules.
+
+.tx-stagger {
+  --tx-stagger-index: 0;
+}
+
+.tx-stagger-enter-active,
+.tx-stagger-leave-active {
+  transition:
+    opacity var(--tx-stagger-duration, 180ms) var(--tx-stagger-easing, ease-out),
+    transform var(--tx-stagger-duration, 180ms) var(--tx-stagger-easing, ease-out);
+  transition-delay: calc(var(--tx-stagger-delay-base, 0ms) + var(--tx-stagger-index, 0) * var(--tx-stagger-delay-step, 24ms));
+}
+
+.tx-stagger-enter-from,
+.tx-stagger-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}

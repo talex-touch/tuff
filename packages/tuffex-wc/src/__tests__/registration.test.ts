@@ -11,7 +11,7 @@ import {
   WC_READY_COMPONENT_IDS,
 } from '../index'
 
-const LOCKED_100_IDS = [
+const LOCKED_BASE_IDS = [
   // Tier A (18)
   'button',
   'badge',
@@ -119,12 +119,84 @@ const LOCKED_100_IDS = [
   'icon-picker',
 ] as const
 
-describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (100 modules / 123 tags)', () => {
-  it('locks the exact 100 component IDs (99 Base Suite + stream-text) in WC_ELEMENTS_MANIFEST', () => {
-    expect(WC_READY_COMPONENT_IDS).toHaveLength(100)
-    expect([...WC_READY_COMPONENT_IDS].sort()).toEqual([...LOCKED_100_IDS].sort())
+const LOCKED_PRO_IDS = [
+  // Pro tier A (21)
+  'allocation-bar',
+  'base-surface',
+  'border-beam',
+  'corner-overlay',
+  'edge-fade-mask',
+  'flow-light',
+  'glow-text',
+  'gradient-border',
+  'gradual-blur',
+  'keyframe-stroke-text',
+  'metric-card',
+  'motion-loader',
+  'motion-metric',
+  'motion-text',
+  'neon-text',
+  'outline-border',
+  'prism-glow',
+  'signal-meter',
+  'spark-chart',
+  'tuff-logo-stroke',
+  'version-capsule',
+  // Pro tier B (4)
+  'device-mockup',
+  'motion-button',
+  'motion-control',
+  'motion-dock',
+  // Pro tier C (17)
+  'card-spread',
+  'carousel-3d',
+  'flip-book',
+  'fold-page',
+  'fusion',
+  'fusion-surface',
+  'glass-surface',
+  'icon-morph',
+  'image-generation',
+  'liquid',
+  'metal-fx',
+  'pixel-field',
+  'text-morph',
+  'text-transformer',
+  'touch-surface',
+  'voice-beam',
+  'voice-ring',
+  // Pro tier D (21: JSON/property configuration + Light DOM slots)
+  'auto-sizer',
+  'base-anchor',
+  'charts',
+  'code-editor',
+  'command-palette',
+  'diff-table',
+  'distortion-wave',
+  'flip-overlay',
+  'floating',
+  'markdown-editor',
+  'morph',
+  'motion',
+  'motion-form',
+  'motion-transition',
+  'physics-motion',
+  'resize-box',
+  'search-panel',
+  'stagger',
+  'terminal',
+  'transition',
+  'virtual-list',
+] as const
 
-    for (const id of LOCKED_100_IDS) {
+const LOCKED_IDS = [...LOCKED_BASE_IDS, ...LOCKED_PRO_IDS]
+
+describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (163 modules / 216 tags)', () => {
+  it('locks the exact 163 component IDs (99 Base Suite + stream-text + 63 Pro Suite) in WC_ELEMENTS_MANIFEST', () => {
+    expect(WC_READY_COMPONENT_IDS).toHaveLength(163)
+    expect([...WC_READY_COMPONENT_IDS].sort()).toEqual([...LOCKED_IDS].sort())
+
+    for (const id of LOCKED_IDS) {
       const entry = WC_ELEMENTS_MANIFEST[id]
       expect(entry, `Missing manifest entry for ${id}`).toBeDefined()
       expect(entry.id).toBe(id)
@@ -134,15 +206,15 @@ describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (100 modules / 123 tags)
     }
   })
 
-  it('registers all 123 custom element tags cleanly and idempotently', () => {
-    expect(ALL_TUFFEX_ELEMENT_BUNDLES).toHaveLength(123)
-    expect(WC_ELEMENT_TAGS).toHaveLength(123)
+  it('registers all 216 custom element tags cleanly and idempotently', () => {
+    expect(ALL_TUFFEX_ELEMENT_BUNDLES).toHaveLength(216)
+    expect(WC_ELEMENT_TAGS).toHaveLength(216)
 
     const bundleTags = ALL_TUFFEX_ELEMENT_BUNDLES.map(b => b.tag).sort()
     expect(bundleTags).toEqual([...WC_ELEMENT_TAGS].sort())
 
     const first = registerTuffexElements()
-    expect(Object.keys(first)).toHaveLength(123)
+    expect(Object.keys(first)).toHaveLength(216)
 
     for (const tag of WC_ELEMENT_TAGS) {
       const ctor = customElements.get(tag)
@@ -152,7 +224,7 @@ describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (100 modules / 123 tags)
 
     // Re-running registration must be completely idempotent and never throw
     const second = registerTuffexElements()
-    expect(Object.keys(second)).toHaveLength(123)
+    expect(Object.keys(second)).toHaveLength(216)
     for (const tag of WC_ELEMENT_TAGS) {
       expect(second[tag]).toBe(first[tag])
     }
