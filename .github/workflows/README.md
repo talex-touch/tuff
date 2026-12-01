@@ -113,6 +113,7 @@ This is a reusable workflow that can be called by other workflows to standardize
   - Uses `scripts/check-package-publish-bump.mjs` so a package publishes when its version bumped or the current version is missing from npm
   - Builds, tests, type-checks, lints, and publishes to npm with `latest` / `next` dist-tag selection
   - Skips when the target version is unchanged and already exists on npm
+  - Publishes through npm trusted publishing (OIDC) only: each TuffEx package has a trusted publisher bound to this workflow file, and `NPM_TOKEN` is not passed to these jobs
 
 - **`package-tuff-cli-ci.yml`** - CI for CLI packages
   - Triggers on `packages/tuff-cli/**`, `packages/tuff-cli-core/**`, or `packages/unplugin-export-plugin/**`
@@ -141,6 +142,20 @@ This is a reusable workflow that can be called by other workflows to standardize
   - Waits for the current `@talex-touch/utils` version to be visible on npm before publishing
   - Publishes to npm with `latest` / `next` dist-tag selection
   - Requires repository secret `NPM_TOKEN` with publish permission for the `@talex-touch` scope
+
+#### npm trusted publishing
+
+Publishing moves to npm trusted publishing (OIDC) one package at a time. TuffEx is done. `@talex-touch/utils`, `tuff-intelligence`, `tuff-cli`, `unplugin-export-plugin` and the `touch-*-plugin` packages still publish with `NPM_TOKEN`, a 2FA-bypass token that npm revokes in January 2027; `npm-token-watch.yml` checks it weekly.
+
+A new trusted publisher expires unless a publish validates it within 2 days, so set one up right before that package's next release lands, or right after its publish fails for lack of a token and then re-run that run:
+
+```bash
+npm trust github @talex-touch/<package> --repo talex-touch/tuff --file <publish-workflow>.yml --allow-publish --yes
+```
+
+- Needs npm 11.15.0+ and an interactive `npm login` on an account with 2FA; a 2FA-bypass token is rejected. The first call asks for 2FA and offers to skip it for the next 5 minutes. `npm trust list @talex-touch/<package>` shows what is configured.
+- After the release, `npm view @talex-touch/<package> _npmUser` shows `GitHub Actions` when the publish went through OIDC. Then stop passing `NPM_TOKEN` to that workflow, as `package-tuffex-publish.yml` does.
+- Once no workflow passes `NPM_TOKEN`: delete the secret, revoke the token on npmjs.com, and remove `npm-token-watch.yml`.
 
 ## Adding CI for a New Package
 
