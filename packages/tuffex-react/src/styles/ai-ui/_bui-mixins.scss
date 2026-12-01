@@ -1,0 +1,210 @@
+// Shared Beautiful UI (BUI) surface and motion mixins for AI Suite React styles.
+// Mirrors packages/tuffex/packages/components/style/mixins.scss using --tx-* / --tx-bui-* tokens.
+
+@mixin bui-scope {
+  box-sizing: border-box;
+  font-family: var(--tx-font-family, "Inter", "Helvetica Neue", Arial, sans-serif);
+  font-size: 13px;
+  color: var(--tx-bui-ink, var(--tx-text-color-primary, #1f2124));
+
+  @at-root {
+    :where(#{&}) {
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      button {
+        padding: 0;
+        font: inherit;
+        color: inherit;
+        background: transparent;
+        border: 0;
+      }
+
+      ul,
+      ol {
+        padding: 0;
+        margin: 0;
+        list-style: none;
+      }
+
+      h1,
+      h2,
+      h3,
+      h4,
+      h5,
+      h6 {
+        margin: 0;
+        font-size: inherit;
+        font-weight: inherit;
+      }
+
+      svg,
+      img {
+        display: block;
+      }
+    }
+  }
+}
+
+@mixin bui-keyframes-shimmer-text {
+  @keyframes tx-bui-shimmer-text {
+    0% {
+      background-position: 150%;
+    }
+
+    to {
+      background-position: -50%;
+    }
+  }
+}
+
+@mixin bui-keyframes-fade-up {
+  @keyframes tx-bui-fade-up {
+    0% {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
+
+@mixin bui-keyframes-fade-in {
+  @keyframes tx-bui-fade-in {
+    0% {
+      opacity: 0;
+    }
+
+    to {
+      opacity: 1;
+    }
+  }
+}
+
+@mixin bui-keyframes-eq-bounce {
+  @keyframes tx-bui-eq-bounce {
+    0%,
+    to {
+      transform: scaleY(0.35);
+    }
+
+    50% {
+      transform: scaleY(1);
+    }
+  }
+}
+
+@mixin bui-keyframes-pop-in {
+  @keyframes tx-bui-pop-in {
+    0% {
+      opacity: 0;
+      transform: scale(0.95);
+    }
+
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+}
+
+@mixin bui-keyframes-spin {
+  @keyframes tx-bui-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}
+
+@mixin bui-keyframes-pixel-on {
+  @keyframes tx-bui-pixel-on {
+    0%,
+    to {
+      opacity: 0.15;
+    }
+
+    18%,
+    42% {
+      opacity: 1;
+    }
+
+    62% {
+      opacity: 0.15;
+    }
+  }
+}
+
+@mixin bui-shimmer-text($duration: 1.4s) {
+  color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    var(--tx-bui-ink-2, var(--tx-text-color-regular, #62656b)) 35%,
+    var(--tx-bui-ink, var(--tx-text-color-primary, #1f2124)) 50%,
+    var(--tx-bui-ink-2, var(--tx-text-color-regular, #62656b)) 65%
+  );
+  background-clip: text;
+  background-size: 200% 100%;
+  animation: tx-bui-shimmer-text $duration linear infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    color: var(--tx-bui-ink-2, var(--tx-text-color-regular, #62656b));
+    background: none;
+    animation: none;
+  }
+}
+
+@mixin bui-fade-up($duration: 300ms, $delay: 0ms) {
+  animation: tx-bui-fade-up $duration var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)) $delay both;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@mixin bui-pop-in($duration: 300ms, $delay: 0ms) {
+  animation: tx-bui-pop-in $duration var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)) $delay both;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@mixin bui-disclosure-collapse($duration: 0.3s) {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows $duration var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)),
+    opacity $duration var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
+
+  > * {
+    overflow: hidden;
+  }
+
+  &.is-open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+@mixin bui-tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@mixin bui-card-bar {
+  padding: 10px 12px;
+}
+
+@mixin bui-card-pad {
+  padding: 12px;
+}

@@ -1,0 +1,38 @@
+.tx-matrix-loader {
+  --tx-matrix-loader-gap: 6px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--tx-matrix-loader-gap);
+  vertical-align: middle;
+
+  &--xs { --tx-matrix-loader-gap: 4px; }
+  &--sm { --tx-matrix-loader-gap: 5px; }
+  &--md { --tx-matrix-loader-gap: 6px; }
+  &--lg { --tx-matrix-loader-gap: 8px; }
+
+  &__canvas {
+    display: block;
+    flex: none;
+  }
+
+  &__label {
+    color: var(--tx-text-color-regular, #606266);
+    font-size: 12px;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+
+  &__label--sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+}

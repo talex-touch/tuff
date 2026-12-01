@@ -1,0 +1,180 @@
+import type { CanvasHTMLAttributes } from 'react'
+import type { OrbPalette, OrbSize, OrbState, OrbTheme, OrbVariant } from './types'
+import { hasDocument, hasWindow } from '@talex-touch/tuffex-core'
+import { forwardRef, useEffect, useMemo, useRef, useState } from 'react'
+import { cn, mergeRefs } from '../../../utils/cn'
+import { useAutoTheme, useReducedMotion } from '../hooks'
+import { gradientInk, monoInk } from './engine/ink'
+import { MODE_DRAWS } from './engine/registry'
+import { resolvePalette } from './palettes'
+import { resolvePreset } from './presets'
+import { ORB_STATES } from './types'
+
+export interface TxThinkingOrbProps extends Omit<CanvasHTMLAttributes<HTMLCanvasElement>, 'children'> {
+  /** `'random'` draws a different orb on every mount — one per thought. @default 'random' */
+  state?: OrbState | 'random'
+  /** Preset geometry size; presets are hand-tuned for 20 and 64 only. @default 20 */
+  size?: OrbSize
+  /** Rendered CSS size in px. Defaults to `size`. */
+  displaySize?: number
+  /** @default 1 */
+  speed?: number
+  /** @default false */
+  paused?: boolean
+  /** @default 'auto' */
+  theme?: OrbTheme
+  /** `gradient` colours the dots with `palette`; depth shading is kept. @default 'mono' */
+  variant?: OrbVariant
+  /** Gradient stops, left → right; only read by `variant="gradient"`. */
+  palette?: OrbPalette
+  /** Accessible label. Defaults to an English label for the state. */
+  label?: string
+}
+
+const LABELS: Record<OrbState, string> = {
+  working: 'Working…',
+  searching: 'Searching…',
+  solving: 'Solving…',
+  listening: 'Listening…',
+  connecting: 'Connecting…',
+  weaving: 'Weaving…',
+  composing: 'Composing…',
+  breathing: 'Thinking…',
+  shaping: 'Shaping…',
+}
+
+export const TxThinkingOrb = forwardRef<HTMLCanvasElement, TxThinkingOrbProps>((
+  {
+    state = 'random',
+    size = 20,
+    displaySize,
+    speed = 1,
+    paused = false,
+    theme = 'auto',
+    variant = 'mono',
+    palette,
+    label,
+    className,
+    style,
+    ...rest
+  },
+  ref,
+) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const setCanvasRef = useMemo(() => mergeRefs<HTMLCanvasElement>(ref, canvasRef), [ref])
+
+  const [rolled] = useState<OrbState>(
+    () => ORB_STATES[Math.floor(Math.random() * ORB_STATES.length)] ?? 'breathing',
+  )
+
+  const resolvedState: OrbState = state === 'random' ? rolled : state
+  const ariaLabel = label ?? LABELS[resolvedState]
+  const cssSize = displaySize ?? size
+  const resolvedTheme = useAutoTheme(theme)
+  const reduced = useReducedMotion()
+
+  const paletteKey = typeof palette === 'string' || palette === undefined ? palette : palette.join('|')
+  const paletteRef = useRef(palette)
+  paletteRef.current = palette
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas)
+      return
+
+    const dark = resolvedTheme === 'dark'
+    const dpr = Math.min(2, (hasWindow() && window.devicePixelRatio) || 1)
+    canvas.width = Math.round(size * dpr)
+    canvas.height = Math.round(size * dpr)
+
+    const ctx = canvas.getContext('2d')
+    if (!ctx)
+      return
+
+    const { mode, speed: baseSpeed, opts } = resolvePreset(resolvedState, size)
+    const draw = MODE_DRAWS[mode]
+    const effSpeed = baseSpeed * speed
+    const ink = variant === 'gradient'
+      ? gradientInk(dark, size, resolvePalette(paletteRef.current, resolvedState))
+      : monoInk(dark)
+
+    const frame = (tSec: number): void => {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.clearRect(0, 0, size, size)
+      draw(ctx, size, tSec, ink, opts)
+    }
+
+    if (reduced) {
+      frame(0.6)
+      return
+    }
+
+    let raf = 0
+    let running = false
+
+    const stopLoop = (): void => {
+      running = false
+      cancelAnimationFrame(raf)
+    }
+
+    const loop = (): void => {
+      frame((performance.now() / 1000) * effSpeed)
+      if (running)
+        raf = requestAnimationFrame(loop)
+    }
+
+    const start = (): void => {
+      if (running || paused)
+        return
+      running = true
+      raf = requestAnimationFrame(loop)
+    }
+
+    frame((performance.now() / 1000) * effSpeed)
+
+    let visible = true
+    let io: IntersectionObserver | null = null
+    if (typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver(([entry]) => {
+        visible = Boolean(entry?.isIntersecting)
+        if (visible && (!hasDocument() || document.visibilityState !== 'hidden'))
+          start()
+        else
+          stopLoop()
+      })
+      io.observe(canvas)
+    }
+
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'hidden')
+        stopLoop()
+      else if (visible)
+        start()
+    }
+    if (hasDocument())
+      document.addEventListener('visibilitychange', onVisibility)
+
+    if (!io)
+      start()
+
+    return () => {
+      stopLoop()
+      io?.disconnect()
+      if (hasDocument())
+        document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [resolvedState, size, resolvedTheme, speed, paused, variant, paletteKey, reduced])
+
+  return (
+    <canvas
+      ref={setCanvasRef}
+      className={cn('tx-thinking-orb', className)}
+      role="img"
+      aria-label={ariaLabel}
+      style={{ width: `${cssSize}px`, height: `${cssSize}px`, ...style }}
+      {...rest}
+    />
+  )
+})
+
+TxThinkingOrb.displayName = 'TxThinkingOrb'
