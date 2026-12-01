@@ -577,13 +577,15 @@ describe('LauncherImportService (CoreApp host engine)', () => {
   })
 
   it('registers host-only typed LauncherImportEvents handlers, rejects plugin callers, and disposes cleanly', async () => {
-    const { LauncherImportEvents } = await import(
-      '@talex-touch/utils/transport/sdk/domains/launcher-import'
-    )
+    const { LauncherImportEvents } =
+      await import('@talex-touch/utils/transport/sdk/domains/launcher-import')
     const { runtime } = createFakePluginRuntime()
     const handlers = new Map<string, (payload: unknown, ctx: unknown) => Promise<unknown>>()
     const fakeTransport = {
-      on: (event: { toEventName: () => string }, handler: (p: unknown, c: unknown) => Promise<unknown>) => {
+      on: (
+        event: { toEventName: () => string },
+        handler: (p: unknown, c: unknown) => Promise<unknown>
+      ) => {
         handlers.set(event.toEventName(), handler)
         return () => {
           handlers.delete(event.toEventName())
@@ -637,10 +639,10 @@ describe('LauncherImportService (CoreApp host engine)', () => {
         quicklinks: [{ name: 'Tuff Docs', link: 'https://tuff.tagzxia.com/docs' }]
       })
     )
-    const report = (await preview(
-      { sourceId: 'raycast', customPath: raycastFile },
-      hostCtx
-    )) as { previewId: string; quicklinks: Array<{ id: string }> }
+    const report = (await preview({ sourceId: 'raycast', customPath: raycastFile }, hostCtx)) as {
+      previewId: string
+      quicklinks: Array<{ id: string }>
+    }
     expect(report.quicklinks).toHaveLength(1)
 
     const applied = (await apply(

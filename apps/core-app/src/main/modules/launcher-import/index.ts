@@ -590,9 +590,7 @@ export interface LauncherImportTransport {
 export interface LauncherImportModuleOptions extends LauncherImportServiceOptions {
   transport?: LauncherImportTransport
   resolveTargetWriter?: () => Promise<LauncherImportTargetWriter> | LauncherImportTargetWriter
-  pickSourcePath?: (
-    request: LauncherImportPickPathRequest
-  ) => Promise<LauncherImportPickPathResult>
+  pickSourcePath?: (request: LauncherImportPickPathRequest) => Promise<LauncherImportPickPathResult>
 }
 
 export function assertHostOwnedLauncherImport(context: HandlerContext): void {

@@ -44,9 +44,7 @@ export function isAllowedEnvBasename(basename: string): boolean {
 
 function formatEnvValue(rawValue: string): string {
   const needsQuotes =
-    rawValue === '' ||
-    /[\s#"'`$\\=\r\n]/.test(rawValue) ||
-    rawValue.trim() !== rawValue
+    rawValue === '' || /[\s#"'`$\\=\r\n]/.test(rawValue) || rawValue.trim() !== rawValue
   if (!needsQuotes) return rawValue
   const escaped = rawValue
     .replace(/\\/g, '\\\\')
@@ -237,7 +235,9 @@ export async function validateEnvWriteTarget(params: {
  * Safely writes secret bindings into a workspace-contained, `.gitignore`-covered `.env` file
  * via atomic `0600` temp-file rename while preserving existing comments and unrelated lines.
  */
-export async function writeVaultEnvFile(options: EnvFileWriterOptions): Promise<VaultWriteEnvOutput> {
+export async function writeVaultEnvFile(
+  options: EnvFileWriterOptions
+): Promise<VaultWriteEnvOutput> {
   const entries = Object.entries(options.resolvedBindings)
   if (entries.length === 0 || entries.length > VAULT_MAX_BINDINGS) {
     throw new SecretVaultError(

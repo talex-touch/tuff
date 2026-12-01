@@ -81,9 +81,7 @@ const allPreviewIds = computed(() => {
 
 const selectedCount = computed(() => selectedIds.value.size)
 
-function statusTone(
-  status?: LauncherSourceCandidate['status']
-): 'success' | 'warning' | 'neutral' {
+function statusTone(status?: LauncherSourceCandidate['status']): 'success' | 'warning' | 'neutral' {
   if (status === 'available') return 'success'
   if (status === 'degraded') return 'warning'
   return 'neutral'
@@ -317,10 +315,14 @@ async function handleApply(): Promise<void> {
 
       <div class="SettingLauncherImport-Stats">
         <SettingChip tone="neutral">
-          {{ t('settings.launcherImport.stats.quicklinks', { count: preview.stats.quicklinkCount }) }}
+          {{
+            t('settings.launcherImport.stats.quicklinks', { count: preview.stats.quicklinkCount })
+          }}
         </SettingChip>
         <SettingChip tone="neutral">
-          {{ t('settings.launcherImport.stats.webSearches', { count: preview.stats.webSearchCount }) }}
+          {{
+            t('settings.launcherImport.stats.webSearches', { count: preview.stats.webSearchCount })
+          }}
         </SettingChip>
         <SettingChip tone="neutral">
           {{ t('settings.launcherImport.stats.snippets', { count: preview.stats.snippetCount }) }}
@@ -379,16 +381,14 @@ async function handleApply(): Promise<void> {
             :checked="selectedIds.has(item.id)"
             @change="toggleItem(item.id, ($event.target as HTMLInputElement).checked)"
           />
-          <SettingChip tone="neutral">{{ t('settings.launcherImport.itemKinds.snippet') }}</SettingChip>
+          <SettingChip tone="neutral">{{
+            t('settings.launcherImport.itemKinds.snippet')
+          }}</SettingChip>
           <span class="SettingLauncherImport-ItemTitle">{{ item.title }}</span>
           <code class="SettingLauncherImport-ItemMeta">{{ item.keyword || item.type }}</code>
         </label>
 
-        <label
-          v-for="item in preview.plugins"
-          :key="item.id"
-          class="SettingLauncherImport-ItemRow"
-        >
+        <label v-for="item in preview.plugins" :key="item.id" class="SettingLauncherImport-ItemRow">
           <input
             type="checkbox"
             :checked="selectedIds.has(item.id)"

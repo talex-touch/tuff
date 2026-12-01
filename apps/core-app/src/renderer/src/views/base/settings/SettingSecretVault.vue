@@ -613,8 +613,14 @@ onMounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="entry in entries" :key="entry.id" :data-testid="`vault-row-${entry.keyName}`">
-                <td><code class="SettingSecretVault-Mono">{{ entry.keyName }}</code></td>
+              <tr
+                v-for="entry in entries"
+                :key="entry.id"
+                :data-testid="`vault-row-${entry.keyName}`"
+              >
+                <td>
+                  <code class="SettingSecretVault-Mono">{{ entry.keyName }}</code>
+                </td>
                 <td>{{ entry.label }}</td>
                 <td>
                   <SettingChip :tone="entry.hasValue ? 'success' : 'neutral'">
@@ -723,8 +729,12 @@ onMounted(() => {
             <tbody>
               <tr v-for="log in auditLogs" :key="log.id">
                 <td>{{ formatTimestamp(log.createdAt) }}</td>
-                <td><code class="SettingSecretVault-Mono">{{ log.caller }}</code></td>
-                <td><code class="SettingSecretVault-Mono">{{ log.action }}</code></td>
+                <td>
+                  <code class="SettingSecretVault-Mono">{{ log.caller }}</code>
+                </td>
+                <td>
+                  <code class="SettingSecretVault-Mono">{{ log.action }}</code>
+                </td>
                 <td>
                   <code class="SettingSecretVault-Mono">
                     {{ log.keyNames.length > 0 ? log.keyNames.join(', ') : '—' }}

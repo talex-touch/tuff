@@ -1014,24 +1014,24 @@ export class SearchIndexService {
       return await this.db.transaction(
         async (tx) => {
           const result = await tx.run(sql`DELETE FROM search_index WHERE provider = ${providerId}`)
-        await tx
-          .delete(schema.keywordMappings)
-          .where(eq(schema.keywordMappings.providerId, providerId))
-        await deleteProviderKeywordPostings(tx, providerId)
-        await tx
-          .delete(schema.searchIndexMeta)
-          .where(eq(schema.searchIndexMeta.providerId, providerId))
-        await tx
-          .delete(schema.searchIndexPendingCommits)
-          .where(eq(schema.searchIndexPendingCommits.sourceId, providerId))
-        await tx
-          .delete(schema.searchIndexFileMaintenance)
-          .where(eq(schema.searchIndexFileMaintenance.sourceId, providerId))
-        const pendingPrefix = `index-maintenance-commit/${encodeURIComponent(providerId)}/`
-        await tx.run(sql`DELETE FROM search_index_maintenance_progress
+          await tx
+            .delete(schema.keywordMappings)
+            .where(eq(schema.keywordMappings.providerId, providerId))
+          await deleteProviderKeywordPostings(tx, providerId)
+          await tx
+            .delete(schema.searchIndexMeta)
+            .where(eq(schema.searchIndexMeta.providerId, providerId))
+          await tx
+            .delete(schema.searchIndexPendingCommits)
+            .where(eq(schema.searchIndexPendingCommits.sourceId, providerId))
+          await tx
+            .delete(schema.searchIndexFileMaintenance)
+            .where(eq(schema.searchIndexFileMaintenance.sourceId, providerId))
+          const pendingPrefix = `index-maintenance-commit/${encodeURIComponent(providerId)}/`
+          await tx.run(sql`DELETE FROM search_index_maintenance_progress
           WHERE task=${`orphan-keywords:${JSON.stringify(providerId)}`}
             OR (task >= ${pendingPrefix} AND task < ${`${pendingPrefix}￿`})`)
-        return Number(result.rowsAffected ?? 0)
+          return Number(result.rowsAffected ?? 0)
         },
         { behavior: 'immediate' }
       )

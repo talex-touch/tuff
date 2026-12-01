@@ -28,7 +28,11 @@ export function buildSecretRedactionPatterns(secrets: readonly string[]): string
 
     const baseCandidates = [raw]
     const trimmed = raw.trim()
-    if (trimmed && trimmed !== raw && Buffer.byteLength(trimmed, 'utf8') >= VAULT_MIN_SECRET_BYTES) {
+    if (
+      trimmed &&
+      trimmed !== raw &&
+      Buffer.byteLength(trimmed, 'utf8') >= VAULT_MIN_SECRET_BYTES
+    ) {
       baseCandidates.push(trimmed)
     }
 
@@ -182,8 +186,7 @@ function truncateUtf8Safe(input: string, remainingBytes: number): string {
   for (let index = 0; index < input.length; ) {
     const codePoint = input.codePointAt(index)!
     const step = codePoint > 0xffff ? 2 : 1
-    const charBytes =
-      codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4
+    const charBytes = codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4
     if (bytes + charBytes > remainingBytes) break
     bytes += charBytes
     index += step

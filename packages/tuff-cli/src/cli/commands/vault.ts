@@ -1,4 +1,5 @@
 import type { LocalCapabilityEnvironmentOptions } from '../local-capabilities'
+import { Buffer } from 'node:buffer'
 import { constants } from 'node:fs'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
@@ -201,7 +202,7 @@ export async function callVaultBridge<T>(
         headers: {
           'content-type': 'application/json',
           'content-length': Buffer.byteLength(body),
-          authorization: `Bearer ${config.token}`,
+          'authorization': `Bearer ${config.token}`,
         },
         signal,
       },
@@ -342,10 +343,12 @@ export async function syncVaultSkill(options: {
     candidateRoots.set(path.resolve(localEnv.skillsRoot), 'codex')
 
     for (const tool of localEnv.tools) {
-      if (tool.id === 'herdr') continue
+      if (tool.id === 'herdr')
+        continue
       for (const configRoot of tool.configRoots) {
         const rootExists = await fileExists(configRoot)
-        if (!tool.installed && !rootExists) continue
+        if (!tool.installed && !rootExists)
+          continue
         const skillsRoot = path.resolve(configRoot, 'skills')
         if (!candidateRoots.has(skillsRoot)) {
           candidateRoots.set(skillsRoot, tool.id)
@@ -443,7 +446,8 @@ function readFlagValue(args: readonly string[], index: number, flagName: string)
   const eqIndex = current.indexOf('=')
   if (eqIndex >= 0) {
     const value = current.slice(eqIndex + 1)
-    if (!value) throw new Error(`Missing value for ${flagName}`)
+    if (!value)
+      throw new Error(`Missing value for ${flagName}`)
     return { value, nextIndex: index }
   }
   const next = args[index + 1]
@@ -778,10 +782,11 @@ export async function runVaultCommand(
       io.stdout(`${JSON.stringify(response.data, null, 2)}\n`)
     }
     else {
+      const skippedSuffix = response.data.skippedKeys.length > 0
+        ? ` skipped=[${response.data.skippedKeys.join(', ')}]`
+        : ''
       io.stdout(
-        `Updated ${response.data.filePath}: written=[${response.data.writtenKeys.join(', ')}]`
-        + (response.data.skippedKeys.length > 0 ? ` skipped=[${response.data.skippedKeys.join(', ')}]` : '')
-        + '\n',
+        `Updated ${response.data.filePath}: written=[${response.data.writtenKeys.join(', ')}]${skippedSuffix}\n`,
       )
     }
     return { exitCode: 0 }

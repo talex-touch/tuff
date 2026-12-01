@@ -335,10 +335,7 @@ export class SecretVaultService {
         }
         return
       } catch (error) {
-        if (
-          isSecretVaultError(error) &&
-          error.code === SecretVaultErrorCode.BiometricUnsupported
-        ) {
+        if (isSecretVaultError(error) && error.code === SecretVaultErrorCode.BiometricUnsupported) {
           // Explicit downgrade to manual confirmation window — NEVER silent approve.
           biometricFallbackReason =
             'Touch ID is unavailable on this platform; manual confirmation is required.'
@@ -947,9 +944,14 @@ export class SecretVaultService {
     return await this.repository.listAuditLogsPage(request.page, request.pageSize)
   }
 
-  private async upsertEntryInternal(request: SecretVaultUpsertRequest): Promise<SecretVaultEntryView> {
+  private async upsertEntryInternal(
+    request: SecretVaultUpsertRequest
+  ): Promise<SecretVaultEntryView> {
     const keyName = assertValidVaultKeyName(request.keyName)
-    if (!isValidSensitivity(request.sensitivity) || !isValidApprovalPolicy(request.approvalPolicy)) {
+    if (
+      !isValidSensitivity(request.sensitivity) ||
+      !isValidApprovalPolicy(request.approvalPolicy)
+    ) {
       throw new SecretVaultError(
         SecretVaultErrorCode.InvalidInput,
         'Invalid sensitivity or approvalPolicy'

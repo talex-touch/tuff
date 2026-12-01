@@ -26,7 +26,11 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../../utils/app-root-path', () => ({ resolveRuntimeRootPath: () => '/runtime-root' }))
 vi.mock('../storage', () => ({
-  getMainConfig: () => ({ enabled: true, port: 43119, tools: { tuff_vault_run: true, tuff_vault_write_env: true } }),
+  getMainConfig: () => ({
+    enabled: true,
+    port: 43119,
+    tools: { tuff_vault_run: true, tuff_vault_write_env: true }
+  }),
   saveMainConfigDurable: vi.fn(async () => ({ success: true, version: 1 })),
   waitForMainStorageReady: vi.fn(async () => ({ state: 'ready' }))
 }))

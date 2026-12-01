@@ -143,7 +143,11 @@ function deriveEntryKeyFromKek(kek: Buffer, entryId: string, entrySalt: Buffer):
   return Buffer.from(hkdfSync('sha256', kek, entrySalt, info, KEK_BYTES))
 }
 
-function encryptAesGcm(key: Buffer, plaintext: Buffer, aad: string): {
+function encryptAesGcm(
+  key: Buffer,
+  plaintext: Buffer,
+  aad: string
+): {
   iv: string
   tag: string
   c: string
@@ -543,10 +547,7 @@ export class SecretVaultCryptoStore {
     const kek = this.requireMasterKek()
     const entrySalt = Buffer.from(inner.entrySalt, 'base64')
     if (entrySalt.byteLength !== SALT_BYTES) {
-      throw new SecretVaultError(
-        SecretVaultErrorCode.StorageError,
-        'Locked secret salt is invalid'
-      )
+      throw new SecretVaultError(SecretVaultErrorCode.StorageError, 'Locked secret salt is invalid')
     }
 
     const entryKey = deriveEntryKeyFromKek(kek, entryId, entrySalt)

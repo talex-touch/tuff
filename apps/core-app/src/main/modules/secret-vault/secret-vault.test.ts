@@ -17,11 +17,7 @@ import { runBlindCommand } from './blind-runner'
 import { startVaultBridgeServer, VAULT_BRIDGE_MAX_BODY_BYTES } from './bridge-server'
 import { buildVaultSecureStoreKey, SecretVaultCryptoStore } from './crypto-store'
 import { writeVaultEnvFile } from './env-file-writer'
-import {
-  assertHostOwnedSecretVault,
-  SecretVaultService,
-  VAULT_SECURE_STORE_PURPOSE
-} from './index'
+import { assertHostOwnedSecretVault, SecretVaultService, VAULT_SECURE_STORE_PURPOSE } from './index'
 import {
   buildVaultPromptHtml,
   SecretPromptCoordinator,

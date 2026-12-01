@@ -149,7 +149,9 @@ async function openRealSqliteFile(
   return { client, db: drizzle(client, { schema }) }
 }
 
-function makeScannedApp(overrides: Partial<ScannedAppInfo> & { path: string; name: string }): ScannedAppInfo {
+function makeScannedApp(
+  overrides: Partial<ScannedAppInfo> & { path: string; name: string }
+): ScannedAppInfo {
   const { path, name, ...rest } = overrides
   return {
     name,
@@ -486,10 +488,7 @@ async function runFullLifecycleSnapshot(harness: TopologyHarness, manualScriptPa
 
   // 2. Update scanned metadata (clear alternateNames, update displayName, keep installedAt).
   const [alphaRow] = await harness.fetchExtensions(
-    await harness.primaryDb
-      .select()
-      .from(schema.files)
-      .where(eq(schema.files.path, alpha.path))
+    await harness.primaryDb.select().from(schema.files).where(eq(schema.files.path, alpha.path))
   )
   const originalInstalledAt = alphaRow!.extensions[APP_INSTALLED_AT_EXTENSION_KEY]
   expect(originalInstalledAt).toBe(String(alpha.createdAt!.getTime()))
@@ -970,7 +969,10 @@ describe('SqliteAppIndexPersistenceService (real libSQL R9 convergence)', () => 
         ],
         staleIconFileIds: []
       })
-      await persistence.setConfigValue('app_provider_last_full_sync', String(1_700_000_000 + iteration))
+      await persistence.setConfigValue(
+        'app_provider_last_full_sync',
+        String(1_700_000_000 + iteration)
+      )
     }
     const after = countOpenDbHandles(CONNECTION_DB_FILE)
 

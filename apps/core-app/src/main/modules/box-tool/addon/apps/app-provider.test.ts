@@ -2330,7 +2330,9 @@ describe('appProvider rebuild maintenance', () => {
     })
     const deleteMock = vi.fn()
     const transactionMock = vi.fn(
-      async (callback: (tx: { insert: typeof insertMock; delete: typeof deleteMock }) => Promise<void>) => {
+      async (
+        callback: (tx: { insert: typeof insertMock; delete: typeof deleteMock }) => Promise<void>
+      ) => {
         await callback({ insert: insertMock, delete: deleteMock })
       }
     )

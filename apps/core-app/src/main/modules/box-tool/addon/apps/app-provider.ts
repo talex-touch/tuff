@@ -478,7 +478,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     })
   }
 
-  private async persistScannedAppMetadataUpdates(
+  private async persistAppMetadataUpdates(
     label: string,
     updates: readonly AppCatalogMetadataUpdate[],
     signal?: AbortSignal
@@ -2191,11 +2191,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
       )
       const updateStartTime = startTiming()
 
-      await this.persistScannedAppMetadataUpdates(
-        'app-provider.backfill-update',
-        toUpdateMetadata,
-        signal
-      )
+      await this.persistAppMetadataUpdates('app-provider.backfill-update', toUpdateMetadata, signal)
       signal?.throwIfAborted()
 
       logApp(
@@ -2617,7 +2613,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
       logApp(`Updating ${chalk.cyan(toUpdate.length)} apps...`, LogStyle.process)
       const updateStartTime = startTiming()
 
-      await this.persistScannedAppMetadataUpdates(APP_INDEX_PERSISTENCE_LABELS.batchUpdate, toUpdate)
+      await this.persistAppMetadataUpdates(APP_INDEX_PERSISTENCE_LABELS.batchUpdate, toUpdate)
 
       logAppDuration('UpdateApps', updateStartTime, {
         label: 'Apps updated',
@@ -4045,7 +4041,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
       ]
     })
     if (mdlsUpdates.length > 0) {
-      await this.persistScannedAppMetadataUpdates('app-provider.mdls-update', mdlsUpdates)
+      await this.persistAppMetadataUpdates('app-provider.mdls-update', mdlsUpdates)
     }
     const t4 = performance.now()
 

@@ -254,13 +254,7 @@ export class SqliteAppIndexPersistenceService implements AppIndexPersistencePort
     options?: AppExtensionSyncOptions
   ): Promise<void> {
     if (this.options.syncScannedAppExtensions) {
-      return this.options.syncScannedAppExtensions(
-        fileId,
-        app,
-        writer,
-        existingExtensions,
-        options
-      )
+      return this.options.syncScannedAppExtensions(fileId, app, writer, existingExtensions, options)
     }
     return syncScannedAppExtensions(fileId, app, dbUtils, writer, existingExtensions, options)
   }
@@ -672,13 +666,10 @@ export class SqliteAppIndexPersistenceService implements AppIndexPersistencePort
     await this.runMutation(
       label,
       async () => {
-        await db
-          .insert(configSchema)
-          .values({ key, value })
-          .onConflictDoUpdate({
-            target: configSchema.key,
-            set: { value }
-          })
+        await db.insert(configSchema).values({ key, value }).onConflictDoUpdate({
+          target: configSchema.key,
+          set: { value }
+        })
       },
       options?.priority ?? 'background'
     )

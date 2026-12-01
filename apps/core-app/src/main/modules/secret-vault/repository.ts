@@ -286,9 +286,7 @@ export class SecretVaultRepository {
   async clearAllAuditLogs(): Promise<number> {
     return await this.scheduleWrite('secret-vault:clear-audit', async () => {
       const db = this.requireDb()
-      const countRows = await db
-        .select({ count: sql<number>`count(*)` })
-        .from(secretVaultAuditLogs)
+      const countRows = await db.select({ count: sql<number>`count(*)` }).from(secretVaultAuditLogs)
       const count = Number(countRows[0]?.count ?? 0)
       await db.delete(secretVaultAuditLogs)
       return count

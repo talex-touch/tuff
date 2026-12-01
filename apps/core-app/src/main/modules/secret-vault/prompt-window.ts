@@ -618,10 +618,7 @@ export class SecretPromptCoordinator {
     return await this.port.promptTouchId(reason)
   }
 
-  request(
-    request: VaultPromptRequest,
-    externalSignal?: AbortSignal
-  ): Promise<VaultPromptResponse> {
+  request(request: VaultPromptRequest, externalSignal?: AbortSignal): Promise<VaultPromptResponse> {
     if (externalSignal?.aborted) {
       return Promise.reject(
         new SecretVaultError(
