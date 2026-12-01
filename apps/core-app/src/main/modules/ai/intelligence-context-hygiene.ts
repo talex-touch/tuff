@@ -53,6 +53,23 @@ const COMPRESSION_ARRAY_MAX = 20
 const COMPRESSION_ARRAY_ITEM_MAX = 500
 const COMPRESSION_TOTAL_MAX = 12_000
 const COMPRESSION_MEMORY_IDS_MAX = 32
+export const MEMORY_SCOPE_REF_MAX_LENGTH = 256
+const MEMORY_SCOPE_PREFIX_RE = /^(global|session|workspace|project):(.*)$/i
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) {
+      return true
+    }
+  }
+  return false
+}
+
+export interface MemoryContextScope {
+  workspaceScopeRef?: string
+  projectScopeRef?: string
+}
 
 interface SessionRow {
   id: string
@@ -81,6 +98,7 @@ interface MemoryRow {
   id: string
   type: MemoryItem['type']
   scope: MemoryItem['scope']
+  scope_ref?: string | null
   content: string
   summary: string
   tags: string
@@ -295,6 +313,94 @@ function normalizeMemoryTags(tags: string[] | undefined): string[] {
   ).slice(0, 12)
 }
 
+export function normalizeMemoryScopeRef(
+  scope: MemoryItem['scope'],
+  value: unknown
+): string | undefined {
+  if (scope !== 'workspace' && scope !== 'project') {
+    return undefined
+  }
+  if (typeof value !== 'string') {
+    return undefined
+  }
+  const trimmed = value.trim()
+  if (!trimmed || hasControlChars(trimmed)) {
+    return undefined
+  }
+  const prefixed = MEMORY_SCOPE_PREFIX_RE.exec(trimmed)
+  if (prefixed) {
+    const [, matchedScope, rest] = prefixed
+    if (matchedScope!.toLowerCase() !== scope) {
+      return undefined
+    }
+    const idPart = rest!.trim()
+    if (!idPart) {
+      return undefined
+    }
+    const canonical = `${scope}:${idPart}`
+    return canonical.length <= MEMORY_SCOPE_REF_MAX_LENGTH ? canonical : undefined
+  }
+  const canonical = `${scope}:${trimmed}`
+  return canonical.length <= MEMORY_SCOPE_REF_MAX_LENGTH ? canonical : undefined
+}
+
+function resolvePrefixedMemoryScopeRef(
+  value: unknown
+): { scope: 'workspace' | 'project'; scopeRef: string } | undefined {
+  if (typeof value !== 'string') {
+    return undefined
+  }
+  const trimmed = value.trim()
+  if (/^workspace:/i.test(trimmed)) {
+    const scopeRef = normalizeMemoryScopeRef('workspace', trimmed)
+    return scopeRef ? { scope: 'workspace', scopeRef } : undefined
+  }
+  if (/^project:/i.test(trimmed)) {
+    const scopeRef = normalizeMemoryScopeRef('project', trimmed)
+    return scopeRef ? { scope: 'project', scopeRef } : undefined
+  }
+  return undefined
+}
+
+export function resolveMemoryContextScope(
+  input?: Pick<
+    PrepareContextTurnInput,
+    'workspaceScopeRef' | 'projectScopeRef' | 'scopeRef' | 'metadata'
+  >
+): MemoryContextScope {
+  const directPrefixed = resolvePrefixedMemoryScopeRef(input?.scopeRef)
+  const metadataPrefixed = resolvePrefixedMemoryScopeRef(input?.metadata?.scopeRef)
+
+  const workspaceRaw =
+    input?.workspaceScopeRef !== undefined
+      ? input.workspaceScopeRef
+      : directPrefixed?.scope === 'workspace'
+        ? directPrefixed.scopeRef
+        : input?.metadata?.workspaceScopeRef !== undefined
+          ? input.metadata.workspaceScopeRef
+          : metadataPrefixed?.scope === 'workspace'
+            ? metadataPrefixed.scopeRef
+            : undefined
+  const projectRaw =
+    input?.projectScopeRef !== undefined
+      ? input.projectScopeRef
+      : directPrefixed?.scope === 'project'
+        ? directPrefixed.scopeRef
+        : input?.metadata?.projectScopeRef !== undefined
+          ? input.metadata.projectScopeRef
+          : metadataPrefixed?.scope === 'project'
+            ? metadataPrefixed.scopeRef
+            : undefined
+
+  const workspaceScopeRef = normalizeMemoryScopeRef('workspace', workspaceRaw)
+  const projectScopeRef = normalizeMemoryScopeRef('project', projectRaw)
+
+  return {
+    ...(workspaceScopeRef ? { workspaceScopeRef } : {}),
+    ...(projectScopeRef ? { projectScopeRef } : {})
+  }
+}
+
 function memoryEvaluationFingerprint(content: string, candidate: MemoryPolicyCandidate): string {
   return crypto
     .createHash('sha256')
@@ -303,6 +409,7 @@ function memoryEvaluationFingerprint(content: string, candidate: MemoryPolicyCan
         content,
         type: candidate.type,
         scope: candidate.scope,
+        scopeRef: candidate.scopeRef ?? null,
         summary: candidate.summary,
         tags: candidate.tags,
         confidence: candidate.confidence,
@@ -324,9 +431,13 @@ function createMemoryItem(
   if (!content) {
     throw new Error('Invalid memory: content is required')
   }
+  const scopeRef = normalizeMemoryScopeRef(input.scope, input.scopeRef)
+  if ((input.scope === 'workspace' || input.scope === 'project') && !scopeRef) {
+    throw new Error('MEMORY_SCOPE_REF_REQUIRED')
+  }
   const summary = normalizeMemorySummary(input, content)
   const tags = normalizeMemoryTags(input.tags)
-  const policyText = [content, summary, ...tags].join('\n')
+  const policyText = [content, summary, ...tags, ...(scopeRef ? [scopeRef] : [])].join('\n')
   const privacyLevel = input.privacyLevel ?? (containsSecret(policyText) ? 'secret' : 'normal')
   if (privacyLevel !== 'normal' || containsSecret(policyText)) {
     throw new Error('MEMORY_POLICY_REJECTED_SECRET')
@@ -339,6 +450,7 @@ function createMemoryItem(
     id: forcedId ?? input.id ?? id('mem'),
     type: input.type,
     scope: input.scope,
+    ...(scopeRef ? { scopeRef } : {}),
     content,
     summary,
     tags,
@@ -556,10 +668,12 @@ function turnFromRow(row: TurnRow): ContextTurn {
 }
 
 function memoryFromRow(row: MemoryRow): MemoryItem {
+  const scopeRef = normalizeMemoryScopeRef(row.scope, row.scope_ref)
   return {
     id: row.id,
     type: row.type,
     scope: row.scope,
+    ...(scopeRef ? { scopeRef } : {}),
     content: row.content,
     summary: row.summary,
     tags: parseJsonArray(row.tags),
@@ -580,7 +694,8 @@ function memoryFromRow(row: MemoryRow): MemoryItem {
 function getMemoryContextExclusionReason(
   memory: MemoryItem,
   sessionId: string,
-  now: number
+  now: number,
+  contextScope?: MemoryContextScope
 ): MemoryContextExclusionReason | null {
   if (!memory.enabled) {
     return 'memory-disabled'
@@ -601,6 +716,25 @@ function getMemoryContextExclusionReason(
   ) {
     return null
   }
+  if (memory.scope === 'workspace') {
+    const memoryScopeRef = normalizeMemoryScopeRef('workspace', memory.scopeRef)
+    const activeWorkspaceScopeRef = normalizeMemoryScopeRef(
+      'workspace',
+      contextScope?.workspaceScopeRef
+    )
+    if (memoryScopeRef && activeWorkspaceScopeRef && memoryScopeRef === activeWorkspaceScopeRef) {
+      return null
+    }
+    return 'memory-scope-mismatch'
+  }
+  if (memory.scope === 'project') {
+    const memoryScopeRef = normalizeMemoryScopeRef('project', memory.scopeRef)
+    const activeProjectScopeRef = normalizeMemoryScopeRef('project', contextScope?.projectScopeRef)
+    if (memoryScopeRef && activeProjectScopeRef && memoryScopeRef === activeProjectScopeRef) {
+      return null
+    }
+    return 'memory-scope-mismatch'
+  }
   return 'memory-scope-mismatch'
 }
 
@@ -611,9 +745,10 @@ function getMemoryContextExclusionReason(
 export function isMemoryUsableForContext(
   memory: MemoryItem,
   sessionId: string,
-  now = Date.now()
+  now = Date.now(),
+  contextScope?: MemoryContextScope
 ): boolean {
-  return getMemoryContextExclusionReason(memory, sessionId, now) === null
+  return getMemoryContextExclusionReason(memory, sessionId, now, contextScope) === null
 }
 
 function serializePackageLogItems(contextPackage: ContextPackage): string {
@@ -824,6 +959,7 @@ export class ContextHygieneService {
           ON CONFLICT(id) DO UPDATE SET
             type = excluded.type,
             scope = excluded.scope,
+            scope_ref = excluded.scope_ref,
             content = excluded.content,
             summary = excluded.summary,
             tags = excluded.tags,
@@ -839,15 +975,16 @@ export class ContextHygieneService {
     await client.execute({
       sql: `
         INSERT INTO intelligence_memory_items
-          (id, type, scope, content, summary, tags, confidence, source_session_id, source_turn_id,
+          (id, type, scope, scope_ref, content, summary, tags, confidence, source_session_id, source_turn_id,
            privacy_level, ttl, enabled, created_at, updated_at, last_used_at, usage_count)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ${onConflict}
       `,
       args: [
         memory.id,
         memory.type,
         memory.scope,
+        memory.scopeRef ?? null,
         memory.content,
         memory.summary,
         JSON.stringify(memory.tags),
@@ -1142,46 +1279,63 @@ export class ContextHygieneService {
 
   private async listUsableMemories(
     sessionId: string,
-    options?: { allowGlobal?: boolean }
+    options?: {
+      allowGlobal?: boolean
+      contextScope?: MemoryContextScope
+    }
   ): Promise<MemoryItem[]> {
     const client = this.requireClient()
     const now = Date.now()
     const allowGlobal = options?.allowGlobal !== false
-    const sql = allowGlobal
-      ? `
-        SELECT m.*
-        FROM intelligence_memory_items m
-        LEFT JOIN intelligence_memory_tombstones t ON t.memory_id = m.id
-        WHERE m.enabled = 1
-          AND m.privacy_level = 'normal'
-          AND t.memory_id IS NULL
-          AND (m.ttl IS NULL OR m.updated_at + m.ttl > ?)
-          AND (m.scope = 'global' OR (m.scope = 'session' AND m.source_session_id = ?))
-        ORDER BY m.updated_at DESC
-        LIMIT 5
-      `
-      : `
-        SELECT m.*
-        FROM intelligence_memory_items m
-        LEFT JOIN intelligence_memory_tombstones t ON t.memory_id = m.id
-        WHERE m.enabled = 1
-          AND m.privacy_level = 'normal'
-          AND t.memory_id IS NULL
-          AND (m.ttl IS NULL OR m.updated_at + m.ttl > ?)
-          AND (m.scope = 'session' AND m.source_session_id = ?)
-        ORDER BY m.updated_at DESC
-        LIMIT 5
-      `
+    const workspaceScopeRef = normalizeMemoryScopeRef(
+      'workspace',
+      options?.contextScope?.workspaceScopeRef
+    )
+    const projectScopeRef = normalizeMemoryScopeRef(
+      'project',
+      options?.contextScope?.projectScopeRef
+    )
+    const scopeClauses: string[] = []
+    const args: Array<string | number> = [now]
+    if (allowGlobal) {
+      scopeClauses.push("m.scope = 'global'")
+    }
+    scopeClauses.push("(m.scope = 'session' AND m.source_session_id = ?)")
+    args.push(sessionId)
+    if (workspaceScopeRef) {
+      scopeClauses.push("(m.scope = 'workspace' AND m.scope_ref = ?)")
+      args.push(workspaceScopeRef)
+    }
+    if (projectScopeRef) {
+      scopeClauses.push("(m.scope = 'project' AND m.scope_ref = ?)")
+      args.push(projectScopeRef)
+    }
+
     const result = await client.execute({
-      sql,
-      args: [now, sessionId]
+      sql: `
+        SELECT m.*
+        FROM intelligence_memory_items m
+        LEFT JOIN intelligence_memory_tombstones t ON t.memory_id = m.id
+        WHERE m.enabled = 1
+          AND m.privacy_level = 'normal'
+          AND t.memory_id IS NULL
+          AND (m.ttl IS NULL OR m.updated_at + m.ttl > ?)
+          AND (${scopeClauses.join(' OR ')})
+        ORDER BY m.updated_at DESC
+        LIMIT 5
+      `,
+      args
     })
+    const effectiveContextScope: MemoryContextScope = {
+      ...(workspaceScopeRef ? { workspaceScopeRef } : {}),
+      ...(projectScopeRef ? { projectScopeRef } : {})
+    }
     return (result.rows as unknown as MemoryRow[])
       .map(memoryFromRow)
       .filter(
         (memory) =>
           (allowGlobal || memory.scope !== 'global') &&
-          isMemoryUsableForContext(memory, sessionId, now)
+          isMemoryUsableForContext(memory, sessionId, now, effectiveContextScope)
       )
   }
 
@@ -1358,6 +1512,9 @@ export class ContextHygieneService {
     scope: ContextScope
     tokenBudget: number
     traceId?: string
+    workspaceScopeRef?: string
+    projectScopeRef?: string
+    scopeRef?: string
     metadata?: Record<string, unknown>
     continuation?: ResolvedContinuation
   }): Promise<ContextPackage> {
@@ -1508,17 +1665,29 @@ export class ContextHygieneService {
       typeof input.metadata?.contextActorId === 'string' ? input.metadata.contextActorId.trim() : ''
     const isPluginActor =
       input.metadata?.contextActorType === 'plugin' || contextActorId.startsWith('plugin:')
+    const memoryContextScope: MemoryContextScope = isPluginActor
+      ? {}
+      : resolveMemoryContextScope({
+          workspaceScopeRef: input.workspaceScopeRef,
+          projectScopeRef: input.projectScopeRef,
+          scopeRef: input.scopeRef,
+          metadata: input.metadata
+        })
 
     if (includeHistory && (input.scope === 'session' || input.scope === 'retrieval')) {
       for (const memory of await this.listUsableMemories(input.session.id, {
-        allowGlobal: !isPluginActor
+        allowGlobal: !isPluginActor,
+        contextScope: memoryContextScope
       })) {
         addItem({
           sourceType: 'memory',
           sourceId: memory.id,
           reason: `usable ${memory.scope} memory`,
           content: memory.summary || memory.content,
-          tokenEstimate: estimateContextTokens(memory.summary || memory.content)
+          tokenEstimate: estimateContextTokens(memory.summary || memory.content),
+          ...(memory.scopeRef
+            ? { metadata: { scope: memory.scope, scopeRef: memory.scopeRef } }
+            : {})
         })
       }
     }
@@ -1565,15 +1734,44 @@ export class ContextHygieneService {
       }
     }
 
-    const packageMetadataBase =
-      retrievalMetadata || compressionMetadata || continuationMetadata
+    const sanitizedInputMetadata = input.metadata ? { ...input.metadata } : undefined
+    if (sanitizedInputMetadata) {
+      if (isPluginActor || !memoryContextScope.workspaceScopeRef) {
+        delete sanitizedInputMetadata.workspaceScopeRef
+      }
+      if (isPluginActor || !memoryContextScope.projectScopeRef) {
+        delete sanitizedInputMetadata.projectScopeRef
+      }
+      if (
+        isPluginActor ||
+        (!memoryContextScope.workspaceScopeRef && !memoryContextScope.projectScopeRef)
+      ) {
+        delete sanitizedInputMetadata.scopeRef
+      }
+    }
+    const scopeMetadata =
+      memoryContextScope.workspaceScopeRef || memoryContextScope.projectScopeRef
         ? {
-            ...(input.metadata ?? {}),
+            ...(memoryContextScope.workspaceScopeRef
+              ? { workspaceScopeRef: memoryContextScope.workspaceScopeRef }
+              : {}),
+            ...(memoryContextScope.projectScopeRef
+              ? { projectScopeRef: memoryContextScope.projectScopeRef }
+              : {})
+          }
+        : undefined
+    const packageMetadataBase =
+      retrievalMetadata || compressionMetadata || continuationMetadata || scopeMetadata
+        ? {
+            ...(sanitizedInputMetadata ?? {}),
+            ...(scopeMetadata ?? {}),
             ...(retrievalMetadata ? { retrieval: retrievalMetadata } : {}),
             ...(compressionMetadata ? { compression: compressionMetadata } : {}),
             ...(continuationMetadata ? { continuation: continuationMetadata } : {})
           }
-        : input.metadata
+        : sanitizedInputMetadata && Object.keys(sanitizedInputMetadata).length > 0
+          ? sanitizedInputMetadata
+          : undefined
     const packageMetadata =
       excluded.length > 0 ? { ...(packageMetadataBase ?? {}), excluded } : packageMetadataBase
 
@@ -1619,17 +1817,35 @@ export class ContextHygieneService {
     const rowsById = new Map(
       (result.rows as unknown as MemoryRevalidationRow[]).map((row) => [row.id, row])
     )
+    const contextActorId =
+      typeof contextPackage.metadata?.contextActorId === 'string'
+        ? contextPackage.metadata.contextActorId.trim()
+        : ''
+    const isPluginActor =
+      contextPackage.metadata?.contextActorType === 'plugin' || contextActorId.startsWith('plugin:')
+    const memoryContextScope: MemoryContextScope = isPluginActor
+      ? {}
+      : resolveMemoryContextScope({ metadata: contextPackage.metadata })
     const excluded: ContextPackageExcludedItem[] = []
     const items = contextPackage.items.filter((item) => {
       if (item.sourceType !== 'memory') {
         return true
       }
       const row = rowsById.get(item.sourceId)
-      const reason = !row
-        ? 'memory-missing'
-        : row.tombstone_memory_id
-          ? 'memory-tombstoned'
-          : getMemoryContextExclusionReason(memoryFromRow(row), contextPackage.sessionId, now)
+      const memory = row ? memoryFromRow(row) : undefined
+      const reason =
+        !row || !memory
+          ? 'memory-missing'
+          : row.tombstone_memory_id
+            ? 'memory-tombstoned'
+            : isPluginActor && memory.scope === 'global'
+              ? 'memory-scope-mismatch'
+              : getMemoryContextExclusionReason(
+                  memory,
+                  contextPackage.sessionId,
+                  now,
+                  memoryContextScope
+                )
       if (!reason) {
         return true
       }
@@ -1729,6 +1945,9 @@ export class ContextHygieneService {
       scope,
       tokenBudget: normalizeContextTokenBudget(input.tokenBudget, DEFAULT_TOKEN_BUDGET),
       traceId: input.traceId,
+      workspaceScopeRef: input.workspaceScopeRef,
+      projectScopeRef: input.projectScopeRef,
+      scopeRef: input.scopeRef,
       metadata: input.metadata,
       continuation
     })
@@ -2076,6 +2295,26 @@ export class ContextHygieneService {
       where.push('m.scope = ?')
       args.push(input.scope)
     }
+    if (input.scopeRef !== undefined) {
+      const rawScopeRef = String(input.scopeRef || '').trim()
+      if (rawScopeRef) {
+        if (input.scope === 'workspace' || input.scope === 'project') {
+          const normalizedScopeRef = normalizeMemoryScopeRef(input.scope, rawScopeRef)
+          if (!normalizedScopeRef) {
+            return { memories: [], offset, limit, hasMore: false }
+          }
+          where.push('m.scope_ref = ?')
+          args.push(normalizedScopeRef)
+        } else if (!input.scope) {
+          const prefixed = resolvePrefixedMemoryScopeRef(rawScopeRef)
+          where.push('m.scope_ref = ?')
+          args.push(prefixed ? prefixed.scopeRef : rawScopeRef)
+        } else {
+          where.push('m.scope_ref = ?')
+          args.push(rawScopeRef)
+        }
+      }
+    }
     if (input.type) {
       where.push('m.type = ?')
       args.push(input.type)
@@ -2156,6 +2395,7 @@ export class ContextHygieneService {
         ...input.replacement,
         type: evaluation.candidate.type,
         scope: evaluation.candidate.scope,
+        scopeRef: evaluation.candidate.scopeRef,
         summary: evaluation.candidate.summary,
         tags: evaluation.candidate.tags,
         confidence: evaluation.candidate.confidence,
@@ -2267,8 +2507,10 @@ export class ContextHygieneService {
       }
     }
 
-    const privacyLevel = input.privacyLevel ?? (containsSecret(content) ? 'secret' : 'normal')
-    if (privacyLevel === 'secret' || containsSecret(content)) {
+    const rawScopeRefText = typeof input.scopeRef === 'string' ? input.scopeRef.trim() : ''
+    const secretProbe = rawScopeRefText ? `${content}\n${rawScopeRefText}` : content
+    const privacyLevel = input.privacyLevel ?? (containsSecret(secretProbe) ? 'secret' : 'normal')
+    if (privacyLevel === 'secret' || containsSecret(secretProbe)) {
       return {
         status: 'rejected',
         reason: 'secret_detected'
@@ -2282,9 +2524,19 @@ export class ContextHygieneService {
       }
     }
 
+    const scope = input.scope ?? 'session'
+    const scopeRef = normalizeMemoryScopeRef(scope, input.scopeRef)
+    if ((scope === 'workspace' || scope === 'project') && !scopeRef) {
+      return {
+        status: 'rejected',
+        reason: 'scope_ref_required'
+      }
+    }
+
     const candidate: MemoryPolicyCandidate = {
       type: input.type ?? 'temporary',
-      scope: input.scope ?? 'session',
+      scope,
+      ...(scopeRef ? { scopeRef } : {}),
       summary: normalizeMemorySummary(input, content),
       tags: normalizeMemoryTags(input.tags),
       confidence: clampConfidence(input.confidence),

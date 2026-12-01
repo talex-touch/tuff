@@ -118,8 +118,15 @@ const META = path.join(REPO_ROOT, 'apps/core-app/resources/db/migrations/meta')
  * Real migrated libSQL tests in tds-capture.test.ts and conversation-store.transaction.test.ts
  * pin schema application, encrypted persistence, LRU eviction and deletion cascade. This
  * records only the known gap; it does not regenerate or repair historical snapshots.
+ *
+ * Raised 44 → 45 on 2026-12-01 for `0058_intelligence_memory_scope_ref`, the hand-written
+ * primary-DB migration adding nullable `scope_ref` and `(scope, scope_ref)` index to
+ * `intelligence_memory_items` so `workspace`/`project` memories require a canonical scope
+ * reference while legacy NULL rows stay fail-closed. Real migrated libSQL tests in
+ * intelligence-context-hygiene.migration.test.ts pin pre-0058 upgrade and scope isolation.
+ * This records only the known gap; it does not regenerate or repair historical snapshots.
  */
-export const KNOWN_MISSING_SNAPSHOTS = 44
+export const KNOWN_MISSING_SNAPSHOTS = 45
 
 export function snapshotGap(metaDir = META) {
   const journal = JSON.parse(readFileSync(path.join(metaDir, '_journal.json'), 'utf8'))

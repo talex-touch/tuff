@@ -8,7 +8,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ContextHygieneService,
   isContextInputProviderSafe,
-  isMemoryUsableForContext
+  isMemoryUsableForContext,
+  normalizeMemoryScopeRef
 } from './intelligence-context-hygiene'
 import { localKnowledgeEngine } from './intelligence-local-knowledge-engine'
 
@@ -207,6 +208,69 @@ describe('contextHygieneService', () => {
     expect(isMemoryUsableForContext({ ...baseMemory, scope: 'project' }, 'session-1', now)).toBe(
       false
     )
+    expect(
+      isMemoryUsableForContext(
+        { ...baseMemory, scope: 'workspace', scopeRef: 'workspace:ws-1' },
+        'session-1',
+        now
+      )
+    ).toBe(false)
+    expect(
+      isMemoryUsableForContext(
+        { ...baseMemory, scope: 'workspace', scopeRef: 'workspace:ws-1' },
+        'session-1',
+        now,
+        { workspaceScopeRef: 'workspace:ws-1' }
+      )
+    ).toBe(true)
+    expect(
+      isMemoryUsableForContext(
+        { ...baseMemory, scope: 'workspace', scopeRef: 'workspace:ws-1' },
+        'session-1',
+        now,
+        { workspaceScopeRef: 'workspace:ws-2' }
+      )
+    ).toBe(false)
+    expect(
+      isMemoryUsableForContext(
+        { ...baseMemory, scope: 'workspace', scopeRef: '   ' },
+        'session-1',
+        now,
+        { workspaceScopeRef: 'workspace:ws-1' }
+      )
+    ).toBe(false)
+    expect(
+      isMemoryUsableForContext(
+        { ...baseMemory, scope: 'project', scopeRef: 'project:proj-1' },
+        'session-1',
+        now,
+        { projectScopeRef: 'proj-1' }
+      )
+    ).toBe(true)
+    expect(
+      isMemoryUsableForContext(
+        { ...baseMemory, scope: 'project', scopeRef: 'project:proj-1' },
+        'session-1',
+        now,
+        { projectScopeRef: 'project:proj-2' }
+      )
+    ).toBe(false)
+    expect(
+      isMemoryUsableForContext(
+        { ...baseMemory, scope: 'project', scopeRef: 'project:proj-1' },
+        'session-1',
+        now,
+        { workspaceScopeRef: 'workspace:proj-1' }
+      )
+    ).toBe(false)
+    expect(normalizeMemoryScopeRef('workspace', '  ws-1  ')).toBe('workspace:ws-1')
+    expect(normalizeMemoryScopeRef('workspace', 'WORKSPACE:ws-1')).toBe('workspace:ws-1')
+    expect(normalizeMemoryScopeRef('workspace', 'project:ws-1')).toBeUndefined()
+    expect(normalizeMemoryScopeRef('workspace', 'workspace:')).toBeUndefined()
+    expect(normalizeMemoryScopeRef('workspace', '   ')).toBeUndefined()
+    expect(normalizeMemoryScopeRef('project', 'proj-1')).toBe('project:proj-1')
+    expect(normalizeMemoryScopeRef('global', 'workspace:ws-1')).toBeUndefined()
+    expect(normalizeMemoryScopeRef('session', 'workspace:ws-1')).toBeUndefined()
     expect(isMemoryUsableForContext({ ...baseMemory, enabled: false }, 'session-1', now)).toBe(
       false
     )
@@ -1256,6 +1320,7 @@ describe('contextHygieneService', () => {
       content: '老板喜欢默认使用中文回复。',
       type: 'preference',
       scope: 'workspace',
+      scopeRef: 'ws-default',
       tags: [' language ', 'language', 'preference'],
       confidence: 1.8,
       sourceSessionId: 'session-1',
@@ -1268,6 +1333,7 @@ describe('contextHygieneService', () => {
       candidate: {
         type: 'preference',
         scope: 'workspace',
+        scopeRef: 'workspace:ws-default',
         summary: '老板喜欢默认使用中文回复。',
         tags: ['language', 'preference'],
         confidence: 1,
@@ -1277,6 +1343,45 @@ describe('contextHygieneService', () => {
         ttl: undefined
       },
       fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/)
+    })
+    expect(dbMock.client.execute).not.toHaveBeenCalled()
+  })
+
+  it('rejects workspace and project candidates when scopeRef is missing, empty, or mismatched', () => {
+    const service = new ContextHygieneService()
+
+    for (const [scope, scopeRef] of [
+      ['workspace', undefined],
+      ['workspace', '   '],
+      ['workspace', 'workspace:'],
+      ['workspace', 'project:wrong'],
+      ['project', undefined],
+      ['project', ''],
+      ['project', 'workspace:wrong']
+    ] as const) {
+      expect(
+        service.evaluateMemory({
+          content: 'Scoped candidate',
+          type: 'project',
+          scope,
+          scopeRef
+        })
+      ).toEqual({
+        status: 'rejected',
+        reason: 'scope_ref_required'
+      })
+    }
+
+    expect(
+      service.evaluateMemory({
+        content: 'Safe content',
+        type: 'project',
+        scope: 'workspace',
+        scopeRef: 'workspace:api_key=sk-secret-value'
+      })
+    ).toEqual({
+      status: 'rejected',
+      reason: 'secret_detected'
     })
     expect(dbMock.client.execute).not.toHaveBeenCalled()
   })
@@ -1468,6 +1573,7 @@ describe('contextHygieneService', () => {
       id: 'mem-original',
       type: 'preference',
       scope: 'workspace',
+      scope_ref: 'workspace:ws-1',
       content: 'Use English replies',
       summary: 'Use English replies',
       tags: '[]',
@@ -1490,6 +1596,7 @@ describe('contextHygieneService', () => {
     const replacement = {
       type: 'preference' as const,
       scope: 'workspace' as const,
+      scopeRef: 'workspace:ws-1',
       content: 'Use Chinese replies',
       summary: 'Use Chinese replies',
       tags: ['language'],
@@ -1510,6 +1617,7 @@ describe('contextHygieneService', () => {
 
     expect(result.memory).toMatchObject({
       content: 'Use Chinese replies',
+      scopeRef: 'workspace:ws-1',
       replacesMemoryId: 'mem-original',
       sourceSessionId: 'session-1',
       sourceTurnId: 'turn-1'
@@ -1537,6 +1645,7 @@ describe('contextHygieneService', () => {
       id: 'mem-original',
       type: 'preference',
       scope: 'workspace',
+      scope_ref: 'workspace:ws-1',
       content: 'Changed concurrently',
       summary: 'Changed concurrently',
       tags: '[]',
@@ -1559,6 +1668,7 @@ describe('contextHygieneService', () => {
     const replacement = {
       type: 'preference' as const,
       scope: 'workspace' as const,
+      scopeRef: 'workspace:ws-1',
       content: 'Use Chinese replies'
     }
     const evaluation = service.evaluateMemory(replacement)
@@ -1590,6 +1700,7 @@ describe('contextHygieneService', () => {
       id: 'mem-original',
       type: 'preference',
       scope: 'workspace',
+      scope_ref: 'workspace:ws-1',
       content: 'Use English replies',
       summary: 'Use English replies',
       tags: '[]',
@@ -1614,6 +1725,7 @@ describe('contextHygieneService', () => {
     const replacement = {
       type: 'preference' as const,
       scope: 'workspace' as const,
+      scopeRef: 'workspace:ws-1',
       content: 'Use Chinese replies'
     }
     const evaluation = service.evaluateMemory(replacement)
@@ -1642,6 +1754,7 @@ describe('contextHygieneService', () => {
     const evaluation = service.evaluateMemory({
       type: 'preference',
       scope: 'workspace',
+      scopeRef: 'workspace:ws-1',
       content: 'Use Chinese replies',
       summary: 'Chinese replies'
     })
@@ -1654,8 +1767,23 @@ describe('contextHygieneService', () => {
         replacement: {
           type: 'preference',
           scope: 'workspace',
+          scopeRef: 'workspace:ws-1',
           content: 'Use Chinese replies',
           summary: 'Changed after evaluation'
+        }
+      })
+    ).rejects.toThrow('MEMORY_REPLACE_EVALUATION_MISMATCH')
+    await expect(
+      service.replaceMemory({
+        memoryId: 'mem-original',
+        expectedUpdatedAt: 20,
+        evaluationFingerprint: evaluation.fingerprint!,
+        replacement: {
+          type: 'preference',
+          scope: 'workspace',
+          scopeRef: 'workspace:ws-2',
+          content: 'Use Chinese replies',
+          summary: 'Chinese replies'
         }
       })
     ).rejects.toThrow('MEMORY_REPLACE_EVALUATION_MISMATCH')
@@ -2642,16 +2770,23 @@ describe('contextHygieneService', () => {
       sessionId: 'plugin-session-1',
       continueSession: true,
       explicitScope: 'retrieval',
+      workspaceScopeRef: 'workspace:host-secret',
+      projectScopeRef: 'project:host-secret',
       input: 'Fetch local context',
       tokenBudget: 800,
       metadata: {
         contextActorId: 'plugin:attacker',
-        contextActorType: 'plugin'
+        contextActorType: 'plugin',
+        workspaceScopeRef: 'workspace:host-secret'
       }
     })
 
     expect(executedMemorySql.length).toBeGreaterThan(0)
     expect(executedMemorySql[0]).not.toContain("m.scope = 'global'")
+    expect(executedMemorySql[0]).not.toContain("m.scope = 'workspace'")
+    expect(executedMemorySql[0]).not.toContain("m.scope = 'project'")
+    expect(result.package.metadata?.workspaceScopeRef).toBeUndefined()
+    expect(result.package.metadata?.projectScopeRef).toBeUndefined()
     expect(result.package.items.some((item) => item.sourceId === 'host-global-secret')).toBe(false)
     expect(result.package.items.some((item) => item.sourceId === 'plugin-session-mem')).toBe(true)
     expect(localKnowledgeEngine.buildContext).toHaveBeenCalledWith(

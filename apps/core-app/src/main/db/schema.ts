@@ -1386,6 +1386,7 @@ export const intelligenceMemoryItems = sqliteTable(
       enum: ['preference', 'project', 'task', 'knowledge', 'temporary']
     }).notNull(),
     scope: text('scope', { enum: ['global', 'workspace', 'project', 'session'] }).notNull(),
+    scopeRef: text('scope_ref'),
     content: text('content').notNull(),
     summary: text('summary').notNull(),
     tags: text('tags').notNull().default('[]'),
@@ -1402,6 +1403,7 @@ export const intelligenceMemoryItems = sqliteTable(
   },
   (table) => ({
     scopeTypeIdx: index('idx_intelligence_memory_items_scope_type').on(table.scope, table.type),
+    scopeRefIdx: index('idx_intelligence_memory_items_scope_ref').on(table.scope, table.scopeRef),
     enabledIdx: index('idx_intelligence_memory_items_enabled').on(table.enabled),
     sourceSessionIdx: index('idx_intelligence_memory_items_source_session').on(
       table.sourceSessionId

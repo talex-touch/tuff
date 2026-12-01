@@ -281,7 +281,13 @@ export class IntelligenceContextExecutionService {
   async prepareWorkspaceTurn(
     payload: IntelligenceChatPayload,
     options: HostContextExecutionInvokeOptions,
-    identity: { conversationId: string; turnId: string; sessionId?: string }
+    identity: {
+      conversationId: string
+      turnId: string
+      sessionId?: string
+      workspaceScopeRef?: string
+      projectScopeRef?: string
+    }
   ): Promise<PreparedContextExecution> {
     throwIfContextCancelled(options.signal)
     const currentIndex = payload.messages.findLastIndex((message) => message.role === 'user')
@@ -301,6 +307,12 @@ export class IntelligenceContextExecutionService {
         owner: 'assistant',
         sessionId: identity.sessionId,
         scope: 'light',
+        ...(identity.workspaceScopeRef !== undefined
+          ? { workspaceScopeRef: identity.workspaceScopeRef }
+          : {}),
+        ...(identity.projectScopeRef !== undefined
+          ? { projectScopeRef: identity.projectScopeRef }
+          : {}),
         traceId: identity.turnId
       }
     }
@@ -309,6 +321,12 @@ export class IntelligenceContextExecutionService {
       sessionId: identity.sessionId,
       input: current.content,
       explicitScope: 'light',
+      ...(identity.workspaceScopeRef !== undefined
+        ? { workspaceScopeRef: identity.workspaceScopeRef }
+        : {}),
+      ...(identity.projectScopeRef !== undefined
+        ? { projectScopeRef: identity.projectScopeRef }
+        : {}),
       continueSession: Boolean(identity.sessionId),
       startNewSession: !identity.sessionId,
       tokenBudget: DEFAULT_CONTEXT_TOKEN_BUDGET,
@@ -486,6 +504,13 @@ export class IntelligenceContextExecutionService {
         input: request.input.trim(),
         objective: request.context.objective,
         explicitScope: resolveScope(request),
+        ...(request.context.workspaceScopeRef !== undefined
+          ? { workspaceScopeRef: request.context.workspaceScopeRef }
+          : {}),
+        ...(request.context.projectScopeRef !== undefined
+          ? { projectScopeRef: request.context.projectScopeRef }
+          : {}),
+        ...(request.context.scopeRef !== undefined ? { scopeRef: request.context.scopeRef } : {}),
         continueSession: mode === 'continue',
         startNewSession,
         tokenBudget: request.context.tokenBudget,

@@ -8,6 +8,7 @@ import { TxButton } from '@talex-touch/tuffex/button'
 import { TxBottomDialog } from '@talex-touch/tuffex/dialog'
 import { TxEmptyState } from '@talex-touch/tuffex/empty-state'
 import { TxFlatRadio, TxFlatRadioItem } from '@talex-touch/tuffex/flat-radio'
+import { TxInput } from '@talex-touch/tuffex/input'
 import { TxSelect, TxSelectItem } from '@talex-touch/tuffex/select'
 import { useIntelligenceSdk } from '@talex-touch/utils/renderer'
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -17,7 +18,11 @@ import MemoryDetail from '~/components/intelligence/memory/MemoryDetail.vue'
 import MemoryEditor from '~/components/intelligence/memory/MemoryEditor.vue'
 import MemoryList from '~/components/intelligence/memory/MemoryList.vue'
 import { useMemoryLabels } from '~/components/intelligence/memory/memory-labels'
-import { MEMORY_SCOPES, MEMORY_TYPES } from '~/components/intelligence/memory/memory-scope'
+import {
+  isScopedMemory,
+  MEMORY_SCOPES,
+  MEMORY_TYPES
+} from '~/components/intelligence/memory/memory-scope'
 import SettingsPage from '~/components/settings/SettingsPage.vue'
 
 /**
@@ -44,7 +49,14 @@ const offset = ref(0)
 const searchQuery = ref('')
 const filterType = ref<MemoryType | ''>('')
 const filterScope = ref<MemoryScope | ''>('')
+const filterScopeRef = ref('')
 const filterStatus = ref<MemoryListStatus>('all')
+const showScopeRefFilter = computed(() =>
+  Boolean(filterScope.value && isScopedMemory(filterScope.value))
+)
+const filterScopeRefPlaceholder = computed(() =>
+  filterScope.value === 'project' ? 'project:default' : 'workspace:default'
+)
 
 /** Set once the first load settles either way; only the first load shows the skeleton. */
 const hasLoaded = ref(false)
@@ -78,6 +90,7 @@ const filtered = computed(
     Boolean(searchQuery.value.trim()) ||
     Boolean(filterType.value) ||
     Boolean(filterScope.value) ||
+    Boolean(showScopeRefFilter.value && filterScopeRef.value.trim()) ||
     filterStatus.value !== 'all'
 )
 
@@ -100,10 +113,12 @@ async function loadMemories(): Promise<boolean> {
   const sequence = ++loadSequence
   loading.value = true
   try {
+    const scopeRef = showScopeRefFilter.value ? filterScopeRef.value.trim() || undefined : undefined
     const result = await aiClient.contextListMemories({
       query: searchQuery.value.trim() || undefined,
       type: filterType.value || undefined,
       scope: filterScope.value || undefined,
+      ...(scopeRef ? { scopeRef } : {}),
       status: filterStatus.value,
       offset: offset.value,
       limit: PAGE_SIZE
@@ -132,6 +147,7 @@ function reloadFromFirstPage(): void {
 }
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined
+let scopeRefTimer: ReturnType<typeof setTimeout> | undefined
 
 // The aside's search field reports every keystroke; the server sees the query once typing pauses.
 watch(searchQuery, () => {
@@ -140,6 +156,23 @@ watch(searchQuery, () => {
     searchTimer = undefined
     reloadFromFirstPage()
   }, SEARCH_DEBOUNCE_MS)
+})
+
+watch(filterScopeRef, () => {
+  clearTimeout(scopeRefTimer)
+  if (!showScopeRefFilter.value) return
+  scopeRefTimer = setTimeout(() => {
+    scopeRefTimer = undefined
+    reloadFromFirstPage()
+  }, SEARCH_DEBOUNCE_MS)
+})
+
+watch(filterScope, (scope) => {
+  clearTimeout(scopeRefTimer)
+  scopeRefTimer = undefined
+  if (!scope || !isScopedMemory(scope)) {
+    filterScopeRef.value = ''
+  }
 })
 
 watch([filterType, filterScope, filterStatus], reloadFromFirstPage)
@@ -306,6 +339,7 @@ onActivated(() => {
 
 onBeforeUnmount(() => {
   clearTimeout(searchTimer)
+  clearTimeout(scopeRefTimer)
 })
 </script>
 
@@ -367,6 +401,21 @@ onBeforeUnmount(() => {
             </TxSelect>
           </label>
         </div>
+        <label v-if="showScopeRefFilter" class="memory-page__filter">
+          <span class="sr-only">
+            {{
+              t('intelligence.memoryReview.scopeOption', {
+                scope: t('intelligence.memoryReview.scopeLabel'),
+                effect: scopeLabel(filterScope as MemoryScope)
+              })
+            }}
+          </span>
+          <TxInput
+            v-model="filterScopeRef"
+            :placeholder="filterScopeRefPlaceholder"
+            data-testid="memory-review-filter-scope-ref"
+          />
+        </label>
         <TxFlatRadio
           :model-value="filterStatus"
           size="sm"

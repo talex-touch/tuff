@@ -5,7 +5,7 @@ import { TxScroll } from '@talex-touch/tuffex/scroll'
 import { computed, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMemoryLabels } from './memory-labels'
-import { memoryScopeEffect } from './memory-scope'
+import { isScopedMemory, memoryScopeEffect, normalizeMemoryScopeRef } from './memory-scope'
 
 /**
  * One memory, read-only: its full content, what a reply actually receives from it, and where it
@@ -37,12 +37,15 @@ const injectionHeadingId = useId()
 const sourceHeadingId = useId()
 
 const effect = computed(() => memoryScopeEffect(props.memory))
+const normalizedScopeRef = computed(() =>
+  normalizeMemoryScopeRef(props.memory.scope, props.memory.scopeRef)
+)
 const busy = computed(() => props.toggling || props.deleting)
 
 /** Why this memory's scope does or does not let it reach a reply. */
 const scopeNote = computed(() => {
   const { memory } = props
-  if (effect.value === 'effective') return t('intelligence.memoryReview.injection.global')
+  if (memory.scope === 'global') return t('intelligence.memoryReview.injection.global')
   if (effect.value === 'source-session-only') {
     return t('intelligence.memoryReview.injection.sourceSession', {
       session: memory.sourceSessionId
@@ -50,6 +53,12 @@ const scopeNote = computed(() => {
   }
   if (memory.scope === 'session') {
     return t('intelligence.memoryReview.injection.sessionWithoutSource')
+  }
+  if (isScopedMemory(memory.scope) && normalizedScopeRef.value) {
+    return t('intelligence.memoryReview.scopeOption', {
+      scope: scopeLabel(memory.scope),
+      effect: normalizedScopeRef.value
+    })
   }
   return t('intelligence.memoryReview.injection.pendingScope', { scope: scopeLabel(memory.scope) })
 })
@@ -65,6 +74,13 @@ const scopeNote = computed(() => {
           </h2>
           <p class="memory-detail__meta">
             <span>{{ typeLabel(memory.type) }} · {{ scopeLabel(memory.scope) }}</span>
+            <span
+              v-if="normalizedScopeRef"
+              class="memory-detail__chip"
+              data-testid="memory-detail-scope-ref"
+            >
+              {{ normalizedScopeRef }}
+            </span>
             <span
               v-if="!memory.enabled"
               class="memory-detail__chip"
@@ -195,6 +211,13 @@ const scopeNote = computed(() => {
           <div>
             <dt>{{ t('intelligence.memoryReview.sourceSession') }}</dt>
             <dd>{{ memory.sourceSessionId || t('intelligence.memoryReview.notAvailable') }}</dd>
+          </div>
+          <div
+            v-if="isScopedMemory(memory.scope) || normalizedScopeRef"
+            data-testid="memory-detail-scope-ref-audit"
+          >
+            <dt>{{ t('intelligence.memoryReview.scopeLabel') }}</dt>
+            <dd>{{ normalizedScopeRef || t('intelligence.memoryReview.notAvailable') }}</dd>
           </div>
           <div>
             <dt>{{ t('intelligence.memoryReview.sourceTurn') }}</dt>

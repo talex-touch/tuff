@@ -361,6 +361,43 @@ describe('intelligenceMemoryPage server-side search and filters', () => {
     await flushPromises()
     expect(listCalls().at(-1)).toMatchObject({ offset: 0, limit: 20 })
   })
+
+  it('shows a scopeRef filter input for workspace/project scopes and resets it on scope switch', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const page = mountPage()
+    await flushPromises()
+
+    expect(page.find('[data-testid="memory-review-filter-scope-ref"]').exists()).toBe(false)
+
+    await choose(page, 'memory-review-filter-scope', 'workspace')
+    await flushPromises()
+    const scopeRefInput = page.get('[data-testid="memory-review-filter-scope-ref"]')
+    await scopeRefInput.setValue('workspace:ws-alpha')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+
+    expect(listCalls().at(-1)).toEqual({
+      query: undefined,
+      type: undefined,
+      scope: 'workspace',
+      scopeRef: 'workspace:ws-alpha',
+      status: 'all',
+      offset: 0,
+      limit: 20
+    })
+
+    await choose(page, 'memory-review-filter-scope', 'global')
+    await flushPromises()
+    expect(page.find('[data-testid="memory-review-filter-scope-ref"]').exists()).toBe(false)
+    expect(listCalls().at(-1)).toEqual({
+      query: undefined,
+      type: undefined,
+      scope: 'global',
+      status: 'all',
+      offset: 0,
+      limit: 20
+    })
+  })
 })
 
 describe('intelligenceMemoryPage editing', () => {

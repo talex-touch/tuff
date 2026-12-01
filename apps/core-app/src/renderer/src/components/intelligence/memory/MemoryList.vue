@@ -6,7 +6,7 @@ import { TxRowSkeleton, useDeferredLoading } from '@talex-touch/tuffex/skeleton'
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMemoryLabels } from './memory-labels'
-import { memoryScopeEffect } from './memory-scope'
+import { memoryScopeEffect, normalizeMemoryScopeRef } from './memory-scope'
 
 /**
  * The aside's memory rows: summary, type · scope, a badge on disabled memories and a marker on
@@ -73,6 +73,10 @@ const tabStopId = computed(() => {
 
 function effectOf(memory: MemoryItem): MemoryScopeEffect {
   return memoryScopeEffect(memory)
+}
+
+function scopeRefOf(memory: MemoryItem): string | undefined {
+  return normalizeMemoryScopeRef(memory.scope, memory.scopeRef)
 }
 
 function focusRow(id: string): void {
@@ -161,6 +165,14 @@ function handleKeydown(event: KeyboardEvent): void {
           <span class="memory-list__line memory-list__meta">
             <span class="memory-list__meta-text">
               {{ typeLabel(memory.type) }} · {{ scopeLabel(memory.scope) }}
+            </span>
+            <span
+              v-if="scopeRefOf(memory)"
+              class="memory-list__chip is-scope-ref"
+              :title="scopeRefOf(memory)"
+              data-testid="memory-row-scope-ref"
+            >
+              {{ scopeRefOf(memory) }}
             </span>
             <span
               v-if="effectOf(memory) !== 'effective'"
@@ -330,6 +342,13 @@ function handleKeydown(event: KeyboardEvent): void {
   &.is-inactive {
     background: var(--shell-warning-soft);
     color: var(--shell-warning);
+  }
+
+  &.is-scope-ref {
+    flex: 0 1 auto;
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 
