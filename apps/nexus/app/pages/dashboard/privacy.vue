@@ -64,12 +64,12 @@ const securitySettings = ref({
 
 const securityConfirmButtons = computed<DialogButton[]>(() => [
   {
-    content: t('common.cancel', '取消'),
+    content: t('common.cancel'),
     type: 'info',
     onClick: () => true,
   },
   {
-    content: t('dashboard.privacy.cliIpMismatchConfirmEnable', '确认开启'),
+    content: t('dashboard.privacy.cliIpMismatchConfirmEnable'),
     type: 'warning',
     onClick: async () => persistSecuritySettings(true),
   },
@@ -77,16 +77,16 @@ const securityConfirmButtons = computed<DialogButton[]>(() => [
 
 const exportDescription = computed(() => {
   if (exportStatus.value === 'starting')
-    return t('dashboard.privacy.exportStarting', '正在创建导出任务…')
+    return t('dashboard.privacy.exportStarting')
   if (exportStatus.value === 'queued' || exportStatus.value === 'running')
-    return t('dashboard.privacy.exportPreparing', '导出任务正在后台准备，完成后会自动下载。')
+    return t('dashboard.privacy.exportPreparing')
   if (exportStatus.value === 'succeeded')
-    return t('dashboard.privacy.exportReady', '导出已准备好，点击可再次下载。')
+    return t('dashboard.privacy.exportReady')
   if (exportStatus.value === 'failed')
-    return exportError.value || t('dashboard.privacy.exportFailed', '导出失败，请稍后重试。')
+    return exportError.value || t('dashboard.privacy.exportFailed')
   if (exportStatus.value === 'expired')
-    return t('dashboard.privacy.exportExpired', '导出文件已过期，请重新创建。')
-  return t('dashboard.privacy.exportDataDesc', '创建后台任务，准备完成后下载 JSON 附件。')
+    return t('dashboard.privacy.exportExpired')
+  return t('dashboard.privacy.exportDataDesc')
 })
 
 const exportActiveIcon = computed(() => {
@@ -112,13 +112,13 @@ const deletionCanSubmit = computed(() => {
 const deletionCountdownText = computed(() => {
   if (deletionRemainingSeconds.value > 0)
     return t('dashboard.privacy.deleteReadCountdown', { seconds: deletionRemainingSeconds.value })
-  return t('dashboard.privacy.deleteReadComplete', '已满足阅读时间，可以提交确认。')
+  return t('dashboard.privacy.deleteReadComplete')
 })
 const deletionTerms = computed(() => [
-  t('dashboard.privacy.deleteTermsCooldown', '提交后账号会进入 30 天冷静期，不会立即硬删除数据。'),
-  t('dashboard.privacy.deleteTermsAccess', '冷静期内当前会话、App Token、API Key 和设备授权会被撤销或拒绝访问。'),
-  t('dashboard.privacy.deleteTermsRecovery', '30 天内重新登录会自动取消注销并恢复账号；超过 30 天后将进入最终停用、脱敏和凭据吊销流程。'),
-  t('dashboard.privacy.deleteTermsExportReminder', '请先导出需要保留的数据，再继续注销。'),
+  t('dashboard.privacy.deleteTermsCooldown'),
+  t('dashboard.privacy.deleteTermsAccess'),
+  t('dashboard.privacy.deleteTermsRecovery'),
+  t('dashboard.privacy.deleteTermsExportReminder'),
 ])
 
 async function saveSettings() {
@@ -130,12 +130,12 @@ async function saveSettings() {
       body: privacySettings.value,
     })
     privacySettings.value = { ...privacySettings.value, ...(data.settings ?? {}) }
-    toast.success(t('dashboard.privacy.privacySaved', '隐私设置已保存'))
+    toast.success(t('dashboard.privacy.privacySaved'))
   }
   catch (error) {
     privacySettings.value = previous
     console.error('Failed to save privacy settings:', error)
-    toast.error(t('dashboard.privacy.privacySaveFailed', '隐私设置保存失败'))
+    toast.error(t('dashboard.privacy.privacySaveFailed'))
   }
   finally {
     loading.value = false
@@ -179,17 +179,17 @@ async function persistSecuritySettings(nextValue: boolean): Promise<boolean> {
     })
     securitySettings.value.allowCliIpMismatch = data.settings?.allowCliIpMismatch ?? false
     toast.success(
-      t('dashboard.privacy.securitySaved', '安全设置已保存'),
+      t('dashboard.privacy.securitySaved'),
       securitySettings.value.allowCliIpMismatch
-        ? t('dashboard.privacy.cliIpMismatchEnabled', 'CLI 跨 IP 授权已开启，请仅在必要时使用。')
-        : t('dashboard.privacy.cliIpMismatchDisabled', 'CLI 跨 IP 授权已关闭。'),
+        ? t('dashboard.privacy.cliIpMismatchEnabled')
+        : t('dashboard.privacy.cliIpMismatchDisabled'),
     )
     return true
   }
   catch (error) {
     securitySettings.value.allowCliIpMismatch = !nextValue
     console.error('Failed to save security settings:', error)
-    toast.error(t('dashboard.privacy.securitySaveFailed', '安全设置保存失败'))
+    toast.error(t('dashboard.privacy.securitySaveFailed'))
     return false
   }
   finally {
@@ -264,13 +264,13 @@ async function pollPrivacyExportJob(jobId: string) {
     if (data.status === 'succeeded' && data.downloadUrl) {
       clearExportPollTimer()
       triggerExportDownload(data.downloadUrl)
-      toast.success(t('dashboard.privacy.exportDownloaded', '导出文件已开始下载'))
+      toast.success(t('dashboard.privacy.exportDownloaded'))
       return
     }
 
     if (data.status === 'failed' || data.status === 'expired') {
       clearExportPollTimer()
-      toast.error(t('dashboard.privacy.exportFailed', '导出失败，请稍后重试。'), exportDescription.value)
+      toast.error(t('dashboard.privacy.exportFailed'), exportDescription.value)
       return
     }
 
@@ -278,9 +278,9 @@ async function pollPrivacyExportJob(jobId: string) {
   }
   catch (error) {
     exportStatus.value = 'failed'
-    exportError.value = readErrorMessage(error, t('dashboard.privacy.exportFailed', '导出失败，请稍后重试。'))
+    exportError.value = readErrorMessage(error, t('dashboard.privacy.exportFailed'))
     clearExportPollTimer()
-    toast.error(t('dashboard.privacy.exportFailed', '导出失败，请稍后重试。'), exportError.value)
+    toast.error(t('dashboard.privacy.exportFailed'), exportError.value)
   }
 }
 
@@ -306,8 +306,8 @@ async function startPrivacyExport() {
   }
   catch (error) {
     exportStatus.value = 'failed'
-    exportError.value = readErrorMessage(error, t('dashboard.privacy.exportFailed', '导出失败，请稍后重试。'))
-    toast.error(t('dashboard.privacy.exportFailed', '导出失败，请稍后重试。'), exportError.value)
+    exportError.value = readErrorMessage(error, t('dashboard.privacy.exportFailed'))
+    toast.error(t('dashboard.privacy.exportFailed'), exportError.value)
   }
 }
 
@@ -359,8 +359,8 @@ async function openDeletionDialog() {
     startDeletionCountdown()
   }
   catch (error) {
-    deletionError.value = readErrorMessage(error, t('dashboard.privacy.deleteTermsLoadFailed', '注销条款会话创建失败，请稍后重试。'))
-    toast.error(t('dashboard.privacy.deleteTermsLoadFailed', '注销条款会话创建失败，请稍后重试。'), deletionError.value)
+    deletionError.value = readErrorMessage(error, t('dashboard.privacy.deleteTermsLoadFailed'))
+    toast.error(t('dashboard.privacy.deleteTermsLoadFailed'), deletionError.value)
   }
   finally {
     deletionSessionLoading.value = false
@@ -381,15 +381,15 @@ async function submitDeletion() {
         confirm: deletionConfirmPhrase.value.trim(),
       },
     })
-    toast.success(t('dashboard.privacy.deleteSubmitted', '账号已进入 30 天注销冷静期'))
+    toast.success(t('dashboard.privacy.deleteSubmitted'))
     await signOut({ callbackUrl: '/sign-in', redirect: true })
   }
   catch (error) {
     const remainingSeconds = (error as { data?: { data?: { remainingSeconds?: unknown } } } | null)?.data?.data?.remainingSeconds
     if (typeof remainingSeconds === 'number' && Number.isFinite(remainingSeconds))
       deletionRemainingSeconds.value = Math.max(1, Math.ceil(remainingSeconds))
-    deletionError.value = readErrorMessage(error, t('dashboard.privacy.deleteSubmitFailed', '注销提交失败，请稍后重试。'))
-    toast.error(t('dashboard.privacy.deleteSubmitFailed', '注销提交失败，请稍后重试。'), deletionError.value)
+    deletionError.value = readErrorMessage(error, t('dashboard.privacy.deleteSubmitFailed'))
+    toast.error(t('dashboard.privacy.deleteSubmitFailed'), deletionError.value)
   }
   finally {
     deletionSubmitting.value = false
@@ -411,25 +411,25 @@ onUnmounted(() => {
   <div class="privacy-page space-y-5">
     <header>
       <h1 class="apple-heading-md">
-        {{ t('dashboard.privacy.title', '隐私设置') }}
+        {{ t('dashboard.privacy.title') }}
       </h1>
       <p class="mt-2 text-sm text-black/50 dark:text-white/50">
-        {{ t('dashboard.privacy.description', '控制您的数据如何被收集和使用') }}
+        {{ t('dashboard.privacy.description') }}
       </p>
     </header>
 
     <!-- Data Collection Settings -->
     <TxGroupBlock
-      :name="t('dashboard.privacy.accountPreferences', '账号隐私偏好')"
-      :description="t('dashboard.privacy.accountPreferencesDesc', '保存到您的账号并在已登录设备间同步。')"
+      :name="t('dashboard.privacy.accountPreferences')"
+      :description="t('dashboard.privacy.accountPreferencesDesc')"
       default-icon="i-carbon-data-vis-1"
       active-icon="i-carbon-data-vis-1"
       memory-name="dashboard-privacy-account-preferences"
     >
       <TxBlockSwitch
         v-model="privacySettings.analytics"
-        :title="t('dashboard.privacy.analytics', '使用分析')"
-        :description="t('dashboard.privacy.analyticsDesc', '帮助我们了解功能使用情况')"
+        :title="t('dashboard.privacy.analytics')"
+        :description="t('dashboard.privacy.analyticsDesc')"
         default-icon="i-carbon-chart-bar"
         active-icon="i-carbon-chart-bar"
         :loading="loading"
@@ -438,8 +438,8 @@ onUnmounted(() => {
 
       <TxBlockSwitch
         v-model="privacySettings.crashReports"
-        :title="t('dashboard.privacy.crashReports', '崩溃报告')"
-        :description="t('dashboard.privacy.crashReportsDesc', '自动发送崩溃信息以改进稳定性')"
+        :title="t('dashboard.privacy.crashReports')"
+        :description="t('dashboard.privacy.crashReportsDesc')"
         default-icon="i-carbon-warning"
         active-icon="i-carbon-warning-filled"
         :loading="loading"
@@ -448,8 +448,8 @@ onUnmounted(() => {
 
       <TxBlockSwitch
         v-model="privacySettings.usageData"
-        :title="t('dashboard.privacy.usageData', '详细使用数据')"
-        :description="t('dashboard.privacy.usageDataDesc', '包含搜索历史和使用习惯（可选）')"
+        :title="t('dashboard.privacy.usageData')"
+        :description="t('dashboard.privacy.usageDataDesc')"
         default-icon="i-carbon-data-vis-1"
         active-icon="i-carbon-data-vis-1"
         :loading="loading"
@@ -458,8 +458,8 @@ onUnmounted(() => {
 
       <TxBlockSwitch
         v-model="privacySettings.personalization"
-        :title="t('dashboard.privacy.personalization', '个性化推荐')"
-        :description="t('dashboard.privacy.personalizationDesc', '基于使用习惯提供个性化体验')"
+        :title="t('dashboard.privacy.personalization')"
+        :description="t('dashboard.privacy.personalizationDesc')"
         default-icon="i-carbon-user-favorite"
         active-icon="i-carbon-user-favorite"
         :loading="loading"
@@ -469,8 +469,8 @@ onUnmounted(() => {
 
     <!-- Security Settings -->
     <TxGroupBlock
-      :name="t('dashboard.privacy.security', '安全设置')"
-      :description="t('dashboard.privacy.securityDesc', '管理登录与设备授权相关的安全策略')"
+      :name="t('dashboard.privacy.security')"
+      :description="t('dashboard.privacy.securityDesc')"
       default-icon="i-carbon-security"
       active-icon="i-carbon-security"
       memory-name="dashboard-privacy-security"
@@ -485,13 +485,13 @@ onUnmounted(() => {
         <template #label>
           <div class="privacy-slot-label">
             <p class="privacy-slot-title">
-              {{ t('dashboard.privacy.allowCliIpMismatch', '允许 CLI 跨 IP 授权') }}
+              {{ t('dashboard.privacy.allowCliIpMismatch') }}
             </p>
             <p class="privacy-slot-desc">
-              {{ t('dashboard.privacy.allowCliIpMismatchDesc', '开启后，当 CLI 发起授权的 IP 与浏览器确认授权的 IP 不一致时仍可继续，但授权页会提示风险警告。') }}
+              {{ t('dashboard.privacy.allowCliIpMismatchDesc') }}
             </p>
             <p class="privacy-slot-warning">
-              {{ t('dashboard.privacy.allowCliIpMismatchWarning', '请勿随意开启：仅在代理、隧道、远程开发等明确可信场景下临时使用，用完建议关闭。') }}
+              {{ t('dashboard.privacy.allowCliIpMismatchWarning') }}
             </p>
           </div>
         </template>
@@ -501,7 +501,7 @@ onUnmounted(() => {
 
     <!-- Data Management -->
     <TxGroupBlock
-      :name="t('dashboard.privacy.dataManagement', '数据管理')"
+      :name="t('dashboard.privacy.dataManagement')"
       default-icon="i-carbon-cloud-data-ops"
       active-icon="i-carbon-cloud-data-ops"
       memory-name="dashboard-privacy-data-management"
@@ -509,7 +509,7 @@ onUnmounted(() => {
       <TxBlockSwitch
         :model-value="false"
         guidance
-        :title="t('dashboard.privacy.exportData', '导出我的数据')"
+        :title="t('dashboard.privacy.exportData')"
         :description="exportDescription"
         :default-icon="exportActiveIcon"
         :disabled="exportStatus === 'starting' || exportStatus === 'queued' || exportStatus === 'running'"
@@ -520,8 +520,8 @@ onUnmounted(() => {
         class="privacy-danger-row"
         :model-value="false"
         guidance
-        :title="t('dashboard.privacy.deleteData', '删除我的数据')"
-        :description="t('dashboard.privacy.deleteDataDesc', '提交注销确认后才会进入 30 天冷静期。')"
+        :title="t('dashboard.privacy.deleteData')"
+        :description="t('dashboard.privacy.deleteDataDesc')"
         default-icon="i-carbon-trash-can"
         active-icon="i-carbon-trash-can"
         @click="openDeletionDialog"
@@ -530,7 +530,7 @@ onUnmounted(() => {
 
     <!-- Privacy Policy -->
     <TxGroupBlock
-      :name="t('dashboard.privacy.learnMore', '了解更多')"
+      :name="t('dashboard.privacy.learnMore')"
       default-icon="i-carbon-document"
       active-icon="i-carbon-document"
       memory-name="dashboard-privacy-learn-more"
@@ -539,7 +539,7 @@ onUnmounted(() => {
         <TxBlockSwitch
           :model-value="false"
           guidance
-          :title="t('dashboard.privacy.privacyPolicy', '隐私政策')"
+          :title="t('dashboard.privacy.privacyPolicy')"
           description=""
           default-icon="i-carbon-policy"
         />
@@ -549,7 +549,7 @@ onUnmounted(() => {
         <TxBlockSwitch
           :model-value="false"
           guidance
-          :title="t('dashboard.privacy.termsOfService', '服务条款')"
+          :title="t('dashboard.privacy.termsOfService')"
           description=""
           default-icon="i-carbon-license"
         />
@@ -558,8 +558,8 @@ onUnmounted(() => {
 
     <TxBottomDialog
       v-if="securityConfirmOpen"
-      :title="t('dashboard.privacy.allowCliIpMismatch', '允许 CLI 跨 IP 授权')"
-      :message="t('dashboard.privacy.cliIpMismatchConfirm', '允许 CLI 跨 IP 授权会降低授权来源校验强度。仅在代理、隧道或远程开发导致 IP 不一致时临时开启，确认继续？')"
+      :title="t('dashboard.privacy.allowCliIpMismatch')"
+      :message="t('dashboard.privacy.cliIpMismatchConfirm')"
       :close-label="t('common.close', 'Close')"
       :btns="securityConfirmButtons"
       :close="closeSecurityConfirm"
@@ -578,10 +578,10 @@ onUnmounted(() => {
           <header class="privacy-deletion-header">
             <div>
               <p class="privacy-deletion-kicker">
-                {{ t('dashboard.privacy.deleteTermsKicker', '账号注销条款') }}
+                {{ t('dashboard.privacy.deleteTermsKicker') }}
               </p>
               <h2 id="privacy-deletion-title" class="privacy-deletion-title">
-                {{ t('dashboard.privacy.deleteTermsTitle', '确认注销账号') }}
+                {{ t('dashboard.privacy.deleteTermsTitle') }}
               </h2>
             </div>
             <TxButton
@@ -590,25 +590,25 @@ onUnmounted(() => {
               size="sm"
               icon="i-carbon-close"
               :disabled="deletionSubmitting"
-              :aria-label="t('common.close', '关闭')"
+              :aria-label="t('common.close')"
               @click="closeDeletionDialog"
             />
           </header>
 
           <div class="privacy-deletion-body">
             <p class="privacy-deletion-intro">
-              {{ t('dashboard.privacy.deleteTermsIntro', '请完整阅读以下条款。后端会按服务端时间强制校验至少 30 秒阅读时间，前端倒计时仅用于提示。') }}
+              {{ t('dashboard.privacy.deleteTermsIntro') }}
             </p>
 
             <div v-if="deletionSessionLoading" class="privacy-deletion-loading">
               <span class="i-carbon-circle-dash animate-spin" aria-hidden="true" />
-              <span>{{ t('dashboard.privacy.deleteTermsLoading', '正在创建阅读会话…') }}</span>
+              <span>{{ t('dashboard.privacy.deleteTermsLoading') }}</span>
             </div>
 
             <template v-else>
               <div v-if="deletionSession" class="privacy-deletion-meta">
-                <span>{{ t('dashboard.privacy.deleteTermsVersion', '条款版本') }}: {{ deletionSession.termsVersion }}</span>
-                <span>{{ t('dashboard.privacy.deleteTermsMinRead', '最短阅读') }}: {{ deletionSession.minReadSeconds }}s</span>
+                <span>{{ t('dashboard.privacy.deleteTermsVersion') }}: {{ deletionSession.termsVersion }}</span>
+                <span>{{ t('dashboard.privacy.deleteTermsMinRead') }}: {{ deletionSession.minReadSeconds }}s</span>
               </div>
 
               <ul class="privacy-deletion-terms">
@@ -623,7 +623,7 @@ onUnmounted(() => {
               </div>
 
               <label class="privacy-deletion-confirm">
-                <span>{{ t('dashboard.privacy.deleteConfirmPhraseLabel', '确认短语') }}</span>
+                <span>{{ t('dashboard.privacy.deleteConfirmPhraseLabel') }}</span>
                 <input
                   v-model="deletionConfirmPhrase"
                   class="privacy-deletion-input"
@@ -634,7 +634,7 @@ onUnmounted(() => {
               </label>
 
               <p class="privacy-deletion-phrase">
-                {{ t('dashboard.privacy.deleteConfirmPhraseHint', '请输入 DELETE_MY_DATA 以确认继续。') }}
+                {{ t('dashboard.privacy.deleteConfirmPhraseHint') }}
               </p>
             </template>
 
@@ -645,7 +645,7 @@ onUnmounted(() => {
 
           <footer class="privacy-deletion-actions">
             <TxButton variant="secondary" :disabled="deletionSubmitting" @click="closeDeletionDialog">
-              {{ t('common.cancel', '取消') }}
+              {{ t('common.cancel') }}
             </TxButton>
             <TxButton
               variant="danger"
@@ -654,7 +654,7 @@ onUnmounted(() => {
               icon="i-carbon-trash-can"
               @click="submitDeletion"
             >
-              {{ deletionSubmitting ? t('dashboard.privacy.deleteSubmitting', '正在提交…') : t('dashboard.privacy.deleteConfirmAction', '确认注销') }}
+              {{ deletionSubmitting ? t('dashboard.privacy.deleteSubmitting') : t('dashboard.privacy.deleteConfirmAction') }}
             </TxButton>
           </footer>
         </section>

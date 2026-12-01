@@ -2,6 +2,7 @@
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
 import { computed, defineAsyncComponent } from 'vue'
 import { formatCompactAccountLabel } from '~/utils/account-display'
+import { resolveNexusAppLocale } from '~/utils/locale'
 import { useTypedFetch } from '~/utils/request'
 
 type GeoBubbleMapComponent = typeof import('~/components/dashboard/GeoBubbleMap.client.vue').default
@@ -126,7 +127,7 @@ const greetingName = computed(() => {
 })
 const greetingLine = computed(() => t('dashboard.header.greeting', { name: greetingName.value }))
 
-const localeTag = computed(() => (locale.value === 'zh' ? 'zh-CN' : 'en-US'))
+const localeTag = computed(() => resolveNexusAppLocale(locale.value))
 const dayFormatter = computed(() => new Intl.DateTimeFormat(localeTag.value, { month: 'numeric', day: 'numeric' }))
 const regionNames = computed(() => {
   try {
@@ -368,7 +369,7 @@ function formatLoginClient(value: string | null | undefined): string {
     return t('dashboard.account.clientTypes.web', 'Web')
   if (normalized === 'app')
     return t('dashboard.account.clientTypes.app', 'App')
-  return t('dashboard.account.clientTypes.unknown', '未知来源')
+  return t('dashboard.account.clientTypes.unknown')
 }
 
 function formatDevicePlatform(value: string | null | undefined): string {
@@ -404,21 +405,21 @@ function getDeviceBrandIcon(device: DeviceItem): string {
 function formatLoginLocation(item: LoginHistoryItem): string {
   const location = item.location
   if (!location) {
-    return t('dashboard.devices.locationUnknown', '位置未知')
+    return t('dashboard.devices.locationUnknown')
   }
   const country = location.countryCode ? regionNames.value?.of(location.countryCode) || location.countryCode : null
   const pieces = [country, location.regionName || location.regionCode, location.city].filter(Boolean)
-  return pieces.length ? pieces.join(' · ') : t('dashboard.devices.locationUnknown', '位置未知')
+  return pieces.length ? pieces.join(' · ') : t('dashboard.devices.locationUnknown')
 }
 
 function formatDeviceLocation(device: DeviceItem): string {
   const location = device.lastLocation
   if (!location) {
-    return t('dashboard.devices.locationUnknown', '位置未知')
+    return t('dashboard.devices.locationUnknown')
   }
   const country = location.countryCode ? regionNames.value?.of(location.countryCode) || location.countryCode : null
   const pieces = [country, location.regionName || location.regionCode, location.city].filter(Boolean)
-  return pieces.length ? pieces.join(' · ') : t('dashboard.devices.locationUnknown', '位置未知')
+  return pieces.length ? pieces.join(' · ') : t('dashboard.devices.locationUnknown')
 }
 
 /**

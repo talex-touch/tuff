@@ -57,12 +57,12 @@ const statusMessage = computed(() => {
   if (!status)
     return ''
   if (!status.required)
-    return t('auth.adminBootstrapDone', '管理员已就绪，正在跳转...')
+    return t('auth.adminBootstrapDone')
   if (!status.enabled)
-    return t('auth.adminBootstrapSecretMissing', '服务器未配置 ADMINSECRET，请联系系统维护者。')
+    return t('auth.adminBootstrapSecretMissing')
   if (!status.isFirstUser)
-    return t('auth.adminBootstrapOnlyFirstUser', '仅首个活跃用户可完成管理员初始化，请使用首个账号登录。')
-  return t('auth.adminBootstrapHint', '检测到系统尚无管理员，请输入 ADMINSECRET 完成首次提权。')
+    return t('auth.adminBootstrapOnlyFirstUser')
+  return t('auth.adminBootstrapHint')
 })
 
 watchEffect(() => {
@@ -92,11 +92,11 @@ watchEffect(() => {
 
 async function handleSubmit() {
   if (!statusData.value?.canPromote) {
-    toast.error(t('auth.adminBootstrapBlocked', '当前账号无法执行管理员初始化。'))
+    toast.error(t('auth.adminBootstrapBlocked'))
     return
   }
   if (!secret.value) {
-    toast.error(t('auth.adminBootstrapSecretRequired', '请输入 ADMINSECRET。'))
+    toast.error(t('auth.adminBootstrapSecretRequired'))
     return
   }
 
@@ -110,11 +110,11 @@ async function handleSubmit() {
     })
     secret.value = ''
     await Promise.all([refresh(), refreshStatus()])
-    toast.success(t('auth.adminBootstrapSuccess', '提权成功，已成为管理员。'))
+    toast.success(t('auth.adminBootstrapSuccess'))
     await navigateTo(redirectTarget.value, { replace: true })
   }
   catch (error: any) {
-    toast.error(error?.data?.statusMessage || error?.message || t('auth.adminBootstrapFailed', '管理员提权失败。'))
+    toast.error(error?.data?.statusMessage || error?.message || t('auth.adminBootstrapFailed'))
     await refreshStatus()
   }
   finally {
@@ -128,7 +128,7 @@ async function handleSubmit() {
     <div class="bootstrap-shell">
       <div class="bootstrap-header">
         <h1 class="bootstrap-title">
-          {{ t('auth.adminBootstrapTitle', '管理员初始化认证') }}
+          {{ t('auth.adminBootstrapTitle') }}
         </h1>
         <p class="bootstrap-subtitle">
           {{ statusMessage }}
@@ -136,7 +136,7 @@ async function handleSubmit() {
       </div>
 
       <div v-if="statusError" class="bootstrap-error">
-        {{ statusError.data?.statusMessage || statusError.message || t('auth.adminBootstrapStatusFailed', '初始化状态获取失败。') }}
+        {{ statusError.data?.statusMessage || statusError.message || t('auth.adminBootstrapStatusFailed') }}
       </div>
 
       <div class="bootstrap-form">
@@ -145,7 +145,7 @@ async function handleSubmit() {
           type="password"
           class="bootstrap-input"
           :disabled="!statusData?.canPromote || submitting"
-          :placeholder="t('auth.adminBootstrapSecretPlaceholder', '请输入 ADMINSECRET')"
+          :placeholder="t('auth.adminBootstrapSecretPlaceholder')"
           @keyup.enter="handleSubmit"
         />
 
@@ -157,13 +157,13 @@ async function handleSubmit() {
           :loading="submitting"
           @click="handleSubmit"
         >
-          <span>{{ t('auth.adminBootstrapSubmit', '验证并提权') }}</span>
+          <span>{{ t('auth.adminBootstrapSubmit') }}</span>
         </TxButton>
       </div>
 
       <div v-if="statusPending" class="bootstrap-pending">
         <TxSpinner :size="16" />
-        <span>{{ t('auth.adminBootstrapChecking', '正在检查管理员状态...') }}</span>
+        <span>{{ t('auth.adminBootstrapChecking') }}</span>
       </div>
     </div>
   </AuthVisualShell>

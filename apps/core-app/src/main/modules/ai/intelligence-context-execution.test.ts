@@ -1308,4 +1308,39 @@ describe('IntelligenceContextExecutionService', () => {
     finalize.resolve(prepared.turn)
     await Promise.resolve()
   })
+
+  it('forwards workspaceScopeRef, projectScopeRef, and scopeRef to hygiene.prepareTurn', async () => {
+    const contextPackage = createPackage()
+    const prepared = createPrepared(contextPackage)
+    const prepareTurn = vi.fn(async () => prepared)
+    const revalidatePackageMemories = vi.fn(async () => contextPackage)
+    const appendAssistantTurn = vi.fn(async () => prepared.turn)
+    const invoke = vi.fn(async () => ({
+      result: 'Scoped answer',
+      provider: 'local-provider',
+      model: 'qwen',
+      traceId: 'scoped-trace',
+      latency: 2,
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }
+    }))
+    const service = new IntelligenceContextExecutionService(
+      { prepareTurn, revalidatePackageMemories, appendAssistantTurn } as never,
+      { invoke, stream: vi.fn() } as never
+    )
+    const request = createRequest()
+    request.context.workspaceScopeRef = 'workspace:ws-alpha'
+    request.context.projectScopeRef = 'project:proj-1'
+    request.context.scopeRef = 'workspace:ws-alpha'
+
+    await service.invoke(request, { id: 'host:core-app', type: 'host' })
+
+    expect(prepareTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceScopeRef: 'workspace:ws-alpha',
+        projectScopeRef: 'project:proj-1',
+        scopeRef: 'workspace:ws-alpha'
+      })
+    )
+    expect(revalidatePackageMemories).toHaveBeenCalledWith(contextPackage)
+  })
 })

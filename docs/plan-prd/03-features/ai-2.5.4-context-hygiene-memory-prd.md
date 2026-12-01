@@ -1,7 +1,7 @@
 # PRD: Tuff 2.5.4 ContextHygiene 与自动记忆治理
 
-> 更新时间：2026-11-29
-> 状态：P0/P1 & 4-Entrypoint Isolated Packaged Evidence Implemented / P2-P3 Follow-up Open
+> 更新时间：2026-12-01
+> 状态：P0/P1/P2 Core (`scope_ref` Scoped Memory + 4-Entrypoint Isolated Packaged Evidence) Implemented / Real-Profile & P3 Follow-up Open
 > 目标版本：2.5.4
 > 适用范围：Tuff Intelligence 会话上下文、自动压缩、记忆沉淀、检索注入与 Prompt 预算治理
 
@@ -145,6 +145,7 @@ interface MemoryItem {
   id: string
   type: 'preference' | 'project' | 'task' | 'knowledge' | 'temporary'
   scope: 'global' | 'workspace' | 'project' | 'session'
+  scopeRef?: string
   content: string
   summary: string
   tags: string[]
@@ -417,6 +418,23 @@ LangChain 可以作为执行与编排工具，但不能成为 Tuff 上下文治�
 - **P3 后置项（0 代码实现，继续延后）**：
   - `intelligence_memory_links` 关系表与 `supersedes` 冲突替代链（当前 `0023_intelligence_context_knowledge.sql` 仅建有 `intelligence_memory_items` 与 `intelligence_memory_tombstones`）。
   - 按 TTL / 使用次数 / 冲突的记忆衰减调度（当前仅在注入前基于 `ttl` 字段做硬过期排除 `memory-expired`）。
+  - 跨设备加密 tombstone 同步与回放（待 Sync / Key 管线满足安全约束）。
+
+### 2026-12-01 P2 状态同步
+
+- **已完成（`scope_ref` 迁移、作用域隔离与旧存储清理）**：
+  - **受控 SQLite 迁移 `0058_intelligence_memory_scope_ref`**：在主库 `intelligence_memory_items` 新增可空列 `scope_ref TEXT` 及组合索引 `idx_intelligence_memory_items_scope_ref(scope, scope_ref)`（`apps/core-app/resources/db/migrations/0058_intelligence_memory_scope_ref.sql`、`meta/_journal.json`、`apps/core-app/src/main/db/schema.ts`），journal `when`（`1787443200000`）严格大于前序 `0057`，`scripts/check-drizzle-snapshot-drift.mjs` 棘轮由 `44` 同步至 `45`。
+  - **解锁 `workspace` / `project` 作用域治理（fail-closed）**：
+    - `packages/utils/types/intelligence.ts` 为 `MemoryItem`、`MemoryReplacementInput`、`EvaluateMemoryInput`、`MemoryPolicyCandidate`、`ListMemoriesInput`、`PrepareContextTurnInput`、`IntelligenceContextExecutionIntent` 补齐可选 `scopeRef` / `workspaceScopeRef` / `projectScopeRef` 契约（由 `@talex-touch/tuff-intelligence` 透传）。
+    - `ContextHygieneService` 与 `IntelligenceContextExecutionService` 强制归一化校验 `scopeRef`（去首尾空白、禁止控制字符、长度 `<= 256`、拒绝跨作用域前缀并规范化为 `workspace:<id>` / `project:<id>`）：写入或评估 `workspace` / `project` 记忆缺少有效 `scopeRef` 一律 fail-closed 拒绝（`scope_ref_required` / `MEMORY_SCOPE_REF_REQUIRED`），且 `scopeRef` 纳入评估指纹防篡改；召回与发送前 `revalidatePackageMemories` 必须同时严格匹配 `scope` 与 `scopeRef`，跨 workspace/project、缺失 `scopeRef` 以及 `0058` 前历史 `scope_ref IS NULL` 记录一律保持 `memory-scope-mismatch`；`global` 忽略 `scopeRef`，`session` 仍按 `sourceSessionId` 校验；插件 actor 禁止申领宿主 `workspace`/`project` 作用域；原子替换与 tombstone 完整保留 `scope_ref`。
+  - **记忆管理 UI 同步**：`memory-scope.ts`、`MemoryList.vue`、`MemoryDetail.vue`、`MemoryEditor.vue` 与 `IntelligenceMemoryPage.vue` 已支持 `workspace` / `project` 记忆的 `scopeRef` 输入、筛选、徽标与审计字段展示，复用既有 i18n key，未引入硬编码中文。
+  - **清理旧内存态存储**：全仓核查 `apps/core-app/src/main/modules/ai/agents/memory/{index,context-manager,memory-store}.ts` 确认为 0 外部调用方，已删除该目录并移除 `apps/core-app/src/main/modules/ai/agents/index.ts` 的死导出，现有 `agents/` 单测全部通过。
+  - **密封测试与静态门禁**：真实临时目录 libSQL 迁移回归（`intelligence-context-hygiene.migration.test.ts`，覆盖全链 0000→0058、pre-0058 旧库带历史行升级、跨 workspace/project 零泄漏、缺失/空白/非法 `scopeRef` fail-closed、原子替换与 tombstone）、主进程与渲染层记忆单测、Drizzle 快照棘轮、`typecheck:node` 与 `typecheck:web` 均通过。
+- **诚实保留未闭合项（Open）**：
+  - 真实用户 `real-profile` 打包上下文验收尚未采集（本轮未启动 Electron，不以单测或 isolated packaged 证据替代）。
+- **P3 后置项（0 代码实现，继续延后）**：
+  - `intelligence_memory_links` 关系表与 `supersedes` 冲突替代链。
+  - 按 TTL / 使用次数 / 冲突的记忆衰减调度（当前仍为注入前基于 `ttl` 的硬过期排除 `memory-expired`）。
   - 跨设备加密 tombstone 同步与回放（待 Sync / Key 管线满足安全约束）。
 
 ## 16. 关联入口

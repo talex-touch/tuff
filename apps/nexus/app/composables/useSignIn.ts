@@ -167,7 +167,7 @@ export function useSignIn() {
     const description = oauthErrorDescriptionParam.value
     const normalized = error.toLowerCase()
     if (normalized.includes('accessdenied') || normalized.includes('access_denied')) {
-      return t('auth.oauthCancelled', '你已取消授权，可返回并选择其他方式。')
+      return t('auth.oauthCancelled')
     }
     if (normalized.includes('oauthaccountnotlinked')) {
       return t('auth.oauthAccountNotLinked', 'This OAuth account is already linked to another user.')
@@ -179,7 +179,7 @@ export function useSignIn() {
     if (description)
       return description
 
-    return t('auth.oauthError', '登录失败，请重试。')
+    return t('auth.oauthError')
   }
 
   function recordLoginMethod(method: LoginMethod) {
@@ -324,7 +324,7 @@ export function useSignIn() {
     if (reauthNotified.value)
       return
     reauthNotified.value = true
-    notify('warning', t('auth.sessionExpired', '登录信息已失效，请重新登录。'))
+    notify('warning', t('auth.sessionExpired'))
   })
 
 
@@ -468,14 +468,14 @@ export function useSignIn() {
       return 'GitHub'
     if (oauthProvider.value === 'linuxdo')
       return 'LinuxDO'
-    return t('auth.oauthProvider', '第三方')
+    return t('auth.oauthProvider')
   })
 
   const stepTitle = computed(() => {
     if (step.value === 'email')
       return t('auth.emailStepTitle', 'Tuff')
     if (step.value === 'passkey')
-      return t('auth.passkeyTitle', 'Passkey 登录')
+      return t('auth.passkeyTitle')
     if (step.value === 'oauth') {
       const named = { provider: oauthProviderLabel.value }
       if (oauthFlow.value === 'bind')
@@ -483,30 +483,30 @@ export function useSignIn() {
       return t('auth.oauthTitle', named)
     }
     if (step.value === 'success')
-      return t('auth.signInSuccess', '登录成功')
+      return t('auth.signInSuccess')
     if (step.value === 'bind-email')
-      return t('auth.bindEmailTitle', '补全邮箱')
-    return t('auth.signInTitle', '登录 Tuff')
+      return t('auth.bindEmailTitle')
+    return t('auth.signInTitle')
   })
 
   const stepSubtitle = computed(() => {
     if (step.value === 'email')
-      return t('auth.emailLinkSubtitle', '输入邮箱，我们会发送一次性登录链接。')
+      return t('auth.emailLinkSubtitle')
     if (step.value === 'passkey')
-      return t('auth.passkeySubtitle', '将调用系统 Passkey 完成验证。')
+      return t('auth.passkeySubtitle')
     if (step.value === 'oauth') {
       if (oauthPhase.value === 'redirect')
         return t('auth.oauthRedirectSubtitle', { provider: oauthProviderLabel.value })
       if (oauthPhase.value === 'error')
-        return t('auth.oauthErrorSubtitle', '登录遇到问题，请重试。')
+        return t('auth.oauthErrorSubtitle')
       if (oauthFlow.value === 'bind')
-        return t('auth.oauthBindSubtitle', '正在验证绑定状态...')
-      return t('auth.oauthVerifyingSubtitle', '正在完成登录…')
+        return t('auth.oauthBindSubtitle')
+      return t('auth.oauthVerifyingSubtitle')
     }
     if (step.value === 'success')
-      return t('auth.signInSuccessSubtitle', '正在跳转...')
+      return t('auth.signInSuccessSubtitle')
     if (step.value === 'bind-email')
-      return t('auth.bindEmailSubtitle', '补充邮箱完成账号配置，可稍后。')
+      return t('auth.bindEmailSubtitle')
     return ''
   })
 
@@ -608,15 +608,15 @@ export function useSignIn() {
     const [code, detail] = message.split(':')
 
     if (code === 'oauth_csrf_unavailable')
-      return t('auth.oauthCsrfUnavailable', 'Unable to start OAuth flow. Please refresh and try again.')
+      return t('auth.oauthCsrfUnavailable')
     if (code === 'oauth_redirect_missing')
-      return t('auth.oauthRedirectMissing', 'Authorization redirect is missing. Please try again later.')
+      return t('auth.oauthRedirectMissing')
     if (code === 'oauth_redirect_fallback') {
       if (detail && (detail.includes('AccessDenied') || detail.includes('access_denied')))
-        return t('auth.oauthCancelled', '你已取消授权，可返回并选择其他方式。')
+        return t('auth.oauthCancelled')
       if (detail && (detail.includes('Configuration') || detail.includes('OAuthSignin') || detail.includes('OAuthCallback')))
-        return t('auth.oauthProviderConfigError', 'OAuth provider configuration is invalid. Please contact admin to verify callback URL and app credentials.')
-      return t('auth.oauthProviderUnavailable', 'OAuth provider is unavailable right now. Please contact admin.')
+        return t('auth.oauthProviderConfigError')
+      return t('auth.oauthProviderUnavailable')
     }
 
     return resolveErrorMessage(
@@ -937,7 +937,7 @@ export function useSignIn() {
 
   async function handleEmailNext() {
     if (!emailPreview.value || !isValidEmail(emailPreview.value)) {
-      notify('error', t('auth.invalidEmail', '请输入有效邮箱'))
+      notify('error', t('auth.invalidEmail'))
       return
     }
 
@@ -949,18 +949,18 @@ export function useSignIn() {
         callbackUrl: redirectTarget.value,
       })
       if (result?.error) {
-        notify('error', t('auth.magicLinkFailed', '发送登录链接失败'))
+        notify('error', t('auth.magicLinkFailed'))
         return
       }
       recordLoginMethod('magic')
-      notify('success', t('auth.magicSent', '已发送登录链接'))
+      notify('success', t('auth.magicSent'))
       await navigateTo({
         path: '/verify-waiting',
         query: { email: emailPreview.value },
       })
     }
     catch (error: unknown) {
-      notify('error', resolveErrorMessage(error, t('auth.magicLinkFailed', '发送登录链接失败')))
+      notify('error', resolveErrorMessage(error, t('auth.magicLinkFailed')))
     }
     finally {
       emailCheckLoading.value = false
@@ -979,7 +979,7 @@ export function useSignIn() {
 
   async function handleBindEmail() {
     if (!bindEmail.value || !isValidEmail(bindEmail.value)) {
-      notify('error', t('auth.invalidEmail', '请输入有效邮箱'))
+      notify('error', t('auth.invalidEmail'))
       return
     }
     bindLoading.value = true

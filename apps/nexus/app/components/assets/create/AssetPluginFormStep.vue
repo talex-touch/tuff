@@ -651,7 +651,7 @@ function onSubmit() {
               :disabled="!canContinue || loading"
               @click="goToNextStep"
             >
-              {{ t('common.next', 'Next') }}
+              {{ t('common.next') }}
             </TxButton>
             <TxButton v-else :disabled="loading || !canSubmit" native-type="submit">
               <span v-if="loading" class="i-carbon-circle-dash mr-2 animate-spin" />

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { DashboardUpdate, LocalizedText } from '~/utils/public-updates'
 import { computed, ref } from 'vue'
+import { isZhLocale } from '~/utils/locale'
 
 type UpdateTypeFilter = 'all' | DashboardUpdate['type']
 type TimeFilter = 'all' | '7d' | '30d' | '90d' | '365d'
@@ -38,7 +39,7 @@ const selectedType = ref<UpdateTypeFilter>(normalizeUpdateTypeFilter(route.query
 const selectedTime = ref<TimeFilter>(normalizeTimeFilter(route.query.time))
 const searchQuery = ref(typeof firstQueryValue(route.query.q) === 'string' ? firstQueryValue(route.query.q) as string : '')
 
-const isZh = computed(() => locale.value.startsWith('zh'))
+const isZh = computed(() => isZhLocale(locale.value))
 const dateFormatter = computed(() => new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium' }))
 const UPDATE_NEWS_TAG_COLOR = 'var(--tx-text-color-secondary)'
 

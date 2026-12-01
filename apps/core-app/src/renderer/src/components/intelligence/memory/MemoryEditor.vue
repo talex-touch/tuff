@@ -21,6 +21,7 @@ import { useMemoryLabels } from './memory-labels'
 import {
   DEFAULT_MEMORY_SCOPE,
   DEFAULT_MEMORY_TYPE,
+  isScopedMemory,
   MEMORY_SCOPES,
   MEMORY_TYPES,
   memoryScopeEffect
@@ -56,6 +57,7 @@ const { typeLabel, scopeLabel, effectLabel } = useMemoryLabels()
 const candidateContent = ref('')
 const candidateSummary = ref('')
 const candidateTags = ref('')
+const candidateScopeRef = ref('')
 const selectedType = ref<MemoryType>(DEFAULT_MEMORY_TYPE)
 const selectedScope = ref<MemoryScope>(DEFAULT_MEMORY_SCOPE)
 const editingMemory = ref<MemoryItem | null>(null)
@@ -85,18 +87,24 @@ const canSave = computed(
     !saving.value
 )
 const statusClass = computed(() => evaluationResult.value?.status ?? 'idle')
+const needsScopeRef = computed(() => isScopedMemory(selectedScope.value))
+const scopeRefPlaceholder = computed(() =>
+  selectedScope.value === 'project' ? 'project:default' : 'workspace:default'
+)
 
 /**
  * Each scope says whether a memory saved under it would ever reach a reply. The source session
- * is the edited memory's, which a new memory never has — so for a new one, every scope but
- * `global` reads "not in effect". `label` is what the closed select shows once it is picked; the
- * open list draws the marker as a chip next to the scope name.
+ * is the edited memory's, which a new memory never has, and `workspace` / `project` become
+ * effective once they carry a valid `scopeRef`. `label` is what the closed select shows once it
+ * is picked; the open list draws the marker as a chip next to the scope name.
  */
 const scopeOptions = computed(() =>
   MEMORY_SCOPES.map((scope) => {
     const effect: MemoryScopeEffect = memoryScopeEffect({
       scope,
-      sourceSessionId: editingMemory.value?.sourceSessionId
+      sourceSessionId: editingMemory.value?.sourceSessionId,
+      scopeRef:
+        scope === selectedScope.value ? candidateScopeRef.value : editingMemory.value?.scopeRef
     })
     return {
       scope,
@@ -175,6 +183,7 @@ function resetCandidateEditor() {
   candidateContent.value = ''
   candidateSummary.value = ''
   candidateTags.value = ''
+  candidateScopeRef.value = ''
   selectedType.value = DEFAULT_MEMORY_TYPE
   selectedScope.value = DEFAULT_MEMORY_SCOPE
   editingMemory.value = null
@@ -188,6 +197,7 @@ function startEdit(memory: MemoryItem) {
   candidateContent.value = memory.content
   candidateSummary.value = memory.summary
   candidateTags.value = memory.tags.join(', ')
+  candidateScopeRef.value = absent(memory.scopeRef) ?? ''
   selectedType.value = memory.type
   selectedScope.value = memory.scope
   evaluationResult.value = null
@@ -233,11 +243,13 @@ function absent<T>(value: T | null | undefined): T | undefined {
 function buildEvaluationInput(): EvaluateMemoryInput {
   const summary = candidateSummary.value.trim()
   const tags = parseTags(candidateTags.value)
+  const scopeRef = needsScopeRef.value ? candidateScopeRef.value.trim() || undefined : undefined
   const memory = editingMemory.value
   return {
     content: normalizedContent.value,
     type: selectedType.value,
     scope: selectedScope.value,
+    ...(needsScopeRef.value ? { scopeRef } : {}),
     summary: summary || undefined,
     tags: tags.length > 0 ? tags : undefined,
     confidence: absent(memory?.confidence),
@@ -261,10 +273,12 @@ async function handleEvaluate() {
     const input = buildEvaluationInput()
     const result = await aiClient.contextEvaluateMemory(input)
     evaluationResult.value = result
+    const candidateScopeRefValue = absent(result.candidate?.scopeRef)
     evaluatedReplacement.value = result.candidate
       ? {
           type: result.candidate.type,
           scope: result.candidate.scope,
+          ...(candidateScopeRefValue !== undefined ? { scopeRef: candidateScopeRefValue } : {}),
           content: input.content,
           summary: result.candidate.summary,
           tags: result.candidate.tags,
@@ -442,6 +456,22 @@ async function handleSave() {
               </TxSelectItem>
             </TxSelect>
           </label>
+          <label v-if="needsScopeRef" class="memory-editor__field memory-editor__field--wide">
+            <span class="memory-editor__caption">
+              {{
+                t('intelligence.memoryReview.scopeOption', {
+                  scope: t('intelligence.memoryReview.scopeLabel'),
+                  effect: scopeLabel(selectedScope)
+                })
+              }}
+            </span>
+            <TxInput
+              v-model="candidateScopeRef"
+              :placeholder="scopeRefPlaceholder"
+              data-testid="memory-review-scope-ref"
+              @input="invalidateEvaluation"
+            />
+          </label>
         </div>
 
         <div class="memory-editor__actions">
@@ -514,6 +544,13 @@ async function handleSave() {
             >{{ t('intelligence.memoryReview.scopeLabel') }}:
             {{ scopeLabel(evaluationResult.candidate.scope) }}</span
           >
+          <span
+            v-if="evaluationResult.candidate.scopeRef"
+            data-testid="memory-review-candidate-scope-ref"
+          >
+            {{ scopeLabel(evaluationResult.candidate.scope) }}:
+            {{ evaluationResult.candidate.scopeRef }}
+          </span>
           <span
             >{{ t('intelligence.memoryReview.privacy') }}:
             {{ evaluationResult.candidate.privacyLevel }}</span
@@ -627,6 +664,10 @@ async function handleSave() {
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+}
+
+.memory-editor__field--wide {
+  grid-column: 1 / -1;
 }
 
 .memory-editor__caption {

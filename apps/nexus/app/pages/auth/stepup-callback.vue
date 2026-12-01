@@ -111,10 +111,10 @@ async function copyToken() {
       <div v-if="status === 'idle'" class="flex flex-col items-center gap-4">
         <span class="i-carbon-two-factor-authentication text-4xl text-primary" />
         <p class="text-gray-600 dark:text-gray-300">
-          {{ t('auth.stepUpTitle', 'Verify with Passkey to continue') }}
+          {{ t('auth.stepUpTitle') }}
         </p>
         <TxButton class="mt-2" @click="startStepUp">
-          {{ t('auth.stepUpStart', 'Verify Now') }}
+          {{ t('auth.stepUpStart') }}
         </TxButton>
       </div>
 
@@ -122,7 +122,7 @@ async function copyToken() {
       <div v-else-if="status === 'verifying'" class="flex flex-col items-center gap-4">
         <span class="i-carbon-circle-dash animate-spin text-4xl text-primary" />
         <p class="text-gray-600 dark:text-gray-300">
-          {{ t('auth.stepUpVerifying', 'Verifying...') }}
+          {{ t('auth.stepUpVerifying') }}
         </p>
       </div>
 
@@ -130,7 +130,7 @@ async function copyToken() {
       <div v-else-if="status === 'success'" class="flex flex-col items-center gap-4">
         <span class="i-carbon-checkmark-filled text-4xl text-green-500" />
         <p class="text-gray-600 dark:text-gray-300">
-          {{ t('auth.stepUpSuccess', 'Verification successful! Returning to Tuff...') }}
+          {{ t('auth.stepUpSuccess') }}
         </p>
         <p class="text-sm text-gray-400">
           {{ t('auth.manualOpen', 'If the app does not open automatically, please open Tuff manually.') }}
@@ -156,7 +156,7 @@ async function copyToken() {
       <div v-else class="flex flex-col items-center gap-4">
         <span class="i-carbon-warning-filled text-4xl text-red-500" />
         <p class="text-gray-600 dark:text-gray-300">
-          {{ t('auth.stepUpFailed', 'Verification failed') }}
+          {{ t('auth.stepUpFailed') }}
         </p>
         <p class="text-sm text-red-400">
           {{ errorMessage }}

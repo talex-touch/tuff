@@ -3,6 +3,7 @@ import type { DashboardArtifactType, PluginChannel, PluginStatus } from '~/types
 import { TxPluginMetaHeader } from '@talex-touch/tuff-business'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
 import StorePluginIcon from '~/components/store/StorePluginIcon.vue'
+import { isZhLocale, resolveNexusAppLocale } from '~/utils/locale'
 
 interface PluginMetaHeaderVersion {
   channel: PluginChannel
@@ -33,9 +34,9 @@ interface Props {
 const props = defineProps<Props>()
 const { t, locale } = useI18n()
 
-const localeTag = computed(() => (locale.value === 'zh' ? 'zh-CN' : 'en-US'))
+const localeTag = computed(() => resolveNexusAppLocale(locale.value))
 const numberFormatter = computed(() => new Intl.NumberFormat(localeTag.value))
-const isZh = computed(() => locale.value.startsWith('zh'))
+const isZh = computed(() => isZhLocale(locale.value))
 
 function formatInstalls(count: number) {
   return numberFormatter.value.format(count)

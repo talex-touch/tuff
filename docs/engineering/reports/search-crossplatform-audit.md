@@ -221,6 +221,10 @@
   - **2026-11-23 `v2.4.15-beta.13` 打包 split 验收与 `fd` 符号链接根修复**：
     - `search-split:app-evidence --launch packaged --appBundle /Applications/Tuff.app --seedAppCatalog`（非系统隔离沙箱路径）**62/62 全部通过**（`bootstrap` 19/19、`split` 20/20、`rollback` 16/16、`parity` 7/7；`0 SQLITE_BUSY` / `0 SQLITE_LOCKED` / `0` 主库越界写入；`database.db` `198` app 行、`search-index.db` `4` 非 app 文件行与 `202` `search_index` 行、回滚正对照 `13` 写、双拓扑查询与计数完全一致）。
     - 同步发现并修复了 `file-scan-fd-backend.ts` 对符号链接监听根未做 `fs.realpath` 规范化导致 `isPathInsideRoot` 静默丢弃全部文件的缺陷（PR `#2273`）。
+  - **2026-12-01 AppProvider 持久化收敛与密封 SQLite 回归**：
+    - 新增 `AppIndexPersistencePort` / `SqliteAppIndexPersistenceService`（`addon/apps/services/app-index-persistence-service.ts`），将 `AppProvider`（增/改/删/图标水合/图标指针修复/重建/配置）、`AppManagedEntryService`、`AppUserAliasService` 与 `AppShortcutService` 的主库写入统一收敛到 `scheduleDbWrite` 单写者通道与 `BEGIN IMMEDIATE` 原子事务边界（`app-provider.ts` 由 `3,857` 降至 `3,570` 代码行，棘轮同步收紧至 `3,570`）；消除 `AppManagedEntryService` 事务外无策略的 `dbUtils.addFileExtension(s)` 直写与 `db/utils.ts` 回滚模式无策略 `runWrite` 泄漏，并将 `SearchIndexService` 7 处写事务升为 `BEGIN IMMEDIATE`（`schedule([^)]*withSqliteRetry` 保持 0 命中）。
+    - 密封真实 libSQL 回归 `app-index-persistence-service.test.ts`（6/6 通过，真实 `fs.mkdtemp` 文件、零 `sleep`）验证 split-on 与 split-off（`=0`）全生命周期一致性（app 目录固定留主库、`search_index` 按拓扑路由且查询一致）、`file_extensions` 失败原子回滚、真实双连接 `SQLITE_BUSY` 延迟重入队恢复不阻塞调度队列、`dbUtils` 回滚经调度器写入，以及 60 轮写批次 FD 句柄稳定（`<= +2`）。
+    - **R9 仍保持 `[ ]` 开放**：本轮未启动 Electron（`pnpm core:dev` 在 `localhost:5173` 运行中），打包 Electron / dev-launch harness 复跑、真实 profile 验收，以及 libSQL client/session owner registry 与 aux compatibility mirror 退场仍待后续闭环。
 
 - [x] **R10 — indexing 期间主进程同步 SQLite 语句与每事件 diagnostics 扇出** ✅ 已逐项量化、修复或证伪（2026-09-27）
   - 2026-09-21 现场证据（dev 会话 `tuff-dev/logs/D.2026-09-21.log`）：fullScan 期间 `[Perf:EventLoop] Event loop lag` 连续 0.4–1.3s，并使一次 `storage:app:save` 的 IPC 请求超时——配置未落盘，UI 显示「存储服务返回失败（版本 71）」，而主进程日志里没有任何 storage 侧失败、DB revision 停在 71。

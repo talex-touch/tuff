@@ -14,6 +14,7 @@ import {
   resolveReleaseNotes,
   useReleases,
 } from '~/composables/useReleases'
+import { isZhLocale } from '~/utils/locale'
 
 // Nexus landing hero — product-first CoreBox surface with live app search.
 // Clean atmospheric hero: the 404 page's event-horizon field (nebula +
@@ -41,7 +42,7 @@ interface ReleaseItem {
 }
 
 const { t, locale } = useI18n()
-const isZh = computed(() => locale.value.startsWith('zh'))
+const isZh = computed(() => isZhLocale(locale.value))
 
 const heroPlatform = ref<HeroPlatform>('darwin')
 const ready = ref(false)

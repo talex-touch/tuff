@@ -2709,6 +2709,7 @@ Tuff may update this agreement at any time. Continued submission indicates accep
       emailHint: 'Email updates are managed by your sign-in provider.',
       passkeyBound: 'Bound',
       passkeyBoundHint: 'This account already has a passkey bound.',
+      passkeyBindFailed: 'Failed to bind Passkey.',
       githubDesc: 'Bind your GitHub account and sync developer profile data.',
       linuxdoDesc: 'Connect your LinuxDO community account.',
       bind: 'Bind',

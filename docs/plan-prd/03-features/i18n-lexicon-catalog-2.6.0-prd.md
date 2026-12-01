@@ -1,7 +1,7 @@
 # Tuff 2.6.0 i18n / Domain Lexicon / Cloud Catalog 收敛 PRD
 
-> 更新时间：2026-11-29
-> 状态：In Progress — Phase 0-4、`voice-provider` Catalog 与 CoreApp 中文 fallback 门禁已落地；Nexus fallback 清理、`domain-lexicon` 远程触发 / 其余 5 域、`catalog.read` 与 `voice-provider` 生产签名验收仍开放
+> 更新时间：2026-12-01
+> 状态：In Progress — Phase 0-4、`voice-provider` Catalog、CoreApp 与 Nexus 中文 fallback 清理及永久门禁均已落地；`domain-lexicon` 远程触发 / 其余 5 域、`catalog.read`、`voice-provider` 生产签名验收与 `governance.vue` 独立翻译债仍开放
 > 目标版本：2.6.0
 > 定位：统一 CoreApp / Nexus / packages / plugins 的多语言、领域词库、插件本地化与云端 Catalog 下载架构。
 
@@ -15,11 +15,16 @@
 - **CoreApp UI Fallback 清理与永久门禁（已完成，2026-11-29）**：
   - CoreApp renderer 中 90 处内联 `t(key, '...中文...')` fallback 已全部清零，所有引用 key 均已验证存在于 `en-US.json` 与 `zh-CN.json`；`useFileLinkClick.ts` 中 7 处 `t(key) || '...中文...'` 已清除；4 处散写 `startsWith('zh')` 已统一迁移至 `@talex-touch/utils/i18n` 的 `normalizeLocale` / `toShortLocale` / `ShortLocale`。
   - `apps/core-app/src/renderer/src/modules/lang/translation-coverage.test.ts` 已新增永久防回潮门禁，断言双语 key 严格一致，并阻断任意新增 `t(key, '...中文...')`、逻辑回退 `t(key) || '...中文...'` / `?? '...中文...'` 及散写 `locale === 'zh'` / `locale.startsWith('zh')`（并发避让的 2 处历史文件 `views/base/browser/BrowserPage.vue` 与 `views/base/home/HomeMessageRow.vue` 已在门禁中显式登记，待合并后收口）。
+- **Nexus UI Fallback 清理、缺失 Key 补齐与永久门禁（已完成，2026-12-01）**：
+  - Nexus `apps/nexus/app/**` 中全部 455 处内联中文 fallback（449 处 `t(key, '...中文...')`、5 处 `props.t(key, '...中文...')` 与 `HeaderUserMenu.vue` 1 处 `tSafe('nav.adminConsole', '管理控制台')`）已清零；同步修复 `account.vue` 中 `auth.githubLogin` / `auth.passkeyFailed` 误绑 key 缺陷，并清零 `apps/nexus/test/guards/i18n-key-existence.test.ts` 中对应的 4 条历史 `KNOWN_WRONG_KEYS` 豁免。
+  - 全部 21 个缺失英文 fallback / 菜单 key（16 处 `t()` 英文 fallback 缺 key + `HeaderUserMenu.vue` 5 处 `tSafe()` 缺 key，以及 `dashboard.account.passkeyBindFailed`、`auth.menu.credits`、`auth.menu.plan`）已在 `apps/nexus/i18n/locales/{en,zh}.ts` 与 `route/{en,zh}/dashboard.ts` 双语补齐；`en` / `zh`（基础包 + `dashboard` / `store` / `landing` 路由包）严格对齐在 3,570 个 key。
+  - 新增 `apps/nexus/app/utils/locale.ts`（复用 `@talex-touch/utils/i18n` 的 `normalizeLocale` / `toShortLocale` / `isShortLocale`），将 `apps/nexus/app/**` 中 47 处散写 `locale === 'zh'` / `startsWith('zh')` 及 `useLocaleOrchestrator.ts` / `useAdminFormat.ts` 归一化逻辑收口至统一 helper，同时完整保留 `/en/docs/**`、`/zh/docs/**` 与 `/tuffex/<locale>` 路由前缀语义。
+  - `apps/nexus/app/utils/i18n-cjk-fallback-coverage.test.ts` 已升级为支持注释感知的永久防回潮门禁：全量强制 0 内联中文 fallback、0 `||`/`??` 中文回退、0 `en`/`zh` 缺失 key（覆盖所有静态 `t()`/`$t()`/`props.t()`/`i18n.t()`，含英文 fallback 项）、`en`/`zh` 严格同构及 0 散写 `locale === 'zh'` / `locale.startsWith('zh')`。
 - **剩余未完成范围**：
-  1. **Nexus 独立清理 slice**：Nexus 仍存在 444 处中文 `t(key, '...')` fallback 与 45 个缺失英文翻译 key，作为下一个独立 slice 清理并接入 CI 门禁。
-  2. **`domain-lexicon` 远程触发与 5 个非单位域**：按 [`../TODO.md`](../TODO.md) 第 41 行继续暂停。
-  3. **`catalog.read` 插件权限**：尚未向插件 SDK 开放。
-  4. **`voice-provider` 生产上线验收**：生产签名配置与付费真机调用运维验收仍开放。
+  1. **`domain-lexicon` 远程触发与 5 个非单位域**：按 [`../TODO.md`](../TODO.md) 第 41 行继续暂停。
+  2. **`catalog.read` 插件权限**：尚未向插件 SDK 开放。
+  3. **`voice-provider` 生产上线验收**：生产签名配置与付费真机调用运维验收仍开放。
+  4. **Admin 数据治理页独立翻译债**：`apps/nexus/app/pages/admin/governance.vue` 通过局部代理 `tt('dashboard.governance.*')` 引用的 330 个英文 fallback key 仍由 `apps/nexus/test/guards/i18n-key-existence.test.ts` 单独按上限门禁（ceiling 332）追踪。
 
 ## 1. Final Goal / North Star
 
@@ -366,15 +371,15 @@ Catalog 数据源：
 - `voice-provider` 云端签名/加密包已落地全链路：Nexus `apps/nexus/server/api/v1/catalogs/*`、主进程 `CatalogService` 与 `VoiceProviderCatalogSettings.vue`；待生产签名配置与付费真机调用运维验收。
 - `domain-lexicon` 远程更新产品触发按 [`../TODO.md`](../TODO.md) 第 41 行保持暂停；`catalog.read` 插件权限仍开放。
 
-### Phase 6 - Quality Gates（CoreApp 已落地，2026-11-29；Nexus 开放）
+### Phase 6 - Quality Gates（CoreApp 与 Nexus 已落地，2026-12-01）
 
 - CoreApp locale key 双语严格对齐、禁止新增中文 `t()` fallback（含 `||`/`??` 逻辑回退）与散写 `zh` locale 判断已由 `apps/core-app/src/renderer/src/modules/lang/translation-coverage.test.ts` 强制守卫。
+- Nexus 全量 0 内联中文 fallback、0 `||`/`??` 中文回退、0 静态引用缺失 key（含原跳过检查的英文 fallback 项）、`en`/`zh` 双语树（含 `dashboard`/`store`/`landing` 路由包）严格对齐及 0 散写 `locale === 'zh'` / `locale.startsWith('zh')` 已由 `apps/nexus/app/utils/i18n-cjk-fallback-coverage.test.ts` 强制守卫，并与 `apps/nexus/test/guards/i18n-key-existence.test.ts` 协同运行。
 - domain lexicon locale coverage 与 catalog schema/hash/signature 校验已由 `packages/utils` 与 `apps/core-app/src/main/modules/catalog/` 测试守卫。
-- Nexus 侧 444 处中文 fallback 与 45 个缺失英文 key 的清理及同类门禁留待独立 Nexus slice 完成。
 
-### Phase 7 - Hard-Cut（CoreApp 进行中，Nexus 待启动）
+### Phase 7 - Hard-Cut（CoreApp 与 Nexus 中文 Fallback 清零已完成；`governance.vue` 与 5 非单位域待后续收口）
 
-- CoreApp renderer 的 90 处内联 `t(key, '...中文...')` fallback 已清零并加装防回潮测试（仅 2 处并发避让文件待合并后收口）。
+- CoreApp renderer 的 90 处内联 `t(key, '...中文...')` fallback 与 Nexus `apps/nexus/app/**` 的 455 处内联中文 fallback 均已清零并加装永久防回潮门禁（CoreApp 2 处并发避让文件与 Nexus `governance.vue` 局部 `tt()` 英文翻译债按各自门禁继续追踪）。
 - `$i18n:key` transport message 和 UI message catalog 保持兼容，禁止后端新增裸用户可见文案。
 - domain lexicon 是单位领域解析的唯一入口；其余 5 个非单位域在 `TODO.md:41` 解除暂停后再推进。
 
@@ -389,7 +394,7 @@ Catalog 数据源：
 
 ## 9. Acceptance Criteria
 
-> 当前完成边界（2026-11-29）：Phase 3 单位 Domain Lexicon（61 条内置 `unit.*`）、Phase 4 Plugin SDK facade、Phase 5 `CatalogService` 服务契约与 `voice-provider` 云端包代码/本地验证（`apps/nexus/server/api/v1/catalogs/*`、`CatalogService`、`VoiceProviderCatalogSettings.vue`），以及 CoreApp renderer 中文 fallback 清理与 `translation-coverage.test.ts` 永久门禁均已通过验证。仍开放的验收项包括：Nexus 444 处 fallback 与 45 个缺失英文 key 的清理与门禁、`domain-lexicon` 远程触发与 5 个非单位域（按 [`../TODO.md`](../TODO.md) 第 41 行暂停）、`catalog.read` 插件权限，以及 `voice-provider` 生产签名配置与付费真机调用运维验收。详见 [`../../engineering/catalog-service-boundary.md`](../../engineering/catalog-service-boundary.md) 与 [`voice-provider-cloud-pack-prd.md`](./voice-provider-cloud-pack-prd.md)。
+> 当前完成边界（2026-12-01）：Phase 3 单位 Domain Lexicon（61 条内置 `unit.*`）、Phase 4 Plugin SDK facade、Phase 5 `CatalogService` 服务契约与 `voice-provider` 云端包代码/本地验证（`apps/nexus/server/api/v1/catalogs/*`、`CatalogService`、`VoiceProviderCatalogSettings.vue`），以及 CoreApp renderer 中文 fallback 清理（`translation-coverage.test.ts` 永久门禁）与 Nexus `apps/nexus/app/**` 全部 455 处中文 fallback / 21 处缺失 key 清理、统一 locale helper 收口及 `i18n-cjk-fallback-coverage.test.ts` 永久门禁均已通过验证。仍开放的验收项包括：`domain-lexicon` 远程触发与 5 个非单位域（按 [`../TODO.md`](../TODO.md) 第 41 行暂停）、`catalog.read` 插件权限、`voice-provider` 生产签名配置与付费真机调用运维验收，以及 `governance.vue` 330 个 `dashboard.governance.*` 英文 fallback 的独立翻译收口。详见 [`../../engineering/catalog-service-boundary.md`](../../engineering/catalog-service-boundary.md) 与 [`voice-provider-cloud-pack-prd.md`](./voice-provider-cloud-pack-prd.md)。
 
 功能验收：
 

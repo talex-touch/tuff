@@ -459,12 +459,15 @@ export class SearchIndexService {
       }
       const batchStart = performance.now()
       await this.scheduleWrite('search-index.indexBatch', () =>
-        this.db.transaction(async (tx) => {
-          const states = await this.documentStore.loadDocuments(tx, batch, metaCoverageByProvider)
-          for (const doc of batch) {
-            await this.applyDocument(tx, doc, states.get(doc.providerId)!.get(doc.itemId)!)
-          }
-        })
+        this.db.transaction(
+          async (tx) => {
+            const states = await this.documentStore.loadDocuments(tx, batch, metaCoverageByProvider)
+            for (const doc of batch) {
+              await this.applyDocument(tx, doc, states.get(doc.providerId)!.get(doc.itemId)!)
+            }
+          },
+          { behavior: 'immediate' }
+        )
       )
       const elapsed = performance.now() - batchStart
       this.indexBatchScheduler.recordDuration(elapsed)
@@ -504,16 +507,19 @@ export class SearchIndexService {
       if (maintenance && this.canRunMaintenance?.() === false)
         throw new IndexMaintenanceDeferredError()
       const metaCoverageComplete = await this.hasCompleteProviderMetaCoverage(providerId)
-      return await this.db.transaction(async (tx) => {
-        const summary = await this.applyPreparedProviderItems(
-          tx,
-          providerId,
-          preparedDocs,
-          retiredItemIds,
-          metaCoverageComplete
-        )
-        return summary.removedItems
-      })
+      return await this.db.transaction(
+        async (tx) => {
+          const summary = await this.applyPreparedProviderItems(
+            tx,
+            providerId,
+            preparedDocs,
+            retiredItemIds,
+            metaCoverageComplete
+          )
+          return summary.removedItems
+        },
+        { behavior: 'immediate' }
+      )
     })
     this.recordOperationLog(
       'index',
@@ -547,27 +553,30 @@ export class SearchIndexService {
       if (maintenance && this.canRunMaintenance?.() === false)
         throw new IndexMaintenanceDeferredError()
       const coverage = await this.hasCompleteProviderMetaCoverage(providerId)
-      return await this.db.transaction(async (tx) => {
-        const persistStarted = performance.now()
-        const repository = (this.filePersistenceRepository ??=
-          new SqliteFileIndexPersistenceRepository(this.db))
-        const persisted = await repository.upsertFilesInTransaction(tx, records)
-        const persistDurationMs = performance.now() - persistStarted
-        const applyStarted = performance.now()
-        const summary = await this.applyPreparedProviderItems(
-          tx,
-          providerId,
-          documents,
-          retiredItemIds,
-          coverage
-        )
-        return {
-          ...summary,
-          persistedCount: persisted.length,
-          persistDurationMs,
-          applyDurationMs: performance.now() - applyStarted
-        }
-      })
+      return await this.db.transaction(
+        async (tx) => {
+          const persistStarted = performance.now()
+          const repository = (this.filePersistenceRepository ??=
+            new SqliteFileIndexPersistenceRepository(this.db))
+          const persisted = await repository.upsertFilesInTransaction(tx, records)
+          const persistDurationMs = performance.now() - persistStarted
+          const applyStarted = performance.now()
+          const summary = await this.applyPreparedProviderItems(
+            tx,
+            providerId,
+            documents,
+            retiredItemIds,
+            coverage
+          )
+          return {
+            ...summary,
+            persistedCount: persisted.length,
+            persistDurationMs,
+            applyDurationMs: performance.now() - applyStarted
+          }
+        },
+        { behavior: 'immediate' }
+      )
     })
   }
 
@@ -638,22 +647,25 @@ export class SearchIndexService {
     }
     const preparedDocs = await this.prepareDocuments(items)
     return await this.scheduleWrite('search-index.stageProviderReplacement', () =>
-      this.db.transaction(async (tx) => {
-        const outcome = await tx.all<ProviderReplacementOutcomeRow>(sql`
-          SELECT removed_items AS removedItems, indexed_items AS indexedItems
-          FROM search_index_replacement_outcome
-          WHERE replacement_id = ${replacementId} AND provider_id = ${providerId}
-          LIMIT 1
-        `)
-        if (outcome.length > 0) return 0
-        for (const doc of preparedDocs) {
-          await tx.run(sql`
-            INSERT INTO search_index_replacement_stage (replacement_id, provider_id, document)
-            VALUES (${replacementId}, ${providerId}, ${JSON.stringify(doc)})
+      this.db.transaction(
+        async (tx) => {
+          const outcome = await tx.all<ProviderReplacementOutcomeRow>(sql`
+            SELECT removed_items AS removedItems, indexed_items AS indexedItems
+            FROM search_index_replacement_outcome
+            WHERE replacement_id = ${replacementId} AND provider_id = ${providerId}
+            LIMIT 1
           `)
-        }
-        return preparedDocs.length
-      })
+          if (outcome.length > 0) return 0
+          for (const doc of preparedDocs) {
+            await tx.run(sql`
+              INSERT INTO search_index_replacement_stage (replacement_id, provider_id, document)
+              VALUES (${replacementId}, ${providerId}, ${JSON.stringify(doc)})
+            `)
+          }
+          return preparedDocs.length
+        },
+        { behavior: 'immediate' }
+      )
     )
   }
 
@@ -663,73 +675,76 @@ export class SearchIndexService {
   ): Promise<SearchIndexProviderReplacementSummary> {
     const start = performance.now()
     const summary = await this.scheduleWrite('search-index.commitProviderReplacement', () =>
-      this.db.transaction(async (tx) => {
-        const existing = await tx.all<ProviderReplacementOutcomeRow>(sql`
-          SELECT removed_items AS removedItems, indexed_items AS indexedItems
-          FROM search_index_replacement_outcome
-          WHERE replacement_id = ${replacementId} AND provider_id = ${providerId}
-          LIMIT 1
-        `)
-        if (existing.length > 0) return existing[0]
-
-        const current = await tx.all<{ removedItems: number }>(sql`
-          SELECT COUNT(*) AS removedItems
-          FROM search_index
-          WHERE provider = ${providerId}
-        `)
-        const removedItems = Number(current[0]?.removedItems ?? 0)
-        await tx.run(sql`DELETE FROM search_index WHERE provider = ${providerId}`)
-        await tx
-          .delete(schema.keywordMappings)
-          .where(eq(schema.keywordMappings.providerId, providerId))
-        await deleteProviderKeywordPostings(tx, providerId)
-        await tx
-          .delete(schema.searchIndexMeta)
-          .where(eq(schema.searchIndexMeta.providerId, providerId))
-        let lastSequence = 0
-        let indexedItems = 0
-        while (true) {
-          const rows = await tx.all<StagedIndexDocumentRow>(sql`
-            SELECT sequence, document
-            FROM search_index_replacement_stage
-            WHERE replacement_id = ${replacementId}
-              AND provider_id = ${providerId}
-              AND sequence > ${lastSequence}
-            ORDER BY sequence
-            LIMIT 50
+      this.db.transaction(
+        async (tx) => {
+          const existing = await tx.all<ProviderReplacementOutcomeRow>(sql`
+            SELECT removed_items AS removedItems, indexed_items AS indexedItems
+            FROM search_index_replacement_outcome
+            WHERE replacement_id = ${replacementId} AND provider_id = ${providerId}
+            LIMIT 1
           `)
-          if (rows.length === 0) break
-          const documents = rows.map((row) => {
-            const doc = JSON.parse(row.document) as PreparedIndexDocument
-            if (doc.providerId !== providerId) {
-              throw new Error(`SEARCH_INDEX_STAGED_PROVIDER_MISMATCH:${providerId}`)
+          if (existing.length > 0) return existing[0]
+
+          const current = await tx.all<{ removedItems: number }>(sql`
+            SELECT COUNT(*) AS removedItems
+            FROM search_index
+            WHERE provider = ${providerId}
+          `)
+          const removedItems = Number(current[0]?.removedItems ?? 0)
+          await tx.run(sql`DELETE FROM search_index WHERE provider = ${providerId}`)
+          await tx
+            .delete(schema.keywordMappings)
+            .where(eq(schema.keywordMappings.providerId, providerId))
+          await deleteProviderKeywordPostings(tx, providerId)
+          await tx
+            .delete(schema.searchIndexMeta)
+            .where(eq(schema.searchIndexMeta.providerId, providerId))
+          let lastSequence = 0
+          let indexedItems = 0
+          while (true) {
+            const rows = await tx.all<StagedIndexDocumentRow>(sql`
+              SELECT sequence, document
+              FROM search_index_replacement_stage
+              WHERE replacement_id = ${replacementId}
+                AND provider_id = ${providerId}
+                AND sequence > ${lastSequence}
+              ORDER BY sequence
+              LIMIT 50
+            `)
+            if (rows.length === 0) break
+            const documents = rows.map((row) => {
+              const doc = JSON.parse(row.document) as PreparedIndexDocument
+              if (doc.providerId !== providerId) {
+                throw new Error(`SEARCH_INDEX_STAGED_PROVIDER_MISMATCH:${providerId}`)
+              }
+              if (typeof doc.documentHash !== 'string')
+                doc.documentHash = buildSearchIndexDocumentHash(doc)
+              return doc
+            })
+            const states = await this.documentStore.loadDocuments(
+              tx,
+              documents,
+              new Map([[providerId, true]])
+            )
+            for (const doc of documents) {
+              await this.applyDocument(tx, doc, states.get(providerId)!.get(doc.itemId)!)
             }
-            if (typeof doc.documentHash !== 'string')
-              doc.documentHash = buildSearchIndexDocumentHash(doc)
-            return doc
-          })
-          const states = await this.documentStore.loadDocuments(
-            tx,
-            documents,
-            new Map([[providerId, true]])
-          )
-          for (const doc of documents) {
-            await this.applyDocument(tx, doc, states.get(providerId)!.get(doc.itemId)!)
+            indexedItems += documents.length
+            lastSequence = rows[rows.length - 1].sequence
           }
-          indexedItems += documents.length
-          lastSequence = rows[rows.length - 1].sequence
-        }
-        await tx.run(sql`
-          DELETE FROM search_index_replacement_stage
-          WHERE replacement_id = ${replacementId} AND provider_id = ${providerId}
-        `)
-        await tx.run(sql`
-          INSERT INTO search_index_replacement_outcome (
-            replacement_id, provider_id, removed_items, indexed_items
-          ) VALUES (${replacementId}, ${providerId}, ${removedItems}, ${indexedItems})
-        `)
-        return { removedItems, indexedItems }
-      })
+          await tx.run(sql`
+            DELETE FROM search_index_replacement_stage
+            WHERE replacement_id = ${replacementId} AND provider_id = ${providerId}
+          `)
+          await tx.run(sql`
+            INSERT INTO search_index_replacement_outcome (
+              replacement_id, provider_id, removed_items, indexed_items
+            ) VALUES (${replacementId}, ${providerId}, ${removedItems}, ${indexedItems})
+          `)
+          return { removedItems, indexedItems }
+        },
+        { behavior: 'immediate' }
+      )
     )
     this.providerMetaCoverageComplete.set(providerId, true)
     this.recordOperationLog(
@@ -779,7 +794,8 @@ export class SearchIndexService {
         async () => {
           await this.ensureInitialized()
           return await this.db.transaction(
-            async (tx) => await this.removeProviderItemsInTransaction(tx, providerId, batch)
+            async (tx) => await this.removeProviderItemsInTransaction(tx, providerId, batch),
+            { behavior: 'immediate' }
           )
         }
       )
@@ -995,27 +1011,30 @@ export class SearchIndexService {
     const start = performance.now()
     const removedItems = await this.scheduleWrite('search-index.removeByProvider', async () => {
       await this.ensureInitialized()
-      return await this.db.transaction(async (tx) => {
-        const result = await tx.run(sql`DELETE FROM search_index WHERE provider = ${providerId}`)
-        await tx
-          .delete(schema.keywordMappings)
-          .where(eq(schema.keywordMappings.providerId, providerId))
-        await deleteProviderKeywordPostings(tx, providerId)
-        await tx
-          .delete(schema.searchIndexMeta)
-          .where(eq(schema.searchIndexMeta.providerId, providerId))
-        await tx
-          .delete(schema.searchIndexPendingCommits)
-          .where(eq(schema.searchIndexPendingCommits.sourceId, providerId))
-        await tx
-          .delete(schema.searchIndexFileMaintenance)
-          .where(eq(schema.searchIndexFileMaintenance.sourceId, providerId))
-        const pendingPrefix = `index-maintenance-commit/${encodeURIComponent(providerId)}/`
-        await tx.run(sql`DELETE FROM search_index_maintenance_progress
+      return await this.db.transaction(
+        async (tx) => {
+          const result = await tx.run(sql`DELETE FROM search_index WHERE provider = ${providerId}`)
+          await tx
+            .delete(schema.keywordMappings)
+            .where(eq(schema.keywordMappings.providerId, providerId))
+          await deleteProviderKeywordPostings(tx, providerId)
+          await tx
+            .delete(schema.searchIndexMeta)
+            .where(eq(schema.searchIndexMeta.providerId, providerId))
+          await tx
+            .delete(schema.searchIndexPendingCommits)
+            .where(eq(schema.searchIndexPendingCommits.sourceId, providerId))
+          await tx
+            .delete(schema.searchIndexFileMaintenance)
+            .where(eq(schema.searchIndexFileMaintenance.sourceId, providerId))
+          const pendingPrefix = `index-maintenance-commit/${encodeURIComponent(providerId)}/`
+          await tx.run(sql`DELETE FROM search_index_maintenance_progress
           WHERE task=${`orphan-keywords:${JSON.stringify(providerId)}`}
             OR (task >= ${pendingPrefix} AND task < ${`${pendingPrefix}￿`})`)
-        return Number(result.rowsAffected ?? 0)
-      })
+          return Number(result.rowsAffected ?? 0)
+        },
+        { behavior: 'immediate' }
+      )
     })
     this.providerMetaCoverageComplete.set(providerId, true)
     this.recordOperationLog(

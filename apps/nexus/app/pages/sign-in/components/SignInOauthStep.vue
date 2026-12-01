@@ -21,7 +21,7 @@ const emit = defineEmits<{
 // The heading already says what is happening in every phase, so the body only speaks up on error.
 const isError = computed(() => props.phase === 'error')
 
-const errorText = computed(() => props.errorMessage || props.t('auth.oauthError', '登录失败，请重试。'))
+const errorText = computed(() => props.errorMessage || props.t('auth.oauthError'))
 </script>
 
 <template>
@@ -45,10 +45,10 @@ const errorText = computed(() => props.errorMessage || props.t('auth.oauthError'
 
     <div v-if="isError" class="auth-oauth-actions">
       <TxButton variant="primary" class="auth-button auth-button--primary" size="lg" block @click="emit('retry')">
-        {{ t('auth.oauthRetry', '重新尝试') }}
+        {{ t('auth.oauthRetry') }}
       </TxButton>
       <TxButton variant="ghost" size="sm" class="auth-text-button auth-oauth-back" @click="emit('back')">
-        {{ t('auth.backToMethods', '返回') }}
+        {{ t('auth.backToMethods') }}
       </TxButton>
     </div>
   </div>

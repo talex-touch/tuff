@@ -5,15 +5,12 @@ import type {
 } from '@talex-touch/utils/transport/events/types'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
-import { eq } from 'drizzle-orm'
 import type { DbUtils } from '../../../../../db/utils'
-import { scheduleDbWrite } from '../../../../../db/db-write'
-import { fileExtensions, files as filesSchema } from '../../../../../db/schema'
+import type { files as filesSchema } from '../../../../../db/schema'
 import {
   APP_ENTRY_ENABLED_EXTENSION_KEY,
   APP_ENTRY_SOURCE_MANUAL,
   APP_IDENTITY_EXTENSION_KEY,
-  buildManagedEntryExtensions,
   isManagedEntryExtensionMap,
   isManagedEntryEnabledExtensionMap,
   resolveAppItemIds
@@ -21,12 +18,20 @@ import {
 import { inferManagedEntryLaunchKind, normalizeOptionalString } from '../app-provider-path-utils'
 import type { AppLaunchKind, ScannedAppInfo } from '../app-types'
 import { resolveDisplayName } from '../display-name-sync-utils'
+import {
+  APP_INDEX_PERSISTENCE_LABELS,
+  type AppIndexPersistencePort
+} from './app-index-persistence-service'
 
 type DbAppRecord = typeof filesSchema.$inferSelect
 type DbAppWithExtensions = DbAppRecord & { extensions: Record<string, string | null> }
 
 export interface AppManagedEntryServiceOptions {
   getDbUtils: () => DbUtils | null
+  persistence: Pick<
+    AppIndexPersistencePort,
+    'upsertManagedEntry' | 'deleteAppRecords' | 'setManagedEntryEnabled'
+  >
   fetchExtensions: (apps: DbAppRecord[]) => Promise<DbAppWithExtensions[]>
   mapDbAppToScannedInfo: (app: DbAppWithExtensions) => ScannedAppInfo
   toExtensionMap: (
@@ -69,7 +74,6 @@ export class AppManagedEntryService {
     const { appInfo, enabled } = normalized
     const displayName = resolveDisplayName(appInfo.displayName, appInfo.name)
     const existingFile = await dbUtils.getFileByPath(appInfo.path)
-    const db = dbUtils.getDb()
 
     if (existingFile) {
       const extensions = this.options.toExtensionMap(
@@ -79,19 +83,14 @@ export class AppManagedEntryService {
         return { success: false, status: 'invalid', reason: 'path-conflicts-with-scanned-app' }
       }
 
-      await scheduleDbWrite(
-        'app-managed-entry.update',
-        async () => {
-          await db
-            .update(filesSchema)
-            .set({ name: appInfo.name, displayName, mtime: appInfo.lastModified })
-            .where(eq(filesSchema.id, existingFile.id))
-        },
-        { priority: 'interactive' }
-      )
+      const persisted = await this.options.persistence.upsertManagedEntry({
+        existingFile,
+        appInfo,
+        displayName,
+        enabled
+      })
+      if (!persisted) return { success: false, status: 'error', reason: 'update-failed' }
 
-      const nextExtensions = buildManagedEntryExtensions(existingFile.id, appInfo, enabled)
-      await dbUtils.addFileExtensions(nextExtensions)
       if (enabled) {
         await this.options.syncKeywords(appInfo)
       } else {
@@ -102,43 +101,27 @@ export class AppManagedEntryService {
         success: true,
         status: 'updated',
         entry: this.mapEntry({
-          ...existingFile,
-          name: appInfo.name,
-          displayName,
-          mtime: appInfo.lastModified,
-          extensions: { ...extensions, ...this.options.toExtensionMap(nextExtensions) }
+          ...persisted.file,
+          extensions: { ...extensions, ...this.options.toExtensionMap(persisted.extensions) }
         })
       }
     }
 
-    const [insertedFile] = await scheduleDbWrite(
-      'app-managed-entry.insert',
-      async () =>
-        await db
-          .insert(filesSchema)
-          .values({
-            path: appInfo.path,
-            name: appInfo.name,
-            displayName,
-            type: 'app' as const,
-            mtime: appInfo.lastModified,
-            ctime: new Date()
-          })
-          .returning(),
-      { priority: 'interactive' }
-    )
-    if (!insertedFile) return { success: false, status: 'error', reason: 'insert-failed' }
+    const persisted = await this.options.persistence.upsertManagedEntry({
+      appInfo,
+      displayName,
+      enabled
+    })
+    if (!persisted) return { success: false, status: 'error', reason: 'insert-failed' }
 
-    const nextExtensions = buildManagedEntryExtensions(insertedFile.id, appInfo, enabled)
-    await dbUtils.addFileExtensions(nextExtensions)
     if (enabled) await this.options.syncKeywords(appInfo)
 
     return {
       success: true,
       status: 'added',
       entry: this.mapEntry({
-        ...insertedFile,
-        extensions: this.options.toExtensionMap(nextExtensions)
+        ...persisted.file,
+        extensions: this.options.toExtensionMap(persisted.extensions)
       })
     }
   }
@@ -158,15 +141,9 @@ export class AppManagedEntryService {
       return { success: false, status: 'invalid', reason: 'not-user-managed' }
     }
 
-    const db = dbUtils.getDb()
-    await scheduleDbWrite(
-      'app-managed-entry.remove',
-      async () => {
-        await db.transaction(async (tx) => {
-          await tx.delete(fileExtensions).where(eq(fileExtensions.fileId, existingFile.id))
-          await tx.delete(filesSchema).where(eq(filesSchema.id, existingFile.id))
-        })
-      },
+    await this.options.persistence.deleteAppRecords(
+      APP_INDEX_PERSISTENCE_LABELS.managedEntryRemove,
+      [existingFile.id],
       { priority: 'interactive' }
     )
     await this.options.removeIndexedItems(
@@ -199,11 +176,7 @@ export class AppManagedEntryService {
 
     const extensions = this.options.toExtensionMap(await dbUtils.getFileExtensions(existingFile.id))
     const nextExtensions = { ...extensions, [APP_ENTRY_ENABLED_EXTENSION_KEY]: enabled ? '1' : '0' }
-    await dbUtils.addFileExtension(
-      existingFile.id,
-      APP_ENTRY_ENABLED_EXTENSION_KEY,
-      enabled ? '1' : '0'
-    )
+    await this.options.persistence.setManagedEntryEnabled(existingFile.id, enabled)
     await this.options.syncIndexedState(
       this.options.mapDbAppToScannedInfo({ ...existingFile, extensions: nextExtensions }),
       nextExtensions

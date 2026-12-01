@@ -22,6 +22,7 @@ import { innerRootPath, isDuplicateInstance } from './core/precore'
 import { setQuitIntent } from './core/quit-intent'
 import { loadStartupModules, resolveStartupModuleName } from './core/startup-module-loader'
 import { enforceDevReleaseStartupConstraint } from './core/startup-version-guard'
+import { a2aHostModule } from './modules/a2a-host'
 import { addonOpenerModule } from './modules/addon-opener'
 import { intelligenceModule } from './modules/ai/intelligence-module'
 import { analyticsModule, getStartupAnalytics } from './modules/analytics'
@@ -44,6 +45,7 @@ import { fileProtocolModule } from './modules/file-protocol'
 import { flowBusModule } from './modules/flow-bus'
 import { shortcutModule } from './modules/global-shortcon'
 import { herdrCoreModule } from './modules/herdr-core'
+import { launcherImportModule } from './modules/launcher-import'
 import { localAiCliModule } from './modules/local-ai-cli'
 import { mcpHostModule } from './modules/mcp-host'
 import { nativeCapabilitiesModule } from './modules/native-capabilities'
@@ -56,6 +58,7 @@ import { privacyLifecycleModule } from './modules/privacy/privacy-module'
 import { projectModule } from './modules/project'
 import { quickOpsModule } from './modules/quick-ops'
 import { screenshotSessionModule } from './modules/screenshot-session'
+import { secretVaultModule } from './modules/secret-vault'
 import { sentryModule } from './modules/sentry'
 import { getMainConfig, storageModule, subscribeMainConfig } from './modules/storage'
 import { readStartupAppConfig } from './modules/storage/app-config-repository'
@@ -99,6 +102,14 @@ protocol.registerSchemesAsPrivileged([
       supportFetchAPI: true,
       stream: true,
       corsEnabled: true
+    }
+  },
+  {
+    scheme: 'tuff-vault-prompt',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true
     }
   }
 ])
@@ -227,6 +238,8 @@ const foregroundModulesToLoad = [
   conversationModule,
   toolGatewayModule,
   mcpHostModule,
+  a2aHostModule,
+  secretVaultModule,
   storageModule,
   browserModule,
   browserConnectionModule,
@@ -264,6 +277,7 @@ const foregroundModulesToLoad = [
   assistantModule,
   addonOpenerModule,
   privacyLifecycleModule,
+  launcherImportModule,
   tuffDashboardModule,
   performanceReportModule,
   herdrCoreModule,

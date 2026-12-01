@@ -616,4 +616,145 @@ describe('memoryEditor', () => {
 
     expect(wrapper.emitted('cancel')).toHaveLength(1)
   })
+
+  it('shows scopeRef input for workspace and project scopes, forwards it on evaluate/save, and marks scoped options effective', async () => {
+    aiClient.contextEvaluateMemory.mockResolvedValueOnce({
+      status: 'suggested',
+      reason: 'explicit_memory_candidate',
+      fingerprint: 's'.repeat(64),
+      candidate: {
+        type: 'project',
+        scope: 'workspace',
+        scopeRef: 'workspace:ws-alpha',
+        summary: 'Use TuffEx tokens',
+        tags: ['ui'],
+        confidence: 1,
+        privacyLevel: 'normal'
+      }
+    })
+    const created = createMemory({
+      id: 'mem_ws_1',
+      type: 'project',
+      scope: 'workspace',
+      scopeRef: 'workspace:ws-alpha',
+      content: 'Use TuffEx tokens',
+      summary: 'Use TuffEx tokens'
+    })
+    aiClient.contextSaveMemory.mockResolvedValueOnce(created)
+
+    const wrapper = mountEditor()
+    expect(wrapper.find('[data-testid="memory-review-scope-ref"]').exists()).toBe(false)
+
+    await choose(wrapper, 'memory-review-type', 'project')
+    await choose(wrapper, 'memory-review-scope', 'workspace')
+    expect(wrapper.find('[data-testid="memory-review-scope-ref"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="memory-review-content"]').setValue('Use TuffEx tokens')
+    await wrapper.get('[data-testid="memory-review-scope-ref"]').setValue('  ws-alpha  ')
+
+    const wsOption = selectOptions(wrapper, 'memory-review-scope').find(
+      (option) => option.value === 'workspace'
+    )
+    expect(wsOption?.label).toBe('intelligence.memoryReview.scopes.workspace')
+
+    await wrapper.get('[data-testid="memory-review-evaluate"]').trigger('click')
+    await flushPromises()
+
+    expect(aiClient.contextEvaluateMemory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: 'workspace',
+        scopeRef: 'ws-alpha'
+      })
+    )
+    expect(wrapper.get('[data-testid="memory-review-candidate-scope-ref"]').text()).toContain(
+      'workspace:ws-alpha'
+    )
+
+    // Editing scopeRef after evaluation invalidates the previous result.
+    await wrapper.get('[data-testid="memory-review-scope-ref"]').setValue('ws-beta')
+    expect(wrapper.find('[data-testid="memory-review-save"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('intelligence.memoryReview.evaluationInvalidated')
+
+    // Re-evaluating with valid scopeRef allows explicit save carrying canonical scopeRef.
+    aiClient.contextEvaluateMemory.mockResolvedValueOnce({
+      status: 'suggested',
+      reason: 'explicit_memory_candidate',
+      fingerprint: 't'.repeat(64),
+      candidate: {
+        type: 'project',
+        scope: 'workspace',
+        scopeRef: 'workspace:ws-beta',
+        summary: 'Use TuffEx tokens',
+        tags: [],
+        confidence: 1,
+        privacyLevel: 'normal'
+      }
+    })
+    await wrapper.get('[data-testid="memory-review-evaluate"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="memory-review-save"]').trigger('click')
+    await flushPromises()
+
+    expect(aiClient.contextSaveMemory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: 'workspace',
+        scopeRef: 'workspace:ws-beta'
+      })
+    )
+    expect(wrapper.emitted('saved')).toEqual([[created, 'created']])
+  })
+
+  it('preserves scopeRef when editing and atomically replacing a scoped memory', async () => {
+    const scopedOriginal = createMemory({
+      scope: 'project',
+      scopeRef: 'project:proj-1'
+    })
+    aiClient.contextEvaluateMemory.mockResolvedValueOnce({
+      status: 'suggested',
+      reason: 'explicit_memory_candidate',
+      fingerprint: 'p'.repeat(64),
+      candidate: {
+        type: 'preference',
+        scope: 'project',
+        scopeRef: 'project:proj-1',
+        summary: 'Updated project rule',
+        tags: ['language'],
+        confidence: 0.9,
+        sourceSessionId: 'session-1',
+        sourceTurnId: 'turn-1',
+        privacyLevel: 'normal'
+      }
+    })
+    aiClient.contextReplaceMemory.mockResolvedValueOnce({
+      memory: createMemory({
+        id: 'mem_proj_replaced',
+        scope: 'project',
+        scopeRef: 'project:proj-1'
+      }),
+      tombstone: { id: 'memdel_proj', memoryId: scopedOriginal.id }
+    })
+
+    const wrapper = mountEditor(scopedOriginal)
+    expect(
+      (wrapper.get('[data-testid="memory-review-scope-ref"]').element as HTMLInputElement).value
+    ).toBe('project:proj-1')
+    const projectOption = selectOptions(wrapper, 'memory-review-scope').find(
+      (option) => option.value === 'project'
+    )
+    expect(projectOption?.label).toBe('intelligence.memoryReview.scopes.project')
+
+    await wrapper.get('[data-testid="memory-review-evaluate"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="memory-review-save"]').trigger('click')
+    await flushPromises()
+
+    expect(aiClient.contextReplaceMemory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        replacement: expect.objectContaining({
+          scope: 'project',
+          scopeRef: 'project:proj-1'
+        })
+      })
+    )
+  })
 })

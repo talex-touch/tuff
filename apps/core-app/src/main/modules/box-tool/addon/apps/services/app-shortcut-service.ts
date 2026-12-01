@@ -7,6 +7,10 @@ import { eq } from 'drizzle-orm'
 import { getLogger } from '@talex-touch/utils/common/logger'
 import { scheduleDbWrite } from '../../../../../db/db-write'
 import { config as configSchema } from '../../../../../db/schema'
+import {
+  APP_INDEX_PERSISTENCE_LABELS,
+  type AppIndexPersistencePort
+} from './app-index-persistence-service'
 
 /**
  * Resolved on demand rather than imported at module scope.
@@ -63,6 +67,7 @@ const SHORTCUT_ID_PREFIX = 'app-launch:'
 
 export interface AppShortcutServiceOptions {
   getDbUtils: () => DbUtils | null
+  setConfigValue?: AppIndexPersistencePort['setConfigValue']
   /**
    * What pressing the bound key does. Named for the key rather than for a launch: a press summons
    * the application when it is elsewhere, and puts it away when it is already in front.
@@ -248,9 +253,15 @@ export class AppShortcutService {
     if (!dbUtils) return false
     try {
       const value = JSON.stringify(this.bindings)
+      if (this.options.setConfigValue) {
+        return await this.options.setConfigValue(APP_SHORTCUTS_CONFIG_KEY, value, {
+          priority: 'interactive',
+          label: APP_INDEX_PERSISTENCE_LABELS.shortcutSave
+        })
+      }
       const db = dbUtils.getDb()
       await scheduleDbWrite(
-        'app-shortcut.save',
+        APP_INDEX_PERSISTENCE_LABELS.shortcutSave,
         async () => {
           await db
             .insert(configSchema)

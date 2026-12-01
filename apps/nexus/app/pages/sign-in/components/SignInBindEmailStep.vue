@@ -23,12 +23,12 @@ const bindValue = computed({
 
 <template>
   <div class="auth-step">
-    <Input v-model="bindValue" type="text" :placeholder="t('auth.email', '邮箱')" class="auth-input" />
+    <Input v-model="bindValue" type="text" :placeholder="t('auth.email')" class="auth-input" />
     <TxButton variant="primary" class="auth-button auth-button--primary" size="lg" block :loading="bindLoading" @click="emit('bind')">
-      {{ t('auth.bindEmailConfirm', '绑定邮箱') }}
+      {{ t('auth.bindEmailConfirm') }}
     </TxButton>
     <TxButton variant="ghost" class="auth-button auth-button--ghost" size="lg" block :loading="bindLoading" @click="emit('skip')">
-      {{ t('auth.bindEmailSkip', '暂时跳过') }}
+      {{ t('auth.bindEmailSkip') }}
     </TxButton>
   </div>
 </template>

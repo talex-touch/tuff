@@ -15,11 +15,11 @@ defineI18nRoute(false)
 const { t } = useI18n()
 const route = useRoute()
 
-const pageTitle = computed(() => t('auth.deviceAuthTitle', '确认设备登录'))
+const pageTitle = computed(() => t('auth.deviceAuthTitle'))
 useSeoMeta({
   title: pageTitle,
   ogTitle: pageTitle,
-  description: computed(() => t('auth.deviceAuthDescription', 'Confirm a CLI or app device authorization request.')),
+  description: computed(() => t('auth.deviceAuthDescription')),
   robots: 'noindex, nofollow',
 })
 const { status } = useNexusAuth()
@@ -43,16 +43,16 @@ const ipMismatchWarningText = computed(() => {
       currentIp: currentIp.value,
     })
   }
-  return t('auth.deviceAuthIpMismatchWarning', 'CLI 发起授权的 IP 与当前浏览器 IP 不一致。你已在设置中允许 CLI 跨 IP 授权，请确认这是你本人操作，切勿随意开启。')
+  return t('auth.deviceAuthIpMismatchWarning')
 })
 const longTermReasonText = computed(() => {
   if (longTermReason.value === 'session_window')
-    return t('auth.deviceAuthLongSessionWindow', '长期授权需要在重新登录后的 10 分钟内确认。')
+    return t('auth.deviceAuthLongSessionWindow')
   if (longTermReason.value === 'device')
-    return t('auth.deviceAuthLongDeviceBlocked', '当前设备不在常用设备范围，暂不允许长期授权。')
+    return t('auth.deviceAuthLongDeviceBlocked')
   if (longTermReason.value === 'location')
-    return t('auth.deviceAuthLongLocationBlocked', '当前登录地不在常用范围，暂不允许长期授权。')
-  return t('auth.deviceAuthLongBlocked', '当前设备或登录地不在常用范围，暂不允许长期授权。')
+    return t('auth.deviceAuthLongLocationBlocked')
+  return t('auth.deviceAuthLongBlocked')
 })
 const autoCloseRequested = ref(false)
 const reauthRedirecting = ref(false)
@@ -236,16 +236,16 @@ async function loadInfo(): Promise<boolean> {
     if (info?.status === 'rejected') {
       state.value = 'error'
       if (info?.rejectReason === 'ip_mismatch') {
-        errorMessage.value = t('auth.deviceAuthIpMismatch', '授权来源 IP 与设备 IP 不一致，已拒绝。')
+        errorMessage.value = t('auth.deviceAuthIpMismatch')
       }
       else {
-        errorMessage.value = info?.rejectMessage || t('auth.authFailed', '授权失败')
+        errorMessage.value = info?.rejectMessage || t('auth.authFailed')
       }
       return false
     }
     if (info?.ipMismatch) {
       state.value = 'error'
-      errorMessage.value = t('auth.deviceAuthIpMismatch', '授权来源 IP 与设备 IP 不一致，已拒绝。')
+      errorMessage.value = t('auth.deviceAuthIpMismatch')
       return false
     }
     ipMismatchWarning.value = info?.ipMismatchWarning ?? false
@@ -357,35 +357,35 @@ onUnmounted(() => {
 <template>
   <AuthVisualShell :loading="state === 'loading'">
     <template #header>
-      <AuthTopbar :back-label="t('auth.backToPrevious', '返回上一页')" @back="goHome" />
+      <AuthTopbar :back-label="t('auth.backToPrevious')" @back="goHome" />
     </template>
 
     <div class="mb-16 w-full max-w-md text-center">
       <div v-if="state === 'loading'" class="flex flex-col items-center gap-4">
         <TxSpinner :size="30" />
         <p class="text-base text-white/90">
-          {{ t('auth.oauthVerifying', '正在处理授权请求...') }}
+          {{ t('auth.oauthVerifying') }}
         </p>
       </div>
 
       <div v-else-if="state === 'expired'" class="flex flex-col items-center gap-4">
         <span class="i-carbon-warning-filled text-4xl text-yellow-400" />
         <p class="text-base text-white/90">
-          {{ t('auth.deviceAuthExpired', '授权请求已过期，请回到 Tuff 或 CLI 重新发起登录。') }}
+          {{ t('auth.deviceAuthExpired') }}
         </p>
       </div>
 
       <div v-else-if="state === 'approved'" class="flex flex-col items-center gap-4">
         <span class="i-carbon-checkmark-filled text-4xl text-emerald-400" />
         <p class="text-base text-white/90">
-          {{ t('auth.redirectSuccess', '授权成功，请返回 CLI。') }}
+          {{ t('auth.redirectSuccess') }}
         </p>
       </div>
 
       <div v-else-if="state === 'cancelled'" class="flex flex-col items-center gap-4">
         <span class="i-carbon-close-filled text-4xl text-yellow-400" />
         <p class="text-base text-white/90">
-          {{ t('auth.oauthCancelled', '授权已取消，请返回 CLI 重新发起。') }}
+          {{ t('auth.oauthCancelled') }}
         </p>
       </div>
 
@@ -395,7 +395,7 @@ onUnmounted(() => {
           {{ pageTitle }}
         </p>
         <p class="text-sm text-white/65">
-          {{ deviceName || t('auth.deviceUnknown', '未知设备') }}
+          {{ deviceName || t('auth.deviceUnknown') }}
           <span v-if="devicePlatform"> · {{ devicePlatform }}</span>
         </p>
         <div v-if="ipMismatchWarning" class="w-full flex items-start gap-3 border border-yellow-300/25 rounded-2xl bg-yellow-400/10 p-4 text-left text-xs text-yellow-100/95">
@@ -409,7 +409,7 @@ onUnmounted(() => {
             block
             @click="grantType = 'short'"
           >
-            {{ t('auth.deviceAuthShort', '短期授权') }}
+            {{ t('auth.deviceAuthShort') }}
           </TxButton>
           <TxButton
             v-if="longTermOptionEnabled"
@@ -418,7 +418,7 @@ onUnmounted(() => {
             block
             @click="grantType = 'long'"
           >
-            {{ t('auth.deviceAuthLong', '长期授权') }}
+            {{ t('auth.deviceAuthLong') }}
           </TxButton>
         </div>
         <p v-if="longTermNeedsReauth && longTermAvailable" class="text-xs text-white/60">
@@ -429,10 +429,10 @@ onUnmounted(() => {
         </p>
         <div class="flex w-full gap-3">
           <TxButton variant="primary" size="lg" block @click="approve">
-            {{ reauthRequired ? t('auth.deviceAuthVerify', '继续验证') : t('common.confirm', '确认') }}
+            {{ reauthRequired ? t('auth.deviceAuthVerify') : t('common.confirm') }}
           </TxButton>
           <TxButton variant="ghost" size="lg" block @click="cancel">
-            {{ t('common.cancel', '取消') }}
+            {{ t('common.cancel') }}
           </TxButton>
         </div>
       </div>
@@ -440,7 +440,7 @@ onUnmounted(() => {
       <div v-else class="flex flex-col items-center gap-4">
         <span class="i-carbon-warning-filled text-4xl text-red-400" />
         <p class="text-base text-white/90">
-          {{ t('auth.authFailed', '授权失败') }}
+          {{ t('auth.authFailed') }}
         </p>
         <p class="text-sm text-red-300/90">
           {{ errorMessage }}

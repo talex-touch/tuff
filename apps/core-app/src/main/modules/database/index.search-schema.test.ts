@@ -542,6 +542,10 @@ describe('initSearchDatabase size cap', () => {
       // Every later journal row must be undone too, or the migrator skips 0055 on reopen.
       await client.execute('DROP TABLE ai_orchestrator_run_messages')
       await client.execute('DROP TABLE tds_canvas_sessions')
+      await client.execute('DROP INDEX idx_intelligence_memory_items_scope_ref')
+      await client.execute('ALTER TABLE intelligence_memory_items DROP COLUMN scope_ref')
+      await client.execute('DROP TABLE secret_vault_audit_logs')
+      await client.execute('DROP TABLE secret_vault_entries')
       const undone = await client.execute({
         sql: 'DELETE FROM __drizzle_migrations WHERE created_at >= ?',
         args: [migration!.when]
@@ -575,7 +579,8 @@ describe('initSearchDatabase size cap', () => {
       // The tightest cap the upgrade passes leaves no free page. There the writer must still
       // start: one that cannot fails every write, the deletes that could free a page included,
       // and as setup let the index through, nothing would rebuild it.
-      for (let headroom = 0; headroom <= 8; headroom += 1) {
+      const maxHeadroom = 32
+      for (let headroom = 0; headroom <= maxHeadroom; headroom += 1) {
         const caseDir = join(dir, `headroom-${headroom}`)
         await mkdir(caseDir)
         await copyFile(join(seedDir, 'search-index.db'), join(caseDir, 'search-index.db'))
@@ -611,7 +616,7 @@ describe('initSearchDatabase size cap', () => {
           module.searchClient?.close()
         }
       }
-      throw new Error('no cap up to eight pages over the index let the upgrade through')
+      throw new Error(`no cap up to ${maxHeadroom} pages over the index let the upgrade through`)
     },
     60_000
   )

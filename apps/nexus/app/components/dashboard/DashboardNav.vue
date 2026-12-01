@@ -193,7 +193,7 @@ const accountMenuItems = computed(() => {
   const items: Array<{ id: string, label: string, icon: string }> = [
     {
       id: 'account',
-      label: t('dashboard.sections.menu.account', '安全'),
+      label: t('dashboard.sections.menu.account'),
       icon: 'i-carbon-user',
     },
     {
@@ -218,7 +218,7 @@ const accountMenuItems = computed(() => {
     },
     {
       id: 'privacy',
-      label: t('dashboard.sections.menu.privacy', '隐私设置'),
+      label: t('dashboard.sections.menu.privacy'),
       icon: 'i-carbon-security',
     },
   ]
@@ -262,7 +262,7 @@ onBeforeUnmount(() => {
 const activeLabel = computed(() => {
   const all = [...workspaceMenuItems.value, ...accountMenuItems.value]
   return all.find(item => item.id === activeSection.value)?.label
-    ?? t('dashboard.sections.menu.workspaceTitle', '工作台')
+    ?? t('dashboard.sections.menu.workspaceTitle')
 })
 
 const activeSection = computed(() => {
@@ -311,7 +311,7 @@ useHead(() => ({
     </summary>
     <nav class="relative p-4" aria-label="Dashboard workspace sections">
       <p class="dashboard-nav-section-title mb-4 px-3">
-        {{ t('dashboard.sections.menu.workspaceTitle', '工作台') }}
+        {{ t('dashboard.sections.menu.workspaceTitle') }}
       </p>
       <ul class="flex flex-col list-none gap-1 p-0 text-sm" role="listbox" aria-label="Dashboard workspace panels">
         <li v-for="item in workspaceMenuItems" :key="item.id">
@@ -335,7 +335,7 @@ useHead(() => ({
 
     <nav class="relative p-4 pt-0" aria-label="Account settings">
       <p class="dashboard-nav-section-title mb-4 px-3">
-        {{ t('dashboard.sections.menu.accountTitle', '账户') }}
+        {{ t('dashboard.sections.menu.accountTitle') }}
       </p>
       <ul class="flex flex-col list-none gap-1 p-0 text-sm" role="listbox" aria-label="Account panels">
         <li v-for="item in accountMenuItems" :key="item.id">

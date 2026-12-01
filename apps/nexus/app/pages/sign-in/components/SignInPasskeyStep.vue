@@ -21,11 +21,11 @@ const isError = computed(() => props.phase === 'error')
 
 const message = computed(() => {
   if (isPrepare.value)
-    return props.t('auth.passkeyPreparing', '将调用系统 Passkey，这里就准备调用。')
+    return props.t('auth.passkeyPreparing')
   if (isPrompt.value)
-    return props.t('auth.passkeyPrompt', '确认系统弹出完成验证。')
+    return props.t('auth.passkeyPrompt')
   if (isError.value)
-    return props.errorMessage || props.t('auth.passkeyError', '出错了，请重试。')
+    return props.errorMessage || props.t('auth.passkeyError')
   return ''
 })
 
@@ -51,12 +51,12 @@ const showRetry = computed(() => isError.value)
 
     <div class="auth-passkey-actions" :class="{ 'is-visible': showRetry }">
       <TxButton variant="primary" class="auth-button auth-button--primary" size="lg" block @click="emit('retry')">
-        {{ t('auth.passkeyRetry', '重新尝试') }}
+        {{ t('auth.passkeyRetry') }}
       </TxButton>
     </div>
 
     <TxButton variant="ghost" size="sm" class="auth-text-button auth-passkey-back" :class="{ 'is-visible': showRetry }" @click="emit('back')">
-      {{ t('auth.backToMethods', '返回') }}
+      {{ t('auth.backToMethods') }}
     </TxButton>
   </div>
 </template>

@@ -7,6 +7,7 @@ import { TxSkeleton, useDeferredLoading } from '@talex-touch/tuffex/skeleton'
 import { TxSpinner } from '@talex-touch/tuffex/spinner'
 import { TxTabItem, TxTabs } from '@talex-touch/tuffex/tabs'
 import { computed, defineAsyncComponent, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { resolveNexusAppLocale } from '~/utils/locale'
 import { requestJson, useTypedFetch } from '~/utils/request'
 
 const LazyFlipDialog = defineAsyncComponent(() => import('~/components/base/dialog/FlipDialog.vue'))
@@ -105,7 +106,7 @@ interface Pagination {
 }
 
 const { t, locale } = useI18n()
-const localeTag = computed(() => (locale.value === 'zh' ? 'zh-CN' : 'en-US'))
+const localeTag = computed(() => resolveNexusAppLocale(locale.value))
 const { data, pending, refresh } = useTypedFetch<{ team: DashboardTeam }>('/api/dashboard/team')
 
 const team = computed(() => data.value?.team)
@@ -253,10 +254,10 @@ async function handleCreateTeam(close?: () => void) {
     createOverlayVisible.value = false
     close?.()
     await refresh()
-    actionSuccess.value = t('dashboard.team.success.teamCreated', '团队创建成功')
+    actionSuccess.value = t('dashboard.team.success.teamCreated')
   }
   catch (error: any) {
-    actionError.value = normalizeErrorMessage(error, t('dashboard.team.errors.createFailed', '创建团队失败'))
+    actionError.value = normalizeErrorMessage(error, t('dashboard.team.errors.createFailed'))
   }
   finally {
     createLoading.value = false
@@ -285,10 +286,10 @@ async function handleCreateInvite(close?: () => void) {
     inviteOverlayVisible.value = false
     close?.()
     await refresh()
-    actionSuccess.value = t('dashboard.team.success.inviteCreated', '邀请已发送')
+    actionSuccess.value = t('dashboard.team.success.inviteCreated')
   }
   catch (error: any) {
-    actionError.value = normalizeErrorMessage(error, t('dashboard.team.errors.inviteFailed', '发送邀请失败'))
+    actionError.value = normalizeErrorMessage(error, t('dashboard.team.errors.inviteFailed'))
   }
   finally {
     inviteLoading.value = false
@@ -308,10 +309,10 @@ async function handleDeleteInvite(id: string) {
     })
 
     await refresh()
-    actionSuccess.value = t('dashboard.team.success.inviteDeleted', '邀请已删除')
+    actionSuccess.value = t('dashboard.team.success.inviteDeleted')
   }
   catch (error: any) {
-    actionError.value = normalizeErrorMessage(error, t('dashboard.team.errors.deleteInviteFailed', '删除邀请失败'))
+    actionError.value = normalizeErrorMessage(error, t('dashboard.team.errors.deleteInviteFailed'))
   }
   finally {
     deleteInviteLoading.value = false
@@ -333,10 +334,10 @@ async function handleDisband(close?: () => void) {
     disbandOverlayVisible.value = false
     close?.()
     await refresh()
-    actionSuccess.value = t('dashboard.team.success.teamDisbanded', '团队已解散')
+    actionSuccess.value = t('dashboard.team.success.teamDisbanded')
   }
   catch (error: any) {
-    actionError.value = normalizeErrorMessage(error, t('dashboard.team.errors.disbandFailed', '解散团队失败'))
+    actionError.value = normalizeErrorMessage(error, t('dashboard.team.errors.disbandFailed'))
   }
   finally {
     disbandLoading.value = false
@@ -361,10 +362,10 @@ async function handleActivateCode(close?: () => void) {
     activationOverlayVisible.value = false
     close?.()
     await refresh()
-    actionSuccess.value = `${t('dashboard.team.success.codeActivated', '激活码兑换成功')} (${result.plan})`
+    actionSuccess.value = `${t('dashboard.team.success.codeActivated')} (${result.plan})`
   }
   catch (error: any) {
-    actionError.value = normalizeErrorMessage(error, t('dashboard.team.errors.activateFailed', '激活码兑换失败'))
+    actionError.value = normalizeErrorMessage(error, t('dashboard.team.errors.activateFailed'))
   }
   finally {
     activationLoading.value = false
@@ -415,7 +416,7 @@ async function fetchTeamCreditUsage(options: { resetPage?: boolean } = {}) {
   catch (error: any) {
     if (!isCurrentRequest())
       return
-    creditUsageError.value = normalizeErrorMessage(error, t('dashboard.team.credits.errors.usage', '加载积分消耗失败'))
+    creditUsageError.value = normalizeErrorMessage(error, t('dashboard.team.credits.errors.usage'))
   }
   finally {
     if (isCurrentRequest())
@@ -461,7 +462,7 @@ async function fetchTeamCreditLedger(options: { resetPage?: boolean } = {}) {
   catch (error: any) {
     if (!isCurrentRequest())
       return
-    creditLedgerError.value = normalizeErrorMessage(error, t('dashboard.team.credits.errors.ledger', '加载积分流水失败'))
+    creditLedgerError.value = normalizeErrorMessage(error, t('dashboard.team.credits.errors.ledger'))
   }
   finally {
     if (isCurrentRequest())
@@ -492,7 +493,7 @@ async function fetchTeamCreditTrend() {
   catch (error: any) {
     if (!isCurrentRequest())
       return
-    creditTrendError.value = normalizeErrorMessage(error, t('dashboard.team.credits.errors.trend', '加载趋势失败'))
+    creditTrendError.value = normalizeErrorMessage(error, t('dashboard.team.credits.errors.trend'))
   }
   finally {
     if (isCurrentRequest())
@@ -578,14 +579,14 @@ onBeforeUnmount(() => {
         {{ t('dashboard.sections.menu.team', 'Plan & Team') }}
       </h1>
       <p class="mt-2 text-sm text-black/50 dark:text-white/50">
-        {{ t('dashboard.team.subtitle', '统一管理套餐、团队成员与协作权限。') }}
+        {{ t('dashboard.team.subtitle') }}
       </p>
     </header>
 
     <section v-if="pending" class="apple-card-lg p-6 space-y-6">
       <div class="flex min-h-24 items-center justify-center gap-2 text-sm text-black/50 dark:text-white/50">
         <TxSpinner :size="16" />
-        {{ t('dashboard.team.pending', '正在加载团队信息…') }}
+        {{ t('dashboard.team.pending') }}
       </div>
       <div class="grid gap-4 sm:grid-cols-2">
         <div class="rounded-2xl bg-black/[0.02] p-4 dark:bg-white/[0.03]">
@@ -613,9 +614,9 @@ onBeforeUnmount(() => {
       variant="error"
       size="small"
       layout="vertical"
-      :title="t('dashboard.team.loadFailed', '团队信息没能加载出来，请检查网络后重试。')"
+      :title="t('dashboard.team.loadFailed')"
       description=""
-      :primary-action="{ label: t('common.retry', '重试'), variant: 'flat' }"
+      :primary-action="{ label: t('common.retry'), variant: 'flat' }"
       @primary="refresh"
     />
 
@@ -625,10 +626,10 @@ onBeforeUnmount(() => {
           <div class="rounded-2xl bg-black/[0.02] p-4 dark:bg-white/[0.03]">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <p class="apple-section-title">
-                {{ t('dashboard.team.planLabel', '当前套餐') }}
+                {{ t('dashboard.team.planLabel') }}
               </p>
               <TxButton variant="secondary" size="sm" @click="openManagePlan">
-                {{ t('dashboard.team.managePlan', '管理套餐') }}
+                {{ t('dashboard.team.managePlan') }}
               </TxButton>
             </div>
             <p class="mt-2 text-2xl font-semibold text-black dark:text-white">
@@ -638,10 +639,10 @@ onBeforeUnmount(() => {
           <div class="rounded-2xl bg-black/[0.02] p-4 dark:bg-white/[0.03]">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <p class="apple-section-title">
-                {{ t('dashboard.sections.team.currentTeam', '当前团队') }}
+                {{ t('dashboard.sections.team.currentTeam') }}
               </p>
               <TxButton ref="activationTriggerRef" variant="primary" size="sm" @click="activationOverlayVisible = true">
-                {{ t('dashboard.team.activationButton', '激活') }}
+                {{ t('dashboard.team.activationButton') }}
               </TxButton>
             </div>
             <p class="mt-2 text-2xl font-semibold text-black dark:text-white">
@@ -650,7 +651,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="!isPersonalTeam" class="rounded-2xl bg-black/[0.02] p-4 dark:bg-white/[0.03]">
             <p class="apple-section-title">
-              {{ t('dashboard.team.currentRole', '角色') }}
+              {{ t('dashboard.team.currentRole') }}
             </p>
             <p class="mt-2 text-2xl font-semibold capitalize text-black dark:text-white">
               {{ team.role }}
@@ -658,7 +659,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="!isPersonalTeam" class="rounded-2xl bg-black/[0.02] p-4 dark:bg-white/[0.03]">
             <p class="apple-section-title">
-              {{ t('dashboard.team.memberStatus.active', '已激活') }}
+              {{ t('dashboard.team.memberStatus.active') }}
             </p>
             <p class="mt-2 text-2xl font-semibold text-black dark:text-white">
               {{ team.seats.used }}/{{ team.seats.total }}
@@ -670,19 +671,19 @@ onBeforeUnmount(() => {
       <section v-if="canCreateTeam || canInvite || canDisband || (isPersonalTeam && receivedInvites.length)" class="apple-card-lg p-6">
         <div v-if="canCreateTeam || canInvite || canDisband" class="flex flex-wrap items-center gap-2">
           <TxButton v-if="canCreateTeam" ref="createTriggerRef" variant="secondary" size="sm" @click="createOverlayVisible = true">
-            {{ t('dashboard.team.modal.createTitle', '创建团队') }}
+            {{ t('dashboard.team.modal.createTitle') }}
           </TxButton>
           <TxButton v-if="canInvite" ref="inviteTriggerRef" variant="secondary" size="sm" @click="inviteOverlayVisible = true">
-            {{ t('dashboard.team.modal.inviteTitle', '邀请成员') }}
+            {{ t('dashboard.team.modal.inviteTitle') }}
           </TxButton>
           <TxButton v-if="canDisband" ref="disbandTriggerRef" variant="danger" size="sm" @click="disbandOverlayVisible = true">
-            {{ t('dashboard.team.disband', '解散团队') }}
+            {{ t('dashboard.team.disband') }}
           </TxButton>
         </div>
 
         <div v-if="isPersonalTeam && receivedInvites.length" class="space-y-3" :class="canCreateTeam || canInvite || canDisband ? 'mt-4' : ''">
           <h2 class="apple-heading-sm">
-            {{ t('dashboard.team.receivedInvites', '收到的团队邀请') }}
+            {{ t('dashboard.team.receivedInvites') }}
           </h2>
           <div class="space-y-2">
             <button
@@ -702,7 +703,7 @@ onBeforeUnmount(() => {
                   </span>
                 </span>
                 <span class="text-xs text-primary">
-                  {{ t('dashboard.team.viewInvite', '查看邀请') }}
+                  {{ t('dashboard.team.viewInvite') }}
                 </span>
               </span>
             </button>
@@ -713,7 +714,7 @@ onBeforeUnmount(() => {
       <section v-if="team.type === 'organization'" class="apple-card-lg p-6 space-y-5">
         <div>
           <h2 class="apple-heading-sm">
-            {{ t('dashboard.team.teamMembers', '团队成员') }}
+            {{ t('dashboard.team.teamMembers') }}
           </h2>
           <p class="mt-1 text-sm text-black/50 dark:text-white/50">
             {{ t('dashboard.team.seatUsage', { used: team.seats.used, total: team.seats.total }) }}
@@ -745,10 +746,10 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 class="apple-heading-sm">
-              {{ t('dashboard.team.credits.title', 'AI 积分消耗') }}
+              {{ t('dashboard.team.credits.title') }}
             </h2>
             <p class="mt-1 text-sm text-black/50 dark:text-white/50">
-              {{ isPersonalTeam ? t('dashboard.team.credits.personalSubtitle') : t('dashboard.team.credits.subtitle', '团队成员本月积分消耗与额度') }}
+              {{ isPersonalTeam ? t('dashboard.team.credits.personalSubtitle') : t('dashboard.team.credits.subtitle') }}
             </p>
             <p v-if="creditUsageSummary.month" class="mt-1 text-xs text-black/50 dark:text-white/50">
               {{ t('dashboard.team.credits.month', { month: creditUsageSummary.month }) }}
@@ -759,13 +760,13 @@ onBeforeUnmount(() => {
         <TxTabs v-model="creditTab" placement="top" :content-scrollable="false">
           <TxTabItem name="usage" icon-class="i-carbon-calculator">
             <template #name>
-              {{ isPersonalTeam ? t('dashboard.team.credits.personalUsage') : t('dashboard.team.credits.tabs.usage', '成员消耗') }}
+              {{ isPersonalTeam ? t('dashboard.team.credits.personalUsage') : t('dashboard.team.credits.tabs.usage') }}
             </template>
 
             <div class="space-y-4">
               <div class="flex items-center justify-between">
                 <TxButton variant="secondary" size="sm" :loading="creditUsageLoading" @click="() => fetchTeamCreditUsage()">
-                  {{ t('common.refresh', '刷新') }}
+                  {{ t('common.refresh') }}
                 </TxButton>
               </div>
 
@@ -773,7 +774,7 @@ onBeforeUnmount(() => {
                 <div class="rounded-2xl bg-black/[0.02] p-4 dark:bg-white/[0.03]">
                   <template v-if="creditUsageSummary.month && !creditUsageSkeleton">
                     <p class="text-xs text-black/60 dark:text-white/60">
-                      {{ t('dashboard.team.credits.totalUsed', '本月总消耗') }}
+                      {{ t('dashboard.team.credits.totalUsed') }}
                     </p>
                     <p class="mt-2 text-2xl font-semibold text-black dark:text-white">
                       {{ t('dashboard.credits.usage.consumed', { n: formatCreditAmount(creditUsageSummary.totalUsed) }) }}
@@ -807,11 +808,11 @@ onBeforeUnmount(() => {
               <div v-if="!isPersonalTeam" class="flex flex-wrap items-center gap-2">
                 <TuffInput
                   v-model="creditUsageQuery"
-                  :placeholder="t('dashboard.team.credits.searchPlaceholder', '搜索用户 ID / 邮箱')"
+                  :placeholder="t('dashboard.team.credits.searchPlaceholder')"
                   class="w-full max-w-xs"
                 />
                 <TxButton variant="secondary" size="sm" @click="applyCreditUsageFilter">
-                  {{ t('dashboard.team.credits.filter', '筛选') }}
+                  {{ t('dashboard.team.credits.filter') }}
                 </TxButton>
               </div>
 
@@ -849,7 +850,7 @@ onBeforeUnmount(() => {
               </div>
 
               <div v-else-if="!isPersonalTeam && !creditUsageError" class="text-xs text-black/40 dark:text-white/40">
-                {{ t('dashboard.team.credits.empty', '暂无记录') }}
+                {{ t('dashboard.team.credits.empty') }}
               </div>
 
               <div v-if="creditUsagePagination.total > creditUsagePagination.limit" class="flex justify-end pt-2">
@@ -860,13 +861,13 @@ onBeforeUnmount(() => {
 
           <TxTabItem name="trend" icon-class="i-carbon-chart-line-smooth">
             <template #name>
-              {{ t('dashboard.team.credits.tabs.trend', '趋势') }}
+              {{ t('dashboard.team.credits.tabs.trend') }}
             </template>
 
             <div class="space-y-4">
               <div class="flex items-center justify-between">
                 <TxButton variant="secondary" size="sm" @click="fetchTeamCreditTrend">
-                  {{ t('common.refresh', '刷新') }}
+                  {{ t('common.refresh') }}
                 </TxButton>
               </div>
 
@@ -880,7 +881,7 @@ onBeforeUnmount(() => {
 
               <div v-else-if="creditTrend?.values?.length" class="rounded-2xl bg-black/[0.02] p-4 dark:bg-white/[0.03]">
                 <div class="flex items-center justify-between text-xs text-black/40 dark:text-white/40">
-                  <span>{{ t('dashboard.team.credits.trendLabel', '最近趋势') }}</span>
+                  <span>{{ t('dashboard.team.credits.trendLabel') }}</span>
                   <span>{{ creditTrendSparkline.trend }}</span>
                 </div>
                 <p class="mt-2 text-2xl font-semibold text-black dark:text-white">
@@ -892,37 +893,37 @@ onBeforeUnmount(() => {
                   :labels="creditTrendLabels"
                   :height="96"
                   color="var(--tx-color-primary, #409eff)"
-                  :aria-label="t('dashboard.team.credits.trendLabel', '最近趋势')"
+                  :aria-label="t('dashboard.team.credits.trendLabel')"
                   show-grid
                 />
               </div>
 
               <div v-else class="text-xs text-black/40 dark:text-white/40">
-                {{ t('dashboard.team.credits.trendEmpty', '暂无趋势数据') }}
+                {{ t('dashboard.team.credits.trendEmpty') }}
               </div>
             </div>
           </TxTabItem>
 
           <TxTabItem name="ledger" icon-class="i-carbon-list">
             <template #name>
-              {{ t('dashboard.team.credits.tabs.ledger', '流水') }}
+              {{ t('dashboard.team.credits.tabs.ledger') }}
             </template>
 
             <div class="space-y-4">
               <div class="flex items-center justify-between">
                 <TxButton variant="secondary" size="sm" @click="() => fetchTeamCreditLedger()">
-                  {{ t('common.refresh', '刷新') }}
+                  {{ t('common.refresh') }}
                 </TxButton>
               </div>
 
               <div v-if="!isPersonalTeam" class="flex flex-wrap items-center gap-2">
                 <TuffInput
                   v-model="creditLedgerQuery"
-                  :placeholder="t('dashboard.team.credits.ledgerSearchPlaceholder', '筛选用户 ID / 邮箱')"
+                  :placeholder="t('dashboard.team.credits.ledgerSearchPlaceholder')"
                   class="w-full max-w-xs"
                 />
                 <TxButton variant="secondary" size="sm" @click="applyCreditLedgerFilter">
-                  {{ t('dashboard.team.credits.filter', '筛选') }}
+                  {{ t('dashboard.team.credits.filter') }}
                 </TxButton>
               </div>
 
@@ -963,7 +964,7 @@ onBeforeUnmount(() => {
               </div>
 
               <div v-else class="text-xs text-black/40 dark:text-white/40">
-                {{ t('dashboard.team.credits.ledgerEmpty', '暂无流水') }}
+                {{ t('dashboard.team.credits.ledgerEmpty') }}
               </div>
 
               <div v-if="creditLedgerPagination.total > creditLedgerPagination.limit" class="flex justify-end pt-2">
@@ -976,7 +977,7 @@ onBeforeUnmount(() => {
 
       <section v-if="team.type === 'organization' && team.invites.length" class="apple-card-lg p-6 space-y-4">
         <h2 class="apple-heading-sm">
-          {{ t('dashboard.team.pendingInvites', '待处理邀请') }}
+          {{ t('dashboard.team.pendingInvites') }}
         </h2>
 
         <div class="space-y-2">
@@ -994,7 +995,7 @@ onBeforeUnmount(() => {
               </p>
             </div>
             <TxButton v-if="canInvite" variant="secondary" size="sm" :disabled="deleteInviteLoading" @click="handleDeleteInvite(invite.id)">
-              {{ t('common.delete', '删除') }}
+              {{ t('common.delete') }}
             </TxButton>
           </div>
         </div>
@@ -1017,24 +1018,24 @@ onBeforeUnmount(() => {
         <template #default="{ close }">
           <div class="TeamOverlay-Inner">
             <h2 class="TeamOverlay-Title">
-              {{ t('dashboard.team.modal.createTitle', '创建团队') }}
+              {{ t('dashboard.team.modal.createTitle') }}
             </h2>
             <p class="TeamOverlay-Desc">
-              {{ t('dashboard.team.modal.createDesc', '输入一个团队名称，创建后即可邀请成员。') }}
+              {{ t('dashboard.team.modal.createDesc') }}
             </p>
 
             <TuffInput
               v-model="createTeamName"
               type="text"
-              :placeholder="t('dashboard.team.modal.createInput', '例如：Acme Team')"
+              :placeholder="t('dashboard.team.modal.createInput')"
             />
 
             <div class="TeamOverlay-Actions">
               <TxButton variant="secondary" size="sm" @click="close">
-                {{ t('common.cancel', '取消') }}
+                {{ t('common.cancel') }}
               </TxButton>
               <TxButton variant="primary" size="sm" :loading="createLoading" @click="handleCreateTeam(close)">
-                {{ t('dashboard.team.modal.create', '创建') }}
+                {{ t('dashboard.team.modal.create') }}
               </TxButton>
             </div>
           </div>
@@ -1050,10 +1051,10 @@ onBeforeUnmount(() => {
         <template #default="{ close }">
           <div class="TeamOverlay-Inner">
             <h2 class="TeamOverlay-Title">
-              {{ t('dashboard.team.modal.inviteTitle', '邀请成员') }}
+              {{ t('dashboard.team.modal.inviteTitle') }}
             </h2>
             <p class="TeamOverlay-Desc">
-              {{ t('dashboard.team.modal.inviteDesc', '搜索成员邮箱或用户 ID，发送团队邀请。') }}
+              {{ t('dashboard.team.modal.inviteDesc') }}
             </p>
 
             <div class="space-y-3">
@@ -1065,17 +1066,17 @@ onBeforeUnmount(() => {
               />
 
               <TuffSelect v-model="inviteRole" class="w-full">
-                <TuffSelectItem value="member" :label="t('dashboard.team.roles.member', '成员')" />
-                <TuffSelectItem value="admin" :label="t('dashboard.team.roles.admin', '管理员')" />
+                <TuffSelectItem value="member" :label="t('dashboard.team.roles.member')" />
+                <TuffSelectItem value="admin" :label="t('dashboard.team.roles.admin')" />
               </TuffSelect>
             </div>
 
             <div class="TeamOverlay-Actions">
               <TxButton variant="secondary" size="sm" @click="close">
-                {{ t('common.cancel', '取消') }}
+                {{ t('common.cancel') }}
               </TxButton>
               <TxButton variant="primary" size="sm" :loading="inviteLoading" @click="handleCreateInvite(close)">
-                {{ t('dashboard.team.modal.createInvite', '发送邀请') }}
+                {{ t('dashboard.team.modal.createInvite') }}
               </TxButton>
             </div>
           </div>
@@ -1091,10 +1092,10 @@ onBeforeUnmount(() => {
         <template #header-display>
           <div class="TeamActivationOverlay-Header">
             <h2 class="TeamActivationOverlay-Title">
-              {{ t('dashboard.team.activationTitle', '激活码兑换') }}
+              {{ t('dashboard.team.activationTitle') }}
             </h2>
             <p class="TeamActivationOverlay-Desc">
-              {{ t('dashboard.team.activationDesc', '输入系统发放的 activation code 进行套餐兑换。') }}
+              {{ t('dashboard.team.activationDesc') }}
             </p>
           </div>
         </template>
@@ -1110,10 +1111,10 @@ onBeforeUnmount(() => {
             />
             <div class="TeamActivationOverlay-Actions">
               <TxButton variant="secondary" size="sm" @click="close">
-                {{ t('common.cancel', '取消') }}
+                {{ t('common.cancel') }}
               </TxButton>
               <TxButton variant="primary" size="sm" :loading="activationLoading" @click="handleActivateCode(close)">
-                {{ t('dashboard.team.activateCode', '兑换') }}
+                {{ t('dashboard.team.activateCode') }}
               </TxButton>
             </div>
           </div>
@@ -1129,18 +1130,18 @@ onBeforeUnmount(() => {
         <template #default="{ close }">
           <div class="TeamOverlay-Inner">
             <h2 class="TeamOverlay-Title">
-              {{ t('dashboard.team.modal.disbandTitle', '解散团队') }}
+              {{ t('dashboard.team.modal.disbandTitle') }}
             </h2>
             <p class="TeamOverlay-Desc">
-              {{ t('dashboard.team.modal.disbandDesc', '该操作无法撤销，成员和邀请将被清理。') }}
+              {{ t('dashboard.team.modal.disbandDesc') }}
             </p>
 
             <div class="TeamOverlay-Actions">
               <TxButton variant="secondary" size="sm" @click="close">
-                {{ t('common.cancel', '取消') }}
+                {{ t('common.cancel') }}
               </TxButton>
               <TxButton variant="danger" size="sm" :loading="disbandLoading" @click="handleDisband(close)">
-                {{ t('dashboard.team.modal.disbandConfirm', '确认解散') }}
+                {{ t('dashboard.team.modal.disbandConfirm') }}
               </TxButton>
             </div>
           </div>

@@ -1386,6 +1386,7 @@ export const intelligenceMemoryItems = sqliteTable(
       enum: ['preference', 'project', 'task', 'knowledge', 'temporary']
     }).notNull(),
     scope: text('scope', { enum: ['global', 'workspace', 'project', 'session'] }).notNull(),
+    scopeRef: text('scope_ref'),
     content: text('content').notNull(),
     summary: text('summary').notNull(),
     tags: text('tags').notNull().default('[]'),
@@ -1402,6 +1403,7 @@ export const intelligenceMemoryItems = sqliteTable(
   },
   (table) => ({
     scopeTypeIdx: index('idx_intelligence_memory_items_scope_type').on(table.scope, table.type),
+    scopeRefIdx: index('idx_intelligence_memory_items_scope_ref').on(table.scope, table.scopeRef),
     enabledIdx: index('idx_intelligence_memory_items_enabled').on(table.enabled),
     sourceSessionIdx: index('idx_intelligence_memory_items_source_session').on(
       table.sourceSessionId
@@ -2316,5 +2318,53 @@ export const tdsCanvasSessions = sqliteTable(
   },
   (table) => ({
     updatedIdx: index('idx_tds_canvas_sessions_updated').on(table.updatedAt)
+  })
+)
+
+/**
+ * Secret Vault metadata catalog (NEVER stores plaintext secrets).
+ * Ciphertext lives in `secure-store.json` under `vault.<id>` (purpose `secret-vault-entry`),
+ * with optional inner `scrypt` + AES-256-GCM wrapping for `locked` entries.
+ */
+export const secretVaultEntries = sqliteTable(
+  'secret_vault_entries',
+  {
+    id: text('id').primaryKey(),
+    keyName: text('key_name').notNull(),
+    label: text('label').notNull(),
+    sensitivity: text('sensitivity').notNull(),
+    approvalPolicy: text('approval_policy').notNull(),
+    leaseTtlSeconds: integer('lease_ttl_seconds').notNull().default(0),
+    storageBackend: text('storage_backend').notNull(),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    lastUsedAt: integer('last_used_at')
+  },
+  (table) => ({
+    keyNameUnique: uniqueIndex('uniq_secret_vault_entries_key_name').on(table.keyName),
+    updatedAtIdx: index('idx_secret_vault_entries_updated_at').on(table.updatedAt)
+  })
+)
+
+/**
+ * Secret Vault audit trail (metadata & stable error codes ONLY — NEVER stores plaintext or paths).
+ */
+export const secretVaultAuditLogs = sqliteTable(
+  'secret_vault_audit_logs',
+  {
+    id: text('id').primaryKey(),
+    callId: text('call_id').notNull(),
+    caller: text('caller').notNull(),
+    action: text('action').notNull(),
+    keyNamesJson: text('key_names_json').notNull(),
+    decision: text('decision').notNull(),
+    status: text('status').notNull(),
+    errorCode: text('error_code'),
+    durationMs: integer('duration_ms').notNull(),
+    createdAt: integer('created_at').notNull()
+  },
+  (table) => ({
+    createdAtIdx: index('idx_secret_vault_audit_logs_created_at').on(table.createdAt),
+    callerIdx: index('idx_secret_vault_audit_logs_caller').on(table.caller)
   })
 )

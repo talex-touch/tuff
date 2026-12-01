@@ -13,6 +13,12 @@
 
 import { randomBytes } from 'node:crypto'
 import type { MaybePromise, ModuleInitContext } from '@talex-touch/utils'
+import type { HandlerContext } from '@talex-touch/utils/transport/main'
+import type {
+  A2aHostSkillView,
+  A2aHostState
+} from '@talex-touch/utils/transport/sdk/domains/a2a-host'
+import { A2aHostEvents } from '@talex-touch/utils/transport/sdk/domains/a2a-host'
 import type {
   A2AAgentCard,
   A2AServerHandle,
@@ -21,6 +27,7 @@ import type {
 import { A2A_DEFAULT_BIND_ADDRESS, startA2AServer } from '@talex-touch/tuff-intelligence'
 import { app } from 'electron'
 import type { TalexEvents } from '../../core/eventbus/touch-event'
+import { resolveMainRuntime } from '../../core/runtime-accessor'
 import { resolveRuntimeRootPath } from '../../utils/app-root-path'
 import { createLogger } from '../../utils/logger'
 import {
@@ -40,7 +47,6 @@ import {
   A2A_HOST_SKILL_SPECS,
   buildTuffA2AAgentCard,
   findA2AHostSkillSpec,
-  type A2AHostSkillRisk,
   type A2AHostSkillSpec
 } from './a2a-host-card'
 import { createA2AHostExecutor } from './a2a-host-executor'
@@ -52,6 +58,7 @@ import {
   A2AHostFailureCode,
   DEFAULT_A2A_HOST_SETTINGS,
   formatA2AHostListenFailure,
+  formatA2AHostUnsavedStartFailure,
   normalizeA2AHostSettings,
   resolveA2AHostPort,
   type A2AHostSettings
@@ -63,23 +70,11 @@ export * from './a2a-host-settings'
 
 const a2aHostLog = createLogger('a2a-host')
 
-export interface A2AHostSkillView {
-  id: string
-  name: string
-  description: string
-  risk: A2AHostSkillRisk
-  enabled: boolean
-}
+export type A2AHostSkillView = A2aHostSkillView
+export type A2AHostState = A2aHostState
 
-export interface A2AHostState {
-  enabled: boolean
-  running: boolean
-  endpoint: string | null
-  agentCardUrl: string | null
-  port: number
-  tokenConfigured: boolean
-  skills: A2AHostSkillView[]
-  lastError?: string
+export interface A2AHostTransport {
+  on: (event: unknown, handler: (payload: never, context: never) => unknown) => () => void
 }
 
 export interface A2AHostImportedSkill {
@@ -118,6 +113,15 @@ export interface A2AHostModuleDeps {
   startServer?: (options: A2AServerOptions) => Promise<A2AServerHandle>
   /** Optional port override for sealed tests (e.g. `0` for ephemeral loopback port). */
   listenPortOverride?: number
+  /** Optional transport override for sealed tests verifying host-only event handlers. */
+  transport?: A2AHostTransport
+}
+
+export function assertHostOwned(context: HandlerContext): void {
+  const pluginId = context?.plugin?.name
+  if (pluginId) {
+    throw new Error(`[A2AHost] Plugin '${pluginId}' cannot drive the local A2A host`)
+  }
 }
 
 export function mintA2AHostToken(): string {
@@ -127,6 +131,7 @@ export function mintA2AHostToken(): string {
 export class A2AHostModule extends BaseModule<TalexEvents> {
   static key: symbol = Symbol.for('A2AHost')
 
+  private disposers: Array<() => void> = []
   private handle: A2AServerHandle | null = null
   private starting: Promise<A2AServerHandle | null> | null = null
   private stopping: Promise<void> | null = null
@@ -136,8 +141,9 @@ export class A2AHostModule extends BaseModule<TalexEvents> {
   private token = ''
   private lastError: string | undefined
   private readonly rememberedReadApprovals = new Set<string>()
-  private readonly deps: Required<Omit<A2AHostModuleDeps, 'listenPortOverride'>> & {
+  private readonly deps: Required<Omit<A2AHostModuleDeps, 'listenPortOverride' | 'transport'>> & {
     listenPortOverride?: number
+    transport?: A2AHostTransport
   }
 
   constructor(deps: A2AHostModuleDeps = {}) {
@@ -177,7 +183,8 @@ export class A2AHostModule extends BaseModule<TalexEvents> {
       getMcpEndpoint:
         deps.getMcpEndpoint ?? (() => mcpHostModule.getActiveServerConfig()?.url ?? null),
       startServer: deps.startServer ?? ((options) => startA2AServer(options)),
-      listenPortOverride: deps.listenPortOverride
+      listenPortOverride: deps.listenPortOverride,
+      transport: deps.transport
     }
   }
 
@@ -380,7 +387,9 @@ export class A2AHostModule extends BaseModule<TalexEvents> {
           error: error instanceof Error ? error.message : String(error)
         })
         this.settings = { ...this.settings, enabled: false }
-        await this.persist()
+        if (!(await this.persist())) {
+          this.lastError = formatA2AHostUnsavedStartFailure(this.lastError)
+        }
         return null
       } finally {
         this.starting = null
@@ -398,6 +407,7 @@ export class A2AHostModule extends BaseModule<TalexEvents> {
       endpoint: this.handle?.url ?? null,
       agentCardUrl: this.handle?.agentCardUrl ?? null,
       port: this.handle?.port ?? resolveA2AHostPort(this.settings.port),
+      token: this.token,
       tokenConfigured: Boolean(this.token),
       skills: backed.map((spec) => ({
         id: spec.id,
@@ -460,6 +470,7 @@ export class A2AHostModule extends BaseModule<TalexEvents> {
           `${A2AHostFailureCode.SettingsNotSaved}: A2A host switch was not saved, leaving listener on`
         )
       }
+      this.lastError = undefined
       this.rememberedReadApprovals.clear()
       await this.stopListener()
     }
@@ -512,6 +523,7 @@ export class A2AHostModule extends BaseModule<TalexEvents> {
         `${A2AHostFailureCode.SettingsNotSaved}: A2A host port was not saved, keeping previous port`
       )
     }
+    this.lastError = undefined
     this.rememberedReadApprovals.clear()
     if (this.settings.enabled) await this.startListener()
     return this.getState()
@@ -534,7 +546,63 @@ export class A2AHostModule extends BaseModule<TalexEvents> {
     return this.getState()
   }
 
-  onInit(_ctx: ModuleInitContext<TalexEvents>): MaybePromise<void> {
+  private resolveTransport(ctx: ModuleInitContext<TalexEvents>): A2AHostTransport | null {
+    if (this.deps.transport) return this.deps.transport
+    if (!ctx || (!ctx.runtime && !ctx.app)) return null
+    const runtime = resolveMainRuntime(ctx, 'A2AHostModule.onInit')
+    return runtime.transport as unknown as A2AHostTransport
+  }
+
+  private registerTransportHandlers(ctx: ModuleInitContext<TalexEvents>): void {
+    for (const dispose of this.disposers) dispose()
+    this.disposers = []
+
+    const transport = this.resolveTransport(ctx)
+    if (!transport) return
+
+    this.disposers.push(
+      transport.on(A2aHostEvents.getState, (async (_payload: void, context: HandlerContext) => {
+        assertHostOwned(context)
+        await this.ensureLoaded()
+        return this.getState()
+      }) as never),
+
+      transport.on(A2aHostEvents.setEnabled, (async (
+        payload: { enabled: boolean },
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.setEnabled(payload?.enabled === true)
+      }) as never),
+
+      transport.on(A2aHostEvents.setSkillEnabled, (async (
+        payload: { skillId: string; enabled: boolean },
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.setSkillEnabled(String(payload?.skillId ?? ''), payload?.enabled === true)
+      }) as never),
+
+      transport.on(A2aHostEvents.setPort, (async (
+        payload: { port: number },
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.setPort(payload?.port)
+      }) as never),
+
+      transport.on(A2aHostEvents.rotateToken, (async (_payload: void, context: HandlerContext) => {
+        assertHostOwned(context)
+        return await this.rotateToken()
+      }) as never)
+    )
+
+    a2aHostLog.info('A2A host channels registered')
+  }
+
+  onInit(ctx: ModuleInitContext<TalexEvents>): MaybePromise<void> {
+    this.registerTransportHandlers(ctx)
+
     // Non-blocking startup: wait for storage readiness asynchronously, and
     // never bind a listener or mint a token unless explicitly enabled by user.
     void this.ensureLoaded().then(() => {
@@ -549,6 +617,8 @@ export class A2AHostModule extends BaseModule<TalexEvents> {
 
   async onDestroy(): Promise<void> {
     this.rememberedReadApprovals.clear()
+    for (const dispose of this.disposers) dispose()
+    this.disposers = []
     try {
       await this.starting
     } catch {

@@ -1,6 +1,6 @@
 {
   "schema": "talex.touch.sensitive-data-inventory/v1",
-  "updatedAt": "2026-10-31",
+  "updatedAt": "2026-12-01",
   "verificationCommand": "corepack pnpm privacy:inventory:verify",
   "entries": [
     {
@@ -493,6 +493,41 @@
         "apps/core-app/src/main/service/temp-file.service.ts#symbol=TempFileService",
         "apps/core-app/src/main/modules/privacy/privacy-production-wiring.test.ts#test=routes auxiliary and core tables to their exact production clients",
         "apps/core-app/src/main/modules/ai/local-embedding-runtime.ts#symbol=generateImage"
+      ]
+    },
+    {
+      "id": "secret-vault",
+      "classification": "credential",
+      "owner": "SecretVaultModule/SecretVaultService/SecretVaultCryptoStore",
+      "storageLocations": [
+        "secure-store.json: vault.<entryId> (local-secret AES-256-GCM under purpose secret-vault-entry; locked entries add an inner scrypt-derived KEK AES-256-GCM layer; zero OS Keychain or Electron safeStorage)",
+        "database.db: secret_vault_entries and secret_vault_audit_logs (metadata, approval policies, and fixed error-code audit records only; zero secret plaintext)",
+        "main memory only: zeroed ephemeral secret Buffers, unlocked scrypt KEK, and active approval leases",
+        "ephemeral user runtime descriptor (~/.tuff/run/vault-bridge.json, mode 0600): loopback 127.0.0.1 bridge URL and per-session Bearer token, unlinked on close"
+      ],
+      "writers": [
+        "host-only typed SecretVaultEvents (assertHostOwnedSecretVault)",
+        "on-demand isolated top-level JIT prompt window (setContentProtection enabled)",
+        "main-owned SecretVaultRepository via single-writer scheduleDbWrite"
+      ],
+      "readers": [
+        "main-side SecretVaultService blind command runner (spawn shell:false) and workspace-contained .env writer",
+        "authenticated loopback bridge and beta-gated zero-plaintext MCP tools (tuff_vault_list, tuff_vault_ensure, tuff_vault_run, tuff_vault_write_env; zero get_plaintext API)"
+      ],
+      "exportPolicy": "never portable, never cloud-synced, and never ordinary-exported; zero get_plaintext export to models, MCP, CLI, or renderer",
+      "deletionPolicy": "per-entry delete removes secure-store ciphertext and metadata row; clear-all removes all vault.* secure-store entries, metadata rows, and audit logs and zeroes ephemeral/KEK memory; global Kill-Switch immediately cancels pending prompts, zeroes ephemeral Buffers and unlocked KEK, and rejects subsequent requests; app-data reset removes all vault data",
+      "retentionPolicy": "ephemeral secrets expire after single consume or 5-minute TTL and are zeroed immediately; unlocked scrypt KEK zeroes on lock, system lock-screen, Kill-Switch, or 15-minute idle timeout; standard/locked entries persist until explicit delete, clear-all, or app-data reset; approval leases are bounded to 60-1800 seconds",
+      "rendererExposure": "transient masked input only in host Settings and isolated JIT prompt; Settings list and audit views receive sanitized metadata and hasValue status only, never plaintext; zero get_plaintext API; plugins, subframes, and non-host windows rejected",
+      "portable": false,
+      "migrationStatus": "additive-0059-primary-owned-beta-gated",
+      "evidence": [
+        "apps/core-app/src/main/modules/secret-vault/crypto-store.ts#symbol=SecretVaultCryptoStore",
+        "apps/core-app/src/main/modules/secret-vault/index.ts#symbol=SecretVaultService",
+        "apps/core-app/src/main/modules/secret-vault/index.ts#symbol=assertHostOwnedSecretVault",
+        "apps/core-app/src/main/modules/secret-vault/redactor.ts#symbol=StreamSecretRedactor",
+        "apps/core-app/src/main/modules/secret-vault/env-file-writer.ts#symbol=writeVaultEnvFile",
+        "apps/core-app/src/main/modules/secret-vault/bridge-server.ts#symbol=startVaultBridgeServer",
+        "apps/core-app/src/main/modules/secret-vault/secret-vault.test.ts#test=enforces 401 Bearer auth, 413 256 KiB cap, zero plaintext, and audit integrity over loopback bridge"
       ]
     }
   ]

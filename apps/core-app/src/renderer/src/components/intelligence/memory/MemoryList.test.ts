@@ -48,6 +48,20 @@ const MEMORIES: MemoryItem[] = [
   }),
   createMemory({ id: 'mem_orphan', scope: 'session', summary: 'Session without source' }),
   createMemory({ id: 'mem_workspace', scope: 'workspace', type: 'project', summary: 'Workspace' }),
+  createMemory({
+    id: 'mem_workspace_scoped',
+    scope: 'workspace',
+    scopeRef: 'workspace:ws-alpha',
+    type: 'project',
+    summary: 'Scoped workspace'
+  }),
+  createMemory({
+    id: 'mem_project_scoped',
+    scope: 'project',
+    scopeRef: 'project:proj-1',
+    type: 'knowledge',
+    summary: 'Scoped project'
+  }),
   createMemory({ id: 'mem_project', scope: 'project', enabled: false, summary: 'Project' })
 ]
 
@@ -102,7 +116,20 @@ describe('memoryList rows', () => {
     expect(marker('mem_source').text()).toBe('intelligence.memoryReview.effect.sourceSessionOnly')
     expect(marker('mem_orphan').text()).toBe('intelligence.memoryReview.effect.inactive')
     expect(marker('mem_workspace').text()).toBe('intelligence.memoryReview.effect.inactive')
+    expect(marker('mem_workspace_scoped').exists()).toBe(false)
+    expect(marker('mem_project_scoped').exists()).toBe(false)
     expect(marker('mem_project').text()).toBe('intelligence.memoryReview.effect.inactive')
+  })
+
+  it('displays a scopeRef badge for scoped workspace and project memories only', () => {
+    mounted = mountList()
+
+    const badge = (id: string) => row(mounted!, id).find('[data-testid="memory-row-scope-ref"]')
+
+    expect(badge('mem_global').exists()).toBe(false)
+    expect(badge('mem_workspace').exists()).toBe(false)
+    expect(badge('mem_workspace_scoped').text()).toBe('workspace:ws-alpha')
+    expect(badge('mem_project_scoped').text()).toBe('project:proj-1')
   })
 
   it('badges disabled memories only', () => {

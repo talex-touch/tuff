@@ -254,7 +254,7 @@ onUnmounted(() => {
   <AuthVisualShell :loading="status === 'loading'">
     <template #header>
       <AuthTopbar
-        :back-label="t('auth.backToPrevious', '返回上一页')"
+        :back-label="t('auth.backToPrevious')"
         @back="goBack"
       />
     </template>
@@ -263,7 +263,7 @@ onUnmounted(() => {
       <div v-if="status === 'loading'" class="flex flex-col items-center gap-4" role="status" aria-live="polite">
         <span class="app-callback-spinner" aria-hidden="true" />
         <p class="text-base text-white/90">
-          {{ t('auth.callbackProcessing', '正在处理登录回调，请稍候…') }}
+          {{ t('auth.callbackProcessing') }}
         </p>
       </div>
 
@@ -278,7 +278,7 @@ onUnmounted(() => {
 
         <div v-if="showDevMode" class="w-full space-y-2 text-center">
           <p class="text-sm text-amber-200/95">
-            {{ t('auth.appCallbackFallbackTitle', '如果 Tuff 没有自动完成登录，请保持本页打开并重试，或复制 token 手动完成。') }}
+            {{ t('auth.appCallbackFallbackTitle') }}
           </p>
           <code class="block max-h-24 overflow-auto break-all text-xs text-white/85">{{ sessionToken }}</code>
           <div class="flex justify-center gap-2">
@@ -286,7 +286,7 @@ onUnmounted(() => {
               {{ copied ? '✓ Copied!' : 'Copy Token' }}
             </button>
             <button type="button" class="app-callback-btn app-callback-btn--ghost app-callback-btn--sm" @click="requestCloseTab">
-              {{ t('common.close', '关闭') }}
+              {{ t('common.close') }}
             </button>
           </div>
         </div>

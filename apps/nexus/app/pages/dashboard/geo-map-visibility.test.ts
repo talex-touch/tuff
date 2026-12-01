@@ -6,6 +6,7 @@ import { createRenderer, defineComponent, h, nextTick, ref } from 'vue'
 import { createRouteI18n } from '../../../test/helpers/route-i18n'
 import { loadSfcComponent } from '../../../test/helpers/sfc-component'
 import * as accountDisplay from '~/utils/account-display'
+import * as nexusLocale from '~/utils/locale'
 
 /**
  * Mount the actual dashboard pages and GeoBubbleMap adapter. Only transport and
@@ -215,6 +216,7 @@ async function mountPage(page: 'overview' | 'devices', coordinates: [number | nu
     '@talex-touch/tuffex/skeleton': { TxSkeleton: passive },
     '@talex-touch/tuffex/status-badge': { TxStatusBadge: passive },
     '~/utils/account-display': accountDisplay,
+    '~/utils/locale': nexusLocale,
     '~/utils/request': transport,
     '~/composables/useToast': { useToast: () => ({ success: vi.fn(), error: vi.fn() }) },
     '~/components/dashboard/DashboardSparklineChart.client.vue': { default: passive },

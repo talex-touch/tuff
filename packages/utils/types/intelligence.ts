@@ -1949,6 +1949,8 @@ export interface MemoryItem {
   id: string
   type: 'preference' | 'project' | 'task' | 'knowledge' | 'temporary'
   scope: 'global' | 'workspace' | 'project' | 'session'
+  /** Stable canonical scope identifier required for `workspace` / `project` memories. */
+  scopeRef?: string
   content: string
   summary: string
   tags: string[]
@@ -1979,6 +1981,7 @@ export type MemoryListStatus = 'all' | 'enabled' | 'disabled'
 export interface ListMemoriesInput {
   query?: string
   scope?: MemoryItem['scope']
+  scopeRef?: string
   type?: MemoryItem['type']
   status?: MemoryListStatus
   offset?: number
@@ -2007,6 +2010,7 @@ export interface EvaluateMemoryInput {
   content: string
   type?: MemoryItem['type']
   scope?: MemoryItem['scope']
+  scopeRef?: string
   summary?: string
   tags?: string[]
   confidence?: number
@@ -2020,6 +2024,7 @@ export interface EvaluateMemoryInput {
 export interface MemoryPolicyCandidate {
   type: MemoryItem['type']
   scope: MemoryItem['scope']
+  scopeRef?: string
   summary: string
   tags: string[]
   confidence: number
@@ -2090,6 +2095,12 @@ export interface PrepareContextTurnInput {
   input: string
   objective?: string
   explicitScope?: ContextScope
+  /** Optional active workspace scope reference for strict `workspace` memory recall. */
+  workspaceScopeRef?: string
+  /** Optional active project scope reference for strict `project` memory recall. */
+  projectScopeRef?: string
+  /** Optional canonical `workspace:<id>` or `project:<id>` scope reference. */
+  scopeRef?: string
   continueSession?: boolean
   /** Force a fresh session boundary even when the input is not an explicit reset phrase. */
   startNewSession?: boolean
@@ -2115,6 +2126,12 @@ export interface IntelligenceContextExecutionIntent {
   owner?: ContextSession['owner']
   sessionId?: string
   scope?: Exclude<ContextScope, 'none'>
+  /** Optional active workspace scope reference for strict `workspace` memory recall. */
+  workspaceScopeRef?: string
+  /** Optional active project scope reference for strict `project` memory recall. */
+  projectScopeRef?: string
+  /** Optional canonical `workspace:<id>` or `project:<id>` scope reference. */
+  scopeRef?: string
   objective?: string
   tokenBudget?: number
   traceId?: string
@@ -2160,6 +2177,7 @@ export type IntelligenceContextStreamEvent<T = unknown> = IntelligenceStreamEven
 export interface MemoryReplacementInput {
   type: MemoryItem['type']
   scope: MemoryItem['scope']
+  scopeRef?: string
   content: string
   summary?: string
   tags?: string[]

@@ -21,6 +21,7 @@ import {
   docCommentPath,
 } from '~/utils/admin-comments'
 import { resolveAdminErrorMessage } from '~/utils/admin-request-error'
+import { resolveNexusShortLocale } from '~/utils/locale'
 import { requestJson } from '~/utils/request'
 
 /**
@@ -31,7 +32,7 @@ import { requestJson } from '~/utils/request'
  */
 const { t, locale } = useI18n()
 // Document links open the docs page in the administrator's language.
-const linkLocale = computed<'en' | 'zh'>(() => (locale.value === 'zh' ? 'zh' : 'en'))
+const linkLocale = computed<'en' | 'zh'>(() => resolveNexusShortLocale(locale.value))
 const format = useAdminFormat()
 const toast = useToast()
 const { deviceId } = useDeviceIdentity()

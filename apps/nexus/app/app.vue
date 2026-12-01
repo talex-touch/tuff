@@ -5,6 +5,7 @@ import NexusPwaManifest from '~/components/NexusPwaManifest.vue'
 import { sanitizeRedirect } from '~/composables/useOauthContext'
 import { appName, toastHostRequestedEvent } from '~/constants'
 import type { GlobalSearchRequest } from '~/utils/global-search-boot'
+import { isZhLocale } from '~/utils/locale'
 
 const LazyToastContainer = defineAsyncComponent(() => import('~/components/ToastContainer.vue'))
 
@@ -23,7 +24,7 @@ useHead({
 const { t, te, locale } = useI18n()
 // Screen readers, hyphenation and CJK line breaking take the page language from here; the tags
 // match the hreflang the docs pages advertise.
-useHead({ htmlAttrs: { lang: computed(() => (locale.value === 'zh' ? 'zh-CN' : 'en')) } })
+useHead({ htmlAttrs: { lang: computed(() => (isZhLocale(locale.value) ? 'zh-CN' : 'en')) } })
 const route = useRoute()
 const router = useRouter()
 const isProtectedRoute = computed(() => route.meta.requiresAuth === true)
@@ -69,12 +70,12 @@ const isAuthenticated = computed(() => status.value === 'authenticated')
 const authGateCheckingTitle = computed(() => (
   te('auth.checkingSession')
     ? t('auth.checkingSession')
-    : (locale.value === 'zh' ? '正在校验登录状态…' : 'Checking your session…')
+    : (isZhLocale(locale.value) ? '正在校验登录状态…' : 'Checking your session…')
 ))
 const authGateRedirectingTitle = computed(() => (
   te('auth.redirecting')
     ? t('auth.redirecting')
-    : (locale.value === 'zh' ? '正在跳转登录...' : 'Redirecting to sign in...')
+    : (isZhLocale(locale.value) ? '正在跳转登录...' : 'Redirecting to sign in...')
 ))
 const shouldSyncProfileLocale = computed(() => isProtectedRoute.value)
 const protectedSessionRecheckDone = ref(false)

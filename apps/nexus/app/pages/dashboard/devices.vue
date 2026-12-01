@@ -7,6 +7,7 @@ import { TuffInput } from '@talex-touch/tuffex/input'
 import { TxPopover } from '@talex-touch/tuffex/popover'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
 import { useToast } from '~/composables/useToast'
+import { resolveNexusAppLocale } from '~/utils/locale'
 import { requestJson, useTypedFetch } from '~/utils/request'
 
 type GeoBubbleMapComponent = typeof import('~/components/dashboard/GeoBubbleMap.client.vue').default
@@ -71,7 +72,7 @@ const expandedMapDeviceId = ref<string | null>(null)
 const openActionDeviceId = ref<string | null>(null)
 const filterOpen = ref(false)
 const selectedSessionFilters = ref<DeviceFilter[]>(['all'])
-const localeTag = computed(() => (locale.value === 'zh' ? 'zh-CN' : 'en-US'))
+const localeTag = computed(() => resolveNexusAppLocale(locale.value))
 
 const countryDisplayNames = computed(() => {
   try {
@@ -101,19 +102,19 @@ function isTrustedDevice(device: DeviceItem) {
 const sessionFilterOptions = computed<Array<{ value: DeviceFilter, label: string, icon: string, count: number }>>(() => [
   {
     value: 'all',
-    label: t('dashboard.devices.filters.all', '全部'),
+    label: t('dashboard.devices.filters.all'),
     icon: 'i-carbon-list',
     count: devices.value.length,
   },
   {
     value: 'revoked',
-    label: t('dashboard.devices.revoked', '已撤销'),
+    label: t('dashboard.devices.revoked'),
     icon: 'i-carbon-logout',
     count: devices.value.filter(device => Boolean(device.revokedAt)).length,
   },
   {
     value: 'trusted',
-    label: t('dashboard.devices.trusted', '可信设备'),
+    label: t('dashboard.devices.trusted'),
     icon: 'i-carbon-security',
     count: devices.value.filter(isTrustedDevice).length,
   },
@@ -121,7 +122,7 @@ const sessionFilterOptions = computed<Array<{ value: DeviceFilter, label: string
 
 const activeSessionFilterLabel = computed(() => {
   if (selectedSessionFilters.value.includes('all'))
-    return t('dashboard.devices.filters.all', '全部')
+    return t('dashboard.devices.filters.all')
 
   return sessionFilterOptions.value
     .filter(option => selectedSessionFilters.value.includes(option.value))
@@ -174,15 +175,15 @@ function formatClientType(value: string | null) {
     return t('dashboard.devices.clientTypes.web', 'Web')
   if (normalized === 'app')
     return t('dashboard.devices.clientTypes.app', 'App')
-  return t('dashboard.devices.clientTypes.unknown', '未知来源')
+  return t('dashboard.devices.clientTypes.unknown')
 }
 
 function formatAbsoluteTime(value: string | null) {
   if (!value)
-    return t('dashboard.devices.unknown', '未知')
+    return t('dashboard.devices.unknown')
   const date = new Date(value)
   if (Number.isNaN(date.getTime()))
-    return t('dashboard.devices.unknown', '未知')
+    return t('dashboard.devices.unknown')
   return absoluteDateFormatter.value.format(date)
 }
 
@@ -210,7 +211,7 @@ function resolveDeviceIp(device: DeviceItem): string | null {
 }
 
 function formatMaskedIp(device: DeviceItem): string {
-  return device.lastLoginIpMasked || device.lastSeenIpMasked || t('dashboard.devices.ipUnknown', 'IP 未知')
+  return device.lastLoginIpMasked || device.lastSeenIpMasked || t('dashboard.devices.ipUnknown')
 }
 
 async function copyText(value: string | null | undefined) {
@@ -220,11 +221,11 @@ async function copyText(value: string | null | undefined) {
 
   try {
     await navigator.clipboard.writeText(text)
-    toast.success(t('dashboard.devices.copied', '已复制'))
+    toast.success(t('dashboard.devices.copied'))
   }
   catch (error) {
     console.error('Failed to copy device field:', error)
-    toast.error(t('dashboard.devices.copyFailed', '复制失败'))
+    toast.error(t('dashboard.devices.copyFailed'))
   }
 }
 
@@ -260,13 +261,13 @@ function startRename(device: DeviceItem) {
 function formatLocation(device: DeviceItem): string {
   const location = device.lastLocation
   if (!location) {
-    return t('dashboard.devices.locationUnknown', '位置未知')
+    return t('dashboard.devices.locationUnknown')
   }
   const country = location.countryCode
     ? countryDisplayNames.value?.of(location.countryCode) || location.countryCode
     : null
   const pieces = [country, location.regionName || location.regionCode, location.city].filter(Boolean)
-  return pieces.length ? pieces.join(' · ') : t('dashboard.devices.locationUnknown', '位置未知')
+  return pieces.length ? pieces.join(' · ') : t('dashboard.devices.locationUnknown')
 }
 
 function toggleMap(device: DeviceItem) {
@@ -349,17 +350,17 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
   <div class="mx-auto max-w-5xl space-y-6">
     <header>
       <h1 class="apple-heading-md">
-        {{ t('dashboard.devices.title', '设备管理') }}
+        {{ t('dashboard.devices.title') }}
       </h1>
       <p class="DashboardDevices-Description">
-        {{ t('dashboard.devices.description', '查看和管理您登录的设备') }}
+        {{ t('dashboard.devices.description') }}
       </p>
     </header>
 
     <section class="DashboardDevices-Card apple-card-lg">
       <div class="DashboardDevices-CardHeader">
         <h2 class="DashboardDevices-CardTitle">
-          {{ t('dashboard.devices.activeSessions', '设备列表') }}
+          {{ t('dashboard.devices.activeSessions') }}
         </h2>
         <TxPopover
           v-model="filterOpen"
@@ -370,7 +371,7 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
         >
           <template #reference>
             <TxButton class="DashboardDevices-FilterButton" size="sm" variant="secondary" icon="i-carbon-filter">
-              {{ t('dashboard.devices.filters.label', '筛选') }}
+              {{ t('dashboard.devices.filters.label') }}
               <span class="DashboardDevices-FilterSummary">{{ activeSessionFilterLabel }}</span>
               <span class="DashboardDevices-ActionChevron i-carbon-chevron-down" aria-hidden="true" />
             </TxButton>
@@ -378,7 +379,7 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
 
           <div class="DashboardDevices-FilterPanel">
             <p class="DashboardDevices-FilterTitle">
-              {{ t('dashboard.devices.filters.title', '会话筛选') }}
+              {{ t('dashboard.devices.filters.title') }}
             </p>
             <button
               v-for="option in sessionFilterOptions"
@@ -436,7 +437,7 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
 
             <div class="DashboardDevices-Content">
               <p class="DashboardDevices-Title">
-                <span class="DashboardDevices-TitleName truncate">{{ device.deviceName || t('dashboard.devices.unnamed', '未命名设备') }}</span>
+                <span class="DashboardDevices-TitleName truncate">{{ device.deviceName || t('dashboard.devices.unnamed') }}</span>
                 <!--
                   All three device states read as one family. "Current" used to
                   be a rotated ribbon pinned to the card corner, where it was
@@ -448,19 +449,19 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
                   size="sm"
                   status="info"
                   icon="i-carbon-location-current"
-                  :text="t('dashboard.devices.currentDevice', '当前设备')"
+                  :text="t('dashboard.devices.currentDevice')"
                 />
                 <TxStatusBadge
                   v-if="isTrustedDevice(device)"
                   size="sm"
                   status="success"
-                  :text="t('dashboard.devices.trusted', '可信设备')"
+                  :text="t('dashboard.devices.trusted')"
                 />
                 <TxStatusBadge
                   v-if="device.revokedAt"
                   size="sm"
                   status="danger"
-                  :text="t('dashboard.devices.revoked', '已撤销')"
+                  :text="t('dashboard.devices.revoked')"
                 />
               </p>
               <p class="DashboardDevices-Subtle">
@@ -469,7 +470,7 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
                   v-if="resolveDeviceIp(device)"
                   class="DashboardDevices-Ip"
                   type="button"
-                  :title="t('dashboard.devices.copyIp', '复制 IP')"
+                  :title="t('dashboard.devices.copyIp')"
                   @click="copyText(resolveDeviceIp(device))"
                 >
                   · <span>{{ formatMaskedIp(device) }}</span>
@@ -488,7 +489,7 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
                 >
                   <template #trigger>
                     <TxButton class="DashboardDevices-ActionButton" size="sm" variant="secondary" icon="i-carbon-overflow-menu-horizontal">
-                      {{ t('dashboard.devices.actions', '操作') }}
+                      {{ t('dashboard.devices.actions') }}
                       <span class="DashboardDevices-ActionChevron i-carbon-chevron-down" aria-hidden="true" />
                     </TxButton>
                   </template>
@@ -496,13 +497,13 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
                   <TxDropdownItem @select="toggleMap(device)">
                     <span class="DashboardDevices-MenuItem">
                       <span class="DashboardDevices-MenuIcon i-carbon-location" aria-hidden="true" />
-                      <span>{{ expandedMapDeviceId === device.id ? t('common.collapse', '收起') : t('dashboard.devices.viewLocation', '查看位置') }}</span>
+                      <span>{{ expandedMapDeviceId === device.id ? t('common.collapse') : t('dashboard.devices.viewLocation') }}</span>
                     </span>
                   </TxDropdownItem>
                   <TxDropdownItem v-if="editingId !== device.id" @select="startRename(device)">
                     <span class="DashboardDevices-MenuItem">
                       <span class="DashboardDevices-MenuIcon i-carbon-edit" aria-hidden="true" />
-                      <span>{{ t('dashboard.devices.rename', '重命名') }}</span>
+                      <span>{{ t('dashboard.devices.rename') }}</span>
                     </span>
                   </TxDropdownItem>
                   <TxDropdownItem :disabled="actionLoading || Boolean(device.revokedAt)" @select="setTrusted(device, !device.trusted)">
@@ -512,7 +513,7 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
                         :class="device.trusted ? 'i-carbon-security' : 'i-carbon-checkmark-outline'"
                         aria-hidden="true"
                       />
-                      <span>{{ device.trusted ? t('dashboard.devices.untrust', '取消信任') : t('dashboard.devices.trust', '信任') }}</span>
+                      <span>{{ device.trusted ? t('dashboard.devices.untrust') : t('dashboard.devices.trust') }}</span>
                     </span>
                   </TxDropdownItem>
                   <TxDropdownItem
@@ -522,7 +523,7 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
                   >
                     <span class="DashboardDevices-MenuItem is-danger">
                       <span class="DashboardDevices-MenuIcon i-carbon-logout" aria-hidden="true" />
-                      <span>{{ t('dashboard.devices.revoke', '踢出') }}</span>
+                      <span>{{ t('dashboard.devices.revoke') }}</span>
                     </span>
                   </TxDropdownItem>
                 </TxDropdownMenu>
@@ -536,7 +537,7 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
                 <button
                   class="DashboardDevices-TextLink"
                   type="button"
-                  :title="t('dashboard.devices.copyTime', '复制时间')"
+                  :title="t('dashboard.devices.copyTime')"
                   @click="copyText(formatDeviceTime(device))"
                 >
                   {{ formatDeviceTime(device) }}
@@ -571,7 +572,7 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
                       @click="copyText(device.userAgent)"
                     >
                       <span class="i-carbon-copy" aria-hidden="true" />
-                      {{ t('dashboard.devices.copyUserAgent', '复制 User-Agent') }}
+                      {{ t('dashboard.devices.copyUserAgent') }}
                     </button>
                   </div>
                 </TxPopover>
@@ -584,7 +585,7 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
               :height="220"
               :points="[{
                 id: device.id,
-                label: device.deviceName || t('dashboard.devices.unnamed', '未命名设备'),
+                label: device.deviceName || t('dashboard.devices.unnamed'),
                 latitude: device.lastLocation?.latitude ?? null,
                 longitude: device.lastLocation?.longitude ?? null,
                 value: 1,
@@ -593,12 +594,12 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
           </div>
 
           <div v-if="editingId === device.id" class="flex flex-wrap items-center gap-2">
-            <TuffInput v-model="renameValue" type="text" :placeholder="t('dashboard.devices.renamePlaceholder', '输入设备名称')" />
+            <TuffInput v-model="renameValue" type="text" :placeholder="t('dashboard.devices.renamePlaceholder')" />
             <TxButton size="sm" :loading="actionLoading" @click="saveRename(device)">
-              {{ t('common.save', '保存') }}
+              {{ t('common.save') }}
             </TxButton>
             <TxButton size="sm" variant="secondary" @click="cancelRename">
-              {{ t('common.cancel', '取消') }}
+              {{ t('common.cancel') }}
             </TxButton>
           </div>
         </li>
@@ -615,14 +616,14 @@ async function setTrusted(device: DeviceItem, trusted: boolean) {
         variant="error"
         size="small"
         layout="vertical"
-        :title="t('dashboard.devices.loadFailed', '加载设备列表失败')"
+        :title="t('dashboard.devices.loadFailed')"
         description=""
-        :primary-action="{ label: t('dashboard.devices.retry', '重试'), variant: 'flat' }"
+        :primary-action="{ label: t('dashboard.devices.retry'), variant: 'flat' }"
         @primary="refresh"
       />
 
       <div v-else class="DashboardDevices-Empty">
-        {{ devices.length ? t('dashboard.devices.noFilteredSessions', '当前筛选下暂无设备') : t('dashboard.devices.noSessions', '暂无设备') }}
+        {{ devices.length ? t('dashboard.devices.noFilteredSessions') : t('dashboard.devices.noSessions') }}
       </div>
     </section>
   </div>

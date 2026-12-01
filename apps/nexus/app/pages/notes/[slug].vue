@@ -2,6 +2,7 @@
 import { sanitizeMarkdownHtml } from '@talex-touch/utils/renderer/shared/markdown-sanitizer'
 import { $fetch as rawFetch } from 'ofetch'
 import { computed } from 'vue'
+import { isZhLocale } from '~/utils/locale'
 
 interface LocalizedText {
   zh: string
@@ -40,7 +41,7 @@ const slug = computed(() => {
   const normalizedSlug = Array.isArray(rawSlug) ? rawSlug[0] : rawSlug
   return String(normalizedSlug ?? '').trim()
 })
-const isZh = computed(() => locale.value.toLowerCase().startsWith('zh'))
+const isZh = computed(() => isZhLocale(locale.value))
 
 function resolveLocalizedText(content: LocalizedText | null | undefined): string {
   if (!content)

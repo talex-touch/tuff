@@ -9,6 +9,7 @@ import type { DbUtils } from '../../../../../db/utils'
 import { files as filesSchema } from '../../../../../db/schema'
 import type { UsageEntryPoint } from '../../../search-engine/usage-entry-point'
 import type { AppUserAliasService } from './app-user-alias-service'
+import type { AppIndexPersistencePort } from './app-index-persistence-service'
 import { AppShortcutService } from './app-shortcut-service'
 import { AppUsageQueryService } from './app-usage-query-service'
 import type { ScannedAppInfo } from '../app-types'
@@ -38,6 +39,7 @@ type DbAppWithExtensions = DbAppRecord & { extensions: Record<string, string | n
  */
 export interface AppManagedEntryActionsServiceOptions {
   getDbUtils: () => DbUtils | null
+  setConfigValue?: AppIndexPersistencePort['setConfigValue']
   listEntries: () => Promise<AppIndexManagedEntry[]>
   aliases: AppUserAliasService
   /** The provider's projection writer: where an alias change has to land to be searchable. */
@@ -60,6 +62,7 @@ export class AppManagedEntryActionsService {
     this.launchRecorder = new AppLaunchRecorder()
     this.shortcuts = new AppShortcutService({
       getDbUtils: options.getDbUtils,
+      setConfigValue: options.setConfigValue,
       press: async (path) => {
         await this.pressShortcut(path)
       }

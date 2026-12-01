@@ -10,10 +10,10 @@ defineProps<{
   <div class="auth-step auth-success-step">
     <TxSpinner :size="26" />
     <p class="auth-success-title">
-      {{ t('auth.signInSuccess', '登录成功') }}
+      {{ t('auth.signInSuccess') }}
     </p>
     <p class="auth-success-subtitle">
-      {{ t('auth.signInSuccessSubtitle', '正在跳转...') }}
+      {{ t('auth.signInSuccessSubtitle') }}
     </p>
   </div>
 </template>

@@ -9,11 +9,11 @@ definePageMeta({
 defineI18nRoute(false)
 
 const { t } = useI18n()
-const pageTitle = computed(() => t('auth.verifyTitle', 'Verify email'))
+const pageTitle = computed(() => t('auth.verifyTitle'))
 useSeoMeta({
   title: pageTitle,
   ogTitle: pageTitle,
-  description: computed(() => t('auth.verifyDescription', 'Confirm your email to continue.')),
+  description: computed(() => t('auth.verifyDescription')),
 })
 
 const route = useRoute()
@@ -26,7 +26,7 @@ onMounted(async () => {
   const token = typeof route.query.token === 'string' ? route.query.token : ''
   if (!email || !token) {
     status.value = 'error'
-    message.value = t('auth.verifyMissing', '缺少验证信息')
+    message.value = t('auth.verifyMissing')
     return
   }
 
@@ -39,7 +39,7 @@ onMounted(async () => {
   }
   catch (error: any) {
     status.value = 'error'
-    message.value = error?.data?.statusMessage || error?.message || t('auth.verifyFailed', '验证失败')
+    message.value = error?.data?.statusMessage || error?.message || t('auth.verifyFailed')
   }
 })
 </script>
@@ -50,19 +50,19 @@ onMounted(async () => {
       <div v-if="status === 'loading'" class="space-y-4">
         <span class="i-carbon-circle-dash animate-spin text-3xl text-primary" />
         <p class="text-sm text-black/70 dark:text-light/70">
-          {{ t('auth.verifying', '正在验证邮箱...') }}
+          {{ t('auth.verifying') }}
         </p>
       </div>
       <div v-else-if="status === 'success'" class="space-y-4">
         <span class="i-carbon-checkmark-filled text-3xl text-green-500" />
         <p class="text-sm text-black/70 dark:text-light/70">
-          {{ t('auth.verifySuccess', '验证成功，请登录') }}
+          {{ t('auth.verifySuccess') }}
         </p>
         <NuxtLink
           to="/sign-in"
           class="inline-flex items-center justify-center rounded-full bg-dark px-6 py-2 text-sm text-white font-medium dark:bg-light dark:text-black"
         >
-          {{ t('auth.signIn', '登录') }}
+          {{ t('auth.signIn') }}
         </NuxtLink>
       </div>
       <div v-else class="space-y-4">
@@ -74,7 +74,7 @@ onMounted(async () => {
           to="/sign-in"
           class="inline-flex items-center justify-center rounded-full border border-primary/20 px-6 py-2 text-sm text-black font-medium dark:text-light"
         >
-          {{ t('auth.backToSignIn', '返回登录') }}
+          {{ t('auth.backToSignIn') }}
         </NuxtLink>
       </div>
     </div>

@@ -1,8 +1,8 @@
 # PRD：Personal Agent 开放协议互通（Tuff & Tuffer 四协议栈）
 
-> 创建时间：2026-11-29
-> 状态：Phase 1 基础层已落地（SDK + `a2a-host` 宿主模块 + 密封测试通过；Phase 2 设置页 UI / 启动注册 / 远端中继待排期）
-> 目标形态：共享协议 SDK（`packages/tuff-intelligence/src/a2a/`）+ CoreApp 主进程宿主模块（`apps/core-app/src/main/modules/a2a-host/`）
+> 创建时间：2026-11-29（最近更新：2026-12-01）
+> 状态：Phase 1 基础层 + Phase 2A CoreApp 接入已落地（共享 SDK + `a2a-host` 启动装配 + host-only typed transport SDK + `SettingA2aHost` 设置页 UI + 回环 `A2AClient` 互通测试通过；Secret Vault 浮窗联动 / Tuffer 伴侣端 / 打包态 Electron 真机冒烟 / 跨端云中继待后续迭代）
+> 目标形态：共享协议 SDK（`packages/tuff-intelligence/src/a2a/`）+ Typed Transport SDK（`packages/utils/transport/sdk/domains/a2a-host.ts` / `useA2aHostSdk`）+ CoreApp 主进程宿主模块（`apps/core-app/src/main/modules/a2a-host/`）+ 设置页（`SettingA2aHost.vue`）
 > 关联工程契约：[a2a-protocol-contracts.md](../../engineering/specs/main-process/a2a-protocol-contracts.md)
 > 参考基线：[PRD-QUALITY-BASELINE.md](../PRD-QUALITY-BASELINE.md)、[agent-tool-gateway-contracts.md](../../engineering/specs/main-process/agent-tool-gateway-contracts.md)（后续 Phase 2 联动规划中的 `secret-vault-broker-prd.md`）
 
@@ -44,15 +44,18 @@
    - 动态发布 Tuff `A2AAgentCard`，内置开放四协议栈发现元数据（含存活 MCP 回环 URL，绝不含 MCP Token；ACP 支持声明；`SKILL.md` 目录技能索引；Secret Vault `input-required` 交接声明）。
    - 全部本地技能执行强制经过 `toolGatewayModule.requestConfirmation` 共享门禁：审批界面不可用时 fail-closed 转入 `input-required`（不伪报“用户拒绝”且绝不静默放行）；用户拒绝时转入 `failed`；仅读类技能允许按精确参数摘要记忆当次会话审批，写/执行类技能默认关闭且每次重问。
    - 支持凭据交接契约：带 `secretRef` 的任务直接转入 `input-required`（`reason: 'secret-input-required'`、`handoff: 'tuff-local-vault'`、`plaintextInChatForbidden: true`），阻止外部 Agent 在聊天或 RPC 载荷里向用户索要明文。
-3. **本轮诚实边界**：
-   - Phase 1 已完成 SDK、主进程宿主模块与全量密封单测/回环集成测试；尚未新增设置页前端 UI，也未在 `apps/core-app/src/main/index.ts` 启动链中默认挂载 `a2aHostModule`（避免在设置面与 typed transport 未就绪前增加启动面），未执行打包态 Electron 真机冒烟。
+3. **Phase 2A：CoreApp 启动装配、Typed Transport、设置页 UI 与回环互通验收（2026-12-01 已落地）**：
+   - **Typed Transport SDK**：新增 `packages/utils/transport/sdk/domains/a2a-host.ts`（`A2aHostEvents`：`getState` / `setEnabled` / `setSkillEnabled` / `setPort` / `rotateToken`、`A2aHostState` 与 `A2aHostFailureCode`）并通过 `@talex-touch/utils/renderer` 导出 `useA2aHostSdk`。
+   - **主进程装配与边界**：`a2aHostModule` 在 `apps/core-app/src/main/index.ts` 与 `mcpHostModule` 并列注册（默认关闭，启动关键路径零串行 `await`），所有传输处理器统一经 `assertHostOwned` 拦截插件调用；Bearer Token 仍严格保存在 `local-secret` 加密存储，绝不写入普通 JSON 配置。
+   - **设置页 UI 与双语词条**：新增 `apps/core-app/src/renderer/src/views/base/settings/SettingA2aHost.vue` 并挂载于 `IntelligenceMcpPage.vue`（与 `SettingMcpHost.vue` 并列、节间隔离），采用 TuffEx 原生组件与 `TxRowSkeleton` + `useDeferredLoading`，支持总开关、端口保存、单技能风险标记与开关、掩码 Token 显示/复制/轮换、实时 Agent Card URL 复制、一键复制 OpenClaw / Tuffer A2A 客户端配置 JSON，且补齐 `en-US.json` 与 `zh-CN.json`（零硬编码中文回退）。
+   - **密封回环与界面测试**：新增 `apps/core-app/src/main/modules/a2a-host/a2a-host.interop.test.ts`（动态端口 `0` 真回环 HTTP/SSE，使用真实 `A2AClient` 覆盖 `/.well-known/agent-card.json` 发现、`tasks/send` 与 `tasks/sendSubscribe` SSE、`input-required` 确认暂停与批准恢复、`401` 鉴权拒收与拒绝执行 fail-closed，以及 `assertHostOwned` 插件拒收）与 `apps/core-app/src/renderer/src/views/base/settings/SettingA2aHost.test.ts`。
+   - **诚实边界**：尚未在交互式 Electron 实机/打包态安装包上执行真机冒烟与启动耗时采集（待无交互 `pnpm core:dev` 占用时补采）。
 
-### Phase 2：产品化界面、Vault 联动与跨端中继（后续迭代）
+### Phase 2B：Vault 联动、Tuffer 伴侣端与跨端中继（后续迭代）
 
-1. **设置页与主进程装配**：新增 typed transport domain SDK（host-only `assertHostOwned`）、设置页 A2A Host 面板（总开关、端口配置、单技能开关、掩码 Token 复制与轮换）并按非阻塞方式挂载至主进程模块列表。
-2. **Secret Vault 独立浮窗联动**：对接 `secret-vault-broker-prd.md` 的独立顶层安全浮窗，外部 A2A 任务进入 `secret-input-required` 或 `confirmation-unavailable` 时可唤醒原生安全浮窗直接放行。
-3. **Tuffer 客户端/伴侣端接入**：Tuffer 消费 `@talex-touch/tuff-intelligence/a2a` 实现与本机或远端 Tuff 的任务委派与流式进度展示。
-4. **跨设备云中继（可选）**：在显式配对授权、端到端加密与限流保护下，允许移动/远端 Personal Agent 经安全中继访问本机 A2A 端点（默认不开放公网直连）。
+1. **Secret Vault 独立浮窗联动**：对接 `secret-vault-broker-prd.md` 的独立顶层安全浮窗，外部 A2A 任务进入 `secret-input-required` 或 `confirmation-unavailable` 时可唤醒原生安全浮窗直接放行。
+2. **Tuffer 客户端/伴侣端接入**：Tuffer 消费 `@talex-touch/tuff-intelligence/a2a` 实现与本机或远端 Tuff 的任务委派与流式进度展示。
+3. **跨设备云中继（可选）**：在显式配对授权、端到端加密与限流保护下，允许移动/远端 Personal Agent 经安全中继访问本机 A2A 端点（默认不开放公网直连）。
 
 ### 明确非目标（Non-goals）
 
@@ -90,15 +93,15 @@
 
 ## 5. 验收清单
 
-- [x] **功能验收（Phase 1）**：Agent Card 发现（含 `/.well-known/agent.json` 回退）、`tasks/send` -> `working` -> `input-required` -> 恢复 -> `completed`、`tasks/cancel`、SSE `tasks/sendSubscribe` 流式传输与 `AbortSignal` 中断均已通过密封回环测试。
-- [x] **安全验收（Phase 1）**：401 常量时间鉴权、256 KiB 边界 413 拒收与连接回收、非法状态跃迁 `-32006` 拒收、默认关闭态不监听/不签发凭据、`local-secret` 加密存储（零 `safeStorage`/Keychain、零明文 JSON）、审批不可用转 `input-required` 与拒绝转 `failed`、写技能绝不记忆审批均已验证。
-- [x] **质量验收（Phase 1）**：`packages/tuff-intelligence` 单测/导出检查/类型检查与 `apps/core-app` `a2a-host` 单测/`typecheck:node` 及 `git diff --check` 均通过（注：Phase 1 暂不包含打包态 Electron 真机冒烟，Phase 2 接入 UI 后补齐）。
-- [ ] **性能验收（Phase 2）**：接入 `main/index.ts` 启动链后补采模块加载耗时，验证关闭态启动增量 < 1 ms。
-- [x] **文档验收（Phase 1）**：本 PRD 与 [a2a-protocol-contracts.md](../../engineering/specs/main-process/a2a-protocol-contracts.md) 口径一致；Phase 2 接入渲染层及启动链时同步登记 `docs/engineering/specs/main-process/index.md`、`docs/plan-prd/01-project/CHANGES.md` 与 `docs/engineering/sensitive-data-inventory.json`。
+- [x] **功能验收（Phase 1 + Phase 2A）**：Agent Card 发现（含 `/.well-known/agent.json` 回退）、`tasks/send` -> `working` -> `input-required` -> 恢复 -> `completed`、`tasks/cancel`、SSE `tasks/sendSubscribe` 流式传输与 `AbortSignal` 中断、CoreApp 启动非阻塞挂载、Typed Transport SDK、设置页 UI（开关/端口/技能/掩码 Token/Agent Card URL/客户端配置片段）及真实 `A2AClient` <-> `a2aHostModule` 回环互通均已通过密封测试。
+- [x] **安全验收（Phase 1 + Phase 2A）**：401 常量时间鉴权、256 KiB 边界 413 拒收与连接回收、非法状态跃迁 `-32006` 拒收、默认关闭态不监听/不签发凭据、`local-secret` 加密存储（零 `safeStorage`/Keychain、零明文 JSON）、全量传输通道 `assertHostOwned` 拦截插件调用、审批不可用转 `input-required` 与拒绝转 `failed`、写技能绝不记忆审批均已验证。
+- [x] **质量验收（Phase 1 + Phase 2A）**：`packages/utils` 类型检查、`apps/core-app` `a2a-host` 单测/回环互通测试、`SettingA2aHost.test.ts`、`translation-coverage.test.ts`、`typecheck:node`、`typecheck:web` 及 `git diff --check` 均通过（注：打包态 Electron 真机冒烟待无交互 dev 实例时补齐）。
+- [ ] **性能验收（实机启动采集待补齐）**：已完成 `main/index.ts` 非阻塞挂载（`onInit` 同步返回、零启动串行 `await`），实机/打包态启动耗时增量（目标关闭态 < 1 ms）待独立验收环境补采。
+- [x] **文档验收（Phase 1 + Phase 2A）**：本 PRD、[a2a-protocol-contracts.md](../../engineering/specs/main-process/a2a-protocol-contracts.md) 与 [docs/engineering/specs/main-process/index.md](../../engineering/specs/main-process/index.md) 口径一致。
 - [x] **回滚验收**：默认关闭门禁与独立存储键设计完备，随时可无损停用。
 
 ## 6. 回滚、兼容与退场策略
 
-- **零影响关闭**：`a2a-host` 默认关闭且 Phase 1 未改动 CoreApp 启动加载顺序；关闭开关即刻停止监听、清空会话态读审批记忆并拒绝外部连接，不影响 MCP Host、Tool Gateway 或内置 AI 会话。
+- **零影响关闭**：`a2a-host` 默认关闭且启动初始化非阻塞（关闭态不绑端口、不签发凭据）；关闭开关即刻停止监听、清空会话态读审批记忆并拒绝外部连接，不影响 MCP Host、Tool Gateway 或内置 AI 会话。
 - **独立数据与凭据命名空间**：配置键 `a2a-host` 与安全存储键 `a2a.host.token` 均与既有 `mcp-host`、`auth`、AI Provider 凭据完全隔离，不会引发存量用户重新登录或配置覆盖。
 - **协议兼容退场**：发现层同时支持 A2A v0.3+/1.0 标准路径 `/.well-known/agent-card.json` 与 v0.2 遗留路径 `/.well-known/agent.json`；后续如标准演进，仅在 `packages/tuff-intelligence/src/a2a/` 做版本协商升级，无需改动上层调用方。

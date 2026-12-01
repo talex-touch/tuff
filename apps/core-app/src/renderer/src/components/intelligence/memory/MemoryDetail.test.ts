@@ -125,7 +125,7 @@ describe('memoryDetail scope effect', () => {
   })
 
   it.each(['workspace', 'project'] as const)(
-    'marks a %s memory as not in effect, naming its scope',
+    'marks a legacy %s memory without scopeRef as not in effect, naming its scope',
     (scope) => {
       const wrapper = mountDetail(createMemory({ scope }))
 
@@ -133,6 +133,29 @@ describe('memoryDetail scope effect', () => {
         `intelligence.memoryReview.injection.pendingScope:{"scope":"intelligence.memoryReview.scopes.${scope}"}`
       )
       expect(marker(wrapper).text()).toBe('intelligence.memoryReview.effect.inactive')
+      expect(wrapper.find('[data-testid="memory-detail-scope-ref"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="memory-detail-scope-ref-audit"]').text()).toContain(
+        'intelligence.memoryReview.notAvailable'
+      )
+    }
+  )
+
+  it.each([
+    ['workspace', 'workspace:ws-alpha'],
+    ['project', 'project:proj-1']
+  ] as const)(
+    'shows the scopeRef chip, scope note, and audit entry for a scoped %s memory',
+    (scope, scopeRef) => {
+      const wrapper = mountDetail(createMemory({ scope, scopeRef }))
+
+      expect(wrapper.get('[data-testid="memory-detail-scope-ref"]').text()).toBe(scopeRef)
+      expect(marker(wrapper).exists()).toBe(false)
+      expect(note(wrapper)).toBe(
+        `intelligence.memoryReview.scopeOption:{"scope":"intelligence.memoryReview.scopes.${scope}","effect":"${scopeRef}"}`
+      )
+      expect(wrapper.get('[data-testid="memory-detail-scope-ref-audit"]').text()).toContain(
+        scopeRef
+      )
     }
   )
 

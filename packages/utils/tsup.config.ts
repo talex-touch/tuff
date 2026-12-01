@@ -30,6 +30,7 @@ const ENTRIES = [
   'icons/index.ts',
   'index.ts',
   'intelligence/index.ts',
+  'launcher-import/index.ts',
   'network/index.ts',
   'permission/index.ts',
   'plugin/index.ts',

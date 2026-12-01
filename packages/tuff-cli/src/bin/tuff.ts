@@ -35,7 +35,7 @@ import {
   validateNexusBaseUrl,
 } from '@talex-touch/utils/env'
 import { networkClient } from '@talex-touch/utils/network'
-import { runCreate } from '../cli/commands'
+import { runCreate, runVaultCommand } from '../cli/commands'
 import {
   initI18n,
   setLocale,
@@ -140,6 +140,7 @@ function printHelp() {
   console.log('  logout      Clear authentication')
   console.log('  doctor      Inspect local AI tools, config files, MCP readiness, and skills')
   console.log('  setup       Configure optional local capabilities')
+  console.log('  vault       Zero-plaintext Secret Vault broker client (list, ensure, run, write-env, sync-skill)')
   console.log('  help        Show this help message')
   console.log('  about       Display tool information')
   console.log('')
@@ -1796,6 +1797,12 @@ async function main() {
     }
     else if (command === 'setup') {
       await runSetupCommand(commandArgs)
+    }
+    else if (command === 'vault') {
+      const result = await runVaultCommand(commandArgs)
+      if (result.exitCode !== 0) {
+        process.exitCode = result.exitCode
+      }
     }
     else if (command === 'about') {
       printAbout()

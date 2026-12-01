@@ -18,12 +18,19 @@
 
 import type { ToolDefinition, ToolResult } from '../tool-gateway/tool-registry'
 import type { LocalSkillEntry } from '../ai/skill-local-sources'
+import type {
+  SecretVaultService,
+  VaultEnsureInput,
+  VaultRunInput,
+  VaultWriteEnvInput
+} from '../secret-vault'
 import { listEnabledLocalSkills } from '../ai/skill-local-sources'
 import {
   describeToolFailure,
   formatStableToolError,
   projectToolError
 } from '../ai/tool-error-projection'
+import { isSecretVaultError, SecretVaultErrorCode } from '../secret-vault/types'
 import { truncateForModel } from '../tool-gateway/tool-registry'
 import { createLogger } from '../../utils/logger'
 
@@ -48,6 +55,12 @@ export interface McpHostToolSpec {
    * makes sense over the wire lives beside the wire.
    */
   hostOwned?: boolean
+  /**
+   * Set for Secret Vault Broker tools. Vault tools are gated by `betaFeatures.secretVault`,
+   * default to disabled, and enforce Secret Vault's own independent authorization gate
+   * (never bypassed by `tool-gateway` `mode: 'full'`).
+   */
+  vaultOwned?: boolean
 }
 
 const pathProperty = { type: 'string', description: 'Absolute path, or one starting with ~' }
@@ -157,6 +170,136 @@ export const MCP_HOST_TOOL_SPECS: readonly McpHostToolSpec[] = [
       required: ['id'],
       additionalProperties: false
     }
+  },
+  {
+    name: 'tuff_vault_list',
+    description:
+      'List registered logical secret key names, labels, sensitivity tiers, and approval policies in Tuff Secret Vault. Strictly zero-plaintext: never returns secret values.',
+    risk: 'read',
+    defaultEnabled: false,
+    hostOwned: true,
+    vaultOwned: true,
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_vault_ensure',
+    description:
+      'Check whether 1-8 logical secret keys are ready in Tuff Secret Vault. Missing keys open a dedicated top-level secure prompt on the user desktop; returns status only, never plaintext.',
+    risk: 'write',
+    defaultEnabled: false,
+    hostOwned: true,
+    vaultOwned: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        keys: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 8,
+          items: {
+            type: 'object',
+            properties: {
+              keyName: {
+                type: 'string',
+                description: 'Logical key name matching ^[A-Z][A-Z0-9_]{1,63}$'
+              },
+              reason: {
+                type: 'string',
+                description: 'Caller-declared purpose shown in the unverified zone (max 200 chars)'
+              },
+              hint: {
+                type: 'string',
+                description: 'Optional format hint such as "sk-..." (max 80 chars)'
+              }
+            },
+            required: ['keyName', 'reason'],
+            additionalProperties: false
+          }
+        }
+      },
+      required: ['keys'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_vault_run',
+    description:
+      'Execute a command directly (shell: false) with authorized Tuff Secret Vault keys injected into child environment variables. Returns stream-redacted and bounded stdout/stderr, never plaintext secrets.',
+    risk: 'execute',
+    defaultEnabled: false,
+    hostOwned: true,
+    vaultOwned: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        argv: {
+          type: 'array',
+          minItems: 1,
+          items: { type: 'string' },
+          description: 'Executable and arguments array (never concatenated into a shell string)'
+        },
+        cwd: {
+          type: 'string',
+          description: 'Absolute working directory path'
+        },
+        bindings: {
+          type: 'object',
+          description: 'Map of target env var name to Secret Vault logical keyName (1-16 entries)',
+          additionalProperties: { type: 'string' }
+        },
+        reason: {
+          type: 'string',
+          description: 'Caller-declared purpose shown to the user (max 200 chars)'
+        },
+        timeoutMs: {
+          type: 'number',
+          description: 'Optional execution timeout in ms (default 60000, max 300000)'
+        }
+      },
+      required: ['argv', 'cwd', 'bindings', 'reason'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_vault_write_env',
+    description:
+      'Atomically write bound Tuff Secret Vault keys into a workspace-contained, .gitignore-covered .env file. Refuses .env.example/.sample/.template, symlink escapes, and unignored Git files. Never returns secret values.',
+    risk: 'write',
+    defaultEnabled: false,
+    hostOwned: true,
+    vaultOwned: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filePath: {
+          type: 'string',
+          description: 'Absolute target .env or .env.<suffix> path'
+        },
+        workspaceRoot: {
+          type: 'string',
+          description: 'Absolute workspace root directory'
+        },
+        bindings: {
+          type: 'object',
+          description: 'Map of .env key name to Secret Vault logical keyName (1-16 entries)',
+          additionalProperties: { type: 'string' }
+        },
+        reason: {
+          type: 'string',
+          description: 'Caller-declared purpose shown to the user (max 200 chars)'
+        },
+        ensureMissing: {
+          type: 'boolean',
+          description: 'When true (default), prompt the user to collect missing keys sequentially'
+        }
+      },
+      required: ['filePath', 'workspaceRoot', 'bindings', 'reason'],
+      additionalProperties: false
+    }
   }
 ]
 
@@ -171,13 +314,27 @@ export interface McpHostToolsetDeps {
   /** The shared registry — the same tools the home conversation can call. */
   registry: Map<string, ToolDefinition>
   listImportedSkills: () => Promise<McpHostImportedSkill[]>
+  /** Optional Secret Vault Broker service for zero-plaintext `tuff_vault_*` tools. */
+  secretVault?: Pick<SecretVaultService, 'list' | 'ensure' | 'run' | 'writeEnv' | 'isEnabled'>
+  /** Optional explicit Beta gate override; defaults to `secretVault?.isEnabled() ?? false`. */
+  isSecretVaultEnabled?: () => boolean
 }
 
 export interface McpHostToolset {
-  /** Every visible tool, in listing order. */
-  specs: readonly McpHostToolSpec[]
+  /** Every visible tool, in listing order (dynamically excludes Vault tools when Beta is off). */
+  readonly specs: readonly McpHostToolSpec[]
   /** Resolves a visible tool to its definition, or null when it is not exposed. */
   resolve: (name: string) => ToolDefinition | null
+  /** Returns true when `name` is one of the Secret Vault Broker tools. */
+  isVaultTool: (name: string) => boolean
+  /** Returns live `betaFeatures.secretVault` status. */
+  isSecretVaultEnabled: () => boolean
+  /** Executes a Vault tool directly through Secret Vault's independent gate with `AbortSignal`. */
+  executeVaultTool: (
+    name: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal
+  ) => Promise<ToolResult>
 }
 
 function hostOwnedFailure(message: string): ToolResult {
@@ -239,6 +396,80 @@ function buildListSkillsTool(deps: McpHostToolsetDeps): ToolDefinition {
   }
 }
 
+const VAULT_TOOL_NAMES = new Set([
+  'tuff_vault_list',
+  'tuff_vault_ensure',
+  'tuff_vault_run',
+  'tuff_vault_write_env'
+])
+
+function formatVaultToolError(error: unknown): ToolResult {
+  if (isSecretVaultError(error)) {
+    return {
+      output: `${error.code}: ${error.message}`,
+      isError: true
+    }
+  }
+  return {
+    output: `${SecretVaultErrorCode.StorageError}: Secret Vault request failed`,
+    isError: true
+  }
+}
+
+async function runVaultToolCall(
+  vault: Pick<SecretVaultService, 'list' | 'ensure' | 'run' | 'writeEnv'>,
+  name: string,
+  args: Record<string, unknown>,
+  signal: AbortSignal
+): Promise<ToolResult> {
+  try {
+    if (name === 'tuff_vault_list') {
+      const output = await vault.list({ caller: 'mcp-host', signal })
+      return { output: truncateForModel(JSON.stringify(output, null, 2)), isError: false }
+    }
+    if (name === 'tuff_vault_ensure') {
+      const output = await vault.ensure(args as unknown as VaultEnsureInput, {
+        caller: 'mcp-host',
+        signal
+      })
+      return { output: truncateForModel(JSON.stringify(output, null, 2)), isError: false }
+    }
+    if (name === 'tuff_vault_run') {
+      const output = await vault.run(args as unknown as VaultRunInput, {
+        caller: 'mcp-host',
+        signal
+      })
+      return {
+        output: truncateForModel(JSON.stringify(output, null, 2)),
+        isError: output.timedOut === true
+      }
+    }
+    if (name === 'tuff_vault_write_env') {
+      const output = await vault.writeEnv(args as unknown as VaultWriteEnvInput, {
+        caller: 'mcp-host',
+        signal
+      })
+      return { output: truncateForModel(JSON.stringify(output, null, 2)), isError: false }
+    }
+    return hostOwnedFailure(`Unknown vault tool: ${name}`)
+  } catch (error) {
+    return formatVaultToolError(error)
+  }
+}
+
+function buildVaultToolDefinition(
+  spec: McpHostToolSpec,
+  vault: Pick<SecretVaultService, 'list' | 'ensure' | 'run' | 'writeEnv'>
+): ToolDefinition {
+  return {
+    name: spec.name,
+    risk: spec.risk,
+    summarize: () => spec.description,
+    execute: async (args) =>
+      await runVaultToolCall(vault, spec.name, args, new AbortController().signal)
+  }
+}
+
 /**
  * Binds the exposed specs to real implementations. A spec with no registry
  * entry and no host implementation is dropped rather than listed: advertising a
@@ -249,19 +480,53 @@ export function createMcpHostToolset(deps: McpHostToolsetDeps): McpHostToolset {
     ['tuff_list_skills', buildListSkillsTool(deps)]
   ])
 
-  const available = MCP_HOST_TOOL_SPECS.filter((spec) =>
+  const vaultService = deps.secretVault
+  if (vaultService) {
+    for (const spec of MCP_HOST_TOOL_SPECS) {
+      if (spec.vaultOwned) {
+        hostOwned.set(spec.name, buildVaultToolDefinition(spec, vaultService))
+      }
+    }
+  }
+
+  const isSecretVaultEnabled = (): boolean => {
+    if (!vaultService) return false
+    if (deps.isSecretVaultEnabled) return deps.isSecretVaultEnabled() === true
+    return vaultService.isEnabled() === true
+  }
+
+  const boundSpecs = MCP_HOST_TOOL_SPECS.filter((spec) =>
     spec.hostOwned ? hostOwned.has(spec.name) : deps.registry.has(spec.name)
   )
 
   const byName = new Map<string, ToolDefinition>()
-  for (const spec of available) {
+  for (const spec of boundSpecs) {
     const definition = spec.hostOwned ? hostOwned.get(spec.name) : deps.registry.get(spec.name)
     if (definition) byName.set(spec.name, definition)
   }
 
   return {
-    specs: available,
-    resolve: (name) => byName.get(name) ?? null
+    get specs(): readonly McpHostToolSpec[] {
+      const vaultEnabled = isSecretVaultEnabled()
+      return boundSpecs.filter((spec) => !spec.vaultOwned || vaultEnabled)
+    },
+    resolve: (name) => {
+      if (VAULT_TOOL_NAMES.has(name) && !isSecretVaultEnabled()) {
+        return null
+      }
+      return byName.get(name) ?? null
+    },
+    isVaultTool: (name) => VAULT_TOOL_NAMES.has(name),
+    isSecretVaultEnabled,
+    executeVaultTool: async (name, args, signal) => {
+      if (!vaultService || !isSecretVaultEnabled()) {
+        return {
+          output: `${SecretVaultErrorCode.Disabled}: Secret Vault is disabled in Tuff settings.`,
+          isError: true
+        }
+      }
+      return await runVaultToolCall(vaultService, name, args, signal)
+    }
   }
 }
 

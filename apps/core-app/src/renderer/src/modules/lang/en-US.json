@@ -6240,6 +6240,7 @@
       },
       "storedSecretsNote": "{count} saved value ({names}). It is not shown here; saving with this field empty deletes it. | {count} saved values ({names}). They are not shown here; saving with this field empty deletes them.",
       "hostDesc": "Other AI clients on this machine can call Tuff's tools over a local address. This is an opt-in Beta capability and is off by default; every call still asks you first.",
+      "a2aHostDesc": "External personal agents (such as OpenClaw or Tuffer) can discover Tuff's Agent Card and delegate tasks over a local A2A address. This is an opt-in Beta capability and is off by default; every task still asks you first.",
       "readOnlyNote": "An agent's own configuration declares this server. Tuff only reads it and never changes that file; the switch affects Tuff alone."
     },
     "skillsPage": {
@@ -6380,6 +6381,59 @@
           "unknownTool": "This tool is no longer available.",
           "portInUse": "Another app is already using this port. Choose a different one.",
           "portNotPermitted": "Tuff is not allowed to use this port. Choose a different one.",
+          "startNotSaved": "{reason} (Switching it off could not be saved either, so Tuff will try again the next time it opens.)"
+        }
+      },
+      "a2aHost": {
+        "label": "Local A2A host",
+        "loading": "Reading…",
+        "loadFailed": "Could not read the state",
+        "loadFailedDesc": "Tuff does not know whether the local A2A host is listening. Click to retry.",
+        "enableTitle": "Let external personal agents delegate to Tuff",
+        "enableDesc": "Binds 127.0.0.1 only; external agents still need the Bearer token below and your confirmation.",
+        "startingDesc": "Switched on, but the port is not bound yet.",
+        "runningDesc": "Listening, with {count} skill published. | Listening, with {count} skills published.",
+        "errorDesc": "Could not start: {reason}",
+        "running": "Running",
+        "stopped": "Off",
+        "toggleFailed": "Failed to save the switch",
+        "agentCardTitle": "Agent Card URL",
+        "agentCardDesc": "Standard A2A discovery URL (/.well-known/agent-card.json); never exposes credentials.",
+        "agentCardCopied": "Agent Card URL copied",
+        "endpointTitle": "A2A RPC endpoint",
+        "endpointDesc": "JSON-RPC 2.0 and SSE endpoint for tasks/send and tasks/sendSubscribe.",
+        "endpointCopied": "Endpoint copied",
+        "portTitle": "Port",
+        "portDesc": "Changing it restarts the listener. 1024–65535.",
+        "portInvalid": "The port must be between 1024 and 65535",
+        "portFailed": "Failed to change the port",
+        "apply": "Apply",
+        "tokenTitle": "Bearer token",
+        "tokenDesc": "Stored only in Tuff's local encrypted store; rotating it retires the old token immediately.",
+        "reveal": "Reveal",
+        "hide": "Hide",
+        "rotate": "Rotate",
+        "tokenCopied": "Token copied",
+        "rotateFailed": "Failed to rotate the token",
+        "skillFailed": "Failed to save the skill switch",
+        "copy": "Copy",
+        "copyFailed": "Copy failed",
+        "risk": {
+          "read": "Read",
+          "write": "Write",
+          "execute": "Run"
+        },
+        "configTitle": "OpenClaw / Tuffer A2A client configuration",
+        "configDesc": "Paste this block into OpenClaw, Tuffer, or any standard A2A client.",
+        "configCopied": "Configuration copied",
+        "failures": {
+          "secureStoreUnavailable": "The local encrypted store is unavailable, so the Bearer token cannot be stored.",
+          "tokenNotStored": "The Bearer token could not be saved to the local encrypted store.",
+          "settingsNotSaved": "The change could not be saved, so the setting was left as it was.",
+          "unknownSkill": "This skill is no longer available.",
+          "portInUse": "Another app is already using this port. Choose a different one.",
+          "portNotPermitted": "Tuff is not allowed to use this port. Choose a different one.",
+          "listenFailed": "The local A2A listener could not be started.",
           "startNotSaved": "{reason} (Switching it off could not be saved either, so Tuff will try again the next time it opens.)"
         }
       },
@@ -8176,6 +8230,183 @@
       "herdrRuntime": {
         "title": "herdr-core persistent terminal & task runtime",
         "desc": "Enable GUI-first sidebar task cards and a multi-tab bottom terminal drawer powered by herdr-core with background persistence, detach/reattach, and remote machines. Falls back seamlessly to local PTY when unavailable."
+      },
+      "secretVault": {
+        "title": "Zero-Plaintext Secret Vault Broker",
+        "desc": "Enable Tuff's built-in Secret Vault broker for external MCP tools and `tuff vault` CLI with on-demand secure desktop prompts, blind command injection, `.gitignore`-guarded `.env` writes, and stream redaction. Never touches OS Keychain."
+      }
+    },
+    "secretVault": {
+      "title": "Secret Vault Broker",
+      "desc": "Manage logical secret keys and audit logs without exposing plaintext to models, MCP clients, or settings views. Encrypted locally with AES-256-GCM.",
+      "loadFailed": "Unable to load Secret Vault status",
+      "loadFailedDesc": "Could not reach the main-process Secret Vault service. Retry to reload.",
+      "neverUsed": "Never",
+      "killSwitch": {
+        "title": "Global Kill-Switch",
+        "desc": "Immediately blocks all MCP and CLI Vault requests, cancels pending prompts, clears leases, and zeroes in-memory secrets and master KEK.",
+        "active": "Active (blocked)",
+        "inactive": "Standby"
+      },
+      "masterLock": {
+        "title": "High-Sensitivity Master Passphrase",
+        "desc": "Required to wrap and unwrap `locked` tier secrets with scrypt KEK. Auto-locks on idle timeout, screen lock, or Kill-Switch.",
+        "locked": "Locked",
+        "unlocked": "Unlocked",
+        "placeholder": "Enter master passphrase (8+ chars)",
+        "unlock": "Unlock",
+        "lock": "Lock now"
+      },
+      "bridge": {
+        "title": "Local CLI Bridge (`tuff vault`)",
+        "desc": "Loopback-only authenticated endpoint (`127.0.0.1`) used by `tuff vault` CLI. Clear-all permanently deletes all stored entries and audit rows.",
+        "running": "Listening",
+        "stopped": "Stopped"
+      },
+      "entries": {
+        "title": "Registered Secret Keys",
+        "desc": "Shows logical key names and set/unset status only. Secret values are never displayed back.",
+        "empty": "No secret keys registered yet. Click Add key or trigger a JIT prompt from an agent."
+      },
+      "columns": {
+        "keyName": "Key Name",
+        "label": "Label",
+        "status": "Value",
+        "sensitivity": "Tier",
+        "policy": "Approval Policy",
+        "lastUsed": "Last Used",
+        "actions": "Actions"
+      },
+      "status": {
+        "set": "Set",
+        "unset": "Unset"
+      },
+      "sensitivity": {
+        "standard": "Standard",
+        "locked": "Locked (Master KEK)"
+      },
+      "policy": {
+        "alwaysAsk": "Always ask",
+        "touchId": "Touch ID",
+        "lease": "Time-limited lease",
+        "leaseWithTtl": "Lease ({seconds}s)"
+      },
+      "form": {
+        "keyName": "Logical Key Name",
+        "keyNamePlaceholder": "e.g. CF_API_TOKEN",
+        "label": "Label",
+        "labelPlaceholder": "Human-readable note",
+        "value": "Secret Value (masked)",
+        "valuePlaceholder": "Paste secret value (stored encrypted)",
+        "valueKeepPlaceholder": "Leave blank to keep existing secret",
+        "sensitivity": "Sensitivity Tier",
+        "policy": "Approval Policy",
+        "leaseTtl": "Lease TTL (60-1800s)"
+      },
+      "audit": {
+        "title": "Audit Log",
+        "desc": "Metadata-only record of every Vault access decision and fixed error code (zero secret values).",
+        "empty": "No Secret Vault audit events recorded yet.",
+        "columns": {
+          "time": "Time",
+          "caller": "Caller",
+          "action": "Action",
+          "keys": "Keys",
+          "decision": "Decision",
+          "result": "Result"
+        }
+      },
+      "pagination": {
+        "summary": "Page {page} of {totalPages} ({total} total)",
+        "prev": "Previous",
+        "next": "Next"
+      },
+      "actions": {
+        "retry": "Retry",
+        "refresh": "Refresh",
+        "addEntry": "Add key",
+        "edit": "Edit",
+        "delete": "Delete",
+        "save": "Save",
+        "cancel": "Cancel",
+        "clearAll": "Clear all vault data",
+        "confirmClearAll": "Confirm permanent delete"
+      },
+      "messages": {
+        "keyNameRequired": "Logical key name is required.",
+        "valueRequired": "A secret value is required for new entries.",
+        "saved": "Secret Vault entry saved.",
+        "saveFailed": "Failed to save Secret Vault entry.",
+        "deleted": "Secret Vault entry deleted.",
+        "deleteFailed": "Failed to delete Secret Vault entry.",
+        "killSwitchActivated": "Global Kill-Switch activated.",
+        "killSwitchDeactivated": "Global Kill-Switch deactivated.",
+        "killSwitchFailed": "Failed to update Global Kill-Switch.",
+        "passphraseRequired": "Enter a master passphrase first.",
+        "unlocked": "Master Vault unlocked.",
+        "unlockFailed": "Failed to unlock Master Vault.",
+        "locked": "Master Vault locked and KEK zeroed.",
+        "lockFailed": "Failed to lock Master Vault.",
+        "cleared": "All Secret Vault entries and audit logs were cleared.",
+        "clearFailed": "Failed to clear Secret Vault data."
+      }
+    },
+    "launcherImport": {
+      "title": "Launcher Migration & Import",
+      "desc": "Explicit, read-only import of quicklinks, custom web searches, snippets, and plugin compatibility reports from Alfred, Raycast, uTools, Rubick, and HapiGo. Secrets are stripped automatically before preview.",
+      "readOnlyTag": "Read-only",
+      "customPathPlaceholder": "Optional custom export file or directory",
+      "discover": {
+        "title": "Detect Installed Launchers",
+        "desc": "Nothing is scanned automatically at startup. Click Scan to check standard installation locations on this device.",
+        "action": "Scan installed launchers"
+      },
+      "sources": {
+        "alfred": "Alfred",
+        "raycast": "Raycast",
+        "utools": "uTools",
+        "rubick": "Rubick",
+        "hapigo": "HapiGo"
+      },
+      "status": {
+        "notScanned": "Not scanned",
+        "ready": "Detected",
+        "degraded": "Degraded",
+        "missing": "Not found"
+      },
+      "actions": {
+        "browse": "Browse...",
+        "preview": "Preview",
+        "selectAll": "Select all",
+        "clearSelection": "Clear",
+        "applySelected": "Import selected ({count})"
+      },
+      "preview": {
+        "title": "Import Preview · {source}",
+        "degradedHeading": "Degraded conditions:",
+        "empty": "No importable items were found in this source."
+      },
+      "stats": {
+        "quicklinks": "Quicklinks: {count}",
+        "webSearches": "Web searches: {count}",
+        "snippets": "Snippets: {count}",
+        "plugins": "Plugins: {count}",
+        "redacted": "Secrets scrubbed: {fields} fields, {skipped} skipped"
+      },
+      "itemKinds": {
+        "snippet": "snippet"
+      },
+      "result": {
+        "success": "Import completed",
+        "failed": "Import finished with errors",
+        "summary": "Quicklinks: {quicklinks}, Web searches: {webSearches}, Snippets: {snippets}, Plugins: {plugins}, Duplicates skipped: {duplicates}"
+      },
+      "messages": {
+        "discoverFailed": "Failed to scan installed launcher paths.",
+        "pickPathFailed": "Failed to open file or directory picker.",
+        "previewFailed": "Could not build import preview for the selected source.",
+        "applySuccess": "Selected launcher items imported into Tuff.",
+        "applyFailed": "Failed to apply selected launcher items."
       }
     },
     "herdrCore": {

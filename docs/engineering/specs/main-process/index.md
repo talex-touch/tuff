@@ -20,6 +20,14 @@ Electron main-process (apps/core-app/src/main) coding contracts.
   Tuff as an MCP server for external agents (shared gate, confirmation-surface
   visibility, per-argument remembered approvals, what is deliberately not
   published).
+- [a2a-protocol-contracts.md](a2a-protocol-contracts.md) — Tuff & Tuffer shared
+  A2A (Agent2Agent) protocol SDK (`packages/tuff-intelligence/src/a2a/`) and
+  CoreApp `a2a-host` local loopback server: off-by-default non-blocking startup,
+  host-only transport (`assertHostOwned`), `local-secret` encrypted Bearer token
+  (zero `safeStorage`/Keychain, zero plain JSON), Agent Card 4-protocol discovery
+  with zero credential leakage, shared `toolGatewayModule.requestConfirmation`
+  gate, `input-required` pause/resume semantics, and 256 KiB / 401 / state-machine
+  fail-closed bounds.
 
 - [voice-session-contracts.md](voice-session-contracts.md) — single main-owned dictation session, Rust audio boundary, active-target delivery, clipboard recovery, and plugin/renderer reuse.
 - [database-write-contracts.md](database-write-contracts.md) — single-writer-per-file
@@ -117,6 +125,23 @@ Electron main-process (apps/core-app/src/main) coding contracts.
   logical/canonical path handling, bounded settled file events, typed subtree
   invalidation, scoped high-water reconciliation, and awaited shutdown; records
   the remaining live-host evidence limits.
+- [secret-vault-contracts.md](secret-vault-contracts.md) — CoreApp Secret Vault
+  Broker Phase 1: three-tier encryption (`ephemeral` zeroed Buffer, `standard`
+  `local-secret` AES-256-GCM under `vault.<id>`, `locked` inner `scrypt` KEK;
+  zero OS Keychain / `safeStorage`), sliding-window `StreamSecretRedactor` before
+  64 KiB truncation, `spawn(..., { shell: false })` blind command execution,
+  workspace-contained `.gitignore`-guarded `.env` writer, on-demand isolated JIT
+  prompt window (`setContentProtection(true)`), global Kill-Switch, approval
+  isolation independent of `tool-gateway` `full` mode, authenticated loopback
+  bridge (`401`/`413`), four zero-plaintext MCP tools, and host-only transport
+  SDK.
+- [launcher-import-contracts.md](launcher-import-contracts.md) — opt-in
+  multi-launcher migration engine (Alfred / Raycast / uTools / Rubick / HapiGo):
+  zero startup disk scan, read-only `realpath` + `O_NOFOLLOW` containment with
+  10 MiB / 2,000-entry bounds, two-layer secret redaction, honest degraded codes
+  for encrypted stores and binary plists, deterministic `launcher:<source>:<hash>`
+  idempotency into real plugin targets, host-only typed transport SDK, and
+  Settings UI import panel.
 
 ## Quality Check
 

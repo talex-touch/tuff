@@ -4,6 +4,7 @@ import { watch } from 'vue'
 import { useLocalePreference } from '~/composables/useLocalePreference'
 
 import { ACTIVE_ROUTE_LOCALE_CHUNKS_STATE_KEY, ROUTE_LOCALE_CHUNK_REVISION_STATE_KEY, ensureRouteLocaleChunk } from '~/composables/useRouteLocaleChunks'
+import { normalizeNexusLocale } from '~/utils/locale'
 import { resolveAllRouteLocaleChunks } from '~/utils/route-locale-chunks'
 
 export type SupportedLocale = 'en' | 'zh'
@@ -62,18 +63,7 @@ function resolveLocaleQueueState(nuxtApp: object | null | undefined): LocaleQueu
 }
 
 export function normalizeLocale(value?: string | null): SupportedLocale | null {
-  if (!value || typeof value !== 'string')
-    return null
-
-  const normalized = value.trim().toLowerCase()
-  if (!normalized)
-    return null
-
-  if (normalized === 'zh' || normalized.startsWith('zh-') || normalized.startsWith('zh_'))
-    return 'zh'
-  if (normalized === 'en' || normalized.startsWith('en-') || normalized.startsWith('en_'))
-    return 'en'
-  return null
+  return normalizeNexusLocale(value)
 }
 
 function resolveBrowserLocale(): SupportedLocale {

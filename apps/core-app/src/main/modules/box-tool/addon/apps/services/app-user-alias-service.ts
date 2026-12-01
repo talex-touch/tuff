@@ -6,6 +6,10 @@ import { config as configSchema } from '../../../../../db/schema'
 import { resolveAppItemId } from '../app-index-metadata'
 import type { ScannedAppInfo } from '../app-types'
 import { normalizeStringList } from '../app-utils'
+import {
+  APP_INDEX_PERSISTENCE_LABELS,
+  type AppIndexPersistencePort
+} from './app-index-persistence-service'
 
 const log = getLogger('app-user-alias')
 
@@ -14,6 +18,7 @@ const USER_ALIASES_CONFIG_KEY = 'app_provider_user_aliases'
 
 export interface AppUserAliasServiceOptions {
   getDbUtils: () => DbUtils | null
+  setConfigValue?: AppIndexPersistencePort['setConfigValue']
   /**
    * Fires after a mutation has been persisted and adopted. The in-memory search catalog folds
    * these names into its exact-keyword set, so it has to hear about an edit without a rescan.
@@ -125,9 +130,17 @@ export class AppUserAliasService {
 
     try {
       const value = JSON.stringify(candidate)
+      if (this.options.setConfigValue) {
+        const persisted = await this.options.setConfigValue(USER_ALIASES_CONFIG_KEY, value, {
+          priority: 'interactive',
+          label: APP_INDEX_PERSISTENCE_LABELS.userAliasesPersist
+        })
+        if (!persisted) throw new Error('ALIAS_STORE_UNAVAILABLE')
+        return
+      }
       const db = dbUtils.getDb()
       await scheduleDbWrite(
-        'app-user-alias.persist',
+        APP_INDEX_PERSISTENCE_LABELS.userAliasesPersist,
         async () => {
           await db
             .insert(configSchema)

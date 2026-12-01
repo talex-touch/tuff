@@ -27,6 +27,7 @@ import StoreSearch from '~/components/store/StoreSearch.vue'
 import { useStoreCategories } from '~/composables/useStoreCategories'
 import { useStoreFormatters } from '~/composables/useStoreFormatters'
 import { useToast } from '~/composables/useToast'
+import { resolveNexusShortLocale } from '~/utils/locale'
 import { requestJson } from '~/utils/request'
 import { toLocalizedDocsPath } from '#shared/utils/docs-path'
 
@@ -59,7 +60,7 @@ definePageMeta({
 defineI18nRoute(false)
 
 const { t, locale } = useI18n()
-const docsDevLink = computed(() => toLocalizedDocsPath('/docs/dev', locale.value === 'zh' ? 'zh' : 'en'))
+const docsDevLink = computed(() => toLocalizedDocsPath('/docs/dev', resolveNexusShortLocale(locale.value)))
 const route = useRoute()
 const toast = useToast()
 const { user, status, isAuthenticated } = useAuthUser()

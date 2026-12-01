@@ -21,7 +21,8 @@ vi.mock('../ai/skill-local-sources', () => ({
   listEnabledLocalSkills: localSkills.list
 }))
 
-import { createMcpHostToolset } from './mcp-host-tools'
+import { createMcpHostToolset, MCP_HOST_TOOL_SPECS } from './mcp-host-tools'
+import { SecretVaultError, SecretVaultErrorCode } from '../secret-vault/types'
 
 function localSkill(overrides: Partial<LocalSkillEntry> = {}): LocalSkillEntry {
   return {
@@ -149,4 +150,161 @@ describe('tuff_list_skills rows', () => {
       expect(degraded).toHaveLength(4)
     }
   )
+})
+
+describe('Secret Vault zero-plaintext MCP tools', () => {
+  const VAULT_TOOLS = [
+    'tuff_vault_list',
+    'tuff_vault_ensure',
+    'tuff_vault_run',
+    'tuff_vault_write_env'
+  ]
+
+  function createStubVault(enabled: boolean) {
+    return {
+      isEnabled: vi.fn(() => enabled),
+      list: vi.fn(async () => ({
+        killSwitchActive: false,
+        locked: true,
+        entries: [
+          {
+            keyName: 'CF_API_TOKEN',
+            label: 'Cloudflare',
+            sensitivity: 'standard' as const,
+            approvalPolicy: 'always_ask' as const,
+            lastUsedAt: null
+          }
+        ]
+      })),
+      ensure: vi.fn(async () => ({
+        results: [{ keyName: 'CF_API_TOKEN', state: 'ready' as const }]
+      })),
+      run: vi.fn(async () => ({
+        exitCode: 0,
+        signal: null,
+        stdout: 'deployed [REDACTED]',
+        stderr: '',
+        redactedCount: 1,
+        truncated: false
+      })),
+      writeEnv: vi.fn(async () => ({
+        filePath: '/workspace/.env',
+        writtenKeys: ['CF_API_TOKEN'],
+        skippedKeys: []
+      }))
+    }
+  }
+
+  it('registers exact 4 zero-plaintext tools with defaultEnabled:false and exposes zero get_plaintext tools', () => {
+    const vaultSpecs = MCP_HOST_TOOL_SPECS.filter((spec) => spec.vaultOwned)
+    expect(vaultSpecs.map((s) => s.name)).toEqual(VAULT_TOOLS)
+    for (const spec of vaultSpecs) {
+      expect(spec.defaultEnabled).toBe(false)
+      expect(spec.hostOwned).toBe(true)
+    }
+    expect(
+      MCP_HOST_TOOL_SPECS.some((spec) => /plaintext|get_secret|export_secret/i.test(spec.name))
+    ).toBe(false)
+  })
+
+  it('hides all 4 vault tools and fails closed with VAULT_DISABLED when betaFeatures.secretVault is false', async () => {
+    const vault = createStubVault(false)
+    const toolset = createMcpHostToolset({
+      registry: new Map<string, ToolDefinition>(),
+      listImportedSkills: async () => [],
+      secretVault: vault,
+      isSecretVaultEnabled: () => false
+    })
+
+    for (const name of VAULT_TOOLS) {
+      expect(toolset.specs.some((spec) => spec.name === name)).toBe(false)
+      expect(toolset.resolve(name)).toBeNull()
+      expect(toolset.isVaultTool(name)).toBe(true)
+      const outcome = await toolset.executeVaultTool(name, {}, new AbortController().signal)
+      expect(outcome.isError).toBe(true)
+      expect(outcome.output).toContain(SecretVaultErrorCode.Disabled)
+    }
+    expect(vault.list).not.toHaveBeenCalled()
+  })
+
+  it('exposes and executes all 4 vault tools directly with AbortSignal when betaFeatures.secretVault is true', async () => {
+    const vault = createStubVault(true)
+    const toolset = createMcpHostToolset({
+      registry: new Map<string, ToolDefinition>(),
+      listImportedSkills: async () => [],
+      secretVault: vault,
+      isSecretVaultEnabled: () => true
+    })
+
+    for (const name of VAULT_TOOLS) {
+      expect(toolset.specs.some((spec) => spec.name === name)).toBe(true)
+      expect(toolset.resolve(name)).not.toBeNull()
+    }
+
+    const signal = new AbortController().signal
+    const listOut = await toolset.executeVaultTool('tuff_vault_list', {}, signal)
+    expect(listOut.isError).toBe(false)
+    expect(listOut.output).toContain('CF_API_TOKEN')
+    expect(vault.list).toHaveBeenCalledWith({ caller: 'mcp-host', signal })
+
+    const ensureOut = await toolset.executeVaultTool(
+      'tuff_vault_ensure',
+      { keys: [{ keyName: 'CF_API_TOKEN', reason: 'deploy' }] },
+      signal
+    )
+    expect(ensureOut.isError).toBe(false)
+    expect(ensureOut.output).toContain('ready')
+
+    const runOut = await toolset.executeVaultTool(
+      'tuff_vault_run',
+      {
+        argv: ['wrangler', 'deploy'],
+        cwd: '/workspace',
+        bindings: { CF_API_TOKEN: 'CF_API_TOKEN' },
+        reason: 'deploy'
+      },
+      signal
+    )
+    expect(runOut.isError).toBe(false)
+    expect(runOut.output).toContain('[REDACTED]')
+
+    const envOut = await toolset.executeVaultTool(
+      'tuff_vault_write_env',
+      {
+        filePath: '/workspace/.env',
+        workspaceRoot: '/workspace',
+        bindings: { CF_API_TOKEN: 'CF_API_TOKEN' },
+        reason: 'init env'
+      },
+      signal
+    )
+    expect(envOut.isError).toBe(false)
+    expect(envOut.output).toContain('writtenKeys')
+  })
+
+  it('projects Secret Vault rejections cleanly and never bypasses Vault gate even if caller assumes full mode', async () => {
+    const vault = createStubVault(true)
+    vault.run.mockRejectedValueOnce(
+      new SecretVaultError(SecretVaultErrorCode.UserDenied, 'User denied Vault access')
+    )
+    const toolset = createMcpHostToolset({
+      registry: new Map<string, ToolDefinition>(),
+      listImportedSkills: async () => [],
+      secretVault: vault,
+      isSecretVaultEnabled: () => true
+    })
+
+    const denied = await toolset.executeVaultTool(
+      'tuff_vault_run',
+      {
+        argv: ['node', '-v'],
+        cwd: '/workspace',
+        bindings: { CF_API_TOKEN: 'CF_API_TOKEN' },
+        reason: 'check'
+      },
+      new AbortController().signal
+    )
+    expect(denied.isError).toBe(true)
+    expect(denied.output).toContain(SecretVaultErrorCode.UserDenied)
+  })
 })

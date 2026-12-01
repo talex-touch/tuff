@@ -1,1 +1,20 @@
 export { type CreateOptions, runCreate } from './create'
+export {
+  assertLoopbackBridgeUrl,
+  buildVaultSkillMarkdown,
+  callVaultBridge,
+  parseBindingPair,
+  printVaultHelp,
+  resolveVaultBridgeConfig,
+  resolveVaultBridgeDescriptorPath,
+  runVaultCommand,
+  syncVaultSkill,
+  VAULT_SKILL_ID,
+  VAULT_SKILL_MARKER,
+  type VaultBridgeConfig,
+  type VaultCommandIo,
+  type VaultCommandOptions,
+  type VaultCommandResult,
+  type VaultSkillSyncResult,
+  type VaultSkillSyncTarget,
+} from './vault'

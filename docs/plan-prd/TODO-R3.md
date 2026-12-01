@@ -1,6 +1,6 @@
 # Tuff R3 Search / Indexing Runtime TODO
 
-> 更新时间：2026-11-27
+> 更新时间：2026-12-01
 > 范围：Roadmap R3 / Search Provider 与 Indexing Runtime。专题设计以 `03-features/search/INDEXING-RUNTIME-V1-PLAN.md` 为准；全局执行顺序服从 [`TODO.md`](./TODO.md)。
 
 ## 当前口径
@@ -44,8 +44,11 @@
 - **跨平台与 R3 内存实测（已合入 `origin/master`：PR `#2333` `9c75810aa`）**：
   - **R3（`#318`）分页对账 + SQLite 持久化内存基准**：新增真实 Node + 真实 libSQL 基准 `apps/core-app/scripts/file-reconcile-memory-benchmark.mjs`（`batch=500`、`page=64`、5% 增/改/删），实测 `25k` steady（`pages=411, peakRSS=202.8 MiB, peakHeap=56.1 MiB, retained=1.4 MiB`）、`25k@64MiB`（`peakRSS=180.1 MiB, peakHeap=54.7 MiB, retained=-0.7 MiB`）、`100k` steady（`pages=1641, peakRSS=241.5 MiB, peakHeap=89.1 MiB, retained=-1.7 MiB`）、`100k@128MiB`（`peakRSS=169.6 MiB, peakHeap=61.4 MiB, retained=-0.6 MiB`）与中途取消（`25k`, cancel@5k, `pages=0` 零破坏性删除），全数 `fds=1->1` / `parity=OK`，对账/持久化路径未发现无界分配缺陷。
   - 同批同步合入 `#350`（Windows PowerShell `DisplayName` / `${'$'}` 缺陷、`reg.exe query` 回退与类型化降级诊断，`app-provider.ts` 降至 `3,864` 行）、`#321`（R1 Windows/Linux 打包保留 `tuff_native_screenshot.node` 与 `tuff-native-ocr(.exe)`）与 `#213`（Ubuntu 24.04 FUSE3/AppArmor/`.deb` 冒烟），仍待 `v2.4.15-beta.15+` 发布包与真机验证。
+- **2026-12-01 R9 AppProvider 类型化持久化边界收敛（代码与密封 SQLite 回归落地）**：
+  - 新增 `AppIndexPersistencePort` / `SqliteAppIndexPersistenceService`（`apps/core-app/src/main/modules/box-tool/addon/apps/services/app-index-persistence-service.ts`），将 `AppProvider`、`AppManagedEntryService`、`AppUserAliasService` 与 `AppShortcutService` 的目录行、扩展属性、图标指针与配置写入收敛到主库单写者调度（`scheduleDbWrite`）与 `BEGIN IMMEDIATE` 原子事务边界，移除 `AppManagedEntryService` 事务外/无策略的 `dbUtils.addFileExtension(s)` 直写以及 `db/utils.ts` 回滚（`TUFF_DB_SEARCH_SPLIT_ENABLED=0`）时的无策略 `runWrite` 泄漏，并将 `SearchIndexService` 7 处写事务统一升为 `BEGIN IMMEDIATE`；`app-provider.ts` 降至 **3,570 代码行**（`.github/module-size-ratchet.json` 棘轮由 `3,868` 收紧至 **`3,570`**），`schedule([^)]*withSqliteRetry` 保持 0 命中。
+  - 新增密封真实 libSQL 回归 `app-index-persistence-service.test.ts`（6/6 通过，零 `sleep`、真实临时库文件）：覆盖 split-on vs split-off (`=0`) 全生命周期（add/update/managed-entry/icon-hydrate/icon-repair/delete/rebuild）一致性、事务中断回滚无孤儿行、真实双连接 `SQLITE_BUSY` 延迟重入队恢复不阻塞调度队列、`dbUtils` 回滚走 `dbWriteScheduler` 以及 60 轮重复写批次 FD 句柄增长有界（`<= +2`）。因本机 `pnpm core:dev` 运行中未启动 Electron，dev-launch harness、打包隔离复跑与真实 profile 验收继续保持开放。
 - **当前核心未闭环门禁（收敛剩余项）**：
-  1. `search-split:app-evidence` 3 阶段隔离实跑：`2026-11-23` 已在 `v2.4.15-beta.13`（`darwin/arm64`，`645e8a01a`）打包隔离路径完成 **62/62** 全通过（`bootstrap` 19/19、`split` 20/20、`rollback` 16/16、`parity` 7/7；同步 PR `#2273` `44daa9e97` 修复 `fd` 符号链接监听根，记录见 [`search-index-split-write-acceptance.md`](../engineering/reports/search-index-split-write-acceptance.md)），仅余 dev-launch 路径、非 macOS 打包路径与剩余 R9 AppProvider worker 迁移开放；
+  1. `search-split:app-evidence` 3 阶段隔离实跑：`2026-11-23` 已在 `v2.4.15-beta.13`（`darwin/arm64`，`645e8a01a`）打包隔离路径完成 **62/62** 全通过（`bootstrap` 19/19、`split` 20/20、`rollback` 16/16、`parity` 7/7；同步 PR `#2273` `44daa9e97` 修复 `fd` 符号链接监听根，记录见 [`search-index-split-write-acceptance.md`](../engineering/reports/search-index-split-write-acceptance.md)），`AppProvider` 类型化持久化端口与 `db/utils.ts` 回滚策略化已于 `2026-12-01` 落地并通过密封真实 SQLite 回归，余 dev-launch 路径、新包隔离复跑与非 macOS 打包路径验收开放；
   2. 真实 profile `search:index-migration:evidence-verify -- --strict`（含 `indexing-diagnostics-probe` cold-start `SIGABRT` 隔离修复或 attach-only 采证、`scan_progress` 迁移执行与自然 recent task Settings 截图）；
   3. Windows Everything CoreBox UI 采证：`2026-11-26` PR `#2319`（`6022abdce`）已在托管 `windows-2022` 通过 `Windows Everything Production Gate` **26/26**（run `45913177460` / job `140226109250`，含 Step 20–21 SDK UI 与 Step 22–24 降级 UI）；余将产物回填并纳入 `#308` 严格 Windows acceptance manifest 保持开放；
   4. Quicklinks persistent feed 与 Browser Bookmarks 真实平台/持久源证据；
