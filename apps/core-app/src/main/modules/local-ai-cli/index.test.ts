@@ -770,6 +770,7 @@ beforeEach(async () => {
   claudeOptions.length = 0
   settingsListeners.length = 0
   getMainConfigMock.mockReturnValue(appSettings())
+  saveMainConfigMock.mockReset()
   subscribeMainConfigMock.mockReset()
   subscribeMainConfigMock.mockImplementation(
     (_key: string, listener: (settings: unknown) => void) => {
@@ -3292,5 +3293,96 @@ describe('localAiCli generic ACP providers', () => {
 
     expect(stream.chunks.some((c) => c.type === 'complete')).toBe(false)
     expect(stream.chunks.at(-1)).toEqual({ type: 'cancelled', callId: expect.any(String) })
+  })
+
+  it('stamps enabledSource=user only on providers toggled in Settings and providerPreferenceVersion on master opt-in', async () => {
+    let currentSettings = {
+      localAiCli: {
+        enabled: false,
+        defaultProvider: null,
+        terminalFontFamily: '',
+        providers: Object.fromEntries(
+          LOCAL_AI_CLI_PROVIDER_IDS.map((id) => [id, { enabled: false, executableOverride: '' }])
+        )
+      }
+    } as Record<string, unknown>
+
+    getMainConfigMock.mockImplementation(() => currentSettings)
+    saveMainConfigMock.mockImplementation((_key: string, next: Record<string, unknown>) => {
+      currentSettings = next
+    })
+
+    const { transport } = await initModule()
+
+    type LocalAiCliDraft = {
+      localAiCli: {
+        enabled: boolean
+        providers: Record<
+          string,
+          { enabled: boolean; executableOverride: string; enabledSource?: string }
+        >
+        providerPreferenceVersion?: number
+      }
+    }
+
+    const emitSettings = (mutator: (draft: LocalAiCliDraft) => void) => {
+      const next = structuredClone(currentSettings) as LocalAiCliDraft
+      mutator(next)
+      currentSettings = next
+      for (const listener of [...settingsListeners]) listener(next)
+    }
+
+    // Enabling master switch stamps providerPreferenceVersion without marking untouched false providers.
+    emitSettings((draft) => {
+      draft.localAiCli.enabled = true
+    })
+    await invokeHandler(
+      transport,
+      LocalAiCliEvents.status.get.toEventName(),
+      { detail: true },
+      { plugin: null, sender: { id: 11 } }
+    )
+    const afterMaster = (
+      currentSettings as {
+        localAiCli: {
+          providerPreferenceVersion?: number
+          providers: Record<string, { enabled: boolean; enabledSource?: string }>
+        }
+      }
+    ).localAiCli
+    expect(afterMaster.providerPreferenceVersion).toBe(1)
+    expect(afterMaster.providers.claude.enabledSource).toBeUndefined()
+    expect(afterMaster.providers.codex.enabledSource).toBeUndefined()
+
+    // Toggling Codex ON then OFF marks ONLY Codex with enabledSource='user'.
+    emitSettings((draft) => {
+      draft.localAiCli.providers.codex.enabled = true
+    })
+    await invokeHandler(
+      transport,
+      LocalAiCliEvents.status.get.toEventName(),
+      { detail: true },
+      { plugin: null, sender: { id: 11 } }
+    )
+    emitSettings((draft) => {
+      draft.localAiCli.providers.codex.enabled = false
+      delete draft.localAiCli.providers.codex.enabledSource
+    })
+    await invokeHandler(
+      transport,
+      LocalAiCliEvents.status.get.toEventName(),
+      { detail: true },
+      { plugin: null, sender: { id: 11 } }
+    )
+
+    const afterToggle = (
+      currentSettings as {
+        localAiCli: {
+          providers: Record<string, { enabled: boolean; enabledSource?: string }>
+        }
+      }
+    ).localAiCli
+    expect(afterToggle.providers.codex).toMatchObject({ enabled: false, enabledSource: 'user' })
+    expect(afterToggle.providers.claude.enabledSource).toBeUndefined()
   })
 })

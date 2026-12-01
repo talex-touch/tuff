@@ -443,7 +443,7 @@ const _appSettingOriginData = {
       'kiro': { enabled: false, executableOverride: '' },
       'cursor': { enabled: false, executableOverride: '' },
     },
-  },
+  } as LocalAiCliSetting,
   herdrCore: {
     autoStart: true,
     socketPath: '',
@@ -855,16 +855,49 @@ export type AppSetting = typeof _appSettingOriginData & {
   [key: string]: any
 }
 
+/**
+ * Current reconciliation version for `localAiCli.providers` provenance.
+ *
+ * Pre-version configs persisted `enabled: false` for every untouched provider alongside
+ * `localAiCli.enabled: true`. Once reconciled (or when newly opted in), `providerPreferenceVersion`
+ * is stamped so legacy default-false healing runs at most once and never overrides a subsequent
+ * explicit user disable.
+ */
+export const LOCAL_AI_CLI_PROVIDER_PREFERENCE_VERSION = 1
+
+/**
+ * Who last set `localAiCli.providers[id].enabled`.
+ *
+ * `'user'` means the user explicitly toggled that provider (in Settings or the Home scheduler).
+ * Absent means the entry is still on its schema default (`false`) and must not disable an
+ * installed external CLI profile during startup sync.
+ */
+export type LocalAiCliProviderEnabledSource = 'user'
+
 export interface LocalAiCliProviderSetting {
   enabled: boolean
   executableOverride: string
+  enabledSource?: LocalAiCliProviderEnabledSource
 }
 
 export interface LocalAiCliSetting {
   enabled: boolean
   defaultProvider: LocalAiCliProviderId | null
   terminalFontFamily: string
+  providerPreferenceVersion?: number
   providers: Record<LocalAiCliProviderId, LocalAiCliProviderSetting>
+}
+
+/**
+ * Whether a provider setting represents an explicit user choice (`enabled: true`, or an explicit
+ * toggle marked with `enabledSource: 'user'`) rather than an untouched default `false`.
+ */
+export function isExplicitLocalAiCliProviderPreference(
+  provider: Pick<LocalAiCliProviderSetting, 'enabled' | 'enabledSource'> | undefined,
+): boolean {
+  if (!provider)
+    return false
+  return provider.enabled === true || provider.enabledSource === 'user'
 }
 
 export function normalizeLocalAiCliSetting(
@@ -880,6 +913,12 @@ export function normalizeLocalAiCliSetting(
         ? sourceProviders[providerId]
         : {}
       const providerFallback = fallback.providers[providerId]
+      const enabledSource: LocalAiCliProviderEnabledSource | undefined =
+        candidate.enabledSource === 'user'
+          ? 'user'
+          : candidate.enabledSource === undefined && providerFallback.enabledSource === 'user'
+            ? 'user'
+            : undefined
       return [
         providerId,
         {
@@ -891,6 +930,7 @@ export function normalizeLocalAiCliSetting(
             typeof candidate.executableOverride === 'string'
               ? candidate.executableOverride.trim()
               : providerFallback.executableOverride,
+          ...(enabledSource ? { enabledSource } : {}),
         },
       ]
     }),
@@ -902,6 +942,13 @@ export function normalizeLocalAiCliSetting(
       ? (source.defaultProvider as LocalAiCliProviderId)
       : fallback.defaultProvider
 
+  const providerPreferenceVersion =
+    typeof source.providerPreferenceVersion === 'number'
+    && Number.isInteger(source.providerPreferenceVersion)
+    && source.providerPreferenceVersion >= 1
+      ? source.providerPreferenceVersion
+      : fallback.providerPreferenceVersion
+
   return {
     enabled: typeof source.enabled === 'boolean' ? source.enabled : fallback.enabled,
     defaultProvider,
@@ -909,6 +956,7 @@ export function normalizeLocalAiCliSetting(
       typeof source.terminalFontFamily === 'string'
         ? source.terminalFontFamily
         : fallback.terminalFontFamily,
+    ...(providerPreferenceVersion !== undefined ? { providerPreferenceVersion } : {}),
     providers,
   }
 }

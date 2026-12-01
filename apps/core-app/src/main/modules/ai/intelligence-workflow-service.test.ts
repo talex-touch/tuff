@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { WorkflowDefinition, WorkflowRunRecord } from '@talex-touch/tuff-intelligence'
+import { dbWriteScheduler } from '../../db/db-write-scheduler'
+import { databaseModule } from '../database'
 import { IntelligenceWorkflowService } from './intelligence-workflow-service'
 
 vi.mock('../database', () => ({
@@ -675,5 +677,110 @@ describe('IntelligenceWorkflowService workflow normalization', () => {
         }
       ])
     ).toThrow('Unsupported workflow step kind: capability')
+  })
+})
+
+describe('IntelligenceWorkflowService scheduled DB write contracts', () => {
+  function createMockDb(options: { failFirstTransactionBusy?: boolean } = {}) {
+    let transactionCalls = 0
+    const executedSql: string[] = []
+    const tx = {
+      insert: () => ({
+        values: () => {
+          const result = Promise.resolve(undefined)
+          return Object.assign(result, {
+            onConflictDoUpdate: async () => undefined
+          })
+        }
+      }),
+      delete: () => ({
+        where: async () => undefined
+      })
+    }
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [],
+            orderBy: async () => []
+          }),
+          orderBy: async () => []
+        })
+      }),
+      delete: () => ({
+        where: async () => undefined
+      }),
+      transaction: vi.fn(async (operation: (transaction: typeof tx) => Promise<void>) => {
+        transactionCalls += 1
+        if (options.failFirstTransactionBusy && transactionCalls === 1) {
+          throw Object.assign(new Error('SQLITE_BUSY: database is locked'), {
+            code: 'SQLITE_BUSY'
+          })
+        }
+        await operation(tx)
+      })
+    }
+    const client = {
+      execute: vi.fn(async (statement: string) => {
+        executedSql.push(statement)
+        return { rows: [] }
+      })
+    }
+    return { db, client, executedSql }
+  }
+
+  it('routes ensureTables, saveWorkflow, deleteWorkflow, and persistRun through scheduleDbWrite and recovers from startup SQLITE_BUSY', async () => {
+    const { db, client, executedSql } = createMockDb({ failFirstTransactionBusy: true })
+    vi.mocked(databaseModule.getClient).mockReturnValue(client as never)
+    vi.mocked(databaseModule.getDb).mockReturnValue(db as never)
+    const scheduleSpy = vi.spyOn(dbWriteScheduler, 'schedule')
+
+    try {
+      const service = new IntelligenceWorkflowService()
+
+      await service.initialize()
+
+      // First builtin save hit SQLITE_BUSY once and retried cleanly through DbWriteScheduler.
+      expect(executedSql.length).toBeGreaterThanOrEqual(4)
+      expect(db.transaction).toHaveBeenCalledTimes(4)
+      expect(scheduleSpy).toHaveBeenCalledWith(
+        'intelligence.workflow.ensure-tables',
+        expect.any(Function),
+        expect.objectContaining({ priority: 'critical' })
+      )
+      expect(scheduleSpy).toHaveBeenCalledWith(
+        'intelligence.workflow.save',
+        expect.any(Function),
+        expect.objectContaining({ priority: 'critical' })
+      )
+
+      await service.deleteWorkflow('user-workflow-1')
+      expect(scheduleSpy).toHaveBeenCalledWith(
+        'intelligence.workflow.delete',
+        expect.any(Function),
+        undefined
+      )
+
+      await service.persistRun({
+        id: 'run-scheduled-1',
+        workflowId: 'user-workflow-1',
+        workflowName: 'User Workflow',
+        status: 'completed',
+        triggerType: 'manual',
+        inputs: {},
+        outputs: {},
+        steps: [],
+        startedAt: 1,
+        completedAt: 2,
+        metadata: {}
+      })
+      expect(scheduleSpy).toHaveBeenCalledWith(
+        'intelligence.workflow.run.persist',
+        expect.any(Function),
+        undefined
+      )
+    } finally {
+      scheduleSpy.mockRestore()
+    }
   })
 })
