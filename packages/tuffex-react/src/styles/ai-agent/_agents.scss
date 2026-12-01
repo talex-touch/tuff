@@ -1,0 +1,119 @@
+.tx-agent-item {
+  --tx-card-item-padding: 0.75rem 0.75rem;
+  --tx-card-item-radius: 12px;
+  --tx-card-item-gap: 0.75rem;
+}
+
+.tx-agent-item__icon {
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--tx-fill-color-light, #f5f7fa);
+  color: var(--tx-text-color-secondary, #909399);
+  flex-shrink: 0;
+}
+
+.tx-agent-item.tx-agent-item--selected .tx-agent-item__icon {
+  color: var(--tx-text-color-primary, #303133);
+}
+
+.tx-agent-item__name {
+  display: inline-block;
+  font-size: 13px;
+  font-weight: var(--tx-font-weight-semibold, 600);
+  color: var(--tx-text-color-primary, #111827);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tx-agent-item__desc {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--tx-text-color-secondary, #6b7280);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tx-agent-item__badge.tx-tag {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.tx-agents-list {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+}
+
+.tx-agents-list__group {
+  margin-bottom: 12px;
+}
+
+.tx-agents-list__group:last-child {
+  margin-bottom: 0;
+}
+
+.tx-agents-list__group-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 6px;
+  font-size: 11px;
+  font-weight: var(--tx-font-weight-bold, 700);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--tx-text-color-secondary, #6b7280);
+}
+
+.tx-agents-list__group-badge {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: var(--tx-font-weight-bold, 700);
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--tx-border-color-lighter, #e5e7eb);
+  background: var(--tx-fill-color-blank, #fff);
+}
+
+.tx-agents-list__items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tx-agents-list__loading {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tx-agents-list__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  border-radius: 14px;
+  border: 1px solid var(--tx-border-color-lighter, #e5e7eb);
+  background: var(--tx-fill-color-lighter, #fafafa);
+  color: var(--tx-text-color-secondary, #6b7280);
+}
+
+.tx-agents-list__empty-glyph {
+  width: 32px;
+  height: 32px;
+  fill: currentColor;
+  opacity: 0.35;
+}
+
+.tx-agents-list__empty-text {
+  margin-top: 8px;
+  font-size: 13px;
+  opacity: 0.85;
+}
