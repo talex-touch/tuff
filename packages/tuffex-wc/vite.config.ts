@@ -137,6 +137,7 @@ const TUFFEX_WC_PRO_CHUNKS: ReadonlyArray<readonly [string, ReadonlySet<string>]
     'card-spread',
     'carousel-3d',
     'corner-overlay',
+    'data-mosaic',
     'flip-book',
     'fold-page',
     'fusion',

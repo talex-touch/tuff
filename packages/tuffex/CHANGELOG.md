@@ -1,5 +1,15 @@
 # TouchX UI 更新日志
 
+## [0.9.11] - 2026-12-01
+
+### 📦 组件变动 (Components)
+
+- **新增组件**: `data-mosaic`
+
+### ✨ 组件增强
+
+- 新增 `TxDataMosaic`（`@talex-touch/tuffex/pro`）：原创数据马赛克，把动态场量化成圆角方格矩阵。方格的数值决定显示的 0–100 数字、超过 `threshold` 后的淡入程度以及配合 `shrink` 时的大小，颜色取自色带或图像本身；数字只画在 14 px 及以上的方格上，`digits` 可改为顺时针转 90° 或隐藏。内置 `fluid` / `globe` / `bloom` 三种动态场，也可采样自定义 `field` 函数、`src` 图片或逐帧重读的 `media`（canvas、video、image），优先级依次是 `media`、`src`、`field`、`source`。`layout="adaptive"` 合并平坦的 2×2 区域、把陡峭的格子拆成四份；`accents` 在内置场追踪的点上钉最多 8 个标记格；`cycle` 控制生长、停留、收缩的循环。`split` 配合 `v-model:split` 提供原图与马赛克的对比分隔条，支持拖动以及方向键（1%）、Page Up / Page Down（10%）、Home 与 End。舞台分跟随宿主主题的 `adaptive` 与近黑的 `obsidian`；离开视口、标签页隐藏或被 KeepAlive 停用时停止绘制，开启减少动态效果时只画一帧完全长成的静止画面。
+
 ## [0.9.10] - 2026-11-30
 
 ### 📦 组件变动 (Components)

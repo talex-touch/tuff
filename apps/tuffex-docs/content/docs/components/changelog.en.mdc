@@ -13,11 +13,21 @@ verified: false
 
 | Item | Value |
 |------|-------|
-| Source version | **0.9.10** |
-| Release version | **0.9.10** (latest npm release) |
-| Component modules | **199**: Base 99 · Pro 63 · AI 37 |
+| Source version | **0.9.11** |
+| Release version | **0.9.11** (latest npm release) |
+| Component modules | **200**: Base 99 · Pro 64 · AI 37 |
 
 ## Release History
+
+### Version 0.9.11 (2026-12-01)
+
+Add the original data mosaic `TxDataMosaic`, which quantises an animated field into rounded tiles that show their values.
+
+- **New components (1)**: [data-mosaic](/en/data-mosaic)
+- **Key features**:
+  - **Data mosaic (`TxDataMosaic`)**: a tile's value sets its 0–100 label, its fade above `threshold` and, with `shrink`, its size; colour comes from a ramp or from the image itself. It samples the built-in `fluid` / `globe` / `bloom` fields, a `field` function, an `src` image or live `media`.
+  - **Adaptive layout and comparison divider**: `layout="adaptive"` merges flat 2×2 runs and splits steep cells into quarters; `split` with `v-model:split` adds a divider that follows drags and the arrow, Page Up / Page Down, Home and End keys.
+  - **Stages and motion**: `adaptive` follows the host theme and `obsidian` keeps a near-black stage; drawing stops offscreen, in hidden tabs and under a deactivated KeepAlive, and reduced motion draws one still, fully grown frame.
 
 ### Version 0.9.10 (2026-11-30)
 
@@ -335,6 +345,7 @@ Introduction versions and installation barrels for all 192 component modules. Do
 | [`context-menu`](/en/context-menu) | base | 0.3.4 |
 | [`conversation-stream`](/en/conversation-stream) | ai | 0.3.9 |
 | [`corner-overlay`](/en/corner-overlay) | pro | 0.3.4 |
+| [`data-mosaic`](/en/data-mosaic) | pro | 0.9.11 |
 | [`data-table`](/en/data-table) | base | 0.3.4 |
 | [`date-picker`](/en/date-picker) | base | 0.3.4 |
 | [`descriptions`](/en/descriptions) | base | 0.6.3 |

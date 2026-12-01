@@ -336,7 +336,12 @@ const LIMITS = {
   // BEM rules after slimming 1.5 KiB by dropping scoped data-v attributes; 0 repeated rules,
   // zero impact on button/form/admin/chat page budgets). Measured 1039.3 KiB. Actuals plus
   // minimal headroom, growth from here fails.
-  fullCssBytes: 1041 * 1024,
+  // 1041 -> 1043 on 2026-12-01: adds TxDataMosaic, whose `data-mosaic/style.css` (1,739 B) is a
+  // new sheet. The full entry is 1,067,676 B; less that sheet it is 1,065,937 B, 47 B under the
+  // old line. Checked for inlining: every rule sits on `.tx-data-mosaic*`, and the tiles are drawn
+  // on a canvas, so the sheet only styles the stage, the slot overlay and the split divider.
+  // Actuals plus minimal headroom, growth from here fails.
+  fullCssBytes: 1043 * 1024,
   // 96 -> 56 on 2026-09-12: the largest stylesheet was `stream-markdown` at
   // 103.3 KiB carrying a duplicated copy of the markdown sheet; at 50.1 KiB it
   // is back under, and the next largest is `markdown-view` at 40.8. Actuals plus

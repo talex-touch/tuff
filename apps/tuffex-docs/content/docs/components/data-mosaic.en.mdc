@@ -1,0 +1,171 @@
+---
+title: "DataMosaic"
+description: "An animated field quantised into rounded tiles that show their values."
+category: MotionCharts
+status: beta
+since: 0.9.11
+tags: [motion, canvas, data, mosaic, heatmap]
+syncStatus: reviewed
+verified: false
+---
+
+## Usage
+
+### Sources
+`source` picks a built-in field, `field` samples your own function of `(x, y, t)`, and `accents` pins marker tiles to the points a built-in source tracks.
+:::TuffDemoWrapper{demo="DataMosaicQuartetDemo" code-lang="vue"}
+---
+code: |
+  <script setup lang="ts">
+  import type { DataMosaicField } from '@talex-touch/tuffex/data-mosaic'
+
+  const ripple: DataMosaicField = (x, y, t) =>
+    0.5 + 0.5 * Math.sin(14 * Math.hypot(x - 0.5, y - 0.5) - 1.4 * t)
+  </script>
+
+  <template>
+    <TxDataMosaic source="fluid" stage="obsidian" layout="adaptive" />
+    <TxDataMosaic source="globe" :cell="16" :accents="3" />
+    <TxDataMosaic source="bloom" :cell="16" :shrink="0.75" :threshold="0.05" />
+    <TxDataMosaic :field="ripple" palette="amber" :cell="18" />
+  </template>
+---
+:::
+
+### Playground
+`layout="adaptive"` merges flat 2×2 runs into larger tiles and splits steep edges into quarters, and `shrink` turns low values into dots.
+:::TuffDemoWrapper{demo="DataMosaicPlaygroundDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxDataMosaic
+      ref="mosaic"
+      source="bloom"
+      layout="adaptive"
+      digits="vertical"
+      :cell="24"
+      :shrink="0.5"
+      :accents="2"
+      aspect-ratio="16 / 10"
+    />
+    <TxButton @click="mosaic?.replay()">Replay</TxButton>
+  </template>
+---
+:::
+
+### Comparison
+With `split`, the source shows unquantised left of a divider that drags or moves with the arrow keys; `media` re-reads a canvas, video or image every frame.
+:::TuffDemoWrapper{demo="DataMosaicSplitDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxDataMosaic
+      v-model:split="split"
+      :media="planet"
+      stage="obsidian"
+      :cell="16"
+      :threshold="0.1"
+    >
+      <span class="tag">Source</span>
+      <span class="tag">Mosaic</span>
+    </TxDataMosaic>
+  </template>
+---
+:::
+
+### Best Practices
+
+- Keep `cell` minus `gap` at 14 px or more where the numbers matter; smaller tiles drop their digits.
+- Use `layout="adaptive"` on smooth fields, where flat areas merge into larger tiles.
+- Raise `threshold` to drop a dark or empty background, so only the subject is tiled.
+- Serve `src` images from the same origin or with CORS headers; otherwise their pixels can't be read and no tiles are drawn.
+- Define a `field` function once in the script, not inline in the template; a new function on every render rebuilds the sampler.
+
+## API Reference
+
+### Props
+
+| Prop | Type | Default | Description |
+|------|------|---------|------|
+| `source` | `'fluid' \| 'globe' \| 'bloom'` | `fluid` | Built-in field: a drifting cloud, a turning globe, or a swaying flowering branch. |
+| `src` | `string` | - | Image URL, sampled once it loads; cross-origin images need CORS headers. |
+| `media` | `CanvasImageSource \| null` | - | Canvas, video or image sampled again every frame; takes priority over `src`. |
+| `field` | `DataMosaicField` | - | Your own field: `(x, y, t) => number`, with `x` and `y` from 0 to 1 and `t` in seconds. Return 0–1; a negative number or `NaN` leaves the cell empty. |
+| `palette` | `'aurora' \| 'iris' \| 'violet' \| 'amber' \| 'source' \| string[]` | by source | A ramp, `source` for each tile's own image colour, or two or more CSS colours from low to high. Defaults to `aurora`, `violet` for `globe`, `iris` for `bloom` and `source` for images. |
+| `stage` | `'adaptive' \| 'obsidian'` | `adaptive` | `adaptive` follows the light or dark theme; `obsidian` keeps a near-black stage. |
+| `cell` | `number` | `22` | Distance between tile centres in px, 8–96. |
+| `gap` | `number` | `2` | Gap between tiles in px, up to a third of `cell`. |
+| `tileRadius` | `number` | `2.5` | Tile corner radius in px. |
+| `digits` | `'horizontal' \| 'vertical' \| 'none'` | `horizontal` | Value labels upright, turned a quarter clockwise, or hidden; shown on tiles 14 px and larger. |
+| `layout` | `'grid' \| 'adaptive'` | `grid` | `grid` keeps one tile size; `adaptive` merges flat 2×2 runs and splits steep cells into quarters. |
+| `shrink` | `number` | `0` | How far low-value tiles shrink toward a dot, 0–1. |
+| `threshold` | `number` | `0.04` | Values below it leave the cell empty, 0–1. |
+| `accents` | `number` | `0` | Marker tiles pinned to points a built-in source tracks, up to 8 (`fluid` has 4, `globe` 8, `bloom` 5). The first takes the accent colour and shows its value; the rest take the ink colour and show 100. |
+| `split` | `number` | - | Divider position, 0–1; left of it the source shows unquantised. Unset hides the divider; use `v-model:split` to follow drags. |
+| `intro` | `boolean` | `true` | Grows the tiles in from the centre the first time the mosaic is on screen. |
+| `cycle` | `number` | `0` | Seconds per grow, hold and shrink cycle, at least 3.8; `0` holds the mosaic once grown. |
+| `speed` | `number` | `1` | Field motion speed, 0–4. |
+| `animated` | `boolean` | `true` | Animates the field; reduced motion still holds it. |
+| `paused` | `boolean` | `false` | Holds the current frame. |
+| `fps` | `number` | `30` | Redraws per second at most, 8–60. |
+| `aspectRatio` | `string \| number` | - | CSS `aspect-ratio` of the stage. |
+| `radius` | `number \| string` | `20` | Stage corner radius, in px or a CSS length. |
+| `ariaLabel` | `string` | `labels.stage` | Accessible description of the canvas. |
+| `labels` | `Partial<DataMosaicLabels>` | English defaults | Accessible names: `stage` for the canvas, `split` for the divider. |
+
+### Events
+
+| Event | Payload | Description |
+| --- | --- | --- |
+| `update:split` | `number` | The divider moved by drag or keyboard, 0–1. |
+
+### Slots
+
+| Slot | Description |
+| --- | --- |
+| `default` | Content layered above the canvas, such as captions or a legend. |
+
+### Exposed Methods
+
+| Method | Description |
+| --- | --- |
+| `replay()` | Restarts the clock, so the intro plays again. |
+| `rebuild()` | Reads the colours again, re-reads the image, measures the stage and redraws. |
+| `count` | Tiles drawn in the latest frame, read-only. |
+
+### CSS Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `--tx-data-mosaic-radius` | `20px` | Stage corner radius, written from `radius`. |
+| `--tx-data-mosaic-bg` | `--tx-bg-color-overlay` | Stage fill under `adaptive`. |
+| `--tx-data-mosaic-border` | `--tx-border-color` | Inset ring under `adaptive`. |
+| `--tx-data-mosaic-obsidian-bg` | `#040506` | Stage fill under `obsidian`. |
+| `--tx-data-mosaic-obsidian-fg` | `#f5f6fa` | Slot text colour under `obsidian`. |
+| `--tx-data-mosaic-accent` | `--tx-color-warning` | Fill of the first marker tile. |
+| `--tx-data-mosaic-ink` | `--tx-text-color-primary` | Fill of the other marker tiles; `#f5f6fa` under `obsidian`. |
+| `--tx-data-mosaic-divider` | `#fff` | Divider line and handle. |
+| `--tx-data-mosaic-divider-ring` | `#000` | Divider outline and shadow. |
+
+## Overview
+
+- Sampling takes `media` first, then `src`, `field` and `source`; `data-source` on the root names the one in use.
+- A tile's value sets its number, its fade above `threshold` and, with `shrink`, its size; its colour comes from the ramp, or from the image itself.
+- The divider is a slider: arrow keys move it 1%, Page Up and Page Down 10%, Home and End to either edge; a drag takes the primary button of any pointer.
+- The canvas is `role="img"` named by `ariaLabel`; the numbers are drawn, not text, so describe what the field shows.
+- Drawing stops offscreen, in hidden tabs and while a KeepAlive parent has it deactivated; reduced motion and `animated: false` draw one still, fully grown frame.
+- Accent, ink and font are read on mount, on a theme or `stage` change and on `rebuild()`; a failure warns once, then skips the bad colour or leaves the mosaic empty.
+
+## Technologies
+
+- Canvas 2D over typed arrays reused from frame to frame; the numbers 0–100 come from a sprite atlas, redrawn once web fonts load.
+- `adaptive` merges 2×2 runs within 0.07 of each other and splits cells whose neighbours differ by more than 0.2; the intro grows tiles over 1.8 s, and a cycle shrinks them over 1.1 s, then leaves the stage empty for 0.4 s.
+- Built-in fields are layered gradient and value noise over a fixed permutation, so every run draws the same field. The globe's land is Natural Earth 1:110m (public domain), via world-atlas 2.0.2 (ISC), rasterised to 144 × 72 cells of 2.5°.
+- Source: `packages/tuffex/packages/components/src/data-mosaic/`.
+
+<TuffDocSourceLink />
+
+## Related components
+
+- [DitherChart](/en/dither-chart): pixel and ordered-dither data visualizations.
+- [PixelField](/en/pixel-field): interactive square-pixel particle stage.

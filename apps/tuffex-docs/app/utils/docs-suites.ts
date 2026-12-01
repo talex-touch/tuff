@@ -186,6 +186,7 @@ export const STATIC_COMPONENT_SUITE_MAP: Record<string, DocsSuiteKey> = {
   '/conversation-stream': 'ai',
   '/corner-overlay': 'pro',
   '/custom-chart': 'data',
+  '/data-mosaic': 'motion',
   '/data-suite': 'data',
   '/data-table': 'base',
   '/date-picker': 'base',

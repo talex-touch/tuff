@@ -66,7 +66,7 @@ describe('compat-registry Single Source of Truth', () => {
   const aiIds = new Set(extractExportedModules(resolve(tuffexSrcRoot, 'ai/index.ts'), '../'))
 
   it('covers every single module exported by packages/tuffex/packages/components/src/components.ts with zero drift', () => {
-    expect(componentIds).toHaveLength(199)
+    expect(componentIds).toHaveLength(200)
     expect(COMPAT_REGISTRY).toHaveLength(componentIds.length)
     expect(COMPAT_MAP.size).toBe(componentIds.length)
 
@@ -80,7 +80,7 @@ describe('compat-registry Single Source of Truth', () => {
 
   it('matches TuffEx base/pro/ai suite taxonomy exactly', () => {
     expect(baseIds.size).toBe(99)
-    expect(proIds.size).toBe(63)
+    expect(proIds.size).toBe(64)
     expect(aiIds.size).toBe(37)
 
     for (const entry of COMPAT_REGISTRY) {
@@ -139,7 +139,7 @@ describe('compat-registry Single Source of Truth', () => {
     }
 
     const proEntries = getCompatByCategory('pro')
-    expect(proEntries).toHaveLength(63)
+    expect(proEntries).toHaveLength(64)
     for (const entry of proEntries) {
       expect(entry.react, `react for ${entry.id}`).toBe(PRO_REACT_READY_IDS.includes(entry.id) ? 'ready' : 'planned')
       expect(entry.wc, `wc ready for ${entry.id}`).toBe('ready')
@@ -176,11 +176,11 @@ describe('compat-registry Single Source of Truth', () => {
     }
 
     const summary = getCompatSummary()
-    expect(summary.total).toBe(199)
-    expect(summary.byCategory).toEqual({ base: 99, pro: 63, ai: 37 })
-    expect(summary.vueReady).toBe(199)
+    expect(summary.total).toBe(200)
+    expect(summary.byCategory).toEqual({ base: 99, pro: 64, ai: 37 })
+    expect(summary.vueReady).toBe(200)
     expect(summary.reactReady).toBe(117)
-    expect(summary.wcReady).toBe(163)
+    expect(summary.wcReady).toBe(164)
     expect(summary.wcUnsupported).toBe(remainingTierDUnsupported.length)
     expect(summary.wcUnsupported).toBe(summary.byTier.D - BASE_TIER_D_IDS.length - proTierD.length)
   })

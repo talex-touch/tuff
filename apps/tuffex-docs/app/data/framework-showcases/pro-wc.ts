@@ -201,6 +201,15 @@ features:
 </tx-corner-overlay>`,
     },
   },
+  'data-mosaic': {
+    tag: 'tx-data-mosaic',
+    markup: {
+      en: `<tx-data-mosaic source="globe" cell="16" accents="3" radius="16" aspect-ratio="4 / 3"
+  aria-label="A turning globe made of numbered tiles" style="display: block; width: 320px"></tx-data-mosaic>`,
+      zh: `<tx-data-mosaic source="globe" cell="16" accents="3" radius="16" aspect-ratio="4 / 3"
+  aria-label="数字方格组成的旋转地球" style="display: block; width: 320px"></tx-data-mosaic>`,
+    },
+  },
   'device-mockup': {
     tag: 'tx-device-mockup',
     markup: {

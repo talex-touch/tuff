@@ -118,9 +118,9 @@ const categoryMeta = computed<Record<MotionCategoryKey, { label: string, desc: s
   },
   motionCharts: {
     label: t('docsSidebar.categories.motionCharts'),
-    desc: props.localeKey === 'zh' ? '像素抖动图表与多周期动效复合指标' : 'Dithered pixel charts and animated multi-period metrics',
+    desc: props.localeKey === 'zh' ? '数值马赛克、像素抖动图表与多周期动效复合指标' : 'Numbered data mosaics, dithered pixel charts, and animated multi-period metrics',
     icon: 'i-carbon-chart-line-data',
-    count: 2,
+    count: 3,
   },
 }))
 
@@ -878,6 +878,20 @@ const logoModes = computed(() => [
         <span class="docs-gallery__cat-count">{{ categoryMeta.motionCharts.count }}</span>
       </header>
       <div class="docs-gallery__grid">
+        <section class="docs-gallery__cell">
+          <NuxtLink class="docs-gallery__label" :to="docPath('data-mosaic')">
+            {{ cellLabel('DataMosaic', '数据马赛克') }}
+          </NuxtLink>
+          <div class="docs-gallery__stage not-prose" style="--docs-gallery-specimen: 220px">
+            <ClientOnly>
+              <component :is="galleryAmicroSpecimen" v-if="galleryAmicroSpecimen" kind="data-mosaic" />
+              <template #fallback>
+                <div class="docs-gallery__ph" />
+              </template>
+            </ClientOnly>
+          </div>
+        </section>
+
         <section class="docs-gallery__cell">
           <NuxtLink class="docs-gallery__label" :to="docPath('dither-chart')">
             {{ cellLabel('DitherChart', '抖动图表') }}

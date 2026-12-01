@@ -11,7 +11,7 @@ verified: false
 
 ## 用法
 
-下方按 11 个动效分类完整呈现全部 30 个动效组件，每个格子均渲染真实组件并由标本驱动数据。可通过顶部分类跳转条快速定位，用悬停、焦点、点击、拖动或变体切换按钮实时体验；右上角重置按钮只重新挂载当前标本，点击组件名称进入完整变体演示与 API 页。
+下方按 11 个动效分类完整呈现全部 31 个动效组件，每个格子均渲染真实组件并由标本驱动数据。可通过顶部分类跳转条快速定位，用悬停、焦点、点击、拖动或变体切换按钮实时体验；右上角重置按钮只重新挂载当前标本，点击组件名称进入完整变体演示与 API 页。
 
 ::DocsComponentsGallery{suite="motion"}
 ::
@@ -31,6 +31,7 @@ verified: false
 import {
   TxCardSpread,
   TxCarousel3D,
+  TxDataMosaic,
   TxDistortionWave,
   TxFlipBook,
   TxFlipOverlay,
@@ -69,7 +70,7 @@ import '@talex-touch/tuffex/base.css'
 
 | 总览组件 | 属性 | 值 | 行为 |
 | --- | --- | --- | --- |
-| `DocsComponentsGallery` | `suite` | `motion` | 按 11 个分类带完整展示全部 30 个动效实时标本、顶部分类快捷导航与各自重置控件。 |
+| `DocsComponentsGallery` | `suite` | `motion` | 按 11 个分类带完整展示全部 31 个动效实时标本、顶部分类快捷导航与各自重置控件。 |
 
 ### 相关套件
 
@@ -79,7 +80,7 @@ import '@talex-touch/tuffex/base.css'
 
 ## 概述
 
-- 全系 11 个动效分类、30 个组件共享可见性、减少动态效果与 spring 物理；离屏或失活时自动暂停持续帧循环。
+- 全系 11 个动效分类、31 个组件共享可见性、减少动态效果与 spring 物理；离屏或失活时自动暂停持续帧循环。
 - 文本变化统一经 `TxTextMorph`，图标变形统一经 `TxIconMorph`，不额外引入第二套 diff 或物理引擎。
 - 均从 `@talex-touch/tuffex/pro` 或单组件子路径引入；`TxDitherChart` 另有 `@talex-touch/tuffex/charts` 入口。
 
@@ -94,4 +95,4 @@ import '@talex-touch/tuffex/base.css'
 - **形变与流体**：[Morph](/zh/morph)、[IconMorph](/zh/icon-morph)、[Liquid](/zh/liquid)、[Fusion](/zh/fusion)、[FusionSurface](/zh/fusion-surface)
 - **文字与描边**：[MotionText](/zh/motion-text)、[TextMorph](/zh/text-morph)、[TextTransformer](/zh/text-transformer)、[KeyframeStrokeText](/zh/keyframe-stroke-text)、[TuffLogoStroke](/zh/tuff-logo-stroke)
 - **卡片与 3D 轮播**：[CardSpread](/zh/card-spread)、[Carousel3D](/zh/carousel-3d)、[FlipBook](/zh/flip-book)
-- **交互、物理、加载与图表**：[Motion](/zh/motion)、[MotionDock](/zh/motion-dock)、[PixelField](/zh/pixel-field)、[VoiceRing](/zh/voice-ring)、[PhysicsMotion](/zh/physics-motion)、[MotionLoader](/zh/motion-loader)、[DitherChart](/zh/dither-chart)、[MotionMetric](/zh/motion-metric)
+- **交互、物理、加载与图表**：[Motion](/zh/motion)、[MotionDock](/zh/motion-dock)、[PixelField](/zh/pixel-field)、[VoiceRing](/zh/voice-ring)、[PhysicsMotion](/zh/physics-motion)、[MotionLoader](/zh/motion-loader)、[DataMosaic](/zh/data-mosaic)、[DitherChart](/zh/dither-chart)、[MotionMetric](/zh/motion-metric)

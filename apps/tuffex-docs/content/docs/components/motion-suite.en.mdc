@@ -11,7 +11,7 @@ verified: false
 
 ## Usage
 
-All 30 motion components are organized below into 11 dedicated category bands. Use the sticky category bar to jump directly to any group, and interact via hover, focus, click, drag or variant switches. The reset button remounts only that specimen, restoring local models and playback; clicking any component name opens its full variant gallery and API page.
+All 31 motion components are organized below into 11 dedicated category bands. Use the sticky category bar to jump directly to any group, and interact via hover, focus, click, drag or variant switches. The reset button remounts only that specimen, restoring local models and playback; clicking any component name opens its full variant gallery and API page.
 
 ::DocsComponentsGallery{suite="motion"}
 ::
@@ -31,6 +31,7 @@ All 30 motion components are organized below into 11 dedicated category bands. U
 import {
   TxCardSpread,
   TxCarousel3D,
+  TxDataMosaic,
   TxDistortionWave,
   TxFlipBook,
   TxFlipOverlay,
@@ -69,7 +70,7 @@ The `suite="motion"` key above is a documentation grouping; there is no fourth i
 
 | Overview component | Prop | Value | Behavior |
 | --- | --- | --- | --- |
-| `DocsComponentsGallery` | `suite` | `motion` | Renders all 11 Motion categories (30 live specimens) with sticky category navigation and per-specimen reset controls. |
+| `DocsComponentsGallery` | `suite` | `motion` | Renders all 11 Motion categories (31 live specimens) with sticky category navigation and per-specimen reset controls. |
 
 ### Related Suites
 
@@ -79,7 +80,7 @@ The `suite="motion"` key above is a documentation grouping; there is no fourth i
 
 ## Overview
 
-- All 11 categories (30 components) share visibility gating, reduced-motion fallbacks and spring physics; continuous loops suspend while offscreen or inactive.
+- All 11 categories (31 components) share visibility gating, reduced-motion fallbacks and spring physics; continuous loops suspend while offscreen or inactive.
 - Changing text values goes through `TxTextMorph` and vector icon transitions through `TxIconMorph`, avoiding duplicate diff or physics runtimes.
 - Install from the Pro barrel or single-component subpaths; `TxDitherChart` also exposes the `@talex-touch/tuffex/charts` entry.
 
@@ -94,4 +95,4 @@ The `suite="motion"` key above is a documentation grouping; there is no fourth i
 - **Morph & Fluid**: [Morph](/en/morph), [IconMorph](/en/icon-morph), [Liquid](/en/liquid), [Fusion](/en/fusion), [FusionSurface](/en/fusion-surface)
 - **Text & Stroke**: [MotionText](/en/motion-text), [TextMorph](/en/text-morph), [TextTransformer](/en/text-transformer), [KeyframeStrokeText](/en/keyframe-stroke-text), [TuffLogoStroke](/en/tuff-logo-stroke)
 - **Cards & 3D Carousels**: [CardSpread](/en/card-spread), [Carousel3D](/en/carousel-3d), [FlipBook](/en/flip-book)
-- **Interaction, Physics, Loaders & Charts**: [Motion](/en/motion), [MotionDock](/en/motion-dock), [PixelField](/en/pixel-field), [VoiceRing](/en/voice-ring), [PhysicsMotion](/en/physics-motion), [MotionLoader](/en/motion-loader), [DitherChart](/en/dither-chart), [MotionMetric](/en/motion-metric)
+- **Interaction, Physics, Loaders & Charts**: [Motion](/en/motion), [MotionDock](/en/motion-dock), [PixelField](/en/pixel-field), [VoiceRing](/en/voice-ring), [PhysicsMotion](/en/physics-motion), [MotionLoader](/en/motion-loader), [DataMosaic](/en/data-mosaic), [DitherChart](/en/dither-chart), [MotionMetric](/en/motion-metric)

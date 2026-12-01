@@ -12,6 +12,7 @@ import {
   TxButton,
   TxCardSpread,
   TxCarousel3D,
+  TxDataMosaic,
   TxDistortionWave,
   TxFlipBook,
   TxMotion,
@@ -33,7 +34,7 @@ const props = defineProps<{
   kind: 'motion-button' | 'card-spread' | 'carousel-3d' | 'flip-book' | 'motion-loader'
     | 'dither-chart' | 'mono-chart' | 'motion-text' | 'physics-motion' | 'motion-dock'
     | 'motion' | 'motion-transition' | 'motion-form' | 'motion-control'
-    | 'motion-metric' | 'distortion-wave' | 'voice-ring' | 'pixel-field'
+    | 'motion-metric' | 'distortion-wave' | 'voice-ring' | 'pixel-field' | 'data-mosaic'
 }>()
 const { locale } = useI18n()
 const zh = computed(() => locale.value === 'zh')
@@ -70,6 +71,7 @@ const copy = computed(() => zh.value
       cardTitles: ['山路', '湖畔', '松林', '海岸', '雪原'], cardDates: ['10/3', '10/4', '10/5', '10/6', '10/7'],
       waveTrigger: '发射折射波', waveBefore: '确认转账', waveAfter: '已送达',
       voiceRingLabel: '语音光环', pixelFieldTitle: '视觉连续性', pixelFieldSub: '悬停或点击体验',
+      dataMosaicLabel: '数字方格组成的旋转地球',
     }
   : {
       star: 'Bookmark', starred: 'Saved', like: 'Like', liked: 'Liked',
@@ -103,6 +105,7 @@ const copy = computed(() => zh.value
       cardTitles: ['Trail', 'Lake', 'Pines', 'Coast', 'Snow'], cardDates: ['Oct 3', 'Oct 4', 'Oct 5', 'Oct 6', 'Oct 7'],
       waveTrigger: 'Trigger wave', waveBefore: 'Confirm transfer', waveAfter: 'Sent',
       voiceRingLabel: 'Voice ring', pixelFieldTitle: 'Visual Continuity', pixelFieldSub: 'Hover or click',
+      dataMosaicLabel: 'A turning globe made of numbered tiles',
     })
 
 // This component is mounted inside DocsGallerySpecimen. Its models belong to
@@ -393,6 +396,15 @@ function pickTransitionVariant(variant: MotionTransitionVariant) {
         <span>{{ copy.pixelFieldSub }}</span>
       </div>
     </TxPixelField>
+    <TxDataMosaic
+      v-else-if="kind === 'data-mosaic'"
+      class="gallery-amicro__mosaic"
+      source="globe"
+      :cell="16"
+      :accents="3"
+      :radius="14"
+      :aria-label="copy.dataMosaicLabel"
+    />
   </div>
 </template>
 
@@ -605,5 +617,9 @@ function pickTransitionVariant(variant: MotionTransitionVariant) {
 .gallery-amicro__pixel-copy span {
   font-size: 11px;
   color: rgba(255, 255, 255, 0.56);
+}
+.gallery-amicro__mosaic {
+  width: 100%;
+  min-height: 196px;
 }
 </style>

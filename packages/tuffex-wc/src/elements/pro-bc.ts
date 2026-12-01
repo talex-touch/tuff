@@ -1,5 +1,6 @@
 import TxCardSpread from '@tuffex-src/card-spread/src/TxCardSpread.vue'
 import TxCarousel3D from '@tuffex-src/carousel-3d/src/TxCarousel3D.vue'
+import TxDataMosaic from '@tuffex-src/data-mosaic/src/TxDataMosaic.vue'
 import TxDeviceMockup from '@tuffex-src/device-mockup/src/TxDeviceMockup.vue'
 import TxFlipBook from '@tuffex-src/flip-book/src/TxFlipBook.vue'
 import TxFoldCorner from '@tuffex-src/fold-page/src/TxFoldCorner.vue'
@@ -26,7 +27,7 @@ import { defineAsyncComponent } from 'vue'
 import { matchCandidateValue } from '../runtime/coerce'
 import { createTxCustomElement } from '../runtime/factory'
 
-// Pro Suite tiers B + C: 21 modules, 25 tags.
+// Pro Suite tiers B + C: 22 modules, 26 tags.
 
 // 1. tx-device-mockup (device-mockup)
 const deviceMockupBundle = createTxCustomElement({
@@ -671,6 +672,45 @@ const pixelFieldBundle = createTxCustomElement({
 export const TxPixelFieldElement = pixelFieldBundle.ElementClass
 export const defineTxPixelField = pixelFieldBundle.define
 
+// 20b. tx-data-mosaic (data-mosaic)
+const dataMosaicBundle = createTxCustomElement({
+  tag: 'tx-data-mosaic',
+  component: TxDataMosaic,
+  props: {
+    source: 'string',
+    src: 'string',
+    media: 'any',
+    field: 'function',
+    palette: 'string-or-json',
+    stage: 'string',
+    cell: 'number',
+    gap: 'number',
+    tileRadius: 'number',
+    digits: 'string',
+    layout: 'string',
+    shrink: 'number',
+    threshold: 'number',
+    accents: 'number',
+    split: 'number',
+    intro: 'boolean',
+    cycle: 'number',
+    speed: 'number',
+    animated: 'boolean',
+    paused: 'boolean',
+    fps: 'number',
+    aspectRatio: 'string-or-number',
+    radius: 'string-or-number',
+    ariaLabel: 'string',
+    labels: 'json',
+  },
+  emits: ['update:split'],
+  models: [{ prop: 'split', event: 'update:split', innerStateWhenUnset: true }],
+  slots: ['default'],
+  exposeMethods: ['replay', 'rebuild'],
+})
+export const TxDataMosaicElement = dataMosaicBundle.ElementClass
+export const defineTxDataMosaic = dataMosaicBundle.define
+
 // 21. tx-text-morph (text-morph)
 const textMorphBundle = createTxCustomElement({
   tag: 'tx-text-morph',
@@ -939,6 +979,7 @@ export const PRO_BC_BUNDLES = [
   motionDockBundle,
   cardSpreadBundle,
   carousel3DBundle,
+  dataMosaicBundle,
   flipBookBundle,
   foldPageBundle,
   foldCornerBundle,
