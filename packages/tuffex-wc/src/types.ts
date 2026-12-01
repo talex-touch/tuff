@@ -3,6 +3,7 @@ import type { TxBreadcrumbItemSpec } from './elements/base-a'
 import type { TxStepsFormStepSpec } from './elements/base-b'
 import type { TxTabItemSpec } from './elements/tier-b'
 import type { TuffexElementTagName } from './manifest'
+import type { TxAiCustomElementPropsMap } from './types-ai'
 import type { TxProCustomElementPropsMap } from './types-pro'
 
 /** Helper allowing string attribute values in HTML/JSX for custom element props. */
@@ -1577,7 +1578,7 @@ export interface TxIconPickerWcProps {
   labels?: Record<string, unknown>
 }
 
-export interface TxCustomElementPropsMap extends TxProCustomElementPropsMap {
+export interface TxCustomElementPropsMap extends TxProCustomElementPropsMap, TxAiCustomElementPropsMap {
   // Tier A (18)
   'tx-button': TxButtonWcProps
   'tx-badge': TxBadgeWcProps

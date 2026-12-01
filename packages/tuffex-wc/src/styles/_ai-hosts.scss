@@ -1,0 +1,114 @@
+// Host boxes of the AI Suite elements. Light DOM hosts are `display: inline` by default;
+// each host takes the box its component root draws so inline badges/indicators flow cleanly
+// and cards/streams/composers establish block formatting contexts.
+
+:where(
+  tx-bot-avatar,
+  tx-context-indicator,
+  tx-inline-citation,
+  tx-matrix-loader,
+  tx-miko,
+  tx-mode-chip,
+  tx-thinking-orb,
+  tx-working-indicator,
+  tx-attachment-chip,
+  tx-message-actions,
+  tx-voice-clip,
+  tx-typing-indicator
+) {
+  display: inline-block;
+  box-sizing: border-box;
+}
+
+:where(
+  tx-approval-card,
+  tx-attachment-tray,
+  tx-chain-of-thought,
+  tx-choice-card,
+  tx-code-stream,
+  tx-context-cards,
+  tx-context-chunk,
+  tx-fine-tune-card,
+  tx-insight-cards,
+  tx-insight-metric,
+  tx-prompt-bar,
+  tx-reasoning-disclosure,
+  tx-recommendation-card,
+  tx-sources,
+  tx-suggestion-chips,
+  tx-task-rows,
+  tx-tool-call-card,
+  tx-tool-chips,
+  tx-diff-chips,
+  tx-tool-confirmation,
+  tx-agent-screen,
+  tx-agent-trace,
+  tx-agents-list,
+  tx-agent-item,
+  tx-ai-conversation,
+  tx-ai-message,
+  tx-chat-list,
+  tx-chat-message,
+  tx-chat-composer,
+  tx-conversation-stream,
+  tx-flowchart,
+  tx-stream-element,
+  tx-stream-markdown,
+  tx-code-block,
+  tx-mermaid-block
+) {
+  display: block;
+  box-sizing: border-box;
+}
+
+:where(
+  tx-bot-avatar,
+  tx-context-indicator,
+  tx-inline-citation,
+  tx-matrix-loader,
+  tx-miko,
+  tx-mode-chip,
+  tx-thinking-orb,
+  tx-working-indicator,
+  tx-approval-card,
+  tx-attachment-tray,
+  tx-attachment-chip,
+  tx-chain-of-thought,
+  tx-choice-card,
+  tx-code-stream,
+  tx-context-cards,
+  tx-context-chunk,
+  tx-fine-tune-card,
+  tx-insight-cards,
+  tx-insight-metric,
+  tx-message-actions,
+  tx-prompt-bar,
+  tx-reasoning-disclosure,
+  tx-recommendation-card,
+  tx-sources,
+  tx-suggestion-chips,
+  tx-task-rows,
+  tx-tool-call-card,
+  tx-tool-chips,
+  tx-diff-chips,
+  tx-tool-confirmation,
+  tx-voice-clip,
+  tx-agent-screen,
+  tx-agent-trace,
+  tx-agents-list,
+  tx-agent-item,
+  tx-ai-conversation,
+  tx-ai-message,
+  tx-chat-list,
+  tx-chat-message,
+  tx-chat-composer,
+  tx-typing-indicator,
+  tx-conversation-stream,
+  tx-flowchart,
+  tx-stream-element,
+  tx-stream-markdown,
+  tx-code-block,
+  tx-mermaid-block
+)[hidden] {
+  display: none !important;
+}

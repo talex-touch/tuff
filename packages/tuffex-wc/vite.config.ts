@@ -62,7 +62,6 @@ const TUFFEX_WC_DATA_COMPONENTS = new Set([
 ])
 
 const TUFFEX_WC_EXTRAS_COMPONENTS = new Set([
-  'ai-elements',
   'alert',
   'badge',
   'breadcrumb',
@@ -158,6 +157,64 @@ const TUFFEX_WC_PRO_CHUNKS: ReadonlyArray<readonly [string, ReadonlySet<string>]
   ])],
 ]
 
+// AI Suite modules partitioned into cycle-free layers above `tuffex-shared` / `tuffex-extras` / `tuffex-media`.
+// Pure stream utility modules imported by Basics/Pro (`use-auto-theme`, `cjk-emphasis-extension`,
+// `complete-inline-markup`, `math-extension`, `stream-element/src/parse`) stay in `tuffex-shared`
+// so `tuffex-pro-*` and `tuffex-extras` never depend upward on any `tuffex-ai-*` chunk.
+const TUFFEX_WC_AI_SHARED_LEAF_FILES = [
+  '/stream-markdown/src/use-auto-theme.ts',
+  '/stream-markdown/src/cjk-emphasis-extension.ts',
+  '/stream-markdown/src/complete-inline-markup.ts',
+  '/stream-markdown/src/math-extension.ts',
+  '/stream-element/src/parse.ts',
+]
+
+const TUFFEX_WC_AI_CHUNKS: ReadonlyArray<readonly [string, ReadonlySet<string>]> = [
+  ['tuffex-ai-visuals', new Set([
+    'bot-avatar',
+    'context-indicator',
+    'matrix-loader',
+    'message-actions',
+    'miko',
+    'mode-chip',
+    'thinking-orb',
+    'voice-clip',
+    'working-indicator',
+  ])],
+  ['tuffex-ai-cards', new Set([
+    'approval-card',
+    'attachment-tray',
+    'choice-card',
+    'context-cards',
+    'fine-tune-card',
+    'insight-cards',
+    'prompt-bar',
+    'reasoning-disclosure',
+    'recommendation-card',
+    'sources',
+    'suggestion-chips',
+    'task-rows',
+    'tool-call-card',
+    'tool-chips',
+    'tool-confirmation',
+  ])],
+  ['tuffex-ai-stream', new Set([
+    'chain-of-thought',
+    'code-stream',
+    'stream-element',
+    'stream-markdown',
+  ])],
+  ['tuffex-ai-surfaces', new Set([
+    'agent-screen',
+    'agent-trace',
+    'agents',
+    'ai-elements',
+    'chat',
+    'conversation-stream',
+    'flowchart',
+  ])],
+]
+
 export default defineConfig({
   resolve: {
     alias: [
@@ -230,6 +287,14 @@ export default defineConfig({
             return 'pro-a'
           if (normalized.includes('/src/elements/pro-bc'))
             return 'pro-bc'
+          if (normalized.includes('/src/elements/ai-adapters'))
+            return 'ai-adapters'
+          if (normalized.includes('/src/elements/ai-a'))
+            return 'ai-a'
+          if (normalized.includes('/src/elements/ai-bc'))
+            return 'ai-bc'
+          if (normalized.includes('/src/elements/ai-d'))
+            return 'ai-d'
           // Keep dynamically imported icon-picker glyph tables & lazy image-generation effects on-demand
           if (
             normalized.includes('/packages/tuffex/packages/components/src/icon-picker/src/generated/')
@@ -239,11 +304,17 @@ export default defineConfig({
           }
           // Partition TuffEx Vue components into strictly cycle-free layered chunks so
           // each chunk stays comfortably under Nexus's 600 KB client chunk budget and
-          // element wrappers (`tier-*` / `base-*`) import them strictly one-way.
+          // element wrappers (`tier-*` / `base-*` / `pro-*` / `ai-*`) import them strictly one-way.
           const tuffexCompMatch = normalized.match(/\/packages\/tuffex\/packages\/components\/src\/([^/]+)\//)
           if (tuffexCompMatch) {
+            if (TUFFEX_WC_AI_SHARED_LEAF_FILES.some(suffix => normalized.endsWith(suffix)))
+              return 'tuffex-shared'
             const comp = tuffexCompMatch[1]!
             for (const [chunk, components] of TUFFEX_WC_PRO_CHUNKS) {
+              if (components.has(comp))
+                return chunk
+            }
+            for (const [chunk, components] of TUFFEX_WC_AI_CHUNKS) {
               if (components.has(comp))
                 return chunk
             }
