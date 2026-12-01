@@ -1,8 +1,18 @@
 {
   "$schema": "./components-lifecycle.schema.json",
-  "currentVersion": "0.9.10",
-  "totalComponents": 199,
+  "currentVersion": "0.9.11",
+  "totalComponents": 200,
   "versions": [
+    {
+      "version": "0.9.11",
+      "date": "2026-12-01",
+      "title": "新增 Pro 数据马赛克组件 (Pro DataMosaic)",
+      "newComponents": [
+        "data-mosaic"
+      ],
+      "updatedComponents": [],
+      "summary": "新增 @talex-touch/tuffex/pro 的 TxDataMosaic 原创数据马赛克：把动态场量化成带 0–100 数值的圆角方格矩阵，内置 fluid / globe / bloom 三种动态场，也可采样自定义 field 函数、图片或实时 media，支持 adaptive 合并拆分布局与 v-model:split 对比分隔条。"
+    },
     {
       "version": "0.9.10",
       "date": "2026-11-30",
@@ -843,6 +853,11 @@
     "corner-overlay": {
       "slug": "corner-overlay",
       "since": "0.3.4",
+      "suite": "pro"
+    },
+    "data-mosaic": {
+      "slug": "data-mosaic",
+      "since": "0.9.11",
       "suite": "pro"
     },
     "data-table": {

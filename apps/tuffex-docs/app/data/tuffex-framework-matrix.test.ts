@@ -93,21 +93,21 @@ describe('tuffex-framework-matrix', () => {
     const exportedSlugs = readExportedComponentSlugs()
     const matrixSlugs = TUFFEX_FRAMEWORK_MATRIX.map(entry => entry.id).sort((a, b) => a.localeCompare(b))
 
-    expect(exportedSlugs).toHaveLength(199)
+    expect(exportedSlugs).toHaveLength(200)
     expect(matrixSlugs).toEqual(exportedSlugs)
     expect(TUFFEX_FRAMEWORK_MAP.size).toBe(exportedSlugs.length)
   })
 
-  it('covers 99/99 Basics Suite modules, stream-text and 17 Pro modules (117/199) in React, and all 63 Pro modules in WC', () => {
+  it('covers 99/99 Basics Suite modules, stream-text and 17 Pro modules (117/200) in React, and all 64 Pro modules in WC', () => {
     const baseSlugs = readBaseSuiteSlugs()
     expect(baseSlugs).toHaveLength(99)
     const proSlugs = readProSuiteSlugs()
-    expect(proSlugs).toHaveLength(63)
+    expect(proSlugs).toHaveLength(64)
 
     const expectedReady = [...baseSlugs, 'stream-text', ...PRO_REACT_READY_SLUGS].sort((a, b) => a.localeCompare(b))
     expect(expectedReady).toHaveLength(117)
     const expectedWcReady = [...baseSlugs, 'stream-text', ...proSlugs].sort((a, b) => a.localeCompare(b))
-    expect(expectedWcReady).toHaveLength(163)
+    expect(expectedWcReady).toHaveLength(164)
 
     expect(READY_COMPONENT_IDS).toHaveLength(117)
     expect(PHASE_1_READY_IDS).toHaveLength(117)
@@ -228,17 +228,17 @@ describe('tuffex-framework-matrix', () => {
 
   it('computes dynamic coverage summary counters accurately', () => {
     const summary = getFrameworkCoverageSummary()
-    expect(summary.total).toBe(199)
-    expect(summary.vue.ready).toBe(199)
+    expect(summary.total).toBe(200)
+    expect(summary.vue.ready).toBe(200)
     expect(summary.vue.percent).toBe(100)
     expect(summary.react.ready).toBe(117)
-    expect(summary.wc.ready).toBe(163)
+    expect(summary.wc.ready).toBe(164)
     expect(summary.byCategory.base).toEqual({ total: 99, reactReady: 99, wcReady: 99 })
-    expect(summary.byCategory.pro).toEqual({ total: 63, reactReady: 17, wcReady: 63 })
+    expect(summary.byCategory.pro).toEqual({ total: 64, reactReady: 17, wcReady: 64 })
     expect(summary.byCategory.ai).toEqual({ total: 37, reactReady: 1, wcReady: 1 })
     expect(summary.wc.unsupported).toBeGreaterThanOrEqual(8)
-    expect(summary.react.ready + summary.react.planned + summary.react.experimental + summary.react.unsupported).toBe(199)
-    expect(summary.wc.ready + summary.wc.planned + summary.wc.experimental + summary.wc.unsupported).toBe(199)
+    expect(summary.react.ready + summary.react.planned + summary.react.experimental + summary.react.unsupported).toBe(200)
+    expect(summary.wc.ready + summary.wc.planned + summary.wc.experimental + summary.wc.unsupported).toBe(200)
   })
 
   it('resolves component slugs from localized and unprefixed docs paths while ignoring overview/template pages', () => {
@@ -284,7 +284,7 @@ describe('tuffex-framework-matrix', () => {
     expect(normalizeDocsFramework('unknown')).toBe('vue')
   })
 
-  it('derives all 199 entries directly from @talex-touch/tuffex-core/compat Single Source of Truth', () => {
+  it('derives all 200 entries directly from @talex-touch/tuffex-core/compat Single Source of Truth', () => {
     expect(TUFFEX_FRAMEWORK_MATRIX).toHaveLength(COMPAT_REGISTRY.length)
     for (const coreEntry of COMPAT_REGISTRY) {
       const nexusEntry = getComponentFrameworkEntry(coreEntry.id)

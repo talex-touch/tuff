@@ -13,11 +13,21 @@ verified: false
 
 | 项目 | 值 |
 |------|----|
-| 源码版本 | **0.9.10** |
-| 发布版本 | **0.9.10**（最近一次 npm 发布） |
-| 组件模块 | **199**：基础 99 · 进阶 63 · AI 37 |
+| 源码版本 | **0.9.11** |
+| 发布版本 | **0.9.11**（最近一次 npm 发布） |
+| 组件模块 | **200**：基础 99 · 进阶 64 · AI 37 |
 
 ## 版本更新历程
+
+### 0.9.11 版本（2026-12-01）
+
+新增原创数据马赛克 `TxDataMosaic`，把动态场量化成带数值的圆角方格矩阵。
+
+- **新增组件（1 个）**：[data-mosaic](/zh/data-mosaic)
+- **关键特性**：
+  - **数据马赛克（`TxDataMosaic`）**：方格的数值决定 0–100 的数字、超过 `threshold` 后的淡入程度以及配合 `shrink` 时的大小，颜色取自色带或图像本身；可采样内置的 `fluid` / `globe` / `bloom` 动态场、自定义 `field` 函数、`src` 图片或实时 `media`。
+  - **自适应布局与对比分隔条**：`layout="adaptive"` 合并平坦的 2×2 区域、把陡峭的格子拆成四份；`split` 配合 `v-model:split` 提供对比分隔条，支持拖动以及方向键、Page Up / Page Down、Home 与 End。
+  - **舞台与动效**：`adaptive` 跟随宿主主题，`obsidian` 保持近黑舞台；离开视口、标签页隐藏或被 KeepAlive 停用时停止绘制，开启减少动态效果时只画一帧完全长成的静止画面。
 
 ### 0.9.10 版本（2026-11-30）
 
@@ -335,6 +345,7 @@ TuffEx 独立包初始基线。
 | [`context-menu`](/zh/context-menu) | base | 0.3.4 |
 | [`conversation-stream`](/zh/conversation-stream) | ai | 0.3.9 |
 | [`corner-overlay`](/zh/corner-overlay) | pro | 0.3.4 |
+| [`data-mosaic`](/zh/data-mosaic) | pro | 0.9.11 |
 | [`data-table`](/zh/data-table) | base | 0.3.4 |
 | [`date-picker`](/zh/date-picker) | base | 0.3.4 |
 | [`descriptions`](/zh/descriptions) | base | 0.6.3 |

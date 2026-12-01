@@ -107,7 +107,7 @@ function tierD(
 }
 
 /**
- * Single Source of Truth Compatibility Matrix covering all 198 exported modules
+ * Single Source of Truth Compatibility Matrix covering all 200 exported modules
  * in `packages/tuffex/packages/components/src/components.ts`.
  */
 export const COMPAT_REGISTRY: readonly CompatEntry[] = Object.freeze([
@@ -150,6 +150,7 @@ export const COMPAT_REGISTRY: readonly CompatEntry[] = Object.freeze([
   ready('context-menu', 'base', 'D', ['TxContextMenu', 'TxContextMenuItem'], 'tx-context-menu', `Companion element: tx-context-menu-item. ${NOTE_WC_JSON_SLOTS}`),
   tierD('conversation-stream', 'ai', REASON_AI_COMPOSITE),
   ready('corner-overlay', 'pro', 'A', ['TxCornerOverlay']),
+  wcReady('data-mosaic', 'pro', 'C'),
   ready('data-table', 'base', 'D', ['TxDataTable'], 'tx-data-table', NOTE_WC_JSON_SLOTS),
   ready('date-picker', 'base', 'B', ['TxDatePicker']),
   ready('descriptions', 'base', 'B', ['TxDescriptions', 'TxDescriptionsItem'], 'tx-descriptions', 'Companion element: tx-descriptions-item.'),

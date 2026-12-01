@@ -91,7 +91,7 @@ import { createToastManager, useVibrate } from '@talex-touch/tuffex/utils'
 
 ## Component Inventory
 
-Current source-of-truth export modules: **199**.
+Current source-of-truth export modules: **200**.
 
 Every module ships in exactly one of three suites, each exposed as its own category entry:
 
@@ -121,7 +121,7 @@ Advanced interaction, visualization, effects and low-level primitives. Import fr
 - `Animated controls (3)`: `motion-control`, `motion-form`, `motion-metric`
 - `Visualization (7)`: `charts`, `spark-chart`, `metric-card`, `allocation-bar`, `diff-table`, `signal-meter`, `device-mockup`
 - `Effects (28)`: `glass-surface`, `touch-surface`, `gradient-border`, `outline-border`, `border-beam`, `prism-glow`, `corner-overlay`, `gradual-blur`, `edge-fade-mask`, `glow-text`, `neon-text`, `keyframe-stroke-text`, `tuff-logo-stroke`, `text-morph`, `icon-morph`, `morph`, `text-transformer`, `transition`, `stagger`, `fusion`, `fusion-surface`, `flow-light`, `liquid`, `flip-overlay`, `fold-page`, `image-generation`, `metal-fx`, `voice-beam`
-- `Motion (13)`: `card-spread`, `carousel-3d`, `distortion-wave`, `flip-book`, `motion`, `motion-button`, `motion-dock`, `motion-loader`, `motion-text`, `motion-transition`, `physics-motion`, `pixel-field`, `voice-ring`
+- `Motion (14)`: `card-spread`, `carousel-3d`, `data-mosaic`, `distortion-wave`, `flip-book`, `motion`, `motion-button`, `motion-dock`, `motion-loader`, `motion-text`, `motion-transition`, `physics-motion`, `pixel-field`, `voice-ring`
 - `Primitives (5)`: `base-surface`, `base-anchor`, `floating`, `auto-sizer`, `resize-box`
 
 Nexus presents the Motion family in its own documentation suite: Buttons, Controls & Forms, Card Spreads, 3D Carousels, Loaders, Motion Charts, Text & Stroke, Morph & Fluid, Physics, Hover/Pointer/Scroll, and Transitions. Installation stays within `pro` or the component subpaths; there is no fourth suite installer. `TxMonoChart` and `TxDitherChart` use the existing `@talex-touch/tuffex/charts` SVG/d3 entry, with Mono documented under Data and Dither under Motion.

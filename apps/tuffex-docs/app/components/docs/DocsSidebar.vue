@@ -329,6 +329,7 @@ const COMPONENT_ORDER: string[] = [
   '/voice-ring',
   '/physics-motion',
   '/motion-loader',
+  '/data-mosaic',
   '/dither-chart',
   '/motion-metric',
 ]

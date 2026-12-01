@@ -28,6 +28,7 @@ export type WcProComponentId
     | 'motion-dock'
     | 'card-spread'
     | 'carousel-3d'
+    | 'data-mosaic'
     | 'flip-book'
     | 'fold-page'
     | 'fusion'
@@ -96,6 +97,7 @@ export type TuffexProElementTagName
     | 'tx-motion-dock'
     | 'tx-card-spread'
     | 'tx-carousel-3d'
+    | 'tx-data-mosaic'
     | 'tx-flip-book'
     | 'tx-fold-page'
     | 'tx-fold-corner'
@@ -643,6 +645,19 @@ export const WC_PRO_ELEMENTS_MANIFEST: Record<WcProComponentId, WcElementManifes
     sampleHtml: `<tx-carousel-3d variant="card-cover-flow" value="2" size="sm"
   aria-label="Original landscapes" previous-label="Previous" next-label="Next" item-label="Original landscape" timeline-label="Timeline"
   items='[{"id":0,"title":"Lake at dawn","date":"Today","description":"Original landscape 1"},{"id":1,"title":"Forest path","date":"Yesterday","description":"Original landscape 2"},{"id":2,"title":"Valley sunset","date":"Last week","description":"Original landscape 3"},{"id":3,"title":"Ridge at dusk","date":"Last month","description":"Original landscape 4"},{"id":4,"title":"Coastal mist","date":"Last year","description":"Original landscape 5"}]'></tx-carousel-3d>`,
+  },
+  'data-mosaic': {
+    id: 'data-mosaic',
+    tag: 'tx-data-mosaic',
+    status: 'ready',
+    tier: 'C',
+    elementClass: 'TxDataMosaicElement',
+    defineHelper: 'defineTxDataMosaic',
+    props: ['source', 'src', 'media', 'field', 'palette', 'stage', 'cell', 'gap', 'tileRadius', 'digits', 'layout', 'shrink', 'threshold', 'accents', 'split', 'intro', 'cycle', 'speed', 'animated', 'paused', 'fps', 'aspectRatio', 'radius', 'ariaLabel', 'labels'],
+    events: ['update:split'],
+    slots: ['default'],
+    sampleHtml: `<tx-data-mosaic source="globe" cell="16" accents="3" radius="16" aspect-ratio="4 / 3"
+  aria-label="A turning globe made of numbered tiles" style="display: block; width: 320px"></tx-data-mosaic>`,
   },
   'flip-book': {
     id: 'flip-book',
@@ -1363,6 +1378,8 @@ export const WC_PRO_ELEMENT_TAGS: readonly TuffexProElementTagName[] = [
   'tx-card-spread',
   // carousel-3d
   'tx-carousel-3d',
+  // data-mosaic
+  'tx-data-mosaic',
   // flip-book
   'tx-flip-book',
   // fold-page

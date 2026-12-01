@@ -104,12 +104,12 @@ describe('tuffex-docs phase 1 scaffold', () => {
     expect(routes).toContain('/en/concepts/tds')
     expect(routes).toContain('/en/concepts/curvature')
     expect(routes).toContain('/en/composition')
-    expect(routes.length).toBeGreaterThanOrEqual(546)
+    expect(routes.length).toBeGreaterThanOrEqual(548)
 
     const enNav = buildTuffexNavigationFromDisk(join(appRoot, 'content/docs'), 'en')
     const zhNav = buildTuffexNavigationFromDisk(join(appRoot, 'content/docs'), 'zh')
-    expect(enNav.items.length).toBe(272)
-    expect(zhNav.items.length).toBe(272)
+    expect(enNav.items.length).toBe(273)
+    expect(zhNav.items.length).toBe(273)
     expect(enNav.suites.map(s => s.key)).toEqual([
       'concepts',
       'templates',

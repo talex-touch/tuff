@@ -591,6 +591,35 @@ export interface TxCarousel3DWcProps {
   value?: number
 }
 
+/** Properties of `<tx-data-mosaic>` (TuffEx Pro `TxDataMosaic`). */
+export interface TxDataMosaicWcProps {
+  source?: string
+  src?: string
+  media?: unknown
+  field?: (x: number, y: number, t: number) => number
+  palette?: string | string[]
+  stage?: string
+  cell?: number
+  gap?: number
+  tileRadius?: number
+  digits?: string
+  layout?: string
+  shrink?: number
+  threshold?: number
+  accents?: number
+  split?: number
+  intro?: boolean
+  cycle?: number
+  speed?: number
+  animated?: boolean
+  paused?: boolean
+  fps?: number
+  aspectRatio?: string | number
+  radius?: number | string
+  ariaLabel?: string
+  labels?: Record<string, unknown>
+}
+
 /** Properties of `<tx-flip-book>` (TuffEx Pro `TxFlipBook`). */
 export interface TxFlipBookWcProps {
   pages?: unknown[]
@@ -1959,6 +1988,7 @@ export interface TxProCustomElementPropsMap {
   'tx-motion-dock': TxMotionDockWcProps
   'tx-card-spread': TxCardSpreadWcProps
   'tx-carousel-3d': TxCarousel3DWcProps
+  'tx-data-mosaic': TxDataMosaicWcProps
   'tx-flip-book': TxFlipBookWcProps
   'tx-fold-page': TxFoldPageWcProps
   'tx-fold-corner': TxFoldCornerWcProps
@@ -2056,6 +2086,7 @@ declare global {
     'tx-motion-dock': TxCustomElement<'tx-motion-dock'>
     'tx-card-spread': TxCustomElement<'tx-card-spread'>
     'tx-carousel-3d': TxCustomElement<'tx-carousel-3d'>
+    'tx-data-mosaic': TxCustomElement<'tx-data-mosaic'>
     'tx-flip-book': TxCustomElement<'tx-flip-book'>
     'tx-fold-page': TxCustomElement<'tx-fold-page'>
     'tx-fold-corner': TxCustomElement<'tx-fold-corner'>
@@ -2154,6 +2185,7 @@ declare module 'vue' {
     'tx-motion-dock': TuffexVueCustomElements['tx-motion-dock']
     'tx-card-spread': TuffexVueCustomElements['tx-card-spread']
     'tx-carousel-3d': TuffexVueCustomElements['tx-carousel-3d']
+    'tx-data-mosaic': TuffexVueCustomElements['tx-data-mosaic']
     'tx-flip-book': TuffexVueCustomElements['tx-flip-book']
     'tx-fold-page': TuffexVueCustomElements['tx-fold-page']
     'tx-fold-corner': TuffexVueCustomElements['tx-fold-corner']
