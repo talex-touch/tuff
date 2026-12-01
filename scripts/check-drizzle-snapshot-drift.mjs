@@ -125,8 +125,15 @@ const META = path.join(REPO_ROOT, 'apps/core-app/resources/db/migrations/meta')
  * reference while legacy NULL rows stay fail-closed. Real migrated libSQL tests in
  * intelligence-context-hygiene.migration.test.ts pin pre-0058 upgrade and scope isolation.
  * This records only the known gap; it does not regenerate or repair historical snapshots.
+ *
+ * Raised 45 → 46 on 2026-12-01 for `0059_secret_vault`, the hand-written primary-DB migration
+ * creating `secret_vault_entries` (metadata only, never plaintext) and `secret_vault_audit_logs`
+ * for the Secret Vault Broker Phase 1 module. Real migrated libSQL tests in
+ * apps/core-app/src/main/modules/secret-vault/secret-vault.test.ts pin full-chain migration,
+ * table DDL, unique key_name enforcement, and rollback atomicity. This records only the known
+ * gap; it does not regenerate or repair historical snapshots.
  */
-export const KNOWN_MISSING_SNAPSHOTS = 45
+export const KNOWN_MISSING_SNAPSHOTS = 46
 
 export function snapshotGap(metaDir = META) {
   const journal = JSON.parse(readFileSync(path.join(metaDir, '_journal.json'), 'utf8'))

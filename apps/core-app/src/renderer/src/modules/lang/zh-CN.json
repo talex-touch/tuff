@@ -8230,6 +8230,183 @@
       "herdrRuntime": {
         "title": "herdr-core 持久终端与任务运行时",
         "desc": "启用由 herdr-core 驱动的侧边栏任务卡片与多标签底部终端，支持后台常驻、断线重连与远程机器接入；不可用时自动平滑回退到本地 PTY。"
+      },
+      "secretVault": {
+        "title": "零明文密钥库代理（Secret Vault）",
+        "desc": "启用 Tuff 内置零明文密钥代理，支持外部 MCP 工具与 `tuff vault` CLI 按需弹出顶层安全浮窗、子进程盲注入、`.gitignore` 守卫的 `.env` 写入与流式脱敏，不触碰系统钥匙串。"
+      }
+    },
+    "secretVault": {
+      "title": "密钥库代理（Secret Vault）",
+      "desc": "统一管理逻辑密钥键名与审计日志，绝不向大模型、MCP 客户端或设置页回显明文。密文使用本机 AES-256-GCM 加密存储。",
+      "loadFailed": "无法读取 Secret Vault 状态",
+      "loadFailedDesc": "未能连接到主进程 Secret Vault 服务，请点击重试。",
+      "neverUsed": "尚未使用",
+      "killSwitch": {
+        "title": "全局急停（Kill-Switch）",
+        "desc": "开启后立即拒绝所有 MCP 与 CLI 密钥调用、取消等待中的弹窗、清除活跃租约，并清零内存态密钥与主密码 KEK。",
+        "active": "已急停（全拒绝）",
+        "inactive": "正常待命"
+      },
+      "masterLock": {
+        "title": "高敏条目主密码锁定",
+        "desc": "用于通过 scrypt 派生 KEK 二次加密与解包高敏锁定（locked）条目；空闲超时、系统锁屏或急停时自动锁定清零。",
+        "locked": "已锁定",
+        "unlocked": "已解锁",
+        "placeholder": "输入主密码（至少 8 位）",
+        "unlock": "解锁",
+        "lock": "立即锁定"
+      },
+      "bridge": {
+        "title": "本机 CLI 桥接（`tuff vault`）",
+        "desc": "仅监听 `127.0.0.1` 的受鉴权通道，供 `tuff vault` CLI 调用。清空操作将永久移除全部密文条目与审计记录。",
+        "running": "监听中",
+        "stopped": "已停止"
+      },
+      "entries": {
+        "title": "已登记逻辑密钥",
+        "desc": "仅展示逻辑键名、状态（已设置/未设置）与策略，绝不回显明文值。",
+        "empty": "尚未登记任何密钥。可点击“新增密钥”，或由 Agent 触发安全浮窗按需采集。"
+      },
+      "columns": {
+        "keyName": "逻辑键名",
+        "label": "备注",
+        "status": "状态",
+        "sensitivity": "敏感级别",
+        "policy": "授权策略",
+        "lastUsed": "最近使用",
+        "actions": "操作"
+      },
+      "status": {
+        "set": "已设置",
+        "unset": "未设置"
+      },
+      "sensitivity": {
+        "standard": "标准加密",
+        "locked": "高敏锁定（主密码 KEK）"
+      },
+      "policy": {
+        "alwaysAsk": "每次确认",
+        "touchId": "Touch ID 验证",
+        "lease": "限时租约",
+        "leaseWithTtl": "限时租约（{seconds} 秒）"
+      },
+      "form": {
+        "keyName": "逻辑键名",
+        "keyNamePlaceholder": "例如 CF_API_TOKEN",
+        "label": "备注",
+        "labelPlaceholder": "便于识别的用途备注",
+        "value": "密钥值（掩码输入）",
+        "valuePlaceholder": "输入密钥值（加密保存）",
+        "valueKeepPlaceholder": "留空则保留现有密钥值",
+        "sensitivity": "敏感级别",
+        "policy": "授权策略",
+        "leaseTtl": "租约时长（60–1800 秒）"
+      },
+      "audit": {
+        "title": "审计日志",
+        "desc": "仅记录逻辑键名、调用方、审批结果与固定错误码，不包含任何密钥明文。",
+        "empty": "暂无 Secret Vault 调用审计记录。",
+        "columns": {
+          "time": "时间",
+          "caller": "调用方",
+          "action": "动作",
+          "keys": "逻辑键名",
+          "decision": "放行结果",
+          "result": "状态"
+        }
+      },
+      "pagination": {
+        "summary": "第 {page} / {totalPages} 页（共 {total} 条）",
+        "prev": "上一页",
+        "next": "下一页"
+      },
+      "actions": {
+        "retry": "重试",
+        "refresh": "刷新",
+        "addEntry": "新增密钥",
+        "edit": "编辑",
+        "delete": "删除",
+        "save": "保存",
+        "cancel": "取消",
+        "clearAll": "清空全部 Vault 数据",
+        "confirmClearAll": "确认永久清空"
+      },
+      "messages": {
+        "keyNameRequired": "请填写逻辑键名。",
+        "valueRequired": "新增条目必须输入密钥值。",
+        "saved": "密钥条目已保存。",
+        "saveFailed": "保存密钥条目失败。",
+        "deleted": "密钥条目已删除。",
+        "deleteFailed": "删除密钥条目失败。",
+        "killSwitchActivated": "全局急停已开启。",
+        "killSwitchDeactivated": "全局急停已解除。",
+        "killSwitchFailed": "切换全局急停状态失败。",
+        "passphraseRequired": "请先输入主密码。",
+        "unlocked": "主密码已解锁。",
+        "unlockFailed": "解锁主密码失败。",
+        "locked": "已锁定主密码并清零内存 KEK。",
+        "lockFailed": "锁定主密码失败。",
+        "cleared": "已清空全部 Secret Vault 条目与审计日志。",
+        "clearFailed": "清空 Secret Vault 数据失败。"
+      }
+    },
+    "launcherImport": {
+      "title": "多启动器迁移导入",
+      "desc": "以显式只读方式从 Alfred、Raycast、uTools、Rubick 与 HapiGo 导入快速链接、自定义网页搜索、文本片段与插件兼容性清册；预览前自动清除配置中的明文密钥。",
+      "readOnlyTag": "严格只读",
+      "customPathPlaceholder": "可选：自定义导出文件或目录路径",
+      "discover": {
+        "title": "探测本机已安装启动器",
+        "desc": "应用启动时不会自动扫描磁盘，仅在您手动点击“扫描”后按需探测标准目录。",
+        "action": "扫描已安装启动器"
+      },
+      "sources": {
+        "alfred": "Alfred",
+        "raycast": "Raycast",
+        "utools": "uTools",
+        "rubick": "Rubick",
+        "hapigo": "HapiGo"
+      },
+      "status": {
+        "notScanned": "未扫描",
+        "ready": "已探测",
+        "degraded": "降级",
+        "missing": "未找到"
+      },
+      "actions": {
+        "browse": "选择路径…",
+        "preview": "预览导入",
+        "selectAll": "全选",
+        "clearSelection": "清空选择",
+        "applySelected": "导入已选（{count}）"
+      },
+      "preview": {
+        "title": "导入预览 · {source}",
+        "degradedHeading": "降级提示：",
+        "empty": "该来源中未找到可导入条目。"
+      },
+      "stats": {
+        "quicklinks": "快速链接：{count}",
+        "webSearches": "网页搜索：{count}",
+        "snippets": "文本片段：{count}",
+        "plugins": "插件兼容：{count}",
+        "redacted": "已清理敏感项：{fields} 处脱敏，跳过 {skipped} 条纯密钥"
+      },
+      "itemKinds": {
+        "snippet": "文本片段"
+      },
+      "result": {
+        "success": "导入完成",
+        "failed": "导入完成但存在错误",
+        "summary": "快速链接 {quicklinks} 条、网页搜索 {webSearches} 条、文本片段 {snippets} 条、插件记录 {plugins} 条，跳过重复 {duplicates} 条"
+      },
+      "messages": {
+        "discoverFailed": "扫描已安装启动器失败。",
+        "pickPathFailed": "打开路径选择器失败。",
+        "previewFailed": "生成导入预览失败。",
+        "applySuccess": "所选条目已幂等写入 Tuff。",
+        "applyFailed": "写入所选导入条目失败。"
       }
     },
     "herdrCore": {

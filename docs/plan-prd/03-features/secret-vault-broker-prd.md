@@ -1,7 +1,7 @@
 # PRD：Tuff 内置零明文密钥库与代理（Secret Vault Broker）
 
 > 创建时间：2026-11-29\
-> 状态：Draft（需求与契约已定案，待切分支开发）\
+> 状态：Phase 1 已落地（主进程 `secret-vault` 模块、DB 迁移 `0059`、4 个零明文 MCP 工具、`tuff vault` 薄 CLI、Settings Beta/管理页、隐私清册与密封 L1/L2/PBT 单测均已实现并通过类型检查与单测；打包态/独立 Electron 实机浮窗视觉、Touch ID 与真实外部 Agent 端到端 L3 冒烟待在无并发 `core:dev` 环境下补齐）\
 > 目标形态：Tuff CoreApp 内置模块（含设置管理页、独立顶层安全浮窗、`mcp-host` 扩展工具与极薄 `tuff vault` CLI）\
 > 关联工程契约：[secret-vault-contracts.md](../../engineering/specs/main-process/secret-vault-contracts.md)\
 > 参考基线：[PRD-QUALITY-BASELINE.md](../PRD-QUALITY-BASELINE.md)、[agent-tool-gateway-contracts.md](../../engineering/specs/main-process/agent-tool-gateway-contracts.md)

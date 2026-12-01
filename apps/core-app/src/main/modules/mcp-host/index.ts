@@ -50,6 +50,7 @@ import {
 import { getMainConfig, saveMainConfigDurable, waitForMainStorageReady } from '../storage'
 import { aiOrchestratorStore } from '../ai/ai-orchestrator-store'
 import { BaseModule } from '../abstract-base-module'
+import { secretVaultModule } from '../secret-vault'
 import { toolGatewayModule } from '../tool-gateway'
 import { truncateForModel } from '../tool-gateway/tool-registry'
 import {
@@ -113,6 +114,8 @@ export class McpHostModule extends BaseModule<TalexEvents> {
   private ensureToolset(): ReturnType<typeof createMcpHostToolset> {
     this.toolset ??= createMcpHostToolset({
       registry: toolGatewayModule.createRegistry(),
+      secretVault: secretVaultModule.getService(),
+      isSecretVaultEnabled: () => secretVaultModule.isBetaEnabled(),
       listImportedSkills: async () => {
         const items = await aiOrchestratorStore.listImportedItems()
         return (
@@ -168,6 +171,22 @@ export class McpHostModule extends BaseModule<TalexEvents> {
     signal: AbortSignal
   ): Promise<McpCallOutcome> {
     const toolset = this.ensureToolset()
+    if (toolset.isVaultTool(name)) {
+      if (!toolset.isSecretVaultEnabled()) {
+        return {
+          output: 'VAULT_DISABLED: Secret Vault is disabled in Tuff settings.',
+          isError: true
+        }
+      }
+      if (!this.isToolEnabled(name, false)) {
+        return { output: `Tool ${name} is switched off in Tuff settings.`, isError: true }
+      }
+      // Secret Vault owns its independent gate (prompt window / Touch ID / Kill-Switch / KEK).
+      // Never route through toolGatewayModule.requestConfirmation so tool-gateway `full` mode
+      // can NEVER bypass Secret Vault protection.
+      return await toolset.executeVaultTool(name, args, signal)
+    }
+
     const tool = toolset.resolve(name)
     if (!tool) return { output: `Unknown tool: ${name}`, isError: true }
 

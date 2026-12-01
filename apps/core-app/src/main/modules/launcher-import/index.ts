@@ -1,4 +1,5 @@
 import type { ModuleDestroyContext, ModuleInitContext, ModuleKey } from '@talex-touch/utils'
+import type { HandlerContext } from '@talex-touch/utils/transport/main'
 import type {
   ApplyImportError,
   ApplyImportResult,
@@ -11,9 +12,15 @@ import type {
   LauncherSourceCandidate,
   LauncherSourceId
 } from '@talex-touch/utils/launcher-import'
+import type {
+  LauncherImportApplyRequest,
+  LauncherImportPickPathRequest,
+  LauncherImportPickPathResult,
+  LauncherImportPreviewRequest
+} from '@talex-touch/utils/transport/sdk/domains/launcher-import'
 import type { TalexEvents } from '../../core/eventbus/touch-event'
 import type { BoundedReadOptions, HostPathEnv } from './discovery'
-import type { LauncherImportTargetWriter } from './target-writer'
+import type { LauncherImportTargetWriter, TargetPluginFileHandle } from './target-writer'
 import crypto from 'node:crypto'
 import { getLogger } from '@talex-touch/utils/common/logger'
 import {
@@ -24,8 +31,10 @@ import {
   isLauncherSourceId,
   parseLauncherFiles
 } from '@talex-touch/utils/launcher-import'
+import { LauncherImportEvents } from '@talex-touch/utils/transport/sdk/domains/launcher-import'
 import { BaseModule } from '../abstract-base-module'
 import { discoverInstalledLaunchers, gunzipBounded, readBoundedSourceTree } from './discovery'
+import { createTuffPluginTargetWriter } from './target-writer'
 
 const importLog = getLogger('launcher-import')
 
@@ -574,6 +583,47 @@ export class LauncherImportService {
   }
 }
 
+export interface LauncherImportTransport {
+  on: (event: unknown, handler: (payload: never, context: never) => unknown) => () => void
+}
+
+export interface LauncherImportModuleOptions extends LauncherImportServiceOptions {
+  transport?: LauncherImportTransport
+  resolveTargetWriter?: () => Promise<LauncherImportTargetWriter> | LauncherImportTargetWriter
+  pickSourcePath?: (
+    request: LauncherImportPickPathRequest
+  ) => Promise<LauncherImportPickPathResult>
+}
+
+export function assertHostOwnedLauncherImport(context: HandlerContext): void {
+  const pluginId = context?.plugin?.name
+  if (pluginId) {
+    throw new Error(`[LauncherImport] Plugin '${pluginId}' cannot drive launcher migration import`)
+  }
+}
+
+async function createRuntimeTargetWriter(): Promise<LauncherImportTargetWriter> {
+  const { pluginModule } = await import('../plugin/plugin-module')
+  return createTuffPluginTargetWriter({
+    getPluginByName: (name: string) =>
+      pluginModule.pluginManager?.getPluginByName(name) as TargetPluginFileHandle | undefined
+  })
+}
+
+async function defaultPickSourcePath(): Promise<LauncherImportPickPathResult> {
+  const { dialog } = await import('electron')
+  const result = await dialog.showOpenDialog({
+    properties: ['openFile', 'openDirectory']
+  })
+  if (result.canceled || result.filePaths.length === 0) {
+    return { canceled: true }
+  }
+  return {
+    canceled: false,
+    path: result.filePaths[0]
+  }
+}
+
 /**
  * Host-only CoreApp main-process module wrapper for LauncherImportService.
  * Performs ZERO filesystem scanning during `onInit`.
@@ -583,18 +633,100 @@ export class LauncherImportModule extends BaseModule<TalexEvents> {
   name: ModuleKey = LauncherImportModule.key
 
   private readonly service: LauncherImportService
+  private readonly transportOverride?: LauncherImportTransport
+  private readonly resolveTargetWriterFn: () =>
+    | Promise<LauncherImportTargetWriter>
+    | LauncherImportTargetWriter
+  private readonly pickSourcePathFn: (
+    request: LauncherImportPickPathRequest
+  ) => Promise<LauncherImportPickPathResult>
+  private disposers: Array<() => void> = []
 
-  constructor(options: LauncherImportServiceOptions = {}) {
-    super(LauncherImportModule.key)
+  constructor(options: LauncherImportModuleOptions = {}) {
+    super(LauncherImportModule.key, { create: false })
     this.service = new LauncherImportService(options)
+    this.transportOverride = options.transport
+    this.resolveTargetWriterFn = options.resolveTargetWriter ?? createRuntimeTargetWriter
+    this.pickSourcePathFn = options.pickSourcePath ?? (() => defaultPickSourcePath())
   }
 
-  onInit(_ctx: ModuleInitContext<TalexEvents>): void {
+  private resolveTransport(ctx: ModuleInitContext<TalexEvents>): LauncherImportTransport | null {
+    if (this.transportOverride) return this.transportOverride
+    const maybeRuntime = (ctx as unknown as { runtime?: { transport?: LauncherImportTransport } })
+      ?.runtime
+    if (maybeRuntime?.transport && typeof maybeRuntime.transport.on === 'function') {
+      return maybeRuntime.transport
+    }
+    const maybeApp = (ctx as unknown as { app?: { channel?: unknown } })?.app
+    const maybeTransport = (ctx as unknown as { transport?: LauncherImportTransport })?.transport
+    if (maybeTransport && typeof maybeTransport.on === 'function') {
+      return maybeTransport
+    }
+    if (!maybeApp) return null
+    return null
+  }
+
+  onInit(ctx: ModuleInitContext<TalexEvents>): void {
     // Strictly opt-in: NEVER scan installed launchers during app startup.
+    const transport = this.resolveTransport(ctx)
+    if (transport) {
+      this.registerTransportHandlers(transport)
+    } else if (ctx && typeof ctx === 'object' && ('app' in ctx || 'runtime' in ctx)) {
+      void import('../../core/runtime-accessor')
+        .then(({ resolveMainRuntime }) => {
+          const runtime = resolveMainRuntime(ctx, 'LauncherImportModule.onInit')
+          const resolved = runtime.transport as unknown as LauncherImportTransport
+          if (resolved && typeof resolved.on === 'function' && this.disposers.length === 0) {
+            this.registerTransportHandlers(resolved)
+          }
+        })
+        .catch(() => undefined)
+    }
     importLog.info('LauncherImportModule initialized (opt-in only, zero startup scan)')
   }
 
+  private registerTransportHandlers(transport: LauncherImportTransport): void {
+    this.disposers.push(
+      transport.on(LauncherImportEvents.discoverSources, (async (
+        _payload: void,
+        context: HandlerContext
+      ) => {
+        assertHostOwnedLauncherImport(context)
+        return await this.service.discoverSources()
+      }) as never),
+
+      transport.on(LauncherImportEvents.previewImport, (async (
+        payload: LauncherImportPreviewRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwnedLauncherImport(context)
+        return await this.service.previewImport(payload.sourceId, payload.customPath)
+      }) as never),
+
+      transport.on(LauncherImportEvents.applyImport, (async (
+        payload: LauncherImportApplyRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwnedLauncherImport(context)
+        const targetWriter = await this.resolveTargetWriterFn()
+        return await this.service.applyImport(payload.previewId, payload.selectedIds, targetWriter)
+      }) as never),
+
+      transport.on(LauncherImportEvents.pickSourcePath, (async (
+        payload: LauncherImportPickPathRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwnedLauncherImport(context)
+        return await this.pickSourcePathFn(payload ?? {})
+      }) as never)
+    )
+  }
+
   onDestroy(_ctx: ModuleDestroyContext<TalexEvents>): void {
+    for (const dispose of this.disposers) {
+      dispose()
+    }
+    this.disposers = []
     this.service.dispose()
     importLog.info('LauncherImportModule destroyed and preview cache cleared')
   }

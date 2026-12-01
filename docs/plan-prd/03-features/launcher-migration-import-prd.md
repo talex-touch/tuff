@@ -1,7 +1,7 @@
 # PRD：多启动器迁移导入引擎（Alfred / Raycast / uTools / Rubick / HapiGo）
 
 > 创建时间：2026-12-01
-> 状态：Wave 2A 核心引擎与工程契约已落地（`packages/utils/launcher-import` + `apps/core-app/src/main/modules/launcher-import` + 密封单测与类型检查通过；Wave 2B 主进程注册、Typed Transport SDK、设置页向导与打包态实机验证待排期）
+> 状态：Wave 2A 核心引擎 + Wave 2B 主进程注册、Host-Only Typed Transport SDK 与设置页导入面板已落地并通过密封单测与双端类型检查（打包态 Electron 实机与真实第三方启动器用户目录 L3 冒烟验证待在无并发 `core:dev` 环境下补齐）
 > 目标形态：跨平台纯解析库（`@talex-touch/utils/launcher-import`）+ CoreApp 主进程显式按需导入引擎（`apps/core-app/src/main/modules/launcher-import/`）
 > 关联工程契约：[launcher-import-contracts.md](../../engineering/specs/main-process/launcher-import-contracts.md)
 > 参考基线：[PRD-QUALITY-BASELINE.md](../PRD-QUALITY-BASELINE.md)
@@ -34,13 +34,14 @@
    - `target-writer.ts`：直接写入 Tuff 真实插件存储（`touch-snippets`、`touch-browser-open`、`touch-browser-bookmarks`），不新建平行假存储，并提供 `QuicklinkIndexedSourceItem` 投影函数。
    - `index.ts`：`LauncherImportService` 与 `LauncherImportModule` 提供 `discoverSources()`、`previewImport(sourceId, customPath?)`、`applyImport(previewId, selectedIds, targetWriter)`，支持基于 `launcher:<sourceId>:<hash>` 确定性指纹的跨实例幂等写入与失败关闭保护。
 3. **当前诚实边界**：
-   - Wave 2A 仅交付解析包、主进程核心服务与密封临时目录测试；尚未在 `apps/core-app/src/main/index.ts` 注册模块、尚未新增 Typed Transport SDK 与设置页 UI，也未在打包态 Electron 与真实第三方启动器安装环境执行端到端实机验证。
+   - Wave 2A 解析包与主进程核心服务、Wave 2B 主进程注册（`apps/core-app/src/main/index.ts`）、host-only Typed Transport SDK（`LauncherImportEvents` / `useLauncherImportSdk`）与设置页显式触发导入面板（`SettingLauncherImport.vue`）均已落地并通过密封临时目录单测与双端类型检查；
+   - 打包态 Electron 运行时与真实第三方启动器安装目录的端到端 L3 实机冒烟验证仍在无并发 `core:dev` 环境下待补齐。
 
-### Wave 2B：主进程装配与迁移向导 UI（后续排期）
+### Wave 2B：主进程装配与迁移向导 UI（本轮已落地，打包态实机验证待补齐）
 
-1. 在 `apps/core-app/src/main/index.ts` 非阻塞挂载 `launcherImportModule`，并新增 host-only Typed Transport domain SDK（`assertHostOwned`）。
-2. 在设置页新增迁移向导：展示已探测来源与降级提示、支持手动选择文件/目录、展示分类预览与脱敏计数、按条目勾选后执行幂等写入，并提供插件兼容性清册导出。
-3. 补齐设置页组件单测、双端 `typecheck` 及真实启动器导出样本的实机回归记录。
+1. 在 `apps/core-app/src/main/index.ts` 非阻塞挂载 `launcherImportModule`，并新增 host-only Typed Transport domain SDK（`assertHostOwnedLauncherImport`）。
+2. 在设置页新增 `SettingLauncherImport.vue` 迁移面板：默认零自动扫盘，用户显式点击“探测”或选择自定义文件/目录后展示分类预览、脱敏计数与降级提示，按条目勾选后执行幂等写入，并展示插件兼容性清册。
+3. 已补齐 `SettingLauncherImport.test.ts` 与 `launcher-import.test.ts` host-only transport 单测及双端 `typecheck`；真实第三方启动器导出样本与打包态 Electron 实机回归待后续独立验证窗口补齐。
 
 ### 明确非目标（Non-goals）
 
@@ -85,8 +86,9 @@
 - [x] **功能验收（Wave 2A）**：Alfred、Raycast、uTools、Rubick、HapiGo 五款启动器解析器、纯 JS XML Plist 解析器、Tuff 真实插件目标写入器及跨重启幂等去重均通过密封单测与真实 `fs.mkdtemp` 夹具验证。
 - [x] **安全验收（Wave 2A）**：API Key / Bearer Token / 私钥 / URL 认证参数清洗、符号链接逃逸拒收、`10 MiB` 文件上限、gzip 炸弹拒收、加密 `.rayconfig` 与 HapiGo SQLite 诚实降级、零启动扫描、零 `safeStorage`/Keychain 均已验证。
 - [x] **质量验收（Wave 2A）**：`packages/utils` `launcher-import/` 与 `import-cycles.test.ts` 单测、`apps/core-app` `src/main/modules/launcher-import/` 单测、`typecheck:node`、Scoped ESLint 与 `git diff --check` 全部通过（注：打包态 Electron 与真实第三方软件本机目录验收留待 Wave 2B 接线后补齐）。
-- [ ] **产品界面与性能验收（Wave 2B）**：完成 `main/index.ts` 装配、Typed Transport SDK、设置页导入向导与打包态启动增量实测。
-- [x] **文档验收（Wave 2A）**：本 PRD 与 [launcher-import-contracts.md](../../engineering/specs/main-process/launcher-import-contracts.md) 口径一致；Wave 2B 接线时同步登记 `docs/engineering/specs/main-process/index.md`、`docs/plan-prd/TODO.md` 与 `docs/plan-prd/01-project/CHANGES.md`。
+- [x] **产品界面与接线验收（Wave 2B 密封测试）**：已完成 `main/index.ts` 非阻塞装配、Host-Only Typed Transport SDK（`LauncherImportEvents` / `useLauncherImportSdk`）、设置页显式导入面板（`SettingLauncherImport.vue`）及单测/双端 `typecheck`。
+- [ ] **打包态实机与真实样本验收（L3 待补齐）**：打包态 Electron 启动增量实测与真实 Alfred/Raycast/uTools/Rubick/HapiGo 用户目录实机验证（因本机 `core:dev` 正在运行，留待独立实机验收窗口执行）。
+- [x] **文档验收（Wave 2A/2B）**：本 PRD 与 [launcher-import-contracts.md](../../engineering/specs/main-process/launcher-import-contracts.md) 口径一致，并已登记至 `docs/engineering/specs/main-process/index.md`。
 - [x] **回滚验收**：Wave 2A 独立模块默认未挂入启动链且零 DB migration，随时可无损隔离或移除。
 
 ## 7. 回滚、兼容与退场策略

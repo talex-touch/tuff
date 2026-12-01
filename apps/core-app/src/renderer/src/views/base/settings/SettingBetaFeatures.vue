@@ -29,6 +29,7 @@ const ensuringStarted = ref(false)
 
 const browserWorkspaceEnabled = computed(() => isBetaFeatureEnabled(appSetting, 'browserWorkspace'))
 const herdrRuntimeEnabled = computed(() => isBetaFeatureEnabled(appSetting, 'herdrRuntime'))
+const secretVaultEnabled = computed(() => isBetaFeatureEnabled(appSetting, 'secretVault'))
 
 const herdrAutoStart = computed(() =>
   typeof appSetting.herdrCore?.autoStart === 'boolean'
@@ -220,6 +221,11 @@ function updateHerdrRuntime(enabled: boolean): void {
   appSetting.betaFeatures.herdrRuntime = enabled
 }
 
+function updateSecretVault(enabled: boolean): void {
+  ensureBetaFeaturesObject()
+  appSetting.betaFeatures.secretVault = enabled
+}
+
 function updateHerdrAutoStart(enabled: boolean): void {
   ensureHerdrCoreObject()
   appSetting.herdrCore.autoStart = enabled
@@ -312,6 +318,18 @@ async function handleEnsureStarted(): Promise<void> {
         :title="t('settings.betaFeatures.herdrRuntime.title')"
         :description="t('settings.betaFeatures.herdrRuntime.desc')"
         @update:model-value="updateHerdrRuntime"
+      >
+        <template #tags>
+          <TuffBetaTag />
+        </template>
+      </TuffBlockSwitch>
+
+      <TuffBlockSwitch
+        data-testid="beta-feature-secret-vault"
+        :model-value="secretVaultEnabled"
+        :title="t('settings.betaFeatures.secretVault.title')"
+        :description="t('settings.betaFeatures.secretVault.desc')"
+        @update:model-value="updateSecretVault"
       >
         <template #tags>
           <TuffBetaTag />

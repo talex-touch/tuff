@@ -52,6 +52,7 @@ const REQUIRED_IDS = new Set([
   'plugin-ordinary-data',
   'plugin-secrets',
   'temporary-files',
+  'secret-vault',
 ])
 const PORTABLE_IDS = new Set(['core-provider-credentials', 'translation-provider-credentials', 'plugin-secrets'])
 const PORTABLE_PROVIDER_IDS = ['openai-default', 'anthropic-default', 'deepseek-default', 'siliconflow-default']

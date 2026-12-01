@@ -575,4 +575,82 @@ describe('LauncherImportService (CoreApp host engine)', () => {
     mod.onDestroy({} as never)
     expect(mod.getService().getCachedPreviewCount()).toBe(0)
   })
+
+  it('registers host-only typed LauncherImportEvents handlers, rejects plugin callers, and disposes cleanly', async () => {
+    const { LauncherImportEvents } = await import(
+      '@talex-touch/utils/transport/sdk/domains/launcher-import'
+    )
+    const { runtime } = createFakePluginRuntime()
+    const handlers = new Map<string, (payload: unknown, ctx: unknown) => Promise<unknown>>()
+    const fakeTransport = {
+      on: (event: { toEventName: () => string }, handler: (p: unknown, c: unknown) => Promise<unknown>) => {
+        handlers.set(event.toEventName(), handler)
+        return () => {
+          handlers.delete(event.toEventName())
+        }
+      }
+    }
+
+    const mod = new LauncherImportModule({
+      hostEnv: { platform: 'linux', homeDir: path.join(tmpRoot, 'empty-home'), env: {} },
+      transport: fakeTransport as never,
+      resolveTargetWriter: () => createTuffPluginTargetWriter(runtime),
+      pickSourcePath: async () => ({ canceled: false, path: path.join(tmpRoot, 'picked') })
+    })
+
+    mod.onInit({} as never)
+    expect(handlers.size).toBe(4)
+
+    const discover = handlers.get(LauncherImportEvents.discoverSources.toEventName())!
+    const preview = handlers.get(LauncherImportEvents.previewImport.toEventName())!
+    const apply = handlers.get(LauncherImportEvents.applyImport.toEventName())!
+    const pick = handlers.get(LauncherImportEvents.pickSourcePath.toEventName())!
+
+    // Plugin callers MUST be rejected on every host-only event.
+    const pluginCtx = { plugin: { name: 'untrusted-plugin' } }
+    await expect(discover(undefined, pluginCtx)).rejects.toThrow(/untrusted-plugin/)
+    await expect(preview({ sourceId: 'alfred' }, pluginCtx)).rejects.toThrow(/untrusted-plugin/)
+    await expect(apply({ previewId: 'x', selectedIds: [] }, pluginCtx)).rejects.toThrow(
+      /untrusted-plugin/
+    )
+    await expect(pick({}, pluginCtx)).rejects.toThrow(/untrusted-plugin/)
+
+    // Host caller succeeds across discover -> pick -> preview -> apply.
+    const hostCtx = {}
+    const sources = (await discover(undefined, hostCtx)) as Array<{ sourceId: string }>
+    expect(sources.map((s) => s.sourceId)).toEqual([
+      'alfred',
+      'raycast',
+      'utools',
+      'rubick',
+      'hapigo'
+    ])
+    expect(await pick({ sourceId: 'raycast' }, hostCtx)).toEqual({
+      canceled: false,
+      path: path.join(tmpRoot, 'picked')
+    })
+
+    const raycastFile = path.join(tmpRoot, 'raycast-export.json')
+    await writeTextFile(
+      raycastFile,
+      JSON.stringify({
+        quicklinks: [{ name: 'Tuff Docs', link: 'https://tuff.tagzxia.com/docs' }]
+      })
+    )
+    const report = (await preview(
+      { sourceId: 'raycast', customPath: raycastFile },
+      hostCtx
+    )) as { previewId: string; quicklinks: Array<{ id: string }> }
+    expect(report.quicklinks).toHaveLength(1)
+
+    const applied = (await apply(
+      { previewId: report.previewId, selectedIds: [report.quicklinks[0]!.id] },
+      hostCtx
+    )) as { success: boolean; applied: { quicklinks: number } }
+    expect(applied.success).toBe(true)
+    expect(applied.applied.quicklinks).toBe(1)
+
+    mod.onDestroy({} as never)
+    expect(handlers.size).toBe(0)
+  })
 })

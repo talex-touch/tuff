@@ -35,7 +35,8 @@ const appSettingMock = vi.hoisted(() => ({
     voiceQuickEdit: false,
     omniPanel: false,
     browserWorkspace: false,
-    herdrRuntime: true
+    herdrRuntime: true,
+    secretVault: false
   },
   herdrCore: {
     autoStart: true,
@@ -107,6 +108,7 @@ describe('SettingBetaFeatures', () => {
     vi.clearAllMocks()
     appSettingMock.betaFeatures.browserWorkspace = false
     appSettingMock.betaFeatures.herdrRuntime = true
+    appSettingMock.betaFeatures.secretVault = false
     appSettingMock.herdrCore.autoStart = true
     appSettingMock.herdrCore.socketPath = ''
     appSettingMock.herdrCore.session = 'default'
@@ -116,15 +118,17 @@ describe('SettingBetaFeatures', () => {
     snapshotRef.value = null
   })
 
-  it('renders browserWorkspace and herdrRuntime (default ON) feature switches', () => {
+  it('renders browserWorkspace, herdrRuntime (default ON), and secretVault (default OFF) feature switches', () => {
     const wrapper = mount(SettingBetaFeatures)
     expect(wrapper.find('[data-testid="beta-feature-browser-workspace"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="beta-feature-herdr-runtime"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="beta-feature-secret-vault"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('settings.betaFeatures.browserWorkspace.title')
     expect(wrapper.text()).toContain('settings.betaFeatures.herdrRuntime.title')
+    expect(wrapper.text()).toContain('settings.betaFeatures.secretVault.title')
   })
 
-  it('updates appSetting.betaFeatures.browserWorkspace and herdrRuntime when toggled', async () => {
+  it('updates appSetting.betaFeatures.browserWorkspace, herdrRuntime, and secretVault when toggled', async () => {
     const wrapper = mount(SettingBetaFeatures)
     const switches = wrapper.findAllComponents({ name: 'TuffBlockSwitch' })
     const browserSwitch = switches.find(
@@ -133,10 +137,15 @@ describe('SettingBetaFeatures', () => {
     const herdrSwitch = switches.find(
       (comp) => comp.attributes('data-testid') === 'beta-feature-herdr-runtime'
     )
+    const vaultSwitch = switches.find(
+      (comp) => comp.attributes('data-testid') === 'beta-feature-secret-vault'
+    )
 
     expect(browserSwitch).toBeDefined()
     expect(herdrSwitch).toBeDefined()
+    expect(vaultSwitch).toBeDefined()
     expect(herdrSwitch!.props('modelValue')).toBe(true)
+    expect(vaultSwitch!.props('modelValue')).toBe(false)
 
     browserSwitch!.vm.$emit('update:modelValue', true)
     await flushPromises()
@@ -145,6 +154,10 @@ describe('SettingBetaFeatures', () => {
     herdrSwitch!.vm.$emit('update:modelValue', false)
     await flushPromises()
     expect(appSettingMock.betaFeatures.herdrRuntime).toBe(false)
+
+    vaultSwitch!.vm.$emit('update:modelValue', true)
+    await flushPromises()
+    expect(appSettingMock.betaFeatures.secretVault).toBe(true)
   })
 
   it('renders live herdr connection status pills across all connection and ownership states', async () => {

@@ -414,6 +414,13 @@
       "when": 1787443200000,
       "tag": "0058_intelligence_memory_scope_ref",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1787529600000,
+      "tag": "0059_secret_vault",
+      "breakpoints": true
     }
   ]
 }
