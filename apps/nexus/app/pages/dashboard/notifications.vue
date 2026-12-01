@@ -85,11 +85,11 @@ const browserSetupOverlayVisible = ref(false)
 const filterOptions = computed(() => [
   {
     value: 'unread' as const,
-    label: t('dashboard.notifications.filters.unread', '未读'),
+    label: t('dashboard.notifications.filters.unread'),
   },
   {
     value: 'all' as const,
-    label: t('dashboard.notifications.filters.all', '全部'),
+    label: t('dashboard.notifications.filters.all'),
   },
 ])
 const selectedFilter = computed<TxRadioValue>({
@@ -106,28 +106,28 @@ const browserPushSubscription = computed(() => browserPushSubscriptions.value[0]
 const browserPushPublicKey = computed(() => runtimeConfig.public?.notificationWebPush?.publicKey ?? '')
 const browserPushStatusLabel = computed(() => {
   if (!browserPushPublicKey.value)
-    return t('dashboard.notifications.browser.errors.vapidMissing', 'Web Push 公钥未配置。')
+    return t('dashboard.notifications.browser.errors.vapidMissing')
   return browserPushSubscription.value
-    ? t('dashboard.notifications.browser.webPushEnabled', 'Web Push 已注册')
-    : t('dashboard.notifications.browser.webPushDisabled', 'Web Push 未注册')
+    ? t('dashboard.notifications.browser.webPushEnabled')
+    : t('dashboard.notifications.browser.webPushDisabled')
 })
 const browserNotificationPermissionLabel = computed(() => {
   if (browserNotificationPermission.value === 'granted')
-    return t('dashboard.notifications.browser.permissionGranted', '已允许')
+    return t('dashboard.notifications.browser.permissionGranted')
   if (browserNotificationPermission.value === 'denied')
-    return t('dashboard.notifications.browser.permissionDenied', '已阻止')
+    return t('dashboard.notifications.browser.permissionDenied')
   if (browserNotificationPermission.value === 'default')
-    return t('dashboard.notifications.browser.permissionPrompt', '待授权')
-  return t('dashboard.notifications.browser.permissionUnsupported', '不支持')
+    return t('dashboard.notifications.browser.permissionPrompt')
+  return t('dashboard.notifications.browser.permissionUnsupported')
 })
 const browserNotificationActionLabel = computed(() => {
   if (browserNotificationPermission.value === 'granted')
-    return t('dashboard.notifications.browser.test', '测试浏览器通知')
+    return t('dashboard.notifications.browser.test')
   if (browserNotificationPermission.value === 'default')
-    return t('dashboard.notifications.browser.enable', '开启浏览器通知')
+    return t('dashboard.notifications.browser.enable')
   if (browserNotificationPermission.value === 'denied')
-    return t('dashboard.notifications.browser.blocked', '已被浏览器阻止')
-  return t('dashboard.notifications.browser.unsupported', '浏览器不支持')
+    return t('dashboard.notifications.browser.blocked')
+  return t('dashboard.notifications.browser.unsupported')
 })
 const browserSetupActionLabel = computed(() => {
   return browserPushSubscription.value
@@ -155,7 +155,7 @@ function readErrorMessage(errorValue: unknown): string {
   const message = candidate?.message
   if (typeof message === 'string' && message)
     console.warn('[dashboard/notifications] request failed:', message)
-  return t('dashboard.notifications.errors.unknown', '通知加载失败')
+  return t('dashboard.notifications.errors.unknown')
 }
 
 function formatRelativeTime(value: string): string {
@@ -169,21 +169,21 @@ function formatRelativeTime(value: string): string {
   const hour = 60 * minute
   const day = 24 * hour
   if (absMs < minute)
-    return t('dashboard.notifications.justNow', '刚刚')
+    return t('dashboard.notifications.justNow')
   if (absMs < hour)
-    return `${Math.round(absMs / minute)}${t('dashboard.notifications.minutesAgo', ' 分钟前')}`
+    return `${Math.round(absMs / minute)}${t('dashboard.notifications.minutesAgo')}`
   if (absMs < day)
-    return `${Math.round(absMs / hour)}${t('dashboard.notifications.hoursAgo', ' 小时前')}`
-  return `${Math.round(absMs / day)}${t('dashboard.notifications.daysAgo', ' 天前')}`
+    return `${Math.round(absMs / hour)}${t('dashboard.notifications.hoursAgo')}`
+  return `${Math.round(absMs / day)}${t('dashboard.notifications.daysAgo')}`
 }
 
 function actionLabel(action: string): string {
   if (action === 'plugin.version.approved')
-    return t('dashboard.notifications.actions.pluginApproved', '插件审核通过')
+    return t('dashboard.notifications.actions.pluginApproved')
   if (action === 'plugin.version.rejected')
-    return t('dashboard.notifications.actions.pluginRejected', '插件审核未通过')
+    return t('dashboard.notifications.actions.pluginRejected')
   if (action === 'plugin.version.pending')
-    return t('dashboard.notifications.actions.pluginPending', '插件审核待处理')
+    return t('dashboard.notifications.actions.pluginPending')
   return action
 }
 
@@ -205,12 +205,12 @@ function syncBrowserNotificationPermission() {
 
 function sendBrowserTestNotification() {
   if (!import.meta.client || !hasWindow() || !('Notification' in window))
-    throw new Error(t('dashboard.notifications.browser.errors.unsupported', '当前浏览器不支持系统通知。'))
+    throw new Error(t('dashboard.notifications.browser.errors.unsupported'))
   if (window.Notification.permission !== 'granted')
-    throw new Error(t('dashboard.notifications.browser.errors.permissionRequired', '请先允许浏览器通知权限。'))
+    throw new Error(t('dashboard.notifications.browser.errors.permissionRequired'))
 
-  const notification = new window.Notification(t('dashboard.notifications.browser.testTitle', 'Tuff 通知测试'), {
-    body: t('dashboard.notifications.browser.testBody', '浏览器通知已可用。'),
+  const notification = new window.Notification(t('dashboard.notifications.browser.testTitle'), {
+    body: t('dashboard.notifications.browser.testBody'),
     tag: 'tuff-dashboard-notification-test',
   })
   notification.onclick = () => window.focus()
@@ -225,9 +225,9 @@ function urlBase64ToArrayBuffer(value: string): ArrayBuffer {
 
 async function getServiceWorkerRegistration(): Promise<ServiceWorkerRegistration> {
   if (!import.meta.client || !hasWindow() || !('serviceWorker' in navigator))
-    throw new Error(t('dashboard.notifications.browser.errors.serviceWorkerUnsupported', '当前浏览器不支持 Service Worker。'))
+    throw new Error(t('dashboard.notifications.browser.errors.serviceWorkerUnsupported'))
   if (!('PushManager' in window))
-    throw new Error(t('dashboard.notifications.browser.errors.pushUnsupported', '当前浏览器不支持 Web Push。'))
+    throw new Error(t('dashboard.notifications.browser.errors.pushUnsupported'))
   return await registerPushServiceWorker(navigator.serviceWorker)
 }
 
@@ -246,9 +246,9 @@ async function handleBrowserPushSubscribe() {
   browserNotificationError.value = null
   try {
     if (!browserPushPublicKey.value)
-      throw new Error(t('dashboard.notifications.browser.errors.vapidMissing', 'Web Push 公钥未配置。'))
+      throw new Error(t('dashboard.notifications.browser.errors.vapidMissing'))
     if (browserNotificationPermission.value !== 'granted')
-      throw new Error(t('dashboard.notifications.browser.errors.permissionRequired', '请先允许浏览器通知权限。'))
+      throw new Error(t('dashboard.notifications.browser.errors.permissionRequired'))
 
     const registration = await getServiceWorkerRegistration()
     const existing = await registration.pushManager.getSubscription()
@@ -263,11 +263,11 @@ async function handleBrowserPushSubscribe() {
       },
     })
     await loadBrowserPushSubscriptions()
-    toast.success(t('dashboard.notifications.browser.webPushSubscribed', 'Web Push 订阅已注册'))
+    toast.success(t('dashboard.notifications.browser.webPushSubscribed'))
   }
   catch (caught) {
     browserNotificationError.value = readErrorMessage(caught)
-    toast.error(t('dashboard.notifications.browser.webPushSubscribeFailed', 'Web Push 注册失败'), browserNotificationError.value)
+    toast.error(t('dashboard.notifications.browser.webPushSubscribeFailed'), browserNotificationError.value)
   }
   finally {
     browserPushBusy.value = false
@@ -291,11 +291,11 @@ async function handleBrowserPushUnsubscribe() {
       method: 'DELETE',
     })
     await loadBrowserPushSubscriptions()
-    toast.success(t('dashboard.notifications.browser.webPushUnsubscribed', 'Web Push 订阅已注销'))
+    toast.success(t('dashboard.notifications.browser.webPushUnsubscribed'))
   }
   catch (caught) {
     browserNotificationError.value = readErrorMessage(caught)
-    toast.error(t('dashboard.notifications.browser.webPushUnsubscribeFailed', 'Web Push 注销失败'), browserNotificationError.value)
+    toast.error(t('dashboard.notifications.browser.webPushUnsubscribeFailed'), browserNotificationError.value)
   }
   finally {
     browserPushBusy.value = false
@@ -304,7 +304,7 @@ async function handleBrowserPushUnsubscribe() {
 
 async function handleBrowserNotificationAction() {
   if (!import.meta.client || !hasWindow() || !('Notification' in window)) {
-    browserNotificationError.value = t('dashboard.notifications.browser.errors.unsupported', '当前浏览器不支持系统通知。')
+    browserNotificationError.value = t('dashboard.notifications.browser.errors.unsupported')
     return
   }
 
@@ -319,17 +319,17 @@ async function handleBrowserNotificationAction() {
     }
 
     if (browserNotificationPermission.value !== 'granted') {
-      browserNotificationError.value = t('dashboard.notifications.browser.errors.permissionRequired', '请先允许浏览器通知权限。')
+      browserNotificationError.value = t('dashboard.notifications.browser.errors.permissionRequired')
       return
     }
 
     sendBrowserTestNotification()
     await loadBrowserPushSubscriptions()
-    toast.success(t('dashboard.notifications.browser.testSent', '浏览器测试通知已发送'))
+    toast.success(t('dashboard.notifications.browser.testSent'))
   }
   catch (caught) {
     browserNotificationError.value = readErrorMessage(caught)
-    toast.error(t('dashboard.notifications.browser.testFailed', '浏览器通知测试失败'), browserNotificationError.value)
+    toast.error(t('dashboard.notifications.browser.testFailed'), browserNotificationError.value)
   }
   finally {
     browserNotificationBusy.value = false
@@ -367,11 +367,11 @@ async function markRead(ids: string[]) {
       method: 'POST',
       body: { ids },
     })
-    toast.success(t('dashboard.notifications.markedRead', '通知已标记为已读'))
+    toast.success(t('dashboard.notifications.markedRead'))
     await loadNotifications()
   }
   catch (caught) {
-    toast.error(t('dashboard.notifications.markReadFailed', '标记已读失败'), readErrorMessage(caught))
+    toast.error(t('dashboard.notifications.markReadFailed'), readErrorMessage(caught))
   }
   finally {
     actionLoading.value = false
@@ -387,11 +387,11 @@ async function markAllRead() {
       method: 'POST',
       body: { all: true },
     })
-    toast.success(t('dashboard.notifications.allMarkedRead', '所有通知已标记为已读'))
+    toast.success(t('dashboard.notifications.allMarkedRead'))
     await loadNotifications()
   }
   catch (caught) {
-    toast.error(t('dashboard.notifications.markReadFailed', '标记已读失败'), readErrorMessage(caught))
+    toast.error(t('dashboard.notifications.markReadFailed'), readErrorMessage(caught))
   }
   finally {
     actionLoading.value = false
@@ -414,10 +414,10 @@ onMounted(() => {
     <header class="flex flex-wrap items-start justify-between gap-4">
       <div>
         <h1 class="apple-heading-md">
-          {{ t('dashboard.notifications.title', '通知中心') }}
+          {{ t('dashboard.notifications.title') }}
         </h1>
         <p class="mt-2 text-sm text-black/50 dark:text-white/50">
-          {{ t('dashboard.notifications.description', '查看浏览器通知与平台投递记录。') }}
+          {{ t('dashboard.notifications.description') }}
         </p>
       </div>
 
@@ -494,7 +494,7 @@ onMounted(() => {
                 icon="i-carbon-send-alt"
                 @click="handleBrowserPushSubscribe"
               >
-                {{ t('dashboard.notifications.browser.webPushSubscribe', '注册 Web Push') }}
+                {{ t('dashboard.notifications.browser.webPushSubscribe') }}
               </TxButton>
               <TxButton
                 v-else
@@ -505,7 +505,7 @@ onMounted(() => {
                 icon="i-carbon-notification-off"
                 @click="handleBrowserPushUnsubscribe"
               >
-                {{ t('dashboard.notifications.browser.webPushUnsubscribe', '注销 Web Push') }}
+                {{ t('dashboard.notifications.browser.webPushUnsubscribe') }}
               </TxButton>
             </div>
           </div>
@@ -526,13 +526,13 @@ onMounted(() => {
         </TxRadioGroup>
         <div class="flex flex-wrap items-center justify-end gap-2">
           <p class="text-xs text-black/45 dark:text-white/45">
-            {{ t('dashboard.notifications.scopeHint', '仅显示当前登录用户的通知。') }}
+            {{ t('dashboard.notifications.scopeHint') }}
           </p>
           <TxButton size="sm" variant="secondary" :loading="loading" @click="loadNotifications">
-            {{ t('dashboard.notifications.refresh', '刷新') }}
+            {{ t('dashboard.notifications.refresh') }}
           </TxButton>
           <TxButton size="sm" variant="primary" :disabled="!hasUnread || actionLoading" :loading="actionLoading" icon="i-carbon-checkmark" @click="markAllRead">
-            {{ t('dashboard.notifications.markAllRead', '全部已读') }}
+            {{ t('dashboard.notifications.markAllRead') }}
           </TxButton>
         </div>
       </div>
@@ -549,7 +549,7 @@ onMounted(() => {
         description=""
         size="small"
         layout="vertical"
-        :primary-action="{ label: t('dashboard.notifications.refresh', '刷新'), variant: 'flat' }"
+        :primary-action="{ label: t('dashboard.notifications.refresh'), variant: 'flat' }"
         @primary="loadNotifications"
       />
 
@@ -557,7 +557,7 @@ onMounted(() => {
         v-else-if="!visibleNotifications.length"
         class="mt-5"
         variant="no-data"
-        :title="filter === 'unread' ? t('dashboard.notifications.emptyUnread', '暂无未读通知') : t('dashboard.notifications.emptyAll', '暂无通知')"
+        :title="filter === 'unread' ? t('dashboard.notifications.emptyUnread') : t('dashboard.notifications.emptyAll')"
         description=""
         size="small"
         layout="vertical"
@@ -579,7 +579,7 @@ onMounted(() => {
                   <h2 class="truncate text-sm text-black font-semibold dark:text-white">
                     {{ item.title }}
                   </h2>
-                  <TxTag v-if="item.status === 'unread'" size="sm" :label="t('dashboard.notifications.unread', '未读')" color="var(--tx-color-primary)" />
+                  <TxTag v-if="item.status === 'unread'" size="sm" :label="t('dashboard.notifications.unread')" color="var(--tx-color-primary)" />
                 </div>
                 <p class="mt-1 text-xs text-black/50 dark:text-white/50">
                   {{ actionLabel(item.action) }} · {{ resourceLabel(item) }} · {{ formatRelativeTime(item.createdAt) }}
@@ -592,7 +592,7 @@ onMounted(() => {
                 :disabled="actionLoading"
                 @click="markRead([item.id])"
               >
-                {{ t('dashboard.notifications.markRead', '标记已读') }}
+                {{ t('dashboard.notifications.markRead') }}
               </TxButton>
             </div>
             <p class="mt-3 whitespace-pre-wrap text-sm text-black/70 leading-6 dark:text-white/70">

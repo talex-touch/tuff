@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { hasDocument } from '@talex-touch/utils/env'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { resolveNexusShortLocale } from '~/utils/locale'
 
 const props = withDefaults(defineProps<{
   modelValue?: boolean
@@ -126,7 +127,7 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 function activateOpenState() {
-  currentLang.value = locale.value.startsWith('zh') ? 'zh' : 'en'
+  currentLang.value = resolveNexusShortLocale(locale.value)
   if (hasDocument()) {
     document.body.style.overflow = 'hidden'
     window.addEventListener('keydown', onKeydown)

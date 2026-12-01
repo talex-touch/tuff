@@ -165,7 +165,7 @@ const menuGroups = computed<NavGroup[]>(() => {
         },
         {
           id: 'audits',
-          label: t('dashboard.sections.menu.adminAudits', '管理操作审计'),
+          label: t('dashboard.sections.menu.adminAudits'),
           icon: 'i-carbon-list',
         },
       ]),
@@ -178,7 +178,7 @@ const menuGroups = computed<NavGroup[]>(() => {
       ?.items.push(...mapItems([
         {
           id: 'risk',
-          label: t('dashboard.sections.menu.risk', '风控控制面'),
+          label: t('dashboard.sections.menu.risk'),
           icon: 'i-carbon-warning-alt',
         },
       ]))
@@ -261,7 +261,7 @@ const activeSection = computed(() => {
 
 const activeLabel = computed(() => {
   return menuItems.value.find(item => item.id === activeSection.value)?.label
-    ?? t('dashboard.sections.menu.adminTitle', '管理员')
+    ?? t('dashboard.sections.menu.adminTitle')
 })
 
 /**

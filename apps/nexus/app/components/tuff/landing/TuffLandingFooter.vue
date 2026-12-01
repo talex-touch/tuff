@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { toLocalizedDocsPath } from '#shared/utils/docs-path'
+import { resolveNexusShortLocale } from '~/utils/locale'
 
 const { t, locale } = useI18n()
 
 const year = new Date().getFullYear()
-const docsLink = (path: string) => toLocalizedDocsPath(path, locale.value === 'zh' ? 'zh' : 'en')
+const docsLink = (path: string) => toLocalizedDocsPath(path, resolveNexusShortLocale(locale.value))
 
 const footerSections = computed(() => [
   {

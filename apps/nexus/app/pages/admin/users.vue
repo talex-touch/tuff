@@ -28,6 +28,7 @@ import { useAdminList } from '~/composables/useAdminList'
 import { USER_CREDIT_LEDGER_PAGE_SIZE, useAdminUserCredits, useAdminUserSubscription } from '~/composables/useAdminUserDrawer'
 import { useToast } from '~/composables/useToast'
 import { resolveAdminErrorMessage } from '~/utils/admin-request-error'
+import { isShortLocale } from '~/utils/locale'
 import {
   buildUserEmailStateLabels,
   buildUserLocaleLabels,
@@ -198,7 +199,7 @@ function openUserDrawer(entry: AdminUser, mode: UserDrawerMode) {
     Object.assign(editorForm, {
       name: entry.name || '',
       image: entry.image || '',
-      locale: entry.locale === 'zh' || entry.locale === 'en' ? entry.locale : 'none',
+      locale: isShortLocale(entry.locale) ? entry.locale : 'none',
       role: entry.role === 'admin' ? 'admin' : 'user',
       status: entry.status === 'disabled' ? 'disabled' : 'active',
     })

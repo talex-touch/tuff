@@ -1,5 +1,6 @@
-import { computed } from 'vue'
 import type { ComputedRef } from 'vue'
+import { computed } from 'vue'
+import { resolveNexusAppLocale } from '~/utils/locale'
 
 /** What every formatter prints for a missing or unreadable value. */
 export const ADMIN_FORMAT_EMPTY = '—'
@@ -55,10 +56,7 @@ export interface AdminFormat {
  * differ between the server and a visitor's browser.
  */
 export function resolveAdminLocale(locale: string | null | undefined): string {
-  const normalized = (locale ?? '').trim().toLowerCase()
-  if (normalized === 'zh' || normalized.startsWith('zh-'))
-    return 'zh-CN'
-  return 'en-US'
+  return resolveNexusAppLocale(locale)
 }
 
 function toDate(value: AdminDateInput): Date | null {

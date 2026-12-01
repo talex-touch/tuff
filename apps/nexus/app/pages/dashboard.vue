@@ -27,7 +27,7 @@ const { isAuthenticated } = useAuthUser()
       </div>
     </section>
     <div v-else class="rounded-3xl border border-primary/10 bg-white/70 p-8 text-center text-sm text-black/60 dark:border-light/10 dark:bg-dark/60 dark:text-light/70">
-      {{ t('auth.redirecting', '正在跳转登录...') }}
+      {{ t('auth.redirecting') }}
     </div>
   </div>
 </template>

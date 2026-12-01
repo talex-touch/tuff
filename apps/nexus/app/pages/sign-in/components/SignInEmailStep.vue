@@ -31,7 +31,7 @@ const lastMethod = computed(() => {
   return props.lastLoginMethod
 })
 
-const lastUsedLabel = computed(() => props.t('auth.lastUsed', '上次使用'))
+const lastUsedLabel = computed(() => props.t('auth.lastUsed'))
 </script>
 
 <template>
@@ -93,7 +93,7 @@ const lastUsedLabel = computed(() => props.t('auth.lastUsed', '上次使用'))
       v-model="emailValue"
       type="text"
       autocomplete="email"
-      :placeholder="t('auth.email', '邮箱')"
+      :placeholder="t('auth.email')"
       class="auth-input"
       @keydown.enter.prevent="!emailCheckLoading && emit('email-next')"
     >

@@ -4,6 +4,7 @@ import type { GlobalSearchResult } from '~/composables/useGlobalSearchState'
 import type { FeatureSearchItem } from '~/data/search/featureIndex'
 import type { PageSearchItem } from '~/data/search/pageIndex'
 import { fetchContentApi } from '~/utils/content-api-client'
+import { resolveNexusShortLocale } from '~/utils/locale'
 import type { DocsSearchResponse } from '#shared/types/content-api'
 import { isDocsPath, toLocalizedDocsPath } from '#shared/utils/docs-path'
 
@@ -328,7 +329,7 @@ export function useGlobalSearch() {
     clearSearchAnchor,
   } = useGlobalSearchState()
   const { t, locale } = useI18n()
-  const docsLocale = computed(() => locale.value === 'zh' ? 'zh' : 'en')
+  const docsLocale = computed(() => resolveNexusShortLocale(locale.value))
   const resolveSearchPath = (path: string) => {
     if (path === '/tuffex' || path === '/tuffex/' || path.startsWith('/tuffex/'))
       return toTuffexPublicPath(path, docsLocale.value)

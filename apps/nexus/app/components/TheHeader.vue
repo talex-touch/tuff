@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 import { sanitizeRedirect } from '~/composables/useOauthContext'
 import { toLocalizedDocsPath } from '#shared/utils/docs-path'
+import { resolveNexusShortLocale } from '~/utils/locale'
 
 withDefaults(defineProps<{
   title?: string
@@ -24,7 +25,7 @@ function openMobileMenu() {
   mobileMenuOpen.value = true
 }
 const { locale, t } = useI18n()
-const headerLocale = computed<'en' | 'zh'>(() => (locale.value === 'zh' ? 'zh' : 'en'))
+const headerLocale = computed<'en' | 'zh'>(() => resolveNexusShortLocale(locale.value))
 const docsLink = (path: string) => toLocalizedDocsPath(path, headerLocale.value)
 
 function handleScroll() {

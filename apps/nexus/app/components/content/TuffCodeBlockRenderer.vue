@@ -4,6 +4,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { formatDocsCodeLanguage } from '~/utils/docs-code-language'
 import { formatInstallCommand, PACKAGE_MANAGERS, parseInstallCommand } from '~/utils/docs-install-command'
 import { highlightCodeToHtml } from '~/utils/highlight'
+import { isZhLocale } from '~/utils/locale'
 
 const props = withDefaults(defineProps<{
   code: string
@@ -17,6 +18,7 @@ const props = withDefaults(defineProps<{
 })
 
 const { locale } = useI18n()
+const isZh = computed(() => isZhLocale(locale.value))
 const copied = ref(false)
 const copiedInstall = ref(false)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
@@ -28,13 +30,12 @@ const resolvedTitle = computed(() => {
   const customTitle = props.title?.trim()
   if (customTitle)
     return customTitle
-  return formatDocsCodeLanguage(props.lang, locale.value === 'zh' ? '文本' : 'Text')
+  return formatDocsCodeLanguage(props.lang, isZh.value ? '文本' : 'Text')
 })
 const copyLabel = computed(() => {
-  const isZh = locale.value === 'zh'
   if (copied.value)
-    return isZh ? '已复制' : 'Copied'
-  return isZh ? '复制' : 'Copy'
+    return isZh.value ? '已复制' : 'Copied'
+  return isZh.value ? '复制' : 'Copy'
 })
 
 const showHeader = computed(() => !props.embedded)
@@ -54,7 +55,7 @@ const install = computed(() => (props.embedded || props.title ? null : parseInst
 const manager = useState<PackageManager>('docs-install-manager', () => 'pnpm')
 const installCommand = computed(() => (install.value ? formatInstallCommand(install.value, manager.value) : ''))
 
-const installLabels = computed(() => (locale.value === 'zh'
+const installLabels = computed(() => (isZh.value
   ? { copy: '复制命令', copied: '已复制', failed: '复制失败', manager: '包管理器' }
   : { copy: 'Copy command', copied: 'Copied', failed: 'Copy failed', manager: 'Package manager' }))
 

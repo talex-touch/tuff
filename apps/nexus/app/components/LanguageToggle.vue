@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import HeaderIconButton from '~/components/HeaderIconButton.vue'
 import { useLazyDropdownMenu } from '~/composables/useLazyMenu'
 import { toLocalizedDocsPath } from '#shared/utils/docs-path'
+import { isZhLocale } from '~/utils/locale'
 
 const triggerRef = ref<InstanceType<typeof HeaderIconButton> | null>(null)
 const {
@@ -36,7 +37,7 @@ const { locale, t } = useI18n()
 const { setManualLocale } = useLocaleOrchestrator()
 const route = useRoute()
 
-const nextLocale = computed(() => (locale.value === 'zh' ? 'en' : 'zh'))
+const nextLocale = computed(() => (isZhLocale(locale.value) ? 'en' : 'zh'))
 const triggerAriaLabel = computed(() =>
   t(nextLocale.value === 'zh' ? 'ui.languageToggle.switchToZh' : 'ui.languageToggle.switchToEn'),
 )

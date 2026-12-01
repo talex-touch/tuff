@@ -1,5 +1,6 @@
 import type { Ref } from 'vue'
 import { hasNavigator } from '@talex-touch/utils/env'
+import { resolveNexusShortLocale } from '~/utils/locale'
 import { requestJson } from '~/utils/request'
 
 export type ReleaseChannel = 'RELEASE' | 'BETA' | 'SNAPSHOT'
@@ -104,10 +105,7 @@ function normalizeRelease(release: AppRelease): AppRelease {
 }
 
 export function resolveReleaseLocale(locale?: string): ReleaseNoteLocale {
-  if (typeof locale === 'string' && locale.toLowerCase().startsWith('zh')) {
-    return 'zh'
-  }
-  return 'en'
+  return resolveNexusShortLocale(locale)
 }
 
 export function resolveReleaseNotes(

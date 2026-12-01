@@ -38,7 +38,7 @@ function goBack() {
   <AuthVisualShell>
     <template #header>
       <AuthTopbar
-        :back-label="t('auth.backToPrevious', '返回上一页')"
+        :back-label="t('auth.backToPrevious')"
         @back="goBack"
       />
     </template>
@@ -64,10 +64,10 @@ function goBack() {
 
       <div class="mt-8 flex flex-col gap-3">
         <TxButton size="lg" round block @click="goTo('/sign-in')">
-          {{ t('auth.backToSignIn', '返回登录') }}
+          {{ t('auth.backToSignIn') }}
         </TxButton>
         <TxButton variant="ghost" size="lg" round block @click="goTo('/sign-in')">
-          {{ t('auth.changeEmail', '更换邮箱') }}
+          {{ t('auth.changeEmail') }}
         </TxButton>
       </div>
     </div>

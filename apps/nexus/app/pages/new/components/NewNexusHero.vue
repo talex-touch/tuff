@@ -4,6 +4,7 @@ import { hasNavigator } from '@talex-touch/utils/env'
 import { defineAsyncComponent, onBeforeUnmount, onMounted } from 'vue'
 import TuffLandingLineShadowText from '~/components/tuff/landing/TuffLandingLineShadowText.vue'
 import { useLandingRevealState } from '~/composables/useLandingRevealState'
+import { isZhLocale } from '~/utils/locale'
 import LogoLoop from './LogoLoop.vue'
 
 const DarkVeil = defineAsyncComponent(() => import('~/components/tuff/background/DarkVeil.vue'))
@@ -20,7 +21,7 @@ const {
   interactiveReady,
 } = useLandingRevealState()
 
-const isZh = computed(() => locale.value.startsWith('zh'))
+const isZh = computed(() => isZhLocale(locale.value))
 
 // Inline route-local brand SVGs keep 9 multi-KB `i-logos-*` icons (~21.7 KB raw) out of
 // the global `__uno_icons.css` stylesheet downloaded on every page.

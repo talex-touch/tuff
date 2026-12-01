@@ -4,6 +4,7 @@ import type { DashboardUpdate, LocalizedText } from '~/utils/public-updates'
 import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { usePublicUpdates } from '~/composables/usePublicUpdates'
 import { detectArch, detectPlatform, findAssetForPlatform, formatFileSize, getArchLabel, getPlatformLabel } from '~/composables/useReleases'
+import { isZhLocale } from '~/utils/locale'
 
 const UpdatesAllView = defineAsyncComponent(() => import('~/components/updates/UpdatesAllView.vue'))
 
@@ -72,7 +73,7 @@ const platformRequirementLabel = computed(() => {
 })
 const latestVersionText = computed(() => latestRelease.value?.version || latestRelease.value?.tag || '')
 const primaryDownloadVersionText = computed(() => latestRelease.value?.name || latestRelease.value?.tag || latestVersionText.value)
-const isZh = computed(() => locale.value.startsWith('zh'))
+const isZh = computed(() => isZhLocale(locale.value))
 const heroSubtitle = computed(() => t('updates.heroSubtitle'))
 
 const isAllUpdatesView = computed(() => route.path === '/updates/all' || route.query.view === 'all')

@@ -68,7 +68,7 @@ useSeoMeta({
   <AuthVisualShell :loading="authLoading">
     <template #header>
       <AuthTopbar
-        :back-label="t('auth.backToPrevious', '返回上一页')"
+        :back-label="t('auth.backToPrevious')"
         @back="handleHeaderBack"
       />
     </template>

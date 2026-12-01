@@ -357,28 +357,8 @@ function isGovernancePendingTranslation(violation: Violation): boolean {
     && violation.message.includes(`t('${GOVERNANCE_PENDING_TRANSLATION.keyPrefix}`)
 }
 
-const KNOWN_WRONG_KEYS: KnownWrongKey[] = [
-  {
-    file: 'app/pages/dashboard/account.vue',
-    key: 'auth.githubLogin',
-    renders: 'the GitHub *bind* button is labelled "Continue with GitHub" / "使用 GitHub 登录" instead of "绑定"',
-  },
-  {
-    file: 'app/pages/dashboard/account.vue',
-    key: 'auth.passkeyFailed',
-    renders: 'a failed passkey *bind* reports "Passkey login failed." instead of "绑定失败"',
-  },
-  {
-    file: 'app/pages/dashboard/devices.vue',
-    key: 'dashboard.devices.activeSessions',
-    renders: 'the device list heading renders "Active sessions" / "活跃会话" instead of "设备列表"',
-  },
-  {
-    file: 'app/pages/dashboard/devices.vue',
-    key: 'dashboard.devices.revoke',
-    renders: 'the kick-out action renders "Revoke" / "撤销" instead of "踢出"',
-  },
-]
+/** Empty: all wrong-key call sites and inline CJK fallbacks have been cleared. */
+const KNOWN_WRONG_KEYS: KnownWrongKey[] = []
 
 const ALL_WAIVERS: Array<KnownWrongKey & { rule: string }> = [
   ...KNOWN_MISSING_KEYS.map(waiver => ({ ...waiver, rule: RULE_MISSING })),

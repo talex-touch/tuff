@@ -5,10 +5,11 @@ import { useSubscriptionData } from '~/composables/useDashboardData'
 import { sanitizeRedirect } from '~/composables/useOauthContext'
 import { useTheme } from '~/composables/useTheme'
 import { formatCompactAccountLabel, formatCompactEmail } from '~/utils/account-display'
+import { isZhLocale } from '~/utils/locale'
 import { useTypedFetch } from '~/utils/request'
 
 const { data: session, status, signOut } = useNexusAuth()
-const { t, te, locale } = useI18n()
+const { t, locale } = useI18n()
 const route = useRoute()
 const { setManualLocale } = useLocaleOrchestrator()
 const { color, toggleDark } = useTheme()
@@ -54,17 +55,18 @@ const userEmail = computed(() => {
 const userEmailDisplay = computed(() => {
   const email = userEmail.value.trim()
   if (!email)
-    return tSafe('auth.menu.emailPlaceholder', 'jefjheljkls...@gmail.com')
+    return t('auth.menu.emailPlaceholder')
 
   return formatCompactEmail(email)
 })
 const userAvatar = computed(() => session.value?.user?.image || '')
 
-const localeLabel = computed(() => (locale.value === 'zh' ? '中文' : 'English'))
+const isZh = computed(() => isZhLocale(locale.value))
+const localeLabel = computed(() => (isZh.value ? '中文' : 'English'))
 const themeLabel = computed(() =>
   color.value === 'dark'
-    ? t('auth.theme.dark', 'Dark')
-    : t('auth.theme.light', 'Light'),
+    ? t('auth.theme.dark')
+    : t('auth.theme.light'),
 )
 const isDark = computed(() => color.value === 'dark')
 const planLabel = computed(() => {
@@ -97,10 +99,6 @@ const afterSignOutUrl = computed(() => {
   })
   return `/sign-in?${params.toString()}`
 })
-
-function tSafe(key: string, fallback: string) {
-  return te(key) ? t(key) : fallback
-}
 
 async function handleLocaleSelect(nextLocale: 'en' | 'zh') {
   await setManualLocale(nextLocale)
@@ -223,7 +221,7 @@ watch(
           />
           <div class="header-user-profile-meta">
             <div class="header-user-name">
-              {{ userLabel || tSafe('nav.account', 'Account') }}
+              {{ userLabel || t('nav.account') }}
             </div>
             <div class="header-user-email" :title="userEmailDisplay">
               {{ userEmailDisplay }}
@@ -234,7 +232,7 @@ watch(
         <div class="header-user-stats fake-background">
           <div class="header-user-stat">
             <div class="header-user-stat-label">
-              {{ tSafe('dashboard.credits.title', 'Credits') }}
+              {{ t('auth.menu.credits') }}
             </div>
             <div class="header-user-stat-value">
               {{ creditsLabel }}
@@ -242,7 +240,7 @@ watch(
           </div>
           <div class="header-user-stat header-user-stat--right">
             <div class="header-user-stat-label">
-              {{ tSafe('dashboard.plan', 'Plan') }}
+              {{ t('auth.menu.plan') }}
             </div>
             <div class="header-user-stat-value">
               {{ planLabel }}
@@ -253,14 +251,14 @@ watch(
         <TxDropdownItem @select="handleMenuNavigate('/dashboard')">
           <span class="header-user-item">
             <span class="i-carbon-dashboard header-user-item-icon" />
-            <span>{{ tSafe('nav.dashboard', 'Dashboard') }}</span>
+            <span>{{ t('nav.dashboard') }}</span>
           </span>
         </TxDropdownItem>
 
         <TxDropdownItem v-if="isAdmin" @select="handleMenuNavigate('/admin/analytics')">
           <span class="header-user-item">
             <span class="i-carbon-settings-adjust header-user-item-icon" />
-            <span>{{ tSafe('nav.adminConsole', '管理控制台') }}</span>
+            <span>{{ t('nav.adminConsole') }}</span>
           </span>
         </TxDropdownItem>
 
@@ -277,7 +275,7 @@ watch(
         >
           <span class="header-user-item">
             <span class="i-carbon-language header-user-item-icon" />
-            <span>{{ tSafe('auth.menu.language', 'Language') }}</span>
+            <span>{{ t('auth.menu.language') }}</span>
           </span>
           <template #right>
             <span class="header-user-meta">{{ localeLabel }}</span>
@@ -286,14 +284,14 @@ watch(
             <div class="header-user-submenu-panel header-user-vars">
               <TxDropdownItem
                 class="header-user-submenu-item"
-                :class="{ 'is-active': locale === 'en' }"
+                :class="{ 'is-active': !isZh }"
                 @select="handleLocaleSelect('en')"
               >
                 English
               </TxDropdownItem>
               <TxDropdownItem
                 class="header-user-submenu-item"
-                :class="{ 'is-active': locale === 'zh' }"
+                :class="{ 'is-active': isZh }"
                 @select="handleLocaleSelect('zh')"
               >
                 中文
@@ -305,7 +303,7 @@ watch(
         <TxDropdownItem class="header-user-theme-item" :activation-feedback="false">
           <span class="header-user-item">
             <span class="i-carbon-moon header-user-item-icon" />
-            <span>{{ tSafe('auth.menu.theme', 'Theme') }}</span>
+            <span>{{ t('auth.menu.theme') }}</span>
           </span>
           <template #right>
             <span class="header-user-right" @pointerdown.capture="captureThemeEvent">
@@ -326,13 +324,13 @@ watch(
         <TxDropdownItem @select="handleMenuNavigate('/docs')">
           <span class="header-user-item">
             <span class="i-carbon-help header-user-item-icon" />
-            <span>{{ tSafe('nav.support', 'Support') }}</span>
+            <span>{{ t('nav.support') }}</span>
           </span>
         </TxDropdownItem>
         <TxDropdownItem danger @select="handleSignOut">
           <span class="header-user-item">
             <span class="i-carbon-logout header-user-item-icon" />
-            <span>{{ tSafe('nav.logout', 'Log out') }}</span>
+            <span>{{ t('nav.logout') }}</span>
           </span>
         </TxDropdownItem>
       </div>

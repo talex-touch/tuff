@@ -7,6 +7,7 @@ import type {
 import { TxButton } from '@talex-touch/tuffex/button'
 import FlipDialog from '~/components/base/dialog/FlipDialog.vue'
 import PluginMetaHeader from '~/components/plugin/PluginMetaHeader.vue'
+import { resolveNexusAppLocale } from '~/utils/locale'
 
 export interface ReviewItem {
   type: 'plugin' | 'version'
@@ -50,7 +51,7 @@ watch(() => props.isOpen, (isOpen) => {
   }
 })
 
-const localeTag = computed(() => (locale.value === 'zh' ? 'zh-CN' : 'en-US'))
+const localeTag = computed(() => resolveNexusAppLocale(locale.value))
 const dateFormatter = computed(() => new Intl.DateTimeFormat(localeTag.value, { dateStyle: 'medium' }))
 
 function formatDate(value?: string | null) {

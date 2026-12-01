@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { TxAvatar } from '@talex-touch/tuffex/avatar'
 import { TxButton } from '@talex-touch/tuffex/button'
+import { isZhLocale, resolveNexusAppLocale } from '~/utils/locale'
 import { requestJson } from '~/utils/request'
 
 interface DocComment {
@@ -101,10 +102,10 @@ function formatTimeAgo(timestamp: number) {
   const hours = Math.floor(minutes / 60)
   const days = Math.floor(hours / 24)
 
-  const isZh = locale.value === 'zh'
+  const isZh = isZhLocale(locale.value)
 
   if (days > 30) {
-    return new Intl.DateTimeFormat(isZh ? 'zh-CN' : 'en-US', {
+    return new Intl.DateTimeFormat(resolveNexusAppLocale(locale.value), {
       dateStyle: 'medium',
     }).format(new Date(timestamp))
   }
@@ -118,7 +119,7 @@ function formatTimeAgo(timestamp: number) {
 }
 
 function displayName(comment: DocComment) {
-  return comment.userName || (locale.value === 'zh' ? '匿名用户' : 'Anonymous')
+  return comment.userName || (isZhLocale(locale.value) ? '匿名用户' : 'Anonymous')
 }
 
 onMounted(() => {

@@ -1,5 +1,6 @@
 import { DOCS_SUPPORTED_LOCALES, normalizeDocsPagePath, toLocalizedDocsPath, type DocsLocale } from '#shared/utils/docs-path'
 import { toDocsMarkdownPath } from '#shared/utils/docs-markdown'
+import { isZhLocale, resolveNexusAppLocale } from '~/utils/locale'
 
 export interface DocsSeoHeadInput {
   appName: string
@@ -43,7 +44,8 @@ export function buildDocsSeoHead(input: DocsSeoHeadInput) {
   const canonicalLocalePath = toLocalizedDocsPath(canonicalPath, input.locale)
   const canonicalUrl = resolveDocsAbsoluteUrl(input.origin, canonicalLocalePath)
   const title = input.title.trim()
-  const pageTitle = `${title || (input.locale === 'zh' ? '文档' : 'Docs')} | ${input.appName}`
+  const isZh = isZhLocale(input.locale)
+  const pageTitle = `${title || (isZh ? '文档' : 'Docs')} | ${input.appName}`
   const socialImageUrl = resolveDocsAbsoluteUrl(input.origin, input.socialImagePath ?? '/pwa-512x512.png')
   const alternateLinks: DocsAlternateLink[] = [
     ...DOCS_SUPPORTED_LOCALES.map((targetLocale) => {
@@ -65,7 +67,7 @@ export function buildDocsSeoHead(input: DocsSeoHeadInput) {
         '@type': 'TechArticle',
         headline: title || pageTitle,
         description: input.description,
-        inLanguage: input.locale === 'zh' ? 'zh-CN' : 'en-US',
+        inLanguage: resolveNexusAppLocale(input.locale),
         url: canonicalUrl,
         mainEntityOfPage: {
           '@type': 'WebPage',
@@ -103,8 +105,8 @@ export function buildDocsSeoHead(input: DocsSeoHeadInput) {
     alternateLinks,
     markdownSourceUrl,
     robotsContent: input.hasContent ? 'index,follow' : 'noindex,nofollow',
-    ogLocale: input.locale === 'zh' ? 'zh_CN' : 'en_US',
-    ogAlternateLocale: input.locale === 'zh' ? 'en_US' : 'zh_CN',
+    ogLocale: isZh ? 'zh_CN' : 'en_US',
+    ogAlternateLocale: isZh ? 'en_US' : 'zh_CN',
     socialImageUrl,
     twitterCard: 'summary_large_image' as const,
     structuredData,

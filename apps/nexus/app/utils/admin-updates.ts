@@ -2,6 +2,7 @@ import type { AdminFormat } from '~/composables/useAdminFormat'
 import type { AdminListOptions } from '~/composables/useAdminList'
 import type { ClientListFetcher } from '~/utils/admin-client-list'
 import { createClientListFetcher } from '~/utils/admin-client-list'
+import { isZhLocale } from '~/utils/locale'
 
 /**
  * Updates & News (`/admin/updates`): the row shape, the filters and how a row is
@@ -108,7 +109,7 @@ export function isEditableUpdate(update: Pick<AdminUpdate, 'type'>): boolean {
 export function localizedUpdateText(text: Partial<AdminUpdateText> | null | undefined, locale: string): string {
   const zh = text?.zh?.trim() ?? ''
   const en = text?.en?.trim() ?? ''
-  return locale.toLowerCase().startsWith('zh') ? (zh || en) : (en || zh)
+  return isZhLocale(locale) ? (zh || en) : (en || zh)
 }
 
 /** Inside the range, counted back from `now`. An unreadable timestamp is never filtered out. */

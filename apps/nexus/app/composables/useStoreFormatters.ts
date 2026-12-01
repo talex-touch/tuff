@@ -1,9 +1,10 @@
 import { computed } from 'vue'
+import { resolveNexusAppLocale } from '~/utils/locale'
 
 export function useStoreFormatters() {
   const { t, locale } = useI18n()
 
-  const localeTag = computed(() => (locale.value === 'zh' ? 'zh-CN' : 'en-US'))
+  const localeTag = computed(() => resolveNexusAppLocale(locale.value))
   const numberFormatter = computed(() => new Intl.NumberFormat(localeTag.value))
   const dateFormatter = computed(() => new Intl.DateTimeFormat(localeTag.value, { dateStyle: 'medium' }))
 

@@ -26,6 +26,7 @@ import { TxTag } from '@talex-touch/tuffex/tag'
 import { TxTooltip } from '@talex-touch/tuffex/tooltip'
 import VersionDrawer from '~/components/VersionDrawer.vue'
 import { useDashboardPluginsData } from '~/composables/useDashboardData'
+import { isZhLocale, resolveNexusAppLocale } from '~/utils/locale'
 import { isPluginCategoryId, PLUGIN_CATEGORIES } from '~/utils/plugin-categories'
 import { requestJson } from '~/utils/request'
 
@@ -91,10 +92,10 @@ const { isAdmin } = useAccountRole()
 
 const currentUserId = computed(() => user.value?.id ?? null)
 
-const localeTag = computed(() => (locale.value === 'zh' ? 'zh-CN' : 'en-US'))
+const localeTag = computed(() => resolveNexusAppLocale(locale.value))
 const numberFormatter = computed(() => new Intl.NumberFormat(localeTag.value))
 const dateFormatter = computed(() => new Intl.DateTimeFormat(localeTag.value, { dateStyle: 'medium' }))
-const isZh = computed(() => locale.value.startsWith('zh'))
+const isZh = computed(() => isZhLocale(locale.value))
 
 function formatInstalls(count: number) {
   return numberFormatter.value.format(count)
@@ -1196,7 +1197,7 @@ async function deletePluginVersion(plugin: DashboardPlugin, version: DashboardPl
         </button>
       </div>
       <p class="text-xs text-black/40 dark:text-white/40">
-        {{ t('dashboard.sections.plugins.viewAdminOnly', '待处理审核与全部发布物仅管理员可见。') }}
+        {{ t('dashboard.sections.plugins.viewAdminOnly') }}
       </p>
     </div>
 
@@ -1315,7 +1316,7 @@ async function deletePluginVersion(plugin: DashboardPlugin, version: DashboardPl
         <div class="flex flex-wrap items-center gap-2">
           <TxButton variant="secondary" size="sm" :loading="pluginsPending" @click="refreshPlugins()">
             <span class="i-carbon-renew text-sm" />
-            {{ t('common.refresh', '刷新') }}
+            {{ t('common.refresh') }}
           </TxButton>
           <TxButton type="primary" size="sm" @click="openCreatePluginForm($event)">
             <span class="i-carbon-add text-sm" />
@@ -1371,7 +1372,7 @@ async function deletePluginVersion(plugin: DashboardPlugin, version: DashboardPl
       >
         <p>{{ pluginsLoadErrorMessage }}</p>
         <TxButton variant="secondary" size="sm" @click="refreshPlugins()">
-          {{ t('common.retry', '重试') }}
+          {{ t('common.retry') }}
         </TxButton>
       </div>
 
@@ -1382,7 +1383,7 @@ async function deletePluginVersion(plugin: DashboardPlugin, version: DashboardPl
       <div v-else class="space-y-2">
         <div v-if="pluginsPending" class="flex items-center justify-end gap-2 pb-1 text-xs text-black/45 dark:text-white/45">
           <TxSpinner :size="14" />
-          {{ t('common.refresh', '刷新') }}...
+          {{ t('common.refresh') }}...
         </div>
         <div class="overflow-x-auto">
           <TxDataTable

@@ -3,6 +3,7 @@ import { TxButton } from '@talex-touch/tuffex/button'
 import { TuffInput } from '@talex-touch/tuffex/input'
 import { TxSpinner } from '@talex-touch/tuffex/spinner'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { resolveNexusAppLocale } from '~/utils/locale'
 import { requestJson, useTypedFetch } from '~/utils/request'
 
 const LazyFlipDialog = defineAsyncComponent(() => import('~/components/base/dialog/FlipDialog.vue'))
@@ -53,7 +54,7 @@ interface ListOauthApplicationsResponse {
 }
 
 const { t, locale } = useI18n()
-const localeTag = computed(() => (locale.value === 'zh' ? 'zh-CN' : 'en-US'))
+const localeTag = computed(() => resolveNexusAppLocale(locale.value))
 const { user } = useAuthUser()
 
 const { data: teamData, pending: teamPending } = useTypedFetch<TeamSummaryResponse>('/api/dashboard/team')

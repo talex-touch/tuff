@@ -2,6 +2,7 @@
 import type { DocsSearchItem, DocsSearchResponse } from '#shared/types/content-api'
 import { toLocalizedDocsPath, type DocsLocale } from '#shared/utils/docs-path'
 import { fetchContentApi } from '~/utils/content-api-client'
+import { resolveNexusShortLocale } from '~/utils/locale'
 
 const searchTerm = ref('')
 const searchResults = ref<DocsSearchItem[]>([])
@@ -13,7 +14,7 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let cachedItems: DocsSearchItem[] | null = null
 let cachedLocale: DocsLocale | null = null
 
-const docsLocale = computed<DocsLocale>(() => (locale.value === 'zh' ? 'zh' : 'en'))
+const docsLocale = computed<DocsLocale>(() => resolveNexusShortLocale(locale.value))
 const showEmpty = computed(() => hasSearched.value && !isSearching.value && searchTerm.value.trim().length > 0 && searchResults.value.length === 0)
 
 async function loadSearchIndex(targetLocale: DocsLocale) {

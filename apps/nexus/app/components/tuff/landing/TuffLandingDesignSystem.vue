@@ -3,6 +3,7 @@ import { hasNavigator } from '@talex-touch/utils/env'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import TuffLandingHairline from './TuffLandingHairline.vue'
 import TuffLandingSection from './TuffLandingSection.vue'
+import { resolveNexusShortLocale } from '~/utils/locale'
 
 // Tuffex as a design specification, laid out as a bento: the window figure on a
 // ruled board, the type and colour tokens, a continuous-curvature tile, motion,
@@ -13,7 +14,7 @@ import TuffLandingSection from './TuffLandingSection.vue'
 const { t, locale } = useI18n()
 
 const INSTALL_COMMAND = 'npm i @talex-touch/tuffex'
-const docsHref = computed(() => `/tuffex/${locale.value === 'zh' ? 'zh' : 'en'}/foundations`)
+const docsHref = computed(() => `/tuffex/${resolveNexusShortLocale(locale.value)}/foundations`)
 
 const copy = computed(() => ({
   eyebrow: t('landing.os.designSystem.eyebrow'),

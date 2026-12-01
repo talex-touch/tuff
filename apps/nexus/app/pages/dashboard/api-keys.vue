@@ -5,6 +5,7 @@ import { TxPopperDialog } from '@talex-touch/tuffex/dialog'
 import { TuffInput } from '@talex-touch/tuffex/input'
 import { TuffSelect, TuffSelectItem, type TxSelectValue } from '@talex-touch/tuffex/select'
 import { defineAsyncComponent, defineComponent, h, inject } from 'vue'
+import { resolveNexusAppLocale } from '~/utils/locale'
 import { requestJson } from '~/utils/request'
 
 const LazyFlipDialog = defineAsyncComponent(() => import('~/components/base/dialog/FlipDialog.vue'))
@@ -14,7 +15,7 @@ definePageMeta({
 })
 
 const { t, locale } = useI18n()
-const localeTag = computed(() => (locale.value === 'zh' ? 'zh-CN' : 'en-US'))
+const localeTag = computed(() => resolveNexusAppLocale(locale.value))
 const { user, error: userError, refresh: refreshUser } = useAuthUser()
 const { isAdmin } = useAccountRole()
 

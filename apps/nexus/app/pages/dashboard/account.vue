@@ -16,6 +16,7 @@ import {
 } from '~/composables/useOauthContext'
 import { patchCurrentUserProfile } from '~/composables/useCurrentUserApi'
 import { formatCompactAccountLabel, formatCompactEmail } from '~/utils/account-display'
+import { resolveNexusAppLocale } from '~/utils/locale'
 import { useTypedFetch } from '~/utils/request'
 import { base64UrlToBuffer, serializeCredential } from '~/utils/webauthn'
 
@@ -24,7 +25,7 @@ const LazyFlipDialog = defineAsyncComponent(() => import('~/components/base/dial
 defineI18nRoute(false)
 
 const { t, locale } = useI18n()
-const localeTag = computed(() => (locale.value === 'zh' ? 'zh-CN' : 'en-US'))
+const localeTag = computed(() => resolveNexusAppLocale(locale.value))
 const toast = useToast()
 const { user, refresh } = useAuthUser()
 const { subscription, pending: subscriptionPending } = useSubscriptionData()
@@ -122,7 +123,7 @@ const activeLoginTabModel = computed<LoginTabKey>({
 
 const daysLeftText = computed(() => {
   if (planCode.value === 'FREE')
-    return t('dashboard.account.daysLeftForever', '永久')
+    return t('dashboard.account.daysLeftForever')
   const raw = subscription.value?.expiresAt
   if (!raw)
     return t('dashboard.account.daysLeftUnknown', '-- days left')
@@ -138,35 +139,35 @@ const userRoleLabel = computed(() => formatUserRole(user.value?.role))
 const accountDetailItems = computed<AccountDetailItem[]>(() => [
   {
     key: 'id',
-    label: t('dashboard.account.detailUserId', '账户 ID'),
+    label: t('dashboard.account.detailUserId'),
     value: user.value?.id || '-',
     copyable: true,
   },
   {
     key: 'email',
-    label: t('dashboard.account.detailEmail', '邮箱'),
+    label: t('dashboard.account.detailEmail'),
     value: emailLabel.value || '-',
     title: emailLabel.value || '',
     copyable: true,
   },
   {
     key: 'role',
-    label: t('dashboard.account.detailRole', '角色'),
+    label: t('dashboard.account.detailRole'),
     value: userRoleLabel.value,
   },
   {
     key: 'locale',
-    label: t('dashboard.account.detailLocale', '语言偏好'),
+    label: t('dashboard.account.detailLocale'),
     value: user.value?.locale || '-',
   },
   {
     key: 'createdAt',
-    label: t('dashboard.account.detailCreatedAt', '创建时间'),
+    label: t('dashboard.account.detailCreatedAt'),
     value: formatAccountDate(user.value?.createdAt),
   },
   {
     key: 'updatedAt',
-    label: t('dashboard.account.detailUpdatedAt', '最近更新'),
+    label: t('dashboard.account.detailUpdatedAt'),
     value: formatAccountDate(user.value?.updatedAt),
   },
 ])
@@ -176,7 +177,7 @@ function providerLabel(provider: string | null | undefined) {
     return 'GitHub'
   if (provider === 'linuxdo')
     return 'LinuxDO'
-  return provider || t('dashboard.account.unknownProvider', '未知来源')
+  return provider || t('dashboard.account.unknownProvider')
 }
 
 function boundTarget(provider: OauthProvider, accountId?: string | null) {
@@ -192,9 +193,9 @@ function boundMessage(provider: OauthProvider, accountId?: string | null) {
 function formatUserRole(value: string | null | undefined) {
   const normalized = typeof value === 'string' ? value.toLowerCase() : ''
   if (normalized === 'admin')
-    return t('dashboard.account.roles.admin', '管理员')
+    return t('dashboard.account.roles.admin')
   if (normalized === 'user')
-    return t('dashboard.account.roles.user', '用户')
+    return t('dashboard.account.roles.user')
   return value || '-'
 }
 
@@ -211,11 +212,11 @@ async function copyAccountDetail(item: AccountDetailItem) {
 
   try {
     await navigator.clipboard.writeText(item.value)
-    toast.success(t('dashboard.account.detailCopied', '已复制'))
+    toast.success(t('dashboard.account.detailCopied'))
   }
   catch (error) {
     console.error('Failed to copy account detail:', error)
-    toast.error(t('dashboard.account.detailCopyFailed', '复制失败'))
+    toast.error(t('dashboard.account.detailCopyFailed'))
   }
 }
 
@@ -229,11 +230,11 @@ const emailLabel = computed(() => {
   if (!user.value)
     return ''
   if (emailState.value === 'missing')
-    return t('auth.accountNoEmail', '未绑定邮箱')
+    return t('auth.accountNoEmail')
   return user.value.email || ''
 })
 const compactDisplayName = computed(() => {
-  const fallback = t('dashboard.account.displayNamePlaceholder', '输入显示名称')
+  const fallback = t('dashboard.account.displayNamePlaceholder')
   if (!user.value)
     return fallback
 
@@ -298,10 +299,10 @@ async function handleAvatarInputChange(event: Event) {
     const dataUrl = await fileToDataUrl(file)
     await patchCurrentUserProfile({ image: dataUrl })
     await refresh()
-    profileMessage.value = t('dashboard.account.avatarSaved', '头像已更新')
+    profileMessage.value = t('dashboard.account.avatarSaved')
   }
   catch (error: any) {
-    profileMessage.value = error?.data?.statusMessage || error?.message || t('dashboard.account.avatarSaveFailed', '头像更新失败')
+    profileMessage.value = error?.data?.statusMessage || error?.message || t('dashboard.account.avatarSaveFailed')
   }
   finally {
     avatarUploading.value = false
@@ -313,7 +314,7 @@ async function saveProfile() {
   if (!user.value)
     return
   if (!hasProfileChanges.value) {
-    profileMessage.value = t('dashboard.account.noProfileChanges', '没有可保存的更改')
+    profileMessage.value = t('dashboard.account.noProfileChanges')
     return
   }
 
@@ -324,10 +325,10 @@ async function saveProfile() {
       name: displayName.value.trim(),
     })
     await refresh()
-    profileMessage.value = t('dashboard.account.profileSaved', '已保存')
+    profileMessage.value = t('dashboard.account.profileSaved')
   }
   catch (error: any) {
-    profileMessage.value = error?.data?.statusMessage || error?.message || t('dashboard.account.profileSaveFailed', '保存失败')
+    profileMessage.value = error?.data?.statusMessage || error?.message || t('dashboard.account.profileSaveFailed')
   }
   finally {
     savingProfile.value = false
@@ -339,7 +340,7 @@ async function saveEmail() {
     return
   const email = emailDraft.value.trim().toLowerCase()
   if (!email || !email.includes('@')) {
-    emailMessage.value = t('auth.invalidEmail', '请输入有效邮箱')
+    emailMessage.value = t('auth.invalidEmail')
     return
   }
   if (!hasEmailChanges.value) {
@@ -357,10 +358,10 @@ async function saveEmail() {
     })
     await refresh()
     editingEmail.value = false
-    emailMessage.value = t('dashboard.account.emailChangeSent', '验证邮件已发送，请完成验证。')
+    emailMessage.value = t('dashboard.account.emailChangeSent')
   }
   catch (error: any) {
-    emailMessage.value = error?.data?.statusMessage || error?.message || t('dashboard.account.emailChangeFailed', '邮箱更新失败')
+    emailMessage.value = error?.data?.statusMessage || error?.message || t('dashboard.account.emailChangeFailed')
   }
   finally {
     savingEmail.value = false
@@ -455,11 +456,11 @@ async function handleLinuxdoToggle() {
 
 async function handlePasskeyRegister() {
   if (!supportsPasskey.value) {
-    passkeyMessage.value = t('auth.passkeyNotSupported', '当前浏览器不支持 Passkey')
+    passkeyMessage.value = t('auth.passkeyNotSupported')
     return
   }
   if (hasBoundPasskey.value) {
-    passkeyMessage.value = t('dashboard.account.passkeyBoundHint', '当前账号已绑定 Passkey')
+    passkeyMessage.value = t('dashboard.account.passkeyBoundHint')
     return
   }
   passkeyLoading.value = true
@@ -476,7 +477,7 @@ async function handlePasskeyRegister() {
     }
     const credential = await navigator.credentials.create({ publicKey }) as PublicKeyCredential | null
     if (!credential) {
-      passkeyMessage.value = t('auth.passkeyCancelled', '操作已取消')
+      passkeyMessage.value = t('auth.passkeyCancelled')
       return
     }
     const payload = serializeCredential(credential)
@@ -485,10 +486,10 @@ async function handlePasskeyRegister() {
       body: { credential: payload },
     })
     await refresh()
-    passkeyMessage.value = t('auth.passkeySuccess', 'Passkey 已绑定')
+    passkeyMessage.value = t('auth.passkeySuccess')
   }
   catch (error: any) {
-    passkeyMessage.value = error?.data?.statusMessage || error?.message || t('auth.passkeyFailed', '绑定失败')
+    passkeyMessage.value = error?.data?.statusMessage || error?.message || t('dashboard.account.passkeyBindFailed')
   }
   finally {
     passkeyLoading.value = false
@@ -516,7 +517,7 @@ function formatLoginClient(value: string | null | undefined) {
     return t('dashboard.account.clientTypes.web', 'Web')
   if (normalized === 'app')
     return t('dashboard.account.clientTypes.app', 'App')
-  return t('dashboard.account.clientTypes.unknown', '未知来源')
+  return t('dashboard.account.clientTypes.unknown')
 }
 
 function formatHistoryTime(value: string) {
@@ -529,10 +530,10 @@ function formatHistoryTime(value: string) {
   <div class="mx-auto max-w-5xl space-y-6">
     <header>
       <h1 class="apple-heading-md">
-        {{ t('dashboard.account.title', '账户设置') }}
+        {{ t('dashboard.account.title') }}
       </h1>
       <p class="mt-2 text-sm text-black/50 dark:text-white/50">
-        {{ t('dashboard.account.description', '管理账户信息与登录方式') }}
+        {{ t('dashboard.account.description') }}
       </p>
     </header>
 
@@ -541,12 +542,12 @@ function formatHistoryTime(value: string) {
       :email-label="compactEmailLabel"
       :avatar-url="avatarUrl"
       :profile-initial="profileInitial"
-      :avatar-edit-text="t('dashboard.account.changeAvatar', '修改头像')"
+      :avatar-edit-text="t('dashboard.account.changeAvatar')"
       :avatar-uploading="avatarUploading"
       :is-email-verified="isEmailVerified"
-      :verified-text="t('auth.verified', '已验证')"
+      :verified-text="t('auth.verified')"
       :unverified-text="t('dashboard.account.unverifiedTag', 'Unverified')"
-      :edit-profile-text="t('dashboard.account.editProfile', '编辑')"
+      :edit-profile-text="t('dashboard.account.editProfile')"
       :current-plan-text="t('dashboard.account.subscriptionTitle', 'Subscription')"
       :plan-status-label="planStatusLabel"
       :plan-active="subscription?.isActive ?? true"
@@ -565,7 +566,7 @@ function formatHistoryTime(value: string) {
       type="file"
       accept="image/*"
       :disabled="avatarUploading"
-      :aria-label="t('dashboard.account.changeAvatar', '修改头像')"
+      :aria-label="t('dashboard.account.changeAvatar')"
       @change="handleAvatarInputChange"
     >
 
@@ -573,7 +574,7 @@ function formatHistoryTime(value: string) {
       v-if="isRestricted"
       class="mx-auto mt-2 w-full max-w-[920px] rounded-lg bg-yellow-50 px-3 py-2 text-xs text-yellow-700 dark:bg-yellow-500/10 dark:text-yellow-200"
     >
-      {{ t('auth.restrictedAccount', '邮箱未验证，充值与同步功能暂不可用。') }}
+      {{ t('auth.restrictedAccount') }}
     </p>
 
     <section id="login-methods-card" class="apple-card-lg p-4">
@@ -595,25 +596,25 @@ function formatHistoryTime(value: string) {
         >
           <TxTabItem name="methods" activation>
             <template #name>
-              {{ t('dashboard.account.loginMethods', '登录方式') }}
+              {{ t('dashboard.account.loginMethods') }}
             </template>
             <div class="space-y-4 pt-2">
               <div class="space-y-3 text-sm">
                 <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-black/[0.08] px-4 py-3 dark:border-white/[0.12]">
                   <div class="min-w-0">
                     <p class="text-black dark:text-white">
-                      {{ t('auth.email', '邮箱') }}
+                      {{ t('auth.email') }}
                     </p>
                     <p v-if="!editingEmail" class="truncate text-xs text-black/50 dark:text-white/50" :title="emailLabel">
                       {{ compactEmailLabel }}
                     </p>
                     <div v-else class="mt-2 flex min-w-0 flex-wrap items-center gap-2">
-                      <TuffInput v-model="emailDraft" class="min-w-[240px]" type="email" :placeholder="t('auth.email', '邮箱')" />
+                      <TuffInput v-model="emailDraft" class="min-w-[240px]" type="email" :placeholder="t('auth.email')" />
                       <TxButton size="sm" :loading="savingEmail" :disabled="!hasEmailChanges" @click="saveEmail">
-                        {{ t('common.save', '保存') }}
+                        {{ t('common.save') }}
                       </TxButton>
                       <TxButton size="sm" variant="secondary" :disabled="savingEmail" @click="cancelEmailEdit">
-                        {{ t('common.cancel', '取消') }}
+                        {{ t('common.cancel') }}
                       </TxButton>
                     </div>
                     <p v-if="emailMessage" class="mt-1 text-xs text-black/55 dark:text-white/55">
@@ -621,7 +622,7 @@ function formatHistoryTime(value: string) {
                     </p>
                   </div>
                   <TxButton v-if="!editingEmail" size="sm" variant="secondary" @click="editingEmail = true">
-                    {{ t('dashboard.account.editEmail', '编辑') }}
+                    {{ t('dashboard.account.editEmail') }}
                   </TxButton>
                 </div>
                 <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-black/[0.08] px-4 py-3 dark:border-white/[0.12]">
@@ -630,14 +631,14 @@ function formatHistoryTime(value: string) {
                       GitHub
                     </p>
                     <p class="text-xs text-black/50 dark:text-white/50">
-                      {{ t('dashboard.account.githubDesc', '用于绑定 GitHub 账号与同步开发者信息') }}
+                      {{ t('dashboard.account.githubDesc') }}
                     </p>
                     <p v-if="isGithubBound" class="mt-1 text-xs text-emerald-600 dark:text-emerald-300">
                       {{ boundMessage('github', githubAccount?.providerAccountId) }}
                     </p>
                   </div>
                   <TxButton size="sm" :variant="isGithubBound ? 'danger' : 'secondary'" :loading="linkingGithub || unlinkingGithub" :disabled="linkingLinuxdo || unlinkingLinuxdo" @click="handleGithubToggle">
-                    {{ isGithubBound ? t('dashboard.account.unbind', '解绑') : t('auth.githubLogin', '绑定') }}
+                    {{ isGithubBound ? t('dashboard.account.unbind') : t('dashboard.account.bind') }}
                   </TxButton>
                 </div>
                 <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-black/[0.08] px-4 py-3 dark:border-white/[0.12]">
@@ -646,14 +647,14 @@ function formatHistoryTime(value: string) {
                       LinuxDO
                     </p>
                     <p class="text-xs text-black/50 dark:text-white/50">
-                      {{ t('dashboard.account.linuxdoDesc', '用于连接 LinuxDO 社区账号') }}
+                      {{ t('dashboard.account.linuxdoDesc') }}
                     </p>
                     <p v-if="isLinuxdoBound" class="mt-1 text-xs text-emerald-600 dark:text-emerald-300">
                       {{ boundMessage('linuxdo', linuxdoAccount?.providerAccountId) }}
                     </p>
                   </div>
                   <TxButton size="sm" :variant="isLinuxdoBound ? 'danger' : 'secondary'" :loading="linkingLinuxdo || unlinkingLinuxdo" :disabled="linkingGithub || unlinkingGithub" @click="handleLinuxdoToggle">
-                    {{ isLinuxdoBound ? t('dashboard.account.unbind', '解绑') : t('dashboard.account.bind', '绑定') }}
+                    {{ isLinuxdoBound ? t('dashboard.account.unbind') : t('dashboard.account.bind') }}
                   </TxButton>
                 </div>
                 <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-black/[0.08] px-4 py-3 dark:border-white/[0.12]">
@@ -662,11 +663,11 @@ function formatHistoryTime(value: string) {
                       Passkey
                     </p>
                     <p class="text-xs text-black/50 dark:text-white/50">
-                      {{ t('dashboard.account.passkeyDesc', '使用系统 Passkey 快速登录') }}
+                      {{ t('dashboard.account.passkeyDesc') }}
                     </p>
                   </div>
                   <TxButton size="sm" variant="secondary" :disabled="!supportsPasskey || hasBoundPasskey" :loading="passkeyLoading" @click="handlePasskeyRegister">
-                    {{ hasBoundPasskey ? t('dashboard.account.passkeyBound', '已绑定') : t('auth.passkeyRegister', '添加') }}
+                    {{ hasBoundPasskey ? t('dashboard.account.passkeyBound') : t('auth.passkeyRegister') }}
                   </TxButton>
                 </div>
               </div>
@@ -674,27 +675,27 @@ function formatHistoryTime(value: string) {
                 {{ passkeyMessage }}
               </p>
               <p v-if="!supportsPasskey" class="text-xs text-black/50 dark:text-white/50">
-                {{ t('auth.passkeyNotSupported', '当前浏览器不支持 Passkey') }}
+                {{ t('auth.passkeyNotSupported') }}
               </p>
             </div>
           </TxTabItem>
 
           <TxTabItem name="history">
             <template #name>
-              {{ t('dashboard.account.loginHistory', '登录历史') }}
+              {{ t('dashboard.account.loginHistory') }}
             </template>
             <div class="space-y-4 pt-1">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex flex-wrap items-center gap-3">
                   <p class="text-sm font-semibold text-black dark:text-white">
-                    {{ t('dashboard.account.loginHistory', '登录历史') }}
+                    {{ t('dashboard.account.loginHistory') }}
                   </p>
                   <span class="text-xs text-black/40 dark:text-white/40">
-                    {{ t('dashboard.account.historyHint', '仅展示最近 5 条') }}
+                    {{ t('dashboard.account.historyHint') }}
                   </span>
                 </div>
                 <TxButton size="sm" variant="secondary" @click="handleRefreshHistory">
-                  {{ t('common.refresh', '刷新') }}
+                  {{ t('common.refresh') }}
                 </TxButton>
               </div>
               <div v-if="historyPending" class="space-y-2 py-2">
@@ -726,8 +727,8 @@ function formatHistoryTime(value: string) {
                           <div class="flex flex-wrap items-center gap-2">
                             <p class="text-sm font-semibold text-black dark:text-white">
                               {{ item.success
-                                ? t('dashboard.account.loginSuccess', '登录成功')
-                                : t('dashboard.account.loginFailed', '登录失败') }}
+                                ? t('dashboard.account.loginSuccess')
+                                : t('dashboard.account.loginFailed') }}
                             </p>
                             <span
                               class="rounded-full px-2 py-0.5 text-xs"
@@ -752,7 +753,7 @@ function formatHistoryTime(value: string) {
                   </TxTimelineItem>
                 </TxTimeline>
                 <p v-else class="text-sm text-black/60 dark:text-white/70">
-                  {{ t('dashboard.account.noHistory', '暂无登录记录') }}
+                  {{ t('dashboard.account.noHistory') }}
                 </p>
               </div>
             </div>
@@ -760,16 +761,16 @@ function formatHistoryTime(value: string) {
 
           <TxTabItem name="details">
             <template #name>
-              {{ t('dashboard.account.detailTab', '详情信息') }}
+              {{ t('dashboard.account.detailTab') }}
             </template>
             <div class="space-y-4 pt-1">
               <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="min-w-0">
                   <p class="text-sm font-semibold text-black dark:text-white">
-                    {{ t('dashboard.account.detailTitle', '账号详情') }}
+                    {{ t('dashboard.account.detailTitle') }}
                   </p>
                   <p class="mt-1 text-xs text-black/45 dark:text-white/45">
-                    {{ t('dashboard.account.detailHint', '展示当前登录账号的基础元数据') }}
+                    {{ t('dashboard.account.detailHint') }}
                   </p>
                 </div>
                 <span class="rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-600 dark:text-emerald-300">
@@ -813,16 +814,16 @@ function formatHistoryTime(value: string) {
           <div class="AccountProfileEditOverlay-Header">
             <div class="min-w-0 space-y-1">
               <h2 class="AccountProfileEditOverlay-Title">
-                {{ t('dashboard.account.manageSection', '编辑资料') }}
+                {{ t('dashboard.account.manageSection') }}
               </h2>
               <p class="AccountProfileEditOverlay-Desc">
-                {{ t('dashboard.account.manageDialogDesc', '更新控制台展示的显示名称。') }}
+                {{ t('dashboard.account.manageDialogDesc') }}
               </p>
             </div>
             <button
               type="button"
               class="AccountProfileEditOverlay-Close"
-              :aria-label="t('common.close', '关闭')"
+              :aria-label="t('common.close')"
               @click="close"
             >
               <span class="i-carbon-close" aria-hidden="true" />
@@ -831,9 +832,9 @@ function formatHistoryTime(value: string) {
 
           <div class="space-y-2">
             <label class="text-xs text-black/60 dark:text-white/60">
-              {{ t('dashboard.account.displayName', '显示名称') }}
+              {{ t('dashboard.account.displayName') }}
             </label>
-            <TuffInput v-model="displayName" type="text" :placeholder="t('dashboard.account.displayNamePlaceholder', '输入显示名称')" />
+            <TuffInput v-model="displayName" type="text" :placeholder="t('dashboard.account.displayNamePlaceholder')" />
           </div>
 
           <p v-if="profileMessage" class="text-xs text-black/60 dark:text-white/60">
@@ -842,10 +843,10 @@ function formatHistoryTime(value: string) {
 
           <div class="AccountProfileEditOverlay-Actions">
             <TxButton size="sm" variant="secondary" @click="close">
-              {{ t('common.cancel', '取消') }}
+              {{ t('common.cancel') }}
             </TxButton>
             <TxButton size="sm" :loading="savingProfile" :disabled="!hasProfileChanges" @click="saveProfile">
-              {{ t('common.save', '保存') }}
+              {{ t('common.save') }}
             </TxButton>
           </div>
         </div>

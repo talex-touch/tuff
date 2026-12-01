@@ -3,6 +3,7 @@ import { TxButton } from '@talex-touch/tuffex/button'
 import { TxDataTable, type DataTableColumn } from '@talex-touch/tuffex/data-table'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { resolveNexusAppLocale } from '~/utils/locale'
 import { requestJson } from '~/utils/request'
 
 const LazyFlipDialog = defineAsyncComponent(() => import('~/components/base/dialog/FlipDialog.vue'))
@@ -14,7 +15,7 @@ definePageMeta({
 defineI18nRoute(false)
 
 const { t, locale } = useI18n()
-const localeTag = computed(() => (locale.value === 'zh' ? 'zh-CN' : 'en-US'))
+const localeTag = computed(() => resolveNexusAppLocale(locale.value))
 
 interface StorageStatusResponse {
   plan_tier: string
@@ -270,18 +271,18 @@ function formatRelativeTime(value: string): string {
   const hour = 60 * minute
   const day = 24 * hour
   if (absMs < minute) {
-    return t('dashboard.storage.justNow', '刚刚')
+    return t('dashboard.storage.justNow')
   }
   if (absMs < hour) {
     const minutes = Math.round(absMs / minute)
-    return `${minutes}${t('dashboard.storage.minutesAgo', ' 分钟前')}`
+    return `${minutes}${t('dashboard.storage.minutesAgo')}`
   }
   if (absMs < day) {
     const hours = Math.round(absMs / hour)
-    return `${hours}${t('dashboard.storage.hoursAgo', ' 小时前')}`
+    return `${hours}${t('dashboard.storage.hoursAgo')}`
   }
   const days = Math.round(absMs / day)
-  return `${days}${t('dashboard.storage.daysAgo', ' 天前')}`
+  return `${days}${t('dashboard.storage.daysAgo')}`
 }
 
 // A calendar day in the viewer's time zone. Sessions are stamped in UTC, so
@@ -431,12 +432,12 @@ const syncDetailOtherItems = computed(() => syncDetailItems.value.filter((item) 
 
 function resolveFetchErrorMessage(error: unknown): string {
   if (!error || typeof error !== 'object') {
-    return t('dashboard.storage.detailLoadFailed', '加载失败，请稍后重试')
+    return t('dashboard.storage.detailLoadFailed')
   }
   const withData = error as { data?: { statusMessage?: unknown }, message?: unknown }
   const statusMessage = typeof withData.data?.statusMessage === 'string' ? withData.data.statusMessage : ''
   const message = typeof withData.message === 'string' ? withData.message : ''
-  return statusMessage || message || t('dashboard.storage.detailLoadFailed', '加载失败，请稍后重试')
+  return statusMessage || message || t('dashboard.storage.detailLoadFailed')
 }
 
 function openSyncDetails(source?: HTMLElement | null): void {
@@ -484,34 +485,34 @@ function resolveItemName(item: StorageDetailsResponse['items'][number]): string 
 
 function resolveItemStatus(item: StorageDetailsResponse['items'][number]): string {
   return item.deleted_at
-    ? t('dashboard.storage.itemDeleted', '已删除')
-    : t('dashboard.storage.itemActive', '生效中')
+    ? t('dashboard.storage.itemDeleted')
+    : t('dashboard.storage.itemActive')
 }
 
 function resolveCategoryLabel(categoryKey: string, fallback?: string): string {
   const normalized = categoryKey.trim().toLowerCase()
   if (normalized === 'settings') {
-    return t('dashboard.storage.categorySettings', '应用设置')
+    return t('dashboard.storage.categorySettings')
   }
   if (normalized === 'plugin') {
-    return t('dashboard.storage.categoryPlugin', '插件数据')
+    return t('dashboard.storage.categoryPlugin')
   }
   if (normalized === 'launcher') {
-    return t('dashboard.storage.categoryLauncher', '启动器与索引')
+    return t('dashboard.storage.categoryLauncher')
   }
   if (normalized === 'intelligence') {
-    return t('dashboard.storage.categoryIntelligence', '智能配置')
+    return t('dashboard.storage.categoryIntelligence')
   }
   if (normalized === 'blob') {
-    return t('dashboard.storage.categoryBlob', '大对象附件')
+    return t('dashboard.storage.categoryBlob')
   }
   if (normalized === 'storage') {
-    return t('dashboard.storage.categoryStorage', '其他存储快照')
+    return t('dashboard.storage.categoryStorage')
   }
   if (fallback) {
     return fallback
   }
-  return t('dashboard.storage.categoryOther', '未分类数据')
+  return t('dashboard.storage.categoryOther')
 }
 
 function resolveCategoryTone(categoryKey: string): string {
@@ -566,7 +567,7 @@ watch(showDetailsOverlay, (open) => {
           {{ t('common.refresh', 'Refresh') }}
         </TxButton>
         <TxButton variant="flat" size="sm" @click="handleOpenSyncDetails">
-          {{ t('dashboard.storage.viewSyncDetails', '查看同步内容') }}
+          {{ t('dashboard.storage.viewSyncDetails') }}
         </TxButton>
       </div>
     </header>
@@ -704,7 +705,7 @@ watch(showDetailsOverlay, (open) => {
           :columns="recentSessionColumns"
           :data="recentSessionRows"
           :row-key="resolveSessionRowKey"
-          :empty-text="t('dashboard.storage.sessionEmpty', '暂无会话记录')"
+          :empty-text="t('dashboard.storage.sessionEmpty')"
           class="StorageSessionDataTable"
         >
           <template #cell-deviceId="{ row: item }">
@@ -789,12 +790,12 @@ watch(showDetailsOverlay, (open) => {
             >
               {{
                 item.has_recovery_code
-                  ? t('dashboard.storage.recoveryEnabled', '已配置恢复码')
-                  : t('dashboard.storage.recoveryMissing', '未配置恢复码')
+                  ? t('dashboard.storage.recoveryEnabled')
+                  : t('dashboard.storage.recoveryMissing')
               }}
             </span>
             <TxButton variant="flat" size="sm" @click="handleOpenSyncDetails">
-              {{ t('dashboard.storage.viewSyncDetails', '查看同步内容') }}
+              {{ t('dashboard.storage.viewSyncDetails') }}
             </TxButton>
           </div>
         </li>
@@ -806,18 +807,18 @@ watch(showDetailsOverlay, (open) => {
         v-model="showDetailsOverlay"
         :reference="detailsOverlaySource"
         size="lg"
-        :header-title="t('dashboard.storage.syncDetailTitle', '同步内容明细')"
-        :header-desc="t('dashboard.storage.syncDetailDesc', '仅展示分类与元信息，不展示业务明文。')"
+        :header-title="t('dashboard.storage.syncDetailTitle')"
+        :header-desc="t('dashboard.storage.syncDetailDesc')"
       >
         <template #header-actions>
           <TxButton variant="flat" size="sm" :loading="detailsLoading" @click="refreshSyncDetails">
-            {{ t('common.refresh', '刷新') }}
+            {{ t('common.refresh') }}
           </TxButton>
         </template>
         <template #default>
           <div class="StorageDetailOverlay-Inner">
             <div v-if="detailsLoading" class="StorageDetailOverlay-State">
-              {{ t('dashboard.storage.syncDetailLoading', '正在加载同步明细...') }}
+              {{ t('dashboard.storage.syncDetailLoading') }}
             </div>
             <div
               v-else-if="detailsError"
@@ -829,7 +830,7 @@ watch(showDetailsOverlay, (open) => {
               <div class="StorageDetailOverlay-SummaryGrid">
                 <div class="StorageDetailOverlay-SummaryCard">
                   <div class="StorageDetailOverlay-SummaryLabel">
-                    {{ t('dashboard.storage.syncDetailTotal', '总条目') }}
+                    {{ t('dashboard.storage.syncDetailTotal') }}
                   </div>
                   <div class="StorageDetailOverlay-SummaryValue">
                     {{ syncDetailSummary.total_items }}
@@ -837,7 +838,7 @@ watch(showDetailsOverlay, (open) => {
                 </div>
                 <div class="StorageDetailOverlay-SummaryCard">
                   <div class="StorageDetailOverlay-SummaryLabel">
-                    {{ t('dashboard.storage.syncDetailLive', '生效条目') }}
+                    {{ t('dashboard.storage.syncDetailLive') }}
                   </div>
                   <div class="StorageDetailOverlay-SummaryValue">
                     {{ syncDetailSummary.live_items }}
@@ -845,7 +846,7 @@ watch(showDetailsOverlay, (open) => {
                 </div>
                 <div class="StorageDetailOverlay-SummaryCard">
                   <div class="StorageDetailOverlay-SummaryLabel">
-                    {{ t('dashboard.storage.syncDetailDeleted', '已删除条目') }}
+                    {{ t('dashboard.storage.syncDetailDeleted') }}
                   </div>
                   <div class="StorageDetailOverlay-SummaryValue">
                     {{ syncDetailSummary.deleted_items }}
@@ -853,7 +854,7 @@ watch(showDetailsOverlay, (open) => {
                 </div>
                 <div class="StorageDetailOverlay-SummaryCard">
                   <div class="StorageDetailOverlay-SummaryLabel">
-                    {{ t('dashboard.storage.syncDetailPayload', '总载荷') }}
+                    {{ t('dashboard.storage.syncDetailPayload') }}
                   </div>
                   <div class="StorageDetailOverlay-SummaryValue">
                     {{ formatBytes(syncDetailSummary.total_payload_bytes) }}
@@ -862,15 +863,15 @@ watch(showDetailsOverlay, (open) => {
               </div>
               <div v-if="syncBlobUsage" class="StorageDetailOverlay-BillingGrid">
                 <div class="StorageDetailOverlay-BillingCard">
-                  <strong>{{ t('dashboard.storage.syncBlobActive', '当前 Blob') }}</strong>
+                  <strong>{{ t('dashboard.storage.syncBlobActive') }}</strong>
                   <span>{{ formatBytes(syncBlobUsage.active.bytes) }} · {{ formatObjectCount(syncBlobUsage.active.objects) }}</span>
                 </div>
                 <div class="StorageDetailOverlay-BillingCard">
-                  <strong>{{ t('dashboard.storage.syncBlobPending', '待回收') }}</strong>
+                  <strong>{{ t('dashboard.storage.syncBlobPending') }}</strong>
                   <span>{{ formatBytes(syncBlobUsage.staged.bytes + syncBlobUsage.orphaned.bytes) }} · {{ formatObjectCount(syncBlobUsage.staged.objects + syncBlobUsage.orphaned.objects) }}</span>
                 </div>
                 <div class="StorageDetailOverlay-BillingCard">
-                  <strong>{{ t('dashboard.storage.syncBlobFailed', '回收失败') }}</strong>
+                  <strong>{{ t('dashboard.storage.syncBlobFailed') }}</strong>
                   <span>{{ formatBytes(syncBlobUsage.delete_failed.bytes) }} · {{ formatObjectCount(syncBlobUsage.delete_failed.objects) }}</span>
                 </div>
               </div>
@@ -878,7 +879,7 @@ watch(showDetailsOverlay, (open) => {
 
               <div class="space-y-3">
                 <h3 class="StorageDetailOverlay-SectionTitle">
-                  {{ t('dashboard.storage.syncDetailCategories', '同步分类') }}
+                  {{ t('dashboard.storage.syncDetailCategories') }}
                 </h3>
                 <div v-if="syncDetailCategories.length" class="StorageDetailOverlay-CategoryGrid">
                   <article
@@ -897,7 +898,7 @@ watch(showDetailsOverlay, (open) => {
                       {{ t('dashboard.storage.syncDetailItemCount', { count: category.count }, category.count) }} · {{ formatBytes(category.total_payload_bytes) }}
                     </div>
                     <div class="mt-1 text-xs text-black/50 dark:text-white/50">
-                      {{ t('dashboard.storage.updatedAt', '最近更新') }}:
+                      {{ t('dashboard.storage.updatedAt') }}:
                       {{ formatTime(category.last_updated_at) }}
                     </div>
                     <div class="mt-2 flex flex-wrap gap-1">
@@ -912,13 +913,13 @@ watch(showDetailsOverlay, (open) => {
                   </article>
                 </div>
                 <p v-else class="text-sm text-black/55 dark:text-white/55">
-                  {{ t('dashboard.storage.syncDetailCategoriesEmpty', '暂无分类数据') }}
+                  {{ t('dashboard.storage.syncDetailCategoriesEmpty') }}
                 </p>
               </div>
 
               <div class="space-y-3">
                 <h3 class="StorageDetailOverlay-SectionTitle">
-                  {{ t('dashboard.storage.syncDetailItems', '最近同步项') }}
+                  {{ t('dashboard.storage.syncDetailItems') }}
                 </h3>
                 <div v-if="syncDetailPluginGroups.length" class="StorageDetailOverlay-PluginGroups">
                   <article
@@ -981,12 +982,12 @@ watch(showDetailsOverlay, (open) => {
                   </li>
                 </ul>
                 <p v-if="!syncDetailPluginGroups.length && !syncDetailOtherItems.length" class="text-sm text-black/55 dark:text-white/55">
-                  {{ t('dashboard.storage.syncDetailItemsEmpty', '暂无同步项') }}
+                  {{ t('dashboard.storage.syncDetailItemsEmpty') }}
                 </p>
             </div>
             </div>
             <div v-else class="StorageDetailOverlay-State">
-              {{ t('dashboard.storage.syncDetailEmpty', '暂无同步数据') }}
+              {{ t('dashboard.storage.syncDetailEmpty') }}
             </div>
           </div>
         </template>
