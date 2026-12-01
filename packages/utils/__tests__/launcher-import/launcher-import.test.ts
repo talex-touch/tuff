@@ -447,6 +447,42 @@ describe('uTools and Rubick parsers', () => {
     const sys = result.plugins.find(p => p.sourceIdentifier === 'rubick-system-hook')
     expect(sys?.compatibility).toBe('unsupported-native')
   })
+
+  it('prevents cross-plugin script contamination when parsing root Rubick local-plugins.json beside sibling preload/native plugins', () => {
+    const result = parseRubickFiles([
+      textFile(
+        'local-plugins.json',
+        JSON.stringify([
+          {
+            name: 'rubick-static-notes',
+            pluginName: 'Static Notes',
+            version: '1.0.0',
+            main: 'index.html',
+            features: [{ code: 'notes', explain: 'Notes', cmds: ['notes'] }],
+          },
+          {
+            name: 'rubick-own-preload',
+            pluginName: 'Own Preload Plugin',
+            version: '1.0.0',
+            main: 'index.html',
+            features: [{ code: 'own', explain: 'Own', cmds: ['own'] }],
+          },
+        ]),
+      ),
+      textFile('rubick-own-preload/index.html', '<script>utools.copyText("hi")</script>'),
+      textFile('unrelated-sibling/preload.js', 'utools.dbStorage.setItem("a", "b")'),
+      binaryFile('unrelated-native/binding.node', new Uint8Array([0x01, 0x02, 0x03])),
+    ])
+
+    expect(result.plugins).toHaveLength(2)
+    const staticNotes = result.plugins.find(p => p.sourceIdentifier === 'rubick-static-notes')
+    expect(staticNotes?.compatibility).toBe('portable-direct')
+    expect(staticNotes?.detectedApis).toEqual([])
+
+    const ownPreload = result.plugins.find(p => p.sourceIdentifier === 'rubick-own-preload')
+    expect(ownPreload?.compatibility).toBe('needs-adapter')
+    expect(ownPreload?.detectedApis).toEqual(['utools.copyText'])
+  })
 })
 
 describe('HapiGo parser', () => {
