@@ -26,7 +26,7 @@ export const DOMAIN_HIERARCHY: readonly DomainSpec[] = [
     index: 1,
     rank: 2,
     label: 'Security',
-    modules: ['permission', 'privacy', 'build-verification']
+    modules: ['permission', 'privacy', 'build-verification', 'secret-vault']
   },
   {
     id: 'DP3',
@@ -62,7 +62,14 @@ export const DOMAIN_HIERARCHY: readonly DomainSpec[] = [
     index: 4,
     rank: 5,
     label: 'Plugin',
-    modules: ['plugin', 'flow-bus', 'addon-opener', 'addon-opener-handlers', 'extension-loader']
+    modules: [
+      'plugin',
+      'flow-bus',
+      'addon-opener',
+      'addon-opener-handlers',
+      'extension-loader',
+      'launcher-import'
+    ]
   },
   {
     id: 'DP6',

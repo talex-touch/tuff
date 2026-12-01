@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import process from 'node:process'
 import { BrowserWindow, session, systemPreferences } from 'electron'
 import { buildWindowWebPreferences } from '../../core/window-security-profile'
-import { constantTimeEquals } from '../tool-gateway/gateway-server'
+import { constantTimeEquals } from './crypto-store'
 import {
   SecretVaultError,
   SecretVaultErrorCode,

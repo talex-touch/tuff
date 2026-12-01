@@ -1,5 +1,12 @@
 import { Buffer } from 'node:buffer'
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, scrypt } from 'node:crypto'
+import {
+  createCipheriv,
+  createDecipheriv,
+  hkdfSync,
+  randomBytes,
+  scrypt,
+  timingSafeEqual
+} from 'node:crypto'
 import { promisify } from 'node:util'
 import {
   getSecureStoreValueStrict,
@@ -27,6 +34,13 @@ const scryptAsync = promisify(scrypt) as (
   keylen: number,
   options: { N: number; r: number; p: number; maxmem: number }
 ) => Promise<Buffer>
+
+/** Constant-time UTF-8 string comparison for bridge tokens and prompt nonces. */
+export function constantTimeEquals(a: string, b: string): boolean {
+  const left = Buffer.from(a)
+  const right = Buffer.from(b)
+  return left.length === right.length && timingSafeEqual(left, right)
+}
 
 /** Scrypt parameters pinned by `secret-vault-contracts.md` §3.2. */
 export const VAULT_SCRYPT_N = 32768
