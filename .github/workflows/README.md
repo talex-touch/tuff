@@ -154,7 +154,8 @@ npm trust github @talex-touch/<package> --repo talex-touch/tuff --file <publish-
 ```
 
 - Needs npm 11.15.0+ and an interactive `npm login` on an account with 2FA; a 2FA-bypass token is rejected. The first call asks for 2FA and offers to skip it for the next 5 minutes. `npm trust list @talex-touch/<package>` shows what is configured.
-- After the release, `npm view @talex-touch/<package> _npmUser` shows `GitHub Actions` when the publish went through OIDC. Then stop passing `NPM_TOKEN` to that workflow, as `package-tuffex-publish.yml` does.
+- After the release, `npm view @talex-touch/<package>@<version> _npmUser` shows `GitHub Actions` when the publish went through OIDC. Name the version: a bare package name reads the `latest` dist-tag, and these workflows publish prereleases under `next` (or whatever tag `plugin-npm-publish.yml` is given).
+- Stop passing `NPM_TOKEN` to a workflow only once every package it publishes shows `GitHub Actions`, as `package-tuffex-publish.yml` does. `package-tuff-cli-publish.yml` and `plugin-npm-publish.yml` each publish several packages with the one token, so dropping it when the first of them moves breaks the next release of the rest.
 - Once no workflow passes `NPM_TOKEN`: delete the secret, revoke the token on npmjs.com, and remove `npm-token-watch.yml`.
 
 ## Adding CI for a New Package

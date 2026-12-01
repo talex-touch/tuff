@@ -6,9 +6,9 @@
 # expire on a 30/60/90-day schedule by default, so this will happen again.
 #
 # This runs weekly, asks npm who the token is, and opens (or refreshes) an issue
-# when the answer is "nobody", then closes that issue once a later check passes.
-# A failing job alone is not enough: nobody reads a red cron until they need it,
-# and an alert that never resolves itself stops being read too.
+# when the answer is "nobody", then closes that issue once npm names the token's
+# user again. A failing job alone is not enough: nobody reads a red cron until
+# they need it, and an alert that never resolves itself stops being read too.
 #
 # TuffEx publishes through npm trusted publishing and does not use this token; it
 # only matters for the packages that still publish with NPM_TOKEN. Retire this
@@ -71,7 +71,8 @@ jobs:
 
           if whoami_output="$(npm whoami 2>&1)"; then
             echo "Authenticated as ${whoami_output}"
-            printf 'ok=true\n' >> "$GITHUB_OUTPUT"
+            # `authenticated` is the only output that closes an open alert.
+            printf 'ok=true\nauthenticated=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -85,6 +86,8 @@ jobs:
           case "${whoami_output}" in
             *E403*|*403\ Forbidden*)
               echo "whoami is forbidden for this token, which does not imply it cannot publish."
+              # Nor does it show that the token can, so a 403 opens no alert but
+              # leaves an open one in place.
               printf 'ok=true\n' >> "$GITHUB_OUTPUT"
               ;;
             *)
@@ -145,7 +148,9 @@ jobs:
           fi
 
       - name: Close the alert once the token works again
-        if: steps.check.outputs.ok == 'true'
+        # Only a whoami that names a user proves recovery; a 403 sets `ok` but
+        # not `authenticated` (see the check above).
+        if: steps.check.outputs.authenticated == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
