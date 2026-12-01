@@ -6,8 +6,13 @@
 # expire on a 30/60/90-day schedule by default, so this will happen again.
 #
 # This runs weekly, asks npm who the token is, and opens (or refreshes) an issue
-# when the answer is "nobody". A failing job alone is not enough: nobody reads a
-# red cron until they need it.
+# when the answer is "nobody", then closes that issue once npm names the token's
+# user again. A failing job alone is not enough: nobody reads a red cron until
+# they need it, and an alert that never resolves itself stops being read too.
+#
+# TuffEx publishes through npm trusted publishing and does not use this token; it
+# only matters for the packages that still publish with NPM_TOKEN. Retire this
+# watch together with the secret once none do (.github/workflows/README.md).
 name: NPM Token Watch
 
 on:
@@ -29,6 +34,12 @@ jobs:
   check:
     name: Check NPM_TOKEN
     runs-on: ubuntu-latest
+    env:
+      # Opening, refreshing and closing all find the alert by this exact title.
+      # It names only what the check can see: `npm whoami` shows that the token
+      # authenticates, not that it may publish, and nothing short of a publish
+      # does. Closing the alert on authentication therefore matches its title.
+      ALERT_TITLE: "NPM_TOKEN does not authenticate with npm"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -63,7 +74,8 @@ jobs:
 
           if whoami_output="$(npm whoami 2>&1)"; then
             echo "Authenticated as ${whoami_output}"
-            printf 'ok=true\n' >> "$GITHUB_OUTPUT"
+            # `authenticated` is the only output that closes an open alert.
+            printf 'ok=true\nauthenticated=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -77,6 +89,8 @@ jobs:
           case "${whoami_output}" in
             *E403*|*403\ Forbidden*)
               echo "whoami is forbidden for this token, which does not imply it cannot publish."
+              # Nor does it show that the token can, so a 403 opens no alert but
+              # leaves an open one in place.
               printf 'ok=true\n' >> "$GITHUB_OUTPUT"
               ;;
             *)
@@ -94,7 +108,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          title="NPM_TOKEN is not usable — package publishes will fail"
+          title="${ALERT_TITLE}"
 
           # Quoted heredoc: the body is full of backticks and apostrophes, and an
           # unquoted one would try to run them. The two dynamic values are
@@ -106,22 +120,55 @@ jobs:
             fence='```'
             printf '%s\n%s\n%s\n\n' "${fence}" "${REASON}" "${fence}"
             cat <<'BODY'
-          Every `package-*-publish.yml` workflow will fail at `npm publish` until this is
-          replaced, with `E404 ... PUT` — npm's response for a scope the token cannot write
-          to, rather than a missing package.
+          Until the token authenticates again, every package without an npm trusted
+          publisher fails at `npm publish` with `E404 ... PUT` — npm's response for a
+          scope the token cannot write to, rather than a missing package. That is
+          everything published by
+          `package-utils-publish.yml`, `package-tuff-intelligence-publish.yml`,
+          `package-tuff-cli-publish.yml` and `plugin-npm-publish.yml` until each package
+          is moved over. TuffEx (`package-tuffex-publish.yml`) publishes through trusted
+          publishing and is not affected.
 
-          Replace the `NPM_TOKEN` repository secret with a token that has publish rights on
-          the `@talex-touch` scope, then re-run any failed publish runs.
+          Preferred fix: give the failing package a trusted publisher, then re-run its
+          failed publish run within 2 days (see "npm trusted publishing" in
+          `.github/workflows/README.md`). Otherwise replace the `NPM_TOKEN` repository
+          secret with a token that has publish rights on the `@talex-touch` scope and
+          re-run the failed runs; npm revokes 2FA-bypass publish tokens in January 2027,
+          so that only buys time.
+
+          This issue closes itself after the next check that authenticates. The check
+          cannot see publish rights, so after replacing the token, re-run one failed
+          publish to confirm that it can write to `@talex-touch`.
           BODY
             printf '\nChecked by %s\n' "${RUN_URL}"
           } > "${RUNNER_TEMP}/npm-token-alert.md"
 
-          existing="$(gh issue list --state open --search "${title} in:title" --json number --jq '.[0].number // empty')"
+          # `in:title` search is word-based, so it can also return other issues that
+          # merely mention these words; only the exact title is this alert.
+          existing="$(gh issue list --state open --search "${title} in:title" --json number,title \
+            --jq '.[] | "\(.number)\t\(.title)"' | awk -F '\t' -v t="${title}" '$2 == t { print $1; exit }')"
           if [ -n "${existing}" ]; then
             gh issue comment "${existing}" --body-file "${RUNNER_TEMP}/npm-token-alert.md"
           else
             gh issue create --title "${title}" --body-file "${RUNNER_TEMP}/npm-token-alert.md"
           fi
+
+      - name: Close the alert once the token works again
+        # Only a whoami that names a user proves recovery; a 403 sets `ok` but
+        # not `authenticated` (see the check above).
+        if: steps.check.outputs.authenticated == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh issue list --state open --search "${ALERT_TITLE} in:title" --json number,title \
+            --jq '.[] | "\(.number)\t\(.title)"' |
+            awk -F '\t' -v t="${ALERT_TITLE}" '$2 == t { print $1 }' |
+            while read -r number; do
+              gh issue close "${number}" --comment "NPM_TOKEN authenticates again, so this alert is resolved. That does not show it can publish: if a token-based publish still fails with E404 ... PUT, the token cannot write to the \`@talex-touch\` scope. Checked by ${RUN_URL}"
+              echo "Closed #${number}."
+            done
 
       - name: Fail the run when the token is unusable
         if: always() && steps.check.outputs.ok != 'true'

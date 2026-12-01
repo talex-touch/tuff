@@ -84,34 +84,14 @@ jobs:
         if: steps.version_check.outputs.should_publish == 'true'
         run: pnpm -C "packages/tuffex-core" run build
 
-      - name: Verify npm token
-        if: steps.version_check.outputs.should_publish == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-
-          # Under OIDC there is no token to check and `npm whoami` cannot see the
-          # identity anyway -- it only reports token auth, never the id-token exchange
-          # that happens inside `npm publish`. So this stays a token-only preflight.
-          if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "NPM_TOKEN is empty; relying on OIDC trusted publishing."
-            exit 0
-          fi
-
-          if ! npm whoami >/tmp/npm-whoami.txt 2>/tmp/npm-whoami.err; then
-            echo "NPM_TOKEN is configured but npm whoami failed. The token may be expired, revoked, or not valid for registry.npmjs.org."
-            cat /tmp/npm-whoami.err
-            exit 1
-          fi
-
-          npm_user=$(cat /tmp/npm-whoami.txt)
-          echo "Authenticated to npm as ${npm_user}."
-
+      # Trusted publishing (OIDC) only. Every TuffEx package has an npm trusted
+      # publisher bound to this workflow file, so `npm publish` trades the job's
+      # id-token for a short-lived credential; tuffex has published that way since
+      # 0.6.1. NPM_TOKEN is deliberately not passed: a lapsed token used to fail the
+      # old `npm whoami` preflight and block releases OIDC would have published, and
+      # without it these jobs can never fall back to a long-lived credential.
       - name: Publish to npm
         if: steps.version_check.outputs.should_publish == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/publish-package.mjs --filter "@talex-touch/tuffex-core" --skip-git-check --skip-build --skip-tests
 
   publish:
@@ -215,34 +195,9 @@ jobs:
           echo "@talex-touch/tuffex-core@${core_version} is not available on npm."
           exit 1
 
-      - name: Verify npm token
-        if: steps.version_check.outputs.should_publish == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-
-          # Under OIDC there is no token to check and `npm whoami` cannot see the
-          # identity anyway -- it only reports token auth, never the id-token exchange
-          # that happens inside `npm publish`. So this stays a token-only preflight.
-          if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "NPM_TOKEN is empty; relying on OIDC trusted publishing."
-            exit 0
-          fi
-
-          if ! npm whoami >/tmp/npm-whoami.txt 2>/tmp/npm-whoami.err; then
-            echo "NPM_TOKEN is configured but npm whoami failed. The token may be expired, revoked, or not valid for registry.npmjs.org."
-            cat /tmp/npm-whoami.err
-            exit 1
-          fi
-
-          npm_user=$(cat /tmp/npm-whoami.txt)
-          echo "Authenticated to npm as ${npm_user}."
-
+      # Trusted publishing (OIDC) only; see the note in publish-core.
       - name: Publish to npm
         if: steps.version_check.outputs.should_publish == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/publish-package.mjs --filter "@talex-touch/tuffex" --skip-git-check --skip-build
 
   publish-react:
@@ -305,26 +260,9 @@ jobs:
         if: steps.version_check.outputs.should_publish == 'true'
         run: pnpm -C "packages/tuffex-react" run build
 
-      - name: Verify npm token
-        if: steps.version_check.outputs.should_publish == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "NPM_TOKEN is empty; relying on OIDC trusted publishing."
-            exit 0
-          fi
-          if ! npm_user=$(npm whoami 2>&1); then
-            echo "NPM_TOKEN is configured but npm whoami failed: ${npm_user}"
-            exit 1
-          fi
-          echo "Authenticated to npm as ${npm_user}."
-
+      # Trusted publishing (OIDC) only; see the note in publish-core.
       - name: Publish to npm
         if: steps.version_check.outputs.should_publish == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/publish-package.mjs --filter "@talex-touch/tuffex-react" --skip-git-check --skip-build --skip-tests
 
   publish-wc:
@@ -387,24 +325,7 @@ jobs:
         if: steps.version_check.outputs.should_publish == 'true'
         run: pnpm -C "packages/tuffex-wc" run build
 
-      - name: Verify npm token
-        if: steps.version_check.outputs.should_publish == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "NPM_TOKEN is empty; relying on OIDC trusted publishing."
-            exit 0
-          fi
-          if ! npm_user=$(npm whoami 2>&1); then
-            echo "NPM_TOKEN is configured but npm whoami failed: ${npm_user}"
-            exit 1
-          fi
-          echo "Authenticated to npm as ${npm_user}."
-
+      # Trusted publishing (OIDC) only; see the note in publish-core.
       - name: Publish to npm
         if: steps.version_check.outputs.should_publish == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/publish-package.mjs --filter "@talex-touch/tuffex-wc" --skip-git-check --skip-build --skip-tests
