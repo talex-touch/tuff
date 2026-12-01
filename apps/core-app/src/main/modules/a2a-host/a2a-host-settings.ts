@@ -7,6 +7,11 @@
  * - Off is the default: fresh installations never bind a socket or mint a token.
  */
 
+import {
+  A2aHostFailureCode,
+  type A2aHostFailureCodeValue
+} from '@talex-touch/utils/transport/sdk/domains/a2a-host'
+
 export const A2A_HOST_DEFAULT_PORT = 43120
 export const MIN_A2A_HOST_PORT = 1024
 export const MAX_A2A_HOST_PORT = 65535
@@ -20,16 +25,9 @@ export const A2A_HOST_TOKEN_PURPOSE = 'a2a-host-token'
 
 export const A2A_HOST_SERVER_VERSION = '1.0.0'
 
-export const A2AHostFailureCode = {
-  SecureStoreUnavailable: 'A2A_HOST_SECURE_STORE_UNAVAILABLE',
-  TokenNotStored: 'A2A_HOST_TOKEN_NOT_STORED',
-  SettingsNotSaved: 'A2A_HOST_SETTINGS_NOT_SAVED',
-  UnknownSkill: 'A2A_HOST_UNKNOWN_SKILL',
-  PortInUse: 'A2A_HOST_PORT_IN_USE',
-  ListenFailed: 'A2A_HOST_LISTEN_FAILED'
-} as const
+export const A2AHostFailureCode = A2aHostFailureCode
 
-export type A2AHostFailureCodeValue = (typeof A2AHostFailureCode)[keyof typeof A2AHostFailureCode]
+export type A2AHostFailureCodeValue = A2aHostFailureCodeValue
 
 export interface A2AHostSettings {
   enabled: boolean
@@ -84,7 +82,14 @@ export function formatA2AHostListenFailure(error: unknown): string {
   if (code === 'EADDRINUSE') {
     return `${A2AHostFailureCode.PortInUse}: port is already in use`
   }
+  if (code === 'EACCES') {
+    return `${A2AHostFailureCode.PortNotPermitted}: permission denied for port`
+  }
   return `${A2AHostFailureCode.ListenFailed}: ${
     error instanceof Error ? error.message : String(error)
   }`
+}
+
+export function formatA2AHostUnsavedStartFailure(failure: string): string {
+  return `${failure}\n${A2AHostFailureCode.SettingsNotSaved}`
 }

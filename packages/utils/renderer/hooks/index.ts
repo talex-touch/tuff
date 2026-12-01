@@ -1,6 +1,7 @@
 export * from './arg-mapper'
 export * from './initialize'
 export * from './performance'
+export * from './use-a2a-host-sdk'
 export * from './use-agent-store-sdk'
 export * from './use-agents-sdk'
 export * from './use-app-sdk'

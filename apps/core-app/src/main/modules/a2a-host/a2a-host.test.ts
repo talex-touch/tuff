@@ -32,7 +32,16 @@ vi.mock('electron', () => ({
   app: {
     isPackaged: false,
     getPath: () => '/unused-electron-path'
-  }
+  },
+  ipcMain: {
+    on: vi.fn(),
+    once: vi.fn(),
+    handle: vi.fn(),
+    removeHandler: vi.fn(),
+    removeListener: vi.fn(),
+    removeAllListeners: vi.fn()
+  },
+  MessageChannelMain: vi.fn()
 }))
 vi.mock('../storage', () => ({
   waitForMainStorageReady: vi.fn().mockResolvedValue({ state: 'ready' }),

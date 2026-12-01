@@ -1,3 +1,4 @@
+export * from './a2a-host'
 export * from './agent-tools'
 export * from './agents'
 export * from './agents-store'

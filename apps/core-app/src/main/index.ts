@@ -22,6 +22,7 @@ import { innerRootPath, isDuplicateInstance } from './core/precore'
 import { setQuitIntent } from './core/quit-intent'
 import { loadStartupModules, resolveStartupModuleName } from './core/startup-module-loader'
 import { enforceDevReleaseStartupConstraint } from './core/startup-version-guard'
+import { a2aHostModule } from './modules/a2a-host'
 import { addonOpenerModule } from './modules/addon-opener'
 import { intelligenceModule } from './modules/ai/intelligence-module'
 import { analyticsModule, getStartupAnalytics } from './modules/analytics'
@@ -227,6 +228,7 @@ const foregroundModulesToLoad = [
   conversationModule,
   toolGatewayModule,
   mcpHostModule,
+  a2aHostModule,
   storageModule,
   browserModule,
   browserConnectionModule,

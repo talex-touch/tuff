@@ -20,6 +20,14 @@ Electron main-process (apps/core-app/src/main) coding contracts.
   Tuff as an MCP server for external agents (shared gate, confirmation-surface
   visibility, per-argument remembered approvals, what is deliberately not
   published).
+- [a2a-protocol-contracts.md](a2a-protocol-contracts.md) — Tuff & Tuffer shared
+  A2A (Agent2Agent) protocol SDK (`packages/tuff-intelligence/src/a2a/`) and
+  CoreApp `a2a-host` local loopback server: off-by-default non-blocking startup,
+  host-only transport (`assertHostOwned`), `local-secret` encrypted Bearer token
+  (zero `safeStorage`/Keychain, zero plain JSON), Agent Card 4-protocol discovery
+  with zero credential leakage, shared `toolGatewayModule.requestConfirmation`
+  gate, `input-required` pause/resume semantics, and 256 KiB / 401 / state-machine
+  fail-closed bounds.
 
 - [voice-session-contracts.md](voice-session-contracts.md) — single main-owned dictation session, Rust audio boundary, active-target delivery, clipboard recovery, and plugin/renderer reuse.
 - [database-write-contracts.md](database-write-contracts.md) — single-writer-per-file
