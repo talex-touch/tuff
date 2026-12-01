@@ -1,3 +1,4 @@
+import fsSync from 'node:fs'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TalexEvents, touchEventBus } from '../../../core/eventbus/touch-event'
 import { FileSystemWatcherModule, FileWatchPathExclusionFilter } from './file-system-watcher'
@@ -192,52 +193,74 @@ describe('FileSystemWatcherModule', () => {
   })
 
   it('ignores private, system and dependency subtrees for the whole-home depth-24 watcher', async () => {
-    const watcher = new FileSystemWatcherModule()
-
-    await watcher.addPath('/Users/demo', FILE_SCAN_MAX_DEPTH)
-
-    const { ignored } = nativeWatcher.mock.calls[0]?.[0] as {
-      ignored: (watchPath: string) => boolean
+    const tree: Record<string, string[]> = {
+      '/Users/demo': ['Documents', 'Workspace'],
+      '/Users/demo/Documents': ['build'],
+      '/Users/demo/Documents/build': ['outputs', 'tmp', '2026'],
+      '/Users/demo/Workspace': ['android', 'Projects'],
+      '/Users/demo/Workspace/android': ['settings.gradle.kts', 'sdk', 'app'],
+      '/Users/demo/Workspace/android/sdk': ['vsing'],
+      '/Users/demo/Workspace/android/sdk/vsing': ['build'],
+      '/Users/demo/Workspace/android/app': ['build.gradle', 'build']
     }
+    const readdirSyncSpy = vi.spyOn(fsSync, 'readdirSync').mockImplementation((dir) => {
+      const entries = tree[String(dir)]
+      if (!entries) throw Object.assign(new Error(`ENOENT ${String(dir)}`), { code: 'ENOENT' })
+      return entries as unknown as ReturnType<typeof fsSync.readdirSync>
+    })
 
-    // Chokidar asks about each directory before descending, so the subtree root is cut; the walk
-    // upward must also reject a leaf path whose excluded ancestor was never surfaced.
-    expect([
-      ignored('/Users/demo/.cache'),
-      ignored('/Users/demo/Library'),
-      ignored('/Users/demo/Workspace/repo/node_modules')
-    ]).toEqual([true, true, true])
+    try {
+      const watcher = new FileSystemWatcherModule()
 
-    expect([
-      ignored('/Users/demo/.cache/x'),
-      ignored('/Users/demo/Library/x'),
-      ignored('/Users/demo/Workspace/repo/node_modules/x')
-    ]).toEqual([true, true, true])
+      await watcher.addPath('/Users/demo', FILE_SCAN_MAX_DEPTH)
 
-    // Gradle/Android build output subtrees and .gradle caches are ignored immediately without
-    // flooding FSEvents, while personal non-project `build` folders stay observable.
-    expect([
-      ignored(
-        '/Users/demo/Workspace/android/sdk/vsing/build/test-results/testDebugUnitTest/TEST.xml'
-      ),
-      ignored(
-        '/Users/demo/Workspace/android/sdk/vsing/build/reports/tests/testDebugUnitTest/index.html'
-      ),
-      ignored(
-        '/Users/demo/Workspace/android/app/build/intermediates/compressed_assets/release/out/a.jar'
-      ),
-      ignored('/Users/demo/Workspace/android/app/build/generated/source/r/R.java'),
-      ignored('/Users/demo/Workspace/android/app/build/tmp/compileJava/data.bin'),
-      ignored('/Users/demo/Workspace/android/app/build/outputs/apk/debug/app.apk'),
-      ignored('/Users/demo/Workspace/android/.gradle/8.7/fileHashes/fileHashes.bin')
-    ]).toEqual([true, true, true, true, true, true, true])
+      const { ignored } = nativeWatcher.mock.calls[0]?.[0] as {
+        ignored: (watchPath: string) => boolean
+      }
 
-    // A personal `build` folder and ordinary project files stay observable.
-    expect([
-      ignored('/Users/demo/Workspace/Projects/file.txt'),
-      ignored('/Users/demo/Documents/build/note.txt'),
-      ignored('/Users/demo/Documents/build/2026/report.pdf')
-    ]).toEqual([false, false, false])
+      // Chokidar asks about each directory before descending, so the subtree root is cut; the walk
+      // upward must also reject a leaf path whose excluded ancestor was never surfaced.
+      expect([
+        ignored('/Users/demo/.cache'),
+        ignored('/Users/demo/Library'),
+        ignored('/Users/demo/Workspace/repo/node_modules')
+      ]).toEqual([true, true, true])
+
+      expect([
+        ignored('/Users/demo/.cache/x'),
+        ignored('/Users/demo/Library/x'),
+        ignored('/Users/demo/Workspace/repo/node_modules/x')
+      ]).toEqual([true, true, true])
+
+      // Gradle/Android build output subtrees inside projects and .gradle caches are ignored, while
+      // personal non-project `build/outputs` and `build/tmp` folders stay observable.
+      expect([
+        ignored(
+          '/Users/demo/Workspace/android/sdk/vsing/build/test-results/testDebugUnitTest/TEST.xml'
+        ),
+        ignored(
+          '/Users/demo/Workspace/android/sdk/vsing/build/reports/tests/testDebugUnitTest/index.html'
+        ),
+        ignored(
+          '/Users/demo/Workspace/android/app/build/intermediates/compressed_assets/release/out/a.jar'
+        ),
+        ignored('/Users/demo/Workspace/android/app/build/generated/source/r/R.java'),
+        ignored('/Users/demo/Workspace/android/app/build/tmp/compileJava/data.bin'),
+        ignored('/Users/demo/Workspace/android/app/build/outputs/apk/debug/app.apk'),
+        ignored('/Users/demo/Workspace/android/.gradle/8.7/fileHashes/fileHashes.bin')
+      ]).toEqual([true, true, true, true, true, true, true])
+
+      // Personal `build` folders (including `outputs` and `tmp`) and ordinary project files stay observable.
+      expect([
+        ignored('/Users/demo/Workspace/Projects/file.txt'),
+        ignored('/Users/demo/Documents/build/note.txt'),
+        ignored('/Users/demo/Documents/build/2026/report.pdf'),
+        ignored('/Users/demo/Documents/build/outputs/invoice.pdf'),
+        ignored('/Users/demo/Documents/build/tmp/notes.txt')
+      ]).toEqual([false, false, false, false, false])
+    } finally {
+      readdirSyncSpy.mockRestore()
+    }
   })
 
   it('caches project-marker verdicts for build/dist/out subtrees and respects home boundaries', () => {
@@ -306,6 +329,39 @@ describe('FileSystemWatcherModule', () => {
     expect(filter.isExcluded('/Users/demo/Workspace/android/app/build/reports/custom.html')).toBe(
       true
     )
+
+    // Personal build/outputs and build/tmp without project markers remain observable.
+    expect(filter.isExcluded('/Users/demo/Documents/build/outputs/invoice.pdf')).toBe(false)
+    expect(filter.isExcluded('/Users/demo/Documents/build/tmp/notes.txt')).toBe(false)
+
+    // Retained known-project evidence keeps Gradle unlink bursts excluded when the project dir
+    // itself vanishes during cleanup (ENOENT), even after subtree cache invalidation.
+    delete tree['/Users/demo/Workspace/android/app']
+    filter.invalidateSubtree('/Users/demo/Workspace/android')
+    expect(filter.isExcluded('/Users/demo/Workspace/android/app/build/outputs/apk/app.apk')).toBe(
+      true
+    )
+
+    // Explicit watch roots under build/generated stay exempt while nested project build outputs
+    // below them remain excluded.
+    tree['/Users/demo/Workspace/android/app'] = ['build.gradle', 'build']
+    tree['/Users/demo/Workspace/android/app/build/generated/nested'] = ['build.gradle', 'build']
+    const explicitRoot = '/Users/demo/Workspace/android/app/build/generated'
+    expect(filter.isBuildOutputSubtreeExcludedBelowRoots(explicitRoot, [explicitRoot])).toBe(false)
+    expect(
+      filter.isBuildOutputSubtreeExcludedBelowRoots(`${explicitRoot}/source/R.java`, [explicitRoot])
+    ).toBe(false)
+    expect(
+      filter.isBuildOutputSubtreeExcludedBelowRoots(
+        `${explicitRoot}/nested/build/intermediates/classes.dex`,
+        [explicitRoot]
+      )
+    ).toBe(true)
+    expect(
+      filter.isBuildOutputSubtreeExcludedBelowRoots(`${explicitRoot}/source/R.java`, [
+        '/Users/demo/Workspace/android'
+      ])
+    ).toBe(true)
   })
 
   it('keeps shallow app watches on the existing backend', async () => {

@@ -791,21 +791,42 @@ export class AiOrchestratorStore {
         // Availability is tracked separately in `profileAvailability`; only explicit user
         // preferences converge `row.enabled`, plus a one-time reconciliation for installed CLIs
         // disabled by untouched pre-version legacy defaults.
+        const isLegacyReconcile =
+          spec.id !== DEFAULT_PROFILE_ID &&
+          explicitProviderEnabled === undefined &&
+          isAvailable &&
+          localProviderId !== null &&
+          legacyDefaultDisabledSet.has(localProviderId) &&
+          !row.enabled
         const targetEnabled =
           spec.id === DEFAULT_PROFILE_ID
             ? undefined
             : explicitProviderEnabled !== undefined
               ? explicitProviderEnabled
-              : isAvailable &&
-                  localProviderId !== null &&
-                  legacyDefaultDisabledSet.has(localProviderId) &&
-                  !row.enabled
+              : isLegacyReconcile
                 ? true
                 : undefined
         if (targetEnabled !== undefined && row.enabled !== targetEnabled) {
           await scheduleDbWrite(
             `ai-orchestrator.profile.sync.${spec.id}.status`,
             async () => {
+              if (isLegacyReconcile && localProviderId) {
+                const latestPrefs = await Promise.resolve(this.localAiCliPreferences.read()).catch(
+                  () => null
+                )
+                if (latestPrefs?.providers?.[localProviderId]?.enabled === false) {
+                  return
+                }
+                const latestRows = await databaseModule
+                  .getDb()
+                  .select()
+                  .from(aiAgentProfiles)
+                  .where(eq(aiAgentProfiles.id, spec.id))
+                  .limit(1)
+                if (latestRows.length === 0 || latestRows[0]!.updatedAt !== row.updatedAt) {
+                  return
+                }
+              }
               await databaseModule
                 .getDb()
                 .update(aiAgentProfiles)

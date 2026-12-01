@@ -508,34 +508,49 @@ describe('IntelligenceWorkflowService workflow normalization', () => {
   })
 
   it('persists review queue item state in run metadata', async () => {
-    const service = new IntelligenceWorkflowService()
-    const persistedRuns: WorkflowRunRecord[] = []
-    const target = service as unknown as {
-      getRun: (runId: string) => Promise<WorkflowRunRecord | null>
-      persistRun: (run: WorkflowRunRecord) => Promise<WorkflowRunRecord>
-      updateReviewQueueItem: typeof service.updateReviewQueueItem
-      initialize: () => Promise<void>
+    const runs: Array<Record<string, unknown>> = [
+      {
+        id: 'run-1',
+        workflowId: 'workflow-1',
+        workflowName: 'Workflow',
+        triggerType: 'manual',
+        status: 'completed',
+        inputs: '{}',
+        outputs: '{}',
+        error: null,
+        contextSnapshot: '{}',
+        metadata: '{}',
+        startedAt: new Date(1),
+        completedAt: new Date(2)
+      }
+    ]
+    const tx = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => runs.slice(0, 1),
+            orderBy: async () => []
+          })
+        })
+      }),
+      update: () => ({
+        set: (values: Record<string, unknown>) => ({
+          where: async () => {
+            Object.assign(runs[0]!, values)
+          }
+        })
+      })
     }
-    target.initialize = vi.fn(async () => undefined)
-    target.getRun = vi.fn(async () => ({
-      id: 'run-1',
-      workflowId: 'workflow-1',
-      workflowName: 'Workflow',
-      status: 'completed',
-      triggerType: 'manual',
-      inputs: {},
-      outputs: {},
-      steps: [],
-      startedAt: 1,
-      completedAt: 2,
-      metadata: {}
-    }))
-    target.persistRun = vi.fn(async (run: WorkflowRunRecord) => {
-      persistedRuns.push(run)
-      return run
-    })
+    vi.mocked(databaseModule.getDb).mockReturnValue({
+      transaction: async (op: (transaction: typeof tx) => Promise<unknown>) => await op(tx)
+    } as never)
 
-    const result = await target.updateReviewQueueItem.call(service, {
+    const service = new IntelligenceWorkflowService()
+    ;(service as unknown as { initialize: () => Promise<void> }).initialize = vi.fn(
+      async () => undefined
+    )
+
+    const result = await service.updateReviewQueueItem({
       runId: 'run-1',
       itemId: 'run-1:model-step',
       status: 'copied'
@@ -550,7 +565,7 @@ describe('IntelligenceWorkflowService workflow normalization', () => {
         }
       }
     })
-    expect(persistedRuns[0]?.metadata).toMatchObject(result.metadata ?? {})
+    expect(JSON.parse(String(runs[0]!.metadata))).toMatchObject(result.metadata ?? {})
   })
 
   it('rejects unsupported run step kinds and invalid tool run steps', () => {
@@ -681,44 +696,143 @@ describe('IntelligenceWorkflowService workflow normalization', () => {
 })
 
 describe('IntelligenceWorkflowService scheduled DB write contracts', () => {
-  function createMockDb(options: { failFirstTransactionBusy?: boolean } = {}) {
+  function tableName(table: object): string | undefined {
+    const record = table as Record<symbol, unknown>
+    return Object.getOwnPropertySymbols(table)
+      .map((sym) => record[sym])
+      .find(
+        (value): value is string =>
+          value === 'intelligence_workflow_definitions' ||
+          value === 'intelligence_workflow_steps' ||
+          value === 'intelligence_workflow_runs' ||
+          value === 'intelligence_workflow_run_steps'
+      )
+  }
+
+  function extractEqString(condition: unknown, seen = new Set<object>()): string | undefined {
+    if (!condition || typeof condition !== 'object' || seen.has(condition)) return undefined
+    seen.add(condition)
+    const rec = condition as Record<string, unknown>
+    if ('value' in rec && typeof rec.value === 'string') return rec.value
+    for (const val of Object.values(rec)) {
+      const found = extractEqString(val, seen)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+
+  function createMockDb(
+    options: {
+      failFirstTransactionBusy?: boolean
+      onBeforeTransaction?: (callNumber: number) => void
+    } = {}
+  ) {
     let transactionCalls = 0
     const executedSql: string[] = []
-    const tx = {
-      insert: () => ({
-        values: () => {
-          const result = Promise.resolve(undefined)
-          return Object.assign(result, {
-            onConflictDoUpdate: async () => undefined
-          })
-        }
-      }),
-      delete: () => ({
-        where: async () => undefined
-      })
+    const definitions: Array<Record<string, unknown>> = []
+    const steps: Array<Record<string, unknown>> = []
+    const runs: Array<Record<string, unknown>> = []
+    const runSteps: Array<Record<string, unknown>> = []
+
+    const rowsFor = (table: object) => {
+      const name = tableName(table)
+      if (name === 'intelligence_workflow_definitions') return definitions
+      if (name === 'intelligence_workflow_steps') return steps
+      if (name === 'intelligence_workflow_runs') return runs
+      if (name === 'intelligence_workflow_run_steps') return runSteps
+      return []
     }
-    const db = {
+
+    const filterRows = (table: object, condition: unknown) => {
+      const rows = rowsFor(table)
+      const id = extractEqString(condition)
+      if (id === undefined) return rows
+      const name = tableName(table)
+      if (name === 'intelligence_workflow_steps') return rows.filter((r) => r.workflowId === id)
+      if (name === 'intelligence_workflow_run_steps') return rows.filter((r) => r.runId === id)
+      return rows.filter((r) => r.id === id)
+    }
+
+    const makeQueryable = () => ({
       select: () => ({
-        from: () => ({
-          where: () => ({
-            limit: async () => [],
-            orderBy: async () => []
-          }),
-          orderBy: async () => []
+        from: (table: object) => ({
+          where: (condition: unknown) => {
+            const matched = filterRows(table, condition)
+            return {
+              limit: async (n: number) => matched.slice(0, n),
+              orderBy: async () => matched
+            }
+          },
+          orderBy: async () => rowsFor(table)
         })
       }),
-      delete: () => ({
-        where: async () => undefined
-      }),
-      transaction: vi.fn(async (operation: (transaction: typeof tx) => Promise<void>) => {
-        transactionCalls += 1
-        if (options.failFirstTransactionBusy && transactionCalls === 1) {
-          throw Object.assign(new Error('SQLITE_BUSY: database is locked'), {
-            code: 'SQLITE_BUSY'
-          })
+      insert: (table: object) => ({
+        values: (values: Record<string, unknown> | Array<Record<string, unknown>>) => {
+          const target = rowsFor(table)
+          const list = Array.isArray(values) ? values : [values]
+          let committed = false
+          const commit = () => {
+            if (committed) return
+            committed = true
+            for (const entry of list) {
+              const idx = target.findIndex((row) => row.id === entry.id)
+              if (idx >= 0) target[idx] = { ...target[idx], ...entry }
+              else target.push({ ...entry })
+            }
+          }
+          return {
+            onConflictDoUpdate: async (opts: { set: Record<string, unknown> }) => {
+              committed = true
+              for (const entry of list) {
+                const idx = target.findIndex((row) => row.id === entry.id)
+                if (idx >= 0) target[idx] = { ...target[idx], ...opts.set }
+                else target.push({ ...entry })
+              }
+            },
+            then: <TResult1 = void, TResult2 = never>(
+              onfulfilled?: ((value: void) => TResult1 | PromiseLike<TResult1>) | null,
+              onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+            ) => {
+              commit()
+              return Promise.resolve().then(onfulfilled, onrejected)
+            }
+          }
         }
-        await operation(tx)
+      }),
+      update: (table: object) => ({
+        set: (values: Record<string, unknown>) => ({
+          where: async (condition: unknown) => {
+            for (const row of filterRows(table, condition)) {
+              Object.assign(row, values)
+            }
+          }
+        })
+      }),
+      delete: (table: object) => ({
+        where: async (condition: unknown) => {
+          const target = rowsFor(table)
+          const toRemove = new Set(filterRows(table, condition))
+          const kept = target.filter((row) => !toRemove.has(row))
+          target.splice(0, target.length, ...kept)
+        }
       })
+    })
+
+    const tx = makeQueryable()
+    const db = {
+      ...makeQueryable(),
+      transaction: vi.fn(
+        async <T>(operation: (transaction: typeof tx) => Promise<T>): Promise<T> => {
+          transactionCalls += 1
+          options.onBeforeTransaction?.(transactionCalls)
+          if (options.failFirstTransactionBusy && transactionCalls === 1) {
+            throw Object.assign(new Error('SQLITE_BUSY: database is locked'), {
+              code: 'SQLITE_BUSY'
+            })
+          }
+          return await operation(tx)
+        }
+      )
     }
     const client = {
       execute: vi.fn(async (statement: string) => {
@@ -726,7 +840,7 @@ describe('IntelligenceWorkflowService scheduled DB write contracts', () => {
         return { rows: [] }
       })
     }
-    return { db, client, executedSql }
+    return { db, client, executedSql, definitions, steps, runs, runSteps }
   }
 
   it('routes ensureTables, saveWorkflow, deleteWorkflow, and persistRun through scheduleDbWrite and recovers from startup SQLITE_BUSY', async () => {
@@ -754,7 +868,16 @@ describe('IntelligenceWorkflowService scheduled DB write contracts', () => {
         expect.objectContaining({ priority: 'critical' })
       )
 
-      await service.deleteWorkflow('user-workflow-1')
+      // Ordinary user save keeps default priority (never inherits critical).
+      await service.saveWorkflow(createWorkflow({ id: 'user-workflow-1', name: 'User Workflow' }))
+      expect(scheduleSpy).toHaveBeenCalledWith(
+        'intelligence.workflow.save',
+        expect.any(Function),
+        undefined
+      )
+
+      const deleteResult = await service.deleteWorkflow('user-workflow-1')
+      expect(deleteResult).toEqual({ deleted: true })
       expect(scheduleSpy).toHaveBeenCalledWith(
         'intelligence.workflow.delete',
         expect.any(Function),
@@ -782,5 +905,160 @@ describe('IntelligenceWorkflowService scheduled DB write contracts', () => {
     } finally {
       scheduleSpy.mockRestore()
     }
+  })
+
+  it('fails a retried workflow edit when the workflow was deleted or modified concurrently instead of recreating it', async () => {
+    let deleteDuringBusy = false
+    const { db, client, definitions } = createMockDb({
+      onBeforeTransaction: (callNumber) => {
+        if (deleteDuringBusy && callNumber === 2) {
+          deleteDuringBusy = false
+          // Delete the row before the first edit attempt hits SQLITE_BUSY.
+          const idx = definitions.findIndex((row) => row.id === 'wf-edit-race')
+          if (idx >= 0) definitions.splice(idx, 1)
+          throw Object.assign(new Error('SQLITE_BUSY: database is locked'), {
+            code: 'SQLITE_BUSY'
+          })
+        }
+      }
+    })
+    vi.mocked(databaseModule.getClient).mockReturnValue(client as never)
+    vi.mocked(databaseModule.getDb).mockReturnValue(db as never)
+
+    const service = new IntelligenceWorkflowService()
+    ;(service as unknown as { initialized: boolean }).initialized = true
+
+    const created = await service.saveWorkflow(createWorkflow({ id: 'wf-edit-race', name: 'V1' }))
+    expect(created.name).toBe('V1')
+
+    deleteDuringBusy = true
+    await expect(
+      service.saveWorkflow(createWorkflow({ id: 'wf-edit-race', name: 'V2' }))
+    ).rejects.toThrow('Workflow not found')
+    expect(definitions.some((row) => row.id === 'wf-edit-race')).toBe(false)
+  })
+
+  it('checks builtin status atomically inside deleteWorkflow and uses interactive priority for terminal run writes', async () => {
+    const { db, client, definitions } = createMockDb()
+    vi.mocked(databaseModule.getClient).mockReturnValue(client as never)
+    vi.mocked(databaseModule.getDb).mockReturnValue(db as never)
+    const scheduleSpy = vi.spyOn(dbWriteScheduler, 'schedule')
+
+    try {
+      const service = new IntelligenceWorkflowService()
+      ;(service as unknown as { initialized: boolean }).initialized = true
+
+      // Pre-check sees no row, then a builtin template row appears before the queued delete runs.
+      const originalSelect = db.select.bind(db)
+      let topLevelSelects = 0
+      db.select = (() => {
+        topLevelSelects += 1
+        if (topLevelSelects === 1) {
+          definitions.push({
+            id: 'builtin.race-template',
+            name: 'Builtin',
+            description: null,
+            version: '1',
+            enabled: true,
+            triggers: '[]',
+            contextSources: '[]',
+            toolSources: '["builtin"]',
+            approvalPolicy: '{}',
+            metadata: JSON.stringify({ builtin: true }),
+            createdAt: new Date(1),
+            updatedAt: new Date(1)
+          })
+          return {
+            from: () => ({
+              where: () => ({
+                limit: async () => [],
+                orderBy: async () => []
+              }),
+              orderBy: async () => []
+            })
+          }
+        }
+        return originalSelect()
+      }) as typeof db.select
+
+      await expect(service.deleteWorkflow('builtin.race-template')).resolves.toEqual({
+        deleted: false
+      })
+      expect(definitions.some((row) => row.id === 'builtin.race-template')).toBe(true)
+
+      // Terminal run writes in runWorkflow use non-shedding interactive priority.
+      service.setExecutor(async () => {
+        throw new Error('boom')
+      })
+      const failedRun = await service.runWorkflow({
+        workflow: createWorkflow({ id: 'wf-terminal', name: 'Terminal' })
+      })
+      expect(failedRun.status).toBe('failed')
+      expect(scheduleSpy).toHaveBeenCalledWith(
+        'intelligence.workflow.run.persist',
+        expect.any(Function),
+        expect.objectContaining({ priority: 'interactive' })
+      )
+    } finally {
+      scheduleSpy.mockRestore()
+    }
+  })
+
+  it('merges review queue item updates against the current run on retry so concurrent item dismissals are preserved', async () => {
+    let failFirstItemABusy = true
+    const { db, client, runs } = createMockDb({
+      onBeforeTransaction: () => {
+        if (failFirstItemABusy) {
+          failFirstItemABusy = false
+          // Simulate item B committing while item A's first attempt hits SQLITE_BUSY.
+          const current = JSON.parse(String(runs[0]!.metadata)) as Record<string, unknown>
+          runs[0]!.metadata = JSON.stringify({
+            ...current,
+            reviewQueue: {
+              items: {
+                'item-b': { status: 'dismissed', updatedAt: 100 }
+              }
+            }
+          })
+          throw Object.assign(new Error('SQLITE_BUSY: database is locked'), {
+            code: 'SQLITE_BUSY'
+          })
+        }
+      }
+    })
+    runs.push({
+      id: 'run-merge',
+      workflowId: 'wf-1',
+      workflowName: 'WF',
+      triggerType: 'manual',
+      status: 'completed',
+      inputs: '{}',
+      outputs: '{}',
+      error: null,
+      contextSnapshot: '{}',
+      metadata: '{}',
+      startedAt: new Date(1),
+      completedAt: new Date(2)
+    })
+    vi.mocked(databaseModule.getClient).mockReturnValue(client as never)
+    vi.mocked(databaseModule.getDb).mockReturnValue(db as never)
+
+    const service = new IntelligenceWorkflowService()
+    ;(service as unknown as { initialized: boolean }).initialized = true
+
+    const updated = await service.updateReviewQueueItem({
+      runId: 'run-merge',
+      itemId: 'item-a',
+      status: 'copied'
+    })
+
+    expect(updated.metadata).toMatchObject({
+      reviewQueue: {
+        items: {
+          'item-a': { status: 'copied' },
+          'item-b': { status: 'dismissed' }
+        }
+      }
+    })
   })
 })

@@ -61,42 +61,90 @@ export function holdsExtendedProjectMarker(
   return holdsProjectMarker(directoryPath, ['.git'])
 }
 
-export function isBuildOutputSubtreePath(targetPath: string): boolean {
-  const segments = targetPath
-    .trim()
-    .replace(/\\/g, '/')
-    .split('/')
-    .filter(Boolean)
-    .map((segment) => segment.toLowerCase())
-
-  for (let index = 0; index < segments.length - 1; index += 1) {
-    if (segments[index] !== 'build') continue
-    const child = segments[index + 1]!
-    if (UNCONDITIONAL_BUILD_CHILD_DIRS.has(child)) return true
-    if (
-      child === 'reports' &&
-      index + 2 < segments.length &&
-      UNCONDITIONAL_BUILD_REPORT_DIRS.has(segments[index + 2]!)
-    ) {
-      return true
-    }
+function isBuildOutputChildMatch(segments: readonly string[], buildIndex: number): boolean {
+  const child = segments[buildIndex + 1]?.toLowerCase()
+  if (!child) return false
+  if (UNCONDITIONAL_BUILD_CHILD_DIRS.has(child)) return true
+  if (
+    child === 'reports' &&
+    buildIndex + 2 < segments.length &&
+    UNCONDITIONAL_BUILD_REPORT_DIRS.has(segments[buildIndex + 2]!.toLowerCase())
+  ) {
+    return true
   }
   return false
 }
 
+/**
+ * Returns the parent directory of each `build/` segment in `targetPath` whose immediate child
+ * matches a Gradle/Android build-output subtree. Callers must gate exclusion on project evidence
+ * (live or retained during cleanup) so personal folders such as `~/Documents/build/outputs` or
+ * `~/Documents/build/tmp` are never dropped.
+ */
+export function findBuildOutputParentDirectories(targetPath: string): string[] {
+  const normalized = targetPath.trim().replace(/\\/g, '/')
+  const isPosixAbsolute = normalized.startsWith('/')
+  const segments = normalized.split('/').filter(Boolean)
+  const parents: string[] = []
+
+  for (let index = 0; index < segments.length - 1; index += 1) {
+    if (segments[index]!.toLowerCase() !== 'build') continue
+    if (!isBuildOutputChildMatch(segments, index)) continue
+    const parentSegments = segments.slice(0, index)
+    if (parentSegments.length === 0) {
+      parents.push(isPosixAbsolute ? '/' : '.')
+    } else {
+      parents.push(isPosixAbsolute ? `/${parentSegments.join('/')}` : parentSegments.join('/'))
+    }
+  }
+  return parents
+}
+
+/**
+ * Same as {@link findBuildOutputParentDirectories}, restricted strictly to `build/` segments
+ * below `rootPath` so an explicitly registered watch root inside `build/generated` stays exempt.
+ */
+export function findBuildOutputParentDirectoriesBelowRoot(
+  targetPath: string,
+  rootPath: string
+): string[] {
+  const relativePath = path.relative(rootPath, targetPath)
+  if (!relativePath || relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
+    return []
+  }
+  const segments = relativePath.replace(/\\/g, '/').split('/').filter(Boolean)
+  const parents: string[] = []
+
+  for (let index = 0; index < segments.length - 1; index += 1) {
+    if (segments[index]!.toLowerCase() !== 'build') continue
+    if (!isBuildOutputChildMatch(segments, index)) continue
+    parents.push(index === 0 ? rootPath : path.join(rootPath, ...segments.slice(0, index)))
+  }
+  return parents
+}
+
+export function isBuildOutputSubtreePath(targetPath: string): boolean {
+  return findBuildOutputParentDirectories(targetPath).length > 0
+}
+
 async function isInsideProjectExtended(
   directoryPath: string,
-  readdir: (directoryPath: string) => Promise<string[]>
+  readdir: (directoryPath: string) => Promise<string[]>,
+  isKnownProjectDirectory?: (directoryPath: string) => boolean
 ): Promise<boolean> {
   let current = directoryPath
   while (holdsProjectMarker(current, ['.git'])) {
-    let names: string[] = []
+    let names: string[] | null = null
     try {
       names = await readdir(current)
     } catch {
-      // unreadable: no marker
+      // unreadable or unlinked during cleanup: fall back to retained project evidence
     }
-    if (holdsExtendedProjectMarker(current, names)) return true
+    if (names !== null) {
+      if (holdsExtendedProjectMarker(current, names)) return true
+    } else if (isKnownProjectDirectory?.(current)) {
+      return true
+    }
     const parent = path.dirname(current)
     if (parent === current) return false
     current = parent
@@ -126,7 +174,7 @@ export async function getDirectoryLevelExclusionReason(
       siblingNames = undefined
     }
     if (siblingNames) {
-      if (siblingNames.some(isExtendedProjectMarker)) {
+      if (holdsExtendedProjectMarker(parentPath, siblingNames)) {
         insideProject = true
       } else {
         insideProject = await isInsideProjectExtended(path.dirname(parentPath), readdir)
@@ -186,7 +234,10 @@ export async function findLinkedWorktreeRootBelow(
   return await findLinkedWorktreeHolding(path.dirname(filePath), roots, isWorktreeRoot)
 }
 
-function findDeepestContainingRoot(directoryPath: string, roots: readonly string[]): string | null {
+export function findDeepestContainingRoot(
+  directoryPath: string,
+  roots: readonly string[]
+): string | null {
   const normalized = directoryPath.length > 1 ? directoryPath.replace(/[\\/]+$/, '') : directoryPath
   let root: string | null = null
   for (const candidate of roots) {
@@ -207,14 +258,20 @@ function findDeepestContainingRoot(directoryPath: string, roots: readonly string
 export async function getDirectoryTraversalExclusionReasonBelowRoots(
   directoryPath: string,
   roots: readonly string[],
-  readdir?: (directoryPath: string) => Promise<string[]>
+  readdir?: (directoryPath: string) => Promise<string[]>,
+  options?: { isKnownProjectDirectory?: (directoryPath: string) => boolean }
 ): Promise<FileFilterReason | null> {
   const normalized = directoryPath.length > 1 ? directoryPath.replace(/[\\/]+$/, '') : directoryPath
   const root = findDeepestContainingRoot(normalized, roots)
   if (root === null) return null
-  const relativePath = path.relative(root, normalized)
-  if (relativePath && isBuildOutputSubtreePath(relativePath)) {
-    return 'development-path'
+  const resolvedReaddir = readdir ?? ((target: string) => fs.readdir(target))
+  const buildParents = findBuildOutputParentDirectoriesBelowRoot(normalized, root)
+  for (const buildParent of buildParents) {
+    if (
+      await isInsideProjectExtended(buildParent, resolvedReaddir, options?.isKnownProjectDirectory)
+    ) {
+      return 'development-path'
+    }
   }
   const rootAlreadySystemPath =
     fileFilterService.getTraversalExclusionReason(root, undefined, { siblingNames: [] }) ===
@@ -263,10 +320,23 @@ export async function getScanChildExclusionReason(
   directoryPath: string,
   context: { siblingNames: readonly string[] },
   isWorktreeRoot: (directoryPath: string) => Promise<boolean> = (target) =>
-    isLinkedWorktreeRoot(target)
+    isLinkedWorktreeRoot(target),
+  readdir: (directoryPath: string) => Promise<string[]> = (target) => fs.readdir(target)
 ): Promise<FileFilterReason | null> {
+  const directoryName = path.basename(directoryPath).toLowerCase()
+  let insideProject = false
+  if (CONTEXT_DEPENDENT_BLACKLISTED_DIRS.has(directoryName)) {
+    const parentPath = path.dirname(directoryPath)
+    if (holdsExtendedProjectMarker(parentPath, context.siblingNames)) {
+      insideProject = true
+    } else {
+      insideProject = await isInsideProjectExtended(path.dirname(parentPath), readdir)
+    }
+  }
   return (
-    fileFilterService.getTraversalExclusionReason(directoryPath, undefined, context) ??
-    ((await isWorktreeRoot(directoryPath)) ? 'development-path' : null)
+    fileFilterService.getTraversalExclusionReason(directoryPath, undefined, {
+      ...context,
+      insideProject
+    }) ?? ((await isWorktreeRoot(directoryPath)) ? 'development-path' : null)
   )
 }

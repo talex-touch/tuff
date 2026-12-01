@@ -751,4 +751,97 @@ describe('AiOrchestratorStore local CLI profile control-plane convergence', () =
       codexSpy.mockRestore()
     }
   })
+
+  it('re-checks current preferences inside queued legacy reconciliation so a concurrent disable is never undone', async () => {
+    const claudeSpec = LOCAL_CLI_PROFILE_SPECS.find((s) => s.id === CLAUDE_CLI_PROFILE_ID)!
+    const codexSpec = LOCAL_CLI_PROFILE_SPECS.find((s) => s.id === CODEX_CLI_PROFILE_ID)!
+    const claudeSpy = vi.spyOn(claudeSpec, 'getExecutable').mockReturnValue('/mock/bin/claude')
+    const codexSpy = vi.spyOn(codexSpec, 'getExecutable').mockReturnValue('/mock/bin/codex')
+
+    const seedDisabledRow = (id: string, name: string) => {
+      storeMocks.profiles.push({
+        id,
+        name,
+        description: `${name} desc`,
+        runtimeProvider: 'pi-core',
+        enabled: false,
+        systemPrompt: null,
+        modelPreference: JSON.stringify([id]),
+        allowedToolIds: '[]',
+        enabledSkillIds: '[]',
+        permissionPolicy: JSON.stringify({ mode: 'manual', allowedPermissions: [] }),
+        timeoutMs: 600_000,
+        createdAt: 1,
+        updatedAt: 2
+      })
+    }
+    seedDisabledRow(CLAUDE_CLI_PROFILE_ID, 'Claude Code')
+    seedDisabledRow(CODEX_CLI_PROFILE_ID, 'Codex')
+
+    let persistedAppSetting = {
+      localAiCli: {
+        enabled: true,
+        defaultProvider: null,
+        terminalFontFamily: '',
+        providers: {
+          pi: { enabled: false, executableOverride: '' },
+          codex: { enabled: false, executableOverride: '' },
+          claude: { enabled: false, executableOverride: '' },
+          'oh-my-pi': { enabled: false, executableOverride: '' },
+          antigravity: { enabled: false, executableOverride: '' },
+          opencode: { enabled: false, executableOverride: '' },
+          gemini: { enabled: false, executableOverride: '' },
+          kiro: { enabled: false, executableOverride: '' },
+          cursor: { enabled: false, executableOverride: '' }
+        }
+      }
+    } as unknown as AppSetting
+
+    const baseBridge = createStorageLocalAiCliPreferenceBridge({
+      getAppSetting: () => persistedAppSetting,
+      saveAppSetting: (next) => {
+        persistedAppSetting = next
+      }
+    })
+    let readCount = 0
+    const store = new AiOrchestratorStore(undefined, {
+      ...baseBridge,
+      read: () => {
+        readCount += 1
+        const snapshot = baseBridge.read()
+        // Simulate a user disabling Codex via saveProfile after the initial sync read but
+        // before the queued legacy re-enable write executes (even with master switch off).
+        if (readCount === 1) {
+          persistedAppSetting = {
+            ...persistedAppSetting,
+            localAiCli: {
+              ...persistedAppSetting.localAiCli,
+              enabled: false,
+              providers: {
+                ...persistedAppSetting.localAiCli.providers,
+                codex: {
+                  ...persistedAppSetting.localAiCli.providers.codex,
+                  enabled: false,
+                  enabledSource: 'user'
+                }
+              }
+            }
+          }
+        }
+        return snapshot
+      }
+    })
+
+    try {
+      await store.syncLocalCliProfiles()
+
+      // Codex's explicit disable saved during the race window is preserved;
+      // Claude still gets its legacy restore.
+      expect((await store.getProfile(CODEX_CLI_PROFILE_ID))?.enabled).toBe(false)
+      expect((await store.getProfile(CLAUDE_CLI_PROFILE_ID))?.enabled).toBe(true)
+    } finally {
+      claudeSpy.mockRestore()
+      codexSpy.mockRestore()
+    }
+  })
 })

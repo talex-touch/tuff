@@ -32,8 +32,10 @@ import {
   platformPermissionService
 } from '../../system/platform-permission-service'
 import {
+  findBuildOutputParentDirectories,
+  findBuildOutputParentDirectoriesBelowRoot,
+  findDeepestContainingRoot,
   holdsExtendedProjectMarker,
-  isBuildOutputSubtreePath,
   isExtendedProjectMarker
 } from '../addon/files/file-traversal-policy'
 import { MacOSFileWatcher } from './macos-file-watcher'
@@ -64,13 +66,15 @@ export interface FileWatchPathExclusionFilterOptions {
 }
 
 /**
- * Synchronous exclusion filter for whole-home watchers. Drops unconditional excluded subtrees,
- * unmistakable Gradle/Android build output subtrees (zero I/O), and project-scoped build/output
- * folders (`build`, `dist`, `out`, `target`, etc.) backed by a bounded TTL project-marker cache
- * while leaving personal folders such as `~/Documents/build` observable.
+ * Synchronous exclusion filter for whole-home watchers. Drops unconditional excluded subtrees
+ * and project-scoped build/output folders (`build`, `dist`, `out`, `target`, etc.) backed by a
+ * bounded TTL project-marker cache (with cleanup fallback for previously observed project roots),
+ * while leaving personal folders such as `~/Documents/build/outputs` and `~/Documents/build/tmp`
+ * observable.
  */
 export class FileWatchPathExclusionFilter {
   private readonly cache = new Map<string, ProjectMarkerCacheEntry>()
+  private readonly knownProjectDirs = new Map<string, number>()
   private readonly readdirSync: (directoryPath: string) => readonly string[]
   private readonly now: () => number
   private readonly ttlMs: number
@@ -85,7 +89,7 @@ export class FileWatchPathExclusionFilter {
 
   isExcluded(watchPath: string): boolean {
     const resolved = path.resolve(watchPath)
-    if (isBuildOutputSubtreePath(resolved)) return true
+    if (this.isBuildOutputSubtreeExcluded(resolved)) return true
 
     let candidate = resolved
     while (true) {
@@ -111,6 +115,24 @@ export class FileWatchPathExclusionFilter {
     }
   }
 
+  isBuildOutputSubtreeExcluded(watchPath: string): boolean {
+    const resolved = path.resolve(watchPath)
+    const buildParents = findBuildOutputParentDirectories(resolved)
+    return buildParents.some((parentDir) => this.isInsideProject(parentDir))
+  }
+
+  isBuildOutputSubtreeExcludedBelowRoots(watchPath: string, roots: readonly string[]): boolean {
+    const resolved = path.resolve(watchPath)
+    const normalizedRoots = roots.map((entry) => path.resolve(entry))
+    const root = findDeepestContainingRoot(resolved, normalizedRoots)
+    if (root !== null) {
+      if (resolved === root) return false
+      const buildParents = findBuildOutputParentDirectoriesBelowRoot(resolved, root)
+      return buildParents.some((parentDir) => this.isInsideProject(parentDir))
+    }
+    return this.isBuildOutputSubtreeExcluded(resolved)
+  }
+
   invalidateDirectory(directoryPath: string): void {
     this.cache.delete(path.resolve(directoryPath))
   }
@@ -127,6 +149,7 @@ export class FileWatchPathExclusionFilter {
 
   clear(): void {
     this.cache.clear()
+    this.knownProjectDirs.clear()
   }
 
   private isInsideProject(directoryPath: string): boolean {
@@ -140,6 +163,17 @@ export class FileWatchPathExclusionFilter {
     return false
   }
 
+  private rememberKnownProject(directoryPath: string, expiresAt: number): void {
+    if (
+      this.knownProjectDirs.size >= this.maxEntries &&
+      !this.knownProjectDirs.has(directoryPath)
+    ) {
+      const oldest = this.knownProjectDirs.keys().next()
+      if (!oldest.done) this.knownProjectDirs.delete(oldest.value)
+    }
+    this.knownProjectDirs.set(directoryPath, expiresAt)
+  }
+
   private directoryHasProjectMarker(directoryPath: string): boolean {
     const now = this.now()
     const cached = this.cache.get(directoryPath)
@@ -151,8 +185,19 @@ export class FileWatchPathExclusionFilter {
     try {
       const names = this.readdirSync(directoryPath)
       hasMarker = holdsExtendedProjectMarker(directoryPath, names)
+      if (hasMarker) {
+        this.rememberKnownProject(directoryPath, now + this.ttlMs)
+      } else {
+        this.knownProjectDirs.delete(directoryPath)
+      }
     } catch {
-      hasMarker = false
+      const knownUntil = this.knownProjectDirs.get(directoryPath)
+      if (knownUntil !== undefined && knownUntil > now) {
+        hasMarker = true
+      } else {
+        if (knownUntil !== undefined) this.knownProjectDirs.delete(directoryPath)
+        hasMarker = false
+      }
     }
 
     if (this.cache.size >= this.maxEntries && !this.cache.has(directoryPath)) {
@@ -232,7 +277,10 @@ export class FileSystemWatcherModule extends BaseModule {
           return this.pathExclusionFilter.isExcluded(watchPath)
         }
         if (!isMac && depth > 1) {
-          return isBuildOutputSubtreePath(watchPath)
+          return this.pathExclusionFilter.isBuildOutputSubtreeExcludedBelowRoots(watchPath, [
+            ...this.watchedPaths,
+            ...this.pendingAdditions
+          ])
         }
         return false
       },

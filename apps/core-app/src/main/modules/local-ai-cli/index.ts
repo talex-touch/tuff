@@ -628,10 +628,8 @@ export class LocalAiCliModule extends BaseModule {
     if (this.pendingUserSourceProviders.size === 0 && !this.pendingPreferenceVersionStamp) {
       return
     }
-    const providersToMark = [...this.pendingUserSourceProviders]
+    const providersToMark = new Set(this.pendingUserSourceProviders)
     const shouldStampVersion = this.pendingPreferenceVersionStamp
-    this.pendingUserSourceProviders.clear()
-    this.pendingPreferenceVersionStamp = false
 
     try {
       const appSettings = readSettings()
@@ -654,17 +652,24 @@ export class LocalAiCliModule extends BaseModule {
       if (nextVersion !== current.providerPreferenceVersion) {
         changed = true
       }
-      if (!changed) return
-      saveMainConfig(StorageList.APP_SETTING, {
-        ...appSettings,
-        localAiCli: {
-          ...current,
-          ...(nextVersion !== undefined ? { providerPreferenceVersion: nextVersion } : {}),
-          providers: nextProviders
-        }
-      })
+      if (changed) {
+        saveMainConfig(StorageList.APP_SETTING, {
+          ...appSettings,
+          localAiCli: {
+            ...current,
+            ...(nextVersion !== undefined ? { providerPreferenceVersion: nextVersion } : {}),
+            providers: nextProviders
+          }
+        })
+      }
+      for (const providerId of providersToMark) {
+        this.pendingUserSourceProviders.delete(providerId)
+      }
+      if (shouldStampVersion) {
+        this.pendingPreferenceVersionStamp = false
+      }
     } catch {
-      // Best-effort provenance persistence: never fail status reads or teardown.
+      // Best-effort provenance persistence: retain pending entries for retry without failing reads.
     }
   }
 
@@ -2601,6 +2606,7 @@ export class LocalAiCliModule extends BaseModule {
     await ptySessionCore.closeScope('local-ai-cli')
     shortcutModule.unregisterMainShortcut(LOCAL_AI_CLI_SHORTCUT_ID)
     this.quickOpenShortcutRegistered = false
+    this.flushPendingPreferenceMetadata()
     if (this.preferenceMetadataFlushTimer) {
       clearTimeout(this.preferenceMetadataFlushTimer)
       this.preferenceMetadataFlushTimer = null

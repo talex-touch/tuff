@@ -3385,4 +3385,92 @@ describe('localAiCli generic ACP providers', () => {
     expect(afterToggle.providers.codex).toMatchObject({ enabled: false, enabledSource: 'user' })
     expect(afterToggle.providers.claude.enabledSource).toBeUndefined()
   })
+
+  it('retains pending preference provenance after a failed save and flushes pending provenance on teardown', async () => {
+    let currentSettings = {
+      localAiCli: {
+        enabled: false,
+        defaultProvider: null,
+        terminalFontFamily: '',
+        providers: Object.fromEntries(
+          LOCAL_AI_CLI_PROVIDER_IDS.map((id) => [id, { enabled: false, executableOverride: '' }])
+        )
+      }
+    } as Record<string, unknown>
+
+    let failOnce = true
+    getMainConfigMock.mockImplementation(() => currentSettings)
+    saveMainConfigMock.mockImplementation((_key: string, next: Record<string, unknown>) => {
+      if (failOnce) {
+        failOnce = false
+        throw new Error('transient config write failure')
+      }
+      currentSettings = next
+    })
+
+    const { module, transport } = await initModule()
+
+    type LocalAiCliDraft = {
+      localAiCli: {
+        enabled: boolean
+        providers: Record<
+          string,
+          { enabled: boolean; executableOverride: string; enabledSource?: string }
+        >
+        providerPreferenceVersion?: number
+      }
+    }
+
+    const emitSettings = (mutator: (draft: LocalAiCliDraft) => void) => {
+      const next = structuredClone(currentSettings) as LocalAiCliDraft
+      mutator(next)
+      currentSettings = next
+      for (const listener of [...settingsListeners]) listener(next)
+    }
+
+    emitSettings((draft) => {
+      draft.localAiCli.enabled = true
+      draft.localAiCli.providers.codex.enabled = true
+    })
+
+    // First flush hits saveMainConfig error: status read still succeeds and pending work is retained.
+    await expect(
+      invokeHandler(
+        transport,
+        LocalAiCliEvents.status.get.toEventName(),
+        { detail: true },
+        { plugin: null, sender: { id: 12 } }
+      )
+    ).resolves.toBeTruthy()
+    expect(
+      (currentSettings.localAiCli as LocalAiCliDraft['localAiCli']).providerPreferenceVersion
+    ).toBeUndefined()
+    expect(
+      (currentSettings.localAiCli as LocalAiCliDraft['localAiCli']).providers.codex.enabledSource
+    ).toBeUndefined()
+
+    // Next flush succeeds and persists the retained version stamp and provider provenance.
+    await invokeHandler(
+      transport,
+      LocalAiCliEvents.status.get.toEventName(),
+      { detail: true },
+      { plugin: null, sender: { id: 12 } }
+    )
+    expect(
+      (currentSettings.localAiCli as LocalAiCliDraft['localAiCli']).providerPreferenceVersion
+    ).toBe(1)
+    expect(
+      (currentSettings.localAiCli as LocalAiCliDraft['localAiCli']).providers.codex.enabledSource
+    ).toBe('user')
+
+    // Toggle another provider and immediately tear down inside the 100ms debounce window:
+    // onDestroy must flush pending provenance before clearing state.
+    emitSettings((draft) => {
+      draft.localAiCli.providers.claude.enabled = true
+    })
+    await module.onDestroy({} as never)
+    expect(
+      (currentSettings.localAiCli as LocalAiCliDraft['localAiCli']).providers.claude.enabledSource
+    ).toBe('user')
+  })
 })
