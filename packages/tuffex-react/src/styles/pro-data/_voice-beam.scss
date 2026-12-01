@@ -1,0 +1,31 @@
+.tx-voice-beam {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px;
+  isolation: isolate;
+}
+
+.tx-voice-beam__content {
+  position: relative;
+  z-index: 2;
+}
+
+.tx-voice-beam__layer {
+  position: absolute;
+  inset: auto 0 0;
+  height: 76%;
+  pointer-events: none;
+  z-index: 1;
+  opacity: var(--tx-voice-beam-strength, 1);
+  transition: opacity 220ms ease;
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+.tx-voice-beam__svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}

@@ -1,0 +1,106 @@
+.tx-terminal {
+  --tx-terminal-bg: var(--tx-bg-color-page, #111317);
+  --tx-terminal-fg: var(--tx-text-color-primary, #e6edf3);
+  --tx-terminal-border: var(--tx-border-color, #2d333b);
+
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--tx-terminal-bg);
+  color: var(--tx-terminal-fg);
+  box-shadow: inset 0 0 0 1px var(--tx-terminal-border);
+}
+
+.tx-terminal__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--tx-terminal-border);
+  background: color-mix(in srgb, var(--tx-terminal-fg) 4%, var(--tx-terminal-bg));
+}
+
+.tx-terminal__title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tx-text-color-secondary, #9ca3af);
+}
+
+.tx-terminal__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tx-terminal__btn {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--tx-terminal-border);
+  color: var(--tx-text-color-regular, #adbac7);
+  font-size: 11.5px;
+  cursor: pointer;
+
+  &:hover {
+    background: color-mix(in srgb, var(--tx-terminal-fg) 10%, transparent);
+    color: var(--tx-terminal-fg);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--tx-color-primary, #409eff);
+    outline-offset: 1px;
+  }
+}
+
+.tx-terminal__viewport {
+  flex: 1;
+  min-height: 160px;
+  max-height: 420px;
+  overflow: auto;
+  padding: 12px 14px;
+  font-family: var(--tx-terminal-font-family, ui-monospace, monospace);
+  font-size: var(--tx-terminal-font-size, 13px);
+  line-height: 1.5;
+  cursor: text;
+}
+
+.tx-terminal__line {
+  white-space: pre-wrap;
+  word-break: break-word;
+  min-height: 1.5em;
+}
+
+.tx-terminal__span {
+  &.is-bold { font-weight: 600; }
+  &.is-dim { opacity: 0.65; }
+  &.is-italic { font-style: italic; }
+  &.is-underline { text-decoration: underline; }
+}
+
+.tx-terminal__prompt-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.tx-terminal__prompt {
+  color: var(--tx-color-success, #67c23a);
+  font-weight: 600;
+  user-select: none;
+}
+
+.tx-terminal__input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}

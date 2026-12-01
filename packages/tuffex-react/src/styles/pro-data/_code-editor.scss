@@ -1,0 +1,254 @@
+.tx-code-editor {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--tx-bg-color-overlay, var(--tx-bg-color, #ffffff));
+  color: var(--tx-text-color-primary, #303133);
+  box-shadow: inset 0 0 0 1px var(--tx-border-color, #dcdfe6);
+  font-size: 13px;
+
+  &.has-error {
+    box-shadow: inset 0 0 0 1px var(--tx-color-danger, #f56c6c);
+  }
+}
+
+.tx-code-editor__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--tx-border-color-lighter, #ebeef5);
+  background: var(--tx-fill-color-lighter, #fafafa);
+}
+
+.tx-code-editor__lang {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--tx-text-color-secondary, #909399);
+}
+
+.tx-code-editor__modes {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--tx-fill-color-light, #f5f7fa);
+}
+
+.tx-code-editor__mode-btn {
+  border: 0;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tx-text-color-regular, #606266);
+  font-size: 12px;
+  cursor: pointer;
+
+  &.is-active {
+    background: var(--tx-bg-color, #ffffff);
+    color: var(--tx-text-color-primary, #303133);
+    font-weight: 500;
+  }
+}
+
+.tx-code-editor-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: inherit;
+
+  &__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  &__action {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 0;
+    box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
+    background: transparent;
+    color: var(--tx-text-color-regular, #606266);
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      background: var(--tx-fill-color-light, #f5f7fa);
+      color: var(--tx-text-color-primary, #303133);
+    }
+
+    &:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+
+    &.is-active {
+      color: var(--tx-color-primary, #409eff);
+      background: var(--tx-color-primary-light-9, #ecf5ff);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-color-primary, #409eff) 35%, transparent);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--tx-color-primary, #409eff);
+      outline-offset: 1px;
+    }
+  }
+
+  &.is-morphing .tx-code-editor-toolbar__action {
+    transition: background-color 0.2s, color 0.2s, box-shadow 0.2s;
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
+  }
+
+  &__shortcut {
+    font-size: 11px;
+    color: var(--tx-text-color-secondary, #909399);
+  }
+
+  &.is-compact &__action {
+    padding: 4px 8px;
+  }
+}
+
+.tx-code-editor__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--tx-border-color-lighter, #ebeef5);
+  background: var(--tx-fill-color-light, #f5f7fa);
+}
+
+.tx-code-editor__search-input {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--tx-text-color-primary, #303133);
+  font-size: 13px;
+  outline: none;
+}
+
+.tx-code-editor__search-count {
+  font-size: 12px;
+  color: var(--tx-text-color-secondary, #909399);
+  font-variant-numeric: tabular-nums;
+}
+
+.tx-code-editor__search-close {
+  border: 0;
+  background: transparent;
+  color: var(--tx-text-color-regular, #606266);
+  cursor: pointer;
+  font-size: 14px;
+  padding: 2px 6px;
+}
+
+.tx-code-editor__body {
+  display: flex;
+  min-height: 160px;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.tx-code-editor__gutter {
+  flex: none;
+  padding: 12px 10px 12px 12px;
+  border-right: 1px solid var(--tx-border-color-lighter, #ebeef5);
+  background: var(--tx-fill-color-lighter, #fafafa);
+  color: var(--tx-text-color-secondary, #909399);
+  text-align: right;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.tx-code-editor__canvas {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+
+.tx-code-editor__highlight,
+.tx-code-editor__textarea {
+  margin: 0;
+  padding: 12px;
+  font: inherit;
+  line-height: inherit;
+  tab-size: 2;
+  white-space: pre;
+
+  .tx-code-editor.is-wrapping & {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+}
+
+.tx-code-editor__highlight {
+  pointer-events: none;
+  min-height: 100%;
+}
+
+.tx-code-editor__textarea {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  resize: none;
+  outline: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--tx-text-color-primary, #303133);
+}
+
+.tx-code-editor__tok-comment { color: var(--tx-text-color-secondary, #909399); font-style: italic; }
+.tx-code-editor__tok-string { color: var(--tx-color-success, #67c23a); }
+.tx-code-editor__tok-number { color: var(--tx-color-warning, #e6a23c); }
+.tx-code-editor__tok-keyword { color: var(--tx-color-primary, #409eff); font-weight: 500; }
+.tx-code-editor__tok-key { color: var(--tx-color-primary, #409eff); }
+.tx-code-editor__tok-boolean { color: var(--tx-color-danger, #f56c6c); }
+
+.tx-code-editor__tree {
+  padding: 12px;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.tx-code-editor__tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  padding: 1px 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.tx-code-editor__tree-meta {
+  color: var(--tx-text-color-secondary, #909399);
+}
+
+.tx-code-editor__status,
+.tx-code-editor__error {
+  padding: 6px 12px;
+  border-top: 1px solid var(--tx-border-color-lighter, #ebeef5);
+  background: var(--tx-color-danger-light-9, #fef0f0);
+  color: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 55%, var(--tx-text-color-primary, #303133));
+  font-size: 12px;
+}
