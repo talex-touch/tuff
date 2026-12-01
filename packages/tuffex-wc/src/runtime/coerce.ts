@@ -97,9 +97,29 @@ export function coerceBooleanOrString(raw: unknown): boolean | string | undefine
 }
 
 /**
+ * Coerce optional numbers that `null` clears (e.g. `TxSparkChart` `activeIndex: number | null`):
+ * read like `number`, except that a `null` property stays `null` instead of reading as unset.
+ */
+export function coerceNullableNumber(raw: unknown): number | null | undefined {
+  return raw === null ? null : coerceNumber(raw)
+}
+
+/**
+ * Resolve an attribute string against the values it may name (option values, item IDs): the
+ * value equal to it as written, else the number it spells, else the string as written. `"007"`
+ * stays a string unless only `7` exists, and never merges with a distinct `7`.
+ */
+export function matchCandidateValue(raw: string, candidates: readonly unknown[]): string | number {
+  if (candidates.includes(raw))
+    return raw
+  const parsed = coerceNumber(raw)
+  return parsed !== undefined && candidates.includes(parsed) ? parsed : raw
+}
+
+/**
  * Coerce boolean or numeric unions (e.g. `TxPieChart` `donut: boolean | number`).
- * Numeric strings become numbers; anything else is read as a boolean flag, so a
- * bare attribute is `true` and `"false"` is `false`.
+ * Nonempty numeric strings, `0e0` included, become numbers; anything else is read as a
+ * boolean flag, so a bare attribute is `true` and `"false"` is `false`.
  */
 export function coerceBooleanOrNumber(raw: unknown): boolean | number | undefined {
   if (raw === undefined || raw === null)
@@ -107,12 +127,9 @@ export function coerceBooleanOrNumber(raw: unknown): boolean | number | undefine
   if (typeof raw === 'number')
     return Number.isFinite(raw) ? raw : undefined
   if (typeof raw === 'string') {
-    const trimmed = raw.trim()
-    if (trimmed && NUMERIC_STRING_RE.test(trimmed)) {
-      const parsed = Number(trimmed)
-      if (Number.isFinite(parsed))
-        return parsed
-    }
+    const parsed = coerceNumber(raw)
+    if (parsed !== undefined)
+      return parsed
   }
   return coerceBoolean(raw)
 }

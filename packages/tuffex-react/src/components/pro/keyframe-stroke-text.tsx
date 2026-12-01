@@ -63,8 +63,8 @@ export const TxKeyframeStrokeText = forwardRef<SVGSVGElement, TxKeyframeStrokeTe
   const measureRef = useRef<SVGTextElement>(null)
   const [metrics, setMetrics] = useState<StrokeMetrics>(INITIAL_METRICS)
 
+  // Written on commit, so the font-ready re-measure never pads for a discarded render's width.
   const strokeWidthRef = useRef(strokeWidth)
-  strokeWidthRef.current = strokeWidth
 
   const renderedText = text || '\u00A0'
 
@@ -90,6 +90,7 @@ export const TxKeyframeStrokeText = forwardRef<SVGSVGElement, TxKeyframeStrokeTe
   }, [])
 
   useIsomorphicLayoutEffect(() => {
+    strokeWidthRef.current = strokeWidth
     syncMetrics()
   }, [renderedText, fontSize, fontWeight, fontFamily, strokeWidth, syncMetrics])
 

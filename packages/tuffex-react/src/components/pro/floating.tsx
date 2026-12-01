@@ -168,7 +168,8 @@ function createFloatingEngine(getContainer: () => HTMLDivElement | null, getTuni
         data.currentPosition.x = targetX
         data.currentPosition.y = targetY
       }
-      else {
+      // A factor of 0 holds every layer where it is, so there is nothing to keep the loop for.
+      else if (easingFactor > 0) {
         data.currentPosition.x += dx * easingFactor
         data.currentPosition.y += dy * easingFactor
         moving = true

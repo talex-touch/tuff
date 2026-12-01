@@ -45,6 +45,12 @@ export interface ModelSyncConfig {
   extraDomEvents?: string[]
   /** Whether to mirror internal updates back onto the host element property. Defaults to `true`. */
   reflectToHost?: boolean
+  /**
+   * The wrapped component keeps its own state while the host leaves the prop unset (e.g.
+   * `TxFoldCorner` `progress`, whose hover preview only runs uncontrolled). Inner updates are
+   * still dispatched, but they are neither fed back nor reflected until the host supplies a value.
+   */
+  innerStateWhenUnset?: boolean
 }
 
 export interface TxWrapperConfig {
@@ -739,6 +745,10 @@ interface ModelState {
   config: ModelSyncConfig
   hasLocal: Ref<boolean>
   local: Ref<unknown>
+  /** The value this wrapper last wrote onto the host's primary prop. */
+  reflected: { value: unknown } | null
+  /** Whether the caller set the primary prop itself, rather than this wrapper reflecting into it. */
+  callerOwnsPrimary: boolean
 }
 
 export function createTxWrapperComponent(config: TxWrapperConfig): ComponentOptions {
@@ -772,36 +782,78 @@ export function createTxWrapperComponent(config: TxWrapperConfig): ComponentOpti
       const propFallbacks = Object.entries(config.propDefaults ?? {})
         .map(([key, value]): [string, unknown] => [key, copyFallback(value)])
 
-      const coercedProps = computed(() => {
-        const base = {
-          ...nativeAttrs.nativeValues,
-          ...coercePropsBySchema(rawProps as Record<string, unknown>, propSchema),
-        }
-        return config.transformProps ? config.transformProps(base, { host }) : base
-      })
+      // What the caller set on the host, coerced: unlike `coercedProps`, free of `transformProps`
+      // defaults (`modelValue: false`) and alias resolution, so the model sync can tell them apart.
+      const schemaProps = computed(() => ({
+        ...nativeAttrs.nativeValues,
+        ...coercePropsBySchema(rawProps as Record<string, unknown>, propSchema),
+      }))
+      const coercedProps = computed(() => config.transformProps
+        ? config.transformProps({ ...schemaProps.value }, { host })
+        : schemaProps.value)
 
       // Controlled + uncontrolled two-way model state, one entry per model
       const modelStates: ModelState[] = modelConfigs.map(modelConfig => ({
         config: modelConfig,
         hasLocal: ref(false),
         local: ref<unknown>(undefined),
+        reflected: null,
+        callerOwnsPrimary: false,
       }))
+
+      function writeHostProp(key: string, value: unknown): void {
+        const hostObj = host as unknown as Record<string, unknown> | null
+        if (hostObj && hostObj[key] !== value)
+          hostObj[key] = value
+      }
 
       for (const state of modelStates) {
         const modelConfig = state.config
+        const { prop, aliasProp } = modelConfig
         watch(
-          () => {
-            const primary = coercedProps.value[modelConfig.prop]
-            if (primary !== undefined)
-              return primary
-            if (modelConfig.aliasProp)
-              return coercedProps.value[modelConfig.aliasProp]
-            return undefined
-          },
-          (next) => {
-            if (next !== undefined) {
+          [
+            () => coercedProps.value[prop],
+            () => schemaProps.value[prop],
+            () => (aliasProp ? schemaProps.value[aliasProp] : undefined),
+            () => (aliasProp ? coercedProps.value[aliasProp] : undefined),
+          ] as const,
+          ([primary, hostPrimary, hostAlias, aliasValue], previous: readonly unknown[] | undefined) => {
+            const [prevPrimary, prevHostPrimary, prevHostAlias, prevAliasValue] = previous ?? []
+
+            // A primary value this wrapper did not reflect itself is the caller's, and takes
+            // precedence over the alias until the caller clears it.
+            if (hostPrimary === undefined)
+              state.callerOwnsPrimary = false
+            else if (!Object.is(hostPrimary, prevHostPrimary) && !(state.reflected && Object.is(hostPrimary, state.reflected.value)))
+              state.callerOwnsPrimary = true
+
+            if (modelConfig.innerStateWhenUnset && hostPrimary === undefined && hostAlias === undefined) {
+              state.hasLocal.value = false
+              state.local.value = undefined
+              return
+            }
+
+            // The alias drives the model while the caller leaves the primary to this wrapper,
+            // including after an inner update reflected into it.
+            const aliasDrives = hostAlias !== undefined && !state.callerOwnsPrimary && (
+              !Object.is(hostAlias, prevHostAlias)
+              || !Object.is(aliasValue, prevAliasValue)
+              || (hostPrimary === undefined && prevHostPrimary !== undefined)
+            )
+            if (aliasDrives) {
+              const next = aliasValue !== undefined ? aliasValue : hostAlias
               state.hasLocal.value = true
               state.local.value = next
+              if (hostPrimary !== undefined && modelConfig.reflectToHost !== false) {
+                state.reflected = { value: next }
+                writeHostProp(prop, next)
+              }
+              return
+            }
+
+            if (primary !== undefined && !Object.is(primary, prevPrimary)) {
+              state.hasLocal.value = true
+              state.local.value = primary
             }
           },
           { immediate: true },
@@ -809,13 +861,21 @@ export function createTxWrapperComponent(config: TxWrapperConfig): ComponentOpti
       }
 
       function syncHostModel(state: ModelState, nextValue: unknown): void {
+        const { prop, aliasProp } = state.config
+        const hostAlias = aliasProp ? schemaProps.value[aliasProp] : undefined
+        // Left unset, the model stays the wrapped component's own: the update is only dispatched.
+        if (state.config.innerStateWhenUnset && schemaProps.value[prop] === undefined && hostAlias === undefined)
+          return
         state.hasLocal.value = true
         state.local.value = nextValue
-        if (state.config.reflectToHost !== false && host) {
-          const hostObj = host as unknown as Record<string, unknown>
-          if (hostObj[state.config.prop] !== nextValue)
-            hostObj[state.config.prop] = nextValue
-        }
+        if (state.config.reflectToHost === false)
+          return
+        state.reflected = { value: nextValue }
+        writeHostProp(prop, nextValue)
+        // A caller driving the model through the alias reads the update there as well, and
+        // writing the alias back to its former value (reopening through `open`) is a change again.
+        if (aliasProp && hostAlias !== undefined)
+          writeHostProp(aliasProp, nextValue)
       }
 
       // Build Vue event listeners for the inner component

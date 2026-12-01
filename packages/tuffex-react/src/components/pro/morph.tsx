@@ -15,7 +15,7 @@ import { cn, mergeRefs, toCssUnit } from '../../utils/cn'
 /** A named spring: `snappy` (the default), `smooth` or `bouncy`. */
 export type TxMorphSpringPreset = 'snappy' | 'smooth' | 'bouncy'
 
-/** A spring of your own; a missing field keeps the `snappy` value. */
+/** A spring of your own; a missing field, or one that is not a positive number, keeps the `snappy` value. */
 export interface TxMorphSpringConfig {
   stiffness?: number
   damping?: number
@@ -150,12 +150,25 @@ function supportsLinearEasing(): boolean {
     && CSS.supports('transition-timing-function', 'linear(0, 1)')
 }
 
+/** A spring field it can settle with: zero, negative or non-numeric values keep the preset's. */
+function settlingField(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
+}
+
 /** One spring for both halves: the size integrates it frame by frame, the radius runs it as CSS. */
 function springConfigOf(spring: TxMorphSpring): FullSpring {
-  const base = typeof spring === 'string'
-    ? SPRING_PRESETS[spring] ?? SPRING_PRESETS.snappy
-    : { ...SPRING_PRESETS.snappy, ...spring }
-  return { stiffness: base.stiffness, damping: base.damping, mass: base.mass }
+  const snappy = SPRING_PRESETS.snappy
+  if (typeof spring === 'string') {
+    const preset = SPRING_PRESETS[spring] ?? snappy
+    return { stiffness: preset.stiffness, damping: preset.damping, mass: preset.mass }
+  }
+  // Without stiffness the box never moves, without damping it never stops: either way the loop
+  // would run forever with the old size pinned.
+  return {
+    stiffness: settlingField(spring.stiffness, snappy.stiffness),
+    damping: settlingField(spring.damping, snappy.damping),
+    mass: settlingField(spring.mass, snappy.mass),
+  }
 }
 
 function noop(): void {}

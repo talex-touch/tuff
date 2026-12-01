@@ -52,7 +52,9 @@ function toCssSize(value?: TxResizeBoxSize): string | undefined {
 }
 
 function isOwnSizeTransition(event: TransitionEvent): boolean {
+  // A `::before` width transition also targets the root, with its pseudo-element named.
   return event.target === event.currentTarget
+    && !event.pseudoElement
     && (event.propertyName === 'width' || event.propertyName === 'height')
 }
 

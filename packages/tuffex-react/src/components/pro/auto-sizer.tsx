@@ -683,18 +683,23 @@ function createAutoSizerEngine(env: AutoSizerEnv) {
     resize.setEnabled(false)
     let failure: { error: unknown } | null = null
     try {
+      // Superseded by a newer flip/action or by unmount, the run writes no tween.
       await rawFlip(async () => {
         const mark = commits
         await action()
         await committedSince(mark)
-      })
+      }, () => seq === opSeq)
     }
     catch (error) {
       failure = { error }
     }
-    // A newer flip/action owns the observer now; this one ends quietly, as in Vue.
-    if (seq !== opSeq)
+    // A newer flip/action owns the observer now; this one leaves it alone, though its caller
+    // still learns that its own callback failed.
+    if (seq !== opSeq) {
+      if (failure)
+        throw failure.error
       return
+    }
     resize.setEnabled(true)
     await resize.measure()
     if (failure)
@@ -722,13 +727,16 @@ function createAutoSizerEngine(env: AutoSizerEnv) {
         await fn(el)
         await committedSince(mark)
         captured.after = snapshot(el, watch)
-      })
+      }, () => seq === opSeq)
     }
     catch (error) {
       failure = { error }
     }
-    if (seq !== opSeq)
+    if (seq !== opSeq) {
+      if (failure)
+        throw failure.error
       return { changedKeys: [] }
+    }
     resize.setEnabled(true)
     await resize.measure()
     if (failure)
@@ -746,6 +754,8 @@ function createAutoSizerEngine(env: AutoSizerEnv) {
   }
 
   function unmount() {
+    // Pending flips and actions are superseded, so none writes a tween onto the unmounted box.
+    opSeq += 1
     resize.stop()
     kill()
     releaseWaiters()

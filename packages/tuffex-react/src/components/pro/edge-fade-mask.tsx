@@ -110,8 +110,9 @@ export const TxEdgeFadeMask = forwardRef<TxEdgeFadeMaskHandle, TxEdgeFadeMaskPro
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const [edges, setEdges] = useState<FadeEdges>(NO_FADE)
 
+  // Written on commit, so a render React discards (a suspended axis change) never reaches the
+  // scroll and resize listeners of the committed viewport.
   const optionsRef = useRef<MeasureOptions>({ axis, threshold, disabled, always })
-  optionsRef.current = { axis, threshold, disabled, always }
 
   const refresh = useCallback(() => {
     const next = measureEdges(viewportRef.current, optionsRef.current)
@@ -121,6 +122,7 @@ export const TxEdgeFadeMask = forwardRef<TxEdgeFadeMaskHandle, TxEdgeFadeMaskPro
   // Every commit re-measures, like the Vue component's `onUpdated`: new content can change the
   // overflow without a scroll or a resize. An unchanged result bails out, so this cannot loop.
   useIsomorphicLayoutEffect(() => {
+    optionsRef.current = { axis, threshold, disabled, always }
     refresh()
   })
 

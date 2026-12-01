@@ -17,16 +17,17 @@
   -webkit-overflow-scrolling: touch;
 }
 
-.tx-edge-fade-mask--vertical .tx-edge-fade-mask__viewport {
+// Child combinators: a mask nested in another keeps its own axis.
+.tx-edge-fade-mask--vertical > .tx-edge-fade-mask__viewport {
   overflow-y: auto;
   overflow-x: hidden;
 }
 
-.tx-edge-fade-mask--horizontal .tx-edge-fade-mask__viewport {
+.tx-edge-fade-mask--horizontal > .tx-edge-fade-mask__viewport {
   overflow-x: auto;
   overflow-y: hidden;
 }
 
-.tx-edge-fade-mask--always .tx-edge-fade-mask__viewport {
+.tx-edge-fade-mask--always > .tx-edge-fade-mask__viewport {
   overflow: hidden;
 }

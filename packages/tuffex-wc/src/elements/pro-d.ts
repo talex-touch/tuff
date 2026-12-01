@@ -43,6 +43,7 @@ import TxTransitionRebound from '@tuffex-src/transition/src/TxTransitionRebound.
 import TxTransitionSlideFade from '@tuffex-src/transition/src/TxTransitionSlideFade.vue'
 import TxTransitionSmoothSize from '@tuffex-src/transition/src/TxTransitionSmoothSize.vue'
 import TxVirtualList from '@tuffex-src/virtual-list/src/TxVirtualList.vue'
+import { coerceBoolean, coerceNumber, coerceStringOrJson, matchCandidateValue } from '../runtime/coerce'
 import { createTxCustomElement } from '../runtime/factory'
 import { createWcStaggerAdapter, createWcTransitionAdapter, createWcVirtualListAdapter, withWcHost } from './pro-adapters'
 import '@tuffex-src/charts/src/style/index.scss'
@@ -963,12 +964,38 @@ export const TxMotionElement = motionBundle.ElementClass
 export const defineTxMotion = motionBundle.define
 
 // 31. tx-motion-form (motion-form)
+/**
+ * The model's type follows the variant, so a string is read per variant: text stays as written
+ * (`"false"`, the OTP `"0123"`), a checkbox takes a flag, a range a number, the chips and files
+ * a JSON list, and a choice the option value it names.
+ */
+function coerceMotionFormValue(value: unknown, variant: unknown, options: unknown): unknown {
+  if (typeof value !== 'string')
+    return value
+  switch (variant) {
+    case 'checkbox-draw':
+      return coerceBoolean(value)
+    case 'range-slider':
+      return coerceNumber(value)
+    case 'multi-select-chips':
+    case 'file-upload-dropzone':
+      return coerceStringOrJson(value)
+    case 'select-dropdown':
+    case 'radio-scale':
+      return matchCandidateValue(value, Array.isArray(options)
+        ? options.map(option => (option as { value?: unknown } | null)?.value)
+        : [])
+    default:
+      return value
+  }
+}
+
 const motionFormBundle = createTxCustomElement({
   tag: 'tx-motion-form',
   component: TxMotionForm,
   props: {
     variant: 'string-or-json',
-    modelValue: 'scalar',
+    modelValue: 'any',
     label: 'string',
     placeholder: 'string',
     description: 'string',
@@ -996,6 +1023,19 @@ const motionFormBundle = createTxCustomElement({
     formatValue: 'function',
     nativeType: 'string',
     motion: 'boolean',
+  },
+  transformProps: (coerced) => {
+    const next = { ...coerced }
+    for (const key of ['modelValue', 'value']) {
+      if (next[key] === undefined)
+        continue
+      const value = coerceMotionFormValue(next[key], next.variant, next.options)
+      if (value === undefined)
+        delete next[key]
+      else
+        next[key] = value
+    }
+    return next
   },
   emits: ['update:modelValue', 'update:passwordVisible', 'change', 'focus', 'blur', 'search', 'validate', 'submit', 'otpComplete', 'filesSelected', 'fileRemove'],
   slots: ['label', 'prefix', 'suffix', 'submit', 'status'],
@@ -1273,8 +1313,10 @@ const virtualListBundle = createTxCustomElement({
     height: 'string-or-number',
     overscan: 'number',
     itemKey: 'any',
-    renderItem: 'any',
+    renderItem: 'function',
   },
+  // Rows need a height before any are laid out; `item-height` replaces this once set.
+  propDefaults: { itemHeight: 36 },
   emits: ['scroll'],
   exposeMethods: ['scrollToIndex', 'scrollToTop', 'scrollToBottom'],
 })

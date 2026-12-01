@@ -19,7 +19,12 @@ export interface FlipControllerOptions {
 }
 
 export interface FlipController {
-  flip: (action: () => void | Promise<void>) => Promise<void>
+  /**
+   * Measure, run `action`, then tween from the old box to the new one. `isCurrent` is checked
+   * once the action and a frame have passed: a run it reports superseded writes no tween and
+   * leaves `running` to the run that replaced it.
+   */
+  flip: (action: () => void | Promise<void>, isCurrent?: () => boolean) => Promise<void>
   kill: () => void
   running: ShallowRef<boolean>
 }
@@ -76,7 +81,7 @@ export function createFlipController(
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
   }
 
-  async function flip(action: () => void | Promise<void>) {
+  async function flip(action: () => void | Promise<void>, isCurrent?: () => boolean) {
     const el = toValue(target)
     if (!el) {
       await action()
@@ -92,6 +97,8 @@ export function createFlipController(
     await action()
     await Promise.resolve()
     await waitRaf()
+    if (isCurrent && !isCurrent())
+      return
 
     const last = el.getBoundingClientRect()
     const dx = first.left - last.left

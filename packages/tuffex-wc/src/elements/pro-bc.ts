@@ -23,6 +23,7 @@ import TxTouchSurface from '@tuffex-src/touch-surface/src/TxTouchSurface.vue'
 import TxVoiceBeam from '@tuffex-src/voice-beam/src/TxVoiceBeam.vue'
 import TxVoiceRing from '@tuffex-src/voice-ring/src/TxVoiceRing.vue'
 import { defineAsyncComponent } from 'vue'
+import { matchCandidateValue } from '../runtime/coerce'
 import { createTxCustomElement } from '../runtime/factory'
 
 // Pro Suite tiers B + C: 21 modules, 25 tags.
@@ -175,7 +176,7 @@ const motionDockBundle = createTxCustomElement({
   component: TxMotionDock,
   props: {
     items: 'json',
-    activeId: 'string-or-number',
+    activeId: 'any',
     reorderable: 'boolean',
     disabled: 'boolean',
     paused: 'boolean',
@@ -188,6 +189,14 @@ const motionDockBundle = createTxCustomElement({
     labels: 'json',
   },
   propDefaults: { items: [] },
+  // The dock matches IDs strictly, so an `active-id` string resolves against the item IDs.
+  transformProps: (coerced) => {
+    if (typeof coerced.activeId !== 'string')
+      return coerced
+    const items = Array.isArray(coerced.items) ? coerced.items : []
+    const ids = items.map(item => (item as { id?: unknown } | null)?.id)
+    return { ...coerced, activeId: matchCandidateValue(coerced.activeId, ids) }
+  },
   emits: ['update:items', 'reorder', 'update:activeId', 'select'],
   model: { prop: 'items', event: 'update:items' },
   models: [
@@ -376,7 +385,8 @@ const foldCornerBundle = createTxCustomElement({
   slots: ['under', 'reveal', 'default', 'flap'],
   model: { prop: 'modelValue', event: 'update:modelValue', aliasProp: 'open' },
   models: [
-    { prop: 'progress', event: 'update:progress' },
+    // Fed back, a dragged `progress` would make the corner controlled and end its hover preview.
+    { prop: 'progress', event: 'update:progress', innerStateWhenUnset: true },
   ],
   exposeMethods: ['peel', 'flatten', 'toggle', 'setProgress'],
 })

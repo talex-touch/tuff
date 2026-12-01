@@ -22,6 +22,7 @@ import TxTuffLogoStroke from '@tuffex-src/tuff-logo-stroke/src/TxTuffLogoStroke.
 import TxVersionCapsule from '@tuffex-src/version-capsule/src/TxVersionCapsule.vue'
 import TxVersionDownloadPanel from '@tuffex-src/version-capsule/src/TxVersionDownloadPanel.vue'
 import TxVersionHistoryPanel from '@tuffex-src/version-capsule/src/TxVersionHistoryPanel.vue'
+import { coerceNullableNumber } from '../runtime/coerce'
 import { createTxCustomElement } from '../runtime/factory'
 
 // Pro Suite tier A: 21 modules, 24 tags.
@@ -507,7 +508,7 @@ const sparkChartBundle = createTxCustomElement({
     yTickFormat: 'function',
     padding: 'json',
     domain: 'json',
-    activeIndex: 'number',
+    activeIndex: coerceNullableNumber,
     interactive: 'boolean',
     baseline: 'boolean',
     endpoint: 'boolean',
@@ -528,7 +529,7 @@ const chartScrubberBundle = createTxCustomElement({
   component: TxChartScrubber,
   props: {
     pointCount: 'number',
-    activeIndex: 'number',
+    activeIndex: coerceNullableNumber,
     rows: 'json',
     timeLabel: 'string',
     tooltip: 'boolean',

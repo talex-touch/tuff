@@ -72,8 +72,9 @@ function parseHeight(value: number | string): number | null {
 function resolveKey<T>(itemKey: TxVirtualListItemKey<T> | undefined, item: T, index: number): TxVirtualListKey {
   if (typeof itemKey === 'function')
     return itemKey(item, index)
-  if (typeof itemKey === 'string' && itemKey) {
-    const value = (item as Record<string, unknown> | null | undefined)?.[itemKey]
+  // Any property name `keyof T` admits: a string, a tuple index such as `0`, a symbol.
+  if (itemKey !== undefined && itemKey !== '') {
+    const value = (item as Record<PropertyKey, unknown> | null | undefined)?.[itemKey]
     // Vue can key by any value; React keys must be strings or numbers, so anything else keeps
     // the index, which is what a row without a key gets in both.
     if (typeof value === 'string' || typeof value === 'number')
@@ -141,13 +142,19 @@ function TxVirtualListInner<T>(
     return () => observer.disconnect()
   }, [updateViewport])
 
-  const startAt = (offset: number) => Math.max(0, Math.floor(offset / itemHeight) - overscan)
-  const endAt = (offset: number) => Math.min(items.length, Math.ceil((offset + viewHeight) / itemHeight) + overscan)
+  // Rows need a finite, positive height to be windowed; any other lays out no rows, where `0 / 0`
+  // would render every row at a NaN offset.
+  const rowHeight = Number.isFinite(itemHeight) && itemHeight > 0 ? itemHeight : 0
+  const startAt = (offset: number) => rowHeight > 0 ? Math.max(0, Math.floor(offset / rowHeight) - overscan) : 0
+  const endAt = (offset: number) => rowHeight > 0 ? Math.min(items.length, Math.ceil((offset + viewHeight) / rowHeight) + overscan) : 0
 
-  const startIndex = startAt(scrollTop)
-  const endIndex = endAt(scrollTop)
-  const totalHeight = items.length * itemHeight
-  const offsetTop = startIndex * itemHeight
+  const totalHeight = items.length * rowHeight
+  // After the items shrink, the stored offset is stale until the browser's clamped scroll event
+  // arrives; window the rows at the offset it clamps to, so no commit renders an empty window.
+  const visibleOffset = Math.min(scrollTop, Math.max(0, totalHeight - viewHeight))
+  const startIndex = startAt(visibleOffset)
+  const endIndex = endAt(visibleOffset)
+  const offsetTop = startIndex * rowHeight
 
   const handleScroll = (event: UIEvent<HTMLDivElement>) => {
     const offset = event.currentTarget.scrollTop
@@ -158,7 +165,7 @@ function TxVirtualListInner<T>(
   useImperativeHandle(ref, () => ({
     scrollToIndex(index: number) {
       if (containerRef.current)
-        containerRef.current.scrollTop = Math.max(0, index) * itemHeight
+        containerRef.current.scrollTop = Math.max(0, index) * rowHeight
     },
     scrollToTop() {
       if (containerRef.current)
@@ -168,7 +175,7 @@ function TxVirtualListInner<T>(
       if (containerRef.current)
         containerRef.current.scrollTop = Math.max(0, totalHeight - viewHeight)
     },
-  }), [itemHeight, totalHeight, viewHeight])
+  }), [rowHeight, totalHeight, viewHeight])
 
   return (
     <div
@@ -186,7 +193,7 @@ function TxVirtualListInner<T>(
               <div
                 key={resolveKey(itemKey, item, index)}
                 className="tx-virtual-list__item"
-                style={{ height: `${itemHeight}px` }}
+                style={{ height: `${rowHeight}px` }}
               >
                 {renderItem ? renderItem({ item, index }) : toDisplayString(item)}
               </div>
