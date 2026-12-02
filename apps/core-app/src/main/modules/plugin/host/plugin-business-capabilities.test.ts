@@ -72,6 +72,23 @@ interface Fixture {
   emittedFiles: string[]
   itemStore: Map<string, PluginBusinessItemDto>
   featureStore: Map<string, IPluginFeature>
+  declarativeUi: {
+    setLayout: ReturnType<typeof vi.fn>
+    showForm: ReturnType<typeof vi.fn>
+    setEmptyState: ReturnType<typeof vi.fn>
+    setMenuBar: ReturnType<typeof vi.fn>
+    clearPluginState: ReturnType<typeof vi.fn>
+  }
+  preferences: {
+    get: ReturnType<typeof vi.fn>
+    getAll: ReturnType<typeof vi.fn>
+    hasSecret: ReturnType<typeof vi.fn>
+    open: ReturnType<typeof vi.fn>
+    require: ReturnType<typeof vi.fn>
+  }
+  notification: {
+    notify: ReturnType<typeof vi.fn>
+  }
 }
 
 function createFixture(pluginName = 'business-plugin'): Fixture {
@@ -182,6 +199,27 @@ function createFixture(pluginName = 'business-plugin'): Fixture {
     }
   })
   const hasPermission = vi.fn(() => true)
+  const declarativeUi = {
+    setLayout: vi.fn(async () => true),
+    showForm: vi.fn(async () => true),
+    setEmptyState: vi.fn(async () => true),
+    setMenuBar: vi.fn(() => true),
+    clearPluginState: vi.fn(async () => undefined)
+  }
+  const preferences = {
+    get: vi.fn(async (_name: string, key: string) =>
+      key === 'workMinutes' ? { found: true as const, value: 25 } : { found: false as const }
+    ),
+    getAll: vi.fn(async () => ({ workMinutes: 25, enableSound: true })),
+    hasSecret: vi.fn(async (_name: string, key: string) => key === 'apiKey'),
+    open: vi.fn(async () => true),
+    require: vi.fn(async (_name: string, key?: string) =>
+      key ? { ready: true, found: true, value: 'configured' } : { ready: true, found: false }
+    )
+  }
+  const notification = {
+    notify: vi.fn(async () => ({ shown: true }))
+  }
   const options: PluginBusinessCapabilityOptions = {
     resolvePlugin: (name) => (name === current.name ? plugin : undefined),
     resolveHostGeneration: (identity) =>
@@ -202,7 +240,10 @@ function createFixture(pluginName = 'business-plugin'): Fixture {
     network: {
       requestPinned: networkRequest,
       resolveAddresses: vi.fn(async () => ['93.184.216.34'])
-    }
+    },
+    declarativeUi,
+    preferences,
+    notification
   }
   return {
     activation: current,
@@ -217,7 +258,10 @@ function createFixture(pluginName = 'business-plugin'): Fixture {
     secureSet,
     emittedFiles,
     itemStore,
-    featureStore
+    featureStore,
+    declarativeUi,
+    preferences,
+    notification
   }
 }
 
@@ -263,11 +307,21 @@ const EXPECTED_CAPABILITIES = [
   ['clipboard.write', 'clipboard.write'],
   ['clipboard.copy-and-paste', 'clipboard.write'],
   ['open-url', 'network.internet'],
-  ['http.request', 'network.internet']
+  ['http.request', 'network.internet'],
+  ['feature.ui.set-layout', undefined],
+  ['feature.ui.show-form', undefined],
+  ['feature.ui.set-empty-state', undefined],
+  ['feature.ui.set-menubar', undefined],
+  ['plugin.preferences.get', undefined],
+  ['plugin.preferences.get-all', undefined],
+  ['plugin.preferences.has-secret', undefined],
+  ['plugin.preferences.open', undefined],
+  ['plugin.preferences.require', undefined],
+  ['plugin.notification.notify', 'system.notification']
 ] as const
 
 describe('plugin business capability adapters', () => {
-  it('publishes the exact immutable 25-capability production manifest', async () => {
+  it('publishes the exact immutable 35-capability production manifest', async () => {
     const fixture = createFixture()
     const business = createPluginBusinessCapabilities(fixture.options)
 
@@ -357,6 +411,43 @@ describe('plugin business capability adapters', () => {
         'http.request',
         { method: 'GET', url: 'https://example.com/data', responseType: 'json' },
         expect.objectContaining({ status: 200, data: { ok: true }, ok: true })
+      ],
+      [
+        'feature.ui.set-layout',
+        { layout: { mode: 'grid', columns: 4, aspectRatio: '1:1', showDetail: true } },
+        { ok: true }
+      ],
+      [
+        'feature.ui.show-form',
+        {
+          form: {
+            kind: 'form',
+            id: 'add-key',
+            title: 'Add API Key',
+            fields: [{ key: 'apiKey', type: 'secret', title: 'API Key', required: true }]
+          }
+        },
+        { ok: true }
+      ],
+      [
+        'feature.ui.set-empty-state',
+        { emptyState: { kind: 'setup', title: 'Setup required', openPreferences: true } },
+        { ok: true }
+      ],
+      ['feature.ui.set-menubar', { spec: { visible: true, title: '25:00' } }, { ok: true }],
+      ['plugin.preferences.get', { key: 'workMinutes' }, { found: true, value: 25 }],
+      ['plugin.preferences.get-all', null, { values: { workMinutes: 25, enableSound: true } }],
+      ['plugin.preferences.has-secret', { key: 'apiKey' }, { present: true }],
+      ['plugin.preferences.open', null, { opened: true }],
+      [
+        'plugin.preferences.require',
+        { key: 'apiKey' },
+        { ready: true, found: true, value: 'configured' }
+      ],
+      [
+        'plugin.notification.notify',
+        { title: 'Pomodoro complete', body: 'Take a 5 minute break' },
+        { shown: true }
       ]
     ]
 
@@ -397,7 +488,27 @@ describe('plugin business capability adapters', () => {
       ['clipboard.write', { op: 'write', content: {} }],
       ['clipboard.copy-and-paste', { text: 'x', nativeImage: true }],
       ['open-url', { url: 'https://example.com', key: 'forged' }],
-      ['http.request', { method: 'TRACE', url: 'https://example.com', responseType: 'json' }]
+      ['http.request', { method: 'TRACE', url: 'https://example.com', responseType: 'json' }],
+      ['feature.ui.set-layout', { layout: { mode: 'grid', columns: 99 } }],
+      [
+        'feature.ui.show-form',
+        {
+          form: {
+            kind: 'form',
+            id: 'bad',
+            title: 'Bad secret default',
+            fields: [{ key: 'k', type: 'secret', title: 'K', default: 'hardcoded' }]
+          }
+        }
+      ],
+      ['feature.ui.set-empty-state', { emptyState: { kind: 'invalid', title: 'Nope' } }],
+      ['feature.ui.set-menubar', { spec: { visible: 'yes' } }],
+      ['plugin.preferences.get', { key: 'bad key!' }],
+      ['plugin.preferences.get-all', { featureId: 123 }],
+      ['plugin.preferences.has-secret', { key: '' }],
+      ['plugin.preferences.open', { extra: true }],
+      ['plugin.preferences.require', { key: 'bad key!' }],
+      ['plugin.notification.notify', { title: '' }]
     ])
 
     for (const [id] of EXPECTED_CAPABILITIES) {
@@ -433,7 +544,15 @@ describe('plugin business capability adapters', () => {
       },
       {
         ...baseItem,
-        actions: [{ id: 'copy', type: 'plugin', confirm: { title: 'Host UI' } }]
+        actions: [{ id: 'copy', type: 'plugin', condition: 'always' }]
+      },
+      {
+        ...baseItem,
+        actions: [{ id: 'copy', type: 'plugin', group: 'sudo' }]
+      },
+      {
+        ...baseItem,
+        actions: [{ id: 'copy', type: 'plugin', confirm: { title: '' } }]
       },
       {
         ...baseItem,
@@ -1501,5 +1620,171 @@ describe('plugin business capability adapters', () => {
     expect(result).toMatchObject({
       features: [{ id: 'host-file-icon', icon: { type: 'class' } }]
     })
+  })
+
+  it('unlocks sanitized svg/swatch icons, detail, ticker, section, action group/confirm, and PreviewResultCard while rejecting XSS payloads', async () => {
+    const fixture = createFixture()
+    const { registry } = createRegistry(fixture)
+
+    const validDeclarativeItem = {
+      id: 'color-1',
+      source: { type: 'plugin', id: 'plugin-features', name: 'touch-color-studio' },
+      section: { id: 'palette', title: 'Tailwind Palette', priority: 1 },
+      actions: [
+        {
+          id: 'delete-color',
+          type: 'plugin',
+          label: 'Delete',
+          shortcut: '⌘⌫',
+          group: 'danger',
+          confirm: {
+            title: 'Delete saved swatch?',
+            message: 'This cannot be undone.',
+            confirmLabel: 'Delete',
+            destructive: true
+          }
+        }
+      ],
+      render: {
+        mode: 'default',
+        basic: {
+          title: 'Sky 500',
+          subtitle: '#0ea5e9',
+          accessory: 'AA 4.6:1',
+          tags: [{ text: 'Tailwind', variant: 'outlined' }],
+          icon: { type: 'swatch', value: '#0ea5e9', secondary: '#0284c7', shape: 'rounded' }
+        },
+        detail: {
+          title: 'Sky 500',
+          markdown: '### CSS\n`color: #0ea5e9;`',
+          code: { content: 'color: #0ea5e9;', language: 'css' },
+          swatch: { color: '#0ea5e9', contrast: '4.6:1' },
+          metadata: [{ label: 'HEX', value: '#0ea5e9', copyable: true }],
+          svg: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#0ea5e9" /></svg>'
+        },
+        ticker: { kind: 'totp-period', periodSec: 30, label: 's' },
+        section: { id: 'palette', title: 'Tailwind Palette', priority: 1 }
+      }
+    }
+
+    const validSvgIconItem = {
+      id: 'svg-1',
+      source: { type: 'plugin', id: 'plugin-features' },
+      render: {
+        mode: 'default',
+        basic: {
+          title: 'Check Icon',
+          icon: {
+            type: 'svg',
+            value:
+              '<svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7" stroke="currentColor" /></svg>'
+          }
+        }
+      }
+    }
+
+    const validPreviewCardItem = {
+      id: 'preview-1',
+      source: { type: 'plugin', id: 'plugin-features' },
+      render: {
+        mode: 'custom',
+        basic: { title: 'QR Preview' },
+        custom: {
+          type: 'vue',
+          content: 'core-preview-card',
+          data: {
+            abilityId: 'qr',
+            title: 'QR Code',
+            primaryValue: 'https://tuff.tagzxia.com',
+            accentColor: '#0ea5e9',
+            badges: ['SVG'],
+            chips: [{ label: 'Mode', value: 'UTF-8' }],
+            sections: [{ title: 'Details', rows: [{ label: 'Length', value: '24' }] }]
+          }
+        }
+      }
+    }
+
+    await expect(
+      registry.dispatch('feature.items.push', {
+        scope: 'active-feature',
+        items: [validDeclarativeItem, validSvgIconItem, validPreviewCardItem]
+      })
+    ).resolves.toEqual({ ok: true })
+    expect(fixture.itemStore.size).toBe(3)
+    expect(
+      (fixture.itemStore.get('svg-1')?.render as { basic: { icon: { value: string } } }).basic.icon
+        .value
+    ).toContain('xmlns="http://www.w3.org/2000/svg"')
+
+    // Reject XSS SVG icon, XSS detail SVG, CSS-injection swatch, and arbitrary Vue custom render fail-closed
+    const hostilePayloads = [
+      {
+        ...validSvgIconItem,
+        id: 'xss-svg',
+        render: {
+          mode: 'default',
+          basic: {
+            title: 'XSS',
+            icon: { type: 'svg', value: '<svg><script>alert(1)</script></svg>' }
+          }
+        }
+      },
+      {
+        ...validSvgIconItem,
+        id: 'xss-detail',
+        render: {
+          mode: 'default',
+          basic: { title: 'XSS Detail' },
+          detail: { title: 'Bad', svg: '<svg onload="alert(1)"><path d="M0 0" /></svg>' }
+        }
+      },
+      {
+        ...validSvgIconItem,
+        id: 'css-inject-swatch',
+        render: {
+          mode: 'default',
+          basic: {
+            title: 'Bad Swatch',
+            icon: { type: 'swatch', value: 'red; background-image: url(https://evil.test)' }
+          }
+        }
+      },
+      {
+        ...validPreviewCardItem,
+        id: 'bad-custom-vue',
+        render: {
+          mode: 'custom',
+          basic: { title: 'Bad Vue' },
+          custom: { type: 'vue', content: 'arbitrary-component', data: {} }
+        }
+      }
+    ]
+
+    for (const hostile of hostilePayloads) {
+      await expect(
+        registry.dispatch('feature.items.push', {
+          scope: 'active-feature',
+          items: [hostile]
+        })
+      ).rejects.toEqual(new PluginHostCapabilityError('PLUGIN_HOST_CAPABILITY_INVALID_REQUEST'))
+    }
+  })
+
+  it('permission-gates plugin.notification.notify fail-closed and clears UI state on clearItems and closeActivation', async () => {
+    const fixture = createFixture()
+    const denied = createRegistry(fixture, (_plugin, perm) => perm !== 'system.notification')
+    await expect(
+      denied.registry.dispatch('plugin.notification.notify', { title: 'Blocked' })
+    ).rejects.toEqual(new PluginHostCapabilityError('PLUGIN_HOST_CAPABILITY_PERMISSION_DENIED'))
+    expect(fixture.notification.notify).not.toHaveBeenCalled()
+
+    const allowed = createRegistry(fixture)
+    await allowed.registry.dispatch('feature.items.clear', null)
+    expect(fixture.declarativeUi.clearPluginState).toHaveBeenCalledWith(fixture.activation.name)
+
+    fixture.declarativeUi.clearPluginState.mockClear()
+    await allowed.business.closeActivation(fixture.activation)
+    expect(fixture.declarativeUi.clearPluginState).toHaveBeenCalledWith(fixture.activation.name)
   })
 })

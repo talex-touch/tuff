@@ -443,6 +443,46 @@ export class PluginFeaturesAdapter implements ISearchProvider<ProviderContext> {
       const pluginIconType = mapIconType((plugin.icon as ITuffIcon).type)
       const pluginIconValue = (plugin.icon as ITuffIcon).value
 
+      // Lazy Onboarding gate: if the plugin declares required manifest preferences that are
+      // missing, show the host setup card natively inside CoreBox instead of mounting a broken
+      // or blank WebContentsView.
+      const prefsBundle = pluginModule.getPreferencesAndUi?.()
+      if (prefsBundle) {
+        const requiredCheck = await prefsBundle.preferencesService.checkRequired(
+          plugin.name,
+          feature.id
+        )
+        if (!requiredCheck.ready) {
+          const setupActivation: IProviderActivate = {
+            id: this.id,
+            name: plugin.name,
+            icon: {
+              type: pluginIconType,
+              value:
+                pluginIconType === 'class'
+                  ? normalizeClassIconValue(pluginIconValue)
+                  : pluginIconValue,
+              color: (plugin.icon as ITuffIcon).color,
+              colorful: (plugin.icon as ITuffIcon).colorful
+            },
+            meta: {
+              pluginName,
+              featureId,
+              pluginIcon: plugin.icon,
+              feature: item,
+              pendingWebContentSetup: true
+            },
+            hideResults: false,
+            showInput: shouldShowInput,
+            forceMax: true
+          }
+          this.engine.activateProviders([setupActivation])
+          await prefsBundle.preferencesService.requirePreference(plugin.name, undefined, feature.id)
+          this.recordFeatureAccepted(item, args)
+          return setupActivation
+        }
+      }
+
       // IMPORTANT: Pre-activate the provider BEFORE loading the plugin view
       // This ensures items pushed by the plugin during onFeatureTriggered
       // have the correct activation state for proper cleanup on exit

@@ -69,6 +69,11 @@ export interface PluginRuntimeLifecycleProxy {
   onActionClick(actionId: string, data?: unknown): Promise<void>
   onClose(feature: IPluginFeature): Promise<void>
   onItemAction(item: unknown, context?: { actionId?: string }): Promise<ItemActionResult>
+  onFormSubmit(
+    formId: string,
+    values: Record<string, unknown>,
+    context?: { pluginName: string; featureId?: string | null }
+  ): Promise<unknown>
   onStorageChange(key: string, value: unknown): Promise<void>
 }
 
@@ -980,6 +985,8 @@ export class PluginRuntimeService {
       onClose: (feature) => callVoid('onClose', [feature]),
       onItemAction: async (item, context) =>
         (await call('onItemAction', [item, context])) as ItemActionResult,
+      onFormSubmit: async (formId, values, context) =>
+        await call('onFormSubmit', [formId, values, context]),
       onStorageChange: (key, value) => callVoid('onStorageChange', [key, value])
     })
   }

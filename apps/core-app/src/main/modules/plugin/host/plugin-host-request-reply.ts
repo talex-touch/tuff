@@ -11,7 +11,9 @@ export const PLUGIN_CHANNEL_OPERATION_IDS = Object.freeze([
   'snippets.cloud.list',
   'snippets.cloud.publish',
   'snippets.cloud.download',
-  'snippets.cloud.install'
+  'snippets.cloud.install',
+  'preferences.check-required',
+  'preferences.open'
 ] as const)
 
 export const PLUGIN_QUICK_OPS_OPERATION_IDS = Object.freeze([
@@ -81,7 +83,9 @@ const CHANNEL_PERMISSION_REQUIREMENTS = Object.freeze<
   'snippets.cloud.list': Object.freeze(['network.internet']),
   'snippets.cloud.publish': Object.freeze(['network.internet', 'account.cloud-publish']),
   'snippets.cloud.download': Object.freeze(['network.internet']),
-  'snippets.cloud.install': Object.freeze(['network.internet'])
+  'snippets.cloud.install': Object.freeze(['network.internet']),
+  'preferences.check-required': Object.freeze([]),
+  'preferences.open': Object.freeze([])
 })
 
 export interface PluginHostNexusRequest {
@@ -141,6 +145,18 @@ export interface PluginRequestReplyCapabilityOptions {
       options: unknown,
       signal: AbortSignal
     ): unknown | Promise<unknown>
+  }
+  preferences?: {
+    checkRequired(
+      pluginName: string,
+      featureId?: string
+    ):
+      | { readonly ready: boolean; readonly missingKeys: readonly string[] }
+      | Promise<{ readonly ready: boolean; readonly missingKeys: readonly string[] }>
+    open(
+      pluginName: string,
+      featureId?: string
+    ): { readonly ok: boolean } | Promise<{ readonly ok: boolean }>
   }
 }
 
@@ -516,6 +532,20 @@ function validateChannelRequest(value: unknown): InvocationEnvelope<PluginChanne
       payload = Object.freeze({ packageId: validatePackageId(required(record, 'packageId')) })
       break
     }
+    case 'preferences.check-required':
+    case 'preferences.open': {
+      if (envelope.payload === null) {
+        payload = Object.freeze({})
+      } else {
+        const record = exactRecord(envelope.payload, ['featureId'])
+        payload = Object.freeze(
+          Object.hasOwn(record, 'featureId') && record.featureId !== undefined
+            ? { featureId: boundedString(record.featureId, MAX_IDENTIFIER_BYTES) }
+            : {}
+        )
+      }
+      break
+    }
   }
   return Object.freeze({
     operation: envelope.operation as PluginChannelOperationId,
@@ -662,6 +692,23 @@ function validateChannelResult(value: unknown): unknown {
         package: validateSnippetPackage(required(record, 'package')),
         installed: true
       })
+      break
+    }
+    case 'preferences.check-required': {
+      const record = exactRecord(envelope.payload, ['ready', 'missingKeys'])
+      const ready = required(record, 'ready')
+      if (typeof ready !== 'boolean') invalid()
+      const missingKeys = snapshotArray(required(record, 'missingKeys'), 64).map((entry) =>
+        boundedString(entry, 64)
+      )
+      data = Object.freeze({ ready, missingKeys: Object.freeze(missingKeys) })
+      break
+    }
+    case 'preferences.open': {
+      const record = exactRecord(envelope.payload, ['ok'])
+      const ok = required(record, 'ok')
+      if (typeof ok !== 'boolean') invalid()
+      data = Object.freeze({ ok })
       break
     }
   }
@@ -1028,7 +1075,8 @@ export function createPluginRequestReplyCapabilities(
     'authState',
     'nexus',
     'quickOps',
-    'flow'
+    'flow',
+    'preferences'
   ])
   const resolveCurrentActivation = readMethod(options, 'resolveCurrentActivation')
   const resolveHostGeneration = readMethod(options, 'resolveHostGeneration')
@@ -1044,6 +1092,13 @@ export function createPluginRequestReplyCapabilities(
   const quickOpsInvoke = readMethod(quickOps, 'invoke')
   const flow = required(options, 'flow')
   const flowDispatch = readMethod(flow, 'dispatch')
+  const preferencesInput = Object.hasOwn(options, 'preferences')
+    ? exactRecord(options.preferences, ['checkRequired', 'open'])
+    : null
+  const preferencesCheckRequired = preferencesInput
+    ? readMethod(preferencesInput, 'checkRequired')
+    : null
+  const preferencesOpen = preferencesInput ? readMethod(preferencesInput, 'open') : null
 
   const assertAuthority = (context: PluginSecurityContext): PluginActivationIdentity => {
     if (!isAuthoritativePluginContext(context)) invalid()
@@ -1187,6 +1242,24 @@ export function createPluginRequestReplyCapabilities(
                   (envelope.payload as { packageId: string }).packageId,
                   callSignal
                 )
+              case 'preferences.check-required': {
+                if (!preferencesInput || !preferencesCheckRequired) {
+                  throw new PluginHostCapabilityError('PLUGIN_HOST_CAPABILITY_HANDLER_FAILED')
+                }
+                const featureId = (envelope.payload as { featureId?: string }).featureId
+                return await preferencesCheckRequired.call(
+                  preferencesInput,
+                  activation.name,
+                  featureId
+                )
+              }
+              case 'preferences.open': {
+                if (!preferencesInput || !preferencesOpen) {
+                  throw new PluginHostCapabilityError('PLUGIN_HOST_CAPABILITY_HANDLER_FAILED')
+                }
+                const featureId = (envelope.payload as { featureId?: string }).featureId
+                return await preferencesOpen.call(preferencesInput, activation.name, featureId)
+              }
             }
           }
         )

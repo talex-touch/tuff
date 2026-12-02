@@ -1,4 +1,22 @@
+import type {
+  TuffDeclarativeLayout,
+  TuffEmptyStateSpec,
+  TuffFormSpec,
+  TuffMenuBarSpec
+} from '@talex-touch/utils/core-box'
 import type { IPluginFeature } from '@talex-touch/utils/plugin'
+import {
+  sanitizeDeclarativeLayout,
+  sanitizeEmptyStateSpec,
+  sanitizeHostTicker,
+  sanitizeItemDetail,
+  sanitizeItemSection,
+  sanitizeMenuBarSpec,
+  sanitizePluginSvg,
+  validateFormSpec,
+  validateSwatchColor
+} from '@talex-touch/utils/core-box'
+import { PLUGIN_PREFERENCE_KEY_REGEX } from '@talex-touch/utils/plugin'
 import type { NetworkRequestOptions, NetworkResponse } from '@talex-touch/utils/network'
 import type { PluginActivationIdentity, PluginSecurityContext } from '@talex-touch/utils/transport'
 import { isAuthoritativePluginContext } from '@talex-touch/utils/transport/security/plugin-identity'
@@ -172,6 +190,75 @@ export interface PluginBusinessExternalUrlDecision {
   readonly protocol?: string
 }
 
+export interface PluginBusinessDeclarativeUiHost {
+  setLayout(
+    pluginName: string,
+    layout: TuffDeclarativeLayout | null,
+    featureId?: string | null
+  ): boolean | Promise<boolean>
+  showForm(
+    pluginName: string,
+    form: TuffFormSpec | null,
+    featureId?: string | null
+  ): boolean | Promise<boolean>
+  setEmptyState(
+    pluginName: string,
+    emptyState: TuffEmptyStateSpec | null,
+    featureId?: string | null
+  ): boolean | Promise<boolean>
+  setMenuBar(pluginName: string, spec: TuffMenuBarSpec | null): boolean | Promise<boolean>
+  clearPluginState(pluginName: string): void | Promise<void>
+}
+
+export interface PluginBusinessPreferencesHost {
+  get(
+    pluginName: string,
+    key: string
+  ):
+    | { readonly found: false }
+    | { readonly found: true; readonly value: string | number | boolean }
+    | Promise<
+        | { readonly found: false }
+        | { readonly found: true; readonly value: string | number | boolean }
+      >
+  getAll(
+    pluginName: string,
+    featureId?: string
+  ):
+    | Readonly<Record<string, string | number | boolean>>
+    | Promise<Readonly<Record<string, string | number | boolean>>>
+  hasSecret(pluginName: string, key: string): boolean | Promise<boolean>
+  open(pluginName: string, featureId?: string): boolean | Promise<boolean>
+  require(
+    pluginName: string,
+    key?: string,
+    featureId?: string
+  ):
+    | {
+        readonly ready: boolean
+        readonly found: boolean
+        readonly value?: string | number | boolean
+      }
+    | Promise<{
+        readonly ready: boolean
+        readonly found: boolean
+        readonly value?: string | number | boolean
+      }>
+}
+
+export interface PluginBusinessNotificationRequest {
+  readonly title: string
+  readonly body?: string
+  readonly subtitle?: string
+  readonly silent?: boolean
+}
+
+export interface PluginBusinessNotificationHost {
+  notify(
+    request: PluginBusinessNotificationRequest
+  ): { readonly shown: boolean } | Promise<{ readonly shown: boolean }>
+}
+
 export interface PluginBusinessCapabilityOptions {
   resolvePlugin(pluginName: string): PluginBusinessPlugin | undefined
   resolveHostGeneration(activation: PluginActivationIdentity): number | undefined
@@ -182,6 +269,9 @@ export interface PluginBusinessCapabilityOptions {
   clipboard: PluginBusinessClipboardHostService
   openUrl(url: string): Promise<PluginBusinessExternalUrlDecision>
   network: PluginBusinessNetworkService
+  declarativeUi?: PluginBusinessDeclarativeUiHost
+  preferences?: PluginBusinessPreferencesHost
+  notification?: PluginBusinessNotificationHost
 }
 
 export interface PluginBusinessCapabilities {
@@ -212,7 +302,7 @@ const MAX_ITEMS_PER_PUSH = 100
 const MAX_ITEMS_PER_LIST = 1_000
 const MAX_ITEM_DEPTH = 12
 const MAX_ITEM_MEMBERS = 1_024
-const MAX_ITEM_STRING_BYTES = 64 * 1024
+const MAX_ITEM_STRING_BYTES = 128 * 1024
 const MAX_TEXT_BYTES = 64 * 1024
 const MAX_HTML_BYTES = 256 * 1024
 const MAX_IMAGE_BYTES = 512 * 1024
@@ -249,15 +339,24 @@ const FIXED_WIDGET_NAVIGATION = Object.freeze({
   })
 })
 const FORBIDDEN_KEYS = new Set(['__proto__', 'prototype', 'constructor', '__tuffHostWire'])
-const ITEM_KEYS = new Set(['id', 'source', 'kind', 'actions', 'meta', 'render', 'scoring'])
+const ITEM_KEYS = new Set([
+  'id',
+  'source',
+  'kind',
+  'actions',
+  'meta',
+  'render',
+  'scoring',
+  'section'
+])
 const WIDGET_ITEM_KEYS = new Set(['id', 'source', 'actions', 'meta', 'render'])
 const ITEM_PATCH_KEYS = new Set([...ITEM_KEYS].filter((key) => key !== 'id'))
 const ITEM_SOURCE_KEYS = ['type', 'id', 'name', 'version'] as const
-const ITEM_RENDER_KEYS = ['mode', 'basic'] as const
+const ITEM_RENDER_KEYS = ['mode', 'basic', 'custom', 'detail', 'ticker', 'section'] as const
 const ITEM_WIDGET_RENDER_KEYS = ['mode', 'basic', 'custom'] as const
 const ITEM_WIDGET_CUSTOM_KEYS = ['type', 'content', 'data'] as const
 const ITEM_BASIC_KEYS = ['title', 'subtitle', 'description', 'icon', 'tags', 'accessory'] as const
-const ITEM_ICON_KEYS = ['type', 'value', 'color', 'colorful'] as const
+const ITEM_ICON_KEYS = ['type', 'value', 'color', 'colorful', 'secondary', 'shape'] as const
 const ITEM_ACTION_KEYS = [
   'id',
   'type',
@@ -266,14 +365,20 @@ const ITEM_ACTION_KEYS = [
   'icon',
   'shortcut',
   'payload',
-  'primary'
+  'primary',
+  'group',
+  'confirm'
 ] as const
+const ITEM_ACTION_GROUPS = new Set(['primary', 'secondary', 'danger'])
+const ITEM_SWATCH_SHAPES = new Set(['circle', 'rounded', 'split'])
+const PREVIEW_CARD_CONTENT_ID = 'core-preview-card'
 const ITEM_META_KEYS = [
   'pluginName',
   'featureId',
   'searchProviderId',
   'defaultAction',
-  'priority'
+  'priority',
+  'keepCoreBoxOpen'
 ] as const
 const ITEM_WIDGET_META_KEYS = [
   ...ITEM_META_KEYS,
@@ -564,8 +669,43 @@ function validateOptionalItemString(
 
 function validateItemIcon(value: unknown): void {
   const icon = exactRecord(value, ITEM_ICON_KEYS)
+  const target = value as Record<string, unknown>
   const type = requiredField(icon, 'type')
+
+  if (type === 'svg') {
+    if (Object.hasOwn(icon, 'secondary') || Object.hasOwn(icon, 'shape')) invalid()
+    const rawSvg = boundedString(requiredField(icon, 'value'), 16 * 1024)
+    const sanitized = sanitizePluginSvg(rawSvg)
+    if (!sanitized.ok) invalid()
+    target.value = sanitized.svg
+    if (Object.hasOwn(icon, 'color')) {
+      const color = validateSwatchColor(icon.color)
+      if (!color.ok) invalid()
+      target.color = color.color
+    }
+    if (Object.hasOwn(icon, 'colorful') && typeof icon.colorful !== 'boolean') invalid()
+    return
+  }
+
+  if (type === 'swatch') {
+    const primary = validateSwatchColor(requiredField(icon, 'value'))
+    if (!primary.ok) invalid()
+    target.value = primary.color
+    if (Object.hasOwn(icon, 'secondary')) {
+      const secondary = validateSwatchColor(icon.secondary)
+      if (!secondary.ok) invalid()
+      target.secondary = secondary.color
+    }
+    if (Object.hasOwn(icon, 'shape')) {
+      if (typeof icon.shape !== 'string' || !ITEM_SWATCH_SHAPES.has(icon.shape)) invalid()
+    }
+    validateOptionalItemString(icon, 'color', 128)
+    if (Object.hasOwn(icon, 'colorful') && typeof icon.colorful !== 'boolean') invalid()
+    return
+  }
+
   if (type !== 'class' && type !== 'emoji' && type !== 'file') invalid()
+  if (Object.hasOwn(icon, 'secondary') || Object.hasOwn(icon, 'shape')) invalid()
   const iconValue = boundedString(requiredField(icon, 'value'), 4_096)
   if (
     type === 'file' &&
@@ -580,6 +720,139 @@ function validateItemIcon(value: unknown): void {
   }
   validateOptionalItemString(icon, 'color', 128)
   if (Object.hasOwn(icon, 'colorful') && typeof icon.colorful !== 'boolean') invalid()
+}
+
+function validateItemActionExtensions(action: Record<string, unknown>): void {
+  if (Object.hasOwn(action, 'group')) {
+    if (typeof action.group !== 'string' || !ITEM_ACTION_GROUPS.has(action.group)) invalid()
+  }
+  if (Object.hasOwn(action, 'confirm')) {
+    const confirm = exactRecord(action.confirm, [
+      'title',
+      'message',
+      'confirmLabel',
+      'destructive',
+      'danger'
+    ])
+    boundedString(requiredField(confirm, 'title'), 256)
+    validateOptionalItemString(confirm, 'message', 1_024)
+    validateOptionalItemString(confirm, 'confirmLabel', 128)
+    if (Object.hasOwn(confirm, 'destructive') && typeof confirm.destructive !== 'boolean') {
+      invalid()
+    }
+    if (Object.hasOwn(confirm, 'danger') && typeof confirm.danger !== 'boolean') {
+      invalid()
+    }
+  }
+}
+
+function validatePreviewCardCustomRender(value: unknown): void {
+  const custom = exactRecord(value, ITEM_WIDGET_CUSTOM_KEYS)
+  if (requiredField(custom, 'type') !== 'vue') invalid()
+  if (requiredField(custom, 'content') !== PREVIEW_CARD_CONTENT_ID) invalid()
+  const data = exactRecord(requiredField(custom, 'data'), [
+    'abilityId',
+    'title',
+    'subtitle',
+    'primaryValue',
+    'primaryLabel',
+    'primaryUnit',
+    'secondaryValue',
+    'secondaryLabel',
+    'description',
+    'accentColor',
+    'badges',
+    'chips',
+    'sections',
+    'warnings',
+    'meta',
+    'confidence'
+  ])
+  boundedString(requiredField(data, 'abilityId'), 128)
+  boundedString(requiredField(data, 'title'), 512)
+  boundedString(requiredField(data, 'primaryValue'), 4_096, true)
+  validateOptionalItemString(data, 'subtitle', 512)
+  validateOptionalItemString(data, 'primaryLabel', 256)
+  validateOptionalItemString(data, 'primaryUnit', 128)
+  validateOptionalItemString(data, 'secondaryValue', 2_048)
+  validateOptionalItemString(data, 'secondaryLabel', 256)
+  validateOptionalItemString(data, 'description', 4_096)
+  if (Object.hasOwn(data, 'accentColor')) {
+    const color = validateSwatchColor(data.accentColor)
+    if (!color.ok) invalid()
+    ;(custom.data as Record<string, unknown>).accentColor = color.color
+  }
+  if (Object.hasOwn(data, 'badges')) {
+    for (const entry of snapshotArray(data.badges, 16)) {
+      boundedString(entry, 256)
+    }
+  }
+  if (Object.hasOwn(data, 'warnings')) {
+    for (const entry of snapshotArray(data.warnings, 16)) {
+      boundedString(entry, 512)
+    }
+  }
+  if (Object.hasOwn(data, 'chips')) {
+    for (const entry of snapshotArray(data.chips, 16)) {
+      const chip = exactRecord(entry, ['label', 'value'])
+      boundedString(requiredField(chip, 'label'), 128)
+      boundedString(requiredField(chip, 'value'), 256)
+    }
+  }
+  if (Object.hasOwn(data, 'sections')) {
+    for (const sectionEntry of snapshotArray(data.sections, 8)) {
+      const section = exactRecord(sectionEntry, ['title', 'rows'])
+      validateOptionalItemString(section, 'title', 256)
+      for (const rowEntry of snapshotArray(requiredField(section, 'rows'), 16)) {
+        const row = exactRecord(rowEntry, [
+          'label',
+          'value',
+          'description',
+          'copyable',
+          'emphasize'
+        ])
+        boundedString(requiredField(row, 'label'), 256)
+        boundedString(requiredField(row, 'value'), 2_048, true)
+        validateOptionalItemString(row, 'description', 1_024)
+        if (Object.hasOwn(row, 'copyable') && typeof row.copyable !== 'boolean') invalid()
+        if (Object.hasOwn(row, 'emphasize') && typeof row.emphasize !== 'boolean') invalid()
+      }
+    }
+  }
+  if (
+    Object.hasOwn(data, 'confidence') &&
+    (typeof data.confidence !== 'number' ||
+      !Number.isFinite(data.confidence) ||
+      data.confidence < 0 ||
+      data.confidence > 1)
+  ) {
+    invalid()
+  }
+  if (Object.hasOwn(data, 'meta')) {
+    const meta = dynamicRecord(data.meta, 16)
+    if (Object.hasOwn(meta, 'quickOps')) {
+      const quickOps = dynamicRecord(meta.quickOps, 16)
+      if (Object.hasOwn(quickOps, 'render')) {
+        const qrRender = exactRecord(quickOps.render, ['kind', 'dataUrl'])
+        if (requiredField(qrRender, 'kind') !== 'qr-code-svg') invalid()
+        const rawDataUrl = boundedString(requiredField(qrRender, 'dataUrl'), 32 * 1024)
+        const svgMatch = /^data:image\/svg\+xml(?:;charset=utf-8)?,(.*)$/i.exec(rawDataUrl)
+        if (!svgMatch) invalid()
+        let decodedSvg: string
+        try {
+          decodedSvg = decodeURIComponent(svgMatch[1]!)
+        } catch {
+          invalid()
+        }
+        const sanitizedSvg = sanitizePluginSvg(decodedSvg)
+        if (!sanitizedSvg.ok) invalid()
+        ;((custom.data as Record<string, unknown>).meta as Record<string, unknown>).quickOps = {
+          ...(quickOps as Record<string, unknown>),
+          render: { kind: 'qr-code-svg', dataUrl: sanitizedSvg.dataUri }
+        }
+      }
+    }
+  }
 }
 
 function validateItemShape(item: PluginBusinessItemDto, patch: boolean): void {
@@ -605,6 +878,7 @@ function validateItemShape(item: PluginBusinessItemDto, patch: boolean): void {
       validateOptionalItemString(action, 'shortcut', 256)
       if (Object.hasOwn(action, 'icon')) validateItemIcon(action.icon)
       if (Object.hasOwn(action, 'primary') && typeof action.primary !== 'boolean') invalid()
+      validateItemActionExtensions(action)
     }
   }
   if (Object.hasOwn(record, 'meta')) {
@@ -618,11 +892,21 @@ function validateItemShape(item: PluginBusinessItemDto, patch: boolean): void {
     ) {
       invalid()
     }
+    if (Object.hasOwn(meta, 'keepCoreBoxOpen') && typeof meta.keepCoreBoxOpen !== 'boolean') {
+      invalid()
+    }
   }
   if (!patch || Object.hasOwn(record, 'render')) {
-    const render = exactRecord(requiredField(record, 'render'), ITEM_RENDER_KEYS)
+    const rawRender = requiredField(record, 'render') as Record<string, unknown>
+    const render = exactRecord(rawRender, ITEM_RENDER_KEYS)
+    const mode = Object.hasOwn(render, 'mode') ? render.mode : undefined
     if (!patch || Object.hasOwn(render, 'mode')) {
-      if (requiredField(render, 'mode') !== 'default') invalid()
+      if (mode !== 'default' && mode !== 'custom') invalid()
+    }
+    if (mode === 'custom') {
+      validatePreviewCardCustomRender(requiredField(render, 'custom'))
+    } else if (Object.hasOwn(render, 'custom')) {
+      invalid()
     }
     if (!patch || Object.hasOwn(render, 'basic')) {
       const basic = exactRecord(requiredField(render, 'basic'), ITEM_BASIC_KEYS)
@@ -649,6 +933,49 @@ function validateItemShape(item: PluginBusinessItemDto, patch: boolean): void {
         }
       }
     }
+    if (Object.hasOwn(render, 'detail')) {
+      const rawDetail = render.detail
+      if (!rawDetail || typeof rawDetail !== 'object' || Array.isArray(rawDetail)) invalid()
+      const detailRecord = rawDetail as Record<string, unknown>
+      if (
+        Object.hasOwn(detailRecord, 'svg') &&
+        detailRecord.svg !== undefined &&
+        !sanitizePluginSvg(detailRecord.svg).ok
+      ) {
+        invalid()
+      }
+      if (Object.hasOwn(detailRecord, 'swatch') && detailRecord.swatch !== undefined) {
+        const swatch = detailRecord.swatch as Record<string, unknown> | null
+        if (!swatch || typeof swatch !== 'object' || !validateSwatchColor(swatch.color).ok) {
+          invalid()
+        }
+        if (
+          Object.hasOwn(swatch, 'secondary') &&
+          swatch.secondary !== undefined &&
+          !validateSwatchColor(swatch.secondary).ok
+        ) {
+          invalid()
+        }
+      }
+      const sanitizedDetail = sanitizeItemDetail(rawDetail)
+      if (!sanitizedDetail) invalid()
+      rawRender.detail = sanitizedDetail
+    }
+    if (Object.hasOwn(render, 'ticker')) {
+      const sanitizedTicker = sanitizeHostTicker(render.ticker)
+      if (!sanitizedTicker) invalid()
+      rawRender.ticker = sanitizedTicker
+    }
+    if (Object.hasOwn(render, 'section')) {
+      const sanitizedSection = sanitizeItemSection(render.section)
+      if (!sanitizedSection) invalid()
+      rawRender.section = sanitizedSection
+    }
+  }
+  if (Object.hasOwn(record, 'section')) {
+    const sanitizedSection = sanitizeItemSection(record.section)
+    if (!sanitizedSection) invalid()
+    ;(item as Record<string, unknown>).section = sanitizedSection
   }
   if (Object.hasOwn(record, 'scoring')) {
     const scoring = exactRecord(record.scoring, ITEM_SCORING_KEYS)
@@ -706,6 +1033,7 @@ function validateWidgetItemShape(item: PluginBusinessItemDto): void {
       validateOptionalItemString(action, 'shortcut', 256)
       if (Object.hasOwn(action, 'icon')) validateItemIcon(action.icon)
       if (Object.hasOwn(action, 'primary') && typeof action.primary !== 'boolean') invalid()
+      validateItemActionExtensions(action)
       if (type === 'navigate') {
         const payload = exactRecord(requiredField(action, 'payload'), ['path'])
         validateInternalNavigationPath(requiredField(payload, 'path'))
@@ -1842,6 +2170,209 @@ function buildHttpRequestUrl(
   return output.toString()
 }
 
+function validatePreferenceKey(value: unknown): string {
+  const key = boundedString(value, 48)
+  if (!PLUGIN_PREFERENCE_KEY_REGEX.test(key)) invalid()
+  return key
+}
+
+function validatePreferenceValuePrimitive(value: unknown): string | number | boolean {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) invalid()
+    return value
+  }
+  if (typeof value === 'string') {
+    return boundedString(value, MAX_SECRET_BYTES, true)
+  }
+  invalid()
+}
+
+function validateFeatureSetLayoutRequest(value: unknown): {
+  readonly layout: TuffDeclarativeLayout | null
+  readonly featureId?: string
+} {
+  const record = exactRecord(value, ['layout', 'featureId'])
+  const rawLayout = requiredField(record, 'layout')
+  let layout: TuffDeclarativeLayout | null = null
+  if (rawLayout !== null) {
+    const sanitized = sanitizeDeclarativeLayout(rawLayout)
+    if (!sanitized) invalid()
+    layout = sanitized
+  }
+  const featureId = Object.hasOwn(record, 'featureId')
+    ? boundedString(record.featureId, MAX_IDENTIFIER_BYTES)
+    : undefined
+  return Object.freeze({ layout, ...(featureId !== undefined ? { featureId } : {}) })
+}
+
+function validateFeatureShowFormRequest(value: unknown): {
+  readonly form: TuffFormSpec | null
+  readonly featureId?: string
+} {
+  const record = exactRecord(value, ['form', 'featureId'])
+  const rawForm = requiredField(record, 'form')
+  let form: TuffFormSpec | null = null
+  if (rawForm !== null) {
+    const validation = validateFormSpec(rawForm)
+    if (!validation.valid || !validation.spec) invalid()
+    form = validation.spec
+  }
+  const featureId = Object.hasOwn(record, 'featureId')
+    ? boundedString(record.featureId, MAX_IDENTIFIER_BYTES)
+    : undefined
+  return Object.freeze({ form, ...(featureId !== undefined ? { featureId } : {}) })
+}
+
+function validateFeatureSetEmptyStateRequest(value: unknown): {
+  readonly emptyState: TuffEmptyStateSpec | null
+  readonly featureId?: string
+} {
+  const record = exactRecord(value, ['emptyState', 'featureId'])
+  const rawEmptyState = requiredField(record, 'emptyState')
+  let emptyState: TuffEmptyStateSpec | null = null
+  if (rawEmptyState !== null) {
+    const sanitized = sanitizeEmptyStateSpec(rawEmptyState)
+    if (!sanitized) invalid()
+    emptyState = sanitized
+  }
+  const featureId = Object.hasOwn(record, 'featureId')
+    ? boundedString(record.featureId, MAX_IDENTIFIER_BYTES)
+    : undefined
+  return Object.freeze({ emptyState, ...(featureId !== undefined ? { featureId } : {}) })
+}
+
+function validateFeatureSetMenuBarRequest(value: unknown): {
+  readonly spec: TuffMenuBarSpec | null
+} {
+  const record = exactRecord(value, ['spec'])
+  const rawSpec = requiredField(record, 'spec')
+  if (rawSpec === null) {
+    return Object.freeze({ spec: null })
+  }
+  const sanitized = sanitizeMenuBarSpec(rawSpec)
+  if (!sanitized) invalid()
+  return Object.freeze({ spec: sanitized })
+}
+
+function validatePreferenceKeyRequest(value: unknown): { readonly key: string } {
+  const record = exactRecord(value, ['key'])
+  return Object.freeze({ key: validatePreferenceKey(requiredField(record, 'key')) })
+}
+
+function validatePreferenceFeatureRequest(value: unknown): { readonly featureId?: string } {
+  if (value === null) return Object.freeze({})
+  const record = exactRecord(value, ['featureId'])
+  if (!Object.hasOwn(record, 'featureId') || record.featureId === undefined) {
+    return Object.freeze({})
+  }
+  return Object.freeze({ featureId: boundedString(record.featureId, MAX_IDENTIFIER_BYTES) })
+}
+
+function validatePreferenceRequireRequest(value: unknown): {
+  readonly key?: string
+  readonly featureId?: string
+} {
+  if (value === null) return Object.freeze({})
+  const record = exactRecord(value, ['key', 'featureId'])
+  const output: { key?: string; featureId?: string } = {}
+  if (Object.hasOwn(record, 'key') && record.key !== undefined) {
+    output.key = validatePreferenceKey(record.key)
+  }
+  if (Object.hasOwn(record, 'featureId') && record.featureId !== undefined) {
+    output.featureId = boundedString(record.featureId, MAX_IDENTIFIER_BYTES)
+  }
+  return Object.freeze(output)
+}
+
+function validatePreferenceGetResult(
+  value: unknown
+): { readonly found: false } | { readonly found: true; readonly value: string | number | boolean } {
+  const record = exactRecord(value, ['found', 'value'])
+  const found = requiredField(record, 'found')
+  if (found === false) {
+    if (Object.hasOwn(record, 'value')) invalid()
+    return Object.freeze({ found: false })
+  }
+  if (found !== true || !Object.hasOwn(record, 'value')) invalid()
+  return Object.freeze({
+    found: true,
+    value: validatePreferenceValuePrimitive(record.value)
+  })
+}
+
+function validatePreferenceGetAllResult(value: unknown): {
+  readonly values: Readonly<Record<string, string | number | boolean>>
+} {
+  const record = exactRecord(value, ['values'])
+  const rawValues = dynamicRecord(requiredField(record, 'values'), 128)
+  const output: Record<string, string | number | boolean> = Object.create(null)
+  for (const key of Object.keys(rawValues)) {
+    validatePreferenceKey(key)
+    output[key] = validatePreferenceValuePrimitive(rawValues[key])
+  }
+  return Object.freeze({ values: Object.freeze(output) })
+}
+
+function validatePreferenceHasSecretResult(value: unknown): { readonly present: boolean } {
+  const record = exactRecord(value, ['present'])
+  const present = requiredField(record, 'present')
+  if (typeof present !== 'boolean') invalid()
+  return Object.freeze({ present })
+}
+
+function validatePreferenceOpenResult(value: unknown): { readonly opened: boolean } {
+  const record = exactRecord(value, ['opened'])
+  const opened = requiredField(record, 'opened')
+  if (typeof opened !== 'boolean') invalid()
+  return Object.freeze({ opened })
+}
+
+function validatePreferenceRequireResult(value: unknown): {
+  readonly ready: boolean
+  readonly found: boolean
+  readonly value?: string | number | boolean
+} {
+  const record = exactRecord(value, ['ready', 'found', 'value'])
+  const ready = requiredField(record, 'ready')
+  const found = requiredField(record, 'found')
+  if (typeof ready !== 'boolean' || typeof found !== 'boolean') invalid()
+  if (found) {
+    if (!Object.hasOwn(record, 'value')) invalid()
+    return Object.freeze({
+      ready,
+      found: true,
+      value: validatePreferenceValuePrimitive(record.value)
+    })
+  }
+  if (Object.hasOwn(record, 'value') && record.value !== undefined) invalid()
+  return Object.freeze({ ready, found: false })
+}
+
+function validateNotificationRequest(value: unknown): PluginBusinessNotificationRequest {
+  const record = exactRecord(value, ['title', 'body', 'subtitle', 'silent'])
+  const title = boundedString(requiredField(record, 'title'), 256)
+  const output: { title: string; body?: string; subtitle?: string; silent?: boolean } = { title }
+  if (Object.hasOwn(record, 'body')) {
+    output.body = boundedString(record.body, 2_048, true)
+  }
+  if (Object.hasOwn(record, 'subtitle')) {
+    output.subtitle = boundedString(record.subtitle, 256, true)
+  }
+  if (Object.hasOwn(record, 'silent')) {
+    if (typeof record.silent !== 'boolean') invalid()
+    output.silent = record.silent
+  }
+  return Object.freeze(output)
+}
+
+function validateNotificationResult(value: unknown): { readonly shown: boolean } {
+  const record = exactRecord(value, ['shown'])
+  const shown = requiredField(record, 'shown')
+  if (typeof shown !== 'boolean') invalid()
+  return Object.freeze({ shown })
+}
+
 function freezeDefinition(
   definition: PluginHostCapabilityDefinition
 ): PluginHostCapabilityDefinition {
@@ -1860,7 +2391,10 @@ export function createPluginBusinessCapabilities(
     'secureStore',
     'clipboard',
     'openUrl',
-    'network'
+    'network',
+    'declarativeUi',
+    'preferences',
+    'notification'
   ])
   const options = optionRecord as unknown as PluginBusinessCapabilityOptions
   const resolvePlugin = readMethod(optionRecord, 'resolvePlugin')
@@ -1889,6 +2423,45 @@ export function createPluginBusinessCapabilities(
     : undefined
   const resolveAddressesMethod = readMethod(networkInput, 'resolveAddresses')
   const openUrlMethod = readMethod(optionRecord, 'openUrl')
+  const declarativeUiInput = Object.hasOwn(optionRecord, 'declarativeUi')
+    ? exactRecord(optionRecord.declarativeUi, [
+        'setLayout',
+        'showForm',
+        'setEmptyState',
+        'setMenuBar',
+        'clearPluginState'
+      ])
+    : null
+  const declarativeUiSetLayout = declarativeUiInput
+    ? readMethod(declarativeUiInput, 'setLayout')
+    : null
+  const declarativeUiShowForm = declarativeUiInput
+    ? readMethod(declarativeUiInput, 'showForm')
+    : null
+  const declarativeUiSetEmptyState = declarativeUiInput
+    ? readMethod(declarativeUiInput, 'setEmptyState')
+    : null
+  const declarativeUiSetMenuBar = declarativeUiInput
+    ? readMethod(declarativeUiInput, 'setMenuBar')
+    : null
+  const declarativeUiClearPluginState = declarativeUiInput
+    ? readMethod(declarativeUiInput, 'clearPluginState')
+    : null
+
+  const preferencesInput = Object.hasOwn(optionRecord, 'preferences')
+    ? exactRecord(optionRecord.preferences, ['get', 'getAll', 'hasSecret', 'open', 'require'])
+    : null
+  const preferencesGet = preferencesInput ? readMethod(preferencesInput, 'get') : null
+  const preferencesGetAll = preferencesInput ? readMethod(preferencesInput, 'getAll') : null
+  const preferencesHasSecret = preferencesInput ? readMethod(preferencesInput, 'hasSecret') : null
+  const preferencesOpen = preferencesInput ? readMethod(preferencesInput, 'open') : null
+  const preferencesRequire = preferencesInput ? readMethod(preferencesInput, 'require') : null
+
+  const notificationInput = Object.hasOwn(optionRecord, 'notification')
+    ? exactRecord(optionRecord.notification, ['notify'])
+    : null
+  const notificationNotify = notificationInput ? readMethod(notificationInput, 'notify') : null
+
   const secureStoreRootPath = boundedString(
     requiredField(optionRecord, 'secureStoreRootPath'),
     4_096
@@ -2310,6 +2883,9 @@ export function createPluginBusinessCapabilities(
           actor.record.itemIds.delete(id)
           itemOwners.delete(ownerKey)
         }
+        if (declarativeUiInput && declarativeUiClearPluginState) {
+          await declarativeUiClearPluginState.call(declarativeUiInput, actor.activation.name)
+        }
         return { removed }
       }
     }),
@@ -2664,6 +3240,178 @@ export function createPluginBusinessCapabilities(
           ok: response.ok
         }
       }
+    }),
+    freezeDefinition({
+      id: 'feature.ui.set-layout',
+      timeoutMs: 5_000,
+      maxConcurrency: 4,
+      validateRequest: validateFeatureSetLayoutRequest,
+      validateResult: validateOk,
+      async invoke(context, request) {
+        const actor = resolveActor(context)
+        if (!declarativeUiInput || !declarativeUiSetLayout) unavailable()
+        const normalized = request as ReturnType<typeof validateFeatureSetLayoutRequest>
+        const applied = await declarativeUiSetLayout.call(
+          declarativeUiInput,
+          actor.activation.name,
+          normalized.layout,
+          normalized.featureId
+        )
+        if (applied !== true) invalid()
+        return { ok: true }
+      }
+    }),
+    freezeDefinition({
+      id: 'feature.ui.show-form',
+      timeoutMs: 5_000,
+      maxConcurrency: 4,
+      validateRequest: validateFeatureShowFormRequest,
+      validateResult: validateOk,
+      async invoke(context, request) {
+        const actor = resolveActor(context)
+        if (!declarativeUiInput || !declarativeUiShowForm) unavailable()
+        const normalized = request as ReturnType<typeof validateFeatureShowFormRequest>
+        const applied = await declarativeUiShowForm.call(
+          declarativeUiInput,
+          actor.activation.name,
+          normalized.form,
+          normalized.featureId
+        )
+        if (applied !== true) invalid()
+        return { ok: true }
+      }
+    }),
+    freezeDefinition({
+      id: 'feature.ui.set-empty-state',
+      timeoutMs: 5_000,
+      maxConcurrency: 4,
+      validateRequest: validateFeatureSetEmptyStateRequest,
+      validateResult: validateOk,
+      async invoke(context, request) {
+        const actor = resolveActor(context)
+        if (!declarativeUiInput || !declarativeUiSetEmptyState) unavailable()
+        const normalized = request as ReturnType<typeof validateFeatureSetEmptyStateRequest>
+        const applied = await declarativeUiSetEmptyState.call(
+          declarativeUiInput,
+          actor.activation.name,
+          normalized.emptyState,
+          normalized.featureId
+        )
+        if (applied !== true) invalid()
+        return { ok: true }
+      }
+    }),
+    freezeDefinition({
+      id: 'feature.ui.set-menubar',
+      timeoutMs: 5_000,
+      maxConcurrency: 4,
+      validateRequest: validateFeatureSetMenuBarRequest,
+      validateResult: validateOk,
+      async invoke(context, request) {
+        const actor = resolveActor(context)
+        if (!declarativeUiInput || !declarativeUiSetMenuBar) unavailable()
+        const normalized = request as ReturnType<typeof validateFeatureSetMenuBarRequest>
+        const applied = await declarativeUiSetMenuBar.call(
+          declarativeUiInput,
+          actor.activation.name,
+          normalized.spec
+        )
+        if (applied !== true) invalid()
+        return { ok: true }
+      }
+    }),
+    freezeDefinition({
+      id: 'plugin.preferences.get',
+      timeoutMs: 10_000,
+      maxConcurrency: 8,
+      validateRequest: validatePreferenceKeyRequest,
+      validateResult: validatePreferenceGetResult,
+      async invoke(context, request) {
+        const actor = resolveActor(context)
+        if (!preferencesInput || !preferencesGet) unavailable()
+        const { key } = request as ReturnType<typeof validatePreferenceKeyRequest>
+        return (await preferencesGet.call(preferencesInput, actor.activation.name, key)) as never
+      }
+    }),
+    freezeDefinition({
+      id: 'plugin.preferences.get-all',
+      timeoutMs: 10_000,
+      maxConcurrency: 8,
+      validateRequest: validatePreferenceFeatureRequest,
+      validateResult: validatePreferenceGetAllResult,
+      async invoke(context, request) {
+        const actor = resolveActor(context)
+        if (!preferencesInput || !preferencesGetAll) unavailable()
+        const { featureId } = request as ReturnType<typeof validatePreferenceFeatureRequest>
+        const values = await preferencesGetAll.call(
+          preferencesInput,
+          actor.activation.name,
+          featureId
+        )
+        return { values }
+      }
+    }),
+    freezeDefinition({
+      id: 'plugin.preferences.has-secret',
+      timeoutMs: 10_000,
+      maxConcurrency: 8,
+      validateRequest: validatePreferenceKeyRequest,
+      validateResult: validatePreferenceHasSecretResult,
+      async invoke(context, request) {
+        const actor = resolveActor(context)
+        if (!preferencesInput || !preferencesHasSecret) unavailable()
+        const { key } = request as ReturnType<typeof validatePreferenceKeyRequest>
+        const present =
+          (await preferencesHasSecret.call(preferencesInput, actor.activation.name, key)) === true
+        return { present }
+      }
+    }),
+    freezeDefinition({
+      id: 'plugin.preferences.open',
+      timeoutMs: 5_000,
+      maxConcurrency: 2,
+      validateRequest: validatePreferenceFeatureRequest,
+      validateResult: validatePreferenceOpenResult,
+      async invoke(context, request) {
+        const actor = resolveActor(context)
+        if (!preferencesInput || !preferencesOpen) unavailable()
+        const { featureId } = request as ReturnType<typeof validatePreferenceFeatureRequest>
+        const opened =
+          (await preferencesOpen.call(preferencesInput, actor.activation.name, featureId)) === true
+        return { opened }
+      }
+    }),
+    freezeDefinition({
+      id: 'plugin.preferences.require',
+      timeoutMs: 10_000,
+      maxConcurrency: 4,
+      validateRequest: validatePreferenceRequireRequest,
+      validateResult: validatePreferenceRequireResult,
+      async invoke(context, request) {
+        const actor = resolveActor(context)
+        if (!preferencesInput || !preferencesRequire) unavailable()
+        const { key, featureId } = request as ReturnType<typeof validatePreferenceRequireRequest>
+        return (await preferencesRequire.call(
+          preferencesInput,
+          actor.activation.name,
+          key,
+          featureId
+        )) as never
+      }
+    }),
+    freezeDefinition({
+      id: 'plugin.notification.notify',
+      permission: 'system.notification',
+      timeoutMs: 5_000,
+      maxConcurrency: 4,
+      validateRequest: validateNotificationRequest,
+      validateResult: validateNotificationResult,
+      async invoke(context, request) {
+        resolveActor(context)
+        if (!notificationInput || !notificationNotify) unavailable()
+        const normalized = request as PluginBusinessNotificationRequest
+        return (await notificationNotify.call(notificationInput, normalized)) as never
+      }
     })
   ]
 
@@ -2678,6 +3426,13 @@ export function createPluginBusinessCapabilities(
       await releaseOwnedItems(record)
     } catch (error) {
       cleanupErrors.push(error)
+    }
+    if (declarativeUiInput && declarativeUiClearPluginState) {
+      try {
+        await declarativeUiClearPluginState.call(declarativeUiInput, activation.name)
+      } catch (error) {
+        cleanupErrors.push(error)
+      }
     }
     let removeFeature: ((...args: unknown[]) => unknown) | undefined
     try {

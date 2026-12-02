@@ -1934,4 +1934,152 @@ describe('child endpoint V2 codec', () => {
       result: { value: { __tuffHostWire: 'undefined' } }
     })
   })
+
+  it('projects plugin.preferences, plugin.notification, plugin.feature declarative UI, globalThis.ui, and onFormSubmit inside the isolated child VM', async () => {
+    const calls: Array<{ capability: string; payload: unknown }> = []
+    const runtime = loadPluginPrelude(
+      loadPayload(
+        `
+          module.exports = {
+            async onFeatureTriggered(featureId) {
+              const swatch = ui.swatch('#0ea5e9', { shape: 'rounded' })
+              const svgIcon = ui.svgIcon('<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /></svg>')
+              const item = ui.item({
+                id: 'c1',
+                title: 'Sky 500',
+                icon: swatch,
+                detail: ui.detail({ title: 'Sky 500', swatch: { color: '#0ea5e9' } }),
+                ticker: ui.totpTicker(30),
+                section: ui.section({ id: 'colors', title: 'Colors' })
+              })
+              const form = ui.form({
+                id: 'add-account',
+                title: 'Add Account',
+                fields: [{ key: 'seed', type: 'secret', title: 'Seed', required: true }]
+              })
+              let xssBlocked = false
+              try {
+                ui.svgIcon('<svg><script>alert(1)</script></svg>')
+              } catch (err) {
+                xssBlocked = err instanceof TypeError
+              }
+
+              await plugin.feature.setLayout({ mode: 'grid', columns: 4, showDetail: true }, featureId)
+              await plugin.feature.showForm(form, featureId)
+              await plugin.feature.setEmptyState(ui.emptyState({ kind: 'setup', title: 'Setup', openPreferences: true }), featureId)
+              await plugin.feature.setMenuBar(ui.menuBar({ visible: true, title: '25:00' }))
+              const workMinutes = await plugin.preferences.get('workMinutes')
+              const allPrefs = await plugin.preferences.getAll(featureId)
+              const hasKey = await plugin.preferences.hasSecret('apiKey')
+              const opened = await plugin.preferences.open(featureId)
+              const requiredKey = await plugin.preferences.require('apiKey', featureId)
+              const notified = await plugin.notification.notify({ title: 'Done', body: 'Break time' })
+
+              return {
+                uiFrozen: Object.isFrozen(ui),
+                uiProto: Object.getPrototypeOf(ui),
+                xssBlocked,
+                itemSourcePlugin: item.meta.pluginName,
+                svgIconType: svgIcon.type,
+                workMinutes,
+                allPrefs,
+                hasKey,
+                opened,
+                requiredKey,
+                notified
+              }
+            },
+            async onFormSubmit(formId, values, context) {
+              return { formId, issuer: values.issuer, hasSeed: typeof values.seed === 'string', featureId: context.featureId }
+            }
+          }
+        `,
+        {
+          capabilityManifest: [
+            'feature.items.push',
+            'feature.ui.set-layout',
+            'feature.ui.show-form',
+            'feature.ui.set-empty-state',
+            'feature.ui.set-menubar',
+            'plugin.preferences.get',
+            'plugin.preferences.get-all',
+            'plugin.preferences.has-secret',
+            'plugin.preferences.open',
+            'plugin.preferences.require',
+            'plugin.notification.notify'
+          ]
+        }
+      ),
+      {
+        invokeCapability: async (capability, payload) => {
+          calls.push({ capability, payload })
+          switch (capability) {
+            case 'feature.ui.set-layout':
+            case 'feature.ui.show-form':
+            case 'feature.ui.set-empty-state':
+            case 'feature.ui.set-menubar':
+              return { ok: true }
+            case 'plugin.preferences.get':
+              return { found: true, value: 25 }
+            case 'plugin.preferences.get-all':
+              return { values: { workMinutes: 25 } }
+            case 'plugin.preferences.has-secret':
+              return { present: true }
+            case 'plugin.preferences.open':
+              return { opened: true }
+            case 'plugin.preferences.require':
+              return { ready: true, found: true, value: 'sk-test' }
+            case 'plugin.notification.notify':
+              return { shown: true }
+            default:
+              throw new Error(`unexpected capability ${capability}`)
+          }
+        }
+      }
+    )
+
+    expect(runtime.methods).toContain('onFormSubmit')
+    await expect(runtime.callLifecycle('onFeatureTriggered', ['palette']).promise).resolves.toEqual(
+      {
+        uiFrozen: true,
+        uiProto: null,
+        xssBlocked: true,
+        itemSourcePlugin: 'plugin.smoke',
+        svgIconType: 'svg',
+        workMinutes: 25,
+        allPrefs: { workMinutes: 25 },
+        hasKey: true,
+        opened: true,
+        requiredKey: 'sk-test',
+        notified: true
+      }
+    )
+
+    await expect(
+      runtime.callLifecycle('onFormSubmit', [
+        'add-account',
+        { issuer: 'GitHub', seed: 'JBSWY3DPEHPK3PXP' },
+        { pluginName: 'plugin.smoke', featureId: 'palette' }
+      ]).promise
+    ).resolves.toEqual({
+      formId: 'add-account',
+      issuer: 'GitHub',
+      hasSeed: true,
+      featureId: 'palette'
+    })
+
+    expect(calls.map((c) => c.capability)).toEqual([
+      'feature.ui.set-layout',
+      'feature.ui.show-form',
+      'feature.ui.set-empty-state',
+      'feature.ui.set-menubar',
+      'plugin.preferences.get',
+      'plugin.preferences.get-all',
+      'plugin.preferences.has-secret',
+      'plugin.preferences.open',
+      'plugin.preferences.require',
+      'plugin.notification.notify'
+    ])
+    runtime.shutdown()
+  })
 })
