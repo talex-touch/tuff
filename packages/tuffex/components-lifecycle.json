@@ -1,8 +1,18 @@
 {
   "$schema": "./components-lifecycle.schema.json",
-  "currentVersion": "0.9.12",
+  "currentVersion": "0.9.13",
   "totalComponents": 205,
   "versions": [
+    {
+      "version": "0.9.13",
+      "date": "2026-12-02",
+      "title": "TxIcon 新增 swatch 色卡与 svg 内联矢量类型 (TxIcon Swatch & SVG Icon Support)",
+      "newComponents": [],
+      "updatedComponents": [
+        "icon"
+      ],
+      "summary": "为 TxIcon 新增 swatch 色卡图标（支持 secondary 双色与 circle / rounded / split 几何形态）与 svg 内联矢量类型，支持插件声明式中间层视图渲染。"
+    },
     {
       "version": "0.9.12",
       "date": "2026-12-02",
