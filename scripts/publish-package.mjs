@@ -204,7 +204,13 @@ function npmVersionExists(packageName, version) {
   }
 }
 
-function waitForPackage(packageName, timeoutAttempts = 12) {
+/*
+ * 180 × 10 s, about 30 minutes: the same budget verifyRegistryManifest gives a
+ * version this job published itself. npm took up to 13.6 minutes to serve a
+ * newly accepted version on 2026-12-01 (tuffex@0.9.11), far past the 2 minutes
+ * that 12 attempts allowed.
+ */
+function waitForPackage(packageName, timeoutAttempts = 180) {
   const packageInfo = publishPackages.find(item => item.name === packageName)
   if (!packageInfo) {
     throw new Error(`Cannot wait for unknown package ${packageName}`)
@@ -289,11 +295,13 @@ function readRegistryField(packageName, version, field) {
  */
 export function verifyRegistryManifest(packageInfo, version, readField = readRegistryField, options = {}) {
   /*
-   * Waits double up to `maxDelayMs`, so the published version has roughly four
-   * minutes — 5 + 10 + 20 + 40 + 60 + 60 + 60 s — to become readable instead of
-   * the 30 s a fixed 6 × 5 s allowed.
+   * Waits double up to `maxDelayMs`: 5 + 10 + 20 + 40 s, then 60 s each. The
+   * default 34 attempts give the published version about 30 minutes to become
+   * readable. The previous 8 attempts (about four minutes) marked good releases
+   * red on 2026-12-01: npm took 9.6 minutes to serve tuffex-wc@0.2.0 and 13.6
+   * minutes for tuffex@0.9.11.
    */
-  const { attempts = 8, delayMs = 5_000, maxDelayMs = 60_000, sleep: sleepFn = sleep } = options
+  const { attempts = 34, delayMs = 5_000, maxDelayMs = 60_000, sleep: sleepFn = sleep } = options
 
   // A non-positive `attempts` would skip the loop entirely, leaving `value`
   // undefined and `lastError` unset — and the regex below would then test the
@@ -394,7 +402,22 @@ function main() {
     runFile('npm', publishArgs)
 
     if (!dryRun) {
-      verifyRegistryManifest(packageInfo, version)
+      try {
+        verifyRegistryManifest(packageInfo, version)
+      }
+      catch (error) {
+        // npm has accepted the version by now, so whoever reads this failure
+        // must not bump or republish to "fix" it.
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)} `
+          + `npm accepted ${packageInfo.name}@${version}, so that version is taken. `
+          + `If the manifest was only unreadable, re-run this job once `
+          + `\`npm view ${packageInfo.name}@${version} version\` prints it: the re-run finds it on npm, `
+          + `skips \`npm publish\` and repeats only this check. A re-run before then fails with `
+          + `"cannot publish over the previously published versions".`,
+          { cause: error },
+        )
+      }
     }
   }
   finally {
