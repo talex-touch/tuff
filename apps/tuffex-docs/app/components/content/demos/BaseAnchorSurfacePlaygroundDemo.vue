@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import DemoStage from '~/components/docs/DemoStage.vue'
 
 type Placement = 'top' | 'top-start' | 'top-end' | 'bottom' | 'bottom-start' | 'bottom-end' | 'left' | 'right'
 type Surface = 'pure' | 'mask' | 'blur' | 'glass' | 'refraction'
@@ -355,7 +356,11 @@ const panelCard = computed(() => ({
       </div>
     </TxCard>
 
-    <div class="anchor-playground__stage">
+    <DemoStage
+      default-backdrop="sky"
+      :min-height="240"
+      padding="48px 18px 28px"
+    >
       <TxBaseAnchor
         v-model="open"
         :placement="placement"
@@ -401,7 +406,7 @@ const panelCard = computed(() => ({
           </TxButton>
         </div>
       </TxBaseAnchor>
-    </div>
+    </DemoStage>
   </div>
 </template>
 
@@ -498,21 +503,6 @@ const panelCard = computed(() => ({
   font-size: 12px;
   font-weight: 600;
   color: color-mix(in srgb, var(--tx-text-color-primary, #111827) 84%, transparent);
-}
-
-.anchor-playground__stage {
-  min-height: 240px;
-  border-radius: 14px;
-  border: 1px solid color-mix(in srgb, var(--tx-border-color-lighter, #d1d5db) 72%, transparent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 28px 18px;
-  background:
-    radial-gradient(circle at 14% 15%, rgba(59, 130, 246, 0.22), transparent 46%),
-    radial-gradient(circle at 82% 22%, rgba(34, 197, 94, 0.2), transparent 40%),
-    radial-gradient(circle at 48% 82%, rgba(245, 158, 11, 0.16), transparent 44%),
-    color-mix(in srgb, var(--tx-bg-color-page, #f8fafc) 84%, transparent);
 }
 
 .anchor-playground__panel-content {

@@ -13,11 +13,23 @@ verified: false
 
 | 项目 | 值 |
 |------|----|
-| 源码版本 | **0.9.14** |
-| 发布版本 | **0.9.14**（最近一次 npm 发布） |
+| 源码版本 | **0.9.15** |
+| 发布版本 | **0.9.15**（最近一次 npm 发布） |
 | 组件模块 | **207**：基础 101 · 进阶 69 · AI 37 |
 
 ## 版本更新历程
+
+### 0.9.15 版本（2026-12-02）
+
+升级 `TxSurfaceMenu` 连续液滴形变与级联二级琉光菜单，校准 `TxSurfaceIcon` / `TxSurfaceMenu` 深色模式烟熏玻璃与带柔和模糊的光学折射透镜，并将文档 12 个玻璃与表面示例统一迁移至预设壁纸 `<DemoStage>`；同步发布 `@talex-touch/tuffex-core` / `tuffex-react` / `tuffex-wc` `0.3.2`。
+
+- **新增组件**：无
+- **主要更新组件**：surface-icon、surface-menu
+- **关键特性与修复**：
+  - **连续液滴形变与零闪屏收放（`TxSurfaceMenu`）**：改用单层连续琉光合成面 + 共享弹簧运动学（`computeSurfaceMenuMorphFrame`），彻底消除展开末帧闪屏与收起顿挫。
+  - **级联二级琉光菜单（`TxSurfaceMenu`）**：`SurfaceMenuItem` 新增 `children` 字段，支持悬停意图/点击/`ArrowRight` 展开、`ArrowLeft`/`Escape` 分级收起、自动左右翻转与独立高亮胶囊。
+  - **深色玻璃与光学折射调校（`TxSurfaceIcon` / `TxSurfaceMenu`）**：深色态 `glass` 采用暗曜石烟熏托底与 `brightness(0.84–0.86)`；`refraction` 透镜启用 `frost: 6` 光学模糊与深浅自适应托底，提升复杂壁纸上的可读性。
+  - **统一预设壁纸舞台（`tuffex-docs`）**：预置 Sonoma / Ventura / Sky / Aurora / Studio 五档壁纸并统一 12 个表面/玻璃组件示例舞台。
 
 ### 0.9.14 版本（2026-12-02）
 

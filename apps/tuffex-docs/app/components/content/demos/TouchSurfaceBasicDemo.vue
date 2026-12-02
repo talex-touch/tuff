@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import DemoStage from '~/components/docs/DemoStage.vue'
 
 const { locale } = useI18n()
 
@@ -22,8 +23,12 @@ const hint = computed(() => (locale.value === 'zh'
 
 <template>
   <div class="touch-surface-demo">
-    <div class="touch-surface-demo__stage">
-      <span class="touch-surface-demo__ring" aria-hidden="true" />
+    <DemoStage
+      default-backdrop="aurora"
+      :min-height="208"
+      padding="48px 18px 26px"
+      :hint="hint"
+    >
       <div class="touch-surface-demo__cards">
         <TxTouchSurface class="touch-surface-demo__card" :radius="32" v-bind="touch">
           <span class="touch-surface-demo__label">Base</span>
@@ -42,10 +47,7 @@ const hint = computed(() => (locale.value === 'zh'
           <span class="touch-surface-demo__label">Glass</span>
         </TxTouchSurface>
       </div>
-      <p class="touch-surface-demo__hint">
-        {{ hint }}
-      </p>
-    </div>
+    </DemoStage>
 
     <div class="touch-surface-demo__controls">
       <div class="touch-surface-demo__row">
@@ -75,47 +77,12 @@ const hint = computed(() => (locale.value === 'zh'
   gap: 16px;
 }
 
-.touch-surface-demo__stage {
-  position: relative;
-  display: grid;
-  min-height: 190px;
-  place-items: center;
-  overflow: hidden;
-  border-radius: 16px;
-  background:
-    radial-gradient(120% 90% at 100% 0%, #6f8fe8 0%, #2f4fc0 38%, transparent 60%),
-    radial-gradient(90% 80% at 0% 100%, #5fd3b2 0%, #2f9c86 40%, transparent 62%),
-    #0a1a5c;
-}
-
-.touch-surface-demo__ring {
-  position: absolute;
-  top: -70px;
-  right: 8%;
-  width: 190px;
-  height: 190px;
-  border: 20px solid rgb(160 190 255 / 0.55);
-  border-radius: 50%;
-  pointer-events: none;
-}
-
-.touch-surface-demo__hint {
-  position: absolute;
-  top: 12px;
-  left: 16px;
-  margin: 0;
-  color: rgb(255 255 255 / 0.74);
-  font-size: 12px;
-  pointer-events: none;
-}
-
 .touch-surface-demo__cards {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 14px 24px;
-  padding: 44px 16px 24px;
 }
 
 .touch-surface-demo__card {
@@ -131,7 +98,8 @@ const hint = computed(() => (locale.value === 'zh'
 }
 
 .touch-surface-demo__label {
-  color: #fff;
+  color: var(--demo-stage-ink);
+  text-shadow: var(--demo-stage-text-shadow);
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;

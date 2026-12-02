@@ -30,6 +30,8 @@ export interface SurfaceMenuItem {
   destructive?: boolean
   /** Prevents pointer/keyboard activation and skips the row during roving focus. @default false */
   disabled?: boolean
+  /** Optional nested submenu entries; renders a trailing chevron and opens a linked child liquid-glass menu. */
+  children?: SurfaceMenuEntry[]
   /** Optional callback invoked when the item is selected. */
   onSelect?: () => void
 }
@@ -45,7 +47,7 @@ export interface SurfaceMenuProps {
   disabled?: boolean
   /** Automatically closes the menu after selecting an item. @default true */
   closeOnSelect?: boolean
-  /** Trigger interaction mode forwarded to `TxPopover`. @default 'click' */
+  /** Trigger interaction mode. @default 'click' */
   trigger?: 'click' | 'hover' | 'manual'
   /** Focus target when opening the menu. @default 'first-item' */
   initialFocus?: 'first-item' | 'none'
@@ -101,33 +103,33 @@ export interface SurfaceMenuProps {
   /** Optional accessible label applied to the `role="menu"` panel. */
   menuAriaLabel?: string
 
-  /** Horizontal alignment shortcut mapped to `bottom-end` / `bottom-start` / `bottom` when `placement` is omitted. @default 'end' */
+  /** Horizontal alignment relative to the trigger (`end` aligns right edges, `start` aligns left edges). @default 'end' */
   align?: SurfaceMenuAlign
-  /** Explicit `TxPopover` placement overriding `align`. */
+  /** Explicit placement overriding `align` (e.g. `'top-end'`, `'bottom-start'`). */
   placement?: PopoverPlacement
-  /** Gap between trigger and menu panel in px. @default 6 */
+  /** Optional vertical offset shifting the settled panel from the trigger edge in px (`0` morphs directly over the trigger). @default 0 */
   offset?: number
   /** Fixed panel width in px (`0` sizes to content bounded by `minWidth` / `maxWidth`). @default 0 */
   width?: number
-  /** Minimum menu panel width in px. @default 188 */
+  /** Minimum menu panel width in px. @default 196 */
   minWidth?: number
   /** Maximum menu panel width in px. @default 320 */
   maxWidth?: number
   /** Maximum menu panel height in px before scrolling. @default 360 */
   maxHeight?: number
-  /** Optional `TxBaseAnchor` animation overrides merged onto the spring expand preset. */
+  /** Optional animation override (pass `{ type: 'none' }` to disable spring morphing). */
   animation?: BaseAnchorAnimationOptions
-  /** Panel surface material forwarded to `TxPopover`. @default 'refraction' */
+  /** Panel surface material. @default 'refraction' */
   panelBackground?: SurfaceMenuPanelBackground
-  /** Panel border style forwarded to `TxPopover`. @default 'solid' */
+  /** Panel border style. @default 'solid' */
   panelVariant?: 'solid' | 'dashed' | 'plain'
-  /** Panel elevation shadow forwarded to `TxPopover`. @default 'soft' */
+  /** Panel elevation shadow. @default 'soft' */
   panelShadow?: 'none' | 'soft' | 'medium'
-  /** Panel outer corner radius in px (inner items stay concentric). @default 16 */
+  /** Panel outer corner radius in px (inner items stay concentric). @default 20 */
   panelRadius?: number
   /** Panel inner padding in px (`panelRadius - panelPadding` drives concentric item corners). @default 6 */
   panelPadding?: number
-  /** Extra card props forwarded to `TxPopover`'s `panelCard`. */
+  /** Extra card props forwarded to the settled panel surface. */
   panelCard?: BaseAnchorPanelCardProps
   /** Extra class(es) forwarded to the trigger anchor wrapper. */
   referenceClass?: BaseAnchorClassValue

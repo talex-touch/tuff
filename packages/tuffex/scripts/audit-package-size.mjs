@@ -351,7 +351,11 @@ const LIMITS = {
   // `TxSurfaceMenu` (`surface-menu/style.css`, ~6.2 KiB), 4-tier refraction/glass/blur upgrades
   // across `switch`/`radio`/`slider`/`segmented-slider`, `TxButton` spring width-morph, and
   // `TxSpinner` spokes variant across all 207 component stylesheets. Actuals plus minimal headroom.
-  fullCssBytes: 1101 * 1024,
+  // 1101 -> 1106 on 2026-12-02: `TxSurfaceMenu` replaces its detached `TxPopover` wrapper with a
+  // self-contained continuous liquid-droplet morph card (`surface-menu/style.css` +~3.1 KiB, while
+  // shrinking `surface-menu`'s own on-demand CSS graph by dropping `popover`/`base-anchor`/`card`/
+  // `spinner`). Measured 1104.1 KiB full CSS; actuals plus minimal headroom.
+  fullCssBytes: 1106 * 1024,
   // 96 -> 56 on 2026-09-12: the largest stylesheet was `stream-markdown` at
   // 103.3 KiB carrying a duplicated copy of the markdown sheet; at 50.1 KiB it
   // is back under, and the next largest is `markdown-view` at 40.8. Actuals plus

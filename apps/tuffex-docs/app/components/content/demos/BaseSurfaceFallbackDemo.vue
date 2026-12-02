@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import DemoStage from '~/components/docs/DemoStage.vue'
 
 const { locale } = useI18n()
 const animating = ref(false)
@@ -17,8 +18,8 @@ const labels = computed(() => {
       noFallback: '无降级',
       withFallback: '有降级',
       hint: {
-        idle: '✦ 静止状态 — 所有模式正常渲染',
-        moving: '⚡ 综合运动中 (缩放 + 宽高 + 位移 + 旋转)',
+        idle: '静止状态 — 所有模式正常渲染',
+        moving: '综合运动中 (缩放 + 宽高 + 位移 + 旋转)',
       },
     }
   }
@@ -30,8 +31,8 @@ const labels = computed(() => {
     noFallback: 'No fallback',
     withFallback: 'With fallback',
     hint: {
-      idle: '✦ Idle — all modes render normally',
-      moving: '⚡ Combined motion (scale + size + translate + rotate)',
+      idle: 'Idle — all modes render normally',
+      moving: 'Combined motion (scale + size + translate + rotate)',
     },
   }
 })
@@ -89,48 +90,39 @@ function handleMotionToggle() {
 }
 
 function handleMoverTransitionEnd(event: TransitionEvent) {
-  if (!waitingForStopTransition.value) {
+  if (!waitingForStopTransition.value)
     return
-  }
-  if (event.target !== event.currentTarget) {
+  if (event.target !== event.currentTarget)
     return
-  }
-  if (event.propertyName !== 'transform') {
+  if (event.propertyName !== 'transform')
     return
-  }
-  if (activeStopTransitionCount.value <= 0) {
+  if (activeStopTransitionCount.value <= 0)
     return
-  }
   activeStopTransitionCount.value -= 1
-  if (activeStopTransitionCount.value === 0) {
+  if (activeStopTransitionCount.value === 0)
     finalizeFallbackStop()
-  }
 }
 </script>
 
 <template>
-  <div class="sf-fb">
-    <!-- 彩色背景层 -->
-    <div class="sf-fb__bg">
-      <div class="sf-fb__blob sf-fb__blob--1" />
-      <div class="sf-fb__blob sf-fb__blob--2" />
-      <div class="sf-fb__blob sf-fb__blob--3" />
-      <div class="sf-fb__blob sf-fb__blob--4" />
-      <div class="sf-fb__blob sf-fb__blob--5" />
-      <span class="sf-fb__watermark">Backdrop</span>
-    </div>
+  <DemoStage
+    default-backdrop="aurora"
+    :min-height="420"
+    padding="52px 20px 22px"
+    align="stretch"
+    class="sf-fb"
+  >
+    <template #header>
+      <div class="sf-fb__controls">
+        <TxButton size="sm" @click="handleMotionToggle">
+          {{ animating ? labels.stop : labels.start }}
+        </TxButton>
+        <span class="sf-fb__hint">
+          {{ animating ? labels.hint.moving : labels.hint.idle }}
+        </span>
+      </div>
+    </template>
 
-    <!-- 控制栏 -->
-    <div class="sf-fb__controls">
-      <TxButton @click="handleMotionToggle">
-        {{ animating ? labels.stop : labels.start }}
-      </TxButton>
-      <span class="sf-fb__hint">
-        {{ animating ? labels.hint.moving : labels.hint.idle }}
-      </span>
-    </div>
-
-    <!-- 卡片网格 -->
     <div class="sf-fb__grid">
       <div
         v-for="(card, idx) in cards"
@@ -144,7 +136,6 @@ function handleMoverTransitionEnd(event: TransitionEvent) {
           {{ card.fallback ? labels.withFallback : labels.noFallback }}
         </span>
 
-        <!-- 综合运动容器：缩放 + 宽高 + 位移 + 旋转 -->
         <div
           class="sf-fb__mover"
           :class="{ 'sf-fb__mover--moving': animating }"
@@ -178,68 +169,28 @@ function handleMoverTransitionEnd(event: TransitionEvent) {
         </div>
       </div>
     </div>
-  </div>
+  </DemoStage>
 </template>
 
 <style scoped>
-.sf-fb {
-  position: relative;
-  border-radius: 14px;
-  overflow: hidden;
-  padding: 20px;
-  min-height: 400px;
-}
-
-/* --- 背景 --- */
-.sf-fb__bg {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 50%, #f093fb 100%);
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.sf-fb__blob { position: absolute; border-radius: 50%; }
-.sf-fb__blob--1 { width: 240px; height: 240px; background: rgba(255, 215, 0, 0.5); top: -70px; left: -40px; }
-.sf-fb__blob--2 { width: 180px; height: 180px; background: rgba(0, 210, 255, 0.45); bottom: -50px; right: 30px; }
-.sf-fb__blob--3 { width: 140px; height: 140px; background: rgba(255, 107, 107, 0.45); top: 40px; right: -20px; }
-.sf-fb__blob--4 { width: 110px; height: 110px; background: rgba(67, 233, 123, 0.4); bottom: 30px; left: 100px; }
-.sf-fb__blob--5 { width: 90px; height: 90px; background: rgba(168, 85, 247, 0.4); top: 50%; left: 50%; transform: translate(-50%, -50%); }
-
-.sf-fb__watermark {
-  color: rgba(255, 255, 255, 0.12);
-  font-size: 36px;
-  font-weight: 900;
-  letter-spacing: 6px;
-  user-select: none;
-  pointer-events: none;
-}
-
-/* --- 控制 --- */
 .sf-fb__controls {
-  position: relative;
-  z-index: 2;
   display: flex;
   align-items: center;
-  gap: 14px;
-  margin-bottom: 16px;
+  gap: 12px;
 }
 
 .sf-fb__hint {
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.85);
+  color: var(--demo-stage-ink);
+  text-shadow: var(--demo-stage-text-shadow);
   font-weight: 500;
 }
 
-/* --- 网格 --- */
 .sf-fb__grid {
-  position: relative;
-  z-index: 1;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+  margin-top: 8px;
 }
 
 @media (min-width: 900px) {
@@ -260,7 +211,6 @@ function handleMoverTransitionEnd(event: TransitionEvent) {
   gap: 5px;
 }
 
-/* --- 标签 --- */
 .sf-fb__tag {
   font-size: 10px;
   font-weight: 700;
@@ -270,10 +220,18 @@ function handleMoverTransitionEnd(event: TransitionEvent) {
   letter-spacing: 0.3px;
 }
 
-.sf-fb__tag--bad { background: rgba(255, 80, 80, 0.35); color: #ffb4b4; }
-.sf-fb__tag--good { background: rgba(34, 197, 94, 0.3); color: #86efac; }
+.sf-fb__tag--bad {
+  background: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 18%, var(--tx-bg-color-overlay, #ffffff));
+  color: var(--tx-color-danger, #f56c6c);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-color-danger, #f56c6c) 32%, transparent);
+}
 
-/* --- 综合运动容器 --- */
+.sf-fb__tag--good {
+  background: color-mix(in srgb, var(--tx-color-success, #67c23a) 18%, var(--tx-bg-color-overlay, #ffffff));
+  color: var(--tx-color-success, #67c23a);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-color-success, #67c23a) 32%, transparent);
+}
+
 .sf-fb__mover {
   transition:
     transform 1.4s cubic-bezier(0.22, 1, 0.36, 1),
@@ -286,7 +244,6 @@ function handleMoverTransitionEnd(event: TransitionEvent) {
   transform: translateX(16px) translateY(-10px) scale(0.92) rotate(2.5deg);
 }
 
-/* --- 卡片 --- */
 .sf-fb__card {
   display: flex;
   flex-direction: column;
@@ -299,9 +256,9 @@ function handleMoverTransitionEnd(event: TransitionEvent) {
   padding: 8px 12px;
   font-weight: 600;
   font-size: 11px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  border-bottom: 1px solid color-mix(in srgb, var(--tx-border-color, #dcdfe6) 40%, transparent);
   flex-shrink: 0;
-  color: rgba(255, 255, 255, 0.9);
+  color: var(--tx-text-color-primary, #303133);
 }
 
 .sf-fb__card-scroll {
@@ -313,7 +270,7 @@ function handleMoverTransitionEnd(event: TransitionEvent) {
 
 .sf-fb__scroll-hint {
   font-size: 10px;
-  color: rgba(255, 255, 255, 0.4);
+  color: var(--tx-text-color-secondary, #909399);
   margin: 0 0 4px;
 }
 
@@ -321,6 +278,6 @@ function handleMoverTransitionEnd(event: TransitionEvent) {
   font-size: 11px;
   line-height: 1.7;
   margin: 0;
-  color: rgba(255, 255, 255, 0.8);
+  color: var(--tx-text-color-regular, #606266);
 }
 </style>

@@ -13,11 +13,23 @@ verified: false
 
 | Item | Value |
 |------|-------|
-| Source version | **0.9.14** |
-| Release version | **0.9.14** (latest npm release) |
+| Source version | **0.9.15** |
+| Release version | **0.9.15** (latest npm release) |
 | Component modules | **207**: Base 101 · Pro 69 · AI 37 |
 
 ## Release History
+
+### Version 0.9.15 (2026-12-02)
+
+Upgrade `TxSurfaceMenu` with single-layer continuous liquid-droplet morphing and cascading Level-2 submenus, calibrate `TxSurfaceIcon` / `TxSurfaceMenu` dark smoked glass and frosted optical refraction optics, and unify 12 glass/surface docs demos onto the curated `<DemoStage>` wallpaper system; ship `@talex-touch/tuffex-core`, `tuffex-react`, and `tuffex-wc` `0.3.2`.
+
+- **New components**: none
+- **Main updated components**: surface-icon, surface-menu
+- **Key features & fixes**:
+  - **Zero-flash continuous liquid morph (`TxSurfaceMenu`)**: unify onto a single continuous liquid-glass compositor surface driven by `@talex-touch/tuffex-core` spring kinematics (`computeSurfaceMenuMorphFrame`), eliminating landing flash and close-retract stutter.
+  - **Cascading Level-2 submenus (`TxSurfaceMenu`)**: add `children?: SurfaceMenuEntry[]` with hover-intent open, diagonal grace bridge, auto right/left flip, independent sliding highlight pill, and `ArrowRight`/`ArrowLeft`/`Escape` keyboard cascade across Vue, React, and Web Components.
+  - **Dark glass & frosted refraction calibration (`TxSurfaceIcon` / `TxSurfaceMenu`)**: switch dark-mode `glass` to smoked obsidian tint with `brightness(0.84–0.86)` and add `frost: 6` optical blur + adaptive translucent backing to `refraction` lenses for crisp legibility over vivid backdrops.
+  - **Unified curated demo backdrops (`tuffex-docs`)**: pre-generate Sonoma / Ventura / Sky / Aurora WebP wallpapers and migrate 12 surface/glass/touch/anchor demos onto reusable `<DemoStage>`.
 
 ### Version 0.9.14 (2026-12-02)
 

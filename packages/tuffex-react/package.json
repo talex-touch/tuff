@@ -1,7 +1,7 @@
 {
   "name": "@talex-touch/tuffex-react",
   "type": "module",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "First-class native React 18/19 components for TuffEx sharing --tx-* design tokens and .tx-* styles.",
   "author": "TalexDreamSoul <TalexDreamSoul@gmail.com>",
   "license": "MPL-2.0",

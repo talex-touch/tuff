@@ -236,6 +236,10 @@
       background: var(--_si-gs);
     }
 
+    .tx-surface-icon__glyph {
+      filter: drop-shadow(0 1px 2.5px rgb(0 0 0 / var(--_si-gsh, 0.12)));
+    }
+
     &:not(.is-refracting) {
       background-color: var(--_si-gfb) !important;
       -webkit-backdrop-filter: blur(14px) saturate(160%) brightness(var(--_si-gbr));
@@ -421,29 +425,38 @@
 .tx-surface-icon.is-dark,
 [data-theme='dark'] .tx-surface-icon,
 .dark .tx-surface-icon {
-  --_si-rim: rgb(255 255 255 / 0.12);
-  --_si-top: rgb(255 255 255 / 0.15);
-  --_si-gl-a: 18%;
-  --_si-rim-a: 68%;
-  --_si-cg: linear-gradient(180deg, rgb(255 255 255 / 0.16) 0%, rgb(255 255 255 / 0.06) 55%, rgb(255 255 255 / 0.11) 100%);
-  --_si-cgs: inset 0 0 0 0.5px rgb(255 255 255 / 0.08), 1px 4px 14px rgb(0 0 0 / 0.3), 0.5px 1px 2px rgb(0 0 0 / 0.16);
-  --_si-d1: 0.56;
-  --_si-d2: 0.12;
-  --_si-d3: 0.03;
-  --_si-d4: 0.26;
-  --_si-gsh: 0.28;
+  --tx-surface-refraction-mask-rgb: 16 20 30;
+  --_si-rim: rgb(255 255 255 / 0.14);
+  --_si-top: rgb(255 255 255 / 0.16);
+  --_si-gl-a: 16%;
+  --_si-rim-a: 62%;
+  --_si-cg: linear-gradient(180deg, rgb(22 26 36 / 0.56) 0%, rgb(16 20 28 / 0.44) 55%, rgb(22 26 36 / 0.52) 100%);
+  --_si-cgs: inset 0 0 0 0.5px rgb(255 255 255 / 0.1), 1px 4px 14px rgb(0 0 0 / 0.34), 0.5px 1px 2px rgb(0 0 0 / 0.2);
+  --_si-d1: 0.44;
+  --_si-d2: 0.1;
+  --_si-d3: 0.04;
+  --_si-d4: 0.22;
+  --_si-gsh: 0.36;
   --_si-sh: 1px 2px 8px rgb(0 0 0 / 0.28), 0.5px 1px 2px rgb(0 0 0 / 0.18);
   --_si-shh: 1.5px 4px 14px rgb(0 0 0 / 0.36), 0.5px 1.5px 3px rgb(0 0 0 / 0.22);
   --_si-grgb: 0 0 0;
-  --_si-ga1: 0.2;
+  --_si-ga1: 0.22;
   --_si-ga2: 0.12;
   --_si-ga3: 0.12;
   --_si-ga4: 0.07;
   --_si-grim: rgb(255 255 255 / 0.18);
-  --_si-gtop: rgb(255 255 255 / 0.38);
-  --_si-gs: linear-gradient(180deg, rgb(255 255 255 / 0.11) 0%, rgb(255 255 255 / 0.02) 52%, rgb(255 255 255 / 0.05) 100%);
-  --_si-gfb: rgb(255 255 255 / 0.09);
-  --_si-gbr: 1.07;
+  --_si-gtop: rgb(255 255 255 / 0.32);
+  --_si-gs: linear-gradient(180deg, rgb(255 255 255 / 0.08) 0%, rgb(15 23 42 / 0.08) 55%, rgb(255 255 255 / 0.04) 100%);
+  --_si-gfb: rgb(18 22 32 / 0.48);
+  --_si-gbr: 0.84;
+}
+
+[data-theme='light'] .tx-surface-icon:not(.is-dark) {
+  --tx-surface-refraction-mask-rgb: 255 255 255;
+  --_si-cg: linear-gradient(180deg, rgb(255 255 255 / 0.56) 0%, rgb(255 255 255 / 0.28) 100%);
+  --_si-gs: linear-gradient(180deg, rgb(255 255 255 / 0.44) 0%, rgb(255 255 255 / 0.06) 52%, rgb(15 23 42 / 0.03) 100%);
+  --_si-gfb: rgb(255 255 255 / 0.22);
+  --_si-gbr: 1.03;
 }
 
 @media (prefers-reduced-motion: reduce) {

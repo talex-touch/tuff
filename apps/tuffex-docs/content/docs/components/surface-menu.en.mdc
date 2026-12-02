@@ -1,6 +1,6 @@
 ---
 title: SurfaceMenu
-description: Morphing liquid-glass action menu pairing a TxSurfaceIcon trigger with an origin-locked TxPopover panel.
+description: Continuous liquid-glass action menu that squeezes from a TxSurfaceIcon trigger into a droplet and blooms into a refractive panel.
 category: Navigation
 status: beta
 since: 0.9.14
@@ -12,7 +12,7 @@ verified: true
 ## Usage
 
 ### Morphing Action Menu
-`TxSurfaceMenu` renders a calibrated `TxSurfaceIcon` trigger (defaulting to a self-contained 3-dot ellipsis glyph) that expands into a refractive `TxPopover` panel with concentric item corners and a sliding highlight pill. Switch trigger surfaces, panel materials, and alignments below.
+`TxSurfaceMenu` fuses a calibrated `TxSurfaceIcon` trigger (defaulting to a self-contained 3-dot ellipsis glyph) with a continuous spring morph panel: on click, the trigger contracts into a tilted liquid-glass droplet before blooming into a `20px` concentric menu panel, then retracts smoothly back into the button on close. Entries can declare `children` to cascade into a linked Level-2 liquid-glass submenu. Switch curated wallpapers, trigger materials, panel surfaces, and alignments below.
 :::TuffDemoWrapper{demo="SurfaceMenuDemo" code-lang="vue"}
 ---
 code: |
@@ -20,7 +20,15 @@ code: |
     <TxSurfaceMenu
       :items="[
         { id: 'edit', label: 'Edit', icon: 'i-carbon-edit', shortcut: '⌘E' },
-        { id: 'copy', label: 'Copy link', icon: 'i-carbon-link', shortcut: '⌘L' },
+        {
+          id: 'export',
+          label: 'Export as',
+          icon: 'i-carbon-share',
+          children: [
+            { id: 'png', label: 'PNG Image', icon: 'i-carbon-image', shortcut: '⌘1' },
+            { id: 'svg', label: 'SVG Vector', icon: 'i-carbon-chart-venn-diagram', shortcut: '⌘2' },
+          ],
+        },
         'separator',
         { id: 'delete', label: 'Delete', icon: 'i-carbon-trash-can', shortcut: '⌫', destructive: true },
       ]"
@@ -86,7 +94,7 @@ rows:
   - name: trigger
     type: "'click' | 'hover' | 'manual'"
     default: "'click'"
-    description: 'Trigger interaction mode forwarded to TxPopover.'
+    description: 'Trigger interaction mode.'
   - name: initialFocus
     type: "'first-item' | 'none'"
     default: "'first-item'"
@@ -150,18 +158,18 @@ rows:
   - name: placement
     type: 'PopoverPlacement'
     default: 'undefined'
-    description: 'Explicit TxPopover placement overriding align.'
+    description: 'Explicit expansion placement overriding align (e.g. top-end, bottom-start).'
   - name: offset
     type: 'number'
-    default: '6'
-    description: 'Gap between trigger and menu panel in px.'
+    default: '0'
+    description: 'Optional gap between trigger and settled panel in px (0 morphs directly over the trigger).'
   - name: width
     type: 'number'
     default: '0'
     description: 'Fixed panel width in px; 0 sizes to content between minWidth and maxWidth.'
   - name: minWidth
     type: 'number'
-    default: '188'
+    default: '196'
     description: 'Minimum menu panel width in px.'
   - name: maxWidth
     type: 'number'
@@ -174,10 +182,10 @@ rows:
   - name: panelBackground
     type: "'refraction' | 'glass' | 'blur' | 'pure'"
     default: "'refraction'"
-    description: 'Panel surface material forwarded to TxPopover.'
+    description: 'Panel surface material (continuous liquid refraction glass with prism bevel by default).'
   - name: panelRadius
     type: 'number'
-    default: '16'
+    default: '20'
     description: 'Outer panel radius in px; inner item radius stays concentric.'
   - name: panelPadding
     type: 'number'
@@ -185,8 +193,8 @@ rows:
     description: 'Inner panel padding in px.'
   - name: animation
     type: 'BaseAnchorAnimationOptions'
-    default: 'spring expand'
-    description: 'Optional TxBaseAnchor animation overrides merged over the default spring curve.'
+    default: 'liquid morph spring'
+    description: 'Optional animation override; pass `{ type: "none" }` to disable spring morphing.'
   - name: closeOnClickOutside
     type: 'boolean'
     default: 'true'
@@ -212,6 +220,7 @@ rows:
 | `shortcut` | `string` | - | Optional trailing keyboard shortcut hint. |
 | `destructive` | `boolean` | `false` | Applies high-contrast danger ink and soft red hover wash. |
 | `disabled` | `boolean` | `false` | Disables activation and skips the row during keyboard navigation. |
+| `children` | `SurfaceMenuEntry[]` | - | Optional nested Level-2 submenu entries opened on hover, click, or `ArrowRight`. |
 | `onSelect` | `() => void` | - | Optional callback invoked when the item is activated. |
 
 ### Events
@@ -236,15 +245,15 @@ rows:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `--tx-sm-panel-radius` | `16px` | Outer panel corner radius synced from `panelRadius`. |
+| `--tx-sm-panel-radius` | `20px` | Outer panel corner radius synced from `panelRadius`. |
 | `--tx-sm-panel-padding` | `6px` | Panel padding synced from `panelPadding`. |
 | `--tx-sm-item-radius` | `calc(panelRadius - panelPadding)` | Concentric hover pill and item corner radius. |
 | `--tx-sm-highlight-bg` | Derived from `--tx-text-color-primary` | Translucent background fill of the sliding highlight pill. |
 
 ## Overview
 
-- Keyboard: `ArrowDown` / `ArrowUp` open from the trigger and cycle enabled items (skipping disabled rows and separators), `Home` / `End` jump to ends, `Enter` / `Space` select, and `Escape` closes while returning focus to the trigger.
-- Motion: expands from the trigger-facing corner on a damped spring curve with an inner blur-in morph; under `prefers-reduced-motion: reduce`, open, close, and highlight movement snap instantly.
-- Contrast: destructive rows mix `--tx-color-danger` with `--tx-text-color-primary` to hold ≥ 4.5:1 across light, dark, and high-contrast themes without easing hover colors.
+- Keyboard: `ArrowDown` / `ArrowUp` open from the trigger and cycle enabled items (skipping disabled rows and separators), `Home` / `End` jump to ends, `ArrowRight` expands a Level-2 submenu, `ArrowLeft` / `Escape` collapse the submenu back to its parent row first, and `Escape` on the root menu closes while returning focus to the trigger.
+- Motion: driven by a shared 2nd-order spring (`stepSpring`) on a single continuous liquid-glass compositor layer (anticipation squeeze → tilted droplet → full-panel bloom and smooth spring retract on close) with zero multi-layer backdrop swaps; under `prefers-reduced-motion: reduce`, open, close, and highlight updates snap instantly.
+- Contrast: luminous light-mode frosted glass and translucent obsidian dark-mode glass keep text and destructive rows crisp across themes without easing hover colors.
 
 <TuffDocSourceLink />

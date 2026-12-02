@@ -202,7 +202,7 @@ const touchBindings = computed(() => ({
 }))
 
 // Calibrated optical glass lens settings (`ior: 1.52`, `refraction: 1.35`, `zoom: 1.08`,
-// `dispersion: 0.025`, `rimSaturation: 1.15`, `frost: 0`, `backgroundOpacity: 0`).
+// `dispersion: 0.025`, `rimSaturation: 1.15`, `frost: 6` optical blur + adaptive translucent tint).
 const glassBox = computed(() => {
   if (isInsideLabel.value) {
     return {
@@ -231,11 +231,11 @@ const calibratedLensProps = computed(() => {
     refraction: 1.35,
     zoom: 1.08,
     dispersion: 0.025,
-    rimLight: isDarkMode.value ? 0.28 : 0.2,
+    rimLight: isDarkMode.value ? 0.24 : 0.2,
     rimSaturation: 1.15,
     saturation: isDarkMode.value ? 1.14 : 1.08,
-    frost: 0,
-    backgroundOpacity: 0,
+    frost: 6,
+    backgroundOpacity: isDarkMode.value ? 0.36 : 0.24,
   }
 })
 

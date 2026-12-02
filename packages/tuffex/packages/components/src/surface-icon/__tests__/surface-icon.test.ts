@@ -214,8 +214,8 @@ describe('txSurfaceIcon', () => {
     expect(glassSurface.props('zoom')).toBe(1.08)
     expect(glassSurface.props('dispersion')).toBe(0.025)
     expect(glassSurface.props('rimSaturation')).toBe(1.15)
-    expect(glassSurface.props('frost')).toBe(0)
-    expect(glassSurface.props('backgroundOpacity')).toBe(0)
+    expect(glassSurface.props('frost')).toBe(6)
+    expect(glassSurface.props('backgroundOpacity')).toBe(0.24)
     expect(glassSurface.props('rimLight')).toBe(0.2)
     expect(refraction.findComponent(TxTouchSurface).props('disabled')).toBe(false)
 
@@ -224,7 +224,8 @@ describe('txSurfaceIcon', () => {
     await nextTick()
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(refraction.classes()).toContain('is-dark')
-    expect(glassSurface.props('rimLight')).toBe(0.28)
+    expect(glassSurface.props('rimLight')).toBe(0.24)
+    expect(glassSurface.props('backgroundOpacity')).toBe(0.36)
     expect(glassSurface.props('saturation')).toBe(1.14)
 
     // Disabling built-in touch disables TxTouchSurface without changing the active material.
