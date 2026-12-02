@@ -2726,5 +2726,168 @@ describe('useSearch CoreBox reopen behavior', () => {
       expect(hook.res.value.length).toBe(countBeforeLateChunk)
       expect(hook.res.value.some((item) => item.id === 'stale-late-item')).toBe(false)
     })
+
+    it('clears the plugin search query when launching a showInput feature from PluginEntityPanel or plugin entity row', async () => {
+      const hook = useSearch(createBoxOptions(), createClipboardOptions())
+      await flushPromises()
+
+      hook.searchVal.value = 'touch-translation'
+      await nextTick()
+      await flushPromises()
+
+      state.send.mockClear()
+      state.send.mockImplementation(async (event: unknown) => {
+        if (String(event) === 'core-box:item:execute') {
+          return { activeProviders: ['plugin-features:touch-translation'] }
+        }
+        if (String(event).includes('provider')) return []
+        return undefined
+      })
+
+      const runnableFeature = {
+        id: 'touch-translation/translate',
+        kind: 'feature',
+        source: { id: 'plugin-features', type: 'plugin', name: 'Touch Translation' },
+        render: { mode: 'default', basic: { title: 'Translate' } },
+        meta: {
+          pluginName: 'touch-translation',
+          featureId: 'translate',
+          interaction: { type: 'webcontent', allowInput: true, showInput: true },
+          extension: { acceptedInputTypes: ['text'] }
+        }
+      } as TuffItem
+
+      const entity = {
+        id: 'plugin-entity:touch-translation',
+        kind: 'plugin',
+        source: { id: 'plugin-entities', type: 'system' },
+        render: { mode: 'default', basic: { title: 'Touch Translation' } },
+        meta: {
+          extension: {
+            pluginEntity: {
+              name: 'touch-translation',
+              displayName: 'Touch Translation',
+              version: '1.0.0',
+              description: '',
+              dev: false,
+              state: 'enabled',
+              primaryAction: pluginActions.runFeature,
+              features: [{ id: 'translate', name: 'Translate', desc: '', item: runnableFeature }]
+            }
+          }
+        }
+      } as TuffItem
+
+      // Path A: Enter on plugin entity row
+      await hook.handleExecute(entity)
+      await flushPromises()
+      const entityExec = state.send.mock.calls.find(
+        ([event]) => String(event) === 'core-box:item:execute'
+      )
+      expect(
+        (entityExec?.[1] as { searchResult?: TuffSearchResult })?.searchResult?.query.text
+      ).toBe('')
+      expect(hook.searchVal.value).toBe('')
+
+      // Path B: Clicking a feature inside PluginEntityPanel passes clearQuery: true even if searchVal is an arbitrary search string
+      hook.searchVal.value = '翻译'
+      await nextTick()
+      await flushPromises()
+      state.send.mockClear()
+
+      await hook.handleExecute(runnableFeature, { clearQuery: true })
+      await flushPromises()
+      const panelExec = state.send.mock.calls.find(
+        ([event]) => String(event) === 'core-box:item:execute'
+      )
+      expect(
+        (panelExec?.[1] as { searchResult?: TuffSearchResult })?.searchResult?.query.text
+      ).toBe('')
+      expect(hook.searchVal.value).toBe('')
+
+      // Path C: Direct feature execution when searchVal equals the plugin slug strips the plugin slug
+      hook.searchVal.value = 'touch-translation'
+      await nextTick()
+      await flushPromises()
+      state.send.mockClear()
+
+      await hook.handleExecute(runnableFeature)
+      await flushPromises()
+      const slugExec = state.send.mock.calls.find(
+        ([event]) => String(event) === 'core-box:item:execute'
+      )
+      expect((slugExec?.[1] as { searchResult?: TuffSearchResult })?.searchResult?.query.text).toBe(
+        ''
+      )
+      expect(hook.searchVal.value).toBe('')
+    })
+
+    it('sends structuredClone-safe search session payloads when a plugin feature is active (no false Search failed badge)', async () => {
+      const hook = useSearch(createBoxOptions(), createClipboardOptions())
+      await flushPromises()
+
+      state.send.mockImplementation(async (event: unknown) => {
+        if (String(event) === 'core-box:item:execute') {
+          return {
+            activeProviders: [
+              {
+                id: 'plugin-features',
+                name: 'touch-regex-lab',
+                hideResults: false,
+                showInput: true,
+                meta: {
+                  pluginName: 'touch-regex-lab',
+                  featureId: 'regex-lab',
+                  feature: {
+                    id: 'touch-regex-lab/regex-lab',
+                    kind: 'feature',
+                    source: { id: 'plugin-features', type: 'plugin' },
+                    render: { mode: 'default', basic: { title: 'Regex Lab' } },
+                    meta: {
+                      pluginName: 'touch-regex-lab',
+                      featureId: 'regex-lab',
+                      extension: { acceptedInputTypes: ['text'] }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+        if (String(event).includes('provider')) return []
+        return undefined
+      })
+
+      const featureItem = {
+        id: 'touch-regex-lab/regex-lab',
+        kind: 'feature',
+        source: { id: 'plugin-features', type: 'plugin' },
+        render: { mode: 'default', basic: { title: 'Regex Lab' } },
+        meta: {
+          pluginName: 'touch-regex-lab',
+          featureId: 'regex-lab',
+          extension: { acceptedInputTypes: ['text'] }
+        }
+      } as TuffItem
+
+      await hook.handleExecute(featureItem)
+      await flushPromises()
+
+      // Simulate Electron ipcRenderer.send structured-clone enforcement on stream start payloads.
+      // Passing raw Vue reactive proxies (activeActivations.value) throws DataCloneError here.
+      state.searchErrorForRequest = (payload) => {
+        structuredClone(payload)
+        return null
+      }
+
+      hook.searchVal.value = '/(?<user>[a-z]+)/gi :: alice'
+      await nextTick()
+      await flushPromises()
+
+      expect(hook.searchError.value).toBe(false)
+      expect(state.searchRequests.length).toBeGreaterThan(0)
+      const latestPayload = state.searchRequests.at(-1)?.payload
+      expect(() => structuredClone(latestPayload)).not.toThrow()
+    })
   })
 })
