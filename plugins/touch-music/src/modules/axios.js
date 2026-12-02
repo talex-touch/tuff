@@ -1,5 +1,9 @@
 import { usePluginNetwork } from '@talex-touch/utils/plugin/sdk'
+import { defineEvent } from '@talex-touch/utils/transport/event/builder'
 
+const PLUGIN_NAME = 'touch-music'
+const PREFERENCES_GET_SCHEMA_EVENT = defineEvent('plugin').module('preferences').event('get-schema').define()
+const PREFERENCES_OPEN_EVENT = defineEvent('plugin').module('preferences').event('open').define()
 const STORAGE_KEY_API_BASE_URL = 'touch-music.api-base-url'
 const DEFAULT_TIMEOUT_MS = 60_000
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
@@ -77,6 +81,69 @@ export function getMusicApiBaseUrl() {
   return ''
 }
 
+export async function getPreferenceValues() {
+  const hostPrefs = globalThis?.plugin?.preferences || globalThis?.$tuff?.preferences
+  if (hostPrefs) {
+    try {
+      if (typeof hostPrefs.getAll === 'function') {
+        const values = await hostPrefs.getAll()
+        if (values && typeof values === 'object') {
+          return values
+        }
+      }
+      else if (typeof hostPrefs.get === 'function') {
+        const apiBaseUrl = await hostPrefs.get('apiBaseUrl')
+        return apiBaseUrl ? { apiBaseUrl } : {}
+      }
+    }
+    catch {
+      // Fall through to IPC channel check
+    }
+  }
+
+  const channel = typeof window !== 'undefined' ? window.$channel : globalThis?.$channel
+  if (channel && typeof channel.send === 'function') {
+    try {
+      const response = await channel.send(PREFERENCES_GET_SCHEMA_EVENT.toEventName(), { pluginName: PLUGIN_NAME })
+      if (response && typeof response === 'object' && response.settings && typeof response.settings === 'object') {
+        return response.settings
+      }
+    }
+    catch {
+      // Host preferences IPC may not be available in standalone browser preview
+    }
+  }
+
+  return {}
+}
+
+export async function hydrateMusicApiBaseUrlFromPreferences() {
+  const existing = getMusicApiBaseUrl()
+  if (existing) {
+    return existing
+  }
+  const values = await getPreferenceValues()
+  const candidate = typeof values?.apiBaseUrl === 'string' ? values.apiBaseUrl.trim() : ''
+  if (!candidate) {
+    return ''
+  }
+  return setMusicApiBaseUrl(candidate)
+}
+
+export async function openMusicPreferences() {
+  const hostPrefs = globalThis?.plugin?.preferences || globalThis?.$tuff?.preferences
+  if (typeof hostPrefs?.open === 'function') {
+    await hostPrefs.open()
+    return true
+  }
+  const channel = typeof window !== 'undefined' ? window.$channel : globalThis?.$channel
+  if (channel && typeof channel.send === 'function') {
+    await channel.send(PREFERENCES_OPEN_EVENT.toEventName(), { pluginName: PLUGIN_NAME })
+    return true
+  }
+  return false
+}
+
 function getPluginNetwork() {
   if (!cachedClient) {
     try {
@@ -108,7 +175,7 @@ export function buildRequestUrl(pathOrUrl, params, explicitBaseUrl) {
     const base = explicitBaseUrl ? normalizeMusicApiBaseUrl(explicitBaseUrl) : getMusicApiBaseUrl()
     if (!base) {
       const missing = new Error(
-        'Touch Music API base URL is not configured. Configure VITE_TOUCH_MUSIC_API_BASE_URL or call setMusicApiBaseUrl(url).',
+        'Touch Music API base URL is not configured. Configure apiBaseUrl in plugin preferences or call setMusicApiBaseUrl(url).',
       )
       missing.code = 'MUSIC_API_BASE_URL_NOT_CONFIGURED'
       throw missing
@@ -139,6 +206,9 @@ function isNetworkResponse(value) {
 
 async function sendRequest(method, url, config = {}) {
   const client = getPluginNetwork()
+  if (!getMusicApiBaseUrl()) {
+    await hydrateMusicApiBaseUrlFromPreferences()
+  }
   const fullUrl = buildRequestUrl(url, config.params)
 
   const response = await client.request({

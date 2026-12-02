@@ -80,6 +80,7 @@ function createHarness(options = {}) {
             return storageFiles.delete(name)
           },
         },
+    ...(options.preferences ? { preferences: options.preferences } : {}),
     feature: {
       async clearItems() {
         if (options.beforeClear)
@@ -89,6 +90,8 @@ function createHarness(options = {}) {
       async pushItems(items) {
         state.items = items
       },
+      ...(options.showForm ? { showForm: options.showForm } : {}),
+      ...(options.setLayout ? { setLayout: options.setLayout } : {}),
     },
   }
 
@@ -216,6 +219,7 @@ test('exports only canonical lifecycle hooks and uses zero forbidden runtime glo
   assert.deepEqual(Object.keys(harness.module).sort(), [
     'onDestroy',
     'onFeatureTriggered',
+    'onFormSubmit',
     'onItemAction',
   ])
 })
@@ -585,4 +589,104 @@ test('purges vault secret keys when presets are evicted beyond MAX_PRESETS', asy
   assert.equal(harness.storageFiles.get('collections.json').presets.length, 64)
   assert.equal(harness.secretStore.has(evictedKey), false)
   assert.ok(harness.state.secretDeletes.includes(evictedKey))
+})
+
+test('declares preferences & help.md, attaches full untruncated JSON render.detail, and saves secrets via Native Form', async () => {
+  const manifest = JSON.parse(readFileSync(require.resolve('./manifest.json'), 'utf8'))
+  assert.equal(manifest.helpFile, 'help.md')
+  assert.ok(readFileSync(require.resolve('./help.md'), 'utf8').includes('defaultTimeoutMs'))
+  assert.deepEqual(manifest.preferences.map(f => f.key), ['defaultTimeoutMs', 'defaultBaseUrl', 'defaultApiKey'])
+  assert.equal(manifest.preferences.find(f => f.key === 'defaultApiKey').type, 'secret')
+  assert.equal(manifest.preferences.find(f => f.key === 'defaultApiKey').default, undefined)
+
+  const forms = []
+  const largePayload = JSON.stringify({
+    service: 'api-lens-test',
+    items: Array.from({ length: 12 }, (_, idx) => ({ id: idx + 1, label: `entry-${idx + 1}-full-detail-not-truncated` })),
+  })
+  const harness = createHarness({
+    preferences: {
+      async getAll() {
+        return { defaultTimeoutMs: 4500, defaultBaseUrl: 'https://pref.example.com' }
+      },
+      async get(key) {
+        return key === 'defaultApiKey' ? 'pref-secret-key-5566' : undefined
+      },
+    },
+    showForm: async (spec) => {
+      forms.push(spec)
+    },
+    onHttp: async config => ({
+      status: 200,
+      statusText: 'OK',
+      ok: true,
+      url: config.url,
+      headers: {
+        'content-type': 'application/json',
+        'set-cookie': 'session=top-secret-cookie-val; HttpOnly',
+      },
+      data: largePayload,
+    }),
+  })
+
+  // 1. Execute HTTP request -> honors preference timeout & defaultApiKey, attaches FULL formatted JSON in render.detail (no 110-char truncation!)
+  await harness.module.onFeatureTriggered('api-lens', 'GET https://api.example.com/v1/items')
+  const sendItem = findItemByAction(harness.state.items, 'send-request')
+  assert.ok(sendItem.render.detail && sendItem.section)
+  const sendRes = await harness.module.onItemAction(sendItem, { actionId: 'send-request' })
+  assert.equal(sendRes.success, true)
+  assert.equal(harness.state.httpCalls[0].timeoutMs, 4500)
+  assert.equal(harness.state.httpCalls[0].headers.Authorization, 'Bearer pref-secret-key-5566')
+
+  const bodyItem = harness.state.items.find(i => i.id === 'api-lens-live-body')
+  assert.ok(bodyItem)
+  assert.equal(bodyItem.render.detail.code.language, 'json')
+  assert.ok(bodyItem.render.detail.code.content.length > 300, 'full JSON should NOT be truncated to 110 chars')
+  assert.match(bodyItem.render.detail.code.content, /entry-12-full-detail-not-truncated/)
+  assert.equal(JSON.stringify(bodyItem.render.detail).includes('top-secret-cookie-val'), false, 'response set-cookie must be redacted in detail metadata')
+  assert.ok(bodyItem.render.detail.metadata.some(m => m.label === 'Status' && m.value.includes('200')))
+  assert.ok(bodyItem.render.detail.metadata.some(m => m.label === 'Latency'))
+
+  // 2. Open Native Form via home action -> contains masked type:'secret' bearerToken field
+  await harness.module.onFeatureTriggered('api-lens', '')
+  const newPresetItem = findItemByAction(harness.state.items, 'open-save-form')
+  assert.ok(newPresetItem)
+  const openRes = await harness.module.onItemAction(newPresetItem, { actionId: 'open-save-form' })
+  assert.equal(openRes.success, true)
+  assert.equal(forms.length, 1)
+  assert.equal(forms[0].id, 'api-lens-save-preset')
+  const tokenField = forms[0].fields.find(f => f.key === 'bearerToken')
+  assert.equal(tokenField.type, 'secret')
+  assert.equal(tokenField.default, undefined)
+
+  // 3. Submit Native Form -> stores Bearer token EXCLUSIVELY in secret store, redacted in collections.json
+  const formToken = 'masked-form-bearer-9911'
+  const submitRes = await harness.module.onFormSubmit('api-lens-save-preset', {
+    name: 'prod-health',
+    method: 'POST',
+    url: '/v1/health',
+    bearerToken: formToken,
+    headers: 'X-Env: prod',
+    body: '{"ping":true}',
+  })
+  assert.equal(submitRes.ok, true)
+  assert.equal(submitRes.success, true)
+  assert.equal(forms.at(-1), null)
+  assert.equal(JSON.stringify(harness.storageFiles.get('collections.json')).includes(formToken), false)
+  assert.equal(JSON.stringify(harness.state.logs).includes(formToken), false)
+  assert.equal(harness.secretStore.size, 1)
+  const savedPreset = harness.storageFiles.get('collections.json').presets[0]
+  assert.equal(savedPreset.url, 'https://pref.example.com/v1/health')
+  assert.ok(savedPreset.secretHeaderNames.includes('Authorization'))
+
+  // 4. Fail-closed onFormSubmit when secret.set throws
+  const failHarness = createHarness({ failSecretSet: true })
+  const failRes = await failHarness.module.onFormSubmit('api-lens-save-preset', {
+    name: 'broken-secret',
+    method: 'GET',
+    url: 'https://api.example.com/secure',
+    bearerToken: 'should-not-persist',
+  })
+  assert.equal(failRes.ok, false)
+  assert.equal(failHarness.storageFiles.has('collections.json'), false)
 })

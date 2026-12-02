@@ -50,7 +50,7 @@ function loadPlugin(options = {}) {
     logs: [],
   }
   globalThis.plugin = {
-    storage: {
+    storage: options.storage || {
       async getFile(name) {
         return state.files.get(name) ?? null
       },
@@ -462,4 +462,33 @@ test('preserves literal $ replacement patterns in {{clipboard}} and filters quot
   assert.equal(publishedPayloads.length, 1)
   assert.deepEqual(publishedPayloads[0].payload.pack.snippets.map(s => s.id), ['tmpl'])
   assert.equal(publishedPayloads[0].payload.pack.skippedSensitiveCount, 10)
+})
+
+test('handles storage.plugin permission denial without crashing onInit and renders guidance item in onFeatureTriggered', async () => {
+  const deniedStorage = {
+    async getFile() {
+      throw Object.assign(new Error('Permission denied: storage.plugin'), {
+        code: 'PLUGIN_HOST_CAPABILITY_PERMISSION_DENIED',
+      })
+    },
+    async setFile() {
+      throw Object.assign(new Error('Permission denied: storage.plugin'), {
+        code: 'PLUGIN_HOST_CAPABILITY_PERMISSION_DENIED',
+      })
+    },
+  }
+  const { plugin, state } = loadPlugin({ storage: deniedStorage })
+
+  await assert.doesNotReject(async () => {
+    await plugin.onInit()
+  })
+
+  for (const featureId of ['snippets-search', 'snippets-manage', 'snippets-save']) {
+    const ok = await plugin.onFeatureTriggered(featureId, { text: 'hello' })
+    assert.equal(ok, true)
+    assert.equal(state.items.length, 1)
+    assert.match(state.items[0].title, /storage\.plugin/)
+    assert.match(state.items[0].subtitle, /权限/)
+    assert.equal(state.items[0].meta.defaultAction, 'none')
+  }
 })

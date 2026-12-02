@@ -147,5 +147,71 @@
         }
       ]
     }
+  ],
+  "helpFile": "help.md",
+  "preferences": [
+    {
+      "key": "workMinutes",
+      "type": "number",
+      "title": {
+        "default": "Focus Duration (minutes)",
+        "locales": {
+          "zh-CN": "默认专注时长（分钟）",
+          "en-US": "Focus Duration (minutes)"
+        }
+      },
+      "description": {
+        "default": "Default duration for the primary Pomodoro focus session (1–180 minutes)",
+        "locales": {
+          "zh-CN": "主番茄钟默认专注分钟数（1–180 分钟）",
+          "en-US": "Default duration for the primary Pomodoro focus session (1–180 minutes)"
+        }
+      },
+      "default": 25,
+      "min": 1,
+      "max": 180,
+      "step": 1
+    },
+    {
+      "key": "breakMinutes",
+      "type": "number",
+      "title": {
+        "default": "Break Duration (minutes)",
+        "locales": {
+          "zh-CN": "默认微休息时长（分钟）",
+          "en-US": "Break Duration (minutes)"
+        }
+      },
+      "description": {
+        "default": "Default restorative break length paired with each focus session (1–60 minutes)",
+        "locales": {
+          "zh-CN": "每轮专注后自动衔接的休息时长（1–60 分钟）",
+          "en-US": "Default restorative break length paired with each focus session (1–60 minutes)"
+        }
+      },
+      "default": 5,
+      "min": 1,
+      "max": 60,
+      "step": 1
+    },
+    {
+      "key": "enableNotification",
+      "type": "boolean",
+      "title": {
+        "default": "Completion Notifications",
+        "locales": {
+          "zh-CN": "计时完成系统通知",
+          "en-US": "Completion Notifications"
+        }
+      },
+      "label": {
+        "default": "Send a desktop alert when a focus session or break finishes",
+        "locales": {
+          "zh-CN": "专注或休息计时结束时发送系统桌面通知",
+          "en-US": "Send a desktop alert when a focus session or break finishes"
+        }
+      },
+      "default": true
+    }
   ]
 }

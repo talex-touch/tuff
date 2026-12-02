@@ -461,13 +461,37 @@ async function installCloudPackage(packageId) {
   return response
 }
 
+function buildStorageErrorGuidanceItem(featureId, error) {
+  const code = error && typeof error === 'object' && typeof error.code === 'string' ? error.code : ''
+  const isPermissionError
+    = code === 'PLUGIN_HOST_CAPABILITY_PERMISSION_DENIED'
+      || code === 'PLUGIN_HOST_CAPABILITY_PERMISSION_UNAVAILABLE'
+      || code === 'PLUGIN_HOST_PERMISSION_REQUEST_FAILED'
+  return buildItem({
+    id: `${featureId}-storage-guidance`,
+    featureId,
+    title: isPermissionError ? '缺少插件存储权限 (storage.plugin)' : '片段存储暂不可用',
+    subtitle: isPermissionError
+      ? '请在插件详情 → 权限设置中授予 storage.plugin 权限后再读取或保存片段'
+      : '读取或初始化片段存储失败，请检查插件权限后重试',
+    defaultAction: 'none',
+  })
+}
+
 const pluginLifecycle = {
   async onInit() {
-    await ensureStore()
+    try {
+      await ensureStore()
+    }
+    catch {
+      logger?.warn?.('[touch-snippets] Failed to initialize snippet store during onInit')
+    }
   },
 
   async onFeatureTriggered(featureId, query) {
     pendingCloudPublishToken = null
+    if (featureId !== 'snippets-manage' && featureId !== 'snippets-save' && featureId !== 'snippets-search')
+      return false
     try {
       await ensureStore()
       const text = getQueryText(query)
@@ -477,13 +501,17 @@ const pluginLifecycle = {
         await showSave(featureId, text)
       else if (featureId === 'snippets-search')
         await showSearch(featureId, text)
-      else
-        return false
       return true
     }
-    catch {
+    catch (error) {
       logger?.error?.('[touch-snippets] Failed to publish feature items')
-      return false
+      try {
+        await replaceItems([buildStorageErrorGuidanceItem(featureId, error)])
+        return true
+      }
+      catch {
+        return false
+      }
     }
   },
 

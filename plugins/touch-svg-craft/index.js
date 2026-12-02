@@ -1268,24 +1268,85 @@ function scoreIcon(icon, term, categoryFilter) {
   return 0
 }
 
-function buildInfoItem({ id, featureId, title, subtitle }) {
+const GRID_LAYOUT = { mode: 'grid', columns: 5, aspectRatio: '1:1', showDetail: true }
+const LIST_LAYOUT = { mode: 'list', showDetail: true }
+
+function isSafeInlineSvgIcon(svgString) {
+  if (typeof svgString !== 'string' || !svgString.trim())
+    return false
+  if (utf8ByteLength(svgString) > 16 * 1024)
+    return false
+  if (/<(?:text|tspan|style|script|foreignObject|iframe|image|use|a|switch|animate|set)\b/i.test(svgString))
+    return false
+  if (/\b(?:style|class|href|xlink:href|on[a-z]+)\s*=/i.test(svgString))
+    return false
+  return /^<svg\b[\s\S]*<\/svg>$/i.test(svgString.trim())
+}
+
+function makeSvgIcon(svgString) {
+  if (isSafeInlineSvgIcon(svgString)) {
+    return { type: 'svg', value: svgString }
+  }
+  return ICON
+}
+
+function attachDeclarativeProps(item, { detail, section } = {}) {
+  if (!item || typeof item !== 'object')
+    return item
+  if (!detail && !section)
+    return item
+  const baseRender = item.render && typeof item.render === 'object'
+    ? { ...item.render }
+    : {
+        mode: 'default',
+        basic: {
+          title: item.title || '',
+          ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
+          ...(item.icon !== undefined ? { icon: item.icon } : {}),
+        },
+      }
+  if (detail)
+    baseRender.detail = detail
+  if (section)
+    baseRender.section = section
+  return {
+    ...item,
+    render: baseRender,
+    ...(section ? { section } : {}),
+  }
+}
+
+function extractSvgDimensions(svgString) {
+  const widthMatch = /\bwidth\s*=\s*"([^"]+)"/i.exec(svgString)
+  const heightMatch = /\bheight\s*=\s*"([^"]+)"/i.exec(svgString)
+  const vbMatch = /\bviewBox\s*=\s*"([^"]+)"/i.exec(svgString)
+  const dims = widthMatch && heightMatch
+    ? `${widthMatch[1]}×${heightMatch[1]}`
+    : vbMatch
+      ? vbMatch[1]
+      : '24×24'
+  return { dims, viewBox: vbMatch ? vbMatch[1] : '0 0 24 24' }
+}
+
+function buildInfoItem({ id, featureId, title, subtitle, icon = ICON, detail, section }) {
   const Builder = getBuilder()
-  return new Builder(id)
+  const built = new Builder(id)
     .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
     .setTitle(title)
     .setSubtitle(subtitle)
-    .setIcon(ICON)
+    .setIcon(icon)
     .setMeta({ pluginName: PLUGIN_NAME, featureId })
     .build()
+  return attachDeclarativeProps(built, { detail, section })
 }
 
-function buildActionItem({ id, featureId, title, subtitle, actions }) {
+function buildActionItem({ id, featureId, title, subtitle, actions, icon = ICON, detail, section }) {
   const Builder = getBuilder()
   const builder = new Builder(id)
     .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
     .setTitle(title)
     .setSubtitle(subtitle)
-    .setIcon(ICON)
+    .setIcon(icon)
     .setMeta({
       pluginName: PLUGIN_NAME,
       featureId,
@@ -1295,18 +1356,30 @@ function buildActionItem({ id, featureId, title, subtitle, actions }) {
   for (const action of actions) {
     builder.createAndAddAction(action.id, 'plugin', action.title, action.payload)
   }
-  return builder.build()
+  return attachDeclarativeProps(builder.build(), { detail, section })
 }
 
-function buildConverterItems(featureId, svgString, componentName, stats = null) {
+function buildConverterItems(featureId, svgString, componentName, stats = null, category = 'custom') {
   const vueSfc = svgToVueSfc(svgString, componentName)
   const reactJsx = svgToReactJsx(svgString, componentName)
   const cssDataUri = svgToCssDataUri(svgString)
   const base64Url = svgToBase64DataUrl(svgString)
+  const bytes = utf8ByteLength(svgString)
+  const { dims, viewBox } = extractSvgDimensions(svgString)
+  const previewIcon = makeSvgIcon(svgString)
+  const safeDetailSvg = isSafeInlineSvgIcon(svgString) ? svgString : undefined
+  const formatSection = { id: 'svg-formats', title: 'SVG 优化与多框架导出' }
 
   const savingsLabel = stats
     ? `${stats.beforeBytes} B → ${stats.afterBytes} B (-${stats.savedPercent}%)`
-    : `${utf8ByteLength(svgString)} B`
+    : `${bytes} B`
+
+  const baseMeta = [
+    { label: 'Dimensions', value: dims, copyable: true },
+    { label: 'ViewBox', value: viewBox, copyable: true },
+    { label: 'Size', value: savingsLabel, copyable: true },
+    { label: 'Category', value: category.toUpperCase() },
+  ]
 
   return [
     buildActionItem({
@@ -1314,6 +1387,15 @@ function buildConverterItems(featureId, svgString, componentName, stats = null) 
       featureId,
       title: `Optimized Raw SVG (${savingsLabel})`,
       subtitle: svgString.slice(0, 96),
+      icon: previewIcon,
+      section: formatSection,
+      detail: {
+        title: `${toPascalCase(componentName)} · Raw SVG`,
+        subtitle: `${dims} · ${savingsLabel}`,
+        ...(safeDetailSvg ? { svg: safeDetailSvg } : {}),
+        metadata: baseMeta,
+        code: { content: svgString, language: 'html' },
+      },
       actions: [
         { id: 'copy-svg', title: '复制 Raw SVG', payload: { text: svgString } },
         { id: 'copy-vue', title: '复制 Vue 3 SFC', payload: { text: vueSfc } },
@@ -1327,6 +1409,15 @@ function buildConverterItems(featureId, svgString, componentName, stats = null) 
       featureId,
       title: `Vue 3 SFC (<${toPascalCase(componentName)} />)`,
       subtitle: '<script setup lang="ts"> + <template> 单文件组件',
+      icon: previewIcon,
+      section: formatSection,
+      detail: {
+        title: `Vue 3 SFC · <${toPascalCase(componentName)} />`,
+        subtitle: `${dims} · ${bytes} B SVG`,
+        ...(safeDetailSvg ? { svg: safeDetailSvg } : {}),
+        metadata: baseMeta,
+        code: { content: vueSfc, language: 'html' },
+      },
       actions: [
         { id: 'copy-vue', title: '复制 Vue 3 SFC', payload: { text: vueSfc } },
       ],
@@ -1336,6 +1427,15 @@ function buildConverterItems(featureId, svgString, componentName, stats = null) 
       featureId,
       title: `React JSX (export function ${toPascalCase(componentName)})`,
       subtitle: '自动转换 camelCase 属性 (strokeWidth/fillRule/className) + {...props}',
+      icon: previewIcon,
+      section: formatSection,
+      detail: {
+        title: `React JSX · ${toPascalCase(componentName)}`,
+        subtitle: `${dims} · ${bytes} B SVG`,
+        ...(safeDetailSvg ? { svg: safeDetailSvg } : {}),
+        metadata: baseMeta,
+        code: { content: reactJsx, language: 'tsx' },
+      },
       actions: [
         { id: 'copy-jsx', title: '复制 React JSX', payload: { text: reactJsx } },
       ],
@@ -1345,6 +1445,15 @@ function buildConverterItems(featureId, svgString, componentName, stats = null) 
       featureId,
       title: 'CSS Data URI (url("data:image/svg+xml,..."))',
       subtitle: cssDataUri.slice(0, 92),
+      icon: previewIcon,
+      section: formatSection,
+      detail: {
+        title: 'CSS Data URI',
+        subtitle: `${utf8ByteLength(cssDataUri)} B URL-encoded`,
+        ...(safeDetailSvg ? { svg: safeDetailSvg } : {}),
+        metadata: baseMeta,
+        code: { content: `background-image: ${cssDataUri};`, language: 'css' },
+      },
       actions: [
         { id: 'copy-data-uri', title: '复制 CSS Data URI', payload: { text: cssDataUri } },
         { id: 'copy-css-bg', title: '复制 background-image 声明', payload: { text: `background-image: ${cssDataUri};` } },
@@ -1355,6 +1464,15 @@ function buildConverterItems(featureId, svgString, componentName, stats = null) 
       featureId,
       title: `Base64 Data URL (${utf8ByteLength(base64Url)} B)`,
       subtitle: base64Url.slice(0, 92),
+      icon: previewIcon,
+      section: formatSection,
+      detail: {
+        title: 'Base64 Data URL',
+        subtitle: `${utf8ByteLength(base64Url)} B base64`,
+        ...(safeDetailSvg ? { svg: safeDetailSvg } : {}),
+        metadata: baseMeta,
+        code: { content: `<img src="${base64Url}" alt="${componentName}" />`, language: 'html' },
+      },
       actions: [
         { id: 'copy-base64', title: '复制 Base64 Data URL', payload: { text: base64Url } },
         { id: 'copy-img-tag', title: '复制 <img> 标签', payload: { text: `<img src="${base64Url}" alt="${componentName}" />` } },
@@ -1363,19 +1481,35 @@ function buildConverterItems(featureId, svgString, componentName, stats = null) 
   ]
 }
 
-function buildIconBrowserItem(featureId, icon, options) {
+function buildIconBrowserItem(featureId, icon, options, sectionOverride = null) {
   const svg = renderCatalogIconSvg(icon, options)
   const componentName = `${icon.name}-icon`
   const vueSfc = svgToVueSfc(svg, componentName)
   const reactJsx = svgToReactJsx(svg, componentName)
   const cssDataUri = svgToCssDataUri(svg)
   const base64Url = svgToBase64DataUrl(svg)
+  const bytes = utf8ByteLength(svg)
 
   return buildActionItem({
     id: `${featureId}-icon-${icon.name}`,
     featureId,
     title: `${icon.name}  [${icon.category.toUpperCase()}]`,
     subtitle: `${options.size}×${options.size} · ${options.color} · ${icon.tags.slice(0, 5).join(', ')}`,
+    icon: { type: 'svg', value: svg },
+    section: sectionOverride || { id: `cat-${icon.category}`, title: `分类 · ${icon.category.toUpperCase()}` },
+    detail: {
+      title: `${icon.name} (${icon.category.toUpperCase()})`,
+      subtitle: icon.tags.join(' · '),
+      svg,
+      metadata: [
+        { label: 'Name', value: icon.name, copyable: true },
+        { label: 'Dimensions', value: `${options.size}×${options.size}`, copyable: true },
+        { label: 'Bytes', value: `${bytes} B`, copyable: true },
+        { label: 'Category', value: icon.category.toUpperCase() },
+        { label: 'Stroke', value: options.color, copyable: true },
+      ],
+      code: { content: vueSfc, language: 'html' },
+    },
     actions: [
       { id: 'copy-svg', title: '复制 Raw SVG', payload: { text: svg } },
       { id: 'copy-vue', title: '复制 Vue 3 SFC', payload: { text: vueSfc } },
@@ -1386,13 +1520,16 @@ function buildIconBrowserItem(featureId, icon, options) {
   })
 }
 
-function buildResultItems(featureId, query) {
+function buildResultPlan(featureId, query) {
   const { rest } = stripCommandPrefix(getQueryText(query))
 
   // 1. Raw SVG pasted -> optimize, normalize, and convert into all 5 output formats
   if (rest && isRawSvgInput(rest)) {
     const optimized = optimizeSvg(rest)
-    return buildConverterItems(featureId, optimized.svg, 'OptimizedIcon', optimized)
+    return {
+      items: buildConverterItems(featureId, optimized.svg, 'OptimizedIcon', optimized, 'optimized'),
+      layout: LIST_LAYOUT,
+    }
   }
 
   // 2. Icon browser search & category browse
@@ -1403,41 +1540,50 @@ function buildResultItems(featureId, query) {
     .sort((a, b) => b.score - a.score || a.index - b.index)
 
   if (!ranked.length) {
-    return [
-      buildInfoItem({
-        id: `${featureId}-empty`,
-        featureId,
-        title: '未找到匹配的矢量图标',
-        subtitle: `支持分类 ${CATEGORIES.join(' / ')}、中英文关键词，或直接粘贴 <svg>...</svg> 进行压缩与转换`,
-      }),
-    ]
+    return {
+      items: [
+        buildInfoItem({
+          id: `${featureId}-empty`,
+          featureId,
+          title: '未找到匹配的矢量图标',
+          subtitle: `支持分类 ${CATEGORIES.join(' / ')}、中英文关键词，或直接粘贴 <svg>...</svg> 进行压缩与转换`,
+          section: { id: 'svg-empty', title: '搜索提示' },
+        }),
+      ],
+      layout: LIST_LAYOUT,
+    }
   }
 
   // Exact single icon hit -> expand all 5 format cards directly for instant one-click copy
   if (options.term && ranked[0].icon.name === options.term.toLowerCase()) {
     const exact = ranked[0].icon
     const svg = renderCatalogIconSvg(exact, options)
-    const expanded = buildConverterItems(featureId, svg, `${exact.name}-icon`)
-    const related = ranked.slice(1, 5).map(entry => buildIconBrowserItem(featureId, entry.icon, options))
-    return [...expanded, ...related]
+    const expanded = buildConverterItems(featureId, svg, `${exact.name}-icon`, null, exact.category)
+    const relatedSection = { id: 'svg-related', title: '相关矢量图标' }
+    const related = ranked.slice(1, 5).map(entry => buildIconBrowserItem(featureId, entry.icon, options, relatedSection))
+    return {
+      items: [...expanded, ...related],
+      layout: LIST_LAYOUT,
+    }
   }
 
-  const items = []
-  if (!rest) {
-    const counts = CATEGORIES.map(cat => `${cat.toUpperCase()}:${ICON_CATALOG.filter(i => i.category === cat).length}`).join(' · ')
-    items.push(buildInfoItem({
-      id: `${featureId}-summary`,
-      featureId,
-      title: `内置 ${ICON_CATALOG.length} 枚矢量图标 · 粘贴 <svg> 可直接压缩转换`,
-      subtitle: `${counts} · 示例: svg search 32 #3b82f6`,
-    }))
-  }
+  const counts = CATEGORIES.map(cat => `${cat.toUpperCase()}:${ICON_CATALOG.filter(i => i.category === cat).length}`).join(' · ')
+  const browseSection = !rest
+    ? {
+        id: 'svg-catalog',
+        title: `内置 ${ICON_CATALOG.length} 枚矢量图标 · 粘贴 <svg> 可直接压缩转换 (${counts})`,
+      }
+    : null
 
-  const limit = options.term || options.categoryFilter ? 32 : 24
-  for (const entry of ranked.slice(0, limit)) {
-    items.push(buildIconBrowserItem(featureId, entry.icon, options))
+  const limit = options.term || options.categoryFilter ? 32 : 25
+  const items = ranked
+    .slice(0, limit)
+    .map(entry => buildIconBrowserItem(featureId, entry.icon, options, browseSection))
+
+  return {
+    items,
+    layout: GRID_LAYOUT,
   }
-  return items
 }
 
 function blocked(reason, message, status = 'blocked') {
@@ -1523,7 +1669,7 @@ async function writeClipboardText(text) {
   }
 }
 
-async function publishItems(items, generation) {
+async function publishItems(items, generation, layout = LIST_LAYOUT) {
   const feature = getPlugin()?.feature
   if (!feature || destroyed || generation !== triggerGeneration) {
     return false
@@ -1531,6 +1677,12 @@ async function publishItems(items, generation) {
   await feature.clearItems()
   if (destroyed || generation !== triggerGeneration) {
     return false
+  }
+  if (layout && typeof feature.setLayout === 'function') {
+    await feature.setLayout(layout)
+    if (destroyed || generation !== triggerGeneration) {
+      return false
+    }
   }
   await feature.pushItems(items)
   return !destroyed && generation === triggerGeneration
@@ -1545,8 +1697,8 @@ const pluginLifecycle = {
     destroyed = false
     const generation = ++triggerGeneration
     try {
-      const items = buildResultItems(featureId, query)
-      return await publishItems(items, generation)
+      const plan = buildResultPlan(featureId, query)
+      return await publishItems(plan.items, generation, plan.layout)
     }
     catch {
       getLogger()?.error?.('[touch-svg-craft] feature execution failed')
