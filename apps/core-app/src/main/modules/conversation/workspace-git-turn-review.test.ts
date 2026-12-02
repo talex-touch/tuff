@@ -28,11 +28,25 @@ import {
 
 const execFileAsync = promisify(execFile)
 
+const GIT_OVERRIDE_KEYS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_PREFIX'
+] as const
+
 async function git(cwd: string, args: string[]): Promise<string> {
+  const cleanEnv: NodeJS.ProcessEnv = { ...process.env }
+  for (const key of GIT_OVERRIDE_KEYS) {
+    delete cleanEnv[key]
+  }
   const { stdout } = await execFileAsync('git', args, {
     cwd,
     env: {
-      ...process.env,
+      ...cleanEnv,
       LC_ALL: 'C',
       GIT_AUTHOR_NAME: 'Test Author',
       GIT_AUTHOR_EMAIL: 'test@example.com',
@@ -374,5 +388,85 @@ describe('workspace-git-turn-review', () => {
     })
     expect(deniedDir.ok).toBe(false)
     expect(deniedDir.code).toBe('GIT_UNTRACKED_DIR_REFUSED')
+  }, 20_000)
+
+  it('preserves executable mode, rejects stale snapshotId, restores pre-turn staged index, and blocks checkout on unretained dirty binaries', async () => {
+    const repo = await makeTempDir('tuff-turn-edge-repo-')
+    await initRepo(repo)
+
+    const scriptPath = path.join(repo, 'run.sh')
+    const binPath = path.join(repo, 'blob.bin')
+    const stagedPath = path.join(repo, 'staged.ts')
+    await fs.writeFile(scriptPath, '#!/bin/sh\necho v1\n', { mode: 0o755 })
+    await fs.writeFile(binPath, Buffer.from([0x00, 0x01, 0x02]))
+    await fs.writeFile(stagedPath, 'export const v = 1\n', 'utf8')
+    await git(repo, ['add', '-A'])
+    await git(repo, ['commit', '-m', 'Initial'])
+
+    // Pre-turn: executable script edited, binary edited, staged.ts staged as B with worktree C
+    await fs.writeFile(scriptPath, '#!/bin/sh\necho wip\n', 'utf8')
+    await fs.chmod(scriptPath, 0o755)
+    await fs.writeFile(binPath, Buffer.from([0x00, 0x99, 0x88]))
+    await fs.writeFile(stagedPath, 'export const v = 2 // staged B\n', 'utf8')
+    await git(repo, ['add', 'staged.ts'])
+    await fs.writeFile(stagedPath, 'export const v = 3 // worktree C\n', 'utf8')
+
+    const captured = await captureWorkspaceGitTurnSnapshot({ cwd: repo, turnId: 'edge' })
+    expect(captured.ok).toBe(true)
+    const snapshotId = captured.snapshot!.id
+
+    // Turn edits all three and stages D on staged.ts
+    await fs.writeFile(scriptPath, '#!/bin/sh\necho turn\n', 'utf8')
+    await fs.writeFile(binPath, Buffer.from([0x00, 0xaa, 0xbb]))
+    await fs.writeFile(stagedPath, 'export const v = 4 // turn D\n', 'utf8')
+    await git(repo, ['add', 'staged.ts'])
+
+    const diff = await diffWorkspaceGitTurnSnapshot({ cwd: repo, snapshotId })
+    expect(diff.ok).toBe(true)
+    const diffByPath = new Map(diff.files.map((item) => [item.path, item]))
+    expect(diffByPath.get('blob.bin')?.revertStrategy).toBe('unavailable')
+    expect(diffByPath.get('staged.ts')?.changedInTurn).toBe(true)
+
+    // 1. Dirty tracked binary without retained bytes must refuse git-checkout
+    const deniedBin = await revertWorkspaceGitTurnFile({
+      cwd: repo,
+      path: 'blob.bin',
+      snapshotId
+    })
+    expect(deniedBin.ok).toBe(false)
+    expect(await fs.readFile(binPath)).toEqual(Buffer.from([0x00, 0xaa, 0xbb]))
+
+    // 2. Restoring executable script preserves executable bit
+    const restoredScript = await revertWorkspaceGitTurnFile({
+      cwd: repo,
+      path: 'run.sh',
+      snapshotId
+    })
+    expect(restoredScript.ok).toBe(true)
+    expect(await fs.readFile(scriptPath, 'utf8')).toBe('#!/bin/sh\necho wip\n')
+    if (process.platform !== 'win32') {
+      const stat = await fs.stat(scriptPath)
+      expect(stat.mode & 0o100).toBe(0o100)
+    }
+
+    // 3. Restoring pre-turn staged file restores BOTH worktree C and staged index B (not D!)
+    const restoredStaged = await revertWorkspaceGitTurnFile({
+      cwd: repo,
+      path: 'staged.ts',
+      snapshotId
+    })
+    expect(restoredStaged.ok).toBe(true)
+    expect(await fs.readFile(stagedPath, 'utf8')).toBe('export const v = 3 // worktree C\n')
+    const stagedBlob = await git(repo, ['show', ':staged.ts'])
+    expect(stagedBlob).toBe('export const v = 2 // staged B\n')
+
+    // 4. Stale / unknown explicit snapshotId is rejected instead of falling back to git checkout
+    const staleRes = await revertWorkspaceGitTurnFile({
+      cwd: repo,
+      path: 'run.sh',
+      snapshotId: 'turn-evicted-999'
+    })
+    expect(staleRes.ok).toBe(false)
+    expect(staleRes.error).toContain('baseline snapshot')
   }, 20_000)
 })

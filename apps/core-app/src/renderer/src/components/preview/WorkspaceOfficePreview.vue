@@ -62,6 +62,8 @@ const labels = computed(() =>
         hideNotes: '隐藏备注',
         showNotes: '查看备注',
         truncatedDoc: '文档内容较长，仅展示前段内容',
+        truncatedTable: '表格超出预览行列上限，已截断部分单元格',
+        truncatedSheetText: '单元格文本总量超出预览上限，已截断部分文本',
         truncatedSlides: (shown: number, total: number) => `仅展示前 ${shown} 页（共 ${total} 页）`,
         truncatedSheets: (shown: number, total: number) =>
           `仅展示前 ${shown} 个工作表（共 ${total} 个）`,
@@ -110,6 +112,8 @@ const labels = computed(() =>
         hideNotes: 'Hide notes',
         showNotes: 'Notes',
         truncatedDoc: 'Long document — showing leading sections only',
+        truncatedTable: 'Table exceeds preview bounds — some rows or columns omitted',
+        truncatedSheetText: 'Sheet text exceeds preview budget — some cell text truncated',
         truncatedSlides: (shown: number, total: number) =>
           `Showing first ${shown} of ${total} slides`,
         truncatedSheets: (shown: number, total: number) =>
@@ -427,6 +431,13 @@ const fallbackHint = computed(() => {
                   </tr>
                 </tbody>
               </table>
+              <p
+                v-if="block.truncatedRows || block.truncatedCols"
+                class="WorkspaceOfficePreview-WarnBadge"
+                data-testid="office-docx-table-truncated"
+              >
+                {{ labels.truncatedTable }}
+              </p>
             </div>
           </template>
         </article>
@@ -489,6 +500,13 @@ const fallbackHint = computed(() => {
                 activeSheet.totalCols
               )
             }}
+          </span>
+          <span
+            v-if="activeSheet?.truncatedText"
+            class="WorkspaceOfficePreview-WarnBadge"
+            data-testid="office-xlsx-text-truncated"
+          >
+            {{ labels.truncatedSheetText }}
           </span>
         </div>
       </header>

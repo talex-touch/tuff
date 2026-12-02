@@ -1629,6 +1629,8 @@ async function handleAskElement(payload: TdsCanvasAskElementPayload): Promise<vo
   })
 }
 
+const flushingDeferredNoteIds = new Set<string>()
+
 async function consumeDeferredNotes(options?: {
   artboardId?: string
   noteIds?: readonly string[]
@@ -1643,9 +1645,10 @@ async function consumeDeferredNotes(options?: {
     return { flushed: false, reason: 'agent-busy', prompt: '', noteIds: [], notes: [] }
   }
 
-  const candidateQueue = options?.noteIds
+  const baseQueue = options?.noteIds
     ? deferredNotes.value.filter((item) => options.noteIds!.includes(item.id))
     : deferredNotes.value
+  const candidateQueue = baseQueue.filter((item) => !flushingDeferredNoteIds.has(item.id))
 
   const consumed = consumeDeferredNotesQueue(candidateQueue, frames.value, {
     agentBusy: false,
@@ -1663,36 +1666,46 @@ async function consumeDeferredNotes(options?: {
 
   const generation = hydrateGeneration
   const { payload } = consumed
-  const artboardIds = Array.from(new Set(payload.notes.map((item) => item.artboardId)))
-  const singleFrame =
-    artboardIds.length === 1 ? frames.value.find((item) => item.id === artboardIds[0]) : undefined
-  const selectedText = payload.notes
-    .map((item) => `<${item.tagName}> ${item.selector}: ${item.prompt}`)
-    .join('\n')
+  for (const id of payload.noteIds) {
+    flushingDeferredNoteIds.add(id)
+  }
 
-  const accepted = await dispatchAiAction({
-    filePath: singleFrame?.sourceRef || `canvas://${singleFrame?.id || canvasSessionKey.value}`,
-    displayPath: singleFrame?.title || t('home.sidePanel.canvas'),
-    selectedText: selectedText || payload.prompt,
-    prompt: payload.prompt
-  })
+  try {
+    const artboardIds = Array.from(new Set(payload.notes.map((item) => item.artboardId)))
+    const singleFrame =
+      artboardIds.length === 1 ? frames.value.find((item) => item.id === artboardIds[0]) : undefined
+    const selectedText = payload.notes
+      .map((item) => `<${item.tagName}> ${item.selector}: ${item.prompt}`)
+      .join('\n')
 
-  if (accepted && generation === hydrateGeneration && remoteSessionStatus.value === 'ready') {
-    deferredNotes.value = removeDeferredNotesByIds(deferredNotes.value, payload.noteIds)
+    const accepted = await dispatchAiAction({
+      filePath: singleFrame?.sourceRef || `canvas://${singleFrame?.id || canvasSessionKey.value}`,
+      displayPath: singleFrame?.title || t('home.sidePanel.canvas'),
+      selectedText: selectedText || payload.prompt,
+      prompt: payload.prompt
+    })
+
+    if (accepted && generation === hydrateGeneration && remoteSessionStatus.value === 'ready') {
+      deferredNotes.value = removeDeferredNotesByIds(deferredNotes.value, payload.noteIds)
+      return {
+        flushed: true,
+        prompt: payload.prompt,
+        noteIds: payload.noteIds,
+        notes: payload.notes
+      }
+    }
+
     return {
-      flushed: true,
+      flushed: false,
+      reason: 'rejected',
       prompt: payload.prompt,
       noteIds: payload.noteIds,
       notes: payload.notes
     }
-  }
-
-  return {
-    flushed: false,
-    reason: 'rejected',
-    prompt: payload.prompt,
-    noteIds: payload.noteIds,
-    notes: payload.notes
+  } finally {
+    for (const id of payload.noteIds) {
+      flushingDeferredNoteIds.delete(id)
+    }
   }
 }
 
@@ -1714,12 +1727,23 @@ watch(
     ) {
       const formatted = formatDeferredNotesForAiPrompt(deferredNotes.value, frames.value)
       if (formatted.noteIds.length > 0) {
+        const readyGeneration = hydrateGeneration
+        const readyNoteIds = [...formatted.noteIds]
         emit('deferred-notes-ready', {
           ...formatted,
-          consume: () => consumeDeferredNotes()
+          consume: () =>
+            hydrateGeneration === readyGeneration
+              ? consumeDeferredNotes({ noteIds: readyNoteIds })
+              : Promise.resolve({
+                  flushed: false,
+                  reason: 'not-ready',
+                  prompt: '',
+                  noteIds: [],
+                  notes: []
+                })
         })
         if (props.autoFlushDeferredNotes && props.aiActionsEnabled) {
-          void consumeDeferredNotes()
+          void consumeDeferredNotes({ noteIds: readyNoteIds })
         }
       }
     }

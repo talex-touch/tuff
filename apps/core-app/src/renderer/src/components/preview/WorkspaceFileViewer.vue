@@ -278,6 +278,32 @@ function revokeMediaUrl(): void {
   }
 }
 
+function refreshBinaryPreviewUrls(result: WorkspaceReadFileResult): void {
+  revokePdfUrl()
+  revokeMediaUrl()
+  if (typeof URL.createObjectURL !== 'function') return
+
+  if (result.kind === 'pdf' && result.base64) {
+    const bytes = decodeBase64ToBytes(result.base64)
+    pdfBlobUrl.value = URL.createObjectURL(
+      new Blob([new Uint8Array(bytes)], { type: 'application/pdf' })
+    )
+    return
+  }
+
+  if (result.kind === 'binary' && result.base64) {
+    const detectedExt = (result.ext || fileExt.value).toLowerCase()
+    const detectedMediaKind = resolveMediaKind(detectedExt, result.mimeType)
+    if (detectedMediaKind) {
+      const bytes = decodeBase64ToBytes(result.base64)
+      const mimeType = resolveMediaMimeType(detectedExt, result.mimeType)
+      mediaBlobUrl.value = URL.createObjectURL(
+        new Blob([new Uint8Array(bytes)], { type: mimeType })
+      )
+    }
+  }
+}
+
 const resolvedPath = computed(() => data.value?.path || props.filePath)
 const fileName = computed(
   () => data.value?.name || basenameOfPath(props.displayPath || props.filePath)
@@ -1961,6 +1987,7 @@ async function syncFromDisk(options: {
     if (fresh.kind !== 'text') {
       if (fresh.mtimeMs !== current.mtimeMs) {
         data.value = fresh
+        refreshBinaryPreviewUrls(fresh)
       }
       return false
     }
@@ -3057,24 +3084,7 @@ async function loadFile(options?: { discardDraft?: boolean }): Promise<void> {
     // Default to preview for HTML/SVG/Markdown/JSON unless an explicit source line was clicked.
     viewMode.value = props.line && props.line > 0 ? 'source' : 'preview'
 
-    if (result.kind === 'pdf' && result.base64) {
-      const bytes = decodeBase64ToBytes(result.base64)
-      pdfBlobUrl.value = URL.createObjectURL(
-        new Blob([new Uint8Array(bytes)], { type: 'application/pdf' })
-      )
-    }
-
-    if (result.kind === 'binary' && result.base64 && typeof URL.createObjectURL === 'function') {
-      const detectedExt = (result.ext || fileExt.value).toLowerCase()
-      const detectedMediaKind = resolveMediaKind(detectedExt, result.mimeType)
-      if (detectedMediaKind) {
-        const bytes = decodeBase64ToBytes(result.base64)
-        const mimeType = resolveMediaMimeType(detectedExt, result.mimeType)
-        mediaBlobUrl.value = URL.createObjectURL(
-          new Blob([new Uint8Array(bytes)], { type: mimeType })
-        )
-      }
-    }
+    refreshBinaryPreviewUrls(result)
 
     if (result.kind === 'text' && props.line) {
       void scrollToTargetLine()

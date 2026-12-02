@@ -422,9 +422,13 @@ function getInspectBridgeForFrame(
   artboardId: string
 ): BuildSandboxedFrameSrcdocInspectBridge | undefined {
   if (!isInspectMode.value) return undefined
-  return {
-    artboardId,
-    token: getInspectToken(artboardId)
+  try {
+    return {
+      artboardId,
+      token: getInspectToken(artboardId)
+    }
+  } catch {
+    return undefined
   }
 }
 
@@ -648,24 +652,52 @@ watch(isInspectMode, (active) => {
   }
 })
 
+const frameDocSignaturesById = new Map<string, string>(
+  props.frames.map((frame) => [frame.id, `${frame.kind}\0${frame.source}`])
+)
+
 watch(
-  () => props.frames.map((frame) => frame.id),
-  (frameIds) => {
-    const validIds = new Set(frameIds)
-    if (selectedElement.value && !validIds.has(selectedElement.value.artboardId)) {
+  () => props.frames.map((frame) => `${frame.id}\0${frame.kind}\0${frame.source}`),
+  () => {
+    const validIds = new Set<string>()
+    const docChangedIds = new Set<string>()
+    for (const frame of props.frames) {
+      validIds.add(frame.id)
+      const nextSig = `${frame.kind}\0${frame.source}`
+      const prevSig = frameDocSignaturesById.get(frame.id)
+      if (prevSig !== undefined && prevSig !== nextSig) {
+        docChangedIds.add(frame.id)
+      }
+      frameDocSignaturesById.set(frame.id, nextSig)
+    }
+    for (const id of Array.from(frameDocSignaturesById.keys())) {
+      if (!validIds.has(id)) {
+        frameDocSignaturesById.delete(id)
+      }
+    }
+
+    if (
+      selectedElement.value &&
+      (!validIds.has(selectedElement.value.artboardId) ||
+        docChangedIds.has(selectedElement.value.artboardId))
+    ) {
       selectedElement.value = null
       elementAskOpen.value = false
       elementAskPrompt.value = ''
       emit('select-element', null)
     }
-    if (hoveredElement.value && !validIds.has(hoveredElement.value.artboardId)) {
+    if (
+      hoveredElement.value &&
+      (!validIds.has(hoveredElement.value.artboardId) ||
+        docChangedIds.has(hoveredElement.value.artboardId))
+    ) {
       hoveredElement.value = null
     }
     if (queuedPopoverFrameId.value && !validIds.has(queuedPopoverFrameId.value)) {
       queuedPopoverFrameId.value = null
     }
     for (const id of Array.from(inspectTokensByFrameId.keys())) {
-      if (!validIds.has(id)) {
+      if (!validIds.has(id) || docChangedIds.has(id)) {
         inspectTokensByFrameId.delete(id)
       }
     }
@@ -1630,7 +1662,7 @@ function onKeyDown(event: KeyboardEvent): void {
       activeTool.value = 'hand'
     } else if (key === 'c') {
       activeTool.value = 'note'
-    } else if (key === 'i') {
+    } else if (key === 'i' && !event.repeat) {
       toggleInspectTool()
     }
     return
@@ -2661,15 +2693,21 @@ defineExpose({
             <button
               type="button"
               class="TdsDesignCanvas-ElementAskBadge"
-              :class="{ 'is-busy': agentBusy, 'is-open': elementAskOpen }"
+              :class="{ 'is-busy': agentBusy || !aiActionsEnabled, 'is-open': elementAskOpen }"
               :aria-expanded="elementAskOpen"
               data-testid="tds-canvas-element-ask-badge"
               @click.stop="toggleElementAskPopover"
             >
               <span class="TdsDesignCanvas-Icon" aria-hidden="true">
-                <span :class="agentBusy ? 'i-ri-time-line' : 'i-ri-sparkling-2-line'" />
+                <span
+                  :class="
+                    agentBusy || !aiActionsEnabled ? 'i-ri-time-line' : 'i-ri-sparkling-2-line'
+                  "
+                />
               </span>
-              <span>{{ agentBusy ? labels.queueElementAction : labels.askElementAction }}</span>
+              <span>{{
+                agentBusy || !aiActionsEnabled ? labels.queueElementAction : labels.askElementAction
+              }}</span>
             </button>
             <button
               type="button"

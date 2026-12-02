@@ -247,9 +247,9 @@ export function buildBrowserPageCapturePayload(input: {
   const headerBytes = utf8ByteLength(header)
   let remainingBudget = Math.max(0, maxBytes - headerBytes)
 
-  const rawSelected = input.selectedText ? stripUnsafeHtmlToText(input.selectedText) : ''
-  const rawBodySource = input.visibleText || input.html || ''
-  const rawExcerpt = rawBodySource ? stripUnsafeHtmlToText(rawBodySource) : ''
+  const rawSelected = input.selectedText ? normalizeExtractedText(input.selectedText) : ''
+  const normalizedVisible = input.visibleText ? normalizeExtractedText(input.visibleText) : ''
+  const rawExcerpt = normalizedVisible || (input.html ? stripUnsafeHtmlToText(input.html) : '')
 
   let truncated = false
   let selectedText: string | undefined

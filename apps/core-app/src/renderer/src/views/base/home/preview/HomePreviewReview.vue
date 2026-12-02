@@ -119,7 +119,9 @@ function onDiffGutterClick(
 
 function submitComment(body: string): void {
   if (!activeSelection.value) return
-  const created = createTurnReviewComment(activeSelection.value, body)
+  const created = createTurnReviewComment(activeSelection.value, body, Date.now(), {
+    reviewId: props.detail?.id
+  })
   if (!created) return
   pendingComments.value = [...pendingComments.value, created]
   clearSelection()
@@ -138,9 +140,11 @@ function clearAllComments(): void {
 }
 
 function selectCommentAnchor(comment: TurnReviewComment): void {
-  const owner = props.records.find((record) =>
-    record.paths.some((item) => item.path === comment.filePath)
-  )
+  const owner =
+    (comment.reviewId
+      ? props.records.find((record) => record.id === comment.reviewId)
+      : undefined) ??
+    props.records.find((record) => record.paths.some((item) => item.path === comment.filePath))
   if (owner && props.detail?.id !== owner.id) {
     openingId.value = owner.id
     emit('open', owner.id)
@@ -150,6 +154,10 @@ function selectCommentAnchor(comment: TurnReviewComment): void {
 async function sendAllComments(): Promise<void> {
   if (sendingComments.value || pendingComments.value.length === 0) return
   const snapshot = pendingComments.value.map((item) => ({ ...item }))
+  const sentVersions = new Map(
+    snapshot.map((item) => [item.id, `${item.updatedAt ?? 0}\0${item.body}`])
+  )
+  const selectionBeforeSend = activeSelection.value
   const prompt = formatTurnReviewCommentsForAgent(snapshot)
   if (!prompt) return
 
@@ -168,8 +176,12 @@ async function sendAllComments(): Promise<void> {
     })
     const accepted = settled ? await settled : true
     if (accepted) {
-      pendingComments.value = []
-      clearSelection()
+      pendingComments.value = pendingComments.value.filter(
+        (item) => sentVersions.get(item.id) !== `${item.updatedAt ?? 0}\0${item.body}`
+      )
+      if (activeSelection.value === selectionBeforeSend) {
+        clearSelection()
+      }
     }
   } finally {
     sendingComments.value = false
@@ -193,6 +205,20 @@ watch(
   () => props.detail?.id,
   () => {
     clearSelection()
+  }
+)
+
+watch(
+  () => props.records.map((record) => record.id),
+  (recordIds) => {
+    if (pendingComments.value.length === 0) return
+    const validIds = new Set(recordIds)
+    const next = pendingComments.value.filter(
+      (item) => !item.reviewId || validIds.has(item.reviewId)
+    )
+    if (next.length !== pendingComments.value.length) {
+      pendingComments.value = next
+    }
   }
 )
 

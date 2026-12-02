@@ -606,13 +606,52 @@ function injectStyleBlockIntoHtml(source: string, styleBlock: string): string {
   return `${styleBlock}${source}`
 }
 
+function findLastClosingTagOutsideComments(source: string, tagName: 'body' | 'html'): number {
+  const lower = source.toLowerCase()
+  const target = `</${tagName}`
+  let lastIndex = -1
+  let i = 0
+  while (i < lower.length) {
+    if (lower.startsWith('<!--', i)) {
+      const endComment = lower.indexOf('-->', i + 4)
+      if (endComment < 0) break
+      i = endComment + 3
+      continue
+    }
+    if (lower.startsWith('<script', i)) {
+      const endScript = lower.indexOf('</script', i + 7)
+      if (endScript < 0) break
+      const gt = lower.indexOf('>', endScript + 8)
+      i = gt >= 0 ? gt + 1 : lower.length
+      continue
+    }
+    if (lower.startsWith('<style', i)) {
+      const endStyle = lower.indexOf('</style', i + 6)
+      if (endStyle < 0) break
+      const gt = lower.indexOf('>', endStyle + 7)
+      i = gt >= 0 ? gt + 1 : lower.length
+      continue
+    }
+    if (lower.startsWith(target, i)) {
+      const after = lower.slice(i + target.length)
+      if (/^\s*>/.test(after)) {
+        lastIndex = i
+      }
+    }
+    i += 1
+  }
+  return lastIndex
+}
+
 function injectScriptTagIntoHtml(source: string, scriptTag: string): string {
   if (!scriptTag) return source
-  if (/<\/body>/i.test(source)) {
-    return source.replace(/<\/body>/i, (match) => `${scriptTag}${match}`)
+  const bodyIdx = findLastClosingTagOutsideComments(source, 'body')
+  if (bodyIdx >= 0) {
+    return `${source.slice(0, bodyIdx)}${scriptTag}${source.slice(bodyIdx)}`
   }
-  if (/<\/html>/i.test(source)) {
-    return source.replace(/<\/html>/i, (match) => `${scriptTag}${match}`)
+  const htmlIdx = findLastClosingTagOutsideComments(source, 'html')
+  if (htmlIdx >= 0) {
+    return `${source.slice(0, htmlIdx)}${scriptTag}${source.slice(htmlIdx)}`
   }
   return `${source}${scriptTag}`
 }

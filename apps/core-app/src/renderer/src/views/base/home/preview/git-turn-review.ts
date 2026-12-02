@@ -65,6 +65,7 @@ export interface DiffLineSelectionAnchor {
   side: DiffCommentSide
   line: number
   lineIndex: number
+  staged?: boolean
 }
 
 export interface DiffLineRangeSelection {
@@ -75,6 +76,7 @@ export interface DiffLineRangeSelection {
   startLineIndex: number
   endLineIndex: number
   snippet: string
+  staged?: boolean
 }
 
 export interface TurnReviewComment {
@@ -87,6 +89,8 @@ export interface TurnReviewComment {
   body: string
   createdAt: number
   updatedAt?: number
+  staged?: boolean
+  reviewId?: string
 }
 
 export interface SendTurnReviewCommentsPayload {
@@ -507,6 +511,7 @@ export function selectDiffLineRange(options: {
   side?: DiffCommentSide
   shiftKey?: boolean
   anchor: DiffLineSelectionAnchor | null
+  staged?: boolean
 }): {
   selection: DiffLineRangeSelection | null
   anchor: DiffLineSelectionAnchor | null
@@ -526,7 +531,8 @@ export function selectDiffLineRange(options: {
     Boolean(options.shiftKey) &&
     options.anchor !== null &&
     options.anchor.filePath === options.filePath &&
-    options.anchor.side === effectiveSide
+    options.anchor.side === effectiveSide &&
+    options.anchor.staged === options.staged
 
   if (canExtend && options.anchor) {
     const startLine = Math.min(options.anchor.line, lineNumber)
@@ -541,7 +547,8 @@ export function selectDiffLineRange(options: {
         endLine,
         startLineIndex,
         endLineIndex,
-        snippet: extractDiffSnippet(options.lines, startLineIndex, endLineIndex, effectiveSide)
+        snippet: extractDiffSnippet(options.lines, startLineIndex, endLineIndex, effectiveSide),
+        ...(options.staged !== undefined ? { staged: options.staged } : {})
       },
       anchor: options.anchor
     }
@@ -551,7 +558,8 @@ export function selectDiffLineRange(options: {
     filePath: options.filePath,
     side: effectiveSide,
     line: lineNumber,
-    lineIndex: target.index
+    lineIndex: target.index,
+    ...(options.staged !== undefined ? { staged: options.staged } : {})
   }
 
   return {
@@ -562,7 +570,8 @@ export function selectDiffLineRange(options: {
       endLine: lineNumber,
       startLineIndex: target.index,
       endLineIndex: target.index,
-      snippet: extractDiffSnippet(options.lines, target.index, target.index, effectiveSide)
+      snippet: extractDiffSnippet(options.lines, target.index, target.index, effectiveSide),
+      ...(options.staged !== undefined ? { staged: options.staged } : {})
     },
     anchor: nextAnchor
   }
@@ -597,7 +606,8 @@ export function formatLineRangeAnchor(
 export function createTurnReviewComment(
   selection: DiffLineRangeSelection,
   body: string,
-  now = Date.now()
+  now = Date.now(),
+  meta?: { reviewId?: string }
 ): TurnReviewComment | null {
   const trimmed = body.trim()
   if (!trimmed) return null
@@ -610,7 +620,9 @@ export function createTurnReviewComment(
     endLine: selection.endLine,
     snippet: selection.snippet,
     body: trimmed,
-    createdAt: now
+    createdAt: now,
+    ...(selection.staged !== undefined ? { staged: selection.staged } : {}),
+    ...(meta?.reviewId ? { reviewId: meta.reviewId } : {})
   }
 }
 
@@ -655,10 +667,12 @@ export function countTurnReviewCommentsForFile(
 export function findCommentsAnchoredAtDiffLine(
   comments: readonly TurnReviewComment[],
   filePath: string,
-  line: ParsedDiffLine
+  line: ParsedDiffLine,
+  staged?: boolean
 ): TurnReviewComment[] {
   return comments.filter((item) => {
     if (item.filePath !== filePath) return false
+    if (staged !== undefined && item.staged !== undefined && item.staged !== staged) return false
     const lineNo = resolveLineNumberForSide(line, item.side)
     return lineNo !== null && lineNo === item.endLine
   })
@@ -667,10 +681,12 @@ export function findCommentsAnchoredAtDiffLine(
 export function hasCommentCoveringDiffLine(
   comments: readonly TurnReviewComment[],
   filePath: string,
-  line: ParsedDiffLine
+  line: ParsedDiffLine,
+  staged?: boolean
 ): boolean {
   return comments.some((item) => {
     if (item.filePath !== filePath) return false
+    if (staged !== undefined && item.staged !== undefined && item.staged !== staged) return false
     const lineNo = resolveLineNumberForSide(line, item.side)
     return lineNo !== null && lineNo >= item.startLine && lineNo <= item.endLine
   })
@@ -787,7 +803,10 @@ export function deriveFallbackTurnDiffFiles(
   baseline: TurnSnapshot | null
 ): WorkspaceGitTurnDiffFileEntry[] {
   return currentFiles.map((file) => {
-    const prev = baseline?.filesByPath[file.path]
+    const prev =
+      baseline && Object.prototype.hasOwnProperty.call(baseline.filesByPath, file.path)
+        ? baseline.filesByPath[file.path]
+        : undefined
     const isNewFile = file.untracked || file.status === 'added'
     const introducedUntracked = baseline ? isNewFile && !prev : isNewFile
     const changedInTurn = !baseline

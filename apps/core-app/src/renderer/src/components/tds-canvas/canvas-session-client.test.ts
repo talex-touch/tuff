@@ -258,4 +258,59 @@ describe('canvas-session-client', () => {
     const wireLegacy = serializePersistedCanvasSessionForStore(sampleSession)
     expect(deserializePersistedCanvasSessionFromStore(wireLegacy)).toEqual(sampleSession)
   })
+
+  it('rejects saving when pin + deferred notes exceed MAX_CANVAS_NOTES or encoded note exceeds 8 KiB', async () => {
+    const manyPins = Array.from({ length: 200 }, (_, idx) => ({
+      id: `pin-${idx}`,
+      frameId: 'frame-1',
+      xRatio: 0.1,
+      yRatio: 0.1,
+      text: `Pin ${idx}`,
+      resolved: false,
+      createdAt: 1000 + idx
+    }))
+    const overflowSession: TdsPersistedCanvasSession = {
+      ...sampleSession,
+      notes: manyPins,
+      deferredNotes: [
+        {
+          id: 'def-overflow',
+          artboardId: 'frame-1',
+          selector: '#cta',
+          tagName: 'button',
+          textSnippet: 'Go',
+          rect: { x: 0, y: 0, width: 40, height: 20 },
+          prompt: 'Make larger',
+          createdAt: 2000
+        }
+      ]
+    }
+    const overflowRes = await savePersistedCanvasSession('conv-overflow', overflowSession)
+    expect(overflowRes.ok).toBe(false)
+    expect(overflowRes.permanent).toBe(true)
+    expect(overflowRes.error).toContain('CANVAS_SESSION_NOTE_LIMIT')
+    expect(mocks.send).not.toHaveBeenCalled()
+
+    // Escaped control chars expanding past 8192 JSON chars must fail closed instead of silently truncating
+    const bloatedSession: TdsPersistedCanvasSession = {
+      ...sampleSession,
+      deferredNotes: [
+        {
+          id: 'def-bloated',
+          artboardId: 'frame-1',
+          selector: '#cta',
+          tagName: 'button',
+          textSnippet: 'Go',
+          rect: { x: 0, y: 0, width: 40, height: 20 },
+          prompt: '\u0001'.repeat(1600),
+          createdAt: 2000
+        }
+      ]
+    }
+    const bloatedRes = await savePersistedCanvasSession('conv-bloated', bloatedSession)
+    expect(bloatedRes.ok).toBe(false)
+    expect(bloatedRes.permanent).toBe(true)
+    expect(bloatedRes.error).toContain('CANVAS_DEFERRED_NOTE_TOO_LARGE')
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
 })

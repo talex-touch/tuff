@@ -327,6 +327,16 @@ describe('HomeSideBrowserPane page capture to chat', () => {
     expect(payload.selectedText).toBe('Key takeaway')
     expect(payload.excerpt).toBeTruthy()
     expect(payload.metadataOnly).toBe(false)
+
+    // Regression: plain-text selectedText / visibleText must preserve angle-bracket generics like List<T>
+    const genericPayload = buildBrowserPageCapturePayload({
+      url: 'https://docs.example.com/ts',
+      title: 'TypeScript Generics',
+      selectedText: 'Use List<T> and Map<K, V>',
+      visibleText: 'Array<string> vs Record<string, unknown>'
+    })
+    expect(genericPayload.selectedText).toBe('Use List<T> and Map<K, V>')
+    expect(genericPayload.excerpt).toBe('Array<string> vs Record<string, unknown>')
   })
 
   it('emits structured capture-page payload on click and sanitizes extracted html', async () => {
@@ -420,5 +430,30 @@ describe('HomeSideBrowserPane page capture to chat', () => {
     expect(loadingPayload.url).toBe('https://docs.example.com/slow')
     expect(toastMocks.info).toHaveBeenCalledTimes(1)
     loadingWrapper.unmount()
+
+    // 4. Non-cross-origin metadata-only capture reports info fallback instead of full-body success
+    toastMocks.info.mockClear()
+    toastMocks.success.mockClear()
+    browserMocks.sideNavigate.mockResolvedValue({
+      revision: 3,
+      url: 'https://docs.example.com/meta-only',
+      title: 'Meta Only',
+      favicon: null,
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: null
+    })
+    const metaOnlyWrapper = mount(HomeSideBrowserPane, {
+      props: { url: 'https://docs.example.com/meta-only', active: true }
+    })
+    await flushPromises()
+    await metaOnlyWrapper.get('[data-testid="side-browser-capture-btn"]').trigger('click')
+    await flushPromises()
+    const metaPayload = metaOnlyWrapper.emitted('capture-page')![0]![0] as BrowserPageCapturePayload
+    expect(metaPayload.metadataOnly).toBe(true)
+    expect(toastMocks.info).toHaveBeenCalledTimes(1)
+    expect(toastMocks.success).not.toHaveBeenCalled()
+    metaOnlyWrapper.unmount()
   })
 })

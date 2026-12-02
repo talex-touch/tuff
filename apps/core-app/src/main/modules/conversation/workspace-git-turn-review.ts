@@ -52,9 +52,18 @@ interface GitExecResult {
   missingBinary?: boolean
 }
 
+interface StoredIndexStageEntry {
+  mode: string
+  oid: string
+}
+
 interface StoredSnapshotFile extends WorkspaceGitTurnSnapshotFileEntry {
   /** Retained strictly in Main memory for non-destructive pre-turn restore; never sent over IPC. */
   baselineBytes?: Buffer
+  /** Original POSIX permission bits (e.g. executable script bit) captured at baseline time. */
+  mode?: number
+  /** Pre-turn Git index stage-0 blob entry when the file was staged at capture time. */
+  stagedIndex?: StoredIndexStageEntry
 }
 
 interface StoredTurnSnapshot {
@@ -83,9 +92,23 @@ export function clearTurnSnapshotsForTests(): void {
   snapshotStore.clear()
 }
 
+const GIT_REPO_OVERRIDE_ENV_KEYS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_PREFIX'
+] as const
+
 function buildGitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  for (const key of GIT_REPO_OVERRIDE_ENV_KEYS) {
+    delete env[key]
+  }
   return {
-    ...process.env,
+    ...env,
     LC_ALL: 'C',
     GIT_TERMINAL_PROMPT: '0',
     GIT_OPTIONAL_LOCKS: '0'
@@ -386,6 +409,7 @@ async function inspectWorktreeFile(
 ): Promise<{
   exists: boolean
   size?: number
+  mode?: number
   contentHash?: string
   binary?: boolean
   oversized?: boolean
@@ -407,9 +431,10 @@ async function inspectWorktreeFile(
     if (!lstat.isFile()) {
       return { exists: true }
     }
+    const mode = lstat.mode & 0o777
     const size = lstat.size
     if (size > MAX_BASELINE_FILE_BYTES) {
-      return { exists: true, size, oversized: true }
+      return { exists: true, size, mode, oversized: true }
     }
 
     handle = await fs.open(check.absPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0))
@@ -441,6 +466,7 @@ async function inspectWorktreeFile(
     return {
       exists: true,
       size: content.length,
+      mode,
       contentHash,
       ...(binary ? { binary: true } : {}),
       ...(allowBytes ? { baselineBytes: Buffer.from(content) } : {})
@@ -450,6 +476,32 @@ async function inspectWorktreeFile(
   } finally {
     await handle?.close().catch(() => {})
   }
+}
+
+async function readIndexStageEntries(
+  repoRoot: string,
+  safeRelPath?: string
+): Promise<Map<string, StoredIndexStageEntry>> {
+  const args = safeRelPath
+    ? ['ls-files', '--stage', '-z', '--', safeRelPath]
+    : ['ls-files', '--stage', '-z']
+  const res = await runGit(repoRoot, args, { literalPathspecs: Boolean(safeRelPath) })
+  const out = new Map<string, StoredIndexStageEntry>()
+  if (res.exitCode !== 0 || !res.stdout) return out
+  for (const record of res.stdout.split('\0')) {
+    if (!record) continue
+    const tabIdx = record.indexOf('\t')
+    if (tabIdx <= 0) continue
+    const meta = record.slice(0, tabIdx).trim().split(/\s+/)
+    const filePath = record.slice(tabIdx + 1)
+    const mode = meta[0]
+    const oid = meta[1]
+    const stage = meta[2]
+    if (stage === '0' && mode && oid && filePath) {
+      out.set(filePath, { mode, oid })
+    }
+  }
+  return out
 }
 
 function toPublicSnapshotSummary(snapshot: StoredTurnSnapshot): WorkspaceGitTurnSnapshotSummary {
@@ -520,6 +572,9 @@ export async function captureWorkspaceGitTurnSnapshot(
     return { ok: false, error: status.error || 'Failed to read git status' }
   }
 
+  const hasStagedFiles = status.files.some((file) => file.staged)
+  const indexEntries = hasStagedFiles ? await readIndexStageEntries(ctx.repoRoot) : new Map()
+
   const headOid = headRes.exitCode === 0 ? headRes.stdout.trim() || undefined : undefined
   const fileMap = new Map<string, StoredSnapshotFile>()
   let remainingBudget = MAX_SNAPSHOT_TOTAL_BYTES
@@ -532,6 +587,7 @@ export async function captureWorkspaceGitTurnSnapshot(
     if (inspected.baselineBytes) {
       remainingBudget = Math.max(0, remainingBudget - inspected.baselineBytes.length)
     }
+    const stagedIndex = file.staged ? indexEntries.get(file.path) : undefined
     fileMap.set(file.path, {
       path: file.path,
       tracked: !file.untracked,
@@ -542,6 +598,8 @@ export async function captureWorkspaceGitTurnSnapshot(
       untracked: file.untracked,
       ...(inspected.contentHash ? { contentHash: inspected.contentHash } : {}),
       ...(inspected.size !== undefined ? { size: inspected.size } : {}),
+      ...(inspected.mode !== undefined ? { mode: inspected.mode } : {}),
+      ...(stagedIndex ? { stagedIndex } : {}),
       ...(inspected.binary ? { binary: true } : {}),
       ...(inspected.oversized ? { oversized: true } : {}),
       hasBaselineContent: Boolean(inspected.baselineBytes),
@@ -574,12 +632,20 @@ function resolveRevertStrategy(
   baseline: StoredSnapshotFile | undefined,
   introducedUntracked: boolean
 ): WorkspaceGitTurnRevertStrategy {
-  if (baseline?.hasBaselineContent) return 'restore-baseline'
+  if (baseline?.hasBaselineContent) {
+    if (baseline.staged && !baseline.stagedIndex) return 'unavailable'
+    return 'restore-baseline'
+  }
   const isNewFile = file.untracked || file.status === 'added'
   if (isNewFile) {
     // Only allow removing newly created files (untracked or newly staged additions) that were
     // introduced in this turn (or in fallback mode without a pre-turn baseline protecting them).
     if (introducedUntracked || !baseline) return 'remove-untracked'
+    return 'unavailable'
+  }
+  // If a tracked file already had uncommitted edits at capture time but its bytes were not
+  // retained (binary/oversized/budget), never offer destructive `git checkout` over user WIP.
+  if (baseline && baseline.exists && !baseline.hasBaselineContent) {
     return 'unavailable'
   }
   return 'git-checkout'
@@ -609,6 +675,10 @@ export async function diffWorkspaceGitTurnSnapshot(
   }
 
   const snapshot = getSnapshotForRepo(request.snapshotId, ctx.repoRoot)
+  const needsStageCheck =
+    Boolean(snapshot) &&
+    status.files.some((file) => file.staged && Boolean(snapshot?.files.get(file.path)?.staged))
+  const currentIndexEntries = needsStageCheck ? await readIndexStageEntries(ctx.repoRoot) : null
   const entries: WorkspaceGitTurnDiffFileEntry[] = []
 
   for (const file of status.files) {
@@ -633,10 +703,19 @@ export async function diffWorkspaceGitTurnSnapshot(
           baseline.unstaged !== file.unstaged ||
           baseline.untracked !== file.untracked
         const existenceChanged = baseline.exists !== inspected.exists
+        const currentStagedIndex = file.staged ? currentIndexEntries?.get(file.path) : undefined
+        const indexChanged =
+          baseline.staged &&
+          file.staged &&
+          (baseline.stagedIndex?.oid !== currentStagedIndex?.oid ||
+            baseline.stagedIndex?.mode !== currentStagedIndex?.mode)
         const hashChanged =
           Boolean(baseline.contentHash || inspected.contentHash) &&
           baseline.contentHash !== inspected.contentHash
-        changedInTurn = statusChanged || existenceChanged || hashChanged
+        const hashUnknown =
+          !baseline.contentHash && !inspected.contentHash && (baseline.exists || inspected.exists)
+        changedInTurn =
+          statusChanged || existenceChanged || indexChanged || hashChanged || hashUnknown
       }
     }
 
@@ -669,7 +748,8 @@ export async function diffWorkspaceGitTurnSnapshot(
 async function writeBaselineBytesSafely(
   realRepo: string,
   safeRelPath: string,
-  bytes: Buffer
+  bytes: Buffer,
+  mode?: number
 ): Promise<void> {
   const check = await assertContainedRepoTarget(realRepo, safeRelPath)
   if (check.leafIsDirectory) {
@@ -698,7 +778,10 @@ async function writeBaselineBytesSafely(
   const tmpPath = path.join(realParent, `.tuff-turn-restore-${randomUUID()}.tmp`)
   const targetInRealParent = path.join(realParent, path.basename(check.absPath))
   try {
-    await fs.writeFile(tmpPath, bytes, { flag: 'wx' })
+    await fs.writeFile(tmpPath, bytes, { flag: 'wx', ...(mode !== undefined ? { mode } : {}) })
+    if (mode !== undefined) {
+      await fs.chmod(tmpPath, mode).catch(() => {})
+    }
     await fs.rename(tmpPath, targetInRealParent)
   } catch (error) {
     await fs.unlink(tmpPath).catch(() => {})
@@ -778,19 +861,100 @@ export async function revertWorkspaceGitTurnFile(
     }
   }
 
-  const snapshot = getSnapshotForRepo(request.snapshotId, check.realRepo)
+  const explicitSnapshotId = request.snapshotId?.trim() || ''
+  const snapshot = getSnapshotForRepo(explicitSnapshotId || undefined, check.realRepo)
+  if (explicitSnapshotId && !snapshot) {
+    return {
+      ok: false,
+      path: check.safeRelPath,
+      code: 'GIT_REVERT_FAILED',
+      error:
+        'Requested turn baseline snapshot is no longer available; capture a new baseline before reverting.'
+    }
+  }
   const baseline = snapshot?.files.get(check.safeRelPath)
 
   // 1. Non-destructive restore to captured pre-turn baseline bytes when available.
   if (baseline?.baselineBytes) {
+    if (baseline.staged && !baseline.stagedIndex) {
+      return {
+        ok: false,
+        path: check.safeRelPath,
+        code: 'GIT_REVERT_FAILED',
+        error:
+          'Pre-turn staged index entry could not be reconstructed; refusing partial baseline restore.'
+      }
+    }
     try {
-      await writeBaselineBytesSafely(check.realRepo, check.safeRelPath, baseline.baselineBytes)
-      if (baseline.tracked && !baseline.staged) {
-        const inHead = await existsInHead(check.realRepo, check.safeRelPath)
+      await writeBaselineBytesSafely(
+        check.realRepo,
+        check.safeRelPath,
+        baseline.baselineBytes,
+        baseline.mode
+      )
+      if (baseline.staged && baseline.stagedIndex) {
+        const cacheInfo = `${baseline.stagedIndex.mode},${baseline.stagedIndex.oid},${check.safeRelPath}`
+        const restoreIdxRes = await runGit(check.realRepo, [
+          'update-index',
+          '--add',
+          '--cacheinfo',
+          cacheInfo
+        ])
+        if (restoreIdxRes.exitCode !== 0) {
+          const status = await readWorkspaceGitStatus({ cwd: check.realRepo })
+          return {
+            ok: false,
+            path: check.safeRelPath,
+            code: 'GIT_REVERT_FAILED',
+            error:
+              restoreIdxRes.stderr.trim() ||
+              'Restored file bytes, but failed to restore pre-turn staged index entry; retry once index lock clears.',
+            status
+          }
+        }
+      } else if (!baseline.staged) {
+        const [inHead, currentlyInIndex] = await Promise.all([
+          existsInHead(check.realRepo, check.safeRelPath),
+          isTrackedInIndex(check.realRepo, check.safeRelPath)
+        ])
         if (inHead) {
-          await runGit(check.realRepo, ['reset', '-q', 'HEAD', '--', check.safeRelPath], {
-            literalPathspecs: true
-          })
+          const resetRes = await runGit(
+            check.realRepo,
+            ['reset', '-q', 'HEAD', '--', check.safeRelPath],
+            {
+              literalPathspecs: true
+            }
+          )
+          if (resetRes.exitCode !== 0) {
+            const status = await readWorkspaceGitStatus({ cwd: check.realRepo })
+            return {
+              ok: false,
+              path: check.safeRelPath,
+              code: 'GIT_REVERT_FAILED',
+              error:
+                resetRes.stderr.trim() ||
+                'Restored file bytes, but failed to reset index entry; retry once index lock clears.',
+              status
+            }
+          }
+        } else if (currentlyInIndex) {
+          const rmCachedRes = await runGit(
+            check.realRepo,
+            ['rm', '--cached', '-f', '-q', '--', check.safeRelPath],
+            { literalPathspecs: true }
+          )
+          if (rmCachedRes.exitCode !== 0) {
+            const status = await readWorkspaceGitStatus({ cwd: check.realRepo })
+            return {
+              ok: false,
+              path: check.safeRelPath,
+              code: 'GIT_REVERT_FAILED',
+              error:
+                rmCachedRes.stderr.trim() ||
+                'Restored file bytes, but failed to unstage turn-added index entry; retry once index lock clears.',
+              status
+            }
+          }
         }
       }
       const status = await readWorkspaceGitStatus({ cwd: check.realRepo })
@@ -820,6 +984,15 @@ export async function revertWorkspaceGitTurnFile(
 
   // 2. Tracked file present in HEAD: restore via safe `git checkout ... -- <relPath>`.
   if (inHead) {
+    if (baseline && baseline.exists && !baseline.hasBaselineContent) {
+      return {
+        ok: false,
+        path: check.safeRelPath,
+        code: 'GIT_REVERT_FAILED',
+        error:
+          'Pre-turn baseline content was not retained for this modified tracked file; refusing destructive checkout'
+      }
+    }
     const args = request.restoreStaged
       ? ['checkout', 'HEAD', '--', check.safeRelPath]
       : ['checkout', '--', check.safeRelPath]
@@ -862,23 +1035,7 @@ export async function revertWorkspaceGitTurnFile(
       }
     }
 
-    if (inIndex) {
-      const unstageRes = await runGit(
-        check.realRepo,
-        ['rm', '--cached', '-f', '-q', '--', check.safeRelPath],
-        { literalPathspecs: true }
-      )
-      if (unstageRes.exitCode !== 0) {
-        return {
-          ok: false,
-          path: check.safeRelPath,
-          code: 'GIT_REVERT_FAILED',
-          error: unstageRes.stderr.trim() || 'Failed to unstage newly added file'
-        }
-      }
-    }
-
-    // Re-verify containment right before unlinking so a symlink race cannot escape repo root.
+    // Re-verify containment right before mutating index or disk so symlink/dir checks never leave stale index state.
     let latestCheck: Awaited<ReturnType<typeof assertContainedRepoTarget>>
     try {
       latestCheck = await assertContainedRepoTarget(check.realRepo, check.safeRelPath)
@@ -901,15 +1058,44 @@ export async function revertWorkspaceGitTurnFile(
       }
     }
 
-    if (latestCheck.leafExists) {
-      try {
-        await fs.unlink(latestCheck.absPath)
-      } catch (error) {
+    let previousStagedEntry: StoredIndexStageEntry | undefined
+    if (inIndex) {
+      const stagedEntries = await readIndexStageEntries(check.realRepo, check.safeRelPath)
+      previousStagedEntry = stagedEntries.get(check.safeRelPath)
+      const unstageRes = await runGit(
+        check.realRepo,
+        ['rm', '--cached', '-f', '-q', '--', check.safeRelPath],
+        { literalPathspecs: true }
+      )
+      if (unstageRes.exitCode !== 0) {
         return {
           ok: false,
           path: check.safeRelPath,
           code: 'GIT_REVERT_FAILED',
-          error: error instanceof Error ? error.message : 'Failed to remove untracked file'
+          error: unstageRes.stderr.trim() || 'Failed to unstage newly added file'
+        }
+      }
+    }
+
+    if (latestCheck.leafExists) {
+      try {
+        await fs.unlink(latestCheck.absPath)
+      } catch (error) {
+        if (previousStagedEntry) {
+          await runGit(check.realRepo, [
+            'update-index',
+            '--add',
+            '--cacheinfo',
+            `${previousStagedEntry.mode},${previousStagedEntry.oid},${check.safeRelPath}`
+          ]).catch(() => {})
+        }
+        const status = await readWorkspaceGitStatus({ cwd: check.realRepo })
+        return {
+          ok: false,
+          path: check.safeRelPath,
+          code: 'GIT_REVERT_FAILED',
+          error: error instanceof Error ? error.message : 'Failed to remove untracked file',
+          status
         }
       }
     }

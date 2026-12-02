@@ -188,7 +188,9 @@ describe('office-document-parser', () => {
 
     const result = await parseOfficeDocument(docxBytes, 'docx')
     expect(result.ok).toBe(true)
-    if (!result.ok || result.document.format !== 'docx') return
+    if (!result.ok) throw new Error('Expected ok docx parse result')
+    expect(result.document.format).toBe('docx')
+    if (result.document.format !== 'docx') throw new Error('Expected docx document')
 
     expect(result.document.blocks).toEqual([
       { type: 'heading', level: 1, text: 'Architecture Plan' },
@@ -273,7 +275,9 @@ describe('office-document-parser', () => {
       maxSheetCols: 3
     })
     expect(result.ok).toBe(true)
-    if (!result.ok || result.document.format !== 'xlsx') return
+    if (!result.ok) throw new Error('Expected ok xlsx parse result')
+    expect(result.document.format).toBe('xlsx')
+    if (result.document.format !== 'xlsx') throw new Error('Expected xlsx document')
 
     expect(result.document.sheets).toHaveLength(2)
     expect(result.document.sheets[0]!.name).toBe('Overview')
@@ -356,7 +360,9 @@ describe('office-document-parser', () => {
 
     const result = await parseOfficeDocument(pptxBytes, 'pptx')
     expect(result.ok).toBe(true)
-    if (!result.ok || result.document.format !== 'pptx') return
+    if (!result.ok) throw new Error('Expected ok pptx parse result')
+    expect(result.document.format).toBe('pptx')
+    if (result.document.format !== 'pptx') throw new Error('Expected pptx document')
 
     expect(result.document.slides.map((s) => s.title)).toEqual([
       'Q4 Launch Deck',
@@ -461,7 +467,9 @@ describe('office-document-parser', () => {
     ])
     const xssRes = await parseOfficeDocument(xxeAndXssDocx, 'docx')
     expect(xssRes.ok).toBe(true)
-    if (!xssRes.ok || xssRes.document.format !== 'docx') return
+    if (!xssRes.ok) throw new Error('Expected ok docx parse result')
+    expect(xssRes.document.format).toBe('docx')
+    if (xssRes.document.format !== 'docx') throw new Error('Expected docx document')
     const text =
       xssRes.document.blocks[0]?.type === 'paragraph' ? xssRes.document.blocks[0].text : ''
     expect(text).not.toContain('EXPANDED_BOMB')
@@ -494,16 +502,117 @@ describe('office-document-parser', () => {
 
     const defaultCapped = await parseOfficeDocument(craftedBytes, 'xlsx')
     expect(defaultCapped.ok).toBe(true)
-    if (!defaultCapped.ok || defaultCapped.document.format !== 'xlsx') return
+    if (!defaultCapped.ok) throw new Error('Expected ok xlsx parse result')
+    expect(defaultCapped.document.format).toBe('xlsx')
+    if (defaultCapped.document.format !== 'xlsx') throw new Error('Expected xlsx document')
     expect(defaultCapped.document.sheets).toHaveLength(OFFICE_MAX_SHEETS)
     expect(defaultCapped.document.totalSheets).toBe(150)
     expect(defaultCapped.document.truncatedSheets).toBe(true)
 
     const customCapped = await parseOfficeDocument(craftedBytes, 'xlsx', { maxSheets: 3 })
     expect(customCapped.ok).toBe(true)
-    if (!customCapped.ok || customCapped.document.format !== 'xlsx') return
+    if (!customCapped.ok) throw new Error('Expected ok xlsx parse result')
+    expect(customCapped.document.format).toBe('xlsx')
+    if (customCapped.document.format !== 'xlsx') throw new Error('Expected xlsx document')
     expect(customCapped.document.sheets).toHaveLength(3)
     expect(customCapped.document.totalSheets).toBe(150)
     expect(customCapped.document.truncatedSheets).toBe(true)
+  })
+
+  it('unwraps DOCX w:sdt content controls, preserves PPTX r:id slide order without notes guessing, and bounds XLSX repeated text & axes', async () => {
+    // 1. DOCX content controls (w:sdt / w:sdtContent)
+    const sdtDocx = buildSyntheticZip([
+      {
+        name: 'word/document.xml',
+        content: `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+          <w:sdt><w:sdtContent><w:p><w:r><w:t>Inside SDT</w:t></w:r></w:p></w:sdtContent></w:sdt>
+          <w:p><w:r><w:t>Outside SDT</w:t></w:r></w:p>
+        </w:body></w:document>`
+      }
+    ])
+    const sdtRes = await parseOfficeDocument(sdtDocx, 'docx')
+    expect(sdtRes.ok).toBe(true)
+    if (!sdtRes.ok || sdtRes.document.format !== 'docx') throw new Error('Expected docx')
+    expect(sdtRes.document.blocks).toEqual([
+      { type: 'paragraph', text: 'Inside SDT' },
+      { type: 'paragraph', text: 'Outside SDT' }
+    ])
+
+    // 2. PPTX r:id slide ordering (slide2 before slide1) & no filename-based notes attachment
+    const pptxBytes = buildSyntheticZip([
+      {
+        name: 'ppt/presentation.xml',
+        content: `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <p:sldIdLst>
+            <p:sldId id="256" r:id="rId2"/>
+            <p:sldId id="257" r:id="rId1"/>
+          </p:sldIdLst>
+        </p:presentation>`
+      },
+      {
+        name: 'ppt/_rels/presentation.xml.rels',
+        content: `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
+        </Relationships>`
+      },
+      {
+        name: 'ppt/slides/slide1.xml',
+        content: `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Second In Deck</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`
+      },
+      {
+        name: 'ppt/slides/slide2.xml',
+        content: `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>First In Deck</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`
+      },
+      {
+        name: 'ppt/slides/_rels/slide2.xml.rels',
+        content: `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>
+        </Relationships>`
+      },
+      {
+        name: 'ppt/notesSlides/notesSlide1.xml',
+        content: `<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Belongs to slide2 only</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`
+      }
+    ])
+    const pptxRes = await parseOfficeDocument(pptxBytes, 'pptx')
+    expect(pptxRes.ok).toBe(true)
+    if (!pptxRes.ok || pptxRes.document.format !== 'pptx') throw new Error('Expected pptx')
+    expect(pptxRes.document.slides.map((s) => s.title)).toEqual(['First In Deck', 'Second In Deck'])
+    expect(pptxRes.document.slides[0]!.notes).toBe('Belongs to slide2 only')
+    expect(pptxRes.document.slides[1]!.notes).toBe('')
+
+    // 3. XLSX inlineStr skips rPh, records row+col truncation independently, and caps materialized text
+    const xlsxBytes = buildSyntheticZip([
+      {
+        name: 'xl/sharedStrings.xml',
+        content: `<sst><si><t>${'X'.repeat(40)}</t></si></sst>`
+      },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        content: `<worksheet><sheetData>
+          <row r="1">
+            <c r="A1" t="inlineStr"><is><t>Base</t><rPh sb="0" eb="1"><t>Phonetic</t></rPh></is></c>
+            <c r="B1" t="s"><v>0</v></c>
+            <c r="C1" t="s"><v>0</v></c>
+          </row>
+          <row r="5">
+            <c r="E5" t="inlineStr"><is><t>BothAxesOut</t></is></c>
+          </row>
+        </sheetData></worksheet>`
+      }
+    ])
+    const xlsxRes = await parseOfficeDocument(xlsxBytes, 'xlsx', {
+      maxSheetRows: 3,
+      maxSheetCols: 3,
+      maxSheetTextChars: 50
+    })
+    expect(xlsxRes.ok).toBe(true)
+    if (!xlsxRes.ok || xlsxRes.document.format !== 'xlsx') throw new Error('Expected xlsx')
+    const sheet = xlsxRes.document.sheets[0]!
+    expect(sheet.rows[0]![0]).toBe('Base')
+    expect(sheet.truncatedRows).toBe(true)
+    expect(sheet.truncatedCols).toBe(true)
+    expect(sheet.truncatedText).toBe(true)
   })
 })

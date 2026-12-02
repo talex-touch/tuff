@@ -139,6 +139,9 @@ describe('detectTasteScenario (EN + ZH)', () => {
     expect(normalizeTasteScenario('preferences')).toBe('settings-tool')
     expect(normalizeTasteScenario('mobile')).toBe('mobile-app')
     expect(normalizeTasteScenario('unknown-kind')).toBeNull()
+    expect(normalizeTasteScenario('constructor')).toBeNull()
+    expect(normalizeTasteScenario('__proto__')).toBeNull()
+    expect(selectTasteRules({ scenario: 'constructor', prompt: 'Create a dashboard' }).scenario).toBe('dashboard')
   })
 })
 

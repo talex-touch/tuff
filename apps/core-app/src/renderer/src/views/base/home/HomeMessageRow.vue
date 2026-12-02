@@ -14,6 +14,7 @@ import { describeTurnReasoning, shortTurnReasoning } from '~/modules/conversatio
 import { isAwaitingFirstToken } from './composer/send-state'
 import { homeMessageContextKey } from './composables/home-message-context'
 import {
+  addPassageAnnotation,
   formatAnnotationBatchContext,
   formatAskAboutPassage,
   useMessageAnnotations,
@@ -148,7 +149,14 @@ const sendBatchNotesLabel = computed(() =>
 function handleSavePendingAnnotation(): void {
   const current = activePendingAnnotation.value
   if (!current) return
-  const saved = savePendingAnnotation(annotationNoteDraft.value)
+  const saved = props.pendingAnnotation
+    ? addPassageAnnotation({
+        conversationId: current.conversationId ?? props.conversationId,
+        messageId: current.messageId || props.message.id,
+        quote: current.quote,
+        note: annotationNoteDraft.value
+      })
+    : savePendingAnnotation(annotationNoteDraft.value)
   if (saved) {
     emit('annotation-save', saved)
   }

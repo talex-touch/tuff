@@ -420,6 +420,18 @@ export function installConversationMruShortcut(
   })
 
   const onKeyDown = (event: KeyboardEvent): void => {
+    if (
+      event.defaultPrevented ||
+      event.repeat ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      (event.key !== 'Tab' && event.code !== 'Tab') ||
+      !event.ctrlKey ||
+      event.metaKey ||
+      event.altKey
+    ) {
+      return
+    }
     const guard = shouldHandleConversationMruKeydown(event, {
       isRouteEligible: options.isRouteEligible ? options.isRouteEligible() : true,
       hasOpenModal: hasVisibleModal()

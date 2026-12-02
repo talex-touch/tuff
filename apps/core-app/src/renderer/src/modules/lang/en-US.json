@@ -3457,6 +3457,7 @@
       "captureLoadingHint": "Page still loading — click to capture available context",
       "captureLoadingPartial": "Page is still loading — captured available context to chat.",
       "captureCrossOriginFallback": "Cross-origin page body unavailable — captured URL and title to chat.",
+      "captureMetadataOnlyFallback": "Page body unavailable — captured URL and title to chat.",
       "captureSuccess": "Captured page context to chat."
     },
     "tdsLint": {

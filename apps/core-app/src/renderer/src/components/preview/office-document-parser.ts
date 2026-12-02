@@ -22,6 +22,7 @@ export const OFFICE_MAX_ENTRIES = 2048
 export const OFFICE_MAX_SHEETS = 100
 export const OFFICE_MAX_SHEET_ROWS = 500
 export const OFFICE_MAX_SHEET_COLS = 50
+export const OFFICE_MAX_SHEET_TEXT_CHARS = 2 * 1024 * 1024
 export const OFFICE_MAX_SLIDES = 200
 export const OFFICE_MAX_DOCX_BLOCKS = 2000
 
@@ -165,6 +166,7 @@ export interface ParsedXlsxSheet {
   renderedCols: number
   truncatedRows: boolean
   truncatedCols: boolean
+  truncatedText?: boolean
 }
 
 export interface ParsedXlsxWorkbook {
@@ -217,6 +219,7 @@ export interface OfficeParseOptions {
   maxSheets?: number
   maxSheetRows?: number
   maxSheetCols?: number
+  maxSheetTextChars?: number
   maxSlides?: number
   maxDocxBlocks?: number
 }
@@ -229,6 +232,7 @@ interface ResolvedParseLimits {
   maxSheets: number
   maxSheetRows: number
   maxSheetCols: number
+  maxSheetTextChars: number
   maxSlides: number
   maxDocxBlocks: number
 }
@@ -838,6 +842,38 @@ function findDescendants(
   return out
 }
 
+const RELATIONSHIPS_NS_RE =
+  /^https?:\/\/(?:schemas\.openxmlformats\.org|purl\.oclc\.org\/ooxml)\/officeDocument\/(?:2006\/)?relationships$/i
+
+function collectRelationshipPrefixes(node: XmlNode, out: Set<string>): void {
+  for (const [key, value] of Object.entries(node.attrs)) {
+    if (key.startsWith('xmlns:') && RELATIONSHIPS_NS_RE.test(value.trim())) {
+      out.add(key.slice('xmlns:'.length))
+    }
+  }
+}
+
+function getRelationshipIdAttr(node: XmlNode, docRoot?: XmlNode): string | undefined {
+  const prefixes = new Set<string>(['r'])
+  if (docRoot) {
+    for (const child of childElements(docRoot)) {
+      collectRelationshipPrefixes(child, prefixes)
+    }
+  }
+  collectRelationshipPrefixes(node, prefixes)
+  for (const prefix of prefixes) {
+    const qualified = `${prefix}:id`
+    if (Object.hasOwn(node.attrs, qualified)) return node.attrs[qualified]
+  }
+  for (const [key, value] of Object.entries(node.attrs)) {
+    const colonIdx = key.indexOf(':')
+    if (colonIdx > 0 && key.slice(colonIdx + 1) === 'id') {
+      return value
+    }
+  }
+  return undefined
+}
+
 function getAttr(node: XmlNode, localName: string): string | undefined {
   if (Object.hasOwn(node.attrs, localName)) return node.attrs[localName]
   for (const [key, value] of Object.entries(node.attrs)) {
@@ -1010,7 +1046,23 @@ async function parseDocxArchive(
   let words = 0
   let truncated = false
 
-  for (const child of childElements(body)) {
+  const bodyBlocks: XmlNode[] = []
+  const collectDocxBodyBlocks = (container: XmlNode, depth: number): void => {
+    if (depth > 16) return
+    for (const child of childElements(container)) {
+      if (child.localName === 'p' || child.localName === 'tbl') {
+        bodyBlocks.push(child)
+      } else if (child.localName === 'sdt') {
+        const sdtContent = firstChildElement(child, 'sdtContent')
+        if (sdtContent) {
+          collectDocxBodyBlocks(sdtContent, depth + 1)
+        }
+      }
+    }
+  }
+  collectDocxBodyBlocks(body, 0)
+
+  for (const child of bodyBlocks) {
     if (blocks.length >= limits.maxDocxBlocks) {
       truncated = true
       break
@@ -1105,13 +1157,14 @@ function parseCellColumnIndex(cellRef: string): number | null {
   return col - 1
 }
 
+const XLSX_SKIP_PHONETIC_TAGS = new Set(['rPh'])
+
 function parseSharedStrings(sharedStringsXml: string | null): string[] {
   if (!sharedStringsXml) return []
   const root = parseXmlSafe(sharedStringsXml)
   const out: string[] = []
-  const skipPhonetic = new Set(['rPh'])
   for (const si of findDescendants(root, 'si')) {
-    const tNodes = findDescendants(si, 't', skipPhonetic)
+    const tNodes = findDescendants(si, 't', XLSX_SKIP_PHONETIC_TAGS)
     out.push(tNodes.map((t) => textContentOf(t)).join(''))
   }
   return out
@@ -1122,7 +1175,7 @@ function extractXlsxCellValue(cell: XmlNode, sharedStrings: readonly string[]): 
   if (type === 'inlineStr') {
     const isNode = firstChildElement(cell, 'is')
     if (!isNode) return ''
-    return findDescendants(isNode, 't')
+    return findDescendants(isNode, 't', XLSX_SKIP_PHONETIC_TAGS)
       .map((t) => textContentOf(t))
       .join('')
   }
@@ -1175,6 +1228,8 @@ function parseXlsxSheet(
   let maxRenderedCol = -1
   let truncatedRows = false
   let truncatedCols = false
+  let truncatedText = false
+  let materializedTextChars = 0
   let fallbackRowIdx = 0
 
   for (const rowNode of rowNodes) {
@@ -1198,21 +1253,33 @@ function parseXlsxSheet(
       if (rowIdx > maxSeenRow) maxSeenRow = rowIdx
       if (colIdx > maxSeenCol) maxSeenCol = colIdx
 
-      if (rowIdx >= limits.maxSheetRows) {
-        truncatedRows = true
+      const rowOutOfBounds = rowIdx >= limits.maxSheetRows
+      const colOutOfBounds = colIdx >= limits.maxSheetCols
+      if (rowOutOfBounds) truncatedRows = true
+      if (colOutOfBounds) truncatedCols = true
+      if (rowOutOfBounds || colOutOfBounds) continue
+
+      let cellValue = val
+      const remainingChars = limits.maxSheetTextChars - materializedTextChars
+      if (remainingChars <= 0) {
+        truncatedText = true
         continue
       }
-      if (colIdx >= limits.maxSheetCols) {
-        truncatedCols = true
-        continue
+      if (cellValue.length > remainingChars) {
+        cellValue =
+          remainingChars > 1
+            ? `${cellValue.slice(0, remainingChars - 1)}…`
+            : cellValue.slice(0, remainingChars)
+        truncatedText = true
       }
+      materializedTextChars += cellValue.length
 
       let rowMap = sparseRows.get(rowIdx)
       if (!rowMap) {
         rowMap = new Map<number, string>()
         sparseRows.set(rowIdx, rowMap)
       }
-      rowMap.set(colIdx, val)
+      rowMap.set(colIdx, cellValue)
       if (rowIdx > maxRenderedRow) maxRenderedRow = rowIdx
       if (colIdx > maxRenderedCol) maxRenderedCol = colIdx
     }
@@ -1243,7 +1310,8 @@ function parseXlsxSheet(
     renderedRows: renderedRowsCount,
     renderedCols: renderedColsCount,
     truncatedRows,
-    truncatedCols
+    truncatedCols,
+    ...(truncatedText ? { truncatedText: true } : {})
   }
 }
 
@@ -1263,7 +1331,7 @@ async function parseXlsxArchive(
     for (let i = 0; i < sheetNodes.length; i += 1) {
       const sheetNode = sheetNodes[i]!
       const name = getAttr(sheetNode, 'name')?.trim() || `Sheet ${i + 1}`
-      const relId = getAttr(sheetNode, 'id')
+      const relId = getRelationshipIdAttr(sheetNode, wbRoot) ?? getAttr(sheetNode, 'id')
       const rel = relId ? workbookRels.get(relId) : undefined
       let resolvedPath: string | null = null
       if (rel) {
@@ -1410,7 +1478,7 @@ async function parsePptxArchive(
   if (presXml) {
     const presRoot = parseXmlSafe(presXml)
     for (const sldId of findDescendants(presRoot, 'sldId')) {
-      const relId = getAttr(sldId, 'id')
+      const relId = getRelationshipIdAttr(sldId, presRoot)
       const rel = relId ? presRels.get(relId) : undefined
       if (!rel) continue
       const resolved = resolveRelativeZipPath('ppt/presentation.xml', rel.target)
@@ -1476,7 +1544,7 @@ async function parsePptxArchive(
 
     const tables = extractPptxSlideTables(slideRoot, limits)
 
-    // Locate speaker notes via slide relationships (fallback to matching notesSlide number)
+    // Locate speaker notes via slide relationships (never guess by filename number).
     let notes = ''
     const slideBase = slidePath.split('/').pop() ?? ''
     const slideDir = slidePath.includes('/') ? slidePath.slice(0, slidePath.lastIndexOf('/')) : ''
@@ -1491,15 +1559,6 @@ async function parsePptxArchive(
         if (resolved && zip.getEntry(resolved)) {
           notesPath = resolved
           break
-        }
-      }
-    }
-    if (!notesPath) {
-      const numMatch = /slide(\d+)\.xml$/i.exec(slideBase)
-      if (numMatch) {
-        const fallbackNotes = `ppt/notesSlides/notesSlide${numMatch[1]!}.xml`
-        if (zip.getEntry(fallbackNotes)) {
-          notesPath = fallbackNotes
         }
       }
     }
@@ -1559,6 +1618,7 @@ export async function parseOfficeDocument(
     maxSheets: options.maxSheets ?? OFFICE_MAX_SHEETS,
     maxSheetRows: options.maxSheetRows ?? OFFICE_MAX_SHEET_ROWS,
     maxSheetCols: options.maxSheetCols ?? OFFICE_MAX_SHEET_COLS,
+    maxSheetTextChars: options.maxSheetTextChars ?? OFFICE_MAX_SHEET_TEXT_CHARS,
     maxSlides: options.maxSlides ?? OFFICE_MAX_SLIDES,
     maxDocxBlocks: options.maxDocxBlocks ?? OFFICE_MAX_DOCX_BLOCKS
   }

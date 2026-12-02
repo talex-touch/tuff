@@ -311,7 +311,9 @@ export function normalizeTasteScenario(value: string | undefined): TdsTasteScena
   const key = value.trim().toLowerCase()
   if (!key)
     return null
-  return SCENARIO_ALIASES[key] ?? null
+  return Object.prototype.hasOwnProperty.call(SCENARIO_ALIASES, key)
+    ? SCENARIO_ALIASES[key]!
+    : null
 }
 
 /**

@@ -226,9 +226,10 @@ describe('applyHomeConversationInjection', () => {
       },
       false
     )
-    const baseSlice = String(baseOnly.messages[0]?.content ?? '').slice(
-      String(baseOnly.messages[0]?.content ?? '').indexOf('[TDS Visual Artifact Contract]')
-    )
+    const baseContent = String(baseOnly.messages[0]?.content ?? '')
+    const baseStart = baseContent.indexOf('[TDS Visual Artifact Contract]')
+    expect(baseStart).toBeGreaterThan(-1)
+    const baseSlice = baseContent.slice(baseStart)
     expect(baseSlice).not.toContain('SaaS Dashboard')
     expect(utf8ByteLength(baseSlice)).toBeLessThanOrEqual(1200)
 

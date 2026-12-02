@@ -2,7 +2,11 @@ import type { TdsCanvasSessionData } from '@talex-touch/utils/transport/sdk/doma
 import { isElectronRenderer } from '@talex-touch/utils/env'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { createTdsCanvasSessionSdk } from '@talex-touch/utils/transport/sdk/domains/tds-capture'
-import { packSessionNotesWithDeferred, partitionSessionNotes } from './deferred-notes'
+import {
+  MAX_STORED_CANVAS_NOTES,
+  packSessionNotesWithDeferred,
+  partitionSessionNotes
+} from './deferred-notes'
 import type { TdsCanvasDeferredNote } from './types'
 
 export type TdsPersistedCanvasSession = TdsCanvasSessionData & {
@@ -63,6 +67,8 @@ const PERMANENT_SAVE_ERROR_PREFIXES = [
   'CANVAS_FRAME_SOURCE_TOO_LARGE',
   'CANVAS_HISTORY_BLOB_TOO_LARGE',
   'CANVAS_SESSION_FRAME_LIMIT',
+  'CANVAS_SESSION_NOTE_LIMIT',
+  'CANVAS_DEFERRED_NOTE_TOO_LARGE',
   'CANVAS_SESSION_CONVERSATION_DELETED',
   'INVALID_CONVERSATION_ID',
   'UNSUPPORTED_CANVAS_SESSION_VERSION'
@@ -157,6 +163,16 @@ export async function savePersistedCanvasSession(
   }
   try {
     const wireSession = serializePersistedCanvasSessionForStore(session)
+    if (
+      (session.deferredNotes?.length ?? 0) > 0 &&
+      wireSession.notes.length > MAX_STORED_CANVAS_NOTES
+    ) {
+      return {
+        ok: false,
+        error: `CANVAS_SESSION_NOTE_LIMIT:${wireSession.notes.length}>${MAX_STORED_CANVAS_NOTES}`,
+        permanent: true
+      }
+    }
     const response = await sdk.save(cleanId, wireSession)
     if (response && response.ok === true) {
       return { ok: true }

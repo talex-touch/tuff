@@ -2403,6 +2403,13 @@ describe('WorkspaceFileViewer', () => {
         </p:sld>`
       },
       {
+        name: 'ppt/slides/_rels/slide1.xml.rels',
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>
+          </Relationships>`
+      },
+      {
         name: 'ppt/notesSlides/notesSlide1.xml',
         content: `<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
           <p:cSld><p:spTree>

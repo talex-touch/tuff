@@ -367,7 +367,7 @@ const TAILWIND_PURPLE_SLOP_RE = /\bfrom-(?:indigo|violet|purple)-\d{2,3}\b[^"'`\
 const GRADIENT_CLIP_TEXT_RE = /(?:-webkit-)?background-clip\s*:\s*text\b|\bbg-clip-text\b/i
 const PURE_BLACK_CANVAS_RE = /background(?:-color)?\s*:\s*(?:#000(?:000)?(?![0-9a-f])|rgb\(\s*0\s*,\s*0\s*,\s*0\s*\)|black\b)|\bbg-(?:black|\[#000(?:000)?\])\b/i
 const VIEWPORT_UNIT_RE = /\b(?:100(?:d|s|l)?v[hw]|h-screen|w-screen)\b/i
-const REMOTE_ASSET_RE = /(?:<(?:script|img|iframe|audio|video|source)\b[^>]*\bsrc\s*=\s*["']https?:\/\/[^"'\s>]+["']|<link\b[^>]*\bhref\s*=\s*["']https?:\/\/[^"'\s>]+["']|@import\s+(?:url\s*\(\s*)?["']?https?:\/\/[^"')\s;]+|url\s*\(\s*["']?https?:\/\/[^"')\s]+["']?\s*\))/i
+const REMOTE_ASSET_RE = /(?:<(?:script|img|iframe|audio|video|source)\b[^>]*\bsrc\s*=\s*["']https?:\/\/[^"'\s>]+["']|<(?:link|image|use)\b[^>]*\b(?:xlink:)?href\s*=\s*["']https?:\/\/[^"'\s>]+["']|@import\s+(?:url\s*\(\s*)?["']?https?:\/\/[^"')\s;]+|url\s*\(\s*["']?https?:\/\/[^"')\s]+["']?\s*\))/gi
 const THICK_BORDER_RE = /\bborder(?:-(?:top|right|bottom|left))?(?:-width)?\s*:\s*(?:[3-9]|\d{2,})(?:\.\d+)?px\b|\bborder-(?:4|8)\b/i
 const HEAVY_GLOW_SHADOW_RE = /box-shadow\s*:[^;{}]*?(?:2[4-9]|[3-9]\d|\d{3,})px\b/i
 const PLACEHOLDER_SLOP_RE = /\b(?:lorem\s+ipsum|dolor\s+sit\s+amet|consectetur\s+adipiscing|acme\s+corp|placeholder\s+text)\b/i
@@ -479,8 +479,9 @@ export function auditDesignAntiPatterns(
   }
 
   // 5. External remote asset URLs (offline-safe check)
+  REMOTE_ASSET_RE.lastIndex = 0
   const remoteMatch = REMOTE_ASSET_RE.exec(code)
-  if (remoteMatch && !/w3\.org\/(?:2000\/svg|1999\/xlink|1999\/xhtml)/i.test(remoteMatch[0])) {
+  if (remoteMatch) {
     findings.push({
       ruleId: 'remote-asset-url',
       severity: 'error',

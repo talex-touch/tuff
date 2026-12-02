@@ -106,24 +106,38 @@ function closestMessageId(node: Node | null | undefined): string | null {
  * inspecting the cloned range first and falling back to the live DOM selection.
  */
 export function resolveSelectionMessageId(selection: SelectionPayload): string | null {
-  const fromRange =
-    closestMessageId(selection.range?.commonAncestorContainer) ??
-    closestMessageId(selection.range?.startContainer) ??
-    closestMessageId(selection.range?.endContainer)
-  if (fromRange) return fromRange
+  if (selection.range) {
+    const startId = closestMessageId(selection.range.startContainer)
+    const endId = closestMessageId(selection.range.endContainer)
+    if (startId && endId) {
+      return startId === endId ? startId : null
+    }
+    if (startId || endId) {
+      return null
+    }
+    return closestMessageId(selection.range.commonAncestorContainer)
+  }
 
   if (hasWindow() && typeof window.getSelection === 'function') {
     const live = window.getSelection()
-    return closestMessageId(live?.anchorNode) ?? closestMessageId(live?.focusNode)
+    const anchorId = closestMessageId(live?.anchorNode)
+    const focusId = closestMessageId(live?.focusNode)
+    if (anchorId && focusId) {
+      return anchorId === focusId ? anchorId : null
+    }
+    return null
   }
   return null
 }
+
+let activeMaxAnnotationsPerConversation = MAX_ANNOTATIONS_PER_CONVERSATION
 
 export function resetPassageAnnotations(): void {
   annotationsByConversation.value = {}
   pendingAnnotation.value = null
   activeComposerSink = null
   annotationCounter = 0
+  activeMaxAnnotationsPerConversation = MAX_ANNOTATIONS_PER_CONVERSATION
 }
 
 export function getAnnotationsForConversation(conversationId?: string | null): PassageAnnotation[] {
@@ -157,7 +171,7 @@ export function addPassageAnnotation(
     quote: string
     note?: string
   },
-  maxPerConversation: number = MAX_ANNOTATIONS_PER_CONVERSATION
+  maxPerConversation: number = activeMaxAnnotationsPerConversation
 ): PassageAnnotation | null {
   const messageId = input.messageId.trim()
   const quote = clampText(input.quote, MAX_ANNOTATION_QUOTE_CHARS)
@@ -273,7 +287,7 @@ export function cancelPendingAnnotation(): void {
 
 export function savePendingAnnotation(
   noteOverride?: string,
-  maxPerConversation: number = MAX_ANNOTATIONS_PER_CONVERSATION
+  maxPerConversation: number = activeMaxAnnotationsPerConversation
 ): PassageAnnotation | null {
   const current = pendingAnnotation.value
   if (!current) return null
@@ -366,6 +380,7 @@ function extractDomNode(value: unknown): Node | null {
 export function usePassageSelection(options: PassageSelectionOptions) {
   const { t } = useI18n()
   const maxAnnotations = options.maxAnnotationsPerConversation ?? MAX_ANNOTATIONS_PER_CONVERSATION
+  activeMaxAnnotationsPerConversation = maxAnnotations
 
   /**
    * A snapshot of what the reader highlighted inside the transcript. Scoped to the

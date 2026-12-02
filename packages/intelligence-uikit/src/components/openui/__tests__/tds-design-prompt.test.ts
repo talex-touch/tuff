@@ -416,5 +416,19 @@ describe('auditDesignAntiPatterns', () => {
     expect(twIds.has('purple-slop-gradient')).toBe(true)
     expect(twIds.has('gradient-clip-text')).toBe(true)
     expect(twIds.has('viewport-unit-canvas')).toBe(false)
+
+    // Flags remote SVG <image>/<use> href/xlink:href and does not exempt w3.org asset URLs,
+    // while keeping xmlns namespace declarations and local fragment references exempt.
+    const svgRemoteImage = `<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example.com/photo.png"/></svg>`
+    expect(auditDesignAntiPatterns(svgRemoteImage).findings.some(f => f.ruleId === 'remote-asset-url')).toBe(true)
+
+    const svgRemoteUse = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="https://cdn.example.com/sprite.svg#icon"/></svg>`
+    expect(auditDesignAntiPatterns(svgRemoteUse).findings.some(f => f.ruleId === 'remote-asset-url')).toBe(true)
+
+    const w3Asset = `<img src="https://www.w3.org/2000/svg/logo.svg" />`
+    expect(auditDesignAntiPatterns(w3Asset).findings.some(f => f.ruleId === 'remote-asset-url')).toBe(true)
+
+    const svgLocalUse = `<svg xmlns="http://www.w3.org/2000/svg"><defs><g id="icon"/></defs><use href="#icon"/></svg>`
+    expect(auditDesignAntiPatterns(svgLocalUse).findings.some(f => f.ruleId === 'remote-asset-url')).toBe(false)
   })
 })

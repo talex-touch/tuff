@@ -74,6 +74,7 @@ type PendingConfirm =
       kind: 'revert-file'
       file: { path: string; staged: boolean; untracked: boolean }
       strategy: 'restore-baseline' | 'git-checkout' | 'remove-untracked'
+      snapshotId: string | null
     }
   | { kind: 'pull' }
   | { kind: 'push' }
@@ -196,6 +197,7 @@ let branchPreviewSeq = 0
 let commitFileDiffSeq = 0
 let commitFilesRequestSeq = 0
 let turnDiffRequestSeq = 0
+let baselineGeneration = 0
 
 const target = computed(() => ({
   ...(props.cwd ? { cwd: props.cwd } : {}),
@@ -353,7 +355,8 @@ function onDiffLineGutterClick(
     lineIndex: line.index,
     side,
     shiftKey: event.shiftKey,
-    anchor: selectionAnchor.value
+    anchor: selectionAnchor.value,
+    staged: selectedFile.value.staged
   })
   activeSelection.value = next.selection
   selectionAnchor.value = next.anchor
@@ -382,16 +385,23 @@ function clearPendingReviewComments(): void {
 function jumpToCommentFile(comment: TurnReviewComment): void {
   const match = (status.value?.files ?? []).find((file) => file.path === comment.filePath)
   if (match) {
-    const staged = match.staged && !match.unstaged && !match.untracked
-    void loadDiff(match.path, staged, match.untracked)
+    const staged =
+      comment.staged !== undefined
+        ? comment.staged && match.staged
+        : match.staged && !match.unstaged && !match.untracked
+    void loadDiff(match.path, staged, staged ? false : match.untracked)
   } else {
-    void loadDiff(comment.filePath, false, false)
+    void loadDiff(comment.filePath, Boolean(comment.staged), false)
   }
 }
 
 async function sendPendingReviewComments(): Promise<void> {
   if (sendingReviewComments.value || pendingComments.value.length === 0) return
   const snapshot = pendingComments.value.map((item) => ({ ...item }))
+  const sentVersions = new Map(
+    snapshot.map((item) => [item.id, `${item.updatedAt ?? 0}\0${item.body}`])
+  )
+  const selectionBeforeSend = activeSelection.value
   const prompt = formatTurnReviewCommentsForAgent(snapshot)
   if (!prompt) return
 
@@ -410,8 +420,12 @@ async function sendPendingReviewComments(): Promise<void> {
     })
     const accepted = settled ? await settled : true
     if (accepted) {
-      pendingComments.value = []
-      clearDiffSelection()
+      pendingComments.value = pendingComments.value.filter(
+        (item) => sentVersions.get(item.id) !== `${item.updatedAt ?? 0}\0${item.body}`
+      )
+      if (activeSelection.value === selectionBeforeSend) {
+        clearDiffSelection()
+      }
       toast.success(
         snapshot.length === 1
           ? 'Sent 1 review comment to AI'
@@ -448,29 +462,46 @@ async function refreshTurnDiff(): Promise<void> {
       if (!res.hasBaseline) {
         turnSnapshot.value = null
         turnScopeOnly.value = false
+        if (pendingConfirm.value?.kind === 'revert-file') {
+          pendingConfirm.value = null
+        }
       }
+    } else {
+      turnDiffEntries.value = []
     }
   } catch {
-    // Gracefully fall back to live git status when turn diff probe fails.
+    if (seq === turnDiffRequestSeq && key === targetKey.value) {
+      turnDiffEntries.value = []
+    }
   }
 }
 
 async function captureTurnBaseline(): Promise<void> {
   if (capturingBaseline.value || !status.value?.isRepo) return
+  const captureKey = targetKey.value
+  const captureGen = baselineGeneration
   capturingBaseline.value = true
   actionError.value = ''
   try {
     if (gitSdk && typeof gitSdk.captureTurnSnapshot === 'function') {
       const res = await gitSdk.captureTurnSnapshot(target.value)
+      if (captureKey !== targetKey.value || captureGen !== baselineGeneration) return
       if (!res.ok || !res.snapshot) {
         const message = res.error || t('home.git.actionFailed')
         actionError.value = message
         toast.error(message)
         return
       }
+      if (pendingConfirm.value?.kind === 'revert-file') {
+        pendingConfirm.value = null
+      }
       turnSnapshot.value = toTurnSnapshotFromSummary(res.snapshot)
       await refreshTurnDiff()
+      if (captureKey !== targetKey.value || captureGen !== baselineGeneration) return
     } else {
+      if (pendingConfirm.value?.kind === 'revert-file') {
+        pendingConfirm.value = null
+      }
       turnSnapshot.value = createFallbackTurnSnapshot({
         repoRoot: status.value.repoRoot ?? props.cwd ?? '',
         branch: status.value.branch,
@@ -481,6 +512,7 @@ async function captureTurnBaseline(): Promise<void> {
     }
     toast.success('Turn baseline captured')
   } catch (error) {
+    if (captureKey !== targetKey.value || captureGen !== baselineGeneration) return
     const message = error instanceof Error ? error.message : String(error)
     actionError.value = message
     toast.error(message)
@@ -490,10 +522,18 @@ async function captureTurnBaseline(): Promise<void> {
 }
 
 function clearTurnBaseline(): void {
+  baselineGeneration += 1
   turnDiffRequestSeq += 1
   turnSnapshot.value = null
   turnDiffEntries.value = []
   turnScopeOnly.value = false
+  if (pendingConfirm.value?.kind === 'revert-file') {
+    pendingConfirm.value = null
+  }
+}
+
+function isRevertUnavailable(filePath: string): boolean {
+  return turnDiffByPath.value.get(filePath)?.revertStrategy === 'unavailable'
 }
 
 function requestRevertFile(file: {
@@ -504,6 +544,13 @@ function requestRevertFile(file: {
 }): void {
   actionError.value = ''
   const entry = turnDiffByPath.value.get(file.path)
+  if (entry?.revertStrategy === 'unavailable') {
+    const message =
+      'Pre-turn content was not retained for this binary or large file; revert is unavailable.'
+    actionError.value = message
+    toast.error(message)
+    return
+  }
   const statusEntry = (status.value?.files ?? []).find((item) => item.path === file.path)
   const isNewlyAdded =
     file.untracked ||
@@ -519,7 +566,8 @@ function requestRevertFile(file: {
   pendingConfirm.value = {
     kind: 'revert-file',
     file: { path: file.path, staged: file.staged, untracked: file.untracked },
-    strategy
+    strategy,
+    snapshotId: turnSnapshot.value?.id ?? null
   }
 }
 
@@ -898,6 +946,7 @@ async function refreshStatus(options: { silent?: boolean } = {}): Promise<void> 
 async function loadDiff(filePath: string, staged: boolean, untracked: boolean): Promise<void> {
   if (!gitSdk) return
   const seq = ++diffRequestSeq
+  const previousDiffText = diffResult.value?.diff
   if (selectedFile.value?.path !== filePath || selectedFile.value?.staged !== staged) {
     clearDiffSelection()
   }
@@ -911,6 +960,9 @@ async function loadDiff(filePath: string, staged: boolean, untracked: boolean): 
       untracked
     })
     if (seq !== diffRequestSeq) return
+    if (previousDiffText !== undefined && next.diff !== previousDiffText) {
+      clearDiffSelection()
+    }
     diffResult.value = next
   } catch (error) {
     if (seq === diffRequestSeq) {
@@ -1254,6 +1306,12 @@ function stageFile(file: WorkspaceGitFileEntry): void {
 function stageAll(): void {
   if (!gitSdk) return
   pendingConfirm.value = null
+  if (turnSnapshot.value && turnScopeOnly.value) {
+    const paths = visibleUnstagedFiles.value.map((file) => file.path)
+    if (paths.length === 0) return
+    void runMutation(() => gitSdk.stage({ ...target.value, paths }))
+    return
+  }
   void runMutation(() => gitSdk.stage({ ...target.value, all: true }))
 }
 
@@ -1266,6 +1324,12 @@ function unstageFile(file: WorkspaceGitFileEntry): void {
 function unstageAll(): void {
   if (!gitSdk) return
   pendingConfirm.value = null
+  if (turnSnapshot.value && turnScopeOnly.value) {
+    const paths = visibleStagedFiles.value.map((file) => file.path)
+    if (paths.length === 0) return
+    void runMutation(() => gitSdk.unstage({ ...target.value, paths }))
+    return
+  }
   void runMutation(() => gitSdk.unstage({ ...target.value, all: true }))
 }
 
@@ -1334,7 +1398,7 @@ async function executeConfirm(): Promise<void> {
           ? gitSdk.revertTurnFile({
               ...target.value,
               path: current.file.path,
-              ...(turnSnapshot.value ? { snapshotId: turnSnapshot.value.id } : {}),
+              ...(current.snapshotId ? { snapshotId: current.snapshotId } : {}),
               confirmDeleteUntracked: current.strategy === 'remove-untracked',
               restoreStaged: current.file.staged
             })
@@ -1957,9 +2021,17 @@ watch(
                     <button
                       type="button"
                       class="HomeSideGit-RowIconBtn is-danger"
-                      :disabled="mutating"
-                      title="Revert file"
-                      aria-label="Revert file"
+                      :disabled="mutating || isRevertUnavailable(file.path)"
+                      :title="
+                        isRevertUnavailable(file.path)
+                          ? 'Pre-turn baseline content unavailable for revert'
+                          : 'Revert file'
+                      "
+                      :aria-label="
+                        isRevertUnavailable(file.path)
+                          ? 'Pre-turn baseline content unavailable for revert'
+                          : 'Revert file'
+                      "
                       :data-testid="`git-revert-file-${file.path}`"
                       @click="
                         requestRevertFile({
@@ -2112,9 +2184,17 @@ watch(
                 <button
                   type="button"
                   class="HomeSideGit-DiffRevertBtn"
-                  :disabled="mutating"
-                  title="Revert file"
-                  aria-label="Revert file"
+                  :disabled="mutating || isRevertUnavailable(selectedFile.path)"
+                  :title="
+                    isRevertUnavailable(selectedFile.path)
+                      ? 'Pre-turn baseline content unavailable for revert'
+                      : 'Revert file'
+                  "
+                  :aria-label="
+                    isRevertUnavailable(selectedFile.path)
+                      ? 'Pre-turn baseline content unavailable for revert'
+                      : 'Revert file'
+                  "
                   data-testid="git-diff-revert-btn"
                   @click="requestRevertFile(selectedFile)"
                 >
@@ -2160,7 +2240,12 @@ watch(
                               isDiffLineInSelection(line, selectedFile.path, activeSelection),
                             'has-comment':
                               selectedFile !== null &&
-                              hasCommentCoveringDiffLine(pendingComments, selectedFile.path, line)
+                              hasCommentCoveringDiffLine(
+                                pendingComments,
+                                selectedFile.path,
+                                line,
+                                selectedFile.staged
+                              )
                           }
                         ]"
                         :data-diff-line-index="line.index"
@@ -2235,7 +2320,12 @@ watch(
 
                       <div
                         v-for="comment in selectedFile
-                          ? findCommentsAnchoredAtDiffLine(pendingComments, selectedFile.path, line)
+                          ? findCommentsAnchoredAtDiffLine(
+                              pendingComments,
+                              selectedFile.path,
+                              line,
+                              selectedFile.staged
+                            )
                           : []"
                         :key="comment.id"
                         class="HomeSideGit-InlineComment"

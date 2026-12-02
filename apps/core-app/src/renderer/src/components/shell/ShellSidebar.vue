@@ -54,7 +54,10 @@ function safeLabel(key: string, fallback: string, params?: Record<string, unknow
   return fallback
 }
 
+const isConversationRoute = computed(() => route.path.startsWith('/home/'))
+
 const activeConversationId = computed<string | null>(() => {
+  if (!isConversationRoute.value) return null
   const params = route.params as Record<string, unknown> | undefined
   return typeof params?.id === 'string' && params.id ? params.id : null
 })

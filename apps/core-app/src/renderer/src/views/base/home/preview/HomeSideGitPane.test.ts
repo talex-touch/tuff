@@ -873,8 +873,34 @@ describe('HomeSideGitPane', () => {
       empty: false
     })
 
+    let resolveAcceptance!: (accepted: boolean) => void
+    const acceptancePromise = new Promise<boolean>((resolve) => {
+      resolveAcceptance = resolve
+    })
+    let emittedPayload: {
+      prompt: string
+      comments: Array<{ filePath: string; side: string; startLine: number; endLine: number }>
+      filePath: string
+      displayPath: string
+      settle?: (result: boolean | Promise<boolean>) => void
+    } | null = null
+
     const wrapper = mount(HomeSideGitPane, {
-      props: { cwd: '/repo', conversationId: 'c-1', active: true }
+      props: {
+        cwd: '/repo',
+        conversationId: 'c-1',
+        active: true,
+        onSendReviewComments: (payload: {
+          prompt: string
+          comments: Array<{ filePath: string; side: string; startLine: number; endLine: number }>
+          filePath: string
+          displayPath: string
+          settle?: (result: boolean | Promise<boolean>) => void
+        }) => {
+          emittedPayload = payload
+          payload.settle?.(acceptancePromise)
+        }
+      }
     })
     await flushPromises()
 
@@ -928,14 +954,8 @@ describe('HomeSideGitPane', () => {
     await wrapper.find('[data-testid="turn-review-send-all"]').trigger('click')
     await flushPromises()
 
-    const emitted = wrapper.emitted('send-review-comments')
-    expect(emitted).toHaveLength(1)
-    const payload = emitted![0]![0] as {
-      prompt: string
-      comments: Array<{ filePath: string; side: string; startLine: number; endLine: number }>
-      filePath: string
-      displayPath: string
-    }
+    expect(emittedPayload).not.toBeNull()
+    const payload = emittedPayload!
     expect(payload.filePath).toBe('/repo/src/dirty.ts')
     expect(payload.displayPath).toBe('src/dirty.ts')
     expect(payload.comments).toHaveLength(2)
@@ -945,7 +965,10 @@ describe('HomeSideGitPane', () => {
     expect(payload.prompt).toContain('`src/dirty.ts:L11-L12` (removed / old)')
     expect(payload.prompt).toContain('-const legacy = 1')
 
-    // Tray clears after send acceptance.
+    // Tray stays visible while host acceptance is pending, then clears once settled to true.
+    expect(wrapper.find('[data-testid="turn-review-comments-tray"]').exists()).toBe(true)
+    resolveAcceptance(true)
+    await flushPromises()
     expect(wrapper.find('[data-testid="turn-review-comments-tray"]').exists()).toBe(false)
   })
 

@@ -23,6 +23,10 @@ export const DEFERRED_NOTE_ID_PREFIX = 'tds-deferred:'
 export const DEFERRED_NOTE_TEXT_PREFIX = '__TDS_DEFERRED_V1__:'
 export const MAX_DEFERRED_NOTES = 64
 export const MAX_DEFERRED_PROMPT_LENGTH = 2000
+/** Mirrors main-process `MAX_CANVAS_NOTES` so deferred notes are never silently truncated. */
+export const MAX_STORED_CANVAS_NOTES = 200
+/** Mirrors main-process `MAX_CANVAS_NOTE_TEXT_LENGTH` (8 KiB chars) after JSON encoding. */
+export const MAX_ENCODED_DEFERRED_NOTE_TEXT_LENGTH = 8 * 1024
 
 const SAFE_TAG_RE = /^[a-z][a-z0-9:_-]{0,63}$/i
 
@@ -363,12 +367,19 @@ export function encodeDeferredNoteAsSessionNote(
     createdAt: note.createdAt
   }
 
+  const encodedText = `${DEFERRED_NOTE_TEXT_PREFIX}${JSON.stringify(payload)}`
+  if (encodedText.length > MAX_ENCODED_DEFERRED_NOTE_TEXT_LENGTH) {
+    throw new Error(
+      `CANVAS_DEFERRED_NOTE_TOO_LARGE:${encodedText.length}>${MAX_ENCODED_DEFERRED_NOTE_TEXT_LENGTH}`
+    )
+  }
+
   return {
     id: `${DEFERRED_NOTE_ID_PREFIX}${note.id}`.slice(0, 256),
     frameId: note.artboardId.slice(0, 256),
     xRatio: Math.round(xRatio * 1000) / 1000,
     yRatio: Math.round(yRatio * 1000) / 1000,
-    text: `${DEFERRED_NOTE_TEXT_PREFIX}${JSON.stringify(payload)}`,
+    text: encodedText,
     resolved: false,
     createdAt: note.createdAt
   }

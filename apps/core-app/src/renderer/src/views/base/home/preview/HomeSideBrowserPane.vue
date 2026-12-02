@@ -487,6 +487,13 @@ async function capturePageToChat(): Promise<void> {
           'Cross-origin page body unavailable — captured URL and title to chat.'
         )
       )
+    } else if (payload.metadataOnly) {
+      toast.info(
+        safeLabel(
+          'home.sidePanel.captureMetadataOnlyFallback',
+          'Page body unavailable — captured URL and title to chat.'
+        )
+      )
     } else {
       toast.success(safeLabel('home.sidePanel.captureSuccess', 'Captured page context to chat.'))
     }

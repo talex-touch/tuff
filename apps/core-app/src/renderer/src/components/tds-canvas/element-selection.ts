@@ -54,25 +54,20 @@ export interface ValidateInspectMessageContext {
   iframeWindowsByArtboardId: ReadonlyMap<string, Window | null>
 }
 
-let fallbackNonceCounter = 0
-
 /**
  * Generates a per-artboard unguessable nonce token used to authenticate postMessage
- * events emitted by the sandboxed inspect bridge.
+ * events emitted by the sandboxed inspect bridge. Fails closed when Web Crypto is unavailable.
  */
 export function createInspectNonce(): string {
   if (
-    typeof globalThis.crypto !== 'undefined' &&
-    typeof globalThis.crypto.getRandomValues === 'function'
+    typeof globalThis.crypto === 'undefined' ||
+    typeof globalThis.crypto.getRandomValues !== 'function'
   ) {
-    const bytes = new Uint8Array(16)
-    globalThis.crypto.getRandomValues(bytes)
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    throw new Error('Secure Web Crypto API is required for canvas inspection nonce generation')
   }
-  fallbackNonceCounter += 1
-  const randA = Math.random().toString(16).slice(2, 10)
-  const randB = Math.random().toString(16).slice(2, 10)
-  return `n${Date.now().toString(16)}${fallbackNonceCounter.toString(16)}${randA}${randB}`
+  const bytes = new Uint8Array(16)
+  globalThis.crypto.getRandomValues(bytes)
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -126,44 +121,27 @@ function escapeCssAttrValue(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 }
 
-function isUniqueSelector(doc: Document | null, selector: string): boolean {
-  if (!doc) return false
+function isUniqueSelectorForElement(
+  doc: Document | null,
+  selector: string,
+  target: Element
+): boolean {
+  if (!doc || !selector || selector.length > MAX_INSPECT_SELECTOR_LENGTH) return false
   try {
-    return doc.querySelectorAll(selector).length === 1
+    const matches = doc.querySelectorAll(selector)
+    return matches.length === 1 && matches[0] === target
   } catch {
     return false
   }
 }
 
-/**
- * Computes a concise, deterministic CSS selector uniquely identifying an HTML or SVG element.
- */
-export function computeElementSelector(element: Element): string {
+function buildAncestorPathSelector(element: Element, includeClasses: boolean): string {
   const doc = element.ownerDocument
-  const tag = element.tagName.toLowerCase()
-
-  const rawId = element.getAttribute('id')?.trim() ?? ''
-  if (rawId && rawId.length <= 80) {
-    const idSel = `#${escapeCssIdent(rawId)}`
-    if (isUniqueSelector(doc, idSel)) {
-      return idSel.slice(0, MAX_INSPECT_SELECTOR_LENGTH)
-    }
-  }
-
-  for (const attr of ['data-testid', 'data-tds', 'data-component', 'name'] as const) {
-    const attrVal = element.getAttribute(attr)?.trim() ?? ''
-    if (attrVal && attrVal.length <= 80 && !/[\r\n]/.test(attrVal)) {
-      const attrSel = `${tag}[${attr}="${escapeCssAttrValue(attrVal)}"]`
-      if (isUniqueSelector(doc, attrSel)) {
-        return attrSel.slice(0, MAX_INSPECT_SELECTOR_LENGTH)
-      }
-    }
-  }
-
+  const attached = Boolean(doc && doc.contains(element))
   const segments: string[] = []
   let current: Element | null = element
 
-  while (current && segments.length < 4) {
+  while (current && segments.length < 32) {
     const currentTag = current.tagName.toLowerCase()
     if (currentTag === 'html') break
 
@@ -171,26 +149,32 @@ export function computeElementSelector(element: Element): string {
       const ancId = current.getAttribute('id')?.trim() ?? ''
       if (ancId && ancId.length <= 80) {
         const ancSel = `#${escapeCssIdent(ancId)}`
-        if (isUniqueSelector(doc, ancSel)) {
-          segments.unshift(ancSel)
-          break
+        if (isUniqueSelectorForElement(doc, ancSel, current)) {
+          const candidate = [ancSel, ...segments].join(' > ')
+          if (
+            candidate.length <= MAX_INSPECT_SELECTOR_LENGTH &&
+            (!attached || isUniqueSelectorForElement(doc, candidate, element))
+          ) {
+            return candidate
+          }
         }
       }
     }
 
-    const classList =
-      typeof current.className === 'string'
-        ? current.className
-        : (current.getAttribute('class') ?? '')
-    const classes = classList
-      .split(/\s+/)
-      .map((c) => c.trim())
-      .filter((c) => c.length > 0 && CLEAN_CLASS_RE.test(c) && !NOISY_CLASS_RE.test(c))
-      .slice(0, 2)
-
     let segment = currentTag
-    if (classes.length > 0) {
-      segment += classes.map((c) => `.${escapeCssIdent(c)}`).join('')
+    if (includeClasses) {
+      const classList =
+        typeof current.className === 'string'
+          ? current.className
+          : (current.getAttribute('class') ?? '')
+      const classes = classList
+        .split(/\s+/)
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0 && CLEAN_CLASS_RE.test(c) && !NOISY_CLASS_RE.test(c))
+        .slice(0, 2)
+      if (classes.length > 0) {
+        segment += classes.map((c) => `.${escapeCssIdent(c)}`).join('')
+      }
     }
 
     const parent: Element | null = current.parentElement
@@ -207,12 +191,54 @@ export function computeElementSelector(element: Element): string {
     }
 
     segments.unshift(segment)
+    const candidate = segments.join(' > ')
+    if (candidate.length > MAX_INSPECT_SELECTOR_LENGTH) {
+      return ''
+    }
+    if (attached && segments.length >= 4 && isUniqueSelectorForElement(doc, candidate, element)) {
+      return candidate
+    }
     if (currentTag === 'body' || currentTag === 'svg') break
     current = parent
   }
 
-  const joined = segments.join(' > ') || tag
-  return joined.slice(0, MAX_INSPECT_SELECTOR_LENGTH)
+  const joined = segments.join(' > ')
+  if (!attached) {
+    return joined && joined.length <= MAX_INSPECT_SELECTOR_LENGTH ? joined : ''
+  }
+  return isUniqueSelectorForElement(doc, joined, element) ? joined : ''
+}
+
+/**
+ * Computes a concise, deterministic CSS selector uniquely identifying an HTML or SVG element.
+ * Returns `''` if no unique selector fits within `MAX_INSPECT_SELECTOR_LENGTH`.
+ */
+export function computeElementSelector(element: Element): string {
+  const doc = element.ownerDocument
+  const tag = element.tagName.toLowerCase()
+
+  const rawId = element.getAttribute('id')?.trim() ?? ''
+  if (rawId && rawId.length <= 80) {
+    const idSel = `#${escapeCssIdent(rawId)}`
+    if (isUniqueSelectorForElement(doc, idSel, element)) {
+      return idSel
+    }
+  }
+
+  for (const attr of ['data-testid', 'data-tds', 'data-component', 'name'] as const) {
+    const attrVal = element.getAttribute(attr)?.trim() ?? ''
+    if (attrVal && attrVal.length <= 80 && !/[\r\n]/.test(attrVal)) {
+      const attrSel = `${tag}[${attr}="${escapeCssAttrValue(attrVal)}"]`
+      if (isUniqueSelectorForElement(doc, attrSel, element)) {
+        return attrSel
+      }
+    }
+  }
+
+  const withClasses = buildAncestorPathSelector(element, true)
+  if (withClasses) return withClasses
+
+  return buildAncestorPathSelector(element, false)
 }
 
 /**
@@ -425,41 +451,33 @@ function escIdent(v){
   return out;
 }
 function escAttr(v){return v.replace(/\\\\/g,'\\\\\\\\').replace(/"/g,'\\\\"');}
-function isUnique(s){try{return document.querySelectorAll(s).length===1;}catch(_){return false;}}
-function computeSel(el){
-  var tag=(el.tagName||'div').toLowerCase();
-  var rawId=(el.getAttribute&&el.getAttribute('id')||'').trim();
-  if(rawId&&rawId.length<=80){
-    var idSel='#'+escIdent(rawId);
-    if(isUnique(idSel)){return idSel.slice(0,MAX_SEL);}
-  }
-  var attrs=['data-testid','data-tds','data-component','name'];
-  for(var a=0;a<attrs.length;a++){
-    var av=(el.getAttribute&&el.getAttribute(attrs[a])||'').trim();
-    if(av&&av.length<=80&&!/[\\r\\n]/.test(av)){
-      var as=tag+'['+attrs[a]+'="'+escAttr(av)+'"]';
-      if(isUnique(as)){return as.slice(0,MAX_SEL);}
-    }
-  }
+function isUnique(s,target){if(!s||s.length>MAX_SEL){return false;}try{var m=document.querySelectorAll(s);return m.length===1&&(!target||m[0]===target);}catch(_){return false;}}
+function buildPath(el,withCls){
   var segs=[],cur=el;
-  while(cur&&segs.length<4){
+  while(cur&&segs.length<32){
     var ct=(cur.tagName||'').toLowerCase();
     if(!ct||ct==='html'){break;}
     if(cur!==el){
       var aid=(cur.getAttribute&&cur.getAttribute('id')||'').trim();
       if(aid&&aid.length<=80){
         var anc='#'+escIdent(aid);
-        if(isUnique(anc)){segs.unshift(anc);break;}
+        if(isUnique(anc,cur)){
+          var cand=[anc].concat(segs).join(' > ');
+          if(isUnique(cand,el)){return cand;}
+        }
       }
     }
-    var rawCls=typeof cur.className==='string'?cur.className:(cur.getAttribute&&cur.getAttribute('class')||'');
-    var clsParts=rawCls?rawCls.split(/\\s+/):[];
-    var kept=[];
-    for(var j=0;j<clsParts.length&&kept.length<2;j++){
-      var cn=clsParts[j].trim();
-      if(cn&&CLEAN_CLS.test(cn)&&!NOISY_CLS.test(cn)){kept.push('.'+escIdent(cn));}
+    var seg=ct;
+    if(withCls){
+      var rawCls=typeof cur.className==='string'?cur.className:(cur.getAttribute&&cur.getAttribute('class')||'');
+      var clsParts=rawCls?rawCls.split(/\\s+/):[];
+      var kept=[];
+      for(var j=0;j<clsParts.length&&kept.length<2;j++){
+        var cn=clsParts[j].trim();
+        if(cn&&CLEAN_CLS.test(cn)&&!NOISY_CLS.test(cn)){kept.push('.'+escIdent(cn));}
+      }
+      seg+=kept.join('');
     }
-    var seg=ct+kept.join('');
     var p=cur.parentElement;
     if(p){
       var sibs=p.children,same=0,idx=0;
@@ -472,10 +490,31 @@ function computeSel(el){
       if(same>1&&idx>0){seg+=':nth-of-type('+idx+')';}
     }
     segs.unshift(seg);
+    var joined=segs.join(' > ');
+    if(joined.length>MAX_SEL){return '';}
+    if(segs.length>=4&&isUnique(joined,el)){return joined;}
     if(ct==='body'||ct==='svg'){break;}
     cur=p;
   }
-  return (segs.join(' > ')||tag).slice(0,MAX_SEL);
+  var finalSel=segs.join(' > ');
+  return isUnique(finalSel,el)?finalSel:'';
+}
+function computeSel(el){
+  var tag=(el.tagName||'div').toLowerCase();
+  var rawId=(el.getAttribute&&el.getAttribute('id')||'').trim();
+  if(rawId&&rawId.length<=80){
+    var idSel='#'+escIdent(rawId);
+    if(isUnique(idSel,el)){return idSel;}
+  }
+  var attrs=['data-testid','data-tds','data-component','name'];
+  for(var a=0;a<attrs.length;a++){
+    var av=(el.getAttribute&&el.getAttribute(attrs[a])||'').trim();
+    if(av&&av.length<=80&&!/[\\r\\n]/.test(av)){
+      var as=tag+'['+attrs[a]+'="'+escAttr(av)+'"]';
+      if(isUnique(as,el)){return as;}
+    }
+  }
+  return buildPath(el,true)||buildPath(el,false);
 }
 function snippet(el){
   var tag=(el.tagName||'').toLowerCase();

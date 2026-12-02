@@ -230,6 +230,12 @@ describe('ShellSidebar MRU Ctrl+Tab and live activity indicators', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="shell-sidebar-activity"]').exists()).toBe(false)
     expect(wrapper.get('.ShellSidebar').attributes('data-unread-count')).toBe('0')
+
+    // Navigating to /store/:id must NOT record the plugin ID into conversation MRU
+    route.path = '/store/touch-snippets'
+    route.params = { id: 'touch-snippets' }
+    await nextTick()
+    expect(useConversationMru().mruOrder.value).not.toContain('touch-snippets')
     wrapper.unmount()
   })
 })
