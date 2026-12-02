@@ -2084,7 +2084,11 @@
       "deleteConfirm": "确认？",
       "deleteConfirmLabel": "确认删除「{title}」？",
       "deleteConfirmTitle": "删除对话",
-      "loading": "生成中…"
+      "loading": "生成中…",
+      "runningCount": "{count} 个运行中",
+      "unreadCount": "{count} 条未读",
+      "unread": "未读",
+      "markAllRead": "全部已读"
     },
     "projects": {
       "chats": "对话",
@@ -2915,6 +2919,10 @@
     "copy": "复制",
     "copied": "已复制",
     "selectionActions": "选中文字操作",
+    "annotations": {
+      "saveNote": "保存批注",
+      "sendBatch": "发送批注到对话（{count}）"
+    },
     "quote": "引用",
     "regenerate": "重新生成",
     "chartEdit": "编辑数据",
@@ -3430,7 +3438,26 @@
       "canvasSessionSaveTooLarge": "画布超出存储大小上限，未能保存。请移除多余画板或历史快照后重试。",
       "canvasSessionSaveFrameLimit": "画布超过最多 {max} 个画板的上限，未能保存。请删除部分画板以恢复保存。",
       "canvasFrameLimitReached": "已达到画板数量上限（{max} 个）。请先删除一个画板后再添加。",
-      "canvasSessionRetry": "重试"
+      "canvasSessionRetry": "重试",
+      "canvasInspectTool": "点选元素 (I)",
+      "canvasAskElementAction": "问 AI",
+      "canvasQueueElementAction": "暂存批注",
+      "canvasAskElementPlaceholder": "描述如何修改这个元素…",
+      "canvasAskElementSubmit": "发送给 AI",
+      "canvasQueueElementSubmit": "暂存批注",
+      "canvasAgentBusyHint": "AI 正在回复，批注将暂存并在空闲后发送",
+      "canvasQueuedNotesTitle": "暂存的元素批注",
+      "canvasFlushQueuedNotes": "发送暂存批注",
+      "canvasClearQueuedNote": "移除暂存批注",
+      "canvasDismissSelection": "取消选中",
+      "canvasDeferredNotesReady": "有 {count} 条暂存画布元素批注待发送",
+      "capturePageToChat": "抓取页面到对话",
+      "captureEmptyPage": "请先打开网页再抓取上下文。",
+      "captureErrorPage": "无法抓取存在错误的页面。",
+      "captureLoadingHint": "页面仍在加载，点击抓取当前可用上下文",
+      "captureLoadingPartial": "页面仍在加载，已将当前可用上下文抓取到对话。",
+      "captureCrossOriginFallback": "受跨域限制无法读取正文，已将网址和标题抓取到对话。",
+      "captureSuccess": "已将页面上下文抓取到对话。"
     },
     "tdsLint": {
       "title": "TDS 视觉检查",
@@ -10467,7 +10494,8 @@
       "toggleSidebar": "切换侧边栏",
       "togglePanel": "切换预览面板",
       "toggleTerminal": "切换终端",
-      "focusComposer": "聚焦输入框"
+      "focusComposer": "聚焦输入框",
+      "switchRecentConversation": "切换到最近对话"
     }
   },
   "appMenu": {

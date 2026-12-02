@@ -92,6 +92,7 @@ defineExpose({ stream: streamRef })
         <div v-else class="HomePage-StreamRow">
           <HomeMessageRow
             :message="message"
+            :conversation-id="conversationId"
             :session-metrics="sessionMetrics"
             :entering="enteringMessages.has(message.id)"
             :latest="index === messages.length - 1"

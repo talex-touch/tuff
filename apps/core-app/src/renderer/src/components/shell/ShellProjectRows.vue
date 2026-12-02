@@ -10,6 +10,7 @@ import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useConversationLoading } from '~/modules/conversation/useConversationLoading'
 import { SHELL_MENU_CARD } from './shell-menu-panel'
+import { isConversationUnread } from './useConversationActivity'
 
 const props = withDefaults(
   defineProps<{
@@ -176,6 +177,8 @@ const infoRows = computed(() => {
       :class="{
         active: row.conversation.id === activeId,
         'is-loading': isConversationLoading(row.conversation.id),
+        'is-unread':
+          isConversationUnread(row.conversation.id) && !isConversationLoading(row.conversation.id),
         'is-menu-open': openConversationMenuRef === row.conversation.id
       }"
     >
@@ -201,6 +204,15 @@ const infoRows = computed(() => {
             />
           </span>
         </Transition>
+        <span
+          v-if="
+            isConversationUnread(row.conversation.id) && !isConversationLoading(row.conversation.id)
+          "
+          class="ShellProjectRows-UnreadDot"
+          data-testid="shell-row-unread-dot"
+          :title="t('shell.history.unread')"
+          :aria-label="t('shell.history.unread')"
+        />
         <span class="ShellProjectRows-Title">{{ conversationTitle(row.conversation) }}</span>
       </button>
       <input
@@ -433,6 +445,15 @@ const infoRows = computed(() => {
     color: var(--shell-primary);
     font-weight: 500;
   }
+}
+
+.ShellProjectRows-UnreadDot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 999px;
+  background: var(--shell-success);
 }
 
 .ShellProjectRows-Title {

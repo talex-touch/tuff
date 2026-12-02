@@ -1285,6 +1285,7 @@ const canvasLabels = computed<Partial<TdsCanvasLabels>>(() => ({
   selectTool: t('home.sidePanel.canvasSelectTool'),
   handTool: t('home.sidePanel.canvasHandTool'),
   noteTool: t('home.sidePanel.canvasNoteTool'),
+  inspectTool: t('home.sidePanel.canvasInspectTool'),
   fitToScreen: t('home.sidePanel.canvasFitToScreen'),
   zoomIn: t('home.sidePanel.canvasZoomIn'),
   zoomOut: t('home.sidePanel.canvasZoomOut'),
@@ -1310,6 +1311,16 @@ const canvasLabels = computed<Partial<TdsCanvasLabels>>(() => ({
   askFrameAi: t('home.sidePanel.canvasAskFrameAi'),
   askFramePlaceholder: t('home.sidePanel.canvasAskFramePlaceholder'),
   askFrameSend: t('home.sidePanel.canvasAskFrameSend'),
+  askElementAction: t('home.sidePanel.canvasAskElementAction'),
+  queueElementAction: t('home.sidePanel.canvasQueueElementAction'),
+  askElementPlaceholder: t('home.sidePanel.canvasAskElementPlaceholder'),
+  askElementSubmit: t('home.sidePanel.canvasAskElementSubmit'),
+  queueElementSubmit: t('home.sidePanel.canvasQueueElementSubmit'),
+  agentBusyHint: t('home.sidePanel.canvasAgentBusyHint'),
+  queuedNotesTitle: t('home.sidePanel.canvasQueuedNotesTitle'),
+  flushQueuedNotes: t('home.sidePanel.canvasFlushQueuedNotes'),
+  clearQueuedNote: t('home.sidePanel.canvasClearQueuedNote'),
+  dismissSelection: t('home.sidePanel.canvasDismissSelection'),
   historyToggle: t('home.sidePanel.canvasHistoryToggle'),
   historyEmpty: t('home.sidePanel.canvasHistoryEmpty'),
   historySaveSnapshot: t('home.sidePanel.canvasHistorySaveSnapshot'),
@@ -1957,8 +1968,8 @@ defineExpose({
             :disabled="agentBusy || sendingAiAction || !aiActionsEnabled"
             :title="
               agentBusy
-                ? 'Agent is busy — note will be queued until idle'
-                : 'Flush queued notes to AI'
+                ? t('home.sidePanel.canvasAgentBusyHint')
+                : t('home.sidePanel.canvasFlushQueuedNotes')
             "
             data-testid="canvas-flush-deferred-notes-bar"
             @click="consumeDeferredNotes()"
@@ -1967,7 +1978,7 @@ defineExpose({
               :class="agentBusy ? 'i-ri-time-line' : 'i-ri-sparkling-line'"
               aria-hidden="true"
             />
-            <span>Flush queued notes</span>
+            <span>{{ t('home.sidePanel.canvasFlushQueuedNotes') }}</span>
             <span class="HomeSideCanvasPane-Badge">{{ deferredNotes.length }}</span>
           </button>
         </template>
