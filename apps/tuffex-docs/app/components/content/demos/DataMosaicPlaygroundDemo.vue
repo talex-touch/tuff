@@ -74,6 +74,7 @@ function formatAccents(value: number): string {
           :key="option"
           size="sm"
           :variant="source === option ? 'primary' : 'secondary'"
+          :aria-pressed="source === option"
           @click="source = option"
         >
           {{ copy.sources[option] }}
@@ -86,6 +87,7 @@ function formatAccents(value: number): string {
           :key="option"
           size="sm"
           :variant="layout === option ? 'primary' : 'secondary'"
+          :aria-pressed="layout === option"
           @click="layout = option"
         >
           {{ copy.layouts[option] }}
@@ -98,6 +100,7 @@ function formatAccents(value: number): string {
           :key="option"
           size="sm"
           :variant="digits === option ? 'primary' : 'secondary'"
+          :aria-pressed="digits === option"
           @click="digits = option"
         >
           {{ copy.digitModes[option] }}
@@ -110,6 +113,7 @@ function formatAccents(value: number): string {
           :key="option"
           size="sm"
           :variant="stage === option ? 'primary' : 'secondary'"
+          :aria-pressed="stage === option"
           @click="stage = option"
         >
           {{ copy.stages[option] }}

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { CSSProperties } from 'vue'
 import type { PixelFieldHandle, PixelFieldParticle, PixelFieldProps } from './types'
-import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
 import { createFrameLoop } from '../../../../utils/frame-loop'
 import { useMotionActivity } from '../../../../utils/motion-activity'
 import { createPixelFieldRuntime, renderPixelFieldFrame } from './engine'
@@ -75,6 +75,8 @@ const pointer = { x: 0, y: 0, nx: 0, ny: 0, vx: 0, vy: 0, inside: false }
 let lastPointerTime = 0
 let dpr = 1
 let mounted = false
+/** A rebuild skipped while deactivated, made when the field is activated again. */
+let rebuildOwed = false
 let bitmapRequest = 0
 let resizeObserver: ResizeObserver | undefined
 let themeObserver: MutationObserver | undefined
@@ -132,6 +134,7 @@ function paintOnce(dt = 0): void {
 }
 
 function rebuild(): void {
+  rebuildOwed = false
   particles = buildPixelFieldParticles({
     preset: props.preset,
     width: width.value,
@@ -186,6 +189,7 @@ async function refreshBitmap(): Promise<void> {
     customBitmap.value = null
   }
   if (mounted) rebuild()
+  else rebuildOwed = true
 }
 
 function onFrame(dt: number): boolean {
@@ -292,6 +296,7 @@ watch(() => [props.src, props.text], () => {
 
 watch(() => [props.preset, props.pixelSize, props.gap, props.density], () => {
   if (mounted) rebuild()
+  else rebuildOwed = true
 })
 
 watch(() => [props.palette, props.stage, isDark.value], () => {
@@ -300,22 +305,31 @@ watch(() => [props.palette, props.stage, isDark.value], () => {
 
 watch([() => activity.active.value, () => activity.reduced.value], syncLoop, { flush: 'post' })
 
-onMounted(() => {
+function setup(): void {
+  if (mounted) return
   mounted = true
   bindObservers()
   resizeCanvas()
-  if (props.src || props.text) {
-    void refreshBitmap()
-  }
+  if (rebuildOwed) rebuild()
   syncLoop()
-})
+}
 
 function teardown(): void {
   mounted = false
   frames.stop()
   unbindObservers()
+  // A deactivated field never hears its pointerleave.
+  onPointerLeave()
 }
 
+onMounted(() => {
+  setup()
+  if (props.src || props.text) {
+    void refreshBitmap()
+  }
+})
+// Deactivating stops the loop and the observers, so activating has to start them again.
+onActivated(setup)
 onDeactivated(teardown)
 onBeforeUnmount(teardown)
 
