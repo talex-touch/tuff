@@ -2,8 +2,50 @@ import type { TdsCanvasSessionData } from '@talex-touch/utils/transport/sdk/doma
 import { isElectronRenderer } from '@talex-touch/utils/env'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { createTdsCanvasSessionSdk } from '@talex-touch/utils/transport/sdk/domains/tds-capture'
+import { packSessionNotesWithDeferred, partitionSessionNotes } from './deferred-notes'
+import type { TdsCanvasDeferredNote } from './types'
 
-export type TdsPersistedCanvasSession = TdsCanvasSessionData
+export type TdsPersistedCanvasSession = TdsCanvasSessionData & {
+  deferredNotes?: TdsCanvasDeferredNote[]
+}
+
+/**
+ * Packs optional `deferredNotes` cleanly into the wire `TdsCanvasSessionData.notes` array so
+ * they persist through main-process schema sanitization and encrypted SQLite storage without
+ * requiring a DB migration.
+ */
+export function serializePersistedCanvasSessionForStore(
+  session: TdsPersistedCanvasSession
+): TdsCanvasSessionData {
+  const { deferredNotes, ...wireBase } = session
+  const packedNotes = packSessionNotesWithDeferred(
+    wireBase.notes,
+    deferredNotes ?? [],
+    wireBase.frames
+  )
+  return {
+    ...wireBase,
+    notes: packedNotes
+  }
+}
+
+/**
+ * Extracts any encoded `deferredNotes` back out of `TdsCanvasSessionData.notes` while leaving
+ * legacy sessions without deferred notes untouched.
+ */
+export function deserializePersistedCanvasSessionFromStore(
+  session: TdsCanvasSessionData
+): TdsPersistedCanvasSession {
+  const { pinNotes, deferredNotes } = partitionSessionNotes(session.notes)
+  if (deferredNotes.length === 0 && pinNotes.length === session.notes.length) {
+    return session
+  }
+  return {
+    ...session,
+    notes: pinNotes,
+    ...(deferredNotes.length > 0 ? { deferredNotes } : {})
+  }
+}
 
 export type LoadPersistedCanvasSessionResult =
   | { status: 'loaded'; session: TdsPersistedCanvasSession }
@@ -76,7 +118,10 @@ export async function loadPersistedCanvasSession(
       return { status: 'error', error: response.error || 'CANVAS_SESSION_LOAD_FAILED' }
     }
     if (response.session) {
-      return { status: 'loaded', session: response.session }
+      return {
+        status: 'loaded',
+        session: deserializePersistedCanvasSessionFromStore(response.session)
+      }
     }
     if (response.error) {
       return { status: 'error', error: response.error }
@@ -111,7 +156,8 @@ export async function savePersistedCanvasSession(
     return { ok: false, error: 'CANVAS_SESSION_TRANSPORT_UNAVAILABLE', permanent: false }
   }
   try {
-    const response = await sdk.save(cleanId, session)
+    const wireSession = serializePersistedCanvasSessionForStore(session)
+    const response = await sdk.save(cleanId, wireSession)
     if (response && response.ok === true) {
       return { ok: true }
     }

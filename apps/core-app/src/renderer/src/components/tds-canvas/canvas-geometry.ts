@@ -5,6 +5,10 @@ import {
   isResponsivePreset,
   resolveDeviceDimensions
 } from '../preview/tds-devices'
+import {
+  buildInspectBridgeInnerScript,
+  buildInspectBridgeOuterRelayScript
+} from './element-selection'
 import type {
   ArrangeFramesOptions,
   FrameSnapResult,
@@ -190,14 +194,23 @@ export function resolveFrameLogicalSize(
 }
 
 /**
+ * Resolves the hardware bezel inset (`px`) around the logical screen inside `TdsDeviceFrame`.
+ */
+export function resolveFrameBezelInset(
+  frame: Pick<TdsCanvasFrame, 'deviceId' | 'showShell'>
+): number {
+  const preset = getDevicePresetById(frame.deviceId)
+  return !isResponsivePreset(preset) && frame.showShell !== false ? preset.bezel : 0
+}
+
+/**
  * Computes the outer pixel footprint of a frame including `TdsDeviceFrame` hardware bezel.
  */
 export function resolveFrameOuterSize(
   frame: Pick<TdsCanvasFrame, 'deviceId' | 'orientation' | 'showShell' | 'width' | 'height'>
 ): TdsCanvasSize {
-  const preset = getDevicePresetById(frame.deviceId)
   const logical = resolveFrameLogicalSize(frame)
-  const bezel = !isResponsivePreset(preset) && frame.showShell !== false ? preset.bezel : 0
+  const bezel = resolveFrameBezelInset(frame)
   return {
     width: logical.width + bezel * 2,
     height: logical.height + bezel * 2
@@ -212,6 +225,118 @@ export function getFrameWorldRect(frame: TdsCanvasFrame): TdsCanvasRect {
     width: size.width,
     height: size.height
   }
+}
+
+/**
+ * Computes the inner logical screen rect of a frame in canvas world coordinates,
+ * accounting for artboard world position and device frame hardware bezel chrome.
+ */
+export function getFrameScreenWorldRect(frame: TdsCanvasFrame): TdsCanvasRect {
+  const logical = resolveFrameLogicalSize(frame)
+  const bezel = resolveFrameBezelInset(frame)
+  return {
+    x: frame.x + bezel,
+    y: frame.y + bezel,
+    width: logical.width,
+    height: logical.height
+  }
+}
+
+/**
+ * Maps an iframe-local element bounding rect into `.TdsDesignCanvas-FrameBody` coordinates
+ * (accounting for device bezel chrome and optionally clamping to the logical screen bounds).
+ */
+export function iframeLocalRectToFrameBodyRect(
+  localRect: TdsCanvasRect,
+  frame: Pick<TdsCanvasFrame, 'deviceId' | 'orientation' | 'showShell' | 'width' | 'height'>,
+  options: { clampToScreen?: boolean } = {}
+): TdsCanvasRect {
+  const logical = resolveFrameLogicalSize(frame)
+  const bezel = resolveFrameBezelInset(frame)
+  const rawX = Number.isFinite(localRect.x) ? localRect.x : 0
+  const rawY = Number.isFinite(localRect.y) ? localRect.y : 0
+  const rawW = Number.isFinite(localRect.width) && localRect.width > 0 ? localRect.width : 0
+  const rawH = Number.isFinite(localRect.height) && localRect.height > 0 ? localRect.height : 0
+
+  if (options.clampToScreen === false) {
+    return {
+      x: bezel + rawX,
+      y: bezel + rawY,
+      width: rawW,
+      height: rawH
+    }
+  }
+
+  const x1 = Math.max(0, Math.min(logical.width, rawX))
+  const y1 = Math.max(0, Math.min(logical.height, rawY))
+  const x2 = Math.max(x1, Math.min(logical.width, rawX + rawW))
+  const y2 = Math.max(y1, Math.min(logical.height, rawY + rawH))
+
+  return {
+    x: bezel + x1,
+    y: bezel + y1,
+    width: x2 - x1,
+    height: y2 - y1
+  }
+}
+
+/**
+ * Maps an iframe-local element bounding rect into canvas world coordinates,
+ * accounting for artboard world `(x, y)` offset and device frame chrome bezel.
+ */
+export function iframeLocalRectToWorldRect(
+  localRect: TdsCanvasRect,
+  frame: TdsCanvasFrame,
+  options: { clampToScreen?: boolean } = {}
+): TdsCanvasRect {
+  const bodyRect = iframeLocalRectToFrameBodyRect(localRect, frame, options)
+  const originX = Number.isFinite(frame.x) ? frame.x : 0
+  const originY = Number.isFinite(frame.y) ? frame.y : 0
+  return {
+    x: originX + bodyRect.x,
+    y: originY + bodyRect.y,
+    width: bodyRect.width,
+    height: bodyRect.height
+  }
+}
+
+/**
+ * Maps a canvas world rect into canvas viewport screen coordinates (accounting for zoom and pan).
+ */
+export function worldRectToScreenRect(
+  worldRect: TdsCanvasRect,
+  view: TdsCanvasViewport
+): TdsCanvasRect {
+  const k = clampCanvasZoom(view.k)
+  const origin = worldToScreen(
+    {
+      x: Number.isFinite(worldRect.x) ? worldRect.x : 0,
+      y: Number.isFinite(worldRect.y) ? worldRect.y : 0
+    },
+    view
+  )
+  const width = Number.isFinite(worldRect.width) && worldRect.width > 0 ? worldRect.width * k : 0
+  const height =
+    Number.isFinite(worldRect.height) && worldRect.height > 0 ? worldRect.height * k : 0
+  return {
+    x: origin.x,
+    y: origin.y,
+    width,
+    height
+  }
+}
+
+/**
+ * Maps an iframe-local element bounding rect directly into canvas viewport screen coordinates
+ * (accounting for artboard offset, device frame chrome, canvas zoom, and pan).
+ */
+export function iframeLocalRectToScreenRect(
+  localRect: TdsCanvasRect,
+  frame: TdsCanvasFrame,
+  view: TdsCanvasViewport,
+  options: { clampToScreen?: boolean } = {}
+): TdsCanvasRect {
+  return worldRectToScreenRect(iframeLocalRectToWorldRect(localRect, frame, options), view)
 }
 
 interface AxisAnchor {
@@ -481,8 +606,395 @@ function injectStyleBlockIntoHtml(source: string, styleBlock: string): string {
   return `${styleBlock}${source}`
 }
 
-export function getFrameIframeSandbox(kind: TdsCanvasFrameKind): string {
-  return kind === 'html' ? 'allow-scripts allow-forms allow-modals' : ''
+function injectScriptTagIntoHtml(source: string, scriptTag: string): string {
+  if (!scriptTag) return source
+  if (/<\/body>/i.test(source)) {
+    return source.replace(/<\/body>/i, (match) => `${scriptTag}${match}`)
+  }
+  if (/<\/html>/i.test(source)) {
+    return source.replace(/<\/html>/i, (match) => `${scriptTag}${match}`)
+  }
+  return `${source}${scriptTag}`
+}
+
+const SVG_FORBIDDEN_TAGS = new Set([
+  'script',
+  'iframe',
+  'object',
+  'embed',
+  'applet',
+  'base',
+  'meta',
+  'link'
+])
+
+const SVG_SMIL_TAGS = new Set(['set', 'animate', 'animatetransform', 'animatemotion'])
+const SVG_URI_ATTRS = new Set(['href', 'xlink:href', 'src', 'action', 'formaction'])
+const VALID_SVG_TAG_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9:._-]*$/
+
+function decodeNumericHtmlEntities(value: string): string {
+  return value.replace(/&#(x?[0-9a-f]+);?/gi, (_match, raw: string) => {
+    const code =
+      raw.startsWith('x') || raw.startsWith('X')
+        ? Number.parseInt(raw.slice(1), 16)
+        : Number.parseInt(raw, 10)
+    if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return ''
+    try {
+      return String.fromCodePoint(code)
+    } catch {
+      return ''
+    }
+  })
+}
+
+function isDangerousUriValue(rawValue: string): boolean {
+  const decoded = decodeNumericHtmlEntities(rawValue)
+  let normalized = ''
+  for (let i = 0; i < decoded.length; i += 1) {
+    const code = decoded.charCodeAt(i)
+    if (code > 0x20 && code !== 0x7f) {
+      normalized += decoded[i]!.toLowerCase()
+    }
+  }
+  return (
+    normalized.startsWith('javascript:') ||
+    normalized.startsWith('vbscript:') ||
+    normalized.startsWith('data:text/html') ||
+    normalized.startsWith('data:text/javascript') ||
+    normalized.startsWith('data:application/javascript')
+  )
+}
+
+function isDangerousSvgAttrName(attrName: string): boolean {
+  const lower = attrName.trim().toLowerCase()
+  const local = lower.includes(':') ? lower.slice(lower.indexOf(':') + 1) : lower
+  return lower.startsWith('on') || local.startsWith('on')
+}
+
+function sanitizeSvgDomSubtree(root: Element): void {
+  const walk = (parent: Element): void => {
+    const children = Array.from(parent.children)
+    for (const child of children) {
+      const localName = (child.localName || child.tagName || '').toLowerCase()
+      if (!VALID_SVG_TAG_NAME_RE.test(localName) || SVG_FORBIDDEN_TAGS.has(localName)) {
+        child.remove()
+        continue
+      }
+
+      if (SVG_SMIL_TAGS.has(localName)) {
+        const targetAttr = (child.getAttribute('attributeName') ?? '').trim().toLowerCase()
+        const targetLocal = targetAttr.includes(':')
+          ? targetAttr.slice(targetAttr.indexOf(':') + 1)
+          : targetAttr
+        if (
+          targetAttr.startsWith('on') ||
+          targetLocal.startsWith('on') ||
+          SVG_URI_ATTRS.has(targetAttr) ||
+          SVG_URI_ATTRS.has(targetLocal)
+        ) {
+          child.remove()
+          continue
+        }
+      }
+
+      for (const attr of Array.from(child.attributes)) {
+        const attrName = attr.name.toLowerCase()
+        const localAttr = (attr.localName || attrName).toLowerCase()
+        if (isDangerousSvgAttrName(attrName)) {
+          child.removeAttribute(attr.name)
+          continue
+        }
+        if (
+          (SVG_URI_ATTRS.has(attrName) || SVG_URI_ATTRS.has(localAttr)) &&
+          isDangerousUriValue(attr.value)
+        ) {
+          child.removeAttribute(attr.name)
+          continue
+        }
+        if (
+          SVG_SMIL_TAGS.has(localName) &&
+          (localAttr === 'to' || localAttr === 'from' || localAttr === 'values') &&
+          isDangerousUriValue(attr.value)
+        ) {
+          child.removeAttribute(attr.name)
+        }
+      }
+
+      walk(child)
+    }
+  }
+
+  for (const attr of Array.from(root.attributes)) {
+    const attrName = attr.name.toLowerCase()
+    const localAttr = (attr.localName || attrName).toLowerCase()
+    if (
+      isDangerousSvgAttrName(attrName) ||
+      ((SVG_URI_ATTRS.has(attrName) || SVG_URI_ATTRS.has(localAttr)) &&
+        isDangerousUriValue(attr.value))
+    ) {
+      root.removeAttribute(attr.name)
+    }
+  }
+  walk(root)
+}
+
+function readTagAttributes(
+  rawAttrs: string
+): Array<{ name: string; value: string; quoted: string }> {
+  const attrs: Array<{ name: string; value: string; quoted: string }> = []
+  let i = 0
+  const len = rawAttrs.length
+  while (i < len) {
+    while (i < len && /\s/.test(rawAttrs[i]!)) i += 1
+    if (i >= len || rawAttrs[i] === '/') break
+    const nameStart = i
+    while (i < len && !/[\s=/>]/.test(rawAttrs[i]!)) i += 1
+    const name = rawAttrs.slice(nameStart, i)
+    if (!name) {
+      i += 1
+      continue
+    }
+    while (i < len && /\s/.test(rawAttrs[i]!)) i += 1
+    let value = ''
+    let quoted = ''
+    if (i < len && rawAttrs[i] === '=') {
+      i += 1
+      while (i < len && /\s/.test(rawAttrs[i]!)) i += 1
+      if (i < len && (rawAttrs[i] === '"' || rawAttrs[i] === "'")) {
+        const quote = rawAttrs[i]!
+        i += 1
+        const valStart = i
+        while (i < len && rawAttrs[i] !== quote) i += 1
+        value = rawAttrs.slice(valStart, i)
+        if (i < len && rawAttrs[i] === quote) i += 1
+        quoted = `${quote}${value}${quote}`
+      } else {
+        const valStart = i
+        while (i < len && !/[\s>]/.test(rawAttrs[i]!)) i += 1
+        value = rawAttrs.slice(valStart, i)
+        quoted = `"${value.replace(/"/g, '&quot;')}"`
+      }
+    }
+    attrs.push({ name, value, quoted })
+  }
+  return attrs
+}
+
+/**
+ * Character-level state-machine SVG sanitizer fallback used only when `DOMParser` is unavailable.
+ * Avoids regex tag filtering so nested/self-closing/malformed tags cannot survive.
+ */
+export function sanitizeSvgSourceFallback(source: string): string {
+  const sanitizeOnce = (input: string): string => {
+    let out = ''
+    let i = 0
+    const len = input.length
+    let skipUntilCloseTag: string | null = null
+
+    while (i < len) {
+      const lt = input.indexOf('<', i)
+      if (lt === -1) {
+        if (!skipUntilCloseTag) out += input.slice(i)
+        break
+      }
+      if (!skipUntilCloseTag && lt > i) {
+        out += input.slice(i, lt)
+      }
+
+      // Comments `<!-- ... -->`
+      if (input.startsWith('<!--', lt)) {
+        const endComment = input.indexOf('-->', lt + 4)
+        if (endComment === -1) break
+        i = endComment + 3
+        continue
+      }
+
+      // Processing instructions / declarations `<?...?>` or `<!...>`
+      if (input[lt + 1] === '?' || input[lt + 1] === '!') {
+        const endDecl = input.indexOf('>', lt + 2)
+        if (endDecl === -1) break
+        i = endDecl + 1
+        continue
+      }
+
+      // Find end of tag respecting quoted attribute values
+      let j = lt + 1
+      let quote: string | null = null
+      while (j < len) {
+        const ch = input[j]!
+        if (quote) {
+          if (ch === quote) quote = null
+        } else if (ch === '"' || ch === "'") {
+          quote = ch
+        } else if (ch === '>') {
+          break
+        } else if (ch === '<') {
+          // Nested `<` inside unclosed tag (e.g. `<scr<script>ipt>`) — drop malformed prefix
+          break
+        }
+        j += 1
+      }
+
+      if (j >= len) break
+      if (input[j] === '<') {
+        i = j
+        continue
+      }
+
+      const rawTagInner = input.slice(lt + 1, j).trim()
+      i = j + 1
+      if (!rawTagInner) continue
+
+      const isClosing = rawTagInner.startsWith('/')
+      const body = isClosing ? rawTagInner.slice(1).trim() : rawTagInner
+      const isSelfClosing = !isClosing && body.endsWith('/')
+      const cleanBody = isSelfClosing ? body.slice(0, -1).trim() : body
+
+      let nameEnd = 0
+      while (nameEnd < cleanBody.length && !/[\s/]/.test(cleanBody[nameEnd]!)) {
+        nameEnd += 1
+      }
+      const tagName = cleanBody.slice(0, nameEnd)
+      const lowerTag = tagName.toLowerCase()
+      const localTag = lowerTag.includes(':') ? lowerTag.slice(lowerTag.indexOf(':') + 1) : lowerTag
+
+      if (skipUntilCloseTag) {
+        if (isClosing && localTag === skipUntilCloseTag) {
+          skipUntilCloseTag = null
+        }
+        continue
+      }
+
+      if (!VALID_SVG_TAG_NAME_RE.test(tagName) || SVG_FORBIDDEN_TAGS.has(localTag)) {
+        if (!isClosing && !isSelfClosing && SVG_FORBIDDEN_TAGS.has(localTag)) {
+          skipUntilCloseTag = localTag
+        }
+        continue
+      }
+
+      if (isClosing) {
+        out += `</${tagName}>`
+        continue
+      }
+
+      const attrs = readTagAttributes(cleanBody.slice(nameEnd))
+      if (SVG_SMIL_TAGS.has(localTag)) {
+        const targetAttr = attrs.find((a) => a.name.toLowerCase() === 'attributename')
+        if (targetAttr) {
+          const tLower = targetAttr.value.trim().toLowerCase()
+          const tLocal = tLower.includes(':') ? tLower.slice(tLower.indexOf(':') + 1) : tLower
+          if (
+            tLower.startsWith('on') ||
+            tLocal.startsWith('on') ||
+            SVG_URI_ATTRS.has(tLower) ||
+            SVG_URI_ATTRS.has(tLocal)
+          ) {
+            if (!isSelfClosing) skipUntilCloseTag = localTag
+            continue
+          }
+        }
+      }
+
+      const safeAttrs: string[] = []
+      for (const attr of attrs) {
+        const aLower = attr.name.toLowerCase()
+        const aLocal = aLower.includes(':') ? aLower.slice(aLower.indexOf(':') + 1) : aLower
+        if (isDangerousSvgAttrName(aLower)) continue
+        if (
+          (SVG_URI_ATTRS.has(aLower) || SVG_URI_ATTRS.has(aLocal)) &&
+          isDangerousUriValue(attr.value)
+        ) {
+          continue
+        }
+        if (
+          SVG_SMIL_TAGS.has(localTag) &&
+          (aLocal === 'to' || aLocal === 'from' || aLocal === 'values') &&
+          isDangerousUriValue(attr.value)
+        ) {
+          continue
+        }
+        safeAttrs.push(attr.quoted ? `${attr.name}=${attr.quoted}` : attr.name)
+      }
+
+      const attrStr = safeAttrs.length > 0 ? ` ${safeAttrs.join(' ')}` : ''
+      out += isSelfClosing ? `<${tagName}${attrStr}/>` : `<${tagName}${attrStr}>`
+    }
+
+    return out
+  }
+
+  let current = source
+  for (let pass = 0; pass < 4; pass += 1) {
+    const next = sanitizeOnce(current)
+    if (next === current) break
+    current = next
+  }
+  return current
+}
+
+/**
+ * Sanitizes untrusted SVG markup before temporarily enabling `sandbox="allow-scripts"` for the
+ * host-owned inspect bridge: strips `<script>` (including self-closing / nested / trailing-junk
+ * forms), active embedding elements, `on*` event handler attributes, dangerous SMIL animations,
+ * and `javascript:`/`vbscript:`/`data:text/html` URIs.
+ */
+export function sanitizeSvgSourceForInspect(source: string): string {
+  if (!source) return ''
+
+  if (typeof DOMParser !== 'undefined' && typeof XMLSerializer !== 'undefined') {
+    try {
+      const parser = new DOMParser()
+      const xmlDoc = parser.parseFromString(source, 'image/svg+xml')
+      const hasParseError = xmlDoc.getElementsByTagName('parsererror').length > 0
+      const rootEl = xmlDoc.documentElement
+
+      if (!hasParseError && rootEl && rootEl.localName.toLowerCase() === 'svg') {
+        sanitizeSvgDomSubtree(rootEl)
+        return new XMLSerializer().serializeToString(rootEl)
+      }
+
+      const htmlDoc = parser.parseFromString(source, 'text/html')
+      if (htmlDoc.body) {
+        sanitizeSvgDomSubtree(htmlDoc.body)
+        return htmlDoc.body.innerHTML
+      }
+    } catch {
+      // Fall through to deterministic tokenizer fallback.
+    }
+  }
+
+  return sanitizeSvgSourceFallback(source)
+}
+
+function createBridgeScriptTag(code: string, options?: BuildSandboxedFrameSrcdocOptions): string {
+  let blobUrl: string | null = null
+  if (options?.createScriptBlobUrl) {
+    blobUrl = options.createScriptBlobUrl(code)
+  } else if (
+    options?.rewriteInlineScripts &&
+    typeof URL !== 'undefined' &&
+    typeof URL.createObjectURL === 'function'
+  ) {
+    blobUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))
+  }
+  if (blobUrl) {
+    options?.onBlobUrl?.(blobUrl)
+    return `<script data-tds-inspect-bridge src="${escapeHtmlAttribute(blobUrl)}"></script>`
+  }
+  return `<script data-tds-inspect-bridge>${code}</script>`
+}
+
+export function getFrameIframeSandbox(
+  kind: TdsCanvasFrameKind,
+  options?: { inspect?: boolean }
+): string {
+  if (kind === 'html') return 'allow-scripts allow-forms allow-modals'
+  return options?.inspect ? 'allow-scripts' : ''
+}
+
+export interface BuildSandboxedFrameSrcdocInspectBridge {
+  artboardId: string
+  token: string
 }
 
 export interface BuildSandboxedFrameSrcdocOptions {
@@ -490,13 +1002,16 @@ export interface BuildSandboxedFrameSrcdocOptions {
   rewriteInlineScripts?: boolean
   createScriptBlobUrl?: (code: string) => string | null
   onBlobUrl?: (url: string) => void
+  /** Optional host-authenticated element-inspection bridge injected only while inspect mode is active. */
+  inspectBridge?: BuildSandboxedFrameSrcdocInspectBridge
 }
 
 /**
  * Outer-CSP double-sandboxed `srcdoc` builder mirroring `WorkspaceFileViewer`:
  * enforces `default-src 'none'` with zero network exfiltration and opaque origin.
  * Optionally injects a sanitized `<style data-tds-theme-pack>` block inside the
- * sandboxed frame so TDS Theme Pack tokens cascade into HTML and SVG screens.
+ * sandboxed frame so TDS Theme Pack tokens cascade into HTML and SVG screens,
+ * and an authenticated element-inspection bridge when `options.inspectBridge` is set.
  */
 export function buildSandboxedFrameSrcdoc(
   source: string,
@@ -505,11 +1020,17 @@ export function buildSandboxedFrameSrcdoc(
   options?: BuildSandboxedFrameSrcdocOptions
 ): string {
   if (!source) return ''
+  const inspectBridge =
+    options?.inspectBridge && options.inspectBridge.artboardId && options.inspectBridge.token
+      ? options.inspectBridge
+      : null
   const safeCss = extraStyleCss ? sanitizeEmbeddedStyleCss(extraStyleCss) : ''
   const styleBlock = safeCss ? `<style data-tds-theme-pack>${safeCss}</style>` : ''
+  const sanitizedSvgSource =
+    kind === 'svg' && inspectBridge ? sanitizeSvgSourceForInspect(source) : source
   let inner =
     kind === 'svg'
-      ? `<!doctype html><meta charset="utf-8">${styleBlock}<body style="margin:0;width:100%;height:100%;display:grid;place-items:center;background:white">${source}</body>`
+      ? `<!doctype html><meta charset="utf-8">${styleBlock}<body style="margin:0;width:100%;height:100%;display:grid;place-items:center;background:white">${sanitizedSvgSource}</body>`
       : injectStyleBlockIntoHtml(source, styleBlock)
   if (kind === 'html' && options?.rewriteInlineScripts) {
     const rewritten = rewriteInlineScriptsToBlobs(inner, options.createScriptBlobUrl)
@@ -520,8 +1041,20 @@ export function buildSandboxedFrameSrcdoc(
       }
     }
   }
-  const innerSandbox = getFrameIframeSandbox(kind)
-  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${TDS_CANVAS_FRAME_CSP}"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:white}iframe{display:block;width:100%;height:100%;border:0}</style><iframe sandbox="${innerSandbox}" srcdoc="${escapeHtmlAttribute(inner)}"></iframe>`
+  let outerRelayTag = ''
+  if (inspectBridge) {
+    const innerBridgeTag = createBridgeScriptTag(
+      buildInspectBridgeInnerScript(inspectBridge.artboardId, inspectBridge.token),
+      options
+    )
+    inner = injectScriptTagIntoHtml(inner, innerBridgeTag)
+    outerRelayTag = createBridgeScriptTag(
+      buildInspectBridgeOuterRelayScript(inspectBridge.artboardId, inspectBridge.token),
+      options
+    )
+  }
+  const innerSandbox = getFrameIframeSandbox(kind, { inspect: Boolean(inspectBridge) })
+  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${TDS_CANVAS_FRAME_CSP}"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:white}iframe{display:block;width:100%;height:100%;border:0}</style><iframe sandbox="${innerSandbox}" srcdoc="${escapeHtmlAttribute(inner)}"></iframe>${outerRelayTag}`
 }
 
 /**
