@@ -107,7 +107,7 @@ export interface SurfaceMenuProps {
   align?: SurfaceMenuAlign
   /** Explicit placement overriding `align` (e.g. `'top-end'`, `'bottom-start'`). */
   placement?: PopoverPlacement
-  /** Optional vertical gap between trigger and settled menu panel in px (`0` morphs directly over the trigger). @default 0 */
+  /** Optional vertical offset shifting the settled panel from the trigger edge in px (`0` morphs directly over the trigger). @default 0 */
   offset?: number
   /** Fixed panel width in px (`0` sizes to content bounded by `minWidth` / `maxWidth`). @default 0 */
   width?: number

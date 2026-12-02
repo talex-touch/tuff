@@ -115,7 +115,7 @@ const stageStyle = computed<Record<string, string>>(() => ({
       <div
         v-if="showSwitcher && backdropOptions.length > 1"
         class="demo-stage__swatches"
-        role="radiogroup"
+        role="group"
         :aria-label="isZh ? '切换舞台壁纸' : 'Stage backdrop'"
       >
         <button

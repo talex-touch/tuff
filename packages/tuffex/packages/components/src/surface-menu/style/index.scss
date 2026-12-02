@@ -380,10 +380,9 @@
   flex-shrink: 0;
 }
 
-// Translucent obsidian glass palette in dark mode only.
+// Translucent obsidian glass palette in dark mode only (scoped strictly to the card's resolved theme).
 .tx-surface-menu__card.is-dark,
-[data-theme='dark'] .tx-surface-menu__card,
-.dark .tx-surface-menu__card {
+.tx-surface-menu__card[data-theme='dark'] {
   --tx-sm-ink: rgb(255 255 255 / 0.94);
   --tx-sm-ink-regular: rgb(255 255 255 / 0.74);
   --tx-sm-ink-muted: rgb(255 255 255 / 0.52);

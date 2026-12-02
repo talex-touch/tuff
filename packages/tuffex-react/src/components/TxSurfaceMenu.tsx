@@ -169,7 +169,7 @@ export interface TxSurfaceMenuProps {
   align?: SurfaceMenuAlign
   /** Explicit placement overriding `align`. */
   placement?: FloatingPlacement
-  /** Optional vertical gap between trigger and settled menu panel in px (`0` morphs directly over the trigger). @default 0 */
+  /** Optional vertical offset shifting the settled panel from the trigger edge in px (`0` morphs directly over the trigger). @default 0 */
   offset?: number
   /** Fixed panel width in px (`0` sizes to content bounded by `minWidth` / `maxWidth`). @default 0 */
   width?: number
@@ -870,9 +870,7 @@ export const TxSurfaceMenu = forwardRef<TxSurfaceMenuHandle, TxSurfaceMenuProps>
     const top = Math.round(Math.max(VIEWPORT_MARGIN, Math.min(vh - panelH - VIEWPORT_MARGIN, rawTop)))
     setSubPosition({ left, top })
 
-    const originYRatio = panelH > 0
-      ? Math.max(0, Math.min(1, (rowRect.top + rowRect.height / 2 - top) / panelH))
-      : 0.15
+    const originYRatio = Math.max(0, Math.min(1, (rowRect.top + rowRect.height / 2 - top) / panelH))
 
     subGeoRef.current = { panelWidth: panelW, panelHeight: panelH, side, originYRatio }
     return true
@@ -1229,31 +1227,35 @@ export const TxSurfaceMenu = forwardRef<TxSurfaceMenuHandle, TxSurfaceMenuProps>
       setOpen(false)
   }, [disabled, isOpen, setOpen])
 
-  // Drive mount/unmount morph stage from `isOpen`.
+  // Drive mount/unmount morph stage from `isOpen` without re-running on submenu phase transitions.
   const prevOpenRef = useRef(isOpen)
+  const closeSubmenuRef = useRef(closeSubmenu)
+  closeSubmenuRef.current = closeSubmenu
   useLayoutEffect(() => {
     const wasOpen = prevOpenRef.current
     prevOpenRef.current = isOpen
 
     if (isOpen) {
-      zIndexRef.current = allocateZIndex()
-      setInheritedDark(resolveInheritedDark(triggerWrapRef.current))
-      setResolvedSide(prefersTopSide ? 'top' : 'bottom')
-      if (morphPhase === 'closed') {
-        springRef.current.pos = 0
-        springRef.current.vel = 0
-        setIsPositioned(false)
-        setMorphPhase('open')
-      }
-      else if (morphPhase === 'leaving') {
-        setMorphPhase('open')
+      if (!wasOpen || morphPhase !== 'open') {
+        zIndexRef.current = allocateZIndex()
+        setInheritedDark(resolveInheritedDark(triggerWrapRef.current))
+        setResolvedSide(prefersTopSide ? 'top' : 'bottom')
+        if (morphPhase === 'closed') {
+          springRef.current.pos = 0
+          springRef.current.vel = 0
+          setIsPositioned(false)
+          setMorphPhase('open')
+        }
+        else if (morphPhase === 'leaving') {
+          setMorphPhase('open')
+        }
       }
     }
     else if (wasOpen || morphPhase === 'open') {
       pendingOpenFocusRef.current = null
       clearHighlight()
       setIsCardPressed(false)
-      closeSubmenu(false)
+      closeSubmenuRef.current(false)
       if (!morphGeoRef.current || animationsDisabled) {
         finishCollapse()
       }
@@ -1262,7 +1264,7 @@ export const TxSurfaceMenu = forwardRef<TxSurfaceMenuHandle, TxSurfaceMenuProps>
         runSpringTo(0, true)
       }
     }
-  }, [isOpen, morphPhase, prefersTopSide, animationsDisabled, clearHighlight, closeSubmenu, finishCollapse, runSpringTo])
+  }, [isOpen, morphPhase, prefersTopSide, animationsDisabled, clearHighlight, finishCollapse, runSpringTo])
 
   // Once the card portal is mounted in 'open' phase, measure & run spring open + focus management.
   useLayoutEffect(() => {
@@ -1409,10 +1411,10 @@ export const TxSurfaceMenu = forwardRef<TxSurfaceMenuHandle, TxSurfaceMenuProps>
     }
   }
 
-  const handleItemSelect = (item: SurfaceMenuItem, index?: number, rowEl?: HTMLElement | null) => {
+  const handleItemSelect = (item: SurfaceMenuItem, index?: number, rowEl?: HTMLElement | null, allowSubmenu = true) => {
     if (item.disabled)
       return
-    if (hasSubmenu(item)) {
+    if (allowSubmenu && hasSubmenu(item)) {
       openSubmenu(item, itemKeyFor(item, index ?? 0), rowEl ?? null, 'first')
       return
     }
@@ -1463,7 +1465,7 @@ export const TxSurfaceMenu = forwardRef<TxSurfaceMenuHandle, TxSurfaceMenuProps>
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
       event.stopPropagation()
-      handleItemSelect(item)
+      handleItemSelect(item, undefined, null, false)
     }
   }
 
@@ -1893,7 +1895,7 @@ export const TxSurfaceMenu = forwardRef<TxSurfaceMenuHandle, TxSurfaceMenuProps>
                         aria-disabled={entry.disabled ? 'true' : undefined}
                         tabIndex={entry.disabled ? -1 : 0}
                         onPointerEnter={event => handleSubItemPointerEnter(event, entry)}
-                        onClick={() => handleItemSelect(entry)}
+                        onClick={() => handleItemSelect(entry, undefined, null, false)}
                         onKeyDown={event => handleSubItemKeyDown(event, entry)}
                       >
                         {entry.icon && (

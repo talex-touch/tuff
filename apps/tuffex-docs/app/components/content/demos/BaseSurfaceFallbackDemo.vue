@@ -221,13 +221,15 @@ function handleMoverTransitionEnd(event: TransitionEvent) {
 }
 
 .sf-fb__tag--bad {
-  background: rgb(239 68 68 / 0.24);
-  color: #fecaca;
+  background: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 18%, var(--tx-bg-color-overlay, #ffffff));
+  color: var(--tx-color-danger, #f56c6c);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-color-danger, #f56c6c) 32%, transparent);
 }
 
 .sf-fb__tag--good {
-  background: rgb(34 197 94 / 0.24);
-  color: #bbf7d0;
+  background: color-mix(in srgb, var(--tx-color-success, #67c23a) 18%, var(--tx-bg-color-overlay, #ffffff));
+  color: var(--tx-color-success, #67c23a);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-color-success, #67c23a) 32%, transparent);
 }
 
 .sf-fb__mover {

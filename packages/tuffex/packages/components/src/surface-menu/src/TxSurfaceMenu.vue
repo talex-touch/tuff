@@ -716,10 +716,10 @@ function handleItemPointerEnter(event: MouseEvent, item: SurfaceMenuItem, index:
   }
 }
 
-function handleItemSelect(item: SurfaceMenuItem, index?: number, event?: Event): void {
+function handleItemSelect(item: SurfaceMenuItem, index?: number, event?: Event, allowSubmenu = true): void {
   if (item.disabled)
     return
-  if (hasSubmenu(item)) {
+  if (allowSubmenu && hasSubmenu(item)) {
     const target = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null
     void openSubmenu(item, itemKeyFor(item, index ?? 0), target, 'first')
     return
@@ -769,7 +769,7 @@ function handleSubItemKeydown(event: KeyboardEvent, item: SurfaceMenuItem): void
   if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault()
     event.stopPropagation()
-    handleItemSelect(item)
+    handleItemSelect(item, undefined, event, false)
   }
 }
 
@@ -1056,7 +1056,7 @@ defineExpose({
                 :aria-disabled="entry.disabled ? 'true' : undefined"
                 :tabindex="entry.disabled ? -1 : 0"
                 @pointerenter="handleSubItemPointerEnter($event, entry)"
-                @click="handleItemSelect(entry)"
+                @click="handleItemSelect(entry, undefined, $event, false)"
                 @keydown="handleSubItemKeydown($event, entry)"
               >
                 <span v-if="entry.icon" class="tx-surface-menu__item-icon" aria-hidden="true">

@@ -196,6 +196,7 @@ describe('txSurfaceMenu', () => {
     expect(topCard.getAttribute('data-align')).toBe('end')
     expect(topCard.getAttribute('data-side')).toBe('top')
     expect(topCard.style.getPropertyValue('--tx-sm-origin')).toBe('100% 100%')
+    topExplicit.unmount()
   })
 
   it('supports controlled and uncontrolled modelValue along with exposed controls', async () => {

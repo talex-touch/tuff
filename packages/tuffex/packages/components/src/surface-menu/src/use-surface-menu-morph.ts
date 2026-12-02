@@ -304,9 +304,7 @@ export function measureSubmenuGeometry(options: {
   const left = Math.round(Math.max(VIEWPORT_MARGIN, Math.min(vw - panelW - VIEWPORT_MARGIN, rawLeft)))
   const rawTop = rowRect.top - options.panelPadding
   const top = Math.round(Math.max(VIEWPORT_MARGIN, Math.min(vh - panelH - VIEWPORT_MARGIN, rawTop)))
-  const originYRatio = panelH > 0
-    ? Math.max(0, Math.min(1, (rowRect.top + rowRect.height / 2 - top) / panelH))
-    : 0.15
+  const originYRatio = Math.max(0, Math.min(1, (rowRect.top + rowRect.height / 2 - top) / panelH))
 
   return {
     left,

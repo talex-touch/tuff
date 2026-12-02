@@ -451,6 +451,12 @@
   --_si-gbr: 0.84;
 }
 
+[data-theme='light'] .tx-surface-icon:not(.is-dark) {
+  --tx-surface-refraction-mask-rgb: 255 255 255;
+  --_si-cg: linear-gradient(180deg, rgb(255 255 255 / 0.56) 0%, rgb(255 255 255 / 0.28) 100%);
+  --_si-gbr: 1.03;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tx-surface-icon :is(.tx-surface-icon__frame, .tx-surface-icon__surface, .tx-surface-icon__glow, .tx-surface-icon__rim) {
     transition: none;
