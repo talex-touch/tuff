@@ -893,14 +893,12 @@ async function renderVaultItems(featureId, filterText, deleteMode, isStale) {
         return []
 
       const grouped = formatCodeGrouped(totp.code)
-      const bar = renderCountdownBar(totp.remaining, totp.period)
       const periodSec = account.period || 30
       items.push(buildItem({
         id: `${featureId}-acct-${account.id}`,
         featureId,
         title: `${grouped}  ·  ${account.issuer}`,
-        subtitle: `${account.label} · ${bar} · ${account.algorithm}`,
-        accessory: `${totp.remaining}s`,
+        subtitle: `${account.label} · ${account.algorithm}`,
         section: liveSection,
         ticker: {
           kind: 'totp-period',

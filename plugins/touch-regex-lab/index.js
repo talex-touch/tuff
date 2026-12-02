@@ -1835,8 +1835,19 @@ function attachDeclarativeProps(item, { detail, section } = {}) {
   }
 }
 
-function escapeMdCell(value) {
-  return String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, '↵')
+function formatMdInlineCode(value) {
+  const safe = String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, '↵')
+  let maxBackticks = 0
+  const runs = safe.match(/`+/g)
+  if (runs) {
+    for (const run of runs) {
+      if (run.length > maxBackticks)
+        maxBackticks = run.length
+    }
+  }
+  const fence = '`'.repeat(maxBackticks + 1)
+  const pad = safe.startsWith('`') || safe.endsWith('`') ? ' ' : ''
+  return `${fence}${pad}${safe}${pad}${fence}`
 }
 
 function buildInfoItem({ id, featureId, title, subtitle, accessory, description, detail, section }) {
@@ -1942,6 +1953,21 @@ function formatGroupsSummary(match) {
   return parts.length > 0 ? parts.join(' · ') : 'No capture groups'
 }
 
+function formatGroupsMarkdown(match) {
+  const parts = []
+  if (match.namedGroups) {
+    for (const [key, val] of Object.entries(match.namedGroups)) {
+      parts.push(formatMdInlineCode(`<${key}>=${val === undefined ? 'undefined' : JSON.stringify(val)}`))
+    }
+  }
+  if (match.groups.length > 0) {
+    match.groups.forEach((val, idx) => {
+      parts.push(formatMdInlineCode(`$${idx + 1}=${val === undefined ? 'undefined' : JSON.stringify(val)}`))
+    })
+  }
+  return parts.length > 0 ? parts.join(' ') : '_None_'
+}
+
 function buildMatchesMarkdownTable(matches, jsCode, pyCode, replacedText = null) {
   const lines = []
   if (replacedText !== null) {
@@ -1956,7 +1982,7 @@ function buildMatchesMarkdownTable(matches, jsCode, pyCode, replacedText = null)
     lines.push('| --- | --- | --- | --- |')
     for (let i = 0; i < Math.min(matches.length, 20); i += 1) {
       const m = matches[i]
-      lines.push(`| #${i + 1} | \`[${m.index}..${m.end}]\` | \`${escapeMdCell(m.fullMatch)}\` | ${escapeMdCell(formatGroupsSummary(m))} |`)
+      lines.push(`| #${i + 1} | \`[${m.index}..${m.end}]\` | ${formatMdInlineCode(m.fullMatch)} | ${formatGroupsMarkdown(m)} |`)
     }
   }
   lines.push(
@@ -1977,15 +2003,15 @@ function buildSingleMatchDetail(match, idx, jsCode, pyCode) {
   const rows = [
     '| Group | Value |',
     '| --- | --- |',
-    `| \`$0\` (Full Match) | \`${escapeMdCell(match.fullMatch)}\` |`,
+    `| \`$0\` (Full Match) | ${formatMdInlineCode(match.fullMatch)} |`,
   ]
   if (match.namedGroups) {
     for (const [key, val] of Object.entries(match.namedGroups)) {
-      rows.push(`| \`?<${escapeMdCell(key)}>\` | \`${escapeMdCell(val === undefined ? 'undefined' : val)}\` |`)
+      rows.push(`| ${formatMdInlineCode(`?<${key}>`)} | ${formatMdInlineCode(val === undefined ? 'undefined' : val)} |`)
     }
   }
   match.groups.forEach((val, gIdx) => {
-    rows.push(`| \`$${gIdx + 1}\` | \`${escapeMdCell(val === undefined ? 'undefined' : val)}\` |`)
+    rows.push(`| \`$${gIdx + 1}\` | ${formatMdInlineCode(val === undefined ? 'undefined' : val)} |`)
   })
   return {
     title: `Match #${idx + 1} [${match.index}..${match.end}]`,

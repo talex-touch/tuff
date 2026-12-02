@@ -690,3 +690,36 @@ test('declares preferences & help.md, attaches full untruncated JSON render.deta
   assert.equal(failRes.ok, false)
   assert.equal(failHarness.storageFiles.has('collections.json'), false)
 })
+
+test('parses inline -d / --data-raw / --json flags in shorthand requests without leaking -d into body or cURL export', async () => {
+  const harness = createHarness()
+
+  await harness.module.onFeatureTriggered('api-lens', {
+    text: 'POST https://api.github.com/repos/talex-touch/tuff -H "Authorization: Bearer secret_tok_999" -H "Content-Type: application/json" -d "{\\"hello\\":\\"tuff\\"}"',
+  })
+
+  const sendItem = findItemByAction(harness.state.items, 'send-request')
+  assert.ok(sendItem)
+  assert.equal(sendItem.render.detail.code.language, 'bash')
+  assert.match(sendItem.render.detail.code.content, /--data-raw '\{"hello":"tuff"\}'/)
+  assert.doesNotMatch(sendItem.render.detail.code.content, /--data-raw '-d /)
+  assert.doesNotMatch(sendItem.render.detail.code.content, /secret_tok_999/)
+
+  const execRes = await harness.module.onItemAction(sendItem, { actionId: 'send-request' })
+  assert.equal(execRes.success, true)
+  assert.equal(harness.state.httpCalls.length, 1)
+  assert.equal(harness.state.httpCalls[0].body, '{"hello":"tuff"}')
+  assert.equal(harness.state.httpCalls[0].headers['Content-Type'], 'application/json')
+
+  // Also verify --json shorthand auto-sets JSON headers and strips outer quotes
+  await harness.module.onFeatureTriggered('api-lens', {
+    text: 'POST https://api.example.com/v1/echo --json \'{"ok":true}\'',
+  })
+  const jsonSendItem = findItemByAction(harness.state.items, 'send-request')
+  assert.ok(jsonSendItem)
+  assert.match(jsonSendItem.render.detail.code.content, /--data-raw '\{"ok":true\}'/)
+  await harness.module.onItemAction(jsonSendItem, { actionId: 'send-request' })
+  assert.equal(harness.state.httpCalls[1].body, '{"ok":true}')
+  assert.equal(harness.state.httpCalls[1].headers['Content-Type'], 'application/json')
+  assert.equal(harness.state.httpCalls[1].headers.Accept, 'application/json')
+})

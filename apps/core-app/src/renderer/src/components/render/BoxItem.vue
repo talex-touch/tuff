@@ -23,6 +23,8 @@ interface Props {
   active: boolean
   render: TuffRender
   quickKey?: string
+  compact?: boolean
+  hideSourceBadge?: boolean
 }
 
 interface MatchAliasRange {
@@ -219,6 +221,7 @@ const itemTicker = computed(() => {
     :data-corebox-item-id="item.id"
     :class="{
       'is-active': active,
+      'is-compact': compact,
       recommendation,
       'BoxItem--notice': isNoticeItem
     }"
@@ -337,7 +340,7 @@ const itemTicker = computed(() => {
         </span>
       </span>
       <span
-        v-if="sourceMeta && !isNoticeItem"
+        v-if="sourceMeta && !isNoticeItem && !hideSourceBadge && !compact"
         class="SourceBadge text-10px text-slate-400 dark:text-slate-500 uppercase font-semibold"
         :title="sourceMeta.label"
       >
@@ -432,6 +435,11 @@ const itemTicker = computed(() => {
   min-width: 0;
   max-width: 48%;
   overflow: hidden;
+}
+
+.BoxItem.is-compact .BoxItemSignals {
+  gap: 4px;
+  max-width: 44%;
 }
 
 .QuickKeyPill {
@@ -626,18 +634,23 @@ const itemTicker = computed(() => {
 }
 
 .BoxItemAccessory {
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
   flex: 0 1 auto;
   min-width: 0;
   max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  vertical-align: middle;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   font-size: 11px;
+  line-height: 16px;
   color: var(--tx-text-color-secondary);
+}
+
+.BoxItem.is-compact .BoxItemAccessory {
+  max-width: 76px;
 }
 
 // .BoxItem.recommendation {

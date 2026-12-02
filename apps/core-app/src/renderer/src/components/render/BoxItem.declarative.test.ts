@@ -100,4 +100,44 @@ describe('BoxItem declarative rendering', () => {
     expect(evilWrapper.html()).not.toContain('<script>')
     evilWrapper.unmount()
   })
+
+  it('hides redundant SourceBadge in compact split-view or scoped plugin mode while keeping ticker and accessory', () => {
+    const item: TuffItem = {
+      id: 'api-1',
+      source: { type: 'plugin', id: 'plugin-features', name: 'touch-api-lens' },
+      render: {
+        mode: 'default',
+        basic: {
+          title: 'Send POST https://api.github.com/repos/talex-touch/tuff',
+          accessory: 'POST'
+        },
+        ticker: {
+          kind: 'totp-period',
+          periodSec: 30
+        }
+      }
+    }
+
+    const fullWrapper = mount(BoxItem, {
+      props: { item, active: false, render: item.render, quickKey: '⌘1' }
+    })
+    expect(fullWrapper.find('.SourceBadge').exists()).toBe(true)
+    fullWrapper.unmount()
+
+    const compactWrapper = mount(BoxItem, {
+      props: { item, active: false, render: item.render, quickKey: '⌘1', compact: true }
+    })
+    expect(compactWrapper.classes()).toContain('is-compact')
+    expect(compactWrapper.find('.SourceBadge').exists()).toBe(false)
+    expect(compactWrapper.get('[data-testid="box-item-accessory"]').text()).toBe('POST')
+    expect(compactWrapper.find('.PluginHostTicker').exists()).toBe(true)
+    expect(compactWrapper.get('.QuickKeyPill').text()).toBe('⌘1')
+    compactWrapper.unmount()
+
+    const scopedWrapper = mount(BoxItem, {
+      props: { item, active: false, render: item.render, hideSourceBadge: true }
+    })
+    expect(scopedWrapper.find('.SourceBadge').exists()).toBe(false)
+    scopedWrapper.unmount()
+  })
 })
