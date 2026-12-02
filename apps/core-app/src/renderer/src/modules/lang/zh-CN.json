@@ -10524,6 +10524,9 @@
       "permissionGrantFailed": "授权失败，请重试",
       "setupLoadFailed": "无法加载插件配置项",
       "setupSaveFailed": "保存配置失败，请重试",
+      "setupTitle": "配置 {plugin}",
+      "setupMissingDescription": "缺少必填配置项：{fields}",
+      "setupMissingFallback": "请先完成必填配置项后再继续使用",
       "saveAndContinue": "保存并继续",
       "openPreferences": "打开完整偏好设置",
       "setupGuide": "查看配置帮助"

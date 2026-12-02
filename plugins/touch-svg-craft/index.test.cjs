@@ -457,7 +457,7 @@ test('emits inline svg icons, 5-column Grid layout for catalog, and rich render.
       assert.ok(detail.metadata.some(m => m.label === 'Dimensions'))
       assert.ok(detail.metadata.some(m => m.label === 'Bytes'))
       assert.ok(detail.metadata.some(m => m.label === 'Category' && m.value === cat.toUpperCase()))
-      assert.equal(detail.code.language, 'html')
+      assert.equal(detail.code.language, 'vue')
       assert.match(detail.code.content, /<template>/)
     }
   }
@@ -468,6 +468,8 @@ test('emits inline svg icons, 5-column Grid layout for catalog, and rich render.
   assert.deepEqual(layouts.at(-1), { mode: 'list', showDetail: true })
   const rawCard = state.pushed.find(i => i.id === 'svg-craft-out-raw')
   assert.equal(rawCard.icon.type, 'svg')
-  assert.equal(rawCard.render.detail.code.language, 'html')
+  assert.equal(rawCard.render.detail.code.language, 'svg')
   assert.ok(rawCard.render.detail.svg)
+  const vueCard = state.pushed.find(i => i.id === 'svg-craft-out-vue')
+  assert.equal(vueCard.render.detail.code.language, 'vue')
 })

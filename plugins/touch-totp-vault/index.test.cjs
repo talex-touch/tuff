@@ -700,6 +700,8 @@ test('opens masked Native Form for adding 2FA accounts and stores secrets fail-c
   const liveItem = h.state.items.find(i => i.id.startsWith('totp-vault-acct-'))
   assert.ok(liveItem)
   assert.deepEqual(JSON.parse(JSON.stringify(liveItem.render.ticker)), { kind: 'totp-period', periodSec: 30 })
+  assert.equal(liveItem.render.basic.accessory, undefined)
+  assert.doesNotMatch(liveItem.render.basic.subtitle, /[█░]/)
   assert.ok(liveItem.section && liveItem.section.id === 'totp-live')
   assert.deepEqual(liveItem.render.section, liveItem.section)
   assert.equal(liveItem.render.detail.title, '9428 7082')

@@ -419,4 +419,15 @@ test('attaches live match spans, capture groups Markdown table, JS/Python code b
   assert.ok(pyCard)
   assert.equal(pyCard.section.id, 'regex-export')
   assert.equal(pyCard.render.detail.code.language, 'python')
+
+  // Named capture group tags (<key>) and HTML tag matches must be code-fenced so DOMPurify never strips them
+  assert.match(summary.render.detail.markdown, /`<key>="foo"`/)
+  assert.doesNotMatch(summary.render.detail.markdown, /\|\s*<key>=/)
+
+  h.pushed.length = 0
+  await h.mod.onFeatureTriggered('regex-lab', '/<(?<tag>[a-z]+)>/g :: <div>')
+  const htmlSummary = h.pushed.find(i => i.id === 'regex-lab-summary')
+  assert.ok(htmlSummary)
+  assert.match(htmlSummary.render.detail.markdown, /`<div>`/)
+  assert.match(htmlSummary.render.detail.markdown, /`<tag>="div"`/)
 })

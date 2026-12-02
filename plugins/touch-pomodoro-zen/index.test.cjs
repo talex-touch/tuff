@@ -209,7 +209,11 @@ test('starts presets (25/5, 50/10) and custom "pomo 15m Deep Work" with wall-clo
   await harness.module.onFeatureTriggered('pomodoro-zen', { text: '' })
   const runningItem = harness.state.items.find(i => i.id === 'pomodoro-zen-active-running')
   assert.ok(runningItem)
-  assert.match(runningItem.render.basic.title, /10:00 left · Deep Work/)
+  assert.equal(runningItem.render.basic.title, 'Focus · Deep Work')
+  assert.doesNotMatch(runningItem.render.basic.subtitle, /[█░]/)
+  assert.equal(runningItem.render.ticker.kind, 'countdown')
+  assert.equal(runningItem.render.ticker.targetEpochMs, persisted.active.endsAtMs)
+  assert.ok(runningItem.render.detail.metadata.some(m => m.label === 'Remaining' && m.value === '10:00'))
 })
 
 test('supports pause, resume, and reset lifecycle preserving exact remaining seconds', async () => {

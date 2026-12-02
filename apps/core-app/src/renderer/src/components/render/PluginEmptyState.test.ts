@@ -39,7 +39,13 @@ vi.mock('@talex-touch/tuffex/scroll', () => ({
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key,
+    t: (key: string, params?: Record<string, unknown>) => {
+      if (!params) return key
+      return Object.entries(params).reduce(
+        (acc, [k, v]) => acc.replace(`{${k}}`, String(v)),
+        `${key}:${JSON.stringify(params)}`
+      )
+    },
     locale: { value: 'zh-CN' }
   })
 }))
@@ -148,6 +154,89 @@ describe('PluginEmptyState', () => {
       values: { apiKey: 'sk-live-secret-123' }
     })
     expect(wrapper.emitted('setup-complete')).toHaveLength(1)
+
+    wrapper.unmount()
+  })
+
+  it('localizes host-default setup heading and missing preference labels using active locale', async () => {
+    sendMock.mockResolvedValue({
+      schema: [
+        {
+          key: 'apiBaseUrl',
+          type: 'text',
+          title: {
+            default: 'Music API Base URL',
+            locales: { 'zh-CN': '音乐 API 服务地址', 'en-US': 'Music API Base URL' }
+          },
+          required: true
+        }
+      ],
+      helpMarkdown: '## 配置说明',
+      settings: {},
+      secretPresence: {},
+      missingRequired: [
+        {
+          key: 'apiBaseUrl',
+          type: 'text',
+          title: {
+            default: 'Music API Base URL',
+            locales: { 'zh-CN': '音乐 API 服务地址', 'en-US': 'Music API Base URL' }
+          },
+          required: true
+        }
+      ]
+    })
+
+    const wrapper = mount(PluginEmptyState, {
+      props: {
+        pluginName: 'touch-music',
+        featureId: 'touch-music',
+        emptyState: {
+          kind: 'setup',
+          title: 'Configure touch-music',
+          description: 'Missing required preferences: Music API Base URL',
+          openPreferences: true
+        }
+      }
+    })
+
+    await flushPromises()
+
+    expect(wrapper.get('.PluginEmptyState-Title').text()).toContain(
+      'corebox.declarative.setupTitle'
+    )
+    expect(wrapper.get('.PluginEmptyState-Title').text()).toContain('touch-music')
+    expect(wrapper.get('.PluginEmptyState-Description').text()).toContain(
+      'corebox.declarative.setupMissingDescription'
+    )
+    expect(wrapper.get('.PluginEmptyState-Description').text()).toContain('音乐 API 服务地址')
+
+    // Switching plugins clears stale fields and hides host-default English description while loading,
+    // and falls back to localized catalog copy if schema loading fails
+    let rejectNext: ((error: Error) => void) | undefined
+    sendMock.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectNext = reject
+        })
+    )
+    await wrapper.setProps({
+      pluginName: 'touch-translation',
+      featureId: 'translate',
+      emptyState: {
+        kind: 'setup',
+        title: 'Configure touch-translation',
+        description: 'Missing required preferences: OpenAI API Key',
+        openPreferences: true
+      }
+    })
+    expect(wrapper.find('.PluginEmptyState-Description').exists()).toBe(false)
+
+    rejectNext?.(new Error('network'))
+    await flushPromises()
+    expect(wrapper.get('.PluginEmptyState-Description').text()).toBe(
+      'corebox.declarative.setupMissingFallback'
+    )
 
     wrapper.unmount()
   })

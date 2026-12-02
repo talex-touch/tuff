@@ -986,8 +986,8 @@ function buildActiveTimerItems(snapshot, stats, alertsEnabled, notifyPermitted, 
 
     items.push(buildActionItem({
       id: `${FEATURE_ID}-active-running`,
-      title: `${modeTag} · ${formatClock(snapshot.remainingSec)} left · ${snapshot.label}`,
-      subtitle: `${bar} ${pct}% · Enter to Pause · Today ${stats.todayMinutes}m · Streak ${stats.currentStreak}d`,
+      title: `${modeTag} · ${snapshot.label}`,
+      subtitle: `Enter to Pause · ${pct}% · Today ${stats.todayMinutes}m · Streak ${stats.currentStreak}d`,
       section: activeSection,
       ticker: {
         kind: 'countdown',

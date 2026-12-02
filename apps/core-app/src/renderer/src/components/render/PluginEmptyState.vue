@@ -71,6 +71,41 @@ const iconClass = computed(() => {
   }
 })
 
+const HOST_SETUP_TITLE_RE = /^Configure\s+(.+)$/i
+const HOST_SETUP_MISSING_DESC_RE = /^Missing required preferences:/i
+
+const displayTitle = computed(() => {
+  if (props.emptyState.kind === 'setup') {
+    const match = props.emptyState.title.match(HOST_SETUP_TITLE_RE)
+    if (match) {
+      const targetName = match[1]?.trim() || props.pluginName || ''
+      if (targetName) {
+        return t('corebox.declarative.setupTitle', { plugin: targetName })
+      }
+    }
+  }
+  return props.emptyState.title
+})
+
+const displayDescription = computed(() => {
+  const rawDesc = props.emptyState.description || ''
+  if (props.emptyState.kind === 'setup' && HOST_SETUP_MISSING_DESC_RE.test(rawDesc)) {
+    if (loadingSetup.value) {
+      return ''
+    }
+    if (setupFields.value.length > 0) {
+      const names = setupFields.value.slice(0, 3).map((field) => loc(field.title) || field.key)
+      const suffix = setupFields.value.length > 3 ? ` (+${setupFields.value.length - 3})` : ''
+      const separator = appLocale.value.startsWith('zh') ? '、' : ', '
+      return t('corebox.declarative.setupMissingDescription', {
+        fields: `${names.join(separator)}${suffix}`
+      })
+    }
+    return t('corebox.declarative.setupMissingFallback')
+  }
+  return rawDesc
+})
+
 function resetSetupForm(fields: PluginPreferenceField[], settings: Record<string, unknown>): void {
   for (const key of Object.keys(setupValues)) delete setupValues[key]
   for (const key of Object.keys(setupFieldErrors)) delete setupFieldErrors[key]
@@ -106,6 +141,8 @@ async function loadSetupSchema(): Promise<void> {
 
   loadingSetup.value = true
   setupError.value = ''
+  setupFields.value = []
+  helpMarkdown.value = null
   try {
     const response = await transport.send(pluginPreferencesGetSchemaEvent, {
       pluginName: props.pluginName
@@ -285,7 +322,7 @@ function handleSetupKeyDown(event: KeyboardEvent): void {
     class="PluginEmptyState"
     :class="`is-${emptyState.kind}`"
     :data-empty-kind="emptyState.kind"
-    :aria-label="emptyState.title"
+    :aria-label="displayTitle"
   >
     <TxScroll no-padding class="PluginEmptyState-Scroll">
       <div class="PluginEmptyState-Card">
@@ -294,9 +331,9 @@ function handleSetupKeyDown(event: KeyboardEvent): void {
             <i :class="iconClass" />
           </div>
           <div class="PluginEmptyState-Heading">
-            <h2 class="PluginEmptyState-Title">{{ emptyState.title }}</h2>
-            <p v-if="emptyState.description" class="PluginEmptyState-Description">
-              {{ emptyState.description }}
+            <h2 class="PluginEmptyState-Title">{{ displayTitle }}</h2>
+            <p v-if="displayDescription" class="PluginEmptyState-Description">
+              {{ displayDescription }}
             </p>
           </div>
         </div>
@@ -464,7 +501,7 @@ function handleSetupKeyDown(event: KeyboardEvent): void {
                 <TxButton
                   v-if="emptyState.openPreferences !== false"
                   native-type="button"
-                  variant="ghost"
+                  variant="secondary"
                   size="sm"
                   data-testid="setup-open-preferences-btn"
                   @click="handleOpenPreferences"

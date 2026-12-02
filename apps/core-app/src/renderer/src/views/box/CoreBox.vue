@@ -930,6 +930,13 @@ watch(activePluginFeatureKey, (nextKey, prevKey) => {
   }
 })
 
+function shouldHideItemSourceBadge(item: TuffItem): boolean {
+  if (addonType.value) return true
+  const activePlugin = activePluginMeta.value.pluginName
+  if (!activePlugin) return false
+  return item.meta?.pluginName === activePlugin || item.source?.name === activePlugin
+}
+
 function getListSectionHeader(items: readonly TuffItem[], index: number): TuffItemSection | null {
   const current = items[index]
   const currentSection = current?.section ?? current?.render?.section
@@ -1709,6 +1716,8 @@ const customCss = computed(() => {
                     :active="boxOptions.focus === index"
                     :item="item"
                     :index="index"
+                    :compact="!!addonType"
+                    :hide-source-badge="shouldHideItemSourceBadge(item)"
                     :class="{
                       'is-new-item':
                         appSetting.animation?.listItemStagger === true &&

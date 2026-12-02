@@ -906,6 +906,82 @@ function parseCurlCommand(rawInput) {
   }
 }
 
+function consumeLeadingShellToken(input) {
+  const str = String(input ?? '')
+  let i = 0
+  while (i < str.length && /\s/.test(str[i]))
+    i += 1
+  if (i >= str.length)
+    return null
+
+  let current = ''
+  let quote = ''
+  for (; i < str.length; i += 1) {
+    const ch = str[i]
+    if (quote === '\'') {
+      if (ch === '\'') {
+        quote = ''
+      }
+      else {
+        current += ch
+      }
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '\\' && i + 1 < str.length) {
+        const next = str[i + 1]
+        if (next === '"' || next === '\\' || next === '$') {
+          current += next
+          i += 1
+          continue
+        }
+      }
+      if (ch === '"') {
+        quote = ''
+      }
+      else {
+        current += ch
+      }
+      continue
+    }
+    if (ch === '\\' && i + 1 < str.length) {
+      current += str[i + 1]
+      i += 1
+      continue
+    }
+    if (ch === '\'' || ch === '"') {
+      quote = ch
+      continue
+    }
+    if (/\s/.test(ch))
+      break
+    current += ch
+  }
+
+  return { token: current, rest: str.slice(i).trim() }
+}
+
+function encodeDataUrlEncodeOperand(raw) {
+  const str = String(raw ?? '')
+  const eqIdx = str.indexOf('=')
+  if (eqIdx === 0)
+    return encodeURIComponent(str.slice(1))
+  if (eqIdx > 0)
+    return `${str.slice(0, eqIdx)}=${encodeURIComponent(str.slice(eqIdx + 1))}`
+  return encodeURIComponent(str)
+}
+
+function assembleShorthandDataParts(parts) {
+  let combined = ''
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    if (i > 0 && part.joiner)
+      combined += part.joiner
+    combined += part.value
+  }
+  return combined
+}
+
 function parseShorthandRequest(rawInput) {
   const trimmed = normalizeText(rawInput)
   if (!trimmed)
@@ -926,30 +1002,110 @@ function parseShorthandRequest(rawInput) {
   let body = null
 
   if (trailing) {
-    // Support inline -H "Key: Val" before JSON/text body
+    // Support inline curl-style -H / --header / -d / --data* / --json flags before optional bare body
     let remaining = trailing
-    const headerFlagRe = /^(?:-H|--header)\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*/
-    while (headerFlagRe.test(remaining)) {
-      const flagMatch = remaining.match(headerFlagRe)
-      const headerRaw = flagMatch[1] ?? flagMatch[2] ?? flagMatch[3] ?? ''
-      const parsed = parseHeaderLine(headerRaw)
-      if (parsed)
-        setHeaderCaseInsensitive(headers, parsed.name, parsed.value)
-      remaining = remaining.slice(flagMatch[0].length).trim()
-    }
-    if (remaining) {
-      body = remaining.slice(0, MAX_BODY_CHARS)
+    const dataParts = []
+    let isJsonFlag = false
+
+    const dataFlags = new Set([
+      '-d',
+      '--data',
+      '--data-raw',
+      '--data-binary',
+      '--data-ascii',
+      '--data-urlencode',
+      '--json',
+    ])
+
+    while (remaining) {
+      const head = consumeLeadingShellToken(remaining)
+      if (!head)
+        break
+      const tok = head.token
+
+      if (tok === '-H' || tok === '--header') {
+        const value = consumeLeadingShellToken(head.rest)
+        if (!value)
+          break
+        const parsed = parseHeaderLine(value.token)
+        if (parsed)
+          setHeaderCaseInsensitive(headers, parsed.name, parsed.value)
+        remaining = value.rest
+        continue
+      }
+      if (tok.startsWith('--header=')) {
+        const parsed = parseHeaderLine(tok.slice('--header='.length))
+        if (parsed)
+          setHeaderCaseInsensitive(headers, parsed.name, parsed.value)
+        remaining = head.rest
+        continue
+      }
+
+      if (dataFlags.has(tok)) {
+        if (tok === '--json')
+          isJsonFlag = true
+        const value = consumeLeadingShellToken(head.rest)
+        if (!value)
+          break
+        const encodedValue = tok === '--data-urlencode'
+          ? encodeDataUrlEncodeOperand(value.token)
+          : value.token
+        dataParts.push({
+          value: encodedValue,
+          joiner: tok === '--json' ? '' : '&',
+        })
+        remaining = value.rest
+        continue
+      }
       if (
-        (body.startsWith('{') || body.startsWith('['))
-        && !hasHeaderCaseInsensitive(headers, 'Content-Type')
+        tok.startsWith('--data=')
+        || tok.startsWith('--data-raw=')
+        || tok.startsWith('--data-binary=')
+        || tok.startsWith('--data-ascii=')
+        || tok.startsWith('--data-urlencode=')
+        || tok.startsWith('--json=')
       ) {
-        try {
-          JSON.parse(body)
-          setHeaderCaseInsensitive(headers, 'Content-Type', 'application/json')
-        }
-        catch {
-          // Keep as plain body if not valid JSON
-        }
+        const isJsonOpt = tok.startsWith('--json=')
+        const isUrlEncodeOpt = tok.startsWith('--data-urlencode=')
+        if (isJsonOpt)
+          isJsonFlag = true
+        const eqIdx = tok.indexOf('=')
+        const rawVal = tok.slice(eqIdx + 1)
+        dataParts.push({
+          value: isUrlEncodeOpt ? encodeDataUrlEncodeOperand(rawVal) : rawVal,
+          joiner: isJsonOpt ? '' : '&',
+        })
+        remaining = head.rest
+        continue
+      }
+
+      break
+    }
+
+    if (dataParts.length > 0) {
+      body = assembleShorthandDataParts(dataParts).slice(0, MAX_BODY_CHARS)
+    }
+    else if (remaining) {
+      body = remaining.slice(0, MAX_BODY_CHARS)
+    }
+
+    if (isJsonFlag) {
+      if (!hasHeaderCaseInsensitive(headers, 'Content-Type'))
+        setHeaderCaseInsensitive(headers, 'Content-Type', 'application/json')
+      if (!hasHeaderCaseInsensitive(headers, 'Accept'))
+        setHeaderCaseInsensitive(headers, 'Accept', 'application/json')
+    }
+    else if (
+      body !== null
+      && (body.startsWith('{') || body.startsWith('['))
+      && !hasHeaderCaseInsensitive(headers, 'Content-Type')
+    ) {
+      try {
+        JSON.parse(body)
+        setHeaderCaseInsensitive(headers, 'Content-Type', 'application/json')
+      }
+      catch {
+        // Keep as plain body if not valid JSON
       }
     }
   }

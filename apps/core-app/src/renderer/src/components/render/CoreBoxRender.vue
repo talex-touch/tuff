@@ -10,6 +10,8 @@ const props = defineProps<{
   active: boolean
   item: TuffItem
   index: number
+  compact?: boolean
+  hideSourceBadge?: boolean
 }>()
 
 const emits = defineEmits<{
@@ -60,7 +62,14 @@ function handleHostAction(payload: { actionId: string; payload?: Record<string, 
 <template>
   <div class="CoreBoxRender" @click="emits('trigger', item)">
     <template v-if="render?.mode === 'default'">
-      <BoxItem :item="item" :active="active" :render="render" :quick-key="quickKey" />
+      <BoxItem
+        :item="item"
+        :active="active"
+        :render="render"
+        :quick-key="quickKey"
+        :compact="compact"
+        :hide-source-badge="hideSourceBadge"
+      />
     </template>
     <template v-else-if="render?.mode === 'custom' && customRendererId">
       <div class="CoreBoxRender-Custom" :class="{ active }" @click.stop>

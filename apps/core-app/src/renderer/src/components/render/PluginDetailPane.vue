@@ -416,6 +416,8 @@ async function copyValue(key: string, value: string): Promise<void> {
 
 .PluginDetailPane-SvgImg {
   display: block;
+  min-width: 56px;
+  min-height: 56px;
   max-width: 100%;
   max-height: 148px;
   object-fit: contain;
@@ -436,9 +438,85 @@ async function copyValue(key: string, value: string): Promise<void> {
 }
 
 .PluginDetailPane-Markdown {
+  max-width: 100%;
+  min-width: 0;
   font-size: 13px;
   line-height: 1.55;
   color: var(--tx-text-color-regular);
+
+  :deep(.tx-markdown-view) {
+    font-size: 13px;
+    line-height: 1.55;
+  }
+
+  :deep(.markdown-body) {
+    min-width: 0;
+    overflow-wrap: break-word;
+
+    > :first-child {
+      margin-top: 0;
+    }
+
+    > :last-child {
+      margin-bottom: 0;
+    }
+
+    h1 {
+      font-size: 16px;
+      margin: 10px 0 6px;
+    }
+
+    h2 {
+      font-size: 14px;
+      margin: 10px 0 6px;
+    }
+
+    h3,
+    h4 {
+      font-size: 13px;
+      margin: 10px 0 6px;
+    }
+
+    pre {
+      padding: 10px 12px;
+      margin: 8px 0;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+
+      code {
+        font-size: 12px;
+        line-height: 1.5;
+      }
+    }
+
+    table {
+      display: block;
+      width: max-content;
+      max-width: 100%;
+      overflow-x: auto;
+      margin: 10px 0;
+      font-size: 12px;
+
+      th,
+      td {
+        padding: 6px 8px;
+        vertical-align: top;
+      }
+
+      th {
+        white-space: nowrap;
+      }
+
+      td {
+        font-variant-numeric: tabular-nums;
+
+        code {
+          white-space: nowrap;
+        }
+      }
+    }
+  }
 }
 
 .PluginDetailPane-CodeCard {
