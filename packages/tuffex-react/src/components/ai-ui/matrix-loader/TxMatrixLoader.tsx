@@ -177,6 +177,9 @@ export const TxMatrixLoader = forwardRef<HTMLSpanElement, TxMatrixLoaderProps>((
 
     let raf = 0
     let running = false
+    // Set on cleanup. disconnect() does not drop entries the observer has
+    // already queued, so a late entry must not restart a loop that was cleaned up.
+    let disposed = false
 
     const stopLoop = (): void => {
       running = false
@@ -190,7 +193,7 @@ export const TxMatrixLoader = forwardRef<HTMLSpanElement, TxMatrixLoaderProps>((
     }
 
     const start = (): void => {
-      if (running || paused || reduced || time !== undefined)
+      if (running || paused || reduced || time !== undefined || disposed)
         return
       running = true
       raf = requestAnimationFrame(loop)
@@ -224,6 +227,7 @@ export const TxMatrixLoader = forwardRef<HTMLSpanElement, TxMatrixLoaderProps>((
       start()
 
     return () => {
+      disposed = true
       stopLoop()
       io?.disconnect()
       if (hasDocument())

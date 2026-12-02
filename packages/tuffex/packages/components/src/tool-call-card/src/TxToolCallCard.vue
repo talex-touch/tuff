@@ -313,14 +313,19 @@ const elapsedLabel = computed(() => (elapsedMs.value / 1000).toFixed(1))
 
 onMounted(() => {
   if (typeof IntersectionObserver === 'function' && cardRef.value) {
-    clockObserver = new IntersectionObserver((entries) => {
+    // Unmounting clears clockObserver, and disconnect() does not drop entries
+    // the observer has already queued: a late entry must not restart the clock.
+    const observer = new IntersectionObserver((entries) => {
+      if (observer !== clockObserver)
+        return
       const latest = entries[entries.length - 1]
       if (latest) {
         clockOnScreen = latest.isIntersecting
         runClock()
       }
     })
-    clockObserver.observe(cardRef.value)
+    clockObserver = observer
+    observer.observe(cardRef.value)
   }
   syncClock(props.toolCall.status)
 })

@@ -4,11 +4,12 @@
 
 ### 📦 组件变动 (Components)
 
-- **更新组件**: `pixel-field`, `voice-ring`
+- **更新组件**: `bot-avatar`, `conversation-stream`, `pixel-field`, `thinking-orb`, `tool-call-card`, `voice-ring`
 
 ### 🐛 组件修复
 
 - **KeepAlive 重新激活后停住不动（`TxPixelField` / `TxVoiceRing`）**：停用时停掉的绘制循环、观察器与指针监听，在重新激活时都会恢复。`TxPixelField` 若在停用期间 props 或图片有变化，会先重建点阵再播放；`TxVoiceRing` 会重新取得停用时释放的 `stream` 分析器。
+- **迟到的可见性回调重启已清理的工作（`TxVoiceRing` / `TxBotAvatar` / `TxThinkingOrb` / `TxToolCallCard` / `TxConversationStream`）**：`IntersectionObserver.disconnect()` 不会丢弃已排队的条目，所以停用、卸载或重建之后仍可能收到一次迟到的回调。此前这次回调会重启已清理的绘制循环（`TxVoiceRing`、`TxThinkingOrb`）、重新订阅共享帧时钟（`TxBotAvatar`，暂停后仍会继续动）、重开耗时计时器（`TxToolCallCard`），或在卸载后再调用一次 `loadOlder`（`TxConversationStream`）；`TxThinkingOrb` 重建后，旧回调还会先占住循环，新参数因此不生效。现在只有当前观察器的回调起作用。React 版的 `TxBotAvatar`、`TxThinkingOrb`、`TxMatrixLoader`、`TxToolCallCard`、`TxConversationStream` 一并修复，`TxMotion` 卸载后也不再调用 `onVisibleChange`。
 
 ## [0.9.12] - 2026-12-02
 

@@ -270,6 +270,9 @@ export const TxBotAvatar = forwardRef<HTMLCanvasElement, TxBotAvatarProps>((
       return
 
     let unsub: (() => void) | null = null
+    // Set on cleanup. disconnect() does not drop entries the observer has
+    // already queued, so a late entry must not subscribe a stopped loop again.
+    let disposed = false
     const REACH = 3
 
     const tick = (dt: number): void => {
@@ -293,7 +296,7 @@ export const TxBotAvatar = forwardRef<HTMLCanvasElement, TxBotAvatarProps>((
     }
 
     const run = (): void => {
-      if (!unsub)
+      if (!unsub && !disposed)
         unsub = subscribe(tick)
     }
     const stop = (): void => {
@@ -319,6 +322,7 @@ export const TxBotAvatar = forwardRef<HTMLCanvasElement, TxBotAvatarProps>((
     }
 
     return () => {
+      disposed = true
       stop()
       io?.disconnect()
     }
