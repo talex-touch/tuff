@@ -92,6 +92,7 @@ function createHarness(options = {}) {
             state.notifications.push(structuredClone(payload))
           },
         },
+    ...(options.preferences ? { preferences: options.preferences } : {}),
     feature: {
       async clearItems() {
         state.items = []
@@ -99,6 +100,8 @@ function createHarness(options = {}) {
       async pushItems(items) {
         state.items = items
       },
+      ...(options.setMenuBar ? { setMenuBar: options.setMenuBar } : {}),
+      ...(options.setLayout ? { setLayout: options.setLayout } : {}),
     },
   }
 
@@ -430,4 +433,68 @@ test('enforces trigger generation guard, clears issued actions on onDestroy(), a
     actions: [{ id: 'start-focus', type: 'plugin', payload: { token: 'fake' } }],
   })
   assert.equal(foreign, undefined)
+})
+
+test('reads manifest preferences, emits 60fps countdown ticker, syncs MenuBar, and attaches rich detail & sections', async () => {
+  const manifest = JSON.parse(readFileSync(require.resolve('./manifest.json'), 'utf8'))
+  assert.equal(manifest.helpFile, 'help.md')
+  assert.ok(readFileSync(require.resolve('./help.md'), 'utf8').includes('workMinutes'))
+  assert.deepEqual(manifest.preferences.map(f => f.key), ['workMinutes', 'breakMinutes', 'enableNotification'])
+
+  const menuBarUpdates = []
+  const harness = createHarness({
+    initialNowMs: Date.UTC(2026, 3, 18, 9, 0, 0),
+    preferences: {
+      async getAll() {
+        return { workMinutes: 40, breakMinutes: 8, enableNotification: true }
+      },
+    },
+    setMenuBar: async (spec) => {
+      menuBarUpdates.push(spec)
+    },
+  })
+
+  await harness.module.onFeatureTriggered('pomodoro-zen', { text: '' })
+  const primaryPreset = harness.state.items.find(i => i.id === 'pomodoro-zen-preset-classic-25-5')
+  assert.ok(primaryPreset)
+  assert.match(primaryPreset.render.basic.title, /40 \/ 8/)
+  assert.ok(primaryPreset.section && primaryPreset.section.id === 'pomo-presets')
+  assert.deepEqual(primaryPreset.render.section, primaryPreset.section)
+  assert.ok(primaryPreset.render.detail && primaryPreset.render.detail.markdown)
+
+  // Start the customized 40/8 focus timer -> MenuBar shows live countdown ticker
+  const startRes = await harness.module.onItemAction(primaryPreset)
+  assert.equal(startRes.success, true)
+  assert.equal(menuBarUpdates.at(-1).visible, true)
+  assert.equal(menuBarUpdates.at(-1).ticker.kind, 'countdown')
+  assert.equal(menuBarUpdates.at(-1).ticker.targetEpochMs, Date.UTC(2026, 3, 18, 9, 0, 0) + 40 * 60 * 1000)
+
+  // Re-open -> active item carries render.ticker + rich render.detail + section
+  await harness.module.onFeatureTriggered('pomodoro-zen', { text: '' })
+  const active = harness.state.items.find(i => i.id === 'pomodoro-zen-active-running')
+  assert.ok(active)
+  assert.deepEqual(JSON.parse(JSON.stringify(active.render.ticker)), {
+    kind: 'countdown',
+    targetEpochMs: Date.UTC(2026, 3, 18, 9, 0, 0) + 40 * 60 * 1000,
+    format: 'mm:ss',
+    label: '剩余',
+    completedLabel: '已完成',
+  })
+  assert.equal(active.section.id, 'pomo-active')
+  assert.ok(active.render.detail.metadata.some(m => m.label === '7-Day Total'))
+
+  // Micro-break card carries Markdown guide in render.detail
+  const eyeRest = harness.state.items.find(i => i.id === 'pomodoro-zen-break-eye-rest')
+  assert.ok(eyeRest)
+  assert.equal(eyeRest.section.id, 'pomo-breaks')
+  assert.match(eyeRest.render.detail.markdown, /20-20-20 Eye Rest/)
+
+  // Complete timer -> sends real plugin.notification.notify and hides MenuBar
+  harness.advanceMs(40 * 60 * 1000 + 1000)
+  await harness.module.onFeatureTriggered('pomodoro-zen', { text: '' })
+  const doneItem = harness.state.items.find(i => i.id === 'pomodoro-zen-active-done')
+  const compRes = await harness.module.onItemAction(doneItem, { actionId: 'complete-session' })
+  assert.equal(compRes.success, true)
+  assert.equal(harness.state.notifications.length, 1)
+  assert.equal(menuBarUpdates.at(-1).visible, false)
 })

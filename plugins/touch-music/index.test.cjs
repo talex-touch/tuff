@@ -56,6 +56,7 @@ function loadPlugin(overrides = {}) {
     TuffItemBuilder: FakeTuffItemBuilder,
     logger: { error() {}, info() {}, warn() {} },
     plugin: {
+      ...(overrides.preferences ? { preferences: overrides.preferences } : {}),
       feature: {
         clearItems: async () => {
           clearedCount += 1
@@ -64,6 +65,7 @@ function loadPlugin(overrides = {}) {
         pushItems: async (items) => {
           pushedItems.push(...items)
         },
+        ...(overrides.setEmptyState ? { setEmptyState: overrides.setEmptyState } : {}),
       },
     },
     permission: 'permission' in overrides
@@ -157,4 +159,57 @@ test('onItemAction ignores unrelated items and onDestroy invalidates in-flight t
 
   const destroyed = await runtime.lifecycle.onDestroy()
   assert.equal(destroyed, true)
+})
+
+test('declares required apiBaseUrl preference & help.md and invokes Lazy Onboarding Setup Card when unconfigured', async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8'))
+  assert.equal(manifest.helpFile, 'help.md')
+  assert.ok(fs.readFileSync(path.join(__dirname, 'help.md'), 'utf8').includes('apiBaseUrl'))
+  assert.equal(manifest.preferences.length, 1)
+  assert.equal(manifest.preferences[0].key, 'apiBaseUrl')
+  assert.equal(manifest.preferences[0].required, true)
+
+  const emptyStates = []
+  let openedPrefs = 0
+  const unconfigured = loadPlugin({
+    checkResult: true,
+    preferences: {
+      async get() {
+        return ''
+      },
+      async open() {
+        openedPrefs += 1
+      },
+    },
+    setEmptyState: async (spec) => {
+      emptyStates.push(spec)
+    },
+  })
+
+  await unconfigured.lifecycle.onFeatureTriggered('touch-music', 'Jay Chou')
+  assert.equal(emptyStates.length, 1)
+  assert.equal(emptyStates[0].kind, 'setup')
+  assert.equal(emptyStates[0].openPreferences, true)
+  assert.equal(unconfigured.pushedItems[0].id, 'touch-music-setup')
+  assert.equal(unconfigured.pushedItems[0].section.id, 'music-setup')
+
+  const setupActionRes = await unconfigured.lifecycle.onItemAction(unconfigured.pushedItems[0])
+  assert.equal(setupActionRes.success, true)
+  assert.equal(openedPrefs, 1)
+
+  // Configured apiBaseUrl allows normal launch with detail & section metadata
+  const configured = loadPlugin({
+    checkResult: true,
+    preferences: {
+      async get(key) {
+        return key === 'apiBaseUrl' ? 'https://music.example.com' : ''
+      },
+    },
+  })
+  await configured.lifecycle.onFeatureTriggered('touch-music', 'piano')
+  assert.equal(configured.pushedItems[0].id, 'touch-music-entry')
+  assert.equal(configured.pushedItems[0].section.id, 'music-search')
+  assert.ok(configured.pushedItems[0].render.detail.metadata.some(m => m.value === 'https://music.example.com'))
+  const launchRes = await configured.lifecycle.onItemAction(configured.pushedItems[0])
+  assert.equal(launchRes.shouldActivate, true)
 })

@@ -541,3 +541,35 @@ test('aligns settings surface theme, preload bridge, validation, manifest and np
   assert.equal(pkg.tuff.id, manifest.id)
   assert.equal(pkg.tuff.name, manifest.name)
 })
+
+test('falls back to BUILTIN_ENGINES without crashing when storage.plugin permission is denied', async () => {
+  const originalStorage = globalThis.plugin.storage
+  const permissionDenied = () =>
+    Object.assign(new Error('Permission denied: storage.plugin'), {
+      code: 'PLUGIN_HOST_CAPABILITY_PERMISSION_DENIED',
+    })
+  globalThis.plugin.storage = {
+    async getFile() {
+      throw permissionDenied()
+    },
+    async setFile() {
+      throw permissionDenied()
+    },
+  }
+
+  try {
+    await assert.doesNotReject(async () => {
+      await pluginModule.onInit()
+    })
+    assert.ok(feature('search-open-google'))
+
+    state.items.length = 0
+    const triggered = await pluginModule.onFeatureTriggered('web-search', { text: 'tuff plugin' })
+    assert.equal(triggered, true)
+    assert.ok(state.items.length > 0)
+    assert.ok(state.items.some(item => String(item.title || '').includes('Google')))
+  }
+  finally {
+    globalThis.plugin.storage = originalStorage
+  }
+})

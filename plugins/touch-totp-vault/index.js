@@ -645,7 +645,102 @@ async function copyWithPermissionGate(text) {
   }
 }
 
-function buildItem({ id, featureId, title, subtitle, accessory, actions = [], defaultAction }) {
+const ADD_ACCOUNT_FORM_ID = 'totp-add-account'
+
+function attachDeclarativeProps(item, { detail, ticker, section } = {}) {
+  if (!item || typeof item !== 'object')
+    return item
+  if (!detail && !ticker && !section)
+    return item
+  const baseRender = item.render && typeof item.render === 'object'
+    ? { ...item.render }
+    : {
+        mode: 'default',
+        basic: {
+          title: item.title || '',
+          ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
+          ...(item.icon !== undefined ? { icon: item.icon } : {}),
+        },
+      }
+  if (detail)
+    baseRender.detail = detail
+  if (ticker)
+    baseRender.ticker = ticker
+  if (section)
+    baseRender.section = section
+  return {
+    ...item,
+    render: baseRender,
+    ...(section ? { section } : {}),
+  }
+}
+
+function buildAddAccountFormSpec() {
+  return {
+    kind: 'form',
+    id: ADD_ACCOUNT_FORM_ID,
+    title: '添加 2FA 动态令牌',
+    subtitle: '密钥全程掩码输入并仅存于宿主系统钥匙串，绝不留存搜索历史或明文配置',
+    submitLabel: '安全保存',
+    cancelLabel: '取消',
+    fields: [
+      {
+        key: 'issuer',
+        type: 'text',
+        title: '服务名称 (Issuer)',
+        placeholder: '例如 GitHub / Cloudflare / AWS（粘贴 otpauth:// 时可留空）',
+        maxLength: 64,
+      },
+      {
+        key: 'label',
+        type: 'text',
+        title: '账户标识 (Account)',
+        placeholder: '例如 alice@example.com（粘贴 otpauth:// 时可留空）',
+        maxLength: 96,
+      },
+      {
+        key: 'seedOrUri',
+        type: 'secret',
+        title: 'Base32 密钥或 otpauth:// 链接',
+        description: '支持标准 Base32 密钥或完整 otpauth://totp/... URI，提交后立即加密存入系统钥匙串',
+        placeholder: '输入 Base32 密钥或 otpauth://totp/...',
+        required: true,
+      },
+      {
+        key: 'algorithm',
+        type: 'select',
+        title: '哈希算法',
+        default: 'SHA-1',
+        options: [
+          { label: 'SHA-1 (标准)', value: 'SHA-1' },
+          { label: 'SHA-256', value: 'SHA-256' },
+          { label: 'SHA-512', value: 'SHA-512' },
+        ],
+      },
+      {
+        key: 'digits',
+        type: 'select',
+        title: '验证码位数',
+        default: '6',
+        options: [
+          { label: '6 位 (标准)', value: '6' },
+          { label: '8 位', value: '8' },
+        ],
+      },
+      {
+        key: 'period',
+        type: 'number',
+        title: '刷新周期 (秒)',
+        default: 30,
+        min: 15,
+        max: 300,
+        step: 1,
+      },
+    ],
+  }
+}
+
+function buildItem({ id, featureId, title, subtitle, accessory, actions = [], defaultAction, detail, ticker, section }) {
   const builder = new TuffItemBuilder(id)
     .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
     .setTitle(title)
@@ -655,12 +750,45 @@ function buildItem({ id, featureId, title, subtitle, accessory, actions = [], de
       pluginName: PLUGIN_NAME,
       featureId,
       defaultAction: defaultAction ?? (actions[0]?.id || 'none'),
+      ...((defaultAction ?? actions[0]?.id) === 'open-add-form' ? { keepCoreBoxOpen: true } : {}),
     })
   if (accessory && typeof builder.setAccessory === 'function')
     builder.setAccessory(accessory)
   for (const action of actions)
     builder.createAndAddAction(action.id, 'plugin', action.label, action.payload)
-  return builder.build()
+  return attachDeclarativeProps(builder.build(), { detail, ticker, section })
+}
+
+function buildAddAccountTriggerItem(featureId, { id, title, subtitle }) {
+  return buildItem({
+    id,
+    featureId,
+    title,
+    subtitle,
+    accessory: 'Add',
+    section: { id: 'totp-manage', title: '令牌库管理' },
+    detail: {
+      title: '安全添加 2FA 动态令牌',
+      subtitle: '原生掩码表单 · 零搜索历史残留',
+      metadata: [
+        { label: '加密存储', value: '宿主系统钥匙串 (safeStorage)' },
+        { label: '支持格式', value: 'Base32 Seed / otpauth://totp/...' },
+        { label: '算法兼容', value: 'RFC 6238 SHA-1 / SHA-256 / SHA-512' },
+      ],
+      markdown: [
+        '### 推荐：原生掩码表单导入',
+        '按下 **Enter** 打开 CoreBox 原生安全表单，在掩码密码框中输入 Base32 密钥或 `otpauth://totp/...` 链接，密钥不会进入搜索历史。',
+        '',
+        '### 快捷指令（兼容回退）',
+        '- 粘贴完整 `otpauth://totp/...` 链接',
+        '- 或输入 `add GitHub alice@example.com <BASE32>`',
+      ].join('\n'),
+    },
+    actions: [
+      { id: 'open-add-form', label: '打开安全添加表单', payload: {} },
+    ],
+    defaultAction: 'open-add-form',
+  })
 }
 
 async function renderVaultItems(featureId, filterText, deleteMode, isStale) {
@@ -675,14 +803,10 @@ async function renderVaultItems(featureId, filterText, deleteMode, isStale) {
 
   if (!matched.length) {
     return [
-      buildItem({
+      buildAddAccountTriggerItem(featureId, {
         id: `${featureId}-empty`,
-        featureId,
-        title: accounts.length ? `未找到匹配的 2FA 账户: ${filterText}` : '暂无已保存的 2FA 令牌',
-        subtitle: '直接粘贴 otpauth://totp/... 链接，或输入 `add GitHub alice@example.com <BASE32>` 导入',
-        accessory: 'Vault',
-        actions: [],
-        defaultAction: 'none',
+        title: accounts.length ? `未找到匹配的 2FA 账户: ${filterText}` : '添加首个 2FA 动态令牌（安全掩码表单）',
+        subtitle: '按 Enter 打开原生安全表单（密钥不留搜索历史），或直接粘贴 otpauth://totp/... 导入',
       }),
     ]
   }
@@ -690,6 +814,8 @@ async function renderVaultItems(featureId, filterText, deleteMode, isStale) {
   const secretReady = hasSecretCapability()
   const nowMs = Date.now()
   const items = []
+  const liveSection = { id: 'totp-live', title: '实时 2FA 动态令牌' }
+  const deleteSection = { id: 'totp-delete', title: '删除 2FA 令牌' }
 
   for (const account of matched) {
     if (isStale())
@@ -702,6 +828,18 @@ async function renderVaultItems(featureId, filterText, deleteMode, isStale) {
         title: `删除 ${account.issuer} (${account.label})`,
         subtitle: `同时从加密 Secret 存储彻底销毁密钥 · ${account.algorithm} · ${account.digits}位/${account.period}s`,
         accessory: 'Delete',
+        section: deleteSection,
+        detail: {
+          title: `确认删除 · ${account.issuer}`,
+          subtitle: account.label,
+          metadata: [
+            { label: 'Issuer', value: account.issuer },
+            { label: 'Account', value: account.label },
+            { label: 'Algorithm', value: account.algorithm },
+            { label: 'Digits / Period', value: `${account.digits} 位 / ${account.period}s` },
+          ],
+          markdown: '删除操作会先从宿主系统钥匙串销毁加密密钥，再移除脱敏元数据，操作不可撤销。',
+        },
         actions: [
           { id: 'delete-account', label: '确认删除令牌', payload: { accountId: account.id } },
         ],
@@ -717,6 +855,7 @@ async function renderVaultItems(featureId, filterText, deleteMode, isStale) {
         title: `${account.issuer} · 安全存储不可用`,
         subtitle: `${account.label} · 宿主 secret 能力不可用，无法解密生成验证码`,
         accessory: 'Locked',
+        section: liveSection,
         actions: [],
         defaultAction: 'none',
       }))
@@ -734,6 +873,7 @@ async function renderVaultItems(featureId, filterText, deleteMode, isStale) {
           title: `${account.issuer} · 密钥缺失`,
           subtitle: `${account.label} · 加密存储中未找到对应密钥，可移除该条目后重新导入`,
           accessory: 'Missing',
+          section: liveSection,
           actions: [
             { id: 'delete-account', label: '移除失效条目', payload: { accountId: account.id } },
           ],
@@ -754,12 +894,35 @@ async function renderVaultItems(featureId, filterText, deleteMode, isStale) {
 
       const grouped = formatCodeGrouped(totp.code)
       const bar = renderCountdownBar(totp.remaining, totp.period)
+      const periodSec = account.period || 30
       items.push(buildItem({
         id: `${featureId}-acct-${account.id}`,
         featureId,
         title: `${grouped}  ·  ${account.issuer}`,
         subtitle: `${account.label} · ${bar} · ${account.algorithm}`,
         accessory: `${totp.remaining}s`,
+        section: liveSection,
+        ticker: {
+          kind: 'totp-period',
+          periodSec,
+        },
+        detail: {
+          title: grouped,
+          subtitle: `${account.issuer} · ${account.label}`,
+          metadata: [
+            { label: 'One-Time Code', value: grouped, copyable: true },
+            { label: 'Issuer', value: account.issuer, copyable: true },
+            { label: 'Account', value: account.label, copyable: true },
+            { label: 'Algorithm', value: account.algorithm },
+            { label: 'Period', value: `${periodSec}s (${account.digits} digits)` },
+            { label: 'Secret', value: 'Encrypted in Host Keychain (••••)' },
+          ],
+          markdown: [
+            `# \`${grouped}\``,
+            '',
+            `按 **Enter** 实时重新计算并复制最新验证码（每 **${periodSec}s** 自动刷新）。`,
+          ].join('\n'),
+        },
         actions: [
           // Recomputes live code on click using accountId so expired codes are never copied
           { id: 'copy-code', label: '复制动态码', payload: { accountId: account.id } },
@@ -776,12 +939,21 @@ async function renderVaultItems(featureId, filterText, deleteMode, isStale) {
         title: `${account.issuer} · 计算失败`,
         subtitle: `${account.label} · 无法读取密钥或计算动态码`,
         accessory: 'Error',
+        section: liveSection,
         actions: [
           { id: 'delete-account', label: '删除令牌', payload: { accountId: account.id } },
         ],
         defaultAction: 'none',
       }))
     }
+  }
+
+  if (!deleteMode && !keyword) {
+    items.push(buildAddAccountTriggerItem(featureId, {
+      id: `${featureId}-add-account`,
+      title: '添加新 2FA 账户（安全掩码表单）',
+      subtitle: '打开 CoreBox 原生表单安全录入 Base32 密钥或 otpauth:// 链接',
+    }))
   }
 
   return items
@@ -793,7 +965,56 @@ async function publishItems(items, isStale) {
   await plugin.feature.clearItems()
   if (isStale())
     return
+  if (typeof plugin?.feature?.setLayout === 'function') {
+    await plugin.feature.setLayout({ mode: 'list', showDetail: true })
+    if (isStale())
+      return
+  }
   await plugin.feature.pushItems(items)
+}
+
+function parseFormEnrollmentDraft(values) {
+  const rawSeedOrUri = normalizeText(values?.seedOrUri)
+  if (!rawSeedOrUri) {
+    throw new Error('请输入 Base32 密钥或 otpauth://totp/... 链接')
+  }
+
+  const customIssuer = normalizeText(values?.issuer)
+  const customLabel = normalizeText(values?.label)
+
+  if (/^otpauth:\/\//i.test(rawSeedOrUri)) {
+    const parsed = parseOtpAuthUri(rawSeedOrUri)
+    return {
+      ...parsed,
+      issuer: (customIssuer || parsed.issuer).slice(0, 64),
+      label: (customLabel || parsed.label).slice(0, 96),
+    }
+  }
+
+  const { normalized: base32Seed } = decodeBase32(rawSeedOrUri)
+  const algorithm = normalizeAlgorithm(values?.algorithm || 'SHA-1')
+  if (!algorithm) {
+    throw new Error('不支持的哈希算法，仅支持 SHA-1 / SHA-256 / SHA-512')
+  }
+  const digits = normalizeDigits(values?.digits ?? 6)
+  if (!digits) {
+    throw new Error('仅支持 6 位或 8 位动态码')
+  }
+  const period = normalizePeriod(values?.period ?? 30)
+  if (!period) {
+    throw new Error('刷新周期必须在 15–300 秒之间')
+  }
+
+  const issuer = (customIssuer || customLabel || 'Account').slice(0, 64)
+  const label = (customLabel || issuer).slice(0, 96)
+  return {
+    issuer,
+    label,
+    base32Seed,
+    algorithm,
+    digits,
+    period,
+  }
 }
 
 const pluginLifecycle = {
@@ -820,7 +1041,26 @@ const pluginLifecycle = {
     try {
       const rawText = normalizeText(getQueryText(query))
 
-      // 1. Direct otpauth://totp/... URI import OR manual `add ...` enrollment
+      // 0. Bare `add` / `new` / `添加` / `新增` opens the masked Native Form directly
+      if (/^(?:add|import|new|添加|新增)$/i.test(rawText)) {
+        if (typeof plugin?.feature?.showForm === 'function') {
+          await plugin.feature.clearItems()
+          if (isStale())
+            return true
+          await plugin.feature.showForm(buildAddAccountFormSpec())
+          return true
+        }
+        await publishItems([
+          buildAddAccountTriggerItem(featureId, {
+            id: `${featureId}-add-account`,
+            title: '添加新 2FA 账户（安全掩码表单）',
+            subtitle: '当前环境未启用原生表单，可改用 `add GitHub user@example.com <BASE32>` 或粘贴 otpauth://',
+          }),
+        ], isStale)
+        return true
+      }
+
+      // 1. Direct otpauth://totp/... URI import OR manual `add ...` enrollment (CLI fallback)
       if (/^otpauth:\/\//i.test(rawText) || /^(?:add|import|new|添加|新增)\s+/i.test(rawText)) {
         const draft = /^otpauth:\/\//i.test(rawText)
           ? parseOtpAuthUri(rawText)
@@ -838,14 +1078,33 @@ const pluginLifecycle = {
 
         // Keep raw Base32 seed strictly in memory — NEVER echo seed into item text or payload!
         const draftId = registerDraft(draft)
+        const grouped = formatCodeGrouped(preview.code)
         const bar = renderCountdownBar(preview.remaining, preview.period)
         const items = [
           buildItem({
             id: `${featureId}-enroll-confirm`,
             featureId,
             title: `保存到加密令牌库: ${draft.issuer} (${draft.label})`,
-            subtitle: `当前预览 ${formatCodeGrouped(preview.code)} · ${bar} · ${draft.algorithm} ${draft.digits}位/${draft.period}s · 密钥已脱敏 (••••)`,
+            subtitle: `当前预览 ${grouped} · ${bar} · ${draft.algorithm} ${draft.digits}位/${draft.period}s · 密钥已脱敏 (••••)`,
             accessory: 'Save',
+            section: { id: 'totp-enroll', title: '确认导入 2FA 令牌' },
+            ticker: {
+              kind: 'totp-period',
+              periodSec: draft.period || 30,
+            },
+            detail: {
+              title: grouped,
+              subtitle: `待保存 · ${draft.issuer} (${draft.label})`,
+              metadata: [
+                { label: 'Preview Code', value: grouped },
+                { label: 'Issuer', value: draft.issuer },
+                { label: 'Account', value: draft.label },
+                { label: 'Algorithm', value: draft.algorithm },
+                { label: 'Period', value: `${draft.period}s (${draft.digits} digits)` },
+                { label: 'Secret', value: 'Masked (••••)' },
+              ],
+              markdown: '确认后密钥将写入宿主加密 Secret 存储，列表与持久化 JSON 中仅保留脱敏元数据。',
+            },
             actions: [
               { id: 'save-account', label: '安全保存到 Secret 存储', payload: { draftId } },
             ],
@@ -864,7 +1123,7 @@ const pluginLifecycle = {
         return true
       }
 
-      // 3. List & filter saved accounts with live TOTP codes + countdown bar
+      // 3. List & filter saved accounts with live TOTP codes + host 60fps countdown ticker
       const items = await renderVaultItems(featureId, rawText, false, isStale)
       await publishItems(items, isStale)
       return true
@@ -881,6 +1140,7 @@ const pluginLifecycle = {
             title: '2FA 输入格式无效',
             subtitle: message,
             accessory: 'Invalid',
+            section: { id: 'totp-error', title: '输入校验提示' },
             actions: [],
             defaultAction: 'none',
           }),
@@ -891,6 +1151,75 @@ const pluginLifecycle = {
         logger?.error?.('[touch-totp-vault] Failed to publish fallback')
         return false
       }
+    }
+  },
+
+  async onFormSubmit(formId, values = {}, context = {}) {
+    if (destroyed) {
+      return {
+        ok: false,
+        externalAction: true,
+        success: false,
+        status: 'blocked',
+        reason: 'cancelled',
+        message: '插件已销毁',
+      }
+    }
+    if (formId !== ADD_ACCOUNT_FORM_ID) {
+      return {
+        ok: false,
+        externalAction: true,
+        success: false,
+        status: 'blocked',
+        reason: 'invalid-form',
+        message: '未知的表单提交标识',
+      }
+    }
+
+    let draft
+    try {
+      draft = parseFormEnrollmentDraft(values)
+      await generateTotp({
+        base32Seed: draft.base32Seed,
+        algorithm: draft.algorithm,
+        digits: draft.digits,
+        period: draft.period,
+        nowMs: Date.now(),
+      })
+    }
+    catch (error) {
+      // NEVER log secret values from form submission
+      const message = error instanceof Error ? error.message : '2FA 参数无效'
+      return {
+        ok: false,
+        externalAction: true,
+        success: false,
+        status: 'blocked',
+        reason: 'invalid-input',
+        message,
+      }
+    }
+
+    const enrolled = await enrollAccountFailClosed(draft)
+    if (enrolled.success) {
+      const featureId = context?.featureId || 'totp-vault'
+      if (typeof plugin?.feature?.showForm === 'function') {
+        try {
+          await plugin.feature.showForm(null)
+        }
+        catch {
+          logger?.warn?.('[touch-totp-vault] Failed to clear form state after save')
+        }
+      }
+      const generation = ++activeGeneration
+      const isStale = () => destroyed || generation !== activeGeneration
+      const items = await renderVaultItems(featureId, '', false, isStale)
+      await publishItems(items, isStale)
+    }
+
+    return {
+      ok: Boolean(enrolled.success),
+      ...enrolled,
     }
   },
 
@@ -933,6 +1262,25 @@ const pluginLifecycle = {
     const featureId = item?.meta?.featureId || 'totp-vault'
 
     try {
+      if (actionId === 'open-add-form') {
+        if (typeof plugin?.feature?.showForm !== 'function') {
+          return {
+            externalAction: true,
+            success: false,
+            status: 'blocked',
+            reason: 'capability-unavailable',
+            message: '当前宿主版本不支持原生表单，请直接粘贴 otpauth:// 链接导入',
+          }
+        }
+        await plugin.feature.showForm(buildAddAccountFormSpec())
+        return {
+          externalAction: true,
+          success: true,
+          status: 'started',
+          message: '已打开安全添加 2FA 账户表单',
+        }
+      }
+
       if (actionId === 'save-account') {
         const draftId = normalizeText(payload.draftId)
         const draft = draftId ? pendingDrafts.get(draftId) : null

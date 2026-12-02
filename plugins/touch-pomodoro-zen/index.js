@@ -315,6 +315,7 @@ function computeTimerSnapshot(active, nowMs) {
     elapsedSec,
     progress: active.durationSec > 0 ? elapsedSec / active.durationSec : 1,
     isElapsedComplete,
+    endsAtMs,
   }
 }
 
@@ -726,8 +727,110 @@ function registerAction(record) {
   return token
 }
 
-function buildInfoItem({ id, title, subtitle }) {
-  return new TuffItemBuilder(id)
+const DEFAULT_PREFERENCES = {
+  workMinutes: 25,
+  breakMinutes: 5,
+  enableNotification: true,
+}
+
+async function loadPreferences() {
+  if (typeof plugin?.preferences?.getAll !== 'function') {
+    return { ...DEFAULT_PREFERENCES, hasHostPreferences: false }
+  }
+  try {
+    const raw = await plugin.preferences.getAll()
+    const work = Number(raw?.workMinutes)
+    const brk = Number(raw?.breakMinutes)
+    const enableNotification = typeof raw?.enableNotification === 'boolean'
+      ? raw.enableNotification
+      : DEFAULT_PREFERENCES.enableNotification
+    return {
+      workMinutes: Number.isFinite(work) && work >= 1 && work <= 180 ? Math.round(work) : DEFAULT_PREFERENCES.workMinutes,
+      breakMinutes: Number.isFinite(brk) && brk >= 1 && brk <= 60 ? Math.round(brk) : DEFAULT_PREFERENCES.breakMinutes,
+      enableNotification,
+      hasHostPreferences: true,
+    }
+  }
+  catch {
+    return { ...DEFAULT_PREFERENCES, hasHostPreferences: false }
+  }
+}
+
+async function syncMenuBar(snapshot) {
+  if (typeof plugin?.feature?.setMenuBar !== 'function')
+    return
+  try {
+    if (!snapshot || snapshot.status === 'idle') {
+      await plugin.feature.setMenuBar({ visible: false })
+      return
+    }
+    if (snapshot.status === 'running' && Number.isFinite(snapshot.endsAtMs)) {
+      const prefix = snapshot.mode === 'break' ? '☕' : '🍅'
+      await plugin.feature.setMenuBar({
+        visible: true,
+        title: `${prefix} ${snapshot.label}`.slice(0, 64),
+        tooltip: `${snapshot.label} (${formatShortDuration(snapshot.durationSec)})`,
+        ticker: {
+          kind: 'countdown',
+          targetEpochMs: snapshot.endsAtMs,
+          format: 'mm:ss',
+          label: '剩余',
+          completedLabel: '已完成',
+        },
+      })
+      return
+    }
+    if (snapshot.status === 'paused') {
+      await plugin.feature.setMenuBar({
+        visible: true,
+        title: `⏸ ${formatClock(snapshot.remainingSec)} · ${snapshot.label}`.slice(0, 64),
+        tooltip: `Paused: ${snapshot.label}`,
+      })
+      return
+    }
+    if (snapshot.status === 'completed') {
+      await plugin.feature.setMenuBar({
+        visible: true,
+        title: snapshot.mode === 'focus' ? '✅ 专注已完成' : '✅ 休息已完成',
+        tooltip: `${snapshot.label} completed`,
+      })
+    }
+  }
+  catch {
+    logger?.warn?.('[touch-pomodoro-zen] Failed to sync MenuBar status')
+  }
+}
+
+function attachDeclarativeProps(item, { detail, ticker, section } = {}) {
+  if (!item || typeof item !== 'object')
+    return item
+  if (!detail && !ticker && !section)
+    return item
+  const baseRender = item.render && typeof item.render === 'object'
+    ? { ...item.render }
+    : {
+        mode: 'default',
+        basic: {
+          title: item.title || '',
+          ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
+          ...(item.icon !== undefined ? { icon: item.icon } : {}),
+        },
+      }
+  if (detail)
+    baseRender.detail = detail
+  if (ticker)
+    baseRender.ticker = ticker
+  if (section)
+    baseRender.section = section
+  return {
+    ...item,
+    render: baseRender,
+    ...(section ? { section } : {}),
+  }
+}
+
+function buildInfoItem({ id, title, subtitle, detail, section }) {
+  const built = new TuffItemBuilder(id)
     .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
     .setTitle(title)
     .setSubtitle(subtitle)
@@ -738,9 +841,10 @@ function buildInfoItem({ id, title, subtitle }) {
       defaultAction: 'none',
     })
     .build()
+  return attachDeclarativeProps(built, { detail, section })
 }
 
-function buildActionItem({ id, title, subtitle, actionId, actionLabel, payload, extraActions = [] }) {
+function buildActionItem({ id, title, subtitle, actionId, actionLabel, payload, extraActions = [], detail, ticker, section }) {
   const builder = new TuffItemBuilder(id)
     .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
     .setTitle(title)
@@ -756,7 +860,7 @@ function buildActionItem({ id, title, subtitle, actionId, actionLabel, payload, 
   for (const extra of extraActions)
     builder.createAndAddAction(extra.id, 'plugin', extra.label, extra.payload)
 
-  return builder.build()
+  return attachDeclarativeProps(builder.build(), { detail, ticker, section })
 }
 
 function formatMicroBreakGuide(card) {
@@ -768,6 +872,26 @@ function formatMicroBreakGuide(card) {
   ].join('\n')
 }
 
+function buildStatsDetail(stats, alertsEnabled, notifyPermitted, prefs, heading = 'Pomodoro Focus Overview') {
+  const alertState = !alertsEnabled
+    ? 'Off'
+    : notifyPermitted === false
+      ? 'Permission needed'
+      : 'Enabled'
+  return {
+    title: heading,
+    subtitle: `Today ${stats.todayMinutes}m · 7d ${stats.weeklyMinutes}m · Streak ${stats.currentStreak}d`,
+    metadata: [
+      { label: 'Today Focus', value: `${stats.todayMinutes}m (${stats.todaySessions} sessions)`, copyable: true },
+      { label: '7-Day Total', value: `${stats.weeklyMinutes}m`, copyable: true },
+      { label: 'Current Streak', value: `${stats.currentStreak}d (Best ${stats.longestStreak}d)` },
+      { label: 'Default Cycle', value: `${prefs.workMinutes}m focus / ${prefs.breakMinutes}m break` },
+      { label: 'Completion Alerts', value: alertState },
+    ],
+    markdown: stats.reportMarkdown,
+  }
+}
+
 function buildMicroBreakItems(keyword = '') {
   const cards = MICRO_BREAK_CARDS.filter((card) => {
     if (!keyword || /^(?:break|breaks|rest|coach|微休息|休息)$/.test(keyword))
@@ -775,7 +899,9 @@ function buildMicroBreakItems(keyword = '') {
     return `${card.id} ${card.name} ${card.summary}`.toLowerCase().includes(keyword)
   })
   const list = cards.length ? cards : MICRO_BREAK_CARDS
+  const breakSection = { id: 'pomo-breaks', title: '科学微休息引导' }
   return list.map((card) => {
+    const guide = formatMicroBreakGuide(card)
     const startToken = registerAction({
       kind: 'start-break',
       durationSec: card.durationSec,
@@ -784,12 +910,22 @@ function buildMicroBreakItems(keyword = '') {
     })
     const guideToken = registerAction({
       kind: 'copy-text',
-      text: formatMicroBreakGuide(card),
+      text: guide,
     })
     return buildActionItem({
       id: `${FEATURE_ID}-break-${card.id}`,
       title: `Micro-Break · ${card.name} (${formatShortDuration(card.durationSec)})`,
       subtitle: card.summary,
+      section: breakSection,
+      detail: {
+        title: card.name,
+        subtitle: `${formatShortDuration(card.durationSec)} guided restorative break`,
+        metadata: [
+          { label: 'Duration', value: formatShortDuration(card.durationSec), copyable: true },
+          { label: 'Steps', value: `${card.steps.length} guided cues` },
+        ],
+        markdown: guide,
+      },
       actionId: 'start-break',
       actionLabel: 'Start Micro-Break',
       payload: { token: startToken },
@@ -800,10 +936,11 @@ function buildMicroBreakItems(keyword = '') {
   })
 }
 
-function buildActiveTimerItems(snapshot, stats, alertsEnabled, notifyPermitted) {
+function buildActiveTimerItems(snapshot, stats, alertsEnabled, notifyPermitted, prefs) {
   const items = []
   const bar = renderProgressBar(snapshot.progress)
   const pct = Math.round(snapshot.progress * 100)
+  const activeSection = { id: 'pomo-active', title: '当前专注计时' }
 
   if (snapshot.status === 'completed') {
     const completeToken = registerAction({ kind: 'complete-session' })
@@ -817,6 +954,17 @@ function buildActiveTimerItems(snapshot, stats, alertsEnabled, notifyPermitted) 
         ? `Session Complete! Claim +${earnedMin}m "${snapshot.label}"`
         : `Break Complete! "${snapshot.label}"`,
       subtitle: `${bar} 100% · Enter to record completion${snapshot.mode === 'focus' ? ` (or start ${formatShortDuration(snapshot.breakSec)} break)` : ''}`,
+      section: activeSection,
+      ticker: Number.isFinite(snapshot.endsAtMs)
+        ? {
+            kind: 'countdown',
+            targetEpochMs: snapshot.endsAtMs,
+            format: 'mm:ss',
+            label: '剩余',
+            completedLabel: '已完成',
+          }
+        : undefined,
+      detail: buildStatsDetail(stats, alertsEnabled, notifyPermitted, prefs, `Completed · ${snapshot.label}`),
       actionId: 'complete-session',
       actionLabel: 'Record Completion',
       payload: { token: completeToken },
@@ -840,6 +988,26 @@ function buildActiveTimerItems(snapshot, stats, alertsEnabled, notifyPermitted) 
       id: `${FEATURE_ID}-active-running`,
       title: `${modeTag} · ${formatClock(snapshot.remainingSec)} left · ${snapshot.label}`,
       subtitle: `${bar} ${pct}% · Enter to Pause · Today ${stats.todayMinutes}m · Streak ${stats.currentStreak}d`,
+      section: activeSection,
+      ticker: {
+        kind: 'countdown',
+        targetEpochMs: snapshot.endsAtMs,
+        format: 'mm:ss',
+        label: '剩余',
+        completedLabel: '已完成',
+      },
+      detail: {
+        title: `${modeTag} · ${snapshot.label}`,
+        subtitle: `${pct}% elapsed · ${formatShortDuration(snapshot.durationSec)} session`,
+        metadata: [
+          { label: 'Status', value: 'Running (60fps Host Ticker)' },
+          { label: 'Remaining', value: formatClock(snapshot.remainingSec), copyable: true },
+          { label: 'Today Focus', value: `${stats.todayMinutes}m (${stats.todaySessions} sessions)`, copyable: true },
+          { label: '7-Day Total', value: `${stats.weeklyMinutes}m`, copyable: true },
+          { label: 'Streak', value: `${stats.currentStreak}d (Best ${stats.longestStreak}d)` },
+        ],
+        markdown: stats.reportMarkdown,
+      },
       actionId: 'pause-timer',
       actionLabel: 'Pause Timer',
       payload: { token: pauseToken },
@@ -852,6 +1020,8 @@ function buildActiveTimerItems(snapshot, stats, alertsEnabled, notifyPermitted) 
       id: `${FEATURE_ID}-action-reset`,
       title: 'Reset Current Timer',
       subtitle: `Stop "${snapshot.label}" and return to idle`,
+      section: activeSection,
+      detail: buildStatsDetail(stats, alertsEnabled, notifyPermitted, prefs, 'Reset Active Session'),
       actionId: 'reset-timer',
       actionLabel: 'Reset Timer',
       payload: { token: resetToken },
@@ -868,6 +1038,8 @@ function buildActiveTimerItems(snapshot, stats, alertsEnabled, notifyPermitted) 
       id: `${FEATURE_ID}-active-paused`,
       title: `Paused · ${formatClock(snapshot.remainingSec)} left · ${snapshot.label}`,
       subtitle: `${bar} ${pct}% · Enter to Resume · Alerts ${alertsEnabled && notifyPermitted !== false ? 'On' : 'Silent'}`,
+      section: activeSection,
+      detail: buildStatsDetail(stats, alertsEnabled, notifyPermitted, prefs, `Paused · ${snapshot.label}`),
       actionId: 'resume-timer',
       actionLabel: 'Resume Timer',
       payload: { token: resumeToken },
@@ -880,6 +1052,8 @@ function buildActiveTimerItems(snapshot, stats, alertsEnabled, notifyPermitted) 
       id: `${FEATURE_ID}-action-reset`,
       title: 'Reset Paused Timer',
       subtitle: `Clear "${snapshot.label}" and pick a new focus preset`,
+      section: activeSection,
+      detail: buildStatsDetail(stats, alertsEnabled, notifyPermitted, prefs, 'Reset Paused Session'),
       actionId: 'reset-timer',
       actionLabel: 'Reset Timer',
       payload: { token: resetToken },
@@ -890,7 +1064,7 @@ function buildActiveTimerItems(snapshot, stats, alertsEnabled, notifyPermitted) 
   return items
 }
 
-function buildStatsItems(stats, alertsEnabled, notifyPermitted) {
+function buildStatsItems(stats, alertsEnabled, notifyPermitted, prefs) {
   const copyToken = registerAction({ kind: 'copy-text', text: stats.reportMarkdown })
   const toggleToken = registerAction({ kind: 'toggle-alerts' })
   const testAlertToken = registerAction({ kind: 'test-alert' })
@@ -899,12 +1073,16 @@ function buildStatsItems(stats, alertsEnabled, notifyPermitted) {
     : notifyPermitted === false
       ? 'Permission needed'
       : 'Enabled'
+  const statsSection = { id: 'pomo-stats', title: '专注统计与通知' }
+  const statsDetail = buildStatsDetail(stats, alertsEnabled, notifyPermitted, prefs, '7-Day Focus Statistics')
 
   return [
     buildActionItem({
       id: `${FEATURE_ID}-stats-summary`,
       title: `Today ${stats.todayMinutes}m (${stats.todaySessions} sessions) · 7d ${stats.weeklyMinutes}m · 🔥 ${stats.currentStreak}d streak`,
       subtitle: `Best streak ${stats.longestStreak}d · ${stats.weeklyLine} — Enter to copy report`,
+      section: statsSection,
+      detail: statsDetail,
       actionId: 'copy-stats',
       actionLabel: 'Copy Markdown Focus Report',
       payload: { token: copyToken },
@@ -917,6 +1095,8 @@ function buildStatsItems(stats, alertsEnabled, notifyPermitted) {
       id: `${FEATURE_ID}-alerts-control`,
       title: `Completion Alerts: ${alertState}`,
       subtitle: 'Enter to toggle desktop alert preference · Secondary action tests system.notification',
+      section: statsSection,
+      detail: statsDetail,
       actionId: 'toggle-alerts',
       actionLabel: 'Toggle Alerts',
       payload: { token: toggleToken },
@@ -925,6 +1105,23 @@ function buildStatsItems(stats, alertsEnabled, notifyPermitted) {
       ],
     }),
   ]
+}
+
+function resolvePresetsForPreferences(prefs) {
+  return FOCUS_PRESETS.map((preset) => {
+    if (preset.id !== 'classic-25-5')
+      return preset
+    if (prefs.workMinutes === 25 && prefs.breakMinutes === 5)
+      return preset
+    return {
+      ...preset,
+      title: `Default Pomodoro · ${prefs.workMinutes} / ${prefs.breakMinutes}`,
+      subtitle: `${prefs.workMinutes}m focus sprint followed by a ${prefs.breakMinutes}m restorative break (from Preferences)`,
+      focusSec: prefs.workMinutes * 60,
+      breakSec: prefs.breakMinutes * 60,
+      label: `Focus ${prefs.workMinutes}/${prefs.breakMinutes}`,
+    }
+  })
 }
 
 function applyFocusMinutesToState(state, minutes, label, nowMs) {
@@ -958,6 +1155,11 @@ async function publishItems(items, generation) {
   await plugin.feature.clearItems()
   if (generation !== triggerGeneration)
     return false
+  if (typeof plugin?.feature?.setLayout === 'function') {
+    await plugin.feature.setLayout({ mode: 'list', showDetail: true })
+    if (generation !== triggerGeneration)
+      return false
+  }
   await plugin.feature.pushItems(items)
   return generation === triggerGeneration
 }
@@ -973,33 +1175,43 @@ const pluginLifecycle = {
     try {
       const nowMs = Date.now()
       const intent = parseQueryIntent(getQueryText(query))
-      const [{ state, storageState }, notifyPermitted] = await Promise.all([
+      const [{ state, storageState }, notifyPermitted, prefs] = await Promise.all([
         loadStateReadOnly(),
         checkPermissionNonMutating('system.notification'),
+        loadPreferences(),
       ])
 
       if (generation !== triggerGeneration)
         return true
 
+      const effectiveAlertsEnabled = Boolean(state.alertsEnabled && prefs.enableNotification)
       const snapshot = computeTimerSnapshot(state.active, nowMs)
       const stats = computeFocusStats(state, nowMs)
       const items = []
+
+      await syncMenuBar(snapshot)
+      if (generation !== triggerGeneration)
+        return true
 
       if (storageState === 'denied') {
         items.push(buildInfoItem({
           id: `${FEATURE_ID}-storage-denied`,
           title: 'Pomodoro Storage Permission Required',
           subtitle: 'Grant storage.plugin permission to persist active timers, daily/weekly focus minutes & streaks',
+          section: { id: 'pomo-notice', title: '权限提示' },
         }))
       }
+
+      const presetsSection = { id: 'pomo-presets', title: '开始专注计时' }
 
       if (intent.view === 'custom' && intent.custom) {
         const spec = intent.custom
         const actionKind = spec.mode === 'break' ? 'start-break' : 'start-focus'
+        const customBreakSec = spec.breakSec || (prefs.breakMinutes * 60)
         const token = registerAction({
           kind: actionKind,
           durationSec: spec.focusSec,
-          breakSec: spec.breakSec,
+          breakSec: customBreakSec,
           label: spec.label,
           presetId: 'custom',
         })
@@ -1010,33 +1222,38 @@ const pluginLifecycle = {
             : `Start ${formatShortDuration(spec.focusSec)} Focus · ${spec.label}`,
           subtitle: spec.mode === 'break'
             ? 'Wall-clock persisted micro-break timer'
-            : `Paired with ${formatShortDuration(spec.breakSec)} break · Wall-clock persisted`,
+            : `Paired with ${formatShortDuration(customBreakSec)} break · Wall-clock persisted`,
+          section: presetsSection,
+          detail: buildStatsDetail(stats, effectiveAlertsEnabled, notifyPermitted, prefs, `Custom ${spec.mode === 'break' ? 'Break' : 'Focus'} · ${spec.label}`),
           actionId: actionKind,
           actionLabel: 'Start Session',
           payload: { token },
         }))
-        items.push(...buildActiveTimerItems(snapshot, stats, state.alertsEnabled, notifyPermitted))
+        items.push(...buildActiveTimerItems(snapshot, stats, effectiveAlertsEnabled, notifyPermitted, prefs))
       }
       else if (intent.view === 'breaks') {
         items.push(...buildMicroBreakItems(intent.keyword))
-        items.push(...buildActiveTimerItems(snapshot, stats, state.alertsEnabled, notifyPermitted))
+        items.push(...buildActiveTimerItems(snapshot, stats, effectiveAlertsEnabled, notifyPermitted, prefs))
       }
       else if (intent.view === 'stats') {
-        items.push(...buildStatsItems(stats, state.alertsEnabled, notifyPermitted))
-        items.push(...buildActiveTimerItems(snapshot, stats, state.alertsEnabled, notifyPermitted))
+        items.push(...buildStatsItems(stats, effectiveAlertsEnabled, notifyPermitted, prefs))
+        items.push(...buildActiveTimerItems(snapshot, stats, effectiveAlertsEnabled, notifyPermitted, prefs))
       }
       else {
-        items.push(...buildActiveTimerItems(snapshot, stats, state.alertsEnabled, notifyPermitted))
+        items.push(...buildActiveTimerItems(snapshot, stats, effectiveAlertsEnabled, notifyPermitted, prefs))
 
         if (intent.view === 'control' && snapshot.status === 'idle') {
           items.push(buildInfoItem({
             id: `${FEATURE_ID}-idle-hint`,
             title: 'No Active Timer Running',
             subtitle: 'Pick a preset below or type e.g. "pomo 15m Deep Work" to start focusing',
+            section: presetsSection,
+            detail: buildStatsDetail(stats, effectiveAlertsEnabled, notifyPermitted, prefs),
           }))
         }
 
-        for (const preset of FOCUS_PRESETS) {
+        const presets = resolvePresetsForPreferences(prefs)
+        for (const preset of presets) {
           const token = registerAction({
             kind: 'start-focus',
             durationSec: preset.focusSec,
@@ -1048,13 +1265,26 @@ const pluginLifecycle = {
             id: `${FEATURE_ID}-preset-${preset.id}`,
             title: `Start ${preset.title}`,
             subtitle: preset.subtitle,
+            section: presetsSection,
+            detail: {
+              title: preset.title,
+              subtitle: preset.subtitle,
+              metadata: [
+                { label: 'Focus', value: formatShortDuration(preset.focusSec), copyable: true },
+                { label: 'Paired Break', value: formatShortDuration(preset.breakSec), copyable: true },
+                { label: 'Today Focus', value: `${stats.todayMinutes}m (${stats.todaySessions} sessions)` },
+                { label: '7-Day Total', value: `${stats.weeklyMinutes}m` },
+                { label: 'Current Streak', value: `${stats.currentStreak}d` },
+              ],
+              markdown: stats.reportMarkdown,
+            },
             actionId: 'start-focus',
             actionLabel: 'Start Focus',
             payload: { token },
           }))
         }
 
-        items.push(...buildStatsItems(stats, state.alertsEnabled, notifyPermitted))
+        items.push(...buildStatsItems(stats, effectiveAlertsEnabled, notifyPermitted, prefs))
         items.push(...buildMicroBreakItems())
       }
 
@@ -1159,8 +1389,9 @@ const pluginLifecycle = {
     }
 
     if (actionId === 'start-focus' && issued.kind === 'start-focus') {
+      const prefs = await loadPreferences()
       const durationSec = clampDurationSec(issued.durationSec)
-      const breakSec = clampDurationSec(issued.breakSec ?? 5 * 60)
+      const breakSec = clampDurationSec(issued.breakSec ?? prefs.breakMinutes * 60)
       const label = normalizeText(issued.label) || 'Focus'
 
       const saved = await loadAndSaveState((state) => {
@@ -1190,6 +1421,8 @@ const pluginLifecycle = {
       })
       if (!saved.ok)
         return saved.result
+
+      await syncMenuBar(computeTimerSnapshot(saved.state.active, nowMs))
 
       return {
         externalAction: true,
@@ -1222,6 +1455,8 @@ const pluginLifecycle = {
       if (!saved.ok)
         return saved.result
 
+      await syncMenuBar(computeTimerSnapshot(saved.state.active, nowMs))
+
       return {
         externalAction: true,
         success: true,
@@ -1240,7 +1475,7 @@ const pluginLifecycle = {
               success: false,
               status: 'blocked',
               reason: 'timer-not-running',
-              message: 'Timer is not currently running',
+              message: 'No running timer to pause',
             },
           }
         }
@@ -1260,17 +1495,20 @@ const pluginLifecycle = {
       if (!saved.ok)
         return saved.result
 
+      await syncMenuBar(computeTimerSnapshot(saved.state.active, nowMs))
+
       return {
         externalAction: true,
         success: true,
         status: 'paused',
-        message: `Paused "${saved.meta.label}" with ${formatClock(saved.meta.remainingSec)} left`,
+        message: `Paused "${saved.meta.label}" with ${formatClock(saved.meta.remainingSec)} remaining`,
       }
     }
 
     if (actionId === 'resume-timer' && issued.kind === 'resume-timer') {
       const saved = await loadAndSaveState((state) => {
-        if (state.active.status !== 'paused' || !state.active.pausedRemainingSec) {
+        const snap = computeTimerSnapshot(state.active, nowMs)
+        if (snap.status !== 'paused') {
           return {
             abortResult: {
               externalAction: true,
@@ -1281,22 +1519,24 @@ const pluginLifecycle = {
             },
           }
         }
-        const remSec = state.active.pausedRemainingSec
         return {
           nextState: {
             ...state,
             active: {
               ...state.active,
               status: 'running',
-              endsAtMs: nowMs + (remSec * 1000),
+              startedAtMs: nowMs,
+              endsAtMs: nowMs + (snap.remainingSec * 1000),
               pausedRemainingSec: null,
             },
           },
-          meta: { remainingSec: remSec, label: state.active.label || 'Focus' },
+          meta: { remainingSec: snap.remainingSec, label: snap.label },
         }
       })
       if (!saved.ok)
         return saved.result
+
+      await syncMenuBar(computeTimerSnapshot(saved.state.active, nowMs))
 
       return {
         externalAction: true,
@@ -1316,6 +1556,8 @@ const pluginLifecycle = {
       if (!saved.ok)
         return saved.result
 
+      await syncMenuBar(createIdleSession())
+
       return {
         externalAction: true,
         success: true,
@@ -1328,6 +1570,7 @@ const pluginLifecycle = {
       (actionId === 'complete-session' && issued.kind === 'complete-session')
       || (actionId === 'complete-and-break' && issued.kind === 'complete-and-break')
     ) {
+      const prefs = await loadPreferences()
       const startFollowupBreak = actionId === 'complete-and-break'
       const saved = await loadAndSaveState((state) => {
         const snap = computeTimerSnapshot(state.active, nowMs)
@@ -1379,8 +1622,10 @@ const pluginLifecycle = {
       if (!saved.ok)
         return saved.result
 
+      await syncMenuBar(computeTimerSnapshot(saved.state.active, nowMs))
+
       let alertNote = ''
-      if (saved.meta.alertsEnabled) {
+      if (saved.meta.alertsEnabled && prefs.enableNotification) {
         const alertTitle = saved.meta.mode === 'focus' ? 'Focus Session Complete' : 'Micro-Break Complete'
         const alertBody = saved.meta.mode === 'focus'
           ? `Logged +${saved.meta.earnedMinutes}m for "${saved.meta.label}". Time for a short break.`
@@ -1420,6 +1665,7 @@ const pluginLifecycle = {
   onDestroy() {
     triggerGeneration += 1
     issuedActions = new Map()
+    void syncMenuBar(createIdleSession())
   },
 }
 

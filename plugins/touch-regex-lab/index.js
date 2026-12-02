@@ -1809,7 +1809,37 @@ function detectMatchingLibraryPatterns(sample) {
   return matched
 }
 
-function buildInfoItem({ id, featureId, title, subtitle, accessory, description }) {
+function attachDeclarativeProps(item, { detail, section } = {}) {
+  if (!item || typeof item !== 'object')
+    return item
+  if (!detail && !section)
+    return item
+  const baseRender = item.render && typeof item.render === 'object'
+    ? { ...item.render }
+    : {
+        mode: 'default',
+        basic: {
+          title: item.title || '',
+          ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
+          ...(item.icon !== undefined ? { icon: item.icon } : {}),
+        },
+      }
+  if (detail)
+    baseRender.detail = detail
+  if (section)
+    baseRender.section = section
+  return {
+    ...item,
+    render: baseRender,
+    ...(section ? { section } : {}),
+  }
+}
+
+function escapeMdCell(value) {
+  return String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, '↵')
+}
+
+function buildInfoItem({ id, featureId, title, subtitle, accessory, description, detail, section }) {
   const Builder = getItemBuilder()
   const builder = new Builder(id)
     .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
@@ -1826,10 +1856,10 @@ function buildInfoItem({ id, featureId, title, subtitle, accessory, description 
   if (description) {
     builder.setDescription(description)
   }
-  return builder.build()
+  return attachDeclarativeProps(builder.build(), { detail, section })
 }
 
-function buildActionItem({ id, featureId, title, subtitle, accessory, description, actions }) {
+function buildActionItem({ id, featureId, title, subtitle, accessory, description, actions, detail, section }) {
   const Builder = getItemBuilder()
   const defaultActionId = actions[0]?.id
   const builder = new Builder(id)
@@ -1851,19 +1881,44 @@ function buildActionItem({ id, featureId, title, subtitle, accessory, descriptio
   for (const action of actions) {
     builder.createAndAddAction(action.id, 'plugin', action.label, action.payload)
   }
-  return builder.build()
+  return attachDeclarativeProps(builder.build(), { detail, section })
 }
 
-function buildLibraryCard(featureId, entry, prefix = 'lib') {
+function buildLibraryCard(featureId, entry, prefix = 'lib', sectionOverride = null, accessoryOverride = null) {
   const jsLiteral = formatJsLiteral(entry.pattern, entry.flags)
   const pyRegex = formatPythonRegex(entry.pattern, entry.flags)
+  const section = sectionOverride || { id: `regex-cat-${entry.category}`, title: `正则模板 · ${entry.category.toUpperCase()}` }
   return buildActionItem({
     id: `${featureId}-${prefix}-${entry.id}`,
     featureId,
     title: `${entry.title} · ${entry.zhTitle}`,
     subtitle: `${truncateText(entry.pattern, 78)}  |  e.g. ${truncateText(entry.sample, 32)}`,
-    accessory: entry.category.toUpperCase(),
+    accessory: accessoryOverride || entry.category.toUpperCase(),
     description: entry.description,
+    section,
+    detail: {
+      title: `${entry.title} · ${entry.zhTitle}`,
+      subtitle: entry.description,
+      metadata: [
+        { label: 'Category', value: entry.category.toUpperCase() },
+        { label: 'Flags', value: entry.flags || '(none)', copyable: true },
+        { label: 'Sample', value: entry.sample, copyable: true },
+      ],
+      markdown: [
+        `### ${entry.title}`,
+        entry.description,
+        '',
+        '#### JavaScript',
+        '```javascript',
+        `const re = ${jsLiteral}`,
+        '```',
+        '#### Python',
+        '```python',
+        `pattern = ${pyRegex}`,
+        '```',
+      ].join('\n'),
+      code: { content: jsLiteral, language: 'javascript' },
+    },
     actions: [
       { id: ACTION_COPY_RAW, label: '复制原始正则 / Copy Raw', payload: { text: entry.pattern } },
       { id: ACTION_COPY_JS, label: '复制 JS RegExp', payload: { text: jsLiteral } },
@@ -1887,6 +1942,75 @@ function formatGroupsSummary(match) {
   return parts.length > 0 ? parts.join(' · ') : 'No capture groups'
 }
 
+function buildMatchesMarkdownTable(matches, jsCode, pyCode, replacedText = null) {
+  const lines = []
+  if (replacedText !== null) {
+    lines.push('### Replace Output', '```text', replacedText, '```', '')
+  }
+  lines.push('### Live Match Spans & Capture Groups')
+  if (matches.length === 0) {
+    lines.push('_No matches found in sample input._')
+  }
+  else {
+    lines.push('| # | Span | Match | Capture Groups |')
+    lines.push('| --- | --- | --- | --- |')
+    for (let i = 0; i < Math.min(matches.length, 20); i += 1) {
+      const m = matches[i]
+      lines.push(`| #${i + 1} | \`[${m.index}..${m.end}]\` | \`${escapeMdCell(m.fullMatch)}\` | ${escapeMdCell(formatGroupsSummary(m))} |`)
+    }
+  }
+  lines.push(
+    '',
+    '### JavaScript',
+    '```javascript',
+    jsCode,
+    '```',
+    '### Python',
+    '```python',
+    pyCode,
+    '```',
+  )
+  return lines.join('\n')
+}
+
+function buildSingleMatchDetail(match, idx, jsCode, pyCode) {
+  const rows = [
+    '| Group | Value |',
+    '| --- | --- |',
+    `| \`$0\` (Full Match) | \`${escapeMdCell(match.fullMatch)}\` |`,
+  ]
+  if (match.namedGroups) {
+    for (const [key, val] of Object.entries(match.namedGroups)) {
+      rows.push(`| \`?<${escapeMdCell(key)}>\` | \`${escapeMdCell(val === undefined ? 'undefined' : val)}\` |`)
+    }
+  }
+  match.groups.forEach((val, gIdx) => {
+    rows.push(`| \`$${gIdx + 1}\` | \`${escapeMdCell(val === undefined ? 'undefined' : val)}\` |`)
+  })
+  return {
+    title: `Match #${idx + 1} [${match.index}..${match.end}]`,
+    subtitle: formatGroupsSummary(match),
+    metadata: [
+      { label: 'Full Match', value: match.fullMatch || '(empty)', copyable: true },
+      { label: 'Span', value: `[${match.index}..${match.end}] (${match.end - match.index} chars)`, copyable: true },
+      { label: 'Groups', value: String(match.groups.length) },
+    ],
+    markdown: [
+      '### Capture Groups Table',
+      ...rows,
+      '',
+      '### Copyable Snippets',
+      '```javascript',
+      jsCode,
+      '```',
+      '```python',
+      pyCode,
+      '```',
+    ].join('\n'),
+    code: { content: jsCode, language: 'javascript' },
+  }
+}
+
 function buildMatchResultItems(featureId, parsed, execResult) {
   const items = []
   const jsLiteral = formatJsLiteral(parsed.pattern, execResult.flags || parsed.rawFlags || '')
@@ -1894,12 +2018,20 @@ function buildMatchResultItems(featureId, parsed, execResult) {
 
   if (!execResult.ok) {
     if (execResult.errorKind === 'redos') {
+      const redosSection = { id: 'regex-redos', title: 'ReDoS 安全护栏拦截' }
       items.push(buildInfoItem({
         id: `${featureId}-redos-blocked`,
         featureId,
         title: 'ReDoS Safety Guard Blocked Execution / 已拦截潜在回溯风险',
         subtitle: execResult.error,
         accessory: 'ReDoS Guard',
+        section: redosSection,
+        detail: {
+          title: 'ReDoS Safety Guard Triggered',
+          subtitle: execResult.error,
+          markdown: `### Potential Catastrophic Backtracking Detected\n\n${execResult.error}\n\nPattern was **not executed** to protect CoreBox responsiveness.`,
+          code: { content: jsLiteral, language: 'javascript' },
+        },
       }))
       items.push(buildActionItem({
         id: `${featureId}-redos-pattern`,
@@ -1907,6 +2039,11 @@ function buildMatchResultItems(featureId, parsed, execResult) {
         title: 'Pattern (Not Executed)',
         subtitle: truncateText(parsed.pattern, 88),
         accessory: 'RAW',
+        section: redosSection,
+        detail: {
+          title: 'Unexecuted Pattern',
+          code: { content: jsLiteral, language: 'javascript' },
+        },
         actions: [
           { id: ACTION_COPY_RAW, label: '复制原始正则 / Copy Raw', payload: { text: parsed.pattern } },
           { id: ACTION_COPY_JS, label: '复制 JS RegExp', payload: { text: jsLiteral } },
@@ -1922,6 +2059,7 @@ function buildMatchResultItems(featureId, parsed, execResult) {
       title: 'Invalid Regular Expression / 正则语法错误',
       subtitle: truncateText(execResult.error, 110),
       accessory: 'ERROR',
+      section: { id: 'regex-error', title: '语法诊断' },
     }))
     return items
   }
@@ -1938,6 +2076,24 @@ function buildMatchResultItems(featureId, parsed, execResult) {
     notes.push(`input capped at ${MAX_INPUT_LENGTH} chars`)
   }
   const statusTag = matches.length > 0 ? `${matches.length} match${matches.length > 1 ? 'es' : ''}` : 'No match'
+  const jsCode = parsed.mode === 'replace'
+    ? formatJsReplaceSnippet(parsed.pattern, execResult.replacement, flags)
+    : jsLiteral
+  const pyCode = parsed.mode === 'replace'
+    ? formatPythonSubSnippet(parsed.pattern, execResult.replacement, flags)
+    : pyRegex
+  const summaryMarkdown = buildMatchesMarkdownTable(
+    matches,
+    jsCode,
+    pyCode,
+    parsed.mode === 'replace' ? execResult.replaced : null,
+  )
+  const summaryMeta = [
+    { label: 'JS RegExp', value: jsLiteral, copyable: true },
+    { label: 'Python Regex', value: pyRegex, copyable: true },
+    { label: 'Matches', value: statusTag },
+    { label: 'Flags', value: flags || '(none)' },
+  ]
 
   if (parsed.mode === 'replace') {
     items.push(buildActionItem({
@@ -1946,22 +2102,41 @@ function buildMatchResultItems(featureId, parsed, execResult) {
       title: `Replace Result: ${truncateText(execResult.replaced, 72)}`,
       subtitle: `${execResult.replacedCount} replacement(s) applied · ${jsLiteral} → ${JSON.stringify(execResult.replacement)}${notes.length ? ` (${notes.join(', ')})` : ''}`,
       accessory: 'REPLACED',
+      section: { id: 'regex-replace', title: '实时正则替换结果' },
+      detail: {
+        title: `Replaced (${execResult.replacedCount})`,
+        subtitle: `${jsLiteral} → ${JSON.stringify(execResult.replacement)}`,
+        metadata: [
+          ...summaryMeta,
+          { label: 'Replacements', value: String(execResult.replacedCount) },
+        ],
+        markdown: summaryMarkdown,
+        code: { content: jsCode, language: 'javascript' },
+      },
       actions: [
         { id: ACTION_COPY_REPLACED, label: '复制替换结果 / Copy Output', payload: { text: execResult.replaced } },
-        { id: ACTION_COPY_JS, label: '复制 JS replace()', payload: { text: formatJsReplaceSnippet(parsed.pattern, execResult.replacement, flags) } },
-        { id: ACTION_COPY_PYTHON, label: '复制 Python re.sub()', payload: { text: formatPythonSubSnippet(parsed.pattern, execResult.replacement, flags) } },
+        { id: ACTION_COPY_JS, label: '复制 JS replace()', payload: { text: jsCode } },
+        { id: ACTION_COPY_PYTHON, label: '复制 Python re.sub()', payload: { text: pyCode } },
         { id: ACTION_COPY_RAW, label: '复制原始正则 / Copy Raw', payload: { text: parsed.pattern } },
       ],
     }))
   }
 
-  // Summary + code export card
+  const summarySection = { id: 'regex-summary', title: '匹配摘要与语义解析' }
   items.push(buildActionItem({
     id: `${featureId}-summary`,
     featureId,
     title: `${jsLiteral}  —  ${statusTag}`,
     subtitle: `${explainPatternTokens(parsed.pattern, flags)}${notes.length ? ` · ${notes.join(', ')}` : ''}`,
     accessory: 'SAFE',
+    section: summarySection,
+    detail: {
+      title: `${jsLiteral} (${statusTag})`,
+      subtitle: explainPatternTokens(parsed.pattern, flags),
+      metadata: summaryMeta,
+      markdown: summaryMarkdown,
+      code: { content: jsCode, language: 'javascript' },
+    },
     actions: [
       { id: ACTION_COPY_JS, label: '复制 JS RegExp', payload: { text: jsLiteral } },
       { id: ACTION_COPY_PYTHON, label: '复制 Python Regex', payload: { text: pyRegex } },
@@ -1984,6 +2159,14 @@ function buildMatchResultItems(featureId, parsed, execResult) {
       title: `All Matches (${matches.length})`,
       subtitle: truncateText(matches.map(m => JSON.stringify(m.fullMatch)).join(', '), 92),
       accessory: 'LIST',
+      section: summarySection,
+      detail: {
+        title: `All Matches (${matches.length})`,
+        subtitle: jsLiteral,
+        metadata: summaryMeta,
+        markdown: summaryMarkdown,
+        code: { content: allJson, language: 'json' },
+      },
       actions: [
         { id: ACTION_COPY_TEXT, label: '复制全部匹配（按行）/ Copy Lines', payload: { text: allLines } },
         { id: ACTION_COPY_GROUPS, label: '复制匹配 JSON / Copy JSON', payload: { text: allJson } },
@@ -1991,7 +2174,7 @@ function buildMatchResultItems(featureId, parsed, execResult) {
     }))
   }
 
-  // Individual match + capture group inspector cards
+  const matchSection = { id: 'regex-matches', title: '逐条匹配与捕获组' }
   const visibleMatches = matches.slice(0, MAX_DETAIL_MATCH_CARDS)
   visibleMatches.forEach((match, idx) => {
     const groupPayload = JSON.stringify({
@@ -2007,6 +2190,8 @@ function buildMatchResultItems(featureId, parsed, execResult) {
       title: `Match #${idx + 1}: ${JSON.stringify(truncateText(match.fullMatch, 64))}`,
       subtitle: formatGroupsSummary(match),
       accessory: `[${match.index}..${match.end}]`,
+      section: matchSection,
+      detail: buildSingleMatchDetail(match, idx, jsCode, pyCode),
       actions: [
         { id: ACTION_COPY_MATCH, label: '复制匹配文本 / Copy Match', payload: { text: match.fullMatch } },
         { id: ACTION_COPY_GROUPS, label: '复制捕获组 JSON / Copy Groups', payload: { text: groupPayload } },
@@ -2014,23 +2199,22 @@ function buildMatchResultItems(featureId, parsed, execResult) {
     }))
   })
 
-  // Dedicated JS / Python copy cards for fast keyboard selection
   items.push(buildActionItem({
     id: `${featureId}-export-python`,
     featureId,
-    title: `Python: ${truncateText(parsed.mode === 'replace' ? formatPythonSubSnippet(parsed.pattern, execResult.replacement, flags) : pyRegex, 76)}`,
+    title: `Python: ${truncateText(pyCode, 76)}`,
     subtitle: 'Enter to copy Python regex snippet',
     accessory: 'PYTHON',
+    section: { id: 'regex-export', title: '代码片段导出 (JS / Python)' },
+    detail: {
+      title: 'Python Regex Snippet',
+      subtitle: jsLiteral,
+      metadata: summaryMeta,
+      markdown: summaryMarkdown,
+      code: { content: pyCode, language: 'python' },
+    },
     actions: [
-      {
-        id: ACTION_COPY_PYTHON,
-        label: '复制 Python 代码',
-        payload: {
-          text: parsed.mode === 'replace'
-            ? formatPythonSubSnippet(parsed.pattern, execResult.replacement, flags)
-            : pyRegex,
-        },
-      },
+      { id: ACTION_COPY_PYTHON, label: '复制 Python 代码', payload: { text: pyCode } },
       { id: ACTION_COPY_RAW, label: '复制原始正则', payload: { text: parsed.pattern } },
     ],
   }))
@@ -2042,19 +2226,11 @@ function buildResultItems(featureId, rawQuery) {
   const parsed = parseRegexQuery(rawQuery)
 
   if (parsed.mode === 'empty') {
-    const items = [
-      buildInfoItem({
-        id: `${featureId}-guide`,
-        featureId,
-        title: 'Regex Lab — Live Test · Replace · 26 Patterns',
-        subtitle: 'Test: /(?<k>\\w+)=(\\d+)/g :: a=1 b=2  |  Replace: s/foo/bar/gi :: Foo foo  |  Search: email / semver / ipv4',
-        accessory: 'GUIDE',
-      }),
-    ]
-    for (const entry of REGEX_LIBRARY.slice(0, 12)) {
-      items.push(buildLibraryCard(featureId, entry))
+    const librarySection = {
+      id: 'regex-library',
+      title: 'Regex Lab · 精选正则模板（输入 /pattern/g :: sample 或 s/a/b/g :: sample 实时调试）',
     }
-    return items
+    return REGEX_LIBRARY.slice(0, 12).map(entry => buildLibraryCard(featureId, entry, 'lib', librarySection))
   }
 
   if (parsed.mode === 'inspect') {
@@ -2067,12 +2243,12 @@ function buildResultItems(featureId, rawQuery) {
           title: 'Invalid Regex Flags / 标志位无效',
           subtitle: flagCheck.error,
           accessory: 'ERROR',
+          section: { id: 'regex-error', title: '标志位校验' },
         }),
       ]
     }
     const safety = analyzeRedosRisk(parsed.pattern)
     try {
-      // Syntax validation only (no execution on input)
       void new RegExp(parsed.pattern, flagCheck.flags)
     }
     catch (error) {
@@ -2083,20 +2259,49 @@ function buildResultItems(featureId, rawQuery) {
           title: 'Invalid Regular Expression / 正则语法错误',
           subtitle: truncateText(error instanceof Error ? error.message : 'Syntax error', 110),
           accessory: 'ERROR',
+          section: { id: 'regex-error', title: '语法诊断' },
         }),
       ]
     }
     const jsLiteral = formatJsLiteral(parsed.pattern, flagCheck.flags)
     const pyRegex = formatPythonRegex(parsed.pattern, flagCheck.flags)
-    const items = [
+    const inspectSection = { id: 'regex-inspect', title: '正则语法解析与代码导出' }
+    const explainText = explainPatternTokens(parsed.pattern, flagCheck.flags)
+    const inspectMarkdown = [
+      `### Pattern Analysis (${safety.safe ? 'ReDoS Safe' : 'ReDoS Warning'})`,
+      safety.safe ? explainText : safety.issues.join('\n'),
+      '',
+      '#### JavaScript',
+      '```javascript',
+      jsLiteral,
+      '```',
+      '#### Python',
+      '```python',
+      pyRegex,
+      '```',
+    ].join('\n')
+    const inspectMeta = [
+      { label: 'JS RegExp', value: jsLiteral, copyable: true },
+      { label: 'Python', value: pyRegex, copyable: true },
+      { label: 'Safety', value: safety.safe ? 'ReDoS Safe' : 'ReDoS Risk' },
+    ]
+    return [
       buildActionItem({
         id: `${featureId}-inspect-summary`,
         featureId,
         title: `${jsLiteral}  ${safety.safe ? '· ReDoS Safe' : '· ReDoS Warning'}`,
         subtitle: safety.safe
-          ? `${explainPatternTokens(parsed.pattern, flagCheck.flags)}  (append ":: sample text" to test)`
+          ? `${explainText}  (append ":: sample text" to test)`
           : safety.issues[0],
         accessory: safety.safe ? 'VALID' : 'ReDoS RISK',
+        section: inspectSection,
+        detail: {
+          title: jsLiteral,
+          subtitle: explainText,
+          metadata: inspectMeta,
+          markdown: inspectMarkdown,
+          code: { content: jsLiteral, language: 'javascript' },
+        },
         actions: [
           { id: ACTION_COPY_RAW, label: '复制原始正则 / Copy Raw', payload: { text: parsed.pattern } },
           { id: ACTION_COPY_JS, label: '复制 JS RegExp', payload: { text: jsLiteral } },
@@ -2109,6 +2314,13 @@ function buildResultItems(featureId, rawQuery) {
         title: `JavaScript: ${truncateText(jsLiteral, 78)}`,
         subtitle: 'Copy JavaScript RegExp literal',
         accessory: 'JS',
+        section: inspectSection,
+        detail: {
+          title: 'JavaScript RegExp',
+          metadata: inspectMeta,
+          markdown: inspectMarkdown,
+          code: { content: jsLiteral, language: 'javascript' },
+        },
         actions: [{ id: ACTION_COPY_JS, label: '复制 JS RegExp', payload: { text: jsLiteral } }],
       }),
       buildActionItem({
@@ -2117,10 +2329,16 @@ function buildResultItems(featureId, rawQuery) {
         title: `Python: ${truncateText(pyRegex, 78)}`,
         subtitle: 'Copy Python regex expression',
         accessory: 'PYTHON',
+        section: inspectSection,
+        detail: {
+          title: 'Python Regex',
+          metadata: inspectMeta,
+          markdown: inspectMarkdown,
+          code: { content: pyRegex, language: 'python' },
+        },
         actions: [{ id: ACTION_COPY_PYTHON, label: '复制 Python Regex', payload: { text: pyRegex } }],
       }),
     ]
-    return items
   }
 
   if (parsed.mode === 'test') {
@@ -2139,6 +2357,7 @@ function buildResultItems(featureId, rawQuery) {
             title: 'Invalid Regex Flags / 标志位无效',
             subtitle: flagCheck.error,
             accessory: 'ERROR',
+            section: { id: 'regex-error', title: '标志位校验' },
           }),
         ]
       }
@@ -2151,6 +2370,12 @@ function buildResultItems(featureId, rawQuery) {
           title: `Replace Ready: /${parsed.pattern}/${flagCheck.flags} → ${JSON.stringify(parsed.replacement)}`,
           subtitle: 'Append ":: sample text" to preview live replacement',
           accessory: 'REPLACE',
+          section: { id: 'regex-replace', title: '替换模板就绪' },
+          detail: {
+            title: 'Replace Snippet Preview',
+            markdown: `\`\`\`javascript\n${jsSnippet}\n\`\`\`\n\`\`\`python\n${pySnippet}\n\`\`\``,
+            code: { content: jsSnippet, language: 'javascript' },
+          },
           actions: [
             { id: ACTION_COPY_JS, label: '复制 JS replace()', payload: { text: jsSnippet } },
             { id: ACTION_COPY_PYTHON, label: '复制 Python re.sub()', payload: { text: pySnippet } },
@@ -2163,48 +2388,35 @@ function buildResultItems(featureId, rawQuery) {
     return buildMatchResultItems(featureId, parsed, execResult)
   }
 
-  // Library search + smart auto-detection for literal samples
+  // Library search + auto-detection on literal sample text
   const libMatches = searchRegexLibrary(parsed.keyword)
   const detected = parsed.keyword ? detectMatchingLibraryPatterns(parsed.keyword) : []
   const items = []
-  const seenIds = new Set()
+  const seen = new Set()
 
   for (const entry of detected) {
-    seenIds.add(entry.id)
-    const jsLiteral = formatJsLiteral(entry.pattern, entry.flags)
-    const pyRegex = formatPythonRegex(entry.pattern, entry.flags)
-    items.push(buildActionItem({
-      id: `${featureId}-detected-${entry.id}`,
-      featureId,
-      title: `Matches ${entry.title} (${entry.zhTitle})`,
-      subtitle: `Pattern: ${truncateText(entry.pattern, 82)}`,
-      accessory: 'MATCHED',
-      actions: [
-        { id: ACTION_COPY_RAW, label: '复制原始正则 / Copy Raw', payload: { text: entry.pattern } },
-        { id: ACTION_COPY_JS, label: '复制 JS RegExp', payload: { text: jsLiteral } },
-        { id: ACTION_COPY_PYTHON, label: '复制 Python Regex', payload: { text: pyRegex } },
-      ],
-    }))
+    seen.add(entry.id)
+    items.push(buildLibraryCard(featureId, entry, 'detected', { id: 'regex-detected', title: '自动识别匹配的正则模板' }, 'MATCHED'))
   }
-
-  for (const entry of libMatches) {
-    if (seenIds.has(entry.id)) {
-      continue
+  for (const entry of libMatches.slice(0, 12)) {
+    if (!seen.has(entry.id)) {
+      seen.add(entry.id)
+      items.push(buildLibraryCard(featureId, entry, 'lib', { id: 'regex-library', title: '匹配的正则模板' }))
     }
-    seenIds.add(entry.id)
-    items.push(buildLibraryCard(featureId, entry))
   }
 
   if (items.length === 0) {
-    items.push(buildInfoItem({
-      id: `${featureId}-empty`,
-      featureId,
-      title: 'No Matching Pattern Found / 未找到匹配正则',
-      subtitle: 'Try "/\\d+/g :: order-42", "s/a/b/g :: banana", or keywords like email, ipv4, semver, jwt, uuid',
-      accessory: 'HINT',
-    }))
+    return [
+      buildInfoItem({
+        id: `${featureId}-no-match`,
+        featureId,
+        title: `No Built-in Pattern Matching "${truncateText(parsed.keyword, 48)}"`,
+        subtitle: 'Use /pattern/flags :: sample text to test any custom regex, or s/find/replace/g :: sample',
+        accessory: 'HINT',
+        section: { id: 'regex-hint', title: '使用提示' },
+      }),
+    ]
   }
-
   return items
 }
 
@@ -2273,6 +2485,12 @@ async function publishItems(items, generation, signal) {
   await feature.clearItems()
   if (generation !== triggerGeneration || signal?.aborted) {
     return true
+  }
+  if (typeof feature.setLayout === 'function') {
+    await feature.setLayout({ mode: 'list', showDetail: true })
+    if (generation !== triggerGeneration || signal?.aborted) {
+      return true
+    }
   }
   await feature.pushItems(items)
   return true

@@ -359,7 +359,33 @@ function stripGlobalPrefix(rawInput) {
   return trimmed
 }
 
-function buildInfoItem({ id, featureId, title, subtitle, accessory }) {
+function attachDeclarativeProps(item, { detail, section } = {}) {
+  if (!item || typeof item !== 'object')
+    return item
+  if (!detail && !section)
+    return item
+  const baseRender = item.render && typeof item.render === 'object'
+    ? { ...item.render }
+    : {
+        mode: 'default',
+        basic: {
+          title: item.title || '',
+          ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
+          ...(item.icon !== undefined ? { icon: item.icon } : {}),
+        },
+      }
+  if (detail)
+    baseRender.detail = detail
+  if (section)
+    baseRender.section = section
+  return {
+    ...item,
+    render: baseRender,
+    ...(section ? { section } : {}),
+  }
+}
+
+function buildInfoItem({ id, featureId, title, subtitle, accessory, detail, section }) {
   const Builder = getItemBuilder()
   const builder = new Builder(id)
     .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
@@ -370,10 +396,10 @@ function buildInfoItem({ id, featureId, title, subtitle, accessory }) {
   if (accessory) {
     builder.setAccessory(accessory)
   }
-  return builder.build()
+  return attachDeclarativeProps(builder.build(), { detail, section })
 }
 
-function buildActionItem({ id, featureId, title, subtitle, accessory, actions }) {
+function buildActionItem({ id, featureId, title, subtitle, accessory, actions, detail, section }) {
   const Builder = getItemBuilder()
   const defaultAction = actions[0]?.id
   const builder = new Builder(id)
@@ -392,7 +418,127 @@ function buildActionItem({ id, featureId, title, subtitle, accessory, actions })
   for (const action of actions) {
     builder.createAndAddAction(action.id, 'plugin', action.label, action.payload)
   }
-  return builder.build()
+  return attachDeclarativeProps(builder.build(), { detail, section })
+}
+
+function buildChmodDetail(parsed, note = '') {
+  const binTriads = String(parsed.binary || '000 000 000').split(' ')
+  const sym = String(parsed.symbolic || '---------')
+  const ownerSym = sym.slice(0, 3)
+  const groupSym = sym.slice(3, 6)
+  const otherSym = sym.slice(6, 9)
+  const oct3 = String(parsed.octal4 || '0000').slice(-3)
+  const mdLines = [
+    `### chmod ${parsed.displayOctal} (${parsed.symbolic})`,
+    ...(note ? [note, ''] : []),
+    '| Role | Symbolic | Octal | Binary | Permissions |',
+    '| --- | --- | --- | --- | --- |',
+    `| Owner (\`u\`) | \`${ownerSym}\` | \`${oct3[0]}\` | \`${binTriads[0] || ''}\` | ${parsed.ownerDesc} |`,
+    `| Group (\`g\`) | \`${groupSym}\` | \`${oct3[1]}\` | \`${binTriads[1] || ''}\` | ${parsed.groupDesc} |`,
+    `| Other (\`o\`) | \`${otherSym}\` | \`${oct3[2]}\` | \`${binTriads[2] || ''}\` | ${parsed.otherDesc} |`,
+  ]
+  if (parsed.specialLabels && parsed.specialLabels.length > 0) {
+    mdLines.push('', `**Special Bits**: ${parsed.specialLabels.join(', ')}`)
+  }
+  if (parsed.warnings && parsed.warnings.length > 0) {
+    mdLines.push('', `> Security Caution: ${parsed.warnings.join(' · ')}`)
+  }
+  return {
+    title: `chmod ${parsed.displayOctal} (${parsed.symbolic})`,
+    subtitle: `${parsed.clause} · Binary ${parsed.binary}`,
+    metadata: [
+      { label: 'Octal', value: parsed.displayOctal, copyable: true },
+      { label: '4-Digit Octal', value: parsed.octal4, copyable: true },
+      { label: 'Symbolic', value: parsed.symbolic, copyable: true },
+      { label: 'Clause', value: parsed.clause, copyable: true },
+      { label: 'Binary', value: parsed.binary, copyable: true },
+    ],
+    markdown: mdLines.join('\n'),
+    code: { content: `chmod ${parsed.displayOctal} <path>\n# Symbolic\nchmod ${parsed.clause} <path>`, language: 'bash' },
+  }
+}
+
+function buildCidrDetail(res, summaryJson) {
+  const md = [
+    `### IPv4 CIDR Breakdown · \`${res.cidr}\``,
+    '| Field | Value |',
+    '| --- | --- |',
+    `| Network | \`${res.network}/${res.prefix}\` |`,
+    `| Broadcast | \`${res.broadcast}\` |`,
+    `| Netmask | \`${res.netmask}\` |`,
+    `| Wildcard | \`${res.wildcard}\` |`,
+    `| Usable Range | \`${res.usableRange}\` |`,
+    `| Usable / Total | ${res.usableCount.toLocaleString('en-US')} / ${res.totalAddresses.toLocaleString('en-US')} |`,
+    `| Classification | ${res.classification} |`,
+    '',
+    '### Binary Alignment',
+    '```text',
+    `IP     (${res.inputIp.padEnd(15)}): ${res.ipBinary}`,
+    `Mask   (${res.netmask.padEnd(15)}): ${res.maskBinary}`,
+    '```',
+  ].join('\n')
+  return {
+    title: `CIDR ${res.cidr}`,
+    subtitle: `${res.usableCount.toLocaleString('en-US')} usable hosts · ${res.classification}`,
+    metadata: [
+      { label: 'CIDR', value: res.cidr, copyable: true },
+      { label: 'Netmask', value: res.netmask, copyable: true },
+      { label: 'Wildcard', value: res.wildcard, copyable: true },
+      { label: 'Usable Range', value: res.usableRange, copyable: true },
+      { label: 'Broadcast', value: res.broadcast, copyable: true },
+      { label: 'IP Binary', value: res.ipBinary, copyable: true },
+      { label: 'Mask Binary', value: res.maskBinary, copyable: true },
+    ],
+    markdown: md,
+    code: { content: summaryJson, language: 'json' },
+  }
+}
+
+function buildHttpDetail(s) {
+  const classNotes = {
+    '1xx': 'Informational — request received, continuing processing.',
+    '2xx': 'Success — action was successfully received, understood, and accepted.',
+    '3xx': 'Redirection — further action must be taken to complete the request.',
+    '4xx': 'Client Error — request contains invalid syntax or cannot be fulfilled.',
+    '5xx': 'Server Error — server failed to fulfill an apparently valid request.',
+  }
+  return {
+    title: `HTTP ${s.code} ${s.name}`,
+    subtitle: `${s.zh} · Class ${s.cls}`,
+    metadata: [
+      { label: 'Code', value: String(s.code), copyable: true },
+      { label: 'Reason Phrase', value: s.name, copyable: true },
+      { label: 'Class', value: `HTTP ${s.cls}` },
+      { label: '中文说明', value: s.zh, copyable: true },
+    ],
+    markdown: [
+      `### ${s.code} ${s.name} (${s.zh})`,
+      '',
+      s.desc,
+      '',
+      `**Category (\`${s.cls}\`)**: ${classNotes[s.cls] || 'RFC 9110 HTTP Semantics'}`,
+    ].join('\n'),
+    code: { content: `HTTP/1.1 ${s.code} ${s.name}`, language: 'http' },
+  }
+}
+
+function buildCheatsheetDetail(entry) {
+  const lang = entry.topic === 'sql' ? 'sql' : 'bash'
+  return {
+    title: `${entry.title} · ${entry.zh}`,
+    subtitle: `${entry.topic.toUpperCase()} Cheatsheet`,
+    metadata: [
+      { label: 'Topic', value: entry.topic.toUpperCase() },
+      { label: 'Tags', value: entry.tags.join(', ') },
+    ],
+    markdown: [
+      `### ${entry.title}`,
+      `${entry.zh}`,
+      '',
+      `Tags: ${entry.tags.map(t => `\`${t}\``).join(' ')}`,
+    ].join('\n'),
+    code: { content: entry.cmd, language: lang },
+  }
 }
 
 // ── chmod Octal <-> Symbolic Engine ──
@@ -563,6 +709,8 @@ function buildChmodItems(featureId, arg) {
         title: `chmod ${preset.octal}  (${info.symbolic})  —  ${preset.title}`,
         subtitle: `${preset.zh} · Owner ${info.ownerDesc} · Group ${info.groupDesc} · Other ${info.otherDesc}`,
         accessory: info.octal4,
+        section: { id: 'docs-chmod', title: 'chmod 常用权限预设与对照表' },
+        detail: buildChmodDetail(info, `${preset.title} — ${preset.zh}`),
         actions: [
           { id: ACTION_COPY_PRIMARY, label: '复制 chmod 命令', payload: { text: `chmod ${preset.octal} ` } },
           { id: ACTION_COPY_SECONDARY, label: '复制符号权限', payload: { text: info.symbolic } },
@@ -584,6 +732,8 @@ function buildChmodItems(featureId, arg) {
     ]
   }
 
+  const chmodDetail = buildChmodDetail(parsed)
+  const chmodSection = { id: 'docs-chmod', title: 'chmod 八进制 ⇄ 符号权限解析' }
   const items = [
     buildActionItem({
       id: `${featureId}-chmod-summary`,
@@ -591,6 +741,8 @@ function buildChmodItems(featureId, arg) {
       title: `Octal ${parsed.displayOctal} (${parsed.octal4})  ⇄  ${parsed.symbolic}`,
       subtitle: `${parsed.clause}  ·  Binary ${parsed.binary}${parsed.specialLabels.length ? `  ·  Special: ${parsed.specialLabels.join(', ')}` : ''}`,
       accessory: 'CHMOD',
+      section: chmodSection,
+      detail: chmodDetail,
       actions: [
         { id: ACTION_COPY_PRIMARY, label: '复制 chmod 命令', payload: { text: `chmod ${parsed.displayOctal} ` } },
         { id: ACTION_COPY_SECONDARY, label: '复制符号表示', payload: { text: parsed.symbolic } },
@@ -603,6 +755,8 @@ function buildChmodItems(featureId, arg) {
       title: `Owner: ${parsed.ownerDesc}  |  Group: ${parsed.groupDesc}  |  Other: ${parsed.otherDesc}`,
       subtitle: `Symbolic command: chmod ${parsed.clause} <path>`,
       accessory: 'ROLES',
+      section: chmodSection,
+      detail: chmodDetail,
       actions: [
         { id: ACTION_COPY_PRIMARY, label: '复制符号命令', payload: { text: `chmod ${parsed.clause} ` } },
         { id: ACTION_COPY_SECONDARY, label: '复制二进制位', payload: { text: parsed.binary } },
@@ -817,15 +971,18 @@ function buildCidrItems(featureId, arg) {
     const commonBlocks = ['192.168.1.0/24', '10.0.0.0/16', '172.16.0.0/20', '10.0.0.0/30', '10.0.0.0/31', '10.0.0.1/32']
     return commonBlocks.map((block) => {
       const res = calculateCidr(block)
+      const sampleJson = JSON.stringify(res, null, 2)
       return buildActionItem({
         id: `${featureId}-cidr-sample-${block.replace(/[./]/g, '-')}`,
         featureId,
         title: `${res.cidr}  —  ${res.usableCount.toLocaleString('en-US')} usable hosts`,
         subtitle: `Mask ${res.netmask} · Range ${res.usableRange} · ${res.classification}`,
         accessory: `/${res.prefix}`,
+        section: { id: 'docs-cidr', title: 'IPv4 CIDR 常见网段参考' },
+        detail: buildCidrDetail(res, sampleJson),
         actions: [
           { id: ACTION_COPY_PRIMARY, label: '复制 CIDR', payload: { text: res.cidr } },
-          { id: ACTION_COPY_JSON, label: '复制完整 JSON', payload: { text: JSON.stringify(res, null, 2) } },
+          { id: ACTION_COPY_JSON, label: '复制完整 JSON', payload: { text: sampleJson } },
         ],
       })
     })
@@ -856,6 +1013,8 @@ function buildCidrItems(featureId, arg) {
     classification: res.classification,
   }, null, 2)
 
+  const cidrDetail = buildCidrDetail(res, summaryJson)
+  const cidrSection = { id: 'docs-cidr', title: `IPv4 CIDR 子网拆解 · ${res.cidr}` }
   return [
     buildActionItem({
       id: `${featureId}-cidr-network`,
@@ -863,6 +1022,8 @@ function buildCidrItems(featureId, arg) {
       title: `Network: ${res.cidr}  (${res.usableCount.toLocaleString('en-US')} usable / ${res.totalAddresses.toLocaleString('en-US')} total)`,
       subtitle: `${res.classification}${res.specialNote ? ` · ${res.specialNote}` : ''}`,
       accessory: `/${res.prefix}`,
+      section: cidrSection,
+      detail: cidrDetail,
       actions: [
         { id: ACTION_COPY_PRIMARY, label: '复制标准 CIDR', payload: { text: res.cidr } },
         { id: ACTION_COPY_JSON, label: '复制子网详情 JSON', payload: { text: summaryJson } },
@@ -874,6 +1035,8 @@ function buildCidrItems(featureId, arg) {
       title: `Usable Hosts: ${res.usableRange}`,
       subtitle: `Broadcast: ${res.broadcast}`,
       accessory: 'HOSTS',
+      section: cidrSection,
+      detail: cidrDetail,
       actions: [
         { id: ACTION_COPY_PRIMARY, label: '复制可用主机范围', payload: { text: res.usableRange } },
         { id: ACTION_COPY_SECONDARY, label: '复制广播地址', payload: { text: res.broadcast } },
@@ -885,6 +1048,8 @@ function buildCidrItems(featureId, arg) {
       title: `Subnet Mask: ${res.netmask}  ·  Wildcard: ${res.wildcard}`,
       subtitle: `Mask Bin: ${res.maskBinary}`,
       accessory: 'MASK',
+      section: cidrSection,
+      detail: cidrDetail,
       actions: [
         { id: ACTION_COPY_PRIMARY, label: '复制子网掩码', payload: { text: res.netmask } },
         { id: ACTION_COPY_SECONDARY, label: '复制通配符掩码', payload: { text: res.wildcard } },
@@ -896,6 +1061,8 @@ function buildCidrItems(featureId, arg) {
       title: `IP Binary (${res.inputIp}): ${res.ipBinary}`,
       subtitle: 'Enter to copy full subnet report as JSON',
       accessory: 'BIN',
+      section: cidrSection,
+      detail: cidrDetail,
       actions: [
         { id: ACTION_COPY_JSON, label: '复制子网详情 JSON', payload: { text: summaryJson } },
         { id: ACTION_COPY_PRIMARY, label: '复制二进制 IP', payload: { text: res.ipBinary } },
@@ -944,6 +1111,8 @@ function buildHttpStatusItems(featureId, arg) {
     title: `${s.code} ${s.name} — ${s.zh}`,
     subtitle: s.desc,
     accessory: `HTTP ${s.cls}`,
+    section: { id: `docs-http-${s.cls}`, title: `HTTP ${s.cls} 状态码 (RFC 9110)` },
+    detail: buildHttpDetail(s),
     actions: [
       { id: ACTION_COPY_PRIMARY, label: '复制状态码与名称', payload: { text: `${s.code} ${s.name}` } },
       { id: ACTION_COPY_SECONDARY, label: '复制完整说明', payload: { text: `${s.code} ${s.name} (${s.zh}): ${s.desc}` } },
@@ -1220,6 +1389,8 @@ function buildCheatsheetItems(featureId, topicFilter, keyword) {
     title: `${entry.title} · ${entry.zh}`,
     subtitle: entry.cmd,
     accessory: entry.topic.toUpperCase(),
+    section: { id: `docs-cheat-${entry.topic}`, title: `Cheatsheet · ${entry.topic.toUpperCase()}` },
+    detail: buildCheatsheetDetail(entry),
     actions: [
       { id: ACTION_COPY_PRIMARY, label: '复制命令 / Copy Command', payload: { text: entry.cmd } },
       { id: ACTION_COPY_SECONDARY, label: '复制带注释片段', payload: { text: `# ${entry.title} (${entry.zh})\n${entry.cmd}` } },
@@ -1229,20 +1400,24 @@ function buildCheatsheetItems(featureId, topicFilter, keyword) {
 
 // ── Unified Search & Smart Auto-Router ──
 function buildAtlasOverview(featureId) {
+  const overviewSection = {
+    id: 'atlas-overview',
+    title: 'Dev Docs Atlas · 100% 离线参考手册与计算器 (HTTP / chmod / CIDR / MIME / Cheatsheets)',
+  }
   return [
-    buildInfoItem({
-      id: `${featureId}-guide`,
-      featureId,
-      title: 'Dev Docs Atlas — 100% Offline Reference & Calculators',
-      subtitle: 'HTTP 1xx–5xx · chmod 755/rwxr-xr-x · CIDR 10.0.0.1/24 · MIME · ASCII/ANSI · Git/Docker/SQL/cURL/tmux',
-      accessory: 'ATLAS',
-    }),
     buildActionItem({
       id: `${featureId}-quick-http`,
       featureId,
       title: 'HTTP Status Codes (59 RFC 9110 / WebDAV codes)',
       subtitle: 'Type: http 429  |  http 5xx  |  http redirect',
       accessory: 'HTTP',
+      section: overviewSection,
+      detail: {
+        title: 'HTTP Status Codes (RFC 9110)',
+        subtitle: '59 curated 1xx–5xx status codes with Chinese & English notes',
+        markdown: '### Quick Queries\n- `http 429` — Too Many Requests\n- `http 5xx` — All Server Error codes\n- `http redirect` — 3xx redirection rules',
+        code: { content: 'http 429', language: 'text' },
+      },
       actions: [{ id: ACTION_COPY_PRIMARY, label: '复制示例查询', payload: { text: 'http 429' } }],
     }),
     buildActionItem({
@@ -1251,6 +1426,8 @@ function buildAtlasOverview(featureId) {
       title: 'chmod Octal ⇄ Symbolic Calculator',
       subtitle: 'Type: chmod 755  |  chmod 4755  |  chmod rwxr-xr-x  |  chmod u=rwx,g=rx,o=rx',
       accessory: 'CHMOD',
+      section: overviewSection,
+      detail: buildChmodDetail(parseChmodInput('755'), 'Standard executable / directory permission'),
       actions: [{ id: ACTION_COPY_PRIMARY, label: '复制常用 755', payload: { text: 'chmod 755 ' } }],
     }),
     buildActionItem({
@@ -1259,6 +1436,11 @@ function buildAtlasOverview(featureId) {
       title: 'IPv4 CIDR Subnet Calculator',
       subtitle: 'Type: cidr 192.168.1.42/24  |  cidr 10.0.0.1/31  |  10.0.0.1 255.255.240.0',
       accessory: 'CIDR',
+      section: overviewSection,
+      detail: (() => {
+        const sample = calculateCidr('192.168.1.0/24')
+        return buildCidrDetail(sample, JSON.stringify(sample, null, 2))
+      })(),
       actions: [{ id: ACTION_COPY_PRIMARY, label: '复制示例网段', payload: { text: '192.168.1.0/24' } }],
     }),
     buildActionItem({
@@ -1267,6 +1449,13 @@ function buildAtlasOverview(featureId) {
       title: 'MIME Types (48 entries) & ASCII / ANSI Codes',
       subtitle: 'Type: mime svg  |  mime sse  |  ascii 65  |  ascii LF  |  ansi green',
       accessory: 'MIME/ANSI',
+      section: overviewSection,
+      detail: {
+        title: 'MIME Types, ASCII & ANSI Reference',
+        subtitle: 'Instant lookup for Content-Type headers, control chars, and SGR colors',
+        markdown: '### Examples\n- `mime svg` → `image/svg+xml`\n- `ascii LF` → `Dec 10 · Hex 0x0A`\n- `ansi green` → `\\x1b[32m`',
+        code: { content: 'Content-Type: application/json', language: 'http' },
+      },
       actions: [{ id: ACTION_COPY_PRIMARY, label: '复制 JSON Content-Type', payload: { text: 'Content-Type: application/json' } }],
     }),
     buildActionItem({
@@ -1275,6 +1464,13 @@ function buildAtlasOverview(featureId) {
       title: 'Cheatsheets: Git · Docker · SQL · cURL · tmux (75 recipes)',
       subtitle: 'Type: cheat git rebase  |  cheat docker logs  |  cheat sql window  |  cheat curl timing  |  cheat tmux split',
       accessory: 'CHEATS',
+      section: overviewSection,
+      detail: {
+        title: 'Offline Developer Cheatsheets',
+        subtitle: '75 curated recipes across Git, Docker, SQL, cURL, and tmux',
+        markdown: '### Popular Commands\n- `cheat git rebase`\n- `cheat docker logs`\n- `cheat sql window`\n- `cheat curl timing`\n- `cheat tmux split`',
+        code: { content: 'git log --oneline --graph --decorate -n 25', language: 'bash' },
+      },
       actions: [{ id: ACTION_COPY_PRIMARY, label: '复制常用 Git Log', payload: { text: 'git log --oneline --graph --decorate -n 25' } }],
     }),
   ]
@@ -1531,6 +1727,12 @@ async function publishItems(items, generation, signal) {
   await feature.clearItems()
   if (generation !== triggerGeneration || signal?.aborted) {
     return true
+  }
+  if (typeof feature.setLayout === 'function') {
+    await feature.setLayout({ mode: 'list', showDetail: true })
+    if (generation !== triggerGeneration || signal?.aborted) {
+      return true
+    }
   }
   await feature.pushItems(items)
   return true

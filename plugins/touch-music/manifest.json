@@ -17,8 +17,12 @@
     "source": false
   },
   "permissions": {
-    "required": ["network.internet"],
-    "optional": ["clipboard.write"]
+    "required": [
+      "network.internet"
+    ],
+    "optional": [
+      "clipboard.write"
+    ]
   },
   "permissionReasons": {
     "network.internet": "通过受控插件网络通道检索曲目、播放地址、封面与逐字歌词",
@@ -45,10 +49,18 @@
         "type": "file",
         "value": "assets/logo.svg"
       },
-      "keywords": ["music", "音乐", "歌曲", "歌词", "player"],
+      "keywords": [
+        "music",
+        "音乐",
+        "歌曲",
+        "歌词",
+        "player"
+      ],
       "push": false,
       "priority": 5,
-      "acceptedInputTypes": ["text"],
+      "acceptedInputTypes": [
+        "text"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,
@@ -57,7 +69,11 @@
       "commands": [
         {
           "type": "over",
-          "value": ["music", "音乐", "touch-music"]
+          "value": [
+            "music",
+            "音乐",
+            "touch-music"
+          ]
         }
       ],
       "interaction": {
@@ -67,6 +83,36 @@
         "allowInput": true,
         "forceMax": true
       }
+    }
+  ],
+  "helpFile": "help.md",
+  "preferences": [
+    {
+      "key": "apiBaseUrl",
+      "type": "text",
+      "title": {
+        "default": "Music API Base URL",
+        "locales": {
+          "zh-CN": "音乐 API 服务地址",
+          "en-US": "Music API Base URL"
+        }
+      },
+      "description": {
+        "default": "Self-hosted NetEase-compatible music API endpoint (https:// or http://localhost). Required because Touch Music does not bundle public third-party proxies.",
+        "locales": {
+          "zh-CN": "自建 NetEase 兼容音乐 API 地址（支持 https:// 或本机 http://localhost）。因合规与稳定性要求，插件不内置第三方公共代理，首次使用前需填写。",
+          "en-US": "Self-hosted NetEase-compatible music API endpoint (https:// or http://localhost). Required because Touch Music does not bundle public third-party proxies."
+        }
+      },
+      "placeholder": {
+        "default": "https://your-music-api.example.com",
+        "locales": {
+          "zh-CN": "https://your-music-api.example.com",
+          "en-US": "https://your-music-api.example.com"
+        }
+      },
+      "required": true,
+      "maxLength": 512
     }
   ]
 }

@@ -1105,24 +1105,62 @@ function parseColorPair(text) {
   return { fg: first, bg: second }
 }
 
-function buildInfoItem({ id, featureId, title, subtitle }) {
+const GRID_LAYOUT = { mode: 'grid', columns: 4, aspectRatio: '1:1', showDetail: true }
+const LIST_LAYOUT = { mode: 'list', showDetail: true }
+
+function makeSwatchIcon(color, secondary = undefined, shape = 'rounded') {
+  const icon = { type: 'swatch', value: color, shape: secondary ? 'split' : shape }
+  if (secondary) {
+    icon.secondary = secondary
+  }
+  return icon
+}
+
+function attachDeclarativeProps(item, { detail, section } = {}) {
+  if (!item || typeof item !== 'object')
+    return item
+  if (!detail && !section)
+    return item
+  const baseRender = item.render && typeof item.render === 'object'
+    ? { ...item.render }
+    : {
+        mode: 'default',
+        basic: {
+          title: item.title || '',
+          ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
+          ...(item.icon !== undefined ? { icon: item.icon } : {}),
+        },
+      }
+  if (detail)
+    baseRender.detail = detail
+  if (section)
+    baseRender.section = section
+  return {
+    ...item,
+    render: baseRender,
+    ...(section ? { section } : {}),
+  }
+}
+
+function buildInfoItem({ id, featureId, title, subtitle, icon = ICON, detail, section }) {
   const Builder = getBuilder()
-  return new Builder(id)
+  const built = new Builder(id)
     .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
     .setTitle(title)
     .setSubtitle(subtitle)
-    .setIcon(ICON)
+    .setIcon(icon)
     .setMeta({ pluginName: PLUGIN_NAME, featureId })
     .build()
+  return attachDeclarativeProps(built, { detail, section })
 }
 
-function buildActionItem({ id, featureId, title, subtitle, actions }) {
+function buildActionItem({ id, featureId, title, subtitle, actions, icon = ICON, detail, section }) {
   const Builder = getBuilder()
   const builder = new Builder(id)
     .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
     .setTitle(title)
     .setSubtitle(subtitle)
-    .setIcon(ICON)
+    .setIcon(icon)
     .setMeta({
       pluginName: PLUGIN_NAME,
       featureId,
@@ -1132,7 +1170,69 @@ function buildActionItem({ id, featureId, title, subtitle, actions }) {
   for (const action of actions) {
     builder.createAndAddAction(action.id, 'plugin', action.title, action.payload)
   }
-  return builder.build()
+  return attachDeclarativeProps(builder.build(), { detail, section })
+}
+
+function buildColorDetail(color, options = {}) {
+  const fmt = formatColorSpaces(color)
+  const white = { r: 255, g: 255, b: 255, a: 1 }
+  const black = { r: 0, g: 0, b: 0, a: 1 }
+  const onWhite = evaluateWcag(contrastRatio(color, white))
+  const onBlack = evaluateWcag(contrastRatio(color, black))
+  const nearest = findNearestTailwindTokens(color, 1)[0]
+  const ana1 = shiftHueColor(color, -30)
+  const ana2 = shiftHueColor(color, 30)
+  const gradientSmooth = `linear-gradient(135deg, ${rgbToHex(ana1.r, ana1.g, ana1.b)} 0%, ${fmt.hexOpaque} 50%, ${rgbToHex(ana2.r, ana2.g, ana2.b)} 100%)`
+  const contrastSummary = options.contrast || `White ${onWhite.ratio}:1 (${onWhite.badge}) · Black ${onBlack.ratio}:1 (${onBlack.badge})`
+
+  const metadata = [
+    { label: 'HEX', value: fmt.hex, color: fmt.hexOpaque, copyable: true },
+    { label: 'RGB', value: fmt.rgb, copyable: true },
+    { label: 'HSL', value: fmt.hsl, copyable: true },
+    { label: 'OKLCH', value: fmt.oklch, copyable: true },
+  ]
+  if (nearest) {
+    metadata.push({
+      label: 'Tailwind v4',
+      value: `${nearest.token.name} (${nearest.token.hex})`,
+      color: nearest.token.hex,
+      copyable: true,
+    })
+  }
+  metadata.push({
+    label: 'WCAG Contrast',
+    value: contrastSummary,
+    copyable: true,
+  })
+
+  const swatch = {
+    color: fmt.hexOpaque,
+    contrast: contrastSummary,
+    label: options.swatchLabel || (nearest ? `${fmt.hex} · ${nearest.token.name}` : fmt.hex),
+  }
+  if (options.secondaryColor) {
+    swatch.secondary = options.secondaryColor
+  }
+
+  const markdown = options.markdown || [
+    '### CSS Gradient & Token',
+    '```css',
+    `:root { --color-brand: ${fmt.hex}; }`,
+    `background: ${gradientSmooth};`,
+    '```',
+  ].join('\n')
+
+  const detail = {
+    title: options.title || fmt.hex,
+    subtitle: options.subtitle || (nearest ? `Nearest Tailwind v4: ${nearest.token.name}` : fmt.oklch),
+    swatch,
+    metadata,
+    markdown,
+  }
+  if (options.code) {
+    detail.code = options.code
+  }
+  return detail
 }
 
 function buildContrastItems(featureId, fg, bg) {
@@ -1149,11 +1249,40 @@ function buildContrastItems(featureId, fg, bg) {
     `Large Text / UI: AA ${wcag.aaLarge ? 'PASS' : 'FAIL'} (>=3.0) · AAA ${wcag.aaaLarge ? 'PASS' : 'FAIL'} (>=4.5)`,
   ].join('\n')
 
+  const contrastSection = { id: 'wcag-contrast', title: 'WCAG 2.1 对比度评估' }
+  const suggestSection = { id: 'wcag-suggestions', title: '无障碍配色建议' }
+
   items.push(buildActionItem({
     id: `${featureId}-contrast-summary`,
     featureId,
     title: `WCAG ${wcag.ratio}:1 · ${wcag.badge} (${fgFmt.hex} on ${bgFmt.hex})`,
     subtitle: `Normal AA ${wcag.aaNormal ? '✓' : '✗'} · AAA ${wcag.aaaNormal ? '✓' : '✗'} · Large/UI AA ${wcag.aaLarge ? '✓' : '✗'}`,
+    icon: makeSwatchIcon(fgFmt.hexOpaque, bgFmt.hexOpaque, 'split'),
+    section: contrastSection,
+    detail: {
+      title: `WCAG ${wcag.ratio}:1 (${wcag.badge})`,
+      subtitle: `${fgFmt.hex} on ${bgFmt.hex}`,
+      swatch: {
+        color: fgFmt.hexOpaque,
+        secondary: bgFmt.hexOpaque,
+        contrast: `${wcag.ratio}:1 ${wcag.badge}`,
+        label: `${fgFmt.hex} / ${bgFmt.hex}`,
+      },
+      metadata: [
+        { label: 'Foreground', value: fgFmt.hex, color: fgFmt.hexOpaque, copyable: true },
+        { label: 'Background', value: bgFmt.hex, color: bgFmt.hexOpaque, copyable: true },
+        { label: 'Ratio', value: `${wcag.ratio}:1 (${wcag.badge})`, copyable: true },
+        { label: 'Normal Text', value: `AA ${wcag.aaNormal ? 'PASS' : 'FAIL'} · AAA ${wcag.aaaNormal ? 'PASS' : 'FAIL'}` },
+        { label: 'Large / UI', value: `AA ${wcag.aaLarge ? 'PASS' : 'FAIL'} · AAA ${wcag.aaaLarge ? 'PASS' : 'FAIL'}` },
+      ],
+      markdown: [
+        '### WCAG 2.1 Evaluation',
+        '```css',
+        `color: ${fgFmt.hex};`,
+        `background-color: ${bgFmt.hex};`,
+        '```',
+      ].join('\n'),
+    },
     actions: [
       { id: 'copy-report', title: '复制对比度报告', payload: { text: report } },
       { id: 'copy-css', title: '复制 CSS 配色', payload: { text: `color: ${fgFmt.hex};\nbackground-color: ${bgFmt.hex};` } },
@@ -1170,6 +1299,14 @@ function buildContrastItems(featureId, fg, bg) {
         featureId,
         title: `无障碍建议 (AA 4.5+): ${fixHex} (${round(aaFix.ratio, 2)}:1)`,
         subtitle: `保留同色相微调明度 · ${fixFmt.oklch}`,
+        icon: makeSwatchIcon(fixHex, bgFmt.hexOpaque, 'split'),
+        section: suggestSection,
+        detail: buildColorDetail(aaFix, {
+          title: `AA Accessible Fix · ${fixHex}`,
+          subtitle: `${round(aaFix.ratio, 2)}:1 on ${bgFmt.hex}`,
+          secondaryColor: bgFmt.hexOpaque,
+          contrast: `${round(aaFix.ratio, 2)}:1 AA PASS`,
+        }),
         actions: [
           { id: 'copy', title: '复制 HEX', payload: { text: fixHex } },
           { id: 'copy-oklch', title: '复制 OKLCH', payload: { text: fixFmt.oklch } },
@@ -1189,6 +1326,14 @@ function buildContrastItems(featureId, fg, bg) {
         featureId,
         title: `无障碍建议 (AAA 7.0+): ${fixHex} (${round(aaaFix.ratio, 2)}:1)`,
         subtitle: `高对比度同色相建议 · ${fixFmt.oklch}`,
+        icon: makeSwatchIcon(fixHex, bgFmt.hexOpaque, 'split'),
+        section: suggestSection,
+        detail: buildColorDetail(aaaFix, {
+          title: `AAA Accessible Fix · ${fixHex}`,
+          subtitle: `${round(aaaFix.ratio, 2)}:1 on ${bgFmt.hex}`,
+          secondaryColor: bgFmt.hexOpaque,
+          contrast: `${round(aaaFix.ratio, 2)}:1 AAA PASS`,
+        }),
         actions: [
           { id: 'copy', title: '复制 HEX', payload: { text: fixHex } },
           { id: 'copy-oklch', title: '复制 OKLCH', payload: { text: fixFmt.oklch } },
@@ -1203,11 +1348,20 @@ function buildContrastItems(featureId, fg, bg) {
   const whiteRatio = round(contrastRatio(white, bg), 2)
   const darkRatio = round(contrastRatio(slate950, bg), 2)
   const bestInk = whiteRatio >= darkRatio ? '#FFFFFF' : '#020617'
+  const bestColor = whiteRatio >= darkRatio ? white : slate950
   items.push(buildActionItem({
     id: `${featureId}-contrast-best-ink`,
     featureId,
     title: `背景 ${bgFmt.hex} 推荐文字色: ${bestInk}`,
     subtitle: `白字 #FFFFFF (${whiteRatio}:1) · 深墨 #020617 (${darkRatio}:1)`,
+    icon: makeSwatchIcon(bestInk, bgFmt.hexOpaque, 'split'),
+    section: suggestSection,
+    detail: buildColorDetail(bestColor, {
+      title: `Recommended Ink ${bestInk}`,
+      subtitle: `Best legibility on ${bgFmt.hex}`,
+      secondaryColor: bgFmt.hexOpaque,
+      contrast: `${Math.max(whiteRatio, darkRatio)}:1`,
+    }),
     actions: [
       { id: 'copy', title: '复制推荐文字色', payload: { text: bestInk } },
       { id: 'copy-css', title: '复制 CSS 规则', payload: { text: `color: ${bestInk};\nbackground-color: ${bgFmt.hex};` } },
@@ -1225,14 +1379,41 @@ function buildTailwindFamilyItems(featureId, familyName) {
 
   const entries = SHADES.map(shade => TAILWIND_CATALOG.byName.get(`${family}-${shade}`)).filter(Boolean)
   const cssVars = entries.map(entry => `  --color-${entry.name}: ${entry.hex};`).join('\n')
+  const cssBlock = `:root {\n${cssVars}\n}`
+  const scaleSection = { id: `tailwind-${family}`, title: `Tailwind v4 · ${family} (50–950)` }
+
   const items = [
     buildActionItem({
       id: `${featureId}-tw-family-vars`,
       featureId,
       title: `Tailwind v4 ${family} 全阶梯 (50–950)`,
       subtitle: `${entries[0].hex} → ${entries[5].hex} → ${entries[entries.length - 1].hex} · 复制 CSS 变量`,
+      icon: makeSwatchIcon(entries[5].hex, entries[2].hex, 'split'),
+      section: scaleSection,
+      detail: {
+        title: `Tailwind v4 ${family} Scale`,
+        subtitle: `${entries.length} shades (50–950)`,
+        swatch: {
+          color: entries[5].hex,
+          secondary: entries[2].hex,
+          label: `${family}-500 / ${family}-200`,
+        },
+        metadata: [
+          { label: 'Family', value: family, copyable: true },
+          { label: '50 (Lightest)', value: entries[0].hex, color: entries[0].hex, copyable: true },
+          { label: '500 (Base)', value: entries[5].hex, color: entries[5].hex, copyable: true },
+          { label: '950 (Darkest)', value: entries[entries.length - 1].hex, color: entries[entries.length - 1].hex, copyable: true },
+        ],
+        code: { content: cssBlock, language: 'css' },
+        markdown: [
+          '### CSS Gradient',
+          '```css',
+          `background: linear-gradient(90deg, ${entries[1].hex}, ${entries[5].hex}, ${entries[8].hex});`,
+          '```',
+        ].join('\n'),
+      },
       actions: [
-        { id: 'copy-css', title: '复制 CSS 变量块', payload: { text: `:root {\n${cssVars}\n}` } },
+        { id: 'copy-css', title: '复制 CSS 变量块', payload: { text: cssBlock } },
         { id: 'copy-hex-list', title: '复制 HEX 列表', payload: { text: entries.map(e => `${e.name}: ${e.hex}`).join('\n') } },
       ],
     }),
@@ -1240,11 +1421,19 @@ function buildTailwindFamilyItems(featureId, familyName) {
 
   for (const entry of entries) {
     const oklchStr = `oklch(${formatNumber(entry.oklch.L, 4)} ${formatNumber(entry.oklch.C, 4)} ${formatNumber(entry.oklch.H, 3)})`
+    const parsedColor = { r: entry.rgb.r, g: entry.rgb.g, b: entry.rgb.b, a: 1 }
     items.push(buildActionItem({
       id: `${featureId}-tw-${entry.name}`,
       featureId,
       title: `${entry.name}  ${entry.hex}`,
       subtitle: `${oklchStr} · rgb(${entry.rgb.r}, ${entry.rgb.g}, ${entry.rgb.b})`,
+      icon: makeSwatchIcon(entry.hex, undefined, 'rounded'),
+      section: scaleSection,
+      detail: buildColorDetail(parsedColor, {
+        title: `${entry.name}  ${entry.hex}`,
+        subtitle: `Tailwind v4 ${family} shade`,
+        swatchLabel: entry.name,
+      }),
       actions: [
         { id: 'copy', title: '复制 HEX', payload: { text: entry.hex } },
         { id: 'copy-token', title: '复制 Token 名', payload: { text: entry.name } },
@@ -1280,6 +1469,17 @@ function buildSingleColorItems(featureId, color) {
   const gradientSmooth = `linear-gradient(135deg, ${anaHexes[0]} 0%, ${fmt.hexOpaque} 50%, ${anaHexes[2]} 100%)`
   const gradientDuo = `linear-gradient(135deg, ${fmt.hexOpaque} 0%, ${compHex} 100%)`
 
+  const spaceSection = { id: 'color-spaces', title: '色彩空间转换' }
+  const wcagSection = { id: 'accessibility', title: 'WCAG 2.1 无障碍对比度' }
+  const twSection = { id: 'tailwind-match', title: 'Tailwind v4 匹配' }
+  const harmonySection = { id: 'harmony-palette', title: '和谐配色与 CSS 渐变' }
+
+  const primaryDetail = buildColorDetail(color, {
+    title: fmt.hex,
+    subtitle: bestTw ? `Nearest Tailwind v4: ${bestTw.token.name} (${bestTw.token.hex})` : fmt.oklch,
+  })
+  const primarySwatch = makeSwatchIcon(fmt.hexOpaque, undefined, 'rounded')
+
   const items = [
     buildActionItem({
       id: `${featureId}-hex`,
@@ -1288,6 +1488,9 @@ function buildSingleColorItems(featureId, color) {
       subtitle: color.tailwindToken
         ? `Tailwind v4 ${color.tailwindToken.name} · 点击复制 HEX`
         : `RGB(${color.r}, ${color.g}, ${color.b}) · 最佳文字对比 ${bestInk} (${bestInkRatio}:1)`,
+      icon: primarySwatch,
+      section: spaceSection,
+      detail: primaryDetail,
       actions: [
         { id: 'copy', title: '复制 HEX', payload: { text: fmt.hex } },
         { id: 'copy-css', title: '复制 CSS 变量', payload: { text: `--color-brand: ${fmt.hex};` } },
@@ -1298,6 +1501,9 @@ function buildSingleColorItems(featureId, color) {
       featureId,
       title: `RGB  ${fmt.rgb}`,
       subtitle: `RGBA: ${fmt.rgba}`,
+      icon: primarySwatch,
+      section: spaceSection,
+      detail: primaryDetail,
       actions: [
         { id: 'copy', title: '复制 RGB', payload: { text: fmt.rgb } },
         { id: 'copy-rgba', title: '复制 RGBA', payload: { text: fmt.rgba } },
@@ -1308,6 +1514,9 @@ function buildSingleColorItems(featureId, color) {
       featureId,
       title: `HSL  ${fmt.hsl}`,
       subtitle: `色相 ${fmt.hslObj.h}° · 饱和度 ${fmt.hslObj.s}% · 亮度 ${fmt.hslObj.l}%`,
+      icon: primarySwatch,
+      section: spaceSection,
+      detail: primaryDetail,
       actions: [
         { id: 'copy', title: '复制 HSL', payload: { text: fmt.hsl } },
       ],
@@ -1317,6 +1526,9 @@ function buildSingleColorItems(featureId, color) {
       featureId,
       title: `OKLCH  ${fmt.oklch}`,
       subtitle: `感知均匀色彩空间 · L=${formatNumber(fmt.oklchObj.L, 3)} C=${formatNumber(fmt.oklchObj.C, 3)} H=${formatNumber(fmt.oklchObj.H, 1)}°`,
+      icon: primarySwatch,
+      section: spaceSection,
+      detail: primaryDetail,
       actions: [
         { id: 'copy', title: '复制 OKLCH', payload: { text: fmt.oklch } },
       ],
@@ -1326,6 +1538,14 @@ function buildSingleColorItems(featureId, color) {
       featureId,
       title: `WCAG 2.1 对比度 · 白底 ${onWhite.ratio}:1 (${onWhite.badge}) · 黑底 ${onBlack.ratio}:1 (${onBlack.badge})`,
       subtitle: `推荐搭配文字色 ${bestInk} (${bestInkRatio}:1) · 输入 "contrast ${fmt.hexOpaque} #fff" 查看详细建议`,
+      icon: makeSwatchIcon(fmt.hexOpaque, bestInk, 'split'),
+      section: wcagSection,
+      detail: buildColorDetail(color, {
+        title: `WCAG Contrast · ${fmt.hexOpaque}`,
+        subtitle: `Best text ink ${bestInk} (${bestInkRatio}:1)`,
+        secondaryColor: bestInk,
+        contrast: `White ${onWhite.ratio}:1 (${onWhite.badge}) · Black ${onBlack.ratio}:1 (${onBlack.badge})`,
+      }),
       actions: [
         { id: 'copy', title: '复制推荐文字色', payload: { text: bestInk } },
         {
@@ -1346,6 +1566,14 @@ function buildSingleColorItems(featureId, color) {
       featureId,
       title: `Tailwind v4 最近色: ${bestTw.token.name} (${bestTw.token.hex})`,
       subtitle: `OKLab ΔE=${formatNumber(bestTw.distance, 4)} · 备选: ${altSummary}`,
+      icon: makeSwatchIcon(bestTw.token.hex, undefined, 'rounded'),
+      section: twSection,
+      detail: buildColorDetail({ r: bestTw.token.rgb.r, g: bestTw.token.rgb.g, b: bestTw.token.rgb.b, a: 1 }, {
+        title: `Tailwind v4 · ${bestTw.token.name}`,
+        subtitle: `ΔE=${formatNumber(bestTw.distance, 4)} vs ${fmt.hexOpaque}`,
+        secondaryColor: fmt.hexOpaque,
+        swatchLabel: bestTw.token.name,
+      }),
       actions: [
         { id: 'copy-token', title: '复制 Token 名', payload: { text: bestTw.token.name } },
         { id: 'copy-class', title: '复制 bg- 类名', payload: { text: `bg-${bestTw.token.name}` } },
@@ -1360,6 +1588,19 @@ function buildSingleColorItems(featureId, color) {
       featureId,
       title: `互补色 (Complementary): ${compHex}`,
       subtitle: `色相 +180° · 搭配主色 ${fmt.hexOpaque}`,
+      icon: makeSwatchIcon(compHex, fmt.hexOpaque, 'split'),
+      section: harmonySection,
+      detail: buildColorDetail(comp, {
+        title: `Complementary · ${compHex}`,
+        subtitle: `Paired with ${fmt.hexOpaque}`,
+        secondaryColor: fmt.hexOpaque,
+        markdown: [
+          '### Complementary Gradient',
+          '```css',
+          `background: ${gradientDuo};`,
+          '```',
+        ].join('\n'),
+      }),
       actions: [
         { id: 'copy', title: '复制互补色 HEX', payload: { text: compHex } },
         { id: 'copy-gradient', title: '复制双色渐变', payload: { text: gradientDuo } },
@@ -1370,6 +1611,21 @@ function buildSingleColorItems(featureId, color) {
       featureId,
       title: `三元色板 (Triadic): ${triHexes.join(' · ')}`,
       subtitle: '色相间隔 120° 均衡配色',
+      icon: makeSwatchIcon(triHexes[1], triHexes[2], 'split'),
+      section: harmonySection,
+      detail: buildColorDetail(tri1, {
+        title: 'Triadic Palette',
+        subtitle: triHexes.join(' · '),
+        secondaryColor: triHexes[2],
+        markdown: [
+          '### Triadic Swatches',
+          '```css',
+          `--tri-1: ${triHexes[0]};`,
+          `--tri-2: ${triHexes[1]};`,
+          `--tri-3: ${triHexes[2]};`,
+          '```',
+        ].join('\n'),
+      }),
       actions: [
         { id: 'copy', title: '复制三元色板', payload: { text: triHexes.join(', ') } },
       ],
@@ -1379,6 +1635,19 @@ function buildSingleColorItems(featureId, color) {
       featureId,
       title: `邻近色板 (Analogous): ${anaHexes.join(' · ')}`,
       subtitle: '色相 -30° / 0° / +30° 自然过渡',
+      icon: makeSwatchIcon(anaHexes[0], anaHexes[2], 'split'),
+      section: harmonySection,
+      detail: buildColorDetail(ana1, {
+        title: 'Analogous Palette',
+        subtitle: anaHexes.join(' · '),
+        secondaryColor: anaHexes[2],
+        markdown: [
+          '### Analogous 3-Stop Gradient',
+          '```css',
+          `background: ${gradientSmooth};`,
+          '```',
+        ].join('\n'),
+      }),
       actions: [
         { id: 'copy', title: '复制邻近色板', payload: { text: anaHexes.join(', ') } },
         { id: 'copy-gradient', title: '复制渐变 CSS', payload: { text: gradientSmooth } },
@@ -1389,6 +1658,13 @@ function buildSingleColorItems(featureId, color) {
       featureId,
       title: `明暗阶梯 (100–900): ${ramp.map(s => s.hex).join(' · ')}`,
       subtitle: 'OKLCH 同色相明度阶梯 · 点击复制 CSS 变量块',
+      icon: primarySwatch,
+      section: harmonySection,
+      detail: buildColorDetail(color, {
+        title: 'Tint & Shade Ramp (100–900)',
+        subtitle: 'OKLCH perceptual lightness ramp',
+        code: { content: rampCss, language: 'css' },
+      }),
       actions: [
         { id: 'copy-css', title: '复制 CSS 变量块', payload: { text: rampCss } },
         { id: 'copy-hex', title: '复制 HEX 列表', payload: { text: ramp.map(s => `${s.step}: ${s.hex}`).join('\n') } },
@@ -1399,6 +1675,17 @@ function buildSingleColorItems(featureId, color) {
       featureId,
       title: 'CSS 渐变 (Analogous 3-Stop)',
       subtitle: gradientSmooth,
+      icon: makeSwatchIcon(anaHexes[0], anaHexes[2], 'split'),
+      section: harmonySection,
+      detail: buildColorDetail(color, {
+        title: 'CSS Gradients',
+        subtitle: 'Analogous 3-stop & complementary duotone',
+        secondaryColor: compHex,
+        code: {
+          content: `background: ${gradientSmooth};\n/* Complementary */\nbackground: ${gradientDuo};`,
+          language: 'css',
+        },
+      }),
       actions: [
         { id: 'copy', title: '复制 CSS 渐变', payload: { text: `background: ${gradientSmooth};` } },
         { id: 'copy-duotone', title: '复制互补双色渐变', payload: { text: `background: ${gradientDuo};` } },
@@ -1411,55 +1698,62 @@ function buildSingleColorItems(featureId, color) {
 
 function buildStarterItems(featureId) {
   const presets = [
-    { label: 'Tailwind v4 Blue 500', hex: '#2B7FFF', note: '现代品牌主蓝 · blue-500' },
+    { label: 'Blue 500', hex: '#2B7FFF', note: '现代品牌主蓝 · blue-500' },
     { label: 'Emerald 500', hex: '#00BC7D', note: '成功与正向状态 · emerald-500' },
     { label: 'Rose 500', hex: '#FF2056', note: '高辨识警示红 · rose-500' },
     { label: 'Slate 950', hex: '#020618', note: '深色模式表面基底 · slate-950' },
+    { label: 'Indigo 500', hex: '#615FFF', note: '电光靛蓝 · indigo-500' },
+    { label: 'Amber 500', hex: '#FE9A00', note: '温暖琥珀警示 · amber-500' },
+    { label: 'Cyan 500', hex: '#00B8DB', note: '清透赛博青 · cyan-500' },
+    { label: 'Violet 500', hex: '#8E51FF', note: '高亮紫罗兰 · violet-500' },
   ]
-  return [
-    buildInfoItem({
-      id: `${featureId}-guide`,
+  const starterSection = {
+    id: 'starter-palettes',
+    title: '精选 Tailwind v4 色板 · 输入 HEX/RGB/OKLCH 或 contrast #111 #fff',
+  }
+  return presets.map((preset, idx) => {
+    const parsed = parseColor(preset.hex)
+    const fmt = formatColorSpaces(parsed)
+    return buildActionItem({
+      id: `${featureId}-starter-${idx}`,
       featureId,
-      title: '输入颜色、Tailwind Token 或对比度组合',
-      subtitle: '示例: #3b82f6 · oklch(0.623 0.214 259.8) · blue-500 · contrast #111 #fff · tailwind indigo',
-    }),
-    ...presets.map((preset, idx) => {
-      const parsed = parseColor(preset.hex)
-      const fmt = formatColorSpaces(parsed)
-      return buildActionItem({
-        id: `${featureId}-starter-${idx}`,
-        featureId,
+      title: `${preset.label}  ${preset.hex}`,
+      subtitle: `${preset.note} · ${fmt.oklch}`,
+      icon: makeSwatchIcon(preset.hex, undefined, 'rounded'),
+      section: starterSection,
+      detail: buildColorDetail(parsed, {
         title: `${preset.label}  ${preset.hex}`,
-        subtitle: `${preset.note} · ${fmt.oklch}`,
-        actions: [
-          { id: 'copy', title: '复制 HEX', payload: { text: preset.hex } },
-          { id: 'copy-oklch', title: '复制 OKLCH', payload: { text: fmt.oklch } },
-        ],
-      })
-    }),
-  ]
+        subtitle: preset.note,
+        swatchLabel: preset.label,
+      }),
+      actions: [
+        { id: 'copy', title: '复制 HEX', payload: { text: preset.hex } },
+        { id: 'copy-oklch', title: '复制 OKLCH', payload: { text: fmt.oklch } },
+      ],
+    })
+  })
 }
 
-function buildResultItems(featureId, query) {
+function buildResultPlan(featureId, query) {
   const { mode, rest } = stripCommandPrefix(getQueryText(query))
 
   if (!rest) {
     if (mode === 'tailwind' || mode === 'tw') {
-      return buildTailwindFamilyItems(featureId, 'blue')
+      return { items: buildTailwindFamilyItems(featureId, 'blue'), layout: GRID_LAYOUT }
     }
-    return buildStarterItems(featureId)
+    return { items: buildStarterItems(featureId), layout: GRID_LAYOUT }
   }
 
   // Explicit Tailwind family browse: "tailwind blue" / "tw emerald" / "indigo"
   const familyKey = rest.toLowerCase()
   if ((mode === 'tailwind' || mode === 'tw' || mode === 'palette' || mode === '调色板') && TAILWIND_V4_FAMILIES[familyKey]) {
-    return buildTailwindFamilyItems(featureId, familyKey)
+    return { items: buildTailwindFamilyItems(featureId, familyKey), layout: GRID_LAYOUT }
   }
 
   // Contrast pair mode (explicit or implicit two colors)
   const pair = parseColorPair(rest)
   if (pair) {
-    return buildContrastItems(featureId, pair.fg, pair.bg)
+    return { items: buildContrastItems(featureId, pair.fg, pair.bg), layout: LIST_LAYOUT }
   }
 
   // Bare 6-digit hex convenience when user typed "hex 3b82f6" or "color 3b82f6"
@@ -1468,22 +1762,39 @@ function buildResultItems(featureId, query) {
     : rest
   const single = parseColor(hexCandidate)
   if (single) {
-    return buildSingleColorItems(featureId, single)
+    const isPaletteMode = mode === 'palette' || mode === '调色板'
+    return {
+      items: buildSingleColorItems(featureId, single),
+      layout: isPaletteMode ? GRID_LAYOUT : LIST_LAYOUT,
+    }
   }
 
   // Bare Tailwind family name without prefix (e.g. "emerald", "slate")
   if (TAILWIND_V4_FAMILIES[familyKey]) {
-    return buildTailwindFamilyItems(featureId, familyKey)
+    return { items: buildTailwindFamilyItems(featureId, familyKey), layout: GRID_LAYOUT }
   }
 
-  return [
-    buildInfoItem({
-      id: `${featureId}-unparsed`,
-      featureId,
-      title: '未能识别颜色格式',
-      subtitle: '支持 #RRGGBB、rgb(...)、hsl(...)、oklch(...)、blue-500、contrast #111 #fff',
-    }),
-  ]
+  return {
+    items: [
+      buildInfoItem({
+        id: `${featureId}-unparsed`,
+        featureId,
+        title: '未能识别颜色格式',
+        subtitle: '支持 #RRGGBB、rgb(...)、hsl(...)、oklch(...)、blue-500、contrast #111 #fff',
+        section: { id: 'help', title: '格式提示' },
+        detail: {
+          title: '支持的色彩格式',
+          markdown: [
+            '- HEX: `#3b82f6`, `#fff`, `#3b82f680`',
+            '- RGB / HSL / OKLCH: `rgb(59, 130, 246)`, `oklch(0.623 0.214 259.8)`',
+            '- Tailwind v4: `blue-500`, `tailwind indigo`, `emerald`',
+            '- WCAG 2.1 对比度: `contrast #111 #fff`',
+          ].join('\n'),
+        },
+      }),
+    ],
+    layout: LIST_LAYOUT,
+  }
 }
 
 function blocked(reason, message, status = 'blocked') {
@@ -1569,7 +1880,7 @@ async function writeClipboardText(text) {
   }
 }
 
-async function publishItems(items, generation) {
+async function publishItems(items, generation, layout = LIST_LAYOUT) {
   const feature = getPlugin()?.feature
   if (!feature || destroyed || generation !== triggerGeneration) {
     return false
@@ -1577,6 +1888,12 @@ async function publishItems(items, generation) {
   await feature.clearItems()
   if (destroyed || generation !== triggerGeneration) {
     return false
+  }
+  if (layout && typeof feature.setLayout === 'function') {
+    await feature.setLayout(layout)
+    if (destroyed || generation !== triggerGeneration) {
+      return false
+    }
   }
   await feature.pushItems(items)
   return !destroyed && generation === triggerGeneration
@@ -1591,8 +1908,8 @@ const pluginLifecycle = {
     destroyed = false
     const generation = ++triggerGeneration
     try {
-      const items = buildResultItems(featureId, query)
-      return await publishItems(items, generation)
+      const plan = buildResultPlan(featureId, query)
+      return await publishItems(plan.items, generation, plan.layout)
     }
     catch {
       getLogger()?.error?.('[touch-color-studio] feature execution failed')

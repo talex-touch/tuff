@@ -143,6 +143,8 @@ function createHarness(options = {}) {
       async pushItems(items) {
         state.items = items
       },
+      ...(options.showForm ? { showForm: options.showForm } : {}),
+      ...(options.setLayout ? { setLayout: options.setLayout } : {}),
     },
   }
 
@@ -260,9 +262,11 @@ test('RFC 6238 official SHA256 (46119246) and SHA512 (90693936) test vectors at 
   await h.module.onItemAction(h.state.items[0], { actionId: 'save-account' })
 
   await h.module.onFeatureTriggered('totp-vault', { text: '' })
-  assert.equal(h.state.items.length, 2)
-  assert.match(h.state.items[0].render.basic.title, /4611 9246/)
-  assert.match(h.state.items[1].render.basic.title, /9069 3936/)
+  const acctItems = h.state.items.filter(i => i.id.startsWith('totp-vault-acct-'))
+  assert.equal(acctItems.length, 2)
+  assert.match(acctItems[0].render.basic.title, /4611 9246/)
+  assert.match(acctItems[1].render.basic.title, /9069 3936/)
+  assert.ok(h.state.items.some(i => i.id === 'totp-vault-add-account'))
 })
 
 test('Tuff Prelude digest-only crypto.subtle (no importKey/sign) matches RFC 6238 SHA1/SHA256/SHA512 vectors', async () => {
@@ -643,4 +647,77 @@ test('serializes concurrent enrollments and deletions so no account is dropped o
     finalAccounts.map(a => a.issuer).sort(),
     ['Second', 'Third'],
   )
+})
+
+test('opens masked Native Form for adding 2FA accounts and stores secrets fail-closed via onFormSubmit', async () => {
+  const forms = []
+  const h = createHarness({
+    nowMs: 59 * 1000,
+    showForm: async (spec) => {
+      forms.push(spec)
+    },
+  })
+  await h.module.onInit()
+
+  // Empty vault exposes primary "Add Account" action that opens Native Form
+  await h.module.onFeatureTriggered('totp-vault', { text: '' })
+  const emptyItem = h.state.items[0]
+  assert.equal(emptyItem.id, 'totp-vault-empty')
+  assert.equal(emptyItem.meta.defaultAction, 'open-add-form')
+  const openRes = await h.module.onItemAction(emptyItem, { actionId: 'open-add-form' })
+  assert.equal(openRes.success, true)
+  assert.equal(forms.length, 1)
+  assert.equal(forms[0].kind, 'form')
+  assert.equal(forms[0].id, 'totp-add-account')
+  const secretField = forms[0].fields.find(f => f.key === 'seedOrUri')
+  assert.equal(secretField.type, 'secret')
+  assert.equal(secretField.required, true)
+  assert.equal(secretField.default, undefined)
+
+  // Bare `add` keyword also opens the Native Form directly
+  await h.module.onFeatureTriggered('totp-vault', { text: 'add' })
+  assert.equal(forms.length, 2)
+
+  // Submit Base32 seed via onFormSubmit -> stored ONLY in secret, NEVER in storage/items/logs
+  const submitRes = await h.module.onFormSubmit('totp-add-account', {
+    issuer: 'Cloudflare',
+    label: 'ops@example.com',
+    seedOrUri: RFC_SHA1_SEED,
+    algorithm: 'SHA-1',
+    digits: '8',
+    period: 30,
+  }, { featureId: 'totp-vault' })
+  assert.equal(submitRes.ok, true)
+  assert.equal(submitRes.success, true)
+  assert.equal(forms.at(-1), null)
+  assert.equal(h.secrets.size, 1)
+  assert.equal([...h.secrets.values()][0], RFC_SHA1_SEED)
+  assert.equal(JSON.stringify(h.files.get('totp-accounts.json')).includes(RFC_SHA1_SEED), false)
+  assert.equal(JSON.stringify(h.state.items).includes(RFC_SHA1_SEED), false)
+  assert.equal(JSON.stringify(h.state.logs).includes(RFC_SHA1_SEED), false)
+
+  // Verify live OTP item carries 60fps totp-period ticker, rich detail, and section metadata
+  const liveItem = h.state.items.find(i => i.id.startsWith('totp-vault-acct-'))
+  assert.ok(liveItem)
+  assert.deepEqual(JSON.parse(JSON.stringify(liveItem.render.ticker)), { kind: 'totp-period', periodSec: 30 })
+  assert.ok(liveItem.section && liveItem.section.id === 'totp-live')
+  assert.deepEqual(liveItem.render.section, liveItem.section)
+  assert.equal(liveItem.render.detail.title, '9428 7082')
+  assert.ok(liveItem.render.detail.metadata.some(m => m.label === 'Issuer' && m.value === 'Cloudflare'))
+  assert.ok(liveItem.render.detail.metadata.some(m => m.label === 'Account' && m.value === 'ops@example.com'))
+  assert.ok(liveItem.render.detail.metadata.some(m => m.label === 'Algorithm' && m.value === 'SHA-1'))
+
+  // Rollback secret if metadata write fails during onFormSubmit
+  const rollbackH = createHarness({ nowMs: 59 * 1000, storageWriteError: new Error('disk full') })
+  await rollbackH.module.onInit()
+  const failRes = await rollbackH.module.onFormSubmit('totp-add-account', {
+    issuer: 'RollbackTest',
+    label: 'u@test',
+    seedOrUri: RFC_SHA1_SEED,
+    algorithm: 'SHA-1',
+    digits: '6',
+    period: 30,
+  })
+  assert.equal(failRes.ok, false)
+  assert.equal(rollbackH.secrets.size, 0)
 })

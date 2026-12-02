@@ -5,6 +5,7 @@ const SOURCE_ID = 'plugin-features'
 const ICON = { type: 'file', value: 'assets/logo.svg' }
 const FEATURE_ID = 'touch-music'
 const ACTION_OPEN_MUSIC = 'open-music'
+const ACTION_OPEN_PREFERENCES = 'open-preferences'
 const NETWORK_PERMISSION_ID = 'network.internet'
 
 let runtimeGeneration = 0
@@ -29,6 +30,53 @@ function stableErrorCode(error) {
   return descriptor && 'value' in descriptor && typeof descriptor.value === 'string'
     ? descriptor.value
     : ''
+}
+
+function attachDeclarativeProps(item, { detail, section } = {}) {
+  if (!item || typeof item !== 'object')
+    return item
+  if (!detail && !section)
+    return item
+  const baseRender = item.render && typeof item.render === 'object'
+    ? { ...item.render }
+    : {
+        mode: 'default',
+        basic: {
+          title: item.title || '',
+          ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
+          ...(item.icon !== undefined ? { icon: item.icon } : {}),
+        },
+      }
+  if (detail)
+    baseRender.detail = detail
+  if (section)
+    baseRender.section = section
+  return {
+    ...item,
+    render: baseRender,
+    ...(section ? { section } : {}),
+  }
+}
+
+async function readConfiguredApiBaseUrl() {
+  const prefs = plugin?.preferences
+  if (!prefs || (typeof prefs.get !== 'function' && typeof prefs.getAll !== 'function')) {
+    return { checked: false, apiBaseUrl: '' }
+  }
+  try {
+    let raw = ''
+    if (typeof prefs.get === 'function') {
+      raw = normalizeText(await prefs.get('apiBaseUrl'))
+    }
+    else if (typeof prefs.getAll === 'function') {
+      const all = await prefs.getAll()
+      raw = normalizeText(all?.apiBaseUrl)
+    }
+    return { checked: true, apiBaseUrl: raw }
+  }
+  catch {
+    return { checked: true, apiBaseUrl: '' }
+  }
 }
 
 async function checkNetworkPermission(deniedReason = 'network-internet-permission-required') {
@@ -69,13 +117,48 @@ function permissionSubtitle(reason) {
   }
 }
 
-function buildMusicItem(queryText, permState) {
+function buildSetupItem() {
+  const built = new TuffItemBuilder(`${FEATURE_ID}-setup`)
+    .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
+    .setTitle('配置音乐 API 服务地址 (apiBaseUrl)')
+    .setSubtitle('首次使用请先填写自建 NetEase 兼容音乐 API 地址，避免进入空白音乐面板')
+    .setIcon(ICON)
+    .setMeta({
+      pluginName: PLUGIN_NAME,
+      featureId: FEATURE_ID,
+      defaultAction: ACTION_OPEN_PREFERENCES,
+      setupRequired: true,
+    })
+    .createAndAddAction(ACTION_OPEN_PREFERENCES, 'plugin', '前往配置 API 地址', {})
+    .build()
+
+  return attachDeclarativeProps(built, {
+    section: { id: 'music-setup', title: '首次使用配置' },
+    detail: {
+      title: '需要配置音乐 API 服务地址',
+      subtitle: '自建 NetEase 兼容 HTTP API',
+      metadata: [
+        { label: '必填配置项', value: 'apiBaseUrl', copyable: true },
+        { label: '示例地址', value: 'https://your-music-api.example.com', copyable: true },
+        { label: '本机地址', value: 'http://127.0.0.1:3000', copyable: true },
+      ],
+      markdown: [
+        '### 为什么需要配置？',
+        '出于合规与稳定性要求，Touch Music 不内置第三方公共音乐代理，需要连接您自建的 NetEase 兼容 API 端点。',
+        '',
+        '按 **Enter** 直接打开插件偏好设置卡片完成配置。',
+      ].join('\n'),
+    },
+  })
+}
+
+function buildMusicItem(queryText, permState, apiBaseUrl = '') {
   const title = queryText ? `搜索音乐：${queryText}` : '打开 Touch Music'
   const subtitle = permState.granted
     ? (queryText ? `在音乐面板中搜索 “${queryText}”` : '搜索曲目、播放音乐并查看逐字歌词')
     : permissionSubtitle(permState.reason)
 
-  return new TuffItemBuilder(`${FEATURE_ID}-entry`)
+  const built = new TuffItemBuilder(`${FEATURE_ID}-entry`)
     .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
     .setTitle(title)
     .setSubtitle(subtitle)
@@ -90,6 +173,18 @@ function buildMusicItem(queryText, permState) {
       query: queryText,
     })
     .build()
+
+  return attachDeclarativeProps(built, {
+    section: { id: 'music-search', title: 'Touch Music' },
+    detail: {
+      title,
+      subtitle,
+      metadata: [
+        { label: '网络权限', value: permState.granted ? '已授权' : permState.reason },
+        ...(apiBaseUrl ? [{ label: 'API 服务', value: apiBaseUrl, copyable: true }] : []),
+      ],
+    },
+  })
 }
 
 const lifecycle = {
@@ -102,7 +197,10 @@ const lifecycle = {
       return true
 
     try {
-      const permState = await checkNetworkPermission()
+      const [permState, prefState] = await Promise.all([
+        checkNetworkPermission(),
+        readConfiguredApiBaseUrl(),
+      ])
       if (generation !== runtimeGeneration || signal?.aborted)
         return true
 
@@ -110,10 +208,30 @@ const lifecycle = {
         return false
       }
 
-      const item = buildMusicItem(extractQueryText(query), permState)
       await plugin.feature.clearItems()
       if (generation !== runtimeGeneration || signal?.aborted)
         return true
+
+      // When host preferences capability is present and required apiBaseUrl is missing,
+      // invoke the host Lazy Onboarding Setup Card instead of launching into a blank WebView!
+      if (prefState.checked && !prefState.apiBaseUrl) {
+        if (typeof plugin.feature.setEmptyState === 'function') {
+          await plugin.feature.setEmptyState({
+            kind: 'setup',
+            title: '请先配置音乐 API 服务地址',
+            description: 'Touch Music 需要连接您自建的 NetEase 兼容音乐 API（https:// 或本机 http://localhost）。请完成配置后再打开音乐面板。',
+            openPreferences: true,
+            actionId: ACTION_OPEN_PREFERENCES,
+            actionLabel: '前往配置 API 地址',
+          })
+          if (generation !== runtimeGeneration || signal?.aborted)
+            return true
+        }
+        await plugin.feature.pushItems([buildSetupItem()])
+        return true
+      }
+
+      const item = buildMusicItem(extractQueryText(query), permState, prefState.apiBaseUrl)
       await plugin.feature.pushItems([item])
       return true
     }
@@ -131,8 +249,38 @@ const lifecycle = {
     const actionId = normalizeText(
       context?.actionId || item?.meta?.actionId || item?.meta?.defaultAction || item?.actions?.[0]?.id,
     )
+
+    if (actionId === ACTION_OPEN_PREFERENCES) {
+      if (typeof plugin?.preferences?.open === 'function') {
+        await plugin.preferences.open()
+      }
+      return {
+        externalAction: true,
+        success: true,
+        status: 'started',
+        message: '已打开 Touch Music 偏好设置',
+      }
+    }
+
     if (actionId !== ACTION_OPEN_MUSIC)
       return
+
+    const prefState = await readConfiguredApiBaseUrl()
+    if (prefState.checked && !prefState.apiBaseUrl) {
+      if (typeof plugin?.preferences?.require === 'function') {
+        await plugin.preferences.require('apiBaseUrl')
+      }
+      else if (typeof plugin?.preferences?.open === 'function') {
+        await plugin.preferences.open()
+      }
+      return {
+        externalAction: true,
+        success: false,
+        status: 'blocked',
+        reason: 'preferences-required',
+        message: '请先在插件偏好设置中配置音乐 API 服务地址 (apiBaseUrl)',
+      }
+    }
 
     const permState = await checkNetworkPermission('permission-denied')
     if (!permState.granted) {

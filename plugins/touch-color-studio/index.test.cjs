@@ -348,8 +348,10 @@ test('handles CSS named colors, empty starter showcase, and graceful invalid inp
   assert.equal(state.pushed.find(i => i.id === 'color-studio-hex').actions[0].payload.text, '#663399')
 
   await mod.onFeatureTriggered('color-studio', '')
-  assert.ok(state.pushed.some(i => i.id === 'color-studio-guide'))
+  assert.equal(state.pushed.some(i => i.id === 'color-studio-guide'), false)
   assert.ok(state.pushed.some(i => i.id === 'color-studio-starter-0'))
+  assert.ok(state.pushed.every(i => i.actions.length > 0))
+  assert.equal(state.pushed[0].section.id, 'starter-palettes')
 
   await mod.onFeatureTriggered('color-studio', 'color not-a-valid-color-xyz')
   assert.equal(state.pushed.length, 1)
@@ -366,4 +368,54 @@ test('composites semi-transparent foreground over background for WCAG contrast',
   const ratio = Number(/WCAG ([\d.]+):1/.exec(summary.title)[1])
   assert.ok(ratio > 3.8 && ratio < 4.1, `expected composited ratio near 3.95, got ${ratio}`)
   assert.match(summary.title, /AA Large/)
+})
+
+test('emits Grid layout, swatch icons, rich render.detail, and section headers for palettes and single colors', async () => {
+  const layouts = []
+  const { mod, state } = setupHarness({
+    feature: {
+      async setLayout(layout) {
+        layouts.push(layout)
+      },
+    },
+  })
+
+  // Starter palette browse -> 4-col visual Grid + swatch icons + section headers
+  await mod.onFeatureTriggered('color-studio', '')
+  assert.deepEqual(layouts.at(-1), { mode: 'grid', columns: 4, aspectRatio: '1:1', showDetail: true })
+  assert.ok(state.pushed.length >= 4)
+  for (const item of state.pushed) {
+    assert.equal(item.icon.type, 'swatch')
+    assert.match(item.icon.value, /^#[0-9A-F]{6}$/i)
+    assert.equal(item.icon.shape, 'rounded')
+    assert.ok(item.section && item.section.id && item.section.title)
+    assert.deepEqual(item.render.section, item.section)
+    assert.ok(item.render.detail.swatch.color)
+    assert.ok(item.render.detail.swatch.contrast)
+    assert.ok(item.render.detail.metadata.some(m => m.label === 'HEX' && m.copyable === true))
+    assert.ok(item.render.detail.metadata.some(m => m.label === 'OKLCH' && m.copyable === true))
+    assert.match(item.render.detail.markdown, /linear-gradient/)
+  }
+
+  // Tailwind family browse -> 4-col visual Grid + swatch icon on every item
+  await mod.onFeatureTriggered('color-studio', 'tailwind blue')
+  assert.deepEqual(layouts.at(-1), { mode: 'grid', columns: 4, aspectRatio: '1:1', showDetail: true })
+  for (const item of state.pushed) {
+    assert.equal(item.icon.type, 'swatch')
+    assert.ok(item.render.detail && item.render.detail.swatch)
+    assert.ok(item.section && item.section.id === 'tailwind-blue')
+  }
+
+  // Single color inspection -> List + showDetail, swatch icons & full metadata
+  await mod.onFeatureTriggered('color-studio', '#3b82f6')
+  assert.deepEqual(layouts.at(-1), { mode: 'list', showDetail: true })
+  for (const item of state.pushed) {
+    assert.equal(item.icon.type, 'swatch')
+    assert.ok(item.render.detail && item.render.detail.swatch && item.render.detail.metadata.length >= 4)
+    assert.ok(item.section && item.section.id)
+  }
+
+  // Palette prefix with single color -> Grid layout
+  await mod.onFeatureTriggered('color-studio', 'palette #3b82f6')
+  assert.deepEqual(layouts.at(-1), { mode: 'grid', columns: 4, aspectRatio: '1:1', showDetail: true })
 })
