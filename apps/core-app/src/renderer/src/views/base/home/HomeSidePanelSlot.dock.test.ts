@@ -62,10 +62,33 @@ vi.mock('./preview/HomeSideLauncher.vue', () => ({
   default: { template: '<div data-testid="side-launcher" />' }
 }))
 vi.mock('./preview/HomeSideBrowserPane.vue', () => ({
-  default: { template: '<div data-testid="side-browser" />' }
+  default: {
+    name: 'HomeSideBrowserPaneStub',
+    emits: ['capture-page'],
+    template: '<div data-testid="side-browser" />'
+  }
+}))
+vi.mock('./preview/HomeSideCanvasPane.vue', () => ({
+  default: {
+    name: 'HomeSideCanvasPaneStub',
+    props: ['agentBusy'],
+    emits: ['ai-action', 'deferred-notes-ready'],
+    template: '<div data-testid="side-canvas" :data-agent-busy="String(Boolean(agentBusy))" />'
+  }
 }))
 vi.mock('./preview/HomeSideGitPane.vue', () => ({
-  default: { template: '<div data-testid="side-git" />' }
+  default: {
+    name: 'HomeSideGitPaneStub',
+    emits: ['send-review-comments'],
+    template: '<div data-testid="side-git" />'
+  }
+}))
+vi.mock('./preview/HomePreviewReview.vue', () => ({
+  default: {
+    name: 'HomePreviewReviewStub',
+    emits: ['send-review-comments'],
+    template: '<div data-testid="preview-review" />'
+  }
 }))
 vi.mock('./preview/HomeSidePluginsPane.vue', () => ({
   default: { template: '<div data-testid="side-plugins" />' }
@@ -258,6 +281,130 @@ describe('HomeSidePanelSlot shell dock & tab strip scrolling', () => {
     expect(wrapper.find('[data-testid="side-panel-file-tree-toggle"]').exists()).toBe(false)
     await wrapper.find('[data-testid="side-panel-add-menu-files"]').trigger('click')
     expect(wrapper.emitted('open-tool')).toEqual([['git'], ['files']])
+
+    wrapper.unmount()
+  })
+
+  it('forwards agentBusy, deferred-notes-ready, capture-page, and send-review-comments through HomeSidePanelSlot', async () => {
+    const wrapper = mount(HomeSidePanelSlot, {
+      props: {
+        ...basePanelProps(),
+        open: true,
+        resizing: false,
+        dockToShell: false,
+        active: true,
+        aiStreaming: true,
+        tabs: [
+          { id: 't-canvas', kind: 'canvas' as const, title: 'Canvas' },
+          { id: 't-web', kind: 'web' as const, title: 'Web', url: 'https://example.com' },
+          { id: 't-git', kind: 'git' as const, title: 'Git' },
+          { id: 't-review', kind: 'review' as const, title: 'Review' }
+        ],
+        activeTabId: 't-canvas'
+      }
+    })
+    await nextTick()
+
+    // 1. Canvas receives :agent-busy="aiStreaming" and forwards deferred-notes-ready
+    const canvasPane = wrapper.findComponent({ name: 'HomeSideCanvasPaneStub' })
+    expect(canvasPane.exists()).toBe(true)
+    expect(canvasPane.props('agentBusy')).toBe(true)
+
+    const readyPayload = {
+      prompt: 'Queued note prompt',
+      noteIds: ['n-1'],
+      notes: [],
+      consume: vi.fn()
+    }
+    canvasPane.vm.$emit('deferred-notes-ready', readyPayload)
+    await nextTick()
+    expect(wrapper.emitted('deferred-notes-ready')).toEqual([[readyPayload]])
+
+    // 2. Browser pane forwards capture-page cleanly
+    const browserPane = wrapper.findComponent({ name: 'HomeSideBrowserPaneStub' })
+    const capturePayload = {
+      url: 'https://example.com/docs',
+      title: 'Docs',
+      favicon: null,
+      truncated: false,
+      byteLength: 42,
+      metadataOnly: false,
+      loading: false,
+      formattedContext: 'Page: [Docs](https://example.com/docs)',
+      capturedAt: 1700000000000
+    }
+    browserPane.vm.$emit('capture-page', capturePayload)
+    await nextTick()
+    expect(wrapper.emitted('capture-page')).toEqual([[capturePayload]])
+
+    // 3. Git pane forwards send-review-comments into WorkspaceFileAiActionPayload (preserving settle)
+    const gitSettle = vi.fn()
+    const gitPane = wrapper.findComponent({ name: 'HomeSideGitPaneStub' })
+    gitPane.vm.$emit('send-review-comments', {
+      prompt: 'Fix line 10',
+      comments: [
+        {
+          id: 'c-1',
+          filePath: 'src/app.ts',
+          side: 'new',
+          startLine: 10,
+          endLine: 12,
+          snippet: 'const x = 1',
+          body: 'Use const',
+          createdAt: 1
+        }
+      ],
+      filePath: 'src/app.ts',
+      displayPath: 'src/app.ts',
+      settle: gitSettle
+    })
+    await nextTick()
+
+    // 4. Review pane forwards send-review-comments identically
+    await wrapper.setProps({ activeTabId: 't-review' })
+    await nextTick()
+    const reviewSettle = vi.fn()
+    const reviewPane = wrapper.findComponent({ name: 'HomePreviewReviewStub' })
+    reviewPane.vm.$emit('send-review-comments', {
+      prompt: 'Revert helper',
+      comments: [
+        {
+          id: 'c-2',
+          filePath: 'src/util.ts',
+          side: 'old',
+          startLine: 3,
+          endLine: 3,
+          snippet: 'return null',
+          body: 'Keep previous check',
+          createdAt: 2
+        }
+      ],
+      filePath: 'src/util.ts',
+      displayPath: 'src/util.ts',
+      settle: reviewSettle
+    })
+    await nextTick()
+
+    const aiActions = wrapper.emitted('ai-action')
+    expect(aiActions).toHaveLength(2)
+    expect(aiActions![0]![0]).toMatchObject({
+      mode: 'send',
+      actionKind: 'comment',
+      filePath: 'src/app.ts',
+      displayPath: 'src/app.ts',
+      selectedText: 'const x = 1',
+      prompt: 'Fix line 10',
+      settle: gitSettle
+    })
+    expect(aiActions![1]![0]).toMatchObject({
+      mode: 'send',
+      actionKind: 'comment',
+      filePath: 'src/util.ts',
+      displayPath: 'src/util.ts',
+      selectedText: 'return null',
+      prompt: 'Revert helper',
+      settle: reviewSettle
+    })
 
     wrapper.unmount()
   })

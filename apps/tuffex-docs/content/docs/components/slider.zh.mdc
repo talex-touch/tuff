@@ -106,7 +106,7 @@ code: |
 | `showValue` | `boolean` | `false` | 在右侧显示当前值。 |
 | `formatValue` | `(value: number) => string` | - | 格式化右侧读数。 |
 | `thumbSurface` | `boolean` | `true` | 常驻胶囊拖钮，材质与形变同 Radio 指示器；`false` 为扁平圆钮。 |
-| `thumbVariant` | `'solid' \| 'blur' \| 'glass'` | `'blur'` | 胶囊本体：`solid` 实心，`blur` 薄底并模糊下方轨道，`glass` 按住时折射。 |
+| `thumbVariant` | `'solid' \| 'blur' \| 'glass'` | `'glass'` | 胶囊本体：`solid` 实心，`blur` 薄底并模糊下方轨道，`glass` 按住时折射。 |
 | `showTooltip` | `boolean` | `true` | 满足触发条件时显示 tooltip。 |
 | `tooltipTrigger` | `'drag' \| 'hover' \| 'always'` | `'drag'` | tooltip 的触发方式。 |
 | `tooltipFormatter` | `(value: number) => string` | - | tooltip 文本格式化。 |

@@ -1,0 +1,127 @@
+// Ink on fill, WCAG 2 contrast, resting / hover (all four theme blocks >= 4.5:1):
+//   success 45%, warning 45%, danger 55%, info 50% mixed toward --tx-text-color-primary;
+//   muted rests on --tx-text-color-regular (5.69:1) and darkens to --tx-text-color-primary on hover.
+// Colour transitions exist ONLY on `.is-morphing` so hover repaints immediately.
+.tx-mode-chip {
+  --tx-mode-chip-ink: var(--tx-text-color-regular, #606266);
+  --tx-mode-chip-fill: transparent;
+  --tx-mode-chip-fill-hover: transparent;
+
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 28px;
+  margin: 0;
+  padding: 0 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 8px;
+  background-color: var(--tx-mode-chip-fill, transparent);
+  font: inherit;
+  font-size: 13px;
+  font-weight: var(--tx-font-weight-medium, 500);
+  line-height: 18px;
+  color: var(--tx-mode-chip-ink, #606266);
+  white-space: nowrap;
+  cursor: pointer;
+  appearance: none;
+
+  &:hover:not(:disabled) {
+    background-color: var(--tx-mode-chip-fill-hover, transparent);
+    color: var(--tx-mode-chip-ink-hover, var(--tx-mode-chip-ink, #606266));
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--tx-color-primary, #409eff);
+    outline-offset: 2px;
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  &.has-icon {
+    padding-left: 6px;
+  }
+
+  &.is-morphing {
+    transition:
+      background-color 240ms var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)),
+      color 240ms var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
+  }
+
+  &.is-muted {
+    --tx-mode-chip-ink-hover: var(--tx-text-color-primary, #303133);
+  }
+
+  &.is-success {
+    --tx-mode-chip-ink: color-mix(in srgb, var(--tx-color-success, #67c23a) 45%, var(--tx-text-color-primary, #303133));
+    --tx-mode-chip-fill: var(--tx-color-success-light-9, #f0f9eb);
+    --tx-mode-chip-fill-hover: color-mix(in srgb, var(--tx-color-success, #67c23a) 20%, var(--tx-bg-color, #fff));
+  }
+
+  &.is-warning {
+    --tx-mode-chip-ink: color-mix(in srgb, var(--tx-color-warning, #e6a23c) 45%, var(--tx-text-color-primary, #303133));
+    --tx-mode-chip-fill: var(--tx-color-warning-light-9, #fdf6ec);
+    --tx-mode-chip-fill-hover: color-mix(in srgb, var(--tx-color-warning, #e6a23c) 20%, var(--tx-bg-color, #fff));
+  }
+
+  &.is-danger {
+    --tx-mode-chip-ink: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 55%, var(--tx-text-color-primary, #303133));
+    --tx-mode-chip-fill: var(--tx-color-danger-light-9, #fef0f0);
+    --tx-mode-chip-fill-hover: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 20%, var(--tx-bg-color, #fff));
+  }
+
+  &.is-info {
+    --tx-mode-chip-ink: color-mix(in srgb, var(--tx-color-primary, #409eff) 50%, var(--tx-text-color-primary, #303133));
+    --tx-mode-chip-fill: var(--tx-color-primary-light-9, #ecf5ff);
+    --tx-mode-chip-fill-hover: color-mix(in srgb, var(--tx-color-primary, #409eff) 20%, var(--tx-bg-color, #fff));
+  }
+}
+
+.tx-mode-chip__icon {
+  display: inline-flex;
+  position: relative;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+.tx-mode-chip__glyph {
+  display: block;
+  width: 14px;
+  height: 14px;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.tx-mode-chip__label {
+  .tx-text-transformer__layer {
+    transition-property: opacity, filter;
+  }
+
+  .tx-text-transformer__layer--prev {
+    transition-duration: 80ms;
+  }
+
+  .tx-mode-chip.is-resizing & {
+    flex-shrink: 0;
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-mode-chip__label .tx-text-transformer__layer {
+    transition: none;
+  }
+}

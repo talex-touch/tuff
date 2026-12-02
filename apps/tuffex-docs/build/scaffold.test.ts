@@ -296,11 +296,30 @@ describe('tuffex-docs phase 1 scaffold', () => {
     // Verify every required gallery & codeBlock i18n key exists in both en.json and zh.json
     const enMessages = JSON.parse(readFileSync(join(appRoot, 'i18n/locales/en.json'), 'utf8'))
     const zhMessages = JSON.parse(readFileSync(join(appRoot, 'i18n/locales/zh.json'), 'utf8'))
-    for (const key of ['gallerySuiteReady', 'gallerySuitePlanned', 'galleryViewList', 'galleryHideList', 'vueVariantTag']) {
+    for (const key of ['vueVariantTag']) {
       expect(typeof enMessages.docs.framework[key], `missing en docs.framework.${key}`).toBe('string')
       expect(typeof zhMessages.docs.framework[key], `missing zh docs.framework.${key}`).toBe('string')
     }
+    for (const removedKey of ['gallerySuiteReady', 'gallerySuitePlanned', 'galleryViewList', 'galleryHideList']) {
+      expect(enMessages.docs.framework[removedKey]).toBeUndefined()
+      expect(zhMessages.docs.framework[removedKey]).toBeUndefined()
+    }
     expect(typeof enMessages.docs.codeBlock.copy).toBe('string')
     expect(typeof zhMessages.docs.codeBlock.copy).toBe('string')
+
+    const galleryBarSource = readFileSync(join(appRoot, 'app/components/docs/DocsGalleryFrameworkBar.vue'), 'utf8')
+    expect(galleryBarSource).not.toContain('gallerySuiteReady')
+    expect(galleryBarSource).not.toContain('galleryViewList')
+    expect(galleryBarSource).not.toContain('galleryHideList')
+    expect(galleryBarSource).not.toContain('gallerySuitePlanned')
+    expect(galleryBarSource).not.toContain('docs-gallery-fw__strip')
+    expect(galleryBarSource).toContain('container-name: docs-gallery-fw')
+    expect(galleryBarSource).toContain(':icon-only="compactSwitcher"')
+
+    const switcherSource = readFileSync(join(appRoot, 'app/components/docs/DocsFrameworkSwitcher.vue'), 'utf8')
+    expect(switcherSource).toContain(':aria-label="item.fullLabel"')
+    expect(switcherSource).toContain(':title="item.fullLabel"')
+    expect(switcherSource).toContain('docs-fw-switcher--icon-only')
+    expect(switcherSource).toContain('@container docs-gallery-fw')
   })
 })

@@ -3,7 +3,12 @@ import type { DeviceCategory, DevicePreset } from '~/components/preview/tds-devi
 import type { WorkspaceFileAiActionPayload } from '~/components/preview/workspace-file-tree'
 import type {
   TdsCanvasAddFramePayload,
+  TdsCanvasAskElementPayload,
   TdsCanvasAskFramePayload,
+  TdsCanvasConsumeDeferredNotesResult,
+  TdsCanvasDeferredNote,
+  TdsCanvasDeferredNotesReadyPayload,
+  TdsCanvasFlushDeferredNotesPayload,
   TdsCanvasFrame,
   TdsCanvasFrameKind,
   TdsCanvasHistoryState,
@@ -44,6 +49,16 @@ import {
   loadPersistedCanvasSession,
   savePersistedCanvasSession
 } from '~/components/tds-canvas/canvas-session-client'
+import {
+  consumeDeferredNotes as consumeDeferredNotesQueue,
+  createDeferredNote,
+  enqueueDeferredNote,
+  formatDeferredNotesForAiPrompt,
+  partitionSessionNotes,
+  removeDeferredNotesByIds,
+  removeDeferredNotesForArtboard
+} from '~/components/tds-canvas/deferred-notes'
+import { formatElementAskPrompt } from '~/components/tds-canvas/element-selection'
 import TdsDesignCanvas from '~/components/tds-canvas/TdsDesignCanvas.vue'
 import { buildPreviewIndex } from '~/modules/conversation/preview-index'
 import {
@@ -74,16 +89,23 @@ const props = withDefaults(
     workspaceRoot?: string
     active?: boolean
     aiActionsEnabled?: boolean
+    agentBusy?: boolean
+    updatingArtboardIds?: string[]
+    autoFlushDeferredNotes?: boolean
   }>(),
   {
     workspaceRoot: '',
     active: true,
-    aiActionsEnabled: true
+    aiActionsEnabled: true,
+    agentBusy: false,
+    updatingArtboardIds: () => [],
+    autoFlushDeferredNotes: false
   }
 )
 
 const emit = defineEmits<{
   (event: 'ai-action', payload: WorkspaceFileAiActionPayload): void
+  (event: 'deferred-notes-ready', payload: TdsCanvasDeferredNotesReadyPayload): void
 }>()
 
 const { t } = useI18n()
@@ -372,6 +394,7 @@ interface PendingRemotePersistEntry {
 
 const frames = ref<TdsCanvasFrame[]>([])
 const notes = ref<TdsCanvasNote[]>([])
+const deferredNotes = ref<TdsCanvasDeferredNote[]>([])
 const selectedFrameId = ref<string | null>(null)
 const historyState = ref<TdsCanvasHistoryState>(createCanvasHistoryState())
 const deletedAutoFrameIds = ref<string[]>([])
@@ -542,6 +565,7 @@ function buildSessionSnapshot(): InMemoryCanvasSession {
     version: 1,
     frames: frames.value,
     notes: notes.value,
+    ...(deferredNotes.value.length > 0 ? { deferredNotes: deferredNotes.value } : {}),
     selectedFrameId: selectedFrameId.value,
     history: historyState.value,
     deletedAutoFrameIds: deletedAutoFrameIds.value,
@@ -554,6 +578,7 @@ function hasPersistableSessionContent(session: InMemoryCanvasSession): boolean {
   return (
     session.frames.length > 0 ||
     session.notes.length > 0 ||
+    (session.deferredNotes?.length ?? 0) > 0 ||
     session.history.entries.length > 0 ||
     session.deletedAutoFrameIds.length > 0 ||
     session.antiSlop === false ||
@@ -777,8 +802,17 @@ function retryRemotePersistence(): void {
 
 function applySessionSnapshot(snapshot: InMemoryCanvasSession | null): void {
   if (snapshot) {
+    const partitioned = partitionSessionNotes(snapshot.notes)
+    const mergedDeferred: TdsCanvasDeferredNote[] = []
+    const seenDeferredIds = new Set<string>()
+    for (const candidate of [...partitioned.deferredNotes, ...(snapshot.deferredNotes ?? [])]) {
+      if (seenDeferredIds.has(candidate.id)) continue
+      seenDeferredIds.add(candidate.id)
+      mergedDeferred.push({ ...candidate, rect: { ...candidate.rect } })
+    }
     frames.value = snapshot.frames.map((frame) => ({ ...frame }))
-    notes.value = snapshot.notes.map((note) => ({ ...note }))
+    notes.value = partitioned.pinNotes.map((note) => ({ ...note }))
+    deferredNotes.value = mergedDeferred
     selectedFrameId.value = snapshot.selectedFrameId
     historyState.value = {
       blobs: { ...snapshot.history.blobs },
@@ -795,6 +829,7 @@ function applySessionSnapshot(snapshot: InMemoryCanvasSession | null): void {
   }
   frames.value = []
   notes.value = []
+  deferredNotes.value = []
   selectedFrameId.value = null
   historyState.value = createCanvasHistoryState()
   deletedAutoFrameIds.value = []
@@ -939,6 +974,7 @@ watch(
   [
     frames,
     notes,
+    deferredNotes,
     selectedFrameId,
     historyState,
     deletedAutoFrameIds,
@@ -1249,6 +1285,7 @@ const canvasLabels = computed<Partial<TdsCanvasLabels>>(() => ({
   selectTool: t('home.sidePanel.canvasSelectTool'),
   handTool: t('home.sidePanel.canvasHandTool'),
   noteTool: t('home.sidePanel.canvasNoteTool'),
+  inspectTool: t('home.sidePanel.canvasInspectTool'),
   fitToScreen: t('home.sidePanel.canvasFitToScreen'),
   zoomIn: t('home.sidePanel.canvasZoomIn'),
   zoomOut: t('home.sidePanel.canvasZoomOut'),
@@ -1274,6 +1311,16 @@ const canvasLabels = computed<Partial<TdsCanvasLabels>>(() => ({
   askFrameAi: t('home.sidePanel.canvasAskFrameAi'),
   askFramePlaceholder: t('home.sidePanel.canvasAskFramePlaceholder'),
   askFrameSend: t('home.sidePanel.canvasAskFrameSend'),
+  askElementAction: t('home.sidePanel.canvasAskElementAction'),
+  queueElementAction: t('home.sidePanel.canvasQueueElementAction'),
+  askElementPlaceholder: t('home.sidePanel.canvasAskElementPlaceholder'),
+  askElementSubmit: t('home.sidePanel.canvasAskElementSubmit'),
+  queueElementSubmit: t('home.sidePanel.canvasQueueElementSubmit'),
+  agentBusyHint: t('home.sidePanel.canvasAgentBusyHint'),
+  queuedNotesTitle: t('home.sidePanel.canvasQueuedNotesTitle'),
+  flushQueuedNotes: t('home.sidePanel.canvasFlushQueuedNotes'),
+  clearQueuedNote: t('home.sidePanel.canvasClearQueuedNote'),
+  dismissSelection: t('home.sidePanel.canvasDismissSelection'),
   historyToggle: t('home.sidePanel.canvasHistoryToggle'),
   historyEmpty: t('home.sidePanel.canvasHistoryEmpty'),
   historySaveSnapshot: t('home.sidePanel.canvasHistorySaveSnapshot'),
@@ -1386,6 +1433,7 @@ function handleDeleteFrame(frameId: string): void {
   }
   frames.value = frames.value.filter((frame) => frame.id !== frameId)
   notes.value = notes.value.filter((note) => note.frameId !== frameId)
+  deferredNotes.value = removeDeferredNotesForArtboard(deferredNotes.value, frameId)
   if (selectedFrameId.value === frameId) {
     selectedFrameId.value = frames.value[0]?.id ?? null
   }
@@ -1402,6 +1450,14 @@ function handleUpdateFrames(nextFrames: TdsCanvasFrame[]): void {
 function handleUpdateNotes(nextNotes: TdsCanvasNote[]): void {
   if (isLoadingRemoteSession.value) return
   notes.value = nextNotes
+}
+
+function handleUpdateDeferredNotes(nextDeferredNotes: TdsCanvasDeferredNote[]): void {
+  if (isLoadingRemoteSession.value) return
+  deferredNotes.value = nextDeferredNotes.map((item) => ({
+    ...item,
+    rect: { ...item.rect }
+  }))
 }
 
 function handleUpdateHistory(nextHistory: TdsCanvasHistoryState): void {
@@ -1538,6 +1594,166 @@ async function handleAskFrameAi(payload: TdsCanvasAskFramePayload): Promise<void
     prompt: formattedPrompt
   })
 }
+
+async function handleAskElement(payload: TdsCanvasAskElementPayload): Promise<void> {
+  const instruction = payload.prompt.trim()
+  if (!instruction) return
+
+  // Defense-in-depth busy fallback: queue as a persisted deferred note if agent is busy.
+  if (props.agentBusy || !props.aiActionsEnabled) {
+    if (isLoadingRemoteSession.value) return
+    const queued = createDeferredNote({
+      artboardId: payload.artboardId,
+      selector: payload.selector,
+      tagName: payload.tagName,
+      textSnippet: payload.textSnippet,
+      rect: payload.rect,
+      prompt: instruction
+    })
+    deferredNotes.value = enqueueDeferredNote(deferredNotes.value, queued)
+    return
+  }
+
+  const frame = frames.value.find((item) => item.id === payload.artboardId)
+  const title = frame?.title || payload.artboardId
+  const formattedPrompt = formatElementAskPrompt(payload, frame)
+  const selectedText = payload.textSnippet
+    ? `<${payload.tagName}> ${payload.selector} — ${payload.textSnippet}`
+    : `<${payload.tagName}> ${payload.selector}`
+
+  await dispatchAiAction({
+    filePath: frame?.sourceRef || `canvas://${payload.artboardId}`,
+    displayPath: title,
+    selectedText,
+    prompt: formattedPrompt
+  })
+}
+
+const flushingDeferredNoteIds = new Set<string>()
+
+async function consumeDeferredNotes(options?: {
+  artboardId?: string
+  noteIds?: readonly string[]
+}): Promise<TdsCanvasConsumeDeferredNotesResult> {
+  if (remoteSessionStatus.value !== 'ready') {
+    return { flushed: false, reason: 'not-ready', prompt: '', noteIds: [], notes: [] }
+  }
+  if (!props.aiActionsEnabled) {
+    return { flushed: false, reason: 'ai-disabled', prompt: '', noteIds: [], notes: [] }
+  }
+  if (props.agentBusy) {
+    return { flushed: false, reason: 'agent-busy', prompt: '', noteIds: [], notes: [] }
+  }
+
+  const baseQueue = options?.noteIds
+    ? deferredNotes.value.filter((item) => options.noteIds!.includes(item.id))
+    : deferredNotes.value
+  const candidateQueue = baseQueue.filter((item) => !flushingDeferredNoteIds.has(item.id))
+
+  const consumed = consumeDeferredNotesQueue(candidateQueue, frames.value, {
+    agentBusy: false,
+    artboardId: options?.artboardId
+  })
+  if (!consumed.consumed) {
+    return {
+      flushed: false,
+      reason: consumed.reason ?? 'empty',
+      prompt: '',
+      noteIds: [],
+      notes: []
+    }
+  }
+
+  const generation = hydrateGeneration
+  const { payload } = consumed
+  for (const id of payload.noteIds) {
+    flushingDeferredNoteIds.add(id)
+  }
+
+  try {
+    const artboardIds = Array.from(new Set(payload.notes.map((item) => item.artboardId)))
+    const singleFrame =
+      artboardIds.length === 1 ? frames.value.find((item) => item.id === artboardIds[0]) : undefined
+    const selectedText = payload.notes
+      .map((item) => `<${item.tagName}> ${item.selector}: ${item.prompt}`)
+      .join('\n')
+
+    const accepted = await dispatchAiAction({
+      filePath: singleFrame?.sourceRef || `canvas://${singleFrame?.id || canvasSessionKey.value}`,
+      displayPath: singleFrame?.title || t('home.sidePanel.canvas'),
+      selectedText: selectedText || payload.prompt,
+      prompt: payload.prompt
+    })
+
+    if (accepted && generation === hydrateGeneration && remoteSessionStatus.value === 'ready') {
+      deferredNotes.value = removeDeferredNotesByIds(deferredNotes.value, payload.noteIds)
+      return {
+        flushed: true,
+        prompt: payload.prompt,
+        noteIds: payload.noteIds,
+        notes: payload.notes
+      }
+    }
+
+    return {
+      flushed: false,
+      reason: 'rejected',
+      prompt: payload.prompt,
+      noteIds: payload.noteIds,
+      notes: payload.notes
+    }
+  } finally {
+    for (const id of payload.noteIds) {
+      flushingDeferredNoteIds.delete(id)
+    }
+  }
+}
+
+async function handleFlushDeferredNotes(
+  payload: TdsCanvasFlushDeferredNotesPayload
+): Promise<void> {
+  if (payload.noteIds.length === 0) return
+  await consumeDeferredNotes({ noteIds: payload.noteIds })
+}
+
+watch(
+  () => props.agentBusy,
+  (busy, wasBusy) => {
+    if (
+      wasBusy &&
+      !busy &&
+      deferredNotes.value.length > 0 &&
+      remoteSessionStatus.value === 'ready'
+    ) {
+      const formatted = formatDeferredNotesForAiPrompt(deferredNotes.value, frames.value)
+      if (formatted.noteIds.length > 0) {
+        const readyGeneration = hydrateGeneration
+        const readyNoteIds = [...formatted.noteIds]
+        emit('deferred-notes-ready', {
+          ...formatted,
+          consume: () =>
+            hydrateGeneration === readyGeneration
+              ? consumeDeferredNotes({ noteIds: readyNoteIds })
+              : Promise.resolve({
+                  flushed: false,
+                  reason: 'not-ready',
+                  prompt: '',
+                  noteIds: [],
+                  notes: []
+                })
+        })
+        if (props.autoFlushDeferredNotes && props.aiActionsEnabled) {
+          void consumeDeferredNotes({ noteIds: readyNoteIds })
+        }
+      }
+    }
+  }
+)
+
+defineExpose({
+  consumeDeferredNotes,
+  getDeferredNotes: () => deferredNotes.value.map((item) => ({ ...item, rect: { ...item.rect } }))
+})
 </script>
 
 <template>
@@ -1590,9 +1806,12 @@ async function handleAskFrameAi(payload: TdsCanvasAskFramePayload): Promise<void
         :key="canvasSessionKey"
         :frames="frames"
         :notes="notes"
+        :deferred-notes="deferredNotes"
         :selected-frame-id="selectedFrameId"
         :labels="canvasLabels"
         :ai-actions-enabled="aiActionsEnabled"
+        :agent-busy="agentBusy"
+        :updating-artboard-ids="updatingArtboardIds"
         :lint-counts="lintCounts"
         :initial-history="historyState"
         :theme-css="canvasThemeCss"
@@ -1600,6 +1819,7 @@ async function handleAskFrameAi(payload: TdsCanvasAskFramePayload): Promise<void
         :frame-bitmaps="frameBitmaps"
         @update:frames="handleUpdateFrames"
         @update:notes="handleUpdateNotes"
+        @update:deferred-notes="handleUpdateDeferredNotes"
         @update:history="handleUpdateHistory"
         @select-frame="handleSelectFrame"
         @add-frame="addBlankFrame"
@@ -1607,6 +1827,8 @@ async function handleAskFrameAi(payload: TdsCanvasAskFramePayload): Promise<void
         @open-lint="handleOpenLint"
         @send-notes-to-ai="handleSendNotesToAi"
         @ask-frame-ai="handleAskFrameAi"
+        @ask-element="handleAskElement"
+        @flush-deferred-notes="handleFlushDeferredNotes"
       >
         <template #status-left>
           <TxPopover
@@ -1756,6 +1978,33 @@ async function handleAskFrameAi(payload: TdsCanvasAskFramePayload): Promise<void
           >
             {{ inspectedFrame.title }}
           </span>
+        </template>
+
+        <template #status-deferred-notes>
+          <button
+            v-if="deferredNotes.length > 0"
+            type="button"
+            class="HomeSideCanvasPane-StatusBtn"
+            :class="{
+              'HomeSideCanvasPane-StatusBtn--primary': !agentBusy && aiActionsEnabled,
+              'HomeSideCanvasPane-StatusBtn--queued': agentBusy
+            }"
+            :disabled="agentBusy || sendingAiAction || !aiActionsEnabled"
+            :title="
+              agentBusy
+                ? t('home.sidePanel.canvasAgentBusyHint')
+                : t('home.sidePanel.canvasFlushQueuedNotes')
+            "
+            data-testid="canvas-flush-deferred-notes-bar"
+            @click="consumeDeferredNotes()"
+          >
+            <span
+              :class="agentBusy ? 'i-ri-time-line' : 'i-ri-sparkling-line'"
+              aria-hidden="true"
+            />
+            <span>{{ t('home.sidePanel.canvasFlushQueuedNotes') }}</span>
+            <span class="HomeSideCanvasPane-Badge">{{ deferredNotes.length }}</span>
+          </button>
         </template>
 
         <template #status-pending-notes>
@@ -1990,6 +2239,12 @@ async function handleAskFrameAi(payload: TdsCanvasAskFramePayload): Promise<void
       color: var(--shell-on-primary);
       filter: brightness(1.06);
     }
+  }
+
+  &--queued {
+    background: var(--shell-warning-soft);
+    color: var(--shell-warning);
+    box-shadow: inset 0 0 0 1px var(--shell-warning-border);
   }
 }
 

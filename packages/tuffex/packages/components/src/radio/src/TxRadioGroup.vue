@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ComponentPublicInstance } from 'vue'
 import type { TxRadioGroupProps, TxRadioIndicatorVariant, TxRadioValue } from './types'
 import { computed, provide, ref, shallowRef, toRefs } from 'vue'
 import { useTxFormField } from '../../../../utils/form-field'
@@ -15,8 +16,9 @@ const props = withDefaults(defineProps<TxRadioGroupProps>(), {
   indicatorVariant: undefined,
   glass: false,
   blur: false,
-  stiffness: 110,
-  damping: 12,
+  updateOnSettled: undefined,
+  stiffness: undefined,
+  damping: undefined,
   blurAmount: 1,
   elastic: true,
 })
@@ -49,12 +51,10 @@ const useGlassIndicator = computed(() => type.value === 'button' && resolvedIndi
 const useBlurIndicator = computed(() => type.value === 'button' && resolvedIndicatorVariant.value === 'blur')
 
 const resolvedDirection = computed(() => {
-  if (type.value === 'button') {
+  if (type.value === 'button')
     return 'row'
-  }
-  if (type.value === 'standard') {
+  if (type.value === 'standard')
     return props.direction ?? 'row'
-  }
   return props.direction ?? 'column'
 })
 
@@ -65,6 +65,11 @@ const updateModelOnSettled = computed(() => {
 })
 
 const groupRef = ref<HTMLElement | null>(null)
+const glassSurfaceRef = ref<ComponentPublicInstance | HTMLElement | null>(null)
+const blurSurfaceRef = ref<HTMLElement | null>(null)
+const plainIndicatorRef = ref<HTMLElement | null>(null)
+const hitRef = ref<HTMLElement | null>(null)
+
 const { model, commitPendingModelValue } = useRadioGroupModel({
   props,
   updateModelOnSettled,
@@ -73,16 +78,19 @@ const { model, commitPendingModelValue } = useRadioGroupModel({
 
 const {
   indicatorVisible,
-  currentRect,
   isDragging,
-  motionPhase,
+  isDarkMode,
   motionActive,
+  glassBox,
+  glassActive,
+  blurActive,
+  glassHovered,
   outlineStyle,
-  glassWrapStyle,
-  glassInnerStyle,
+  glassCarrierStyle,
   glassRadius,
-  glassLook,
-  blurWrapStyle,
+  glassLensProps,
+  blurCarrierStyle,
+  blurSurfaceStyle,
   plainIndicatorStyle,
   hitStyle,
   onPointerDown,
@@ -91,6 +99,12 @@ const {
   props,
   groupRef,
   type,
+  useGlassIndicator,
+  useBlurIndicator,
+  glassSurfaceRef,
+  blurSurfaceRef,
+  plainIndicatorRef,
+  hitRef,
   disabled,
   readonly,
   modelValue: model,
@@ -148,56 +162,84 @@ provide('tx-radio-group', ctx)
       `tx-radio-group--${type}`,
       `tx-radio-group--dir-${resolvedDirection}`,
       `tx-radio-group--indicator-${resolvedIndicatorVariant}`,
-      { 'is-motion': motionActive },
+      { 'is-motion': motionActive, 'is-dragging': isDragging, 'is-dark': isDarkMode },
     ]"
     @keydown="onKeydown"
   >
-    <span v-if="type === 'button'" class="tx-radio-group__indicator-outline" :style="outlineStyle" aria-hidden="true" />
-
-    <TxGlassSurface
-      v-if="useGlassIndicator && indicatorVisible"
-      class="tx-radio-group__indicator-glass-wrap"
-      :class="{ 'is-active': motionActive, 'is-sink': motionPhase === 'sink', 'is-emerge': motionPhase === 'emerge' }"
-      :style="glassWrapStyle"
-      :width="currentRect.width || 1"
-      :height="currentRect.height || 1"
-      :border-radius="glassRadius"
-      :border-width="8"
-      :brightness="glassLook.brightness"
-      :opacity="glassLook.opacity"
-      :blur="2"
-      :displace="0.25"
-      :background-opacity="glassLook.backgroundOpacity"
-      :saturation="glassLook.saturation"
-      :distortion-scale="2"
-      :red-offset="0"
-      :green-offset="4"
-      :blue-offset="8"
-      aria-hidden="true"
-    >
-      <div class="tx-radio-group__indicator-glass-inner" :style="glassInnerStyle" />
-    </TxGlassSurface>
-
     <span
-      v-if="useBlurIndicator && indicatorVisible"
-      class="tx-radio-group__indicator-blur"
-      :class="{ 'is-active': motionActive }"
-      :style="blurWrapStyle"
+      v-if="type === 'button'"
+      class="tx-radio-group__indicator-outline"
+      :class="{ 'is-hidden': glassActive || blurActive }"
+      :style="outlineStyle"
       aria-hidden="true"
     />
 
+    <div
+      v-if="useGlassIndicator && indicatorVisible"
+      class="tx-radio-group__indicator-glass-carrier"
+      :class="{
+        'is-active': glassActive,
+        'is-hovered': glassHovered,
+        'is-dragging': isDragging,
+        'is-dark': isDarkMode,
+      }"
+      :style="glassCarrierStyle"
+      aria-hidden="true"
+    >
+      <TxGlassSurface
+        ref="glassSurfaceRef"
+        class="tx-radio-group__indicator-glass"
+        engine="lens"
+        :width="glassBox.width"
+        :height="glassBox.height"
+        :border-radius="glassRadius"
+        :bezel="glassLensProps.bezel"
+        :thickness="glassLensProps.thickness"
+        :ior="glassLensProps.ior"
+        :refraction="glassLensProps.refraction"
+        :zoom="glassLensProps.zoom"
+        :dispersion="glassLensProps.dispersion"
+        :rim-light="glassLensProps.rimLight"
+        :rim-saturation="glassLensProps.rimSaturation"
+        :saturation="glassLensProps.saturation"
+        :frost="glassLensProps.frost"
+        :background-opacity="0"
+      />
+    </div>
+
+    <div
+      v-if="useBlurIndicator && indicatorVisible"
+      class="tx-radio-group__indicator-blur-carrier"
+      :class="{
+        'is-active': blurActive,
+        'is-hovered': glassHovered,
+        'is-dragging': isDragging,
+        'is-dark': isDarkMode,
+      }"
+      :style="blurCarrierStyle"
+      aria-hidden="true"
+    >
+      <span
+        ref="blurSurfaceRef"
+        class="tx-radio-group__indicator-blur"
+        :style="blurSurfaceStyle"
+      />
+    </div>
+
     <span
       v-if="type === 'button' && indicatorVisible"
+      ref="plainIndicatorRef"
       class="tx-radio-group__indicator-plain"
-      :class="{ 'is-active': motionActive }"
+      :class="{ 'is-active': motionActive, 'is-hidden': glassActive || blurActive }"
       :style="plainIndicatorStyle"
       aria-hidden="true"
     />
 
     <span
       v-if="type === 'button' && indicatorVisible"
+      ref="hitRef"
       class="tx-radio-group__indicator-hit"
-      :class="{ 'is-dragging': isDragging }"
+      :class="{ 'is-dragging': isDragging, 'is-moving': motionActive, 'is-disabled': disabled || readonly }"
       :style="hitStyle"
       aria-hidden="true"
       @pointerdown="onPointerDown"
@@ -214,13 +256,19 @@ provide('tx-radio-group', ctx)
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  touch-action: none;
+
+  &.is-dragging {
+    user-select: none;
+    -webkit-user-select: none;
+  }
 
   &--button {
     flex-wrap: wrap;
     padding: 3px;
     gap: 6px;
     border-radius: 999px;
+    overflow: visible;
+    touch-action: pan-y;
     border: 1px solid color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 72%, transparent);
     background: color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 10%, transparent);
   }
@@ -258,60 +306,130 @@ provide('tx-radio-group', ctx)
   left: 0;
   top: 0;
   border-radius: 999px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.65), rgba(255, 255, 255, 0));
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.65), rgb(255 255 255 / 0));
   border: 1px solid color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 55%, transparent);
-  // box-shadow:
-  //   0 10px 18px rgba(15, 23, 42, 0.08),
-  //   inset 0 1px 0 rgba(255, 255, 255, 0.7);
   transition: opacity 40ms ease;
   pointer-events: none;
   z-index: 0;
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
 }
 
-.tx-radio-group__indicator-glass-wrap {
+.tx-radio-group--indicator-glass .tx-radio-group__indicator-outline {
+  transition: opacity 140ms ease-out;
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+.tx-radio-group--indicator-blur .tx-radio-group__indicator-outline {
+  transition: opacity 110ms ease-out 50ms;
+
+  &.is-hidden {
+    transition: opacity 65ms ease-out 0ms;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &,
+    &.is-hidden {
+      transition: none;
+    }
+  }
+}
+
+// Liquid Glass & Blur carriers: own track translate3d + GPU scale/stretch above labels,
+// while inner surface keeps a fixed layout box + useLiquidTouch translate/scale/--tx-glass-lift.
+.tx-radio-group__indicator-glass-carrier,
+.tx-radio-group__indicator-blur-carrier {
   position: absolute;
   left: 0;
   top: 0;
   pointer-events: none;
   z-index: 10;
-  border: 1px solid color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 80%, transparent);
-  will-change: transform, opacity;
-  transition: opacity 40ms ease, filter 40ms ease;
-  opacity: 0;
+  will-change: transform;
 }
 
-.tx-radio-group__indicator-glass-wrap.is-active {
-  opacity: 1;
-}
-
-.tx-radio-group__indicator-glass-inner {
+// Ultra-transparent crystal optical loupe driven continuously by --tx-glass-lift (0 at rest -> 1 on press/flight).
+// No white face glaze or frosted rest fill: underlying labels stay crystal-clear and refracted through the lens.
+.tx-radio-group__indicator-glass {
+  position: relative;
+  display: block;
   width: 100%;
   height: 100%;
-  border-radius: inherit;
-  transition: transform 120ms ease;
-  background:
-    radial-gradient(ellipse 80% 60% at 20% 15%, rgba(255, 255, 255, 0.65), rgba(255, 255, 255, 0) 55%),
-    radial-gradient(ellipse 50% 40% at 75% 80%, rgba(255, 255, 255, 0.25), rgba(255, 255, 255, 0) 50%),
-    linear-gradient(135deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0) 60%);
+  pointer-events: none;
+  transition: none;
+  opacity: clamp(0, var(--tx-glass-lift, 0) * 4.5, 1);
+  box-shadow:
+    calc(1.5px + 3px * var(--tx-glass-lift, 0))
+      calc(3px + 6px * var(--tx-glass-lift, 0))
+      calc(8px + 14px * var(--tx-glass-lift, 0))
+      rgb(0 0 0 / calc(0.07 + 0.09 * var(--tx-glass-lift, 0))),
+    inset 0 1px 0.5px rgb(255 255 255 / calc(0.32 + 0.22 * var(--tx-glass-lift, 0))),
+    inset 0 -0.5px 0.5px rgb(255 255 255 / calc(0.12 + 0.14 * var(--tx-glass-lift, 0))),
+    inset 0 0 0 0.5px rgb(0 0 0 / calc(0.06 + 0.05 * var(--tx-glass-lift, 0)));
+
+  // Safari / Firefox / iOS non-SVG fallback: stays crystal-clear rather than frosty/milky.
+  &:not(.is-refracting) {
+    background-color: rgb(255 255 255 / 0.04) !important;
+    -webkit-backdrop-filter: blur(1px) saturate(1.25) brightness(1.03);
+    backdrop-filter: blur(1px) saturate(1.25) brightness(1.03);
+  }
 }
 
+.tx-radio-group__indicator-glass-carrier.is-dark .tx-radio-group__indicator-glass {
+  box-shadow:
+    calc(1.5px + 3.5px * var(--tx-glass-lift, 0))
+      calc(3px + 7px * var(--tx-glass-lift, 0))
+      calc(9px + 15px * var(--tx-glass-lift, 0))
+      rgb(0 0 0 / calc(0.24 + 0.2 * var(--tx-glass-lift, 0))),
+    inset 0 1px 0.5px rgb(255 255 255 / calc(0.18 + 0.18 * var(--tx-glass-lift, 0))),
+    inset 0 -0.5px 0.5px rgb(255 255 255 / calc(0.06 + 0.1 * var(--tx-glass-lift, 0))),
+    inset 0 0 0 0.5px rgb(255 255 255 / calc(0.12 + 0.1 * var(--tx-glass-lift, 0)));
+
+  &:not(.is-refracting) {
+    background-color: rgb(255 255 255 / 0.05) !important;
+    -webkit-backdrop-filter: blur(1px) saturate(1.25) brightness(1.08);
+    backdrop-filter: blur(1px) saturate(1.25) brightness(1.08);
+  }
+}
+
+// Sheer frosted veil for blur variant: static 1px default backdrop-filter composited via one continuous --tx-glass-lift curve
+// (rest 0 -> hover ~0.35 faint mist while plain stays visible -> press/drag/slide 1.0 sheer frost with sharp legible text).
 .tx-radio-group__indicator-blur {
-  position: absolute;
-  left: 0;
-  top: 0;
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
   border-radius: 999px;
   overflow: hidden;
   pointer-events: none;
-  z-index: 10;
-  will-change: transform, opacity, backdrop-filter;
-  transition: opacity 40ms ease, box-shadow 40ms ease, backdrop-filter 55ms ease, -webkit-backdrop-filter 55ms ease;
+  opacity: clamp(0, var(--tx-glass-lift, 0) * 1.25, 1);
   background: color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 40%, transparent);
-  box-shadow: 1px 2px 8px rgba(0, 0, 0, 0.06);
+  -webkit-backdrop-filter: blur(var(--tx-radio-blur-radius, 1px)) saturate(1.2);
+  backdrop-filter: blur(var(--tx-radio-blur-radius, 1px)) saturate(1.2);
+  box-shadow:
+    calc(1.5px + 2.5px * var(--tx-glass-lift, 0))
+      calc(3px + 5px * var(--tx-glass-lift, 0))
+      calc(8px + 12px * var(--tx-glass-lift, 0))
+      rgb(0 0 0 / calc(0.05 + 0.09 * var(--tx-glass-lift, 0))),
+    inset 0 1px 0.5px rgb(255 255 255 / calc(0.28 + 0.26 * var(--tx-glass-lift, 0))),
+    inset 0 -0.5px 0.5px rgb(255 255 255 / calc(0.08 + 0.12 * var(--tx-glass-lift, 0))),
+    inset 0 0 0 0.5px rgb(0 0 0 / calc(0.04 + 0.06 * var(--tx-glass-lift, 0)));
 }
 
-.tx-radio-group__indicator-blur.is-active {
-  box-shadow: 2px 4px 12px rgba(0, 0, 0, 0.08);
+.tx-radio-group__indicator-blur-carrier.is-dark .tx-radio-group__indicator-blur {
+  background: rgb(255 255 255 / 0.05);
+  box-shadow:
+    calc(1.5px + 3px * var(--tx-glass-lift, 0))
+      calc(3px + 6px * var(--tx-glass-lift, 0))
+      calc(9px + 13px * var(--tx-glass-lift, 0))
+      rgb(0 0 0 / calc(0.24 + 0.18 * var(--tx-glass-lift, 0))),
+    inset 0 1px 0.5px rgb(255 255 255 / calc(0.2 + 0.18 * var(--tx-glass-lift, 0))),
+    inset 0 -0.5px 0.5px rgb(255 255 255 / calc(0.06 + 0.08 * var(--tx-glass-lift, 0))),
+    inset 0 0 0 0.5px rgb(255 255 255 / calc(0.14 + 0.1 * var(--tx-glass-lift, 0)));
 }
 
 .tx-radio-group__indicator-plain {
@@ -322,12 +440,42 @@ provide('tx-radio-group', ctx)
   pointer-events: none;
   z-index: 0;
   will-change: transform, opacity;
-  transition: opacity 40ms ease, box-shadow 40ms ease;
+  transition: opacity 40ms ease;
   background: color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 88%, transparent);
   border: 1px solid color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 50%, transparent);
   box-shadow:
-    1px 2px 8px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.17);
+    calc(1px + 1.5px * var(--tx-glass-lift, 0))
+      calc(2px + 3px * var(--tx-glass-lift, 0))
+      calc(8px + 6px * var(--tx-glass-lift, 0))
+      rgb(15 23 42 / calc(0.08 + 0.06 * var(--tx-glass-lift, 0))),
+    inset 0 1px 0 rgb(255 255 255 / 0.17);
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+.tx-radio-group--indicator-glass .tx-radio-group__indicator-plain {
+  transition: opacity 140ms ease-out;
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+.tx-radio-group--indicator-blur .tx-radio-group__indicator-plain {
+  transition: opacity 110ms ease-out 50ms;
+
+  &.is-hidden {
+    transition: opacity 65ms ease-out 0ms;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &,
+    &.is-hidden {
+      transition: none;
+    }
+  }
 }
 
 .tx-radio-group--indicator-outline .tx-radio-group__indicator-plain {
@@ -336,12 +484,6 @@ provide('tx-radio-group', ctx)
   box-shadow: none;
 }
 
-// .tx-radio-group__indicator-plain.is-active {
-//   box-shadow:
-//     0 10px 20px rgba(15, 23, 42, 0.12),
-//     inset 0 1px 0 rgba(255, 255, 255, 0.75);
-// }
-
 .tx-radio-group__indicator-hit {
   position: absolute;
   left: 0;
@@ -349,10 +491,25 @@ provide('tx-radio-group', ctx)
   border-radius: 999px;
   cursor: grab;
   z-index: 2;
+
+  @media (pointer: coarse) {
+    &::before {
+      content: '';
+      position: absolute;
+      inset: -6px -4px;
+      border-radius: inherit;
+    }
+  }
 }
 
-.tx-radio-group__indicator-hit.is-dragging {
+.tx-radio-group__indicator-hit.is-dragging,
+.tx-radio-group__indicator-hit.is-moving,
+.tx-radio-group__indicator-hit.is-disabled {
   pointer-events: none;
+}
+
+.tx-radio-group__indicator-hit.is-disabled {
+  cursor: default;
 }
 
 .tx-radio-group__indicator-hit:active {
@@ -366,12 +523,11 @@ provide('tx-radio-group', ctx)
   white-space: nowrap;
 }
 
-// High contrast: the indicator is opaque, and the blur and glass bodies that ride it while it
-// moves stay hidden. The outline variant has no fill to begin with.
+// High contrast: the indicator is opaque, and the blur and glass bodies stay hidden.
 .tx-radio-group {
   @include tx-when-high-contrast {
-    .tx-radio-group__indicator-glass-wrap,
-    .tx-radio-group__indicator-blur {
+    .tx-radio-group__indicator-glass-carrier,
+    .tx-radio-group__indicator-blur-carrier {
       display: none;
     }
   }
@@ -379,6 +535,7 @@ provide('tx-radio-group', ctx)
 
 .tx-radio-group:not(.tx-radio-group--indicator-outline) .tx-radio-group__indicator-plain {
   @include tx-when-high-contrast {
+    opacity: 1 !important;
     background: var(--tx-bg-color-overlay, #fff);
   }
 }

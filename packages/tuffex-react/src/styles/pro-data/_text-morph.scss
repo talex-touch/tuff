@@ -1,0 +1,52 @@
+[tx-morph-root] {
+  display: inline-block;
+  position: relative;
+  vertical-align: top;
+  will-change: width, height;
+  white-space: nowrap;
+  text-align: inherit;
+}
+
+[tx-morph-item]:not(br) {
+  display: inline-block;
+  position: relative;
+  will-change: opacity, transform;
+  white-space: pre;
+  transform: none;
+  opacity: 1;
+}
+
+[tx-morph-exiting] {
+  user-select: none;
+}
+
+[tx-morph-sr] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: pre;
+  user-select: none;
+}
+
+[tx-morph-slot] {
+  clip-path: inset(0 -100vw);
+}
+
+[tx-morph-slot] > span {
+  display: inline-block;
+  will-change: opacity, transform;
+}
+
+[tx-morph-root][tx-morph-debug] {
+  outline: 2px solid var(--tx-color-danger, #f56c6c);
+
+  [tx-morph-item] {
+    outline: 2px solid var(--tx-color-primary, #409eff);
+    outline-offset: -4px;
+  }
+}

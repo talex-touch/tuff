@@ -74,6 +74,7 @@ const { pressed } = useLiquidTouch(card, { lean: 0.15, pressGrow: 0.08 })
 - Use it on surfaces meant to be touched, such as cards, buttons, chips, and tiles; leave still panels alone.
 - The surface moves a few pixels and grows a few percent, so leave room around it. A parent with `overflow: hidden` crops it.
 - Keep `maxLean` and `maxStretch` small on surfaces that hold text: the content deforms with the surface.
+- Text selection is disabled on the surface by default so pressing or sweeping does not accidentally highlight labels; pass `selectable` when the content needs to be copied.
 - A finger that starts to scroll the page lets go of the surface. For a surface the finger should slide on, such as a handle or a pad, set `touch-action: none` (or `pan-x` / `pan-y`) on it.
 - A touch screen has no hover, so a finger only presses: the surface lifts when the finger goes down and settles when it lifts or the page starts to scroll.
 - It writes the `translate` and `scale` properties while it is engaged, so a `transform` of your own is left alone, but your own `translate` or `scale` is overridden until the surface is at rest.
@@ -87,6 +88,7 @@ const { pressed } = useLiquidTouch(card, { lean: 0.15, pressGrow: 0.08 })
 |------|------|---------|-------------|
 | `surface` | `'base' \| 'glass' \| Component` | `'base'` | What the effect is laid on: `TxBaseSurface`, `TxGlassSurface`, or a component of your own whose root is the surface. |
 | `disabled` | `boolean` | `false` | Turns the effect off; a held surface lets go and springs back. |
+| `selectable` | `boolean` | `false` | Allows text selection inside the surface. Disabled by default so pressing or sweeping across it does not accidentally highlight text. |
 | `lean` | `number` | `0.1` | How far it leans toward the pointer, as a share of half its size, with the pointer at its edge. |
 | `maxLean` | `number` | `12` | The most it leans, px. |
 | `hoverLift` | `number` | `0.3` | Lift under a hovering mouse or pen, 0 to 1; a press or a finger lifts it fully (1). |

@@ -1,5 +1,10 @@
+import { AI_AGENT_REACT_MANIFEST } from './components/ai-agent/manifest'
+import { AI_UI_REACT_MANIFEST } from './components/ai-ui/manifest'
 import { BASE_A_REACT_MANIFEST } from './components/base-a/manifest'
 import { BASE_B_REACT_MANIFEST } from './components/base-b/manifest'
+import { PRO_DATA_REACT_MANIFEST } from './components/pro-data/manifest'
+import { PRO_FX_REACT_MANIFEST } from './components/pro-fx/manifest'
+import { PRO_MOTION_REACT_MANIFEST } from './components/pro-motion/manifest'
 import { PRO_REACT_MANIFEST } from './components/pro/manifest'
 
 export type ReactComponentTier = 'A' | 'B' | 'C' | 'D'
@@ -14,8 +19,8 @@ export interface ReactComponentManifestEntry {
 }
 
 /**
- * Locked 117-module manifest (99/99 Basics Suite + `stream-text` + 17 Pro Suite native ports) for `@talex-touch/tuffex-react`.
- * Matches `tuffex-core/compat`, `tuffex-wc`, and `apps/nexus`.
+ * Complete 200-module manifest (99/99 Basics Suite + 64/64 Pro Suite + 37/37 AI Suite)
+ * for `@talex-touch/tuffex-react`. Matches `tuffex-core/compat`, `tuffex-wc`, and `apps/tuffex-docs`.
  */
 export const REACT_COMPONENTS_MANIFEST: Readonly<Record<string, ReactComponentManifestEntry>> = {
   // Tier A (18)
@@ -254,8 +259,15 @@ export const REACT_COMPONENTS_MANIFEST: Readonly<Record<string, ReactComponentMa
   // Pack B Basics Suite (33)
   ...BASE_B_REACT_MANIFEST,
 
-  // Pro Suite native ports (17)
+  // Pro Suite native ports (17 + 15 + 18 + 14 = 64)
   ...PRO_REACT_MANIFEST,
+  ...PRO_FX_REACT_MANIFEST,
+  ...PRO_MOTION_REACT_MANIFEST,
+  ...PRO_DATA_REACT_MANIFEST,
+
+  // AI Suite native ports (stream-text + 22 + 14 = 37)
+  ...AI_UI_REACT_MANIFEST,
+  ...AI_AGENT_REACT_MANIFEST,
 }
 
 export const REACT_COMPONENT_IDS: readonly string[] = Object.keys(REACT_COMPONENTS_MANIFEST)

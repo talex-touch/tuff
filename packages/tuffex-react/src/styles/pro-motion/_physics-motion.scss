@@ -1,0 +1,84 @@
+.tx-physics-motion {
+  --tx-physics-size: 160px;
+  --tx-physics-scale: 1;
+  margin: 0;
+  display: inline-grid;
+  justify-items: center;
+  color: var(--tx-text-color-regular, #606266);
+  font-size: 13px;
+
+  &--xs {
+    --tx-physics-size: 96px;
+    --tx-physics-scale: 0.6;
+  }
+
+  &--sm {
+    --tx-physics-size: 128px;
+    --tx-physics-scale: 0.8;
+  }
+
+  &--lg {
+    --tx-physics-size: 192px;
+    --tx-physics-scale: 1.2;
+  }
+
+  &__stage {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: var(--tx-physics-size);
+    height: var(--tx-physics-size);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  button.tx-physics-motion__stage {
+    cursor: pointer;
+  }
+
+  button.tx-physics-motion__stage:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  button.tx-physics-motion__stage:focus-visible {
+    outline: 2px solid var(--tx-color-primary, #409eff);
+    outline-offset: 2px;
+  }
+
+  &.is-draggable &__stage {
+    cursor: grab;
+    touch-action: pan-y;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  &.is-dragging &__stage {
+    cursor: grabbing;
+  }
+
+  &__canvas {
+    position: absolute;
+    width: 160px;
+    height: 160px;
+    scale: var(--tx-physics-scale);
+    pointer-events: none;
+  }
+
+  &__caption {
+    max-width: 28ch;
+    line-height: 1.5;
+    text-align: center;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &__canvas {
+      transition: none;
+    }
+  }
+}

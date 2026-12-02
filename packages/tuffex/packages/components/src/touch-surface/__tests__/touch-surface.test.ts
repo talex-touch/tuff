@@ -1,7 +1,22 @@
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
+import * as sass from 'sass'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, markRaw, nextTick } from 'vue'
 import { TouchSurface, TxTouchSurface, useLiquidTouch } from '../index'
+
+const touchSurfaceSfc = resolve(dirname(fileURLToPath(import.meta.url)), '../src/TxTouchSurface.vue')
+
+function compiledTouchSurfaceCss(): string {
+  const source = readFileSync(touchSurfaceSfc, 'utf8')
+  const blocks = [...source.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(match => match[1] ?? '')
+  expect(blocks.length).toBeGreaterThan(0)
+  return blocks
+    .map(block => sass.compileString(block, { url: pathToFileURL(touchSurfaceSfc), syntax: 'scss' }).css)
+    .join('\n')
+}
 
 const FRAME_MS = 1000 / 60
 
@@ -216,5 +231,40 @@ describe('txTouchSurface', () => {
     wrapper.unmount()
     expect(root.style.getPropertyValue('scale')).toBe('')
     expect(queue.size).toBe(0)
+  })
+
+  it('disallows text selection by default and opts back in via selectable', async () => {
+    const css = compiledTouchSurfaceCss()
+    expect(css).toMatch(/\.tx-touch-surface\s*\{[^}]*user-select:\s*none;[^}]*-webkit-user-select:\s*none;/)
+    expect(css).toMatch(/\.tx-touch-surface\.is-selectable\s*\{[^}]*user-select:\s*auto;[^}]*-webkit-user-select:\s*auto;/)
+
+    const styleEl = document.createElement('style')
+    styleEl.textContent = css
+    document.head.appendChild(styleEl)
+
+    try {
+      const wrapper = mount(TxTouchSurface, {
+        attachTo: document.body,
+        slots: { default: '<span class="label">Touch me</span>' },
+      })
+      const root = wrapper.element as HTMLElement
+
+      expect(root.classList.contains('tx-touch-surface')).toBe(true)
+      expect(root.classList.contains('is-selectable')).toBe(false)
+      expect(root.hasAttribute('selectable')).toBe(false)
+      expect(getComputedStyle(root).userSelect).toBe('none')
+
+      await wrapper.setProps({ selectable: true })
+      expect(root.classList.contains('is-selectable')).toBe(true)
+      expect(root.hasAttribute('selectable')).toBe(false)
+      expect(getComputedStyle(root).userSelect).toBe('auto')
+
+      await wrapper.setProps({ selectable: false })
+      expect(root.classList.contains('is-selectable')).toBe(false)
+      expect(getComputedStyle(root).userSelect).toBe('none')
+    }
+    finally {
+      styleEl.remove()
+    }
   })
 })

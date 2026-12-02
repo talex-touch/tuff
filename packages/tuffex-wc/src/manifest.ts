@@ -1,6 +1,10 @@
+import type { TuffexAiElementTagName, WcAiComponentId } from './manifest-ai'
 import type { TuffexProElementTagName, WcProComponentId } from './manifest-pro'
+import { WC_AI_ELEMENT_TAGS, WC_AI_ELEMENTS_MANIFEST } from './manifest-ai'
 import { WC_PRO_ELEMENT_TAGS, WC_PRO_ELEMENTS_MANIFEST } from './manifest-pro'
 
+export { WC_AI_ELEMENT_TAGS, WC_AI_ELEMENTS_MANIFEST } from './manifest-ai'
+export type { TuffexAiElementTagName, WcAiComponentId } from './manifest-ai'
 export { WC_PRO_ELEMENT_TAGS, WC_PRO_ELEMENTS_MANIFEST } from './manifest-pro'
 export type { TuffexProElementTagName, WcProComponentId } from './manifest-pro'
 
@@ -240,10 +244,10 @@ export type TuffexBaseElementTagName
     | 'tx-image-preview'
     | 'tx-icon-picker'
 
-/** Every module with a Web Component: the 100 Basics modules and the 63 Pro modules. */
-export type WcComponentId = WcBaseComponentId | WcProComponentId
+/** Every module with a Web Component: 100 Basics (+stream-text), 64 Pro, and 36 AI modules (200 total). */
+export type WcComponentId = WcBaseComponentId | WcProComponentId | WcAiComponentId
 
-export type TuffexElementTagName = TuffexBaseElementTagName | TuffexProElementTagName
+export type TuffexElementTagName = TuffexBaseElementTagName | TuffexProElementTagName | TuffexAiElementTagName
 
 export interface WcElementManifestEntry {
   id: WcComponentId
@@ -1508,6 +1512,7 @@ const WC_BASE_ELEMENTS_MANIFEST: Record<WcBaseComponentId, WcElementManifestEntr
 export const WC_ELEMENTS_MANIFEST: Record<WcComponentId, WcElementManifestEntry> = {
   ...WC_BASE_ELEMENTS_MANIFEST,
   ...WC_PRO_ELEMENTS_MANIFEST,
+  ...WC_AI_ELEMENTS_MANIFEST,
 }
 
 export const WC_READY_COMPONENT_IDS: readonly WcComponentId[] = Object.keys(
@@ -1648,4 +1653,5 @@ const WC_BASE_ELEMENT_TAGS: readonly TuffexBaseElementTagName[] = [
 export const WC_ELEMENT_TAGS: readonly TuffexElementTagName[] = [
   ...WC_BASE_ELEMENT_TAGS,
   ...WC_PRO_ELEMENT_TAGS,
+  ...WC_AI_ELEMENT_TAGS,
 ]

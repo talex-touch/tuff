@@ -10,6 +10,23 @@
 
 - **KeepAlive 重新激活后停住不动（`TxPixelField` / `TxVoiceRing`）**：停用时停掉的绘制循环、观察器与指针监听，在重新激活时都会恢复。`TxPixelField` 若在停用期间 props 或图片有变化，会先重建点阵再播放；`TxVoiceRing` 会重新取得停用时释放的 `stream` 分析器。
 
+## [0.9.12] - 2026-12-02
+
+### 📦 组件变动 (Components)
+
+- **更新组件**: `radio`, `segmented-slider`, `slider`, `tag-input`, `touch-surface`
+
+### ✨ 组件增强
+
+- **Liquid Glass 滑块与分段滑块动效升级（`TxSlider` / `TxSegmentedSlider`）**：`TxSlider` 默认 `thumbVariant` 调整为 `glass`，在悬停、按压、拖拽与弹簧归位期间通过 `TxGlassSurface engine="lens"` 展开放大透镜液态玻璃滑块；`TxSegmentedSlider` 引入连续拖拽、弹簧吸附与透镜滑块动效（`use-segmented-slider-motion`）。
+- **单选组液态玻璃指示器调优（`TxRadioGroup`）**：细化 `glass` / `blur` 指示器弹簧刚度与阻尼参数，提升选项切换时的流畅度与回弹质感。
+- **跨框架 200/200 对齐发布**：同步推出 `@talex-touch/tuffex-core@0.3.0`、`@talex-touch/tuffex-react@0.3.0` 与 `@talex-touch/tuffex-wc@0.3.0`，达成 Vue / React / Web Components 全量 200/200 模块覆盖。
+
+### 🐛 组件修复
+
+- **标签输入内边距与同心圆角对齐（`TxTagInput`）**：有标签态下收敛为 `4px` 内切间距、`24px` 标签高度与 `8px` 圆角（`12 - 4 = 8`），与 `TxSelect` 多选标签几何一致。
+- **触控表面默认禁用文本选中（`TxTouchSurface`）**：新增 `selectable` 属性（默认 `false`），防止按压或拖拽掠过表面时误选中内部文字，并在 React 与 Web Components 封装间保持默认行为一致。
+
 ## [0.9.11] - 2026-12-01
 
 ### 📦 组件变动 (Components)

@@ -13,11 +13,14 @@ import type {
 } from '~/modules/conversation/workspace-activity'
 import type { HomeModelLimits } from '~/modules/conversation/workspace-panel'
 import type { WorkspaceFileAiActionPayload } from '~/components/preview/workspace-file-tree'
+import type { TdsCanvasDeferredNotesReadyPayload } from '~/components/tds-canvas/types'
 import type {
   SidePanelRecentItem,
   SidePanelTab,
   SidePanelWorkspaceKind
 } from './composables/useHomeSidePanel'
+import type { SendTurnReviewCommentsPayload } from './preview/git-turn-review'
+import type { BrowserPageCapturePayload } from './preview/HomeSideBrowserPane.vue'
 import { TxDropdownItem, TxDropdownMenu } from '@talex-touch/tuffex/dropdown-menu'
 import { TxPopover } from '@talex-touch/tuffex/popover'
 import { isElectronRenderer } from '@talex-touch/utils/env'
@@ -107,6 +110,8 @@ const emit = defineEmits<{
   (event: 'remove-recent', id: string): void
   (event: 'clear-recents'): void
   (event: 'ai-action', payload: WorkspaceFileAiActionPayload): void
+  (event: 'capture-page', payload: BrowserPageCapturePayload): void
+  (event: 'deferred-notes-ready', payload: TdsCanvasDeferredNotesReadyPayload): void
 }>()
 
 const { t } = useI18n()
@@ -195,7 +200,7 @@ watch(
   (id) => {
     if (!id) return
     void nextTick(() => {
-      sideTabElements.get(id)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      sideTabElements.get(id)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
       syncTabStripScrollEdges()
     })
   }
@@ -261,6 +266,21 @@ function revealDirInTree(dirPath: string): void {
   fileTreeRevealDir.value = dirPath
   fileTreeRevealNonce.value += 1
   emit('open-tool', 'files')
+}
+
+function forwardReviewComments(payload: SendTurnReviewCommentsPayload): void {
+  emit('ai-action', {
+    mode: 'send',
+    actionKind: 'comment',
+    filePath: payload.filePath,
+    displayPath: payload.displayPath,
+    selectedText: payload.comments
+      .map((item) => item.snippet)
+      .filter(Boolean)
+      .join('\n\n'),
+    prompt: payload.prompt,
+    settle: payload.settle
+  })
 }
 
 function onTabBarWheel(event: WheelEvent): void {
@@ -780,6 +800,7 @@ function onTabBarWheel(event: WheelEvent): void {
           @close="review.close"
           @rollback="review.rollback"
           @reload="review.reload"
+          @send-review-comments="forwardReviewComments"
         />
       </div>
 
@@ -842,6 +863,7 @@ function onTabBarWheel(event: WheelEvent): void {
         :active="panelActive && activeTab?.kind === 'git'"
         @open-file="emit('open-file', $event)"
         @open-web="emit('open-web', $event)"
+        @send-review-comments="forwardReviewComments"
       />
 
       <!-- Persistent side-canvas host while any canvas tab exists (preserves pan/zoom, notes & history) -->
@@ -853,7 +875,9 @@ function onTabBarWheel(event: WheelEvent): void {
         :workspace-root="workspaceRoot"
         :active="panelActive && activeTab?.kind === 'canvas'"
         :ai-actions-enabled="true"
+        :agent-busy="aiStreaming"
         @ai-action="emit('ai-action', $event)"
+        @deferred-notes-ready="emit('deferred-notes-ready', $event)"
       />
 
       <!-- Persistent side-terminal host while any terminal tab exists -->
@@ -873,6 +897,7 @@ function onTabBarWheel(event: WheelEvent): void {
         @meta-change="activeWebTab && emit('update-web-tab', activeWebTab.id, $event)"
         @open-in-browser="emit('open-web-in-browser', $event)"
         @open-external="emit('open-web-external', $event)"
+        @capture-page="emit('capture-page', $event)"
       />
     </div>
   </aside>

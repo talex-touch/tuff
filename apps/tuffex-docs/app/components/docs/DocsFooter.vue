@@ -11,7 +11,6 @@ const year = new Date().getFullYear()
 <template>
   <!-- R4: Pure CSS Footer — ZERO WebGL2 / TouchAurora / ogl / backdrop-filter over canvas! -->
   <footer class="docs-footer">
-    <div class="docs-footer__aurora" aria-hidden="true" />
     <div class="docs-footer__inner">
       <div class="docs-footer__brand">
         <div class="docs-footer__brand-row">
@@ -91,16 +90,6 @@ const year = new Date().getFullYear()
   border-top: 1px solid var(--docs-border-light, #ebeef5);
   background: var(--docs-surface, #ffffff);
   color: var(--docs-ink, #1f2328);
-}
-
-/* R4: Pure static radial-gradient wash — zero GPU shaders, zero RAF ticks */
-.docs-footer__aurora {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(ellipse 65% 55% at 15% 110%, color-mix(in srgb, var(--tx-color-primary, #409eff) 9%, transparent), transparent 68%),
-    radial-gradient(ellipse 55% 50% at 85% 105%, rgba(139, 92, 246, 0.07), transparent 66%);
 }
 
 .docs-footer__inner {

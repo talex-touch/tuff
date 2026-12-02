@@ -760,6 +760,7 @@ const touchSurfaceBundle = createTxCustomElement({
   props: {
     surface: 'string-or-json',
     disabled: 'boolean',
+    selectable: 'boolean',
     lean: 'number',
     maxLean: 'number',
     hoverLift: 'number',

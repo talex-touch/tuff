@@ -13,11 +13,23 @@ verified: false
 
 | 项目 | 值 |
 |------|----|
-| 源码版本 | **0.9.11** |
-| 发布版本 | **0.9.11**（最近一次 npm 发布） |
+| 源码版本 | **0.9.12** |
+| 发布版本 | **0.9.12**（最近一次 npm 发布） |
 | 组件模块 | **200**：基础 99 · 进阶 64 · AI 37 |
 
 ## 版本更新历程
+
+### 0.9.12 版本（2026-12-02）
+
+升级 `TxRadioGroup` / `TxSlider` / `TxSegmentedSlider` 液态玻璃动效，修复 `TxTagInput` 内切间距与 `TxTouchSurface` 默认文本选中行为，并同步发布 `@talex-touch/tuffex-core` / `tuffex-react` / `tuffex-wc` `0.3.0` 达成 Vue / React / Web Components 200/200 模块全量对齐。
+
+- **新增组件**：无
+- **主要更新组件**：radio、segmented-slider、slider、tag-input、touch-surface
+- **关键特性与修复**：
+  - **Liquid Glass 滑块动效（`TxSlider` / `TxSegmentedSlider` / `TxRadioGroup`）**：`TxSlider` 默认 `thumbVariant="glass"` 并在交互期间展开 `TxGlassSurface engine="lens"` 透镜液滴；`TxSegmentedSlider` 新增连续拖拽弹簧吸附；`TxRadioGroup` 优化 `glass` / `blur` 指示器弹簧参数。
+  - **标签输入内边距对齐（`TxTagInput`）**：有标签态统一为 `4px` 内切间距、`24px` 标签高度与 `8px` 同心圆角，与 `TxSelect` 多选标签保持一致。
+  - **触控表面不可选默认值（`TxTouchSurface`）**：新增 `selectable` 属性（默认 `false`），防止按压或滑动时误选中文本，并在 Vue / React / WC 保持一致。
+  - **跨框架 200/200 对齐**：`@talex-touch/tuffex-core@0.3.0`、`@talex-touch/tuffex-react@0.3.0` 与 `@talex-touch/tuffex-wc@0.3.0` 同步发布，完成全量 200 组件三端覆盖。
 
 ### 0.9.11 版本（2026-12-01）
 

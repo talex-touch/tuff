@@ -1,7 +1,7 @@
 {
   "name": "@talex-touch/tuffex-wc",
   "type": "module",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "TuffEx Web Components powered by Vue 3.5 defineCustomElement with Light DOM theming and optional Shadow DOM support.",
   "author": "TalexDreamSoul <TalexDreamSoul@gmail.com>",
   "license": "(MIT AND Apache-2.0 AND ISC)",
@@ -79,6 +79,7 @@
     "@codemirror/view": "^6.43.6",
     "@floating-ui/vue": "catalog:",
     "@lezer/highlight": "^1.2.3",
+    "@shikijs/engine-javascript": "^4.4.2",
     "@talex-touch/tuffex": "workspace:^",
     "@talex-touch/tuffex-core": "workspace:^",
     "@talex-touch/utils": "workspace:^",
@@ -93,6 +94,8 @@
     "dompurify": "^3.4.17",
     "gsap": "catalog:",
     "marked": "catalog:",
+    "mermaid": "catalog:",
+    "shiki": "^4.4.2",
     "yaml": "^2.9.0"
   },
   "devDependencies": {

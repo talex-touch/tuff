@@ -235,6 +235,123 @@ export interface WorkspaceGitMutationResult {
   status?: WorkspaceGitStatusResult
 }
 
+export interface WorkspaceGitTurnSnapshotFileEntry {
+  /** Repository-relative POSIX path. */
+  path: string
+  /** Whether the file is tracked in the Git index. */
+  tracked: boolean
+  /** Whether the file existed on disk at capture time. */
+  exists: boolean
+  status: WorkspaceGitFileStatus
+  staged: boolean
+  unstaged: boolean
+  untracked: boolean
+  /** Lowercase SHA-256 hex digest of worktree bytes when readable and within bounds. */
+  contentHash?: string
+  /** Size in bytes when a regular file existed. */
+  size?: number
+  /** True when NUL bytes were detected in the leading sniff window. */
+  binary?: boolean
+  /** True when the file exceeded the snapshot byte budget. */
+  oversized?: boolean
+  /** True when Main retained exact pre-turn bytes for non-destructive restore. */
+  hasBaselineContent: boolean
+}
+
+export interface WorkspaceGitTurnSnapshotSummary {
+  id: string
+  repoRoot: string
+  branch: string
+  headOid?: string
+  capturedAt: number
+  /** Dirty or untracked files present at snapshot capture time. */
+  files: WorkspaceGitTurnSnapshotFileEntry[]
+}
+
+export interface WorkspaceGitTurnSnapshotCaptureRequest extends WorkspaceGitTarget {
+  /** Optional caller correlation id (e.g. active turn id). */
+  turnId?: string
+}
+
+export interface WorkspaceGitTurnSnapshotCaptureResult {
+  ok: boolean
+  snapshot?: WorkspaceGitTurnSnapshotSummary
+  error?: string
+}
+
+export type WorkspaceGitTurnRevertStrategy =
+  | 'restore-baseline'
+  | 'git-checkout'
+  | 'remove-untracked'
+  | 'unavailable'
+
+export interface WorkspaceGitTurnDiffFileEntry {
+  path: string
+  oldPath?: string
+  status: WorkspaceGitFileStatus
+  staged: boolean
+  unstaged: boolean
+  untracked: boolean
+  conflicted: boolean
+  /** True when changed relative to the baseline snapshot (or always true in live fallback mode). */
+  changedInTurn: boolean
+  /** True when currently untracked and absent from the turn baseline. */
+  introducedUntracked: boolean
+  /** True when Main retained pre-turn bytes so revert restores pre-turn content non-destructively. */
+  hasBaselineContent: boolean
+  /** Current content SHA-256 hex digest when readable. */
+  currentHash?: string
+  /** Baseline content SHA-256 hex digest when captured. */
+  baselineHash?: string
+  revertStrategy: WorkspaceGitTurnRevertStrategy
+}
+
+export interface WorkspaceGitTurnDiffRequest extends WorkspaceGitTarget {
+  /** Optional baseline snapshot id. When omitted or evicted, gracefully falls back to live git status. */
+  snapshotId?: string
+}
+
+export interface WorkspaceGitTurnDiffResult {
+  ok: boolean
+  /** True when compared against a retained baseline snapshot; false in live git-status fallback mode. */
+  hasBaseline: boolean
+  snapshotId?: string
+  capturedAt?: number
+  files: WorkspaceGitTurnDiffFileEntry[]
+  status?: WorkspaceGitStatusResult
+  error?: string
+}
+
+export type WorkspaceGitTurnRevertErrorCode =
+  | 'GIT_NOT_REPO'
+  | 'GIT_PATH_INVALID'
+  | 'GIT_PATH_OUTSIDE_REPO'
+  | 'GIT_SYMLINK_OUTSIDE_REPO'
+  | 'GIT_UNTRACKED_DIR_REFUSED'
+  | 'GIT_CONFIRM_DELETE_UNTRACKED_REQUIRED'
+  | 'GIT_REVERT_FAILED'
+
+export interface WorkspaceGitTurnRevertRequest extends WorkspaceGitTarget {
+  /** Repository-relative POSIX path to revert. */
+  path: string
+  /** Optional turn baseline snapshot id for non-destructive pre-turn restore. */
+  snapshotId?: string
+  /** Explicit confirmation guard required before removing an untracked file introduced in the turn. */
+  confirmDeleteUntracked?: boolean
+  /** When true for a tracked staged file without baseline bytes, restores from HEAD as well as worktree. */
+  restoreStaged?: boolean
+}
+
+export interface WorkspaceGitTurnRevertResult {
+  ok: boolean
+  path: string
+  mode?: 'restored-baseline' | 'git-checkout' | 'removed-untracked'
+  summary?: string
+  error?: string
+  code?: WorkspaceGitTurnRevertErrorCode
+  status?: WorkspaceGitStatusResult
+}
+
 export const WorkspaceGitEvents = {
   status: defineEvent('workspace-git')
     .module('api')
@@ -307,7 +424,19 @@ export const WorkspaceGitEvents = {
   push: defineEvent('workspace-git')
     .module('api')
     .event('push')
-    .define<WorkspaceGitPushRequest, WorkspaceGitMutationResult>()
+    .define<WorkspaceGitPushRequest, WorkspaceGitMutationResult>(),
+  captureTurnSnapshot: defineEvent('workspace-git')
+    .module('api')
+    .event('turn-snapshot-capture')
+    .define<WorkspaceGitTurnSnapshotCaptureRequest, WorkspaceGitTurnSnapshotCaptureResult>(),
+  diffTurnSnapshot: defineEvent('workspace-git')
+    .module('api')
+    .event('turn-snapshot-diff')
+    .define<WorkspaceGitTurnDiffRequest, WorkspaceGitTurnDiffResult>(),
+  revertTurnFile: defineEvent('workspace-git')
+    .module('api')
+    .event('turn-file-revert')
+    .define<WorkspaceGitTurnRevertRequest, WorkspaceGitTurnRevertResult>()
 }
 
 export interface WorkspaceGitSdk {
@@ -329,6 +458,11 @@ export interface WorkspaceGitSdk {
   fetch: (request: WorkspaceGitFetchRequest) => Promise<WorkspaceGitMutationResult>
   pull: (target: WorkspaceGitTarget) => Promise<WorkspaceGitMutationResult>
   push: (request: WorkspaceGitPushRequest) => Promise<WorkspaceGitMutationResult>
+  captureTurnSnapshot: (
+    request: WorkspaceGitTurnSnapshotCaptureRequest
+  ) => Promise<WorkspaceGitTurnSnapshotCaptureResult>
+  diffTurnSnapshot: (request: WorkspaceGitTurnDiffRequest) => Promise<WorkspaceGitTurnDiffResult>
+  revertTurnFile: (request: WorkspaceGitTurnRevertRequest) => Promise<WorkspaceGitTurnRevertResult>
 }
 
 export function createWorkspaceGitSdk(transport: ITuffTransport): WorkspaceGitSdk {
@@ -350,6 +484,10 @@ export function createWorkspaceGitSdk(transport: ITuffTransport): WorkspaceGitSd
     removeRemote: (request) => transport.send(WorkspaceGitEvents.removeRemote, request),
     fetch: (request) => transport.send(WorkspaceGitEvents.fetch, request),
     pull: (target) => transport.send(WorkspaceGitEvents.pull, target),
-    push: (request) => transport.send(WorkspaceGitEvents.push, request)
+    push: (request) => transport.send(WorkspaceGitEvents.push, request),
+    captureTurnSnapshot: (request) =>
+      transport.send(WorkspaceGitEvents.captureTurnSnapshot, request),
+    diffTurnSnapshot: (request) => transport.send(WorkspaceGitEvents.diffTurnSnapshot, request),
+    revertTurnFile: (request) => transport.send(WorkspaceGitEvents.revertTurnFile, request)
   }
 }

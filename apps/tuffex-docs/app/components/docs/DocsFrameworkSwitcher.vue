@@ -13,11 +13,13 @@ const props = withDefaults(defineProps<{
   componentSlug?: string | null
   showStatusDots?: boolean
   block?: boolean
+  iconOnly?: boolean
 }>(), {
   size: 'md',
   componentSlug: null,
   showStatusDots: false,
   block: false,
+  iconOnly: false,
 })
 
 const { t } = useI18n()
@@ -58,7 +60,10 @@ function cycleFramework(delta: -1 | 1) {
     class="docs-fw-switcher not-prose"
     :class="[
       `docs-fw-switcher--${props.size}`,
-      { 'docs-fw-switcher--block': props.block },
+      {
+        'docs-fw-switcher--block': props.block,
+        'docs-fw-switcher--icon-only': props.iconOnly,
+      },
     ]"
     role="tablist"
     :aria-label="t('docs.framework.switcherLabel', 'Framework')"
@@ -74,6 +79,7 @@ function cycleFramework(delta: -1 | 1) {
       class="docs-fw-switcher__tab"
       :class="{ 'is-active': framework === item.id }"
       :aria-selected="framework === item.id"
+      :aria-label="item.fullLabel"
       :tabindex="framework === item.id ? 0 : -1"
       :title="item.fullLabel"
       @click="setFramework(item.id)"
@@ -115,6 +121,8 @@ function cycleFramework(delta: -1 | 1) {
 .docs-fw-switcher--block {
   display: grid;
   width: 100%;
+  container-type: inline-size;
+  container-name: docs-fw-switcher-block;
 }
 
 .docs-fw-switcher--sm {
@@ -189,6 +197,11 @@ function cycleFramework(delta: -1 | 1) {
   color: var(--fw-ink-active);
 }
 
+.docs-fw-switcher__tab:focus-visible {
+  outline: 2px solid var(--tx-color-primary, #409eff);
+  outline-offset: -1px;
+}
+
 .docs-fw-switcher__tab.is-active {
   color: var(--fw-ink-active);
   font-weight: 600;
@@ -201,6 +214,120 @@ function cycleFramework(delta: -1 | 1) {
 
 .docs-fw-switcher--sm .docs-fw-switcher__icon {
   font-size: 12px;
+}
+
+.docs-fw-switcher--icon-only .docs-fw-switcher__label {
+  display: none;
+}
+
+.docs-fw-switcher--icon-only .docs-fw-switcher__tab {
+  gap: 0;
+  min-width: 32px;
+  padding: 0 7px;
+}
+
+.docs-fw-switcher--sm.docs-fw-switcher--icon-only .docs-fw-switcher__tab {
+  min-width: 28px;
+  padding: 0 6px;
+}
+
+.docs-fw-switcher--icon-only .docs-fw-switcher__icon {
+  font-size: 14px;
+}
+
+.docs-fw-switcher--sm.docs-fw-switcher--icon-only .docs-fw-switcher__icon {
+  font-size: 13px;
+}
+
+.docs-fw-switcher--icon-only .docs-fw-switcher__tab:not(.is-active) .docs-fw-switcher__icon {
+  opacity: 0.72;
+}
+
+.docs-fw-switcher--icon-only .docs-fw-switcher__tab:hover .docs-fw-switcher__icon,
+.docs-fw-switcher--icon-only .docs-fw-switcher__tab.is-active .docs-fw-switcher__icon {
+  opacity: 1;
+}
+
+.docs-fw-switcher--icon-only .docs-fw-switcher__dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 4px;
+  height: 4px;
+}
+
+@container docs-gallery-fw (max-width: 540px) {
+  .docs-fw-switcher .docs-fw-switcher__label {
+    display: none;
+  }
+
+  .docs-fw-switcher .docs-fw-switcher__tab {
+    gap: 0;
+    min-width: 32px;
+    padding: 0 7px;
+  }
+
+  .docs-fw-switcher.docs-fw-switcher--sm .docs-fw-switcher__tab {
+    min-width: 28px;
+    padding: 0 6px;
+  }
+
+  .docs-fw-switcher .docs-fw-switcher__icon {
+    font-size: 14px;
+  }
+
+  .docs-fw-switcher.docs-fw-switcher--sm .docs-fw-switcher__icon {
+    font-size: 13px;
+  }
+
+  .docs-fw-switcher .docs-fw-switcher__tab:not(.is-active) .docs-fw-switcher__icon {
+    opacity: 0.72;
+  }
+
+  .docs-fw-switcher .docs-fw-switcher__tab:hover .docs-fw-switcher__icon,
+  .docs-fw-switcher .docs-fw-switcher__tab.is-active .docs-fw-switcher__icon {
+    opacity: 1;
+  }
+
+  .docs-fw-switcher .docs-fw-switcher__dot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 4px;
+    height: 4px;
+  }
+}
+
+@container docs-fw-switcher-block (max-width: 185px) {
+  .docs-fw-switcher__label {
+    display: none;
+  }
+
+  .docs-fw-switcher__tab {
+    gap: 0;
+    padding: 0 6px;
+  }
+
+  .docs-fw-switcher__icon {
+    font-size: 13px;
+  }
+
+  .docs-fw-switcher__tab:not(.is-active) .docs-fw-switcher__icon {
+    opacity: 0.72;
+  }
+
+  .docs-fw-switcher__tab:hover .docs-fw-switcher__icon,
+  .docs-fw-switcher__tab.is-active .docs-fw-switcher__icon {
+    opacity: 1;
+  }
+
+  .docs-fw-switcher__dot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 4px;
+    height: 4px;
+  }
 }
 
 .docs-fw-switcher__dot {

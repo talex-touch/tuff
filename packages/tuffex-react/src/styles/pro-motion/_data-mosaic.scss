@@ -1,0 +1,81 @@
+.tx-data-mosaic {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: 220px;
+  overflow: hidden;
+  border-radius: var(--tx-data-mosaic-radius, 20px);
+  background: var(--tx-data-mosaic-bg, var(--tx-bg-color-overlay, var(--tx-bg-color, #ffffff)));
+  box-shadow: inset 0 0 0 1px var(--tx-data-mosaic-border, var(--tx-border-color, #dcdfe6));
+  color: var(--tx-text-color-primary, #303133);
+  isolation: isolate;
+}
+
+.tx-data-mosaic--obsidian {
+  background: var(--tx-data-mosaic-obsidian-bg, #040506);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 14%, transparent);
+  color: var(--tx-data-mosaic-obsidian-fg, #f5f6fa);
+}
+
+.tx-data-mosaic__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.tx-data-mosaic__overlay {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: inherit;
+  box-sizing: border-box;
+}
+
+.tx-data-mosaic__divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  width: 24px;
+  margin-left: -12px;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+
+  &::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 11px;
+    width: 2px;
+    background: var(--tx-data-mosaic-divider, #ffffff);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--tx-data-mosaic-divider-ring, #000000) 16%, transparent);
+  }
+
+  &::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 8px;
+    width: 8px;
+    height: 36px;
+    margin-top: -18px;
+    border-radius: 4px;
+    background: var(--tx-data-mosaic-divider, #ffffff);
+    box-shadow: 1px 2px 6px color-mix(in srgb, var(--tx-data-mosaic-divider-ring, #000000) 32%, transparent);
+  }
+
+  &:focus-visible::after {
+    box-shadow:
+      0 0 0 2px var(--tx-color-primary, #409eff),
+      1px 2px 6px color-mix(in srgb, var(--tx-data-mosaic-divider-ring, #000000) 32%, transparent);
+  }
+}

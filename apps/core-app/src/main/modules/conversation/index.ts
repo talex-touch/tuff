@@ -40,6 +40,11 @@ import {
   stageWorkspaceGitFiles,
   unstageWorkspaceGitFiles
 } from './workspace-git-service'
+import {
+  captureWorkspaceGitTurnSnapshot,
+  diffWorkspaceGitTurnSnapshot,
+  revertWorkspaceGitTurnFile
+} from './workspace-git-turn-review'
 import { toolGatewayModule } from '../tool-gateway'
 import { ConversationWorkspaceRunner } from './workspace-runner'
 import { getLogger } from '@talex-touch/utils/common/logger'
@@ -259,6 +264,18 @@ export class ConversationModule extends BaseModule<TalexEvents> {
       transport.on(WorkspaceGitEvents.push, (payload, context) => {
         assertHostOwned(context)
         return pushWorkspaceGit(payload)
+      }),
+      transport.on(WorkspaceGitEvents.captureTurnSnapshot, (payload, context) => {
+        assertHostOwned(context)
+        return captureWorkspaceGitTurnSnapshot(payload)
+      }),
+      transport.on(WorkspaceGitEvents.diffTurnSnapshot, (payload, context) => {
+        assertHostOwned(context)
+        return diffWorkspaceGitTurnSnapshot(payload)
+      }),
+      transport.on(WorkspaceGitEvents.revertTurnFile, (payload, context) => {
+        assertHostOwned(context)
+        return revertWorkspaceGitTurnFile(payload)
       }),
       transport.on(ConversationReviewEvents.list, (payload, context) => {
         assertHostOwned(context)

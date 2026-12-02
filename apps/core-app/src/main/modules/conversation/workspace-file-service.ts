@@ -26,6 +26,8 @@ import { PathLockRegistry, writeFileAtomically } from './file-review-fs'
 const DEFAULT_TEXT_MAX_BYTES = 2 * 1024 * 1024
 const HARD_TEXT_MAX_BYTES = 4 * 1024 * 1024
 const BINARY_PREVIEW_MAX_BYTES = 10 * 1024 * 1024
+const OFFICE_PREVIEW_MAX_BYTES = 25 * 1024 * 1024
+const MEDIA_PREVIEW_MAX_BYTES = 25 * 1024 * 1024
 const DIRECTORY_ENTRY_LIMIT = 500
 const BINARY_SNIFF_BYTES = 8192
 
@@ -38,6 +40,36 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   bmp: 'image/bmp',
   ico: 'image/x-icon',
   avif: 'image/avif'
+}
+
+const OFFICE_MIME_BY_EXT: Record<string, string> = {
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+}
+
+const LEGACY_OFFICE_MIME_BY_EXT: Record<string, string> = {
+  doc: 'application/msword',
+  xls: 'application/vnd.ms-excel',
+  ppt: 'application/vnd.ms-powerpoint'
+}
+
+const AUDIO_MIME_BY_EXT: Record<string, string> = {
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  flac: 'audio/flac',
+  aac: 'audio/aac',
+  weba: 'audio/webm'
+}
+
+const VIDEO_MIME_BY_EXT: Record<string, string> = {
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  m4v: 'video/x-m4v'
 }
 
 const TEXT_MIME_BY_EXT: Record<string, string> = {
@@ -205,11 +237,15 @@ const SAFE_EXTERNAL_OPEN_EXTENSIONS = new Set([
   'mp3',
   'wav',
   'ogg',
+  'm4a',
   'flac',
+  'aac',
+  'weba',
   'mp4',
   'mov',
   'webm',
   'mkv',
+  'm4v',
   'avi'
 ])
 
@@ -598,6 +634,78 @@ export async function readWorkspaceFile(
         ext,
         kind: 'pdf',
         mimeType: 'application/pdf',
+        size: stats.size,
+        truncated: false,
+        mtimeMs: stats.mtimeMs,
+        base64: raw.toString('base64')
+      }
+    }
+
+    // OOXML Office documents (.docx / .xlsx / .pptx) — bounded binary preview payload
+    if (ext && Object.hasOwn(OFFICE_MIME_BY_EXT, ext)) {
+      const mimeType = OFFICE_MIME_BY_EXT[ext]!
+      if (stats.size > OFFICE_PREVIEW_MAX_BYTES) {
+        return {
+          path: canonical,
+          name,
+          ext,
+          kind: 'binary',
+          mimeType,
+          size: stats.size,
+          truncated: true,
+          mtimeMs: stats.mtimeMs
+        }
+      }
+      const raw = await readHandleBytes(OFFICE_PREVIEW_MAX_BYTES)
+      return {
+        path: canonical,
+        name,
+        ext,
+        kind: 'binary',
+        mimeType,
+        size: stats.size,
+        truncated: false,
+        mtimeMs: stats.mtimeMs,
+        base64: raw.toString('base64')
+      }
+    }
+
+    // Legacy binary Office formats (.doc / .xls / .ppt) — metadata only for fallback banner
+    if (ext && Object.hasOwn(LEGACY_OFFICE_MIME_BY_EXT, ext)) {
+      return {
+        path: canonical,
+        name,
+        ext,
+        kind: 'binary',
+        mimeType: LEGACY_OFFICE_MIME_BY_EXT[ext]!,
+        size: stats.size,
+        truncated: false,
+        mtimeMs: stats.mtimeMs
+      }
+    }
+
+    // Native Audio / Video media previews — bounded binary payload
+    if (ext && (Object.hasOwn(AUDIO_MIME_BY_EXT, ext) || Object.hasOwn(VIDEO_MIME_BY_EXT, ext))) {
+      const mimeType = AUDIO_MIME_BY_EXT[ext] ?? VIDEO_MIME_BY_EXT[ext]!
+      if (stats.size > MEDIA_PREVIEW_MAX_BYTES) {
+        return {
+          path: canonical,
+          name,
+          ext,
+          kind: 'binary',
+          mimeType,
+          size: stats.size,
+          truncated: true,
+          mtimeMs: stats.mtimeMs
+        }
+      }
+      const raw = await readHandleBytes(MEDIA_PREVIEW_MAX_BYTES)
+      return {
+        path: canonical,
+        name,
+        ext,
+        kind: 'binary',
+        mimeType,
         size: stats.size,
         truncated: false,
         mtimeMs: stats.mtimeMs,

@@ -223,7 +223,11 @@ overrides:
   socket.io-parser@^4.0.0: 4.2.7
   srvx: 0.11.21
   svgo: 4.1.0
+  # Keep node-gyp / build tools on tar 7.5.21 (tar 8 removed writable-stream tar.extract() used by
+  # node-gyp@11.5.0 when downloading Node headers in clean CI runners), while scoping tar 8.0.4 to
+  # @mapbox/node-pre-gyp — the sole --prod dependency path flagged by the 6 node-tar HIGH advisories.
   tar: 7.5.21
+  '@mapbox/node-pre-gyp>tar': 8.0.4
   undici@^6.0.0: 6.29.1
   undici@^7.0.0: 7.30.1
   # Lifted from 2.1.15 for Nuxt 4.5.x (#1098); Nuxt 4.5.2 requires unhead ^3.3.1 (./stream/iife export).
@@ -238,7 +242,7 @@ overrides:
   # Nuxt (#app) and apps/nexus sfc-typed-router must share one vue-router copy so
   # RouteNamedMap and NavigationGuard types do not split across two resolved versions.
   vue-router: ^5.5.0
-  ws: 8.21.0
+  ws: 8.23.0
   yaml@^1.0.0: 1.10.3
   yaml@^2.0.0: 2.9.0
   yauzl: 3.4.0

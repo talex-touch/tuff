@@ -39,25 +39,17 @@ const BASE_TIER_D_IDS = [
   'selection-actions',
 ] as const
 
-const PRO_REACT_READY_IDS: readonly string[] = [
-  'auto-sizer',
-  'corner-overlay',
-  'edge-fade-mask',
-  'floating',
-  'flow-light',
-  'fusion',
-  'glow-text',
-  'gradient-border',
-  'keyframe-stroke-text',
-  'morph',
-  'outline-border',
-  'resize-box',
-  'signal-meter',
-  'stagger',
-  'text-transformer',
-  'tuff-logo-stroke',
-  'virtual-list',
-]
+const AI_TIER_D_IDS = [
+  'agent-screen',
+  'agent-trace',
+  'agents',
+  'ai-elements',
+  'chat',
+  'conversation-stream',
+  'flowchart',
+  'stream-element',
+  'stream-markdown',
+] as const
 
 describe('compat-registry Single Source of Truth', () => {
   const componentIds = extractExportedModules(resolve(tuffexSrcRoot, 'components.ts'), './')
@@ -97,21 +89,25 @@ describe('compat-registry Single Source of Truth', () => {
     }
   })
 
-  it('marks all 99/99 Basics Suite modules, stream-text and 17 Pro modules (117/199 total) as react:ready and wc:ready', () => {
+  it('achieves 200/200 Vue, React, and Web Components parity across Base (99), Pro (64), and AI (37) suites', () => {
     const baseEntries = getCompatByCategory('base')
+    const proEntries = getCompatByCategory('pro')
+    const aiEntries = getCompatByCategory('ai')
+
     expect(baseEntries).toHaveLength(99)
+    expect(proEntries).toHaveLength(64)
+    expect(aiEntries).toHaveLength(37)
     expect(BASE_READY_IDS).toHaveLength(99)
-    expect(PRO_REACT_READY_IDS).toHaveLength(17)
-    expect(READY_COMPONENT_IDS).toHaveLength(117)
-    expect(PHASE_1_READY_IDS).toHaveLength(117)
+    expect(READY_COMPONENT_IDS).toHaveLength(200)
+    expect(PHASE_1_READY_IDS).toHaveLength(200)
 
-    const expectedReady = [...baseIds, 'stream-text', ...PRO_REACT_READY_IDS].sort()
-    expect([...READY_COMPONENT_IDS].sort()).toEqual(expectedReady)
+    expect([...READY_COMPONENT_IDS].sort()).toEqual([...componentIds].sort())
 
-    for (const entry of baseEntries) {
+    for (const entry of COMPAT_REGISTRY) {
+      expect(entry.vue, `vue ready for ${entry.id}`).toBe('ready')
       expect(entry.react, `react ready for ${entry.id}`).toBe('ready')
       expect(entry.wc, `wc ready for ${entry.id}`).toBe('ready')
-      expect(entry.wcTag, `wcTag for ${entry.id}`).toBe(`tx-${entry.id}`)
+      expect(entry.wcTag, `wcTag for ${entry.id}`).toMatch(/^tx-[a-z0-9-]+$/)
       expect(entry.reactExports?.length, `reactExports for ${entry.id}`).toBeGreaterThan(0)
       for (const sym of entry.reactExports ?? [])
         expect(sym, `symbol format for ${entry.id}`).toMatch(/^Tx[A-Z]/)
@@ -122,9 +118,14 @@ describe('compat-registry Single Source of Truth', () => {
     expect(getCompatEntry('form')?.reactExports).toEqual(['TxForm', 'TxFormItem', 'TxFormRow', 'TxFormErrorSummary'])
     expect(getCompatEntry('group-block')?.reactExports).toEqual(['TxGroupBlock', 'TxBlockLine', 'TxBlockSlot', 'TxBlockSwitch'])
     expect(getCompatEntry('data-table')?.reactExports).toEqual(['TxDataTable'])
+    expect(getCompatEntry('charts')?.wcTag).toBe('tx-line-chart')
+    expect(getCompatEntry('agents')?.wcTag).toBe('tx-agents-list')
+    expect(getCompatEntry('ai-elements')?.wcTag).toBe('tx-ai-conversation')
+    expect(getCompatEntry('chat')?.wcTag).toBe('tx-chat-list')
+    expect(getCompatEntry('text-transformer')?.notes).toBeUndefined()
   })
 
-  it('documents JSON/property + Light DOM slot notes on all 14 Base Tier D modules, ships every Pro module as a Web Component and keeps AI modules unchanged', () => {
+  it('documents JSON/property + Light DOM slot notes on all Tier D modules across Base (14), Pro (21), and AI (9)', () => {
     expect(BASE_TIER_D_IDS).toHaveLength(14)
     for (const id of BASE_TIER_D_IDS) {
       const entry = getCompatEntry(id)
@@ -138,50 +139,33 @@ describe('compat-registry Single Source of Truth', () => {
       expect(entry?.notes).toContain('Light DOM slots')
     }
 
-    const proEntries = getCompatByCategory('pro')
-    expect(proEntries).toHaveLength(64)
-    for (const entry of proEntries) {
-      expect(entry.react, `react for ${entry.id}`).toBe(PRO_REACT_READY_IDS.includes(entry.id) ? 'ready' : 'planned')
-      expect(entry.wc, `wc ready for ${entry.id}`).toBe('ready')
-    }
-    const proTierD = proEntries.filter(entry => entry.tier === 'D')
+    const proTierD = getCompatByCategory('pro').filter(entry => entry.tier === 'D')
     expect(proTierD).toHaveLength(21)
-    for (const entry of proTierD)
+    for (const entry of proTierD) {
+      expect(entry.react).toBe('ready')
+      expect(entry.wc).toBe('ready')
       expect(entry.notes, `notes for ${entry.id}`).toContain('Light DOM slots')
-
-    const aiNonStream = getCompatByCategory('ai').filter(entry => entry.id !== 'stream-text')
-    expect(aiNonStream).toHaveLength(36)
-    for (const entry of aiNonStream) {
-      expect(entry.react).toBe('planned')
-      expect(entry.wc).not.toBe('ready')
     }
 
-    const remainingTierDUnsupported = [
-      'agent-screen',
-      'agent-trace',
-      'agents',
-      'ai-elements',
-      'chat',
-      'conversation-stream',
-      'flowchart',
-      'stream-element',
-      'stream-markdown',
-    ]
-    for (const id of remainingTierDUnsupported) {
+    expect(AI_TIER_D_IDS).toHaveLength(9)
+    for (const id of AI_TIER_D_IDS) {
       const entry = getCompatEntry(id)
+      expect(entry, `missing ai Tier D entry ${id}`).toBeDefined()
+      expect(entry?.category).toBe('ai')
       expect(entry?.tier).toBe('D')
-      expect(entry?.react).toBe('planned')
-      expect(entry?.wc).toBe('unsupported')
-      expect(entry?.notes?.trim().length).toBeGreaterThan(10)
+      expect(entry?.react).toBe('ready')
+      expect(entry?.wc).toBe('ready')
+      expect(entry?.notes, `notes for ${id}`).toContain('JSON/property-driven')
+      expect(entry?.notes, `notes for ${id}`).toContain('Light DOM slots')
     }
 
     const summary = getCompatSummary()
     expect(summary.total).toBe(200)
     expect(summary.byCategory).toEqual({ base: 99, pro: 64, ai: 37 })
     expect(summary.vueReady).toBe(200)
-    expect(summary.reactReady).toBe(117)
-    expect(summary.wcReady).toBe(164)
-    expect(summary.wcUnsupported).toBe(remainingTierDUnsupported.length)
-    expect(summary.wcUnsupported).toBe(summary.byTier.D - BASE_TIER_D_IDS.length - proTierD.length)
+    expect(summary.reactReady).toBe(200)
+    expect(summary.wcReady).toBe(200)
+    expect(summary.wcUnsupported).toBe(0)
+    expect(summary.byTier.D).toBe(BASE_TIER_D_IDS.length + proTierD.length + AI_TIER_D_IDS.length)
   })
 })

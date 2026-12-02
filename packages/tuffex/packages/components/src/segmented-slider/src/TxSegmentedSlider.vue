@@ -2,6 +2,11 @@
 import type { SegmentedSliderEmits, SegmentedSliderProps, SegmentedSliderSegment } from './types'
 import { computed, onMounted, ref } from 'vue'
 import { useMorphWindow } from '../../../../utils/use-morph-window'
+import { TxGlassSurface } from '../../glass-surface'
+import {
+  SEGMENTED_THUMB_SIZE_PX,
+  useSegmentedSliderMotion,
+} from './use-segmented-slider-motion'
 
 defineOptions({
   name: 'TxSegmentedSlider',
@@ -18,7 +23,8 @@ const props = withDefaults(defineProps<SegmentedSliderProps>(), {
 const emit = defineEmits<SegmentedSliderEmits>()
 
 const sliderRef = ref<HTMLDivElement | null>(null)
-void sliderRef.value
+const trackRef = ref<HTMLDivElement | null>(null)
+const thumbBodyRef = ref<HTMLDivElement | null>(null)
 
 const currentIndex = computed(() => {
   const index = props.segments.findIndex(seg => seg.value === props.modelValue)
@@ -28,17 +34,6 @@ const currentIndex = computed(() => {
 // Moving the value eases the stops and labels into their new colours; a hover
 // repaints at once.
 const morphing = useMorphWindow(() => props.modelValue, 200)
-
-const progressPercent = computed(() => {
-  if (props.segments.length <= 1)
-    return 0
-  return (currentIndex.value / (props.segments.length - 1)) * 100
-})
-
-const progressStyle = computed(() => {
-  const value = `${progressPercent.value}%`
-  return props.vertical ? { height: value } : { width: value }
-})
 
 const segmentDenom = computed(() => {
   return Math.max(1, props.segments.length - 1)
@@ -63,8 +58,27 @@ function selectIndex(index: number) {
   emit('change', segment.value)
 }
 
+const motion = useSegmentedSliderMotion({
+  rootRef: sliderRef,
+  trackRef,
+  thumbBodyRef,
+  segments: computed(() => props.segments),
+  currentIndex,
+  disabled: computed(() => props.disabled),
+  vertical: computed(() => props.vertical),
+  onLiveSelect(segment) {
+    if (segment.value !== props.modelValue)
+      emit('update:modelValue', segment.value)
+  },
+  onCommitSelect(segment) {
+    if (segment.value !== props.modelValue)
+      emit('update:modelValue', segment.value)
+    emit('change', segment.value)
+  },
+})
+
 function handleSegmentClick(segment: SegmentedSliderSegment) {
-  if (props.disabled)
+  if (props.disabled || motion.shouldSuppressClick())
     return
   emit('update:modelValue', segment.value)
   emit('change', segment.value)
@@ -124,6 +138,9 @@ onMounted(() => {
       'is-disabled': disabled,
       'is-vertical': vertical,
       'is-morphing': morphing,
+      'is-dragging': motion.isDragging.value,
+      'is-springing': motion.isSpringing.value,
+      'is-dark': motion.isDarkMode.value,
     }"
     role="radiogroup"
     :aria-disabled="disabled || undefined"
@@ -131,8 +148,12 @@ onMounted(() => {
     @keydown="onKeydown"
   >
     <!-- Track -->
-    <div class="tx-segmented-slider__track">
-      <div class="tx-segmented-slider__progress" :style="progressStyle" />
+    <div
+      ref="trackRef"
+      class="tx-segmented-slider__track"
+      @pointerdown="motion.onTrackPointerDown"
+    >
+      <div class="tx-segmented-slider__progress" :style="motion.progressStyle.value" />
 
       <!-- Segments -->
       <button
@@ -158,33 +179,76 @@ onMounted(() => {
           {{ segment.label }}
         </span>
       </button>
+
+      <!-- Motion-only crystal-clear Liquid Glass loupe droplet (fixed 26x26 box, zero per-frame resize). -->
+      <div
+        v-if="segments.length > 0"
+        class="tx-segmented-slider__thumb"
+        :class="{
+          'is-active': motion.glassActive.value,
+          'is-hovered': motion.hovered.value,
+          'is-dragging': motion.isDragging.value,
+          'is-dark': motion.isDarkMode.value,
+        }"
+        :style="motion.thumbStyle.value"
+        aria-hidden="true"
+      >
+        <div ref="thumbBodyRef" class="tx-segmented-slider__thumb-body">
+          <TxGlassSurface
+            class="tx-segmented-slider__glass"
+            :class="{ 'is-active': motion.glassActive.value }"
+            engine="lens"
+            :width="SEGMENTED_THUMB_SIZE_PX"
+            :height="SEGMENTED_THUMB_SIZE_PX"
+            :border-radius="SEGMENTED_THUMB_SIZE_PX / 2"
+            :bezel="motion.glassLensProps.value.bezel"
+            :thickness="motion.glassLensProps.value.thickness"
+            :ior="motion.glassLensProps.value.ior"
+            :refraction="motion.glassLensProps.value.refraction"
+            :zoom="motion.glassLensProps.value.zoom"
+            :dispersion="motion.glassLensProps.value.dispersion"
+            :rim-light="motion.glassLensProps.value.rimLight"
+            :rim-saturation="motion.glassLensProps.value.rimSaturation"
+            :saturation="motion.glassLensProps.value.saturation"
+            :frost="motion.glassLensProps.value.frost"
+            :background-opacity="0"
+            aria-hidden="true"
+          />
+        </div>
+      </div>
     </div>
   </div>
 </template>
 
 <style lang="scss">
+@use '../../../style/mixins.scss' as *;
+
 .tx-segmented-slider {
   --tx-segmented-slider-height: 32px;
   --tx-segmented-slider-track-height: 4px;
   --tx-segmented-slider-dot-size: 16px;
   --tx-segmented-slider-dot-active-size: 20px;
+  --tx-segmented-slider-thumb-size: 26px;
 
   position: relative;
   width: 100%;
   min-height: var(--tx-segmented-slider-height);
   padding: 8px 0;
+  overflow: visible;
+
+  &.is-dragging {
+    user-select: none;
+    -webkit-user-select: none;
+  }
 
   &__track {
     position: relative;
     height: var(--tx-segmented-slider-track-height);
-    // Tinted from the text colour, the one pair that really inverts between
-    // themes: a fill token reads as a hole in the page on a dark surface.
     background: color-mix(in srgb, var(--tx-text-color-primary, #303133) 12%, transparent);
     border-radius: 999px;
-    // The end stops are centred on the track's ends, so the track stops half
-    // the active stop short of the box: run edge to edge, it left half of each
-    // end stop hanging out. Stops and fill are placed along the track, so they
-    // stay on one another.
+    overflow: visible;
+    touch-action: pan-y;
+    cursor: pointer;
     margin: calc((var(--tx-segmented-slider-dot-size) - var(--tx-segmented-slider-track-height)) / 2)
       calc(var(--tx-segmented-slider-dot-active-size) / 2);
   }
@@ -205,6 +269,11 @@ onMounted(() => {
       height 0.32s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
   }
 
+  &.is-dragging .tx-segmented-slider__progress,
+  &.is-springing .tx-segmented-slider__progress {
+    transition: none;
+  }
+
   &__segment {
     appearance: none;
     position: absolute;
@@ -217,13 +286,21 @@ onMounted(() => {
     cursor: pointer;
     font: inherit;
     outline: none;
+    z-index: 2;
+
+    @media (pointer: coarse) {
+      &::before {
+        content: '';
+        position: absolute;
+        inset: -12px;
+        border-radius: 999px;
+      }
+    }
 
     &:disabled {
       cursor: not-allowed;
     }
 
-    // Keyboard only: a pointer click already moves the fill, and a ring on
-    // every click reads as an error state.
     &:focus-visible {
       .tx-segmented-slider__dot {
         box-shadow: 0 0 0 3px color-mix(in srgb, var(--tx-color-primary, #409eff) 35%, transparent);
@@ -264,9 +341,6 @@ onMounted(() => {
     }
   }
 
-  // `display: block` is the whole reason a stop is round: a bare `<span>` is
-  // inline, which drops width and height and left the 2px border rendering as
-  // a bare vertical stroke on the track.
   &__dot {
     display: block;
     box-sizing: border-box;
@@ -295,6 +369,113 @@ onMounted(() => {
     white-space: nowrap;
     transition: font-weight 0.2s ease;
     line-height: 1.2;
+  }
+
+  &__thumb {
+    position: absolute;
+    width: var(--tx-segmented-slider-thumb-size);
+    height: var(--tx-segmented-slider-thumb-size);
+    border-radius: 999px;
+    pointer-events: none;
+    z-index: 4;
+    will-change: transform;
+  }
+
+  &__thumb-body {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    pointer-events: none;
+    will-change: translate, scale;
+  }
+
+  // Active-only crystal optical loupe (emerges on press/drag/flight, stays hidden on idle hover).
+  // Specificity (0,3,0) beats `.tx-glass-surface--lens { --tx-glass-lift: 0 }` so `--tx-glass-lift`
+  // inherits cleanly from `.tx-segmented-slider__thumb-body` (driven by useLiquidTouch).
+  & .tx-segmented-slider__glass.tx-glass-surface--lens {
+    --tx-glass-lift: inherit;
+
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 110ms ease-out;
+    box-shadow:
+      calc(1.5px + 1.5px * var(--tx-glass-lift, 0))
+        calc(3px + 3px * var(--tx-glass-lift, 0))
+        calc(10px + 8px * var(--tx-glass-lift, 0))
+        rgb(15 23 42 / calc(0.14 + 0.08 * var(--tx-glass-lift, 0))),
+      calc(0.5px + 0.5px * var(--tx-glass-lift, 0))
+        calc(1px + 1px * var(--tx-glass-lift, 0))
+        calc(3px + 3px * var(--tx-glass-lift, 0))
+        rgb(15 23 42 / calc(0.09 + 0.05 * var(--tx-glass-lift, 0))),
+      0 0 0 0.5px rgb(15 23 42 / 0.12),
+      inset 0 0 0 1px rgb(15 23 42 / 0.22),
+      inset 0 1.5px 1px rgb(255 255 255 / 0.92),
+      inset 0 -1.5px 2px rgb(15 23 42 / 0.12);
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      z-index: 2;
+      background: linear-gradient(
+        180deg,
+        rgb(255 255 255 / 0.42) 0%,
+        rgb(255 255 255 / 0.06) 52%,
+        rgb(15 23 42 / 0.06) 100%
+      );
+    }
+
+    &.is-active {
+      opacity: 1;
+      transition: opacity 65ms ease-out;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
+
+    &:not(.is-refracting) {
+      background-color: rgb(255 255 255 / 0.18) !important;
+      -webkit-backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.03);
+      backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.03);
+    }
+  }
+
+  &.is-dark .tx-segmented-slider__glass.tx-glass-surface--lens {
+    box-shadow:
+      calc(2px + 2px * var(--tx-glass-lift, 0))
+        calc(4px + 4px * var(--tx-glass-lift, 0))
+        calc(12px + 10px * var(--tx-glass-lift, 0))
+        rgb(0 0 0 / calc(0.32 + 0.18 * var(--tx-glass-lift, 0))),
+      calc(0.5px + 0.5px * var(--tx-glass-lift, 0))
+        calc(1px + 1px * var(--tx-glass-lift, 0))
+        calc(3px + 3px * var(--tx-glass-lift, 0))
+        rgb(0 0 0 / calc(0.24 + 0.12 * var(--tx-glass-lift, 0))),
+      inset 0 0 0 1px rgb(255 255 255 / 0.28),
+      inset 0 1.5px 1px rgb(255 255 255 / 0.52),
+      inset 0 -1.5px 2px rgb(255 255 255 / 0.14);
+
+    &::after {
+      background: linear-gradient(
+        180deg,
+        rgb(255 255 255 / 0.2) 0%,
+        rgb(255 255 255 / 0.03) 54%,
+        rgb(255 255 255 / 0.08) 100%
+      );
+    }
+
+    &:not(.is-refracting) {
+      background-color: rgb(255 255 255 / 0.12) !important;
+      -webkit-backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.08);
+      backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.08);
+    }
   }
 
   &.is-morphing {
@@ -327,6 +508,7 @@ onMounted(() => {
     opacity: 0.6;
     pointer-events: none;
 
+    .tx-segmented-slider__track,
     .tx-segmented-slider__segment {
       cursor: not-allowed;
     }
@@ -341,14 +523,12 @@ onMounted(() => {
     min-height: 200px;
     padding: 0 8px;
 
-    // The same inset, on the vertical axis. It is an offset, not a margin:
-    // nothing pads the box above the track, so a top margin would collapse
-    // through it and push the box down instead.
     .tx-segmented-slider__track {
       top: calc(var(--tx-segmented-slider-dot-active-size) / 2);
       width: var(--tx-segmented-slider-track-height);
       height: calc(100% - var(--tx-segmented-slider-dot-active-size));
       margin: 0 calc((var(--tx-segmented-slider-dot-size) - var(--tx-segmented-slider-track-height)) / 2);
+      touch-action: pan-x;
     }
 
     .tx-segmented-slider__progress {
@@ -369,6 +549,12 @@ onMounted(() => {
       top: 50%;
       left: calc(100% + 8px);
       transform: translateY(-50%);
+    }
+  }
+
+  @include tx-when-high-contrast {
+    .tx-segmented-slider__thumb {
+      display: none;
     }
   }
 }

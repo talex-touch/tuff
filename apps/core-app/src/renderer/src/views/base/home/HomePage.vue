@@ -5,7 +5,9 @@ import type {
   WorkspaceQueuedInput
 } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
 import type { WorkspaceFileAiActionPayload } from '~/components/preview/workspace-file-tree'
+import type { TdsCanvasDeferredNotesReadyPayload } from '~/components/tds-canvas/types'
 import type { WorkspaceExternalCliCommand } from '~/modules/conversation/useAgentWorkspace'
+import type { BrowserPageCapturePayload } from './preview/HomeSideBrowserPane.vue'
 import { TxSelectionActions } from '@talex-touch/tuffex/selection-actions'
 import { useIntelligenceSdk } from '@talex-touch/utils/renderer'
 import { useTuffTransport } from '@talex-touch/utils/transport'
@@ -360,6 +362,34 @@ function handleFileAiAction(payload: WorkspaceFileAiActionPayload): void {
   }
 }
 
+function handleBrowserPageCapture(payload: BrowserPageCapturePayload): void {
+  const formatted = payload.formattedContext.trim()
+  if (!formatted) return
+  const existing = draft.value.replace(/\s+$/, '')
+  draft.value = existing ? `${existing}\n\n${formatted}` : formatted
+  void nextTick(() => {
+    const input = inputRef.value
+    if (input) {
+      input.focus()
+      input.selectionStart = input.value.length
+      input.selectionEnd = input.value.length
+      autoGrow()
+    }
+  })
+}
+
+function handleDeferredNotesReady(payload: TdsCanvasDeferredNotesReadyPayload): void {
+  if (payload.noteIds.length === 0) return
+  toast.info(t('home.sidePanel.canvasDeferredNotesReady', { count: payload.noteIds.length }), {
+    action: {
+      label: t('home.sidePanel.canvasFlushQueuedNotes'),
+      onClick: () => {
+        void payload.consume()
+      }
+    }
+  })
+}
+
 const messageParts = useMessageParts({
   submit: (text, attachments, options) => workspace.submit(text, attachments, options),
   openExternal: async (url) => {
@@ -377,7 +407,13 @@ const { passageSelection, passageActions, runPassageAction } = usePassageSelecti
   input: inputRef,
   draft,
   conversationId,
-  autoGrow
+  autoGrow,
+  onAskAi: async () => {
+    await nextTick()
+    if (!props.browserLanding && canSend.value) {
+      await submit()
+    }
+  }
 })
 
 const { measureLeavingHead, pinLeavingHead } = useLeavingHead(headRef)
@@ -1288,6 +1324,8 @@ useHomeCommands({
         @remove-recent="removeSidePanelRecent"
         @clear-recents="clearSidePanelRecents"
         @ai-action="handleFileAiAction"
+        @capture-page="handleBrowserPageCapture"
+        @deferred-notes-ready="handleDeferredNotesReady"
       />
     </div>
 

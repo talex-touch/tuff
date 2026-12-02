@@ -11,8 +11,6 @@ verified: false
 
 ## Usage
 
-All 31 motion components are organized below into 11 dedicated category bands. Use the sticky category bar to jump directly to any group, and interact via hover, focus, click, drag or variant switches. The reset button remounts only that specimen, restoring local models and playback; clicking any component name opens its full variant gallery and API page.
-
 ::DocsComponentsGallery{suite="motion"}
 ::
 

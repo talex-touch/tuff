@@ -1,0 +1,138 @@
+// TxNeonText: ported from packages/tuffex/packages/components/src/neon-text/src/TxNeonText.vue.
+@use '../../../../tuffex/packages/components/style/mixins.scss' as *;
+
+.tx-neon-text {
+  --tx-neon-color: var(--tx-neon-tube, var(--tx-color-primary, #409eff));
+  --tx-neon-core: var(--tx-neon-color);
+  --tx-neon-glass: color-mix(in srgb, var(--tx-neon-color) 30%, var(--tx-border-color, #dcdfe6));
+  --tx-neon-halo: 55%;
+  --tx-neon-spill: 14%;
+
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  isolation: isolate;
+  white-space: pre-line;
+}
+
+.tx-neon-text--dark,
+:is([data-theme='dark'], .dark) .tx-neon-text--auto {
+  --tx-neon-core: color-mix(in srgb, var(--tx-neon-color) 22%, var(--tx-color-white, #fff));
+  --tx-neon-glass: color-mix(in srgb, var(--tx-neon-color) 26%, transparent);
+  --tx-neon-halo: 100%;
+  --tx-neon-spill: 30%;
+}
+
+.tx-neon-text__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+  user-select: none;
+}
+
+.tx-neon-text__word {
+  white-space: nowrap;
+}
+
+.tx-neon-text__glyph {
+  position: relative;
+  display: inline-block;
+  white-space: pre;
+}
+
+.tx-neon-text__glass {
+  color: var(--tx-neon-glass);
+}
+
+.tx-neon-text__light,
+.tx-neon-text__halo,
+.tx-neon-text__tube {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.tx-neon-text__light,
+.tx-neon-text__backlight {
+  opacity: 0;
+}
+
+.tx-neon-text.is-lit .tx-neon-text__light,
+.tx-neon-text.is-lit .tx-neon-text__backlight {
+  opacity: 1;
+}
+
+.tx-neon-text__halo {
+  color: transparent;
+  opacity: var(--tx-neon-glow, 0.45);
+  text-shadow:
+    0 0 0.3em color-mix(in srgb, var(--tx-neon-color) var(--tx-neon-halo), transparent),
+    0 0 0.75em color-mix(in srgb, var(--tx-neon-color) calc(var(--tx-neon-halo) * 0.7), transparent),
+    0 0 1.5em color-mix(in srgb, var(--tx-neon-color) calc(var(--tx-neon-halo) * 0.45), transparent);
+}
+
+.tx-neon-text__tube {
+  color: var(--tx-neon-core);
+  text-shadow:
+    0 0 0.03em var(--tx-neon-core),
+    0 0 0.08em var(--tx-neon-color),
+    0 0 0.18em color-mix(in srgb, var(--tx-neon-color) 70%, transparent);
+}
+
+.tx-neon-text__backlight {
+  position: absolute;
+  inset: -0.5em -0.8em;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--tx-neon-color) var(--tx-neon-spill), transparent), transparent);
+}
+
+.tx-neon-text__halo,
+.tx-neon-text__backlight {
+  @include tx-when-high-contrast {
+    display: none;
+  }
+}
+
+.tx-neon-text__tube {
+  @include tx-when-high-contrast {
+    text-shadow: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tx-neon-text.is-hum .tx-neon-text__light {
+    animation: tx-neon-text-hum 3.2s ease-in-out infinite;
+    animation-delay: calc(var(--tx-neon-i, 0) * -0.53s);
+  }
+
+  @keyframes tx-neon-text-hum {
+    0%,
+    100% {
+      opacity: 1;
+    }
+
+    23% {
+      opacity: 0.93;
+    }
+
+    41% {
+      opacity: 0.99;
+    }
+
+    58% {
+      opacity: 0.9;
+    }
+
+    77% {
+      opacity: 0.97;
+    }
+  }
+}

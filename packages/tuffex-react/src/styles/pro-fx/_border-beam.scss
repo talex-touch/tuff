@@ -1,0 +1,26 @@
+// TxBorderBeam: per-instance beam geometry is emitted inline by generateBeamCSS().
+// Global reduced-motion and high-contrast safety rules sit here.
+@use '../../../../tuffex/packages/components/style/mixins.scss' as *;
+
+.tx-border-beam {
+  position: relative;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-border-beam,
+  .tx-border-beam::before,
+  .tx-border-beam::after,
+  .tx-border-beam [data-beam-bloom] {
+    animation-play-state: paused !important;
+  }
+}
+
+.tx-border-beam {
+  @include tx-when-high-contrast {
+    &::before,
+    &::after,
+    [data-beam-bloom] {
+      display: none !important;
+    }
+  }
+}

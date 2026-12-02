@@ -1,0 +1,226 @@
+.tx-motion-text {
+  --tx-motion-text-font-size: 14px;
+  --tx-motion-text-line-height: 1.5;
+  position: relative;
+  display: inline-block;
+  color: var(--tx-text-color-primary, #1f2329);
+  font-size: var(--tx-motion-text-font-size);
+  line-height: var(--tx-motion-text-line-height);
+  vertical-align: baseline;
+  white-space: pre;
+
+  &--xs {
+    --tx-motion-text-font-size: 12px;
+  }
+
+  &--sm {
+    --tx-motion-text-font-size: 13px;
+  }
+
+  &--lg {
+    --tx-motion-text-font-size: 14px;
+    --tx-motion-text-line-height: 1.75;
+  }
+
+  &.is-interactive {
+    cursor: default;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--tx-color-primary, #409eff);
+    outline-offset: 4px;
+    border-radius: 3px;
+  }
+
+  &__original {
+    opacity: 1;
+  }
+
+  &.is-decorated &__original {
+    opacity: 0;
+  }
+
+  &.is-decorated:not(.is-scramble) &__original {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  &__visual {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+    white-space: pre;
+    perspective: 1000px;
+    -webkit-user-select: text;
+    user-select: text;
+    pointer-events: none;
+
+    &.is-clipped {
+      clip-path: inset(0 -100vw);
+    }
+
+    &.is-shimmer {
+      color: var(--tx-text-color-primary, #1f2329);
+
+      @supports (background-clip: text) {
+        background: linear-gradient(
+          90deg,
+          var(--tx-text-color-regular, #606266),
+          var(--tx-text-color-primary, #1f2329),
+          var(--tx-text-color-regular, #606266)
+        );
+        background-clip: text;
+        -webkit-background-clip: text;
+        color: transparent;
+      }
+    }
+  }
+
+  &.is-decorated &__visual {
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  &__mask,
+  &__unit {
+    display: inline-block;
+    vertical-align: baseline;
+  }
+
+  &__mask.is-line {
+    display: block;
+    min-height: 1.5em;
+    clip-path: inset(0 -100vw);
+  }
+
+  &.is-scramble &__visual {
+    -webkit-user-select: none;
+    user-select: none;
+    pointer-events: none;
+  }
+
+  &__unit {
+    transform-origin: center;
+    white-space: pre;
+  }
+
+  &[data-variant='txt-swing-word'] &__unit {
+    transform-origin: top center;
+  }
+
+  &[data-variant='txt-swing-word'] &__visual {
+    perspective: 800px;
+  }
+
+  &.is-active[data-variant='txt-spring-text'] &__unit:hover,
+  &.is-active[data-variant='txt-hoverlift-char'] &__unit:hover,
+  &.is-active[data-variant='txt-hoverlift-word'] &__unit:hover {
+    color: var(--tx-color-primary, #409eff);
+  }
+
+  &__caret {
+    position: absolute;
+    inset-inline-end: 0;
+    top: 0.1em;
+    height: 1.3em;
+    width: 2px;
+    background: var(--tx-color-primary, #409eff);
+  }
+
+  &__aura {
+    position: absolute;
+    inset: 0;
+    color: transparent;
+    pointer-events: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  &__aura--near {
+    text-shadow: 0 0 10px var(--tx-color-primary, #409eff);
+  }
+
+  &__aura--far {
+    text-shadow: 0 0 25px var(--tx-color-primary, #409eff);
+  }
+
+  &__media {
+    display: inline-flex;
+    height: var(--tx-motion-text-media-height);
+    overflow: hidden;
+    vertical-align: middle;
+    border-radius: 8px;
+
+    > img,
+    > video,
+    > * {
+      width: var(--tx-motion-text-media-width);
+      height: 100%;
+      object-fit: cover;
+      flex-shrink: 0;
+    }
+  }
+
+  &__items {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.5em;
+    white-space: normal;
+  }
+
+  &__item {
+    position: relative;
+    display: inline-block;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: inherit;
+    text-decoration: none;
+    cursor: pointer;
+
+    &.is-selected {
+      color: var(--tx-color-primary, #409eff);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--tx-color-primary, #409eff);
+      outline-offset: 6px;
+      border-radius: 4px;
+    }
+  }
+
+  &__brackets {
+    position: absolute;
+    inset: -4px -8px;
+    border: 1px dashed var(--tx-border-color, #dcdfe6);
+    border-radius: 6px;
+    pointer-events: none;
+    opacity: 0;
+    scale: 1.3;
+  }
+
+  &__item.is-selected &__brackets {
+    opacity: 1;
+    scale: 1.1;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &__original {
+      opacity: 1 !important;
+      -webkit-user-select: text !important;
+      user-select: text !important;
+    }
+
+    &__visual {
+      visibility: hidden !important;
+    }
+
+    &__item {
+      transition: none !important;
+      filter: none !important;
+      opacity: 1 !important;
+    }
+  }
+}
