@@ -63,12 +63,20 @@ code: |
 | `loadOlder` | `() => Promise<ConversationStreamLoadResult>` | — | 接近顶部时调用；前插数据后 resolve `{ hasMore }`。 |
 | `hasMoreInitial` | `boolean` | `undefined` | 首次 `loadOlder` 返回前是否可能有历史。 |
 | `streaming` | `boolean` | `false` | 驱动「回到底部」按钮的新内容状态。 |
+| `topPadding` | `number \| string` | — | 滚动容器顶部内边距（`--tx-conversation-stream-pad-top`）。 |
+| `bottomClearance` | `number \| string` | — | 底部留白，避让悬浮输入栏（`--tx-conversation-stream-pad-bottom`）。 |
+| `itemGap` | `number \| string` | — | 消息项纵向间距（`--tx-conversation-stream-item-gap`）。 |
+| `pillBottom` | `number \| string` | — | 「回到底部」胶囊距底部的偏移量（`--tx-conversation-stream-pill-bottom`）。 |
+| `scrollToBottomLabel` | `string` | `'Scroll to bottom'` | 「回到底部」按钮的可访问名称。 |
+| `emptyAlign` | `'center' \| 'top' \| 'bottom'` | `'center'` | `empty` 插槽的纵向对齐方式。 |
 
 ### 事件
 
 | 事件名 | 参数 | 说明 |
 |------|------|------|
 | `at-bottom-change` | `(atBottom: boolean)` | 吸底状态变化时触发。 |
+| `following-change` | `(following: boolean)` | 自动跟随底部状态切换时触发。 |
+| `active-index-change` | `(index: number)` | 视口当前聚焦的消息索引变化时触发。 |
 | `load-error` | `(error: unknown)` | `loadOlder` 抛错时触发。 |
 
 ### 插槽
@@ -77,10 +85,14 @@ code: |
 |------|------|------|
 | `item` | `{ item: T, index: number }` | 渲染单条消息。 |
 | `empty` | — | `items` 为空时的占位。 |
+| `header` | — | 滚动容器内消息列表上方的内容。 |
+| `footer` | — | 滚动容器内消息列表下方的内容。 |
 | `top-loading` | — | 加载更早消息时显示。 |
 | `top-error` | `{ retry: () => void }` | 加载失败时显示，带重试回调。 |
 | `top-done` | — | 没有更早消息时显示。 |
-| `scroll-to-bottom` | `{ streaming: boolean }` | 替换「回到底部」按钮的内容。 |
+| `scroll-to-bottom` | `{ streaming: boolean, scrollToBottom: (behavior?: ScrollBehavior) => void }` | 替换「回到底部」按钮的内容。 |
+| `rail` | `{ items: T[], activeIndex: number, scrollToIndex: (index: number) => void, scrollToBottom: (behavior?: ScrollBehavior) => void }` | 与消息流联动的侧边导航轨。 |
+| `overlay` | `{ atBottom: boolean, following: boolean, streaming: boolean, scrollToBottom: (behavior?: ScrollBehavior) => void }` | 覆盖在视口上方的自定义浮层插槽。 |
 
 ### 暴露方法
 
@@ -93,17 +105,8 @@ code: |
 
 ## 概述
 
-- 泛型组件：`items` 的元素类型直接传到 `item` 插槽的作用域，无需断言。
-- 停在底部时新内容自动跟随；用户向上滚动后不再拉回，改为显示「回到底部」按钮。
-- 指针按下期间自动跟随会暂停，避免流式增长把正在点击的折叠卡片或按钮推偏；若点击直接位于流内的折叠按钮（非 `data-tx-bounded-scroll` 内部容器），会自动退出吸底以便查看展开内容。
-- `streaming` 只影响按钮的新内容状态，不决定是否吸底。
-- 组件自己滑向底部时（发送后、程序化滚动），不显示「回到底部」按钮。
-- 前插历史后保持视口锚点。
-- `hasMoreInitial` 的默认值是显式的 `undefined` 而非 `false`，以区分「未知」与「没有历史」。
-
-## 技术实现
-
-- 可视窗口从位置缓存（按 key 记录测得高度的前缀和）取 `{ start, end }`；未跨过行边界的滚动帧沿用上一窗口，不重新调用 `item` 插槽。
-- 源码：`packages/tuffex/packages/components/src/conversation-stream/`。
+- 停在底部时自动跟随新内容，用户上滚即解除吸底并显示回底按钮；`streaming` 仅驱动按钮的新内容状态，不决定是否吸底。
+- 指针按下期间暂停自动跟随以避免点击目标偏移；在非 `[data-tx-bounded-scroll]` 容器内展开折叠区会自动退出吸底以稳住展开内容。
+- 前插历史消息保持视口锚点；`hasMoreInitial` 默认为显式 `undefined`，以区分「未知」与「无更多历史」。
 
 <TuffDocSourceLink />

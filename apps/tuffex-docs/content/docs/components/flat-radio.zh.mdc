@@ -201,18 +201,9 @@ code: |
 
 ## 概述
 
-- 单选时容器为 `role="radiogroup"`、项为 `role="radio"`；多选时为 `role="group"` 与 `role="checkbox"`。
-- 只有容器进入 Tab 序列，项保持 `tabindex="-1"`；用相邻字段文案或外部 label 为整组命名。
-- 单选时方向键直接选中；多选时方向键只移动焦点，Enter / Space 切换。
-- 滑块从不缩放：挂载、轨道或单项尺寸变化与注册新项时直接落位，选中新项时滑过去，两端不越出轨道。
-- 按压只缩放文字与图标，不缩放项本身。
-- 减少动态效果时，滑块直接落位并去掉按压缩放，保留淡入。
-
-## 技术实现
-
-- 滑块由共享的 `useJellyIndicator` 滑行材质驱动（与 `TxTabs`、`TxTabBar`、`TxSidebarNav` 相同），每帧直接写 `transform`、`width`、`opacity`，不触发重渲染。
-- 整组 `max-width: 100%`，各项可收缩，最窄 `min(3em, 自身宽度)`（`calc-size()`，不支持时为 0）；作为 flex 子项时，宿主还要给整组 `min-width: 0`。
-- 源码：`packages/tuffex/packages/components/src/flat-radio/`。
+- 单选输出 `role="radiogroup"` + `role="radio"`（方向键直接选中）；`multiple` 输出 `role="group"` + `role="checkbox"`（方向键仅移焦点，Enter/Space 切换）。
+- 仅容器进入 Tab 序列（子项为 `tabindex="-1"`），需由外部标签为整组提供可访问名称。
+- 减弱动效下滑块直接落位并关闭按压缩放。
 
 <TuffDocSourceLink />
 

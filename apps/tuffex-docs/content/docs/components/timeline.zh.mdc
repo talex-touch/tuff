@@ -111,14 +111,4 @@ rows:
 |------|------|------|
 | `default` | - | 标题与时间下方的事件说明。 |
 
-## 概述
-
-- `TxTimeline` 为 `role="list"`，每个 `TxTimelineItem` 为 `role="listitem"`。
-- `layout` 经 provide / inject 传给子项，子项无需各自设置。
-- 节点圆点与图标带 `aria-hidden`，读屏只读到标题、时间与说明。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/timeline/`。
-
 <TuffDocSourceLink />

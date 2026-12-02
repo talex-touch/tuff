@@ -102,6 +102,33 @@ describe('tier B custom elements (12 modules / 16 tags)', () => {
     expect(radios[2]?.getAttribute('aria-checked')).toBe('true')
   })
 
+  it('forwards indicator-variant and refraction boolean attributes on tx-radio-group', async () => {
+    const container = document.createElement('div')
+    container.innerHTML = `
+      <tx-radio-group class="rg-blur" model-value="a" type="button" indicator-variant="blur">
+        <tx-radio value="a">A</tx-radio>
+        <tx-radio value="b">B</tx-radio>
+      </tx-radio-group>
+      <tx-radio-group class="rg-glass" model-value="a" type="button" indicator-variant="glass">
+        <tx-radio value="a">A</tx-radio>
+      </tx-radio-group>
+      <tx-radio-group class="rg-refraction-attr" model-value="a" type="button" indicator-variant="refraction">
+        <tx-radio value="a">A</tx-radio>
+      </tx-radio-group>
+      <tx-radio-group class="rg-refraction-bool" model-value="a" type="button" refraction>
+        <tx-radio value="a">A</tx-radio>
+      </tx-radio-group>
+    `
+    document.body.appendChild(container)
+    await nextTick()
+    await nextTick()
+
+    expect(container.querySelector('.rg-blur .tx-radio-group--indicator-blur')).not.toBeNull()
+    expect(container.querySelector('.rg-glass .tx-radio-group--indicator-glass')).not.toBeNull()
+    expect(container.querySelector('.rg-refraction-attr .tx-radio-group--indicator-refraction')).not.toBeNull()
+    expect(container.querySelector('.rg-refraction-bool .tx-radio-group--indicator-refraction')).not.toBeNull()
+  })
+
   it('renders tx-slider and emits update:model-value + change on range input', async () => {
     const container = document.createElement('div')
     container.innerHTML = `<tx-slider model-value="25" min="0" max="100" step="5" show-value></tx-slider>`
@@ -122,6 +149,23 @@ describe('tier B custom elements (12 modules / 16 tags)', () => {
     expect(onModel).toHaveBeenCalledTimes(1)
     expect((onModel.mock.calls[0]![0] as CustomEvent).detail).toBe(60)
     expect(slider.modelValue).toBe(60)
+  })
+
+  it('forwards 4-tier thumb-variant (solid, blur, glass, refraction) on tx-slider', async () => {
+    const container = document.createElement('div')
+    container.innerHTML = `
+      <tx-slider class="sl-solid" model-value="30" thumb-variant="solid"></tx-slider>
+      <tx-slider class="sl-blur" model-value="40" thumb-variant="blur"></tx-slider>
+      <tx-slider class="sl-glass" model-value="50" thumb-variant="glass"></tx-slider>
+      <tx-slider class="sl-refraction" model-value="60" thumb-variant="refraction"></tx-slider>
+    `
+    document.body.appendChild(container)
+    await nextTick()
+
+    expect(container.querySelector('.sl-solid .tx-slider.is-thumb-solid')).not.toBeNull()
+    expect(container.querySelector('.sl-blur .tx-slider.is-thumb-blur .tx-slider__blur')).not.toBeNull()
+    expect(container.querySelector('.sl-glass .tx-slider.is-thumb-glass .tx-slider__css-glass')).not.toBeNull()
+    expect(container.querySelector('.sl-refraction .tx-slider.is-thumb-refraction .tx-slider__glass.tx-glass-surface--lens')).not.toBeNull()
   })
 
   it('switches panels in tx-tabs with nested tx-tab-item elements and emits change', async () => {

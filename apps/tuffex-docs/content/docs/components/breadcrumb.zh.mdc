@@ -77,17 +77,4 @@ code: |
 | `icon` | `string` | 文本前的 `TxIcon` 名称。 |
 | `disabled` | `boolean` | 禁止交互，并标记 `aria-disabled`。 |
 
-## 概述
-
-- 根节点是以 `ariaLabel` 命名的 `<nav>`（默认 `Breadcrumb`），内含有序列表。
-- 最后一项渲染为 `<span aria-current="page">`，即使带 `href` 也不可交互。
-- 其余未禁用的条目：带 `href` 渲染为 `<a>`，走原生导航；无 `href` 渲染为 `<button>`。
-- 禁用项渲染为 `<span aria-disabled="true">`，不派发事件。
-- 分隔符只出现在条目之间，带 `aria-hidden`。
-- 图标名使用 `i-` 前缀的图标类，如 `i-carbon-home`。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/breadcrumb/`。
-
 <TuffDocSourceLink />

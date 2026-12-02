@@ -3,7 +3,7 @@ title: "MicroSlats"
 description: "A perspective-tilted sea of micro slats with rolling swells, glinting crests, distance fog, and cursor wake trails."
 category: Effects
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [slats, waves, perspective, background, canvas, wake, fog]
 syncStatus: reviewed
 verified: true

@@ -373,17 +373,8 @@ code: |
 
 ## 概述
 
-- 传了 `options` 时由它渲染，`TuffSelectItem` 只在没有 `options` 时注册；未传 `label` 时依次用插槽文本、原始值。
-- 非编辑模式点击触发器开合面板；`editable` 或 `remote` 时聚焦即展开。
-- 单选选中启用项后关闭面板；多选保持打开。
-- `searchable` 只在非编辑模式下本地过滤；`remote` 关闭本地过滤，只在面板打开时派发 `search`。
-- 值先于选项传入时，选项注册后再解析显示文本；有限的数字字符串与数字按数值相等匹配。
-- 触发器是 `combobox`（`aria-haspopup="listbox"`、`aria-expanded`），列表是 `listbox`（多选时加 `aria-multiselectable`），选项是带 `aria-selected` 的 `option`。`id` 与可访问名落在实际 combobox 上，`class`、`style` 留在外层。
-- 在 `TxFormItem` 中，单选的输入框取得 id 与 label 的 `for`；多选的触发器取得 id，并用 `aria-labelledby` 指向 label。显示错误时 `status` 为 `error`，表单的 `disabled` 同样生效。
-
-## 技术实现
-
-- 面板由 Popover 渲染；`TuffSelectItem` 经注入向父级注册 value 与 label。
-- 源码：`packages/tuffex/packages/components/src/select/`；导出 `TuffSelect`、`TuffSelectItem`（别名 `TxSelect`、`TxSelectItem`）及公共类型。
+- `options` 优先于 `TuffSelectItem` 子项；单选选中即关闭、多选保持打开，`editable` / `remote` 聚焦即展开（`remote` 关闭本地过滤且仅展开时派发 `search`）。
+- `role="combobox"` + `role="listbox"` + `role="option"` 落在真实交互触发器上（`class` / `style` 留在外层）；在 `TxFormItem` 中自动接管 `id`、标签关联、错误态与禁用态。
+- 先于选项传入的值会在选项注册后解析显示，有限数字字符串与数字按数值相等匹配。
 
 <TuffDocSourceLink />

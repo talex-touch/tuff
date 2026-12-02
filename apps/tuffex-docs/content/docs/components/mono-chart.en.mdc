@@ -9,12 +9,6 @@ syncStatus: reviewed
 verified: false
 ---
 
-## Overview
-
-`TxMonoChart` renders native SVG using the existing chart scales, d3 curves, Sankey layout and `--tx-chart-*` theme. It has no React, Recharts or ECharts runtime. All values come from `data`; omitting it shows an empty state, not invented business values. Activity palettes retain emerald, blue and violet emphasis; other charts follow the host's monochrome ink.
-
-Hover a mark to read its actual values. Press and drag to sweep across marks: the reading snaps to the mark under the pointer, or the nearest one, with no easing, and holds the edge datum past the plot; ending a drag does not emit `select`. On touch a sideways drag reads and a vertical swipe still scrolls the page. Focus the SVG and use arrow keys, Home or End to inspect marks, Enter or Space to emit `select`, and Escape to clear the readout or cancel a drag. Donut/radial legends are also keyboard-operable. Repository disclosure uses a native button, `aria-expanded` and an inert collapsed list. Center values reflect the hovered segment, otherwise the caller's metric or the data total.
-
 ## Usage
 
 ### Catalog and data contracts
@@ -196,11 +190,5 @@ All types are exported from `@talex-touch/tuffex/charts`.
 | `--tx-chart-grid-line`, `--tx-chart-text-primary` | Existing chart grid and axis tokens. |
 | `--tx-chart-semantic-success`, `--tx-chart-categorical-1`, `--tx-chart-categorical-4` | Emerald/blue/violet activity palettes and benchmark marker. |
 | `--tx-bg-color`, `--tx-fill-color*`, `--tx-border-color*`, `--tx-text-color*` | Host surfaces, outlines and UI labels. |
-
-## Technologies
-
-- Component source: `packages/tuffex/packages/components/src/charts/src/mono-chart/src/`.
-- Geometry is pure and driven by `data`, reusing the scale, curve, Sankey and tooltip-placement helpers; a drag captures the pointer on the SVG and reads values back from coordinates (`elementFromPoint`), while the slop, capture and Escape come from the shared `utils/press-scrub.ts`.
-- Ported from Amicro `src/components/mono-charts`; `github-activity` is an additional variant, not a renamed activity palette.
 
 <TuffDocSourceLink path="packages/tuffex/packages/components/src/charts/src/mono-chart/index.ts" />

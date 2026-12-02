@@ -62,17 +62,4 @@ The component has no slots.
 - Any discrete strong / medium / weak / none quantity. Use `TxProgressBar` for continuous ones.
 - Versus `TxStatusBadge`: that is a bordered badge over five semantic tones; this is a bare row of segments that takes any colour, so the two are not interchangeable.
 
-## Overview
-
-- A presentation-only primitive: no events, no internal state, repaints when `value` changes.
-- **`label` decides the accessibility semantics.** Supply it and the meter renders `role="img"` with `aria-label`; omit it and the whole meter is `aria-hidden="true"`. The latter is deliberate — three empty `span`s announced one at a time are noise, and in real layouts the meter always sits beside its own visible text.
-- An out-of-range `value` neither throws nor overflows; it is clamped into `[0, max]`.
-- `tone` takes a raw CSS colour string and **does not follow the theme**. Pass a variable such as `var(--tx-color-success)` rather than a hex literal if you want it to.
-- The fill transition runs 300ms; `prefers-reduced-motion: reduce` drops the transition and keeps the final colour.
-
-## Technologies
-
-- Component source and types: `packages/tuffex/packages/components/src/signal-meter/src/TxSignalMeter.vue` and `types.ts`.
-- Adapted from Beautiful UI (https://www.beautifului.dev), © 2026 Shane Levine, MIT.
-
 <TuffDocSourceLink />

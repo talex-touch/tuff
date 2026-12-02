@@ -63,12 +63,20 @@ code: |
 | `loadOlder` | `() => Promise<ConversationStreamLoadResult>` | — | Called near the top; prepend into `items`, then resolve `{ hasMore }`. |
 | `hasMoreInitial` | `boolean` | `undefined` | Whether history may exist before the first `loadOlder` answers. |
 | `streaming` | `boolean` | `false` | Drives the scroll-to-bottom button's new-content state. |
+| `topPadding` | `number \| string` | — | Scroller top padding (`--tx-conversation-stream-pad-top`). |
+| `bottomClearance` | `number \| string` | — | Scroller bottom clearance for floating composers (`--tx-conversation-stream-pad-bottom`). |
+| `itemGap` | `number \| string` | — | Vertical gap between rows (`--tx-conversation-stream-item-gap`). |
+| `pillBottom` | `number \| string` | — | Bottom offset for the jump-to-latest pill (`--tx-conversation-stream-pill-bottom`). |
+| `scrollToBottomLabel` | `string` | `'Scroll to bottom'` | Accessible label for the jump-to-latest button. |
+| `emptyAlign` | `'center' \| 'top' \| 'bottom'` | `'center'` | Vertical alignment of the `empty` slot. |
 
 ### Events
 
 | Name | Payload | Description |
 |------|---------|-------------|
 | `at-bottom-change` | `(atBottom: boolean)` | Fires when the at-bottom state changes. |
+| `following-change` | `(following: boolean)` | Fires when bottom auto-following engages or disengages. |
+| `active-index-change` | `(index: number)` | Fires when the viewport's active item index changes. |
 | `load-error` | `(error: unknown)` | Fires when `loadOlder` throws. |
 
 ### Slots
@@ -77,10 +85,14 @@ code: |
 |------|-------|-------------|
 | `item` | `{ item: T, index: number }` | Renders one message. |
 | `empty` | — | Shown when `items` is empty. |
+| `header` | — | Content above the message list inside the scroller. |
+| `footer` | — | Content below the message list inside the scroller. |
 | `top-loading` | — | Shown while older messages load. |
 | `top-error` | `{ retry: () => void }` | Shown when loading fails, with a retry callback. |
 | `top-done` | — | Shown when there is no more history. |
-| `scroll-to-bottom` | `{ streaming: boolean }` | Replaces the scroll-to-bottom button's content. |
+| `scroll-to-bottom` | `{ streaming: boolean, scrollToBottom: (behavior?: ScrollBehavior) => void }` | Replaces the scroll-to-bottom button's content. |
+| `rail` | `{ items: T[], activeIndex: number, scrollToIndex: (index: number) => void, scrollToBottom: (behavior?: ScrollBehavior) => void }` | Optional side navigation rail synced with the stream. |
+| `overlay` | `{ atBottom: boolean, following: boolean, streaming: boolean, scrollToBottom: (behavior?: ScrollBehavior) => void }` | Floating overlay layer anchored over the stream viewport. |
 
 ### Exposed Methods
 
@@ -93,17 +105,8 @@ code: |
 
 ## Overview
 
-- The component is generic over `T`: the element type of `items` flows to the `item` slot's scope without casts.
-- At the bottom, new content is followed; once the user scrolls up, the view stays put and shows a scroll-to-bottom button.
-- Bottom-following pauses while a pointer is pressed inside the scroller so live growth does not shift click targets; opening a collapsed disclosure outside a `[data-tx-bounded-scroll]` viewport disengages follow to keep the expanded card in place.
-- `streaming` only drives the button's new-content state; it doesn't decide whether the view sticks.
-- While the stream glides to the bottom on its own (after a send, or a programmatic scroll), the button doesn't show.
-- A prepend keeps the viewport anchored.
-- `hasMoreInitial` defaults to an explicit `undefined`, not `false`, so "unknown" stays distinct from "no history".
-
-## Technologies
-
-- The virtual window takes `{ start, end }` from a position cache (a prefix sum of measured heights, kept by key); a scroll frame that crosses no row boundary keeps the previous window and doesn't re-invoke the `item` slot.
-- Source: `packages/tuffex/packages/components/src/conversation-stream/`.
+- Sticks to the bottom while anchored there and disengages when the user scrolls up, showing the scroll-to-bottom button; `streaming` only styles the button’s new-content state.
+- Auto-follow pauses while a pointer is held inside the scroller (preventing target shift), and expanding a disclosure outside `[data-tx-bounded-scroll]` disengages follow so the expanded card stays in place.
+- Prepending older items preserves viewport anchor; `hasMoreInitial` defaults to `undefined` to distinguish unknown state from `false`.
 
 <TuffDocSourceLink />

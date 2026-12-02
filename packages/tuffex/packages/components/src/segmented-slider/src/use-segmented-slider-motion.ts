@@ -1,4 +1,5 @@
 import type { ComputedRef, Ref } from 'vue'
+import type { SliderThumbVariant } from '../../slider/src/types'
 import type { SegmentedSliderSegment } from './types'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { stepSpring } from '../../../../utils/animation/spring'
@@ -28,6 +29,7 @@ export interface UseSegmentedSliderMotionHost {
   currentIndex: ComputedRef<number>
   disabled: ComputedRef<boolean>
   vertical: ComputedRef<boolean>
+  thumbVariant: ComputedRef<SliderThumbVariant>
   onLiveSelect: (segment: SegmentedSliderSegment) => void
   onCommitSelect: (segment: SegmentedSliderSegment) => void
 }
@@ -41,7 +43,9 @@ interface PendingDrag {
   ts: number
 }
 
-export const SEGMENTED_THUMB_SIZE_PX = 26
+export const SEGMENTED_THUMB_WIDTH_PX = 26
+export const SEGMENTED_THUMB_HEIGHT_PX = 22
+export const SEGMENTED_THUMB_SIZE_PX = SEGMENTED_THUMB_HEIGHT_PX
 export const SEGMENTED_SPRING = { stiffness: 380, damping: 30 } as const
 const TOUCH_SLOP_PX = 6
 const MOUSE_DRAG_SLOP_PX = 3
@@ -275,8 +279,22 @@ export function useSegmentedSliderMotion(host: UseSegmentedSliderMotionHost) {
     trigger: host.trackRef,
     disabled: () => host.disabled.value || reducedMotion.value,
     externalLift: flightLift,
-    hoverLift: 0.28,
-    pressGrow: 0.22,
+    hoverLift: () => {
+      const variant = host.thumbVariant.value
+      if (variant === 'refraction' || variant === 'glass')
+        return 0.28
+      return variant === 'blur' ? 0.24 : 0.2
+    },
+    pressGrow: () => {
+      if (host.thumbVariant.value === 'solid')
+        return 0.12
+      return host.vertical.value ? 0.34 : 0.22
+    },
+    pressGrowY: () => {
+      if (host.thumbVariant.value === 'solid')
+        return 0.12
+      return host.vertical.value ? 0.22 : 0.34
+    },
     lean: () => (isDragging.value ? 0.04 : 0.12),
     maxLean: 4.5,
     stretch: () => (isDragging.value ? 0 : 0.00008),
@@ -286,13 +304,29 @@ export function useSegmentedSliderMotion(host: UseSegmentedSliderMotionHost) {
     damping: 30,
   })
 
-  // Active Liquid Glass loupe emerges strictly on press, drag, or spring travel — never on idle hover.
-  const glassActive = computed(() =>
+  // Active translucent bead emerges strictly on press, drag, or spring travel —
+  // never on idle hover (keeping the opaque white rest capsule legible) and never for `solid`.
+  const motionActive = computed(() =>
     !host.disabled.value
     && !reducedMotion.value
     && host.segments.value.length > 0
     && (isDragging.value || liquidTouch.pressed.value || isSpringing.value),
   )
+
+  const surfaceActive = computed(() =>
+    motionActive.value && host.thumbVariant.value !== 'solid',
+  )
+
+  const glassActive = computed(() =>
+    motionActive.value
+    && (host.thumbVariant.value === 'glass' || host.thumbVariant.value === 'refraction'),
+  )
+
+  const glassBox = computed(() => (host.vertical.value
+    ? { width: SEGMENTED_THUMB_HEIGHT_PX, height: SEGMENTED_THUMB_WIDTH_PX }
+    : { width: SEGMENTED_THUMB_WIDTH_PX, height: SEGMENTED_THUMB_HEIGHT_PX }))
+
+  const glassRadius = computed(() => Math.floor(Math.min(glassBox.value.width, glassBox.value.height) / 2))
 
   const glassLensProps = computed(() => resolveSegmentedSliderGlassLens(isDarkMode.value))
 
@@ -571,7 +605,10 @@ export function useSegmentedSliderMotion(host: UseSegmentedSliderMotionHost) {
     isDarkMode,
     isDragging,
     isSpringing,
+    surfaceActive,
     glassActive,
+    glassBox,
+    glassRadius,
     glassLensProps,
     hovered: liquidTouch.hovered,
     pressed: liquidTouch.pressed,

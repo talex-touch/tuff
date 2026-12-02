@@ -86,15 +86,4 @@ code: |
 | `--tx-grid-op` | pointer state | Spotlight opacity on each item. |
 | `--tx-grid-x` / `--tx-grid-y` | pointer state | Pointer position relative to each item. |
 
-## Overview
-
-- Columns default to `repeat(auto-fit, minmax(minItemWidth, 1fr))` and become `repeat(maxColumns, 1fr)` at viewport widths ≥ 1400px.
-- Spotlight variables are written only to `.tx-grid-layout__item` descendants; other children are untouched.
-- `--tx-grid-op` resets to `0` when the pointer leaves or `interactive` turns off.
-
-## Technologies
-
-- On pointer move, the next frame reads each item's position once, then writes the spotlight variables that each `.tx-grid-layout__item`'s `::before` radial gradient reads.
-- Source: `packages/tuffex/packages/components/src/grid-layout/`.
-
 <TuffDocSourceLink />

@@ -82,17 +82,4 @@ code: |
 | `sanitize` | `boolean` | `true` | 用 DOMPurify 清洗输出；加载完成前不渲染。 |
 | `theme` | `'auto' \| 'light' \| 'dark'` | `'auto'` | `auto` 从文档的 `data-theme` 或主题 class 推导，无法识别时为 `light`。 |
 
-## 概述
-
-- 用 `marked` 解析，开启 `gfm` 与 `breaks`（单个换行即换行）。
-- `sanitize=true` 时 DOMPurify 就绪前不渲染；其动态导入失败则渲染空内容。
-- `sanitize=false` 时输出直接经 `v-html` 写入，只用于可信内容。
-- `theme="auto"` 读取并监听 `html` 与 `body` 的 `data-theme` 及 `light` / `dark` class。
-- 外层容器带解析后的 `light` / `dark` class 与同值的 `data-theme`。
-
-## 技术实现
-
-- 内置的 `github-markdown.css` 全局引入并与 `TxStreamMarkdown` 共用，每条规则限定在 `:where(.tx-md)` 下，不影响宿主自己的 `.markdown-body`；重新引入上游版本时保留该限定。
-- 源码：`packages/tuffex/packages/components/src/markdown-view/`。
-
 <TuffDocSourceLink />

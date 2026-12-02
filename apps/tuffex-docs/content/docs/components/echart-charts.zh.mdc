@@ -336,12 +336,6 @@ code: |
 | `select` | `(selection: HeatmapSelection \| null)` | 仅 `TxHeatmapChart`：拖拽框选了一块单元格，或选区被清除。 |
 | `update:selection` | `(selection: HeatmapSelection \| null)` | 仅 `TxHeatmapChart`：供 `v-model:selection` 使用，与 `select` 一同触发；宿主自己写入的值不会触发。 |
 
-## 技术实现
-
-- 组件源码与 option 构造器：`packages/tuffex/packages/components/src/charts/src/echart/src/`（构造器在 `options/`）。
-- 主题与指针输入：`core/theme.ts` 把 `--tx-chart-*` 解析成 canvas 可用的颜色，`core/interaction.ts` 处理滚轮与框选。
-- 改编自 Cloudflare kumo (https://github.com/cloudflare/kumo)，© Cloudflare, Inc.，MIT —— `EChart.tsx`。
-
 <TuffDocSourceLink path="packages/tuffex/packages/components/src/charts/src/echart/index.ts" />
 
 ## 使用场景

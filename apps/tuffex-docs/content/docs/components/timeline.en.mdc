@@ -111,14 +111,4 @@ rows:
 |------|------|------|
 | `default` | - | Event description below the title and time. |
 
-## Overview
-
-- `TxTimeline` is a `role="list"`, and each `TxTimelineItem` a `role="listitem"`.
-- `layout` reaches the items through provide / inject, so items never set it themselves.
-- The dot and its icon are `aria-hidden`; screen readers get only the title, time, and description.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/timeline/`.
-
 <TuffDocSourceLink />

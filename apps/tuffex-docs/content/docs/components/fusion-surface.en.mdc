@@ -314,21 +314,6 @@ A path from `includeBody: false` closes inside the host. To stroke it, clip away
 - `FUSION_SURFACE_BREAK_PINCH`: `0.985`, the pinch at which the component latches the split.
 - `springSteps(position, velocity, target, config, dt)`: the component's spring integrator; `dt` is in seconds, and it returns `[position, velocity]`.
 
-## Overview
-
-- The silhouette is an SVG inside the root at `z-index: -1`, `pointer-events: none` and `aria-hidden`, under the slot content.
-- A bud added to `buds` grows in place; a removed bud closes first, its content still mounted and `inert`.
-- `open`, `center`, `width`, `height`, `detach`, and `drift` are springs with their own velocity, so a new target bends the motion instead of restarting it.
-- A split is latched: lowering `detach` never rejoins it. Closing a split bud shrinks the drop and its content about the drop's center.
-- `shadow` skips `inset` and spread layers; a `var()` layer passes through whole and must hold one layer, like `--tx-elevation-*`.
-- Under reduced motion, tracked live, every spring lands in one frame; a pull past the break still fires `break`.
-
-## Technologies
-
-- One `requestAnimationFrame` loop per surface integrates the shared springs (`liquid/src/spring.ts`), recomputes one sharp SVG path, and writes bud layer styles directly; it sleeps at rest.
-- The attached bud follows the Dock on [uiarc.dev](https://uiarc.dev/), whose technique was observed and no code taken. The neck is this library's own liquid-bridge model: pulled away, the bud is a drop with its own underside and rounded corners, joined to the body by one inward-bending flare on each side.
-- Source: `packages/tuffex/packages/components/src/fusion-surface/`.
-
 <TuffDocSourceLink />
 
 ## Use cases

@@ -103,8 +103,3 @@ code: |
 :::
 
 完整 API 见《[Utils 工具函数](/zh/utils)》。
-
-## 技术实现
-
-- 入口映射：`packages/tuffex/package.json` 的 `exports`。
-- 套件入口：`packages/tuffex/packages/components/src/{base,pro,ai}/index.ts`，由 `suite-barrels.test.ts` 校验三者恰好划分全部组件。

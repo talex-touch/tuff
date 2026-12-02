@@ -152,16 +152,8 @@ code: |
 
 ## 概述
 
-- 触发器是可聚焦的 `role="combobox"`（`aria-haspopup="tree"`，`aria-controls` 指向浮层），浮层内是 `role="tree"` 的 `TxTree`；Enter 与 Space 开合下拉层，Escape 关闭。
-- 单选选中后关闭下拉层，清空为 `undefined`；多选保持打开，清空为 `[]`。
-- 禁用节点不可选，但有子节点时仍可展开。
-- 搜索使用 `TxTree` 默认的 label 过滤，不支持自定义 `filterMethod` 或受控 `expandedKeys`；需要领域搜索时在外层组合，或直接用 `TxTree`。
-- 触发器文本从当前 `nodes` 解析；未知的选中 key 仍留在选中集合中，但不显示文本。
-- `setValue()` 只派发事件，`modelValue` 仍由父级经 `v-model` 持有；常规代码优先用 `v-model`。
-
-## 技术实现
-
-- 下拉层由 `TxPopover` 承载，位置与宽度属性透传给它；树复用 `TxTree`，只传入 `defaultExpandedKeys`、`filterText` 与 `multiple`。
-- 源码：`packages/tuffex/packages/components/src/tree-select/`。
+- 可聚焦 `role="combobox"`（`aria-haspopup="tree"`）关联 `role="tree"` 浮层：Enter / Space 开合，Escape 关闭。
+- 单选选中即关闭、清空为 `undefined`；多选保持展开、清空为 `[]`，禁用节点不可选但仍可展开。
+- 搜索使用 `TxTree` 默认标签过滤（不支持自定义 `filterMethod` 或受控 `expandedKeys`）；未知已选 key 保留在选中集但不显示文本。
 
 <TuffDocSourceLink />

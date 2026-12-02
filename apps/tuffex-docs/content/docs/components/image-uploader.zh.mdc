@@ -103,15 +103,7 @@ const images = ref([
 
 ## 概述
 
-- 添加块是原生 `<button type="button">`，禁用或达到 `max` 时不可点击；隐藏的 `<input type="file">` 接收 `multiple`、`accept`、`disabled`。
-- 本地预览使用 `URL.createObjectURL`；每次选择后清空原生 input，同一文件可以再次选择。
-- `multiple` 时新增数量受剩余容量限制；单选时新图片替换原图片。
-- 新增依次派发 `update:modelValue`、`change`；删除依次派发 `update:modelValue`、`remove`、`change`。
-- 组件只释放自己创建的 object URL：删除时释放对应 URL，卸载时全部释放；远程 URL 与父级创建的 blob URL 由调用方负责。
-- 预览图以 `name` 作为 alt，未命名时 alt 为空。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/image-uploader/`。
+- 仅自动释放组件自身创建的 object URL（删除项及卸载时）；远程地址与调用方自行创建的 blob URL 需由调用方管理。
+- 每次选择后清空隐藏 `<input type="file">` 以允许重选同一图片；`multiple` 受剩余容量限制，单选直接替换。
 
 <TuffDocSourceLink />

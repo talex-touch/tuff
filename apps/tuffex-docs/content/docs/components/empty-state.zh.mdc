@@ -180,16 +180,4 @@ code: |
 | [`TxErrorState`](/zh/error-state) | `error` | 错误。 |
 | [`TxGuideState`](/zh/guide-state) | `guide` | 引导。 |
 
-## 概述
-
-- 先按 `variant` 解析预设，再应用显式属性；插槽优先于同区域的生成内容。
-- `actions` 插槽整体替换生成按钮；生成按钮次操作在前、主操作在后。
-- `icon=null` 隐藏插画；`loading` 只在没有 `icon` 插槽且 `icon` 为空时以 `TxSpinner` 代替图标。
-- `surface="card"` 只增加视觉容器，不改变语义与按钮行为。
-- 减少动态效果时，所有插画停在完整的静止帧。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/empty-state/`；预设组件在各自目录。
-
 <TuffDocSourceLink />

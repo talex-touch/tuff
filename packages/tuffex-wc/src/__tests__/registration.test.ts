@@ -6,6 +6,8 @@ import {
   defineTxModal,
   defineTxPromptBar,
   defineTxStreamMarkdown,
+  defineTxSurfaceIcon,
+  defineTxSurfaceMenu,
   NATIVE_ELEMENT_PROP_KEYS,
   registerTuffexElements,
   WC_ELEMENT_TAGS,
@@ -49,7 +51,7 @@ const LOCKED_BASE_IDS = [
   // Tier C (2: markdown-view is Base Suite, stream-text is AI Suite)
   'stream-text',
   'markdown-view',
-  // Base Pack A (35)
+  // Base Pack A (36)
   'container',
   'flex',
   'grid',
@@ -63,6 +65,7 @@ const LOCKED_BASE_IDS = [
   'text',
   'icon',
   'icon-chip',
+  'surface-icon',
   'cell-link',
   'blank-slate',
   'empty-state',
@@ -85,7 +88,7 @@ const LOCKED_BASE_IDS = [
   'toast',
   'toast-panel',
   'timeline',
-  // Base Pack B (33)
+  // Base Pack B (34)
   'number-input',
   'search-input',
   'sensitive-input',
@@ -109,6 +112,7 @@ const LOCKED_BASE_IDS = [
   'context-menu',
   'dropdown-menu',
   'flat-dropdown',
+  'surface-menu',
   'selection-actions',
   'data-table',
   'descriptions',
@@ -242,9 +246,9 @@ const LOCKED_AI_IDS = [
 
 const LOCKED_IDS = [...LOCKED_BASE_IDS, ...LOCKED_PRO_IDS, ...LOCKED_AI_IDS]
 
-describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (205 modules / 269 tags)', () => {
-  it('locks the exact 205 component IDs (99 Base Suite + stream-text + 69 Pro Suite + 36 AI Suite) in WC_ELEMENTS_MANIFEST', () => {
-    expect(WC_READY_COMPONENT_IDS).toHaveLength(205)
+describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (207 modules / 271 tags)', () => {
+  it('locks the exact 207 component IDs (101 Base Suite + stream-text + 69 Pro Suite + 36 AI Suite) in WC_ELEMENTS_MANIFEST', () => {
+    expect(WC_READY_COMPONENT_IDS).toHaveLength(207)
     expect([...WC_READY_COMPONENT_IDS].sort()).toEqual([...LOCKED_IDS].sort())
 
     for (const id of LOCKED_IDS) {
@@ -257,15 +261,15 @@ describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (205 modules / 269 tags)
     }
   })
 
-  it('registers all 269 custom element tags cleanly and idempotently', () => {
-    expect(ALL_TUFFEX_ELEMENT_BUNDLES).toHaveLength(269)
-    expect(WC_ELEMENT_TAGS).toHaveLength(269)
+  it('registers all 271 custom element tags cleanly and idempotently', () => {
+    expect(ALL_TUFFEX_ELEMENT_BUNDLES).toHaveLength(271)
+    expect(WC_ELEMENT_TAGS).toHaveLength(271)
 
     const bundleTags = ALL_TUFFEX_ELEMENT_BUNDLES.map(b => b.tag).sort()
     expect(bundleTags).toEqual([...WC_ELEMENT_TAGS].sort())
 
     const first = registerTuffexElements()
-    expect(Object.keys(first)).toHaveLength(269)
+    expect(Object.keys(first)).toHaveLength(271)
 
     for (const tag of WC_ELEMENT_TAGS) {
       const ctor = customElements.get(tag)
@@ -275,7 +279,7 @@ describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (205 modules / 269 tags)
 
     // Re-running registration must be completely idempotent and never throw
     const second = registerTuffexElements()
-    expect(Object.keys(second)).toHaveLength(269)
+    expect(Object.keys(second)).toHaveLength(271)
     for (const tag of WC_ELEMENT_TAGS) {
       expect(second[tag]).toBe(first[tag])
     }
@@ -286,6 +290,8 @@ describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (205 modules / 269 tags)
     expect(defineTxDataTable()).toBe(first['tx-data-table'])
     expect(defineTxPromptBar()).toBe(first['tx-prompt-bar'])
     expect(defineTxStreamMarkdown()).toBe(first['tx-stream-markdown'])
+    expect(defineTxSurfaceIcon()).toBe(first['tx-surface-icon'])
+    expect(defineTxSurfaceMenu()).toBe(first['tx-surface-menu'])
   })
 
   it('guards every single registered bundle against colliding with all HTMLElement.prototype properties', () => {

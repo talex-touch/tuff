@@ -125,18 +125,4 @@ code: |
 |------|------|-------------|
 | `detail` | — | Replaces the mono second line; falls back to the `detail` prop. |
 
-## Overview
-
-- Without `activeIndex` the component pages itself; bind it and the host owns the page.
-- Paging is a hard cut, with no transition and no autoplay; wrap the default slot's content in your own `<Transition>` for one.
-- With `loop` off, the end button is natively `disabled`; an empty `pages` renders only the header, with both buttons disabled.
-- A page without `suggestion` renders no follow-up pill.
-- `TxInsightMetric` derives its tone from the sign by default: positive green, negative red, zero neutral.
-- Headline figures and the page count use `tabular-nums`, so digits keep their width as you page.
-
-## Technologies
-
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT).
-- Source: `packages/tuffex/packages/components/src/insight-cards/`.
-
 <TuffDocSourceLink />

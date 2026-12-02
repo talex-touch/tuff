@@ -1,5 +1,6 @@
-import type { ButtonSize } from './size'
 import type { VibrateType } from '../../../../utils/vibrate'
+import type { SpinnerVariant } from '../../spinner'
+import type { ButtonSize } from './size'
 
 export interface ButtonProps {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'success' | 'warning' | 'info' | 'flat' | 'bare'
@@ -20,6 +21,8 @@ export interface ButtonProps {
   loading?: boolean
   /** 加载样式变体 */
   loadingVariant?: 'spinner' | 'bar'
+  /** 加载指示器样式（仅 loadingVariant="spinner" 时生效） */
+  spinnerVariant?: SpinnerVariant
   /** 按钮进度值（0–100）；传入有效数字时渲染背景进度条与数字读数 */
   progress?: number
   /** 是否显示进度百分比读数 */

@@ -229,17 +229,4 @@ The catalog's 15 interactions plus the 14 below make up all 29 branches. Pass on
 | `mono-timer-arc` | Remaining-time ring and start/pause event |
 | `mono-timer-ring` | Independent focus/break concentric rings |
 
-## Overview
-
-- The component queries no network, audio, health, financial, or monitoring service, generates no data, and starts no timer; the caller updates `series`, `metrics`, `status`, `remaining`, and the rest.
-- Missing data shows an empty state, never fixed readings.
-- Charts expose keyboard-operable data-point scrubbers; the noise bounds natively limit each other, so they never cross.
-- Value and gauge motion stops offscreen, in hidden documents, in inactive KeepAlive instances, and under reduced motion.
-
-## Technologies
-
-- Reuses SVG/D3 charts, `TxStatCard`, `TxSlider`, `TxInput`, `TxButton`, and `TxTextMorph`.
-- Upstream: the Metrics components at [Amicro commit 43c29ce](https://github.com/Subhan-code/Amicro--Micro-transitions-/tree/43c29ce9cdd16459e3eab4992381b8d35b38776a), MIT, Copyright (c) 2026 SYED  SUBHAN UDDIN.
-- Source: `packages/tuffex/packages/components/src/motion-metric/`.
-
 <TuffDocSourceLink />

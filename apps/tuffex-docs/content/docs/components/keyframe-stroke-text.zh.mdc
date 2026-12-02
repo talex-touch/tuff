@@ -71,16 +71,4 @@ code: |
 | `fontWeight` | `string \| number` | `700` | 字重；越粗，描边轮廓越厚。 |
 | `fontFamily` | `string` | `'inherit'` | 字体族。 |
 
-## 概述
-
-- 根节点是 `role="img"` 的 SVG；非空 `text` 同步为 `aria-label`，空文本不输出 `aria-label`，以不换行空格占位。
-- 挂载后，以及 `text`、字体属性或 `strokeWidth` 变化后，用 `getBBox()` 与 `getComputedTextLength()` 重新测量；`document.fonts.ready` 后再测一次。
-- SVG 尺寸取测得的文字框加描边内边距。
-- 减少动态效果时不播放动画，直接显示最终状态。
-
-## 技术实现
-
-- 隐藏的测量层固定在原点，两个绘制层带上计算出的偏移；描边按测得长度做 dash 动画，参数经 `--tx-kf-*` CSS 变量传入。
-- 源码：`packages/tuffex/packages/components/src/keyframe-stroke-text/`。
-
 <TuffDocSourceLink />

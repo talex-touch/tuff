@@ -288,17 +288,8 @@ code: |
 
 ## Overview
 
-- When controlled, `modelValue` wins; otherwise `defaultValue`, then `activation`.
-- Only direct `TxTabItem`, `TxTabItemGroup`, and `TxTabHeader` children count (fragments included); custom wrappers are ignored.
-- Inactive panels are not mounted.
-- The indicator is the only selection highlight. It glides to the target with each end on its own spring and never scales.
-- The indicator lands in place on first measure, on size changes, with `animation.indicator: false`, and under reduced motion.
-- Size animation removes the inner scroll container so the panel can be measured directly.
-
-## Technologies
-
-- The indicator runs on the glide material of `useJellyIndicator`; its `requestAnimationFrame` loop runs only while moving and writes styles directly, without re-rendering.
-- `TxTabItemGroup` renders no DOM; TxTabs reads its children and builds the group.
-- Source: `packages/tuffex/packages/components/src/tabs/`.
+- Active tab resolves from `modelValue` (controlled), else `defaultValue`, else `activation`; inactive panels stay unmounted.
+- Only direct `TxTabItem`, `TxTabItemGroup`, and `TxTabHeader` children (including fragments) are recognized; custom wrapper components are ignored.
+- The sliding indicator snaps without travel on first measure, resize, `animation.indicator: false`, and reduced motion; size animation removes the inner scroll container to measure directly.
 
 <TuffDocSourceLink />

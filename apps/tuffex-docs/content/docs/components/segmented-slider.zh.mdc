@@ -12,6 +12,7 @@ verified: true
 ## 用法
 
 ### 基础
+复用与 `TxSlider`、`TxBaseSurface` 一致的四档 `thumbVariant`：`refraction`（默认琉光折射）、`glass`（轻量晶体 CSS 玻璃）、`blur`（轻柔毛玻璃）与 `solid`（纯白实色胶囊）。
 :::TuffDemoWrapper{demo="SegmentedSliderSegmentedSliderDemo" code-lang="vue"}
 ---
 code: |
@@ -28,7 +29,10 @@ code: |
   </script>
 
   <template>
-    <TxSegmentedSlider v-model="value" :segments="segments" />
+    <TxSegmentedSlider v-model="value" :segments="segments" thumb-variant="refraction" />
+    <TxSegmentedSlider v-model="value" :segments="segments" thumb-variant="glass" />
+    <TxSegmentedSlider v-model="value" :segments="segments" thumb-variant="blur" />
+    <TxSegmentedSlider v-model="value" :segments="segments" thumb-variant="solid" />
   </template>
 ---
 :::
@@ -105,6 +109,7 @@ code: |
 | `disabled` | `boolean` | `false` | 禁止点击与键盘改变选择。 |
 | `showLabels` | `boolean` | `true` | 显示分段的 `label`（若提供）。 |
 | `vertical` | `boolean` | `false` | 改为纵向轨道，进度自下而上。 |
+| `thumbVariant` | `'solid' \| 'blur' \| 'glass' \| 'refraction'` | `'refraction'` | 四档材质（复用 `SliderThumbVariant`）：`solid` 纯白不透明胶囊；`blur` 按住/拖拽/飞跃切换为轻柔毛玻璃（无 SVG 滤镜）；`glass` 切换为轻量晶体 CSS 玻璃（无 SVG 滤镜）；`refraction`（默认）切换为 `<TxGlassSurface engine="lens">` 琉光折射光学透镜。 |
 
 ### 事件
 
@@ -118,6 +123,8 @@ code: |
 :::TuffCodeBlock{lang="ts"}
 ---
 code: |
+  export type SliderThumbVariant = 'solid' | 'blur' | 'glass' | 'refraction'
+
   export interface SegmentedSliderSegment {
     value: number | string // 选中时发出的值
     label?: string // 分段旁的文字
@@ -127,13 +134,8 @@ code: |
 
 ## 概述
 
-- 轨道两端各内缩半个选中停靠点：横向与纵向的首尾停靠点都完整落在组件盒内，进度终点对准选中点的圆心。
-- 整行是 `radiogroup`，每个停靠点是 `radio`。
-- Tab 只进入一次，落在当前值；方向键移动并在两端停住，Home / End 直达首尾。纵向布局中向上为前进。
-- 焦点环只在键盘操作时出现；悬停时未选中的点略微放大。减弱动效下两者都停止。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/segmented-slider/`。
+- 语义为 `role="radiogroup"` 与 `role="radio"` 停靠点：整行仅一个 Tab 停靠点，方向键步进至两端（纵向时向上为前进），`Home` / `End` 跳首尾，跨轴触摸手势让位于页面滚动。
+- 四档 `thumbVariant` 在静止与悬停保持不透明白胶囊；`blur` / `glass` / `refraction` 仅在按压、拖拽或切档滑行时交叉淡入纵向膨大的液态珠。
+- 减弱动效下立即停用弹簧与形变；高对比度模式隐藏模糊/玻璃/折射层，仅保留不透明胶囊。
 
 <TuffDocSourceLink />

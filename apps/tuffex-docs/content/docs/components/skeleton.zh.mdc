@@ -156,14 +156,4 @@ rows:
 
 返回 `Ref<boolean>`，表示是否显示骨架。
 
-## 概述
-
-- `variant="circle"` 的圆角固定为 `999px`，忽略 `radius`。
-- `TxCardSkeleton`、`TxListItemSkeleton` 形状固定，没有属性、事件或插槽。
-- 根节点为 `aria-hidden="true"`；加载状态由宿主区域播报，例如 `aria-busy` 或 polite live region。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/skeleton/`。
-
 <TuffDocSourceLink />

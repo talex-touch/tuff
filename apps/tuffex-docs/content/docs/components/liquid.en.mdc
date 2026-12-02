@@ -142,19 +142,4 @@ code: |
 |------|------|------|
 | `default` | - | The real interactive content; keep its background transparent. |
 
-## Overview
-
-- `TxLiquid` is a relatively positioned `isolation: isolate` container: the silhouette SVG sits below every child, the melt overlay above the content, and neither takes pointer events.
-- `TxLiquidItem` must render inside a `TxLiquid`, or it throws.
-- Size the group to contain the items' full travel; bridging starts roughly once `blur ≳ gap`.
-- The component owns the wrapper's `transform` (`x/y/scale`), the content `filter` during `morph.shape`, and `mask-image` on `<img>` (`dissolve`); don't set your own.
-- `dissolve` with `effect="move"` is ignored with a warning; under reduced motion, component-driven transitions become instant.
-- The entry also exports `resolveTransition(transition, reducedMotion?)` and `liquidTransitionPresets`, which compile a preset or `SpringConfig` into `{ duration, easing }` (CSS `linear()`, or cubic-bezier where unsupported) for WAAPI or CSS motion outside the component.
-
-## Technologies
-
-- The silhouette layer merges each item's blob through an SVG goo filter (Gaussian blur plus alpha contrast); the content layer skips the filter and stays crisp and interactive.
-- Ported from [Jakubantalik/Libraries · liquid-gooey](https://github.com/Jakubantalik/Libraries/tree/main/packages/liquid-gooey) (MIT © Jakub Antalik); React's `Liquid` / `Liquid.Item` map to `TxLiquid` / `TxLiquidItem`.
-- Source: `packages/tuffex/packages/components/src/liquid/`.
-
 <TuffDocSourceLink />

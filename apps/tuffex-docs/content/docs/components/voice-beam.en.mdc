@@ -147,7 +147,7 @@ const live = computed(() => mic.state.value === 'live')
 | `processingTravel` | `number` | `1.55` | How far the processing beam travels to each side. |
 | `processingCurve` | `number` | `2.1` | How the sweep eases into each turn. |
 | `cornerFollow` | `number` | `0.45` | How much the glow rides the corner arcs while processing. |
-| `colorVariant` | `'colorful' \| 'mono' \| 'ocean' \| 'sunset' \| …` | `'colorful'` | Palette for the lobes. |
+| `colorVariant` | `'colorful' \| 'mono' \| 'ocean' \| 'sunset' \| 'forest' \| 'candy' \| 'ice' \| 'gold'` | `'colorful'` | Palette for the lobes. |
 | `colors` | `string[]` | none | Up to seven lobe colours, centre first. |
 | `bandColors` | `{ core?, above?, mid?, below? }` | theme defaults | Colours of the band's ridge and fringes. |
 | `theme` | `'dark' \| 'light' \| 'auto'` | `'dark'` | Background adaptation; `auto` follows the system. |
@@ -187,19 +187,5 @@ const live = computed(() => mic.state.value === 'live')
 |------|------|-------------|
 | `--voice-strength` | `strength` | Beam-layer opacity (0-1). |
 | `--voice-stroke-opacity` / `--voice-inner-opacity` / `--voice-bloom-opacity` | host CSS | Per-layer opacity multipliers, multiplied with `strokeOpacity` / `innerOpacity` / `bloomOpacity`; the component never sets them. |
-
-## Overview
-
-- It clips to the child's `border-top-left-radius` (16 px when none is found), so the beam hugs the element edge.
-- One shared `requestAnimationFrame` loop, capped at about 60 fps, drives every instance; an instance scrolled offscreen (256 px margin) unregisters and releases its analyser.
-- One `AudioContext` is shared per page, with one source node per stream (reference-counted) and one analyser per instance. Audio is analysed, never played.
-- With a `stream`, the analyser reads the RMS level plus three voice bands (80-300, 300-2000, 2000-6000 Hz).
-- Under reduced motion, the idle breathing, colour flow, hue drift, distortion, organic motion, and processing sweep stop; the reaction to sound stays, since it is a meter.
-
-## Technologies
-
-- `styles.ts`, `presets.ts`, `voice-driver.ts`, `audio.ts`, and `color.ts` are verbatim ports of [Jakubantalik/Libraries · voice-glow](https://github.com/Jakubantalik/Libraries/tree/main/packages/voice-glow) (MIT © Jakub Antalik); `useMicrophone` is the Vue port of its React hook.
-- The `organic` motion (`organic.ts`) is a TuffEx addition: every component is a sine on a prime period plus smoothed value noise, its amplitude times the current level; at its default of 0 the driver computes, frame for frame, what upstream does.
-- Source: `packages/tuffex/packages/components/src/voice-beam/`.
 
 <TuffDocSourceLink />

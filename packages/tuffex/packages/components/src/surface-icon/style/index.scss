@@ -1,0 +1,455 @@
+@use '../../../style/mixins.scss' as *;
+
+.tx-surface-icon {
+  --tx-si-size: 48px;
+  --tx-si-radius: 12px;
+  --tx-si-gap: 6px;
+  // Apple-style achromatic white specular highlight by default (zero neon blue on neutral icons).
+  --tx-si-glow: var(--tx-color-white, #fff);
+  --tx-si-mx: 50%;
+  --tx-si-my: 50%;
+  --tx-glass-lift: 0;
+  --_si-fs: 13px;
+  --_si-px: 13px;
+  --_si-py: 8px;
+  --_si-tone: var(--tx-color-primary, #409eff);
+  --_si-mix: 50%;
+  --_si-bg: var(--tx-surface-raised, var(--tx-bg-color-overlay, #fff));
+  --_si-rim: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 72%, transparent);
+  --_si-tbg: color-mix(in srgb, var(--_si-tone) 12%, var(--tx-bg-color, #fff));
+  --_si-trim: color-mix(in srgb, var(--_si-tone) 24%, transparent);
+  --_si-tink: color-mix(in srgb, var(--_si-tone) var(--_si-mix), var(--tx-text-color-primary, #303133));
+  --_si-sh: 1px 2px 6px rgb(15 23 42 / 0.07), 0.5px 1px 2px rgb(15 23 42 / 0.04);
+  --_si-shh: 1.5px 4px 12px rgb(15 23 42 / 0.11), 0.5px 1.5px 3px rgb(15 23 42 / 0.06);
+  --_si-top: rgb(255 255 255 / 0.88);
+  --_si-gl-a: 38%;
+  --_si-rim-a: 86%;
+  --_si-grgb: 15 23 42;
+  --_si-ga1: 0.1;
+  --_si-ga2: 0.06;
+  --_si-ga3: 0.06;
+  --_si-ga4: 0.04;
+  --_si-grim: rgb(15 23 42 / 0.13);
+  --_si-gtop: rgb(255 255 255 / 0.92);
+  --_si-gs: linear-gradient(180deg, rgb(255 255 255 / 0.44) 0%, rgb(255 255 255 / 0.06) 52%, rgb(15 23 42 / 0.03) 100%);
+  --_si-gfb: rgb(255 255 255 / 0.22);
+  --_si-gbr: 1.03;
+
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--tx-si-gap);
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tx-text-color-primary, #303133);
+  font-family: var(--tx-font-family, inherit);
+  font-size: var(--_si-fs);
+  line-height: 1.25;
+  text-align: center;
+  text-decoration: none;
+  appearance: none;
+  outline: none;
+  vertical-align: middle;
+  box-sizing: border-box;
+
+  &--sm {
+    --tx-si-size: 36px;
+    --tx-si-radius: 9px;
+    --tx-si-gap: 5px;
+    --_si-fs: 12px;
+    --_si-px: 10px;
+    --_si-py: 6px;
+  }
+
+  &--lg {
+    --tx-si-size: 60px;
+    --tx-si-radius: 15px;
+    --tx-si-gap: 8px;
+    --_si-fs: 14px;
+    --_si-px: 16px;
+    --_si-py: 10px;
+  }
+
+  // Specular highlight stays predominantly white-pearlescent (only a whisper of hue) like macOS/iOS glass.
+  &--tone-neutral {
+    --_si-tbg: color-mix(in srgb, var(--tx-fill-color-light, #f5f7fa) 86%, var(--tx-bg-color, #fff));
+    --_si-trim: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 72%, transparent);
+    --_si-tink: var(--tx-text-color-primary, #303133);
+  }
+
+  &:not(&--tone-neutral) { --tx-si-glow: color-mix(in srgb, var(--tx-color-white, #fff) 90%, var(--_si-tone)); }
+  &--tone-primary { --_si-tone: var(--tx-color-primary, #409eff); }
+  &--tone-success { --_si-tone: var(--tx-color-success, #67c23a); --_si-mix: 45%; }
+  &--tone-warning { --_si-tone: var(--tx-color-warning, #e6a23c); --_si-mix: 45%; }
+  &--tone-danger { --_si-tone: var(--tx-color-danger, #f56c6c); --_si-mix: 55%; }
+  &--tone-info { --_si-tone: var(--tx-color-info, #909399); }
+
+  &--label-bottom { flex-direction: column; }
+  &--label-top { flex-direction: column-reverse; }
+  &--label-end { --tx-si-gap: 8px; flex-direction: row; text-align: left; }
+  &--label-start { --tx-si-gap: 8px; flex-direction: row-reverse; text-align: right; }
+
+  &--interactive {
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  &.is-disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+    pointer-events: none;
+  }
+
+  &:focus-visible &__frame {
+    outline: 2px solid var(--tx-color-primary, #409eff);
+    outline-offset: 3px;
+  }
+
+  // Built-in TxTouchSurface host: drives translate / scale / --tx-glass-lift at 60fps via spring physics.
+  &__frame {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: var(--tx-si-size);
+    height: var(--tx-si-size);
+    // Apple continuous G2 squircle (`corner-shape: superellipse(1.777)` on Chromium 139+, smooth fallback elsewhere).
+    @include tx-squircle(var(--tx-si-radius));
+    overflow: visible;
+  }
+
+  // Only enable CSS scale transition when built-in TxTouchSurface is explicitly disabled (`touch=false`),
+  // so CSS transitions never fight useLiquidTouch's per-frame spring loop.
+  &:not(&--touch) &__frame {
+    scale: 1;
+    transition: scale 200ms var(--tx-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+  }
+
+  // Chromium drops SVG `backdrop-filter: url()` inside an overflow-clipped `corner-shape: superellipse`
+  // ancestor; true circles (`50%`, `999px`) also keep circular `round` curvature.
+  &:is(&--has-lens, &--round) :is(&__frame, &__surface) {
+    border-radius: var(--tx-si-radius);
+    corner-shape: round;
+  }
+
+  &--inside-label &__frame {
+    width: auto;
+    height: auto;
+    min-width: var(--tx-si-size);
+    min-height: var(--tx-si-size);
+  }
+
+  &__surface {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    min-width: inherit;
+    min-height: inherit;
+    border-radius: inherit;
+    corner-shape: inherit;
+    box-sizing: border-box;
+    overflow: hidden;
+    transition: box-shadow 220ms var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
+
+    > :is(.tx-base-surface__content, .tx-glass-surface__content) {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      height: 100%;
+      min-width: inherit;
+      min-height: inherit;
+      border-radius: inherit;
+      corner-shape: inherit;
+    }
+
+    &--none { background: transparent; box-shadow: none; }
+
+    &--solid,
+    &--tinted {
+      background-color: var(--tx-bg-color, #fff);
+      background-image: linear-gradient(180deg, color-mix(in srgb, var(--tx-color-white, #fff) 8%, var(--_si-bg)) 0%, var(--_si-bg) 100%);
+      box-shadow: inset 0 0 0 0.75px var(--_si-rim), inset 0 1px 0 var(--_si-top), var(--_si-sh);
+    }
+
+    &--tinted {
+      --_si-bg: var(--_si-tbg);
+      --_si-rim: var(--_si-trim);
+
+      color: var(--_si-tink);
+    }
+
+    // Apple iOS 26 / visionOS Crystal Liquid Glass G2 Squircle:
+    // true continuous superellipse curve + 135deg diagonal masked specular bevel + airy depth shadow.
+    &--glass {
+      background: var(--_si-cg, linear-gradient(180deg, rgb(255 255 255 / 0.56) 0%, rgb(255 255 255 / 0.28) 100%));
+      -webkit-backdrop-filter: blur(20px) saturate(185%) brightness(var(--_si-gbr));
+      backdrop-filter: blur(20px) saturate(185%) brightness(var(--_si-gbr));
+      box-shadow: var(--_si-cgs, inset 0 0 0 0.5px rgb(15 23 42 / 0.08), 1px 3px 10px rgb(15 23 42 / 0.09), 0.5px 1px 2px rgb(15 23 42 / 0.05));
+
+      .tx-surface-icon__glyph {
+        filter: drop-shadow(0 1px 2px rgb(0 0 0 / var(--_si-gsh, 0.08)));
+      }
+    }
+
+    &--blur,
+    &--base {
+      box-shadow: inset 0 0 0 0.75px var(--_si-rim), inset 0 1px 0 var(--_si-top), var(--_si-sh);
+    }
+  }
+
+  // Calibrated optical SVG refraction lens (`surface="refraction"`).
+  // Reads `--tx-glass-lift` cascaded from the built-in TxTouchSurface frame for dynamic shadow depth.
+  .tx-surface-icon__glass.tx-glass-surface--lens {
+    --tx-glass-lift: inherit;
+
+    box-shadow:
+      calc(1px + 1.5px * var(--tx-glass-lift, 0))
+        calc(2.5px + 4px * var(--tx-glass-lift, 0))
+        calc(10px + 8px * var(--tx-glass-lift, 0))
+        rgb(var(--_si-grgb) / calc(var(--_si-ga1) + var(--_si-ga2) * var(--tx-glass-lift, 0))),
+      calc(0.5px + 0.5px * var(--tx-glass-lift, 0))
+        calc(1px + 1px * var(--tx-glass-lift, 0))
+        calc(3px + 2px * var(--tx-glass-lift, 0))
+        rgb(var(--_si-grgb) / calc(var(--_si-ga3) + var(--_si-ga4) * var(--tx-glass-lift, 0))),
+      inset 0 0 0 0.75px var(--_si-grim),
+      inset 0 1px 0.5px var(--_si-gtop);
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      z-index: 2;
+      background: var(--_si-gs);
+    }
+
+    &:not(.is-refracting) {
+      background-color: var(--_si-gfb) !important;
+      -webkit-backdrop-filter: blur(14px) saturate(160%) brightness(var(--_si-gbr));
+      backdrop-filter: blur(14px) saturate(160%) brightness(var(--_si-gbr));
+    }
+  }
+
+  &__content {
+    position: relative;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  &--label-inside-end &__content { flex-direction: row; padding: var(--_si-py) var(--_si-px) var(--_si-py) calc(var(--_si-px) - 2px); }
+  &--label-inside-start &__content { flex-direction: row-reverse; padding: var(--_si-py) calc(var(--_si-px) - 2px) var(--_si-py) var(--_si-px); }
+  &--label-inside-bottom &__content { flex-direction: column; gap: 5px; padding: calc(var(--_si-py) + 2px) var(--_si-px) var(--_si-py); }
+
+  &__glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    line-height: 1;
+  }
+
+  &__label {
+    font-size: var(--_si-fs);
+    font-weight: var(--tx-font-weight-medium, 500);
+    line-height: 1.25;
+    white-space: nowrap;
+
+    &--outside { color: var(--tx-text-color-regular, #606266); }
+  }
+
+  &__glow,
+  &__rim {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    corner-shape: inherit;
+    pointer-events: none;
+    opacity: 0;
+  }
+
+  // Apple visionOS/macOS grazing specular wash across the icon face (pointer-following, achromatic white).
+  &__glow {
+    z-index: 1;
+    background: radial-gradient(
+      68px circle at var(--tx-si-mx, 50%) var(--tx-si-my, 50%),
+      color-mix(in srgb, var(--tx-si-glow) var(--_si-gl-a), transparent) 0%,
+      color-mix(in srgb, var(--tx-si-glow) 5%, transparent) 48%,
+      transparent 74%
+    );
+    transition: opacity 200ms ease-out;
+  }
+
+  &__surface--glass::before,
+  &__rim {
+    padding: 1px;
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  }
+
+  &__surface--glass::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    corner-shape: inherit;
+    pointer-events: none;
+    z-index: 2;
+    background: linear-gradient(
+      135deg,
+      rgb(255 255 255 / var(--_si-d1, 0.92)) 0%,
+      rgb(255 255 255 / var(--_si-d2, 0.24)) 34%,
+      rgb(15 23 42 / var(--_si-d3, 0.08)) 64%,
+      rgb(255 255 255 / var(--_si-d4, 0.56)) 100%
+    );
+  }
+
+  // Masked 1px directional bevel catch-light: illuminates only the curved G2 rim nearest the pointer.
+  &__rim {
+    z-index: 3;
+    background: radial-gradient(
+      56px circle at var(--tx-si-mx, 50%) var(--tx-si-my, 50%),
+      color-mix(in srgb, var(--tx-si-glow) var(--_si-rim-a), transparent) 0%,
+      color-mix(in srgb, var(--tx-si-glow) 16%, transparent) 46%,
+      transparent 76%
+    );
+    transition: opacity 200ms ease-out;
+  }
+
+  // 2A Corner badge anchored snugly to the 4 corners of the touch frame (leans & swells with the tile).
+  &__badge {
+    --_si-bs: 28%;
+    --_si-bx: 1;
+    --_si-by: -1;
+
+    position: absolute;
+    z-index: 6;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    transform: translate(
+      calc(var(--_si-bx) * var(--_si-bs) + var(--tx-si-badge-ox, 0px)),
+      calc(var(--_si-by) * var(--_si-bs) + var(--tx-si-badge-oy, 0px))
+    );
+
+    &.is-dot { --_si-bs: 18%; }
+
+    &--builtin {
+      border-radius: 999px;
+      box-shadow: 0.5px 1.5px 4px rgb(0 0 0 / 0.28);
+    }
+
+    &--top-right { top: 0; right: 0; }
+    &--bottom-right { right: 0; bottom: 0; --_si-by: 1; }
+    &--top-left { top: 0; left: 0; --_si-bx: -1; }
+    &--bottom-left { bottom: 0; left: 0; --_si-bx: -1; --_si-by: 1; }
+  }
+
+  // ---- Interactive Hover & Press FX (specular catch-light + non-touch CSS fallback) ----
+  &--interactive:not(.is-disabled) {
+    &:is(:hover, .is-hovered) {
+      .tx-surface-icon__label--outside { color: var(--tx-text-color-primary, #303133); }
+      .tx-surface-icon__glow { opacity: 1; }
+      .tx-surface-icon__rim { opacity: 0.95; }
+
+      .tx-surface-icon__surface:is(.tx-surface-icon__surface--solid, .tx-surface-icon__surface--tinted, .tx-surface-icon__surface--blur, .tx-surface-icon__surface--base) {
+        box-shadow: inset 0 0 0 1px var(--_si-rim), inset 0 1px 0 var(--_si-top), var(--_si-shh);
+      }
+
+      &:not(.tx-surface-icon--touch) .tx-surface-icon__frame { scale: 1.05; }
+    }
+
+    &:is(:active, .is-pressed) {
+      :is(.tx-surface-icon__glow, .tx-surface-icon__rim) { opacity: 1; }
+
+      &:not(.tx-surface-icon--touch) .tx-surface-icon__frame {
+        scale: 0.96;
+        transition-duration: 110ms;
+        transition-timing-function: var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
+      }
+    }
+  }
+
+  @include tx-when-high-contrast {
+    :is(.tx-surface-icon__glow, .tx-surface-icon__rim) { display: none; }
+
+    .tx-surface-icon__surface:not(.tx-surface-icon__surface--none) {
+      background: var(--tx-bg-color-overlay, #fff);
+      box-shadow: inset 0 0 0 1px var(--tx-border-color, currentcolor);
+    }
+  }
+}
+
+.tx-surface-icon__badge--builtin {
+  .tx-badge:not(.tx-badge--dot) {
+    font-weight: 600;
+    --tx-badge-bg: var(--_si-bv, var(--tx-bg-color-overlay, #fff));
+    --tx-badge-text: var(--tx-color-white, #fff);
+    --tx-badge-border: rgb(255 255 255 / 0.24);
+  }
+
+  .tx-badge--default:not(.tx-badge--dot) {
+    --tx-badge-text: var(--tx-text-color-primary, #303133);
+    --tx-badge-border: var(--tx-border-color, #dcdfe6);
+  }
+
+  .tx-badge--primary { --_si-bv: var(--tx-color-primary, #409eff); }
+  .tx-badge--success { --_si-bv: var(--tx-color-success, #67c23a); }
+  .tx-badge--warning { --_si-bv: var(--tx-color-warning, #e6a23c); }
+  .tx-badge--error { --_si-bv: var(--tx-color-danger, #f56c6c); }
+}
+
+.tx-surface-icon.is-dark,
+[data-theme='dark'] .tx-surface-icon,
+.dark .tx-surface-icon {
+  --_si-rim: rgb(255 255 255 / 0.12);
+  --_si-top: rgb(255 255 255 / 0.15);
+  --_si-gl-a: 18%;
+  --_si-rim-a: 68%;
+  --_si-cg: linear-gradient(180deg, rgb(255 255 255 / 0.16) 0%, rgb(255 255 255 / 0.06) 55%, rgb(255 255 255 / 0.11) 100%);
+  --_si-cgs: inset 0 0 0 0.5px rgb(255 255 255 / 0.08), 1px 4px 14px rgb(0 0 0 / 0.3), 0.5px 1px 2px rgb(0 0 0 / 0.16);
+  --_si-d1: 0.56;
+  --_si-d2: 0.12;
+  --_si-d3: 0.03;
+  --_si-d4: 0.26;
+  --_si-gsh: 0.28;
+  --_si-sh: 1px 2px 8px rgb(0 0 0 / 0.28), 0.5px 1px 2px rgb(0 0 0 / 0.18);
+  --_si-shh: 1.5px 4px 14px rgb(0 0 0 / 0.36), 0.5px 1.5px 3px rgb(0 0 0 / 0.22);
+  --_si-grgb: 0 0 0;
+  --_si-ga1: 0.2;
+  --_si-ga2: 0.12;
+  --_si-ga3: 0.12;
+  --_si-ga4: 0.07;
+  --_si-grim: rgb(255 255 255 / 0.18);
+  --_si-gtop: rgb(255 255 255 / 0.38);
+  --_si-gs: linear-gradient(180deg, rgb(255 255 255 / 0.11) 0%, rgb(255 255 255 / 0.02) 52%, rgb(255 255 255 / 0.05) 100%);
+  --_si-gfb: rgb(255 255 255 / 0.09);
+  --_si-gbr: 1.07;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-surface-icon :is(.tx-surface-icon__frame, .tx-surface-icon__surface, .tx-surface-icon__glow, .tx-surface-icon__rim) {
+    transition: none;
+  }
+
+  .tx-surface-icon .tx-surface-icon__frame { scale: 1; }
+}

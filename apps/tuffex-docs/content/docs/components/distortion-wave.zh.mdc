@@ -11,8 +11,6 @@ verified: false
 
 ## 用法
 
-`TxDistortionWave` 在真实 DOM 之上叠加透明 WebGL2 折射层，从触发元素发出一道带渐进模糊与色散光边的波动，将默认视图切换至 `#revealed` 视图；不支持 WebGL2 或开启减少动态效果时自动降级为平滑交叉淡入淡出。
-
 ### 视图转场与方向控制
 
 点击确认按钮后，波浪从按压位置向整个卡片推进并偏向按压点；将交互按钮放在 `#overlay` 插槽内可保持全程清晰可点。
@@ -125,17 +123,6 @@ code: |
 | `reverse()` | 将当前波浪反向收回到起点。 |
 | `reset()` | 无动画立即恢复到初始视图。 |
 | `prepare()` | 立即采集当前视图快照，返回 Promise。 |
-
-## 概述
-
-- 两层视图共享同一 CSS Grid 单元，容器尺寸由两者较大值决定，避免切换过程中布局抖动。
-- 运行中透明 WebGL2 画布只覆盖被折射或着色的像素区域，其余区域保持真实 DOM 清晰可交互；结束后自动释放空闲 GPU 资源。
-- 浏览器不支持 WebGL2、上下文丢失或系统开启 `prefers-reduced-motion: reduce` 时，退回短时交叉淡入淡出并仍正常发出 `finish` 事件。
-
-## 技术实现
-
-- 引擎与着色器移植自 [Jakubantalik/Libraries.dev · distortion-waves](https://github.com/Jakubantalik/Libraries.dev/tree/main/packages/distortion-waves)（MIT © 2026 Jakub Antalik），Vue 壳扩展支持 Vue 模板 `Ref` 作为 `source`。
-- 源码路径：`packages/tuffex/packages/components/src/distortion-wave/`。
 
 ## 相关组件
 

@@ -148,18 +148,9 @@ code: |
 
 ## 概述
 
-- 展开与选中都分受控与非受控：传入 `expandedKeys` 或绑定 `modelValue` 后，组件只派发事件，父级回传后视图才更新。
-- 过滤不改写展开状态，只临时展开匹配节点的祖先。
-- 选择模型是扁平的：`checkable` 只改变控件形态，没有半选或级联。
-- `disabled` 与 `node.disabled` 阻止选择，但仍可展开。
-- 根节点为 `role="tree"`（`multiple` 时带 `aria-multiselectable`）；每行为 `role="treeitem"`，带 `aria-level`、`aria-setsize`、`aria-posinset` 及按需的 `aria-expanded` / `aria-selected` / `aria-disabled`。`item` 插槽只替换行内视觉，这些语义保留。
-- 超出行宽的标签在树的边缘以省略号截断，悬停时显示全文；读屏仍会读出完整标签。
-
-## 技术实现
-
-- 节点按展开状态与过滤结果展平成可见行。
-- 方向键、`Home` 与 `End` 用 `focus({ preventScroll: true })` 移动焦点，再在树最近的纵向滚动容器内以最小距离把该行滚入视野，树外的页面保持不动；普通 `focus()` 会连带滚动所有可滚动的祖先，并把行滚到正中。
-- 源码：`packages/tuffex/packages/components/src/tree/`。
+- 展开（`expandedKeys`）与选中（`modelValue`）各自传入即受控；过滤仅临时展开匹配项的祖先，不改写展开状态。
+- 选择模型保持扁平（`checkable` 仅改变控件外观，无半选或父子级联）；`disabled` 阻止选中但仍允许展开子节点。
+- 输出 `role="tree"`（多选时附 `aria-multiselectable`）与带 `aria-level` / `aria-setsize` / `aria-posinset` 的 `role="treeitem"`；`#item` 插槽保留完整无障碍语义。
 
 <TuffDocSourceLink />
 

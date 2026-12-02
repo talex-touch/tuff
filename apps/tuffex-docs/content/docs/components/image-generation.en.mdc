@@ -143,18 +143,4 @@ const variants = ['/a.jpg', '/b.jpg', '/c.jpg']
 | `triggerRegenerate({ durationMs?, tintFromImage?, autoReveal? })` | Breaks the shown image into churning cells, then dissolves in the next; no-op unless an image is showing. |
 | `isImageActive()` | `true` while an image is revealing, visible, or hiding. |
 
-## Overview
-
-- One shared `THREE.WebGLRenderer` and WebGL context serve the whole page; each card copies its frame into its own 2D canvas.
-- Frame rate is capped at 10 fps, the GL canvas at a device pixel ratio of 1.25, and the visible canvas at a device pixel ratio of 2.
-- Cards pause offscreen (`IntersectionObserver`, 64 px margin), the loop stops when no card is active, and WebGL context loss is handled.
-- Decoded images are cached by URL across cards and drawn like `object-fit: cover`, center-cropped.
-- The corner radius comes from the child's computed `border-top-left-radius` and applies to all four corners.
-- `prefers-reduced-motion` is not handled; wire it yourself when needed, such as `:paused="reduced && generating"`.
-
-## Technologies
-
-- `engine/**` and `presets/**` are ported from [Jakubantalik/Libraries · img-fx](https://github.com/Jakubantalik/Libraries/tree/main/packages/img-fx) (MIT © Jakub Antalik).
-- Source: `packages/tuffex/packages/components/src/image-generation/`.
-
 <TuffDocSourceLink />

@@ -140,17 +140,4 @@ code: |
 
 `interactive` 让独立图表拥有指针/键盘十字线：方向键、Home、End 与 Escape 移动或清除活动采样点。受控 `activeIndex` 让外层 `TxChartScrubber` 持有提示框，而 canvas 仍绘制高亮点。图表与擦洗层都会通过 polite live region 宣读当前值。
 
-## 概述
-
-- 所有序列共用一套纵轴范围；横轴按 `time` 折算，时间全部相同则按下标均分。单点居中并由圆头线帽画成点。
-- 存在受控下标时，活动十字线与点使用该下标。外层擦洗层可以持有 DOM 提示框而不丢失 canvas 反馈。
-- 数据为空、容器尺寸为 0 或宿主没有 2D 上下文时什么都不画，也不会抛错。
-- 进入动效为 1000ms `cubicInOut`；数据更新为 500ms `cubicInOut`；超过 2000 点或 `prefers-reduced-motion: reduce` 时两者都跳过。
-
-## 技术实现
-
-- 组件源码：`packages/tuffex/packages/components/src/spark-chart/src/TxSparkChart.vue`、`TxChartScrubber.vue`；投影与绘制见 `geometry.ts`、`draw.ts`，类型见 `types.ts`。
-- 以 canvas 绘制，`ResizeObserver` 在尺寸变化后重绘；悬停提示框由 `TxChartScrubber` 以 DOM 呈现，canvas 仍画出高亮点。
-- 移植自 Beautiful UI（https://www.beautifului.dev），© 2026 Shane Levine，MIT。
-
 <TuffDocSourceLink />

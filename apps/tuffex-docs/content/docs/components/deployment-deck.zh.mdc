@@ -3,7 +3,7 @@ title: "DeploymentDeck 部署堆叠卡片"
 description: "带动态点阵波形与可检视日志的透视堆叠流水线卡片组件"
 category: MotionCards
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [deployment, deck, cards, pipeline, matrix, motion]
 syncStatus: reviewed
 verified: true

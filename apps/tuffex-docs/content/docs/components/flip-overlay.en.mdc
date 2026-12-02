@@ -117,17 +117,8 @@ code: |
 
 ## Overview
 
-- The overlay teleports to `<body>`; non-prop attributes land on the mask.
-- With an element as `source`, the card flies out of the part of it that shows, and back into it on close: one partly scrolled out of its container starts from its visible part.
-- Closing emits `close`, `update:modelValue(false)`, then `closed`; it fully closes once the parent writes `v-model` back.
-- Mask clicks and Escape obey `maskClosable` and flash the warning under `preventAccidentalClose`; the close button and `close()` bypass both.
-- Header priority: `#header` overrides the built-in header; otherwise `header` decides whether it renders.
-- With `globalMask`, stacked overlays share one mask and only the top one takes clicks, not counting one flying back; similar-sized neighbors offset (up to 3 layers) and deeper layers fade out.
-- The card is `role="dialog"` with `aria-modal="true"`; focus moves into it on open, and Tab stays inside. Focus returns to the previously focused element as soon as the close starts, and the overlay is `inert` while the card flies back, handing the pointer and the keys to the layer below.
-
-## Technologies
-
-- The flip runs on lazily loaded GSAP tweens in `flip-overlay-motion.ts`.
-- Source: `packages/tuffex/packages/components/src/flip-overlay/`.
+- Teleports to `<body>` as `role="dialog"` `aria-modal="true"`: traps Tab focus while open, returns focus as soon as closing starts, and turns `inert` during the return flight so lower layers receive input immediately.
+- Mask clicks and Escape obey `maskClosable` (flashing under `preventAccidentalClose`), whereas the close button and `close()` bypass both; closing emits `close` → `update:modelValue(false)` → `closed`.
+- With `globalMask`, stacked overlays share one backdrop where only the top active card receives clicks and up to 3 similar-sized layers offset visibly.
 
 <TuffDocSourceLink />

@@ -87,8 +87,4 @@ code: |
 | `description` | 替换说明。 |
 | `actions` | 替换生成的主/次操作按钮。 |
 
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/search-empty/`。
-
 <TuffDocSourceLink />

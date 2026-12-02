@@ -12,17 +12,21 @@ verified: true
 ## Usage
 
 ### Basic
+`thumbVariant` aligns with the 4-tier `TxBaseSurface` material ladder: `refraction` (default optical SVG lens), `glass` (lightweight crystal CSS glass), `blur` (sheer frosted blur), and `solid` (opaque white capsule).
 :::TuffDemoWrapper{demo="SliderSliderDemo" code-lang="vue"}
 ---
 code: |
   <script setup lang="ts">
   import { ref } from 'vue'
 
-  const value = ref(30)
+  const value = ref(42)
   </script>
 
   <template>
-    <TxSlider v-model="value" :min="0" :max="100" :step="1" />
+    <TxSlider v-model="value" :min="0" :max="100" :step="1" thumb-variant="refraction" show-value overdrag />
+    <TxSlider v-model="value" :min="0" :max="100" :step="1" thumb-variant="glass" show-value />
+    <TxSlider v-model="value" :min="0" :max="100" :step="1" thumb-variant="blur" show-value />
+    <TxSlider v-model="value" :min="0" :max="100" :step="1" thumb-variant="solid" show-value />
   </template>
 ---
 :::
@@ -105,8 +109,8 @@ code: |
 | `ariaLabelledby` | `string` | - | ID(s) of visible elements that name the range input. |
 | `showValue` | `boolean` | `false` | Shows the current value beside the slider. |
 | `formatValue` | `(value: number) => string` | - | Formats the side readout. |
-| `thumbSurface` | `boolean` | `true` | Always-visible capsule thumb with the Radio indicator's material and jelly; `false` gives a flat disc. |
-| `thumbVariant` | `'solid' \| 'blur' \| 'glass'` | `'glass'` | Capsule body: `solid` is opaque, `blur` thins and frosts the track below, `glass` turns refractive while held. |
+| `thumbSurface` | `boolean` | `true` | Always-visible capsule thumb (opaque white at rest and idle hover); `false` renders a flat native disc. |
+| `thumbVariant` | `'solid' \| 'blur' \| 'glass' \| 'refraction'` | `'refraction'` | 4-tier material aligned with `TxBaseSurface`: `solid` opaque white capsule only; `blur` crossfades on press/drag/flight into a sheer frosted blur bead (no SVG filter); `glass` crossfades into lightweight crystal CSS glass (no SVG filter, uniform across browsers); `refraction` (default) crossfades into a `<TxGlassSurface engine="lens">` optical displacement lens. |
 | `showTooltip` | `boolean` | `true` | Shows the tooltip when its trigger condition is met. |
 | `tooltipTrigger` | `'drag' \| 'hover' \| 'always'` | `'drag'` | When the tooltip shows. |
 | `tooltipFormatter` | `(value: number) => string` | - | Formats the tooltip text. |
@@ -138,15 +142,8 @@ code: |
 
 ## Overview
 
-- With the default `thumbSurface`, the native thumb becomes a hit area as wide as the capsule; the keyboard focus ring is drawn on the capsule, except after a drag-initiated focus.
-- `active=false`, KeepAlive deactivation, and unmount all stop frame work, detach global pointer listeners, and disconnect size observers; resuming re-observes the current layout.
-- Reduced-motion changes apply immediately, even mid-drag: deformation stops while the native input and static readouts remain.
-- `overdrag` resists harder the further the pull, showing at most one thumb's width; on release it springs back with the speed it was let go at, and a new grab takes over where it is. Off under reduced motion.
-
-## Technologies
-
-- The thumb deforms with the same jelly maths as the Radio indicator, from `packages/tuffex/packages/utils/animation/jelly.ts`.
-- No slots are exposed: tooltip, thumb, track, and readout render internally so pointer math and tooltip transforms stay in sync.
-- Source: `packages/tuffex/packages/components/src/slider/`.
+- Keyboard focus ring renders on the custom capsule (suppressed after pointer drag); `blur`/`glass`/`refraction` keep an opaque white rest/hover capsule and crossfade into a vertically swollen bead on press, drag, or flight.
+- `active=false`, KeepAlive deactivation, and unmount stop frame loops, pointer listeners, and observers cleanly.
+- Reduced motion disables deformation and `overdrag` immediately (even mid-drag); high-contrast mode keeps the opaque capsule only.
 
 <TuffDocSourceLink />

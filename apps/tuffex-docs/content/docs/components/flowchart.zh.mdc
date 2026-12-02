@@ -320,17 +320,9 @@ code: |
 
 ## 概述
 
-- **始终受控**：组件不直接写入 `nodes` 或 `edges`，拖拽偏移在松手后经 `node-move` 上报，且拖拽超过 4px 自动抑制随后的 `node-click`。
-- **不劫持页面滚动**：`zoomable` 仅响应 `Ctrl / ⌘ + 滚轮` 与 HUD 按钮，普通滚轮保持页面自然滚动。
-- **尊重减少动态效果**：所有循环动效（虚线流动、脉冲光束、运行态光环）均写在 `@media (prefers-reduced-motion: no-preference)` 之内，减少动态效果下保持清晰静态提示。
-- **无障碍与键盘支持**：每个节点均为 Tab 停靠点，支持 `Enter` / 空格触发 `node-click` 与 `aria-selected`；连线层标注 `aria-hidden="true"`，连线标签与 HUD 控件均为原生 `<button type="button">`。
-
-## 技术实现
-
-- 组件源码：`packages/tuffex/packages/components/src/flowchart/src/TxFlowchart.vue`。
-- 纯几何路由与视口计算：`packages/tuffex/packages/components/src/flowchart/src/geometry.ts`。
-- 类型定义：`packages/tuffex/packages/components/src/flowchart/src/types.ts`。
-- 初始原型移植自 Beautiful UI（https://www.beautifului.dev）第 16 例 Flowchart，© 2026 Shane Levine，MIT，并在此基础上扩展了曲线路由、光效、运行态与画布导航能力。
+- 始终受控：不直接修改 `nodes` 或 `edges`，拖拽偏移在松手时通过 `node-move` 上报，且拖拽超过 4px 自动抑制随后的 `node-click`。
+- `zoomable` 仅响应 `Ctrl/⌘ + 滚轮` 与 HUD 按钮，不劫持普通页面滚动。
+- 节点支持键盘聚焦（`Enter` / `Space` 触发 `node-click`、`aria-selected`），连线层 `aria-hidden="true"`，减弱动效下停用循环动画但保留静态状态提示。
 
 ## 相关组件
 

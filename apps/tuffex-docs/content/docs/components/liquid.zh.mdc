@@ -142,19 +142,4 @@ code: |
 |------|------|------|
 | `default` | - | 可交互的真实内容，背景保持透明。 |
 
-## 概述
-
-- `TxLiquid` 是 `isolation: isolate` 的相对定位容器：剪影 SVG 垫在所有子元素之下，熔化叠层在内容之上，两者都不接收指针事件。
-- `TxLiquidItem` 必须位于 `TxLiquid` 内，否则抛错。
-- 群组尺寸需容纳条目的完整行程；桥接约在 `blur ≳ 间距` 时发生。
-- 组件独占包装器的 `transform`（`x/y/scale`）、运动中内容的 `filter`（`morph.shape`）与 `<img>` 的 `mask-image`（`dissolve`），不要再写同名样式。
-- `dissolve` 与 `effect="move"` 同用时被忽略并告警；减少动态效果时，组件驱动的过渡变为瞬移。
-- 入口另导出 `resolveTransition(transition, reducedMotion?)` 与 `liquidTransitionPresets`，把预设或 `SpringConfig` 编译为 `{ duration, easing }`（CSS `linear()`，不支持时回退 cubic-bezier），供组件外的 WAAPI / CSS 动效复用。
-
-## 技术实现
-
-- 剪影层用 SVG goo 滤镜（高斯模糊 + 透明度对比）融合各条目的 blob；内容层不经滤镜，保持清晰可交互。
-- 移植自 [Jakubantalik/Libraries · liquid-gooey](https://github.com/Jakubantalik/Libraries/tree/main/packages/liquid-gooey)（MIT © Jakub Antalik），React 的 `Liquid` / `Liquid.Item` 对应 `TxLiquid` / `TxLiquidItem`。
-- 源码：`packages/tuffex/packages/components/src/liquid/`。
-
 <TuffDocSourceLink />

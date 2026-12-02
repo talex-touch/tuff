@@ -196,17 +196,4 @@ code: |
 | `toggle()` | `() => void` | Toggles between peeled and resting states. |
 | `setProgress(value)` | `(value: number) => void` | Jumps immediately to a peel depth (`0` to `1`). |
 
-## Overview
-
-- `TxFoldPage` derives continuous 3D panel translations and hinge angles from measured container bounds so seams remain locked across the full fold sweep, while `gate` mode staggers outer wings with explicit Z separation to avoid Z-fighting.
-- `TxFoldCorner` constructs the perpendicular bisector between the corner origin and the active tip, splits the rectangle via Sutherland-Hodgman polygon clipping, and reflects the flap using a 2D reflection matrix so the crease line stays pinned to the sheet.
-- While `TxFoldCorner` sits near rest (`progress < 0.08`), the `#under` layer carries `inert` and `aria-hidden="true"` so concealed controls stay out of the keyboard Tab order.
-- Both components honor `prefers-reduced-motion: reduce`, snapping immediately to the target state without running the frame loop.
-
-## Technologies
-
-- Spring physics run on `stepSpring`, `createFrameLoop`, and `projectMomentum` from `@talex-touch/tuffex/utils`, sleeping as soon as motion settles.
-- Framework-free 3D layout and 2D reflection geometry live in `geometry.ts` (`computeFoldPageLayout`, `computeCornerPeelGeometry`, `clipPolygonHalfPlane`).
-- Source: `packages/tuffex/packages/components/src/fold-page/`.
-
 <TuffDocSourceLink />

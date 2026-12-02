@@ -148,22 +148,6 @@ tooltip复用现有charts core上下文与 `TxChartTooltip` 定位。默认toolt
 
 组件读取现有 `--tx-chart-categorical-1`、`--tx-chart-grid-line` 及TuffEx文字、表面和线条token。`--tx-dither-pad`、`--tx-dither-gap` 调整组件间距。Canvas颜色在数据/主题变化时解析，不在每帧读取；SVG定义使用实例稳定的Vue `useId()`。
 
-## 技术实现
-
-### 来源等价与运行时保护
-
-固定提交为 `43c29ce9cdd16459e3eab4992381b8d35b38776a`。已读取 `src/components/dither-charts`、`src/components/simple-comp` 两目录，包括非目录图形及pattern、图例、tooltip辅助源码。以下11对同字节：`ChartCard`、`DitherBarChart`、`DitherBook`、`DitherChartsGrid`、`DitherHeatmapGrid`、`DitherRadialChart`、`DitherScatterChart`、`DitherSparklineMatrix`、`MembersGrowthChart`、`PaymentsChart`、`SimpleCompExtracted`。
-
-另外11对**没有按同名静默合并**。它们的可见几何公式相同，但 `dither-charts` 给全部11项添加缓存的 `ResizeObserver` 尺寸与可见性/减少动态效果保护；活动、设备、漏斗、收入、半圆仪表、存储、气泡、在线图还限制DPR≤2，而环图、堆叠、增长在两个副本中已经限制DPR。漏斗、存储、在线图额外限制30fps。差异通过 `DITHER_SOURCE_DIFFERENCES` 与演示逐项记录。两来源共用受保护的运行方式，不重新引入每帧布局读取、隐藏后台循环或违背用户偏好的动效。
-
-Canvas后备尺寸响应resize与DPR变化。数据插值使用公共spring，几何未变化时缓存路径，颜色与布局读取不进入逐帧循环；失活和卸载释放计时器、监听器、observer与RAF。SSR以及SVG纹理选择也能显示真实SVG几何。按住拖动由共用的 `utils/press-scrub.ts` 处理：越过4px阈值才捕获指针，吞掉拖动结束时的点击，Escape取消；绘图区按夹在自身边界内的指针读数，取代了原来的日期滑块。不引入React、Motion、Recharts或ECharts渲染器。
-
-### 组合与归属
-
-`DitherChartsGrid` 对应可遍历的演示目录。独立 `Book`、`DitherBook` 归 `TxFlipBook`，不是图表别名。演示通过真实flip-book与 `plan-card`、`payments`、`members-growth` API组合原提取页面；页内容使用调用方自制图形，不分发上游第三方照片。
-
-图表和pattern移植保留MIT及 `Copyright (c) 2026 SYED  SUBHAN UDDIN`。提取组合的来源显式声明Apache-2.0，其衍生演示保留该头和Vue/TuffEx修改通知。真实运行与浏览器验收由集成负责人统一执行，本页不宣称已运行这些检查。
-
 ## 相关组件
 
 - [MonoChart](/zh/mono-chart)：数据套件里的圆角单色图表，没有抖动纹理。

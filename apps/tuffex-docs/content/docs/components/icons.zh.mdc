@@ -89,11 +89,6 @@ code: |
 - 图标不需要动时，优先用构建已带的图标集（`carbon`、`ri`、`simple-icons`……）。
 - 复制几何路径时一并保留署名与 MIT 声明。
 
-## 技术实现
-
-- 解析与渲染：`packages/tuffex/packages/components/src/icon/src/TxIcon.vue`。
-- 配置契约：`packages/tuffex/packages/components/src/icon/src/types.ts`（`TxIconSource`、`TxIconConfig`、`TX_ICON_CONFIG_KEY`）。
-
 ## 相关组件
 
 | 组件 | 用途 |

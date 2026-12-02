@@ -1,3 +1,5 @@
+@use '../../../style/mixins.scss' as *;
+
 // Registered so the conic gradient's start angle can be animated. An unregistered
 // custom property is an untyped token: it would jump 0deg -> 360deg on the last
 // frame instead of sweeping, and the border line would never travel.
@@ -25,8 +27,9 @@
   --tuff-switch-ring-width: 2px;
   --tuff-switch-track-width: 44px;
   --tuff-switch-track-height: 24px;
-  --tuff-switch-track-radius: 10px;
-  --tuff-switch-thumb-radius: 6px;
+  // Matches TxButton's 37.5% corner curvature (`12px / 32px`) without collapsing to a 50% pill or a boxy square.
+  --tuff-switch-track-radius: calc(var(--tx-button-radius, 12px) * 0.75);
+  --tuff-switch-thumb-radius: calc(var(--tuff-switch-track-radius) - 3px);
 
   appearance: none;
   display: inline-flex;
@@ -213,20 +216,24 @@
     cursor: default;
   }
 
-  &:hover:not(.is-disabled):not(.is-loading):not(.is-readonly) .tuff-switch__track {
-    box-shadow: 0 0 12px 1px var(--tuff-switch-track-color);
+  &:hover:not(.is-disabled):not(.is-loading):not(.is-readonly):not(.tuff-switch--liquid) .tuff-switch__track {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--tx-border-color, #dcdfe6) 90%, transparent),
+      0.5px 1px 4px rgb(15 23 42 / 0.08);
   }
 
-  &.is-active:hover:not(.is-disabled):not(.is-loading):not(.is-readonly) .tuff-switch__track {
-    box-shadow: 0 0 16px 1px color-mix(in srgb, var(--tuff-switch-active-color) 55%, white);
+  &.is-active:hover:not(.is-disabled):not(.is-loading):not(.is-readonly):not(.tuff-switch--liquid) .tuff-switch__track {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--tuff-switch-active-color) 42%, transparent),
+      1px 2px 7px color-mix(in srgb, var(--tuff-switch-active-color) 28%, transparent);
   }
 
-  &:active:not(.is-disabled):not(.is-loading):not(.is-readonly) .tuff-switch__thumb {
+  &:active:not(.is-disabled):not(.is-loading):not(.is-readonly):not(.tuff-switch--liquid) .tuff-switch__thumb {
     transform: scale(0.85);
   }
 
   // The outline follows border-radius. Unlabelled, the root box is exactly the
-  // track, so it keeps the pill radius; with a label it wraps both and takes a
+  // track, so it keeps the track radius; with a label it wraps both and takes a
   // small uniform radius instead.
   &:focus-visible {
     outline: 2px solid var(--tx-color-primary-light-5, #a0cfff);
@@ -258,13 +265,287 @@
     --tuff-switch-ring-width: 2.5px;
     --tuff-switch-track-width: 52px;
     --tuff-switch-track-height: 28px;
-    --tuff-switch-track-radius: 12px;
-    --tuff-switch-thumb-radius: 6px;
+    --tuff-switch-track-radius: 11px;
+    --tuff-switch-thumb-radius: 7px;
 
     gap: 10px;
 
     .tuff-switch__label {
       font-size: 15px;
+    }
+  }
+}
+
+// Interactive liquid surface variants (`blur` / `glass` / `refraction`).
+// Keeps the rest/hover capsule opaque white with a crisp rim and tight 1:2 shadow so it stays legible
+// on pure white cards, and crossfades to frosted blur, crystal CSS glass, or `<TxGlassSurface engine="lens">`
+// during press/drag/flight.
+.tuff-switch--liquid {
+  --tuff-switch-track-width: 52px;
+  --tuff-switch-track-height: 28px;
+  --tuff-switch-track-radius: 11px;
+  --tuff-switch-thumb-radius: 9px;
+  --tuff-switch-glass-track-color: color-mix(in srgb, var(--tx-text-color-primary, #0f172a) 15%, var(--tuff-switch-track-color));
+  --_g-in: 2px;
+  --_g-w: 31px;
+  --_g-h: 24px;
+  --_g-t: 17px;
+  --_g-r: 13px;
+  --_g-tr: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 65%, transparent);
+  --_g-ts: inset 0 1px 1.5px rgb(15 23 42 / 0.08), inset 0 0 0 1px var(--_g-tr);
+  --_g-cr: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 72%, rgb(15 23 42 / 0.14));
+  --_g-cs: 0.5px 1px 3px rgb(15 23 42 / 0.14), 0.5px 1px 1px rgb(15 23 42 / 0.07);
+  --_g-rgb: 15 23 42;
+  --_g-a1: 0.09;
+  --_g-a2: 0.05;
+  --_g-a3: 0.05;
+  --_g-a4: 0.03;
+  --_g-o: rgb(15 23 42 / 0.1);
+  --_g-rim: rgb(15 23 42 / 0.18);
+  --_g-top: rgb(255 255 255 / 0.9);
+  --_g-bot: rgb(15 23 42 / 0.08);
+  --_g-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.4) 0%, rgb(255 255 255 / 0.05) 52%, rgb(15 23 42 / 0.04) 100%);
+  --_g-bb: rgb(255 255 255 / 0.34);
+  --_g-gb: rgb(255 255 255 / 0.16);
+  --_g-gbr: 1.04;
+  --_g-fb: rgb(255 255 255 / 0.18);
+  --_g-br: 1.03;
+
+  touch-action: pan-y;
+
+  &.tuff-switch--small {
+    --tuff-switch-track-width: 44px;
+    --tuff-switch-track-height: 24px;
+    --tuff-switch-track-radius: 9px;
+    --tuff-switch-thumb-radius: 7px;
+    --_g-w: 25px;
+    --_g-h: 20px;
+    --_g-t: 15px;
+    --_g-r: 11px;
+  }
+
+  &.tuff-switch--large {
+    --tuff-switch-track-width: 62px;
+    --tuff-switch-track-height: 34px;
+    --tuff-switch-track-radius: 13px;
+    --tuff-switch-thumb-radius: 11px;
+    --_g-w: 38px;
+    --_g-h: 30px;
+    --_g-t: 20px;
+    --_g-r: 16px;
+  }
+
+  &.is-dark {
+    --tuff-switch-glass-track-color: color-mix(in srgb, var(--tx-text-color-primary, #e5eaf3) 18%, var(--tx-fill-color-dark, #262727));
+    --_g-tr: rgb(255 255 255 / 0.14);
+    --_g-ts: inset 0 1px 1.5px rgb(0 0 0 / 0.28), inset 0 0 0 1px var(--_g-tr);
+    --_g-cr: rgb(255 255 255 / 0.22);
+    --_g-cs: 0.5px 1px 4px rgb(0 0 0 / 0.28), 0.5px 1px 1.5px rgb(0 0 0 / 0.18);
+    --_g-rgb: 0 0 0;
+    --_g-a1: 0.18;
+    --_g-a2: 0.1;
+    --_g-a3: 0.12;
+    --_g-a4: 0.06;
+    --_g-o: transparent;
+    --_g-rim: rgb(255 255 255 / 0.26);
+    --_g-top: rgb(255 255 255 / 0.48);
+    --_g-bot: rgb(255 255 255 / 0.1);
+    --_g-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.18) 0%, rgb(255 255 255 / 0.03) 54%, rgb(255 255 255 / 0.06) 100%);
+    --_g-bb: rgb(255 255 255 / 0.16);
+    --_g-gb: rgb(255 255 255 / 0.1);
+    --_g-gbr: 1.1;
+    --_g-fb: rgb(255 255 255 / 0.12);
+    --_g-br: 1.08;
+  }
+
+  &.is-dragging {
+    cursor: grabbing;
+  }
+
+  .tuff-switch__track {
+    overflow: visible;
+    touch-action: pan-y;
+    background-color: var(--tuff-switch-glass-track-color);
+    box-shadow: var(--_g-ts);
+    transition: box-shadow 0.2s ease;
+  }
+
+  &.is-morphing .tuff-switch__track {
+    transition:
+      background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  &.is-active .tuff-switch__track {
+    background-color: var(--tuff-switch-active-color);
+    box-shadow:
+      inset 0 1px 2px rgb(15 23 42 / 0.14),
+      inset 0 0 0 1px color-mix(in srgb, var(--tuff-switch-active-color) 70%, transparent);
+  }
+
+  .tuff-switch__thumb {
+    top: var(--_g-in);
+    left: var(--_g-in);
+    width: var(--_g-w);
+    height: var(--_g-h);
+    aspect-ratio: auto;
+    border-radius: var(--tuff-switch-thumb-radius);
+    transition: none;
+    will-change: transform;
+
+    &::before {
+      display: none;
+    }
+
+    &::after {
+      inset: 0;
+      margin: auto;
+      width: var(--_g-r);
+      height: var(--_g-r);
+      box-sizing: border-box;
+      border-color: var(--tx-text-color-secondary, #64748b);
+      border-top-color: transparent;
+      z-index: 3;
+    }
+  }
+
+  &.is-active .tuff-switch__thumb {
+    left: var(--_g-in);
+    filter: none;
+    transform: translate3d(var(--_g-t), 0, 0);
+
+    &::after {
+      border-color: var(--tuff-switch-active-color);
+      border-top-color: transparent;
+    }
+  }
+
+  &.is-loading {
+    .tuff-switch__thumb {
+      border-radius: var(--tuff-switch-thumb-radius);
+    }
+
+    .tuff-switch__capsule {
+      opacity: 1;
+    }
+
+    .tuff-switch__surface {
+      opacity: 0;
+    }
+  }
+
+  .tuff-switch__body {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    pointer-events: none;
+    will-change: translate, scale;
+  }
+
+  .tuff-switch__capsule {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background: var(--tx-color-white, #ffffff);
+    box-shadow:
+      inset 0 0 0 1px var(--_g-cr),
+      inset 0 1px 0.5px rgb(255 255 255 / 0.92),
+      var(--_g-cs);
+    opacity: 1;
+    transition: opacity 110ms ease-out 25ms, box-shadow 180ms ease;
+
+    &.is-hidden {
+      opacity: 0;
+      transition: opacity 65ms ease-out, box-shadow 180ms ease;
+    }
+  }
+
+  &:hover:not(.is-disabled):not(.is-loading):not(.is-readonly) {
+    --_g-cs: 1px 2px 5px rgb(15 23 42 / 0.16), 0.5px 1px 2px rgb(15 23 42 / 0.08);
+
+    &.is-dark {
+      --_g-cs: 1px 2px 6px rgb(0 0 0 / 0.34), 0.5px 1px 2px rgb(0 0 0 / 0.2);
+    }
+  }
+
+  .tuff-switch__surface {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 110ms ease-out;
+    // Pre-compensated for the body's ~1.35x press swell so the rendered drop shadow stays crisp and airy.
+    box-shadow:
+      calc(0.5px + 0.5px * var(--tx-glass-lift, 0))
+        calc(1px + 1px * var(--tx-glass-lift, 0))
+        calc(4px + 3px * var(--tx-glass-lift, 0))
+        rgb(var(--_g-rgb) / calc(var(--_g-a1) + var(--_g-a2) * var(--tx-glass-lift, 0))),
+      calc(0.25px + 0.25px * var(--tx-glass-lift, 0))
+        calc(0.5px + 0.5px * var(--tx-glass-lift, 0))
+        calc(1.5px + 1.5px * var(--tx-glass-lift, 0))
+        rgb(var(--_g-rgb) / calc(var(--_g-a3) + var(--_g-a4) * var(--tx-glass-lift, 0))),
+      0 0 0 0.5px var(--_g-o),
+      inset 0 0 0 1px var(--_g-rim),
+      inset 0 1px 0.5px var(--_g-top),
+      inset 0 -1px 1.5px var(--_g-bot);
+
+    &.is-active {
+      opacity: 1;
+      transition: opacity 65ms ease-out;
+    }
+
+    &--blur {
+      background-color: var(--_g-bb);
+      -webkit-backdrop-filter: blur(4px) saturate(1.25);
+      backdrop-filter: blur(4px) saturate(1.25);
+    }
+
+    &--glass {
+      overflow: hidden;
+      background-color: var(--_g-gb);
+      -webkit-backdrop-filter: blur(1.2px) saturate(1.3) brightness(var(--_g-gbr));
+      backdrop-filter: blur(1.2px) saturate(1.3) brightness(var(--_g-gbr));
+    }
+  }
+
+  .tuff-switch__surface--glass::after,
+  .tuff-switch__glass.tx-glass-surface--lens::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 2;
+    background: var(--_g-sheen);
+  }
+
+  // Specificity (0,3,0) beats `.tx-glass-surface--lens { --tx-glass-lift: 0 }` regardless of CSS
+  // import order so `--tx-glass-lift` inherits cleanly from `.tuff-switch__body`.
+  .tuff-switch__glass.tx-glass-surface--lens {
+    --tx-glass-lift: inherit;
+
+    // Safari / Firefox / iOS fallback: crisp 1.2px low-blur translucent glass with luminous rim.
+    &:not(.is-refracting) {
+      background-color: var(--_g-fb) !important;
+      -webkit-backdrop-filter: blur(1.2px) saturate(1.25) brightness(var(--_g-br));
+      backdrop-filter: blur(1.2px) saturate(1.25) brightness(var(--_g-br));
+    }
+  }
+
+  @include tx-when-high-contrast {
+    .tuff-switch__capsule {
+      opacity: 1 !important;
+      background: var(--tx-bg-color-overlay, #fff);
+    }
+
+    .tuff-switch__surface {
+      display: none;
     }
   }
 }
@@ -312,7 +593,10 @@
   .tuff-switch__track::after,
   .tuff-switch__thumb,
   .tuff-switch__thumb::before,
-  .tuff-switch__thumb::after {
+  .tuff-switch__thumb::after,
+  .tuff-switch--liquid .tuff-switch__track,
+  .tuff-switch--liquid .tuff-switch__capsule,
+  .tuff-switch--liquid .tuff-switch__surface {
     transition: none;
   }
 }

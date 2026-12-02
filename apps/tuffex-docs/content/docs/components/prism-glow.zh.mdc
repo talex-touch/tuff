@@ -175,21 +175,6 @@ code: |
 - 覆盖时选择器要比组件的主题块更具体（亮色 `.tx-prism-glow`，暗色 `:is([data-theme='dark'], .dark) .tx-prism-glow`），并给暗色单独写一份。
 - `--tx-pg-*` 是内部变量，不属于 API。
 
-## 概述
-
-- 根元素 `div.tx-prism-glow` 带 `tx-prism-glow--{palette}`、`tx-prism-glow--{placement}` 修饰类（收起时另带 `is-collapsing`），`isolation: isolate` 自成层叠上下文；它的 `position: relative` 写在 `:where()` 里，特异性为零。
-- 光层 `.tx-prism-glow__field` 是 `absolute; inset: 0; z-index: -1`：画在根元素背景之上、插槽之下，按根元素圆角裁切，带 `aria-hidden="true"` 且不接收指针事件。
-- 光亮着或正在淡出时，被监听元素比亮起以来的最低高度高出 8px 以上即收起，离场光层固定在变高前的高度；变矮和 8px 以内的变化不触发，收起后直到 `active` 重新打开才恢复。
-- 暗色看祖先：带 `[data-theme='dark']` 或 `.dark` 时用暗色参数（近白核心、`plus-lighter` 叠加），否则用亮色参数；没有主题属性。
-- 减少动态效果时，动画与过渡全部停止，六束光锥停在从左到右铺满的静态画面，光层随 `active` 立即出现或消失。
-- 高对比模式（`html.contrast`、`html[data-tx-contrast='high']`，或 `prefers-contrast: more` 且无 `html[data-tx-contrast='normal']`）下，光锥收成贴边的一条带，光柱隐藏。
-
-## 技术实现
-
-- 只动合成器属性（`translate`、`scale`、`opacity`），没有 JS 帧循环，主线程繁忙时照样流畅。
-- 观感参考 George Hastings（@soulegit）2026-09-23 发布的 Unicorn Studio「New AI canvas loading state」视频，只借鉴观感，没有代码来源。
-- 源码：`packages/tuffex/packages/components/src/prism-glow/`，光锥参数在 `cones.ts`。
-
 <TuffDocSourceLink label="查看源码" />
 
 ## 使用场景

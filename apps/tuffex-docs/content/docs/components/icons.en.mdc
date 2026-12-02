@@ -89,11 +89,6 @@ For an icon that moves, [AnimateIcons](https://animateicons.in/) offers 542 MIT-
 - If the icon doesn't need to move, prefer a collection your build already ships (`carbon`, `ri`, `simple-icons`…).
 - Keep the attribution and MIT notice with any geometry you copy.
 
-## Technologies
-
-- Resolution and rendering: `packages/tuffex/packages/components/src/icon/src/TxIcon.vue`.
-- Config contract: `packages/tuffex/packages/components/src/icon/src/types.ts` (`TxIconSource`, `TxIconConfig`, `TX_ICON_CONFIG_KEY`).
-
 ## Related components
 
 | Component | For |

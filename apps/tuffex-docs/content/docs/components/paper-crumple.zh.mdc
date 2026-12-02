@@ -3,7 +3,7 @@ title: "PaperCrumple 揉皱纸张"
 description: "拟真 3D 多面折痕揉纸微交互组件，支持按住揉皱、拖拽倾角、定向兰伯特光照、图像贴图与键盘操作"
 category: MotionInteraction
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [paper, crumple, fold, 3d, tactile, drag, micro-interaction, canvas]
 syncStatus: reviewed
 verified: true

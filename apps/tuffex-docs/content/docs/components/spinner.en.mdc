@@ -12,25 +12,35 @@ verified: true
 ## Usage
 
 ### Basic
+Defaults to the `ring` indicator, with an opt-in macOS-style 8-spoke radial spinner (`variant="spokes"`) that pairs cleanly with `TxButton`.
 :::TuffDemoWrapper{demo="SpinnerSpinnerDemo" code-lang="vue"}
 ---
 code: |
   <template>
     <TxSpinner />
+    <TxSpinner variant="spokes" />
+    <TxButton variant="primary" spinner-variant="spokes" :loading="saving" @click="save">
+      Save Changes
+    </TxButton>
   </template>
 ---
 :::
 
 ### Sizes
-`size` sets the width and height in px.
+`size` sets the width and height in px; both `ring` and `spokes` stay crisp at `14 / 16 / 20 / 32px`.
 :::TuffDemoWrapper{demo="SpinnerSpinnerSizesDemo" code-lang="vue"}
 ---
 code: |
   <template>
-    <TxSpinner :size="12" />
+    <TxSpinner :size="14" />
     <TxSpinner :size="16" />
-    <TxSpinner :size="24" />
+    <TxSpinner :size="20" />
     <TxSpinner :size="32" />
+
+    <TxSpinner variant="spokes" :size="14" />
+    <TxSpinner variant="spokes" :size="16" />
+    <TxSpinner variant="spokes" :size="20" />
+    <TxSpinner variant="spokes" :size="32" />
   </template>
 ---
 :::
@@ -77,19 +87,15 @@ code: |
 |------|------|---------|-------------|
 | `size` | `number` | `16` | Width and height in px; written to `--tx-spinner-size`. |
 | `strokeWidth` | `number` | `2` | Stroke width of the ring and the SVG; written to `--tx-spinner-stroke`. |
+| `variant` | `'ring' \| 'spokes'` | `'ring'` | Visual style: `'ring'` (default ring + orb) or `'spokes'` (macOS-style 8 radial capsule spokes with a clockwise opacity wave). |
 | `fallback` | `boolean` | `false` | Renders a spinning SVG circle instead of the default ball/ring animation. |
 | `visible` | `boolean` | `true` | Shows or hides it with the `tx-spinner-visibility` transition. |
 | `label` | `string` | `'Loading'` | Accessible name of the status region, announced on appear; override it to localize. |
 
 ## Overview
 
-- The root is an inline-flex `span` with `role="status"`, `aria-busy="true"`, and `aria-live="polite"`, named by `label` through `aria-label`; it announces no completion.
-- With `visible=false`, nothing renders once the leave transition ends.
-- `fallback` renders an SVG circle that reuses `size` and `strokeWidth`.
-- The root takes `--tx-text-color-secondary` as its color by default.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/spinner/`.
+- The root is an inline-flex `span` with `role="status"`, `aria-busy="true"`, and `aria-live="polite"`, named by `label` via `aria-label`; it defaults to `--tx-text-color-secondary` and unmounts after the leave transition when `visible=false`.
+- `variant="spokes"` draws 8 rounded spokes at 45° increments in `currentColor` with a clockwise opacity wave, and freezes into a static graduated wheel under reduced motion.
+- `fallback` renders an SVG circle reusing `size` and `strokeWidth` (taking precedence over `variant`).
 
 <TuffDocSourceLink />

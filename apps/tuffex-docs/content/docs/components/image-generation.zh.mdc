@@ -142,18 +142,4 @@ const variants = ['/a.jpg', '/b.jpg', '/c.jpg']
 | `triggerRegenerate({ durationMs?, tintFromImage?, autoReveal? })` | 把当前图片碎成单元格翻涌，再溶入下一张；仅在图片显示时生效。 |
 | `isImageActive()` | 图片正在揭示、显示或隐藏时返回 `true`。 |
 
-## 概述
-
-- 全页共用一个 `THREE.WebGLRenderer` 与一个 WebGL 上下文，每张卡片把帧复制到自己的 2D 画布。
-- 帧率上限 10 fps，GL 画布的设备像素比上限 1.25，可见画布的设备像素比上限 2。
-- 离屏（`IntersectionObserver`，64 px 边距）时暂停，没有活跃卡片时动画循环完全停止；WebGL 上下文丢失会被处理。
-- 已解码图片按 URL 在卡片间缓存，按 `object-fit: cover` 居中裁剪绘制。
-- 圆角取子元素计算后的 `border-top-left-radius`，应用到四个角。
-- 组件不处理 `prefers-reduced-motion`；需要时自行接线，如 `:paused="reduced && generating"`。
-
-## 技术实现
-
-- `engine/**` 与 `presets/**` 移植自 [Jakubantalik/Libraries · img-fx](https://github.com/Jakubantalik/Libraries/tree/main/packages/img-fx)（MIT © Jakub Antalik）。
-- 源码：`packages/tuffex/packages/components/src/image-generation/`。
-
 <TuffDocSourceLink />

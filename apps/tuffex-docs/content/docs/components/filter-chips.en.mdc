@@ -125,16 +125,8 @@ code: |
 
 ## Overview
 
-- The row is one tab stop: focus lands on the selected chip (or the first enabled one); arrow keys wrap and skip disabled chips, and `Home` / `End` jump to the ends.
-- With `toolbar`, chips are `aria-pressed` toggles, and moving focus doesn't change the filter.
-- With `tablist`, chips are `role="tab"` with `aria-selected` and selection follows focus; the host renders the matching `role="tabpanel"`.
-- Clicking the selected chip emits nothing.
-- The slider lands without travel on first paint, a rebuilt chip list, a resize, and under reduced motion; with nothing selected it isn't drawn.
-
-## Technologies
-
-- The slider is an absolutely positioned child of the scrolling row, placed by each chip's `offsetLeft` / `offsetTop`, so it scrolls with the chips.
-- Source: `packages/tuffex/packages/components/src/filter-chips/`.
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT); upstream has only `aria-pressed`, and this port adds keyboard navigation and the tablist shape.
+- Single Tab stop on the selected (or first enabled) chip: arrow keys wrap across enabled chips and `Home`/`End` jump ends; clicking the already selected chip emits nothing.
+- `toolbar` renders `aria-pressed` toggles (arrow keys move focus only); `tablist` renders `role="tab"` with `aria-selected` where selection follows focus.
+- The sliding indicator snaps without travel on first paint, list rebuilds, resizes, and under reduced motion.
 
 <TuffDocSourceLink />

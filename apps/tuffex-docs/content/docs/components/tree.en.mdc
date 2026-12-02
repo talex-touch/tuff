@@ -148,18 +148,9 @@ code: |
 
 ## Overview
 
-- Expansion and selection are each controlled or uncontrolled: with `expandedKeys` passed or `modelValue` bound, the tree only emits and updates once the parent passes values back.
-- Filtering never rewrites expansion state; it only expands the ancestors of matches while active.
-- Selection is flat: `checkable` changes only the control, with no tri-state or cascade.
-- `disabled` and `node.disabled` block selection, but nodes still expand.
-- The root is `role="tree"` (with `aria-multiselectable` under `multiple`); each row is a `role="treeitem"` with `aria-level`, `aria-setsize`, `aria-posinset`, and `aria-expanded` / `aria-selected` / `aria-disabled` as needed. The `item` slot replaces only the row visuals, so the semantics stay.
-- A label too long for its row ends in an ellipsis at the tree's edge and shows in full on hover; screen readers still read all of it.
-
-## Technologies
-
-- Nodes are flattened into visible rows by expansion state and the current filter.
-- The arrow keys, `Home` and `End` move focus with `focus({ preventScroll: true })`, then scroll the row into view by the least distance inside the tree's nearest vertical scroller, so the page around the tree stays put; a plain `focus()` would scroll every scrolling ancestor and centre the row.
-- Source: `packages/tuffex/packages/components/src/tree/`.
+- Expansion (`expandedKeys`) and selection (`modelValue`) are each independently controlled when passed; filtering temporarily expands match ancestors without mutating expansion state.
+- Selection is flat (`checkable` changes visuals only, with no tri-state or parent-child cascade); `disabled` blocks selection while still allowing expansion.
+- Renders `role="tree"` (`aria-multiselectable` when `multiple`) and `role="treeitem"` with `aria-level`/`aria-setsize`/`aria-posinset`; the `#item` slot preserves all ARIA semantics.
 
 <TuffDocSourceLink />
 

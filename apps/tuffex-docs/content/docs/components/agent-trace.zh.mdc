@@ -111,17 +111,9 @@ code: |
 
 ## 概述
 
-- 展开状态依次取 `userOpen`、用户点击、`defaultOpen`、`working`；用户点击只保存在实例内。
-- 头部是 `button`，带 `aria-expanded` 与 `aria-controls`；收起时折叠区设 `inert`，行移出 Tab 序列。
-- `search` 行保留真实 `href`（可复制、可中键打开），点击时 `preventDefault` 并派发 `open`，由宿主决定打开方式。
-- 不传 `status` 时，`working` 期间只有最后一行转圈。
-- `coding` 行是带 `aria-pressed` 的 `button`。
-- 减少动态效果时只停动画，开合与状态照常。
-
-## 技术实现
-
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）。
-- 源码：`packages/tuffex/packages/components/src/agent-trace/`。
+- 展开状态按优先级解析：`userOpen` → 用户点击（仅实例内）→ `defaultOpen` → `working`。
+- 头部为带 `aria-expanded` 与 `aria-controls` 的 `<button>`；收起时正文设为 `inert`，内部行移出 Tab 序列。
+- `search` 行保留真实 `href` 并在点击时 `preventDefault()` 后派发 `open`；`coding` 行渲染为带 `aria-pressed` 的 `<button>`。
 
 <TuffDocSourceLink />
 

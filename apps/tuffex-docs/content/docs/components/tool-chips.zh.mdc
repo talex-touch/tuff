@@ -168,21 +168,6 @@ const diffs = [
 | `del` | `number` | 删除行数，显示为 `−N`（U+2212 减号）；为 0 时不显示。 |
 | `lines` | `ToolChipDiffLine[]` | 可选代码片段行；悬停或点击 chip 时弹出增删对比浮层预览。 |
 
-## 概述
-
-- 展开状态按 `row.id` 索引，标签相同的两行互不影响。
-- `open` 与 `expandedRows` 传入时以 prop 为准，否则由组件自持；两种模式都派发事件。
-- 悬停时工具图标淡出、chevron 淡入；已展开的行与触屏（`hover: none`）下 chevron 常显。
-- 所有数字为 `tabular-nums`，流式更新时宽度不跳。
-- 组件不自行播放：宿主随数据到达向 `rows` 追加行，每行自带入场动画。
-- `TxToolChips` 内部渲染 `TxDiffChips`，透传 `diffs`、`moreCount`、`moreLabelFormatter`，并把 `select`、`more` 转发为 `diffClick`、`more`。
-
-## 技术实现
-
-- chip 文字色可用 `--tx-bui-tool-chips-chip-color` 覆写。
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）。
-- 源码：`packages/tuffex/packages/components/src/tool-chips/`。
-
 <TuffDocSourceLink />
 
 ## 相关组件

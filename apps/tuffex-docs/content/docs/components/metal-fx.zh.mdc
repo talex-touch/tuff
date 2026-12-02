@@ -167,19 +167,4 @@ code: |
 |------|------|------|
 | `default` | - | 标签文本，为空时用 `children`。 |
 
-## 概述
-
-- 全页实例共用一个 WebGL2 上下文、一份材质和一个约 15 fps 的循环；离屏实例（`IntersectionObserver`，64 px 边距）不渲染，标签页隐藏时循环停止。
-- 首帧金属绘制完成前，包裹层连同子元素不可见；在那之前不要测量或动画化子元素。
-- 反射只在暗色主题渲染；亮色主题下不扫描 DOM，也没有逐帧开销。
-- 着色器不响应减少动态效果，需要时自行传 `paused`（可选 `disableGlow`）。
-- 光标反射需经 `setCursorSprite` 注册精灵图，否则保持关闭；减少动态效果、`forced-colors` 与粗指针下自动关闭。
-- 不支持 WebGL2 时，子元素保留自身样式，渲染在 `div.metal-fx-fallback[data-metal-fx-unsupported]` 中，不画环。
-
-## 技术实现
-
-- `engine/**` 逐字移植自 [Jakubantalik/Libraries · metal-fx](https://github.com/Jakubantalik/Libraries/tree/main/packages/metal-fx) v2（MIT © Jakub Antalik），Vue 壳沿用 React 包裹层的生命周期、测量与清理。
-- 页面级调校使用模块导出的引擎原语：`setGlowConfig`、`setCursorLightConfig`、`setBendConfig`、`isMetalFxSupported` 等。
-- 源码：`packages/tuffex/packages/components/src/metal-fx/`。
-
 <TuffDocSourceLink />

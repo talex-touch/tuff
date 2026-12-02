@@ -71,16 +71,4 @@ code: |
 | `fontWeight` | `string \| number` | `700` | Font weight; heavier weights thicken the stroke outline. |
 | `fontFamily` | `string` | `'inherit'` | Font family. |
 
-## Overview
-
-- The root is an SVG with `role="img"`. Non-empty `text` becomes its `aria-label`; empty text omits it and renders a non-breaking space.
-- It re-measures with `getBBox()` and `getComputedTextLength()` after mount and whenever `text`, the font props, or `strokeWidth` change, and once more after `document.fonts.ready`.
-- The SVG is sized from the measured text box plus the stroke padding.
-- Under reduced motion, nothing animates and the final state shows.
-
-## Technologies
-
-- A hidden measuring layer stays at the origin while the two painted layers take the computed offset; the stroke animates its dash over the measured length, with parameters passed as `--tx-kf-*` CSS variables.
-- Source: `packages/tuffex/packages/components/src/keyframe-stroke-text/`.
-
 <TuffDocSourceLink />

@@ -322,19 +322,8 @@ rows:
 
 ## 概述
 
-- 根节点为 `role="dialog"`、`aria-modal="true"`；渲染 Header 时用 `aria-labelledby` 关联标题，否则以 `title` 作为 `aria-label`。
-- 打开时聚焦抽屉，Tab 在抽屉内循环；关闭或卸载时焦点回到打开前的元素，不滚动页面。
-- Tab 只停在显示出来、排在 Tab 顺序里的控件上：隐藏的、`inert` 里的与 `tabindex="-1"` 的都跳过，可编辑区域（`contenteditable`）也算一站。
-- 关闭按钮、遮罩与 Escape 先询问 `beforeClose`，再派发 `update:visible(false)` 与 `close`；`closeOnClickMask`、`closeOnPressEscape` 分别关闭后两条路径。
-- 焦点在 `TxForm` 内（包括字段、字段的 `?` 和表单里的按钮）时按 Escape 不关闭抽屉；`TxForm` 外的输入框与其他位置照常关闭。抽屉内打开的浮层（popover、菜单）先于抽屉关闭，抽屉保持打开。
-- 只有最上层的模态对话框响应 Tab 与 Escape，已被其他控件处理的按键会被忽略，因此上层确认框独占这些按键。
-- 关闭后根节点仍留在 DOM 中，并设置 `inert` 与 `aria-hidden`。
-- 面板背景是一层卡片预设的 `TxBaseSurface`（`fake`），垫在头部、正文与底栏之下，默认 `pure`，以 `--tx-drawer-panel-background` 实色铺底。换成 `blur`、`acrylic`、`glass` 或 `refraction` 时，面板滑入滑出期间滤镜采到的是它上一帧所在位置的背景，所以滑动期间材质走运动降级，滑动结束后恢复。
-- 高对比度下遮罩只变暗、不再模糊，面板材质自行变为实色。
-
-## 技术实现
-
-- 头尾分隔线复用 `TxDivider`，不要再为它们硬编码边框。
-- 源码：`packages/tuffex/packages/components/src/drawer/`。
+- `role="dialog"` `aria-modal="true"`：位于最上层时困住 Tab 焦点，关闭或卸载时不滚动归还焦点；关闭后节点仍保留在 DOM 中并标记 `inert` 与 `aria-hidden`。
+- 关闭按钮、遮罩与 Escape 均先询问 `beforeClose` 再派发 `update:visible(false)` 与 `close`；焦点位于 `TxForm` 内或被内部浮层/菜单优先消费时，Escape 不关闭抽屉。
+- 仅最上层模态框响应 Tab 与 Escape；高对比度模式下半透明面板自动退回实色底板。
 
 <TuffDocSourceLink />

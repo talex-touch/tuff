@@ -2,8 +2,6 @@ import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import TxGlassSurface from '../../glass-surface/src/TxGlassSurface.vue'
-import txRadioSource from '../../radio/src/TxRadio.vue?raw'
-import txRadioGroupSource from '../../radio/src/TxRadioGroup.vue?raw'
 import TxSlider from '../src/TxSlider.vue'
 import txSliderSource from '../src/TxSlider.vue?raw'
 
@@ -364,42 +362,32 @@ describe('txSlider pill thumb & stylesheet contracts', () => {
     expect(base().length).toBeGreaterThan(0)
     expect(ruleBody(source, '&__surface {').length).toBeGreaterThan(0)
     expect(ruleBody(source, '&__capsule {').length).toBeGreaterThan(0)
+    expect(ruleBody(source, '&__blur {').length).toBeGreaterThan(0)
+    expect(ruleBody(source, '&__css-glass {').length).toBeGreaterThan(0)
     expect(ruleBody(source, '&.is-dragging {').length).toBeGreaterThan(0)
-    expect(ruleBody(txRadioSource, '&--button').length).toBeGreaterThan(0)
-    expect(ruleBody(txRadioGroupSource, '.tx-radio-group__indicator-plain {').length).toBeGreaterThan(0)
   })
 
-  it('is as tall as a Radio button and as tall as its own row', () => {
-    const radioButton = ruleBody(txRadioSource, '&--button')
-    const radioHeight = radioButton.match(/height:\s*(\d+px);/)?.[1]
-    expect(radioHeight).toBe('28px')
-
-    expect(varIn(base(), '--tx-slider-surface-size')).toBe(radioHeight)
-    expect(varIn(base(), '--tx-slider-height')).toBe(radioHeight)
+  it('keeps the 36x28 pill proportions and 999px capsule radius', () => {
+    expect(varIn(base(), '--tx-slider-surface-size')).toBe('28px')
+    expect(varIn(base(), '--tx-slider-height')).toBe('28px')
     expect(varIn(base(), '--tx-slider-surface-radius')).toBe('999px')
     const width = Number.parseFloat(varIn(base(), '--tx-slider-surface-width') ?? '0')
     expect(width).toBeGreaterThan(28)
     expect(width).toBeLessThanOrEqual(40)
   })
 
-  it('wears a crisp rest capsule recipe with visible light-mode rim, 17% top highlight, and 1:2 shadow', () => {
-    const indicator = ruleBody(txRadioGroupSource, '.tx-radio-group__indicator-plain {')
-
-    const indicatorFill = indicator.match(/background:\s*color-mix\(in srgb, var\(--tx-bg-color-overlay[^)]*\)\s*(\d+)%/)?.[1]
+  it('wears an opaque white rest capsule with crisp rim, top highlight, and 1:2 shadow', () => {
     const tint = varIn(base(), '--tx-slider-surface-tint') ?? ''
-    expect(indicatorFill).toBe('88')
-    expect(tint).toContain('--tx-bg-color-overlay')
-    expect(tint).toMatch(new RegExp(`\\b${indicatorFill}%`))
+    expect(tint).toBe('var(--tx-color-white, #fff)')
     expect(tint).not.toContain('--tx-color-primary')
 
-    // Rim uses --tx-border-color mixed with primary ink so rest/hover pills remain crisp on pure white cards.
+    // Rim uses --tx-border-color mixed with slate ink so rest/hover pills remain crisp on pure white cards.
     const rim = varIn(base(), '--tx-slider-surface-rim') ?? ''
     expect(rim).toContain('--tx-border-color')
-    expect(rim).toContain('--tx-text-color-primary')
+    expect(rim).toContain('rgb(15 23 42 / 0.16)')
 
-    expect(indicator).toMatch(/inset 0 1px 0 (?:rgba\(255, 255, 255, 0\.17\)|rgb\(255 255 255 \/ 0\.17\))/)
-    expect(varIn(base(), '--tx-slider-surface-highlight')).toContain('17%')
-    expect(varIn(base(), '--tx-slider-surface-shadow')).toBe('1px 2px 8px rgb(15 23 42 / 0.12)')
+    expect(varIn(base(), '--tx-slider-surface-highlight')).toBe('rgb(255 255 255 / 0.92)')
+    expect(varIn(base(), '--tx-slider-surface-shadow')).toBe('1px 2px 8px rgb(15 23 42 / 0.14)')
 
     const capsule = shadowListOf(ruleBody(source, '&__capsule {'))
     expect(capsule).toEqual([
@@ -409,14 +397,17 @@ describe('txSlider pill thumb & stylesheet contracts', () => {
     ])
   })
 
-  it('offers the Radio indicator three bodies and defaults to crystal-clear Liquid Glass', () => {
-    const blur = ruleBody(source, '&.is-thumb-blur {')
-    expect(varIn(blur, '--tx-slider-surface-tint')).toContain('22%')
-    expect(varIn(blur, '--tx-slider-surface-blur')).toBe('8px')
-    const blurCapsule = ruleBody(source, '&.is-thumb-blur .tx-slider__capsule')
-    expect(blurCapsule).toContain('backdrop-filter: blur(var(--tx-slider-surface-blur)) saturate(var(--tx-slider-surface-saturate));')
+  it('offers the 4-tier TxBaseSurface-aligned thumbVariant split and defaults to refraction', () => {
+    const blurBead = ruleBody(source, '&__blur {')
+    expect(blurBead).toContain('backdrop-filter: blur(4px) saturate(1.25);')
 
-    expect(mount(TxSlider, { props: { modelValue: 40 } }).classes()).toContain('is-thumb-glass')
+    const cssGlass = ruleBody(source, '&__css-glass {')
+    expect(cssGlass).toContain('backdrop-filter: blur(1.2px) saturate(1.3) brightness(var(--_g-cbr));')
+    expect(varIn(base(), '--_g-cbr')).toBe('1.04')
+    expect(varIn(ruleBody(source, '&.is-dark {'), '--_g-cbr')).toBe('1.1')
+
+    expect(mount(TxSlider, { props: { modelValue: 40 } }).classes()).toContain('is-thumb-refraction')
+    expect(mount(TxSlider, { props: { modelValue: 40, thumbVariant: 'glass' } }).classes()).toContain('is-thumb-glass')
     expect(mount(TxSlider, { props: { modelValue: 40, thumbVariant: 'blur' } }).classes()).toContain('is-thumb-blur')
     expect(mount(TxSlider, { props: { modelValue: 40, thumbVariant: 'solid' } }).classes()).toContain('is-thumb-solid')
 
@@ -433,18 +424,22 @@ describe('txSlider pill thumb & stylesheet contracts', () => {
     expect(source).toContain('::-moz-range-thumb')
     expect(source).toContain('@include tx-when-high-contrast')
 
-    const glassRule = ruleBody(source, '& .tx-slider__glass.tx-glass-surface--lens {')
-    expect(glassRule).toContain('--tx-glass-lift: inherit;')
-    expect(glassRule).toContain('opacity: 0;')
-    expect(glassRule).toContain('inset 0 0 0 1px rgb(15 23 42 / 0.22)')
-    expect(glassRule).toContain('inset 0 1.5px 1px rgb(255 255 255 / 0.92)')
-    expect(glassRule).toContain('linear-gradient(')
-    const activeGlassRule = ruleBody(glassRule, '&.is-active {')
-    expect(activeGlassRule).toContain('opacity: 1;')
+    const sharedBead = ruleBody(source, '&__css-glass,')
+    expect(sharedBead).toContain('opacity: 0;')
+    expect(sharedBead).toContain('inset 0 0 0 1px var(--_g-rim)')
+    expect(sharedBead).toContain('inset 0 1.5px 1px var(--_g-top)')
+    expect(sharedBead).toContain('background: var(--_g-sheen);')
+    expect(varIn(base(), '--_g-sheen')).toContain('linear-gradient(')
+    const activeBead = ruleBody(sharedBead, '&.is-active {')
+    expect(activeBead).toContain('opacity: 1;')
 
-    const fallback = ruleBody(source, '&:not(.is-refracting) {')
+    const lensRule = ruleBody(source, '& .tx-slider__glass.tx-glass-surface--lens {', source.indexOf('Specificity (0,3,0)'))
+    expect(lensRule).toContain('--tx-glass-lift: inherit;')
+
+    const fallback = ruleBody(lensRule, '&:not(.is-refracting) {')
     expect(fallback).toContain('blur(1.2px)')
-    expect(fallback).toContain('rgb(255 255 255 / 0.18)')
+    expect(fallback).toContain('var(--_g-fb)')
+    expect(varIn(base(), '--_g-fb')).toBe('rgb(255 255 255 / 0.18)')
 
     const rootReducedIdx = source.lastIndexOf('@media (prefers-reduced-motion: reduce)')
     expect(ruleBody(source, '@media (prefers-reduced-motion: reduce)', rootReducedIdx))
@@ -588,7 +583,7 @@ describe('txSlider Liquid Glass & useLiquidTouch motion', () => {
     expect(Number(bodyEl.style.getPropertyValue('--tx-glass-lift'))).toBeCloseTo(0.28, 1)
     expect(bodyEl.style.getPropertyValue('translate')).not.toBe('')
 
-    // Press / Drag: capsule hands off cleanly to the swollen (~1.22x) crystal glass droplet.
+    // Press / Drag: capsule hands off cleanly to the tall-swollen (~1.22x X, ~1.28x Y) refraction droplet.
     inputEl.dispatchEvent(pointerEvent('pointerdown', 80, 14, { buttons: 1 }))
     vi.advanceTimersByTime(400)
     await nextTick()
@@ -599,7 +594,8 @@ describe('txSlider Liquid Glass & useLiquidTouch motion', () => {
     expect(Number(bodyEl.style.getPropertyValue('--tx-glass-lift'))).toBeCloseTo(1, 1)
     const [pressScaleX, pressScaleY] = bodyEl.style.getPropertyValue('scale').split(' ').map(Number)
     expect(pressScaleX).toBeGreaterThanOrEqual(1.18)
-    expect(pressScaleY).toBeGreaterThanOrEqual(1.18)
+    expect(pressScaleY).toBeGreaterThanOrEqual(1.24)
+    expect(pressScaleY!).toBeGreaterThan(pressScaleX!)
 
     // Release while still hovering: returns cleanly to the visible capsule (never stuck transparent).
     window.dispatchEvent(pointerEvent('pointerup', 80, 14, { buttons: 0 }))
@@ -687,28 +683,63 @@ describe('txSlider Liquid Glass & useLiquidTouch motion', () => {
     wrapper.unmount()
   })
 
-  it('gives blur and solid variants smooth useLiquidTouch press swell without mounting TxGlassSurface', async () => {
-    for (const [variant, minScale] of [['blur', 1.13], ['solid', 1.1]] as const) {
+  it('splits solid, blur, and CSS glass cleanly without mounting TxGlassSurface and swells vertically on blur/glass', async () => {
+    const cases = [
+      { variant: 'solid' as const, selector: null, minX: 1.1, minY: 1.1, hidesCapsule: false, glassActive: false },
+      { variant: 'blur' as const, selector: '.tx-slider__blur', minX: 1.18, minY: 1.24, hidesCapsule: true, glassActive: false },
+      { variant: 'glass' as const, selector: '.tx-slider__css-glass', minX: 1.18, minY: 1.24, hidesCapsule: true, glassActive: true },
+    ]
+
+    for (const c of cases) {
       const wrapper = mount(TxSlider, {
         attachTo: document.body,
-        props: { modelValue: 40, showTooltip: false, thumbVariant: variant },
+        props: { modelValue: 40, showTooltip: false, thumbVariant: c.variant },
       })
       setMainMetrics(wrapper)
       await nextTick()
       mockTouchBodyMetrics(wrapper, 80)
 
       expect(wrapper.findComponent(TxGlassSurface).exists()).toBe(false)
+      const capsule = wrapper.find('.tx-slider__capsule')
+      const surface = wrapper.find('.tx-slider__surface')
+      expect(capsule.classes()).not.toContain('is-hidden')
+      if (c.selector) {
+        expect(wrapper.find(c.selector).exists()).toBe(true)
+        expect(wrapper.find(c.selector).classes()).not.toContain('is-active')
+      }
+      else {
+        expect(wrapper.find('.tx-slider__blur').exists()).toBe(false)
+        expect(wrapper.find('.tx-slider__css-glass').exists()).toBe(false)
+      }
+
+      // Idle hover keeps opaque white capsule 100% visible across every tier.
+      wrapper.find('input').element.dispatchEvent(pointerEvent('pointerenter', 92, 14, { buttons: 0 }))
+      vi.advanceTimersByTime(240)
+      await nextTick()
+      expect(capsule.classes()).not.toContain('is-hidden')
+
+      // Press activates blur / CSS glass bead with tall vertical swell (`pressGrowY: 0.28`),
+      // while `solid` stays an opaque white capsule with subtle uniform press grow.
       wrapper.find('input').element.dispatchEvent(pointerEvent('pointerdown', 80, 14, { buttons: 1 }))
       vi.advanceTimersByTime(400)
       await nextTick()
 
+      expect(capsule.classes().includes('is-hidden')).toBe(c.hidesCapsule)
+      expect(surface.classes().includes('is-glass-active')).toBe(c.glassActive)
+      if (c.selector)
+        expect(wrapper.find(c.selector).classes()).toContain('is-active')
+
       const bodyEl = wrapper.find('.tx-slider__body').element as HTMLElement
       const [sx, sy] = bodyEl.style.getPropertyValue('scale').split(' ').map(Number)
-      expect(sx).toBeGreaterThanOrEqual(minScale)
-      expect(sy).toBeGreaterThanOrEqual(minScale)
+      expect(sx).toBeGreaterThanOrEqual(c.minX)
+      expect(sy).toBeGreaterThanOrEqual(c.minY)
+      if (c.hidesCapsule)
+        expect(sy!).toBeGreaterThan(sx!)
 
       window.dispatchEvent(pointerEvent('pointerup', 80, 14, { buttons: 0 }))
       vi.advanceTimersByTime(700)
+      await nextTick()
+      expect(capsule.classes()).not.toContain('is-hidden')
       wrapper.unmount()
     }
   })

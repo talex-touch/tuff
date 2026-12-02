@@ -11,8 +11,6 @@ verified: false
 
 ## 用法
 
-`TxPixelField` 在零外部依赖的 Canvas 2D 画布上生成方形像素点阵粒子场。静息态保持柔和呼吸微颤与外围离散微粒，指针悬停或划过时触发深度视差、边缘聚拢锐化、脉络高光与局部力学扰动，点击可发射发光脉冲波。
-
 ### 特性卡片阵列（Violet 植物点阵预设）
 
 内置 `branch`、`leaf`、`sprout`、`blade` 四组植物脉络预设，搭配 `stage="obsidian"` 与默认插槽叠层即可快速组合出高对比暗黑特性卡；也支持一键切回 `adaptive` 自适应深浅主题与四种交互物理模式。
@@ -115,17 +113,6 @@ code: |
 | `--tx-pixel-field-bg` | `--tx-bg-color-overlay` | `adaptive` 模式舞台背景色。 |
 | `--tx-pixel-field-border` | `--tx-border-color` | `adaptive` 模式内描边颜色。 |
 | `--tx-pixel-field-obsidian-bg` | `#040506` | `obsidian` 模式暗黑背景色。 |
-
-## 概述
-
-- 接入共享 `useMotionActivity` 门禁：元素滚出视口、标签页隐藏、KeepAlive 停用或系统开启 `prefers-reduced-motion: reduce` 时自动停帧并保留清晰静止点阵；KeepAlive 重新激活后接着播放，期间 props 或图片有变化会先重建点阵。
-- 渲染层采用 64 阶预烘焙色表与 DPR 像素对齐绘制，多张卡片同屏无 WebGL 上下文数量上限，且每帧零临时对象分配。
-- 粒子排布由确定性哈希生成，相同尺寸与参数每次渲染轮廓一致，便于测试与视觉回归比对。
-
-## 技术实现
-
-- 原创 Canvas 2D 确定性像素点阵引擎：由植物脉络距离场 / 离屏 Sobel 边缘采样、阻尼弹簧微粒物理与 64 阶色板 LUT 组成。
-- 源码路径：`packages/tuffex/packages/components/src/pixel-field/`。
 
 ## 相关组件
 

@@ -110,17 +110,6 @@ code: |
 | `url` | `string` | required | Thumbnail URL, also sent with `imageClick`. |
 | `name` | `string` | - | Accessible name of the thumbnail button, also sent with `imageClick`. |
 
-## Overview
-
-- `TxChatList` renders a `TxChatMessage` per item in `messages` order, keyed by `id`.
-- Image attachments are native `<button type="button">` thumbnails with lazy-loaded images; the button carries the accessible name and the `<img>` is decorative.
-- `createdAt` is formatted only after mount, so SSR and client output match.
-
-## Technologies
-
-- Avatars are rendered with `TxAvatar` and message bubbles with `TxCard` (`clean` and assistant `hybrid` rows use plain borderless surfaces), with author/timestamp metadata placed cleanly above the card.
-- Source: `packages/tuffex/packages/components/src/chat/` (`TxChatList.vue`, `TxChatMessage.vue`, `types.ts`).
-
 <TuffDocSourceLink />
 
 ## Related components

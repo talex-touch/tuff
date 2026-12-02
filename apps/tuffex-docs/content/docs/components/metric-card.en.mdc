@@ -132,17 +132,4 @@ code: |
 | `scope` | Custom top-right scope caption. |
 | `chart` | Replaces the built-in SVG micro-chart with a custom visual. |
 
-## Overview
-
-- **Responsive split container**: Above `410px` inline width (measured with `@container tx-metric-card`), the card splits into a left narrative column and a right annotated chart column; narrower slots stack cleanly into a single column with zero horizontal overflow.
-- **Baseline optical harmony**: The hero number, unit suffix, and delta pill share one alphabetic baseline with `tabular-nums`, avoiding floating badges above the numeral.
-- **Deterministic SVG geometry**: Smooth curves use Fritsch–Carlson monotone cubic interpolation (`buildSmoothPath`) so bell curves never dip below zero or overshoot peaks; step charts draw exact `step-after` staircases; bar charts render rounded-top, flat-bottom columns.
-- **Scrubbing and accessibility**: Focusing the micro-chart SVG enables `ArrowLeft`, `ArrowRight`, `Home`, `End`, and `Escape` scrubbing, announcing the hovered reading in a `role="status" aria-live="polite"` region in the scope bar without shifting layout.
-- **Reduced motion and token discipline**: All colours resolve through `--tx-*` custom properties across light, dark, and high-contrast themes. Hover colour shifts repaint immediately, and press/chevron motion drops under `prefers-reduced-motion: reduce`.
-
-## Technologies
-
-- Component source, pure SVG geometry, and types: `packages/tuffex/packages/components/src/metric-card/src/` (`TxMetricCard.vue`, `geometry.ts`, `types.ts`).
-- Surface, border, shadow, dark-mode specular rim, and press interaction delegate directly to `TxCard` (`refraction` default), and loading state reuses `TxSkeleton`.
-
 <TuffDocSourceLink />

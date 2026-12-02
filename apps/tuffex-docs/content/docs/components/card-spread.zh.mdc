@@ -7,12 +7,6 @@ since: 0.7.0
 tags: [motion, cards, spread]
 ---
 
-## 概述
-
-`TxCardSpread` 使用调用方的卡片数据。每种布局保留独立坐标、层叠顺序和旋转支点。未控制展开状态时，悬停或键盘聚焦会展开卡片，按钮可以固定展开。`v-model:expanded` 直接控制布局。`v-model` 表示从 0 开始的当前项，与展开状态相互独立。
-
-把卡片从卡片堆里抽出来就是选择它。卡片从你抓住的位置起 1:1 跟随指针，沿自身朝上的方向有意地拉出一段距离才会选中对应项，其他释放都会把它放回去。减少动态效果时，卡片仍跟随指针，其余动效直接到位。
-
 ## 用法
 
 ### 全部来源布局
@@ -121,11 +115,3 @@ code: |
 | `toggle()` | 切换固定展开或受控展开；禁用时不执行。 |
 
 左右方向键、Home 和 End 选择卡片，原生按钮支持 Enter 和 Space。Escape 释放固定展开，并发出受控收起请求。键盘聚焦展开卡片，并显示聚焦轮廓。拖动不增加也不改变键盘行为：拖动不会触发结束位置下卡片的点击，聚焦卡片上的 Enter 和 Space 仍会选择它。
-
-## 技术实现
-
-来源为 Amicro 的 `CardArc5`、`CardArc7`、`CardLongArc5`、`CardLinearSpread`、`CardCornerFan`、`CardStampArc`、`CardCascadeStagger`、`CardScatterSpread`、`CardWheelFan` 和 `FocusBlur`。固定提交为 `43c29ce9cdd16459e3eab4992381b8d35b38776a`，采用 MIT，Copyright (c) 2026 SYED  SUBHAN UDDIN。
-
-变换使用已有共享弹簧编译器。`useMotionActivity` 在离屏、文档隐藏、KeepAlive 失活和减少动态效果时移除动效，内容与操作仍可用。组件不引入 React/Motion 运行时，也不包含外部演示素材。
-
-被抽出的卡片通过真实卡片上的独立 CSS `translate` 和 `scale` 属性移动。姿态从卡片未升起、未移动的位置测量，因此升起过程中被抓住的点始终停在指针下。释放时用 `projectMomentum` 推算选择，卡片沿共享弹簧返回，初速度取最后 100ms 的采样（`createVelocityTracker`）：带着动量的释放使用接近 0.8 的阻尼比，其余使用临界阻尼。卡片堆只在移动超过 4 px 后才取得原生指针捕获，点击保持原有目标。

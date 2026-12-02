@@ -8,5 +8,6 @@ TuffSwitch.install = (app: App) => {
 
 const TxSwitch = TuffSwitch
 
+export type { SwitchSize, SwitchVariant } from './src/use-switch-liquid'
 export { TuffSwitch, TxSwitch }
 export default TuffSwitch

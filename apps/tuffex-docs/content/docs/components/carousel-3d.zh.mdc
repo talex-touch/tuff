@@ -7,12 +7,6 @@ since: 0.7.0
 tags: [motion, carousel, perspective]
 ---
 
-## 概述
-
-`TxCarousel3D` 渲染真实 `items`，并通过 `v-model` 提供从 0 开始的当前索引。弧线轮播、CoverFlow 和 Time Machine 使用独立的来源变换。每种轨迹都有彩色与单色 ID。卡片、前后按钮、指示点和时间轴会修改同一个当前项。
-
-拖动舞台同样会修改当前项。卡片堆从按下的位置起 1:1 跟随指针，释放时停在运动所指向的数据项上。减少动态效果时，卡片堆仍跟随指针，释放后直接跳到停靠项。
-
 ## 用法
 
 ### 六个来源变体与自定义内容
@@ -115,11 +109,3 @@ code: |
 | `select(index)` | 对索引取整，再按边界或循环规则选择。 |
 
 方向键选择相邻项，Home 和 End 选择首尾项。原生按钮支持 Enter 和 Space。范围滑块保留原生键盘操作。当前标题以礼貌方式播报，选择不会意外移动焦点。拖动不增加也不改变键盘行为：拖动不会触发结束位置下卡片的点击，聚焦卡片上的 Enter 和 Space 仍会选择它。
-
-## 技术实现
-
-来源为 Amicro 的 `CardCarousel`、`CardCoverFlow`、`CardTimeMachine`、`cards.ts`、卡片 registry 条目和 ThreeDPage 复用展示。固定提交为 `43c29ce9cdd16459e3eab4992381b8d35b38776a`，采用 MIT，Copyright (c) 2026 SYED  SUBHAN UDDIN。
-
-CSS 变换使用共享弹簧编译器与 `useMotionActivity`。失活或减少动态效果时，直接显示目标状态，仍可选择。Time Machine 的圆角滤镜使用 Vue `useId`，多个实例及服务端渲染后的水合不会共用标识。组件不包含上游图片，也不引入 React/Motion 运行时。
-
-拖动采样的是卡片堆的绘制位置，因此越过两端释放时只带着当前绘制速度。释放用 `projectMomentum` 推算停靠位置，并把速度（100ms 窗口，`createVelocityTracker`）交给驱动选择的弹簧（`stepSpring`）：带着动量的释放使用接近 0.8 的阻尼比，其余使用临界阻尼。两端使用 `rubberband`。舞台只在移动超过 4 px 后才取得原生指针捕获，普通点击保持原有目标。

@@ -39,12 +39,13 @@ import TxSensitiveInput from '@tuffex-src/sensitive-input/src/TxSensitiveInput.v
 import TxSortableList from '@tuffex-src/sortable-list/src/TxSortableList.vue'
 import TxFormStep from '@tuffex-src/steps-form/src/TxFormStep.vue'
 import TxStepsForm from '@tuffex-src/steps-form/src/TxStepsForm.vue'
+import TxSurfaceMenu from '@tuffex-src/surface-menu/src/TxSurfaceMenu.vue'
 import TxTagInput from '@tuffex-src/tag-input/src/TxTagInput.vue'
 import TxTransfer from '@tuffex-src/transfer/src/TxTransfer.vue'
 import TxTreeSelect from '@tuffex-src/tree-select/src/TxTreeSelect.vue'
 import TxTree from '@tuffex-src/tree/src/TxTree.vue'
 import { computed, defineComponent, getCurrentInstance, h, onBeforeUnmount, provide, reactive, ref, useHost, watch } from 'vue'
-import { coercePropsBySchema } from '../runtime/coerce'
+import { coerceBooleanOrStringOrNumber, coerceNumberOrJson, coercePropsBySchema } from '../runtime/coerce'
 import { dispatchHostEvent } from '../runtime/events'
 import {
   buildRawVueProps,
@@ -215,6 +216,7 @@ export const segmentedSliderBundle = createTxCustomElement({
     disabled: 'boolean',
     showLabels: 'boolean',
     vertical: 'boolean',
+    thumbVariant: 'string',
   },
   model: {
     prop: 'modelValue',
@@ -1160,6 +1162,81 @@ export const flatDropdownBundle = createTxCustomElement({
   slots: ['trigger', 'default'],
 })
 
+// 23b. surface-menu (tx-surface-menu)
+export const surfaceMenuBundle = createTxCustomElement({
+  tag: 'tx-surface-menu',
+  component: TxSurfaceMenu,
+  props: {
+    modelValue: 'boolean',
+    items: 'json',
+    disabled: 'boolean',
+    closeOnSelect: 'boolean',
+    trigger: 'string',
+    initialFocus: 'string',
+    icon: 'string-or-json',
+    name: 'string',
+    iconSize: 'number',
+    colorful: 'boolean',
+    surface: 'string',
+    surfaceMode: 'string',
+    flowLight: 'boolean-or-string',
+    surfaceProps: 'json',
+    touch: 'boolean',
+    touchProps: 'json',
+    size: 'string-or-number',
+    radius: 'string-or-number',
+    tone: 'string',
+    badge: coerceBooleanOrStringOrNumber,
+    badgeDot: 'boolean',
+    badgeVariant: 'string',
+    badgeColor: 'string',
+    badgePlacement: 'string',
+    badgeOffset: coerceNumberOrJson,
+    label: 'string',
+    labelPlacement: 'string',
+    glow: 'boolean',
+    glowColor: 'string',
+    ariaLabel: 'string',
+    menuAriaLabel: 'string',
+    align: 'string',
+    placement: 'string',
+    offset: 'number',
+    width: 'number',
+    minWidth: 'number',
+    maxWidth: 'number',
+    maxHeight: 'number',
+    animation: 'json',
+    panelBackground: 'string',
+    panelVariant: 'string',
+    panelShadow: 'string',
+    panelRadius: 'number',
+    panelPadding: 'number',
+    panelCard: 'json',
+    referenceClass: 'string-or-json',
+    closeOnClickOutside: 'boolean',
+    closeOnEsc: 'boolean',
+  },
+  transformProps: (coerced) => {
+    if (typeof coerced.icon === 'string') {
+      const rawIcon = coerced.icon
+      const { icon: _ignored, ...rest } = coerced
+      return {
+        ...rest,
+        name: typeof rest.name === 'string' && rest.name.length > 0 ? rest.name : rawIcon,
+      }
+    }
+    return coerced
+  },
+  model: {
+    prop: 'modelValue',
+    event: 'update:modelValue',
+  },
+  emits: ['update:modelValue', 'open', 'close', 'select'],
+  teleportSlots: true,
+  exposeMethods: ['open', 'close', 'toggle', 'updatePosition'],
+  slots: ['trigger', 'trigger-icon', 'default'],
+})
+
 // 24. selection-actions (tx-selection-actions)
 export const selectionActionsBundle = createTxCustomElement({
   tag: 'tx-selection-actions',
@@ -1727,6 +1804,9 @@ export const defineTxDropdownItem = dropdownItemBundle.define
 export const TxFlatDropdownElement = flatDropdownBundle.ElementClass
 export const defineTxFlatDropdown = flatDropdownBundle.define
 
+export const TxSurfaceMenuElement = surfaceMenuBundle.ElementClass
+export const defineTxSurfaceMenu = surfaceMenuBundle.define
+
 export const TxSelectionActionsElement = selectionActionsBundle.ElementClass
 export const defineTxSelectionActions = selectionActionsBundle.define
 
@@ -1791,6 +1871,7 @@ export const BASE_B_BUNDLES = [
   dropdownMenuBundle,
   dropdownItemBundle,
   flatDropdownBundle,
+  surfaceMenuBundle,
   selectionActionsBundle,
   dataTableBundle,
   descriptionsBundle,

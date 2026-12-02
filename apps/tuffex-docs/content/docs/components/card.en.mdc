@@ -246,40 +246,40 @@ code: |
 
 | Prop | Type | Default | Description |
 |------|------|--------|------|
-| variant | `'solid' \| 'dashed' \| 'plain'` | `'solid'` | Border style; `plain` has no border and no hover feedback. |
-| background | `'pure' \| 'mask' \| 'blur' \| 'glass' \| 'refraction' \| 'acrylic' \| 'mica' \| 'flat' \| 'plain'` | `'refraction'` | Surface material, the same values as `TxBaseSurface`'s `mode`. |
-| shadow | `'none' \| 'soft' \| 'medium'` | `'none'` | Shadow strength. |
-| size | `'small' \| 'medium' \| 'large'` | `'medium'` | Padding preset: `10` / `12` / `16` px. |
-| radius | `number` | `18` | Corner radius in px. |
-| padding | `number` | - | Padding in px; overrides `size`. |
-| glassBlur | `boolean` | `true` | Enables blur under `glass` / `refraction`. |
-| glassBlurAmount | `number` | `22` | Blur radius in px under `glass` / `refraction`. |
-| glassOverlay | `boolean` | `true` | Enables the highlight layer under `glass` / `refraction`. |
-| glassOverlayOpacity | `number` | `0.18` | Highlight layer opacity. |
-| maskOpacity | `number` | `0.75` | Surface opacity under `mask`, clamped to `0..1`; `acrylic`'s tint takes 0.8 of it. |
-| fallbackMaskOpacity | `number` | `0.26` | Mask opacity (0–1) when the surface falls back during motion. |
-| surfaceMoving | `boolean` | `false` | External motion flag, merged with inertial motion and forwarded to the surface. |
-| refractionStrength | `number` | `62` | Refraction strength (0–100); drives dispersion and distortion. |
-| refractionProfile | `'soft' \| 'filmic' \| 'cinematic'` | `'filmic'` | Refraction style preset. |
-| refractionTone | `'mist' \| 'balanced' \| 'vivid'` | `'vivid'` | Refraction tone preset; `vivid` avoids a gray cast. |
-| refractionAngle | `number` | `-24` | Main dispersion direction in degrees. |
-| refractionRenderer | `'css' \| 'svg'` | `'css'` | Refraction renderer, as on `TxBaseSurface`: `css` runs no SVG displacement layer, `svg` adds it. |
-| refractionGlassOpacity | `number` | `0.3` | Opacity of the displacement layer under the `svg` renderer (0–1). |
-| refractionLightFollowMouse | `boolean` | `false` | Makes the highlight anchor follow the pointer. |
-| refractionLightFollowIntensity | `number` | `0.45` | Follow weight (0–1) on dispersion angle and strength. |
-| refractionLightSpring | `boolean` | `true` | Springs the light as it follows the pointer. |
-| refractionLightSpringStiffness | `number` | `0.15` | Light spring stiffness, clamped to `0.01–0.55`. |
-| refractionLightSpringDamping | `number` | `0.6` | Light spring damping, clamped to `0.55–0.99`. |
-| flowLight | `'corners' \| 'rim' \| 'aurora' \| false` | - | The flow light on the surface; absent or `false` is off. |
-| flowLightIntensity | `number` | `1` | Flow light strength, multiplying the theme opacity. |
-| clickable | `boolean` | `false` | Enables hover and press feedback (scales to `0.985`) and emits `click`. |
-| specular | `boolean` | - | A faint light that follows the pointer, with a glint along the border, in dark themes; follows `clickable` when absent and is off while disabled. |
-| loading | `boolean` | `false` | Covers the card with a `TxSpinner` overlay. |
-| loadingSpinnerSize | `number` | - | Spinner size in px; `12` when omitted. |
-| disabled | `boolean` | `false` | Disabled styling; blocks `click` and pointer motion. |
-| inertial | `boolean` | `false` | Follows the pointer and springs back on leave. |
-| inertialMaxOffset | `number` | `22` | Maximum follow offset in px. |
-| inertialRebound | `number` | `0.12` | Rebound factor, clamped to `0..1`; higher is bouncier. |
+| `variant` | `'solid' \| 'dashed' \| 'plain'` | `'solid'` | Border style; `plain` has no border and no hover feedback. |
+| `background` | `'pure' \| 'mask' \| 'blur' \| 'glass' \| 'refraction' \| 'acrylic' \| 'mica' \| 'flat' \| 'plain'` | `'refraction'` | Surface material, the same values as `TxBaseSurface`'s `mode`. |
+| `shadow` | `'none' \| 'soft' \| 'medium'` | `'none'` | Shadow strength. |
+| `size` | `'small' \| 'medium' \| 'large'` | `'medium'` | Padding preset: `10` / `12` / `16` px. |
+| `radius` | `number` | `18` | Corner radius in px. |
+| `padding` | `number` | - | Padding in px; overrides `size`. |
+| `glassBlur` | `boolean` | `true` | Enables blur under `glass` / `refraction`. |
+| `glassBlurAmount` | `number` | `22` | Blur radius in px under `glass` / `refraction`. |
+| `glassOverlay` | `boolean` | `true` | Enables the highlight layer under `glass` / `refraction`. |
+| `glassOverlayOpacity` | `number` | `0.18` | Highlight layer opacity. |
+| `maskOpacity` | `number` | `0.75` | Surface opacity under `mask`, clamped to `0..1`; `acrylic`'s tint takes 0.8 of it. |
+| `fallbackMaskOpacity` | `number` | `0.26` | Mask opacity (0–1) when the surface falls back during motion. |
+| `surfaceMoving` | `boolean` | `false` | External motion flag, merged with inertial motion and forwarded to the surface. |
+| `refractionStrength` | `number` | `62` | Refraction strength (0–100); drives dispersion and distortion. |
+| `refractionProfile` | `'soft' \| 'filmic' \| 'cinematic'` | `'filmic'` | Refraction style preset. |
+| `refractionTone` | `'mist' \| 'balanced' \| 'vivid'` | `'vivid'` | Refraction tone preset; `vivid` avoids a gray cast. |
+| `refractionAngle` | `number` | `-24` | Main dispersion direction in degrees. |
+| `refractionRenderer` | `'css' \| 'svg'` | `'css'` | Refraction renderer, as on `TxBaseSurface`: `css` runs no SVG displacement layer, `svg` adds it. |
+| `refractionGlassOpacity` | `number` | `0.3` | Opacity of the displacement layer under the `svg` renderer (0–1). |
+| `refractionLightFollowMouse` | `boolean` | `false` | Makes the highlight anchor follow the pointer. |
+| `refractionLightFollowIntensity` | `number` | `0.45` | Follow weight (0–1) on dispersion angle and strength. |
+| `refractionLightSpring` | `boolean` | `true` | Springs the light as it follows the pointer. |
+| `refractionLightSpringStiffness` | `number` | `0.15` | Light spring stiffness, clamped to `0.01–0.55`. |
+| `refractionLightSpringDamping` | `number` | `0.6` | Light spring damping, clamped to `0.55–0.99`. |
+| `flowLight` | `'corners' \| 'rim' \| 'aurora' \| false` | - | The flow light on the surface; absent or `false` is off. |
+| `flowLightIntensity` | `number` | `1` | Flow light strength, multiplying the theme opacity. |
+| `clickable` | `boolean` | `false` | Enables hover and press feedback (scales to `0.985`) and emits `click`. |
+| `specular` | `boolean` | - | A faint light that follows the pointer, with a glint along the border, in dark themes; follows `clickable` when absent and is off while disabled. |
+| `loading` | `boolean` | `false` | Covers the card with a `TxSpinner` overlay. |
+| `loadingSpinnerSize` | `number` | - | Spinner size in px; `12` when omitted. |
+| `disabled` | `boolean` | `false` | Disabled styling; blocks `click` and pointer motion. |
+| `inertial` | `boolean` | `false` | Follows the pointer and springs back on leave. |
+| `inertialMaxOffset` | `number` | `22` | Maximum follow offset in px. |
+| `inertialRebound` | `number` | `0.12` | Rebound factor, clamped to `0..1`; higher is bouncier. |
 
 ### Events
 
@@ -295,19 +295,6 @@ code: |
 | `header` | - | Header above the body. |
 | `footer` | - | Footer below the body. |
 | `cover` | - | Cover before the header and body. |
-
-## Overview
-
-- When clickable, the root gets `role="button"` and `tabindex="0"`, and Enter / Space fire `click`; otherwise it is a plain `div`.
-- A disabled clickable card sets `aria-disabled` and leaves the tab order.
-- Only key presses on the card itself activate it; Enter / Space in slotted controls don't.
-- The `loading` overlay is `aria-hidden`; screen-reader and form-busy announcements are up to the caller.
-- `background` is forwarded to `TxBaseSurface` as the surface mode: `mask` and `acrylic` use `maskOpacity`, and `mask`, `acrylic` and `mica` take `--tx-card-fake-background` as their base colour; `blur` and `acrylic` both blur 30px; `glass` and `refraction` use the blur and overlay props; refraction props apply only under `refraction`.
-
-## Technologies
-
-- The surface is an `aria-hidden` `TxBaseSurface`; inertia is a `requestAnimationFrame` spring that writes `--tx-card-dx` / `--tx-card-dy` and stops once settled.
-- Source: `packages/tuffex/packages/components/src/card/`.
 
 <TuffDocSourceLink />
 

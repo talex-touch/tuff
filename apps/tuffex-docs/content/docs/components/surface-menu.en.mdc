@@ -1,0 +1,250 @@
+---
+title: SurfaceMenu
+description: Morphing liquid-glass action menu pairing a TxSurfaceIcon trigger with an origin-locked TxPopover panel.
+category: Navigation
+status: beta
+since: 0.9.14
+tags: [menu, surface, popover, glass, refraction, action]
+syncStatus: reviewed
+verified: true
+---
+
+## Usage
+
+### Morphing Action Menu
+`TxSurfaceMenu` renders a calibrated `TxSurfaceIcon` trigger (defaulting to a self-contained 3-dot ellipsis glyph) that expands into a refractive `TxPopover` panel with concentric item corners and a sliding highlight pill. Switch trigger surfaces, panel materials, and alignments below.
+:::TuffDemoWrapper{demo="SurfaceMenuDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxSurfaceMenu
+      :items="[
+        { id: 'edit', label: 'Edit', icon: 'i-carbon-edit', shortcut: '⌘E' },
+        { id: 'copy', label: 'Copy link', icon: 'i-carbon-link', shortcut: '⌘L' },
+        'separator',
+        { id: 'delete', label: 'Delete', icon: 'i-carbon-trash-can', shortcut: '⌫', destructive: true },
+      ]"
+      surface="glass"
+      panel-background="refraction"
+      align="end"
+      @select="onSelect"
+    />
+  </template>
+---
+:::
+
+### Custom Trigger and Body Slots
+Replace the built-in `TxSurfaceIcon` trigger with `#trigger`, customize row layout with `#item`, or supply a custom menu body through `#default`.
+:::TuffCodeBlock{lang="vue"}
+---
+code: |
+  <template>
+    <TxSurfaceMenu v-model="open" :items="items" align="start">
+      <template #trigger="{ open: isMenuOpen }">
+        <TxButton :variant="isMenuOpen ? 'primary' : 'secondary'">
+          More actions
+        </TxButton>
+      </template>
+
+      <template #item="{ item }">
+        <span>{{ item.label }}</span>
+      </template>
+    </TxSurfaceMenu>
+  </template>
+---
+:::
+
+### Best Practices
+
+- Use `surface="glass"` or `surface="refraction"` over colorful or textured stages; switch to `surface="solid"` on neutral card headers and toolbars.
+- Separate destructive commands below a `'separator'` entry and mark them with `destructive: true`.
+- Keep `panelBackground` at its default `'refraction'` unless the surrounding surface requires an explicit `'glass'`, `'blur'`, or `'pure'` override.
+- Provide `aria-label` (or a visible `label`) whenever replacing the default icon with a domain-specific action glyph.
+
+## API Reference
+
+### Props
+::TuffPropsTable
+---
+rows:
+  - name: modelValue
+    type: 'boolean'
+    default: 'undefined'
+    description: 'Controlled open state (v-model); omit for uncontrolled toggle behavior.'
+  - name: items
+    type: "Array<SurfaceMenuItem | 'separator'>"
+    default: '[]'
+    description: 'Data-driven menu entries; pass separator for a hairline horizontal divider.'
+  - name: disabled
+    type: 'boolean'
+    default: 'false'
+    description: 'Prevents opening the menu and dims the trigger.'
+  - name: closeOnSelect
+    type: 'boolean'
+    default: 'true'
+    description: 'Closes the menu automatically after an enabled item is selected.'
+  - name: trigger
+    type: "'click' | 'hover' | 'manual'"
+    default: "'click'"
+    description: 'Trigger interaction mode forwarded to TxPopover.'
+  - name: initialFocus
+    type: "'first-item' | 'none'"
+    default: "'first-item'"
+    description: 'Moves keyboard focus to the first enabled item on open unless set to none.'
+  - name: icon
+    type: 'TxIconSource | null'
+    default: 'null'
+    description: 'Structured icon source for the default TxSurfaceIcon trigger.'
+  - name: name
+    type: 'string'
+    default: "''"
+    description: 'Icon class or built-in TxIcon name for the trigger; falls back to an inline 3-dot ellipsis SVG.'
+  - name: surface
+    type: "'none' | 'solid' | 'tinted' | 'blur' | 'base' | 'glass' | 'refraction'"
+    default: "'glass'"
+    description: 'Switchable surface material forwarded to the TxSurfaceIcon trigger.'
+  - name: touch
+    type: 'boolean'
+    default: 'true'
+    description: 'Enables built-in TxTouchSurface liquid physics on the trigger.'
+  - name: size
+    type: "'sm' | 'md' | 'lg' | number"
+    default: "'sm'"
+    description: 'Trigger tile size: sm (36px), md (48px), lg (60px), or custom px.'
+  - name: radius
+    type: 'number | string'
+    default: 'var(--tx-button-radius, 12px)'
+    description: 'Trigger corner radius; numbers convert to px.'
+  - name: tone
+    type: "'neutral' | 'primary' | 'success' | 'warning' | 'danger' | 'info'"
+    default: "'neutral'"
+    description: 'Semantic tone forwarded to the TxSurfaceIcon trigger.'
+  - name: badge
+    type: 'boolean | number | string'
+    default: '-'
+    description: 'Corner badge value forwarded to TxSurfaceIcon.'
+  - name: badgeDot
+    type: 'boolean'
+    default: 'false'
+    description: 'Forces dot indicator mode on the trigger badge.'
+  - name: badgePlacement
+    type: "'top-right' | 'bottom-right' | 'top-left' | 'bottom-left'"
+    default: "'top-right'"
+    description: 'Corner of the trigger frame where the badge anchors.'
+  - name: label
+    type: 'string'
+    default: "''"
+    description: 'Optional visible label forwarded to TxSurfaceIcon.'
+  - name: labelPlacement
+    type: "'bottom' | 'top' | 'start' | 'end' | 'inside-end' | 'inside-start' | 'inside-bottom'"
+    default: "'bottom'"
+    description: 'Label placement relative to the trigger tile.'
+  - name: glow
+    type: 'boolean'
+    default: 'true'
+    description: 'Enables pointer-tracking radial glow and click pulse on the trigger.'
+  - name: align
+    type: "'start' | 'end' | 'center'"
+    default: "'end'"
+    description: 'Maps to bottom-end, bottom-start, or bottom when placement is omitted.'
+  - name: placement
+    type: 'PopoverPlacement'
+    default: 'undefined'
+    description: 'Explicit TxPopover placement overriding align.'
+  - name: offset
+    type: 'number'
+    default: '6'
+    description: 'Gap between trigger and menu panel in px.'
+  - name: width
+    type: 'number'
+    default: '0'
+    description: 'Fixed panel width in px; 0 sizes to content between minWidth and maxWidth.'
+  - name: minWidth
+    type: 'number'
+    default: '188'
+    description: 'Minimum menu panel width in px.'
+  - name: maxWidth
+    type: 'number'
+    default: '320'
+    description: 'Maximum menu panel width in px.'
+  - name: maxHeight
+    type: 'number'
+    default: '360'
+    description: 'Maximum menu panel height in px before scrolling.'
+  - name: panelBackground
+    type: "'refraction' | 'glass' | 'blur' | 'pure'"
+    default: "'refraction'"
+    description: 'Panel surface material forwarded to TxPopover.'
+  - name: panelRadius
+    type: 'number'
+    default: '16'
+    description: 'Outer panel radius in px; inner item radius stays concentric.'
+  - name: panelPadding
+    type: 'number'
+    default: '6'
+    description: 'Inner panel padding in px.'
+  - name: animation
+    type: 'BaseAnchorAnimationOptions'
+    default: 'spring expand'
+    description: 'Optional TxBaseAnchor animation overrides merged over the default spring curve.'
+  - name: closeOnClickOutside
+    type: 'boolean'
+    default: 'true'
+    description: 'Closes the menu when clicking outside the trigger and panel.'
+  - name: closeOnEsc
+    type: 'boolean'
+    default: 'true'
+    description: 'Closes the menu and restores trigger focus on Escape.'
+  - name: ariaLabel
+    type: 'string'
+    default: "'Open menu'"
+    description: 'Accessible label for the default icon-only trigger when no visible label is set.'
+---
+::
+
+### SurfaceMenuItem
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `id` | `string` | - | Optional stable key for the entry. |
+| `label` | `string` | - | Required visible command text. |
+| `icon` | `TxIconSource \| string` | - | Optional leading icon class, built-in `TxIcon` name, or structured source. |
+| `shortcut` | `string` | - | Optional trailing keyboard shortcut hint. |
+| `destructive` | `boolean` | `false` | Applies high-contrast danger ink and soft red hover wash. |
+| `disabled` | `boolean` | `false` | Disables activation and skips the row during keyboard navigation. |
+| `onSelect` | `() => void` | - | Optional callback invoked when the item is activated. |
+
+### Events
+
+| Event | Payload | Description |
+|-------|---------|-------------|
+| `update:modelValue` | `(value: boolean)` | Emitted when the menu requests an open-state change. |
+| `open` | - | Emitted when the menu opens. |
+| `close` | - | Emitted when the menu closes. |
+| `select` | `(item: SurfaceMenuItem)` | Emitted when an enabled data-driven item is selected. |
+
+### Slots
+
+| Name | Props | Description |
+|------|-------|-------------|
+| `trigger` | `{ open: boolean, disabled: boolean }` | Replaces the default `TxSurfaceIcon` trigger. |
+| `trigger-icon` | - | Replaces only the glyph inside the default `TxSurfaceIcon` trigger. |
+| `item` | `{ item: SurfaceMenuItem, index: number }` | Customizes the inner content of each rendered `items` row. |
+| `default` | `{ close: () => void, side: string }` | Replaces the entire data-driven item list with custom `role="menuitem"` rows. |
+
+### CSS Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `--tx-sm-panel-radius` | `16px` | Outer panel corner radius synced from `panelRadius`. |
+| `--tx-sm-panel-padding` | `6px` | Panel padding synced from `panelPadding`. |
+| `--tx-sm-item-radius` | `calc(panelRadius - panelPadding)` | Concentric hover pill and item corner radius. |
+| `--tx-sm-highlight-bg` | Derived from `--tx-text-color-primary` | Translucent background fill of the sliding highlight pill. |
+
+## Overview
+
+- Keyboard: `ArrowDown` / `ArrowUp` open from the trigger and cycle enabled items (skipping disabled rows and separators), `Home` / `End` jump to ends, `Enter` / `Space` select, and `Escape` closes while returning focus to the trigger.
+- Motion: expands from the trigger-facing corner on a damped spring curve with an inner blur-in morph; under `prefers-reduced-motion: reduce`, open, close, and highlight movement snap instantly.
+- Contrast: destructive rows mix `--tx-color-danger` with `--tx-text-color-primary` to hold ≥ 4.5:1 across light, dark, and high-contrast themes without easing hover colors.
+
+<TuffDocSourceLink />

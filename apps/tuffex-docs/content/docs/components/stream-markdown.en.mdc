@@ -137,19 +137,8 @@ The payload is `{ lang, code, srcdoc }`. Put `srcdoc` in an iframe whose `sandbo
 
 ## Overview
 
-- The document renders block by block, so appended text never reflows the whole page.
-- While streaming, the still-growing tail fence defers its final rendering until it closes; renderers get `closed: false` only for that fence.
-- Unregistered languages use the built-ins: `TxMermaidBlock` for `mermaid`, `TxCodeBlock` for the rest.
-- Clicking a diagram opens a fullscreen preview: focus moves to its close button and Tab stays inside, moving between the close button and the diagram, where the arrow keys scroll a diagram taller than the screen. Escape or a click on the backdrop closes it, Escape only while it is topmost, and focus then returns to the diagram. While it is open, the page behind holds still.
-- The caret is `TxStreamText`'s: right after the last character of a paragraph, heading, or quote, otherwise on its own line below. Under reduced motion nothing enters and the caret rests.
-- DOMPurify loads dynamically; with `sanitize` on, nothing renders until it loads, or at all if loading fails. Sanitizing is no substitute for a server-side trust boundary.
-- Image consent is module-level and shared by every instance; call the exported `resetRemoteImagePolicy()` when the conversation changes.
-- Each instance owns its own `Marked` (`gfm`, `breaks`); the GitHub Markdown sheet is scoped under `:where(.tx-md)`, leaving the host's `.markdown-body` alone.
-
-## Technologies
-
-- The content is split into blocks by `createBlockStream`; a settled block reuses its cached HTML.
-- `DOMPurify` loads on demand, and with `sanitize` on nothing renders until it loads; each instance builds its own `Marked`.
-- Source: `packages/tuffex/packages/components/src/stream-markdown/`.
+- Renders block by block without full-page reflow; an unclosed trailing code fence passes `closed: false` to its renderer until closed, with built-in `TxMermaidBlock` and `TxCodeBlock` fallbacks.
+- Clicking a diagram opens a focus-trapping fullscreen preview (`Tab` cycles close button and diagram, arrows scroll tall diagrams, topmost `Escape`/backdrop closes and restores focus while locking page scroll).
+- With `sanitize` enabled, nothing renders until DOMPurify loads (or at all on load failure); remote image consent is module-scoped—call `resetRemoteImagePolicy()` when switching conversations.
 
 <TuffDocSourceLink />

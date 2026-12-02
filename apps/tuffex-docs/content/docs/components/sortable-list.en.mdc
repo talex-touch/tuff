@@ -123,16 +123,8 @@ async function persistOrder({ items }: { items: Array<{ id: string }> }) {
 
 ## Overview
 
-- The root is `role="list"` and each item `role="listitem"`.
-- The component owns the preview, so rows move whether or not the host writes `modelValue` back; reorders emit a shallow copy that keeps item objects.
-- A pointer drag starts after 4px of travel and swallows the release click; inputs and editable regions never start one; Escape or `pointercancel` cancels without emitting.
-- A native drag reorders as `dragover` crosses rows, and a drop outside the list still counts.
-- Keyboard: the list is one tab stop. Space or Enter picks a row up, arrows move it, and pressing again drops it; Escape restores the order, and blur drops it. A `role="status"` region announces each step.
-- Under reduced motion nothing lifts and springs take no time; the carried row still follows the pointer.
-
-## Technologies
-
-- Travel and lift use the separate `translate` and `scale` properties so each keeps its own timing; `resolveTransition` compiles the springs to CSS `linear()` curves.
-- Source: `packages/tuffex/packages/components/src/sortable-list/`.
+- Uses `role="list"` / `role="listitem"` as a single Tab stop: Space/Enter picks up a row, arrows move it, Space/Enter drops it, Escape cancels, and a `role="status"` region announces each step.
+- Pointer drags activate after 4px of travel (swallowing the release click and ignoring inputs/editables); Escape or `pointercancel` restores the original order without emitting.
+- Reordering emits a shallow copy preserving item references; reduced motion drops lift and spring duration while keeping pointer tracking.
 
 <TuffDocSourceLink />

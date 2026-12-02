@@ -296,19 +296,6 @@ code: |
 | `footer` | - | 正文下方的底部。 |
 | `cover` | - | 头部与正文之前的封面。 |
 
-## 概述
-
-- 可点击时根节点带 `role="button"` 与 `tabindex="0"`，Enter / Space 与点击一样触发 `click`；否则是无语义的 `div`。
-- 可点击卡片禁用时设置 `aria-disabled` 并移出 Tab 序列。
-- 只响应卡片自身的 Enter / Space，插槽内控件的按键不会触发卡片。
-- `loading` 的遮罩带 `aria-hidden`，读屏或表单忙碌提示由调用方负责。
-- `background` 作为表面模式转发给 `TxBaseSurface`：`mask` 与 `acrylic` 使用 `maskOpacity`，`mask`、`acrylic`、`mica` 的底色取 `--tx-card-fake-background`；`blur` 与 `acrylic` 都模糊 30px；`glass` 与 `refraction` 使用模糊与高光参数；折射参数只在 `refraction` 下生效。
-
-## 技术实现
-
-- 表面是 `aria-hidden` 的 `TxBaseSurface`；惯性由 `requestAnimationFrame` 弹簧写入 `--tx-card-dx` / `--tx-card-dy`，静止后停止。
-- 源码：`packages/tuffex/packages/components/src/card/`。
-
 <TuffDocSourceLink />
 
 ## 自定义

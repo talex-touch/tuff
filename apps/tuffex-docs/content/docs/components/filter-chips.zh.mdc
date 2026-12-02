@@ -125,16 +125,8 @@ code: |
 
 ## 概述
 
-- 整条只占一个 Tab 停靠点：焦点落在选中的 chip（无选中时为第一个可用 chip）；方向键绕回并跳过禁用项，`Home` / `End` 直达首尾。
-- `toolbar` 下 chip 是 `aria-pressed` 开关，移动焦点不改变筛选。
-- `tablist` 下 chip 为 `role="tab"` 加 `aria-selected`，选中跟随焦点；宿主需渲染对应的 `role="tabpanel"`。
-- 点击已选中的 chip 不触发事件。
-- 首帧、chip 列表重建、尺寸变化及减少动态效果时，滑块直接落位；无选中项时不绘制。
-
-## 技术实现
-
-- 滑块是滚动行的绝对定位子元素，按 chip 的 `offsetLeft` / `offsetTop` 定位，因此随 chip 一起滚动。
-- 源码：`packages/tuffex/packages/components/src/filter-chips/`。
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）；上游只有 `aria-pressed`，此处补上键盘导航与 `tablist` 语义。
+- 整行仅占一个 Tab 停靠点（已选项或首个可用项）：方向键循环并跳过禁用项，`Home` / `End` 跳至首尾；重复点击当前选中项不派发事件。
+- `toolbar` 下为 `aria-pressed` 开关（方向键仅移焦点）；`tablist` 下为 `role="tab"` 与 `aria-selected` 且选中跟随焦点。
+- 首帧、列表重建、尺寸变化及减弱动效下，滑块指示器直接落位不滑行。
 
 <TuffDocSourceLink />

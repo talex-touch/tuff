@@ -101,15 +101,8 @@ function jumpToLatest() {
 
 ## 概述
 
-- 每行固定为 `itemHeight` 像素高；数字 `height` 转为 px，字符串原样应用。
-- 数字、px 与纯数字字符串高度立即参与计算；`%`、`vh`、`vw`、`rem`、`em` 等到挂载后读取 `clientHeight`，SSR 或隐藏容器应给出具体高度。
-- 存在 `ResizeObserver` 时，容器尺寸变化会更新视口高度。
-- 可见区间从 `floor(scrollTop / itemHeight) - overscan` 到视口末端再加 `overscan`，限制在 `0` 与 `items.length` 之间。
-- 占位高度为 `items.length * itemHeight`，可见项按 `startIndex * itemHeight` 位移。
-- 容器与行不带 `role` 或 `aria-*`。需要列表语义时由外层补 `role="list"` / `role="listitem"`，`aria-setsize` / `aria-posinset` 使用真实总数与绝对索引。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/virtual-list/`。
+- 每行固定为 `itemHeight` 像素；`%`、`vh`、`rem` 等相对 `height` 仅在挂载后通过 `clientHeight` 与 `ResizeObserver` 计算，SSR 或隐藏容器应提供明确高度。
+- 任意时刻只挂载可见区间及上下 `overscan` 范围内的行。
+- 容器与行默认不附带 ARIA 角色；需要列表语义时由调用方补充 `role="list"` / `role="listitem"` 及 `aria-setsize` / `aria-posinset`。
 
 <TuffDocSourceLink />

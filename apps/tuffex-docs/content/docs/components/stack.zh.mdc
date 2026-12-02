@@ -90,14 +90,4 @@ code: |
 | `--tx-stack-wrap` | `wrap` | 解析后的 `flex-wrap`。 |
 | `--tx-stack-display` | `inline` | `flex` 或 `inline-flex`。 |
 
-## 概述
-
-- 根节点是 `div`，设置 `min-width: 0`，子元素可在受限容器内收缩。
-- props 写入根节点的 `--tx-stack-*` 变量，样式表读取这些变量。
-- `vertical` 映射为 `column`，`horizontal` 映射为 `row`；`align`、`justify` 传空值时回退到默认值。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/stack/`。
-
 <TuffDocSourceLink />

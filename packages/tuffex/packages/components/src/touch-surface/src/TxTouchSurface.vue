@@ -15,7 +15,7 @@ const props = withDefaults(defineProps<TouchSurfaceProps>(), {
   selectable: false,
 })
 
-const surfaceRef = ref<ComponentPublicInstance | null>(null)
+const surfaceRef = ref<HTMLElement | ComponentPublicInstance | null>(null)
 
 const surfaceComponent = computed(() => {
   if (props.surface === 'base')

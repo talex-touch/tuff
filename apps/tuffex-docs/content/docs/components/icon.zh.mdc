@@ -311,19 +311,4 @@ code: |
 
 在 [Icônes](https://icones.js.org/) 浏览和搜索全部图标。
 
-## 概述
-
-- `name` 以 `i-` 开头时按类名渲染，命中内置名时渲染内置 SVG，其余按类名渲染；类不存在时不显示任何内容。
-- `file` 与本地绝对 `url` 经注入的 `fileProtocol` 或 `urlResolver` 转换。
-- `colorful=false` 时，能读到内容（data URL 或 `svgFetcher`）的单色 SVG 以 `currentColor` 遮罩渲染；多色或读不到内容的 SVG 渲染原图。
-- `icon.status` 为 `loading` 或 `error` 时优先显示对应状态。
-- 设置 `alt` 时根节点为 `role="img"` 并带 `title`；未设置时为 `aria-hidden="true"`。
-- `TxOsIcon` 将 `platform` 与 `os` 合并转小写，识别 macOS / Windows / Linux，未识别时显示 macOS；SVG 为 `aria-hidden`。
-
-## 技术实现
-
-- `shouldRenderSvgAsMask` 检查 SVG 的绘制颜色是否都是中性色或 `currentColor`，以决定是否走遮罩。
-- `TX_ICON_CONFIG_KEY` 注入 `urlResolver`、`svgFetcher`、`fileProtocol` 与 `classGlyph`；`classGlyph` 能解析的类改用路径数据绘制，不依赖宿主 CSS。
-- 源码：`packages/tuffex/packages/components/src/icon/`。
-
 <TuffDocSourceLink />

@@ -91,18 +91,4 @@ String sizes are kept as-is, so CSS variables and multi-value padding work.
 | `--tx-gradient-angle` | internal animation | Registered angle property the gradient uses. |
 | `--tx-gradient-border-color-1` … `-4` | — | The gradient's four stops, by default `#0894ff`, `#c959dd`, `#ff2e54` and `#ff9004`. |
 
-## Overview
-
-- `as` sets the root, and one `.tx-gradient-border__inner` wraps the slot.
-- The ring sits on its own `aria-hidden` layer with `pointer-events: none`; slotted content owns all interaction.
-- The ring follows `borderRadius`, and its glow is not clipped: it spreads to both sides of the wrapper's edge.
-- `.tx-gradient-border__inner` is `overflow: hidden` with the same radius, so child focus rings or shadows past it are clipped.
-- Under reduced motion the rotation stops and the border rests at a static gradient angle.
-- The rotating gradient repaints every frame under a blur that covers the whole wrapper, so the cost adds up across instances on a screen.
-
-## Technologies
-
-- The ring is cut from a filled box with `mask`, and the blur sits on its parent layer because `filter` runs before `mask` on one element; the registered `--tx-gradient-angle` drives the rotation.
-- Source: `packages/tuffex/packages/components/src/gradient-border/`.
-
 <TuffDocSourceLink />

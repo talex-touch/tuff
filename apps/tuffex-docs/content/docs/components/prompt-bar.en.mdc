@@ -69,18 +69,37 @@ code: |
 |------|------|---------|-------------|
 | `modelValue` | `string` | — | The draft; unbound, the bar keeps its own. |
 | `variant` | `'rounded' \| 'pill'` | `'rounded'` | Shell and control radius. |
+| `surface` | `'solid' \| 'refraction'` | `'solid'` | Shell material: `'solid'` opaque or `'refraction'` translucent frosted surface. |
+| `conversing` | `boolean` | `false` | Compact translucent styling for active conversations. |
+| `beamActive` | `boolean` | `false` | Shows a perimeter focus/working glow around the composer shell. |
 | `placeholder` | `string` | `'Write a message…'` | Placeholder text, and the fallback accessible name. |
 | `ariaLabel` | `string` | — | Accessible name of the textarea; falls back to `placeholder`. |
 | `disabled` | `boolean` | `false` | Disables the whole bar. |
 | `submitting` | `boolean` | `false` | A turn is in flight: blocks sending, never typing. |
+| `streaming` | `boolean` | `false` | Morphs the send button into a Stop capsule and emits `stop`. |
+| `sendState` | `'empty' \| 'ready' \| 'waiting' \| 'streaming' \| 'blocked'` | — | Explicit primary button state overriding automatic inference. |
+| `sendQueues` | `boolean` | `false` | Allows queueing/sending new drafts while a turn streams. |
 | `sources` | `PromptBarSource[]` | — | Rows of the `@` menu; omitting them also hides the + button. |
 | `commands` | `PromptBarCommand[]` | — | Rows of the `/` menu; `name` carries its own leading slash. |
 | `attachments` | `AiAttachment[]` | `[]` | Chips to display; uploads and changes stay with the host. |
 | `models` | `PromptBarModel[]` | `[]` | Model list; when empty, no model button renders. |
 | `model` | `string` | first entry | Selected model key, for `v-model:model`. |
+| `trayPlacement` | `'top' \| 'bottom'` | `'top'` | Placement of the `#tray` slot relative to the composer input. |
+| `trayLabel` | `string` | — | Accessible label for the tray region. |
+| `menuPlacement` | `'top' \| 'bottom'` | `'top'` | Popover placement for `@`, `/`, and model menus. |
+| `contextUsage` | `{ used?, max?, percent?, label? }` | — | Optional context-window usage meter in the top dock. |
+| `runStatus` | `{ step?, elapsed?, active?, tone? }` | — | Optional turn/run progress chip in the top dock. |
 | `dictatable` | `boolean` | `false` | Renders the dictation button. |
 | `listening` | `boolean` | — | Dictation state, for `v-model:listening`; recognition stays with the host. |
 | `listeningPlaceholder` | `string` | `'Listening…'` | Placeholder while listening. |
+| `dictationState` | `'idle' \| 'starting' \| 'listening' \| 'finishing'` | `'idle'` | Fine-grained dictation lifecycle phase. |
+| `dictationBlocked` | `boolean` | `false` | Disables the mic control when host permission is blocked. |
+| `dictationElapsedMs` | `number` | `0` | Elapsed dictation time in ms shown in the voice overlay. |
+| `dictationStatusText` | `string` | — | Custom status label while dictating. |
+| `dictationEscHint` | `string` | `'Esc'` | Escape cancel hint shown during dictation. |
+| `readonlyWhileListening` | `boolean` | `true` | Keeps the textarea read-only during active dictation. |
+| `voiceGlow` | `boolean` | `false` | Enables reactive voice halo around the bar while dictating. |
+| `voiceLevel` | `number` | `0` | Live voice level (`0–1`) driving the voice halo intensity. |
 | `minHeight` | `number` | `28` | Collapsed textarea height in px. |
 | `maxHeight` | `number` | `100` | Growth ceiling in px; past it the textarea scrolls. |
 | `sendOnEnter` | `boolean` | `true` | Enter sends; Shift+Enter breaks the line. |
@@ -92,6 +111,9 @@ code: |
 | `connectText` | `string` | `'Connect'` | Label on an unconnected connectable row. |
 | `connectedText` | `string` | `'Connected'` | Label on a connected row. |
 | `sendLabel` | `string` | `'Send'` | Accessible name of the send key. |
+| `stopLabel` | `string` | `'Stop'` | Accessible name of the stop button while streaming. |
+| `stopText` | `string` | `'Stop'` | Visible capsule label during active generation. |
+| `queueLabel` | `string` | `'Queue message'` | Accessible name when queueing while streaming (`sendQueues`). |
 | `attachLabel` | `string` | `'Add attachments and sources'` | Accessible name of the attach button. |
 | `modelLabel` | `string` | `'Choose model'` | Accessible name of the model button. |
 | `startDictationLabel` | `string` | `'Start dictation'` | Accessible name of the dictation button while idle. |
@@ -101,7 +123,7 @@ code: |
 
 Every string is a prop with an English default, overridable one by one; the table above lists them.
 
-`PromptBarSource` is `{ key, name, desc?, attach?, connectable?, connected? }`; `PromptBarCommand` is `{ key, name, desc? }`; `PromptBarModel` is `{ key, name, tag? }`.
+`PromptBarSource` is `{ key, name, desc?, attach?, connectable?, connected? }`; `PromptBarCommand` is `{ key, name, desc? }`; `PromptBarModel` is `{ key, name, tag?, effort? }`.
 
 ### Events
 
@@ -111,6 +133,8 @@ Every string is a prop with an English default, overridable one by one; the tabl
 | `update:model` | `(key: string)` | Fires when the selected model changes. |
 | `update:listening` | `(listening: boolean)` | Fires when dictation is toggled. |
 | `send` | `({ text, attachments })` | Fires on send; the bar clears its text by default (see `clearOnSend`), the host clears attachments. |
+| `stop` | `()` | Fires when the Stop capsule is clicked while `streaming`. |
+| `dictationCancel` | `()` | Fires when active dictation is cancelled (e.g. via Esc). |
 | `attach` | `()` | Fires when the attach row is picked; open your file dialog. |
 | `attachmentRemove` | `(id: string)` | Fires when a chip's remove control is clicked. |
 | `attachmentAdd` | `(files: File[])` | Fires for pasted or dropped files. |
@@ -127,6 +151,13 @@ Every string is a prop with an English default, overridable one by one; the tabl
 |------|-------|-------------|
 | `source-icon` | `{ source }` | Leading 22×22 glyph of an `@` row. |
 | `attachments` | `{ attachments }` | Replaces the whole chip strip. |
+| `tray` | — | Expandable context/control tray docked above or below the input. |
+| `status` | — | Top status dock for run progress or context meter. |
+| `voice-draft` | `{ listening, elapsedMs }` | Live voice draft overlay inside the composer. |
+| `voice-beam` | `{ active, level }` | Custom voice beam overlay inside the composer. |
+| `toolbar-left` | `{ disabled }` | Left-side mode/permission controls beside the `+` button. |
+| `mode` | `{ disabled }` | Alias slot for mode/permission pills. |
+| `model` | `{ model, open, toggle }` | Custom model trigger override. |
 | `actions` | `{ send, canSend }` | Custom controls just before the send button. |
 
 ### Exposed Methods
@@ -160,17 +191,8 @@ Sources match as a substring of the name; commands match as a prefix once the sl
 
 ## Overview
 
-- While an IME is composing, Enter only confirms the candidate; it neither sends nor picks a menu row.
-- The menus follow the combobox pattern: the textarea is a `role="combobox"` with `aria-activedescendant`, the menu a `listbox`; with nothing to offer, it stays a plain text box.
-- The highlight appears only after a hover or an arrow key, and the first ↑ / ↓ lands on an end of the list; pressing a row never blurs the textarea.
-- Activating an unconnected connectable row emits `connectToggle` instead of inserting a mention; once connected, it inserts.
-- Clicking outside or pressing Esc closes the menus; Esc is consumed only when it closed something, so it otherwise bubbles to the host. When a focused send button or the whole bar disables, focus moves to the textarea (caret kept) or the bar's root, never to `<body>`.
-- Under reduced motion the pop and press animations stop, and the three dictation bars freeze rather than vanish.
-
-## Technologies
-
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT).
-- The controls row switches between one and two lines by its own width, applied on the next frame rather than inside the `ResizeObserver` callback.
-- Source: `packages/tuffex/packages/components/src/prompt-bar/`.
+- Enter confirms candidates during IME composition without sending or selecting; menus use the `role="combobox"` + `aria-activedescendant` + `listbox` pattern without blurring the textarea on row press.
+- Activating an unconnected connectable row emits `connectToggle` instead of inserting a mention; `Esc` closes open menus and consumes the key only when something actually closed.
+- If a focused send button or the entire bar becomes disabled, focus moves to the textarea (preserving caret) or bar root rather than dropping to `<body>`.
 
 <TuffDocSourceLink />

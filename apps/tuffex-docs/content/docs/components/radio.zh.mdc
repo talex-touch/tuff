@@ -73,7 +73,7 @@ code: |
 :::
 
 ### 指示器
-`indicatorVariant` 决定指示器画法，`elastic` 开关拉伸动效。
+`indicatorVariant` 决定按钮组指示器材质（`solid`、`outline`、`blur`、`glass`、`refraction`），`elastic` 开关拉伸动效。
 :::TuffDemoWrapper{demo="RadioRadioIndicatorDemo" code-lang="vue"}
 ---
 code: |
@@ -81,7 +81,8 @@ code: |
     <TxRadioGroup v-model="value">…</TxRadioGroup>
     <TxRadioGroup v-model="value" :elastic="false">…</TxRadioGroup>
     <TxRadioGroup v-model="value" indicator-variant="blur">…</TxRadioGroup>
-    <TxRadioGroup v-model="value" indicator-variant="glass">
+    <TxRadioGroup v-model="value" indicator-variant="glass">…</TxRadioGroup>
+    <TxRadioGroup v-model="value" indicator-variant="refraction">
       <TxRadio value="focus">专注</TxRadio>
       <TxRadio value="review">复盘</TxRadio>
       <TxRadio value="ship">发布</TxRadio>
@@ -135,7 +136,7 @@ code: |
 - 同组内每个 `value` 保持唯一。
 - 短分段选择用 `button`，长列表用纵向 `standard`，需要说明文字时用 `card`。
 - 单个选项不可用时只禁用该项，让它保持可见；整组禁用只用于只读或加载态。
-- `glass` / `blur` 指示器保留 `updateOnSettled` 的默认值，除非校验必须立即触发。
+- `refraction` / `glass` / `blur` 指示器保留 `updateOnSettled` 的默认值，除非校验必须立即触发。
 
 ## API 参考
 
@@ -149,12 +150,13 @@ code: |
 | `disabled` | `boolean` | `false` | 禁用整组，包括键盘选择。 |
 | `type` | `'button' \| 'standard' \| 'card'` | `'button'` | 子项共享的样式。 |
 | `direction` | `'row' \| 'column'` | - | 排列方向；`button` 恒为 `row`，`standard` 默认 `row`，`card` 默认 `column`。 |
-| `indicatorVariant` | `'solid' \| 'outline' \| 'glass' \| 'blur'` | - | 按钮组指示器样式；未传时由 `glass` / `blur` 推导，否则为 `solid`。 |
-| `glass` | `boolean` | `false` | `glass` 指示器的简写。 |
-| `blur` | `boolean` | `false` | `blur` 指示器的简写。 |
-| `updateOnSettled` | `boolean` | - | 按钮组等指示器停稳后再派发更新；`glass`、`blur` 下默认开启。 |
-| `stiffness` | `number` | `110` | 指示器弹簧刚度，越大越快停稳。 |
-| `damping` | `number` | `12` | 指示器弹簧阻尼，越小越弹。 |
+| `indicatorVariant` | `'solid' \| 'outline' \| 'blur' \| 'glass' \| 'refraction'` | - | 按钮组指示器材质；优先级 `indicatorVariant > refraction > glass > blur > solid`。 |
+| `refraction` | `boolean` | `false` | `refraction` 琉光折射透镜指示器的简写。 |
+| `glass` | `boolean` | `false` | `glass` 纯 CSS 晶透玻璃指示器的简写。 |
+| `blur` | `boolean` | `false` | `blur` 磨砂指示器的简写。 |
+| `updateOnSettled` | `boolean` | - | 按钮组等指示器停稳后再派发更新；`refraction`、`glass`、`blur` 下默认开启。 |
+| `stiffness` | `number` | `110` | 指示器弹簧刚度，越大越快停稳；`refraction` / `glass` / `blur` 默认 `360`。 |
+| `damping` | `number` | `12` | 指示器弹簧阻尼，越小越弹；`refraction` / `glass` / `blur` 默认 `30`。 |
 | `blurAmount` | `number` | `1` | `blur` 指示器的背景模糊强度。 |
 | `elastic` | `boolean` | `true` | 启用指示器的拉伸与撞击动效。 |
 
@@ -206,14 +208,8 @@ code: |
 
 ## 概述
 
-- `TxRadioGroup` 持有选中值，向子项注入样式与禁用状态，并处理键盘导航。
-- 在 `TxFormItem` 中，`TxRadioGroup` 取得 id、`aria-invalid` 与 `aria-required`，并用 `aria-labelledby` 指向表单项的 label；表单的 `disabled` 同样生效。
-- 组内点击已选中的项不派发任何事件。
-- 按钮组的指示器可横向拖动，松手后吸附并选中最近的启用项；整组禁用时忽略拖动。
-
-## 技术实现
-
-- `updateOnSettled` 生效时，新值先在组内生效，指示器停稳后再派发 `update:modelValue` 与 `change`。
-- 源码：`packages/tuffex/packages/components/src/radio/`。
+- `TxRadioGroup` 持有选中态并处理方向键导航；在 `TxFormItem` 内自动继承 `id`、`aria-invalid`、`aria-required`、`aria-labelledby` 与表单禁用态。
+- 重复点击已选项不派发事件；按钮组指示器支持横向拖拽并在松手时吸附至最近启用项（禁用时忽略）。
+- 液态指示器（`blur` / `glass` / `refraction`）静止时保持清爽胶囊，仅在按压、拖拽或滑动切换时纵向外溢膨大。
 
 <TuffDocSourceLink />

@@ -104,18 +104,8 @@ code: |
 
 ## 概述
 
-- 复制不会揭示值。
-- 掩码容器是 `role="button"`（内含按钮，不能用 `<button>`），自带 `tabindex`、`aria-label`（`<label>, 已遮蔽。`）与 `aria-describedby`；掩码期间 `<input>` 为 `aria-hidden` 且 `tabindex="-1"`。
-- 在 `TxFormItem` 中，输入框取得表单项的 id；未传 `label` 时以表单项的 label 作为可访问名称，`aria-describedby` 并入表单项的消息，显示错误时字段变红。表单的 `disabled` 同样生效；`size` 为默认值时取表单的 `size`。
-- `role="status" aria-live="polite"` 区域播报「值已隐藏」与「已复制到剪贴板」。
-- 点击 `<label>` 直接揭示，而不是转发焦点。
-- `autocomplete="off"` 与 `data-1p-ignore` / `data-lpignore` 让密码管理器浮层避开该字段。
-- 唯一的过渡是复制标签的透明度，减弱动效下关闭。
-
-## 技术实现
-
-- 复制优先用 `navigator.clipboard.writeText`；不可用时回退到隐藏 textarea 的 `execCommand`，并在 `finally` 中移除该节点，失败也不会把密钥留在 DOM 里。
-- 源码：`packages/tuffex/packages/components/src/sensitive-input/`。
-- 行为参考 [Kumo 的 SensitiveInput](https://kumo-ui.com/components/sensitive-input/)。
+- 复制不会揭示掩码值；遮蔽态下外层容器为可聚焦 `role="button"`，内部 `<input>` 置为 `aria-hidden` 且 `tabindex="-1"`（点击 `<label>` 直接揭示）。
+- `role="status"` 区域礼貌播报隐藏与复制结果；内置 `autocomplete="off"`、`data-1p-ignore` 与 `data-lpignore` 避免密码管理器浮层遮挡。
+- 在 `TxFormItem` 内自动继承 `id`、标签、错误态、`disabled` 与默认 `size`。
 
 <TuffDocSourceLink />

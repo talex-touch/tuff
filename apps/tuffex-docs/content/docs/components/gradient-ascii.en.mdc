@@ -3,7 +3,7 @@ title: "GradientAscii"
 description: "Atmospheric gradient light fields rendered as ASCII glyphs that scramble under the pointer and ripple on click."
 category: Effects
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [ascii, gradient, background, canvas, shader, interactive]
 syncStatus: reviewed
 verified: true

@@ -116,15 +116,7 @@ const uploader = ref<{ pick: () => void }>()
 
 ## Overview
 
-- The drop zone is a native `<button type="button">` that calls `pick()`; a hidden `<input type="file">` takes `multiple`, `accept`, and `disabled`.
-- The native input is cleared after each pick, so the same file can be picked again.
-- With `multiple`, additions are capped at the remaining capacity `max - modelValue.length`, and nothing is emitted at zero; a single uploader replaces its file.
-- An addition emits `add`, `update:modelValue`, then `change`; a removal emits `remove`, `update:modelValue`, then `change`.
-- Drops are ignored when `allowDrop=false` or `disabled`; the root carries `is-dragging` during a drag.
-- With `showSize`, sizes render as `B`, `KB`, or `MB`.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/file-uploader/`.
+- Clears the hidden `<input type="file">` after every pick so the same file can be re-selected; `multiple` caps additions at `max - modelValue.length` (emitting nothing at zero capacity), while single mode replaces.
+- Emits `add`/`remove` → `update:modelValue` → `change` in order; drag-and-drop is ignored when `disabled` or `allowDrop=false`.
 
 <TuffDocSourceLink />

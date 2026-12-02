@@ -101,20 +101,4 @@ code: |
 | --- | --- |
 | `replay()` | Strikes the tubes again from dark; does nothing while `powered` is false. |
 
-## Overview
-
-- `stutter` and `fade` signs render dark on the server and strike once they are on screen; `instant` renders lit.
-- A switch turned round mid-way carries on from where each tube is, so toggling fast never jumps.
-- The pointer only counts for mouse and pen; touch leaves the halo at `glow`.
-- Under reduced motion every switch is instant, and `hum` and `faulty` hold still; the pointer still brightens the halo, without easing.
-- High contrast drops the halo and the backlight and keeps the lit letters.
-- Screen readers read `ariaLabel` (or `text`) once; the tubes are `aria-hidden`, and copying the sign copies the text once.
-
-## Technologies
-
-- Each grapheme renders three layers: unlit glass, a wide `text-shadow` halo, and a bright core with a tight one. Cursive scripts render unjoined.
-- Switching animates the lit layer's `opacity` with the Web Animations API on a seeded schedule; WCAG flash limits are checked in the tests. The hum is a CSS animation, phased per tube.
-- The pointer brightens each tube's halo by its distance on a frame loop that stops once settled; tube positions are measured on resize, not on every frame.
-- Source: `packages/tuffex/packages/components/src/neon-text/`.
-
 <TuffDocSourceLink />

@@ -100,16 +100,8 @@ function onOpen({ index, item }: { index: number, item: { id: string } }) {
 
 ## Overview
 
-- Each thumbnail is a native `<button type="button">` whose `aria-label` comes from `openLabelFormatter`; `alt` is `item.name`, and unnamed images deliberately get empty alt text.
-- The preview traps Tab focus and closes on Escape, the close button, the backdrop, dragging the image up or down, or `items` becoming empty, and returns focus to the thumbnail that opened it.
-- Once open, the wheel, a trackpad, or two fingers zoom, and a drag pans a zoomed image; at fit, a sideways swipe or ← / → turns the page. At either end the page button is `aria-disabled` rather than disabled, so focus never drops to `body`.
-- The top bar's image name and position count are an `aria-live` region, so screen readers announce each page.
-- The preview grows out of the clicked thumbnail and shrinks back into it on closing. It opens on the whole image, never cropped, and never blows a small image up past its own pixels; at 640px wide or less, or 480px tall or less, the image fills the screen under floating controls.
-- Until an image loads, its place is held at the shape of the last image looked at (4:3 for the first), and the loading effect appears only after 150 ms (`sweep-gradient` by default, set by the preview's `loadingEffect` through `previewProps`; with reduced motion it holds still). A failed image shows a placeholder in the thumbnail and the preview, the same URL is not retried, and a new `url` loads again.
-
-## Technologies
-
-- The preview is [TxImagePreview](/en/image-preview), teleported to `body`; its page has the gestures, keys, and placeholders in full. `TxAttachmentTray` opens the same preview, so the two behave alike. The preview is loaded the first time it is about to be needed: pointing at the gallery or moving focus into it starts the load, and a thumbnail pressed before it arrives opens once it does. The on-demand style plugin brings the preview's styles with it; when importing styles by hand, also import `style.css` from `image-preview`, `base-surface`, `flow-light`, and `glass-surface`.
-- Source: `packages/tuffex/packages/components/src/image-gallery/`.
+- Thumbnails are native `<button>` elements; the lightbox traps Tab focus, closes on Escape/backdrop/vertical swipe/empty `items`, and restores focus to the triggering thumbnail.
+- Wheel/pinch zooms, drag pans while zoomed, and swipe or `←`/`→` pages at fit; boundary nav buttons use `aria-disabled` instead of `disabled` so focus never drops to `body`.
+- The header title/counter is an `aria-live` region; failed URLs show a placeholder without retrying until `url` changes.
 
 <TuffDocSourceLink />

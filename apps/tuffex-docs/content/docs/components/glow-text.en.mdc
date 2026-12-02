@@ -96,18 +96,4 @@ code: |
 |------|------|------|
 | `default` | - | Content that receives the sweep; in `text-clip`, plain text is mirrored into an `aria-hidden` layer. |
 
-## Overview
-
-- `adaptive` only lightens, so a light `color` on a light surface stays invisible, with no error.
-- `text-clip` reads the slot text on mount and on text changes; it suits simple text only.
-- The band travels at a constant speed from half a width before the left edge to half a width past the right, over 65% of the cycle, then waits off-stage; `--tx-glow-ease` overrides the easing.
-- In `adaptive`, the backdrop filter affects only what the band crosses.
-- Both shine layers are `aria-hidden`; keep the readable text in the default slot.
-- Under reduced motion the sweep stops and a static, centered highlight remains.
-
-## Technologies
-
-- The band is one `linear-gradient` at `90deg + angle` on a layer three element-widths wide, moved by `transform` (`background-position` in `text-clip`).
-- Source: `packages/tuffex/packages/components/src/glow-text/`.
-
 <TuffDocSourceLink />

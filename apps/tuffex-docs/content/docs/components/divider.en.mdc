@@ -102,14 +102,4 @@ rows:
 ---
 ::
 
-## Overview
-
-- The root is `role="separator"`, with `aria-orientation` taken from `direction`.
-- Horizontal dividers span the container width; labels render only when horizontal.
-- `start` fades in from transparent, `end` fades out to transparent, and `both` fades both ends around a solid middle; vertical dividers fade along the vertical axis.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/divider/`.
-
 <TuffDocSourceLink />

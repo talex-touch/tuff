@@ -91,15 +91,4 @@ The `left` slot replaces the built-in back icon; clicking it emits only `click-l
 | `title` | none | Replaces the centered title. |
 | `right` | none | Right-side action content. |
 
-## Overview
-
-- The root is a `<header>`; both action zones are native `<button type="button">` elements.
-- The built-in back button (`showBack` without a `left` slot) emits both `back` and `click-left`; a custom `left` emits only `click-left`.
-- An action zone with no content is disabled and emits nothing.
-- `disabled` adds `is-disabled`, disables both buttons, and blocks every event.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/nav-bar/`.
-
 <TuffDocSourceLink />

@@ -116,15 +116,7 @@ const uploader = ref<{ pick: () => void }>()
 
 ## 概述
 
-- 拖拽区是原生 `<button type="button">`，点击调用 `pick()`；隐藏的 `<input type="file">` 接收 `multiple`、`accept`、`disabled`。
-- 每次选择后清空原生 input，同一文件可以再次选择。
-- `multiple` 时新增数量受剩余容量 `max - modelValue.length` 限制，容量为零时不派发事件；单选时新文件替换原文件。
-- 新增依次派发 `add`、`update:modelValue`、`change`；删除依次派发 `remove`、`update:modelValue`、`change`。
-- `allowDrop=false` 或 `disabled` 时忽略拖入；拖入期间根节点带 `is-dragging`。
-- `showSize` 时大小显示为 `B`、`KB` 或 `MB`。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/file-uploader/`。
+- 每次选择后清空隐藏 `<input type="file">`，允许重复选择同一文件；`multiple` 按剩余容量 `max - modelValue.length` 截断（满额不派发），单选则直接替换。
+- 变更按 `add` / `remove` → `update:modelValue` → `change` 顺序派发；`disabled` 或 `allowDrop=false` 时忽略拖入。
 
 <TuffDocSourceLink />

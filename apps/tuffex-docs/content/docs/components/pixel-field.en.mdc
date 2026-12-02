@@ -11,8 +11,6 @@ verified: false
 
 ## Usage
 
-`TxPixelField` renders a zero-dependency Canvas 2D square-pixel particle lattice. At rest, particles breathe gently with floating edge spores; hovering tightens the silhouette, adds 3D depth parallax, blooms vein highlights, and reacts smoothly to pointer motion and click pulses.
-
 ### Feature cards grid (botanical presets)
 
 Use the four built-in botanical presets (`branch`, `leaf`, `sprout`, `blade`) with `stage="obsidian"` and default slot overlays to compose high-contrast showcase cards, or switch to `adaptive` for native light and dark theme pairing.
@@ -115,17 +113,6 @@ code: |
 | `--tx-pixel-field-bg` | `--tx-bg-color-overlay` | Background fill in `adaptive` mode. |
 | `--tx-pixel-field-border` | `--tx-border-color` | Inset ring colour in `adaptive` mode. |
 | `--tx-pixel-field-obsidian-bg` | `#040506` | Pitch-black stage fill in `obsidian` mode. |
-
-## Overview
-
-- Integrated with the shared `useMotionActivity` boundary so offscreen, hidden, KeepAlive-deactivated, or reduced-motion hosts halt the rAF loop while keeping a sharp static frame; activating a KeepAlive host again resumes the loop, rebuilding the lattice first if its props or image changed in the meantime.
-- Uses a pre-baked 64-step colour LUT and DPR-snapped `fillRect` passes with zero per-frame allocations and no browser WebGL context cap across multi-card grids.
-- Deterministic hash seeding guarantees reproducible silhouettes for consistent visual regression testing.
-
-## Technologies
-
-- Custom Canvas 2D deterministic pixel-matrix engine combining botanical vein distance fields, offscreen Sobel edge sampling, damped spring particle physics, and a 64-step colour LUT.
-- Source path: `packages/tuffex/packages/components/src/pixel-field/`.
 
 ## Related components
 

@@ -78,16 +78,4 @@ code: |
 | `description` | - | Replaces the description. |
 | `right` | - | Actions or metadata at the right of the top row. |
 
-## Overview
-
-- Without an `avatar` slot, `avatarUrl`, `iconClass`, or `avatarText`, the left media column is omitted.
-- A clickable, enabled row gets `tabindex="0"`; there is no implicit `role`.
-- Only Enter / Space on the row itself activate it; key presses in `right`-slot controls pass through.
-- Hovering an active row deepens its accent instead of swapping in the neutral hover fill.
-- Hover and active fills read `--tx-card-item-hover-bg` / `--tx-card-item-active-bg`, defaulting to 18% of `--tx-bg-color-overlay` and 8% of `--tx-color-primary`; border colors aren't overridable.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/card-item/`.
-
 <TuffDocSourceLink />

@@ -118,19 +118,4 @@ code: |
 |------|------|-------------|
 | `rootRef` | `HTMLElement \| null` | The root element the engine writes into. |
 
-## Overview
-
-- The unit of motion is the character segment, not the string: survivors FLIP to their new position, arrivals fade in from the nearest anchor, and exits leave the flow and fade out.
-- The whole value lives in one visually hidden `[tx-morph-sr]` node and every segment is `aria-hidden`, so a screen reader announces the value once.
-- Selectable segments keep the original whitespace (NBSP, repeated spaces, tabs, line breaks, combining characters); exiting segments are not selectable, so a copy never mixes in the previous text.
-- Grouping commas travel with the magnitude; once the magnitude jumps by three places or more, no digit carries across and the number is replaced.
-- An update mid-morph carries the current velocity into the new curve, so rapid updates don't stall at the start of each curve.
-- Under reduced motion or `disabled`, the value is written straight to `textContent` and the internal segment record is cleared.
-
-## Technologies
-
-- The engine creates and owns the segment elements imperatively (the first-paint text exists only for SSR hydration), so the styles aren't scoped; `tx-morph-*` attribute names contain them.
-- The engine (also exported as `TextMorphEngine` / `MorphController`) is ported from [lochie/torph](https://github.com/lochie/torph) (MIT), with its spring layer replaced by `liquid/src/spring.ts`, shared with `TxLiquid`.
-- Source: `packages/tuffex/packages/components/src/text-morph/`.
-
 <TuffDocSourceLink />

@@ -164,21 +164,6 @@ code: |
 | + / −、Shift + ← / →、0 | 缩放、平移、显示全部。 |
 | Escape | 清除读数，或取消正在拖出的框选。 |
 
-## 概述
-
-- 每个种子先按自己的步数平滑，再读到所有种子步数的并集上：曲线是平滑值的均值，区间是它们的总体标准差。
-- 只有部分种子到达的步数，均值与区间只算到达的种子。
-- 数值轴适配视图内画出的平滑线、原始值与区间；缩放、平移、隐藏运行或新数据到来时以弹簧过渡。
-- 读数吸附到最近的已记录步数；键盘读数没有指针高度，同等对待每次运行。
-- 窗口停在最后一步时随新数据前进，其余时候新数据不移动视图。
-- `prefers-reduced-motion: reduce` 下不播入场、缩放与滑行动画，数值轴直接落定。
-
-## 技术实现
-
-- 平滑与 TensorBoard 相同：去偏的指数移动平均，开头几步不被拉向 0；点数超过绘图区宽度四倍时按像素列保留首、尾、最低与最高点再绘制。
-- 由 `TxChart` 原语组合而成，缩放与平移和 `TxTimeseriesChart` 共用同一视图层。
-- 源码：`packages/tuffex/packages/components/src/charts/src/learning-curve/`。
-
 <TuffDocSourceLink path="packages/tuffex/packages/components/src/charts/src/learning-curve/index.ts" />
 
 ## 相关组件

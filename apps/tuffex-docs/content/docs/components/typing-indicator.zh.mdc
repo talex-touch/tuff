@@ -73,14 +73,4 @@ code: |
 |------|------|------|
 | `--tx-typing-indicator-color` | `--tx-text-color-secondary` | 所有变体的颜色，一处即可改色。 |
 
-## 概述
-
-- 根节点为 `role="status"`、`aria-live="polite"`；指示器图形均为 `aria-hidden`。
-- `showText` 关闭时仍渲染视觉隐藏的文案（`ariaLabel`，缺省时为 `text`），读屏照常朗读。
-
-## 技术实现
-
-- `ai` 变体用 SVG mask 绘制，mask id 按实例生成，同页多个实例互不干扰。
-- 源码：`packages/tuffex/packages/components/src/chat/src/TxTypingIndicator.vue`。
-
 <TuffDocSourceLink path="packages/tuffex/packages/components/src/chat/src/TxTypingIndicator.vue" />

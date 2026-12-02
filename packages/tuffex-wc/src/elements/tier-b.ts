@@ -142,6 +142,7 @@ export const radioGroupBundle = createTxCustomElement({
     type: 'string',
     direction: 'string',
     indicatorVariant: 'string',
+    refraction: 'boolean',
     glass: 'boolean',
     blur: 'boolean',
     updateOnSettled: 'boolean',

@@ -196,17 +196,4 @@ code: |
 | `toggle()` | `() => void` | 切换掀开/展平状态。 |
 | `setProgress(value)` | `(value: number) => void` | 立即设定揭开进度（`0`～`1`）。 |
 
-## 概述
-
-- `TxFoldPage` 根据容器实测尺寸计算连续的 3D 接缝变换，避免面板旋转时出现裂隙或 Z-fighting；`gate` 模式采用交错闭合角与小额 Z 轴分离，使左右或上下翼板顺次叠合在中间面之上。
-- `TxFoldCorner` 通过指针坐标与角点构成垂直平分折线，使用 Sutherland-Hodgman 算法将矩形裁剪为前景面与折角面，再以 2D 反射矩阵把角点精确映射到拖拽尖端位置。
-- 当 `TxFoldCorner` 未掀开（进度小于 `0.08`）时，底层容器自动设置 `inert` 与 `aria-hidden="true"`，防止 Tab 焦点落入被遮挡控件。
-- 两种组件均尊重 `prefers-reduced-motion: reduce`：启用减少动态效果时跳过弹簧帧循环并直接落位到目标状态。
-
-## 技术实现
-
-- 物理弹簧基于 `@talex-touch/tuffex/utils` 的 `stepSpring`、`createFrameLoop` 与 `projectMomentum`，指针静止后自动停止帧循环。
-- 纯几何计算位于 `geometry.ts`（`computeFoldPageLayout`、`computeCornerPeelGeometry`、`clipPolygonHalfPlane`），可独立于 DOM 运行与单测。
-- 源码：`packages/tuffex/packages/components/src/fold-page/`。
-
 <TuffDocSourceLink />

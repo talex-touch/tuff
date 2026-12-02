@@ -100,12 +100,14 @@ describe('reactivity hooks & manifest contract', () => {
     expect(disposed).toHaveBeenCalledTimes(1)
   })
 
-  it('exports all 205 ready component modules (99 Basics Suite + 69 Pro Suite + 37 AI Suite) and symbols', () => {
-    expect(REACT_COMPONENT_IDS).toHaveLength(205)
+  it('exports all 207 ready component modules (101 Basics Suite + 69 Pro Suite + 37 AI Suite) and symbols', () => {
+    expect(REACT_COMPONENT_IDS).toHaveLength(207)
     expect([...REACT_COMPONENT_IDS].sort()).toEqual([...READY_COMPONENT_IDS].sort())
 
     for (const id of LOCKED_32_IDS)
       expect(REACT_COMPONENTS_MANIFEST[id], `Missing Phase-1 entry ${id}`).toBeDefined()
+    expect(REACT_COMPONENTS_MANIFEST['surface-icon']?.exports).toEqual(['TxSurfaceIcon'])
+    expect(REACT_COMPONENTS_MANIFEST['surface-menu']?.exports).toEqual(['TxSurfaceMenu'])
 
     const byTier = { A: 0, B: 0, C: 0, D: 0 }
     for (const id of REACT_COMPONENT_IDS) {
@@ -124,7 +126,7 @@ describe('reactivity hooks & manifest contract', () => {
       }
     }
 
-    expect(byTier.A + byTier.B + byTier.C + byTier.D).toBe(205)
+    expect(byTier.A + byTier.B + byTier.C + byTier.D).toBe(207)
   })
 
   it('delegates TxTextTransformer mode="morph" to TxTextMorph and supports mode="fade"', () => {

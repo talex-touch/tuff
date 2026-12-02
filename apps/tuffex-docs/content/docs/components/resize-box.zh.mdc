@@ -85,17 +85,4 @@ code: |
 | `rootEl` | `HTMLElement \| null` | 当前根元素。 |
 | `animating` | `boolean` | 是否处于尺寸过渡生命周期中。 |
 
-## 概述
-
-- 有限数字转为 px；非空字符串原样保留，可直接用 `%`、`rem`、`calc()`、`min()`。`undefined`、`null`、非有限数字与空白字符串表示该轴不设置。
-- 组件不校验 CSS 长度：负数与无效字符串照样交给浏览器；没有过渡实际运行时，安全定时器仍会结束生命周期。
-- 只响应根元素自身的 `width` / `height` 过渡，子元素与其他属性的 transition 事件被忽略。
-- `disabled` 时目标变化立即跳变，不触发事件；减少动态效果时过渡缩短到 `0.01ms`，生命周期照常结束。
-- 只改插槽内容不会触发尺寸调整；组件没有内容测量、`ResizeObserver` 或 `v-model`。
-
-## 技术实现
-
-- 尺寸变化交给根元素的 CSS `transition`，生命周期由 `transitionend` 与按时长计算的安全定时器结束。
-- 源码：`packages/tuffex/packages/components/src/resize-box/`。
-
 <TuffDocSourceLink />

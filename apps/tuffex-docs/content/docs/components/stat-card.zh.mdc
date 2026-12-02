@@ -195,18 +195,4 @@ code: |
 | `--tx-stat-card-slot-inset` | 组件默认 `18px`，可在组件的 `style` 上覆写 | 槽位到卡片右边缘的距离；窄卡布局不读取。 |
 | `--tx-stat-card-icon-color` | 组件写入（图标计算色） | 色光、图标墨色与进度环的来源色；由组件独占，不要用 `:style` 绑定。 |
 
-## 概述
-
-- 根节点为 `role="group"`，由可见标签经 `aria-labelledby` 命名；Dashboard 中给出相邻标题，避免只显示裸数字。
-- 挂载、`iconClass` / `variant` 变化及页面主题切换后读取图标计算色：有色相时加 `tx-stat-card--tinted` 并画色光；灰色图标（含 `--tx-color-info`）不画色光。
-- 卡片内容区窄于 240px 时（容器查询，非视口），槽位缩成 36px 并移到右上角。
-- 涨幅胶囊把符号、数值与单位渲染为一体（`+16.7%`）；数值使用等宽数字，刷新时不抖动。
-- hover 只把描边换成 `--tx-border-color`，没有动效。
-- 减少动态效果时色斑停止漂移、色光直接出现，进度弧直接跳到新值。
-
-## 技术实现
-
-- 色光是三团模糊色斑，只动画 `transform`，由合成器移动，不逐帧重新模糊。
-- 源码：`packages/tuffex/packages/components/src/stat-card/`。
-
 <TuffDocSourceLink />

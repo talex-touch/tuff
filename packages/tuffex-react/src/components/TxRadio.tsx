@@ -1,17 +1,19 @@
-import type { ButtonHTMLAttributes, HTMLAttributes, KeyboardEvent, ReactNode } from 'react'
+import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, KeyboardEvent, ReactNode } from 'react'
 import { createContext, forwardRef, useCallback, useContext, useMemo, useRef } from 'react'
 import { useControllableState } from '../hooks/useControllableState'
 import { cn, mergeRefs } from '../utils/cn'
+import { TxGlassSurface } from './pro-fx/glass-surface'
 
 export type TxRadioValue = string | number
 export type TxRadioType = 'button' | 'standard' | 'card'
-export type TxRadioIndicatorVariant = 'solid' | 'outline' | 'glass' | 'blur'
+export type TxRadioIndicatorVariant = 'solid' | 'outline' | 'blur' | 'glass' | 'refraction'
 
 interface RadioGroupContextValue {
   value: TxRadioValue | undefined
   disabled: boolean
   readOnly: boolean
   type: TxRadioType
+  indicatorVariant: TxRadioIndicatorVariant
   selectValue: (value: TxRadioValue) => void
 }
 
@@ -25,6 +27,14 @@ export interface TxRadioGroupProps extends Omit<HTMLAttributes<HTMLDivElement>, 
   type?: TxRadioType
   direction?: 'row' | 'column'
   indicatorVariant?: TxRadioIndicatorVariant
+  /** Shorthand for `indicatorVariant="refraction"` (only applies when `indicatorVariant` is unset). */
+  refraction?: boolean
+  /** Shorthand for `indicatorVariant="glass"` (only applies when `indicatorVariant` & `refraction` are unset). */
+  glass?: boolean
+  /** Shorthand for `indicatorVariant="blur"` (only applies when `indicatorVariant`, `refraction` & `glass` are unset). */
+  blur?: boolean
+  /** Blur radius in px for the `blur` indicator variant. @default 1 */
+  blurAmount?: number
   onChange?: (value: TxRadioValue) => void
 }
 
@@ -36,10 +46,15 @@ export const TxRadioGroup = forwardRef<HTMLDivElement, TxRadioGroupProps>((
     readOnly = false,
     type = 'button',
     direction,
-    indicatorVariant = 'solid',
+    indicatorVariant,
+    refraction = false,
+    glass = false,
+    blur = false,
+    blurAmount = 1,
     onChange,
     onKeyDown,
     className,
+    style,
     children,
     ...rest
   },
@@ -55,6 +70,9 @@ export const TxRadioGroup = forwardRef<HTMLDivElement, TxRadioGroupProps>((
   })
 
   const groupRef = useRef<HTMLDivElement | null>(null)
+
+  const resolvedIndicatorVariant: TxRadioIndicatorVariant = indicatorVariant
+    ?? (refraction ? 'refraction' : glass ? 'glass' : blur ? 'blur' : 'solid')
 
   const resolvedDirection = type === 'button'
     ? 'row'
@@ -104,10 +122,15 @@ export const TxRadioGroup = forwardRef<HTMLDivElement, TxRadioGroupProps>((
       disabled,
       readOnly,
       type,
+      indicatorVariant: resolvedIndicatorVariant,
       selectValue,
     }),
-    [selectedValue, disabled, readOnly, type, selectValue],
+    [selectedValue, disabled, readOnly, type, resolvedIndicatorVariant, selectValue],
   )
+
+  const groupStyle = (resolvedIndicatorVariant === 'blur'
+    ? { '--tx-radio-blur-radius': `${Math.max(0, blurAmount)}px`, ...style }
+    : style) as CSSProperties | undefined
 
   return (
     <RadioGroupContext.Provider value={ctx}>
@@ -117,12 +140,14 @@ export const TxRadioGroup = forwardRef<HTMLDivElement, TxRadioGroupProps>((
           'tx-radio-group',
           `tx-radio-group--${type}`,
           `tx-radio-group--dir-${resolvedDirection}`,
-          `tx-radio-group--indicator-${indicatorVariant}`,
+          `tx-radio-group--indicator-${resolvedIndicatorVariant}`,
           className,
         )}
+        style={groupStyle}
         role="radiogroup"
         aria-disabled={disabled || undefined}
         aria-readonly={readOnly || undefined}
+        data-indicator-variant={resolvedIndicatorVariant}
         onKeyDown={handleKeyDown}
         {...rest}
       >
@@ -189,6 +214,7 @@ export const TxRadio = forwardRef<HTMLButtonElement, TxRadioProps>((
   }
 
   const content = children ?? label
+  const showRefractionLens = radioType === 'button' && isChecked && group?.indicatorVariant === 'refraction'
 
   return (
     <button
@@ -224,7 +250,32 @@ export const TxRadio = forwardRef<HTMLButtonElement, TxRadioProps>((
                 <span className="tx-radio__content">{content}</span>
               </>
             )
-          : content}
+          : (
+              <>
+                {showRefractionLens && (
+                  <TxGlassSurface
+                    className="tx-radio-group__indicator-refraction"
+                    engine="lens"
+                    width="100%"
+                    height="100%"
+                    borderRadius={12}
+                    bezel={4.5}
+                    thickness={12}
+                    ior={1.52}
+                    refraction={1.35}
+                    zoom={1.06}
+                    dispersion={0.025}
+                    rimLight={0.45}
+                    rimSaturation={1.15}
+                    saturation={1.08}
+                    frost={0}
+                    backgroundOpacity={0}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="tx-radio__button-label">{content}</span>
+              </>
+            )}
     </button>
   )
 })

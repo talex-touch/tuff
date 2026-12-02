@@ -74,18 +74,4 @@ code: |
 | `showLine` | `boolean` | `true` | 渲染连接线；最后一步始终没有。 |
 | `completedIcon` | `string` | `'check'` | 完成状态显示的图标。 |
 
-## 概述
-
-- `TxSteps` 是 `role="list"`，每个 `TxStep` 是 `role="listitem"`；当前步骤的头部带 `aria-current="step"`。
-- 可点击步骤的头部是原生 `<button type="button">`，不可点击时是 `<div>`；禁用时按钮禁用并忽略激活。
-- 点击只更新 `TxSteps` 内部的当前步骤，不派发事件，也不回写父级。
-- 数字键在数字 `active` 之前时视为已完成；字符串键需显式设置 `status="completed"`。
-- 未提供 `step` 时按子项顺序注册，以从 0 开始的索引作键。
-- 减少动态效果时关闭全部动效，保留状态颜色。
-
-## 技术实现
-
-- 动效全部由 CSS 编排：完成的标记换成对勾，连接线扫向下一个标记，新的当前标记随后弹入。
-- 源码：`packages/tuffex/packages/components/src/steps/`。
-
 <TuffDocSourceLink />

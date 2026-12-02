@@ -153,16 +153,7 @@ code: |
 
 ## 概述
 
-- 根节点是原生 `<button role="checkbox">`；点击、Enter 或 Space 切换。
-- 受控组件：切换只派发事件，父级回写 `modelValue` 后外观才更新。
-- `indeterminate` 时 `aria-checked="mixed"`；加载中已选中与部分选中外观相同，靠它区分。
-- `disabled` 与 `loading` 都设置原生 `disabled`；`loading` 另设 `aria-busy="true"`，有可见文案时不渲染 `aria-label`。
-- 在 `TxFormItem` 中，表单项的 label 经 `for` 命名复选框；复选框自带文案时改用 `aria-labelledby`，同时引用两者。表单的 `disabled` 同样生效。
-- 减少动态效果时，加载环停止旋转。
-
-## 技术实现
-
-- `index.ts` 同时导出 `TuffCheckbox` 与 `TxCheckbox`。
-- 源码：`packages/tuffex/packages/components/src/checkbox/`。
+- 受控原生 `<button role="checkbox">`，支持点击、Enter 与 Space 切换；`indeterminate` 设置 `aria-checked="mixed"`（加载态下与已选外观相同，靠此区分）。
+- `disabled` 与 `loading` 均应用原生 `disabled`（`loading` 另设 `aria-busy="true"`）；在 `TxFormItem` 内自动继承标签关联（`for` / `aria-labelledby`）与表单禁用态。
 
 <TuffDocSourceLink />

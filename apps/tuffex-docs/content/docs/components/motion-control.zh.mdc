@@ -192,18 +192,4 @@ code: |
 | `menu-dots-expand` | `MenuDotsExpand` | `yui-components/YuiUiKit2.tsx:325–347` | 省略号按钮打开调用方命令。 |
 | `compact-mode-switch` | `CompactModeSwitch` | `yui-components/YuiUiKit2.tsx:350–386` | 纯图标网格/列表分段与选中 pill。 |
 
-## 概述
-
-- 内部组合 `TxSelect`、`TxTabs`、`TxDropdownMenu`、`TxContextMenu`、`TxTooltip`、`TxPagination` 与 `TxTextMorph`；焦点、方向键、Escape、外部点击与锚定沿用这些原语。
-- 计数器聚焦后 `↑` / `↓` 增减，`Home` / `End` 跳到边界；频率选择器收起后焦点回到触发器。
-- `yui-multi-tab-close` 关闭当前标签时选中最近的可用标签，关闭其他标签不改变选择；模型事件不等待退场动画。
-- 关闭按钮位于标签导航旁的独立操作条，不嵌套在标签按钮内。
-- 菜单命令沿用原语的 `select` 时序：关闭前保留确认节奏，减少动态效果时立即执行。
-- 离屏、文档隐藏、KeepAlive 失活、卸载或减少动态效果时停止动效。
-
-## 技术实现
-
-- 上游：[Amicro 提交 43c29ce](https://github.com/Subhan-code/Amicro--Micro-transitions-/tree/43c29ce9cdd16459e3eab4992381b8d35b38776a)，MIT，Copyright (c) 2026 SYED  SUBHAN UDDIN。
-- 源码：`packages/tuffex/packages/components/src/motion-control/`。
-
 <TuffDocSourceLink />

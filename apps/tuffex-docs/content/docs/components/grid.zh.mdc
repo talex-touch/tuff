@@ -171,15 +171,4 @@ code: |
 ---
 :::
 
-## 概述
-
-- `minItemWidth` 优先于 `cols`，输出 `repeat(auto-fit, minmax(<minItemWidth>, 1fr))`。
-- 响应式值按窗口宽度解析：`xs < 640 ≤ sm < 768 ≤ md < 1024 ≤ lg < 1280 ≤ xl`。当前断点未设置时先取更小断点，再取更大断点。
-- 服务端渲染时按 1024px 解析，即 `lg`。
-
-## 技术实现
-
-- 网格样式由 props 计算后内联到根节点，断点随 `window` 的 `resize` 更新。
-- 源码：`packages/tuffex/packages/components/src/grid/`。
-
 <TuffDocSourceLink />

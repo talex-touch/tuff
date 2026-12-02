@@ -157,21 +157,4 @@ code: |
 | `color` | `string` | 段填充色，默认回退为进度条填充色。 |
 | `label` | `string` | 悬停提示中位于占比之前（`视频 · 25%`）；省略时只显示占比。 |
 
-## 概述
-
-- 轨道为 `role="progressbar"`（`aria-valuemin="0"`、`aria-valuemax="100"`）；`aria-valuenow` 取钳制后的进度，`loading`、`indeterminate` 时省略。
-- 文本依次取 `message`、`format`、四舍五入的百分比；只有设置 `message` 或 `showText` 时显示，`loading`、`indeterminate` 时只显示 `message`。
-- `inside` 只在轨道至少有一行 `16px` 文本高、且宽度放得下标签时把文本放进轨道，未填充处用正文色、填充处用白色；否则（包括默认的 `5px` 轨道）按 `bottom` 显示。其余位置的长标签最多折成两行：`detail` 保持单行、最多占行宽的 60%，`outside` 文本最多占半行。
-- 在 `TxTooltip` 中（自身的 `tooltip`，或直接包裹进度条的外部 tooltip），进度条保持满宽，不会缩成文本的宽度。
-- `success` 或 `error` 带 `message` 且 `percentage` 为 `0` 时，填充宽度按 `100%` 计算。
-- 分段忽略非正值：整体填充宽度按 `segmentsTotal` 计算，各段宽度按正值之和归一化。
-- 宽度变化以 480ms 过渡；不确定态动画只改 `transform` 与 `opacity`，减少动态效果时停止。
-
-## 技术实现
-
-- 填充默认是由淡到饱和的 `linear-gradient`，端点柔光只在 0% 与 100% 之间显示；渐变 `color` 的柔光为白色。轨道内标签的两份副本在 `--tx-progress-width` 处裁切，并沿填充自身的 `480ms` 曲线过渡，颜色分界始终贴着填充边缘。
-- `indicatorEffect="sparkle"` 挂载在 `.tx-progress-bar__body` 上并对齐填充圆角端点，不会被轨道的 `overflow: hidden` 裁切；`hoverEffect="glow"` 位于填充层内，仍会被裁到轨道高度。
-- 文本是否放得进轨道，SSR 与首帧按 `height` 判断：`px` 直接比较，`rem`、`em` 按每单位 `16px` 换算，`%`、`calc()`、`var()` 视为放得下。挂载后由 `ResizeObserver` 同时观察轨道与标签，比较轨道的实际高度与标签行高、轨道宽度与标签宽度；文本移到下方时标签隐藏保留，以便再次测量；卸载时断开。
-- 源码：`packages/tuffex/packages/components/src/progress-bar/`。
-
 <TuffDocSourceLink />

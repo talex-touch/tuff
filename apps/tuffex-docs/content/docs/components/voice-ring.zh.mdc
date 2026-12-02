@@ -11,8 +11,6 @@ verified: false
 
 ## 用法
 
-`TxVoiceRing` 以玻璃光谱光环（`ring`）或双环金属管（`mono`）呈现实时语音能量、对话状态、情绪色彩与声源方位倾斜。支持绑定浏览器麦克风 `MediaStream`、现有 `AnalyserNode` 或自定义 `level` 采样函数。
-
 ### 光环形态、状态与情绪色
 
 切换 `ring` 与 `mono` 两种形态、四种对话状态与情绪色调，并可一键切入真实麦克风输入或悬停膜形变。
@@ -112,17 +110,6 @@ code: |
 | 函数 | 说明 |
 | --- | --- |
 | `useVoiceRingMicrophone(options?)` | 封装浏览器麦克风授权、原始动态音频流获取与卸载自动停轨清理。 |
-
-## 概述
-
-- `IntersectionObserver` 与 `visibilitychange` 联合门禁在离屏或切后台时自动停止 60fps 渲染循环；KeepAlive 停用时同样停帧，并释放从 `stream` 取得的分析器，重新激活后两者都会恢复。
-- 启用 `direction` 时画布自动左右扩充并配负外边距，保证光环倾斜光晕不被裁切且不改变自身占位尺寸。
-- 遵循 `prefers-reduced-motion: reduce`：无音频源时渲染单帧静止态，有音频源时仅保留非晃动的平滑电平表达。
-
-## 技术实现
-
-- 渲染引擎、边缘玻璃折射（2D Canvas + 轻量 WebGL 边缘透镜通道）与音频包络追踪移植自 [Jakubantalik/Libraries.dev · voice-ring](https://github.com/Jakubantalik/Libraries.dev/tree/main/packages/voice-ring)（MIT © 2026 Jakub Antalik）。
-- 源码路径：`packages/tuffex/packages/components/src/voice-ring/`。
 
 ## 相关组件
 

@@ -75,17 +75,8 @@ code: |
 
 ## 概述
 
-- 拖动：在标签上横向拖动，每 `pixelsPerStep` 像素前进一个 `step`；按起点累计位移，没有轨道。拖动中按 Esc 放弃，值回到按下时。
-- 键盘：↑ → 增加、↓ ← 减少，Shift 乘以 `shiftMultiplier`，Home / End 跳到边界。
-- 键入：右侧是原生 `<input>`；`clampOn="blur"` 保留输入中的文本，失焦时再夹取；Esc 还原文本。
-- 手柄是 `role="slider"`，带 `aria-valuenow` / `aria-valuemin` / `aria-valuemax` / `aria-orientation`，有 `suffix` 时另带 `aria-valuetext`；输入框是另一个控件，有自己的可访问名。
-- 手柄设置 `touch-action: pan-y`，纵向手势留给页面滚动；`pointercancel` 与 `lostpointercapture` 都会结束拖动。
-- 减弱动效下关闭唯一的状态过渡。
-
-## 技术实现
-
-- 量化的是位移而非结果：`round(位移 / pixelsPerStep) * step`，因此小数步长成立，网格外的起始值也不会被吸附。
-- 源码：`packages/tuffex/packages/components/src/scrub-field/`。
-- 移植自 Beautiful UI（https://www.beautifului.dev），© 2026 Shane Levine，MIT。
+- 双控件结构：标签手柄为 `role="slider"`（`touch-action: pan-y` 保留页面纵向滚动，拖拽中 Escape / `pointercancel` 撤销），数值区为独立原生 `<input>`（Escape 还原文本）。
+- 手柄键盘：`↑` / `→` 递增、`↓` / `←` 递减、`Shift` 乘以 `shiftMultiplier`、`Home` / `End` 跳至边界。
+- `clampOn="blur"` 在输入过程中保留原始文本，失焦时再夹取范围。
 
 <TuffDocSourceLink />

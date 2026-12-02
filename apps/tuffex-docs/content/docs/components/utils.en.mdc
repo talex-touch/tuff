@@ -99,8 +99,3 @@ Queues global dialogs by priority and runs them one at a time, with lifecycle ca
 | Export | Signature | When to use |
 |--------|-----------|-------------|
 | `withInstall(component)` | `<T>(component: T) => T & { install }` | Attach `install` so a component works with `app.use()` |
-
-## Technologies
-
-- Barrel: `packages/tuffex/packages/components/src/utils/index.ts` re-exports `packages/tuffex/packages/utils/*`.
-- Subpath entry `@talex-touch/tuffex/utils`; the root `@talex-touch/tuffex` entry exports the same helpers.

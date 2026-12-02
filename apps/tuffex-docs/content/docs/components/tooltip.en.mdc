@@ -172,17 +172,8 @@ code: |
 
 ## Overview
 
-- With `modelValue` it is controlled; otherwise it keeps its own open state.
-- Hover and focus open and close on `openDelay` / `closeDelay`; with `click`, BaseAnchor handles toggling and outside clicks.
-- Escape closes the tooltip alone; an enclosing modal or drawer stays open.
-- With `interactive`, the hover zone is the whole floating layer: the panel box, padding included, plus the hover bridge to the reference. The close is scheduled only on leaving all of it.
-- Also only with `interactive`: once the pointer leaves the reference toward the panel, it stays open while the pointer keeps moving inside the safe triangle. Parents stay open and hover triggers on the way do not open. A 100ms stop or a step outside closes it on `closeDelay`, and a trigger stopped on takes over.
-- The panel body carries `role="tooltip"` and `data-side`.
-- The default animation is `{ type: 'boom' }`, which `anchor.animation` replaces entirely. No arrow is drawn by default; with one, the gap is still `offset` (8px by default).
-
-## Technologies
-
-- The safe triangle lives in `packages/tuffex/packages/utils/hover-intent.ts`, which listens to `pointermove` only during a trip; the anchor-delay service holds parent panels' deferred closes.
-- Source: `packages/tuffex/packages/components/src/tooltip/`.
+- Controlled when `modelValue` is passed and self-managed otherwise; the panel carries `role="tooltip"` and `data-side`, and Escape closes only the tooltip without closing enclosing modals or drawers.
+- With `interactive`, the hover bridge and safe triangle keep the tooltip (and its parent chain) open while the pointer travels toward the panel, scheduling close only after leaving or pausing > 100ms outside.
+- Draws no arrow by default; supplying `anchor.animation` replaces the default `{ type: 'boom' }` animation wholesale.
 
 <TuffDocSourceLink />

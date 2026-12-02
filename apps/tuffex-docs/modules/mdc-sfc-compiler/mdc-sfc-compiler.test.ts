@@ -78,9 +78,9 @@ function compileAndValidateSfc(sfc: string, filename: string) {
 }
 
 describe('mdc-sfc-compiler', () => {
-  it('compiles ALL 556 real content/docs/*.mdc files with 0 @vue/compiler-sfc parse/template errors', async () => {
+  it('compiles ALL 560 real content/docs/*.mdc files with 0 @vue/compiler-sfc parse/template errors', async () => {
     const files = walkMdcFiles(contentDocsDir)
-    expect(files.length).toBe(556)
+    expect(files.length).toBe(560)
 
     const failures: Array<{ file: string, error: string }> = []
     let staticVNodeCount = 0

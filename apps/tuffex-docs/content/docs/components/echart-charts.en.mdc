@@ -336,12 +336,6 @@ Compared with the native maps and Sankey:
 | `select` | `(selection: HeatmapSelection \| null)` | `TxHeatmapChart` only: a drag selected a block of cells, or the selection was cleared. |
 | `update:selection` | `(selection: HeatmapSelection \| null)` | `TxHeatmapChart` only: for `v-model:selection`; fires with `select`, never for a value the host wrote. |
 
-## Technologies
-
-- Component source and option builders: `packages/tuffex/packages/components/src/charts/src/echart/src/` (builders in `options/`).
-- Theme and pointer input: `core/theme.ts` resolves `--tx-chart-*` into canvas-ready colors; `core/interaction.ts` handles the wheel and brushing.
-- Adapted from Cloudflare kumo (https://github.com/cloudflare/kumo), © Cloudflare, Inc., MIT — `EChart.tsx`.
-
 <TuffDocSourceLink path="packages/tuffex/packages/components/src/charts/src/echart/index.ts" />
 
 ## Use cases

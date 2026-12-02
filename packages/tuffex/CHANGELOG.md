@@ -1,15 +1,28 @@
 # TouchX UI 更新日志
 
-## [Unreleased]
+## [0.9.14] - 2026-12-02
 
 ### 📦 组件变动 (Components)
 
-- **更新组件**: `bot-avatar`, `conversation-stream`, `pixel-field`, `thinking-orb`, `tool-call-card`, `voice-ring`
+- **新增组件**: `crystalized-ball`, `deployment-deck`, `gradient-ascii`, `micro-slats`, `paper-crumple`, `surface-icon`, `surface-menu`
+- **更新组件**: `border-beam`, `bot-avatar`, `button`, `conversation-stream`, `group-block`, `pixel-field`, `radio`, `segmented-slider`, `slider`, `spinner`, `switch`, `thinking-orb`, `tool-call-card`, `touch-surface`, `voice-ring`
+
+### ✨ 组件增强
+
+- **新增 `TxSurfaceIcon` 材质图标**：内置 `TxTouchSurface` 液态触控物理（悬停磁吸倾角、划动拉伸、按压膨胀与弹簧回弹，零点击波纹），支持 `glass`（纯 CSS G2 连续超椭圆 + 135° 对角高光倒角）、`refraction`（校准光学透镜）、`blur`、`base`、`solid`、`tinted`、`none` 七种材质自由切换，配四角锚定实色 `TxBadge` 与 7 种内外标签排布。
+- **新增 `TxSurfaceMenu` 琉光菜单**：组合 `TxSurfaceIcon` 触发器与阻尼弹簧原点展开的 `TxPopover` 面板，提供同心滑动高亮胶囊、快捷键、禁用与高对比危险项及完整 WAI-ARIA 键盘导航。
+- **升级 `TxBorderBeam` 并新增 5 个视觉/动效组件**：`TxBorderBeam` 同步上游 v1.6.0（`look="dither"` 像素抖动引擎、`mood` 情绪自适应、`forest`/`candy`/`ice`/`gold` 色板、`done`/`success`/`glowSize`/`css`）；新增原创 `TxDeploymentDeck`（透视部署叠卡 + LED 点阵遥测）、`TxGradientAscii`（径向光晕与 ASCII 字符扰动涟漪）、`TxCrystalizedBall`（等离子编织光环与 3D 尘埃粒子球）、`TxMicroSlats`（透视微百叶波阵与指针尾流）及 `TxPaperCrumple`（3D 三角网格揉纸微交互）。
+- **统一四档材质与等比曲率（`TxSwitch` / `TxBlockSwitch` / `TxRadioGroup` / `TxSlider` / `TxSegmentedSlider`）**：移除 `999px` 胶囊圆角，与 `TxButton` 曲率语言对齐，并统一 `solid`/`default` → `blur` → `glass` → `refraction` 四档材质与按压垂直溢出（`useLiquidTouch` `pressGrowY`）；`TxRadioGroup` 新增液态玻璃透镜划过文字时的逐像素半字蓝墨分色效果。
+- **按钮展开与加载态升级（`TxButton` / `TxSpinner`）**：`TxButton` 改用统一 `stepSpring` 弹性宽度展开控制器与原位图标↔加载器交叉淡入，消除 `useFlip` 与 CSS 宽度过渡冲突；`TxSpinner` 新增 `variant="spokes"` macOS 8 辐条模式并通过 `TxButton` `spinnerVariant` 透传。
+- **跨框架 207/207 对齐发布**：同步推出 `@talex-touch/tuffex-core@0.3.1`、`@talex-touch/tuffex-react@0.3.1` 与 `@talex-touch/tuffex-wc@0.3.1`，达成 Vue / React / Web Components 207/207 全量对齐并精简文档契约。
 
 ### 🐛 组件修复
 
+- **开关阴影与默认悬停收口（`TxSwitch`）**：引入缩放补偿的 1:2 左上光源阴影，移除过曝霓虹悬停外发光并统一各尺寸内切同心圆角。
+- **触控表面宿主扩展（`TxTouchSurface`）**：`surface` 属性放宽支持原生 HTML 标签字符串（如 `'span'`），便于业务组件直接内置液态物理而无需多余包装节点。
+- **`TxBorderBeam size="sm"` 宽度约束**：小尺寸胶囊光束默认按内容自适应宽度（零权重 `:where` 规则），避免在列式弹性容器或普通块容器中被拉伸超出内部按钮宽度。
 - **KeepAlive 重新激活后停住不动（`TxPixelField` / `TxVoiceRing`）**：停用时停掉的绘制循环、观察器与指针监听，在重新激活时都会恢复。`TxPixelField` 若在停用期间 props 或图片有变化，会先重建点阵再播放；`TxVoiceRing` 会重新取得停用时释放的 `stream` 分析器。
-- **迟到的可见性回调重启已清理的工作（`TxVoiceRing` / `TxBotAvatar` / `TxThinkingOrb` / `TxToolCallCard` / `TxConversationStream`）**：`IntersectionObserver.disconnect()` 不会丢弃已排队的条目，所以停用、卸载或重建之后仍可能收到一次迟到的回调。此前这次回调会重启已清理的绘制循环（`TxVoiceRing`、`TxThinkingOrb`）、重新订阅共享帧时钟（`TxBotAvatar`，暂停后仍会继续动）、重开耗时计时器（`TxToolCallCard`），或在卸载后再调用一次 `loadOlder`（`TxConversationStream`）；`TxThinkingOrb` 重建后，旧回调还会先占住循环，新参数因此不生效。现在只有当前观察器的回调起作用。React 版的 `TxBotAvatar`、`TxThinkingOrb`、`TxMatrixLoader`、`TxToolCallCard`、`TxConversationStream` 一并修复，`TxMotion` 卸载后也不再调用 `onVisibleChange`。
+- **迟到的可见性回调重启已清理的工作（`TxVoiceRing` / `TxBotAvatar` / `TxThinkingOrb` / `TxToolCallCard` / `TxConversationStream`）**：`IntersectionObserver.disconnect()` 后可能仍投递已排队条目，现仅允许当前有效观察器回调生效；React 对应组件与 `TxMotion` 同步加固。
 
 ## [0.9.13] - 2026-12-02
 

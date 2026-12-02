@@ -132,11 +132,3 @@ Import these from `@talex-touch/tuffex/motion`, not the utils barrel. All browse
 | `useCanvasSetup` | Canvas ref, enabled getter | Cached logical `{ width, height, dpr }`, actual pixel-size updates, `active`, `visible`, `reduced`; DPR is capped at 2. The caller owns drawing. |
 
 `accepted=true` means the browser accepted a Vibration API request. It does not prove physical vibration. Unsupported macOS desktop browsers return `supported=false`; no device-feedback claim is made.
-
-## Overview
-
-Shared spring physics drives tilt, magnetism, independent trail dots, mouse following and scroll progress. Frame work stops at rest and is cancelled on suspension. WAAPI entrances and icon transitions are cancelled on hidden/offscreen/deactivated/unmounted scopes. Observers, resize/pointer/scroll listeners, loop timers and vibration ownership are released by their Vue lifecycle owners. Without IntersectionObserver, meaningful content remains available.
-
-## Technologies
-
-The source is adapted from Amicro's MIT-licensed entrance/hover/cursor/scroll registry, IconSwap, InViewRender and support hooks. Copyright (c) 2026 SYED  SUBHAN UDDIN. The port uses Vue, the existing motion-activity helper, shared Liquid spring and vibration utilities; it adds no React, Motion or Tailwind runtime. Validation of this integration is performed by the owning build; this page does not claim a completed browser acceptance run.

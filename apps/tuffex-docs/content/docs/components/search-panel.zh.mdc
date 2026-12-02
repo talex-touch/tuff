@@ -91,17 +91,8 @@ code: |
 
 ## 概述
 
-- 内联渲染：无遮罩、无模态语义、无焦点陷阱，可放进页面、侧栏或浮层。
-- ↑ ↓ 两端循环并跳过禁用项，Home / End 跳到首尾可用项，Enter 选中，Esc 在有内容时清空；输入法组合期间忽略 Enter。
-- 遵循 combobox 范式：输入框是带 `aria-autocomplete="list"`、`aria-controls`、`aria-activedescendant` 的 `role="combobox"`；行是 `tabindex="-1"` 的 `role="option"`，焦点始终留在输入框。
-- 高亮由 `is-active` 表示，鼠标移动时同步到指针所在行。
-- 选中结果不回写输入框，由宿主处理 `select`。
-- 查询不足 `emptyThreshold` 个字符时，无匹配也不显示空态。
-
-## 技术实现
-
-- 空态复用 `TxSearchEmpty`，只通过其公开 CSS 变量与 `icon` 插槽调整。
-- 改编自 [Beautiful UI](https://www.beautifului.dev)，© 2026 Shane Levine，MIT 协议；键盘导航与 ARIA 为新增。
-- 源码：`packages/tuffex/packages/components/src/search-panel/`。
+- 内联渲染，无遮罩与焦点陷阱；遵循 `role="combobox"` 与 `aria-activedescendant` 范式，焦点始终留在输入框内。
+- `↑` / `↓` 在可用行间循环，`Home` / `End` 跳转首尾，`Enter` 触发 `select`（输入法组字期间忽略）且不回写输入框，`Escape` 清空非空查询。
+- 查询长度小于 `emptyThreshold` 时，即使无匹配也不展示空态。
 
 <TuffDocSourceLink />

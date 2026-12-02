@@ -20,6 +20,8 @@ export interface LiquidTouchOptions {
   hoverLift?: MaybeRefOrGetter<number | undefined>
   /** How much larger a full lift makes it, as a share of its size. @default 0.06 */
   pressGrow?: MaybeRefOrGetter<number | undefined>
+  /** Optional vertical growth share at full lift so a swollen lens can exceed an outer frame without over-widening. Defaults to `pressGrow`. */
+  pressGrowY?: MaybeRefOrGetter<number | undefined>
   /** Spring that eases the lift, the lean and the stretch. @default 150 */
   stiffness?: MaybeRefOrGetter<number | undefined>
   /** @default 19 */
@@ -184,9 +186,11 @@ export function useLiquidTouch(target: MaybeRefOrGetter<TouchTarget>, options: L
       return
     const swell = toValue(options.swell) ?? 0.016
     const pressGrow = toValue(options.pressGrow) ?? 0.06
-    const grow = 1 + pressGrow * lift.value
-    const scaleX = grow * (1 + swell * lift.speed) * (1 + stretchX.value) * (1 - stretchY.value)
-    const scaleY = grow * (1 + stretchY.value) * (1 - stretchX.value)
+    const pressGrowY = toValue(options.pressGrowY) ?? pressGrow
+    const growX = 1 + pressGrow * lift.value
+    const growY = 1 + pressGrowY * lift.value
+    const scaleX = growX * (1 + swell * lift.speed) * (1 + stretchX.value) * (1 - stretchY.value)
+    const scaleY = growY * (1 + stretchY.value) * (1 - stretchX.value)
     element.style.setProperty('translate', `${tidy(leanX.value)}px ${tidy(leanY.value)}px`)
     element.style.setProperty('scale', `${tidy(scaleX)} ${tidy(scaleY)}`)
     element.style.setProperty('--tx-glass-lift', String(tidy(lift.value)))
@@ -388,7 +392,7 @@ export function useLiquidTouch(target: MaybeRefOrGetter<TouchTarget>, options: L
   }, { flush: 'sync' })
 
   // At rest nothing runs the loop, so a new number has to wake it for a lifted element to take the new shape.
-  watch(() => [toValue(options.pressGrow), toValue(options.hoverLift), toValue(options.lean), toValue(options.maxLean)], () => {
+  watch(() => [toValue(options.pressGrow), toValue(options.pressGrowY), toValue(options.hoverLift), toValue(options.lean), toValue(options.maxLean)], () => {
     if (element && (hovered.value || pressed.value || externalLiftValue() > 0))
       loop.start()
   })

@@ -81,18 +81,4 @@ code: |
 |------|-------|------|
 | `default` | - | 被描边与裁切层包裹的内容。 |
 
-## 概述
-
-- 组件没有内置尺寸，盒子大小由插槽内容决定；尺寸类属性的数字按 px 处理。
-- `variant="border"` 写入真实 CSS border；ring 系列用 `box-shadow`，不改变布局尺寸。
-- `clipMode`：`overflow` 用 `border-radius` 裁切，`clipPath` 写 CSS `clip-path`，`mask` 写内联 SVG 遮罩（仅 `circle`、`hexagon`、`squircle`）。
-- `clipPath` 下 `rounded` 与 `squircle` 都解析为 `inset(0 round var(--tx-outline-radius))`，真正的 squircle 只在 `mask` 下呈现。
-- 描边只跟随 `border-radius`，`clipShape` 只作用于内容层，所以描边不贴合 `hexagon` / `squircle`；需要异形描边时改用异形 `drop-shadow` 滤镜。
-- 只是视觉包裹器，不添加 role、标签或图片语义；alt 文本、焦点与点击目标放在插槽内容上。
-
-## 技术实现
-
-- 描边画在根节点，裁切作用于内容层 `.tx-outline-border__content`，两者经 `--tx-outline-radius` 共用圆角。
-- 源码：`packages/tuffex/packages/components/src/outline-border/`。
-
 <TuffDocSourceLink />

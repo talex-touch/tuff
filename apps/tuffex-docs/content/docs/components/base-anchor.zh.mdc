@@ -215,6 +215,7 @@ code: |
 | `closeOnEsc` | `boolean` | `true` | 按 Esc 时关闭。 |
 | `toggleOnReferenceClick` | `boolean` | `true` | 点击 reference 时切换；自行处理点击的 reference 设为 `false`。 |
 | `hoverBridge` | `boolean` | `false` | 打开期间在 reference 与面板间铺透明命中区；`TxTooltip` 按需自动开启。 |
+| `delayNode` | `AnchorDelayNode \| null` | `null` | 可选的锚点延迟链节点，用于协调嵌套浮层的悬停移动、安全三角与外部点击豁免。 |
 
 ### 事件
 
@@ -273,17 +274,8 @@ code: |
 
 ## 概述
 
-- 传 `modelValue` 时受控，否则内部维护开合；状态变化时派发 `open` 或 `close`。
-- `maxHeight` 随视口剩余高度收缩；超出部分在卡片 body 内滚动，滚动位置从 body 读取。
-- 锚点家族默认不画箭头：BaseAnchor、Tooltip、Popover 及基于它们的 DropdownMenu、ContextMenu、Select 都是如此。`showArrow` 的箭头随面板内容层一起运动。
-- `drip` / `bead` 只用于纵向落位，横向时降级为 `opacity`；需要可测量的高度，`unlimitedHeight` 时瞬时显隐。
-- `drip` / `bead` 自绘表面，不渲染 `TxCard` 与箭头，面板背景、阴影与边框均不生效；触发器需自带不透明背景。
-- 减少动态效果时，所有动画直接跳到终态。
-- 按 Esc 关闭已打开的锚点时在捕获阶段处理，并调用 `preventDefault()`；外层的模态框与抽屉会忽略这次按键，保持打开。
-
-## 技术实现
-
-- 面板 teleport 到 `<body>`，由 Floating UI 按文档坐标定位；经典类型由 GSAP 驱动，`drip` / `bead` 由 rAF 循环驱动。
-- 源码：`packages/tuffex/packages/components/src/base-anchor/`。
+- 传入 `modelValue` 即受控，否则自持开合；`maxHeight` 随视口剩余空间自动收缩，超出部分在卡片 body 内滚动。
+- Escape 在捕获阶段关闭已展开的锚点并调用 `preventDefault()`，不会误关外层模态框或抽屉。
+- `drip` / `bead` 仅适用于纵向落位（横向降级为 `opacity`，`unlimitedHeight` 时瞬时切换）且要求触发器有不透明背景；减弱动效下直接跳至终态。
 
 <TuffDocSourceLink />

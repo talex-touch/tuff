@@ -61,31 +61,34 @@ code: |
 ::
 
 ### Loading
-The button is disabled while `loading`; on icon-only buttons the indicator sits over the icon.
+The button is disabled while `loading`; text-only buttons expand width and spinner slot on one synchronized spring, while buttons with a leading icon or icon-only buttons crossfade into the spinner in place. Pass `spinner-variant="spokes"` for the radial-spoke style.
 ::TuffDemoWrapper{demo="ButtonLoadingDemo" code-lang="vue"}
 ---
 code: |
   <script setup lang="ts">
   import { ref } from 'vue'
 
-  const loading = ref(false)
+  const saving = ref(false)
 
   async function submit() {
-    loading.value = true
+    saving.value = true
     try {
       await save()
     }
     finally {
-      loading.value = false
+      saving.value = false
     }
   }
   </script>
 
   <template>
-    <TxButton variant="primary" :loading="loading" @click="submit">
-      {{ loading ? 'Loading' : 'Click to load' }}
+    <TxButton variant="primary" spinner-variant="spokes" :loading="saving" @click="submit">
+      Save Changes
     </TxButton>
-    <TxButton circle icon="i-carbon-edit" :loading="loading" @click="submit" />
+    <TxButton variant="primary" icon="i-carbon-save" spinner-variant="spokes" :loading="saving" @click="submit">
+      Save
+    </TxButton>
+    <TxButton circle icon="i-carbon-edit" spinner-variant="spokes" :loading="saving" aria-label="Edit" @click="submit" />
   </template>
 ---
 ::
@@ -303,6 +306,12 @@ rows:
       enums: [spinner, bar]
     default: "'spinner'"
     description: 'Loading style; bar renders as a sweep layer only with block.'
+  - parameter: spinner-variant
+    type:
+      kind: enum
+      enums: [ring, spokes]
+    default: "'ring'"
+    description: 'Visual style forwarded to the built-in TxSpinner when loading-variant is spinner.'
   - parameter: progress
     type: number
     default: '-'
@@ -481,17 +490,9 @@ code: |
 
 ## Overview
 
-- `variant` wins over `type`; with neither set, the button is `secondary`.
-- `disabled`, `loading`, and an unfinished `progress` (`< 100` with no `status`) all disable the native `<button>` and suppress `click`; a loading `TxSplitButton` disables both sides.
-- Non-block, non-circle buttons animate width with a FLIP transition when `loading`, `progress`, or `status` changes, and ease colour only inside the state-change window (`.is-morphing`); `block` with `circle` keeps the regular label layout.
-- An icon-only `TxButton` takes its name from attrs such as `aria-label`; `TxIconButton` maps `label` to `aria-label` and a boolean `pressed` to `aria-pressed`.
-- `TxCopyButton` uses the Clipboard API and falls back to `execCommand`; it ignores clicks while copying and eases colour only on a state change.
-- Under reduced motion, the `vibrate` shake is skipped and both `TxButton` status and `TxCopyButton` land each state as its final frame.
-
-## Technologies
-
-- `--tx-button-height` sets both the button height and the width of a non-block circle.
-- Source: `packages/tuffex/packages/components/src/button/`.
+- `variant` wins over `type` (defaulting to `secondary`); `disabled`, `loading`, and an unfinished `progress` all disable the native `<button>` and suppress `click`, while `loading` preserves crisp contrast without a dimming jump.
+- Non-block, non-circle buttons drive width and spinner-slot expansion on one unified spring when `loading`, `progress`, or `status` changes; buttons with a leading `icon` and icon-only buttons crossfade in place with zero width jump, and colour eases only inside `.is-morphing`.
+- Active presses apply tactile `scale: 0.97` feedback with a crisp `:focus-visible` ring; under reduced motion, `vibrate` shake, width/slot springs, and blur/scale transitions are bypassed so each state lands directly on its final frame.
 
 <TuffDocSourceLink label="View source" />
 

@@ -86,18 +86,4 @@ code: |
 ---
 :::
 
-## 概述
-
-- 所有已挂载的球共用一个时钟（`performance.now`），同屏多颗保持同相位。
-- 离屏（`IntersectionObserver`）或标签页隐藏时停止绘制。
-- 减弱动效时只绘制一帧代表性的静止画面，仍跟随主题切换。
-- 画布按 `devicePixelRatio` 提升分辨率，上限为 2。
-- 渐变按点的横向位置取色，球转动时颜色随之流动；深色背景下保留原有明暗，近处的点接近白色。
-- 没有 canvas（如 jsdom）时保留元素、跳过绘制，不会抛错。
-
-## 技术实现
-
-- 移植自 [thinking-orbs](https://github.com/Jakubantalik/thinking-orbs) v0.2.0（MIT © Jakub Antalik），源码文件头保留署名。
-- 源码：`packages/tuffex/packages/components/src/thinking-orb/`。
-
 <TuffDocSourceLink />

@@ -172,17 +172,8 @@ code: |
 
 ## 概述
 
-- 传 `modelValue` 时受控，否则内部维护开合。
-- hover / focus 按 `openDelay` / `closeDelay` 开合；click 的切换与外部点击由 BaseAnchor 处理。
-- 按 Esc 只关闭提示本身，外层的模态框或抽屉保持打开。
-- `interactive` 时，悬停区是整个浮层：面板外框（含内边距）加 reference 与面板之间的悬停桥；离开整个浮层才安排关闭。
-- 同样只在 `interactive` 时：指针朝面板离开 reference 后，只要保持移动且不出安全三角，面板与父层都不关闭，途经的其他悬停触发器也不打开；停顿超过 100ms 或离开三角形即按 `closeDelay` 关闭，停在其他触发器上则由它接手。
-- 面板内容带 `role="tooltip"` 与 `data-side`。
-- 默认动画为 `{ type: 'boom' }`，`anchor.animation` 会整体覆盖；默认不画箭头，开启后间距仍为 `offset`（默认 8px）。
-
-## 技术实现
-
-- 安全三角的判定在 `packages/tuffex/packages/utils/hover-intent.ts`，只在途中监听 `pointermove`；父层的延后关闭由锚点延迟服务挂起。
-- 源码：`packages/tuffex/packages/components/src/tooltip/`。
+- 传入 `modelValue` 即受控，否则自持开合；面板带 `role="tooltip"` 与 `data-side`，按 Escape 仅关闭提示本身，不误关外层模态框或抽屉。
+- 开启 `interactive` 时，悬停桥与安全三角在指针移向面板期间保持自身及父层开启，仅在离开浮层或于外部停顿超 100ms 后触发关闭。
+- 默认不绘制箭头；传入 `anchor.animation` 会整体替换默认 `{ type: 'boom' }` 动画。
 
 <TuffDocSourceLink />

@@ -3,7 +3,7 @@ title: "CrystalizedBall"
 description: "A luminous glass sphere with braided electric rim filaments and interactive swirling stardust."
 category: Effects
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [orb, sphere, plasma, particles, electric, glow]
 syncStatus: reviewed
 verified: true

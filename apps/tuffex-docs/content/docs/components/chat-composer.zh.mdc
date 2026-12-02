@@ -160,17 +160,8 @@ code: |
 
 ## 概述
 
-- 文本 trim 后非空才能发送；`allowEmptySend` 为真且有附件时可只发附件。`disabled`、`submitting` 都阻止发送。
-- 附件操作（按钮、粘贴、拖入文件）在 `disabled` 时被阻止；`submitting` 时也被阻止，除非设置 `allowAttachmentWhileSubmitting`。
-- `sendOnMetaEnter` 为真时 Meta/Ctrl+Enter 发送；为假时 Enter 发送，Shift+Enter 换行。
-- 输入框从 `minRows` 行随内容增高，到 `maxRows` 行后滚动（`field-sizing: content`）；不支持的浏览器固定为 `minRows` 行。
-- 根元素是外壳，透传的 class 与属性落在外壳上，输入卡片是 `.tx-chat-composer__card`；增删托盘不重建 textarea，焦点与输入法状态保留。
-- 托盘只在提供 `tray` 插槽时渲染。焦点在离开的托盘中时，换位后移到输入框；减少动态效果或无 Web Animations API 时直接落到终态。
-
-## 技术实现
-
-- 换位时旧托盘由 CSS 过渡淡出；卡片滑动与外壳高度是 Web Animations 驱动的 FLIP，延迟 70ms、时长 450ms、曲线 `cubic-bezier(0.65, 0.16, 0.1, 0.88)`。
-- 动效参考：[@flohoeller 的 Chatbox 组件视频](https://x.com/flohoeller/status/2102660458658582913)。
-- 源码：`packages/tuffex/packages/components/src/chat/src/TxChatComposer.vue`。
+- 发送需非空去空白文本（或开启 `allowEmptySend` 且有附件），在 `disabled` 或 `submitting` 时被阻止；附件操作遵循同样阻断规则（除非开启 `allowAttachmentWhileSubmitting`）。
+- 开启 `sendOnMetaEnter` 时 Meta/Ctrl+Enter 发送；否则 Enter 发送、Shift+Enter 换行。
+- 切换 `#tray` 插槽不会重建 textarea，焦点与输入法状态保留；离场托盘内的焦点自动回到输入框。
 
 <TuffDocSourceLink />

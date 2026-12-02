@@ -7,12 +7,6 @@ since: 0.7.0
 tags: [motion, book, perspective]
 ---
 
-## 概述
-
-`TxFlipBook` 在左右静态书页之间翻动一张真实双面纸叶。`v-model` 是从 0 开始的当前右页索引。翻页过程中，纸叶正反面分别保留自己的页面内容。页面来自 `pages` 或 `#page`，组件不内置上游图片集合。
-
-拖动书页同样可以翻页。纸叶随指针跨过页面宽度，释放时根据运动的去向提交翻页或弹回。减少动态效果时，纸叶仍跟随指针，释放后立即完成翻页或弹回。
-
 ## 用法
 
 ### Book、DitherBook 和内嵌宽屏书页
@@ -121,11 +115,3 @@ DitherBook 编辑器的留白范围为 0～30，圆角和折痕为 0～40，阴�
 | `replayIntro()` | 仅在启用动画且未减少动态效果时重放，按可见状态开始或恢复。 |
 
 左右方向键翻页，Home 和 End 请求首页或尾页。输入框保留原生键盘行为。页面级翻页按钮和工具栏按钮都有无障碍名称及聚焦轮廓。标题变化复用 `TxTextMorph`，不引入第二套文字动画引擎。拖动不增加也不改变键盘行为：拖动不会触发指针下翻页按钮的点击，聚焦翻页按钮上的 Enter 和 Space 仍会翻页。
-
-## 技术实现
-
-来源是 Amicro 中采用 Apache-2.0 的 `dither-charts/DitherBook.tsx` 的 `Book`/`DitherBook`、字节相同的 `simple-comp/DitherBook.tsx` 和 `simple-comp/SimpleCompExtracted.tsx` 内独立的私有 `Book`。固定提交为 `43c29ce9cdd16459e3eab4992381b8d35b38776a`。分发保留 Vue/TuffEx 修改声明和完整 Apache 许可，仓库 MIT 声明不覆盖文件级许可。
-
-纸叶使用原生 Web 动画接口和已有共享弹簧时间曲线。`useMotionActivity` 统一管理可见性、文档状态、KeepAlive 和减少动态效果。失活或卸载时取消定时器与动画，正在失活的翻页提交目标状态。减少动态效果跳过开场，手动翻页仍会立即完成。纸纹由本地 CSS 生成，不请求网络素材。
-
-拖动时纸叶角度按 `acos(1 − 2·行程)/π` 跟随指针的水平行程，被抓住的边在普通透视下跟得上指针。释放时，按 `duration` 缩放的共享弹簧从绘制进度接手，初速度取最后 100ms 的采样（`createVelocityTracker`）；是否提交按 `projectMomentum` 推算的位置判断。抓住正在进行的 Web 动画翻页时，会读取其绘制进度并从那里继续。书页容器只在移动超过 4 px 后才取得原生指针捕获，点击保持原有目标。

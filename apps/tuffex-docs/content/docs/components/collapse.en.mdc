@@ -119,17 +119,4 @@ The `title` slot replaces the header text; the arrow still trails it.
 | `title` | none | Custom header content before the arrow. |
 | `default` | none | Panel body. |
 
-## Overview
-
-- In normal mode a toggle emits the array of open names; in accordion mode it emits a single name, and `''` when the open panel collapses.
-- A panel's identity is `name`, then `title`, then `''`.
-- Headers are native `<button type="button">` elements with `aria-expanded` and `aria-controls`; disabled headers set the native `disabled` attribute.
-- Content is hidden with `v-show` and stays mounted.
-- An item outside a `TxCollapse` renders, but clicking it does nothing.
-
-## Technologies
-
-- `TxCollapse` provides the open state and toggle handler to items through provide / inject; `<Transition>` JS hooks animate the height from 0 to the content height, then release it to `auto`.
-- Source: `packages/tuffex/packages/components/src/collapse/`.
-
 <TuffDocSourceLink />

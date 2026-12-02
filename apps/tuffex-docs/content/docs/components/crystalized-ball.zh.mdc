@@ -3,7 +3,7 @@ title: "CrystalizedBall 晶化电弧球"
 description: "带编织电弧光环与交互式旋涡微尘的发光玻璃球体特效"
 category: Effects
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [orb, sphere, plasma, particles, electric, glow]
 syncStatus: reviewed
 verified: true

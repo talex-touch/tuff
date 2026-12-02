@@ -80,18 +80,4 @@ code: |
 | `x` / `y` | `number` | 相对画框的百分比（0–100），缩放后位置不变；越界会被夹住。 |
 | `label` | `string` | 指针旁的一行文案，通常是当前动作。 |
 
-## 概述
-
-- 组件只负责画框、指针与说明；画面来自默认插槽或 `src`，两者不叠加。
-- `ratio` 固定比例而非高度：宽度跟随容器，高度按比例计算。
-- `state` 为 `loading`，或既无默认插槽也无 `src` 时，显示骨架占位，并撤掉画面、指针与 `overlay`。
-- 根节点为 `role="group"`，以 `ariaLabel` 命名；占位带 `role="status"` 与 `aria-live="polite"`，朗读 `loadingLabel`。
-- 减少动态效果时，占位停止微光。
-
-## 技术实现
-
-- 占位复用库内骨架条 `skeleton-surface`，底色固定为 BUI 表面色。
-- 移植自 [Beautiful UI](https://www.beautifului.dev) 第 21 例 Agent Screen（© 2026 Shane Levine，MIT）。
-- 源码：`packages/tuffex/packages/components/src/agent-screen/`。
-
 <TuffDocSourceLink />

@@ -11,8 +11,6 @@ verified: false
 
 ## Usage
 
-`TxVoiceRing` draws a voice-reactive spectrum ribbon (`ring`) or twin grey tubes (`mono`) that bend with speech energy, shift colour with emotion, and lean toward a speaker direction. Drive it with a microphone `MediaStream`, a Web Audio `AnalyserNode`, or a per-frame `level` getter.
-
 ### Ring variants, states, and emotion tint
 
 Switch between luminous `ring` and sculptural `mono`, cycle through all four conversation states, try emotion hues, or switch to live microphone capture.
@@ -112,17 +110,6 @@ code: |
 | Composable | Description |
 | --- | --- |
 | `useVoiceRingMicrophone(options?)` | Manages microphone permission, raw audio stream acquisition, and unmount track cleanup. |
-
-## Overview
-
-- Combined `IntersectionObserver` and `visibilitychange` gates pause the frame loop automatically when offscreen or hidden; KeepAlive deactivation also stops the loop and releases the analyser taken from `stream`, and activating again restores both.
-- With `direction` enabled, the canvas widens symmetrically with matching negative margins so leaning glow never clips or shifts layout.
-- Respects `prefers-reduced-motion: reduce`, holding a static frame without an active audio source.
-
-## Technologies
-
-- Geometry, edge refraction lens (2D Canvas + lightweight WebGL edge pass), and voice envelope follower ported from [Jakubantalik/Libraries.dev · voice-ring](https://github.com/Jakubantalik/Libraries.dev/tree/main/packages/voice-ring) (MIT © 2026 Jakub Antalik).
-- Source path: `packages/tuffex/packages/components/src/voice-ring/`.
 
 ## Related components
 

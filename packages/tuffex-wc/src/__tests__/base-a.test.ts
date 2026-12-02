@@ -10,7 +10,7 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('base Pack A custom elements (35 modules / 46 tags)', () => {
+describe('base Pack A custom elements (36 modules / 47 tags)', () => {
   it('mounts every Pack A tag with zero Vue dev warnings', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
@@ -127,6 +127,18 @@ describe('base Pack A custom elements (35 modules / 46 tags)', () => {
     await nextTick()
     expect(onSwitchChange).toHaveBeenCalledTimes(1)
     expect((onSwitchChange.mock.calls[0]![0] as CustomEvent).detail).toBe(true)
+
+    const variantHost = document.createElement('div')
+    variantHost.innerHTML = `
+      <tx-block-switch class="bs-blur" title="Frosted" description="Blur toggle" variant="blur" model-value></tx-block-switch>
+      <tx-block-switch class="bs-glass" title="Crystal" description="Glass toggle" variant="glass" model-value></tx-block-switch>
+      <tx-block-switch class="bs-refraction" title="Liquid" description="Refraction toggle" variant="refraction" model-value></tx-block-switch>
+    `
+    document.body.appendChild(variantHost)
+    await nextTick()
+    expect(variantHost.querySelector('.bs-blur .tuff-switch.tuff-switch--blur')).not.toBeNull()
+    expect(variantHost.querySelector('.bs-glass .tuff-switch.tuff-switch--glass')).not.toBeNull()
+    expect(variantHost.querySelector('.bs-refraction .tuff-switch.tuff-switch--refraction .tuff-switch__glass.tx-glass-surface--lens')).not.toBeNull()
 
     const cardItem = container.querySelector('tx-card-item')!
     const onCardClick = vi.fn()
@@ -333,5 +345,93 @@ describe('base Pack A custom elements (35 modules / 46 tags)', () => {
     expect(container.querySelector('tx-toast-panel')?.textContent).toContain('Anchored toast')
     expect(container.querySelectorAll('tx-timeline .tx-timeline-item')).toHaveLength(2)
     expect(container.querySelector('tx-timeline')?.textContent).toContain('Shipped')
+  })
+
+  it('renders tx-surface-icon with surfaces, badge coercion, Light DOM slots, and bubbling click events', async () => {
+    const container = document.createElement('div')
+    container.innerHTML = `
+      <tx-surface-icon
+        class="si-glass"
+        name="star"
+        surface="refraction"
+        tone="primary"
+        size="lg"
+        radius="16"
+        badge="5"
+        badge-offset="[4,-2]"
+        label="Favorites"
+        label-placement="bottom"
+      ></tx-surface-icon>
+      <tx-surface-icon
+        class="si-dot"
+        icon='{"type":"emoji","value":"⚡"}'
+        surface="base"
+        surface-mode="refraction"
+        surface-props='{"opacity":0.85}'
+        badge
+        aria-label="Quick Action"
+      ></tx-surface-icon>
+      <tx-surface-icon class="si-slots" surface="tinted" tone="success" label-placement="bottom">
+        <span slot="icon" class="custom-si-glyph">G</span>
+        <span slot="label" class="custom-si-label">Files</span>
+        <span slot="badge" class="custom-si-badge">PRO</span>
+      </tx-surface-icon>
+      <tx-surface-icon class="si-static" name="check" interactive="false" glow="false">
+        <span class="custom-default-slot">D</span>
+      </tx-surface-icon>
+    `
+    document.body.appendChild(container)
+    await nextTick()
+
+    const glassEl = container.querySelector('.si-glass')!
+    const glassBtn = glassEl.querySelector('button.tx-surface-icon') as HTMLButtonElement | null
+    expect(glassBtn).not.toBeNull()
+    expect(glassBtn?.classList.contains('tx-surface-icon--surface-refraction')).toBe(true)
+    expect(glassBtn?.classList.contains('tx-surface-icon--touch')).toBe(true)
+    expect(glassBtn?.classList.contains('tx-surface-icon--tone-primary')).toBe(true)
+    expect(glassBtn?.classList.contains('tx-surface-icon--lg')).toBe(true)
+    expect(glassEl.querySelector('.tx-touch-surface.tx-surface-icon__frame')).not.toBeNull()
+    expect(glassEl.querySelector('.tx-surface-icon__glass.tx-glass-surface--lens')).not.toBeNull()
+    expect(glassEl.querySelector('.tx-surface-icon__badge')?.textContent).toContain('5')
+    expect((glassEl.querySelector('.tx-surface-icon__badge') as HTMLElement)?.style.getPropertyValue('--tx-si-badge-ox')).toBe('4px')
+    expect((glassEl.querySelector('.tx-surface-icon__badge') as HTMLElement)?.style.getPropertyValue('--tx-si-badge-oy')).toBe('-2px')
+    expect(glassEl.querySelector('.tx-surface-icon__label--outside')?.textContent).toContain('Favorites')
+
+    const onSurfaceClick = vi.fn()
+    container.addEventListener('click', onSurfaceClick)
+    glassBtn!.click()
+    await nextTick()
+    expect(onSurfaceClick).toHaveBeenCalledTimes(1)
+    const clickEvt = onSurfaceClick.mock.calls[0]![0] as CustomEvent
+    expect(clickEvt).toBeInstanceOf(CustomEvent)
+    expect(clickEvt.bubbles).toBe(true)
+    expect(clickEvt.composed).toBe(true)
+
+    const dotEl = container.querySelector('.si-dot')!
+    expect(dotEl.querySelector('.tx-touch-surface')).not.toBeNull()
+    expect(dotEl.querySelector('.tx-surface-icon__badge.is-dot')).not.toBeNull()
+    expect(dotEl.querySelector('button.tx-surface-icon')?.getAttribute('aria-label')).toBe('Quick Action')
+    expect(dotEl.textContent).toContain('⚡')
+
+    const slotsEl = container.querySelector('.si-slots') as HTMLElement & { labelPlacement?: string }
+    expect(slotsEl.querySelector('.tx-surface-icon__glyph .custom-si-glyph')?.textContent).toBe('G')
+    expect(slotsEl.querySelector('.tx-surface-icon__label--outside .custom-si-label')?.textContent).toBe('Files')
+    expect(slotsEl.querySelector('.tx-surface-icon__badge .custom-si-badge')?.textContent).toBe('PRO')
+
+    // Dynamic switch from outside label to inside label preserves the Light DOM slot content
+    slotsEl.labelPlacement = 'inside-end'
+    await nextTick()
+    expect(slotsEl.querySelector('.tx-surface-icon__label--inside .custom-si-label')?.textContent).toBe('Files')
+
+    // Non-interactive tile renders <div>, omits glow, projects default slot, and does not emit click
+    const staticEl = container.querySelector('.si-static')!
+    const staticRoot = staticEl.querySelector('div.tx-surface-icon') as HTMLElement | null
+    expect(staticRoot).not.toBeNull()
+    expect(staticEl.querySelector('.tx-surface-icon__glow')).toBeNull()
+    expect(staticEl.querySelector('.tx-surface-icon__glyph .custom-default-slot')?.textContent).toBe('D')
+    onSurfaceClick.mockClear()
+    staticRoot!.click()
+    await nextTick()
+    expect(onSurfaceClick).not.toHaveBeenCalled()
   })
 })

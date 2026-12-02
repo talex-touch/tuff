@@ -1,11 +1,12 @@
 import type { ComputedRef, Ref } from 'vue'
+import type { SliderThumbVariant } from './types'
 import { computed, ref, shallowRef } from 'vue'
 import { stepSpring } from '../../../../utils/animation/spring'
 import { hasWindow } from '../../../../utils/env'
 import { createFrameLoop } from '../../../../utils/frame-loop'
 import { useLiquidTouch } from '../../touch-surface/src/use-liquid-touch'
 
-export type SliderThumbVariant = 'solid' | 'blur' | 'glass'
+export type { SliderThumbVariant }
 
 export interface SliderGlassLensConfig {
   bezel: number
@@ -486,8 +487,14 @@ export function useSliderLiquid(host: UseSliderLiquidHost) {
     trigger: host.inputRef,
     disabled: () => host.disabled.value || !host.trackingActive.value,
     externalLift: flightLift,
-    hoverLift: () => (host.thumbVariant.value === 'glass' ? 0.28 : host.thumbVariant.value === 'blur' ? 0.24 : 0.2),
-    pressGrow: () => (host.thumbVariant.value === 'glass' ? 0.22 : host.thumbVariant.value === 'blur' ? 0.16 : 0.12),
+    hoverLift: () => {
+      const variant = host.thumbVariant.value
+      if (variant === 'refraction' || variant === 'glass')
+        return 0.28
+      return variant === 'blur' ? 0.24 : 0.2
+    },
+    pressGrow: () => (host.thumbVariant.value === 'solid' ? 0.12 : 0.22),
+    pressGrowY: () => (host.thumbVariant.value === 'solid' ? 0.12 : 0.28),
     lean: () => (host.dragging.value ? 0.04 : 0.12),
     maxLean: 4.5,
     stretch: () => (host.dragging.value ? 0 : 0.00008),
@@ -497,15 +504,23 @@ export function useSliderLiquid(host: UseSliderLiquidHost) {
     damping: 30,
   })
 
-  // Active Liquid Glass loupe activates strictly on press, drag, or spring travel motion —
-  // never on idle hover, so the visible capsule never vanishes against light cards on hover.
-  const glassActive = computed(() =>
+  // Active translucent bead activates strictly on press, drag, or spring travel motion —
+  // never on idle hover (so the opaque white rest capsule stays legible on white cards) and never for `solid`.
+  const motionActive = computed(() =>
     host.trackingActive.value
     && host.thumbSurface.value
-    && host.thumbVariant.value === 'glass'
     && !host.reducedMotion.value
     && !host.disabled.value
     && (host.dragging.value || liquidTouch.pressed.value || valueSpringing.value),
+  )
+
+  const surfaceActive = computed(() =>
+    motionActive.value && host.thumbVariant.value !== 'solid',
+  )
+
+  const glassActive = computed(() =>
+    motionActive.value
+    && (host.thumbVariant.value === 'glass' || host.thumbVariant.value === 'refraction'),
   )
 
   let cleanupDarkMode: (() => void) | undefined
@@ -533,6 +548,7 @@ export function useSliderLiquid(host: UseSliderLiquidHost) {
     glassBox,
     glassRadius,
     glassLensProps,
+    surfaceActive,
     glassActive,
     hovered: liquidTouch.hovered,
     pressed: liquidTouch.pressed,

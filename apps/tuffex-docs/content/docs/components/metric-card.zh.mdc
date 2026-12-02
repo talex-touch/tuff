@@ -132,17 +132,4 @@ code: |
 | `scope` | 自定义右上角范围说明。 |
 | `chart` | 替换内置 SVG 微图表为自定义可视化内容。 |
 
-## 概述
-
-- **容器查询双栏响应**：通过 `@container tx-metric-card` 检测卡片自身宽度，宽于 `410px` 时采用左指标右微图双栏布局，窄容器自动堆叠为单栏且无横向溢出。
-- **基线光学对齐**：核心数值、单位和涨跌胶囊共用同一字母基线并启用 `tabular-nums`，避免徽章视觉漂浮在数字上方。
-- **确定性 SVG 几何**：曲线采用 Fritsch–Carlson 单调三次插值（`buildSmoothPath`），极值点不过冲、零基线不穿底；阶梯图按 `step-after` 绘制；柱图采用顶圆底平路径贴合基线。
-- **可刷选与无障碍**：微图 SVG 支持鼠标滑过与键盘方向键（`ArrowLeft` / `ArrowRight` / `Home` / `End` / `Escape`）逐点检视，读数通过右上角 `role="status" aria-live="polite"` 播报且不引发抖动。
-- **令牌配色与减动效**：全部颜色经由 `--tx-*` 变量在浅色、深色与高对比度主题间切换；悬停颜色即时切换，按压缩放与箭头位移在 `prefers-reduced-motion: reduce` 下自动关闭。
-
-## 技术实现
-
-- 组件源码、纯 SVG 几何模块与类型：`packages/tuffex/packages/components/src/metric-card/src/`（`TxMetricCard.vue`、`geometry.ts`、`types.ts`）。
-- 表面材质、边框、投影、暗色指针高光与按压反馈直接复用 `TxCard`（默认 `refraction`），加载骨架复用 `TxSkeleton`。
-
 <TuffDocSourceLink />

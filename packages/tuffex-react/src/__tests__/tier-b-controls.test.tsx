@@ -105,9 +105,44 @@ describe('tier B form controls and compound context components', () => {
     })
     expect(radios[2]!.getAttribute('aria-checked')).toBe('true')
     expect(onChange).toHaveBeenLastCalledWith('wc')
+
+    // 5-tier indicatorVariant + shorthand precedence: indicatorVariant > refraction > glass > blur > solid
+    const refShorthand = mount(
+      <TxRadioGroup defaultValue="a" refraction glass blur>
+        <TxRadio value="a">A</TxRadio>
+        <TxRadio value="b">B</TxRadio>
+      </TxRadioGroup>,
+    )
+    const refGroup = refShorthand.container.querySelector('.tx-radio-group')!
+    expect(refGroup.className).toContain('tx-radio-group--indicator-refraction')
+    expect(refGroup.getAttribute('data-indicator-variant')).toBe('refraction')
+    expect(refShorthand.container.querySelector('.tx-radio-group__indicator-refraction.tx-glass-surface--lens')).toBeTruthy()
+
+    const glassShorthand = mount(
+      <TxRadioGroup defaultValue="a" glass blur>
+        <TxRadio value="a">A</TxRadio>
+      </TxRadioGroup>,
+    )
+    expect(glassShorthand.container.querySelector('.tx-radio-group')?.className).toContain('tx-radio-group--indicator-glass')
+
+    const blurShorthand = mount(
+      <TxRadioGroup defaultValue="a" blur blurAmount={3}>
+        <TxRadio value="a">A</TxRadio>
+      </TxRadioGroup>,
+    )
+    const blurGroup = blurShorthand.container.querySelector<HTMLElement>('.tx-radio-group')!
+    expect(blurGroup.className).toContain('tx-radio-group--indicator-blur')
+    expect(blurGroup.style.getPropertyValue('--tx-radio-blur-radius')).toBe('3px')
+
+    const explicitWins = mount(
+      <TxRadioGroup defaultValue="a" indicatorVariant="outline" refraction glass blur>
+        <TxRadio value="a">A</TxRadio>
+      </TxRadioGroup>,
+    )
+    expect(explicitWins.container.querySelector('.tx-radio-group')?.className).toContain('tx-radio-group--indicator-outline')
   })
 
-  it('txSlider renders range input, updates value, and displays formatted value + tooltip', () => {
+  it('txSlider renders range input, 4-tier thumbVariant (default refraction), updates value, and displays formatted value + tooltip', () => {
     const onChange = vi.fn()
     const { container } = mount(
       <TxSlider
@@ -122,6 +157,12 @@ describe('tier B form controls and compound context components', () => {
         onChange={onChange}
       />,
     )
+    const sliderRoot = container.querySelector('.tx-slider')!
+    expect(sliderRoot.className).toContain('is-thumb-refraction')
+    expect(sliderRoot.getAttribute('data-thumb-variant')).toBe('refraction')
+    expect(container.querySelector('.tx-slider__capsule')).toBeTruthy()
+    expect(container.querySelector('.tx-slider__glass.tx-glass-surface--lens')).toBeTruthy()
+
     const range = container.querySelector<HTMLInputElement>('input[type="range"]')!
     expect(range.getAttribute('aria-label')).toBe('Volume')
     expect(range.getAttribute('aria-valuetext')).toBe('25%')
@@ -132,6 +173,20 @@ describe('tier B form controls and compound context components', () => {
     })
     expect(onChange).toHaveBeenCalledWith(70)
     expect(container.querySelector('.tx-slider__value')?.textContent).toBe('70%')
+
+    // Solid / blur / glass tiers
+    const solidSlider = mount(<TxSlider defaultValue={30} thumbVariant="solid" />)
+    expect(solidSlider.container.querySelector('.tx-slider')?.className).toContain('is-thumb-solid')
+    expect(solidSlider.container.querySelector('.tx-slider__capsule')).toBeTruthy()
+    expect(solidSlider.container.querySelector('.tx-slider__blur')).toBeNull()
+    expect(solidSlider.container.querySelector('.tx-slider__css-glass')).toBeNull()
+    expect(solidSlider.container.querySelector('.tx-slider__glass')).toBeNull()
+
+    const blurSlider = mount(<TxSlider defaultValue={30} thumbVariant="blur" />)
+    expect(blurSlider.container.querySelector('.tx-slider__blur')).toBeTruthy()
+
+    const glassSlider = mount(<TxSlider defaultValue={30} thumbVariant="glass" />)
+    expect(glassSlider.container.querySelector('.tx-slider__css-glass')).toBeTruthy()
   })
 
   it('txTabs + TxTabItem switch panels via context, controlled state, and keyboard navigation', () => {

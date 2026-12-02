@@ -3,7 +3,7 @@ title: "MicroSlats 微格海浪"
 description: "透视倾斜的微格条带海面背景，支持涌浪波峰微光、景深雾化与指针尾迹"
 category: Effects
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [slats, waves, perspective, background, canvas, wake, fog]
 syncStatus: reviewed
 verified: true

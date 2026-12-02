@@ -3,7 +3,7 @@ title: "DeploymentDeck"
 description: "Perspective-stacked pipeline stage cards with an animated LED dot-matrix display and inspectable logs."
 category: MotionCards
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [deployment, deck, cards, pipeline, matrix, motion]
 syncStatus: reviewed
 verified: true

@@ -148,14 +148,7 @@ code: |
 
 ## Overview
 
-- Remote mode shows `options` as given and caches nothing.
-- Clearing emits `update:modelValue` and `change` with `''`.
-- The input text survives closing the panel; reopening does not reset it.
-- Keyboard: ArrowDown/ArrowUp open the panel and move the highlight through enabled options, wrapping; Enter picks the highlighted option, or emits the remote `search` when none is; Escape closes the panel.
-
-## Technologies
-
-- The panel is hosted by `TxPopover`. No slots are exposed: the prefix, loading suffix, empty state, and option rows render internally to keep keyboard and popover behavior consistent.
-- Source: `packages/tuffex/packages/components/src/search-select/`.
+- Remote mode renders `options` verbatim with no local caching; clearing emits `""` on `update:modelValue` and `change`.
+- Input text persists across panel close/reopen; `ArrowDown`/`ArrowUp` open and wrap through enabled options, `Enter` picks the highlight (or triggers remote `search` when none), and `Escape` closes.
 
 <TuffDocSourceLink />

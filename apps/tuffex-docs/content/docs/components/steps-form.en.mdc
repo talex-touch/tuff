@@ -180,17 +180,8 @@ Every `TxForm` prop except `autosave` applies too.
 
 ## Overview
 
-- Every step stays mounted and only the current one shows, so the final submit checks every field. When a field fails, the form goes back to its step and focuses it.
-- Next is the form's submit button. It checks only the current step's fields and moves on, putting focus on the next step's group: a screen reader reads the step's name, and Tab goes on to its first field.
-- Moving on is not submitting: the next step's fields show messages only once the user changes and leaves them, or submits again.
-- With `persist`, the draft keeps the current step, and restoring the draft goes back to it. A submit that goes through deletes the draft.
-- Steps register once they have mounted: on the server and in the first render in the browser, the header is empty until they do.
-- A parent that sets `active` moves straight there, without a check and without moving focus.
-
-## Technologies
-
-- One `TxForm` holds every step, and `TxSteps` draws the header. Each step is a `role="group"` named by its `title`.
-- `TxFormStep` takes the form's columns through CSS subgrid, so in side layout the label columns of every step line up.
-- Source: `packages/tuffex/packages/components/src/steps-form/`.
+- All steps stay mounted so final submit validates every field and automatically jumps back to and focuses the first failing step.
+- Next validates only the current step without marking upcoming steps as submitted, moving focus to the next step group; programmatic `active` updates jump directly without validating or moving focus.
+- With `persist`, the draft records and restores the active step and clears on successful submit.
 
 <TuffDocSourceLink />

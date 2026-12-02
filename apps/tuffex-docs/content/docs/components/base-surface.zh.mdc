@@ -266,19 +266,4 @@ code: |
 | `useSurfaceMotionGuard(emitFallback, options?)` | `(emitFallback: (isFallback: boolean) => void, { settleMs? }) => { onMotionStart, onMotionEnd, dispose }` | 自己知道何时在动的宿主，用它的非对称时钟驱动 `moving`：开始时立即回调 `true`，停止 `settleMs`（默认 140ms）后回调 `false`。 |
 | `SURFACE_POINTER_SPEED_THRESHOLD` / `SURFACE_MOTION_SETTLE_MS` / `SURFACE_LOW_BATTERY_LEVEL` | `1.2` / `140` / `0.2` | 指针速度阈值（px/ms）、运动信号的静默时长（ms）、低电量阈值。 |
 
-## 概述
-
-- `pure`、`flat` 只渲染根背景；`mask` 渲染遮罩层，透明度限制在 `0..1`；`acrylic` 是三倍模糊的滤镜层，上面一层 alpha 带分形噪点的着色层；`mica` 在根上画不透明底与两道锚定视口（`background-attachment: fixed`）的色晕，不读背景，但容器每次滚动都要重绘，不要用在会滚动的底板上；`plain` 只保留圆角与溢出裁切。
-- `blur`、`glass`、`acrylic` 在 `moving` 或 `autoDetect` 感知到运动时降级，`fallbackMode="mask"` 优先用 `fallbackMaskOpacity`，`pure`、`flat` 不渲染遮罩层；`refraction` 运动中不切换模式，失去采样的玻璃与模糊层各自淡出，由半透明运动罩接住，停止后交叉淡回。
-- 玻璃层只出现在 `glass` 模式与 `refraction` 的 `svg` 渲染器下，`svg` 时它的不透明度取 `refractionGlassOpacity`；显式传入 `refractionStrength`、`refractionAngle`、`refractionProfile` 任一项即启用派生折射模型，未传的项按 `62` / `-24` / `'filmic'` 兜底。
-- `autoDetect` 在根节点及每个祖先上监听它们自身的 `transform` / `translate` 过渡，并用 `MutationObserver` 观察内联 `style`；指针、窗口、帧探针与电池订阅是页面级的，所有打开 `autoDetect` 的表面共用一套。
-- `systemBackdrop` 与性能模式 `max` 都会改写材质：前者的玻璃层不渲染、滤镜层的 `backdrop-filter` 置为 `none`；后者让 `refraction`、`glass`、`acrylic`、`blur`、`mica` 按 `flat` 渲染，`systemBackdrop` 的表面除外。
-- 高对比度下（触发条件见《[主题定制](/zh/theming)》），除 `plain` 外的每种模式都像 `pure` 一样只画不透明的根背景，`fake` 的底色满不透明度；`plain` 高对比度下也不加底色。
-
-## 技术实现
-
-- 玻璃层由 `TxGlassSurface` 渲染，降级时序在 `base-surface-motion.ts`，页面级的环境感知、性能模式与材质降级在 `surface-environment.ts`。
-- Chromium 每出一帧，都要在 CPU 上把 `backdrop-filter: url()` 里 `feImage` 引用的位移图按绘制尺寸栅格化，随合成帧提交。所以位移图画成长边不超过 256px 的位图再拉伸，开销不再随表面尺寸增长。
-- 源码：`packages/tuffex/packages/components/src/base-surface/`。
-
 <TuffDocSourceLink />

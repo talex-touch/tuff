@@ -123,17 +123,4 @@ code: |
 |------|------|------|
 | `renderFrame` | `(explicitSec?: number) => void` | 手动按指定秒数重绘单帧，便于导出帧序列或自定义时钟。 |
 
-## 概述
-
-- 所有挂载实例默认共享 `performance.now()` 时钟，同屏多个加载器保持节奏一致。
-- 离开视口（`IntersectionObserver`）或页面不可见（`visibilitychange`）时自动停止重绘，回到视口后无缝恢复。
-- 遵循 `prefers-reduced-motion: reduce`：停用循环并绘制一帧清晰静态图，仍响应主题与属性变化。
-- 画布按 `devicePixelRatio` 缩放（上限 2）；在无 Canvas 的宿主（如 SSR 或 jsdom）中保留语义节点并跳过绘制。
-- 根节点声明 `role="status"` 与 `aria-live="polite"`；`showLabel` 为 `false` 时文案以屏幕阅读器裁剪模式保留在可访问树中。
-
-## 技术实现
-
-- 零依赖纯数学 Canvas 2D 引擎：由统一半调棋盘、2D 球面凸透镜形变、分状态解析场、2D 梯度噪声与 4×4 Bayer 有序抖动构成。
-- 源码：`packages/tuffex/packages/components/src/matrix-loader/`。
-
 <TuffDocSourceLink />
