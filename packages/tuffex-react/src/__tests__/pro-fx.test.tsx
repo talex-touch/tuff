@@ -6,9 +6,12 @@ import type {
   TxNeonTextHandle,
   TxPixelFieldHandle,
 } from '../components/pro-fx'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { COMPAT_MAP } from '@talex-touch/tuffex-core'
 import { act, createRef } from 'react'
 import { renderToString } from 'react-dom/server'
+import * as sass from 'sass'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as ProFx from '../components/pro-fx'
 import {
@@ -355,6 +358,49 @@ describe('txTouchSurface', () => {
     const glassRoot = tree.container.querySelector('.tx-touch-surface') as HTMLElement
     expect(glassRoot.classList.contains('tx-glass-surface')).toBe(true)
     expect(glassRoot.classList.contains('is-disabled')).toBe(true)
+  })
+
+  it('disallows text selection by default and opts back in via selectable', () => {
+    const scssPath = resolve(dirname(fileURLToPath(import.meta.url)), '../styles/pro-fx/_touch-surface.scss')
+    const css = sass.compile(scssPath).css
+    expect(css).toMatch(/\.tx-touch-surface\s*\{[^}]*user-select:\s*none;[^}]*-webkit-user-select:\s*none;/)
+    expect(css).toMatch(/\.tx-touch-surface\.is-selectable\s*\{[^}]*user-select:\s*auto;[^}]*-webkit-user-select:\s*auto;/)
+
+    const styleEl = document.createElement('style')
+    styleEl.textContent = css
+    document.head.appendChild(styleEl)
+
+    try {
+      const tree = mount(
+        <TxTouchSurface radius={16}>
+          <span>Touch me</span>
+        </TxTouchSurface>,
+      )
+      const root = tree.container.querySelector('.tx-touch-surface') as HTMLElement
+      expect(root.classList.contains('is-selectable')).toBe(false)
+      expect(root.hasAttribute('selectable')).toBe(false)
+      expect(getComputedStyle(root).userSelect).toBe('none')
+
+      tree.rerender(
+        <TxTouchSurface radius={16} selectable>
+          <span>Selectable text</span>
+        </TxTouchSurface>,
+      )
+      expect(root.classList.contains('is-selectable')).toBe(true)
+      expect(root.hasAttribute('selectable')).toBe(false)
+      expect(getComputedStyle(root).userSelect).toBe('auto')
+
+      tree.rerender(
+        <TxTouchSurface radius={16} selectable={false}>
+          <span>Non-selectable again</span>
+        </TxTouchSurface>,
+      )
+      expect(root.classList.contains('is-selectable')).toBe(false)
+      expect(getComputedStyle(root).userSelect).toBe('none')
+    }
+    finally {
+      styleEl.remove()
+    }
   })
 })
 

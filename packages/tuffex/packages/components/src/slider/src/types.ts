@@ -33,10 +33,11 @@ export interface SliderProps {
    */
   thumbSurface?: boolean
   /**
-   * The capsule's body — the Radio button group's three `indicatorVariant`s. `solid` is
-   * the plain 88% overlay fill. `blur` (default) thins the fill to 22% and frosts the
-   * track and fill under it, at rest and while dragging. `glass` keeps the solid capsule
-   * at rest and swaps in the indicator's refractive `TxGlassSurface` while the thumb is held.
+   * The capsule's body — the Radio button group's three `indicatorVariant`s.
+   * `glass` (default) rests as a clean capsule and smoothly blooms into a crystal-clear
+   * `TxGlassSurface engine="lens"` magnifying droplet on hover, press, drag, or spring travel.
+   * `blur` thins the fill to 22% and frosts the track and fill under it.
+   * `solid` keeps the plain 88% overlay capsule.
    */
   thumbVariant?: 'solid' | 'blur' | 'glass'
   showTooltip?: boolean

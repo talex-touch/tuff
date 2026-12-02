@@ -588,7 +588,7 @@ const onDemandImportBudgets = [
   },
   {
     subpath: 'radio',
-    allowedComponentDirs: ['glass-surface', 'radio'],
+    allowedComponentDirs: ['glass-surface', 'radio', 'touch-surface'],
   },
   {
     subpath: 'scroll',

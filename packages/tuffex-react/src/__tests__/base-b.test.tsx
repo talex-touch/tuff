@@ -211,7 +211,11 @@ describe('pack B inputs & interactive controls', () => {
   it('txTagInput adds tags on Enter/separator and removes via Backspace/close', () => {
     const onChange = vi.fn()
     const { container } = mount(<TxTagInput defaultValue={['vue']} onChange={onChange} />)
+    const root = container.querySelector<HTMLElement>('.tx-tag-input')!
     const input = container.querySelector<HTMLInputElement>('.tx-tag-input__input')!
+
+    expect(root.classList.contains('has-tags')).toBe(true)
+    expect(container.querySelectorAll('.tx-tag-input__tag')).toHaveLength(1)
 
     act(() => {
       setNativeInputValue(input, 'react')
@@ -221,11 +225,18 @@ describe('pack B inputs & interactive controls', () => {
     })
     expect(onChange).toHaveBeenLastCalledWith(['vue', 'react'])
     expect(container.querySelectorAll('.tx-tag')).toHaveLength(2)
+    expect(container.querySelectorAll('.tx-tag-input__tag')).toHaveLength(2)
 
     act(() => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }))
     })
     expect(onChange).toHaveBeenLastCalledWith(['vue'])
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }))
+    })
+    expect(onChange).toHaveBeenLastCalledWith([])
+    expect(root.classList.contains('has-tags')).toBe(false)
   })
 
   it('txScrubField, TxSegmentedSlider, TxRating, and TxFilterChips respond to interactions', () => {

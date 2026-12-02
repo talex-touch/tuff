@@ -1,5 +1,7 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { h, nextTick, ref } from 'vue'
+import TxGlassSurface from '../../glass-surface/src/TxGlassSurface.vue'
 import TxSegmentedSlider from '../src/TxSegmentedSlider.vue'
 import sliderSource from '../src/TxSegmentedSlider.vue?raw'
 
@@ -9,6 +11,37 @@ const segments = [
   { value: 2, label: 'Large' },
   { value: 'xl', label: 'XL' },
 ]
+
+function domRect(x: number, y: number, width: number, height: number): DOMRect {
+  return { x, y, left: x, top: y, right: x + width, bottom: y + height, width, height, toJSON: () => ({}) } as DOMRect
+}
+
+function pointerEvent(type: string, x: number, y: number, extra: Record<string, unknown> = {}): Event {
+  return Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+    button: 0,
+    buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1,
+    clientX: x,
+    clientY: y,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    ctrlKey: false,
+  }, extra)
+}
+
+function mockTrackLayout(wrapper: ReturnType<typeof mount>, length = 300, vertical = false) {
+  const track = wrapper.find('.tx-segmented-slider__track').element as HTMLElement
+  track.getBoundingClientRect = () => (vertical
+    ? domRect(20, 20, 4, length)
+    : domRect(20, 20, length, 4))
+
+  const body = wrapper.find('.tx-segmented-slider__thumb-body').element as HTMLElement | undefined
+  if (body) {
+    body.getBoundingClientRect = () => domRect(107, 9, 26, 26)
+    Object.defineProperty(body, 'offsetWidth', { value: 26, configurable: true })
+    Object.defineProperty(body, 'offsetHeight', { value: 26, configurable: true })
+  }
+}
 
 describe('txSegmentedSlider', () => {
   it('renders horizontal progress, segment positions, and active state', () => {
@@ -134,24 +167,21 @@ describe('txSegmentedSlider', () => {
     })
 
     const buttons = wrapper.findAll('.tx-segmented-slider__segment')
-    // Pre-fix, with labels hidden each button held only an empty dot span and had
-    // no accessible name.
     expect(buttons[0].attributes('aria-label')).toBe('Low')
     expect(buttons[1].attributes('aria-label')).toBe('High')
-    // A segment with no label falls back to its stringified value.
     expect(buttons[2].attributes('aria-label')).toBe('2')
   })
 })
 
 describe('txSegmentedSlider stops and keyboard', () => {
-  const segments = [
+  const stopSegments = [
     { value: 's', label: 'S' },
     { value: 'm', label: 'M' },
     { value: 'l', label: 'L' },
   ]
 
   function mountSlider(props: Record<string, unknown> = {}) {
-    return mount(TxSegmentedSlider, { props: { segments, modelValue: 'm', ...props } })
+    return mount(TxSegmentedSlider, { props: { segments: stopSegments, modelValue: 'm', ...props } })
   }
 
   it('is one radio group with a single tab stop on the current value', () => {
@@ -161,7 +191,6 @@ describe('txSegmentedSlider stops and keyboard', () => {
     expect(wrapper.attributes('aria-orientation')).toBe('horizontal')
 
     const stops = wrapper.findAll('.tx-segmented-slider__segment')
-    // Roving tabindex: Tab reaches the row once and lands on the current stop.
     expect(stops.map(stop => stop.attributes('tabindex'))).toEqual(['-1', '0', '-1'])
     expect(stops[1]?.attributes('aria-checked')).toBe('true')
     expect(stops[0]?.attributes('aria-checked')).toBe('false')
@@ -178,8 +207,6 @@ describe('txSegmentedSlider stops and keyboard', () => {
     expect(wrapper.emitted('update:modelValue')?.[1]).toEqual(['s'])
 
     await wrapper.trigger('keydown', { key: 'Home' })
-    // Already at index 0 from the caller's point of view (modelValue is still
-    // 'm'), so Home lands on 's' and re-emitting the same value is suppressed.
     await wrapper.setProps({ modelValue: 's' })
     await wrapper.trigger('keydown', { key: 'ArrowLeft' })
     expect(wrapper.emitted('update:modelValue')).toHaveLength(3)
@@ -192,7 +219,6 @@ describe('txSegmentedSlider stops and keyboard', () => {
     const wrapper = mountSlider({ vertical: true })
 
     expect(wrapper.attributes('aria-orientation')).toBe('vertical')
-    // Bottom-to-top: Up advances.
     await wrapper.trigger('keydown', { key: 'ArrowUp' })
     expect(wrapper.emitted('update:modelValue')?.[0]).toEqual(['l'])
 
@@ -210,10 +236,216 @@ describe('txSegmentedSlider stops and keyboard', () => {
   })
 
   it('draws round stops rather than a bare border stroke', () => {
-    // A `<span>` is inline, so width and height were dropped and the 2px border
-    // rendered as a vertical stroke on the track.
     const source = sliderSource
     const dot = source.slice(source.indexOf('&__dot {'))
     expect(dot.slice(0, dot.indexOf('}'))).toContain('display: block')
+  })
+})
+
+describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'],
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    document.documentElement.classList.remove('dark', 'light')
+    document.documentElement.removeAttribute('data-theme')
+    document.body.classList.remove('dark', 'light')
+    document.body.removeAttribute('data-theme')
+  })
+
+  it('renders a fixed-box crystal-clear engine="lens" droplet dormant at rest and meets ergonomics contracts', () => {
+    expect(sliderSource).toContain('touch-action: pan-y;')
+    expect(sliderSource).toContain('touch-action: pan-x;')
+    expect(sliderSource).not.toContain('touch-action: none;')
+    expect(sliderSource).toContain('@media (pointer: coarse)')
+    expect(sliderSource).toContain('@include tx-when-high-contrast')
+    expect(sliderSource).toContain('blur(1.2px)')
+    expect(sliderSource).toContain('& .tx-segmented-slider__glass.tx-glass-surface--lens {')
+    expect(sliderSource).toContain('--tx-glass-lift: inherit;')
+    const glassStart = sliderSource.indexOf('& .tx-segmented-slider__glass.tx-glass-surface--lens {')
+    const activeIdx = sliderSource.indexOf('&.is-active {', glassStart)
+    expect(activeIdx).toBeGreaterThan(glassStart)
+    expect(sliderSource.slice(activeIdx, sliderSource.indexOf('}', activeIdx))).toContain('opacity: 1;')
+
+    const wrapper = mount(TxSegmentedSlider, {
+      props: { modelValue: 1, segments },
+    })
+
+    const thumb = wrapper.find('.tx-segmented-slider__thumb')
+    expect(thumb.exists()).toBe(true)
+    expect(thumb.classes()).not.toContain('is-active')
+
+    const glass = wrapper.findComponent(TxGlassSurface)
+    expect(glass.exists()).toBe(true)
+    expect(glass.props('engine')).toBe('lens')
+    expect(glass.props('width')).toBe(26)
+    expect(glass.props('height')).toBe(26)
+    expect(glass.props('borderRadius')).toBe(13)
+    expect(glass.props('bezel')).toBe(5.5)
+    expect(glass.props('thickness')).toBe(14)
+    expect(glass.props('ior')).toBe(1.52)
+    expect(glass.props('refraction')).toBe(1.35)
+    expect(glass.props('zoom')).toBe(1.1)
+    expect(glass.props('dispersion')).toBe(0.025)
+    expect(glass.props('rimSaturation')).toBe(1.15)
+    expect(glass.props('saturation')).toBe(1.08)
+    expect(glass.props('rimLight')).toBe(0.45)
+    expect(glass.props('frost')).toBe(0)
+    expect(glass.props('backgroundOpacity')).toBe(0)
+
+    wrapper.unmount()
+  })
+
+  it('swells with useLiquidTouch on hover/press and springs smoothly across segments on selection', async () => {
+    const model = ref<number | string>(0)
+    const wrapper = mount({
+      setup() {
+        return () => h(TxSegmentedSlider, {
+          'modelValue': model.value,
+          'onUpdate:modelValue': (v: number | string) => { model.value = v },
+          segments,
+        })
+      },
+    }, { attachTo: document.body })
+
+    const slider = wrapper.findComponent(TxSegmentedSlider)
+    mockTrackLayout(slider, 300, false)
+    await nextTick()
+
+    const trackEl = slider.find('.tx-segmented-slider__track').element as HTMLElement
+    const bodyEl = slider.find('.tx-segmented-slider__thumb-body').element as HTMLElement
+    const thumb = slider.find('.tx-segmented-slider__thumb')
+
+    // Idle hover: lifts/leans gently via useLiquidTouch without activating the transparent glass overlay.
+    trackEl.dispatchEvent(pointerEvent('pointerenter', 130, 22, { buttons: 0 }))
+    vi.advanceTimersByTime(320)
+    await nextTick()
+    expect(thumb.classes()).toContain('is-hovered')
+    expect(thumb.classes()).not.toContain('is-active')
+    expect(Number(bodyEl.style.getPropertyValue('--tx-glass-lift'))).toBeCloseTo(0.28, 1)
+
+    // Press activates the swollen (~1.22x) crystal glass droplet with visible contour.
+    trackEl.dispatchEvent(pointerEvent('pointerdown', 20, 22, { buttons: 1 }))
+    vi.advanceTimersByTime(400)
+    await nextTick()
+    expect(thumb.classes()).toContain('is-active')
+    const [sx, sy] = bodyEl.style.getPropertyValue('scale').split(' ').map(Number)
+    expect(sx).toBeGreaterThanOrEqual(1.18)
+    expect(sy).toBeGreaterThanOrEqual(1.18)
+
+    window.dispatchEvent(pointerEvent('pointerup', 20, 22, { buttons: 0 }))
+    trackEl.dispatchEvent(pointerEvent('pointerleave', 0, 0, { buttons: 0 }))
+    await nextTick()
+    vi.advanceTimersByTime(700)
+    await nextTick()
+    expect(thumb.classes()).not.toContain('is-active')
+    expect(bodyEl.style.getPropertyValue('--tx-glass-lift')).toBe('')
+
+    // Clicking last segment springs smoothly across track.
+    await slider.findAll('.tx-segmented-slider__segment')[3]!.trigger('click')
+    await nextTick()
+    vi.advanceTimersByTime(64)
+    await nextTick()
+    expect(slider.classes()).toContain('is-springing')
+    expect(thumb.classes()).toContain('is-active')
+
+    vi.advanceTimersByTime(700)
+    await nextTick()
+    expect(slider.classes()).not.toContain('is-springing')
+    expect(model.value).toBe('xl')
+
+    wrapper.unmount()
+  })
+
+  it('yields vertical mobile touch pan to scrolling and captures horizontal touch scrubbing with edge rubberband', async () => {
+    const model = ref<number | string>(0)
+    const wrapper = mount({
+      setup() {
+        return () => h(TxSegmentedSlider, {
+          'modelValue': model.value,
+          'onUpdate:modelValue': (v: number | string) => { model.value = v },
+          segments,
+        })
+      },
+    }, { attachTo: document.body })
+
+    const slider = wrapper.findComponent(TxSegmentedSlider)
+    mockTrackLayout(slider, 300, false)
+    await nextTick()
+
+    const trackEl = slider.find('.tx-segmented-slider__track').element as HTMLElement
+
+    // 1. Vertical touch pan yields to native page scrolling.
+    trackEl.dispatchEvent(pointerEvent('pointerdown', 60, 22, { pointerType: 'touch', pointerId: 4 }))
+    window.dispatchEvent(pointerEvent('pointermove', 62, 56, { pointerType: 'touch', pointerId: 4 }))
+    await nextTick()
+    expect(slider.classes()).not.toContain('is-dragging')
+    window.dispatchEvent(pointerEvent('pointercancel', 62, 56, { pointerType: 'touch', pointerId: 4 }))
+
+    // 2. Horizontal touch drag captures 1:1 scrubbing + tanh rubberband past right edge and commits 'xl'.
+    trackEl.dispatchEvent(pointerEvent('pointerdown', 60, 22, { pointerType: 'touch', pointerId: 5 }))
+    window.dispatchEvent(pointerEvent('pointermove', 95, 23, { pointerType: 'touch', pointerId: 5 }))
+    await nextTick()
+    expect(slider.classes()).toContain('is-dragging')
+
+    window.dispatchEvent(pointerEvent('pointermove', 420, 23, { pointerType: 'touch', pointerId: 5 }))
+    await nextTick()
+    const thumbStyle = slider.find('.tx-segmented-slider__thumb').attributes('style') ?? ''
+    expect(thumbStyle).toContain('left: 100%')
+    const rubberMatch = thumbStyle.match(/calc\(-50% \+ ([\d.]+)px\)/)
+    const rubberPx = Number(rubberMatch?.[1] ?? 0)
+    expect(rubberPx).toBeGreaterThan(2)
+    expect(rubberPx).toBeLessThanOrEqual(10)
+
+    window.dispatchEvent(pointerEvent('pointerup', 420, 23, { pointerType: 'touch', pointerId: 5 }))
+    vi.advanceTimersByTime(600)
+    await nextTick()
+    expect(slider.classes()).not.toContain('is-dragging')
+    expect(model.value).toBe('xl')
+
+    wrapper.unmount()
+  })
+
+  it('observes DOM .dark / data-theme and stays instant under prefers-reduced-motion: reduce', async () => {
+    const wrapper = mount(TxSegmentedSlider, {
+      attachTo: document.body,
+      props: { modelValue: 0, segments },
+    })
+    await nextTick()
+
+    const glass = wrapper.findComponent(TxGlassSurface)
+    const lightRim = glass.props('rimLight') as number
+    document.documentElement.classList.add('dark')
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+    expect(wrapper.classes()).toContain('is-dark')
+    expect(glass.props('rimLight') as number).toBeGreaterThan(lightRim)
+    wrapper.unmount()
+
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }) as unknown as MediaQueryList)
+
+    const reduced = mount(TxSegmentedSlider, {
+      attachTo: document.body,
+      props: { modelValue: 0, segments },
+    })
+    mockTrackLayout(reduced, 300, false)
+    await reduced.setProps({ modelValue: 'xl' })
+    await nextTick()
+
+    expect(reduced.classes()).not.toContain('is-springing')
+    expect(reduced.find('.tx-segmented-slider__thumb').classes()).not.toContain('is-active')
+    expect(reduced.find('.tx-segmented-slider__progress').attributes('style')).toContain('width: 100%')
+    reduced.unmount()
   })
 })

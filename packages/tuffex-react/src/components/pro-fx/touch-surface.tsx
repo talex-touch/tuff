@@ -16,6 +16,12 @@ export interface TxTouchSurfaceProps
   Partial<Pick<TxGlassSurfaceProps, 'engine' | 'width' | 'height' | 'borderRadius' | 'bezel' | 'thickness' | 'ior' | 'refraction' | 'zoom' | 'profile' | 'rimLight' | 'rimSaturation' | 'dispersion' | 'frost'>> {
   /** Underlying surface: `'base'` (`TxBaseSurface`), `'glass'` (`TxGlassSurface`), or a custom component. @default 'base' */
   surface?: TxTouchSurfaceBase | ElementType
+  /**
+   * Allows text selection inside the surface. Disabled by default so pressing or sweeping
+   * across the surface does not accidentally highlight text.
+   * @default false
+   */
+  selectable?: boolean
   children?: ReactNode
 }
 
@@ -23,6 +29,7 @@ export const TxTouchSurface = forwardRef<HTMLElement, TxTouchSurfaceProps>((
   {
     surface = 'base',
     disabled,
+    selectable = false,
     lean,
     maxLean,
     hoverLift,
@@ -66,7 +73,7 @@ export const TxTouchSurface = forwardRef<HTMLElement, TxTouchSurfaceProps>((
       {...rest}
       className={cn(
         'tx-touch-surface',
-        { 'is-hovered': hovered, 'is-pressed': pressed, 'is-disabled': disabled },
+        { 'is-hovered': hovered, 'is-pressed': pressed, 'is-disabled': disabled, 'is-selectable': selectable },
         className,
       )}
     >

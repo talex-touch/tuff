@@ -67,9 +67,25 @@ function surface(wrapper: VueWrapper) {
   return wrapper.find('.tx-slider__surface').element as HTMLElement
 }
 
-function scale(element: HTMLElement) {
-  const match = element.style.transform.match(/scale\(([\d.]+), ([\d.]+)\)/)
-  return match ? [Number(match[1]), Number(match[2])] : null
+function body(wrapper: VueWrapper) {
+  return wrapper.find('.tx-slider__body').element as HTMLElement
+}
+
+function bodyScale(element: HTMLElement): [number, number] | null {
+  const raw = element.style.getPropertyValue('scale').trim()
+  if (!raw)
+    return null
+  const parts = raw.split(/\s+/).map(Number)
+  if (parts.length === 1 && Number.isFinite(parts[0]))
+    return [parts[0]!, parts[0]!]
+  if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1]))
+    return [parts[0]!, parts[1]!]
+  return null
+}
+
+function surfaceX(element: HTMLElement): number {
+  const match = element.style.transform.match(/translate3d\(([-\d.]+)px/)
+  return match ? Number(match[1]) : Number.NaN
 }
 
 function setMetrics(wrapper: VueWrapper) {
@@ -168,8 +184,9 @@ describe('txSlider suspended motion lifecycle', () => {
     await advanceFrames(3)
     pointer(window, 'pointermove', 90)
     await advanceFrames(3)
-    const deformation = scale(surface(wrapper))
+    const deformation = bodyScale(body(wrapper))
     expect(deformation).not.toBeNull()
+    expect(deformation![0]).toBeGreaterThan(1)
     expect(deformation![1]).toBeGreaterThan(1)
   }
 
@@ -183,19 +200,22 @@ describe('txSlider suspended motion lifecycle', () => {
     const staleResizes = queuedResizeDeliveries()
 
     await wrapper.setProps({ active: false })
-    expect(surface(wrapper).style.transform).toBe('')
+    expect(body(wrapper).style.getPropertyValue('scale')).toBe('')
+    expect(body(wrapper).style.getPropertyValue('--tx-glass-lift')).toBe('')
+    expect(surface(wrapper).style.transform).not.toContain('scale(')
     expect(wrapper.classes()).not.toContain('is-dragging')
     expect(frames.size).toBe(0)
 
     changeWidth(400)
-    const parkedLeft = surface(wrapper).style.left
+    const parkedX = surfaceX(surface(wrapper))
     staleResizes.forEach(deliver => deliver())
     staleFrames.forEach(callback => callback(performance.now()))
     pointer(window, 'pointermove', 180)
     pointer(window, 'pointerup', 180)
     await advanceFrames(6)
-    expect(surface(wrapper).style.left).toBe(parkedLeft)
-    expect(surface(wrapper).style.transform).toBe('')
+    expect(surfaceX(surface(wrapper))).toBe(parkedX)
+    expect(body(wrapper).style.getPropertyValue('scale')).toBe('')
+    expect(surface(wrapper).style.transform).not.toContain('scale(')
     expect(frames.size).toBe(0)
 
     const input = wrapper.find('input')
@@ -205,16 +225,17 @@ describe('txSlider suspended motion lifecycle', () => {
     expect(wrapper.emitted('update:modelValue')).toEqual([[65]])
     expect(wrapper.emitted('change')).toEqual([[65]])
     expect(frames.size).toBe(0)
-    const pausedValueLeft = Number.parseFloat(surface(wrapper).style.left)
+    const pausedValueX = surfaceX(surface(wrapper))
     const range = input.element as HTMLInputElement
     const valueFraction = (Number(range.value) - Number(range.min)) / (Number(range.max) - Number(range.min))
 
     await wrapper.setProps({ active: true })
     await nextTick()
-    expect(surface(wrapper).style.transform).toBe('')
+    expect(body(wrapper).style.getPropertyValue('scale')).toBe('')
+    expect(surface(wrapper).style.transform).not.toContain('scale(')
     // At the same native value, re-entry must apply the box's actual width change.
     const widthChange = main.getBoundingClientRect().width - previousWidth
-    expect(Number.parseFloat(surface(wrapper).style.left) - pausedValueLeft)
+    expect(surfaceX(surface(wrapper)) - pausedValueX)
       .toBeCloseTo(widthChange * valueFraction)
     await grab(wrapper)
   })
@@ -234,9 +255,11 @@ describe('txSlider suspended motion lifecycle', () => {
     expect(frames.size).toBe(0)
 
     await wrapper.setProps({ thumbSurface: true })
-    expect(surface(wrapper).style.transform).toBe('')
+    expect(body(wrapper).style.getPropertyValue('scale')).toBe('')
+    expect(surface(wrapper).style.transform).not.toContain('scale(')
     await advanceFrames(3)
-    expect(surface(wrapper).style.transform).toBe('')
+    expect(body(wrapper).style.getPropertyValue('scale')).toBe('')
+    expect(surface(wrapper).style.transform).not.toContain('scale(')
     await grab(wrapper)
   })
 
@@ -250,7 +273,9 @@ describe('txSlider suspended motion lifecycle', () => {
 
     preference.setReduced(true)
     await nextTick()
-    expect(surface(wrapper).style.transform).toBe('')
+    expect(body(wrapper).style.getPropertyValue('scale')).toBe('')
+    expect(body(wrapper).style.getPropertyValue('--tx-glass-lift')).toBe('')
+    expect(surface(wrapper).style.transform).not.toContain('scale(')
     expect(tooltip.style.transform).toContain('rotate(0deg)')
     expect(tooltip.style.transform).toContain('skewX(0deg) scaleX(1) scaleY(1)')
     expect(frames.size).toBe(0)
@@ -263,13 +288,14 @@ describe('txSlider suspended motion lifecycle', () => {
     expect(wrapper.emitted('update:modelValue')).toEqual([[72]])
     expect(wrapper.emitted('change')).toEqual([[72]])
     expect((wrapper.find('input').element as HTMLInputElement).disabled).toBe(false)
-    expect(surface(wrapper).style.transform).toBe('')
+    expect(body(wrapper).style.getPropertyValue('scale')).toBe('')
+    expect(surface(wrapper).style.transform).not.toContain('scale(')
     expect(frames.size).toBe(0)
 
     pointer(window, 'pointerup', 180)
     preference.setReduced(false)
     await nextTick()
-    expect(surface(wrapper).style.transform).toBe('')
+    expect(body(wrapper).style.getPropertyValue('scale')).toBe('')
     await grab(wrapper)
   })
 
@@ -298,47 +324,52 @@ describe('txSlider suspended motion lifecycle', () => {
       const trajectory: string[] = []
       for (let index = 0; index < 5; index++) {
         await advanceFrames(1)
-        trajectory.push(surface(wrapper).style.transform)
+        trajectory.push(body(wrapper).style.getPropertyValue('scale'))
       }
-      expect(scale(surface(wrapper))![0]).toBeGreaterThan(1)
+      expect(bodyScale(body(wrapper))![0]).toBeGreaterThan(1)
       return trajectory
     }
 
     const initial = await gestureTrajectory(cached)
     for (let cycle = 0; cycle < 3; cycle++) {
       const parkedSurface = surface(cached)
+      const parkedBody = body(cached)
       const staleFrames = [...frames.values()]
       const staleResizes = queuedResizeDeliveries()
       present.value = false
       await nextTick()
-      expect(parkedSurface.style.transform).toBe('')
+      expect(parkedBody.style.getPropertyValue('scale')).toBe('')
+      expect(parkedSurface.style.transform).not.toContain('scale(')
       expect(frames.size).toBe(0)
 
-      const parkedLeft = parkedSurface.style.left
+      const parkedX = surfaceX(parkedSurface)
       changeWidth(400)
       staleResizes.forEach(deliver => deliver())
       staleFrames.forEach(callback => callback(performance.now()))
       pointer(window, 'pointermove', 180)
       pointer(window, 'pointerup', 180)
       await advanceFrames(3)
-      expect(parkedSurface.style.left).toBe(parkedLeft)
-      expect(parkedSurface.style.transform).toBe('')
+      expect(surfaceX(parkedSurface)).toBe(parkedX)
+      expect(parkedBody.style.getPropertyValue('scale')).toBe('')
       expect(frames.size).toBe(0)
 
       changeWidth(200)
       present.value = true
       await nextTick()
-      expect(surface(cached).style.transform).toBe('')
+      expect(body(cached).style.getPropertyValue('scale')).toBe('')
       expect(await gestureTrajectory(cached)).toEqual(initial)
     }
 
     const discardedSurface = surface(cached)
+    const discardedBody = body(cached)
     host.unmount()
     mounted.splice(mounted.indexOf(host), 1)
-    const discardedStyle = discardedSurface.getAttribute('style')
+    const discardedSurfaceStyle = discardedSurface.getAttribute('style')
+    const discardedBodyStyle = discardedBody.getAttribute('style')
     pointer(window, 'pointerup', 90)
     await advanceFrames(3)
-    expect(discardedSurface.getAttribute('style')).toBe(discardedStyle)
+    expect(discardedSurface.getAttribute('style')).toBe(discardedSurfaceStyle)
+    expect(discardedBody.getAttribute('style')).toBe(discardedBodyStyle)
     expect(frames.size).toBe(0)
 
     const replacement = slider()

@@ -119,13 +119,14 @@ function onBlur(e: FocusEvent) {
 <template>
   <div
     class="tx-tag-input"
-    :class="{ 'is-disabled': disabled }"
+    :class="{ 'has-tags': tags.length > 0, 'is-disabled': disabled }"
     @click="focusInput"
   >
     <div class="tx-tag-input__tags">
       <TxTag
         v-for="(tag, index) in tags"
         :key="index"
+        class="tx-tag-input__tag"
         :label="tag"
         size="sm"
         closable
@@ -149,13 +150,26 @@ function onBlur(e: FocusEvent) {
 
 <style scoped lang="scss">
 .tx-tag-input {
+  display: flex;
+  align-items: center;
   box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
   border: 0;
   border-radius: 12px;
-  padding: 7px 9px;
+  padding: 4px 12px;
   background: var(--tx-bg-color, #fff);
   box-shadow: inset 0 0 0 1px var(--tx-border-color, #dcdfe6);
   cursor: text;
+
+  &.has-tags {
+    padding: 4px;
+
+    .tx-tag-input__input {
+      padding: 0 8px 0 4px;
+    }
+  }
 
   &:hover:not(.is-disabled) {
     box-shadow: inset 0 0 0 1px var(--tx-color-primary-light-3, #79bbff);
@@ -166,6 +180,10 @@ function onBlur(e: FocusEvent) {
     box-shadow:
       inset 0 0 0 1px var(--tx-color-primary, #409eff),
       0 0 0 3px var(--tx-color-primary-light-7, #c6e2ff);
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
   }
 
   &.is-disabled {
@@ -184,20 +202,31 @@ function onBlur(e: FocusEvent) {
 
 .tx-tag-input__tags {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
   align-items: center;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tx-tag-input__tag {
+  // Concentric with the 12px container radius at 4px inset (12 - 4 = 8) and matched to TxSelect's 24px multi-tag height.
+  --tx-tag-height: 24px;
+  --tx-tag-radius: 8px;
 }
 
 .tx-tag-input__input {
-  flex: 1;
-  min-width: 120px;
+  box-sizing: border-box;
+  flex: 1 1 72px;
+  min-width: 48px;
+  height: 24px;
+  line-height: 24px;
   border: none;
   outline: none;
   background: transparent;
   font-size: 14px;
   color: var(--tx-text-color-primary, #303133);
-  padding: 4px 2px;
+  padding: 0;
 }
 
 .tx-tag-input__input::placeholder {

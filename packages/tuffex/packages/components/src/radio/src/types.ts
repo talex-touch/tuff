@@ -14,9 +14,9 @@ export interface TxRadioGroupProps {
   blur?: boolean
   /** 指示器动画到位后再触发 v-model 更新（仅 button 类型有效） */
   updateOnSettled?: boolean
-  /** 弹簧刚度，值越大速度越快（默认 110） */
+  /** 弹簧刚度，值越大速度越快（默认 110，glass / blur 指示器默认 360，无弹性默认 480） */
   stiffness?: number
-  /** 弹簧阻尼，值越小越Q弹（默认 12） */
+  /** 弹簧阻尼，值越小越Q弹（默认 12，glass / blur 指示器默认 30，无弹性默认临界阻尼） */
   damping?: number
   /** 模糊强度（默认 1） */
   blurAmount?: number
