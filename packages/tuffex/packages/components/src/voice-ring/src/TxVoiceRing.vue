@@ -5,7 +5,7 @@ import type { AnalyserLease } from './audio'
 import type { OrbGlow, OrbTint } from './engine/paint'
 import type { VoiceInput } from './engine/types'
 import type { VoiceRingBoundsTarget, VoiceRingProps } from './types'
-import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useReducedMotion } from '../../../../utils/use-reduced-motion'
 import { acquireAnalyser } from './audio'
 import { ACCENT_COLORS, EMOTION_COLORS, GlowFollower } from './emotion'
@@ -155,6 +155,7 @@ const follower = new VoiceFollower()
 const glower = new GlowFollower()
 const pointer = { x: 0, y: 0, over: false }
 
+let mounted = false
 let ownAnalyser: AnalyserNode | null = null
 let analyserLease: AnalyserLease | null = null
 
@@ -164,16 +165,18 @@ function releaseAnalyser(): void {
   analyserLease = null
 }
 
-watch(
-  () => props.stream,
-  (stream) => {
-    releaseAnalyser()
-    if (!stream || typeof window === 'undefined') return
-    analyserLease = acquireAnalyser(stream)
-    ownAnalyser = analyserLease?.analyser ?? null
-  },
-  { immediate: true },
-)
+function attachAnalyser(): void {
+  releaseAnalyser()
+  const stream = props.stream
+  if (!stream || typeof window === 'undefined') return
+  analyserLease = acquireAnalyser(stream)
+  ownAnalyser = analyserLease?.analyser ?? null
+}
+
+// The stream's analyser is held only while mounted and active; activating takes it again.
+watch(() => props.stream, () => {
+  if (mounted) attachAnalyser()
+})
 
 // Pointer listener for hoverBend (desktop fine pointers only, disabled under reduced motion).
 let cleanupPointer: (() => void) | null = null
@@ -182,7 +185,7 @@ function bindPointer(): void {
   cleanupPointer = null
   pointer.over = false
   const canvas = canvasRef.value
-  if (bendStrength.value <= 0 || reduced.value || !canvas || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+  if (!mounted || bendStrength.value <= 0 || reduced.value || !canvas || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
   if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return
 
   const onMove = (e: PointerEvent) => {
@@ -207,7 +210,6 @@ function bindPointer(): void {
 }
 
 let cleanupLoop: (() => void) | null = null
-let mounted = false
 
 function readLiveColors() {
   const sat = props.saturation
@@ -435,11 +437,13 @@ watch(
 
 watch(() => [bendStrength.value, reduced.value, props.size, padL.value, padR.value], bindPointer, { flush: 'post' })
 
-onMounted(() => {
+function setup(): void {
+  if (mounted) return
   mounted = true
+  attachAnalyser()
   bindPointer()
   startLoop()
-})
+}
 
 function teardown(): void {
   mounted = false
@@ -450,6 +454,9 @@ function teardown(): void {
   releaseAnalyser()
 }
 
+onMounted(setup)
+// Deactivating stops the loop and releases the analyser, so activating has to take them again.
+onActivated(setup)
 onDeactivated(teardown)
 onBeforeUnmount(teardown)
 

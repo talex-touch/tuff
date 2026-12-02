@@ -118,7 +118,7 @@ code: |
 
 ## Overview
 
-- Integrated with the shared `useMotionActivity` boundary so offscreen, hidden, KeepAlive-deactivated, or reduced-motion hosts halt the rAF loop while keeping a sharp static frame.
+- Integrated with the shared `useMotionActivity` boundary so offscreen, hidden, KeepAlive-deactivated, or reduced-motion hosts halt the rAF loop while keeping a sharp static frame; activating a KeepAlive host again resumes the loop, rebuilding the lattice first if its props or image changed in the meantime.
 - Uses a pre-baked 64-step colour LUT and DPR-snapped `fillRect` passes with zero per-frame allocations and no browser WebGL context cap across multi-card grids.
 - Deterministic hash seeding guarantees reproducible silhouettes for consistent visual regression testing.
 

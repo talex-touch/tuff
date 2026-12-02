@@ -115,7 +115,7 @@ code: |
 
 ## 概述
 
-- `IntersectionObserver` 与 `visibilitychange` 联合门禁在离屏或切后台时自动停止 60fps 渲染循环。
+- `IntersectionObserver` 与 `visibilitychange` 联合门禁在离屏或切后台时自动停止 60fps 渲染循环；KeepAlive 停用时同样停帧，并释放从 `stream` 取得的分析器，重新激活后两者都会恢复。
 - 启用 `direction` 时画布自动左右扩充并配负外边距，保证光环倾斜光晕不被裁切且不改变自身占位尺寸。
 - 遵循 `prefers-reduced-motion: reduce`：无音频源时渲染单帧静止态，有音频源时仅保留非晃动的平滑电平表达。
 

@@ -1,5 +1,15 @@
 # TouchX UI 更新日志
 
+## [Unreleased]
+
+### 📦 组件变动 (Components)
+
+- **更新组件**: `pixel-field`, `voice-ring`
+
+### 🐛 组件修复
+
+- **KeepAlive 重新激活后停住不动（`TxPixelField` / `TxVoiceRing`）**：停用时停掉的绘制循环、观察器与指针监听，在重新激活时都会恢复。`TxPixelField` 若在停用期间 props 或图片有变化，会先重建点阵再播放；`TxVoiceRing` 会重新取得停用时释放的 `stream` 分析器。
+
 ## [0.9.11] - 2026-12-01
 
 ### 📦 组件变动 (Components)

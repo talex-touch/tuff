@@ -118,7 +118,7 @@ code: |
 
 ## 概述
 
-- 接入共享 `useMotionActivity` 门禁：元素滚出视口、标签页隐藏、KeepAlive 停用或系统开启 `prefers-reduced-motion: reduce` 时自动停帧并保留清晰静止点阵。
+- 接入共享 `useMotionActivity` 门禁：元素滚出视口、标签页隐藏、KeepAlive 停用或系统开启 `prefers-reduced-motion: reduce` 时自动停帧并保留清晰静止点阵；KeepAlive 重新激活后接着播放，期间 props 或图片有变化会先重建点阵。
 - 渲染层采用 64 阶预烘焙色表与 DPR 像素对齐绘制，多张卡片同屏无 WebGL 上下文数量上限，且每帧零临时对象分配。
 - 粒子排布由确定性哈希生成，相同尺寸与参数每次渲染轮廓一致，便于测试与视觉回归比对。
 

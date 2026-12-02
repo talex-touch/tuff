@@ -302,7 +302,7 @@ Initial standalone package baseline.
 
 ## Component Since Index
 
-Introduction versions and installation barrels for all 192 component modules. Documentation suites are listed in the [component hub](/en).
+Introduction versions and installation barrels for all 200 component modules. Documentation suites are listed in the [component hub](/en).
 
 | Component | Installation barrel | Since |
 |---|---|---|
@@ -371,10 +371,10 @@ Introduction versions and installation barrels for all 192 component modules. Do
 | [`flex`](/en/flex) | base | 0.3.4 |
 | [`flip-book`](/en/flip-book) | pro | 0.7.0 |
 | [`flip-overlay`](/en/flip-overlay) | pro | 0.3.4 |
-| [`fold-page`](/en/fold-page) | pro | 0.9.5 |
 | [`floating`](/en/floating) | pro | 0.3.4 |
 | [`flow-light`](/en/flow-light) | pro | 0.8.0 |
 | [`flowchart`](/en/flowchart) | ai | 0.6.0 |
+| [`fold-page`](/en/fold-page) | pro | 0.9.5 |
 | [`form`](/en/form) | base | 0.3.4 |
 | [`fusion`](/en/fusion) | pro | 0.3.4 |
 | [`fusion-surface`](/en/fusion-surface) | pro | 0.6.0 |
@@ -422,7 +422,6 @@ Introduction versions and installation barrels for all 192 component modules. Do
 | [`motion-loader`](/en/motion-loader) | pro | 0.7.0 |
 | [`motion-metric`](/en/motion-metric) | pro | 0.7.0 |
 | [`motion-text`](/en/motion-text) | pro | 0.7.0 |
-| [`motion-toggle`](/en/motion-button) | pro | 0.7.0 |
 | [`motion-transition`](/en/motion-transition) | pro | 0.7.0 |
 | [`nav-bar`](/en/nav-bar) | base | 0.3.4 |
 | [`neon-text`](/en/neon-text) | pro | 0.9.10 |

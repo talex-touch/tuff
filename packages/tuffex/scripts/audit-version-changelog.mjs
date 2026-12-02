@@ -5,7 +5,8 @@
  * 1. Adds a dedicated version chapter in CHANGELOG.md and lifecycle metadata.
  * 2. Explicitly specifies which components were added or updated in that release.
  * 3. Enforces that every exported component has a valid `since: X.Y.Z` version (<= current package version).
- * 4. Ensures the user-facing changelog page on Nexus (changelog.{zh,en}.mdc) stays in lockstep.
+ * 4. Ensures the TuffEx docs site (apps/tuffex-docs) stays in lockstep: each component page's `since`
+ *    and the user-facing changelog page (changelog.{zh,en}.mdc).
  *
  * Supports `--self-test` to guard against drift and verify rejection of invalid states.
  */
@@ -142,18 +143,18 @@ export function auditVersionChangelog({
     }
   }
 
-  // 6. User-facing Nexus changelog synchronization (the new place for users to know!)
+  // 6. The docs site's user-facing changelog page
   if (nexusZhChangelogText !== undefined) {
     if (!nexusZhChangelogText.includes(currentVersion)) {
       problems.push(
-        `Nexus Chinese changelog (changelog.zh.mdc) is missing current version [${currentVersion}] chapter.`
+        `Docs Chinese changelog (changelog.zh.mdc) is missing current version [${currentVersion}] chapter.`
       )
     }
   }
   if (nexusEnChangelogText !== undefined) {
     if (!nexusEnChangelogText.includes(currentVersion)) {
       problems.push(
-        `Nexus English changelog (changelog.en.mdc) is missing current version [${currentVersion}] chapter.`
+        `Docs English changelog (changelog.en.mdc) is missing current version [${currentVersion}] chapter.`
       )
     }
   }
@@ -300,37 +301,35 @@ const lifecycleData = JSON.parse(readFileSync(lifecyclePath, 'utf8'))
 const changelogPath = resolve(root, 'CHANGELOG.md')
 const changelogText = existsSync(changelogPath) ? readFileSync(changelogPath, 'utf8') : ''
 
-// Optional doc check if nexus exists
-const nexusComponentsDir = resolve(repoRoot, 'apps/nexus/content/docs/dev/components')
+// The docs site holds the component pages and the changelog page. Missing, they would skip these
+// checks without a word, so their absence is an error.
+const docsComponentsDir = resolve(repoRoot, 'apps/tuffex-docs/content/docs/components')
+const zhChangelogPath = resolve(docsComponentsDir, 'changelog.zh.mdc')
+const enChangelogPath = resolve(docsComponentsDir, 'changelog.en.mdc')
+for (const required of [docsComponentsDir, zhChangelogPath, enChangelogPath]) {
+  if (!existsSync(required)) {
+    console.error(`Error: ${required} does not exist, so the docs since and changelog checks cannot run.`)
+    process.exit(1)
+  }
+}
+const docsZhChangelogText = readFileSync(zhChangelogPath, 'utf8')
+const docsEnChangelogText = readFileSync(enChangelogPath, 'utf8')
+
 const docFrontmatters = {}
-let nexusZhChangelogText = ''
-let nexusEnChangelogText = ''
-
-if (existsSync(nexusComponentsDir)) {
-  const zhChangelogPath = resolve(nexusComponentsDir, 'changelog.zh.mdc')
-  const enChangelogPath = resolve(nexusComponentsDir, 'changelog.en.mdc')
-  if (existsSync(zhChangelogPath)) {
-    nexusZhChangelogText = readFileSync(zhChangelogPath, 'utf8')
+for (const slug of exportedSlugs) {
+  const zhDoc = resolve(docsComponentsDir, `${slug}.zh.mdc`)
+  const enDoc = resolve(docsComponentsDir, `${slug}.en.mdc`)
+  let zhSince
+  let enSince
+  if (existsSync(zhDoc)) {
+    const match = readFileSync(zhDoc, 'utf8').match(/^since:\s*(.+)$/m)
+    if (match) zhSince = match[1].trim()
   }
-  if (existsSync(enChangelogPath)) {
-    nexusEnChangelogText = readFileSync(enChangelogPath, 'utf8')
+  if (existsSync(enDoc)) {
+    const match = readFileSync(enDoc, 'utf8').match(/^since:\s*(.+)$/m)
+    if (match) enSince = match[1].trim()
   }
-
-  for (const slug of exportedSlugs) {
-    const zhDoc = resolve(nexusComponentsDir, `${slug}.zh.mdc`)
-    const enDoc = resolve(nexusComponentsDir, `${slug}.en.mdc`)
-    let zhSince
-    let enSince
-    if (existsSync(zhDoc)) {
-      const match = readFileSync(zhDoc, 'utf8').match(/^since:\s*(.+)$/m)
-      if (match) zhSince = match[1].trim()
-    }
-    if (existsSync(enDoc)) {
-      const match = readFileSync(enDoc, 'utf8').match(/^since:\s*(.+)$/m)
-      if (match) enSince = match[1].trim()
-    }
-    docFrontmatters[slug] = { zhSince, enSince }
-  }
+  docFrontmatters[slug] = { zhSince, enSince }
 }
 
 const problems = auditVersionChangelog({
@@ -338,9 +337,9 @@ const problems = auditVersionChangelog({
   exportedSlugs,
   lifecycleData,
   changelogText,
-  nexusZhChangelogText: nexusZhChangelogText || undefined,
-  nexusEnChangelogText: nexusEnChangelogText || undefined,
-  docFrontmatters: Object.keys(docFrontmatters).length ? docFrontmatters : undefined,
+  nexusZhChangelogText: docsZhChangelogText,
+  nexusEnChangelogText: docsEnChangelogText,
+  docFrontmatters,
 })
 
 if (problems.length) {

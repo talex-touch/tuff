@@ -6,7 +6,7 @@ status: beta
 since: 0.9.11
 tags: [motion, canvas, data, mosaic, heatmap]
 syncStatus: reviewed
-verified: false
+verified: true
 ---
 
 ## Usage

@@ -302,7 +302,7 @@ TuffEx 独立包初始基线。
 
 ## 全组件引入版本索引
 
-全部 192 个组件模块的引入版本与安装 barrel；文档套件分类见[组件中心页](/zh)。
+全部 200 个组件模块的引入版本与安装 barrel；文档套件分类见[组件中心页](/zh)。
 
 | 组件 | 安装 barrel | 引入版本 |
 |---|---|---|
@@ -371,10 +371,10 @@ TuffEx 独立包初始基线。
 | [`flex`](/zh/flex) | base | 0.3.4 |
 | [`flip-book`](/zh/flip-book) | pro | 0.7.0 |
 | [`flip-overlay`](/zh/flip-overlay) | pro | 0.3.4 |
-| [`fold-page`](/zh/fold-page) | pro | 0.9.5 |
 | [`floating`](/zh/floating) | pro | 0.3.4 |
 | [`flow-light`](/zh/flow-light) | pro | 0.8.0 |
 | [`flowchart`](/zh/flowchart) | ai | 0.6.0 |
+| [`fold-page`](/zh/fold-page) | pro | 0.9.5 |
 | [`form`](/zh/form) | base | 0.3.4 |
 | [`fusion`](/zh/fusion) | pro | 0.3.4 |
 | [`fusion-surface`](/zh/fusion-surface) | pro | 0.6.0 |
@@ -422,7 +422,6 @@ TuffEx 独立包初始基线。
 | [`motion-loader`](/zh/motion-loader) | pro | 0.7.0 |
 | [`motion-metric`](/zh/motion-metric) | pro | 0.7.0 |
 | [`motion-text`](/zh/motion-text) | pro | 0.7.0 |
-| [`motion-toggle`](/zh/motion-button) | pro | 0.7.0 |
 | [`motion-transition`](/zh/motion-transition) | pro | 0.7.0 |
 | [`nav-bar`](/zh/nav-bar) | base | 0.3.4 |
 | [`neon-text`](/zh/neon-text) | pro | 0.9.10 |
