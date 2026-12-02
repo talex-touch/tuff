@@ -69,14 +69,15 @@ vi.mock('@talex-touch/tuffex/popover', () => ({
   }
 }))
 
-import HomeSideBrowserPane, {
+import type { BrowserPageCapturePayload } from './browser-page-capture'
+import {
   BROWSER_CAPTURE_MAX_BYTES,
   buildBrowserPageCapturePayload,
   isCapturableBrowserUrl,
   stripUnsafeHtmlFallback,
-  stripUnsafeHtmlToText,
-  type BrowserPageCapturePayload
-} from './HomeSideBrowserPane.vue'
+  stripUnsafeHtmlToText
+} from './browser-page-capture'
+import HomeSideBrowserPane from './HomeSideBrowserPane.vue'
 
 function makeRect(left: number, top: number, width: number, height: number): DOMRect {
   return {
