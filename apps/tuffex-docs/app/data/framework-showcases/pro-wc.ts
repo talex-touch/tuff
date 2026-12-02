@@ -201,6 +201,13 @@ features:
 </tx-corner-overlay>`,
     },
   },
+  'crystalized-ball': {
+    tag: 'tx-crystalized-ball',
+    markup: {
+      en: `<tx-crystalized-ball preset="plasma" motion="rise" style="display: block; height: 240px; border-radius: 14px"></tx-crystalized-ball>`,
+      zh: `<tx-crystalized-ball preset="plasma" motion="rise" style="display: block; height: 240px; border-radius: 14px"></tx-crystalized-ball>`,
+    },
+  },
   'data-mosaic': {
     tag: 'tx-data-mosaic',
     markup: {
@@ -208,6 +215,19 @@ features:
   aria-label="A turning globe made of numbered tiles" style="display: block; width: 320px"></tx-data-mosaic>`,
       zh: `<tx-data-mosaic source="globe" cell="16" accents="3" radius="16" aspect-ratio="4 / 3"
   aria-label="数字方格组成的旋转地球" style="display: block; width: 320px"></tx-data-mosaic>`,
+    },
+  },
+  'deployment-deck': {
+    tag: 'tx-deployment-deck',
+    markup: {
+      en: `<tx-deployment-deck active-index="1" stages='[
+  {"id":"build","title":"Build bundle","status":"success","duration":4.2},
+  {"id":"edge","title":"Deploying to edge","status":"running","progress":0.92,"log":"EDGE 92%"}
+]'></tx-deployment-deck>`,
+      zh: `<tx-deployment-deck active-index="1" stages='[
+  {"id":"build","title":"构建产物","status":"success","duration":4.2},
+  {"id":"edge","title":"边缘节点部署","status":"running","progress":0.92,"log":"EDGE 92%"}
+]'></tx-deployment-deck>`,
     },
   },
   'device-mockup': {
@@ -501,6 +521,17 @@ features:
       zh: `<tx-glow-text mode="text-clip" angle="18" band-size="30" duration-ms="1400" color="rgba(99, 102, 241, 0.9)">扫光掠过文字</tx-glow-text>`,
     },
   },
+  'gradient-ascii': {
+    tag: 'tx-gradient-ascii',
+    markup: {
+      en: `<tx-gradient-ascii preset="atmosphere" shape="horizon" style="display: block; height: 220px; border-radius: 14px">
+  <div style="padding: 16px; color: #fff; font-weight: 600">Hover to scramble · Click for ripples</div>
+</tx-gradient-ascii>`,
+      zh: `<tx-gradient-ascii preset="atmosphere" shape="horizon" style="display: block; height: 220px; border-radius: 14px">
+  <div style="padding: 16px; color: #fff; font-weight: 600">悬停扰动字符 · 点击释放波纹</div>
+</tx-gradient-ascii>`,
+    },
+  },
   'gradient-border': {
     tag: 'tx-gradient-border',
     markup: {
@@ -714,6 +745,13 @@ This release rewrites the CoreBox search pipeline: ==cold start is 38% faster==.
 ></tx-metric-card>`,
     },
   },
+  'micro-slats': {
+    tag: 'tx-micro-slats',
+    markup: {
+      en: `<tx-micro-slats preset="swell" color="#a855f7" style="display: block; height: 220px; border-radius: 14px"></tx-micro-slats>`,
+      zh: `<tx-micro-slats preset="swell" color="#a855f7" style="display: block; height: 220px; border-radius: 14px"></tx-micro-slats>`,
+    },
+  },
   morph: {
     tag: 'tx-morph',
     markup: {
@@ -892,6 +930,13 @@ This release rewrites the CoreBox search pipeline: ==cold start is 38% faster==.
 <tx-outline-border variant="border" border-width="2" border-color="var(--tx-border-color)" padding="2" shape="rect" border-radius="12">
   <div style="display: grid; width: 44px; height: 44px; place-items: center; border-radius: 10px; background: linear-gradient(135deg, #0f172a, #475569); color: #fff; font-size: 13px; font-weight: 700">UI</div>
 </tx-outline-border>`,
+    },
+  },
+  'paper-crumple': {
+    tag: 'tx-paper-crumple',
+    markup: {
+      en: `<tx-paper-crumple release-mode="creased" width="260" height="190" style="display: block; height: 260px"></tx-paper-crumple>`,
+      zh: `<tx-paper-crumple release-mode="creased" width="260" height="190" style="display: block; height: 260px"></tx-paper-crumple>`,
     },
   },
   'physics-motion': {

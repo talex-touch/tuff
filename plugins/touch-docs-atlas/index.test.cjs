@@ -111,8 +111,10 @@ test('empty query shows offline atlas overview across all reference modules', as
   const ok = await h.mod.onFeatureTriggered('docs-atlas', { text: 'atlas' })
   assert.equal(ok, true)
   assert.equal(h.clearedCount, 1)
-  assert.equal(h.pushed[0].id, 'docs-atlas-guide')
-  assert.ok(h.pushed.length >= 6)
+  assert.equal(h.pushed.some(i => i.id === 'docs-atlas-guide'), false)
+  assert.equal(h.pushed[0].section.id, 'atlas-overview')
+  assert.ok(h.pushed.length >= 5)
+  assert.ok(h.pushed.every(i => i.actions.length > 0))
 })
 
 test('HTTP status code lookup covers 1xx-5xx codes, class filters, and keywords', async () => {
@@ -356,4 +358,39 @@ test('trigger generation guard and onDestroy suppress stale async publishes', as
 
   assert.equal(h.pushedBatches.length, 0)
   assert.deepEqual(Object.keys(h.mod).sort(), ['onDestroy', 'onFeatureTriggered', 'onItemAction'])
+})
+
+test('attaches rich render.detail and native section headers across HTTP, chmod, CIDR, and cheatsheets', async () => {
+  const h = createHarness()
+
+  // HTTP status detail
+  await h.mod.onFeatureTriggered('docs-atlas', 'http 429')
+  const httpItem = h.pushed[0]
+  assert.equal(httpItem.section.id, 'docs-http-4xx')
+  assert.deepEqual(httpItem.render.section, httpItem.section)
+  assert.match(httpItem.render.detail.markdown, /429 Too Many Requests/)
+  assert.equal(httpItem.render.detail.code.language, 'http')
+
+  // chmod octal+symbolic Markdown table detail
+  await h.mod.onFeatureTriggered('docs-atlas', 'chmod 755')
+  const chmodItem = h.pushed[0]
+  assert.equal(chmodItem.section.id, 'docs-chmod')
+  assert.match(chmodItem.render.detail.markdown, /\| Role \| Symbolic \| Octal \| Binary \|/)
+  assert.match(chmodItem.render.detail.markdown, /rwx/)
+  assert.ok(chmodItem.render.detail.metadata.some(m => m.label === 'Symbolic' && m.value === 'rwxr-xr-x' && m.copyable === true))
+
+  // CIDR binary breakdown detail
+  await h.mod.onFeatureTriggered('docs-atlas', 'cidr 192.168.1.42/24')
+  const cidrItem = h.pushed[0]
+  assert.equal(cidrItem.section.id, 'docs-cidr')
+  assert.match(cidrItem.render.detail.markdown, /Binary Alignment/)
+  assert.equal(cidrItem.render.detail.code.language, 'json')
+  assert.ok(cidrItem.render.detail.metadata.some(m => m.label === 'IP Binary'))
+
+  // Cheatsheet Markdown & code detail
+  await h.mod.onFeatureTriggered('docs-atlas', 'cheat git rebase')
+  const cheatItem = h.pushed[0]
+  assert.equal(cheatItem.section.id, 'docs-cheat-git')
+  assert.ok(cheatItem.render.detail.markdown)
+  assert.equal(cheatItem.render.detail.code.language, 'bash')
 })

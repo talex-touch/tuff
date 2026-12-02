@@ -131,7 +131,7 @@ export function registerTfileProtocolForSession(
   targetSession: Electron.Session,
   additionalAllowedRoots: string[] = []
 ): () => void {
-  const allowedRoots = [
+  const resolveAllowedRoots = (): string[] => [
     ...getAllowedLocalFileRoots(),
     ...getAdditionalAllowedLocalFileRoots(),
     ...additionalAllowedRoots
@@ -164,6 +164,10 @@ export function registerTfileProtocolForSession(
     let targetPath = normalizedPath
     let rootAuthorized = false
     if (normalizedPath && !hasTfilePreviewGrant(request.url)) {
+      // Re-resolve allowed roots per request so plugins installed live after startup (e.g. via
+      // NPM Store) immediately have their `assets/` and `public/` directories servable without
+      // requiring an app restart.
+      const allowedRoots = resolveAllowedRoots()
       if (isAllowedLocalFilePath(normalizedPath, allowedRoots)) {
         const canonical =
           typeof resolveCanonicalLocalFilePath === 'function'

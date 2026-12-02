@@ -93,6 +93,7 @@ const composing = ref(false)
 const item = shallowRef<TuffItem | null>(null)
 const request = shallowRef<MetaShowRequest | null>(null)
 const openWithActions = shallowRef<MetaAction[]>([])
+const pendingActionConfirm = shallowRef<MetaActionRow | null>(null)
 let openWithRequestVersion = 0
 const executingActionId = ref<string | null>(null)
 /** The card's pages, the one on screen last. Every open starts over with one. */
@@ -215,7 +216,9 @@ const actionsPanelHeight = computed(() => estimateMetaActionPanelHeight(model.va
 
 /** The height the page on screen asks main for, as `desiredPanelHeight` is measured. */
 const currentPageHeight = computed(() => {
-  if (page.value === 'flow-confirm') return flow.confirmPanelHeight
+  if (page.value === 'flow-confirm') {
+    return pendingActionConfirm.value ? 188 : flow.confirmPanelHeight
+  }
   if (page.value === 'flow') {
     return flow.loading
       ? Math.max(flow.listPanelHeight, flowEntryHeight.value)
@@ -294,6 +297,7 @@ function popPage(): void {
   direction.value = 'back'
   pageStack.value = pageStack.value.slice(0, -1)
   // A consent check or a load still running belongs to the page that is going.
+  if (leaving === 'flow-confirm') pendingActionConfirm.value = null
   if (leaving === 'flow') flow.cancel()
   void nextTick(() => {
     focusCurrentPage()
@@ -348,6 +352,7 @@ function resetPages(): void {
   flowEntryHeight.value = 0
   openWithRequestVersion += 1
   openWithActions.value = []
+  pendingActionConfirm.value = null
   flow.reset()
 }
 
@@ -589,6 +594,7 @@ function handleConfirmKey(event: KeyboardEvent): void {
     // Run explicitly: the default is prevented, and a button that has focus is the one meant.
     const focused = confirmRef.value?.buttons().find((button) => button === document.activeElement)
     if (focused) focused.click()
+    else if (pendingActionConfirm.value) confirmPendingAction()
     else void grantConsent(flow.primaryMode)
   }
 }
@@ -618,18 +624,7 @@ function denyConsent(): void {
   popPage()
 }
 
-function handleActionExecute(row: MetaActionRow): void {
-  if (executingActionId.value || row.disabled) {
-    return
-  }
-
-  // 流转 is a page of this card, not an action: the targets push in, and a target picked there
-  // sends the transfer (`executeFlowTransfer`).
-  if (row.id === COREBOX_FLOW_TRANSFER_ACTION_ID) {
-    enterFlowPage()
-    return
-  }
-
+function dispatchActionExecute(row: MetaActionRow): void {
   executingActionId.value = row.id
   visible.value = false
   const payload: MetaActionExecuteRequest & { item?: TuffItem } = {
@@ -645,6 +640,40 @@ function handleActionExecute(row: MetaActionRow): void {
   searchQuery.value = ''
   activeIndex.value = 0
   executingActionId.value = null
+}
+
+function confirmPendingAction(): void {
+  const row = pendingActionConfirm.value
+  if (!row || closeRequested) return
+  pendingActionConfirm.value = null
+  dispatchActionExecute(row)
+}
+
+function cancelPendingAction(): void {
+  pendingActionConfirm.value = null
+  popPage()
+}
+
+function handleActionExecute(row: MetaActionRow): void {
+  if (executingActionId.value || row.disabled) {
+    return
+  }
+
+  // 流转 is a page of this card, not an action: the targets push in, and a target picked there
+  // sends the transfer (`executeFlowTransfer`).
+  if (row.id === COREBOX_FLOW_TRANSFER_ACTION_ID) {
+    enterFlowPage()
+    return
+  }
+
+  if (row.confirm) {
+    pendingActionConfirm.value = row
+    composing.value = false
+    pushPage('flow-confirm')
+    return
+  }
+
+  dispatchActionExecute(row)
 }
 
 /**
@@ -751,7 +780,7 @@ onBeforeUnmount(() => {
         @back="handleBack"
       >
         <template v-if="page !== 'actions' && itemTitle" #header-meta>
-          {{ t('flow.selectTarget') }}
+          {{ pendingActionConfirm ? t('corebox.actions.confirmAction') : t('flow.selectTarget') }}
         </template>
 
         <div v-if="page === 'actions'" key="actions" class="MetaPanel-Page">
@@ -885,6 +914,26 @@ onBeforeUnmount(() => {
 
         <div v-else key="flow-confirm" class="MetaPanel-Page">
           <MetaFlowConfirm
+            v-if="pendingActionConfirm?.confirm"
+            ref="confirmRef"
+            :title="pendingActionConfirm.confirm.title"
+            :description="pendingActionConfirm.confirm.message || ''"
+            :deny-label="t('common.cancel')"
+            once-label=""
+            :show-once="false"
+            :primary-label="pendingActionConfirm.confirm.confirmLabel || t('common.confirm')"
+            :loading="false"
+            :danger="
+              pendingActionConfirm.confirm.destructive === true ||
+              pendingActionConfirm.confirm.danger === true ||
+              pendingActionConfirm.danger
+            "
+            @deny="cancelPendingAction"
+            @once="confirmPendingAction"
+            @primary="confirmPendingAction"
+          />
+          <MetaFlowConfirm
+            v-else
             ref="confirmRef"
             :title="flow.confirmTitle"
             :description="flow.confirmDescription"

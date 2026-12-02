@@ -1,0 +1,91 @@
+---
+title: "PaperCrumple"
+description: "Tactile 3D faceted paper crumple micro-interaction with drag tilt, directional Lambert shading, optional image texturing, and keyboard support."
+category: MotionInteraction
+status: beta
+since: 0.9.12
+tags: [paper, crumple, fold, 3d, tactile, drag, micro-interaction, canvas]
+syncStatus: reviewed
+verified: true
+---
+
+## Usage
+
+### Hold, Drag & Release Modes
+Press and hold (or press `Space`/`Enter` while focused) to crumple the sheet in 3D, drag to tilt it, and choose how it behaves on release (`restore`, `creased`, or `crumpled`).
+:::TuffDemoWrapper{demo="PaperCrumpleDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxPaperCrumple release-mode="creased" :width="280" :height="210" style="height: 300px" />
+  </template>
+---
+:::
+
+### Best Practices
+
+- Use `release-mode="creased"` for playful discard or draft states where residual fold memory adds realism.
+- Pass an image URL via `src` (with CORS enabled if cross-origin) to fold posters, tickets, or receipts with affine-mapped triangle faces.
+- Expose a clear button or mention `Esc` when using `release-mode="crumpled"` so users can flatten the paper again via `reset()`.
+
+## API Reference
+
+### Props
+
+| Prop | Type | Default | Description |
+|------|------|---------|-------------|
+| `src` | `string` | `undefined` | Optional image URL affine-mapped across the folded paper facets. |
+| `alt` | `string` | `'Interactive crumple paper sheet'` | Accessible `aria-label` describing the paper sheet. |
+| `releaseMode` | `'restore' \| 'creased' \| 'crumpled'` | `'restore'` | Behavior on pointer/key release: flatten back, keep residual creases, or stay crumpled. |
+| `crumpleAmount` | `number` | `0.85` | Target crumple intensity while held (0–1). |
+| `holdDuration` | `number` | `0.55` | Duration in seconds to crumple while holding. |
+| `releaseDuration` | `number` | `0.42` | Duration in seconds to relax on release. |
+| `creaseStrength` | `number` | `0.22` | Residual crease level kept when `releaseMode="creased"` (0–0.6). |
+| `foldDensity` | `number` | `6` | Mesh subdivision density controlling facet count (3–12). |
+| `foldSharpness` | `number` | `0.62` | Sharpness of faceted ridge creases (0–1). |
+| `wrinkleDepth` | `number` | `0.65` | 3D depth displacement amplitude of wrinkles (0–1.2). |
+| `paperGrain` | `number` | `0.08` | Subtle surface paper fiber variation (0–0.3). |
+| `roughness` | `number` | `0.9` | Matte surface roughness controlling specular softness (0.3–1). |
+| `paperBack` | `string` | `'#f4f0e8'` | Hex color of the paper sheet and underside tone. |
+| `lightStrength` | `number` | `1.75` | Directional light intensity for facet shading (0.4–2.6). |
+| `lightAngle` | `number` | `-35` | Directional light azimuth angle in degrees. |
+| `shadows` | `boolean` | `true` | Renders a soft ground shadow beneath the sheet. |
+| `shadowOpacity` | `number` | `0.18` | Opacity of the ground drop shadow (0–0.5). |
+| `draggable` | `boolean` | `true` | Allows dragging and tilting the sheet while holding. |
+| `dragTilt` | `number` | `10` | Maximum 3D tilt angle in degrees during drag. |
+| `dropRadius` | `number` | `140` | Maximum drag radius from center in CSS pixels. |
+| `returnToCenter` | `boolean` | `true` | Springs the sheet back to center after release. |
+| `imageFit` | `'contain' \| 'cover'` | `'contain'` | How the `src` image maps onto the paper aspect ratio. |
+| `width` | `number` | `320` | Paper sheet width in CSS pixels. |
+| `height` | `number` | `260` | Paper sheet height in CSS pixels. |
+| `rotation` | `number` | `0` | Resting rotation angle in degrees. |
+| `foldSeed` | `number` | `7` | Deterministic seed generating the crease ridge layout. |
+| `disabled` | `boolean` | `false` | Disables pointer and keyboard interaction. |
+
+### Events
+
+| Event | Payload | Description |
+|-------|---------|-------------|
+| `crumple-start` | - | Fired when a pointer press or `Space`/`Enter` hold begins crumpling. |
+| `crumple-end` | `(amount: number)` | Fired when crumple or relax animation settles at the target amount. |
+| `release` | `(amount: number)` | Fired immediately on release with the target resting crumple level. |
+
+### Expose
+
+| Method / Property | Signature | Description |
+|-------------------|-----------|-------------|
+| `crumple` | `(amount?: number) => void` | Programmatically animates the sheet to the given crumple level. |
+| `reset` | `() => void` | Flattens the sheet and returns position and tilt to zero. |
+| `crumpleLevel` | `Ref<number>` | Reactive current crumple progress (0–1). |
+
+## Overview
+
+- Supports full keyboard interaction (`Space` / `Enter` hold to crumple, `Escape` to flatten) and `prefers-reduced-motion: reduce` instant state transitions.
+- Only runs `requestAnimationFrame` while actively animating; settles cleanly to zero CPU when idle.
+
+## Technologies
+
+- Deterministic triangulated fold mesh on Canvas 2D with Voronoi-like crease ridges, painter's-algorithm depth sorting, directional Lambert shading, and per-triangle affine image mapping.
+- Source: `packages/tuffex/packages/components/src/paper-crumple/`.
+
+<TuffDocSourceLink />

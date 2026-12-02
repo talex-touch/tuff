@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import type { ITuffIcon, TuffItem, TuffRender } from '@talex-touch/utils'
+import type {
+  TuffDeclarativeAspectRatio,
+  TuffDeclarativeImageFit
+} from '@talex-touch/utils/core-box'
+import { sanitizePluginSvg, validateSwatchColor } from '@talex-touch/utils/core-box'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DefaultIcon from '~/assets/svg/EmptyAppPlaceholder.svg'
@@ -22,6 +27,11 @@ interface Props {
   quickKey?: string
   /** Icon only: the title and badge recede (shrink and fade) and the key hint moves under the icon. */
   compact?: boolean
+
+  /** Declarative plugin visual grid mode (swatch tiles, SVG tiles, aspectRatio). */
+  declarative?: boolean
+  aspectRatio?: TuffDeclarativeAspectRatio
+  fit?: TuffDeclarativeImageFit
 }
 
 const props = defineProps<Props>()
@@ -34,6 +44,58 @@ const iconStyle = computed(() => ({
 
 const isPinned = computed(() => props.item.meta?.pinned?.isPinned)
 const title = computed(() => resolveI18nText(props.render.basic?.title || '', t))
+const subtitle = computed(() =>
+  resolveI18nText(props.render.basic?.accessory || props.render.basic?.subtitle || '', t)
+)
+
+const declarativeSwatch = computed(() => {
+  if (displayIcon.value.type !== 'swatch') return null
+  const primary = validateSwatchColor(displayIcon.value.value)
+  if (!primary.ok) return null
+  const secondaryResult = displayIcon.value.secondary
+    ? validateSwatchColor(displayIcon.value.secondary)
+    : null
+  const secondary = secondaryResult?.ok ? secondaryResult.color : null
+  const shape = displayIcon.value.shape ?? (secondary ? 'split' : 'rounded')
+  return { primary: primary.color, secondary, shape }
+})
+
+const declarativeSwatchStyle = computed((): Record<string, string> => {
+  const swatch = declarativeSwatch.value
+  if (!swatch) return {}
+  if (swatch.secondary && swatch.shape === 'split') {
+    return {
+      background: `linear-gradient(135deg, ${swatch.primary} 0 50%, ${swatch.secondary} 50% 100%)`
+    }
+  }
+  return { backgroundColor: swatch.primary }
+})
+
+const declarativeSvgDataUri = computed(() => {
+  if (displayIcon.value.type !== 'svg') return null
+  const result = sanitizePluginSvg(displayIcon.value.value)
+  return result.ok ? result.dataUri : null
+})
+
+const stageAspectRatio = computed(() => {
+  switch (props.aspectRatio) {
+    case '4:3':
+      return '4 / 3'
+    case '16:9':
+      return '16 / 9'
+    default:
+      return '1 / 1'
+  }
+})
+
+const stageImageFit = computed(() => (props.fit === 'cover' ? 'cover' : 'contain'))
+
+const useDeclarativeStage = computed(
+  () =>
+    props.declarative === true ||
+    Boolean(declarativeSwatch.value) ||
+    Boolean(declarativeSvgDataUri.value)
+)
 const shouldRenderIconColorful = computed(() =>
   shouldRenderCoreBoxIconColorful(props.render.basic?.icon)
 )
@@ -82,11 +144,51 @@ const badgeText = computed(() => {
   <div
     class="BoxGridItem fake-background"
     :data-corebox-item-id="item.id"
-    :class="{ 'is-active': active, 'is-pinned': isPinned, 'is-compact': compact }"
+    :class="{
+      'is-active': active,
+      'is-pinned': isPinned,
+      'is-compact': compact,
+      'is-declarative': useDeclarativeStage
+    }"
   >
     <!-- Counter-scaled by the FLIP morph, so the content keeps its size while the box changes. -->
     <div class="BoxGridItem-Inner" data-flip-inner>
-      <div class="BoxGridItem-Icon">
+      <div
+        v-if="useDeclarativeStage"
+        class="BoxGridItem-Stage"
+        :class="{
+          'is-swatch': Boolean(declarativeSwatch),
+          'is-circle': declarativeSwatch?.shape === 'circle'
+        }"
+        :style="{ aspectRatio: stageAspectRatio }"
+        data-testid="grid-item-stage"
+      >
+        <span
+          v-if="declarativeSwatch"
+          class="BoxGridItem-StageSwatch"
+          :class="`is-${declarativeSwatch.shape}`"
+          :style="declarativeSwatchStyle"
+          data-testid="grid-item-swatch"
+        />
+        <img
+          v-else-if="declarativeSvgDataUri"
+          class="BoxGridItem-StageSvg"
+          :src="declarativeSvgDataUri"
+          :alt="title"
+          :style="{ objectFit: stageImageFit }"
+          data-testid="grid-item-svg"
+        />
+        <TuffIcon
+          v-else
+          :empty="DefaultIcon"
+          :icon="displayIcon"
+          :alt="title"
+          :size="40"
+          :colorful="shouldRenderIconColorful"
+          :style="iconStyle"
+        />
+      </div>
+      <div v-else class="BoxGridItem-Icon">
         <TuffIcon
           :empty="DefaultIcon"
           :icon="displayIcon"
@@ -100,6 +202,13 @@ const badgeText = computed(() => {
         </span>
       </div>
       <span class="BoxGridItem-Title">{{ title }}</span>
+      <span
+        v-if="useDeclarativeStage && subtitle && !compact"
+        class="BoxGridItem-Subtitle"
+        :title="subtitle"
+      >
+        {{ subtitle }}
+      </span>
       <span
         v-if="recommendationBadge"
         class="BoxGridItem-Badge"
@@ -352,5 +461,71 @@ const badgeText = computed(() => {
     background: rgba(153, 128, 250, 0.15);
     color: #9980fa;
   }
+}
+
+.BoxGridItem.is-declarative {
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--tx-border-color-lighter);
+  background: var(--tx-bg-color);
+
+  &:hover {
+    border-color: var(--tx-border-color);
+  }
+
+  &.is-active {
+    border-color: var(--tx-color-primary);
+    background: var(--tx-fill-color-lighter);
+  }
+}
+
+.BoxGridItem-Stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--tx-fill-color-lighter);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-text-color-primary) 8%, transparent);
+
+  &.is-swatch {
+    background: transparent;
+    box-shadow: none;
+  }
+}
+
+.BoxGridItem-StageSwatch {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-text-color-primary) 14%, transparent);
+
+  &.is-circle {
+    width: 72%;
+    height: 72%;
+    border-radius: 9999px;
+  }
+}
+
+.BoxGridItem-StageSvg {
+  display: block;
+  width: 68%;
+  height: 68%;
+}
+
+.BoxGridItem-Subtitle {
+  margin-top: 2px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--tx-text-color-secondary);
 }
 </style>

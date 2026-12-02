@@ -1,12 +1,12 @@
 {
   "$schema": "./components-lifecycle.schema.json",
-  "currentVersion": "0.9.13",
-  "totalComponents": 202,
+  "currentVersion": "0.9.14",
+  "totalComponents": 207,
   "versions": [
     {
-      "version": "0.9.13",
+      "version": "0.9.14",
       "date": "2026-12-02",
-      "title": "新增 SurfaceIcon/SurfaceMenu、统一四档材质曲率、Button 弹簧展开与 202/202 跨框架对齐 (SurfaceIcon, SurfaceMenu, Unified 4-Tier Surfaces, Button Spring Motion & 202/202 Parity)",
+      "title": "新增 SurfaceIcon/SurfaceMenu、统一四档材质曲率、Button 弹簧展开与 207/207 跨框架对齐 (SurfaceIcon, SurfaceMenu, Unified 4-Tier Surfaces, Button Spring Motion & 207/207 Parity)",
       "newComponents": [
         "surface-icon",
         "surface-menu"
@@ -21,7 +21,17 @@
         "switch",
         "touch-surface"
       ],
-      "summary": "新增内置 TxTouchSurface 液态物理与 G2 超椭圆晶透玻璃的 TxSurfaceIcon、原点弹簧形变菜单 TxSurfaceMenu，统一 Switch/Radio/Slider 四档材质与等比曲率及 Radio 透镜半字蓝墨分色，重构 TxButton 弹簧加载展开并新增 TxSpinner spokes 变体，同步发布 core/react/wc 0.3.1 实现 202/202 跨框架对齐。"
+      "summary": "新增内置 TxTouchSurface 液态物理与 G2 超椭圆晶透玻璃的 TxSurfaceIcon、原点弹簧形变菜单 TxSurfaceMenu，统一 Switch/Radio/Slider 四档材质与等比曲率及 Radio 透镜半字蓝墨分色，重构 TxButton 弹簧加载展开并新增 TxSpinner spokes 变体，同步发布 core/react/wc 0.3.1 实现 207/207 跨框架对齐。"
+    },
+    {
+      "version": "0.9.13",
+      "date": "2026-12-02",
+      "title": "TxIcon 新增 swatch 色卡与 svg 内联矢量类型 (TxIcon Swatch & SVG Icon Support)",
+      "newComponents": [],
+      "updatedComponents": [
+        "icon"
+      ],
+      "summary": "为 TxIcon 新增 swatch 色卡图标（支持 secondary 双色与 circle / rounded / split 几何形态）与 svg 内联矢量类型，支持插件声明式中间层视图渲染。"
     },
     {
       "version": "0.9.12",
@@ -889,6 +899,11 @@
       "since": "0.3.4",
       "suite": "pro"
     },
+    "crystalized-ball": {
+      "slug": "crystalized-ball",
+      "since": "0.9.12",
+      "suite": "pro"
+    },
     "data-mosaic": {
       "slug": "data-mosaic",
       "since": "0.9.11",
@@ -903,6 +918,11 @@
       "slug": "date-picker",
       "since": "0.3.4",
       "suite": "base"
+    },
+    "deployment-deck": {
+      "slug": "deployment-deck",
+      "since": "0.9.12",
+      "suite": "pro"
     },
     "descriptions": {
       "slug": "descriptions",
@@ -1064,6 +1084,11 @@
       "since": "0.3.4",
       "suite": "pro"
     },
+    "gradient-ascii": {
+      "slug": "gradient-ascii",
+      "since": "0.9.12",
+      "suite": "pro"
+    },
     "gradient-border": {
       "slug": "gradient-border",
       "since": "0.3.4",
@@ -1209,6 +1234,11 @@
       "since": "0.9.10",
       "suite": "pro"
     },
+    "micro-slats": {
+      "slug": "micro-slats",
+      "since": "0.9.12",
+      "suite": "pro"
+    },
     "miko": {
       "slug": "miko",
       "since": "0.9.3",
@@ -1318,6 +1348,11 @@
       "slug": "pagination",
       "since": "0.3.4",
       "suite": "base"
+    },
+    "paper-crumple": {
+      "slug": "paper-crumple",
+      "since": "0.9.12",
+      "suite": "pro"
     },
     "permission-state": {
       "slug": "permission-state",
@@ -1541,12 +1576,12 @@
     },
     "surface-icon": {
       "slug": "surface-icon",
-      "since": "0.9.13",
+      "since": "0.9.14",
       "suite": "base"
     },
     "surface-menu": {
       "slug": "surface-menu",
-      "since": "0.9.13",
+      "since": "0.9.14",
       "suite": "base"
     },
     "switch": {

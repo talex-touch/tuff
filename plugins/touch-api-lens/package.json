@@ -1,6 +1,6 @@
 {
   "name": "@talex-touch/touch-api-lens-plugin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": false,
   "description": "Quick HTTP & cURL scratchpad with saved API collections, redacted previews, and secure token isolation for Tuff.",
   "author": "TalexTouch Team",
@@ -24,6 +24,7 @@
     "manifest.json",
     "index.js",
     "assets/",
+    "help.md",
     "README.md"
   ],
   "dependencies": {},
@@ -38,8 +39,11 @@
     "id": "com.tuffex.touch-api-lens",
     "name": "touch-api-lens",
     "displayName": {
-      "en": "API Lens",
-      "zh": "API 透镜"
+      "default": "API Lens",
+      "locales": {
+        "zh-CN": "API 透镜",
+        "en-US": "API Lens"
+      }
     },
     "sdkapi": 261011,
     "category": "developer",

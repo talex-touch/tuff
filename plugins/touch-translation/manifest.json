@@ -1,7 +1,7 @@
 {
   "id": "com.tuffex.translation",
   "name": "touch-translation",
-  "version": "1.0.18-beta.4",
+  "version": "1.0.18-beta.5",
   "author": "TalexTouch Team",
   "sdkapi": 261011,
   "category": "utilities",
@@ -17,8 +17,14 @@
     "source": false
   },
   "permissions": {
-    "required": ["network.internet", "intelligence.basic", "storage.plugin"],
-    "optional": ["clipboard.write"]
+    "required": [
+      "network.internet",
+      "intelligence.basic",
+      "storage.plugin"
+    ],
+    "optional": [
+      "clipboard.write"
+    ]
   },
   "permissionReasons": {
     "network.internet": "供插件设置 Surface 访问用户显式配置的翻译服务；隔离 Prelude 不直接联网",
@@ -48,10 +54,17 @@
         "type": "file",
         "value": "assets/logo.svg"
       },
-      "keywords": ["translate", "翻译", "fy", "fanyi"],
+      "keywords": [
+        "translate",
+        "翻译",
+        "fy",
+        "fanyi"
+      ],
       "push": false,
       "priority": 10,
-      "acceptedInputTypes": ["text"],
+      "acceptedInputTypes": [
+        "text"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,
@@ -60,7 +73,11 @@
       "commands": [
         {
           "type": "over",
-          "value": ["fy", "翻译", "translate"]
+          "value": [
+            "fy",
+            "翻译",
+            "translate"
+          ]
         }
       ],
       "interaction": {
@@ -91,10 +108,16 @@
         "type": "file",
         "value": "assets/logo.svg"
       },
-      "keywords": ["multi", "多源", "翻译"],
+      "keywords": [
+        "multi",
+        "多源",
+        "翻译"
+      ],
       "push": false,
       "priority": 5,
-      "acceptedInputTypes": ["text"],
+      "acceptedInputTypes": [
+        "text"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,
@@ -103,7 +126,10 @@
       "commands": [
         {
           "type": "over",
-          "value": ["fy-multi", "多源翻译"]
+          "value": [
+            "fy-multi",
+            "多源翻译"
+          ]
         }
       ],
       "interaction": {
@@ -133,11 +159,19 @@
         "type": "file",
         "value": "assets/logo.svg"
       },
-      "keywords": ["screenshot", "截图", "ocr", "识别"],
+      "keywords": [
+        "screenshot",
+        "截图",
+        "ocr",
+        "识别"
+      ],
       "push": false,
       "priority": 5,
       "experimental": true,
-      "acceptedInputTypes": ["text", "image"],
+      "acceptedInputTypes": [
+        "text",
+        "image"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,
@@ -146,7 +180,10 @@
       "commands": [
         {
           "type": "over",
-          "value": ["s-fy", "截图翻译"]
+          "value": [
+            "s-fy",
+            "截图翻译"
+          ]
         }
       ],
       "interaction": {
@@ -156,6 +193,168 @@
         "allowInput": false,
         "forceMax": true
       }
+    }
+  ],
+  "helpFile": "help.md",
+  "preferences": [
+    {
+      "key": "defaultTargetLang",
+      "type": "select",
+      "title": {
+        "default": "Default Target Language",
+        "locales": {
+          "zh-CN": "默认目标语言",
+          "en-US": "Default Target Language"
+        }
+      },
+      "description": {
+        "default": "Preferred destination language when translating input text",
+        "locales": {
+          "zh-CN": "翻译输入文本时的默认目标语种",
+          "en-US": "Preferred destination language when translating input text"
+        }
+      },
+      "default": "zh-CN",
+      "options": [
+        {
+          "label": {
+            "default": "简体中文 (zh-CN)",
+            "locales": {
+              "zh-CN": "简体中文",
+              "en-US": "Chinese (Simplified)"
+            }
+          },
+          "value": "zh-CN"
+        },
+        {
+          "label": {
+            "default": "English (en)",
+            "locales": {
+              "zh-CN": "英语",
+              "en-US": "English"
+            }
+          },
+          "value": "en"
+        },
+        {
+          "label": {
+            "default": "日本語 (ja)",
+            "locales": {
+              "zh-CN": "日语",
+              "en-US": "Japanese"
+            }
+          },
+          "value": "ja"
+        },
+        {
+          "label": {
+            "default": "한국어 (ko)",
+            "locales": {
+              "zh-CN": "韩语",
+              "en-US": "Korean"
+            }
+          },
+          "value": "ko"
+        },
+        {
+          "label": {
+            "default": "Français (fr)",
+            "locales": {
+              "zh-CN": "法语",
+              "en-US": "French"
+            }
+          },
+          "value": "fr"
+        },
+        {
+          "label": {
+            "default": "Deutsch (de)",
+            "locales": {
+              "zh-CN": "德语",
+              "en-US": "German"
+            }
+          },
+          "value": "de"
+        }
+      ]
+    },
+    {
+      "key": "openaiApiKey",
+      "type": "secret",
+      "title": {
+        "default": "OpenAI API Key",
+        "locales": {
+          "zh-CN": "OpenAI API 密钥",
+          "en-US": "OpenAI API Key"
+        }
+      },
+      "description": {
+        "default": "Optional OpenAI API key encrypted in the host Keychain for LLM translation",
+        "locales": {
+          "zh-CN": "可选 OpenAI 翻译密钥，加密存于宿主系统钥匙串（safeStorage）",
+          "en-US": "Optional OpenAI API key encrypted in the host Keychain for LLM translation"
+        }
+      },
+      "placeholder": "sk-..."
+    },
+    {
+      "key": "deeplApiKey",
+      "type": "secret",
+      "title": {
+        "default": "DeepL API Key",
+        "locales": {
+          "zh-CN": "DeepL API 密钥",
+          "en-US": "DeepL API Key"
+        }
+      },
+      "description": {
+        "default": "Optional DeepL Free/Pro API key encrypted in the host Keychain",
+        "locales": {
+          "zh-CN": "可选 DeepL Free/Pro 密钥，加密存于宿主系统钥匙串",
+          "en-US": "Optional DeepL Free/Pro API key encrypted in the host Keychain"
+        }
+      },
+      "placeholder": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:fx"
+    },
+    {
+      "key": "googleApiKey",
+      "type": "secret",
+      "title": {
+        "default": "Google Cloud Translate API Key",
+        "locales": {
+          "zh-CN": "Google 翻译 API 密钥",
+          "en-US": "Google Cloud Translate API Key"
+        }
+      },
+      "description": {
+        "default": "Optional Google Cloud Translation API key encrypted in the host Keychain",
+        "locales": {
+          "zh-CN": "可选 Google Cloud 翻译密钥，加密存于宿主系统钥匙串",
+          "en-US": "Optional Google Cloud Translation API key encrypted in the host Keychain"
+        }
+      },
+      "placeholder": "AIza..."
+    },
+    {
+      "key": "customEndpoint",
+      "type": "text",
+      "title": {
+        "default": "Custom API Endpoint",
+        "locales": {
+          "zh-CN": "自定义翻译 API 端点",
+          "en-US": "Custom API Endpoint"
+        }
+      },
+      "description": {
+        "default": "Optional OpenAI-compatible or self-hosted translation endpoint URL (HTTPS)",
+        "locales": {
+          "zh-CN": "可选 OpenAI 兼容或自托管翻译端点地址（HTTPS）",
+          "en-US": "Optional OpenAI-compatible or self-hosted translation endpoint URL (HTTPS)"
+        }
+      },
+      "placeholder": "https://api.openai.com/v1",
+      "advanced": true,
+      "maxLength": 512
     }
   ]
 }

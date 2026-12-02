@@ -1,6 +1,6 @@
 # TouchX UI 更新日志
 
-## [0.9.13] - 2026-12-02
+## [0.9.14] - 2026-12-02
 
 ### 📦 组件变动 (Components)
 
@@ -13,12 +13,22 @@
 - **新增 `TxSurfaceMenu` 琉光菜单**：组合 `TxSurfaceIcon` 触发器与阻尼弹簧原点展开的 `TxPopover` 面板，提供同心滑动高亮胶囊、快捷键、禁用与高对比危险项及完整 WAI-ARIA 键盘导航。
 - **统一四档材质与等比曲率（`TxSwitch` / `TxBlockSwitch` / `TxRadioGroup` / `TxSlider` / `TxSegmentedSlider`）**：移除 `999px` 胶囊圆角，与 `TxButton` 曲率语言对齐，并统一 `solid`/`default` → `blur` → `glass` → `refraction` 四档材质与按压垂直溢出（`useLiquidTouch` `pressGrowY`）；`TxRadioGroup` 新增液态玻璃透镜划过文字时的逐像素半字蓝墨分色效果。
 - **按钮展开与加载态升级（`TxButton` / `TxSpinner`）**：`TxButton` 改用统一 `stepSpring` 弹性宽度展开控制器与原位图标↔加载器交叉淡入，消除 `useFlip` 与 CSS 宽度过渡冲突；`TxSpinner` 新增 `variant="spokes"` macOS 8 辐条模式并通过 `TxButton` `spinnerVariant` 透传。
-- **跨框架 202/202 对齐发布**：同步推出 `@talex-touch/tuffex-core@0.3.1`、`@talex-touch/tuffex-react@0.3.1` 与 `@talex-touch/tuffex-wc@0.3.1`，并完成全量组件文档精简与代码契约同步。
+- **跨框架 207/207 对齐发布**：同步推出 `@talex-touch/tuffex-core@0.3.1`、`@talex-touch/tuffex-react@0.3.1` 与 `@talex-touch/tuffex-wc@0.3.1`，并完成全量组件文档精简与代码契约同步。
 
 ### 🐛 组件修复
 
 - **开关阴影与默认悬停收口（`TxSwitch`）**：引入缩放补偿的 1:2 左上光源阴影，移除过曝霓虹悬停外发光并统一各尺寸内切同心圆角。
 - **触控表面宿主扩展（`TxTouchSurface`）**：`surface` 属性放宽支持原生 HTML 标签字符串（如 `'span'`），便于业务组件直接内置液态物理而无需多余包装节点。
+
+## [0.9.13] - 2026-12-02
+
+### 📦 组件变动 (Components)
+
+- **更新组件**: `icon`
+
+### ✨ 组件增强
+
+- **`TxIcon` 支持 `swatch` 与 `svg` 图标类型**：新增 `type: "swatch"`（支持 `secondary` 双色分瓣与 `shape: "circle" | "rounded" | "split"` 几何变体）与 `type: "svg"` 安全内联矢量渲染，满足声明式插件视图与色卡预览场景且保持样式体积零增幅。
 
 ## [0.9.12] - 2026-12-02
 

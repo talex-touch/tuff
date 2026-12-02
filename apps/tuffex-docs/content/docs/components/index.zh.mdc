@@ -32,11 +32,11 @@ Tuffex（`@talex-touch/tuffex`）是服务 CoreBox、插件界面与本文档站
 | [理念](/zh) | 安装、设计规则、概念手册与工具 | 27 | 纯文档 |
 | [模板](/zh/template-shell) | 应用框架 / 内容运营 / AI 应用 / 数据与流程 | 25 | 组合现有入口 |
 | [基础套件](/zh/base-suite) | 通用 / 表单 / 布局 / 导航 / 数据展示 / 反馈 / 状态占位 | 100 | `@talex-touch/tuffex/base` |
-| [进阶套件](/zh/pro-suite) | 高级交互 / 材质与光效 / 底层原语 | 28 | `@talex-touch/tuffex/pro` |
+| [进阶套件](/zh/pro-suite) | 高级交互 / 材质与光效 / 底层原语 | 31 | `@talex-touch/tuffex/pro` |
 | [AI 套件](/zh/ai-suite) | 对话 / 智能体 / 推理与生成 / 上下文与洞察 | 36 | `@talex-touch/tuffex/ai` |
 | [数据套件](/zh/data-suite) | 图表 / 可视化 | 12 | `@talex-touch/tuffex/pro` + `/charts` |
 | [流程套件](/zh/flow-suite) | 流程编排 | 1 | `@talex-touch/tuffex/ai` |
-| [动效套件](/zh/motion-suite) | 按钮、控件、转场、形变流体、文字、卡片轮播、物理、图表等 11 组 | 31 | `@talex-touch/tuffex/pro` + `/charts` |
+| [动效套件](/zh/motion-suite) | 按钮、控件、转场、形变流体、文字、卡片轮播、物理、图表等 11 组 | 33 | `@talex-touch/tuffex/pro` + `/charts` |
 
 - 页数按文档条目计，不含套件总览页，不等于导出组件数。
 - 套件入口只有 `base`、`pro`、`ai` 三个；数据、流程、动效是文档分类，图表另有 `@talex-touch/tuffex/charts`。
@@ -264,6 +264,9 @@ code: |
 - [GlowText 扫光](/zh/glow-text)
 - [NeonText 霓虹灯管](/zh/neon-text)
 - [FlowLight 流光底](/zh/flow-light)
+- [GradientAscii 渐变字符场](/zh/gradient-ascii)
+- [CrystalizedBall 晶化电弧球](/zh/crystalized-ball)
+- [MicroSlats 微格海浪](/zh/micro-slats)
 - [ImageGeneration 生图占位](/zh/image-generation)
 - [MetalFx 液态金属](/zh/metal-fx)
 - [VoiceBeam 语音光束](/zh/voice-beam)
@@ -397,6 +400,7 @@ code: |
 ### 卡片展开
 
 - [CardSpread 卡片展开](/zh/card-spread)
+- [DeploymentDeck 部署叠卡](/zh/deployment-deck)
 
 ### 3D 轮播
 
@@ -407,6 +411,7 @@ code: |
 
 - [Motion 悬停与滚动](/zh/motion)
 - [MotionDock 动效 Dock](/zh/motion-dock)
+- [PaperCrumple 揉皱纸张](/zh/paper-crumple)
 - [PixelField 像素粒子场](/zh/pixel-field)
 - [VoiceRing 语音光环](/zh/voice-ring)
 

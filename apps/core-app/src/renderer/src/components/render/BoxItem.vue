@@ -12,7 +12,9 @@ import {
   resolveCoreBoxIconColor,
   shouldRenderCoreBoxIconColorful
 } from './icon-color-mode'
+import { sanitizePluginSvg, validateSwatchColor } from '@talex-touch/utils/core-box'
 import ItemSubtitle from './ItemSubtitle.vue'
+import PluginHostTicker from './PluginHostTicker.vue'
 import { formatRecommendationEvidence } from './recommendation-evidence'
 import { formatResultSignalReason, resolveResultSignal, resolveSourceMeta } from './sourceMeta'
 
@@ -151,6 +153,64 @@ const shouldRenderIconColorful = computed(() => {
 const shouldShowNoticeReason = computed(
   () => isNoticeItem.value && noticeDescription.value.length > 0
 )
+
+const swatchIcon = computed(() => {
+  if (noticeIcon.value || effectiveIcon.value.type !== 'swatch') return null
+  const primary = validateSwatchColor(effectiveIcon.value.value)
+  if (!primary.ok) return null
+  const secondaryResult = effectiveIcon.value.secondary
+    ? validateSwatchColor(effectiveIcon.value.secondary)
+    : null
+  const secondary = secondaryResult?.ok ? secondaryResult.color : null
+  const shape = effectiveIcon.value.shape ?? (secondary ? 'split' : 'rounded')
+  return { primary: primary.color, secondary, shape }
+})
+
+const swatchIconStyle = computed((): Record<string, string> => {
+  const swatch = swatchIcon.value
+  if (!swatch) return {}
+  if (swatch.secondary && swatch.shape === 'split') {
+    return {
+      background: `linear-gradient(135deg, ${swatch.primary} 0 50%, ${swatch.secondary} 50% 100%)`
+    }
+  }
+  return { backgroundColor: swatch.primary }
+})
+
+const sanitizedSvgIcon = computed(() => {
+  if (noticeIcon.value || effectiveIcon.value.type !== 'svg') return null
+  const result = sanitizePluginSvg(effectiveIcon.value.value)
+  return result.ok ? result.dataUri : null
+})
+
+const itemTags = computed(() => {
+  if (isNoticeItem.value) return []
+  const rawTags = props.render.basic?.tags
+  if (!Array.isArray(rawTags) || rawTags.length === 0) return []
+  return rawTags
+    .slice(0, 3)
+    .map((tag, index) => {
+      const text = resolveI18nText(tag?.text || '', t).trim()
+      if (!text) return null
+      const colorResult = tag.color ? validateSwatchColor(tag.color) : null
+      return {
+        key: `${text}:${index}`,
+        text,
+        color: colorResult?.ok ? colorResult.color : null
+      }
+    })
+    .filter((entry): entry is { key: string; text: string; color: string | null } => Boolean(entry))
+})
+
+const itemAccessory = computed(() => {
+  if (isNoticeItem.value) return ''
+  return resolveI18nText(props.render.basic?.accessory || '', t).trim()
+})
+
+const itemTicker = computed(() => {
+  if (isNoticeItem.value) return null
+  return props.render.ticker ?? props.item.ticker ?? null
+})
 </script>
 
 <template>
@@ -163,8 +223,24 @@ const shouldShowNoticeReason = computed(
       'BoxItem--notice': isNoticeItem
     }"
   >
-    <div class="relative w-32px h-32px">
+    <div class="relative w-32px h-32px flex items-center justify-center shrink-0">
+      <span
+        v-if="swatchIcon"
+        class="BoxItemSwatch"
+        :class="`is-${swatchIcon.shape}`"
+        :style="swatchIconStyle"
+        data-testid="box-item-swatch"
+        :title="resolvedTitle || swatchIcon.primary"
+      />
+      <img
+        v-else-if="sanitizedSvgIcon"
+        class="BoxItemSvgImg"
+        :src="sanitizedSvgIcon"
+        :alt="resolvedTitle || t('corebox.itemIconAlt')"
+        data-testid="box-item-svg"
+      />
       <TuffIcon
+        v-else
         :empty="DefaultIcon"
         :icon="effectiveIcon"
         :alt="resolvedTitle || t('corebox.itemIconAlt')"
@@ -220,6 +296,32 @@ const shouldShowNoticeReason = computed(
     </div>
 
     <div class="BoxItemSignals ml-auto flex items-center gap-2">
+      <div v-if="itemTags.length" class="BoxItemTags" data-testid="box-item-tags">
+        <span
+          v-for="tag in itemTags"
+          :key="tag.key"
+          class="BoxItemTag"
+          :style="
+            tag.color
+              ? {
+                  borderColor: `color-mix(in srgb, ${tag.color} 36%, var(--tx-border-color-lighter))`,
+                  color: tag.color
+                }
+              : undefined
+          "
+        >
+          {{ tag.text }}
+        </span>
+      </div>
+      <span
+        v-if="itemAccessory"
+        class="BoxItemAccessory"
+        :title="itemAccessory"
+        data-testid="box-item-accessory"
+      >
+        {{ itemAccessory }}
+      </span>
+      <PluginHostTicker v-if="itemTicker" :ticker="itemTicker" compact />
       <span v-if="evidence && !isNoticeItem" class="RecommendationEvidence" :title="evidence">
         {{ evidence }}
       </span>
@@ -469,6 +571,73 @@ const shouldShowNoticeReason = computed(
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.BoxItemSwatch {
+  display: block;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-text-color-primary) 14%, transparent);
+
+  &.is-circle {
+    border-radius: 9999px;
+  }
+
+  &.is-rounded,
+  &.is-split {
+    border-radius: 7px;
+  }
+}
+
+.BoxItemSvgImg {
+  display: block;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+
+.BoxItemTags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.BoxItemTag {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  max-width: 84px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--tx-border-color-lighter);
+  background: var(--tx-fill-color-lighter);
+  color: var(--tx-text-color-secondary);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.BoxItemAccessory {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--tx-text-color-secondary);
 }
 
 // .BoxItem.recommendation {

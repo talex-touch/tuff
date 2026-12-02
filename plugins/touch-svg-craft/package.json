@@ -1,6 +1,6 @@
 {
   "name": "@talex-touch/touch-svg-craft-plugin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": false,
   "description": "SVG Craft for Tuff: 86 built-in crisp vector icons across UI/Dev/Media/Nav/Status, SVG optimizer & normalizer, and one-click Raw SVG / Vue 3 SFC / React JSX / CSS Data URI / Base64 converter.",
   "author": "TalexTouch Team",

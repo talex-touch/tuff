@@ -80,6 +80,10 @@ vi.mock('./tabs/PluginPermissions.vue', () => ({
   default: { name: 'PluginPermissions', template: '<div />' }
 }))
 
+vi.mock('./tabs/PluginPreferences.vue', () => ({
+  default: { name: 'PluginPreferences', template: '<div />' }
+}))
+
 vi.mock('./tabs/PluginStorage.vue', () => ({
   default: { name: 'PluginStorage', template: '<div />' }
 }))
@@ -94,9 +98,14 @@ vi.mock('@talex-touch/utils/renderer', () => ({
   })
 }))
 
+const transportListeners = new Map<string, (payload: unknown) => void>()
 vi.mock('@talex-touch/utils/transport', () => ({
   useTuffTransport: () => ({
-    send: vi.fn()
+    send: vi.fn(),
+    on: (eventDef: { toEventName: () => string }, handler: (payload: unknown) => void) => {
+      transportListeners.set(eventDef.toEventName(), handler)
+      return () => transportListeners.delete(eventDef.toEventName())
+    }
   })
 }))
 
@@ -227,6 +236,36 @@ describe('PluginInfo permission deep links', () => {
     await wrapper.setProps({ plugin: createPlugin('clipboard-history') })
 
     expect(selectedTab(wrapper)).toBe('Overview')
+    wrapper.unmount()
+  })
+
+  it('selects Preferences tab for lowercase ?tab=preferences when plugin declares preferences', async () => {
+    route.query = { tab: 'preferences' }
+    const pluginWithPrefs = {
+      ...createPlugin('touch-api-lens'),
+      preferences: [{ key: 'apiKey', type: 'secret', title: 'API Key', required: true }]
+    } as unknown as ITouchPlugin
+
+    const wrapper = mountPlugin(pluginWithPrefs)
+    await nextTick()
+
+    expect(selectedTab(wrapper)).toBe('Preferences')
+    wrapper.unmount()
+  })
+
+  it('switches to Preferences tab when receiving plugin:preferences:open event for active plugin', async () => {
+    const pluginWithPrefs = {
+      ...createPlugin('touch-api-lens'),
+      preferences: [{ key: 'apiKey', type: 'secret', title: 'API Key', required: true }]
+    } as unknown as ITouchPlugin
+
+    const wrapper = mountPlugin(pluginWithPrefs)
+    await nextTick()
+    expect(selectedTab(wrapper)).toBe('Overview')
+
+    transportListeners.get('plugin:preferences:open')?.({ pluginName: 'touch-api-lens' })
+    await nextTick()
+    expect(selectedTab(wrapper)).toBe('Preferences')
     wrapper.unmount()
   })
 })

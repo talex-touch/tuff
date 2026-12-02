@@ -178,6 +178,39 @@ export function toCoreBoxIcon(icon: ITuffIcon): ITuffIcon {
   }
 }
 
+function normalizePluginQueryToken(value: unknown): string {
+  return typeof value === 'string' ? value.trim().toLowerCase() : ''
+}
+
+function sanitizeInitialPluginFeatureQuery(
+  query: TuffQuery | undefined,
+  plugin: ITouchPlugin
+): TuffQuery | undefined {
+  if (!query || typeof query.text !== 'string') {
+    return query
+  }
+  const normalizedText = normalizePluginQueryToken(query.text)
+  if (!normalizedText) {
+    return query
+  }
+  const pluginRecord = plugin as ITouchPlugin & {
+    displayName?: unknown
+    localizedName?: unknown
+  }
+  const identityTokens = new Set<string>(
+    [plugin.name, pluginRecord.displayName, pluginRecord.localizedName]
+      .map(normalizePluginQueryToken)
+      .filter(Boolean)
+  )
+  if (!identityTokens.has(normalizedText)) {
+    return query
+  }
+  return {
+    ...query,
+    text: ''
+  }
+}
+
 function resolveFeatureShowInput(feature: IPluginFeature): boolean {
   if (feature.interaction?.showInput === false) {
     return false
@@ -404,11 +437,51 @@ export class PluginFeaturesAdapter implements ISearchProvider<ProviderContext> {
     }
 
     if (feature.interaction && feature.interaction.type === 'webcontent') {
-      const query = searchQuery
+      const query = sanitizeInitialPluginFeatureQuery(searchQuery, plugin)
 
       const shouldShowInput = resolveFeatureShowInput(feature)
       const pluginIconType = mapIconType((plugin.icon as ITuffIcon).type)
       const pluginIconValue = (plugin.icon as ITuffIcon).value
+
+      // Lazy Onboarding gate: if the plugin declares required manifest preferences that are
+      // missing, show the host setup card natively inside CoreBox instead of mounting a broken
+      // or blank WebContentsView.
+      const prefsBundle = pluginModule.getPreferencesAndUi?.()
+      if (prefsBundle) {
+        const requiredCheck = await prefsBundle.preferencesService.checkRequired(
+          plugin.name,
+          feature.id
+        )
+        if (!requiredCheck.ready) {
+          const setupActivation: IProviderActivate = {
+            id: this.id,
+            name: plugin.name,
+            icon: {
+              type: pluginIconType,
+              value:
+                pluginIconType === 'class'
+                  ? normalizeClassIconValue(pluginIconValue)
+                  : pluginIconValue,
+              color: (plugin.icon as ITuffIcon).color,
+              colorful: (plugin.icon as ITuffIcon).colorful
+            },
+            meta: {
+              pluginName,
+              featureId,
+              pluginIcon: plugin.icon,
+              feature: item,
+              pendingWebContentSetup: true
+            },
+            hideResults: false,
+            showInput: shouldShowInput,
+            forceMax: true
+          }
+          this.engine.activateProviders([setupActivation])
+          await prefsBundle.preferencesService.requirePreference(plugin.name, undefined, feature.id)
+          this.recordFeatureAccepted(item, args)
+          return setupActivation
+        }
+      }
 
       // IMPORTANT: Pre-activate the provider BEFORE loading the plugin view
       // This ensures items pushed by the plugin during onFeatureTriggered
@@ -458,7 +531,8 @@ export class PluginFeaturesAdapter implements ISearchProvider<ProviderContext> {
       return activation
     }
 
-    const query: TuffQuery = searchQuery ? { ...searchQuery } : { text: '' }
+    const sanitizedSearchQuery = sanitizeInitialPluginFeatureQuery(searchQuery, plugin)
+    const query: TuffQuery = sanitizedSearchQuery ? { ...sanitizedSearchQuery } : { text: '' }
     const executeStart = Date.now()
     const logExecuteBreadcrumb = (
       stage: string,

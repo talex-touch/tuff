@@ -44,6 +44,14 @@ import type { ITuffIcon } from '../../types/icon'
  */
 // ==================== 核心数据结构 ====================
 
+import type {
+  TuffDeclarativeLayout,
+  TuffEmptyStateSpec,
+  TuffFormSpec,
+  TuffHostTicker,
+  TuffItemDetail,
+  TuffItemSection,
+} from '../declarative-view'
 import type { RecommendationEvidence, RecommendationSource } from '../recommendation'
 
 /** Search context from the exact indexed content chunk, never HTML. */
@@ -112,6 +120,21 @@ export interface TuffItem {
    * @description 携带额外的项目相关信息
    */
   meta?: TuffMeta
+
+  /**
+   * 声明式详情面板配置（可选快捷字段，等价于 render.detail）
+   */
+  detail?: TuffItemDetail
+
+  /**
+   * 宿主驱动的实时计时器/倒计时原语（可选快捷字段，等价于 render.ticker）
+   */
+  ticker?: TuffHostTicker
+
+  /**
+   * 声明式分组元信息（用于列表/网格分段渲染）
+   */
+  section?: TuffItemSection
 
   /**
    * 上下文信息
@@ -288,6 +311,21 @@ export interface TuffRender {
    * @description 应用于渲染容器的内联样式对象
    */
   style?: Record<string, string>
+
+  /**
+   * 声明式右侧详情面板数据（纯 JSON DTO，由 CoreBox 宿主原生渲染）
+   */
+  detail?: TuffItemDetail
+
+  /**
+   * 宿主 60fps 驱动的倒计时/计时/TOTP 周期原语
+   */
+  ticker?: TuffHostTicker
+
+  /**
+   * 声明式分组信息
+   */
+  section?: TuffItemSection
 
   /**
    * 补全
@@ -571,9 +609,9 @@ export interface TuffAction {
 
   /**
    * 操作面板分组
-   * @description 将相关的次级行为归入同一可见分组
+   * @description 将行为归入主要/次级/危险等可见分组
    */
-  group?: string
+  group?: TuffActionGroup | (string & {})
 
   /**
    * 行为参数
@@ -597,14 +635,28 @@ export interface TuffAction {
    * 确认配置
    * @description 执行前是否需要用户确认，以及确认的提示信息
    */
-  confirm?: {
-    /** 确认对话框标题 */
-    title: string
-    /** 确认对话框内容 */
-    message: string
-    /** 是否为危险操作，可能会有特殊样式 */
-    danger?: boolean
-  }
+  confirm?: TuffActionConfirm
+}
+
+/**
+ * 操作面板标准语义分组
+ */
+export type TuffActionGroup = 'primary' | 'secondary' | 'danger'
+
+/**
+ * 操作确认对话框配置
+ */
+export interface TuffActionConfirm {
+  /** 确认对话框标题 */
+  title: string
+  /** 确认对话框说明文案 */
+  message?: string
+  /** 确认按钮文案 */
+  confirmLabel?: string
+  /** 是否为破坏性/危险操作 */
+  destructive?: boolean
+  /** @deprecated 请使用 `destructive`，保留用于向后兼容 */
+  danger?: boolean
 }
 
 /**
@@ -1532,6 +1584,8 @@ export interface TuffContainerLayout {
    * 并按该位置编号焦点、⌘1–⌘0 快捷选择与右侧预览；items 自身的顺序只表示排名。
    */
   sections?: TuffSection[]
+  /** 声明式布局配置（网格列数、纵横比、详情面板开关） */
+  declarative?: TuffDeclarativeLayout
 }
 
 /** 分组元数据 */
@@ -1581,6 +1635,10 @@ export interface TuffSearchResult {
   suggestions?: string[]
   /** 激活的 provider */
   activate?: IProviderActivate[]
+  /** 声明式空态/权限/引导卡片 */
+  emptyState?: TuffEmptyStateSpec
+  /** 声明式原生表单视图 */
+  form?: TuffFormSpec
   /** 排序统计 */
   sort_stats?: SortStat[]
 }

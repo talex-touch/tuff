@@ -1,4 +1,4 @@
-import type { ITuffIcon, TuffAction, TuffItem } from '@talex-touch/utils'
+import type { ITuffIcon, TuffAction, TuffActionConfirm, TuffItem } from '@talex-touch/utils'
 import type {
   MetaAction,
   MetaShowRequest
@@ -101,6 +101,8 @@ export interface MetaActionRow {
   runsFromList: boolean
   disabled: boolean
   danger: boolean
+  /** Optional confirmation prompt before dispatching the action. */
+  confirm?: TuffActionConfirm
 }
 
 export interface MetaActionSection {
@@ -592,7 +594,11 @@ export function toItemMetaActions(item: TuffItem): MetaAction[] {
           icon: action.icon
         },
         shortcut: action.shortcut,
-        group: action.group
+        group: action.group,
+        danger:
+          action.group === 'danger' ||
+          action.confirm?.destructive === true ||
+          action.confirm?.danger === true
       },
       handler: 'item',
       priority: 50
@@ -756,6 +762,17 @@ export function buildMetaActionModel(
     )
   }
 
+  const SEMANTIC_GROUP_TITLES: Readonly<Record<string, string>> = {
+    primary: 'corebox.actions.groups.primary',
+    secondary: 'corebox.actions.groups.secondary',
+    danger: 'corebox.actions.groups.danger'
+  }
+  const SEMANTIC_GROUP_RANKS: Readonly<Record<string, number>> = {
+    primary: 10,
+    secondary: 50,
+    danger: 90
+  }
+
   for (const action of itemActions) {
     const raw = findRaw(action.id)
     const isOpenWith = action.id.startsWith('open-with:')
@@ -765,7 +782,24 @@ export function buildMetaActionModel(
     const type = raw?.type
     const slot = spec?.slot ?? 'open'
     const group = text(raw?.group ?? action.render.group)
-    const sectionKey = group ? `group:${slot}:${group}` : slot
+    const normalizedGroup = group.toLowerCase()
+    const semanticTitleKey = SEMANTIC_GROUP_TITLES[normalizedGroup]
+    const sectionKey = group
+      ? semanticTitleKey
+        ? `group:${slot}:${normalizedGroup}`
+        : `group:${slot}:${group}`
+      : slot
+    const sectionTitle: MetaActionLabel | null = group
+      ? semanticTitleKey
+        ? { key: semanticTitleKey }
+        : { text: group }
+      : null
+    const confirm = raw?.confirm
+    const isDanger =
+      action.render.danger === true ||
+      normalizedGroup === 'danger' ||
+      confirm?.destructive === true ||
+      confirm?.danger === true
     const ownIcon = fromPlugin || isOpenWith ? (raw?.icon ?? action.render.basic.icon) : undefined
     push(
       {
@@ -784,12 +818,13 @@ export function buildMetaActionModel(
         chord:
           resolveHostChord(spec, context.platform) ??
           resolveDeclaredChord(raw?.shortcut ?? action.render.shortcut),
-        runsFromList: !isOpenWith,
+        runsFromList: !isOpenWith && !confirm,
         disabled: action.render.disabled === true,
-        danger: action.render.danger === true
+        danger: isDanger,
+        ...(confirm ? { confirm } : {})
       },
-      spec?.rank ?? (isOpenWith ? 32 : 50),
-      group ? { text: group } : null,
+      spec?.rank ?? (isOpenWith ? 32 : (SEMANTIC_GROUP_RANKS[normalizedGroup] ?? 50)),
+      sectionTitle,
       sectionKey
     )
   }
@@ -864,12 +899,23 @@ export function buildMetaActionModel(
     else claimed.push(row.chord)
   }
 
-  // Sections keep first-appearance order inside a slot, the slot's own section first.
+  // Sections keep first-appearance order inside a slot, with semantic primary -> secondary -> danger
+  // ordering for declarative action groups and the slot's own section first.
   const sectionOrder = new Map<string, number>()
   for (const candidate of candidates) {
     if (!sectionOrder.has(candidate.row.section)) {
-      const isOwn = candidate.row.section === candidate.row.slot
-      sectionOrder.set(candidate.row.section, isOwn ? -1 : sectionOrder.size)
+      const section = candidate.row.section
+      if (section === candidate.row.slot) {
+        sectionOrder.set(section, -1)
+      } else if (section.endsWith(':primary')) {
+        sectionOrder.set(section, -0.5)
+      } else if (section.endsWith(':secondary')) {
+        sectionOrder.set(section, 500)
+      } else if (section.endsWith(':danger')) {
+        sectionOrder.set(section, 1000)
+      } else {
+        sectionOrder.set(section, sectionOrder.size)
+      }
     }
   }
   candidates.sort(

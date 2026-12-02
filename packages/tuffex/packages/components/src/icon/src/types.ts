@@ -1,6 +1,8 @@
 import type { InjectionKey } from 'vue'
 
-export type TxIconType = 'emoji' | 'url' | 'file' | 'class' | 'builtin'
+export type TxIconType = 'emoji' | 'url' | 'file' | 'class' | 'builtin' | 'svg' | 'swatch'
+
+export type TxSwatchShape = 'circle' | 'rounded' | 'split'
 
 export type TxIconStatus = 'normal' | 'loading' | 'error'
 
@@ -10,6 +12,10 @@ export interface TxIconSource {
   status?: TxIconStatus
   /** Icon color for monochrome rendering */
   color?: string
+  /** Secondary color for two-tone / split color swatches (`type: 'swatch'`) */
+  secondary?: string
+  /** Geometry variant for `type: 'swatch'` icons */
+  shape?: TxSwatchShape
   /** Preserve source colors for addressable SVG icons */
   colorful?: boolean
   /** Error message (when status is error) */

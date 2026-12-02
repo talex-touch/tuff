@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { DeploymentDeckStage } from '@talex-touch/tuffex'
 import type { Component } from 'vue'
 import { computed, defineAsyncComponent, onMounted, ref, shallowRef } from 'vue'
 import './GalleryBaseSuite.css'
@@ -88,9 +89,9 @@ const categoryMeta = computed<Record<MotionCategoryKey, { label: string, desc: s
   },
   motionCards: {
     label: t('docsSidebar.categories.motionCards'),
-    desc: props.localeKey === 'zh' ? '弧形、扇形、印章与可抽出选择的卡片堆' : 'Arc, fan, stamp, and draggable pull-to-select card decks',
+    desc: props.localeKey === 'zh' ? '弧形、扇形、可抽出卡片堆与透视部署阶段叠卡' : 'Arc, fan, pull-to-select decks, and stacked deployment stage cards',
     icon: 'i-carbon-layers',
-    count: 1,
+    count: 2,
   },
   motionCarousels: {
     label: t('docsSidebar.categories.motionCarousels'),
@@ -100,9 +101,9 @@ const categoryMeta = computed<Record<MotionCategoryKey, { label: string, desc: s
   },
   motionInteraction: {
     label: t('docsSidebar.categories.motionInteraction'),
-    desc: props.localeKey === 'zh' ? '悬停倾斜、磁吸应用栏、像素粒子场与语音光环' : 'Tilt, pointer & scroll motion, app dock, pixel field, and voice ring',
+    desc: props.localeKey === 'zh' ? '悬停倾斜、磁吸应用栏、3D 揉皱纸张、像素粒子场与语音光环' : 'Tilt, pointer & scroll motion, app dock, 3D paper crumple, pixel field, and voice ring',
     icon: 'i-carbon-touch-1',
-    count: 4,
+    count: 5,
   },
   motionPhysics: {
     label: t('docsSidebar.categories.motionPhysics'),
@@ -221,6 +222,16 @@ const logoModes = computed(() => [
   { value: 'breathe' as const, label: 'breathe' },
   { value: 'hover' as const, label: copy.value.hoverMe },
 ])
+
+const galleryDeployStages = computed<DeploymentDeckStage[]>(() => (props.localeKey === 'zh'
+  ? [
+      { id: 'build', title: '构建产物', status: 'success', duration: 3.8 },
+      { id: 'edge', title: '边缘节点部署', status: 'running', progress: 0.92, log: 'EDGE 92%' },
+    ]
+  : [
+      { id: 'build', title: 'Build bundle', status: 'success', duration: 3.8 },
+      { id: 'edge', title: 'Deploying to edge', status: 'running', progress: 0.92, log: 'EDGE 92%' },
+    ]))
 </script>
 
 <template>
@@ -690,6 +701,22 @@ const logoModes = computed(() => [
             </ClientOnly>
           </div>
         </section>
+
+        <section class="docs-gallery__cell">
+          <NuxtLink class="docs-gallery__label" :to="docPath('deployment-deck')">
+            {{ cellLabel('DeploymentDeck', '部署叠卡') }}
+          </NuxtLink>
+          <div class="docs-gallery__stage not-prose" style="--docs-gallery-specimen: 224px">
+            <ClientOnly>
+              <div style="width: min(320px, 100%)">
+                <TxDeploymentDeck :stages="galleryDeployStages" :active-index="1" :matrix-height="48" />
+              </div>
+              <template #fallback>
+                <div class="docs-gallery__ph" />
+              </template>
+            </ClientOnly>
+          </div>
+        </section>
       </div>
     </section>
 
@@ -798,6 +825,20 @@ const logoModes = computed(() => [
           <div class="docs-gallery__stage not-prose" style="--docs-gallery-specimen: 196px">
             <ClientOnly>
               <component :is="galleryAmicroSpecimen" v-if="galleryAmicroSpecimen" kind="voice-ring" />
+              <template #fallback>
+                <div class="docs-gallery__ph" />
+              </template>
+            </ClientOnly>
+          </div>
+        </section>
+
+        <section class="docs-gallery__cell">
+          <NuxtLink class="docs-gallery__label" :to="docPath('paper-crumple')">
+            {{ cellLabel('PaperCrumple', '揉皱纸张') }}
+          </NuxtLink>
+          <div class="docs-gallery__stage not-prose" style="--docs-gallery-specimen: 196px">
+            <ClientOnly>
+              <TxPaperCrumple release-mode="creased" :width="180" :height="136" style="height: 196px; min-height: 196px" />
               <template #fallback>
                 <div class="docs-gallery__ph" />
               </template>

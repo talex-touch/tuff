@@ -580,4 +580,57 @@ describe('validate sibling package.json parity', () => {
       },
     )
   })
+
+  it('fails closed when manifest or feature declares a file icon missing from staged npm output, and passes when present', async () => {
+    await withTempPlugin(
+      {
+        manifest: {
+          icon: { type: 'file', value: 'assets/logo.svg' },
+          features: [
+            {
+              id: 'run',
+              name: 'Run',
+              desc: 'Run demo',
+              icon: { type: 'file', value: 'assets/logo.svg' },
+              commands: [{ type: 'over', value: ['demo'] }],
+            },
+          ],
+        },
+      },
+      async (root) => {
+        const buildDir = path.join(root, 'dist', 'build')
+        fs.ensureDirSync(buildDir)
+        fs.copyFileSync(path.join(root, 'index.js'), path.join(buildDir, 'index.js'))
+        fs.copyFileSync(path.join(root, 'manifest.json'), path.join(buildDir, 'manifest.json'))
+
+        await expect(
+          packNpmPlugin({
+            root,
+            outDir: 'dist',
+            buildDir: 'dist/build',
+            npmDir: 'dist/npm',
+            writeTarball: false,
+          }),
+        ).rejects.toThrow(/missing declared file icon asset/i)
+
+        // Adding assets/logo.svg into dist/build makes packaging pass and includes the asset in the tarball.
+        fs.ensureDirSync(path.join(root, 'dist', 'build', 'assets'))
+        fs.writeFileSync(
+          path.join(root, 'dist', 'build', 'assets', 'logo.svg'),
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"></svg>\n',
+        )
+
+        const packed = await packNpmPlugin({
+          root,
+          outDir: 'dist',
+          buildDir: 'dist/build',
+          npmDir: 'dist/npm',
+          writeTarball: true,
+        })
+        expect(packed.manifest._files).toHaveProperty('assets/logo.svg')
+        expect(packed.tarballPath).toBeTruthy()
+        expect(fs.existsSync(path.join(root, 'dist', 'npm', 'assets', 'logo.svg'))).toBe(true)
+      },
+    )
+  })
 })

@@ -647,4 +647,52 @@ describe('plugin host fixed request/reply capabilities', () => {
     ).rejects.toMatchObject({ code: 'PLUGIN_HOST_CAPABILITY_INVALID_REQUEST' })
     expect(flowDispatch).toHaveBeenCalledTimes(1)
   })
+
+  it('supports declarative preferences.check-required and preferences.open channel operations without exposing secrets', async () => {
+    const checkRequired = vi.fn(async () => ({ ready: false, missingKeys: ['apiKey'] }))
+    const open = vi.fn(async () => ({ ok: true }))
+    const nexus = createNexusHarness(() => ({}))
+    const capabilities = createPluginRequestReplyCapabilities({
+      resolveCurrentActivation: () => activation,
+      resolveHostGeneration: () => owner.hostGeneration,
+      authorizeCapability: () => true,
+      watchPermissionRevoked: () => () => undefined,
+      authState: () => ({ isLoaded: true, isSignedIn: false, user: null }),
+      nexus: nexus.service,
+      quickOps: { invoke: async () => ({}) },
+      flow: { dispatch: async () => ({}) },
+      preferences: { checkRequired, open }
+    })
+    const registry = new PluginHostCapabilityRegistry({
+      owner,
+      activation,
+      resolveCurrentActivation: () => activation,
+      authorize: () => true,
+      watchPermissionRevoked: () => () => undefined,
+      onFatalViolation: vi.fn()
+    })
+    for (const def of capabilities.definitions) registry.register(def)
+
+    await expect(
+      registry.dispatch('channel.invoke', {
+        operation: 'preferences.check-required',
+        payload: { featureId: 'sync' }
+      })
+    ).resolves.toEqual({
+      operation: 'preferences.check-required',
+      data: { ready: false, missingKeys: ['apiKey'] }
+    })
+    expect(checkRequired).toHaveBeenCalledWith('touch-snippets', 'sync')
+
+    await expect(
+      registry.dispatch('channel.invoke', {
+        operation: 'preferences.open',
+        payload: null
+      })
+    ).resolves.toEqual({
+      operation: 'preferences.open',
+      data: { ok: true }
+    })
+    expect(open).toHaveBeenCalledWith('touch-snippets', undefined)
+  })
 })

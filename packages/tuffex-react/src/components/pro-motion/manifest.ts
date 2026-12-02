@@ -58,7 +58,7 @@ export const PRO_MOTION_REACT_MANIFEST: Readonly<Record<string, ReactComponentMa
     sampleTsx: `<TxMotionDock items={[{ id: 'home', label: 'Home' }, { id: 'search', label: 'Search' }, { id: 'settings', label: 'Settings' }]} />`,
   },
 
-  // Tier C (5)
+  // Tier C (7)
   'card-spread': {
     id: 'card-spread',
     exports: ['TxCardSpread'],
@@ -80,6 +80,13 @@ export const PRO_MOTION_REACT_MANIFEST: Readonly<Record<string, ReactComponentMa
     tier: 'C',
     sampleTsx: `<TxDataMosaic source="fluid" palette="aurora" cell={22} aspectRatio="16 / 9" />`,
   },
+  'deployment-deck': {
+    id: 'deployment-deck',
+    exports: ['TxDeploymentDeck'],
+    status: 'ready',
+    tier: 'C',
+    sampleTsx: `<TxDeploymentDeck stages={[{ id: 'init', title: 'Initializing', status: 'success', duration: 2.1 }, { id: 'build', title: 'Building', status: 'running', progress: 0.65, log: 'Compiling...' }]} />`,
+  },
   'flip-book': {
     id: 'flip-book',
     exports: ['TxFlipBook'],
@@ -93,6 +100,13 @@ export const PRO_MOTION_REACT_MANIFEST: Readonly<Record<string, ReactComponentMa
     status: 'ready',
     tier: 'C',
     sampleTsx: `<TxFoldPage panels={[{ id: 'a', title: 'Panel A', content: 'Front' }, { id: 'b', title: 'Panel B', content: 'Back' }]} />`,
+  },
+  'paper-crumple': {
+    id: 'paper-crumple',
+    exports: ['TxPaperCrumple'],
+    status: 'ready',
+    tier: 'C',
+    sampleTsx: `<TxPaperCrumple releaseMode="creased" width={260} height={200} />`,
   },
 
   // Tier D (6)

@@ -1,6 +1,6 @@
 {
   "name": "@talex-touch/touch-browser-open-plugin",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "packageManager": "pnpm@11.24.0",
   "description": "浏览器打开：召唤框内直接识别网址与文字，支持多引擎直搜、热搜快捷入口与设置页",
@@ -51,7 +51,8 @@
         "system.shell",
         "network.internet",
         "search.root-results",
-        "storage.plugin"
+        "storage.plugin",
+        "system.browser-open"
       ],
       "optional": [
         "clipboard.write"

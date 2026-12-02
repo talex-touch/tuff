@@ -8,7 +8,7 @@
       "en-US": "API Lens"
     }
   },
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "TalexTouch Team",
   "sdkapi": 261011,
   "category": "developer",
@@ -144,6 +144,81 @@
           ]
         }
       ]
+    }
+  ],
+  "helpFile": "help.md",
+  "preferences": [
+    {
+      "key": "defaultTimeoutMs",
+      "type": "number",
+      "title": {
+        "default": "Default Timeout (ms)",
+        "locales": {
+          "zh-CN": "默认请求超时（毫秒）",
+          "en-US": "Default Timeout (ms)"
+        }
+      },
+      "description": {
+        "default": "HTTP request timeout in milliseconds (1000–120000 ms)",
+        "locales": {
+          "zh-CN": "HTTP 请求超时上限（1000–120000 毫秒）",
+          "en-US": "HTTP request timeout in milliseconds (1000–120000 ms)"
+        }
+      },
+      "default": 10000,
+      "min": 1000,
+      "max": 120000,
+      "step": 500
+    },
+    {
+      "key": "defaultBaseUrl",
+      "type": "text",
+      "title": {
+        "default": "Default Base URL",
+        "locales": {
+          "zh-CN": "默认 Base URL",
+          "en-US": "Default Base URL"
+        }
+      },
+      "description": {
+        "default": "Optional base URL used when invoking relative paths such as GET /v1/health",
+        "locales": {
+          "zh-CN": "可选默认前缀地址，配置后支持直接输入相对路径如 GET /v1/health",
+          "en-US": "Optional base URL used when invoking relative paths such as GET /v1/health"
+        }
+      },
+      "placeholder": {
+        "default": "https://api.example.com",
+        "locales": {
+          "zh-CN": "https://api.example.com",
+          "en-US": "https://api.example.com"
+        }
+      }
+    },
+    {
+      "key": "defaultApiKey",
+      "type": "secret",
+      "title": {
+        "default": "Default API Key / Bearer Token",
+        "locales": {
+          "zh-CN": "默认 API Key / Bearer Token",
+          "en-US": "Default API Key / Bearer Token"
+        }
+      },
+      "description": {
+        "default": "Optional secret stored in the host Keychain and attached as Authorization: Bearer when a request has no explicit auth header",
+        "locales": {
+          "zh-CN": "可选默认凭证，加密存于系统钥匙串；仅在请求未指定鉴权头时自动附加",
+          "en-US": "Optional secret stored in the host Keychain and attached as Authorization: Bearer when a request has no explicit auth header"
+        }
+      },
+      "placeholder": {
+        "default": "sk-... or Bearer token",
+        "locales": {
+          "zh-CN": "输入默认密钥（加密存储）",
+          "en-US": "sk-... or Bearer token"
+        }
+      }
     }
   ]
 }

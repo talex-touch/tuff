@@ -67,11 +67,7 @@ import {
 import { performStoreHttpRequest } from '../../service/store-http.service'
 import { discoverNativeBrowsers } from '../../utils/browser-inventory'
 import { createLogger } from '../../utils/logger'
-import {
-  deleteSecureStoreValuesByPrefixes,
-  getSecureStoreValueStrict,
-  setSecureStoreValue
-} from '../../utils/secure-store'
+import { deleteSecureStoreValuesByPrefixes } from '../../utils/secure-store'
 import { tempFileService } from '../../service/temp-file.service'
 import type { PluginDataDispositionCoordinator } from './plugin-data-disposition'
 import {
@@ -104,6 +100,10 @@ import {
   createPluginBusinessCapabilities,
   pluginBusinessSecretPrefix
 } from './host/plugin-business-capabilities'
+import {
+  createPluginPreferencesAndUiBundle,
+  type PluginPreferencesAndUiBundle
+} from './plugin-preferences'
 import type {
   PluginBusinessCapabilities,
   PluginBusinessClipboardHostService,
@@ -2033,6 +2033,11 @@ export class PluginModule extends BaseModule {
   private storageTeardownDisposer: (() => void) | null = null
   private pluginSqliteResources = new PluginSqliteResourceOwnerRegistry()
   private pluginBusinessCapabilities: PluginBusinessCapabilities | null = null
+  private preferencesAndUi: PluginPreferencesAndUiBundle | null = null
+
+  public getPreferencesAndUi(): PluginPreferencesAndUiBundle | null {
+    return this.preferencesAndUi
+  }
   private runtimeService: PluginRuntimeService | null = null
   private secureStoreRootPath = ''
   private hostsService: TrustedPluginHostsService | null = null
@@ -2113,11 +2118,20 @@ export class PluginModule extends BaseModule {
     this.installQueue = pluginRuntime.installQueue
     this.healthMonitor = pluginRuntime.healthMonitor
 
+    const resolveTouchPlugin = (pluginName: string): TouchPlugin | undefined => {
+      const plugin = this.pluginManager?.getPluginByName(pluginName)
+      return plugin instanceof TouchPlugin ? plugin : undefined
+    }
+    this.preferencesAndUi = createPluginPreferencesAndUiBundle({
+      resolvePlugin: resolveTouchPlugin,
+      secureStoreRootPath: this.secureStoreRootPath,
+      onSecretUnavailable: (message) =>
+        pluginLog.warn(message, { error: 'PLUGIN_SECRET_UNAVAILABLE' }),
+      getTransport: () => this.transport,
+      mainWindowId: ioRuntime.mainWindowId
+    })
     this.pluginBusinessCapabilities = createPluginBusinessCapabilities({
-      resolvePlugin: (pluginName) => {
-        const plugin = this.pluginManager?.getPluginByName(pluginName)
-        return plugin instanceof TouchPlugin ? plugin : undefined
-      },
+      resolvePlugin: resolveTouchPlugin,
       resolveHostGeneration: (activation) => this.runtimeService?.resolveHostGeneration(activation),
       hasPermission: (pluginName, permissionId, sdkapi) => {
         try {
@@ -2133,16 +2147,8 @@ export class PluginModule extends BaseModule {
       },
       sqliteOwners: this.pluginSqliteResources,
       secureStoreRootPath: this.secureStoreRootPath,
-      secureStore: Object.freeze({
-        get: async (rootPath: string, key: string) =>
-          await getSecureStoreValueStrict(rootPath, key, 'plugin-secret', (message) =>
-            pluginLog.warn(message, { error: 'PLUGIN_SECRET_UNAVAILABLE' })
-          ),
-        set: async (rootPath: string, key: string, value: string | null) =>
-          await setSecureStoreValue(rootPath, key, value, 'plugin-secret', (message) =>
-            pluginLog.warn(message, { error: 'PLUGIN_SECRET_UNAVAILABLE' })
-          )
-      }),
+      secureStore: this.preferencesAndUi.secureStore,
+      ...this.preferencesAndUi.capabilities,
       clipboard: Object.freeze<PluginBusinessClipboardHostService>({
         read: async (request, context, signal) => {
           const service = getClipboardHostService()
@@ -2217,7 +2223,8 @@ export class PluginModule extends BaseModule {
             options as FlowDispatchOptions,
             signal
           )
-      })
+      }),
+      preferences: this.preferencesAndUi.requestReplyPreferences
     })
     const voiceCapabilities = createPluginVoiceCapabilities({
       resolveCurrentActivation: (pluginName) =>
@@ -3296,6 +3303,9 @@ export class PluginModule extends BaseModule {
     } catch (error) {
       cleanupErrors.push(error)
     }
+    const preferencesAndUi = this.preferencesAndUi
+    this.preferencesAndUi = null
+    await preferencesAndUi?.dispose().catch((error) => cleanupErrors.push(error))
     this.hostsService = null
     this.orcaService = null
     this.aiSessionsService = null
@@ -3510,19 +3520,7 @@ export class PluginModule extends BaseModule {
           }
         }
       ),
-      transport.on(
-        defineRawEvent<{ plugin: string }, void>('trigger-plugin-feature-exit'),
-        async (payload) => {
-          const pluginName = payload?.plugin
-          if (!pluginName) {
-            return
-          }
-          const pluginIns = manager.getPluginByName(pluginName)
-          if (pluginIns instanceof TouchPlugin) {
-            await pluginIns.triggerFeatureExit()
-          }
-        }
-      )
+      ...(this.preferencesAndUi?.registerTransportHandlers(transport) ?? [])
     )
     this.transportDisposers.push(
       ...registerPluginWindowTransportHandlers({

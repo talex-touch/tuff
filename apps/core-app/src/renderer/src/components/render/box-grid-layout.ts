@@ -1,4 +1,4 @@
-import type { TuffSection } from '@talex-touch/utils'
+import type { TuffItem, TuffSection } from '@talex-touch/utils'
 
 export const CORE_BOX_INTELLIGENCE_GRID_COLUMN_LIMIT = 5
 
@@ -64,4 +64,35 @@ export function resolveVisibleBoxGridColumnCount(
 ): number {
   const cap = Math.max(1, Math.floor(visibleColumns))
   return Math.max(1, Math.min(resolveBoxGridColumnCount(section, itemCount, cap), cap))
+}
+
+/**
+ * Builds contiguous grid sections from item-level declarative `section` metadata when
+ * `layout.sections` is not explicitly declared. Keeps item indices contiguous in display order
+ * so BoxGrid rendering and useKeyboard 2D navigation agree 100%.
+ */
+export function resolveDeclarativeGridSections(items: readonly TuffItem[]): TuffSection[] {
+  const hasAnySection = items.some((item) => Boolean(item.section ?? item.render?.section))
+  if (!hasAnySection) return []
+
+  const sections: TuffSection[] = []
+  for (const item of items) {
+    const meta = item.section ?? item.render?.section
+    const sectionId = meta?.id || '__default__'
+    const title = meta?.title || ''
+    const previous = sections.at(-1)
+    if (previous && previous.id === sectionId) {
+      previous.itemIds.push(item.id)
+    } else {
+      sections.push({
+        id: sectionId,
+        title,
+        layout: 'grid',
+        itemIds: [item.id],
+        ...(meta?.subtitle ? { meta: { subtitle: meta.subtitle } } : {})
+      })
+    }
+  }
+
+  return sections
 }

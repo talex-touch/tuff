@@ -3,7 +3,7 @@ title: SurfaceMenu
 description: Morphing liquid-glass action menu pairing a TxSurfaceIcon trigger with an origin-locked TxPopover panel.
 category: Navigation
 status: beta
-since: 0.9.13
+since: 0.9.14
 tags: [menu, surface, popover, glass, refraction, action]
 syncStatus: reviewed
 verified: true

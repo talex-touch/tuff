@@ -1268,8 +1268,157 @@ function registerIssuedAction(record) {
   return token
 }
 
-function buildInfoItem({ id, title, subtitle }) {
-  return new TuffItemBuilder(id)
+const SAVE_PRESET_FORM_ID = 'api-lens-save-preset'
+const MAX_DETAIL_CODE_CHARS = 30000
+
+async function loadPreferences() {
+  const defaults = {
+    defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+    defaultBaseUrl: '',
+    hasHostPreferences: false,
+  }
+  if (typeof plugin?.preferences?.getAll !== 'function')
+    return defaults
+  try {
+    const raw = await plugin.preferences.getAll()
+    const timeoutNum = Number(raw?.defaultTimeoutMs)
+    const timeoutMs = Number.isFinite(timeoutNum) && timeoutNum >= 1000 && timeoutNum <= 120000
+      ? Math.round(timeoutNum)
+      : DEFAULT_TIMEOUT_MS
+    const baseUrl = typeof raw?.defaultBaseUrl === 'string'
+      ? raw.defaultBaseUrl.trim().replace(/\/+$/, '')
+      : ''
+    return {
+      defaultTimeoutMs: timeoutMs,
+      defaultBaseUrl: /^https?:\/\//i.test(baseUrl) ? baseUrl : '',
+      hasHostPreferences: true,
+    }
+  }
+  catch {
+    return defaults
+  }
+}
+
+async function readOptionalDefaultApiKey() {
+  if (typeof plugin?.preferences?.get !== 'function')
+    return ''
+  try {
+    const value = await plugin.preferences.get('defaultApiKey')
+    return typeof value === 'string' ? value.trim() : ''
+  }
+  catch {
+    return ''
+  }
+}
+
+function attachDeclarativeProps(item, { detail, section } = {}) {
+  if (!item || typeof item !== 'object')
+    return item
+  if (!detail && !section)
+    return item
+  const baseRender = item.render && typeof item.render === 'object'
+    ? { ...item.render }
+    : {
+        mode: 'default',
+        basic: {
+          title: item.title || '',
+          ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
+          ...(item.icon !== undefined ? { icon: item.icon } : {}),
+        },
+      }
+  if (detail)
+    baseRender.detail = detail
+  if (section)
+    baseRender.section = section
+  return {
+    ...item,
+    render: baseRender,
+    ...(section ? { section } : {}),
+  }
+}
+
+function buildSavePresetFormSpec(initial = {}) {
+  const initialValues = {}
+  if (typeof initial.name === 'string' && initial.name.trim())
+    initialValues.name = initial.name.trim().slice(0, 48)
+  if (typeof initial.method === 'string' && ALLOWED_METHODS.has(initial.method.toUpperCase()))
+    initialValues.method = initial.method.toUpperCase()
+  if (typeof initial.url === 'string' && initial.url.trim())
+    initialValues.url = initial.url.trim()
+  if (typeof initial.headers === 'string' && initial.headers.trim())
+    initialValues.headers = initial.headers.trim()
+  if (typeof initial.body === 'string' && initial.body.trim())
+    initialValues.body = initial.body.trim()
+
+  const spec = {
+    kind: 'form',
+    id: SAVE_PRESET_FORM_ID,
+    title: '保存接口预设（安全掩码）',
+    subtitle: 'Bearer Token 将全程掩码并隔离存入宿主加密 Secret 存储，绝不写入明文集合文件',
+    submitLabel: '安全保存预设',
+    cancelLabel: '取消',
+    fields: [
+      {
+        key: 'name',
+        type: 'text',
+        title: '预设名称',
+        placeholder: '例如 github-zen / prod-health',
+        required: true,
+        maxLength: 48,
+      },
+      {
+        key: 'method',
+        type: 'select',
+        title: 'HTTP 方法',
+        default: 'GET',
+        options: [
+          { label: 'GET', value: 'GET' },
+          { label: 'POST', value: 'POST' },
+          { label: 'PUT', value: 'PUT' },
+          { label: 'PATCH', value: 'PATCH' },
+          { label: 'DELETE', value: 'DELETE' },
+          { label: 'HEAD', value: 'HEAD' },
+        ],
+      },
+      {
+        key: 'url',
+        type: 'text',
+        title: '请求 URL',
+        placeholder: 'https://api.example.com/v1/health 或 /v1/health（使用默认 Base URL）',
+        required: true,
+        maxLength: 2048,
+      },
+      {
+        key: 'bearerToken',
+        type: 'secret',
+        title: 'Bearer Token（可选，掩码加密）',
+        description: '可选鉴权令牌，自动注入 Authorization: Bearer 并仅存入宿主安全密钥库',
+        placeholder: '输入 Bearer Token（留空则不附加鉴权头）',
+        required: false,
+      },
+      {
+        key: 'headers',
+        type: 'textarea',
+        title: '自定义请求头（可选，每行 Key: Value）',
+        placeholder: 'Accept: application/json\nX-Client: tuff',
+        maxLength: 4096,
+      },
+      {
+        key: 'body',
+        type: 'textarea',
+        title: '请求体 Body（可选）',
+        placeholder: '{"hello":"world"}',
+        maxLength: 16384,
+      },
+    ],
+  }
+  if (Object.keys(initialValues).length > 0)
+    spec.initialValues = initialValues
+  return spec
+}
+
+function buildInfoItem({ id, title, subtitle, detail, section }) {
+  const built = new TuffItemBuilder(id)
     .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
     .setTitle(title)
     .setSubtitle(subtitle)
@@ -1280,9 +1429,10 @@ function buildInfoItem({ id, title, subtitle }) {
       defaultAction: 'none',
     })
     .build()
+  return attachDeclarativeProps(built, { detail, section })
 }
 
-function buildActionItem({ id, title, subtitle, actionId, actionLabel, payload, extraActions = [] }) {
+function buildActionItem({ id, title, subtitle, actionId, actionLabel, payload, extraActions = [], detail, section }) {
   const builder = new TuffItemBuilder(id)
     .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
     .setTitle(title)
@@ -1298,7 +1448,7 @@ function buildActionItem({ id, title, subtitle, actionId, actionLabel, payload, 
   for (const extra of extraActions)
     builder.createAndAddAction(extra.id, 'plugin', extra.label, extra.payload)
 
-  return builder.build()
+  return attachDeclarativeProps(builder.build(), { detail, section })
 }
 
 function formatResponseSnapshot(request, response, latencyMs) {
@@ -1336,13 +1486,19 @@ function formatResponseSnapshot(request, response, latencyMs) {
   }
 
   const sizeBytes = utf8ByteLength(formattedBody)
-  const headersText = Object.entries(headers)
-    .map(([k, v]) => `${k}: ${isSensitiveHeader(k) ? redactHeaderValue(k, v) : String(v)}`)
+  const redactedHeaders = Object.entries(headers).map(([k, v]) => ({
+    name: k,
+    value: isSensitiveHeader(k) ? redactHeaderValue(k, v) : String(v),
+  }))
+  const headersText = redactedHeaders
+    .map(entry => `${entry.name}: ${entry.value}`)
     .join('\n')
+
+  const { sanitizedUrl } = extractAndRedactUrlSecrets(request.url)
 
   return {
     method: request.method,
-    url: request.url,
+    url: sanitizedUrl || request.url,
     status,
     statusText,
     ok: response?.ok === true || (status >= 200 && status < 300),
@@ -1351,7 +1507,34 @@ function formatResponseSnapshot(request, response, latencyMs) {
     isJson,
     formattedBody,
     headersText,
+    redactedHeaders,
     receivedAt: Date.now(),
+  }
+}
+
+function buildResponseDetail(snapshot) {
+  const statusLabel = `${snapshot.status}${snapshot.statusText ? ` ${snapshot.statusText}` : ''}`
+  const headerRows = (snapshot.redactedHeaders || []).slice(0, 12).map(entry => ({
+    label: entry.name.slice(0, 120),
+    value: String(entry.value).replace(/[\r\n]+/g, ' ').slice(0, 512) || '(empty)',
+    copyable: true,
+  }))
+  const metadata = [
+    { label: 'Status', value: statusLabel, copyable: true },
+    { label: 'Request', value: `${snapshot.method} ${snapshot.url}`, copyable: true },
+    { label: 'Latency', value: `${snapshot.latencyMs} ms`, copyable: true },
+    { label: 'Size', value: `${formatByteSize(snapshot.sizeBytes)} (${snapshot.isJson ? 'JSON' : 'Text'})`, copyable: true },
+    ...headerRows,
+  ]
+  const bodyContent = (snapshot.formattedBody || '(empty response body)').slice(0, MAX_DETAIL_CODE_CHARS)
+  return {
+    title: `${snapshot.ok ? 'OK' : 'ERR'} ${statusLabel}`,
+    subtitle: `${snapshot.method} ${snapshot.url}`,
+    metadata,
+    code: {
+      content: bodyContent,
+      language: snapshot.isJson ? 'json' : 'text',
+    },
   }
 }
 
@@ -1361,12 +1544,16 @@ function buildResponseItems(snapshot, prefix = 'last') {
   const formatTag = snapshot.isJson ? 'JSON' : 'Text'
   const bodyToken = registerIssuedAction({ kind: 'copy-text', text: snapshot.formattedBody })
   const headersToken = registerIssuedAction({ kind: 'copy-text', text: snapshot.headersText || '(empty)' })
+  const responseSection = { id: 'api-response', title: 'HTTP 响应结果' }
+  const fullDetail = buildResponseDetail(snapshot)
 
   return [
     buildActionItem({
       id: `${FEATURE_ID}-${prefix}-summary`,
       title: `[${badge}] ${statusLabel} · ${snapshot.latencyMs}ms · ${formatByteSize(snapshot.sizeBytes)} (${formatTag})`,
       subtitle: `${snapshot.method} ${snapshot.url} — Enter to copy formatted response`,
+      section: responseSection,
+      detail: fullDetail,
       actionId: 'copy-response',
       actionLabel: 'Copy Response',
       payload: { token: bodyToken },
@@ -1378,6 +1565,8 @@ function buildResponseItems(snapshot, prefix = 'last') {
       id: `${FEATURE_ID}-${prefix}-body`,
       title: snapshot.isJson ? 'Formatted JSON Response' : 'Response Body Preview',
       subtitle: truncateText(snapshot.formattedBody || '(empty response body)', 110),
+      section: responseSection,
+      detail: fullDetail,
       actionId: 'copy-response',
       actionLabel: 'Copy Body',
       payload: { token: bodyToken },
@@ -1386,6 +1575,16 @@ function buildResponseItems(snapshot, prefix = 'last') {
       id: `${FEATURE_ID}-${prefix}-headers`,
       title: 'Response Headers',
       subtitle: truncateText(snapshot.headersText.replace(/\n/g, ' · ') || 'No response headers', 110),
+      section: responseSection,
+      detail: {
+        title: `Response Headers (${(snapshot.redactedHeaders || []).length})`,
+        subtitle: `${snapshot.method} ${snapshot.url}`,
+        metadata: fullDetail.metadata,
+        code: {
+          content: snapshot.headersText || '(no response headers)',
+          language: 'http',
+        },
+      },
       actionId: 'copy-headers',
       actionLabel: 'Copy Headers',
       payload: { token: headersToken },
@@ -1406,6 +1605,34 @@ function buildRequestPreviewItems(request, { networkPermitted, presetName = '' }
   const fetchText = formatFetchSnippet(request)
   const curlToken = registerIssuedAction({ kind: 'copy-text', text: curlText })
   const fetchToken = registerIssuedAction({ kind: 'copy-text', text: fetchText })
+  const publicHeadersLines = Object.entries(publicHeaders).map(([k, v]) => `${k}: ${v}`).join('\n')
+  const openFormToken = registerIssuedAction({
+    kind: 'open-save-form',
+    initial: {
+      name: presetName || '',
+      method: request.method,
+      url: displayUrl,
+      headers: publicHeadersLines,
+      body: typeof displayBody === 'string' ? displayBody : '',
+    },
+  })
+
+  const reqSection = { id: 'api-request', title: '请求预览与代码导出' }
+  const requestMeta = [
+    { label: 'Method', value: request.method, copyable: true },
+    { label: 'URL (Redacted)', value: displayUrl, copyable: true },
+    { label: 'Headers', value: `${totalHeaders} (${secretHeaderNames.length} redacted)` },
+    ...(totalSecrets > 0 ? [{ label: 'Redacted Secrets', value: `${totalSecrets} field(s) masked` }] : []),
+  ]
+  const requestDetail = {
+    title: `${request.method} ${truncateText(displayUrl, 64)}`,
+    subtitle: formatHeadersSummary(request),
+    metadata: requestMeta,
+    code: {
+      content: curlText,
+      language: 'bash',
+    },
+  }
 
   const items = []
   const permissionNote = networkPermitted === false
@@ -1423,6 +1650,8 @@ function buildRequestPreviewItems(request, { networkPermitted, presetName = '' }
       id: `${FEATURE_ID}-save-preset`,
       title: `Save Preset "${presetName}" (${request.method})`,
       subtitle: `${displayUrl}${totalSecrets ? ` · ${totalSecrets} secret(s) isolated in secure store` : ''}`,
+      section: reqSection,
+      detail: requestDetail,
       actionId: 'save-preset',
       actionLabel: 'Save Preset',
       payload: { token: saveToken },
@@ -1433,12 +1662,15 @@ function buildRequestPreviewItems(request, { networkPermitted, presetName = '' }
     id: `${FEATURE_ID}-send`,
     title: `Send ${request.method} ${truncateText(displayUrl, 72)}`,
     subtitle: `${totalHeaders} header(s)${request.body ? ` · Body ${formatByteSize(utf8ByteLength(request.body))}` : ''}${secretNote}${permissionNote}`,
+    section: reqSection,
+    detail: requestDetail,
     actionId: 'send-request',
     actionLabel: 'Send Request',
     payload: { token: sendToken },
     extraActions: [
       { id: 'copy-curl', label: 'Copy Redacted cURL', payload: { token: curlToken } },
       { id: 'copy-fetch', label: `Copy Redacted ${FETCH_IDENTIFIER}()`, payload: { token: fetchToken } },
+      { id: 'open-save-form', label: 'Save as Preset (Form)', payload: { token: openFormToken } },
     ],
   }))
 
@@ -1446,13 +1678,29 @@ function buildRequestPreviewItems(request, { networkPermitted, presetName = '' }
     id: `${FEATURE_ID}-preview-headers`,
     title: `Parsed Headers (${totalHeaders})`,
     subtitle: formatHeadersSummary(request),
+    section: reqSection,
+    detail: {
+      title: `Parsed Headers (${totalHeaders})`,
+      subtitle: displayUrl,
+      metadata: requestMeta,
+      code: {
+        content: [
+          ...Object.entries(publicHeaders).map(([k, v]) => `${k}: ${v}`),
+          ...secretHeaderNames.map(k => `${k}: [REDACTED]`),
+        ].join('\n') || '(no headers)',
+        language: 'http',
+      },
+    },
   }))
 
   if (displayBody !== null && displayBody !== undefined && displayBody !== '') {
     let bodyKind = 'Raw Body'
+    let prettyBody = displayBody
+    let bodyLang = 'text'
     try {
-      JSON.parse(displayBody)
+      prettyBody = JSON.stringify(JSON.parse(displayBody), null, 2)
       bodyKind = 'JSON Body'
+      bodyLang = 'json'
     }
     catch {
       // Plain text body
@@ -1461,6 +1709,13 @@ function buildRequestPreviewItems(request, { networkPermitted, presetName = '' }
       id: `${FEATURE_ID}-preview-body`,
       title: `Parsed ${bodyKind} (${formatByteSize(utf8ByteLength(request.body))})`,
       subtitle: truncateText(displayBody, 110),
+      section: reqSection,
+      detail: {
+        title: `Parsed ${bodyKind}`,
+        subtitle: `${formatByteSize(utf8ByteLength(request.body))} (secrets redacted)`,
+        metadata: requestMeta,
+        code: { content: prettyBody.slice(0, MAX_DETAIL_CODE_CHARS), language: bodyLang },
+      },
     }))
   }
 
@@ -1468,6 +1723,13 @@ function buildRequestPreviewItems(request, { networkPermitted, presetName = '' }
     id: `${FEATURE_ID}-export-curl`,
     title: 'Copy as cURL (Redacted)',
     subtitle: truncateText(curlText.replace(/\\\n/g, ' '), 100),
+    section: reqSection,
+    detail: {
+      title: 'Redacted cURL Command',
+      subtitle: displayUrl,
+      metadata: requestMeta,
+      code: { content: curlText, language: 'bash' },
+    },
     actionId: 'copy-curl',
     actionLabel: 'Copy cURL',
     payload: { token: curlToken },
@@ -1477,6 +1739,13 @@ function buildRequestPreviewItems(request, { networkPermitted, presetName = '' }
     id: `${FEATURE_ID}-export-fetch`,
     title: `Copy as ${FETCH_IDENTIFIER}() Snippet (Redacted)`,
     subtitle: truncateText(fetchText.replace(/\n/g, ' '), 100),
+    section: reqSection,
+    detail: {
+      title: `Redacted ${FETCH_IDENTIFIER}() Snippet`,
+      subtitle: displayUrl,
+      metadata: requestMeta,
+      code: { content: fetchText, language: 'javascript' },
+    },
     actionId: 'copy-fetch',
     actionLabel: `Copy ${FETCH_IDENTIFIER}()`,
     payload: { token: fetchToken },
@@ -1486,26 +1755,41 @@ function buildRequestPreviewItems(request, { networkPermitted, presetName = '' }
 }
 
 function buildPresetItem(preset, { preferDelete = false } = {}) {
-  const curlToken = registerIssuedAction({
-    kind: 'copy-text',
-    text: formatCurlSnippet(preset, { secretHeaderNames: preset.secretHeaderNames }),
-  })
-  const fetchToken = registerIssuedAction({
-    kind: 'copy-text',
-    text: formatFetchSnippet(preset, { secretHeaderNames: preset.secretHeaderNames }),
-  })
+  const curlText = formatCurlSnippet(preset, { secretHeaderNames: preset.secretHeaderNames })
+  const fetchText = formatFetchSnippet(preset, { secretHeaderNames: preset.secretHeaderNames })
+  const curlToken = registerIssuedAction({ kind: 'copy-text', text: curlText })
+  const fetchToken = registerIssuedAction({ kind: 'copy-text', text: fetchText })
   const runToken = registerIssuedAction({ kind: 'run-preset', presetId: preset.id, presetName: preset.name })
   const deleteToken = registerIssuedAction({ kind: 'delete-preset', presetId: preset.id, presetName: preset.name })
 
   const secretBadge = preset.secretHeaderNames.length > 0
     ? ` · 🔒 ${preset.secretHeaderNames.join(', ')}`
     : ''
+  const presetSection = preferDelete
+    ? { id: 'api-delete-presets', title: '删除已保存预设' }
+    : { id: 'api-presets', title: '已保存接口集合' }
+
+  const presetDetail = {
+    title: `[${preset.method}] ${preset.name}`,
+    subtitle: preset.url,
+    metadata: [
+      { label: 'Preset', value: preset.name, copyable: true },
+      { label: 'Method', value: preset.method },
+      { label: 'URL', value: preset.url, copyable: true },
+      ...(preset.secretHeaderNames.length > 0
+        ? [{ label: 'Vaulted Auth', value: `${preset.secretHeaderNames.join(', ')} (Keychain)` }]
+        : []),
+    ],
+    code: { content: curlText, language: 'bash' },
+  }
 
   if (preferDelete) {
     return buildActionItem({
       id: `${FEATURE_ID}-delete-${preset.id}`,
       title: `Delete Preset "${preset.name}"`,
       subtitle: `${preset.method} ${preset.url}${secretBadge}`,
+      section: presetSection,
+      detail: presetDetail,
       actionId: 'delete-preset',
       actionLabel: 'Delete Preset',
       payload: { token: deleteToken },
@@ -1516,6 +1800,8 @@ function buildPresetItem(preset, { preferDelete = false } = {}) {
     id: `${FEATURE_ID}-preset-${preset.id}`,
     title: `[${preset.method}] ${preset.name}`,
     subtitle: `${preset.url}${secretBadge}`,
+    section: presetSection,
+    detail: presetDetail,
     actionId: 'run-preset',
     actionLabel: 'Run Saved Request',
     payload: { token: runToken },
@@ -1533,6 +1819,11 @@ async function publishItems(items, generation) {
   await plugin.feature.clearItems()
   if (generation !== triggerGeneration)
     return false
+  if (typeof plugin?.feature?.setLayout === 'function') {
+    await plugin.feature.setLayout({ mode: 'list', showDetail: true })
+    if (generation !== triggerGeneration)
+      return false
+  }
   await plugin.feature.pushItems(items)
   return generation === triggerGeneration
 }
@@ -1593,16 +1884,34 @@ async function executeHttpRequest(request, actionGeneration) {
     }
   }
 
+  const prefs = await loadPreferences()
+  const resolvedHeaders = request.headers && Object.keys(request.headers).length > 0
+    ? { ...request.headers }
+    : {}
+  if (!hasHeaderCaseInsensitive(resolvedHeaders, 'authorization') && !hasHeaderCaseInsensitive(resolvedHeaders, 'x-api-key')) {
+    const defaultApiKey = await readOptionalDefaultApiKey()
+    if (defaultApiKey) {
+      resolvedHeaders.Authorization = /^bearer\s+/i.test(defaultApiKey)
+        ? defaultApiKey
+        : `Bearer ${defaultApiKey}`
+    }
+  }
+
+  let resolvedUrl = request.url
+  if (typeof resolvedUrl === 'string' && resolvedUrl.startsWith('/') && prefs.defaultBaseUrl) {
+    resolvedUrl = `${prefs.defaultBaseUrl}${resolvedUrl}`
+  }
+
   const startMs = Date.now()
   try {
     const httpConfig = {
       method: request.method,
-      url: request.url,
+      url: resolvedUrl,
       responseType: 'text',
-      timeoutMs: DEFAULT_TIMEOUT_MS,
+      timeoutMs: prefs.defaultTimeoutMs,
     }
-    if (request.headers && Object.keys(request.headers).length > 0)
-      httpConfig.headers = { ...request.headers }
+    if (Object.keys(resolvedHeaders).length > 0)
+      httpConfig.headers = resolvedHeaders
     if (request.body !== null && request.body !== undefined && request.body !== '')
       httpConfig.body = request.body
 
@@ -2055,11 +2364,28 @@ const pluginLifecycle = {
         }
       }
       else if (intent.kind === 'save') {
+        const bareSave = /^(?:save|bookmark|保存|收藏)$/i.test(normalizeText(rawQuery).replace(/^(?:api|curl|http|rest|api-lens|接口调试|请求调试)\s+/i, ''))
+        if (bareSave && typeof plugin?.feature?.showForm === 'function') {
+          await plugin.feature.clearItems()
+          if (generation !== triggerGeneration)
+            return true
+          await plugin.feature.showForm(buildSavePresetFormSpec())
+          return true
+        }
         if (!intent.request || !intent.presetName) {
-          items.push(buildInfoItem({
+          const openFormToken = registerIssuedAction({ kind: 'open-save-form', initial: {} })
+          items.push(buildActionItem({
             id: `${FEATURE_ID}-save-usage`,
-            title: 'Invalid Save Syntax',
-            subtitle: 'Usage: save <preset-name> GET https://api.example.com/v1/health  or  save myapi curl ...',
+            title: 'Save Named Preset via Masked Form',
+            subtitle: 'Enter to open Native Form (with secret Bearer field), or type: save <name> GET https://...',
+            section: { id: 'api-manage', title: '预设管理' },
+            detail: {
+              title: 'Save Named API Preset',
+              markdown: 'Press **Enter** to open the masked CoreBox Form, or type `save <preset-name> GET https://api.example.com/v1/health`.',
+            },
+            actionId: 'open-save-form',
+            actionLabel: 'Open Save Preset Form',
+            payload: { token: openFormToken },
           }))
         }
         else {
@@ -2109,10 +2435,25 @@ const pluginLifecycle = {
         }
       }
       else {
-        items.push(buildInfoItem({
-          id: `${FEATURE_ID}-home-guide`,
-          title: 'API Lens · Quick HTTP & cURL Scratchpad',
-          subtitle: 'Try: GET https://api.github.com/zen · curl -H "Authorization: Bearer <token>" https://... · save <name> <req>',
+        const openFormToken = registerIssuedAction({ kind: 'open-save-form', initial: {} })
+        items.push(buildActionItem({
+          id: `${FEATURE_ID}-new-preset-form`,
+          title: '新建接口预设（安全掩码表单）',
+          subtitle: '按 Enter 打开原生表单安全录入 URL 与 Bearer Token，或直接粘贴 GET/POST/cURL 调试',
+          section: { id: 'api-manage', title: 'API Lens · 快捷调试与预设管理' },
+          detail: {
+            title: 'API Lens · Quick HTTP & cURL Scratchpad',
+            subtitle: 'Zero-truncation JSON inspection + Keychain-backed presets',
+            markdown: [
+              '### Quick Examples',
+              '- `GET https://api.github.com/zen`',
+              '- `curl -X POST https://httpbin.org/post -H "Authorization: Bearer <token>" -d \'{"ok":true}\'`',
+              '- Press **Enter** to save a named preset with a masked `secret` Bearer token field',
+            ].join('\n'),
+          },
+          actionId: 'open-save-form',
+          actionLabel: 'Save New Preset (Form)',
+          payload: { token: openFormToken },
         }))
         if (lastResponse)
           items.push(...buildResponseItems(lastResponse, 'last').slice(0, 1))
@@ -2203,6 +2544,25 @@ const pluginLifecycle = {
 
     const actionGeneration = issued.generation
 
+    if (actionId === 'open-save-form' && issued.kind === 'open-save-form') {
+      if (typeof plugin?.feature?.showForm !== 'function') {
+        return {
+          externalAction: true,
+          success: false,
+          status: 'blocked',
+          reason: 'capability-unavailable',
+          message: 'Host Native Form is unavailable; use "save <name> GET https://..." instead',
+        }
+      }
+      await plugin.feature.showForm(buildSavePresetFormSpec(issued.initial || {}))
+      return {
+        externalAction: true,
+        success: true,
+        status: 'started',
+        message: 'Opened Save Preset form',
+      }
+    }
+
     if (actionId === 'send-request' && issued.kind === 'send-request')
       return executeHttpRequest(issued.request, actionGeneration)
 
@@ -2228,6 +2588,100 @@ const pluginLifecycle = {
       status: 'blocked',
       reason: 'invalid-action',
       message: 'Unsupported API Lens action',
+    }
+  },
+
+  async onFormSubmit(formId, values = {}) {
+    if (formId !== SAVE_PRESET_FORM_ID) {
+      return {
+        ok: false,
+        externalAction: true,
+        success: false,
+        status: 'blocked',
+        reason: 'invalid-form',
+        message: 'Unknown API Lens form id',
+      }
+    }
+
+    const safeName = sanitizePresetName(values?.name)
+    if (!safeName) {
+      return {
+        ok: false,
+        externalAction: true,
+        success: false,
+        status: 'blocked',
+        reason: 'invalid-input',
+        message: 'Preset name is required',
+      }
+    }
+
+    const method = normalizeText(values?.method || 'GET').toUpperCase()
+    if (!ALLOWED_METHODS.has(method)) {
+      return {
+        ok: false,
+        externalAction: true,
+        success: false,
+        status: 'blocked',
+        reason: 'invalid-input',
+        message: 'Unsupported HTTP method',
+      }
+    }
+
+    const prefs = await loadPreferences()
+    let rawUrl = normalizeText(values?.url)
+    if (rawUrl.startsWith('/') && prefs.defaultBaseUrl) {
+      rawUrl = `${prefs.defaultBaseUrl}${rawUrl}`
+    }
+
+    const headers = {}
+    const normalizedUrl = normalizeHttpUrl(rawUrl, headers)
+    if (!normalizedUrl) {
+      return {
+        ok: false,
+        externalAction: true,
+        success: false,
+        status: 'blocked',
+        reason: 'invalid-input',
+        message: 'A valid http:// or https:// URL is required',
+      }
+    }
+
+    const rawHeadersText = typeof values?.headers === 'string' ? values.headers : ''
+    for (const line of rawHeadersText.split(/\r?\n/)) {
+      const parsedHeader = parseHeaderLine(line)
+      if (parsedHeader)
+        setHeaderCaseInsensitive(headers, parsedHeader.name, parsedHeader.value)
+    }
+
+    const rawBearer = typeof values?.bearerToken === 'string' ? values.bearerToken.trim() : ''
+    if (rawBearer) {
+      const authVal = /^bearer\s+/i.test(rawBearer) ? rawBearer : `Bearer ${rawBearer}`
+      setHeaderCaseInsensitive(headers, 'Authorization', authVal)
+    }
+
+    const rawBody = typeof values?.body === 'string' && values.body.trim().length > 0
+      ? values.body
+      : null
+
+    const saved = await handleSavePreset(safeName, {
+      method,
+      url: normalizedUrl,
+      headers,
+      body: rawBody,
+    })
+
+    if (saved.success && typeof plugin?.feature?.showForm === 'function') {
+      try {
+        await plugin.feature.showForm(null)
+      }
+      catch {
+        logger?.warn?.('[touch-api-lens] Failed to close form after preset save')
+      }
+    }
+
+    return {
+      ok: Boolean(saved.success),
+      ...saved,
     }
   },
 

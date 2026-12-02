@@ -17,6 +17,7 @@ import type { Arch, SupportOS } from './../base/index'
 import type { IPluginLogger } from './log/types'
 import type { PluginInstallRequest, PluginInstallSummary } from './providers/types'
 
+import type { PluginPreferenceField } from './preferences'
 import type { WidgetPrecompiledManifestEntry, WidgetRuntime } from './widget'
 
 export * from './signing'
@@ -199,6 +200,14 @@ export interface ITouchPlugin extends IPluginBaseInfo {
     code: string
     message: string
   }
+  /**
+   * Declarative plugin preferences schema serialized from manifest.json.
+   */
+  preferences?: PluginPreferenceField[]
+  /**
+   * Optional relative Markdown help file path from manifest.json.
+   */
+  helpFile?: string
 
   addFeature: (feature: IPluginFeature) => boolean
   delFeature: (featureId: string) => boolean
@@ -706,6 +715,15 @@ export interface IManifest {
    */
   indexedSources?: IndexedSourceManifestDescriptor[]
   /**
+   * Declarative plugin preferences schema rendered natively by host Settings UI
+   * and the Lazy Onboarding Gate (`manifest.json#preferences`).
+   */
+  preferences?: PluginPreferenceField[]
+  /**
+   * Optional relative path (e.g. 'help.md') rendered alongside the preferences setup / onboarding card.
+   */
+  helpFile?: string
+  /**
    * Optional permission declarations.
    */
   permissions?: ManifestPermissions
@@ -803,6 +821,7 @@ export * from './blocked-reasons'
 export * from './install'
 export * from './npm-contract'
 export * from './package-policy'
+export * from './preferences'
 export * from './security-scan'
 export type { IPluginLogger, LogDataType, LogItem } from './log/types'
 export * from './risk'

@@ -1,6 +1,6 @@
 {
   "name": "@talex-touch/touch-pomodoro-zen-plugin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": false,
   "description": "Focus timer with wall-clock persistence, Pomodoro streak tracker, guided micro-break coach, and optional system notification alerts for Tuff.",
   "author": "TalexTouch Team",
@@ -24,6 +24,7 @@
     "manifest.json",
     "index.js",
     "assets/",
+    "help.md",
     "README.md"
   ],
   "dependencies": {},
@@ -38,8 +39,11 @@
     "id": "com.tuffex.touch-pomodoro-zen",
     "name": "touch-pomodoro-zen",
     "displayName": {
-      "en": "Pomodoro Zen",
-      "zh": "禅意番茄钟"
+      "default": "Pomodoro Zen",
+      "locales": {
+        "zh-CN": "禅意番茄钟",
+        "en-US": "Pomodoro Zen"
+      }
     },
     "sdkapi": 261011,
     "category": "productivity",

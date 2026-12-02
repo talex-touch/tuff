@@ -3,7 +3,7 @@ title: SurfaceIcon
 description: Multi-surface icon tile with corner badges, flexible labels, and pointer-tracking glow.
 category: Basic
 status: beta
-since: 0.9.13
+since: 0.9.14
 tags: [icon, surface, glass, touch, badge, glow]
 syncStatus: reviewed
 verified: true

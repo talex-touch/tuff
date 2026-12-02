@@ -1,0 +1,76 @@
+---
+title: "MicroSlats"
+description: "A perspective-tilted sea of micro slats with rolling swells, glinting crests, distance fog, and cursor wake trails."
+category: Effects
+status: beta
+since: 0.9.12
+tags: [slats, waves, perspective, background, canvas, wake, fog]
+syncStatus: reviewed
+verified: true
+---
+
+## Usage
+
+### Wave Presets & Cursor Wake
+Switch between four wave moods (`swell`, `tide`, `storm`, `signal`) and sweep the pointer across the slats to leave a glinting wake trail.
+:::TuffDemoWrapper{demo="MicroSlatsDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxMicroSlats preset="swell" color="#a855f7" style="height: 260px" />
+  </template>
+---
+:::
+
+### Best Practices
+
+- Keep `backgroundColor` dark (`#120f17` or a matching dark token) so `glintColor` highlights pop cleanly along wave crests.
+- Set `speed="0"` with `interactive` enabled to build a calm architectural surface that only ripples under the cursor.
+- Use `perspective` between `0.5` and `0.85` for deep ocean-like rows, or `0` for an upright louver wall.
+
+## API Reference
+
+### Props
+
+| Prop | Type | Default | Description |
+|------|------|---------|-------------|
+| `preset` | `'swell' \| 'tide' \| 'storm' \| 'signal'` | `'swell'` | Starting wave mood; explicit wave props override preset defaults. |
+| `color` | `string` | `'#a855f7'` | Base hex color of the slats. |
+| `glintColor` | `string` | `'#ffffff'` | Highlight hex color caught on wave crests and pointer wake. |
+| `backgroundColor` | `string` | `'#120f17'` | Background CSS color behind the slats (`transparent` shows host background). |
+| `slatWidth` | `number` | `10` | Width of one slat in CSS pixels. |
+| `slatHeight` | `number` | `24` | Full height of one slat in CSS pixels. |
+| `gap` | `number` | `3` | Spacing between slats in CSS pixels. |
+| `roundness` | `number` | `0.75` | Corner roundness from square (`0`) to full pill (`1`). |
+| `scale` | `number` | from preset | Wavelength scale (larger gives longer, calmer swells). |
+| `speed` | `number` | from preset | Wave speed multiplier (`0` freezes swells while pointer wake stays active). |
+| `direction` | `number` | from preset | Swell heading angle in degrees (`270` rolls toward the viewer). |
+| `chop` | `number` | from preset | Sharpens wave crests and flattens troughs (0–1). |
+| `stretch` | `number` | from preset | How much each slat stretches with wave height (0–1). |
+| `glint` | `number` | from preset | Strength of crest specular glints (0–1.2). |
+| `contrast` | `number` | from preset | Contrast spread between dark troughs and bright crests (0.4–2.5). |
+| `perspective` | `number` | from preset | Horizon perspective depth (`0` = flat wall, `1` = deep tilted sea). |
+| `fog` | `number` | from preset | Distance fog dimming far rows into the background (0–1). |
+| `interactive` | `boolean` | `true` | Enables pointer wake and glow trail. |
+| `cursorStrength` | `number` | `1` | Pointer wake boost intensity (0–2). |
+| `cursorSize` | `number` | `54` | Pointer wake radius in CSS pixels. |
+| `trail` | `number` | `1.4` | Wake trail decay duration in seconds. |
+| `paused` | `boolean` | `false` | Pauses the animation loop. |
+
+### Slots
+
+| Slot | Props | Description |
+|------|-------|-------------|
+| `default` | - | Optional foreground content rendered above the slat field. |
+
+## Overview
+
+- Projects rows with horizon foreshortening and exponential distance fog so dense fields keep depth without visual clutter.
+- Automatically pauses rendering when offscreen, hidden, blurred, `<KeepAlive>`-deactivated, low-battery, or under `prefers-reduced-motion: reduce`.
+
+## Technologies
+
+- Procedural Canvas 2D multi-harmonic swell field with capsule-rounded slats, specular crest blending, and fixed-size ring buffer pointer wake.
+- Source: `packages/tuffex/packages/components/src/micro-slats/`.
+
+<TuffDocSourceLink />

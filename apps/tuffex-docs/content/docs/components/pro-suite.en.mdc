@@ -31,5 +31,5 @@ code: |
 Pro suite components import from `@talex-touch/tuffex/pro` and fall into three groups. Components from the Data and Motion suites also import from `/pro`; the chart family (including MonoChart and DitherChart) imports from `@talex-touch/tuffex/charts`.
 
 - **Interaction**: the command palette, code editor, Markdown editor, search panel, terminal, virtual list, device mockup, and version capsule.
-- **Materials & Light**: glass and touch surfaces, border beams, gradient and outline borders, progressive blur, corner overlays, edge fade masks, prism glow, flow light, glow text, liquid metal, voice beams, and image generation placeholders.
+- **Materials & Light**: glass and touch surfaces, border beams (glow & dither), gradient and outline borders, progressive blur, corner overlays, edge fade masks, prism glow, flow light, glow text, neon text, gradient ASCII fields, crystalized orbs, micro slats, liquid metal, voice beams, and image generation placeholders.
 - **Primitives**: auto-sizing, anchored positioning, background surfaces, pointer parallax, and resize transitions, the base layer other components often build on.

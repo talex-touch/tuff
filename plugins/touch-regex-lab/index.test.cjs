@@ -112,7 +112,9 @@ test('empty query renders guide and curated battle-tested regex library', async 
   assert.equal(ok, true)
   assert.equal(h.clearedCount, 1)
   assert.ok(h.pushed.length >= 10)
-  assert.equal(h.pushed[0].id, 'regex-lab-guide')
+  assert.equal(h.pushed.some(i => i.id === 'regex-lab-guide'), false)
+  assert.equal(h.pushed[0].section.id, 'regex-library')
+  assert.ok(h.pushed.every(i => i.actions.length > 0))
 
   const firstLib = h.pushed[1]
   assert.deepEqual(
@@ -391,4 +393,30 @@ test('ReDoS guard blocks overlapping char-class alternations, bounded nesting, a
     assert.ok(summary, `expected valid ${label} regex to execute cleanly`)
     assert.match(summary.title, /1 match/)
   }
+})
+
+test('attaches live match spans, capture groups Markdown table, JS/Python code blocks, and section headers', async () => {
+  const h = createHarness()
+
+  await h.mod.onFeatureTriggered('regex-lab', '/(?<key>\\w+)=(\\d+)/g :: foo=42 bar=99')
+  const summary = h.pushed.find(i => i.id === 'regex-lab-summary')
+  assert.ok(summary)
+  assert.equal(summary.section.id, 'regex-summary')
+  assert.deepEqual(summary.render.section, summary.section)
+  assert.match(summary.render.detail.markdown, /Live Match Spans & Capture Groups/)
+  assert.match(summary.render.detail.markdown, /\[0\.\.6\]/)
+  assert.match(summary.render.detail.markdown, /```javascript/)
+  assert.match(summary.render.detail.markdown, /```python/)
+  assert.equal(summary.render.detail.code.language, 'javascript')
+
+  const match1 = h.pushed.find(i => i.id === 'regex-lab-match-1')
+  assert.ok(match1)
+  assert.equal(match1.section.id, 'regex-matches')
+  assert.match(match1.render.detail.markdown, /Capture Groups Table/)
+  assert.match(match1.render.detail.markdown, /\?<key>/)
+
+  const pyCard = h.pushed.find(i => i.id === 'regex-lab-export-python')
+  assert.ok(pyCard)
+  assert.equal(pyCard.section.id, 'regex-export')
+  assert.equal(pyCard.render.detail.code.language, 'python')
 })

@@ -1,6 +1,6 @@
 {
   "name": "@talex-touch/touch-totp-vault-plugin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": false,
   "description": "Local RFC 6238 / RFC 4226 2FA TOTP Authenticator Vault with WebCrypto HMAC-SHA1/SHA256/SHA512 and fail-closed host secret storage for Tuff",
   "author": "TalexTouch Team",

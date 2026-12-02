@@ -743,4 +743,46 @@ describe('MetaOverlay panel', () => {
 
     unmountPanel(wrapper)
   })
+
+  it('prompts for destructive confirmation before dispatching an action with confirm metadata', async () => {
+    const wrapper = mountPanel()
+    const itemWithConfirm = {
+      ...item,
+      actions: [
+        {
+          id: 'delete-secret',
+          type: 'delete' as const,
+          label: 'Delete Secret',
+          group: 'danger' as const,
+          confirm: {
+            title: 'Delete this secret?',
+            message: 'The stored token will be permanently removed.',
+            confirmLabel: 'Remove',
+            destructive: true
+          }
+        }
+      ]
+    }
+    showRequest(buildMetaShowRequest(itemWithConfirm))
+    await nextTick()
+
+    const deleteButton = wrapper
+      .findAll('.meta-action')
+      .find((btn) => btn.text().includes('Delete Secret'))
+    expect(deleteButton).toBeTruthy()
+
+    await deleteButton!.trigger('click')
+    await nextTick()
+
+    // Action must NOT dispatch yet — confirmation card is shown instead
+    expect(dispatchedActionIds()).toEqual([])
+    expect(wrapper.text()).toContain('Delete this secret?')
+
+    // Pressing Enter confirms and dispatches the destructive action
+    keydown('Enter')
+    await nextTick()
+    expect(dispatchedActionIds()).toEqual(['delete-secret'])
+
+    unmountPanel(wrapper)
+  })
 })

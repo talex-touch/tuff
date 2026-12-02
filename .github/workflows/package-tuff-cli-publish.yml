@@ -34,7 +34,9 @@ jobs:
   publish:
     name: Publish CLI Packages
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Up to about 30 min for @talex-touch/utils to reach npm (the wait loop
+    # below), plus install, tests and builds.
+    timeout-minutes: 45
     permissions:
       contents: read
       # Required for npm OIDC trusted publishing: lets the runner mint the short-lived
@@ -174,16 +176,17 @@ jobs:
               pnpm --filter "@talex-touch/unplugin-export-plugin" run test
 
               utils_version=$(node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('packages/utils/package.json','utf8'));console.log(pkg.version)")
-              for attempt in {1..12}; do
+              # 180 × 10 s, about 30 min: npm can take over 13 min to serve a new version.
+              for attempt in {1..180}; do
                 if npm view "@talex-touch/utils@${utils_version}" version >/dev/null 2>&1; then
                   echo "@talex-touch/utils@${utils_version} is available."
                   break
                 fi
-                if [ "${attempt}" -eq 12 ]; then
+                if [ "${attempt}" -eq 180 ]; then
                   echo "@talex-touch/utils@${utils_version} is not available on npm."
                   exit 1
                 fi
-                echo "Waiting for @talex-touch/utils@${utils_version} to be available on npm (${attempt}/12)..."
+                echo "Waiting for @talex-touch/utils@${utils_version} to be available on npm (${attempt}/180)..."
                 sleep 10
               done
             fi

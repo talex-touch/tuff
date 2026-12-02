@@ -1,3 +1,4 @@
+import type { PluginPackageEntry, PluginPackagePolicyInput, PluginPackageViolationCode } from '../../plugin/package-policy'
 import { describe, expect, it } from 'vitest'
 import {
   PLUGIN_PACKAGE_MAX_ARCHIVE_BYTES,
@@ -5,10 +6,8 @@ import {
   PLUGIN_PACKAGE_MAX_ENTRY_COUNT,
   PLUGIN_PACKAGE_MAX_EXPANDED_BYTES,
   PLUGIN_PACKAGE_POLICY_VERSION,
+
   validatePluginPackagePolicy,
-  type PluginPackageEntry,
-  type PluginPackagePolicyInput,
-  type PluginPackageViolationCode,
 } from '../../plugin/package-policy'
 
 const FILE_HASH = `sha256-${'a'.repeat(64)}`
@@ -280,5 +279,117 @@ describe('plugin package policy', () => {
       throw new Error('Expected the invalid staged package to be rejected.')
 
     expect(result.violations[0]?.code).toBe('PLUGIN_PACKAGE_MANIFEST_ID_INVALID')
+  })
+
+  describe('declarative preferences and helpFile validation', () => {
+    it('accepts valid preferences and confined helpFile paths without warnings', () => {
+      const result = validatePluginPackagePolicy({
+        profile: 'source-manifest',
+        manifest: {
+          ...officialStyleManifest,
+          helpFile: 'docs/help.md',
+          preferences: [
+            { key: 'apiBaseUrl', type: 'text', title: 'API Base URL', required: true },
+            { key: 'apiKey', type: 'secret', title: 'API Key' },
+            {
+              key: 'mode',
+              type: 'select',
+              title: 'Mode',
+              default: 'fast',
+              options: [
+                { label: 'Fast', value: 'fast' },
+                { label: 'Accurate', value: 'accurate' },
+              ],
+            },
+            { key: 'timeoutMs', type: 'number', title: 'Timeout', default: 5000, min: 1000, max: 30000, step: 500 },
+            { key: 'enabled', type: 'boolean', title: 'Enabled', default: true },
+            { key: 'debugNotes', type: 'textarea', title: 'Debug notes', advanced: true },
+          ],
+        },
+      })
+
+      expect(result.ok).toBe(true)
+      if (result.ok) {
+        expect(result.warnings).toBeUndefined()
+      }
+    })
+
+    it('rejects invalid preference field types, duplicate keys, and hardcoded secret defaults', () => {
+      const invalidTypeCodes = violationCodes({
+        profile: 'source-manifest',
+        manifest: {
+          ...officialStyleManifest,
+          preferences: [
+            { key: 'themeColor', type: 'color', title: 'Theme Color' },
+          ],
+        },
+      })
+      expect(invalidTypeCodes).toContain('PLUGIN_PACKAGE_MANIFEST_PREFERENCES_INVALID')
+
+      const duplicateKeyCodes = violationCodes({
+        profile: 'source-manifest',
+        manifest: {
+          ...officialStyleManifest,
+          preferences: [
+            { key: 'endpoint', type: 'text', title: 'Endpoint' },
+            { key: 'endpoint', type: 'text', title: 'Duplicate Endpoint' },
+          ],
+        },
+      })
+      expect(duplicateKeyCodes).toContain('PLUGIN_PACKAGE_MANIFEST_PREFERENCE_DUPLICATE_KEY')
+
+      const secretDefaultCodes = violationCodes({
+        profile: 'source-manifest',
+        manifest: {
+          ...officialStyleManifest,
+          preferences: [
+            { key: 'apiKey', type: 'secret', title: 'API Key', default: 'sk-live-hardcoded' },
+          ],
+        },
+      })
+      expect(secretDefaultCodes).toContain('PLUGIN_PACKAGE_MANIFEST_PREFERENCE_SECRET_DEFAULT_FORBIDDEN')
+    })
+
+    it('emits a restraint warning when more than 5 primary non-advanced preferences are declared', () => {
+      const result = validatePluginPackagePolicy({
+        profile: 'source-manifest',
+        manifest: {
+          ...officialStyleManifest,
+          preferences: Array.from({ length: 6 }, (_, index) => ({
+            key: `field${index + 1}`,
+            type: 'text',
+            title: `Field ${index + 1}`,
+          })),
+        },
+      })
+
+      expect(result.ok).toBe(true)
+      expect(result.warnings?.map(warning => warning.code)).toContain(
+        'PLUGIN_PACKAGE_MANIFEST_PREFERENCES_TOO_MANY_PRIMARY',
+      )
+    })
+
+    it.each([
+      '../help.md',
+      'docs/../../etc/passwd',
+      '/etc/passwd',
+      '//server/share/help.md',
+      'C:/Windows/win.ini',
+      'docs\\help.md',
+      'help.md/',
+      '',
+      '   ',
+      42,
+    ])('rejects unconfined or invalid manifest.helpFile: %o', (helpFile) => {
+      const codes = violationCodes({
+        profile: 'source-manifest',
+        manifest: {
+          ...officialStyleManifest,
+          helpFile,
+        },
+      })
+
+      expect(codes).toContain('PLUGIN_PACKAGE_MANIFEST_HELP_FILE_INVALID')
+    })
   })
 })

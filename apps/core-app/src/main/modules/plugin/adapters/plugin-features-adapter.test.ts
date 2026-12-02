@@ -957,4 +957,99 @@ describe('plugin feature command matching', () => {
     expect(isCommandMatch(command('over', ''), '')).toBe(true)
     expect(isCommandMatch(command('match', ['a', 'b']), 'b thing')).toBe(true)
   })
+
+  it('strips plugin name/displayName from initial webcontent and push feature execution queries', async () => {
+    const adapter = createAdapter()
+    const triggerFeature = vi.fn(async () => ({ accepted: true, shouldActivate: true }))
+    const webFeature = {
+      ...createFeature(),
+      id: 'translate',
+      interaction: { type: 'webcontent', path: '/translate', allowInput: true, showInput: true }
+    } as IPluginFeature
+    const pushFeature = {
+      ...createFeature(),
+      id: 'ask',
+      push: true
+    } as IPluginFeature
+    const plugin = {
+      ...createPlugin(),
+      name: 'touch-translation',
+      displayName: 'Touch Translation',
+      status: PluginStatus.ENABLED,
+      issues: [],
+      getFeature: (id: string) =>
+        id === 'translate' ? webFeature : id === 'ask' ? pushFeature : null,
+      triggerFeature
+    } as unknown as ITouchPlugin
+    ;(pluginModule.pluginManager!.plugins as Map<string, ITouchPlugin>).set(plugin.name, plugin)
+    vi.mocked(PluginViewLoader.loadPluginView).mockClear()
+
+    try {
+      await adapter.onExecute({
+        item: {
+          id: 'touch-translation/translate',
+          source: { type: 'plugin', id: 'plugin-features', name: 'Touch Translation' },
+          kind: 'feature',
+          render: { mode: 'default', basic: { title: 'Translate' } },
+          meta: { pluginName: 'touch-translation', featureId: 'translate' }
+        },
+        searchResult: {
+          items: [],
+          duration: 1,
+          sources: [],
+          query: { text: 'touch-translation' }
+        }
+      })
+
+      expect(PluginViewLoader.loadPluginView).toHaveBeenCalledWith(
+        plugin,
+        webFeature,
+        expect.objectContaining({ text: '' })
+      )
+
+      await adapter.onExecute({
+        item: {
+          id: 'touch-translation/ask',
+          source: { type: 'plugin', id: 'plugin-features', name: 'Touch Translation' },
+          kind: 'feature',
+          render: { mode: 'default', basic: { title: 'Ask' } },
+          meta: { pluginName: 'touch-translation', featureId: 'ask' }
+        },
+        searchResult: {
+          items: [],
+          duration: 1,
+          sources: [],
+          query: { text: 'Touch Translation' }
+        }
+      })
+
+      expect(triggerFeature).toHaveBeenLastCalledWith(
+        pushFeature,
+        expect.objectContaining({ text: '' })
+      )
+
+      await adapter.onExecute({
+        item: {
+          id: 'touch-translation/ask',
+          source: { type: 'plugin', id: 'plugin-features', name: 'Touch Translation' },
+          kind: 'feature',
+          render: { mode: 'default', basic: { title: 'Ask' } },
+          meta: { pluginName: 'touch-translation', featureId: 'ask' }
+        },
+        searchResult: {
+          items: [],
+          duration: 1,
+          sources: [],
+          query: { text: 'translate hello world' }
+        }
+      })
+
+      expect(triggerFeature).toHaveBeenLastCalledWith(
+        pushFeature,
+        expect.objectContaining({ text: 'translate hello world' })
+      )
+    } finally {
+      ;(pluginModule.pluginManager!.plugins as Map<string, ITouchPlugin>).clear()
+    }
+  })
 })

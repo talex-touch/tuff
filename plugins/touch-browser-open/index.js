@@ -514,10 +514,28 @@ function rebuildEngineIndex(engines) {
 }
 
 async function loadSearchSettings() {
-  const stored = await plugin.storage.getFile(SEARCH_SETTINGS_FILE)
+  let stored = null
+  try {
+    if (plugin?.storage && typeof plugin.storage.getFile === 'function')
+      stored = await plugin.storage.getFile(SEARCH_SETTINGS_FILE)
+  }
+  catch (error) {
+    const failure = stableFailure(error, 'storage-read-failed')
+    logger?.warn?.(`[touch-browser-open] Failed to load search settings (${failure.reason}); falling back to built-in engines`)
+    return normalizeSearchSettings(null)
+  }
+
   const settings = normalizeSearchSettings(stored)
-  if (!stored || stored.version !== settings.version)
-    await plugin.storage.setFile(SEARCH_SETTINGS_FILE, settings)
+  if (!stored || stored.version !== settings.version) {
+    try {
+      if (plugin?.storage && typeof plugin.storage.setFile === 'function')
+        await plugin.storage.setFile(SEARCH_SETTINGS_FILE, settings)
+    }
+    catch (error) {
+      const failure = stableFailure(error, 'storage-write-failed')
+      logger?.warn?.(`[touch-browser-open] Failed to persist search settings (${failure.reason}); using built-in engines in memory`)
+    }
+  }
   return settings
 }
 

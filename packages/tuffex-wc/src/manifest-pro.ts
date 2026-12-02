@@ -28,16 +28,21 @@ export type WcProComponentId
     | 'motion-dock'
     | 'card-spread'
     | 'carousel-3d'
+    | 'crystalized-ball'
     | 'data-mosaic'
+    | 'deployment-deck'
     | 'flip-book'
     | 'fold-page'
     | 'fusion'
     | 'fusion-surface'
     | 'glass-surface'
+    | 'gradient-ascii'
     | 'icon-morph'
     | 'image-generation'
     | 'liquid'
     | 'metal-fx'
+    | 'micro-slats'
+    | 'paper-crumple'
     | 'pixel-field'
     | 'text-morph'
     | 'text-transformer'
@@ -97,13 +102,16 @@ export type TuffexProElementTagName
     | 'tx-motion-dock'
     | 'tx-card-spread'
     | 'tx-carousel-3d'
+    | 'tx-crystalized-ball'
     | 'tx-data-mosaic'
+    | 'tx-deployment-deck'
     | 'tx-flip-book'
     | 'tx-fold-page'
     | 'tx-fold-corner'
     | 'tx-fusion'
     | 'tx-fusion-surface'
     | 'tx-glass-surface'
+    | 'tx-gradient-ascii'
     | 'tx-icon-morph'
     | 'tx-image-generation'
     | 'tx-liquid'
@@ -111,6 +119,8 @@ export type TuffexProElementTagName
     | 'tx-metal-fx'
     | 'tx-metal-badge'
     | 'tx-metal-text'
+    | 'tx-micro-slats'
+    | 'tx-paper-crumple'
     | 'tx-pixel-field'
     | 'tx-text-morph'
     | 'tx-text-transformer'
@@ -213,7 +223,7 @@ export const WC_PRO_ELEMENTS_MANIFEST: Record<WcProComponentId, WcElementManifes
     tier: 'A',
     elementClass: 'TxBorderBeamElement',
     defineHelper: 'defineTxBorderBeam',
-    props: ['size', 'colorVariant', 'theme', 'staticColors', 'duration', 'active', 'borderRadius', 'brightness', 'saturation', 'hueRange', 'strength'],
+    props: ['size', 'look', 'mood', 'done', 'colorVariant', 'theme', 'staticColors', 'duration', 'active', 'borderRadius', 'brightness', 'saturation', 'glowSize', 'hueRange', 'strength', 'css'],
     events: ['activate', 'deactivate'],
     slots: ['default'],
     sampleHtml: `<tx-border-beam theme="auto" border-radius="16" style="display: inline-block">
@@ -646,6 +656,18 @@ export const WC_PRO_ELEMENTS_MANIFEST: Record<WcProComponentId, WcElementManifes
   aria-label="Original landscapes" previous-label="Previous" next-label="Next" item-label="Original landscape" timeline-label="Timeline"
   items='[{"id":0,"title":"Lake at dawn","date":"Today","description":"Original landscape 1"},{"id":1,"title":"Forest path","date":"Yesterday","description":"Original landscape 2"},{"id":2,"title":"Valley sunset","date":"Last week","description":"Original landscape 3"},{"id":3,"title":"Ridge at dusk","date":"Last month","description":"Original landscape 4"},{"id":4,"title":"Coastal mist","date":"Last year","description":"Original landscape 5"}]'></tx-carousel-3d>`,
   },
+  'crystalized-ball': {
+    id: 'crystalized-ball',
+    tag: 'tx-crystalized-ball',
+    status: 'ready',
+    tier: 'C',
+    elementClass: 'TxCrystalizedBallElement',
+    defineHelper: 'defineTxCrystalizedBall',
+    props: ['preset', 'color', 'theme', 'size', 'strands', 'crackle', 'flares', 'glow', 'haze', 'sparks', 'particleCount', 'fill', 'motion', 'particleShape', 'depth', 'twinkle', 'speed', 'dustSpeed', 'sway', 'interactive', 'hoverStrength', 'paused'],
+    events: [],
+    slots: ['default'],
+    sampleHtml: `<tx-crystalized-ball preset="plasma" style="display: block; width: 320px; height: 260px; border-radius: 16px; background: #09090d"></tx-crystalized-ball>`,
+  },
   'data-mosaic': {
     id: 'data-mosaic',
     tag: 'tx-data-mosaic',
@@ -658,6 +680,55 @@ export const WC_PRO_ELEMENTS_MANIFEST: Record<WcProComponentId, WcElementManifes
     slots: ['default'],
     sampleHtml: `<tx-data-mosaic source="globe" cell="16" accents="3" radius="16" aspect-ratio="4 / 3"
   aria-label="A turning globe made of numbered tiles" style="display: block; width: 320px"></tx-data-mosaic>`,
+  },
+  'deployment-deck': {
+    id: 'deployment-deck',
+    tag: 'tx-deployment-deck',
+    status: 'ready',
+    tier: 'C',
+    elementClass: 'TxDeploymentDeckElement',
+    defineHelper: 'defineTxDeploymentDeck',
+    props: ['stages', 'activeIndex', 'maxVisibleStack', 'stackOffset', 'matrixRows', 'matrixHeight', 'showMatrix', 'interactive', 'theme', 'paused', 'ariaLabel'],
+    events: ['update:active-index', 'select'],
+    slots: ['badge', 'footer', 'actions'],
+    sampleHtml: `<tx-deployment-deck style="display: block; max-width: 380px"
+  stages='[{"id":"init","title":"Initializing","status":"success","duration":2.4,"log":"Build container ready"},{"id":"build","title":"Building","status":"running","duration":4,"progress":0.64,"timestamp":"11:54:36.892","log":"Compiling bundles...","tone":"warning"}]'></tx-deployment-deck>`,
+  },
+  'gradient-ascii': {
+    id: 'gradient-ascii',
+    tag: 'tx-gradient-ascii',
+    status: 'ready',
+    tier: 'C',
+    elementClass: 'TxGradientAsciiElement',
+    defineHelper: 'defineTxGradientAscii',
+    props: ['preset', 'colors', 'shape', 'characters', 'cellSize', 'density', 'glyphOpacity', 'gradientOpacity', 'glow', 'flicker', 'softness', 'scale', 'flow', 'speed', 'grain', 'scrambleRadius', 'clickEffect', 'interactive', 'theme', 'paused'],
+    events: [],
+    slots: ['default'],
+    sampleHtml: `<tx-gradient-ascii preset="atmosphere" shape="horizon" style="display: block; width: 360px; height: 220px; border-radius: 16px"></tx-gradient-ascii>`,
+  },
+  'micro-slats': {
+    id: 'micro-slats',
+    tag: 'tx-micro-slats',
+    status: 'ready',
+    tier: 'C',
+    elementClass: 'TxMicroSlatsElement',
+    defineHelper: 'defineTxMicroSlats',
+    props: ['preset', 'color', 'glintColor', 'backgroundColor', 'slatWidth', 'slatHeight', 'gap', 'roundness', 'scale', 'speed', 'direction', 'chop', 'stretch', 'glint', 'contrast', 'perspective', 'fog', 'interactive', 'cursorStrength', 'cursorSize', 'trail', 'paused'],
+    events: [],
+    slots: ['default'],
+    sampleHtml: `<tx-micro-slats preset="swell" style="display: block; width: 360px; height: 220px; border-radius: 16px"></tx-micro-slats>`,
+  },
+  'paper-crumple': {
+    id: 'paper-crumple',
+    tag: 'tx-paper-crumple',
+    status: 'ready',
+    tier: 'C',
+    elementClass: 'TxPaperCrumpleElement',
+    defineHelper: 'defineTxPaperCrumple',
+    props: ['src', 'alt', 'releaseMode', 'crumpleAmount', 'holdDuration', 'releaseDuration', 'creaseStrength', 'foldDensity', 'foldSharpness', 'wrinkleDepth', 'paperGrain', 'roughness', 'paperBack', 'lightStrength', 'lightAngle', 'shadows', 'shadowOpacity', 'draggable', 'dragTilt', 'dropRadius', 'returnToCenter', 'imageFit', 'width', 'height', 'rotation', 'foldSeed', 'disabled'],
+    events: ['crumple-start', 'crumple-end', 'release'],
+    slots: [],
+    sampleHtml: `<tx-paper-crumple release-mode="creased" width="240" height="190" style="display: block; width: 340px; height: 280px"></tx-paper-crumple>`,
   },
   'flip-book': {
     id: 'flip-book',
@@ -1378,8 +1449,12 @@ export const WC_PRO_ELEMENT_TAGS: readonly TuffexProElementTagName[] = [
   'tx-card-spread',
   // carousel-3d
   'tx-carousel-3d',
+  // crystalized-ball
+  'tx-crystalized-ball',
   // data-mosaic
   'tx-data-mosaic',
+  // deployment-deck
+  'tx-deployment-deck',
   // flip-book
   'tx-flip-book',
   // fold-page
@@ -1391,6 +1466,8 @@ export const WC_PRO_ELEMENT_TAGS: readonly TuffexProElementTagName[] = [
   'tx-fusion-surface',
   // glass-surface
   'tx-glass-surface',
+  // gradient-ascii
+  'tx-gradient-ascii',
   // icon-morph
   'tx-icon-morph',
   // image-generation
@@ -1402,6 +1479,10 @@ export const WC_PRO_ELEMENT_TAGS: readonly TuffexProElementTagName[] = [
   'tx-metal-fx',
   'tx-metal-badge',
   'tx-metal-text',
+  // micro-slats
+  'tx-micro-slats',
+  // paper-crumple
+  'tx-paper-crumple',
   // pixel-field
   'tx-pixel-field',
   // text-morph

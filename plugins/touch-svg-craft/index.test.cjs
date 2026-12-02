@@ -106,9 +106,9 @@ test('ships 80+ curated crisp vector icons across UI, Dev, Media, Nav, and Statu
   assert.ok(seenNames.size >= 80, `expected >= 80 curated icons, got ${seenNames.size}`)
 
   await mod.onFeatureTriggered('svg-craft', '')
-  const summary = state.pushed.find(i => i.id === 'svg-craft-summary')
-  assert.ok(summary)
-  assert.match(summary.title, /86 枚矢量图标/)
+  assert.equal(state.pushed.some(i => i.id === 'svg-craft-summary'), false)
+  assert.ok(state.pushed.length > 0)
+  assert.match(state.pushed[0].section.title, /86 枚矢量图标/)
 })
 
 test('supports Chinese/English keyword search and custom size + stroke color flags', async () => {
@@ -423,4 +423,51 @@ test('strips active SVG elements/handlers/javascript schemes, extracts single SV
     assert.doesNotMatch(cleanRaw, /onload=|javascript:|<s:script|<script|alert\(/i, `vector survived sanitization: ${vector} -> ${cleanRaw}`)
     assert.match(cleanRaw, /<path\b[^>]+d="M0 0"/i, `safe path stripped for vector: ${vector}`)
   }
+})
+
+test('emits inline svg icons, 5-column Grid layout for catalog, and rich render.detail across all 86 icons', async () => {
+  const layouts = []
+  const { mod, state } = setupHarness({
+    feature: {
+      async setLayout(layout) {
+        layouts.push(layout)
+      },
+    },
+  })
+
+  // Catalog empty browse -> 5-column Grid layout
+  await mod.onFeatureTriggered('svg-craft', '')
+  assert.deepEqual(layouts.at(-1), { mode: 'grid', columns: 5, aspectRatio: '1:1', showDetail: true })
+  assert.ok(state.pushed.every(item => item.actions.length > 0))
+
+  // Check ALL 86 icons across all 5 categories
+  let totalIcons = 0
+  for (const cat of ['ui', 'dev', 'media', 'nav', 'status']) {
+    await mod.onFeatureTriggered('svg-craft', `svg cat:${cat}`)
+    assert.deepEqual(layouts.at(-1), { mode: 'grid', columns: 5, aspectRatio: '1:1', showDetail: true })
+    for (const item of state.pushed) {
+      totalIcons += 1
+      assert.equal(item.icon.type, 'svg')
+      assert.match(item.icon.value, /^<svg\b[\s\S]*<\/svg>$/)
+      assert.ok(item.section && item.section.id === `cat-${cat}`)
+      assert.deepEqual(item.render.section, item.section)
+      const detail = item.render.detail
+      assert.ok(detail && detail.svg === item.icon.value)
+      assert.ok(detail.title && detail.subtitle)
+      assert.ok(detail.metadata.some(m => m.label === 'Dimensions'))
+      assert.ok(detail.metadata.some(m => m.label === 'Bytes'))
+      assert.ok(detail.metadata.some(m => m.label === 'Category' && m.value === cat.toUpperCase()))
+      assert.equal(detail.code.language, 'html')
+      assert.match(detail.code.content, /<template>/)
+    }
+  }
+  assert.equal(totalIcons, 86)
+
+  // Exact icon match -> List + showDetail with converter code snippets
+  await mod.onFeatureTriggered('svg-craft', 'svg search')
+  assert.deepEqual(layouts.at(-1), { mode: 'list', showDetail: true })
+  const rawCard = state.pushed.find(i => i.id === 'svg-craft-out-raw')
+  assert.equal(rawCard.icon.type, 'svg')
+  assert.equal(rawCard.render.detail.code.language, 'html')
+  assert.ok(rawCard.render.detail.svg)
 })

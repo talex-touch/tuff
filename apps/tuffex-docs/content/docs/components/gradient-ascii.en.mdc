@@ -1,0 +1,76 @@
+---
+title: "GradientAscii"
+description: "Atmospheric gradient light fields rendered as ASCII glyphs that scramble under the pointer and ripple on click."
+category: Effects
+status: beta
+since: 0.9.12
+tags: [ascii, gradient, background, canvas, shader, interactive]
+syncStatus: reviewed
+verified: true
+---
+
+## Usage
+
+### Shapes & Presets
+Switch between four field silhouettes (`horizon`, `pinch`, `rise`, `eclipse`) and curated color presets. Move the pointer over the surface to scramble nearby glyphs or click to emit a kinetic wave.
+:::TuffDemoWrapper{demo="GradientAsciiDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxGradientAscii preset="atmosphere" shape="horizon" style="height: 260px; border-radius: 14px">
+      <div class="hero-copy">TuffEx ASCII Light Field</div>
+    </TxGradientAscii>
+  </template>
+---
+:::
+
+### Best Practices
+
+- Place foreground typography inside the default slot with sufficient contrast against the glow.
+- Use `cellSize` between `14` and `22` for crisp monospace legibility without crowding.
+- Pass `theme="light"` or `theme="auto"` when embedding on bright surfaces so glyph ink scales down cleanly.
+
+## API Reference
+
+### Props
+
+| Prop | Type | Default | Description |
+|------|------|---------|-------------|
+| `preset` | `'atmosphere' \| 'aurora' \| 'ember' \| 'violet' \| 'mono'` | `'atmosphere'` | Built-in color ramp preset. |
+| `colors` | `string[]` | - | Custom 2–8 hex stop array overriding `preset`. |
+| `shape` | `'horizon' \| 'pinch' \| 'rise' \| 'eclipse'` | `'horizon'` | Silhouette of the glowing light field. |
+| `characters` | `string` | `' .:-=+xX0S8#@'` | Glyph ramp ordered from dimmest to brightest. |
+| `cellSize` | `number` | `16` | Height of each character cell in px. |
+| `density` | `number` | `0.82` | Share of lit cells populated with characters (0–1). |
+| `glyphOpacity` | `number` | `0.88` | Foreground glyph opacity (0–1). |
+| `gradientOpacity` | `number` | `0.85` | Soft gradient wash opacity behind glyphs (0–1). |
+| `glow` | `number` | `0.28` | Soft halo around bright characters (0–1.5). |
+| `flicker` | `number` | `0.22` | Rate of subtle neighbor character shimmer (0–1). |
+| `softness` | `number` | `0.52` | Falloff softness of the light silhouette (0–1). |
+| `scale` | `number` | `1` | Geometric scale multiplier of the field (0.4–2.5). |
+| `flow` | `number` | `0.55` | Drift wavering amplitude (0–2). |
+| `speed` | `number` | `1` | Drift speed multiplier; `0` freezes the shape. |
+| `grain` | `number` | `0.08` | Subtle tactile film grain strength (0–0.4). |
+| `scrambleRadius` | `number` | `0.14` | Normalized pointer scramble radius (0–0.5). |
+| `clickEffect` | `'wave' \| 'burst' \| 'none'` | `'wave'` | Ripple reaction triggered on click. |
+| `interactive` | `boolean` | `true` | Enables pointer scrambling and click ripples. |
+| `theme` | `'dark' \| 'light' \| 'auto'` | `'dark'` | Theme surface tuning. |
+| `paused` | `boolean` | `false` | Pauses the frame loop. |
+
+### Slots
+
+| Slot | Props | Description |
+|------|-------|-------------|
+| `default` | - | Optional foreground content layered above the canvas. |
+
+## Overview
+
+- The canvas is decorative (`aria-hidden="true"`) and never intercepts foreground slot clicks.
+- Automatically pauses animation when offscreen, hidden, blurred, deactivated, low-battery, or under `prefers-reduced-motion: reduce`, preserving a crisp static frame.
+
+## Technologies
+
+- Two-pass high-DPI Canvas 2D renderer combining a sampled scalar light field wash and monospace ASCII glyph matrix.
+- Source: `packages/tuffex/packages/components/src/gradient-ascii/`.
+
+<TuffDocSourceLink />

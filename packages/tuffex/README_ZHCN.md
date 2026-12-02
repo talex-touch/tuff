@@ -87,7 +87,7 @@ import { createToastManager, useVibrate } from '@talex-touch/tuffex/utils'
 
 ## 组件梳理
 
-当前源码导出模块总数：**202**。
+当前源码导出模块总数：**207**。
 
 全部模块按三大套件划分，每个套件都有独立的分类入口：
 
@@ -116,8 +116,8 @@ import { TxPromptBar } from '@talex-touch/tuffex/ai'
 - `高级交互 (7)`: `command-palette`, `search-panel`, `markdown-editor`, `code-editor`, `terminal`, `virtual-list`, `version-capsule`
 - `动效复合控件 (3)`: `motion-control`, `motion-form`, `motion-metric`
 - `可视化 (7)`: `charts`, `spark-chart`, `metric-card`, `allocation-bar`, `diff-table`, `signal-meter`, `device-mockup`
-- `视觉效果 (28)`: `glass-surface`, `touch-surface`, `gradient-border`, `outline-border`, `border-beam`, `prism-glow`, `corner-overlay`, `gradual-blur`, `edge-fade-mask`, `glow-text`, `neon-text`, `keyframe-stroke-text`, `tuff-logo-stroke`, `text-morph`, `icon-morph`, `morph`, `text-transformer`, `transition`, `stagger`, `fusion`, `fusion-surface`, `flow-light`, `liquid`, `flip-overlay`, `fold-page`, `image-generation`, `metal-fx`, `voice-beam`
-- `Motion (14)`: `card-spread`, `carousel-3d`, `data-mosaic`, `distortion-wave`, `flip-book`, `motion`, `motion-button`, `motion-dock`, `motion-loader`, `motion-text`, `motion-transition`, `physics-motion`, `pixel-field`, `voice-ring`
+- `视觉效果 (31)`: `glass-surface`, `touch-surface`, `gradient-border`, `outline-border`, `border-beam`, `prism-glow`, `corner-overlay`, `gradual-blur`, `edge-fade-mask`, `glow-text`, `neon-text`, `keyframe-stroke-text`, `tuff-logo-stroke`, `text-morph`, `icon-morph`, `morph`, `text-transformer`, `transition`, `stagger`, `fusion`, `fusion-surface`, `flow-light`, `gradient-ascii`, `crystalized-ball`, `micro-slats`, `liquid`, `flip-overlay`, `fold-page`, `image-generation`, `metal-fx`, `voice-beam`
+- `Motion (16)`: `card-spread`, `carousel-3d`, `data-mosaic`, `deployment-deck`, `distortion-wave`, `flip-book`, `motion`, `motion-button`, `motion-dock`, `motion-loader`, `motion-text`, `motion-transition`, `paper-crumple`, `physics-motion`, `pixel-field`, `voice-ring`
 - `底层原语 (5)`: `base-surface`, `base-anchor`, `floating`, `auto-sizer`, `resize-box`
 
 Nexus 为 Motion 提供独立文档章节，统一涵盖按钮、复合控件与表单、卡片展开、3D 轮播、加载动效、动效图表、文字与描边、形变与流体、物理动效、悬停/指针/滚动与转场能力。安装仍使用 `pro` 或单组件子路径，不增加第四套安装器。`TxMonoChart` 与 `TxDitherChart` 沿用现有 `@talex-touch/tuffex/charts` SVG/d3 入口；Mono 文档位于 Data，Dither 位于 Motion。
@@ -188,3 +188,5 @@ TuffEx 是 [Tuff](https://tuff.tagzxia.com) 桌面应用的 UI 基础库。核�
 Amicro 移植部分保留[上游 MIT 许可与版权](AMICRO-LICENSE)，固定来源提交为 `43c29ce9cdd16459e3eab4992381b8d35b38776a`，许可声明随包分发。不包含上游网站素材与外部字体。
 
 上游 `DitherBook.tsx` 与 `SimpleCompExtracted.tsx` 明确声明文件级 Apache-2.0，衍生实现保留该许可和 Vue/TuffEx 修改说明，并随包提供[完整 Apache 许可](AMICRO-APACHE-LICENSE)。保留的 Lucide 0.546.0 图标数据携带[ISC 与 Feather 衍生部分的 MIT 声明](LUCIDE-LICENSE)，不引入 React/Lucide 运行时。包元数据明确记录这些组合义务，不把全部衍生代码重新标为 MIT。
+
+`TxBorderBeam` 包含源自 [Jakubantalik/Libraries.dev](https://github.com/Jakubantalik/Libraries.dev) `border-beam` v1.6.0（MIT License）的适配实现；`TxDeploymentDeck`、`TxGradientAscii`、`TxCrystalizedBall`、`TxMicroSlats`、`TxPaperCrumple` 均为面向 TuffEx 的原创净室实现。

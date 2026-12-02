@@ -3,6 +3,8 @@ import {
   axios,
   buildRequestUrl,
   getMusicApiBaseUrl,
+  hydrateMusicApiBaseUrlFromPreferences,
+  openMusicPreferences,
   resetPluginNetworkClient,
   setMusicApiBaseUrl,
 } from './axios.js'
@@ -89,5 +91,29 @@ describe('touch-music permission-gated network client', () => {
     await expect(axios.get('/banner')).rejects.toMatchObject({
       code: 'PLUGIN_HOST_CAPABILITY_PERMISSION_DENIED',
     })
+  })
+
+  it('hydrates apiBaseUrl from host plugin.preferences or IPC channel and opens preferences cleanly', async () => {
+    const channelSend = vi.fn(async (channel: string) => {
+      if (channel === 'plugin:preferences:get-schema') {
+        return { settings: { apiBaseUrl: 'https://ipc-music.example.com' } }
+      }
+      return { ok: true }
+    })
+    ;(globalThis as Record<string, unknown>).$channel = { send: channelSend }
+
+    try {
+      const hydrated = await hydrateMusicApiBaseUrlFromPreferences()
+      expect(hydrated).toBe('https://ipc-music.example.com/')
+      expect(getMusicApiBaseUrl()).toBe('https://ipc-music.example.com/')
+      expect(channelSend).toHaveBeenCalledWith('plugin:preferences:get-schema', { pluginName: 'touch-music' })
+
+      const opened = await openMusicPreferences()
+      expect(opened).toBe(true)
+      expect(channelSend).toHaveBeenCalledWith('plugin:preferences:open', { pluginName: 'touch-music' })
+    }
+    finally {
+      delete (globalThis as Record<string, unknown>).$channel
+    }
   })
 })

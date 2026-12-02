@@ -1,0 +1,35 @@
+.tx-paper-crumple {
+  position: relative;
+  width: 100%;
+  min-height: 320px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+  border-radius: 14px;
+  outline: none;
+
+  &.is-holding {
+    cursor: grabbing;
+  }
+
+  &.is-disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  &:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--tx-color-primary, #409eff);
+  }
+}
+
+.tx-paper-crumple__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}

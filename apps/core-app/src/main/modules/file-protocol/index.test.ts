@@ -36,8 +36,9 @@ vi.mock('electron', () => ({
 vi.mock('../../utils/local-file-policy', () => {
   // The additional-roots registry the module now shares with `isServableLocalFilePath`.
   let additionalRoots: string[] = []
+  let dynamicAllowedRoots: string[] = ['/allowed']
   return {
-    getAllowedLocalFileRoots: () => ['/allowed'],
+    getAllowedLocalFileRoots: () => dynamicAllowedRoots,
     getAdditionalAllowedLocalFileRoots: () => additionalRoots,
     configureAdditionalAllowedLocalFileRoots: (roots: string[]) => {
       additionalRoots = roots
@@ -55,7 +56,10 @@ vi.mock('../../utils/local-file-policy', () => {
     normalizeDarwinUsersPath: (filePath: string) =>
       process.platform === 'darwin' && filePath.toLowerCase().startsWith('/users/demo/')
         ? `/Users/demo${filePath.slice('/users/demo'.length)}`
-        : filePath
+        : filePath,
+    __setDynamicAllowedRoots: (roots: string[]) => {
+      dynamicAllowedRoots = roots
+    }
   }
 })
 
@@ -73,6 +77,10 @@ import {
 } from './tfile-preview-grant'
 
 beforeEach(async () => {
+  const policy = (await import('../../utils/local-file-policy')) as unknown as {
+    __setDynamicAllowedRoots: (roots: string[]) => void
+  }
+  policy.__setDynamicAllowedRoots(['/allowed'])
   await fileProtocolModule.onDestroy()
   vi.clearAllMocks()
   clearTfilePreviewGrants()
@@ -256,5 +264,44 @@ describe('file-protocol error-log dedupe bound', () => {
     fileProtocolModule.onDestroy()
 
     expect(__test__.loggedErrorPaths.size).toBe(0)
+  })
+})
+
+describe('file-protocol dynamic runtime plugin roots', () => {
+  it('serves assets of plugins installed after startup without re-registering tfile', async () => {
+    const response = new Response('<svg/>')
+    fetchMock.mockResolvedValue(response)
+    fileProtocolModule.onInit()
+
+    const handler = handleMock.mock.calls.at(-1)?.[1] as
+      | ((request: { url: string }) => Promise<Response>)
+      | undefined
+    expect(handler).toBeTypeOf('function')
+
+    // Before the plugin is installed, its future asset path is blocked.
+    const blocked = await handler?.({
+      url: 'tfile:///runtime/modules/plugins/touch-pomodoro-zen/assets/logo.svg'
+    })
+    expect(blocked?.status).toBe(403)
+
+    // After live NPM install, getAllowedLocalFileRoots() discovers the new plugin's assets/ dir.
+    const policy = (await import('../../utils/local-file-policy')) as unknown as {
+      __setDynamicAllowedRoots: (roots: string[]) => void
+    }
+    policy.__setDynamicAllowedRoots([
+      '/allowed',
+      '/runtime/modules/plugins/touch-pomodoro-zen/assets'
+    ])
+
+    const served = await handler?.({
+      url: 'tfile:///runtime/modules/plugins/touch-pomodoro-zen/assets/logo.svg'
+    })
+    expect(served).toBe(response)
+
+    // Plugin private data directory remains strictly forbidden.
+    const privateData = await handler?.({
+      url: 'tfile:///runtime/modules/plugins/touch-pomodoro-zen/data/pomodoro-state.json'
+    })
+    expect(privateData?.status).toBe(403)
   })
 })

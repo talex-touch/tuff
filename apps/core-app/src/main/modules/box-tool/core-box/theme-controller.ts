@@ -4,9 +4,10 @@ import path from 'node:path'
 import { StorageList } from '@talex-touch/utils'
 import chalk from 'chalk'
 import { app, nativeTheme } from 'electron'
+import { extractPluginViewPrimaryColor } from '../../../../shared/plugin-view-theme'
 import { resolveThemeStateFromStyle } from '../../../../shared/theme/theme-mode'
 import { createLogger } from '../../../utils/logger'
-import { getMainConfig } from '../../storage'
+import { getMainConfig, subscribeMainConfig } from '../../storage'
 import defaultCoreBoxThemeCss from './theme/tuff-element.css?raw'
 import { getLiveViewWebContents } from './web-contents-view-guard'
 
@@ -40,16 +41,16 @@ export interface ThemeStyleConfig {
 export class CoreBoxThemeController {
   private readonly cssKeyByView = new WeakMap<WebContentsView, string>()
   private nativeThemeHandler: (() => void) | null = null
-  private currentThemeIsDark = false
+  private themeConfigUnsubscribe: (() => void) | null = null
   private bundledThemeCss: string | null = null
   private activeView: WebContentsView | null = null
 
   public get isDark(): boolean {
-    return this.currentThemeIsDark
+    return this.resolveDarkPreference(this.loadThemeStyleConfig()).dark
   }
 
   public applyToView(view: WebContentsView): void {
-    this.removeNativeThemeListener()
+    this.removeThemeListeners()
     this.activeView = view
     const themeStyle = this.loadThemeStyleConfig()
     const css = this.loadInternalThemeCss()
@@ -72,8 +73,35 @@ export class CoreBoxThemeController {
         })
     }
 
+    this.syncThemeStyleToView(view, themeStyle)
+
+    if (StorageList?.THEME_STYLE && typeof subscribeMainConfig === 'function') {
+      const unsubscribe = subscribeMainConfig(StorageList.THEME_STYLE, (nextConfig) => {
+        if (this.activeView !== view || !getLiveViewWebContents(view)) {
+          return
+        }
+        const resolvedConfig =
+          nextConfig && typeof nextConfig === 'object'
+            ? (nextConfig as ThemeStyleConfig)
+            : this.loadThemeStyleConfig()
+        this.syncThemeStyleToView(view, resolvedConfig)
+      })
+      if (typeof unsubscribe === 'function') {
+        this.themeConfigUnsubscribe = unsubscribe
+      }
+    }
+  }
+
+  public stopFollowingSystem(): void {
+    this.removeThemeListeners()
+    this.activeView = null
+  }
+
+  private syncThemeStyleToView(view: WebContentsView, themeStyle: ThemeStyleConfig): void {
+    this.removeNativeThemeListener()
     const { followSystem, dark } = this.resolveDarkPreference(themeStyle)
-    this.updateViewDarkClass(view, dark)
+    const primaryColor = extractPluginViewPrimaryColor(themeStyle)
+    this.updateViewDarkClass(view, dark, primaryColor)
     this.notifyThemeChange(dark)
 
     if (followSystem) {
@@ -81,17 +109,13 @@ export class CoreBoxThemeController {
         if (this.activeView !== view || !getLiveViewWebContents(view)) {
           return
         }
-        this.updateViewDarkClass(view, nativeTheme.shouldUseDarkColors)
+        const latestPrimary = extractPluginViewPrimaryColor(this.loadThemeStyleConfig())
+        this.updateViewDarkClass(view, nativeTheme.shouldUseDarkColors, latestPrimary)
         this.notifyThemeChange(nativeTheme.shouldUseDarkColors)
       }
       nativeTheme.on('updated', handler)
       this.nativeThemeHandler = handler
     }
-  }
-
-  public stopFollowingSystem(): void {
-    this.removeNativeThemeListener()
-    this.activeView = null
   }
 
   private removeNativeThemeListener(): void {
@@ -100,6 +124,14 @@ export class CoreBoxThemeController {
     }
     nativeTheme.removeListener('updated', this.nativeThemeHandler)
     this.nativeThemeHandler = null
+  }
+
+  private removeThemeListeners(): void {
+    this.removeNativeThemeListener()
+    if (this.themeConfigUnsubscribe) {
+      this.themeConfigUnsubscribe()
+      this.themeConfigUnsubscribe = null
+    }
   }
 
   private loadThemeStyleConfig(): ThemeStyleConfig {
@@ -157,7 +189,7 @@ export class CoreBoxThemeController {
     }
   }
 
-  private updateViewDarkClass(view: WebContentsView, isDark: boolean): void {
+  private updateViewDarkClass(view: WebContentsView, isDark: boolean, primaryColor?: string): void {
     const webContents = getLiveViewWebContents(view)
     if (!webContents) {
       return
@@ -168,14 +200,22 @@ export class CoreBoxThemeController {
       : chalk.bgHex('#f8fafc').black.bold(' LIGHT ')
     themeLog.info(`${chalk.magenta('Apply UI theme')} ${themeLabel}`)
 
+    const primaryLiteral = primaryColor ? JSON.stringify(primaryColor) : 'null'
     const script = `
       (() => {
         const root = document.documentElement;
         if (!root) { return; }
         const theme = '${isDark ? 'dark' : 'light'}';
         root.classList.toggle('dark', theme === 'dark');
+        root.classList.toggle('light', theme === 'light');
         root.dataset.theme = theme;
         root.style.colorScheme = theme;
+        const primary = ${primaryLiteral};
+        if (primary) {
+          root.style.setProperty('--tuff-color-primary', primary);
+        } else {
+          root.style.removeProperty('--tuff-color-primary');
+        }
       })();
     `
 
@@ -185,7 +225,6 @@ export class CoreBoxThemeController {
   }
 
   private notifyThemeChange(isDark: boolean): void {
-    this.currentThemeIsDark = isDark
     const themeLabel = isDark
       ? chalk.bgHex('#1f2937').white.bold(' DARK ')
       : chalk.bgHex('#e5e7eb').black.bold(' LIGHT ')

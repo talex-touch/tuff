@@ -1,6 +1,6 @@
 {
   "name": "@talex-touch/touch-color-studio-plugin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": false,
   "description": "Color Lab for Tuff: HEX/RGB/RGBA/HSL/OKLCH converter, WCAG 2.1 AA/AAA contrast calculator, Tailwind v4 token matcher, harmony palettes & CSS gradients.",
   "author": "TalexTouch Team",

@@ -1,10 +1,14 @@
 /* eslint-disable no-console */
-import type { NpmPackageIdentityIssue } from '@talex-touch/utils/plugin'
+import type {
+  NpmPackageIdentityIssue,
+  PluginPackageViolation,
+} from '@talex-touch/utils/plugin'
 import path from 'node:path'
 import process from 'node:process'
 import {
   CURRENT_SDK_VERSION,
   formatPluginPackageViolation,
+  formatPluginPackageWarning,
   getTuffPackageMetadataSource,
   hasTuffNpmDiscoveryKeyword,
   NPM_PLUGIN_CANONICAL_KEYWORD,
@@ -17,6 +21,76 @@ export interface ValidateOptions {
   manifestPath: string
   strict: boolean
   npm?: boolean
+}
+
+function formatPolicyViolation(violation: PluginPackageViolation): string {
+  const base = formatPluginPackageViolation(violation)
+  if (
+    !violation.code.startsWith('PLUGIN_PACKAGE_MANIFEST_PREFERENCE')
+    || !violation.meta
+    || Object.keys(violation.meta).length === 0
+  ) {
+    return base
+  }
+  const details = Object.entries(violation.meta)
+    .map(([key, value]) => `${key}=${String(value)}`)
+    .join(', ')
+  return `${base} (${details})`
+}
+
+const MAX_HELP_FILE_BYTES = 64 * 1024
+
+async function validateDeclaredHelpFile(
+  manifestPath: string,
+  manifest: Record<string, unknown>,
+  policyViolations: readonly PluginPackageViolation[],
+  errors: string[],
+): Promise<void> {
+  if (manifest.helpFile === undefined)
+    return
+  if (policyViolations.some(violation => violation.code === 'PLUGIN_PACKAGE_MANIFEST_HELP_FILE_INVALID'))
+    return
+  if (typeof manifest.helpFile !== 'string')
+    return
+
+  const pluginRoot = path.resolve(path.dirname(manifestPath))
+  const resolvedHelpPath = path.resolve(pluginRoot, manifest.helpFile)
+  const rel = path.relative(pluginRoot, resolvedHelpPath)
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    errors.push('PLUGIN_PACKAGE_MANIFEST_HELP_FILE_INVALID at manifest.helpFile')
+    return
+  }
+
+  if (!(await fs.pathExists(resolvedHelpPath))) {
+    errors.push(`Declared manifest.helpFile not found: ${manifest.helpFile}`)
+    return
+  }
+
+  try {
+    const [realRoot, realHelpPath] = await Promise.all([
+      fs.realpath(pluginRoot),
+      fs.realpath(resolvedHelpPath),
+    ])
+    const realRel = path.relative(realRoot, realHelpPath)
+    if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+      errors.push('PLUGIN_PACKAGE_MANIFEST_HELP_FILE_INVALID at manifest.helpFile (symlink escapes plugin directory)')
+      return
+    }
+    const stat = await fs.stat(realHelpPath)
+    if (!stat.isFile()) {
+      errors.push(`Declared manifest.helpFile is not a file: ${manifest.helpFile}`)
+      return
+    }
+    if (stat.size > MAX_HELP_FILE_BYTES) {
+      errors.push(
+        `Declared manifest.helpFile exceeds ${MAX_HELP_FILE_BYTES} bytes (${stat.size} bytes): ${manifest.helpFile}`,
+      )
+    }
+  }
+  catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    errors.push(`Unable to read declared manifest.helpFile "${manifest.helpFile}": ${message}`)
+  }
 }
 
 function formatNpmIdentityIssue(issue: NpmPackageIdentityIssue): string {
@@ -153,10 +227,11 @@ export async function runValidate(args: string[] = []): Promise<void> {
     profile: 'source-manifest',
     manifest,
   })
-  const errors = result.ok
-    ? []
-    : result.violations.map(formatPluginPackageViolation)
-  const warnings: string[] = []
+  const policyViolations = result.ok ? [] : result.violations
+  const errors = policyViolations.map(formatPolicyViolation)
+  const warnings: string[] = (result.warnings ?? []).map(formatPluginPackageWarning)
+
+  await validateDeclaredHelpFile(options.manifestPath, manifest, policyViolations, errors)
 
   const siblingPackageJsonPath = path.join(path.dirname(options.manifestPath), 'package.json')
   if (await fs.pathExists(siblingPackageJsonPath)) {

@@ -28,7 +28,7 @@ import {
 } from '@talex-touch/utils/transport/events'
 import { hasDocument, hasWindow } from '@talex-touch/utils/env'
 import { useDebounceFn } from '@vueuse/core'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } from 'vue'
 import { provideDuplicateFileFolderLabels } from '~/components/render/duplicate-file-names'
 import { useBoxItems } from '~/modules/box/item-sdk'
 import { appSetting } from '~/modules/storage/app-storage'
@@ -95,6 +95,66 @@ function ensureBoxData(boxOptions: IBoxOptions): BoxData {
     boxOptions.data = {}
   }
   return boxOptions.data as BoxData
+}
+
+function clonePlainIpcValue<T>(value: T, seen = new WeakSet<object>()): T {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value
+  }
+  const raw = toRaw(value) as object
+  if (seen.has(raw)) {
+    return undefined as unknown as T
+  }
+  seen.add(raw)
+  if (raw instanceof Date) {
+    return new Date(raw.getTime()) as unknown as T
+  }
+  if (Array.isArray(raw)) {
+    return raw.map((entry) => clonePlainIpcValue(entry, seen)) as unknown as T
+  }
+  const plain: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof entry === 'function' || typeof entry === 'symbol') {
+      continue
+    }
+    plain[key] = clonePlainIpcValue(entry, seen)
+  }
+  return plain as T
+}
+
+function normalizeIdentityToken(value: unknown): string {
+  return typeof value === 'string' ? value.trim().toLowerCase() : ''
+}
+
+function isPluginIdentityQuery(
+  queryText: string,
+  featureItem: TuffItem,
+  currentActiveItem?: TuffItem | null
+): boolean {
+  const normalizedQuery = normalizeIdentityToken(queryText)
+  if (!normalizedQuery) return false
+
+  const candidates = new Set<string>()
+  const addCandidate = (value: unknown): void => {
+    const normalized = normalizeIdentityToken(value)
+    if (normalized) candidates.add(normalized)
+  }
+
+  addCandidate(featureItem.meta?.pluginName)
+  if (featureItem.source?.type === 'plugin') {
+    addCandidate(featureItem.source?.name)
+  }
+
+  const activeEntity = readPluginEntitySnapshot(currentActiveItem)
+  if (
+    activeEntity &&
+    (!featureItem.meta?.pluginName || activeEntity.name === featureItem.meta.pluginName)
+  ) {
+    addCandidate(activeEntity.name)
+    addCandidate(activeEntity.displayName)
+  }
+
+  return candidates.has(normalizedQuery)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -371,6 +431,7 @@ function mergePluginFeatureActivationState(
 
 export interface UseSearchOptions {
   hasPreview?: Ref<boolean> | ComputedRef<boolean>
+  hasDeclarativeOverlay?: Ref<boolean> | ComputedRef<boolean>
 }
 
 export function useSearch(
@@ -1139,9 +1200,10 @@ export function useSearch(
   }
 
   const broadcastDivisionBoxInput = (query: TuffQuery): void => {
+    const plainQuery = clonePlainIpcValue(query)
     inputTransport.broadcast({
-      input: query.text,
-      query,
+      input: plainQuery.text,
+      query: plainQuery,
       source: 'renderer'
     })
 
@@ -1150,7 +1212,7 @@ export function useSearch(
         .send(DivisionBoxEvents.inputChange, {
           sessionId: windowState.divisionBox.sessionId,
           input: searchVal.value,
-          query
+          query: plainQuery
         })
         .catch(() => {})
     }
@@ -1358,8 +1420,8 @@ export function useSearch(
         .stream(
           CoreBoxEvents.search.session,
           {
-            query,
-            activations: activeActivations.value,
+            query: clonePlainIpcValue(query),
+            activations: clonePlainIpcValue(activeActivations.value),
             surface: isDetachedDivisionMode() ? 'division-box' : 'core-box'
           },
           {
@@ -1574,7 +1636,11 @@ export function useSearch(
       try {
         markInFlightQuery(queryKey, currentSequence)
         const query = buildCurrentQuery('', inputs, queryContext)
-        inputTransport.broadcast({ input: query.text, query, source: 'renderer' })
+        inputTransport.broadcast({
+          input: query.text,
+          query: clonePlainIpcValue(query),
+          source: 'renderer'
+        })
 
         logDebug('[useSearch] Sending recommendation query:', {
           text: query.text,
@@ -1624,7 +1690,7 @@ export function useSearch(
 
       inputTransport.broadcast({
         input: query.text,
-        query,
+        query: clonePlainIpcValue(query),
         source: 'renderer'
       })
 
@@ -1658,7 +1724,7 @@ export function useSearch(
 
       inputTransport.broadcast({
         input: query.text,
-        query,
+        query: clonePlainIpcValue(query),
         source: 'renderer'
       })
 
@@ -1926,17 +1992,19 @@ export function useSearch(
     if (indexCommitRefreshPending) armIndexCommitRefresh(INDEX_COMMIT_REFRESH_STEPS_MS[0])
   })
 
-  async function handleExecute(item?: TuffItem): Promise<void> {
+  async function handleExecute(item?: TuffItem, options?: { clearQuery?: boolean }): Promise<void> {
     const itemToExecute = item || activeItem.value
     if (!itemToExecute) {
       return
     }
     // Enter on an installed plugin's row means "run it": the row hands over its first runnable
     // feature row, which then takes the ordinary plugin-feature path (feature mode, input, view).
+    // Clear the plugin search query so the plugin name/slug is never leaked into the opened
+    // Surface or Widget as initial user input.
     const pluginEntity = readPluginEntitySnapshot(itemToExecute)
     if (pluginEntity?.primaryAction === PLUGIN_ENTITY_ACTION_IDS.runFeature) {
       const feature = resolvePluginEntityRunnableFeature(pluginEntity)
-      if (feature) return handleExecute(feature)
+      if (feature) return handleExecute(feature, { clearQuery: true })
     }
 
     // Cancel any active search stream and invalidate its session before clearing results or
@@ -1944,6 +2012,7 @@ export function useSearch(
     const cancelableDebounced = debouncedSearch as unknown as { cancel?: () => void }
     cancelableDebounced.cancel?.()
     cancelActiveSearchStream()
+    searchError.value = false
     searchSequence += 1
     currentSearchId.value = null
 
@@ -2060,20 +2129,24 @@ export function useSearch(
 
     searchResults.value = []
 
-    const currentQueryText =
-      isPluginFeature && !pluginFeatureShowsInput
-        ? ''
-        : isPluginFeature
-          ? searchVal.value
-          : typeof searchResult.value?.query?.text === 'string'
-            ? searchResult.value.query.text
-            : searchVal.value
+    const shouldClearPluginQuery =
+      isPluginFeature &&
+      (!pluginFeatureShowsInput ||
+        options?.clearQuery === true ||
+        isPluginIdentityQuery(searchVal.value, itemToExecute, activeItem.value))
+    const currentQueryText = shouldClearPluginQuery
+      ? ''
+      : isPluginFeature
+        ? searchVal.value
+        : typeof searchResult.value?.query?.text === 'string'
+          ? searchResult.value.query.text
+          : searchVal.value
     await refreshClipboardBeforeInputBuild('explicit')
     const currentInputs = buildQueryInputs({
       queryText: currentQueryText,
       allowPendingTextClipboard: isPluginFeature
     })
-    if (isPluginFeature && !pluginFeatureShowsInput) {
+    if (shouldClearPluginQuery) {
       searchVal.value = ''
     }
     const usedFileModeAttachment =
@@ -2162,14 +2235,15 @@ export function useSearch(
     } finally {
       loading.value = false
 
-      if (shouldRestoreAfterExecute) {
+      const declarativeOverlayActive = Boolean(searchOptions?.hasDeclarativeOverlay?.value)
+      if (shouldRestoreAfterExecute || declarativeOverlayActive) {
         transport.send(CoreBoxEvents.ui.show).catch(() => {})
       }
     }
 
     select.value = -1
 
-    if (!pluginFeatureActivated) {
+    if (!pluginFeatureActivated && !searchOptions?.hasDeclarativeOverlay?.value) {
       await handleSearch()
     }
   }
@@ -2262,7 +2336,8 @@ export function useSearch(
     activeActivations,
     loading,
     recommendationPending,
-    hasPreview: searchOptions?.hasPreview
+    hasPreview: searchOptions?.hasPreview,
+    hasDeclarativeOverlay: searchOptions?.hasDeclarativeOverlay
   })
 
   watch(
