@@ -252,16 +252,8 @@ code: |
 
 ## 概述
 
-- 包装 `TxPopover`：定位、高度限制、面板卡片与动画遵循同一套锚点行为。
-- 会关闭菜单的选中先清空高亮、再以 `TxCardItem` 激活态确认，然后派发 `select` 并关闭；其余选中立即派发。禁用项不选中也不关闭。
-- 面板是 `role="menu"`，条目是 `role="menuitem"`；打开时聚焦首个可用项，`initialFocus="none"` 跳过这一步。
-- 键盘：`ArrowDown` / `ArrowUp` 循环移动，也能从搜索框进入列表；`Home` / `End` 跳到首末项，焦点在 `input`、`textarea` 或 `contenteditable` 内时留给光标。
-- 子菜单：触发行 `ArrowRight` / `Enter` 展开并聚焦首项，子面板内 `ArrowLeft` 收回；子项按根菜单的 `closeOnSelect` 关闭整条链；点击子面板不算外部点击，父层关闭时级联关闭。
-- 悬停桥覆盖父子面板之间 4px 的间隙；斜向经过的兄弟子菜单行不展开，停留约 100ms 才切换。
-
-## 技术实现
-
-- 确认反馈由 `packages/tuffex/packages/utils/menu-activation-feedback.ts` 驱动，与 ContextMenu 共用。
-- 源码：`packages/tuffex/packages/components/src/dropdown-menu/`。
+- 输出 `role="menu"` 与 `role="menuitem"`，打开默认聚焦首项（`initialFocus="none"` 除外）；禁用项既不选中也不关闭。
+- 键盘：`ArrowDown` / `ArrowUp` 循环移动（可从搜索框进入），`Home` / `End` 跳首尾（文本输入内留给光标），`ArrowRight` / `Enter` 与 `ArrowLeft` 控制子菜单开合。
+- 子菜单继承根级 `closeOnSelect`，子面板点击不触发外部关闭，随父层级联关闭，并在面板间隙设悬停桥与约 100ms 斜向防误触。
 
 <TuffDocSourceLink />

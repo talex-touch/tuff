@@ -190,15 +190,7 @@ code: |
 
 ## 概述
 
-- 模式按优先级决定：`native` → `unified`（BetterScroll）→ macOS Safari 用原生 → `nativeAutoFallback` 且 macOS + Chromium ≥ 145 用原生 → 其余用 BetterScroll。
-- 原生模式把 `direction` 映射为 `overflow-x/y`，`scrollChaining=false` 映射为 `overscroll-behavior: contain`；BetterScroll 模式映射为 `scrollX`、`scrollY` 与 `freeScroll`。
-- 尺寸与内容变化合并到同一帧再 `refresh()`；`refreshOnContentChange=false` 只关闭内容变更刷新，尺寸刷新保留。
-- 原生模式的下拉刷新是 `scrollTop=0` 时基于触摸阈值的降级实现。
-- macOS 上同时开启 `wheel` 与 `bounce` 时默认注入 `useTransition: false`，可在 `options` 中覆盖。
-
-## 技术实现
-
-- BetterScroll 模式按需加载 `@better-scroll/core` 与 `@better-scroll/scroll-bar`，滚轮由组件自己的桥接处理。
-- 源码：`packages/tuffex/packages/components/src/scroll/`。
+- 模式按优先级判定：显式 `native` → 显式 `unified`（BetterScroll）→ macOS Safari 用原生 → 开启 `nativeAutoFallback` 且 macOS + Chromium ≥ 145 用原生 → 其余走 BetterScroll。
+- 尺寸与内容变更合并到同一帧调用 `refresh()`；`refreshOnContentChange=false` 仅关闭内容监听刷新，尺寸刷新保留。
 
 <TuffDocSourceLink />

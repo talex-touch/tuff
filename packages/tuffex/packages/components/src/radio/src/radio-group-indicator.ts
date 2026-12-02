@@ -12,9 +12,11 @@ interface UseRadioGroupIndicatorOptions {
   props: Readonly<TxRadioGroupProps>
   groupRef: Ref<HTMLElement | null>
   type: Ref<TxRadioType>
+  useRefractionIndicator: ComputedRef<boolean>
   useGlassIndicator: ComputedRef<boolean>
   useBlurIndicator: ComputedRef<boolean>
-  glassSurfaceRef: Ref<ElementOrComponent>
+  refractionSurfaceRef: Ref<ElementOrComponent>
+  glassSurfaceRef: Ref<HTMLElement | null>
   blurSurfaceRef: Ref<HTMLElement | null>
   plainIndicatorRef: Ref<HTMLElement | null>
   hitRef: Ref<HTMLElement | null>
@@ -94,8 +96,10 @@ export function useRadioGroupIndicator(options: UseRadioGroupIndicatorOptions) {
     props,
     groupRef,
     type,
+    useRefractionIndicator,
     useGlassIndicator,
     useBlurIndicator,
+    refractionSurfaceRef,
     glassSurfaceRef,
     blurSurfaceRef,
     plainIndicatorRef,
@@ -107,7 +111,8 @@ export function useRadioGroupIndicator(options: UseRadioGroupIndicatorOptions) {
   } = options
 
   const isElastic = computed(() => props.elastic ?? true)
-  const useLiquidSurface = computed(() => useGlassIndicator.value || useBlurIndicator.value)
+  const useCrystalSurface = computed(() => useRefractionIndicator.value || useGlassIndicator.value)
+  const useLiquidSurface = computed(() => useCrystalSurface.value || useBlurIndicator.value)
 
   const engine = useJellyIndicator({
     axis: 'x',
@@ -184,6 +189,8 @@ export function useRadioGroupIndicator(options: UseRadioGroupIndicatorOptions) {
   )
 
   const activeTouchTarget = computed<ElementOrComponent>(() => {
+    if (useRefractionIndicator.value)
+      return refractionSurfaceRef.value
     if (useGlassIndicator.value)
       return glassSurfaceRef.value
     if (useBlurIndicator.value)
@@ -213,27 +220,33 @@ export function useRadioGroupIndicator(options: UseRadioGroupIndicatorOptions) {
     trigger: hitRef,
     disabled: () => type.value !== 'button' || disabled.value || !!readonly?.value || engine.reducedMotion.value,
     externalLift: motionFlightLift,
-    // Hover gives blur a subtle ~0.28 lift (faint ~0.35 mist), while press/drag/slide lifts to 1.0 (sheer 1px frost).
+    // Hover gives liquid surfaces a subtle 0.28 lift inside the 36px bar; press/drag/slide lifts to 1.0 with vertical overhang.
     hoverLift: () => {
-      if (useBlurIndicator.value)
-        return 0.28
-      if (useGlassIndicator.value)
+      if (useBlurIndicator.value || useCrystalSurface.value)
         return 0.28
       return isElastic.value ? 0.3 : 0.35
     },
     pressGrow: () => {
-      if (useGlassIndicator.value)
-        return isElastic.value ? 0.24 : 0.18
+      if (useCrystalSurface.value)
+        return isElastic.value ? 0.22 : 0.14
       if (useBlurIndicator.value)
-        return isElastic.value ? 0.18 : 0.08
+        return isElastic.value ? 0.18 : 0.12
       return isElastic.value ? 0 : 0.045
+    },
+    // Swollen height overhangs the 36px outer bar (+2.4px top & bottom) without turning the indicator boxy.
+    pressGrowY: () => {
+      if (useCrystalSurface.value)
+        return isElastic.value ? 0.46 : 0.36
+      if (useBlurIndicator.value)
+        return isElastic.value ? 0.4 : 0.32
+      return undefined
     },
     lean: () => {
       if (!isElastic.value)
         return 0
       if (useBlurIndicator.value)
         return isDragging.value ? 0.04 : 0.08
-      if (useGlassIndicator.value)
+      if (useCrystalSurface.value)
         return isDragging.value ? 0.04 : 0.12
       return isDragging.value ? 0 : 0.06
     },
@@ -242,18 +255,18 @@ export function useRadioGroupIndicator(options: UseRadioGroupIndicatorOptions) {
         return 0
       if (useBlurIndicator.value)
         return 4
-      return useGlassIndicator.value ? 5 : 3
+      return useCrystalSurface.value ? 5 : 3
     },
     stretch: () => {
-      if (!isElastic.value || isDragging.value || !useGlassIndicator.value)
+      if (!isElastic.value || isDragging.value || !useCrystalSurface.value)
         return 0
       return 0.00008
     },
-    maxStretch: () => (useGlassIndicator.value ? 0.1 : 0.08),
+    maxStretch: () => (useCrystalSurface.value ? 0.1 : 0.08),
     swell: () => {
       if (!isElastic.value || !useLiquidSurface.value)
         return 0
-      return useGlassIndicator.value ? 0.01 : 0.008
+      return useCrystalSurface.value ? 0.01 : 0.008
     },
     stiffness: () => (useLiquidSurface.value || !isElastic.value ? 480 : 420),
     damping: () => (isElastic.value ? 36 : 44),
@@ -265,12 +278,15 @@ export function useRadioGroupIndicator(options: UseRadioGroupIndicatorOptions) {
     && (isDragging.value || liquidTouch.pressed.value || (motionActive.value && motionPhase.value !== 'sink')),
   )
 
-  // Glass emerges on hover/press/drag/travel; blur emerges strictly during press/drag/travel so idle hover never blurs labels.
-  const glassActive = computed(() =>
-    useGlassIndicator.value
+  // Optical refraction (frost=0) emerges on hover/press/drag/travel; CSS glass and blur keep the rest pill crisp on idle hover
+  // and switch cleanly into full translucent/frosted swell on press/drag/travel.
+  const refractionActive = computed(() =>
+    useRefractionIndicator.value
     && (activeMotionEngaged.value || (indicatorVisible.value && !engine.reducedMotion.value && liquidTouch.hovered.value)),
   )
+  const glassActive = computed(() => useGlassIndicator.value && activeMotionEngaged.value)
   const blurActive = computed(() => useBlurIndicator.value && activeMotionEngaged.value)
+  const liquidSurfaceActive = computed(() => refractionActive.value || glassActive.value || blurActive.value)
 
   function setupDarkModeObserver(): (() => void) | undefined {
     const sync = () => {
@@ -315,7 +331,7 @@ export function useRadioGroupIndicator(options: UseRadioGroupIndicatorOptions) {
   }
 
   const outlineStyle = computed<Record<string, string>>(() => {
-    if (!indicatorVisible.value || motionActive.value || glassActive.value || blurActive.value)
+    if (!indicatorVisible.value || motionActive.value || liquidSurfaceActive.value)
       return hiddenStyle()
 
     const { width, height, x, y } = currentRect.value
@@ -369,6 +385,7 @@ export function useRadioGroupIndicator(options: UseRadioGroupIndicatorOptions) {
     }
   }
 
+  const refractionCarrierStyle = computed<Record<string, string>>(() => buildLiquidCarrierStyle())
   const glassCarrierStyle = computed<Record<string, string>>(() => buildLiquidCarrierStyle())
   const blurCarrierStyle = computed<Record<string, string>>(() => buildLiquidCarrierStyle())
 
@@ -379,9 +396,10 @@ export function useRadioGroupIndicator(options: UseRadioGroupIndicatorOptions) {
     }
   })
 
-  const glassRadius = computed(() => Math.max(14, Math.ceil(glassBox.value.height / 2)))
+  // Match concentric rounded-rect silhouette (`12px - 3px = 9px`, capped by half-height before layout).
+  const glassRadius = computed(() => Math.min(12, Math.round(glassBox.value.height / 2)))
 
-  // Achromatic high-refraction edge optics calibrated for a 28px pill:
+  // Achromatic high-refraction edge optics calibrated for a 28px indicator:
   // strong curved bending along the 6px outer lips with a 16px readable magnified center and zero neon RGB fringes.
   const glassLensProps = computed(() => {
     const dark = isDarkMode.value
@@ -412,7 +430,7 @@ export function useRadioGroupIndicator(options: UseRadioGroupIndicatorOptions) {
     const ty = y + (height - baseH) / 2
 
     if (useLiquidSurface.value) {
-      const hidden = glassActive.value || blurActive.value
+      const hidden = liquidSurfaceActive.value
       const transform = Math.abs(widthRatio - 1) < 0.0005 && Math.abs(heightRatio - 1) < 0.0005
         ? `translate3d(${formatPx(tx)}, ${formatPx(ty)}, 0)`
         : `translate3d(${formatPx(tx)}, ${formatPx(ty)}, 0) scale(${widthRatio.toFixed(4)}, ${heightRatio.toFixed(4)})`
@@ -818,7 +836,109 @@ export function useRadioGroupIndicator(options: UseRadioGroupIndicatorOptions) {
     }
   })
 
+  const lensSplitActive = computed(() =>
+    type.value === 'button' && indicatorVisible.value && (isDragging.value || motionActive.value),
+  )
+
+  let cachedSplitButtons: Array<{ el: HTMLButtonElement, left: number, width: number }> = []
+
+  function clearLensInkSplit(): void {
+    const root = groupRef.value
+    const targets = cachedSplitButtons.length > 0
+      ? cachedSplitButtons.map(item => item.el)
+      : (root ? Array.from(root.querySelectorAll<HTMLButtonElement>('button.tx-radio.tx-radio--button.is-lens-split')) : [])
+    for (const el of targets) {
+      el.classList.remove('is-lens-split', 'is-lens-covered')
+      el.style.removeProperty('--tx-lens-s')
+      el.style.removeProperty('--tx-lens-e')
+    }
+    cachedSplitButtons = []
+  }
+
+  function cacheSplitButtons(): void {
+    const root = groupRef.value
+    if (!root) {
+      cachedSplitButtons = []
+      return
+    }
+    const rootRect = root.getBoundingClientRect()
+    cachedSplitButtons = getEnabledButtonRadios(root).map((el) => {
+      const rect = el.getBoundingClientRect()
+      return {
+        el,
+        left: rect.left - rootRect.left - root.clientLeft + el.clientLeft,
+        width: el.clientWidth || rect.width,
+      }
+    })
+  }
+
+  function syncLensInkSplit(): void {
+    if (!lensSplitActive.value) {
+      clearLensInkSplit()
+      return
+    }
+    if (cachedSplitButtons.length === 0)
+      cacheSplitButtons()
+    if (cachedSplitButtons.length === 0)
+      return
+
+    const { x, width } = currentRect.value
+    if (width <= 0)
+      return
+
+    let totalScaleX = 1
+    if (useLiquidSurface.value && !engine.reducedMotion.value) {
+      const lift = isDragging.value || liquidTouch.pressed.value ? 1 : motionFlightLift.value
+      const grow = useCrystalSurface.value
+        ? (isElastic.value ? 0.22 : 0.14)
+        : (isElastic.value ? 0.18 : 0.12)
+      totalScaleX *= 1 + grow * lift
+      if (isElastic.value) {
+        const speed = Math.abs(engine.velocity.value.x)
+        const stretch = 0.12 * Math.tanh(speed / 900) + (isDragging.value ? edgePullRatio.value * 0.07 : 0)
+        totalScaleX *= 1 + stretch
+        const impact = engine.impact.value
+        if (impact > 0.01)
+          totalScaleX *= 1 - Math.min(0.055, impact * 0.05)
+      }
+    }
+
+    const centerX = x + width / 2
+    const halfW = (width * totalScaleX) / 2
+    const lensLeft = centerX - halfW
+    const lensRight = centerX + halfW
+
+    for (const item of cachedSplitButtons) {
+      const start = Math.max(0, Math.min(item.width, lensLeft - item.left))
+      const end = Math.max(start, Math.min(item.width, lensRight - item.left))
+      item.el.classList.add('is-lens-split')
+      item.el.style.setProperty('--tx-lens-s', `${start.toFixed(1)}px`)
+      item.el.style.setProperty('--tx-lens-e', `${end.toFixed(1)}px`)
+      item.el.classList.toggle('is-lens-covered', end - start >= item.width * 0.45)
+    }
+  }
+
+  watch(lensSplitActive, (active) => {
+    if (active) {
+      cacheSplitButtons()
+      syncLensInkSplit()
+    }
+    else {
+      clearLensInkSplit()
+    }
+  }, { flush: 'sync' })
+
+  watch(
+    [() => currentRect.value, motionFlightLift, () => liquidTouch.pressed.value, edgePullRatio],
+    () => {
+      if (lensSplitActive.value)
+        syncLensInkSplit()
+    },
+    { flush: 'sync' },
+  )
+
   onBeforeUnmount(() => {
+    clearLensInkSplit()
     if (indicatorRaf != null)
       cancelAnimationFrame(indicatorRaf)
     resizeObserver?.disconnect()
@@ -855,11 +975,14 @@ export function useRadioGroupIndicator(options: UseRadioGroupIndicatorOptions) {
     motionPhase,
     motionActive,
     glassBox,
+    refractionActive,
     glassActive,
     blurActive,
+    liquidSurfaceActive,
     glassHovered: liquidTouch.hovered,
     glassPressed: liquidTouch.pressed,
     outlineStyle,
+    refractionCarrierStyle,
     glassCarrierStyle,
     glassRadius,
     glassLensProps,

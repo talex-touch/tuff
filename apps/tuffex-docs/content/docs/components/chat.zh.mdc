@@ -110,17 +110,6 @@ code: |
 | `url` | `string` | 必填 | 缩略图地址，随 `imageClick` 发出。 |
 | `name` | `string` | - | 缩略图按钮的可访问名称，随 `imageClick` 发出。 |
 
-## 概述
-
-- `TxChatList` 按 `messages` 顺序渲染 `TxChatMessage`，以 `id` 作 key。
-- 图片附件是原生 `<button type="button">` 缩略图，图片懒加载；可访问名称在按钮上，`<img>` 只作装饰。
-- `createdAt` 挂载后才格式化，SSR 与客户端输出一致。
-
-## 技术实现
-
-- 头像基于 `TxAvatar`、消息气泡基于 `TxCard`（`clean` 与助手侧 `hybrid` 退化为无边框纯平面），发送者名称与时间戳独立排布在气泡上方。
-- 源码：`packages/tuffex/packages/components/src/chat/`（`TxChatList.vue`、`TxChatMessage.vue`、`types.ts`）。
-
 <TuffDocSourceLink />
 
 ## 相关组件

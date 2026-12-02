@@ -1,0 +1,265 @@
+---
+title: SurfaceIcon 材质图标
+description: 融合多材质表面、四角角标、内外标签与光晕微交互的图标容器
+category: Basic
+status: beta
+since: 0.9.13
+tags: [icon, surface, glass, touch, badge, glow]
+syncStatus: reviewed
+verified: true
+---
+
+## 用法
+
+### 交互演练场
+`TxSurfaceIcon` 内置 `TxTouchSurface` 液态触控物理（悬停磁吸倾角、划动拉伸、按压膨胀回弹），同时支持自由切换多种表面材质、四角锚定的 `TxBadge` 与内外标签。
+:::TuffDemoWrapper{demo="SurfaceIconPlaygroundDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxSurfaceIcon
+      name="i-carbon-rocket"
+      surface="glass"
+      size="lg"
+      label="琉光应用"
+      label-placement="bottom"
+      :badge="3"
+      badge-variant="error"
+      badge-placement="top-right"
+      @click="onLaunch"
+    />
+  </template>
+---
+:::
+
+### 材质、角标与标签布局
+组件支持七种可切换表面材质（`none` / `solid` / `tinted` / `blur` / `base` / `glass` / `refraction`），全部默认挂载内置 `TxTouchSurface` 触控物理；默认圆角采用 G2 连续超椭圆曲线，四角角标始终随图标盒体一起形变且不被裁剪。
+:::TuffDemoWrapper{demo="SurfaceIconShowcaseDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <!-- 多材质图标（均自带 TxTouchSurface） -->
+    <TxSurfaceIcon name="i-carbon-star" surface="none" label="None" />
+    <TxSurfaceIcon name="i-carbon-settings" surface="solid" label="Solid" />
+    <TxSurfaceIcon name="i-carbon-magic-wand" surface="tinted" tone="primary" label="Tinted" />
+    <TxSurfaceIcon name="i-carbon-cloud" surface="blur" label="Blur" />
+    <TxSurfaceIcon name="i-carbon-layers" surface="base" surface-mode="acrylic" label="Base · Acrylic" />
+    <TxSurfaceIcon name="i-carbon-compass" surface="glass" label="Glass" />
+    <TxSurfaceIcon name="i-carbon-aperture" surface="refraction" label="Refraction" />
+
+    <!-- 四角角标 -->
+    <TxSurfaceIcon
+      name="i-carbon-notification"
+      label="收件箱"
+      :badge="12"
+      badge-variant="error"
+      badge-placement="top-right"
+    />
+    <TxSurfaceIcon
+      name="i-carbon-cloud"
+      label="已同步"
+      badge-dot
+      badge-variant="success"
+      badge-placement="bottom-right"
+    />
+
+    <!-- 内置标签 -->
+    <TxSurfaceIcon
+      name="i-carbon-flash"
+      surface="tinted"
+      tone="primary"
+      label="快捷指令"
+      label-placement="inside-end"
+    />
+  </template>
+---
+:::
+
+### 自定义图标与角标插槽
+不需要 `TxIcon` 或默认 `TxBadge` 时，可通过 `#icon`（或默认插槽）、`#label` 与 `#badge` 插槽分别替换对应区域。
+
+:::TuffCodeBlock{lang="vue"}
+---
+code: |
+  <template>
+    <TxSurfaceIcon surface="glass" tone="primary" size="lg" label-placement="bottom">
+      <template #icon>
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2Z" />
+        </svg>
+      </template>
+      <template #label>自定义图标</template>
+      <template #badge>
+        <TxBadge value="PRO" variant="primary" />
+      </template>
+    </TxSurfaceIcon>
+  </template>
+---
+:::
+
+### 最佳实践
+
+- 默认 `interactive=true` 会渲染原生 `<button type="button">`；仅作纯展示磁贴时显式传 `:interactive="false"`，避免留下无效按钮语义。
+- 在桌面启动台、工具栏与卡片网格中优先选用 `solid` 或 `tinted`；背景有明显色彩层次或图像时再切换为 `blur`、`glass`、`refraction` 或 `base`，全部默认带有 `TxTouchSurface` 液态触控。
+- 角标用于高信号状态（未读数、在线点、新功能标记）；数值 `0` 默认隐藏角标，需要常驻小圆点时使用 `badge-dot`。
+- 纯图标交互（无可见 `label`）务必传 `alt` 或 `aria-label` 作为无障碍名称。
+- 表面悬停和按压会随 `TxTouchSurface` 轻微磁吸偏移与膨胀，父容器避免设置过紧的 `overflow: hidden` 以防裁剪四角角标。
+
+## API 参考
+
+### 属性
+::TuffPropsTable
+---
+rows:
+  - name: icon
+    type: 'TxIconSource | null'
+    default: 'null'
+    description: '结构化图标来源，透传给内部 TxIcon。'
+  - name: name
+    type: 'string'
+    default: "''"
+    description: '图标类名（如 i-carbon-settings）或 TxIcon 内置名。'
+  - name: alt
+    type: 'string'
+    default: "''"
+    description: '图标说明；无可见标签且未传 ariaLabel 时用作按钮可访问名称。'
+  - name: iconSize
+    type: 'number'
+    default: '自动'
+    description: '图标字形尺寸（px）；省略时按表面尺寸的 50% 自动推导。'
+  - name: colorful
+    type: 'boolean'
+    default: 'false'
+    description: '保留 SVG 原始多色；默认走单色 currentColor 遮罩。'
+  - name: empty
+    type: 'string'
+    default: "''"
+    description: '图标未解析时的兜底图片 URL，透传给 TxIcon。'
+  - name: size
+    type: "'sm' | 'md' | 'lg' | number"
+    default: "'md'"
+    description: '表面框尺寸：sm（36px）、md（48px）、lg（60px）或自定义数值（px）。'
+  - name: radius
+    type: 'number | string'
+    default: '按尺寸 25% 推导 (9/12/15px)'
+    description: '表面 G2 连续圆角；数字自动转为 px，传入 50% / 999px 时保持正圆。'
+  - name: tone
+    type: "'neutral' | 'primary' | 'success' | 'warning' | 'danger' | 'info'"
+    default: "'neutral'"
+    description: '控制 tinted 表面底色、文字对比色与极淡高光着色。'
+  - name: surface
+    type: "'none' | 'solid' | 'tinted' | 'blur' | 'base' | 'glass' | 'refraction'"
+    default: "'solid'"
+    description: '可切换表面材质：无底框、实体、柔和着色、磨砂 blur、可配模式 TxBaseSurface、纯 CSS 晶透 G2 玻璃或校准光学透镜 TxGlassSurface。'
+  - name: surfaceMode
+    type: 'BaseSurfaceMode'
+    default: "'refraction'"
+    description: '当 surface="base" 时传给 TxBaseSurface 的材质模式（acrylic / mica / blur / refraction / pure 等）。'
+  - name: flowLight
+    type: 'FlowLightVariant | false'
+    default: 'false'
+    description: '透传给 TxBaseSurface（surface="base" 或 "blur"）的流光层变体。'
+  - name: surfaceProps
+    type: 'Record<string, unknown>'
+    default: '-'
+    description: '透传给底层 TxBaseSurface / TxGlassSurface 的附加属性。'
+  - name: touch
+    type: 'boolean'
+    default: 'true'
+    description: '是否启用内置 TxTouchSurface 液态物理（悬停磁吸倾角、划动拉伸与按压回弹）；可独立于材质开关。'
+  - name: touchProps
+    type: 'SurfaceIconTouchOptions'
+    default: '-'
+    description: '透传给内置 TxTouchSurface 的弹簧参数覆写（lean / maxLean / hoverLift / pressGrow / stiffness / damping 等）。'
+  - name: badge
+    type: 'boolean | number | string'
+    default: '-'
+    description: '四角状态角标：true 渲染状态点，正数渲染滚动计数，非空字符串渲染短胶囊；0 或 false 隐藏。'
+  - name: badgeDot
+    type: 'boolean'
+    default: 'false'
+    description: '强制以状态圆点模式渲染角标。'
+  - name: badgeVariant
+    type: "'default' | 'primary' | 'success' | 'warning' | 'error'"
+    default: "'default'"
+    description: '透传给内部 TxBadge 的语义变体。'
+  - name: badgeColor
+    type: 'string'
+    default: '-'
+    description: '自定义角标底色或状态点颜色。'
+  - name: badgePlacement
+    type: "'top-right' | 'bottom-right' | 'top-left' | 'bottom-left'"
+    default: "'top-right'"
+    description: '角标在图标表面框上的锚定角点。'
+  - name: badgeOffset
+    type: 'number | [number, number]'
+    default: '0'
+    description: '角标像素偏移（单值同时作用于 X/Y，元组分别对应 [x, y]）。'
+  - name: label
+    type: 'string'
+    default: "''"
+    description: '图标标签文本。'
+  - name: labelPlacement
+    type: "'bottom' | 'top' | 'start' | 'end' | 'inside-end' | 'inside-start' | 'inside-bottom'"
+    default: "'bottom'"
+    description: '标签排布位置：前四种放在表面框外侧，inside-* 放在表面内部形成胶囊或纵排磁贴。'
+  - name: interactive
+    type: 'boolean'
+    default: 'true'
+    description: '开启交互语义、内置 TxTouchSurface 液态触控与指针镜面高光。'
+  - name: disabled
+    type: 'boolean'
+    default: 'false'
+    description: '禁用交互并降低视觉权重。'
+  - name: tag
+    type: 'string'
+    default: "'button' / 'div'"
+    description: '自定义根标签；interactive=true 默认 button，否则默认 div。'
+  - name: glow
+    type: 'boolean'
+    default: 'true'
+    description: '是否启用指针追踪白色掠射高光与 1px 曲边折角高光（无点击波纹）。'
+  - name: glowColor
+    type: 'string'
+    default: '-'
+    description: '覆盖 tone 推导出的高光颜色。'
+  - name: ariaLabel
+    type: 'string'
+    default: '-'
+    description: '显式可访问名称，优先于 alt。'
+---
+::
+
+### 事件
+
+| 事件名 | 参数 | 说明 |
+|--------|------|------|
+| `click` | `(event: MouseEvent)` | 仅在 `interactive=true` 且非 `disabled` 时触发。 |
+
+### 插槽
+
+| 名称 | 参数 | 说明 |
+|------|------|------|
+| `icon` | - | 替换图标字形区域，优先级高于默认插槽与 `TxIcon`。 |
+| `default` | - | 替换默认 `TxIcon` 内容。 |
+| `label` | - | 替换 `label` 文本内容，跟随 `labelPlacement` 渲染在外部或表面内部。 |
+| `badge` | - | 替换默认 `TxBadge`，仍保持在表面框四角锚定。 |
+
+### CSS 变量
+
+| 变量名 | 默认值 | 说明 |
+|--------|--------|------|
+| `--tx-si-size` | `48px` | 图标表面框基准边长（`sm`: 36px，`lg`: 60px）。 |
+| `--tx-si-radius` | 按尺寸 25% 推导 | 表面 G2 圆角（`sm`: 9px，`md`: 12px，`lg`: 15px）。 |
+| `--tx-si-gap` | `6px` | 表面框与外置标签之间的间距。 |
+| `--tx-si-glow` | `var(--tx-color-white, #fff)` | 指针掠射高光与边缘折角高光颜色。 |
+| `--tx-si-mx` / `--tx-si-my` | `50%` | 指针相对表面框的百分比坐标，由组件按帧写入。 |
+| `--tx-si-badge-ox` / `--tx-si-badge-oy` | `0px` | 角标 X/Y 像素偏移量。 |
+
+## 概述
+
+- 内置 `TxTouchSurface` 包裹图标框架与四角角标，所有表面材质均默认享有磁吸倾角、速度拉伸与按压回弹，且无点击波纹干扰；传 `:touch="false"` 可关闭物理形变。
+- `glass` 采用纯 CSS G2 连续超椭圆曲线与 135° 对角高光倒角（不挂 SVG 滤镜，确保 `corner-shape: superellipse` 生效）；`refraction` 在 Chromium 下启用校准光学透镜，`blur` 与 `base` 透传 `TxBaseSurface`。
+- 开启 `prefers-reduced-motion: reduce` 时关闭物理形变与过渡；高对比度模式隐藏装饰高光并切换为实底边框。
+
+<TuffDocSourceLink />

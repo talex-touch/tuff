@@ -143,17 +143,7 @@ All three formatters ship English defaults: TuffEx carries no message catalog, s
 
 ## Overview
 
-- The stage machine is this component's semantics, not demo choreography: the host sets the pace through `play` and the exposed methods, and describes the edit through `rows[].change`.
-- Timers are cleared in `onBeforeUnmount`; `play="settled"` registers none at all.
-- **Reduced motion (`prefers-reduced-motion: reduce`) drops the tweens, never the state machine**: stages still advance, they simply stop animating. Freezing the machine would leave the reader looking at a table that never shows the edit.
-- Row tints are class-driven rather than inline, so a tinted row still gives hover feedback.
-- A collapsed appended row carries `aria-hidden` and `inert`, so it is neither announced nor in the tab order.
-- The appended row's inner grid and the `<colgroup>` are both derived from `columns` — one source of truth.
-
-## Technologies
-
-- Component source and types: `packages/tuffex/packages/components/src/diff-table/src/TxDiffTable.vue` and `types.ts`; `index.ts` writes `TxDiffTableInstance` by hand, since a generic component's expose surface is typed unwrapped.
-- **Provenance:** Adapted from Beautiful UI (https://www.beautifului.dev), © 2026 Shane Levine, MIT. Added rows keep their position in `rows`, and `modified` is a type this port adds.
-- **Known limitation:** Under high-contrast themes (`html[data-tx-contrast='high']`) the `--tx-bui-*` tokens keep their upstream values and do not join the high-contrast ramp.
+- The `play` stage machine is semantic: under reduced motion, tweens drop while stages continue advancing normally; `play="settled"` registers no timers.
+- Collapsed appended rows carry `aria-hidden` and `inert` so they stay out of screen readers and the tab order.
 
 <TuffDocSourceLink />

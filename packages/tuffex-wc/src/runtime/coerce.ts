@@ -209,6 +209,47 @@ export function coerceStringOrJson(raw: unknown): unknown {
 }
 
 /**
+ * Coerce boolean, numeric, or string unions (e.g. `TxSurfaceIcon` `badge: boolean | number | string`).
+ * Bare attributes (`""`) and `"true"` become `true`, `"false"` becomes `false`, numeric strings
+ * become numbers, and any other string stays as written.
+ */
+export function coerceBooleanOrStringOrNumber(raw: unknown): boolean | number | string | undefined {
+  if (raw === undefined || raw === null)
+    return undefined
+  if (typeof raw === 'boolean')
+    return raw
+  if (typeof raw === 'number')
+    return Number.isFinite(raw) ? raw : undefined
+  if (typeof raw === 'string') {
+    const lower = raw.trim().toLowerCase()
+    if (lower === '' || lower === 'true')
+      return true
+    if (lower === 'false')
+      return false
+    return coerceStringOrNumber(raw)
+  }
+  return String(raw)
+}
+
+/**
+ * Coerce numeric or JSON array/object values (e.g. `TxSurfaceIcon` `badgeOffset: number | [number, number]`).
+ */
+export function coerceNumberOrJson(raw: unknown): unknown {
+  if (raw === undefined || raw === null)
+    return undefined
+  if (typeof raw === 'number')
+    return Number.isFinite(raw) ? raw : undefined
+  if (typeof raw !== 'string')
+    return raw
+  const trimmed = raw.trim()
+  if (!trimmed)
+    return undefined
+  if ((trimmed.startsWith('[') && trimmed.endsWith(']')) || (trimmed.startsWith('{') && trimmed.endsWith('}')))
+    return coerceJson(trimmed)
+  return coerceNumber(trimmed)
+}
+
+/**
  * Coerce values that may be either a boolean flag or a JSON object/array
  * (e.g. `TxForm` `persist: boolean | FormPersistOptions`, `TxScroll` `pullDownRefresh: boolean | object`).
  */

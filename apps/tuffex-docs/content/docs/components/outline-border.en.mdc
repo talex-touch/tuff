@@ -81,18 +81,4 @@ code: |
 |------|-------|-------------|
 | `default` | - | Content wrapped by the outline and the clipping layer. |
 
-## Overview
-
-- The component has no intrinsic size; the slotted content sets the box. Numeric size props are treated as px.
-- `variant="border"` writes a real CSS border; ring variants use `box-shadow` and don't affect layout size.
-- `clipMode`: `overflow` clips through `border-radius`, `clipPath` writes a CSS `clip-path`, and `mask` writes an inline SVG mask (`circle`, `hexagon`, and `squircle` only).
-- Under `clipPath`, `rounded` and `squircle` both resolve to `inset(0 round var(--tx-outline-radius))`; the true squircle renders only with `mask`.
-- The outline follows only `border-radius` and `clipShape` affects only the content layer, so the outline doesn't trace `hexagon` / `squircle`; use a shaped `drop-shadow` filter when it must.
-- It is a visual wrapper only and adds no role, label, or image semantics; keep alt text, focus, and click targets on the slotted content.
-
-## Technologies
-
-- The outline paints on the root and clipping applies to the content layer `.tx-outline-border__content`; both share the radius through `--tx-outline-radius`.
-- Source: `packages/tuffex/packages/components/src/outline-border/`.
-
 <TuffDocSourceLink />

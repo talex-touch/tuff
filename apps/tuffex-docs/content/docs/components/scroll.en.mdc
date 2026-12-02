@@ -190,15 +190,7 @@ code: |
 
 ## Overview
 
-- The mode is chosen in order: `native` → `unified` (BetterScroll) → native on macOS Safari → native when `nativeAutoFallback` is on and macOS + Chromium ≥ 145 → otherwise BetterScroll.
-- Native mode maps `direction` to `overflow-x/y` and `scrollChaining=false` to `overscroll-behavior: contain`; BetterScroll mode maps it to `scrollX`, `scrollY`, and `freeScroll`.
-- Size and content changes are coalesced into one frame before `refresh()`; `refreshOnContentChange=false` turns off only the content-change refreshes, not the resize ones.
-- Native pull to refresh is a touch-threshold fallback at `scrollTop=0`.
-- On macOS, with both `wheel` and `bounce` on, `useTransition: false` is injected by default; set `useTransition` in `options` to override.
-
-## Technologies
-
-- BetterScroll mode lazy-loads `@better-scroll/core` and `@better-scroll/scroll-bar`; the wheel goes through the component's own bridge.
-- Source: `packages/tuffex/packages/components/src/scroll/`.
+- Mode precedence: explicit `native` → explicit `unified` (BetterScroll) → native on macOS Safari → native on macOS + Chromium ≥ 145 when `nativeAutoFallback` is enabled → BetterScroll.
+- Resize and content updates coalesce into a single frame before `refresh()`; `refreshOnContentChange=false` disables only content-driven refreshes while keeping resize refreshes.
 
 <TuffDocSourceLink />

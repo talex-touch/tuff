@@ -61,31 +61,34 @@ code: |
 ::
 
 ### 加载中
-`loading` 期间按钮禁用；纯图标按钮的加载指示叠在图标上。
+`loading` 期间按钮禁用；无前置图标的按钮以弹簧同步撑开宽度与加载槽，带前置图标或纯图标按钮在原位柔和交叉淡入加载指示，通过 `spinner-variant="spokes"` 可切换为径向射线样式。
 ::TuffDemoWrapper{demo="ButtonLoadingDemo" code-lang="vue"}
 ---
 code: |
   <script setup lang="ts">
   import { ref } from 'vue'
 
-  const loading = ref(false)
+  const saving = ref(false)
 
   async function submit() {
-    loading.value = true
+    saving.value = true
     try {
       await save()
     }
     finally {
-      loading.value = false
+      saving.value = false
     }
   }
   </script>
 
   <template>
-    <TxButton variant="primary" :loading="loading" @click="submit">
-      {{ loading ? '加载中' : '点击加载' }}
+    <TxButton variant="primary" spinner-variant="spokes" :loading="saving" @click="submit">
+      保存当前修改
     </TxButton>
-    <TxButton circle icon="i-carbon-edit" :loading="loading" @click="submit" />
+    <TxButton variant="primary" icon="i-carbon-save" spinner-variant="spokes" :loading="saving" @click="submit">
+      保存
+    </TxButton>
+    <TxButton circle icon="i-carbon-edit" spinner-variant="spokes" :loading="saving" aria-label="编辑" @click="submit" />
   </template>
 ---
 ::
@@ -303,6 +306,12 @@ rows:
       enums: [spinner, bar]
     default: "'spinner'"
     description: '加载样式；bar 仅在 block 时渲染为扫光层。'
+  - parameter: spinner-variant
+    type:
+      kind: enum
+      enums: [ring, spokes]
+    default: "'ring'"
+    description: '透传给内置 TxSpinner 的样式变体；仅在 loading-variant 为 spinner 时生效。'
   - parameter: progress
     type: number
     default: '-'
@@ -481,17 +490,9 @@ code: |
 
 ## 概述
 
-- `variant` 优先于 `type`；两者都未设置时为 `secondary`。
-- `disabled`、`loading` 以及未完成的 `progress`（`< 100` 且无 `status`）都会禁用原生 `<button>` 并阻止 `click`；`TxSplitButton` 加载时两侧都禁用。
-- 非块级、非圆形按钮在 `loading`、`progress` 或 `status` 切换时以 FLIP 过渡宽度，色彩仅在状态切换窗口（`.is-morphing`）内缓动；`block` 与 `circle` 并用时保持常规文案布局。
-- 纯图标的 `TxButton` 用 `aria-label` 等 attrs 命名；`TxIconButton` 把 `label` 写入 `aria-label`，布尔 `pressed` 写入 `aria-pressed`。
-- `TxCopyButton` 优先用 Clipboard API，不可用时回退到 `execCommand`；写入中忽略点击，颜色只在状态切换时过渡。
-- 减少动态效果时跳过 `vibrate` 的晃动，`TxButton` 状态与 `TxCopyButton` 各状态直接落到终态。
-
-## 技术实现
-
-- `--tx-button-height` 同时决定按钮高度与非块级圆形按钮的宽度。
-- 源码：`packages/tuffex/packages/components/src/button/`。
+- `variant` 优先于 `type`（默认 `secondary`）；`disabled`、`loading` 与未完成 `progress` 均禁用原生 `<button>` 并阻止 `click`，`loading` 保持清晰对比度且无突兀变暗。
+- 非块级、非圆形按钮在 `loading`、`progress` 或 `status` 切换时以统一弹簧同步驱动按钮宽度与加载槽展开/收拢；带前置 `icon` 或纯图标按钮在原位模糊缩放交叉淡入，色彩仅在 `.is-morphing` 窗口缓动。
+- 按压提供轻盈 `scale: 0.97` 反馈与 `:focus-visible` 焦点环；减少动态效果时跳过 `vibrate` 晃动、宽度/加载槽弹簧及模糊缩放过渡，直接落到终态。
 
 <TuffDocSourceLink label="View source" />
 

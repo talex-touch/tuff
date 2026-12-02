@@ -130,19 +130,4 @@ code: |
 |------|------|------|
 | `canvas` | `HTMLCanvasElement \| null` | 根 `<canvas>` 元素。 |
 
-## 概述
-
-- 画布为 `role="img"`，`aria-label` 随状态变化（如 "Clover bot, idle"）；传入 `ariaLabel` 可覆盖。
-- 其余属性与 DOM 事件直接透传到 `<canvas>`，`class`、`style`、`data-*` 照常可用。
-- 未知 `state` 回退到 `default`，未知 `type` 回退到 `clover`。
-- 全页共用一个 `requestAnimationFrame` 循环；实例离开视口或标签页隐藏时停止绘制。
-- 减少动态效果时不启动循环，只画当前状态的静止姿势；该偏好在渲染时读取，不实时监听。
-- 状态切换带过渡，每个 token 或工具调用都切换 `state` 也安全。
-
-## 技术实现
-
-- 设备像素比上限为 2；`plastic` 打光在某体型首次出现时于空闲时间烘焙，完成前以柔和外观顶替。
-- 绘制引擎逐字移植自上游 [Jakubantalik/Libraries · bot-avatars](https://github.com/Jakubantalik/Libraries/tree/main/packages/bot-avatars)（MIT © Jakub Antalik），Vue 壳对应上游 React 组件。
-- 源码：`packages/tuffex/packages/components/src/bot-avatar/`。
-
 <TuffDocSourceLink />

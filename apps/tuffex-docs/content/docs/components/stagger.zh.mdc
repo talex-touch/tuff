@@ -104,16 +104,4 @@ code: |
 | `--tx-stagger-delay-base` | `delayBase` | 基础延迟。 |
 | `--tx-stagger-easing` | `easing` | 缓动函数。 |
 
-## 概述
-
-- 渲染带 `tx-stagger` class 的 Vue `TransitionGroup`，根标签取自 `tag`，不添加语义 role。
-- 插槽子节点展开 Fragment（如 `v-for`）、去掉注释节点后按顺序编号；子节点原有的 inline style 保留。
-- 内置过渡用 opacity 与 `translateY(6px)`，每项延迟为 `delayBase + index × delayStep`。
-- `name` 与 `appear` 从首帧起传给 `TransitionGroup`，首次挂载的 appear 过渡照常运行。
-
-## 技术实现
-
-- 每个子节点经 `cloneVNode` 追加 `--tx-stagger-index`，时序属性以 CSS 变量写在根节点上。
-- 源码：`packages/tuffex/packages/components/src/stagger/`。
-
 <TuffDocSourceLink />

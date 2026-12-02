@@ -84,18 +84,4 @@ code: |
 | `blur()` | Blurs the native input. |
 | `inputRef` | Ref to the native input. |
 
-## Overview
-
-- Empty input normalizes to `null`.
-- Typed values clamp to `min` / `max` on blur, step results right away; `precision` rounds after clamping.
-- Unparseable text left at blur falls back to the current value, or `null` if there is none.
-- `controls=false` hides the step buttons and keeps the native numeric field.
-- `readonly` and `disabled` both block stepping; `disabled` also disables the field.
-- Inside a `TxFormItem` it takes the id, `aria-describedby`, `aria-invalid` and `required`, and draws a red edge while the item shows an error; the form's `disabled` applies too and blocks stepping.
-
-## Technologies
-
-- Attrs other than `class` / `style` go to the native input.
-- Source: `packages/tuffex/packages/components/src/number-input/`.
-
 <TuffDocSourceLink />

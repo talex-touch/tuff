@@ -47,9 +47,3 @@ code: |
 | Name | Scope | Description |
 |------|-------|-------------|
 | `detail` | `{ ratio: number, used: number, max: number }` | Appended after the text, for a percentage, a remaining count, or a "clear context" action. |
-
-## Overview
-
-- The ratio is `usedTokens / maxTokens`, clamped to 0–1, so an over-count never draws past a full ring.
-- `title` is always "text (percentage)", so the percentage shows on hover even with a custom `formatter`.
-- The root is `role="meter"` with `aria-valuemin` / `aria-valuemax` / `aria-valuenow` kept in sync; the SVG is `aria-hidden`.

@@ -265,17 +265,8 @@ The first argument is the lens's element or component instance, as a ref or a ge
 
 ## Overview
 
-- `engine` defaults to `classic`, so `TxBaseSurface`, `TxRadioGroup`, `TxSlider`, and other internal users are unaffected; unless noted, the bullets below describe `classic`.
-- The rendering path follows support: SVG displacement refraction with `backdrop-filter: url()`, else a `blur()` frosted backdrop, else a translucent background with a border. Safari, Firefox, SSR, and environments without `CSS.supports` skip refraction; the fallbacks keep size, radius, and readability but drop RGB refraction.
-- The displacement map is drawn as a bitmap at the measured aspect ratio, at most 256px on its long side, and stretched to fill; it is redrawn when the size or an optical prop changes. Without a 2D canvas, the map stays an SVG.
-- The generated SVG is decorative, non-interactive, and sits below the content layer; under high contrast it neither refracts nor blurs, and paints the opaque overlay background instead.
-- `lens` refracts through `backdrop-filter: url()` as well, so it refracts only in Chromium engines. Elsewhere it is frosted glass: a blur of `frost` or 12px, whichever is larger, under a tint of at least 0.22; shape, radius, shadows, and drag carry on.
-- `useLiquidDrag` takes over the pointer on press, and the drag follows the pointer even out of the lens or the window; under reduced motion the lens lifts without easing and neither stretches nor springs.
-
-## Technologies
-
-- Three `feDisplacementMap` passes shift the red, green, and blue channels separately and recombine them into a chromatic refraction.
-- `lens` treats the rim as a rise of convex glass with the cross-section `H(t) = (1 − (1 − t)⁴)^(1/4)` (`squircle`). Snell's law at the surface, the index `ior`, and the glass `thickness` give a displacement at every point, written into the red and green channels of the map and handed to `feDisplacementMap`; above 0 `dispersion` becomes three passes, with red and blue a little either side of green. The edge highlight is a second bitmap, and a `rimSaturation` above 1 adds one more `saturate` over that ring alone.
-- The refraction profile and the spring feel are numerically based on the Liquid Glass of glisse (https://glisse.kelvinzhang.com, MIT). Source: `packages/tuffex/packages/components/src/glass-surface/`.
+- SVG backdrop displacement refracts only in Chromium engines supporting `backdrop-filter: url()`; Safari, Firefox, and SSR gracefully degrade to frosted `blur()` (or translucent fill) while preserving size, radius, and legibility.
+- Under high-contrast mode, refraction and blur are disabled in favour of an opaque overlay fill.
+- `useLiquidDrag` tracks the pointer across `window` on press; under reduced motion the lens lifts instantly without easing or stretch.
 
 <TuffDocSourceLink />

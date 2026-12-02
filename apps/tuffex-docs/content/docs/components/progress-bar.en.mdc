@@ -157,21 +157,4 @@ code: |
 | `color` | `string` | Segment fill; falls back to the bar's fill color. |
 | `label` | `string` | Precedes the share in the hover tip (`Video · 25%`); without it the tip shows the share alone. |
 
-## Overview
-
-- The track is `role="progressbar"` (`aria-valuemin="0"`, `aria-valuemax="100"`); `aria-valuenow` is the clamped value and is omitted while `loading` or `indeterminate`.
-- Text resolves from `message`, then `format`, then the rounded percentage. It shows only with `message` or `showText`, and only `message` shows while `loading` or `indeterminate`.
-- `inside` keeps the text in the track only while the track is at least one `16px` line tall and as wide as the label, and colours it ink over the unfilled part and white over the fill; otherwise, including on the default `5px` track, it renders as `bottom`. Elsewhere a long label wraps to at most two lines: `detail` keeps one line within 60% of the row, and `outside` text takes at most half of it.
-- Inside a `TxTooltip` — its own `tooltip`, or a host's that wraps the bar directly — the bar keeps its full width instead of shrinking to its text.
-- When `success` or `error` has a `message` and `percentage` is `0`, the fill width resolves to `100%`.
-- Segments skip non-positive values: the overall fill uses `segmentsTotal`, and widths inside it normalize by the positive sum.
-- Width changes ease over 480ms; indeterminate animations touch only `transform` and `opacity`, and stop under reduced motion.
-
-## Technologies
-
-- The fill defaults to a faded-to-saturated `linear-gradient`, and the tip glow shows only strictly between 0% and 100%; a gradient `color` gets a white glow. The inside label's two copies are clipped at `--tx-progress-width` and ease on the fill's `480ms` curve, so the colour split stays on the fill's edge.
-- `indicatorEffect="sparkle"` mounts inside `.tx-progress-bar__body` aligned to the fill's rounded leading cap without being clipped by the track; the `hoverEffect="glow"` shadow still sits on the fill inside the `overflow: hidden` track.
-- Whether the text fits in the track is read from `height` during SSR and on the first frame: `px` compares directly, `rem` and `em` convert at `16px` per unit, and `%`, `calc()` and `var()` count as fitting. Once mounted, a `ResizeObserver` on the track and the label compares the track's real height with the label's line height and its width with the label's; the label stays mounted, hidden, while the text is below, so it can be measured again, and the observer disconnects on unmount.
-- Source: `packages/tuffex/packages/components/src/progress-bar/`.
-
 <TuffDocSourceLink />

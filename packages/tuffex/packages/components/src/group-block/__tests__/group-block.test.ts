@@ -237,5 +237,18 @@ describe('group-block components', () => {
     await loading.find('.tuff-switch').trigger('click')
     expect(loading.emitted('update:modelValue')).toBeUndefined()
     expect(loading.emitted('change')).toBeUndefined()
+
+    for (const variant of ['blur', 'glass', 'refraction'] as const) {
+      const styled = mount(TxBlockSwitch, {
+        props: {
+          modelValue: true,
+          title: `Variant ${variant}`,
+          description: 'Forward variant to inner switch',
+          variant,
+        },
+      })
+      expect(styled.find(`.tuff-switch.tuff-switch--liquid.tuff-switch--${variant}`).exists()).toBe(true)
+      expect(styled.find('.tuff-switch__capsule').exists()).toBe(true)
+    }
   })
 })

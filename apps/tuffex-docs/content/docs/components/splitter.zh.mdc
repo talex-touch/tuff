@@ -80,15 +80,7 @@ code: |
 
 ## 概述
 
-- 指针拖拽按根节点包围盒换算：水平用 `clientX / width`，垂直用 `clientY / height`。
-- 方向键（水平 ← / →，垂直 ↑ / ↓）每次调整 `0.02`，再执行 clamp 与 snap。
-- 分隔条是带 `aria-label="Resize"` 的 `role="separator"`，`aria-orientation` 与分割方向垂直；`aria-valuenow` / `aria-valuemin` / `aria-valuemax` 为 `0..100` 的整数百分比。
-- 禁用时分隔条 `tabindex="-1"`，忽略指针与键盘。
-- 调用方需保证 `min <= max`。组件不持久化比例，需要记住时自行保存 `v-model`。
-
-## 技术实现
-
-- 根节点写入 `--tx-splitter-ratio` 与 `--tx-splitter-bar-size`，网格列由这两个变量计算。
-- 源码：`packages/tuffex/packages/components/src/splitter/`。
+- 分隔手柄为 `role="separator"`，带垂直于分割方向的 `aria-orientation` 与 `0..100` 整数 `aria-valuenow/min/max`；方向键步进 `0.02` 后执行 clamp 与 snap。
+- 禁用时手柄置 `tabindex="-1"` 并忽略指针与键盘；调用方需保证 `min <= max`。
 
 <TuffDocSourceLink />

@@ -185,17 +185,4 @@ rows:
 ---
 ::
 
-## 概述
-
-- 页数由 `total` 与 `pageSize` 计算；`total` 省略或为 0 时使用 `totalPages`。
-- `currentPage` 越界时，组件以最近的合法页派发 `update:currentPage`。
-- 当前页按钮带 `aria-current="page"`；上一页、下一页与首末页按钮带可读的 `aria-label`，在边界页禁用。
-- 只有提供有效的 `pageSizes` 时才渲染条数选择器，其 combobox 经 `aria-labelledby` 指向可见标签；否则 DOM 不变。
-- 选择不同的条数时依次派发 `update:pageSize`、`pageSizeChange`，不改动当前页。
-- 按需样式插件会一并加载选择器样式；手动引入样式时还需 `select/style.css` 及其依赖。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/pagination/`。
-
 <TuffDocSourceLink />

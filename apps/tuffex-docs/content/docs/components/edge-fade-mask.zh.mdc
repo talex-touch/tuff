@@ -76,17 +76,4 @@ code: |
 | `viewport` | `HTMLElement \| null` | 滚动视口元素，宿主需要驱动或观察滚动时使用。 |
 | `refresh` | `() => void` | 立即重新测量两端的渐隐状态，用于 ResizeObserver 观察不到的内容变化。 |
 
-## 概述
-
-- 根节点按 `as` 渲染，内含一个视口；视口沿 `axis` 方向 `overflow: auto`，另一方向隐藏溢出（开启 `always` 时视口为 `overflow: hidden`）。
-- 禁用时，或在 `always` 为 `false` 且内容不可滚动或可滚动范围不超过 `threshold` 时，不输出 mask。
-- 滚动时按 `scrollTop` / `scrollLeft` 分别开关前后两端的渐隐。
-- `observeResize` 变化或组件卸载时断开 observer。
-- 组件只添加中性的滚动视口，语义地标与标题放在插槽内容里。
-
-## 技术实现
-
-- 视口的 `mask-image` 是一条 `linear-gradient`（纵向 `to bottom`，横向 `to right`），已到边界的一端不渐隐。
-- 源码：`packages/tuffex/packages/components/src/edge-fade-mask/`。
-
 <TuffDocSourceLink />

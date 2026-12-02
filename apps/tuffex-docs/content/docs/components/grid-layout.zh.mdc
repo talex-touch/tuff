@@ -86,15 +86,4 @@ code: |
 | `--tx-grid-op` | 指针状态 | 各项的光斑透明度。 |
 | `--tx-grid-x` / `--tx-grid-y` | 指针状态 | 指针相对各项的位置。 |
 
-## 概述
-
-- 列模板默认为 `repeat(auto-fit, minmax(minItemWidth, 1fr))`，视口 ≥ 1400px 时为 `repeat(maxColumns, 1fr)`。
-- 光斑只写入带 `.tx-grid-layout__item` 的后代，其他子节点不受影响。
-- 指针离开或关闭 `interactive` 时，`--tx-grid-op` 归零。
-
-## 技术实现
-
-- 指针移动后，下一帧统一读取各项位置，再为 `.tx-grid-layout__item` 写入光斑变量，由其 `::before` 的径向渐变读取。
-- 源码：`packages/tuffex/packages/components/src/grid-layout/`。
-
 <TuffDocSourceLink />

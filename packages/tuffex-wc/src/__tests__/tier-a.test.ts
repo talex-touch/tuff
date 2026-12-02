@@ -231,5 +231,61 @@ describe('tier A custom elements (18 components)', () => {
     expect((onChange.mock.calls[0]![0] as CustomEvent).detail).toBe(true)
     expect(sw.modelValue).toBe(true)
     expect(switchBtn?.getAttribute('aria-checked')).toBe('true')
+    expect(switchBtn?.classList.contains('tuff-switch--glass')).toBe(false)
+  })
+
+  it('wires 4-tier surface variants (blur, glass, refraction) on tx-switch', async () => {
+    const container = document.createElement('div')
+    container.innerHTML = `
+      <tx-switch class="sw-blur" variant="blur" label="Frosted"></tx-switch>
+      <tx-switch class="sw-glass" variant="glass" size="large" label="Crystal Glass"></tx-switch>
+      <tx-switch class="sw-refraction" variant="refraction" size="large" label="Liquid Refraction"></tx-switch>
+    `
+    document.body.appendChild(container)
+    await nextTick()
+
+    const blurBtn = container.querySelector('.sw-blur [role="switch"]') as HTMLElement | null
+    expect(blurBtn?.classList.contains('tuff-switch--blur')).toBe(true)
+    expect(container.querySelector('.sw-blur .tuff-switch__surface--blur')).not.toBeNull()
+    expect(container.querySelector('.sw-blur .tuff-switch__glass')).toBeNull()
+
+    const glassSw = container.querySelector('.sw-glass')!
+    const glassBtn = glassSw.querySelector('[role="switch"]') as HTMLElement | null
+    expect(glassBtn?.classList.contains('tuff-switch--glass')).toBe(true)
+    expect(glassBtn?.classList.contains('tuff-switch--large')).toBe(true)
+    expect(glassSw.querySelector('.tuff-switch__capsule')).not.toBeNull()
+    expect(glassSw.querySelector('.tuff-switch__surface--glass')).not.toBeNull()
+    expect(glassSw.querySelector('.tuff-switch__glass')).toBeNull()
+
+    const refSw = container.querySelector('.sw-refraction')!
+    const refBtn = refSw.querySelector('[role="switch"]') as HTMLElement | null
+    expect(refBtn?.classList.contains('tuff-switch--refraction')).toBe(true)
+    expect(refSw.querySelector('.tuff-switch__capsule')).not.toBeNull()
+    expect(refSw.querySelector('.tuff-switch__glass.tx-glass-surface--lens')).not.toBeNull()
+
+    refBtn!.click()
+    await nextTick()
+    expect(refSw.modelValue).toBe(true)
+    expect(refBtn?.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('forwards variant on tx-spinner and spinner-variant on tx-button', async () => {
+    const container = document.createElement('div')
+    container.innerHTML = `
+      <tx-spinner class="sp-ring" variant="ring" size="20" label="Ring"></tx-spinner>
+      <tx-spinner class="sp-spokes" variant="spokes" size="24" label="Spokes"></tx-spinner>
+      <tx-button class="btn-spokes" loading spinner-variant="spokes">Deploying</tx-button>
+    `
+    document.body.appendChild(container)
+    await nextTick()
+
+    expect(container.querySelector('.sp-ring .tx-spinner--ring')).not.toBeNull()
+    expect(container.querySelector('.sp-ring .tx-spinner-container')).not.toBeNull()
+
+    expect(container.querySelector('.sp-spokes .tx-spinner--spokes')).not.toBeNull()
+    expect(container.querySelectorAll('.sp-spokes .tx-spinner__spoke')).toHaveLength(8)
+
+    expect(container.querySelector('.btn-spokes .tx-spinner--spokes')).not.toBeNull()
+    expect(container.querySelectorAll('.btn-spokes .tx-spinner__spoke')).toHaveLength(8)
   })
 })

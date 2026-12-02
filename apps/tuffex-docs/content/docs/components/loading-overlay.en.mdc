@@ -81,17 +81,4 @@ code: |
 |------|------|-------------|
 | `default` | - | Content the local overlay covers; not rendered in fullscreen mode. |
 
-## Overview
-
-- Local mode wraps the default slot in a `position: relative` container and renders the absolute mask only while `loading`.
-- Fullscreen mode takes a fresh shared z-index each time it opens.
-- The mask has `role="status"` and `aria-live="polite"`, so screen readers announce `text`; no extra announcement is needed.
-- Fullscreen mode parks focus on the mask and traps Tab, then returns focus to the previous element on close.
-- The mask has no modal semantics (no `aria-modal`); use `TxModal` or a Dialog component when you need a modal.
-
-## Technologies
-
-- The mask adds blur and saturation through `backdrop-filter`.
-- Source: `packages/tuffex/packages/components/src/loading-overlay/`.
-
 <TuffDocSourceLink />

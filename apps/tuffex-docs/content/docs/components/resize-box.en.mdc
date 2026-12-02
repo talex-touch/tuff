@@ -85,17 +85,4 @@ code: |
 | `rootEl` | `HTMLElement \| null` | The current root element. |
 | `animating` | `boolean` | Whether a size transition lifecycle is active. |
 
-## Overview
-
-- Finite numbers become px; non-empty strings pass through, so `%`, `rem`, `calc()`, and `min()` work directly. `undefined`, `null`, non-finite numbers, and blank strings leave the axis unset.
-- CSS lengths are not validated: negative and invalid values go to the browser as-is, and if no transition runs, the safety timer still ends the lifecycle.
-- Only the root's own `width` / `height` transitions count; transition events from children or other properties are ignored.
-- With `disabled`, target changes snap without events; under reduced motion the transition shortens to `0.01ms` and the lifecycle still ends.
-- Changing only the slot content never starts a resize; there is no content measurement, `ResizeObserver`, or `v-model`.
-
-## Technologies
-
-- Size changes ride a CSS `transition` on the root; the lifecycle ends on `transitionend` or a duration-based safety timer.
-- Source: `packages/tuffex/packages/components/src/resize-box/`.
-
 <TuffDocSourceLink />

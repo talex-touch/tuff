@@ -83,6 +83,7 @@ A template is a full-page composition of existing components, shown in a shared 
 - [Settings](/en/template-settings): A settings center with sectioned navigation and rows that save as you go.
 - [Onboarding](/en/template-onboarding): A five-step first run through sign-in, a workspace, preferences, and permissions.
 - [Workbench](/en/template-workbench): A plugin workbench with a file tree, a code editor, a terminal, and a hot-reload preview.
+- [Dock Panel](/en/template-dock-panel): A project workspace where dragging a floating panel past the edge makes room and docks it into the right column.
 - [Account](/en/template-account): Profile, security, sessions and notifications, with confirmed removal.
 
 ### Content
@@ -422,8 +423,3 @@ Partly adapted from [Beautiful UI](https://www.beautifului.dev) (MIT).
 - [DataMosaic](/en/data-mosaic)
 - [DitherChart](/en/dither-chart)
 - [MotionMetric](/en/motion-metric)
-
-## Technologies
-
-- Exported slug set: `packages/tuffex/packages/components/src/components.ts`. This page must link every documented export; `apps/nexus/test/docs/tuffex-component-docs-coverage.test.ts` enforces it.
-- Demo registry: `apps/nexus/app/components/content/demo-registry.ts`; suite preview grid: `apps/nexus/app/components/docs/DocsComponentsGallery.vue` (`suite` is required).

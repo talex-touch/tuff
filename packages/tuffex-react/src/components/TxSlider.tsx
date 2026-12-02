@@ -1,7 +1,12 @@
-import type { ChangeEvent, HTMLAttributes } from 'react'
-import { forwardRef, useState } from 'react'
+import type { ChangeEvent, CSSProperties, HTMLAttributes } from 'react'
+import { hasWindow } from '@talex-touch/tuffex-core'
+import { forwardRef, useEffect, useState } from 'react'
 import { useControllableState } from '../hooks/useControllableState'
 import { cn } from '../utils/cn'
+import { TxGlassSurface } from './pro-fx/glass-surface'
+
+export type SliderThumbVariant = 'solid' | 'blur' | 'glass' | 'refraction'
+export type TxSliderThumbVariant = SliderThumbVariant
 
 export interface TxSliderProps extends Omit<HTMLAttributes<HTMLDivElement>, 'onChange' | 'defaultValue'> {
   value?: number
@@ -15,7 +20,8 @@ export interface TxSliderProps extends Omit<HTMLAttributes<HTMLDivElement>, 'onC
   showValue?: boolean
   formatValue?: (value: number) => string
   thumbSurface?: boolean
-  thumbVariant?: 'solid' | 'blur' | 'glass'
+  /** 4-tier thumb material aligned with `TxBaseSurface` (`'solid' | 'blur' | 'glass' | 'refraction'`). @default 'refraction' */
+  thumbVariant?: SliderThumbVariant
   showTooltip?: boolean
   tooltipTrigger?: 'drag' | 'hover' | 'always'
   tooltipFormatter?: (value: number) => string
@@ -37,7 +43,7 @@ export const TxSlider = forwardRef<HTMLDivElement, TxSliderProps>((
     showValue = false,
     formatValue,
     thumbSurface = true,
-    thumbVariant = 'blur',
+    thumbVariant = 'refraction',
     showTooltip = true,
     tooltipTrigger = 'drag',
     tooltipFormatter,
@@ -59,6 +65,7 @@ export const TxSlider = forwardRef<HTMLDivElement, TxSliderProps>((
 
   const [dragging, setDragging] = useState(false)
   const [hovering, setHovering] = useState(false)
+  const [focused, setFocused] = useState(false)
 
   const clamped = clamp(currentValue)
   const range = max - min
@@ -75,10 +82,34 @@ export const TxSlider = forwardRef<HTMLDivElement, TxSliderProps>((
         : dragging
   )
 
+  const useBlurThumb = thumbSurface && thumbVariant === 'blur'
+  const useCssGlassThumb = thumbSurface && thumbVariant === 'glass'
+  const useRefractionThumb = thumbSurface && thumbVariant === 'refraction'
+  const surfaceActive = thumbSurface && thumbVariant !== 'solid' && !disabled && dragging
+  const glassActive = surfaceActive && useRefractionThumb
+
+  useEffect(() => {
+    if (!dragging || !hasWindow())
+      return
+    const finish = () => setDragging(false)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+    return () => {
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+    }
+  }, [dragging])
+
   const handleInput = (event: ChangeEvent<HTMLInputElement>) => {
     const next = clamp(Number(event.target.value))
     setCurrentValue(next)
   }
+
+  const bodyStyle = ({
+    '--tx-glass-lift': surfaceActive ? '1' : hovering && !disabled ? '0.28' : '0',
+    'scale': surfaceActive ? '1.22' : hovering && !disabled ? '1.05' : '1',
+    'transition': 'scale 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+  }) as CSSProperties
 
   return (
     <div
@@ -89,11 +120,13 @@ export const TxSlider = forwardRef<HTMLDivElement, TxSliderProps>((
           'is-disabled': disabled,
           'is-hovering': hovering && !disabled,
           'is-dragging': dragging,
+          'is-focused': focused && !dragging,
           'has-surface': thumbSurface,
           [`is-thumb-${thumbVariant}`]: thumbSurface,
         },
         className,
       )}
+      data-thumb-variant={thumbSurface ? thumbVariant : undefined}
       {...rest}
     >
       <div
@@ -107,10 +140,47 @@ export const TxSlider = forwardRef<HTMLDivElement, TxSliderProps>((
 
         {thumbSurface && (
           <div
-            className="tx-slider__surface"
+            className={cn('tx-slider__surface', {
+              'is-surface-active': surfaceActive,
+              'is-glass-active': glassActive,
+              'is-hovered': hovering && !disabled,
+              'is-pressed': dragging,
+              'is-dragging': dragging,
+            })}
             aria-hidden="true"
             style={{ left: `${percent}%` }}
-          />
+          >
+            <div className="tx-slider__body" style={bodyStyle}>
+              <span className={cn('tx-slider__capsule', { 'is-hidden': surfaceActive })} />
+              {useBlurThumb && (
+                <span className={cn('tx-slider__blur', { 'is-active': surfaceActive })} aria-hidden="true" />
+              )}
+              {useCssGlassThumb && (
+                <span className={cn('tx-slider__css-glass', { 'is-active': surfaceActive })} aria-hidden="true" />
+              )}
+              {useRefractionThumb && (
+                <TxGlassSurface
+                  className={cn('tx-slider__glass', { 'is-active': surfaceActive })}
+                  engine="lens"
+                  width={36}
+                  height={28}
+                  borderRadius={14}
+                  bezel={5.5}
+                  thickness={14}
+                  ior={1.52}
+                  refraction={1.35}
+                  zoom={1.1}
+                  dispersion={0.025}
+                  rimLight={0.45}
+                  rimSaturation={1.15}
+                  saturation={1.08}
+                  frost={0}
+                  backgroundOpacity={0}
+                  aria-hidden="true"
+                />
+              )}
+            </div>
+          </div>
         )}
 
         {shouldShowTooltip && (
@@ -118,7 +188,7 @@ export const TxSlider = forwardRef<HTMLDivElement, TxSliderProps>((
             className="tx-slider__tooltip"
             style={{
               left: `${percent}%`,
-              top: tooltipPlacement === 'bottom' ? '32px' : '-32px',
+              top: tooltipPlacement === 'bottom' ? '36px' : '-36px',
             }}
           >
             {tooltipText}
@@ -149,7 +219,11 @@ export const TxSlider = forwardRef<HTMLDivElement, TxSliderProps>((
               onChangeCommit?.(clamped)
             }
           }}
-          onBlur={() => setDragging(false)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => {
+            setFocused(false)
+            setDragging(false)
+          }}
           onChange={handleInput}
         />
       </div>

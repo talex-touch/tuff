@@ -123,14 +123,4 @@ code: |
 ---
 :::
 
-## Overview
-
-- A message with empty `content` is not rendered unless it has `parts` or its `status` is `pending` or `streaming`.
-- Such an empty message without `parts` shows a typing indicator.
-- `TxAiConversation` is an `aria-live="polite"` region: appended messages are announced without stealing focus.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/ai-elements/`.
-
 <TuffDocSourceLink />

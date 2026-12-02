@@ -168,21 +168,6 @@ const diffs = [
 | `del` | `number` | Removed lines, shown as `−N` with a U+2212 minus; hidden when zero. |
 | `lines` | `ToolChipDiffLine[]` | Optional hunk lines displayed in a floating diff preview popover on hover or click. |
 
-## Overview
-
-- Expansion is keyed by `row.id`, so two rows with the same label stay independent.
-- `open` and `expandedRows` follow the prop when one is passed and are self-held otherwise; events fire either way.
-- On hover the tool glyph fades out and the chevron in; expanded rows, and touch devices (`hover: none`), always show the chevron.
-- Every number uses `tabular-nums`, so widths hold steady while a run streams.
-- The component never plays itself: the host appends to `rows` as data arrives, and each row brings its own entrance.
-- `TxToolChips` renders `TxDiffChips` inside, passing `diffs`, `moreCount`, and `moreLabelFormatter` through and forwarding `select` and `more` as `diffClick` and `more`.
-
-## Technologies
-
-- Override the chip's text color with `--tx-bui-tool-chips-chip-color`.
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT).
-- Source: `packages/tuffex/packages/components/src/tool-chips/`.
-
 <TuffDocSourceLink />
 
 ## Related components

@@ -4,7 +4,7 @@ export {
   ALL_TUFFEX_ELEMENT_BUNDLES,
   BASE_A_BUNDLES,
   BASE_B_BUNDLES,
-  // Individual defineTx* helpers (Basics: 123 tags / 100 modules)
+  // Individual defineTx* helpers (Basics: 125 tags / 102 modules)
   defineTxAlert,
   defineTxAside,
   defineTxAvatar,
@@ -112,6 +112,8 @@ export {
   defineTxSteps,
   defineTxStepsForm,
   defineTxStreamText,
+  defineTxSurfaceIcon,
+  defineTxSurfaceMenu,
   defineTxSwitch,
   defineTxTabBar,
   defineTxTabItem,
@@ -135,7 +137,7 @@ export {
   TIER_C_BUNDLES,
   // Tier A (18)
   TxAlertElement,
-  // Base Pack A (46 tags)
+  // Base Pack A (47 tags)
   TxAsideElement,
   TxAvatarElement,
   TxBadgeElement,
@@ -148,7 +150,7 @@ export {
   TxButtonElement,
   TxCardElement,
   TxCardItemElement,
-  // Base Pack B (41 tags)
+  // Base Pack B (42 tags)
   TxCascaderElement,
   TxCellLinkElement,
   // Tier B (16 tags)
@@ -245,6 +247,8 @@ export {
   TxStepsElement,
   TxStepsFormElement,
   TxStreamTextElement,
+  TxSurfaceIconElement,
+  TxSurfaceMenuElement,
   TxSwitchElement,
   TxTabBarElement,
   TxTabItemElement,
@@ -761,6 +765,10 @@ export type {
   TxStepsWcProps,
   TxStepWcProps,
   TxStreamTextWcProps,
+  TxSurfaceIconWcProps,
+  TxSurfaceMenuEntryWc,
+  TxSurfaceMenuItemWc,
+  TxSurfaceMenuWcProps,
   TxSwitchWcProps,
   TxTabBarWcProps,
   TxTabItemWcProps,

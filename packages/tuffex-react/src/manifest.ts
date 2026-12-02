@@ -19,11 +19,11 @@ export interface ReactComponentManifestEntry {
 }
 
 /**
- * Complete 200-module manifest (99/99 Basics Suite + 64/64 Pro Suite + 37/37 AI Suite)
+ * Complete 202-module manifest (101/101 Basics Suite + 64/64 Pro Suite + 37/37 AI Suite)
  * for `@talex-touch/tuffex-react`. Matches `tuffex-core/compat`, `tuffex-wc`, and `apps/tuffex-docs`.
  */
 export const REACT_COMPONENTS_MANIFEST: Readonly<Record<string, ReactComponentManifestEntry>> = {
-  // Tier A (18)
+  // Tier A (19)
   'button': {
     id: 'button',
     exports: ['TxButton'],
@@ -150,8 +150,15 @@ export const REACT_COMPONENTS_MANIFEST: Readonly<Record<string, ReactComponentMa
     tier: 'A',
     sampleTsx: `<TxStatCard value={12840} label="Active users" insight={{ from: 10200, to: 12840 }} />`,
   },
+  'surface-icon': {
+    id: 'surface-icon',
+    exports: ['TxSurfaceIcon'],
+    status: 'ready',
+    tier: 'A',
+    sampleTsx: `<TxSurfaceIcon name="star" surface="glass" badge={3} label="Featured" />`,
+  },
 
-  // Tier B (12)
+  // Tier B (13)
   'input': {
     id: 'input',
     exports: ['TxInput'],
@@ -235,6 +242,13 @@ export const REACT_COMPONENTS_MANIFEST: Readonly<Record<string, ReactComponentMa
     status: 'ready',
     tier: 'B',
     sampleTsx: `<TxSelect defaultValue="react" placeholder="Choose framework"><TxSelectItem value="vue" label="Vue" /><TxSelectItem value="react" label="React" /></TxSelect>`,
+  },
+  'surface-menu': {
+    id: 'surface-menu',
+    exports: ['TxSurfaceMenu'],
+    status: 'ready',
+    tier: 'B',
+    sampleTsx: `<TxSurfaceMenu items={[{ id: 'edit', label: 'Edit', shortcut: '⌘E' }, 'separator', { id: 'delete', label: 'Delete', destructive: true }]} />`,
   },
 
   // Tier C (2)

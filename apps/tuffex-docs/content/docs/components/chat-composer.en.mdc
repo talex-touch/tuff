@@ -160,17 +160,8 @@ code: |
 
 ## Overview
 
-- Sending needs non-empty trimmed text, or attachments with `allowEmptySend`. `disabled` and `submitting` both block it.
-- Attachment actions (button, paste, file drop) are blocked by `disabled`, and by `submitting` unless `allowAttachmentWhileSubmitting` is set.
-- With `sendOnMetaEnter`, Meta/Ctrl+Enter sends; without it, Enter sends and Shift+Enter inserts a newline.
-- The textarea grows from `minRows` lines and scrolls at `maxRows` (`field-sizing: content`); browsers without it stay at `minRows`.
-- The root is the shell, where fallthrough classes and attributes land; the input card is `.tx-chat-composer__card`. Adding or removing a tray never recreates the textarea, so focus and IME state survive.
-- The tray renders only with the `tray` slot. Focus inside the leaving tray moves to the textarea; under reduced motion or without the Web Animations API, the swap lands at once.
-
-## Technologies
-
-- On a swap the old tray fades out through a CSS transition; the card slide and shell height are a Web Animations FLIP: 70ms delay, 450ms, `cubic-bezier(0.65, 0.16, 0.1, 0.88)`.
-- Motion reference: [@flohoeller's Chatbox component clip](https://x.com/flohoeller/status/2102660458658582913).
-- Source: `packages/tuffex/packages/components/src/chat/src/TxChatComposer.vue`.
+- Sending requires non-empty trimmed text (or attachments with `allowEmptySend`) and is blocked by `disabled` or `submitting`; attachments follow the same block unless `allowAttachmentWhileSubmitting` is set.
+- With `sendOnMetaEnter`, Meta/Ctrl+Enter sends; otherwise Enter sends and Shift+Enter inserts a newline.
+- Toggling the `#tray` slot preserves the textarea instance, focus, and IME state; focus inside a leaving tray returns to the textarea.
 
 <TuffDocSourceLink />

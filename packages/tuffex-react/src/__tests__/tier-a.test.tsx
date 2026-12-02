@@ -60,6 +60,21 @@ describe('tier A components (18 modules)', () => {
       btn.click()
     })
     expect(onClick).toHaveBeenCalledTimes(1)
+
+    // spinnerVariant="spokes" forwards to both inline and icon-only overlay TxSpinner
+    const spokesBtn = mount(
+      <TxButton variant="primary" loading spinnerVariant="spokes">
+        Saving
+      </TxButton>,
+    )
+    expect(spokesBtn.container.querySelector('.tx-spinner--spokes')).toBeTruthy()
+    expect(spokesBtn.container.querySelectorAll('.tx-spinner__spoke')).toHaveLength(8)
+
+    const spokesIconBtn = mount(
+      <TxButton circle icon="i-carbon-save" loading spinnerVariant="spokes" aria-label="Save" />,
+    )
+    expect(spokesIconBtn.container.querySelector('.tx-button__spinner.is-overlay.tx-spinner--spokes')).toBeTruthy()
+    expect(spokesIconBtn.container.querySelectorAll('.tx-spinner__spoke')).toHaveLength(8)
   })
 
   it('txBadge renders variants, numeric values, dot mode, and open toggle', () => {
@@ -100,11 +115,27 @@ describe('tier A components (18 modules)', () => {
     expect(container.querySelector('.tx-avatar__status--online')).toBeTruthy()
   })
 
-  it('txSpinner renders status ARIA attributes and fallback SVG mode', () => {
+  it('txSpinner renders ring default, spokes variant (8 radial capsules), and fallback SVG mode', () => {
+    const ringTree = mount(<TxSpinner size={20} label="Loading ring" />)
+    const ringEl = ringTree.container.querySelector('.tx-spinner')!
+    expect(ringEl.className).toContain('tx-spinner--ring')
+    expect(ringEl.getAttribute('data-variant')).toBe('ring')
+    expect(ringTree.container.querySelector('.tx-spinner-container')).toBeTruthy()
+
+    const spokesTree = mount(<TxSpinner size={24} variant="spokes" label="Syncing" />)
+    const spokesEl = spokesTree.container.querySelector('.tx-spinner')!
+    expect(spokesEl.className).toContain('tx-spinner--spokes')
+    expect(spokesEl.getAttribute('data-variant')).toBe('spokes')
+    const spokes = spokesTree.container.querySelectorAll('svg.tx-spinner__spokes rect.tx-spinner__spoke')
+    expect(spokes).toHaveLength(8)
+    expect(spokes[0]?.getAttribute('transform')).toBe('rotate(0 12 12)')
+    expect(spokes[7]?.getAttribute('transform')).toBe('rotate(315 12 12)')
+
     const tree = mount(<TxSpinner size={24} label="Fetching" fallback />)
     const spinner = tree.container.querySelector('.tx-spinner')!
     expect(spinner.getAttribute('role')).toBe('status')
     expect(spinner.getAttribute('aria-label')).toBe('Fetching')
+    expect(spinner.className).toContain('is-fallback')
     expect(tree.container.querySelector('svg.tx-spinner__svg')).toBeTruthy()
 
     tree.rerender(<TxSpinner visible={false} />)
@@ -195,12 +226,75 @@ describe('tier A components (18 modules)', () => {
     const { container } = mount(<TxSwitch defaultChecked={false} label="Dark mode" onChange={onChange} />)
     const sw = container.querySelector<HTMLButtonElement>('[role="switch"]')!
     expect(sw.getAttribute('aria-checked')).toBe('false')
+    expect(sw.className).not.toContain('tuff-switch--glass')
+    expect(container.querySelector('.tuff-switch__capsule')).toBeNull()
 
     act(() => {
       sw.click()
     })
     expect(sw.getAttribute('aria-checked')).toBe('true')
     expect(onChange).toHaveBeenCalledWith(true)
+  })
+
+  it('txSwitch supports 4-tier surface variants (default, blur, glass, refraction) with press swell and drag-to-toggle', () => {
+    const pointerEvt = (type: string, clientX: number, clientY = 14) => {
+      const evt = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button: 0, buttons: type === 'pointerup' ? 0 : 1 })
+      Object.defineProperties(evt, {
+        pointerId: { value: 1 },
+        pointerType: { value: 'mouse' },
+        isPrimary: { value: true },
+      })
+      return evt
+    }
+
+    // Blur tier: liquid frosted surface without SVG lens
+    const blurTree = mount(<TxSwitch defaultChecked={false} variant="blur" label="Frosted" />)
+    const blurSw = blurTree.container.querySelector<HTMLButtonElement>('[role="switch"]')!
+    expect(blurSw.className).toContain('tuff-switch--liquid')
+    expect(blurSw.className).toContain('tuff-switch--blur')
+    expect(blurSw.getAttribute('data-variant')).toBe('blur')
+    expect(blurTree.container.querySelector('.tuff-switch__surface--blur')).toBeTruthy()
+    expect(blurTree.container.querySelector('.tx-glass-surface--lens')).toBeNull()
+
+    // Glass tier: lightweight CSS crystal glass without SVG lens
+    const glassTree = mount(<TxSwitch defaultChecked={false} variant="glass" label="Crystal Glass" />)
+    const glassSw = glassTree.container.querySelector<HTMLButtonElement>('[role="switch"]')!
+    expect(glassSw.className).toContain('tuff-switch--liquid')
+    expect(glassSw.className).toContain('tuff-switch--glass')
+    expect(glassSw.getAttribute('data-variant')).toBe('glass')
+    expect(glassTree.container.querySelector('.tuff-switch__surface--glass')).toBeTruthy()
+    expect(glassTree.container.querySelector('.tx-glass-surface--lens')).toBeNull()
+
+    // Refraction tier: optical SVG lens + press swell + drag-to-toggle
+    const onChange = vi.fn()
+    const { container } = mount(<TxSwitch defaultChecked={false} variant="refraction" label="Optical Refraction" onChange={onChange} />)
+    const sw = container.querySelector<HTMLButtonElement>('[role="switch"]')!
+    expect(sw.className).toContain('tuff-switch--liquid')
+    expect(sw.className).toContain('tuff-switch--refraction')
+    expect(sw.getAttribute('data-variant')).toBe('refraction')
+    expect(container.querySelector('.tuff-switch__capsule')).toBeTruthy()
+    expect(container.querySelector('.tuff-switch__glass.tx-glass-surface--lens')).toBeTruthy()
+
+    // Press-and-hold activates refraction lens
+    act(() => {
+      sw.dispatchEvent(pointerEvt('pointerdown', 10))
+    })
+    expect(container.querySelector('.tuff-switch__capsule')?.className).toContain('is-hidden')
+    expect(container.querySelector('.tuff-switch__glass')?.className).toContain('is-active')
+
+    // Drag across midpoint and release commits once; trailing synthetic click is suppressed
+    act(() => {
+      window.dispatchEvent(pointerEvt('pointermove', 36))
+    })
+    expect(sw.className).toContain('is-dragging')
+    act(() => {
+      window.dispatchEvent(pointerEvt('pointerup', 36))
+      sw.click()
+    })
+    expect(sw.getAttribute('aria-checked')).toBe('true')
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith(true)
+    expect(container.querySelector('.tuff-switch__capsule')?.className).not.toContain('is-hidden')
   })
 
   it('txStatusBadge, TxStatusHint, TxDotIndicator, TxEmpty, and TxStatCard render accurately', () => {

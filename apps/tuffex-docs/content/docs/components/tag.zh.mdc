@@ -137,15 +137,4 @@ code: |
 |------|------|------|
 | `default` | - | 替换 `label` 文本，保留图标与关闭按钮。 |
 
-## 概述
-
-- 未绑定 `@click` 时根节点是不带角色的静态元数据；绑定后为可聚焦的 `role="button"`，禁用时带 `aria-disabled`。
-- 关闭按钮是原生 `button type="button"`，`aria-label` 取自 `closeAriaLabel`。
-- 关闭点击不冒泡，`close` 不会同时触发 `click`。
-- `disabled` 降低透明度、禁用关闭按钮，并阻断 `click` 与 `close`。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/tag/`。
-
 <TuffDocSourceLink />

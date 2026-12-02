@@ -373,17 +373,8 @@ code: |
 
 ## Overview
 
-- When `options` is set it renders the list, and `TuffSelectItem` registers only without it. A missing `label` falls back to the slot text, then the raw value.
-- In non-editable mode, clicking the trigger toggles the panel; with `editable` or `remote`, focus opens it.
-- A single select closes after an enabled option is picked; a multiple select stays open.
-- `searchable` filters locally only when not editable; `remote` turns local filtering off and emits `search` only while the panel is open.
-- A value passed before its options mount gets its label once they register; finite numeric strings and numbers match by numeric value.
-- The trigger is a `combobox` (`aria-haspopup="listbox"`, `aria-expanded`), the list a `listbox` (`aria-multiselectable` with `multiple`), and each option an `option` with `aria-selected`. `id` and accessible names land on the actual combobox; `class` and `style` stay on the root.
-- Inside a `TxFormItem`, a single select's input takes the id and the label's `for`; a multiple select's trigger takes the id and points at the label with `aria-labelledby`. While the item shows an error, `status` is `error`; the form's `disabled` applies too.
-
-## Technologies
-
-- The panel renders through Popover; `TuffSelectItem` registers its value and label with the parent through injection.
-- Source: `packages/tuffex/packages/components/src/select/`; exports `TuffSelect` and `TuffSelectItem` (aliases `TxSelect`, `TxSelectItem`) and the public types.
+- `options` takes precedence over `TuffSelectItem` children; single select closes on pick while `multiple` stays open, and `editable`/`remote` open on focus (`remote` disables local filtering and emits `search` only while open).
+- Combobox semantics (`role="combobox"` + `role="listbox"` + `role="option"`) land on the actual interactive trigger (`class`/`style` stay on root); `TxFormItem` wires `id`, label association, error status, and `disabled` automatically.
+- Values supplied before options mount resolve once registered, matching finite numeric strings and numbers by numeric value.
 
 <TuffDocSourceLink />

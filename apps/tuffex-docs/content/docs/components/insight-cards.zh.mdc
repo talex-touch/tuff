@@ -125,18 +125,4 @@ code: |
 |------|------|------|
 | `detail` | — | 替换等宽的副行；未插入时渲染 `detail` 属性。 |
 
-## 概述
-
-- 不传 `activeIndex` 时组件自己翻页；传入后完全由宿主控制。
-- 翻页是硬切，没有过渡，也没有自动播放；需要过渡时把默认插槽的内容包进自己的 `<Transition>`。
-- `loop` 关闭时端点按钮带原生 `disabled`；`pages` 为空时只渲染头部，两个按钮都禁用。
-- 没有 `suggestion` 的页不渲染追问 pill。
-- `TxInsightMetric` 的色调缺省由符号推导：正为绿，负为红，零为中性。
-- 大数与页数使用 `tabular-nums`，翻页时数字宽度不跳。
-
-## 技术实现
-
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）。
-- 源码：`packages/tuffex/packages/components/src/insight-cards/`。
-
 <TuffDocSourceLink />

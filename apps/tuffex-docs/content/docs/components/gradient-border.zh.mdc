@@ -91,18 +91,4 @@ code: |
 | `--tx-gradient-angle` | 内部动画 | 渐变使用的注册角度属性。 |
 | `--tx-gradient-border-color-1` … `-4` | — | 渐变的四个色标，默认依次为 `#0894ff`、`#c959dd`、`#ff2e54`、`#ff9004`。 |
 
-## 概述
-
-- 根元素由 `as` 决定，插槽外包一层 `.tx-gradient-border__inner`。
-- 渐变环在独立的 `aria-hidden` 层上，`pointer-events: none`；交互由插槽内容负责。
-- 渐变环跟随 `borderRadius`，光晕不被裁剪，向包装器边缘内外扩散。
-- `.tx-gradient-border__inner` 以同样的圆角 `overflow: hidden`，超出的子元素焦点环或阴影会被裁掉。
-- 减少动态效果时停止旋转，边框停在静态的渐变角度。
-- 旋转环的渐变每帧重绘，模糊滤镜覆盖整个包装器，同屏多个实例的成本会叠加。
-
-## 技术实现
-
-- 渐变环由 `mask` 从实心盒中抠出，模糊放在它的父层上，因为同一元素上 `filter` 先于 `mask` 执行；旋转由注册的 `--tx-gradient-angle` 驱动。
-- 源码：`packages/tuffex/packages/components/src/gradient-border/`。
-
 <TuffDocSourceLink />

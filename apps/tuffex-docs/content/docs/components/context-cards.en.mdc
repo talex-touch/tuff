@@ -115,17 +115,4 @@ code: |
 | `ContextChunkSource` | `{ name, badge?, tone?, href? }`; `tone` reuses `IconChipTone`. |
 | `ContextChunkOpenPayload` | `{ chunk, source }`. |
 
-## Overview
-
-- A source with an `href` renders as an `<a>` that keeps it; a click calls `preventDefault()` and emits `open`, matching `TxSources`. Without an `href` it is a static `<span>` with no hover feedback.
-- Chunks appended after mount skip the stagger, so they never wait on their index.
-- Under reduced motion the delays drop to zero and source chips show at once.
-- Entrances play only when an element is created; replaying means remounting (a new `key`).
-
-## Technologies
-
-- The child exports only as `TxContextChunk`, with no unprefixed alias: `ContextChunk` is the data type's name.
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT).
-- Source: `packages/tuffex/packages/components/src/context-cards/`.
-
 <TuffDocSourceLink />

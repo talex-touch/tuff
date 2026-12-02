@@ -149,18 +149,6 @@ code: |
 |------|------|------|
 | `default` | - | 列内容。 |
 
-## 概述
-
-- 断点值向上沿用：当前断点未设置时取更小断点的值；都未设置时，`TxCol` 用 `span`，`TxRow` 用 `0`。
-- `TxRow` 把当前 gutter 写入 `--tx-row-gutter`，每列取一半作为左右内边距，行用负外边距抵消首尾两侧。
-- `span` 与 `offset` 收敛到 0–24。
-
-## 技术实现
-
-- 断点按 `window.innerWidth` 计算并随 `resize` 更新，与容器自身宽度无关。
-- 行宽为 `calc(100% + var(--tx-row-gutter))`，配合负外边距让首尾列与容器内边距对齐。
-- 源码：`packages/tuffex/packages/components/src/container/`。
-
 <TuffDocSourceLink />
 
 ## 自定义

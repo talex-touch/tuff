@@ -322,19 +322,8 @@ rows:
 
 ## Overview
 
-- The root is `role="dialog"` with `aria-modal="true"`; with a header it uses `aria-labelledby`, otherwise `title` becomes the `aria-label`.
-- Opening focuses the drawer and Tab cycles inside it; closing or unmounting returns focus to the previously focused element without scrolling the page.
-- Tab stops only at controls that show and are in the tab order: it passes by hidden ones, ones under `inert` and ones with `tabindex="-1"`, and stops at an editable region (`contenteditable`) too.
-- The close button, the mask, and Escape ask `beforeClose`, then emit `update:visible(false)` and `close`; `closeOnClickMask` and `closeOnPressEscape` turn off the last two.
-- Escape with focus inside a `TxForm`, including its fields, a field's `?`, and buttons in the form, does not close the drawer. A plain input outside any `TxForm` closes it as usual. An open popover or menu inside the drawer closes first, and the drawer stays open.
-- Only the topmost modal dialog handles Tab and Escape, and keys another control already handled are ignored, so a confirmation on top owns them.
-- When closed, the root stays in the DOM with `inert` and `aria-hidden`.
-- The panel background is a card-preset `TxBaseSurface` (`fake`) under the header, body and footer: `pure` by default, a solid fill of `--tx-drawer-panel-background`. Under `blur`, `acrylic`, `glass` or `refraction`, a sliding panel's filter samples where the panel was a frame earlier, so the material takes its motion fallback during the slide and recovers once it ends.
-- Under high contrast the mask only dims the page without frosting it, and the panel's material turns solid on its own.
-
-## Technologies
-
-- The header and footer dividers are `TxDivider`; don't hard-code borders for them.
-- Source: `packages/tuffex/packages/components/src/drawer/`.
+- `role="dialog"` `aria-modal="true"` that traps Tab focus while topmost and restores focus on close/unmount without scrolling; when closed, the root stays mounted with `inert` and `aria-hidden`.
+- Close button, mask, and Escape consult `beforeClose` before emitting `update:visible(false)` and `close`; Escape is ignored while focus is inside a `TxForm` or when an inner popover/menu handles it first.
+- Only the topmost modal handles Tab and Escape, so stacked confirmations take precedence; under high contrast, translucent surfaces fall back to solid fills.
 
 <TuffDocSourceLink />

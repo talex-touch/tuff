@@ -69,19 +69,4 @@ code: |
 | `--tx-mode-chip-fill` | 底色。 |
 | `--tx-mode-chip-fill-hover` | 悬停时的底色。 |
 
-## 概述
-
-- 渲染为原生 `<button type="button">`；`label` 是可访问名称，图标不参与命名。`click` 等原生事件与其余属性透传到根元素。
-- `label`、`icon`、`tone` 任一变化都会变身：图标缩放互换，50ms 后文字模糊交叉，宽度跟随新文字；中途再变会重新计时。
-- 颜色过渡只存在于变身期间（`.is-morphing`）；悬停立即换色，`muted` 变为主墨色，其余色调加深底色。
-- 各色调文字在四套主题的静止与悬停态下对比度均不低于 4.5:1。
-- 减少动态效果时直接落到终态；没有 Web Animations API 时宽度直接跳到新值。
-- 禁用时半透明，光标为 `not-allowed`，没有悬停变化。
-
-## 技术实现
-
-- 文字动效复用 `TxTextTransformer` 的 fade 模式，因此文字只来自 `label`，不提供插槽。
-- 动效参考：[@flohoeller 的 Chatbox 组件视频](https://x.com/flohoeller/status/2102660458658582913)。
-- 源码：`packages/tuffex/packages/components/src/mode-chip/`。
-
 <TuffDocSourceLink />

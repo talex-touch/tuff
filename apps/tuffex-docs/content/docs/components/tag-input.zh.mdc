@@ -101,16 +101,4 @@ code: |
 | `focus` | `(event: FocusEvent)` | 透传输入框的 focus。 |
 | `blur` | `(event: FocusEvent)` | 透传输入框的 blur。 |
 
-## 概述
-
-- 输入先 trim，空标签被忽略。
-- `separators` 拆分粘贴或键入的文本；Enter 始终确认当前输入。
-- `confirmOnBlur` 开启时，先派发 `blur`，再提交未确认的输入。
-- 输入框为空时，Backspace 移除最后一个标签。
-
-## 技术实现
-
-- 已有标签由 `TxTag` 渲染。
-- 源码：`packages/tuffex/packages/components/src/tag-input/`；导出类型 `TagInputProps`、`TagInputEmits`。
-
 <TuffDocSourceLink />

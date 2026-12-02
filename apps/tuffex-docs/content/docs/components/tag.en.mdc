@@ -137,15 +137,4 @@ An explicit `background` / `border` overrides any `variant`.
 |------|------|-------------|
 | `default` | - | Replaces the `label` text, keeping the icon and close button. |
 
-## Overview
-
-- Without `@click`, the root is static metadata with no role; with it, the root is a focusable `role="button"` that carries `aria-disabled` when disabled.
-- The close button is a native `button type="button"` whose `aria-label` comes from `closeAriaLabel`.
-- Close clicks stop propagating, so `close` never also fires `click`.
-- `disabled` lowers opacity, disables the close button, and blocks `click` and `close`.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/tag/`.
-
 <TuffDocSourceLink />

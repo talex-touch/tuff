@@ -51,6 +51,20 @@ code: |
 ---
 :::
 
+### 表面材质
+`variant` 提供四档材质预设：`default` 经典实心、`blur` 轻磨砂、`glass` 纯 CSS 晶透玻璃、`refraction` SVG 琉光折射透镜。液态材质在静止与悬停保持实心白色胶囊以确保浅色背景可读性，按住、水平拖拽或弹簧切换时纵向膨胀超出轨道边缘，呈现对应表面质感。
+:::TuffDemoWrapper{demo="SwitchGlassDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TuffSwitch v-model="defaultOn" variant="default" label="默认" />
+    <TuffSwitch v-model="blurOn" variant="blur" label="模糊" />
+    <TuffSwitch v-model="glassOn" variant="glass" label="玻璃" />
+    <TuffSwitch v-model="refractionOn" variant="refraction" label="琉光折射" />
+  </template>
+---
+:::
+
 ### 禁用
 :::TuffDemoWrapper{demo="SwitchDisabledDemo" code-lang="vue"}
 ---
@@ -159,6 +173,7 @@ code: |
 | `label` | `string` | - | 轨道旁的文案，变化时交叉淡入。 |
 | `labelPlacement` | `'start' \| 'end'` | `'end'` | 文案在轨道前或后。 |
 | `size` | `'small' \| 'default' \| 'large'` | `'default'` | 尺寸，同时影响文案字号与间距。 |
+| `variant` | `'default' \| 'blur' \| 'glass' \| 'refraction'` | `'default'` | 表面材质预设：`default` 经典实心、`blur` 轻磨砂、`glass` 纯 CSS 晶透玻璃、`refraction` SVG 琉光折射透镜。 |
 | `disabled` | `boolean` | `false` | 禁止切换，并移出 Tab 序列。 |
 | `loading` | `boolean` | `false` | 显示旋转环并禁止切换。 |
 | `ariaLabel` | `string` | `'Toggle'` | 无可见文案时的可访问名称；有 `label` 或默认插槽时不生效。 |
@@ -179,18 +194,8 @@ code: |
 
 ## 概述
 
-- 根节点是原生 `<button role="switch">`，带 `aria-checked`；有可见文案（`label` 或插槽）时不渲染 `aria-label`。
-- 在 `TxFormItem` 中，表单项的 label 经 `for` 命名开关；开关自带文案时改用 `aria-labelledby`，同时引用两者。表单的 `disabled` 同样生效；`size` 为默认值时取表单的 `size`。
-- 受控组件：切换只派发事件，父级回写 `modelValue` 后外观才更新。
-- `disabled` 与 `loading` 都设置原生 `disabled`；`loading` 不降低透明度，并设置 `aria-busy="true"`。
-- 滑块走 glide 材质：两端各乘一个弹簧，途中拉长、到位收拢；行进中再次切换会就地转向，不会从头再来。
-- 颜色与可见性立即切换，开关随收起的弹层一同隐藏；只有悬停光晕、加载形变与按压反馈带过渡。
-- 减少动态效果时，这些过渡一并取消，滑块直接到位，加载环停止旋转。
-
-## 技术实现
-
-- 状态类 `is-active`、`is-disabled`、`is-loading`、`has-label` 挂在根节点；轨道与滑块是 `.tuff-switch__track`、`.tuff-switch__thumb`。滑块填充画在 `::before`，加载环画在 `::after`，加载时两者以透明度交替。
-- 滑块静止位置由样式表的 `left` 决定；行进时组件逐帧写入 `translate` 与 `width`，到位后清除，`transform` 留给按压反馈。
-- 源码：`packages/tuffex/packages/components/src/switch/`。
+- 受控原生 `<button role="switch">` 带 `aria-checked`：`disabled` 与 `loading` 均应用原生 `disabled`（`loading` 保持不透明并设 `aria-busy="true"`），并在 `TxFormItem` 内自动继承标签、禁用与尺寸。
+- 液态档（`blur` / `glass` / `refraction`）支持按住纵向膨大与水平拖拽切换（`touch-action: pan-y` 保留页面纵向滚动，松手单次提交且不重复触发 `click`）。
+- 减弱动效下立即停用弹簧滑行、液态形变/回弹与加载环旋转。
 
 <TuffDocSourceLink />

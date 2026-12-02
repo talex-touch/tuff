@@ -88,16 +88,4 @@ code: |
 |------|-------|-------------|
 | `badge` | - | Replaces the badge content when `badgeText` is set. |
 
-## Overview
-
-- `TxAgentsList` splits `agents` into enabled and disabled groups by `disabled`, keeps the original order within each, and shows each group's count in its header.
-- `loading` wins over both the groups and the empty state.
-- Each group body is a `role="listbox"` labelled by its title; each item is a `role="option"`.
-- Disabled items keep the `option` role; `aria-disabled` and a click guard block their selection.
-
-## Technologies
-
-- `TxAgentItem` is built on `TxCardItem` with a fixed `rounded` avatar shape.
-- Source: `packages/tuffex/packages/components/src/agents/`.
-
 <TuffDocSourceLink />

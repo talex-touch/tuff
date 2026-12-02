@@ -80,15 +80,7 @@ code: |
 
 ## Overview
 
-- Pointer drags map through the root's bounding box: `clientX / width` horizontally, `clientY / height` vertically.
-- Arrow keys (← / → horizontally, ↑ / ↓ vertically) step by `0.02`, then clamp and snap.
-- The separator is a `role="separator"` with `aria-label="Resize"` and an `aria-orientation` perpendicular to the split; `aria-valuenow` / `aria-valuemin` / `aria-valuemax` are integer percentages (`0..100`).
-- When disabled, the separator gets `tabindex="-1"` and ignores pointer and keyboard input.
-- Callers must keep `min <= max`. The ratio isn't persisted; store the `v-model` value to remember it.
-
-## Technologies
-
-- The root writes `--tx-splitter-ratio` and `--tx-splitter-bar-size`, and the grid columns are computed from them.
-- Source: `packages/tuffex/packages/components/src/splitter/`.
+- The handle is a `role="separator"` with perpendicular `aria-orientation` and integer `0..100` `aria-valuenow`/`min`/`max`; arrow keys step by `0.02` then clamp and snap.
+- When `disabled`, the separator sets `tabindex="-1"` and ignores pointer and keyboard input; callers must keep `min <= max`.
 
 <TuffDocSourceLink />

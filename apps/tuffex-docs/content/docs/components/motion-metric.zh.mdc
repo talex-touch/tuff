@@ -229,17 +229,4 @@ code: |
 | `mono-timer-arc` | 剩余时间圆环与开始/暂停事件 |
 | `mono-timer-ring` | 独立专注/休息同心环 |
 
-## 概述
-
-- 组件不读取网络、音频、健康、金融或监控服务，不生成数据，也不启动计时器；`series`、`metrics`、`status`、`remaining` 等由调用方更新。
-- 缺少数据时显示空状态，不显示固定读数。
-- 图表默认提供可用键盘操作的数据点滑块；噪声上下界互为原生边界，不会交叉。
-- 离屏、文档隐藏、KeepAlive 失活或减少动态效果时停止数值与圆环动效。
-
-## 技术实现
-
-- 复用 SVG/D3 图表、`TxStatCard`、`TxSlider`、`TxInput`、`TxButton` 与 `TxTextMorph`。
-- 上游：[Amicro 提交 43c29ce](https://github.com/Subhan-code/Amicro--Micro-transitions-/tree/43c29ce9cdd16459e3eab4992381b8d35b38776a) 的 Metrics 组件，MIT，Copyright (c) 2026 SYED  SUBHAN UDDIN。
-- 源码：`packages/tuffex/packages/components/src/motion-metric/`。
-
 <TuffDocSourceLink />

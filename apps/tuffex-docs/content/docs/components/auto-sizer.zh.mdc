@@ -155,15 +155,4 @@ code: |
 | `focus()` | `() => void` | 外层可聚焦时聚焦它。 |
 | `outerEl` | `HTMLElement \| null` | 外层元素。 |
 
-## 概述
-
-- 透传的 attrs 落在外层，与 `outerClass` 和尺寸样式合并；内层包裹被测内容，使用 `display: flow-root`。
-- 内容尺寸变化（含图片加载、异步渲染）时自动重新测量。
-- `flip()` 与 `action()` 执行期间暂停自动测量，过渡结束后重新测量。
-
-## 技术实现
-
-- 自动测量基于 `ResizeObserver`，显式切换走尺寸 FLIP。
-- 源码：`packages/tuffex/packages/components/src/auto-sizer/`。
-
 <TuffDocSourceLink />

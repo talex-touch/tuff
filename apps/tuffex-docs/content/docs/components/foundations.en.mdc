@@ -148,11 +148,6 @@ Each hue has its own share: danger 55%, success and warning 45%, info 50% of the
 | `--tx-border-color-lighter` | <span class="tuff-swatch"><span class="tuff-swatch__chip" style="--swatch:#ebeef5;"></span><code>#ebeef5</code></span> | <span class="tuff-swatch"><span class="tuff-swatch__chip" style="--swatch:#363637;"></span><code>#363637</code></span> | Lighter borders |
 | `--tx-border-color-extra-light` | <span class="tuff-swatch"><span class="tuff-swatch__chip" style="--swatch:#f2f6fc;"></span><code>#f2f6fc</code></span> | <span class="tuff-swatch"><span class="tuff-swatch__chip" style="--swatch:#2b2b2c;"></span><code>#2b2b2c</code></span> | Lightest borders |
 
-## Implementation & Extended Concepts
-
-- **Style Source**: `packages/tuffex/packages/components/style/variables.scss`, exported through `@talex-touch/tuffex/base.css`.
-- **Extended Architecture Manual**: For in-depth mathematical derivations and physics models, see `apps/nexus/content/docs/dev/concepts/`.
-
 <style scoped>
 .tuff-swatch {
   display: inline-flex;

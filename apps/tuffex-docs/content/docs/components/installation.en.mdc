@@ -103,8 +103,3 @@ code: |
 :::
 
 Full API in [Utils](/en/utils).
-
-## Technologies
-
-- Entry map: `exports` in `packages/tuffex/package.json`.
-- Suite entries: `packages/tuffex/packages/components/src/{base,pro,ai}/index.ts`; `suite-barrels.test.ts` checks that together they partition every component exactly.

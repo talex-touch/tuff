@@ -85,18 +85,4 @@ code: |
 | `badge` | `string \| number` | 图标区徽标；`null`、`undefined` 与空字符串不显示。 |
 | `disabled` | `boolean` | 只禁用该项。 |
 
-## 概述
-
-- 根节点是 `<nav>` 地标而非 tab 组件，因此没有 `role="tablist"`；每项是 `<button>`，当前项带 `aria-current="page"`。
-- 指示器经 `useIndicatorBox` 测量（与 `TxSidebarNav` 相同），尺寸变化或字体替换后由 `ResizeObserver` 重新测量。
-- 只有新的选中项会滑行；首次测量、尺寸变化、字体替换以及切换 `size` 或 `indicator` 都直接落位，减少动态效果时也直接落位。
-- 指示器从不缩放，途中只沿 bar 方向拉长；到两端时停在边缘，外框带 `overflow: hidden` 也不会被裁切。
-- 点击禁用项、或在 `disabled` 时点击任意项，不派发事件；点击当前项仍会派发 `update:modelValue` 与 `change`。
-- `size` 的每个值都是可单独覆写的 CSS 变量（如 `--tx-tab-bar-height`）；无法识别的值回退到 `md`。
-
-## 技术实现
-
-- 指示器由 `useJellyIndicator` 的滑行材质驱动（与 `TxTabs`、`TxFlatRadio`、`TxSidebarNav` 相同），每帧直接写样式，不触发重渲染。
-- 源码：`packages/tuffex/packages/components/src/tab-bar/`。
-
 <TuffDocSourceLink />

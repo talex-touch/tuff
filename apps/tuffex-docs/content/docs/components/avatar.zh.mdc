@@ -284,23 +284,6 @@ code: |
 | `default` | - | `TxAvatar` 或兼容的头像 VNode。 |
 | `overflow` | `{ nodes: VNode[], count: number }` | 溢出浮层的面板内容；`nodes` 为被 `max` 截掉的头像。 |
 
-## 概述
-
-- 内容按图片、默认插槽、`icon`、`name` 首字母、默认 `user` 图标的顺序回退；图片加载失败同样回退，换一个 `src` 后重新加载图片。
-- 首字母取第一个与最后一个单词的首字符，并转为大写。
-- `clickable` 或未禁用的 `editable` 根节点带 `role="button"` 与 `tabindex="0"`，Enter / Space 与点击一样激活；`editable` 支持直接拖入本地文件以及编辑器内的剪贴板粘贴（`Ctrl/⌘+V`）。
-- 编辑器按端侧能力自动探测目标格式：PNG / JPEG / WebP / AVIF 走浏览器 Canvas 编码，ICO（多尺寸 PNG 封装）、SVG（矢量路径保留或栅格封装）、GIF（纯 TS GIF89a 编码与帧解码，支持视频与动图片段截取）、BMP 由内置端侧编解码器完成。
-- 组内 `z-index` 自左向右递增，右侧头像盖住左侧头像的右下角（含状态点）；`lift` 将悬浮头像置顶。
-- 开启 `overflowPopover` 且有溢出时，`+N` 由 `TxPopover` 包裹；否则是普通头像，不产生浮层。
-- 减少动态效果时取消悬浮位移与过渡，保留置顶与阴影。
-
-## 技术实现
-
-- 根节点不裁切，裁切在图片、回退层与编辑遮罩层上，状态点因此能伸出形状。
-- `TxAvatarEditor` 基于 `TxModal`（默认 `refraction` 材质）与 `TxFileUploader`，并在 `packages/tuffex/packages/components/src/avatar/src/editor/` 内置零外部依赖的坐标系几何、ICO/BMP/SVG/GIF89a 编解码与 HTML5 视频截帧管线。
-- 组内的负 margin 与 `z-index` 来自样式表（`--tx-avatar-group-overlap`、`--tx-avatar-group-index`），子头像只内联描边。
-- 源码：`packages/tuffex/packages/components/src/avatar/`。
-
 <TuffDocSourceLink />
 
 ## 自定义

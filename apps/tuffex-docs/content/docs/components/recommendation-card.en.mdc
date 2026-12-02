@@ -109,17 +109,4 @@ code: |
 
 `signal` and `tone` override the count and the color; `tone` is a raw CSS color that ignores the theme, so prefer `confidence`.
 
-## Overview
-
-- The drawer lists only the other options; the current recommendation never appears twice.
-- The collapsed drawer is `inert`, taking its buttons out of the focus order and the accessibility tree.
-- The rationale has a minimum height (48px by default) so the card doesn't jump between options; tune it with `--tx-bui-recommendation-card-body-min-height`.
-- In `body`, `<code>` renders as an accent-tinted identifier (`is-success` / `is-warning` for semantic colors) and `<mark>` as an entity pill whose dot reads `--tx-entity-color`, neutral grey by default.
-
-## Technologies
-
-- The footer and drawer meters are `TxSignalMeter`, usable on its own.
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT).
-- Source: `packages/tuffex/packages/components/src/recommendation-card/`.
-
 <TuffDocSourceLink />

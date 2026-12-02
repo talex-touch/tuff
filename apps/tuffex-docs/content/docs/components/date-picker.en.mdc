@@ -126,16 +126,8 @@ The `range` value; it is emitted only once both ends are chosen.
 
 ## Overview
 
-- The value is always emitted as `YYYY-MM-DD`; an empty or invalid value starts from local today, clamped to `min` / `max`.
-- The `picker` surface opens through `v-model:visible`; the `field` surface renders through `TxPopover` and syncs `update:visible`, `open`, and `close` too.
-- Column changes emit `update:modelValue` and `change` live; `confirm` then closes the way the picker does.
-- The field calendar is sized to the month grid (280–360px), not the field. Its title zooms out day → month → 12-year block, the arrows step the current view, and closing returns to the day grid.
-- `range`: the first click anchors the start and previews the band, the second closes it and emits `[start, end]` in order. Nothing is emitted before both ends exist, and closing mid-pick abandons it.
-- The calendar uses `grid` / `gridcell` with `aria-selected`; under reduced motion, slides and zooms collapse to a short fade.
-
-## Technologies
-
-- Days inside a range carry `is-in-range`; the ends carry `is-range-start` / `is-range-end`.
-- Source: `packages/tuffex/packages/components/src/date-picker/`.
+- Always emits `YYYY-MM-DD`; invalid/empty inputs seed from local today clamped to `min`/`max`, and `range` emits `[start, end]` only after both ends are picked (closing mid-pick discards the partial selection).
+- Field calendar uses `grid`/`gridcell` with `aria-selected`, zooming day → month → 12-year view and resetting to day grid on close.
+- Column wheel changes emit `update:modelValue` and `change` live; reduced motion collapses slides and zooms to a brief fade.
 
 <TuffDocSourceLink />

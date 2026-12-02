@@ -75,17 +75,8 @@ code: |
 
 ## Overview
 
-- Drag: move sideways on the label; every `pixelsPerStep` pixels advance one `step`, measured from the gesture's start, with no track. Escape during a drag restores the starting value.
-- Keyboard: ↑ → increase, ↓ ← decrease, Shift multiplies by `shiftMultiplier`, and Home / End jump to the bounds.
-- Typing: the value is a native `<input>`; `clampOn="blur"` keeps the typed text until blur. Escape reverts the text.
-- The handle is a `role="slider"` with `aria-valuenow` / `aria-valuemin` / `aria-valuemax` / `aria-orientation`, plus `aria-valuetext` when `suffix` is set; the input is a second control with its own accessible name.
-- The handle sets `touch-action: pan-y`, leaving vertical gestures to page scroll; `pointercancel` and `lostpointercapture` both end a drag.
-- Under reduced motion, the only state transition is switched off.
-
-## Technologies
-
-- Travel is quantised, not the result: `round(distance / pixelsPerStep) * step`, so fractional steps work and an off-grid starting value is not snapped.
-- Source: `packages/tuffex/packages/components/src/scrub-field/`.
-- Adapted from Beautiful UI (https://www.beautifului.dev), © 2026 Shane Levine, MIT.
+- Dual-control pattern: the label handle is a `role="slider"` (`touch-action: pan-y` preserves page scroll, Escape/`pointercancel` cancels an active drag), and the numeric field is a separate native `<input>` (Escape reverts).
+- Keyboard on handle: `↑`/`→` increase, `↓`/`←` decrease, `Shift` multiplies by `shiftMultiplier`, and `Home`/`End` jump to bounds.
+- `clampOn="blur"` preserves raw typed text until blur rather than snapping mid-keystroke.
 
 <TuffDocSourceLink />

@@ -49,16 +49,4 @@ code: |
 
 无属性；尺寸由外层容器决定。
 
-## 概述
-
-- 固定渲染 36px 顶栏、6 个侧栏项（首项为当前项）与 8 条内容行（首行为标题）。
-- 侧栏宽 `clamp(72px, 30%, 200px)`，窄容器中按比例收缩，不挤压内容区。
-- 文字条宽度取自固定序列，SSR、hydration 与视觉测试结果稳定。
-- 根节点为 `aria-hidden="true"`；加载状态由宿主播报，例如区域上的 `aria-busy`。
-- 减少动态效果时只停止闪烁，占位块保留。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/layout-skeleton/`。
-
 <TuffDocSourceLink />

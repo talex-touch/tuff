@@ -146,17 +146,8 @@ code: |
 
 ## Overview
 
-- The host teleports to `body` as a `role="region"` labeled `aria-label="Notifications"` and a polite live region; `danger` escalates to `role="alert"`, and each toast has a close button named `Dismiss notification`.
-- `toast()` returns the id; the same `id` replaces the existing toast and restarts timing from its `duration`; `duration: 0` stays until `dismissToast(id)` or `clearToasts()`.
-- The newest toast is in front, and each one behind sits back by `gap` pixels at 5% smaller scale; collapsed, only the front toast takes the pointer, and the host's empty area clicks through. Hidden toasts, and those collapsed behind the front one, are `inert`, so keyboard focus and screen readers never reach their actions or close buttons.
-- Pointer or keyboard focus entering the stack expands it and calls `pauseToasts()`; leaving collapses it and calls `resumeToasts()`.
-- Dragging toward the anchored edge dismisses past 45px, or past 12px for a flick faster than 0.32px/ms; the other way moves a fifth as far and springs back, and a drag that starts on a button goes to the button.
-- Only the first host to mount draws; later hosts render an empty container so hydration matches, and warn in development. When the owner unmounts, the next takes over; toasts appear the tick after mount.
-
-## Technologies
-
-- Toasts enter and leave along their position's axis over 0.4s, and only fade under reduced motion; every call raises the host through the shared z-index manager.
-- The utilities live in `packages/tuffex/packages/utils/toast.ts`, and the single-host claim in `src/toast/src/host-registry.ts`.
-- Source: `packages/tuffex/packages/components/src/toast/`.
+- Only the first mounted `TxToastHost` renders (subsequent hosts stay empty and warn in dev, handing over on unmount); it teleports to `body` as `role="region"` (`danger` escalates to `role="alert"`).
+- Passing an existing `id` to `toast()` replaces that item and restarts its timer (`duration: 0` stays until dismissed); pointer or keyboard focus expands the stack and pauses timers, while collapsed/hidden cards are `inert`.
+- Swiping toward the anchored edge dismisses past 45px (or 12px at `> 0.32px/ms`); drags starting on buttons yield to the button.
 
 <TuffDocSourceLink />

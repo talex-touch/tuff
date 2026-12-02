@@ -102,14 +102,4 @@ rows:
 ---
 ::
 
-## 概述
-
-- 根节点为 `role="separator"`，`aria-orientation` 取自 `direction`。
-- 水平分割线占满容器宽度；文字只在水平方向渲染。
-- `start` 从透明过渡到实线，`end` 从实线过渡到透明，`both` 两端透明、中间实线；垂直方向沿纵轴渐变。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/divider/`。
-
 <TuffDocSourceLink />

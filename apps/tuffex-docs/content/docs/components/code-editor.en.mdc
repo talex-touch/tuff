@@ -154,16 +154,9 @@ code: |
 
 ## Overview
 
-- The runtime editor loads dynamically after mount. Until then, exposed methods return safe fallbacks and the `toolbar` slot does not render.
-- `theme="auto"` reads `data-theme` and the `dark` / `light` classes on `html` / `body`, and follows changes on `html`.
-- Only JSON and YAML format and lint; indentation follows `tabSize`.
-- Writing `modelValue` from outside replaces the whole document without emitting `update:modelValue` or `change`.
-- `Cmd/Ctrl+Shift+F` runs `format()`. The shortcut is always intercepted, so it is swallowed even for languages without a formatter.
-
-## Technologies
-
-- JSON formats through `JSON.stringify` and YAML through the `yaml` package; TOML and INI highlight with local stream parsers.
-- Source: `packages/tuffex/packages/components/src/code-editor/`.
+- The runtime editor loads dynamically after mount; exposed methods return safe fallbacks and the `toolbar` slot stays hidden until ready.
+- External `modelValue` updates replace the document without re-emitting `update:modelValue` or `change`; formatting and linting apply to JSON and YAML only.
+- `Cmd/Ctrl+Shift+F` always intercepts the shortcut to run `format()`, even on languages without a formatter.
 
 <TuffDocSourceLink />
 

@@ -108,16 +108,8 @@ code: |
 
 ## Overview
 
-- Visibility comes only from `modelValue`. The palette emits `open` when shown and `close` when an open palette is dismissed.
-- Filtering is a local, case-insensitive substring match over `title`, `description`, and `keywords`; there is no ranking, debouncing, or remote fetch. `ArrowDown` / `ArrowUp` cycle and skip disabled commands, `Enter` selects, and the highlight starts on the first enabled command. Keyboard selection is ignored during IME composition.
-- The overlay is `role="dialog"` with `aria-modal="true"`; disabled commands carry `aria-disabled="true"` and never emit `select`.
-- Tab and Shift+Tab cycle inside the panel, stopping only at controls that show and are in the tab order, while commands move with `↑` / `↓`. With focus outside the panel, Tab comes in at the first control and Shift+Tab at the last. `Escape` closes the palette whether or not focus is in it; both rules hold only while the palette is topmost.
-- Closing returns focus to where it was before the palette opened, without scrolling the page. For the 340 ms it fades out, the overlay is `inert`, so the pointer and focus reach the layer below.
-- The panel background is a card-preset `TxBaseSurface` (`fake`), `refraction` by default, and the overlay's dim is painted on a pseudo-element, so the material samples the page. The panel fades part by part rather than as a whole, so a material with a backdrop filter samples the page from the first frame to the last.
-
-## Technologies
-
-- The outline and shadow are painted on the panel's `::after`; a `panelClass` that changes them restyles that layer, and a different base colour goes through `surfaceColor` rather than a background on the panel itself.
-- Source: `packages/tuffex/packages/components/src/command-palette/`.
+- Controlled solely by `modelValue` as a `role="dialog"` `aria-modal="true"` overlay: Tab traps focus inside the topmost palette, `↑`/`↓` cycle enabled commands (skipping IME composition), and `Escape` dismisses it regardless of focus.
+- Filtering is a local case-insensitive substring match over `title`, `description`, and `keywords` with no ranking, debounce, or remote fetch.
+- Closing returns focus to the prior trigger without scrolling; the overlay becomes `inert` during its leave transition so pointer and keys pass through immediately.
 
 <TuffDocSourceLink />

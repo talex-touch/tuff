@@ -147,22 +147,6 @@ code: |
 | `--tx-data-mosaic-divider` | `#fff` | 分隔线与把手。 |
 | `--tx-data-mosaic-divider-ring` | `#000` | 分隔条的描边与阴影。 |
 
-## 概述
-
-- 采样优先级依次是 `media`、`src`、`field`、`source`；根元素上的 `data-source` 标明当前用的是哪一种。
-- 方格的数值决定显示的数字、超过 `threshold` 后的淡入程度，以及配合 `shrink` 时的大小；颜色取自色带或图像本身。
-- 分隔条是一个 slider：方向键每次移动 1%，Page Up / Page Down 移动 10%，Home 与 End 跳到两端；任意指针用主键都能拖动。
-- 画布是 `role="img"`，名称取自 `ariaLabel`；数字是画出来的而不是文本，所以描述里要写清这片场表示什么。
-- 离开视口、标签页隐藏或被 KeepAlive 停用时停止绘制；开启减少动态效果或设置 `animated: false` 时，只画一帧完全长成的静止画面。
-- 强调色、墨色和字体在挂载、主题或 `stage` 变化、调用 `rebuild()` 时读取；出错时只警告一次，然后跳过无效颜色或让马赛克留空。
-
-## 技术实现
-
-- Canvas 2D 配合逐帧复用的 typed array；0–100 的数字取自精灵图集，网页字体加载完成后重新绘制。
-- `adaptive` 合并数值相差不超过 0.07 的 2×2 区域，并拆分与相邻格相差超过 0.2 的格子；开场用 1.8 s 长出方格，循环时用 1.1 s 收缩，再留空 0.4 s。
-- 内置场由固定置换表上的分层梯度噪声与值噪声生成，所以每次运行画出的场都一样。地球的陆地数据来自 Natural Earth 1:110m（公有领域），经 world-atlas 2.0.2（ISC）取得，栅格化为 144 × 72 个 2.5° 的格子。
-- 源码：`packages/tuffex/packages/components/src/data-mosaic/`。
-
 <TuffDocSourceLink />
 
 ## 相关组件

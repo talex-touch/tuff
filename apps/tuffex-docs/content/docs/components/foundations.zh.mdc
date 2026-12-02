@@ -148,11 +148,6 @@ TuffEx 在暗色主题里把三档强调字重各调轻 40，组件以 `var(--tx
 | `--tx-border-color-lighter` | <span class="tuff-swatch"><span class="tuff-swatch__chip" style="--swatch:#ebeef5;"></span><code>#ebeef5</code></span> | <span class="tuff-swatch"><span class="tuff-swatch__chip" style="--swatch:#363637;"></span><code>#363637</code></span> | 更浅边框 |
 | `--tx-border-color-extra-light` | <span class="tuff-swatch"><span class="tuff-swatch__chip" style="--swatch:#f2f6fc;"></span><code>#f2f6fc</code></span> | <span class="tuff-swatch"><span class="tuff-swatch__chip" style="--swatch:#2b2b2c;"></span><code>#2b2b2c</code></span> | 最浅边框 |
 
-## 技术实现与规范延伸
-
-- **样式源码**：`packages/tuffex/packages/components/style/variables.scss`，由 `@talex-touch/tuffex/base.css` 统一输出。
-- **扩展深度概念手册**：更深度的物理几何推导与代码实战详见 `apps/nexus/content/docs/dev/concepts/` 专属专题板块。
-
 <style scoped>
 .tuff-swatch {
   display: inline-flex;

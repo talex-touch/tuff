@@ -128,18 +128,4 @@ code: |
 | `a` | - | 第一团；未激活时位于 `direction` 的负方向。 |
 | `b` | - | 第二团；未激活时位于 `direction` 的正方向。 |
 
-## 概述
-
-- `modelValue` 为布尔值时受控，否则使用内部状态；两种模式都派发事件。
-- `hover` 在指针进入时激活、离开时取消；`click` 点击根节点切换；`manual` 不响应指针。
-- `trigger="click"` 时根节点带 `role="button"`：可 Tab 聚焦，Enter / Space 切换，`aria-pressed` 反映状态。
-- `disabled` 时根节点 `pointer-events: none`，交互不产生更新。
-- 非有限的 `alpha` / `alphaOffset` 回退到安全的 color matrix 值。
-- 插槽内容渲染在滤镜图层中；插槽内的控件自行负责标签、焦点与键盘语义。
-
-## 技术实现
-
-- 两团各自做 `transform` 位移，外层 SVG 滤镜（`feGaussianBlur` + `feColorMatrix`）把重叠处融成一体。
-- 源码：`packages/tuffex/packages/components/src/fusion/`。
-
 <TuffDocSourceLink />

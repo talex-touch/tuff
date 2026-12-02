@@ -76,17 +76,4 @@ code: |
 | `viewport` | `HTMLElement \| null` | The scrolling viewport element, for a host that drives or observes the scroll itself. |
 | `refresh` | `() => void` | Re-measures the fade edges now, for content the resize observer cannot see. |
 
-## Overview
-
-- The root renders as `as` around one viewport, which is `overflow: auto` along `axis` and hides overflow on the other axis (or `overflow: hidden` when `always` is enabled).
-- No mask is output while disabled, or (when `always` is `false`) when content cannot scroll or the scroll range is within `threshold`.
-- Scrolling toggles the leading and trailing fades from `scrollTop` / `scrollLeft`.
-- Changing `observeResize` or unmounting disconnects the observer.
-- The component adds only a neutral scroll viewport; keep landmarks and headings in the slotted content.
-
-## Technologies
-
-- The viewport's `mask-image` is one `linear-gradient` (`to bottom` vertically, `to right` horizontally); an edge already at its boundary stays unfaded.
-- Source: `packages/tuffex/packages/components/src/edge-fade-mask/`.
-
 <TuffDocSourceLink />

@@ -148,22 +148,6 @@ Each period has `id`, `label` and optional `series`, `nodes`, `cells`. A supplie
 
 The component reads the existing `--tx-chart-categorical-1`, `--tx-chart-grid-line` and TuffEx ink/surface/border tokens. `--tx-dither-pad` and `--tx-dither-gap` control local spacing. Canvas colours are resolved when data/theme changes, not on every frame; SVG definitions use instance-stable Vue `useId()` identifiers.
 
-## Technologies
-
-### Source equivalence and runtime protection
-
-The fixed commit is `43c29ce9cdd16459e3eab4992381b8d35b38776a`. Both `src/components/dither-charts` and `src/components/simple-comp` were reviewed, including non-catalog renderers and pattern/legend/tooltip helpers. The following 11 pairs are byte-identical: `ChartCard`, `DitherBarChart`, `DitherBook`, `DitherChartsGrid`, `DitherHeatmapGrid`, `DitherRadialChart`, `DitherScatterChart`, `DitherSparklineMatrix`, `MembersGrowthChart`, `PaymentsChart`, `SimpleCompExtracted`.
-
-The other 11 pairs are **not** silently identified by name. Their visible geometry formulas are equivalent, but `dither-charts` adds cached `ResizeObserver` dimensions and visibility/reduced-motion guards to all 11; its activity/device/funnel/revenue/gauge/storage/traffic/uptime copies also cap DPR at 2, while donut/stacked/growth already capped it in both copies. Funnel/storage/uptime add 30fps throttling. Those differences remain explicitly exported in `DITHER_SOURCE_DIFFERENCES` and the demo. The port keeps the protected execution model for both origins rather than bringing back per-frame layout reads, hidden loops or motion against the user's preference.
-
-Canvas backing dimensions react to resize and DPR changes. Data interpolation uses the shared spring, paths are cached between geometry changes, colour probes and layout reads stay outside the frame loop, and timers/listeners/observers/RAF release on suspension or unmount. Static SVG geometry is also available during SSR and while choosing SVG textures. Press-drag comes from the shared `utils/press-scrub.ts`: the pointer is captured only past a 4px slop, the click a drag ends with is swallowed, and Escape cancels; the stage reads the pointer clamped to its own bounds, which replaces the former date slider. No React, Motion, Recharts or ECharts renderer is introduced.
-
-### Composition and attribution
-
-`DitherChartsGrid` becomes the traversable demo catalog. The standalone `Book` and `DitherBook` belong to `TxFlipBook`, not a chart alias. The extracted page is composed in this demo from the real flip-book and `plan-card`, `payments`, `members-growth` APIs; it contains consumer-authored page artwork instead of upstream third-party photographs.
-
-Chart and pattern adaptations retain MIT and `Copyright (c) 2026 SYED  SUBHAN UDDIN`. The extracted composition's source explicitly declares Apache-2.0; its derived demo keeps that header and a Vue/TuffEx modification notice. Runtime/browser acceptance is performed by the integration owner; this page does not claim those checks have already run.
-
 ## Related components
 
 - [MonoChart](/en/mono-chart): rounded monochrome charts in the Data suite, without the dither texture.

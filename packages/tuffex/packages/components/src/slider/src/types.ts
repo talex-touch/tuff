@@ -1,3 +1,5 @@
+export type SliderThumbVariant = 'solid' | 'blur' | 'glass' | 'refraction'
+
 export interface SliderProps {
   modelValue?: number
   min?: number
@@ -33,13 +35,13 @@ export interface SliderProps {
    */
   thumbSurface?: boolean
   /**
-   * The capsule's body — the Radio button group's three `indicatorVariant`s.
-   * `glass` (default) rests as a clean capsule and smoothly blooms into a crystal-clear
-   * `TxGlassSurface engine="lens"` magnifying droplet on hover, press, drag, or spring travel.
-   * `blur` thins the fill to 22% and frosts the track and fill under it.
-   * `solid` keeps the plain 88% overlay capsule.
+   * 4-tier thumb surface material aligned with `TxBaseSurface`:
+   * - `'solid'`: opaque white thumb capsule only (zero blur/glass/lens layer).
+   * - `'blur'`: opaque white capsule at rest/hover; crossfades on press/drag/flight into a swollen frosted blur bead (`backdrop-filter: blur(4px) saturate(1.25)`, no SVG filter).
+   * - `'glass'`: opaque white capsule at rest/hover; crossfades on press/drag/flight into a lightweight crystal CSS glass bead (no SVG filter).
+   * - `'refraction'` (default): opaque white capsule at rest/hover; crossfades on press/drag/flight into a `<TxGlassSurface engine="lens">` optical SVG displacement lens.
    */
-  thumbVariant?: 'solid' | 'blur' | 'glass'
+  thumbVariant?: SliderThumbVariant
   showTooltip?: boolean
   tooltipTrigger?: 'drag' | 'hover' | 'always'
   tooltipFormatter?: (value: number) => string

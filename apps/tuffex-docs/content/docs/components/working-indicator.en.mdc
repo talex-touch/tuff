@@ -68,17 +68,4 @@ code: |
 |------|------|------|
 | `label` | — | Replaces the shimmering label, for rich content. |
 
-## Overview
-
-- The root is a `role="status"`; the readout updates every 100ms and carries `aria-hidden="true"`, so only the label is announced.
-- The reading is always `Date.now() - startedAt`, so it doesn't fall behind when a background tab throttles timers.
-- Under reduced motion the grid rests in its dim state while the clock keeps running.
-- The directory also exports `useElapsed` and `formatElapsed` for laying out the reading yourself.
-
-## Technologies
-
-- The nine cells' animation delays live in SCSS `:nth-child()` rules, so one `animation: none` switches them all off under reduced motion.
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT).
-- Source: `packages/tuffex/packages/components/src/working-indicator/`.
-
 <TuffDocSourceLink />

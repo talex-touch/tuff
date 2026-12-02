@@ -74,10 +74,9 @@ export type {
 export { TxSkeleton } from './components/TxSkeleton'
 export type { TxSkeletonProps, TxSkeletonVariant } from './components/TxSkeleton'
 export { TxSlider } from './components/TxSlider'
-
-export type { TxSliderProps } from './components/TxSlider'
+export type { SliderThumbVariant, TxSliderProps, TxSliderThumbVariant } from './components/TxSlider'
 export { TxSpinner } from './components/TxSpinner'
-export type { TxSpinnerProps } from './components/TxSpinner'
+export type { SpinnerVariant, TxSpinnerProps, TxSpinnerVariant } from './components/TxSpinner'
 export { TxStatCard } from './components/TxStatCard'
 export type { TxStatCardInsight, TxStatCardInsightType, TxStatCardProps, TxStatCardVariant } from './components/TxStatCard'
 export { TxStatusBadge } from './components/TxStatusBadge'
@@ -95,8 +94,42 @@ export type {
   TxStreamTextHandle,
   TxStreamTextProps,
 } from './components/TxStreamText'
+export { TxSurfaceIcon } from './components/TxSurfaceIcon'
+export type {
+  SurfaceIconBadgePlacement,
+  SurfaceIconLabelPlacement,
+  SurfaceIconPresetSize,
+  SurfaceIconProps,
+  SurfaceIconSize,
+  SurfaceIconSurface,
+  SurfaceIconTone,
+  SurfaceIconTouchOptions,
+  TxSurfaceIconBadgePlacement,
+  TxSurfaceIconLabelPlacement,
+  TxSurfaceIconPresetSize,
+  TxSurfaceIconProps,
+  TxSurfaceIconSize,
+  TxSurfaceIconSurface,
+  TxSurfaceIconTone,
+  TxSurfaceIconTouchOptions,
+} from './components/TxSurfaceIcon'
+export { TxSurfaceMenu } from './components/TxSurfaceMenu'
+export type {
+  SurfaceMenuAlign,
+  SurfaceMenuEntry,
+  SurfaceMenuHandle,
+  SurfaceMenuItem,
+  SurfaceMenuPanelBackground,
+  SurfaceMenuProps,
+  TxSurfaceMenuAlign,
+  TxSurfaceMenuEntry,
+  TxSurfaceMenuHandle,
+  TxSurfaceMenuItem,
+  TxSurfaceMenuPanelBackground,
+  TxSurfaceMenuProps,
+} from './components/TxSurfaceMenu'
 export { TxSwitch } from './components/TxSwitch'
-export type { TxSwitchProps } from './components/TxSwitch'
+export type { SwitchVariant, TxSwitchProps, TxSwitchSize, TxSwitchVariant } from './components/TxSwitch'
 export { TxTabItem, TxTabs } from './components/TxTabs'
 export type { TxTabItemProps, TxTabsIndicatorVariant, TxTabsPlacement, TxTabsProps } from './components/TxTabs'
 export { TxTag } from './components/TxTag'

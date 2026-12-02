@@ -167,19 +167,4 @@ code: |
 |------|------|-------------|
 | `default` | - | The label text; falls back to `children` when empty. |
 
-## Overview
-
-- All instances share one WebGL2 context, one material, and one loop at about 15 fps; offscreen instances (`IntersectionObserver`, 64 px margin) are skipped, and the loop stops while the tab is hidden.
-- The wrapper, child included, stays invisible until the first metal frame paints; don't measure or animate the child before then.
-- Reflections render only in dark theme; light theme does no DOM scan and no per-frame work.
-- The shader ignores reduced motion; pass `paused` (and optionally `disableGlow`) yourself.
-- The cursor reflection needs a sprite registered through `setCursorSprite` and stays off without one; it also turns off under reduced motion, `forced-colors`, and coarse pointers.
-- Without WebGL2, the child keeps its own styles and renders inside `div.metal-fx-fallback[data-metal-fx-unsupported]`, with no ring.
-
-## Technologies
-
-- `engine/**` is a verbatim port of [Jakubantalik/Libraries · metal-fx](https://github.com/Jakubantalik/Libraries/tree/main/packages/metal-fx) v2 (MIT © Jakub Antalik); the Vue shells mirror the React wrappers' lifecycle, measurement, and cleanup.
-- Page-level tuning uses the engine primitives exported from the module: `setGlowConfig`, `setCursorLightConfig`, `setBendConfig`, `isMetalFxSupported`, and more.
-- Source: `packages/tuffex/packages/components/src/metal-fx/`.
-
 <TuffDocSourceLink />

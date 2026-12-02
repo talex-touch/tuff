@@ -128,17 +128,4 @@ code: |
 | `--pulse-glow-sx` / `--pulse-glow-sy` | 内部测量 | `pulse-outside` 光晕按元素尺寸的轴向缩放。 |
 | `--pulse-glow-boost` | 消费方可选 | 脉冲光晕增益，默认 `1`。 |
 
-## 概述
-
-- 特效层均为 `pointer-events: none`，不拦截插槽交互，焦点样式由插槽内容提供。
-- 未设 `borderRadius` 时读取首个插槽元素的 `border-top-left-radius`，读不到则用形态预设值。
-- 滚出视口（余量 256px）、页面隐藏、窗口失焦、`<KeepAlive>` 失活或低电量减动效（`html[data-low-battery-motion="1"]`）时暂停动画并停止脉冲 rAF 驱动，不派发 `activate` / `deactivate`。
-- 减少动态效果时，脉冲形态停止呼吸。
-
-## 技术实现
-
-- 每个实例注入一段以 `data-beam` 隔离的 `<style>`；脉冲形态由共享的约 30fps rAF 循环驱动。
-- `styles.ts` 与 `pulse-driver.ts` 移植自 [Jakubantalik/Libraries · border-beam](https://github.com/Jakubantalik/Libraries/tree/main/packages/border-beam)（MIT © Jakub Antalik）。
-- 源码：`packages/tuffex/packages/components/src/border-beam/`。
-
 <TuffDocSourceLink />

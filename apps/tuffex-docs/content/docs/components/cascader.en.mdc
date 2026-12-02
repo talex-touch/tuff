@@ -153,15 +153,8 @@ code: |
 
 ## Overview
 
-- Each level is its own floating panel, anchored `right-start` to the row that opened it and sized to its labels; only opened branches are mounted.
-- Hover travel, the outside-click exemption, and cascading close run on the anchor-delay service, as in `TxDropdownSubmenu`, safe triangle included.
-- The trigger is `role="combobox"`; each level is a `role="listbox"` of `role="option"` rows, and branch rows add `aria-haspopup="listbox"` and `aria-expanded`.
-- Keyboard: Up/Down move and wrap, Home/End jump to the ends, ArrowRight opens a branch and focuses its first row, ArrowLeft closes the level and returns focus. ArrowLeft at the root is not intercepted.
-- Every row on the trail to the open panel stays active.
-- A search query replaces the levels with a flat list of leaf paths; clearing it restores them.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/cascader/`.
+- Mounts only opened branch panels (anchored `right-start` per level) with hover-bridge safe-triangle travel, outside-click exemption, and cascading close.
+- Trigger is `role="combobox"` and each level is a `role="listbox"` of `role="option"` rows: `↑`/`↓` wrap, `Home`/`End` jump ends, `→` opens a branch, and `←` closes the current level (unintercepted at root).
+- Entering a search query swaps the cascading panels for a flat leaf-path list and restores levels when cleared.
 
 <TuffDocSourceLink />

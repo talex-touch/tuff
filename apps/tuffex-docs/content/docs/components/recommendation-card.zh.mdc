@@ -108,17 +108,4 @@ code: |
 
 `signal` 与 `tone` 分别覆盖格数与颜色；`tone` 是裸 CSS 颜色，不随主题切换，优先用 `confidence`。
 
-## 概述
-
-- 抽屉只列其他方案，当前建议不会重复出现。
-- 收起的抽屉带 `inert`，其中的按钮移出焦点顺序与无障碍树。
-- 正文有最小高度（默认 48px），切换不同长度的方案时卡片不跳动；用 `--tx-bui-recommendation-card-body-min-height` 调整。
-- `body` 里的 `<code>` 渲染为强调色标识符，`is-success` / `is-warning` 切换为语义色；`<mark>` 渲染为带色点的实体胶囊，色点取 `--tx-entity-color`，缺省为中性灰。
-
-## 技术实现
-
-- 页脚与抽屉每行的量表是 `TxSignalMeter`，可单独使用。
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）。
-- 源码：`packages/tuffex/packages/components/src/recommendation-card/`。
-
 <TuffDocSourceLink />

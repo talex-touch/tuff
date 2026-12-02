@@ -345,7 +345,15 @@ const LIMITS = {
   // `segmented-slider` plus `tag-input` inset alignment and `touch-surface` non-selectable default
   // grow full CSS from 1,067,676 B to 1,080,725 B (1055.4 KiB, +12.7 KiB) with 0 repeated rules
   // and zero impact on button/form/admin/chat page budgets. Actuals plus minimal headroom.
-  fullCssBytes: 1057 * 1024,
+  // 1057 -> 1063 on 2026-12-02: opt-in `TxSwitch` Liquid Glass (`variant="glass"`, `switch/style.css`
+  // 4,863 -> 11,893 B after slimming ~1.5 KiB via unified light/dark lens variables). Measured
+  // 1,087,355 B (1061.9 KiB), 0 repeated rules across 200 stylesheets. Actuals plus minimal headroom.
+  // 1063 -> 1093 on 2026-12-02: adds standalone `TxSurfaceIcon` (`surface-icon/style.css`, 13,343 B)
+  // and `TxSurfaceMenu` (`surface-menu/style.css`, 6,200 B), 4-tier refraction/glass/blur upgrades
+  // across `switch`/`radio`/`slider`/`segmented-slider`, and `TxButton` spring width-morph +
+  // `TxSpinner` spokes variant (`button/style.css` 21,675 B, `spinner/style.css` 2,583 B). Measured
+  // 1,117,686 B (1091.5 KiB), 0 repeated rules across 202 stylesheets. Actuals plus minimal headroom.
+  fullCssBytes: 1093 * 1024,
   // 96 -> 56 on 2026-09-12: the largest stylesheet was `stream-markdown` at
   // 103.3 KiB carrying a duplicated copy of the markdown sheet; at 50.1 KiB it
   // is back under, and the next largest is `markdown-view` at 40.8. Actuals plus
@@ -368,7 +376,8 @@ const LIMITS = {
     'border-beam/src/styles.js': 80 * 1024,
     // 48.1 KiB measured in CI on 2026-11-04; 48.7 KiB after matrix-loader (194th) on 2026-11-26;
     // 49.4 KiB after device-mockup (195th) on 2026-11-27; 51.7 KiB after distortion-wave, pixel-field, and voice-ring on 2026-11-28;
-    // 52.4 KiB after metric-card (198th export module) on 2026-11-29; 52.84 KiB (54,111 B) at 200 modules on 2026-12-02.
+    // 52.4 KiB after metric-card (198th export module) on 2026-11-29; 52.84 KiB (54,111 B) at 200 modules;
+    // 52.98 KiB (54,251 B) at 202 modules (+surface-icon, +surface-menu) on 2026-12-02.
     'components.js': 53.5 * 1024,
   },
   emptyStateAliasCssBytes: 128,
@@ -395,7 +404,10 @@ const pageStyleBudgets = [
     // moved (`glass-surface/style.css` 819 -> 2,353 B): 58,501 -> 60,035 B. Every page below
     // reaches that sheet through the surface stack, so each one grows by the same 1,534 B.
     // Actuals plus minimal headroom, growth from here fails.
-    limit: 59 * 1024,
+    // 59 -> 61 on 2026-12-02 for `TxButton` spring width-morph/crossfade (`button/style.css`)
+    // and `TxSpinner` spokes variant (`spinner/style.css`): 60.5 KiB across 13 sheets (gzip 9.7 KiB).
+    // Actuals plus minimal headroom, growth from here fails.
+    limit: 61 * 1024,
   },
   {
     label: 'form',
@@ -424,7 +436,14 @@ const pageStyleBudgets = [
     // 97.2 -> 97.4 on 2026-11-04 for the focus glow transitions and the disabled tokens on the input
     // family, which this page carries: 97.1 -> 97.3 KiB measured. Actuals plus minimal headroom, growth
     // from here fails.
-    limit: 97.4 * 1024,
+    // 97.4 -> 104.5 on 2026-12-02 for opt-in `TxSwitch` Liquid Glass (`variant="glass"`):
+    // `switch/style.css` grows 4,863 -> 11,893 B (+7,030 B after unifying light/dark lens rules) and
+    // `touch-surface/style.css` (+134 B) joins the closure (`glass-surface` was already present).
+    // Measured 104.0 KiB across 22 sheets (gzip 16.2 KiB, 0 repeated rules). Actuals plus minimal headroom.
+    // 104.5 -> 107.5 on 2026-12-02 for 4-tier `TxSwitch` (`switch/style.css` 12,940 B), `TxButton`
+    // spring loading morph, and `TxSpinner` spokes: 106.8 KiB across 22 sheets (gzip 16.6 KiB).
+    // Actuals plus minimal headroom, growth from here fails.
+    limit: 107.5 * 1024,
   },
   {
     label: 'admin list',
@@ -497,7 +516,10 @@ const pageStyleBudgets = [
     // closure; `avatar/style.css` 21.9 KiB + `file-uploader/style.css` 2.3 KiB join through
     // `style-deps.json`). Measured 216.9 KiB across 31 sheets (gzip 33.8 KiB, 0 repeated rules).
     // Actuals plus minimal headroom, growth from here fails.
-    limit: 218 * 1024,
+    // 218 -> 220 on 2026-12-02 for `TxButton` spring loading morph and `TxSpinner` spokes variant
+    // reached via the chat surface stack: 219.4 KiB across 31 sheets (gzip 33.7 KiB).
+    // Actuals plus minimal headroom, growth from here fails.
+    limit: 220 * 1024,
   },
 ]
 
@@ -597,6 +619,20 @@ const onDemandImportBudgets = [
   {
     subpath: 'scroll',
     allowedComponentDirs: ['scroll'],
+  },
+  {
+    subpath: 'surface-icon',
+    allowedComponentDirs: ['badge', 'base-surface', 'flow-light', 'glass-surface', 'icon', 'liquid', 'surface-icon', 'text-morph', 'touch-surface'],
+    forbiddenStaticSpecifierPrefixes: ['gsap'],
+  },
+  {
+    subpath: 'surface-menu',
+    allowedComponentDirs: ['badge', 'base-anchor', 'base-surface', 'card', 'flow-light', 'glass-surface', 'icon', 'liquid', 'popover', 'spinner', 'surface-icon', 'surface-menu', 'text-morph', 'tooltip', 'touch-surface'],
+    forbiddenStaticSpecifierPrefixes: ['gsap'],
+  },
+  {
+    subpath: 'switch',
+    allowedComponentDirs: ['glass-surface', 'liquid', 'switch', 'text-morph', 'text-transformer', 'touch-surface'],
   },
 ]
 const tuffexRootImportPatterns = [

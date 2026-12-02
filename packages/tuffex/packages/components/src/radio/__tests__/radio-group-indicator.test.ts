@@ -10,6 +10,7 @@ import TxRadioGroup from '../src/TxRadioGroup.vue'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const groupSfcSource = readFileSync(resolve(here, '../src/TxRadioGroup.vue'), 'utf8')
+const radioSfcSource = readFileSync(resolve(here, '../src/TxRadio.vue'), 'utf8')
 
 function domRect(x: number, y: number, width: number, height: number): DOMRect {
   return { x, y, left: x, top: y, right: x + width, bottom: y + height, width, height, toJSON: () => ({}) } as DOMRect
@@ -130,9 +131,43 @@ describe('txRadioGroup indicator placement', () => {
     wrapper.unmount()
   })
 
-  it('preserves clean rest visuals while wiring crystal-clear high-refraction engine="lens" for motion', async () => {
+  it('resolves indicatorVariant precedence (indicatorVariant > refraction > glass > blur > solid) and enforces 1C button radii', () => {
+    // 1C border-radius contract: zero 999px pill radius; inner button 12px (`--tx-button-radius`) and concentric 15px outer bar.
+    expect(groupSfcSource).not.toContain('999px')
+    expect(radioSfcSource).not.toContain('999px')
+    expect(groupSfcSource).toContain('border-radius: calc(var(--tx-button-radius, 12px) + 3px);')
+    expect(groupSfcSource).toContain('border-radius: var(--tx-button-radius, 12px);')
+    expect(radioSfcSource).toContain('border-radius: var(--tx-button-radius, 12px);')
+
+    const mountWith = (props: Record<string, unknown>) => mount(TxRadioGroup, {
+      props: { modelValue: 'a', type: 'button', ...props },
+      slots: { default: () => [h(TxRadio, { value: 'a', label: 'A' })] },
+    })
+
+    const wDefault = mountWith({})
+    expect(wDefault.classes()).toContain('tx-radio-group--indicator-solid')
+    wDefault.unmount()
+
+    const wBlur = mountWith({ blur: true })
+    expect(wBlur.classes()).toContain('tx-radio-group--indicator-blur')
+    wBlur.unmount()
+
+    const wGlassWinsBlur = mountWith({ glass: true, blur: true })
+    expect(wGlassWinsBlur.classes()).toContain('tx-radio-group--indicator-glass')
+    wGlassWinsBlur.unmount()
+
+    const wRefractionWinsAll = mountWith({ refraction: true, glass: true, blur: true })
+    expect(wRefractionWinsAll.classes()).toContain('tx-radio-group--indicator-refraction')
+    wRefractionWinsAll.unmount()
+
+    const wExplicitWins = mountWith({ indicatorVariant: 'outline', refraction: true, glass: true, blur: true })
+    expect(wExplicitWins.classes()).toContain('tx-radio-group--indicator-outline')
+    wExplicitWins.unmount()
+  })
+
+  it('preserves clean rest visuals while wiring crystal-clear high-refraction engine="lens" with 12px TxButton radius for refraction', async () => {
     const wrapper = mount(TxRadioGroup, {
-      props: { modelValue: 'focus', type: 'button', indicatorVariant: 'glass' },
+      props: { modelValue: 'focus', type: 'button', indicatorVariant: 'refraction' },
       slots: {
         default: () => [
           h(TxRadio, { value: 'focus', label: 'Focus' }),
@@ -152,26 +187,24 @@ describe('txRadioGroup indicator placement', () => {
     vi.advanceTimersByTime(32)
     await nextTick()
 
-    // Rest state restores the original clean plain + outline pill (glass lens emerges only on hover/press/motion).
+    // Rest state restores the original clean plain + outline pill (optical lens emerges only on hover/press/motion).
     const plainStyle = wrapper.find('.tx-radio-group__indicator-plain').attributes('style') ?? ''
     const outlineStyle = wrapper.find('.tx-radio-group__indicator-outline').attributes('style') ?? ''
     expect(plainStyle).toContain('opacity: 1')
     expect(outlineStyle).toContain('opacity: 1')
 
-    const carrier = wrapper.find('.tx-radio-group__indicator-glass-carrier')
+    const carrier = wrapper.find('.tx-radio-group__indicator-refraction-carrier')
     expect(carrier.exists()).toBe(true)
     expect(carrier.classes()).not.toContain('is-active')
-    // No milky inner white fill or highlight glaze layers clouding the lens.
-    expect(wrapper.find('.tx-radio-group__indicator-glass-fill').exists()).toBe(false)
-    expect(wrapper.find('.tx-radio-group__indicator-glass-sheen').exists()).toBe(false)
+    expect(wrapper.find('.tx-radio-group__indicator-glass-carrier').exists()).toBe(false)
 
-    // TxGlassSurface uses engine="lens" with achromatic high-refraction edge optics calibrated for a 28px pill.
+    // TxGlassSurface uses engine="lens" with 9px concentric borderRadius and calibrated edge optics.
     const glassSurface = wrapper.findComponent(TxGlassSurface)
     expect(glassSurface.exists()).toBe(true)
     expect(glassSurface.props('engine')).toBe('lens')
     expect(glassSurface.props('width')).toBe(58)
     expect(glassSurface.props('height')).toBe(28)
-    expect(glassSurface.props('borderRadius')).toBe(14)
+    expect(glassSurface.props('borderRadius')).toBe(12)
     expect(glassSurface.props('bezel')).toBe(6)
     expect(glassSurface.props('thickness')).toBe(15)
     expect(glassSurface.props('ior')).toBe(1.52)
@@ -183,8 +216,6 @@ describe('txRadioGroup indicator placement', () => {
     expect(glassSurface.props('rimLight')).toBe(0.45)
     expect(glassSurface.props('frost')).toBe(0)
     expect(glassSurface.props('backgroundOpacity')).toBe(0)
-    expect(glassSurface.props('borderWidth')).not.toBe(8)
-    expect(glassSurface.props('distortionScale')).not.toBe(2)
 
     // Overflow stays visible so enlarged pressed/traveling loupe never clips against the track,
     // and Safari/Firefox fallback stays ultra-transparent rather than milky.
@@ -195,7 +226,7 @@ describe('txRadioGroup indicator placement', () => {
     wrapper.unmount()
   })
 
-  it('keeps TxGlassSurface layout width stable mid-flight with strong click swell and updates once after settling', async () => {
+  it('keeps TxGlassSurface layout width stable mid-flight with tall pressGrowY overhang and updates once after settling', async () => {
     const value = ref('day')
     const wrapper = mount({
       components: { TxRadio, TxRadioGroup },
@@ -203,7 +234,7 @@ describe('txRadioGroup indicator placement', () => {
         return () => h(TxRadioGroup, {
           'modelValue': value.value,
           'onUpdate:modelValue': (v: string | number) => { value.value = String(v) },
-          'indicatorVariant': 'glass',
+          'indicatorVariant': 'refraction',
         }, () => [
           h(TxRadio, { value: 'day', label: 'Day' }),
           h(TxRadio, { value: 'quarter', label: 'Quarterly' }),
@@ -222,7 +253,7 @@ describe('txRadioGroup indicator placement', () => {
     await nextTick()
 
     const glassSurface = groupWrapper.findComponent(TxGlassSurface)
-    const glassEl = groupWrapper.find('.tx-radio-group__indicator-glass').element as HTMLElement
+    const refractionEl = groupWrapper.find('.tx-radio-group__indicator-refraction').element as HTMLElement
     expect(glassSurface.props('width')).toBe(44)
 
     // Click the wider option to start animated flight.
@@ -231,31 +262,31 @@ describe('txRadioGroup indicator placement', () => {
     vi.advanceTimersByTime(144)
     await nextTick()
 
-    // Mid-flight: glass lens emerges cleanly with strong ~1.22x swell, plain fades out, and TxGlassSurface width stays fixed at 44!
-    const carrier = groupWrapper.find('.tx-radio-group__indicator-glass-carrier')
+    // Mid-flight: optical lens emerges cleanly with tall vertical overhang (~1.5x+), plain fades out, and TxGlassSurface width stays fixed at 44!
+    const carrier = groupWrapper.find('.tx-radio-group__indicator-refraction-carrier')
     expect(carrier.classes()).toContain('is-active')
     expect(groupWrapper.find('.tx-radio-group__indicator-plain').attributes('style') ?? '').toContain('opacity: 0')
     expect(glassSurface.props('width')).toBe(44)
     expect(carrier.attributes('style') ?? '').toMatch(/scale\(1\.[0-9]+,/)
-    const [, flightScaleY] = parseScalePair(glassEl.style.getPropertyValue('scale'))
-    expect(flightScaleY).toBeGreaterThanOrEqual(1.19)
+    const [, flightScaleY] = parseScalePair(refractionEl.style.getPropertyValue('scale'))
+    expect(flightScaleY).toBeGreaterThanOrEqual(1.36)
 
     // Advance until settled: TxGlassSurface updates once to the new settled width (96) and returns to clean rest.
     vi.advanceTimersByTime(700)
     await nextTick()
     expect(carrier.classes()).not.toContain('is-active')
     expect(groupWrapper.find('.tx-radio-group__indicator-plain').attributes('style') ?? '').toContain('opacity: 1')
-    expect(glassEl.style.getPropertyValue('--tx-glass-lift')).toBe('')
+    expect(refractionEl.style.getPropertyValue('--tx-glass-lift')).toBe('')
     expect(glassSurface.props('width')).toBe(96)
     expect(value.value).toBe('quarter')
 
     wrapper.unmount()
   })
 
-  it('integrates useLiquidTouch for PC hover lift/lean and stronger ~1.24x press swell', async () => {
+  it('integrates useLiquidTouch for PC hover lift/lean and asymmetric pressGrowY overhang on refraction', async () => {
     const wrapper = mount(TxRadioGroup, {
       attachTo: document.body,
-      props: { modelValue: 'focus', type: 'button', indicatorVariant: 'glass' },
+      props: { modelValue: 'focus', type: 'button', indicatorVariant: 'refraction' },
       slots: {
         default: () => [
           h(TxRadio, { value: 'focus', label: 'Focus' }),
@@ -272,11 +303,11 @@ describe('txRadioGroup indicator placement', () => {
     await nextTick()
     vi.advanceTimersByTime(32)
     await nextTick()
-    mockElementMetrics(wrapper.find('.tx-radio-group__indicator-glass').element as HTMLElement | undefined, 60, 28)
+    mockElementMetrics(wrapper.find('.tx-radio-group__indicator-refraction').element as HTMLElement | undefined, 60, 28)
 
     const hit = wrapper.find('.tx-radio-group__indicator-hit').element as HTMLElement
-    const glassEl = wrapper.find('.tx-radio-group__indicator-glass').element as HTMLElement
-    const carrier = wrapper.find('.tx-radio-group__indicator-glass-carrier')
+    const refractionEl = wrapper.find('.tx-radio-group__indicator-refraction').element as HTMLElement
+    const carrier = wrapper.find('.tx-radio-group__indicator-refraction-carrier')
 
     // Hovering active pill with mouse lifts --tx-glass-lift and leans toward pointer.
     hit.dispatchEvent(pointerEvent('pointerenter', 160, 68, { buttons: 0 }))
@@ -285,34 +316,124 @@ describe('txRadioGroup indicator placement', () => {
 
     expect(carrier.classes()).toContain('is-hovered')
     expect(carrier.classes()).toContain('is-active')
-    expect(Number(glassEl.style.getPropertyValue('--tx-glass-lift'))).toBeCloseTo(0.28, 1)
-    expect(glassEl.style.getPropertyValue('translate')).not.toBe('')
-    expect(glassEl.style.getPropertyValue('scale')).not.toBe('')
+    expect(Number(refractionEl.style.getPropertyValue('--tx-glass-lift'))).toBeCloseTo(0.28, 1)
+    expect(refractionEl.style.getPropertyValue('translate')).not.toBe('')
+    expect(refractionEl.style.getPropertyValue('scale')).not.toBe('')
 
-    // Pressing swells capsule strongly (~1.24x) and drives --tx-glass-lift -> 1.
+    // Pressing swells X sleek (~1.20x) while Y clearly overhangs the 36px bar (~1.58x -> ~44px).
     hit.dispatchEvent(pointerEvent('pointerdown', 134, 68, { buttons: 1 }))
     vi.advanceTimersByTime(360)
     await nextTick()
 
     expect(carrier.classes()).toContain('is-active')
-    expect(Number(glassEl.style.getPropertyValue('--tx-glass-lift'))).toBeCloseTo(1, 1)
-    const [pressScaleX, pressScaleY] = parseScalePair(glassEl.style.getPropertyValue('scale'))
-    expect(pressScaleX).toBeGreaterThanOrEqual(1.22)
-    expect(pressScaleY).toBeGreaterThanOrEqual(1.22)
+    expect(Number(refractionEl.style.getPropertyValue('--tx-glass-lift'))).toBeCloseTo(1, 1)
+    const [pressScaleX, pressScaleY] = parseScalePair(refractionEl.style.getPropertyValue('scale'))
+    expect(pressScaleX).toBeCloseTo(1.22, 1)
+    expect(pressScaleY).toBeGreaterThanOrEqual(1.44)
+    expect(28 * pressScaleY).toBeGreaterThan(40)
 
-    // Releasing outside returns cleanly to rest and clears inline touch styles.
-    window.dispatchEvent(pointerEvent('pointerup', 134, 68, { buttons: 0 }))
+    // Dragging halfway onto "Review" splits active blue ink pixel-accurately across both overlapping labels.
+    const buttons = wrapper.findAll('button.tx-radio')
+    window.dispatchEvent(pointerEvent('pointermove', 166, 68, { buttons: 1 }))
+    await nextTick()
+    const firstBtn = buttons[0]!.element as HTMLElement
+    const secondBtn = buttons[1]!.element as HTMLElement
+    expect(firstBtn.classList.contains('is-lens-split')).toBe(true)
+    expect(secondBtn.classList.contains('is-lens-split')).toBe(true)
+    expect(Number.parseFloat(secondBtn.style.getPropertyValue('--tx-lens-s'))).toBeCloseTo(0, 1)
+    expect(Number.parseFloat(secondBtn.style.getPropertyValue('--tx-lens-e'))).toBeGreaterThan(10)
+
+    // Releasing outside returns cleanly to rest and clears inline touch & lens-split styles.
+    window.dispatchEvent(pointerEvent('pointerup', 166, 68, { buttons: 0 }))
     hit.dispatchEvent(pointerEvent('pointerleave', 10, 10, { buttons: 0 }))
-    vi.advanceTimersByTime(600)
+    vi.advanceTimersByTime(1000)
     await nextTick()
 
     expect(carrier.classes()).not.toContain('is-active')
-    expect(glassEl.style.getPropertyValue('--tx-glass-lift')).toBe('')
+    expect(refractionEl.style.getPropertyValue('--tx-glass-lift')).toBe('')
+    expect(firstBtn.classList.contains('is-lens-split')).toBe(false)
+    expect(secondBtn.classList.contains('is-lens-split')).toBe(false)
+    expect(secondBtn.style.getPropertyValue('--tx-lens-e')).toBe('')
 
     wrapper.unmount()
   })
 
-  it('upgrades blur indicator to continuous lift emergence, GPU carrier, useLiquidTouch swell, and clean rest', async () => {
+  it('renders lightweight pure-CSS crystal glass loupe without TxGlassSurface SVG overhead and tall pressGrowY overhang', async () => {
+    const value = ref('focus')
+    const wrapper = mount({
+      components: { TxRadio, TxRadioGroup },
+      setup() {
+        return () => h(TxRadioGroup, {
+          'modelValue': value.value,
+          'onUpdate:modelValue': (v: string | number) => { value.value = String(v) },
+          'indicatorVariant': 'glass',
+        }, () => [
+          h(TxRadio, { value: 'focus', label: 'Focus' }),
+          h(TxRadio, { value: 'review', label: 'Review' }),
+        ])
+      },
+    }, { attachTo: document.body })
+
+    const groupWrapper = wrapper.findComponent(TxRadioGroup)
+    setupGroupLayout(groupWrapper, [
+      { value: 'focus', label: 'Focus', left: 3, width: 58 },
+      { value: 'review', label: 'Review', left: 65, width: 72 },
+    ])
+
+    await nextTick()
+    vi.advanceTimersByTime(32)
+    await nextTick()
+
+    // Pure CSS glass: NO TxGlassSurface SVG displacement filter!
+    expect(groupWrapper.findComponent(TxGlassSurface).exists()).toBe(false)
+    expect(groupWrapper.find('.tx-radio-group__indicator-refraction-carrier').exists()).toBe(false)
+    expect(groupSfcSource).toContain('backdrop-filter: blur(1.2px) saturate(1.28) brightness(1.03);')
+    expect(groupSfcSource).toContain('backdrop-filter: blur(1.2px) saturate(1.28) brightness(1.08);')
+
+    const carrier = groupWrapper.find('.tx-radio-group__indicator-glass-carrier')
+    const glassEl = groupWrapper.find('.tx-radio-group__indicator-glass').element as HTMLElement
+    const hit = groupWrapper.find('.tx-radio-group__indicator-hit').element as HTMLElement
+    mockElementMetrics(glassEl, 58, 28)
+
+    // Hover lifts subtly (~0.28) while keeping rest pill crisp.
+    hit.dispatchEvent(pointerEvent('pointerenter', 132, 68, { buttons: 0 }))
+    vi.advanceTimersByTime(240)
+    await nextTick()
+    expect(carrier.classes()).toContain('is-hovered')
+    expect(carrier.classes()).not.toContain('is-active')
+    expect(groupWrapper.find('.tx-radio-group__indicator-plain').attributes('style') ?? '').toContain('opacity: 1')
+    expect(Number(glassEl.style.getPropertyValue('--tx-glass-lift'))).toBeCloseTo(0.28, 1)
+
+    // Press swells cleanly past the outer 36px bar (~1.58x Y vs ~1.20x X) and hides plain pill.
+    hit.dispatchEvent(pointerEvent('pointerdown', 132, 68, { buttons: 1 }))
+    vi.advanceTimersByTime(360)
+    await nextTick()
+    expect(carrier.classes()).toContain('is-active')
+    expect(groupWrapper.find('.tx-radio-group__indicator-plain').attributes('style') ?? '').toContain('opacity: 0')
+    const [gx, gy] = parseScalePair(glassEl.style.getPropertyValue('scale'))
+    expect(gx).toBeCloseTo(1.22, 1)
+    expect(gy).toBeGreaterThanOrEqual(1.44)
+
+    window.dispatchEvent(pointerEvent('pointerup', 132, 68, { buttons: 0 }))
+    hit.dispatchEvent(pointerEvent('pointerleave', 10, 10, { buttons: 0 }))
+    vi.advanceTimersByTime(500)
+    await nextTick()
+
+    // Click-slide updates on settle and returns cleanly to rest.
+    await groupWrapper.findAll('button.tx-radio')[1]!.trigger('click')
+    await nextTick()
+    vi.advanceTimersByTime(120)
+    await nextTick()
+    expect(carrier.classes()).toContain('is-active')
+    vi.advanceTimersByTime(650)
+    await nextTick()
+    expect(value.value).toBe('review')
+    expect(carrier.classes()).not.toContain('is-active')
+
+    wrapper.unmount()
+  })
+
+  it('upgrades blur indicator to continuous lift emergence, GPU carrier, asymmetric pressGrowY swell, and clean rest', async () => {
     const value = ref('focus')
     const wrapper = mount({
       components: { TxRadio, TxRadioGroup },
@@ -346,7 +467,8 @@ describe('txRadioGroup indicator placement', () => {
     const hit = groupWrapper.find('.tx-radio-group__indicator-hit').element as HTMLElement
     mockElementMetrics(blurEl, 52, 28)
 
-    // 1. Rest: plain & outline crisp (opacity 1), blur inactive (--tx-glass-lift unset), direct 1px blur token set.
+    // 1. Rest: plain & outline crisp (opacity 1), blur inactive (--tx-glass-lift unset), direct 1px blur token set, zero SVG filter.
+    expect(groupWrapper.findComponent(TxGlassSurface).exists()).toBe(false)
     expect(carrier.exists()).toBe(true)
     expect(carrier.classes()).not.toContain('is-active')
     expect(groupWrapper.find('.tx-radio-group__indicator-plain').attributes('style') ?? '').toContain('opacity: 1')
@@ -370,7 +492,7 @@ describe('txRadioGroup indicator placement', () => {
     expect(groupWrapper.find('.tx-radio-group__indicator-outline').attributes('style') ?? '').toContain('opacity: 1')
     expect(Number(blurEl.style.getPropertyValue('--tx-glass-lift'))).toBeCloseTo(0.28, 1)
 
-    // 3. Press: swells blur droplet (~1.18x), lifts --tx-glass-lift -> 1 (sheer 1px frost), and hides plain pill.
+    // 3. Press: swells blur droplet (~1.18x X, ~1.50x Y overhang over 36px bar), lifts --tx-glass-lift -> 1, hides plain pill.
     hit.dispatchEvent(pointerEvent('pointerdown', 128, 68, { buttons: 1 }))
     vi.advanceTimersByTime(320)
     await nextTick()
@@ -381,7 +503,7 @@ describe('txRadioGroup indicator placement', () => {
     expect(Number(blurEl.style.getPropertyValue('--tx-glass-lift'))).toBeCloseTo(1, 1)
     const [blurPressX, blurPressY] = parseScalePair(blurEl.style.getPropertyValue('scale'))
     expect(blurPressX).toBeGreaterThanOrEqual(1.16)
-    expect(blurPressY).toBeGreaterThanOrEqual(1.16)
+    expect(blurPressY).toBeGreaterThanOrEqual(1.38)
 
     // Release while still hovered eases smoothly back to faint hover mist (~0.28 lift) with crisp plain pill restored.
     window.dispatchEvent(pointerEvent('pointerup', 128, 68, { buttons: 0 }))
@@ -399,7 +521,7 @@ describe('txRadioGroup indicator placement', () => {
     await nextTick()
     expect(blurEl.style.getPropertyValue('--tx-glass-lift')).toBe('')
 
-    // 4. Click-slide to wider option: full frosted veil + swell (~1.14x+), fixed 52px layout width mid-flight, then clean rest at 84px.
+    // 4. Click-slide to wider option: full frosted veil + vertical overhang, fixed 52px layout width mid-flight, then clean rest at 84px.
     await groupWrapper.findAll('button.tx-radio')[1]!.trigger('click')
     await nextTick()
     vi.advanceTimersByTime(144)
@@ -410,7 +532,7 @@ describe('txRadioGroup indicator placement', () => {
     expect(groupWrapper.find('.tx-radio-group__indicator-plain').attributes('style') ?? '').toContain('opacity: 0')
     expect(Number(blurEl.style.getPropertyValue('--tx-glass-lift'))).toBeGreaterThanOrEqual(0.8)
     const [, blurFlightY] = parseScalePair(blurEl.style.getPropertyValue('scale'))
-    expect(blurFlightY).toBeGreaterThanOrEqual(1.14)
+    expect(blurFlightY).toBeGreaterThanOrEqual(1.32)
 
     vi.advanceTimersByTime(650)
     await nextTick()
@@ -550,7 +672,7 @@ describe('txRadioGroup indicator placement', () => {
   it('detects active theme from DOM (.dark / data-theme) via MutationObserver with matchMedia fallback', async () => {
     const wrapper = mount(TxRadioGroup, {
       attachTo: document.body,
-      props: { modelValue: 'a', type: 'button', indicatorVariant: 'glass' },
+      props: { modelValue: 'a', type: 'button', indicatorVariant: 'refraction' },
       slots: {
         default: () => [
           h(TxRadio, { value: 'a', label: 'A' }),
@@ -579,7 +701,7 @@ describe('txRadioGroup indicator placement', () => {
     await nextTick()
 
     expect(wrapper.classes()).toContain('is-dark')
-    expect(wrapper.find('.tx-radio-group__indicator-glass-carrier').classes()).toContain('is-dark')
+    expect(wrapper.find('.tx-radio-group__indicator-refraction-carrier').classes()).toContain('is-dark')
     expect(glassSurface.props('rimLight')).toBeGreaterThan(lightRim as number)
 
     // Explicit data-theme="light" on documentElement overrides class.
@@ -612,7 +734,7 @@ describe('txRadioGroup indicator placement', () => {
         return () => h(TxRadioGroup, {
           'modelValue': value.value,
           'onUpdate:modelValue': (v: string | number) => { value.value = String(v) },
-          'indicatorVariant': 'glass',
+          'indicatorVariant': 'refraction',
         }, () => [
           h(TxRadio, { value: 'focus', label: 'Focus' }),
           h(TxRadio, { value: 'review', label: 'Review' }),
@@ -651,7 +773,7 @@ describe('txRadioGroup indicator placement', () => {
     // Push past the right track edge: rubberband allows subtle overscroll past maxX without escaping wildly.
     window.dispatchEvent(pointerEvent('pointermove', 340, 69, { pointerType: 'touch', pointerId: 8 }))
     await nextTick()
-    const draggedX = parseTranslateX(groupWrapper.find('.tx-radio-group__indicator-glass-carrier').attributes('style') ?? '')
+    const draggedX = parseTranslateX(groupWrapper.find('.tx-radio-group__indicator-refraction-carrier').attributes('style') ?? '')
     // Track right-most button starts around x=131 (maxX ≈ 131); rubberband pulls past it by < 12px.
     expect(draggedX).toBeGreaterThan(128)
     expect(draggedX).toBeLessThan(150)
@@ -665,7 +787,7 @@ describe('txRadioGroup indicator placement', () => {
     wrapper.unmount()
   })
 
-  it('settles instantaneously without lens/blur activation, lean, or stretch under prefers-reduced-motion: reduce', async () => {
+  it('settles instantaneously without lens/glass/blur activation, lean, or stretch under prefers-reduced-motion: reduce', async () => {
     vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
       matches: query === '(prefers-reduced-motion: reduce)',
       media: query,
@@ -677,7 +799,7 @@ describe('txRadioGroup indicator placement', () => {
       dispatchEvent: vi.fn(),
     }) as unknown as MediaQueryList)
 
-    for (const variant of ['glass', 'blur'] as const) {
+    for (const variant of ['refraction', 'glass', 'blur'] as const) {
       const value = ref('focus')
       const wrapper = mount({
         components: { TxRadio, TxRadioGroup },
@@ -722,7 +844,7 @@ describe('txRadioGroup indicator placement', () => {
     }
   })
 
-  it('honors explicit stiffness/damping overrides while using snappier defaults for glass and blur', async () => {
+  it('honors explicit stiffness/damping overrides while using snappier defaults for refraction, glass, and blur', async () => {
     const mountVariant = (props: Record<string, unknown>) => {
       const value = ref('a')
       const wrapper = mount({
@@ -746,47 +868,53 @@ describe('txRadioGroup indicator placement', () => {
       return { wrapper, groupWrapper, value }
     }
 
+    const fastRefraction = mountVariant({ indicatorVariant: 'refraction' })
     const fastGlass = mountVariant({ indicatorVariant: 'glass' })
     const fastBlur = mountVariant({ indicatorVariant: 'blur' })
-    const customSlowGlass = mountVariant({ indicatorVariant: 'glass', stiffness: 60, damping: 8 })
+    const customSlow = mountVariant({ indicatorVariant: 'refraction', stiffness: 60, damping: 8 })
 
     await nextTick()
     vi.advanceTimersByTime(32)
     await nextTick()
 
+    await fastRefraction.groupWrapper.findAll('button.tx-radio')[1]!.trigger('click')
     await fastGlass.groupWrapper.findAll('button.tx-radio')[1]!.trigger('click')
     await fastBlur.groupWrapper.findAll('button.tx-radio')[1]!.trigger('click')
-    await customSlowGlass.groupWrapper.findAll('button.tx-radio')[1]!.trigger('click')
+    await customSlow.groupWrapper.findAll('button.tx-radio')[1]!.trigger('click')
     await nextTick()
     await nextTick()
 
-    // Mid-flight at 200ms: default glass & blur (360/30) travel much further than explicit slow override (60/8).
+    // Mid-flight at 200ms: default liquid springs (360/30) travel much further than explicit slow override (60/8).
     vi.advanceTimersByTime(200)
     await nextTick()
 
+    const fastRefractionX = parseTranslateX(fastRefraction.groupWrapper.find('.tx-radio-group__indicator-refraction-carrier').attributes('style') ?? '')
     const fastGlassX = parseTranslateX(fastGlass.groupWrapper.find('.tx-radio-group__indicator-glass-carrier').attributes('style') ?? '')
     const fastBlurX = parseTranslateX(fastBlur.groupWrapper.find('.tx-radio-group__indicator-blur-carrier').attributes('style') ?? '')
-    const slowX = parseTranslateX(customSlowGlass.groupWrapper.find('.tx-radio-group__indicator-glass-carrier').attributes('style') ?? '')
+    const slowX = parseTranslateX(customSlow.groupWrapper.find('.tx-radio-group__indicator-refraction-carrier').attributes('style') ?? '')
 
+    expect(fastRefractionX).toBeGreaterThan(slowX + 20)
     expect(fastGlassX).toBeGreaterThan(slowX + 20)
     expect(fastBlurX).toBeGreaterThan(slowX + 20)
-    expect(customSlowGlass.value.value).toBe('a')
+    expect(customSlow.value.value).toBe('a')
 
-    // After another 300ms (total 500ms), default glass & blur (360/30) have settled while explicit slow (60/8) is still moving.
+    // After another 300ms (total 500ms), default liquid springs (360/30) have settled while explicit slow (60/8) is still moving.
     vi.advanceTimersByTime(300)
     await nextTick()
 
+    expect(fastRefraction.value.value).toBe('b')
     expect(fastGlass.value.value).toBe('b')
     expect(fastBlur.value.value).toBe('b')
-    expect(customSlowGlass.value.value).toBe('a')
+    expect(customSlow.value.value).toBe('a')
 
     // Given enough time, the explicit slow spring finishes settling too.
     vi.advanceTimersByTime(2000)
     await nextTick()
-    expect(customSlowGlass.value.value).toBe('b')
+    expect(customSlow.value.value).toBe('b')
 
+    fastRefraction.wrapper.unmount()
     fastGlass.wrapper.unmount()
     fastBlur.wrapper.unmount()
-    customSlowGlass.wrapper.unmount()
+    customSlow.wrapper.unmount()
   })
 })

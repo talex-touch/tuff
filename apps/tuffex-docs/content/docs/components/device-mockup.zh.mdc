@@ -29,8 +29,6 @@ code: |
 
 ## 用法
 
-`TxDeviceMockup` 内置 75+ 款可按需 Tree-Shaking 的手机、平板、桌面、圆形与方形手表及浏览器预设，提供真 3D 挤出机身、Shots.so 风格阴影与一键场景搭配、弹性形变切换动画及按需加载的客户端 SVG/PNG/WebP 导出。
-
 ### 多设备库与弹性形变
 
 按家族浏览或关键词搜索 75+ 款机型，切换机型与横竖屏时自动播放平滑弹性形变动画（`animated` 默认开启）。
@@ -311,19 +309,6 @@ code: |
   // '@talex-touch/tuffex/device-mockup/export'
 ---
 :::
-
-## 概述
-
-- `TxDeviceMockup` 通过 border-box `ResizeObserver` 测量舞台边界并按 `fit` 策略等比缩放内部逻辑视口，缩放变化直接同步不触发形变过渡，卸载时自动清理观察器与定时器。
-- 3D 透视模式启用多层 Z 轴实体挤出机身与独立着地平面阴影，不再将 2D 阴影随平面浮空旋转；透明玻璃边框自动呈现折射厚度边缘。
-- 切换 `device`、`orientation`、`scene`、`frameStyle`、`finish` 或 `framing` 时触发短暂的弹性形变过渡（横竖屏切换叠加旋转阻尼回正）；在 `prefers-reduced-motion: reduce` 下自动跳过所有过渡与指针倾角。
-- 核心组件不静态引入全量预设、场景或导出器；传入预设对象可完全零额外体积运行，传入未注册的字符串 ID 时仅按家族动态加载对应分片。
-- 根节点声明 `role="figure"` 并结合 `alt` / `title` / `labels` 提供无障碍名称；浅色与深色舞台背景自动切换高对比度水印与图注墨色。
-
-## 技术实现
-
-- 多入口 Tree-Shaking 架构：核心渲染（`TxDeviceMockup.vue` + `layout.ts`）、按家族拆分的 75+ 机型目录（`presets/{ios,android,tablet,desktop,watch,browser}`）、精选搭配（`scenes/`）与客户端 SVG/Canvas 导出器（`export/`）相互解耦。
-- 源码：`packages/tuffex/packages/components/src/device-mockup/`。
 
 <TuffDocSourceLink />
 

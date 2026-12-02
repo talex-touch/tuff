@@ -473,4 +473,35 @@ describe('useLiquidTouch', () => {
     expect(surface.style.getPropertyValue('scale')).toBe('')
     wrapper.unmount()
   })
+
+  it('scales Y independently of X when pressGrowY is provided', async () => {
+    const growY = ref(0.5)
+    const { element } = mountSurface({
+      hoverLift: 0.3,
+      pressGrow: 0.2,
+      pressGrowY: () => growY.value,
+    })
+    await Promise.resolve()
+
+    // Hover lifts to 0.3: X scales by 1 + 0.2 * 0.3 = 1.06, Y scales by 1 + 0.5 * 0.3 = 1.15.
+    element.dispatchEvent(pointer('pointerenter', 150, 150))
+    runFrames(120)
+    expect(lifted(element)).toBeCloseTo(0.3, 3)
+    expect(scales(element)[0]).toBeCloseTo(1.06, 3)
+    expect(scales(element)[1]).toBeCloseTo(1.15, 3)
+
+    // Full press lifts to 1: X scales to 1.2 while Y overhangs at 1.5.
+    element.dispatchEvent(pointer('pointerdown', 150, 150, { buttons: 1 }))
+    runFrames(120)
+    expect(lifted(element)).toBeCloseTo(1, 3)
+    expect(scales(element)[0]).toBeCloseTo(1.2, 3)
+    expect(scales(element)[1]).toBeCloseTo(1.5, 3)
+
+    // Release and leave clears inline scale cleanly.
+    window.dispatchEvent(pointer('pointerup', 150, 150))
+    element.dispatchEvent(pointer('pointerleave', 150, 150))
+    runFrames(180)
+    expect(element.style.getPropertyValue('scale')).toBe('')
+    expect(element.style.getPropertyValue('--tx-glass-lift')).toBe('')
+  })
 })

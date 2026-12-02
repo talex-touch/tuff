@@ -255,16 +255,8 @@ code: |
 
 ## 概述
 
-- 定位走 `TxBaseAnchor`（Floating UI `flip` + `shift` + `size`），靠近视口边缘时翻转、平移并收缩高度。
-- `pointer` 模式下，在同一触发区域重复右键，锚点移到最新位置。
-- 默认 Esc、外部点击与选中都会关闭；关闭前先清空高亮、再以 `TxCardItem` 激活态确认，然后派发 `select`。不关闭的条目立即派发。
-- 子菜单沿用根菜单的 `closeOnSelect` 与 `activationFeedback`，选中子项关闭整条链；点击子面板不算外部点击。
-- 悬停桥覆盖父子面板间隙；斜向经过的兄弟行不展开，停留约 100ms 才切换。
-- 键盘：方向键与 Home / End 在面板内移动，只识别 `role="menuitem"`（`menu`）或 `role="option"`（`listbox`）的子项；子菜单可用键盘展开与收回。
-
-## 技术实现
-
-- 确认反馈由 `packages/tuffex/packages/utils/menu-activation-feedback.ts` 驱动，与 DropdownMenu 共用。
-- 源码：`packages/tuffex/packages/components/src/context-menu/`。
+- 基于 `TxBaseAnchor` 自动避让视口边界；`pointer` 模式下重复右键更新锚点位置，默认 Escape、外部点击与选中均关闭菜单。
+- 子菜单继承根级 `closeOnSelect` 与 `activationFeedback`，点击子面板不视为外部点击，悬停桥对斜向经过兄弟行设约 100ms 切换缓冲。
+- 方向键与 `Home` / `End` 在 `role="menuitem"`（`menu`）或 `role="option"`（`listbox`）间移动，并支持键盘展开与收回子菜单。
 
 <TuffDocSourceLink />

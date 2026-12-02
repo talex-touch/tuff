@@ -56,8 +56,8 @@ export interface FrameworkCoverageSummary {
 }
 
 /**
- * The 100 modules whose docs showcase is one WC + React pair
- * (all 99 Basics Suite modules + `stream-text`).
+ * The 102 modules whose docs showcase is one WC + React pair
+ * (all 101 Basics Suite modules + `stream-text`).
  */
 export type BasicsReadyComponentId
   // Phase-1 Tier A (18)
@@ -95,7 +95,7 @@ export type BasicsReadyComponentId
     // Phase-1 Tier C (2)
     | 'stream-text'
     | 'markdown-view'
-    // Basics Pack A (35)
+    // Basics Pack A (36)
     | 'container'
     | 'flex'
     | 'grid'
@@ -109,6 +109,7 @@ export type BasicsReadyComponentId
     | 'text'
     | 'icon'
     | 'icon-chip'
+    | 'surface-icon'
     | 'cell-link'
     | 'blank-slate'
     | 'empty-state'
@@ -131,7 +132,7 @@ export type BasicsReadyComponentId
     | 'toast'
     | 'toast-panel'
     | 'timeline'
-    // Basics Pack B (33)
+    // Basics Pack B (34)
     | 'number-input'
     | 'search-input'
     | 'sensitive-input'
@@ -155,6 +156,7 @@ export type BasicsReadyComponentId
     | 'context-menu'
     | 'dropdown-menu'
     | 'flat-dropdown'
+    | 'surface-menu'
     | 'selection-actions'
     | 'data-table'
     | 'descriptions'
@@ -273,7 +275,7 @@ export type AiReadyComponentId
     | 'working-indicator'
 
 /**
- * Component IDs adapted across Vue, React, and Web Components (200/200).
+ * Component IDs adapted across Vue, React, and Web Components (202/202).
  * Derived directly from `@talex-touch/tuffex-core/compat` (Single Source of Truth).
  */
 export type ReadyComponentId = BasicsReadyComponentId | ProReactReadyComponentId | AiReadyComponentId

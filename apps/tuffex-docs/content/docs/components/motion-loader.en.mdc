@@ -9,12 +9,6 @@ syncStatus: reviewed
 verified: false
 ---
 
-## Overview
-
-`TxMotionLoader` preserves the 134 named Amicro loading implementations and the three additional CSS loaders. Each variant has its own source geometry, trajectory, phase offsets and cadence. The catalog below keeps the original IDs and exported names. This is an indeterminate loading indicator; it never reports business completion.
-
-The root is a polite status region with a stable accessible label. Animated artwork is hidden from assistive technology. Playback requires `playing=true`, a mounted visible component, a visible document and no reduced-motion preference. When any gate closes, native animations are cancelled and readable static artwork remains. Resuming starts the source rhythm again.
-
 ## Usage
 
 ### All named scenes
@@ -245,13 +239,3 @@ Sources are pinned to Amicro commit `43c29ce9cdd16459e3eab4992381b8d35b38776a` u
 | `wave-physics-loader` | WavePhysicsLoader | [`registry/ui/loading/wave-physics-loader.tsx`](https://github.com/Subhan-code/Amicro--Micro-transitions-/blob/43c29ce9cdd16459e3eab4992381b8d35b38776a/registry/ui/loading/wave-physics-loader.tsx) | 15 bars + ball; 201 phases; 4 bounces; 4s |
 | `waveform-loader` | WaveformLoader | [`registry/ui/loading/waveform-loader.tsx`](https://github.com/Subhan-code/Amicro--Micro-transitions-/blob/43c29ce9cdd16459e3eab4992381b8d35b38776a/registry/ui/loading/waveform-loader.tsx) | height=[4,24,4] · 1s/easeInOut<br>height=[4,24,4] · 1s/easeInOut, phase 0.421s<br>height=[4,24,4] · 1s/easeInOut, phase 0.455s<br>height=[4,24,4] · 1s/easeInOut, phase 0.071s<br>height=[4,24,4] · 1s/easeInOut, phase -0.378s<br>height=[4,24,4] · 1s/easeInOut, phase -0.479s<br>height=[4,24,4] · 1s/easeInOut, phase -0.14s<br>height=[4,24,4] · 1s/easeInOut, phase 0.328s |
 | `zig-zag-pulse` | ZigZagPulse | [`registry/ui/loading/zig-zag-pulse.tsx`](https://github.com/Subhan-code/Amicro--Micro-transitions-/blob/43c29ce9cdd16459e3eab4992381b8d35b38776a/registry/ui/loading/zig-zag-pulse.tsx) | opacity=[0.2,1,0.2] · 1.2s/easeInOut<br>opacity=[0.2,1,0.2] · 1.2s/easeInOut, phase 0.1s<br>opacity=[0.2,1,0.2] · 1.2s/easeInOut, phase 0.2s<br>opacity=[0.2,1,0.2] · 1.2s/easeInOut, phase 0.3s<br>opacity=[0.2,1,0.2] · 1.2s/easeInOut, phase 0.4s<br>opacity=[0.2,1,0.2] · 1.2s/easeInOut, phase 0.5s |
-
-## Technologies
-
-Source declarations render native HTML/SVG without React, Framer Motion or Tailwind runtime. Web Animations preserves separate property tracks, explicit keyframe stops and staggered delays. Spring-marked scenes use the shared TuffEx `resolveTransition` compiler. Text changes use `TxTextMorph`; Skeleton, SkeletonLoader and FluidSkeleton compose the existing `TxSkeleton` geometry without a second unmanaged skeleton loop.
-
-WavePhysicsLoader retains 15 bars, 201 sampled phases, four parabolic bounces per crossing, the cosine influence radius, impact indentation and ball squash/stretch. Its four-second round trip is not replaced by a generic wave. The 292px source scene has a 0.38 native presentation scale before the public size multiplier.
-
-TextDots retains its three source stop lists: `[0, 0.2, 0.8, 1]`, `[0, 0.4, 0.8, 1]` and `[0, 0.6, 0.8, 1]`. MatrixGridLoader retains `[0, 0.5, 0.75, 1]` with the four delays 0.2, 0.4, 0.8 and 0.6 seconds. AppleEqualizer freezes the source's random delay samples to 0.06, 0.41, 0.19 and 0.32 seconds for deterministic SSR rather than generating a new random rhythm during hydration. Colors use theme tokens; SVG goo filter IDs use Vue's hydration-stable `useId()`.
-
-The shared `useMotionActivity` owns visibility, reduced-motion and KeepAlive lifecycle gates. Each scene owns and cancels its native animations on suspension, source replacement and unmount. Browsers without Web Animations retain the same static artwork.

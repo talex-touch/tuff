@@ -339,11 +339,26 @@
 
 /* --- 6. TxSegmentedSlider --- */
 .tx-segmented-slider {
+  --tx-segmented-slider-thumb-width: 26px;
+  --tx-segmented-slider-thumb-height: 22px;
+  --tx-segmented-slider-capsule-rim: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 72%, rgb(15 23 42 / 0.16));
+  --tx-segmented-slider-capsule-shadow: 1px 2px 6px rgb(15 23 42 / 0.16), 0.5px 1px 2px rgb(15 23 42 / 0.1);
   position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 8px 0;
+  overflow: visible;
+}
+
+.tx-segmented-slider.is-disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.tx-segmented-slider.is-vertical {
+  --tx-segmented-slider-thumb-width: 22px;
+  --tx-segmented-slider-thumb-height: 26px;
 }
 
 .tx-segmented-slider__track {
@@ -351,13 +366,113 @@
   height: 4px;
   border-radius: 999px;
   background: var(--tx-border-color-light, #e4e7ed);
-  overflow: hidden;
+  overflow: visible;
+  cursor: pointer;
 }
 
 .tx-segmented-slider__progress {
   height: 100%;
+  border-radius: 999px;
   background: var(--tx-color-primary, #409eff);
   transition: width 160ms var(--tx-ease-out-strong, ease-out);
+}
+
+.tx-segmented-slider__thumb {
+  position: absolute;
+  width: var(--tx-segmented-slider-thumb-width);
+  height: var(--tx-segmented-slider-thumb-height);
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 4;
+  will-change: transform;
+}
+
+.tx-segmented-slider__thumb-body {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  pointer-events: none;
+  will-change: translate, scale;
+}
+
+.tx-segmented-slider__capsule {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--tx-color-white, #fff);
+  box-shadow:
+    inset 0 0 0 1px var(--tx-segmented-slider-capsule-rim),
+    inset 0 1px 0.5px rgb(255 255 255 / 0.92),
+    var(--tx-segmented-slider-capsule-shadow);
+  opacity: 1;
+  transition: opacity 110ms ease-out 35ms, box-shadow 180ms ease;
+}
+
+.tx-segmented-slider__capsule.is-hidden {
+  opacity: 0;
+  transition: opacity 65ms ease-out, box-shadow 180ms ease;
+}
+
+.tx-segmented-slider__blur {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: rgb(255 255 255 / 0.34);
+  -webkit-backdrop-filter: blur(4px) saturate(1.25);
+  backdrop-filter: blur(4px) saturate(1.25);
+  box-shadow:
+    1.5px 3px 10px rgb(15 23 42 / 0.16),
+    inset 0 0 0 1px rgb(15 23 42 / 0.18),
+    inset 0 1px 0.5px rgb(255 255 255 / 0.72);
+  transition: opacity 110ms ease-out;
+}
+
+.tx-segmented-slider__blur.is-active {
+  opacity: 1;
+  transition: opacity 65ms ease-out;
+}
+
+.tx-segmented-slider__css-glass,
+.tx-segmented-slider .tx-segmented-slider__glass.tx-glass-surface--lens {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow:
+    2px 4px 12px rgb(15 23 42 / 0.18),
+    inset 0 0 0 1px rgb(15 23 42 / 0.22),
+    inset 0 1.5px 1px rgb(255 255 255 / 0.92),
+    inset 0 -1.5px 2px rgb(15 23 42 / 0.12);
+  transition: opacity 110ms ease-out;
+}
+
+.tx-segmented-slider__css-glass {
+  background: rgb(255 255 255 / 0.14);
+  -webkit-backdrop-filter: blur(1.2px) saturate(1.3) brightness(1.04);
+  backdrop-filter: blur(1.2px) saturate(1.3) brightness(1.04);
+}
+
+.tx-segmented-slider .tx-segmented-slider__glass.tx-glass-surface--lens {
+  --tx-glass-lift: inherit;
+}
+
+.tx-segmented-slider .tx-segmented-slider__glass.tx-glass-surface--lens:not(.is-refracting) {
+  background-color: rgb(255 255 255 / 0.18) !important;
+  -webkit-backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.03);
+  backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.03);
+}
+
+.tx-segmented-slider__css-glass.is-active,
+.tx-segmented-slider .tx-segmented-slider__glass.tx-glass-surface--lens.is-active {
+  opacity: 1;
+  transition: opacity 65ms ease-out;
 }
 
 .tx-segmented-slider__segments {

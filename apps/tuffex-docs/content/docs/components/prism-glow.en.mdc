@@ -175,21 +175,6 @@ These are declared on the root, with defaults for light and dark surfaces:
 - To override them, use a selector more specific than the component's theme blocks (light is `.tx-prism-glow`, dark is `:is([data-theme='dark'], .dark) .tx-prism-glow`), and give dark its own rule.
 - `--tx-pg-*` are internal and not part of the API.
 
-## Overview
-
-- The root, `div.tx-prism-glow`, carries `tx-prism-glow--{palette}` and `tx-prism-glow--{placement}` (plus `is-collapsing` during a collapse) and `isolation: isolate`, making it its own stacking context; its `position: relative` sits in `:where()`, at zero specificity.
-- The light layer, `.tx-prism-glow__field`, is `absolute; inset: 0; z-index: -1`: it paints over the root's background and under the slot, is clipped to the root's radius, and is `aria-hidden="true"` with no pointer events.
-- While the light is on or fading out, it collapses once the watched element is more than 8px taller than its lowest height since the light came on, pinning the leaving layer to the pre-growth height. Shrinking and changes within 8px never trigger it, and after a collapse it stays off until `active` turns on again.
-- Dark is detected from an ancestor: under `[data-theme='dark']` or `.dark` the dark tuning applies (near-white core, `plus-lighter` blending); otherwise the light tuning. There is no theme prop.
-- Under reduced motion, every animation and transition stops, the six cones hold one finished frame spread edge to edge, and the layer appears and disappears with `active` at once.
-- In high contrast (`html.contrast`, `html[data-tx-contrast='high']`, or `prefers-contrast: more` without `html[data-tx-contrast='normal']`), the cones shrink to a band along the edge and the rays are hidden.
-
-## Technologies
-
-- Motion is compositor-only (`translate`, `scale`, `opacity`) and there is no JS frame loop, so the flow stays smooth while the main thread is busy.
-- The look is inspired by Unicorn Studio's "New AI canvas loading state" clip, posted by George Hastings (@soulegit) on 2026-09-23. Only the look was borrowed; no code came from it.
-- Source: `packages/tuffex/packages/components/src/prism-glow/`, with the cone parameters in `cones.ts`.
-
 <TuffDocSourceLink label="View source" />
 
 ## Use cases

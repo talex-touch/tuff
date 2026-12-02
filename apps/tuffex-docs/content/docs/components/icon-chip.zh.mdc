@@ -58,17 +58,4 @@ code: |
 |------|------|
 | `default` | 角标内容，通常是内联 SVG 或短文本；覆盖 `label`。 |
 
-## 概述
-
-- 圆角缺省为 `round(size / 4)`（14→4、18→5、32→8），字号缺省为 `max(7, round(size * 0.4))`（14→7、32→13）；显式传入即覆盖。
-- 宽度默认等于 `size`；`label` 超过三个字符时随文字增长，最小为 `size`，左右各留 `size × 0.2` 内边距，高度、圆角与字号不变；默认插槽内容不参与。
-- 默认 `aria-hidden="true"`：角标几乎总与相邻文本重复（`report.pdf` 旁的 `PDF`）；只有角标是唯一信息载体时才传 `ariaLabel`。
-- `soft` 的发丝环是 `box-shadow` 而非 `border`，不占布局，高度始终等于 `size`（长标签只放宽宽度）。
-- `neutral` 在两种 `variant` 下外观相同（`inset` 底加发丝环）。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/icon-chip/`。
-- 改编自 [Beautiful UI](https://www.beautifului.dev)，© 2026 Shane Levine，MIT 协议；`variant="soft"` 为新增。
-
 <TuffDocSourceLink />

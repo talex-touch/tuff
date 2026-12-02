@@ -38,14 +38,18 @@ Every wrapper from (2) owns its own `.zh.mdc` / `.en.mdc` and must be checked. `
 | --- | --- |
 | `## 用法` / `## Usage` (`### <变体>` / `### <variant>`) | The change is user-visible. It needs its own demo section, not just a table row |
 | `## API 参考` / `## API Reference` → `### 属性` / `### Props` / `Events` / `Slots` | A prop/event/slot is added, removed, renamed, or a default changes |
-| `## 概述` / `## Overview` (was 交互契约 / Interaction Contract) | DOM, ARIA, class names, focus/keyboard behaviour, or blocking rules change |
+| `## 概述` / `## Overview` *(optional, complex components only)* | Non-obvious DOM, ARIA, focus-trap, keyboard, or blocking contract changes |
 | `### 最佳实践` / `### Best Practices` (inside Usage) | There is now a right and a wrong way to drive the new state |
-| `## 技术实现` / `## Technologies` | The core mechanism, the upstream source or the source path changes |
 | CSS-variable table (inside `## API 参考` / `## API Reference`) | A `--tx-*` or component-local variable starts or stops being read |
 
 The canonical page shape — section order, which section owns what, and the sidebar grouping above it — is [Nexus Docs Structure](./nexus-docs-structure.md).
 
-zh and en stay section-for-section identical in count and order. `check:doc-parity` enforces the count only; matching prose is on the author.
+**Glisse-inspired concise component doc contract (`D2`):**
+- **Never include `## 技术实现` / `## Technologies` / `## Technical Implementation` / `## Implementation & Extended Concepts`.** The sidebar and `<TuffDocSourceLink />` already link to the GitHub source; internal CSS percentages, DOM class inventories, and implementation trivia do not belong on public reference docs.
+- **Keep `## 概述` / `## Overview` minimal (`D2`)**: omit it completely on straightforward display, layout, and primitive components. Only include it on genuinely complex stateful, overlay, keyboard, or focus-trapping components, strictly capped at **≤ 3 crisp, one-line bullets** that never repeat Demo subtitles or API table rows.
+- **Keep every page scannable and terse**: concise H1 + 1-sentence subtitle → Usage Demos → API Reference (Props / Events / Slots / CSS Variables only when relevant).
+
+zh and en stay section-for-section identical in count and order. `check:doc-parity` enforces the count and heading-depth sequence; matching prose is on the author.
 
 Record rejected designs in the commit message or an engineering report under `docs/engineering/reports/`, not on the public page (the docs pages are kept to Apple-style reference copy since 2026-10-08). "Keeping the checkbox fill and drawing a white ring on it was tried first and is invisible on a light page" is what stops the next person re-trying it.
 

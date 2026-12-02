@@ -1,0 +1,250 @@
+---
+title: SurfaceMenu 琉光菜单
+description: 由 TxSurfaceIcon 触发器与原点展开 TxPopover 组合而成的液态玻璃动作菜单
+category: Navigation
+status: beta
+since: 0.9.13
+tags: [menu, surface, popover, glass, refraction, action]
+syncStatus: reviewed
+verified: true
+---
+
+## 用法
+
+### 琉光形变菜单
+`TxSurfaceMenu` 将多材质 `TxSurfaceIcon` 触发器（内置无依赖三点省略号图标）与琉光折射 `TxPopover` 面板结合，具备同心圆角、原点弹簧展开与滑动高亮胶囊。下方可实时切换触发器材质、面板材质与对齐方式。
+:::TuffDemoWrapper{demo="SurfaceMenuDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxSurfaceMenu
+      :items="[
+        { id: 'edit', label: '编辑内容', icon: 'i-carbon-edit', shortcut: '⌘E' },
+        { id: 'copy', label: '复制链接', icon: 'i-carbon-link', shortcut: '⌘L' },
+        'separator',
+        { id: 'delete', label: '永久删除', icon: 'i-carbon-trash-can', shortcut: '⌫', destructive: true },
+      ]"
+      surface="glass"
+      panel-background="refraction"
+      align="end"
+      @select="onSelect"
+    />
+  </template>
+---
+:::
+
+### 自定义触发器与菜单插槽
+可通过 `#trigger` 替换默认 `TxSurfaceIcon` 触发器、通过 `#item` 自定义每行内容，或使用默认插槽完全接管菜单主体。
+:::TuffCodeBlock{lang="vue"}
+---
+code: |
+  <template>
+    <TxSurfaceMenu v-model="open" :items="items" align="start">
+      <template #trigger="{ open: isMenuOpen }">
+        <TxButton :variant="isMenuOpen ? 'primary' : 'secondary'">
+          更多操作
+        </TxButton>
+      </template>
+
+      <template #item="{ item }">
+        <span>{{ item.label }}</span>
+      </template>
+    </TxSurfaceMenu>
+  </template>
+---
+:::
+
+### 最佳实践
+
+- 在带有色彩层次或背景纹理的区域优先使用 `surface="glass"` / `surface="refraction"`；在中性卡片右上角与工具栏中改用 `surface="solid"`。
+- 破坏性操作通过 `'separator'` 与常规项隔开，并标记 `destructive: true`。
+- 面板背景默认保持 `panelBackground="refraction"`，仅在明确需要弱化折射时切换为 `'glass'`、`'blur'` 或 `'pure'`。
+- 替换默认触发图标且不显示 `label` 时，务必传入 `aria-label` 保持可访问名称清晰。
+
+## API 参考
+
+### 属性
+::TuffPropsTable
+---
+rows:
+  - name: modelValue
+    type: 'boolean'
+    default: 'undefined'
+    description: '受控展开状态（v-model）；省略时由组件内部管理开关。'
+  - name: items
+    type: "Array<SurfaceMenuItem | 'separator'>"
+    default: '[]'
+    description: '数据驱动菜单条目列表；传入 separator 渲染细分割线。'
+  - name: disabled
+    type: 'boolean'
+    default: 'false'
+    description: '禁用菜单展开并降低触发器视觉权重。'
+  - name: closeOnSelect
+    type: 'boolean'
+    default: 'true'
+    description: '选中可用菜单项后自动关闭面板。'
+  - name: trigger
+    type: "'click' | 'hover' | 'manual'"
+    default: "'click'"
+    description: '触发交互模式，透传给 TxPopover。'
+  - name: initialFocus
+    type: "'first-item' | 'none'"
+    default: "'first-item'"
+    description: '展开时是否自动聚焦首个可用菜单项。'
+  - name: icon
+    type: 'TxIconSource | null'
+    default: 'null'
+    description: '默认 TxSurfaceIcon 触发器的结构化图标来源。'
+  - name: name
+    type: 'string'
+    default: "''"
+    description: '触发器图标类名或 TxIcon 内置名；留空时渲染内联三点省略号 SVG。'
+  - name: surface
+    type: "'none' | 'solid' | 'tinted' | 'blur' | 'base' | 'glass' | 'refraction'"
+    default: "'glass'"
+    description: '透传给 TxSurfaceIcon 触发器的可切换表面材质。'
+  - name: touch
+    type: 'boolean'
+    default: 'true'
+    description: '开启触发器内置 TxTouchSurface 液态触控物理。'
+  - name: size
+    type: "'sm' | 'md' | 'lg' | number"
+    default: "'sm'"
+    description: '触发器尺寸：sm（36px）、md（48px）、lg（60px）或自定义数值（px）。'
+  - name: radius
+    type: 'number | string'
+    default: 'var(--tx-button-radius, 12px)'
+    description: '触发器圆角；数值自动转为 px。'
+  - name: tone
+    type: "'neutral' | 'primary' | 'success' | 'warning' | 'danger' | 'info'"
+    default: "'neutral'"
+    description: '透传给 TxSurfaceIcon 触发器的语义色调。'
+  - name: badge
+    type: 'boolean | number | string'
+    default: '-'
+    description: '透传给触发器的四角状态角标值。'
+  - name: badgeDot
+    type: 'boolean'
+    default: 'false'
+    description: '强制触发器角标以圆点模式显示。'
+  - name: badgePlacement
+    type: "'top-right' | 'bottom-right' | 'top-left' | 'bottom-left'"
+    default: "'top-right'"
+    description: '触发器角标的锚定角点。'
+  - name: label
+    type: 'string'
+    default: "''"
+    description: '透传给 TxSurfaceIcon 的可选文本标签。'
+  - name: labelPlacement
+    type: "'bottom' | 'top' | 'start' | 'end' | 'inside-end' | 'inside-start' | 'inside-bottom'"
+    default: "'bottom'"
+    description: '触发器标签相对图标表面的排布方位。'
+  - name: glow
+    type: 'boolean'
+    default: 'true'
+    description: '开启触发器指针追踪光晕与点击脉冲。'
+  - name: align
+    type: "'start' | 'end' | 'center'"
+    default: "'end'"
+    description: '未显式指定 placement 时映射到 bottom-end / bottom-start / bottom。'
+  - name: placement
+    type: 'PopoverPlacement'
+    default: 'undefined'
+    description: '显式 TxPopover 展开方位，优先级高于 align。'
+  - name: offset
+    type: 'number'
+    default: '6'
+    description: '触发器与菜单面板之间的间距（px）。'
+  - name: width
+    type: 'number'
+    default: '0'
+    description: '面板固定宽度（px）；为 0 时按内容在 minWidth 与 maxWidth 间自适应。'
+  - name: minWidth
+    type: 'number'
+    default: '188'
+    description: '菜单面板最小宽度（px）。'
+  - name: maxWidth
+    type: 'number'
+    default: '320'
+    description: '菜单面板最大宽度（px）。'
+  - name: maxHeight
+    type: 'number'
+    default: '360'
+    description: '菜单面板最大高度（px），超出时内部滚动。'
+  - name: panelBackground
+    type: "'refraction' | 'glass' | 'blur' | 'pure'"
+    default: "'refraction'"
+    description: '透传给 TxPopover 的面板表面材质。'
+  - name: panelRadius
+    type: 'number'
+    default: '16'
+    description: '面板外圆角（px），内部选项圆角自动保持同心。'
+  - name: panelPadding
+    type: 'number'
+    default: '6'
+    description: '面板内边距（px）。'
+  - name: animation
+    type: 'BaseAnchorAnimationOptions'
+    default: '弹簧展开'
+    description: '与默认原点弹簧曲线合并的 TxBaseAnchor 动效覆写项。'
+  - name: closeOnClickOutside
+    type: 'boolean'
+    default: 'true'
+    description: '点击外部区域时关闭菜单。'
+  - name: closeOnEsc
+    type: 'boolean'
+    default: 'true'
+    description: '按 Escape 关闭菜单并将焦点归还触发器。'
+  - name: ariaLabel
+    type: 'string'
+    default: "'Open menu'"
+    description: '无可见 label 时默认纯图标触发器的可访问名称。'
+---
+::
+
+### SurfaceMenuItem
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `id` | `string` | - | 可选稳定列表键。 |
+| `label` | `string` | - | 必填菜单项文本。 |
+| `icon` | `TxIconSource \| string` | - | 可选前置图标类名、`TxIcon` 内置名或结构化来源。 |
+| `shortcut` | `string` | - | 可选右侧快捷键提示文本。 |
+| `destructive` | `boolean` | `false` | 启用高对比危险文字与柔和红底悬停高亮。 |
+| `disabled` | `boolean` | `false` | 禁用点击激活并在键盘漫游时跳过。 |
+| `onSelect` | `() => void` | - | 菜单项激活时调用的回调函数。 |
+
+### 事件
+
+| 事件名 | 参数 | 说明 |
+|--------|------|------|
+| `update:modelValue` | `(value: boolean)` | 菜单请求切换展开状态时触发。 |
+| `open` | - | 菜单展开时触发。 |
+| `close` | - | 菜单关闭时触发。 |
+| `select` | `(item: SurfaceMenuItem)` | 选中可用数据菜单项时触发。 |
+
+### 插槽
+
+| 名称 | 参数 | 说明 |
+|------|------|------|
+| `trigger` | `{ open: boolean, disabled: boolean }` | 替换默认 `TxSurfaceIcon` 触发器。 |
+| `trigger-icon` | - | 仅替换默认 `TxSurfaceIcon` 触发器内部的图标字形。 |
+| `item` | `{ item: SurfaceMenuItem, index: number }` | 自定义每个数据驱动菜单项的内部排版。 |
+| `default` | `{ close: () => void, side: string }` | 用自定义 `role="menuitem"` 内容替换整个数据列表。 |
+
+### CSS 变量
+
+| 变量名 | 默认值 | 说明 |
+|--------|--------|------|
+| `--tx-sm-panel-radius` | `16px` | 与 `panelRadius` 同步的面板外圆角。 |
+| `--tx-sm-panel-padding` | `6px` | 与 `panelPadding` 同步的面板内边距。 |
+| `--tx-sm-item-radius` | `calc(panelRadius - panelPadding)` | 同心高亮胶囊与菜单行圆角。 |
+| `--tx-sm-highlight-bg` | 基于 `--tx-text-color-primary` 派生 | 滑动高亮胶囊的半透明底色。 |
+
+## 概述
+
+- 键盘：触发器支持 `ArrowDown` / `ArrowUp` 展开并漫游可用项（自动跳过禁用项与分割线），`Home` / `End` 跳至首末，`Enter` / `Space` 执行，`Escape` 关闭并归还焦点至触发器。
+- 动效：锚定触发器同侧角点以阻尼弹簧展开并叠加内层柔和去模糊；在 `prefers-reduced-motion: reduce` 下所有展开、收起与高亮切换即时完成。
+- 对比度：危险项通过 `--tx-color-danger` 与 `--tx-text-color-primary` 混色保证浅/深/高对比度主题均达 ≥ 4.5:1，且所有悬停色变立即生效不设颜色过渡。
+
+<TuffDocSourceLink />

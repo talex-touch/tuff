@@ -143,17 +143,7 @@ code: |
 
 ## 概述
 
-- 阶段机是这个组件的语义本体，不是 demo 编排；宿主用 `play` 与 expose 控制节奏，用 `rows[].change` 描述改动。
-- 定时器在 `onBeforeUnmount` 清理；`play="settled"` 不注册任何定时器。
-- **减弱动效（`prefers-reduced-motion: reduce`）下只砍补间，不砍状态机**：阶段照常推进，只是不再有过渡动画。冻结状态机会让人看着一张永远不显示改动的表格。
-- 行染色由 class 驱动而非内联样式，因此被标红的行仍然有 hover 反馈。
-- 新增行折叠时带 `aria-hidden` 与 `inert`，不会被朗读，也不在 Tab 序列里。
-- 新增行的内层网格与 `<colgroup>` 都由 `columns` 推导，只有一份真相。
-
-## 技术实现
-
-- 组件源码：`packages/tuffex/packages/components/src/diff-table/src/TxDiffTable.vue`；类型见 `types.ts`，`index.ts` 手写 `TxDiffTableInstance`（泛型组件的 expose 面按解包类型声明）。
-- **来源：** Adapted from Beautiful UI (https://www.beautifului.dev), © 2026 Shane Levine, MIT。新增行按 `rows` 中的位置渲染，`modified` 为本移植新增。
-- **已知限制：** 高对比主题（`html[data-tx-contrast='high']`）下 `--tx-bui-*` 保持 BUI 原值，不参与高对比 ramp。
+- `play` 阶段机属于组件语义：减弱动效下仅关闭补间动画而不冻结阶段推进；`play="settled"` 不注册任何定时器。
+- 折叠的新增行带 `aria-hidden` 与 `inert`，移出读屏与 Tab 序列。
 
 <TuffDocSourceLink />

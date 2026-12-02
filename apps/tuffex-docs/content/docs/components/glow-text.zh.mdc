@@ -96,18 +96,4 @@ code: |
 |------|------|------|
 | `default` | - | 接收扫光的内容；`text-clip` 下纯文本会镜像到 `aria-hidden` 的高光层。 |
 
-## 概述
-
-- `adaptive` 只提亮：浅色表面上的浅色高光看不见，也不会报错。
-- `text-clip` 在挂载和文本变化时读取插槽文本，只适合简单文本。
-- 光带从元素左侧半个宽度之外匀速扫到右侧半个宽度之外，占周期的 65%，其余时间停在画外；`--tx-glow-ease` 可覆盖缓动。
-- `adaptive` 的背景滤镜只作用于光带经过的部分。
-- 扫光层均为 `aria-hidden`，可读文本必须留在默认插槽里。
-- 减少动态效果时停止扫动，只保留居中的静态高光。
-
-## 技术实现
-
-- 光带是三倍元素宽的图层上的一条 `linear-gradient`，方向为 `90deg + angle`，靠 `transform`（`text-clip` 为 `background-position`）平移。
-- 源码：`packages/tuffex/packages/components/src/glow-text/`。
-
 <TuffDocSourceLink />

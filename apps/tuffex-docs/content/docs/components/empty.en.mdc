@@ -65,8 +65,4 @@ Renders [TxEmptyState](/en/empty-state) with `variant="empty"`, `surface="card"`
 | `description` | - | Replaces the description. |
 | `action` | - | Action area; replaces the `actions` slot of `TxEmptyState`. |
 
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/empty/`.
-
 <TuffDocSourceLink />

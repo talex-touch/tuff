@@ -33,6 +33,7 @@ export type BaseBShowcaseId
     | 'context-menu'
     | 'dropdown-menu'
     | 'flat-dropdown'
+    | 'surface-menu'
     | 'selection-actions'
     | 'data-table'
     | 'descriptions'
@@ -1361,6 +1362,88 @@ export function DropdownMenuDemo() {
             React.createElement(TxDropdownItem, { danger: true, onSelect: () => setAction(locale === 'zh' ? '归档' : 'Archive'), onClick: () => setAction(locale === 'zh' ? '归档' : 'Archive') }, locale === 'zh' ? '归档' : 'Archive'),
           ),
           React.createElement('span', { className: 'tuff-fw-stage__readout' }, locale === 'zh' ? `选择: ${action}` : `Action: ${action}`),
+        )
+      }
+      return React.createElement(Demo)
+    },
+  },
+
+  'surface-menu': {
+    id: 'surface-menu',
+    wcTag: 'tx-surface-menu',
+    wcCode: locale => `<tx-surface-menu
+  surface="glass"
+  panel-background="refraction"
+  align="end"
+  items='${JSON.stringify([
+    { id: 'edit', label: locale === 'zh' ? '编辑内容' : 'Edit item', shortcut: '⌘E' },
+    { id: 'copy', label: locale === 'zh' ? '复制链接' : 'Copy link', shortcut: '⌘L' },
+    'separator',
+    { id: 'delete', label: locale === 'zh' ? '永久删除' : 'Delete', destructive: true },
+  ])}'
+></tx-surface-menu>`,
+    reactCode: locale => `import { TxSurfaceMenu } from '@talex-touch/tuffex-react'
+import '@talex-touch/tuffex-react/style.css'
+
+export function SurfaceMenuDemo() {
+  return (
+    <TxSurfaceMenu
+      surface="glass"
+      panelBackground="refraction"
+      align="end"
+      items={[
+        { id: 'edit', label: '${locale === 'zh' ? '编辑内容' : 'Edit item'}', shortcut: '⌘E' },
+        { id: 'copy', label: '${locale === 'zh' ? '复制链接' : 'Copy link'}', shortcut: '⌘L' },
+        'separator',
+        { id: 'delete', label: '${locale === 'zh' ? '永久删除' : 'Delete'}', destructive: true },
+      ]}
+    />
+  )
+}`,
+    mountWc: (container, locale) => {
+      const disposers: Array<() => void> = []
+      const readout = createStatusReadout(locale === 'zh' ? '操作: 无' : 'Action: none')
+      const items = [
+        { id: 'edit', label: locale === 'zh' ? '编辑内容' : 'Edit item', icon: 'i-carbon-edit', shortcut: '⌘E' },
+        { id: 'copy', label: locale === 'zh' ? '复制链接' : 'Copy link', icon: 'i-carbon-link', shortcut: '⌘L' },
+        'separator',
+        { id: 'delete', label: locale === 'zh' ? '永久删除' : 'Delete', icon: 'i-carbon-trash-can', destructive: true },
+      ]
+      const onSelect = (event: Event) => {
+        const item = unpackDetail(event) as { label?: string } | undefined
+        if (item?.label)
+          readout.textContent = locale === 'zh' ? `操作: ${item.label}` : `Action: ${item.label}`
+      }
+      const menu = createWcEl('tx-surface-menu', {
+        attrs: { surface: 'glass', 'panel-background': 'refraction', align: 'end', 'aria-label': locale === 'zh' ? '琉光动作菜单' : 'Surface actions' },
+        props: { items },
+        events: { 'tx-select': onSelect, select: onSelect },
+      }, disposers)
+      container.replaceChildren(createStageRow([menu, readout]))
+      return disposeAll(disposers)
+    },
+    renderReact: (React, TuffexReact, locale) => {
+      const TxSurfaceMenu = pickReactComponent(TuffexReact, 'TxSurfaceMenu')
+      const items = [
+        { id: 'edit', label: locale === 'zh' ? '编辑内容' : 'Edit item', icon: 'i-carbon-edit', shortcut: '⌘E' },
+        { id: 'copy', label: locale === 'zh' ? '复制链接' : 'Copy link', icon: 'i-carbon-link', shortcut: '⌘L' },
+        'separator',
+        { id: 'delete', label: locale === 'zh' ? '永久删除' : 'Delete', icon: 'i-carbon-trash-can', destructive: true },
+      ]
+      function Demo() {
+        const [action, setAction] = React.useState(locale === 'zh' ? '无' : 'none')
+        return React.createElement(
+          'div',
+          { className: 'tuff-fw-stage__row' },
+          React.createElement(TxSurfaceMenu, {
+            surface: 'glass',
+            panelBackground: 'refraction',
+            align: 'end',
+            ariaLabel: locale === 'zh' ? '琉光动作菜单' : 'Surface actions',
+            items,
+            onSelect: (item: { label?: string }) => setAction(item?.label ?? (locale === 'zh' ? '无' : 'none')),
+          }),
+          React.createElement('span', { className: 'tuff-fw-stage__readout' }, locale === 'zh' ? `操作: ${action}` : `Action: ${action}`),
         )
       }
       return React.createElement(Demo)

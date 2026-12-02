@@ -147,22 +147,6 @@ code: |
 | `--tx-data-mosaic-divider` | `#fff` | Divider line and handle. |
 | `--tx-data-mosaic-divider-ring` | `#000` | Divider outline and shadow. |
 
-## Overview
-
-- Sampling takes `media` first, then `src`, `field` and `source`; `data-source` on the root names the one in use.
-- A tile's value sets its number, its fade above `threshold` and, with `shrink`, its size; its colour comes from the ramp, or from the image itself.
-- The divider is a slider: arrow keys move it 1%, Page Up and Page Down 10%, Home and End to either edge; a drag takes the primary button of any pointer.
-- The canvas is `role="img"` named by `ariaLabel`; the numbers are drawn, not text, so describe what the field shows.
-- Drawing stops offscreen, in hidden tabs and while a KeepAlive parent has it deactivated; reduced motion and `animated: false` draw one still, fully grown frame.
-- Accent, ink and font are read on mount, on a theme or `stage` change and on `rebuild()`; a failure warns once, then skips the bad colour or leaves the mosaic empty.
-
-## Technologies
-
-- Canvas 2D over typed arrays reused from frame to frame; the numbers 0–100 come from a sprite atlas, redrawn once web fonts load.
-- `adaptive` merges 2×2 runs within 0.07 of each other and splits cells whose neighbours differ by more than 0.2; the intro grows tiles over 1.8 s, and a cycle shrinks them over 1.1 s, then leaves the stage empty for 0.4 s.
-- Built-in fields are layered gradient and value noise over a fixed permutation, so every run draws the same field. The globe's land is Natural Earth 1:110m (public domain), via world-atlas 2.0.2 (ISC), rasterised to 144 × 72 cells of 2.5°.
-- Source: `packages/tuffex/packages/components/src/data-mosaic/`.
-
 <TuffDocSourceLink />
 
 ## Related components

@@ -9,12 +9,6 @@ syncStatus: reviewed
 verified: false
 ---
 
-## 概述
-
-`TxMotionLoader` 保留 Amicro 的 134 个命名加载实现，再加入 3 个 CSS 加载器。每个变体都有对应源码的几何结构、运动轨迹、相位和节奏。下表保留原始 ID 和导出名。组件用于进度未知的等待状态，不会报告业务完成。
-
-根节点是礼貌播报的状态区域，带有稳定的无障碍名称。动画画面不进入无障碍树。只有 `playing=true`、组件已挂载且可见、页面可见、用户未要求减少动态效果时才播放。任意条件关闭后，组件取消原生动画，保留可读静态画面。恢复时重新开始对应源码的节奏。
-
 ## 用法
 
 ### 全部命名场景
@@ -249,13 +243,3 @@ const playing = ref(true)
 | `wave-physics-loader` | WavePhysicsLoader | [`registry/ui/loading/wave-physics-loader.tsx`](https://github.com/Subhan-code/Amicro--Micro-transitions-/blob/43c29ce9cdd16459e3eab4992381b8d35b38776a/registry/ui/loading/wave-physics-loader.tsx) | 15 根柱条与小球；201 个相位；4 次弹跳；4s |
 | `waveform-loader` | WaveformLoader | [`registry/ui/loading/waveform-loader.tsx`](https://github.com/Subhan-code/Amicro--Micro-transitions-/blob/43c29ce9cdd16459e3eab4992381b8d35b38776a/registry/ui/loading/waveform-loader.tsx) | height=[4,24,4] · 1s/easeInOut<br>height=[4,24,4] · 1s/easeInOut, 相位 0.421s<br>height=[4,24,4] · 1s/easeInOut, 相位 0.455s<br>height=[4,24,4] · 1s/easeInOut, 相位 0.071s<br>height=[4,24,4] · 1s/easeInOut, 相位 -0.378s<br>height=[4,24,4] · 1s/easeInOut, 相位 -0.479s<br>height=[4,24,4] · 1s/easeInOut, 相位 -0.14s<br>height=[4,24,4] · 1s/easeInOut, 相位 0.328s |
 | `zig-zag-pulse` | ZigZagPulse | [`registry/ui/loading/zig-zag-pulse.tsx`](https://github.com/Subhan-code/Amicro--Micro-transitions-/blob/43c29ce9cdd16459e3eab4992381b8d35b38776a/registry/ui/loading/zig-zag-pulse.tsx) | opacity=[0.2,1,0.2] · 1.2s/easeInOut<br>opacity=[0.2,1,0.2] · 1.2s/easeInOut, 相位 0.1s<br>opacity=[0.2,1,0.2] · 1.2s/easeInOut, 相位 0.2s<br>opacity=[0.2,1,0.2] · 1.2s/easeInOut, 相位 0.3s<br>opacity=[0.2,1,0.2] · 1.2s/easeInOut, 相位 0.4s<br>opacity=[0.2,1,0.2] · 1.2s/easeInOut, 相位 0.5s |
-
-## 技术实现
-
-源声明渲染为原生 HTML 和 SVG，不依赖 React、Framer Motion 或 Tailwind 运行时。Web Animations 保留独立属性轨道、明确的关键帧停点和错峰延迟。标记为 spring 的场景使用 TuffEx 共享 `resolveTransition` 编译器。文字值变化使用 `TxTextMorph`。Skeleton、SkeletonLoader 和 FluidSkeleton 组合现有 `TxSkeleton` 的几何结构，不创建第二个失去控制的骨架屏循环。
-
-WavePhysicsLoader 保留 15 根柱条、201 个采样相位、每次横穿的 4 次抛物线弹跳、余弦影响半径、落点压入和小球挤压伸展。四秒往返轨迹不替换为通用波浪。292px 源场景先应用 0.38 的展示倍率，再应用公共尺寸倍率。
-
-TextDots 保留三个源停点列表：`[0, 0.2, 0.8, 1]`、`[0, 0.4, 0.8, 1]` 和 `[0, 0.6, 0.8, 1]`。MatrixGridLoader 保留 `[0, 0.5, 0.75, 1]` 和 0.2、0.4、0.8、0.6 秒的四个延迟。AppleEqualizer 固定源码随机延迟的采样值为 0.06、0.41、0.19、0.32 秒，使服务端渲染保持确定性，不在水合时生成新的随机节奏。颜色使用主题令牌。SVG 黏连滤镜的 ID 使用 Vue 水合稳定的 `useId()`。
-
-共享 `useMotionActivity` 负责可见性、减少动态效果和 KeepAlive 生命周期。每个场景持有自己的原生动画，在暂停、切换源和卸载时取消。不支持 Web Animations 的浏览器保留相同的静态画面。

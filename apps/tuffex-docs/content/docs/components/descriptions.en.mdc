@@ -165,20 +165,6 @@ code: |
 ---
 :::
 
-## Overview
-
-- Each item is a `div` group inside a `<dl>` holding one `dt` and one `dd`, read as a term and its description.
-- In the horizontal layout, a column's labels share one track, as wide as the longest label up to 40%, then wrap; values align with the label's first baseline.
-- Items fill rows in source order; an item that doesn't fit the rest of a row starts the next, leaving a gap.
-- Below 480px of its own width (a container query, not the viewport) the list is one column and every item spans the row.
-- A slot that renders only comments or whitespace (`{{ null }}`, a false `v-if`, an empty `v-for`) is empty and shows `emptyText`; `0` and any element are content.
-- Values wrap anywhere, so a long ID, email, or URL never widens its column.
-
-## Technologies
-
-- CSS `subgrid` aligns the labels; `@container (width < 480px)` on the root drives the one-column fallback, so the list is a separate element inside the root.
-- Source: `packages/tuffex/packages/components/src/descriptions/`.
-
 <TuffDocSourceLink />
 
 ## Use cases

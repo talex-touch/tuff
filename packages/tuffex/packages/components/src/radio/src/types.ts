@@ -1,6 +1,6 @@
 export type TxRadioValue = string | number
 export type TxRadioType = 'button' | 'standard' | 'card'
-export type TxRadioIndicatorVariant = 'solid' | 'outline' | 'glass' | 'blur'
+export type TxRadioIndicatorVariant = 'solid' | 'outline' | 'blur' | 'glass' | 'refraction'
 
 export interface TxRadioGroupProps {
   modelValue?: TxRadioValue
@@ -8,15 +8,17 @@ export interface TxRadioGroupProps {
   type?: TxRadioType
   direction?: 'row' | 'column'
   indicatorVariant?: TxRadioIndicatorVariant
-  /** 启用玻璃效果（仅 button 类型有效） */
+  /** 启用琉光折射效果（仅 button 类型有效，使用 SVG 光学折射透镜） */
+  refraction?: boolean
+  /** 启用玻璃效果（仅 button 类型有效，轻量级纯 CSS 晶透玻璃） */
   glass?: boolean
   /** 启用模糊效果（仅 button 类型有效，比玻璃更轻量） */
   blur?: boolean
   /** 指示器动画到位后再触发 v-model 更新（仅 button 类型有效） */
   updateOnSettled?: boolean
-  /** 弹簧刚度，值越大速度越快（默认 110，glass / blur 指示器默认 360，无弹性默认 480） */
+  /** 弹簧刚度，值越大速度越快（默认 110，refraction / glass / blur 指示器默认 360，无弹性默认 480） */
   stiffness?: number
-  /** 弹簧阻尼，值越小越Q弹（默认 12，glass / blur 指示器默认 30，无弹性默认临界阻尼） */
+  /** 弹簧阻尼，值越小越Q弹（默认 12，refraction / glass / blur 指示器默认 30，无弹性默认临界阻尼） */
   damping?: number
   /** 模糊强度（默认 1） */
   blurAmount?: number

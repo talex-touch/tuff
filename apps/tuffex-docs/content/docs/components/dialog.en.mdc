@@ -274,18 +274,8 @@ code: |
 
 ## Overview
 
-- All four variants teleport to `body` and take their layer from the shared z-index manager; they emit no events, have no slots, and close only through the required `close` callback. Escape calls `close()` after the leave animation, and the `TxBottomDialog` close button also only cancels and never fires a row action.
-- While open, Tab stays inside the panel. Focus returns to the previously focused element as soon as the close starts (on unmount, for one unmounted open), and the panel is `inert` while it leaves, handing the pointer and the keys to the layer below. `useId()` ids wire the title and body to `aria-labelledby` / `aria-describedby`. `TxBlowDialog` also resets the zoom and fade it applied to `#app` when it unmounts.
-- `TxBottomDialog` and `TxTouchTip` lock page scrolling while open; `message` renders as plain text with line breaks kept, `messageHtml` accepts only values marked by `asTrustedDialogHtml()` (which does not sanitize), and bodies set `overflow-wrap: anywhere` and cap their own height with scrolling, so long tokens don't widen the panel and long content isn't clipped.
-- The panel background is a card-preset `TxBaseSurface` (`fake`) under the content, `refraction` by default: a 50% base colour keeps text legible while the page behind still shows through to be blurred and refracted.
-- The overlay dim of `TxBlowDialog`, `TxPopperDialog` and `TxTouchTip` (and the blur of `TxBlowDialog`) is painted on a pseudo-element of the overlay rather than on its own background and opacity, so the panel's material samples the page, not only the dim; `TxBottomDialog` has no overlay.
-- Panels only move and scale as they open and close; they never fade as a whole. Once a panel's opacity animates, every backdrop filter inside it samples nothing but the panel, and the frost would drop out for the whole transition. What fades is each part of the panel instead: the content, the shadow and outline, and each layer of the material, so a material with a backdrop filter (such as the default `refraction`) samples the page from the first frame to the last.
-
-## Technologies
-
-- The entry exports the four variants (each wrapped with `withInstall`), `asTrustedDialogHtml`, and the public types.
-- Under high contrast the panel's material turns solid on its own, and the `TxBlowDialog` overlay only dims the page without frosting it.
-- Under reduced motion (`prefers-reduced-motion: reduce`) the panels fade in place, without scaling or moving; the zoom and fade `TxBlowDialog` applies to `#app` on open ignores this setting.
-- Source: `packages/tuffex/packages/components/src/dialog/`.
+- All four variants teleport to `body` on the shared z-index stack, trap Tab focus while open, restore focus on close start/unmount, and mark the leaving panel `inert` so underlying layers take input immediately.
+- Variants emit no events and close exclusively via the required `close` callback; `Escape` cancels after leave, and `TxBottomDialog` / `TxTouchTip` lock page scroll while open.
+- `message` renders as plain text with preserved line breaks; `messageHtml` requires `asTrustedDialogHtml()` (caller remains responsible for sanitization).
 
 <TuffDocSourceLink />

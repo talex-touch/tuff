@@ -58,7 +58,7 @@ describe('compat-registry Single Source of Truth', () => {
   const aiIds = new Set(extractExportedModules(resolve(tuffexSrcRoot, 'ai/index.ts'), '../'))
 
   it('covers every single module exported by packages/tuffex/packages/components/src/components.ts with zero drift', () => {
-    expect(componentIds).toHaveLength(200)
+    expect(componentIds).toHaveLength(202)
     expect(COMPAT_REGISTRY).toHaveLength(componentIds.length)
     expect(COMPAT_MAP.size).toBe(componentIds.length)
 
@@ -71,7 +71,7 @@ describe('compat-registry Single Source of Truth', () => {
   })
 
   it('matches TuffEx base/pro/ai suite taxonomy exactly', () => {
-    expect(baseIds.size).toBe(99)
+    expect(baseIds.size).toBe(101)
     expect(proIds.size).toBe(64)
     expect(aiIds.size).toBe(37)
 
@@ -89,17 +89,17 @@ describe('compat-registry Single Source of Truth', () => {
     }
   })
 
-  it('achieves 200/200 Vue, React, and Web Components parity across Base (99), Pro (64), and AI (37) suites', () => {
+  it('achieves 202/202 Vue, React, and Web Components parity across Base (101), Pro (64), and AI (37) suites', () => {
     const baseEntries = getCompatByCategory('base')
     const proEntries = getCompatByCategory('pro')
     const aiEntries = getCompatByCategory('ai')
 
-    expect(baseEntries).toHaveLength(99)
+    expect(baseEntries).toHaveLength(101)
     expect(proEntries).toHaveLength(64)
     expect(aiEntries).toHaveLength(37)
-    expect(BASE_READY_IDS).toHaveLength(99)
-    expect(READY_COMPONENT_IDS).toHaveLength(200)
-    expect(PHASE_1_READY_IDS).toHaveLength(200)
+    expect(BASE_READY_IDS).toHaveLength(101)
+    expect(READY_COMPONENT_IDS).toHaveLength(202)
+    expect(PHASE_1_READY_IDS).toHaveLength(202)
 
     expect([...READY_COMPONENT_IDS].sort()).toEqual([...componentIds].sort())
 
@@ -113,6 +113,10 @@ describe('compat-registry Single Source of Truth', () => {
         expect(sym, `symbol format for ${entry.id}`).toMatch(/^Tx[A-Z]/)
     }
 
+    expect(getCompatEntry('surface-icon')?.reactExports).toEqual(['TxSurfaceIcon'])
+    expect(getCompatEntry('surface-icon')?.wcTag).toBe('tx-surface-icon')
+    expect(getCompatEntry('surface-menu')?.reactExports).toEqual(['TxSurfaceMenu'])
+    expect(getCompatEntry('surface-menu')?.wcTag).toBe('tx-surface-menu')
     expect(getCompatEntry('stream-text')?.reactExports).toEqual(['TxStreamText', 'TxStreamCaret'])
     expect(getCompatEntry('container')?.reactExports).toEqual(['TxContainer', 'TxHeader', 'TxAside', 'TxMain', 'TxFooter'])
     expect(getCompatEntry('form')?.reactExports).toEqual(['TxForm', 'TxFormItem', 'TxFormRow', 'TxFormErrorSummary'])
@@ -160,11 +164,11 @@ describe('compat-registry Single Source of Truth', () => {
     }
 
     const summary = getCompatSummary()
-    expect(summary.total).toBe(200)
-    expect(summary.byCategory).toEqual({ base: 99, pro: 64, ai: 37 })
-    expect(summary.vueReady).toBe(200)
-    expect(summary.reactReady).toBe(200)
-    expect(summary.wcReady).toBe(200)
+    expect(summary.total).toBe(202)
+    expect(summary.byCategory).toEqual({ base: 101, pro: 64, ai: 37 })
+    expect(summary.vueReady).toBe(202)
+    expect(summary.reactReady).toBe(202)
+    expect(summary.wcReady).toBe(202)
     expect(summary.wcUnsupported).toBe(0)
     expect(summary.byTier.D).toBe(BASE_TIER_D_IDS.length + proTierD.length + AI_TIER_D_IDS.length)
   })

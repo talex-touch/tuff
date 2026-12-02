@@ -103,15 +103,7 @@ const images = ref([
 
 ## Overview
 
-- The add tile is a native `<button type="button">`, disabled when `disabled` or at `max`; a hidden `<input type="file">` takes `multiple`, `accept`, and `disabled`.
-- Local previews use `URL.createObjectURL`; the native input is cleared after each pick, so the same file can be picked again.
-- With `multiple`, additions are capped at the remaining capacity; a single uploader replaces its image.
-- An addition emits `update:modelValue`, then `change`; a removal emits `update:modelValue`, `remove`, then `change`.
-- The component revokes only object URLs it created: on remove for that URL, and all of them on unmount. Remote and parent-owned blob URLs stay with the caller.
-- Previews use `name` as alt text, or an empty alt when unnamed.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/image-uploader/`.
+- Automatically revokes only object URLs it creates (on removal and unmount); remote URLs and caller-created blob URLs remain the caller’s responsibility.
+- Clears the hidden `<input type="file">` after each pick so the same image can be re-selected; `multiple` caps additions at remaining capacity while single mode replaces.
 
 <TuffDocSourceLink />

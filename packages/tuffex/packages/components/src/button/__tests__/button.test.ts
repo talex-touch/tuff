@@ -396,4 +396,247 @@ describe('txButton', () => {
     const style = wrapper.attributes('style') ?? ''
     expect(style).not.toMatch(/height:\s*\d+px/)
   })
+
+  it('forwards spinnerVariant="spokes" to TxSpinner across inline, lead-icon, and circle buttons', () => {
+    const inline = mount(Button, {
+      props: { loading: true, spinnerVariant: 'spokes' },
+      slots: { default: 'Save' },
+    })
+    expect(inline.find('.tx-button__spinner-slot .tx-spinner--spokes').exists()).toBe(true)
+
+    const withIcon = mount(Button, {
+      props: { icon: 'i-carbon-save', loading: true, spinnerVariant: 'spokes' },
+      slots: { default: 'Save' },
+    })
+    expect(withIcon.find('.tx-button__lead.is-loading').exists()).toBe(true)
+    expect(withIcon.find('.tx-button__lead .tx-spinner--spokes').exists()).toBe(true)
+    expect(withIcon.find('.tx-button__spinner-slot').exists()).toBe(false)
+
+    const circle = mount(Button, {
+      props: { circle: true, icon: 'i-carbon-edit', loading: true, spinnerVariant: 'spokes' },
+    })
+    expect(circle.find('.tx-button__spinner.is-overlay.tx-spinner--spokes').exists()).toBe(true)
+  })
+
+  it('morphs leading icon into spinner in-place without expanding a separate spinner slot', async () => {
+    const wrapper = mount(Button, {
+      props: {
+        icon: 'i-carbon-save',
+        loading: false,
+      },
+      slots: {
+        default: 'Save',
+      },
+    })
+
+    expect(wrapper.find('.tx-button__lead').exists()).toBe(true)
+    expect(wrapper.find('.tx-button__lead').classes()).not.toContain('is-loading')
+    expect(wrapper.find('.tx-button__spinner').exists()).toBe(false)
+    expect(wrapper.find('.tx-button__spinner-slot').exists()).toBe(false)
+
+    await wrapper.setProps({ loading: true })
+    expect(wrapper.find('.tx-button__lead').classes()).toContain('is-loading')
+    expect(wrapper.find('.tx-button__icon.i-carbon-save').exists()).toBe(true)
+    expect(wrapper.find('.tx-button__spinner.is-lead').exists()).toBe(true)
+    expect(wrapper.find('.tx-button__spinner-slot').exists()).toBe(false)
+
+    await wrapper.setProps({ loading: false })
+    expect(wrapper.find('.tx-button__lead').classes()).not.toContain('is-loading')
+    expect(wrapper.find('.tx-button__spinner').exists()).toBe(false)
+  })
+
+  it('springs inline spinner slot and button width in lockstep for long labels and unmounts slot after collapse', async () => {
+    const rafQueue: FrameRequestCallback[] = []
+    let now = 0
+    const origRaf = window.requestAnimationFrame
+    const origCaf = window.cancelAnimationFrame
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    window.cancelAnimationFrame = vi.fn()
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      let width = 0
+      if (this.classList.contains('tx-button')) {
+        const inner = this.querySelector('.tx-button__inner') as HTMLElement | null
+        const slot = this.querySelector('.tx-button__spinner-slot')
+        const rawP = inner?.style.getPropertyValue('--tx-button-spinner-p')
+        const p = slot ? (rawP === '' || rawP == null ? 1 : Number.parseFloat(rawP)) : 0
+        width = 112 + 24 * p
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: width, bottom: 32, width, height: 32, toJSON: () => ({}) } as DOMRect
+    })
+
+    const stepFrames = (count: number, dtMs = 16.666) => {
+      for (let i = 0; i < count; i++) {
+        const cb = rafQueue.shift()
+        if (!cb)
+          break
+        now += dtMs
+        cb(now)
+      }
+    }
+
+    try {
+      const wrapper = mount(Button, {
+        props: { loading: false },
+        slots: { default: 'Save Changes' },
+      })
+
+      expect(wrapper.find('.tx-button__spinner-slot').exists()).toBe(false)
+
+      await wrapper.setProps({ loading: true })
+      await wrapper.vm.$nextTick()
+
+      // Immediately pinned to pre-expand width with spinner progress starting at 0 (no 1-frame snap).
+      expect(wrapper.find('.tx-button__spinner-slot').exists()).toBe(true)
+      expect(wrapper.classes()).toContain('is-width-morphing')
+      expect((wrapper.element as HTMLElement).style.width).toBe('112px')
+      expect((wrapper.find('.tx-button__inner').element as HTMLElement).style.getPropertyValue('--tx-button-spinner-p')).toBe('0')
+
+      // Mid-flight after a few frames: both width and spinner progress advance smoothly in lockstep.
+      stepFrames(4)
+      const midWidth = Number.parseFloat((wrapper.element as HTMLElement).style.width)
+      const midP = Number.parseFloat((wrapper.find('.tx-button__inner').element as HTMLElement).style.getPropertyValue('--tx-button-spinner-p'))
+      expect(midWidth).toBeGreaterThan(112)
+      expect(midWidth).toBeLessThan(138)
+      expect(midP).toBeGreaterThan(0)
+      expect(midP).toBeLessThan(1.05)
+
+      // Settle expand: inline width clears back to auto.
+      stepFrames(60)
+      await wrapper.vm.$nextTick()
+      expect(wrapper.classes()).not.toContain('is-width-morphing')
+      expect((wrapper.element as HTMLElement).style.width).toBe('')
+      expect((wrapper.find('.tx-button__inner').element as HTMLElement).style.getPropertyValue('--tx-button-spinner-p')).toBe('')
+
+      // Collapse back: slot stays mounted while springing 1 -> 0, then unmounts once settled.
+      await wrapper.setProps({ loading: false })
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('.tx-button__spinner-slot').exists()).toBe(true)
+      expect(wrapper.classes()).toContain('is-width-morphing')
+
+      stepFrames(60)
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('.tx-button__spinner-slot').exists()).toBe(false)
+      expect(wrapper.classes()).not.toContain('is-width-morphing')
+      expect((wrapper.element as HTMLElement).style.width).toBe('')
+      expect((wrapper.element as HTMLElement).style.height).toBe('')
+
+      wrapper.unmount()
+    }
+    finally {
+      rectSpy.mockRestore()
+      perfSpy.mockRestore()
+      window.requestAnimationFrame = origRaf
+      window.cancelAnimationFrame = origCaf
+    }
+  })
+
+  it('springs spinner slot smoothly for short min-width labels without setting inline width and handles mid-flight reversal', async () => {
+    const rafQueue: FrameRequestCallback[] = []
+    let now = 0
+    const origRaf = window.requestAnimationFrame
+    const origCaf = window.cancelAnimationFrame
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    window.cancelAnimationFrame = vi.fn()
+
+    // Short label ("Save") hits min-width: 80px in both idle and loading states.
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const width = this.classList.contains('tx-button') ? 80 : 0
+      return { x: 0, y: 0, top: 0, left: 0, right: width, bottom: 32, width, height: 32, toJSON: () => ({}) } as DOMRect
+    })
+
+    const stepFrames = (count: number, dtMs = 16.666) => {
+      for (let i = 0; i < count; i++) {
+        const cb = rafQueue.shift()
+        if (!cb)
+          break
+        now += dtMs
+        cb(now)
+      }
+    }
+
+    try {
+      const wrapper = mount(Button, {
+        props: { loading: false },
+        slots: { default: 'Save' },
+      })
+
+      await wrapper.setProps({ loading: true })
+      await wrapper.vm.$nextTick()
+
+      expect(wrapper.find('.tx-button__spinner-slot').exists()).toBe(true)
+      // Outer width does not change (80px -> 80px), so button stays auto-width while slot springs.
+      expect(wrapper.classes()).not.toContain('is-width-morphing')
+      expect((wrapper.element as HTMLElement).style.width).toBe('')
+
+      stepFrames(5)
+      const inner = wrapper.find('.tx-button__inner').element as HTMLElement
+      const midP = Number.parseFloat(inner.style.getPropertyValue('--tx-button-spinner-p'))
+      expect(midP).toBeGreaterThan(0.1)
+      expect(midP).toBeLessThan(1)
+
+      // Interrupt mid-flight: reverse loading back to false without snapping to 0.
+      await wrapper.setProps({ loading: false })
+      await wrapper.vm.$nextTick()
+      const reversedStartP = Number.parseFloat(inner.style.getPropertyValue('--tx-button-spinner-p'))
+      expect(reversedStartP).toBeCloseTo(midP, 2)
+      expect(wrapper.find('.tx-button__spinner-slot').exists()).toBe(true)
+
+      stepFrames(60)
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('.tx-button__spinner-slot').exists()).toBe(false)
+
+      wrapper.unmount()
+    }
+    finally {
+      rectSpy.mockRestore()
+      perfSpy.mockRestore()
+      window.requestAnimationFrame = origRaf
+      window.cancelAnimationFrame = origCaf
+    }
+  })
+
+  it('snaps loading state immediately without spring animation under prefers-reduced-motion', async () => {
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('prefers-reduced-motion: reduce'),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      onchange: null,
+      dispatchEvent: vi.fn(),
+    }))
+
+    try {
+      const wrapper = mount(Button, {
+        props: { loading: false },
+        slots: { default: 'Save' },
+      })
+
+      await wrapper.setProps({ loading: true })
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('.tx-button__spinner-slot').exists()).toBe(true)
+      expect(wrapper.classes()).not.toContain('is-width-morphing')
+      expect((wrapper.element as HTMLElement).style.width).toBe('')
+
+      await wrapper.setProps({ loading: false })
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('.tx-button__spinner-slot').exists()).toBe(false)
+
+      wrapper.unmount()
+    }
+    finally {
+      window.matchMedia = origMatchMedia
+    }
+  })
 })

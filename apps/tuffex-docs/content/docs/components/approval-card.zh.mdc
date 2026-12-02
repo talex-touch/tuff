@@ -141,16 +141,8 @@ code: |
 
 ## 概述
 
-- `modelValue`、`index`、`sent`、`open` 传入时以 prop 为准，未传时由组件自持。
-- 单选题上，选项与自由作答互斥，后填的清掉先填的；多选题两者并存。
-- 有选中项或非空自由文本时发送键才可用：末题提交，其余题前进。末题上的自动翻页与跳过同样直接提交。
-- 圆点填满表示该题已作答，与是否经过无关。
-- 关闭后整卡换成重开按钮，状态保留；只有 `reset()` 或「重新开始」会清空。
-- 选项是带 `aria-pressed` 的 `button`，整组为 `role="group"`，以 `aria-labelledby` 指向题干。
-
-## 技术实现
-
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）。
-- 源码：`packages/tuffex/packages/components/src/approval-card/`。
+- `modelValue`、`index`、`sent`、`open` 传入即受控，未传由组件自持；收起时保留作答并切换为重开按钮，仅 `reset()` 或重新开始清空。
+- 单选题中预设选项与自由文本互斥并相互清空；多选题中两者并存。
+- 选项以 `<button aria-pressed>` 组织在具名 `role="group"` 内；发送、自动翻页与跳过在非末题前进，在末题直接提交。
 
 <TuffDocSourceLink />

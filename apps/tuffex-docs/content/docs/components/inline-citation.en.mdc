@@ -83,17 +83,4 @@ code: |
 | `default` | `{ source, label }` | Replaces the chip text, rich content included. |
 | `icon` | `{ source }` | Replaces the leading favicon. |
 
-## Overview
-
-- It renders a real `<a href>`; a click calls `preventDefault()` and emits `open`, so it never navigates an Electron renderer away. The browser's "open in new tab" and "copy link address" still work.
-- A favicon that fails to load stops rendering, and the chip degrades to text.
-- The icon carries `alt=""` and `aria-hidden`; the accessible name comes from the chip text.
-- The chip sits in the text flow; line height belongs to the surrounding paragraph.
-- The entrance plays once, on mount; flipping `appear` from `false` to `true` replays it.
-
-## Technologies
-
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT).
-- Source: `packages/tuffex/packages/components/src/inline-citation/`.
-
 <TuffDocSourceLink />

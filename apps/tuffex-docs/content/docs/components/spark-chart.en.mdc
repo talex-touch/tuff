@@ -140,17 +140,4 @@ The default `curve="monotone"` uses the same d3 curve factory as the full `@tale
 
 `interactive` gives the standalone chart a pointer/keyboard crosshair: arrows, Home, End and Escape move or clear the active sample. Controlled `activeIndex` lets a surrounding `TxChartScrubber` own the tooltip while the canvas still draws the highlighted dots. The chart and scrubber both announce active values through a polite live region.
 
-## Overview
-
-- Every series shares one value domain; x is derived from `time`, or even index spacing when timestamps collapse. A single sample is centred and painted as a round-cap dot.
-- The active crosshair and dots use the controlled index when present. An outer scrubber can therefore own the DOM tooltip without losing the canvas affordance.
-- Empty data, a zero-sized container, or no 2D context paint nothing and throw nothing.
-- Enter motion is 1000ms `cubicInOut`; data updates use 500ms `cubicInOut`; both skip above 2000 points and under `prefers-reduced-motion: reduce`.
-
-## Technologies
-
-- Component source and types: `packages/tuffex/packages/components/src/spark-chart/src/TxSparkChart.vue` and `TxChartScrubber.vue`; projection and painting in `geometry.ts` and `draw.ts`; types in `types.ts`.
-- Drawn on canvas and repainted by a `ResizeObserver`; the hover tooltip is a DOM layer owned by `TxChartScrubber`, while the canvas keeps the highlighted dots.
-- Adapted from Beautiful UI (https://www.beautifului.dev), © 2026 Shane Levine, MIT.
-
 <TuffDocSourceLink />

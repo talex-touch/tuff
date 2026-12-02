@@ -81,17 +81,4 @@ code: |
 |------|-------|------|
 | `default` | - | 局部模式下被遮罩覆盖的内容；全屏模式不渲染。 |
 
-## 概述
-
-- 局部模式把默认插槽包在 `position: relative` 容器中，只在 `loading` 时渲染绝对定位的遮罩。
-- 全屏模式每次打开都获取新的共享 z-index。
-- 遮罩带 `role="status"` 与 `aria-live="polite"`，读屏器会播报 `text`，无需另行播报。
-- 全屏模式把焦点停在遮罩上并拦截 Tab，关闭后焦点回到原来的元素。
-- 遮罩没有模态语义（无 `aria-modal`）；需要模态时用 `TxModal` 或 Dialog 组件。
-
-## 技术实现
-
-- 遮罩通过 `backdrop-filter` 叠加模糊与饱和度。
-- 源码：`packages/tuffex/packages/components/src/loading-overlay/`。
-
 <TuffDocSourceLink />

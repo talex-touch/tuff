@@ -141,16 +141,8 @@ code: |
 
 ## Overview
 
-- `modelValue`, `index`, `sent`, and `open` follow the prop when one is passed; otherwise the card owns them.
-- On a single-choice question, an option and free text exclude each other, and the later one clears the earlier; on multiple choice they coexist.
-- Send is enabled once there is a selection or non-empty free text: it submits on the last question and advances elsewhere. On the last question, auto-advance and skip also submit.
-- A filled dot means the question is answered, not that it was passed.
-- Dismissing swaps the card for a reopen button and keeps its state; only `reset()` or the restart control clears it.
-- Options are `button` elements with `aria-pressed`, grouped in a `role="group"` whose `aria-labelledby` points at the prompt.
-
-## Technologies
-
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT).
-- Source: `packages/tuffex/packages/components/src/approval-card/`.
+- `modelValue`, `index`, `sent`, and `open` are each controlled when passed and self-managed otherwise; dismissing preserves answers behind a reopen control until `reset()`.
+- On single-choice questions, picking an option and typing free text clear each other; on multiple choice they coexist.
+- Options render as `<button aria-pressed>` inside a labelled `role="group"`; send/auto-advance/skip advance earlier steps and submit on the final question.
 
 <TuffDocSourceLink />

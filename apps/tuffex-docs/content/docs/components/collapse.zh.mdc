@@ -119,17 +119,4 @@ code: |
 | `title` | 无 | 箭头之前的自定义标题。 |
 | `default` | 无 | 面板正文。 |
 
-## 概述
-
-- 普通模式派发展开名称数组；手风琴模式派发单个名称，收起当前面板时派发 `''`。
-- 面板身份依次取 `name`、`title`、`''`。
-- 标题是原生 `<button type="button">`，带 `aria-expanded` 与 `aria-controls`；禁用时设置原生 `disabled`。
-- 内容通过 `v-show` 隐藏，始终挂载。
-- `TxCollapse` 之外的面板项照常渲染，但点击无效。
-
-## 技术实现
-
-- `TxCollapse` 通过 provide / inject 向面板项提供展开状态与切换函数；`<Transition>` 的 JS 钩子把高度从 0 过渡到内容高度，结束后释放为 `auto`。
-- 源码：`packages/tuffex/packages/components/src/collapse/`。
-
 <TuffDocSourceLink />

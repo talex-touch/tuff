@@ -35,6 +35,7 @@ import TxSplitter from '@tuffex-src/splitter/src/TxSplitter.vue'
 import TxStack from '@tuffex-src/stack/src/TxStack.vue'
 import TxStep from '@tuffex-src/steps/src/TxStep.vue'
 import TxSteps from '@tuffex-src/steps/src/TxSteps.vue'
+import TxSurfaceIcon from '@tuffex-src/surface-icon/src/TxSurfaceIcon.vue'
 import TxTabBar from '@tuffex-src/tab-bar/src/TxTabBar.vue'
 import TxText from '@tuffex-src/text/src/TxText.vue'
 import TxTimeline from '@tuffex-src/timeline/src/TxTimeline.vue'
@@ -43,7 +44,14 @@ import TxToastPanel from '@tuffex-src/toast-panel/src/TxToastPanel.vue'
 import TxToastHost from '@tuffex-src/toast/src/TxToastHost.vue'
 import { computed, defineComponent, h, onBeforeUnmount, ref, useHost, watch } from 'vue'
 import { clearToasts, dismissToast, pauseToasts, resumeToasts, toast as triggerToast } from '../../../tuffex/packages/utils/toast'
-import { coerceBoolean, coercePropsBySchema, coerceStringOrJson, coerceStringOrNumber } from '../runtime/coerce'
+import {
+  coerceBoolean,
+  coerceBooleanOrStringOrNumber,
+  coerceNumberOrJson,
+  coercePropsBySchema,
+  coerceStringOrJson,
+  coerceStringOrNumber,
+} from '../runtime/coerce'
 import { dispatchHostEvent } from '../runtime/events'
 import {
   buildRawVueProps,
@@ -380,6 +388,7 @@ export const blockSwitchBundle = createTxCustomElement({
     disabled: 'boolean',
     guidance: 'boolean',
     loading: 'boolean',
+    variant: 'string',
     prop: 'string',
     rules: 'json',
     required: 'boolean',
@@ -498,6 +507,58 @@ export const iconChipBundle = createTxCustomElement({
     ariaLabel: 'string',
   },
   slots: ['default'],
+})
+
+// 13b. surface-icon (tx-surface-icon)
+export const surfaceIconBundle = createTxCustomElement({
+  tag: 'tx-surface-icon',
+  component: TxSurfaceIcon,
+  props: {
+    icon: 'string-or-json',
+    name: 'string',
+    alt: 'string',
+    iconSize: 'number',
+    colorful: 'boolean',
+    empty: 'string',
+    size: 'string-or-number',
+    radius: 'string-or-number',
+    tone: 'string',
+    surface: 'string',
+    surfaceMode: 'string',
+    flowLight: 'boolean-or-string',
+    surfaceProps: 'json',
+    touch: 'boolean',
+    touchProps: 'json',
+    badge: coerceBooleanOrStringOrNumber,
+    badgeDot: 'boolean',
+    badgeVariant: 'string',
+    badgeColor: 'string',
+    badgePlacement: 'string',
+    badgeOffset: coerceNumberOrJson,
+    label: 'string',
+    labelPlacement: 'string',
+    interactive: 'boolean',
+    disabled: 'boolean',
+    tag: 'string',
+    glow: 'boolean',
+    glowColor: 'string',
+    ariaLabel: 'string',
+  },
+  transformProps: (coerced) => {
+    if (typeof coerced.icon === 'string') {
+      const rawIcon = coerced.icon
+      const { icon: _ignored, ...rest } = coerced
+      return {
+        ...rest,
+        name: typeof rest.name === 'string' && rest.name.length > 0 ? rest.name : rawIcon,
+      }
+    }
+    return coerced
+  },
+  emits: ['click'],
+  suppressNativeEvents: ['click'],
+  teleportSlots: true,
+  slots: ['default', 'icon', 'label', 'badge'],
 })
 
 // 14. cell-link (tx-cell-link)
@@ -1255,6 +1316,9 @@ export const defineTxIcon = iconBundle.define
 export const TxIconChipElement = iconChipBundle.ElementClass
 export const defineTxIconChip = iconChipBundle.define
 
+export const TxSurfaceIconElement = surfaceIconBundle.ElementClass
+export const defineTxSurfaceIcon = surfaceIconBundle.define
+
 export const TxCellLinkElement = cellLinkBundle.ElementClass
 export const defineTxCellLink = cellLinkBundle.define
 
@@ -1352,6 +1416,7 @@ export const BASE_A_BUNDLES = [
   textBundle,
   iconBundle,
   iconChipBundle,
+  surfaceIconBundle,
   cellLinkBundle,
   blankSlateBundle,
   emptyStateBundle,

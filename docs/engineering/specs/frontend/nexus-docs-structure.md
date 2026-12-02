@@ -20,14 +20,15 @@ English / 中文, in this exact order:
 1. `## Installation` / `## 安装`
 2. `## Usage` / `## 用法`
 3. `## API Reference` / `## API 参考`
-4. `## Overview` / `## 概述`
-5. `## Technologies` / `## 技术实现`
-6. `## Use cases` / `## 使用场景`
-7. `## Features` / `## 功能特性`
-8. `## Accessibility` / `## 无障碍`
-9. `## Customization` / `## 自定义`
-10. `## Related components` / `## 相关组件`
-11. `## FAQ` / `## 常见问题`
+4. `## Overview` / `## 概述` *(optional — complex stateful/overlay/keyboard/focus-trapping components only, ≤ 3 bullets)*
+5. `## Use cases` / `## 使用场景`
+6. `## Features` / `## 功能特性`
+7. `## Accessibility` / `## 无障碍`
+8. `## Customization` / `## 自定义`
+9. `## Related components` / `## 相关组件`
+10. `## FAQ` / `## 常见问题`
+
+**Forbidden on component pages (`D2`):** NEVER include `## Technologies` / `## 技术实现` / `## Technical Implementation` / `## Implementation & Extended Concepts`. The sidebar and `<TuffDocSourceLink />` already point readers to the GitHub source; internal CSS percentages, DOM class lists, and implementation trivia do not belong on public reference docs.
 
 A page renders only the sections it has content for, but never reorders them. **Page-specific H2 sections are allowed** and belong between `## API Reference` and `## Overview` (the reference site puts its page-named section and its page-named FAQ there); they must not be invented to dodge the taxonomy. Long-form pages (architecture, guide, reference) keep their own H2 outline and add canonical sections only where they carry real content — those pages are prose manuals, not component pages.
 
@@ -38,19 +39,18 @@ A page renders only the sections it has content for, but never reorders them. **
 ## 3. What goes in each section
 
 - **Installation** — two short blocks: the install command, then the component's own import plus the stylesheets it needs (`@talex-touch/tuffex/<dir>` + `/style.css`, `base.css` once per app). No prose beyond one line. Skip on pages that are not installable (templates, architecture, guide).
-- **Usage** — one line of what it does, then one `### <variant>` per demo. Best Practices lives at the end of this section as terse bullets, not a separate H2.
-- **API Reference** — the `DocApiTable` blocks and signature tables, unchanged. Facts here are contracts: never reword a prop name, default or type.
-- **Overview** — how it behaves: interaction contract, precedence rules, focus/keyboard/DOM/ARIA behaviour, degradation. This is what used to be `## Interaction Contract` (component docs) / `## 交互要点` (templates) / `## Positioning` (suite pages).
-- **Technologies** — 1–3 bullets: the core mechanism when it is not obvious (rAF loop, CSS mask, container query), the upstream port and its licence, and the source path. No change history, rejected designs or test-coverage enumerations; those belong in commit messages and `docs/engineering/reports/`.
+- **Usage** — go straight into `### <variant>` demos (at most one crisp sentence per variant; no redundant filler intro under `## Usage`). Best Practices lives at the end of this section only when it carries non-obvious guidance, as terse bullets, not a separate H2.
+- **API Reference** — the `DocApiTable` blocks and signature tables (Props / Events / Slots / CSS Variables only when relevant). Facts here are contracts: never reword a prop name, default or type, and keep them synced to `defineProps` / `types.ts`.
+- **Overview (`D2` minimal contract)** — **omit completely on straightforward display, layout, and primitive components.** Only include on genuinely complex stateful, overlay, keyboard, or focus-trapping components, strictly capped at **≤ 3 crisp, one-line bullets** covering non-obvious interaction, blocking, keyboard, focus-trap, or ARIA rules that NEVER repeat Demo subtitles or API table rows. (Template pages follow [Nexus Docs Templates](./nexus-docs-templates.md).)
 - **Use cases** — 2–4 bullets: the situations the component/template/feature is for. Lifted from the old scenario paragraphs, not invented.
 - **Accessibility / Customization / Related components / FAQ** — only where the page already had that material (`## Accessibility`, `## Style Customization`, `## 改造建议`, cross-links, FAQ).
 
 ## 4. Copy rules
 
-- Write like Apple's SDK documentation (user instruction, 2026-10-08): declarative, one idea per sentence, no narration of what the demo already shows. Prefer code and tables to prose.
-- `description` is one sentence (zh ≤ 24 字 without a trailing 「。」, en ≤ 14 words). At most one sentence under a variant heading; 3–5 one-line Best Practices; one-clause API descriptions; 3–6 one-line Overview bullets; 1–3 Technologies bullets. Suite overview pages carry an install snippet and the gallery, nothing else.
-- Do not delete contracts: demo references, prop/event/slot rows with their names, types and defaults, links, and code samples survive (code may be trimmed to the essential usage). What goes is repetition, change history, rejected designs, coverage enumerations, authoring chatter ("reviewed against…") and restated headings.
-- zh and en stay section-for-section identical (`check-doc-translation-parity`); zh keeps the Chinese heading names above.
+- Write concise, scannable Glisse/Apple-style reference copy: concise H1 + 1-sentence subtitle → Usage Demos → API Reference (Props / Events / Slots / CSS Variables only when relevant). Declarative, one idea per sentence, no narration of what the demo already shows. Prefer code and tables to prose.
+- `description` is one sentence (zh ≤ 24 字 without a trailing 「。」, en ≤ 14 words). At most one sentence under a variant heading; 2–4 one-line Best Practices (omit if obvious); one-clause API descriptions; **0 bullets** (omitted) on simple components or **≤ 3 one-line Overview bullets** on complex components; **0 Technologies sections**. Suite overview pages carry an install snippet and the gallery, nothing else.
+- Do not delete contracts: demo references, prop/event/slot rows with their names, types and defaults, links, and code samples survive (code may be trimmed to the essential usage). What goes is repetition, implementation trivia (`## Technologies` / `## 技术实现`), change history, rejected designs, coverage enumerations, authoring chatter ("reviewed against…") and restated headings.
+- zh and en stay section-for-section identical (`check-doc-parity.mjs`); zh keeps the Chinese heading names above.
 - Frontmatter keys are unchanged (`title`, `description`, `category`, `status`, `since`, `tags`, `syncStatus`, `verified`). Quote any `description` containing `: `.
 
 ## 5. Sidebar information architecture
@@ -72,27 +72,37 @@ Order inside a group is fixed by `SECTION_ORDER` in `DocsSidebar.vue`; a page th
 ## 6. Gates
 
 ```bash
+# Component docs (apps/tuffex-docs)
+node apps/tuffex-docs/scripts/checks/check-doc-parity.mjs
+node apps/tuffex-docs/scripts/checks/check-mdc-fences.mjs
+node apps/tuffex-docs/scripts/checks/check-demo-registry.mjs
+pnpm -C apps/tuffex-docs exec vitest run
+
+# Nexus product/guide docs (apps/nexus)
 cd apps/nexus
 node build/check-doc-translation-parity.mjs && node build/check-mdc-fences.mjs
-pnpm exec vitest run test/docs/tuffex-component-docs-coverage.test.ts   # per-component section contract
 ```
 
-`tuffex-component-docs-coverage.test.ts` is the machine contract for §2 on component pages: live demo, `## Usage`, `### Best Practices`, `## API Reference`, `### Props`, `## Overview`, `## Technologies`. Component pages are expected to fail the build without them.
+`check-doc-parity.mjs` enforces 1:1 zh/en pairing and identical heading-depth sequences across `apps/tuffex-docs/content/docs/`, and `vitest run` compiles every `.mdc` page to a valid Vue SFC.
 
 ## 7. Wrong vs Correct
 
 ```markdown
-<!-- Wrong: taxonomy sections renamed per page, prose invented to fill them -->
+<!-- Wrong: renamed sections, bloated overview, internal CSS/DOM implementation section -->
 ## Getting started with Button
 ## How to use it
 ## API
+## Overview (6 bullets repeating props and demo captions)
+## Technologies
 
-<!-- Correct: canonical names, canonical order, empty sections absent -->
-## Installation
+<!-- Correct (straightforward component): concise Usage → API Reference -->
+## Usage
+### Best Practices
+## API Reference
+
+<!-- Correct (complex interactive/overlay component): optional ≤ 3-bullet Overview -->
 ## Usage
 ### Best Practices
 ## API Reference
 ## Overview
-## Technologies
-## Use cases
 ```

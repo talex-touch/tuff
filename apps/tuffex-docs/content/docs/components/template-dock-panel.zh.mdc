@@ -1,0 +1,144 @@
+---
+title: DockPanel 悬浮停靠面板
+description: 拖过窗口边缘松手停靠、支持悬浮与并排文件预览的项目工作区
+category: TemplateApp
+status: beta
+since: 0.9.5
+tags: [template, dock, panel, floating, split, motion]
+syncStatus: reviewed
+verified: false
+---
+
+## 用法
+
+### 悬浮与停靠工作区
+:::TuffDemoWrapper{demo="TemplateDockPanelDemo" code-lang="vue" description="拖住悬浮面板右边缘或顶栏越过窗口右边界，对话区让出右栏并出现幽灵占位，松手弹簧停靠；点击输出项可三栏并排预览。图中为示例数据。"}
+---
+code: |
+  <script setup lang="ts">
+  import { computed, reactive, ref } from 'vue'
+  import TemplateFrame from './TemplateFrame.vue'
+
+  type PanelMode = 'floating' | 'docked' | 'hidden'
+
+  const panelMode = ref<PanelMode>('floating')
+  const dockPreviewArmed = ref(false)
+  const settlingToDock = ref(false)
+  const openFileId = ref<string | null>(null)
+  const dragOffset = reactive({ x: 0, y: 0 })
+
+  // 停靠槽在「已停靠 / 越界预览 / 弹簧落位中」任一状态下展开，推动对话区让出宽度
+  const dockSlotOpen = computed(() =>
+    panelMode.value === 'docked'
+    || (panelMode.value === 'floating' && dockPreviewArmed.value)
+    || settlingToDock.value,
+  )
+
+  // 拖拽超过右边界阈值即开启滞回预览，拖回安全距离内取消；松手时用弹簧飞入停靠槽
+  function onEdgeDragMove(dx: number, pointerPastRight: number) {
+    if (!dockPreviewArmed.value && (dx >= 20 || pointerPastRight >= -18))
+      dockPreviewArmed.value = true
+    else if (dockPreviewArmed.value && dx < 2 && pointerPastRight < -38)
+      dockPreviewArmed.value = false
+  }
+
+  function onEdgeDragEnd(releaseVelocityX: number) {
+    if (dockPreviewArmed.value)
+      commitDockWithSpring(releaseVelocityX)
+    else
+      snapBackDrag()
+  }
+
+  // 快捷键绑在模板根节点，不监听 window；Esc 先关预览，否则交回 TemplateFrame
+  function onRootKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && openFileId.value) {
+      event.preventDefault()
+      openFileId.value = null
+      return
+    }
+    if (event.key.toLowerCase() === 'd') {
+      event.preventDefault()
+      toggleDockMode()
+    }
+  }
+  </script>
+
+  <template>
+    <TemplateFrame title="DockPanel 悬浮停靠面板" :height="600" @enter="onEnter">
+      <div class="dp-shell" @keydown="onRootKeydown">
+        <header class="dp-chrome">
+          <!-- 项目页签与演示重放 -->
+        </header>
+
+        <div class="dp-workspace">
+          <!-- 列 1：对话流，随右侧槽位展开平滑让位 -->
+          <section class="dp-chat">
+            <div class="dp-chat__bar">
+              <TxAvatarGroup :max="3" :size="20" :overlap="6">…</TxAvatarGroup>
+              <TxIconButton icon="i-carbon-folder" label="打开最近输出" size="xs" @click="openLatestOutput" />
+              <TxIconButton icon="i-carbon-open-panel-right" label="切换项目面板" size="xs" @click="togglePanelVisible" />
+            </div>
+            <!-- 对话消息与行内产物卡片 -->
+          </section>
+
+          <!-- 列 2：点击输出后展开的并排预览列 -->
+          <div class="dp-file-slot" :style="{ width: openFileId ? '268px' : '0px' }">
+            <section v-if="openFileId" class="dp-file">…</section>
+          </div>
+
+          <!-- 列 3：右栏停靠槽（拖拽预览期显示半透明幽灵占位，停靠后渲染实面板） -->
+          <aside class="dp-dock-slot" :style="{ width: dockSlotOpen ? '252px' : '0px' }">
+            <div v-if="panelMode === 'floating' && dockPreviewArmed" class="dp-panel dp-panel--ghost" aria-hidden="true" />
+            <div v-else-if="panelMode === 'docked'" class="dp-panel dp-panel--docked">
+              <TxIconButton icon="i-carbon-popup" label="恢复为悬浮面板" size="xs" @click="undockToFloat()" />
+            </div>
+          </aside>
+
+          <!-- 悬浮面板与弹簧落位层 -->
+          <div v-if="panelMode === 'floating' || settlingToDock" class="dp-float">
+            <div class="dp-float__edge-right" @pointerdown="onFloatingDragStart($event, 'edge')" />
+            <div class="dp-panel dp-panel--floating">
+              <div class="dp-panel__head" @pointerdown="onFloatingDragStart($event, 'header')">
+                <TxIconButton icon="i-carbon-open-panel-right" label="停靠到右侧栏" size="xs" @click="toggleDockMode" />
+              </div>
+              <!-- 待办、输出列表与数据源 -->
+            </div>
+          </div>
+
+          <TxToastPanel :open="toast.open" side="above" :stack="0" :tether="false">
+            {{ toast.text }}
+          </TxToastPanel>
+        </div>
+      </div>
+    </TemplateFrame>
+  </template>
+---
+:::
+
+## 概述
+
+面向 AI 项目工作区的三态面板交互：项目面板可自由悬浮、拖过窗口边缘松手停靠到右栏，或在停靠时与打开的输出文件并排组成三栏工作区。
+
+- 越界拖放停靠：拖住悬浮面板右边缘（`ew-resize` 手柄）或面板顶栏靠近右侧边界（约 132px 内）时，右壁与悬浮卡片间会像灵动岛一样长出液态融合桥，把卡片边框与窗口右壁连成一体并在凹颈边缘带出一丝透明色散，同时触发卡片自身的弹性果冻回弹；拖远即拉细断开并回弹，松手则整块液态表面平滑伸展落入右栏。
+- 点击与拖出解除停靠：点击右栏顶部的「恢复悬浮」按钮或向左拖出右栏左接缝，停靠列平滑向右收回（内容宽度锁定避免换行抖动），同时悬浮卡片弹回浮层位置。
+- 并排文件预览：在悬浮或停靠状态下点击 `Outputs` 里的任意输出项（或对话中的行内产物卡），中间预览列平滑展开，与对话区和右侧项目面板并排展示。
+- 项目切换与检索：顶部页签在三个示例项目间切换；面板内置搜索框实时过滤输出与数据源，点击「待你确认」可展开并逐条勾选。
+- 播放与降级：进入视口后自动演示一次「拖边停靠 → 并排打开文件 → 恢复悬浮」，任意指针或键盘交互立即接管；开启减少动态效果时跳过脚本并直接停在停靠加预览状态。
+- 键盘与布局：在模板内按 `D` 切换悬浮与停靠，`Esc` 优先关闭搜索框或文件预览，不触发外层全屏收起；窄容器（< 640px）下打开文件以覆盖层展示，无横向溢出。
+
+## 自定义
+
+- 接真实窗口拖拽时，对拖拽手柄调用 `setPointerCapture` 并保留进入/退出双阈值滞回带，指针移出视口右边界或轻微抖动时都不会丢事件或闪烁。
+- 弹簧落位直接读取悬浮卡片与右侧停靠槽的实时 `DOMRect`，并带入释放瞬间的水平速度，容器缩放或展开全屏后落点仍严丝合缝。
+- 收起停靠列或文件预览列时，外层槽位动画 `width` 到 `0`，内层面板保持目标固定宽度，防止文字在离场途中重新折行。
+- 边缘引力波动由独立的零依赖 WebGL1 着色器模块（`dock-gravity-shader.ts`）驱动：支持四边复用、`powerPreference: 'low-power'`、DPR 上限 1.5、静置零 rAF 占用，在无 WebGL 或减少动态效果环境下自动退化为静态 CSS 渐变。
+- 接入业务数据时，将顶部页签、`Outputs` 与 `Sources` 绑定到工作区状态存储，用真实消息流替换预置示例对话。
+
+## 相关组件
+
+| 区域 | 组件 | 作用 |
+|---|---|---|
+| 顶栏与页签 | [TxIconChip](/zh/icon-chip)、[TxIconButton](/zh/button)、[TxTooltip](/zh/tooltip) | 项目标识、面板开关、输出入口与重放按钮 |
+| 协作头像 | [TxAvatarGroup](/zh/avatar)、[TxAvatar](/zh/avatar) | 对话顶栏与项目面板中的在线协作者与任务进度 |
+| 产物条目 | [TxIconChip](/zh/icon-chip) | 文档、表格、幻灯片与代码产物的类型徽标 |
+| 操作反馈 | [TxToastPanel](/zh/toast-panel) | 预览页分享链接与导出文档的舞台内提示 |

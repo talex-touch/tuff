@@ -91,15 +91,4 @@ code: |
 | `title` | 无 | 替换居中标题。 |
 | `right` | 无 | 右侧操作内容。 |
 
-## 概述
-
-- 根节点是 `<header>`；左右操作区都是原生 `<button type="button">`。
-- 内置返回按钮（`showBack` 且没有 `left` 插槽）同时派发 `back` 与 `click-left`；自定义 `left` 只派发 `click-left`。
-- 没有内容的操作区处于禁用状态，不派发事件。
-- `disabled` 添加 `is-disabled`，禁用两侧按钮并阻断所有事件。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/nav-bar/`。
-
 <TuffDocSourceLink />

@@ -47,8 +47,8 @@ function ready(
 }
 
 /**
- * Single Source of Truth Compatibility Matrix covering all 200 exported modules
- * in `packages/tuffex/packages/components/src/components.ts` with 200/200 Vue,
+ * Single Source of Truth Compatibility Matrix covering all 202 exported modules
+ * in `packages/tuffex/packages/components/src/components.ts` with 202/202 Vue,
  * React, and Web Components parity.
  */
 export const COMPAT_REGISTRY: readonly CompatEntry[] = Object.freeze([
@@ -257,6 +257,8 @@ export const COMPAT_REGISTRY: readonly CompatEntry[] = Object.freeze([
   ready('stream-markdown', 'ai', 'D', ['TxStreamMarkdown', 'TxCodeBlock', 'TxMermaidBlock'], 'tx-stream-markdown', `Companion elements: tx-code-block, tx-mermaid-block. ${NOTE_WC_JSON_SLOTS}`),
   ready('stream-text', 'ai', 'C', ['TxStreamText', 'TxStreamCaret']),
   ready('suggestion-chips', 'ai', 'B', ['TxSuggestionChips']),
+  ready('surface-icon', 'base', 'A', ['TxSurfaceIcon']),
+  ready('surface-menu', 'base', 'B', ['TxSurfaceMenu']),
   ready('switch', 'base', 'A', ['TxSwitch']),
   ready('tab-bar', 'base', 'B', ['TxTabBar']),
   ready('tabs', 'base', 'B', ['TxTabs', 'TxTabItem'], 'tx-tabs', 'Companion element: tx-tab-item.'),

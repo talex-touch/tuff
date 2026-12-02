@@ -54,16 +54,4 @@ code: |
 |------|------|
 | `default` | 替换圆点旁的文案。 |
 
-## 概述
-
-- 有 `label` 或默认插槽时由文案说明含义，不加 role 或 `aria-label`。
-- 只有 `ariaLabel` 时渲染为 `role="img"` 并带该名称。
-- 两者都没有时视为装饰，设置 `aria-hidden="true"`。
-- 文案使用等宽数字（`tabular-nums`），数值变化时不左右跳动。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/dot-indicator/`。
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）；上游是纯视觉圆点，此处补上三种无障碍身份。
-
 <TuffDocSourceLink />

@@ -63,8 +63,3 @@ code: |
 - 侧边栏仍标 `开发中` 的组件尚未评审。
 - 屏幕阅读器测试为人工进行，没有固定测试矩阵。
 - 组件页都附源码位置；修复落在组件源码，所有使用方一并生效。
-
-## 技术实现
-
-- 焦点与对比度 token：`packages/tuffex/packages/components/style/variables.scss`。
-- 主题与对比度选择器：《[主题定制](/zh/theming)》。

@@ -87,14 +87,4 @@ String offsets are written to the style as-is.
 | `default` | none | Base content. |
 | `overlay` | none | Corner content; without it, no overlay node renders. |
 
-## Overview
-
-- The root is an inline-block `span` with `position: relative`; the overlay is absolutely positioned.
-- `placement` selects the inset pair: `offsetX` sets `left` or `right`, and `offsetY` sets `top` or `bottom`.
-- With `overlayPointerEvents` at `none` (the default), the overlay has `aria-hidden="true"`; at `auto` it does not, so controls inside can take focus.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/corner-overlay/`.
-
 <TuffDocSourceLink />

@@ -12,25 +12,35 @@ verified: true
 ## 用法
 
 ### 基础
+默认提供 `ring` 环动样式，也可通过 `variant="spokes"` 启用 macOS 风格 8 射线径向加载样式，或直接搭配 `TxButton` 使用。
 :::TuffDemoWrapper{demo="SpinnerSpinnerDemo" code-lang="vue"}
 ---
 code: |
   <template>
     <TxSpinner />
+    <TxSpinner variant="spokes" />
+    <TxButton variant="primary" spinner-variant="spokes" :loading="saving" @click="save">
+      保存当前修改
+    </TxButton>
   </template>
 ---
 :::
 
 ### 尺寸
-`size` 设置宽高（px）。
+`size` 设置宽高（px）；`ring` 与 `spokes` 在 `14 / 16 / 20 / 32px` 等常用尺寸下均保持清晰锐利。
 :::TuffDemoWrapper{demo="SpinnerSpinnerSizesDemo" code-lang="vue"}
 ---
 code: |
   <template>
-    <TxSpinner :size="12" />
+    <TxSpinner :size="14" />
     <TxSpinner :size="16" />
-    <TxSpinner :size="24" />
+    <TxSpinner :size="20" />
     <TxSpinner :size="32" />
+
+    <TxSpinner variant="spokes" :size="14" />
+    <TxSpinner variant="spokes" :size="16" />
+    <TxSpinner variant="spokes" :size="20" />
+    <TxSpinner variant="spokes" :size="32" />
   </template>
 ---
 :::
@@ -77,19 +87,15 @@ code: |
 |------|------|--------|------|
 | `size` | `number` | `16` | 宽高（px），写入 `--tx-spinner-size`。 |
 | `strokeWidth` | `number` | `2` | 环形与 SVG 的线宽，写入 `--tx-spinner-stroke`。 |
+| `variant` | `'ring' \| 'spokes'` | `'ring'` | 视觉变体：`ring` 为默认环动球，`spokes` 为 macOS 风格 8 射线顺时针渐隐波纹。 |
 | `fallback` | `boolean` | `false` | 渲染 SVG 旋转圆环，替代默认的 ball/ring 动效。 |
 | `visible` | `boolean` | `true` | 显示或隐藏，带 `tx-spinner-visibility` 过渡。 |
 | `label` | `string` | `'Loading'` | 状态区域的可访问名，出现时被播报；本地化时覆盖。 |
 
 ## 概述
 
-- 根节点是 inline-flex 的 `span`，带 `role="status"`、`aria-busy="true"`、`aria-live="polite"`，以 `label` 作为 `aria-label`；不播报完成。
-- `visible=false` 时，离场过渡结束后不再渲染。
-- `fallback` 渲染 SVG circle，沿用 `size` 与 `strokeWidth`。
-- 根节点默认取 `--tx-text-color-secondary` 作为颜色。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/spinner/`。
+- 根节点是 inline-flex 的 `span`，带 `role="status"`、`aria-busy="true"`、`aria-live="polite"`，以 `label` 作为 `aria-label`；默认取 `--tx-text-color-secondary`，`visible=false` 在离场过渡结束后卸载。
+- `variant="spokes"` 使用 `currentColor` 绘制 8 条 45° 均匀分布的圆角射线并按序渐隐；减弱动效下静止为梯度射线。
+- `fallback` 渲染 SVG circle 并沿用 `size` 与 `strokeWidth`（优先级高于 `variant`）。
 
 <TuffDocSourceLink />

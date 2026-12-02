@@ -1,8 +1,28 @@
 {
   "$schema": "./components-lifecycle.schema.json",
-  "currentVersion": "0.9.12",
-  "totalComponents": 200,
+  "currentVersion": "0.9.13",
+  "totalComponents": 202,
   "versions": [
+    {
+      "version": "0.9.13",
+      "date": "2026-12-02",
+      "title": "新增 SurfaceIcon/SurfaceMenu、统一四档材质曲率、Button 弹簧展开与 202/202 跨框架对齐 (SurfaceIcon, SurfaceMenu, Unified 4-Tier Surfaces, Button Spring Motion & 202/202 Parity)",
+      "newComponents": [
+        "surface-icon",
+        "surface-menu"
+      ],
+      "updatedComponents": [
+        "button",
+        "group-block",
+        "radio",
+        "segmented-slider",
+        "slider",
+        "spinner",
+        "switch",
+        "touch-surface"
+      ],
+      "summary": "新增内置 TxTouchSurface 液态物理与 G2 超椭圆晶透玻璃的 TxSurfaceIcon、原点弹簧形变菜单 TxSurfaceMenu，统一 Switch/Radio/Slider 四档材质与等比曲率及 Radio 透镜半字蓝墨分色，重构 TxButton 弹簧加载展开并新增 TxSpinner spokes 变体，同步发布 core/react/wc 0.3.1 实现 202/202 跨框架对齐。"
+    },
     {
       "version": "0.9.12",
       "date": "2026-12-02",
@@ -1518,6 +1538,16 @@
       "slug": "suggestion-chips",
       "since": "0.3.9",
       "suite": "ai"
+    },
+    "surface-icon": {
+      "slug": "surface-icon",
+      "since": "0.9.13",
+      "suite": "base"
+    },
+    "surface-menu": {
+      "slug": "surface-menu",
+      "since": "0.9.13",
+      "suite": "base"
     },
     "switch": {
       "slug": "switch",

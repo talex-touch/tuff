@@ -185,17 +185,4 @@ rows:
 ---
 ::
 
-## Overview
-
-- The page count comes from `total` and `pageSize`; when `total` is omitted or 0, `totalPages` is used.
-- When `currentPage` falls out of range, the component emits `update:currentPage` with the nearest valid page.
-- The active page button has `aria-current="page"`; previous, next, first, and last buttons have readable `aria-label`s and disable at the boundaries.
-- The size selector renders only with valid `pageSizes`, and its combobox is named by the visible label through `aria-labelledby`; otherwise the DOM is unchanged.
-- Picking a different size emits `update:pageSize`, then `pageSizeChange`, and leaves the page alone.
-- The on-demand style plugin loads the selector's styles too; manual style imports also need `select/style.css` and its dependencies.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/pagination/`.
-
 <TuffDocSourceLink />

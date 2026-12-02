@@ -288,17 +288,8 @@ code: |
 
 ## 概述
 
-- 受控时以 `modelValue` 为准；未传时依次取 `defaultValue`、`activation`。
-- 只识别直接子级 `TxTabItem`、`TxTabItemGroup`、`TxTabHeader`（支持 Fragment），自定义包装组件会被忽略。
-- 未激活的面板不挂载。
-- 指示器是唯一的选中高亮，切换时两端各沿一根弹簧滑到目标，从不缩放。
-- 首次测量时指示器直接落位；尺寸变化、`animation.indicator: false` 与减少动态效果时也直接落位。
-- 尺寸动画开启时移除内部滚动容器，以便直接测量面板。
-
-## 技术实现
-
-- 指示器由 `useJellyIndicator` 的滑行材质驱动，`requestAnimationFrame` 只在移动时运行，每帧直接写入样式，不触发重渲染。
-- `TxTabItemGroup` 不渲染 DOM，分组由 TxTabs 读取其子级后生成。
-- 源码：`packages/tuffex/packages/components/src/tabs/`。
+- 激活项按 `modelValue`（受控）→ `defaultValue` → `activation` 解析；未激活面板不挂载。
+- 仅识别直接子级 `TxTabItem`、`TxTabItemGroup`、`TxTabHeader`（含 Fragment），自定义包装组件会被忽略。
+- 首测、缩放、`animation.indicator: false` 与减弱动效下指示器直接落位；开启尺寸动画时会移除内部滚动容器以便直接测量。
 
 <TuffDocSourceLink />

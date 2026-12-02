@@ -93,30 +93,30 @@ describe('tuffex-framework-matrix', () => {
     const exportedSlugs = readExportedComponentSlugs()
     const matrixSlugs = TUFFEX_FRAMEWORK_MATRIX.map(entry => entry.id).sort((a, b) => a.localeCompare(b))
 
-    expect(exportedSlugs).toHaveLength(200)
+    expect(exportedSlugs).toHaveLength(202)
     expect(matrixSlugs).toEqual(exportedSlugs)
     expect(TUFFEX_FRAMEWORK_MAP.size).toBe(exportedSlugs.length)
   })
 
-  it('achieves 200/200 Vue, React, and Web Components parity across Base (99), Pro (64), and AI (37) suites', () => {
+  it('achieves 202/202 Vue, React, and Web Components parity across Base (101), Pro (64), and AI (37) suites', () => {
     const baseSlugs = readSuiteSlugs(baseIndexPath)
     const proSlugs = readSuiteSlugs(proIndexPath)
     const aiSlugs = readSuiteSlugs(aiIndexPath)
-    expect(baseSlugs).toHaveLength(99)
+    expect(baseSlugs).toHaveLength(101)
     expect(proSlugs).toHaveLength(64)
     expect(aiSlugs).toHaveLength(37)
 
     const expectedAll = [...baseSlugs, ...proSlugs, ...aiSlugs].sort((a, b) => a.localeCompare(b))
-    expect(expectedAll).toHaveLength(200)
+    expect(expectedAll).toHaveLength(202)
 
-    expect(READY_COMPONENT_IDS).toHaveLength(200)
-    expect(PHASE_1_READY_IDS).toHaveLength(200)
+    expect(READY_COMPONENT_IDS).toHaveLength(202)
+    expect(PHASE_1_READY_IDS).toHaveLength(202)
     expect(
       PHASE_1_TIER_A_IDS.length
       + PHASE_1_TIER_B_IDS.length
       + PHASE_1_TIER_C_IDS.length
       + PHASE_1_TIER_D_IDS.length,
-    ).toBe(200)
+    ).toBe(202)
     expect(PHASE_1_TIER_D_IDS).toHaveLength(44)
     expect([...READY_COMPONENT_IDS].sort((a, b) => a.localeCompare(b))).toEqual(expectedAll)
 
@@ -129,8 +129,8 @@ describe('tuffex-framework-matrix', () => {
     const aiReactReady = TUFFEX_FRAMEWORK_MATRIX.filter(entry => entry.category === 'ai' && entry.react === 'ready')
     const aiWcReady = TUFFEX_FRAMEWORK_MATRIX.filter(entry => entry.category === 'ai' && entry.wc === 'ready')
 
-    expect(baseReactReady).toHaveLength(99)
-    expect(baseWcReady).toHaveLength(99)
+    expect(baseReactReady).toHaveLength(101)
+    expect(baseWcReady).toHaveLength(101)
     expect(proReactReady).toHaveLength(64)
     expect(proWcReady).toHaveLength(64)
     expect(aiReactReady).toHaveLength(37)
@@ -181,8 +181,8 @@ describe('tuffex-framework-matrix', () => {
     expect(TIER_D_UNSUPPORTED_WC_IDS).toEqual([])
   })
 
-  it('ships complete WC tags, React exports, and interactive SSR-safe showcases for all 200 ready modules', () => {
-    expect(Object.keys(TUFFEX_FRAMEWORK_SHOWCASES)).toHaveLength(100)
+  it('ships complete WC tags, React exports, and interactive SSR-safe showcases for all 202 ready modules', () => {
+    expect(Object.keys(TUFFEX_FRAMEWORK_SHOWCASES)).toHaveLength(102)
     expect(Object.keys(PRO_WC_SHOWCASES)).toHaveLength(64)
     expect(Object.keys(PRO_REACT_SHOWCASES)).toHaveLength(64)
     expect(Object.keys(AI_WC_SHOWCASES)).toHaveLength(36)
@@ -242,21 +242,21 @@ describe('tuffex-framework-matrix', () => {
     }
   })
 
-  it('computes dynamic coverage summary counters accurately at 200/200 (100%)', () => {
+  it('computes dynamic coverage summary counters accurately at 202/202 (100%)', () => {
     const summary = getFrameworkCoverageSummary()
-    expect(summary.total).toBe(200)
-    expect(summary.vue.ready).toBe(200)
+    expect(summary.total).toBe(202)
+    expect(summary.vue.ready).toBe(202)
     expect(summary.vue.percent).toBe(100)
-    expect(summary.react.ready).toBe(200)
+    expect(summary.react.ready).toBe(202)
     expect(summary.react.percent).toBe(100)
-    expect(summary.wc.ready).toBe(200)
+    expect(summary.wc.ready).toBe(202)
     expect(summary.wc.percent).toBe(100)
     expect(summary.wc.unsupported).toBe(0)
-    expect(summary.byCategory.base).toEqual({ total: 99, reactReady: 99, wcReady: 99 })
+    expect(summary.byCategory.base).toEqual({ total: 101, reactReady: 101, wcReady: 101 })
     expect(summary.byCategory.pro).toEqual({ total: 64, reactReady: 64, wcReady: 64 })
     expect(summary.byCategory.ai).toEqual({ total: 37, reactReady: 37, wcReady: 37 })
-    expect(summary.react.ready + summary.react.planned + summary.react.experimental + summary.react.unsupported).toBe(200)
-    expect(summary.wc.ready + summary.wc.planned + summary.wc.experimental + summary.wc.unsupported).toBe(200)
+    expect(summary.react.ready + summary.react.planned + summary.react.experimental + summary.react.unsupported).toBe(202)
+    expect(summary.wc.ready + summary.wc.planned + summary.wc.experimental + summary.wc.unsupported).toBe(202)
   })
 
   it('resolves component slugs from localized and unprefixed docs paths while ignoring overview/template pages', () => {
@@ -303,7 +303,7 @@ describe('tuffex-framework-matrix', () => {
     expect(normalizeDocsFramework('unknown')).toBe('vue')
   })
 
-  it('derives all 200 entries directly from @talex-touch/tuffex-core/compat Single Source of Truth', () => {
+  it('derives all 202 entries directly from @talex-touch/tuffex-core/compat Single Source of Truth', () => {
     expect(TUFFEX_FRAMEWORK_MATRIX).toHaveLength(COMPAT_REGISTRY.length)
     for (const coreEntry of COMPAT_REGISTRY) {
       const nexusEntry = getComponentFrameworkEntry(coreEntry.id)

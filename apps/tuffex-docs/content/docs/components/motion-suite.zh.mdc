@@ -82,10 +82,6 @@ import '@talex-touch/tuffex/base.css'
 - 文本变化统一经 `TxTextMorph`，图标变形统一经 `TxIconMorph`，不额外引入第二套 diff 或物理引擎。
 - 均从 `@talex-touch/tuffex/pro` 或单组件子路径引入；`TxDitherChart` 另有 `@talex-touch/tuffex/charts` 入口。
 
-## 技术实现
-
-- 来源改编保留 Amicro 的 MIT 署名与源文件级 Apache-2.0 声明；Lucide 图标数据另保留 ISC 及适用的 Feather-MIT 声明，不引入 React 或 Lucide 运行时依赖。
-
 ## 相关组件
 
 - **按钮与复合控件**：[MotionButton](/zh/motion-button)、[MotionControl](/zh/motion-control)、[MotionForm](/zh/motion-form)

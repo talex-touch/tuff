@@ -12,17 +12,21 @@ verified: true
 ## 用法
 
 ### 基础
+`thumbVariant` 与 `TxBaseSurface` 材质分级对齐，提供 `refraction`（默认琉光折射）、`glass`（轻量晶体 CSS 玻璃）、`blur`（轻柔毛玻璃）与 `solid`（不透明实色胶囊）四档。
 :::TuffDemoWrapper{demo="SliderSliderDemo" code-lang="vue"}
 ---
 code: |
   <script setup lang="ts">
   import { ref } from 'vue'
 
-  const value = ref(30)
+  const value = ref(42)
   </script>
 
   <template>
-    <TxSlider v-model="value" :min="0" :max="100" :step="1" />
+    <TxSlider v-model="value" :min="0" :max="100" :step="1" thumb-variant="refraction" show-value overdrag />
+    <TxSlider v-model="value" :min="0" :max="100" :step="1" thumb-variant="glass" show-value />
+    <TxSlider v-model="value" :min="0" :max="100" :step="1" thumb-variant="blur" show-value />
+    <TxSlider v-model="value" :min="0" :max="100" :step="1" thumb-variant="solid" show-value />
   </template>
 ---
 :::
@@ -105,8 +109,8 @@ code: |
 | `ariaLabelledby` | `string` | - | 为 range 输入命名的可见元素 id。 |
 | `showValue` | `boolean` | `false` | 在右侧显示当前值。 |
 | `formatValue` | `(value: number) => string` | - | 格式化右侧读数。 |
-| `thumbSurface` | `boolean` | `true` | 常驻胶囊拖钮，材质与形变同 Radio 指示器；`false` 为扁平圆钮。 |
-| `thumbVariant` | `'solid' \| 'blur' \| 'glass'` | `'glass'` | 胶囊本体：`solid` 实心，`blur` 薄底并模糊下方轨道，`glass` 按住时折射。 |
+| `thumbSurface` | `boolean` | `true` | 常驻胶囊拖钮（静止与悬停保持不透明白胶囊）；`false` 退化为扁平原生圆钮。 |
+| `thumbVariant` | `'solid' \| 'blur' \| 'glass' \| 'refraction'` | `'refraction'` | 四档材质（对齐 `TxBaseSurface`）：`solid` 纯白实色胶囊；`blur` 按住/拖拽/飞跃切换为轻柔毛玻璃（无 SVG 滤镜）；`glass` 切换为轻量晶体 CSS 玻璃（无 SVG 滤镜，跨浏览器一致）；`refraction`（默认）切换为 `<TxGlassSurface engine="lens">` 琉光折射光学透镜。 |
 | `showTooltip` | `boolean` | `true` | 满足触发条件时显示 tooltip。 |
 | `tooltipTrigger` | `'drag' \| 'hover' \| 'always'` | `'drag'` | tooltip 的触发方式。 |
 | `tooltipFormatter` | `(value: number) => string` | - | tooltip 文本格式化。 |
@@ -138,15 +142,8 @@ code: |
 
 ## 概述
 
-- 默认的 `thumbSurface` 下，原生 thumb 退化为与胶囊等宽的命中区；键盘焦点环画在胶囊上，拖拽引起的聚焦除外。
-- `active=false`、KeepAlive 失活与卸载都会停止帧任务、移除全局 pointer 监听并断开尺寸观察；恢复后按当前布局重新观测。
-- 减弱动效偏好即时生效：按住期间切换也会停止形变，原生输入与静态读数保留。
-- `overdrag` 越界越远阻力越大，最多露出一个滑块宽度；松手后带着松手时的速度弹回，再次按住会从当前位置接手。减弱动效时不越界。
-
-## 技术实现
-
-- 拖钮形变与 Radio 指示器共用 `packages/tuffex/packages/utils/animation/jelly.ts` 的果冻数学。
-- 不开放插槽：tooltip、拖钮、轨道与读数由内部渲染，以保持指针计算与 tooltip 变换同步。
-- 源码：`packages/tuffex/packages/components/src/slider/`。
+- 键盘焦点环绘制在胶囊上（指针拖拽引起的聚焦除外）；`blur` / `glass` / `refraction` 静止与悬停保持不透明白胶囊，仅在按压、拖拽或滑行时淡入纵向膨大的液态珠。
+- `active=false`、KeepAlive 失活与卸载均自动停止帧循环、移除全局指针监听并断开尺寸观察。
+- 减弱动效即时生效（含拖拽途中），关闭形变与 `overdrag`；高对比度模式仅保留不透明胶囊。
 
 <TuffDocSourceLink />

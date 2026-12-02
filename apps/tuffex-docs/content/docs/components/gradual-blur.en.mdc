@@ -191,16 +191,4 @@ code: |
 |------|-------------|
 | `default` | Optional content rendered above the blur layers. |
 
-## Overview
-
-- The overlay is decorative and `pointer-events: none` by default; it takes pointer events only with `hoverIntensity`.
-- With `target="page"`, top and bottom overlays span the full viewport width by default.
-- `animated="scroll"` starts hidden, watches the root with `IntersectionObserver`, and fades in once visible.
-- Each instance draws its own `divCount` layers of `backdrop-filter`, so the cost adds up across instances on one page.
-
-## Technologies
-
-- Each layer is a `backdrop-filter` blur limited by its own `mask-image` band; blur values rise along `curve` and stack into one continuous fade.
-- Source: `packages/tuffex/packages/components/src/gradual-blur/`.
-
 <TuffDocSourceLink />

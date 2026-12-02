@@ -111,17 +111,9 @@ Default header text per variant is below. Counted text such as "Thought for 4 se
 
 ## Overview
 
-- Open resolves from `userOpen`, then the reader's click, then `defaultOpen`, then `working`; the click lives only in the instance.
-- The header is a `button` with `aria-expanded` and `aria-controls`; while collapsed the body is `inert`, so its rows leave the tab order.
-- A `search` row keeps a real `href` (copyable, middle-clickable); a click calls `preventDefault` and emits `open`, and the host decides how to open it.
-- Without `status`, only the last row spins while `working`.
-- `coding` rows are `button` elements with `aria-pressed`.
-- Under reduced motion only the animation stops; opening, closing, and state work as usual.
-
-## Technologies
-
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT).
-- Source: `packages/tuffex/packages/components/src/agent-trace/`.
+- Expanded state resolves in precedence order: `userOpen` → user click (instance-local) → `defaultOpen` → `working`.
+- The header is a `<button>` with `aria-expanded` / `aria-controls`; while collapsed the body is `inert` so its rows leave the tab order.
+- `search` rows preserve real `href` links while calling `preventDefault()` and emitting `open` on click; `coding` rows render as `<button aria-pressed>`.
 
 <TuffDocSourceLink />
 

@@ -108,17 +108,8 @@ code: |
 
 ## Overview
 
-- The active row has `aria-current="page"`; disabled items are real `disabled` buttons and emit no `select`.
-- The highlight is a pointer, not the selection: it follows hover and keyboard focus and returns to the active row when the pointer leaves the list. Label weight and badges carry the selection.
-- The highlight travels only when its target changes; the first measurement and re-measures of the same row land in place, and under reduced motion it jumps without the fade.
-- Typing filters live (case-insensitive `includes` on `label`), and a group left empty collapses with its header.
-- A single-character `searchHint` binds a `document` keydown that focuses the search field; a multi-character one such as `⌘K` renders only as a badge. The binding stands down when focus is in a text field, Meta / Ctrl / Alt is held, the event was already handled, or there is no search row.
-- The trailing quick action is a sibling `<button>` of the row button and stays visible on touch (`hover: none`); group headers label their lists through `aria-labelledby`.
-
-## Technologies
-
-- `useIndicatorBox` measures the highlight and the glide material of `useJellyIndicator` moves it. `useIndicatorBox` is exported with the component (`import { useIndicatorBox } from '@talex-touch/tuffex'`) and returns `top / left / width / height` for reuse in horizontal segmented controls.
-- The shortcut listener lives on `document`; enable `enableAutoUnmount(afterEach)` in tests, or a wrapper left mounted keeps consuming keys.
-- Source: `packages/tuffex/packages/components/src/sidebar-nav/`. Adapted from [Beautiful UI](https://www.beautifului.dev), © 2026 Shane Levine, MIT.
+- Active rows carry `aria-current="page"`, disabled items are native `disabled` buttons, and group headers wire lists via `aria-labelledby`; the floating highlight tracks hover/focus and returns to the active row on leave.
+- Typing filters live by case-insensitive label match and collapses empty groups.
+- A single-character `searchHint` binds a `document` keydown shortcut to focus search (yielding inside text inputs, with modifiers, or on handled events); multi-character hints such as `⌘K` render as display badges only.
 
 <TuffDocSourceLink />

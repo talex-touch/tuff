@@ -94,16 +94,4 @@ code: |
 |------|------|
 | `default` | 图层内容。 |
 
-## 概述
-
-- `TxFloatingElement` 挂载时向 `TxFloating` 注册，`depth` 变化时重新注册，卸载时注销；在 `TxFloating` 外使用时只渲染、不移动。
-- 指针坐标以容器中心为原点；每帧按 `easingFactor` 逼近 `pointerPosition * (depth * sensitivity / 20)`。
-- `disabled` 或减少动态效果时，停止监听与动画帧，并把位移重置为 `translate3d(0px, 0px, 0)`。
-- 容器移出视口时暂停动画；页面滚动或缩放后重新测量原点。
-
-## 技术实现
-
-- 动画循环只在图层未到位时运行，静止后自动停下；window 监听均为 passive，并经 `hasWindow()` 保护，SSR 安全。
-- 源码：`packages/tuffex/packages/components/src/floating/`。
-
 <TuffDocSourceLink />

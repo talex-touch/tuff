@@ -153,18 +153,4 @@ code: |
 |------|------|------|
 | `default` | `{ text: string }` | 当前层与旧层共用的文本渲染器；使用时强制 `fade`。 |
 
-## 概述
-
-- 用了默认插槽或开了 `wrap` 时忽略 `mode`，强制走 `fade`：引擎只能形变纯文本，且只在单行上度量。
-- 根节点带 `aria-live="polite"`；`morph` 下完整值在视觉隐藏的 `[tx-morph-sr]` 节点里，`fade` 下旧层 `aria-hidden`，只宣告当前文本。
-- `fade` 且 `wrap=false` 时单行省略；`morph` 下根节点 `overflow: visible`，离场段不被截断，因此不做省略。
-- `fade` 下新层先落在透明加模糊的准备态，强制提交一次样式后下一帧开始过渡；旧层在 `durationMs + 34ms` 后移除。
-- 新一轮变化会取消上一轮的 timer 与动画帧，旧过渡不会误删当前层。
-- 减少动态效果时两层都不过渡，新文字直接替换。
-
-## 技术实现
-
-- `morph` 渲染 [TextMorph 文本形变](/zh/text-morph) 的 `TxTextMorph`；`fade` 渲染新旧两层，由 `--tx-tt-duration` 与 `--tx-tt-blur` 驱动 CSS 过渡。
-- 源码：`packages/tuffex/packages/components/src/text-transformer/`。
-
 <TuffDocSourceLink />

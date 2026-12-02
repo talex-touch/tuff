@@ -66,16 +66,4 @@ code: |
 | `outerStartColor` | `string` | `'#D73E4D'` | 外圈径向渐变的起始色。 |
 | `outerEndColor` | `string` | `'#7F007F'` | 外圈径向渐变的结束色。 |
 
-## 概述
-
-- 渲染一个 `role="img"` 的 SVG，可访问名称为 `Tuff logo stroke animation`。
-- `mode="loop"` 是 `breathe` 的别名，仅为兼容旧调用；两者输出同一个状态 class，新代码写 `breathe`。
-- 渐变与滤镜 id 经 `useId()` 按实例生成，同屏多个 Logo 不冲突；快照测试应断言 id 唯一，而不是具体字符串。
-- `durationMs` 写入 `--tx-tuff-logo-duration`，`breathe` 的呼吸周期由它派生。
-- 减少动态效果时停止动画，直接显示描边完成的状态。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/tuff-logo-stroke/`。
-
 <TuffDocSourceLink />

@@ -24,6 +24,7 @@ export type BaseAShowcaseId
     | 'text'
     | 'icon'
     | 'icon-chip'
+    | 'surface-icon'
     | 'cell-link'
     | 'blank-slate'
     | 'empty-state'
@@ -794,6 +795,73 @@ export function IconChipDemo() {
         React.createElement(TxIconChip, { label: 'TS', tone: 'accent', variant: 'soft', size: 22 }),
         React.createElement(TxIconChip, { label: 'AI', tone: 'green', shape: 'circle', size: 22 }),
       )
+    },
+  },
+
+  'surface-icon': {
+    id: 'surface-icon',
+    wcTag: 'tx-surface-icon',
+    wcCode: locale => `<div class="tuff-demo-row">
+  <tx-surface-icon name="i-carbon-rocket" surface="glass" tone="primary" badge="3" badge-variant="error" label="${locale === 'zh' ? '琉光' : 'Glass'}"></tx-surface-icon>
+  <tx-surface-icon name="i-carbon-flash" surface="tinted" tone="warning" badge-dot badge-variant="success" badge-placement="bottom-right" label="${locale === 'zh' ? '快捷' : 'Quick'}"></tx-surface-icon>
+  <tx-surface-icon name="i-carbon-notification" surface="solid" tone="info" label="${locale === 'zh' ? '收件箱' : 'Inbox'}" label-placement="inside-end"></tx-surface-icon>
+</div>`,
+    reactCode: locale => `import { TxSurfaceIcon } from '@talex-touch/tuffex-react'
+import '@talex-touch/tuffex-react/style.css'
+
+export function SurfaceIconDemo() {
+  return (
+    <div className="tuff-demo-row">
+      <TxSurfaceIcon name="i-carbon-rocket" surface="glass" tone="primary" badge={3} badgeVariant="error" label="${locale === 'zh' ? '琉光' : 'Glass'}" />
+      <TxSurfaceIcon name="i-carbon-flash" surface="tinted" tone="warning" badgeDot badgeVariant="success" badgePlacement="bottom-right" label="${locale === 'zh' ? '快捷' : 'Quick'}" />
+      <TxSurfaceIcon name="i-carbon-notification" surface="solid" tone="info" label="${locale === 'zh' ? '收件箱' : 'Inbox'}" labelPlacement="inside-end" />
+    </div>
+  )
+}`,
+    mountWc: (container, locale) => {
+      const disposers: Array<() => void> = []
+      const readout = createStatusReadout(locale === 'zh' ? '激活: 无' : 'Active: none')
+      const onActivate = (label: string) => () => {
+        readout.textContent = locale === 'zh' ? `激活: ${label}` : `Active: ${label}`
+      }
+      const glassLabel = locale === 'zh' ? '琉光' : 'Glass'
+      const quickLabel = locale === 'zh' ? '快捷' : 'Quick'
+      const inboxLabel = locale === 'zh' ? '收件箱' : 'Inbox'
+      container.replaceChildren(createStageRow([
+        createWcEl('tx-surface-icon', {
+          attrs: { name: 'i-carbon-rocket', surface: 'glass', tone: 'primary', badge: 3, 'badge-variant': 'error', label: glassLabel },
+          props: { badge: 3 },
+          events: { click: onActivate(glassLabel) },
+        }, disposers),
+        createWcEl('tx-surface-icon', {
+          attrs: { name: 'i-carbon-flash', surface: 'tinted', tone: 'warning', 'badge-dot': true, 'badge-variant': 'success', 'badge-placement': 'bottom-right', label: quickLabel },
+          events: { click: onActivate(quickLabel) },
+        }, disposers),
+        createWcEl('tx-surface-icon', {
+          attrs: { name: 'i-carbon-notification', surface: 'solid', tone: 'info', label: inboxLabel, 'label-placement': 'inside-end' },
+          events: { click: onActivate(inboxLabel) },
+        }, disposers),
+        readout,
+      ]))
+      return disposeAll(disposers)
+    },
+    renderReact: (React, TuffexReact, locale) => {
+      const TxSurfaceIcon = pickReactComponent(TuffexReact, 'TxSurfaceIcon')
+      const glassLabel = locale === 'zh' ? '琉光' : 'Glass'
+      const quickLabel = locale === 'zh' ? '快捷' : 'Quick'
+      const inboxLabel = locale === 'zh' ? '收件箱' : 'Inbox'
+      function Demo() {
+        const [active, setActive] = React.useState(locale === 'zh' ? '无' : 'none')
+        return React.createElement(
+          'div',
+          { className: 'tuff-fw-stage__row' },
+          React.createElement(TxSurfaceIcon, { name: 'i-carbon-rocket', surface: 'glass', tone: 'primary', badge: 3, badgeVariant: 'error', label: glassLabel, onClick: () => setActive(glassLabel) }),
+          React.createElement(TxSurfaceIcon, { name: 'i-carbon-flash', surface: 'tinted', tone: 'warning', badgeDot: true, badgeVariant: 'success', badgePlacement: 'bottom-right', label: quickLabel, onClick: () => setActive(quickLabel) }),
+          React.createElement(TxSurfaceIcon, { name: 'i-carbon-notification', surface: 'solid', tone: 'info', label: inboxLabel, labelPlacement: 'inside-end', onClick: () => setActive(inboxLabel) }),
+          React.createElement('span', { className: 'tuff-fw-stage__readout' }, locale === 'zh' ? `激活: ${active}` : `Active: ${active}`),
+        )
+      }
+      return React.createElement(Demo)
     },
   },
 

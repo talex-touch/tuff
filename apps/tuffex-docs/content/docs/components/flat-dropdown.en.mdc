@@ -76,14 +76,5 @@ code: |
 
 ## Overview
 
-- `hover` opens on pointer enter or focus and closes after `closeDelay`. `click` toggles on click without `closeDelay`. `manual` never opens by itself; `v-model` drives it, for panels that follow app state, such as a shortcut.
-- A hover bridge covers the gap between trigger and panel. The safe triangle keeps the panel open while the pointer heads for it; `closeDelay` starts only when the pointer strays, stops, or leaves away from the panel.
-- Without `v-model`, the component tracks its own open state. With it, the host writes the value back; `open` / `close` still fire.
-- `disabled` blocks every opening path, including the trigger slot's `show()`.
-- Outside click, Escape, and content click are independent dismissal paths; under `manual`, an outside click does not close.
-- The trigger wrapper carries `aria-haspopup`, `aria-expanded`, and an `aria-controls` that points at the panel's id.
-
-## Technologies
-
-- The hover bridge and safe triangle come from `packages/tuffex/packages/utils/hover-intent.ts`, shared with the anchor family. The last Floating UI middleware computes the bridge, which renders as the panel's sibling.
-- Source: `packages/tuffex/packages/components/src/flat-dropdown/`.
+- `hover` uses safe-triangle hover bridging and `closeDelay`, `click` toggles immediately, and `manual` is strictly `v-model`-driven (ignoring outside clicks); `disabled` blocks every opening path including `show()`.
+- Outside click, Escape, and content click act as independent dismissal paths; the trigger wrapper exposes `aria-haspopup`, `aria-expanded`, and `aria-controls`.

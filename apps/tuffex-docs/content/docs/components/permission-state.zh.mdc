@@ -70,8 +70,4 @@ code: |
 | `description` | - | 替换描述。 |
 | `actions` | - | 替换生成的主/次操作按钮。 |
 
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/permission-state/`。
-
 <TuffDocSourceLink />

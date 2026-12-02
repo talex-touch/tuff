@@ -311,19 +311,4 @@ code: |
 
 Browse and search every icon at [Icônes](https://icones.js.org/).
 
-## Overview
-
-- A `name` starting with `i-` renders as a class, a built-in name renders its SVG, and anything else renders as a class — showing nothing if no such class exists.
-- `file` values and local absolute `url` values pass through the injected `fileProtocol` or `urlResolver`.
-- With `colorful=false`, a monochrome SVG whose content is readable (data URL or `svgFetcher`) renders as a `currentColor` mask; multi-color or unreadable SVGs render as images.
-- An `icon.status` of `loading` or `error` takes precedence over the icon.
-- With `alt`, the root is `role="img"` with a `title`; without it, the root is `aria-hidden="true"`.
-- `TxOsIcon` joins and lowercases `platform` and `os` to detect macOS / Windows / Linux, falling back to macOS; its SVG is `aria-hidden`.
-
-## Technologies
-
-- `shouldRenderSvgAsMask` checks whether every paint color in an SVG is neutral or `currentColor` to decide on mask rendering.
-- `TX_ICON_CONFIG_KEY` injects `urlResolver`, `svgFetcher`, `fileProtocol`, and `classGlyph`, which draws the classes it resolves from path data instead of the host's CSS.
-- Source: `packages/tuffex/packages/components/src/icon/`.
-
 <TuffDocSourceLink />

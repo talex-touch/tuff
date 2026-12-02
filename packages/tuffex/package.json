@@ -1,6 +1,6 @@
 {
   "name": "@talex-touch/tuffex",
-  "version": "0.9.12",
+  "version": "0.9.13",
   "engines": {
     "node": ">=26.0.0"
   },

@@ -47,9 +47,9 @@ export interface RegisterTuffexElementsOptions extends Omit<DefineTxElementOptio
 }
 
 /**
- * Bulk-register all 200 TuffEx Web Component modules idempotently: the 100 Basics
- * modules (99 Basics Suite + `stream-text`, 123 tags), the 64 Pro Suite modules
- * (94 tags), and the 36 AI Suite modules (47 tags), 264 custom element tags in all.
+ * Bulk-register all 202 TuffEx Web Component modules idempotently: the 102 Basics
+ * modules (101 Basics Suite + `stream-text`, 125 tags), the 64 Pro Suite modules
+ * (94 tags), and the 36 AI Suite modules (47 tags), 266 custom element tags in all.
  * Uses Light DOM (`shadowRoot: false`) by default; pass `{ shadowRoot: true, styles }`
  * for Shadow DOM encapsulation.
  */

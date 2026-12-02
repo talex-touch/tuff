@@ -68,17 +68,4 @@ code: |
 |------|------|------|
 | `label` | — | 替换微光文案，可放富文本。 |
 
-## 概述
-
-- 根节点为 `role="status"`；读数每 100ms 更新并带 `aria-hidden="true"`，只有标签会被播报。
-- 读数始终按 `Date.now() - startedAt` 计算，后台标签页节流定时器时也不会走慢。
-- 减少动态效果时格子停在暗态，计时照常。
-- 同目录还导出 `useElapsed` 与 `formatElapsed`，可自行排版读数。
-
-## 技术实现
-
-- 九个格子的动画延迟写在 SCSS 的 `:nth-child()` 里，减少动态效果时一条 `animation: none` 即可全部关闭。
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）。
-- 源码：`packages/tuffex/packages/components/src/working-indicator/`。
-
 <TuffDocSourceLink />

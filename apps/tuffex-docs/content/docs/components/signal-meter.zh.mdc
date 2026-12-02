@@ -55,20 +55,8 @@ code: |
 
 组件没有插槽。
 
-## 概述
-
-- 纯展示原语：没有事件、没有内部状态，`value` 变化即重绘。
-- **`label` 决定无障碍语义。** 传了就渲染 `role="img"` + `aria-label`；不传就整条 `aria-hidden="true"`。后者是刻意的——三个空 `span` 被逐个念出来只是噪音，而这条量表在实际版式里总是紧挨一段可见文字。
-- `value` 越界不会报错也不会溢出，一律夹紧到 `[0, max]`。
-- `tone` 收的是裸 CSS 颜色字符串，**不参与主题切换**。想跟随主题就传 `var(--tx-color-success)` 这类变量，而不是十六进制值。
-- 填充色过渡 300ms；`prefers-reduced-motion: reduce` 下取消过渡，保留最终颜色。
-
-## 技术实现
-
-- 组件源码与类型：`packages/tuffex/packages/components/src/signal-meter/src/TxSignalMeter.vue`、`types.ts`。
-- 移植自 Beautiful UI（https://www.beautifului.dev），© 2026 Shane Levine，MIT。
-
 <TuffDocSourceLink />
+
 ## 使用场景
 
 - 建议卡的置信度页脚与备选列表——`TxRecommendationCard` 内部就用它。

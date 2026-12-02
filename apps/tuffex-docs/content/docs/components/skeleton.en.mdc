@@ -156,14 +156,4 @@ Turns a raw loading flag into a skeleton flag that doesn't flicker.
 
 Returns `Ref<boolean>`, which is true while the skeleton should show.
 
-## Overview
-
-- `variant="circle"` fixes the radius at `999px` and ignores `radius`.
-- `TxCardSkeleton` and `TxListItemSkeleton` have fixed shapes and no props, events, or slots.
-- The root is `aria-hidden="true"`; the host region announces loading, for example with `aria-busy` or a polite live region.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/skeleton/`.
-
 <TuffDocSourceLink />

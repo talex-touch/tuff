@@ -63,16 +63,4 @@ code: |
 |------|------|
 | `default` | 替换链接文案。 |
 
-## 概述
-
-- 渲染原生 `<a href>`：复制链接、悬停预览、右键菜单照常可用；Enter 同样触发 `open`。
-- 从不自行导航：在 Electron 渲染进程中，自行跳转会把应用窗口导航走。约定与 `TxSources` 一致。
-- 外链箭头带 `aria-hidden`；去向信息写进 `ariaLabel`。
-- 文案过长时以省略号截断，不撑破单元格。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/cell-link/`。
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）；上游直接导航，此处改为派发 `open`。
-
 <TuffDocSourceLink />

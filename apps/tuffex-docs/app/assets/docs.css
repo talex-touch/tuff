@@ -405,7 +405,8 @@ body {
   gap: 18px;
 }
 
-.tx-demo__row {
+.tx-demo__row,
+.tuff-demo-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

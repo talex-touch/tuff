@@ -8,11 +8,13 @@ import type {
   PointerEvent,
   ReactNode,
 } from 'react'
-import { hasNavigator } from '@talex-touch/tuffex-core'
+import type { SliderThumbVariant } from '../TxSlider'
+import { hasNavigator, hasWindow } from '@talex-touch/tuffex-core'
 import { forwardRef, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useControllableState } from '../../hooks/useControllableState'
 import { cn, mergeRefs, toCssUnit } from '../../utils/cn'
 import { BuiltinIcon } from '../../utils/icons'
+import { TxGlassSurface } from '../pro-fx/glass-surface'
 import { TxInput } from '../TxInput'
 import { TxTag } from '../TxTag'
 
@@ -975,6 +977,8 @@ export interface TxSegmentedSliderProps extends Omit<HTMLAttributes<HTMLDivEleme
   disabled?: boolean
   showLabels?: boolean
   vertical?: boolean
+  /** 4-tier thumb material aligned with `TxSlider` (`'solid' | 'blur' | 'glass' | 'refraction'`). @default 'refraction' */
+  thumbVariant?: SliderThumbVariant
   ariaLabel?: string
   onChange?: (value: number | string) => void
 }
@@ -987,6 +991,7 @@ export const TxSegmentedSlider = forwardRef<HTMLDivElement, TxSegmentedSliderPro
     disabled = false,
     showLabels = true,
     vertical = false,
+    thumbVariant = 'refraction',
     ariaLabel = 'Segmented slider',
     onChange,
     className,
@@ -1005,8 +1010,29 @@ export const TxSegmentedSlider = forwardRef<HTMLDivElement, TxSegmentedSliderPro
     },
   })
 
+  const [dragging, setDragging] = useState(false)
+  const [hovering, setHovering] = useState(false)
+
+  useEffect(() => {
+    if (!dragging || !hasWindow())
+      return
+    const finish = () => setDragging(false)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+    return () => {
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+    }
+  }, [dragging])
+
   const activeIndex = Math.max(0, segments.findIndex(s => s.value === currentValue))
   const progressPct = segments.length > 1 ? (activeIndex / (segments.length - 1)) * 100 : 0
+
+  const useBlurThumb = thumbVariant === 'blur'
+  const useCssGlassThumb = thumbVariant === 'glass'
+  const useRefractionThumb = thumbVariant === 'refraction'
+  const surfaceActive = thumbVariant !== 'solid' && !disabled && dragging
+  const glassActive = surfaceActive && useRefractionThumb
 
   const selectIndex = (index: number) => {
     if (disabled || segments.length === 0)
@@ -1020,11 +1046,13 @@ export const TxSegmentedSlider = forwardRef<HTMLDivElement, TxSegmentedSliderPro
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (disabled || segments.length === 0)
       return
-    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+    const forward = vertical ? ['ArrowUp', 'ArrowRight'] : ['ArrowRight', 'ArrowDown']
+    const backward = vertical ? ['ArrowDown', 'ArrowLeft'] : ['ArrowLeft', 'ArrowUp']
+    if (forward.includes(event.key)) {
       event.preventDefault()
       selectIndex(activeIndex + 1)
     }
-    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+    else if (backward.includes(event.key)) {
       event.preventDefault()
       selectIndex(activeIndex - 1)
     }
@@ -1038,31 +1066,101 @@ export const TxSegmentedSlider = forwardRef<HTMLDivElement, TxSegmentedSliderPro
     }
   }
 
+  const thumbPosStyle: CSSProperties = vertical
+    ? { bottom: `${progressPct}%`, left: '50%', transform: 'translate(-50%, 50%)' }
+    : { left: `${progressPct}%`, top: '50%', transform: 'translate(-50%, -50%)' }
+
+  const thumbBodyStyle = ({
+    '--tx-glass-lift': surfaceActive ? '1' : hovering && !disabled ? '0.28' : '0',
+    'scale': surfaceActive ? '1.22' : hovering && !disabled ? '1.05' : '1',
+    'transition': 'scale 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+  }) as CSSProperties
+
   return (
     <div
       ref={ref}
       role="radiogroup"
       aria-label={ariaLabel}
       aria-disabled={disabled || undefined}
+      aria-orientation={vertical ? 'vertical' : 'horizontal'}
+      data-thumb-variant={thumbVariant}
       className={cn(
         'tx-segmented-slider',
-        { 'is-disabled': disabled, 'is-vertical': vertical },
+        `is-thumb-${thumbVariant}`,
+        {
+          'is-disabled': disabled,
+          'is-vertical': vertical,
+          'is-dragging': dragging,
+        },
         className,
       )}
       style={style}
       onKeyDown={handleKeyDown}
+      onPointerEnter={() => setHovering(true)}
+      onPointerLeave={() => setHovering(false)}
       {...rest}
     >
-      <div className="tx-segmented-slider__track" aria-hidden="true">
+      <div
+        className="tx-segmented-slider__track"
+        onPointerDown={() => {
+          if (!disabled)
+            setDragging(true)
+        }}
+      >
         <div
           className="tx-segmented-slider__progress"
           style={vertical ? { height: `${progressPct}%` } : { width: `${progressPct}%` }}
         />
+
+        {segments.length > 0 && (
+          <div
+            className={cn('tx-segmented-slider__thumb', {
+              'is-active': surfaceActive,
+              'is-glass-active': glassActive,
+              'is-hovered': hovering && !disabled,
+              'is-dragging': dragging,
+            })}
+            style={thumbPosStyle}
+            aria-hidden="true"
+          >
+            <div className="tx-segmented-slider__thumb-body" style={thumbBodyStyle}>
+              <span className={cn('tx-segmented-slider__capsule', { 'is-hidden': surfaceActive })} />
+              {useBlurThumb && (
+                <span className={cn('tx-segmented-slider__blur', { 'is-active': surfaceActive })} aria-hidden="true" />
+              )}
+              {useCssGlassThumb && (
+                <span className={cn('tx-segmented-slider__css-glass', { 'is-active': surfaceActive })} aria-hidden="true" />
+              )}
+              {useRefractionThumb && (
+                <TxGlassSurface
+                  className={cn('tx-segmented-slider__glass', { 'is-active': surfaceActive })}
+                  engine="lens"
+                  width={vertical ? 22 : 26}
+                  height={vertical ? 26 : 22}
+                  borderRadius={11}
+                  bezel={5}
+                  thickness={13}
+                  ior={1.52}
+                  refraction={1.35}
+                  zoom={1.1}
+                  dispersion={0.025}
+                  rimLight={0.45}
+                  rimSaturation={1.15}
+                  saturation={1.08}
+                  frost={0}
+                  backgroundOpacity={0}
+                  aria-hidden="true"
+                />
+              )}
+            </div>
+          </div>
+        )}
       </div>
       <div className="tx-segmented-slider__segments">
         {segments.map((seg, idx) => {
           const isActive = idx === activeIndex
           const isPassed = idx <= activeIndex
+          const isCompleted = idx < activeIndex
           return (
             <button
               key={String(seg.value)}
@@ -1073,7 +1171,12 @@ export const TxSegmentedSlider = forwardRef<HTMLDivElement, TxSegmentedSliderPro
               className={cn('tx-segmented-slider__segment', {
                 'is-active': isActive,
                 'is-passed': isPassed,
+                'is-completed': isCompleted,
               })}
+              onPointerDown={() => {
+                if (!disabled)
+                  setDragging(true)
+              }}
               onClick={() => selectIndex(idx)}
             >
               <span className="tx-segmented-slider__dot" aria-hidden="true" />

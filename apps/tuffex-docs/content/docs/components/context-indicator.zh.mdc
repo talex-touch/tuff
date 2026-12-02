@@ -47,9 +47,3 @@ code: |
 | 插槽名 | 作用域参数 | 说明 |
 |------|------|------|
 | `detail` | `{ ratio: number, used: number, max: number }` | 追加在文字之后，放百分比、剩余量或「清空上下文」入口。 |
-
-## 概述
-
-- 占比为 `usedTokens / maxTokens`，夹在 0~1 之间：超发不会画出超过整圈的弧。
-- `title` 恒为「文字 (百分比)」，自定义 `formatter` 后悬停仍能看到百分比。
-- 根节点为 `role="meter"`，同步 `aria-valuemin` / `aria-valuemax` / `aria-valuenow`；SVG 为 `aria-hidden`。

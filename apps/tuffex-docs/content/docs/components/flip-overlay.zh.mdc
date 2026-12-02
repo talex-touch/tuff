@@ -117,17 +117,8 @@ code: |
 
 ## 概述
 
-- 浮层 Teleport 到 `<body>`；非 prop 属性落在遮罩上。
-- `source` 是元素时，卡片从它露出来的部分飞出，关闭时飞回那里：被滚动容器裁掉一部分的元素，从可见的部分起飞。
-- 关闭顺序为 `close` → `update:modelValue(false)` → `closed`；父级回写 `v-model` 后才完全关闭。
-- 遮罩点击与 Escape 受 `maskClosable` 约束，`preventAccidentalClose` 时改为闪烁警示；关闭按钮与 `close()` 不受这两项限制。
-- 头部优先级：`#header` 覆盖内置头部；否则由 `header` 决定是否渲染。
-- `globalMask` 下堆叠的浮层共享遮罩，只有顶层响应点击（正在飞回的不算）；尺寸相近的相邻层错位（最多 3 层），更深层逐级淡出。
-- 卡片是 `role="dialog"`，带 `aria-modal="true"`；打开时焦点移入卡片，Tab 留在卡片内。一开始关闭焦点就回到打开前的元素，卡片飞回期间浮层为 `inert`，指针与按键交给下面的一层。
-
-## 技术实现
-
-- 翻转动画由按需加载的 GSAP 补间驱动，见 `flip-overlay-motion.ts`。
-- 源码：`packages/tuffex/packages/components/src/flip-overlay/`。
+- Teleport 到 `<body>` 作为 `role="dialog"` `aria-modal="true"`：打开期间困住 Tab 焦点，开始关闭即归还焦点，飞回期间置为 `inert` 以将交互交还下层。
+- 遮罩点击与 Escape 受 `maskClosable` 约束（`preventAccidentalClose` 时闪烁警示），关闭钮与 `close()` 直接跳过；关闭依次派发 `close` → `update:modelValue(false)` → `closed`。
+- 开启 `globalMask` 时堆叠浮层共享遮罩，仅顶层活跃卡片响应点击，尺寸相近的相邻层最多错位展示 3 层。
 
 <TuffDocSourceLink />

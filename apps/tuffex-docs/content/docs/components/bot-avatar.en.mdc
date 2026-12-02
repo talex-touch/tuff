@@ -130,19 +130,4 @@ Each instance offsets its blink timing by default, so a row never blinks in unis
 |------|------|-------------|
 | `canvas` | `HTMLCanvasElement \| null` | The root `<canvas>` element. |
 
-## Overview
-
-- The canvas is a `role="img"` whose `aria-label` follows the state ("Clover bot, idle"); pass `ariaLabel` to replace it.
-- Other attributes and DOM listeners pass straight to the `<canvas>`, so `class`, `style`, and `data-*` work as usual.
-- An unknown `state` falls back to `default`; an unknown `type` falls back to `clover`.
-- One shared `requestAnimationFrame` loop serves every avatar; drawing stops offscreen and while the tab is hidden.
-- Under reduced motion no loop starts and only the state's still pose is drawn; the preference is read at render time, not watched.
-- State changes cross-animate, so switching `state` on every token or tool call is safe.
-
-## Technologies
-
-- Device pixel ratio is capped at 2; `plastic` shading bakes each body type on idle time when it first appears, with a softer look standing in until then.
-- The drawing engine is a verbatim port of upstream [Jakubantalik/Libraries · bot-avatars](https://github.com/Jakubantalik/Libraries/tree/main/packages/bot-avatars) (MIT © Jakub Antalik); the Vue shell mirrors its React component.
-- Source: `packages/tuffex/packages/components/src/bot-avatar/`.
-
 <TuffDocSourceLink />

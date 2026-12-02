@@ -83,17 +83,4 @@ code: |
 | `default` | `{ source, label }` | 替换胶囊文案，可放富文本。 |
 | `icon` | `{ source }` | 替换前置的站点图标。 |
 
-## 概述
-
-- 渲染真实的 `<a href>`，点击时 `preventDefault()` 再派发 `open`，不会把 Electron 渲染进程导航走；浏览器的「在新标签页打开」「复制链接地址」仍可用。
-- 站点图标加载失败后不再渲染，胶囊退化为纯文案。
-- 图标带 `alt=""` 与 `aria-hidden`，可访问名称来自胶囊文案。
-- 胶囊嵌在文字流中，行高由所在段落决定。
-- 弹入在挂载时播放一次；`appear` 由 `false` 改为 `true` 时会重播。
-
-## 技术实现
-
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）。
-- 源码：`packages/tuffex/packages/components/src/inline-citation/`。
-
 <TuffDocSourceLink />

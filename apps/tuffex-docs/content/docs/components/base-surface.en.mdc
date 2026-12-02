@@ -266,19 +266,4 @@ Import from `@talex-touch/tuffex`.
 | `useSurfaceMotionGuard(emitFallback, options?)` | `(emitFallback: (isFallback: boolean) => void, { settleMs? }) => { onMotionStart, onMotionEnd, dispose }` | For hosts that know when they move: drives `moving` with the asymmetric clock, calling back `true` at once on start and `false` after `settleMs` (140ms by default) of quiet. |
 | `SURFACE_POINTER_SPEED_THRESHOLD` / `SURFACE_MOTION_SETTLE_MS` / `SURFACE_LOW_BATTERY_LEVEL` | `1.2` / `140` / `0.2` | The pointer speed threshold (px/ms), how long a motion signal stays quiet before it ends (ms), and the low-battery level. |
 
-## Overview
-
-- `pure` and `flat` render only the root background; `mask` renders a mask layer with opacity clamped to `0..1`; `acrylic` is a filter layer blurring three times as wide under a tint whose alpha carries fractal noise; `mica` paints the root with an opaque base and two glows anchored to the viewport (`background-attachment: fixed`), reading no backdrop but repainting with every scroll of its container, so keep it off bases that scroll; `plain` keeps only the radius and the overflow clip.
-- `blur`, `glass` and `acrylic` degrade while `moving` is set or `autoDetect` senses motion: `fallbackMode="mask"` prefers `fallbackMaskOpacity`, and `pure` and `flat` render no mask layer. `refraction` keeps its mode in motion: the glass and blur layers that lose their sampling fade out, a translucent motion cover holds the weight, and both cross-fade back on settle.
-- The glass layer renders only in `glass` mode and under `refraction`'s `svg` renderer, where its opacity is `refractionGlassOpacity`. Passing any of `refractionStrength`, `refractionAngle`, or `refractionProfile` switches to the derived refraction model; unset ones fall back to `62` / `-24` / `'filmic'`.
-- `autoDetect` listens on the root and every ancestor for their own `transform` / `translate` transitions and watches their inline `style` with a `MutationObserver`; the pointer, window, frame-probe and battery listeners are page-wide and shared by every surface with `autoDetect`.
-- `systemBackdrop` and the `max` performance mode both rewrite the material: under `systemBackdrop` the glass layer doesn't render and the filter layer's `backdrop-filter` is `none`, and under `max` `refraction`, `glass`, `acrylic`, `blur` and `mica` render as `flat`, except on `systemBackdrop` surfaces.
-- Under high contrast (triggers in [Theming](/en/theming)), every mode but `plain` paints only the opaque root background, like `pure`, and the `fake` base shows at full opacity; `plain` gets no fill even then.
-
-## Technologies
-
-- The glass layer renders through `TxGlassSurface`; fallback timing lives in `base-surface-motion.ts`, and the page-wide environment sensing, performance mode and material degradation in `surface-environment.ts`.
-- For every frame, Chromium rasterizes the displacement map an `feImage` references inside `backdrop-filter: url()` on the CPU, at its drawn size, and sends it with the compositor frame. The map is therefore drawn as a bitmap at most 256px on its long side and stretched, so its cost no longer grows with the surface.
-- Source: `packages/tuffex/packages/components/src/base-surface/`.
-
 <TuffDocSourceLink />
