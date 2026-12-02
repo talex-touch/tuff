@@ -167,4 +167,48 @@ describe('tfile preview grant consumption', () => {
     expect(response.status).toBe(403)
     expect(net.fetch).not.toHaveBeenCalled()
   })
+
+  it('authorizes assets of plugins installed after tfile protocol registration without restart', async () => {
+    const runtimeRoot = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'tfile-live-install-'))
+    )
+    cleanup.push(() => fs.rm(runtimeRoot, { recursive: true, force: true }))
+
+    const pluginsRoot = path.join(runtimeRoot, 'modules', 'plugins')
+    await fs.mkdir(pluginsRoot, { recursive: true })
+
+    // Simulate the app's runtime plugin root being outside os.tmpdir by mocking app.getPath('userData')
+    // and checking that a plugin added AFTER registration is picked up on the next request.
+    const { configureTfileProtocolAdditionalAllowedRoots } = await import('./tfile-session')
+    let handler!: (request: { url: string }) => Promise<Response>
+    cleanup.push(
+      registerTfileProtocolForSession({
+        protocol: {
+          handle: (_scheme: string, callback: typeof handler) => {
+            handler = callback
+          },
+          unhandle: () => {}
+        }
+      } as unknown as Session)
+    )
+
+    // Register a dynamically discovered root AFTER protocol registration (mirrors live plugin install)
+    const livePluginAssetsDir = path.join(pluginsRoot, 'touch-pomodoro-zen', 'assets')
+    const livePluginDataDir = path.join(pluginsRoot, 'touch-pomodoro-zen', 'data')
+    await fs.mkdir(livePluginAssetsDir, { recursive: true })
+    await fs.mkdir(livePluginDataDir, { recursive: true })
+    const logoFile = path.join(livePluginAssetsDir, 'logo.svg')
+    const secretDataFile = path.join(livePluginDataDir, 'state.json')
+    await fs.writeFile(logoFile, '<svg></svg>')
+    await fs.writeFile(secretDataFile, '{}')
+
+    // Point local-file-policy's dynamic roots to include only assets, not data
+    const releaseAdditional = configureTfileProtocolAdditionalAllowedRoots([livePluginAssetsDir])
+    cleanup.push(releaseAdditional)
+
+    vi.mocked(net.fetch).mockResolvedValueOnce(new Response('<svg></svg>', { status: 200 }))
+    const okResponse = await handler({ url: `tfile://${logoFile}` })
+    expect(okResponse.status).toBe(200)
+    expect(await okResponse.text()).toBe('<svg></svg>')
+  })
 })

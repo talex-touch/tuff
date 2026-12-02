@@ -2,43 +2,60 @@
 // rather than through a global import.
 import { installTransportPortHandoff, PluginEvents } from '@talex-touch/utils/transport'
 import { contextBridge } from 'electron'
-import { PLUGIN_VIEW_NONCE_CHANNEL } from '../shared/ipc/raw-channel'
+import {
+  PLUGIN_VIEW_ESCAPE_ACK_CHANNEL,
+  PLUGIN_VIEW_NONCE_CHANNEL
+} from '../shared/ipc/raw-channel'
 import { pluginViewRendererIpcAdapter } from '../shared/ipc/plugin-view-renderer-adapter'
 import { parsePluginViewBootstrapArgument } from '../shared/plugin-view-bridge'
+import {
+  applyPluginViewThemeToDocument,
+  resolvePluginViewThemeState
+} from '../shared/plugin-view-theme'
 import { createPluginViewChannel } from './plugin-view-channel'
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
-
-function resolveThemeFlags(themeStyle: unknown): {
-  dark: boolean
-  blur: boolean
-  coloring: boolean
-} {
-  if (!isRecord(themeStyle)) return { dark: false, blur: false, coloring: false }
-  const nestedTheme = isRecord(themeStyle.theme) ? themeStyle.theme : undefined
-  const nestedStyle = nestedTheme && isRecord(nestedTheme.style) ? nestedTheme.style : undefined
-  return {
-    dark: themeStyle.dark === true || nestedStyle?.dark === true,
-    blur: themeStyle.blur === true,
-    coloring: themeStyle.coloring === true
+function detectPrefersDark(): boolean {
+  try {
+    return typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : false
+  } catch {
+    return false
   }
 }
 
 function applyTheme(themeStyle: unknown): void {
-  const flags = resolveThemeFlags(themeStyle)
   const apply = (): void => {
-    const root = document.documentElement
-    root.classList.toggle('dark', flags.dark)
-    root.classList.toggle('touch-blur', flags.blur)
-    root.classList.toggle('coloring', flags.coloring)
+    const state = resolvePluginViewThemeState(themeStyle, detectPrefersDark())
+    applyPluginViewThemeToDocument(document, state)
   }
 
+  // Apply synchronously when documentElement is already available to eliminate light/dark flash
+  // before first paint, and re-apply once DOMContentLoaded completes in case the page replaces head.
+  if (document.documentElement) {
+    apply()
+  }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', apply, { once: true })
-  } else {
-    apply()
+  }
+}
+
+function installEscapeAckBridge(): () => void {
+  const onKeyDownCapture = (event: KeyboardEvent): void => {
+    if (event.key !== 'Escape' || event.repeat || event.metaKey || event.ctrlKey || event.altKey) {
+      return
+    }
+    const composing = event.isComposing
+    window.setTimeout(() => {
+      pluginViewRendererIpcAdapter.send(PLUGIN_VIEW_ESCAPE_ACK_CHANNEL, {
+        handled: composing || event.defaultPrevented
+      })
+    }, 0)
+  }
+
+  window.addEventListener('keydown', onKeyDownCapture, true)
+  return () => {
+    window.removeEventListener('keydown', onKeyDownCapture, true)
   }
 }
 
@@ -91,11 +108,14 @@ contextBridge.exposeInMainWorld(
 contextBridge.exposeInMainWorld('$channel', publicChannel)
 
 applyTheme(bootstrap.config.themeStyle)
+const disposeEscapeAckBridge = installEscapeAckBridge()
+
 // `pagehide`, not `beforeunload`: a page can cancel the unload - a form with unsaved changes asks
 // first - and must keep a working channel when it stays.
 window.addEventListener(
   'pagehide',
   () => {
+    disposeEscapeAckBridge()
     disposeTransportPortHandoff()
     channel.destroy()
   },

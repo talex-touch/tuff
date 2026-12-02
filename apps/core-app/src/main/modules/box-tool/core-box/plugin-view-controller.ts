@@ -8,7 +8,8 @@ import type { CoreBoxKeyEvent } from './key-event'
 import { StorageList } from '@talex-touch/utils'
 import { PluginStatus } from '@talex-touch/utils/plugin'
 import { CoreBoxEvents, FlowEvents, PluginEvents } from '@talex-touch/utils/transport/events'
-import { app, WebContentsView } from 'electron'
+import { app, WebContentsView, type IpcMainEvent } from 'electron'
+import { PLUGIN_VIEW_ESCAPE_ACK_CHANNEL } from '../../../../shared/ipc/raw-channel'
 import { buildWindowWebPreferences } from '../../../core/window-security-profile'
 import { useAliveWebContents } from '../../../hooks/use-electron-guard'
 import { createLogger } from '../../../utils/logger'
@@ -45,6 +46,7 @@ import { installAppViewNavigationPolicy } from '../../../core/app-view-navigatio
 import { getCoreBoxRendererUrl } from '../../../utils/renderer-url'
 
 const pluginViewLog = createLogger('CoreBox').child('Window')
+const ESCAPE_ACK_FALLBACK_TIMEOUT_MS = 120
 const CLIPBOARD_TYPE_BITS = {
   text: 0b0001,
   image: 0b0010,
@@ -79,6 +81,10 @@ export class PluginViewController {
   private inputAllowed = false
   private clipboardAllowedTypes = 0
   private metaOverlayBlurred = false
+  private uiViewDomReady = false
+  private pendingEscapeFallbackTimer: ReturnType<typeof setTimeout> | null = null
+  private escapeAckView: WebContentsView | null = null
+  private escapeAckListener: ((event: IpcMainEvent, payload: unknown) => void) | null = null
 
   constructor(private readonly options: PluginViewControllerOptions) {}
 
@@ -209,10 +215,14 @@ export class PluginViewController {
         if (feature?.interaction?.type === 'webcontent') {
           this.inputAllowed = feature.interaction.allowInput !== false
         }
+        const activeFeature = feature ?? cached.feature ?? null
+        const shouldFocusView = !this.shouldKeepCoreBoxInputFocus(activeFeature)
         this.uiView = cached.view
         this.attachedPlugin = cached.plugin
-        this.attachedFeature = cached.feature ?? null
-        this.uiViewFocused = true
+        this.attachedFeature = activeFeature
+        this.uiViewDomReady = true
+        this.uiViewFocused = shouldFocusView
+        this.registerEscapeAckListener(this.uiView)
 
         currentWindow.window.contentView.addChildView(this.uiView)
         this.resizeToWindow(currentWindow.window)
@@ -221,10 +231,14 @@ export class PluginViewController {
         if (uiWebContents) {
           this.options.applyThemeToView(this.uiView)
           this.applyMetaOverlayBlurToView(this.uiView, this.metaOverlayBlurred)
-          uiWebContents.focus()
+          if (shouldFocusView) {
+            uiWebContents.focus()
+          } else if (!currentWindow.window.isDestroyed()) {
+            currentWindow.window.webContents.focus()
+          }
 
           if (query) {
-            const normalizedQuery: TuffQuery = { ...query }
+            const normalizedQuery = this.sanitizeInitialPluginQuery(query, plugin)
             this.sendChannelMessageToUIView(CoreBoxEvents.input.change.toEventName(), {
               input: normalizedQuery.text ?? '',
               query: normalizedQuery,
@@ -258,10 +272,17 @@ export class PluginViewController {
       scrollBounce: true,
       transparent: true
     }
+    const rawThemeStyle = StorageList?.THEME_STYLE
+      ? getMainConfig(StorageList.THEME_STYLE)
+      : undefined
+    const resolvedThemeStyle =
+      rawThemeStyle && typeof rawThemeStyle === 'object' && !Array.isArray(rawThemeStyle)
+        ? { ...rawThemeStyle, dark: this.options.isCurrentThemeDark() }
+        : { dark: this.options.isCurrentThemeDark() }
     const webPreferences = plugin
       ? buildBoxToolPluginViewWebPreferences(securityProfile.effectiveProfile, {
           plugin,
-          themeStyle: getMainConfig(StorageList.THEME_STYLE) ?? {},
+          themeStyle: resolvedThemeStyle,
           source: `core-box:${url}`,
           overrides: webPreferenceOverrides
         })
@@ -300,8 +321,18 @@ export class PluginViewController {
     metrics.viewCreate = performance.now() - viewCreateStart
     this.attachedPlugin = plugin ?? null
     this.attachedFeature = feature ?? null
+    this.uiViewDomReady = false
 
-    this.uiViewFocused = true
+    const shouldFocusView = !this.shouldKeepCoreBoxInputFocus(feature)
+    this.uiViewFocused = shouldFocusView
+    if (plugin) {
+      this.registerEscapeAckListener(view)
+    }
+    view.webContents.once('destroyed', () => {
+      if (this.uiView === view) {
+        this.clearEscapeHandling()
+      }
+    })
     currentWindow.window.contentView.addChildView(this.uiView)
 
     metaOverlayManager.ensureOnTop()
@@ -375,9 +406,19 @@ export class PluginViewController {
       }
 
       if (input.key === 'Escape') {
-        pluginViewLog.debug('ESC pressed in UI view, exiting UI mode')
-        coreBoxManager.exitUIMode()
-        event.preventDefault()
+        if (input.isAutoRepeat || input.meta || input.control || input.alt) {
+          return
+        }
+        if (!plugin || !this.uiViewDomReady) {
+          pluginViewLog.debug('ESC pressed in UI view before ready, exiting UI mode')
+          coreBoxManager.exitUIMode()
+          event.preventDefault()
+          return
+        }
+        // Let the Surface DOM handle Escape first (e.g. closing an active modal/popover or
+        // cancelling IME). The preload reports whether defaultPrevented/isComposing claimed it;
+        // a short fallback timer exits UI mode if the renderer is unresponsive.
+        this.armEscapeFallbackTimer(view)
         return
       }
 
@@ -389,6 +430,9 @@ export class PluginViewController {
     })
 
     this.uiView.webContents.addListener('dom-ready', () => {
+      if (this.uiView === view) {
+        this.uiViewDomReady = true
+      }
       this.options.applyThemeToView(view)
       this.applyMetaOverlayBlurToView(view, this.metaOverlayBlurred)
 
@@ -408,7 +452,9 @@ export class PluginViewController {
           pluginViewLog.warn('Plugin manager not available, cannot set plugin active')
         }
 
-        getLiveViewWebContents(this.uiView)?.focus()
+        if (!this.shouldKeepCoreBoxInputFocus(this.attachedFeature)) {
+          getLiveViewWebContents(this.uiView)?.focus()
+        }
       }
     })
 
@@ -427,7 +473,7 @@ export class PluginViewController {
     )
 
     if (query && plugin) {
-      const normalizedQuery: TuffQuery = { ...query }
+      const normalizedQuery = this.sanitizeInitialPluginQuery(query, plugin)
 
       if (normalizedQuery.inputs && normalizedQuery.inputs.length > 0) {
         const seen = new Set<string>()
@@ -481,6 +527,8 @@ export class PluginViewController {
     this.detachingUIView = true
     this.inputAllowed = false
     this.clipboardAllowedTypes = 0
+    this.uiViewDomReady = false
+    this.clearEscapeHandling()
 
     try {
       this.options.stopFollowingSystemTheme()
@@ -604,6 +652,8 @@ export class PluginViewController {
       feature: this.attachedFeature ?? undefined
     }
 
+    this.clearEscapeHandling()
+    this.uiViewDomReady = false
     this.uiView = null
     this.attachedPlugin = null
     this.attachedFeature = null
@@ -638,10 +688,13 @@ export class PluginViewController {
       return false
     }
 
+    const shouldFocusView = !this.shouldKeepCoreBoxInputFocus(extracted.feature)
     this.uiView = extracted.view
     this.attachedPlugin = extracted.plugin
     this.attachedFeature = extracted.feature ?? null
-    this.uiViewFocused = true
+    this.uiViewDomReady = true
+    this.uiViewFocused = shouldFocusView
+    this.registerEscapeAckListener(extracted.view)
 
     try {
       currentWindow.window.contentView.addChildView(extracted.view)
@@ -660,7 +713,9 @@ export class PluginViewController {
     if (webContents) {
       this.options.applyThemeToView(extracted.view)
       this.applyMetaOverlayBlurToView(extracted.view, this.metaOverlayBlurred)
-      webContents.focus()
+      if (shouldFocusView) {
+        webContents.focus()
+      }
     }
 
     this.detachingUIView = false
@@ -724,6 +779,109 @@ export class PluginViewController {
     }
     uiWebContents.openDevTools({ mode: 'detach' })
     return true
+  }
+
+  private shouldKeepCoreBoxInputFocus(feature?: IPluginFeature | null): boolean {
+    if (!feature) {
+      return false
+    }
+    if (feature.interaction?.showInput === false) {
+      return false
+    }
+    if (feature.interaction?.showInput === true) {
+      return true
+    }
+    const hasAcceptedInputTypes = Boolean(feature.acceptedInputTypes?.length)
+    const allowInput = feature.interaction?.allowInput === true
+    return hasAcceptedInputTypes || allowInput
+  }
+
+  private sanitizeInitialPluginQuery(query: TuffQuery, plugin?: TouchPlugin): TuffQuery {
+    const normalizedQuery: TuffQuery = { ...query }
+    if (!plugin || typeof normalizedQuery.text !== 'string') {
+      return normalizedQuery
+    }
+    const trimmed = normalizedQuery.text.trim().toLowerCase()
+    if (!trimmed) {
+      return normalizedQuery
+    }
+    const pluginRecord = plugin as TouchPlugin & {
+      displayName?: unknown
+      localizedName?: unknown
+    }
+    const identityTokens = new Set(
+      [plugin.name, pluginRecord.displayName, pluginRecord.localizedName]
+        .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+        .map((value) => value.trim().toLowerCase())
+    )
+    if (identityTokens.has(trimmed)) {
+      normalizedQuery.text = ''
+    }
+    return normalizedQuery
+  }
+
+  private clearEscapeFallbackTimer(): void {
+    if (this.pendingEscapeFallbackTimer) {
+      clearTimeout(this.pendingEscapeFallbackTimer)
+      this.pendingEscapeFallbackTimer = null
+    }
+  }
+
+  private clearEscapeHandling(): void {
+    this.clearEscapeFallbackTimer()
+    const targetWebContents = getLiveViewWebContents(this.escapeAckView)
+    if (
+      this.escapeAckListener &&
+      targetWebContents &&
+      typeof targetWebContents.ipc?.removeListener === 'function'
+    ) {
+      targetWebContents.ipc.removeListener(PLUGIN_VIEW_ESCAPE_ACK_CHANNEL, this.escapeAckListener)
+    }
+    this.escapeAckView = null
+    this.escapeAckListener = null
+  }
+
+  private registerEscapeAckListener(view: WebContentsView): void {
+    this.clearEscapeHandling()
+    const viewWebContents = getLiveViewWebContents(view)
+    if (!viewWebContents || typeof viewWebContents.ipc?.on !== 'function') {
+      return
+    }
+    const listener = (event: IpcMainEvent, payload: unknown): void => {
+      if (this.uiView !== view) {
+        return
+      }
+      const alive = getLiveViewWebContents(view)
+      if (!alive || event.sender.id !== alive.id) {
+        return
+      }
+      this.clearEscapeFallbackTimer()
+      const handled =
+        Boolean(payload) &&
+        typeof payload === 'object' &&
+        (payload as { handled?: unknown }).handled === true
+      if (handled) {
+        pluginViewLog.debug('ESC consumed by Surface view, keeping UI mode active')
+        return
+      }
+      pluginViewLog.debug('ESC unhandled by Surface view, exiting UI mode')
+      coreBoxManager.exitUIMode()
+    }
+    this.escapeAckView = view
+    this.escapeAckListener = listener
+    viewWebContents.ipc.on(PLUGIN_VIEW_ESCAPE_ACK_CHANNEL, listener)
+  }
+
+  private armEscapeFallbackTimer(view: WebContentsView): void {
+    this.clearEscapeFallbackTimer()
+    this.pendingEscapeFallbackTimer = setTimeout(() => {
+      this.pendingEscapeFallbackTimer = null
+      if (this.uiView !== view) {
+        return
+      }
+      pluginViewLog.debug('ESC ack timed out in UI view, exiting UI mode via fallback')
+      coreBoxManager.exitUIMode()
+    }, ESCAPE_ACK_FALLBACK_TIMEOUT_MS)
   }
 
   private getAliveUIViewWebContents() {

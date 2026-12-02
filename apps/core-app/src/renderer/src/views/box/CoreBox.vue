@@ -882,6 +882,15 @@ function handlePreviewOpen(): void {
   handleExecute(addonItem.value)
 }
 
+/**
+ * Launching a feature from the plugin entity inspection pane must not forward the search query
+ * used to locate the plugin (e.g. "touch-translation") as initial input to the opened Surface or
+ * Widget.
+ */
+function handleRunPluginEntityFeature(featureItem: TuffItem): void {
+  void handleExecute(featureItem, { clearQuery: true })
+}
+
 const pluginEntityActionPending = ref(false)
 
 /** A management step on the plugin the pane shows, through the same path as its ⌘K row. */
@@ -1524,7 +1533,7 @@ const customCss = computed(() => {
           :style="getCanvasAreaStyle('addon')"
           @open-item="handlePreviewOpen"
           @open-with="handlePreviewOpenWith"
-          @run-feature="handleExecute"
+          @run-feature="handleRunPluginEntityFeature"
         />
         <CoreBoxFooter
           ref="footerRef"
