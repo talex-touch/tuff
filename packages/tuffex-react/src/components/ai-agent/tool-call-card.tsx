@@ -258,15 +258,21 @@ export const TxToolCallCard = forwardRef<HTMLDivElement, TxToolCallCardProps>((
   useEffect(() => {
     if (typeof IntersectionObserver !== 'function' || !cardRef.current)
       return
+    // disconnect() does not drop entries the observer has already queued, so a
+    // late entry must not restart the clock once this effect is cleaned up.
+    let disposed = false
     const observer = new IntersectionObserver((entries) => {
       const latest = entries[entries.length - 1]
-      if (latest) {
+      if (latest && !disposed) {
         clockOnScreenRef.current = latest.isIntersecting
         runClock()
       }
     })
     observer.observe(cardRef.current)
-    return () => observer.disconnect()
+    return () => {
+      disposed = true
+      observer.disconnect()
+    }
   }, [runClock])
 
   useEffect(() => {

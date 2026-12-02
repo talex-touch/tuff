@@ -361,6 +361,9 @@ function startLoop(): void {
 
   let raf = 0
   let running = false
+  // Set by cleanupLoop. disconnect() does not drop entries the observer has
+  // already queued, so a late entry must not restart a loop that was cleaned up.
+  let disposed = false
   let lastPaint = 0
   const loop = (now: number) => {
     if (!running) return
@@ -370,7 +373,7 @@ function startLoop(): void {
     step(now)
   }
   const start = () => {
-    if (running) return
+    if (running || disposed) return
     running = true
     lastStep = 0
     raf = requestAnimationFrame(loop)
@@ -397,6 +400,7 @@ function startLoop(): void {
   if (!io) start()
 
   cleanupLoop = () => {
+    disposed = true
     stop()
     io?.disconnect()
     document.removeEventListener('visibilitychange', onVis)

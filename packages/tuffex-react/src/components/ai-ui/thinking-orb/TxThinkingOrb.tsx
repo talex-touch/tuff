@@ -121,6 +121,9 @@ export const TxThinkingOrb = forwardRef<HTMLCanvasElement, TxThinkingOrbProps>((
 
     let raf = 0
     let running = false
+    // Set on cleanup. disconnect() does not drop entries the observer has
+    // already queued, so a late entry must not restart a loop that was cleaned up.
+    let disposed = false
 
     const stopLoop = (): void => {
       running = false
@@ -134,7 +137,7 @@ export const TxThinkingOrb = forwardRef<HTMLCanvasElement, TxThinkingOrbProps>((
     }
 
     const start = (): void => {
-      if (running || paused)
+      if (running || paused || disposed)
         return
       running = true
       raf = requestAnimationFrame(loop)
@@ -168,6 +171,7 @@ export const TxThinkingOrb = forwardRef<HTMLCanvasElement, TxThinkingOrbProps>((
       start()
 
     return () => {
+      disposed = true
       stopLoop()
       io?.disconnect()
       if (hasDocument())

@@ -909,15 +909,21 @@ function ConversationStreamInner<T>(
     const sentinel = sentinelRef.current
     if (typeof IntersectionObserver === 'undefined' || !loadOlder || !hasMore || !sentinel || !scroller)
       return
+    // disconnect() does not drop entries the observer has already queued, so a
+    // late entry must not load history once this effect is cleaned up.
+    let disposed = false
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some(entry => entry.isIntersecting))
+        if (!disposed && entries.some(entry => entry.isIntersecting))
           void triggerLoad()
       },
       { root: scroller, rootMargin: '200px 0px 0px 0px' },
     )
     io.observe(sentinel)
-    return () => io.disconnect()
+    return () => {
+      disposed = true
+      io.disconnect()
+    }
   }, [loadOlder, hasMore, items.length, triggerLoad])
 
   // Pointer hold guard

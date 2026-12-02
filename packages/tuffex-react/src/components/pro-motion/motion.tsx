@@ -520,9 +520,12 @@ export const TxMotion = forwardRef<TxMotionHandle, TxMotionProps>((
       setEntered(true)
       return
     }
+    // disconnect() does not drop entries the observer has already queued, so a
+    // late entry must not report visibility once this effect is cleaned up.
+    let disposed = false
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (!entry)
+        if (!entry || disposed)
           return
         setObserved(entry.isIntersecting)
         if (entry.isIntersecting)
@@ -535,7 +538,10 @@ export const TxMotion = forwardRef<TxMotionHandle, TxMotionProps>((
       },
     )
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      disposed = true
+      observer.disconnect()
+    }
   }, [enabled, variant, scrollContainer, rootMargin, onVisibleChange])
 
   const renderContent = variant !== 'in-view' || !enabled || observed || (once && entered)
