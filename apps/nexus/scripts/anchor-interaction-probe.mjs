@@ -7,6 +7,9 @@
 // open/close choreography the anchor motion spec cares about. Run it
 // serially, after the sweep, so two measurements do not fight for CPU.
 //
+// The pages are the standalone TuffEx docs (apps/tuffex-docs), served under
+// /tuffex/<locale>/<slug>; start them with `pnpm -C apps/tuffex-docs dev`.
+//
 // Usage:
 //   TUFFEX_CDP_URL=http://127.0.0.1:9226 node scripts/anchor-interaction-probe.mjs
 
@@ -24,7 +27,7 @@ import {
   waitFor,
 } from './audit-cdp-client.mjs'
 
-const nexusBaseUrl = (process.env.NEXUS_SMOOTHNESS_URL || 'http://localhost:3200').replace(/\/$/, '')
+const docsBaseUrl = (process.env.NEXUS_SMOOTHNESS_URL || 'http://127.0.0.1:3210').replace(/\/$/, '')
 const locale = process.env.NEXUS_SMOOTHNESS_LOCALE || 'zh'
 const reportDir = path.resolve(repoRoot, process.env.NEXUS_PROBE_OUT || 'output/playwright/anchor-interaction')
 
@@ -105,7 +108,7 @@ async function main() {
 
   const results = []
   for (const slug of PAGES) {
-    const url = `${nexusBaseUrl}/${locale}/docs/dev/components/${slug}`
+    const url = `${docsBaseUrl}/tuffex/${locale}/${slug}`
     // Page.navigate, not a location.href evaluate — see the sweep script.
     await client.send('Page.navigate', { url })
     await waitFor(client, 'document.querySelectorAll("section.tuff-demo").length > 0', 45000).catch(() => undefined)

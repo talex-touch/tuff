@@ -1,5 +1,7 @@
-import { mount } from '@vue/test-utils'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { PixelFieldHandle } from '../index'
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, KeepAlive, nextTick, ref, shallowRef } from 'vue'
 import {
   PIXEL_FIELD_DARK_PALETTES,
   PIXEL_FIELD_LIGHT_PALETTES,
@@ -10,6 +12,42 @@ import {
   renderPixelFieldFrame,
   resolvePixelFieldPalette,
 } from '../index'
+
+interface Bitmap {
+  data: Uint8ClampedArray
+  width: number
+  height: number
+}
+
+// jsdom never decodes an image, so the real loader never settles. Each request
+// waits here until the test hands it a bitmap.
+const imageLoads = vi.hoisted(() => [] as Array<(bitmap: Bitmap | null) => void>)
+
+vi.mock('../src/presets', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/presets')>()
+  return {
+    ...actual,
+    loadImageBitmap: () => new Promise<Bitmap | null>((resolve) => {
+      imageLoads.push(resolve)
+    }),
+  }
+})
+
+/** A 24×24 RGBA buffer with an opaque 16×16 square in the middle. */
+function squareBitmap(): Bitmap {
+  const size = 24
+  const data = new Uint8ClampedArray(size * size * 4)
+  for (let y = 4; y < 20; y++) {
+    for (let x = 4; x < 20; x++) {
+      const idx = (y * size + x) * 4
+      data[idx] = 220
+      data[idx + 1] = 255
+      data[idx + 2] = 230
+      data[idx + 3] = 255
+    }
+  }
+  return { data, width: size, height: size }
+}
 
 const originalGetContext = HTMLCanvasElement.prototype.getContext
 
@@ -50,17 +88,7 @@ describe('TxPixelField generator & palettes', () => {
   })
 
   it('samples custom bitmap buffers cleanly and scales with density', () => {
-    const size = 24
-    const data = new Uint8ClampedArray(size * size * 4)
-    for (let y = 4; y < 20; y++) {
-      for (let x = 4; x < 20; x++) {
-        const idx = (y * size + x) * 4
-        data[idx] = 220
-        data[idx + 1] = 255
-        data[idx + 2] = 230
-        data[idx + 3] = 255
-      }
-    }
+    const bitmap = squareBitmap()
     const low = buildPixelFieldParticles({
       preset: 'leaf',
       width: 240,
@@ -68,7 +96,7 @@ describe('TxPixelField generator & palettes', () => {
       pixelSize: 3,
       gap: 1.6,
       density: 0.5,
-      bitmap: { data, width: size, height: size },
+      bitmap,
     })
     const high = buildPixelFieldParticles({
       preset: 'leaf',
@@ -77,7 +105,7 @@ describe('TxPixelField generator & palettes', () => {
       pixelSize: 3,
       gap: 1.6,
       density: 1.3,
-      bitmap: { data, width: size, height: size },
+      bitmap,
     })
 
     expect(low.length).toBeGreaterThan(40)
@@ -191,6 +219,70 @@ describe('TxPixelField component', () => {
 
     wrapper.vm.pulse(0.4, 0.6)
     expect(wrapper.emitted('pulse')).toEqual([[{ nx: 0.4, ny: 0.6 }]])
+    wrapper.unmount()
+  })
+})
+
+describe('TxPixelField under KeepAlive', () => {
+  beforeEach(() => {
+    imageLoads.length = 0
+  })
+
+  it('rebuilds on activation when the density changed while it was cached', async () => {
+    const shown = ref(true)
+    const density = ref(1)
+    // The ref reads the exposed handle; it is null while the field is cached.
+    const field = shallowRef<PixelFieldHandle | null>(null)
+    const wrapper = mount(defineComponent({
+      setup: () => () => h(KeepAlive, null, {
+        default: () => shown.value
+          ? h(TxPixelField, { ref: field, preset: 'branch', animated: false, density: density.value })
+          : null,
+      }),
+    }))
+    const before = field.value?.count
+    expect(before).toBeGreaterThan(0)
+
+    shown.value = false
+    await nextTick()
+    // A cached child receives new props with the patch that activates it.
+    density.value = 0.5
+    shown.value = true
+    await nextTick()
+
+    const reference = mount(TxPixelField, { props: { preset: 'branch', animated: false, density: 0.5 } })
+    expect(reference.vm.count).not.toBe(before)
+    expect(field.value?.count).toBe(reference.vm.count)
+    reference.unmount()
+    wrapper.unmount()
+  })
+
+  it('applies an image that finished loading while it was cached', async () => {
+    const shown = ref(true)
+    const field = shallowRef<PixelFieldHandle | null>(null)
+    const wrapper = mount(defineComponent({
+      setup: () => () => h(KeepAlive, null, {
+        default: () => shown.value ? h(TxPixelField, { ref: field, src: 'cached.svg', animated: false }) : null,
+      }),
+    }))
+    const before = field.value?.count
+    expect(before).toBeGreaterThan(0)
+    expect(imageLoads).toHaveLength(1)
+
+    shown.value = false
+    await nextTick()
+    imageLoads[0]?.(squareBitmap())
+    await flushPromises()
+    shown.value = true
+    await nextTick()
+
+    const reference = mount(TxPixelField, { props: { src: 'reference.svg', animated: false } })
+    expect(imageLoads).toHaveLength(2)
+    imageLoads[1]?.(squareBitmap())
+    await flushPromises()
+    expect(reference.vm.count).not.toBe(before)
+    expect(field.value?.count).toBe(reference.vm.count)
+    reference.unmount()
     wrapper.unmount()
   })
 })
