@@ -39,6 +39,8 @@ export * from "./power";
 export * from "./quick-ops";
 export * from "./quick-actions-sdk";
 export * from "./recommend";
+export * from "../preferences";
+export * from "../../core-box/declarative-view";
 export * from "./secret";
 export * from "./screenshot";
 export * from "./service/index";

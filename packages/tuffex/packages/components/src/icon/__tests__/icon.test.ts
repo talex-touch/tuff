@@ -266,4 +266,48 @@ describe('txIcon', () => {
     expect(style).toContain('SECONDMARK')
     expect(style).not.toContain('FIRSTMARK')
   })
+
+  it('renders validated color swatches and rejects invalid css color injection', () => {
+    const rounded = mount(TxIcon, {
+      props: { icon: { type: 'swatch', value: '#3b82f6', shape: 'circle' }, size: 24 },
+    })
+    const swatchEl = rounded.find('.tuff-icon__swatch')
+    expect(swatchEl.exists()).toBe(true)
+    expect(swatchEl.classes()).toContain('is-circle')
+    expect(swatchEl.attributes('style')).toContain('rgb(59, 130, 246)')
+
+    const split = mount(TxIcon, {
+      props: {
+        icon: { type: 'swatch', value: '#111827', secondary: '#f8fafc', shape: 'split' },
+      },
+    })
+    expect(split.find('.tuff-icon__swatch.is-split').attributes('style')).toContain('linear-gradient')
+
+    const injected = mount(TxIcon, {
+      props: { icon: { type: 'swatch', value: 'red; background:url(javascript:alert(1))' } },
+    })
+    expect(injected.find('.tuff-icon__swatch').exists()).toBe(false)
+    expect(injected.find('.tuff-icon__error').exists()).toBe(true)
+  })
+
+  it('renders sanitized inline svg via dataUri img and blocks xss svg markup', () => {
+    const safeSvg = '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="8" fill="#10b981"/></svg>'
+    const wrapper = mount(TxIcon, {
+      props: { icon: { type: 'svg', value: safeSvg }, alt: 'Status' },
+    })
+    const img = wrapper.find('img.tuff-icon__inline-svg')
+    expect(img.exists()).toBe(true)
+    expect(img.attributes('src')).toMatch(/^data:image\/svg\+xml;charset=utf-8,/)
+
+    const xss = mount(TxIcon, {
+      props: {
+        icon: {
+          type: 'svg',
+          value: '<svg viewBox="0 0 24 24"><script>alert(1)</script><path d="M0 0h1"/></svg>',
+        },
+      },
+    })
+    expect(xss.find('img.tuff-icon__inline-svg').exists()).toBe(false)
+    expect(xss.find('.tuff-icon__error').exists()).toBe(true)
+  })
 })

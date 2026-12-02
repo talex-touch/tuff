@@ -431,7 +431,7 @@ export interface TuffIcon {
   /**
    * Icon type.
    */
-  type: 'url' | 'file' | 'emoji' | 'svg' | 'component' | 'class' | 'builtin'
+  type: 'url' | 'file' | 'emoji' | 'svg' | 'swatch' | 'component' | 'class' | 'builtin'
 
   /**
    * Icon value (URL, path, emoji, etc.).
@@ -442,6 +442,16 @@ export interface TuffIcon {
    * Background color.
    */
   background?: string
+
+  /**
+   * Optional secondary color for split swatches.
+   */
+  secondary?: string
+
+  /**
+   * Optional visual swatch shape.
+   */
+  shape?: 'circle' | 'rounded' | 'split'
 }
 
 /**
