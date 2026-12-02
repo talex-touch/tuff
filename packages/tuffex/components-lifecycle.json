@@ -1,8 +1,22 @@
 {
   "$schema": "./components-lifecycle.schema.json",
-  "currentVersion": "0.9.11",
+  "currentVersion": "0.9.12",
   "totalComponents": 200,
   "versions": [
+    {
+      "version": "0.9.12",
+      "date": "2026-12-02",
+      "title": "Radio/Slider 液态玻璃动效调优、TagInput 内边距与 TouchSurface 默认不可选及 200/200 跨框架对齐 (Liquid Glass Motion Polish, TagInput/TouchSurface Fixes & 200/200 Parity)",
+      "newComponents": [],
+      "updatedComponents": [
+        "radio",
+        "segmented-slider",
+        "slider",
+        "tag-input",
+        "touch-surface"
+      ],
+      "summary": "升级 TxSlider / TxSegmentedSlider / TxRadioGroup 液态玻璃透镜与弹簧动效，对齐 TxTagInput 有标签态同心内边距，为 TxTouchSurface 新增默认关闭的 selectable 属性，并同步发布 tuffex-core / tuffex-react / tuffex-wc 0.3.0 实现 200/200 跨框架对齐。"
+    },
     {
       "version": "0.9.11",
       "date": "2026-12-01",

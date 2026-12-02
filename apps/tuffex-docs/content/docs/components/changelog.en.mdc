@@ -13,11 +13,23 @@ verified: false
 
 | Item | Value |
 |------|-------|
-| Source version | **0.9.11** |
-| Release version | **0.9.11** (latest npm release) |
+| Source version | **0.9.12** |
+| Release version | **0.9.12** (latest npm release) |
 | Component modules | **200**: Base 99 · Pro 64 · AI 37 |
 
 ## Release History
+
+### Version 0.9.12 (2026-12-02)
+
+Polish Liquid Glass motion across `TxRadioGroup`, `TxSlider`, and `TxSegmentedSlider`, refine `TxTagInput` concentric inset alignment and `TxTouchSurface` non-selectable defaults, and ship `@talex-touch/tuffex-core`, `tuffex-react`, and `tuffex-wc` `0.3.0` to reach 200/200 Vue / React / Web Components parity.
+
+- **New components**: none
+- **Main updated components**: radio, segmented-slider, slider, tag-input, touch-surface
+- **Key features & fixes**:
+  - **Liquid Glass slider & radio motion (`TxSlider` / `TxSegmentedSlider` / `TxRadioGroup`)**: default `TxSlider` `thumbVariant` to `glass` with a `TxGlassSurface engine="lens"` droplet bloom during interaction; add continuous spring drag/snap motion to `TxSegmentedSlider`; tune `TxRadioGroup` spring physics for `glass` / `blur` indicators.
+  - **TagInput inset alignment (`TxTagInput`)**: tighten populated state to a `4px` inset, `24px` tag height, and concentric `8px` radius matching `TxSelect` multi-tags.
+  - **TouchSurface selectable default (`TxTouchSurface`)**: add `selectable` (default `false`) across Vue, React, and Web Components to avoid accidental text selection while pressing or sweeping.
+  - **200/200 multi-framework parity**: release `@talex-touch/tuffex-core@0.3.0`, `@talex-touch/tuffex-react@0.3.0`, and `@talex-touch/tuffex-wc@0.3.0` covering all 200 component modules.
 
 ### Version 0.9.11 (2026-12-01)
 
