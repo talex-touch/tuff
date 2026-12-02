@@ -1,4 +1,4 @@
-import type { BasicsReadyComponentId, ProReactReadyComponentId } from './tuffex-framework-matrix'
+import type { AiReadyComponentId, BasicsReadyComponentId, ProReactReadyComponentId } from './tuffex-framework-matrix'
 import type {
   FrameworkShowcaseDefinition,
   ReactModuleLike,
@@ -6,11 +6,17 @@ import type {
   ShowcaseLocale,
   WcShowcasePart,
 } from './framework-showcases/types'
+import { AI_REACT_AGENT_SHOWCASES } from './framework-showcases/ai-react-agent'
+import { AI_REACT_UI_SHOWCASES } from './framework-showcases/ai-react-ui'
+import { AI_WC_SHOWCASES } from './framework-showcases/ai-wc'
 import { BASE_A_FRAMEWORK_SHOWCASES } from './framework-showcases/base-a'
 import { BASE_B_FRAMEWORK_SHOWCASES } from './framework-showcases/base-b'
 import { PRO_REACT_BORDERS_SHOWCASES } from './framework-showcases/pro-react-borders'
+import { PRO_REACT_DATA_SHOWCASES } from './framework-showcases/pro-react-data'
+import { PRO_REACT_FX_SHOWCASES } from './framework-showcases/pro-react-fx'
 import { PRO_REACT_LAYOUT_SHOWCASES } from './framework-showcases/pro-react-layout'
 import { PRO_REACT_MOTION_SHOWCASES } from './framework-showcases/pro-react-motion'
+import { PRO_REACT_MOTION_SUITE_SHOWCASES } from './framework-showcases/pro-react-motion-suite'
 import { PRO_REACT_TEXT_SHOWCASES } from './framework-showcases/pro-react-text'
 import { PRO_WC_SHOWCASES } from './framework-showcases/pro-wc'
 import {
@@ -1589,13 +1595,24 @@ export function MarkdownViewDemo() {
   },
 }
 
-/** React showcases of the Pro Suite modules with a native React port; their WC half is in `PRO_WC_SHOWCASES`. */
+/** React showcases of all 64 Pro Suite modules; their WC half is in `PRO_WC_SHOWCASES`. */
 export const PRO_REACT_SHOWCASES: Readonly<Record<ProReactReadyComponentId, ReactShowcasePart>> = {
   ...PRO_REACT_BORDERS_SHOWCASES,
   ...PRO_REACT_LAYOUT_SHOWCASES,
   ...PRO_REACT_MOTION_SHOWCASES,
   ...PRO_REACT_TEXT_SHOWCASES,
+  ...PRO_REACT_FX_SHOWCASES,
+  ...PRO_REACT_MOTION_SUITE_SHOWCASES,
+  ...PRO_REACT_DATA_SHOWCASES,
 }
+
+/** React showcases of all 36 AI Suite modules beyond `stream-text`; their WC half is in `AI_WC_SHOWCASES`. */
+export const AI_REACT_SHOWCASES: Readonly<Record<AiReadyComponentId, ReactShowcasePart>> = {
+  ...AI_REACT_UI_SHOWCASES,
+  ...AI_REACT_AGENT_SHOWCASES,
+}
+
+export { AI_WC_SHOWCASES, PRO_WC_SHOWCASES }
 
 /** The WC + React showcase of a Basics Suite module (or `stream-text`). */
 export function getFrameworkShowcase(slug: string | null | undefined): FrameworkShowcaseDefinition | null {
@@ -1605,18 +1622,21 @@ export function getFrameworkShowcase(slug: string | null | undefined): Framework
   return TUFFEX_FRAMEWORK_SHOWCASES[normalized] ?? null
 }
 
-/** The Web Components showcase of any WC-ready module. */
+/** The Web Components showcase of any WC-ready module (200/200). */
 export function getWcShowcase(slug: string | null | undefined): WcShowcasePart | null {
   if (!slug)
     return null
-  return getFrameworkShowcase(slug) ?? PRO_WC_SHOWCASES[slug.trim().toLowerCase()] ?? null
+  const id = slug.trim().toLowerCase()
+  return getFrameworkShowcase(id) ?? PRO_WC_SHOWCASES[id] ?? AI_WC_SHOWCASES[id] ?? null
 }
 
-/** The React showcase of any React-ready module. */
+/** The React showcase of any React-ready module (200/200). */
 export function getReactShowcase(slug: string | null | undefined): ReactShowcasePart | null {
   if (!slug)
     return null
-  return getFrameworkShowcase(slug)
-    ?? PRO_REACT_SHOWCASES[slug.trim().toLowerCase() as ProReactReadyComponentId]
+  const id = slug.trim().toLowerCase()
+  return getFrameworkShowcase(id)
+    ?? PRO_REACT_SHOWCASES[id as ProReactReadyComponentId]
+    ?? AI_REACT_SHOWCASES[id as AiReadyComponentId]
     ?? null
 }

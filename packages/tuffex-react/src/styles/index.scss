@@ -6,6 +6,12 @@
 @use '../../../tuffex/packages/components/style/mixins.scss' as *;
 @use '../../../tuffex/packages/components/src/button/src/style/index.scss' as button-style;
 @use '../../../tuffex/packages/components/src/switch/style/index.scss' as switch-style;
+@use './pro';
+@use './pro-fx';
+@use './pro-motion';
+@use './pro-data';
+@use './ai-ui';
+@use './ai-agent';
 
 // --- Shared icon helper ---
 .tx-os-icon {

@@ -1,5 +1,3 @@
-import '../../styles/pro-motion/index.scss'
-
 export { CARD_SPREAD_VARIANTS, TxCardSpread } from './card-spread'
 export type * from './card-spread'
 export { CAROUSEL_3D_VARIANTS, TxCarousel3D } from './carousel-3d'

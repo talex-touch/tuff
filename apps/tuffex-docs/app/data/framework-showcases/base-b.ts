@@ -1487,9 +1487,9 @@ export function SelectionActionsDemo() {
     { key: 'ready', title: locale === 'zh' ? '已适配' : 'Ready', sortable: true },
   ])}'
   data='${JSON.stringify([
-    { id: 'vue', pkg: '@talex-touch/tuffex', runtime: 'Vue 3.5', ready: '193 / 193' },
-    { id: 'react', pkg: '@talex-touch/tuffex-react', runtime: 'React 18/19', ready: '100 / 193' },
-    { id: 'wc', pkg: '@talex-touch/tuffex-wc', runtime: 'Custom Elements', ready: '100 / 193' },
+    { id: 'vue', pkg: '@talex-touch/tuffex', runtime: 'Vue 3.5', ready: '200 / 200' },
+    { id: 'react', pkg: '@talex-touch/tuffex-react', runtime: 'React 18/19', ready: '200 / 200' },
+    { id: 'wc', pkg: '@talex-touch/tuffex-wc', runtime: 'Custom Elements', ready: '200 / 200' },
   ])}'
 ></tx-data-table>`,
     reactCode: locale => `import { TxDataTable } from '@talex-touch/tuffex-react'
@@ -1507,9 +1507,9 @@ export function DataTableDemo() {
         { key: 'ready', title: '${locale === 'zh' ? '已适配' : 'Ready'}', sortable: true },
       ]}
       data={[
-        { id: 'vue', pkg: '@talex-touch/tuffex', runtime: 'Vue 3.5', ready: '193 / 193' },
-        { id: 'react', pkg: '@talex-touch/tuffex-react', runtime: 'React 18/19', ready: '100 / 193' },
-        { id: 'wc', pkg: '@talex-touch/tuffex-wc', runtime: 'Custom Elements', ready: '100 / 193' },
+        { id: 'vue', pkg: '@talex-touch/tuffex', runtime: 'Vue 3.5', ready: '200 / 200' },
+        { id: 'react', pkg: '@talex-touch/tuffex-react', runtime: 'React 18/19', ready: '200 / 200' },
+        { id: 'wc', pkg: '@talex-touch/tuffex-wc', runtime: 'Custom Elements', ready: '200 / 200' },
       ]}
     />
   )
@@ -1522,9 +1522,9 @@ export function DataTableDemo() {
         { key: 'ready', title: locale === 'zh' ? '已适配' : 'Ready', sortable: true },
       ]
       const data = [
-        { id: 'vue', pkg: '@talex-touch/tuffex', runtime: 'Vue 3.5', ready: '193 / 193' },
-        { id: 'react', pkg: '@talex-touch/tuffex-react', runtime: 'React 18/19', ready: '100 / 193' },
-        { id: 'wc', pkg: '@talex-touch/tuffex-wc', runtime: 'Custom Elements', ready: '100 / 193' },
+        { id: 'vue', pkg: '@talex-touch/tuffex', runtime: 'Vue 3.5', ready: '200 / 200' },
+        { id: 'react', pkg: '@talex-touch/tuffex-react', runtime: 'React 18/19', ready: '200 / 200' },
+        { id: 'wc', pkg: '@talex-touch/tuffex-wc', runtime: 'Custom Elements', ready: '200 / 200' },
       ]
       const readout = createStatusReadout(locale === 'zh' ? '已选行: 0' : 'Selected rows: 0')
       const table = createWcEl('tx-data-table', {
@@ -1548,9 +1548,9 @@ export function DataTableDemo() {
         { key: 'ready', title: locale === 'zh' ? '已适配' : 'Ready', sortable: true },
       ]
       const data = [
-        { id: 'vue', pkg: '@talex-touch/tuffex', runtime: 'Vue 3.5', ready: '193 / 193' },
-        { id: 'react', pkg: '@talex-touch/tuffex-react', runtime: 'React 18/19', ready: '100 / 193' },
-        { id: 'wc', pkg: '@talex-touch/tuffex-wc', runtime: 'Custom Elements', ready: '100 / 193' },
+        { id: 'vue', pkg: '@talex-touch/tuffex', runtime: 'Vue 3.5', ready: '200 / 200' },
+        { id: 'react', pkg: '@talex-touch/tuffex-react', runtime: 'React 18/19', ready: '200 / 200' },
+        { id: 'wc', pkg: '@talex-touch/tuffex-wc', runtime: 'Custom Elements', ready: '200 / 200' },
       ]
       function Demo() {
         const [keys, setKeys] = React.useState<Array<string | number>>([])

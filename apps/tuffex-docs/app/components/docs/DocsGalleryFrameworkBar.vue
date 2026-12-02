@@ -43,7 +43,7 @@ const installCommand = computed(() =>
   formatInstallCommand({ kind: 'add', dev: false, rest: activeMeta.value.packageName }, packageManager.value),
 )
 
-// Lazy-load the 193-module compat matrix only when switching away from default Vue,
+// Lazy-load the 200-module compat matrix only when switching away from default Vue,
 // keeping it out of the initial Vue suite page bundle.
 const frameworkMatrix = shallowRef<readonly FrameworkCompatEntry[] | null>(null)
 let unmounted = false

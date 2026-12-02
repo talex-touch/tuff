@@ -100,8 +100,8 @@ describe('reactivity hooks & manifest contract', () => {
     expect(disposed).toHaveBeenCalledTimes(1)
   })
 
-  it('exports all 117 ready component modules (99 Basics Suite + stream-text + 17 Pro Suite) and symbols', () => {
-    expect(REACT_COMPONENT_IDS).toHaveLength(117)
+  it('exports all 200 ready component modules (99 Basics Suite + 64 Pro Suite + 37 AI Suite) and symbols', () => {
+    expect(REACT_COMPONENT_IDS).toHaveLength(200)
     expect([...REACT_COMPONENT_IDS].sort()).toEqual([...READY_COMPONENT_IDS].sort())
 
     for (const id of LOCKED_32_IDS)
@@ -124,6 +124,18 @@ describe('reactivity hooks & manifest contract', () => {
       }
     }
 
-    expect(byTier.A + byTier.B + byTier.C + byTier.D).toBe(117)
+    expect(byTier.A + byTier.B + byTier.C + byTier.D).toBe(200)
+  })
+
+  it('delegates TxTextTransformer mode="morph" to TxTextMorph and supports mode="fade"', () => {
+    const morphTree = mount(<TuffexReact.TxTextTransformer text="Alpha" />)
+    const morphRoot = morphTree.container.querySelector('.tx-text-transformer')
+    expect(morphRoot?.classList.contains('is-morph')).toBe(true)
+    expect(morphRoot?.querySelector('.tx-text-morph')).not.toBeNull()
+
+    const fadeTree = mount(<TuffexReact.TxTextTransformer text="Beta" mode="fade" />)
+    const fadeRoot = fadeTree.container.querySelector('.tx-text-transformer')
+    expect(fadeRoot?.classList.contains('is-morph')).toBe(false)
+    expect(fadeRoot?.querySelector('.tx-text-transformer__layer--current')?.textContent).toBe('Beta')
   })
 })

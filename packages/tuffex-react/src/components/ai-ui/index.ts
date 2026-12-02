@@ -1,5 +1,3 @@
-import '../../styles/ai-ui/index.scss'
-
 export { TxApprovalCard } from './approval-card'
 export type {
   ApprovalAnswer,

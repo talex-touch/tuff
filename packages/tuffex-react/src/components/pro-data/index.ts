@@ -1,5 +1,3 @@
-import '../../styles/pro-data/index.scss'
-
 export { TxAllocationBar } from './allocation-bar'
 export type { AllocationSegment, TxAllocationBarProps } from './allocation-bar'
 

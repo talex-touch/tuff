@@ -1,5 +1,3 @@
-import '../../styles/ai-agent/index.scss'
-
 // 1. agent-screen
 export { TxAgentScreen } from './agent-screen'
 export type {

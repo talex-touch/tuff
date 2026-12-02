@@ -1,5 +1,3 @@
-import '../../styles/pro-fx/index.scss'
-
 export { TxBaseAnchor } from './base-anchor'
 export type {
   TxBaseAnchorAnimationOptions,
