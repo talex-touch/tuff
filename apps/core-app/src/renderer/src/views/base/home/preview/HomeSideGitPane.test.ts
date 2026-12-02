@@ -21,7 +21,10 @@ const gitMocks = vi.hoisted(() => ({
   removeRemote: vi.fn(),
   fetch: vi.fn(),
   pull: vi.fn(),
-  push: vi.fn()
+  push: vi.fn(),
+  captureTurnSnapshot: vi.fn(),
+  diffTurnSnapshot: vi.fn(),
+  revertTurnFile: vi.fn()
 }))
 
 const toastMocks = vi.hoisted(() => ({
@@ -286,6 +289,68 @@ describe('HomeSideGitPane', () => {
     gitMocks.fetch.mockResolvedValue({ ok: true, status: sampleStatus() })
     gitMocks.pull.mockResolvedValue({ ok: true, status: sampleStatus({ behind: 0 }) })
     gitMocks.push.mockResolvedValue({ ok: true, status: sampleStatus({ ahead: 0 }) })
+    gitMocks.captureTurnSnapshot.mockResolvedValue({
+      ok: true,
+      snapshot: {
+        id: 'turn-snap-1',
+        repoRoot: '/repo',
+        branch: 'task/feat/git',
+        headOid: 'abc1234',
+        capturedAt: 1700000000000,
+        files: [
+          {
+            path: 'src/staged.ts',
+            tracked: true,
+            exists: true,
+            status: 'modified',
+            staged: true,
+            unstaged: false,
+            untracked: false,
+            contentHash: 'hash-staged',
+            hasBaselineContent: true
+          }
+        ]
+      }
+    })
+    gitMocks.diffTurnSnapshot.mockResolvedValue({
+      ok: true,
+      hasBaseline: true,
+      snapshotId: 'turn-snap-1',
+      capturedAt: 1700000000000,
+      files: [
+        {
+          path: 'src/staged.ts',
+          status: 'modified',
+          staged: true,
+          unstaged: false,
+          untracked: false,
+          conflicted: false,
+          changedInTurn: false,
+          introducedUntracked: false,
+          hasBaselineContent: true,
+          revertStrategy: 'restore-baseline'
+        },
+        {
+          path: 'src/dirty.ts',
+          status: 'modified',
+          staged: false,
+          unstaged: true,
+          untracked: false,
+          conflicted: false,
+          changedInTurn: true,
+          introducedUntracked: false,
+          hasBaselineContent: false,
+          revertStrategy: 'git-checkout'
+        }
+      ],
+      status: sampleStatus()
+    })
+    gitMocks.revertTurnFile.mockResolvedValue({
+      ok: true,
+      path: 'src/dirty.ts',
+      mode: 'git-checkout',
+      status: sampleStatus({ files: [sampleStatus().files[0]!], unstagedCount: 0 })
+    })
   })
 
   it('loads status, renders unified diff on file click, and commits staged changes with toast feedback', async () => {
@@ -783,5 +848,205 @@ describe('HomeSideGitPane', () => {
     expect(
       (wrapper.find('[data-testid="git-edit-branch-upstream"]').element as HTMLSelectElement).value
     ).toBe('origin/main')
+  })
+
+  it('supports Shift-click line-range commenting on additions and deletions, Escape cancel, edit/delete, and sends batched comments to AI', async () => {
+    gitMocks.diff.mockResolvedValue({
+      path: 'src/dirty.ts',
+      staged: false,
+      diff: [
+        'diff --git a/src/dirty.ts b/src/dirty.ts',
+        '--- a/src/dirty.ts',
+        '+++ b/src/dirty.ts',
+        '@@ -10,3 +10,4 @@',
+        ' const header = true',
+        '-const legacy = 1',
+        '-const removed = 2',
+        '+const modern = 10',
+        '+const extra = 20',
+        '+const finalVal = modern + extra'
+      ].join('\n'),
+      additions: 3,
+      deletions: 2,
+      binary: false,
+      truncated: false,
+      empty: false
+    })
+
+    const wrapper = mount(HomeSideGitPane, {
+      props: { cwd: '/repo', conversationId: 'c-1', active: true }
+    })
+    await flushPromises()
+
+    await wrapper.findAll('.HomeSideGit-FileMain')[1]!.trigger('click')
+    await flushPromises()
+
+    // Click new line 11 -> opens inline composer, Escape cancels draft.
+    await wrapper.find('[data-testid="git-diff-new-11"]').trigger('click')
+    expect(wrapper.find('[data-testid="turn-review-composer"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="turn-review-composer-input"]').trigger('keydown', {
+      key: 'Escape'
+    })
+    expect(wrapper.find('[data-testid="turn-review-composer"]').exists()).toBe(false)
+
+    // Click new line 11, then Shift+Click new line 13 -> selects L11-L13 and submits comment.
+    await wrapper.find('[data-testid="git-diff-new-11"]').trigger('click')
+    await wrapper.find('[data-testid="git-diff-new-13"]').trigger('click', { shiftKey: true })
+    expect(wrapper.find('[data-testid="turn-review-composer"]').text()).toContain(
+      'src/dirty.ts:L11-L13'
+    )
+    await wrapper
+      .find('[data-testid="turn-review-composer-input"]')
+      .setValue('Extract sum calculation into helper')
+    await wrapper.find('[data-testid="turn-review-composer-submit"]').trigger('click')
+
+    // Click old line 11, Shift+Click old line 12 -> comments on deleted lines.
+    await wrapper.find('[data-testid="git-diff-old-11"]').trigger('click')
+    await wrapper.find('[data-testid="git-diff-old-12"]').trigger('click', { shiftKey: true })
+    expect(wrapper.find('[data-testid="turn-review-composer"]').text()).toContain(
+      'src/dirty.ts:L11-L12 (old)'
+    )
+    await wrapper
+      .find('[data-testid="turn-review-composer-input"]')
+      .setValue('Check callers before removing legacy constants')
+    await wrapper.find('[data-testid="turn-review-composer-input"]').trigger('keydown', {
+      key: 'Enter',
+      ctrlKey: true
+    })
+
+    // Badge shows 2 pending comments; edit first comment in tray.
+    expect(wrapper.find('[data-testid="turn-review-pending-count"]').text()).toBe('2')
+    expect(wrapper.find('[data-testid="git-file-comment-count"]').text()).toBe('2')
+
+    await wrapper.findAll('[data-testid="turn-review-comment-edit"]')[0]!.trigger('click')
+    await wrapper
+      .find('[data-testid="turn-review-comment-edit-input"]')
+      .setValue('Extract sum helper with unit tests')
+    await wrapper.find('[data-testid="turn-review-comment-edit-save"]').trigger('click')
+
+    // Send batched comments to AI -> emits `send-review-comments` with exact anchors & snippets.
+    await wrapper.find('[data-testid="turn-review-send-all"]').trigger('click')
+    await flushPromises()
+
+    const emitted = wrapper.emitted('send-review-comments')
+    expect(emitted).toHaveLength(1)
+    const payload = emitted![0]![0] as {
+      prompt: string
+      comments: Array<{ filePath: string; side: string; startLine: number; endLine: number }>
+      filePath: string
+      displayPath: string
+    }
+    expect(payload.filePath).toBe('/repo/src/dirty.ts')
+    expect(payload.displayPath).toBe('src/dirty.ts')
+    expect(payload.comments).toHaveLength(2)
+    expect(payload.prompt).toContain('`src/dirty.ts:L11-L13`')
+    expect(payload.prompt).toContain('+const modern = 10')
+    expect(payload.prompt).toContain('Extract sum helper with unit tests')
+    expect(payload.prompt).toContain('`src/dirty.ts:L11-L12` (removed / old)')
+    expect(payload.prompt).toContain('-const legacy = 1')
+
+    // Tray clears after send acceptance.
+    expect(wrapper.find('[data-testid="turn-review-comments-tray"]').exists()).toBe(false)
+  })
+
+  it('captures turn baseline, filters to turn-changed files, and performs confirmed per-file revert via revertTurnFile', async () => {
+    const wrapper = mount(HomeSideGitPane, {
+      props: { cwd: '/repo', conversationId: 'c-1', active: true }
+    })
+    await flushPromises()
+
+    // Capture baseline snapshot.
+    await wrapper.find('[data-testid="git-turn-capture-baseline"]').trigger('click')
+    await flushPromises()
+    expect(gitMocks.captureTurnSnapshot).toHaveBeenCalledWith({
+      cwd: '/repo',
+      conversationId: 'c-1'
+    })
+    expect(gitMocks.diffTurnSnapshot).toHaveBeenCalledWith({
+      cwd: '/repo',
+      conversationId: 'c-1',
+      snapshotId: 'turn-snap-1'
+    })
+    expect(wrapper.find('[data-testid="git-turn-review-bar"]').text()).toContain('1 changed')
+
+    // Toggle "Turn only" -> hides pre-existing unchanged `src/staged.ts`, keeping `src/dirty.ts`.
+    await wrapper.find('[data-testid="git-turn-filter-toggle"]').trigger('click')
+    const visibleFiles = wrapper.findAll('.HomeSideGit-FileMain')
+    expect(visibleFiles).toHaveLength(1)
+    expect(visibleFiles[0]!.attributes('title')).toBe('src/dirty.ts')
+
+    // Open diff, add a comment, then trigger per-file Revert from diff header -> requires confirmation.
+    await visibleFiles[0]!.trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="git-diff-new-1"]').trigger('click')
+    await wrapper.find('[data-testid="turn-review-composer-input"]').setValue('Temp note')
+    await wrapper.find('[data-testid="turn-review-composer-submit"]').trigger('click')
+    expect(wrapper.find('[data-testid="turn-review-pending-count"]').text()).toBe('1')
+
+    await wrapper.find('[data-testid="git-diff-revert-btn"]').trigger('click')
+    expect(gitMocks.revertTurnFile).not.toHaveBeenCalled()
+    expect(wrapper.find('.HomeSideGit-ConfirmBar.is-danger').exists()).toBe(true)
+
+    await wrapper.find('.HomeSideGit-ConfirmBtn.is-danger').trigger('click')
+    await flushPromises()
+    expect(gitMocks.revertTurnFile).toHaveBeenCalledWith({
+      cwd: '/repo',
+      conversationId: 'c-1',
+      path: 'src/dirty.ts',
+      snapshotId: 'turn-snap-1',
+      confirmDeleteUntracked: false,
+      restoreStaged: false
+    })
+    // Stale comments for the reverted file are cleaned up.
+    expect(wrapper.find('[data-testid="turn-review-comments-tray"]').exists()).toBe(false)
+  })
+
+  it('shows removal confirmation and passes confirmDeleteUntracked: true when reverting a newly added staged file', async () => {
+    gitMocks.status.mockResolvedValue(
+      sampleStatus({
+        files: [
+          {
+            path: 'src/brand-new.ts',
+            indexStatus: 'A',
+            worktreeStatus: '.',
+            staged: true,
+            unstaged: false,
+            untracked: false,
+            conflicted: false,
+            status: 'added'
+          }
+        ],
+        stagedCount: 1,
+        unstagedCount: 0
+      })
+    )
+    gitMocks.revertTurnFile.mockResolvedValue({
+      ok: true,
+      path: 'src/brand-new.ts',
+      mode: 'removed-untracked',
+      status: sampleStatus({ files: [], stagedCount: 0, unstagedCount: 0 })
+    })
+
+    const wrapper = mount(HomeSideGitPane, {
+      props: { cwd: '/repo', conversationId: 'c-1', active: true }
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-testid="git-revert-file-src/brand-new.ts"]').trigger('click')
+    expect(gitMocks.revertTurnFile).not.toHaveBeenCalled()
+    expect(wrapper.find('.HomeSideGit-ConfirmBar.is-danger').text()).toContain(
+      'home.git.confirmDiscardUntracked'
+    )
+    expect(wrapper.find('.HomeSideGit-ConfirmBtn.is-danger').text()).toBe('Delete file')
+
+    await wrapper.find('.HomeSideGit-ConfirmBtn.is-danger').trigger('click')
+    await flushPromises()
+    expect(gitMocks.revertTurnFile).toHaveBeenCalledWith({
+      cwd: '/repo',
+      conversationId: 'c-1',
+      path: 'src/brand-new.ts',
+      confirmDeleteUntracked: true,
+      restoreStaged: true
+    })
   })
 })

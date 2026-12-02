@@ -4,11 +4,35 @@ import type {
   FileReviewRecord
 } from '@talex-touch/utils/transport/sdk/domains/conversation-review'
 import type { ReviewRollbackOutcome } from '~/modules/conversation/useConversationReview'
+import type {
+  DiffCommentSide,
+  DiffLineRangeSelection,
+  DiffLineSelectionAnchor,
+  ParsedDiffLine,
+  SendTurnReviewCommentsPayload,
+  TurnReviewComment
+} from './git-turn-review'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxSkeleton } from '@talex-touch/tuffex/skeleton'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import {
+  countTurnReviewCommentsForFile,
+  createTurnReviewComment,
+  findCommentsAnchoredAtDiffLine,
+  formatLineRangeAnchor,
+  formatTurnReviewCommentsForAgent,
+  hasCommentCoveringDiffLine,
+  isDiffLineInSelection,
+  parseFileReviewDiffHunks,
+  removeTurnReviewComment,
+  removeTurnReviewCommentsForFile,
+  selectDiffLineRange,
+  updateTurnReviewComment
+} from './git-turn-review'
 import HomePreviewEmpty from './HomePreviewEmpty.vue'
+import TurnReviewCommentComposer from './TurnReviewCommentComposer.vue'
+import TurnReviewCommentsTray from './TurnReviewCommentsTray.vue'
 
 /**
  * What the host's file tools changed in this conversation, and the way back (A13, A14).
@@ -35,6 +59,7 @@ const emit = defineEmits<{
   (event: 'close'): void
   (event: 'rollback', reviewId: string): void
   (event: 'reload'): void
+  (event: 'send-review-comments', payload: SendTurnReviewCommentsPayload): void
 }>()
 
 const { t, locale } = useI18n()
@@ -49,9 +74,147 @@ const confirming = ref<string | null>(null)
 /** The record whose diff was last asked for, so its row alone shows the read in progress. */
 const openingId = ref<string | null>(null)
 
+const activeSelection = ref<DiffLineRangeSelection | null>(null)
+const selectionAnchor = ref<DiffLineSelectionAnchor | null>(null)
+const pendingComments = ref<TurnReviewComment[]>([])
+const sendingComments = ref(false)
+
+const parsedDiffByPath = computed(() => {
+  const map = new Map<string, ParsedDiffLine[]>()
+  for (const entry of props.detail?.paths ?? []) {
+    if (entry.diff && !entry.diff.binary && !entry.diff.tooLarge) {
+      map.set(entry.path, parseFileReviewDiffHunks(entry.diff.hunks))
+    }
+  }
+  return map
+})
+
+function parsedLinesForPath(filePath: string): ParsedDiffLine[] {
+  return parsedDiffByPath.value.get(filePath) ?? []
+}
+
+function clearSelection(): void {
+  activeSelection.value = null
+  selectionAnchor.value = null
+}
+
+function onDiffGutterClick(
+  filePath: string,
+  line: ParsedDiffLine,
+  side: DiffCommentSide,
+  event: MouseEvent
+): void {
+  const lines = parsedLinesForPath(filePath)
+  const next = selectDiffLineRange({
+    lines,
+    filePath,
+    lineIndex: line.index,
+    side,
+    shiftKey: event.shiftKey,
+    anchor: selectionAnchor.value
+  })
+  activeSelection.value = next.selection
+  selectionAnchor.value = next.anchor
+}
+
+function submitComment(body: string): void {
+  if (!activeSelection.value) return
+  const created = createTurnReviewComment(activeSelection.value, body)
+  if (!created) return
+  pendingComments.value = [...pendingComments.value, created]
+  clearSelection()
+}
+
+function editComment(id: string, body: string): void {
+  pendingComments.value = updateTurnReviewComment(pendingComments.value, id, body)
+}
+
+function deleteComment(id: string): void {
+  pendingComments.value = removeTurnReviewComment(pendingComments.value, id)
+}
+
+function clearAllComments(): void {
+  pendingComments.value = []
+}
+
+function selectCommentAnchor(comment: TurnReviewComment): void {
+  const owner = props.records.find((record) =>
+    record.paths.some((item) => item.path === comment.filePath)
+  )
+  if (owner && props.detail?.id !== owner.id) {
+    openingId.value = owner.id
+    emit('open', owner.id)
+  }
+}
+
+async function sendAllComments(): Promise<void> {
+  if (sendingComments.value || pendingComments.value.length === 0) return
+  const snapshot = pendingComments.value.map((item) => ({ ...item }))
+  const prompt = formatTurnReviewCommentsForAgent(snapshot)
+  if (!prompt) return
+
+  sendingComments.value = true
+  const primaryPath = snapshot[0]!.filePath
+  let settled: Promise<boolean> | null = null
+  try {
+    emit('send-review-comments', {
+      prompt,
+      comments: snapshot,
+      filePath: primaryPath,
+      displayPath: primaryPath,
+      settle: (result) => {
+        settled = Promise.resolve(result)
+      }
+    })
+    const accepted = settled ? await settled : true
+    if (accepted) {
+      pendingComments.value = []
+      clearSelection()
+    }
+  } finally {
+    sendingComments.value = false
+  }
+}
+
+function onReviewKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape') return
+  if (activeSelection.value) {
+    event.preventDefault()
+    clearSelection()
+    return
+  }
+  if (confirming.value) {
+    event.preventDefault()
+    confirming.value = null
+  }
+}
+
+watch(
+  () => props.detail?.id,
+  () => {
+    clearSelection()
+  }
+)
+
+watch(
+  () => props.lastRollback,
+  (outcome) => {
+    if (!outcome?.ok || outcome.restoredPaths.length === 0) return
+    let next = pendingComments.value
+    for (const restoredPath of outcome.restoredPaths) {
+      next = removeTurnReviewCommentsForFile(next, restoredPath)
+      if (activeSelection.value?.filePath === restoredPath) {
+        clearSelection()
+      }
+    }
+    pendingComments.value = next
+  }
+)
+
 function toggle(record: FileReviewRecord): void {
   if (props.detail?.id === record.id) {
     openingId.value = null
+    clearSelection()
     emit('close')
     return
   }
@@ -121,8 +284,19 @@ function outcomeText(outcome: ReviewRollbackOutcome): string {
 </script>
 
 <template>
-  <div class="HomePreviewReview" :aria-busy="loading || undefined">
+  <div class="HomePreviewReview" :aria-busy="loading || undefined" @keydown="onReviewKeydown">
     <p class="HomePreviewReview-Boundary">{{ t('home.workspace.review.boundary') }}</p>
+
+    <TurnReviewCommentsTray
+      :comments="pendingComments"
+      :sending="sendingComments"
+      :active-file-path="activeSelection?.filePath ?? ''"
+      @edit="editComment"
+      @delete="deleteComment"
+      @clear="clearAllComments"
+      @send="sendAllComments"
+      @select-comment="selectCommentAnchor"
+    />
 
     <div v-if="loading && records.length === 0" class="HomePreviewReview-List" aria-hidden="true">
       <div v-for="row in 3" :key="row" class="HomePreviewReview-SkeletonRow">
@@ -180,7 +354,16 @@ function outcomeText(outcome: ReviewRollbackOutcome): string {
 
         <div v-if="detail?.id === record.id" class="HomePreviewReview-Detail">
           <div v-for="entry in detail.paths" :key="entry.path" class="HomePreviewReview-Path">
-            <p class="HomePreviewReview-PathName" :title="entry.path">{{ entry.path }}</p>
+            <div class="HomePreviewReview-PathHeader">
+              <p class="HomePreviewReview-PathName" :title="entry.path">{{ entry.path }}</p>
+              <span
+                v-if="countTurnReviewCommentsForFile(pendingComments, entry.path) > 0"
+                class="HomePreviewReview-CommentBadge"
+                data-testid="review-path-comment-count"
+              >
+                {{ countTurnReviewCommentsForFile(pendingComments, entry.path) }}
+              </span>
+            </div>
             <dl class="HomePreviewReview-Sides">
               <div>
                 <dt>{{ t('home.workspace.review.before') }}</dt>
@@ -229,21 +412,116 @@ function outcomeText(outcome: ReviewRollbackOutcome): string {
                   role="group"
                   :aria-label="t('home.workspace.review.diff', { path: entry.path })"
                 >
-                  <template v-for="(hunk, hunkIndex) in entry.diff.hunks" :key="hunkIndex">
-                    <div class="HomePreviewReview-Hunk">{{ hunk.header }}</div>
+                  <template v-for="line in parsedLinesForPath(entry.path)" :key="line.index">
+                    <div v-if="line.type === 'hunk-header'" class="HomePreviewReview-Hunk">
+                      {{ line.text }}
+                    </div>
                     <div
-                      v-for="(line, lineIndex) in hunk.lines"
-                      :key="lineIndex"
+                      v-else
                       class="HomePreviewReview-Line"
-                      :class="`is-${line.type}`"
+                      :class="[
+                        `is-${line.type}`,
+                        {
+                          'is-range-selected': isDiffLineInSelection(
+                            line,
+                            entry.path,
+                            activeSelection
+                          ),
+                          'has-comment': hasCommentCoveringDiffLine(
+                            pendingComments,
+                            entry.path,
+                            line
+                          )
+                        }
+                      ]"
                     >
+                      <span class="HomePreviewReview-Gutter">
+                        <button
+                          v-if="line.oldLine !== null"
+                          type="button"
+                          class="HomePreviewReview-LineBtn is-old"
+                          :class="{
+                            'is-selected':
+                              activeSelection?.side === 'old' &&
+                              isDiffLineInSelection(line, entry.path, activeSelection)
+                          }"
+                          :aria-pressed="
+                            activeSelection?.side === 'old' &&
+                            isDiffLineInSelection(line, entry.path, activeSelection)
+                          "
+                          :aria-label="`Comment on old line ${line.oldLine}`"
+                          :data-testid="`review-diff-old-${line.oldLine}`"
+                          @click="onDiffGutterClick(entry.path, line, 'old', $event)"
+                        >
+                          {{ line.oldLine }}
+                        </button>
+                        <span v-else class="HomePreviewReview-LineBlank" aria-hidden="true" />
+                        <button
+                          v-if="line.newLine !== null"
+                          type="button"
+                          class="HomePreviewReview-LineBtn is-new"
+                          :class="{
+                            'is-selected':
+                              activeSelection?.side === 'new' &&
+                              isDiffLineInSelection(line, entry.path, activeSelection)
+                          }"
+                          :aria-pressed="
+                            activeSelection?.side === 'new' &&
+                            isDiffLineInSelection(line, entry.path, activeSelection)
+                          "
+                          :aria-label="`Comment on line ${line.newLine}`"
+                          :data-testid="`review-diff-new-${line.newLine}`"
+                          @click="onDiffGutterClick(entry.path, line, 'new', $event)"
+                        >
+                          {{ line.newLine }}
+                        </button>
+                        <span v-else class="HomePreviewReview-LineBlank" aria-hidden="true" />
+                      </span>
                       <span class="HomePreviewReview-Sign" aria-hidden="true">{{
                         line.type === 'add' ? '+' : line.type === 'del' ? '−' : ' '
                       }}</span>
                       <span class="sr-only">{{
                         t(`home.workspace.review.line.${line.type}`)
                       }}</span>
-                      <span>{{ line.text }}</span>
+                      <span>{{ line.content }}</span>
+                    </div>
+
+                    <TurnReviewCommentComposer
+                      v-if="
+                        activeSelection &&
+                        activeSelection.filePath === entry.path &&
+                        activeSelection.endLineIndex === line.index
+                      "
+                      :selection="activeSelection"
+                      @submit="submitComment"
+                      @cancel="clearSelection"
+                    />
+
+                    <div
+                      v-for="comment in findCommentsAnchoredAtDiffLine(
+                        pendingComments,
+                        entry.path,
+                        line
+                      )"
+                      :key="comment.id"
+                      class="HomePreviewReview-InlineComment"
+                      data-testid="review-diff-inline-comment"
+                    >
+                      <div class="HomePreviewReview-InlineCommentHead">
+                        <code>{{
+                          formatLineRangeAnchor(comment, { includeSideSuffix: true })
+                        }}</code>
+                        <button
+                          type="button"
+                          class="HomePreviewReview-DeleteCommentBtn"
+                          aria-label="Delete comment"
+                          title="Delete comment"
+                          @click="deleteComment(comment.id)"
+                        >
+                          <span class="i-ri-delete-bin-6-line" aria-hidden="true" />
+                        </button>
+                      </div>
+                      <p class="HomePreviewReview-InlineCommentBody">{{ comment.body }}</p>
                     </div>
                   </template>
                 </div>
@@ -402,6 +680,14 @@ function outcomeText(outcome: ReviewRollbackOutcome): string {
   gap: 4px;
 }
 
+.HomePreviewReview-PathHeader {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+
 .HomePreviewReview-PathName {
   margin: 0;
   overflow: hidden;
@@ -410,6 +696,22 @@ function outcomeText(outcome: ReviewRollbackOutcome): string {
   font-size: var(--shell-fs-caption);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.HomePreviewReview-CommentBadge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--shell-radius-full);
+  background: var(--shell-primary-soft);
+  color: var(--shell-primary);
+  font-size: var(--shell-fs-caption);
+  font-weight: var(--shell-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
 }
 
 .HomePreviewReview-Sides {
@@ -472,7 +774,9 @@ function outcomeText(outcome: ReviewRollbackOutcome): string {
 .HomePreviewReview-Line {
   display: flex;
   gap: 6px;
-  padding: 0 8px;
+  align-items: stretch;
+  min-width: max-content;
+  padding: 0 8px 0 0;
   white-space: pre;
 
   &.is-add {
@@ -482,6 +786,118 @@ function outcomeText(outcome: ReviewRollbackOutcome): string {
   &.is-del {
     background: var(--shell-danger-soft);
   }
+
+  &.is-range-selected {
+    box-shadow: inset 2px 0 0 var(--shell-primary);
+    background: var(--shell-primary-soft);
+  }
+
+  &.has-comment:not(.is-range-selected) {
+    box-shadow: inset 2px 0 0 var(--shell-warning);
+  }
+}
+
+.HomePreviewReview-Gutter {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+  border-right: 1px solid var(--shell-border);
+  background: var(--shell-surface);
+  user-select: none;
+}
+
+.HomePreviewReview-LineBtn,
+.HomePreviewReview-LineBlank {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 30px;
+  padding: 0 4px;
+  font-family: var(--shell-font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.HomePreviewReview-LineBtn {
+  border: none;
+  background: transparent;
+  color: var(--shell-text-muted);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--shell-primary-soft);
+    color: var(--shell-primary);
+  }
+
+  &.is-selected {
+    background: var(--shell-primary);
+    color: var(--shell-on-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+    outline-offset: -2px;
+  }
+}
+
+.HomePreviewReview-InlineComment {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 4px 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--shell-warning-border);
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-surface);
+  font-family: var(--shell-font-sans);
+  white-space: normal;
+}
+
+.HomePreviewReview-InlineCommentHead {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+
+  code {
+    color: var(--shell-primary);
+    font-family: var(--shell-font-mono);
+    font-size: var(--shell-fs-caption);
+  }
+}
+
+.HomePreviewReview-DeleteCommentBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--shell-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--shell-surface-2);
+    color: var(--shell-danger);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+  }
+}
+
+.HomePreviewReview-InlineCommentBody {
+  margin: 0;
+  color: var(--shell-text-primary);
+  font-size: var(--shell-fs-sm);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .HomePreviewReview-Sign {
