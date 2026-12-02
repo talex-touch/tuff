@@ -31,6 +31,12 @@ import { normalizeCoreBoxIcon } from '~/components/render/icon-color-mode'
 import { useRendererPlatform } from '~/modules/platform/renderer-platform'
 import TuffItemAddon from '~/components/render/addon/TuffItemAddon.vue'
 import BoxGrid from '~/components/render/BoxGrid.vue'
+import type { TuffContainerLayout } from '@talex-touch/utils'
+import type { TuffItemSection } from '@talex-touch/utils/core-box'
+import type { CoreBoxPluginUiStatePayload } from '~/modules/plugin/plugin-declarative-ui-events'
+import { coreBoxPluginUiStateEvent } from '~/modules/plugin/plugin-declarative-ui-events'
+import PluginEmptyState from '~/components/render/PluginEmptyState.vue'
+import PluginFormView from '~/components/render/PluginFormView.vue'
 import CoreBoxActionFeedback from '~/components/render/CoreBoxActionFeedback.vue'
 import CoreBoxFooter from '~/components/render/CoreBoxFooter.vue'
 import CoreBoxRender from '~/components/render/CoreBoxRender.vue'
@@ -96,8 +102,10 @@ const clipboardOptions = reactive<IClipboardOptions>({
   lastClearedTimestamp: null,
   activeClipboardSource: null
 })
-const addonType = ref<'preview' | 'plugin' | undefined>(undefined)
+const addonType = ref<'preview' | 'plugin' | 'detail' | undefined>(undefined)
+const pluginUiState = shallowRef<CoreBoxPluginUiStatePayload | null>(null)
 const hasPreview = computed(() => Boolean(addonType.value))
+const hasDeclarativeOverlay = ref(false)
 
 const {
   searchVal,
@@ -116,7 +124,7 @@ const {
   deactivateProvider,
   deactivateAllProviders
   // cancelSearch
-} = useSearch(boxOptions, clipboardOptions, { hasPreview })
+} = useSearch(boxOptions, clipboardOptions, { hasPreview, hasDeclarativeOverlay })
 
 // The searching cue waits for the current query's first rows. Once they are up, the deferred layer
 // (the files) still gathering gets the quieter settling status instead (useSearch).
@@ -696,6 +704,7 @@ const unregCopyPreview = transport.on(CoreBoxEvents.preview.copy, copyPreviewHan
 // Handle UI mode exit event from main process (ESC pressed in plugin UI view)
 const handleUIModeExited = (payload?: { resetInput?: boolean }) => {
   logDebug('[CoreBox] UI mode exited from main process, deactivating providers')
+  pluginUiState.value = null
   deactivateAllProviders().catch((error) => {
     logDebug('[CoreBox] Failed to deactivate providers on UI mode exit:', error)
   })
@@ -745,6 +754,38 @@ const { fill: metaPanelFill, blur: metaPanelBlur } = useMetaPanelState()
 // Channel: focus input
 const unregFocusInput = transport.on(CoreBoxEvents.input.focus, () => focusCoreBoxInput())
 
+const unregPluginUiState = transport.on(
+  coreBoxPluginUiStateEvent,
+  (payload: CoreBoxPluginUiStatePayload | null | undefined) => {
+    if (!payload || (!payload.layout && !payload.form && !payload.emptyState)) {
+      pluginUiState.value = null
+      if (boxOptions.layout?.declarative) {
+        boxOptions.layout = undefined
+      }
+      return
+    }
+
+    pluginUiState.value = payload
+    if (payload.layout) {
+      boxOptions.layout = {
+        mode: payload.layout.mode,
+        ...(payload.layout.mode === 'grid'
+          ? {
+              grid: {
+                columns: payload.layout.columns ?? 4,
+                gap: 10,
+                itemSize: 'medium'
+              }
+            }
+          : {}),
+        declarative: payload.layout
+      }
+    } else if (payload.layout === null && boxOptions.layout?.declarative) {
+      boxOptions.layout = undefined
+    }
+  }
+)
+
 onMounted(() => {
   resetAutoPasteState()
   window.addEventListener('corebox:shown', focusCoreBoxInput)
@@ -757,6 +798,7 @@ onBeforeUnmount(() => {
   cleanupVisibility()
   unregUIModeExited()
   unregFocusInput()
+  unregPluginUiState()
   unregCopyPreview()
   window.removeEventListener('corebox:shown', focusCoreBoxInput)
   window.removeEventListener('focus', handleCoreBoxWindowFocus)
@@ -828,6 +870,121 @@ function closeAddon(): void {
   addonItem.value = undefined
 }
 
+const activePluginMeta = computed(() => {
+  const activation = activeActivations.value?.find((entry) => entry?.id === 'plugin-features')
+  const meta = activation?.meta as { pluginName?: string; featureId?: string } | undefined
+  return {
+    pluginName: pluginUiState.value?.pluginName ?? meta?.pluginName ?? null,
+    featureId: pluginUiState.value?.featureId ?? meta?.featureId ?? null
+  }
+})
+
+const activePluginForm = computed(() => pluginUiState.value?.form ?? null)
+
+const activePluginEmptyState = computed(() => {
+  if (activePluginForm.value) return null
+  const spec = pluginUiState.value?.emptyState ?? null
+  if (!spec) return null
+  if (spec.kind === 'setup' || spec.kind === 'permission') return spec
+  return res.value.length === 0 ? spec : null
+})
+
+const showDeclarativeOverlayView = computed(
+  () => Boolean(activePluginForm.value) || Boolean(activePluginEmptyState.value)
+)
+
+const effectiveLayout = computed<TuffContainerLayout | undefined>(() => {
+  const declarative = pluginUiState.value?.layout
+  if (declarative) {
+    return {
+      ...(boxOptions.layout ?? {}),
+      mode: declarative.mode,
+      ...(declarative.mode === 'grid'
+        ? {
+            grid: {
+              columns: declarative.columns ?? boxOptions.layout?.grid?.columns ?? 4,
+              gap: boxOptions.layout?.grid?.gap ?? 10,
+              itemSize: boxOptions.layout?.grid?.itemSize ?? 'medium'
+            }
+          }
+        : {}),
+      declarative
+    }
+  }
+  return boxOptions.layout
+})
+
+const activePluginFeatureKey = computed(() => {
+  const activation = activeActivations.value?.find((entry) => entry?.id === 'plugin-features')
+  if (!activation) return ''
+  const meta = activation.meta as { pluginName?: string; featureId?: string } | undefined
+  return `${meta?.pluginName ?? ''}:${meta?.featureId ?? ''}`
+})
+
+watch(activePluginFeatureKey, (nextKey, prevKey) => {
+  if (prevKey && nextKey !== prevKey) {
+    pluginUiState.value = null
+    if (boxOptions.layout?.declarative) {
+      boxOptions.layout = undefined
+    }
+  }
+})
+
+function getListSectionHeader(items: readonly TuffItem[], index: number): TuffItemSection | null {
+  const current = items[index]
+  const currentSection = current?.section ?? current?.render?.section
+  if (!currentSection?.title) return null
+  if (index === 0) return currentSection
+  const previous = items[index - 1]
+  const previousSection = previous?.section ?? previous?.render?.section
+  return previousSection?.id === currentSection.id ? null : currentSection
+}
+
+function handleDeclarativeFormSubmitted(): void {
+  if (pluginUiState.value) {
+    pluginUiState.value = { ...pluginUiState.value, form: null }
+  }
+  focusCoreBoxInput()
+}
+
+function handleDeclarativeFormCancel(): void {
+  if (pluginUiState.value) {
+    pluginUiState.value = { ...pluginUiState.value, form: null }
+  }
+  focusCoreBoxInput()
+}
+
+function handleDeclarativeEmptyResolved(): void {
+  if (pluginUiState.value) {
+    pluginUiState.value = { ...pluginUiState.value, emptyState: null }
+  }
+  const activation = activeActivations.value?.find((entry) => entry?.id === 'plugin-features')
+  const meta = activation?.meta as
+    | { pendingWebContentSetup?: boolean; feature?: TuffItem }
+    | undefined
+  if (meta?.pendingWebContentSetup && meta.feature) {
+    void handleExecute(meta.feature, { clearQuery: true })
+    return
+  }
+  void handleSearchImmediate({ force: true })
+  focusCoreBoxInput()
+}
+
+function handleDeclarativeEmptyAction(): void {
+  void handleSearchImmediate({ force: true })
+}
+
+watch(
+  showDeclarativeOverlayView,
+  (showing) => {
+    hasDeclarativeOverlay.value = showing
+    if (showing && addonType.value) {
+      closeAddon()
+    }
+  },
+  { immediate: true, flush: 'sync' }
+)
+
 watch(
   activeItem,
   (item: TuffItem | undefined) => {
@@ -835,8 +992,17 @@ watch(
     // cleared one keeps them up until the grid lands. None of them is the new query's: the pane
     // stays as it is until its rows replace them, instead of previewing a file from the old ones.
     if (loading.value && searchVal.value !== rowsQuery) return
-    const paneType =
-      item?.kind === 'file' ? 'preview' : readPluginEntitySnapshot(item) ? 'plugin' : undefined
+    const hasDeclarativeDetail = Boolean(item?.render?.detail ?? item?.detail)
+    const allowDeclarativeDetail = effectiveLayout.value?.declarative?.showDetail !== false
+    const paneType = showDeclarativeOverlayView.value
+      ? undefined
+      : item?.kind === 'file'
+        ? 'preview'
+        : readPluginEntitySnapshot(item)
+          ? 'plugin'
+          : hasDeclarativeDetail && allowDeclarativeDetail
+            ? 'detail'
+            : undefined
     if (paneType) {
       cancelAddonClose()
       addonItem.value = item
@@ -866,7 +1032,7 @@ const pinIcon = computed<ITuffIcon>(() => ({
   status: 'normal'
 }))
 
-const isGridMode = computed(() => boxOptions.layout?.mode === 'grid')
+const isGridMode = computed(() => effectiveLayout.value?.mode === 'grid')
 
 function handleGridSelect(index: number, item: TuffItem): void {
   handleItemTrigger(index, item)
@@ -1080,7 +1246,9 @@ const resultHoverClass = computed(
   () => `CoreBoxResultHover-${themeConfig.value.results.hoverStyle}`
 )
 
-const shouldShowResultArea = computed(() => !isUIMode.value && res.value.length > 0)
+const shouldShowResultArea = computed(
+  () => !isUIMode.value && (res.value.length > 0 || showDeclarativeOverlayView.value)
+)
 
 type CoreBoxCanvasArea = 'logo' | 'input' | 'tags' | 'actions' | 'results' | 'addon' | 'footer'
 
@@ -1464,6 +1632,23 @@ const customCss = computed(() => {
               @host-action="handleWidgetHostAction($event, widgetItemToRender)"
             />
           </div>
+          <PluginFormView
+            v-else-if="activePluginForm"
+            :form="activePluginForm"
+            :plugin-name="activePluginMeta.pluginName || ''"
+            :feature-id="activePluginMeta.featureId"
+            @submitted="handleDeclarativeFormSubmitted"
+            @cancel="handleDeclarativeFormCancel"
+          />
+          <PluginEmptyState
+            v-else-if="activePluginEmptyState"
+            :empty-state="activePluginEmptyState"
+            :plugin-name="activePluginMeta.pluginName"
+            :feature-id="activePluginMeta.featureId"
+            @action="handleDeclarativeEmptyAction"
+            @permission-granted="handleDeclarativeEmptyResolved"
+            @setup-complete="handleDeclarativeEmptyResolved"
+          />
           <TxScroll
             v-else
             ref="scrollbar"
@@ -1482,7 +1667,7 @@ const customCss = computed(() => {
                 key="grid"
                 :class="{ 'result-layout-motion': resultTransitionEnabled }"
                 :items="res"
-                :layout="boxOptions.layout"
+                :layout="effectiveLayout"
                 :focus="boxOptions.focus"
                 :compact="!!addonType"
                 :available-width="gridAvailableWidth"
@@ -1500,26 +1685,42 @@ const customCss = computed(() => {
                   'item-list--flip': listFlipEnabled
                 }"
               >
-                <CoreBoxRender
-                  v-for="(item, index) in res"
-                  :key="item.id || index"
-                  :ref="(el) => setItemRef(el, index)"
-                  :data-flip-key="item.id"
-                  data-flip="move"
-                  :active="boxOptions.focus === index"
-                  :item="item"
-                  :index="index"
-                  :class="{
-                    'is-new-item':
-                      appSetting.animation?.listItemStagger === true &&
-                      !lowBatteryMode &&
-                      newItemIds.has(item.id)
-                  }"
-                  :style="{
-                    '--stagger-delay': `${getStaggerDelay(index, res.length)}s`
-                  }"
-                  @trigger="handleItemTrigger(index, item)"
-                />
+                <template v-for="(item, index) in res" :key="item.id || index">
+                  <div
+                    v-if="getListSectionHeader(res, index)"
+                    class="CoreBox-ListSectionHeader"
+                    role="presentation"
+                    data-testid="list-section-header"
+                  >
+                    <span class="CoreBox-ListSectionTitle">
+                      {{ getListSectionHeader(res, index)?.title }}
+                    </span>
+                    <span
+                      v-if="getListSectionHeader(res, index)?.subtitle"
+                      class="CoreBox-ListSectionSubtitle"
+                    >
+                      {{ getListSectionHeader(res, index)?.subtitle }}
+                    </span>
+                  </div>
+                  <CoreBoxRender
+                    :ref="(el) => setItemRef(el, index)"
+                    :data-flip-key="item.id"
+                    data-flip="move"
+                    :active="boxOptions.focus === index"
+                    :item="item"
+                    :index="index"
+                    :class="{
+                      'is-new-item':
+                        appSetting.animation?.listItemStagger === true &&
+                        !lowBatteryMode &&
+                        newItemIds.has(item.id)
+                    }"
+                    :style="{
+                      '--stagger-delay': `${getStaggerDelay(index, res.length)}s`
+                    }"
+                    @trigger="handleItemTrigger(index, item)"
+                  />
+                </template>
                 <CoreBoxSelectionBlock ref="selectionBlockRef" />
               </div>
             </div>
@@ -1537,7 +1738,7 @@ const customCss = computed(() => {
         />
         <CoreBoxFooter
           ref="footerRef"
-          :display="isWidgetMode || !!res.length"
+          :display="!showDeclarativeOverlayView && (isWidgetMode || !!res.length)"
           :item="widgetItemToRender ?? activeItem ?? null"
           :active-activations="activeActivations"
           :result-count="res.length"
@@ -2136,5 +2337,30 @@ html[data-low-battery-motion='1'] .CoreBox-Wrapper > .CoreBoxRes {
   .CoreBoxRes {
     display: flex !important;
   }
+}
+
+.CoreBox-ListSectionHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px 3px;
+  user-select: none;
+  pointer-events: none;
+}
+
+.CoreBox-ListSectionTitle {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--tx-text-color-secondary);
+  letter-spacing: 0.02em;
+}
+
+.CoreBox-ListSectionSubtitle {
+  font-size: 11px;
+  color: var(--tx-text-color-placeholder);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

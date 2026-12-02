@@ -4356,7 +4356,8 @@
       "storage": "Storage",
       "structure": "Structure",
       "logs": "Logs",
-      "details": "Details"
+      "details": "Details",
+      "preferences": "Preferences"
     },
     "permissions": {
       "loading": "Loading permission info...",
@@ -5209,6 +5210,22 @@
       "storageUsageDesc": "Plugin data storage usage",
       "fileCount": "File Count",
       "files": "files"
+    },
+    "preferences": {
+      "empty": "This plugin declares no preferences.",
+      "loadFailed": "Failed to load preferences",
+      "saveFailed": "Failed to save preferences",
+      "saved": "Preferences saved",
+      "save": "Save Preferences",
+      "advancedTitle": "Advanced",
+      "helpTitle": "Setup Guide",
+      "deprecated": "Deprecated",
+      "secretConfigured": "Configured · Stored in Keychain",
+      "secretUpdate": "Update",
+      "secretClear": "Clear",
+      "secretPlaceholder": "Enter secret value",
+      "filePlaceholder": "Enter file path",
+      "directoryPlaceholder": "Enter directory path"
     }
   },
   "coreBox": {
@@ -10395,8 +10412,12 @@
         "quickFlow": "Quick Flow",
         "open": "Basic",
         "host": "App settings",
-        "plugin": "Plugins"
-      }
+        "plugin": "Plugins",
+        "primary": "Primary",
+        "secondary": "Secondary",
+        "danger": "Danger"
+      },
+      "confirmAction": "Confirm Action"
     },
     "systemActions": {
       "addDevPluginTitle": "Add Dev Plugin: {name}",
@@ -10478,6 +10499,34 @@
       "resetZoom": "Reset Zoom",
       "opacity": "Opacity",
       "close": "Close"
+    },
+    "declarative": {
+      "detailPane": "Detail Pane",
+      "copy": "Copy",
+      "copied": "Copied",
+      "svgPreviewAlt": "SVG preview",
+      "svgBlocked": "Blocked unsafe SVG content",
+      "imagePreviewAlt": "Image preview",
+      "tickerCompleted": "Done",
+      "secretMaskedHint": "Masked input · excluded from search history",
+      "showSecret": "Show secret",
+      "hideSecret": "Hide secret",
+      "selectPlaceholder": "Select an option",
+      "formShortcutHint": "⌘↵ Submit · Esc Cancel",
+      "formRequired": "{field} is required",
+      "formInvalidNumber": "{field} must be a valid number",
+      "formMinNumber": "Must be at least {min}",
+      "formMaxNumber": "Must be at most {max}",
+      "formMaxLength": "Must be at most {max} characters",
+      "formInvalidOption": "Choose a valid option for {field}",
+      "formSubmitFailed": "Submission failed. Please try again.",
+      "grantPermission": "Grant Permission",
+      "permissionGrantFailed": "Failed to grant permission",
+      "setupLoadFailed": "Failed to load plugin preferences",
+      "setupSaveFailed": "Failed to save preferences",
+      "saveAndContinue": "Save & Continue",
+      "openPreferences": "Open Full Preferences",
+      "setupGuide": "View setup guide"
     }
   },
   "shortcuts": {

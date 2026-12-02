@@ -4356,7 +4356,8 @@
       "storage": "存储",
       "structure": "结构预览",
       "logs": "日志",
-      "details": "详情"
+      "details": "详情",
+      "preferences": "偏好设置"
     },
     "permissions": {
       "loading": "加载权限信息...",
@@ -5209,6 +5210,22 @@
       "storageUsageDesc": "插件数据存储占用",
       "fileCount": "文件数量",
       "files": "个文件"
+    },
+    "preferences": {
+      "empty": "此插件未声明偏好设置",
+      "loadFailed": "加载偏好设置失败",
+      "saveFailed": "保存偏好设置失败",
+      "saved": "偏好设置已保存",
+      "save": "保存设置",
+      "advancedTitle": "高级设置",
+      "helpTitle": "配置说明",
+      "deprecated": "已弃用",
+      "secretConfigured": "已配置 · 存于系统钥匙串",
+      "secretUpdate": "更新",
+      "secretClear": "清除",
+      "secretPlaceholder": "输入密钥（保存后加密存储）",
+      "filePlaceholder": "输入文件路径",
+      "directoryPlaceholder": "输入目录路径"
     }
   },
   "coreBox": {
@@ -10395,8 +10412,12 @@
         "quickFlow": "快速流转",
         "open": "基本操作",
         "host": "应用设置",
-        "plugin": "插件"
-      }
+        "plugin": "插件",
+        "primary": "主要操作",
+        "secondary": "次级操作",
+        "danger": "危险操作"
+      },
+      "confirmAction": "确认操作"
     },
     "systemActions": {
       "addDevPluginTitle": "添加 Dev 插件：{name}",
@@ -10478,6 +10499,34 @@
       "resetZoom": "重置缩放",
       "opacity": "不透明度",
       "close": "关闭"
+    },
+    "declarative": {
+      "detailPane": "详情面板",
+      "copy": "复制",
+      "copied": "已复制",
+      "svgPreviewAlt": "SVG 预览",
+      "svgBlocked": "已拦截不安全的 SVG 内容",
+      "imagePreviewAlt": "图片预览",
+      "tickerCompleted": "已完成",
+      "secretMaskedHint": "输入已掩码，不写入搜索历史",
+      "showSecret": "显示密钥",
+      "hideSecret": "隐藏密钥",
+      "selectPlaceholder": "请选择",
+      "formShortcutHint": "⌘↵ 提交 · Esc 取消",
+      "formRequired": "请填写“{field}”",
+      "formInvalidNumber": "“{field}”必须是有效数字",
+      "formMinNumber": "数值不能小于 {min}",
+      "formMaxNumber": "数值不能大于 {max}",
+      "formMaxLength": "最多输入 {max} 个字符",
+      "formInvalidOption": "请选择有效的“{field}”选项",
+      "formSubmitFailed": "提交失败，请重试",
+      "grantPermission": "一键授权",
+      "permissionGrantFailed": "授权失败，请重试",
+      "setupLoadFailed": "无法加载插件配置项",
+      "setupSaveFailed": "保存配置失败，请重试",
+      "saveAndContinue": "保存并继续",
+      "openPreferences": "打开完整偏好设置",
+      "setupGuide": "查看配置帮助"
     }
   },
   "shortcuts": {

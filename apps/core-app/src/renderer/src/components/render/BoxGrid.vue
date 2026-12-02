@@ -9,6 +9,7 @@ import {
   CORE_BOX_GRID_COMPACT_TILE_MIN_WIDTH,
   CORE_BOX_GRID_TILE_MIN_WIDTH,
   resolveBoxGridFitColumns,
+  resolveDeclarativeGridSections,
   resolveVisibleBoxGridColumnCount
 } from './box-grid-layout'
 import BoxGridItem from './BoxGridItem.vue'
@@ -48,10 +49,18 @@ const emit = defineEmits<{
   (e: 'update:visibleColumns', columns: number): void
 }>()
 
+const declarativeLayout = computed(() =>
+  props.layout?.declarative?.mode === 'grid' ? props.layout.declarative : null
+)
+
+const isDeclarativeGrid = computed(() => Boolean(declarativeLayout.value))
+
 const gridConfig = computed(() => ({
-  columns: props.layout?.grid?.columns || 5,
-  gap: props.layout?.grid?.gap || 8,
-  itemSize: props.layout?.grid?.itemSize || 'medium'
+  columns: declarativeLayout.value?.columns || props.layout?.grid?.columns || 5,
+  gap: props.layout?.grid?.gap || (isDeclarativeGrid.value ? 10 : 8),
+  itemSize: props.layout?.grid?.itemSize || 'medium',
+  aspectRatio: declarativeLayout.value?.aspectRatio || '1:1',
+  fit: declarativeLayout.value?.fit || 'contain'
 }))
 
 /**
@@ -85,7 +94,11 @@ watch(visibleColumns, (columns) => emit('update:visibleColumns', columns), { imm
 
 /** Build sections with their items and global indices */
 const sectionsData = computed<SectionData[]>(() => {
-  const sections = props.layout?.sections
+  const explicitSections = props.layout?.sections
+  const sections =
+    explicitSections && explicitSections.length > 0
+      ? explicitSections
+      : resolveDeclarativeGridSections(props.items)
   if (!sections || sections.length === 0) {
     return []
   }
@@ -156,7 +169,7 @@ function getSectionVisibleItems(sectionData: SectionData): TuffItem[] {
     layout re-wraps (see modules/box/adapter/hooks/flip-layout.ts): tiles morph, rows and titles
     slide.
   -->
-  <div ref="containerRef" class="BoxGridContainer">
+  <div ref="containerRef" class="BoxGridContainer" :class="{ 'is-declarative': isDeclarativeGrid }">
     <!-- Multiple sections mode -->
     <template v-if="hasSections">
       <div
@@ -205,6 +218,9 @@ function getSectionVisibleItems(sectionData: SectionData): TuffItem[] {
             :active="focus === sectionData.startIndex + localIndex"
             :render="item.render"
             :compact="compact"
+            :declarative="isDeclarativeGrid"
+            :aspect-ratio="gridConfig.aspectRatio"
+            :fit="gridConfig.fit"
             :quick-key="getQuickKey(sectionData.startIndex + localIndex)"
             :style="{ '--item-index': localIndex }"
             :data-flip-key="item.id"
@@ -233,6 +249,9 @@ function getSectionVisibleItems(sectionData: SectionData): TuffItem[] {
           :active="focus === index"
           :render="item.render"
           :compact="compact"
+          :declarative="isDeclarativeGrid"
+          :aspect-ratio="gridConfig.aspectRatio"
+          :fit="gridConfig.fit"
           :quick-key="getQuickKey(index)"
           :style="{ '--item-index': index }"
           :data-flip-key="item.id"

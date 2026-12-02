@@ -1,11 +1,12 @@
 <script lang="ts" name="TuffItemAddon" setup>
 import type { TuffItem } from '@talex-touch/utils'
+import PluginDetailPane from '../PluginDetailPane.vue'
 import PluginEntityPanel from './PluginEntityPanel.vue'
 
 withDefaults(
   defineProps<{
-    /** `preview` for a file, `plugin` for an installed plugin's management pane. */
-    type?: 'preview' | 'plugin'
+    /** `preview` for a file, `plugin` for an installed plugin's management pane, `detail` for declarative `TuffItemDetail`. */
+    type?: 'preview' | 'plugin' | 'detail'
     item?: TuffItem
     searchQuery?: string
     /** Reserves the unified 44px CoreBox footer band beneath the side pane. */
@@ -33,6 +34,9 @@ const emit = defineEmits<{
     </template>
     <template v-else-if="type === 'plugin' && item">
       <PluginEntityPanel :item="item" @run-feature="emit('runFeature', $event)" />
+    </template>
+    <template v-else-if="type === 'detail' && item">
+      <PluginDetailPane :item="item" />
     </template>
   </div>
 </template>

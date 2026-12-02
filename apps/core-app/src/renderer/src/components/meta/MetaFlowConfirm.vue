@@ -18,6 +18,8 @@ defineProps<{
   primaryLabel: string
   /** The grant is on its way: every button waits for the card to close. */
   loading: boolean
+  /** Highlights the confirm button as a destructive danger action. */
+  danger?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -68,7 +70,7 @@ defineExpose({ buttons, focusPrimary })
       </TxButton>
       <TxButton
         class="MetaFlowConfirm-Primary"
-        variant="primary"
+        :variant="danger ? 'danger' : 'primary'"
         size="sm"
         :disabled="loading"
         @click="emit('primary')"
