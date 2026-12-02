@@ -23,12 +23,15 @@ const externalDeps = [
   // `katex` stays bundled: Basics' stream-markdown has always shipped it inside the bundle.
   '@codemirror',
   '@lezer',
+  '@shikijs',
   '@xterm',
   'd3-geo',
   'd3-sankey',
   'd3-scale',
   'd3-shape',
   'echarts',
+  'mermaid',
+  'shiki',
   'three',
   'yaml',
 ]

@@ -1825,6 +1825,9 @@ importers:
       '@lezer/highlight':
         specifier: ^1.2.3
         version: 1.2.3
+      '@shikijs/engine-javascript':
+        specifier: ^4.4.2
+        version: 4.5.0
       '@talex-touch/tuffex':
         specifier: workspace:^
         version: link:../tuffex
@@ -1867,6 +1870,12 @@ importers:
       marked:
         specifier: 'catalog:'
         version: 17.0.6
+      mermaid:
+        specifier: 'catalog:'
+        version: 11.16.1
+      shiki:
+        specifier: ^4.4.2
+        version: 4.5.0
       yaml:
         specifier: 2.9.0
         version: 2.9.0
