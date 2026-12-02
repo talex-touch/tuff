@@ -423,6 +423,23 @@ async function openSubmenu(entry: SurfaceMenuItem, key: string, rowEl: HTMLEleme
     return
   clearSubTimers()
   const switching = activeSubmenuKey.value !== key
+  if (subMorphPhase.value === 'open' && !switching) {
+    if (focusMode) {
+      if (isSubPositioned.value) {
+        pendingSubFocus = null
+        const list = subRoving.items()
+        const target = focusMode === 'last' ? list[list.length - 1] : list[0]
+        target?.focus({ preventScroll: true })
+        if (target)
+          setHighlight(subHighlight, target, target.dataset.destructive === 'true')
+      }
+      else {
+        pendingSubFocus = focusMode
+      }
+    }
+    return
+  }
+
   activeSubmenuKey.value = key
   activeSubmenuItems.value = entry.children!
   activeSubmenuLabel.value = entry.label
@@ -445,7 +462,12 @@ async function openSubmenu(entry: SurfaceMenuItem, key: string, rowEl: HTMLEleme
   subSpring.runTo(1, false, !measured || animationsDisabled.value)
 
   if (pendingSubFocus) {
+    await nextTick()
+    if (subMorphPhase.value !== 'open' || activeSubmenuKey.value !== key)
+      return
     const mode = pendingSubFocus
+    if (!mode)
+      return
     pendingSubFocus = null
     const list = subRoving.items()
     const target = mode === 'last' ? list[list.length - 1] : list[0]
@@ -816,6 +838,9 @@ watch(
     rootSpring.runTo(1, false, !measured || animationsDisabled.value)
 
     if (focusMode !== 'none') {
+      await nextTick()
+      if (!isOpen.value)
+        return
       const list = roving.items()
       const target = focusMode === 'last' ? list[list.length - 1] : list[0]
       target?.focus({ preventScroll: true })

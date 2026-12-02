@@ -428,6 +428,7 @@ export const TxSurfaceMenu = forwardRef<TxSurfaceMenuHandle, TxSurfaceMenuProps>
   const zIndexRef = useRef<number>(allocateZIndex())
   const subZIndexRef = useRef<number>(allocateZIndex())
   const pendingOpenFocusRef = useRef<'first' | 'last' | null>(null)
+  const pendingRootFocusRef = useRef<{ mode: 'first' | 'last', fromKeyboard: boolean } | null>(null)
   const pendingSubFocusRef = useRef<'first' | 'last' | null>(null)
   const hoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const subOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -474,6 +475,7 @@ export const TxSurfaceMenu = forwardRef<TxSurfaceMenuHandle, TxSurfaceMenuProps>
   const [activeSubmenuLabel, setActiveSubmenuLabel] = useState<string | undefined>(undefined)
   const [subMorphPhase, setSubMorphPhase] = useState<MorphPhase>('closed')
   const [isSubPositioned, setIsSubPositioned] = useState(false)
+  const [subFocusSeq, setSubFocusSeq] = useState(0)
   const [subSide, setSubSide] = useState<SurfaceSubmenuMorphSide>('right')
   const [subPosition, setSubPosition] = useState({ left: 0, top: 0 })
   const [subHighlight, setSubHighlight] = useState<HighlightState>(INITIAL_HIGHLIGHT)
@@ -992,9 +994,19 @@ export const TxSurfaceMenu = forwardRef<TxSurfaceMenuHandle, TxSurfaceMenuProps>
     clearSubTimers()
 
     const switching = activeSubmenuKey !== key
+    const alreadyOpen = subMorphPhase === 'open' && !switching
     subTriggerElRef.current = rowEl
     subZIndexRef.current = Math.max(zIndexRef.current + 1, allocateZIndex())
-    pendingSubFocusRef.current = focusMode
+    if (focusMode) {
+      pendingSubFocusRef.current = focusMode
+      setSubFocusSeq(seq => seq + 1)
+    }
+    else if (!alreadyOpen) {
+      pendingSubFocusRef.current = null
+    }
+
+    if (alreadyOpen)
+      return
 
     if (subMorphPhase === 'closed' || switching) {
       stopSubSpring()
@@ -1065,17 +1077,23 @@ export const TxSurfaceMenu = forwardRef<TxSurfaceMenuHandle, TxSurfaceMenuProps>
     else {
       runSubSpringTo(1, false)
     }
+  }, [subMorphPhase, activeSubmenuKey, measureAndPositionSubmenu, runSubSpringTo])
 
+  // Apply deferred submenu focus only after isSubPositioned commits visibility: visible,
+  // and also re-run when a new focus request targets an already-open submenu.
+  useLayoutEffect(() => {
+    if (subMorphPhase !== 'open' || !activeSubmenuKey || !isSubPositioned)
+      return
     const mode = pendingSubFocusRef.current
+    if (!mode)
+      return
     pendingSubFocusRef.current = null
-    if (mode) {
-      const list = getEnabledSubItems()
-      const target = mode === 'last' ? list[list.length - 1] : list[0]
-      target?.focus({ preventScroll: true })
-      if (target)
-        moveSubHighlightToElement(target, target.dataset.destructive === 'true')
-    }
-  }, [subMorphPhase, activeSubmenuKey, measureAndPositionSubmenu, runSubSpringTo, getEnabledSubItems, moveSubHighlightToElement])
+    const list = getEnabledSubItems()
+    const target = mode === 'last' ? list[list.length - 1] : list[0]
+    target?.focus({ preventScroll: true })
+    if (target)
+      moveSubHighlightToElement(target, target.dataset.destructive === 'true')
+  }, [subMorphPhase, activeSubmenuKey, isSubPositioned, subFocusSeq, getEnabledSubItems, moveSubHighlightToElement])
 
   const updatePosition = useCallback(async () => {
     if (!isMounted)
@@ -1266,7 +1284,7 @@ export const TxSurfaceMenu = forwardRef<TxSurfaceMenuHandle, TxSurfaceMenuProps>
     }
   }, [isOpen, morphPhase, prefersTopSide, animationsDisabled, clearHighlight, finishCollapse, runSpringTo])
 
-  // Once the card portal is mounted in 'open' phase, measure & run spring open + focus management.
+  // Once the card portal is mounted in 'open' phase, measure & run spring open.
   useLayoutEffect(() => {
     if (morphPhase !== 'open' || !isOpen)
       return
@@ -1288,15 +1306,27 @@ export const TxSurfaceMenu = forwardRef<TxSurfaceMenuHandle, TxSurfaceMenuProps>
     const fromKeyboard = focusRequest === 'first' || focusRequest === 'last'
     const mode = focusRequest ?? (initialFocus === 'none' ? 'none' : 'first')
     pendingOpenFocusRef.current = null
+    pendingRootFocusRef.current = mode !== 'none' ? { mode, fromKeyboard } : null
+  }, [morphPhase, isOpen, measureAndPosition, prefersTopSide, runSpringTo, initialFocus])
 
-    if (mode !== 'none') {
-      const list = getEnabledItems()
-      const target = mode === 'last' ? list[list.length - 1] : list[0]
-      target?.focus({ preventScroll: true })
-      if (fromKeyboard && target)
-        moveHighlightToElement(target, target.dataset.destructive === 'true')
+  // Apply deferred root focus only after isPositioned commits visibility: visible.
+  useLayoutEffect(() => {
+    if (morphPhase !== 'open' || !isOpen) {
+      pendingRootFocusRef.current = null
+      return
     }
-  }, [morphPhase, isOpen, measureAndPosition, prefersTopSide, runSpringTo, initialFocus, getEnabledItems, moveHighlightToElement])
+    if (!isPositioned)
+      return
+    const request = pendingRootFocusRef.current
+    if (!request)
+      return
+    pendingRootFocusRef.current = null
+    const list = getEnabledItems()
+    const target = request.mode === 'last' ? list[list.length - 1] : list[0]
+    target?.focus({ preventScroll: true })
+    if (request.fromKeyboard && target)
+      moveHighlightToElement(target, target.dataset.destructive === 'true')
+  }, [morphPhase, isOpen, isPositioned, getEnabledItems, moveHighlightToElement])
 
   const panelOrigin = useMemo(() => {
     const cross = resolvedAlignment === 'start'
