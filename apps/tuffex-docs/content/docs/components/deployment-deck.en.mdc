@@ -1,0 +1,84 @@
+---
+title: "DeploymentDeck"
+description: "Perspective-stacked pipeline stage cards with an animated LED dot-matrix display and inspectable logs."
+category: MotionCards
+status: beta
+since: 0.9.12
+tags: [deployment, deck, cards, pipeline, matrix, motion]
+syncStatus: reviewed
+verified: true
+---
+
+## Usage
+
+### Pipeline Stages
+Completed stages recede into a stacked card deck above the active front card; click any stacked stage to inspect its telemetry and log line.
+:::TuffDemoWrapper{demo="DeploymentDeckDemo" code-lang="vue"}
+---
+code: |
+  <script setup lang="ts">
+  const stages = [
+    { id: 'init', title: 'Initializing', status: 'success', duration: 2.4, log: 'Container ready in iad1' },
+    { id: 'clone', title: 'Cloning', status: 'success', duration: 1.2, log: 'Checked out main' },
+    { id: 'build', title: 'Building', status: 'running', duration: 4, progress: 0.65, timestamp: '11:54:36.892', log: 'Collecting page data...', tone: 'warning' },
+  ]
+  </script>
+
+  <template>
+    <TxDeploymentDeck :stages="stages" style="max-width: 420px" />
+  </template>
+---
+:::
+
+### Best Practices
+
+- Keep stage titles to one or two words so stacked card headers never truncate prematurely.
+- Provide `progress` (0–1) when deterministic percentage data is available; omit it for an indeterminate sweep wave.
+- Use the `#actions` slot for lightweight pipeline triggers such as redeploy or retry controls.
+
+## API Reference
+
+### Props
+
+| Prop | Type | Default | Description |
+|------|------|---------|-------------|
+| `stages` | `DeploymentDeckStage[]` | `[]` | Ordered list of pipeline stages rendered as a perspective card deck. |
+| `activeIndex` | `number` | auto | Controlled front stage index; auto-focuses the running, errored, or latest completed stage when omitted. |
+| `maxVisibleStack` | `number` | `4` | Maximum number of preceding stages peeking above the front card. |
+| `stackOffset` | `number` | `34` | Vertical peek offset in px per stacked card. |
+| `matrixRows` | `number` | `8` | Vertical dot rows inside the LED telemetry display. |
+| `matrixHeight` | `number` | `62` | Height of the LED telemetry area in px. |
+| `showMatrix` | `boolean` | `true` | Toggles the animated LED dot-matrix strip. |
+| `interactive` | `boolean` | `true` | Lets users click stacked headers to inspect earlier stages. |
+| `theme` | `'auto' \| 'dark' \| 'light'` | `'auto'` | Surface color mode override. |
+| `paused` | `boolean` | `false` | Pauses the LED dot-matrix loop. |
+| `ariaLabel` | `string` | `'Deployment stages'` | Region label announced to assistive technology. |
+
+### Events
+
+| Event | Payload | Description |
+|-------|---------|-------------|
+| `update:activeIndex` | `number` | Emitted when a stacked stage is selected. |
+| `select` | `{ stage: DeploymentDeckStage; index: number }` | Emitted when a user inspects a stacked stage. |
+
+### Slots
+
+| Slot | Props | Description |
+|------|-------|-------------|
+| `badge` | `{ stage, index }` | Extra trailing badge inside the front card header. |
+| `footer` | `{ stage, index }` | Custom log footer inside the front card. |
+| `actions` | `{ activeStage, activeIndex }` | Optional action bar rendered below the deck. |
+
+## Overview
+
+- Stacked card headers render as semantic `<button type="button">` controls with keyboard focus rings.
+- Stage transitions announce updates through a polite `role="status"` live region.
+- The Canvas 2D LED matrix pauses automatically when offscreen, hidden, blurred, deactivated under `<KeepAlive>`, low-battery, or under `prefers-reduced-motion: reduce`.
+
+## Technologies
+
+- Perspective depth transforms scale and step stacked cards along the Y axis using CSS custom properties.
+- `matrix.ts` renders deterministic high-DPI LED dot telemetry at ~30fps with zero external dependencies.
+- Source: `packages/tuffex/packages/components/src/deployment-deck/`.
+
+<TuffDocSourceLink />

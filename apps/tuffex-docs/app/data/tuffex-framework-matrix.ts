@@ -166,7 +166,7 @@ export type BasicsReadyComponentId
     | 'image-preview'
     | 'icon-picker'
 
-/** All 64 Pro Suite modules with native React & WC support. */
+/** All 69 Pro Suite modules with native React & WC support. */
 export type ProReactReadyComponentId
   = | 'allocation-bar'
     | 'auto-sizer'
@@ -179,7 +179,9 @@ export type ProReactReadyComponentId
     | 'code-editor'
     | 'command-palette'
     | 'corner-overlay'
+    | 'crystalized-ball'
     | 'data-mosaic'
+    | 'deployment-deck'
     | 'device-mockup'
     | 'diff-table'
     | 'distortion-wave'
@@ -193,6 +195,7 @@ export type ProReactReadyComponentId
     | 'fusion-surface'
     | 'glass-surface'
     | 'glow-text'
+    | 'gradient-ascii'
     | 'gradient-border'
     | 'gradual-blur'
     | 'icon-morph'
@@ -202,6 +205,7 @@ export type ProReactReadyComponentId
     | 'markdown-editor'
     | 'metal-fx'
     | 'metric-card'
+    | 'micro-slats'
     | 'morph'
     | 'motion'
     | 'motion-button'
@@ -214,6 +218,7 @@ export type ProReactReadyComponentId
     | 'motion-transition'
     | 'neon-text'
     | 'outline-border'
+    | 'paper-crumple'
     | 'physics-motion'
     | 'pixel-field'
     | 'prism-glow'
@@ -273,7 +278,7 @@ export type AiReadyComponentId
     | 'working-indicator'
 
 /**
- * Component IDs adapted across Vue, React, and Web Components (200/200).
+ * Component IDs adapted across Vue, React, and Web Components (205/205).
  * Derived directly from `@talex-touch/tuffex-core/compat` (Single Source of Truth).
  */
 export type ReadyComponentId = BasicsReadyComponentId | ProReactReadyComponentId | AiReadyComponentId

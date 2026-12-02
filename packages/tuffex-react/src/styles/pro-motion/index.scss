@@ -1,6 +1,7 @@
 @use './card-spread';
 @use './carousel-3d';
 @use './data-mosaic';
+@use './deployment-deck';
 @use './device-mockup';
 @use './flip-book';
 @use './flip-overlay';
@@ -14,5 +15,6 @@
 @use './motion-metric';
 @use './motion-text';
 @use './motion-transition';
+@use './paper-crumple';
 @use './physics-motion';
 @use './transition';

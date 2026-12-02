@@ -71,21 +71,24 @@ describe('pRO_FX_REACT_MANIFEST', () => {
     'base-anchor',
     'base-surface',
     'border-beam',
+    'crystalized-ball',
     'distortion-wave',
     'fusion-surface',
     'glass-surface',
+    'gradient-ascii',
     'gradual-blur',
     'icon-morph',
     'image-generation',
     'liquid',
     'metal-fx',
+    'micro-slats',
     'neon-text',
     'pixel-field',
     'prism-glow',
     'touch-surface',
   ]
 
-  it('registers all 15 modules with matching compat tiers and live exports', () => {
+  it('registers all 18 modules with matching compat tiers and live exports', () => {
     expect(Object.keys(PRO_FX_REACT_MANIFEST).sort()).toEqual(expectedIds)
 
     for (const id of expectedIds) {

@@ -32,11 +32,11 @@ Tuffex (`@talex-touch/tuffex`) is the Vue 3 component library behind CoreBox, pl
 | [Concepts](/en) | Installation, design rules, concepts manual, helpers | 27 | Documentation only |
 | [Templates](/en/template-shell) | App shells / Content / AI apps / Data & flow | 25 | Compositions of existing entries |
 | [Basics Suite](/en/base-suite) | General / Form / Layout / Navigation / Data Display / Feedback / Status & Empty | 100 | `@talex-touch/tuffex/base` |
-| [Pro Suite](/en/pro-suite) | Interaction / Materials & Light / Primitives | 28 | `@talex-touch/tuffex/pro` |
+| [Pro Suite](/en/pro-suite) | Interaction / Materials & Light / Primitives | 31 | `@talex-touch/tuffex/pro` |
 | [AI Suite](/en/ai-suite) | Chat / Agents / Reasoning / Context & Insight | 36 | `@talex-touch/tuffex/ai` |
 | [Data Suite](/en/data-suite) | Charts / Visualization | 12 | `@talex-touch/tuffex/pro` + `/charts` |
 | [Flow Suite](/en/flow-suite) | Flow | 1 | `@talex-touch/tuffex/ai` |
-| [Motion Suite](/en/motion-suite) | 11 groups: buttons, controls, transitions, morphing, text, cards, physics… | 31 | `@talex-touch/tuffex/pro` + `/charts` |
+| [Motion Suite](/en/motion-suite) | 11 groups: buttons, controls, transitions, morphing, text, cards, physics… | 33 | `@talex-touch/tuffex/pro` + `/charts` |
 
 - Page counts are documentation entries, excluding suite overviews; they are not export counts.
 - There are only three suite entries: `base`, `pro` and `ai`. Data, Flow and Motion are documentation suites; charts also have `@talex-touch/tuffex/charts`.
@@ -263,6 +263,9 @@ A template is a full-page composition of existing components, shown in a shared 
 - [GlowText](/en/glow-text)
 - [NeonText](/en/neon-text)
 - [FlowLight](/en/flow-light)
+- [GradientAscii](/en/gradient-ascii)
+- [CrystalizedBall](/en/crystalized-ball)
+- [MicroSlats](/en/micro-slats)
 - [ImageGeneration](/en/image-generation)
 - [MetalFx](/en/metal-fx)
 - [VoiceBeam](/en/voice-beam)
@@ -396,6 +399,7 @@ Partly adapted from [Beautiful UI](https://www.beautifului.dev) (MIT).
 ### Card Spreads
 
 - [CardSpread](/en/card-spread)
+- [DeploymentDeck](/en/deployment-deck)
 
 ### 3D Carousels
 
@@ -406,6 +410,7 @@ Partly adapted from [Beautiful UI](https://www.beautifului.dev) (MIT).
 
 - [Motion](/en/motion)
 - [MotionDock](/en/motion-dock)
+- [PaperCrumple](/en/paper-crumple)
 - [PixelField](/en/pixel-field)
 - [VoiceRing](/en/voice-ring)
 

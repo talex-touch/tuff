@@ -1,0 +1,76 @@
+---
+title: "CrystalizedBall"
+description: "A luminous glass sphere with braided electric rim filaments and interactive swirling stardust."
+category: Effects
+status: beta
+since: 0.9.12
+tags: [orb, sphere, plasma, particles, electric, glow]
+syncStatus: reviewed
+verified: true
+---
+
+## Usage
+
+### Presets & Dust Motion
+Pick one of eight visual presets (`plasma`, `aurora`, `nebula`, `ember`, `frost`, `solar`, `eclipse`, `abyss`) and move the pointer across the orb to stir the internal dust cloud.
+:::TuffDemoWrapper{demo="CrystalizedBallDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxCrystalizedBall preset="plasma" motion="rise" style="height: 300px" />
+  </template>
+---
+:::
+
+### Best Practices
+
+- Render on dark surfaces with `theme="dark"` for full additive rim emission, or switch to `theme="light"` on bright containers.
+- Pair low `fill` values (`0.35–0.55`) with `motion="rise"` for a dense glowing ember basin.
+- Center short labels or status icons inside the default slot if you use the orb as a focal badge.
+
+## API Reference
+
+### Props
+
+| Prop | Type | Default | Description |
+|------|------|---------|-------------|
+| `preset` | `'plasma' \| 'aurora' \| 'nebula' \| 'ember' \| 'frost' \| 'solar' \| 'eclipse' \| 'abyss'` | `'plasma'` | Starting look; explicit props override individual preset defaults. |
+| `color` | `string` | from preset | Primary hex color driving rim glow, flares, sparks, and dust tones. |
+| `theme` | `'dark' \| 'light' \| 'auto'` | `'dark'` | Background rendering mode. |
+| `size` | `number` | `0.72` | Orb diameter as a fraction of the container's shorter edge (0.25–0.92). |
+| `strands` | `number` | from preset | Number of electric plasma strands braided around the rim (1–8). |
+| `crackle` | `number` | from preset | Amplitude of rim jitter and crackle (0–1.5). |
+| `flares` | `number` | from preset | Intensity of travelling outward rim flares (0–1.5). |
+| `glow` | `number` | from preset | Strength of the outer halo (0–1.5). |
+| `haze` | `number` | from preset | Internal atmospheric haze intensity (0–1.2). |
+| `sparks` | `number` | from preset | Frequency of inner rim discharge arcs (0–1). |
+| `particleCount` | `number` | from preset | Internal dust particle density (capped smoothly for 60fps). |
+| `fill` | `number` | from preset | Vertical dust fill ratio (0.12–1). |
+| `motion` | `'rise' \| 'fall' \| 'drift' \| 'orbit'` | from preset | Dust particle trajectory mode. |
+| `particleShape` | `'square' \| 'circle' \| 'spark'` | from preset | Glyph geometry of dust particles. |
+| `depth` | `number` | from preset | Depth-layer parallax and fade spread (0–1). |
+| `twinkle` | `number` | from preset | Per-particle brightness twinkle amplitude (0–1). |
+| `speed` | `number` | `1` | Rim electric speed multiplier. |
+| `dustSpeed` | `number` | `1` | Dust velocity multiplier. |
+| `sway` | `number` | from preset | Lateral drift sway amplitude (0–1.5). |
+| `interactive` | `boolean` | `true` | Enables pointer vortex swirl inside the orb. |
+| `hoverStrength` | `number` | `0.75` | Strength of the pointer swirl wake (0–1.5). |
+| `paused` | `boolean` | `false` | Pauses the animation loop. |
+
+### Slots
+
+| Slot | Props | Description |
+|------|-------|-------------|
+| `default` | - | Optional centered foreground content over the orb. |
+
+## Overview
+
+- Uses a typed-array particle pool to avoid frame-time garbage collection spikes.
+- Automatically pauses animation when offscreen, hidden, blurred, `<KeepAlive>`-deactivated, low-battery, or under `prefers-reduced-motion: reduce`.
+
+## Technologies
+
+- Procedural Canvas 2D renderer combining braided harmonic plasma paths, radial flare passes, inner discharge arcs, and velocity-damped vortex particle physics.
+- Source: `packages/tuffex/packages/components/src/crystalized-ball/`.
+
+<TuffDocSourceLink />

@@ -5,6 +5,7 @@ export type ProReactMotionSuiteShowcaseId
   = | 'card-spread'
     | 'carousel-3d'
     | 'data-mosaic'
+    | 'deployment-deck'
     | 'device-mockup'
     | 'flip-book'
     | 'flip-overlay'
@@ -18,6 +19,7 @@ export type ProReactMotionSuiteShowcaseId
     | 'motion-metric'
     | 'motion-text'
     | 'motion-transition'
+    | 'paper-crumple'
     | 'physics-motion'
     | 'transition'
 
@@ -95,6 +97,33 @@ export function DataMosaicDemo() {
         cell: 22,
         aspectRatio: '16 / 9',
         style: { width: 320 },
+      })
+    },
+  },
+
+  'deployment-deck': {
+    reactCode: locale => `import { TxDeploymentDeck } from '@talex-touch/tuffex-react'
+import '@talex-touch/tuffex-react/style.css'
+
+export function DeploymentDeckDemo() {
+  return (
+    <TxDeploymentDeck
+      stages={[
+        { id: 'build', title: '${locale === 'zh' ? '构建产物' : 'Build bundle'}', status: 'done', durationMs: 4200 },
+        { id: 'edge', title: '${locale === 'zh' ? '边缘节点部署' : 'Deploying to edge'}', status: 'running', matrixText: 'EDGE 92%' },
+      ]}
+      activeIndex={1}
+    />
+  )
+}`,
+    renderReact: (React, TuffexReact, locale) => {
+      const TxDeploymentDeck = pickReactComponent(TuffexReact, 'TxDeploymentDeck')
+      return React.createElement(TxDeploymentDeck, {
+        stages: [
+          { id: 'build', title: locale === 'zh' ? '构建产物' : 'Build bundle', status: 'done', durationMs: 4200 },
+          { id: 'edge', title: locale === 'zh' ? '边缘节点部署' : 'Deploying to edge', status: 'running', matrixText: 'EDGE 92%' },
+        ],
+        activeIndex: 1,
       })
     },
   },
@@ -409,6 +438,24 @@ export function MotionTransitionDemo() {
         { variant: 'cross-fade', value: 'panel-a' },
         React.createElement('div', { style: { padding: 12 } }, locale === 'zh' ? '交叉淡入面板' : 'Revealed panel'),
       )
+    },
+  },
+
+  'paper-crumple': {
+    reactCode: () => `import { TxPaperCrumple } from '@talex-touch/tuffex-react'
+import '@talex-touch/tuffex-react/style.css'
+
+export function PaperCrumpleDemo() {
+  return <TxPaperCrumple releaseMode="creased" width={260} height={190} style={{ height: 260 }} />
+}`,
+    renderReact: (React, TuffexReact) => {
+      const TxPaperCrumple = pickReactComponent(TuffexReact, 'TxPaperCrumple')
+      return React.createElement(TxPaperCrumple, {
+        releaseMode: 'creased',
+        width: 260,
+        height: 190,
+        style: { height: 260, width: '100%' },
+      })
     },
   },
 

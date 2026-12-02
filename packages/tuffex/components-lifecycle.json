@@ -1,7 +1,7 @@
 {
   "$schema": "./components-lifecycle.schema.json",
   "currentVersion": "0.9.12",
-  "totalComponents": 200,
+  "totalComponents": 205,
   "versions": [
     {
       "version": "0.9.12",
@@ -869,6 +869,11 @@
       "since": "0.3.4",
       "suite": "pro"
     },
+    "crystalized-ball": {
+      "slug": "crystalized-ball",
+      "since": "0.9.12",
+      "suite": "pro"
+    },
     "data-mosaic": {
       "slug": "data-mosaic",
       "since": "0.9.11",
@@ -883,6 +888,11 @@
       "slug": "date-picker",
       "since": "0.3.4",
       "suite": "base"
+    },
+    "deployment-deck": {
+      "slug": "deployment-deck",
+      "since": "0.9.12",
+      "suite": "pro"
     },
     "descriptions": {
       "slug": "descriptions",
@@ -1044,6 +1054,11 @@
       "since": "0.3.4",
       "suite": "pro"
     },
+    "gradient-ascii": {
+      "slug": "gradient-ascii",
+      "since": "0.9.12",
+      "suite": "pro"
+    },
     "gradient-border": {
       "slug": "gradient-border",
       "since": "0.3.4",
@@ -1189,6 +1204,11 @@
       "since": "0.9.10",
       "suite": "pro"
     },
+    "micro-slats": {
+      "slug": "micro-slats",
+      "since": "0.9.12",
+      "suite": "pro"
+    },
     "miko": {
       "slug": "miko",
       "since": "0.9.3",
@@ -1298,6 +1318,11 @@
       "slug": "pagination",
       "since": "0.3.4",
       "suite": "base"
+    },
+    "paper-crumple": {
+      "slug": "paper-crumple",
+      "since": "0.9.12",
+      "suite": "pro"
     },
     "permission-state": {
       "slug": "permission-state",

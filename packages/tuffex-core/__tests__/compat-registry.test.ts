@@ -58,7 +58,7 @@ describe('compat-registry Single Source of Truth', () => {
   const aiIds = new Set(extractExportedModules(resolve(tuffexSrcRoot, 'ai/index.ts'), '../'))
 
   it('covers every single module exported by packages/tuffex/packages/components/src/components.ts with zero drift', () => {
-    expect(componentIds).toHaveLength(200)
+    expect(componentIds).toHaveLength(205)
     expect(COMPAT_REGISTRY).toHaveLength(componentIds.length)
     expect(COMPAT_MAP.size).toBe(componentIds.length)
 
@@ -72,7 +72,7 @@ describe('compat-registry Single Source of Truth', () => {
 
   it('matches TuffEx base/pro/ai suite taxonomy exactly', () => {
     expect(baseIds.size).toBe(99)
-    expect(proIds.size).toBe(64)
+    expect(proIds.size).toBe(69)
     expect(aiIds.size).toBe(37)
 
     for (const entry of COMPAT_REGISTRY) {
@@ -89,17 +89,17 @@ describe('compat-registry Single Source of Truth', () => {
     }
   })
 
-  it('achieves 200/200 Vue, React, and Web Components parity across Base (99), Pro (64), and AI (37) suites', () => {
+  it('achieves 205/205 Vue, React, and Web Components parity across Base (99), Pro (69), and AI (37) suites', () => {
     const baseEntries = getCompatByCategory('base')
     const proEntries = getCompatByCategory('pro')
     const aiEntries = getCompatByCategory('ai')
 
     expect(baseEntries).toHaveLength(99)
-    expect(proEntries).toHaveLength(64)
+    expect(proEntries).toHaveLength(69)
     expect(aiEntries).toHaveLength(37)
     expect(BASE_READY_IDS).toHaveLength(99)
-    expect(READY_COMPONENT_IDS).toHaveLength(200)
-    expect(PHASE_1_READY_IDS).toHaveLength(200)
+    expect(READY_COMPONENT_IDS).toHaveLength(205)
+    expect(PHASE_1_READY_IDS).toHaveLength(205)
 
     expect([...READY_COMPONENT_IDS].sort()).toEqual([...componentIds].sort())
 
@@ -160,11 +160,11 @@ describe('compat-registry Single Source of Truth', () => {
     }
 
     const summary = getCompatSummary()
-    expect(summary.total).toBe(200)
-    expect(summary.byCategory).toEqual({ base: 99, pro: 64, ai: 37 })
-    expect(summary.vueReady).toBe(200)
-    expect(summary.reactReady).toBe(200)
-    expect(summary.wcReady).toBe(200)
+    expect(summary.total).toBe(205)
+    expect(summary.byCategory).toEqual({ base: 99, pro: 69, ai: 37 })
+    expect(summary.vueReady).toBe(205)
+    expect(summary.reactReady).toBe(205)
+    expect(summary.wcReady).toBe(205)
     expect(summary.wcUnsupported).toBe(0)
     expect(summary.byTier.D).toBe(BASE_TIER_D_IDS.length + proTierD.length + AI_TIER_D_IDS.length)
   })

@@ -1,0 +1,76 @@
+---
+title: "CrystalizedBall 晶化电弧球"
+description: "带编织电弧光环与交互式旋涡微尘的发光玻璃球体特效"
+category: Effects
+status: beta
+since: 0.9.12
+tags: [orb, sphere, plasma, particles, electric, glow]
+syncStatus: reviewed
+verified: true
+---
+
+## 用法
+
+### 预设与粒子轨迹
+内置八套配色与物理预设（`plasma`、`aurora`、`nebula`、`ember`、`frost`、`solar`、`eclipse`、`abyss`）；滑过球体时指针会搅动内部星尘形成旋涡。
+:::TuffDemoWrapper{demo="CrystalizedBallDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxCrystalizedBall preset="plasma" motion="rise" style="height: 300px" />
+  </template>
+---
+:::
+
+### 最佳实践
+
+- 深色容器下保持默认 `theme="dark"` 以获得加色电弧辉光；浅色背景可切换为 `theme="light"`。
+- 较低的 `fill`（`0.35–0.55`）搭配 `motion="rise"` 可呈现底部聚积、向上升腾的星尘质感。
+- 可通过默认插槽在球心叠加简短标题或状态徽标。
+
+## API 参考
+
+### 属性
+
+| 属性名 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| `preset` | `'plasma' \| 'aurora' \| 'nebula' \| 'ember' \| 'frost' \| 'solar' \| 'eclipse' \| 'abyss'` | `'plasma'` | 视觉预设，显式传入的单项属性会覆盖预设值。 |
+| `color` | `string` | 跟随预设 | 球体主色调十六进制值，自动推导光晕、耀斑与粒子色。 |
+| `theme` | `'dark' \| 'light' \| 'auto'` | `'dark'` | 背景渲染模式。 |
+| `size` | `number` | `0.72` | 球体直径占容器短边比例（0.25–0.92）。 |
+| `strands` | `number` | 跟随预设 | 边缘编织的电弧股数（1–8）。 |
+| `crackle` | `number` | 跟随预设 | 电弧扭曲与噼啪抖动幅度（0–1.5）。 |
+| `flares` | `number` | 跟随预设 | 边缘外溢流动耀斑强度（0–1.5）。 |
+| `glow` | `number` | 跟随预设 | 外圈辉光强度（0–1.5）。 |
+| `haze` | `number` | 跟随预设 | 球内氛围光雾强度（0–1.2）。 |
+| `sparks` | `number` | 跟随预设 | 球壁内侧电弧放电频率（0–1）。 |
+| `particleCount` | `number` | 跟随预设 | 内部发光微尘数量（内部平滑封顶以稳守 60fps）。 |
+| `fill` | `number` | 跟随预设 | 微尘垂直填充比例（0.12–1）。 |
+| `motion` | `'rise' \| 'fall' \| 'drift' \| 'orbit'` | 跟随预设 | 微尘运动模式：上升、飘落、游走或轨道环绕。 |
+| `particleShape` | `'square' \| 'circle' \| 'spark'` | 跟随预设 | 粒子几何形状。 |
+| `depth` | `number` | 跟随预设 | 纵深层次与景深衰减（0–1）。 |
+| `twinkle` | `number` | 跟随预设 | 粒子闪烁幅度（0–1）。 |
+| `speed` | `number` | `1` | 边缘电弧速度倍率。 |
+| `dustSpeed` | `number` | `1` | 微尘运动速度倍率。 |
+| `sway` | `number` | 跟随预设 | 横向摆动幅度（0–1.5）。 |
+| `interactive` | `boolean` | `true` | 开启指针旋涡交互。 |
+| `hoverStrength` | `number` | `0.75` | 指针旋涡推力强度（0–1.5）。 |
+| `paused` | `boolean` | `false` | 暂停动画循环。 |
+
+### 插槽
+
+| 插槽名 | Props | 说明 |
+|--------|-------|------|
+| `default` | - | 居中叠加在球体之上的前景插槽。 |
+
+## 概述
+
+- 采用 `Float32Array` 粒子池驱动，避免逐帧内存分配抖动。
+- 离屏、页面隐藏、失焦、`<KeepAlive>` 失活、低电量或减少动态效果时自动暂停循环并保留静态帧。
+
+## 技术实现
+
+- 基于 Canvas 2D 过程式绘制编织谐波电弧、流动耀斑、内壁放电弧及阻尼旋涡粒子场。
+- 源码：`packages/tuffex/packages/components/src/crystalized-ball/`。
+
+<TuffDocSourceLink />

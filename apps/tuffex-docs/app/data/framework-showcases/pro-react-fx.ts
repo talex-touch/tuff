@@ -5,14 +5,17 @@ export type ProReactFxShowcaseId
   = | 'base-anchor'
     | 'base-surface'
     | 'border-beam'
+    | 'crystalized-ball'
     | 'distortion-wave'
     | 'fusion-surface'
     | 'glass-surface'
+    | 'gradient-ascii'
     | 'gradual-blur'
     | 'icon-morph'
     | 'image-generation'
     | 'liquid'
     | 'metal-fx'
+    | 'micro-slats'
     | 'neon-text'
     | 'pixel-field'
     | 'prism-glow'
@@ -131,6 +134,23 @@ export function BorderBeamDemo() {
     },
   },
 
+  'crystalized-ball': {
+    reactCode: () => `import { TxCrystalizedBall } from '@talex-touch/tuffex-react'
+import '@talex-touch/tuffex-react/style.css'
+
+export function CrystalizedBallDemo() {
+  return <TxCrystalizedBall preset="plasma" motion="rise" style={{ height: 240 }} />
+}`,
+    renderReact: (React, TuffexReact) => {
+      const TxCrystalizedBall = pickReactComponent(TuffexReact, 'TxCrystalizedBall')
+      return React.createElement(TxCrystalizedBall, {
+        preset: 'plasma',
+        motion: 'rise',
+        style: { height: 240, width: '100%' },
+      })
+    },
+  },
+
   'distortion-wave': {
     reactCode: locale => `import { TxDistortionWave } from '@talex-touch/tuffex-react'
 import '@talex-touch/tuffex-react/style.css'
@@ -215,6 +235,33 @@ export function GlassSurfaceDemo() {
           { style: { padding: 16 } },
           React.createElement('strong', null, locale === 'zh' ? '玻璃手记' : 'Glass Journal'),
           React.createElement('p', { style: { margin: '6px 0 0' } }, locale === 'zh' ? '层次清晰，景深可见' : 'Layered clarity with visible depth'),
+        ),
+      )
+    },
+  },
+
+  'gradient-ascii': {
+    reactCode: locale => `import { TxGradientAscii } from '@talex-touch/tuffex-react'
+import '@talex-touch/tuffex-react/style.css'
+
+export function GradientAsciiDemo() {
+  return (
+    <TxGradientAscii preset="atmosphere" shape="horizon" style={{ height: 220, borderRadius: 14 }}>
+      <div style={{ padding: 16, color: '#fff', fontWeight: 600 }}>
+        ${locale === 'zh' ? '悬停扰动字符 · 点击释放波纹' : 'Hover to scramble · Click for ripples'}
+      </div>
+    </TxGradientAscii>
+  )
+}`,
+    renderReact: (React, TuffexReact, locale) => {
+      const TxGradientAscii = pickReactComponent(TuffexReact, 'TxGradientAscii')
+      return React.createElement(
+        TxGradientAscii,
+        { preset: 'atmosphere', shape: 'horizon', style: { height: 220, width: '100%', borderRadius: 14 } },
+        React.createElement(
+          'div',
+          { style: { padding: 16, color: '#fff', fontWeight: 600 } },
+          locale === 'zh' ? '悬停扰动字符 · 点击释放波纹' : 'Hover to scramble · Click for ripples',
         ),
       )
     },
@@ -369,6 +416,23 @@ export function MetalFxDemo() {
         React.createElement(TxMetalBadge, { preset: 'silver' }, locale === 'zh' ? '金属徽章' : 'PRO'),
         React.createElement(TxMetalText, { preset: 'gold' }, locale === 'zh' ? '质感标题' : 'Metallic'),
       )
+    },
+  },
+
+  'micro-slats': {
+    reactCode: () => `import { TxMicroSlats } from '@talex-touch/tuffex-react'
+import '@talex-touch/tuffex-react/style.css'
+
+export function MicroSlatsDemo() {
+  return <TxMicroSlats preset="swell" color="#a855f7" style={{ height: 220, borderRadius: 14 }} />
+}`,
+    renderReact: (React, TuffexReact) => {
+      const TxMicroSlats = pickReactComponent(TuffexReact, 'TxMicroSlats')
+      return React.createElement(TxMicroSlats, {
+        preset: 'swell',
+        color: '#a855f7',
+        style: { height: 220, width: '100%', borderRadius: 14 },
+      })
     },
   },
 

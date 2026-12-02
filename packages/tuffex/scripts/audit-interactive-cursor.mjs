@@ -56,6 +56,7 @@ const REVIEWED = {
   'button': 'base .tx-button declares pointer; split-button parts declare their own',
   'context-menu': 'items render TxCardItem :clickable',
   'flat-radio': 'tabindex sits on the radiogroup container; items are TxFlatRadioItem',
+  'gradient-ascii': 'decorative background surface; pointer click triggers an ambient ripple effect rather than a navigation or button affordance',
   'group-block': 'TxBlockSwitch renders TxBlockSlot, whose content area declares pointer',
   'select': 'TxSelectItem renders TxCardItem :clickable',
   'switch': 'root <button> gets pointer from switch/style/index.scss',

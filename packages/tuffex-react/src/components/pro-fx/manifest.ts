@@ -42,7 +42,14 @@ export const PRO_FX_REACT_MANIFEST: Readonly<Record<string, ReactComponentManife
     sampleTsx: `<TxPrismGlow palette="spectrum" placement="bottom"><div style={{ padding: 18 }}>Generating canvas</div></TxPrismGlow>`,
   },
 
-  // Tier C (8)
+  // Tier C (11)
+  'crystalized-ball': {
+    id: 'crystalized-ball',
+    exports: ['TxCrystalizedBall'],
+    status: 'ready',
+    tier: 'C',
+    sampleTsx: `<TxCrystalizedBall preset="plasma" style={{ height: 260 }} />`,
+  },
   'fusion-surface': {
     id: 'fusion-surface',
     exports: ['TxFusionSurface'],
@@ -56,6 +63,13 @@ export const PRO_FX_REACT_MANIFEST: Readonly<Record<string, ReactComponentManife
     status: 'ready',
     tier: 'C',
     sampleTsx: `<TxGlassSurface width={320} height={140} borderRadius={20} backgroundOpacity={0.08}><div>Glass surface</div></TxGlassSurface>`,
+  },
+  'gradient-ascii': {
+    id: 'gradient-ascii',
+    exports: ['TxGradientAscii'],
+    status: 'ready',
+    tier: 'C',
+    sampleTsx: `<TxGradientAscii preset="atmosphere" shape="horizon" style={{ height: 220 }} />`,
   },
   'icon-morph': {
     id: 'icon-morph',
@@ -84,6 +98,13 @@ export const PRO_FX_REACT_MANIFEST: Readonly<Record<string, ReactComponentManife
     status: 'ready',
     tier: 'C',
     sampleTsx: `<TxMetalFx preset="chromatic"><button type="button">Upgrade</button></TxMetalFx>`,
+  },
+  'micro-slats': {
+    id: 'micro-slats',
+    exports: ['TxMicroSlats'],
+    status: 'ready',
+    tier: 'C',
+    sampleTsx: `<TxMicroSlats preset="swell" style={{ height: 220 }} />`,
   },
   'pixel-field': {
     id: 'pixel-field',

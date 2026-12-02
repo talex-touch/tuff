@@ -1,0 +1,30 @@
+.tx-gradient-ascii {
+  --tx-ga-bg: var(--tx-bg-color-page, #0b0d14);
+  position: relative;
+  width: 100%;
+  min-height: 220px;
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--tx-ga-bg);
+  isolation: isolate;
+}
+
+.tx-gradient-ascii.is-light {
+  --tx-ga-bg: var(--tx-bg-color, #f8fafc);
+}
+
+.tx-gradient-ascii__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.tx-gradient-ascii__content {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+}

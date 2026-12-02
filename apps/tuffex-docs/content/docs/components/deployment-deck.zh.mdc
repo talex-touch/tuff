@@ -1,0 +1,84 @@
+---
+title: "DeploymentDeck 部署堆叠卡片"
+description: "带动态点阵波形与可检视日志的透视堆叠流水线卡片组件"
+category: MotionCards
+status: beta
+since: 0.9.12
+tags: [deployment, deck, cards, pipeline, matrix, motion]
+syncStatus: reviewed
+verified: true
+---
+
+## 用法
+
+### 流水线阶段
+已完成阶段自动向上退入景深卡叠，当前活跃阶段位于最前；点击后方卡片即可检视对应阶段的耗时与日志。
+:::TuffDemoWrapper{demo="DeploymentDeckDemo" code-lang="vue"}
+---
+code: |
+  <script setup lang="ts">
+  const stages = [
+    { id: 'init', title: '初始化环境', status: 'success', duration: 2.4, log: 'iad1 容器就绪' },
+    { id: 'clone', title: '拉取仓库', status: 'success', duration: 1.2, log: '已检出 main 分支' },
+    { id: 'build', title: '构建产物', status: 'running', duration: 4, progress: 0.65, timestamp: '11:54:36.892', log: '正在收集页面数据…', tone: 'warning' },
+  ]
+  </script>
+
+  <template>
+    <TxDeploymentDeck :stages="stages" style="max-width: 420px" />
+  </template>
+---
+:::
+
+### 最佳实践
+
+- 阶段标题保持精炼，避免在堆叠顶栏中被过早截断。
+- 有明确进度百分比时传入 `progress`（0–1），未知进度时留空以显示平滑扫描波。
+- 使用 `#actions` 插槽承接重新部署或失败重试等轻量操作按钮。
+
+## API 参考
+
+### 属性
+
+| 属性名 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| `stages` | `DeploymentDeckStage[]` | `[]` | 按顺序排列的部署或流水线阶段列表。 |
+| `activeIndex` | `number` | 自动 | 受控前景卡片索引；省略时自动聚焦运行中、失败或最近完成阶段。 |
+| `maxVisibleStack` | `number` | `4` | 前景卡片上方最多露出的历史堆叠张数。 |
+| `stackOffset` | `number` | `34` | 每张堆叠卡片的纵向露出高度（px）。 |
+| `matrixRows` | `number` | `8` | 点阵波形画布的纵向行数。 |
+| `matrixHeight` | `number` | `62` | 点阵显示区域高度（px）。 |
+| `showMatrix` | `boolean` | `true` | 是否显示前景卡片内的 LED 点阵波形。 |
+| `interactive` | `boolean` | `true` | 是否允许点击堆叠卡片切换检视。 |
+| `theme` | `'auto' \| 'dark' \| 'light'` | `'auto'` | 表面深浅主题覆盖。 |
+| `paused` | `boolean` | `false` | 暂停点阵动画循环。 |
+| `ariaLabel` | `string` | `'Deployment stages'` | 读屏器播报的区域标签。 |
+
+### 事件
+
+| 事件名 | 参数 | 说明 |
+|--------|------|------|
+| `update:activeIndex` | `number` | 切换检视阶段时触发。 |
+| `select` | `{ stage: DeploymentDeckStage; index: number }` | 点击堆叠卡片时触发。 |
+
+### 插槽
+
+| 插槽名 | Props | 说明 |
+|--------|-------|------|
+| `badge` | `{ stage, index }` | 前景卡片顶栏右侧附加徽标。 |
+| `footer` | `{ stage, index }` | 自定义前景卡片底部的日志区域。 |
+| `actions` | `{ activeStage, activeIndex }` | 卡片组底部的操作区插槽。 |
+
+## 概述
+
+- 历史堆叠卡头采用语义 `<button type="button">`，具备完整键盘焦点环与无障碍标签。
+- 阶段状态变更通过 `role="status" aria-live="polite"` 区域温和播报。
+- 离屏、隐藏、失焦、`<KeepAlive>` 失活、低电量模式或减少动态效果时自动停止点阵动画并保留清晰静态帧。
+
+## 技术实现
+
+- 堆叠层通过 CSS 自定义属性驱动透视缩放与纵向位移过渡。
+- `matrix.ts` 以纯 Canvas 2D 在约 30fps 下绘制高分屏点阵波形，无外部图形库依赖。
+- 源码：`packages/tuffex/packages/components/src/deployment-deck/`。
+
+<TuffDocSourceLink />

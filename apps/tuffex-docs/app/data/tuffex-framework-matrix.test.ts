@@ -93,30 +93,30 @@ describe('tuffex-framework-matrix', () => {
     const exportedSlugs = readExportedComponentSlugs()
     const matrixSlugs = TUFFEX_FRAMEWORK_MATRIX.map(entry => entry.id).sort((a, b) => a.localeCompare(b))
 
-    expect(exportedSlugs).toHaveLength(200)
+    expect(exportedSlugs).toHaveLength(205)
     expect(matrixSlugs).toEqual(exportedSlugs)
     expect(TUFFEX_FRAMEWORK_MAP.size).toBe(exportedSlugs.length)
   })
 
-  it('achieves 200/200 Vue, React, and Web Components parity across Base (99), Pro (64), and AI (37) suites', () => {
+  it('achieves 205/205 Vue, React, and Web Components parity across Base (99), Pro (69), and AI (37) suites', () => {
     const baseSlugs = readSuiteSlugs(baseIndexPath)
     const proSlugs = readSuiteSlugs(proIndexPath)
     const aiSlugs = readSuiteSlugs(aiIndexPath)
     expect(baseSlugs).toHaveLength(99)
-    expect(proSlugs).toHaveLength(64)
+    expect(proSlugs).toHaveLength(69)
     expect(aiSlugs).toHaveLength(37)
 
     const expectedAll = [...baseSlugs, ...proSlugs, ...aiSlugs].sort((a, b) => a.localeCompare(b))
-    expect(expectedAll).toHaveLength(200)
+    expect(expectedAll).toHaveLength(205)
 
-    expect(READY_COMPONENT_IDS).toHaveLength(200)
-    expect(PHASE_1_READY_IDS).toHaveLength(200)
+    expect(READY_COMPONENT_IDS).toHaveLength(205)
+    expect(PHASE_1_READY_IDS).toHaveLength(205)
     expect(
       PHASE_1_TIER_A_IDS.length
       + PHASE_1_TIER_B_IDS.length
       + PHASE_1_TIER_C_IDS.length
       + PHASE_1_TIER_D_IDS.length,
-    ).toBe(200)
+    ).toBe(205)
     expect(PHASE_1_TIER_D_IDS).toHaveLength(44)
     expect([...READY_COMPONENT_IDS].sort((a, b) => a.localeCompare(b))).toEqual(expectedAll)
 
@@ -131,8 +131,8 @@ describe('tuffex-framework-matrix', () => {
 
     expect(baseReactReady).toHaveLength(99)
     expect(baseWcReady).toHaveLength(99)
-    expect(proReactReady).toHaveLength(64)
-    expect(proWcReady).toHaveLength(64)
+    expect(proReactReady).toHaveLength(69)
+    expect(proWcReady).toHaveLength(69)
     expect(aiReactReady).toHaveLength(37)
     expect(aiWcReady).toHaveLength(37)
     expect(reactReady).toEqual(expectedAll)
@@ -181,10 +181,10 @@ describe('tuffex-framework-matrix', () => {
     expect(TIER_D_UNSUPPORTED_WC_IDS).toEqual([])
   })
 
-  it('ships complete WC tags, React exports, and interactive SSR-safe showcases for all 200 ready modules', () => {
+  it('ships complete WC tags, React exports, and interactive SSR-safe showcases for all 205 ready modules', () => {
     expect(Object.keys(TUFFEX_FRAMEWORK_SHOWCASES)).toHaveLength(100)
-    expect(Object.keys(PRO_WC_SHOWCASES)).toHaveLength(64)
-    expect(Object.keys(PRO_REACT_SHOWCASES)).toHaveLength(64)
+    expect(Object.keys(PRO_WC_SHOWCASES)).toHaveLength(69)
+    expect(Object.keys(PRO_REACT_SHOWCASES)).toHaveLength(69)
     expect(Object.keys(AI_WC_SHOWCASES)).toHaveLength(36)
     expect(Object.keys(AI_REACT_SHOWCASES)).toHaveLength(36)
 
@@ -242,21 +242,21 @@ describe('tuffex-framework-matrix', () => {
     }
   })
 
-  it('computes dynamic coverage summary counters accurately at 200/200 (100%)', () => {
+  it('computes dynamic coverage summary counters accurately at 205/205 (100%)', () => {
     const summary = getFrameworkCoverageSummary()
-    expect(summary.total).toBe(200)
-    expect(summary.vue.ready).toBe(200)
+    expect(summary.total).toBe(205)
+    expect(summary.vue.ready).toBe(205)
     expect(summary.vue.percent).toBe(100)
-    expect(summary.react.ready).toBe(200)
+    expect(summary.react.ready).toBe(205)
     expect(summary.react.percent).toBe(100)
-    expect(summary.wc.ready).toBe(200)
+    expect(summary.wc.ready).toBe(205)
     expect(summary.wc.percent).toBe(100)
     expect(summary.wc.unsupported).toBe(0)
     expect(summary.byCategory.base).toEqual({ total: 99, reactReady: 99, wcReady: 99 })
-    expect(summary.byCategory.pro).toEqual({ total: 64, reactReady: 64, wcReady: 64 })
+    expect(summary.byCategory.pro).toEqual({ total: 69, reactReady: 69, wcReady: 69 })
     expect(summary.byCategory.ai).toEqual({ total: 37, reactReady: 37, wcReady: 37 })
-    expect(summary.react.ready + summary.react.planned + summary.react.experimental + summary.react.unsupported).toBe(200)
-    expect(summary.wc.ready + summary.wc.planned + summary.wc.experimental + summary.wc.unsupported).toBe(200)
+    expect(summary.react.ready + summary.react.planned + summary.react.experimental + summary.react.unsupported).toBe(205)
+    expect(summary.wc.ready + summary.wc.planned + summary.wc.experimental + summary.wc.unsupported).toBe(205)
   })
 
   it('resolves component slugs from localized and unprefixed docs paths while ignoring overview/template pages', () => {
@@ -303,7 +303,7 @@ describe('tuffex-framework-matrix', () => {
     expect(normalizeDocsFramework('unknown')).toBe('vue')
   })
 
-  it('derives all 200 entries directly from @talex-touch/tuffex-core/compat Single Source of Truth', () => {
+  it('derives all 205 entries directly from @talex-touch/tuffex-core/compat Single Source of Truth', () => {
     expect(TUFFEX_FRAMEWORK_MATRIX).toHaveLength(COMPAT_REGISTRY.length)
     for (const coreEntry of COMPAT_REGISTRY) {
       const nexusEntry = getComponentFrameworkEntry(coreEntry.id)
@@ -346,7 +346,7 @@ describe('tuffex-framework-matrix', () => {
     }
   })
 
-  it('links live WC and React runtimes and SSR-renders all 100 Pro & AI React showcases without error', () => {
+  it('links live WC and React runtimes and SSR-renders all 105 Pro & AI React showcases without error', () => {
     const probe = probeFrameworkRuntimes(join(import.meta.dirname, '../..'))
     expect(probe.wcAvailable).toBe(true)
     expect(probe.reactAvailable).toBe(true)
@@ -355,7 +355,7 @@ describe('tuffex-framework-matrix', () => {
       ...PRO_REACT_SHOWCASES,
       ...AI_REACT_SHOWCASES,
     }
-    expect(Object.keys(newShowcases)).toHaveLength(100)
+    expect(Object.keys(newShowcases)).toHaveLength(105)
 
     for (const [id, showcase] of Object.entries(newShowcases)) {
       const el = showcase.renderReact(React as any, TuffexReact as unknown as Record<string, unknown>, 'en') as React.ReactElement

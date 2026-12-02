@@ -8,8 +8,12 @@ export { sizePresets as borderBeamSizePresets, sizeThemePresets as borderBeamSiz
 // `SizeConfig`/`ThemeColors` are too generic for the star barrel — alias them.
 export type {
   BorderBeamColorVariant,
+  BorderBeamLook,
+  BorderBeamMood,
   BorderBeamProps,
   BorderBeamSize,
+  BorderBeamSuccess,
+  BorderBeamSuccessController,
   BorderBeamTheme,
   SizeConfig as BorderBeamSizeConfig,
   ThemeColors as BorderBeamThemeColors,

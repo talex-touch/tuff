@@ -1,0 +1,76 @@
+---
+title: "MicroSlats 微格海浪"
+description: "透视倾斜的微格条带海面背景，支持涌浪波峰微光、景深雾化与指针尾迹"
+category: Effects
+status: beta
+since: 0.9.12
+tags: [slats, waves, perspective, background, canvas, wake, fog]
+syncStatus: reviewed
+verified: true
+---
+
+## 用法
+
+### 波浪预设与指针尾迹
+内置四种海浪预设（`swell`、`tide`、`storm`、`signal`）；划过表面时指针会在微格间激起持久的高光尾迹。
+:::TuffDemoWrapper{demo="MicroSlatsDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxMicroSlats preset="swell" color="#a855f7" style="height: 260px" />
+  </template>
+---
+:::
+
+### 最佳实践
+
+- 建议使用较深的 `backgroundColor`（默认 `#120f17`），以突出波峰处的 `glintColor` 镜面微光。
+- 将 `speed` 设为 `0` 并保持 `interactive` 开启，即可得到仅在鼠标经过时泛起涟漪的静谧面板。
+- `perspective` 设为 `0.5–0.85` 呈现深远海面感，设为 `0` 则退化为竖直微格百叶墙。
+
+## API 参考
+
+### 属性
+
+| 属性名 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| `preset` | `'swell' \| 'tide' \| 'storm' \| 'signal'` | `'swell'` | 波浪预设，显式传入的单项属性会覆盖预设值。 |
+| `color` | `string` | `'#a855f7'` | 微格主色调十六进制值。 |
+| `glintColor` | `string` | `'#ffffff'` | 波峰与指针尾迹处的高光颜色。 |
+| `backgroundColor` | `string` | `'#120f17'` | 背景色（传 `'transparent'` 可透出宿主背景）。 |
+| `slatWidth` | `number` | `10` | 单个微格宽度（CSS 像素）。 |
+| `slatHeight` | `number` | `24` | 单个微格完整高度（CSS 像素）。 |
+| `gap` | `number` | `3` | 微格间距（CSS 像素）。 |
+| `roundness` | `number` | `0.75` | 圆角程度，`0` 为直角，`1` 为全胶囊。 |
+| `scale` | `number` | 跟随预设 | 波长尺度（值越大涌浪越宽缓）。 |
+| `speed` | `number` | 跟随预设 | 波浪推进速度倍率（`0` 时静止海面但仍响应指针尾迹）。 |
+| `direction` | `number` | 跟随预设 | 涌浪传播角度（度，`270` 为朝向观察者翻涌）。 |
+| `chop` | `number` | 跟随预设 | 锐化波峰、压平波谷的涌浪锋利度（0–1）。 |
+| `stretch` | `number` | 跟随预设 | 微格高度随波高拉伸的幅度（0–1）。 |
+| `glint` | `number` | 跟随预设 | 波峰镜面高光强度（0–1.2）。 |
+| `contrast` | `number` | 跟随预设 | 波谷暗部与波峰亮部的对比度（0.4–2.5）。 |
+| `perspective` | `number` | 跟随预设 | 透视纵深强度（`0` 为平面墙，`1` 为深倾海面）。 |
+| `fog` | `number` | 跟随预设 | 远景雾化衰减强度（0–1）。 |
+| `interactive` | `boolean` | `true` | 开启指针经过时的尾迹波动。 |
+| `cursorStrength` | `number` | `1` | 指针尾迹增强幅度（0–2）。 |
+| `cursorSize` | `number` | `54` | 指针影响半径（CSS 像素）。 |
+| `trail` | `number` | `1.4` | 尾迹余晖衰减时长（秒）。 |
+| `paused` | `boolean` | `false` | 暂停动画循环。 |
+
+### 插槽
+
+| 插槽名 | Props | 说明 |
+|--------|-------|------|
+| `default` | - | 渲染在微格海面之上的前景内容插槽。 |
+
+## 概述
+
+- 通过地平线透视缩放与指数级景深雾化构建层次感，高密度排布仍清晰克制。
+- 离屏、页面隐藏、失焦、`<KeepAlive>` 失活、低电量或减少动态效果时自动暂停循环并保留当前帧。
+
+## 技术实现
+
+- 基于 Canvas 2D 多谐波涌浪场、胶囊微格绘制与环形缓冲指针尾迹引擎构建。
+- 源码：`packages/tuffex/packages/components/src/micro-slats/`。
+
+<TuffDocSourceLink />
