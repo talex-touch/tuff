@@ -1,5 +1,15 @@
 # TouchX UI 更新日志
 
+## [0.9.13] - 2026-12-02
+
+### 📦 组件变动 (Components)
+
+- **更新组件**: `icon`
+
+### ✨ 组件增强
+
+- **`TxIcon` 支持 `swatch` 与 `svg` 图标类型**：新增 `type: "swatch"`（支持 `secondary` 双色分瓣与 `shape: "circle" | "rounded" | "split"` 几何变体）与 `type: "svg"` 安全内联矢量渲染，满足声明式插件视图与色卡预览场景且保持样式体积零增幅。
+
 ## [0.9.12] - 2026-12-02
 
 ### 📦 组件变动 (Components)

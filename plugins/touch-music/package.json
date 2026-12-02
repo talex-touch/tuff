@@ -1,7 +1,7 @@
 {
   "name": "@talex-touch/touch-music-plugin",
   "type": "module",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "packageManager": "pnpm@11.24.0",
   "description": "Cross-platform music search and playback plugin with word-by-word lyrics for Tuff.",

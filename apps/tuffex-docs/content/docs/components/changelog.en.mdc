@@ -13,11 +13,20 @@ verified: false
 
 | Item | Value |
 |------|-------|
-| Source version | **0.9.12** |
-| Release version | **0.9.12** (latest npm release) |
+| Source version | **0.9.13** |
+| Release version | **0.9.13** (latest npm release) |
 | Component modules | **200**: Base 99 · Pro 64 · AI 37 |
 
 ## Release History
+
+### Version 0.9.13 (2026-12-02)
+
+Extend `TxIcon` with `swatch` color-chip rendering and inline `svg` icon support for declarative plugin surfaces.
+
+- **New components**: none
+- **Main updated components**: icon
+- **Key features & fixes**:
+  - **`TxIcon` swatch & inline SVG types**: add `type: "swatch"` (with `secondary` split color and `shape: "circle" | "rounded" | "split"`) and `type: "svg"` inline vector rendering with zero CSS bundle-size growth.
 
 ### Version 0.9.12 (2026-12-02)
 
