@@ -454,8 +454,8 @@ describe('base Pack B custom elements (34 modules / 42 tags)', () => {
       return
 
     const distMod = await import(/* @vite-ignore */ pathToFileURL(distEntryPath).href)
-    expect(distMod.WC_READY_COMPONENT_IDS).toHaveLength(202)
-    expect(distMod.ALL_TUFFEX_ELEMENT_BUNDLES).toHaveLength(266)
+    expect(distMod.WC_READY_COMPONENT_IDS).toHaveLength(207)
+    expect(distMod.ALL_TUFFEX_ELEMENT_BUNDLES).toHaveLength(271)
     expect(typeof distMod.registerTuffexElements).toBe('function')
     expect(typeof distMod.defineTxDataTable).toBe('function')
     expect(typeof distMod.defineTxSurfaceIcon).toBe('function')
