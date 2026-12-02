@@ -2084,7 +2084,11 @@
       "deleteConfirm": "Confirm Delete",
       "deleteConfirmTitle": "Delete Conversation",
       "deleteConfirmLabel": "Delete conversation “{title}”? This cannot be undone.",
-      "loading": "Generating…"
+      "loading": "Generating…",
+      "runningCount": "{count} running",
+      "unreadCount": "{count} unread",
+      "unread": "Unread",
+      "markAllRead": "Mark all read"
     },
     "projects": {
       "chats": "Chats",
@@ -2915,6 +2919,10 @@
     "copy": "Copy",
     "copied": "Copied",
     "selectionActions": "Selection actions",
+    "annotations": {
+      "saveNote": "Save note",
+      "sendBatch": "Send notes to chat ({count})"
+    },
     "quote": "Quote",
     "regenerate": "Regenerate",
     "chartEdit": "Edit data",
@@ -3430,7 +3438,27 @@
       "canvasSessionSaveTooLarge": "Canvas exceeds the storage size limit and was not saved. Remove unused frames or history snapshots, then try again.",
       "canvasSessionSaveFrameLimit": "Canvas exceeds the maximum of {max} frames and was not saved. Remove frames to resume saving.",
       "canvasFrameLimitReached": "Board limit reached ({max} frames). Remove a frame before adding another.",
-      "canvasSessionRetry": "Retry"
+      "canvasSessionRetry": "Retry",
+      "canvasInspectTool": "Inspect element (I)",
+      "canvasAskElementAction": "Ask AI",
+      "canvasQueueElementAction": "Queue note",
+      "canvasAskElementPlaceholder": "Describe how to change this element...",
+      "canvasAskElementSubmit": "Send to AI",
+      "canvasQueueElementSubmit": "Queue note",
+      "canvasAgentBusyHint": "Agent is busy — note will be queued until idle",
+      "canvasQueuedNotesTitle": "Queued element notes",
+      "canvasFlushQueuedNotes": "Send queued notes",
+      "canvasClearQueuedNote": "Remove queued note",
+      "canvasDismissSelection": "Dismiss selection",
+      "canvasDeferredNotesReady": "{count} queued canvas element notes ready to send",
+      "capturePageToChat": "Capture page to chat",
+      "captureEmptyPage": "Open a web page before capturing context.",
+      "captureErrorPage": "Cannot capture a page with errors.",
+      "captureLoadingHint": "Page still loading — click to capture available context",
+      "captureLoadingPartial": "Page is still loading — captured available context to chat.",
+      "captureCrossOriginFallback": "Cross-origin page body unavailable — captured URL and title to chat.",
+      "captureMetadataOnlyFallback": "Page body unavailable — captured URL and title to chat.",
+      "captureSuccess": "Captured page context to chat."
     },
     "tdsLint": {
       "title": "TDS Visual Lint",
@@ -10467,7 +10495,8 @@
       "toggleSidebar": "Toggle sidebar",
       "togglePanel": "Toggle preview panel",
       "toggleTerminal": "Toggle terminal",
-      "focusComposer": "Focus the input"
+      "focusComposer": "Focus the input",
+      "switchRecentConversation": "Switch to recent conversation"
     }
   },
   "appMenu": {

@@ -1,6 +1,8 @@
 export * from './types'
 export * from './canvas-geometry'
 export * from './canvas-history'
+export * from './element-selection'
+export * from './deferred-notes'
 export * from './mockup-options'
 export * from './mockup-renderer'
 export { default as TdsDesignCanvas } from './TdsDesignCanvas.vue'

@@ -11,6 +11,11 @@ import {
   resetConversationLoading,
   setConversationLoading
 } from '~/modules/conversation/useConversationLoading'
+import {
+  markConversationRead,
+  markConversationUnread,
+  resetConversationActivity
+} from './useConversationActivity'
 import ShellProjectRows from './ShellProjectRows.vue'
 
 vi.mock('vue-i18n', () => ({
@@ -274,5 +279,40 @@ describe('shellProjectRows loading state', () => {
     // Inactive row is loading but NOT active (does not match &.is-loading.active)
     expect(rows[1].classes()).toContain('is-loading')
     expect(rows[1].classes()).not.toContain('active')
+  })
+
+  it('shows unread indicator dot for unread rows, hides while loading, and clears when read', async () => {
+    resetConversationActivity()
+    try {
+      markConversationUnread('unread-conv')
+      const wrapper = mountRows([
+        conversationRow('unread-conv', 'Unread Chat'),
+        conversationRow('read-conv', 'Read Chat')
+      ])
+
+      const rows = wrapper.findAll('.ShellProjectRows-Row')
+      expect(rows[0].classes()).toContain('is-unread')
+      expect(rows[0].find('[data-testid="shell-row-unread-dot"]').exists()).toBe(true)
+      expect(rows[1].classes()).not.toContain('is-unread')
+      expect(rows[1].find('[data-testid="shell-row-unread-dot"]').exists()).toBe(false)
+
+      // Loading indicator takes precedence over unread dot.
+      setConversationLoading('unread-conv', true)
+      await wrapper.vm.$nextTick()
+      expect(rows[0].classes()).not.toContain('is-unread')
+      expect(rows[0].find('[data-testid="shell-row-unread-dot"]').exists()).toBe(false)
+
+      // Clearing loading restores unread dot until conversation is marked read.
+      setConversationLoading('unread-conv', false)
+      await wrapper.vm.$nextTick()
+      expect(rows[0].find('[data-testid="shell-row-unread-dot"]').exists()).toBe(true)
+
+      markConversationRead('unread-conv')
+      await wrapper.vm.$nextTick()
+      expect(rows[0].classes()).not.toContain('is-unread')
+      expect(rows[0].find('[data-testid="shell-row-unread-dot"]').exists()).toBe(false)
+    } finally {
+      resetConversationActivity()
+    }
   })
 })

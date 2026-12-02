@@ -10,8 +10,18 @@ import type {
   WorkspaceGitFileStatus,
   WorkspaceGitRemoteEntry,
   WorkspaceGitRemoteProvider,
-  WorkspaceGitStatusResult
+  WorkspaceGitStatusResult,
+  WorkspaceGitTurnDiffFileEntry
 } from '@talex-touch/utils/transport/sdk/domains/workspace-git'
+import type {
+  DiffCommentSide,
+  DiffLineRangeSelection,
+  DiffLineSelectionAnchor,
+  ParsedDiffLine,
+  SendTurnReviewCommentsPayload,
+  TurnReviewComment,
+  TurnSnapshot
+} from './git-turn-review'
 import {
   TxContextMenu,
   TxContextMenuDivider,
@@ -36,20 +46,40 @@ import {
   resolveAuthorInitials,
   resolveRemoteNameForBranch
 } from './git-branch-tree'
+import {
+  countTurnReviewCommentsForFile,
+  createFallbackTurnSnapshot,
+  createTurnReviewComment,
+  deriveFallbackTurnDiffFiles,
+  findCommentsAnchoredAtDiffLine,
+  formatLineRangeAnchor,
+  formatTurnReviewCommentsForAgent,
+  hasCommentCoveringDiffLine,
+  isDiffLineInSelection,
+  parseUnifiedDiff,
+  removeTurnReviewComment,
+  removeTurnReviewCommentsForFile,
+  selectDiffLineRange,
+  toTurnSnapshotFromSummary,
+  updateTurnReviewComment
+} from './git-turn-review'
+import TurnReviewCommentComposer from './TurnReviewCommentComposer.vue'
+import TurnReviewCommentsTray from './TurnReviewCommentsTray.vue'
 
 type GitSubTab = 'changes' | 'branches' | 'log'
 
 type PendingConfirm =
   | { kind: 'discard'; file: WorkspaceGitFileEntry }
+  | {
+      kind: 'revert-file'
+      file: { path: string; staged: boolean; untracked: boolean }
+      strategy: 'restore-baseline' | 'git-checkout' | 'remove-untracked'
+      snapshotId: string | null
+    }
   | { kind: 'pull' }
   | { kind: 'push' }
   | { kind: 'delete-branch'; branch: WorkspaceGitBranchEntry; force: boolean }
   | { kind: 'remove-remote'; remote: WorkspaceGitRemoteEntry }
-
-interface DiffLine {
-  type: 'meta' | 'hunk' | 'add' | 'del' | 'context'
-  text: string
-}
 
 const props = defineProps<{
   cwd?: string
@@ -60,6 +90,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'open-file', payload: { path: string; displayPath: string }): void
   (event: 'open-web', url: string): void
+  (event: 'send-review-comments', payload: SendTurnReviewCommentsPayload): void
 }>()
 
 const { t } = useI18n()
@@ -106,6 +137,16 @@ const branchQuery = ref('')
 
 const selectedFile = ref<{ path: string; staged: boolean; untracked: boolean } | null>(null)
 const diffResult = ref<WorkspaceGitDiffResult | null>(null)
+
+const turnSnapshot = ref<TurnSnapshot | null>(null)
+const turnDiffEntries = ref<WorkspaceGitTurnDiffFileEntry[]>([])
+const turnScopeOnly = ref(false)
+const capturingBaseline = ref(false)
+
+const activeSelection = ref<DiffLineRangeSelection | null>(null)
+const selectionAnchor = ref<DiffLineSelectionAnchor | null>(null)
+const pendingComments = ref<TurnReviewComment[]>([])
+const sendingReviewComments = ref(false)
 
 const expandedFolderIds = ref<Set<string>>(new Set())
 const treeExpansionInitialized = ref(false)
@@ -155,6 +196,8 @@ let logRequestSeq = 0
 let branchPreviewSeq = 0
 let commitFileDiffSeq = 0
 let commitFilesRequestSeq = 0
+let turnDiffRequestSeq = 0
+let baselineGeneration = 0
 
 const target = computed(() => ({
   ...(props.cwd ? { cwd: props.cwd } : {}),
@@ -168,6 +211,33 @@ const unstagedFiles = computed(() =>
   (status.value?.files ?? []).filter((item) => item.unstaged || item.untracked || item.conflicted)
 )
 const totalChanges = computed(() => stagedFiles.value.length + unstagedFiles.value.length)
+
+const effectiveTurnDiffEntries = computed<WorkspaceGitTurnDiffFileEntry[]>(() => {
+  if (turnDiffEntries.value.length > 0) return turnDiffEntries.value
+  return deriveFallbackTurnDiffFiles(status.value?.files ?? [], turnSnapshot.value)
+})
+
+const turnDiffByPath = computed(
+  () => new Map(effectiveTurnDiffEntries.value.map((entry) => [entry.path, entry]))
+)
+
+const turnChangedCount = computed(
+  () => effectiveTurnDiffEntries.value.filter((entry) => entry.changedInTurn).length
+)
+
+const visibleStagedFiles = computed(() => {
+  if (!turnSnapshot.value || !turnScopeOnly.value) return stagedFiles.value
+  return stagedFiles.value.filter(
+    (file) => turnDiffByPath.value.get(file.path)?.changedInTurn !== false
+  )
+})
+
+const visibleUnstagedFiles = computed(() => {
+  if (!turnSnapshot.value || !turnScopeOnly.value) return unstagedFiles.value
+  return unstagedFiles.value.filter(
+    (file) => turnDiffByPath.value.get(file.path)?.changedInTurn !== false
+  )
+})
 
 const normalizedBranchQuery = computed(() => branchQuery.value.trim())
 
@@ -247,29 +317,8 @@ const diffTransitionKey = computed(() =>
   selectedFile.value ? `${selectedFile.value.path}:${selectedFile.value.staged}` : 'none'
 )
 
-function parseUnifiedDiffLines(raw: string): DiffLine[] {
-  if (!raw) return []
-  return raw.split('\n').map((text) => {
-    if (
-      text.startsWith('diff --git') ||
-      text.startsWith('index ') ||
-      text.startsWith('new file') ||
-      text.startsWith('deleted file') ||
-      text.startsWith('--- ') ||
-      text.startsWith('+++ ')
-    ) {
-      return { type: 'meta', text }
-    }
-    if (text.startsWith('@@')) return { type: 'hunk', text }
-    if (text.startsWith('+')) return { type: 'add', text }
-    if (text.startsWith('-')) return { type: 'del', text }
-    return { type: 'context', text }
-  })
-}
-
-const parsedDiffLines = computed<DiffLine[]>(() =>
-  parseUnifiedDiffLines(diffResult.value?.diff ?? '')
-)
+const parsedDiff = computed(() => parseUnifiedDiff(diffResult.value?.diff ?? ''))
+const parsedDiffLines = computed<ParsedDiffLine[]>(() => parsedDiff.value.lines)
 
 const commitDiffTransitionKey = computed(() =>
   selectedCommitFile.value
@@ -277,9 +326,250 @@ const commitDiffTransitionKey = computed(() =>
     : 'none'
 )
 
-const parsedCommitDiffLines = computed<DiffLine[]>(() =>
-  parseUnifiedDiffLines(commitFileDiff.value?.diff ?? '')
+const parsedCommitDiffLines = computed<ParsedDiffLine[]>(
+  () => parseUnifiedDiff(commitFileDiff.value?.diff ?? '').lines
 )
+
+function diffLineCssClass(line: ParsedDiffLine): string {
+  return line.type === 'hunk-header' ? 'is-hunk' : `is-${line.type}`
+}
+
+function fileCommentCount(filePath: string): number {
+  return countTurnReviewCommentsForFile(pendingComments.value, filePath)
+}
+
+function clearDiffSelection(): void {
+  activeSelection.value = null
+  selectionAnchor.value = null
+}
+
+function onDiffLineGutterClick(
+  line: ParsedDiffLine,
+  side: DiffCommentSide,
+  event: MouseEvent
+): void {
+  if (!selectedFile.value) return
+  const next = selectDiffLineRange({
+    lines: parsedDiffLines.value,
+    filePath: selectedFile.value.path,
+    lineIndex: line.index,
+    side,
+    shiftKey: event.shiftKey,
+    anchor: selectionAnchor.value,
+    staged: selectedFile.value.staged
+  })
+  activeSelection.value = next.selection
+  selectionAnchor.value = next.anchor
+}
+
+function submitActiveReviewComment(body: string): void {
+  if (!activeSelection.value) return
+  const created = createTurnReviewComment(activeSelection.value, body)
+  if (!created) return
+  pendingComments.value = [...pendingComments.value, created]
+  clearDiffSelection()
+}
+
+function editPendingReviewComment(id: string, body: string): void {
+  pendingComments.value = updateTurnReviewComment(pendingComments.value, id, body)
+}
+
+function deletePendingReviewComment(id: string): void {
+  pendingComments.value = removeTurnReviewComment(pendingComments.value, id)
+}
+
+function clearPendingReviewComments(): void {
+  pendingComments.value = []
+}
+
+function jumpToCommentFile(comment: TurnReviewComment): void {
+  const match = (status.value?.files ?? []).find((file) => file.path === comment.filePath)
+  if (match) {
+    const staged =
+      comment.staged !== undefined
+        ? comment.staged && match.staged
+        : match.staged && !match.unstaged && !match.untracked
+    void loadDiff(match.path, staged, staged ? false : match.untracked)
+  } else {
+    void loadDiff(comment.filePath, Boolean(comment.staged), false)
+  }
+}
+
+async function sendPendingReviewComments(): Promise<void> {
+  if (sendingReviewComments.value || pendingComments.value.length === 0) return
+  const snapshot = pendingComments.value.map((item) => ({ ...item }))
+  const sentVersions = new Map(
+    snapshot.map((item) => [item.id, `${item.updatedAt ?? 0}\0${item.body}`])
+  )
+  const selectionBeforeSend = activeSelection.value
+  const prompt = formatTurnReviewCommentsForAgent(snapshot)
+  if (!prompt) return
+
+  sendingReviewComments.value = true
+  const primaryPath = snapshot[0]!.filePath
+  let settled: Promise<boolean> | null = null
+  try {
+    emit('send-review-comments', {
+      prompt,
+      comments: snapshot,
+      filePath: resolveRepoFilePath(primaryPath),
+      displayPath: primaryPath,
+      settle: (result) => {
+        settled = Promise.resolve(result)
+      }
+    })
+    const accepted = settled ? await settled : true
+    if (accepted) {
+      pendingComments.value = pendingComments.value.filter(
+        (item) => sentVersions.get(item.id) !== `${item.updatedAt ?? 0}\0${item.body}`
+      )
+      if (activeSelection.value === selectionBeforeSend) {
+        clearDiffSelection()
+      }
+      toast.success(
+        snapshot.length === 1
+          ? 'Sent 1 review comment to AI'
+          : `Sent ${snapshot.length} review comments to AI`
+      )
+    }
+  } finally {
+    sendingReviewComments.value = false
+  }
+}
+
+function onDiffPaneKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && activeSelection.value) {
+    event.preventDefault()
+    clearDiffSelection()
+  }
+}
+
+async function refreshTurnDiff(): Promise<void> {
+  if (!turnSnapshot.value || !gitSdk || typeof gitSdk.diffTurnSnapshot !== 'function') {
+    turnDiffEntries.value = []
+    return
+  }
+  const key = targetKey.value
+  const seq = ++turnDiffRequestSeq
+  try {
+    const res = await gitSdk.diffTurnSnapshot({
+      ...target.value,
+      snapshotId: turnSnapshot.value.id
+    })
+    if (seq !== turnDiffRequestSeq || key !== targetKey.value) return
+    if (res.ok) {
+      turnDiffEntries.value = res.files
+      if (!res.hasBaseline) {
+        turnSnapshot.value = null
+        turnScopeOnly.value = false
+        if (pendingConfirm.value?.kind === 'revert-file') {
+          pendingConfirm.value = null
+        }
+      }
+    } else {
+      turnDiffEntries.value = []
+    }
+  } catch {
+    if (seq === turnDiffRequestSeq && key === targetKey.value) {
+      turnDiffEntries.value = []
+    }
+  }
+}
+
+async function captureTurnBaseline(): Promise<void> {
+  if (capturingBaseline.value || !status.value?.isRepo) return
+  const captureKey = targetKey.value
+  const captureGen = baselineGeneration
+  capturingBaseline.value = true
+  actionError.value = ''
+  try {
+    if (gitSdk && typeof gitSdk.captureTurnSnapshot === 'function') {
+      const res = await gitSdk.captureTurnSnapshot(target.value)
+      if (captureKey !== targetKey.value || captureGen !== baselineGeneration) return
+      if (!res.ok || !res.snapshot) {
+        const message = res.error || t('home.git.actionFailed')
+        actionError.value = message
+        toast.error(message)
+        return
+      }
+      if (pendingConfirm.value?.kind === 'revert-file') {
+        pendingConfirm.value = null
+      }
+      turnSnapshot.value = toTurnSnapshotFromSummary(res.snapshot)
+      await refreshTurnDiff()
+      if (captureKey !== targetKey.value || captureGen !== baselineGeneration) return
+    } else {
+      if (pendingConfirm.value?.kind === 'revert-file') {
+        pendingConfirm.value = null
+      }
+      turnSnapshot.value = createFallbackTurnSnapshot({
+        repoRoot: status.value.repoRoot ?? props.cwd ?? '',
+        branch: status.value.branch,
+        headOid: status.value.headShortOid,
+        files: status.value.files
+      })
+      turnDiffEntries.value = []
+    }
+    toast.success('Turn baseline captured')
+  } catch (error) {
+    if (captureKey !== targetKey.value || captureGen !== baselineGeneration) return
+    const message = error instanceof Error ? error.message : String(error)
+    actionError.value = message
+    toast.error(message)
+  } finally {
+    capturingBaseline.value = false
+  }
+}
+
+function clearTurnBaseline(): void {
+  baselineGeneration += 1
+  turnDiffRequestSeq += 1
+  turnSnapshot.value = null
+  turnDiffEntries.value = []
+  turnScopeOnly.value = false
+  if (pendingConfirm.value?.kind === 'revert-file') {
+    pendingConfirm.value = null
+  }
+}
+
+function isRevertUnavailable(filePath: string): boolean {
+  return turnDiffByPath.value.get(filePath)?.revertStrategy === 'unavailable'
+}
+
+function requestRevertFile(file: {
+  path: string
+  staged: boolean
+  untracked: boolean
+  status?: WorkspaceGitFileStatus
+}): void {
+  actionError.value = ''
+  const entry = turnDiffByPath.value.get(file.path)
+  if (entry?.revertStrategy === 'unavailable') {
+    const message =
+      'Pre-turn content was not retained for this binary or large file; revert is unavailable.'
+    actionError.value = message
+    toast.error(message)
+    return
+  }
+  const statusEntry = (status.value?.files ?? []).find((item) => item.path === file.path)
+  const isNewlyAdded =
+    file.untracked ||
+    file.status === 'added' ||
+    statusEntry?.status === 'added' ||
+    entry?.revertStrategy === 'remove-untracked'
+  const strategy: 'restore-baseline' | 'git-checkout' | 'remove-untracked' =
+    entry?.hasBaselineContent
+      ? 'restore-baseline'
+      : isNewlyAdded
+        ? 'remove-untracked'
+        : 'git-checkout'
+  pendingConfirm.value = {
+    kind: 'revert-file',
+    file: { path: file.path, staged: file.staged, untracked: file.untracked },
+    strategy,
+    snapshotId: turnSnapshot.value?.id ?? null
+  }
+}
 
 function branchAuthors(branch: WorkspaceGitBranchEntry): WorkspaceGitAuthorAvatar[] {
   if (branch.authors && branch.authors.length > 0) {
@@ -519,6 +809,7 @@ function resolveRepoFilePath(relPath: string): string {
 function closeDiff(): void {
   selectedFile.value = null
   diffResult.value = null
+  clearDiffSelection()
 }
 
 function remoteProviderIcon(provider: WorkspaceGitRemoteProvider): string {
@@ -620,6 +911,9 @@ async function refreshStatus(options: { silent?: boolean } = {}): Promise<void> 
     if (next.error) {
       actionError.value = next.error
     }
+    if (turnSnapshot.value && next.isRepo) {
+      void refreshTurnDiff()
+    }
     if (selectedFile.value && next.isRepo) {
       const stillPresent = next.files.some(
         (item) =>
@@ -635,6 +929,7 @@ async function refreshStatus(options: { silent?: boolean } = {}): Promise<void> 
       } else {
         selectedFile.value = null
         diffResult.value = null
+        clearDiffSelection()
       }
     }
   } catch (error) {
@@ -651,6 +946,10 @@ async function refreshStatus(options: { silent?: boolean } = {}): Promise<void> 
 async function loadDiff(filePath: string, staged: boolean, untracked: boolean): Promise<void> {
   if (!gitSdk) return
   const seq = ++diffRequestSeq
+  const previousDiffText = diffResult.value?.diff
+  if (selectedFile.value?.path !== filePath || selectedFile.value?.staged !== staged) {
+    clearDiffSelection()
+  }
   selectedFile.value = { path: filePath, staged, untracked }
   loadingDiff.value = true
   try {
@@ -661,6 +960,9 @@ async function loadDiff(filePath: string, staged: boolean, untracked: boolean): 
       untracked
     })
     if (seq !== diffRequestSeq) return
+    if (previousDiffText !== undefined && next.diff !== previousDiffText) {
+      clearDiffSelection()
+    }
     diffResult.value = next
   } catch (error) {
     if (seq === diffRequestSeq) {
@@ -932,6 +1234,9 @@ function selectSubTab(next: GitSubTab): void {
 function applyMutationStatus(next?: WorkspaceGitStatusResult): void {
   if (!next) return
   status.value = next
+  if (turnSnapshot.value && next.isRepo) {
+    void refreshTurnDiff()
+  }
   if (selectedFile.value) {
     const stillPresent = next.files.some(
       (item) =>
@@ -947,6 +1252,7 @@ function applyMutationStatus(next?: WorkspaceGitStatusResult): void {
     } else {
       selectedFile.value = null
       diffResult.value = null
+      clearDiffSelection()
     }
   }
 }
@@ -1000,6 +1306,12 @@ function stageFile(file: WorkspaceGitFileEntry): void {
 function stageAll(): void {
   if (!gitSdk) return
   pendingConfirm.value = null
+  if (turnSnapshot.value && turnScopeOnly.value) {
+    const paths = visibleUnstagedFiles.value.map((file) => file.path)
+    if (paths.length === 0) return
+    void runMutation(() => gitSdk.stage({ ...target.value, paths }))
+    return
+  }
   void runMutation(() => gitSdk.stage({ ...target.value, all: true }))
 }
 
@@ -1012,6 +1324,12 @@ function unstageFile(file: WorkspaceGitFileEntry): void {
 function unstageAll(): void {
   if (!gitSdk) return
   pendingConfirm.value = null
+  if (turnSnapshot.value && turnScopeOnly.value) {
+    const paths = visibleStagedFiles.value.map((file) => file.path)
+    if (paths.length === 0) return
+    void runMutation(() => gitSdk.unstage({ ...target.value, paths }))
+    return
+  }
   void runMutation(() => gitSdk.unstage({ ...target.value, all: true }))
 }
 
@@ -1051,7 +1369,7 @@ async function executeConfirm(): Promise<void> {
   pendingConfirm.value = null
 
   if (current.kind === 'discard') {
-    await runMutation(
+    const ok = await runMutation(
       () =>
         gitSdk.discard({
           ...target.value,
@@ -1060,6 +1378,46 @@ async function executeConfirm(): Promise<void> {
         }),
       t('home.git.discarded', { name: splitFilePath(current.file.path).name })
     )
+    if (ok) {
+      pendingComments.value = removeTurnReviewCommentsForFile(
+        pendingComments.value,
+        current.file.path
+      )
+      if (activeSelection.value?.filePath === current.file.path) {
+        clearDiffSelection()
+      }
+    }
+    return
+  }
+
+  if (current.kind === 'revert-file') {
+    const useTurnRevert = typeof gitSdk.revertTurnFile === 'function'
+    const ok = await runMutation(
+      () =>
+        useTurnRevert
+          ? gitSdk.revertTurnFile({
+              ...target.value,
+              path: current.file.path,
+              ...(current.snapshotId ? { snapshotId: current.snapshotId } : {}),
+              confirmDeleteUntracked: current.strategy === 'remove-untracked',
+              restoreStaged: current.file.staged
+            })
+          : gitSdk.discard({
+              ...target.value,
+              path: current.file.path,
+              untracked: current.file.untracked
+            }),
+      t('home.git.discarded', { name: splitFilePath(current.file.path).name })
+    )
+    if (ok) {
+      pendingComments.value = removeTurnReviewCommentsForFile(
+        pendingComments.value,
+        current.file.path
+      )
+      if (activeSelection.value?.filePath === current.file.path) {
+        clearDiffSelection()
+      }
+    }
     return
   }
 
@@ -1295,6 +1653,9 @@ watch(
       loadingLog.value = false
       selectedFile.value = null
       diffResult.value = null
+      clearDiffSelection()
+      pendingComments.value = []
+      clearTurnBaseline()
       previewedBranch.value = null
       previewCommits.value = []
       branchPreviewError.value = ''
@@ -1340,6 +1701,7 @@ watch(
         :class="{
           'is-danger':
             pendingConfirm.kind === 'discard' ||
+            pendingConfirm.kind === 'revert-file' ||
             pendingConfirm.kind === 'delete-branch' ||
             pendingConfirm.kind === 'remove-remote'
         }"
@@ -1352,6 +1714,15 @@ watch(
               pendingConfirm.file.untracked
                 ? t('home.git.confirmDiscardUntracked', { path: pendingConfirm.file.path })
                 : t('home.git.confirmDiscard', { path: pendingConfirm.file.path })
+            }}
+          </template>
+          <template v-else-if="pendingConfirm.kind === 'revert-file'">
+            {{
+              pendingConfirm.strategy === 'restore-baseline'
+                ? `Revert ${pendingConfirm.file.path} back to the captured turn baseline?`
+                : pendingConfirm.strategy === 'remove-untracked'
+                  ? t('home.git.confirmDiscardUntracked', { path: pendingConfirm.file.path })
+                  : t('home.git.confirmDiscard', { path: pendingConfirm.file.path })
             }}
           </template>
           <template v-else-if="pendingConfirm.kind === 'pull'">
@@ -1387,6 +1758,7 @@ watch(
             class="HomeSideGit-ConfirmBtn"
             :class="
               pendingConfirm.kind === 'discard' ||
+              pendingConfirm.kind === 'revert-file' ||
               pendingConfirm.kind === 'delete-branch' ||
               pendingConfirm.kind === 'remove-remote'
                 ? 'is-danger'
@@ -1398,13 +1770,17 @@ watch(
             {{
               pendingConfirm.kind === 'discard'
                 ? t('home.git.confirmDiscardAction')
-                : pendingConfirm.kind === 'pull'
-                  ? t('home.git.confirmPullAction')
-                  : pendingConfirm.kind === 'push'
-                    ? t('home.git.confirmPushAction')
-                    : pendingConfirm.kind === 'delete-branch'
-                      ? t('home.git.confirmDeleteBranchAction')
-                      : t('home.git.confirmRemoveRemoteAction')
+                : pendingConfirm.kind === 'revert-file'
+                  ? pendingConfirm.strategy === 'remove-untracked'
+                    ? 'Delete file'
+                    : 'Revert'
+                  : pendingConfirm.kind === 'pull'
+                    ? t('home.git.confirmPullAction')
+                    : pendingConfirm.kind === 'push'
+                      ? t('home.git.confirmPushAction')
+                      : pendingConfirm.kind === 'delete-branch'
+                        ? t('home.git.confirmDeleteBranchAction')
+                        : t('home.git.confirmRemoveRemoteAction')
             }}
           </button>
           <button type="button" class="HomeSideGit-ConfirmBtn" @click="cancelConfirm">
@@ -1526,6 +1902,55 @@ watch(
             </div>
           </div>
 
+          <!-- Turn Review Snapshot Strip -->
+          <div class="HomeSideGit-TurnBar" data-testid="git-turn-review-bar">
+            <div class="HomeSideGit-TurnMeta">
+              <span class="i-ri-camera-lens-line HomeSideGit-TurnIcon" aria-hidden="true" />
+              <span v-if="turnSnapshot" class="HomeSideGit-TurnLabel">
+                Turn baseline · {{ turnChangedCount }} changed
+              </span>
+              <span v-else class="HomeSideGit-TurnLabel">Turn review · Live worktree</span>
+              <span
+                v-if="pendingComments.length > 0"
+                class="HomeSideGit-TurnCommentPill"
+                data-testid="git-turn-comment-badge"
+              >
+                {{ pendingComments.length }}
+              </span>
+            </div>
+            <div class="HomeSideGit-TurnActions">
+              <button
+                v-if="turnSnapshot"
+                type="button"
+                class="HomeSideGit-TurnBtn"
+                :class="{ 'is-active': turnScopeOnly }"
+                :aria-pressed="turnScopeOnly"
+                data-testid="git-turn-filter-toggle"
+                @click="turnScopeOnly = !turnScopeOnly"
+              >
+                Turn only
+              </button>
+              <button
+                type="button"
+                class="HomeSideGit-TurnBtn"
+                :disabled="capturingBaseline || mutating"
+                data-testid="git-turn-capture-baseline"
+                @click="captureTurnBaseline"
+              >
+                {{ turnSnapshot ? 'Reset' : 'Baseline' }}
+              </button>
+              <button
+                v-if="turnSnapshot"
+                type="button"
+                class="HomeSideGit-TurnBtn"
+                data-testid="git-turn-clear-baseline"
+                @click="clearTurnBaseline"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
           <div v-if="totalChanges === 0" class="HomeSideGit-CleanState">
             <span class="i-ri-checkbox-circle-line HomeSideGit-CleanIcon" aria-hidden="true" />
             <span>{{ t('home.git.workingTreeClean') }}</span>
@@ -1533,11 +1958,11 @@ watch(
 
           <template v-else>
             <!-- Staged changes -->
-            <div v-if="stagedFiles.length > 0" class="HomeSideGit-Group">
+            <div v-if="visibleStagedFiles.length > 0" class="HomeSideGit-Group">
               <div class="HomeSideGit-GroupHead">
                 <span class="HomeSideGit-GroupTitle is-staged">
                   {{ t('home.git.staged') }}
-                  <span class="HomeSideGit-GroupCount">{{ stagedFiles.length }}</span>
+                  <span class="HomeSideGit-GroupCount">{{ visibleStagedFiles.length }}</span>
                 </span>
                 <button
                   type="button"
@@ -1552,7 +1977,7 @@ watch(
               </div>
               <ul class="HomeSideGit-FileList">
                 <li
-                  v-for="file in stagedFiles"
+                  v-for="file in visibleStagedFiles"
                   :key="`staged:${file.path}`"
                   class="HomeSideGit-FileRow"
                   :class="{
@@ -1575,6 +2000,13 @@ watch(
                     <span v-if="splitFilePath(file.path).dir" class="HomeSideGit-FileDir">
                       {{ splitFilePath(file.path).dir }}
                     </span>
+                    <span
+                      v-if="fileCommentCount(file.path) > 0"
+                      class="HomeSideGit-FileCommentBadge"
+                      data-testid="git-file-comment-count"
+                    >
+                      {{ fileCommentCount(file.path) }}
+                    </span>
                   </button>
                   <div class="HomeSideGit-FileActions">
                     <button
@@ -1585,6 +2017,32 @@ watch(
                       @click="openChangedFile(file)"
                     >
                       <span class="i-ri-file-text-line" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      class="HomeSideGit-RowIconBtn is-danger"
+                      :disabled="mutating || isRevertUnavailable(file.path)"
+                      :title="
+                        isRevertUnavailable(file.path)
+                          ? 'Pre-turn baseline content unavailable for revert'
+                          : 'Revert file'
+                      "
+                      :aria-label="
+                        isRevertUnavailable(file.path)
+                          ? 'Pre-turn baseline content unavailable for revert'
+                          : 'Revert file'
+                      "
+                      :data-testid="`git-revert-file-${file.path}`"
+                      @click="
+                        requestRevertFile({
+                          path: file.path,
+                          staged: true,
+                          untracked: false,
+                          status: file.status
+                        })
+                      "
+                    >
+                      <span class="i-ri-arrow-go-back-line" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
@@ -1602,11 +2060,11 @@ watch(
             </div>
 
             <!-- Unstaged & untracked changes -->
-            <div v-if="unstagedFiles.length > 0" class="HomeSideGit-Group">
+            <div v-if="visibleUnstagedFiles.length > 0" class="HomeSideGit-Group">
               <div class="HomeSideGit-GroupHead">
                 <span class="HomeSideGit-GroupTitle is-unstaged">
                   {{ t('home.git.unstaged') }}
-                  <span class="HomeSideGit-GroupCount">{{ unstagedFiles.length }}</span>
+                  <span class="HomeSideGit-GroupCount">{{ visibleUnstagedFiles.length }}</span>
                 </span>
                 <button
                   type="button"
@@ -1621,7 +2079,7 @@ watch(
               </div>
               <ul class="HomeSideGit-FileList">
                 <li
-                  v-for="file in unstagedFiles"
+                  v-for="file in visibleUnstagedFiles"
                   :key="`unstaged:${file.path}`"
                   class="HomeSideGit-FileRow"
                   :class="{
@@ -1643,6 +2101,13 @@ watch(
                     <span class="HomeSideGit-FileName">{{ splitFilePath(file.path).name }}</span>
                     <span v-if="splitFilePath(file.path).dir" class="HomeSideGit-FileDir">
                       {{ splitFilePath(file.path).dir }}
+                    </span>
+                    <span
+                      v-if="fileCommentCount(file.path) > 0"
+                      class="HomeSideGit-FileCommentBadge"
+                      data-testid="git-file-comment-count"
+                    >
+                      {{ fileCommentCount(file.path) }}
                     </span>
                   </button>
                   <div class="HomeSideGit-FileActions">
@@ -1679,12 +2144,26 @@ watch(
                 </li>
               </ul>
             </div>
+
+            <div
+              v-if="
+                turnSnapshot &&
+                turnScopeOnly &&
+                visibleStagedFiles.length === 0 &&
+                visibleUnstagedFiles.length === 0
+              "
+              class="HomeSideGit-CleanState"
+              data-testid="git-turn-no-changes"
+            >
+              <span class="i-ri-checkbox-circle-line HomeSideGit-CleanIcon" aria-hidden="true" />
+              <span>No files changed since turn baseline.</span>
+            </div>
           </template>
         </div>
 
         <!-- Animated Unified Diff Drawer -->
         <Transition name="git-drawer">
-          <div v-if="selectedFile" class="HomeSideGit-DiffPane">
+          <div v-if="selectedFile" class="HomeSideGit-DiffPane" @keydown="onDiffPaneKeydown">
             <div class="HomeSideGit-DiffHeader">
               <div class="HomeSideGit-DiffMeta">
                 <span
@@ -1702,6 +2181,26 @@ watch(
                   <span class="is-add">+{{ diffResult.additions }}</span>
                   <span class="is-del">-{{ diffResult.deletions }}</span>
                 </span>
+                <button
+                  type="button"
+                  class="HomeSideGit-DiffRevertBtn"
+                  :disabled="mutating || isRevertUnavailable(selectedFile.path)"
+                  :title="
+                    isRevertUnavailable(selectedFile.path)
+                      ? 'Pre-turn baseline content unavailable for revert'
+                      : 'Revert file'
+                  "
+                  :aria-label="
+                    isRevertUnavailable(selectedFile.path)
+                      ? 'Pre-turn baseline content unavailable for revert'
+                      : 'Revert file'
+                  "
+                  data-testid="git-diff-revert-btn"
+                  @click="requestRevertFile(selectedFile)"
+                >
+                  <span class="i-ri-arrow-go-back-line" aria-hidden="true" />
+                  <span>Revert</span>
+                </button>
                 <button
                   type="button"
                   class="HomeSideGit-RowIconBtn"
@@ -1729,12 +2228,127 @@ watch(
                   {{ t('home.git.emptyDiff') }}
                 </div>
                 <div v-else class="HomeSideGit-DiffScroll">
-                  <pre class="HomeSideGit-DiffCode"><code
-                    v-for="(line, idx) in parsedDiffLines"
-                    :key="idx"
-                    class="HomeSideGit-DiffLine"
-                    :class="`is-${line.type}`"
-                  >{{ line.text }}</code></pre>
+                  <div class="HomeSideGit-DiffCode" role="region" aria-label="Unified diff">
+                    <template v-for="line in parsedDiffLines" :key="line.index">
+                      <div
+                        class="HomeSideGit-DiffLine"
+                        :class="[
+                          diffLineCssClass(line),
+                          {
+                            'is-range-selected':
+                              selectedFile !== null &&
+                              isDiffLineInSelection(line, selectedFile.path, activeSelection),
+                            'has-comment':
+                              selectedFile !== null &&
+                              hasCommentCoveringDiffLine(
+                                pendingComments,
+                                selectedFile.path,
+                                line,
+                                selectedFile.staged
+                              )
+                          }
+                        ]"
+                        :data-diff-line-index="line.index"
+                      >
+                        <template
+                          v-if="
+                            line.type === 'add' || line.type === 'del' || line.type === 'context'
+                          "
+                        >
+                          <span class="HomeSideGit-DiffGutter">
+                            <button
+                              v-if="line.oldLine !== null"
+                              type="button"
+                              class="HomeSideGit-DiffLineBtn is-old"
+                              :class="{
+                                'is-selected':
+                                  activeSelection?.side === 'old' &&
+                                  selectedFile !== null &&
+                                  isDiffLineInSelection(line, selectedFile.path, activeSelection)
+                              }"
+                              :aria-pressed="
+                                activeSelection?.side === 'old' &&
+                                selectedFile !== null &&
+                                isDiffLineInSelection(line, selectedFile.path, activeSelection)
+                              "
+                              :aria-label="`Comment on old line ${line.oldLine}`"
+                              :data-testid="`git-diff-old-${line.oldLine}`"
+                              @click="onDiffLineGutterClick(line, 'old', $event)"
+                            >
+                              {{ line.oldLine }}
+                            </button>
+                            <span v-else class="HomeSideGit-DiffLineBlank" aria-hidden="true" />
+                            <button
+                              v-if="line.newLine !== null"
+                              type="button"
+                              class="HomeSideGit-DiffLineBtn is-new"
+                              :class="{
+                                'is-selected':
+                                  activeSelection?.side === 'new' &&
+                                  selectedFile !== null &&
+                                  isDiffLineInSelection(line, selectedFile.path, activeSelection)
+                              }"
+                              :aria-pressed="
+                                activeSelection?.side === 'new' &&
+                                selectedFile !== null &&
+                                isDiffLineInSelection(line, selectedFile.path, activeSelection)
+                              "
+                              :aria-label="`Comment on line ${line.newLine}`"
+                              :data-testid="`git-diff-new-${line.newLine}`"
+                              @click="onDiffLineGutterClick(line, 'new', $event)"
+                            >
+                              {{ line.newLine }}
+                            </button>
+                            <span v-else class="HomeSideGit-DiffLineBlank" aria-hidden="true" />
+                          </span>
+                          <code class="HomeSideGit-DiffLineText">{{ line.text }}</code>
+                        </template>
+                        <code v-else class="HomeSideGit-DiffMetaText">{{ line.text }}</code>
+                      </div>
+
+                      <TurnReviewCommentComposer
+                        v-if="
+                          selectedFile &&
+                          activeSelection &&
+                          activeSelection.filePath === selectedFile.path &&
+                          activeSelection.endLineIndex === line.index
+                        "
+                        :selection="activeSelection"
+                        @submit="submitActiveReviewComment"
+                        @cancel="clearDiffSelection"
+                      />
+
+                      <div
+                        v-for="comment in selectedFile
+                          ? findCommentsAnchoredAtDiffLine(
+                              pendingComments,
+                              selectedFile.path,
+                              line,
+                              selectedFile.staged
+                            )
+                          : []"
+                        :key="comment.id"
+                        class="HomeSideGit-InlineComment"
+                        data-testid="git-diff-inline-comment"
+                      >
+                        <div class="HomeSideGit-InlineCommentHead">
+                          <code>{{
+                            formatLineRangeAnchor(comment, { includeSideSuffix: true })
+                          }}</code>
+                          <button
+                            type="button"
+                            class="HomeSideGit-RowIconBtn is-danger"
+                            aria-label="Delete comment"
+                            title="Delete comment"
+                            @click="deletePendingReviewComment(comment.id)"
+                          >
+                            <span class="i-ri-delete-bin-6-line" aria-hidden="true" />
+                          </button>
+                        </div>
+                        <p class="HomeSideGit-InlineCommentBody">{{ comment.body }}</p>
+                      </div>
+                    </template>
+                  </div>
                   <p v-if="diffResult.truncated" class="HomeSideGit-DiffTruncated">
                     {{ t('home.workspace.review.reason.diff_limit') }}
                   </p>
@@ -1743,6 +2357,18 @@ watch(
             </Transition>
           </div>
         </Transition>
+
+        <!-- Pending Review Comments Tray -->
+        <TurnReviewCommentsTray
+          :comments="pendingComments"
+          :sending="sendingReviewComments"
+          :active-file-path="selectedFile?.path ?? ''"
+          @edit="editPendingReviewComment"
+          @delete="deletePendingReviewComment"
+          @clear="clearPendingReviewComments"
+          @send="sendPendingReviewComments"
+          @select-comment="jumpToCommentFile"
+        />
       </div>
 
       <!-- BRANCHES VIEW -->
@@ -2791,10 +3417,10 @@ watch(
                 </div>
                 <div v-else class="HomeSideGit-DiffScroll">
                   <pre class="HomeSideGit-DiffCode"><code
-                    v-for="(line, idx) in parsedCommitDiffLines"
-                    :key="idx"
+                    v-for="line in parsedCommitDiffLines"
+                    :key="line.index"
                     class="HomeSideGit-DiffLine"
-                    :class="`is-${line.type}`"
+                    :class="diffLineCssClass(line)"
                   >{{ line.text }}</code></pre>
                   <p v-if="commitFileDiff.truncated" class="HomeSideGit-DiffTruncated">
                     {{ t('home.workspace.review.reason.diff_limit') }}
@@ -3780,17 +4406,147 @@ watch(
   line-height: 1.55;
 }
 
+.HomeSideGit-TurnBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-surface);
+}
+
+.HomeSideGit-TurnMeta {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+}
+
+.HomeSideGit-TurnIcon {
+  flex: none;
+  color: var(--shell-primary);
+  font-size: 13px;
+}
+
+.HomeSideGit-TurnLabel {
+  overflow: hidden;
+  color: var(--shell-text-secondary);
+  font-size: var(--shell-fs-caption);
+  font-weight: var(--shell-font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.HomeSideGit-TurnCommentPill,
+.HomeSideGit-FileCommentBadge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--shell-radius-full);
+  background: var(--shell-primary-soft);
+  color: var(--shell-primary);
+  font-size: var(--shell-fs-caption);
+  font-weight: var(--shell-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.HomeSideGit-TurnActions {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+  align-items: center;
+}
+
+.HomeSideGit-TurnBtn {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-bg);
+  color: var(--shell-text-secondary);
+  font: inherit;
+  font-size: var(--shell-fs-caption);
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--shell-surface-2);
+    color: var(--shell-text-primary);
+  }
+
+  &.is-active {
+    border-color: var(--shell-primary-border);
+    background: var(--shell-primary-soft);
+    color: var(--shell-primary);
+    font-weight: var(--shell-font-weight-medium);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+    outline-offset: 1px;
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+
+.HomeSideGit-DiffRevertBtn {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--shell-danger-border);
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-danger-soft);
+  color: var(--shell-danger);
+  font: inherit;
+  font-size: var(--shell-fs-caption);
+  font-weight: var(--shell-font-weight-medium);
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--shell-danger);
+    color: var(--tx-color-white);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+    outline-offset: 1px;
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+
 .HomeSideGit-DiffLine {
-  display: block;
+  display: flex;
+  align-items: stretch;
   min-width: max-content;
-  padding: 0 10px;
+  padding: 0 10px 0 0;
   white-space: pre;
 
+  &:is(code) {
+    padding-left: 10px;
+  }
+
   &.is-meta {
+    padding-left: 10px;
     color: var(--shell-text-muted);
   }
 
   &.is-hunk {
+    padding-left: 10px;
     background: var(
       --shell-primary-soft,
       color-mix(in srgb, var(--shell-primary) 10%, transparent)
@@ -3807,13 +4563,108 @@ watch(
   }
 
   &.is-del {
-    background: color-mix(in srgb, var(--shell-danger) 14%, transparent);
+    background: var(--shell-danger-soft);
     color: var(--shell-text-primary);
   }
 
   &.is-context {
     color: var(--shell-text-secondary);
   }
+
+  &.is-range-selected {
+    box-shadow: inset 2px 0 0 var(--shell-primary);
+    background: var(--shell-primary-soft);
+  }
+
+  &.has-comment:not(.is-range-selected) {
+    box-shadow: inset 2px 0 0 var(--shell-warning);
+  }
+}
+
+.HomeSideGit-DiffGutter {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+  margin-right: 8px;
+  border-right: 1px solid var(--shell-border);
+  background: var(--shell-surface);
+  user-select: none;
+}
+
+.HomeSideGit-DiffLineBtn,
+.HomeSideGit-DiffLineBlank {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 34px;
+  padding: 0 5px;
+  font-family: var(--shell-font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.HomeSideGit-DiffLineBtn {
+  border: none;
+  background: transparent;
+  color: var(--shell-text-muted);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--shell-primary-soft);
+    color: var(--shell-primary);
+  }
+
+  &.is-selected {
+    background: var(--shell-primary);
+    color: var(--shell-on-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+    outline-offset: -2px;
+  }
+}
+
+.HomeSideGit-DiffLineText,
+.HomeSideGit-DiffMetaText {
+  font-family: inherit;
+  white-space: pre;
+}
+
+.HomeSideGit-InlineComment {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 4px 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--shell-warning-border);
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-surface);
+  font-family: var(--shell-font-sans);
+  white-space: normal;
+}
+
+.HomeSideGit-InlineCommentHead {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+
+  code {
+    color: var(--shell-primary);
+    font-family: var(--shell-font-mono);
+    font-size: var(--shell-fs-caption);
+  }
+}
+
+.HomeSideGit-InlineCommentBody {
+  margin: 0;
+  color: var(--shell-text-primary);
+  font-size: var(--shell-fs-sm);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .HomeSideGit-DiffNotice,

@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { homeMessageContextKey } from './composables/home-message-context'
+import {
+  addPassageAnnotation,
+  beginPendingAnnotation,
+  resetPassageAnnotations
+} from './composables/usePassageSelection'
 import HomeMessageRow from './HomeMessageRow.vue'
 
 enableAutoUnmount(afterEach)
+afterEach(() => {
+  resetPassageAnnotations()
+})
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -151,5 +159,87 @@ describe('HomeMessageRow quote card & monochrome AI stream', () => {
     expect(turn.attributes('data-md-reveal')).toBe('blur')
     expect(turn.attributes('data-group-work')).toBe('true')
     expect(turn.attributes('data-working-label')).toBe('home.working.working')
+  })
+
+  it('supports inline annotation editor, persistent chips, ask-AI, and batch context send', async () => {
+    const wrapper = mount(HomeMessageRow, {
+      props: {
+        message: {
+          id: 'a-ann-1',
+          role: 'assistant',
+          content: 'Detailed explanation',
+          status: 'complete'
+        },
+        conversationId: 'conv-1',
+        entering: false,
+        latest: true,
+        streaming: false,
+        compacting: false,
+        resting: false,
+        branchable: false,
+        branching: false,
+        speakState: 'idle',
+        showMetrics: false
+      },
+      global: { provide: provideMessageContext() }
+    })
+
+    // No annotation UI rendered when empty
+    expect(wrapper.find('[data-testid="home-message-annotation-editor"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="home-message-annotations"]').exists()).toBe(false)
+
+    // Opening a pending annotation for this message renders the inline editor
+    beginPendingAnnotation({
+      conversationId: 'conv-1',
+      messageId: 'a-ann-1',
+      quote: 'Detailed explanation'
+    })
+    await nextTick()
+
+    const input = wrapper.get('[data-testid="home-message-annotation-input"]')
+    await input.setValue('Clarify step 2')
+    await wrapper.get('[data-testid="home-message-annotation-save"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="home-message-annotation-editor"]').exists()).toBe(false)
+    expect(wrapper.emitted('annotation-save')).toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="home-message-annotation-chip"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="home-message-annotations"]').text()).toContain(
+      'Clarify step 2'
+    )
+
+    // Add a second annotation and send batch context
+    addPassageAnnotation({
+      conversationId: 'conv-1',
+      messageId: 'a-ann-1',
+      quote: 'Second highlight',
+      note: 'Compare with v1'
+    })
+    await nextTick()
+    expect(wrapper.findAll('[data-testid="home-message-annotation-chip"]')).toHaveLength(2)
+
+    await wrapper.get('[data-testid="home-message-annotations-send-batch"]').trigger('click')
+    const batchEvents = wrapper.emitted('annotations-send-batch')
+    expect(batchEvents).toHaveLength(1)
+    const batchPayload = batchEvents![0]![0] as { formatted: string; annotations: unknown[] }
+    expect(batchPayload.annotations).toHaveLength(2)
+    expect(batchPayload.formatted).toContain('Clarify step 2')
+    expect(batchPayload.formatted).toContain('Compare with v1')
+
+    // Click Ask AI on the first chip
+    await wrapper.findAll('[data-testid="home-message-annotation-chip-ask"]')[0]!.trigger('click')
+    expect(wrapper.emitted('annotation-ask')).toHaveLength(1)
+
+    // Remove the first chip
+    await wrapper
+      .findAll('[data-testid="home-message-annotation-chip-remove"]')[0]!
+      .trigger('click')
+    await nextTick()
+    expect(wrapper.findAll('[data-testid="home-message-annotation-chip"]')).toHaveLength(1)
+
+    // Clear remaining chips
+    await wrapper.get('[data-testid="home-message-annotations-clear"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="home-message-annotations"]').exists()).toBe(false)
   })
 })

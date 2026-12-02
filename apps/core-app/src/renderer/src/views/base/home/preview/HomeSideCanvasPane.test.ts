@@ -7,7 +7,11 @@ import type {
 import type { WorkspaceFileAiActionPayload } from '~/components/preview/workspace-file-tree'
 import type {
   TdsCanvasAddFramePayload,
+  TdsCanvasAskElementPayload,
   TdsCanvasAskFramePayload,
+  TdsCanvasConsumeDeferredNotesResult,
+  TdsCanvasDeferredNote,
+  TdsCanvasDeferredNotesReadyPayload,
   TdsCanvasFrame,
   TdsCanvasLintCount,
   TdsCanvasNote,
@@ -117,9 +121,12 @@ const TdsDesignCanvasStub = vi.hoisted(() => ({
   props: {
     frames: { type: Array, required: true },
     notes: { type: Array, default: () => [] },
+    deferredNotes: { type: Array, default: () => [] },
     selectedFrameId: { type: String, default: null },
     labels: { type: Object, default: () => ({}) },
     aiActionsEnabled: { type: Boolean, default: true },
+    agentBusy: { type: Boolean, default: false },
+    updatingArtboardIds: { type: Array, default: () => [] },
     lintCounts: { type: Object, default: () => ({}) },
     initialHistory: { type: Object, default: null },
     themeCss: { type: String, default: '' },
@@ -129,19 +136,24 @@ const TdsDesignCanvasStub = vi.hoisted(() => ({
   emits: [
     'update:frames',
     'update:notes',
+    'update:deferred-notes',
     'update:history',
     'select-frame',
     'add-frame',
     'delete-frame',
     'open-lint',
     'send-notes-to-ai',
-    'ask-frame-ai'
+    'ask-frame-ai',
+    'ask-element',
+    'flush-deferred-notes'
   ],
   template: `
     <div
       data-testid="tds-design-canvas-stub"
       :data-frame-count="frames.length"
       :data-canvas-pattern="canvasPattern"
+      :data-agent-busy="String(agentBusy)"
+      :data-deferred-count="deferredNotes.length"
     >
       <div
         v-for="frame in frames"
@@ -156,6 +168,7 @@ const TdsDesignCanvasStub = vi.hoisted(() => ({
       </div>
       <footer class="stub-statusbar">
         <slot name="status-left" />
+        <slot name="status-deferred-notes" />
         <slot name="status-pending-notes" />
         <slot name="status-add" />
         <slot name="status-more-items" :close="() => {}" />
@@ -1465,6 +1478,191 @@ describe('HomeSideCanvasPane', () => {
       await vi.advanceTimersByTimeAsync(500)
       await flushPromises()
       expect(sessionStoreMocks.savePersistedCanvasSession).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('forwards idle ask-element immediately, queues & persists deferred notes while busy, and flushes on idle via hook, toolbar, or consumeDeferredNotes()', async () => {
+    vi.useFakeTimers()
+    try {
+      captureMocks.isElectron = true
+      const messages = [
+        makeAssistantMessage(
+          'asst-elem',
+          '```html\n<title>Checkout Card</title><body><button id="buy">Buy Now</button></body>\n```'
+        )
+      ]
+
+      const wrapper = mount(HomeSideCanvasPane, {
+        props: {
+          messages,
+          conversationId: 'conv-elem-1',
+          active: false,
+          aiActionsEnabled: true,
+          agentBusy: false,
+          updatingArtboardIds: ['asst-elem:fence:0']
+        }
+      })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(400)
+      await flushPromises()
+
+      const canvas = wrapper.findComponent(TdsDesignCanvasStub)
+      const frameId = (canvas.props('frames') as TdsCanvasFrame[])[0]!.id
+      expect(canvas.props('updatingArtboardIds')).toEqual(['asst-elem:fence:0'])
+
+      // 1. Idle ask-element immediately forwards formatted prompt via ai-action
+      const askPayload: TdsCanvasAskElementPayload = {
+        artboardId: frameId,
+        selector: '#buy',
+        tagName: 'button',
+        textSnippet: 'Buy Now',
+        rect: { x: 20, y: 120, width: 160, height: 44 },
+        prompt: 'Increase button contrast and spacing'
+      }
+      canvas.vm.$emit('ask-element', askPayload)
+      await flushPromises()
+
+      const aiActions = wrapper.emitted('ai-action')
+      expect(aiActions).toHaveLength(1)
+      const firstAction = aiActions![0]![0] as WorkspaceFileAiActionPayload
+      expect(firstAction.mode).toBe('send')
+      expect(firstAction.prompt).toContain('Checkout Card')
+      expect(firstAction.prompt).toContain('#buy')
+      expect(firstAction.prompt).toContain('Increase button contrast and spacing')
+
+      // 2. Busy fallback: agentBusy=true queues deferred note & persists it across simulated app restart
+      await wrapper.setProps({ agentBusy: true })
+      const deferredNote: TdsCanvasDeferredNote = {
+        id: 'def-pane-1',
+        artboardId: frameId,
+        selector: '#buy',
+        tagName: 'button',
+        textSnippet: 'Buy Now',
+        rect: { x: 20, y: 120, width: 160, height: 44 },
+        prompt: 'Switch button to subtle refraction pill',
+        createdAt: 1700000010000
+      }
+      canvas.vm.$emit('update:deferred-notes', [deferredNote])
+      await vi.advanceTimersByTimeAsync(400)
+      await flushPromises()
+
+      // Defense-in-depth: even if ask-element fires while busy, it falls back to deferred queue instead of sending
+      canvas.vm.$emit('ask-element', {
+        ...askPayload,
+        prompt: 'Also round top corners'
+      })
+      await vi.advanceTimersByTimeAsync(400)
+      await flushPromises()
+      expect(wrapper.emitted('ai-action')).toHaveLength(1)
+      expect((canvas.props('deferredNotes') as TdsCanvasDeferredNote[]).length).toBe(2)
+
+      // Programmatic consumeDeferredNotes() refuses while busy without dropping queued notes
+      const paneVm = wrapper.vm as unknown as {
+        consumeDeferredNotes: () => Promise<TdsCanvasConsumeDeferredNotesResult>
+        getDeferredNotes: () => TdsCanvasDeferredNote[]
+      }
+      const busyConsume = await paneVm.consumeDeferredNotes()
+      expect(busyConsume.flushed).toBe(false)
+      expect(busyConsume.reason).toBe('agent-busy')
+      expect(paneVm.getDeferredNotes()).toHaveLength(2)
+
+      // Zero Web Storage writes for deferred notes
+      expect(window.sessionStorage.length).toBe(0)
+      expect(JSON.stringify(window.localStorage)).not.toContain('refraction pill')
+
+      // Simulate full Electron restart -> deferred notes hydrate from encrypted session store
+      wrapper.unmount()
+      __resetHomeSideCanvasSessionsForTesting()
+
+      const remounted = mount(HomeSideCanvasPane, {
+        props: {
+          messages,
+          conversationId: 'conv-elem-1',
+          active: false,
+          aiActionsEnabled: true,
+          agentBusy: true
+        }
+      })
+      await flushPromises()
+
+      const restoredCanvas = remounted.findComponent(TdsDesignCanvasStub)
+      expect(restoredCanvas.props('deferredNotes')).toHaveLength(2)
+      const flushBarBtn = remounted.get('[data-testid="canvas-flush-deferred-notes-bar"]')
+      expect((flushBarBtn.element as HTMLButtonElement).disabled).toBe(true)
+
+      // 3. Agent becomes idle -> emits deferred-notes-ready hook and enables flush button
+      await remounted.setProps({ agentBusy: false })
+      await flushPromises()
+
+      const readyEvents = remounted.emitted('deferred-notes-ready')
+      expect(readyEvents).toHaveLength(1)
+      const readyPayload = readyEvents![0]![0] as TdsCanvasDeferredNotesReadyPayload
+      expect(readyPayload.noteIds).toHaveLength(2)
+      expect(readyPayload.prompt).toContain('Switch button to subtle refraction pill')
+      expect(readyPayload.prompt).toContain('Also round top corners')
+      expect((flushBarBtn.element as HTMLButtonElement).disabled).toBe(false)
+
+      // If host rejects ai-action (settle(false)), queued notes stay intact so nothing is lost
+      const rejectWrapper = mount(HomeSideCanvasPane, {
+        props: {
+          messages,
+          conversationId: 'conv-elem-reject',
+          active: false,
+          aiActionsEnabled: true,
+          agentBusy: false,
+          onAiAction: (payload: WorkspaceFileAiActionPayload) => {
+            payload.settle?.(false)
+          }
+        }
+      })
+      await flushPromises()
+      const rejectCanvas = rejectWrapper.findComponent(TdsDesignCanvasStub)
+      rejectCanvas.vm.$emit('update:deferred-notes', [deferredNote])
+      await flushPromises()
+      const rejectVm = rejectWrapper.vm as unknown as {
+        consumeDeferredNotes: () => Promise<TdsCanvasConsumeDeferredNotesResult>
+        getDeferredNotes: () => TdsCanvasDeferredNote[]
+      }
+      const rejectedRes = await rejectVm.consumeDeferredNotes()
+      expect(rejectedRes.flushed).toBe(false)
+      expect(rejectedRes.reason).toBe('rejected')
+      expect(rejectVm.getDeferredNotes()).toHaveLength(1)
+      rejectWrapper.unmount()
+
+      // Clicking toolbar flush button dispatches batched ai-action and clears queue cleanly
+      await flushBarBtn.trigger('click')
+      await flushPromises()
+      const flushedActions = remounted.emitted('ai-action')
+      expect(flushedActions).toHaveLength(1)
+      expect((flushedActions![0]![0] as WorkspaceFileAiActionPayload).prompt).toContain(
+        'Switch button to subtle refraction pill'
+      )
+      expect(restoredCanvas.props('deferredNotes')).toEqual([])
+
+      // 4. autoFlushDeferredNotes=true automatically flushes queued notes when agent transitions busy -> idle
+      const autoWrapper = mount(HomeSideCanvasPane, {
+        props: {
+          messages,
+          conversationId: 'conv-elem-auto',
+          active: false,
+          aiActionsEnabled: true,
+          agentBusy: true,
+          autoFlushDeferredNotes: true
+        }
+      })
+      await flushPromises()
+      const autoCanvas = autoWrapper.findComponent(TdsDesignCanvasStub)
+      autoCanvas.vm.$emit('update:deferred-notes', [deferredNote])
+      await flushPromises()
+      expect(autoWrapper.emitted('ai-action')).toBeUndefined()
+
+      await autoWrapper.setProps({ agentBusy: false })
+      await flushPromises()
+      expect(autoWrapper.emitted('ai-action')).toHaveLength(1)
+      expect(autoCanvas.props('deferredNotes')).toEqual([])
+      autoWrapper.unmount()
     } finally {
       vi.useRealTimers()
     }

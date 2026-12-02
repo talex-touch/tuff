@@ -2,6 +2,11 @@ import type {
   IntelligenceChatPayload,
   IntelligenceInvokeOptions
 } from '@talex-touch/utils/types/intelligence'
+import {
+  TDS_DESIGN_DIRECTIONS,
+  TDS_DIRECTED_DESIGN_PROMPT_MAX_BYTES,
+  utf8ByteLength
+} from '@talex-touch/intelligence-uikit/openui-prompt'
 import { INTELLIGENCE_HOME_SURFACE } from '@talex-touch/utils/types/intelligence'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -181,5 +186,66 @@ describe('applyHomeConversationInjection', () => {
     await expect(
       applyHomeConversationInjection(forgedPayload, homeOptions(true), true)
     ).resolves.toBe(forgedPayload)
+  })
+
+  it('layers scenario-matched Taste rules and optional directionId cleanly within byte budget', async () => {
+    injectionMocks.buildHomeInjection.mockResolvedValue(null)
+
+    const direction = TDS_DESIGN_DIRECTIONS[0]!
+    const payload: IntelligenceChatPayload = {
+      messages: [{ role: 'user', content: 'Build a standalone HTML dashboard mockup with KPIs' }]
+    }
+    const result = await applyHomeConversationInjection(
+      payload,
+      {
+        metadata: {
+          surface: INTELLIGENCE_HOME_SURFACE,
+          autoContext: true,
+          tdsDirectionId: direction.id
+        }
+      },
+      false
+    )
+    const systemContent = String(result.messages[0]?.content ?? '')
+    const tdsStart = systemContent.indexOf('[TDS Visual Artifact Contract]')
+    expect(tdsStart).toBeGreaterThan(-1)
+    const tdsSlice = systemContent.slice(tdsStart)
+    expect(tdsSlice).toContain(direction.name)
+    expect(tdsSlice).toContain('SaaS Dashboard')
+    expect(utf8ByteLength(tdsSlice)).toBeLessThanOrEqual(TDS_DIRECTED_DESIGN_PROMPT_MAX_BYTES)
+
+    // Opting out of Taste rules still injects the compact base contract only.
+    const baseOnly = await applyHomeConversationInjection(
+      payload,
+      {
+        metadata: {
+          surface: INTELLIGENCE_HOME_SURFACE,
+          autoContext: true,
+          includeTdsTasteRules: false
+        }
+      },
+      false
+    )
+    const baseContent = String(baseOnly.messages[0]?.content ?? '')
+    const baseStart = baseContent.indexOf('[TDS Visual Artifact Contract]')
+    expect(baseStart).toBeGreaterThan(-1)
+    const baseSlice = baseContent.slice(baseStart)
+    expect(baseSlice).not.toContain('SaaS Dashboard')
+    expect(utf8ByteLength(baseSlice)).toBeLessThanOrEqual(1200)
+
+    // Plugin callers stay blocked even when tdsDirectionId is supplied.
+    await expect(
+      applyHomeConversationInjection(
+        payload,
+        {
+          metadata: {
+            surface: INTELLIGENCE_HOME_SURFACE,
+            autoContext: true,
+            tdsDirectionId: direction.id
+          }
+        },
+        true
+      )
+    ).resolves.toBe(payload)
   })
 })
