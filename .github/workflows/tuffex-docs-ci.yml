@@ -135,7 +135,7 @@ jobs:
           cache: pnpm
 
       - name: Download staged Cloudflare assets
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: tuffex-docs-dist-cf
           path: apps/tuffex-docs/.dist-cf

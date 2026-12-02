@@ -248,19 +248,19 @@ jobs:
           cache: pnpm
 
       - name: Download Nexus API bundle
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: nexus-api-output
           path: apps/nexus-api/.output
 
       - name: Download staged Tuff Web assets
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: tuff-web-dist-cf
           path: apps/tuff-web/.dist-cf
 
       - name: Download Nexus Console assets
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: nexus-console-dist
           path: apps/nexus-console/dist
