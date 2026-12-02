@@ -119,18 +119,4 @@ code: |
 | `--tx-badge-blur` | 调用方 | 收起态的模糊量，默认 `2px`。 |
 | `--tx-badge-slide-ease` / `--tx-badge-pop-ease` / `--tx-badge-close-ease` | 调用方 | 三段动效的缓动。 |
 
-## 概述
-
-- 根节点是内联的 pill `span`。
-- `dot` 时只渲染 `.tx-badge__dot`；否则默认插槽优先于 `value`。
-- `value` 默认为 `0`：不传插槽也不开 `dot` 时显示 `0`。
-- 数字 `value` 按位值滚动（9 → 10 是长出一位，而非整体替换）；字符串与插槽原样渲染。
-- `open` 的动效只在切换时播放，首次挂载不播放；减少动态效果时停用，数字直接写入新值。
-- 没有点击事件、定位、溢出截断或锚定逻辑；交互绑定在外层控件上。
-
-## 技术实现
-
-- 数字经 `TxTextMorph` 渲染，徽标宽度跟随它的容器动画，不另行测量。
-- 源码：`packages/tuffex/packages/components/src/badge/`。
-
 <TuffDocSourceLink />

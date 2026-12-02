@@ -73,17 +73,8 @@ The selection is fully controlled. With no `modelValue` the first segment reads 
 
 ## Overview
 
-- The segments and the legend are **two sets of controls over one value inside a single radio group**: the wrapper is `role="radiogroup"` with an `aria-label`, every segment and chip is `role="radio"` reporting `aria-checked`, and only the selected item keeps `tabindex="0"`; arrow keys move focus and the selection within the set that has focus (wrapping). The segments add `aria-label="{label}: {percent}"`.
-- Pressing and dragging along the bar selects the segment under the pointer as it goes: one event per segment crossed, a gap goes to the nearer side, and past either end the end segment holds; focus follows when it is inside the group. Releasing keeps the last selection without a click, and Escape or a cancelled pointer returns to where the drag started. On touch a sideways drag selects and a vertical swipe still scrolls the page; transitions are off during the drag, so the selection tracks the pointer 1:1.
-- Clicking the active segment again emits nothing — there is no "deselect" here.
-- A segment without `color` falls back through an accent-then-receding-ink ladder by position: `--tx-bui-accent` → `--tx-bui-ink` → `--tx-bui-ink-2` → `--tx-bui-ink-3`, reusing the last step past four segments. That is how upstream expresses "colour the headline share, leave the rest grey"; the greys are the ink ramp rather than `--tx-bui-line*` because those sit a ΔRGB of 5–18 (≈1.03:1) from the track's `--tx-bui-field` and read as bare track in both themes.
-- Segment width stays exactly proportional to `percent`: the track spends 2px of padding and a 2px gap, and each segment's slice of that gap budget is subtracted from its width up front (`width: calc(percent% - its share of the gaps)`), so the separators cost fixed pixels without redrawing the data; if the shares overrun 100% flex still shrinks them proportionally rather than clipping the last one.
-- The selected sheen is **class-driven, not animation-driven**: with motion reduced the transition is dropped and the sheen still appears immediately, with no blank gap.
-- The easing is `cubic-bezier(0.16, 1, 0.3, 1)` (upstream's `--ease-link`), heavier than this family's usual `--tx-ease-out-strong`. That difference is deliberate.
-
-## Technologies
-
-- Component source and types: `packages/tuffex/packages/components/src/allocation-bar/src/` (`TxAllocationBar.vue`, `types.ts`).
-- Drag selection reuses `packages/tuffex/packages/utils/press-scrub.ts`, shared with MonoChart and DitherChart.- Adapted from Beautiful UI (https://www.beautifului.dev), © 2026 Shane Levine, MIT.
+- Segments and legend chips share one `role="radiogroup"` (`role="radio"` + `aria-checked`, single Tab stop on the active item): arrow keys wrap within the focused set, and clicking the active segment emits nothing.
+- Pointer drag scrubs across segments (one event per crossed segment, Escape/`pointercancel` reverts to drag start, touch vertical swipes still scroll the page).
+- Under reduced motion, transitions drop while the selected sheen stays immediately visible.
 
 <TuffDocSourceLink />

@@ -463,14 +463,20 @@ function setupHistoryObserver(): void {
   if (!props.loadOlder || !hasMore.value || !sentinel || !scroller)
     return
 
-  intersectionObserver = new IntersectionObserver(
+  // Rebuilding, running out of history and unmounting all clear
+  // intersectionObserver, and disconnect() does not drop entries the old
+  // observer has already queued: only the current observer may load history.
+  const observer = new IntersectionObserver(
     (entries) => {
+      if (observer !== intersectionObserver)
+        return
       if (entries.some(entry => entry.isIntersecting))
         void triggerLoad()
     },
     { root: scroller, rootMargin: '200px 0px 0px 0px' },
   )
-  intersectionObserver.observe(sentinel)
+  intersectionObserver = observer
+  observer.observe(sentinel)
 }
 
 watch(sentinelRef, () => {

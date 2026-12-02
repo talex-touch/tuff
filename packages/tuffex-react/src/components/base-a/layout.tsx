@@ -8,6 +8,7 @@ import type {
   TouchEvent,
   UIEvent,
 } from 'react'
+import type { TxSwitchVariant } from '../TxSwitch'
 import type { TxIconSource } from './primitives'
 import { hasWindow } from '@talex-touch/tuffex-core'
 import {
@@ -1359,6 +1360,7 @@ export interface TxBlockSwitchProps extends Omit<HTMLAttributes<HTMLDivElement>,
   disabled?: boolean
   guidance?: boolean
   loading?: boolean
+  variant?: TxSwitchVariant
   required?: boolean
   onChange?: (checked: boolean) => void
 }
@@ -1376,6 +1378,7 @@ export const TxBlockSwitch = forwardRef<HTMLDivElement, TxBlockSwitchProps>((
     disabled = false,
     guidance = false,
     loading = false,
+    variant = 'default',
     required = false,
     onChange,
     onClick,
@@ -1417,6 +1420,7 @@ export const TxBlockSwitch = forwardRef<HTMLDivElement, TxBlockSwitchProps>((
                 checked={isActive}
                 disabled={disabled}
                 loading={loading}
+                variant={variant}
                 ariaLabel={typeof title === 'string' ? title : 'Toggle'}
                 onChange={setIsActive}
               />

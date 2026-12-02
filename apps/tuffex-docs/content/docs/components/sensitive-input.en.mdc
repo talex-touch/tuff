@@ -104,18 +104,8 @@ code: |
 
 ## Overview
 
-- Copying never reveals the value.
-- The masked container is a `role="button"` (it holds buttons, so it can't be a `<button>`) with its own `tabindex`, `aria-label` (`<label>, masked.`), and `aria-describedby`; while masked, the `<input>` is `aria-hidden` with `tabindex="-1"`.
-- Inside a `TxFormItem`, the input takes the item's id; without `label`, the item's label becomes the accessible name, `aria-describedby` adds the item's message, and the field turns red while the item shows an error. The form's `disabled` applies too, and a default `size` takes the form's.
-- A `role="status" aria-live="polite"` region announces `Value hidden` and `Copied to clipboard`.
-- Clicking the `<label>` reveals instead of forwarding focus.
-- `autocomplete="off"` and `data-1p-ignore` / `data-lpignore` keep password-manager overlays off the field.
-- The only transition, the copy tab's opacity, is off under reduced motion.
-
-## Technologies
-
-- Copy tries `navigator.clipboard.writeText` first, then falls back to a hidden-textarea `execCommand` and removes that node in a `finally`, so a failed copy never leaves the secret in the DOM.
-- Source: `packages/tuffex/packages/components/src/sensitive-input/`.
-- Behavior modelled on [Kumo's SensitiveInput](https://kumo-ui.com/components/sensitive-input/).
+- Copying never reveals the masked value; while masked, the container acts as a focusable `role="button"` and the inner `<input>` stays `aria-hidden` with `tabindex="-1"` (clicking `<label>` reveals directly).
+- A polite `role="status"` region announces hide/copy outcomes; `autocomplete="off"`, `data-1p-ignore`, and `data-lpignore` suppress password-manager overlays.
+- Inherits `id`, label, error styling, `disabled`, and default `size` inside `TxFormItem`.
 
 <TuffDocSourceLink />

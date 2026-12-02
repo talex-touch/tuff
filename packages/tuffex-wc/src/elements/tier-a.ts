@@ -35,6 +35,7 @@ export const buttonBundle = createTxCustomElement({
     circle: 'boolean',
     loading: 'boolean',
     loadingVariant: 'string',
+    spinnerVariant: 'string',
     progress: 'number',
     showProgress: 'boolean',
     formatProgress: 'any',
@@ -117,6 +118,7 @@ export const spinnerBundle = createTxCustomElement({
   props: {
     size: 'number',
     strokeWidth: 'number',
+    variant: 'string',
     fallback: 'boolean',
     visible: 'boolean',
     label: 'string',
@@ -281,6 +283,7 @@ export const switchBundle = createTxCustomElement({
     disabled: 'boolean',
     loading: 'boolean',
     size: 'string',
+    variant: 'string',
     label: 'string',
     labelPlacement: 'string',
     ariaLabel: 'string',

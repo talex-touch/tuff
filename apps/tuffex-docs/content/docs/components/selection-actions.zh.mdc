@@ -137,17 +137,8 @@ const { selection, clear } = useSelectionAnchor({
 
 ## 概述
 
-- 锚点是选区最后一行的底边，水平居中于整段选区；工具条不翻面（`disableFlip`），只横向推回视口。
-- 锚点是虚拟参考点，`floating-ui` 不会跟随文本重排；流式写入时由宿主调用 `updatePosition()`，窗口缩放与滚动由组件处理。
-- `selection` 是快照：聚焦输入框会清掉浏览器原生选区，组件通过 CSS Custom Highlight API（`::highlight(tx-selection-actions)`）自动为 `selection.range` 保留柔和选区高亮，动作仍作用于传入的那一份。
-- 根节点吞掉 `pointerdown`，按按钮不会转移焦点或毁掉选区；`input`、`textarea`、`contenteditable` 内除外。Safari 与 Firefox 此后的光标行为不同，接入时需真机验证。
-- 根节点为 `role="group"`，方向键留给输入框光标；折叠的动作与 `prompt` 为空时的发送键不在 Tab 序列中。
-- 入场是越过终值的弹簧动画；减少动态效果时去掉入场动画、跳过宽度补间，元素停在可见终态。
-
-## 技术实现
-
-- 宽度形变走 WAAPI，因此在脚本中读取 `prefers-reduced-motion`；追踪层基于 `@vueuse/core` 的 `useTextSelection`，并 clone 选区的 range。
-- 移植自 Beautiful UI（https://www.beautifului.dev），© 2026 Shane Levine，MIT；追踪层是移植时新写的，上游没有真实选区。
-- 源码：`packages/tuffex/packages/components/src/selection-actions/`。
+- 以选区末行底边为虚拟锚点定位且不翻转（仅水平推回视口）；流式文本重排期间需由宿主调用 `updatePosition()`。
+- 在输入/可编辑区外拦截 `pointerdown` 防止点击按钮破坏选区，输入框聚焦后通过 `::highlight(tx-selection-actions)` 维持视觉选区高亮。
+- 根节点为 `role="group"`（方向键留给输入框光标）；折叠动作与 `prompt` 为空时的发送按钮均移出 Tab 序列。
 
 <TuffDocSourceLink />

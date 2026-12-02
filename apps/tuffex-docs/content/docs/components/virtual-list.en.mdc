@@ -101,15 +101,8 @@ function jumpToLatest() {
 
 ## Overview
 
-- Every row is exactly `itemHeight` px tall; a numeric `height` becomes px, and a string is applied as-is.
-- Numeric, px, and bare numeric string heights count immediately; `%`, `vh`, `vw`, `rem`, and `em` wait for the mounted `clientHeight`, so give SSR or hidden containers a concrete height.
-- With `ResizeObserver` available, container resizes update the viewport height.
-- The visible range runs from `floor(scrollTop / itemHeight) - overscan` to the viewport's end plus `overscan`, clamped between `0` and `items.length`.
-- The spacer is `items.length * itemHeight` tall, and visible items shift by `startIndex * itemHeight`.
-- The container and rows carry no `role` or `aria-*`. For list semantics, wrap them with `role="list"` / `role="listitem"` and set `aria-setsize` / `aria-posinset` from the real total and absolute indexes.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/virtual-list/`.
+- Every row must be a fixed `itemHeight` px; relative `height` units (`%`, `vh`, `rem`) resolve only after mount via `clientHeight` and `ResizeObserver`, so supply a concrete height for SSR or hidden containers.
+- Only items inside the visible range plus `overscan` mount at any time.
+- The container and rows carry no built-in ARIA roles; add `role="list"` / `role="listitem"` with `aria-setsize` and `aria-posinset` when list semantics are required.
 
 <TuffDocSourceLink />

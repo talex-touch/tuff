@@ -78,16 +78,4 @@ code: |
 | `description` | - | 替换描述。 |
 | `right` | - | 顶部行右侧的操作或元信息。 |
 
-## 概述
-
-- 没有 `avatar` 插槽、`avatarUrl`、`iconClass`、`avatarText` 时，省略左侧媒体列。
-- 可点击且未禁用时根节点 `tabindex="0"`；组件不设隐式 `role`。
-- 只响应行自身的 Enter / Space，右侧插槽内控件的按键不受影响。
-- 悬停选中行时加深强调色，不换成中性悬停底色。
-- 悬停与选中底色读 `--tx-card-item-hover-bg` / `--tx-card-item-active-bg`，默认为 `--tx-bg-color-overlay` 的 18% 与 `--tx-color-primary` 的 8%；边框色不可覆盖。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/card-item/`。
-
 <TuffDocSourceLink />

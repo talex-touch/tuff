@@ -3,7 +3,7 @@ title: "DeploymentDeck 部署堆叠卡片"
 description: "带动态点阵波形与可检视日志的透视堆叠流水线卡片组件"
 category: MotionCards
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [deployment, deck, cards, pipeline, matrix, motion]
 syncStatus: reviewed
 verified: true
@@ -69,16 +69,5 @@ code: |
 | `footer` | `{ stage, index }` | 自定义前景卡片底部的日志区域。 |
 | `actions` | `{ activeStage, activeIndex }` | 卡片组底部的操作区插槽。 |
 
-## 概述
-
-- 历史堆叠卡头采用语义 `<button type="button">`，具备完整键盘焦点环与无障碍标签。
-- 阶段状态变更通过 `role="status" aria-live="polite"` 区域温和播报。
-- 离屏、隐藏、失焦、`<KeepAlive>` 失活、低电量模式或减少动态效果时自动停止点阵动画并保留清晰静态帧。
-
-## 技术实现
-
-- 堆叠层通过 CSS 自定义属性驱动透视缩放与纵向位移过渡。
-- `matrix.ts` 以纯 Canvas 2D 在约 30fps 下绘制高分屏点阵波形，无外部图形库依赖。
-- 源码：`packages/tuffex/packages/components/src/deployment-deck/`。
 
 <TuffDocSourceLink />

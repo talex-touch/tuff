@@ -180,9 +180,3 @@ Each component page lists the hooks it reads. Use them instead of descendant sel
 
 - When a component exposes a fill hook, set the token, not `background-color`: some fills are `background-image` gradients, and `background-color` paints behind them.
 - Import `base.css` exactly once. With two copies, the one that loads last wins, which is rarely the one you edited.
-
-## Technologies
-
-- Tokens and theme selectors: `packages/tuffex/packages/components/style/variables.scss`.
-- AI suite tokens: `packages/tuffex/packages/components/style/bui-tokens.scss`.
-- Runtime entry: `@talex-touch/tuffex/base.css`.

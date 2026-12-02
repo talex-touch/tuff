@@ -184,21 +184,6 @@ code: |
 - Override `--tx-status-hint-accent` and `--tx-status-hint-wash-strength` with an inline `style` or a selector heavier than two classes.
 - `--tx-status-hint-pad-y`, `--tx-status-hint-icon-size`, `--tx-status-hint-spring`, and `--tx-status-hint-spring-duration` are set by the component; hosts leave them alone.
 
-## Overview
-
-- The words are `--tx-text-color-primary` at weight 600 in every tone; `muted` is a neutral grey with no default icon.
-- It never wraps or adds an ellipsis: at most as wide as its container, a longer value fades into the end padding and is clipped.
-- On mount the wash rises from the left edge and the icon and words land on a spring, readable from the first frame; a `text` or `pulseKey` change replays the emphasis, once per update.
-- A `text` change morphs the words character by character (380ms), resizing an inline hint; on leave the words fade first and the wash follows, opacity only.
-- `animated=false` and `prefers-reduced-motion: reduce` both show the end state; under reduced motion alone the morph engine stays mounted and writes new values directly.
-- The wash, grain, and end fade are drawn left to right physically; right-to-left pages are not mirrored.
-
-## Technologies
-
-- The wash is the tone's color behind a mask: a gradient intersected with a 140px `feTurbulence` noise tile through `mask-composite: intersect`, and absent where unsupported; replays alternate two identical keyframe sets, `is-pulse-a` and `is-pulse-b`.
-- The spring is `resolveTransition('bouncy')` from `liquid/src/spring.ts`, written after mount; server markup falls back to `620ms cubic-bezier(0.34, 1.56, 0.64, 1)`, and hydration matches.
-- Source: `packages/tuffex/packages/components/src/status-hint/`; `StatusTone` comes from `status-badge`.
-
 <TuffDocSourceLink />
 
 ## Use cases

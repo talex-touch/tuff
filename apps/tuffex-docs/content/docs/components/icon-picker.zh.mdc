@@ -148,17 +148,8 @@ export default defineConfig({
 
 ## 概述
 
-- 搜索覆盖所有分区，当前标签页的结果在前，匹配关键词、类名与分类标题，容忍一处拼写错误，也接受中文、全拼与首字母（`火箭`、`huojian`、`hj`）；焦点留在搜索框，方向键在网格中移动，Enter 选中高亮的格子（搜索时选第一条结果），Esc 先清空搜索词，再关闭面板。
-- 浏览时按分类分组，顶部的快捷行可在分类间跳转。
-- 含可用表情的自定义表情包在 emoji 分区开头各自成组，标题为包名；搜索可以匹配表情名、关键词与包名。
-- 触发器在形状之间做轮廓变形；开启减弱动态效果时直接切换。
-- 文件分区由宿主提供能力：传入 `fileChooser`（如 Electron 的 `dialog.showOpenDialog` 桥接）；未传时回退到隐藏的 `<input type="file">`，结果为 data URL。
-- `shape` 只是表现，单独存储，不属于标识符。
-
-## 技术实现
-
-- 字形路径数据由 `scripts/generate-icon-picker-data.mjs` 生成，按分区在首次展示时加载；底板变形复用 TxIconMorph 的引擎。
-- Remix Icon 4.8.0 数据随 Apache-2.0 许可分发（`REMIXICON-LICENSE`），Simple Icons 数据为 CC0-1.0；品牌标志仍是各自所有者的商标。
-- 源码：`packages/tuffex/packages/components/src/icon-picker/`。
+- 搜索跨全部分区（当前标签优先）并支持拼写容错与中文/全拼/首字母匹配；焦点留在搜索框内，方向键移动网格、Enter 选中、Esc 先清搜索词再关面板。
+- 自定义表情包排在 emoji 分区顶部并参与搜索；`shape` 仅作视觉呈现，与图标标识符分开存储。
+- 文件分区优先调用宿主传入的 `fileChooser`（如 Electron 对话框），未传时回退为隐藏 `<input type="file">` 生成 data URL。
 
 <TuffDocSourceLink />

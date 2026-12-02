@@ -101,16 +101,4 @@ code: |
 | `focus` | `(event: FocusEvent)` | Forwards the input's focus event. |
 | `blur` | `(event: FocusEvent)` | Forwards the input's blur event. |
 
-## Overview
-
-- Input is trimmed first; empty tags are ignored.
-- `separators` split pasted or typed text; Enter always confirms the current input.
-- With `confirmOnBlur`, `blur` is emitted first, then the unfinished input is committed.
-- Backspace removes the last tag only when the input is empty.
-
-## Technologies
-
-- Existing tags render with `TxTag`.
-- Source: `packages/tuffex/packages/components/src/tag-input/`; exports the `TagInputProps` and `TagInputEmits` types.
-
 <TuffDocSourceLink />

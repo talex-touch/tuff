@@ -118,19 +118,4 @@ code: |
 |------|------|------|
 | `rootRef` | `HTMLElement \| null` | 引擎写入内容的根元素。 |
 
-## 概述
-
-- 动效单位是字符段而非整串：存活的段 FLIP 到新位置，新增的段从最近的锚点淡入，离场的段脱离文档流后淡出。
-- 完整值在视觉隐藏的 `[tx-morph-sr]` 节点里，段元素都是 `aria-hidden`，屏幕阅读器只读一次完整值。
-- 可选中的段保留原文空白（NBSP、连续空格、制表符、换行、组合字符）；离场段不参与选择，复制不会混入上一轮文本。
-- 数字的千分位逗号跟着量级走；量级跳跃达到 3 位及以上时不再携带数字，整体替换。
-- 形变中途再次更新会把当前速度带进新曲线，高频更新不会停在起步阶段。
-- 减少动态效果或 `disabled` 时直接写入 `textContent`，并清空内部段记录。
-
-## 技术实现
-
-- 引擎命令式创建并接管段元素（首帧纯文本只为 SSR 水合），所以样式不是 scoped，靠 `tx-morph-*` 属性名隔离。
-- 引擎（另导出为 `TextMorphEngine` / `MorphController`）移植自 [lochie/torph](https://github.com/lochie/torph)（MIT），弹簧层换成与 `TxLiquid` 共用的 `liquid/src/spring.ts`。
-- 源码：`packages/tuffex/packages/components/src/text-morph/`。
-
 <TuffDocSourceLink />

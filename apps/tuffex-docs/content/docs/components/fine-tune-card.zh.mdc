@@ -77,18 +77,4 @@ code: |
 | `update:values` | `(values: FineTuneValues)` | 任一字段改动时触发，参数为整个新对象。 |
 | `change` | `(key, value)` | 与 `update:values` 同时触发，参数为改动的键与新值。 |
 
-## 概述
-
-- 布局分段复用 `TxFlatRadio`：是真正的 `radiogroup`，方向键切换，只占一个 Tab 停靠点。
-- 四个数值域是 `TxScrubField`：标签即手柄，可拖动、键盘步进或直接键入。
-- 类型选择器向上弹出，为 `combobox` + `listbox`：方向键从当前选中项开始漫游，Home / End、Enter / 空格提交，Esc 关闭并归还焦点，点击外部或焦点移出时关闭。
-- 值不变时不发事件；`disabled` 传给分段、数值域与选择器。
-- 减弱动效时，「可调整」的微光停止并恢复为实色文字。
-
-## 技术实现
-
-- 类型选择器 `TxFineTuneChipSelect` 是内部件，不导出。
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）。
-- 源码：`packages/tuffex/packages/components/src/fine-tune-card/`。
-
 <TuffDocSourceLink />

@@ -108,17 +108,8 @@ code: |
 
 ## 概述
 
-- 选中项带 `aria-current="page"`；禁用项是真正的 `disabled` 按钮，不派发 `select`。
-- 高亮块是指针而非选中态：跟随悬停与键盘焦点，离开列表后回到选中项；选中态由字重与徽标表达。
-- 只有目标变化时高亮块才滑行；首次测量与同一行的重新测量直接落位，减少动态效果时直接跳转且不淡入。
-- 输入即过滤（对 `label` 做大小写无关的 `includes`），过滤后为空的分组连标题一起收起。
-- 单字符 `searchHint` 绑定 `document` 的 keydown，按下即聚焦搜索框；多字符（如 `⌘K`）只渲染角标。焦点在输入区、按着 Meta / Ctrl / Alt、事件已被处理或没有搜索行时让路。
-- 行尾快捷操作是行按钮的兄弟 `<button>`，触屏（`hover: none`）下常驻可见；分组标题经 `aria-labelledby` 关联各自的列表。
-
-## 技术实现
-
-- 高亮块由 `useIndicatorBox` 测量、`useJellyIndicator` 的滑行材质驱动；`useIndicatorBox` 随组件导出（`import { useIndicatorBox } from '@talex-touch/tuffex'`），返回 `top / left / width / height`，水平分段控件可复用。
-- 快捷键监听挂在 `document` 上；测试中启用 `enableAutoUnmount(afterEach)`，否则未卸载的实例会继续消费按键。
-- 源码：`packages/tuffex/packages/components/src/sidebar-nav/`。改编自 [Beautiful UI](https://www.beautifului.dev)，© 2026 Shane Levine，MIT 协议。
+- 选中行带 `aria-current="page"`，禁用项为原生 `disabled` 按钮，分组标题经 `aria-labelledby` 关联列表；高亮条跟随悬停/焦点并在离开后回到选中行。
+- 输入即按大小写不敏感匹配实时过滤，空分组连同标题一并收起。
+- 单字符 `searchHint` 会绑定 `document` 快捷键聚焦搜索框（在输入区、带修饰键或事件已处理时让路）；`⌘K` 等多字符仅作角标显示。
 
 <TuffDocSourceLink />

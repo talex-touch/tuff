@@ -140,7 +140,7 @@ function select() {
     justify-content: center;
     height: 28px;
     padding: 0 10px;
-    border-radius: 999px;
+    border-radius: var(--tx-button-radius, 12px);
     border: 1px solid transparent;
     background: transparent;
     color: var(--tx-text-color-regular, #606266);
@@ -148,6 +148,33 @@ function select() {
 
     &.is-checked {
       color: color-mix(in srgb, var(--tx-color-primary, #409eff) 92%, var(--tx-text-color-regular, #606266));
+    }
+
+    // Live pixel-exact lens ink split while the sliding/dragged indicator passes across options:
+    // glyphs inside [var(--tx-lens-s), var(--tx-lens-e)] turn active blue even mid-character,
+    // while `-webkit-text-fill-color: transparent` keeps `color` intact for SVG and icon masks.
+    &.is-lens-split {
+      --tx-radio-base-ink: var(--tx-text-color-regular, #606266);
+      --tx-radio-active-ink: color-mix(in srgb, var(--tx-color-primary, #409eff) 92%, var(--tx-text-color-regular, #606266));
+      color: var(--tx-radio-base-ink);
+      background-color: transparent;
+      border-color: transparent;
+      background-image: linear-gradient(
+        90deg,
+        var(--tx-radio-base-ink) 0,
+        var(--tx-radio-base-ink) var(--tx-lens-s, 0px),
+        var(--tx-radio-active-ink) var(--tx-lens-s, 0px),
+        var(--tx-radio-active-ink) var(--tx-lens-e, 0px),
+        var(--tx-radio-base-ink) var(--tx-lens-e, 0px),
+        var(--tx-radio-base-ink) 100%
+      );
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+
+      &.is-lens-covered {
+        color: var(--tx-radio-active-ink);
+      }
     }
 
     &:hover:not(.is-disabled):not(.is-readonly):not(.is-checked) {

@@ -13,11 +13,24 @@ verified: false
 
 | 项目 | 值 |
 |------|----|
-| 源码版本 | **0.9.13** |
-| 发布版本 | **0.9.13**（最近一次 npm 发布） |
-| 组件模块 | **200**：基础 99 · 进阶 64 · AI 37 |
+| 源码版本 | **0.9.14** |
+| 发布版本 | **0.9.14**（最近一次 npm 发布） |
+| 组件模块 | **207**：基础 101 · 进阶 69 · AI 37 |
 
 ## 版本更新历程
+
+### 0.9.14 版本（2026-12-02）
+
+新增 `TxSurfaceIcon`、`TxSurfaceMenu` 及 5 个视觉/动效组件（`TxDeploymentDeck`、`TxGradientAscii`、`TxCrystalizedBall`、`TxMicroSlats`、`TxPaperCrumple`），升级 `TxBorderBeam`（v1.6.0 像素抖动引擎 / 情绪自适应 / 多色板并修复 `size="sm"` 宽度约束），统一 `TxSwitch`/`TxRadioGroup`/`TxSlider`/`TxButton`/`TxSpinner` 四档材质与弹簧动效，修复 KeepAlive 恢复与迟到 `IntersectionObserver` 回调，并同步发布 `@talex-touch/tuffex-core` / `tuffex-react` / `tuffex-wc` `0.3.1` 实现 207/207 跨框架全量对齐。
+
+- **新增组件**：crystalized-ball、deployment-deck、gradient-ascii、micro-slats、paper-crumple、surface-icon、surface-menu
+- **主要更新组件**：border-beam、bot-avatar、button、conversation-stream、group-block、pixel-field、radio、segmented-slider、slider、spinner、switch、thinking-orb、tool-call-card、touch-surface、voice-ring
+- **关键特性与修复**：
+  - **`TxSurfaceIcon` 与 `TxSurfaceMenu`**：新增 7 档材质液态触控图标与弹簧原点展开琉光菜单。
+  - **`TxBorderBeam` v1.6.0 与 5 个视觉/动效组件**：补齐 `look="dither"` 像素抖动、`mood` 适配与 `forest`/`candy`/`ice`/`gold` 色板并收紧 `size="sm"` 宽度；新增部署叠卡、梯度字符场、晶化光球、微百叶波与揉纸微交互。
+  - **四档材质与弹簧动效（`TxSwitch` / `TxRadioGroup` / `TxSlider` / `TxButton` / `TxSpinner`）**：统一 `solid` / `blur` / `glass` / `refraction` 曲率语言，`TxButton` 升级弹簧加载展开，`TxSpinner` 新增 `variant="spokes"`。
+  - **生命周期稳定性（`TxPixelField` / `TxVoiceRing` / `TxBotAvatar` / `TxThinkingOrb` / `TxToolCallCard` / `TxConversationStream`）**：修复 KeepAlive 重新激活停帧与断开观察器后的迟到可见性回调。
+  - **跨框架 207/207 对齐**：同步发布 `@talex-touch/tuffex-core@0.3.1`、`@talex-touch/tuffex-react@0.3.1` 与 `@talex-touch/tuffex-wc@0.3.1`。
 
 ### 0.9.13 版本（2026-12-02）
 
@@ -323,7 +336,7 @@ TuffEx 独立包初始基线。
 
 ## 全组件引入版本索引
 
-全部 192 个组件模块的引入版本与安装 barrel；文档套件分类见[组件中心页](/zh)。
+全部 200 个组件模块的引入版本与安装 barrel；文档套件分类见[组件中心页](/zh)。
 
 | 组件 | 安装 barrel | 引入版本 |
 |---|---|---|
@@ -392,10 +405,10 @@ TuffEx 独立包初始基线。
 | [`flex`](/zh/flex) | base | 0.3.4 |
 | [`flip-book`](/zh/flip-book) | pro | 0.7.0 |
 | [`flip-overlay`](/zh/flip-overlay) | pro | 0.3.4 |
-| [`fold-page`](/zh/fold-page) | pro | 0.9.5 |
 | [`floating`](/zh/floating) | pro | 0.3.4 |
 | [`flow-light`](/zh/flow-light) | pro | 0.8.0 |
 | [`flowchart`](/zh/flowchart) | ai | 0.6.0 |
+| [`fold-page`](/zh/fold-page) | pro | 0.9.5 |
 | [`form`](/zh/form) | base | 0.3.4 |
 | [`fusion`](/zh/fusion) | pro | 0.3.4 |
 | [`fusion-surface`](/zh/fusion-surface) | pro | 0.6.0 |
@@ -443,7 +456,6 @@ TuffEx 独立包初始基线。
 | [`motion-loader`](/zh/motion-loader) | pro | 0.7.0 |
 | [`motion-metric`](/zh/motion-metric) | pro | 0.7.0 |
 | [`motion-text`](/zh/motion-text) | pro | 0.7.0 |
-| [`motion-toggle`](/zh/motion-button) | pro | 0.7.0 |
 | [`motion-transition`](/zh/motion-transition) | pro | 0.7.0 |
 | [`nav-bar`](/zh/nav-bar) | base | 0.3.4 |
 | [`neon-text`](/zh/neon-text) | pro | 0.9.10 |

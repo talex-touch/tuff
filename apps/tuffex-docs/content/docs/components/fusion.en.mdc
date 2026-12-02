@@ -128,18 +128,4 @@ code: |
 | `a` | - | First shape; sits on the negative side of `direction` while inactive. |
 | `b` | - | Second shape; sits on the positive side of `direction` while inactive. |
 
-## Overview
-
-- A boolean `modelValue` makes it controlled; otherwise it keeps internal state. Both modes emit.
-- `hover` activates on pointer enter and deactivates on leave; `click` toggles on a root click; `manual` ignores the pointer.
-- With `trigger="click"`, the root has `role="button"`: it takes Tab focus, toggles on Enter / Space, and reflects state in `aria-pressed`.
-- While `disabled`, the root is `pointer-events: none` and interactions emit nothing.
-- Non-finite `alpha` / `alphaOffset` values fall back to safe color-matrix values.
-- Slots render inside the filtered layer; slotted controls own their labels, focus, and keyboard semantics.
-
-## Technologies
-
-- Each shape moves by `transform`, and an SVG filter (`feGaussianBlur` + `feColorMatrix`) on the wrapper melts the overlap into one form.
-- Source: `packages/tuffex/packages/components/src/fusion/`.
-
 <TuffDocSourceLink />

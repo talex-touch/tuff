@@ -123,14 +123,4 @@ code: |
 ---
 :::
 
-## 概述
-
-- `content` 为空的消息不渲染，带 `parts` 或 `status` 为 `pending`、`streaming` 时除外。
-- 这类空消息若没有 `parts`，显示输入中指示器。
-- `TxAiConversation` 是 `aria-live="polite"` 区域：追加的消息会被播报，不抢焦点。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/ai-elements/`。
-
 <TuffDocSourceLink />

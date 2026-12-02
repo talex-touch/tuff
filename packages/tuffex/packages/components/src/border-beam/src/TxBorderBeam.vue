@@ -337,8 +337,9 @@ const finalHueRange = computed(() => (props.size === 'line' ? Math.min(props.hue
 const finalStaticColors = computed(() => (props.colorVariant === 'mono' ? true : props.staticColors))
 
 const cssStyles = computed(() => {
+  const smLayout = props.size === 'sm' ? `:where([data-beam="${id}"]) {\n  display: inline-block;\n  max-width: 100%;\n}\n` : ''
   const base = isDither.value
-    ? `[data-beam="${id}"] {\n  position: relative;\n  border-radius: ${finalBorderRadius.value}px;\n  isolation: isolate;\n  overflow: ${props.size === 'pulse-outside' || props.success ? 'visible' : 'hidden'};\n}`
+    ? `${smLayout}[data-beam="${id}"] {\n  position: relative;\n  border-radius: ${finalBorderRadius.value}px;\n  isolation: isolate;\n  overflow: ${props.size === 'pulse-outside' || props.success ? 'visible' : 'hidden'};\n}`
     : generateBeamCSS({
         id,
         borderRadius: finalBorderRadius.value,

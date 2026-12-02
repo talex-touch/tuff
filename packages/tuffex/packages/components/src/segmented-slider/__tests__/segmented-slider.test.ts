@@ -37,9 +37,11 @@ function mockTrackLayout(wrapper: ReturnType<typeof mount>, length = 300, vertic
 
   const body = wrapper.find('.tx-segmented-slider__thumb-body').element as HTMLElement | undefined
   if (body) {
-    body.getBoundingClientRect = () => domRect(107, 9, 26, 26)
-    Object.defineProperty(body, 'offsetWidth', { value: 26, configurable: true })
-    Object.defineProperty(body, 'offsetHeight', { value: 26, configurable: true })
+    const w = vertical ? 22 : 26
+    const h = vertical ? 26 : 22
+    body.getBoundingClientRect = () => domRect(107, 11, w, h)
+    Object.defineProperty(body, 'offsetWidth', { value: w, configurable: true })
+    Object.defineProperty(body, 'offsetHeight', { value: h, configurable: true })
   }
 }
 
@@ -258,34 +260,40 @@ describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
     document.body.removeAttribute('data-theme')
   })
 
-  it('renders a fixed-box crystal-clear engine="lens" droplet dormant at rest and meets ergonomics contracts', () => {
+  it('defaults to refraction with a 26x22 rest capsule + fixed-box engine="lens" droplet and meets ergonomics contracts', () => {
     expect(sliderSource).toContain('touch-action: pan-y;')
     expect(sliderSource).toContain('touch-action: pan-x;')
     expect(sliderSource).not.toContain('touch-action: none;')
     expect(sliderSource).toContain('@media (pointer: coarse)')
     expect(sliderSource).toContain('@include tx-when-high-contrast')
-    expect(sliderSource).toContain('blur(1.2px)')
+    expect(sliderSource).toContain('blur(4px) saturate(1.25)')
+    expect(sliderSource).toContain('blur(1.2px) saturate(1.3) brightness(var(--_g-cbr))')
+    expect(sliderSource).toContain('blur(1.2px) saturate(1.25) brightness(var(--_g-br))')
     expect(sliderSource).toContain('& .tx-segmented-slider__glass.tx-glass-surface--lens {')
     expect(sliderSource).toContain('--tx-glass-lift: inherit;')
-    const glassStart = sliderSource.indexOf('& .tx-segmented-slider__glass.tx-glass-surface--lens {')
-    const activeIdx = sliderSource.indexOf('&.is-active {', glassStart)
-    expect(activeIdx).toBeGreaterThan(glassStart)
+    const sharedStart = sliderSource.indexOf('&__css-glass,')
+    const activeIdx = sliderSource.indexOf('&.is-active {', sharedStart)
+    expect(activeIdx).toBeGreaterThan(sharedStart)
     expect(sliderSource.slice(activeIdx, sliderSource.indexOf('}', activeIdx))).toContain('opacity: 1;')
 
     const wrapper = mount(TxSegmentedSlider, {
       props: { modelValue: 1, segments },
     })
 
+    expect(wrapper.classes()).toContain('is-thumb-refraction')
     const thumb = wrapper.find('.tx-segmented-slider__thumb')
+    const capsule = wrapper.find('.tx-segmented-slider__capsule')
     expect(thumb.exists()).toBe(true)
     expect(thumb.classes()).not.toContain('is-active')
+    expect(capsule.exists()).toBe(true)
+    expect(capsule.classes()).not.toContain('is-hidden')
 
     const glass = wrapper.findComponent(TxGlassSurface)
     expect(glass.exists()).toBe(true)
     expect(glass.props('engine')).toBe('lens')
     expect(glass.props('width')).toBe(26)
-    expect(glass.props('height')).toBe(26)
-    expect(glass.props('borderRadius')).toBe(13)
+    expect(glass.props('height')).toBe(22)
+    expect(glass.props('borderRadius')).toBe(11)
     expect(glass.props('bezel')).toBe(5.5)
     expect(glass.props('thickness')).toBe(14)
     expect(glass.props('ior')).toBe(1.52)
@@ -298,10 +306,19 @@ describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
     expect(glass.props('frost')).toBe(0)
     expect(glass.props('backgroundOpacity')).toBe(0)
 
+    const verticalWrapper = mount(TxSegmentedSlider, {
+      props: { modelValue: 1, segments, vertical: true },
+    })
+    const verticalGlass = verticalWrapper.findComponent(TxGlassSurface)
+    expect(verticalGlass.props('width')).toBe(22)
+    expect(verticalGlass.props('height')).toBe(26)
+    expect(verticalGlass.props('borderRadius')).toBe(11)
+
+    verticalWrapper.unmount()
     wrapper.unmount()
   })
 
-  it('swells with useLiquidTouch on hover/press and springs smoothly across segments on selection', async () => {
+  it('swells taller vertically (pressGrowY: 0.34) on press/flight and keeps opaque rest capsule on idle hover', async () => {
     const model = ref<number | string>(0)
     const wrapper = mount({
       setup() {
@@ -320,23 +337,28 @@ describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
     const trackEl = slider.find('.tx-segmented-slider__track').element as HTMLElement
     const bodyEl = slider.find('.tx-segmented-slider__thumb-body').element as HTMLElement
     const thumb = slider.find('.tx-segmented-slider__thumb')
+    const capsule = slider.find('.tx-segmented-slider__capsule')
 
-    // Idle hover: lifts/leans gently via useLiquidTouch without activating the transparent glass overlay.
+    // Idle hover: lifts/leans gently via useLiquidTouch while keeping the opaque white rest capsule visible.
     trackEl.dispatchEvent(pointerEvent('pointerenter', 130, 22, { buttons: 0 }))
     vi.advanceTimersByTime(320)
     await nextTick()
     expect(thumb.classes()).toContain('is-hovered')
     expect(thumb.classes()).not.toContain('is-active')
+    expect(capsule.classes()).not.toContain('is-hidden')
     expect(Number(bodyEl.style.getPropertyValue('--tx-glass-lift'))).toBeCloseTo(0.28, 1)
 
-    // Press activates the swollen (~1.22x) crystal glass droplet with visible contour.
+    // Press crossfades capsule -> tall-swollen (~1.22x X, ~1.34x Y -> ~29.5px tall) refraction droplet.
     trackEl.dispatchEvent(pointerEvent('pointerdown', 20, 22, { buttons: 1 }))
     vi.advanceTimersByTime(400)
     await nextTick()
     expect(thumb.classes()).toContain('is-active')
+    expect(thumb.classes()).toContain('is-glass-active')
+    expect(capsule.classes()).toContain('is-hidden')
     const [sx, sy] = bodyEl.style.getPropertyValue('scale').split(' ').map(Number)
     expect(sx).toBeGreaterThanOrEqual(1.18)
-    expect(sy).toBeGreaterThanOrEqual(1.18)
+    expect(sy).toBeGreaterThanOrEqual(1.3)
+    expect(sy!).toBeGreaterThan(sx!)
 
     window.dispatchEvent(pointerEvent('pointerup', 20, 22, { buttons: 0 }))
     trackEl.dispatchEvent(pointerEvent('pointerleave', 0, 0, { buttons: 0 }))
@@ -344,6 +366,7 @@ describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
     vi.advanceTimersByTime(700)
     await nextTick()
     expect(thumb.classes()).not.toContain('is-active')
+    expect(capsule.classes()).not.toContain('is-hidden')
     expect(bodyEl.style.getPropertyValue('--tx-glass-lift')).toBe('')
 
     // Clicking last segment springs smoothly across track.
@@ -353,13 +376,79 @@ describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
     await nextTick()
     expect(slider.classes()).toContain('is-springing')
     expect(thumb.classes()).toContain('is-active')
+    expect(capsule.classes()).toContain('is-hidden')
 
     vi.advanceTimersByTime(700)
     await nextTick()
     expect(slider.classes()).not.toContain('is-springing')
+    expect(capsule.classes()).not.toContain('is-hidden')
     expect(model.value).toBe('xl')
 
     wrapper.unmount()
+  })
+
+  it('splits solid, blur, and CSS glass tiers cleanly without mounting TxGlassSurface', async () => {
+    const cases = [
+      { variant: 'solid' as const, selector: null, minX: 1.1, minY: 1.1, hidesCapsule: false, glassActive: false },
+      { variant: 'blur' as const, selector: '.tx-segmented-slider__blur', minX: 1.18, minY: 1.3, hidesCapsule: true, glassActive: false },
+      { variant: 'glass' as const, selector: '.tx-segmented-slider__css-glass', minX: 1.18, minY: 1.3, hidesCapsule: true, glassActive: true },
+    ]
+
+    for (const c of cases) {
+      const wrapper = mount(TxSegmentedSlider, {
+        attachTo: document.body,
+        props: { modelValue: 1, segments, thumbVariant: c.variant },
+      })
+      mockTrackLayout(wrapper, 300, false)
+      await nextTick()
+
+      expect(wrapper.classes()).toContain(`is-thumb-${c.variant}`)
+      expect(wrapper.findComponent(TxGlassSurface).exists()).toBe(false)
+
+      const thumb = wrapper.find('.tx-segmented-slider__thumb')
+      const capsule = wrapper.find('.tx-segmented-slider__capsule')
+      const trackEl = wrapper.find('.tx-segmented-slider__track').element as HTMLElement
+      expect(capsule.classes()).not.toContain('is-hidden')
+
+      if (c.selector) {
+        expect(wrapper.find(c.selector).exists()).toBe(true)
+        expect(wrapper.find(c.selector).classes()).not.toContain('is-active')
+      }
+      else {
+        expect(wrapper.find('.tx-segmented-slider__blur').exists()).toBe(false)
+        expect(wrapper.find('.tx-segmented-slider__css-glass').exists()).toBe(false)
+      }
+
+      // Hover keeps rest capsule 100% visible.
+      trackEl.dispatchEvent(pointerEvent('pointerenter', 120, 22, { buttons: 0 }))
+      vi.advanceTimersByTime(240)
+      await nextTick()
+      expect(capsule.classes()).not.toContain('is-hidden')
+
+      // Press activates blur / CSS glass with tall vertical swell (`pressGrowY: 0.34`).
+      trackEl.dispatchEvent(pointerEvent('pointerdown', 120, 22, { buttons: 1 }))
+      vi.advanceTimersByTime(400)
+      await nextTick()
+
+      expect(capsule.classes().includes('is-hidden')).toBe(c.hidesCapsule)
+      expect(thumb.classes().includes('is-active')).toBe(c.hidesCapsule)
+      expect(thumb.classes().includes('is-glass-active')).toBe(c.glassActive)
+      if (c.selector)
+        expect(wrapper.find(c.selector).classes()).toContain('is-active')
+
+      const bodyEl = wrapper.find('.tx-segmented-slider__thumb-body').element as HTMLElement
+      const [sx, sy] = bodyEl.style.getPropertyValue('scale').split(' ').map(Number)
+      expect(sx).toBeGreaterThanOrEqual(c.minX)
+      expect(sy).toBeGreaterThanOrEqual(c.minY)
+      if (c.hidesCapsule)
+        expect(sy!).toBeGreaterThan(sx!)
+
+      window.dispatchEvent(pointerEvent('pointerup', 120, 22, { buttons: 0 }))
+      vi.advanceTimersByTime(700)
+      await nextTick()
+      expect(capsule.classes()).not.toContain('is-hidden')
+      wrapper.unmount()
+    }
   })
 
   it('yields vertical mobile touch pan to scrolling and captures horizontal touch scrubbing with edge rubberband', async () => {

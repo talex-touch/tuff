@@ -154,16 +154,9 @@ code: |
 
 ## 概述
 
-- 运行时编辑器在挂载后动态加载；加载前暴露方法返回安全默认值，`toolbar` 插槽不渲染。
-- `theme="auto"` 读取 `html` / `body` 的 `data-theme` 与 `dark` / `light` class，并随 `html` 的变化切换。
-- 只有 JSON 与 YAML 有格式化与校验，缩进取 `tabSize`。
-- 外部写入 `modelValue` 会替换整份文档，不回派 `update:modelValue` 与 `change`。
-- `Cmd/Ctrl+Shift+F` 执行 `format()`。该快捷键总被拦截，不支持格式化的语言也会吞掉按键。
-
-## 技术实现
-
-- JSON 用 `JSON.stringify`、YAML 用 `yaml` 包格式化；TOML 与 INI 使用本地 stream parser 高亮。
-- 源码：`packages/tuffex/packages/components/src/code-editor/`。
+- 运行时编辑器在挂载后动态加载；就绪前暴露方法返回安全默认值，`toolbar` 插槽不渲染。
+- 外部写入 `modelValue` 会替换整份文档而不回派 `update:modelValue` 与 `change`；仅 JSON 与 YAML 支持格式化和校验。
+- `Cmd/Ctrl+Shift+F` 始终拦截快捷键执行 `format()`，即使当前语言不支持格式化。
 
 <TuffDocSourceLink />
 

@@ -21,9 +21,10 @@ import {
   setViewport,
 } from './audit-cdp-client.mjs'
 
-const baseUrl = process.env.NEXUS_URL || 'http://127.0.0.1:3200'
+// The TuffEx docs dev server (`pnpm -C apps/tuffex-docs dev`).
+const baseUrl = process.env.NEXUS_URL || 'http://127.0.0.1:3210'
 const outDir = path.resolve(repoRoot, process.env.BEAD_OUT || 'output/playwright/bead-frames')
-const pageUrl = `${baseUrl}/zh/docs/dev/components/base-anchor`
+const pageUrl = `${baseUrl}/tuffex/zh/base-anchor`
 const FRAME_MS = 1000 / 60
 
 const INSTALL_CLOCK = `(() => {

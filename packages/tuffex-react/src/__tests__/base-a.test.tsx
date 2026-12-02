@@ -257,6 +257,22 @@ describe('pack A layout & structural components (10 modules)', () => {
     expect(onToggle).toHaveBeenCalledWith(false)
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
     expect(container.querySelector<HTMLDivElement>('.tx-group-block__body')?.hidden).toBe(true)
+
+    const blurBlock = mount(
+      <TxBlockSwitch title="Frosted" description="Blur switch style" variant="blur" defaultChecked />,
+    )
+    expect(blurBlock.container.querySelector('.tuff-switch.tuff-switch--liquid.tuff-switch--blur')).toBeTruthy()
+
+    const glassBlock = mount(
+      <TxBlockSwitch title="Liquid Glass" description="Opt-in switch style" variant="glass" defaultChecked />,
+    )
+    expect(glassBlock.container.querySelector('.tuff-switch.tuff-switch--liquid.tuff-switch--glass')).toBeTruthy()
+
+    const refractionBlock = mount(
+      <TxBlockSwitch title="Refraction" description="Optical lens switch style" variant="refraction" defaultChecked />,
+    )
+    expect(refractionBlock.container.querySelector('.tuff-switch.tuff-switch--liquid.tuff-switch--refraction')).toBeTruthy()
+    expect(refractionBlock.container.querySelector('.tuff-switch__glass.tx-glass-surface--lens')).toBeTruthy()
   })
 
   it('txCardItem handles click/keyboard activation and TxLayoutSkeleton renders placeholder regions', () => {

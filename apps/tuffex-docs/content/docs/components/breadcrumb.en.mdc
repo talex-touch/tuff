@@ -77,17 +77,4 @@ code: |
 | `icon` | `string` | `TxIcon` name shown before the text. |
 | `disabled` | `boolean` | Blocks interaction and sets `aria-disabled`. |
 
-## Overview
-
-- The root is a `<nav>` named by `ariaLabel` (`Breadcrumb` by default) around an ordered list.
-- The last item renders as `<span aria-current="page">` and stays inert even with `href`.
-- Other enabled items render as `<a>` with `href`, using native navigation, or as `<button>` without it.
-- Disabled items render as `<span aria-disabled="true">` and emit nothing.
-- Separators appear only between items and are `aria-hidden`.
-- Icon names are `i-`-prefixed icon classes, such as `i-carbon-home`.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/breadcrumb/`.
-
 <TuffDocSourceLink />

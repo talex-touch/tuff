@@ -195,18 +195,4 @@ code: |
 | `--tx-stat-card-slot-inset` | Component default `18px`; override through the component's `style` | Distance from the slot to the card's right edge; unused in the narrow layout. |
 | `--tx-stat-card-icon-color` | Written by the component (the icon's computed color) | Source color of the aura, glyph ink, and ring; component-owned, so never bind it via `:style`. |
 
-## Overview
-
-- The root is a `role="group"` named by its visible label through `aria-labelledby`; give dashboards a nearby heading so numbers never stand bare.
-- On mount, on `iconClass` / `variant` changes, and after a theme switch, the card reads the icon's computed color. A hue adds `tx-stat-card--tinted` and the aura; a grey icon (including `--tx-color-info`) draws none.
-- When the card's content box is under 240px (a container query, not the viewport), the slot shrinks to 36px and moves to the top-right corner.
-- The insight pill renders sign, number, and unit as one figure (`+16.7%`); numbers use tabular figures and hold still while updating.
-- Hover only switches the border to `--tx-border-color`, with no motion.
-- Under reduced motion the blobs stop drifting, the aura appears at once, and the progress arc jumps to its value.
-
-## Technologies
-
-- The aura is three blurred blobs that animate `transform` alone, so the compositor moves them without re-blurring each frame.
-- Source: `packages/tuffex/packages/components/src/stat-card/`.
-
 <TuffDocSourceLink />

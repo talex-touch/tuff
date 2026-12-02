@@ -44,14 +44,4 @@ code: |
 |------|------|------|
 | `default` | - | 键位文本，如 `⌘`、`Ctrl` 或 `K`。 |
 
-## 概述
-
-- 根节点是原生 `<kbd>`。
-- 只渲染默认插槽，没有内部状态。
-- `tone="primary"` 只改变外观，不改动插槽文本。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/kbd/`。
-
 <TuffDocSourceLink />

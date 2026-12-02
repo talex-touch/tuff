@@ -91,17 +91,8 @@ code: |
 
 ## Overview
 
-- Renders inline: no overlay, no modal semantics, no focus trap — it fits in a page, sidebar, or popover.
-- ↑ ↓ wrap and skip disabled rows, Home / End jump to the first and last enabled rows, Enter selects, and Escape clears when there is text. Enter is ignored during IME composition.
-- Follows the combobox pattern: the field is `role="combobox"` with `aria-autocomplete="list"`, `aria-controls`, and `aria-activedescendant`; rows are `role="option"` with `tabindex="-1"`, so focus stays in the field.
-- The highlight is `is-active`, and pointer movement syncs it to the row under the mouse.
-- Selecting a result doesn't write it back into the field; the host handles `select`.
-- Below `emptyThreshold` characters, a query with no matches doesn't show the empty state.
-
-## Technologies
-
-- The empty state reuses `TxSearchEmpty`, tuned only through its public CSS variables and `icon` slot.
-- Adapted from [Beautiful UI](https://www.beautifului.dev), © 2026 Shane Levine, MIT; keyboard navigation and ARIA are additions.
-- Source: `packages/tuffex/packages/components/src/search-panel/`.
+- Renders inline with no overlay, modal semantics, or focus trap, following the `role="combobox"` + `aria-activedescendant` pattern so focus stays in the input.
+- `↑`/`↓` wrap across enabled options, `Home`/`End` jump to ends, `Enter` emits `select` (ignored during IME composition) without overwriting the input, and `Escape` clears non-empty text.
+- Queries shorter than `emptyThreshold` suppress the empty state even with zero matches.
 
 <TuffDocSourceLink />

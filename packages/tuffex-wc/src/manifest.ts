@@ -46,7 +46,7 @@ export type WcBaseComponentId
     // Tier C (2)
     | 'stream-text'
     | 'markdown-view'
-    // Base Pack A (35)
+    // Base Pack A (36)
     | 'container'
     | 'flex'
     | 'grid'
@@ -60,6 +60,7 @@ export type WcBaseComponentId
     | 'text'
     | 'icon'
     | 'icon-chip'
+    | 'surface-icon'
     | 'cell-link'
     | 'blank-slate'
     | 'empty-state'
@@ -82,7 +83,7 @@ export type WcBaseComponentId
     | 'toast'
     | 'toast-panel'
     | 'timeline'
-    // Base Pack B (33)
+    // Base Pack B (34)
     | 'number-input'
     | 'search-input'
     | 'sensitive-input'
@@ -106,6 +107,7 @@ export type WcBaseComponentId
     | 'context-menu'
     | 'dropdown-menu'
     | 'flat-dropdown'
+    | 'surface-menu'
     | 'selection-actions'
     | 'data-table'
     | 'descriptions'
@@ -154,7 +156,7 @@ export type TuffexBaseElementTagName
     | 'tx-select-item'
     | 'tx-stream-text'
     | 'tx-markdown-view'
-    // Base Pack A (46 tags)
+    // Base Pack A (47 tags)
     | 'tx-container'
     | 'tx-header'
     | 'tx-aside'
@@ -176,6 +178,7 @@ export type TuffexBaseElementTagName
     | 'tx-text'
     | 'tx-icon'
     | 'tx-icon-chip'
+    | 'tx-surface-icon'
     | 'tx-cell-link'
     | 'tx-blank-slate'
     | 'tx-empty-state'
@@ -201,7 +204,7 @@ export type TuffexBaseElementTagName
     | 'tx-toast-panel'
     | 'tx-timeline'
     | 'tx-timeline-item'
-    // Base Pack B (41 tags)
+    // Base Pack B (42 tags)
     | 'tx-number-input'
     | 'tx-search-input'
     | 'tx-sensitive-input'
@@ -232,6 +235,7 @@ export type TuffexBaseElementTagName
     | 'tx-dropdown-menu'
     | 'tx-dropdown-item'
     | 'tx-flat-dropdown'
+    | 'tx-surface-menu'
     | 'tx-selection-actions'
     | 'tx-data-table'
     | 'tx-descriptions'
@@ -244,7 +248,7 @@ export type TuffexBaseElementTagName
     | 'tx-image-preview'
     | 'tx-icon-picker'
 
-/** Every module with a Web Component: 100 Basics (+stream-text), 64 Pro, and 36 AI modules (200 total). */
+/** Every module with a Web Component: 102 Basics (+stream-text), 64 Pro, and 36 AI modules (202 total). */
 export type WcComponentId = WcBaseComponentId | WcProComponentId | WcAiComponentId
 
 export type TuffexElementTagName = TuffexBaseElementTagName | TuffexProElementTagName | TuffexAiElementTagName
@@ -290,7 +294,7 @@ const WC_BASE_ELEMENTS_MANIFEST: Record<WcBaseComponentId, WcElementManifestEntr
     tier: 'A',
     elementClass: 'TxButtonElement',
     defineHelper: 'defineTxButton',
-    props: ['variant', 'size', 'block', 'type', 'plain', 'dashed', 'round', 'circle', 'loading', 'loadingVariant', 'progress', 'showProgress', 'status', 'disabled', 'border', 'icon', 'autofocus', 'nativeType', 'vibrate', 'vibrateType'],
+    props: ['variant', 'size', 'block', 'type', 'plain', 'dashed', 'round', 'circle', 'loading', 'loadingVariant', 'spinnerVariant', 'progress', 'showProgress', 'status', 'disabled', 'border', 'icon', 'autofocus', 'nativeType', 'vibrate', 'vibrateType'],
     events: ['click'],
     slots: ['default'],
     sampleHtml: `<tx-button variant="primary">Launch Action</tx-button>`,
@@ -338,7 +342,7 @@ const WC_BASE_ELEMENTS_MANIFEST: Record<WcBaseComponentId, WcElementManifestEntr
     tier: 'A',
     elementClass: 'TxSpinnerElement',
     defineHelper: 'defineTxSpinner',
-    props: ['size', 'strokeWidth', 'fallback', 'visible', 'label'],
+    props: ['size', 'strokeWidth', 'variant', 'fallback', 'visible', 'label'],
     events: [],
     slots: [],
     sampleHtml: `<tx-spinner size="20" label="Loading"></tx-spinner>`,
@@ -434,7 +438,7 @@ const WC_BASE_ELEMENTS_MANIFEST: Record<WcBaseComponentId, WcElementManifestEntr
     tier: 'A',
     elementClass: 'TxSwitchElement',
     defineHelper: 'defineTxSwitch',
-    props: ['modelValue', 'checked', 'disabled', 'loading', 'size', 'label', 'labelPlacement', 'ariaLabel', 'ariaLabelledby'],
+    props: ['modelValue', 'checked', 'disabled', 'loading', 'size', 'variant', 'label', 'labelPlacement', 'ariaLabel', 'ariaLabelledby'],
     events: ['update:model-value', 'change'],
     slots: ['default'],
     sampleHtml: `<tx-switch model-value label="Enable sync"></tx-switch>`,
@@ -545,7 +549,7 @@ const WC_BASE_ELEMENTS_MANIFEST: Record<WcBaseComponentId, WcElementManifestEntr
     tier: 'B',
     elementClass: 'TxRadioGroupElement',
     defineHelper: 'defineTxRadioGroup',
-    props: ['modelValue', 'value', 'disabled', 'type', 'direction', 'indicatorVariant', 'glass', 'blur', 'elastic'],
+    props: ['modelValue', 'value', 'disabled', 'type', 'direction', 'indicatorVariant', 'refraction', 'glass', 'blur', 'elastic'],
     events: ['update:model-value', 'change', 'click'],
     slots: ['default'],
     sampleHtml: `<tx-radio-group model-value="vue" type="button"><tx-radio value="vue">Vue</tx-radio><tx-radio value="react">React</tx-radio><tx-radio value="wc">WC</tx-radio></tx-radio-group>`,
@@ -676,7 +680,7 @@ const WC_BASE_ELEMENTS_MANIFEST: Record<WcBaseComponentId, WcElementManifestEntr
     sampleHtml: `<tx-markdown-view content="## TuffEx WC&#10;Renders **sanitized** Markdown in any framework."></tx-markdown-view>`,
   },
 
-  // --- Base Pack A (35) ---
+  // --- Base Pack A (36) ---
   'container': {
     id: 'container',
     tag: 'tx-container',
@@ -835,6 +839,18 @@ const WC_BASE_ELEMENTS_MANIFEST: Record<WcBaseComponentId, WcElementManifestEntr
     events: [],
     slots: ['default'],
     sampleHtml: `<tx-icon-chip size="20" tone="accent" label="WC"></tx-icon-chip>`,
+  },
+  'surface-icon': {
+    id: 'surface-icon',
+    tag: 'tx-surface-icon',
+    status: 'ready',
+    tier: 'A',
+    elementClass: 'TxSurfaceIconElement',
+    defineHelper: 'defineTxSurfaceIcon',
+    props: ['icon', 'name', 'alt', 'iconSize', 'colorful', 'empty', 'size', 'radius', 'tone', 'surface', 'surfaceMode', 'flowLight', 'surfaceProps', 'touch', 'touchProps', 'badge', 'badgeDot', 'badgeVariant', 'badgeColor', 'badgePlacement', 'badgeOffset', 'label', 'labelPlacement', 'interactive', 'disabled', 'tag', 'glow', 'glowColor', 'ariaLabel'],
+    events: ['click'],
+    slots: ['default', 'icon', 'label', 'badge'],
+    sampleHtml: `<tx-surface-icon name="star" surface="glass" tone="primary" badge="3" label="Favorites"></tx-surface-icon>`,
   },
   'cell-link': {
     id: 'cell-link',
@@ -1104,7 +1120,7 @@ const WC_BASE_ELEMENTS_MANIFEST: Record<WcBaseComponentId, WcElementManifestEntr
     sampleHtml: `<tx-timeline><tx-timeline-item title="Created" time="09:00" color="primary"></tx-timeline-item><tx-timeline-item title="Shipped" time="10:30" color="success" active></tx-timeline-item></tx-timeline>`,
   },
 
-  // --- Base Pack B (33) ---
+  // --- Base Pack B (34) ---
   'number-input': {
     id: 'number-input',
     tag: 'tx-number-input',
@@ -1172,7 +1188,7 @@ const WC_BASE_ELEMENTS_MANIFEST: Record<WcBaseComponentId, WcElementManifestEntr
     tier: 'B',
     elementClass: 'TxSegmentedSliderElement',
     defineHelper: 'defineTxSegmentedSlider',
-    props: ['modelValue', 'value', 'segments', 'disabled', 'showLabels', 'vertical'],
+    props: ['modelValue', 'value', 'segments', 'disabled', 'showLabels', 'vertical', 'thumbVariant'],
     events: ['update:model-value', 'change'],
     slots: [],
     sampleHtml: `<tx-segmented-slider model-value="md" segments='[{"value":"sm","label":"SM"},{"value":"md","label":"MD"},{"value":"lg","label":"LG"}]'></tx-segmented-slider>`,
@@ -1386,6 +1402,18 @@ const WC_BASE_ELEMENTS_MANIFEST: Record<WcBaseComponentId, WcElementManifestEntr
     slots: ['trigger', 'default'],
     sampleHtml: `<tx-flat-dropdown trigger="click"><tx-button slot="trigger">Open Menu</tx-button><div>Dropdown content</div></tx-flat-dropdown>`,
   },
+  'surface-menu': {
+    id: 'surface-menu',
+    tag: 'tx-surface-menu',
+    status: 'ready',
+    tier: 'B',
+    elementClass: 'TxSurfaceMenuElement',
+    defineHelper: 'defineTxSurfaceMenu',
+    props: ['modelValue', 'items', 'disabled', 'closeOnSelect', 'trigger', 'initialFocus', 'icon', 'name', 'iconSize', 'colorful', 'surface', 'surfaceMode', 'flowLight', 'surfaceProps', 'touch', 'touchProps', 'size', 'radius', 'tone', 'badge', 'badgeDot', 'badgeVariant', 'badgeColor', 'badgePlacement', 'badgeOffset', 'label', 'labelPlacement', 'glow', 'glowColor', 'ariaLabel', 'menuAriaLabel', 'align', 'placement', 'offset', 'width', 'minWidth', 'maxWidth', 'maxHeight', 'animation', 'panelBackground', 'panelVariant', 'panelShadow', 'panelRadius', 'panelPadding', 'panelCard', 'referenceClass', 'closeOnClickOutside', 'closeOnEsc'],
+    events: ['update:model-value', 'open', 'close', 'select'],
+    slots: ['trigger', 'trigger-icon', 'default'],
+    sampleHtml: `<tx-surface-menu items='[{"id":"edit","label":"Edit","shortcut":"⌘E"},"separator",{"id":"delete","label":"Delete","destructive":true}]'></tx-surface-menu>`,
+  },
   'selection-actions': {
     id: 'selection-actions',
     tag: 'tx-selection-actions',
@@ -1559,7 +1587,7 @@ const WC_BASE_ELEMENT_TAGS: readonly TuffexBaseElementTagName[] = [
   // Tier C (2)
   'tx-stream-text',
   'tx-markdown-view',
-  // Base Pack A (46)
+  // Base Pack A (47)
   'tx-container',
   'tx-header',
   'tx-aside',
@@ -1581,6 +1609,7 @@ const WC_BASE_ELEMENT_TAGS: readonly TuffexBaseElementTagName[] = [
   'tx-text',
   'tx-icon',
   'tx-icon-chip',
+  'tx-surface-icon',
   'tx-cell-link',
   'tx-blank-slate',
   'tx-empty-state',
@@ -1606,7 +1635,7 @@ const WC_BASE_ELEMENT_TAGS: readonly TuffexBaseElementTagName[] = [
   'tx-toast-panel',
   'tx-timeline',
   'tx-timeline-item',
-  // Base Pack B (41)
+  // Base Pack B (42)
   'tx-number-input',
   'tx-search-input',
   'tx-sensitive-input',
@@ -1637,6 +1666,7 @@ const WC_BASE_ELEMENT_TAGS: readonly TuffexBaseElementTagName[] = [
   'tx-dropdown-menu',
   'tx-dropdown-item',
   'tx-flat-dropdown',
+  'tx-surface-menu',
   'tx-selection-actions',
   'tx-data-table',
   'tx-descriptions',

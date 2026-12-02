@@ -87,14 +87,4 @@ code: |
 | `default` | 无 | 基础内容。 |
 | `overlay` | 无 | 角落内容；未提供时不渲染覆盖层节点。 |
 
-## 概述
-
-- 根节点是 `position: relative` 的行内块 `span`，覆盖层绝对定位。
-- `placement` 决定写入哪一对 inset：`offsetX` 对应 `left` 或 `right`，`offsetY` 对应 `top` 或 `bottom`。
-- `overlayPointerEvents` 为 `none`（默认）时覆盖层带 `aria-hidden="true"`；为 `auto` 时不带，内部控件可以聚焦。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/corner-overlay/`。
-
 <TuffDocSourceLink />

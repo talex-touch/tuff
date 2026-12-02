@@ -1,21 +1,24 @@
 <script setup lang="ts">
-import type { TxRadioValue } from '@talex-touch/tuffex/radio'
+import type { TxRadioIndicatorVariant, TxRadioValue } from '@talex-touch/tuffex/radio'
 import { computed, ref, useId, watch } from 'vue'
 
 const { locale } = useI18n()
 
 type GroupType = 'button' | 'standard' | 'card'
-type IndicatorVariant = 'solid' | 'outline' | 'glass' | 'blur'
 
 const DEFAULT_STIFFNESS = 110
 const DEFAULT_DAMPING = 12
-const GLASS_STIFFNESS = 360
-const GLASS_DAMPING = 30
+const LIQUID_STIFFNESS = 360
+const LIQUID_DAMPING = 30
+
+function isLiquidVariant(variant: TxRadioIndicatorVariant): boolean {
+  return variant === 'blur' || variant === 'glass' || variant === 'refraction'
+}
 
 const type = ref<GroupType>('button')
 const direction = ref<'row' | 'column'>('row')
 const disabled = ref(false)
-const indicatorVariant = ref<IndicatorVariant>('solid')
+const indicatorVariant = ref<TxRadioIndicatorVariant>('solid')
 const elastic = ref(true)
 const stiffness = ref(DEFAULT_STIFFNESS)
 const damping = ref(DEFAULT_DAMPING)
@@ -38,11 +41,11 @@ watch(type, (next) => {
 })
 
 watch(indicatorVariant, (next, prev) => {
-  if (next === 'glass' && stiffness.value === DEFAULT_STIFFNESS && damping.value === DEFAULT_DAMPING) {
-    stiffness.value = GLASS_STIFFNESS
-    damping.value = GLASS_DAMPING
+  if (isLiquidVariant(next) && stiffness.value === DEFAULT_STIFFNESS && damping.value === DEFAULT_DAMPING) {
+    stiffness.value = LIQUID_STIFFNESS
+    damping.value = LIQUID_DAMPING
   }
-  else if (prev === 'glass' && next !== 'glass' && stiffness.value === GLASS_STIFFNESS && damping.value === GLASS_DAMPING) {
+  else if (isLiquidVariant(prev) && !isLiquidVariant(next) && stiffness.value === LIQUID_STIFFNESS && damping.value === LIQUID_DAMPING) {
     stiffness.value = DEFAULT_STIFFNESS
     damping.value = DEFAULT_DAMPING
   }
@@ -102,14 +105,14 @@ const directionOptions = [
 const indicatorOptions = [
   { value: 'solid', label: 'solid' },
   { value: 'outline', label: 'outline' },
-  { value: 'glass', label: 'glass' },
   { value: 'blur', label: 'blur' },
-] satisfies Array<{ value: IndicatorVariant, label: string }>
+  { value: 'glass', label: 'glass' },
+  { value: 'refraction', label: 'refraction' },
+] satisfies Array<{ value: TxRadioIndicatorVariant, label: string }>
 
 const shouldShowDirection = computed(() => type.value !== 'button')
 const shouldShowIndicatorProps = computed(() => type.value === 'button')
 const resolvedBlur = computed(() => shouldShowIndicatorProps.value && indicatorVariant.value === 'blur')
-const resolvedGlass = computed(() => shouldShowIndicatorProps.value && indicatorVariant.value === 'glass')
 </script>
 
 <template>
@@ -235,8 +238,6 @@ const resolvedGlass = computed(() => shouldShowIndicatorProps.value && indicator
           :direction="shouldShowDirection ? direction : undefined"
           :disabled="disabled"
           :indicator-variant="shouldShowIndicatorProps ? indicatorVariant : undefined"
-          :glass="resolvedGlass"
-          :blur="resolvedBlur"
           :elastic="elastic"
           :stiffness="stiffness"
           :damping="damping"

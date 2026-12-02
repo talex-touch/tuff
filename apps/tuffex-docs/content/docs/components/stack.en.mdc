@@ -90,14 +90,4 @@ code: |
 | `--tx-stack-wrap` | `wrap` | Resolved `flex-wrap`. |
 | `--tx-stack-display` | `inline` | `flex` or `inline-flex`. |
 
-## Overview
-
-- The root is a `div` with `min-width: 0`, so children can shrink inside constrained containers.
-- Props write the `--tx-stack-*` variables on the root, and the stylesheet reads them.
-- `vertical` maps to `column` and `horizontal` to `row`; empty `align` or `justify` values fall back to the defaults.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/stack/`.
-
 <TuffDocSourceLink />

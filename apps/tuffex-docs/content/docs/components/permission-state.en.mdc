@@ -70,8 +70,4 @@ Takes every [TxEmptyState](/en/empty-state) prop, event, and slot except `varian
 | `description` | - | Replaces the description. |
 | `actions` | - | Replaces the generated primary and secondary buttons. |
 
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/permission-state/`.
-
 <TuffDocSourceLink />

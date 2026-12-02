@@ -33,6 +33,7 @@ export interface TxButtonWcProps {
   circle?: boolean
   loading?: boolean
   loadingVariant?: 'spinner' | 'bar'
+  spinnerVariant?: 'ring' | 'spokes'
   progress?: number
   showProgress?: boolean
   formatProgress?: (percentage: number) => string
@@ -87,6 +88,7 @@ export interface TxAvatarWcProps {
 export interface TxSpinnerWcProps {
   size?: number
   strokeWidth?: number
+  variant?: 'ring' | 'spokes'
   fallback?: boolean
   visible?: boolean
   label?: string
@@ -209,6 +211,7 @@ export interface TxSwitchWcProps {
   disabled?: boolean
   loading?: boolean
   size?: 'small' | 'default' | 'large'
+  variant?: 'default' | 'blur' | 'glass' | 'refraction'
   label?: string
   labelPlacement?: 'start' | 'end'
   ariaLabel?: string
@@ -323,7 +326,8 @@ export interface TxRadioGroupWcProps {
   disabled?: boolean
   type?: 'button' | 'standard' | 'card'
   direction?: 'row' | 'column'
-  indicatorVariant?: 'solid' | 'outline' | 'glass' | 'blur'
+  indicatorVariant?: 'solid' | 'outline' | 'blur' | 'glass' | 'refraction'
+  refraction?: boolean
   glass?: boolean
   blur?: boolean
   updateOnSettled?: boolean
@@ -347,7 +351,7 @@ export interface TxSliderWcProps {
   showValue?: boolean
   formatValue?: (value: number) => string
   thumbSurface?: boolean
-  thumbVariant?: 'solid' | 'blur' | 'glass'
+  thumbVariant?: 'solid' | 'blur' | 'glass' | 'refraction'
   showTooltip?: boolean
   tooltipTrigger?: 'drag' | 'hover' | 'always'
   tooltipFormatter?: (value: number) => string
@@ -738,6 +742,7 @@ export interface TxBlockSwitchWcProps {
   disabled?: boolean
   guidance?: boolean
   loading?: boolean
+  variant?: 'default' | 'blur' | 'glass' | 'refraction'
   prop?: string
   rules?: unknown
   required?: boolean
@@ -786,6 +791,38 @@ export interface TxIconChipWcProps {
   shape?: 'square' | 'circle'
   label?: string
   fontSize?: number
+  ariaLabel?: string
+}
+
+export interface TxSurfaceIconWcProps {
+  icon?: string | Record<string, unknown> | null
+  name?: string
+  alt?: string
+  iconSize?: number
+  colorful?: boolean
+  empty?: string
+  size?: 'sm' | 'md' | 'lg' | number
+  radius?: number | string
+  tone?: 'neutral' | 'primary' | 'success' | 'warning' | 'danger' | 'info'
+  surface?: 'none' | 'solid' | 'tinted' | 'blur' | 'base' | 'glass' | 'refraction'
+  surfaceMode?: TxBaseSurfaceMode
+  flowLight?: 'corners' | 'rim' | 'aurora' | false
+  surfaceProps?: Record<string, unknown>
+  touch?: boolean
+  touchProps?: Record<string, unknown>
+  badge?: boolean | number | string
+  badgeDot?: boolean
+  badgeVariant?: 'default' | 'primary' | 'success' | 'warning' | 'error'
+  badgeColor?: string
+  badgePlacement?: 'top-right' | 'bottom-right' | 'top-left' | 'bottom-left'
+  badgeOffset?: number | [number, number]
+  label?: string
+  labelPlacement?: 'bottom' | 'top' | 'start' | 'end' | 'inside-end' | 'inside-start' | 'inside-bottom'
+  interactive?: boolean
+  disabled?: boolean
+  tag?: string
+  glow?: boolean
+  glowColor?: string
   ariaLabel?: string
 }
 
@@ -1064,6 +1101,7 @@ export interface TxSegmentedSliderWcProps {
   disabled?: boolean
   showLabels?: boolean
   vertical?: boolean
+  thumbVariant?: 'solid' | 'blur' | 'glass' | 'refraction'
 }
 
 export interface TxRatingWcProps {
@@ -1395,6 +1433,69 @@ export interface TxFlatDropdownWcProps {
   closeOnContentClick?: boolean
 }
 
+export interface TxSurfaceMenuItemWc {
+  id?: string
+  label: string
+  icon?: string | Record<string, unknown>
+  shortcut?: string
+  destructive?: boolean
+  disabled?: boolean
+  onSelect?: () => void
+}
+
+export type TxSurfaceMenuEntryWc = TxSurfaceMenuItemWc | 'separator'
+
+export interface TxSurfaceMenuWcProps {
+  modelValue?: boolean
+  items?: TxSurfaceMenuEntryWc[]
+  disabled?: boolean
+  closeOnSelect?: boolean
+  trigger?: 'click' | 'hover' | 'manual'
+  initialFocus?: 'first-item' | 'none'
+  icon?: string | Record<string, unknown> | null
+  name?: string
+  iconSize?: number
+  colorful?: boolean
+  surface?: 'none' | 'solid' | 'tinted' | 'blur' | 'base' | 'glass' | 'refraction'
+  surfaceMode?: TxBaseSurfaceMode
+  flowLight?: 'corners' | 'rim' | 'aurora' | false
+  surfaceProps?: Record<string, unknown>
+  touch?: boolean
+  touchProps?: Record<string, unknown>
+  size?: 'sm' | 'md' | 'lg' | number
+  radius?: number | string
+  tone?: 'neutral' | 'primary' | 'success' | 'warning' | 'danger' | 'info'
+  badge?: boolean | number | string
+  badgeDot?: boolean
+  badgeVariant?: 'default' | 'primary' | 'success' | 'warning' | 'error'
+  badgeColor?: string
+  badgePlacement?: 'top-right' | 'bottom-right' | 'top-left' | 'bottom-left'
+  badgeOffset?: number | [number, number]
+  label?: string
+  labelPlacement?: 'bottom' | 'top' | 'start' | 'end' | 'inside-end' | 'inside-start' | 'inside-bottom'
+  glow?: boolean
+  glowColor?: string
+  ariaLabel?: string
+  menuAriaLabel?: string
+  align?: 'start' | 'end' | 'center'
+  placement?: TxPopoverPlacement
+  offset?: number
+  width?: number
+  minWidth?: number
+  maxWidth?: number
+  maxHeight?: number
+  animation?: Record<string, unknown>
+  panelBackground?: 'refraction' | 'glass' | 'blur' | 'pure'
+  panelVariant?: 'solid' | 'dashed' | 'plain'
+  panelShadow?: 'none' | 'soft' | 'medium'
+  panelRadius?: number
+  panelPadding?: number
+  panelCard?: Record<string, unknown>
+  referenceClass?: string | string[] | Record<string, boolean>
+  closeOnClickOutside?: boolean
+  closeOnEsc?: boolean
+}
+
 export interface TxSelectionActionsWcProps {
   selection?: Record<string, unknown> | null
   state?: 'idle' | 'thinking' | 'streaming' | 'result'
@@ -1618,7 +1719,7 @@ export interface TxCustomElementPropsMap extends TxProCustomElementPropsMap, TxA
   // Tier C (2)
   'tx-stream-text': TxStreamTextWcProps
   'tx-markdown-view': TxMarkdownViewWcProps
-  // Base Pack A (46)
+  // Base Pack A (47)
   'tx-container': TxContainerWcProps
   'tx-header': TxHeaderWcProps
   'tx-aside': TxAsideWcProps
@@ -1640,6 +1741,7 @@ export interface TxCustomElementPropsMap extends TxProCustomElementPropsMap, TxA
   'tx-text': TxTextWcProps
   'tx-icon': TxIconWcProps
   'tx-icon-chip': TxIconChipWcProps
+  'tx-surface-icon': TxSurfaceIconWcProps
   'tx-cell-link': TxCellLinkWcProps
   'tx-blank-slate': TxBlankSlateWcProps
   'tx-empty-state': TxEmptyStateWcProps
@@ -1665,7 +1767,7 @@ export interface TxCustomElementPropsMap extends TxProCustomElementPropsMap, TxA
   'tx-toast-panel': TxToastPanelWcProps
   'tx-timeline': TxTimelineWcProps
   'tx-timeline-item': TxTimelineItemWcProps
-  // Base Pack B (41)
+  // Base Pack B (42)
   'tx-number-input': TxNumberInputWcProps
   'tx-search-input': TxSearchInputWcProps
   'tx-sensitive-input': TxSensitiveInputWcProps
@@ -1696,6 +1798,7 @@ export interface TxCustomElementPropsMap extends TxProCustomElementPropsMap, TxA
   'tx-dropdown-menu': TxDropdownMenuWcProps
   'tx-dropdown-item': TxDropdownItemWcProps
   'tx-flat-dropdown': TxFlatDropdownWcProps
+  'tx-surface-menu': TxSurfaceMenuWcProps
   'tx-selection-actions': TxSelectionActionsWcProps
   'tx-data-table': TxDataTableWcProps
   'tx-descriptions': TxDescriptionsWcProps
@@ -1791,6 +1894,7 @@ declare global {
     'tx-text': TxCustomElement<'tx-text'>
     'tx-icon': TxCustomElement<'tx-icon'>
     'tx-icon-chip': TxCustomElement<'tx-icon-chip'>
+    'tx-surface-icon': TxCustomElement<'tx-surface-icon'>
     'tx-cell-link': TxCustomElement<'tx-cell-link'>
     'tx-blank-slate': TxCustomElement<'tx-blank-slate'>
     'tx-empty-state': TxCustomElement<'tx-empty-state'>
@@ -1846,6 +1950,7 @@ declare global {
     'tx-dropdown-menu': TxCustomElement<'tx-dropdown-menu'>
     'tx-dropdown-item': TxCustomElement<'tx-dropdown-item'>
     'tx-flat-dropdown': TxCustomElement<'tx-flat-dropdown'>
+    'tx-surface-menu': TxCustomElement<'tx-surface-menu'>
     'tx-selection-actions': TxCustomElement<'tx-selection-actions'>
     'tx-data-table': TxCustomElement<'tx-data-table'>
     'tx-descriptions': TxCustomElement<'tx-descriptions'>
@@ -1925,6 +2030,7 @@ declare module 'vue' {
     'tx-text': TuffexVueCustomElements['tx-text']
     'tx-icon': TuffexVueCustomElements['tx-icon']
     'tx-icon-chip': TuffexVueCustomElements['tx-icon-chip']
+    'tx-surface-icon': TuffexVueCustomElements['tx-surface-icon']
     'tx-cell-link': TuffexVueCustomElements['tx-cell-link']
     'tx-blank-slate': TuffexVueCustomElements['tx-blank-slate']
     'tx-empty-state': TuffexVueCustomElements['tx-empty-state']
@@ -1980,6 +2086,7 @@ declare module 'vue' {
     'tx-dropdown-menu': TuffexVueCustomElements['tx-dropdown-menu']
     'tx-dropdown-item': TuffexVueCustomElements['tx-dropdown-item']
     'tx-flat-dropdown': TuffexVueCustomElements['tx-flat-dropdown']
+    'tx-surface-menu': TuffexVueCustomElements['tx-surface-menu']
     'tx-selection-actions': TuffexVueCustomElements['tx-selection-actions']
     'tx-data-table': TuffexVueCustomElements['tx-data-table']
     'tx-descriptions': TuffexVueCustomElements['tx-descriptions']

@@ -7,12 +7,6 @@ since: 0.7.0
 tags: [motion, book, perspective]
 ---
 
-## Overview
-
-`TxFlipBook` turns an actual two-sided leaf between a left and a right base page. `v-model` is the zero-based current right-page index. The leaf's front and back keep their own page contents throughout the turn. Pages come from `pages` or `#page`; the component contains no upstream image collection.
-
-Dragging a page turns it as well. The leaf follows the pointer across the page width and, on release, commits the turn or falls back depending on where the motion was heading. With reduced motion the leaf still follows the pointer; on release the turn completes or falls back at once.
-
 ## Usage
 
 ### Book, DitherBook and the embedded wide book
@@ -120,11 +114,3 @@ The DitherBook editor ranges are padding 0–30, radius/crease 0–40 and shadow
 | `replayIntro()` | Replay the opening only when animated and not reduced; starts/resumes on visibility. |
 
 Left/Right turn pages; Home/End request the first/last page. Inputs keep their native keyboard behavior. Both page-wide turning buttons and toolbar buttons have accessible labels and focus rings. Title changes reuse `TxTextMorph`; no second text-animation engine is introduced. Dragging adds no shortcut and changes none: a drag never fires the click of the turn button under the pointer, while Enter and Space on a focused turn button still turn the page.
-
-## Technologies
-
-Derived from Amicro's Apache-2.0 `Book`/`DitherBook` in `dither-charts/DitherBook.tsx`, its byte-identical `simple-comp/DitherBook.tsx`, and the distinct private `Book` in `simple-comp/SimpleCompExtracted.tsx`, at commit `43c29ce9cdd16459e3eab4992381b8d35b38776a`. Modified Vue/TuffEx source notices and the complete Apache license are distributed; the repository's MIT notice does not replace the file-level license.
-
-The leaf uses native WAAPI with the existing shared spring timing. `useMotionActivity` owns visibility, document, KeepAlive and reduced-motion gating. Timers and animations are canceled when inactive/unmounted; an in-progress inactive turn commits its destination. Reduced motion skips the opening and still completes every manual turn. Paper grain is locally generated CSS, with no network texture requests.
-
-While dragged, the leaf angle follows the pointer's horizontal travel through `acos(1 − 2·travel)/π`, so the held edge keeps up with it under the ordinary perspective. On release the shared spring, scaled to `duration`, takes over from the drawn progress with the velocity sampled over the last 100ms (`createVelocityTracker`); the commit is decided from the position projected by `projectMomentum`. Grabbing a WAAPI turn mid-flight reads its drawn progress and continues from there. The binding takes native pointer capture only once movement passes 4 px, so clicks keep their target.

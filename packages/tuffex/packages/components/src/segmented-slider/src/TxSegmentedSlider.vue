@@ -3,10 +3,7 @@ import type { SegmentedSliderEmits, SegmentedSliderProps, SegmentedSliderSegment
 import { computed, onMounted, ref } from 'vue'
 import { useMorphWindow } from '../../../../utils/use-morph-window'
 import { TxGlassSurface } from '../../glass-surface'
-import {
-  SEGMENTED_THUMB_SIZE_PX,
-  useSegmentedSliderMotion,
-} from './use-segmented-slider-motion'
+import { useSegmentedSliderMotion } from './use-segmented-slider-motion'
 
 defineOptions({
   name: 'TxSegmentedSlider',
@@ -18,6 +15,7 @@ const props = withDefaults(defineProps<SegmentedSliderProps>(), {
   disabled: false,
   showLabels: true,
   vertical: false,
+  thumbVariant: 'refraction',
 })
 
 const emit = defineEmits<SegmentedSliderEmits>()
@@ -25,6 +23,11 @@ const emit = defineEmits<SegmentedSliderEmits>()
 const sliderRef = ref<HTMLDivElement | null>(null)
 const trackRef = ref<HTMLDivElement | null>(null)
 const thumbBodyRef = ref<HTMLDivElement | null>(null)
+const focusVisible = ref(false)
+
+const useBlurThumb = computed(() => props.thumbVariant === 'blur')
+const useCssGlassThumb = computed(() => props.thumbVariant === 'glass')
+const useRefractionThumb = computed(() => props.thumbVariant === 'refraction')
 
 const currentIndex = computed(() => {
   const index = props.segments.findIndex(seg => seg.value === props.modelValue)
@@ -66,6 +69,7 @@ const motion = useSegmentedSliderMotion({
   currentIndex,
   disabled: computed(() => props.disabled),
   vertical: computed(() => props.vertical),
+  thumbVariant: computed(() => props.thumbVariant),
   onLiveSelect(segment) {
     if (segment.value !== props.modelValue)
       emit('update:modelValue', segment.value)
@@ -82,6 +86,24 @@ function handleSegmentClick(segment: SegmentedSliderSegment) {
     return
   emit('update:modelValue', segment.value)
   emit('change', segment.value)
+}
+
+function onSegmentFocus(event: FocusEvent) {
+  if (motion.isDragging.value) {
+    focusVisible.value = false
+    return
+  }
+  const el = event.target as HTMLElement
+  try {
+    focusVisible.value = el.matches(':focus-visible')
+  }
+  catch {
+    focusVisible.value = false
+  }
+}
+
+function onSegmentBlur() {
+  focusVisible.value = false
 }
 
 /**
@@ -137,10 +159,12 @@ onMounted(() => {
     :class="{
       'is-disabled': disabled,
       'is-vertical': vertical,
+      'is-focused': focusVisible,
       'is-morphing': morphing,
       'is-dragging': motion.isDragging.value,
       'is-springing': motion.isSpringing.value,
       'is-dark': motion.isDarkMode.value,
+      [`is-thumb-${thumbVariant}`]: true,
     }"
     role="radiogroup"
     :aria-disabled="disabled || undefined"
@@ -172,6 +196,8 @@ onMounted(() => {
         :aria-checked="segment.value === modelValue"
         :tabindex="disabled || index !== currentIndex ? -1 : 0"
         :aria-label="segment.label ?? String(segment.value)"
+        @focus="onSegmentFocus"
+        @blur="onSegmentBlur"
         @click="handleSegmentClick(segment)"
       >
         <span class="tx-segmented-slider__dot" />
@@ -180,12 +206,13 @@ onMounted(() => {
         </span>
       </button>
 
-      <!-- Motion-only crystal-clear Liquid Glass loupe droplet (fixed 26x26 box, zero per-frame resize). -->
+      <!-- 4-tier capsule & active translucent bead (`solid` | `blur` | `glass` | `refraction`). -->
       <div
         v-if="segments.length > 0"
         class="tx-segmented-slider__thumb"
         :class="{
-          'is-active': motion.glassActive.value,
+          'is-active': motion.surfaceActive.value,
+          'is-glass-active': motion.glassActive.value,
           'is-hovered': motion.hovered.value,
           'is-dragging': motion.isDragging.value,
           'is-dark': motion.isDarkMode.value,
@@ -194,13 +221,30 @@ onMounted(() => {
         aria-hidden="true"
       >
         <div ref="thumbBodyRef" class="tx-segmented-slider__thumb-body">
+          <span
+            class="tx-segmented-slider__capsule"
+            :class="{ 'is-hidden': motion.surfaceActive.value }"
+          />
+          <span
+            v-if="useBlurThumb"
+            class="tx-segmented-slider__blur"
+            :class="{ 'is-active': motion.surfaceActive.value }"
+            aria-hidden="true"
+          />
+          <span
+            v-else-if="useCssGlassThumb"
+            class="tx-segmented-slider__css-glass"
+            :class="{ 'is-active': motion.surfaceActive.value }"
+            aria-hidden="true"
+          />
           <TxGlassSurface
+            v-else-if="useRefractionThumb"
             class="tx-segmented-slider__glass"
-            :class="{ 'is-active': motion.glassActive.value }"
+            :class="{ 'is-active': motion.surfaceActive.value }"
             engine="lens"
-            :width="SEGMENTED_THUMB_SIZE_PX"
-            :height="SEGMENTED_THUMB_SIZE_PX"
-            :border-radius="SEGMENTED_THUMB_SIZE_PX / 2"
+            :width="motion.glassBox.value.width"
+            :height="motion.glassBox.value.height"
+            :border-radius="motion.glassRadius.value"
             :bezel="motion.glassLensProps.value.bezel"
             :thickness="motion.glassLensProps.value.thickness"
             :ior="motion.glassLensProps.value.ior"
@@ -228,13 +272,75 @@ onMounted(() => {
   --tx-segmented-slider-track-height: 4px;
   --tx-segmented-slider-dot-size: 16px;
   --tx-segmented-slider-dot-active-size: 20px;
-  --tx-segmented-slider-thumb-size: 26px;
+  --tx-segmented-slider-thumb-width: 26px;
+  --tx-segmented-slider-thumb-height: 22px;
+  --tx-segmented-slider-capsule-rim: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 72%, rgb(15 23 42 / 0.16));
+  --tx-segmented-slider-capsule-shadow: 1px 2px 6px rgb(15 23 42 / 0.16), 0.5px 1px 2px rgb(15 23 42 / 0.1);
+
+  --_b-bg: rgb(255 255 255 / 0.34);
+  --_b-rgb: 15 23 42;
+  --_b-a1: 0.12;
+  --_b-a2: 0.06;
+  --_b-o: rgb(15 23 42 / 0.1);
+  --_b-rim: rgb(15 23 42 / 0.18);
+  --_b-top: rgb(255 255 255 / 0.72);
+
+  --_g-rgb: 15 23 42;
+  --_g-a1: 0.14;
+  --_g-a2: 0.08;
+  --_g-a3: 0.09;
+  --_g-a4: 0.05;
+  --_g-o: rgb(15 23 42 / 0.12);
+  --_g-rim: rgb(15 23 42 / 0.22);
+  --_g-top: rgb(255 255 255 / 0.92);
+  --_g-bot: rgb(15 23 42 / 0.12);
+  --_g-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.42) 0%, rgb(255 255 255 / 0.06) 52%, rgb(15 23 42 / 0.06) 100%);
+  --_g-bg: rgb(255 255 255 / 0.14);
+  --_g-cbr: 1.04;
+  --_g-fb: rgb(255 255 255 / 0.18);
+  --_g-br: 1.03;
 
   position: relative;
   width: 100%;
   min-height: var(--tx-segmented-slider-height);
   padding: 8px 0;
   overflow: visible;
+
+  &.is-dark {
+    --tx-segmented-slider-capsule-rim: rgb(255 255 255 / 0.24);
+    --tx-segmented-slider-capsule-shadow: 1px 2px 8px rgb(0 0 0 / 0.4), 0.5px 1px 2px rgb(0 0 0 / 0.26);
+    --_b-bg: rgb(255 255 255 / 0.16);
+    --_b-rgb: 0 0 0;
+    --_b-a1: 0.28;
+    --_b-a2: 0.14;
+    --_b-o: transparent;
+    --_b-rim: rgb(255 255 255 / 0.24);
+    --_b-top: rgb(255 255 255 / 0.36);
+    --_g-rgb: 0 0 0;
+    --_g-a1: 0.32;
+    --_g-a2: 0.18;
+    --_g-a3: 0.24;
+    --_g-a4: 0.12;
+    --_g-o: transparent;
+    --_g-rim: rgb(255 255 255 / 0.28);
+    --_g-top: rgb(255 255 255 / 0.52);
+    --_g-bot: rgb(255 255 255 / 0.14);
+    --_g-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.2) 0%, rgb(255 255 255 / 0.03) 54%, rgb(255 255 255 / 0.08) 100%);
+    --_g-bg: rgb(255 255 255 / 0.1);
+    --_g-cbr: 1.1;
+    --_g-fb: rgb(255 255 255 / 0.12);
+    --_g-br: 1.08;
+  }
+
+  &:hover:not(.is-disabled) {
+    --tx-segmented-slider-capsule-rim: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 66%, rgb(15 23 42 / 0.24));
+    --tx-segmented-slider-capsule-shadow: 1.5px 3px 9px rgb(15 23 42 / 0.2), 0.5px 1px 3px rgb(15 23 42 / 0.12);
+
+    &.is-dark {
+      --tx-segmented-slider-capsule-rim: rgb(255 255 255 / 0.34);
+      --tx-segmented-slider-capsule-shadow: 1.5px 3px 11px rgb(0 0 0 / 0.48), 0.5px 1px 3px rgb(0 0 0 / 0.3);
+    }
+  }
 
   &.is-dragging {
     user-select: none;
@@ -249,8 +355,8 @@ onMounted(() => {
     overflow: visible;
     touch-action: pan-y;
     cursor: pointer;
-    margin: calc((var(--tx-segmented-slider-dot-size) - var(--tx-segmented-slider-track-height)) / 2)
-      calc(var(--tx-segmented-slider-dot-active-size) / 2);
+    margin: calc((var(--tx-segmented-slider-thumb-height) - var(--tx-segmented-slider-track-height)) / 2)
+      calc(var(--tx-segmented-slider-thumb-width) / 2);
   }
 
   &__progress {
@@ -373,8 +479,8 @@ onMounted(() => {
 
   &__thumb {
     position: absolute;
-    width: var(--tx-segmented-slider-thumb-size);
-    height: var(--tx-segmented-slider-thumb-size);
+    width: var(--tx-segmented-slider-thumb-width);
+    height: var(--tx-segmented-slider-thumb-height);
     border-radius: 999px;
     pointer-events: none;
     z-index: 4;
@@ -390,16 +496,74 @@ onMounted(() => {
     will-change: translate, scale;
   }
 
-  // Active-only crystal optical loupe (emerges on press/drag/flight, stays hidden on idle hover).
-  // Specificity (0,3,0) beats `.tx-glass-surface--lens { --tx-glass-lift: 0 }` so `--tx-glass-lift`
-  // inherits cleanly from `.tx-segmented-slider__thumb-body` (driven by useLiquidTouch).
-  & .tx-segmented-slider__glass.tx-glass-surface--lens {
-    --tx-glass-lift: inherit;
+  &__capsule {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background: var(--tx-color-white, #fff);
+    box-shadow:
+      inset 0 0 0 1px var(--tx-segmented-slider-capsule-rim),
+      inset 0 1px 0.5px rgb(255 255 255 / 0.92),
+      var(--tx-segmented-slider-capsule-shadow);
+    opacity: 1;
+    transition: opacity 110ms ease-out 35ms, box-shadow 180ms ease;
 
+    &.is-hidden {
+      opacity: 0;
+      transition: opacity 65ms ease-out, box-shadow 180ms ease;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
+  }
+
+  &.is-focused:not(.is-dragging) .tx-segmented-slider__capsule {
+    box-shadow:
+      inset 0 0 0 1px var(--tx-segmented-slider-capsule-rim),
+      inset 0 1px 0.5px rgb(255 255 255 / 0.92),
+      var(--tx-segmented-slider-capsule-shadow),
+      0 0 0 3px var(--tx-focus-ring-color, color-mix(in srgb, var(--tx-color-primary, #409eff) 72%, white));
+  }
+
+  &__blur {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: var(--_b-bg);
+    -webkit-backdrop-filter: blur(4px) saturate(1.25);
+    backdrop-filter: blur(4px) saturate(1.25);
+    box-shadow:
+      calc(1px + 1px * var(--tx-glass-lift, 0))
+        calc(2px + 2px * var(--tx-glass-lift, 0))
+        calc(8px + 6px * var(--tx-glass-lift, 0))
+        rgb(var(--_b-rgb) / calc(var(--_b-a1) + var(--_b-a2) * var(--tx-glass-lift, 0))),
+      0 0 0 0.5px var(--_b-o),
+      inset 0 0 0 1px var(--_b-rim),
+      inset 0 1px 0.5px var(--_b-top);
+    transition: opacity 110ms ease-out;
+
+    &.is-active {
+      opacity: 1;
+      transition: opacity 65ms ease-out;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
+  }
+
+  // Active-only crystal bead shared by CSS `glass` and SVG optical `refraction`.
+  &__css-glass,
+  & .tx-segmented-slider__glass.tx-glass-surface--lens {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
+    border-radius: inherit;
     pointer-events: none;
     opacity: 0;
     transition: opacity 110ms ease-out;
@@ -407,15 +571,15 @@ onMounted(() => {
       calc(1.5px + 1.5px * var(--tx-glass-lift, 0))
         calc(3px + 3px * var(--tx-glass-lift, 0))
         calc(10px + 8px * var(--tx-glass-lift, 0))
-        rgb(15 23 42 / calc(0.14 + 0.08 * var(--tx-glass-lift, 0))),
+        rgb(var(--_g-rgb) / calc(var(--_g-a1) + var(--_g-a2) * var(--tx-glass-lift, 0))),
       calc(0.5px + 0.5px * var(--tx-glass-lift, 0))
         calc(1px + 1px * var(--tx-glass-lift, 0))
         calc(3px + 3px * var(--tx-glass-lift, 0))
-        rgb(15 23 42 / calc(0.09 + 0.05 * var(--tx-glass-lift, 0))),
-      0 0 0 0.5px rgb(15 23 42 / 0.12),
-      inset 0 0 0 1px rgb(15 23 42 / 0.22),
-      inset 0 1.5px 1px rgb(255 255 255 / 0.92),
-      inset 0 -1.5px 2px rgb(15 23 42 / 0.12);
+        rgb(var(--_g-rgb) / calc(var(--_g-a3) + var(--_g-a4) * var(--tx-glass-lift, 0))),
+      0 0 0 0.5px var(--_g-o),
+      inset 0 0 0 1px var(--_g-rim),
+      inset 0 1.5px 1px var(--_g-top),
+      inset 0 -1.5px 2px var(--_g-bot);
 
     &::after {
       content: '';
@@ -424,12 +588,7 @@ onMounted(() => {
       border-radius: inherit;
       pointer-events: none;
       z-index: 2;
-      background: linear-gradient(
-        180deg,
-        rgb(255 255 255 / 0.42) 0%,
-        rgb(255 255 255 / 0.06) 52%,
-        rgb(15 23 42 / 0.06) 100%
-      );
+      background: var(--_g-sheen);
     }
 
     &.is-active {
@@ -440,41 +599,23 @@ onMounted(() => {
     @media (prefers-reduced-motion: reduce) {
       transition: none;
     }
-
-    &:not(.is-refracting) {
-      background-color: rgb(255 255 255 / 0.18) !important;
-      -webkit-backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.03);
-      backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.03);
-    }
   }
 
-  &.is-dark .tx-segmented-slider__glass.tx-glass-surface--lens {
-    box-shadow:
-      calc(2px + 2px * var(--tx-glass-lift, 0))
-        calc(4px + 4px * var(--tx-glass-lift, 0))
-        calc(12px + 10px * var(--tx-glass-lift, 0))
-        rgb(0 0 0 / calc(0.32 + 0.18 * var(--tx-glass-lift, 0))),
-      calc(0.5px + 0.5px * var(--tx-glass-lift, 0))
-        calc(1px + 1px * var(--tx-glass-lift, 0))
-        calc(3px + 3px * var(--tx-glass-lift, 0))
-        rgb(0 0 0 / calc(0.24 + 0.12 * var(--tx-glass-lift, 0))),
-      inset 0 0 0 1px rgb(255 255 255 / 0.28),
-      inset 0 1.5px 1px rgb(255 255 255 / 0.52),
-      inset 0 -1.5px 2px rgb(255 255 255 / 0.14);
+  &__css-glass {
+    background: var(--_g-bg);
+    -webkit-backdrop-filter: blur(1.2px) saturate(1.3) brightness(var(--_g-cbr));
+    backdrop-filter: blur(1.2px) saturate(1.3) brightness(var(--_g-cbr));
+  }
 
-    &::after {
-      background: linear-gradient(
-        180deg,
-        rgb(255 255 255 / 0.2) 0%,
-        rgb(255 255 255 / 0.03) 54%,
-        rgb(255 255 255 / 0.08) 100%
-      );
-    }
+  // Specificity (0,3,0) beats `.tx-glass-surface--lens { --tx-glass-lift: 0 }` so `--tx-glass-lift`
+  // inherits cleanly from `.tx-segmented-slider__thumb-body` (driven by useLiquidTouch).
+  & .tx-segmented-slider__glass.tx-glass-surface--lens {
+    --tx-glass-lift: inherit;
 
     &:not(.is-refracting) {
-      background-color: rgb(255 255 255 / 0.12) !important;
-      -webkit-backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.08);
-      backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.08);
+      background-color: var(--_g-fb) !important;
+      -webkit-backdrop-filter: blur(1.2px) saturate(1.25) brightness(var(--_g-br));
+      backdrop-filter: blur(1.2px) saturate(1.25) brightness(var(--_g-br));
     }
   }
 
@@ -519,15 +660,18 @@ onMounted(() => {
   }
 
   &.is-vertical {
+    --tx-segmented-slider-thumb-width: 22px;
+    --tx-segmented-slider-thumb-height: 26px;
+
     width: var(--tx-segmented-slider-height);
     min-height: 200px;
     padding: 0 8px;
 
     .tx-segmented-slider__track {
-      top: calc(var(--tx-segmented-slider-dot-active-size) / 2);
+      top: calc(var(--tx-segmented-slider-thumb-height) / 2);
       width: var(--tx-segmented-slider-track-height);
-      height: calc(100% - var(--tx-segmented-slider-dot-active-size));
-      margin: 0 calc((var(--tx-segmented-slider-dot-size) - var(--tx-segmented-slider-track-height)) / 2);
+      height: calc(100% - var(--tx-segmented-slider-thumb-height));
+      margin: 0 calc((var(--tx-segmented-slider-thumb-width) - var(--tx-segmented-slider-track-height)) / 2);
       touch-action: pan-x;
     }
 
@@ -553,7 +697,14 @@ onMounted(() => {
   }
 
   @include tx-when-high-contrast {
-    .tx-segmented-slider__thumb {
+    .tx-segmented-slider__capsule {
+      opacity: 1 !important;
+      background: var(--tx-bg-color-overlay, #fff);
+    }
+
+    .tx-segmented-slider__blur,
+    .tx-segmented-slider__css-glass,
+    .tx-segmented-slider__glass {
       display: none;
     }
   }

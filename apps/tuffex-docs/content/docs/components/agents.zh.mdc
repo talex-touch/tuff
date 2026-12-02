@@ -88,16 +88,4 @@ code: |
 |------|-------|------|
 | `badge` | - | 有 `badgeText` 时替换 badge 内容。 |
 
-## 概述
-
-- `TxAgentsList` 按 `disabled` 把 `agents` 分成可用与禁用两组，组内保持原顺序，组头显示数量。
-- `loading` 优先于列表与空态。
-- 每组内容区为 `role="listbox"`，`aria-label` 取组标题；每项为 `role="option"`。
-- 禁用项保留 `option` 角色，由 `aria-disabled` 与点击守卫阻止选择。
-
-## 技术实现
-
-- `TxAgentItem` 基于 `TxCardItem`，头像形状固定为 `rounded`。
-- 源码：`packages/tuffex/packages/components/src/agents/`。
-
 <TuffDocSourceLink />

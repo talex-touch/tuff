@@ -83,6 +83,7 @@ code: |
 - [设置](/zh/template-settings)：分区导航、分组设置行、改动即时保存的设置中心
 - [引导](/zh/template-onboarding)：从登录、工作区、偏好到系统权限的五步首启引导
 - [插件工作台](/zh/template-workbench)：带文件树、代码编辑器、终端与热重载预览的插件开发工作台
+- [悬浮停靠面板](/zh/template-dock-panel)：拖过窗口边缘松手停靠、支持悬浮与并排文件预览的项目工作区
 - [账户中心](/zh/template-account)：资料、安全、会话与通知，删除会话需确认
 
 ### 内容运营
@@ -427,8 +428,3 @@ code: |
 - [DataMosaic 数据马赛克](/zh/data-mosaic)
 - [DitherChart 抖动图表](/zh/dither-chart)
 - [MotionMetric 复合指标](/zh/motion-metric)
-
-## 技术实现
-
-- 导出组件 slug 集合：`packages/tuffex/packages/components/src/components.ts`；本页须链接每个已文档化的导出组件，由 `apps/nexus/test/docs/tuffex-component-docs-coverage.test.ts` 校验。
-- 演示注册表：`apps/nexus/app/components/content/demo-registry.ts`；套件预览网格：`apps/nexus/app/components/docs/DocsComponentsGallery.vue`（`suite` 必填）。

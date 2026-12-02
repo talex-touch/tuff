@@ -126,16 +126,8 @@ code: |
 
 ## 概述
 
-- 值始终按 `YYYY-MM-DD` 输出；空值或非法值按本地今天初始化，再限制在 `min` / `max` 内。
-- `picker` 形态由 `v-model:visible` 控制弹层；`field` 形态经 `TxPopover` 渲染，同样同步 `update:visible`、`open`、`close`。
-- 滚动列变化即触发 `update:modelValue` 与 `change`；`confirm` 后按 Picker 的行为关闭。
-- 字段日历宽度跟随月历网格（280–360px），不跟随输入框；标题按钮逐级拉远：日 → 月 → 12 年区块，箭头按当前视图步进，关闭后回到日期网格。
-- `range`：第一次点击定起点并预览区段，第二次闭合并按先后顺序输出 `[start, end]`；两端齐全前不派发事件，中途关闭即放弃。
-- 日历使用 `grid` / `gridcell` 与 `aria-selected`；减少动态效果时，滑动与缩放降级为短促淡入淡出。
-
-## 技术实现
-
-- 区间内的日期带 `is-in-range`，两端带 `is-range-start` / `is-range-end`。
-- 源码：`packages/tuffex/packages/components/src/date-picker/`。
+- 始终输出 `YYYY-MM-DD`；空值或非法值按本地当天并夹取到 `min` / `max` 初始化；`range` 仅在起止两端均选定后派发 `[start, end]`，中途关闭即放弃。
+- 字段日历采用 `grid` / `gridcell` 与 `aria-selected`，支持日 → 月 → 12 年视图缩放，关闭后自动回到日视图。
+- 滚轮列变化实时派发 `update:modelValue` 与 `change`；减弱动效下滑动与缩放降级为短淡入淡出。
 
 <TuffDocSourceLink />

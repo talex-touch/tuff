@@ -284,23 +284,6 @@ Standalone avatar editor dialog exported from `@talex-touch/tuffex/avatar`, buil
 | `default` | - | `TxAvatar` children or compatible avatar VNodes. |
 | `overflow` | `{ nodes: VNode[], count: number }` | Overflow popover panel content; `nodes` are the avatars `max` cut off. |
 
-## Overview
-
-- Content falls back from the image to the default slot, `icon`, initials from `name`, then the default `user` icon; a failed image load falls back the same way, and a new `src` loads the image again.
-- Initials are the first characters of the first and last words, uppercased.
-- With `clickable` or an enabled `editable` avatar, the root gets `role="button"` and `tabindex="0"`, and Enter / Space activate it like a click; `editable` also accepts dropped files and clipboard paste (`Ctrl/⌘+V`) inside the editor.
-- Output formats are probed against client capabilities at runtime: PNG / JPEG / WebP / AVIF use canvas encoding, while multi-size ICO, vector/wrapped SVG, still & animated GIF89a (including video/GIF clip extraction), and BMP run on built-in zero-dependency codecs.
-- In a group, `z-index` rises left to right, so each avatar covers the bottom-right corner — status dot included — of the one before; `lift` brings the hovered avatar forward.
-- With `overflowPopover` on and avatars overflowing, `+N` is wrapped in `TxPopover`; otherwise it is a plain avatar with no floating layer.
-- Under reduced motion, the hover translate and transitions drop out; the forward stacking and shadow remain.
-
-## Technologies
-
-- The root doesn't clip; the image, fallback, and edit overlay layers do, which lets the status dot extend past the shape.
-- `TxAvatarEditor` composes `TxModal` (`refraction` surface by default) and `TxFileUploader`, backed by zero-dependency transform geometry, ICO/BMP/SVG/GIF89a codecs, and HTML5 video frame capture in `packages/tuffex/packages/components/src/avatar/src/editor/`.
-- Group negative margins and `z-index` come from the stylesheet (`--tx-avatar-group-overlap`, `--tx-avatar-group-index`); children only get their ring inline.
-- Source: `packages/tuffex/packages/components/src/avatar/`.
-
 <TuffDocSourceLink />
 
 ## Customization

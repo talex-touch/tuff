@@ -84,10 +84,6 @@ The `suite="motion"` key above is a documentation grouping; there is no fourth i
 - Changing text values goes through `TxTextMorph` and vector icon transitions through `TxIconMorph`, avoiding duplicate diff or physics runtimes.
 - Install from the Pro barrel or single-component subpaths; `TxDitherChart` also exposes the `@talex-touch/tuffex/charts` entry.
 
-## Technologies
-
-- Source adaptations keep Amicro's MIT attribution and source-file Apache-2.0 notices; Lucide glyph data keeps its ISC and applicable Feather-MIT notices, with no React or Lucide runtime dependency.
-
 ## Related components
 
 - **Buttons & Controls**: [MotionButton](/en/motion-button), [MotionControl](/en/motion-control), [MotionForm](/en/motion-form)

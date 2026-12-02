@@ -54,16 +54,4 @@ code: |
 |------|------|
 | `default` | Replaces the text beside the dot. |
 
-## Overview
-
-- With a `label` or the default slot, the text carries the meaning; no role or `aria-label` is added.
-- With only `ariaLabel`, it renders as `role="img"` with that name.
-- With neither, it is decoration and gets `aria-hidden="true"`.
-- The text uses tabular figures, so changing numbers don't shift sideways.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/dot-indicator/`.
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT); upstream's dot is purely visual, and this port adds the three accessibility identities.
-
 <TuffDocSourceLink />

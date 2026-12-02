@@ -153,15 +153,8 @@ code: |
 
 ## 概述
 
-- 每一级是独立浮层，以 `right-start` 锚定在打开它的行上，按自身文本排版；只挂载展开过的分支。
-- 悬停移动、外部点击豁免与级联关闭由 anchor-delay 服务负责，与 `TxDropdownSubmenu` 相同，含安全三角。
-- 触发器是 `role="combobox"`；层级是 `role="listbox"`，行是 `role="option"`，分支行另带 `aria-haspopup="listbox"` 与 `aria-expanded`。
-- 键盘：上下移动并循环，Home / End 到首尾，ArrowRight 展开并聚焦子面板首行，ArrowLeft 关闭当前层级并交还焦点；根层级不拦截 ArrowLeft。
-- 通往已展开面板的整条路径保持激活态。
-- 有搜索词时，层级换成扁平的叶子路径列表；清空后恢复。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/cascader/`。
+- 仅按需挂载已展开层级面板（每级 `right-start` 锚定），通过悬停桥与安全三角支持斜向移动、子面板外部点击豁免与级联关闭。
+- 触发器为 `role="combobox"`，每级为 `role="listbox"` + `role="option"`：`↑` / `↓` 循环，`Home` / `End` 跳首尾，`→` 展开并聚焦子级，`←` 关闭当前级（根级不拦截）。
+- 输入搜索词后切换为扁平叶子路径列表，清空搜索词自动恢复多级面板。
 
 <TuffDocSourceLink />

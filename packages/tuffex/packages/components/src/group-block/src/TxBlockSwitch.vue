@@ -31,6 +31,7 @@ const props = withDefaults(defineProps<BlockSwitchProps>(), {
   disabled: false,
   guidance: false,
   loading: false,
+  variant: 'default',
 })
 
 const emit = defineEmits<BlockSwitchEmits>()
@@ -90,6 +91,7 @@ function handleClick(event: MouseEvent): void {
           v-model="value"
           :disabled="disabled"
           :loading="loading"
+          :variant="variant"
           @change="handleChange"
         />
       </div>

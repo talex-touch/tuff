@@ -73,17 +73,8 @@ code: |
 
 ## 概述
 
-- 分段与图例是**同一个单选组的两套控件**，共同持有同一个值：整组是 `role="radiogroup"` 并带 `aria-label`，每个分段与图例胶囊是 `role="radio"`、以 `aria-checked` 表达选中，`tabindex` 只在选中项上为 0；方向键在当前这套控件内移动焦点并同步选中（循环）。分段另带 `aria-label="{label}: {percent}"`。
-- 在分段条上按住拖动会逐段选中指针下的分段：每越过一段发一次事件，间隙归较近的一段，拖出两端停在首尾段；焦点在组内时随之移动。松手保留最后的选中且不再触发点击，Escape 或指针被取消时退回拖动起点。触屏横向拖动选择，纵向滑动仍滚动页面；拖动期间关闭过渡，选中 1:1 跟手。
-- 再次点击当前段不发事件——选中态没有「取消」语义。
-- 未指定 `color` 的分段按位置落到「强调色 → 向轨道底色逐级淡出的墨色」阶梯：`--tx-bui-accent` → `--tx-bui-ink` → `--tx-bui-ink-2` → `--tx-bui-ink-3`，超过四段会重用到最后一档。这是上游「主份额着色、其余留灰」的表达方式；灰阶取 ink 系而不是 `--tx-bui-line*`，因为后两者与轨道底色 `--tx-bui-field` 只差 ΔRGB 5–18（约 1.03:1），两套主题下都读成空轨道。
-- 分段宽度与 `percent` 严格成比例：轨道留出 2px 内边距与 2px 间隙，间隙预算按各段 `percent` 的比例预先从其宽度里扣除（`width: calc(percent% - 该段分摊的间隙)`），所以间隙只花固定像素、不会改写数据；总和略超 100% 时仍由 flex 等比收缩，不会裁切最后一段。
-- 选中段的高光是**类驱动**而非动画驱动：减弱动效下过渡被关掉，高光仍然立刻出现，不会留空白。
-- 缓动用的是 `cubic-bezier(0.16, 1, 0.3, 1)`（上游的 `--ease-link`），比这一族常用的 `--tx-ease-out-strong` 更「沉」，是刻意保留的差异。
-
-## 技术实现
-
-- 组件源码与类型：`packages/tuffex/packages/components/src/allocation-bar/src/`（`TxAllocationBar.vue`、`types.ts`）。
-- 拖动选择复用 `packages/tuffex/packages/utils/press-scrub.ts`，与 MonoChart、DitherChart 共用。- 移植自 Beautiful UI（https://www.beautifului.dev），© 2026 Shane Levine，MIT。
+- 分段条与图例共享同一个 `role="radiogroup"`（`role="radio"` + `aria-checked`，仅选中项可 Tab 聚焦）：方向键在当前组内循环，重复点击当前项不发事件。
+- 指针按住拖拽可沿条逐段选择（每越一段发一次事件，Escape / `pointercancel` 退回起点，触屏纵向滑动保留页面滚动）。
+- 减弱动效下关闭过渡动画，但选中态高光仍即时可见。
 
 <TuffDocSourceLink />

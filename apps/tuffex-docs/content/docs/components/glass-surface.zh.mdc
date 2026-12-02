@@ -265,17 +265,8 @@ rows:
 
 ## 概述
 
-- `engine` 默认是 `classic`，`TxBaseSurface`、`TxRadioGroup`、`TxSlider` 等内部使用者不受影响；以下除特别说明外均指 `classic`。
-- 按能力依次选择渲染路径：支持 `backdrop-filter: url()` 时用 SVG 位移折射；否则用 `blur()` 毛玻璃；仍不支持时退为半透明背景加边框。Safari、Firefox、SSR 与没有 `CSS.supports` 的环境不走折射路径，降级路径保留尺寸、圆角与可读性，但没有 RGB 折射。
-- 位移图按实测尺寸的长宽比画成位图，长边不超过 256px，再拉伸铺满；容器尺寸或光学参数变化时重画。取不到 2D canvas 时，位移图仍是 SVG。
-- 生成的 SVG 只做装饰，不可交互，位于内容层之下；高对比度下不折射、不模糊，改画不透明的浮层底色，`lens` 另把阴影换成一圈轮廓。
-- `lens` 同样靠 `backdrop-filter: url()` 折射，所以只在 Chromium 内核里折射；其他环境是磨砂玻璃，模糊取 `frost` 与 12px 中较大的一个，并铺不低于 0.22 的着色；形状、圆角、阴影与拖拽照常。
-- `useLiquidDrag` 在按下时接管指针，拖动时指针始终跟随，即使越出透镜或窗口；减少动态效果时只抬起，不缓动，也不拉伸。
-
-## 技术实现
-
-- 三个 `feDisplacementMap` 分别位移红、绿、蓝通道后合成，形成色散折射。
-- `lens` 把边缘看成一圈凸起的玻璃，截面高度为 `H(t) = (1 − (1 − t)⁴)^(1/4)`（`squircle`），按斯涅尔定律、折射率 `ior` 与玻璃厚度 `thickness` 算出每一点的位移，写进位移图的红、绿通道，交给 `feDisplacementMap`；`dispersion` 大于 0 时改为三道位移，红、蓝各偏离绿通道一点。边缘高光是另一张位图，`rimSaturation` 大于 1 时只对这一圈额外加一道 `saturate`。
-- 折射剖面与弹簧手感的数值参考 glisse（https://glisse.kelvinzhang.com，MIT）的 Liquid Glass。源码：`packages/tuffex/packages/components/src/glass-surface/`。
+- SVG 位移折射仅在支持 `backdrop-filter: url()` 的 Chromium 内核生效；Safari、Firefox 与 SSR 自动降级为磨砂模糊或半透明填充，保留尺寸、圆角与可读性。
+- 高对比度模式下自动关闭折射与模糊，回退为不透明浮层底色。
+- `useLiquidDrag` 按下后在 `window` 上持续跟踪指针；减弱动效下直接抬起，不缓动也不拉伸。
 
 <TuffDocSourceLink />

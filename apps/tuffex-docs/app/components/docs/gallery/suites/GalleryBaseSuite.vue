@@ -50,7 +50,7 @@ const categoryMeta = computed<Record<BaseCategoryKey, { label: string, desc: str
     label: t('docsSidebar.categories.basic'),
     desc: props.localeKey === 'zh' ? '按钮、图标、头像、标签、分隔线与文本' : 'Buttons, icons, avatars, tags, dividers, and text',
     icon: 'i-carbon-apps',
-    count: 11,
+    count: 12,
   },
   form: {
     label: t('docsSidebar.categories.form'),
@@ -68,7 +68,7 @@ const categoryMeta = computed<Record<BaseCategoryKey, { label: string, desc: str
     label: t('docsSidebar.categories.navigation'),
     desc: props.localeKey === 'zh' ? '标签页、导航栏、侧边栏、步骤条、分页与菜单' : 'Tabs, bars, sidebar, breadcrumbs, steps, pagination, and menus',
     icon: 'i-carbon-compass',
-    count: 10,
+    count: 11,
   },
   data: {
     label: t('docsSidebar.categories.data'),
@@ -790,7 +790,7 @@ const statusStates = computed<StatusCell[]>(() => [
             </span>
             <span class="docs-gallery__cat-desc">{{ categoryMeta.basic.desc }}</span>
           </div>
-          <span class="docs-gallery__cat-count">{{ copy.categoryCount(11) }}</span>
+          <span class="docs-gallery__cat-count">{{ copy.categoryCount(12) }}</span>
         </div>
         <div class="docs-gallery__grid">
         <section class="docs-gallery__cell">
@@ -979,6 +979,48 @@ const statusStates = computed<StatusCell[]>(() => [
                   <TxIconChip :size="32" shape="circle" tone="accent" label="AI" />
                   <TxIconChip :size="32" shape="circle" tone="green" variant="soft" label="OK" />
                 </div>
+              </div>
+              <template #fallback>
+                <div class="docs-gallery__ph" />
+              </template>
+            </ClientOnly>
+          </div>
+        </section>
+
+        <section class="docs-gallery__cell">
+          <NuxtLink class="docs-gallery__label" :to="docPath('surface-icon')">
+            {{ cellLabel('SurfaceIcon', '材质图标') }}
+          </NuxtLink>
+          <div class="docs-gallery__stage not-prose">
+            <ClientOnly>
+              <div class="docs-gallery__row">
+                <TxSurfaceIcon
+                  name="i-carbon-rocket"
+                  surface="glass"
+                  tone="primary"
+                  size="sm"
+                  :badge="3"
+                  badge-variant="error"
+                  :label="localeKey === 'zh' ? '琉光' : 'Glass'"
+                />
+                <TxSurfaceIcon
+                  name="i-carbon-flash"
+                  surface="tinted"
+                  tone="warning"
+                  size="sm"
+                  badge-dot
+                  badge-variant="success"
+                  badge-placement="bottom-right"
+                  :label="localeKey === 'zh' ? '快捷' : 'Quick'"
+                />
+                <TxSurfaceIcon
+                  name="i-carbon-notification"
+                  surface="solid"
+                  tone="info"
+                  size="sm"
+                  :label="localeKey === 'zh' ? '通知' : 'Inbox'"
+                  label-placement="inside-end"
+                />
               </div>
               <template #fallback>
                 <div class="docs-gallery__ph" />
@@ -1989,7 +2031,7 @@ const statusStates = computed<StatusCell[]>(() => [
             </span>
             <span class="docs-gallery__cat-desc">{{ categoryMeta.navigation.desc }}</span>
           </div>
-          <span class="docs-gallery__cat-count">{{ copy.categoryCount(10) }}</span>
+          <span class="docs-gallery__cat-count">{{ copy.categoryCount(11) }}</span>
         </div>
         <div class="docs-gallery__grid">
         <section class="docs-gallery__cell">
@@ -2221,6 +2263,33 @@ const statusStates = computed<StatusCell[]>(() => [
                   <TxDropdownItem>{{ copy.importWorkflow }}</TxDropdownItem>
                 </template>
               </TxContextMenu>
+              <template #fallback>
+                <div class="docs-gallery__ph" />
+              </template>
+            </ClientOnly>
+          </div>
+        </section>
+
+        <section class="docs-gallery__cell">
+          <NuxtLink class="docs-gallery__label" :to="docPath('surface-menu')">
+            {{ cellLabel('SurfaceMenu', '琉光菜单') }}
+          </NuxtLink>
+          <div class="docs-gallery__stage not-prose">
+            <ClientOnly>
+              <div class="docs-gallery__row">
+                <TxSurfaceMenu
+                  surface="glass"
+                  panel-background="refraction"
+                  align="end"
+                  :aria-label="localeKey === 'zh' ? '琉光动作菜单' : 'Surface actions'"
+                  :items="[
+                    { id: 'edit', label: localeKey === 'zh' ? '编辑内容' : 'Edit item', icon: 'i-carbon-edit', shortcut: '⌘E' },
+                    { id: 'copy', label: localeKey === 'zh' ? '复制链接' : 'Copy link', icon: 'i-carbon-link', shortcut: '⌘L' },
+                    'separator',
+                    { id: 'delete', label: localeKey === 'zh' ? '永久删除' : 'Delete', icon: 'i-carbon-trash-can', destructive: true },
+                  ]"
+                />
+              </div>
               <template #fallback>
                 <div class="docs-gallery__ph" />
               </template>

@@ -149,18 +149,6 @@ code: |
 |------|------|------|
 | `default` | - | Column content. |
 
-## Overview
-
-- Breakpoint values carry upward: an unset breakpoint takes the nearest smaller one's value; with none set, `TxCol` uses `span` and `TxRow` uses `0`.
-- `TxRow` writes the active gutter to `--tx-row-gutter`; each column takes half as left and right padding, and the row cancels the outer halves with negative margins.
-- `span` and `offset` are clamped to 0–24.
-
-## Technologies
-
-- Breakpoints follow `window.innerWidth` and update on `resize`, regardless of the container's own width.
-- The row is `calc(100% + var(--tx-row-gutter))` wide so that, with its negative margins, the outer columns line up with the container padding.
-- Source: `packages/tuffex/packages/components/src/container/`.
-
 <TuffDocSourceLink />
 
 ## Customization

@@ -176,20 +176,9 @@ code: |
 
 ## 概述
 
-- 词按 `wordMs` 匀速放出；突发时提速，保证每个词在到达后 `maxLagMs` 内显示；源头结束后，剩余部分在 `drainMs` 内放完。
-- 状态依次为 `idle` → `streaming` → `paused`（`pauseMs` 内无新词）→ `draining`（源头已结束，积压仍在放出）→ `done`；光标在 `done` 时收起。
-- 只有新内容进场：挂载时已有的内容直接显示；前文被改写时，从第一个改动的词起重新放出。
-- 用 `Intl.Segmenter` 按词切分，标点随所属的词；不支持时拉丁文按空格、中日韩文字按字切分。
-- `href` 只对 `http(s)`、`mailto`、`tel`、相对路径、查询串与 hash 链接生效，`//` 开头的地址保持为文字；链接带 `rel="noopener noreferrer"`。
-- 减弱动效时不进场、不控节奏，光标静止；服务端渲染为纯文本；流式进行时根节点带 `aria-busy="true"`。
-- 断行：文字自己是块级容器时（`tag` 是块级元素，或 `reserve` 回放时铺开的两份副本），写完后按 `text-wrap-style: pretty` 断行，末行不会只剩一两个字；流式进行中按普通 `wrap` 断行，免得每放出一个词都重排整段。作为行内元素放在宿主段落里时，由宿主段落决定。
-- 光标与 `reserve` 副本对辅助技术隐藏（副本同时 `inert`）；文字本身不是 live region，需要播报时把对话包在 `role="log"` 里。
-
-## 技术实现
-
-- 时钟 `use-stream-pacer.ts` 与 `style/mixins.scss` 中的 `stream-reveal-*` mixin 由流式家族共用。
-- 动效参考 kobra.systems（`hue`）与 Beautiful UI（`blur`）的 streaming text，默认的 `aurora` 合并两者；光标取自 Tuff logo。
-- 源码：`packages/tuffex/packages/components/src/stream-text/`。
+- 生命周期依次经过 `idle` → `streaming` → `paused` → `draining` → `done`，仅对新增或改写后的尾部词（经 `Intl.Segmenter` 切分）进场，流式期间根节点带 `aria-busy="true"`。
+- `href` 仅放行安全协议（`http(s)`、`mailto`、`tel`、相对路径、查询串与 hash，拒绝 `//host`）并附带 `rel="noopener noreferrer"`。
+- 减弱动效下立即停止节拍与进场动画；组件本身不是 live region，如需读屏播报请在外层包裹 `role="log"`。
 
 <TuffDocSourceLink />
 

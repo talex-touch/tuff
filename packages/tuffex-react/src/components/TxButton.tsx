@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes, CSSProperties, MouseEvent } from 'react'
+import type { SpinnerVariant } from './TxSpinner'
 import { Children, forwardRef } from 'react'
 import { cn } from '../utils/cn'
 import { TxSpinner } from './TxSpinner'
@@ -19,6 +20,8 @@ export interface TxButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonEleme
   circle?: boolean
   loading?: boolean
   loadingVariant?: 'spinner' | 'bar'
+  /** Spinner indicator style when `loadingVariant="spinner"`. @default 'ring' */
+  spinnerVariant?: SpinnerVariant
   progress?: number
   showProgress?: boolean
   formatProgress?: (percentage: number) => string
@@ -62,6 +65,7 @@ export const TxButton = forwardRef<HTMLButtonElement, TxButtonProps>((
     circle = false,
     loading = false,
     loadingVariant = 'spinner',
+    spinnerVariant = 'ring',
     progress,
     showProgress = true,
     formatProgress,
@@ -155,10 +159,10 @@ export const TxButton = forwardRef<HTMLButtonElement, TxButtonProps>((
       <span className="tx-button__inner" style={innerStyle}>
         {!showLoadingBar && loading && !hasStatus && (
           isIconOnly && !hasProgress
-            ? <TxSpinner className="tx-button__spinner is-overlay" visible size={spinnerSize} />
+            ? <TxSpinner className="tx-button__spinner is-overlay" visible size={spinnerSize} variant={spinnerVariant} />
             : (
                 <span className="tx-button__spinner-slot is-visible">
-                  <TxSpinner className="tx-button__spinner" visible size={spinnerSize} />
+                  <TxSpinner className="tx-button__spinner" visible size={spinnerSize} variant={spinnerVariant} />
                 </span>
               )
         )}

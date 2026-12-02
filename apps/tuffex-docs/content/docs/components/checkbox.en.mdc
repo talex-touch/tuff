@@ -153,16 +153,7 @@ code: |
 
 ## Overview
 
-- The root is a native `<button role="checkbox">`; click, Enter, or Space toggles it.
-- It is controlled: a toggle only emits, and the box updates once the parent writes `modelValue` back.
-- `indeterminate` sets `aria-checked="mixed"`, which is what tells checked from mixed while loading, since both look the same.
-- `disabled` and `loading` both set the native `disabled` attribute; `loading` also sets `aria-busy="true"`, and with visible text no `aria-label` is rendered.
-- Inside a `TxFormItem`, the item's label names the checkbox through `for`; a checkbox with text of its own uses `aria-labelledby` to name both. The form's `disabled` applies too.
-- Under reduced motion, the loading ring stops spinning.
-
-## Technologies
-
-- `index.ts` exports both `TuffCheckbox` and `TxCheckbox`.
-- Source: `packages/tuffex/packages/components/src/checkbox/`.
+- Controlled native `<button role="checkbox">` toggled by click, Enter, or Space; `indeterminate` sets `aria-checked="mixed"` (the only distinction from checked while `loading`).
+- `disabled` and `loading` both apply native `disabled` (`loading` also sets `aria-busy="true"`); inside `TxFormItem`, label association (`for` / `aria-labelledby`) and form `disabled` inherit automatically.
 
 <TuffDocSourceLink />

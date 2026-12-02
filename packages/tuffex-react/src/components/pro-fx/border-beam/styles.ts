@@ -1808,6 +1808,11 @@ function generateBorderVariantCSS(options: GenerateStylesOptions): string {
   inherits: true;
 }
 
+:where([data-beam="${id}"]) {
+  display: inline-block;
+  max-width: 100%;
+}
+
 [data-beam="${id}"] {
   position: relative;
   border-radius: ${borderRadius}px;

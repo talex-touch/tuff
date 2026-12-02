@@ -127,14 +127,11 @@ code: |
 
 ### 最佳实践
 
-- 代码来自模型时用 `streaming`，交给组件控制节奏；宿主掌握节奏（脚本回放、逐行日志）时才用 `revealedLines`。
-- 流式模式下代码框随行数长高；下方不能挪动时，把 `minHeight` 设为最终高度，完整代码回放时用 `reserve`。
-- 语言不确定时不传 `lang`：纯文本总是正确的。
-- 长代码配合外层滚动容器：代码区只横向滚动，高度随内容。
-- 需要与 `TxStreamMarkdown` 的围栏统一观感时用 `TxCodeBlock`；需要文件名头部、行号与逐行显现时用本组件。
-- 预览页默认不运行脚本。只有宿主确认页面可信时才设 `preview-scripts`；即便如此，页面仍在无同源、无网络的沙箱里，只能绘制，碰不到宿主。
-- 模型要求「给我一个页面」时，用 `auto-preview`；只是展示片段时不要开，读者先看到的应是源码。
-- 只有宿主真的接入了终端执行器时才开启 `runnable`：组件本身不会执行命令，只发出 `run` 事件。
+- 模型流式输出用 `streaming`，宿主控节奏时用 `revealedLines`；需要防止下方抖动时配合 `minHeight` 或回放态的 `reserve`。
+- 语言不确定时不传 `lang`（纯文本始终安全）；长代码放在外层滚动容器中。
+- 与 `TxStreamMarkdown` 围栏保持统一时用 `TxCodeBlock`；需要文件名头部、行号、diff 或逐行揭示时用 `TxCodeStream`。
+- 仅在确认页面可信时开启 `preview-scripts`；仅在模型生成整页预览而非代码片段时开启 `auto-preview`。
+- 仅在宿主接入终端执行器时开启 `runnable`（组件本身不执行命令，只派发 `run` 事件）。
 
 ## API 参考
 
@@ -146,13 +143,13 @@ code: |
 | `lang` | `string` | `''` | Shiki 语言 id；留空不高亮，也不加载 Shiki。 |
 | `filename` | `string` | — | 头部文件名，等宽。 |
 | `langLabel` | `string` | — | 文件名旁的语言标签，如 `TypeScript`。 |
-| `diff` | `CodeDiffRow[]` | — | 统一 diff 行；与 `code` 同传时可配合 `diffToggle` 切换视图。 |
+| `diff` | `CodeDiffRow[]` | — | 统一 diff 行并附增删计数；与 `code` 同传时可配合 `diffToggle` 切换视图（复制按钮仍复制 `code`）。 |
 | `diffToggle` | `boolean` | `false` | 同时提供 `code` 与 `diff` 时在顶栏显示 `Code / Diff` 切换开关。 |
 | `defaultView` | `'code' \| 'diff'` | `'diff'` | 开启 `diffToggle` 时的默认视图。 |
 | `diffLabel` | `string` | `'Diff'` | `diffToggle` 对比视图按钮文案。 |
 | `revealedLines` | `number` | — | 显现到第几行，越界时夹取；省略或传 `-1` 表示全部。 |
 | `streaming` | `boolean` | — | 流式模式：源头仍在输出；`false` 时直接显示，可用 `replay()` 回放。 |
-| `reveal` | `'aurora' \| 'hue' \| 'blur' \| 'languid' \| 'none'` | `'aurora'` | 流式模式：词的进场方式；代码保持语法颜色，`aurora` 等同 `blur`，`hue` 只是淡入。 |
+| `reveal` | `'aurora' \| 'hue' \| 'blur' \| 'languid' \| 'none'` | `'blur'` | 流式模式：词的进场方式；代码保持语法颜色，`aurora` 等同 `blur`，`hue` 只是淡入。 |
 | `wordMs` | `number` | `24` | 流式模式：每 `wordMs` 放出一个词。 |
 | `maxLagMs` | `number` | `600` | 流式模式：任何词都在到达后这段时间内显示。 |
 | `drainMs` | `number` | `320` | 流式模式：`streaming` 变为 false 后，在这段时间内放完剩余部分。 |
@@ -177,7 +174,6 @@ code: |
 | `codeLabel` | `string` | `'Code'` | 渲染结果显示时的开关文案。 |
 | `frameLabelFormatter` | `(lang: string) => string` | ``(lang) => `${lang} preview` `` | 预览帧的无障碍名称。 |
 | `minHeight` | `number \| string` | — | 代码区高度下限；缺省时按完整清单的高度预留。 |
-| `diff` | `CodeDiffRow[]` | — | 统一 diff 行，渲染时附增删计数；复制按钮仍复制 `code`。 |
 
 ### 事件
 
@@ -221,21 +217,5 @@ code: |
 | `content` | `string` | 该行文本，不带 `+` / `-` 标记。 |
 | `kind` | `'context' \| 'added' \| 'removed'` | 默认 `'context'`。 |
 | `number` | `number` | 行号；被删行与替换它的新增行通常共用一个。不传则留空。 |
-
-## 概述
-
-- 设置了 `streaming`（`true` 或 `false`），且没有 `revealedLines` 和非空的 `diff` 时进入流式模式；节奏、状态与增量显影同 [StreamText](/zh/stream-text)。
-- `revealedLines` 模式下，光标只在显现过程中（`0 < revealedLines < 总行数`）出现在最后一行末尾，且保持静止。
-- 删除行用斜纹槽标、新增行用实心槽标，不只靠红绿两种色调区分。
-- 只有 Shiki 生成的标记进入 `v-html`，其中代码文本已转义；未高亮时走普通插值。
-- 预览帧是 `sandbox` 的 `iframe`，没有 `allow-same-origin`；它的文档写在外层 `srcdoc` 里，策略 `<meta>` 放在外层，被预览的代码作为转义后的内层 `srcdoc` 嵌入，所以代码里的 `"` 或 `<head>` 改不了策略。策略为 `default-src 'none'`，仅放行内联样式、`data:`/`blob:` 图片与媒体；`script-src` 默认 `'none'`，设 `previewScripts` 才为 `'unsafe-inline'`。
-- `runnable` 按钮仅对非空、已停止输出且非 diff 模式的 Shell 语言（`bash`、`sh`、`shell`、`zsh`、`fish`、`console`、`terminal`、`shellsession`、`powershell`、`pwsh`、`cmd`、`bat` 等）显示，并固定位于复制按钮左侧；组件只派发 `run` 事件，由宿主决定目标工作目录与终端会话。
-- 减弱动效时不播放行或词的进场：`revealedLines` 照常显现，流式模式直接显示，光标静止。
-
-## 技术实现
-
-- 高亮复用 `TxCodeBlock` 的 Shiki 懒加载单例：先渲染纯文本，颜色异步叠加。`TxStreamCode` 是同一组件的别名。
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）。
-- 源码：`packages/tuffex/packages/components/src/code-stream/`。
 
 <TuffDocSourceLink />

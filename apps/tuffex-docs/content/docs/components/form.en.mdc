@@ -802,17 +802,8 @@ usePluginAccount().onDidChange((session) => {
 
 ## Overview
 
-- Validity updates as values change; a message appears once the user changes a field and leaves it (switching windows is not leaving), then follows each edit. `validate()` and submit show every message.
-- Rules run in order and stop at the first error. Async rules run after the synchronous ones pass, debounce 300ms while typing, and show `messages.validating` past one second.
-- Submit validates, then calls the handler; a handler that returns `false`, throws, or calls `setErrors()` counts as a failure. On failure, focus moves to the error summary, or to the first field in error when there is none.
-- With `autosave`, a pause of about a second saves the changes, checking only the changed fields; a `disabled` or `readonly` form does not autosave. Submit and `confirmLeave()` save at once.
-- Controls are named by their label through `for` or `aria-labelledby`, and messages are linked through `aria-describedby`; no `role="alert"` is set.
-- The `?` beside a label is a plain button, named by `messages.hint`; hover or keyboard focus shows the `hint` text in a popover, Escape closes it, and the pointer can move into the panel.
-
-## Technologies
-
-- `auto` reads the form's own width through a container query; side layout shares the label column across items with CSS subgrid.
-- `schema` depends only on the Standard Schema v1 interface, not on a validation library.
-- Source: `packages/tuffex/packages/components/src/form/`; `useTxFormField`, which the controls read, lives in `packages/tuffex/packages/utils/form-field.ts`, so an on-demand import of a control does not pull the form in, and `provideTxFormHost` in `packages/tuffex/packages/utils/form-host.ts`, so an app can provide it at startup without loading the form.
+- Validation runs synchronously in order (stopping at first error), followed by 300ms-debounced async rules; errors surface after a field is edited and blurred, or on `validate()` / submit (moving focus to the error summary or first invalid field).
+- With `autosave`, edits commit after ~1s idle (validating changed fields only, skipped when `disabled`/`readonly`); submit and `confirmLeave()` flush immediately.
+- Labels wire via `for`/`aria-labelledby` and messages via `aria-describedby` (no `role="alert"`); label `?` hints open on hover/focus and dismiss on Escape.
 
 <TuffDocSourceLink />

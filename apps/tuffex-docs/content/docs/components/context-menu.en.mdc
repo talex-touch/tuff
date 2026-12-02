@@ -255,16 +255,8 @@ code: |
 
 ## Overview
 
-- Placement runs through `TxBaseAnchor` (Floating UI `flip` + `shift` + `size`), flipping, shifting, and shrinking near viewport edges.
-- In `pointer` mode, a repeated right-click on the same trigger moves the anchor to the latest position.
-- Escape, an outside click, and selection close by default. A closing selection first clears the highlight, confirms with the `TxCardItem` active state, then emits `select`; non-closing items emit at once.
-- Submenus inherit the root's `closeOnSelect` and `activationFeedback`, and selecting a child closes the whole chain; clicks inside a child panel aren't outside clicks.
-- A hover bridge covers the gap between parent and child panels. Sibling rows crossed on a diagonal don't expand; resting on one for about 100 ms switches to it.
-- Keyboard: arrow keys and Home / End move within a panel, counting only `role="menuitem"` (`menu`) or `role="option"` (`listbox`) children; submenus open and close from the keyboard.
-
-## Technologies
-
-- Activation feedback runs on `packages/tuffex/packages/utils/menu-activation-feedback.ts`, shared with DropdownMenu.
-- Source: `packages/tuffex/packages/components/src/context-menu/`.
+- Anchored via `TxBaseAnchor` (auto-flip/shift/shrink); in `pointer` mode, repeated right-clicks reposition to the latest cursor point, and Escape / outside click / selection close by default.
+- Submenus inherit root `closeOnSelect` and `activationFeedback`, exempting child panels from outside-click detection and bridging the gap with a ~100ms diagonal-crossing delay.
+- Arrow keys and `Home`/`End` navigate `role="menuitem"` (`menu`) or `role="option"` (`listbox`) rows and open/close submenus.
 
 <TuffDocSourceLink />

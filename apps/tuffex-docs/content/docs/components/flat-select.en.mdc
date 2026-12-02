@@ -152,13 +152,7 @@ code: |
 
 ## Overview
 
-- The trigger is `role="combobox"`, the panel `role="listbox"`, and each item a `role="option"` with `aria-selected`; `aria-label` / `aria-labelledby` land on the trigger, and the panel takes the same name.
-- Options overlay the trigger, with the selected item anchored at the trigger's position.
-- While open, ArrowUp / ArrowDown move and commit immediately, skipping disabled items.
-- Closing collapses the panel onto the trigger and fades its surface, border, shadow, and selected accent over the same 200ms.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/flat-select/`.
+- Trigger is `role="combobox"`, panel is `role="listbox"`, and items are `role="option"` with `aria-selected`; `aria-label` / `aria-labelledby` forward to both trigger and panel.
+- Opens directly over the trigger anchored to the selected item; while open, `ArrowUp`/`ArrowDown` commit immediately and skip disabled options.
 
 <TuffDocSourceLink />

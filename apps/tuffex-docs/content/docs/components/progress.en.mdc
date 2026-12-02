@@ -71,16 +71,4 @@ code: |
 | `indeterminate` | `boolean` | `false` | Indeterminate mode. |
 | `format` | `(percentage: number) => string` | - | Custom text for determinate progress. |
 
-## Overview
-
-- It renders `TxProgressBar` with no wrapper DOM and forwards `percentage`, `status`, `indeterminate`, `showText`, and `format` as-is.
-- `strokeWidth` becomes `height` (such as `"6px"`); text placement is fixed to `outside`, where a long `format` text wraps to at most two lines within half the row, and the mask to `maskVariant="plain"`.
-- It emits no events and has no slots; the host drives progress by updating props.
-- Determinate progress gets `role="progressbar"` and `aria-valuenow` from `TxProgressBar`; indeterminate progress omits `aria-valuenow`.
-
-## Technologies
-
-- The install entry registers the component name `TuffProgress`.
-- Source: `packages/tuffex/packages/components/src/progress/`.
-
 <TuffDocSourceLink />

@@ -44,14 +44,4 @@ code: |
 |------|------|-------------|
 | `default` | - | Key label, such as `⌘`, `Ctrl`, or `K`. |
 
-## Overview
-
-- The root is a native `<kbd>`.
-- It renders only its default slot and holds no state.
-- `tone="primary"` changes only the appearance, never the slot text.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/kbd/`.
-
 <TuffDocSourceLink />

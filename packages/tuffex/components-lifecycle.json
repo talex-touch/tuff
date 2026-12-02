@@ -1,8 +1,40 @@
 {
   "$schema": "./components-lifecycle.schema.json",
-  "currentVersion": "0.9.13",
-  "totalComponents": 205,
+  "currentVersion": "0.9.14",
+  "totalComponents": 207,
   "versions": [
+    {
+      "version": "0.9.14",
+      "date": "2026-12-02",
+      "title": "SurfaceIcon/SurfaceMenu、视觉动效套件、四档材质与 207/207 跨框架收敛发布 (SurfaceIcon, SurfaceMenu, Visual Effects Pack, Unified 4-Tier Surfaces & 207/207 Parity)",
+      "newComponents": [
+        "crystalized-ball",
+        "deployment-deck",
+        "gradient-ascii",
+        "micro-slats",
+        "paper-crumple",
+        "surface-icon",
+        "surface-menu"
+      ],
+      "updatedComponents": [
+        "border-beam",
+        "bot-avatar",
+        "button",
+        "conversation-stream",
+        "group-block",
+        "pixel-field",
+        "radio",
+        "segmented-slider",
+        "slider",
+        "spinner",
+        "switch",
+        "thinking-orb",
+        "tool-call-card",
+        "touch-surface",
+        "voice-ring"
+      ],
+      "summary": "新增 TxSurfaceIcon、TxSurfaceMenu 与 5 个视觉/动效组件（DeploymentDeck、GradientAscii、CrystalizedBall、MicroSlats、PaperCrumple），升级 TxBorderBeam（Dither 引擎/情绪自适应/多色板）并修复 sm 尺寸宽度约束，统一 Switch/Radio/Slider 四档材质与等比曲率及 Button 弹簧展开，修复 KeepAlive 与迟到 IntersectionObserver 回调，同步发布 core/react/wc 0.3.1 达成 207/207 跨框架对齐。"
+    },
     {
       "version": "0.9.13",
       "date": "2026-12-02",
@@ -881,7 +913,7 @@
     },
     "crystalized-ball": {
       "slug": "crystalized-ball",
-      "since": "0.9.12",
+      "since": "0.9.14",
       "suite": "pro"
     },
     "data-mosaic": {
@@ -901,7 +933,7 @@
     },
     "deployment-deck": {
       "slug": "deployment-deck",
-      "since": "0.9.12",
+      "since": "0.9.14",
       "suite": "pro"
     },
     "descriptions": {
@@ -1066,7 +1098,7 @@
     },
     "gradient-ascii": {
       "slug": "gradient-ascii",
-      "since": "0.9.12",
+      "since": "0.9.14",
       "suite": "pro"
     },
     "gradient-border": {
@@ -1216,7 +1248,7 @@
     },
     "micro-slats": {
       "slug": "micro-slats",
-      "since": "0.9.12",
+      "since": "0.9.14",
       "suite": "pro"
     },
     "miko": {
@@ -1331,7 +1363,7 @@
     },
     "paper-crumple": {
       "slug": "paper-crumple",
-      "since": "0.9.12",
+      "since": "0.9.14",
       "suite": "pro"
     },
     "permission-state": {
@@ -1553,6 +1585,16 @@
       "slug": "suggestion-chips",
       "since": "0.3.9",
       "suite": "ai"
+    },
+    "surface-icon": {
+      "slug": "surface-icon",
+      "since": "0.9.14",
+      "suite": "base"
+    },
+    "surface-menu": {
+      "slug": "surface-menu",
+      "since": "0.9.14",
+      "suite": "base"
     },
     "switch": {
       "slug": "switch",

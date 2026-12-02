@@ -252,16 +252,8 @@ code: |
 
 ## Overview
 
-- It wraps `TxPopover`, so placement, height limits, panel card props, and animation follow the same anchor behavior.
-- A closing selection first clears the highlight, confirms with the `TxCardItem` active state, then emits `select` and closes; other selections emit at once. Disabled items neither select nor close.
-- The panel is `role="menu"` and items are `role="menuitem"`. Opening focuses the first enabled item unless `initialFocus="none"`.
-- Keyboard: `ArrowDown` / `ArrowUp` move with wraparound and enter the list from a search field; `Home` / `End` jump to the ends, except inside an `input`, `textarea`, or `contenteditable`, where they move the caret.
-- Submenus: `ArrowRight` / `Enter` on the trigger row expand and focus the first item, `ArrowLeft` in the child collapses it. Child items close the whole chain per the root's `closeOnSelect`; clicks inside a child aren't outside clicks, and closing a parent closes its children.
-- A hover bridge covers the 4px gap between parent and child panels. Sibling submenu rows crossed on a diagonal don't expand; resting on one for about 100 ms switches to it.
-
-## Technologies
-
-- Activation feedback runs on `packages/tuffex/packages/utils/menu-activation-feedback.ts`, shared with ContextMenu.
-- Source: `packages/tuffex/packages/components/src/dropdown-menu/`.
+- Renders `role="menu"` with `role="menuitem"` rows, focusing the first enabled item on open unless `initialFocus="none"`; disabled items neither select nor close.
+- Keyboard: `ArrowDown`/`ArrowUp` wrap (and enter from a search input), `Home`/`End` jump ends except inside text inputs, and `ArrowRight`/`Enter` / `ArrowLeft` open and collapse submenus.
+- Submenus share the root’s `closeOnSelect`, exempt child clicks from outside-click dismissal, cascade close with parents, and bridge the gap with a ~100ms diagonal-hover guard.
 
 <TuffDocSourceLink />

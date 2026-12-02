@@ -51,6 +51,20 @@ code: |
 ---
 :::
 
+### Surface Variants
+`variant` offers four surface tiers: `'default'` solid, `'blur'` frosted mist, `'glass'` lightweight crystal CSS glass, and `'refraction'` optical SVG displacement lens. Liquid tiers keep an opaque white thumb capsule at rest and idle hover for light-surface legibility, then swell vertically past the track edges when pressed, dragged horizontally, or gliding on toggle.
+:::TuffDemoWrapper{demo="SwitchGlassDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TuffSwitch v-model="defaultOn" variant="default" label="Default" />
+    <TuffSwitch v-model="blurOn" variant="blur" label="Blur" />
+    <TuffSwitch v-model="glassOn" variant="glass" label="Glass" />
+    <TuffSwitch v-model="refractionOn" variant="refraction" label="Refraction" />
+  </template>
+---
+:::
+
 ### Disabled
 :::TuffDemoWrapper{demo="SwitchDisabledDemo" code-lang="vue"}
 ---
@@ -159,6 +173,7 @@ code: |
 | `label` | `string` | - | Text beside the track; crossfades when it changes. |
 | `labelPlacement` | `'start' \| 'end'` | `'end'` | Puts the label before or after the track. |
 | `size` | `'small' \| 'default' \| 'large'` | `'default'` | Size; also sets the label's font size and gap. |
+| `variant` | `'default' \| 'blur' \| 'glass' \| 'refraction'` | `'default'` | Surface preset: `'default'` solid, `'blur'` frosted, `'glass'` crystal CSS glass, or `'refraction'` optical SVG lens. |
 | `disabled` | `boolean` | `false` | Blocks toggling and removes the switch from the tab order. |
 | `loading` | `boolean` | `false` | Shows a spinning ring and blocks toggling. |
 | `ariaLabel` | `string` | `'Toggle'` | Accessible name when there is no visible text; ignored once `label` or the default slot is present. |
@@ -179,18 +194,8 @@ code: |
 
 ## Overview
 
-- The root is a native `<button role="switch">` with `aria-checked`; with visible text (`label` or the slot), no `aria-label` is rendered.
-- Inside a `TxFormItem`, the item's label names the switch through `for`; a switch with text of its own uses `aria-labelledby` to name both. The form's `disabled` applies too, and a default `size` takes the form's.
-- It is controlled: a toggle only emits, and the switch updates once the parent writes `modelValue` back.
-- `disabled` and `loading` both set the native `disabled` attribute; `loading` keeps full opacity and sets `aria-busy="true"`.
-- The thumb travels on the glide material: each end rides its own spring, so it stretches on the way and gathers as it lands; toggling mid-flight turns it around instead of restarting.
-- Colour and visibility change at once, so a switch hides together with a closing popover. Only the hover glow, the loading morph, and the press feedback ease.
-- Under reduced motion those transitions are off too: the thumb lands at once and the loading ring stops spinning.
-
-## Technologies
-
-- The state classes `is-active`, `is-disabled`, `is-loading`, and `has-label` sit on the root; the track and thumb are `.tuff-switch__track` and `.tuff-switch__thumb`. The thumb's fill is its `::before` and the loading ring its `::after`; loading cross-fades them by opacity.
-- The stylesheet's `left` rests the thumb; while it travels the component writes `translate` and `width` each frame and clears them on landing, leaving `transform` to the press feedback.
-- Source: `packages/tuffex/packages/components/src/switch/`.
+- Controlled native `<button role="switch">` with `aria-checked`: `disabled` and `loading` both apply native `disabled` (`loading` keeps full opacity and sets `aria-busy="true"`), inheriting `TxFormItem` label, `disabled`, and `size`.
+- Liquid tiers (`blur`/`glass`/`refraction`) support press-hold vertical overhang swell and horizontal pointer drag-to-toggle (`touch-action: pan-y` preserves vertical scroll, committing once without double-firing `click`).
+- Under reduced motion, glide springs, liquid swell/rubberband, and loading spinner rotation all stop immediately.
 
 <TuffDocSourceLink />

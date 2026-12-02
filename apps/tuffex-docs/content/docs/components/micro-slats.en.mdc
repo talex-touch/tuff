@@ -3,7 +3,7 @@ title: "MicroSlats"
 description: "A perspective-tilted sea of micro slats with rolling swells, glinting crests, distance fog, and cursor wake trails."
 category: Effects
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [slats, waves, perspective, background, canvas, wake, fog]
 syncStatus: reviewed
 verified: true
@@ -63,14 +63,5 @@ code: |
 |------|-------|-------------|
 | `default` | - | Optional foreground content rendered above the slat field. |
 
-## Overview
-
-- Projects rows with horizon foreshortening and exponential distance fog so dense fields keep depth without visual clutter.
-- Automatically pauses rendering when offscreen, hidden, blurred, `<KeepAlive>`-deactivated, low-battery, or under `prefers-reduced-motion: reduce`.
-
-## Technologies
-
-- Procedural Canvas 2D multi-harmonic swell field with capsule-rounded slats, specular crest blending, and fixed-size ring buffer pointer wake.
-- Source: `packages/tuffex/packages/components/src/micro-slats/`.
 
 <TuffDocSourceLink />

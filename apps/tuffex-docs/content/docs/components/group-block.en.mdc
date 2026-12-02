@@ -468,6 +468,7 @@ code: |
 | `disabled` | `boolean` | `false` | Disables the row and the switch. |
 | `guidance` | `boolean` | `false` | Shows a chevron instead of the switch, as a navigation row. |
 | `loading` | `boolean` | `false` | Forwarded to the inner switch: the thumb spins, the row shimmers, and interaction pauses. |
+| `variant` | `'default' \| 'blur' \| 'glass' \| 'refraction'` | `'default'` | Surface preset forwarded to the inner switch (`default`, `blur`, crystal CSS `glass`, or optical `refraction`). |
 | `prop` | `string` | - | The field's path in the surrounding `TxForm`'s `model`; setting it joins the row to the form. |
 | `rules` | `FormRule \| FormRule[]` | - | Rules for this field; they replace the form-level rules for the same path. |
 | `required` | `boolean` | `false` | Adds an asterisk after the title and a required rule. |
@@ -488,18 +489,9 @@ code: |
 
 ## Overview
 
-- The first-render state comes from the stored state, then `defaultExpand`, then `!collapsed`; after the user toggles, prop changes no longer override it.
-- The group body stays mounted; collapsing only changes height, opacity, and `display`.
-- The group resets each row's `--fake-radius` and margin so only the group card is rounded; a standalone row keeps its 12px radius. The reset stops at the row: a control inside it, such as the select in `TxBlockSelect`, keeps its own corners.
-- `TxBlockLine` is a non-interactive `div` unless `link` is set, when it becomes a `<button type="button">`.
-- `TxBlockSlot` never shrinks its control area; `TxBlockInput` is the exception, letting its field shrink to 120px to make room for the title.
-- `TxBlockSlot` joins the surrounding `TxForm` only with `prop`: the title names the control through `aria-labelledby`, the description is linked through `aria-describedby`, and an error or warning replaces it while it shows; a row without `prop` stays as it is. The form's `disabled` applies to every row inside it.
-- In `TxBlockSwitch`, the busy cue lives only on the inner switch (`is-loading` + `aria-busy`) and the row only shimmers; `guidance` mode never writes `modelValue`.
-
-## Technologies
-
-- GSAP animates height and opacity on expand and collapse, then releases to `auto` or `display: none`.
-- Source: `packages/tuffex/packages/components/src/group-block/`.
+- Initial expand state resolves from persisted storage → `defaultExpand` → `!collapsed`; once toggled by the user, prop updates stop overriding it, and body content remains mounted when collapsed.
+- `TxBlockSlot` joins an enclosing `TxForm` only when `prop` is set (wiring `aria-labelledby`/`aria-describedby` and error replacement); form `disabled` cascades to every row inside.
+- In `TxBlockSwitch`, loading feedback lives solely on the inner switch (`is-loading` + `aria-busy`) while the row shimmers; `guidance` mode never mutates `modelValue`.
 
 <TuffDocSourceLink />
 

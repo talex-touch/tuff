@@ -26,7 +26,7 @@ const props = withDefaults(defineProps<SliderProps>(), {
   overdrag: false,
   showValue: false,
   thumbSurface: true,
-  thumbVariant: 'glass',
+  thumbVariant: 'refraction',
   showTooltip: true,
   tooltipTrigger: 'drag',
   tooltipPlacement: 'top',
@@ -185,8 +185,11 @@ const valueText = computed(() => {
 })
 
 const isHovering = computed(() => trackingActive.value && hovering.value && !props.disabled)
-const useGlassThumb = computed(() => props.thumbSurface && props.thumbVariant === 'glass')
+const useBlurThumb = computed(() => props.thumbSurface && props.thumbVariant === 'blur')
+const useCssGlassThumb = computed(() => props.thumbSurface && props.thumbVariant === 'glass')
+const useRefractionThumb = computed(() => props.thumbSurface && props.thumbVariant === 'refraction')
 const isDarkMode = liquid.isDarkMode
+const surfaceActive = liquid.surfaceActive
 const glassActive = liquid.glassActive
 const glassBox = liquid.glassBox
 const glassRadius = liquid.glassRadius
@@ -708,13 +711,14 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
 
       <!--
         Outer carrier owns GPU translate3d + velocity stretch; inner `.tx-slider__body`
-        owns `useLiquidTouch` hover lift/lean + press/drag loupe swell (~1.22x).
+        owns `useLiquidTouch` hover lift/lean + press/drag loupe swell (`pressGrow` / `pressGrowY`).
         The native thumb underneath is a bare transparent hit area.
       -->
       <div
         v-if="thumbSurface"
         class="tx-slider__surface"
         :class="{
+          'is-surface-active': surfaceActive,
           'is-glass-active': glassActive,
           'is-hovered': liquid.hovered.value,
           'is-pressed': liquid.pressed.value,
@@ -727,12 +731,24 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
         <div ref="touchBodyRef" class="tx-slider__body">
           <span
             class="tx-slider__capsule"
-            :class="{ 'is-hidden': glassActive }"
+            :class="{ 'is-hidden': surfaceActive }"
+          />
+          <span
+            v-if="useBlurThumb"
+            class="tx-slider__blur"
+            :class="{ 'is-active': surfaceActive }"
+            aria-hidden="true"
+          />
+          <span
+            v-else-if="useCssGlassThumb"
+            class="tx-slider__css-glass"
+            :class="{ 'is-active': surfaceActive }"
+            aria-hidden="true"
           />
           <TxGlassSurface
-            v-if="useGlassThumb"
+            v-else-if="useRefractionThumb"
             class="tx-slider__glass"
-            :class="{ 'is-active': glassActive }"
+            :class="{ 'is-active': surfaceActive }"
             engine="lens"
             :width="glassBox.width"
             :height="glassBox.height"
@@ -802,16 +818,40 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
   --tx-slider-track-height: 6px;
   --tx-slider-track-color: color-mix(in srgb, var(--tx-text-color-primary, #111827) 14%, transparent);
 
-  // Rest capsule — shares Radio button-group indicator proportions with a crisp perimeter ring
-  // and grounded 1:2 elevation shadow so it stays unmistakably readable on pure white cards.
+  // Rest capsule — opaque white thumb with crisp perimeter ring and grounded 1:2 elevation shadow
+  // so it stays unmistakably readable on pure white cards across all 4 thumbVariant tiers.
   --tx-slider-surface-size: 28px;
   --tx-slider-surface-width: 36px;
   --tx-slider-surface-radius: 999px;
   --tx-slider-surface-opacity: 1;
-  --tx-slider-surface-tint: color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 88%, transparent);
-  --tx-slider-surface-rim: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 86%, var(--tx-text-color-primary, #0f172a) 10%);
-  --tx-slider-surface-highlight: color-mix(in srgb, var(--tx-color-white, #fff) 17%, transparent);
-  --tx-slider-surface-shadow: 1px 2px 8px rgb(15 23 42 / 0.12);
+  --tx-slider-surface-tint: var(--tx-color-white, #fff);
+  --tx-slider-surface-rim: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 72%, rgb(15 23 42 / 0.16));
+  --tx-slider-surface-highlight: rgb(255 255 255 / 0.92);
+  --tx-slider-surface-shadow: 1px 2px 8px rgb(15 23 42 / 0.14);
+
+  // Active translucent bead tokens (`blur`, `glass`, `refraction`), flipped cleanly in `.is-dark`.
+  --_b-bg: rgb(255 255 255 / 0.34);
+  --_b-rgb: 15 23 42;
+  --_b-a1: 0.12;
+  --_b-a2: 0.06;
+  --_b-o: rgb(15 23 42 / 0.1);
+  --_b-rim: rgb(15 23 42 / 0.18);
+  --_b-top: rgb(255 255 255 / 0.72);
+
+  --_g-rgb: 15 23 42;
+  --_g-a1: 0.14;
+  --_g-a2: 0.08;
+  --_g-a3: 0.09;
+  --_g-a4: 0.05;
+  --_g-o: rgb(15 23 42 / 0.12);
+  --_g-rim: rgb(15 23 42 / 0.22);
+  --_g-top: rgb(255 255 255 / 0.92);
+  --_g-bot: rgb(15 23 42 / 0.12);
+  --_g-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.42) 0%, rgb(255 255 255 / 0.06) 52%, rgb(15 23 42 / 0.06) 100%);
+  --_g-bg: rgb(255 255 255 / 0.14);
+  --_g-cbr: 1.04;
+  --_g-fb: rgb(255 255 255 / 0.18);
+  --_g-br: 1.03;
 
   // Flat-path thumb (`thumbSurface: false`).
   --tx-slider-thumb-scale: 1;
@@ -836,33 +876,43 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
     --tx-slider-thumb-size: 18px;
   }
 
-  &.is-thumb-blur {
-    --tx-slider-surface-tint: color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 22%, transparent);
-    --tx-slider-surface-blur: 8px;
-    --tx-slider-surface-saturate: 160%;
-  }
-
-  &.is-thumb-blur.is-dragging {
-    --tx-slider-surface-blur: 10px;
-    --tx-slider-surface-saturate: 190%;
-  }
-
   &.is-hovering,
   &.is-focused {
     --tx-slider-track-height: 8px;
     --tx-slider-track-color: color-mix(in srgb, var(--tx-text-color-primary, #111827) 20%, transparent);
-    --tx-slider-surface-rim: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 82%, var(--tx-text-color-primary, #0f172a) 18%);
-    --tx-slider-surface-shadow: 2px 4px 12px rgb(15 23 42 / 0.16);
+    --tx-slider-surface-rim: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 66%, rgb(15 23 42 / 0.24));
+    --tx-slider-surface-shadow: 2px 4px 12px rgb(15 23 42 / 0.18);
     --tx-slider-thumb-shadow: 1px 2px 6px color-mix(in srgb, #000 22%, transparent);
   }
 
   &.is-dark {
-    --tx-slider-surface-rim: color-mix(in srgb, var(--tx-border-color-light, #414243) 76%, rgb(255 255 255 / 0.22));
-    --tx-slider-surface-shadow: 1px 2px 10px rgb(0 0 0 / 0.36);
+    --tx-slider-surface-rim: rgb(255 255 255 / 0.24);
+    --tx-slider-surface-shadow: 1px 2px 10px rgb(0 0 0 / 0.4);
+    --_b-bg: rgb(255 255 255 / 0.16);
+    --_b-rgb: 0 0 0;
+    --_b-a1: 0.28;
+    --_b-a2: 0.14;
+    --_b-o: transparent;
+    --_b-rim: rgb(255 255 255 / 0.24);
+    --_b-top: rgb(255 255 255 / 0.36);
+    --_g-rgb: 0 0 0;
+    --_g-a1: 0.32;
+    --_g-a2: 0.18;
+    --_g-a3: 0.24;
+    --_g-a4: 0.12;
+    --_g-o: transparent;
+    --_g-rim: rgb(255 255 255 / 0.28);
+    --_g-top: rgb(255 255 255 / 0.52);
+    --_g-bot: rgb(255 255 255 / 0.14);
+    --_g-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.2) 0%, rgb(255 255 255 / 0.03) 54%, rgb(255 255 255 / 0.08) 100%);
+    --_g-bg: rgb(255 255 255 / 0.1);
+    --_g-cbr: 1.1;
+    --_g-fb: rgb(255 255 255 / 0.12);
+    --_g-br: 1.08;
 
     &.is-hovering,
     &.is-focused {
-      --tx-slider-surface-rim: color-mix(in srgb, var(--tx-border-color-light, #414243) 68%, rgb(255 255 255 / 0.34));
+      --tx-slider-surface-rim: rgb(255 255 255 / 0.34);
       --tx-slider-surface-shadow: 2px 4px 14px rgb(0 0 0 / 0.48);
     }
   }
@@ -978,30 +1028,44 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
     }
   }
 
-  &.is-thumb-blur .tx-slider__capsule {
-    backdrop-filter: blur(var(--tx-slider-surface-blur)) saturate(var(--tx-slider-surface-saturate));
-    -webkit-backdrop-filter: blur(var(--tx-slider-surface-blur)) saturate(var(--tx-slider-surface-saturate));
-    transition:
-      opacity 110ms ease-out 35ms,
-      box-shadow var(--tx-slider-hover-duration) var(--tx-slider-hover-ease),
-      backdrop-filter var(--tx-slider-hover-duration) var(--tx-slider-hover-ease),
-      -webkit-backdrop-filter var(--tx-slider-hover-duration) var(--tx-slider-hover-ease);
+  &__blur {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: var(--_b-bg);
+    -webkit-backdrop-filter: blur(4px) saturate(1.25);
+    backdrop-filter: blur(4px) saturate(1.25);
+    box-shadow:
+      calc(1px + 1px * var(--tx-glass-lift, 0))
+        calc(2px + 2px * var(--tx-glass-lift, 0))
+        calc(8px + 6px * var(--tx-glass-lift, 0))
+        rgb(var(--_b-rgb) / calc(var(--_b-a1) + var(--_b-a2) * var(--tx-glass-lift, 0))),
+      0 0 0 0.5px var(--_b-o),
+      inset 0 0 0 1px var(--_b-rim),
+      inset 0 1px 0.5px var(--_b-top);
+    transition: opacity 110ms ease-out;
+
+    &.is-active {
+      opacity: 1;
+      transition: opacity 65ms ease-out;
+    }
 
     @media (prefers-reduced-motion: reduce) {
       transition: none;
     }
   }
 
-  // Active-only crystal optical loupe (emerges on press/drag/flight, stays hidden on idle hover).
-  // Specificity (0,3,0) beats `.tx-glass-surface--lens { --tx-glass-lift: 0 }` regardless of CSS
-  // import order so `--tx-glass-lift` inherits cleanly from `.tx-slider__body` (driven by useLiquidTouch).
+  // Active-only crystal bead shared by CSS `glass` and SVG optical `refraction`.
+  // Emerges strictly on press/drag/flight, keeping the opaque white capsule visible at rest & hover.
+  &__css-glass,
   & .tx-slider__glass.tx-glass-surface--lens {
-    --tx-glass-lift: inherit;
-
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
+    border-radius: inherit;
     pointer-events: none;
     opacity: 0;
     transition: opacity 110ms ease-out;
@@ -1009,15 +1073,15 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
       calc(1.5px + 1.5px * var(--tx-glass-lift, 0))
         calc(3px + 3px * var(--tx-glass-lift, 0))
         calc(10px + 8px * var(--tx-glass-lift, 0))
-        rgb(15 23 42 / calc(0.14 + 0.08 * var(--tx-glass-lift, 0))),
+        rgb(var(--_g-rgb) / calc(var(--_g-a1) + var(--_g-a2) * var(--tx-glass-lift, 0))),
       calc(0.5px + 0.5px * var(--tx-glass-lift, 0))
         calc(1px + 1px * var(--tx-glass-lift, 0))
         calc(3px + 3px * var(--tx-glass-lift, 0))
-        rgb(15 23 42 / calc(0.09 + 0.05 * var(--tx-glass-lift, 0))),
-      0 0 0 0.5px rgb(15 23 42 / 0.12),
-      inset 0 0 0 1px rgb(15 23 42 / 0.22),
-      inset 0 1.5px 1px rgb(255 255 255 / 0.92),
-      inset 0 -1.5px 2px rgb(15 23 42 / 0.12);
+        rgb(var(--_g-rgb) / calc(var(--_g-a3) + var(--_g-a4) * var(--tx-glass-lift, 0))),
+      0 0 0 0.5px var(--_g-o),
+      inset 0 0 0 1px var(--_g-rim),
+      inset 0 1.5px 1px var(--_g-top),
+      inset 0 -1.5px 2px var(--_g-bot);
 
     &::after {
       content: '';
@@ -1026,12 +1090,7 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
       border-radius: inherit;
       pointer-events: none;
       z-index: 2;
-      background: linear-gradient(
-        180deg,
-        rgb(255 255 255 / 0.42) 0%,
-        rgb(255 255 255 / 0.06) 52%,
-        rgb(15 23 42 / 0.06) 100%
-      );
+      background: var(--_g-sheen);
     }
 
     &.is-active {
@@ -1042,42 +1101,24 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
     @media (prefers-reduced-motion: reduce) {
       transition: none;
     }
+  }
+
+  &__css-glass {
+    background: var(--_g-bg);
+    -webkit-backdrop-filter: blur(1.2px) saturate(1.3) brightness(var(--_g-cbr));
+    backdrop-filter: blur(1.2px) saturate(1.3) brightness(var(--_g-cbr));
+  }
+
+  // Specificity (0,3,0) beats `.tx-glass-surface--lens { --tx-glass-lift: 0 }` regardless of CSS
+  // import order so `--tx-glass-lift` inherits cleanly from `.tx-slider__body` (driven by useLiquidTouch).
+  & .tx-slider__glass.tx-glass-surface--lens {
+    --tx-glass-lift: inherit;
 
     // Safari / Firefox / iOS non-SVG fallback: crystal-clear, crisp contour, never milky.
     &:not(.is-refracting) {
-      background-color: rgb(255 255 255 / 0.18) !important;
-      -webkit-backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.03);
-      backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.03);
-    }
-  }
-
-  &.is-dark .tx-slider__glass.tx-glass-surface--lens {
-    box-shadow:
-      calc(2px + 2px * var(--tx-glass-lift, 0))
-        calc(4px + 4px * var(--tx-glass-lift, 0))
-        calc(12px + 10px * var(--tx-glass-lift, 0))
-        rgb(0 0 0 / calc(0.32 + 0.18 * var(--tx-glass-lift, 0))),
-      calc(0.5px + 0.5px * var(--tx-glass-lift, 0))
-        calc(1px + 1px * var(--tx-glass-lift, 0))
-        calc(3px + 3px * var(--tx-glass-lift, 0))
-        rgb(0 0 0 / calc(0.24 + 0.12 * var(--tx-glass-lift, 0))),
-      inset 0 0 0 1px rgb(255 255 255 / 0.28),
-      inset 0 1.5px 1px rgb(255 255 255 / 0.52),
-      inset 0 -1.5px 2px rgb(255 255 255 / 0.14);
-
-    &::after {
-      background: linear-gradient(
-        180deg,
-        rgb(255 255 255 / 0.2) 0%,
-        rgb(255 255 255 / 0.03) 54%,
-        rgb(255 255 255 / 0.08) 100%
-      );
-    }
-
-    &:not(.is-refracting) {
-      background-color: rgb(255 255 255 / 0.12) !important;
-      -webkit-backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.08);
-      backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.08);
+      background-color: var(--_g-fb) !important;
+      -webkit-backdrop-filter: blur(1.2px) saturate(1.25) brightness(var(--_g-br));
+      backdrop-filter: blur(1.2px) saturate(1.25) brightness(var(--_g-br));
     }
   }
 
@@ -1266,6 +1307,8 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
       -webkit-backdrop-filter: none;
     }
 
+    .tx-slider__blur,
+    .tx-slider__css-glass,
     .tx-slider__glass {
       display: none;
     }

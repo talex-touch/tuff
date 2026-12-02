@@ -87,14 +87,4 @@ code: |
 | `--tx-flex-wrap` | `wrap` | `flex-wrap`. |
 | `--tx-flex-display` | `inline` | `flex` or `inline-flex`. |
 
-## Overview
-
-- The root is a `div` with `min-width: 0`, so children can shrink inside constrained containers.
-- Props write the `--tx-flex-*` variables on the root, and the stylesheet reads them.
-- Empty `align`, `justify`, `direction`, or `wrap` values fall back to the defaults.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/flex/`.
-
 <TuffDocSourceLink />

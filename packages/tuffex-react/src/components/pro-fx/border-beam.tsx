@@ -263,8 +263,9 @@ export const TxBorderBeam = forwardRef<HTMLDivElement, TxBorderBeamProps>((
   const finalStaticColors = colorVariant === 'mono' ? true : staticColors
 
   const cssStyles = useMemo(() => {
+    const smLayout = size === 'sm' ? `:where([data-beam="${id}"]) {\n  display: inline-block;\n  max-width: 100%;\n}\n` : ''
     const base = isDither
-      ? `[data-beam="${id}"] {\n  position: relative;\n  border-radius: ${finalBorderRadius}px;\n  isolation: isolate;\n  overflow: ${size === 'pulse-outside' || success ? 'visible' : 'hidden'};\n}`
+      ? `${smLayout}[data-beam="${id}"] {\n  position: relative;\n  border-radius: ${finalBorderRadius}px;\n  isolation: isolate;\n  overflow: ${size === 'pulse-outside' || success ? 'visible' : 'hidden'};\n}`
       : generateBeamCSS({
           id,
           borderRadius: finalBorderRadius,

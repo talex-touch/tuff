@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Rewrite the `category` frontmatter of Tuffex component docs.
 
-The docs sidebar (app/components/DocsSidebar.vue) groups component pages purely by
-this field, so it is the single source of truth for sidebar structure.
+The TuffEx docs sidebar (apps/tuffex-docs/app/components/docs/DocsSidebar.vue) groups
+component pages purely by this field, so it is the single source of truth for sidebar
+structure.
 
-Categories roll up into eight suites via app/utils/docs-suites.ts:
+Categories roll up into eight suites via apps/tuffex-docs/app/utils/docs-suites.ts:
 
 - concepts 理念: Foundations (index — doubles as the Concepts overview —, foundations, utils)
 - templates 模板: TemplateApp, TemplateContent, TemplateAi, TemplateData
@@ -13,13 +14,13 @@ Categories roll up into eight suites via app/utils/docs-suites.ts:
 - ai   AI 套件:  AiSuite, AiChat, AiAgent, AiReasoning, AiContext
 - data 数据:     DataSuite, Charts, Visualization
 - flow 流程:     FlowSuite, Flow
-- motion 动效: MotionSuite, MotionButtons, MotionCards, MotionCarousels,
-  MotionLoaders, MotionCharts, MotionText, MotionPhysics, MotionInteraction,
-  MotionTransitions
+- motion 动效: MotionSuite, MotionButtons, MotionControls, MotionTransitions,
+  MotionMorph, MotionText, MotionCards, MotionCarousels, MotionInteraction,
+  MotionPhysics, MotionLoaders, MotionCharts
 
 The suite assignment originated in retired task 08-30-docs-suite-split (see the frozen task index);
-keep this file, DocsSidebar.vue and app/utils/docs-suites.ts in sync — a doc on
-disk with no entry here makes this script exit with an error. The tuffex entry
+keep this file, DocsSidebar.vue, docs-suites.ts and build/tuffex-nav-builder.ts in
+sync — a doc on disk with no entry here makes this script exit with an error. The tuffex entry
 barrels stay base/pro/ai: 'data' and 'flow' are docs-level splits (Visualization
 components and the chart family both import from the pro barrel, with the chart
 family also behind the @talex-touch/tuffex/charts subpath; the flow family ships
@@ -31,7 +32,7 @@ than as collapsible groups.
 
 The templates suite has no overview page: its pages are full-page compositions
 of other suites' components, not components, and picking its tab lands on the
-first template (`entryPage` in DocsSidebar's SUITES).
+first template (`entryPath` in DocsSidebar's SUITES).
 
 Chart docs (the @talex-touch/tuffex/charts subpath) live in data / "Charts";
 data-suite.mdc is the data suite's overview page.
@@ -43,7 +44,8 @@ import re
 import sys
 from pathlib import Path
 
-COMPONENTS_DIR = Path(__file__).resolve().parent.parent / "content" / "docs" / "dev" / "components"
+# The component docs moved out of Nexus into the TuffEx docs site (#2345).
+COMPONENTS_DIR = Path(__file__).resolve().parents[2] / "tuffex-docs" / "content" / "docs" / "components"
 
 # Ordered: group key -> slugs, in the order they should appear inside the group.
 TAXONOMY: dict[str, list[str]] = {
@@ -227,9 +229,6 @@ TAXONOMY: dict[str, list[str]] = {
         "virtual-list",
         "device-mockup",
         "version-capsule",
-        "motion-form",
-        "motion-control",
-        "motion-metric",
     ],
     "Effects": [
         "glass-surface",
@@ -242,20 +241,8 @@ TAXONOMY: dict[str, list[str]] = {
         "gradual-blur",
         "edge-fade-mask",
         "glow-text",
-        "keyframe-stroke-text",
-        "tuff-logo-stroke",
-        "text-morph",
-        "icon-morph",
-        "morph",
-        "text-transformer",
-        "transition",
-        "stagger",
-        "fusion",
-        "fusion-surface",
+        "neon-text",
         "flow-light",
-        "liquid",
-        "flip-overlay",
-        "fold-page",
         "image-generation",
         "metal-fx",
         "voice-beam",
@@ -338,6 +325,7 @@ TAXONOMY: dict[str, list[str]] = {
     ],
     "Visualization": [
         "spark-chart",
+        "metric-card",
         "allocation-bar",
         "diff-table",
         "signal-meter",
@@ -355,6 +343,32 @@ TAXONOMY: dict[str, list[str]] = {
     "MotionButtons": [
         "motion-button",
     ],
+    "MotionControls": [
+        "motion-control",
+        "motion-form",
+    ],
+    "MotionTransitions": [
+        "motion-transition",
+        "distortion-wave",
+        "transition",
+        "stagger",
+        "flip-overlay",
+        "fold-page",
+    ],
+    "MotionMorph": [
+        "morph",
+        "icon-morph",
+        "liquid",
+        "fusion",
+        "fusion-surface",
+    ],
+    "MotionText": [
+        "motion-text",
+        "text-morph",
+        "text-transformer",
+        "keyframe-stroke-text",
+        "tuff-logo-stroke",
+    ],
     "MotionCards": [
         "card-spread",
     ],
@@ -362,27 +376,22 @@ TAXONOMY: dict[str, list[str]] = {
         "carousel-3d",
         "flip-book",
     ],
-    "MotionLoaders": [
-        "motion-loader",
-    ],
-    "MotionCharts": [
-        "dither-chart",
-    ],
-    "MotionText": [
-        "motion-text",
+    "MotionInteraction": [
+        "motion",
+        "motion-dock",
+        "pixel-field",
+        "voice-ring",
     ],
     "MotionPhysics": [
         "physics-motion",
     ],
-    "MotionInteraction": [
-        "motion-dock",
-        "motion",
-        "pixel-field",
-        "voice-ring",
+    "MotionLoaders": [
+        "motion-loader",
     ],
-    "MotionTransitions": [
-        "motion-transition",
-        "distortion-wave",
+    "MotionCharts": [
+        "data-mosaic",
+        "dither-chart",
+        "motion-metric",
     ],
 }
 

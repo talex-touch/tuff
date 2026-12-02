@@ -132,11 +132,3 @@ code: |
 | `useCanvasSetup` | Canvas ref、启用 getter | 缓存逻辑尺寸 `{ width, height, dpr }`，更新实际像素尺寸，并返回 `active`、`visible`、`reduced`。DPR 最大为 2，绘制由调用方负责。 |
 
 `accepted=true` 只表示浏览器接受了 Vibration API 请求，不能证明设备实际震动。不支持该 API 的 macOS 桌面浏览器返回 `supported=false`，组件不宣称设备已产生反馈。
-
-## 概述
-
-共用 spring 驱动倾斜、磁吸、各个拖尾圆点、鼠标跟随和滚动进度。逐帧工作静止后停止，失活时取消。页面隐藏、离屏、KeepAlive 停用或卸载时，WAAPI 入场与图标转场取消。观察器、尺寸/指针/滚动监听、循环定时器和震动归属由 Vue 生命周期释放。没有 IntersectionObserver 时，仍提供可读内容。
-
-## 技术实现
-
-来源为 Amicro 的 MIT 入场、悬停、指针和滚动 registry，以及 IconSwap、InViewRender 与辅助 hooks。Copyright (c) 2026 SYED  SUBHAN UDDIN。实现使用 Vue、既有 motion-activity、Liquid spring 和震动工具，不加入 React、Motion 或 Tailwind 运行时。验证由负责集成的 Build 执行，本页不宣称已经完成浏览器验收。

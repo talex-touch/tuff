@@ -87,14 +87,4 @@ code: |
 | `--tx-flex-wrap` | `wrap` | `flex-wrap`。 |
 | `--tx-flex-display` | `inline` | `flex` 或 `inline-flex`。 |
 
-## 概述
-
-- 根节点是 `div`，设置 `min-width: 0`，子元素可在受限容器内收缩。
-- props 写入根节点的 `--tx-flex-*` 变量，样式表读取这些变量。
-- `align`、`justify`、`direction`、`wrap` 传空值时回退到默认值。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/flex/`。
-
 <TuffDocSourceLink />

@@ -152,13 +152,7 @@ code: |
 
 ## 概述
 
-- 触发器为 `role="combobox"`，面板为 `role="listbox"`，选项为带 `aria-selected` 的 `role="option"`；`aria-label` / `aria-labelledby` 落在触发器上，面板沿用同一名称。
-- 选项覆盖触发器展开，选中项锚定在触发器的位置。
-- 打开时 ArrowUp / ArrowDown 切换并立即提交，跳过禁用项。
-- 关闭时面板收回触发器，并在同样的 200ms 内淡出底色、边框、阴影与选中强调色。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/flat-select/`。
+- 触发器为 `role="combobox"`，面板为 `role="listbox"`，选项为带 `aria-selected` 的 `role="option"`；`aria-label` / `aria-labelledby` 同步命名触发器与面板。
+- 面板覆盖触发器展开并将当前选中项对齐触发器位置；展开期间 `ArrowUp` / `ArrowDown` 跳过禁用项并立即提交。
 
 <TuffDocSourceLink />

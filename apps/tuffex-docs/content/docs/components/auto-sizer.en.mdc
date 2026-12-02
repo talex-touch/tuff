@@ -155,15 +155,4 @@ code: |
 | `focus()` | `() => void` | Focuses the outer wrapper when it is focusable. |
 | `outerEl` | `HTMLElement \| null` | The outer wrapper element. |
 
-## Overview
-
-- Forwarded attrs land on the outer wrapper, merged with `outerClass` and the sizing styles; the inner wrapper holds the measured content with `display: flow-root`.
-- It re-measures whenever the content's size changes, including image loads and async rendering.
-- `flip()` and `action()` pause automatic measurement while they run and re-measure after the transition.
-
-## Technologies
-
-- Automatic measurement runs on `ResizeObserver`; explicit changes use a size FLIP.
-- Source: `packages/tuffex/packages/components/src/auto-sizer/`.
-
 <TuffDocSourceLink />

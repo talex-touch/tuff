@@ -13,11 +13,24 @@ verified: false
 
 | Item | Value |
 |------|-------|
-| Source version | **0.9.13** |
-| Release version | **0.9.13** (latest npm release) |
-| Component modules | **200**: Base 99 · Pro 64 · AI 37 |
+| Source version | **0.9.14** |
+| Release version | **0.9.14** (latest npm release) |
+| Component modules | **207**: Base 101 · Pro 69 · AI 37 |
 
 ## Release History
+
+### Version 0.9.14 (2026-12-02)
+
+Add `TxSurfaceIcon`, `TxSurfaceMenu`, and 5 visual/motion components (`TxDeploymentDeck`, `TxGradientAscii`, `TxCrystalizedBall`, `TxMicroSlats`, `TxPaperCrumple`), upgrade `TxBorderBeam` with the v1.6.0 dither engine and mood/palette presets, unify 4-tier surfaces & spring motion across `TxSwitch`/`TxRadioGroup`/`TxSlider`/`TxButton`/`TxSpinner`, fix KeepAlive & late IntersectionObserver recovery, and ship `@talex-touch/tuffex-core`, `tuffex-react`, and `tuffex-wc` `0.3.1` for 207/207 cross-framework parity.
+
+- **New components**: crystalized-ball, deployment-deck, gradient-ascii, micro-slats, paper-crumple, surface-icon, surface-menu
+- **Main updated components**: border-beam, bot-avatar, button, conversation-stream, group-block, pixel-field, radio, segmented-slider, slider, spinner, switch, thinking-orb, tool-call-card, touch-surface, voice-ring
+- **Key features & fixes**:
+  - **SurfaceIcon & SurfaceMenu (`TxSurfaceIcon` / `TxSurfaceMenu`)**: add 7-tier surface icons with `TxTouchSurface` liquid physics and spring-expanding popover menus with concentric sliding highlights.
+  - **BorderBeam v1.6.0 & 5 visual/motion components**: add `look="dither"`, `mood` adaptation, `forest`/`candy`/`ice`/`gold` palettes, and tight-wrapping `size="sm"` width sizing; ship `TxDeploymentDeck`, `TxGradientAscii`, `TxCrystalizedBall`, `TxMicroSlats`, and `TxPaperCrumple`.
+  - **Unified 4-tier surfaces & spring motion (`TxSwitch` / `TxRadioGroup` / `TxSlider` / `TxButton` / `TxSpinner`)**: align curvature across `solid` / `blur` / `glass` / `refraction` surfaces, add spring width-morph loading to `TxButton`, and add `variant="spokes"` to `TxSpinner`.
+  - **Lifecycle resilience (`TxPixelField` / `TxVoiceRing` / `TxBotAvatar` / `TxThinkingOrb` / `TxToolCallCard` / `TxConversationStream`)**: resume loops after KeepAlive reactivation and guard against late `IntersectionObserver` entries after disconnect.
+  - **207/207 multi-framework parity**: release `@talex-touch/tuffex-core@0.3.1`, `@talex-touch/tuffex-react@0.3.1`, and `@talex-touch/tuffex-wc@0.3.1` across all 207 modules.
 
 ### Version 0.9.13 (2026-12-02)
 
@@ -323,7 +336,7 @@ Initial standalone package baseline.
 
 ## Component Since Index
 
-Introduction versions and installation barrels for all 192 component modules. Documentation suites are listed in the [component hub](/en).
+Introduction versions and installation barrels for all 200 component modules. Documentation suites are listed in the [component hub](/en).
 
 | Component | Installation barrel | Since |
 |---|---|---|
@@ -392,10 +405,10 @@ Introduction versions and installation barrels for all 192 component modules. Do
 | [`flex`](/en/flex) | base | 0.3.4 |
 | [`flip-book`](/en/flip-book) | pro | 0.7.0 |
 | [`flip-overlay`](/en/flip-overlay) | pro | 0.3.4 |
-| [`fold-page`](/en/fold-page) | pro | 0.9.5 |
 | [`floating`](/en/floating) | pro | 0.3.4 |
 | [`flow-light`](/en/flow-light) | pro | 0.8.0 |
 | [`flowchart`](/en/flowchart) | ai | 0.6.0 |
+| [`fold-page`](/en/fold-page) | pro | 0.9.5 |
 | [`form`](/en/form) | base | 0.3.4 |
 | [`fusion`](/en/fusion) | pro | 0.3.4 |
 | [`fusion-surface`](/en/fusion-surface) | pro | 0.6.0 |
@@ -443,7 +456,6 @@ Introduction versions and installation barrels for all 192 component modules. Do
 | [`motion-loader`](/en/motion-loader) | pro | 0.7.0 |
 | [`motion-metric`](/en/motion-metric) | pro | 0.7.0 |
 | [`motion-text`](/en/motion-text) | pro | 0.7.0 |
-| [`motion-toggle`](/en/motion-button) | pro | 0.7.0 |
 | [`motion-transition`](/en/motion-transition) | pro | 0.7.0 |
 | [`nav-bar`](/en/nav-bar) | base | 0.3.4 |
 | [`neon-text`](/en/neon-text) | pro | 0.9.10 |

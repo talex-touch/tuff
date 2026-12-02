@@ -7,6 +7,7 @@ const valueDefault = ref<TxRadioValue>('focus')
 const valuePlain = ref<TxRadioValue>('focus')
 const valueBlur = ref<TxRadioValue>('focus')
 const valueGlass = ref<TxRadioValue>('focus')
+const valueRefraction = ref<TxRadioValue>('focus')
 
 const labels = computed(() => {
   if (locale.value === 'zh') {
@@ -15,6 +16,7 @@ const labels = computed(() => {
       plain: '无弹性',
       blur: '模糊指示器',
       glass: '玻璃指示器',
+      refraction: '琉光折射指示器',
       selected: '当前选中',
       options: [
         { value: 'focus', label: '专注' },
@@ -29,6 +31,7 @@ const labels = computed(() => {
     plain: 'No elastic',
     blur: 'Blur indicator',
     glass: 'Glass indicator',
+    refraction: 'Refraction indicator',
     selected: 'Selected',
     options: [
       { value: 'focus', label: 'Focus' },
@@ -85,10 +88,21 @@ const labels = computed(() => {
       </TxRadioGroup>
     </div>
 
+    <div class="tx-demo__col tx-demo__col--10">
+      <div class="tx-demo__label">
+        {{ labels.refraction }}
+      </div>
+      <TxRadioGroup v-model="valueRefraction" indicator-variant="refraction">
+        <TxRadio v-for="option in labels.options" :key="option.value" :value="option.value">
+          {{ option.label }}
+        </TxRadio>
+      </TxRadioGroup>
+    </div>
+
     <TxCard variant="plain" :padding="10" :radius="14">
       <div class="tx-demo__meta">
         {{ labels.selected }}:
-        {{ valueDefault }} / {{ valuePlain }} / {{ valueBlur }} / {{ valueGlass }}
+        {{ valueDefault }} / {{ valuePlain }} / {{ valueBlur }} / {{ valueGlass }} / {{ valueRefraction }}
       </div>
     </TxCard>
   </div>

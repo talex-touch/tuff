@@ -6,7 +6,7 @@
  * them by slug.
  *
  * Usage:
- *   pnpm -C apps/nexus dev                       # localhost:3200
+ *   pnpm -C apps/tuffex-docs dev                 # 127.0.0.1:3210
  *   chrome --headless=new --remote-debugging-port=9224 --user-data-dir=/tmp/...
  *   node apps/nexus/scripts/component-docs-spot-check.mjs alert tabs popover
  *
@@ -35,7 +35,7 @@ import {
   waitFor,
 } from './audit-cdp-client.mjs'
 
-const BASE_URL = process.env.TUFFEX_SPOT_URL || 'http://localhost:3200'
+const BASE_URL = process.env.TUFFEX_SPOT_URL || 'http://127.0.0.1:3210'
 
 const ALL_VIEWPORTS = {
   mobile: { name: 'mobile', width: 375, height: 812 },
@@ -85,9 +85,9 @@ async function main() {
         ],
       })
 
-      // Unprefixed /docs 308s to the locale route; navigating to the redirect
-      // target directly keeps the capture off the intermediate page.
-      await client.send('Page.navigate', { url: `${BASE_URL}/${LOCALE}/docs/dev/components/${slug}` })
+      // TuffEx docs serve each page at /tuffex/<locale>/<slug>; the locale
+      // segment picks the language the capture reads.
+      await client.send('Page.navigate', { url: `${BASE_URL}/tuffex/${LOCALE}/${slug}` })
       await waitFor(
         client,
         `document.readyState === 'complete' && !!document.querySelector('#__nuxt')`,

@@ -86,18 +86,4 @@ code: |
 ---
 :::
 
-## Overview
-
-- Every mounted orb shares one clock (`performance.now`), so orbs on screen stay in phase.
-- Drawing stops offscreen (`IntersectionObserver`) and while the tab is hidden.
-- Under reduced motion, a single representative frame is drawn; it still follows theme changes.
-- The canvas scales by `devicePixelRatio`, capped at 2.
-- The gradient takes each dot's hue from its horizontal position, so color flows as the orb turns; on dark substrates the dots keep their original lightness and the nearest stay close to white.
-- Without a canvas (jsdom, for instance), the element stays and painting is skipped without throwing.
-
-## Technologies
-
-- Vendored from [thinking-orbs](https://github.com/Jakubantalik/thinking-orbs) v0.2.0 (MIT © Jakub Antalik); the source headers keep the attribution.
-- Source: `packages/tuffex/packages/components/src/thinking-orb/`.
-
 <TuffDocSourceLink />

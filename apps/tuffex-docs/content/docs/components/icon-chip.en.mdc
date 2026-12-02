@@ -58,17 +58,4 @@ code: |
 |------|------|
 | `default` | Chip contents, usually an inline SVG or short text; overrides `label`. |
 
-## Overview
-
-- Radius defaults to `round(size / 4)` (14→4, 18→5, 32→8) and font size to `max(7, round(size * 0.4))` (14→7, 32→13); passing either overrides it.
-- Width equals `size` until `label` passes three characters; then it follows the text, at least `size` wide with `size × 0.2` padding per side, while height, radius, and font size stay put. Slot content is not measured.
-- The chip is `aria-hidden="true"` by default because it nearly always repeats adjacent text (a `PDF` badge beside `report.pdf`); pass `ariaLabel` only when it is the sole carrier of the information.
-- The `soft` hairline ring is a `box-shadow`, not a `border`, so it takes no layout space and the chip stays `size` tall (a long label only widens it).
-- `neutral` looks the same under both variants (`inset` fill plus hairline ring).
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/icon-chip/`.
-- Adapted from [Beautiful UI](https://www.beautifului.dev), © 2026 Shane Levine, MIT; `variant="soft"` is an addition.
-
 <TuffDocSourceLink />

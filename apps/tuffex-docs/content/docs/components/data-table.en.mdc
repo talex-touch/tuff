@@ -396,21 +396,9 @@ code: |
 
 ## Overview
 
-- Passing `sort` or `expandedKeys` (even `null` or `[]`) makes it controlled: the table only emits updates and renders what the parent sends back.
-- `filter` also makes filtering controlled. Tags accept one value or multiple values, numbers accept `{ min, max }`, and dates accept `today`, `3d`, `7d`, `30d`, or timestamp `{ start, end }` values. Text columns match a case-insensitive substring.
-- When a tag filter gathers its options from the rows, client filtering counts the rows behind each one; at 8 options the panel gains a search field.
-- Sortable headers carry `scope="col"` and `aria-sort`; click, Enter, and Space step through `sortCycle`.
-- The select-all box is named by `selectAllLabel`, and each row box by `selectRowLabelFormatter`, else `selectRowLabel`. On a partial selection the select-all box is `indeterminate` (`aria-checked="mixed"`); clicks in the selection and toggle cells never fire `rowClick`.
-- `loading` sets `aria-busy` on the `<table>`, and the empty state stays hidden while loading. `overlay` covers only the visible part of the table, and a table with no rows keeps the height of its empty state.
-- Placeholder rows are `aria-hidden` and as tall as a one-line row. Under reduced motion the refresh bar holds still and the shimmer becomes a still wash.
-- `stickyHeader`, `stickyFooter`, or `maxHeight` switches to `border-collapse: separate`. The last row has no bottom rule; the rule above a `tfoot` stays.
-
-## Technologies
-
-- The skeleton variant renders `TxSkeleton`. The on-demand style plugin loads its sheet; when importing styles by hand, add `@talex-touch/tuffex/skeleton/style.css`.
-- Semantic defaults, filtering, and sorting share the internal `useDataTableData` module; the internal `useDataTableLayout` measures column widths, fixed-column offsets, the veil's height, and the shimmer bands.
-- Tag and date filters use `TxDropdownMenu` / `TxDropdownItem`, number and text filters use `TxPopover`; the teleported panels keep component-owned BEM styling.
-- Source: `packages/tuffex/packages/components/src/data-table/`.
+- Passing `sort`, `expandedKeys`, or `filter` (even `null`/`[]`) makes that concern controlled; sortable headers use `scope="col"` / `aria-sort` and cycle via click, Enter, or Space.
+- Partial row selection sets `indeterminate` (`aria-checked="mixed"`) on select-all; clicks in selection or expand cells never emit `rowClick`.
+- `loading` sets `aria-busy` on `<table>`, hides the empty state, and renders `aria-hidden` placeholder rows.
 
 <TuffDocSourceLink />
 

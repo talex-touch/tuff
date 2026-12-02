@@ -396,21 +396,9 @@ code: |
 
 ## 概述
 
-- `sort`、`expandedKeys` 一经传入（含 `null`、`[]`）即受控：组件只派发更新事件，渲染父级回传的值。
-- `filter` 一经传入也为受控。标签可传单值或多值数组，数值使用 `{ min, max }`，日期使用 `today`、`3d`、`7d`、`30d` 或时间戳 `{ start, end }`；文本列按不区分大小写的包含关系匹配。
-- 标签筛选的选项来自数据时，本地筛选会给每项标出行数；选项达到 8 个时面板顶部出现搜索框。
-- 可排序表头带 `scope="col"` 与 `aria-sort`，点击、Enter、Space 按 `sortCycle` 循环。
-- 全选框以 `selectAllLabel` 命名，行选择框以 `selectRowLabelFormatter` 命名，未传时用 `selectRowLabel`。部分选中时全选框为 `indeterminate`（`aria-checked="mixed"`）；选择与展开单元格的点击不触发 `rowClick`。
-- `loading` 在 `<table>` 上设置 `aria-busy`，加载期间不显示空状态；`overlay` 只盖住表格的可见区域，没有行时表格保持空状态的高度。
-- 占位行 `aria-hidden`，与单行文本行等高；减少动态效果时，刷新进度条静止，光带改为静止的浅色底。
-- 开启 `stickyHeader`、`stickyFooter` 或 `maxHeight` 时改用 `border-collapse: separate`；末行不画下边框，`tfoot` 上方的分隔线保留。
-
-## 技术实现
-
-- 骨架变体渲染 `TxSkeleton`：按需样式插件会一并加载；手动引入样式时另引 `@talex-touch/tuffex/skeleton/style.css`。
-- 语义默认值、筛选和排序共用内部 `useDataTableData`；列宽、固定列偏移、遮罩高度与光带位置由内部 `useDataTableLayout` 测量。
-- 标签与日期筛选使用 `TxDropdownMenu` / `TxDropdownItem`，数值与文本筛选使用 `TxPopover`；面板 Teleport 后仍由组件的 BEM 样式控制。
-- 源码：`packages/tuffex/packages/components/src/data-table/`。
+- 传入 `sort`、`expandedKeys` 或 `filter`（含 `null` / `[]`）即受控；可排序表头带 `scope="col"` 与 `aria-sort`，支持点击、Enter 与 Space 循序切换。
+- 部分选中时全选框进入 `indeterminate`（`aria-checked="mixed"`）；选择列与展开列的点击不触发 `rowClick`。
+- `loading` 在 `<table>` 上设置 `aria-busy`、隐藏空态，并渲染 `aria-hidden` 占位行。
 
 <TuffDocSourceLink />
 

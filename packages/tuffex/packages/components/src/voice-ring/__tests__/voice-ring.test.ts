@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, KeepAlive, nextTick, ref, shallowRef } from 'vue'
 import {
   TxVoiceRing,
   VOICE_RING_DEFAULT_LABELS,
@@ -7,6 +8,42 @@ import {
   VoiceFollower,
   resolveVoiceRingPreset,
 } from '../index'
+
+const audio = vi.hoisted(() => ({
+  /** Every lease the component took, in order; its `release()` marks it released. */
+  leases: [] as Array<{ stream: MediaStream, released: boolean }>,
+  /** A low sample-rate analyser that reads constant samples. */
+  analyser: () => ({
+    fftSize: 1024,
+    frequencyBinCount: 512,
+    context: { sampleRate: 8000 },
+    getFloatTimeDomainData: (arr: Float32Array) => arr.fill(0.1),
+    getByteFrequencyData: (arr: Uint8Array) => arr.fill(64),
+  }) as unknown as AnalyserNode,
+}))
+
+// jsdom has no Web Audio, so each lease is recorded instead of wired to a context.
+vi.mock('../src/audio', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/audio')>()
+  return {
+    ...actual,
+    acquireAnalyser: (stream: MediaStream) => {
+      const lease = { stream, released: false }
+      audio.leases.push(lease)
+      return {
+        analyser: audio.analyser(),
+        release: () => {
+          lease.released = true
+        },
+      }
+    },
+  }
+})
+
+/** Streams whose analyser lease is still open. */
+function heldStreams(): MediaStream[] {
+  return audio.leases.filter(lease => !lease.released).map(lease => lease.stream)
+}
 
 const originalGetContext = HTMLCanvasElement.prototype.getContext
 
@@ -70,15 +107,7 @@ describe('TxVoiceRing engine', () => {
     expect((huge.opts.ghostN as number)).toBeLessThan(1000)
 
     const follower = new VoiceFollower()
-    const fakeAnalyser = {
-      fftSize: 1024,
-      frequencyBinCount: 512,
-      context: { sampleRate: 8000 },
-      getFloatTimeDomainData: (arr: Float32Array) => arr.fill(0.1),
-      getByteFrequencyData: (arr: Uint8Array) => arr.fill(64),
-    } as unknown as AnalyserNode
-
-    follower.readAnalyser(fakeAnalyser, 0.85, 1 / 60)
+    follower.readAnalyser(audio.analyser(), 0.85, 1 / 60)
     const stepped = follower.step(1 / 60, {
       sensitivity: 0.85,
       threshold: 0.04,
@@ -142,5 +171,44 @@ describe('TxVoiceRing component', () => {
     const widthPx = Number.parseFloat((canvas.element as HTMLCanvasElement).style.width)
     expect(widthPx).toBeGreaterThan(160)
     wrapper.unmount()
+  })
+})
+
+describe('TxVoiceRing under KeepAlive', () => {
+  beforeEach(() => {
+    audio.leases.length = 0
+  })
+
+  it('releases the analyser while cached and takes the current stream again on activation', async () => {
+    const first = { id: 'first' } as unknown as MediaStream
+    const second = { id: 'second' } as unknown as MediaStream
+    const shown = ref(true)
+    // A shallow ref hands the component the stream object itself, not a reactive proxy.
+    const stream = shallowRef(first)
+    const wrapper = mount(defineComponent({
+      setup: () => () => h(KeepAlive, null, {
+        default: () => shown.value ? h(TxVoiceRing, { stream: stream.value, paused: true }) : null,
+      }),
+    }))
+    expect(heldStreams()).toEqual([first])
+
+    shown.value = false
+    await nextTick()
+    expect(heldStreams(), 'deactivating releases the lease').toEqual([])
+
+    shown.value = true
+    await nextTick()
+    expect(heldStreams(), 'activating takes the same stream again').toEqual([first])
+
+    shown.value = false
+    await nextTick()
+    // A cached child receives new props with the patch that activates it.
+    stream.value = second
+    shown.value = true
+    await nextTick()
+    expect(heldStreams(), 'activating takes the stream it was given while cached').toEqual([second])
+
+    wrapper.unmount()
+    expect(heldStreams(), 'unmounting releases the lease').toEqual([])
   })
 })

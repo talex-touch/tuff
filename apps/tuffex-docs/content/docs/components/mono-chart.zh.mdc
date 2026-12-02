@@ -9,12 +9,6 @@ syncStatus: reviewed
 verified: false
 ---
 
-## 概述
-
-`TxMonoChart` 使用原生 SVG、现有图表比例尺、d3 曲线、Sankey 布局与 `--tx-chart-*` 主题。没有 React、Recharts 或 ECharts 运行时。所有数值由 `data` 提供；缺少输入时呈现空状态，不生成虚构业务数据。活动矩阵保留绿色、蓝色、紫色强调色，其余图形跟随宿主单色墨色。
-
-悬停图形即可读取真实数值。按住拖动会连续扫过图形：读数吸附到指针下或最近的数据、不做缓动，拖出绘图区时停在边缘数据上；拖动结束不触发 `select`。触屏横向拖动读数，纵向滑动仍滚动页面。聚焦 SVG 后，用方向键、Home、End 检查数据，Enter 或空格触发 `select`，Escape 清除读数或取消拖动。环图与径向图例也支持键盘。仓库展开使用原生按钮、`aria-expanded` 和收起时的 inert 列表。中心值优先显示当前悬停片段，否则显示调用方指标或数据计算值。
-
 ## 用法
 
 ### 目录变体与数据契约
@@ -196,11 +190,5 @@ code: |
 | `--tx-chart-grid-line`、`--tx-chart-text-primary` | 现有图表网格与坐标轴 token。 |
 | `--tx-chart-semantic-success`、`--tx-chart-categorical-1`、`--tx-chart-categorical-4` | 绿色/蓝色/紫色活动配色与基准标记。 |
 | `--tx-bg-color`、`--tx-fill-color*`、`--tx-border-color*`、`--tx-text-color*` | 宿主表面、轮廓与界面文案。 |
-
-## 技术实现
-
-- 组件源码：`packages/tuffex/packages/components/src/charts/src/mono-chart/src/`。
-- 几何由 `data` 纯计算，复用比例尺、曲线、Sankey 与提示定位；拖动时指针被 SVG 捕获，读数由坐标反查（`elementFromPoint`），阈值、捕获与 Escape 由共用的 `utils/press-scrub.ts` 处理。
-- 移植自 Amicro `src/components/mono-charts`；`github-activity` 是额外变体，不是活动配色别名。
 
 <TuffDocSourceLink path="packages/tuffex/packages/components/src/charts/src/mono-chart/index.ts" />

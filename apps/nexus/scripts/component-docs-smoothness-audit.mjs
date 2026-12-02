@@ -7,9 +7,12 @@
 // just a jank probe — it is what activates every demo on the page. Counting
 // placeholders before scrolling would report a healthy page as broken.
 //
+// The pages are the standalone TuffEx docs (apps/tuffex-docs), served under
+// /tuffex/<locale>/<slug>; start them with `pnpm -C apps/tuffex-docs dev`.
+//
 // Usage:
 //   TUFFEX_CDP_URL=http://127.0.0.1:9226 \
-//   NEXUS_SMOOTHNESS_URL=http://127.0.0.1:3200 \
+//   NEXUS_SMOOTHNESS_URL=http://127.0.0.1:3210 \
 //   node scripts/component-docs-smoothness-audit.mjs [slug ...]
 //
 // Frame numbers come from a dev server and an unminified bundle: treat them as
@@ -53,8 +56,8 @@ async function pollUntil(client, expression, timeoutMs) {
   return false
 }
 
-// localhost, not 127.0.0.1 — the dev server binds the former only.
-const nexusBaseUrl = (process.env.NEXUS_SMOOTHNESS_URL || 'http://localhost:3200').replace(/\/$/, '')
+// 127.0.0.1, not localhost — the docs dev server binds the former only.
+const docsBaseUrl = (process.env.NEXUS_SMOOTHNESS_URL || 'http://127.0.0.1:3210').replace(/\/$/, '')
 const locale = process.env.NEXUS_SMOOTHNESS_LOCALE || 'zh'
 const auditDate = process.env.NEXUS_SMOOTHNESS_DATE
   || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
@@ -64,7 +67,7 @@ const reportDir = path.resolve(
 )
 const screenshotDir = path.join(reportDir, 'screenshots')
 
-const componentsDir = path.join(repoRoot, 'apps/nexus/content/docs/dev/components')
+const componentsDir = path.join(repoRoot, 'apps/tuffex-docs/content/docs/components')
 
 async function listSlugs() {
   const entries = await readdir(componentsDir)
@@ -143,7 +146,8 @@ const PROBE_COLLECT = `(() => {
 })()`
 
 async function auditPage(client, events, slug) {
-  const url = `${nexusBaseUrl}/${locale}/docs/dev/components/${slug}`
+  const pathname = `/tuffex/${locale}/${slug}`
+  const url = `${docsBaseUrl}${pathname}`
   events.consoleMessages.length = 0
   events.pageErrors.length = 0
   events.badResponses.length = 0
@@ -153,7 +157,6 @@ async function auditPage(client, events, slug) {
 
   // The old document also answers readyState "complete", so the wait must pin
   // the new pathname first or every probe runs against the previous page.
-  const pathname = `/${locale}/docs/dev/components/${slug}`
   const loaded = await pollUntil(client, `location.pathname === ${JSON.stringify(pathname)} && document.readyState === "complete"`, 60000)
   // Demos appear on hydration; cold dev routes compile on first hit.
   await pollUntil(client, 'document.querySelectorAll("section.tuff-demo").length > 0', 30000)
@@ -247,7 +250,7 @@ async function main() {
 
   const summary = {
     auditDate,
-    baseUrl: nexusBaseUrl,
+    baseUrl: docsBaseUrl,
     pages: results.length,
     withProblems: results.filter(result => result.problems?.length || result.fatal).length,
     results,

@@ -314,21 +314,6 @@ code: |
 - `FUSION_SURFACE_BREAK_PINCH`：`0.985`，组件锁存分裂时的收窄程度。
 - `springSteps(position, velocity, target, config, dt)`：组件的弹簧积分器；`dt` 以秒计，返回 `[position, velocity]`。
 
-## 概述
-
-- 剪影是根节点内 `z-index: -1` 的 SVG，`pointer-events: none` 且 `aria-hidden`，位于插槽内容之下。
-- 加入 `buds` 的凸起原地长出；移除的凸起先收回，期间内容保持挂载并为 `inert`。
-- `open`、`center`、`width`、`height`、`detach`、`drift` 各是带速度的弹簧，换目标时转向而不重来。
-- 分裂会锁存：调小 `detach` 不会重新连上；关闭分裂的凸起时，水滴连同内容绕自身中心缩小。
-- `shadow` 跳过 `inset` 和带扩展半径的层；`var()` 层原样透传，只能含一层（如 `--tx-elevation-*`）。
-- 减少动态效果时（实时跟随），弹簧一帧到位，越过断裂点仍触发 `break`。
-
-## 技术实现
-
-- 每个表面一个 `requestAnimationFrame` 循环：逐帧积分共享弹簧（`liquid/src/spring.ts`），重算一条锐利的 SVG 路径，并直接写入凸起内容层的样式；静止后休眠。
-- 相连凸起参照 [uiarc.dev](https://uiarc.dev/) 的 Dock，只借鉴观察到的手法，未使用其代码。颈部是本库自己的液桥模型：拉开后的凸起是一个带底边和圆角的水滴，两侧各用一段只向内弯的凹弧连到主体上。
-- 源码：`packages/tuffex/packages/components/src/fusion-surface/`。
-
 <TuffDocSourceLink />
 
 ## 使用场景

@@ -63,16 +63,4 @@ code: |
 |------|------|
 | `default` | Replaces the link text. |
 
-## Overview
-
-- Renders a native `<a href>`, so copy-link, hover preview, and the context menu work, and Enter fires `open` too.
-- Never navigates on its own: in the Electron renderer, a self-navigating link would take the app window with it. Same contract as `TxSources`.
-- The outbound arrow is `aria-hidden`; put the destination in `ariaLabel`.
-- Long text truncates with an ellipsis instead of widening the cell.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/cell-link/`.
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT); upstream navigates directly, this port emits `open` instead.
-
 <TuffDocSourceLink />

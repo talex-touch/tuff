@@ -115,17 +115,4 @@ code: |
 | `ContextChunkSource` | `{ name, badge?, tone?, href? }`；`tone` 复用 `IconChipTone`。 |
 | `ContextChunkOpenPayload` | `{ chunk, source }`。 |
 
-## 概述
-
-- 来源带 `href` 时渲染为 `<a>` 并保留 `href`，点击时 `preventDefault()` 再派发 `open`，与 `TxSources` 一致；没有 `href` 时是静态 `<span>`，没有悬停反馈。
-- 挂载后才追加的片段不参与错峰，不会按索引空等。
-- 减弱动效时延迟清零，来源胶囊立即可见。
-- 入场只在元素创建时播放；重放需要重新挂载（换 `key`）。
-
-## 技术实现
-
-- 子件只以 `TxContextChunk` 导出，没有无前缀别名：`ContextChunk` 是数据类型的名字。
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）。
-- 源码：`packages/tuffex/packages/components/src/context-cards/`。
-
 <TuffDocSourceLink />

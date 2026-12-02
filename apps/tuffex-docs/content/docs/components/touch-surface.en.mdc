@@ -71,14 +71,11 @@ const { pressed } = useLiquidTouch(card, { lean: 0.15, pressGrow: 0.08 })
 
 ### Best Practices
 
-- Use it on surfaces meant to be touched, such as cards, buttons, chips, and tiles; leave still panels alone.
-- The surface moves a few pixels and grows a few percent, so leave room around it. A parent with `overflow: hidden` crops it.
-- Keep `maxLean` and `maxStretch` small on surfaces that hold text: the content deforms with the surface.
-- Text selection is disabled on the surface by default so pressing or sweeping does not accidentally highlight labels; pass `selectable` when the content needs to be copied.
-- A finger that starts to scroll the page lets go of the surface. For a surface the finger should slide on, such as a handle or a pad, set `touch-action: none` (or `pan-x` / `pan-y`) on it.
-- A touch screen has no hover, so a finger only presses: the surface lifts when the finger goes down and settles when it lifts or the page starts to scroll.
-- It writes the `translate` and `scale` properties while it is engaged, so a `transform` of your own is left alone, but your own `translate` or `scale` is overridden until the surface is at rest.
-- Pass `disabled` for a surface that cannot be pressed right now instead of unmounting the effect.
+- Use it on surfaces meant to be touched (cards, buttons, chips, tiles); leave still panels alone and pass `disabled` rather than unmounting when temporarily inactive.
+- Leave breathing room around the surface—an ancestor with `overflow: hidden` clips lift and grow.
+- Keep `maxLean` and `maxStretch` small on text-bearing surfaces so content does not over-deform.
+- Text selection is disabled by default so pressing or sweeping does not highlight labels; pass `selectable` when copyable text is needed.
+- For draggable handles or pads that fingers should slide on without scrolling the page, set `touch-action: none` (or `pan-x` / `pan-y`).
 
 ## API Reference
 
@@ -106,10 +103,13 @@ Every other attribute, and the default slot, go to the surface.
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `disabled` | `MaybeRefOrGetter<boolean>` | `false` | Turns the effect off. |
+| `trigger` | `MaybeRefOrGetter<TouchTarget>` | `target` | Element receiving pointer events when separate from the deformed surface. |
+| `externalLift` | `MaybeRefOrGetter<number>` | `0` | External lift floor (`0–1`) blended with hover/press lift (e.g. programmatic flight). |
 | `lean` | `MaybeRefOrGetter<number>` | `0.1` | Lean toward the pointer, as a share of half its size. |
 | `maxLean` | `MaybeRefOrGetter<number>` | `12` | The most it leans, px. |
 | `hoverLift` | `MaybeRefOrGetter<number>` | `0.3` | Lift under a hovering mouse or pen. |
 | `pressGrow` | `MaybeRefOrGetter<number>` | `0.06` | How much larger a full lift makes it. |
+| `pressGrowY` | `MaybeRefOrGetter<number>` | `pressGrow` | Optional independent vertical growth share at full lift (for asymmetric overhang swell). |
 | `stretch` | `MaybeRefOrGetter<number>` | `0.0001` | Stretch per px/s of pointer speed, as a share of the size. |
 | `maxStretch` | `MaybeRefOrGetter<number>` | `0.2` | The most it stretches along one axis. |
 | `swell` | `MaybeRefOrGetter<number>` | `0.016` | Width swell per unit of lift speed. |
@@ -126,20 +126,8 @@ The first argument is the element or component instance, as a ref or a getter. T
 
 ## Overview
 
-- Three things happen at once, all on one spring: the surface lifts (hover to `hoverLift`, a press to 1), leans toward the pointer (the pointer's place from the middle, in half-sizes, times `lean`, capped by `maxLean`), and stretches along the way the pointer moves, thinner across it, so its volume holds.
-- Only the shape changes, as `translate` and `scale`: the surface keeps the size layout gave it, and a glass surface keeps its refraction map. At rest nothing is written at all.
-- A glass lens reads the lift through `--tx-glass-lift`, which the effect sets, so its shadows rise and fall with it.
-- A mouse presses with the primary button only, and a control-click is ignored. A press is followed from `window`, so it carries on when the pointer leaves the surface, and a mouse that moves with no button down ends it, in case the release was lost.
-- A finger lifts the surface at once, leans it toward the touch, and lets go when the finger does. If the browser takes the gesture for a scroll, it sends `pointercancel` and the surface lets go too.
-- Under reduced motion the lift applies without easing and nothing leans or stretches.
-- The frame loop sleeps as soon as everything is at rest.
-- The surface keeps its own support limits: a glass surface refracts only in Chromium engines (Chrome, Edge, Electron) and is frosted glass elsewhere, and the touch effect is the same either way.
-
-## Technologies
-
-- The spring is `stepSpring` from `@talex-touch/tuffex/utils`, stepped from one `requestAnimationFrame` loop; the pointer's speed is a low-pass of its movement, so a mouse's jitter does not read as a swipe.
-- The effect uses the `translate` and `scale` properties, not `transform`, so a surface with its own `transform` animation keeps it.
-- The spring and the swell are those of `useLiquidDrag`, so a dragged lens and a touched surface feel like one liquid.
-- Source: `packages/tuffex/packages/components/src/touch-surface/`.
+- Responds only to primary mouse clicks (ignoring Ctrl+click) and tracks active presses on `window`; on touch, browser scroll gestures trigger `pointercancel` and immediately release the surface.
+- Animates solely via `translate` and `scale` (sleeping when at rest), leaving layout size and any custom `transform` untouched.
+- Under reduced motion, lift applies instantly without easing, lean, or stretch.
 
 <TuffDocSourceLink />

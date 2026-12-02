@@ -3,7 +3,7 @@ title: "DeploymentDeck"
 description: "Perspective-stacked pipeline stage cards with an animated LED dot-matrix display and inspectable logs."
 category: MotionCards
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [deployment, deck, cards, pipeline, matrix, motion]
 syncStatus: reviewed
 verified: true
@@ -69,16 +69,5 @@ code: |
 | `footer` | `{ stage, index }` | Custom log footer inside the front card. |
 | `actions` | `{ activeStage, activeIndex }` | Optional action bar rendered below the deck. |
 
-## Overview
-
-- Stacked card headers render as semantic `<button type="button">` controls with keyboard focus rings.
-- Stage transitions announce updates through a polite `role="status"` live region.
-- The Canvas 2D LED matrix pauses automatically when offscreen, hidden, blurred, deactivated under `<KeepAlive>`, low-battery, or under `prefers-reduced-motion: reduce`.
-
-## Technologies
-
-- Perspective depth transforms scale and step stacked cards along the Y axis using CSS custom properties.
-- `matrix.ts` renders deterministic high-DPI LED dot telemetry at ~30fps with zero external dependencies.
-- Source: `packages/tuffex/packages/components/src/deployment-deck/`.
 
 <TuffDocSourceLink />

@@ -176,20 +176,9 @@ code: |
 
 ## Overview
 
-- Words go out every `wordMs`; a burst speeds the release so each word shows within `maxLagMs` of arriving. Once the source stops, the rest drains within `drainMs`.
-- States: `idle` → `streaming` → `paused` (no new word for `pauseMs`) → `draining` (source finished, backlog still going out) → `done`; the caret retracts on `done`.
-- Only new text enters: content present at mount shows at once, and a rewrite re-releases from the first changed word.
-- Text splits by word with `Intl.Segmenter`, punctuation staying with its word; without it, Latin splits on spaces and CJK by character.
-- `href` renders only for `http(s)`, `mailto`, `tel`, relative, query, and hash URLs; `//host` stays text. Links carry `rel="noopener noreferrer"`.
-- Under reduced motion, nothing enters or is paced and the caret rests; server rendering outputs plain text; the root carries `aria-busy="true"` while live.
-- Line breaking: where the text is itself a block container (a block `tag`, or the two copies a `reserve` playback lays out), finished text wraps with `text-wrap-style: pretty`, so its last line does not end on a word or two; while it streams it wraps as usual, so each released word does not re-run the line breaking. Inline in a host's paragraph, the host's paragraph decides.
-- The caret and the `reserve` copy are hidden from assistive technology (the copy is also `inert`); the text is not a live region, so wrap the conversation in `role="log"` to announce replies.
-
-## Technologies
-
-- The pacer `use-stream-pacer.ts` and the `stream-reveal-*` mixins in `style/mixins.scss` are shared by the stream family.
-- Motion follows the streaming text of kobra.systems (`hue`) and Beautiful UI (`blur`); the default `aurora` combines both. The caret is drawn from the Tuff logo.
-- Source: `packages/tuffex/packages/components/src/stream-text/`.
+- Lifecycle runs `idle` → `streaming` → `paused` → `draining` → `done`, releasing only newly appended or rewritten tail words (split via `Intl.Segmenter`) while setting `aria-busy="true"` during live output.
+- Links render only for safe schemes (`http(s)`, `mailto`, `tel`, relative, query, hash — never protocol-relative `//host`) with `rel="noopener noreferrer"`.
+- Under reduced motion, pacing and reveal animations stop immediately; the text is not a live region—wrap conversations in `role="log"` to announce replies.
 
 <TuffDocSourceLink />
 

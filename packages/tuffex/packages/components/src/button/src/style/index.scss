@@ -6,8 +6,15 @@
    * carry the host's `transition-cubic` class, which core-app and Nexus both define as
    * `transition: 0.25s` and so eased every hover over 250ms.
    */
-  &:hover {
+  &:hover:not(.disabled) {
     background-color: var(--tx-button-bg-color-hover);
+  }
+  &:active:not(:disabled, .disabled, .loading) {
+    scale: 0.97;
+  }
+  &:focus-visible {
+    outline: 2px solid var(--tx-focus-ring-color, var(--tx-color-primary, #409eff));
+    outline-offset: 2px;
   }
   .tx-spinner {
     color: currentColor;
@@ -205,7 +212,6 @@
     --tx-button-gap: 0.5rem;
     gap: var(--tx-button-gap);
     white-space: nowrap;
-    transition: width var(--tx-transition-duration-fast) var(--tx-transition-function);
   }
 
   // A block button takes its row's width, so a label longer than the row has
@@ -233,33 +239,45 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 0;
-    overflow: hidden;
-    margin-right: calc(-1 * var(--tx-button-gap));
-    transition: width 0.18s cubic-bezier(0.2, 0, 0, 1), margin-right 0.18s cubic-bezier(0.2, 0, 0, 1);
-    will-change: width, margin-right;
+    flex-shrink: 0;
+    width: calc(var(--tx-button-spinner-size, 16px) * var(--tx-button-spinner-p, 1));
+    height: var(--tx-button-spinner-size, 16px);
+    margin-right: calc(-1 * var(--tx-button-gap, 0.5rem) * (1 - var(--tx-button-spinner-p, 1)));
+    overflow: visible;
 
-    &.is-visible {
-      width: var(--tx-button-spinner-size, 16px);
-      margin-right: 0;
+    .tx-button__spinner {
+      flex-shrink: 0;
+      opacity: clamp(0, var(--tx-button-spinner-p, 1), 1);
+      scale: calc(0.72 + 0.28 * var(--tx-button-spinner-p, 1));
+      filter: blur(calc(clamp(0, 1 - var(--tx-button-spinner-p, 1), 1) * 3px));
+      transition: none;
     }
   }
 
-  .tx-button__spinner {
+  .tx-button__lead {
     position: relative;
-    opacity: 1;
-    filter: blur(0);
-    scale: 1;
-    transition: opacity 0.18s cubic-bezier(0.2, 0, 0, 1), filter 0.18s cubic-bezier(0.2, 0, 0, 1), scale 0.18s cubic-bezier(0.2, 0, 0, 1);
-    will-change: opacity, filter, scale;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    min-width: var(--tx-button-spinner-size, 16px);
+    min-height: var(--tx-button-spinner-size, 16px);
   }
 
-  .tx-button__spinner.is-overlay {
+  .tx-button__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .tx-button__spinner.is-overlay,
+  .tx-button__spinner.is-lead {
     position: absolute;
     left: 50%;
     top: 50%;
-    left: 50%;
     translate: -50% -50%;
+    z-index: 1;
   }
 
   .tx-button__loading-layer {
@@ -393,37 +411,17 @@
       z-index: 1;
     }
   }
-  &:not(.loading) {
-    .tx-button__spinner {
-      opacity: 0;
-      filter: blur(4px);
-      scale: 0.86;
-      pointer-events: none;
-    }
+  .tx-button__lead.is-loading .tx-button__icon,
+  .tx-button__icon.is-hidden,
+  &.loading .tx-button__spinner.is-overlay ~ :not(.tx-button__spinner) {
+    opacity: 0;
+    filter: blur(3px);
+    scale: 0.72;
+    pointer-events: none;
   }
 
-  &.loading {
-    // `__label` is slot text, which this never reached as a bare text node; a
-    // block button's label stays as bright as an inline button's.
-    .tx-button__inner > :not(.tx-button__spinner, .tx-button__label) {
-      opacity: 0.92;
-    }
-
-    .tx-button__spinner.is-overlay {
-      z-index: 1;
-    }
-
-    .tx-button__spinner.is-overlay ~ .tx-button__icon,
-    .tx-button__spinner.is-overlay ~ :not(.tx-button__spinner) {
-      opacity: 0;
-      filter: blur(2px);
-    }
-  }
-
-  &.auto-width {
-    .tx-button__inner {
-      overflow: hidden;
-    }
+  &.is-width-morphing {
+    overflow: hidden;
   }
 
   &.tx-size-sm {
@@ -637,6 +635,13 @@
   .tx-button.is-haptic-shake {
     animation: none;
   }
+
+  .tx-button .tx-button__lead.is-loading .tx-button__icon,
+  .tx-button .tx-button__icon.is-hidden,
+  .tx-button.loading .tx-button__spinner.is-overlay ~ :not(.tx-button__spinner) {
+    filter: none;
+    scale: 1;
+  }
 }
 
 @keyframes tx-button-status-draw {
@@ -660,6 +665,38 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .tx-button {
+    transition: scale 240ms cubic-bezier(0.22, 1.32, 0.36, 1);
+
+    &:active:not(:disabled, .disabled, .loading) {
+      transition-duration: 90ms;
+      transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+    }
+  }
+
+  .tx-button .tx-button__icon,
+  .tx-button .tx-button__inner > :not(.tx-button__spinner, .tx-button__spinner-slot, .tx-button__lead) {
+    transition:
+      opacity 220ms var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)),
+      filter 220ms var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)),
+      scale 220ms var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
+  }
+
+  .tx-button-glyph-enter-active,
+  .tx-button-glyph-leave-active {
+    transition:
+      opacity 220ms var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)),
+      filter 220ms var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)),
+      scale 220ms var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
+  }
+
+  .tx-button-glyph-enter-from,
+  .tx-button-glyph-leave-to {
+    opacity: 0;
+    filter: blur(3px);
+    scale: 0.72;
+  }
+
   .tx-button .tx-button__progress-fill {
     transition:
       transform 260ms var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)),
@@ -669,6 +706,7 @@
 
   .tx-button.is-morphing {
     transition:
+      scale 240ms cubic-bezier(0.22, 1.32, 0.36, 1),
       color 240ms var(--tx-ease-out-strong),
       border-color 240ms var(--tx-ease-out-strong),
       background-color 240ms var(--tx-ease-out-strong);

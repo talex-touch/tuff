@@ -197,14 +197,8 @@ rows:
 
 ## 概述
 
-- 面板头部的全选框只作用于当前可见且未禁用的行；部分选中时报告 `aria-checked="mixed"`。
-- 勾选后按中间按钮移动，或直接双击一行；双击禁用行无效。
-- 中间按钮有勾选时变为主色并显示待移动数量，无勾选时禁用。
-- `orderable` 时名次与首末判定取自未过滤的 `modelValue`，筛选不影响名次。
-
-## 技术实现
-
-- 面板读取 `--tx-transfer-max-height`（默认 `320px`）与 `--tx-transfer-min-height`（默认 `240px`），两个 prop 只写这两个变量；上限保证滚动发生在列表内部。
-- 源码：`packages/tuffex/packages/components/src/transfer/`。
+- 每侧全选框仅作用于当前可见且启用的行，部分选中时报告 `aria-checked="mixed"`。
+- 支持勾选后点击中间按钮或直接双击启用行移动；无勾选项时中间按钮禁用。
+- 开启 `orderable` 时，排序位次与首尾边界基于未过滤的 `modelValue` 计算，不受筛选影响。
 
 <TuffDocSourceLink label="查看源码" />

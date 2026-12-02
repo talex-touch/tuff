@@ -1,5 +1,6 @@
 import type { FormRule } from '../../form/src/types'
 import type { TxIconSource } from '../../icon'
+import type { SwitchVariant } from '../../switch'
 
 type IconValue = TxIconSource | string | null | undefined
 
@@ -247,6 +248,12 @@ export interface BlockSwitchProps extends BlockFormFieldProps {
    * @default false
    */
   loading?: boolean
+
+  /**
+   * Visual style preset forwarded to the inner `TxSwitch`.
+   * @default 'default'
+   */
+  variant?: SwitchVariant
 
 }
 

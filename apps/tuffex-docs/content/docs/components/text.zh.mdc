@@ -76,17 +76,4 @@ code: |
 | `scroll` | `'none' \| 'auto' \| 'hover' \| 'loop'` | `'none'` | `auto` 来回摆动；`loop` 循环滚动（边缘效果见 `loopEdge`）；`hover` 悬停时滑动露出被截掉的部分，触屏上改为点按切换。 |
 | `loopEdge` | `'gap' \| 'clip' \| 'fade' \| 'wrap'` | `'gap'` | 仅 `scroll="loop"` 时生效。`gap` 移出的文字完全消失后再进入；`clip` 间隔两个字宽、边缘硬切；`fade` 同 `clip`，并在两端渐隐；`wrap` 首尾相接，视口里始终有字。 |
 
-## 概述
-
-- 根节点是 `<span>`，默认 `display: block`，宽度由外层决定。
-- 末尾省略用 CSS；开头和中间省略由测量决定，挂载、尺寸变化和字体加载完成后重新计算。截断时 `title` 给出完整文本。
-- 自动与循环滚动只在文字溢出时启动，保持约 40px/s 匀速；悬停滚动会将省略号与边缘渐隐轨道平滑交叉淡入淡出，并以约 48px/s 匀速滑动，仅动 `transform` 与 `opacity`。
-- 触屏上 `scroll="hover"` 点一下展开，再点一下或点组件外收回。
-- 屏幕阅读器读到的是完整文本，不会读到截断后的省略形式。
-- 减少动效时所有滚动都停止，回到静态截断。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/text/`。
-
 <TuffDocSourceLink />

@@ -127,14 +127,11 @@ code: |
 
 ### Best Practices
 
-- Use `streaming` for code arriving from a model and let the component pace it; use `revealedLines` only when the host owns the cadence (a scripted replay, a log).
-- In streaming mode the box grows with its lines; set `minHeight` to the final height when the page below must not move, and `reserve` for playback of complete code.
-- When the language is uncertain, omit `lang`: plain text is always correct.
-- Put long listings in an outer scroll container; the code area scrolls only horizontally and its height follows content.
-- Use `TxCodeBlock` to match `TxStreamMarkdown` fences; use this component for a filename header, line numbers, and a line-by-line reveal.
-- A previewed page does not run scripts by default. Set `preview-scripts` only when the host trusts the page; even then the frame has no same-origin access and no network, so a script can draw but cannot reach the host.
-- Use `auto-preview` when the model was asked for a page; leave it off when the code is only a snippet on show, where the reader should see the source first.
-- Enable `runnable` only when the host wires a terminal executor: the component never runs commands itself and only emits `run`.
+- Use `streaming` when code arrives from a model; use `revealedLines` only when the host owns cadence, and set `minHeight` / `reserve` to prevent layout shift below the block.
+- Omit `lang` when uncertain so plain text renders cleanly; place long listings inside an outer scroll container.
+- Use `TxCodeBlock` to match `TxStreamMarkdown` fences; use `TxCodeStream` for filename headers, line numbers, diffs, and line-by-line reveals.
+- Keep `preview-scripts` off unless the host trusts the generated page; enable `auto-preview` only when the user asked for a rendered page rather than a snippet.
+- Enable `runnable` only when the host wires a terminal executor (`run` emits an event and executes nothing on its own).
 
 ## API Reference
 
@@ -146,13 +143,13 @@ code: |
 | `lang` | `string` | `''` | Shiki language id; empty skips highlighting and never loads Shiki. |
 | `filename` | `string` | — | Header filename, in the mono face. |
 | `langLabel` | `string` | — | Language label beside the filename, e.g. `TypeScript`. |
-| `diff` | `CodeDiffRow[]` | — | Unified diff rows; pair with `diffToggle` to switch views in place. |
+| `diff` | `CodeDiffRow[]` | — | Unified diff rows with added/removed tally; pair with `diffToggle` to switch views in place (copy still yields `code`). |
 | `diffToggle` | `boolean` | `false` | Shows a `Code / Diff` toggle in the header when both `code` and `diff` are provided. |
 | `defaultView` | `'code' \| 'diff'` | `'diff'` | Initial view when `diffToggle` is enabled. |
 | `diffLabel` | `string` | `'Diff'` | Label for the diff toggle button. |
 | `revealedLines` | `number` | — | Lines revealed, clamped to range; omit or pass `-1` for all. |
 | `streaming` | `boolean` | — | Streaming mode: the source is live; `false` shows the code at once and allows `replay()`. |
-| `reveal` | `'aurora' \| 'hue' \| 'blur' \| 'languid' \| 'none'` | `'aurora'` | Streaming mode: how a word enters. Code keeps its syntax color: `aurora` equals `blur`, `hue` is a fade. |
+| `reveal` | `'aurora' \| 'hue' \| 'blur' \| 'languid' \| 'none'` | `'blur'` | Streaming mode: how a word enters. Code keeps its syntax color: `aurora` equals `blur`, `hue` is a fade. |
 | `wordMs` | `number` | `24` | Streaming mode: releases one word every `wordMs`. |
 | `maxLagMs` | `number` | `600` | Streaming mode: no word shows later than this after it arrives. |
 | `drainMs` | `number` | `320` | Streaming mode: once `streaming` turns false, releases the rest within this. |
@@ -177,7 +174,6 @@ code: |
 | `codeLabel` | `string` | `'Code'` | Toggle text while the rendering shows. |
 | `frameLabelFormatter` | `(lang: string) => string` | ``(lang) => `${lang} preview` `` | Accessible name of the preview frame. |
 | `minHeight` | `number \| string` | — | Floor for the code area; defaults to the full listing's height. |
-| `diff` | `CodeDiffRow[]` | — | Unified diff rows; renders them with an added/removed tally. The copy button still yields `code`. |
 
 ### Events
 
@@ -221,21 +217,5 @@ code: |
 | `content` | `string` | The row's text, without a `+` / `-` marker. |
 | `kind` | `'context' \| 'added' \| 'removed'` | Defaults to `'context'`. |
 | `number` | `number` | Gutter number; a removed row and its replacement usually share one. Omit to leave it blank. |
-
-## Overview
-
-- Setting `streaming` (`true` or `false`) without `revealedLines` or a non-empty `diff` selects streaming mode; its pacing, states, and incremental reveal match [StreamText](/en/stream-text).
-- With `revealedLines`, the caret appears only while revealing (`0 < revealedLines < total`), still, at the end of the last line.
-- Removed rows take a hatched gutter marker and added rows a solid one, so the distinction never rests on red and green alone.
-- Only Shiki-generated markup reaches `v-html`, with the code text escaped; unhighlighted code is plain interpolation.
-- The preview frame is a `sandbox` `iframe` without `allow-same-origin`. Its document is written as an outer `srcdoc`: the policy `<meta>` sits in the outer document and the previewed code is embedded as an escaped inner `srcdoc`, so a `"` or a `<head>` inside the code cannot move the policy. The policy is `default-src 'none'` with only inline styles and `data:`/`blob:` images and media allowed; `script-src` is `'none'` unless `previewScripts` is set, which makes it `'unsafe-inline'`.
-- The `runnable` button appears only for non-empty, settled, non-diff shell languages (`bash`, `sh`, `shell`, `zsh`, `fish`, `console`, `terminal`, `shellsession`, `powershell`, `pwsh`, `cmd`, `bat`, etc.) directly to the left of the copy button; the component only emits `run` and leaves working-directory and terminal session handling to the host.
-- Under reduced motion no line or word entrance plays: `revealedLines` still reveals, streaming mode shows code as it arrives, and the caret rests.
-
-## Technologies
-
-- Highlighting reuses `TxCodeBlock`'s lazy Shiki singleton: plain text renders first and color arrives asynchronously. `TxStreamCode` is an alias of the same component.
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT).
-- Source: `packages/tuffex/packages/components/src/code-stream/`.
 
 <TuffDocSourceLink />

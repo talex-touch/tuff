@@ -66,16 +66,4 @@ code: |
 | `outerStartColor` | `string` | `'#D73E4D'` | Start color of the outer radial gradient. |
 | `outerEndColor` | `string` | `'#7F007F'` | End color of the outer radial gradient. |
 
-## Overview
-
-- It renders one SVG with `role="img"` and the accessible name `Tuff logo stroke animation`.
-- `mode="loop"` is an alias of `breathe` kept for older call sites; both produce the same state class, so write `breathe` in new code.
-- Gradient and filter ids are generated per instance with `useId()`, so logos on one page never collide; snapshot tests should assert unique ids, not exact strings.
-- `durationMs` is written to `--tx-tuff-logo-duration`, and the `breathe` pulse derives from it.
-- Under reduced motion, nothing animates and the fully drawn state shows.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/tuff-logo-stroke/`.
-
 <TuffDocSourceLink />

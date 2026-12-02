@@ -185,19 +185,4 @@ type MotionFormOption = TxSelectOption // { value, label, disabled?, icon?, desc
 
 颜色来自 `--tx-color-*`、`--tx-text-color-*`、`--tx-bg-color` 与 `--tx-border-color-*`；动效变量由内部生成，不是公开 API。
 
-## 概述
-
-- 编辑、选项、拖放与键盘语义由 Input、Select、Checkbox、Radio、Textarea、FileUploader 与 Slider 负责；本组件只添加动效与受控事件。
-- 标签与控件相邻，`useId` 关联标签、辅助文案与 OTP；密码按钮是带 `aria-pressed` 的原生按钮。
-- 状态与错误显示在 `role="status" aria-live="polite"` 区域；重播动效不重置焦点。
-- OTP 支持粘贴、自动填充、←/→、Home/End、Backspace 与 Delete；外部传入的新值替换全部四格。
-- 标签变体每次添加一个选项，已选项不能重复添加。
-- 不可见或 KeepAlive 失活时暂停动效与监听；减少动态效果只关闭装饰动效，不影响输入与测量。
-
-## 技术实现
-
-- 文字过渡用 `TxTextMorph`，曲线来自共享的 liquid spring resolver；上游的定时清除错误与模拟提交成功改为调用方维护的 `error` 与 `status`。
-- 上游：[Amicro 提交 43c29ce](https://github.com/Subhan-code/Amicro--Micro-transitions-/tree/43c29ce9cdd16459e3eab4992381b8d35b38776a) 的 `src/components/forms/AnimatedFormElement.tsx`，MIT，Copyright (c) 2026 SYED  SUBHAN UDDIN。
-- 源码：`packages/tuffex/packages/components/src/motion-form/`。
-
 <TuffDocSourceLink />

@@ -123,16 +123,8 @@ async function persistOrder({ items }: { items: Array<{ id: string }> }) {
 
 ## 概述
 
-- 根节点为 `role="list"`，每项为 `role="listitem"`。
-- 预览由组件持有，行的移动不依赖宿主写回 `modelValue`；重排发出浅拷贝数组，条目对象保持引用。
-- 指针拖拽移动 4px 后才开始，结束时的 click 被吞掉；输入框与可编辑区域不发起拖拽；Escape 或 `pointercancel` 取消且不发事件。
-- 原生拖拽在 `dragover` 经过行时即重排；拖到列表外释放同样生效。
-- 键盘：整个列表一个 Tab 停靠点；空格或回车拿起、方向键移动、再按放下，Escape 恢复原顺序，失焦自动放下；每一步经 `role="status"` 区域播报。
-- 减少动态效果时不抬升、弹簧时长为 0；被拖的行仍跟随指针。
-
-## 技术实现
-
-- 位移与抬升分别写在 `translate` 与 `scale` 属性上，各自计时；弹簧由 `resolveTransition` 编译为 CSS `linear()` 曲线。
-- 源码：`packages/tuffex/packages/components/src/sortable-list/`。
+- 采用 `role="list"` / `role="listitem"` 且整表仅占一个 Tab 停靠点：Space/Enter 拿起或放下行，方向键移动，Escape 取消，每步经 `role="status"` 播报。
+- 指针拖拽移动超过 4px 后激活（吞掉松手 click 并忽略输入/可编辑区）；Escape 或 `pointercancel` 恢复原序且不派发事件。
+- 重排派发保留条目引用的浅拷贝数组；减弱动效下取消抬升与弹簧时长但保留指针跟随。
 
 <TuffDocSourceLink />

@@ -76,14 +76,5 @@ code: |
 
 ## 概述
 
-- `hover`：指针进入或获得焦点时展开，离开后等 `closeDelay` 关闭。`click`：点击切换，不应用 `closeDelay`。`manual`：从不自行展开，只由 `v-model` 驱动，适合快捷键等由应用状态唤起的面板。
-- 悬停桥覆盖触发器与面板的间隙；朝面板移动的指针由安全三角保持面板打开，偏离三角、停顿或从背向面板一侧离开后才开始计 `closeDelay`。
-- 未绑定 `v-model` 时自行维护开合；绑定后由宿主回写，组件照常派发 `open` / `close`。
-- `disabled` 阻断所有展开路径，包括触发器插槽的 `show()`。
-- 外部点击、Esc 与面板内点击三条关闭路径各自独立；`manual` 下外部点击不关闭。
-- 触发器包装元素带 `aria-haspopup`、`aria-expanded`，以及指向面板 id 的 `aria-controls`。
-
-## 技术实现
-
-- 悬停桥与安全三角来自 `packages/tuffex/packages/utils/hover-intent.ts`，与锚点家族共用；桥的几何由 Floating UI 中间件链的最后一环算出，渲染为面板的兄弟节点。
-- 源码：`packages/tuffex/packages/components/src/flat-dropdown/`。
+- `hover` 带安全三角悬停桥与 `closeDelay`，`click` 即时切换，`manual` 仅受 `v-model` 驱动且忽略外部点击；`disabled` 阻断包括 `show()` 在内的全部展开路径。
+- 外部点击、Escape 与内容点击为三条独立关闭路径；触发器包装层维护 `aria-haspopup`、`aria-expanded` 与 `aria-controls`。

@@ -13,7 +13,7 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('base Pack B custom elements (33 modules / 41 tags)', () => {
+describe('base Pack B custom elements (34 modules / 42 tags)', () => {
   it('mounts every Pack B tag with zero Vue dev warnings', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
@@ -122,6 +122,20 @@ describe('base Pack B custom elements (33 modules / 41 tags)', () => {
     const seg = container.querySelector('tx-segmented-slider')!
     expect(seg.textContent).toContain('SM')
     expect(seg.textContent).toContain('LG')
+
+    const segVariantsHost = document.createElement('div')
+    segVariantsHost.innerHTML = `
+      <tx-segmented-slider class="ss-solid" model-value="sm" thumb-variant="solid" segments='[{"value":"sm","label":"SM"},{"value":"lg","label":"LG"}]'></tx-segmented-slider>
+      <tx-segmented-slider class="ss-blur" model-value="sm" thumb-variant="blur" segments='[{"value":"sm","label":"SM"},{"value":"lg","label":"LG"}]'></tx-segmented-slider>
+      <tx-segmented-slider class="ss-glass" model-value="sm" thumb-variant="glass" segments='[{"value":"sm","label":"SM"},{"value":"lg","label":"LG"}]'></tx-segmented-slider>
+      <tx-segmented-slider class="ss-refraction" model-value="sm" thumb-variant="refraction" segments='[{"value":"sm","label":"SM"},{"value":"lg","label":"LG"}]'></tx-segmented-slider>
+    `
+    document.body.appendChild(segVariantsHost)
+    await nextTick()
+    expect(segVariantsHost.querySelector('.ss-solid .tx-segmented-slider.is-thumb-solid')).not.toBeNull()
+    expect(segVariantsHost.querySelector('.ss-blur .tx-segmented-slider.is-thumb-blur .tx-segmented-slider__blur')).not.toBeNull()
+    expect(segVariantsHost.querySelector('.ss-glass .tx-segmented-slider.is-thumb-glass .tx-segmented-slider__css-glass')).not.toBeNull()
+    expect(segVariantsHost.querySelector('.ss-refraction .tx-segmented-slider.is-thumb-refraction .tx-segmented-slider__glass.tx-glass-surface--lens')).not.toBeNull()
 
     // Rating click 5th star
     const rating = container.querySelector('tx-rating')!
@@ -343,15 +357,108 @@ describe('base Pack B custom elements (33 modules / 41 tags)', () => {
     expect(container.querySelector('tx-icon-picker')?.textContent).toContain('🚀')
   })
 
+  it('renders tx-surface-menu with JSON items, open/close/select/update:model-value events, exposed methods, and Light DOM slots', async () => {
+    const container = document.createElement('div')
+    container.innerHTML = `
+      <tx-surface-menu
+        class="sm-data"
+        surface="glass"
+        align="start"
+        panel-background="refraction"
+        panel-radius="18"
+        panel-padding="6"
+        aria-label="Row actions"
+        menu-aria-label="Action list"
+        items='[{"id":"edit","label":"Edit","shortcut":"⌘E"},"separator",{"id":"delete","label":"Delete","destructive":true}]'
+      ></tx-surface-menu>
+      <tx-surface-menu class="sm-trigger-icon" items='[{"id":"copy","label":"Copy"}]'>
+        <span slot="trigger-icon" class="custom-sm-icon">☰</span>
+      </tx-surface-menu>
+      <tx-surface-menu class="sm-custom-slots">
+        <button slot="trigger" type="button" class="custom-sm-trigger">More</button>
+        <div class="custom-sm-body">Custom Surface Body</div>
+      </tx-surface-menu>
+    `
+    document.body.appendChild(container)
+    await nextTick()
+    await nextTick()
+
+    const dataMenu = container.querySelector('.sm-data') as HTMLElement & {
+      modelValue?: boolean
+      open?: () => void
+      close?: () => void
+      toggle?: () => void
+    }
+    expect(dataMenu.querySelector('svg.tx-surface-menu__ellipsis')).not.toBeNull()
+    expect(dataMenu.querySelector('.tx-surface-menu__trigger')?.getAttribute('aria-label')).toBe('Row actions')
+    expect(typeof dataMenu.open).toBe('function')
+    expect(typeof dataMenu.close).toBe('function')
+    expect(typeof dataMenu.toggle).toBe('function')
+
+    const onOpen = vi.fn()
+    const onClose = vi.fn()
+    const onUpdate = vi.fn()
+    const onSelect = vi.fn()
+    dataMenu.addEventListener('open', onOpen)
+    dataMenu.addEventListener('close', onClose)
+    dataMenu.addEventListener('update:model-value', onUpdate)
+    dataMenu.addEventListener('select', onSelect)
+
+    dataMenu.open?.()
+    await nextTick()
+    await nextTick()
+
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    expect((onUpdate.mock.calls[0]![0] as CustomEvent).detail).toBe(true)
+    expect(dataMenu.modelValue).toBe(true)
+
+    const panel = document.body.querySelector('.tx-surface-menu__panel[role="menu"]') as HTMLElement | null
+    expect(panel).not.toBeNull()
+    expect(panel?.getAttribute('aria-label')).toBe('Action list')
+    expect(panel?.querySelector('[role="separator"]')).not.toBeNull()
+    const menuItems = Array.from(panel?.querySelectorAll('button[role="menuitem"]') ?? []) as HTMLButtonElement[]
+    expect(menuItems).toHaveLength(2)
+    expect(menuItems[0]?.textContent).toContain('Edit')
+    expect(menuItems[0]?.textContent).toContain('⌘E')
+    expect(menuItems[1]?.classList.contains('is-destructive')).toBe(true)
+
+    menuItems[0]!.click()
+    await nextTick()
+    await nextTick()
+
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect((onSelect.mock.calls[0]![0] as CustomEvent).detail).toMatchObject({ id: 'edit', label: 'Edit' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(dataMenu.modelValue).toBe(false)
+
+    // Custom trigger-icon slot replaces default ellipsis SVG
+    const iconMenu = container.querySelector('.sm-trigger-icon')!
+    expect(iconMenu.querySelector('svg.tx-surface-menu__ellipsis')).toBeNull()
+    expect(iconMenu.querySelector('.custom-sm-icon')?.textContent).toBe('☰')
+
+    // Custom trigger + default menu body slots project cleanly when opened
+    const customMenu = container.querySelector('.sm-custom-slots') as HTMLElement & { modelValue?: boolean }
+    expect(customMenu.querySelector('.custom-sm-trigger')?.textContent).toBe('More')
+    customMenu.modelValue = true
+    await nextTick()
+    await nextTick()
+    expect(document.body.querySelector('.tx-surface-menu__panel .custom-sm-body')?.textContent).toBe('Custom Surface Body')
+    customMenu.modelValue = false
+    await nextTick()
+  })
+
   it('dynamically imports built dist/index.js with zero _export_sfc TDZ errors when built', async () => {
     const distEntryPath = resolve(process.cwd(), 'dist/index.js')
     if (!existsSync(distEntryPath))
       return
 
     const distMod = await import(/* @vite-ignore */ pathToFileURL(distEntryPath).href)
-    expect(distMod.WC_READY_COMPONENT_IDS).toHaveLength(200)
-    expect(distMod.ALL_TUFFEX_ELEMENT_BUNDLES).toHaveLength(264)
+    expect(distMod.WC_READY_COMPONENT_IDS).toHaveLength(207)
+    expect(distMod.ALL_TUFFEX_ELEMENT_BUNDLES).toHaveLength(271)
     expect(typeof distMod.registerTuffexElements).toBe('function')
     expect(typeof distMod.defineTxDataTable).toBe('function')
+    expect(typeof distMod.defineTxSurfaceIcon).toBe('function')
+    expect(typeof distMod.defineTxSurfaceMenu).toBe('function')
   })
 })

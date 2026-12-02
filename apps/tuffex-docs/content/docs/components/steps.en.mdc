@@ -74,18 +74,4 @@ code: |
 | `showLine` | `boolean` | `true` | Renders the connector; the last step never has one. |
 | `completedIcon` | `string` | `'check'` | Icon shown in the completed state. |
 
-## Overview
-
-- `TxSteps` is `role="list"` and each `TxStep` is `role="listitem"`; the active step's head has `aria-current="step"`.
-- A clickable head is a native `<button type="button">`, otherwise a `<div>`; a disabled step disables the button and ignores activation.
-- A click only updates the active step inside `TxSteps`; nothing is emitted and the parent isn't updated.
-- Numeric keys before a numeric `active` count as completed; string keys need `status="completed"`.
-- Without `step`, a step registers in child order and uses its zero-based index as the key.
-- Under reduced motion, all motion stops and the state colors remain.
-
-## Technologies
-
-- All motion is CSS: a completed marker swaps to a check, the connector sweeps to the next marker, and the new active marker pops in after it.
-- Source: `packages/tuffex/packages/components/src/steps/`.
-
 <TuffDocSourceLink />

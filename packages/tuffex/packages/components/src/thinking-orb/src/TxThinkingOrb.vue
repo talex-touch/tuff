@@ -170,13 +170,19 @@ function setup(): void {
 
   let visible = true
   if (typeof IntersectionObserver !== 'undefined') {
-    io = new IntersectionObserver(([entry]) => {
+    // teardown() clears `io`, and disconnect() does not drop entries the
+    // observer has already queued: only the current observer may start or
+    // stop the loop, which every setup shares.
+    const observer = new IntersectionObserver(([entry]) => {
+      if (observer !== io)
+        return
       visible = !!entry?.isIntersecting
       if (visible && document.visibilityState !== 'hidden')
         start()
       else stopLoop()
     })
-    io.observe(canvas)
+    io = observer
+    observer.observe(canvas)
   }
   const onVisibility = (): void => {
     if (document.visibilityState === 'hidden')

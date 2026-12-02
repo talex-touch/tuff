@@ -135,20 +135,6 @@ code: |
 
 - The variables are read where they are used, so they work on the component or any ancestor.
 
-## Overview
-
-- One decorative layer filling its box: `aria-hidden`, no pointer events, the box's own radius.
-- The colours are the Tuff brand stops (shared with the composer's live rim) and do not depend on what is behind the panel; refraction's dispersion can only tint with colours already behind it, so over an empty dark page it shows none.
-- Under a `[data-theme='dark']` or `.dark` ancestor each variant is brighter.
-- Hidden under high contrast (`html.contrast`, `html[data-tx-contrast='high']`, or `prefers-contrast: more` without `html[data-tx-contrast='normal']`) so it never lowers text contrast.
-- Static: no animation, so reduced motion needs no fallback.
-
-## Technologies
-
-- Plain CSS: `corners` and `aurora` are layered `radial-gradient`s (`aurora` adds a 14px blur); `rim` is one horizontal gradient, shaped by a vertical `mask-image` into a 1px rim and a glow over the top third.
-- In TxBaseSurface it renders as `.tx-base-surface__layer--flow-light`: `z-index: 3` like the veil and after it in the DOM, under the edge (4) and the content (5).
-- Source: `packages/tuffex/packages/components/src/flow-light/`.
-
 <TuffDocSourceLink />
 
 ## Related components

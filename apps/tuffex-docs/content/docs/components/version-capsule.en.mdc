@@ -225,16 +225,4 @@ code: |
 | `label` | `string` | Display label shown on the filter chip. |
 | `match` | `((entry: TxVersionHistoryEntry) => boolean)?` | Optional custom predicate for filtering entries. |
 
-## Overview
-
-- The two segments are independent click targets: the left downloads the build, the right opens history. Don't wrap the whole capsule in one action.
-- One panel is open at a time; clicking the other segment swaps panels, and clicking the active one closes it.
-- Panels anchor under their own segment (download left-aligned, history right-aligned) and are not modal.
-- `panel` left `undefined` means uncontrolled; `null` is the controlled "all closed" value.
-- Without a slot, its segment only emits its event and opens nothing — useful when the host has its own dialog.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/version-capsule/`.
-
 <TuffDocSourceLink />

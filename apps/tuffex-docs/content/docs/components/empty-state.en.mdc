@@ -180,16 +180,4 @@ Each preset fixes `variant` and forwards every other prop, event, and slot to `T
 | [`TxErrorState`](/en/error-state) | `error` | Error. |
 | [`TxGuideState`](/en/guide-state) | `guide` | Guided onboarding. |
 
-## Overview
-
-- The `variant` preset resolves first, then explicit props apply; a slot wins over generated content in its region.
-- The `actions` slot replaces both generated buttons; generated buttons render secondary first, then primary.
-- `icon=null` hides the illustration; `loading` swaps in `TxSpinner` only when there is no `icon` slot and `icon` is empty.
-- `surface="card"` adds visual containment only; semantics and button behavior are unchanged.
-- Under reduced motion, every illustration rests on a complete still frame.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/empty-state/`; each preset lives in its own directory.
-
 <TuffDocSourceLink />

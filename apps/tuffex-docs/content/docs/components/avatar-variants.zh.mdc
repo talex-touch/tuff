@@ -59,9 +59,4 @@ code: |
 - 角标表示用户状态时，在相邻文本或父级控件的 label 中写明状态，不要只靠颜色或图标形状。
 - 纯装饰角标用空 `alt` 或 `aria-hidden`。
 
-## 技术实现
-
-- 本页是配方画廊，不是导出的组件；角标样式是 demo 内的本地 CSS 类。
-- 源码：`apps/nexus/app/components/content/demos/AvatarVariantsAvatarVariantsGalleryDemo.vue`、`AvatarVariantCard.vue`；组件见 `packages/tuffex/packages/components/src/avatar/`、`corner-overlay/`、`outline-border/`。
-
 <TuffDocSourceLink />

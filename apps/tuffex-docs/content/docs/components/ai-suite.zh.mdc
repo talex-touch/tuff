@@ -43,8 +43,3 @@ code: |
   </template>
 ---
 :::
-
-## 技术实现
-
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT），组件源码文件头保留署名。
-- 高对比主题下，`--tx-bui-*` token 保持原值。

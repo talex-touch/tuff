@@ -5,11 +5,11 @@ export type TouchSurfaceBase = 'base' | 'glass'
 export interface TouchSurfaceProps {
   /**
    * What the touch effect is laid on. `base` is `TxBaseSurface`, `glass` is `TxGlassSurface`, and any
-   * other component works too if its root element is the surface. Every other attribute goes to it, so
-   * `mode`, `engine`, `width` and the rest of its props are written on `TxTouchSurface` itself.
+   * HTML tag or component works too if its root element is the surface. Every other attribute goes to it,
+   * so `mode`, `engine`, `width` and the rest of its props are written on `TxTouchSurface` itself.
    * @default 'base'
    */
-  surface?: TouchSurfaceBase | Component
+  surface?: TouchSurfaceBase | Component | string
   /** Turns the touch effect off; the surface stays as it is drawn. */
   disabled?: boolean
   /**

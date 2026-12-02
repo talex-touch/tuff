@@ -101,17 +101,4 @@ With `:width="false"` the shape is block-level and its width is left to layout.
 |------|------|-------------|
 | `default` | - | The current state's content, laid out at its own size. |
 
-## Overview
-
-- The size is measured after layout and before paint: the shape holds its old size, springs to the new one frame by frame, then clears the inline size.
-- A change mid-flight only moves the target; position and velocity carry over, so the shape neither jumps back nor restarts from rest.
-- Radius and fill ease only within a change of state, so a host's hover styles stay immediate.
-- The leaving content steps out of flow, keeps its size and turns `inert`; the entering content is measured at once.
-- On first sight, from a zero size, or under reduced motion, the shape lands at once without animating.
-
-## Technologies
-
-- `useMorphBox` from `@talex-touch/tuffex/utils` drives the size; the radius runs the same spring compiled to a `linear()` curve and is registered as `@property --tx-morph-radius`, so children read the animated value.
-- Source: `packages/tuffex/packages/components/src/morph/`.
-
 <TuffDocSourceLink />

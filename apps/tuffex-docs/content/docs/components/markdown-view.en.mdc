@@ -82,17 +82,4 @@ code: |
 | `sanitize` | `boolean` | `true` | Cleans the output with DOMPurify; nothing renders until it loads. |
 | `theme` | `'auto' \| 'light' \| 'dark'` | `'auto'` | `auto` resolves from the document's `data-theme` or theme classes, falling back to `light`. |
 
-## Overview
-
-- Parses with `marked` using `gfm` and `breaks` (a single newline breaks the line).
-- With `sanitize=true`, nothing renders before DOMPurify is ready; if its import fails, the body stays empty.
-- With `sanitize=false`, the output goes straight into `v-html`; use it only for trusted content.
-- `theme="auto"` reads and observes `data-theme` and the `light` / `dark` classes on both `html` and `body`.
-- The wrapper carries the resolved `light` / `dark` class and a matching `data-theme`.
-
-## Technologies
-
-- The bundled `github-markdown.css` is a global import shared with `TxStreamMarkdown`; every rule is scoped to `:where(.tx-md)`, so a host's own `.markdown-body` is untouched. Keep the scope when re-vendoring it.
-- Source: `packages/tuffex/packages/components/src/markdown-view/`.
-
 <TuffDocSourceLink />

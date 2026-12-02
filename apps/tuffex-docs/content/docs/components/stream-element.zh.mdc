@@ -179,20 +179,6 @@ code: |
 | `--tx-stream-reveal-1` / `-2` / `-3` | 蓝 / 紫 / 粉，随主题变化 | 色带的三个颜色节点，与 `TxStreamText` 共用。 |
 | `--tx-stream-reveal-duration` | 取决于预设 | 由组件按 `reveal` 写入根节点，无需设置。 |
 
-## 概述
-
-- 节奏、状态、增量显影与降级行为同 [StreamText](/zh/stream-text)；所有片段按文档顺序排在同一个时钟上。
-- 原生渲染并逐词显影：标题、段落、强调、删除线、行内代码、安全链接、列表（嵌套、任务）、引用、分割线与围栏代码（`TxCodeStream`）。
-- 表格、公式、mermaid、原始 HTML 与图片整体委托给 `TxStreamMarkdown`（含其净化与远程图片策略），逐行显影；相邻的委托块合为一个片段。
-- 光标只在写入位置：回答中任何时候只有一个，回答结束时收起。
-- 断行：写完的段落与标题按 `text-wrap-style: pretty` 断行，末行不会只剩一两个字；正在写的那一段按普通 `wrap` 断行，写入位置移走后再切换，免得每放出一个词都重排整段。
-- `[n]` 只在纯文字中变成引用 chip（带来源名称的链接），代码与链接文字中不会；没有对应来源时保持为文字。
-
-## 技术实现
-
-- 建立在 `TxStreamText`、`TxCodeStream` 与 `TxStreamMarkdown` 之上：`parse.ts` 把 Markdown 解析为片段，`plan.ts` 把片段排上时钟。
-- 源码：`packages/tuffex/packages/components/src/stream-element/`。
-
 <TuffDocSourceLink />
 
 ## 使用场景

@@ -240,6 +240,9 @@ function startLoop(): void {
   if (!canvas) return
   let onScreen = true
   let unsub: (() => void) | null = null
+  // Set by stopLoop. disconnect() does not drop entries the observer has
+  // already queued, so a late entry must not subscribe a stopped loop again.
+  let disposed = false
   /* how far the pointer's pull reaches, in head widths */
   const REACH = 3
   const tick = (dt: number): void => {
@@ -259,7 +262,7 @@ function startLoop(): void {
     paint()
   }
   const run = (): void => {
-    if (!unsub) unsub = subscribe(tick)
+    if (!unsub && !disposed) unsub = subscribe(tick)
   }
   const stop = (): void => {
     if (unsub) unsub()
@@ -275,6 +278,7 @@ function startLoop(): void {
     io.observe(canvas)
   } else run()
   stopLoop = () => {
+    disposed = true
     stop()
     if (io) io.disconnect()
   }

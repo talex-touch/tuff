@@ -3,7 +3,7 @@ title: "GradientAscii 渐变字符场"
 description: "以 ASCII 字符矩阵绘制的氛围光场背景，支持指针扰动与点击扩散波纹"
 category: Effects
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [ascii, gradient, background, canvas, shader, interactive]
 syncStatus: reviewed
 verified: true
@@ -63,14 +63,5 @@ code: |
 |--------|-------|------|
 | `default` | - | 叠置于字符光场之上的前景内容。 |
 
-## 概述
-
-- 画布标记为 `aria-hidden="true"` 且不阻挡前景插槽交互。
-- 离屏、隐藏、失焦、`<KeepAlive>` 失活、低电量或减少动态效果时自动停止循环并保留静态画面。
-
-## 技术实现
-
-- 双阶段高分屏 Canvas 2D 渲染器，将标量光场底色与等宽 ASCII 字符网格合成输出。
-- 源码：`packages/tuffex/packages/components/src/gradient-ascii/`。
 
 <TuffDocSourceLink />

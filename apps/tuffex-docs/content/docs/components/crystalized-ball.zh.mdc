@@ -3,7 +3,7 @@ title: "CrystalizedBall 晶化电弧球"
 description: "带编织电弧光环与交互式旋涡微尘的发光玻璃球体特效"
 category: Effects
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [orb, sphere, plasma, particles, electric, glow]
 syncStatus: reviewed
 verified: true
@@ -63,14 +63,5 @@ code: |
 |--------|-------|------|
 | `default` | - | 居中叠加在球体之上的前景插槽。 |
 
-## 概述
-
-- 采用 `Float32Array` 粒子池驱动，避免逐帧内存分配抖动。
-- 离屏、页面隐藏、失焦、`<KeepAlive>` 失活、低电量或减少动态效果时自动暂停循环并保留静态帧。
-
-## 技术实现
-
-- 基于 Canvas 2D 过程式绘制编织谐波电弧、流动耀斑、内壁放电弧及阻尼旋涡粒子场。
-- 源码：`packages/tuffex/packages/components/src/crystalized-ball/`。
 
 <TuffDocSourceLink />

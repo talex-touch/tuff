@@ -96,17 +96,4 @@ code: |
 | `details` | `{ label, meta? }[]` | 展开后的明细；`meta` 以等宽数字显示。 |
 | `retryable` | `boolean` | 失败行显示「正在重试」箭头，默认 `true`；箭头只是指示，不可点击。 |
 
-## 概述
-
-- 无论是否绑定 `openIds`，切换都会派发 `toggle` 与 `update:openIds`。
-- 每行头部是按钮，`aria-controls` 指向自己的折叠区；收起时折叠区设 `inert`，明细移出 Tab 序列。
-- 收起不卸载明细，只把高度收为 0。
-- 减少动态效果时停止圆角形变、旋转与入场，状态照常推进。
-
-## 技术实现
-
-- 徽章与药丸以 `status` 为 key，状态切换时重建元素，入场动画才会重播。
-- 移植自 [Beautiful UI](https://www.beautifului.dev)（© 2026 Shane Levine，MIT）。
-- 源码：`packages/tuffex/packages/components/src/task-rows/`。
-
 <TuffDocSourceLink />

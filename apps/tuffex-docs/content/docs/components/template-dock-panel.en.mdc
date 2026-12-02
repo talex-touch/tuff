@@ -1,0 +1,144 @@
+---
+title: Dock Panel
+description: A project workspace where dragging a floating panel past the edge makes room and docks it into the right column
+category: TemplateApp
+status: beta
+since: 0.9.5
+tags: [template, dock, panel, floating, split, motion]
+syncStatus: reviewed
+verified: false
+---
+
+## Usage
+
+### Floating and docked workspace
+:::TuffDemoWrapper{demo="TemplateDockPanelDemo" code-lang="vue" description="Drag the floating panel's right edge or header past the window border so the chat makes room with a ghost preview, then release to dock; click an output to split three columns. Sample data."}
+---
+code: |
+  <script setup lang="ts">
+  import { computed, reactive, ref } from 'vue'
+  import TemplateFrame from './TemplateFrame.vue'
+
+  type PanelMode = 'floating' | 'docked' | 'hidden'
+
+  const panelMode = ref<PanelMode>('floating')
+  const dockPreviewArmed = ref(false)
+  const settlingToDock = ref(false)
+  const openFileId = ref<string | null>(null)
+  const dragOffset = reactive({ x: 0, y: 0 })
+
+  // The right column opens while docked, previewing a drag, or settling from a flight
+  const dockSlotOpen = computed(() =>
+    panelMode.value === 'docked'
+    || (panelMode.value === 'floating' && dockPreviewArmed.value)
+    || settlingToDock.value,
+  )
+
+  // Hysteresis prevents flicker near the edge; releasing arms a spring flight into the slot
+  function onEdgeDragMove(dx: number, pointerPastRight: number) {
+    if (!dockPreviewArmed.value && (dx >= 20 || pointerPastRight >= -18))
+      dockPreviewArmed.value = true
+    else if (dockPreviewArmed.value && dx < 2 && pointerPastRight < -38)
+      dockPreviewArmed.value = false
+  }
+
+  function onEdgeDragEnd(releaseVelocityX: number) {
+    if (dockPreviewArmed.value)
+      commitDockWithSpring(releaseVelocityX)
+    else
+      snapBackDrag()
+  }
+
+  // Shortcuts live on the template root, never window; Esc closes overlays before the frame collapses
+  function onRootKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && openFileId.value) {
+      event.preventDefault()
+      openFileId.value = null
+      return
+    }
+    if (event.key.toLowerCase() === 'd') {
+      event.preventDefault()
+      toggleDockMode()
+    }
+  }
+  </script>
+
+  <template>
+    <TemplateFrame title="Dock Panel" :height="600" @enter="onEnter">
+      <div class="dp-shell" @keydown="onRootKeydown">
+        <header class="dp-chrome">
+          <!-- Workspace tabs and replay control -->
+        </header>
+
+        <div class="dp-workspace">
+          <!-- Column 1: Chat column yields smoothly as the right slot opens -->
+          <section class="dp-chat">
+            <div class="dp-chat__bar">
+              <TxAvatarGroup :max="3" :size="20" :overlap="6">…</TxAvatarGroup>
+              <TxIconButton icon="i-carbon-folder" label="Open latest output" size="xs" @click="openLatestOutput" />
+              <TxIconButton icon="i-carbon-open-panel-right" label="Toggle project panel" size="xs" @click="togglePanelVisible" />
+            </div>
+            <!-- Conversation messages and inline output cards -->
+          </section>
+
+          <!-- Column 2: Side-by-side output preview column -->
+          <div class="dp-file-slot" :style="{ width: openFileId ? '268px' : '0px' }">
+            <section v-if="openFileId" class="dp-file">…</section>
+          </div>
+
+          <!-- Column 3: Docked right column (ghost preview while armed, live panel when docked) -->
+          <aside class="dp-dock-slot" :style="{ width: dockSlotOpen ? '252px' : '0px' }">
+            <div v-if="panelMode === 'floating' && dockPreviewArmed" class="dp-panel dp-panel--ghost" aria-hidden="true" />
+            <div v-else-if="panelMode === 'docked'" class="dp-panel dp-panel--docked">
+              <TxIconButton icon="i-carbon-popup" label="Float panel" size="xs" @click="undockToFloat()" />
+            </div>
+          </aside>
+
+          <!-- Floating overlay and spring-settle surface -->
+          <div v-if="panelMode === 'floating' || settlingToDock" class="dp-float">
+            <div class="dp-float__edge-right" @pointerdown="onFloatingDragStart($event, 'edge')" />
+            <div class="dp-panel dp-panel--floating">
+              <div class="dp-panel__head" @pointerdown="onFloatingDragStart($event, 'header')">
+                <TxIconButton icon="i-carbon-open-panel-right" label="Dock to right column" size="xs" @click="toggleDockMode" />
+              </div>
+              <!-- Needs you, outputs, and live sources -->
+            </div>
+          </div>
+
+          <TxToastPanel :open="toast.open" side="above" :stack="0" :tether="false">
+            {{ toast.text }}
+          </TxToastPanel>
+        </div>
+      </div>
+    </TemplateFrame>
+  </template>
+---
+:::
+
+## Overview
+
+A three-state project panel workspace for AI threads: the panel can float over the conversation, dock into the right column when dragged past the window edge, or sit beside an open output file.
+
+- Dynamic Island liquid dock fusion: dragging the floating panel's right edge (`ew-resize` handle) or header within ~132px of the right wall forms a smooth-minimum (`smin`) liquid metaball bridge uniting the panel's own surface and hairline border with the window edge, paired with subtle chromatic dispersion along the concave neck and elastic jelly recoil on snap-on/snap-off; releasing melts the fused surface cleanly into the right column.
+- Float on demand: click the Float button in the docked header or pull the left seam inward. The docked column retracts rightward at a locked inner width (preventing text reflow) while the floating card pops free.
+- Side-by-side file split: clicking any row under `Outputs` (or an inline chat artifact card) unfolds a middle preview column between the conversation and the project panel.
+- Tabs and filtering: switch between three sample projects in the tab strip, filter outputs and sources inline from the panel search button, and expand “Needs you” to check off pending items.
+- Playback and reduced motion: plays a single edge-drag → dock → open-file → float sequence once in view and hands over immediately on pointer or keyboard input; reduced motion skips timers and rests in the docked + open-file state.
+- Keyboard and responsive bands: press `D` inside the template to toggle dock/float; `Esc` closes search or the open file before letting `TemplateFrame` collapse; narrow stages (< 640px) open files as an overlay with zero horizontal overflow.
+
+## Customization
+
+- Use `setPointerCapture` on the drag handle and separate enter/exit thresholds into a hysteresis band so drags past the viewport edge stay tracked without border flicker.
+- Measure the floating card and docked slot `DOMRect`s at release time and seed the spring with horizontal pointer velocity so the settle stays exact across column and expanded widths.
+- Animate the outer slot `width` to `0` while keeping the inner panel at its target width during collapse so copy never re-wraps mid-transition.
+- The edge gravitational pull runs in a zero-dependency WebGL1 shader module (`dock-gravity-shader.ts`) supporting any container edge, `powerPreference: 'low-power'`, a 1.5 DPR cap, and zero idle rAF ticks, falling back cleanly to a subtle CSS radial gradient when WebGL is unavailable or reduced motion is enabled.
+- Swap the sample projects, outputs, and messages for your workspace store and live message stream.
+
+## Related components
+
+| Region | Components | Role |
+|---|---|---|
+| Chrome and toolbar | [TxIconChip](/en/icon-chip), [TxIconButton](/en/button), [TxTooltip](/en/tooltip) | Project badges, panel toggle, output shortcut, and replay |
+| Collaborators | [TxAvatarGroup](/en/avatar), [TxAvatar](/en/avatar) | Active collaborators in the chat header and project panel |
+| Output rows | [TxIconChip](/en/icon-chip) | File-type badges for docs, sheets, decks, and diffs |
+| Action feedback | [TxToastPanel](/en/toast-panel) | Stage-scoped notices for link copy and file export |

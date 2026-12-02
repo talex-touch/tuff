@@ -121,15 +121,4 @@ code: |
 | `setValue(v)` | `(v: string) => void` | 设置输入值。 |
 | `getValue()` | `() => string` | 返回当前输入值。 |
 
-## 概述
-
-- 根节点是 `TuffInput` 的圆角外框，带 `tx-search-input` 类；`class`、`style` 落在外框，`aria-label`、`id` 等其余属性落在内部 `<input>`。
-- 焦点只画在外框上：常规主题沿用 `TuffInput` 的内描边与光环；高对比主题改为 `--tx-focus-ring-color` 描边加 `--tx-focus-ring-shadow`，内部 `<input>` 不再画矩形焦点框。
-- 高对比描边只在内部输入框聚焦时出现；清空按钮聚焦时保留它自己的焦点环。
-
-## 技术实现
-
-- 包装 `TuffInput` 并内置前缀搜索图标；清空行为与暴露方法均转发自 `TuffInput`。
-- 源码：`packages/tuffex/packages/components/src/search-input/`。
-
 <TuffDocSourceLink />

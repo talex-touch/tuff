@@ -146,17 +146,8 @@ code: |
 
 ## 概述
 
-- Host teleport 到 `body`，是带 `aria-label="Notifications"` 的 `role="region"` 与 polite live region；`danger` 升级为 `role="alert"`，每条都有名为 `Dismiss notification` 的关闭按钮。
-- `toast()` 返回 id；相同 `id` 替换现有 toast 并按新的 `duration` 重新计时；`duration: 0` 一直显示，直到 `dismissToast(id)` 或 `clearToasts()`。
-- 最新一条在最前，后面每条后退 `gap` 像素并缩小 5%；收拢时只有最前一条接收指针，host 的空白处可以点穿。隐藏的通知与收拢时位于前卡之后的通知设为 `inert`，键盘与读屏都不会进入它们的操作与关闭按钮。
-- 指针或键盘焦点进入时展开并调用 `pauseToasts()`，离开时收拢并调用 `resumeToasts()`。
-- 朝所靠的边拖动超过 45px 即关闭，甩动速度超过 0.32px/ms 时 12px 即可；反向拖动只移动五分之一并回弹，从按钮开始的拖动让给按钮。
-- 只有第一个挂载的 host 绘制，之后的 host 只渲染空容器以保证 hydrate，并在开发构建下告警；持有者卸载后由下一个接手，通知在挂载后的下一个 tick 出现。
-
-## 技术实现
-
-- 通知沿所在位置的轴向进出（0.4s），减少动态效果时只变透明度；每次调用都经共享 z-index manager 提升 host 层级。
-- 工具函数在 `packages/tuffex/packages/utils/toast.ts`，单 host 认领在 `src/toast/src/host-registry.ts`。
-- 源码：`packages/tuffex/packages/components/src/toast/`。
+- 仅首个挂载的 `TxToastHost` 负责绘制（其余保持空容器并在开发态告警，卸载时自动交接）；Teleport 到 `body` 作为 `role="region"`（`danger` 升级为 `role="alert"`）。
+- `toast()` 传入同 `id` 会替换原条并重置计时（`duration: 0` 常驻）；指针或焦点进入时展开堆栈并暂停计时，收拢在后方及隐藏的卡片设为 `inert`。
+- 向贴靠边拖动超 45px（或速度超 `0.32px/ms` 且超 12px）即可关闭；起手在按钮上的拖动让位于按钮点击。
 
 <TuffDocSourceLink />

@@ -69,19 +69,4 @@ code: |
 | `--tx-mode-chip-fill` | Fill. |
 | `--tx-mode-chip-fill-hover` | Fill on hover. |
 
-## Overview
-
-- Renders a native `<button type="button">`; `label` is the accessible name and the icon stays out of it. `click` and other native events and attributes fall through to the root.
-- A change to `label`, `icon`, or `tone` starts a morph: the icon swaps with a scale, the label blur-crossfades 50ms later, and the width follows; a change mid-morph restarts the clock.
-- Colours transition only during a morph (`.is-morphing`); hover switches instantly, `muted` to the primary ink and the other tones to a deeper fill.
-- Every tone's text measures at least 4.5:1, resting and hovered, in all four theme blocks.
-- Under reduced motion every leg lands at once; without the Web Animations API, the width jumps to its new value.
-- A disabled chip is semi-transparent, with a `not-allowed` cursor and no hover change.
-
-## Technologies
-
-- The label reuses `TxTextTransformer`'s fade mode, so text comes only from `label` and there are no slots.
-- Motion reference: [@flohoeller's Chatbox component clip](https://x.com/flohoeller/status/2102660458658582913).
-- Source: `packages/tuffex/packages/components/src/mode-chip/`.
-
 <TuffDocSourceLink />

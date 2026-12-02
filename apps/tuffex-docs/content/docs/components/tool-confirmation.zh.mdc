@@ -61,12 +61,6 @@ code: |
 
 ## 概述
 
-- 组件不执行工具，也不保存授权，只派发决定；执行与持久化由宿主完成。
-- 允许与拒绝只能由用户点击触发，宿主不得用计时器自动放行。
-- 拒绝同样携带 `remember`，因此「本次会话都拒绝」也能实现。
-- `remember` 是内部状态，初值 `false`，派发后不复位：卡片按一次性使用设计。
-- 根节点为 `role="group"`，可访问名称为 `${toolName} confirmation`。
-
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/tool-confirmation/`。
+- 纯决策门禁：组件不执行工具也不持久化授权，由宿主负责执行与记录。
+- 允许与拒绝只能由用户主动点击触发，宿主严禁通过计时器自动放行。
+- 允许与拒绝均携带 `remember`（内部状态，初值 `false`，一次性卡片）；根节点为 `${toolName} confirmation` 命名的 `role="group"`。

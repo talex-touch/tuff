@@ -119,18 +119,4 @@ code: |
 | `--tx-badge-blur` | caller | Blur of the closed state; default `2px`. |
 | `--tx-badge-slide-ease` / `--tx-badge-pop-ease` / `--tx-badge-close-ease` | caller | Easing of the three motion phases. |
 
-## Overview
-
-- The root is an inline pill `span`.
-- With `dot`, only `.tx-badge__dot` renders; otherwise the default slot wins over `value`.
-- `value` defaults to `0`, so a badge with no slot and no `dot` shows `0`.
-- A numeric `value` rolls by place value (9 → 10 grows a digit instead of swapping the number); strings and slot content render as-is.
-- The `open` motion plays only on toggles, never on first mount; under reduced motion it is off and numbers update in place.
-- There is no click event, positioning, overflow truncation, or anchoring; attach interactions to the surrounding control.
-
-## Technologies
-
-- Numbers render through `TxTextMorph`; the pill's width follows its container animation instead of being measured.
-- Source: `packages/tuffex/packages/components/src/badge/`.
-
 <TuffDocSourceLink />

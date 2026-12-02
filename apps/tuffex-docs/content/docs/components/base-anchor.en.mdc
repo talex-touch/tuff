@@ -215,6 +215,7 @@ code: |
 | `closeOnEsc` | `boolean` | `true` | Closes on Escape. |
 | `toggleOnReferenceClick` | `boolean` | `true` | Toggles on reference click; turn it off for references that handle their own clicks. |
 | `hoverBridge` | `boolean` | `false` | While open, fills the gap to the reference with an invisible hit area; `TxTooltip` enables it when needed. |
+| `delayNode` | `AnchorDelayNode \| null` | `null` | Optional anchor-delay chain node coordinating hover travel, safe triangles, and nested outside-click exemptions. |
 
 ### Events
 
@@ -273,17 +274,8 @@ code: |
 
 ## Overview
 
-- With `modelValue` it is controlled; otherwise it keeps its own open state. Each change emits `open` or `close`.
-- `maxHeight` shrinks to the space left in the viewport; overflow scrolls inside the card body, so read the scroll position from the body.
-- The anchor family draws no arrow by default: BaseAnchor, Tooltip, Popover, and the DropdownMenu, ContextMenu, and Select built on them. A `showArrow` arrow moves with the panel's content layer.
-- `drip` / `bead` work on vertical placements only; side placements fall back to `opacity`. They need a measurable height, so `unlimitedHeight` shows and hides instantly.
-- `drip` / `bead` paint their own surface: no `TxCard` and no arrow, so panel background, shadow, and variant do not apply. The trigger needs an opaque background.
-- Under reduced motion, every animation jumps to its end state.
-- Escape closes an open anchor in the capture phase and calls `preventDefault()`, so an enclosing modal or drawer ignores the same keypress and stays open.
-
-## Technologies
-
-- The panel is teleported to `<body>` and positioned by Floating UI in document coordinates; GSAP drives the classic types and a rAF loop drives `drip` / `bead`.
-- Source: `packages/tuffex/packages/components/src/base-anchor/`.
+- Controlled when `modelValue` is passed and self-managed otherwise; `maxHeight` shrinks to remaining viewport space with scrolling inside the card body.
+- Escape closes an open anchor in the capture phase and calls `preventDefault()`, keeping any enclosing modal or drawer open.
+- `drip`/`bead` animations apply to vertical placements only (falling back to `opacity` on side placements and snapping when `unlimitedHeight` is set) and require an opaque trigger background; reduced motion jumps straight to the end state.
 
 <TuffDocSourceLink />

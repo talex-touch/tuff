@@ -9,12 +9,6 @@ syncStatus: reviewed
 verified: false
 ---
 
-## Overview
-
-`TxMotionDock` lays actual caller-provided items on a refraction shelf. Pointer distance influences the item under the pointer and its neighbors; magnified icons grow up out of the shelf, and the source spring keeps width and height synchronized. The item under the pointer or keyboard focus shows a name bubble above it, and a dot marks the selected item. A dragged icon follows the pointer while its neighbors make room, and release returns a new ordered item array. It never replaces the caller's items with built-in demo colors or mutates the provided array.
-
-The dock is a horizontal toolbar. Native buttons and links use roving focus, localized instructions and a polite announcement after an actual reorder. Pausing stops magnification and restores resting sizes; making room during a drag and the drop still animate. With reduced motion nothing magnifies, a dragged icon still follows the pointer, and every other item moves straight into place. While the dock is off screen or the document is hidden, all animation stops. Items stay readable and operable throughout.
-
 ## Usage
 
 ### Controlled items and slots
@@ -133,9 +127,3 @@ No imperative method is required. `items`, `activeId`, `reorderable` and `paused
 - Use `reorderable=false` for fixed app/navigation order. Disabled items remain part of the data but cannot activate, focus through the toolbar or start a drag.
 - Keep the dock compact enough for its host; the room magnification needs is already inside the component. Visible labels truncate to their slot, so keep `showLabels=false` and use the name bubble when names run long.
 - Do not add a second hover timer or spring. The component owns motion activity and cancels the single RAF when it settles or suspends.
-
-## Technologies
-
-The implementation uses native pointer capture and HTML toolbar semantics. Layout is measured on input events and order changes, never in spring frames: before an order change each item's old position is recorded, and after it the item springs from there into its new slot (FLIP). Pointer magnification measures icons where they are drawn; keyboard focus measures resting slots, so both sides match. `stepSpring` (`utils/animation/spring`) advances each axis on one of three springs. Size keeps the source parameters and never overshoots; making room is critically damped, about 0.3s; only a released icon inherits the pointer's velocity over the last 100ms, at a damping ratio near 0.8, so it may overshoot slightly. A single demand-driven RAF writes the size custom property, `translate` and `scale` of each item and stops once everything is at rest. `useMotionActivity` owns SSR-safe visibility, hidden-document, reduced-motion and KeepAlive suspension. On deactivation the icons go straight to rest; RAF ownership, pointer capture and pending drag state are released on deactivation/unmount. No observers or global listeners are duplicated by the dock.
-
-Adapted under MIT. Copyright (c) 2026 SYED  SUBHAN UDDIN. This page records implementation contracts; it does not claim a completed browser or package verification run.

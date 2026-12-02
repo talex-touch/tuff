@@ -119,4 +119,23 @@ describe('txButton progress & status motion contract', () => {
     for (const rule of rootColourTransitions)
       expect(rule.selectors.every(s => s.includes('.is-morphing')), rule.selectors.join(', ')).toBe(true)
   })
+
+  it('drives spinner-slot expansion purely from JS spring without conflicting CSS width transitions', () => {
+    const slotRules = all.filter(r => r.selectors.some(s => s.includes('.tx-button__spinner-slot') && !s.includes('.tx-button__spinner ')))
+    expect(slotRules.length).toBeGreaterThan(0)
+    for (const rule of slotRules) {
+      const transition = rule.declarations.get('transition') ?? ''
+      expect(transition).not.toMatch(/\b(?:width|margin-right)\b/)
+    }
+  })
+
+  it('declares press scale and icon crossfade transitions only inside prefers-reduced-motion: no-preference', () => {
+    const buttonPressAndIconMotion = all.filter(r =>
+      r.selectors.some(s => s === '.tx-button' || s.includes('.tx-button__icon'))
+      && (r.declarations.has('transition') || r.declarations.has('transition-duration')),
+    )
+    expect(buttonPressAndIconMotion.length).toBeGreaterThan(0)
+    for (const rule of buttonPressAndIconMotion)
+      expect(rule.media, rule.selectors.join(', ')).toBe(NO_PREFERENCE)
+  })
 })

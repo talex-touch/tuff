@@ -1,0 +1,265 @@
+---
+title: SurfaceIcon
+description: Multi-surface icon tile with corner badges, flexible labels, and pointer-tracking glow.
+category: Basic
+status: beta
+since: 0.9.14
+tags: [icon, surface, glass, touch, badge, glow]
+syncStatus: reviewed
+verified: true
+---
+
+## Usage
+
+### Interactive Playground
+`TxSurfaceIcon` builds `TxTouchSurface` liquid physics (magnetic hover lean, velocity stretch, tactile spring swell) into a standalone icon tile whose surface material, corner `TxBadge`, and labels can be switched freely.
+:::TuffDemoWrapper{demo="SurfaceIconPlaygroundDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxSurfaceIcon
+      name="i-carbon-rocket"
+      surface="glass"
+      size="lg"
+      label="Launcher"
+      label-placement="bottom"
+      :badge="3"
+      badge-variant="error"
+      badge-placement="top-right"
+      @click="onLaunch"
+    />
+  </template>
+---
+:::
+
+### Surfaces, Corner Badges, and Labels
+Seven switchable surface modes (`none`, `solid`, `tinted`, `blur`, `base`, `glass`, and `refraction`) all share the built-in `TxTouchSurface` physics and G2 continuous squircle frame. Corner badges move with the tile and stay anchored to the four corners without clipping.
+:::TuffDemoWrapper{demo="SurfaceIconShowcaseDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <!-- Seven switchable surface modes (all with built-in TxTouchSurface) -->
+    <TxSurfaceIcon name="i-carbon-star" surface="none" label="None" />
+    <TxSurfaceIcon name="i-carbon-settings" surface="solid" label="Solid" />
+    <TxSurfaceIcon name="i-carbon-magic-wand" surface="tinted" tone="primary" label="Tinted" />
+    <TxSurfaceIcon name="i-carbon-cloud" surface="blur" label="Blur" />
+    <TxSurfaceIcon name="i-carbon-layers" surface="base" surface-mode="acrylic" label="Base · Acrylic" />
+    <TxSurfaceIcon name="i-carbon-compass" surface="glass" label="Glass" />
+    <TxSurfaceIcon name="i-carbon-aperture" surface="refraction" label="Refraction" />
+
+    <!-- Four-corner badges -->
+    <TxSurfaceIcon
+      name="i-carbon-notification"
+      label="Inbox"
+      :badge="12"
+      badge-variant="error"
+      badge-placement="top-right"
+    />
+    <TxSurfaceIcon
+      name="i-carbon-cloud"
+      label="Synced"
+      badge-dot
+      badge-variant="success"
+      badge-placement="bottom-right"
+    />
+
+    <!-- Inside label -->
+    <TxSurfaceIcon
+      name="i-carbon-flash"
+      surface="tinted"
+      tone="primary"
+      label="Quick Run"
+      label-placement="inside-end"
+    />
+  </template>
+---
+:::
+
+### Custom Icon and Badge Slots
+Override the built-in `TxIcon`, text label, or `TxBadge` using the `#icon` (or `#default`), `#label`, and `#badge` slots.
+
+:::TuffCodeBlock{lang="vue"}
+---
+code: |
+  <template>
+    <TxSurfaceIcon surface="glass" tone="primary" size="lg" label-placement="bottom">
+      <template #icon>
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2Z" />
+        </svg>
+      </template>
+      <template #label>Custom Glyph</template>
+      <template #badge>
+        <TxBadge value="PRO" variant="primary" />
+      </template>
+    </TxSurfaceIcon>
+  </template>
+---
+:::
+
+### Best Practices
+
+- `interactive` defaults to `true` and renders a native `<button type="button">`; pass `:interactive="false"` for purely decorative tiles so assistive tech does not announce an inactive control.
+- Use `solid` or `tinted` on neutral app grids and toolbars; switch to `blur`, `glass`, `refraction`, or `base` over colorful imagery — all materials share built-in `TxTouchSurface` physics.
+- Keep badges for high-signal indicators (unread counts, live status dots, new markers); numeric `0` hides the badge by default, while `badge-dot` displays a persistent dot.
+- Always supply `alt` or `aria-label` when rendering an icon-only interactive tile without a visible `label`.
+- Leave breathing room around the tile so the built-in `TxTouchSurface` lean/swell and corner badges are not clipped by a tight `overflow: hidden` ancestor.
+
+## API Reference
+
+### Props
+::TuffPropsTable
+---
+rows:
+  - name: icon
+    type: 'TxIconSource | null'
+    default: 'null'
+    description: 'Structured icon source forwarded to the inner TxIcon.'
+  - name: name
+    type: 'string'
+    default: "''"
+    description: 'Icon class name (such as i-carbon-settings) or built-in TxIcon name.'
+  - name: alt
+    type: 'string'
+    default: "''"
+    description: 'Icon description; also acts as the accessible button name when no label or ariaLabel is set.'
+  - name: iconSize
+    type: 'number'
+    default: 'auto'
+    description: 'Explicit glyph size in px; defaults to 50% of the tile box size.'
+  - name: colorful
+    type: 'boolean'
+    default: 'false'
+    description: 'Preserves original multi-color SVG artwork instead of rendering a monochrome mask.'
+  - name: empty
+    type: 'string'
+    default: "''"
+    description: 'Fallback image URL forwarded to TxIcon when no icon resolves.'
+  - name: size
+    type: "'sm' | 'md' | 'lg' | number"
+    default: "'md'"
+    description: 'Tile box dimension: sm (36px), md (48px), lg (60px), or a custom numeric px size.'
+  - name: radius
+    type: 'number | string'
+    default: '25% of size (9/12/15px)'
+    description: 'Continuous G2 squircle corner radius; numbers convert to px, while 50% / 999px stays a true circle.'
+  - name: tone
+    type: "'neutral' | 'primary' | 'success' | 'warning' | 'danger' | 'info'"
+    default: "'neutral'"
+    description: 'Semantic color role for tinted surfaces, ink contrast, and subtle specular tinting.'
+  - name: surface
+    type: "'none' | 'solid' | 'tinted' | 'blur' | 'base' | 'glass' | 'refraction'"
+    default: "'solid'"
+    description: 'Switchable surface material backing the tile: frameless, solid card, soft tint, frosted blur, configurable TxBaseSurface, pure-CSS G2 crystal glass, or calibrated TxGlassSurface lens.'
+  - name: surfaceMode
+    type: 'BaseSurfaceMode'
+    default: "'refraction'"
+    description: 'TxBaseSurface mode used when surface="base" (acrylic, mica, blur, refraction, pure, etc.).'
+  - name: flowLight
+    type: 'FlowLightVariant | false'
+    default: 'false'
+    description: 'Optional TxFlowLight variant forwarded to TxBaseSurface (surface="base" or "blur").'
+  - name: surfaceProps
+    type: 'Record<string, unknown>'
+    default: '-'
+    description: 'Extra props forwarded to TxBaseSurface or TxGlassSurface.'
+  - name: touch
+    type: 'boolean'
+    default: 'true'
+    description: 'Enables built-in TxTouchSurface liquid physics (magnetic lean, velocity stretch, press swell) independently of the active material.'
+  - name: touchProps
+    type: 'SurfaceIconTouchOptions'
+    default: '-'
+    description: 'Spring and deformation overrides forwarded to the built-in TxTouchSurface (lean, maxLean, hoverLift, pressGrow, stiffness, damping).'
+  - name: badge
+    type: 'boolean | number | string'
+    default: '-'
+    description: 'Corner badge value: true renders a dot, positive numbers render a morphing counter, non-empty strings render a pill; 0 or false hides it.'
+  - name: badgeDot
+    type: 'boolean'
+    default: 'false'
+    description: 'Forces dot indicator mode for the corner badge.'
+  - name: badgeVariant
+    type: "'default' | 'primary' | 'success' | 'warning' | 'error'"
+    default: "'default'"
+    description: 'Semantic variant forwarded to TxBadge.'
+  - name: badgeColor
+    type: 'string'
+    default: '-'
+    description: 'Custom background or dot color forwarded to TxBadge.'
+  - name: badgePlacement
+    type: "'top-right' | 'bottom-right' | 'top-left' | 'bottom-left'"
+    default: "'top-right'"
+    description: 'Corner of the icon surface box where the badge anchors.'
+  - name: badgeOffset
+    type: 'number | [number, number]'
+    default: '0'
+    description: 'Fine px nudge applied to the badge (uniform number or [x, y] tuple).'
+  - name: label
+    type: 'string'
+    default: "''"
+    description: 'Optional label text.'
+  - name: labelPlacement
+    type: "'bottom' | 'top' | 'start' | 'end' | 'inside-end' | 'inside-start' | 'inside-bottom'"
+    default: "'bottom'"
+    description: 'Places the label outside the surface box or inside it as a pill or vertical card.'
+  - name: interactive
+    type: 'boolean'
+    default: 'true'
+    description: 'Enables semantic button behavior, built-in TxTouchSurface physics, and pointer specular light.'
+  - name: disabled
+    type: 'boolean'
+    default: 'false'
+    description: 'Disables interaction and dims the tile.'
+  - name: tag
+    type: 'string'
+    default: "'button' / 'div'"
+    description: 'Overrides the root HTML tag (button when interactive, div otherwise).'
+  - name: glow
+    type: 'boolean'
+    default: 'true'
+    description: 'Enables pointer-tracking specular grazing wash and 1px directional rim catch-light (no click ripple).'
+  - name: glowColor
+    type: 'string'
+    default: '-'
+    description: 'Custom specular light color overriding the active tone.'
+  - name: ariaLabel
+    type: 'string'
+    default: '-'
+    description: 'Explicit accessible name taking precedence over alt.'
+---
+::
+
+### Events
+
+| Event | Payload | Description |
+|-------|---------|-------------|
+| `click` | `(event: MouseEvent)` | Emitted when `interactive` is true and not `disabled`. |
+
+### Slots
+
+| Name | Props | Description |
+|------|-------|-------------|
+| `icon` | - | Replaces the glyph region, taking precedence over `#default` and `TxIcon`. |
+| `default` | - | Replaces the default `TxIcon` content. |
+| `label` | - | Replaces the text `label`, rendered outside or inside the surface according to `labelPlacement`. |
+| `badge` | - | Replaces the built-in `TxBadge` while staying anchored to the surface frame corners. |
+
+### CSS Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `--tx-si-size` | `48px` | Base tile box side length (`sm`: 36px, `lg`: 60px). |
+| `--tx-si-radius` | `25%` of size | Continuous G2 squircle corner radius (`sm`: 9px, `md`: 12px, `lg`: 15px). |
+| `--tx-si-gap` | `6px` | Spacing between the surface frame and an outside label. |
+| `--tx-si-glow` | `var(--tx-color-white, #fff)` | Color used by the specular grazing wash and directional bevel catch-light. |
+| `--tx-si-mx` / `--tx-si-my` | `50%` | Pointer coordinates relative to the surface frame, updated per animation frame. |
+| `--tx-si-badge-ox` / `--tx-si-badge-oy` | `0px` | Fine X/Y pixel offset for the corner badge. |
+
+## Overview
+
+- Built-in `TxTouchSurface` wraps the icon frame and corner badges so every surface material gets magnetic lean, velocity stretch, and spring swell out of the box with zero click ripple; pass `:touch="false"` to disable physics.
+- `glass` renders a pure-CSS G2 continuous superellipse with a 135° masked diagonal specular bevel (zero SVG filter so `corner-shape: superellipse` stays active); `refraction` mounts a calibrated optical lens in Chromium, while `blur` and `base` delegate to `TxBaseSurface`.
+- Under `prefers-reduced-motion: reduce`, liquid deformation and transitions stop; high-contrast modes hide decorative specular layers and draw an opaque bordered tile.
+
+<TuffDocSourceLink />

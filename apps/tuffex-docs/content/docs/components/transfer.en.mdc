@@ -197,14 +197,8 @@ rows:
 
 ## Overview
 
-- Each panel's select-all box covers only visible, enabled rows; a partial selection reports `aria-checked="mixed"`.
-- Rows move by checking them and pressing a middle button, or by double-clicking; double-clicking a disabled row does nothing.
-- A middle button turns primary and shows the pending count once rows are checked; with none checked it is disabled.
-- With `orderable`, ranks and first/last checks come from the unfiltered `modelValue`, so filtering never shifts them.
-
-## Technologies
-
-- Panels read `--tx-transfer-max-height` (default `320px`) and `--tx-transfer-min-height` (default `240px`); the props only write those variables, and the cap keeps scrolling inside the list.
-- Source: `packages/tuffex/packages/components/src/transfer/`.
+- Each panel’s select-all box covers only currently visible, enabled rows and reports `aria-checked="mixed"` on partial selection.
+- Rows move via checking + middle button or double-clicking an enabled row; middle buttons disable when nothing is checked.
+- With `orderable`, ranks and first/last boundaries derive from the unfiltered `modelValue`, unaffected by search filters.
 
 <TuffDocSourceLink label="View source" />

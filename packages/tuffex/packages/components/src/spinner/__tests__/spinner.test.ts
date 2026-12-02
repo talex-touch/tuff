@@ -45,6 +45,44 @@ describe('txSpinner', () => {
     expect(wrapper.find('.tx-spinner-container').exists()).toBe(false)
   })
 
+  it('renders 8-spoke radial spinner when variant="spokes"', () => {
+    const wrapper = mount(TxSpinner, {
+      props: {
+        variant: 'spokes',
+        size: 20,
+      },
+    })
+    const spinner = wrapper.find('.tx-spinner')
+    const svg = wrapper.find('.tx-spinner__spokes')
+    const spokes = wrapper.findAll('.tx-spinner__spoke')
+
+    expect(spinner.classes()).toContain('tx-spinner--spokes')
+    expect(svg.exists()).toBe(true)
+    expect(svg.attributes('width')).toBe('20')
+    expect(svg.attributes('height')).toBe('20')
+    expect(spokes).toHaveLength(8)
+    expect(spokes[0]!.attributes('transform')).toBe('rotate(0 12 12)')
+    expect(spokes[1]!.attributes('transform')).toBe('rotate(45 12 12)')
+    expect(spokes[7]!.attributes('transform')).toBe('rotate(315 12 12)')
+    expect(spokes[0]!.attributes('fill')).toBe('currentColor')
+    expect(spokes[3]!.attributes('style')).toContain('--tx-spoke-i: 3')
+    expect(wrapper.find('.tx-spinner-container').exists()).toBe(false)
+    expect(wrapper.find('.tx-spinner__svg').exists()).toBe(false)
+  })
+
+  it('prefers fallback SVG circle when fallback is true even if variant="spokes"', () => {
+    const wrapper = mount(TxSpinner, {
+      props: {
+        variant: 'spokes',
+        fallback: true,
+        size: 24,
+      },
+    })
+
+    expect(wrapper.find('.tx-spinner__svg').exists()).toBe(true)
+    expect(wrapper.find('.tx-spinner__spokes').exists()).toBe(false)
+  })
+
   it('does not render when visible is false', () => {
     const wrapper = mount(TxSpinner, {
       props: {

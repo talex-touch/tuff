@@ -104,16 +104,4 @@ Your own transition CSS computes the per-item delay from `--tx-stagger-index`.
 | `--tx-stagger-delay-base` | `delayBase` | Base delay. |
 | `--tx-stagger-easing` | `easing` | Timing function. |
 
-## Overview
-
-- It renders a Vue `TransitionGroup` with class `tx-stagger` and the root tag from `tag`, and adds no semantic role.
-- Slot children are numbered in order after fragments (such as `v-for`) are flattened and comments dropped; each child's own inline style is kept.
-- The built-in transition uses opacity and `translateY(6px)`, delaying each item by `delayBase + index × delayStep`.
-- `name` and `appear` reach `TransitionGroup` from the first render, so the initial appear transition runs.
-
-## Technologies
-
-- Each child is cloned with `cloneVNode` to add `--tx-stagger-index`; the timing props are written on the root as CSS variables.
-- Source: `packages/tuffex/packages/components/src/stagger/`.
-
 <TuffDocSourceLink />

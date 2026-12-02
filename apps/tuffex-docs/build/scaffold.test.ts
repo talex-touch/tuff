@@ -100,16 +100,20 @@ describe('tuffex-docs phase 1 scaffold', () => {
     expect(routes).toContain('/zh/button')
     expect(routes).toContain('/en/metric-card')
     expect(routes).toContain('/zh/metric-card')
+    expect(routes).toContain('/en/surface-icon')
+    expect(routes).toContain('/zh/surface-icon')
+    expect(routes).toContain('/en/surface-menu')
+    expect(routes).toContain('/zh/surface-menu')
     expect(routes).toContain('/en/concepts')
     expect(routes).toContain('/en/concepts/tds')
     expect(routes).toContain('/en/concepts/curvature')
     expect(routes).toContain('/en/composition')
-    expect(routes.length).toBeGreaterThanOrEqual(558)
+    expect(routes.length).toBeGreaterThanOrEqual(564)
 
     const enNav = buildTuffexNavigationFromDisk(join(appRoot, 'content/docs'), 'en')
     const zhNav = buildTuffexNavigationFromDisk(join(appRoot, 'content/docs'), 'zh')
-    expect(enNav.items.length).toBe(278)
-    expect(zhNav.items.length).toBe(278)
+    expect(enNav.items.length).toBe(281)
+    expect(zhNav.items.length).toBe(281)
     expect(enNav.suites.map(s => s.key)).toEqual([
       'concepts',
       'templates',
@@ -321,5 +325,11 @@ describe('tuffex-docs phase 1 scaffold', () => {
     expect(switcherSource).toContain(':title="item.fullLabel"')
     expect(switcherSource).toContain('docs-fw-switcher--icon-only')
     expect(switcherSource).toContain('@container docs-gallery-fw')
+
+    const statusBarSource = readFileSync(join(appRoot, 'app/components/docs/DocsFrameworkStatusBar.vue'), 'utf8')
+    expect(statusBarSource).not.toContain('docs-fw-strip__top')
+    expect(statusBarSource).not.toContain('docs-fw-strip__pills')
+    expect(statusBarSource).not.toContain('docs-fw-strip__pill')
+    expect(statusBarSource).not.toContain('<DocsFrameworkSwitcher')
   })
 })

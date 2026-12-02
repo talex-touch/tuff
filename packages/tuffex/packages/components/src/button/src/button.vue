@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import type { FunctionalComponent, ObjectDirective, VNode } from 'vue'
 import type { RippleEffect } from '@talex-touch/tuffex-core'
+import type { FunctionalComponent, ObjectDirective, VNode } from 'vue'
+import type { VibrateType } from '../../../../utils/vibrate'
 import type { ButtonEmits, ButtonProps } from './types'
 import { createRippleEffect } from '@talex-touch/tuffex-core'
-import { resolveButtonSize } from './size'
-import { computed, Fragment, h, nextTick, onBeforeUnmount, ref, Text, useAttrs, useSlots, watch } from 'vue'
-import { useFlip } from '../../../../utils/animation/flip'
-import { useVibrate, type VibrateType } from '../../../../utils/vibrate'
+import { computed, Fragment, h, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, Text, useAttrs, useSlots, watch } from 'vue'
+import { useVibrate } from '../../../../utils/vibrate'
 import Spinner from '../../spinner'
+import { resolveButtonSize } from './size'
+import { useButtonMotion } from './use-button-motion'
 defineOptions({
   name: 'TxButton',
 })
@@ -22,6 +23,7 @@ const props = withDefaults(defineProps<ButtonProps>(), {
   circle: false,
   loading: false,
   loadingVariant: 'spinner',
+  spinnerVariant: 'ring',
   progress: undefined,
   showProgress: true,
   formatProgress: undefined,
@@ -59,23 +61,11 @@ const vWave: ObjectDirective<HTMLElement> = {
 
 const buttonRef = ref<HTMLButtonElement | null>(null)
 const innerRef = ref<HTMLElement | null>(null)
-void innerRef.value
 const attrs = useAttrs()
 const slots = useSlots()
 
 const autoWidthEnabled = computed(() => {
   return !props.block && !props.circle
-})
-
-const { flip: flipSize } = useFlip(buttonRef, {
-  mode: 'size',
-  includeScale: false,
-  duration: 180,
-  easing: 'cubic-bezier(0.2, 0, 0, 1)',
-  size: {
-    width: true,
-    height: false,
-  },
 })
 
 const MORPH_MS = 420
@@ -131,6 +121,94 @@ const isInteractiveDisabled = computed(() => {
   return props.disabled || isBusy.value
 })
 
+const resolvedLoadingVariant = computed(() => {
+  if (props.loadingVariant)
+    return props.loadingVariant
+  const raw = attrs['loading-variant'] ?? attrs.loadingVariant
+  return typeof raw === 'string' ? raw : undefined
+})
+
+const showLoadingBar = computed(() => {
+  return props.loading && props.block && resolvedLoadingVariant.value === 'bar' && !showProgressLayer.value
+})
+
+const INTERNAL_INNER_CLASSES = [
+  'tx-button__spinner',
+  'tx-button__spinner-slot',
+  'tx-button__status-slot',
+  'tx-button__lead',
+  'tx-button__icon',
+  'tx-button__progress-value',
+]
+
+const slotHasContent = ref(Boolean(slots.default))
+
+function syncSlotContentFromDom() {
+  if (!slots.default) {
+    slotHasContent.value = false
+    return
+  }
+  const inner = innerRef.value
+  if (!inner) {
+    slotHasContent.value = true
+    return
+  }
+  for (const node of Array.from(inner.childNodes)) {
+    if (node.nodeType === 3 && node.textContent?.trim()) {
+      slotHasContent.value = true
+      return
+    }
+    if (node.nodeType === 1) {
+      const el = node as HTMLElement
+      if (!INTERNAL_INNER_CLASSES.some(cls => el.classList.contains(cls))) {
+        slotHasContent.value = true
+        return
+      }
+    }
+  }
+  slotHasContent.value = false
+}
+
+onMounted(syncSlotContentFromDom)
+onUpdated(syncSlotContentFromDom)
+
+const isIconOnly = computed(() => {
+  if (props.block && props.circle)
+    return false
+  if (props.circle)
+    return true
+  if (!props.icon)
+    return false
+  return !slotHasContent.value
+})
+
+const hasLeadIcon = computed(() => {
+  return Boolean(props.icon) && !isIconOnly.value
+})
+
+const showInlineSpinner = computed(() => {
+  return props.loading && !hasStatus.value && !showLoadingBar.value && !isIconOnly.value && !hasLeadIcon.value
+})
+
+const showLeadSpinner = computed(() => {
+  return hasLeadIcon.value && props.loading && !hasStatus.value && !showLoadingBar.value
+})
+
+const showOverlaySpinner = computed(() => {
+  return isIconOnly.value && props.loading && !hasStatus.value && !hasProgress.value && !showLoadingBar.value
+})
+
+const immediateSpinnerCollapse = computed(() => {
+  return hasStatus.value || showLoadingBar.value
+})
+
+const { spinnerSlotMounted, isWidthMorphing } = useButtonMotion(buttonRef, innerRef, {
+  autoWidth: autoWidthEnabled,
+  showInlineSpinner,
+  immediateCollapse: immediateSpinnerCollapse,
+  layoutDeps: () => [props.loading, hasProgress.value, resolvedStatus.value],
+})
+
 function triggerMorphWindow() {
   if (typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
     morphing.value = false
@@ -150,11 +228,6 @@ watch(
   ([nextLoading, nextProgress, nextStatus], [prevLoading, prevProgress, prevStatus]) => {
     if (nextStatus !== prevStatus || nextProgress !== prevProgress || nextLoading !== prevLoading)
       triggerMorphWindow()
-    if (!autoWidthEnabled.value)
-      return
-    void flipSize(async () => {
-      await nextTick()
-    })
   },
   { flush: 'sync' },
 )
@@ -194,49 +267,17 @@ const spinnerSize = computed(() => {
   return 16
 })
 
-const buttonStyle = computed(() => {
-  if (!showProgressLayer.value)
-    return undefined
-  return {
-    '--tx-button-progress-scale': `${progressRatio.value}`,
-  }
+const buttonStyle = computed<Record<string, string>>(() => {
+  const style: Record<string, string> = {}
+  if (showProgressLayer.value)
+    style['--tx-button-progress-scale'] = `${progressRatio.value}`
+  return style
 })
 
 const innerStyle = computed(() => {
   return {
     '--tx-button-spinner-size': `${spinnerSize.value}px`,
   }
-})
-
-const resolvedLoadingVariant = computed(() => {
-  if (props.loadingVariant)
-    return props.loadingVariant
-  const raw = attrs['loading-variant'] ?? attrs.loadingVariant
-  return typeof raw === 'string' ? raw : undefined
-})
-
-const showLoadingBar = computed(() => {
-  return props.loading && props.block && resolvedLoadingVariant.value === 'bar' && !showProgressLayer.value
-})
-
-function hasDefaultContent(): boolean {
-  const vnodes = slots.default?.({})
-  if (!vnodes || !vnodes.length)
-    return false
-  return vnodes.some((node: VNode) => {
-    if (typeof node.children === 'string')
-      return node.children.trim().length > 0
-    if (Array.isArray(node.children))
-      return node.children.some((child) => typeof child === 'string' ? child.trim().length > 0 : !!child)
-    return !!node.children
-  })
-}
-
-const isIconOnly = computed(() => {
-  if (props.block && props.circle)
-    return false
-  const slotHasContent = hasDefaultContent()
-  return props.circle || (props.icon && !slotHasContent)
 })
 
 /**
@@ -279,6 +320,7 @@ const classList = computed(() => {
       'has-progress': hasProgress.value,
       'has-status': hasStatus.value,
       'is-morphing': morphing.value,
+      'is-width-morphing': isWidthMorphing.value,
       'disabled': props.disabled,
       'plain': props.plain,
       'dashed': props.dashed,
@@ -376,23 +418,27 @@ if (props.autofocus) {
     </span>
     <span ref="innerRef" class="tx-button__inner" :style="innerStyle">
       <template v-if="!showLoadingBar">
-        <template v-if="isIconOnly">
+        <Transition v-if="isIconOnly" name="tx-button-glyph">
           <Spinner
-            v-if="loading && !hasStatus && !hasProgress"
+            v-if="showOverlaySpinner"
             class="tx-button__spinner is-overlay"
-            :visible="loading && !hasStatus && !hasProgress"
+            :visible="true"
             :size="spinnerSize"
+            :variant="spinnerVariant"
           />
-        </template>
-        <template v-else>
-          <span v-if="loading && !hasStatus" class="tx-button__spinner-slot is-visible">
-            <Spinner
-              class="tx-button__spinner"
-              :visible="loading && !hasStatus"
-              :size="spinnerSize"
-            />
-          </span>
-        </template>
+        </Transition>
+        <span
+          v-else-if="spinnerSlotMounted"
+          class="tx-button__spinner-slot"
+          :class="{ 'is-visible': showInlineSpinner }"
+        >
+          <Spinner
+            class="tx-button__spinner"
+            :visible="true"
+            :size="spinnerSize"
+            :variant="spinnerVariant"
+          />
+        </span>
       </template>
 
       <span v-if="hasStatus" class="tx-button__status-slot is-visible" aria-hidden="true">
@@ -415,7 +461,24 @@ if (props.autofocus) {
         </svg>
       </span>
 
-      <i v-if="icon && (!hasStatus || !isIconOnly)" class="tx-button__icon" :class="icon" />
+      <span v-if="hasLeadIcon" class="tx-button__lead" :class="{ 'is-loading': showLeadSpinner }">
+        <i class="tx-button__icon" :class="icon" aria-hidden="true" />
+        <Transition v-if="!showLoadingBar" name="tx-button-glyph">
+          <Spinner
+            v-if="showLeadSpinner"
+            class="tx-button__spinner is-lead"
+            :visible="true"
+            :size="spinnerSize"
+            :variant="spinnerVariant"
+          />
+        </Transition>
+      </span>
+      <i
+        v-else-if="icon && !hasStatus"
+        class="tx-button__icon"
+        :class="[icon, { 'is-hidden': showOverlaySpinner }]"
+        aria-hidden="true"
+      />
       <ButtonContent v-if="block" :nodes="$slots.default?.({})" />
       <slot v-else />
 

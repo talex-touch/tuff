@@ -3,7 +3,7 @@ title: "PaperCrumple 揉皱纸张"
 description: "拟真 3D 多面折痕揉纸微交互组件，支持按住揉皱、拖拽倾角、定向兰伯特光照、图像贴图与键盘操作"
 category: MotionInteraction
 status: beta
-since: 0.9.12
+since: 0.9.14
 tags: [paper, crumple, fold, 3d, tactile, drag, micro-interaction, canvas]
 syncStatus: reviewed
 verified: true
@@ -78,14 +78,5 @@ code: |
 | `reset` | `() => void` | 将纸张展平并将位移与倾角归零。 |
 | `crumpleLevel` | `Ref<number>` | 响应式的当前揉皱进度（0–1）。 |
 
-## 概述
-
-- 完整支持键盘交互（聚焦后按住 `Space`/`Enter` 揉皱，按 `Escape` 展平），并在 `prefers-reduced-motion: reduce` 下自动切为即时状态切换。
-- 仅在形变与回弹过渡期间驱动 `requestAnimationFrame`，静止后零持续帧开销。
-
-## 技术实现
-
-- 基于 Canvas 2D 构建确定性三角细分折痕网格、类 Voronoi 折脊场、画家算法深度排序、兰伯特漫反射着色及逐三角仿射图像映射。
-- 源码：`packages/tuffex/packages/components/src/paper-crumple/`。
 
 <TuffDocSourceLink />

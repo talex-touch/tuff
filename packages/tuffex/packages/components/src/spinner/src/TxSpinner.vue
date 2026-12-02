@@ -4,15 +4,19 @@ import { computed } from 'vue'
 
 defineOptions({
   name: 'TxSpinner',
+  inheritAttrs: false,
 })
 
 const props = withDefaults(defineProps<SpinnerProps>(), {
   size: 16,
   strokeWidth: 2,
+  variant: 'ring',
   fallback: false,
   visible: true,
   label: 'Loading',
 })
+
+const SPOKE_INDICES = [0, 1, 2, 3, 4, 5, 6, 7] as const
 
 const styleVars = computed(() => ({
   '--tx-spinner-size': `${props.size}px`,
@@ -24,7 +28,9 @@ const styleVars = computed(() => ({
   <Transition name="tx-spinner-visibility" appear>
     <span
       v-if="visible"
+      v-bind="$attrs"
       class="tx-spinner"
+      :class="[`tx-spinner--${variant}`, { 'is-fallback': fallback }]"
       :style="styleVars"
       role="status"
       aria-busy="true"
@@ -43,6 +49,28 @@ const styleVars = computed(() => ({
           stroke-linecap="round"
           stroke-dasharray="31.416"
           stroke-dashoffset="31.416"
+        />
+      </svg>
+      <svg
+        v-else-if="variant === 'spokes'"
+        class="tx-spinner__spokes"
+        viewBox="0 0 24 24"
+        :width="size"
+        :height="size"
+        aria-hidden="true"
+      >
+        <rect
+          v-for="index in SPOKE_INDICES"
+          :key="index"
+          class="tx-spinner__spoke"
+          x="10.9"
+          y="1.25"
+          width="2.2"
+          height="6"
+          rx="1.1"
+          fill="currentColor"
+          :transform="`rotate(${index * 45} 12 12)`"
+          :style="{ '--tx-spoke-i': index }"
         />
       </svg>
       <div v-else class="tx-spinner-container">
@@ -139,6 +167,15 @@ const styleVars = computed(() => ({
   }
 }
 
+@keyframes tx-spinner-spoke {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.18;
+  }
+}
+
 .tx-spinner {
   position: relative;
   display: inline-flex;
@@ -149,10 +186,17 @@ const styleVars = computed(() => ({
   color: var(--tx-text-color-secondary, #909399);
 
   scale: 1;
-  transition: opacity 0.18s cubic-bezier(0.2, 0, 0, 1), filter 0.18s cubic-bezier(0.2, 0, 0, 1), scale 0.18s cubic-bezier(0.2, 0, 0, 1);
+  transition:
+    opacity 0.2s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)),
+    filter 0.2s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)),
+    scale 0.2s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
   will-change: opacity, filter, scale;
 
   animation: tx-spinner-float-rotate 0.85s linear infinite;
+
+  &--spokes:not(.is-fallback) {
+    animation: none;
+  }
 
   &__svg {
     width: 100%;
@@ -163,13 +207,25 @@ const styleVars = computed(() => ({
   &__circle {
     animation: tx-spinner-dash 1.5s ease-in-out infinite;
   }
+
+  &__spokes {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  &__spoke {
+    opacity: 0.18;
+    animation: tx-spinner-spoke 0.8s linear infinite;
+    animation-delay: calc((var(--tx-spoke-i, 0) / 8 - 1) * 0.8s);
+  }
 }
 
 .tx-spinner-visibility-enter-from,
 .tx-spinner-visibility-leave-to {
   opacity: 0;
-  filter: blur(4px);
-  scale: 0.86;
+  filter: blur(3px);
+  scale: 0.72;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -190,6 +246,11 @@ const styleVars = computed(() => ({
   .tx-spinner .tx-spinner__circle {
     animation: none;
     stroke-dashoffset: 23.562;
+  }
+
+  .tx-spinner .tx-spinner__spoke {
+    animation: none;
+    opacity: calc(0.24 + (7 - var(--tx-spoke-i, 0)) * 0.1);
   }
 
   // The pulsing ball is the activity layer over the ring + float dot; frozen

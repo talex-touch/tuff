@@ -7,12 +7,6 @@ since: 0.7.0
 tags: [motion, carousel, perspective]
 ---
 
-## Overview
-
-`TxCarousel3D` renders real `items` and exposes their zero-based current index through `v-model`. Arc carousel, CoverFlow and Time Machine use independent source transforms. Every path has its own color and monochrome ID. Cards, previous/next controls, indicators and timeline all change the same current item.
-
-Dragging the stage changes it too. The deck follows the pointer 1:1 from the point you grabbed it and, on release, settles on the item the motion was heading for. With reduced motion the deck still follows the pointer; on release it jumps straight to the resting item.
-
 ## Usage
 
 ### Six source variants and custom content
@@ -113,11 +107,3 @@ Grabbing the deck while it is still moving continues from where it is drawn, not
 | `select(index)` | Select an item, rounding and clamping/wrapping the requested index. |
 
 Arrow keys select adjacent items; Home and End select boundary items. Native buttons support Enter/Space. The range scrubber retains its native keyboard behavior. Current captions are announced politely, and selection does not move focus unexpectedly. Dragging adds no shortcut and changes none: a drag never fires the click of the card it ends over, while Enter and Space on a focused card still select it.
-
-## Technologies
-
-Ported from Amicro `CardCarousel`, `CardCoverFlow`, `CardTimeMachine`, `cards.ts`, card registry entries and the reused ThreeDPage specimens at commit `43c29ce9cdd16459e3eab4992381b8d35b38776a`, under MIT, Copyright (c) 2026 SYED  SUBHAN UDDIN.
-
-CSS transforms use the shared spring compiler and `useMotionActivity`. Inactive/reduced motion renders the destination immediately without disabling selection. Time Machine's squircle filter uses a Vue `useId` identifier, so multiple instances and SSR hydration do not collide. No upstream image assets or React/Motion runtime are included.
-
-Dragging samples the drawn deck position, so a release past either end carries only the speed the deck is drawn at. The release is projected with `projectMomentum` and its velocity (a 100ms window, `createVelocityTracker`) is handed to the spring that drives selection (`stepSpring`): a damping ratio near 0.8 after a release that carried momentum, critical damping otherwise. The ends use `rubberband`. The stage takes native pointer capture only once movement passes 4 px, so clicks keep their target.

@@ -803,17 +803,8 @@ usePluginAccount().onDidChange((session) => {
 
 ## 概述
 
-- 有效性随值实时计算；消息在用户改过的字段离开后出现（切换窗口不算离开），之后随每次编辑更新。`validate()` 与提交显示全部消息。
-- 规则按顺序执行，遇到第一条错误即停止。异步规则在同步规则通过后运行，输入时防抖 300ms，超过 1 秒显示 `messages.validating`。
-- 提交先校验，再调用处理函数；处理函数返回 `false`、抛出异常或调用 `setErrors()` 即视为失败。失败时焦点移到错误摘要，没有摘要时移到第一个出错的字段。
-- 开启 `autosave` 后，停止编辑约一秒即保存，只校验改过的字段；`disabled` 与 `readonly` 的表单不自动保存。提交与 `confirmLeave()` 立即保存。
-- 控件经 `for` 或 `aria-labelledby` 关联 label，消息经 `aria-describedby` 关联，不设 `role="alert"`。
-- 标签旁的 `?` 是普通按钮，可访问名称来自 `messages.hint`；悬停或键盘聚焦时浮出 `hint` 的说明，Esc 关闭，指针可移入浮层。
-
-## 技术实现
-
-- `auto` 布局用容器查询判断表单自身的宽度；侧边布局用 CSS subgrid 让各项共享 label 列。
-- `schema` 只依赖 Standard Schema v1 接口，不引入校验库。
-- 源码：`packages/tuffex/packages/components/src/form/`；控件读取的 `useTxFormField` 在 `packages/tuffex/packages/utils/form-field.ts`，按需引入控件时不会带上表单；`provideTxFormHost` 在 `packages/tuffex/packages/utils/form-host.ts`，应用启动时提供它不会加载表单。
+- 规则先顺序执行同步校验（遇错即停），再防抖 300ms 执行异步校验；错误在字段编辑失焦后显示，或在 `validate()` / 提交失败时全量显示并将焦点移至错误摘要或首个出错字段。
+- 开启 `autosave` 后停止编辑约 1 秒自动保存变更字段（`disabled` / `readonly` 时跳过）；提交与 `confirmLeave()` 立即触发保存。
+- 控件经 `for` / `aria-labelledby` 关联标签、经 `aria-describedby` 关联提示（不设 `role="alert"`）；标签旁 `?` 说明支持悬停/聚焦展开与 Escape 关闭。
 
 <TuffDocSourceLink />

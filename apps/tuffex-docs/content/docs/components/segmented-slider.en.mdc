@@ -12,6 +12,7 @@ verified: true
 ## Usage
 
 ### Basic
+Shares the 4-tier `thumbVariant` ladder with `TxSlider` and `TxBaseSurface`: `refraction` (default optical SVG lens), `glass` (lightweight crystal CSS glass), `blur` (sheer frosted blur), and `solid` (opaque white capsule).
 :::TuffDemoWrapper{demo="SegmentedSliderSegmentedSliderDemo" code-lang="vue"}
 ---
 code: |
@@ -28,7 +29,10 @@ code: |
   </script>
 
   <template>
-    <TxSegmentedSlider v-model="value" :segments="segments" />
+    <TxSegmentedSlider v-model="value" :segments="segments" thumb-variant="refraction" />
+    <TxSegmentedSlider v-model="value" :segments="segments" thumb-variant="glass" />
+    <TxSegmentedSlider v-model="value" :segments="segments" thumb-variant="blur" />
+    <TxSegmentedSlider v-model="value" :segments="segments" thumb-variant="solid" />
   </template>
 ---
 :::
@@ -105,6 +109,7 @@ code: |
 | `disabled` | `boolean` | `false` | Blocks changes by click and keyboard. |
 | `showLabels` | `boolean` | `true` | Shows each segment's `label`, if it has one. |
 | `vertical` | `boolean` | `false` | Uses a vertical track that fills bottom-to-top. |
+| `thumbVariant` | `'solid' \| 'blur' \| 'glass' \| 'refraction'` | `'refraction'` | 4-tier material (reuses `SliderThumbVariant`): `solid` opaque white capsule only; `blur` crossfades on press/drag/flight into a sheer frosted blur bead (no SVG filter); `glass` crossfades into lightweight crystal CSS glass (no SVG filter); `refraction` (default) crossfades into a `<TxGlassSurface engine="lens">` optical displacement lens. |
 
 ### Events
 
@@ -118,6 +123,8 @@ code: |
 :::TuffCodeBlock{lang="ts"}
 ---
 code: |
+  export type SliderThumbVariant = 'solid' | 'blur' | 'glass' | 'refraction'
+
   export interface SegmentedSliderSegment {
     value: number | string // emitted when selected
     label?: string // text beside the stop
@@ -127,13 +134,8 @@ code: |
 
 ## Overview
 
-- The track is inset by half an active stop at each end, so the end stops sit wholly inside the box on either axis, and the fill ends at the selected stop's center.
-- The row is a `radiogroup` and each stop a `radio`.
-- Tab enters the row once, on the current stop; arrow keys move and stop at both ends, and Home / End jump to them. In the vertical layout, Up moves forward.
-- The focus ring shows only for keyboard use; hover slightly grows an unselected stop. Both stop under reduced motion.
-
-## Technologies
-
-- Source: `packages/tuffex/packages/components/src/segmented-slider/`.
+- Renders as `role="radiogroup"` with `role="radio"` stops: single Tab stop on the active stop, arrow keys step to ends (Up advances in vertical mode), `Home`/`End` jump ends, and cross-axis touch pans yield to page scroll.
+- All four `thumbVariant` tiers keep an opaque white rest/hover capsule; `blur`/`glass`/`refraction` crossfade into a vertically swollen bead only on press, scrub, or flight.
+- Reduced motion disables springs and swell immediately; high-contrast mode hides blur/glass/refraction layers and keeps the opaque capsule.
 
 <TuffDocSourceLink />

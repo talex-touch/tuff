@@ -71,14 +71,11 @@ const { pressed } = useLiquidTouch(card, { lean: 0.15, pressGrow: 0.08 })
 
 ### 最佳实践
 
-- 用在本来就该被触摸的表面上，如卡片、按钮、标签和磁贴；不会被点的静态面板不要加。
-- 表面会移动几个像素、放大几个百分点，周围要留出空间；父级设了 `overflow: hidden` 会把它裁掉。
-- 装着文字的表面把 `maxLean` 和 `maxStretch` 保持得小一些：内容会跟着表面一起变形。
-- 表面默认禁止文本选中，避免按压或划过时误高亮内容；若确实需要复制表面内文字，传 `selectable`。
-- 手指开始滚动页面时，表面会松手。需要手指在上面滑动的表面（如把手、触控板），给它设 `touch-action: none`（或 `pan-x` / `pan-y`）。
-- 触屏没有悬停，手指只有按下：手指落下时表面抬起，手指抬起或页面开始滚动时落回。
-- 参与期间它会写入 `translate` 与 `scale` 属性，所以你自己的 `transform` 不受影响，但自己写的 `translate`、`scale` 会在表面静止前被覆盖。
-- 暂时不能按的表面传 `disabled`，不要卸载效果。
+- 用在可交互表面（卡片、按钮、标签、磁贴）上，静态面板不加；暂时禁用时传 `disabled`，无需卸载效果。
+- 周围留出呼吸空间，避免父级 `overflow: hidden` 裁切抬起与膨胀形变。
+- 含文字的表面调小 `maxLean` 与 `maxStretch`，防止文本过度变形。
+- 默认禁止文本选中以避免按压或划过误高亮；需要复制内容时传 `selectable`。
+- 需要手指直接滑动的把手或触控区，显式设置 `touch-action: none`（或 `pan-x` / `pan-y`）。
 
 ## API 参考
 
@@ -106,10 +103,13 @@ const { pressed } = useLiquidTouch(card, { lean: 0.15, pressGrow: 0.08 })
 | 选项 | 类型 | 默认值 | 说明 |
 |--------|------|---------|-------------|
 | `disabled` | `MaybeRefOrGetter<boolean>` | `false` | 关闭效果。 |
+| `trigger` | `MaybeRefOrGetter<TouchTarget>` | `target` | 与形变表面分离时接收指针事件的触发元素。 |
+| `externalLift` | `MaybeRefOrGetter<number>` | `0` | 外部抬起下限（`0–1`），与悬停/按压平滑融合（如程序化滑行）。 |
 | `lean` | `MaybeRefOrGetter<number>` | `0.1` | 朝指针倾斜多远，按自身一半尺寸的比例。 |
 | `maxLean` | `MaybeRefOrGetter<number>` | `12` | 倾斜的最大距离，px。 |
 | `hoverLift` | `MaybeRefOrGetter<number>` | `0.3` | 鼠标或触控笔悬停时的抬起程度。 |
 | `pressGrow` | `MaybeRefOrGetter<number>` | `0.06` | 完全抬起时放大多少。 |
+| `pressGrowY` | `MaybeRefOrGetter<number>` | `pressGrow` | 可选的独立纵向膨胀比例，用于在不拉宽的前提下实现纵向外溢膨大。 |
 | `stretch` | `MaybeRefOrGetter<number>` | `0.0001` | 指针每 px/s 的速度使表面拉长多少，按尺寸的比例。 |
 | `maxStretch` | `MaybeRefOrGetter<number>` | `0.2` | 单个轴最多拉长多少。 |
 | `swell` | `MaybeRefOrGetter<number>` | `0.016` | 每单位抬起速度使宽度膨胀多少。 |
@@ -126,20 +126,8 @@ const { pressed } = useLiquidTouch(card, { lean: 0.15, pressGrow: 0.08 })
 
 ## 概述
 
-- 三件事同时发生，共用一根弹簧：表面抬起（悬停到 `hoverLift`，按下到 1）、朝指针倾斜（指针离中心的位置按半个尺寸折算，乘以 `lean`，以 `maxLean` 封顶）、顺着指针移动的方向拉长并在垂直方向变薄，体积保持不变。
-- 只有形状在变，写的是 `translate` 与 `scale`：表面保持布局给它的尺寸，玻璃表面也保留它的折射图。静止时什么都不写。
-- 玻璃透镜经 `--tx-glass-lift` 读取抬起程度，效果会设置它，阴影随之升降。
-- 鼠标只认主键，Ctrl 加点按忽略。按下之后在 `window` 上继续跟随，指针离开表面也照常，鼠标在没有按键的情况下移动则结束这次按下，免得松手丢失。
-- 手指落下时表面立即抬起、朝触点倾斜，手指抬起时松手。浏览器把手势当作滚动时会发出 `pointercancel`，表面同样松手。
-- 开启「减少动态效果」时，抬起不缓动，也不倾斜、不拉长。
-- 一切回到静止后，帧循环立即休眠。
-- 表面保留自己的支持范围：玻璃表面只在 Chromium 内核（Chrome、Edge、Electron）里折射，别处是磨砂玻璃，触摸效果两边一样。
-
-## 技术实现
-
-- 弹簧是 `@talex-touch/tuffex/utils` 的 `stepSpring`，由同一个 `requestAnimationFrame` 循环推进；指针速度是对其移动做的低通，鼠标的抖动不会被当成一次挥动。
-- 效果用的是 `translate` 与 `scale` 属性而不是 `transform`，自己带 `transform` 动画的表面不受影响。
-- 弹簧与 swell 同 `useLiquidDrag`，拖动的透镜与被触摸的表面手感就是同一种液体。
-- 源码：`packages/tuffex/packages/components/src/touch-surface/`。
+- 鼠标仅响应主键点击（忽略 Ctrl+点击）并在 `window` 上持续跟踪；触屏触发页面滚动时通过 `pointercancel` 立即释放表面，不劫持滚动。
+- 仅写入 `translate` 与 `scale`（静止时帧循环自动休眠），不影响布局尺寸与外部 `transform`。
+- 减弱动效下抬起即时生效，关闭倾斜与拉伸形变。
 
 <TuffDocSourceLink />

@@ -103,6 +103,11 @@
   display: block;
 }
 
+:where(tx-border-beam[size='sm']) {
+  display: inline-block;
+  max-width: 100%;
+}
+
 :where(
   tx-flow-light,
   tx-gradual-blur,

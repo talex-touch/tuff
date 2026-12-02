@@ -65,8 +65,4 @@ code: |
 | `description` | - | 替换说明。 |
 | `action` | - | 操作区，替换 `TxEmptyState` 的 `actions` 插槽。 |
 
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/empty/`。
-
 <TuffDocSourceLink />

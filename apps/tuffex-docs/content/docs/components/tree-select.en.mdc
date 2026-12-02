@@ -152,16 +152,8 @@ code: |
 
 ## Overview
 
-- The trigger is a focusable `role="combobox"` (`aria-haspopup="tree"`, `aria-controls` pointing at the popup) whose popup holds a `role="tree"` `TxTree`; Enter and Space toggle the dropdown, Escape closes it.
-- Single selection closes the dropdown and clears to `undefined`; multiple selection stays open and clears to `[]`.
-- Disabled nodes can't be selected but still expand when they have children.
-- Search uses `TxTree`'s default label filter, with no custom `filterMethod` or controlled `expandedKeys`; for domain search, compose an external search or use `TxTree` directly.
-- Trigger text is resolved from the current `nodes`; unknown selected keys stay selected but show no text.
-- `setValue()` only emits; the parent still owns `modelValue` through `v-model`, which ordinary code should prefer.
-
-## Technologies
-
-- The dropdown is a `TxPopover` that receives the placement and width props; the tree reuses `TxTree`, passing only `defaultExpandedKeys`, `filterText`, and `multiple`.
-- Source: `packages/tuffex/packages/components/src/tree-select/`.
+- Focusable `role="combobox"` (`aria-haspopup="tree"`) wrapping a `role="tree"` popup: Enter/Space toggle and Escape closes.
+- Single selection closes on pick and clears to `undefined`; multiple stays open and clears to `[]`, while disabled nodes remain expandable.
+- Search uses `TxTree`’s default label filter (no custom `filterMethod` or controlled `expandedKeys`); unknown selected keys remain selected without trigger text.
 
 <TuffDocSourceLink />

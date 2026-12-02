@@ -77,18 +77,4 @@ Default ranges: `width` 40–999, `height` 24–999, `radius` 0–64, `opacity` 
 | `update:values` | `(values: FineTuneValues)` | Fires on any edit with the whole new object. |
 | `change` | `(key, value)` | Fires with `update:values`, naming the key that moved and its new value. |
 
-## Overview
-
-- The layout segment reuses `TxFlatRadio`: a real `radiogroup`, arrow keys move between options, and the group is one tab stop.
-- The four numeric fields are `TxScrubField`: the caption is the handle, and values can be dragged, stepped with the keyboard, or typed.
-- The type picker opens upward as a `combobox` with a `listbox`: arrow keys rove from the current selection, Home / End, Enter or Space commits, Escape closes and restores focus, and outside clicks or focus-out close it.
-- Nothing is emitted when a value would not change; `disabled` reaches the segment, the fields, and the picker.
-- Under reduced motion the Adjust shimmer stops and the label returns to solid text.
-
-## Technologies
-
-- The type picker, `TxFineTuneChipSelect`, is internal and not exported.
-- Adapted from [Beautiful UI](https://www.beautifului.dev) (© 2026 Shane Levine, MIT).
-- Source: `packages/tuffex/packages/components/src/fine-tune-card/`.
-
 <TuffDocSourceLink />

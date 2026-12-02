@@ -320,17 +320,9 @@ Edges referencing an unknown node id are skipped automatically.
 
 ## Overview
 
-- **Always controlled:** the component never mutates `nodes` or `edges`. Drag deltas are held transiently and reported on release via `node-move`, with a 4px movement threshold suppressing spurious `node-click` events.
-- **Scroll-safe zooming:** `zoomable` listens only to `Ctrl / ⌘ + wheel` and HUD buttons so ordinary page scrolling is never trapped.
-- **Reduced motion compliant:** marching dashes, signal pulse beams and running-node halos are gated under `@media (prefers-reduced-motion: no-preference)`, preserving clear static cues when motion is reduced.
-- **Accessible interaction:** every node is keyboard-focusable (`Enter` / `Space` → `node-click`, `aria-selected`), the SVG connector layer carries `aria-hidden="true"`, and edge labels plus HUD controls use native `<button type="button">`.
-
-## Technologies
-
-- Component source: `packages/tuffex/packages/components/src/flowchart/src/TxFlowchart.vue`.
-- Pure routing & viewport geometry: `packages/tuffex/packages/components/src/flowchart/src/geometry.ts`.
-- Types: `packages/tuffex/packages/components/src/flowchart/src/types.ts`.
-- Originally ported from Beautiful UI (https://www.beautifului.dev) case 16, Flowchart, © 2026 Shane Levine, MIT, and expanded with multi-curve routing, signal pulses, execution statuses and viewport controls.
+- Always controlled: never mutates `nodes` or `edges`; drag deltas commit on release via `node-move` and suppress spurious `node-click` past a 4px drag threshold.
+- `zoomable` binds only `Ctrl/⌘ + wheel` and HUD buttons so ordinary page scrolling is never hijacked.
+- Nodes are keyboard-focusable (`Enter`/`Space` → `node-click`, `aria-selected`), connectors are `aria-hidden="true"`, and reduced motion disables looping dashes/pulses while preserving static cues.
 
 ## Related components
 

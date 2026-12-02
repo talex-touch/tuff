@@ -16,7 +16,7 @@ const beamTheme = computed(() => (colorMode.value === 'dark' ? 'dark' : 'light')
         </TxFlex>
       </TxCard>
     </TxBorderBeam>
-    <TxFlex direction="column" gap="20px">
+    <TxFlex direction="column" align="flex-start" gap="20px">
       <TxBorderBeam size="sm" :theme="beamTheme">
         <TxButton round variant="secondary">
           sm

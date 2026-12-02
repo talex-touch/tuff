@@ -63,8 +63,3 @@ code: |
 - Components still marked `In progress` in the sidebar have not been reviewed.
 - Screen-reader testing is manual, with no fixed test matrix.
 - Every component page links its source; a fix there reaches every consumer.
-
-## Technologies
-
-- Focus and contrast tokens: `packages/tuffex/packages/components/style/variables.scss`.
-- Theme and contrast selectors: [Theming](/en/theming).

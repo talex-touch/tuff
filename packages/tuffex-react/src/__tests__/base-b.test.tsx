@@ -256,10 +256,42 @@ describe('pack B inputs & interactive controls', () => {
         onChange={onSeg}
       />,
     )
+    expect(seg.container.querySelector('.tx-segmented-slider')?.className).toContain('is-thumb-refraction')
+    expect(seg.container.querySelector('.tx-segmented-slider')?.getAttribute('data-thumb-variant')).toBe('refraction')
+    expect(seg.container.querySelector('.tx-segmented-slider__capsule')).toBeTruthy()
+    expect(seg.container.querySelector('.tx-segmented-slider__glass.tx-glass-surface--lens')).toBeTruthy()
     act(() => {
       seg.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')[2]!.click()
     })
     expect(onSeg).toHaveBeenCalledWith('lg')
+
+    const segBlur = mount(
+      <TxSegmentedSlider
+        defaultValue="sm"
+        thumbVariant="blur"
+        segments={[{ value: 'sm', label: 'Small' }, { value: 'lg', label: 'Large' }]}
+      />,
+    )
+    expect(segBlur.container.querySelector('.tx-segmented-slider__blur')).toBeTruthy()
+
+    const segGlass = mount(
+      <TxSegmentedSlider
+        defaultValue="sm"
+        thumbVariant="glass"
+        segments={[{ value: 'sm', label: 'Small' }, { value: 'lg', label: 'Large' }]}
+      />,
+    )
+    expect(segGlass.container.querySelector('.tx-segmented-slider__css-glass')).toBeTruthy()
+
+    const segSolid = mount(
+      <TxSegmentedSlider
+        defaultValue="sm"
+        thumbVariant="solid"
+        segments={[{ value: 'sm', label: 'Small' }, { value: 'lg', label: 'Large' }]}
+      />,
+    )
+    expect(segSolid.container.querySelector('.tx-segmented-slider__capsule')).toBeTruthy()
+    expect(segSolid.container.querySelector('.tx-segmented-slider__glass')).toBeNull()
 
     const onRate = vi.fn()
     const rate = mount(<TxRating defaultValue={2} maxStars={5} showText onChange={onRate} />)

@@ -147,17 +147,4 @@ code: |
 | `--pulse-glow-sx` / `--pulse-glow-sy` | internal measurement | Per-axis halo scale of `pulse-outside`, from the element size. |
 | `--pulse-glow-boost` | optional consumer hook | Pulse glow gain; defaults to `1`. |
 
-## Overview
-
-- Every effect layer is `pointer-events: none` and never blocks the slot; the slot content supplies its own focus styling.
-- Without `borderRadius`, the first slot element's `border-top-left-radius` is used, falling back to the type preset.
-- Offscreen (256px margin), hidden, blurred, `<KeepAlive>`-deactivated, or low-battery (`html[data-low-battery-motion="1"]`) instances pause animations and stop the pulse rAF driver without emitting `activate` / `deactivate`.
-- Under reduced motion, the pulse types stop breathing.
-
-## Technologies
-
-- Each instance injects its own `<style>` scoped by `data-beam`; the pulse types run on a shared ~30fps rAF loop.
-- `styles.ts` and `pulse-driver.ts` are ported from [Jakubantalik/Libraries · border-beam](https://github.com/Jakubantalik/Libraries/tree/main/packages/border-beam) (MIT © Jakub Antalik).
-- Source: `packages/tuffex/packages/components/src/border-beam/`.
-
 <TuffDocSourceLink />

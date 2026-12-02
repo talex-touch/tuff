@@ -83,8 +83,4 @@ code: |
 | `disabled` | `boolean` | `false` | 禁用按钮。 |
 | `icon` | `string` | - | 按钮图标 class。 |
 
-## 技术实现
-
-- 源码：`packages/tuffex/packages/components/src/no-data/`。
-
 <TuffDocSourceLink />

@@ -7,12 +7,6 @@ since: 0.7.0
 tags: [motion, cards, spread]
 ---
 
-## Overview
-
-`TxCardSpread` renders caller-owned items. Each layout keeps its own source coordinates, stacking order and pivot. Hover and keyboard focus expand an uncontrolled deck; the toggle pins it open. `v-model:expanded` controls the layout directly. `v-model` is the zero-based selected item, independent of expansion.
-
-Drawing a card out of the deck chooses it. The card follows the pointer 1:1 from the point you grabbed, and a deliberate pull along its own upright selects its item; any other release puts it back. With reduced motion the card still follows the pointer, and every other motion jumps to rest.
-
 ## Usage
 
 ### All source layouts
@@ -120,11 +114,3 @@ A card that is still moving can be grabbed again and continues from where it is 
 | `toggle()` | Toggle pin/controlled expansion unless disabled. |
 
 Left/Right, Home and End select items; native buttons support Enter/Space. Escape releases the pin and emits a controlled collapse request. Focus expands the deck and remains visibly outlined. Dragging adds no shortcut and changes none: a drag never fires the click of the card it ends over, while Enter and Space on a focused card still select it.
-
-## Technologies
-
-Ported from Amicro `CardArc5`, `CardArc7`, `CardLongArc5`, `CardLinearSpread`, `CardCornerFan`, `CardStampArc`, `CardCascadeStagger`, `CardScatterSpread`, `CardWheelFan` and `FocusBlur` at commit `43c29ce9cdd16459e3eab4992381b8d35b38776a`, under MIT, Copyright (c) 2026 SYED  SUBHAN UDDIN.
-
-Transforms use the existing shared spring compiler. `useMotionActivity` removes motion offscreen, in hidden documents, during KeepAlive deactivation and for reduced motion; content and operations remain available. No React/Motion runtime or external demo assets are included.
-
-A drawn-out card is moved with the individual CSS `translate` and `scale` properties on the real card. The pose is measured from the card's unlifted, unmoved place, so the grabbed point stays under the pointer through the lift. On release the choice is projected with `projectMomentum`, and the card returns on the shared spring with the velocity sampled over the last 100ms (`createVelocityTracker`): a damping ratio near 0.8 after a release that carried momentum, critical damping otherwise. The deck takes native pointer capture only once movement passes 4 px, so clicks keep their target.

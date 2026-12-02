@@ -5,21 +5,16 @@ import type { FrameworkSupportStatus } from '~/data/tuffex-framework-matrix'
 import {
   buildFrameworkImportSnippet,
   buildFrameworkInstallSnippet,
-  DOCS_FRAMEWORK_META,
-  DOCS_FRAMEWORKS,
-  formatFrameworkStatusLabel,
-  formatTierDescription,
   getComponentFrameworkEntry,
 } from '~/data/tuffex-framework-matrix'
 import { useDocsFramework } from '~/composables/useDocsFramework'
-import DocsFrameworkSwitcher from './DocsFrameworkSwitcher.vue'
 
 const props = defineProps<{
   slug: string
 }>()
 
 const { locale, t } = useI18n()
-const { framework, setFramework } = useDocsFramework()
+const { framework } = useDocsFramework()
 const packageManager = useState<PackageManager>('docs-install-manager', () => 'pnpm')
 
 const localeKey = computed<'zh' | 'en'>(() => (locale.value === 'zh' ? 'zh' : 'en'))
@@ -31,24 +26,6 @@ const activeStatus = computed<FrameworkSupportStatus>(() => {
   return entry.value[framework.value]
 })
 
-const frameworkPills = computed(() => {
-  if (!entry.value)
-    return []
-  return DOCS_FRAMEWORKS.map((id) => {
-    const meta = DOCS_FRAMEWORK_META[id]
-    const status = entry.value![id]
-    return {
-      id,
-      label: meta.shortLabel,
-      fullLabel: meta.label,
-      icon: meta.icon,
-      status,
-      statusText: formatFrameworkStatusLabel(status, localeKey.value, id),
-    }
-  })
-})
-
-const tierTooltip = computed(() => (entry.value ? formatTierDescription(entry.value.tier, localeKey.value) : ''))
 const installSnippet = computed(() => buildFrameworkInstallSnippet(framework.value, packageManager.value))
 const importSnippet = computed(() => (entry.value ? buildFrameworkImportSnippet(entry.value, framework.value) : ''))
 
@@ -113,32 +90,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section v-if="entry" class="docs-fw-strip not-prose" aria-label="Framework adaptation status">
-    <div class="docs-fw-strip__top">
-      <div class="docs-fw-strip__pills">
-        <span class="docs-fw-strip__tier" :data-tier="entry.tier" :title="tierTooltip">
-          Tier {{ entry.tier }}
-        </span>
-        <button
-          v-for="pill in frameworkPills"
-          :key="pill.id"
-          type="button"
-          class="docs-fw-strip__pill"
-          :class="{ 'is-selected': framework === pill.id }"
-          :data-status="pill.status"
-          :aria-pressed="framework === pill.id"
-          :title="`${pill.fullLabel}: ${pill.statusText}`"
-          @click="setFramework(pill.id)"
-        >
-          <span class="docs-fw-strip__pill-icon" :class="pill.icon" aria-hidden="true" />
-          <span class="docs-fw-strip__pill-name">{{ pill.label }}</span>
-          <span class="docs-fw-strip__pill-sep" aria-hidden="true">·</span>
-          <span class="docs-fw-strip__pill-state">{{ pill.statusText }}</span>
-        </button>
-      </div>
-      <DocsFrameworkSwitcher size="sm" :component-slug="entry.id" show-status-dots />
-    </div>
-
+  <section v-if="entry" class="docs-fw-strip not-prose" aria-label="Framework install and import">
     <p v-if="statusNote" class="docs-fw-strip__note">
       <span class="i-carbon-information docs-fw-strip__note-icon" aria-hidden="true" />
       <span>{{ statusNote }}</span>
@@ -190,81 +142,6 @@ onBeforeUnmount(() => {
   box-shadow: inset 0 0 0 1px var(--docs-border-light);
   color: var(--docs-ink);
   font-size: 13px;
-}
-
-.docs-fw-strip__top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-}
-
-.docs-fw-strip__pills {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.docs-fw-strip__tier {
-  display: inline-flex;
-  align-items: center;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--docs-ink) 7%, transparent);
-  color: var(--docs-ink-regular);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.docs-fw-strip__pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--docs-surface);
-  box-shadow: inset 0 0 0 1px var(--docs-border-light);
-  color: var(--docs-ink-regular);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.docs-fw-strip__pill[data-status='ready'] {
-  background: color-mix(in srgb, var(--tx-color-success, #67c23a) 12%, var(--docs-surface));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-color-success, #67c23a) 35%, transparent);
-  color: color-mix(in srgb, var(--tx-color-success, #67c23a) 45%, var(--docs-ink));
-}
-
-.docs-fw-strip__pill[data-status='planned'] {
-  background: color-mix(in srgb, var(--tx-color-warning, #e6a23c) 11%, var(--docs-surface));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-color-warning, #e6a23c) 32%, transparent);
-  color: color-mix(in srgb, var(--tx-color-warning, #e6a23c) 45%, var(--docs-ink));
-}
-
-.docs-fw-strip__pill.is-selected {
-  box-shadow: inset 0 0 0 1.5px var(--docs-accent);
-}
-
-.docs-fw-strip__pill-icon {
-  font-size: 12px;
-}
-
-.docs-fw-strip__pill-name {
-  font-weight: 600;
-}
-
-.docs-fw-strip__pill-sep {
-  opacity: 0.45;
 }
 
 .docs-fw-strip__note {

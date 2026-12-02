@@ -246,6 +246,8 @@ declare module 'vue' {
     WorkspaceCanvasRippleOverlay: typeof import('./src/components/preview/WorkspaceCanvasRippleOverlay.vue')['default']
     WorkspaceFileTree: typeof import('./src/components/preview/WorkspaceFileTree.vue')['default']
     WorkspaceFileViewer: typeof import('./src/components/preview/WorkspaceFileViewer.vue')['default']
+    WorkspaceMediaPreview: typeof import('./src/components/preview/WorkspaceMediaPreview.vue')['default']
+    WorkspaceOfficePreview: typeof import('./src/components/preview/WorkspaceOfficePreview.vue')['default']
   }
 }
 
@@ -485,4 +487,6 @@ declare global {
   const WorkspaceCanvasRippleOverlay: typeof import('./src/components/preview/WorkspaceCanvasRippleOverlay.vue')['default']
   const WorkspaceFileTree: typeof import('./src/components/preview/WorkspaceFileTree.vue')['default']
   const WorkspaceFileViewer: typeof import('./src/components/preview/WorkspaceFileViewer.vue')['default']
+  const WorkspaceMediaPreview: typeof import('./src/components/preview/WorkspaceMediaPreview.vue')['default']
+  const WorkspaceOfficePreview: typeof import('./src/components/preview/WorkspaceOfficePreview.vue')['default']
 }
