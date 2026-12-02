@@ -6,13 +6,20 @@ import { TxAttachmentTray } from '@talex-touch/tuffex/attachment-tray'
 import { TxContextChunk, type ContextChunk } from '@talex-touch/tuffex/context-cards'
 import { TxMessageActions } from '@talex-touch/tuffex/message-actions'
 import { TxVoiceClip } from '@talex-touch/tuffex/voice-clip'
-import { computed, inject, unref } from 'vue'
+import { computed, inject, nextTick, ref, unref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useWidgetSandbox } from '~/modules/widget-sandbox/use-widget-sandbox'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
 import { describeTurnReasoning, shortTurnReasoning } from '~/modules/conversation/turn-info-rows'
 import { isAwaitingFirstToken } from './composer/send-state'
 import { homeMessageContextKey } from './composables/home-message-context'
+import {
+  formatAnnotationBatchContext,
+  formatAskAboutPassage,
+  useMessageAnnotations,
+  type PassageAnnotation,
+  type PendingPassageAnnotation
+} from './composables/usePassageSelection'
 import { useTurnError } from './composables/useTurnError'
 import { parseQuotedUserMessage } from './user-message-quote'
 
@@ -42,6 +49,12 @@ const props = defineProps<{
   branching: boolean
   speakState: TxAiSpeakState
   showMetrics: boolean
+  /** Optional owning conversation id for scoped inline annotations. */
+  conversationId?: string | null
+  /** Optional externally supplied annotations; defaults to reactive store for this message. */
+  annotations?: PassageAnnotation[]
+  /** Optional externally supplied pending inline annotation draft for this message. */
+  pendingAnnotation?: PendingPassageAnnotation | null
 }>()
 
 const emit = defineEmits<{
@@ -51,9 +64,152 @@ const emit = defineEmits<{
   (event: 'branch'): void
   (event: 'code-preview', preview: StreamMarkdownCodePreview): void
   (event: 'code-run', payload: CodeRunPayload): void
+  (event: 'annotation-save', annotation: PassageAnnotation): void
+  (
+    event: 'annotation-ask',
+    payload: {
+      quote: string
+      note: string
+      formatted: string
+      annotation?: PassageAnnotation
+    }
+  ): void
+  (
+    event: 'annotations-send-batch',
+    payload: { annotations: PassageAnnotation[]; formatted: string }
+  ): void
+  (event: 'annotation-remove', annotationId: string): void
 }>()
 
-const { t, locale } = useI18n()
+const i18n = useI18n()
+const { t, locale } = i18n
+
+function safeLabel(key: string, fallback: string, params?: Record<string, unknown>): string {
+  if (typeof i18n.te === 'function' && i18n.te(key)) {
+    return params ? t(key, params) : t(key)
+  }
+  return fallback
+}
+
+const {
+  annotations: storeAnnotations,
+  activePendingAnnotation: storePendingAnnotation,
+  savePendingAnnotation,
+  askPendingAnnotation,
+  cancelPendingAnnotation,
+  removePassageAnnotation,
+  clearMessageAnnotations,
+  sendAnnotationToComposer,
+  sendAnnotationsBatchToComposer
+} = useMessageAnnotations(
+  () => props.message.id,
+  () => props.conversationId
+)
+
+const resolvedAnnotations = computed<PassageAnnotation[]>(
+  () => props.annotations ?? storeAnnotations.value
+)
+
+const activePendingAnnotation = computed<PendingPassageAnnotation | null>(
+  () => props.pendingAnnotation ?? storePendingAnnotation.value
+)
+
+const annotationNoteDraft = ref('')
+const annotationInputRef = ref<HTMLInputElement | null>(null)
+
+watch(
+  activePendingAnnotation,
+  (next) => {
+    if (!next) {
+      annotationNoteDraft.value = ''
+      return
+    }
+    annotationNoteDraft.value = next.note ?? ''
+    void nextTick(() => {
+      annotationInputRef.value?.focus()
+    })
+  },
+  { immediate: true }
+)
+
+const annotationNotePlaceholder = computed(() =>
+  safeLabel('home.sidePanel.selectionPromptPlaceholder', 'Add a note or ask AI…')
+)
+const saveNoteLabel = computed(() => safeLabel('home.annotations.saveNote', 'Save note'))
+const askAiLabel = computed(() => t('home.sidePanel.selectionSend'))
+const sendBatchNotesLabel = computed(() =>
+  safeLabel(
+    'home.annotations.sendBatch',
+    `Send notes to chat (${resolvedAnnotations.value.length})`,
+    { count: resolvedAnnotations.value.length }
+  )
+)
+
+function handleSavePendingAnnotation(): void {
+  const current = activePendingAnnotation.value
+  if (!current) return
+  const saved = savePendingAnnotation(annotationNoteDraft.value)
+  if (saved) {
+    emit('annotation-save', saved)
+  }
+}
+
+function handleAskPendingAnnotation(): void {
+  const current = activePendingAnnotation.value
+  if (!current) return
+  const note = annotationNoteDraft.value.trim()
+  const formatted = askPendingAnnotation(note) ?? formatAskAboutPassage(current.quote, note)
+  emit('annotation-ask', {
+    quote: current.quote,
+    note,
+    formatted
+  })
+}
+
+function handleAnnotationInputKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    cancelPendingAnnotation()
+    return
+  }
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    if (event.metaKey || event.ctrlKey || event.shiftKey) {
+      handleAskPendingAnnotation()
+    } else {
+      handleSavePendingAnnotation()
+    }
+  }
+}
+
+function handleAskSavedAnnotation(annotation: PassageAnnotation): void {
+  const formatted = sendAnnotationToComposer(annotation)
+  emit('annotation-ask', {
+    quote: annotation.quote,
+    note: annotation.note,
+    formatted,
+    annotation
+  })
+}
+
+function handleRemoveSavedAnnotation(annotationId: string): void {
+  removePassageAnnotation(annotationId)
+  emit('annotation-remove', annotationId)
+}
+
+function handleSendAnnotationsBatch(): void {
+  const list = resolvedAnnotations.value
+  if (list.length === 0) return
+  const formatted = sendAnnotationsBatchToComposer(list) || formatAnnotationBatchContext(list)
+  emit('annotations-send-batch', { annotations: [...list], formatted })
+}
+
+function handleClearMessageAnnotations(): void {
+  const ids = resolvedAnnotations.value.map((item) => item.id)
+  clearMessageAnnotations()
+  for (const id of ids) emit('annotation-remove', id)
+}
 
 const {
   segmentsOf,
@@ -268,6 +424,121 @@ function copyReply(text: string): void {
         @error-action="activateErrorAction(message.error)"
       />
     </template>
+
+    <!-- Inline annotation composer opened when the reader chooses "Comment" on a highlighted span -->
+    <div
+      v-if="activePendingAnnotation"
+      class="HomeMessageRow-AnnotationEditor"
+      data-testid="home-message-annotation-editor"
+    >
+      <blockquote class="HomeMessageRow-AnnotationQuote">
+        {{ activePendingAnnotation.quote }}
+      </blockquote>
+      <input
+        ref="annotationInputRef"
+        v-model="annotationNoteDraft"
+        type="text"
+        class="HomeMessageRow-AnnotationInput"
+        data-testid="home-message-annotation-input"
+        :placeholder="annotationNotePlaceholder"
+        :aria-label="annotationNotePlaceholder"
+        @keydown="handleAnnotationInputKeydown"
+      />
+      <div class="HomeMessageRow-AnnotationEditorActions">
+        <button
+          type="button"
+          class="HomeMessageRow-AnnotationBtn is-primary"
+          data-testid="home-message-annotation-save"
+          @click="handleSavePendingAnnotation"
+        >
+          <span class="i-ri-bookmark-line" aria-hidden="true" />
+          <span>{{ saveNoteLabel }}</span>
+        </button>
+        <button
+          type="button"
+          class="HomeMessageRow-AnnotationBtn"
+          data-testid="home-message-annotation-ask"
+          @click="handleAskPendingAnnotation"
+        >
+          <span class="i-ri-sparkling-line" aria-hidden="true" />
+          <span>{{ askAiLabel }}</span>
+        </button>
+        <button
+          type="button"
+          class="HomeMessageRow-AnnotationBtn is-ghost"
+          data-testid="home-message-annotation-cancel"
+          @click="cancelPendingAnnotation"
+        >
+          {{ t('common.cancel') }}
+        </button>
+      </div>
+    </div>
+
+    <!-- Saved inline annotation chips attached to this message row -->
+    <div
+      v-if="resolvedAnnotations.length > 0"
+      class="HomeMessageRow-Annotations"
+      data-testid="home-message-annotations"
+    >
+      <div class="HomeMessageRow-AnnotationChipList">
+        <div
+          v-for="annotation in resolvedAnnotations"
+          :key="annotation.id"
+          class="HomeMessageRow-AnnotationChip"
+          data-testid="home-message-annotation-chip"
+          :data-annotation-id="annotation.id"
+        >
+          <div class="HomeMessageRow-AnnotationChipBody">
+            <span class="HomeMessageRow-AnnotationChipQuote">“{{ annotation.quote }}”</span>
+            <span v-if="annotation.note" class="HomeMessageRow-AnnotationChipNote">
+              {{ annotation.note }}
+            </span>
+          </div>
+          <div class="HomeMessageRow-AnnotationChipActions">
+            <button
+              type="button"
+              class="HomeMessageRow-AnnotationIconBtn"
+              data-testid="home-message-annotation-chip-ask"
+              :title="askAiLabel"
+              :aria-label="askAiLabel"
+              @click="handleAskSavedAnnotation(annotation)"
+            >
+              <span class="i-ri-sparkling-line" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="HomeMessageRow-AnnotationIconBtn"
+              data-testid="home-message-annotation-chip-remove"
+              :title="t('common.remove')"
+              :aria-label="t('common.remove')"
+              @click="handleRemoveSavedAnnotation(annotation.id)"
+            >
+              <span class="i-ri-close-line" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="HomeMessageRow-AnnotationBatchBar">
+        <button
+          type="button"
+          class="HomeMessageRow-AnnotationBtn is-primary"
+          data-testid="home-message-annotations-send-batch"
+          @click="handleSendAnnotationsBatch"
+        >
+          <span class="i-ri-send-plane-2-line" aria-hidden="true" />
+          <span>{{ sendBatchNotesLabel }}</span>
+        </button>
+        <button
+          type="button"
+          class="HomeMessageRow-AnnotationBtn is-ghost"
+          data-testid="home-message-annotations-clear"
+          @click="handleClearMessageAnnotations"
+        >
+          {{ t('common.clear') }}
+        </button>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -429,6 +700,180 @@ function copyReply(text: string): void {
 .HomePage-MsgActionsSlotInner {
   min-height: 0;
   overflow: hidden;
+}
+
+.HomeMessageRow-AnnotationEditor,
+.HomeMessageRow-Annotations {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+
+  .HomePage-Message.user & {
+    max-width: 78%;
+  }
+}
+
+.HomeMessageRow-AnnotationEditor {
+  padding: 10px 12px;
+  border-radius: var(--shell-radius-md);
+  background: var(--shell-surface);
+  box-shadow: inset 0 0 0 1px var(--shell-primary-border);
+}
+
+.HomeMessageRow-AnnotationQuote {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--shell-primary);
+  color: var(--shell-text-secondary);
+  font-size: var(--shell-fs-sm);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.HomeMessageRow-AnnotationInput {
+  width: 100%;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-bg);
+  box-shadow: inset 0 0 0 1px var(--shell-border);
+  color: var(--shell-text-primary);
+  font-family: inherit;
+  font-size: var(--shell-fs-sm);
+  outline: none;
+
+  &:focus {
+    box-shadow: inset 0 0 0 1.5px var(--shell-primary);
+  }
+
+  &::placeholder {
+    color: var(--shell-text-muted);
+  }
+}
+
+.HomeMessageRow-AnnotationEditorActions,
+.HomeMessageRow-AnnotationBatchBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.HomeMessageRow-AnnotationBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-surface-2);
+  color: var(--shell-text-regular);
+  font-family: inherit;
+  font-size: var(--shell-fs-caption);
+  font-weight: 500;
+  cursor: pointer;
+
+  &.is-primary {
+    background: var(--shell-primary-soft);
+    color: var(--shell-primary);
+    box-shadow: inset 0 0 0 1px var(--shell-primary-border);
+  }
+
+  &.is-ghost {
+    background: transparent;
+    color: var(--shell-text-muted);
+
+    &:hover {
+      background: var(--shell-surface-2);
+      color: var(--shell-text-regular);
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.HomeMessageRow-AnnotationChipList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.HomeMessageRow-AnnotationChip {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--shell-radius-md);
+  background: var(--shell-surface);
+  box-shadow: inset 0 0 0 1px var(--shell-border);
+}
+
+.HomeMessageRow-AnnotationChipBody {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.HomeMessageRow-AnnotationChipQuote {
+  color: var(--shell-text-muted);
+  font-size: var(--shell-fs-caption);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.HomeMessageRow-AnnotationChipNote {
+  color: var(--shell-text-primary);
+  font-size: var(--shell-fs-sm);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.HomeMessageRow-AnnotationChipActions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.HomeMessageRow-AnnotationIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--shell-radius-sm);
+  background: transparent;
+  color: var(--shell-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--shell-surface-2);
+    color: var(--shell-text-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+    outline-offset: 1px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

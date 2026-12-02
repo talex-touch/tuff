@@ -9,6 +9,7 @@ import { MAIN_WINDOW_COMMAND_GROUPS } from '~/modules/shortcuts/main-window-comm
 import { shortcutChordLabel } from '~/modules/shortcuts/shortcut-chord'
 import { useCoreBoxShortcut } from '~/modules/shortcuts/useCoreBoxShortcut'
 import { COREBOX_TOGGLE_SHORTCUT_ID } from '../../../../shared/corebox-shortcut'
+import { CONVERSATION_MRU_COMMAND_ID, useConversationMru } from './useConversationMru'
 
 /**
  * The window ⌘/ opens: every command the MainWindow can run, grouped, with the key that runs it.
@@ -28,20 +29,32 @@ const emit = defineEmits<{
   (event: 'run', id: string): void
 }>()
 
-const { t } = useI18n()
+const i18n = useI18n()
+const { t } = i18n
 const { isMac } = useRendererPlatform()
 /** Open CoreBox runs on CoreBox's global key, which the user can rebind or the OS can refuse. */
 const { effectiveLabel: coreBoxKey } = useCoreBoxShortcut()
+const conversationMru = useConversationMru()
 
 const listRef = ref<HTMLElement | null>(null)
 const activeIndex = ref(0)
 
 interface PaletteRow {
-  command: MainWindowCommand
+  id: string
+  icon: string
   label: string
   /** The key that runs the command, or `null` when none does: no key is printed then. */
   chord: string | null
   runnable: boolean
+  /** Built-in handler for shell micro-commands registered directly by shell composables. */
+  builtinRun?: () => void | Promise<void>
+}
+
+function safeLabel(key: string, fallback: string): string {
+  if (typeof i18n.te === 'function' && i18n.te(key)) {
+    return t(key)
+  }
+  return fallback
 }
 
 const visible = computed({
@@ -57,23 +70,42 @@ function keyLabel(command: MainWindowCommand): string | null {
 
 function toRow(command: MainWindowCommand): PaletteRow {
   return {
-    command,
+    id: command.id,
+    icon: command.icon,
     label: t(command.labelKey),
     chord: keyLabel(command),
     runnable: command.enabled ? command.enabled() : true
   }
 }
 
+const mruQuickSwitchRow = computed<PaletteRow>(() => ({
+  id: CONVERSATION_MRU_COMMAND_ID,
+  icon: 'i-ri-arrow-left-right-line',
+  label: safeLabel('shortcuts.commands.switchRecentConversation', 'Switch to recent conversation'),
+  chord: isMac.value ? '⌃Tab' : 'Ctrl+Tab',
+  runnable: conversationMru.canQuickToggle(),
+  builtinRun: () => conversationMru.triggerQuickToggle().then(() => undefined)
+}))
+
 /**
  * Grouped for reading, flat for navigation: one list, two shapes of it, so ArrowDown can cross a
  * section boundary without the component knowing where the boundaries are.
  */
 const sections = computed(() =>
-  MAIN_WINDOW_COMMAND_GROUPS.map((group) => ({
-    group,
-    label: t(`shortcuts.group.${group}`),
-    rows: props.commands.filter((command) => command.group === group).map(toRow)
-  })).filter((section) => section.rows.length > 0)
+  MAIN_WINDOW_COMMAND_GROUPS.map((group) => {
+    const groupRows = props.commands.filter((command) => command.group === group).map(toRow)
+    if (
+      group === 'conversation' &&
+      !props.commands.some((command) => String(command.id) === CONVERSATION_MRU_COMMAND_ID)
+    ) {
+      groupRows.push(mruQuickSwitchRow.value)
+    }
+    return {
+      group,
+      label: t(`shortcuts.group.${group}`),
+      rows: groupRows
+    }
+  }).filter((section) => section.rows.length > 0)
 )
 
 const rows = computed(() => sections.value.flatMap((section) => section.rows))
@@ -84,7 +116,7 @@ function selectableIndexes(): number[] {
 }
 
 function scrollActiveIntoView(): void {
-  const id = rows.value[activeIndex.value]?.command.id
+  const id = rows.value[activeIndex.value]?.id
   if (id === undefined) return
   listRef.value
     ?.querySelector<HTMLElement>(`[data-command-id="${id}"]`)
@@ -104,7 +136,11 @@ function step(delta: number): void {
 
 function runRow(row: PaletteRow): void {
   if (!row.runnable) return
-  emit('run', row.command.id)
+  if (row.builtinRun) {
+    void row.builtinRun()
+  } else {
+    emit('run', row.id)
+  }
   visible.value = false
 }
 
@@ -174,19 +210,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown))
 
         <button
           v-for="row in section.rows"
-          :key="row.command.id"
+          :key="row.id"
           class="MainWindowCommandPalette-Row"
           :class="{
-            'is-active': rows[activeIndex]?.command.id === row.command.id,
+            'is-active': rows[activeIndex]?.id === row.id,
             'is-disabled': !row.runnable
           }"
           type="button"
           :disabled="!row.runnable"
-          :data-command-id="row.command.id"
+          :data-command-id="row.id"
           @click="runRow(row)"
           @pointermove="hoverRow(row)"
         >
-          <span class="MainWindowCommandPalette-Icon" :class="row.command.icon" />
+          <span class="MainWindowCommandPalette-Icon" :class="row.icon" />
           <span class="MainWindowCommandPalette-Label">{{ row.label }}</span>
           <TxKbd v-if="row.chord" class="MainWindowCommandPalette-Chord">{{ row.chord }}</TxKbd>
         </button>

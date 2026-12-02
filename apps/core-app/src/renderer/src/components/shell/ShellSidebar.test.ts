@@ -8,14 +8,18 @@ enableAutoUnmount(afterEach)
 
 /** What `useCoreBoxShortcut` reports: the label of the key that opens CoreBox, or none. */
 const coreBoxShortcutLabel = ref<string | null>(null)
-const route = reactive({ path: '/home' })
+const route = reactive<{ path: string; params?: Record<string, string> }>({
+  path: '/home',
+  params: {}
+})
+const routerPush = vi.hoisted(() => vi.fn())
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key })
 }))
 vi.mock('vue-router', () => ({
   useRoute: () => route,
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), resolve: vi.fn() })
+  useRouter: () => ({ push: routerPush, replace: vi.fn(), resolve: vi.fn() })
 }))
 vi.mock('@talex-touch/utils/transport', () => ({
   useTuffTransport: () => ({
@@ -85,7 +89,22 @@ vi.mock('./ShellNavItem.vue', () => ({
   }
 }))
 
+import {
+  resetConversationLoading,
+  setConversationLoading
+} from '~/modules/conversation/useConversationLoading'
 import ShellSidebar from './ShellSidebar.vue'
+import { resetConversationActivity } from './useConversationActivity'
+import { resetConversationMru, useConversationMru } from './useConversationMru'
+
+afterEach(() => {
+  routerPush.mockReset()
+  route.path = '/home'
+  route.params = {}
+  resetConversationLoading()
+  resetConversationActivity()
+  resetConversationMru()
+})
 
 /**
  * The search entry at the top of the sidebar teaches the key that opens CoreBox. That key is
@@ -146,5 +165,71 @@ describe('ShellSidebar settings context', () => {
 
     expect(wrapper.find('[data-to="/store"]').exists()).toBe(true)
     expect(wrapper.find('[data-to="/setting"]').exists()).toBe(true)
+  })
+})
+
+describe('ShellSidebar MRU Ctrl+Tab and live activity indicators', () => {
+  it('quick-toggles recent conversations via Ctrl+Tab and respects browser route / editable inputs', async () => {
+    const mru = useConversationMru()
+    mru.recordVisit('c1')
+    mru.recordVisit('c2')
+    route.path = '/home/c/c2'
+    route.params = { id: 'c2' }
+
+    const wrapper = mount(ShellSidebar)
+    await nextTick()
+
+    const ctrlTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      code: 'Tab',
+      ctrlKey: true,
+      cancelable: true
+    })
+    window.dispatchEvent(ctrlTab)
+    expect(ctrlTab.defaultPrevented).toBe(true)
+    expect(routerPush).toHaveBeenCalledWith('/home/c/c1')
+
+    // On /browser route, Ctrl+Tab is deferred to browser tab switching
+    routerPush.mockClear()
+    route.path = '/browser'
+    route.params = {}
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control' }))
+    const browserEvent = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      code: 'Tab',
+      ctrlKey: true,
+      cancelable: true
+    })
+    window.dispatchEvent(browserEvent)
+    expect(browserEvent.defaultPrevented).toBe(false)
+    expect(routerPush).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('surfaces live running & unread activity with mark-all-read while in settings context', async () => {
+    route.path = '/setting'
+    route.params = {}
+    const wrapper = mount(ShellSidebar)
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="shell-sidebar-activity"]').exists()).toBe(false)
+
+    setConversationLoading('c-bg', true)
+    await nextTick()
+    expect(wrapper.get('.ShellSidebar').attributes('data-running-count')).toBe('1')
+    expect(wrapper.get('[data-testid="shell-sidebar-running-badge"]').text()).toContain('1')
+
+    // Session finishes in the background while user stays in settings
+    setConversationLoading('c-bg', false)
+    await nextTick()
+    expect(wrapper.get('.ShellSidebar').attributes('data-running-count')).toBe('0')
+    expect(wrapper.get('.ShellSidebar').attributes('data-unread-count')).toBe('1')
+    expect(wrapper.get('[data-testid="shell-sidebar-unread-badge"]').text()).toContain('1')
+
+    await wrapper.get('[data-testid="shell-sidebar-mark-all-read"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="shell-sidebar-activity"]').exists()).toBe(false)
+    expect(wrapper.get('.ShellSidebar').attributes('data-unread-count')).toBe('0')
+    wrapper.unmount()
   })
 })

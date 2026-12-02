@@ -1,7 +1,7 @@
 <script lang="ts" name="ShellSidebar" setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
 import { useConversationEntry } from '~/modules/conversation/useConversationEntry'
@@ -9,6 +9,7 @@ import { useShellSidebar } from '~/modules/layout/useShellSidebar'
 import { groupedSettingNavigation } from '~/modules/settings/categories'
 import { useCoreBoxShortcut } from '~/modules/shortcuts/useCoreBoxShortcut'
 import { appSetting } from '~/modules/storage/app-storage'
+import { vTdsLiveAnimation } from '~/modules/style/live-animation-clock'
 import { useEnv } from '~/modules/hooks/env-hooks'
 import { useProjectStore } from '~/stores/projects'
 import MetaHintBadge from './MetaHintBadge.vue'
@@ -19,17 +20,77 @@ import ShellNavGroup from './ShellNavGroup.vue'
 import ShellNavItem from './ShellNavItem.vue'
 import ShellSearchEntry from './ShellSearchEntry.vue'
 import ShellUpdateNotice from './ShellUpdateNotice.vue'
+import { useConversationActivity } from './useConversationActivity'
+import { installConversationMruShortcut, useConversationMru } from './useConversationMru'
 /** How long the rail snap animates. Short enough to still feel like a latch, not a slide. */
 const SNAP_DURATION = 200
 
-const { t } = useI18n()
+const i18n = useI18n()
+const { t } = i18n
 const route = useRoute()
+const router = useRouter()
 const projectStore = useProjectStore()
 const transport = useTuffTransport()
 const { packageJson } = useEnv()
 const { collapsed, isDragging, startDrag } = useShellSidebar()
 const { enterPickedProjectConversation } = useConversationEntry()
 const { effectiveLabel: coreBoxShortcutLabel } = useCoreBoxShortcut()
+const conversationMru = useConversationMru()
+const {
+  loadingConversationIds,
+  runningConversationIds,
+  runningCount,
+  unreadIds,
+  unreadCount,
+  markConversationRead,
+  markAllConversationsRead,
+  syncConversationLoadingSnapshot
+} = useConversationActivity()
+
+function safeLabel(key: string, fallback: string, params?: Record<string, unknown>): string {
+  if (typeof i18n.te === 'function' && i18n.te(key)) {
+    return params ? t(key, params) : t(key)
+  }
+  return fallback
+}
+
+const activeConversationId = computed<string | null>(() => {
+  const params = route.params as Record<string, unknown> | undefined
+  return typeof params?.id === 'string' && params.id ? params.id : null
+})
+
+watch(
+  activeConversationId,
+  (id) => {
+    if (!id) return
+    conversationMru.recordVisit(id)
+    markConversationRead(id)
+  },
+  { immediate: true }
+)
+
+watch(
+  loadingConversationIds,
+  (next) => {
+    syncConversationLoadingSnapshot(next, activeConversationId.value)
+  },
+  { immediate: true }
+)
+
+const hasActivitySummary = computed(() => runningCount.value > 0 || unreadCount.value > 0)
+const runningBadgeLabel = computed(() =>
+  safeLabel('shell.history.runningCount', `${runningCount.value} running`, {
+    count: runningCount.value
+  })
+)
+const unreadBadgeLabel = computed(() =>
+  safeLabel('shell.history.unreadCount', `${unreadCount.value} unread`, {
+    count: unreadCount.value
+  })
+)
+const markAllReadLabel = computed(() => safeLabel('shell.history.markAllRead', 'Mark all read'))
+
+let disposeMruShortcut: (() => void) | null = null
 
 /**
  * The v2 design folds the settings category rail into the main sidebar, so the same column
@@ -68,6 +129,8 @@ watch(collapsed, () => {
 
 onBeforeUnmount(() => {
   if (snapTimer !== null) window.clearTimeout(snapTimer)
+  disposeMruShortcut?.()
+  disposeMruShortcut = null
 })
 
 /**
@@ -89,14 +152,37 @@ function openCoreBox(): void {
   transport.send(CoreBoxEvents.ui.show).catch(() => {})
 }
 
+function openConversation(id: string): void {
+  markConversationRead(id)
+  if (activeConversationId.value === id && route.path === `/home/c/${id}`) return
+  void router.push(`/home/c/${id}`)
+}
+
+function openFirstRunning(): void {
+  const id = runningConversationIds.value[0]
+  if (id) openConversation(id)
+}
+
+function openFirstUnread(): void {
+  const id = unreadIds.value[0]
+  if (id) openConversation(id)
+}
+
 onMounted(() => {
   void projectStore.initialize()
+  disposeMruShortcut = installConversationMruShortcut({
+    getActiveId: () => activeConversationId.value,
+    isRouteEligible: () => !route.path.startsWith('/browser'),
+    navigate: (id) => openConversation(id)
+  })
 })
 </script>
 <template>
   <aside
     class="ShellSidebar fake-background"
     :class="{ 'is-rail': collapsed, 'is-snapping': snapping }"
+    :data-running-count="runningCount"
+    :data-unread-count="unreadCount"
   >
     <div class="ShellSidebar-Backdrop" aria-hidden="true" />
     <ShellChromeBar />
@@ -115,6 +201,53 @@ onMounted(() => {
           <ShellBackRow />
 
           <ShellSearchEntry :placeholder="t('settingsNav.search')" @activate="openCoreBox" />
+
+          <div
+            v-if="hasActivitySummary"
+            class="ShellSidebar-ActivityStrip"
+            data-testid="shell-sidebar-activity"
+          >
+            <button
+              v-if="runningCount > 0"
+              type="button"
+              class="ShellSidebar-ActivityBadge is-running"
+              data-testid="shell-sidebar-running-badge"
+              :title="runningBadgeLabel"
+              :aria-label="runningBadgeLabel"
+              @click="openFirstRunning"
+            >
+              <span
+                v-tds-live-animation="'breathe'"
+                class="ShellSidebar-LiveDot"
+                aria-hidden="true"
+              />
+              <span>{{ collapsed ? runningCount : runningBadgeLabel }}</span>
+            </button>
+            <button
+              v-if="unreadCount > 0"
+              type="button"
+              class="ShellSidebar-ActivityBadge is-unread"
+              data-testid="shell-sidebar-unread-badge"
+              :title="unreadBadgeLabel"
+              :aria-label="unreadBadgeLabel"
+              @click="openFirstUnread"
+            >
+              <span class="ShellSidebar-UnreadDot" aria-hidden="true" />
+              <span>{{ collapsed ? unreadCount : unreadBadgeLabel }}</span>
+            </button>
+            <button
+              v-if="unreadCount > 0 && !collapsed"
+              type="button"
+              class="ShellSidebar-MarkAllRead"
+              data-testid="shell-sidebar-mark-all-read"
+              :title="markAllReadLabel"
+              :aria-label="markAllReadLabel"
+              @click="markAllConversationsRead"
+            >
+              <span class="i-ri-check-double-line" aria-hidden="true" />
+              <span>{{ markAllReadLabel }}</span>
+            </button>
+          </div>
         </div>
 
         <div class="ShellSidebar-SettingsNav">
@@ -457,6 +590,119 @@ onMounted(() => {
     width: 2px;
     background: var(--shell-primary);
     content: '';
+  }
+}
+
+.ShellSidebar-ActivityStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px 0;
+}
+
+.ShellSidebar-ActivityBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--shell-radius-full);
+  font-family: inherit;
+  font-size: var(--shell-fs-caption);
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+
+  &.is-running {
+    background: var(--shell-primary-soft);
+    color: var(--shell-primary);
+    box-shadow: inset 0 0 0 1px var(--shell-primary-border);
+  }
+
+  &.is-unread {
+    background: var(--shell-success-soft);
+    color: var(--shell-success);
+    box-shadow: inset 0 0 0 1px var(--shell-success-border);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.ShellSidebar-MarkAllRead {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  height: 22px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--shell-radius-sm);
+  background: transparent;
+  color: var(--shell-text-muted);
+  font-family: inherit;
+  font-size: var(--shell-fs-caption);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+
+  &:hover {
+    background: var(--shell-surface-2);
+    color: var(--shell-text-regular);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.ShellSidebar-LiveDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--shell-primary);
+  flex: none;
+  animation: shell-sidebar-dot-pulse 1440ms steps(16, end) infinite;
+}
+
+.ShellSidebar-UnreadDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--shell-success);
+  flex: none;
+}
+
+@keyframes shell-sidebar-dot-pulse {
+  0%,
+  100% {
+    scale: 0.94;
+    opacity: 0.52;
+  }
+  50% {
+    scale: 1;
+    opacity: 1;
+  }
+}
+
+html[data-live-anim-clock='active'] .ShellSidebar-LiveDot,
+html.tds-reduced-motion .ShellSidebar-LiveDot,
+html[data-live-anim-state='suppressed'] .ShellSidebar-LiveDot {
+  animation: none;
+}
+
+html.is-window-moving .ShellSidebar-LiveDot,
+html[data-live-anim-state='paused'] .ShellSidebar-LiveDot {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ShellSidebar-LiveDot {
+    animation: none;
   }
 }
 </style>

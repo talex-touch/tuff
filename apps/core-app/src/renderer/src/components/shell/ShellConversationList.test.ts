@@ -14,10 +14,12 @@ import type { Ref } from 'vue'
 import { LocalAiCliEvents } from '@talex-touch/utils/transport/events/local-ai-cli'
 import { ProjectEvents } from '@talex-touch/utils/transport/sdk/domains/project'
 import { TxPopover } from '@talex-touch/tuffex/popover'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, inject, nextTick, provide, ref, watch } from 'vue'
+
+enableAutoUnmount(afterEach)
 import {
   resetConversationLoading,
   setConversationLoading
@@ -27,6 +29,8 @@ import { useProjectStore } from '~/stores/projects'
 import { omniPanelShowEvent } from '../../../../shared/events/omni-panel'
 import ShellConversationList from './ShellConversationList.vue'
 import ShellSidebar from './ShellSidebar.vue'
+import { resetConversationActivity, useConversationActivity } from './useConversationActivity'
+import { resetConversationMru, useConversationMru } from './useConversationMru'
 
 const transportSendMock = vi.hoisted(() => vi.fn())
 const transportOnMock = vi.hoisted(() => vi.fn())
@@ -528,6 +532,9 @@ beforeEach(() => {
   historyRefreshMock.mockClear()
   historyRemoveMock.mockClear()
   sidebarHolder.collapsed!.value = false
+  resetConversationLoading()
+  resetConversationActivity()
+  resetConversationMru()
   for (const key of Object.keys(settings())) delete settings()[key]
 
   transportOnMock.mockReturnValue(() => undefined)
@@ -1714,6 +1721,111 @@ describe('shellConversationList rail mode', () => {
     expect(items[1]!.classes()).not.toContain('is-loading')
     expect(items[1]!.find('.ShellConversationList-RailLoadingDot').exists()).toBe(false)
     resetConversationLoading()
+    wrapper.unmount()
+  })
+
+  it('shows unread completion dot on rail items when a background session finishes and clears on mark-all-read', async () => {
+    sidebarHolder.collapsed!.value = true
+    routeState.path = '/home/c/c-active'
+    routeState.params = { id: 'c-active' }
+    historyHolder.conversations!.value = [
+      conversation({ id: 'c-bg', title: 'Background Task', updatedAt: 200 }),
+      conversation({ id: 'c-active', title: 'Active Chat', updatedAt: 100 })
+    ]
+    setConversationLoading('c-bg', true)
+    const wrapper = await mountList()
+
+    expect(wrapper.find('[data-testid="shell-running-badge"]').text()).toContain('1')
+    expect(wrapper.find('[data-testid="shell-rail-unread-dot"]').exists()).toBe(false)
+
+    // Finish background session while c-active stays open
+    setConversationLoading('c-bg', false)
+    await nextTick()
+
+    const items = wrapper.findAll('.ShellConversationList-RailItem')
+    expect(items[0]!.classes()).toContain('is-unread')
+    expect(items[0]!.find('[data-testid="shell-rail-unread-dot"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="shell-mark-all-read"]').trigger('click')
+    await nextTick()
+
+    expect(items[0]!.classes()).not.toContain('is-unread')
+    expect(wrapper.find('[data-testid="shell-rail-unread-dot"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('shellConversationList running & unread activity indicators', () => {
+  it('shows live running count, background completion unread strip, and one-click mark-all-read', async () => {
+    routeState.path = '/home/c/c-active'
+    routeState.params = { id: 'c-active' }
+    historyHolder.conversations!.value = [
+      conversation({ id: 'c-active', title: 'Active Chat', updatedAt: 300 }),
+      conversation({ id: 'c-bg-1', title: 'Refactor Auth', updatedAt: 200 }),
+      conversation({ id: 'c-bg-2', title: 'Fix Tests', updatedAt: 100 })
+    ]
+    const wrapper = await mountList()
+
+    // Idle state renders no activity bar
+    expect(wrapper.find('[data-testid="shell-activity-bar"]').exists()).toBe(false)
+
+    // Two sessions start running in background
+    setConversationLoading('c-bg-1', true)
+    setConversationLoading('c-bg-2', true)
+    await nextTick()
+
+    const runningBadge = wrapper.get('[data-testid="shell-running-badge"]')
+    expect(runningBadge.text()).toContain('2')
+
+    // Clicking running badge navigates to running session
+    await runningBadge.trigger('click')
+    expect(pushMock).toHaveBeenCalledWith('/home/c/c-bg-1')
+    pushMock.mockClear()
+
+    // Both background sessions finish while c-active is still viewed
+    setConversationLoading('c-bg-1', false)
+    setConversationLoading('c-bg-2', false)
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="shell-running-badge"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="shell-unread-badge"]').text()).toContain('2')
+    const unreadRows = wrapper.findAll('[data-testid="shell-unread-row"]')
+    expect(unreadRows).toHaveLength(2)
+    expect(unreadRows[0]!.text()).toContain('Refactor Auth')
+
+    // Clicking an unread item navigates and clears only that unread item
+    await unreadRows[0]!.trigger('click')
+    await nextTick()
+    expect(pushMock).toHaveBeenCalledWith('/home/c/c-bg-1')
+    expect(wrapper.get('[data-testid="shell-unread-badge"]').text()).toContain('1')
+
+    // One-click Mark all read clears remaining unread items
+    await wrapper.get('[data-testid="shell-mark-all-read"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="shell-activity-bar"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('prunes MRU and unread IDs even when the last conversation is deleted and the list becomes empty', async () => {
+    const mru = useConversationMru()
+    const activity = useConversationActivity()
+    historyHolder.conversations!.value = [
+      conversation({ id: 'c-last', title: 'Only Chat', updatedAt: 100 })
+    ]
+    mru.recordVisit('c-last')
+    activity.markConversationUnread('c-last')
+
+    const wrapper = await mountList()
+    expect(mru.mruOrder.value).toEqual(['c-last'])
+    expect(activity.unreadCount.value).toBe(1)
+
+    // Last conversation removed externally -> conversations becomes [] while loaded === true
+    historyHolder.conversations!.value = []
+    await nextTick()
+
+    expect(mru.mruOrder.value).toEqual([])
+    expect(activity.unreadCount.value).toBe(0)
+    expect(wrapper.find('[data-testid="shell-activity-bar"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })
