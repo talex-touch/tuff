@@ -84,17 +84,45 @@ export interface Resolved {
   opts: ModeOpts
 }
 
+export const DEFAULT_ORB_STATE: OrbState = 'breathing'
+export const DEFAULT_ORB_SIZE: OrbSize = 20
+
 const cache = new Map<string, Resolved>()
+
+/** Normalize an untrusted runtime state to a known `OrbState`, falling back to `DEFAULT_ORB_STATE`. */
+export function resolveOrbState(state: unknown): OrbState {
+  if (typeof state === 'string' && Object.prototype.hasOwnProperty.call(STATE_TO_MODE, state))
+    return state as OrbState
+  return DEFAULT_ORB_STATE
+}
+
+/**
+ * Normalize an untrusted runtime size to the nearest tuned `OrbSize` (`20 | 64`),
+ * falling back to `DEFAULT_ORB_SIZE` for non-positive or non-finite inputs.
+ */
+export function resolveOrbSize(size: unknown): OrbSize {
+  const numeric = typeof size === 'number'
+    ? size
+    : typeof size === 'string' && size.trim() !== ''
+      ? Number(size)
+      : Number.NaN
+  if (!Number.isFinite(numeric) || numeric <= 0)
+    return DEFAULT_ORB_SIZE
+  return Math.abs(numeric - 64) <= Math.abs(numeric - 20) ? 64 : 20
+}
 
 /** Resolve a (state, size) pair to its mode + fully-scaled draw options. */
 export function resolvePreset(state: OrbState, size: OrbSize): Resolved {
-  const key = `${state}-${size}`
+  const safeState = resolveOrbState(state)
+  const safeSize = resolveOrbSize(size)
+  const key = `${safeState}-${safeSize}`
   const hit = cache.get(key)
   if (hit)
     return hit
 
-  const mode = STATE_TO_MODE[state]
-  const preset = PRESETS[mode][size]
+  const mode = STATE_TO_MODE[safeState]
+  const modePresets = PRESETS[mode]
+  const preset = modePresets[safeSize] ?? modePresets[DEFAULT_ORB_SIZE]
   let opts: ModeOpts = { ...BASE_PROFILES[mode] }
   if (preset.count !== 1)
     opts = scaleCounts(opts, preset.count)

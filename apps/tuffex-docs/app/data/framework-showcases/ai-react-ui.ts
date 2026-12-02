@@ -578,13 +578,14 @@ export function TaskRowsDemo() {
 import '@talex-touch/tuffex-react/style.css'
 
 export function ThinkingOrbDemo() {
-  return <TxThinkingOrb state="weaving" size={48} variant="gradient" />
+  return <TxThinkingOrb state="weaving" size={64} displaySize={48} variant="gradient" />
 }`,
     renderReact: (React, TuffexReact) => {
       const TxThinkingOrb = pickReactComponent(TuffexReact, 'TxThinkingOrb')
       return React.createElement(TxThinkingOrb, {
         state: 'weaving',
-        size: 48,
+        size: 64,
+        displaySize: 48,
         variant: 'gradient',
       })
     },

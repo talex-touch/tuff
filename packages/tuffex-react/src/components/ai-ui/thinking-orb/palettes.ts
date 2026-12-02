@@ -36,5 +36,8 @@ export function resolvePalette(palette: OrbPalette | undefined, state: OrbState)
     return palette
   if (typeof palette === 'string' && Object.prototype.hasOwnProperty.call(ORB_PALETTES, palette))
     return ORB_PALETTES[palette]
-  return ORB_PALETTES[ORB_STATE_PALETTES[state]]
+  const fallbackName: OrbPaletteName = typeof state === 'string' && Object.prototype.hasOwnProperty.call(ORB_STATE_PALETTES, state)
+    ? ORB_STATE_PALETTES[state]
+    : ORB_STATE_PALETTES.breathing
+  return ORB_PALETTES[fallbackName]
 }

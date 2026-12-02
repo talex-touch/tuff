@@ -7,7 +7,7 @@ import { useAutoTheme, useReducedMotion } from '../hooks'
 import { gradientInk, monoInk } from './engine/ink'
 import { MODE_DRAWS } from './engine/registry'
 import { resolvePalette } from './palettes'
-import { resolvePreset } from './presets'
+import { DEFAULT_ORB_STATE, resolveOrbSize, resolveOrbState, resolvePreset } from './presets'
 import { ORB_STATES } from './types'
 
 export interface TxThinkingOrbProps extends Omit<CanvasHTMLAttributes<HTMLCanvasElement>, 'children'> {
@@ -64,12 +64,22 @@ export const TxThinkingOrb = forwardRef<HTMLCanvasElement, TxThinkingOrbProps>((
   const setCanvasRef = useMemo(() => mergeRefs<HTMLCanvasElement>(ref, canvasRef), [ref])
 
   const [rolled] = useState<OrbState>(
-    () => ORB_STATES[Math.floor(Math.random() * ORB_STATES.length)] ?? 'breathing',
+    () => ORB_STATES[Math.floor(Math.random() * ORB_STATES.length)] ?? DEFAULT_ORB_STATE,
   )
 
-  const resolvedState: OrbState = state === 'random' ? rolled : state
+  const resolvedState: OrbState = state === 'random' ? rolled : resolveOrbState(state)
+  const presetSize: OrbSize = resolveOrbSize(size)
   const ariaLabel = label ?? LABELS[resolvedState]
-  const cssSize = displaySize ?? size
+  const sizeValue: unknown = size
+  const rawSize = typeof sizeValue === 'number'
+    ? sizeValue
+    : typeof sizeValue === 'string' && sizeValue.trim() !== ''
+      ? Number(sizeValue)
+      : Number.NaN
+  const fallbackCssSize = Number.isFinite(rawSize) && rawSize > 0 ? rawSize : presetSize
+  const cssSize = typeof displaySize === 'number' && Number.isFinite(displaySize) && displaySize > 0
+    ? displaySize
+    : fallbackCssSize
   const resolvedTheme = useAutoTheme(theme)
   const reduced = useReducedMotion()
 
@@ -84,24 +94,24 @@ export const TxThinkingOrb = forwardRef<HTMLCanvasElement, TxThinkingOrbProps>((
 
     const dark = resolvedTheme === 'dark'
     const dpr = Math.min(2, (hasWindow() && window.devicePixelRatio) || 1)
-    canvas.width = Math.round(size * dpr)
-    canvas.height = Math.round(size * dpr)
+    canvas.width = Math.round(presetSize * dpr)
+    canvas.height = Math.round(presetSize * dpr)
 
     const ctx = canvas.getContext('2d')
     if (!ctx)
       return
 
-    const { mode, speed: baseSpeed, opts } = resolvePreset(resolvedState, size)
+    const { mode, speed: baseSpeed, opts } = resolvePreset(resolvedState, presetSize)
     const draw = MODE_DRAWS[mode]
-    const effSpeed = baseSpeed * speed
+    const effSpeed = baseSpeed * (Number.isFinite(speed) ? speed : 1)
     const ink = variant === 'gradient'
-      ? gradientInk(dark, size, resolvePalette(paletteRef.current, resolvedState))
+      ? gradientInk(dark, presetSize, resolvePalette(paletteRef.current, resolvedState))
       : monoInk(dark)
 
     const frame = (tSec: number): void => {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-      ctx.clearRect(0, 0, size, size)
-      draw(ctx, size, tSec, ink, opts)
+      ctx.clearRect(0, 0, presetSize, presetSize)
+      draw(ctx, presetSize, tSec, ink, opts)
     }
 
     if (reduced) {
@@ -163,7 +173,7 @@ export const TxThinkingOrb = forwardRef<HTMLCanvasElement, TxThinkingOrbProps>((
       if (hasDocument())
         document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [resolvedState, size, resolvedTheme, speed, paused, variant, paletteKey, reduced])
+  }, [resolvedState, presetSize, resolvedTheme, speed, paused, variant, paletteKey, reduced])
 
   return (
     <canvas

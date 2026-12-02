@@ -12,6 +12,7 @@ import {
   MATRIX_LOADER_STATES,
   MIKO_DEFAULT_LABELS,
   ORB_PALETTES,
+  ORB_STATE_PALETTES,
   ORB_STATES,
   parseToken,
   TxApprovalCard,
@@ -40,6 +41,8 @@ import {
   TxThinkingOrb,
   TxWorkingIndicator,
 } from '../components/ai-ui'
+import { resolvePalette } from '../components/ai-ui/thinking-orb/palettes'
+import { DEFAULT_ORB_SIZE, DEFAULT_ORB_STATE, resolvePreset } from '../components/ai-ui/thinking-orb/presets'
 import { cleanupAll, mount } from './render-helper'
 
 function setReducedMotion(matches: boolean): () => void {
@@ -834,6 +837,36 @@ describe('20. TxTaskRows', () => {
 })
 
 describe('21. TxThinkingOrb', () => {
+  function createMock2dContext() {
+    let fillStyle = '#000'
+    let strokeStyle = '#000'
+    return {
+      get fillStyle() {
+        return fillStyle
+      },
+      set fillStyle(value: string) {
+        fillStyle = value
+      },
+      get strokeStyle() {
+        return strokeStyle
+      },
+      set strokeStyle(value: string) {
+        strokeStyle = value
+      },
+      lineWidth: 1,
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      getImageData: vi.fn(() => ({ data: new Uint8ClampedArray([120, 180, 220, 255]) })),
+      beginPath: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+    }
+  }
+
   it('renders canvas with state label and respects reduced motion', () => {
     const restore = setReducedMotion(true)
     try {
@@ -843,6 +876,51 @@ describe('21. TxThinkingOrb', () => {
       expect(canvas.getAttribute('role')).toBe('img')
       expect(canvas.getAttribute('aria-label')).toBe('Searching…')
       expect(canvas.style.width).toBe('24px')
+    }
+    finally {
+      restore()
+    }
+  })
+
+  it('falls back safely in resolvePreset and resolvePalette for non-preset sizes and unknown states', () => {
+    // Exact showcase regression: state="weaving" with non-preset size=48 must map to tuned 64 preset without throwing
+    expect(resolvePreset('weaving', 48 as never)).toEqual(resolvePreset('weaving', 64))
+    expect(resolvePreset('weaving', 16 as never)).toEqual(resolvePreset('weaving', 20))
+
+    // Unknown/custom and prototype-key states or invalid sizes fall back to defaults instead of throwing
+    expect(resolvePreset('unknown-state' as never, 48 as never)).toEqual(resolvePreset(DEFAULT_ORB_STATE, 64))
+    expect(resolvePreset('toString' as never, 'invalid' as never)).toEqual(resolvePreset(DEFAULT_ORB_STATE, DEFAULT_ORB_SIZE))
+    expect(resolvePreset('__proto__' as never, 0 as never)).toEqual(resolvePreset(DEFAULT_ORB_STATE, DEFAULT_ORB_SIZE))
+
+    expect(resolvePalette(undefined, 'unknown-state' as never)).toBe(ORB_PALETTES[ORB_STATE_PALETTES[DEFAULT_ORB_STATE]])
+    expect(resolvePalette('__proto__' as never, 'toString' as never)).toBe(ORB_PALETTES[ORB_STATE_PALETTES[DEFAULT_ORB_STATE]])
+  })
+
+  it('paints without crashing on real 2D canvas for non-preset size=48 and unknown state props', () => {
+    const ctx = createMock2dContext()
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D)
+    const restore = setReducedMotion(true)
+    try {
+      const first = mount(<TxThinkingOrb state="weaving" size={48 as never} variant="gradient" />)
+      const firstCanvas = first.container.querySelector<HTMLCanvasElement>('canvas.tx-thinking-orb')!
+      expect(firstCanvas.getAttribute('aria-label')).toBe('Weaving…')
+      expect(firstCanvas.style.width).toBe('48px')
+      expect(firstCanvas.style.height).toBe('48px')
+      expect(firstCanvas.width).toBeGreaterThanOrEqual(64)
+      expect(ctx.clearRect).toHaveBeenCalled()
+      expect(ctx.arc).toHaveBeenCalled()
+      expect(ctx.fill).toHaveBeenCalled()
+
+      ctx.clearRect.mockClear()
+      ctx.arc.mockClear()
+
+      const second = mount(<TxThinkingOrb state={'unknown' as never} size={'md' as never} variant="gradient" />)
+      const secondCanvas = second.container.querySelector<HTMLCanvasElement>('canvas.tx-thinking-orb')!
+      expect(secondCanvas.getAttribute('aria-label')).toBe('Thinking…')
+      expect(secondCanvas.style.width).toBe('20px')
+      expect(secondCanvas.style.height).toBe('20px')
+      expect(ctx.clearRect).toHaveBeenCalled()
+      expect(ctx.arc).toHaveBeenCalled()
     }
     finally {
       restore()
