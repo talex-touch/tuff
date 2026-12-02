@@ -431,6 +431,7 @@ function mergePluginFeatureActivationState(
 
 export interface UseSearchOptions {
   hasPreview?: Ref<boolean> | ComputedRef<boolean>
+  hasDeclarativeOverlay?: Ref<boolean> | ComputedRef<boolean>
 }
 
 export function useSearch(
@@ -2234,14 +2235,15 @@ export function useSearch(
     } finally {
       loading.value = false
 
-      if (shouldRestoreAfterExecute) {
+      const declarativeOverlayActive = Boolean(searchOptions?.hasDeclarativeOverlay?.value)
+      if (shouldRestoreAfterExecute || declarativeOverlayActive) {
         transport.send(CoreBoxEvents.ui.show).catch(() => {})
       }
     }
 
     select.value = -1
 
-    if (!pluginFeatureActivated) {
+    if (!pluginFeatureActivated && !searchOptions?.hasDeclarativeOverlay?.value) {
       await handleSearch()
     }
   }
@@ -2334,7 +2336,8 @@ export function useSearch(
     activeActivations,
     loading,
     recommendationPending,
-    hasPreview: searchOptions?.hasPreview
+    hasPreview: searchOptions?.hasPreview,
+    hasDeclarativeOverlay: searchOptions?.hasDeclarativeOverlay
   })
 
   watch(

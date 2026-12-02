@@ -26,7 +26,9 @@ import PluginFeatures from './tabs/PluginFeatures.vue'
 import PluginIssues from './tabs/PluginIssues.vue'
 import PluginLogs from './tabs/PluginLogs.vue'
 import PluginOverview from './tabs/PluginOverview.vue'
+import { pluginPreferencesOpenEvent } from '~/modules/plugin/plugin-declarative-ui-events'
 import PluginPermissions from './tabs/PluginPermissions.vue'
+import PluginPreferences from './tabs/PluginPreferences.vue'
 import PluginStorage from './tabs/PluginStorage.vue'
 import PluginStructure from './tabs/PluginStructure.vue'
 
@@ -48,6 +50,7 @@ const pluginInfoLog = createRendererLogger('PluginInfo')
 // Tabs state
 type PluginInfoTab =
   | 'Overview'
+  | 'Preferences'
   | 'Features'
   | 'Permissions'
   | 'Storage'
@@ -79,9 +82,16 @@ const hasIssues = computed(() => props.plugin.issues && props.plugin.issues.leng
 const hasErrors = computed(() => props.plugin.issues?.some((issue) => issue.type === 'error'))
 
 const isAppDev = computed(() => startupInfo.value?.isDev === true)
+const hasPreferences = computed(() => {
+  const preferences = (props.plugin as ITouchPlugin & { preferences?: unknown[] }).preferences
+  return Array.isArray(preferences) && preferences.length > 0
+})
 
 function resolvePluginTab(value: unknown): PluginInfoTab {
   if (typeof value !== 'string') return DEFAULT_PLUGIN_TAB
+  if (value.toLowerCase() === 'preferences' && hasPreferences.value) {
+    return 'Preferences'
+  }
   if (ALWAYS_AVAILABLE_PLUGIN_TABS.has(value as PluginInfoTab)) {
     return value as PluginInfoTab
   }
@@ -92,12 +102,27 @@ function resolvePluginTab(value: unknown): PluginInfoTab {
 }
 
 watch(
-  [() => props.plugin.name, () => route.query.tab, isAppDev],
+  [() => props.plugin.name, () => route.query.tab, isAppDev, hasPreferences],
   ([, tab]) => {
     tabsModel.value = resolvePluginTab(tab)
   },
   { immediate: true }
 )
+
+const unregOpenPreferences =
+  typeof transport.on === 'function'
+    ? transport.on(pluginPreferencesOpenEvent, (payload) => {
+        if (payload?.pluginName === props.plugin.name && hasPreferences.value) {
+          tabsModel.value = 'Preferences'
+          return { ok: true }
+        }
+        return { ok: false }
+      })
+    : null
+
+onBeforeUnmount(() => {
+  unregOpenPreferences?.()
+})
 
 type PluginIssueSeverity = 'none' | 'warning' | 'error'
 
@@ -705,6 +730,10 @@ async function handlePrimaryAction(): Promise<void> {
           <TxTabItem icon-class="i-ri-dashboard-line" name="Overview">
             <template #name>{{ t('plugin.tabs.overview') }}</template>
             <PluginOverview :plugin="plugin" />
+          </TxTabItem>
+          <TxTabItem v-if="hasPreferences" icon-class="i-ri-equalizer-line" name="Preferences">
+            <template #name>{{ t('plugin.tabs.preferences') }}</template>
+            <PluginPreferences :plugin="plugin" />
           </TxTabItem>
           <TxTabItem icon-class="i-ri-function-line" name="Features">
             <template #name>{{ t('plugin.tabs.features') }}</template>

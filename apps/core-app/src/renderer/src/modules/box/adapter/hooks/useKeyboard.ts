@@ -21,7 +21,10 @@ import {
 import { estimateFlowTargetsPanelHeight } from '../../meta-actions/meta-flow-page'
 import { createCoreBoxKeyTransport } from '../transport/key-transport'
 import { getCurrentRendererPlatformState } from '~/modules/platform/renderer-platform'
-import { resolveVisibleBoxGridColumnCount } from '~/components/render/box-grid-layout'
+import {
+  resolveDeclarativeGridSections,
+  resolveVisibleBoxGridColumnCount
+} from '~/components/render/box-grid-layout'
 import { publishWidgetHostKeyEvent } from '~/modules/plugin/widget-host-key-bridge'
 import { useI18nText } from '~/modules/lang/useI18nText'
 import { appSetting } from '~/modules/storage/app-storage'
@@ -83,7 +86,7 @@ function buildSectionRanges(sections: TuffSection[], fallbackColumns: number): S
 function resolveVisibleGridColumns(
   boxOptions: Pick<IBoxOptions, 'layout' | 'visibleGridColumns'>
 ): number {
-  const declared = boxOptions.layout?.grid?.columns || 5
+  const declared = boxOptions.layout?.declarative?.columns || boxOptions.layout?.grid?.columns || 5
   const visible = boxOptions.visibleGridColumns
   return visible ? Math.max(1, Math.min(visible, declared)) : declared
 }
@@ -752,6 +755,26 @@ export function useKeyboard(
       return
     }
 
+    // Native CoreBox declarative forms and onboarding setup inputs own their own keybindings
+    // (Tab, Enter, Cmd+Enter, typing, and form-level Escape) without leaking to the search list.
+    const activeTarget =
+      event.target instanceof Element
+        ? event.target
+        : document.activeElement instanceof Element
+          ? document.activeElement
+          : null
+    if (activeTarget?.closest('.PluginFormView')) {
+      return
+    }
+    if (
+      event.key !== 'Escape' &&
+      activeTarget?.closest(
+        '.PluginEmptyState input, .PluginEmptyState textarea, .PluginEmptyState select, .PluginEmptyState button, .PluginEmptyState [role="switch"], .PluginEmptyState [role="combobox"]'
+      )
+    ) {
+      return
+    }
+
     if (isBlockedFunctionKey(event)) {
       event.preventDefault()
       event.stopPropagation()
@@ -886,7 +909,12 @@ export function useKeyboard(
       }
       const isGrid = boxOptions.layout?.mode === 'grid'
       const cols = resolveVisibleGridColumns(boxOptions)
-      const sections = boxOptions.layout?.sections
+      const sections =
+        boxOptions.layout?.sections && boxOptions.layout.sections.length > 0
+          ? boxOptions.layout.sections
+          : isGrid
+            ? resolveDeclarativeGridSections(res.value)
+            : undefined
 
       if (isGrid && sections && sections.length > 0) {
         // Section-aware grid navigation uses the same visible column count as BoxGrid.
@@ -909,7 +937,12 @@ export function useKeyboard(
       }
       const isGrid = boxOptions.layout?.mode === 'grid'
       const cols = resolveVisibleGridColumns(boxOptions)
-      const sections = boxOptions.layout?.sections
+      const sections =
+        boxOptions.layout?.sections && boxOptions.layout.sections.length > 0
+          ? boxOptions.layout.sections
+          : isGrid
+            ? resolveDeclarativeGridSections(res.value)
+            : undefined
 
       if (isGrid && sections && sections.length > 0) {
         // Section-aware grid navigation uses the same visible column count as BoxGrid.

@@ -13,6 +13,7 @@ interface UseResizeOptions {
   loading: Ref<boolean>
   recommendationPending?: Ref<boolean>
   hasPreview?: Ref<boolean> | ComputedRef<boolean>
+  hasDeclarativeOverlay?: Ref<boolean> | ComputedRef<boolean>
 }
 
 const SCROLLBAR_WIDTH_ESTIMATE = 12
@@ -131,7 +132,14 @@ function hasForceMaxActivation(activations: IProviderActivate[] | null | undefin
 }
 
 export function useResize(options: UseResizeOptions): void {
-  const { results, activeActivations, loading, recommendationPending, hasPreview } = options
+  const {
+    results,
+    activeActivations,
+    loading,
+    recommendationPending,
+    hasPreview,
+    hasDeclarativeOverlay
+  } = options
   const transport = useTuffTransport()
 
   let lastPayload: CoreBoxLayoutUpdateRequest | null = null
@@ -152,13 +160,19 @@ export function useResize(options: UseResizeOptions): void {
       ? (recommendationPending?.value ?? false)
       : false
     const isPreviewActive = Boolean(hasPreview?.value && resultCount > 0)
-    const forceMax = hasForceMaxActivation(activeActivations.value) || isPreviewActive
-    const measuredHeight = calculateDesiredHeight(resultCount, isPreviewActive)
+    const isDeclarativeOverlayActive = Boolean(hasDeclarativeOverlay?.value)
+    const forceMax =
+      hasForceMaxActivation(activeActivations.value) ||
+      isPreviewActive ||
+      isDeclarativeOverlayActive
+    const measuredHeight = isDeclarativeOverlayActive
+      ? MAX_HEIGHT
+      : calculateDesiredHeight(resultCount, isPreviewActive)
     // Results exist but the list DOM is transiently empty/unmeasurable (mid
     // transition or progressive mount). Hold the last committed height instead
     // of emitting a collapse, so the window never flickers down then back up.
     // forceMax ignores height on the main side, so always let those through.
-    let height = isPreviewActive ? MAX_HEIGHT : measuredHeight
+    let height = isPreviewActive || isDeclarativeOverlayActive ? MAX_HEIGHT : measuredHeight
     if (measuredHeight < 0) {
       if (lastPayload) {
         height = lastPayload.height
@@ -347,6 +361,15 @@ export function useResize(options: UseResizeOptions): void {
       () => hasPreview.value,
       (previewActive) => {
         scheduleLayoutUpdate(previewActive ? 'preview:on' : 'preview:off')
+      }
+    )
+  }
+
+  if (hasDeclarativeOverlay) {
+    watch(
+      () => hasDeclarativeOverlay.value,
+      (overlayActive) => {
+        scheduleLayoutUpdate(overlayActive ? 'declarative-overlay:on' : 'declarative-overlay:off')
       }
     )
   }

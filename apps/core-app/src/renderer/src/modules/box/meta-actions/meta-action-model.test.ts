@@ -613,3 +613,68 @@ describe('estimateMetaActionPanelHeight', () => {
     expect(estimateMetaActionPanelHeight(build(FILE_ITEM))).toBe(420)
   })
 })
+
+describe('buildMetaActionModel — declarative groups, confirm prompts, and shortcuts', () => {
+  it('orders semantic primary -> secondary -> danger groups, marks danger, and propagates confirm metadata', () => {
+    const item: TuffItem = {
+      id: 'totp-account-1',
+      source: { type: 'plugin', id: 'touch-totp-vault' },
+      render: { mode: 'default', basic: { title: 'GitHub' } },
+      actions: [
+        {
+          id: 'delete-account',
+          type: 'delete',
+          label: 'Delete Account',
+          group: 'danger',
+          shortcut: '⌘⌫',
+          confirm: {
+            title: 'Delete GitHub 2FA?',
+            message: 'This cannot be undone.',
+            confirmLabel: 'Delete',
+            destructive: true
+          }
+        },
+        {
+          id: 'copy-uri',
+          type: 'copy',
+          label: 'Copy otpauth URI',
+          group: 'secondary',
+          shortcut: '⌘⇧U'
+        },
+        {
+          id: 'copy-code',
+          type: 'copy',
+          label: 'Copy Code',
+          group: 'primary',
+          shortcut: '⌘⇧K'
+        }
+      ]
+    }
+
+    const model = buildMetaActionModel(buildMetaShowRequest(item), { platform: 'darwin' })
+    const itemSections = model.sections.filter((section) => section.key.startsWith('group:open:'))
+    expect(itemSections.map((section) => section.key)).toEqual([
+      'group:open:primary',
+      'group:open:secondary',
+      'group:open:danger'
+    ])
+    expect(itemSections.map((section) => section.title)).toEqual([
+      { key: 'corebox.actions.groups.primary' },
+      { key: 'corebox.actions.groups.secondary' },
+      { key: 'corebox.actions.groups.danger' }
+    ])
+
+    const deleteRow = model.rows.find((row) => row.id === 'delete-account')
+    expect(deleteRow?.danger).toBe(true)
+    expect(deleteRow?.confirm).toEqual({
+      title: 'Delete GitHub 2FA?',
+      message: 'This cannot be undone.',
+      confirmLabel: 'Delete',
+      destructive: true
+    })
+    expect(deleteRow?.runsFromList).toBe(false)
+
+    const copyUriRow = model.rows.find((row) => row.id === 'copy-uri')
+    expect(copyUriRow ? metaActionShortcutLabels(copyUriRow, true) : []).toContain('⌘⇧U')
+  })
+})
