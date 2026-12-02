@@ -32,3 +32,25 @@ declare module 'virtual:tuffex-react-runtime' {
   export const reason: string
   export function loadTuffexReactRuntime(): Promise<TuffexReactRuntime | null>
 }
+
+declare module 'react' {
+  namespace React {
+    interface ReactElement {
+      type: unknown
+      props: unknown
+      key: string | null
+    }
+  }
+
+  const React: {
+    createElement: (type: unknown, props?: Record<string, unknown> | null, ...children: unknown[]) => React.ReactElement
+    Fragment: unknown
+    useState: <T>(initial: T | (() => T)) => [T, (next: T | ((prev: T) => T)) => void]
+  }
+
+  export default React
+}
+
+declare module 'react-dom/server' {
+  export function renderToStaticMarkup(element: unknown): string
+}

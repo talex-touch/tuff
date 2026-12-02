@@ -2,6 +2,7 @@ import type { CSSProperties, ElementType, HTMLAttributes, MutableRefObject, Reac
 import { hasWindow } from '@talex-touch/tuffex-core'
 import { forwardRef, PureComponent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { cn, mergeRefs } from '../../utils/cn'
+import { TxTextMorph } from '../pro-data/text-morph'
 
 // The setup state has to be committed and read back before the browser paints,
 // as Vue's post-`nextTick` read is. The server has no layout to read.
@@ -16,10 +17,8 @@ export interface TxTextTransformerRenderContext {
 export interface TxTextTransformerProps extends Omit<HTMLAttributes<HTMLElement>, 'children'> {
   text: string | number
   /**
-   * Accepted for parity with Vue, where `morph` (the default) hands the value to the
-   * text-morph engine. That engine has no React port yet, and a second copy of it is
-   * ruled out, so every mode renders the `fade` crossfade, the path Vue itself takes
-   * for its default slot and for `wrap`.
+   * Transition mode: `'morph'` (default) delegates plain non-wrapping text to `TxTextMorph`;
+   * `'fade'`, `wrap`, and custom `renderText` use the blur crossfade path.
    */
   mode?: TxTextTransformerMode
   durationMs?: number
@@ -76,8 +75,7 @@ class ColorProbe extends PureComponent<ColorProbeProps> {
 export const TxTextTransformer = forwardRef<HTMLElement, TxTextTransformerProps>((
   {
     text,
-    // Taken out of `rest` so it never lands on the DOM; see the prop's note.
-    mode: _mode,
+    mode = 'morph',
     durationMs = 240,
     blurPx = 8,
     tag = 'span',
@@ -90,6 +88,7 @@ export const TxTextTransformer = forwardRef<HTMLElement, TxTextTransformerProps>
   ref,
 ) => {
   const textString = String(text)
+  const usesMorph = mode === 'morph' && !renderText && !wrap
 
   const rootRef = useRef<HTMLElement | null>(null)
   const colorRef = useRef<string | null>(null)
@@ -106,6 +105,17 @@ export const TxTextTransformer = forwardRef<HTMLElement, TxTextTransformerProps>
   useIsomorphicLayoutEffect(() => {
     const prevColor = colorRef.current
     setFade((state) => {
+      if (usesMorph) {
+        if (state.current === textString && state.phase === 'idle' && state.prev == null)
+          return state
+        return {
+          current: textString,
+          prev: null,
+          prevColor: null,
+          phase: 'idle',
+          seq: state.seq,
+        }
+      }
       if (state.current === textString)
         return state
       return {
@@ -116,7 +126,7 @@ export const TxTextTransformer = forwardRef<HTMLElement, TxTextTransformerProps>
         seq: state.seq + 1,
       }
     })
-  }, [textString])
+  }, [textString, usesMorph])
 
   useIsomorphicLayoutEffect(() => {
     if (fade.phase !== 'setup')
@@ -170,15 +180,16 @@ export const TxTextTransformer = forwardRef<HTMLElement, TxTextTransformerProps>
 
   return (
     <>
-      <ColorProbe text={textString} rootRef={rootRef} colorRef={colorRef} />
+      {!usesMorph && <ColorProbe text={textString} rootRef={rootRef} colorRef={colorRef} />}
       <RootTag
         ref={setRootRef}
         className={cn(
           'tx-text-transformer',
           {
-            'is-animating': fade.phase === 'animating',
-            'has-prev': showPrev,
+            'is-animating': !usesMorph && fade.phase === 'animating',
+            'has-prev': !usesMorph && showPrev,
             'is-wrap': wrap,
+            'is-morph': usesMorph,
           },
           className,
         )}
@@ -186,19 +197,31 @@ export const TxTextTransformer = forwardRef<HTMLElement, TxTextTransformerProps>
         aria-live="polite"
         {...rest}
       >
-        <span className="tx-text-transformer__layer tx-text-transformer__layer--current">
-          {renderLayer(fade.current)}
-        </span>
+        {usesMorph
+          ? (
+              <TxTextMorph
+                className="tx-text-transformer__morph"
+                text={text}
+                durationMs={durationMs}
+              />
+            )
+          : (
+              <>
+                <span className="tx-text-transformer__layer tx-text-transformer__layer--current">
+                  {renderLayer(fade.current)}
+                </span>
 
-        {showPrev && fade.prev != null && (
-          <span
-            className="tx-text-transformer__layer tx-text-transformer__layer--prev"
-            style={fade.prevColor ? { color: fade.prevColor } : undefined}
-            aria-hidden="true"
-          >
-            {renderLayer(fade.prev)}
-          </span>
-        )}
+                {showPrev && fade.prev != null && (
+                  <span
+                    className="tx-text-transformer__layer tx-text-transformer__layer--prev"
+                    style={fade.prevColor ? { color: fade.prevColor } : undefined}
+                    aria-hidden="true"
+                  >
+                    {renderLayer(fade.prev)}
+                  </span>
+                )}
+              </>
+            )}
       </RootTag>
     </>
   )

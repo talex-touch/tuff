@@ -194,6 +194,7 @@ vi.mock('@talex-touch/tuffex/selection-actions', () => ({
   }
 }))
 
+import { deflateRawSync } from 'node:zlib'
 import { AgentWorkspaceEvents } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
 import { toast } from 'vue-sonner'
 import { resetSessionReviewCommentsForTests } from './workspace-file-tree'
@@ -2211,5 +2212,458 @@ describe('WorkspaceFileViewer', () => {
     await readonlyWrapper.get('[data-testid="tds-lint-trigger"]').trigger('click')
     await flushPromises()
     expect(readonlyWrapper.find('[data-testid="tds-lint-autofix-toggle"]').exists()).toBe(false)
+  })
+
+  function buildTestZipBase64(entries: Array<{ name: string; content: string }>): string {
+    const encoder = new TextEncoder()
+    const locals: Uint8Array[] = []
+    const centrals: Uint8Array[] = []
+    let offset = 0
+    for (const entry of entries) {
+      const nameBytes = encoder.encode(entry.name)
+      const raw = encoder.encode(entry.content)
+      const comp = new Uint8Array(deflateRawSync(raw))
+      const lfh = new Uint8Array(30 + nameBytes.byteLength)
+      const lv = new DataView(lfh.buffer)
+      lv.setUint32(0, 0x04034b50, true)
+      lv.setUint16(4, 20, true)
+      lv.setUint16(8, 8, true)
+      lv.setUint32(18, comp.byteLength, true)
+      lv.setUint32(22, raw.byteLength, true)
+      lv.setUint16(26, nameBytes.byteLength, true)
+      lfh.set(nameBytes, 30)
+      locals.push(lfh, comp)
+
+      const cdh = new Uint8Array(46 + nameBytes.byteLength)
+      const cv = new DataView(cdh.buffer)
+      cv.setUint32(0, 0x02014b50, true)
+      cv.setUint16(4, 20, true)
+      cv.setUint16(6, 20, true)
+      cv.setUint16(10, 8, true)
+      cv.setUint32(20, comp.byteLength, true)
+      cv.setUint32(24, raw.byteLength, true)
+      cv.setUint16(28, nameBytes.byteLength, true)
+      cv.setUint32(42, offset, true)
+      cdh.set(nameBytes, 46)
+      centrals.push(cdh)
+      offset += lfh.byteLength + comp.byteLength
+    }
+    const cdSize = centrals.reduce((acc, p) => acc + p.byteLength, 0)
+    const eocd = new Uint8Array(22)
+    const ev = new DataView(eocd.buffer)
+    ev.setUint32(0, 0x06054b50, true)
+    ev.setUint16(8, entries.length, true)
+    ev.setUint16(10, entries.length, true)
+    ev.setUint32(12, cdSize, true)
+    ev.setUint32(16, offset, true)
+    const out = new Uint8Array(offset + cdSize + 22)
+    let pos = 0
+    for (const part of [...locals, ...centrals, eocd]) {
+      out.set(part, pos)
+      pos += part.byteLength
+    }
+    return Buffer.from(out).toString('base64')
+  }
+
+  it('renders native DOCX preview with headings, tables, and strictly escaped HTML-like text (zero XSS)', async () => {
+    const docxBase64 = buildTestZipBase64([
+      {
+        name: 'word/document.xml',
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+          <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:body>
+              <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Release Brief</w:t></w:r></w:p>
+              <w:p><w:r><w:t>&lt;script&gt;window.__xss=1&lt;/script&gt;</w:t></w:r></w:p>
+              <w:tbl>
+                <w:tr>
+                  <w:tc><w:p><w:r><w:t>Owner</w:t></w:r></w:p></w:tc>
+                  <w:tc><w:p><w:r><w:t>Status</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                  <w:tc><w:p><w:r><w:t>Tuff</w:t></w:r></w:p></w:tc>
+                  <w:tc><w:p><w:r><w:t>Ready</w:t></w:r></w:p></w:tc>
+                </w:tr>
+              </w:tbl>
+            </w:body>
+          </w:document>`
+      }
+    ])
+
+    mocks.send.mockResolvedValue({
+      path: '/repo/docs/brief.docx',
+      name: 'brief.docx',
+      ext: 'docx',
+      kind: 'binary',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      size: 2048,
+      truncated: false,
+      mtimeMs: Date.now(),
+      base64: docxBase64
+    })
+
+    const wrapper = mount(WorkspaceFileViewer, {
+      props: {
+        filePath: '/repo/docs/brief.docx',
+        displayPath: 'docs/brief.docx',
+        workspaceRoot: '/repo'
+      }
+    })
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="office-docx-view"]').exists()).toBe(true)
+    })
+
+    const docxView = wrapper.get('[data-testid="office-docx-view"]')
+    expect(docxView.text()).toContain('Release Brief')
+    expect(docxView.text()).toContain('<script>window.__xss=1</script>')
+    expect(docxView.find('script').exists()).toBe(false)
+    expect(docxView.get('[data-testid="office-docx-table"]').text()).toContain('Ready')
+  })
+
+  it('renders XLSX multi-sheet tabs and switches sheets cleanly', async () => {
+    const xlsxBase64 = buildTestZipBase64([
+      {
+        name: 'xl/workbook.xml',
+        content: `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets>
+            <sheet name="Revenue" sheetId="1" r:id="rId1"/>
+            <sheet name="Costs" sheetId="2" r:id="rId2"/>
+          </sheets>
+        </workbook>`
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        content: `<Relationships>
+          <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+          <Relationship Id="rId2" Target="worksheets/sheet2.xml"/>
+        </Relationships>`
+      },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        content: `<worksheet><sheetData>
+          <row r="1"><c r="A1" t="inlineStr"><is><t>Quarter</t></is></c><c r="B1" t="inlineStr"><is><t>ARR</t></is></c></row>
+          <row r="2"><c r="A2" t="inlineStr"><is><t>Q4</t></is></c><c r="B2"><v>4200</v></c></row>
+        </sheetData></worksheet>`
+      },
+      {
+        name: 'xl/worksheets/sheet2.xml',
+        content: `<worksheet><sheetData>
+          <row r="1"><c r="A1" t="inlineStr"><is><t>Cloud</t></is></c><c r="B1"><v>310</v></c></row>
+        </sheetData></worksheet>`
+      }
+    ])
+
+    mocks.send.mockResolvedValue({
+      path: '/repo/finance/model.xlsx',
+      name: 'model.xlsx',
+      ext: 'xlsx',
+      kind: 'binary',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      size: 4096,
+      truncated: false,
+      mtimeMs: Date.now(),
+      base64: xlsxBase64
+    })
+
+    const wrapper = mount(WorkspaceFileViewer, {
+      props: {
+        filePath: '/repo/finance/model.xlsx',
+        displayPath: 'finance/model.xlsx',
+        workspaceRoot: '/repo'
+      }
+    })
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="office-xlsx-view"]').exists()).toBe(true)
+    })
+
+    expect(wrapper.get('[data-testid="office-xlsx-table"]').text()).toContain('4200')
+
+    await wrapper.get('[data-testid="office-xlsx-tab-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="office-xlsx-table"]').text()).toContain('Cloud')
+    expect(wrapper.get('[data-testid="office-xlsx-table"]').text()).toContain('310')
+  })
+
+  it('renders PPTX slide deck with prev/next navigation, outline jump, and speaker notes', async () => {
+    const pptxBase64 = buildTestZipBase64([
+      {
+        name: 'ppt/slides/slide1.xml',
+        content: `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:cSld><p:spTree>
+            <p:sp><p:nvSpPr><p:nvPr><p:ph type="ctrTitle"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Opening Slide</a:t></a:r></a:p></p:txBody></p:sp>
+            <p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Key milestone summary</a:t></a:r></a:p></p:txBody></p:sp>
+          </p:spTree></p:cSld>
+        </p:sld>`
+      },
+      {
+        name: 'ppt/slides/slide2.xml',
+        content: `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:cSld><p:spTree>
+            <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Architecture Deep Dive</a:t></a:r></a:p></p:txBody></p:sp>
+          </p:spTree></p:cSld>
+        </p:sld>`
+      },
+      {
+        name: 'ppt/slides/_rels/slide1.xml.rels',
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>
+          </Relationships>`
+      },
+      {
+        name: 'ppt/notesSlides/notesSlide1.xml',
+        content: `<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:cSld><p:spTree>
+            <p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Pause for audience Q&amp;A</a:t></a:r></a:p></p:txBody></p:sp>
+          </p:spTree></p:cSld>
+        </p:notes>`
+      }
+    ])
+
+    mocks.send.mockResolvedValue({
+      path: '/repo/decks/roadmap.pptx',
+      name: 'roadmap.pptx',
+      ext: 'pptx',
+      kind: 'binary',
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      size: 8192,
+      truncated: false,
+      mtimeMs: Date.now(),
+      base64: pptxBase64
+    })
+
+    const wrapper = mount(WorkspaceFileViewer, {
+      props: {
+        filePath: '/repo/decks/roadmap.pptx',
+        displayPath: 'decks/roadmap.pptx',
+        workspaceRoot: '/repo'
+      }
+    })
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="office-pptx-view"]').exists()).toBe(true)
+    })
+
+    expect(wrapper.get('[data-testid="office-pptx-counter"]').text()).toContain('1 / 2')
+    expect(wrapper.get('[data-testid="office-pptx-stage"]').text()).toContain('Opening Slide')
+    expect(wrapper.get('[data-testid="office-pptx-notes"]').text()).toContain(
+      'Pause for audience Q&A'
+    )
+
+    await wrapper.get('[data-testid="office-pptx-next"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="office-pptx-counter"]').text()).toContain('2 / 2')
+    expect(wrapper.get('[data-testid="office-pptx-stage"]').text()).toContain(
+      'Architecture Deep Dive'
+    )
+
+    await wrapper.get('[data-testid="office-pptx-slide-btn-0"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="office-pptx-counter"]').text()).toContain('1 / 2')
+  })
+
+  it('shows graceful fallback banners for legacy binary Office formats and corrupted OOXML archives', async () => {
+    mocks.send.mockResolvedValue({
+      path: '/repo/docs/legacy.doc',
+      name: 'legacy.doc',
+      ext: 'doc',
+      kind: 'binary',
+      mimeType: 'application/msword',
+      size: 12000,
+      truncated: false,
+      mtimeMs: Date.now()
+    })
+
+    const legacyWrapper = mount(WorkspaceFileViewer, {
+      props: {
+        filePath: '/repo/docs/legacy.doc',
+        displayPath: 'docs/legacy.doc',
+        workspaceRoot: '/repo'
+      }
+    })
+    await flushPromises()
+    expect(
+      legacyWrapper.get('[data-testid="office-preview-fallback"]').attributes('data-fallback-code')
+    ).toBe('legacy-format')
+    expect(legacyWrapper.find('[data-testid="office-fallback-open-external"]').exists()).toBe(true)
+
+    mocks.send.mockResolvedValue({
+      path: '/repo/docs/broken.docx',
+      name: 'broken.docx',
+      ext: 'docx',
+      kind: 'binary',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      size: 12,
+      truncated: false,
+      mtimeMs: Date.now(),
+      base64: Buffer.from('not-a-valid-zip').toString('base64')
+    })
+
+    const brokenWrapper = mount(WorkspaceFileViewer, {
+      props: {
+        filePath: '/repo/docs/broken.docx',
+        displayPath: 'docs/broken.docx',
+        workspaceRoot: '/repo'
+      }
+    })
+    await vi.waitFor(() => {
+      expect(brokenWrapper.find('[data-testid="office-preview-fallback"]').exists()).toBe(true)
+    })
+    expect(
+      brokenWrapper.get('[data-testid="office-preview-fallback"]').attributes('data-fallback-code')
+    ).toBe('malformed')
+  })
+
+  it('renders native Audio and Video players with playback rate, loop toggle, blob URL cleanup, and codec error fallback', async () => {
+    const origCreateObjectURL = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+    const origRevokeObjectURL = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+    const createObjectURLMock = vi.fn(() => 'blob:mock-media-url')
+    const revokeObjectURLMock = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectURLMock
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectURLMock
+    })
+
+    try {
+      // 1. Audio (.mp3) with playback rate & loop controls
+      mocks.send.mockResolvedValue({
+        path: '/repo/media/podcast.mp3',
+        name: 'podcast.mp3',
+        ext: 'mp3',
+        kind: 'binary',
+        mimeType: 'audio/mpeg',
+        size: 102400,
+        truncated: false,
+        mtimeMs: Date.now(),
+        base64: Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00]).toString('base64')
+      })
+
+      const audioWrapper = mount(WorkspaceFileViewer, {
+        props: {
+          filePath: '/repo/media/podcast.mp3',
+          displayPath: 'media/podcast.mp3',
+          workspaceRoot: '/repo'
+        }
+      })
+      await flushPromises()
+
+      expect(createObjectURLMock).toHaveBeenCalled()
+      const audioEl = audioWrapper.get('[data-testid="media-audio-player"]')
+        .element as HTMLAudioElement
+      expect(audioEl.getAttribute('src')).toBe('blob:mock-media-url')
+
+      await audioWrapper.get('[data-testid="media-rate-1.5"]').trigger('click')
+      expect(audioEl.playbackRate).toBe(1.5)
+      expect(audioWrapper.get('[data-testid="media-rate-1.5"]').attributes('aria-pressed')).toBe(
+        'true'
+      )
+
+      await audioWrapper.get('[data-testid="media-loop-toggle"]').trigger('click')
+      expect(audioEl.loop).toBe(true)
+      expect(audioWrapper.get('[data-testid="media-loop-toggle"]').attributes('aria-pressed')).toBe(
+        'true'
+      )
+
+      audioWrapper.unmount()
+      expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:mock-media-url')
+
+      // 2. Video (.mkv) -> triggers native <video> and falls back cleanly on codec error
+      mocks.send.mockResolvedValue({
+        path: '/repo/media/screencast.mkv',
+        name: 'screencast.mkv',
+        ext: 'mkv',
+        kind: 'binary',
+        mimeType: 'video/x-matroska',
+        size: 512000,
+        truncated: false,
+        mtimeMs: Date.now(),
+        base64: Buffer.from([0x1a, 0x45, 0xdf, 0xa3]).toString('base64')
+      })
+
+      const videoWrapper = mount(WorkspaceFileViewer, {
+        props: {
+          filePath: '/repo/media/screencast.mkv',
+          displayPath: 'media/screencast.mkv',
+          workspaceRoot: '/repo'
+        }
+      })
+      await flushPromises()
+
+      const videoNode = videoWrapper.get('[data-testid="media-video-player"]')
+      expect(videoNode.attributes('src')).toBe('blob:mock-media-url')
+      await videoNode.trigger('error')
+      await flushPromises()
+      expect(
+        videoWrapper
+          .get('[data-testid="media-preview-fallback"]')
+          .attributes('data-fallback-reason')
+      ).toBe('codec-unsupported')
+
+      // 3. Oversized video (truncated: true, no base64) -> displays size-cap fallback
+      mocks.send.mockResolvedValue({
+        path: '/repo/media/movie.mp4',
+        name: 'movie.mp4',
+        ext: 'mp4',
+        kind: 'binary',
+        mimeType: 'video/mp4',
+        size: 40 * 1024 * 1024,
+        truncated: true,
+        mtimeMs: Date.now()
+      })
+
+      const largeWrapper = mount(WorkspaceFileViewer, {
+        props: {
+          filePath: '/repo/media/movie.mp4',
+          displayPath: 'media/movie.mp4',
+          workspaceRoot: '/repo'
+        }
+      })
+      await flushPromises()
+      expect(
+        largeWrapper
+          .get('[data-testid="media-preview-fallback"]')
+          .attributes('data-fallback-reason')
+      ).toBe('too-large')
+
+      // 4. 0-byte media file (size: 0, truncated: false, empty base64) -> displays empty fallback, NOT too-large
+      mocks.send.mockResolvedValue({
+        path: '/repo/media/empty.mp3',
+        name: 'empty.mp3',
+        ext: 'mp3',
+        kind: 'binary',
+        mimeType: 'audio/mpeg',
+        size: 0,
+        truncated: false,
+        mtimeMs: Date.now(),
+        base64: ''
+      })
+
+      const emptyWrapper = mount(WorkspaceFileViewer, {
+        props: {
+          filePath: '/repo/media/empty.mp3',
+          displayPath: 'media/empty.mp3',
+          workspaceRoot: '/repo'
+        }
+      })
+      await flushPromises()
+      const emptyFallback = emptyWrapper.get('[data-testid="media-preview-fallback"]')
+      expect(emptyFallback.attributes('data-fallback-reason')).toBe('empty')
+      expect(emptyFallback.text()).not.toContain('25 MB')
+    } finally {
+      if (origCreateObjectURL) {
+        Object.defineProperty(URL, 'createObjectURL', origCreateObjectURL)
+      } else {
+        delete (URL as unknown as Record<string, unknown>).createObjectURL
+      }
+      if (origRevokeObjectURL) {
+        Object.defineProperty(URL, 'revokeObjectURL', origRevokeObjectURL)
+      } else {
+        delete (URL as unknown as Record<string, unknown>).revokeObjectURL
+      }
+    }
   })
 })

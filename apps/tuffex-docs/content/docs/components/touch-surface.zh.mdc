@@ -74,6 +74,7 @@ const { pressed } = useLiquidTouch(card, { lean: 0.15, pressGrow: 0.08 })
 - 用在本来就该被触摸的表面上，如卡片、按钮、标签和磁贴；不会被点的静态面板不要加。
 - 表面会移动几个像素、放大几个百分点，周围要留出空间；父级设了 `overflow: hidden` 会把它裁掉。
 - 装着文字的表面把 `maxLean` 和 `maxStretch` 保持得小一些：内容会跟着表面一起变形。
+- 表面默认禁止文本选中，避免按压或划过时误高亮内容；若确实需要复制表面内文字，传 `selectable`。
 - 手指开始滚动页面时，表面会松手。需要手指在上面滑动的表面（如把手、触控板），给它设 `touch-action: none`（或 `pan-x` / `pan-y`）。
 - 触屏没有悬停，手指只有按下：手指落下时表面抬起，手指抬起或页面开始滚动时落回。
 - 参与期间它会写入 `translate` 与 `scale` 属性，所以你自己的 `transform` 不受影响，但自己写的 `translate`、`scale` 会在表面静止前被覆盖。
@@ -87,6 +88,7 @@ const { pressed } = useLiquidTouch(card, { lean: 0.15, pressGrow: 0.08 })
 |------|------|--------|------|
 | `surface` | `'base' \| 'glass' \| Component` | `'base'` | 效果铺在哪种表面上：`TxBaseSurface`、`TxGlassSurface`，或根元素就是表面的自定义组件。 |
 | `disabled` | `boolean` | `false` | 关闭效果；正被按住的表面松手并弹回。 |
+| `selectable` | `boolean` | `false` | 是否允许选中表面内的文字；默认禁止选中，避免按压或划过时误触发文本高亮。 |
 | `lean` | `number` | `0.1` | 指针在边缘时，朝指针倾斜多远，按自身一半尺寸的比例。 |
 | `maxLean` | `number` | `12` | 倾斜的最大距离，px。 |
 | `hoverLift` | `number` | `0.3` | 鼠标或触控笔悬停时的抬起程度，0 到 1；按下或手指按住时完全抬起（1）。 |

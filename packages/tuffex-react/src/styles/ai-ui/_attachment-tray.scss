@@ -1,0 +1,202 @@
+.tx-attachment-tray {
+  display: grid;
+  gap: 8px;
+}
+
+.tx-attachment-tray__grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tx-attachment-tray__files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tx-attachment-tray__cell {
+  position: relative;
+}
+
+.tx-attachment-tray__thumb {
+  display: grid;
+  grid-template: 100% / 100%;
+  place-items: center;
+  width: var(--tx-attachment-tray-thumb-size, 72px);
+  height: var(--tx-attachment-tray-thumb-size, 72px);
+  padding: 0;
+  border: 1px solid var(--tx-border-color-lighter, #e5e7eb);
+  border-radius: 12px;
+  background: var(--tx-fill-color, #f0f2f5);
+  color: var(--tx-text-color-secondary, #6b7280);
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.tx-attachment-tray .tx-attachment-tray__thumb img {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  object-fit: cover;
+}
+
+.tx-attachment-tray__cell.is-uploading img {
+  opacity: 0.55;
+}
+
+.tx-attachment-tray__progress {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--tx-color-primary, #409eff);
+  pointer-events: none;
+}
+
+.tx-attachment-tray__remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--tx-border-color-lighter, #e5e7eb);
+  border-radius: 8px;
+  background: var(--tx-bg-color, #fff);
+  color: var(--tx-text-color-secondary, #6b7280);
+  cursor: pointer;
+  opacity: 0;
+
+  &:hover {
+    color: var(--tx-color-danger, #f56c6c);
+  }
+}
+
+.tx-attachment-tray__cell:is(:hover, :focus-within) .tx-attachment-tray__remove {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .tx-attachment-tray__remove {
+    opacity: 1;
+  }
+}
+
+:is(.tx-attachment-tray__thumb, .tx-attachment-tray__remove):focus-visible {
+  outline: 2px solid var(--tx-color-primary, #409eff);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tx-attachment-tray__remove {
+    transition: opacity 0.15s;
+  }
+
+  .tx-attachment-tray__progress-arc {
+    transition: stroke-dashoffset 0.2s;
+  }
+}
+
+.tx-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  border: 1px solid var(--tx-border-color-lighter, #e5e7eb);
+  border-radius: var(--tx-button-radius, 12px);
+  background: var(--tx-fill-color-light, #f5f7fa);
+  font-size: 12.5px;
+  line-height: 1.25;
+
+  &:hover {
+    border-color: var(--tx-border-color, #dcdfe6);
+  }
+
+  &.is-uploading {
+    border-style: dashed;
+  }
+}
+
+.tx-attachment-chip__body {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 5px 8px 5px 5px;
+  border: none;
+  border-radius: var(--tx-button-radius, 12px);
+  background: transparent;
+  color: var(--tx-text-color-primary, #111827);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tx-attachment-chip__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--tx-text-color-secondary, #6b7280);
+}
+
+.tx-attachment-chip__info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.tx-attachment-chip__name {
+  max-width: 180px;
+  overflow: hidden;
+  font-weight: var(--tx-font-weight-medium, 500);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tx-attachment-chip__meta {
+  color: var(--tx-text-color-secondary, #6b7280);
+  font-size: 11px;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tx-attachment-chip__action {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 5px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--tx-text-color-secondary, #6b7280);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--tx-fill-color, #f0f2f5);
+    color: var(--tx-color-danger, #f56c6c);
+  }
+}
+
+:is(.tx-attachment-chip__body, .tx-attachment-chip__action):focus-visible {
+  outline: 2px solid var(--tx-color-primary, #409eff);
+  outline-offset: -2px;
+}
+
+.tx-attachment-chip__progress {
+  position: absolute;
+  inset: auto 8px 2px 8px;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(var(--tx-color-primary, #409eff) 0 0) no-repeat
+    color-mix(in srgb, var(--tx-color-primary, #409eff) 18%, transparent);
+}

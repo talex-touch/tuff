@@ -341,7 +341,11 @@ const LIMITS = {
   // old line. Checked for inlining: every rule sits on `.tx-data-mosaic*`, and the tiles are drawn
   // on a canvas, so the sheet only styles the stage, the slot overlay and the split divider.
   // Actuals plus minimal headroom, growth from here fails.
-  fullCssBytes: 1043 * 1024,
+  // 1043 -> 1057 on 2026-12-02: Liquid Glass lens/motion polish on `radio`, `slider`, and
+  // `segmented-slider` plus `tag-input` inset alignment and `touch-surface` non-selectable default
+  // grow full CSS from 1,067,676 B to 1,080,725 B (1055.4 KiB, +12.7 KiB) with 0 repeated rules
+  // and zero impact on button/form/admin/chat page budgets. Actuals plus minimal headroom.
+  fullCssBytes: 1057 * 1024,
   // 96 -> 56 on 2026-09-12: the largest stylesheet was `stream-markdown` at
   // 103.3 KiB carrying a duplicated copy of the markdown sheet; at 50.1 KiB it
   // is back under, and the next largest is `markdown-view` at 40.8. Actuals plus
@@ -364,8 +368,8 @@ const LIMITS = {
     'border-beam/src/styles.js': 80 * 1024,
     // 48.1 KiB measured in CI on 2026-11-04; 48.7 KiB after matrix-loader (194th) on 2026-11-26;
     // 49.4 KiB after device-mockup (195th) on 2026-11-27; 51.7 KiB after distortion-wave, pixel-field, and voice-ring on 2026-11-28;
-    // 52.4 KiB after metric-card (198th export module) on 2026-11-29.
-    'components.js': 52.8 * 1024,
+    // 52.4 KiB after metric-card (198th export module) on 2026-11-29; 52.84 KiB (54,111 B) at 200 modules on 2026-12-02.
+    'components.js': 53.5 * 1024,
   },
   emptyStateAliasCssBytes: 128,
 }
@@ -588,7 +592,7 @@ const onDemandImportBudgets = [
   },
   {
     subpath: 'radio',
-    allowedComponentDirs: ['glass-surface', 'radio'],
+    allowedComponentDirs: ['glass-surface', 'radio', 'touch-surface'],
   },
   {
     subpath: 'scroll',

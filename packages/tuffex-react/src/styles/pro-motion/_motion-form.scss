@@ -1,0 +1,128 @@
+.tx-motion-form {
+  --tx-mf-height: 36px;
+  --tx-mf-choice: 22px;
+  --tx-mf-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  color: var(--tx-text-color-primary, #303133);
+  font-size: 14px;
+}
+
+.tx-motion-form--xs { --tx-mf-height: 26px; --tx-mf-choice: 16px; --tx-mf-radius: 8px; }
+.tx-motion-form--sm { --tx-mf-height: 30px; --tx-mf-choice: 18px; --tx-mf-radius: 10px; }
+.tx-motion-form--lg { --tx-mf-height: 42px; --tx-mf-choice: 24px; }
+
+.tx-motion-form__label { font-size: 13px; font-weight: var(--tx-font-weight-medium, 500); line-height: 1.4; }
+.tx-motion-form__control { position: relative; min-width: 0; }
+.tx-motion-form__message { color: var(--tx-text-color-regular, #606266); font-size: 12px; line-height: 1.5; }
+.tx-motion-form__message:empty { display: none; }
+.tx-motion-form.is-error { --tx-mf-ring: var(--tx-color-danger, #f56c6c); }
+
+.tx-motion-form__floating {
+  position: absolute;
+  z-index: 1;
+  inset-inline-start: 12px;
+  top: calc((var(--tx-mf-height) - 20px) / 2);
+  font-size: 14px;
+  font-weight: var(--tx-font-weight-medium, 500);
+  line-height: 20px;
+  transform-origin: left center;
+  color: var(--tx-text-color-regular, #606266);
+  transition: transform var(--tx-mf-duration, 240ms) var(--tx-mf-easing, ease);
+  cursor: text;
+}
+
+.tx-motion-form--floating-label-input { padding-top: 22px; }
+.tx-motion-form--floating-label-input.is-focused .tx-motion-form__floating,
+.tx-motion-form--floating-label-input.is-filled .tx-motion-form__floating {
+  transform: translateY(-24px) scale(0.85);
+}
+.tx-motion-form--floating-label-input.is-focused .tx-motion-form__floating { color: var(--tx-text-color-primary, #303133); }
+
+.tx-motion-form__eye,
+.tx-motion-form__chip button,
+.tx-motion-form__file button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  padding: 4px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tx-motion-form__eye { transform: rotate(-10deg); transition: transform var(--tx-mf-duration, 240ms) var(--tx-mf-easing, ease); }
+.tx-motion-form__eye.is-revealed { transform: rotate(0) scale(1.1); }
+.tx-motion-form__eye:hover:not(:disabled),
+.tx-motion-form__chip button:hover:not(:disabled),
+.tx-motion-form__file button:hover:not(:disabled) { background: var(--tx-fill-color-light, #f5f7fa); }
+
+.tx-motion-form svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+.tx-motion-form--search-expand .tx-motion-form__control { width: min(100%, 160px); transition: width var(--tx-mf-duration, 240ms) var(--tx-mf-easing, ease); }
+.tx-motion-form--search-expand.is-focused .tx-motion-form__control { width: min(100%, 240px); }
+.tx-motion-form__search { transition: transform var(--tx-mf-duration, 240ms) var(--tx-mf-easing, ease); }
+.tx-motion-form.is-focused .tx-motion-form__search { transform: translateX(-2px); }
+
+.tx-motion-form__validate { margin-top: 8px; }
+.tx-motion-form__check { color: var(--tx-text-color-primary, #303133); }
+.tx-motion-form__multi { display: flex; flex-direction: column; gap: 8px; }
+.tx-motion-form__chips,
+.tx-motion-form__file-list { margin: 0; padding: 0; list-style: none; }
+.tx-motion-form__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tx-motion-form__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px 2px 10px;
+  border-radius: 999px;
+  background: var(--tx-color-primary-light-9, #ecf5ff);
+  color: var(--tx-text-color-primary, #303133);
+  font-size: 13px;
+}
+
+.tx-motion-form__otp { display: flex; gap: 8px; }
+.tx-motion-form__files { position: relative; }
+.tx-motion-form__upload { position: absolute; z-index: 1; top: 14px; left: calc(50% - 12px); width: 24px !important; height: 24px !important; pointer-events: none; color: var(--tx-text-color-primary, #303133); }
+.tx-motion-form__file-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.tx-motion-form__file { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.tx-motion-form__file > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tx-motion-form__file > span:nth-child(2) { font-variant-numeric: tabular-nums; }
+.tx-motion-form__submit { min-height: var(--tx-mf-height); border-radius: var(--tx-mf-radius); }
+.tx-motion-form__spinner { width: 16px; height: 16px; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; }
+.tx-motion-form:not(.is-active) * { animation: none !important; transition: none !important; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .tx-motion-form.is-active .tx-motion-form__check { animation: tx-mf-check-pop var(--tx-mf-duration, 240ms) var(--tx-mf-easing, ease); }
+  .tx-motion-form.is-active .tx-motion-form__check path { animation: tx-mf-draw 300ms ease-out; }
+  .tx-motion-form.is-active .tx-motion-form__spinner { animation: tx-mf-spin 800ms linear infinite; }
+  .tx-motion-form--error-shake.is-active.is-error.is-error-a .tx-motion-form__control { animation: tx-mf-shake-a 500ms linear; }
+  .tx-motion-form--error-shake.is-active.is-error.is-error-b .tx-motion-form__control { animation: tx-mf-shake-b 500ms linear; }
+}
+
+@keyframes tx-mf-check-pop { from { scale: 0; } to { scale: 1; } }
+@keyframes tx-mf-draw { from { stroke-dasharray: 1; stroke-dashoffset: 1; } to { stroke-dasharray: 1; stroke-dashoffset: 0; } }
+@keyframes tx-mf-spin { to { rotate: 360deg; } }
+@keyframes tx-mf-shake-a { 0% { translate: -10px; } 16% { translate: 10px; } 33% { translate: -8px; } 50% { translate: 8px; } 66% { translate: -4px; } 83% { translate: 4px; } 100% { translate: 0; } }
+@keyframes tx-mf-shake-b { 0% { translate: -10px; } 16% { translate: 10px; } 33% { translate: -8px; } 50% { translate: 8px; } 66% { translate: -4px; } 83% { translate: 4px; } 100% { translate: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-motion-form * { animation: none !important; transition: none !important; }
+}

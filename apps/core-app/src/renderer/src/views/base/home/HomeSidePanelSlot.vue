@@ -13,11 +13,13 @@ import type {
 } from '~/modules/conversation/workspace-activity'
 import type { HomeModelLimits } from '~/modules/conversation/workspace-panel'
 import type { WorkspaceFileAiActionPayload } from '~/components/preview/workspace-file-tree'
+import type { TdsCanvasDeferredNotesReadyPayload } from '~/components/tds-canvas/types'
 import type {
   SidePanelRecentItem,
   SidePanelTab,
   SidePanelWorkspaceKind
 } from './composables/useHomeSidePanel'
+import type { BrowserPageCapturePayload } from './preview/HomeSideBrowserPane.vue'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useShellRightSidebar } from '~/modules/layout/useShellRightSidebar'
@@ -91,6 +93,8 @@ const emit = defineEmits<{
   (event: 'remove-recent', id: string): void
   (event: 'clear-recents'): void
   (event: 'ai-action', payload: WorkspaceFileAiActionPayload): void
+  (event: 'capture-page', payload: BrowserPageCapturePayload): void
+  (event: 'deferred-notes-ready', payload: TdsCanvasDeferredNotesReadyPayload): void
 }>()
 
 const { t } = useI18n()
@@ -198,6 +202,8 @@ onBeforeUnmount(() => {
           @remove-recent="emit('remove-recent', $event)"
           @clear-recents="emit('clear-recents')"
           @ai-action="emit('ai-action', $event)"
+          @capture-page="emit('capture-page', $event)"
+          @deferred-notes-ready="emit('deferred-notes-ready', $event)"
         />
       </div>
     </Transition>

@@ -197,7 +197,16 @@ describe('tier B portal overlays (TxTooltip, TxPopover, TxDialog, TxDrawer, TxSe
       document.body.querySelectorAll<HTMLElement>('[role="option"]')[1]!.click()
     })
     expect(multiChange).toHaveBeenCalledWith(['a', 'b'])
+    expect(multi.container.querySelector('.tuff-select__multi-trigger')?.classList.contains('has-tags')).toBe(true)
     expect(multi.container.querySelectorAll('.tuff-select__tag')).toHaveLength(2)
+
+    act(() => {
+      multi.container.querySelectorAll<HTMLButtonElement>('.tuff-select__tag-remove')[0]!.click()
+    })
+    act(() => {
+      multi.container.querySelectorAll<HTMLButtonElement>('.tuff-select__tag-remove')[0]!.click()
+    })
+    expect(multi.container.querySelector('.tuff-select__multi-trigger')?.classList.contains('has-tags')).toBe(false)
   })
 })
 

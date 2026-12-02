@@ -4,6 +4,8 @@ import {
   defineTxButton,
   defineTxDataTable,
   defineTxModal,
+  defineTxPromptBar,
+  defineTxStreamMarkdown,
   NATIVE_ELEMENT_PROP_KEYS,
   registerTuffexElements,
   WC_ELEMENT_TAGS,
@@ -190,11 +192,54 @@ const LOCKED_PRO_IDS = [
   'virtual-list',
 ] as const
 
-const LOCKED_IDS = [...LOCKED_BASE_IDS, ...LOCKED_PRO_IDS]
+const LOCKED_AI_IDS = [
+  // AI tier A (8)
+  'bot-avatar',
+  'context-indicator',
+  'inline-citation',
+  'matrix-loader',
+  'miko',
+  'mode-chip',
+  'thinking-orb',
+  'working-indicator',
+  // AI tier B (18)
+  'approval-card',
+  'attachment-tray',
+  'chain-of-thought',
+  'choice-card',
+  'context-cards',
+  'fine-tune-card',
+  'insight-cards',
+  'message-actions',
+  'prompt-bar',
+  'reasoning-disclosure',
+  'recommendation-card',
+  'sources',
+  'suggestion-chips',
+  'task-rows',
+  'tool-call-card',
+  'tool-chips',
+  'tool-confirmation',
+  'voice-clip',
+  // AI tier C (1)
+  'code-stream',
+  // AI tier D (9)
+  'agent-screen',
+  'agent-trace',
+  'agents',
+  'ai-elements',
+  'chat',
+  'conversation-stream',
+  'flowchart',
+  'stream-element',
+  'stream-markdown',
+] as const
 
-describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (164 modules / 217 tags)', () => {
-  it('locks the exact 164 component IDs (99 Base Suite + stream-text + 64 Pro Suite) in WC_ELEMENTS_MANIFEST', () => {
-    expect(WC_READY_COMPONENT_IDS).toHaveLength(164)
+const LOCKED_IDS = [...LOCKED_BASE_IDS, ...LOCKED_PRO_IDS, ...LOCKED_AI_IDS]
+
+describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (200 modules / 264 tags)', () => {
+  it('locks the exact 200 component IDs (99 Base Suite + stream-text + 64 Pro Suite + 36 AI Suite) in WC_ELEMENTS_MANIFEST', () => {
+    expect(WC_READY_COMPONENT_IDS).toHaveLength(200)
     expect([...WC_READY_COMPONENT_IDS].sort()).toEqual([...LOCKED_IDS].sort())
 
     for (const id of LOCKED_IDS) {
@@ -207,15 +252,15 @@ describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (164 modules / 217 tags)
     }
   })
 
-  it('registers all 217 custom element tags cleanly and idempotently', () => {
-    expect(ALL_TUFFEX_ELEMENT_BUNDLES).toHaveLength(217)
-    expect(WC_ELEMENT_TAGS).toHaveLength(217)
+  it('registers all 264 custom element tags cleanly and idempotently', () => {
+    expect(ALL_TUFFEX_ELEMENT_BUNDLES).toHaveLength(264)
+    expect(WC_ELEMENT_TAGS).toHaveLength(264)
 
     const bundleTags = ALL_TUFFEX_ELEMENT_BUNDLES.map(b => b.tag).sort()
     expect(bundleTags).toEqual([...WC_ELEMENT_TAGS].sort())
 
     const first = registerTuffexElements()
-    expect(Object.keys(first)).toHaveLength(217)
+    expect(Object.keys(first)).toHaveLength(264)
 
     for (const tag of WC_ELEMENT_TAGS) {
       const ctor = customElements.get(tag)
@@ -225,7 +270,7 @@ describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (164 modules / 217 tags)
 
     // Re-running registration must be completely idempotent and never throw
     const second = registerTuffexElements()
-    expect(Object.keys(second)).toHaveLength(217)
+    expect(Object.keys(second)).toHaveLength(264)
     for (const tag of WC_ELEMENT_TAGS) {
       expect(second[tag]).toBe(first[tag])
     }
@@ -234,6 +279,8 @@ describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (164 modules / 217 tags)
     expect(defineTxButton()).toBe(first['tx-button'])
     expect(defineTxModal()).toBe(first['tx-modal'])
     expect(defineTxDataTable()).toBe(first['tx-data-table'])
+    expect(defineTxPromptBar()).toBe(first['tx-prompt-bar'])
+    expect(defineTxStreamMarkdown()).toBe(first['tx-stream-markdown'])
   })
 
   it('guards every single registered bundle against colliding with all HTMLElement.prototype properties', () => {

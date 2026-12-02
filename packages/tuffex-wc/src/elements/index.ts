@@ -1,4 +1,7 @@
 import type { DefineTxElementOptions, TxCustomElementConstructor, TxElementBundle } from '../runtime/factory'
+import { AI_A_BUNDLES } from './ai-a'
+import { AI_BC_BUNDLES } from './ai-bc'
+import { AI_D_BUNDLES } from './ai-d'
 import { BASE_A_BUNDLES } from './base-a'
 import { BASE_B_BUNDLES } from './base-b'
 import { PRO_A_BUNDLES } from './pro-a'
@@ -8,6 +11,9 @@ import { TIER_A_BUNDLES } from './tier-a'
 import { TIER_B_BUNDLES } from './tier-b'
 import { TIER_C_BUNDLES } from './tier-c'
 
+export * from './ai-a'
+export * from './ai-bc'
+export * from './ai-d'
 export * from './base-a'
 export * from './base-b'
 export * from './pro-a'
@@ -26,6 +32,9 @@ export const ALL_TUFFEX_ELEMENT_BUNDLES: readonly TxElementBundle[] = [
   ...PRO_A_BUNDLES,
   ...PRO_BC_BUNDLES,
   ...PRO_D_BUNDLES,
+  ...AI_A_BUNDLES,
+  ...AI_BC_BUNDLES,
+  ...AI_D_BUNDLES,
 ]
 
 export interface RegisterTuffexElementsOptions extends Omit<DefineTxElementOptions, 'tagName'> {
@@ -38,9 +47,9 @@ export interface RegisterTuffexElementsOptions extends Omit<DefineTxElementOptio
 }
 
 /**
- * Bulk-register all 164 TuffEx Web Component modules idempotently: the 100 Basics
- * modules (99 Basics Suite + `stream-text`, 123 tags) and the 64 Pro Suite modules
- * (94 tags), 217 custom element tags in all.
+ * Bulk-register all 200 TuffEx Web Component modules idempotently: the 100 Basics
+ * modules (99 Basics Suite + `stream-text`, 123 tags), the 64 Pro Suite modules
+ * (94 tags), and the 36 AI Suite modules (47 tags), 264 custom element tags in all.
  * Uses Light DOM (`shadowRoot: false`) by default; pass `{ shadowRoot: true, styles }`
  * for Shadow DOM encapsulation.
  */

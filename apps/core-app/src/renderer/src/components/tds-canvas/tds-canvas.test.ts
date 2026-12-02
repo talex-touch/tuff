@@ -37,7 +37,14 @@ import {
   restoreSnapshot,
   undoSnapshot
 } from './canvas-history'
-import type { TdsCanvasFrame, TdsCanvasNote } from './types'
+import { TDS_CANVAS_INSPECT_CHANNEL } from './element-selection'
+import type {
+  TdsCanvasAskElementPayload,
+  TdsCanvasDeferredNote,
+  TdsCanvasFlushDeferredNotesPayload,
+  TdsCanvasFrame,
+  TdsCanvasNote
+} from './types'
 
 enableAutoUnmount(afterEach)
 
@@ -1209,5 +1216,264 @@ describe('TdsDesignCanvas component interactions', () => {
     )
     await nextTick()
     expect(wrapper.emitted('update:frames')).toBeTruthy()
+  })
+
+  it('supports inspect mode toggle, nonce/source-verified element selection, world-coordinate highlight, idle ask vs busy deferred queue, Escape dismiss, and artboard shimmer', async () => {
+    const frames = [
+      makeFrame({
+        id: 'f-mobile',
+        title: 'Mobile Checkout',
+        kind: 'html',
+        deviceId: 'iphone-17-pro',
+        showShell: true,
+        x: 100,
+        y: 200
+      }),
+      makeFrame({
+        id: 'f-svg',
+        title: 'Brand Logo',
+        kind: 'svg',
+        source: '<svg xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="10"/></svg>',
+        deviceId: 'responsive',
+        showShell: false,
+        width: 320,
+        height: 240,
+        x: 620,
+        y: 200
+      })
+    ]
+
+    const wrapper = mount(TdsDesignCanvas, {
+      attachTo: document.body,
+      props: {
+        frames,
+        aiActionsEnabled: true,
+        agentBusy: false,
+        deferredNotes: [],
+        updatingArtboardIds: ['f-mobile']
+      }
+    })
+    await flushPromises()
+
+    // 1. Artboard activity shimmer renders when updatingArtboardIds includes frame id
+    expect(
+      wrapper.get('[data-testid="tds-canvas-frame-f-mobile"]').attributes('data-updating')
+    ).toBe('true')
+    expect(wrapper.find('[data-testid="tds-canvas-frame-shimmer-f-mobile"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tds-canvas-frame-shimmer-f-svg"]').exists()).toBe(false)
+
+    // 2. Toggle Inspect mode via toolbar button -> unshields live iframes and injects bridge
+    const inspectBtn = wrapper.get('[data-testid="tds-canvas-tool-inspect"]')
+    await inspectBtn.trigger('click')
+    await nextTick()
+    expect(inspectBtn.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('[data-testid="tds-canvas-frame-shield-f-mobile"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="tds-canvas-frame-iframe-f-mobile"]').classes()).not.toContain(
+      'is-blocked'
+    )
+    expect(wrapper.get('[data-testid="tds-canvas-frame-iframe-f-svg"]').attributes('sandbox')).toBe(
+      'allow-scripts'
+    )
+
+    const mobileIframe = wrapper.get('[data-testid="tds-canvas-frame-iframe-f-mobile"]')
+      .element as HTMLIFrameElement
+    const svgIframe = wrapper.get('[data-testid="tds-canvas-frame-iframe-f-svg"]')
+      .element as HTMLIFrameElement
+    const vm = wrapper.vm as unknown as {
+      getInspectToken: (id: string) => string
+      consumeDeferredNotes: (id?: string) => unknown
+    }
+    const mobileToken = vm.getInspectToken('f-mobile')
+
+    // 3. Spoofed source or invalid nonce messages are strictly rejected
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: svgIframe.contentWindow,
+        data: {
+          channel: TDS_CANVAS_INSPECT_CHANNEL,
+          type: 'select',
+          artboardId: 'f-mobile',
+          token: mobileToken,
+          element: {
+            artboardId: 'f-mobile',
+            selector: '#spoof',
+            tagName: 'button',
+            textSnippet: 'Spoofed',
+            rect: { x: 10, y: 10, width: 80, height: 32 }
+          }
+        }
+      })
+    )
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: mobileIframe.contentWindow,
+        data: {
+          channel: TDS_CANVAS_INSPECT_CHANNEL,
+          type: 'select',
+          artboardId: 'f-mobile',
+          token: 'wrong-token',
+          element: {
+            artboardId: 'f-mobile',
+            selector: '#wrong-nonce',
+            tagName: 'button',
+            textSnippet: 'Wrong',
+            rect: { x: 10, y: 10, width: 80, height: 32 }
+          }
+        }
+      })
+    )
+    await nextTick()
+    expect(wrapper.find('[data-testid="tds-canvas-element-selection"]').exists()).toBe(false)
+
+    // 4. Authenticated hover + select maps iframe-local rect into world coordinates (x: 100 + 10 bezel + 24 = 134, y: 200 + 10 + 80 = 290)
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: mobileIframe.contentWindow,
+        data: {
+          channel: TDS_CANVAS_INSPECT_CHANNEL,
+          type: 'hover',
+          artboardId: 'f-mobile',
+          token: mobileToken,
+          element: {
+            artboardId: 'f-mobile',
+            selector: '#pay-cta',
+            tagName: 'button',
+            textSnippet: 'Pay Now',
+            rect: { x: 24, y: 80, width: 160, height: 44 }
+          }
+        }
+      })
+    )
+    await nextTick()
+    const hoverBox = wrapper.get('[data-testid="tds-canvas-element-hover"]')
+    expect(hoverBox.attributes('style')).toContain('left: 134px')
+    expect(hoverBox.attributes('style')).toContain('top: 290px')
+
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: mobileIframe.contentWindow,
+        data: {
+          channel: TDS_CANVAS_INSPECT_CHANNEL,
+          type: 'select',
+          artboardId: 'f-mobile',
+          token: mobileToken,
+          element: {
+            artboardId: 'f-mobile',
+            selector: '#pay-cta',
+            tagName: 'button',
+            textSnippet: 'Pay Now',
+            rect: { x: 24, y: 80, width: 160, height: 44 }
+          }
+        }
+      })
+    )
+    await nextTick()
+    const selectionBox = wrapper.get('[data-testid="tds-canvas-element-selection"]')
+    expect(selectionBox.attributes('style')).toContain('left: 134px')
+    expect(selectionBox.attributes('style')).toContain('top: 290px')
+    expect(selectionBox.attributes('style')).toContain('width: 160px')
+    expect(selectionBox.attributes('style')).toContain('height: 44px')
+
+    // 5. Idle path: click top-right action badge -> compact inline popover -> emits structured ask-element
+    await wrapper.get('[data-testid="tds-canvas-element-ask-badge"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="tds-canvas-element-popover"]').exists()).toBe(true)
+    await wrapper
+      .get('[data-testid="tds-canvas-element-prompt"]')
+      .setValue('Make primary button pill-shaped')
+    await wrapper.get('[data-testid="tds-canvas-element-submit-btn"]').trigger('click')
+    await nextTick()
+
+    const askEvents = wrapper.emitted('ask-element')
+    expect(askEvents).toHaveLength(1)
+    expect(askEvents![0]![0] as TdsCanvasAskElementPayload).toMatchObject({
+      artboardId: 'f-mobile',
+      selector: '#pay-cta',
+      tagName: 'button',
+      textSnippet: 'Pay Now',
+      rect: { x: 24, y: 80, width: 160, height: 44 },
+      worldRect: { x: 134, y: 290, width: 160, height: 44 },
+      prompt: 'Make primary button pill-shaped'
+    })
+
+    // 6. Busy path: agentBusy=true shows busy banner and queues a TdsCanvasDeferredNote instead of asking immediately
+    await wrapper.setProps({ agentBusy: true })
+    await wrapper.get('[data-testid="tds-canvas-element-ask-badge"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="tds-canvas-element-busy-banner"]').exists()).toBe(true)
+    expect(
+      wrapper.get('[data-testid="tds-canvas-element-submit-btn"]').attributes('data-mode')
+    ).toBe('queue')
+    await wrapper
+      .get('[data-testid="tds-canvas-element-prompt"]')
+      .setValue('Add subtle top rim highlight')
+    await wrapper.get('[data-testid="tds-canvas-element-submit-btn"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.emitted('ask-element')).toHaveLength(1)
+    const updatedDeferred = wrapper.emitted('update:deferred-notes')?.[0]?.[0] as
+      | TdsCanvasDeferredNote[]
+      | undefined
+    expect(updatedDeferred).toHaveLength(1)
+    expect(updatedDeferred![0]).toMatchObject({
+      artboardId: 'f-mobile',
+      selector: '#pay-cta',
+      prompt: 'Add subtle top rim highlight'
+    })
+
+    // Feed deferred notes back as controlled prop -> artboard & statusbar queued badges appear
+    await wrapper.setProps({ deferredNotes: updatedDeferred })
+    await nextTick()
+    expect(wrapper.get('[data-testid="tds-canvas-frame-queued-f-mobile"]').text()).toContain('1')
+    const flushBtn = wrapper.get('[data-testid="tds-canvas-flush-deferred-notes"]')
+    expect((flushBtn.element as HTMLButtonElement).disabled).toBe(true)
+
+    // When agent becomes idle, flush button unlocks and emits flush-deferred-notes
+    await wrapper.setProps({ agentBusy: false })
+    await nextTick()
+    expect((flushBtn.element as HTMLButtonElement).disabled).toBe(false)
+    await flushBtn.trigger('click')
+    await nextTick()
+
+    const flushEvents = wrapper.emitted('flush-deferred-notes')
+    expect(flushEvents).toHaveLength(1)
+    const flushPayload = flushEvents![0]![0] as TdsCanvasFlushDeferredNotesPayload
+    expect(flushPayload.noteIds).toEqual([updatedDeferred![0]!.id])
+    expect(flushPayload.prompt).toContain('#pay-cta')
+    expect(flushPayload.prompt).toContain('Add subtle top rim highlight')
+
+    // 7. Escape dismisses element selection cleanly, and turning off inspect mode restores SVG sandbox=""
+    const root = wrapper.get('[data-testid="tds-design-canvas"]')
+    ;(root.element as HTMLElement).focus()
+    root.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(wrapper.find('[data-testid="tds-canvas-element-selection"]').exists()).toBe(false)
+
+    await inspectBtn.trigger('click')
+    await nextTick()
+    expect(wrapper.get('[data-testid="tds-canvas-frame-iframe-f-svg"]').attributes('sandbox')).toBe(
+      ''
+    )
+
+    // 8. Clean unmount removes window message listener without errors
+    wrapper.unmount()
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: mobileIframe.contentWindow,
+        data: {
+          channel: TDS_CANVAS_INSPECT_CHANNEL,
+          type: 'select',
+          artboardId: 'f-mobile',
+          token: mobileToken,
+          element: {
+            artboardId: 'f-mobile',
+            selector: '#after-unmount',
+            tagName: 'div',
+            textSnippet: '',
+            rect: { x: 0, y: 0, width: 10, height: 10 }
+          }
+        }
+      })
+    )
   })
 })

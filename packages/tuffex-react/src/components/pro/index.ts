@@ -1,5 +1,3 @@
-import '../../styles/pro/index.scss'
-
 export { TxAutoSizer } from './auto-sizer'
 export type {
   TxAutoSizerActionOptions,

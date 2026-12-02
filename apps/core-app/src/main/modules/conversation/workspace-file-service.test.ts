@@ -2,6 +2,14 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('electron', () => ({
+  app: { isPackaged: false, getAppPath: () => process.cwd(), getPath: () => os.tmpdir() },
+  BrowserWindow: { getFocusedWindow: () => null },
+  dialog: { showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })) },
+  shell: { openPath: vi.fn(async () => ''), showItemInFolder: vi.fn() }
+}))
+
 import { setTemporarySpaceBase } from '../local-ai-cli/workspace-root'
 import {
   isBlockedSensitivePath,
@@ -67,6 +75,57 @@ describe('workspace-file-service', () => {
 
     expect(result.kind).toBe('binary')
     expect(result.text).toBeUndefined()
+  })
+
+  it('returns bounded base64 payloads for OOXML Office and media previews, metadata-only for legacy Office, and enforces size caps', async () => {
+    const dir = await makeTempDir()
+    const docxPath = path.join(dir, 'report.docx')
+    const legacyDocPath = path.join(dir, 'legacy.doc')
+    const mp3Path = path.join(dir, 'clip.mp3')
+    const mp4Path = path.join(dir, 'demo.mp4')
+    const hugeVideoPath = path.join(dir, 'huge.mp4')
+
+    const docxBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x14])
+    const mp3Bytes = Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00, 0x00])
+    const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+    await fs.writeFile(docxPath, docxBytes)
+    await fs.writeFile(legacyDocPath, Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))
+    await fs.writeFile(mp3Path, mp3Bytes)
+    await fs.writeFile(mp4Path, mp4Bytes)
+    await fs.writeFile(hugeVideoPath, Buffer.alloc(0))
+    await fs.truncate(hugeVideoPath, 26 * 1024 * 1024)
+
+    const docxRes = await readWorkspaceFile({ path: docxPath }, { allowedRoots: [dir] })
+    expect(docxRes.kind).toBe('binary')
+    expect(docxRes.mimeType).toBe(
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    )
+    expect(docxRes.truncated).toBe(false)
+    expect(docxRes.base64).toBe(docxBytes.toString('base64'))
+
+    const legacyRes = await readWorkspaceFile({ path: legacyDocPath }, { allowedRoots: [dir] })
+    expect(legacyRes.kind).toBe('binary')
+    expect(legacyRes.mimeType).toBe('application/msword')
+    expect(legacyRes.base64).toBeUndefined()
+
+    const mp3Res = await readWorkspaceFile({ path: mp3Path }, { allowedRoots: [dir] })
+    expect(mp3Res.kind).toBe('binary')
+    expect(mp3Res.mimeType).toBe('audio/mpeg')
+    expect(mp3Res.base64).toBe(mp3Bytes.toString('base64'))
+
+    const mp4Res = await readWorkspaceFile({ path: mp4Path }, { allowedRoots: [dir] })
+    expect(mp4Res.kind).toBe('binary')
+    expect(mp4Res.mimeType).toBe('video/mp4')
+    expect(mp4Res.base64).toBe(mp4Bytes.toString('base64'))
+
+    const hugeRes = await readWorkspaceFile({ path: hugeVideoPath }, { allowedRoots: [dir] })
+    expect(hugeRes.kind).toBe('binary')
+    expect(hugeRes.mimeType).toBe('video/mp4')
+    expect(hugeRes.truncated).toBe(true)
+    expect(hugeRes.base64).toBeUndefined()
+
+    expect(isSafeExternalOpenPath(path.join(dir, 'voice.m4a'))).toBe(true)
+    expect(isSafeExternalOpenPath(path.join(dir, 'clip.m4v'))).toBe(true)
   })
 
   it('blocks sensitive credential directories such as ~/.ssh and ~/.aws', async () => {

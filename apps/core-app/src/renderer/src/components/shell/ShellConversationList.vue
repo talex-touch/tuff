@@ -25,7 +25,6 @@ import { projectConversationGroups } from '~/modules/conversation/conversation-p
 import { continueLocalAiSession } from '~/modules/conversation/local-ai-session-entry'
 import { useConversationEntry } from '~/modules/conversation/useConversationEntry'
 import { useConversationHistory } from '~/modules/conversation/useConversationHistory'
-import { useConversationLoading } from '~/modules/conversation/useConversationLoading'
 import { blankConversationOwner, useProjectFolders } from '~/modules/layout/useProjectFolders'
 import { closeConversationTabEverywhere } from '~/modules/layout/useShellWorkspaceTabs'
 import { vTdsLiveAnimation } from '~/modules/style/live-animation-clock'
@@ -34,9 +33,32 @@ import MetaHintBadge from './MetaHintBadge.vue'
 import ShellHerdrSpace from './ShellHerdrSpace.vue'
 import ShellProjectFolder from './ShellProjectFolder.vue'
 import ShellTemporarySpace from './ShellTemporarySpace.vue'
+import { useConversationActivity } from './useConversationActivity'
+import { useConversationMru } from './useConversationMru'
 
-const { t, locale } = useI18n()
-const { isConversationLoading } = useConversationLoading()
+const i18n = useI18n()
+const { t, locale } = i18n
+const {
+  loadingConversationIds,
+  runningConversationIds,
+  runningCount,
+  unreadIds,
+  unreadCount,
+  isConversationLoading,
+  isConversationUnread,
+  markConversationRead,
+  markAllConversationsRead,
+  pruneUnreadConversations,
+  syncConversationLoadingSnapshot
+} = useConversationActivity()
+const conversationMru = useConversationMru()
+
+function safeLabel(key: string, fallback: string, params?: Record<string, unknown>): string {
+  if (typeof i18n.te === 'function' && i18n.te(key)) {
+    return params ? t(key, params) : t(key)
+  }
+  return fallback
+}
 /**
  * The skeleton's folder-name bars, one per row. In pixels because a percentage has nothing to resolve
  * against in a content-sized box; at the narrowest sidebar the widest still stops short of the ⋯.
@@ -99,14 +121,70 @@ const showSkeleton = computed(
   () => !loaded.value && history.conversations.value.length === 0 && projects.value.length === 0
 )
 
-watch(activeId, (id) => {
-  if (!id) return
-  if (
-    groups.value.home.rows.some((row) => row.kind === 'conversation' && row.conversation.id === id)
-  ) {
-    temporaryExpanded.value = true
-  }
+watch(
+  activeId,
+  (id) => {
+    if (!id) return
+    conversationMru.recordVisit(id)
+    markConversationRead(id)
+    if (
+      groups.value.home.rows.some(
+        (row) => row.kind === 'conversation' && row.conversation.id === id
+      )
+    ) {
+      temporaryExpanded.value = true
+    }
+  },
+  { immediate: true }
+)
+
+watch(
+  loadingConversationIds,
+  (next) => {
+    syncConversationLoadingSnapshot(next, activeId.value)
+  },
+  { immediate: true }
+)
+
+watch([loaded, () => history.conversations.value], ([isLoaded, conversations]) => {
+  if (!isLoaded) return
+  const validIds = new Set(conversations.map((item) => item.id))
+  conversationMru.prune(validIds)
+  pruneUnreadConversations(validIds)
 })
+
+const conversationTitleById = computed(() => {
+  const map = new Map<string, string>()
+  for (const item of history.conversations.value) {
+    map.set(item.id, item.title || t('shell.history.untitled'))
+  }
+  return map
+})
+
+const unreadItems = computed(() =>
+  unreadIds.value.map((id) => ({
+    id,
+    title: conversationTitleById.value.get(id) ?? t('shell.history.untitled')
+  }))
+)
+
+const hasActivitySummary = computed(() => runningCount.value > 0 || unreadCount.value > 0)
+
+const runningLabel = computed(() =>
+  safeLabel('shell.history.runningCount', `${runningCount.value} running`, {
+    count: runningCount.value
+  })
+)
+
+const unreadLabel = computed(() =>
+  safeLabel('shell.history.unreadCount', `${unreadCount.value} unread`, {
+    count: unreadCount.value
+  })
+)
+
+const unreadStatusLabel = computed(() => safeLabel('shell.history.unread', 'Unread'))
+
+const markAllReadLabel = computed(() => safeLabel('shell.history.markAllRead', 'Mark all read'))
 
 function enterTemporarySpace(): void {
   temporaryExpanded.value = true
@@ -122,8 +200,26 @@ function markTemporaryNoticeRead(): void {
 }
 
 function openConversation(id: string): void {
+  markConversationRead(id)
   if (activeId.value === id) return
   void router.push(`/home/c/${id}`)
+}
+
+function openNextRunningConversation(): void {
+  const ids = runningConversationIds.value
+  if (ids.length === 0) return
+  const currentIndex = activeId.value ? ids.indexOf(activeId.value) : -1
+  const nextId = currentIndex >= 0 ? ids[(currentIndex + 1) % ids.length] : ids[0]
+  if (nextId) openConversation(nextId)
+}
+
+function openNextUnreadConversation(): void {
+  const nextId = unreadIds.value[0]
+  if (nextId) openConversation(nextId)
+}
+
+function markAllRead(): void {
+  markAllConversationsRead()
 }
 
 async function removeConversation(id: string): Promise<void> {
@@ -133,6 +229,8 @@ async function removeConversation(id: string): Promise<void> {
   } catch {
     return
   }
+  conversationMru.remove(id)
+  markConversationRead(id)
   closeConversationTabEverywhere(id)
   if (wasActive) await router.push('/home')
 }
@@ -394,6 +492,40 @@ function onRailRowClick(row: RailConversationRow): void {
 
       <!-- Rail mode: compact buttons with hover popover -->
       <div v-else-if="collapsed" class="ShellConversationList-RailList">
+        <div
+          v-if="hasActivitySummary"
+          class="ShellConversationList-RailActivity"
+          data-testid="shell-rail-activity"
+        >
+          <button
+            v-if="runningCount > 0"
+            type="button"
+            class="ShellConversationList-RailActivityBadge is-running"
+            data-testid="shell-running-badge"
+            :title="runningLabel"
+            :aria-label="runningLabel"
+            @click="openNextRunningConversation"
+          >
+            <span
+              v-tds-live-animation="'breathe'"
+              class="ShellConversationList-LiveDot"
+              aria-hidden="true"
+            />
+            <span>{{ runningCount }}</span>
+          </button>
+          <button
+            v-if="unreadCount > 0"
+            type="button"
+            class="ShellConversationList-RailActivityBadge is-unread"
+            data-testid="shell-mark-all-read"
+            :title="markAllReadLabel"
+            :aria-label="markAllReadLabel"
+            @click="markAllRead"
+          >
+            <span class="ShellConversationList-UnreadDot" aria-hidden="true" />
+            <span>{{ unreadCount }}</span>
+          </button>
+        </div>
         <TxPopover
           v-for="row in railRows"
           :key="row.key"
@@ -409,7 +541,10 @@ function onRailRowClick(row: RailConversationRow): void {
               class="ShellConversationList-RailItem"
               :class="{
                 active: row.kind === 'conversation' && row.id === activeId,
-                'is-loading': Boolean(row.id && isConversationLoading(row.id))
+                'is-loading': Boolean(row.id && isConversationLoading(row.id)),
+                'is-unread': Boolean(
+                  row.id && isConversationUnread(row.id) && !isConversationLoading(row.id)
+                )
               }"
               type="button"
               :aria-label="row.title"
@@ -421,6 +556,12 @@ function onRailRowClick(row: RailConversationRow): void {
                   v-if="row.id && isConversationLoading(row.id)"
                   v-tds-live-animation="'breathe'"
                   class="ShellConversationList-RailLoadingDot"
+                  aria-hidden="true"
+                />
+                <span
+                  v-else-if="row.id && isConversationUnread(row.id)"
+                  class="ShellConversationList-RailUnreadDot"
+                  data-testid="shell-rail-unread-dot"
                   aria-hidden="true"
                 />
               </Transition>
@@ -435,6 +576,12 @@ function onRailRowClick(row: RailConversationRow): void {
                 class="ShellConversationList-RailPopoverLoading"
               >
                 {{ t('shell.history.loading') }}
+              </span>
+              <span
+                v-else-if="row.id && isConversationUnread(row.id)"
+                class="ShellConversationList-RailPopoverUnread"
+              >
+                {{ unreadStatusLabel }}
               </span>
               <button
                 v-if="row.kind === 'conversation' && row.id"
@@ -491,6 +638,74 @@ function onRailRowClick(row: RailConversationRow): void {
             >
               <span class="i-ri-folder-add-line" />
             </button>
+          </div>
+
+          <div
+            v-if="hasActivitySummary"
+            class="ShellConversationList-ActivityBar"
+            data-testid="shell-activity-bar"
+          >
+            <div class="ShellConversationList-ActivitySummary">
+              <button
+                v-if="runningCount > 0"
+                type="button"
+                class="ShellConversationList-RunningBadge"
+                data-testid="shell-running-badge"
+                :title="runningLabel"
+                :aria-label="runningLabel"
+                @click="openNextRunningConversation"
+              >
+                <span
+                  v-tds-live-animation="'breathe'"
+                  class="ShellConversationList-LiveDot"
+                  aria-hidden="true"
+                />
+                <span class="ShellConversationList-BadgeText">{{ runningLabel }}</span>
+              </button>
+              <button
+                v-if="unreadCount > 0"
+                type="button"
+                class="ShellConversationList-UnreadBadge"
+                data-testid="shell-unread-badge"
+                :title="unreadLabel"
+                :aria-label="unreadLabel"
+                @click="openNextUnreadConversation"
+              >
+                <span class="ShellConversationList-UnreadDot" aria-hidden="true" />
+                <span class="ShellConversationList-BadgeText">{{ unreadLabel }}</span>
+              </button>
+              <button
+                v-if="unreadCount > 0"
+                type="button"
+                class="ShellConversationList-MarkAllRead"
+                data-testid="shell-mark-all-read"
+                :title="markAllReadLabel"
+                :aria-label="markAllReadLabel"
+                @click="markAllRead"
+              >
+                <span class="i-ri-check-double-line" aria-hidden="true" />
+                <span>{{ markAllReadLabel }}</span>
+              </button>
+            </div>
+            <div
+              v-if="unreadItems.length > 0"
+              class="ShellConversationList-UnreadList"
+              data-testid="shell-unread-list"
+            >
+              <button
+                v-for="item in unreadItems.slice(0, 3)"
+                :key="item.id"
+                type="button"
+                class="ShellConversationList-UnreadRow"
+                data-testid="shell-unread-row"
+                :data-conversation-id="item.id"
+                :title="item.title"
+                @click="openConversation(item.id)"
+              >
+                <span class="ShellConversationList-UnreadDot" aria-hidden="true" />
+                <span class="ShellConversationList-UnreadTitle">{{ item.title }}</span>
+              </button>
+            </div>
           </div>
 
           <template v-for="group in groups.active" :key="group.key">
@@ -1091,5 +1306,219 @@ html[data-live-anim-state='suppressed'] .ShellConversationList-RailItem.is-loadi
 .ShellConversationList-RailPopoverTime {
   flex-shrink: 0;
   margin-left: auto;
+}
+
+.ShellConversationList-ActivityBar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 4px 4px calc(var(--shell-row-pad-x) + 1px);
+}
+
+.ShellConversationList-ActivitySummary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ShellConversationList-RunningBadge,
+.ShellConversationList-UnreadBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--shell-radius-full);
+  font-family: inherit;
+  font-size: var(--shell-fs-caption);
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.ShellConversationList-RunningBadge {
+  background: var(--shell-primary-soft);
+  color: var(--shell-primary);
+  box-shadow: inset 0 0 0 1px var(--shell-primary-border);
+}
+
+.ShellConversationList-UnreadBadge {
+  background: var(--shell-success-soft);
+  color: var(--shell-success);
+  box-shadow: inset 0 0 0 1px var(--shell-success-border);
+}
+
+.ShellConversationList-MarkAllRead {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  height: 22px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--shell-radius-sm);
+  background: transparent;
+  color: var(--shell-text-muted);
+  font-family: inherit;
+  font-size: var(--shell-fs-caption);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+
+  &:hover {
+    background: var(--shell-surface-2);
+    color: var(--shell-text-regular);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.ShellConversationList-BadgeText {
+  white-space: nowrap;
+}
+
+.ShellConversationList-LiveDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--shell-primary);
+  flex: none;
+  animation: shell-rail-dot-pulse 1440ms steps(16, end) infinite;
+}
+
+.ShellConversationList-UnreadDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--shell-success);
+  flex: none;
+}
+
+.ShellConversationList-UnreadList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ShellConversationList-UnreadRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 6px;
+  border: none;
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-success-soft);
+  color: var(--shell-text-regular);
+  font-family: inherit;
+  font-size: var(--shell-fs-caption);
+  text-align: left;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+
+  &:hover {
+    background: var(--shell-surface-2);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.ShellConversationList-UnreadTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ShellConversationList-RailActivity {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding-bottom: 2px;
+}
+
+.ShellConversationList-RailActivityBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 34px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--shell-radius-full);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+
+  &.is-running {
+    background: var(--shell-primary-soft);
+    color: var(--shell-primary);
+    box-shadow: inset 0 0 0 1px var(--shell-primary-border);
+  }
+
+  &.is-unread {
+    background: var(--shell-success-soft);
+    color: var(--shell-success);
+    box-shadow: inset 0 0 0 1px var(--shell-success-border);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+.ShellConversationList-RailUnreadDot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--shell-success);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.ShellConversationList-RailPopoverUnread {
+  flex: 0 0 auto;
+  font-size: var(--shell-fs-caption);
+  color: var(--shell-success);
+  font-weight: 500;
+}
+
+html[data-live-anim-clock='active'] .ShellConversationList-LiveDot,
+html.tds-reduced-motion .ShellConversationList-LiveDot,
+html[data-live-anim-state='suppressed'] .ShellConversationList-LiveDot {
+  animation: none;
+}
+
+html.is-window-moving .ShellConversationList-LiveDot,
+html[data-live-anim-state='paused'] .ShellConversationList-LiveDot {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ShellConversationList-LiveDot {
+    animation: none;
+  }
 }
 </style>

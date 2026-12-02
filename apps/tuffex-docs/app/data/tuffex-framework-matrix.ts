@@ -166,31 +166,117 @@ export type BasicsReadyComponentId
     | 'image-preview'
     | 'icon-picker'
 
-/** Pro Suite modules with a native React port. Their WC and React showcases are written separately. */
+/** All 64 Pro Suite modules with native React & WC support. */
 export type ProReactReadyComponentId
-  = | 'auto-sizer'
+  = | 'allocation-bar'
+    | 'auto-sizer'
+    | 'base-anchor'
+    | 'base-surface'
+    | 'border-beam'
+    | 'card-spread'
+    | 'carousel-3d'
+    | 'charts'
+    | 'code-editor'
+    | 'command-palette'
     | 'corner-overlay'
+    | 'data-mosaic'
+    | 'device-mockup'
+    | 'diff-table'
+    | 'distortion-wave'
     | 'edge-fade-mask'
+    | 'flip-book'
+    | 'flip-overlay'
     | 'floating'
     | 'flow-light'
+    | 'fold-page'
     | 'fusion'
+    | 'fusion-surface'
+    | 'glass-surface'
     | 'glow-text'
     | 'gradient-border'
+    | 'gradual-blur'
+    | 'icon-morph'
+    | 'image-generation'
     | 'keyframe-stroke-text'
+    | 'liquid'
+    | 'markdown-editor'
+    | 'metal-fx'
+    | 'metric-card'
     | 'morph'
+    | 'motion'
+    | 'motion-button'
+    | 'motion-control'
+    | 'motion-dock'
+    | 'motion-form'
+    | 'motion-loader'
+    | 'motion-metric'
+    | 'motion-text'
+    | 'motion-transition'
+    | 'neon-text'
     | 'outline-border'
+    | 'physics-motion'
+    | 'pixel-field'
+    | 'prism-glow'
     | 'resize-box'
+    | 'search-panel'
     | 'signal-meter'
+    | 'spark-chart'
     | 'stagger'
+    | 'terminal'
+    | 'text-morph'
     | 'text-transformer'
+    | 'touch-surface'
+    | 'transition'
     | 'tuff-logo-stroke'
+    | 'version-capsule'
     | 'virtual-list'
+    | 'voice-beam'
+    | 'voice-ring'
+
+/** All 36 AI Suite modules beyond `stream-text` with native React & WC support. */
+export type AiReadyComponentId
+  = | 'agent-screen'
+    | 'agent-trace'
+    | 'agents'
+    | 'ai-elements'
+    | 'approval-card'
+    | 'attachment-tray'
+    | 'bot-avatar'
+    | 'chain-of-thought'
+    | 'chat'
+    | 'choice-card'
+    | 'code-stream'
+    | 'context-cards'
+    | 'context-indicator'
+    | 'conversation-stream'
+    | 'fine-tune-card'
+    | 'flowchart'
+    | 'inline-citation'
+    | 'insight-cards'
+    | 'matrix-loader'
+    | 'message-actions'
+    | 'miko'
+    | 'mode-chip'
+    | 'prompt-bar'
+    | 'reasoning-disclosure'
+    | 'recommendation-card'
+    | 'sources'
+    | 'stream-element'
+    | 'stream-markdown'
+    | 'suggestion-chips'
+    | 'task-rows'
+    | 'thinking-orb'
+    | 'tool-call-card'
+    | 'tool-chips'
+    | 'tool-confirmation'
+    | 'voice-clip'
+    | 'working-indicator'
 
 /**
- * Component IDs adapted across Vue, React, and Web Components.
+ * Component IDs adapted across Vue, React, and Web Components (200/200).
  * Derived directly from `@talex-touch/tuffex-core/compat` (Single Source of Truth).
  */
-export type ReadyComponentId = BasicsReadyComponentId | ProReactReadyComponentId
+export type ReadyComponentId = BasicsReadyComponentId | ProReactReadyComponentId | AiReadyComponentId
 
 export type Phase1ReadyComponentId = ReadyComponentId
 
@@ -250,6 +336,18 @@ const COMPOUND_EXPORTS_OVERRIDES: Record<string, {
   reactExports?: readonly string[]
   wcTags?: readonly string[]
 }> = {
+  agents: {
+    vueExports: ['TxAgentsList', 'TxAgentItem'],
+    wcTags: ['tx-agents-list', 'tx-agent-item'],
+  },
+  'ai-elements': {
+    vueExports: ['TxAiConversation', 'TxAiMessage'],
+    wcTags: ['tx-ai-conversation', 'tx-ai-message'],
+  },
+  'attachment-tray': {
+    vueExports: ['TxAttachmentTray', 'TxAttachmentChip'],
+    wcTags: ['tx-attachment-tray', 'tx-attachment-chip'],
+  },
   avatar: {
     vueExports: ['TxAvatar', 'TxAvatarGroup', 'TxAvatarEditor'],
     wcTags: ['tx-avatar'],
@@ -283,6 +381,10 @@ const COMPOUND_EXPORTS_OVERRIDES: Record<string, {
       'tx-choropleth-map',
     ],
   },
+  chat: {
+    vueExports: ['TxChatList', 'TxChatMessage', 'TxChatComposer', 'TxTypingIndicator'],
+    wcTags: ['tx-chat-list', 'tx-chat-message', 'tx-chat-composer', 'tx-typing-indicator'],
+  },
   'code-editor': {
     wcTags: ['tx-code-editor', 'tx-code-editor-toolbar'],
   },
@@ -293,6 +395,10 @@ const COMPOUND_EXPORTS_OVERRIDES: Record<string, {
   container: {
     vueExports: ['TxContainer', 'TxRow', 'TxCol'],
     wcTags: ['tx-container', 'tx-header', 'tx-aside', 'tx-main', 'tx-footer'],
+  },
+  'context-cards': {
+    vueExports: ['TxContextCards', 'TxContextChunk'],
+    wcTags: ['tx-context-cards', 'tx-context-chunk'],
   },
   'context-menu': {
     vueExports: ['TxContextMenu', 'TxContextMenuItem'],
@@ -336,6 +442,10 @@ const COMPOUND_EXPORTS_OVERRIDES: Record<string, {
     vueExports: ['TxGroupBlock', 'TxBlockLine', 'TxBlockSlot', 'TxBlockSwitch'],
     wcTags: ['tx-group-block', 'tx-block-line', 'tx-block-slot', 'tx-block-switch'],
   },
+  'insight-cards': {
+    vueExports: ['TxInsightCards', 'TxInsightMetric'],
+    wcTags: ['tx-insight-cards', 'tx-insight-metric'],
+  },
   liquid: {
     wcTags: ['tx-liquid', 'tx-liquid-item'],
   },
@@ -361,6 +471,10 @@ const COMPOUND_EXPORTS_OVERRIDES: Record<string, {
     vueExports: ['TxSteps', 'TxStep'],
     wcTags: ['tx-steps', 'tx-step'],
   },
+  'stream-markdown': {
+    vueExports: ['TxStreamMarkdown', 'TxCodeBlock', 'TxMermaidBlock'],
+    wcTags: ['tx-stream-markdown', 'tx-code-block', 'tx-mermaid-block'],
+  },
   'stream-text': {
     vueExports: ['TxStreamText', 'TxStreamCaret'],
     wcTags: ['tx-stream-text'],
@@ -376,6 +490,10 @@ const COMPOUND_EXPORTS_OVERRIDES: Record<string, {
   toast: {
     vueExports: ['TxToastHost'],
     wcTags: ['tx-toast'],
+  },
+  'tool-chips': {
+    vueExports: ['TxToolChips', 'TxDiffChips'],
+    wcTags: ['tx-tool-chips', 'tx-diff-chips'],
   },
   transition: {
     wcTags: [

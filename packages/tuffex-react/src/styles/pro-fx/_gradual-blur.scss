@@ -1,0 +1,34 @@
+// TxGradualBlur: ported from packages/tuffex/packages/components/src/gradual-blur/src/TxGradualBlur.vue.
+@use '../../../../tuffex/packages/components/style/mixins.scss' as *;
+
+.tx-gradual-blur {
+  position: absolute;
+  inset: auto;
+  pointer-events: none;
+}
+
+.tx-gradual-blur__inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+
+  @include tx-when-high-contrast {
+    display: none;
+  }
+}
+
+.tx-gradual-blur__layer {
+  position: absolute;
+  inset: 0;
+}
+
+.tx-gradual-blur__slot {
+  position: relative;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-gradual-blur,
+  .tx-gradual-blur__layer {
+    transition: none !important;
+  }
+}

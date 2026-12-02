@@ -1,4 +1,5 @@
 import type {
+  TdsCanvasDeferredNote,
   TdsCanvasFrame,
   TdsCanvasHistoryState,
   TdsCanvasNote
@@ -8,6 +9,7 @@ export interface InMemoryCanvasSession {
   version: 1
   frames: TdsCanvasFrame[]
   notes: TdsCanvasNote[]
+  deferredNotes?: TdsCanvasDeferredNote[]
   selectedFrameId: string | null
   history: TdsCanvasHistoryState
   deletedAutoFrameIds: string[]
@@ -29,6 +31,14 @@ export function cloneInMemoryCanvasSession(session: InMemoryCanvasSession): InMe
     version: 1,
     frames: session.frames.map((frame) => ({ ...frame })),
     notes: session.notes.map((note) => ({ ...note })),
+    ...(session.deferredNotes && session.deferredNotes.length > 0
+      ? {
+          deferredNotes: session.deferredNotes.map((note) => ({
+            ...note,
+            rect: { ...note.rect }
+          }))
+        }
+      : {}),
     selectedFrameId: session.selectedFrameId,
     history: {
       blobs: { ...session.history.blobs },

@@ -2,7 +2,7 @@ import type { DeviceOrientation } from '../preview/tds-devices'
 
 export type TdsCanvasFrameKind = 'html' | 'svg'
 
-export type TdsCanvasTool = 'select' | 'hand' | 'note'
+export type TdsCanvasTool = 'select' | 'hand' | 'note' | 'inspect'
 
 export type TdsCanvasPattern = 'none' | 'dots' | 'grid' | 'paper-grain'
 
@@ -59,6 +59,60 @@ export interface TdsCanvasSendNotesPayload {
 export interface TdsCanvasAskFramePayload {
   frameId: string
   prompt: string
+}
+
+export interface TdsCanvasSelectedElement {
+  artboardId: string
+  selector: string
+  tagName: string
+  textSnippet: string
+  /** Element bounding rect in iframe-local logical coordinates (`px`). */
+  rect: TdsCanvasRect
+}
+
+export interface TdsCanvasAskElementPayload {
+  artboardId: string
+  selector: string
+  tagName: string
+  textSnippet: string
+  /** Element bounding rect in iframe-local logical coordinates (`px`). */
+  rect: TdsCanvasRect
+  /** Element bounding rect mapped into canvas world coordinates (`px`). */
+  worldRect?: TdsCanvasRect
+  prompt: string
+}
+
+export interface TdsCanvasDeferredNote {
+  id: string
+  artboardId: string
+  selector: string
+  tagName: string
+  textSnippet: string
+  /** Element bounding rect in iframe-local logical coordinates (`px`). */
+  rect: TdsCanvasRect
+  prompt: string
+  createdAt: number
+}
+
+export interface TdsCanvasFlushDeferredNotesPayload {
+  prompt: string
+  noteIds: string[]
+  notes: TdsCanvasDeferredNote[]
+}
+
+export interface TdsCanvasConsumeDeferredNotesResult {
+  flushed: boolean
+  reason?: 'empty' | 'agent-busy' | 'ai-disabled' | 'rejected' | 'not-ready'
+  prompt: string
+  noteIds: string[]
+  notes: TdsCanvasDeferredNote[]
+}
+
+export interface TdsCanvasDeferredNotesReadyPayload {
+  prompt: string
+  noteIds: string[]
+  notes: TdsCanvasDeferredNote[]
+  consume: () => Promise<TdsCanvasConsumeDeferredNotesResult>
 }
 
 export interface TdsCanvasPoint {
@@ -156,6 +210,7 @@ export interface TdsCanvasLabels {
   selectTool: string
   handTool: string
   noteTool: string
+  inspectTool: string
   fitToScreen: string
   zoomIn: string
   zoomOut: string
@@ -181,6 +236,16 @@ export interface TdsCanvasLabels {
   askFrameAi: string
   askFramePlaceholder: string
   askFrameSend: string
+  askElementAction: string
+  queueElementAction: string
+  askElementPlaceholder: string
+  askElementSubmit: string
+  queueElementSubmit: string
+  agentBusyHint: string
+  queuedNotesTitle: string
+  flushQueuedNotes: string
+  clearQueuedNote: string
+  dismissSelection: string
   historyToggle: string
   historyEmpty: string
   historySaveSnapshot: string
@@ -236,6 +301,7 @@ export const DEFAULT_TDS_CANVAS_LABELS: Readonly<TdsCanvasLabels> = {
   selectTool: 'Select (V)',
   handTool: 'Hand pan (H / Space)',
   noteTool: 'Pin note (C)',
+  inspectTool: 'Inspect element (I)',
   fitToScreen: 'Fit to screen',
   zoomIn: 'Zoom in',
   zoomOut: 'Zoom out',
@@ -261,6 +327,16 @@ export const DEFAULT_TDS_CANVAS_LABELS: Readonly<TdsCanvasLabels> = {
   askFrameAi: 'Ask AI about frame',
   askFramePlaceholder: 'Describe a visual change for this frame...',
   askFrameSend: 'Send',
+  askElementAction: 'Ask AI',
+  queueElementAction: 'Queue note',
+  askElementPlaceholder: 'Describe how to change this element...',
+  askElementSubmit: 'Send to AI',
+  queueElementSubmit: 'Queue note',
+  agentBusyHint: 'Agent is busy — note will be queued until idle',
+  queuedNotesTitle: 'Queued element notes',
+  flushQueuedNotes: 'Flush queued notes to AI',
+  clearQueuedNote: 'Remove queued note',
+  dismissSelection: 'Dismiss selection',
   historyToggle: 'History',
   historyEmpty: 'No snapshots yet',
   historySaveSnapshot: 'Save snapshot',
@@ -324,9 +400,14 @@ export interface TdsMockupExportEventPayload {
 export interface TdsDesignCanvasProps {
   frames: TdsCanvasFrame[]
   notes?: TdsCanvasNote[]
+  deferredNotes?: TdsCanvasDeferredNote[]
   selectedFrameId?: string | null
   labels?: Partial<TdsCanvasLabels>
   aiActionsEnabled?: boolean
+  /** When true, element click-to-ask automatically falls back to queuing a deferred note. */
+  agentBusy?: boolean
+  /** Artboard/frame ids currently being updated by AI; renders a subtle activity shimmer. */
+  updatingArtboardIds?: string[]
   lintCounts?: Record<string, TdsCanvasLintCount>
   initialHistory?: TdsCanvasHistoryState | null
   /** Optional sanitized CSS (e.g. TDS Theme Pack tokens) injected into every sandboxed frame. */

@@ -22,8 +22,6 @@ code: |
 
 ## Usage
 
-Every tile is a live, interactive component. Drag the cards or click the title in the top-left corner to open full demos and API docs.
-
 ::DocsComponentsGallery{suite="flow"}
 ::
 

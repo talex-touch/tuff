@@ -1,0 +1,142 @@
+@use '../../../../tuffex/packages/components/style/mixins.scss' as *;
+
+@include stream-reveal-keyframes(block);
+
+.tx-stream-element {
+  color: var(--tx-text-color-primary, #303133);
+  font-size: 14px;
+  line-height: 1.7;
+  user-select: text;
+
+  &.is-reserving {
+    display: grid;
+  }
+
+  p,
+  .tx-stream-element__lead {
+    margin: 0 0 0.85em;
+  }
+
+  .is-tight {
+    margin: 0;
+  }
+
+  .tx-stream-element__text {
+    text-wrap: pretty;
+    text-wrap-style: pretty;
+
+    &.is-live {
+      text-wrap: wrap;
+      text-wrap-style: auto;
+    }
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    margin: 1.2em 0 0.5em;
+    font-weight: var(--tx-font-weight-semibold, 600);
+    line-height: 1.35;
+  }
+
+  h1 { font-size: 1.5em; }
+  h2 { font-size: 1.3em; }
+  h3 { font-size: 1.15em; }
+  h4, h5, h6 { font-size: 1em; }
+
+  ul,
+  ol {
+    margin: 0 0 0.85em;
+    padding-left: 1.5em;
+  }
+
+  ul { list-style: disc; }
+  ol { list-style: decimal; }
+
+  li {
+    margin: 0.2em 0;
+
+    > ul,
+    > ol {
+      margin: 0.2em 0 0;
+    }
+
+    &.is-task {
+      position: relative;
+      list-style: none;
+    }
+  }
+
+  .tx-stream-element__task {
+    position: absolute;
+    top: calc(0.5lh - 0.5em);
+    left: -1.4em;
+    width: 1em;
+    height: 1em;
+    margin: 0;
+    font: inherit;
+  }
+
+  .tx-stream-element__quote {
+    margin: 0 0 0.85em;
+    padding-left: 0.9em;
+    border-left: 3px solid var(--tx-border-color, #dcdfe6);
+    color: var(--tx-text-color-regular, #606266);
+  }
+
+  .tx-stream-element__rule {
+    margin: 1.2em 0;
+    border: 0;
+    border-top: 1px solid var(--tx-border-color-light, #e4e7ed);
+  }
+
+  .tx-stream-element__code,
+  .tx-stream-element__markdown,
+  .tx-stream-element__custom {
+    margin: 0 0 0.85em;
+  }
+
+  .tx-stream-element__live,
+  .tx-stream-element__reserve {
+    > :first-child {
+      margin-top: 0;
+    }
+
+    > :last-child {
+      margin-bottom: 0;
+    }
+  }
+
+  .tx-stream-element__caret {
+    position: relative;
+    display: inline-block;
+    width: 0;
+    height: 1em;
+    vertical-align: -0.14em;
+
+    > * {
+      position: absolute;
+      top: 0;
+      left: 0.22em;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    &:not(.is-reveal-none) .tx-stream-element__block {
+      animation: tx-stream-fade-blur var(--tx-stream-reveal-duration, 460ms) cubic-bezier(0.22, 0.61, 0.25, 1) both;
+    }
+  }
+}
+
+.tx-stream-element.is-reserving > .tx-stream-element__reserve,
+.tx-stream-element.is-reserving > .tx-stream-element__live {
+  grid-area: 1 / 1;
+}
+
+.tx-stream-element__reserve {
+  visibility: hidden;
+  pointer-events: none;
+}

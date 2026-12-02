@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import type { SliderEmits, SliderProps } from './types'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
-import { TxGlassSurface } from '../../glass-surface'
-import { stepSpring } from '../../../../utils/animation/spring'
-import { createFrameLoop } from '../../../../utils/frame-loop'
 import { useMorphWindow } from '../../../../utils/use-morph-window'
 import { useReducedMotion } from '../../../../utils/use-reduced-motion'
-import { useThumbJelly } from './use-thumb-jelly'
+import { TxGlassSurface } from '../../glass-surface'
+import {
+  DEFAULT_SLIDER_GLASS_HEIGHT,
+  DEFAULT_SLIDER_GLASS_WIDTH,
+  resolveSliderFillWidthPx,
+  useSliderLiquid,
+} from './use-slider-liquid'
 import { clamp01, useTooltipMotion } from './use-tooltip-motion'
 
 defineOptions({
@@ -23,7 +26,7 @@ const props = withDefaults(defineProps<SliderProps>(), {
   overdrag: false,
   showValue: false,
   thumbSurface: true,
-  thumbVariant: 'blur',
+  thumbVariant: 'glass',
   showTooltip: true,
   tooltipTrigger: 'drag',
   tooltipPlacement: 'top',
@@ -50,6 +53,7 @@ const emit = defineEmits<SliderEmits>()
 
 const inputRef = ref<HTMLInputElement | null>(null)
 const mainRef = ref<HTMLDivElement | null>(null)
+const touchBodyRef = ref<HTMLDivElement | null>(null)
 const tooltipRef = ref<HTMLDivElement | null>(null)
 const suspended = ref(false)
 const trackingActive = computed(() => props.active && !suspended.value)
@@ -61,7 +65,8 @@ let resourcesActive = false
 const mainWidth = ref(0)
 const mainLeftPx = ref(0)
 const thumbSizePx = ref(18)
-const surfaceHeightPx = ref(28)
+const surfaceWidthPx = ref(DEFAULT_SLIDER_GLASS_WIDTH)
+const surfaceHeightPx = ref(DEFAULT_SLIDER_GLASS_HEIGHT)
 const tooltipWidth = ref(0)
 
 const dragging = ref(false)
@@ -82,6 +87,11 @@ const lastPointerX = ref<number | null>(null)
 const pointerVelocity = ref(0)
 const pointerAcceleration = ref(0)
 
+let activePointerId: number | null = null
+let dragStartClientX = 0
+let pendingJumpSettle = false
+let jumpSpringStarted = false
+
 let resizeObserver: ResizeObserver | null = null
 let tooltipResizeObserver: ResizeObserver | null = null
 
@@ -95,92 +105,44 @@ const clampedValue = computed(() => {
 })
 
 /**
- * The value the slider paints from.
- *
- * The native thumb moves on the browser's own timeline, but `modelValue` only comes back
- * after emit -> parent -> prop. A parent that persists on write (storage, IPC) takes long
- * enough that the fill visibly trails the thumb mid-drag. Painting from the input's own
- * value keeps the two locked together; a real `modelValue` change still overrides it, so a
- * parent that clamps or rejects the input continues to win.
+ * The value the slider commits from native input immediately (zero wait on parent echo).
  */
 const liveValue = ref(clampedValue.value)
 
-const percent = computed(() => {
+const pxPerUnit = computed(() => {
+  const range = props.max - props.min
+  const inner = Math.max(0, mainWidth.value - thumbSizePx.value)
+  if (range <= 0 || inner <= 0)
+    return 0
+  return inner / range
+})
+
+const liquid = useSliderLiquid({
+  mainRef,
+  inputRef,
+  touchBodyRef,
+  trackingActive,
+  disabled: computed(() => props.disabled),
+  thumbSurface: computed(() => props.thumbSurface),
+  thumbVariant: computed(() => props.thumbVariant),
+  reducedMotion,
+  dragging,
+  pxPerUnit,
+  initialValue: clampedValue.value,
+})
+
+const overdragEnabled = computed(() => props.overdrag && trackingActive.value && !props.disabled && !reducedMotion.value)
+
+watch(overdragEnabled, (enabled) => {
+  if (!enabled)
+    liquid.dropOverdrag()
+})
+
+const displayPercent = computed(() => {
   const range = props.max - props.min
   if (range <= 0)
     return 0
-  return ((liveValue.value - props.min) / range) * 100
-})
-
-// --- Overdrag ---
-// Pulled past an end, the thumb follows with growing resistance instead of
-// stopping dead; the value stays clamped, only the drawing gives. Let go, it
-// springs home on the spring every shape in the library uses, carrying the
-// speed it was released with, and a new grab picks it up wherever it is.
-const OVERDRAG_SPRING = { stiffness: 480, damping: 34 }
-/** The share of the pull that shows at first; it gives less the further it goes. */
-const OVERDRAG_GIVE = 0.55
-
-const overdragEnabled = computed(() => props.overdrag && trackingActive.value && !props.disabled && !reducedMotion.value)
-const overshootPx = ref(0)
-let overshootVelocity = 0
-let overshootTs = 0
-const returnLoop = createFrameLoop(stepReturn, { firstStep: 1 / 60 })
-
-/** Past an end by `distance` px, drawn at most `limit` px past it, and never quite there. */
-function rubberBand(distance: number, limit: number): number {
-  if (!(limit > 0) || distance === 0)
-    return 0
-  return Math.sign(distance) * limit * (1 - 1 / ((Math.abs(distance) * OVERDRAG_GIVE) / limit + 1))
-}
-
-function trackOverdrag(clientX: number, now: number): void {
-  const edge = thumbSizePx.value / 2
-  const local = clientX - mainLeftPx.value
-  const end = mainWidth.value - edge
-  const beyond = local < edge ? local - edge : local > end ? local - end : 0
-  const next = rubberBand(beyond, thumbSizePx.value)
-  const dt = (now - overshootTs) / 1000
-  overshootVelocity = overshootTs && dt > 0 && dt < 0.1 ? (next - overshootPx.value) / dt : 0
-  overshootTs = now
-  overshootPx.value = next
-}
-
-function cancelReturn(): void {
-  returnLoop.stop()
-}
-
-function stepReturn(dt: number): boolean {
-  const [position, velocity] = stepSpring(overshootPx.value, overshootVelocity, 0, OVERDRAG_SPRING, dt)
-  if (Math.abs(position) < 0.1 && Math.abs(velocity) < 5) {
-    overshootPx.value = 0
-    overshootVelocity = 0
-    return false
-  }
-  overshootPx.value = position
-  overshootVelocity = velocity
-  return true
-}
-
-function springHome(): void {
-  cancelReturn()
-  if (overshootPx.value === 0)
-    return
-  returnLoop.start()
-}
-
-function dropOverdrag(): void {
-  cancelReturn()
-  overshootPx.value = 0
-  overshootVelocity = 0
-  overshootTs = 0
-}
-
-// Turned off while pulled or on its way back (`overdrag` off, disabled, reduced
-// motion asked for), the thumb lands at once: the return's frames do not check.
-watch(overdragEnabled, (enabled) => {
-  if (!enabled)
-    dropOverdrag()
+  return ((clampToRange(liquid.visualValue.value) - props.min) / range) * 100
 })
 
 const thumbCenterPx = computed(() => {
@@ -188,13 +150,19 @@ const thumbCenterPx = computed(() => {
     return 0
   const edge = thumbSizePx.value / 2
   const inner = Math.max(0, mainWidth.value - thumbSizePx.value)
-  return edge + inner * (percent.value / 100) + overshootPx.value
+  return edge + inner * (displayPercent.value / 100) + liquid.overshootPx.value
 })
 
 const fillWidthStyle = computed(() => {
   if (mainWidth.value <= 0)
-    return { width: `${percent.value}%` }
-  return { width: `${thumbCenterPx.value}px` }
+    return { width: `${displayPercent.value}%` }
+  const fillWidthPx = resolveSliderFillWidthPx(
+    mainWidth.value,
+    thumbSizePx.value,
+    displayPercent.value,
+    liquid.overshootPx.value,
+  )
+  return { width: `${fillWidthPx}px` }
 })
 
 const displayValue = computed(() => {
@@ -217,6 +185,12 @@ const valueText = computed(() => {
 })
 
 const isHovering = computed(() => trackingActive.value && hovering.value && !props.disabled)
+const useGlassThumb = computed(() => props.thumbSurface && props.thumbVariant === 'glass')
+const isDarkMode = liquid.isDarkMode
+const glassActive = liquid.glassActive
+const glassBox = liquid.glassBox
+const glassRadius = liquid.glassRadius
+const glassLensProps = liquid.glassLensProps
 
 const shouldShowTooltip = computed(() => {
   if (!trackingActive.value || !props.showTooltip)
@@ -246,50 +220,31 @@ const motion = useTooltipMotion({
   }),
 })
 
+/**
+ * Outer carrier owns GPU `translate3d` positioning + subtle velocity/overdrag/impact stretch.
+ * Inner `.tx-slider__body` owns `useLiquidTouch` hover lift/lean + ~1.22x press/drag loupe swell,
+ * so the glass lens keeps a fixed layout box with zero per-frame bitmap redraws.
+ */
+const surfaceStyle = computed<Record<string, string | undefined>>(() => {
+  const stretchActive = liquid.carrierActive.value
+    && !reducedMotion.value
+    && (Math.abs(liquid.carrierScaleX.value - 1) > 0.0005 || Math.abs(liquid.carrierScaleY.value - 1) > 0.0005)
+  const scaleSuffix = stretchActive
+    ? ` scale(${liquid.carrierScaleX.value.toFixed(4)}, ${liquid.carrierScaleY.value.toFixed(4)})`
+    : ''
 
-const jelly = useThumbJelly({
-  isEnabled: () => trackingActive.value && props.thumbSurface && !reducedMotion.value,
+  if (mainWidth.value <= 0) {
+    return {
+      left: `${displayPercent.value}%`,
+      transform: scaleSuffix ? `translate3d(-50%, -50%, 0)${scaleSuffix}` : undefined,
+    }
+  }
+
+  return {
+    left: '0px',
+    transform: `translate3d(${thumbCenterPx.value.toFixed(2)}px, -50%, 0) translateX(-50%)${scaleSuffix}`,
+  }
 })
-
-/**
- * `left` is the per-frame position; the transform is the jelly, and only while
- * it runs. At rest the property is dropped so the stylesheet's own
- * `translate(-50%, -50%)` holds and the pill's radius and rim are exact.
- */
-const surfaceStyle = computed<Record<string, string | undefined>>(() => ({
-  left: `${thumbCenterPx.value}px`,
-  transform: jelly.active.value
-    ? `translate(-50%, -50%) scale(${jelly.scaleX.value.toFixed(4)}, ${jelly.scaleY.value.toFixed(4)})`
-    : undefined,
-}))
-
-/**
- * The glass body is the Radio indicator's `TxGlassSurface` with the indicator's
- * tuning, and like the indicator it is only up while the thumb is held or
- * settling: an SVG displacement filter is too heavy to keep alive under a
- * thumb that moves on every frame it is dragged, so at rest the capsule is the
- * solid body and the glass fades in on grab.
- */
-const showGlass = computed(() =>
-  trackingActive.value && props.thumbSurface && props.thumbVariant === 'glass' && (dragging.value || jelly.active.value),
-)
-
-/** Read per grab, so a theme toggle mid-session is honoured; the class beats the OS preference. */
-const darkTheme = ref(false)
-
-function readDarkTheme(): boolean {
-  if (typeof document === 'undefined')
-    return false
-  const root = document.documentElement
-  if (root.classList.contains('dark') || root.dataset.theme === 'dark')
-    return true
-  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches
-}
-
-/** The indicator's two looks, verbatim (`glassLook` in `radio-group-indicator.ts`). */
-const glassLook = computed(() => darkTheme.value
-  ? { brightness: 8, opacity: 0.6, backgroundOpacity: 0.06, saturation: 1.05 }
-  : { brightness: 100, opacity: 0.85, backgroundOpacity: 0.02, saturation: 1.15 })
 
 /**
  * `Transition` only manages CSS classes for the animated variants; `none` gets a
@@ -324,21 +279,22 @@ const tooltipStyle = computed(() => {
   const scaleX = 1 + baseSquash * 0.16 + wobbleSquash * 0.28
   const scaleY = 1 - baseSquash * 0.1 - wobbleSquash * 0.18
 
-  // Clamp position to prevent overflow
-  const half = tooltipWidth.value > 0 ? tooltipWidth.value / 2 : 40 // fallback width
+  const half = tooltipWidth.value > 0 ? tooltipWidth.value / 2 : 40
   const safe = 8
   const min = half + safe
   const max = Math.max(min, mainWidth.value - half - safe)
   const clampedX = Math.min(max, Math.max(min, baseX + offsetX))
 
-  // 36px clears the 28px pill with its held growth and a fast drag's stretch on top.
+  // 36px clears the 28px pill with its ~1.22x liquid loupe swell on top.
   const y = props.tooltipPlacement === 'bottom' ? 36 : -36
   const origin = props.tooltipPlacement === 'bottom' ? '50% 0%' : '50% 100%'
 
   const useMotion = props.tooltipMotion !== 'none'
-  const transition = reducedMotion.value ? 'none' : useMotion
-    ? (dragging.value ? 'none' : 'transform 0.3s ease')
-    : (dragging.value ? 'opacity 0.12s ease' : 'opacity 0.2s ease, transform 0.3s ease')
+  const transition = reducedMotion.value
+    ? 'none'
+    : useMotion
+      ? (dragging.value ? 'none' : 'transform 0.3s ease')
+      : (dragging.value ? 'opacity 0.12s ease' : 'opacity 0.2s ease, transform 0.3s ease')
 
   return {
     left: `${clampedX}px`,
@@ -363,28 +319,25 @@ function refreshMetrics(): void {
   const rect = mainRef.value.getBoundingClientRect()
   mainWidth.value = rect.width
   mainLeftPx.value = rect.left
-  // Read the *geometric* thumb size only. It is constant across states by
-  // design — on the surface path it is the pill's authored width, and the
-  // jelly scales the pill through a transform that never touches its box —
-  // so the fill and the native thumb can never drift out of alignment
-  // mid-interaction.
-  const size = Number.parseFloat(
-    getComputedStyle(mainRef.value).getPropertyValue('--tx-slider-thumb-size'),
-  )
+  const computedStyle = getComputedStyle(mainRef.value)
+  const size = Number.parseFloat(computedStyle.getPropertyValue('--tx-slider-thumb-size'))
   if (Number.isFinite(size) && size > 0)
     thumbSizePx.value = size
-  // The glass body is sized in px, so the capsule's authored height is read alongside.
-  const height = Number.parseFloat(
-    getComputedStyle(mainRef.value).getPropertyValue('--tx-slider-surface-size'),
-  )
-  if (Number.isFinite(height) && height > 0)
-    surfaceHeightPx.value = height
+
+  const surfW = Number.parseFloat(computedStyle.getPropertyValue('--tx-slider-surface-width'))
+  if (Number.isFinite(surfW) && surfW > 0)
+    surfaceWidthPx.value = surfW
+  else if (props.thumbSurface && Number.isFinite(size) && size > 0)
+    surfaceWidthPx.value = size
+
+  const surfH = Number.parseFloat(computedStyle.getPropertyValue('--tx-slider-surface-size'))
+  if (Number.isFinite(surfH) && surfH > 0)
+    surfaceHeightPx.value = surfH
+
+  if (props.thumbSurface)
+    liquid.syncGlassBox(surfaceWidthPx.value, surfaceHeightPx.value)
 }
 
-/**
- * Translate a velocity/acceleration sample into tooltip motion: a steady lean plus,
- * on a sharp reversal or hard flick, a wobble kick.
- */
 function driveTooltipMotion(
   velocity: number,
   acceleration: number,
@@ -415,15 +368,24 @@ function driveTooltipMotion(
   motion.start()
 }
 
+function isMatchingPointer(e: PointerEvent): boolean {
+  if (activePointerId == null || typeof e.pointerId !== 'number')
+    return true
+  return e.pointerId === activePointerId
+}
+
 function onGlobalPointerMove(e: PointerEvent): void {
-  if (!trackingActive.value || !dragging.value)
+  if (!trackingActive.value || !dragging.value || !isMatchingPointer(e))
     return
 
   const now = performance.now()
   const x = e.clientX
 
+  if (pendingJumpSettle && jumpSpringStarted && Math.abs(x - dragStartClientX) > 3 && !liquid.valueSpringing.value)
+    pendingJumpSettle = false
+
   if (overdragEnabled.value)
-    trackOverdrag(x, now)
+    liquid.trackOverdrag(x, mainLeftPx.value, mainWidth.value, thumbSizePx.value, now)
 
   if (lastPointerTs.value != null && lastPointerX.value != null) {
     const dtMs = now - lastPointerTs.value
@@ -434,12 +396,9 @@ function onGlobalPointerMove(e: PointerEvent): void {
       pointerVelocity.value = velocity
       pointerAcceleration.value = ((velocity - previousVelocity) / dtMs) * 1000
 
-      // The pill stretches with the pointer and lands when it reverses or slams
-      // into an end. The end is read from the pointer, not the value: the value
-      // only catches up on the `input` event after this listener has run.
       const edge = thumbSizePx.value / 2
       const atEnd = x <= mainLeftPx.value + edge || x >= mainLeftPx.value + mainWidth.value - edge
-      jelly.move(velocity, atEnd)
+      liquid.feedMotion(velocity, atEnd)
 
       if (props.tooltipTilt && (Math.abs(velocity) > 20 || Math.abs(pointerAcceleration.value) > 200)) {
         driveTooltipMotion(velocity, pointerAcceleration.value, previousVelocity, 1200, 12000)
@@ -456,9 +415,31 @@ function updateValue(next: number): void {
 }
 
 function onInput(e: Event): void {
-  const next = Number((e.target as HTMLInputElement).value)
-  // Paint first, tell the parent second — see `liveValue`.
-  liveValue.value = clampToRange(next)
+  if (mainWidth.value <= 0)
+    refreshMetrics()
+  const next = clampToRange(Number((e.target as HTMLInputElement).value))
+  liveValue.value = next
+  const shouldSpring = trackingActive.value && !reducedMotion.value && mainWidth.value > 0
+
+  if (dragging.value && pendingJumpSettle) {
+    if (!jumpSpringStarted || liquid.valueSpringing.value) {
+      jumpSpringStarted = true
+      liquid.springToValue(next, shouldSpring)
+    }
+    else {
+      pendingJumpSettle = false
+      liquid.snapValue(next)
+    }
+  }
+  else if (dragging.value) {
+    // 1:1 zero-lag scrubbing while dragging directly from the thumb.
+    liquid.snapValue(next)
+  }
+  else {
+    // Keyboard stepping settles smoothly via critically-near spring.
+    liquid.springToValue(next, shouldSpring)
+  }
+
   const now = performance.now()
   const previousVelocity = inputVelocity.value
 
@@ -486,13 +467,21 @@ function onChange(e: Event): void {
 function startDragging(e: PointerEvent): void {
   if (props.disabled || !trackingActive.value)
     return
-  dragging.value = true
+  if (e.pointerType === 'mouse' && (e.button !== 0 || e.ctrlKey))
+    return
+  if (activePointerId != null && typeof e.pointerId === 'number' && e.pointerId !== activePointerId)
+    return
+
   refreshMetrics()
-  darkTheme.value = readDarkTheme()
-  jelly.press()
-  // A grab mid-return holds the thumb where it is; the next move takes over.
-  cancelReturn()
-  overshootTs = 0
+  const currentThumbX = mainLeftPx.value + thumbCenterPx.value
+  const hitRadius = Math.max(thumbSizePx.value, surfaceWidthPx.value) * 0.75
+  const clientX = typeof e.clientX === 'number' ? e.clientX : currentThumbX
+  pendingJumpSettle = mainWidth.value > 0 && Math.abs(clientX - currentThumbX) > hitRadius
+  jumpSpringStarted = false
+  dragStartClientX = clientX
+  activePointerId = typeof e.pointerId === 'number' ? e.pointerId : null
+  dragging.value = true
+  liquid.cancelOverdragReturn()
 
   if (tooltipMotionEnabled.value) {
     motion.reset()
@@ -500,21 +489,25 @@ function startDragging(e: PointerEvent): void {
   }
 
   lastPointerTs.value = performance.now()
-  lastPointerX.value = e.clientX
+  lastPointerX.value = clientX
   pointerVelocity.value = 0
   pointerAcceleration.value = 0
   window.addEventListener('pointermove', onGlobalPointerMove)
 }
 
-function stopDragging(): void {
+function stopDragging(cancelled = false): void {
   if (!dragging.value)
     return
   dragging.value = false
-  jelly.release()
-  if (overdragEnabled.value)
-    springHome()
+  activePointerId = null
+  pendingJumpSettle = false
+  jumpSpringStarted = false
+  liquid.releaseCarrier()
+
+  if (!cancelled && overdragEnabled.value)
+    liquid.springOverdragHome()
   else
-    dropOverdrag()
+    liquid.dropOverdrag()
 
   window.removeEventListener('pointermove', onGlobalPointerMove)
   lastPointerTs.value = null
@@ -523,15 +516,12 @@ function stopDragging(): void {
   pointerAcceleration.value = 0
 
   if (tooltipMotionEnabled.value) {
-    // Release the lean; the spring carries the tooltip back over the thumb.
     motion.settle(1, 0)
     motion.start()
   }
 }
 
 function onFocus(e: FocusEvent): void {
-  // `pointerdown` lands before `focus`, so a drag-initiated focus is already known
-  // here — it gets the drag treatment, not a keyboard ring.
   if (dragging.value) {
     focusVisible.value = false
     return
@@ -541,27 +531,41 @@ function onFocus(e: FocusEvent): void {
     focusVisible.value = el.matches(':focus-visible')
   }
   catch {
-    // Environments without :focus-visible support (jsdom) simply get no ring.
     focusVisible.value = false
   }
 }
 
 function onBlur(): void {
   focusVisible.value = false
-  // Safety net: if the window loses focus mid-drag the global pointerup never lands.
-  stopDragging()
+  stopDragging(true)
 }
 
-function onGlobalPointerUp(): void {
-  stopDragging()
+function onGlobalPointerUp(e: PointerEvent): void {
+  if (!isMatchingPointer(e))
+    return
+  stopDragging(false)
+}
+
+function onGlobalPointerCancel(e: PointerEvent): void {
+  if (!isMatchingPointer(e))
+    return
+  stopDragging(true)
 }
 
 watch(
   () => props.modelValue,
   () => {
-    liveValue.value = clampedValue.value
-    if (inputRef.value) {
-      inputRef.value.value = String(clampedValue.value)
+    const next = clampedValue.value
+    const changed = next !== liveValue.value
+    liveValue.value = next
+    if (inputRef.value)
+      inputRef.value.value = String(next)
+
+    if (!mounted || !trackingActive.value || reducedMotion.value || dragging.value || mainWidth.value <= 0) {
+      liquid.snapValue(next)
+    }
+    else if (changed) {
+      liquid.springToValue(next, true)
     }
   },
   { immediate: true },
@@ -607,7 +611,9 @@ function startResources(): void {
     return
   resourcesActive = true
   refreshMetrics()
+  liquid.startDarkModeObserver()
   window.addEventListener('pointerup', onGlobalPointerUp)
+  window.addEventListener('pointercancel', onGlobalPointerCancel)
   if (typeof ResizeObserver !== 'undefined' && mainRef.value) {
     const current = new ResizeObserver(() => {
       if (resourcesActive && resizeObserver === current)
@@ -633,12 +639,16 @@ function stopResources(): void {
   resourcesActive = false
   dragging.value = false
   hovering.value = false
+  activePointerId = null
+  pendingJumpSettle = false
+  jumpSpringStarted = false
   motion.stop()
   motion.reset()
-  jelly.stop()
-  dropOverdrag()
+  liquid.stopMotion()
+  liquid.stopDarkModeObserver()
   if (typeof window !== 'undefined') {
     window.removeEventListener('pointerup', onGlobalPointerUp)
+    window.removeEventListener('pointercancel', onGlobalPointerCancel)
     window.removeEventListener('pointermove', onGlobalPointerMove)
   }
   resizeObserver?.disconnect()
@@ -658,12 +668,14 @@ function stopResources(): void {
 watch(trackingActive, active => active ? startResources() : stopResources(), { flush: 'sync' })
 watch(() => [props.thumbSurface, reducedMotion.value] as const, ([surface, reduced]) => {
   if (!surface || reduced)
-    jelly.stop()
+    liquid.resetCarrier()
   if (reduced) {
+    liquid.stopMotion()
     motion.stop()
     motion.reset()
   }
 }, { flush: 'sync' })
+
 onMounted(() => { mounted = true; startResources() })
 onActivated(() => { suspended.value = false })
 onDeactivated(() => { suspended.value = true })
@@ -679,6 +691,7 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
       'is-dragging': dragging,
       'is-focused': focusVisible,
       'is-morphing': morphing,
+      'is-dark': isDarkMode,
       'has-surface': thumbSurface,
       [`is-thumb-${thumbVariant}`]: thumbSurface,
     }"
@@ -694,37 +707,50 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
       </div>
 
       <!--
-        Positioned with `left` rather than a transform: `left` is written every frame from
-        the pointer, and folding it into a transitioned property would make it lag the native
-        thumb by the transition duration. The transform is the jelly's — see `surfaceStyle`.
-        The pill is the whole visible thumb; the native one underneath is a bare hit area.
+        Outer carrier owns GPU translate3d + velocity stretch; inner `.tx-slider__body`
+        owns `useLiquidTouch` hover lift/lean + press/drag loupe swell (~1.22x).
+        The native thumb underneath is a bare transparent hit area.
       -->
       <div
         v-if="thumbSurface"
         class="tx-slider__surface"
+        :class="{
+          'is-glass-active': glassActive,
+          'is-hovered': liquid.hovered.value,
+          'is-pressed': liquid.pressed.value,
+          'is-dragging': dragging,
+          'is-dark': isDarkMode,
+        }"
         aria-hidden="true"
         :style="surfaceStyle"
       >
-        <TxGlassSurface
-          v-if="showGlass"
-          class="tx-slider__glass"
-          :class="{ 'is-active': dragging }"
-          :width="thumbSizePx"
-          :height="surfaceHeightPx"
-          :border-radius="surfaceHeightPx / 2"
-          :border-width="8"
-          :brightness="glassLook.brightness"
-          :opacity="glassLook.opacity"
-          :blur="2"
-          :displace="0.25"
-          :background-opacity="glassLook.backgroundOpacity"
-          :saturation="glassLook.saturation"
-          :distortion-scale="2"
-          :red-offset="0"
-          :green-offset="4"
-          :blue-offset="8"
-          aria-hidden="true"
-        />
+        <div ref="touchBodyRef" class="tx-slider__body">
+          <span
+            class="tx-slider__capsule"
+            :class="{ 'is-hidden': glassActive }"
+          />
+          <TxGlassSurface
+            v-if="useGlassThumb"
+            class="tx-slider__glass"
+            :class="{ 'is-active': glassActive }"
+            engine="lens"
+            :width="glassBox.width"
+            :height="glassBox.height"
+            :border-radius="glassRadius"
+            :bezel="glassLensProps.bezel"
+            :thickness="glassLensProps.thickness"
+            :ior="glassLensProps.ior"
+            :refraction="glassLensProps.refraction"
+            :zoom="glassLensProps.zoom"
+            :dispersion="glassLensProps.dispersion"
+            :rim-light="glassLensProps.rimLight"
+            :rim-saturation="glassLensProps.rimSaturation"
+            :saturation="glassLensProps.saturation"
+            :frost="glassLensProps.frost"
+            :background-opacity="0"
+            aria-hidden="true"
+          />
+        </div>
       </div>
 
       <Transition :name="transitionName">
@@ -752,7 +778,7 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
         :aria-labelledby="ariaLabelledby"
         :aria-valuetext="valueText"
         @pointerdown="startDragging"
-        @pointercancel="stopDragging"
+        @pointercancel="stopDragging(true)"
         @focus="onFocus"
         @blur="onBlur"
         @input="onInput"
@@ -770,55 +796,29 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
 @use '../../../style/mixins.scss' as *;
 
 .tx-slider {
-  // Geometry. `TxSlider` measures `--tx-slider-thumb-size` to place the fill,
-  // so it must not change between states. On the surface path it *is* the
-  // pill's width: the native thumb is then exactly as wide as the pill, which
-  // is what keeps the fill's end on the pill's centre and the pill inside the
-  // track at both ends. The flat path narrows it back to the 18px disc below.
-  // The row is as tall as the pill so the whole pill is grabbable.
   --tx-slider-height: 28px;
   --tx-slider-thumb-size: var(--tx-slider-surface-width);
 
-  // State surface — the rows below are the whole visual language.
   --tx-slider-track-height: 6px;
   --tx-slider-track-color: color-mix(in srgb, var(--tx-text-color-primary, #111827) 14%, transparent);
 
-  // The pill: the Radio button-group indicator, borrowed whole. The same 28px
-  // height as `.tx-radio--button`, the same capsule, and the same body — an
-  // 88% tint of the overlay surface, a 1px rim from the light border family,
-  // a 1px top highlight and a short drop shadow. One object in every state:
-  // the native thumb is a hit area and nothing more (see the `.has-surface`
-  // thumb rule). These are the `solid` body; the `blur` and `glass` variants
-  // below re-tint it. `--tx-slider-surface-size` stays the *height* — it is a
-  // public override point, so it keeps its meaning. `slider.test.ts` holds the
-  // recipe to the indicator's source.
+  // Rest capsule — shares Radio button-group indicator proportions with a crisp perimeter ring
+  // and grounded 1:2 elevation shadow so it stays unmistakably readable on pure white cards.
   --tx-slider-surface-size: 28px;
   --tx-slider-surface-width: 36px;
   --tx-slider-surface-radius: 999px;
   --tx-slider-surface-opacity: 1;
   --tx-slider-surface-tint: color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 88%, transparent);
-  --tx-slider-surface-rim: color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 50%, transparent);
+  --tx-slider-surface-rim: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 86%, var(--tx-text-color-primary, #0f172a) 10%);
   --tx-slider-surface-highlight: color-mix(in srgb, var(--tx-color-white, #fff) 17%, transparent);
-  --tx-slider-surface-shadow: 1px 2px 8px rgba(15, 23, 42, 0.08);
+  --tx-slider-surface-shadow: 1px 2px 8px rgb(15 23 42 / 0.12);
 
-  // Flat-path thumb (`thumbSurface: false`): the native disc, visible, growing
-  // and ringing to separate its states. All of this is inert on the surface path.
+  // Flat-path thumb (`thumbSurface: false`).
   --tx-slider-thumb-scale: 1;
   --tx-slider-thumb-ring: 0 0 0 0 transparent;
   --tx-slider-thumb-shadow: 0 1px 3px color-mix(in srgb, #000 18%, transparent);
-  // The text-colour family, not the page surface: those tokens are the ones that
-  // actually invert between themes (#111827 light, #ffffff dark), so the disc is
-  // dark on a light page and light on a dark one. Tracking `--tx-bg-color` made
-  // it the same colour as the page behind it, and in dark themes it read as a
-  // hole punched through the track rather than a knob sitting on it. This is
-  // also what `TxSwitch` does with its own thumb.
   --tx-slider-thumb-color: var(--tx-text-color-primary, #303133);
 
-  // One clock. Rim, shadow, track thickness and the focus ring ride a plain
-  // ease-out, and hover in and out must never bounce. The pill's size has no
-  // clock in the stylesheet at all: its grab, drag and release are the jelly
-  // (`use-thumb-jelly.ts`), written per frame as a transform on the Radio
-  // indicator's spring.
   --tx-slider-hover-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --tx-slider-hover-duration: 180ms;
 
@@ -827,18 +827,15 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
   gap: 10px;
   width: 100%;
 
+  &.is-dragging {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
   &:not(.has-surface) {
     --tx-slider-thumb-size: 18px;
   }
 
-  // Three bodies — the Radio indicator's three (`indicatorVariant`). `solid`
-  // is the plain capsule above. `blur` thins the fill to 22% and frosts what
-  // lies under it; the fill's blue refracting up through the pill is the whole
-  // point of this variant, so unlike the indicator — which only frosts while it
-  // moves, over labels that must stay legible at rest — the frost is on at rest
-  // too. `glass` keeps the solid capsule at rest and mounts the indicator's
-  // `TxGlassSurface` while held (see the template); the capsule goes clear
-  // under it so the track refracts through the glass rather than an 88% fill.
   &.is-thumb-blur {
     --tx-slider-surface-tint: color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 22%, transparent);
     --tx-slider-surface-blur: 8px;
@@ -850,42 +847,34 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
     --tx-slider-surface-saturate: 190%;
   }
 
-  &.is-thumb-glass.is-dragging {
-    --tx-slider-surface-tint: transparent;
-  }
-
-  // Known downstream trap, not fixed here: `plugins/touch-music` overrides
-  // `--tx-slider-thumb-size` (0px / 10px !important) on sliders that keep the
-  // default `thumbSurface`. Those overrides were written against the old
-  // 18px disc; with the pill they leave a 36px thumb over a 0–10px hit area,
-  // and `refreshMetrics()` ignores a 0px value and keeps its 18px fallback.
-  // The fix belongs in the plugin: pass `thumbSurface=false` there, then
-  // size the disc (see the slider docs' best practices).
-
-  // Hover brightens the rim. The pill does not grow.
   &.is-hovering,
   &.is-focused {
     --tx-slider-track-height: 8px;
     --tx-slider-track-color: color-mix(in srgb, var(--tx-text-color-primary, #111827) 20%, transparent);
-    --tx-slider-surface-rim: color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 75%, transparent);
+    --tx-slider-surface-rim: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 82%, var(--tx-text-color-primary, #0f172a) 18%);
+    --tx-slider-surface-shadow: 2px 4px 12px rgb(15 23 42 / 0.16);
     --tx-slider-thumb-shadow: 1px 2px 6px color-mix(in srgb, #000 22%, transparent);
   }
 
-  // Dragging: thicker track, darker rail, a rim that picks up the accent and a
-  // longer shadow under the lifted pill. The size step itself is the jelly's.
-  // Driven by the `dragging` ref rather than `:active`, because the pointer
-  // routinely leaves the element mid-drag.
+  &.is-dark {
+    --tx-slider-surface-rim: color-mix(in srgb, var(--tx-border-color-light, #414243) 76%, rgb(255 255 255 / 0.22));
+    --tx-slider-surface-shadow: 1px 2px 10px rgb(0 0 0 / 0.36);
+
+    &.is-hovering,
+    &.is-focused {
+      --tx-slider-surface-rim: color-mix(in srgb, var(--tx-border-color-light, #414243) 68%, rgb(255 255 255 / 0.34));
+      --tx-slider-surface-shadow: 2px 4px 14px rgb(0 0 0 / 0.48);
+    }
+  }
+
   &.is-dragging {
     --tx-slider-track-height: 10px;
     --tx-slider-track-color: color-mix(in srgb, var(--tx-text-color-primary, #111827) 26%, transparent);
     --tx-slider-surface-rim: color-mix(in srgb, var(--tx-color-primary, #409eff) 30%, color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 75%, transparent));
-    --tx-slider-surface-shadow: 3px 6px 16px rgba(15, 23, 42, 0.14);
+    --tx-slider-surface-shadow: 3px 6px 16px rgb(15 23 42 / 0.14);
     --tx-slider-thumb-shadow: 2px 4px 12px color-mix(in srgb, #000 30%, transparent);
   }
 
-  // With the pill on, a ring around the native thumb would sit inside an
-  // invisible box. Only sliders opting out of the surface fall back to the
-  // disc growing and ringing to separate their states.
   &:not(.has-surface).is-hovering {
     --tx-slider-thumb-scale: 1.08;
     --tx-slider-thumb-ring: 0 0 0 3px color-mix(in srgb, var(--tx-color-primary, #409eff) 14%, transparent);
@@ -896,9 +885,6 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
     --tx-slider-thumb-ring: 0 0 0 6px color-mix(in srgb, var(--tx-color-primary, #409eff) 24%, transparent);
   }
 
-  // Keyboard focus keeps a crisp ring regardless, on whichever thumb is
-  // visible: the disc on the flat path, through its ring variable; the pill on
-  // the surface path, through the dedicated rule below `.tx-slider__surface`.
   &.is-focused:not(.is-dragging) {
     --tx-slider-thumb-ring: 0 0 0 3px var(--tx-focus-ring-color, color-mix(in srgb, var(--tx-color-primary, #409eff) 72%, white));
   }
@@ -910,6 +896,8 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
     height: var(--tx-slider-height);
     display: flex;
     align-items: center;
+    overflow: visible;
+    touch-action: pan-y;
   }
 
   &__track {
@@ -938,74 +926,162 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
     height: 100%;
     border-radius: inherit;
     background: var(--tx-color-primary, #409eff);
-    // Width is driven per-frame from the pointer — never transition it.
     transition: background-color var(--tx-slider-hover-duration) var(--tx-slider-hover-ease);
   }
 
-  // Sized by its authored values and never by state. The jelly scales it
-  // through an inline transform while it runs and takes that transform away
-  // when it stops, so at rest the radius and the 1px rim are exact; while it
-  // runs, a scaled rim is the price of a body that visibly gives. `transform`
-  // is deliberately absent from the transition list — it is written per frame.
   &__surface {
     position: absolute;
+    left: 0;
     top: 50%;
     width: var(--tx-slider-surface-width);
     height: var(--tx-slider-surface-size);
     border-radius: var(--tx-slider-surface-radius);
+    transform: translate3d(-50%, -50%, 0);
+    will-change: transform;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  &__body {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    pointer-events: none;
+    will-change: translate, scale;
+  }
+
+  &__capsule {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
     background: var(--tx-slider-surface-tint);
-    // Rim, highlight, lift — the Radio indicator's list. The rim is not
-    // decoration: on a flat card there is nothing to separate the pill from
-    // the track but its edge.
     box-shadow:
       inset 0 0 0 1px var(--tx-slider-surface-rim),
       inset 0 1px 0 var(--tx-slider-surface-highlight),
       var(--tx-slider-surface-shadow);
     opacity: var(--tx-slider-surface-opacity);
-    transform: translate(-50%, -50%);
-    will-change: transform;
     pointer-events: none;
-    // `left` is deliberately absent — it must track the thumb frame-for-frame.
-    transition: box-shadow var(--tx-slider-hover-duration) var(--tx-slider-hover-ease);
-  }
-
-  &.is-thumb-blur .tx-slider__surface {
-    backdrop-filter: blur(var(--tx-slider-surface-blur)) saturate(var(--tx-slider-surface-saturate));
-    -webkit-backdrop-filter: blur(var(--tx-slider-surface-blur)) saturate(var(--tx-slider-surface-saturate));
     transition:
-      box-shadow var(--tx-slider-hover-duration) var(--tx-slider-hover-ease),
-      backdrop-filter var(--tx-slider-hover-duration) var(--tx-slider-hover-ease);
-  }
+      opacity 110ms ease-out 35ms,
+      box-shadow var(--tx-slider-hover-duration) var(--tx-slider-hover-ease);
 
-  // The glass body fills the capsule and rides its transform. The capsule's
-  // own inset rim would be hidden under it, so the rim is restated here;
-  // `.tx-slider` is repeated so this outranks `.tx-glass-surface`'s own
-  // opacity transition regardless of stylesheet order.
-  & .tx-slider__glass {
-    position: absolute;
-    inset: 0;
-    opacity: 0;
-    box-shadow: inset 0 0 0 1px var(--tx-slider-surface-rim);
-    pointer-events: none;
-    transition: opacity 120ms ease;
+    &.is-hidden {
+      opacity: 0;
+      transition:
+        opacity 65ms ease-out,
+        box-shadow var(--tx-slider-hover-duration) var(--tx-slider-hover-ease);
+    }
 
-    &.is-active {
-      opacity: 1;
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
     }
   }
 
-  // Keyboard focus, drawn on the pill: the native thumb is invisible on this
-  // path, so a ring on it would be a ring on nothing. Appended to the list
-  // above rather than replacing it — the rim and the highlight must survive
-  // focus — and restated in full because `box-shadow` is not additive. The
-  // first three entries are the same as `.tx-slider__surface`; the test holds
-  // them equal.
-  //
-  // Not fixed here: in the dark theme `--tx-focus-ring-color` resolves to
-  // `--tx-color-primary-light-7` (rgb(33, 61, 91)), a ring darker than the
-  // pill it surrounds. It reads, but only just; that is a token-level value
-  // shared by every focusable control, so it is out of this component's scope.
-  &.is-focused:not(.is-dragging) .tx-slider__surface {
+  &.is-thumb-blur .tx-slider__capsule {
+    backdrop-filter: blur(var(--tx-slider-surface-blur)) saturate(var(--tx-slider-surface-saturate));
+    -webkit-backdrop-filter: blur(var(--tx-slider-surface-blur)) saturate(var(--tx-slider-surface-saturate));
+    transition:
+      opacity 110ms ease-out 35ms,
+      box-shadow var(--tx-slider-hover-duration) var(--tx-slider-hover-ease),
+      backdrop-filter var(--tx-slider-hover-duration) var(--tx-slider-hover-ease),
+      -webkit-backdrop-filter var(--tx-slider-hover-duration) var(--tx-slider-hover-ease);
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
+  }
+
+  // Active-only crystal optical loupe (emerges on press/drag/flight, stays hidden on idle hover).
+  // Specificity (0,3,0) beats `.tx-glass-surface--lens { --tx-glass-lift: 0 }` regardless of CSS
+  // import order so `--tx-glass-lift` inherits cleanly from `.tx-slider__body` (driven by useLiquidTouch).
+  & .tx-slider__glass.tx-glass-surface--lens {
+    --tx-glass-lift: inherit;
+
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 110ms ease-out;
+    box-shadow:
+      calc(1.5px + 1.5px * var(--tx-glass-lift, 0))
+        calc(3px + 3px * var(--tx-glass-lift, 0))
+        calc(10px + 8px * var(--tx-glass-lift, 0))
+        rgb(15 23 42 / calc(0.14 + 0.08 * var(--tx-glass-lift, 0))),
+      calc(0.5px + 0.5px * var(--tx-glass-lift, 0))
+        calc(1px + 1px * var(--tx-glass-lift, 0))
+        calc(3px + 3px * var(--tx-glass-lift, 0))
+        rgb(15 23 42 / calc(0.09 + 0.05 * var(--tx-glass-lift, 0))),
+      0 0 0 0.5px rgb(15 23 42 / 0.12),
+      inset 0 0 0 1px rgb(15 23 42 / 0.22),
+      inset 0 1.5px 1px rgb(255 255 255 / 0.92),
+      inset 0 -1.5px 2px rgb(15 23 42 / 0.12);
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      z-index: 2;
+      background: linear-gradient(
+        180deg,
+        rgb(255 255 255 / 0.42) 0%,
+        rgb(255 255 255 / 0.06) 52%,
+        rgb(15 23 42 / 0.06) 100%
+      );
+    }
+
+    &.is-active {
+      opacity: 1;
+      transition: opacity 65ms ease-out;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
+
+    // Safari / Firefox / iOS non-SVG fallback: crystal-clear, crisp contour, never milky.
+    &:not(.is-refracting) {
+      background-color: rgb(255 255 255 / 0.18) !important;
+      -webkit-backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.03);
+      backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.03);
+    }
+  }
+
+  &.is-dark .tx-slider__glass.tx-glass-surface--lens {
+    box-shadow:
+      calc(2px + 2px * var(--tx-glass-lift, 0))
+        calc(4px + 4px * var(--tx-glass-lift, 0))
+        calc(12px + 10px * var(--tx-glass-lift, 0))
+        rgb(0 0 0 / calc(0.32 + 0.18 * var(--tx-glass-lift, 0))),
+      calc(0.5px + 0.5px * var(--tx-glass-lift, 0))
+        calc(1px + 1px * var(--tx-glass-lift, 0))
+        calc(3px + 3px * var(--tx-glass-lift, 0))
+        rgb(0 0 0 / calc(0.24 + 0.12 * var(--tx-glass-lift, 0))),
+      inset 0 0 0 1px rgb(255 255 255 / 0.28),
+      inset 0 1.5px 1px rgb(255 255 255 / 0.52),
+      inset 0 -1.5px 2px rgb(255 255 255 / 0.14);
+
+    &::after {
+      background: linear-gradient(
+        180deg,
+        rgb(255 255 255 / 0.2) 0%,
+        rgb(255 255 255 / 0.03) 54%,
+        rgb(255 255 255 / 0.08) 100%
+      );
+    }
+
+    &:not(.is-refracting) {
+      background-color: rgb(255 255 255 / 0.12) !important;
+      -webkit-backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.08);
+      backdrop-filter: blur(1.2px) saturate(1.25) brightness(1.08);
+    }
+  }
+
+  &.is-focused:not(.is-dragging) .tx-slider__capsule {
     box-shadow:
       inset 0 0 0 1px var(--tx-slider-surface-rim),
       inset 0 1px 0 var(--tx-slider-surface-highlight),
@@ -1029,9 +1105,9 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
     backdrop-filter: blur(18px) saturate(150%);
     -webkit-backdrop-filter: blur(18px) saturate(150%);
     border: 1px solid color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 72%, transparent);
-    box-shadow: 5px 10px 26px rgba(0, 0, 0, 0.14);
+    box-shadow: 5px 10px 26px rgb(0 0 0 / 0.14);
     white-space: nowrap;
-    z-index: 2;
+    z-index: 3;
   }
 
   .tx-slider-tooltip-enter-active,
@@ -1046,7 +1122,6 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
     opacity: 0;
   }
 
-  // `tooltipMotion: 'none'` — present so the intent is legible, not inherited.
   .tx-slider-tooltip-none-enter-active,
   .tx-slider-tooltip-none-leave-active {
     transition: none;
@@ -1073,15 +1148,21 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
     outline: none;
     position: relative;
     z-index: 1;
+    touch-action: pan-y;
+
+    @media (pointer: coarse) {
+      height: max(var(--tx-slider-height), 44px);
+    }
 
     &::-webkit-slider-runnable-track {
       height: var(--tx-slider-height);
       background: transparent;
+
+      @media (pointer: coarse) {
+        height: max(var(--tx-slider-height), 44px);
+      }
     }
 
-    // The flat-path disc. Only WebKit/Blink are styled here; `::-moz-range-thumb`
-    // has never been, so Firefox shows its stock thumb on both paths — a
-    // pre-existing gap, left as is.
     &::-webkit-slider-thumb {
       -webkit-appearance: none;
       appearance: none;
@@ -1097,13 +1178,27 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
         transform var(--tx-slider-hover-duration) var(--tx-slider-hover-ease),
         box-shadow var(--tx-slider-hover-duration) var(--tx-slider-hover-ease);
     }
+
+    &::-moz-range-track {
+      height: var(--tx-slider-height);
+      background: transparent;
+      border: 0;
+    }
+
+    &::-moz-range-thumb {
+      width: var(--tx-slider-thumb-size);
+      height: var(--tx-slider-thumb-size);
+      border-radius: 999px;
+      background: var(--tx-slider-thumb-color);
+      border: 1px solid color-mix(in srgb, var(--tx-color-black, #000) 12%, transparent);
+      box-shadow: var(--tx-slider-thumb-ring), var(--tx-slider-thumb-shadow);
+      transform: scale(var(--tx-slider-thumb-scale));
+      transition:
+        transform var(--tx-slider-hover-duration) var(--tx-slider-hover-ease),
+        box-shadow var(--tx-slider-hover-duration) var(--tx-slider-hover-ease);
+    }
   }
 
-  // On the surface path the native thumb is a hit area and nothing else. It
-  // exists so the browser handles pointer, keyboard and the value↔px mapping;
-  // the pill is what the user sees. As wide as the pill (that is what
-  // `--tx-slider-thumb-size` resolves to here) and as tall as the row, so the
-  // whole pill is grabbable.
   &.has-surface .tx-slider__input::-webkit-slider-thumb {
     width: var(--tx-slider-thumb-size);
     height: var(--tx-slider-height);
@@ -1113,6 +1208,24 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
     box-shadow: none;
     transform: none;
     transition: none;
+
+    @media (pointer: coarse) {
+      height: max(var(--tx-slider-height), 44px);
+    }
+  }
+
+  &.has-surface .tx-slider__input::-moz-range-thumb {
+    width: var(--tx-slider-thumb-size);
+    height: var(--tx-slider-height);
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    transform: none;
+    transition: none;
+
+    @media (pointer: coarse) {
+      height: max(var(--tx-slider-height), 44px);
+    }
   }
 
   &__value {
@@ -1136,19 +1249,18 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
   }
 }
 
-// The jelly is switched off in script under the same query; this zeroes the hover clock.
 @media (prefers-reduced-motion: reduce) {
   .tx-slider {
     --tx-slider-hover-duration: 0ms;
   }
 }
 
-// High contrast: the pill and the tooltip are opaque, nothing under them is frosted, and the glass
-// body stays hidden while the pill is held.
+// High contrast: opaque capsule and tooltip, no glass or backdrop blur.
 .tx-slider {
   @include tx-when-high-contrast {
-    .tx-slider__surface,
+    .tx-slider__capsule,
     .tx-slider__tooltip {
+      opacity: 1 !important;
       background: var(--tx-bg-color-overlay, #fff);
       backdrop-filter: none;
       -webkit-backdrop-filter: none;

@@ -12,16 +12,42 @@ import type {
 } from '@talex-touch/utils/types/intelligence'
 import { INTELLIGENCE_HOME_SURFACE } from '@talex-touch/utils/types/intelligence'
 import {
+  buildTdsDirectedDesignPrompt,
   openUIPrompt,
-  shouldInjectTdsDesignPrompt,
-  tdsDesignArtifactPrompt
+  shouldInjectTdsDesignPrompt
 } from '@talex-touch/intelligence-uikit/openui-prompt'
 import { createLogger } from '../../utils/logger'
 import { aiImportedConfigRuntime } from './ai-imported-config-runtime'
 
 const HOME_OPENUI_PROMPT = openUIPrompt()
-const HOME_TDS_DESIGN_PROMPT = tdsDesignArtifactPrompt
 const homeInjectionLog = createLogger('Intelligence').child('HomeInjection')
+
+function resolveHomeTdsDesignPrompt(
+  latestUserText: string,
+  options: IntelligenceInvokeOptions | undefined
+): string {
+  const metadata = options?.metadata
+  const directionId =
+    typeof metadata?.tdsDirectionId === 'string' && metadata.tdsDirectionId.trim()
+      ? metadata.tdsDirectionId.trim()
+      : typeof metadata?.designDirectionId === 'string' && metadata.designDirectionId.trim()
+        ? metadata.designDirectionId.trim()
+        : undefined
+  const scenario =
+    typeof metadata?.tdsScenario === 'string' && metadata.tdsScenario.trim()
+      ? metadata.tdsScenario.trim()
+      : typeof metadata?.designScenario === 'string' && metadata.designScenario.trim()
+        ? metadata.designScenario.trim()
+        : undefined
+  const includeTasteRules = metadata?.includeTdsTasteRules !== false
+
+  return buildTdsDirectedDesignPrompt({
+    prompt: latestUserText,
+    ...(directionId ? { directionId } : {}),
+    ...(scenario ? { scenario } : {}),
+    includeTasteRules
+  })
+}
 
 function extractMessageText(content: unknown): string {
   if (typeof content === 'string') return content
@@ -96,19 +122,17 @@ export async function applyHomeConversationInjection(
   if (!wantsHomeInjection(options, isPluginCaller) || !isChatPayload(payload)) return payload
 
   const skillsInjection = await aiImportedConfigRuntime.buildHomeInjection()
-  const includeTdsDesignPrompt = shouldInjectTdsDesignPrompt(
-    extractLatestUserText(payload.messages)
-  )
-  const injection = [
-    skillsInjection,
-    HOME_OPENUI_PROMPT,
-    includeTdsDesignPrompt ? HOME_TDS_DESIGN_PROMPT : ''
-  ]
+  const latestUserText = extractLatestUserText(payload.messages)
+  const includeTdsDesignPrompt = shouldInjectTdsDesignPrompt(latestUserText)
+  const tdsDesignPrompt = includeTdsDesignPrompt
+    ? resolveHomeTdsDesignPrompt(latestUserText, options)
+    : ''
+  const injection = [skillsInjection, HOME_OPENUI_PROMPT, tdsDesignPrompt]
     .filter(Boolean)
     .join('\n\n')
 
   homeInjectionLog.info(
-    `Injected ${injection.length} chars of Home skills/rules and OpenUI context (${HOME_OPENUI_PROMPT.length} OpenUI chars${includeTdsDesignPrompt ? `, ${HOME_TDS_DESIGN_PROMPT.length} TDS design chars` : ''})`
+    `Injected ${injection.length} chars of Home skills/rules and OpenUI context (${HOME_OPENUI_PROMPT.length} OpenUI chars${tdsDesignPrompt ? `, ${tdsDesignPrompt.length} TDS design chars` : ''})`
   )
   // Leading, so a system part the caller supplied itself still reads as the more specific
   // instruction. Providers that take a single system prompt (the pi CLI) concatenate the system

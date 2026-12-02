@@ -1,0 +1,81 @@
+// TxGlassSurface: ported from packages/tuffex/packages/components/src/glass-surface/src/TxGlassSurface.vue.
+@use '../../../../tuffex/packages/components/style/mixins.scss' as *;
+
+.tx-glass-surface {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  transition: opacity 260ms ease-out;
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+
+  @include tx-when-high-contrast {
+    background: var(--tx-bg-color-overlay, #fff) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+.tx-glass-surface__svg {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  z-index: -1;
+}
+
+.tx-glass-surface__svg--lens {
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.tx-glass-surface--lens {
+  --tx-glass-lift: 0;
+  --tx-glass-edge: color-mix(in srgb, var(--tx-text-color-primary, #000) 9%, transparent);
+
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  box-shadow:
+    calc((2px + 6px * var(--tx-glass-lift)) * var(--tx-glass-unit, 1))
+      calc((4px + 12px * var(--tx-glass-lift)) * var(--tx-glass-unit, 1))
+      calc((9px + 15px * var(--tx-glass-lift)) * var(--tx-glass-unit, 1))
+      rgb(0 0 0 / calc(0.16 + 0.06 * var(--tx-glass-lift))),
+    inset
+      calc(2px * var(--tx-glass-lift) * var(--tx-glass-unit, 1))
+      calc((2px + 6px * var(--tx-glass-lift)) * var(--tx-glass-unit, 1))
+      calc(24px * var(--tx-glass-unit, 1))
+      rgb(0 0 0 / calc(0.2 + 0.07 * var(--tx-glass-lift))),
+    inset
+      calc(-2px * var(--tx-glass-lift) * var(--tx-glass-unit, 1))
+      calc((-2px - 6px * var(--tx-glass-lift)) * var(--tx-glass-unit, 1))
+      calc(24px * var(--tx-glass-unit, 1))
+      rgb(255 255 255 / calc(0.2 + 0.07 * var(--tx-glass-lift))),
+    inset 0 0 0 0.5px var(--tx-glass-edge);
+
+  &:not(.is-refracting) {
+    -webkit-backdrop-filter: blur(max(var(--tx-glass-frost, 0px), 12px)) saturate(1.7) brightness(1.06);
+    backdrop-filter: blur(max(var(--tx-glass-frost, 0px), 12px)) saturate(1.7) brightness(1.06);
+  }
+
+  @include tx-when-high-contrast {
+    box-shadow: inset 0 0 0 1px var(--tx-border-color, currentcolor);
+  }
+}
+
+.tx-glass-surface__content {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+  position: relative;
+  z-index: 1;
+}

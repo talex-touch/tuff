@@ -18,12 +18,14 @@ import { revokeBlobUrls } from '../../modules/widget-sandbox/inline-script-blobs
 import {
   arrangeFramesGrid,
   buildSandboxedFrameSrcdoc,
+  type BuildSandboxedFrameSrcdocInspectBridge,
   clampCanvasZoom,
   computeViewportFit,
   DEFAULT_SNAP_THRESHOLD_PX,
   formatNotesForAiPrompt,
   getFrameIframeSandbox,
   getFrameWorldRect,
+  iframeLocalRectToWorldRect,
   inverseLabelScale,
   panViewportBy,
   resolveFrameLogicalSize,
@@ -43,10 +45,25 @@ import {
   undoSnapshot
 } from './canvas-history'
 import {
+  consumeDeferredNotes as consumeDeferredNotesQueue,
+  enqueueDeferredNote,
+  removeDeferredNote,
+  resolveElementAskAction
+} from './deferred-notes'
+import {
+  createInspectNonce,
+  TDS_CANVAS_INSPECT_CHANNEL,
+  type TdsCanvasInspectHostCommand,
+  validateInspectBridgeMessage
+} from './element-selection'
+import {
   DEFAULT_TDS_CANVAS_LABELS,
   type SnapGuide,
   type TdsCanvasAddFramePayload,
+  type TdsCanvasAskElementPayload,
   type TdsCanvasAskFramePayload,
+  type TdsCanvasDeferredNote,
+  type TdsCanvasFlushDeferredNotesPayload,
   type TdsCanvasFrame,
   type TdsCanvasHistoryEntry,
   type TdsCanvasHistoryState,
@@ -54,6 +71,8 @@ import {
   type TdsCanvasLintCount,
   type TdsCanvasNote,
   type TdsCanvasPattern,
+  type TdsCanvasRect,
+  type TdsCanvasSelectedElement,
   type TdsCanvasSendNotesPayload,
   type TdsCanvasTool,
   type TdsCanvasViewport
@@ -64,9 +83,12 @@ const props = withDefaults(
   defineProps<{
     frames: TdsCanvasFrame[]
     notes?: TdsCanvasNote[]
+    deferredNotes?: TdsCanvasDeferredNote[]
     selectedFrameId?: string | null
     labels?: Partial<TdsCanvasLabels>
     aiActionsEnabled?: boolean
+    agentBusy?: boolean
+    updatingArtboardIds?: string[]
     lintCounts?: Record<string, TdsCanvasLintCount>
     initialHistory?: TdsCanvasHistoryState | null
     themeCss?: string
@@ -75,9 +97,12 @@ const props = withDefaults(
   }>(),
   {
     notes: () => [],
+    deferredNotes: () => [],
     selectedFrameId: undefined,
     labels: undefined,
     aiActionsEnabled: false,
+    agentBusy: false,
+    updatingArtboardIds: () => [],
     lintCounts: () => ({}),
     initialHistory: null,
     themeCss: '',
@@ -89,13 +114,18 @@ const props = withDefaults(
 const emit = defineEmits<{
   (event: 'update:frames', frames: TdsCanvasFrame[]): void
   (event: 'update:notes', notes: TdsCanvasNote[]): void
+  (event: 'update:deferred-notes', notes: TdsCanvasDeferredNote[]): void
   (event: 'update:history', state: TdsCanvasHistoryState): void
   (event: 'select-frame', frameId: string | null): void
+  (event: 'select-element', selection: TdsCanvasSelectedElement | null): void
   (event: 'add-frame', payload: TdsCanvasAddFramePayload): void
   (event: 'delete-frame', frameId: string): void
   (event: 'open-lint', frameId: string): void
   (event: 'send-notes-to-ai', payload: TdsCanvasSendNotesPayload): void
   (event: 'ask-frame-ai', payload: TdsCanvasAskFramePayload): void
+  (event: 'ask-element', payload: TdsCanvasAskElementPayload): void
+  (event: 'queue-deferred-note', note: TdsCanvasDeferredNote): void
+  (event: 'flush-deferred-notes', payload: TdsCanvasFlushDeferredNotesPayload): void
 }>()
 
 const prefersReducedMotion = useReducedMotion()
@@ -304,6 +334,9 @@ function isFrameInteractive(frameId: string): boolean {
 }
 
 function isFrameIframeBlocked(frameId: string): boolean {
+  if (isInspectMode.value && !iframesBlocked.value) {
+    return false
+  }
   return iframesBlocked.value || !isFrameInteractive(frameId)
 }
 
@@ -322,6 +355,359 @@ const worldStyle = computed(() => ({
   transform: `translate3d(${viewport.value.tx}px, ${viewport.value.ty}px, 0) scale(${viewport.value.k})`,
   '--tds-canvas-lscale': String(labelScale.value)
 }))
+
+// ── Element-Level Inspection, Click-to-Ask & Busy-Fallback Deferred Notes ─────────────
+const hoveredElement = ref<TdsCanvasSelectedElement | null>(null)
+const selectedElement = ref<TdsCanvasSelectedElement | null>(null)
+const elementAskOpen = ref(false)
+const elementAskPrompt = ref('')
+const elementAskInputRef = ref<HTMLTextAreaElement | null>(null)
+const queuedPopoverFrameId = ref<string | null>(null)
+
+const frameIframeElById = new Map<string, HTMLIFrameElement>()
+const inspectTokensByFrameId = new Map<string, string>()
+
+const updatingArtboardIdSet = computed(() => new Set(props.updatingArtboardIds ?? []))
+
+const isInspectMode = computed(
+  () => activeTool.value === 'inspect' && !isPeeking.value && !spaceHeld.value && !compareOpen.value
+)
+
+const deferredNotesByArtboardId = computed(() => {
+  const grouped = new Map<string, TdsCanvasDeferredNote[]>()
+  for (const note of props.deferredNotes ?? []) {
+    const list = grouped.get(note.artboardId)
+    if (list) {
+      list.push(note)
+    } else {
+      grouped.set(note.artboardId, [note])
+    }
+  }
+  return grouped
+})
+
+function getFrameDeferredNotes(frameId: string): TdsCanvasDeferredNote[] {
+  return deferredNotesByArtboardId.value.get(frameId) ?? []
+}
+
+function hasFrameDeferredNotes(frameId: string): boolean {
+  return getFrameDeferredNotes(frameId).length > 0
+}
+
+function setQueuedPopoverOpen(frameId: string, open: boolean): void {
+  if (open) {
+    queuedPopoverFrameId.value = frameId
+  } else if (queuedPopoverFrameId.value === frameId) {
+    queuedPopoverFrameId.value = null
+  }
+}
+
+function setFrameIframeRef(frameId: string, el: unknown): void {
+  if (el instanceof HTMLIFrameElement) {
+    frameIframeElById.set(frameId, el)
+  } else {
+    frameIframeElById.delete(frameId)
+  }
+}
+
+function getInspectToken(artboardId: string): string {
+  const existing = inspectTokensByFrameId.get(artboardId)
+  if (existing) return existing
+  const created = createInspectNonce()
+  inspectTokensByFrameId.set(artboardId, created)
+  return created
+}
+
+function getInspectBridgeForFrame(
+  artboardId: string
+): BuildSandboxedFrameSrcdocInspectBridge | undefined {
+  if (!isInspectMode.value) return undefined
+  try {
+    return {
+      artboardId,
+      token: getInspectToken(artboardId)
+    }
+  } catch {
+    return undefined
+  }
+}
+
+function postInspectCommand(
+  artboardId: string,
+  type: TdsCanvasInspectHostCommand['type'],
+  enabled?: boolean
+): void {
+  const iframe = frameIframeElById.get(artboardId)
+  const token = inspectTokensByFrameId.get(artboardId)
+  if (!iframe?.contentWindow || !token) return
+  try {
+    const cmd: TdsCanvasInspectHostCommand = {
+      channel: TDS_CANVAS_INSPECT_CHANNEL,
+      type,
+      artboardId,
+      token,
+      ...(enabled !== undefined ? { enabled } : {})
+    }
+    iframe.contentWindow.postMessage(cmd, '*')
+  } catch {
+    // Ignore detached iframe postMessage failures.
+  }
+}
+
+function toggleInspectTool(): void {
+  if (isPeeking.value) return
+  if (activeTool.value === 'inspect') {
+    activeTool.value = 'select'
+    statusAnnouncement.value = 'Element inspection disabled'
+    return
+  }
+  disengageInteractiveFrame()
+  noteDraft.value = null
+  activeTool.value = 'inspect'
+  statusAnnouncement.value = 'Element inspection enabled'
+}
+
+function setInspectMode(enabled: boolean): void {
+  if (enabled) {
+    if (isPeeking.value) return
+    disengageInteractiveFrame()
+    noteDraft.value = null
+    activeTool.value = 'inspect'
+  } else if (activeTool.value === 'inspect') {
+    activeTool.value = 'select'
+  }
+}
+
+function closeElementPopover(): void {
+  elementAskOpen.value = false
+  elementAskPrompt.value = ''
+  canvasRootRef.value?.focus({ preventScroll: true })
+}
+
+function dismissElementSelection(): void {
+  const previous = selectedElement.value
+  elementAskOpen.value = false
+  elementAskPrompt.value = ''
+  hoveredElement.value = null
+  if (previous) {
+    selectedElement.value = null
+    postInspectCommand(previous.artboardId, 'clear-selection')
+    emit('select-element', null)
+  }
+}
+
+async function openElementAskPopover(): Promise<void> {
+  if (!selectedElement.value) return
+  elementAskOpen.value = true
+  await nextTick()
+  elementAskInputRef.value?.focus()
+}
+
+function toggleElementAskPopover(): void {
+  if (elementAskOpen.value) {
+    closeElementPopover()
+    return
+  }
+  void openElementAskPopover()
+}
+
+const hoveredElementWorldRect = computed<TdsCanvasRect | null>(() => {
+  const hovered = hoveredElement.value
+  if (!hovered || !isInspectMode.value || isInteracting.value) return null
+  const frame = displayedFrames.value.find((item) => item.id === hovered.artboardId)
+  if (!frame) return null
+  return iframeLocalRectToWorldRect(hovered.rect, frame)
+})
+
+const selectedElementWorldRect = computed<TdsCanvasRect | null>(() => {
+  const selected = selectedElement.value
+  if (!selected || isPeeking.value) return null
+  const frame = displayedFrames.value.find((item) => item.id === selected.artboardId)
+  if (!frame) return null
+  return iframeLocalRectToWorldRect(selected.rect, frame)
+})
+
+function getElementOverlayStyle(rect: TdsCanvasRect): Record<string, string> {
+  return {
+    left: `${rect.x}px`,
+    top: `${rect.y}px`,
+    width: `${Math.max(4, rect.width)}px`,
+    height: `${Math.max(4, rect.height)}px`
+  }
+}
+
+function submitElementAsk(forceQueue = false): void {
+  const selected = selectedElement.value
+  if (!selected) return
+  const shouldForceQueue = forceQueue || !props.aiActionsEnabled
+  const resolved = resolveElementAskAction({
+    selection: selected,
+    prompt: elementAskPrompt.value,
+    agentBusy: Boolean(props.agentBusy),
+    forceQueue: shouldForceQueue,
+    worldRect: selectedElementWorldRect.value ?? undefined
+  })
+  if (!resolved) return
+
+  if (resolved.mode === 'ask') {
+    emit('ask-element', resolved.payload)
+    statusAnnouncement.value = `Sent edit instruction for <${selected.tagName}> to AI`
+  } else {
+    const nextDeferred = enqueueDeferredNote(props.deferredNotes ?? [], resolved.note)
+    emit('update:deferred-notes', nextDeferred)
+    emit('queue-deferred-note', resolved.note)
+    statusAnnouncement.value = `Queued element note for <${selected.tagName}>`
+  }
+
+  elementAskPrompt.value = ''
+  elementAskOpen.value = false
+}
+
+function handleRemoveDeferredNote(noteId: string): void {
+  const next = removeDeferredNote(props.deferredNotes ?? [], noteId)
+  emit('update:deferred-notes', next)
+}
+
+function handleFlushDeferredNotes(artboardId?: string) {
+  const result = consumeDeferredNotesQueue(props.deferredNotes ?? [], props.frames, {
+    agentBusy: Boolean(props.agentBusy),
+    artboardId
+  })
+  if (result.consumed && props.aiActionsEnabled) {
+    queuedPopoverFrameId.value = null
+    emit('flush-deferred-notes', result.payload)
+    statusAnnouncement.value = `Flushed ${result.payload.noteIds.length} queued element notes to AI`
+  }
+  return result
+}
+
+function onWindowInspectMessage(event: MessageEvent): void {
+  if (isPeeking.value || compareOpen.value) return
+  const iframeWindows = new Map<string, Window | null>()
+  for (const [id, iframeEl] of frameIframeElById.entries()) {
+    iframeWindows.set(id, iframeEl.contentWindow)
+  }
+  const message = validateInspectBridgeMessage(event, {
+    expectedTokensByArtboardId: inspectTokensByFrameId,
+    iframeWindowsByArtboardId: iframeWindows
+  })
+  if (!message) return
+
+  const frame = displayedFrames.value.find((item) => item.id === message.artboardId)
+  if (!frame) return
+
+  if (message.type === 'hover') {
+    if (!isInspectMode.value) return
+    hoveredElement.value = message.element
+    return
+  }
+
+  if (message.type === 'leave') {
+    if (hoveredElement.value?.artboardId === message.artboardId) {
+      hoveredElement.value = null
+    }
+    return
+  }
+
+  if (message.type === 'escape') {
+    if (elementAskOpen.value) {
+      closeElementPopover()
+    } else if (selectedElement.value) {
+      dismissElementSelection()
+    } else if (activeTool.value === 'inspect') {
+      activeTool.value = 'select'
+    }
+    return
+  }
+
+  if (message.type === 'rect-update') {
+    if (
+      selectedElement.value &&
+      selectedElement.value.artboardId === message.artboardId &&
+      selectedElement.value.selector === message.element.selector
+    ) {
+      selectedElement.value = {
+        ...selectedElement.value,
+        rect: message.element.rect
+      }
+    }
+    return
+  }
+
+  if (message.type === 'select') {
+    if (!isInspectMode.value) return
+    selectFrame(message.artboardId)
+    selectedElement.value = message.element
+    hoveredElement.value = null
+    elementAskOpen.value = false
+    elementAskPrompt.value = ''
+    emit('select-element', message.element)
+    statusAnnouncement.value = `Selected <${message.element.tagName}> in ${frame.title}`
+  }
+}
+
+watch(isInspectMode, (active) => {
+  if (!active) {
+    hoveredElement.value = null
+  }
+})
+
+const frameDocSignaturesById = new Map<string, string>(
+  props.frames.map((frame) => [frame.id, `${frame.kind}\0${frame.source}`])
+)
+
+watch(
+  () => props.frames.map((frame) => `${frame.id}\0${frame.kind}\0${frame.source}`),
+  () => {
+    const validIds = new Set<string>()
+    const docChangedIds = new Set<string>()
+    for (const frame of props.frames) {
+      validIds.add(frame.id)
+      const nextSig = `${frame.kind}\0${frame.source}`
+      const prevSig = frameDocSignaturesById.get(frame.id)
+      if (prevSig !== undefined && prevSig !== nextSig) {
+        docChangedIds.add(frame.id)
+      }
+      frameDocSignaturesById.set(frame.id, nextSig)
+    }
+    for (const id of Array.from(frameDocSignaturesById.keys())) {
+      if (!validIds.has(id)) {
+        frameDocSignaturesById.delete(id)
+      }
+    }
+
+    if (
+      selectedElement.value &&
+      (!validIds.has(selectedElement.value.artboardId) ||
+        docChangedIds.has(selectedElement.value.artboardId))
+    ) {
+      selectedElement.value = null
+      elementAskOpen.value = false
+      elementAskPrompt.value = ''
+      emit('select-element', null)
+    }
+    if (
+      hoveredElement.value &&
+      (!validIds.has(hoveredElement.value.artboardId) ||
+        docChangedIds.has(hoveredElement.value.artboardId))
+    ) {
+      hoveredElement.value = null
+    }
+    if (queuedPopoverFrameId.value && !validIds.has(queuedPopoverFrameId.value)) {
+      queuedPopoverFrameId.value = null
+    }
+    for (const id of Array.from(inspectTokensByFrameId.keys())) {
+      if (!validIds.has(id) || docChangedIds.has(id)) {
+        inspectTokensByFrameId.delete(id)
+      }
+    }
+    for (const id of Array.from(frameIframeElById.keys())) {
+      if (!validIds.has(id)) {
+        frameIframeElById.delete(id)
+      }
+    }
+  }
+)
 
 // ── Popovers & Frame Controls ─────────────────────────────────────────────────────────
 const addFrameMenuOpen = ref(false)
@@ -732,6 +1118,9 @@ function onViewportPointerDown(event: PointerEvent): void {
   disengageInteractiveFrame()
   if (clickedBackdrop && event.button === 0 && !effectiveHandMode.value) {
     activeNoteId.value = null
+    if (selectedElement.value && !elementAskOpen.value) {
+      dismissElementSelection()
+    }
   }
 
   cancelViewportSpring()
@@ -1233,6 +1622,14 @@ function onKeyDown(event: KeyboardEvent): void {
   }
 
   if (event.key === 'Escape') {
+    if (elementAskOpen.value) {
+      closeElementPopover()
+      return
+    }
+    if (selectedElement.value) {
+      dismissElementSelection()
+      return
+    }
     if (interactiveFrameId.value) {
       disengageInteractiveFrame()
       statusAnnouncement.value = 'Interactive frame mode disabled'
@@ -1265,6 +1662,8 @@ function onKeyDown(event: KeyboardEvent): void {
       activeTool.value = 'hand'
     } else if (key === 'c') {
       activeTool.value = 'note'
+    } else if (key === 'i' && !event.repeat) {
+      toggleInspectTool()
     }
     return
   }
@@ -1360,6 +1759,7 @@ onMounted(() => {
   if (hasWindow()) {
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', clearHeldSpace)
+    window.addEventListener('message', onWindowInspectMessage)
   }
   if (hasDocument()) {
     document.addEventListener('visibilitychange', onVisibilityChange)
@@ -1381,9 +1781,11 @@ function resolveCanvasFrameSrcdoc(
   cacheKey: string,
   source: string,
   kind: TdsCanvasFrame['kind'],
-  themeCss?: string
+  themeCss?: string,
+  inspectBridge?: BuildSandboxedFrameSrcdocInspectBridge
 ): string {
-  const signature = `${kind}\0${themeCss ?? ''}\0${source}`
+  const bridgeSig = inspectBridge ? `${inspectBridge.artboardId}\0${inspectBridge.token}` : ''
+  const signature = `${kind}\0${themeCss ?? ''}\0${bridgeSig}\0${source}`
   const cached = frameSrcdocCache.get(cacheKey)
   if (cached && cached.signature === signature) {
     return cached.srcdoc
@@ -1394,7 +1796,8 @@ function resolveCanvasFrameSrcdoc(
   const blobUrls: string[] = []
   const srcdoc = buildSandboxedFrameSrcdoc(source, kind, themeCss, {
     rewriteInlineScripts: true,
-    onBlobUrl: (url) => blobUrls.push(url)
+    onBlobUrl: (url) => blobUrls.push(url),
+    ...(inspectBridge ? { inspectBridge } : {})
   })
   frameSrcdocCache.set(cacheKey, { signature, srcdoc, blobUrls })
   return srcdoc
@@ -1438,11 +1841,21 @@ onBeforeUnmount(() => {
   if (hasWindow()) {
     window.removeEventListener('keyup', onKeyUp)
     window.removeEventListener('blur', clearHeldSpace)
+    window.removeEventListener('message', onWindowInspectMessage)
   }
+  frameIframeElById.clear()
+  inspectTokensByFrameId.clear()
   if (hasDocument()) {
     document.removeEventListener('visibilitychange', onVisibilityChange)
     spaceHeld.value = false
   }
+})
+
+defineExpose({
+  consumeDeferredNotes: handleFlushDeferredNotes,
+  dismissElementSelection,
+  setInspectMode,
+  getInspectToken
 })
 </script>
 
@@ -1454,7 +1867,8 @@ onBeforeUnmount(() => {
     :class="{
       'is-interacting': isInteracting,
       'is-hand-mode': effectiveHandMode,
-      'is-note-mode': activeTool === 'note'
+      'is-note-mode': activeTool === 'note',
+      'is-inspect-mode': isInspectMode
     }"
     data-testid="tds-design-canvas"
     @keydown="onKeyDown"
@@ -1874,11 +2288,13 @@ onBeforeUnmount(() => {
           :class="{
             'is-selected': activeFrameId === frame.id,
             'is-dragging': draggingFrameId === frame.id,
-            'is-interactive': isFrameInteractive(frame.id)
+            'is-interactive': isFrameInteractive(frame.id),
+            'is-updating': updatingArtboardIdSet.has(frame.id)
           }"
           :style="getFramePositionStyle(frame)"
           :data-frame-id="frame.id"
           :data-interactive="String(isFrameInteractive(frame.id))"
+          :data-updating="String(updatingArtboardIdSet.has(frame.id))"
           :data-testid="`tds-canvas-frame-${frame.id}`"
         >
           <!-- Inverse-scaled frame title bar -->
@@ -1939,6 +2355,93 @@ onBeforeUnmount(() => {
               </span>
               <span v-else>{{ labels.lintClean }}</span>
             </button>
+
+            <TxPopover
+              v-if="hasFrameDeferredNotes(frame.id)"
+              :model-value="queuedPopoverFrameId === frame.id"
+              trigger="click"
+              placement="bottom-start"
+              :offset="6"
+              :match-reference-width="false"
+              :min-width="248"
+              :panel-radius="12"
+              :panel-padding="8"
+              :panel-card="SHELL_MENU_CARD"
+              panel-background="refraction"
+              @update:model-value="setQueuedPopoverOpen(frame.id, $event)"
+            >
+              <template #reference>
+                <button
+                  type="button"
+                  class="TdsDesignCanvas-QueuedBadge"
+                  :title="labels.queuedNotesTitle"
+                  :aria-label="`${labels.queuedNotesTitle} (${getFrameDeferredNotes(frame.id).length})`"
+                  :aria-expanded="queuedPopoverFrameId === frame.id"
+                  :data-testid="`tds-canvas-frame-queued-${frame.id}`"
+                  @click.stop
+                >
+                  <span class="TdsDesignCanvas-Icon" aria-hidden="true">
+                    <span class="i-ri-time-line" />
+                  </span>
+                  <span>{{ getFrameDeferredNotes(frame.id).length }}</span>
+                </button>
+              </template>
+
+              <div
+                class="TdsDesignCanvas-QueuedPopover"
+                :data-testid="`tds-canvas-frame-queued-popover-${frame.id}`"
+                @pointerdown.stop
+              >
+                <div class="TdsDesignCanvas-QueuedPopoverHeader">
+                  <span class="TdsDesignCanvas-QueuedPopoverTitle">
+                    {{ labels.queuedNotesTitle }}
+                  </span>
+                  <span class="TdsDesignCanvas-Count">
+                    {{ getFrameDeferredNotes(frame.id).length }}
+                  </span>
+                </div>
+                <div class="TdsDesignCanvas-QueuedList">
+                  <div
+                    v-for="qNote in getFrameDeferredNotes(frame.id)"
+                    :key="qNote.id"
+                    class="TdsDesignCanvas-QueuedItem"
+                    :data-testid="`tds-canvas-deferred-item-${qNote.id}`"
+                  >
+                    <div class="TdsDesignCanvas-QueuedItemMeta">
+                      <span class="TdsDesignCanvas-ElementTag">&lt;{{ qNote.tagName }}&gt;</span>
+                      <code class="TdsDesignCanvas-ElementSelector">{{ qNote.selector }}</code>
+                      <button
+                        type="button"
+                        class="TdsDesignCanvas-MiniBtn is-danger"
+                        :title="labels.clearQueuedNote"
+                        :aria-label="labels.clearQueuedNote"
+                        :data-testid="`tds-canvas-deferred-remove-${qNote.id}`"
+                        @click.stop="handleRemoveDeferredNote(qNote.id)"
+                      >
+                        <span class="TdsDesignCanvas-Icon" aria-hidden="true">
+                          <span class="i-ri-close-line" />
+                        </span>
+                      </button>
+                    </div>
+                    <p class="TdsDesignCanvas-QueuedPrompt">{{ qNote.prompt }}</p>
+                  </div>
+                </div>
+                <div class="TdsDesignCanvas-QueuedFooter">
+                  <button
+                    type="button"
+                    class="TdsDesignCanvas-MiniBtn is-primary"
+                    :disabled="agentBusy || !aiActionsEnabled"
+                    :data-testid="`tds-canvas-frame-flush-queued-${frame.id}`"
+                    @click.stop="handleFlushDeferredNotes(frame.id)"
+                  >
+                    <span class="TdsDesignCanvas-Icon" aria-hidden="true">
+                      <span class="i-ri-send-plane-2-line" />
+                    </span>
+                    <span>{{ labels.flushQueuedNotes }}</span>
+                  </button>
+                </div>
+              </div>
+            </TxPopover>
 
             <button
               v-if="!isPeeking"
@@ -2004,25 +2507,39 @@ onBeforeUnmount(() => {
               />
               <iframe
                 v-else
+                :ref="(el) => setFrameIframeRef(frame.id, el)"
                 class="TdsDesignCanvas-Iframe"
                 :class="{ 'is-blocked': isFrameIframeBlocked(frame.id) }"
-                :sandbox="getFrameIframeSandbox(frame.kind)"
+                :sandbox="getFrameIframeSandbox(frame.kind, { inspect: isInspectMode })"
                 :title="frame.title"
                 :srcdoc="
                   resolveCanvasFrameSrcdoc(
                     `frame:${frame.id}`,
                     frame.source,
                     frame.kind,
-                    props.themeCss
+                    props.themeCss,
+                    getInspectBridgeForFrame(frame.id)
                   )
                 "
                 :data-testid="`tds-canvas-frame-iframe-${frame.id}`"
               />
             </TdsDeviceFrame>
 
+            <!-- Subtle activity shimmer when AI is actively updating this artboard -->
+            <div
+              v-if="updatingArtboardIdSet.has(frame.id)"
+              class="TdsDesignCanvas-UpdatingShimmer"
+              aria-hidden="true"
+              :data-testid="`tds-canvas-frame-shimmer-${frame.id}`"
+            />
+
             <!-- Transparent pointer-capture shield prevents real-Chromium opaque iframes from swallowing wheel/drag -->
             <div
-              v-if="!isFrameInteractive(frame.id) && !(activeTool === 'note' && !isPeeking)"
+              v-if="
+                !isFrameInteractive(frame.id) &&
+                !(activeTool === 'note' && !isPeeking) &&
+                !(isInspectMode && !shouldRenderRasterImage(frame))
+              "
               class="TdsDesignCanvas-PointerShield"
               :data-testid="`tds-canvas-frame-shield-${frame.id}`"
               @pointerdown="onFrameShieldPointerDown(frame, $event)"
@@ -2144,6 +2661,150 @@ onBeforeUnmount(() => {
           </div>
         </article>
 
+        <!-- Element-Level Hover Highlight (World Coordinates) -->
+        <div
+          v-if="hoveredElement && hoveredElementWorldRect"
+          class="TdsDesignCanvas-ElementHover"
+          :style="getElementOverlayStyle(hoveredElementWorldRect)"
+          :data-artboard-id="hoveredElement.artboardId"
+          data-testid="tds-canvas-element-hover"
+          aria-hidden="true"
+        >
+          <span class="TdsDesignCanvas-ElementHoverChip">
+            &lt;{{ hoveredElement.tagName }}&gt; {{ hoveredElement.selector }}
+          </span>
+        </div>
+
+        <!-- Element-Level Selection Highlight, Top-Right Action Badge & Compact Inline Popover -->
+        <div
+          v-if="selectedElement && selectedElementWorldRect"
+          class="TdsDesignCanvas-ElementSelection"
+          :style="getElementOverlayStyle(selectedElementWorldRect)"
+          :data-artboard-id="selectedElement.artboardId"
+          :data-selector="selectedElement.selector"
+          data-testid="tds-canvas-element-selection"
+        >
+          <span class="TdsDesignCanvas-ElementSelChip" aria-hidden="true">
+            <span class="TdsDesignCanvas-ElementTag">&lt;{{ selectedElement.tagName }}&gt;</span>
+            <code class="TdsDesignCanvas-ElementSelector">{{ selectedElement.selector }}</code>
+          </span>
+
+          <div class="TdsDesignCanvas-ElementBadgeBar" @pointerdown.stop @wheel.stop>
+            <button
+              type="button"
+              class="TdsDesignCanvas-ElementAskBadge"
+              :class="{ 'is-busy': agentBusy || !aiActionsEnabled, 'is-open': elementAskOpen }"
+              :aria-expanded="elementAskOpen"
+              data-testid="tds-canvas-element-ask-badge"
+              @click.stop="toggleElementAskPopover"
+            >
+              <span class="TdsDesignCanvas-Icon" aria-hidden="true">
+                <span
+                  :class="
+                    agentBusy || !aiActionsEnabled ? 'i-ri-time-line' : 'i-ri-sparkling-2-line'
+                  "
+                />
+              </span>
+              <span>{{
+                agentBusy || !aiActionsEnabled ? labels.queueElementAction : labels.askElementAction
+              }}</span>
+            </button>
+            <button
+              type="button"
+              class="TdsDesignCanvas-ElementDismissBtn"
+              :title="labels.dismissSelection"
+              :aria-label="labels.dismissSelection"
+              data-testid="tds-canvas-element-dismiss"
+              @click.stop="dismissElementSelection"
+            >
+              <span class="TdsDesignCanvas-Icon" aria-hidden="true">
+                <span class="i-ri-close-line" />
+              </span>
+            </button>
+          </div>
+
+          <div
+            v-if="elementAskOpen"
+            class="TdsDesignCanvas-ElementPopover"
+            role="dialog"
+            :aria-label="labels.askElementAction"
+            data-testid="tds-canvas-element-popover"
+            @pointerdown.stop
+            @wheel.stop
+            @keydown.escape.stop.prevent="closeElementPopover"
+          >
+            <div class="TdsDesignCanvas-ElementPopoverHeader">
+              <span class="TdsDesignCanvas-ElementTag">&lt;{{ selectedElement.tagName }}&gt;</span>
+              <code class="TdsDesignCanvas-ElementSelector">{{ selectedElement.selector }}</code>
+            </div>
+            <p
+              v-if="selectedElement.textSnippet"
+              class="TdsDesignCanvas-ElementPopoverSnippet"
+              data-testid="tds-canvas-element-snippet"
+            >
+              "{{ selectedElement.textSnippet }}"
+            </p>
+            <div
+              v-if="agentBusy"
+              class="TdsDesignCanvas-ElementBusyBanner"
+              role="status"
+              data-testid="tds-canvas-element-busy-banner"
+            >
+              <span class="TdsDesignCanvas-Icon" aria-hidden="true">
+                <span class="i-ri-time-line" />
+              </span>
+              <span>{{ labels.agentBusyHint }}</span>
+            </div>
+            <textarea
+              ref="elementAskInputRef"
+              v-model="elementAskPrompt"
+              class="TdsDesignCanvas-Textarea"
+              rows="2"
+              :placeholder="labels.askElementPlaceholder"
+              data-testid="tds-canvas-element-prompt"
+              @keydown.meta.enter.prevent="submitElementAsk(false)"
+              @keydown.ctrl.enter.prevent="submitElementAsk(false)"
+              @keydown.escape.stop.prevent="closeElementPopover"
+            />
+            <div class="TdsDesignCanvas-ElementPopoverActions">
+              <button
+                v-if="!agentBusy && aiActionsEnabled"
+                type="button"
+                class="TdsDesignCanvas-MiniBtn"
+                :disabled="!elementAskPrompt.trim()"
+                data-testid="tds-canvas-element-queue-btn"
+                @click.stop="submitElementAsk(true)"
+              >
+                <span class="TdsDesignCanvas-Icon" aria-hidden="true">
+                  <span class="i-ri-time-line" />
+                </span>
+                <span>{{ labels.queueElementSubmit }}</span>
+              </button>
+              <button
+                type="button"
+                class="TdsDesignCanvas-MiniBtn is-primary"
+                :disabled="!elementAskPrompt.trim()"
+                :data-mode="agentBusy || !aiActionsEnabled ? 'queue' : 'ask'"
+                data-testid="tds-canvas-element-submit-btn"
+                @click.stop="submitElementAsk(false)"
+              >
+                <span class="TdsDesignCanvas-Icon" aria-hidden="true">
+                  <span
+                    :class="
+                      agentBusy || !aiActionsEnabled ? 'i-ri-time-line' : 'i-ri-send-plane-2-line'
+                    "
+                  />
+                </span>
+                <span>{{
+                  agentBusy || !aiActionsEnabled
+                    ? labels.queueElementSubmit
+                    : labels.askElementSubmit
+                }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         <!-- Visual 6-Anchor Snap Guides -->
         <div
           v-for="(guide, idx) in activeSnapGuides"
@@ -2228,6 +2889,22 @@ onBeforeUnmount(() => {
               >
                 <span class="TdsDesignCanvas-Icon" aria-hidden="true">
                   <span class="i-ri-chat-new-line" />
+                </span>
+              </button>
+
+              <button
+                type="button"
+                class="TdsDesignCanvas-GlassBtn"
+                :class="{ 'is-active': activeTool === 'inspect' && !spaceHeld }"
+                :aria-pressed="activeTool === 'inspect' && !spaceHeld"
+                :disabled="isPeeking"
+                :title="labels.inspectTool"
+                :aria-label="labels.inspectTool"
+                data-testid="tds-canvas-tool-inspect"
+                @click="toggleInspectTool"
+              >
+                <span class="TdsDesignCanvas-Icon" aria-hidden="true">
+                  <span class="i-ri-crosshair-2-line" />
                 </span>
               </button>
             </div>
@@ -2426,6 +3103,28 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="TdsDesignCanvas-StatusRight">
+        <slot name="status-deferred-notes">
+          <button
+            v-if="deferredNotes.length > 0"
+            type="button"
+            class="TdsDesignCanvas-StatusBtn TdsDesignCanvas-DeferredFlushBtn"
+            :class="{
+              'is-primary': !agentBusy && aiActionsEnabled,
+              'is-queued-busy': agentBusy
+            }"
+            :disabled="agentBusy || !aiActionsEnabled"
+            :title="agentBusy ? labels.agentBusyHint : labels.flushQueuedNotes"
+            data-testid="tds-canvas-flush-deferred-notes"
+            @click="handleFlushDeferredNotes()"
+          >
+            <span class="TdsDesignCanvas-StatusIcon" aria-hidden="true">
+              <span :class="agentBusy ? 'i-ri-time-line' : 'i-ri-sparkling-2-line'" />
+            </span>
+            <span>{{ labels.flushQueuedNotes }}</span>
+            <span class="TdsDesignCanvas-StatusCount">{{ deferredNotes.length }}</span>
+          </button>
+        </slot>
+
         <slot name="status-pending-notes">
           <button
             v-if="aiActionsEnabled && pendingNotes.length > 0"
@@ -3882,11 +4581,365 @@ onBeforeUnmount(() => {
   font-size: var(--shell-fs-sm);
 }
 
+.TdsDesignCanvas.is-inspect-mode .TdsDesignCanvas-Stage {
+  cursor: crosshair;
+}
+
+.TdsDesignCanvas-Frame.is-updating .TdsDesignCanvas-FrameBody {
+  box-shadow: 0 0 0 calc(2px * var(--tds-canvas-lscale, 1)) var(--shell-primary);
+}
+
+.TdsDesignCanvas-UpdatingShimmer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  overflow: hidden;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--shell-primary) 5%, transparent);
+  pointer-events: none;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      110deg,
+      transparent 20%,
+      color-mix(in srgb, var(--shell-primary) 16%, transparent) 45%,
+      color-mix(in srgb, var(--shell-bg) 24%, transparent) 50%,
+      color-mix(in srgb, var(--shell-primary) 16%, transparent) 55%,
+      transparent 80%
+    );
+    transform: translateX(-100%);
+    animation: tds-canvas-artboard-shimmer 1.6s ease-in-out infinite;
+  }
+}
+
+@keyframes tds-canvas-artboard-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.TdsDesignCanvas-QueuedBadge {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--shell-radius-full);
+  background: var(--shell-warning-soft);
+  color: var(--shell-warning);
+  font-size: var(--shell-fs-caption);
+  font-weight: var(--shell-font-weight-medium);
+  font-variant-numeric: tabular-nums;
+  box-shadow: inset 0 0 0 1px var(--shell-warning-border);
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--shell-focus-ring);
+  }
+}
+
+.TdsDesignCanvas-QueuedPopover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 264px;
+  color: var(--shell-text-primary);
+}
+
+.TdsDesignCanvas-QueuedPopoverHeader {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.TdsDesignCanvas-QueuedPopoverTitle {
+  color: var(--shell-text-primary);
+  font-size: var(--shell-fs-sm);
+  font-weight: var(--shell-font-weight-semibold);
+}
+
+.TdsDesignCanvas-QueuedList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.TdsDesignCanvas-QueuedItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-surface);
+  box-shadow: inset 0 0 0 1px var(--shell-border);
+}
+
+.TdsDesignCanvas-QueuedItemMeta {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+}
+
+.TdsDesignCanvas-QueuedPrompt {
+  margin: 0;
+  color: var(--shell-text-primary);
+  font-size: var(--shell-fs-sm);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.TdsDesignCanvas-QueuedFooter {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.TdsDesignCanvas-DeferredFlushBtn.is-queued-busy {
+  background: var(--shell-warning-soft);
+  color: var(--shell-warning);
+  box-shadow: inset 0 0 0 1px var(--shell-warning-border);
+}
+
+.TdsDesignCanvas-ElementHover {
+  position: absolute;
+  z-index: 9;
+  border-radius: calc(2px * var(--tds-canvas-lscale, 1));
+  background: color-mix(in srgb, var(--shell-primary) 8%, transparent);
+  box-shadow: 0 0 0 calc(1.5px * var(--tds-canvas-lscale, 1)) var(--shell-primary);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.TdsDesignCanvas-ElementHoverChip {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  max-width: 220px;
+  margin-bottom: calc(4px * var(--tds-canvas-lscale, 1));
+  padding: 2px 6px;
+  overflow: hidden;
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-bg);
+  color: var(--shell-primary);
+  font-family: var(--shell-font-mono);
+  font-size: var(--shell-fs-caption);
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  box-shadow:
+    inset 0 0 0 1px var(--shell-primary-border),
+    0 4px 12px -4px var(--shell-shadow);
+  transform: scale(var(--tds-canvas-lscale, 1));
+  transform-origin: bottom left;
+}
+
+.TdsDesignCanvas-ElementSelection {
+  position: absolute;
+  z-index: 11;
+  border-radius: calc(3px * var(--tds-canvas-lscale, 1));
+  background: color-mix(in srgb, var(--shell-primary) 10%, transparent);
+  box-shadow: 0 0 0 calc(2px * var(--tds-canvas-lscale, 1)) var(--shell-primary);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.TdsDesignCanvas-ElementSelChip {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  max-width: 220px;
+  margin-bottom: calc(6px * var(--tds-canvas-lscale, 1));
+  padding: 2px 7px;
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-bg);
+  color: var(--shell-text-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--shell-primary-border),
+    0 6px 18px -6px var(--shell-shadow);
+  transform: scale(var(--tds-canvas-lscale, 1));
+  transform-origin: bottom left;
+  pointer-events: none;
+}
+
+.TdsDesignCanvas-ElementBadgeBar {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  margin-bottom: calc(6px * var(--tds-canvas-lscale, 1));
+  transform: scale(var(--tds-canvas-lscale, 1));
+  transform-origin: bottom right;
+  pointer-events: auto;
+}
+
+.TdsDesignCanvas-ElementAskBadge {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--shell-radius-full);
+  background: var(--shell-primary);
+  color: var(--shell-on-primary);
+  font: inherit;
+  font-size: var(--shell-fs-caption);
+  font-weight: var(--shell-font-weight-semibold);
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 0 6px 16px -4px var(--shell-shadow);
+  cursor: pointer;
+
+  &.is-busy {
+    background: var(--shell-warning-soft);
+    color: var(--shell-warning);
+    box-shadow:
+      inset 0 0 0 1px var(--shell-warning-border),
+      0 6px 16px -4px var(--shell-shadow);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--shell-focus-ring);
+  }
+}
+
+.TdsDesignCanvas-ElementDismissBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--shell-radius-full);
+  background: var(--shell-bg);
+  color: var(--shell-text-secondary);
+  box-shadow:
+    inset 0 0 0 1px var(--shell-border-strong),
+    0 6px 16px -4px var(--shell-shadow);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--shell-surface-2);
+    color: var(--shell-text-primary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--shell-focus-ring);
+  }
+}
+
+.TdsDesignCanvas-ElementPopover {
+  position: absolute;
+  top: 0;
+  left: calc(100% + 10px * var(--tds-canvas-lscale, 1));
+  z-index: 14;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 272px;
+  padding: 10px;
+  border-radius: var(--shell-radius-md);
+  background: var(--shell-bg);
+  color: var(--shell-text-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--shell-border-strong),
+    0 14px 34px -10px var(--shell-shadow);
+  transform: scale(var(--tds-canvas-lscale, 1));
+  transform-origin: top left;
+  pointer-events: auto;
+  user-select: text;
+}
+
+.TdsDesignCanvas-ElementPopoverHeader {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.TdsDesignCanvas-ElementTag {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-primary-soft);
+  color: var(--shell-primary);
+  font-family: var(--shell-font-mono);
+  font-size: var(--shell-fs-caption);
+  font-weight: var(--shell-font-weight-semibold);
+}
+
+.TdsDesignCanvas-ElementSelector {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--shell-text-secondary);
+  font-family: var(--shell-font-mono);
+  font-size: var(--shell-fs-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.TdsDesignCanvas-ElementPopoverSnippet {
+  margin: 0;
+  overflow: hidden;
+  color: var(--shell-text-secondary);
+  font-size: var(--shell-fs-caption);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.TdsDesignCanvas-ElementBusyBanner {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 5px 8px;
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-warning-soft);
+  color: var(--shell-warning);
+  font-size: var(--shell-fs-caption);
+  line-height: 1.35;
+  box-shadow: inset 0 0 0 1px var(--shell-warning-border);
+}
+
+.TdsDesignCanvas-ElementPopoverActions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .TdsDesignCanvas-World,
   .TdsDesignCanvas-Frame,
   .TdsDesignCanvas-CompareLayer {
     transition: none;
+  }
+
+  .TdsDesignCanvas-UpdatingShimmer::after {
+    animation: none;
+    transform: none;
+    background: color-mix(in srgb, var(--shell-primary) 8%, transparent);
   }
 }
 </style>

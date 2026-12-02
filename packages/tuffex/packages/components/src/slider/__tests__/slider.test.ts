@@ -1,9 +1,9 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
-import { JELLY } from '../../../../utils/animation/jelly'
-import txRadioGroupSource from '../../radio/src/TxRadioGroup.vue?raw'
+import TxGlassSurface from '../../glass-surface/src/TxGlassSurface.vue'
 import txRadioSource from '../../radio/src/TxRadio.vue?raw'
+import txRadioGroupSource from '../../radio/src/TxRadioGroup.vue?raw'
 import TxSlider from '../src/TxSlider.vue'
 import txSliderSource from '../src/TxSlider.vue?raw'
 
@@ -20,6 +20,38 @@ function setMainMetrics(wrapper: ReturnType<typeof mount>) {
     height: 28,
     toJSON: () => ({}),
   } as DOMRect)
+}
+
+function mockTouchBodyMetrics(wrapper: ReturnType<typeof mount>, centerX = 80) {
+  const bodyEl = wrapper.find('.tx-slider__body').element as HTMLElement | undefined
+  if (!bodyEl)
+    return
+  bodyEl.getBoundingClientRect = () => ({
+    x: centerX - 18,
+    y: 0,
+    left: centerX - 18,
+    top: 0,
+    right: centerX + 18,
+    bottom: 28,
+    width: 36,
+    height: 28,
+    toJSON: () => ({}),
+  } as DOMRect)
+  Object.defineProperty(bodyEl, 'offsetWidth', { value: 36, configurable: true })
+  Object.defineProperty(bodyEl, 'offsetHeight', { value: 28, configurable: true })
+}
+
+function pointerEvent(type: string, clientX: number, clientY = 14, extra: Record<string, unknown> = {}): Event {
+  return Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+    button: 0,
+    buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1,
+    clientX,
+    clientY,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    ctrlKey: false,
+  }, extra)
 }
 
 describe('txSlider', () => {
@@ -100,7 +132,6 @@ describe('txSlider', () => {
     expect(tooltip.attributes('data-motion')).toBe('blur')
     expect(tooltip.attributes('style')).toContain('--tx-slider-tooltip-motion-duration: 0ms')
     expect(tooltip.attributes('style')).toContain('--tx-slider-tooltip-motion-blur: 0px')
-    // 36px, not the old 28: the pill is 28px tall now and the tooltip must clear it.
     expect(tooltip.attributes('style')).toContain('translateY(36px)')
 
     await wrapper.find('.tx-slider__main').trigger('pointerleave')
@@ -128,24 +159,22 @@ describe('txSlider', () => {
     const wrapper = mount(TxSlider)
 
     expect(addSpy).toHaveBeenCalledWith('pointerup', expect.any(Function))
+    expect(addSpy).toHaveBeenCalledWith('pointercancel', expect.any(Function))
     wrapper.unmount()
     expect(removeSpy).toHaveBeenCalledWith('pointerup', expect.any(Function))
+    expect(removeSpy).toHaveBeenCalledWith('pointercancel', expect.any(Function))
 
     addSpy.mockRestore()
     removeSpy.mockRestore()
   })
 
   it('paints from the input while the parent has not echoed the value back', async () => {
-    // Pre-fix the fill was derived from `modelValue`, so it only caught up after
-    // emit -> parent -> prop. A parent that persists on write (storage/IPC) made the
-    // fill visibly trail the native thumb for the whole drag.
     const wrapper = mount(TxSlider, {
       props: { modelValue: 0, min: 0, max: 100, showTooltip: false, showValue: true },
     })
 
     await wrapper.find('input').setValue('80')
 
-    // `modelValue` is still 0 — the parent never wrote it back.
     expect(wrapper.props('modelValue')).toBe(0)
     expect(wrapper.find('.tx-slider__range').attributes('style')).toContain('width: 80%')
     expect(wrapper.find('.tx-slider__value').text()).toBe('80')
@@ -165,9 +194,6 @@ describe('txSlider', () => {
   })
 
   it('exposes hover and drag as classes that survive the pointer leaving the track', async () => {
-    // Pre-fix `dragging` was tracked in JS but never reached the DOM, so the drag
-    // visuals rode `:hover`/`:active` and collapsed the moment the pointer left the
-    // element — which a drag does constantly, since it is captured on `window`.
     const wrapper = mount(TxSlider, { props: { modelValue: 40 } })
 
     await wrapper.find('.tx-slider__main').trigger('pointerenter')
@@ -206,8 +232,6 @@ describe('txSlider', () => {
   })
 
   it('names the range input and surfaces aria-valuetext only when a formatter is set', () => {
-    // Pre-fix the input had no accessible name (a host aria-label landed on the
-    // wrapper div) and a custom formatter was never announced to AT.
     const wrapper = mount(TxSlider, {
       props: {
         modelValue: 40,
@@ -222,11 +246,54 @@ describe('txSlider', () => {
     expect(input.attributes('aria-label')).toBe('音量')
     expect(input.attributes('aria-valuetext')).toBe('40%')
 
-    // Without a formatter the raw aria-valuenow suffices; no redundant valuetext.
     const plain = mount(TxSlider, {
       props: { modelValue: 40, min: 0, max: 100 },
     })
     expect(plain.find('input').attributes('aria-valuetext')).toBeUndefined()
+  })
+
+  it('uses thumb-center fill with smooth end-cap coverage (0px at min, >10px at Value 1, thumbCenter at 50%/90%, full width at max)', async () => {
+    const wrapper = mount(TxSlider, {
+      attachTo: document.body,
+      props: { modelValue: 0, min: 0, max: 100, thumbSurface: true, showTooltip: false },
+    })
+    setMainMetrics(wrapper)
+    const main = wrapper.find('.tx-slider__main').element as HTMLElement
+    main.style.setProperty('--tx-slider-thumb-size', '36px')
+
+    const readFillPx = () => {
+      const style = wrapper.find('.tx-slider__range').attributes('style') ?? ''
+      const match = style.match(/width:\s*([\d.]+)px/)
+      return match ? Number(match[1]) : Number.NaN
+    }
+
+    const syncValue = async (modelValue: number) => {
+      await wrapper.setProps({ active: false, modelValue })
+      await wrapper.setProps({ active: true })
+      await nextTick()
+    }
+
+    await syncValue(0)
+    expect(readFillPx()).toBe(0)
+
+    // Value: 1 (1% of 200px, 36px bead) ramps via easeOutCubic to ~11.35px (>10px), never a 2px sliver.
+    await syncValue(1)
+    expect(readFillPx()).toBeGreaterThan(10)
+    expect(readFillPx()).toBeLessThan(18)
+
+    // Midpoint (50%): exact thumbCenterPx = 100px.
+    await syncValue(50)
+    expect(readFillPx()).toBeCloseTo(100, 1)
+
+    // Near-max (90%): still right at thumbCenterPx = 18 + 164 * 0.9 = 165.6px (not prematurely extended).
+    await syncValue(90)
+    expect(readFillPx()).toBeCloseTo(165.6, 1)
+
+    // Max (100%): smoothly extends over final 8% to cover full 200px with zero grey stub.
+    await syncValue(100)
+    expect(readFillPx()).toBe(200)
+
+    wrapper.unmount()
   })
 
   it('renders the pill by default and drops it on the flat path', () => {
@@ -240,17 +307,8 @@ describe('txSlider', () => {
   })
 })
 
-/**
- * The pill's look is a stylesheet contract, and jsdom never applies an SFC's
- * `<style>` block — a mounted component cannot see it. So these read the source
- * and assert on the parsed rule bodies instead.
- *
- * `ruleBody` matches braces rather than running a regex across the file: an
- * unanchored `[\s\S]*` would happily walk past the rule it names and into the
- * next one, and would still pass with the asserted line deleted.
- */
-function ruleBody(source: string, selector: string): string {
-  const start = source.indexOf(selector)
+function ruleBody(source: string, selector: string, fromIndex = 0): string {
+  const start = source.indexOf(selector, fromIndex)
   if (start === -1)
     throw new Error(`selector not found in source: ${selector}`)
 
@@ -271,13 +329,11 @@ function ruleBody(source: string, selector: string): string {
   throw new Error(`unbalanced block for selector: ${selector}`)
 }
 
-/** Value of a custom property inside a rule body, or null when it is not set there. */
 function varIn(block: string, name: string): string | null {
   const match = block.match(new RegExp(`${name.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}:\\s*([^;]+);`))
   return match ? match[1]!.trim() : null
 }
 
-/** Top-level entries of a `box-shadow` list: the ring's fallback is a nested color-mix(). */
 function shadowListOf(block: string): string[] {
   const list = block.match(/box-shadow:([^;]+);/)?.[1] ?? ''
   const items: string[] = []
@@ -300,22 +356,14 @@ function shadowListOf(block: string): string[] {
   return items.filter(Boolean)
 }
 
-/**
- * The pill thumb (2026-09-06): the Radio button-group indicator borrowed whole.
- * Geometry and recipe are asserted against the indicator's *source*, not
- * against literals copied into the test, so the two cannot drift apart without
- * one of these failing.
- */
-describe('txSlider pill thumb', () => {
+describe('txSlider pill thumb & stylesheet contracts', () => {
   const source = txSliderSource
   const base = () => ruleBody(source, '.tx-slider {')
 
   it('extracts the rules it claims to test', () => {
-    // Positive control. Every assertion below is about what a block does *not*
-    // contain or does contain; if the extractor silently returned nothing they
-    // would all pass vacuously.
     expect(base().length).toBeGreaterThan(0)
-    expect(ruleBody(source, '&__surface').length).toBeGreaterThan(0)
+    expect(ruleBody(source, '&__surface {').length).toBeGreaterThan(0)
+    expect(ruleBody(source, '&__capsule {').length).toBeGreaterThan(0)
     expect(ruleBody(source, '&.is-dragging {').length).toBeGreaterThan(0)
     expect(ruleBody(txRadioSource, '&--button').length).toBeGreaterThan(0)
     expect(ruleBody(txRadioGroupSource, '.tx-radio-group__indicator-plain {').length).toBeGreaterThan(0)
@@ -329,16 +377,14 @@ describe('txSlider pill thumb', () => {
     expect(varIn(base(), '--tx-slider-surface-size')).toBe(radioHeight)
     expect(varIn(base(), '--tx-slider-height')).toBe(radioHeight)
     expect(varIn(base(), '--tx-slider-surface-radius')).toBe('999px')
-    // A capsule, not a bar: wider than tall, but not by much.
     const width = Number.parseFloat(varIn(base(), '--tx-slider-surface-width') ?? '0')
     expect(width).toBeGreaterThan(28)
     expect(width).toBeLessThanOrEqual(40)
   })
 
-  it('wears the Radio indicator recipe: 88% overlay fill, 50% rim, 17% top highlight, the same shadow', () => {
+  it('wears a crisp rest capsule recipe with visible light-mode rim, 17% top highlight, and 1:2 shadow', () => {
     const indicator = ruleBody(txRadioGroupSource, '.tx-radio-group__indicator-plain {')
 
-    // Fill: the overlay surface at the indicator's opacity, never a primary tint.
     const indicatorFill = indicator.match(/background:\s*color-mix\(in srgb, var\(--tx-bg-color-overlay[^)]*\)\s*(\d+)%/)?.[1]
     const tint = varIn(base(), '--tx-slider-surface-tint') ?? ''
     expect(indicatorFill).toBe('88')
@@ -346,70 +392,66 @@ describe('txSlider pill thumb', () => {
     expect(tint).toMatch(new RegExp(`\\b${indicatorFill}%`))
     expect(tint).not.toContain('--tx-color-primary')
 
-    // Rim: the light border family at the indicator's opacity.
-    const indicatorRim = indicator.match(/border:\s*1px solid color-mix\(in srgb, var\(--tx-border-color-light[^)]*\)\s*(\d+)%/)?.[1]
+    // Rim uses --tx-border-color mixed with primary ink so rest/hover pills remain crisp on pure white cards.
     const rim = varIn(base(), '--tx-slider-surface-rim') ?? ''
-    expect(indicatorRim).toBe('50')
-    expect(rim).toContain('--tx-border-color-light')
-    expect(rim).toMatch(new RegExp(`\\b${indicatorRim}%`))
+    expect(rim).toContain('--tx-border-color')
+    expect(rim).toContain('--tx-text-color-primary')
 
-    // Highlight and shadow: the indicator writes them as literals, the slider as tokens.
-    expect(indicator).toContain('inset 0 1px 0 rgba(255, 255, 255, 0.17)')
+    expect(indicator).toMatch(/inset 0 1px 0 (?:rgba\(255, 255, 255, 0\.17\)|rgb\(255 255 255 \/ 0\.17\))/)
     expect(varIn(base(), '--tx-slider-surface-highlight')).toContain('17%')
-    // `1px 2px` and not `0 2px`: every shadow in the library casts from the same
-    // top-left light. What this test is really pinning is that both write the
-    // *same* one, so the two controls read as lit alike.
-    expect(indicator).toContain('1px 2px 8px rgba(15, 23, 42, 0.08)')
-    expect(varIn(base(), '--tx-slider-surface-shadow')).toBe('1px 2px 8px rgba(15, 23, 42, 0.08)')
+    expect(varIn(base(), '--tx-slider-surface-shadow')).toBe('1px 2px 8px rgb(15 23 42 / 0.12)')
 
-    // The three-part list, in the indicator's order.
-    const surface = shadowListOf(ruleBody(source, '&__surface'))
-    expect(surface).toEqual([
+    const capsule = shadowListOf(ruleBody(source, '&__capsule {'))
+    expect(capsule).toEqual([
       'inset 0 0 0 1px var(--tx-slider-surface-rim)',
       'inset 0 1px 0 var(--tx-slider-surface-highlight)',
       'var(--tx-slider-surface-shadow)',
     ])
   })
 
-  it('is one body per variant: the solid capsule carries no blur, no size channel, no keyframes', () => {
-    // The 2026-09-01 CSS size spring is gone with everything that served it.
-    expect(source).not.toContain('--tx-slider-surface-extent')
-    expect(source).not.toContain('--tx-slider-state-duration')
-    expect(source).not.toContain('@supports')
-    expect(source).not.toContain('linear(')
-    expect(source).not.toContain('@keyframes')
-    expect(source).not.toContain('animation:')
-
-    const surface = ruleBody(source, '&__surface')
-    expect(surface).not.toContain('backdrop-filter')
-    expect(surface).toContain('width: var(--tx-slider-surface-width);')
-    expect(surface).toContain('height: var(--tx-slider-surface-size);')
-    expect(surface).not.toMatch(/transition:[^;]*\b(width|height|transform)\b/)
-  })
-
-  it('offers the Radio indicator\'s three bodies and defaults to the frosted one', () => {
-    // The blur variant thins the fill and frosts the track under it, at rest
-    // as well as on drag — the fill refracting through the pill is what it is for.
+  it('offers the Radio indicator three bodies and defaults to crystal-clear Liquid Glass', () => {
     const blur = ruleBody(source, '&.is-thumb-blur {')
     expect(varIn(blur, '--tx-slider-surface-tint')).toContain('22%')
     expect(varIn(blur, '--tx-slider-surface-blur')).toBe('8px')
-    const blurSurface = ruleBody(source, '&.is-thumb-blur .tx-slider__surface')
-    expect(blurSurface).toContain('backdrop-filter: blur(var(--tx-slider-surface-blur)) saturate(var(--tx-slider-surface-saturate));')
+    const blurCapsule = ruleBody(source, '&.is-thumb-blur .tx-slider__capsule')
+    expect(blurCapsule).toContain('backdrop-filter: blur(var(--tx-slider-surface-blur)) saturate(var(--tx-slider-surface-saturate));')
 
-    // Glass: the capsule goes clear under the glass body while held.
-    expect(varIn(ruleBody(source, '&.is-thumb-glass.is-dragging'), '--tx-slider-surface-tint')).toBe('transparent')
-
-    expect(mount(TxSlider, { props: { modelValue: 40 } }).classes()).toContain('is-thumb-blur')
+    expect(mount(TxSlider, { props: { modelValue: 40 } }).classes()).toContain('is-thumb-glass')
+    expect(mount(TxSlider, { props: { modelValue: 40, thumbVariant: 'blur' } }).classes()).toContain('is-thumb-blur')
     expect(mount(TxSlider, { props: { modelValue: 40, thumbVariant: 'solid' } }).classes()).toContain('is-thumb-solid')
-    expect(mount(TxSlider, { props: { modelValue: 40, thumbVariant: 'glass' } }).classes()).toContain('is-thumb-glass')
-    // The flat path has no body to vary.
+
     const flat = mount(TxSlider, { props: { modelValue: 40, thumbSurface: false } })
     expect(flat.classes().some(name => name.startsWith('is-thumb-'))).toBe(false)
   })
 
-  it('keeps the pill at one size across every state in the stylesheet', () => {
-    // The size steps are the jelly's, written per frame; hover and drag only
-    // touch rim, shadow and track.
+  it('enforces mobile pan-y, overflow visible, crystal non-SVG fallback, coarse hit target, Firefox thumb reset, and high-contrast fallback', () => {
+    expect(source).toContain('touch-action: pan-y;')
+    expect(source).not.toContain('touch-action: none;')
+    expect(source).toContain('overflow: visible;')
+    expect(source).toContain('user-select: none;')
+    expect(source).toContain('@media (pointer: coarse)')
+    expect(source).toContain('::-moz-range-thumb')
+    expect(source).toContain('@include tx-when-high-contrast')
+
+    const glassRule = ruleBody(source, '& .tx-slider__glass.tx-glass-surface--lens {')
+    expect(glassRule).toContain('--tx-glass-lift: inherit;')
+    expect(glassRule).toContain('opacity: 0;')
+    expect(glassRule).toContain('inset 0 0 0 1px rgb(15 23 42 / 0.22)')
+    expect(glassRule).toContain('inset 0 1.5px 1px rgb(255 255 255 / 0.92)')
+    expect(glassRule).toContain('linear-gradient(')
+    const activeGlassRule = ruleBody(glassRule, '&.is-active {')
+    expect(activeGlassRule).toContain('opacity: 1;')
+
+    const fallback = ruleBody(source, '&:not(.is-refracting) {')
+    expect(fallback).toContain('blur(1.2px)')
+    expect(fallback).toContain('rgb(255 255 255 / 0.18)')
+
+    const rootReducedIdx = source.lastIndexOf('@media (prefers-reduced-motion: reduce)')
+    expect(ruleBody(source, '@media (prefers-reduced-motion: reduce)', rootReducedIdx))
+      .toContain('--tx-slider-hover-duration: 0ms;')
+  })
+
+  it('keeps the pill at one layout size across states and appends focus ring without dropping rim', () => {
     for (const selector of ['&.is-hovering,', '&.is-dragging {']) {
       const block = ruleBody(source, selector)
       expect(varIn(block, '--tx-slider-surface-size')).toBeNull()
@@ -417,46 +459,26 @@ describe('txSlider pill thumb', () => {
       expect(varIn(block, '--tx-slider-surface-opacity')).toBeNull()
     }
     expect(varIn(base(), '--tx-slider-surface-opacity')).toBe('1')
+    expect(ruleBody(source, '&__surface {')).not.toContain('scale(')
+
+    const capsule = shadowListOf(ruleBody(source, '&__capsule {'))
+    const focused = shadowListOf(ruleBody(source, '&.is-focused:not(.is-dragging) .tx-slider__capsule'))
+    expect(capsule).toHaveLength(3)
+    expect(focused.slice(0, capsule.length)).toEqual(capsule)
+    expect(focused).toHaveLength(capsule.length + 1)
+    expect(focused.at(-1)).toMatch(/^0 0 0 3px var\(--tx-focus-ring-color\b/)
   })
 
-  it('holds the stylesheet transform at a bare translate so the resting pill is exact', () => {
-    // The jelly's `scale()` is an inline style that exists only while it runs;
-    // once it stops the property is dropped and this rule is what the pill
-    // renders with, radius and rim unscaled.
-    const surface = ruleBody(source, '&__surface')
-    expect(surface).toContain('transform: translate(-50%, -50%);')
-    expect(surface).not.toContain('scale(')
-  })
-
-  it('sizes the native hit area to the pill so the fill lands on its centre', () => {
-    // `refreshMetrics()` reads `--tx-slider-thumb-size`; making it equal the
-    // pill width is what keeps the pill inside the track at 0 and 100.
+  it('reduces the native thumb to a transparent hit area on the surface path', () => {
     expect(varIn(base(), '--tx-slider-thumb-size')).toBe('var(--tx-slider-surface-width)')
+    expect(varIn(ruleBody(source, '&:not(.has-surface) {'), '--tx-slider-thumb-size')).toBe('18px')
 
-    const flat = ruleBody(source, '&:not(.has-surface) {')
-    expect(varIn(flat, '--tx-slider-thumb-size')).toBe('18px')
-  })
-
-  it('reduces the native thumb to a hit area on the surface path', () => {
     const thumb = ruleBody(source, '&.has-surface .tx-slider__input::-webkit-slider-thumb')
     expect(thumb).toContain('background: transparent;')
     expect(thumb).toContain('border: 0;')
     expect(thumb).toContain('box-shadow: none;')
     expect(thumb).toContain('width: var(--tx-slider-thumb-size);')
     expect(thumb).toContain('height: var(--tx-slider-height);')
-  })
-
-  it('appends the keyboard focus ring to the pill without dropping its rim', () => {
-    const surface = shadowListOf(ruleBody(source, '&__surface'))
-    const focused = shadowListOf(ruleBody(source, '&.is-focused:not(.is-dragging) .tx-slider__surface'))
-
-    // Positive control: the base list is the three-part Radio recipe.
-    expect(surface).toHaveLength(3)
-    // Appended to the base list, not a replacement — otherwise the rim and the
-    // highlight vanish the moment the slider gains keyboard focus.
-    expect(focused.slice(0, surface.length)).toEqual(surface)
-    expect(focused).toHaveLength(surface.length + 1)
-    expect(focused.at(-1)).toMatch(/^0 0 0 3px var\(--tx-focus-ring-color\b/)
   })
 
   it('does not let hover in/out overshoot', () => {
@@ -467,24 +489,9 @@ describe('txSlider pill thumb', () => {
     expect(y1!).toBeLessThanOrEqual(1)
     expect(y2!).toBeLessThanOrEqual(1)
   })
-
-  it('zeroes the hover clock under reduced motion', () => {
-    const reduced = ruleBody(source, '@media (prefers-reduced-motion: reduce)')
-    expect(reduced).toContain('--tx-slider-hover-duration: 0ms;')
-  })
 })
 
-/**
- * The jelly: the indicator's motion driven by the slider's events. Frames are
- * faked so a press, a drag and a release can be walked through deterministically.
- */
-describe('txSlider thumb jelly', () => {
-  const surfaceStyle = (wrapper: ReturnType<typeof mount>) => wrapper.find('.tx-slider__surface').attributes('style') ?? ''
-  const scaleOf = (style: string) => {
-    const match = style.match(/scale\(([\d.]+), ([\d.]+)\)/)
-    return match ? { x: Number(match[1]), y: Number(match[2]) } : null
-  }
-
+describe('txSlider Liquid Glass & useLiquidTouch motion', () => {
   beforeEach(() => {
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'],
@@ -493,57 +500,254 @@ describe('txSlider thumb jelly', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.restoreAllMocks()
+    document.documentElement.classList.remove('dark', 'light')
+    document.documentElement.removeAttribute('data-theme')
+    document.body.classList.remove('dark', 'light')
+    document.body.removeAttribute('data-theme')
   })
 
-  it('scales the pill through an inline transform from press to settled release, then lets go of it', async () => {
-    const wrapper = mount(TxSlider, { props: { modelValue: 40, showTooltip: false } })
-    expect(surfaceStyle(wrapper)).not.toContain('scale(')
-
-    await wrapper.find('input').trigger('pointerdown')
-    vi.advanceTimersByTime(48)
+  it('wires crystal-clear engine="lens" with clean rest capsule and zero per-frame box resize', async () => {
+    const wrapper = mount(TxSlider, {
+      attachTo: document.body,
+      props: { modelValue: 40, showTooltip: false },
+    })
+    setMainMetrics(wrapper)
     await nextTick()
 
-    // The grab pop plus the held scale rising on the spring: bigger than rest on both axes.
-    const held = scaleOf(surfaceStyle(wrapper))
-    expect(held).not.toBeNull()
-    expect(held!.x).toBeGreaterThan(1)
-    expect(held!.y).toBeGreaterThan(1)
-    // Still a translate underneath, so the pill's centre stays on the thumb.
-    expect(surfaceStyle(wrapper)).toContain('translate(-50%, -50%)')
+    const surface = wrapper.find('.tx-slider__surface')
+    const capsule = wrapper.find('.tx-slider__capsule')
+    const glass = wrapper.findComponent(TxGlassSurface)
 
-    window.dispatchEvent(new Event('pointerup'))
-    await nextTick()
-    expect(wrapper.classes()).not.toContain('is-dragging')
-    // The release does not snap: the spring is still carrying the scale home.
-    vi.advanceTimersByTime(16)
-    await nextTick()
-    expect(surfaceStyle(wrapper)).toContain('scale(')
+    // Rest state: clean capsule visible, glass lens dormant (opacity driven by --tx-glass-lift = 0).
+    expect(surface.classes()).not.toContain('is-glass-active')
+    expect(capsule.classes()).not.toContain('is-hidden')
+    expect(glass.exists()).toBe(true)
+    expect(glass.props('engine')).toBe('lens')
+    expect(glass.props('width')).toBe(36)
+    expect(glass.props('height')).toBe(28)
+    expect(glass.props('borderRadius')).toBe(14)
+    expect(glass.props('bezel')).toBe(6)
+    expect(glass.props('thickness')).toBe(15)
+    expect(glass.props('ior')).toBe(1.52)
+    expect(glass.props('refraction')).toBe(1.35)
+    expect(glass.props('zoom')).toBe(1.1)
+    expect(glass.props('dispersion')).toBe(0.025)
+    expect(glass.props('rimSaturation')).toBe(1.15)
+    expect(glass.props('saturation')).toBe(1.08)
+    expect(glass.props('rimLight')).toBe(0.45)
+    expect(glass.props('frost')).toBe(0)
+    expect(glass.props('backgroundOpacity')).toBe(0)
 
-    // Settled: the inline transform is gone and the stylesheet's own holds again.
-    vi.advanceTimersByTime(3000)
+    // Mid-drag: lens layout box stays strictly fixed (36x28) while droplet swells cleanly.
+    wrapper.find('input').element.dispatchEvent(pointerEvent('pointerdown', 80))
+    vi.advanceTimersByTime(120)
+    window.dispatchEvent(pointerEvent('pointermove', 160))
+    vi.advanceTimersByTime(120)
     await nextTick()
-    expect(surfaceStyle(wrapper)).not.toContain('scale(')
-    expect(surfaceStyle(wrapper)).not.toContain('transform')
+
+    expect(surface.classes()).toContain('is-glass-active')
+    expect(capsule.classes()).toContain('is-hidden')
+    expect(glass.props('width')).toBe(36)
+    expect(glass.props('height')).toBe(28)
+
+    window.dispatchEvent(pointerEvent('pointerup', 160))
+    vi.advanceTimersByTime(800)
+    await nextTick()
+    expect(surface.classes()).not.toContain('is-glass-active')
+    expect(capsule.classes()).not.toContain('is-hidden')
+
+    wrapper.unmount()
   })
 
-  it('holds the pill at the indicator\'s held scale while a still drag goes on', async () => {
-    const wrapper = mount(TxSlider, { props: { modelValue: 40, showTooltip: false } })
+  it('integrates useLiquidTouch for PC hover lift/lean and ~1.22x press/drag loupe swell', async () => {
+    const wrapper = mount(TxSlider, {
+      attachTo: document.body,
+      props: { modelValue: 40, showTooltip: false },
+    })
+    setMainMetrics(wrapper)
+    await nextTick()
+    mockTouchBodyMetrics(wrapper, 80)
 
-    await wrapper.find('input').trigger('pointerdown')
-    // Past the emerge pop and the spring's settling: what is left is the held scale.
-    vi.advanceTimersByTime(1500)
+    const inputEl = wrapper.find('input').element as HTMLElement
+    const bodyEl = wrapper.find('.tx-slider__body').element as HTMLElement
+    const surface = wrapper.find('.tx-slider__surface')
+    const capsule = wrapper.find('.tx-slider__capsule')
+    const glassEl = wrapper.find('.tx-slider__glass')
+
+    // Idle hover: visible capsule stays opacity 1 (never vanishes on white cards!), while
+    // useLiquidTouch gently lifts (--tx-glass-lift ~ 0.28) and leans toward pointer.
+    inputEl.dispatchEvent(pointerEvent('pointerenter', 96, 14, { buttons: 0 }))
+    vi.advanceTimersByTime(320)
     await nextTick()
 
-    const held = scaleOf(surfaceStyle(wrapper))
-    expect(held!.x).toBeCloseTo(JELLY.heldScale, 2)
-    expect(held!.y).toBeCloseTo(JELLY.heldScale, 2)
+    expect(surface.classes()).toContain('is-hovered')
+    expect(surface.classes()).not.toContain('is-glass-active')
+    expect(capsule.classes()).not.toContain('is-hidden')
+    expect(glassEl.classes()).not.toContain('is-active')
+    expect(Number(bodyEl.style.getPropertyValue('--tx-glass-lift'))).toBeCloseTo(0.28, 1)
+    expect(bodyEl.style.getPropertyValue('translate')).not.toBe('')
 
-    window.dispatchEvent(new Event('pointerup'))
-    vi.advanceTimersByTime(3000)
+    // Press / Drag: capsule hands off cleanly to the swollen (~1.22x) crystal glass droplet.
+    inputEl.dispatchEvent(pointerEvent('pointerdown', 80, 14, { buttons: 1 }))
+    vi.advanceTimersByTime(400)
     await nextTick()
+
+    expect(surface.classes()).toContain('is-glass-active')
+    expect(capsule.classes()).toContain('is-hidden')
+    expect(glassEl.classes()).toContain('is-active')
+    expect(Number(bodyEl.style.getPropertyValue('--tx-glass-lift'))).toBeCloseTo(1, 1)
+    const [pressScaleX, pressScaleY] = bodyEl.style.getPropertyValue('scale').split(' ').map(Number)
+    expect(pressScaleX).toBeGreaterThanOrEqual(1.18)
+    expect(pressScaleY).toBeGreaterThanOrEqual(1.18)
+
+    // Release while still hovering: returns cleanly to the visible capsule (never stuck transparent).
+    window.dispatchEvent(pointerEvent('pointerup', 80, 14, { buttons: 0 }))
+    vi.advanceTimersByTime(500)
+    await nextTick()
+
+    expect(surface.classes()).not.toContain('is-glass-active')
+    expect(capsule.classes()).not.toContain('is-hidden')
+    expect(glassEl.classes()).not.toContain('is-active')
+
+    // Leaving completely clears inline touch styles.
+    inputEl.dispatchEvent(pointerEvent('pointerleave', 0, 0, { buttons: 0 }))
+    vi.advanceTimersByTime(800)
+    await nextTick()
+
+    expect(surface.classes()).not.toContain('is-glass-active')
+    expect(bodyEl.style.getPropertyValue('--tx-glass-lift')).toBe('')
+    expect(bodyEl.style.getPropertyValue('scale')).toBe('')
+
+    wrapper.unmount()
   })
 
-  it('never deforms under reduced motion', async () => {
+  it('tracks direct drag 1:1 with zero lag while springing smoothly on click-to-jump and keyboard steps', async () => {
+    const wrapper = mount(TxSlider, {
+      attachTo: document.body,
+      props: { modelValue: 20, min: 0, max: 100, showTooltip: false },
+    })
+    setMainMetrics(wrapper)
+    await nextTick()
+    const input = wrapper.find('input')
+    const xOf = () => {
+      const m = (wrapper.find('.tx-slider__surface').attributes('style') ?? '').match(/translate3d\(([-\d.]+)px/)
+      return m ? Number(m[1]) : Number.NaN
+    }
+
+    // 1. Keyboard step (not dragging): springs smoothly rather than teleporting on frame 0.
+    // Prime metrics via a quick inactive/active toggle (simulating ResizeObserver reporting layout width=200).
+    await wrapper.setProps({ active: false })
+    await wrapper.setProps({ active: true })
+    await nextTick()
+    const startX = xOf()
+    expect(Number.isFinite(startX)).toBe(true)
+    await input.setValue('80')
+    await nextTick()
+    const immediateX = xOf()
+    expect(immediateX).toBeCloseTo(startX, 1)
+    expect(wrapper.find('.tx-slider__surface').classes()).toContain('is-glass-active')
+
+    vi.advanceTimersByTime(64)
+    await nextTick()
+    const midX = xOf()
+    expect(midX).toBeGreaterThan(startX + 10)
+
+    vi.advanceTimersByTime(600)
+    await nextTick()
+    const settledX = xOf()
+    expect(settledX).toBeGreaterThan(midX)
+    expect(wrapper.find('.tx-slider__surface').classes()).not.toContain('is-glass-active')
+
+    // 2. Direct thumb grab & drag: updates 1:1 on the same frame with zero spring lag.
+    input.element.dispatchEvent(pointerEvent('pointerdown', settledX))
+    await nextTick()
+    await input.setValue('50')
+    await nextTick()
+    const scrubbedX = xOf()
+    expect(scrubbedX).toBeCloseTo(100, 1)
+
+    window.dispatchEvent(pointerEvent('pointerup', scrubbedX))
+    vi.advanceTimersByTime(600)
+    await nextTick()
+
+    // 3. Click-to-jump far from current thumb (x=100 -> x=190): springs smoothly rather than snapping on frame 0.
+    input.element.dispatchEvent(pointerEvent('pointerdown', 190))
+    await nextTick()
+    await input.setValue('95')
+    await nextTick()
+    expect(xOf()).toBeCloseTo(100, 1)
+    vi.advanceTimersByTime(64)
+    await nextTick()
+    expect(xOf()).toBeGreaterThan(120)
+    window.dispatchEvent(pointerEvent('pointerup', 190))
+    vi.advanceTimersByTime(600)
+    await nextTick()
+    expect(xOf()).toBeGreaterThan(175)
+    wrapper.unmount()
+  })
+
+  it('gives blur and solid variants smooth useLiquidTouch press swell without mounting TxGlassSurface', async () => {
+    for (const [variant, minScale] of [['blur', 1.13], ['solid', 1.1]] as const) {
+      const wrapper = mount(TxSlider, {
+        attachTo: document.body,
+        props: { modelValue: 40, showTooltip: false, thumbVariant: variant },
+      })
+      setMainMetrics(wrapper)
+      await nextTick()
+      mockTouchBodyMetrics(wrapper, 80)
+
+      expect(wrapper.findComponent(TxGlassSurface).exists()).toBe(false)
+      wrapper.find('input').element.dispatchEvent(pointerEvent('pointerdown', 80, 14, { buttons: 1 }))
+      vi.advanceTimersByTime(400)
+      await nextTick()
+
+      const bodyEl = wrapper.find('.tx-slider__body').element as HTMLElement
+      const [sx, sy] = bodyEl.style.getPropertyValue('scale').split(' ').map(Number)
+      expect(sx).toBeGreaterThanOrEqual(minScale)
+      expect(sy).toBeGreaterThanOrEqual(minScale)
+
+      window.dispatchEvent(pointerEvent('pointerup', 80, 14, { buttons: 0 }))
+      vi.advanceTimersByTime(700)
+      wrapper.unmount()
+    }
+  })
+
+  it('detects live DOM .dark / data-theme changes via MutationObserver and updates lens rimLight', async () => {
+    const wrapper = mount(TxSlider, {
+      attachTo: document.body,
+      props: { modelValue: 40, showTooltip: false },
+    })
+    await nextTick()
+
+    const glass = wrapper.findComponent(TxGlassSurface)
+    expect(wrapper.classes()).not.toContain('is-dark')
+    const lightRim = glass.props('rimLight') as number
+
+    document.documentElement.classList.add('dark')
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(wrapper.classes()).toContain('is-dark')
+    expect(glass.props('rimLight') as number).toBeGreaterThan(lightRim)
+
+    document.documentElement.setAttribute('data-theme', 'light')
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+    expect(wrapper.classes()).not.toContain('is-dark')
+
+    document.documentElement.setAttribute('data-theme', 'dark')
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+    expect(wrapper.classes()).toContain('is-dark')
+
+    wrapper.unmount()
+  })
+
+  it('never deforms or activates lens under prefers-reduced-motion: reduce', async () => {
     const matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: query === '(prefers-reduced-motion: reduce)',
       media: query,
@@ -554,22 +758,26 @@ describe('txSlider thumb jelly', () => {
 
     try {
       const wrapper = mount(TxSlider, { props: { modelValue: 40, showTooltip: false } })
+      setMainMetrics(wrapper)
       await wrapper.find('input').trigger('pointerdown')
       vi.advanceTimersByTime(200)
       await nextTick()
 
       expect(wrapper.classes()).toContain('is-dragging')
-      expect(surfaceStyle(wrapper)).not.toContain('scale(')
+      expect(wrapper.find('.tx-slider__surface').classes()).not.toContain('is-glass-active')
+      expect((wrapper.find('.tx-slider__body').element as HTMLElement).style.getPropertyValue('scale')).toBe('')
+      expect(wrapper.find('.tx-slider__surface').attributes('style') ?? '').not.toContain('scale(')
 
       window.dispatchEvent(new Event('pointerup'))
       await nextTick()
+      wrapper.unmount()
     }
     finally {
       vi.unstubAllGlobals()
     }
   })
 
-  it('stops its frame loop on unmount', async () => {
+  it('stops frame loops cleanly on unmount', async () => {
     const wrapper = mount(TxSlider, { props: { modelValue: 40, showTooltip: false } })
     await wrapper.find('input').trigger('pointerdown')
     vi.advanceTimersByTime(32)
@@ -579,34 +787,11 @@ describe('txSlider thumb jelly', () => {
     expect(cancelSpy).toHaveBeenCalled()
     cancelSpy.mockRestore()
   })
-
-  it('mounts the Radio glass body only while the thumb is held or settling', async () => {
-    const wrapper = mount(TxSlider, { props: { modelValue: 40, showTooltip: false, thumbVariant: 'glass' } })
-    expect(wrapper.find('.tx-slider__glass').exists()).toBe(false)
-
-    await wrapper.find('input').trigger('pointerdown')
-    await nextTick()
-    const glass = wrapper.find('.tx-slider__glass')
-    expect(glass.exists()).toBe(true)
-    expect(glass.classes()).toContain('is-active')
-    // Inside the capsule, so it rides the jelly transform.
-    expect(wrapper.find('.tx-slider__surface .tx-slider__glass').exists()).toBe(true)
-
-    window.dispatchEvent(new Event('pointerup'))
-    await nextTick()
-    // Fading out, still mounted while the release settles.
-    expect(wrapper.find('.tx-slider__glass').exists()).toBe(true)
-    expect(wrapper.find('.tx-slider__glass').classes()).not.toContain('is-active')
-
-    vi.advanceTimersByTime(3000)
-    await nextTick()
-    expect(wrapper.find('.tx-slider__glass').exists()).toBe(false)
-  })
 })
 
-describe('txSlider overdrag', () => {
-  const leftOf = (wrapper: ReturnType<typeof mount>) => {
-    const match = (wrapper.find('.tx-slider__surface').attributes('style') ?? '').match(/left:\s*(-?[\d.]+)px/)
+describe('txSlider tanh overdrag', () => {
+  const xOf = (wrapper: ReturnType<typeof mount>) => {
+    const match = (wrapper.find('.tx-slider__surface').attributes('style') ?? '').match(/translate3d\(([-\d.]+)px/)
     return match ? Number(match[1]) : Number.NaN
   }
   const pointerMove = (clientX: number) => window.dispatchEvent(new MouseEvent('pointermove', { clientX }))
@@ -626,22 +811,20 @@ describe('txSlider overdrag', () => {
     setMainMetrics(wrapper)
     await wrapper.find('input').trigger('pointerdown')
     await nextTick()
-    const rest = leftOf(wrapper)
+    const rest = xOf(wrapper)
     vi.advanceTimersByTime(16)
     pointerMove(260)
     await nextTick()
-    const near = leftOf(wrapper) - rest
+    const near = xOf(wrapper) - rest
     vi.advanceTimersByTime(16)
     pointerMove(400)
     await nextTick()
-    const far = leftOf(wrapper) - rest
+    const far = xOf(wrapper) - rest
     return { wrapper, rest, near, far }
   }
 
-  it('gives past the end with growing resistance, keeps the value clamped, and springs home on release', async () => {
+  it('gives past the end with smooth tanh resistance, keeps the value clamped, and springs home on release', async () => {
     const { wrapper, rest, near, far } = await pullPastTheEnd(true)
-    // 69px past the end shows as about 12px, 209px as under 16px: it gives less the further it goes,
-    // and never as much as one thumb (18px in jsdom).
     expect(near).toBeGreaterThan(8)
     expect(far).toBeGreaterThan(near)
     expect(far - near).toBeLessThan(near)
@@ -652,11 +835,10 @@ describe('txSlider overdrag', () => {
     await nextTick()
     vi.advanceTimersByTime(16)
     await nextTick()
-    // Not snapped: released while still pulling outward, it carries on a moment before it turns.
-    expect(leftOf(wrapper) - rest).toBeGreaterThan(0)
+    expect(xOf(wrapper) - rest).toBeGreaterThan(0)
     vi.advanceTimersByTime(1000)
     await nextTick()
-    expect(leftOf(wrapper)).toBe(rest)
+    expect(xOf(wrapper)).toBe(rest)
     wrapper.unmount()
   })
 
@@ -666,12 +848,12 @@ describe('txSlider overdrag', () => {
     await nextTick()
     vi.advanceTimersByTime(16)
     await nextTick()
-    expect(leftOf(wrapper) - rest).toBeGreaterThan(0)
+    expect(xOf(wrapper) - rest).toBeGreaterThan(0)
     await wrapper.setProps({ overdrag: false })
-    expect(leftOf(wrapper)).toBe(rest)
+    expect(xOf(wrapper)).toBe(rest)
     vi.advanceTimersByTime(100)
     await nextTick()
-    expect(leftOf(wrapper)).toBe(rest)
+    expect(xOf(wrapper)).toBe(rest)
     wrapper.unmount()
   })
 

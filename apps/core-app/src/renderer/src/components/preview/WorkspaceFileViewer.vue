@@ -70,6 +70,14 @@ import WorkspaceCanvasLaunchFlight, {
   type CanvasLaunchFlightPayload
 } from './WorkspaceCanvasLaunchFlight.vue'
 import WorkspaceCanvasRippleOverlay from './WorkspaceCanvasRippleOverlay.vue'
+import WorkspaceMediaPreview from './WorkspaceMediaPreview.vue'
+import WorkspaceOfficePreview from './WorkspaceOfficePreview.vue'
+import {
+  decodeBase64ToBytes,
+  isOfficeExtension,
+  resolveMediaKind,
+  resolveMediaMimeType
+} from './office-document-parser'
 import {
   applyCanvasRevisionToSource,
   computeCanvasLineDiff,
@@ -227,6 +235,7 @@ const viewMode = ref<'preview' | 'source'>('preview')
 const wrapLines = ref(true)
 const imageZoom = ref(1)
 const pdfBlobUrl = ref('')
+const mediaBlobUrl = ref('')
 const moreMenuOpen = ref(false)
 const outlineOpen = ref(false)
 const viewportMenuOpen = ref(false)
@@ -260,6 +269,41 @@ function revokePdfUrl(): void {
   }
 }
 
+function revokeMediaUrl(): void {
+  if (mediaBlobUrl.value) {
+    if (typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(mediaBlobUrl.value)
+    }
+    mediaBlobUrl.value = ''
+  }
+}
+
+function refreshBinaryPreviewUrls(result: WorkspaceReadFileResult): void {
+  revokePdfUrl()
+  revokeMediaUrl()
+  if (typeof URL.createObjectURL !== 'function') return
+
+  if (result.kind === 'pdf' && result.base64) {
+    const bytes = decodeBase64ToBytes(result.base64)
+    pdfBlobUrl.value = URL.createObjectURL(
+      new Blob([new Uint8Array(bytes)], { type: 'application/pdf' })
+    )
+    return
+  }
+
+  if (result.kind === 'binary' && result.base64) {
+    const detectedExt = (result.ext || fileExt.value).toLowerCase()
+    const detectedMediaKind = resolveMediaKind(detectedExt, result.mimeType)
+    if (detectedMediaKind) {
+      const bytes = decodeBase64ToBytes(result.base64)
+      const mimeType = resolveMediaMimeType(detectedExt, result.mimeType)
+      mediaBlobUrl.value = URL.createObjectURL(
+        new Blob([new Uint8Array(bytes)], { type: mimeType })
+      )
+    }
+  }
+}
+
 const resolvedPath = computed(() => data.value?.path || props.filePath)
 const fileName = computed(
   () => data.value?.name || basenameOfPath(props.displayPath || props.filePath)
@@ -279,6 +323,16 @@ const isMarkdown = computed(
   () => data.value?.kind === 'text' && ['md', 'markdown', 'mdc', 'mdx'].includes(fileExt.value)
 )
 const isJson = computed(() => data.value?.kind === 'text' && fileExt.value === 'json')
+const isOfficeDocument = computed(
+  () => data.value?.kind === 'binary' && isOfficeExtension(fileExt.value)
+)
+const mediaKind = computed(() =>
+  data.value?.kind === 'binary' ? resolveMediaKind(fileExt.value, data.value.mimeType) : null
+)
+const isMediaFile = computed(() => mediaKind.value !== null)
+const resolvedMediaMimeType = computed(() =>
+  resolveMediaMimeType(fileExt.value, data.value?.mimeType)
+)
 const supportsPreviewToggle = computed(
   () => isHtml.value || isSvg.value || isMarkdown.value || isJson.value
 )
@@ -363,9 +417,17 @@ function formatViewportPresetLabel(preset: DevicePreset): string {
   return preset.id === RESPONSIVE_PRESET_ID ? t('home.sidePanel.deviceResponsive') : preset.name
 }
 
-const fileIcon = computed(() =>
-  resolveFileIconClass(fileName.value, data.value?.kind === 'directory')
-)
+const fileIcon = computed(() => {
+  if (data.value?.kind === 'directory') {
+    return resolveFileIconClass(fileName.value, true)
+  }
+  if (fileExt.value === 'docx' || fileExt.value === 'doc') return 'i-ri-file-word-2-line'
+  if (fileExt.value === 'xlsx' || fileExt.value === 'xls') return 'i-ri-file-excel-2-line'
+  if (fileExt.value === 'pptx' || fileExt.value === 'ppt') return 'i-ri-file-ppt-2-line'
+  if (mediaKind.value === 'audio') return 'i-ri-music-2-line'
+  if (mediaKind.value === 'video') return 'i-ri-film-line'
+  return resolveFileIconClass(fileName.value, false)
+})
 
 const breadcrumbs = computed(() =>
   buildPathBreadcrumbs(resolvedPath.value, props.workspaceRoot || undefined)
@@ -1925,6 +1987,7 @@ async function syncFromDisk(options: {
     if (fresh.kind !== 'text') {
       if (fresh.mtimeMs !== current.mtimeMs) {
         data.value = fresh
+        refreshBinaryPreviewUrls(fresh)
       }
       return false
     }
@@ -2963,6 +3026,7 @@ async function loadFile(options?: { discardDraft?: boolean }): Promise<void> {
   }
 
   revokePdfUrl()
+  revokeMediaUrl()
   error.value = ''
   imageZoom.value = 1
 
@@ -3020,14 +3084,7 @@ async function loadFile(options?: { discardDraft?: boolean }): Promise<void> {
     // Default to preview for HTML/SVG/Markdown/JSON unless an explicit source line was clicked.
     viewMode.value = props.line && props.line > 0 ? 'source' : 'preview'
 
-    if (result.kind === 'pdf' && result.base64) {
-      const binary = atob(result.base64)
-      const bytes = new Uint8Array(binary.length)
-      for (let i = 0; i < binary.length; i += 1) {
-        bytes[i] = binary.charCodeAt(i)
-      }
-      pdfBlobUrl.value = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }))
-    }
+    refreshBinaryPreviewUrls(result)
 
     if (result.kind === 'text' && props.line) {
       void scrollToTargetLine()
@@ -3145,6 +3202,7 @@ onBeforeUnmount(() => {
   disposeReviewListener?.()
   disposeReviewListener = null
   revokePdfUrl()
+  revokeMediaUrl()
   revokePreviewScriptBlobs()
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
   document.removeEventListener('keydown', onDocumentKeyDown)
@@ -3706,6 +3764,32 @@ function adjustZoom(delta: number): void {
               >
                 <iframe class="WorkspaceFileViewer-Frame" :src="pdfBlobUrl" :title="fileName" />
               </div>
+
+              <!-- Native Office document viewer (DOCX / XLSX / PPTX + legacy fallback) -->
+              <WorkspaceOfficePreview
+                v-else-if="isOfficeDocument"
+                :file-name="fileName"
+                :file-ext="fileExt"
+                :file-size="data.size"
+                :base64="data.base64"
+                :truncated="data.truncated"
+                @open-external="openWithSystem"
+                @reveal-in-folder="revealInFolder"
+              />
+
+              <!-- Native Audio / Video media player -->
+              <WorkspaceMediaPreview
+                v-else-if="isMediaFile && mediaKind"
+                :file-name="fileName"
+                :file-ext="fileExt"
+                :mime-type="resolvedMediaMimeType"
+                :media-kind="mediaKind"
+                :file-size="data.size"
+                :src-url="mediaBlobUrl"
+                :truncated="data.truncated"
+                @open-external="openWithSystem"
+                @reveal-in-folder="revealInFolder"
+              />
 
               <!-- Binary fallback -->
               <div v-else-if="data.kind === 'binary'" class="WorkspaceFileViewer-State">

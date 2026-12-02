@@ -27,12 +27,14 @@ vi.mock('vue-i18n', () => ({
   })
 }))
 
+const toastMocks = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn()
+}))
+
 vi.mock('vue-sonner', () => ({
-  toast: {
-    success: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn()
-  }
+  toast: toastMocks
 }))
 
 vi.mock('@talex-touch/utils/env', async (importOriginal) => {
@@ -67,6 +69,14 @@ vi.mock('@talex-touch/tuffex/popover', () => ({
   }
 }))
 
+import type { BrowserPageCapturePayload } from './browser-page-capture'
+import {
+  BROWSER_CAPTURE_MAX_BYTES,
+  buildBrowserPageCapturePayload,
+  isCapturableBrowserUrl,
+  stripUnsafeHtmlFallback,
+  stripUnsafeHtmlToText
+} from './browser-page-capture'
 import HomeSideBrowserPane from './HomeSideBrowserPane.vue'
 
 function makeRect(left: number, top: number, width: number, height: number): DOMRect {
@@ -247,5 +257,203 @@ describe('HomeSideBrowserPane viewport presets', () => {
     expect(wrapper.find('[data-testid="side-browser-viewport-option-iphone-17"]').exists()).toBe(
       false
     )
+  })
+})
+
+describe('HomeSideBrowserPane page capture to chat', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    const state: BrowserSideState = {
+      revision: 1,
+      url: 'https://docs.example.com/guide',
+      title: 'Tuff Guide',
+      favicon: 'https://docs.example.com/favicon.ico',
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: null
+    }
+    browserMocks.sideNavigate.mockResolvedValue(state)
+  })
+
+  it('strips scripts/styles and caps captured context safely within the 8 KB UTF-8 budget', () => {
+    expect(isCapturableBrowserUrl('https://example.com')).toBe(true)
+    expect(isCapturableBrowserUrl('about:blank')).toBe(false)
+    expect(isCapturableBrowserUrl('javascript:alert(1)')).toBe(false)
+    expect(isCapturableBrowserUrl('')).toBe(false)
+
+    const sanitized = stripUnsafeHtmlToText(
+      '<h1>Title</h1><style>.x{color:red}</style><script>alert("xss")</script><p>Hello &amp; welcome</p>'
+    )
+    expect(sanitized).toBe('Title\nHello & welcome')
+
+    // Regression: single-pass entity decoding (no double-unescaping of &amp;lt;script&amp;gt;)
+    expect(stripUnsafeHtmlToText('<p>&amp;lt;script&amp;gt;safe&amp;lt;/script&amp;gt;</p>')).toBe(
+      '&lt;script&gt;safe&lt;/script&gt;'
+    )
+    expect(
+      stripUnsafeHtmlFallback('<p>&amp;lt;script&amp;gt;safe&amp;lt;/script&amp;gt;</p>')
+    ).toBe('&lt;script&gt;safe&lt;/script&gt;')
+
+    // Regression: closing tags with trailing whitespace, unclosed scripts, and nested tag tricks
+    expect(stripUnsafeHtmlToText('<p>Before</p><script>evil()</script ><p>After</p>')).toBe(
+      'Before\nAfter'
+    )
+    expect(stripUnsafeHtmlFallback('<p>Before</p><script>evil()</script ><p>After</p>')).toBe(
+      'Before\nAfter'
+    )
+    expect(stripUnsafeHtmlToText('<p>Keep</p><script>unclosed()')).toBe('Keep')
+    expect(stripUnsafeHtmlFallback('<p>Keep</p><script>unclosed()')).toBe('Keep')
+    expect(stripUnsafeHtmlToText('<scr<script></script>ipt>evil()</script>Visible')).not.toContain(
+      '<script>'
+    )
+    expect(stripUnsafeHtmlFallback('<scr<script></script>ipt>evil()</script>Visible')).toBe(
+      'Visible'
+    )
+
+    const largeExcerpt = '中文内容🚀 '.repeat(2000)
+    const payload = buildBrowserPageCapturePayload({
+      url: 'https://docs.example.com/guide',
+      title: 'Tuff Guide',
+      selectedText: 'Key takeaway',
+      visibleText: largeExcerpt
+    })
+
+    expect(payload.truncated).toBe(true)
+    expect(payload.byteLength).toBeLessThanOrEqual(BROWSER_CAPTURE_MAX_BYTES)
+    expect(new TextEncoder().encode(payload.formattedContext).length).toBeLessThanOrEqual(
+      BROWSER_CAPTURE_MAX_BYTES
+    )
+    expect(payload.selectedText).toBe('Key takeaway')
+    expect(payload.excerpt).toBeTruthy()
+    expect(payload.metadataOnly).toBe(false)
+
+    // Regression: plain-text selectedText / visibleText must preserve angle-bracket generics like List<T>
+    const genericPayload = buildBrowserPageCapturePayload({
+      url: 'https://docs.example.com/ts',
+      title: 'TypeScript Generics',
+      selectedText: 'Use List<T> and Map<K, V>',
+      visibleText: 'Array<string> vs Record<string, unknown>'
+    })
+    expect(genericPayload.selectedText).toBe('Use List<T> and Map<K, V>')
+    expect(genericPayload.excerpt).toBe('Array<string> vs Record<string, unknown>')
+  })
+
+  it('emits structured capture-page payload on click and sanitizes extracted html', async () => {
+    const wrapper = mount(HomeSideBrowserPane, {
+      props: {
+        url: 'https://docs.example.com/guide',
+        active: true,
+        captureContent: async () => ({
+          selectedText: 'Highlighted snippet',
+          html: '<script>bad()</script><style>body{}</style><p>Visible paragraph</p>'
+        })
+      }
+    })
+    await flushPromises()
+
+    const btn = wrapper.get('[data-testid="side-browser-capture-btn"]')
+    expect(btn.attributes('disabled')).toBeUndefined()
+
+    await btn.trigger('click')
+    await flushPromises()
+
+    const emitted = wrapper.emitted('capture-page')
+    expect(emitted).toHaveLength(1)
+    const payload = emitted![0]![0] as BrowserPageCapturePayload
+    expect(payload.url).toBe('https://docs.example.com/guide')
+    expect(payload.title).toBe('Tuff Guide')
+    expect(payload.selectedText).toBe('Highlighted snippet')
+    expect(payload.excerpt).toBe('Visible paragraph')
+    expect(payload.formattedContext).not.toContain('bad()')
+    expect(payload.metadataOnly).toBe(false)
+    expect(toastMocks.success).toHaveBeenCalledTimes(1)
+  })
+
+  it('handles empty page, cross-origin errors, and loading state gracefully without blocking', async () => {
+    // 1. Empty URL disables capture button
+    const emptyWrapper = mount(HomeSideBrowserPane, {
+      props: { url: '', active: true }
+    })
+    await flushPromises()
+    expect(
+      emptyWrapper.get('[data-testid="side-browser-capture-btn"]').attributes('disabled')
+    ).toBeDefined()
+    emptyWrapper.unmount()
+
+    // 2. Cross-origin SecurityError falls back cleanly to metadata-only capture
+    const crossOriginWrapper = mount(HomeSideBrowserPane, {
+      props: {
+        url: 'https://docs.example.com/guide',
+        active: true,
+        captureContent: async () => {
+          throw new DOMException('Blocked a frame with origin', 'SecurityError')
+        }
+      }
+    })
+    await flushPromises()
+    await crossOriginWrapper.get('[data-testid="side-browser-capture-btn"]').trigger('click')
+    await flushPromises()
+
+    const crossPayload = crossOriginWrapper.emitted(
+      'capture-page'
+    )![0]![0] as BrowserPageCapturePayload
+    expect(crossPayload.url).toBe('https://docs.example.com/guide')
+    expect(crossPayload.title).toBe('Tuff Guide')
+    expect(crossPayload.metadataOnly).toBe(true)
+    expect(toastMocks.info).toHaveBeenCalledTimes(1)
+    crossOriginWrapper.unmount()
+
+    // 3. Loading page captures partial metadata cleanly with info feedback
+    toastMocks.info.mockClear()
+    browserMocks.sideNavigate.mockResolvedValue({
+      revision: 2,
+      url: 'https://docs.example.com/slow',
+      title: 'Slow Page',
+      favicon: null,
+      loading: true,
+      canGoBack: false,
+      canGoForward: false,
+      error: null
+    })
+    const loadingWrapper = mount(HomeSideBrowserPane, {
+      props: { url: 'https://docs.example.com/slow', active: true }
+    })
+    await flushPromises()
+    await loadingWrapper.get('[data-testid="side-browser-capture-btn"]').trigger('click')
+    await flushPromises()
+
+    const loadingPayload = loadingWrapper.emitted(
+      'capture-page'
+    )![0]![0] as BrowserPageCapturePayload
+    expect(loadingPayload.loading).toBe(true)
+    expect(loadingPayload.url).toBe('https://docs.example.com/slow')
+    expect(toastMocks.info).toHaveBeenCalledTimes(1)
+    loadingWrapper.unmount()
+
+    // 4. Non-cross-origin metadata-only capture reports info fallback instead of full-body success
+    toastMocks.info.mockClear()
+    toastMocks.success.mockClear()
+    browserMocks.sideNavigate.mockResolvedValue({
+      revision: 3,
+      url: 'https://docs.example.com/meta-only',
+      title: 'Meta Only',
+      favicon: null,
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: null
+    })
+    const metaOnlyWrapper = mount(HomeSideBrowserPane, {
+      props: { url: 'https://docs.example.com/meta-only', active: true }
+    })
+    await flushPromises()
+    await metaOnlyWrapper.get('[data-testid="side-browser-capture-btn"]').trigger('click')
+    await flushPromises()
+    const metaPayload = metaOnlyWrapper.emitted('capture-page')![0]![0] as BrowserPageCapturePayload
+    expect(metaPayload.metadataOnly).toBe(true)
+    expect(toastMocks.info).toHaveBeenCalledTimes(1)
+    expect(toastMocks.success).not.toHaveBeenCalled()
+    metaOnlyWrapper.unmount()
   })
 })

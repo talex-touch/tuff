@@ -408,4 +408,69 @@ describe('useLiquidTouch', () => {
     expect(element.style.getPropertyValue('scale')).toBe('')
     expect(queue.size).toBe(0)
   })
+
+  it('supports a separate trigger element and externalLift floor', async () => {
+    const externalLift = ref(0)
+    const triggerEl = ref<HTMLElement | null>(null)
+    const surfaceEl = ref<HTMLElement | null>(null)
+    let state!: ReturnType<typeof useLiquidTouch>
+
+    const Host = defineComponent({
+      setup() {
+        state = useLiquidTouch(surfaceEl, {
+          trigger: triggerEl,
+          externalLift,
+          hoverLift: 0.3,
+          pressGrow: 0.1,
+        })
+        return () => h('div', [
+          h('div', { ref: surfaceEl, class: 'surface' }),
+          h('div', { ref: triggerEl, class: 'trigger' }),
+        ])
+      },
+    })
+
+    const wrapper = mount(Host, { attachTo: document.body })
+    await nextTick()
+    const surface = surfaceEl.value!
+    const trigger = triggerEl.value!
+    vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({
+      left: 50,
+      top: 100,
+      right: 250,
+      bottom: 200,
+      width: 200,
+      height: 100,
+      x: 50,
+      y: 100,
+      toJSON: () => ({}),
+    } as DOMRect)
+    vi.spyOn(surface, 'offsetWidth', 'get').mockReturnValue(200)
+    vi.spyOn(surface, 'offsetHeight', 'get').mockReturnValue(100)
+
+    // Hovering the trigger lifts and leans the surface.
+    trigger.dispatchEvent(pointer('pointerenter', 250, 150))
+    runFrames(120)
+    expect(state.hovered.value).toBe(true)
+    expect(lifted(surface)).toBeCloseTo(0.3, 3)
+    expect(translation(surface)[0]).toBeCloseTo(10, 1)
+
+    trigger.dispatchEvent(pointer('pointerleave', 250, 150))
+    runFrames(120)
+    expect(surface.style.getPropertyValue('--tx-glass-lift')).toBe('')
+
+    // External lift wakes the loop without pointer interaction and clears cleanly at 0.
+    externalLift.value = 0.85
+    await nextTick()
+    runFrames(120)
+    expect(lifted(surface)).toBeCloseTo(0.85, 3)
+    expect(scales(surface)[0]).toBeCloseTo(1.085, 3)
+
+    externalLift.value = 0
+    await nextTick()
+    runFrames(180)
+    expect(surface.style.getPropertyValue('--tx-glass-lift')).toBe('')
+    expect(surface.style.getPropertyValue('scale')).toBe('')
+    wrapper.unmount()
+  })
 })

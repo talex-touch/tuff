@@ -7,7 +7,6 @@ import DocsOutline from '~/components/docs/DocsOutline.vue'
 import DocsFrameworkSwitcher from '~/components/docs/DocsFrameworkSwitcher.vue'
 import DocsAsideCardsShell from '~/components/docs/DocsAsideCardsShell.vue'
 import DocsCopyPromptButton from '~/components/docs/DocsCopyPromptButton.vue'
-import TuffexDocsHeroBackground from '~/components/docs/TuffexDocsHeroBackground.vue'
 import { TUFFEX_CURRENT_DOC_KEY, useTuffexCurrentDoc } from '~/composables/useTuffexCurrentDoc'
 import { resolveLocaleFromPath, resolveTuffexComponentSlug } from '~/utils/docs-route'
 
@@ -102,13 +101,6 @@ await currentDoc.ready
 <template>
   <div class="docs-layout-root">
     <div class="docs-layout-stage">
-      <!-- R3: Pure radial-gradient hero background wash (ZERO filter: blur(72px)!) -->
-      <div class="docs-layout-background" aria-hidden="true">
-        <div class="docs-tuffex-hero-bg-frame">
-          <TuffexDocsHeroBackground />
-        </div>
-      </div>
-
       <!-- R3: Pure CSS multi-stop linear-gradient edge scrims (ZERO fixed backdrop-filter layers!) -->
       <div class="docs-edge-scrim docs-edge-scrim--top" aria-hidden="true" />
       <div class="docs-edge-scrim docs-edge-scrim--bottom" aria-hidden="true" />
@@ -140,12 +132,6 @@ await currentDoc.ready
                   <span class="i-carbon-list text-base" aria-hidden="true" />
                   <span>{{ t('docs.outlineLabel', isZh ? '本页导航' : 'On this page') }}</span>
                 </button>
-                <DocsFrameworkSwitcher
-                  class="docs-mobile-fw"
-                  size="sm"
-                  :component-slug="activeComponentSlug"
-                  :show-status-dots="Boolean(activeComponentSlug)"
-                />
               </div>
               <slot />
             </div>
@@ -233,24 +219,6 @@ await currentDoc.ready
   position: relative;
   flex: 1;
   isolation: isolate;
-}
-
-.docs-layout-background {
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.docs-tuffex-hero-bg-frame {
-  position: absolute;
-  inset-inline: 0;
-  top: 0;
-  height: 100vh;
-  min-height: 520px;
-  overflow: hidden;
-  opacity: 0.55;
 }
 
 /* R3: Pure CSS multi-stop linear-gradient edge scrims — ZERO backdrop-filter! */
@@ -370,10 +338,6 @@ await currentDoc.ready
   .docs-mobile-action--outline {
     display: none;
   }
-}
-
-.docs-mobile-fw {
-  margin-left: auto;
 }
 
 .docs-mobile-action {

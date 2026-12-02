@@ -1,0 +1,89 @@
+@use 'bui-mixins' as *;
+
+@include bui-keyframes-pixel-on;
+@include bui-keyframes-shimmer-text;
+
+.tx-bui-working-indicator {
+  @include bui-scope;
+
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  width: fit-content;
+
+  .tx-bui-working-indicator__grid {
+    display: grid;
+    grid-template-columns: repeat(3, 4px);
+    gap: 1.5px;
+  }
+
+  .tx-bui-working-indicator__cell {
+    width: 4px;
+    height: 4px;
+    border-radius: 1px;
+    background: var(--tx-bui-ink, var(--tx-text-color-primary, #1f2124));
+    opacity: 0.22;
+  }
+
+  &.is-dots .tx-bui-working-indicator__cell {
+    border-radius: 999px;
+  }
+
+  &.is-drive .tx-bui-working-indicator__cell,
+  &.is-dots .tx-bui-working-indicator__cell {
+    animation: tx-bui-pixel-on 650ms ease-in-out infinite;
+
+    &:nth-child(1) { animation-delay: 90ms; }
+    &:nth-child(2) { animation-delay: 180ms; }
+    &:nth-child(3) { animation-delay: 270ms; }
+    &:nth-child(4) { animation-delay: 0ms; }
+    &:nth-child(5) { animation-delay: 90ms; }
+    &:nth-child(6) { animation-delay: 180ms; }
+    &:nth-child(7) { animation-delay: 90ms; }
+    &:nth-child(8) { animation-delay: 180ms; }
+    &:nth-child(9) { animation-delay: 270ms; }
+  }
+
+  &.is-orbit .tx-bui-working-indicator__cell {
+    animation: tx-bui-pixel-on 950ms ease-in-out infinite;
+
+    &:nth-child(1) { animation-delay: 0ms; }
+    &:nth-child(2) { animation-delay: 110ms; }
+    &:nth-child(3) { animation-delay: 220ms; }
+    &:nth-child(4) { animation-delay: 770ms; }
+
+    &:nth-child(5) {
+      opacity: 0.07;
+      animation: none;
+    }
+
+    &:nth-child(6) { animation-delay: 330ms; }
+    &:nth-child(7) { animation-delay: 660ms; }
+    &:nth-child(8) { animation-delay: 550ms; }
+    &:nth-child(9) { animation-delay: 440ms; }
+  }
+
+  .tx-bui-working-indicator__label {
+    @include bui-shimmer-text;
+
+    font-size: 13px;
+    font-weight: var(--tx-font-weight-medium, 500);
+    white-space: nowrap;
+  }
+
+  .tx-bui-working-indicator__elapsed {
+    @include bui-tabular-nums;
+
+    color: var(--tx-bui-ink-2, var(--tx-text-color-regular, #62656b));
+    font-family: var(--tx-bui-font-mono, "JetBrains Mono", ui-monospace, "SF Mono", monospace);
+    font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-bui-working-indicator.is-drive .tx-bui-working-indicator__cell,
+  .tx-bui-working-indicator.is-dots .tx-bui-working-indicator__cell,
+  .tx-bui-working-indicator.is-orbit .tx-bui-working-indicator__cell {
+    animation: none;
+  }
+}
