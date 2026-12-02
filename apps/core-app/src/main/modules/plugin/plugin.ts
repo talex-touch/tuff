@@ -14,6 +14,7 @@ import type {
   ITouchPlugin,
   PluginIssue,
   PluginMeta,
+  PluginPreferenceField,
   PluginStorageSyncManifest
 } from '@talex-touch/utils/plugin'
 import type { IPluginChannelBridge } from '@talex-touch/utils/plugin/sdk'
@@ -142,6 +143,7 @@ import { TuffIconImpl } from '../../core/tuff-icon'
 import { deviceIdleService } from '../../service/device-idle-service'
 import { getLocale, t as translate } from '../../utils/i18n-helper'
 import { createLogger } from '../../utils/logger'
+import { serializePluginManifestMetaForIpc } from './plugin-preferences'
 import { getStyles } from '../../utils/plugin-injection'
 import { getCoreBoxWindow } from '../box-tool/core-box'
 import { CoreBoxManager } from '../box-tool/core-box/manager'
@@ -436,6 +438,8 @@ export class TouchPlugin implements ITouchPlugin {
 
   /** DivisionBox configuration from manifest */
   divisionBoxConfig?: import('@talex-touch/utils').ManifestDivisionBoxConfig
+  preferences?: PluginPreferenceField[]
+  helpFile?: string
 
   /** Performance metrics */
   _performanceMetrics = {
@@ -503,16 +507,7 @@ export class TouchPlugin implements ITouchPlugin {
       sdkapi: this.sdkapi,
       loadState: this.loadState,
       loadError: this.loadError,
-      declaredPermissions: this.declaredPermissions
-        ? {
-            required: [...this.declaredPermissions.required],
-            optional: [...this.declaredPermissions.optional],
-            reasons: { ...this.declaredPermissions.reasons },
-            localizedReasons: this.declaredPermissions.localizedReasons
-              ? { ...this.declaredPermissions.localizedReasons }
-              : undefined
-          }
-        : undefined,
+      ...serializePluginManifestMetaForIpc(this),
       features: this.features
         .filter((feature) => !feature.experimental || this.dev?.enable)
         .map((feature) => {

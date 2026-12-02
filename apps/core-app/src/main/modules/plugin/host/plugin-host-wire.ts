@@ -56,7 +56,17 @@ export const PLUGIN_HOST_CAPABILITIES = [
   'recommend.provider.register',
   'recommend.provider.unregister',
   'language.get',
-  'language.subscribe'
+  'language.subscribe',
+  'feature.ui.set-layout',
+  'feature.ui.show-form',
+  'feature.ui.set-empty-state',
+  'feature.ui.set-menubar',
+  'plugin.preferences.get',
+  'plugin.preferences.get-all',
+  'plugin.preferences.has-secret',
+  'plugin.preferences.open',
+  'plugin.preferences.require',
+  'plugin.notification.notify'
 ] as const
 
 export const PLUGIN_HOST_LIFECYCLE_METHODS = [
@@ -68,6 +78,7 @@ export const PLUGIN_HOST_LIFECYCLE_METHODS = [
   'onActionClick',
   'onClose',
   'onItemAction',
+  'onFormSubmit',
   'onStorageChange',
   'onDestroy'
 ] as const

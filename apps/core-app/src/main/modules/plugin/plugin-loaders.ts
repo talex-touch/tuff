@@ -5,6 +5,7 @@ import type {
   IPluginBuildInfo,
   IPluginDev,
   IPluginFeature,
+  PluginPreferenceField,
   PluginStorageSyncManifest,
   SdkApiVersion
 } from '@talex-touch/utils/plugin'
@@ -36,7 +37,8 @@ import {
   CURRENT_SDK_VERSION,
   INTERACTION_EXCLUSIVITY_STRICT_MIN_VERSION,
   OMNI_TRANSFER_DECLARATIVE_MIN_VERSION,
-  resolveSdkApiVersion
+  resolveSdkApiVersion,
+  validatePluginPreferencesSchema
 } from '@talex-touch/utils/plugin'
 import {
   resolveIndexedSourceManifestDescriptors,
@@ -89,6 +91,8 @@ interface PluginManifest {
    */
   permissionReasons?: ManifestPermissionReasons
   storageSync?: PluginStorageSyncManifest
+  preferences?: PluginPreferenceField[]
+  helpFile?: string
 }
 
 type StorageSyncManifestResolution =
@@ -509,6 +513,17 @@ abstract class BasePluginLoader {
         pluginInfo.divisionBox,
         this.pluginName
       )
+    }
+
+    // Store validated declarative preferences & helpFile from manifest for host Settings UI
+    if (Array.isArray(pluginInfo.preferences) && pluginInfo.preferences.length > 0) {
+      const prefCheck = validatePluginPreferencesSchema(pluginInfo.preferences)
+      if (prefCheck.valid) {
+        this.touchPlugin.preferences = pluginInfo.preferences.map((field) => ({ ...field }))
+      }
+    }
+    if (typeof pluginInfo.helpFile === 'string' && pluginInfo.helpFile.trim().length > 0) {
+      this.touchPlugin.helpFile = pluginInfo.helpFile.trim()
     }
 
     // README loading is handled by specific loader implementations (LocalPluginLoader or DevPluginLoader)

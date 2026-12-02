@@ -160,7 +160,7 @@ describe('plugin runtime production rollout gate', () => {
       /\bfetch\s*\(/,
       /(?:^|[^.\w])process\s*(?:\.|\[)/m,
       /\btypeof\s+process\b/,
-      /\brequire\s*\(/,
+      /(?:^|[^.\w])require\s*\(/m,
       /\bnode:(?:fs(?:\/promises)?|child_process|sqlite|worker_threads)\b/,
       /\belectron\b/
     ]
@@ -332,7 +332,7 @@ describe('plugin runtime production rollout gate', () => {
     const requirePlugins = [...manifests].flatMap(([name, manifest]) => {
       if (typeof manifest.main !== 'string') return []
       const source = fs.readFileSync(path.join(pluginsRoot, name, manifest.main), 'utf8')
-      return /\brequire\s*\(/.test(source) ? [name] : []
+      return /(?:^|[^.\w])require\s*\(/m.test(source) ? [name] : []
     })
 
     expect(requirePlugins.sort()).toEqual(

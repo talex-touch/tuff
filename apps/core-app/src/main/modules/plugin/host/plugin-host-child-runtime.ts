@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { types as utilTypes } from 'node:util'
 import vm from 'node:vm'
+import { createDeclarativeUiHelpers } from '@talex-touch/utils/core-box'
 import { createRecommendationWeightModel } from '@talex-touch/utils/core-box/recommendation-weights'
 import { INTELLIGENCE_ERROR_CODES } from '@talex-touch/utils/transport/events/types'
 import {
@@ -110,6 +111,7 @@ interface ContextBridge {
   encodeUtf8(value: string): number[]
   decodeUtf8(value: number[]): string
   parseUrl(input: string, base?: string): string
+  buildDeclarativeUi(method: string, argsJson: string): string
   randomBytes(length: number): number[]
   randomUUID(): string
   digest(algorithm: string, value: number[]): number[]
@@ -147,6 +149,24 @@ export interface LoadPluginPreludeOptions {
 
 const CAPABILITIES = new Set<string>(PLUGIN_HOST_CAPABILITIES)
 const LIFECYCLE_METHODS = new Set<string>(PLUGIN_HOST_LIFECYCLE_METHODS)
+const DECLARATIVE_UI_HELPER_METHODS = Object.freeze([
+  'item',
+  'list',
+  'grid',
+  'detail',
+  'swatch',
+  'svgIcon',
+  'ticker',
+  'countdown',
+  'elapsed',
+  'totpTicker',
+  'section',
+  'action',
+  'form',
+  'emptyState',
+  'menuBar'
+] as const)
+const ALLOWED_DECLARATIVE_UI_METHODS = new Set<string>(DECLARATIVE_UI_HELPER_METHODS)
 const FORBIDDEN_SNAPSHOT_KEYS = new Set(['__proto__', 'prototype', 'constructor', '__tuffHostWire'])
 const IDENTIFIER_PATTERN = /^[a-z0-9_-]+$/i
 const CALLBACK_FIELD_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
@@ -1342,7 +1362,18 @@ const CONTEXT_BOOTSTRAP = String.raw`
     hasDeclaredCapability('feature.items.update') ||
     hasDeclaredCapability('feature.items.remove') ||
     hasDeclaredCapability('feature.items.clear') ||
-    hasDeclaredCapability('feature.items.list')
+    hasDeclaredCapability('feature.items.list') ||
+    hasDeclaredCapability('feature.ui.set-layout') ||
+    hasDeclaredCapability('feature.ui.show-form') ||
+    hasDeclaredCapability('feature.ui.set-empty-state') ||
+    hasDeclaredCapability('feature.ui.set-menubar')
+  const hasPreferencesFacade =
+    hasDeclaredCapability('plugin.preferences.get') ||
+    hasDeclaredCapability('plugin.preferences.get-all') ||
+    hasDeclaredCapability('plugin.preferences.has-secret') ||
+    hasDeclaredCapability('plugin.preferences.open') ||
+    hasDeclaredCapability('plugin.preferences.require')
+  const hasNotificationFacade = hasDeclaredCapability('plugin.notification.notify')
   const hasWidgetItemFacade = hasDeclaredCapability('feature.items.widget.push')
   const hasStorageFacade =
     hasDeclaredCapability('storage.file.read') ||
@@ -1581,7 +1612,144 @@ const CONTEXT_BOOTSTRAP = String.raw`
       )
     )
   }
+  if (hasDeclaredCapability('feature.ui.set-layout')) {
+    defineFacadeMethod(featureFacade, 'setLayout', (layout, featureId) => {
+      const payload = objectCreate(null)
+      payload.layout = layout === undefined ? null : layout
+      if (featureId !== undefined && featureId !== null) {
+        payload.featureId = stringConstructor(featureId)
+      }
+      return mapCapabilityResult(
+        invokeCapability('feature.ui.set-layout', payload),
+        () => undefined
+      )
+    })
+  }
+  if (hasDeclaredCapability('feature.ui.show-form')) {
+    defineFacadeMethod(featureFacade, 'showForm', (form, featureId) => {
+      const payload = objectCreate(null)
+      payload.form = form === undefined ? null : form
+      if (featureId !== undefined && featureId !== null) {
+        payload.featureId = stringConstructor(featureId)
+      }
+      return mapCapabilityResult(
+        invokeCapability('feature.ui.show-form', payload),
+        () => undefined
+      )
+    })
+  }
+  if (hasDeclaredCapability('feature.ui.set-empty-state')) {
+    defineFacadeMethod(featureFacade, 'setEmptyState', (emptyState, featureId) => {
+      const payload = objectCreate(null)
+      payload.emptyState = emptyState === undefined ? null : emptyState
+      if (featureId !== undefined && featureId !== null) {
+        payload.featureId = stringConstructor(featureId)
+      }
+      return mapCapabilityResult(
+        invokeCapability('feature.ui.set-empty-state', payload),
+        () => undefined
+      )
+    })
+  }
+  if (hasDeclaredCapability('feature.ui.set-menubar')) {
+    defineFacadeMethod(featureFacade, 'setMenuBar', (spec) =>
+      mapCapabilityResult(
+        invokeCapability('feature.ui.set-menubar', { spec: spec === undefined ? null : spec }),
+        () => undefined
+      )
+    )
+  }
   objectFreeze(featureFacade)
+
+  const preferencesFacade = objectCreate(null)
+  if (hasDeclaredCapability('plugin.preferences.get')) {
+    defineFacadeMethod(preferencesFacade, 'get', (key) =>
+      mapCapabilityResult(
+        invokeCapability('plugin.preferences.get', { key: stringConstructor(key) }),
+        (result) => (result.found === true ? result.value : null)
+      )
+    )
+  }
+  if (hasDeclaredCapability('plugin.preferences.get-all')) {
+    defineFacadeMethod(preferencesFacade, 'getAll', (featureId) =>
+      mapCapabilityResult(
+        invokeCapability(
+          'plugin.preferences.get-all',
+          featureId === undefined || featureId === null
+            ? null
+            : { featureId: stringConstructor(featureId) }
+        ),
+        (result) => cloneLocalDto(result.values)
+      )
+    )
+  }
+  if (hasDeclaredCapability('plugin.preferences.has-secret')) {
+    defineFacadeMethod(preferencesFacade, 'hasSecret', (key) =>
+      mapCapabilityResult(
+        invokeCapability('plugin.preferences.has-secret', { key: stringConstructor(key) }),
+        (result) => result.present === true
+      )
+    )
+  }
+  if (hasDeclaredCapability('plugin.preferences.open')) {
+    defineFacadeMethod(preferencesFacade, 'open', (featureId) =>
+      mapCapabilityResult(
+        invokeCapability(
+          'plugin.preferences.open',
+          featureId === undefined || featureId === null
+            ? null
+            : { featureId: stringConstructor(featureId) }
+        ),
+        (result) => result.opened === true
+      )
+    )
+  }
+  if (hasDeclaredCapability('plugin.preferences.require')) {
+    defineFacadeMethod(preferencesFacade, 'require', (key, featureId) => {
+      const hasKey = key !== undefined && key !== null
+      const hasFeature = featureId !== undefined && featureId !== null
+      const payload = hasKey || hasFeature ? objectCreate(null) : null
+      if (payload) {
+        if (hasKey) payload.key = stringConstructor(key)
+        if (hasFeature) payload.featureId = stringConstructor(featureId)
+      }
+      return mapCapabilityResult(
+        invokeCapability('plugin.preferences.require', payload),
+        (result) => {
+          if (hasKey) return result.found === true ? result.value : null
+          return result.ready === true
+        }
+      )
+    })
+  }
+  objectFreeze(preferencesFacade)
+
+  const notificationFacade = objectCreate(null)
+  if (hasNotificationFacade) {
+    defineFacadeMethod(notificationFacade, 'notify', (input, body) => {
+      const payload = objectCreate(null)
+      if (typeof input === 'string') {
+        payload.title = input
+        if (body !== undefined && body !== null) payload.body = stringConstructor(body)
+      } else {
+        const normalized = cloneLocalDto(input)
+        if (!normalized || typeof normalized !== 'object' || arrayIsArray(normalized)) {
+          return rejectPromise(createCapabilityError('PLUGIN_HOST_CHILD_CAPABILITY_PAYLOAD_INVALID'))
+        }
+        payload.title = stringConstructor(normalized.title)
+        if (normalized.body !== undefined) payload.body = stringConstructor(normalized.body)
+        if (normalized.subtitle !== undefined) {
+          payload.subtitle = stringConstructor(normalized.subtitle)
+        }
+        if (normalized.silent !== undefined) payload.silent = normalized.silent
+      }
+      return mapCapabilityResult(
+        invokeCapability('plugin.notification.notify', payload),
+        (result) => result.shown === true
+      )
+    })
+  }
+  objectFreeze(notificationFacade)
 
   const storageFacade = objectCreate(null)
   if (hasDeclaredCapability('storage.file.read')) {
@@ -2658,6 +2826,18 @@ const CONTEXT_BOOTSTRAP = String.raw`
   if (hasFeatureFacade) {
     objectDefineProperty(pluginFacade, 'feature', { value: featureFacade, enumerable: true })
   }
+  if (hasPreferencesFacade) {
+    objectDefineProperty(pluginFacade, 'preferences', {
+      value: preferencesFacade,
+      enumerable: true
+    })
+  }
+  if (hasNotificationFacade) {
+    objectDefineProperty(pluginFacade, 'notification', {
+      value: notificationFacade,
+      enumerable: true
+    })
+  }
   if (hasWidgetItemFacade) {
     objectDefineProperty(pluginFacade, 'widget', { value: widgetItemFacade, enumerable: true })
   }
@@ -2986,10 +3166,43 @@ const CONTEXT_BOOTSTRAP = String.raw`
   }
   objectFreeze(loggerFacade)
 
+  const declarativeUiFacade = objectCreate(null)
+  for (const methodName of ${JSON.stringify(DECLARATIVE_UI_HELPER_METHODS)}) {
+    defineFacadeMethod(declarativeUiFacade, methodName, (...args) => {
+      let end = args.length
+      while (end > 0 && args[end - 1] === undefined) end -= 1
+      const encodedArgs = []
+      for (let index = 0; index < end; index += 1) {
+        reflectApply(arrayPush, encodedArgs, [
+          args[index] === undefined ? null : cloneLocalDto(args[index])
+        ])
+      }
+      const outcomeJson = bridge.buildDeclarativeUi(methodName, stringifyJson(encodedArgs))
+      let outcome
+      try {
+        outcome = parseJson(outcomeJson)
+      } catch {
+        throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+      }
+      if (!outcome || typeof outcome !== 'object' || outcome.ok !== true) {
+        const message =
+          outcome && typeof outcome.message === 'string' && outcome.message.length > 0
+            ? outcome.message
+            : 'Invalid declarative UI specification'
+        throw new typeErrorConstructor(message)
+      }
+      return deepFreeze(cloneLocalDto(outcome.value))
+    })
+  }
+  objectFreeze(declarativeUiFacade)
+
   class ChildTuffItemBuilder {
     #item
     #basic
     #custom
+    #detail
+    #ticker
+    #section
     constructor(id) {
       this.#item = objectCreate(null)
       this.#basic = objectCreate(null)
@@ -3021,6 +3234,22 @@ const CONTEXT_BOOTSTRAP = String.raw`
     }
     setIcon(icon) {
       this.#basic.icon = cloneLocalDto(icon)
+      return this
+    }
+    setTags(tags) {
+      this.#basic.tags = cloneLocalDto(tags)
+      return this
+    }
+    setDetail(detail) {
+      this.#detail = cloneLocalDto(detail)
+      return this
+    }
+    setTicker(ticker) {
+      this.#ticker = cloneLocalDto(ticker)
+      return this
+    }
+    setSection(section) {
+      this.#section = cloneLocalDto(section)
       return this
     }
     setMeta(meta) {
@@ -3076,6 +3305,12 @@ const CONTEXT_BOOTSTRAP = String.raw`
       item.render.mode = this.#custom ? 'custom' : 'default'
       item.render.basic = cloneLocalDto(this.#basic)
       if (this.#custom) item.render.custom = cloneLocalDto(this.#custom)
+      if (this.#detail) item.render.detail = cloneLocalDto(this.#detail)
+      if (this.#ticker) item.render.ticker = cloneLocalDto(this.#ticker)
+      if (this.#section) {
+        item.render.section = cloneLocalDto(this.#section)
+        item.section = cloneLocalDto(this.#section)
+      }
       return deepFreeze(item)
     }
   }
@@ -3149,6 +3384,7 @@ const CONTEXT_BOOTSTRAP = String.raw`
       value: hasDeclaredCapability('feature.items.push') ? ChildTuffItemBuilder : undefined,
       configurable: true
     },
+    ui: { value: declarativeUiFacade, configurable: true },
     module: { value: { exports: {} }, writable: false },
     exports: { value: undefined, writable: true },
     __tuffCreateAbortController: { value: () => new TuffAbortController(), configurable: true },
@@ -3179,8 +3415,12 @@ function createContextBridge(
   limits: HostWireLimits,
   maxCallbacks: number,
   wrapContextCallback: (callback: Callback) => Callback,
-  currentCapabilityScope: () => number | undefined
+  currentCapabilityScope: () => number | undefined,
+  pluginName?: string
 ): ContextBridge {
+  const uiHelpers = createDeclarativeUiHelpers(
+    pluginName ? { pluginName, sourceName: pluginName } : {}
+  )
   const stableCapabilityCode = (error: unknown): string => {
     if (!error || typeof error !== 'object') return 'PLUGIN_HOST_CAPABILITY_HANDLER_FAILED'
     const descriptor = Object.getOwnPropertyDescriptor(error, 'code')
@@ -3243,6 +3483,40 @@ function createContextBridge(
           : '{"ok":false}'
       } catch {
         return '{"ok":false}'
+      }
+    },
+    buildDeclarativeUi: (method, argsJson) => {
+      try {
+        if (
+          typeof method !== 'string' ||
+          !ALLOWED_DECLARATIVE_UI_METHODS.has(method) ||
+          typeof argsJson !== 'string' ||
+          Buffer.byteLength(argsJson, 'utf8') > limits.maxBytes * MAX_CONTEXT_JSON_EXPANSION
+        ) {
+          return '{"ok":false,"message":"Invalid declarative UI invocation"}'
+        }
+        const parsedArgs = JSON.parse(argsJson) as unknown
+        if (!Array.isArray(parsedArgs) || parsedArgs.length > 4) {
+          return '{"ok":false,"message":"Invalid declarative UI arguments"}'
+        }
+        const helper = (uiHelpers as unknown as Record<string, (...args: unknown[]) => unknown>)[
+          method
+        ]
+        if (typeof helper !== 'function') {
+          return '{"ok":false,"message":"Unsupported declarative UI helper"}'
+        }
+        const value = helper(...parsedArgs)
+        const serialized = JSON.stringify({ ok: true, value })
+        if (Buffer.byteLength(serialized, 'utf8') > limits.maxBytes * MAX_CONTEXT_JSON_EXPANSION) {
+          return '{"ok":false,"message":"Declarative UI output exceeds size limit"}'
+        }
+        return serialized
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message.length > 0
+            ? error.message.slice(0, 256)
+            : 'Invalid declarative UI specification'
+        return JSON.stringify({ ok: false, message })
       }
     },
     randomBytes: (length) => Array.from(randomBytes(length)),
@@ -3442,7 +3716,10 @@ export function loadPluginPrelude(
             throw new PluginHostChildError('PLUGIN_HOST_CHILD_CANCELLED')
           }
           return scopeId
-        }
+        },
+        typeof payload.snapshot.manifest.name === 'string'
+          ? payload.snapshot.manifest.name
+          : undefined
       ),
       configurable: true
     },
