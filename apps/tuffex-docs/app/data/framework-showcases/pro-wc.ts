@@ -221,12 +221,12 @@ features:
     tag: 'tx-deployment-deck',
     markup: {
       en: `<tx-deployment-deck active-index="1" stages='[
-  {"id":"build","title":"Build bundle","status":"done","durationMs":4200},
-  {"id":"edge","title":"Deploying to edge","status":"running","matrixText":"EDGE 92%"}
+  {"id":"build","title":"Build bundle","status":"success","duration":4.2},
+  {"id":"edge","title":"Deploying to edge","status":"running","progress":0.92,"log":"EDGE 92%"}
 ]'></tx-deployment-deck>`,
       zh: `<tx-deployment-deck active-index="1" stages='[
-  {"id":"build","title":"构建产物","status":"done","durationMs":4200},
-  {"id":"edge","title":"边缘节点部署","status":"running","matrixText":"EDGE 92%"}
+  {"id":"build","title":"构建产物","status":"success","duration":4.2},
+  {"id":"edge","title":"边缘节点部署","status":"running","progress":0.92,"log":"EDGE 92%"}
 ]'></tx-deployment-deck>`,
     },
   },

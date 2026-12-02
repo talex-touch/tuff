@@ -1117,10 +1117,6 @@ export const PULSE_OUTER_BLOOM: PulseGradientDef[] = [
   { ci: 2, region: 1, quad: 'bl', w: 28, h: 58, x: '0%', y: '60%' },
 ];
 
-function fmtNum(v: number): string {
-  return (+v.toFixed(3)).toString();
-}
-
 // Convert an `rgb()` palette color into `rgba()` whose alpha is the live quadrant
 // opacity custom property, so the gradient breathes per-quadrant.
 function withAlphaVar(color: string, quad: PulseQuad, id: string): string {
@@ -1934,7 +1930,7 @@ function generatePulseInnerVariantCSS(options: GenerateStylesOptions): string {
   const {
     id, borderRadius, borderWidth, duration,
     strokeOpacity, innerOpacity, bloomOpacity,
-    colorVariant, staticColors, brightness, saturation, hueRange, theme,
+    colorVariant, staticColors, brightness, saturation, theme,
     glowSize = 1,
   } = options;
 
@@ -2088,7 +2084,7 @@ function generatePulseOuterVariantCSS(options: GenerateStylesOptions): string {
   const {
     id, borderRadius, duration,
     strokeOpacity, innerOpacity, bloomOpacity,
-    colorVariant, staticColors, brightness, saturation, hueRange, theme,
+    colorVariant, staticColors, brightness, saturation, theme,
     hairlineOpacity = 0,
     glowSize = 1,
   } = options;

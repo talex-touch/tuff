@@ -109,8 +109,8 @@ export function DeploymentDeckDemo() {
   return (
     <TxDeploymentDeck
       stages={[
-        { id: 'build', title: '${locale === 'zh' ? '构建产物' : 'Build bundle'}', status: 'done', durationMs: 4200 },
-        { id: 'edge', title: '${locale === 'zh' ? '边缘节点部署' : 'Deploying to edge'}', status: 'running', matrixText: 'EDGE 92%' },
+        { id: 'build', title: '${locale === 'zh' ? '构建产物' : 'Build bundle'}', status: 'success', duration: 4.2 },
+        { id: 'edge', title: '${locale === 'zh' ? '边缘节点部署' : 'Deploying to edge'}', status: 'running', progress: 0.92, log: 'EDGE 92%' },
       ]}
       activeIndex={1}
     />
@@ -120,8 +120,8 @@ export function DeploymentDeckDemo() {
       const TxDeploymentDeck = pickReactComponent(TuffexReact, 'TxDeploymentDeck')
       return React.createElement(TxDeploymentDeck, {
         stages: [
-          { id: 'build', title: locale === 'zh' ? '构建产物' : 'Build bundle', status: 'done', durationMs: 4200 },
-          { id: 'edge', title: locale === 'zh' ? '边缘节点部署' : 'Deploying to edge', status: 'running', matrixText: 'EDGE 92%' },
+          { id: 'build', title: locale === 'zh' ? '构建产物' : 'Build bundle', status: 'success', duration: 4.2 },
+          { id: 'edge', title: locale === 'zh' ? '边缘节点部署' : 'Deploying to edge', status: 'running', progress: 0.92, log: 'EDGE 92%' },
         ],
         activeIndex: 1,
       })

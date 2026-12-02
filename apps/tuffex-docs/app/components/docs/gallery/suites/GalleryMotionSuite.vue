@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { DeploymentDeckStage } from '@talex-touch/tuffex'
 import type { Component } from 'vue'
 import { computed, defineAsyncComponent, onMounted, ref, shallowRef } from 'vue'
 import './GalleryBaseSuite.css'
@@ -222,14 +223,14 @@ const logoModes = computed(() => [
   { value: 'hover' as const, label: copy.value.hoverMe },
 ])
 
-const galleryDeployStages = computed(() => (props.localeKey === 'zh'
+const galleryDeployStages = computed<DeploymentDeckStage[]>(() => (props.localeKey === 'zh'
   ? [
-      { id: 'build', title: '构建产物', status: 'done' as const, durationMs: 3800 },
-      { id: 'edge', title: '边缘节点部署', status: 'running' as const, matrixText: 'EDGE 92%' },
+      { id: 'build', title: '构建产物', status: 'success', duration: 3.8 },
+      { id: 'edge', title: '边缘节点部署', status: 'running', progress: 0.92, log: 'EDGE 92%' },
     ]
   : [
-      { id: 'build', title: 'Build bundle', status: 'done' as const, durationMs: 3800 },
-      { id: 'edge', title: 'Deploying to edge', status: 'running' as const, matrixText: 'EDGE 92%' },
+      { id: 'build', title: 'Build bundle', status: 'success', duration: 3.8 },
+      { id: 'edge', title: 'Deploying to edge', status: 'running', progress: 0.92, log: 'EDGE 92%' },
     ]))
 </script>
 
