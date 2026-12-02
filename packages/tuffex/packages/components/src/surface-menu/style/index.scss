@@ -1,5 +1,12 @@
 @use '../../../style/mixins.scss' as *;
 
+.tx-surface-menu {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .tx-surface-menu__trigger-wrap {
   display: inline-flex;
   align-items: center;
@@ -15,21 +22,202 @@
   flex-shrink: 0;
 }
 
-.tx-surface-menu__panel {
-  --tx-sm-panel-radius: 16px;
+// Luminous Apple Liquid Glass light palette by default; zero dark muddiness in light theme.
+.tx-surface-menu__card {
+  --tx-sm-panel-radius: 20px;
   --tx-sm-panel-padding: 6px;
   --tx-sm-item-radius: max(6px, calc(var(--tx-sm-panel-radius) - var(--tx-sm-panel-padding)));
   --tx-sm-origin: 100% 0%;
-  --tx-sm-highlight-bg: color-mix(in srgb, var(--tx-text-color-primary, #303133) 8%, transparent);
-  --tx-sm-highlight-ring: color-mix(in srgb, var(--tx-text-color-primary, #303133) 7%, transparent);
-  --tx-sm-danger-ink: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 55%, var(--tx-text-color-primary, #303133));
-  --tx-sm-danger-bg: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 14%, transparent);
-  --tx-sm-danger-ring: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 24%, transparent);
-  --tx-sm-sep: color-mix(in srgb, var(--tx-border-color, #dcdfe6) 68%, transparent);
+  --tx-sm-landed: 1;
+  --tx-sm-ink: rgb(0 0 0 / 0.88);
+  --tx-sm-ink-regular: rgb(0 0 0 / 0.64);
+  --tx-sm-ink-muted: rgb(60 60 67 / 0.58);
+  --tx-sm-surface-fill: rgb(255 255 255 / 0.66);
+  --tx-sm-surface-refraction-fill: rgb(255 255 255 / 0.62);
+  --tx-sm-surface-blur-fill: rgb(250 250 252 / 0.78);
+  --tx-sm-surface-pure-fill: var(--tx-bg-color-overlay, #ffffff);
+  --tx-sm-brightness: 1.04;
+  --tx-sm-surface-edge: rgb(0 0 0 / 0.08);
+  --tx-sm-bevel-hi: rgb(255 255 255 / 0.96);
+  --tx-sm-bevel-mid: rgb(255 255 255 / 0.32);
+  --tx-sm-bevel-lo: rgb(255 255 255 / 0.58);
+  --tx-sm-prism-a: rgb(168 228 255 / 0.56);
+  --tx-sm-prism-b: rgb(255 255 255 / 0.88);
+  --tx-sm-prism-c: rgb(255 212 186 / 0.42);
+  --tx-sm-shadow-soft: 6px 12px 32px rgb(15 23 42 / 0.14), 2px 4px 10px rgb(15 23 42 / 0.06);
+  --tx-sm-shadow-medium: 10px 20px 46px rgb(15 23 42 / 0.2), 3px 6px 14px rgb(15 23 42 / 0.08);
+  --tx-sm-highlight-bg: rgb(60 60 67 / 0.1);
+  --tx-sm-highlight-ring: rgb(0 0 0 / 0.05);
+  --tx-sm-danger-ink: #e53935;
+  --tx-sm-danger-bg: rgb(255 56 60 / 0.12);
+  --tx-sm-danger-ring: rgb(255 56 60 / 0.22);
+  --tx-sm-sep: rgb(60 60 67 / 0.15);
 
-  position: relative;
+  position: fixed;
+  box-sizing: border-box;
+  width: max-content;
+  color: var(--tx-sm-ink);
+  font-family: var(--tx-font-family, inherit);
+  border-radius: var(--tx-sm-panel-radius);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+
+  &.is-leaving {
+    pointer-events: none;
+  }
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: linear-gradient(135deg, rgb(255 255 255 / 0.18), rgb(255 255 255 / 0.03));
+    transition: opacity 120ms ease-out;
+  }
+
+  &.is-pressed:not([data-morphing])::after {
+    opacity: 1;
+  }
+}
+
+// Single unified morphing compositor layer: backdrop-filter & fill stay continuous from
+// frame 0 through settle and retract — eliminating any landing/closing flash or GPU stall.
+.tx-surface-menu__surface {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
   width: 100%;
+  height: 100%;
+  border-radius: var(--tx-sm-panel-radius);
+  pointer-events: none;
+  box-sizing: border-box;
+  transform-origin: 50% 50%;
+  will-change: transform, width, height, border-radius;
+
+  &--refraction {
+    background: var(--tx-sm-surface-refraction-fill);
+    backdrop-filter: blur(22px) saturate(185%) brightness(var(--tx-sm-brightness));
+    -webkit-backdrop-filter: blur(22px) saturate(185%) brightness(var(--tx-sm-brightness));
+  }
+
+  &--glass {
+    background: var(--tx-sm-surface-fill);
+    backdrop-filter: blur(20px) saturate(165%) brightness(var(--tx-sm-brightness));
+    -webkit-backdrop-filter: blur(20px) saturate(165%) brightness(var(--tx-sm-brightness));
+  }
+
+  &--blur {
+    background: var(--tx-sm-surface-blur-fill);
+    backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
+  }
+
+  &--pure {
+    background: var(--tx-sm-surface-pure-fill);
+  }
+}
+
+.tx-surface-menu__card.is-shadow-soft .tx-surface-menu__surface {
+  box-shadow:
+    inset 0 0 0 0.5px var(--tx-sm-surface-edge),
+    inset 0 1px 1px rgb(255 255 255 / 0.48),
+    inset 0 -1px 1px rgb(255 255 255 / 0.14),
+    var(--tx-sm-shadow-soft);
+}
+
+.tx-surface-menu__card.is-shadow-medium .tx-surface-menu__surface {
+  box-shadow:
+    inset 0 0 0 0.5px var(--tx-sm-surface-edge),
+    inset 0 1px 1px rgb(255 255 255 / 0.48),
+    inset 0 -1px 1px rgb(255 255 255 / 0.14),
+    var(--tx-sm-shadow-medium);
+}
+
+.tx-surface-menu__card.is-shadow-none .tx-surface-menu__surface {
+  box-shadow: inset 0 0 0 0.5px var(--tx-sm-surface-edge);
+}
+
+.tx-surface-menu__card.is-variant-dashed .tx-surface-menu__surface {
+  border: 1px dashed var(--tx-border-color, #dcdfe6);
+}
+
+.tx-surface-menu__card.is-variant-plain .tx-surface-menu__surface-rim,
+.tx-surface-menu__card.is-variant-plain .tx-surface-menu__refraction-rim {
+  display: none;
+}
+
+// Smooth GPU-only optical prism rim on refraction panels (pure opacity blend, zero backdrop rebuild).
+.tx-surface-menu__refraction-rim {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.25px;
+  pointer-events: none;
+  opacity: calc(0.55 + 0.45 * var(--tx-sm-landed, 1));
+  background: linear-gradient(
+    132deg,
+    var(--tx-sm-prism-b) 0%,
+    var(--tx-sm-prism-a) 24%,
+    transparent 50%,
+    var(--tx-sm-prism-c) 78%,
+    var(--tx-sm-prism-b) 100%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+// Crisp 135° directional specular bevel ring.
+.tx-surface-menu__surface-rim {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    135deg,
+    var(--tx-sm-bevel-hi) 0%,
+    var(--tx-sm-bevel-mid) 36%,
+    transparent 56%,
+    var(--tx-sm-bevel-lo) 100%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.tx-surface-menu__surface--pure .tx-surface-menu__surface-rim {
+  opacity: 0.4;
+}
+
+.tx-surface-menu__morph-glyph {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  color: var(--tx-sm-ink);
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity, filter;
+}
+
+.tx-surface-menu__panel {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-height: var(--tx-sm-max-height, none);
+  overflow-y: auto;
+  padding: var(--tx-sm-panel-padding);
+  box-sizing: border-box;
   outline: none;
+  transform-origin: 0 0;
 }
 
 .tx-surface-menu__list {
@@ -53,7 +241,7 @@
   pointer-events: none;
   opacity: 0;
   transform: translate3d(0, var(--_sm-hl-y, 0px), 0);
-  transition: opacity 110ms ease-out;
+  transition: opacity 95ms ease-out;
 
   &.is-visible {
     opacity: 1;
@@ -61,9 +249,9 @@
 
   &.is-animated {
     transition:
-      transform 175ms cubic-bezier(0.22, 1.08, 0.36, 1),
-      height 155ms cubic-bezier(0.22, 1.08, 0.36, 1),
-      opacity 110ms ease-out;
+      transform 155ms cubic-bezier(0.22, 1.08, 0.36, 1),
+      height 140ms cubic-bezier(0.22, 1.08, 0.36, 1),
+      opacity 95ms ease-out;
   }
 
   &.is-destructive {
@@ -77,15 +265,15 @@
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   width: 100%;
   min-height: 32px;
-  padding: 7px 10px;
+  padding: 7px 11px;
   margin: 0;
   border: 0;
   border-radius: var(--tx-sm-item-radius);
   background: transparent;
-  color: var(--tx-text-color-primary, #303133);
+  color: var(--tx-sm-ink);
   font-family: var(--tx-font-family, inherit);
   font-size: 13px;
   font-weight: var(--tx-font-weight-medium, 500);
@@ -121,13 +309,12 @@
   }
 
   &.is-disabled {
-    opacity: 0.44;
+    opacity: 0.4;
     cursor: not-allowed;
   }
 }
 
-// Fallback hover/focus fill when layout measurement is unavailable (e.g. non-layout environments).
-.tx-surface-menu__list:not(.has-floating-highlight) .tx-surface-menu__item:not(.is-disabled):is(:hover, :focus-visible) {
+.tx-surface-menu__list:not(.has-floating-highlight) .tx-surface-menu__item:not(.is-disabled):is(:hover, :focus-visible, .is-submenu-open) {
   background: var(--tx-sm-highlight-bg);
   box-shadow: inset 0 0 0 1px var(--tx-sm-highlight-ring);
 
@@ -144,10 +331,10 @@
   flex-shrink: 0;
   width: 16px;
   height: 16px;
-  color: var(--tx-text-color-regular, #606266);
+  color: var(--tx-sm-ink-regular);
 }
 
-.tx-surface-menu__item:not(.is-disabled):is(:hover, :focus-visible) .tx-surface-menu__item-icon {
+.tx-surface-menu__item:not(.is-disabled):is(:hover, :focus-visible, .is-submenu-open) .tx-surface-menu__item-icon {
   color: currentcolor;
 }
 
@@ -163,11 +350,23 @@
   flex-shrink: 0;
   margin-left: auto;
   padding-left: 16px;
-  color: var(--tx-text-color-secondary, #909399);
+  color: var(--tx-sm-ink-muted);
   font-size: 11px;
   font-weight: var(--tx-font-weight-regular, 400);
   font-variant-numeric: tabular-nums;
   line-height: 1;
+}
+
+.tx-surface-menu__item-chevron {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--tx-sm-ink-muted);
+  transition: transform 140ms ease-out;
+}
+
+.tx-surface-menu__item.is-submenu-open .tx-surface-menu__item-chevron {
+  transform: translateX(1.5px);
+  color: var(--tx-sm-ink);
 }
 
 .tx-surface-menu__item.is-destructive .tx-surface-menu__item-shortcut {
@@ -176,22 +375,44 @@
 
 .tx-surface-menu__separator {
   height: 1px;
-  margin: 4px 6px;
+  margin: 5px 8px;
   background: var(--tx-sm-sep);
   flex-shrink: 0;
 }
 
-[data-theme='dark'] .tx-surface-menu__panel,
-.dark .tx-surface-menu__panel {
-  --tx-sm-highlight-bg: color-mix(in srgb, var(--tx-text-color-primary, #e5eaf3) 12%, transparent);
-  --tx-sm-highlight-ring: color-mix(in srgb, var(--tx-text-color-primary, #e5eaf3) 11%, transparent);
-  --tx-sm-danger-bg: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 18%, transparent);
-  --tx-sm-danger-ring: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 32%, transparent);
-  --tx-sm-sep: color-mix(in srgb, var(--tx-border-color, #4c4d4f) 55%, transparent);
+// Translucent obsidian glass palette in dark mode only.
+.tx-surface-menu__card.is-dark,
+[data-theme='dark'] .tx-surface-menu__card,
+.dark .tx-surface-menu__card {
+  --tx-sm-ink: rgb(255 255 255 / 0.94);
+  --tx-sm-ink-regular: rgb(255 255 255 / 0.74);
+  --tx-sm-ink-muted: rgb(255 255 255 / 0.52);
+  --tx-sm-surface-fill: rgb(22 26 36 / 0.62);
+  --tx-sm-surface-refraction-fill: rgb(22 26 36 / 0.58);
+  --tx-sm-surface-blur-fill: rgb(26 30 40 / 0.72);
+  --tx-sm-surface-pure-fill: #20242d;
+  --tx-sm-brightness: 0.86;
+  --tx-sm-surface-edge: rgb(255 255 255 / 0.16);
+  --tx-sm-bevel-hi: rgb(255 255 255 / 0.48);
+  --tx-sm-bevel-mid: rgb(255 255 255 / 0.14);
+  --tx-sm-bevel-lo: rgb(255 255 255 / 0.26);
+  --tx-sm-prism-a: rgb(122 214 255 / 0.36);
+  --tx-sm-prism-b: rgb(255 255 255 / 0.52);
+  --tx-sm-prism-c: rgb(255 186 146 / 0.28);
+  --tx-sm-shadow-soft: 6px 12px 38px rgb(0 0 0 / 0.36), 2px 4px 12px rgb(0 0 0 / 0.2);
+  --tx-sm-shadow-medium: 10px 20px 54px rgb(0 0 0 / 0.44), 3px 6px 16px rgb(0 0 0 / 0.24);
+  --tx-sm-highlight-bg: rgb(255 255 255 / 0.13);
+  --tx-sm-highlight-ring: rgb(255 255 255 / 0.12);
+  --tx-sm-danger-ink: #ff7a7a;
+  --tx-sm-danger-bg: rgb(245 108 108 / 0.22);
+  --tx-sm-danger-ring: rgb(245 108 108 / 0.34);
+  --tx-sm-sep: rgb(255 255 255 / 0.14);
 }
 
-.tx-surface-menu__panel {
+.tx-surface-menu__card {
   @include tx-when-high-contrast {
+    --tx-sm-surface-fill: var(--tx-bg-color-overlay, #ffffff);
+    --tx-sm-surface-refraction-fill: var(--tx-bg-color-overlay, #ffffff);
     --tx-sm-highlight-bg: var(--tx-fill-color-light, #f5f7fa);
     --tx-sm-highlight-ring: var(--tx-border-color, currentcolor);
     --tx-sm-sep: var(--tx-border-color, currentcolor);
@@ -199,38 +420,20 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  @each $phase in (a, b) {
-    @keyframes tx-surface-menu-morph-#{$phase} {
-      0% {
-        opacity: 0.24;
-        filter: blur(5px);
-        scale: 0.94;
-      }
-
-      100% {
-        opacity: 1;
-        filter: blur(0px);
-        scale: 1;
-      }
-    }
-
-    .tx-surface-menu__panel.is-morph-#{$phase} .tx-surface-menu__list {
-      animation: tx-surface-menu-morph-#{$phase} 260ms cubic-bezier(0.22, 1.12, 0.36, 1);
-    }
+  .tx-surface-menu__card {
+    --tx-sm-motion: 1;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .tx-surface-menu__card::after,
   .tx-surface-menu__highlight,
-  .tx-surface-menu__item {
+  .tx-surface-menu__item,
+  .tx-surface-menu__item-chevron {
     transition: none;
   }
 
   .tx-surface-menu__item:active:not(:disabled) {
     scale: 1;
-  }
-
-  .tx-surface-menu__panel .tx-surface-menu__list {
-    animation: none;
   }
 }

@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import type { DemoBackdropId } from '~/data/demo-backdrops'
 import { computed, ref } from 'vue'
+import DemoStage from '~/components/docs/DemoStage.vue'
 
 const { locale } = useI18n()
 
@@ -39,7 +41,7 @@ interface ToneItem {
 }
 
 const lastActivated = ref('')
-const wallpaperStage = ref(true)
+const backdrop = ref<DemoBackdropId>('ventura')
 
 const surfaceItems: SurfaceItem[] = [
   { surface: 'none', icon: 'i-carbon-star', label: 'None', tone: 'neutral' },
@@ -82,7 +84,6 @@ const copy = computed(() => {
 
   return {
     surfacesTitle: isZh ? '七种可切换材质（均自带 TxTouchSurface 液态触控）' : 'Seven switchable materials (all with built-in TxTouchSurface)',
-    stageToggle: wallpaperStage.value ? (isZh ? '切到纯色底' : 'Studio') : (isZh ? '切到壁纸底' : 'Wallpaper'),
     badgesTitle: isZh ? '四角状态角标（始终锚定图标框四角）' : 'Four-corner badges (anchored to the icon surface box)',
     labelsTitle: isZh ? '外置与内置标签布局' : 'Outside and inside label placements',
     tonesTitle: isZh ? '语义色调与高光反射' : 'Semantic tones & specular feedback',
@@ -100,26 +101,14 @@ function onActivate(name: string) {
 
 <template>
   <div class="surface-icon-showcase not-prose">
-    <section
-      class="surface-icon-showcase__panel"
-      :class="{ 'surface-icon-showcase__panel--wallpaper': wallpaperStage }"
-      :data-theme="wallpaperStage ? 'dark' : undefined"
+    <DemoStage
+      v-model="backdrop"
+      default-backdrop="ventura"
+      :min-height="180"
+      padding="48px 20px 32px"
+      align="stretch"
+      :hint="copy.surfacesTitle"
     >
-      <div class="surface-icon-showcase__head">
-        <span>{{ copy.surfacesTitle }}</span>
-        <div class="surface-icon-showcase__head-actions">
-          <span v-if="lastActivated" class="surface-icon-showcase__status">
-            {{ copy.activatedPrefix }}{{ lastActivated }}
-          </span>
-          <button
-            type="button"
-            class="surface-icon-showcase__toggle"
-            @click="wallpaperStage = !wallpaperStage"
-          >
-            {{ copy.stageToggle }}
-          </button>
-        </div>
-      </div>
       <div class="surface-icon-showcase__row">
         <TxSurfaceIcon
           v-for="item in surfaceItems"
@@ -133,7 +122,11 @@ function onActivate(name: string) {
           @click="onActivate(item.label)"
         />
       </div>
-    </section>
+
+      <template v-if="lastActivated" #status>
+        <span>{{ copy.activatedPrefix }}<strong>{{ lastActivated }}</strong></span>
+      </template>
+    </DemoStage>
 
     <section class="surface-icon-showcase__panel">
       <div class="surface-icon-showcase__head">
@@ -227,22 +220,6 @@ function onActivate(name: string) {
   box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
 }
 
-.surface-icon-showcase__panel--wallpaper {
-  --tx-text-color-primary: #f8fafc;
-  --tx-text-color-regular: rgb(248 250 252 / 0.84);
-  --tx-text-color-secondary: rgb(248 250 252 / 0.68);
-  --tx-bg-color: #16181d;
-  --tx-bg-color-overlay: #20232a;
-  --tx-surface-raised: #242830;
-  --tx-border-color: rgb(255 255 255 / 0.16);
-
-  background:
-    radial-gradient(125% 95% at 14% 96%, rgb(90 176 112 / 0.86) 0%, rgb(46 118 92 / 0.54) 36%, transparent 66%),
-    radial-gradient(100% 85% at 88% 12%, rgb(104 92 162 / 0.7) 0%, rgb(42 54 114 / 0.44) 44%, transparent 74%),
-    linear-gradient(148deg, #1a2452 0%, #243b68 38%, #215262 68%, #2e6d57 100%);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12);
-}
-
 .surface-icon-showcase__head {
   display: flex;
   align-items: center;
@@ -251,27 +228,6 @@ function onActivate(name: string) {
   font-size: 12px;
   font-weight: 500;
   color: var(--tx-text-color-secondary, #909399);
-}
-
-.surface-icon-showcase__head-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.surface-icon-showcase__toggle {
-  padding: 3px 9px;
-  border: 0;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--tx-text-color-primary, #303133) 10%, transparent);
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.surface-icon-showcase__status {
-  color: var(--tx-text-color-regular, #606266);
 }
 
 .surface-icon-showcase__row {

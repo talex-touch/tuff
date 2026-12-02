@@ -1,8 +1,19 @@
 {
   "$schema": "./components-lifecycle.schema.json",
-  "currentVersion": "0.9.14",
+  "currentVersion": "0.9.15",
   "totalComponents": 207,
   "versions": [
+    {
+      "version": "0.9.15",
+      "date": "2026-12-02",
+      "title": "SurfaceMenu 连续液滴形变、二级菜单与深色琉光/折射光学调校 (SurfaceMenu Liquid Morph, Submenus & Dark Glass/Refraction Calibration)",
+      "newComponents": [],
+      "updatedComponents": [
+        "surface-icon",
+        "surface-menu"
+      ],
+      "summary": "TxSurfaceMenu 升级单层零闪屏液滴收缩/展开弹簧形变与级联二级琉光菜单（Vue/React/WC 同步对齐），校准 TxSurfaceIcon/TxSurfaceMenu 深色烟熏玻璃与带柔和模糊的折射透镜光学对比度，并统一文档 12 个表面与玻璃示例至预设壁纸 DemoStage；同步发布 core/react/wc 0.3.2。"
+    },
     {
       "version": "0.9.14",
       "date": "2026-12-02",

@@ -1,5 +1,21 @@
 # TouchX UI 更新日志
 
+## [0.9.15] - 2026-12-02
+
+### 📦 组件变动 (Components)
+
+- **新增组件**: 无
+- **更新组件**: `surface-icon`, `surface-menu`
+
+### ✨ 组件增强
+
+- **连续液滴形变与二级级联菜单（`TxSurfaceMenu`）**：移除脱离触发器的弹出层包装，由 `@talex-touch/tuffex-core` 共享二阶弹簧（`computeSurfaceMenuMorphFrame` / `computeSurfaceSubmenuMorphFrame`）驱动单层连续琉光液滴收缩、展开与回缩动画，消除展开末帧双层 `backdrop-filter` 闪屏与收起顿挫；新增 `children` 嵌套二级琉光菜单（悬停意图展开、斜向桥接、左右视口自翻转、独立滑动高亮胶囊与 `ArrowRight`/`ArrowLeft`/`Escape` 键盘级联），Vue / React / Web Components 同步对齐。
+- **统一预设壁纸舞台系统（`apps/tuffex-docs`）**：预生成 4 张轻量 WebP 壁纸（Sonoma / Ventura / Sky / Aurora）并封装共享 `<DemoStage>` 组件，全量替换 12 个玻璃/材质/触控/锚点示例的临时渐变背景。
+
+### 🐛 组件修复
+
+- **深色模式玻璃过曝与折射光学清晰度（`TxSurfaceIcon` / `TxSurfaceMenu`）**：深色态 `glass` 材质改用暗曜石烟熏玻璃托底与 `brightness(0.84–0.86)`，避免压在亮色壁纸上发白发灰；`refraction` 光学透镜默认启用 `frost: 6` 柔和模糊与深浅自适应半透托底，确保前景图标在保持边缘折射质感的同时清晰可读。
+
 ## [0.9.14] - 2026-12-02
 
 ### 📦 组件变动 (Components)

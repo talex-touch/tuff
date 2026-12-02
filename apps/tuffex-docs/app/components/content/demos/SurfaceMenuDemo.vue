@@ -1,14 +1,14 @@
 <script setup lang="ts">
+import type { DemoBackdropId } from '~/data/demo-backdrops'
 import { computed, ref } from 'vue'
+import DemoStage from '~/components/docs/DemoStage.vue'
 
 const { locale } = useI18n()
 
-const BACKDROPS = ['sonoma', 'dusk', 'studio'] as const
 const TRIGGER_SURFACES = ['glass', 'refraction', 'blur', 'base', 'solid', 'tinted', 'none'] as const
 const PANEL_BACKGROUNDS = ['refraction', 'glass', 'blur', 'pure'] as const
 const ALIGNMENTS = ['end', 'start'] as const
 
-type BackdropOption = (typeof BACKDROPS)[number]
 type TriggerSurface = (typeof TRIGGER_SURFACES)[number]
 type PanelBackground = (typeof PANEL_BACKGROUNDS)[number]
 type AlignOption = (typeof ALIGNMENTS)[number]
@@ -20,63 +20,118 @@ interface DemoMenuItem {
   shortcut?: string
   destructive?: boolean
   disabled?: boolean
+  children?: DemoMenuEntry[]
 }
 
 type DemoMenuEntry = DemoMenuItem | 'separator'
 
-const backdrop = ref<BackdropOption>('sonoma')
+const backdrop = ref<DemoBackdropId>('sonoma')
 const triggerSurface = ref<TriggerSurface>('glass')
 const panelBackground = ref<PanelBackground>('refraction')
 const align = ref<AlignOption>('end')
 const lastSelected = ref('')
 
-const isDarkStage = computed(() => backdrop.value !== 'studio')
-
 const copy = computed(() => {
   const isZh = locale.value === 'zh'
   return {
     stageHint: isZh
-      ? '点击琉光图标按钮，体验同心圆角、原点弹簧展开与滑动高亮胶囊。'
-      : 'Click any surface trigger to inspect origin-locked spring morphing and the sliding highlight pill.',
-    basicCaption: isZh ? '圆形省略号菜单' : 'Circular ellipsis',
-    richCaption: isZh ? 'G2 方圆 · 图标与快捷键' : 'G2 squircle · icons & keys',
-    badgeCaption: isZh ? '角标通知菜单' : 'Badge trigger',
+      ? '点击琉光按钮体验连续液态形变，悬停带箭头的条目可展开二级琉光菜单。'
+      : 'Click any trigger for continuous liquid morphing, and hover items with arrows to cascade Level-2 submenus.',
+    basicCaption: isZh ? '圆形省略号 · 二级菜单' : 'Circular · Submenu',
+    richCaption: isZh ? 'G2 方圆 · 图标与嵌套' : 'G2 squircle · Nested',
+    badgeCaption: isZh ? '角标通知 · 静默时段' : 'Badge · Snooze menu',
     cardTitle: isZh ? 'TuffEx 发布清单' : 'TuffEx Release Checklist',
-    cardSubtitle: isZh ? '卡片角落操作入口 · 中性卡片适配' : 'Card-corner action trigger on a neutral surface',
+    cardSubtitle: isZh ? '卡片角落入口 · 支持浅色/深色与二级菜单' : 'Card-corner trigger with Light/Dark & nested submenus',
     lastAction: isZh ? '最近选择：' : 'Last selected: ',
     noneYet: isZh ? '尚未触发' : 'None yet',
     surfaceLabel: isZh ? '触发器材质 (surface)' : 'Trigger surface',
     panelLabel: isZh ? '面板材质 (panelBackground)' : 'Panel background',
     alignLabel: isZh ? '展开对齐 (align)' : 'Alignment',
-    backdrops: isZh
-      ? { sonoma: '碧浪壁纸', dusk: '暮色壁纸', studio: '纯色画布' }
-      : { sonoma: 'Sonoma', dusk: 'Dusk', studio: 'Studio' },
     basicItems: [
       { id: 'rename', label: isZh ? '重命名' : 'Rename' },
       { id: 'duplicate', label: isZh ? '创建副本' : 'Duplicate' },
-      { id: 'pin', label: isZh ? '置顶项目' : 'Pin to top' },
+      {
+        id: 'share-export',
+        label: isZh ? '分享与导出' : 'Share & Export',
+        children: [
+          { id: 'export-png', label: isZh ? '导出为 PNG' : 'Export PNG', icon: 'i-carbon-image', shortcut: '⌘1' },
+          { id: 'export-svg', label: isZh ? '导出为 SVG' : 'Export SVG', icon: 'i-carbon-chart-venn-diagram', shortcut: '⌘2' },
+          { id: 'copy-md', label: isZh ? '复制 Markdown' : 'Copy Markdown', icon: 'i-carbon-document' },
+          'separator',
+          { id: 'send-team', label: isZh ? '发送给协作成员' : 'Send to team', icon: 'i-carbon-send' },
+        ],
+      },
+      {
+        id: 'move-to',
+        label: isZh ? '移动至' : 'Move to',
+        children: [
+          { id: 'folder-design', label: isZh ? '设计系统' : 'Design System', icon: 'i-carbon-folder' },
+          { id: 'folder-release', label: isZh ? '发布清单' : 'Release Queue', icon: 'i-carbon-folder' },
+          { id: 'folder-locked', label: isZh ? '归档库（只读）' : 'Archive (read-only)', icon: 'i-carbon-locked', disabled: true },
+        ],
+      },
       'separator',
       { id: 'remove', label: isZh ? '移至废纸篓' : 'Move to trash', destructive: true },
     ] as DemoMenuEntry[],
     richItems: [
       { id: 'edit', label: isZh ? '编辑内容' : 'Edit', icon: 'i-carbon-edit', shortcut: '⌘E' },
       { id: 'copy', label: isZh ? '复制链接' : 'Copy link', icon: 'i-carbon-link', shortcut: '⌘L' },
-      { id: 'share', label: isZh ? '分享协作' : 'Share', icon: 'i-carbon-share', shortcut: '⇧⌘S' },
+      {
+        id: 'export',
+        label: isZh ? '导出格式' : 'Export as',
+        icon: 'i-carbon-share',
+        children: [
+          { id: 'png', label: isZh ? 'PNG 高清图' : 'PNG Image', icon: 'i-carbon-image', shortcut: '⌘1' },
+          { id: 'svg', label: isZh ? 'SVG 矢量图' : 'SVG Vector', icon: 'i-carbon-chart-venn-diagram', shortcut: '⌘2' },
+          'separator',
+          { id: 'pdf', label: isZh ? 'PDF 审阅稿' : 'PDF Document', icon: 'i-carbon-document-pdf', shortcut: '⌘3' },
+          { id: 'json', label: isZh ? 'Design Tokens (JSON)' : 'Design Tokens (JSON)', icon: 'i-carbon-code' },
+        ],
+      },
+      {
+        id: 'move',
+        label: isZh ? '移动到分组' : 'Move to group',
+        icon: 'i-carbon-folder-move-to',
+        children: [
+          { id: 'grp-core', label: isZh ? '核心基础组件' : 'Core Components', icon: 'i-carbon-cube' },
+          { id: 'grp-motion', label: isZh ? '液态动效实验' : 'Liquid Motion Lab', icon: 'i-carbon-magic-wand' },
+          'separator',
+          { id: 'grp-new', label: isZh ? '新建分组…' : 'New Group…', icon: 'i-carbon-add' },
+        ],
+      },
       { id: 'archive', label: isZh ? '归档（已锁定）' : 'Archive (locked)', icon: 'i-carbon-archive', disabled: true },
       'separator',
       { id: 'delete', label: isZh ? '永久删除' : 'Delete', icon: 'i-carbon-trash-can', shortcut: '⌫', destructive: true },
     ] as DemoMenuEntry[],
     inboxItems: [
       { id: 'sync', label: isZh ? '刷新通知' : 'Refresh inbox', icon: 'i-carbon-renew', shortcut: '⌘R' },
-      { id: 'download', label: isZh ? '导出摘要' : 'Export digest', icon: 'i-carbon-download' },
+      {
+        id: 'snooze',
+        label: isZh ? '静默提醒' : 'Snooze alerts',
+        icon: 'i-carbon-alarm',
+        children: [
+          { id: 'snooze-1h', label: isZh ? '1 小时' : 'For 1 hour' },
+          { id: 'snooze-today', label: isZh ? '今天剩余时间' : 'Rest of today' },
+          { id: 'snooze-tomorrow', label: isZh ? '直到明早 9:00' : 'Until tomorrow 9:00' },
+        ],
+      },
       { id: 'prefs', label: isZh ? '通知偏好' : 'Preferences', icon: 'i-carbon-settings', shortcut: '⌘,' },
       'separator',
       { id: 'clear', label: isZh ? '清空全部未读' : 'Clear unread', icon: 'i-carbon-trash-can', destructive: true },
     ] as DemoMenuEntry[],
     cardItems: [
       { id: 'card-copy', label: isZh ? '复制清单' : 'Duplicate list', icon: 'i-carbon-copy', shortcut: '⌘D' },
+      {
+        id: 'card-share',
+        label: isZh ? '分享清单' : 'Share checklist',
+        icon: 'i-carbon-share',
+        children: [
+          { id: 'card-link', label: isZh ? '复制公开链接' : 'Copy public link', icon: 'i-carbon-link' },
+          { id: 'card-md', label: isZh ? '下载 Markdown' : 'Download Markdown', icon: 'i-carbon-download' },
+          { id: 'card-lark', label: isZh ? '同步到协作群' : 'Send to team chat', icon: 'i-carbon-send' },
+        ],
+      },
       { id: 'card-pin', label: isZh ? '固定到侧栏' : 'Pin to sidebar', icon: 'i-carbon-pin' },
-      { id: 'card-export', label: isZh ? '下载 Markdown' : 'Download Markdown', icon: 'i-carbon-download' },
       'separator',
       { id: 'card-delete', label: isZh ? '删除清单' : 'Delete list', icon: 'i-carbon-trash-can', destructive: true },
     ] as DemoMenuEntry[],
@@ -90,33 +145,12 @@ function onSelect(item: { label: string }) {
 
 <template>
   <div class="surface-menu-demo not-prose">
-    <div
-      class="surface-menu-demo__stage"
-      :class="[
-        `surface-menu-demo__stage--${backdrop}`,
-        { 'is-dark-stage': isDarkStage },
-      ]"
-      :data-theme="isDarkStage ? 'dark' : undefined"
+    <DemoStage
+      v-model="backdrop"
+      default-backdrop="sonoma"
+      :min-height="268"
+      :hint="copy.stageHint"
     >
-      <div class="surface-menu-demo__stage-bar">
-        <p class="surface-menu-demo__hint">
-          {{ copy.stageHint }}
-        </p>
-        <div class="surface-menu-demo__swatches" role="radiogroup" aria-label="Stage backdrop">
-          <button
-            v-for="item in BACKDROPS"
-            :key="item"
-            type="button"
-            class="surface-menu-demo__swatch"
-            :class="[`surface-menu-demo__swatch--${item}`, { 'is-active': backdrop === item }]"
-            :title="copy.backdrops[item]"
-            :aria-label="copy.backdrops[item]"
-            :aria-pressed="backdrop === item"
-            @click="backdrop = item"
-          />
-        </div>
-      </div>
-
       <div class="surface-menu-demo__triggers">
         <div class="surface-menu-demo__slot">
           <TxSurfaceMenu
@@ -160,10 +194,10 @@ function onSelect(item: { label: string }) {
         </div>
       </div>
 
-      <div class="surface-menu-demo__status">
-        {{ copy.lastAction }}<strong>{{ lastSelected || copy.noneYet }}</strong>
-      </div>
-    </div>
+      <template #status>
+        <span>{{ copy.lastAction }}<strong>{{ lastSelected || copy.noneYet }}</strong></span>
+      </template>
+    </DemoStage>
 
     <div class="surface-menu-demo__card">
       <div class="surface-menu-demo__card-meta">
@@ -221,110 +255,7 @@ function onSelect(item: { label: string }) {
   width: 100%;
 }
 
-.surface-menu-demo__stage {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-height: 218px;
-  padding: 50px 20px 44px;
-  border-radius: 18px;
-  overflow: hidden;
-  background: var(--tx-fill-color-lighter, #fafafa);
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-}
-
-.surface-menu-demo__stage--sonoma {
-  background:
-    radial-gradient(125% 95% at 14% 96%, rgb(90 176 112 / 0.88) 0%, rgb(46 118 92 / 0.56) 36%, transparent 66%),
-    radial-gradient(100% 85% at 88% 12%, rgb(104 92 162 / 0.72) 0%, rgb(42 54 114 / 0.45) 44%, transparent 74%),
-    linear-gradient(148deg, #1a2452 0%, #243b68 38%, #215262 68%, #2e6d57 100%);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12);
-}
-
-.surface-menu-demo__stage--dusk {
-  background:
-    radial-gradient(115% 90% at 82% 88%, rgb(212 124 88 / 0.78) 0%, rgb(156 76 92 / 0.44) 40%, transparent 70%),
-    radial-gradient(95% 80% at 16% 18%, rgb(78 88 158 / 0.72) 0%, transparent 64%),
-    linear-gradient(142deg, #1b1d36 0%, #34294d 46%, #663d52 82%, #8e5246 100%);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12);
-}
-
-.surface-menu-demo__stage.is-dark-stage {
-  --tx-text-color-primary: #f8fafc;
-  --tx-text-color-regular: rgb(248 250 252 / 0.84);
-  --tx-text-color-secondary: rgb(248 250 252 / 0.66);
-  --tx-bg-color: #16181d;
-  --tx-bg-color-overlay: #20232a;
-  --tx-surface-raised: #242830;
-  --tx-border-color: rgb(255 255 255 / 0.16);
-}
-
-.surface-menu-demo__stage-bar {
-  position: absolute;
-  top: 12px;
-  right: 14px;
-  left: 16px;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.surface-menu-demo__hint {
-  margin: 0;
-  font-size: 12px;
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.surface-menu-demo__swatches {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px;
-  border-radius: 999px;
-  background: rgb(15 23 42 / 0.18);
-  backdrop-filter: blur(10px);
-}
-
-.surface-menu-demo__stage--studio .surface-menu-demo__swatches {
-  background: color-mix(in srgb, var(--tx-fill-color, #f0f2f5) 85%, transparent);
-}
-
-.surface-menu-demo__swatch {
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  cursor: pointer;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.35);
-  transition: transform 140ms ease, box-shadow 140ms ease;
-}
-
-.surface-menu-demo__swatch--sonoma {
-  background: linear-gradient(135deg, #27407a 0%, #3d926c 100%);
-}
-
-.surface-menu-demo__swatch--dusk {
-  background: linear-gradient(135deg, #322b52 0%, #c96f53 100%);
-}
-
-.surface-menu-demo__swatch--studio {
-  background: linear-gradient(135deg, #f3f4f6 0%, #cbd5e1 100%);
-  box-shadow: inset 0 0 0 1px rgb(15 23 42 / 0.18);
-}
-
-.surface-menu-demo__swatch.is-active {
-  transform: scale(1.12);
-  box-shadow: 0 0 0 1.5px #fff, 0 0 0 3px rgb(15 23 42 / 0.35);
-}
-
 .surface-menu-demo__triggers {
-  position: relative;
-  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -341,16 +272,8 @@ function onSelect(item: { label: string }) {
 
 .surface-menu-demo__caption {
   font-size: 12px;
-  color: var(--tx-text-color-regular, #606266);
-}
-
-.surface-menu-demo__status {
-  position: absolute;
-  right: 16px;
-  bottom: 10px;
-  z-index: 2;
-  font-size: 12px;
-  color: var(--tx-text-color-regular, #606266);
+  color: var(--demo-stage-ink);
+  text-shadow: var(--demo-stage-text-shadow);
 }
 
 .surface-menu-demo__card {

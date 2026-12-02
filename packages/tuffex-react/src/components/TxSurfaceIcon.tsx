@@ -494,11 +494,11 @@ export const TxSurfaceIcon = forwardRef<HTMLElement, TxSurfaceIconProps>((
       refraction: 1.35,
       zoom: 1.08,
       dispersion: 0.025,
-      rimLight: isDarkMode ? 0.28 : 0.2,
+      rimLight: isDarkMode ? 0.24 : 0.2,
       rimSaturation: 1.15,
       saturation: isDarkMode ? 1.14 : 1.08,
-      frost: 0,
-      backgroundOpacity: 0,
+      frost: 6,
+      backgroundOpacity: isDarkMode ? 0.36 : 0.24,
     }
   }, [boxSizePx, isInsideLabel, numericRadius, isDarkMode])
 

@@ -1,6 +1,6 @@
 ---
 title: SurfaceMenu 琉光菜单
-description: 由 TxSurfaceIcon 触发器与原点展开 TxPopover 组合而成的液态玻璃动作菜单
+description: 由 TxSurfaceIcon 触发器直接收缩成液滴并连续展开的液态玻璃动作菜单
 category: Navigation
 status: beta
 since: 0.9.14
@@ -12,7 +12,7 @@ verified: true
 ## 用法
 
 ### 琉光形变菜单
-`TxSurfaceMenu` 将多材质 `TxSurfaceIcon` 触发器（内置无依赖三点省略号图标）与琉光折射 `TxPopover` 面板结合，具备同心圆角、原点弹簧展开与滑动高亮胶囊。下方可实时切换触发器材质、面板材质与对齐方式。
+`TxSurfaceMenu` 将多材质 `TxSurfaceIcon` 触发器（内置无依赖三点省略号图标）与连续液滴形变面板融为一体：点击时触发器先向内收缩并倾斜拉成琉光液滴，再平滑展开为 `20px` 同心圆角菜单，关闭时反向收缩回原触发按钮；并支持通过 `children` 声明级联二级琉光菜单。下方可实时切换预设壁纸、触发器材质、面板材质与对齐方式。
 :::TuffDemoWrapper{demo="SurfaceMenuDemo" code-lang="vue"}
 ---
 code: |
@@ -20,7 +20,15 @@ code: |
     <TxSurfaceMenu
       :items="[
         { id: 'edit', label: '编辑内容', icon: 'i-carbon-edit', shortcut: '⌘E' },
-        { id: 'copy', label: '复制链接', icon: 'i-carbon-link', shortcut: '⌘L' },
+        {
+          id: 'export',
+          label: '导出格式',
+          icon: 'i-carbon-share',
+          children: [
+            { id: 'png', label: 'PNG 高清图', icon: 'i-carbon-image', shortcut: '⌘1' },
+            { id: 'svg', label: 'SVG 矢量图', icon: 'i-carbon-chart-venn-diagram', shortcut: '⌘2' },
+          ],
+        },
         'separator',
         { id: 'delete', label: '永久删除', icon: 'i-carbon-trash-can', shortcut: '⌫', destructive: true },
       ]"
@@ -86,7 +94,7 @@ rows:
   - name: trigger
     type: "'click' | 'hover' | 'manual'"
     default: "'click'"
-    description: '触发交互模式，透传给 TxPopover。'
+    description: '触发交互模式。'
   - name: initialFocus
     type: "'first-item' | 'none'"
     default: "'first-item'"
@@ -150,18 +158,18 @@ rows:
   - name: placement
     type: 'PopoverPlacement'
     default: 'undefined'
-    description: '显式 TxPopover 展开方位，优先级高于 align。'
+    description: '显式展开方位（如 top-end / bottom-start），优先级高于 align。'
   - name: offset
     type: 'number'
-    default: '6'
-    description: '触发器与菜单面板之间的间距（px）。'
+    default: '0'
+    description: '触发器与菜单展开态之间的额外间距（px）；默认 0 直接从按钮本体形变展开。'
   - name: width
     type: 'number'
     default: '0'
     description: '面板固定宽度（px）；为 0 时按内容在 minWidth 与 maxWidth 间自适应。'
   - name: minWidth
     type: 'number'
-    default: '188'
+    default: '196'
     description: '菜单面板最小宽度（px）。'
   - name: maxWidth
     type: 'number'
@@ -174,10 +182,10 @@ rows:
   - name: panelBackground
     type: "'refraction' | 'glass' | 'blur' | 'pure'"
     default: "'refraction'"
-    description: '透传给 TxPopover 的面板表面材质。'
+    description: '菜单面板表面材质（默认启用连续琉光棱镜折射层）。'
   - name: panelRadius
     type: 'number'
-    default: '16'
+    default: '20'
     description: '面板外圆角（px），内部选项圆角自动保持同心。'
   - name: panelPadding
     type: 'number'
@@ -185,8 +193,8 @@ rows:
     description: '面板内边距（px）。'
   - name: animation
     type: 'BaseAnchorAnimationOptions'
-    default: '弹簧展开'
-    description: '与默认原点弹簧曲线合并的 TxBaseAnchor 动效覆写项。'
+    default: '连续液滴弹簧'
+    description: '动效配置覆写；传入 `{ type: "none" }` 可关闭弹簧形变。'
   - name: closeOnClickOutside
     type: 'boolean'
     default: 'true'
@@ -212,6 +220,7 @@ rows:
 | `shortcut` | `string` | - | 可选右侧快捷键提示文本。 |
 | `destructive` | `boolean` | `false` | 启用高对比危险文字与柔和红底悬停高亮。 |
 | `disabled` | `boolean` | `false` | 禁用点击激活并在键盘漫游时跳过。 |
+| `children` | `SurfaceMenuEntry[]` | - | 可选嵌套二级菜单条目；悬停、点击或按 `ArrowRight` 时向侧方平滑展开。 |
 | `onSelect` | `() => void` | - | 菜单项激活时调用的回调函数。 |
 
 ### 事件
@@ -236,15 +245,15 @@ rows:
 
 | 变量名 | 默认值 | 说明 |
 |--------|--------|------|
-| `--tx-sm-panel-radius` | `16px` | 与 `panelRadius` 同步的面板外圆角。 |
+| `--tx-sm-panel-radius` | `20px` | 与 `panelRadius` 同步的面板外圆角。 |
 | `--tx-sm-panel-padding` | `6px` | 与 `panelPadding` 同步的面板内边距。 |
 | `--tx-sm-item-radius` | `calc(panelRadius - panelPadding)` | 同心高亮胶囊与菜单行圆角。 |
 | `--tx-sm-highlight-bg` | 基于 `--tx-text-color-primary` 派生 | 滑动高亮胶囊的半透明底色。 |
 
 ## 概述
 
-- 键盘：触发器支持 `ArrowDown` / `ArrowUp` 展开并漫游可用项（自动跳过禁用项与分割线），`Home` / `End` 跳至首末，`Enter` / `Space` 执行，`Escape` 关闭并归还焦点至触发器。
-- 动效：锚定触发器同侧角点以阻尼弹簧展开并叠加内层柔和去模糊；在 `prefers-reduced-motion: reduce` 下所有展开、收起与高亮切换即时完成。
-- 对比度：危险项通过 `--tx-color-danger` 与 `--tx-text-color-primary` 混色保证浅/深/高对比度主题均达 ≥ 4.5:1，且所有悬停色变立即生效不设颜色过渡。
+- 键盘：触发器支持 `ArrowDown` / `ArrowUp` 展开并漫游可用项（自动跳过禁用项与分割线），`Home` / `End` 跳至首末，`ArrowRight` 展开二级菜单、`ArrowLeft` 或 `Escape` 先收起二级菜单并归还焦点至父项，再次 `Escape` 关闭主菜单并归还焦点至触发器。
+- 动效：点击触发器时由共享二阶弹簧驱动「预备收缩 → 液滴拉伸 → 面板展开」单层连续琉光形变，关闭时同步流畅缩回原按钮，避免多层 `backdrop-filter` 切换闪屏；`prefers-reduced-motion: reduce` 下所有切换即时完成。
+- 对比度：浅色与深色模式分别使用通透亮琉光与暗夜琉璃双套调色板，危险项保持高对比度且所有悬停色变立即生效不设颜色过渡。
 
 <TuffDocSourceLink />

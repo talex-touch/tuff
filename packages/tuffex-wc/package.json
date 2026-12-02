@@ -1,7 +1,7 @@
 {
   "name": "@talex-touch/tuffex-wc",
   "type": "module",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "TuffEx Web Components powered by Vue 3.5 defineCustomElement with Light DOM theming and optional Shadow DOM support.",
   "author": "TalexDreamSoul <TalexDreamSoul@gmail.com>",
   "license": "(MIT AND Apache-2.0 AND ISC)",

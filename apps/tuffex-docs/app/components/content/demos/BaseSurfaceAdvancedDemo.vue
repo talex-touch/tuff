@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import DemoStage from '~/components/docs/DemoStage.vue'
 
 const { locale } = useI18n()
 
@@ -343,8 +344,12 @@ const labels = computed(() => {
       </div>
     </div>
 
-    <div class="bs-adv__stage">
-      <div class="bs-adv__bg" />
+    <DemoStage
+      default-backdrop="sonoma"
+      :min-height="236"
+      padding="48px 20px 22px"
+      align="stretch"
+    >
       <TxBaseSurface
         :mode="mode"
         preset="card"
@@ -377,7 +382,7 @@ const labels = computed(() => {
           {{ labels.previewDesc }}
         </div>
       </TxBaseSurface>
-    </div>
+    </DemoStage>
   </div>
 </template>
 
@@ -448,32 +453,10 @@ const labels = computed(() => {
   width: 100%;
 }
 
-.bs-adv__stage {
-  position: relative;
-  overflow: hidden;
-  border-radius: 16px;
-  min-height: 220px;
-}
-
-.bs-adv__bg {
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(680px 340px at 8% 4%, color-mix(in srgb, var(--tx-color-primary, #409eff) 38%, transparent), transparent 62%),
-    radial-gradient(560px 280px at 92% 8%, color-mix(in srgb, var(--tx-color-success, #67c23a) 26%, transparent), transparent 62%),
-    radial-gradient(560px 280px at 35% 115%, color-mix(in srgb, var(--tx-color-warning, #e6a23c) 24%, transparent), transparent 64%),
-    linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--tx-text-color-primary, #303133) 14%, var(--tx-bg-color-overlay, #fff)),
-      color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 94%, transparent)
-    );
-}
-
 .bs-adv__surface {
   position: relative;
   z-index: 1;
-  margin: 18px;
-  min-height: 184px;
+  min-height: 168px;
   padding: 16px;
   display: grid;
   align-content: start;

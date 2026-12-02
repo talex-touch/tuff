@@ -569,6 +569,74 @@ describe('txSurfaceMenu (native React parity)', () => {
     const html = renderToString(<TxSurfaceMenu items={sampleItems()} />)
     expect(html).toContain('tx-surface-menu')
   })
+
+  it('supports nested Level-2 submenus via ArrowRight/ArrowLeft/Escape and leaf selection', () => {
+    const pngSpy = vi.fn()
+    const svgSpy = vi.fn()
+    const onSelect = vi.fn()
+
+    const nestedItems: SurfaceMenuEntry[] = [
+      { id: 'edit', label: 'Edit' },
+      {
+        id: 'export',
+        label: 'Export As',
+        children: [
+          { id: 'png', label: 'PNG Image', shortcut: '⌘1', onSelect: pngSpy },
+          'separator',
+          { id: 'pdf', label: 'PDF (Locked)', disabled: true },
+          { id: 'svg', label: 'SVG Vector', shortcut: '⌘2', onSelect: svgSpy },
+        ],
+      },
+    ]
+
+    const tree = mount(<TxSurfaceMenu items={nestedItems} onSelect={onSelect} />)
+    act(() => {
+      tree.container.querySelector<HTMLButtonElement>('.tx-surface-menu__trigger')!.click()
+    })
+
+    const rootItems = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.tx-surface-menu__panel:not(.tx-surface-menu__panel--sub) [role="menuitem"]'))
+    const exportBtn = rootItems[1]!
+    expect(exportBtn.className).toContain('is-submenu-trigger')
+    expect(exportBtn.getAttribute('aria-haspopup')).toBe('menu')
+    expect(exportBtn.querySelector('.tx-surface-menu__item-chevron')).toBeTruthy()
+
+    act(() => {
+      exportBtn.focus()
+      exportBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+
+    const subCard = document.body.querySelector<HTMLElement>('.tx-surface-menu__card--sub')
+    expect(subCard).toBeTruthy()
+    expect(exportBtn.getAttribute('aria-expanded')).toBe('true')
+    const subItems = Array.from(subCard!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+    expect(subItems).toHaveLength(3)
+    expect(document.activeElement).toBe(subItems[0])
+
+    act(() => {
+      subItems[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    expect(document.activeElement).toBe(subItems[2])
+
+    act(() => {
+      subItems[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+    expect(document.body.querySelector('.tx-surface-menu__card--sub')).toBeNull()
+    expect(document.activeElement).toBe(exportBtn)
+
+    // Re-open via click and select leaf item
+    act(() => {
+      exportBtn.click()
+    })
+    const leafItems = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.tx-surface-menu__panel--sub [role="menuitem"]'))
+    act(() => {
+      leafItems[2]!.click()
+    })
+    expect(svgSpy).toHaveBeenCalledTimes(1)
+    expect(pngSpy).not.toHaveBeenCalled()
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'svg', label: 'SVG Vector' }))
+    expect(document.body.querySelector('.tx-surface-menu__card--sub')).toBeNull()
+    expect(document.body.querySelector('[role="menu"]')).toBeNull()
+  })
 })
 
 describe('compiled stylesheet parity contracts', () => {

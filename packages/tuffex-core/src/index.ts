@@ -22,6 +22,7 @@ export * from './utils/animation/flip'
 
 export * from './utils/animation/jelly'
 export * from './utils/animation/spring'
+export * from './utils/animation/surface-menu-morph'
 export * from './utils/animation/theme-transition'
 export * from './utils/body-scroll-lock'
 export * from './utils/clipboard'
