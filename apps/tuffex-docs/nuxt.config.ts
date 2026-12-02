@@ -129,6 +129,9 @@ export default defineNuxtConfig({
   },
 
   components: {
+    transform: {
+      exclude: [/[/\\]packages[/\\]tuffex[/\\]/],
+    },
     dirs: [
       {
         path: '~/components/content',

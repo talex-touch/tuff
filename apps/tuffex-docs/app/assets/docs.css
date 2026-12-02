@@ -373,3 +373,74 @@ body {
   max-width: 100%;
   height: auto;
 }
+
+/* ============================================================================
+ * Shared Live Demo Layout Helpers (`.tx-demo*` inside TuffDemoWrapper)
+ * ============================================================================ */
+.tx-demo {
+  width: 100%;
+  font-size: 13px;
+  color: var(--tx-text-color-primary, #303133);
+}
+
+.tx-demo--max-400 {
+  max-width: 400px;
+}
+
+.tx-demo--max-520 {
+  max-width: 520px;
+}
+
+.tx-demo__col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tx-demo__col--10 {
+  gap: 10px;
+}
+
+.tx-demo__col--18 {
+  gap: 18px;
+}
+
+.tx-demo__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+label.tx-demo__row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tx-demo__label {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--tx-text-color-secondary, #909399);
+}
+
+.tx-demo__meta {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--tx-text-color-secondary, #909399);
+}
+
+.tx-demo__title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--tx-text-color-primary, #303133);
+}
+
+.tx-demo__desc {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--tx-text-color-secondary, #909399);
+}
