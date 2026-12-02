@@ -27,7 +27,10 @@ jobs:
   publish:
     name: Publish - tuff-intelligence
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Up to about 30 min for @talex-touch/utils to reach npm and 30 min for the
+    # published version to become readable (scripts/publish-package.mjs),
+    # plus install, tests and build.
+    timeout-minutes: 75
     permissions:
       contents: read
       # Required for npm OIDC trusted publishing; see package-tuff-cli-publish.yml.
