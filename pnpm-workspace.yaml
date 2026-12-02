@@ -238,7 +238,7 @@ overrides:
   # Nuxt (#app) and apps/nexus sfc-typed-router must share one vue-router copy so
   # RouteNamedMap and NavigationGuard types do not split across two resolved versions.
   vue-router: ^5.5.0
-  ws: 8.21.0
+  ws: 8.23.0
   yaml@^1.0.0: 1.10.3
   yaml@^2.0.0: 2.9.0
   yauzl: 3.4.0
