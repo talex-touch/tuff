@@ -871,7 +871,7 @@ class BeamDither {
 
   frame(dt) {
     const o = this.o;
-    const { ctx, cell, cols, idx, sd, ed, nx, ny, ang, base, has, dpr } = this;
+    const { ctx, cell, cols, idx, sd, ed, nx, ny, ang, base, dpr } = this;
     if (!ctx || !idx) return;
     this.t += dt * o.speed;
     this.fadeIn = Math.min(1, this.fadeIn + dt / 0.6);
