@@ -280,6 +280,79 @@ function toScanFile(relativePath: string, content: Buffer): PluginSecurityScanFi
   }
 }
 
+function collectDeclaredFileIconRefs(
+  manifest: Record<string, unknown>,
+): Array<{ location: string, value: string }> {
+  const refs: Array<{ location: string, value: string }> = []
+  const inspectIcon = (icon: unknown, location: string): void => {
+    if (!isRecord(icon) || icon.type !== 'file')
+      return
+    const rawValue = typeof icon.value === 'string' ? icon.value.trim() : ''
+    refs.push({ location, value: rawValue })
+  }
+
+  inspectIcon(manifest.icon, 'manifest.icon')
+
+  if (Array.isArray(manifest.features)) {
+    for (let index = 0; index < manifest.features.length; index += 1) {
+      const feature = manifest.features[index]
+      if (!isRecord(feature))
+        continue
+      const featureId = typeof feature.id === 'string' && feature.id.trim()
+        ? feature.id.trim()
+        : `features[${index}]`
+      inspectIcon(feature.icon, `manifest.features.${featureId}.icon`)
+    }
+  }
+
+  return refs
+}
+
+function resolveDeclaredIconCandidates(rawIconPath: string): string[] | null {
+  const normalized = rawIconPath.replace(/\\/g, '/').replace(/^\.\//, '').trim()
+  if (
+    !normalized
+    || normalized.includes('\0')
+    || normalized.startsWith('/')
+    || /^[a-z]:/i.test(normalized)
+  ) {
+    return null
+  }
+  const segments = normalized.split('/')
+  if (segments.some(segment => !segment || segment === '.' || segment === '..')) {
+    return null
+  }
+  const fileName = segments[segments.length - 1]
+  return Array.from(new Set([
+    normalized,
+    `src/${normalized}`,
+    ...(fileName ? [`public/${fileName}`] : []),
+  ]))
+}
+
+function assertDeclaredFileIconAssetsPresent(
+  manifest: Record<string, unknown>,
+  filesByPath: Map<string, Buffer>,
+): void {
+  const missing: string[] = []
+  for (const ref of collectDeclaredFileIconRefs(manifest)) {
+    const candidates = resolveDeclaredIconCandidates(ref.value)
+    if (!candidates) {
+      missing.push(`${ref.location}="${ref.value}" (invalid relative path)`)
+      continue
+    }
+    const found = candidates.some(candidate => filesByPath.has(candidate))
+    if (!found) {
+      missing.push(`${ref.location}="${ref.value}"`)
+    }
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `NPM plugin package is missing declared file icon asset(s): ${missing.join(', ')}`,
+    )
+  }
+}
+
 function verifyStagedFileMap(
   manifest: Record<string, unknown>,
   filesByPath: Map<string, Buffer>,
@@ -469,6 +542,8 @@ export function validateStagedNpmPackage(
   if (!integrityPassed) {
     throw new Error('NPM plugin package integrity failed: manifest._files or manifest._signature does not match staged files.')
   }
+
+  assertDeclaredFileIconAssetsPresent(manifest, filesByPath)
 
   const scanFiles = Array.from(filesByPath.entries()).map(([relativePath, content]) =>
     toScanFile(relativePath, content),

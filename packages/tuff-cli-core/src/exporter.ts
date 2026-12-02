@@ -1154,7 +1154,17 @@ export async function build(userOptions?: Options) {
     { from: opts.widgetsDir, to: 'widgets' },
     { from: 'preload.js', to: 'preload.js' },
     { from: 'README.md', to: 'README.md' },
+    { from: 'help.md', to: 'help.md' },
   ]
+  const rawHelpFile = (sourceManifest as { helpFile?: unknown } | undefined)?.helpFile
+  const declaredHelpFile = typeof rawHelpFile === 'string' ? rawHelpFile.trim() : ''
+  if (declaredHelpFile && declaredHelpFile !== 'help.md' && !path.isAbsolute(declaredHelpFile) && !declaredHelpFile.includes('..')) {
+    const resolvedHelp = path.resolve(opts.root, declaredHelpFile)
+    const rootWithSep = opts.root.endsWith(path.sep) ? opts.root : `${opts.root}${path.sep}`
+    if (resolvedHelp.startsWith(rootWithSep)) {
+      filesToCopy.push({ from: declaredHelpFile, to: declaredHelpFile })
+    }
+  }
 
   for (const file of filesToCopy) {
     const source = path.resolve(opts.root, file.from)

@@ -10,6 +10,7 @@
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -74,6 +75,19 @@ const KNOWN_PERMISSION_IDS = new Set([
 ])
 
 const NPM_DISCOVERY_KEYWORDS = new Set(['tuff-plugin', 'talex-touch-plugin'])
+const ALLOWED_PREFERENCE_FIELD_TYPES = new Set([
+  'text',
+  'secret',
+  'boolean',
+  'select',
+  'number',
+  'file',
+  'directory',
+  'textarea',
+])
+const PREFERENCE_KEY_RE = /^[a-z][\w.-]{0,47}$/i
+const FORBIDDEN_PREFERENCE_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
+const MAX_PRIMARY_PREFERENCE_FIELDS = 5
 
 function resolveSearchProviderPermissionIds(scopes = []) {
   const permissionIds = scopes.flatMap((scope) => {
@@ -394,6 +408,295 @@ export function resolveContainedEntryPath(pluginPath, entryFile) {
   return resolvedEntry
 }
 
+function hasControlChar(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1F || code === 0x7F)
+      return true
+  }
+  return false
+}
+
+function isValidLocalizedText(value, requireNonEmpty) {
+  if (typeof value === 'string')
+    return requireNonEmpty ? value.trim().length > 0 : true
+  if (!isPlainObject(value) || typeof value.default !== 'string')
+    return false
+  if (requireNonEmpty && value.default.trim().length === 0)
+    return false
+  if (value.locales !== undefined) {
+    if (!isPlainObject(value.locales))
+      return false
+    for (const localeVal of Object.values(value.locales)) {
+      if (localeVal !== undefined && typeof localeVal !== 'string')
+        return false
+    }
+  }
+  return true
+}
+
+/**
+ * Validate declarative `manifest.preferences` schema.
+ * Rejects invalid field types, invalid/duplicate keys, malformed constraints,
+ * and hardcoded non-empty defaults on `type: "secret"`.
+ * Emits a restraint warning when more than 5 primary (non-advanced) fields are declared.
+ *
+ * @returns true when the plugin should fail.
+ */
+export function checkManifestPreferences(pluginName, preferences) {
+  if (preferences === undefined)
+    return false
+
+  if (!Array.isArray(preferences)) {
+    logError(pluginName, 'manifest.preferences must be an array')
+    return true
+  }
+
+  let failed = false
+  const seenKeys = new Set()
+  let primaryCount = 0
+
+  for (let index = 0; index < preferences.length; index += 1) {
+    const field = preferences[index]
+    if (!isPlainObject(field)) {
+      logError(pluginName, `manifest.preferences[${index}] must be a plain object`)
+      failed = true
+      continue
+    }
+
+    const rawKey = field.key
+    const label = typeof rawKey === 'string' && rawKey ? rawKey : `#${index}`
+    if (typeof rawKey !== 'string' || FORBIDDEN_PREFERENCE_KEYS.has(rawKey) || !PREFERENCE_KEY_RE.test(rawKey)) {
+      logError(pluginName, `manifest.preferences[${index}] has invalid key "${String(rawKey)}"`)
+      failed = true
+    }
+    else if (seenKeys.has(rawKey)) {
+      logError(pluginName, `manifest.preferences declares duplicate key "${rawKey}"`)
+      failed = true
+    }
+    else {
+      seenKeys.add(rawKey)
+    }
+
+    const typeValid = typeof field.type === 'string' && ALLOWED_PREFERENCE_FIELD_TYPES.has(field.type)
+    if (!typeValid) {
+      logError(
+        pluginName,
+        `manifest.preferences "${label}" has invalid type "${String(field.type)}" (allowed: ${Array.from(ALLOWED_PREFERENCE_FIELD_TYPES).join(', ')})`,
+      )
+      failed = true
+    }
+
+    if (!isValidLocalizedText(field.title, true)) {
+      logError(pluginName, `manifest.preferences "${label}" must define a non-empty title`)
+      failed = true
+    }
+
+    for (const textProp of ['description', 'placeholder', 'label', 'deprecationMessage']) {
+      if (field[textProp] !== undefined && !isValidLocalizedText(field[textProp], false)) {
+        logError(pluginName, `manifest.preferences "${label}" has invalid localized text for "${textProp}"`)
+        failed = true
+      }
+    }
+
+    for (const boolProp of ['required', 'advanced']) {
+      if (field[boolProp] !== undefined && typeof field[boolProp] !== 'boolean') {
+        logError(pluginName, `manifest.preferences "${label}" flag "${boolProp}" must be a boolean`)
+        failed = true
+      }
+    }
+
+    if (field.advanced === true) {
+      if (field.required === true) {
+        logWarn(
+          pluginName,
+          `manifest.preferences "${label}" is marked both required and advanced — consider keeping required fields primary`,
+        )
+      }
+    }
+    else {
+      primaryCount += 1
+    }
+
+    if (field.scope !== undefined && field.scope !== 'plugin' && field.scope !== 'feature') {
+      logError(pluginName, `manifest.preferences "${label}" scope must be "plugin" or "feature"`)
+      failed = true
+    }
+
+    if (field.featureId !== undefined) {
+      if (typeof field.featureId !== 'string' || !field.featureId.trim() || field.featureId.length > 128) {
+        logError(pluginName, `manifest.preferences "${label}" featureId must be a non-empty string (<= 128 chars)`)
+        failed = true
+      }
+    }
+    else if (field.scope === 'feature') {
+      logError(pluginName, `manifest.preferences "${label}" with scope "feature" must specify featureId`)
+      failed = true
+    }
+
+    if (!typeValid)
+      continue
+
+    if (field.type === 'secret') {
+      if (field.default !== undefined && field.default !== null && field.default !== '') {
+        logError(pluginName, `manifest.preferences secret "${label}" must not declare a hardcoded non-empty default`)
+        failed = true
+      }
+      continue
+    }
+
+    if (field.type === 'select') {
+      const optionValues = new Set()
+      if (!Array.isArray(field.options) || field.options.length === 0) {
+        logError(pluginName, `manifest.preferences select "${label}" must declare a non-empty options array`)
+        failed = true
+      }
+      else {
+        for (let optIndex = 0; optIndex < field.options.length; optIndex += 1) {
+          const opt = field.options[optIndex]
+          if (
+            !isPlainObject(opt)
+            || typeof opt.value !== 'string'
+            || opt.value.length === 0
+            || !isValidLocalizedText(opt.label, true)
+            || (opt.description !== undefined && !isValidLocalizedText(opt.description, false))
+          ) {
+            logError(pluginName, `manifest.preferences select "${label}" has invalid option at index ${optIndex}`)
+            failed = true
+            continue
+          }
+          if (optionValues.has(opt.value)) {
+            logError(pluginName, `manifest.preferences select "${label}" has duplicate option value "${opt.value}"`)
+            failed = true
+          }
+          else {
+            optionValues.add(opt.value)
+          }
+        }
+      }
+      if (field.default !== undefined && (typeof field.default !== 'string' || (optionValues.size > 0 && !optionValues.has(field.default)))) {
+        logError(pluginName, `manifest.preferences select "${label}" default must match one of its option values`)
+        failed = true
+      }
+      continue
+    }
+
+    if (field.type === 'number') {
+      const minValid = field.min === undefined || (typeof field.min === 'number' && Number.isFinite(field.min))
+      const maxValid = field.max === undefined || (typeof field.max === 'number' && Number.isFinite(field.max))
+      const stepValid = field.step === undefined || (typeof field.step === 'number' && Number.isFinite(field.step) && field.step > 0)
+      if (!minValid || !maxValid || !stepValid) {
+        logError(pluginName, `manifest.preferences number "${label}" has invalid min/max/step constraint`)
+        failed = true
+      }
+      if (typeof field.min === 'number' && typeof field.max === 'number' && field.min > field.max) {
+        logError(pluginName, `manifest.preferences number "${label}" min (${field.min}) exceeds max (${field.max})`)
+        failed = true
+      }
+      if (field.default !== undefined) {
+        if (typeof field.default !== 'number' || !Number.isFinite(field.default)) {
+          logError(pluginName, `manifest.preferences number "${label}" default must be a finite number`)
+          failed = true
+        }
+        else if ((typeof field.min === 'number' && field.default < field.min) || (typeof field.max === 'number' && field.default > field.max)) {
+          logError(pluginName, `manifest.preferences number "${label}" default (${field.default}) is out of range`)
+          failed = true
+        }
+      }
+      continue
+    }
+
+    if (field.type === 'boolean') {
+      if (field.default !== undefined && typeof field.default !== 'boolean') {
+        logError(pluginName, `manifest.preferences boolean "${label}" default must be a boolean`)
+        failed = true
+      }
+      continue
+    }
+
+    if (field.maxLength !== undefined && (typeof field.maxLength !== 'number' || !Number.isInteger(field.maxLength) || field.maxLength <= 0)) {
+      logError(pluginName, `manifest.preferences "${label}" maxLength must be a positive integer`)
+      failed = true
+    }
+
+    if (field.type === 'file' && field.extensions !== undefined) {
+      const validExts = Array.isArray(field.extensions)
+        && field.extensions.every(
+          ext => typeof ext === 'string' && ext.trim().length > 0 && !ext.includes('/') && !ext.includes('\\') && !ext.includes('..') && !hasControlChar(ext),
+        )
+      if (!validExts) {
+        logError(pluginName, `manifest.preferences file "${label}" extensions must be safe extension strings`)
+        failed = true
+      }
+    }
+
+    if (field.default !== undefined) {
+      if (typeof field.default !== 'string') {
+        logError(pluginName, `manifest.preferences "${label}" default must be a string`)
+        failed = true
+      }
+      else if ((field.type === 'file' || field.type === 'directory') && hasControlChar(field.default)) {
+        logError(pluginName, `manifest.preferences "${label}" path default must not contain control characters`)
+        failed = true
+      }
+      else if (typeof field.maxLength === 'number' && Number.isInteger(field.maxLength) && field.maxLength > 0 && field.default.length > field.maxLength) {
+        logError(pluginName, `manifest.preferences "${label}" default exceeds maxLength (${field.maxLength})`)
+        failed = true
+      }
+    }
+  }
+
+  if (primaryCount > MAX_PRIMARY_PREFERENCE_FIELDS) {
+    logWarn(
+      pluginName,
+      `manifest.preferences declares ${primaryCount} primary fields (recommended <= ${MAX_PRIMARY_PREFERENCE_FIELDS}); move secondary fields under "advanced: true"`,
+    )
+  }
+
+  return failed
+}
+
+/**
+ * Validate optional `manifest.helpFile` stays strictly inside `pluginPath` and exists as a file.
+ *
+ * @returns true when the plugin should fail.
+ */
+export function checkManifestHelpFile(pluginName, pluginPath, helpFile) {
+  const MAX_HELP_FILE_BYTES = 64 * 1024
+  if (helpFile === undefined)
+    return false
+  if (
+    typeof helpFile !== 'string'
+    || !helpFile.trim()
+    || helpFile !== helpFile.trim()
+    || helpFile.includes('\\')
+    || /^[a-z]:/i.test(helpFile)
+    || hasControlChar(helpFile)
+  ) {
+    logError(pluginName, `manifest.helpFile "${String(helpFile)}" must be a contained relative path`)
+    return true
+  }
+  const resolvedHelpPath = resolveContainedEntryPath(pluginPath, helpFile)
+  if (!resolvedHelpPath) {
+    logError(pluginName, `manifest.helpFile "${helpFile}" resolves outside plugin directory`)
+    return true
+  }
+  if (!fs.existsSync(resolvedHelpPath)) {
+    logError(pluginName, `Declared manifest.helpFile "${helpFile}" not found`)
+    return true
+  }
+  const stat = fs.statSync(resolvedHelpPath)
+  if (!stat.isFile()) {
+    logError(pluginName, `Declared manifest.helpFile "${helpFile}" is not a file`)
+    return true
+  }
+  if (stat.size > MAX_HELP_FILE_BYTES) {
+    logError(pluginName, `Declared manifest.helpFile "${helpFile}" exceeds ${MAX_HELP_FILE_BYTES} bytes (${stat.size} bytes)`)
+    return true
+  }
+  return false
+}
+
 for (const pluginName of pluginDirs) {
   totalPlugins++
   const pluginPath = path.join(pluginsDir, pluginName)
@@ -445,6 +748,12 @@ for (const pluginName of pluginDirs) {
     pluginHasError = true
 
   if (checkFeaturePlatformShape(pluginName, manifest?.features))
+    pluginHasError = true
+
+  if (checkManifestPreferences(pluginName, manifest?.preferences))
+    pluginHasError = true
+
+  if (checkManifestHelpFile(pluginName, pluginPath, manifest?.helpFile))
     pluginHasError = true
 
   // 2. Required fields: id (or name), name, version
@@ -729,6 +1038,100 @@ function selfTest() {
     {
       name: 'contained relative entry path is accepted',
       run: () => resolveContainedEntryPath('/tmp/plugin-root', 'dist/index.mjs') === path.resolve('/tmp/plugin-root', 'dist/index.mjs'),
+      expect: true,
+    },
+    {
+      name: 'invalid manifest.preferences field type is rejected',
+      run: () => checkManifestPreferences('probe', [{ key: 'accent', type: 'color', title: 'Accent' }]),
+      expect: true,
+    },
+    {
+      name: 'duplicate manifest.preferences keys are rejected',
+      run: () => checkManifestPreferences('probe', [
+        { key: 'endpoint', type: 'text', title: 'Endpoint' },
+        { key: 'endpoint', type: 'text', title: 'Duplicate' },
+      ]),
+      expect: true,
+    },
+    {
+      name: 'hardcoded non-empty default on secret preference is rejected',
+      run: () => checkManifestPreferences('probe', [{ key: 'apiKey', type: 'secret', title: 'API Key', default: 'sk-hardcoded' }]),
+      expect: true,
+    },
+    {
+      name: 'valid manifest.preferences with secret and select fields is accepted',
+      run: () => checkManifestPreferences('probe', [
+        { key: 'apiKey', type: 'secret', title: 'API Key' },
+        { key: 'mode', type: 'select', title: 'Mode', default: 'fast', options: [{ label: 'Fast', value: 'fast' }] },
+      ]),
+      expect: false,
+    },
+    {
+      name: 'more than 5 primary preference fields warns without failing',
+      run: () => checkManifestPreferences(
+        'probe',
+        Array.from({ length: 6 }, (_, index) => ({ key: `opt${index + 1}`, type: 'text', title: `Opt ${index + 1}` })),
+      ),
+      expect: false,
+    },
+    {
+      name: 'manifest.helpFile escaping plugin directory is rejected',
+      run: () => checkManifestHelpFile('probe', '/tmp/plugin-root', '../outside.md'),
+      expect: true,
+    },
+    {
+      name: 'missing declared manifest.helpFile on disk is rejected',
+      run: () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tuff-validate-help-missing-'))
+        try {
+          return checkManifestHelpFile('probe', dir, 'help.md')
+        }
+        finally {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      },
+      expect: true,
+    },
+    {
+      name: 'existing contained manifest.helpFile on disk is accepted',
+      run: () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tuff-validate-help-ok-'))
+        try {
+          fs.writeFileSync(path.join(dir, 'help.md'), '# Help\n')
+          return checkManifestHelpFile('probe', dir, 'help.md')
+        }
+        finally {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      },
+      expect: false,
+    },
+    {
+      name: 'manifest.helpFile at exact 64 KiB boundary is accepted',
+      run: () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tuff-validate-help-64k-'))
+        try {
+          fs.writeFileSync(path.join(dir, 'help.md'), 'a'.repeat(64 * 1024))
+          return checkManifestHelpFile('probe', dir, 'help.md')
+        }
+        finally {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      },
+      expect: false,
+    },
+    {
+      name: 'manifest.helpFile exceeding 64 KiB is rejected',
+      run: () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tuff-validate-help-over64k-'))
+        try {
+          fs.writeFileSync(path.join(dir, 'help.md'), 'a'.repeat(64 * 1024 + 1))
+          return checkManifestHelpFile('probe', dir, 'help.md')
+        }
+        finally {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      },
       expect: true,
     },
   ]
