@@ -89,17 +89,19 @@ const displayTitle = computed(() => {
 
 const displayDescription = computed(() => {
   const rawDesc = props.emptyState.description || ''
-  if (
-    props.emptyState.kind === 'setup' &&
-    HOST_SETUP_MISSING_DESC_RE.test(rawDesc) &&
-    setupFields.value.length > 0
-  ) {
-    const names = setupFields.value.slice(0, 3).map((field) => loc(field.title) || field.key)
-    const suffix = setupFields.value.length > 3 ? ` (+${setupFields.value.length - 3})` : ''
-    const separator = appLocale.value.startsWith('zh') ? '、' : ', '
-    return t('corebox.declarative.setupMissingDescription', {
-      fields: `${names.join(separator)}${suffix}`
-    })
+  if (props.emptyState.kind === 'setup' && HOST_SETUP_MISSING_DESC_RE.test(rawDesc)) {
+    if (loadingSetup.value) {
+      return ''
+    }
+    if (setupFields.value.length > 0) {
+      const names = setupFields.value.slice(0, 3).map((field) => loc(field.title) || field.key)
+      const suffix = setupFields.value.length > 3 ? ` (+${setupFields.value.length - 3})` : ''
+      const separator = appLocale.value.startsWith('zh') ? '、' : ', '
+      return t('corebox.declarative.setupMissingDescription', {
+        fields: `${names.join(separator)}${suffix}`
+      })
+    }
+    return t('corebox.declarative.setupMissingFallback')
   }
   return rawDesc
 })
@@ -139,6 +141,8 @@ async function loadSetupSchema(): Promise<void> {
 
   loadingSetup.value = true
   setupError.value = ''
+  setupFields.value = []
+  helpMarkdown.value = null
   try {
     const response = await transport.send(pluginPreferencesGetSchemaEvent, {
       pluginName: props.pluginName

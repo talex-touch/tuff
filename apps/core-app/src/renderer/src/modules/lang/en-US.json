@@ -10526,6 +10526,7 @@
       "setupSaveFailed": "Failed to save preferences",
       "setupTitle": "Configure {plugin}",
       "setupMissingDescription": "Missing required preferences: {fields}",
+      "setupMissingFallback": "Complete required preferences before continuing",
       "saveAndContinue": "Save & Continue",
       "openPreferences": "Open Full Preferences",
       "setupGuide": "View setup guide"

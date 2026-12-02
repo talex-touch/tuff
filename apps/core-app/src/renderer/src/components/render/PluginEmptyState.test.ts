@@ -211,6 +211,33 @@ describe('PluginEmptyState', () => {
     )
     expect(wrapper.get('.PluginEmptyState-Description').text()).toContain('音乐 API 服务地址')
 
+    // Switching plugins clears stale fields and hides host-default English description while loading,
+    // and falls back to localized catalog copy if schema loading fails
+    let rejectNext: ((error: Error) => void) | undefined
+    sendMock.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectNext = reject
+        })
+    )
+    await wrapper.setProps({
+      pluginName: 'touch-translation',
+      featureId: 'translate',
+      emptyState: {
+        kind: 'setup',
+        title: 'Configure touch-translation',
+        description: 'Missing required preferences: OpenAI API Key',
+        openPreferences: true
+      }
+    })
+    expect(wrapper.find('.PluginEmptyState-Description').exists()).toBe(false)
+
+    rejectNext?.(new Error('network'))
+    await flushPromises()
+    expect(wrapper.get('.PluginEmptyState-Description').text()).toBe(
+      'corebox.declarative.setupMissingFallback'
+    )
+
     wrapper.unmount()
   })
 })

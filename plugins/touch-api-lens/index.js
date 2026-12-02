@@ -935,16 +935,6 @@ function consumeLeadingShellToken(input) {
           i += 1
           continue
         }
-        if (next === 'n') {
-          current += '\n'
-          i += 1
-          continue
-        }
-        if (next === 't') {
-          current += '\t'
-          i += 1
-          continue
-        }
       }
       if (ch === '"') {
         quote = ''
@@ -969,6 +959,27 @@ function consumeLeadingShellToken(input) {
   }
 
   return { token: current, rest: str.slice(i).trim() }
+}
+
+function encodeDataUrlEncodeOperand(raw) {
+  const str = String(raw ?? '')
+  const eqIdx = str.indexOf('=')
+  if (eqIdx === 0)
+    return encodeURIComponent(str.slice(1))
+  if (eqIdx > 0)
+    return `${str.slice(0, eqIdx)}=${encodeURIComponent(str.slice(eqIdx + 1))}`
+  return encodeURIComponent(str)
+}
+
+function assembleShorthandDataParts(parts) {
+  let combined = ''
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    if (i > 0 && part.joiner)
+      combined += part.joiner
+    combined += part.value
+  }
+  return combined
 }
 
 function parseShorthandRequest(rawInput) {
@@ -1036,7 +1047,13 @@ function parseShorthandRequest(rawInput) {
         const value = consumeLeadingShellToken(head.rest)
         if (!value)
           break
-        dataParts.push(value.token)
+        const encodedValue = tok === '--data-urlencode'
+          ? encodeDataUrlEncodeOperand(value.token)
+          : value.token
+        dataParts.push({
+          value: encodedValue,
+          joiner: tok === '--json' ? '' : '&',
+        })
         remaining = value.rest
         continue
       }
@@ -1048,10 +1065,16 @@ function parseShorthandRequest(rawInput) {
         || tok.startsWith('--data-urlencode=')
         || tok.startsWith('--json=')
       ) {
-        if (tok.startsWith('--json='))
+        const isJsonOpt = tok.startsWith('--json=')
+        const isUrlEncodeOpt = tok.startsWith('--data-urlencode=')
+        if (isJsonOpt)
           isJsonFlag = true
         const eqIdx = tok.indexOf('=')
-        dataParts.push(tok.slice(eqIdx + 1))
+        const rawVal = tok.slice(eqIdx + 1)
+        dataParts.push({
+          value: isUrlEncodeOpt ? encodeDataUrlEncodeOperand(rawVal) : rawVal,
+          joiner: isJsonOpt ? '' : '&',
+        })
         remaining = head.rest
         continue
       }
@@ -1060,7 +1083,7 @@ function parseShorthandRequest(rawInput) {
     }
 
     if (dataParts.length > 0) {
-      body = dataParts.join('&').slice(0, MAX_BODY_CHARS)
+      body = assembleShorthandDataParts(dataParts).slice(0, MAX_BODY_CHARS)
     }
     else if (remaining) {
       body = remaining.slice(0, MAX_BODY_CHARS)

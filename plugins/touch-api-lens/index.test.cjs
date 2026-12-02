@@ -722,4 +722,26 @@ test('parses inline -d / --data-raw / --json flags in shorthand requests without
   assert.equal(harness.state.httpCalls[1].body, '{"ok":true}')
   assert.equal(harness.state.httpCalls[1].headers['Content-Type'], 'application/json')
   assert.equal(harness.state.httpCalls[1].headers.Accept, 'application/json')
+
+  // Preserves literal \n/\t inside double-quoted JSON, concatenates repeated --json without &, and encodes --data-urlencode
+  await harness.module.onFeatureTriggered('api-lens', {
+    text: 'POST https://api.example.com/v1/multiline --json "{\\"msg\\":\\"a\\nb\\tc\\"}"',
+  })
+  const multiSendItem = findItemByAction(harness.state.items, 'send-request')
+  await harness.module.onItemAction(multiSendItem, { actionId: 'send-request' })
+  assert.deepEqual(JSON.parse(harness.state.httpCalls[2].body), { msg: 'a\nb\tc' })
+
+  await harness.module.onFeatureTriggered('api-lens', {
+    text: 'POST https://api.example.com/v1/concat --json \'{"a":\' --json \'1}\'',
+  })
+  const concatSendItem = findItemByAction(harness.state.items, 'send-request')
+  await harness.module.onItemAction(concatSendItem, { actionId: 'send-request' })
+  assert.equal(harness.state.httpCalls[3].body, '{"a":1}')
+
+  await harness.module.onFeatureTriggered('api-lens', {
+    text: 'POST https://api.example.com/v1/form --data-urlencode \'q=a&b=c\' --data-urlencode=tag=x+y',
+  })
+  const formSendItem = findItemByAction(harness.state.items, 'send-request')
+  await harness.module.onItemAction(formSendItem, { actionId: 'send-request' })
+  assert.equal(harness.state.httpCalls[4].body, 'q=a%26b%3Dc&tag=x%2By')
 })
