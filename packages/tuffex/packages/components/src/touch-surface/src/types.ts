@@ -12,6 +12,12 @@ export interface TouchSurfaceProps {
   surface?: TouchSurfaceBase | Component
   /** Turns the touch effect off; the surface stays as it is drawn. */
   disabled?: boolean
+  /**
+   * Allows text selection inside the surface. Disabled by default so pressing or sweeping
+   * across the surface does not accidentally highlight text.
+   * @default false
+   */
+  selectable?: boolean
   /** How far it leans toward the pointer, as a share of half its size, with the pointer at its edge. @default 0.1 */
   lean?: number
   /** The most it leans, px. @default 12 */

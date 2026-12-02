@@ -1,0 +1,219 @@
+// TxBaseAnchor: ported from packages/tuffex/packages/components/src/base-anchor/src/TxBaseAnchor.vue.
+.tx-base-anchor__reference {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+}
+
+.tx-base-anchor__reference.is-full-width {
+  display: flex;
+  width: 100%;
+}
+
+.tx-base-anchor__reference.is-virtual-reference {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tx-base-anchor {
+  padding: 0;
+  background: transparent;
+  border: none;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.tx-base-anchor.is-parked {
+  width: max-content;
+}
+
+.tx-base-anchor__clip {
+  position: relative;
+  pointer-events: auto;
+  overflow: hidden;
+  visibility: hidden;
+  z-index: 2;
+}
+
+.tx-base-anchor__bridge {
+  position: absolute;
+  pointer-events: auto;
+}
+
+.tx-base-anchor__body {
+  display: flex;
+  flex-direction: column;
+}
+
+.tx-base-anchor__arrow {
+  position: absolute;
+  width: var(--tx-ba-arrow-size, 10px);
+  height: var(--tx-ba-arrow-size, 10px);
+  pointer-events: none;
+  background: transparent;
+  overflow: hidden;
+  z-index: 4;
+}
+
+.tx-base-anchor__arrow[data-side='bottom'] {
+  clip-path: inset(0 0 50% 0);
+}
+
+.tx-base-anchor__arrow[data-side='top'] {
+  clip-path: inset(50% 0 0 0);
+}
+
+.tx-base-anchor__arrow[data-side='left'] {
+  clip-path: inset(0 0 0 50%);
+}
+
+.tx-base-anchor__arrow[data-side='right'] {
+  clip-path: inset(0 50% 0 0);
+}
+
+.tx-base-anchor__arrow::before,
+.tx-base-anchor__arrow::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  box-sizing: border-box;
+}
+
+.tx-base-anchor__arrow::before {
+  background: color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 72%, transparent);
+}
+
+.tx-base-anchor__arrow::after {
+  inset: 1px;
+  background: var(--tx-bg-color-overlay, #fff);
+}
+
+.tx-base-anchor__arrow[data-bg='mask']::after {
+  background: var(--tx-card-fake-background, var(--tx-bg-color-overlay, #fff));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.tx-base-anchor__arrow[data-bg='blur']::after {
+  background: color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 12%, transparent);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+}
+
+.tx-base-anchor__arrow[data-bg='glass']::after {
+  background: color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 50%, transparent);
+  backdrop-filter: blur(22px) saturate(185%) contrast(1.08);
+  -webkit-backdrop-filter: blur(22px) saturate(185%) contrast(1.08);
+}
+
+.tx-base-anchor__arrow[data-bg='refraction']::after {
+  background: color-mix(in srgb, var(--tx-surface-refraction-mask-color, var(--tx-bg-color-overlay, #fff)) 22%, transparent);
+  backdrop-filter: blur(18px) saturate(162%) contrast(1.06) brightness(1.02);
+  -webkit-backdrop-filter: blur(18px) saturate(162%) contrast(1.06) brightness(1.02);
+}
+
+.tx-base-anchor__arrow[data-bg='pure']::after {
+  background: var(--tx-fill-color-lighter, var(--tx-bg-color-overlay, #fff));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html.contrast .tx-base-anchor__arrow:is([data-bg='blur'], [data-bg='glass'], [data-bg='refraction'])::after,
+html[data-tx-contrast='high'] .tx-base-anchor__arrow:is([data-bg='blur'], [data-bg='glass'], [data-bg='refraction'])::after {
+  background: var(--tx-fill-color-lighter, var(--tx-bg-color-overlay, #fff));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+@media (prefers-contrast: more) {
+  html:not([data-tx-contrast='normal']) .tx-base-anchor__arrow:is([data-bg='blur'], [data-bg='glass'], [data-bg='refraction'])::after {
+    background: var(--tx-fill-color-lighter, var(--tx-bg-color-overlay, #fff));
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+.tx-base-anchor__outline-path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 88%, transparent);
+  stroke-width: 1;
+  stroke-linecap: butt;
+  stroke-linejoin: round;
+  shape-rendering: geometricPrecision;
+  vector-effect: non-scaling-stroke;
+}
+
+.tx-base-anchor__content {
+  position: relative;
+  will-change: transform;
+  max-height: var(--tx-ba-max-height, 420px);
+}
+
+.tx-base-anchor__card {
+  width: 100%;
+  max-height: var(--tx-ba-max-height, 420px);
+  overflow: hidden;
+
+  .tx-card__body {
+    min-height: 0;
+    overflow: auto;
+  }
+}
+
+.tx-base-anchor__outline {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.tx-base-anchor.is-unlimited-height .tx-base-anchor__content,
+.tx-base-anchor.is-unlimited-height .tx-base-anchor__card {
+  max-height: none;
+}
+
+.tx-base-anchor__liquid {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.tx-base-anchor__liquid-goo {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+.tx-base-anchor__liquid-shadow {
+  position: absolute;
+  opacity: 0;
+  box-shadow: 5px 10px 26px rgba(0, 0, 0, 0.14);
+}
+
+.tx-base-anchor__liquid-panel {
+  position: relative;
+  width: 100%;
+  max-height: var(--tx-ba-max-height, 420px);
+  overflow: auto;
+  box-sizing: border-box;
+}
+
+.tx-base-anchor.is-liquid .tx-base-anchor__clip {
+  overflow: visible;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-base-anchor__content {
+    transition: none !important;
+  }
+}

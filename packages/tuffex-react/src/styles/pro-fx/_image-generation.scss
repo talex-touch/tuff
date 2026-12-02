@@ -1,0 +1,42 @@
+// TxImageGeneration: ported from packages/tuffex/packages/components/src/image-generation/src/styles.ts.
+.image-gen-root {
+  position: relative;
+  display: inline-block;
+  isolation: isolate;
+  overflow: hidden;
+  vertical-align: top;
+  line-height: 0;
+  flex: 0 0 auto;
+}
+
+.image-gen-root > .image-gen-shader,
+.image-gen-root > .image-gen-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  border-radius: inherit;
+  display: block;
+}
+
+.image-gen-root > .image-gen-shader {
+  z-index: 1;
+}
+
+.image-gen-root > .image-gen-overlay {
+  z-index: 2;
+}
+
+.image-gen-root > .image-gen-child {
+  position: relative;
+  z-index: 0;
+  display: block;
+  line-height: normal;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image-gen-root > .image-gen-overlay {
+    transition: none !important;
+  }
+}

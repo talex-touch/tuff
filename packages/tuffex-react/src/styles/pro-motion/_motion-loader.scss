@@ -1,0 +1,75 @@
+.tx-motion-loader {
+  --tx-motion-loader-scale: 1;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: var(--tx-text-color-primary, #1f2329);
+  font-size: 14px;
+  line-height: 1.4;
+  vertical-align: middle;
+
+  &--xs {
+    --tx-motion-loader-scale: 0.65;
+  }
+
+  &--sm {
+    --tx-motion-loader-scale: 0.85;
+  }
+
+  &--lg {
+    --tx-motion-loader-scale: 1.25;
+  }
+
+  &__stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 140px;
+    min-height: 90px;
+    zoom: var(--tx-motion-loader-scale);
+  }
+
+  &__scene {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 140px;
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+      border-width: 0;
+      border-style: solid;
+      border-color: var(--tx-border-color, #dcdfe6);
+    }
+
+    svg {
+      display: block;
+    }
+
+    .tx-skeleton__item {
+      animation: none;
+    }
+  }
+
+  &__morph-text {
+    display: inline-block;
+  }
+
+  &__label {
+    color: var(--tx-text-color-regular, #606266);
+    font-size: 13px;
+    text-align: center;
+  }
+
+  &__label--hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+}

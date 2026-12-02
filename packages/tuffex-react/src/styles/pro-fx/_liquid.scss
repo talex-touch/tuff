@@ -1,0 +1,42 @@
+// TxLiquid & TxLiquidItem: ported from packages/tuffex/packages/components/src/liquid/.
+.tx-liquid {
+  position: relative;
+  isolation: isolate;
+}
+
+.tx-liquid__silhouette {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: -1;
+  will-change: filter, transform;
+}
+
+.tx-liquid__overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 9999;
+}
+
+.tx-liquid-item {
+  display: inline-block;
+  will-change: transform;
+}
+
+.tx-liquid-item--observed {
+  display: contents;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-liquid__silhouette,
+  .tx-liquid-item {
+    will-change: auto;
+  }
+}

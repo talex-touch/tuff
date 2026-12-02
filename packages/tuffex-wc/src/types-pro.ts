@@ -928,6 +928,7 @@ export interface TxTextTransformerWcProps {
 export interface TxTouchSurfaceWcProps {
   surface?: unknown
   disabled?: boolean
+  selectable?: boolean
   lean?: number
   maxLean?: number
   hoverLift?: number

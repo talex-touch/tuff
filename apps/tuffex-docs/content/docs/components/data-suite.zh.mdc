@@ -11,8 +11,6 @@ verified: false
 
 ## 用法
 
-每个格子都是可交互的真实组件，点击左上角名称进入对应组件文档。
-
 ::DocsComponentsGallery{suite="data"}
 ::
 

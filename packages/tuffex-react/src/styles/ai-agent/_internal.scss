@@ -1,0 +1,276 @@
+// Internal shared primitives for AI Agent React modules.
+// Zero hover colour transitions; every transition/animation honours reduced motion.
+
+.tx-ai-agent-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.tx-copy-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--tx-bg-color, #ffffff);
+  box-shadow: inset 0 0 0 1px var(--tx-border-color, #dcdfe6);
+  color: var(--tx-text-color-regular, #606266);
+  font: inherit;
+  font-size: 12px;
+  font-weight: var(--tx-font-weight-medium, 500);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--tx-fill-color-light, #f5f7fa);
+    color: var(--tx-text-color-primary, #303133);
+  }
+
+  &.is-copied:not(:disabled) {
+    background: color-mix(in srgb, var(--tx-color-success, #67c23a) 12%, var(--tx-bg-color, #ffffff));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-color-success, #67c23a) 38%, transparent);
+    color: var(--tx-color-success, #67c23a);
+  }
+
+  &.is-failed:not(:disabled) {
+    background: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 12%, var(--tx-bg-color, #ffffff));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-color-danger, #f56c6c) 38%, transparent);
+    color: var(--tx-color-danger, #f56c6c);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--tx-color-primary, #409eff);
+    outline-offset: 2px;
+  }
+
+  &__icon,
+  &__label {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    &.is-morphing {
+      transition: background-color 0.12s ease, color 0.12s ease;
+    }
+  }
+}
+
+.tx-ai-agent-reasoning {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--tx-text-color-secondary, #6b7280);
+
+  &__trigger {
+    display: inline-flex;
+    align-self: flex-start;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--tx-text-color-secondary, #6b7280);
+    font: inherit;
+    font-weight: var(--tx-font-weight-medium, 500);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--tx-fill-color-light, #f5f7fa);
+      color: var(--tx-text-color-primary, #303133);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--tx-color-primary, #409eff);
+      outline-offset: 2px;
+    }
+  }
+
+  &__chevron {
+    flex: none;
+
+    &.is-open {
+      transform: rotate(180deg);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+  }
+
+  &__collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+
+    &.is-open {
+      grid-template-rows: 1fr;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      transition: grid-template-rows 0.24s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+  }
+
+  &__body {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  &__text {
+    margin: 2px 0 4px;
+    padding: 6px 10px;
+    border-left: 2px solid var(--tx-border-color, #dcdfe6);
+    color: var(--tx-text-color-secondary, #6b7280);
+    line-height: 1.55;
+    white-space: pre-wrap;
+  }
+}
+
+.tx-ai-agent-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+
+  &__item {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    border: 1px solid var(--tx-border-color-lighter, #ebeef5);
+    border-radius: 10px;
+    background: var(--tx-fill-color-light, #f5f7fa);
+    color: var(--tx-text-color-primary, #303133);
+    font-size: 12px;
+
+    &.is-uploading {
+      opacity: 0.72;
+    }
+  }
+
+  &__thumb {
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    object-fit: cover;
+  }
+
+  &__file-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--tx-fill-color, #f0f2f5);
+    color: var(--tx-text-color-secondary, #6b7280);
+    font-size: 10px;
+    font-weight: var(--tx-font-weight-semibold, 600);
+    letter-spacing: 0.04em;
+  }
+
+  &__name {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.tx-ai-agent-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+
+  &__chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border: 1px solid var(--tx-border-color-lighter, #ebeef5);
+    border-radius: 999px;
+    background: var(--tx-fill-color-blank, #ffffff);
+    color: var(--tx-text-color-regular, #606266);
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--tx-fill-color-light, #f5f7fa);
+      color: var(--tx-text-color-primary, #303133);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--tx-color-primary, #409eff);
+      outline-offset: 2px;
+    }
+  }
+
+  &__index {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--tx-color-primary, #409eff) 12%, transparent);
+    color: var(--tx-color-primary, #409eff);
+    font-size: 10px;
+    font-weight: var(--tx-font-weight-semibold, 600);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__title {
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.tx-ai-agent-msg-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+
+  &__btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    box-shadow: none;
+    color: var(--tx-text-color-secondary, #6b7280);
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--tx-fill-color-light, #f5f7fa);
+      color: var(--tx-text-color-primary, #303133);
+    }
+
+    &.is-active {
+      color: var(--tx-color-primary, #409eff);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--tx-color-primary, #409eff);
+      outline-offset: 1px;
+    }
+  }
+}

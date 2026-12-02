@@ -106,7 +106,7 @@ code: |
 | `showValue` | `boolean` | `false` | Shows the current value beside the slider. |
 | `formatValue` | `(value: number) => string` | - | Formats the side readout. |
 | `thumbSurface` | `boolean` | `true` | Always-visible capsule thumb with the Radio indicator's material and jelly; `false` gives a flat disc. |
-| `thumbVariant` | `'solid' \| 'blur' \| 'glass'` | `'blur'` | Capsule body: `solid` is opaque, `blur` thins and frosts the track below, `glass` turns refractive while held. |
+| `thumbVariant` | `'solid' \| 'blur' \| 'glass'` | `'glass'` | Capsule body: `solid` is opaque, `blur` thins and frosts the track below, `glass` turns refractive while held. |
 | `showTooltip` | `boolean` | `true` | Shows the tooltip when its trigger condition is met. |
 | `tooltipTrigger` | `'drag' \| 'hover' \| 'always'` | `'drag'` | When the tooltip shows. |
 | `tooltipFormatter` | `(value: number) => string` | - | Formats the tooltip text. |

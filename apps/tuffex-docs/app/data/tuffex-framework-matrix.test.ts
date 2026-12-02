@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { COMPAT_REGISTRY } from '@talex-touch/tuffex-core/compat'
+import * as TuffexReact from '@talex-touch/tuffex-react'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { probeFrameworkRuntimes } from '../../build/tuffex-framework-runtime-plugin'
 import enLocale from '../../i18n/locales/en.json'
 import zhLocale from '../../i18n/locales/zh.json'
 import {
@@ -26,28 +30,33 @@ import {
   TUFFEX_FRAMEWORK_MAP,
   TUFFEX_FRAMEWORK_MATRIX,
 } from './tuffex-framework-matrix'
-import { getFrameworkShowcase, getReactShowcase, getWcShowcase, TUFFEX_FRAMEWORK_SHOWCASES } from './tuffex-framework-showcases'
+import {
+  AI_REACT_SHOWCASES,
+  AI_WC_SHOWCASES,
+  getFrameworkShowcase,
+  getReactShowcase,
+  getWcShowcase,
+  PRO_REACT_SHOWCASES,
+  PRO_WC_SHOWCASES,
+  TUFFEX_FRAMEWORK_SHOWCASES,
+} from './tuffex-framework-showcases'
 
 const repoRoot = join(import.meta.dirname, '../../../..')
 const componentsIndexPath = join(repoRoot, 'packages/tuffex/packages/components/src/components.ts')
 const baseIndexPath = join(repoRoot, 'packages/tuffex/packages/components/src/base/index.ts')
 const proIndexPath = join(repoRoot, 'packages/tuffex/packages/components/src/pro/index.ts')
+const aiIndexPath = join(repoRoot, 'packages/tuffex/packages/components/src/ai/index.ts')
 const componentExportPattern = /export\s+\*\s+from\s+['"]\.\/([^/'"]+)\/index['"]/g
-const baseExportPattern = /export\s+\*\s+from\s+['"]\.\.\/([^/'"]+)\/index['"]/g
+const suiteExportPattern = /export\s+\*\s+from\s+['"]\.\.\/([^/'"]+)\/index['"]/g
 
 function readExportedComponentSlugs() {
   const source = readFileSync(componentsIndexPath, 'utf8')
   return Array.from(source.matchAll(componentExportPattern), match => match[1]!).sort((a, b) => a.localeCompare(b))
 }
 
-function readBaseSuiteSlugs() {
-  const source = readFileSync(baseIndexPath, 'utf8')
-  return Array.from(source.matchAll(baseExportPattern), match => match[1]!).sort((a, b) => a.localeCompare(b))
-}
-
-function readProSuiteSlugs() {
-  const source = readFileSync(proIndexPath, 'utf8')
-  return Array.from(source.matchAll(baseExportPattern), match => match[1]!).sort((a, b) => a.localeCompare(b))
+function readSuiteSlugs(filePath: string) {
+  const source = readFileSync(filePath, 'utf8')
+  return Array.from(source.matchAll(suiteExportPattern), match => match[1]!).sort((a, b) => a.localeCompare(b))
 }
 
 const BASE_TIER_D_SLUGS = [
@@ -67,25 +76,16 @@ const BASE_TIER_D_SLUGS = [
   'selection-actions',
 ] as const
 
-/** Pro Suite modules with a native React port. */
-const PRO_REACT_READY_SLUGS = [
-  'auto-sizer',
-  'corner-overlay',
-  'edge-fade-mask',
-  'floating',
-  'flow-light',
-  'fusion',
-  'glow-text',
-  'gradient-border',
-  'keyframe-stroke-text',
-  'morph',
-  'outline-border',
-  'resize-box',
-  'signal-meter',
-  'stagger',
-  'text-transformer',
-  'tuff-logo-stroke',
-  'virtual-list',
+const AI_TIER_D_SLUGS = [
+  'agent-screen',
+  'agent-trace',
+  'agents',
+  'ai-elements',
+  'chat',
+  'conversation-stream',
+  'flowchart',
+  'stream-element',
+  'stream-markdown',
 ] as const
 
 describe('tuffex-framework-matrix', () => {
@@ -98,40 +98,48 @@ describe('tuffex-framework-matrix', () => {
     expect(TUFFEX_FRAMEWORK_MAP.size).toBe(exportedSlugs.length)
   })
 
-  it('covers 99/99 Basics Suite modules, stream-text and 17 Pro modules (117/200) in React, and all 64 Pro modules in WC', () => {
-    const baseSlugs = readBaseSuiteSlugs()
+  it('achieves 200/200 Vue, React, and Web Components parity across Base (99), Pro (64), and AI (37) suites', () => {
+    const baseSlugs = readSuiteSlugs(baseIndexPath)
+    const proSlugs = readSuiteSlugs(proIndexPath)
+    const aiSlugs = readSuiteSlugs(aiIndexPath)
     expect(baseSlugs).toHaveLength(99)
-    const proSlugs = readProSuiteSlugs()
     expect(proSlugs).toHaveLength(64)
+    expect(aiSlugs).toHaveLength(37)
 
-    const expectedReady = [...baseSlugs, 'stream-text', ...PRO_REACT_READY_SLUGS].sort((a, b) => a.localeCompare(b))
-    expect(expectedReady).toHaveLength(117)
-    const expectedWcReady = [...baseSlugs, 'stream-text', ...proSlugs].sort((a, b) => a.localeCompare(b))
-    expect(expectedWcReady).toHaveLength(164)
+    const expectedAll = [...baseSlugs, ...proSlugs, ...aiSlugs].sort((a, b) => a.localeCompare(b))
+    expect(expectedAll).toHaveLength(200)
 
-    expect(READY_COMPONENT_IDS).toHaveLength(117)
-    expect(PHASE_1_READY_IDS).toHaveLength(117)
+    expect(READY_COMPONENT_IDS).toHaveLength(200)
+    expect(PHASE_1_READY_IDS).toHaveLength(200)
     expect(
       PHASE_1_TIER_A_IDS.length
       + PHASE_1_TIER_B_IDS.length
       + PHASE_1_TIER_C_IDS.length
       + PHASE_1_TIER_D_IDS.length,
-    ).toBe(117)
-    expect(PHASE_1_TIER_D_IDS).toHaveLength(20)
-    expect([...READY_COMPONENT_IDS].sort((a, b) => a.localeCompare(b))).toEqual(expectedReady)
+    ).toBe(200)
+    expect(PHASE_1_TIER_D_IDS).toHaveLength(44)
+    expect([...READY_COMPONENT_IDS].sort((a, b) => a.localeCompare(b))).toEqual(expectedAll)
 
     const reactReady = TUFFEX_FRAMEWORK_MATRIX.filter(entry => entry.react === 'ready').map(entry => entry.id).sort()
     const wcReady = TUFFEX_FRAMEWORK_MATRIX.filter(entry => entry.wc === 'ready').map(entry => entry.id).sort()
     const baseReactReady = TUFFEX_FRAMEWORK_MATRIX.filter(entry => entry.category === 'base' && entry.react === 'ready')
     const baseWcReady = TUFFEX_FRAMEWORK_MATRIX.filter(entry => entry.category === 'base' && entry.wc === 'ready')
+    const proReactReady = TUFFEX_FRAMEWORK_MATRIX.filter(entry => entry.category === 'pro' && entry.react === 'ready')
+    const proWcReady = TUFFEX_FRAMEWORK_MATRIX.filter(entry => entry.category === 'pro' && entry.wc === 'ready')
+    const aiReactReady = TUFFEX_FRAMEWORK_MATRIX.filter(entry => entry.category === 'ai' && entry.react === 'ready')
+    const aiWcReady = TUFFEX_FRAMEWORK_MATRIX.filter(entry => entry.category === 'ai' && entry.wc === 'ready')
 
     expect(baseReactReady).toHaveLength(99)
     expect(baseWcReady).toHaveLength(99)
-    expect(reactReady).toEqual(expectedReady)
-    expect(wcReady).toEqual(expectedWcReady)
+    expect(proReactReady).toHaveLength(64)
+    expect(proWcReady).toHaveLength(64)
+    expect(aiReactReady).toHaveLength(37)
+    expect(aiWcReady).toHaveLength(37)
+    expect(reactReady).toEqual(expectedAll)
+    expect(wcReady).toEqual(expectedAll)
   })
 
-  it('keeps JSON/Light-DOM notes on every Base and Pro Tier D module and marks AI Tier D modules as WC unsupported', () => {
+  it('keeps JSON/Light-DOM notes on every Base, Pro, and AI Tier D module with zero WC-unsupported entries', () => {
     for (const slug of BASE_TIER_D_SLUGS) {
       const entry = getComponentFrameworkEntry(slug)
       expect(entry, `${slug} should exist in matrix`).toBeTruthy()
@@ -149,29 +157,37 @@ describe('tuffex-framework-matrix', () => {
     expect(proTierD).toHaveLength(21)
     for (const entry of proTierD) {
       expect(entry.vue).toBe('ready')
+      expect(entry.react).toBe('ready')
       expect(entry.wc).toBe('ready')
       expect(entry.wcTag).toMatch(/^tx-[a-z0-9-]+$/)
       expect(entry.notes).toContain('JSON/property-driven')
       expect(entry.notesZh).toBeTruthy()
     }
 
-    expect(TIER_D_UNSUPPORTED_WC_IDS).toContain('conversation-stream')
-    for (const slug of TIER_D_UNSUPPORTED_WC_IDS) {
+    expect(AI_TIER_D_SLUGS).toHaveLength(9)
+    for (const slug of AI_TIER_D_SLUGS) {
       const entry = getComponentFrameworkEntry(slug)
       expect(entry, `${slug} should exist in matrix`).toBeTruthy()
       expect(entry!.category).toBe('ai')
       expect(entry!.tier).toBe('D')
       expect(entry!.vue).toBe('ready')
-      expect(entry!.react).toBe('planned')
-      expect(entry!.wc).toBe('unsupported')
-      expect(entry!.wcTag).toBeUndefined()
-      expect(entry!.notes).toBeTruthy()
+      expect(entry!.react).toBe('ready')
+      expect(entry!.wc).toBe('ready')
+      expect(entry!.wcTag).toMatch(/^tx-[a-z0-9-]+$/)
+      expect(entry!.notes).toContain('JSON/property-driven')
       expect(entry!.notesZh).toBeTruthy()
     }
+
+    expect(TIER_D_UNSUPPORTED_WC_IDS).toEqual([])
   })
 
-  it('ships complete WC tags, React exports, and interactive SSR-safe showcases for every ready module', () => {
+  it('ships complete WC tags, React exports, and interactive SSR-safe showcases for all 200 ready modules', () => {
     expect(Object.keys(TUFFEX_FRAMEWORK_SHOWCASES)).toHaveLength(100)
+    expect(Object.keys(PRO_WC_SHOWCASES)).toHaveLength(64)
+    expect(Object.keys(PRO_REACT_SHOWCASES)).toHaveLength(64)
+    expect(Object.keys(AI_WC_SHOWCASES)).toHaveLength(36)
+    expect(Object.keys(AI_REACT_SHOWCASES)).toHaveLength(36)
+
     for (const id of Object.keys(TUFFEX_FRAMEWORK_SHOWCASES))
       expect(getFrameworkShowcase(id)!.id).toBe(id)
 
@@ -197,7 +213,7 @@ describe('tuffex-framework-matrix', () => {
         expect(symbol).toMatch(/^Tx[A-Z]/)
     }
 
-    for (const entry of TUFFEX_FRAMEWORK_MATRIX.filter(item => item.wc === 'ready')) {
+    for (const entry of TUFFEX_FRAMEWORK_MATRIX) {
       const showcase = getWcShowcase(entry.id)
       expect(showcase, `WC showcase missing for ${entry.id}`).toBeTruthy()
       expect(showcase!.wcTag).toMatch(/^tx-[a-z0-9-]+$/)
@@ -208,7 +224,7 @@ describe('tuffex-framework-matrix', () => {
       expect(typeof showcase!.mountWc).toBe('function')
     }
 
-    for (const entry of TUFFEX_FRAMEWORK_MATRIX.filter(item => item.react === 'ready')) {
+    for (const entry of TUFFEX_FRAMEWORK_MATRIX) {
       const showcase = getReactShowcase(entry.id)
       expect(showcase, `React showcase missing for ${entry.id}`).toBeTruthy()
       const mockLib = Object.fromEntries(entry.reactExports.map(sym => [sym, sym]))
@@ -226,17 +242,19 @@ describe('tuffex-framework-matrix', () => {
     }
   })
 
-  it('computes dynamic coverage summary counters accurately', () => {
+  it('computes dynamic coverage summary counters accurately at 200/200 (100%)', () => {
     const summary = getFrameworkCoverageSummary()
     expect(summary.total).toBe(200)
     expect(summary.vue.ready).toBe(200)
     expect(summary.vue.percent).toBe(100)
-    expect(summary.react.ready).toBe(117)
-    expect(summary.wc.ready).toBe(164)
+    expect(summary.react.ready).toBe(200)
+    expect(summary.react.percent).toBe(100)
+    expect(summary.wc.ready).toBe(200)
+    expect(summary.wc.percent).toBe(100)
+    expect(summary.wc.unsupported).toBe(0)
     expect(summary.byCategory.base).toEqual({ total: 99, reactReady: 99, wcReady: 99 })
-    expect(summary.byCategory.pro).toEqual({ total: 64, reactReady: 17, wcReady: 64 })
-    expect(summary.byCategory.ai).toEqual({ total: 37, reactReady: 1, wcReady: 1 })
-    expect(summary.wc.unsupported).toBeGreaterThanOrEqual(8)
+    expect(summary.byCategory.pro).toEqual({ total: 64, reactReady: 64, wcReady: 64 })
+    expect(summary.byCategory.ai).toEqual({ total: 37, reactReady: 37, wcReady: 37 })
     expect(summary.react.ready + summary.react.planned + summary.react.experimental + summary.react.unsupported).toBe(200)
     expect(summary.wc.ready + summary.wc.planned + summary.wc.experimental + summary.wc.unsupported).toBe(200)
   })
@@ -277,8 +295,9 @@ describe('tuffex-framework-matrix', () => {
     expect(isComponentReadyInFramework('button', 'react')).toBe(true)
     expect(isComponentReadyInFramework('data-table', 'react')).toBe(true)
     expect(isComponentReadyInFramework('data-table', 'wc')).toBe(true)
-    expect(isComponentReadyInFramework('conversation-stream', 'wc')).toBe(false)
-    expect(getComponentFrameworkStatus('conversation-stream', 'wc')).toBe('unsupported')
+    expect(isComponentReadyInFramework('conversation-stream', 'react')).toBe(true)
+    expect(isComponentReadyInFramework('conversation-stream', 'wc')).toBe(true)
+    expect(getComponentFrameworkStatus('conversation-stream', 'wc')).toBe('ready')
     expect(normalizeDocsFramework('web-components')).toBe('wc')
     expect(normalizeDocsFramework('tsx')).toBe('react')
     expect(normalizeDocsFramework('unknown')).toBe('vue')
@@ -324,6 +343,25 @@ describe('tuffex-framework-matrix', () => {
 
     for (const msg of [...flattenValues((enLocale as any).docs.framework), ...flattenValues((zhLocale as any).docs.framework)]) {
       expect(msg, `HTML angle bracket in vue-i18n message: ${msg}`).not.toMatch(/[<>]/)
+    }
+  })
+
+  it('links live WC and React runtimes and SSR-renders all 100 Pro & AI React showcases without error', () => {
+    const probe = probeFrameworkRuntimes(join(import.meta.dirname, '../..'))
+    expect(probe.wcAvailable).toBe(true)
+    expect(probe.reactAvailable).toBe(true)
+
+    const newShowcases = {
+      ...PRO_REACT_SHOWCASES,
+      ...AI_REACT_SHOWCASES,
+    }
+    expect(Object.keys(newShowcases)).toHaveLength(100)
+
+    for (const [id, showcase] of Object.entries(newShowcases)) {
+      const el = showcase.renderReact(React as any, TuffexReact as unknown as Record<string, unknown>, 'en') as React.ReactElement
+      const html = renderToStaticMarkup(el)
+      expect(typeof html, `SSR output for ${id}`).toBe('string')
+      expect(html.length, `non-empty SSR output for ${id}`).toBeGreaterThan(0)
     }
   })
 })

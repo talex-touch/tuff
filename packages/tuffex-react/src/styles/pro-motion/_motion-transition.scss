@@ -1,0 +1,250 @@
+.tx-motion-transition {
+  --tx-motion-transition-pad: 16px;
+  --tx-motion-transition-radius: 16px;
+  color: var(--tx-text-color-primary, #303133);
+  font-size: 14px;
+}
+
+.tx-motion-transition--xs {
+  --tx-motion-transition-pad: 8px;
+  --tx-motion-transition-radius: 8px;
+}
+
+.tx-motion-transition--sm {
+  --tx-motion-transition-pad: 12px;
+  --tx-motion-transition-radius: 12px;
+}
+
+.tx-motion-transition--lg {
+  --tx-motion-transition-pad: 24px;
+  --tx-motion-transition-radius: 24px;
+}
+
+.tx-motion-transition--modal,
+.tx-motion-transition--overlay {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--tx-text-color-primary, #303133) 40%, transparent);
+}
+
+.tx-motion-transition--overlay {
+  padding: 0;
+  align-items: stretch;
+}
+
+.tx-motion-transition__panel {
+  min-width: 0;
+}
+
+.tx-motion-transition--card .tx-motion-transition__panel,
+.tx-motion-transition--modal .tx-motion-transition__panel {
+  background: var(--tx-bg-color-overlay, #fff);
+  border: 1px solid var(--tx-border-color, #dcdfe6);
+  border-radius: var(--tx-motion-transition-radius);
+  box-shadow: 2px 6px 18px color-mix(in srgb, var(--tx-text-color-primary, #303133) 7%, transparent);
+  overflow: hidden;
+}
+
+.tx-motion-transition--overlay .tx-motion-transition__panel {
+  background: var(--tx-bg-color-overlay, #fff);
+  border-radius: 0;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.tx-motion-transition--modal .tx-motion-transition__panel {
+  width: min(var(--tx-motion-transition-width, 640px), 100%);
+  max-height: calc(100dvh - 40px);
+  display: flex;
+  flex-direction: column;
+}
+
+.tx-motion-transition__header,
+.tx-motion-transition__footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: calc(var(--tx-motion-transition-pad) * 0.75) var(--tx-motion-transition-pad);
+  flex: none;
+}
+
+.tx-motion-transition__header {
+  border-bottom: 1px solid color-mix(in srgb, var(--tx-border-color, #dcdfe6) 65%, transparent);
+}
+
+.tx-motion-transition__footer {
+  border-top: 1px solid color-mix(in srgb, var(--tx-border-color, #dcdfe6) 65%, transparent);
+}
+
+.tx-motion-transition__header h3 {
+  font-size: 16px;
+  font-weight: var(--tx-font-weight-semibold, 600);
+  margin: 0;
+}
+
+.tx-motion-transition__close {
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  color: var(--tx-text-color-regular, #606266);
+  background: var(--tx-fill-color-light, #f5f7fa);
+  cursor: pointer;
+}
+
+.tx-motion-transition__close:hover {
+  background: var(--tx-fill-color, #f0f2f5);
+}
+
+.tx-motion-transition__close:focus-visible {
+  outline: 2px solid var(--tx-color-primary, #409eff);
+  outline-offset: 2px;
+}
+
+.tx-motion-transition__stage {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  min-height: 160px;
+  perspective: 1200px;
+  background: var(--tx-bg-color, #fff);
+  border-radius: inherit;
+}
+
+.tx-motion-transition--modal .tx-motion-transition__stage,
+.tx-motion-transition--overlay .tx-motion-transition__stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.tx-motion-transition__stage[data-phase='leave'],
+.tx-motion-transition__stage[data-phase='enter'] {
+  overflow: hidden;
+}
+
+.tx-motion-transition__stage:focus-visible {
+  outline: 2px solid var(--tx-color-primary, #409eff);
+  outline-offset: -2px;
+}
+
+.tx-motion-transition__stage--french-doors-3d {
+  perspective: 1400px;
+}
+
+.tx-motion-transition__stage--perspective-flip-stage {
+  perspective: 1000px;
+}
+
+.tx-motion-transition__view {
+  min-height: inherit;
+  padding: var(--tx-motion-transition-pad);
+  transform-origin: center;
+  backface-visibility: hidden;
+  background: var(--tx-bg-color, #fff);
+}
+
+.tx-motion-transition__stage--perspective-flip-stage .tx-motion-transition__view {
+  box-shadow: inset 0 0 0 1px var(--tx-border-color, #dcdfe6);
+}
+
+.tx-motion-transition__effect,
+.tx-motion-transition__wave {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+  overflow: hidden;
+}
+
+.tx-motion-transition__doors,
+.tx-motion-transition__columns {
+  display: flex;
+  perspective: inherit;
+}
+
+.tx-motion-transition__door,
+.tx-motion-transition__column {
+  flex: 1;
+  height: 100%;
+  background: var(--tx-motion-transition-surface, var(--tx-fill-color-light, #f5f7fa));
+  box-shadow: inset -1px 0 var(--tx-border-color, #dcdfe6);
+}
+
+.tx-motion-transition__door {
+  transform-origin: left;
+  transform: translateX(-10%) rotateY(-85deg);
+}
+
+.tx-motion-transition__door:last-child {
+  transform-origin: right;
+  transform: translateX(10%) rotateY(85deg);
+  box-shadow: inset 1px 0 var(--tx-border-color, #dcdfe6);
+}
+
+.tx-motion-transition__doors--french .tx-motion-transition__door {
+  transform-origin: right;
+  transform: rotateY(90deg);
+  opacity: 0;
+}
+
+.tx-motion-transition__doors--french .tx-motion-transition__door:last-child {
+  transform-origin: left;
+  transform: rotateY(-90deg);
+}
+
+.tx-motion-transition__door-pane {
+  display: block;
+  margin: 10%;
+  width: 80%;
+  height: 80%;
+  box-shadow: inset 0 0 0 1px var(--tx-border-color, #dcdfe6);
+  background: var(--tx-bg-color-overlay, #fff);
+}
+
+.tx-motion-transition__column {
+  transform: translateY(-105%);
+}
+
+.tx-motion-transition__columns--glass .tx-motion-transition__column {
+  background: color-mix(in srgb, var(--tx-fill-color-light, #f5f7fa) 88%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+.tx-motion-transition__iris {
+  clip-path: circle(0% at 50% 50%);
+  background: var(--tx-motion-transition-surface, var(--tx-fill-color-dark, #e4e7ed));
+}
+
+.tx-motion-transition__wave-layer--1 {
+  fill: color-mix(in srgb, var(--tx-color-primary, #409eff) 24%, var(--tx-fill-color-dark, #dcdfe6));
+  opacity: 0.75;
+}
+
+.tx-motion-transition__wave-layer--2 {
+  fill: var(--tx-fill-color, #f0f2f5);
+  opacity: 0.9;
+}
+
+.tx-motion-transition__wave-layer--3 {
+  fill: var(--tx-motion-transition-surface, var(--tx-fill-color-light, #f5f7fa));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-motion-transition__effect,
+  .tx-motion-transition__wave {
+    display: none;
+  }
+}

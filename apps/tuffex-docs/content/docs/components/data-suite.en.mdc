@@ -11,8 +11,6 @@ verified: false
 
 ## Usage
 
-Every cell is a live, interactive component; click the name in the top-left corner to open its documentation.
-
 ::DocsComponentsGallery{suite="data"}
 ::
 

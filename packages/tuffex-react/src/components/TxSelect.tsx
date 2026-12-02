@@ -497,7 +497,11 @@ export const TxSelect = forwardRef<HTMLDivElement, TxSelectProps>((
           {multiple
             ? (
                 <div
-                  className={cn('tuff-select__multi-trigger', { 'is-disabled': disabled, 'is-readonly': readOnly })}
+                  className={cn('tuff-select__multi-trigger', {
+                    'has-tags': selectedList.length > 0,
+                    'is-disabled': disabled,
+                    'is-readonly': readOnly,
+                  })}
                   role="combobox"
                   tabIndex={disabled ? -1 : 0}
                   aria-haspopup="listbox"

@@ -1,0 +1,75 @@
+.tx-tool-confirmation {
+  width: 100%;
+  color: var(--tx-text-color-primary, #303133);
+  font-size: 13px;
+
+  .tx-tool-confirmation__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .tx-tool-confirmation__icon {
+    display: inline-flex;
+    flex: none;
+    color: var(--tx-text-color-regular, #606266);
+  }
+
+  .tx-tool-confirmation__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--tx-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 12.5px;
+    font-weight: var(--tx-font-weight-semibold, 600);
+  }
+
+  .tx-tool-confirmation__risk {
+    flex: none;
+    margin-left: auto;
+  }
+
+  .tx-tool-confirmation__summary {
+    margin: 6px 0 0;
+    color: var(--tx-text-color-regular, #606266);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+
+  .tx-tool-confirmation__input {
+    margin: 8px 0 0;
+    padding: 8px 10px;
+    max-height: 120px;
+    overflow: auto;
+    border-radius: 8px;
+    background: var(--tx-fill-color-light, #f5f7fa);
+    box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
+    color: var(--tx-text-color-primary, #303133);
+    font-family: var(--tx-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 11.5px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .tx-tool-confirmation__actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 10px;
+  }
+
+  .tx-tool-confirmation__remember {
+    color: var(--tx-text-color-regular, #606266);
+    font-size: 12px;
+  }
+
+  .tx-tool-confirmation__buttons {
+    display: flex;
+    flex: none;
+    gap: 6px;
+  }
+}

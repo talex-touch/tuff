@@ -1,0 +1,20 @@
+// TxTouchSurface: interactive liquid-glass touch deformation wrapper.
+.tx-touch-surface {
+  touch-action: pan-y;
+  will-change: translate, scale;
+  user-select: none;
+  -webkit-user-select: none;
+
+  &.is-selectable {
+    user-select: auto;
+    -webkit-user-select: auto;
+  }
+
+  &.is-disabled {
+    will-change: auto;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    will-change: auto;
+  }
+}

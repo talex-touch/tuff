@@ -49,7 +49,6 @@
   font-weight: 600;
   color: var(--tx-text-color-primary);
   cursor: pointer;
-  user-select: none;
 }
 
 .docs-gallery__touch-card--base {

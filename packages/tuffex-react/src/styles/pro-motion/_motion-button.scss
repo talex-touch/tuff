@@ -1,0 +1,137 @@
+.tx-motion-button {
+  --tx-motion-button-height: 36px;
+  --tx-motion-button-pad: 24px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--tx-motion-button-height);
+  padding: 0 var(--tx-motion-button-pad);
+  border: 0;
+  border-radius: 40px;
+  background: var(--tx-fill-color-light, #f5f7fa);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-border-color, #dcdfe6) 68%, transparent);
+  color: var(--tx-text-color-regular, #606266);
+  font: inherit;
+  font-size: 13px;
+  font-weight: var(--tx-font-weight-medium, 500);
+  line-height: 18px;
+  text-decoration: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.tx-motion-button--xs { --tx-motion-button-height: 24px; --tx-motion-button-pad: 12px; }
+.tx-motion-button--sm { --tx-motion-button-height: 30px; --tx-motion-button-pad: 16px; }
+.tx-motion-button--lg { --tx-motion-button-height: 42px; --tx-motion-button-pad: 28px; font-size: 14px; }
+
+.tx-motion-button.is-selected {
+  background: color-mix(in srgb, var(--tx-motion-button-icon-color, var(--tx-color-primary, #409eff)) 10%, var(--tx-fill-color-light, #f5f7fa));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-motion-button-icon-color, var(--tx-color-primary, #409eff)) 34%, var(--tx-border-color, #dcdfe6));
+  color: var(--tx-text-color-primary, #303133);
+}
+
+.tx-motion-button.is-interacting {
+  background: var(--tx-motion-button-hover-bg, var(--tx-fill-color, #f0f2f5));
+  padding-inline: calc(var(--tx-motion-button-pad) + 4px);
+  scale: 1.02;
+}
+
+.tx-motion-button.is-pressed { scale: 0.96; }
+.tx-motion-button:focus-visible { outline: 2px solid var(--tx-color-primary, #409eff); outline-offset: 2px; }
+.tx-motion-button.is-disabled { color: var(--tx-text-color-disabled, #c0c4cc); cursor: not-allowed; opacity: 0.6; }
+.tx-motion-button.is-icon-only { width: var(--tx-motion-button-height); padding: 0; }
+
+.tx-motion-button__content { position: relative; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.tx-motion-button__leading, .tx-motion-button__trailing { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 16px; height: 16px; }
+.tx-motion-button__leading { margin-inline-end: 10px; }
+.tx-motion-button.is-icon-only .tx-motion-button__leading { margin: 0; }
+.tx-motion-button__particles { position: absolute; left: 50%; top: 50%; pointer-events: none; }
+.tx-motion-button__particle { position: absolute; width: 4px; height: 4px; margin: -2px; border-radius: 50%; background: var(--tx-motion-button-icon-color, currentColor); opacity: 0; }
+.tx-motion-button__count { margin-inline-start: 8px; padding-inline-start: 8px; border-inline-start: 1px solid color-mix(in srgb, var(--tx-border-color, #dcdfe6) 72%, transparent); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--tx-text-color-secondary, #909399); }
+.tx-motion-button__glyph { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; transform-origin: center; }
+.tx-motion-button__glyph--second { position: absolute; inset: 0; opacity: 0; }
+.tx-motion-button__label { white-space: nowrap; }
+
+.tx-motion-button--morph .tx-motion-button__morph > .tx-motion-button__glyph--second,
+.tx-motion-button--color-morph .tx-motion-button__morph > .tx-motion-button__glyph--second { transform: scale(0.5); }
+.tx-motion-button--morph.is-icon-active .tx-motion-button__morph > .tx-motion-button__glyph--first,
+.tx-motion-button--color-morph.is-icon-active .tx-motion-button__morph > .tx-motion-button__glyph--first { opacity: 0; transform: scale(0.5); }
+.tx-motion-button--morph.is-icon-active .tx-motion-button__morph > .tx-motion-button__glyph--second,
+.tx-motion-button--color-morph.is-icon-active .tx-motion-button__morph > .tx-motion-button__glyph--second { opacity: 1; transform: scale(1); }
+
+.tx-motion-button--slide-arrow .tx-motion-button__leading { overflow: hidden; }
+.tx-motion-button--slide-arrow .tx-motion-button__trailing { width: 0; margin-inline-start: 0; opacity: 0; transform: translateX(10px); }
+.tx-motion-button--slide-arrow.is-icon-active .tx-motion-button__leading { width: 0; margin-inline-end: 0; opacity: 0; transform: translateX(-10px); }
+.tx-motion-button--slide-arrow.is-icon-active .tx-motion-button__trailing { width: 16px; margin-inline-start: 10px; opacity: 1; transform: translateX(0); }
+
+.tx-motion-button--sparkle .tx-motion-button__glyph--second { transform: translateY(15px) scale(0.8); }
+.tx-motion-button--sparkle.is-icon-active .tx-motion-button__glyph--first { opacity: 0; transform: translateY(-15px) scale(0.8); }
+.tx-motion-button--sparkle.is-icon-active .tx-motion-button__glyph--second { opacity: 1; transform: translateY(0) scale(1); }
+.tx-motion-button__spark { position: absolute; fill: var(--tx-color-warning, #e6a23c); opacity: 0; }
+.tx-motion-button__spark--one { top: -12px; right: -8px; width: 10px; height: 10px; transform: translateY(10px) rotate(-45deg) scale(0); }
+.tx-motion-button__spark--two { top: -4px; left: -12px; width: 6px; height: 6px; transform: translateX(10px) rotate(45deg) scale(0); }
+.tx-motion-button.is-icon-active .tx-motion-button__spark { opacity: 1; transform: translate(0) rotate(0) scale(1); }
+
+.tx-motion-button--rotate.is-interacting .tx-motion-button__glyph { transform: rotate(180deg); }
+.tx-motion-button--text-reveal.is-interacting .tx-motion-button__glyph { transform: rotate(45deg); }
+.tx-motion-button--shake.is-interacting .tx-motion-button__label { color: var(--tx-motion-button-icon-color, currentColor); }
+
+.tx-motion-button--ring .tx-motion-button__glyph--second { transform: rotate(-15deg) scale(0.8); }
+.tx-motion-button--ring.is-icon-active .tx-motion-button__glyph--first { opacity: 0; transform: rotate(15deg) scale(0.8); }
+.tx-motion-button--ring.is-icon-active .tx-motion-button__glyph--second { opacity: 1; transform: rotate(0) scale(1); }
+.tx-motion-button__notification { position: absolute; top: 0; right: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--tx-color-danger, #f56c6c); transform: scale(0); }
+.tx-motion-button.is-icon-active .tx-motion-button__notification { transform: scale(1); }
+
+.tx-motion-button--glare { overflow: hidden; }
+.tx-motion-button__glare { position: absolute; inset-block: 0; left: 50%; width: 50px; pointer-events: none; opacity: 0; transform: translateX(-150%) skewX(-20deg); background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--tx-text-color-primary, #303133) 18%, transparent), transparent); }
+
+.tx-motion-button__label--reveal { height: 18px; overflow: hidden; }
+.tx-motion-button__label-track { display: flex; flex-direction: column; transform: translateY(0); }
+.tx-motion-button__label-track > span { display: block; height: 18px; line-height: 18px; }
+.tx-motion-button--text-reveal.is-interacting .tx-motion-button__label-track { transform: translateY(-18px); }
+
+.tx-motion-button--expand-ring.is-interacting .tx-motion-button__glyph { transform: scale(1.1); }
+.tx-motion-button__expansion { position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-text-color-primary, #303133) 25%, transparent); opacity: 0; pointer-events: none; }
+
+.tx-motion-button--focus-blur { flex-wrap: wrap; gap: 24px; padding: 6px 8px; min-height: 0; border-radius: 0; background: none; box-shadow: none; cursor: default; }
+.tx-motion-button__item { position: relative; display: inline-flex; padding: 4px 8px; border: 0; background: none; font: inherit; color: inherit; text-decoration: none; cursor: pointer; outline-offset: 4px; }
+.tx-motion-button__item.is-focused { color: var(--tx-color-primary, #409eff); }
+.tx-motion-button__item.is-inactive { filter: blur(var(--tx-motion-button-blur, 4px)); opacity: var(--tx-motion-button-dim, 0.4); }
+.tx-motion-button__item.is-disabled { color: var(--tx-text-color-disabled, #c0c4cc); cursor: not-allowed; }
+.tx-motion-button__item:focus-visible { outline: 2px solid var(--tx-color-primary, #409eff); }
+.tx-motion-button__item-label { position: relative; z-index: 1; }
+.tx-motion-button__brackets { position: absolute; inset: -4px -8px; border: 2px dashed var(--tx-border-color, #dcdfe6); border-radius: 8px; opacity: 0; transform: scale(1.3); pointer-events: none; }
+.tx-motion-button__item.is-focused .tx-motion-button__brackets { opacity: 1; transform: scale(1.1); }
+
+.tx-motion-button.is-animated { transition: padding-inline var(--tx-motion-button-layout-duration, 240ms) var(--tx-motion-button-layout-ease, ease), scale var(--tx-motion-button-layout-duration, 240ms) var(--tx-motion-button-layout-ease, ease); }
+.tx-motion-button.is-animated .tx-motion-button__leading,
+.tx-motion-button.is-animated .tx-motion-button__trailing { transition: width var(--tx-motion-button-duration, 240ms) var(--tx-motion-button-ease, ease), margin var(--tx-motion-button-duration, 240ms) var(--tx-motion-button-ease, ease), opacity var(--tx-motion-button-duration, 240ms) var(--tx-motion-button-ease, ease), transform var(--tx-motion-button-duration, 240ms) var(--tx-motion-button-ease, ease); }
+.tx-motion-button.is-animated .tx-motion-button__glyph,
+.tx-motion-button.is-animated .tx-motion-button__spark,
+.tx-motion-button.is-animated .tx-motion-button__notification,
+.tx-motion-button.is-animated .tx-motion-button__label-track,
+.tx-motion-button.is-animated .tx-motion-button__brackets { transition: transform var(--tx-motion-button-duration, 240ms) var(--tx-motion-button-ease, ease), opacity var(--tx-motion-button-duration, 240ms) var(--tx-motion-button-ease, ease); }
+.tx-motion-button.is-animated .tx-motion-button__item { transition: opacity 300ms, filter 300ms; }
+
+@media (prefers-reduced-motion: no-preference) {
+  @each $phase in (a, b) {
+    @keyframes tx-motion-button-pulse-#{$phase} { 0%, 100% { scale: 1; } 50% { scale: 1.25; } }
+    @keyframes tx-motion-button-shake-#{$phase} { 0%, 100% { translate: 0 0; rotate: 0deg; } 25%, 75% { translate: 0 -2px; rotate: -10deg; } 50% { translate: 0 0; rotate: 10deg; } }
+    @keyframes tx-motion-button-expand-#{$phase} { from { scale: 1; opacity: 1; } to { scale: 1.15; opacity: 0; } }
+    @keyframes tx-motion-button-morph-#{$phase} { from { scale: 0.5; opacity: 0; } to { scale: 1; opacity: 1; } }
+    .tx-motion-button.is-animated .tx-motion-button__morph.is-morph-#{$phase} { animation: tx-motion-button-morph-#{$phase} var(--tx-motion-button-duration, 240ms) var(--tx-motion-button-ease, ease); }
+    .tx-motion-button--pulse.is-animated.is-interacting.is-phase-#{$phase} .tx-motion-button__glyph { animation: tx-motion-button-pulse-#{$phase} 400ms ease-in-out; }
+    .tx-motion-button--shake.is-animated.is-interacting.is-phase-#{$phase} .tx-motion-button__glyph { animation: tx-motion-button-shake-#{$phase} 400ms ease; }
+    .tx-motion-button--expand-ring.is-animated.is-interacting.is-phase-#{$phase} .tx-motion-button__expansion { animation: tx-motion-button-expand-#{$phase} 600ms ease-out; }
+  }
+  @keyframes tx-motion-button-glare { 0% { transform: translateX(-150%) skewX(-20deg); } 46%, 100% { transform: translateX(150%) skewX(-20deg); } }
+  .tx-motion-button--glare.is-animated.is-interacting .tx-motion-button__glare { opacity: 1; animation: tx-motion-button-glare 1850ms ease-in-out infinite; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-motion-button,
+  .tx-motion-button * { transition: none !important; animation: none !important; }
+  .tx-motion-button.is-interacting,
+  .tx-motion-button.is-pressed { scale: 1; }
+}

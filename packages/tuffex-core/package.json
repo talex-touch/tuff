@@ -1,7 +1,7 @@
 {
   "name": "@talex-touch/tuffex-core",
   "type": "module",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Framework-agnostic reactive primitives, DOM/a11y/motion utilities, headless state machines, and multi-framework compatibility registry for TuffEx.",
   "author": "TalexDreamSoul <TalexDreamSoul@gmail.com>",
   "license": "MIT",

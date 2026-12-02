@@ -12,6 +12,7 @@ defineOptions({
 
 const props = withDefaults(defineProps<TouchSurfaceProps>(), {
   surface: 'base',
+  selectable: false,
 })
 
 const surfaceRef = ref<ComponentPublicInstance | null>(null)
@@ -39,7 +40,24 @@ useLiquidTouch(surfaceRef, {
 </script>
 
 <template>
-  <component :is="surfaceComponent" ref="surfaceRef" class="tx-touch-surface">
+  <component
+    :is="surfaceComponent"
+    ref="surfaceRef"
+    class="tx-touch-surface"
+    :class="{ 'is-selectable': props.selectable }"
+  >
     <slot />
   </component>
 </template>
+
+<style lang="scss">
+.tx-touch-surface {
+  user-select: none;
+  -webkit-user-select: none;
+
+  &.is-selectable {
+    user-select: auto;
+    -webkit-user-select: auto;
+  }
+}
+</style>

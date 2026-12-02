@@ -22,8 +22,6 @@ code: |
 
 ## 用法
 
-每个格子都是可交互的真实组件，拖动节点或点击左上角名称进入完整案例与 API 文档。
-
 ::DocsComponentsGallery{suite="flow"}
 ::
 

@@ -734,7 +734,7 @@ export const TxTagInput = forwardRef<HTMLInputElement, TxTagInputProps>((
     <div
       className={cn(
         'tx-tag-input',
-        { 'is-focused': focused, 'is-disabled': disabled },
+        { 'has-tags': tags.length > 0, 'is-focused': focused, 'is-disabled': disabled },
         className,
       )}
       style={style}
@@ -745,6 +745,7 @@ export const TxTagInput = forwardRef<HTMLInputElement, TxTagInputProps>((
         {tags.map((tag, idx) => (
           <TxTag
             key={`${tag}-${idx}`}
+            className="tx-tag-input__tag"
             label={tag}
             size="sm"
             variant="soft"

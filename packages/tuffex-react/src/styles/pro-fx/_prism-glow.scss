@@ -1,0 +1,214 @@
+// TxPrismGlow: ported from packages/tuffex/packages/components/src/prism-glow/src/TxPrismGlow.vue.
+:where(.tx-prism-glow) {
+  position: relative;
+}
+
+.tx-prism-glow {
+  --tx-prism-glow-l: 0.76;
+  --tx-prism-glow-c: 0.19;
+  --tx-prism-glow-l-core: 0.78;
+  --tx-prism-glow-c-core: 0.18;
+  --tx-prism-glow-a-core: 0.5;
+  --tx-prism-glow-a-halo: 0.22;
+  --tx-prism-glow-a-fringe: 0.3;
+  --tx-prism-glow-a-ray: 0.05;
+  --tx-prism-glow-blend: normal;
+  --tx-prism-glow-reach: 1;
+
+  isolation: isolate;
+}
+
+:is([data-theme='dark'], .dark) .tx-prism-glow {
+  --tx-prism-glow-l: 0.74;
+  --tx-prism-glow-c: 0.19;
+  --tx-prism-glow-l-core: 0.95;
+  --tx-prism-glow-c-core: 0.05;
+  --tx-prism-glow-a-core: 0.78;
+  --tx-prism-glow-a-halo: 0.3;
+  --tx-prism-glow-a-fringe: 0.44;
+  --tx-prism-glow-a-ray: 0.07;
+  --tx-prism-glow-blend: plus-lighter;
+}
+
+.tx-prism-glow__field {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  container-type: size;
+  opacity: var(--tx-prism-glow-intensity, 1);
+}
+
+.tx-prism-glow--top .tx-prism-glow__field {
+  transform: scaleY(-1);
+}
+
+.tx-prism-glow-enter-active {
+  transition: opacity 0.3s ease-out;
+}
+
+.tx-prism-glow-leave-active {
+  transition: opacity 0.45s ease-in;
+}
+
+.tx-prism-glow-enter-from,
+.tx-prism-glow-leave-to {
+  opacity: 0;
+}
+
+.tx-prism-glow.is-collapsing .tx-prism-glow-leave-active {
+  transition: opacity 0.14s ease-in;
+}
+
+.tx-prism-glow.is-collapsing .tx-prism-glow__beam,
+.tx-prism-glow.is-collapsing .tx-prism-glow__rays {
+  transition: transform 0.14s ease-in;
+}
+
+.tx-prism-glow.is-collapsing .tx-prism-glow-leave-to {
+  --tx-prism-glow-reach: 0;
+}
+
+.tx-prism-glow__cone {
+  --tx-pg-tint: oklch(var(--tx-prism-glow-l) var(--tx-prism-glow-c) var(--tx-pg-hue-light));
+
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 40cqw;
+  height: 100%;
+  transform-origin: 50% 100%;
+  mix-blend-mode: var(--tx-prism-glow-blend);
+  animation:
+    tx-prism-glow-travel calc(var(--tx-prism-glow-duration, 6s) * var(--tx-pg-period)) linear
+      calc(var(--tx-prism-glow-duration, 6s) * var(--tx-pg-phase)) infinite,
+    tx-prism-glow-life calc(var(--tx-prism-glow-duration, 6s) * var(--tx-pg-period)) linear
+      calc(var(--tx-prism-glow-duration, 6s) * var(--tx-pg-phase)) infinite;
+}
+
+:is([data-theme='dark'], .dark) .tx-prism-glow--spectrum .tx-prism-glow__cone {
+  --tx-pg-tint: oklch(var(--tx-prism-glow-l) var(--tx-prism-glow-c) var(--tx-pg-hue));
+}
+
+.tx-prism-glow--accent .tx-prism-glow__cone {
+  --tx-pg-tint: oklch(from var(--tx-color-primary, #409eff) var(--tx-prism-glow-l) var(--tx-prism-glow-c) calc(h + var(--tx-pg-shift)));
+}
+
+.tx-prism-glow__beam {
+  --tx-pg-core: oklch(from var(--tx-pg-tint) var(--tx-prism-glow-l-core) var(--tx-prism-glow-c-core) h / var(--tx-prism-glow-a-core));
+
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 100%;
+  transform: scale(var(--tx-pg-size), calc(var(--tx-pg-size) * var(--tx-prism-glow-reach, 1)));
+  background:
+    radial-gradient(ellipse 26% 13% at 50% 100%, var(--tx-pg-core), transparent),
+    radial-gradient(ellipse 30% 62% at 41% 100%, oklch(from var(--tx-pg-tint) l c calc(h - 34) / var(--tx-prism-glow-a-fringe)), transparent 72%),
+    radial-gradient(ellipse 30% 62% at 59% 100%, oklch(from var(--tx-pg-tint) l c calc(h + 34) / var(--tx-prism-glow-a-fringe)), transparent 72%),
+    radial-gradient(ellipse 50% 100% at 50% 100%, oklch(from var(--tx-pg-tint) l c h / var(--tx-prism-glow-a-halo)), transparent 78%),
+    linear-gradient(90deg, transparent 20%, var(--tx-pg-core) 50%, transparent 80%) bottom / 100% 1.5px no-repeat;
+  animation: tx-prism-glow-breathe calc(var(--tx-prism-glow-duration, 6s) * var(--tx-pg-breath)) ease-in-out
+    calc(var(--tx-prism-glow-duration, 6s) * var(--tx-pg-phase)) infinite alternate;
+}
+
+.tx-prism-glow__rays {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 100%;
+  transform: scaleY(var(--tx-prism-glow-reach, 1));
+  background: repeating-conic-gradient(from -60deg at 50% 100%, transparent 0deg, oklch(from var(--tx-pg-tint) l c h / var(--tx-prism-glow-a-ray)) 5deg, transparent 11deg);
+  -webkit-mask-image: radial-gradient(ellipse 44% 100% at 50% 100%, var(--tx-pg-tint) 10%, transparent 75%);
+  mask-image: radial-gradient(ellipse 44% 100% at 50% 100%, var(--tx-pg-tint) 10%, transparent 75%);
+}
+
+html.contrast .tx-prism-glow,
+html[data-tx-contrast='high'] .tx-prism-glow {
+  --tx-prism-glow-reach: 0.45;
+}
+
+html.contrast .tx-prism-glow__rays,
+html[data-tx-contrast='high'] .tx-prism-glow__rays {
+  display: none;
+}
+
+@media (prefers-contrast: more) {
+  html:not([data-tx-contrast='normal']) .tx-prism-glow {
+    --tx-prism-glow-reach: 0.45;
+  }
+
+  html:not([data-tx-contrast='normal']) .tx-prism-glow__rays {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-prism-glow__cone,
+  .tx-prism-glow__beam {
+    animation: none;
+  }
+
+  .tx-prism-glow__cone {
+    opacity: 1;
+    scale: 1;
+    translate: calc(var(--tx-pg-slot) * 12cqw) 0;
+  }
+
+  .tx-prism-glow-enter-active,
+  .tx-prism-glow-leave-active {
+    transition: none;
+  }
+
+  .tx-prism-glow.is-collapsing .tx-prism-glow-leave-active,
+  .tx-prism-glow.is-collapsing .tx-prism-glow__beam,
+  .tx-prism-glow.is-collapsing .tx-prism-glow__rays {
+    transition: none;
+  }
+
+  .tx-prism-glow-enter-from {
+    opacity: var(--tx-prism-glow-intensity, 1);
+  }
+
+  .tx-prism-glow-leave-active {
+    opacity: 0;
+  }
+}
+
+@keyframes tx-prism-glow-travel {
+  from {
+    translate: -40cqw 0;
+  }
+
+  to {
+    translate: 100cqw 0;
+  }
+}
+
+@keyframes tx-prism-glow-life {
+  0% {
+    opacity: 0;
+    scale: 1 0.35;
+  }
+
+  16%,
+  84% {
+    opacity: 1;
+    scale: 1 1;
+  }
+
+  100% {
+    opacity: 0;
+    scale: 1 0.5;
+  }
+}
+
+@keyframes tx-prism-glow-breathe {
+  from {
+    scale: 0.78 0.62;
+  }
+
+  to {
+    scale: 1.12 1.08;
+  }
+}

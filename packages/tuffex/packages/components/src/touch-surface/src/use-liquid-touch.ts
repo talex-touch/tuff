@@ -8,6 +8,10 @@ type TouchTarget = HTMLElement | ComponentPublicInstance | null | undefined
 
 export interface LiquidTouchOptions {
   disabled?: MaybeRefOrGetter<boolean | undefined>
+  /** Element that receives pointer events when separate from the deformed surface. Defaults to `target`. */
+  trigger?: MaybeRefOrGetter<TouchTarget>
+  /** External lift floor (0 to 1) merged smoothly with hover/press lift (e.g. programmatic flight). @default 0 */
+  externalLift?: MaybeRefOrGetter<number | undefined>
   /** How far it leans toward the pointer, as a share of half its size, with the pointer at its edge. @default 0.1 */
   lean?: MaybeRefOrGetter<number | undefined>
   /** The most it leans, px. @default 12 */
@@ -106,6 +110,7 @@ export function useLiquidTouch(target: MaybeRefOrGetter<TouchTarget>, options: L
   let halfHeight = 0
 
   let element: HTMLElement | null = null
+  let listenerElement: HTMLElement | null = null
   let pointerId = -1
 
   function setPointer(event: PointerEvent): void {
@@ -131,10 +136,15 @@ export function useLiquidTouch(target: MaybeRefOrGetter<TouchTarget>, options: L
     velocityY = 0
   }
 
+  function externalLiftValue(): number {
+    return clamp(toValue(options.externalLift) ?? 0, 0, 1)
+  }
+
   function aim(): void {
     const engaged = hovered.value || pressed.value
     const hoverLift = clamp(toValue(options.hoverLift) ?? 0.3, 0, 1)
-    lift.target = pressed.value ? 1 : hovered.value ? hoverLift : 0
+    const external = toValue(options.disabled) ? 0 : externalLiftValue()
+    lift.target = Math.max(external, pressed.value ? 1 : hovered.value ? hoverLift : 0)
 
     if (!engaged || reduced.value) {
       leanX.target = 0
@@ -224,7 +234,7 @@ export function useLiquidTouch(target: MaybeRefOrGetter<TouchTarget>, options: L
     }
     velocityX = 0
     velocityY = 0
-    if (hovered.value || pressed.value)
+    if (hovered.value || pressed.value || (!toValue(options.disabled) && externalLiftValue() > 0))
       draw()
     else
       clear()
@@ -298,6 +308,15 @@ export function useLiquidTouch(target: MaybeRefOrGetter<TouchTarget>, options: L
       return
     pressed.value = false
     pointerId = -1
+    if (hovered.value && options.trigger && listenerElement && event.pointerType !== 'touch') {
+      const rect = listenerElement.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) {
+        const inside = event.clientX >= rect.left && event.clientX <= rect.right
+          && event.clientY >= rect.top && event.clientY <= rect.bottom
+        if (!inside)
+          hovered.value = false
+      }
+    }
     stopListening()
     loop.start()
   }
@@ -309,24 +328,30 @@ export function useLiquidTouch(target: MaybeRefOrGetter<TouchTarget>, options: L
     stopListening()
   }
 
-  function attach(next: HTMLElement): void {
+  function attach(next: HTMLElement, nextTrigger: HTMLElement | null): void {
     element = next
+    listenerElement = nextTrigger ?? next
     // Entering is hover before the first move, which a mouse that arrives still may not have made.
-    next.addEventListener('pointerenter', onPointerOver)
-    next.addEventListener('pointermove', onPointerOver)
-    next.addEventListener('pointerleave', onPointerLeave)
-    next.addEventListener('pointerdown', onPointerDown)
+    listenerElement.addEventListener('pointerenter', onPointerOver)
+    listenerElement.addEventListener('pointermove', onPointerOver)
+    listenerElement.addEventListener('pointerleave', onPointerLeave)
+    listenerElement.addEventListener('pointerdown', onPointerDown)
+    if (!toValue(options.disabled) && externalLiftValue() > 0)
+      loop.start()
   }
 
   function detach(): void {
     loop.stop()
     release()
+    if (listenerElement) {
+      listenerElement.removeEventListener('pointerenter', onPointerOver)
+      listenerElement.removeEventListener('pointermove', onPointerOver)
+      listenerElement.removeEventListener('pointerleave', onPointerLeave)
+      listenerElement.removeEventListener('pointerdown', onPointerDown)
+      listenerElement = null
+    }
     if (!element)
       return
-    element.removeEventListener('pointerenter', onPointerOver)
-    element.removeEventListener('pointermove', onPointerOver)
-    element.removeEventListener('pointerleave', onPointerLeave)
-    element.removeEventListener('pointerdown', onPointerDown)
     clear()
     element = null
     for (const each of axes) {
@@ -338,11 +363,15 @@ export function useLiquidTouch(target: MaybeRefOrGetter<TouchTarget>, options: L
     velocityY = 0
   }
 
-  watch(() => resolveElement(toValue(target)), (next) => {
-    detach()
-    if (next)
-      attach(next)
-  }, { immediate: true, flush: 'post' })
+  watch(
+    () => [resolveElement(toValue(target)), resolveElement(toValue(options.trigger))] as const,
+    ([next, nextTrigger]) => {
+      detach()
+      if (next)
+        attach(next, nextTrigger)
+    },
+    { immediate: true, flush: 'post' },
+  )
 
   // A touch effect turned off lets go of whatever it holds, and the loop eases the element back.
   watch(() => !!toValue(options.disabled), (off) => {
@@ -352,9 +381,15 @@ export function useLiquidTouch(target: MaybeRefOrGetter<TouchTarget>, options: L
     loop.start()
   })
 
+  // External lift (e.g. flight elevation) wakes the same spring loop seamlessly.
+  watch(() => externalLiftValue(), (nextLift) => {
+    if (element && !toValue(options.disabled) && (nextLift > 0 || lift.value > 0 || lift.target > 0))
+      loop.start()
+  }, { flush: 'sync' })
+
   // At rest nothing runs the loop, so a new number has to wake it for a lifted element to take the new shape.
   watch(() => [toValue(options.pressGrow), toValue(options.hoverLift), toValue(options.lean), toValue(options.maxLean)], () => {
-    if (element && (hovered.value || pressed.value))
+    if (element && (hovered.value || pressed.value || externalLiftValue() > 0))
       loop.start()
   })
 
