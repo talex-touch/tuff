@@ -325,5 +325,11 @@ describe('tuffex-docs phase 1 scaffold', () => {
     expect(switcherSource).toContain(':title="item.fullLabel"')
     expect(switcherSource).toContain('docs-fw-switcher--icon-only')
     expect(switcherSource).toContain('@container docs-gallery-fw')
+
+    const statusBarSource = readFileSync(join(appRoot, 'app/components/docs/DocsFrameworkStatusBar.vue'), 'utf8')
+    expect(statusBarSource).not.toContain('docs-fw-strip__top')
+    expect(statusBarSource).not.toContain('docs-fw-strip__pills')
+    expect(statusBarSource).not.toContain('docs-fw-strip__pill')
+    expect(statusBarSource).not.toContain('<DocsFrameworkSwitcher')
   })
 })

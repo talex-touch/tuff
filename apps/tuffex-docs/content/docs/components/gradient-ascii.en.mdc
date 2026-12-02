@@ -63,14 +63,5 @@ code: |
 |------|-------|-------------|
 | `default` | - | Optional foreground content layered above the canvas. |
 
-## Overview
-
-- The canvas is decorative (`aria-hidden="true"`) and never intercepts foreground slot clicks.
-- Automatically pauses animation when offscreen, hidden, blurred, deactivated, low-battery, or under `prefers-reduced-motion: reduce`, preserving a crisp static frame.
-
-## Technologies
-
-- Two-pass high-DPI Canvas 2D renderer combining a sampled scalar light field wash and monospace ASCII glyph matrix.
-- Source: `packages/tuffex/packages/components/src/gradient-ascii/`.
 
 <TuffDocSourceLink />

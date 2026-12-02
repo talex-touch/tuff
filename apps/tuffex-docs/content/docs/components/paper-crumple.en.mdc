@@ -78,14 +78,5 @@ code: |
 | `reset` | `() => void` | Flattens the sheet and returns position and tilt to zero. |
 | `crumpleLevel` | `Ref<number>` | Reactive current crumple progress (0–1). |
 
-## Overview
-
-- Supports full keyboard interaction (`Space` / `Enter` hold to crumple, `Escape` to flatten) and `prefers-reduced-motion: reduce` instant state transitions.
-- Only runs `requestAnimationFrame` while actively animating; settles cleanly to zero CPU when idle.
-
-## Technologies
-
-- Deterministic triangulated fold mesh on Canvas 2D with Voronoi-like crease ridges, painter's-algorithm depth sorting, directional Lambert shading, and per-triangle affine image mapping.
-- Source: `packages/tuffex/packages/components/src/paper-crumple/`.
 
 <TuffDocSourceLink />

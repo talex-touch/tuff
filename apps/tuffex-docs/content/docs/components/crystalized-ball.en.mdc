@@ -63,14 +63,5 @@ code: |
 |------|-------|-------------|
 | `default` | - | Optional centered foreground content over the orb. |
 
-## Overview
-
-- Uses a typed-array particle pool to avoid frame-time garbage collection spikes.
-- Automatically pauses animation when offscreen, hidden, blurred, `<KeepAlive>`-deactivated, low-battery, or under `prefers-reduced-motion: reduce`.
-
-## Technologies
-
-- Procedural Canvas 2D renderer combining braided harmonic plasma paths, radial flare passes, inner discharge arcs, and velocity-damped vortex particle physics.
-- Source: `packages/tuffex/packages/components/src/crystalized-ball/`.
 
 <TuffDocSourceLink />
