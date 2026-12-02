@@ -4,6 +4,8 @@ export { CAROUSEL_3D_VARIANTS, TxCarousel3D } from './carousel-3d'
 export type * from './carousel-3d'
 export { DATA_MOSAIC_DEFAULT_LABELS, DataMosaic, TxDataMosaic } from './data-mosaic'
 export type * from './data-mosaic'
+export { TxDeploymentDeck } from './deployment-deck'
+export type * from './deployment-deck'
 export {
   computeDeviceMockupFitScale,
   DEFAULT_DEVICE_MOCKUP_PRESET,
@@ -91,6 +93,8 @@ export { MOTION_TEXT_VARIANT_IDS, MOTION_TEXT_VARIANTS, MotionText, TxMotionText
 export type * from './motion-text'
 export { MOTION_TRANSITION_VARIANTS, TxMotionTransition } from './motion-transition'
 export type * from './motion-transition'
+export { TxPaperCrumple } from './paper-crumple'
+export type * from './paper-crumple'
 export {
   PHYSICS_MOTION_DEFAULT_LABELS,
   PHYSICS_MOTION_SOURCES,

@@ -1,8 +1,13 @@
 import type { AnimationEvent, CSSProperties, HTMLAttributes } from 'react'
+import type { DitherConfig, DitherController, MoodWeights } from './border-beam/dither'
 import type {
   BorderBeamProps as BorderBeamBaseProps,
   BorderBeamColorVariant,
+  BorderBeamLook,
+  BorderBeamMood,
   BorderBeamSize,
+  BorderBeamSuccess,
+  BorderBeamSuccessController,
   BorderBeamTheme,
   SizeConfig,
   ThemeColors,
@@ -15,6 +20,10 @@ import { generateBeamCSS, getPulseDriverConfig, sizePresets, sizeThemePresets } 
 import { useReducedMotion } from './shared/motion'
 
 export type TxBorderBeamSize = BorderBeamSize
+export type TxBorderBeamLook = BorderBeamLook
+export type TxBorderBeamMood = BorderBeamMood
+export type TxBorderBeamSuccess = BorderBeamSuccess
+export type TxBorderBeamSuccessController = BorderBeamSuccessController
 export type TxBorderBeamTheme = BorderBeamTheme
 export type TxBorderBeamColorVariant = BorderBeamColorVariant
 export type TxBorderBeamSizeConfig = SizeConfig
@@ -28,6 +37,17 @@ export interface TxBorderBeamProps extends BorderBeamBaseProps, Omit<HTMLAttribu
   onActivate?: () => void
   /** Fired when the fade-out animation completes. */
   onDeactivate?: () => void
+}
+
+function resolveMoodWeights(mood: BorderBeamMood | undefined): MoodWeights {
+  const name = mood && typeof mood === 'object' ? mood.mood : mood
+  const raw = mood && typeof mood === 'object' && typeof mood.reaction === 'number' ? mood.reaction : 1
+  const amount = Math.max(0, Math.min(1, raw))
+  if (name === 'frustrated')
+    return { confused: 0, frustrated: amount }
+  if (name === 'confused' || name === 'lost')
+    return { confused: amount, frustrated: 0 }
+  return { confused: 0, frustrated: 0 }
 }
 
 function readLowBatteryMotion(): boolean {
@@ -49,6 +69,10 @@ function readWindowFocused(): boolean {
 export const TxBorderBeam = forwardRef<HTMLDivElement, TxBorderBeamProps>((
   {
     size = 'md',
+    look = 'glow',
+    mood,
+    done = false,
+    success = null,
     colorVariant = 'colorful',
     theme = 'dark',
     staticColors = false,
@@ -57,8 +81,10 @@ export const TxBorderBeam = forwardRef<HTMLDivElement, TxBorderBeamProps>((
     borderRadius,
     brightness,
     saturation,
+    glowSize = 1,
     hueRange = 30,
     strength = 1,
+    css,
     onActivate,
     onDeactivate,
     onAnimationEnd,
@@ -75,13 +101,16 @@ export const TxBorderBeam = forwardRef<HTMLDivElement, TxBorderBeamProps>((
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRootRef = useMemo(() => mergeRefs(ref, rootRef), [ref])
 
+  const isDither = look === 'dither'
+  const wantActive = active && (isDither || !done)
+
   const isReducedMotion = useReducedMotion()
   const [systemTheme, setSystemTheme] = useState<'dark' | 'light'>(() => {
     if (hasWindow() && typeof window.matchMedia === 'function')
       return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
     return 'dark'
   })
-  const [isActive, setIsActive] = useState(active)
+  const [isActive, setIsActive] = useState(wantActive)
   const [isFading, setIsFading] = useState(false)
   const [isVisible, setIsVisible] = useState(true)
   const [isDocumentHidden, setIsDocumentHidden] = useState(readDocumentHidden)
@@ -91,19 +120,33 @@ export const TxBorderBeam = forwardRef<HTMLDivElement, TxBorderBeamProps>((
   const [pulseGlowScale, setPulseGlowScale] = useState({ x: 1, y: 1 })
 
   useEffect(() => {
-    if (active && !isActive && !isFading)
+    if (wantActive && !isActive && !isFading)
       setIsActive(true)
-    else if (!active && isActive && !isFading)
+    else if (!wantActive && isActive && !isFading)
       setIsFading(true)
-  }, [active, isActive, isFading])
+  }, [wantActive, isActive, isFading])
+
+  useEffect(() => {
+    if (!isDither || !isFading)
+      return
+    setIsActive(false)
+    setIsFading(false)
+    onDeactivate?.()
+  }, [isDither, isFading, onDeactivate])
 
   const firstContentChild = useCallback((): HTMLElement | null => {
     const el = rootRef.current
     if (!el)
       return null
     for (const child of Array.from(el.children)) {
-      if (child instanceof HTMLElement && child.tagName !== 'STYLE' && !child.hasAttribute('data-beam-bloom'))
+      if (
+        child instanceof HTMLElement
+        && child.tagName !== 'STYLE'
+        && !child.hasAttribute('data-beam-bloom')
+        && !child.hasAttribute('data-beam-dither')
+      ) {
         return child
+      }
     }
     return null
   }, [])
@@ -119,121 +162,95 @@ export const TxBorderBeam = forwardRef<HTMLDivElement, TxBorderBeamProps>((
       setDetectedRadius(raw)
   }, [borderRadius, firstContentChild])
 
-  const measureGlow = useCallback(() => {
+  useEffect(() => {
+    detectRadius()
+    const el = rootRef.current
+    if (!el || typeof MutationObserver === 'undefined')
+      return
+    const mo = new MutationObserver(detectRadius)
+    mo.observe(el, { childList: true, subtree: false })
+    return () => mo.disconnect()
+  }, [detectRadius])
+
+  useEffect(() => {
     if (size !== 'pulse-outside') {
-      setPulseGlowScale(prev => (prev.x === 1 && prev.y === 1 ? prev : { x: 1, y: 1 }))
+      setPulseGlowScale({ x: 1, y: 1 })
       return
     }
+    const measure = () => {
+      const child = firstContentChild()
+      if (!child)
+        return
+      const rect = child.getBoundingClientRect()
+      if (!rect.width || !rect.height)
+        return
+      const clamp = (value: number) => Math.max(0.35, Math.min(4, value))
+      const x = +clamp(rect.width / 350).toFixed(3)
+      const y = +clamp(rect.height / 140).toFixed(3)
+      setPulseGlowScale(prev => (prev.x === x && prev.y === y ? prev : { x, y }))
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined')
+      return
     const child = firstContentChild()
     if (!child)
       return
-    const rect = child.getBoundingClientRect()
-    if (!rect.width || !rect.height)
-      return
-    const clamp = (value: number) => Math.max(0.35, Math.min(4, value))
-    const x = +clamp(rect.width / 350).toFixed(3)
-    const y = +clamp(rect.height / 140).toFixed(3)
-    setPulseGlowScale(prev => (prev.x === x && prev.y === y ? prev : { x, y }))
+    const ro = new ResizeObserver(measure)
+    ro.observe(child)
+    return () => ro.disconnect()
   }, [size, firstContentChild])
 
   useEffect(() => {
+    if (!hasWindow() || !hasDocument())
+      return
     const cleanups: Array<() => void> = []
 
-    if (hasWindow() && typeof window.matchMedia === 'function') {
+    if (typeof window.matchMedia === 'function') {
       const mq = window.matchMedia('(prefers-color-scheme: dark)')
       setSystemTheme(mq.matches ? 'dark' : 'light')
-      const onThemeChange = (e: MediaQueryListEvent) => setSystemTheme(e.matches ? 'dark' : 'light')
-      mq.addEventListener?.('change', onThemeChange)
-      cleanups.push(() => mq.removeEventListener?.('change', onThemeChange))
+      const onScheme = (e: MediaQueryListEvent) => setSystemTheme(e.matches ? 'dark' : 'light')
+      mq.addEventListener?.('change', onScheme)
+      cleanups.push(() => mq.removeEventListener?.('change', onScheme))
     }
 
-    if (hasDocument() && hasWindow()) {
-      const onVisibilityChange = () => {
-        setIsDocumentHidden(Boolean(document.hidden))
-        if (!document.hidden) {
-          if (typeof document.hasFocus === 'function' && !document.hasFocus())
-            setIsWindowFocused(false)
-          setIsLowBatteryMotion(readLowBatteryMotion())
-        }
-      }
-      const onWindowFocus = () => {
-        setIsWindowFocused(true)
-        setIsLowBatteryMotion(readLowBatteryMotion())
-      }
-      const onWindowBlur = () => setIsWindowFocused(false)
+    const onVis = () => setIsDocumentHidden(Boolean(document.hidden))
+    const onFocus = () => {
+      setIsWindowFocused(true)
+      setIsLowBatteryMotion(readLowBatteryMotion())
+    }
+    const onBlur = () => setIsWindowFocused(false)
+    document.addEventListener('visibilitychange', onVis)
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('blur', onBlur)
+    cleanups.push(() => {
+      document.removeEventListener('visibilitychange', onVis)
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('blur', onBlur)
+    })
 
-      document.addEventListener('visibilitychange', onVisibilityChange)
-      window.addEventListener('focus', onWindowFocus)
-      window.addEventListener('blur', onWindowBlur)
-      cleanups.push(() => {
-        document.removeEventListener('visibilitychange', onVisibilityChange)
-        window.removeEventListener('focus', onWindowFocus)
-        window.removeEventListener('blur', onWindowBlur)
-      })
-
-      if (typeof MutationObserver !== 'undefined' && document.documentElement) {
-        const lowBatteryMo = new MutationObserver(() => {
-          setIsLowBatteryMotion(readLowBatteryMotion())
-        })
-        lowBatteryMo.observe(document.documentElement, {
-          attributes: true,
-          attributeFilter: ['data-low-battery-motion'],
-        })
-        cleanups.push(() => lowBatteryMo.disconnect())
-      }
+    if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+      const mo = new MutationObserver(() => setIsLowBatteryMotion(readLowBatteryMotion()))
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-low-battery-motion'] })
+      cleanups.push(() => mo.disconnect())
     }
 
-    const root = rootRef.current
-    if (root && typeof IntersectionObserver !== 'undefined') {
+    if (typeof IntersectionObserver !== 'undefined' && rootRef.current) {
       const io = new IntersectionObserver(
         (entries) => {
-          for (const entry of entries)
-            setIsVisible(entry.isIntersecting)
+          for (const entry of entries) setIsVisible(entry.isIntersecting)
         },
         { rootMargin: '256px' },
       )
-      io.observe(root)
+      io.observe(rootRef.current)
       cleanups.push(() => io.disconnect())
     }
 
     return () => {
-      for (const cleanup of cleanups)
-        cleanup()
+      for (const fn of cleanups) fn()
     }
   }, [])
 
-  useEffect(() => {
-    detectRadius()
-    measureGlow()
-
-    const root = rootRef.current
-    const cleanups: Array<() => void> = []
-
-    if (size === 'pulse-outside' && typeof ResizeObserver !== 'undefined') {
-      const child = firstContentChild()
-      if (child) {
-        const ro = new ResizeObserver(measureGlow)
-        ro.observe(child)
-        cleanups.push(() => ro.disconnect())
-      }
-    }
-
-    if (root && typeof MutationObserver !== 'undefined') {
-      const mo = new MutationObserver(() => {
-        detectRadius()
-        measureGlow()
-      })
-      mo.observe(root, { childList: true, subtree: false })
-      cleanups.push(() => mo.disconnect())
-    }
-
-    return () => {
-      for (const cleanup of cleanups)
-        cleanup()
-    }
-  }, [detectRadius, firstContentChild, measureGlow, size])
-
-  const resolvedTheme: 'dark' | 'light' = theme === 'auto' ? systemTheme : theme
+  const resolvedTheme = theme === 'auto' ? systemTheme : theme
   const themeConfig = sizeThemePresets[size][resolvedTheme]
   const sizeConfig = sizePresets[size]
   const isPulse = size === 'pulse-inner' || size === 'pulse-outside'
@@ -245,24 +262,32 @@ export const TxBorderBeam = forwardRef<HTMLDivElement, TxBorderBeamProps>((
   const finalHueRange = size === 'line' ? Math.min(hueRange, 13) : hueRange
   const finalStaticColors = colorVariant === 'mono' ? true : staticColors
 
-  const cssStyles = useMemo(() => generateBeamCSS({
-    id,
-    borderRadius: finalBorderRadius,
-    borderWidth: sizeConfig.borderWidth,
-    duration: finalDuration,
-    strokeOpacity: themeConfig.strokeOpacity,
-    innerOpacity: themeConfig.innerOpacity,
-    bloomOpacity: themeConfig.bloomOpacity,
-    innerShadow: themeConfig.innerShadow,
-    size,
-    colorVariant,
-    staticColors: finalStaticColors,
-    brightness: finalBrightness,
-    saturation: finalSaturation,
-    hueRange: finalHueRange,
-    theme: resolvedTheme,
-    hairlineOpacity: themeConfig.hairlineOpacity,
-  }), [
+  const cssStyles = useMemo(() => {
+    const base = isDither
+      ? `[data-beam="${id}"] {\n  position: relative;\n  border-radius: ${finalBorderRadius}px;\n  isolation: isolate;\n  overflow: ${size === 'pulse-outside' || success ? 'visible' : 'hidden'};\n}`
+      : generateBeamCSS({
+          id,
+          borderRadius: finalBorderRadius,
+          borderWidth: sizeConfig.borderWidth,
+          duration: finalDuration,
+          strokeOpacity: themeConfig.strokeOpacity,
+          innerOpacity: themeConfig.innerOpacity,
+          bloomOpacity: themeConfig.bloomOpacity,
+          innerShadow: themeConfig.innerShadow,
+          size,
+          colorVariant,
+          staticColors: finalStaticColors,
+          brightness: finalBrightness,
+          saturation: finalSaturation,
+          hueRange: finalHueRange,
+          theme: resolvedTheme,
+          hairlineOpacity: themeConfig.hairlineOpacity,
+          glowSize,
+        })
+    return css ? `${base}\n${css.split('{id}').join(id)}` : base
+  }, [
+    isDither,
+    success,
     id,
     finalBorderRadius,
     sizeConfig.borderWidth,
@@ -279,42 +304,104 @@ export const TxBorderBeam = forwardRef<HTMLDivElement, TxBorderBeamProps>((
     finalSaturation,
     finalHueRange,
     resolvedTheme,
+    glowSize,
+    css,
   ])
 
-  const driverConfig = useMemo(() => (
-    isPulse
-      ? getPulseDriverConfig(size, resolvedTheme, finalDuration, finalStaticColors, id)
-      : null
-  ), [isPulse, size, resolvedTheme, finalDuration, finalStaticColors, id])
+  const driverConfig = useMemo(
+    () => (isPulse && !isDither
+      ? getPulseDriverConfig(size, resolvedTheme, finalDuration, finalHueRange, finalStaticColors, id)
+      : null),
+    [isPulse, isDither, size, resolvedTheme, finalDuration, finalHueRange, finalStaticColors, id],
+  )
 
-  const isMotionPaused = !isVisible
-    || isDocumentHidden
-    || !isWindowFocused
-    || isReducedMotion
-    || isLowBatteryMotion
+  const isMotionPaused
+    = !isVisible
+      || isDocumentHidden
+      || !isWindowFocused
+      || isReducedMotion
+      || isLowBatteryMotion
 
   useEffect(() => {
-    if (!driverConfig || !(isActive || isFading) || isMotionPaused)
+    if (!driverConfig || !(isActive || isFading) || isMotionPaused || !rootRef.current)
       return
-    const el = rootRef.current
-    if (!el)
-      return
-    return registerPulseInstance(el, driverConfig)
+    return registerPulseInstance(rootRef.current, driverConfig)
   }, [driverConfig, isActive, isFading, isMotionPaused])
 
-  const handleAnimationEnd = (event: AnimationEvent<HTMLDivElement>) => {
-    onAnimationEnd?.(event)
-    if (event.animationName.includes('fade-out')) {
+  // Dither canvas controller lifecycle
+  const ditherRef = useRef<DitherController | null>(null)
+  const ditherConfig: DitherConfig = useMemo(() => ({
+    size,
+    theme: resolvedTheme,
+    colorVariant,
+    strength,
+    duration,
+    done,
+    success,
+  }), [size, resolvedTheme, colorVariant, strength, duration, done, success])
+  const ditherConfigRef = useRef(ditherConfig)
+  ditherConfigRef.current = ditherConfig
+
+  const moodWeights = useMemo(() => resolveMoodWeights(mood), [mood])
+  const moodWeightsRef = useRef(moodWeights)
+  moodWeightsRef.current = moodWeights
+  const pausedRef = useRef(isMotionPaused)
+  pausedRef.current = isMotionPaused
+  const onActivateRef = useRef(onActivate)
+  onActivateRef.current = onActivate
+
+  const ditherOn = isDither && isActive && !isFading
+
+  useEffect(() => {
+    if (!ditherOn || !rootRef.current)
+      return
+    const el = rootRef.current
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    import('./border-beam/dither').then(({ createDither }) => {
+      if (cancelled)
+        return
+      ditherRef.current = createDither(el, ditherConfigRef.current, moodWeightsRef.current, pausedRef.current)
+      timer = setTimeout(() => {
+        if (!cancelled)
+          onActivateRef.current?.()
+      }, 600)
+    })
+    return () => {
+      cancelled = true
+      if (timer !== undefined)
+        clearTimeout(timer)
+      ditherRef.current?.destroy()
+      ditherRef.current = null
+    }
+  }, [ditherOn])
+
+  useEffect(() => {
+    ditherRef.current?.update(ditherConfig)
+  }, [ditherConfig])
+
+  useEffect(() => {
+    ditherRef.current?.setMood(moodWeights)
+  }, [moodWeights.confused, moodWeights.frustrated])
+
+  useEffect(() => {
+    ditherRef.current?.setPaused(isMotionPaused)
+  }, [isMotionPaused])
+
+  const handleAnimationEnd = useCallback((e: AnimationEvent<HTMLDivElement>) => {
+    if (e.animationName.includes('fade-out')) {
       setIsActive(false)
       setIsFading(false)
       onDeactivate?.()
     }
-    else if (event.animationName.includes('fade-in')) {
+    else if (e.animationName.includes('fade-in')) {
       onActivate?.()
     }
-  }
+    onAnimationEnd?.(e)
+  }, [onActivate, onDeactivate, onAnimationEnd])
 
   const rootStyle = useMemo<CSSProperties>(() => ({
+    ...style,
     '--beam-strength': String(Math.max(0, Math.min(1, strength))),
     ...(size === 'pulse-outside'
       ? {
@@ -322,15 +409,15 @@ export const TxBorderBeam = forwardRef<HTMLDivElement, TxBorderBeamProps>((
           '--pulse-glow-sy': String(pulseGlowScale.y),
         }
       : {}),
-    ...style,
-  } as CSSProperties), [strength, size, pulseGlowScale.x, pulseGlowScale.y, style])
+  } as CSSProperties), [style, strength, size, pulseGlowScale])
 
   return (
     <div
-      ref={setRootRef}
       {...rest}
-      className={cn('tx-border-beam', className)}
+      ref={setRootRef}
+      className={cn(className)}
       data-beam={id}
+      data-look={isDither ? 'dither' : undefined}
       data-active={isActive && !isFading ? '' : undefined}
       data-fading={isFading ? '' : undefined}
       data-paused={isActive && !isFading && isMotionPaused ? '' : undefined}
@@ -338,9 +425,11 @@ export const TxBorderBeam = forwardRef<HTMLDivElement, TxBorderBeamProps>((
       onAnimationEnd={handleAnimationEnd}
     >
       {children}
-      <div data-beam-bloom="" aria-hidden="true" />
+      {!isDither && <div data-beam-bloom="" />}
       <style>{cssStyles}</style>
     </div>
   )
 })
+
 TxBorderBeam.displayName = 'TxBorderBeam'
+export default TxBorderBeam

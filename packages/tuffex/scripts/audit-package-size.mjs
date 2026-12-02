@@ -345,7 +345,11 @@ const LIMITS = {
   // `segmented-slider` plus `tag-input` inset alignment and `touch-surface` non-selectable default
   // grow full CSS from 1,067,676 B to 1,080,725 B (1055.4 KiB, +12.7 KiB) with 0 repeated rules
   // and zero impact on button/form/admin/chat page budgets. Actuals plus minimal headroom.
-  fullCssBytes: 1057 * 1024,
+  // 1057 -> 1064 on 2026-12-02: adds 5 new visual/motion component stylesheets (`deployment-deck`
+  // 5,197 B, `paper-crumple` 589 B, `gradient-ascii` 518 B, `crystalized-ball` 473 B,
+  // `micro-slats` 424 B — exact +7,201 B total: 1,080,725 -> 1,087,926 B = 1,062.43 KiB) with 0
+  // repeated rules and zero impact on button/form/admin/chat page budgets. Actuals plus minimal headroom.
+  fullCssBytes: 1064 * 1024,
   // 96 -> 56 on 2026-09-12: the largest stylesheet was `stream-markdown` at
   // 103.3 KiB carrying a duplicated copy of the markdown sheet; at 50.1 KiB it
   // is back under, and the next largest is `markdown-view` at 40.8. Actuals plus
@@ -359,17 +363,18 @@ const LIMITS = {
   // accommodate one. Each entry is a measurement plus the reason it is not
   // simply bloat, and it still fails when it grows past the number recorded.
   componentJsOverrides: {
-    // 76.7 KiB measured 2026-08-20. `border-beam/src/styles.ts` is a 2,163-line
-    // MIT port kept deliberately close to upstream so upstream fixes stay
-    // diffable (see the header of that file); trimming it to fit is a call for
-    // whoever owns that contract, not for this gate. It arrived in c5e6660d9 on
-    // 2026-08-18 and has failed tuffex CI on every commit since — which cost
-    // every tuffex change its build signal, this file's own audits included.
-    'border-beam/src/styles.js': 80 * 1024,
+    // 76.7 KiB measured 2026-08-20; 99.35 KiB (101,733 B) measured 2026-12-02 after syncing MIT
+    // upstream `Jakubantalik/Libraries.dev` v1.6.0 (adds `forest`/`candy`/`ice`/`gold` color themes,
+    // `done`/`success`/`glowSize`, and mood/dither CSS rules). Kept close to upstream so fixes stay diffable.
+    'border-beam/src/styles.js': 101 * 1024,
+    // 55.98 KiB (57,323 B) measured 2026-12-02: MIT upstream v1.6.0 Bayer-dithered pixel canvas,
+    // dust field, and pointer magnet engine (`look="dither"`), kept close to upstream so fixes stay diffable.
+    'border-beam/src/dither/engine.js': 58 * 1024,
     // 48.1 KiB measured in CI on 2026-11-04; 48.7 KiB after matrix-loader (194th) on 2026-11-26;
     // 49.4 KiB after device-mockup (195th) on 2026-11-27; 51.7 KiB after distortion-wave, pixel-field, and voice-ring on 2026-11-28;
-    // 52.4 KiB after metric-card (198th export module) on 2026-11-29; 52.84 KiB (54,111 B) at 200 modules on 2026-12-02.
-    'components.js': 53.5 * 1024,
+    // 52.4 KiB after metric-card (198th export module) on 2026-11-29; 52.84 KiB (54,111 B) at 200 modules on 2026-12-02;
+    // 54.17 KiB (55,468 B) at 205 modules on 2026-12-02 (adds crystalized-ball, deployment-deck, gradient-ascii, micro-slats, paper-crumple).
+    'components.js': 55 * 1024,
   },
   emptyStateAliasCssBytes: 128,
 }

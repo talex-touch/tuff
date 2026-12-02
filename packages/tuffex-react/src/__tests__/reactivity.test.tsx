@@ -100,8 +100,8 @@ describe('reactivity hooks & manifest contract', () => {
     expect(disposed).toHaveBeenCalledTimes(1)
   })
 
-  it('exports all 200 ready component modules (99 Basics Suite + 64 Pro Suite + 37 AI Suite) and symbols', () => {
-    expect(REACT_COMPONENT_IDS).toHaveLength(200)
+  it('exports all 205 ready component modules (99 Basics Suite + 69 Pro Suite + 37 AI Suite) and symbols', () => {
+    expect(REACT_COMPONENT_IDS).toHaveLength(205)
     expect([...REACT_COMPONENT_IDS].sort()).toEqual([...READY_COMPONENT_IDS].sort())
 
     for (const id of LOCKED_32_IDS)
@@ -124,7 +124,7 @@ describe('reactivity hooks & manifest contract', () => {
       }
     }
 
-    expect(byTier.A + byTier.B + byTier.C + byTier.D).toBe(200)
+    expect(byTier.A + byTier.B + byTier.C + byTier.D).toBe(205)
   })
 
   it('delegates TxTextTransformer mode="morph" to TxTextMorph and supports mode="fade"', () => {

@@ -1,0 +1,91 @@
+---
+title: "PaperCrumple 揉皱纸张"
+description: "拟真 3D 多面折痕揉纸微交互组件，支持按住揉皱、拖拽倾角、定向兰伯特光照、图像贴图与键盘操作"
+category: MotionInteraction
+status: beta
+since: 0.9.12
+tags: [paper, crumple, fold, 3d, tactile, drag, micro-interaction, canvas]
+syncStatus: reviewed
+verified: true
+---
+
+## 用法
+
+### 按住揉皱、拖拽与松手模式
+按住纸张（或聚焦后长按 `Space`/`Enter`）即可将其 3D 揉皱，按住期间可拖动产生空间倾角，并可选择松手后的回弹策略（`restore`、`creased`、`crumpled`）。
+:::TuffDemoWrapper{demo="PaperCrumpleDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxPaperCrumple release-mode="creased" :width="280" :height="210" style="height: 300px" />
+  </template>
+---
+:::
+
+### 最佳实践
+
+- 在草稿丢弃或创意卡片场景中推荐使用 `release-mode="creased"`，保留轻微折痕记忆让手感更真实。
+- 可通过 `src` 传入海报、票据或收据图片（跨域需支持 CORS），组件会按三角面片仿射贴图同步褶皱变形。
+- 使用 `release-mode="crumpled"` 时，建议搭配 `reset()` 按钮或提示按 `Esc` 复原展平。
+
+## API 参考
+
+### 属性
+
+| 属性名 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| `src` | `string` | `undefined` | 可选贴图地址，将按三角形仿射映射到纸张正面折痕上。 |
+| `alt` | `string` | `'Interactive crumple paper sheet'` | 纸张无障碍描述（`aria-label`）。 |
+| `releaseMode` | `'restore' \| 'creased' \| 'crumpled'` | `'restore'` | 松手行为：自动展平、保留折痕或维持纸团状态。 |
+| `crumpleAmount` | `number` | `0.85` | 按住时的目标揉皱强度（0–1）。 |
+| `holdDuration` | `number` | `0.55` | 按住揉皱过渡时长（秒）。 |
+| `releaseDuration` | `number` | `0.42` | 松手回弹过渡时长（秒）。 |
+| `creaseStrength` | `number` | `0.22` | `releaseMode="creased"` 时松手后保留的残余折痕强度（0–0.6）。 |
+| `foldDensity` | `number` | `6` | 网格细分密度，决定折面数量（3–12）。 |
+| `foldSharpness` | `number` | `0.62` | 折痕棱线锐利度（0–1）。 |
+| `wrinkleDepth` | `number` | `0.65` | 褶皱 3D 起伏深度（0–1.2）。 |
+| `paperGrain` | `number` | `0.08` | 纸面细微纤维肌理变化（0–0.3）。 |
+| `roughness` | `number` | `0.9` | 纸面粗糙度，控制哑光与高光柔和度（0.3–1）。 |
+| `paperBack` | `string` | `'#f4f0e8'` | 纸张底色与背面颜色十六进制值。 |
+| `lightStrength` | `number` | `1.75` | 折面定向光照强度（0.4–2.6）。 |
+| `lightAngle` | `number` | `-35` | 定向光源方位角（度）。 |
+| `shadows` | `boolean` | `true` | 是否在纸张下方绘制柔和落地阴影。 |
+| `shadowOpacity` | `number` | `0.18` | 落地阴影透明度（0–0.5）。 |
+| `draggable` | `boolean` | `true` | 按住时是否允许拖动与空间倾斜。 |
+| `dragTilt` | `number` | `10` | 拖动时最大 3D 倾角（度）。 |
+| `dropRadius` | `number` | `140` | 相对中心的最大拖动半径（CSS 像素）。 |
+| `returnToCenter` | `boolean` | `true` | 松手后是否弹性回到中心位置。 |
+| `imageFit` | `'contain' \| 'cover'` | `'contain'` | `src` 贴图适配纸张比例的方式。 |
+| `width` | `number` | `320` | 纸张宽度（CSS 像素）。 |
+| `height` | `number` | `260` | 纸张高度（CSS 像素）。 |
+| `rotation` | `number` | `0` | 静止时的旋转角度（度）。 |
+| `foldSeed` | `number` | `7` | 决定折痕拓扑分布的确定性随机种子。 |
+| `disabled` | `boolean` | `false` | 禁用指针与键盘交互。 |
+
+### 事件
+
+| 事件名 | 参数 | 说明 |
+|--------|------|------|
+| `crumple-start` | - | 指针按下或键盘 `Space`/`Enter` 开始揉皱时触发。 |
+| `crumple-end` | `(amount: number)` | 揉皱或回弹动画收敛到目标值后触发。 |
+| `release` | `(amount: number)` | 松手瞬间触发，携带目标残余揉皱度。 |
+
+### 暴露方法
+
+| 名称 | 签名 | 说明 |
+|------|------|------|
+| `crumple` | `(amount?: number) => void` | 以代码驱动纸张揉皱至指定强度。 |
+| `reset` | `() => void` | 将纸张展平并将位移与倾角归零。 |
+| `crumpleLevel` | `Ref<number>` | 响应式的当前揉皱进度（0–1）。 |
+
+## 概述
+
+- 完整支持键盘交互（聚焦后按住 `Space`/`Enter` 揉皱，按 `Escape` 展平），并在 `prefers-reduced-motion: reduce` 下自动切为即时状态切换。
+- 仅在形变与回弹过渡期间驱动 `requestAnimationFrame`，静止后零持续帧开销。
+
+## 技术实现
+
+- 基于 Canvas 2D 构建确定性三角细分折痕网格、类 Voronoi 折脊场、画家算法深度排序、兰伯特漫反射着色及逐三角仿射图像映射。
+- 源码：`packages/tuffex/packages/components/src/paper-crumple/`。
+
+<TuffDocSourceLink />

@@ -1,0 +1,76 @@
+---
+title: "GradientAscii 渐变字符场"
+description: "以 ASCII 字符矩阵绘制的氛围光场背景，支持指针扰动与点击扩散波纹"
+category: Effects
+status: beta
+since: 0.9.12
+tags: [ascii, gradient, background, canvas, shader, interactive]
+syncStatus: reviewed
+verified: true
+---
+
+## 用法
+
+### 光场形态与预设
+支持四种光场轮廓（`horizon`、`pinch`、`rise`、`eclipse`）与五套色板预设。移动指针可扰动周边字符，点击可触发扩散波纹。
+:::TuffDemoWrapper{demo="GradientAsciiDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxGradientAscii preset="atmosphere" shape="horizon" style="height: 260px; border-radius: 14px">
+      <div class="hero-copy">TuffEx 渐变字符光场</div>
+    </TxGradientAscii>
+  </template>
+---
+:::
+
+### 最佳实践
+
+- 前景标题与控件放入默认插槽，并确保与底层光晕保持足够对比度。
+- `cellSize` 建议设置在 `14` 至 `22` 之间，兼顾字符清晰度与画面密度。
+- 置于浅色页面时传入 `theme="light"` 或 `theme="auto"`，自动压深字符色阶。
+
+## API 参考
+
+### 属性
+
+| 属性名 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| `preset` | `'atmosphere' \| 'aurora' \| 'ember' \| 'violet' \| 'mono'` | `'atmosphere'` | 内置氛围配色预设。 |
+| `colors` | `string[]` | - | 自定义 2–8 个十六进制色标，覆盖 `preset`。 |
+| `shape` | `'horizon' \| 'pinch' \| 'rise' \| 'eclipse'` | `'horizon'` | 光场几何轮廓。 |
+| `characters` | `string` | `' .:-=+xX0S8#@'` | 由暗到亮的字符序列。 |
+| `cellSize` | `number` | `16` | 单个字符格高度（px）。 |
+| `density` | `number` | `0.82` | 亮区字符填充比例（0–1）。 |
+| `glyphOpacity` | `number` | `0.88` | 字符层不透明度（0–1）。 |
+| `gradientOpacity` | `number` | `0.85` | 字符背后的柔和渐变光洗不透明度（0–1）。 |
+| `glow` | `number` | `0.28` | 高亮字符外发光强度（0–1.5）。 |
+| `flicker` | `number` | `0.22` | 字符邻近跳动频率（0–1）。 |
+| `softness` | `number` | `0.52` | 光场边缘柔化程度（0–1）。 |
+| `scale` | `number` | `1` | 光场缩放倍率（0.4–2.5）。 |
+| `flow` | `number` | `0.55` | 流体漂移波动幅度（0–2）。 |
+| `speed` | `number` | `1` | 漂移速度倍率，设为 `0` 静止。 |
+| `grain` | `number` | `0.08` | 细微胶片颗粒强度（0–0.4）。 |
+| `scrambleRadius` | `number` | `0.14` | 指针字符扰动半径（归一化 0–0.5）。 |
+| `clickEffect` | `'wave' \| 'burst' \| 'none'` | `'wave'` | 点击触发的波纹动效。 |
+| `interactive` | `boolean` | `true` | 开启指针悬停扰动与点击波纹。 |
+| `theme` | `'dark' \| 'light' \| 'auto'` | `'dark'` | 深浅背景适配模式。 |
+| `paused` | `boolean` | `false` | 暂停动画循环。 |
+
+### 插槽
+
+| 插槽名 | Props | 说明 |
+|--------|-------|------|
+| `default` | - | 叠置于字符光场之上的前景内容。 |
+
+## 概述
+
+- 画布标记为 `aria-hidden="true"` 且不阻挡前景插槽交互。
+- 离屏、隐藏、失焦、`<KeepAlive>` 失活、低电量或减少动态效果时自动停止循环并保留静态画面。
+
+## 技术实现
+
+- 双阶段高分屏 Canvas 2D 渲染器，将标量光场底色与等宽 ASCII 字符网格合成输出。
+- 源码：`packages/tuffex/packages/components/src/gradient-ascii/`。
+
+<TuffDocSourceLink />

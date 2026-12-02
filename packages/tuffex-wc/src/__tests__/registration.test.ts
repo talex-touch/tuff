@@ -149,19 +149,24 @@ const LOCKED_PRO_IDS = [
   'motion-button',
   'motion-control',
   'motion-dock',
-  // Pro tier C (18)
+  // Pro tier C (23)
   'card-spread',
   'carousel-3d',
+  'crystalized-ball',
   'data-mosaic',
+  'deployment-deck',
   'flip-book',
   'fold-page',
   'fusion',
   'fusion-surface',
   'glass-surface',
+  'gradient-ascii',
   'icon-morph',
   'image-generation',
   'liquid',
   'metal-fx',
+  'micro-slats',
+  'paper-crumple',
   'pixel-field',
   'text-morph',
   'text-transformer',
@@ -237,9 +242,9 @@ const LOCKED_AI_IDS = [
 
 const LOCKED_IDS = [...LOCKED_BASE_IDS, ...LOCKED_PRO_IDS, ...LOCKED_AI_IDS]
 
-describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (200 modules / 264 tags)', () => {
-  it('locks the exact 200 component IDs (99 Base Suite + stream-text + 64 Pro Suite + 36 AI Suite) in WC_ELEMENTS_MANIFEST', () => {
-    expect(WC_READY_COMPONENT_IDS).toHaveLength(200)
+describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (205 modules / 269 tags)', () => {
+  it('locks the exact 205 component IDs (99 Base Suite + stream-text + 69 Pro Suite + 36 AI Suite) in WC_ELEMENTS_MANIFEST', () => {
+    expect(WC_READY_COMPONENT_IDS).toHaveLength(205)
     expect([...WC_READY_COMPONENT_IDS].sort()).toEqual([...LOCKED_IDS].sort())
 
     for (const id of LOCKED_IDS) {
@@ -252,15 +257,15 @@ describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (200 modules / 264 tags)
     }
   })
 
-  it('registers all 264 custom element tags cleanly and idempotently', () => {
-    expect(ALL_TUFFEX_ELEMENT_BUNDLES).toHaveLength(264)
-    expect(WC_ELEMENT_TAGS).toHaveLength(264)
+  it('registers all 269 custom element tags cleanly and idempotently', () => {
+    expect(ALL_TUFFEX_ELEMENT_BUNDLES).toHaveLength(269)
+    expect(WC_ELEMENT_TAGS).toHaveLength(269)
 
     const bundleTags = ALL_TUFFEX_ELEMENT_BUNDLES.map(b => b.tag).sort()
     expect(bundleTags).toEqual([...WC_ELEMENT_TAGS].sort())
 
     const first = registerTuffexElements()
-    expect(Object.keys(first)).toHaveLength(264)
+    expect(Object.keys(first)).toHaveLength(269)
 
     for (const tag of WC_ELEMENT_TAGS) {
       const ctor = customElements.get(tag)
@@ -270,7 +275,7 @@ describe('registerTuffexElements & WC_ELEMENTS_MANIFEST (200 modules / 264 tags)
 
     // Re-running registration must be completely idempotent and never throw
     const second = registerTuffexElements()
-    expect(Object.keys(second)).toHaveLength(264)
+    expect(Object.keys(second)).toHaveLength(269)
     for (const tag of WC_ELEMENT_TAGS) {
       expect(second[tag]).toBe(first[tag])
     }

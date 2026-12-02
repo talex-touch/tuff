@@ -42,10 +42,10 @@ const categoryMeta = computed<Record<ProCategoryKey, { label: string, desc: stri
   effects: {
     label: t('docsSidebar.categories.effects'),
     desc: props.localeKey === 'zh'
-      ? '扫光、霓虹灯管、流光边框、液态金属、语音光束、玻璃/触感表面与视觉材质层'
-      : 'Glow beams, neon tubes, liquid metal, glass & touch surfaces, borders, and visual shaders',
+      ? '扫光、霓虹灯管、流光边框、ASCII 场、晶化电弧球、微格海浪、液态金属、语音光束与玻璃/触感表面'
+      : 'Glow beams, neon tubes, ASCII fields, crystalized orbs, micro slats, liquid metal, glass & touch surfaces',
     icon: 'i-carbon-flash',
-    count: 15,
+    count: 18,
   },
   primitives: {
     label: t('docsSidebar.categories.primitives'),
@@ -896,6 +896,54 @@ const activeBaseSurfaceMeta = computed(() =>
               <TxPrismGlow class="docs-gallery__prism-card">
                 {{ copy.searching }}…
               </TxPrismGlow>
+              <template #fallback>
+                <div class="docs-gallery__ph" />
+              </template>
+            </ClientOnly>
+          </div>
+        </section>
+
+        <section class="docs-gallery__cell">
+          <NuxtLink class="docs-gallery__label" :to="docPath('gradient-ascii')">
+            {{ cellLabel('GradientAscii', '渐变字符场') }}
+          </NuxtLink>
+          <div class="docs-gallery__stage not-prose" style="--docs-gallery-specimen: 164px">
+            <ClientOnly>
+              <div class="docs-gallery__block docs-gallery__block--wide" style="height: 164px; border-radius: 12px; overflow: hidden">
+                <TxGradientAscii preset="atmosphere" shape="horizon" style="height: 164px" />
+              </div>
+              <template #fallback>
+                <div class="docs-gallery__ph" />
+              </template>
+            </ClientOnly>
+          </div>
+        </section>
+
+        <section class="docs-gallery__cell">
+          <NuxtLink class="docs-gallery__label" :to="docPath('crystalized-ball')">
+            {{ cellLabel('CrystalizedBall', '晶化电弧球') }}
+          </NuxtLink>
+          <div class="docs-gallery__stage not-prose" style="--docs-gallery-specimen: 180px">
+            <ClientOnly>
+              <div class="docs-gallery__block docs-gallery__block--wide" style="height: 180px; border-radius: 12px; overflow: hidden">
+                <TxCrystalizedBall preset="plasma" motion="rise" style="height: 180px" />
+              </div>
+              <template #fallback>
+                <div class="docs-gallery__ph" />
+              </template>
+            </ClientOnly>
+          </div>
+        </section>
+
+        <section class="docs-gallery__cell">
+          <NuxtLink class="docs-gallery__label" :to="docPath('micro-slats')">
+            {{ cellLabel('MicroSlats', '微格海浪') }}
+          </NuxtLink>
+          <div class="docs-gallery__stage not-prose" style="--docs-gallery-specimen: 164px">
+            <ClientOnly>
+              <div class="docs-gallery__block docs-gallery__block--wide" style="height: 164px; border-radius: 12px; overflow: hidden">
+                <TxMicroSlats preset="swell" color="#a855f7" style="height: 164px" />
+              </div>
               <template #fallback>
                 <div class="docs-gallery__ph" />
               </template>

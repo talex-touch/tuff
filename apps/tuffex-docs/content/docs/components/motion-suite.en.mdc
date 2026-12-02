@@ -30,6 +30,7 @@ import {
   TxCardSpread,
   TxCarousel3D,
   TxDataMosaic,
+  TxDeploymentDeck,
   TxDistortionWave,
   TxFlipBook,
   TxFlipOverlay,
@@ -49,6 +50,7 @@ import {
   TxMotionMetric,
   TxMotionText,
   TxMotionTransition,
+  TxPaperCrumple,
   TxPhysicsMotion,
   TxPixelField,
   TxStagger,
@@ -68,7 +70,7 @@ The `suite="motion"` key above is a documentation grouping; there is no fourth i
 
 | Overview component | Prop | Value | Behavior |
 | --- | --- | --- | --- |
-| `DocsComponentsGallery` | `suite` | `motion` | Renders all 11 Motion categories (31 live specimens) with sticky category navigation and per-specimen reset controls. |
+| `DocsComponentsGallery` | `suite` | `motion` | Renders all 11 Motion categories (33 live specimens) with sticky category navigation and per-specimen reset controls. |
 
 ### Related Suites
 
@@ -78,7 +80,7 @@ The `suite="motion"` key above is a documentation grouping; there is no fourth i
 
 ## Overview
 
-- All 11 categories (31 components) share visibility gating, reduced-motion fallbacks and spring physics; continuous loops suspend while offscreen or inactive.
+- All 11 categories (33 components) share visibility gating, reduced-motion fallbacks and spring physics; continuous loops suspend while offscreen or inactive.
 - Changing text values goes through `TxTextMorph` and vector icon transitions through `TxIconMorph`, avoiding duplicate diff or physics runtimes.
 - Install from the Pro barrel or single-component subpaths; `TxDitherChart` also exposes the `@talex-touch/tuffex/charts` entry.
 
@@ -92,5 +94,5 @@ The `suite="motion"` key above is a documentation grouping; there is no fourth i
 - **Transitions & Reveal**: [MotionTransition](/en/motion-transition), [DistortionWave](/en/distortion-wave), [Transition](/en/transition), [Stagger](/en/stagger), [FlipOverlay](/en/flip-overlay), [FoldPage](/en/fold-page)
 - **Morph & Fluid**: [Morph](/en/morph), [IconMorph](/en/icon-morph), [Liquid](/en/liquid), [Fusion](/en/fusion), [FusionSurface](/en/fusion-surface)
 - **Text & Stroke**: [MotionText](/en/motion-text), [TextMorph](/en/text-morph), [TextTransformer](/en/text-transformer), [KeyframeStrokeText](/en/keyframe-stroke-text), [TuffLogoStroke](/en/tuff-logo-stroke)
-- **Cards & 3D Carousels**: [CardSpread](/en/card-spread), [Carousel3D](/en/carousel-3d), [FlipBook](/en/flip-book)
-- **Interaction, Physics, Loaders & Charts**: [Motion](/en/motion), [MotionDock](/en/motion-dock), [PixelField](/en/pixel-field), [VoiceRing](/en/voice-ring), [PhysicsMotion](/en/physics-motion), [MotionLoader](/en/motion-loader), [DataMosaic](/en/data-mosaic), [DitherChart](/en/dither-chart), [MotionMetric](/en/motion-metric)
+- **Cards & 3D Carousels**: [CardSpread](/en/card-spread), [DeploymentDeck](/en/deployment-deck), [Carousel3D](/en/carousel-3d), [FlipBook](/en/flip-book)
+- **Interaction, Physics, Loaders & Charts**: [Motion](/en/motion), [MotionDock](/en/motion-dock), [PaperCrumple](/en/paper-crumple), [PixelField](/en/pixel-field), [VoiceRing](/en/voice-ring), [PhysicsMotion](/en/physics-motion), [MotionLoader](/en/motion-loader), [DataMosaic](/en/data-mosaic), [DitherChart](/en/dither-chart), [MotionMetric](/en/motion-metric)

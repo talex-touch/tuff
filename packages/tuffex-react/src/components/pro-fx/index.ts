@@ -40,12 +40,25 @@ export {
 } from './border-beam'
 export type {
   TxBorderBeamColorVariant,
+  TxBorderBeamLook,
+  TxBorderBeamMood,
   TxBorderBeamProps,
   TxBorderBeamSize,
   TxBorderBeamSizeConfig,
+  TxBorderBeamSuccess,
+  TxBorderBeamSuccessController,
   TxBorderBeamTheme,
   TxBorderBeamThemeColors,
 } from './border-beam'
+
+export { CRYSTALIZED_BALL_PRESETS, TxCrystalizedBall } from './crystalized-ball'
+export type {
+  TxCrystalizedBallMotion,
+  TxCrystalizedBallParticleShape,
+  TxCrystalizedBallPreset,
+  TxCrystalizedBallProps,
+  TxCrystalizedBallTheme,
+} from './crystalized-ball'
 
 export {
   defaultDistortionWaveStyle,
@@ -119,6 +132,15 @@ export type {
   TxGlassSurfaceProfile,
   TxGlassSurfaceProps,
 } from './glass-surface'
+
+export { GRADIENT_ASCII_PRESETS, TxGradientAscii } from './gradient-ascii'
+export type {
+  TxGradientAsciiClickEffect,
+  TxGradientAsciiPreset,
+  TxGradientAsciiProps,
+  TxGradientAsciiShape,
+  TxGradientAsciiTheme,
+} from './gradient-ascii'
 
 export { TxGradualBlur } from './gradual-blur'
 export type {
@@ -317,6 +339,9 @@ export type {
   TxMetalFxVariant,
   TxMetalTextProps,
 } from './metal-fx'
+
+export { MICRO_SLATS_PRESETS, TxMicroSlats } from './micro-slats'
+export type { TxMicroSlatsPreset, TxMicroSlatsProps } from './micro-slats'
 
 export { TxNeonText } from './neon-text'
 export type {

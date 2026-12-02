@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { CSSProperties } from 'vue'
-import type { BorderBeamProps } from './types'
+import type { DitherConfig, DitherController, MoodWeights } from './dither'
+import type { BorderBeamMood, BorderBeamProps } from './types'
 import { computed, h, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, useId, watch, watchEffect } from 'vue'
 import { registerPulseInstance } from './pulse-driver'
 import { generateBeamCSS, getPulseDriverConfig, sizePresets, sizeThemePresets } from './styles'
@@ -13,10 +14,10 @@ const InstanceStyle = Object.assign(
 )
 
 // Vue port of the `border-beam` React component
-// (https://github.com/Jakubantalik/Libraries — MIT © 2026 Jakub Antalik).
-// The CSS engine (styles.ts) and the shared ~30fps pulse driver are verbatim
-// upstream; this SFC only mirrors the wrapper behavior: fade lifecycle,
-// offscreen pause, radius auto-detection and pulse glow scaling.
+// (https://github.com/Jakubantalik/Libraries.dev — MIT © 2026 Jakub Antalik).
+// The CSS engine (styles.ts), shared ~30fps pulse driver, and dither canvas
+// engine are ported from upstream; this SFC mirrors wrapper lifecycle, mood
+// easing, offscreen/environment pause, radius auto-detection, and pulse glow scaling.
 
 defineOptions({
   name: 'TxBorderBeam',
@@ -24,6 +25,10 @@ defineOptions({
 
 const props = withDefaults(defineProps<BorderBeamProps>(), {
   size: 'md',
+  look: 'glow',
+  mood: undefined,
+  done: false,
+  success: null,
   colorVariant: 'colorful',
   theme: 'dark',
   staticColors: false,
@@ -32,8 +37,10 @@ const props = withDefaults(defineProps<BorderBeamProps>(), {
   borderRadius: undefined,
   brightness: undefined,
   saturation: undefined,
+  glowSize: 1,
   hueRange: 30,
   strength: 1,
+  css: undefined,
 })
 
 const emit = defineEmits<{
@@ -43,14 +50,28 @@ const emit = defineEmits<{
   (e: 'deactivate'): void
 }>()
 
+function resolveMoodWeights(mood: BorderBeamMood | undefined): MoodWeights {
+  const name = mood && typeof mood === 'object' ? mood.mood : mood
+  const raw = mood && typeof mood === 'object' && typeof mood.reaction === 'number' ? mood.reaction : 1
+  const amount = Math.max(0, Math.min(1, raw))
+  if (name === 'frustrated')
+    return { confused: 0, frustrated: amount }
+  if (name === 'confused' || name === 'lost')
+    return { confused: amount, frustrated: 0 }
+  return { confused: 0, frustrated: 0 }
+}
+
 // The id lands inside CSS custom property names, so it must stay
 // [a-zA-Z0-9_-] only. Vue's useId is SSR-stable.
 const id = `tx-beam-${useId().replace(/[^a-z0-9_-]/gi, '-')}`
 
 const rootEl = ref<HTMLDivElement | null>(null)
 
+const isDither = computed(() => props.look === 'dither')
+const wantActive = computed(() => props.active && (isDither.value || !props.done))
+
 const systemTheme = ref<'dark' | 'light'>('dark')
-const isActive = ref(props.active)
+const isActive = ref(wantActive.value)
 const isFading = ref(false)
 const isVisible = ref(true)
 const isDocumentHidden = ref(typeof document !== 'undefined' ? Boolean(document.hidden) : false)
@@ -94,21 +115,35 @@ function syncEnvironmentState(): void {
   isReducedMotion.value = readReducedMotion()
 }
 
-watch([() => props.active, isActive, isFading], ([active]) => {
+watch([wantActive, isActive, isFading], ([active]) => {
   if (active && !isActive.value && !isFading.value)
     isActive.value = true
   else if (!active && isActive.value && !isFading.value)
     isFading.value = true
 })
 
-/** First slot element — skips the injected <style> and the bloom layer. */
+watch([isDither, isFading], ([dither, fading]) => {
+  if (!dither || !fading)
+    return
+  isActive.value = false
+  isFading.value = false
+  emit('deactivate')
+})
+
+/** First slot element — skips injected <style>, bloom, and dither overlay layers. */
 function firstContentChild(): HTMLElement | null {
   const el = rootEl.value
   if (!el)
     return null
   for (const child of Array.from(el.children)) {
-    if (child instanceof HTMLElement && child.tagName !== 'STYLE' && !child.hasAttribute('data-beam-bloom'))
+    if (
+      child instanceof HTMLElement
+      && child.tagName !== 'STYLE'
+      && !child.hasAttribute('data-beam-bloom')
+      && !child.hasAttribute('data-beam-dither')
+    ) {
       return child
+    }
   }
   return null
 }
@@ -239,15 +274,12 @@ onMounted(() => {
     unmountCleanups.push(() => lowBatteryMo.disconnect())
   }
 
-  // Pause the (paint-heavy) animations while the element is scrolled
-  // offscreen, without changing the logical active/fading state — so it never
-  // fires activate/deactivate.
+  // Pause paint-heavy animations while offscreen without changing logical active state.
   if (typeof IntersectionObserver !== 'undefined' && rootEl.value) {
     const io = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) isVisible.value = entry.isIntersecting
       },
-      // Start animating slightly before the element scrolls into view.
       { rootMargin: '256px' },
     )
     io.observe(rootEl.value)
@@ -257,7 +289,6 @@ onMounted(() => {
   detectRadius()
   syncGlowObserver()
 
-  // Re-detect if the slot content changes (e.g. CSS loaded late).
   if (typeof MutationObserver !== 'undefined' && rootEl.value) {
     const mo = new MutationObserver(() => {
       detectRadius()
@@ -268,12 +299,16 @@ onMounted(() => {
   }
 })
 
+let ditherController: DitherController | null = null
+
 onBeforeUnmount(() => {
   while (unmountCleanups.length > 0) {
     unmountCleanups.pop()?.()
   }
   glowObserver?.disconnect()
   glowObserver = null
+  ditherController?.destroy()
+  ditherController = null
 })
 
 function onAnimationEnd(e: AnimationEvent): void {
@@ -301,31 +336,34 @@ const finalBrightness = computed(() => props.brightness ?? themeConfig.value.bri
 const finalHueRange = computed(() => (props.size === 'line' ? Math.min(props.hueRange, 13) : props.hueRange))
 const finalStaticColors = computed(() => (props.colorVariant === 'mono' ? true : props.staticColors))
 
-const cssStyles = computed(() =>
-  generateBeamCSS({
-    id,
-    borderRadius: finalBorderRadius.value,
-    borderWidth: sizeConfig.value.borderWidth,
-    duration: finalDuration.value,
-    strokeOpacity: themeConfig.value.strokeOpacity,
-    innerOpacity: themeConfig.value.innerOpacity,
-    bloomOpacity: themeConfig.value.bloomOpacity,
-    innerShadow: themeConfig.value.innerShadow,
-    size: props.size,
-    colorVariant: props.colorVariant,
-    staticColors: finalStaticColors.value,
-    brightness: finalBrightness.value,
-    saturation: finalSaturation.value,
-    hueRange: finalHueRange.value,
-    theme: resolvedTheme.value,
-    hairlineOpacity: themeConfig.value.hairlineOpacity,
-  }),
-)
+const cssStyles = computed(() => {
+  const base = isDither.value
+    ? `[data-beam="${id}"] {\n  position: relative;\n  border-radius: ${finalBorderRadius.value}px;\n  isolation: isolate;\n  overflow: ${props.size === 'pulse-outside' || props.success ? 'visible' : 'hidden'};\n}`
+    : generateBeamCSS({
+        id,
+        borderRadius: finalBorderRadius.value,
+        borderWidth: sizeConfig.value.borderWidth,
+        duration: finalDuration.value,
+        strokeOpacity: themeConfig.value.strokeOpacity,
+        innerOpacity: themeConfig.value.innerOpacity,
+        bloomOpacity: themeConfig.value.bloomOpacity,
+        innerShadow: themeConfig.value.innerShadow,
+        size: props.size,
+        colorVariant: props.colorVariant,
+        staticColors: finalStaticColors.value,
+        brightness: finalBrightness.value,
+        saturation: finalSaturation.value,
+        hueRange: finalHueRange.value,
+        theme: resolvedTheme.value,
+        hairlineOpacity: themeConfig.value.hairlineOpacity,
+        glowSize: props.glowSize,
+      })
+  return props.css ? `${base}\n${props.css.split('{id}').join(id)}` : base
+})
 
-// Runtime config for the JS breathing driver (null for non-pulse sizes).
 const driverConfig = computed(() =>
-  isPulse.value
-    ? getPulseDriverConfig(props.size, resolvedTheme.value, finalDuration.value, finalStaticColors.value, id)
+  isPulse.value && !isDither.value
+    ? getPulseDriverConfig(props.size, resolvedTheme.value, finalDuration.value, finalHueRange.value, finalStaticColors.value, id)
     : null,
 )
 
@@ -338,8 +376,7 @@ const isMotionPaused = computed(() =>
   || isLowBatteryMotion.value,
 )
 
-// Drive the Pulse breathing from the shared, fps-capped rAF loop while the
-// instance is on, onscreen, visible, focused, activated, and motion is allowed.
+// Drive Pulse breathing from the shared, fps-capped rAF loop (glow look).
 watchEffect((onCleanup) => {
   const config = driverConfig.value
   if (!config)
@@ -350,6 +387,54 @@ watchEffect((onCleanup) => {
   if (!el)
     return
   onCleanup(registerPulseInstance(el, config))
+})
+
+// Dither look lifecycle: lazy-loaded so look="glow" never pays for the canvas engine.
+const ditherConfig = computed<DitherConfig>(() => ({
+  size: props.size,
+  theme: resolvedTheme.value,
+  colorVariant: props.colorVariant,
+  strength: props.strength,
+  duration: props.duration,
+  done: props.done,
+  success: props.success ?? null,
+}))
+const moodWeights = computed<MoodWeights>(() => resolveMoodWeights(props.mood))
+const ditherOn = computed(() => isDither.value && isActive.value && !isFading.value)
+
+watch([ditherOn, rootEl], ([on, el], _prev, onCleanup) => {
+  if (!on || !el)
+    return
+  let cancelled = false
+  let activateTimer: ReturnType<typeof setTimeout> | undefined
+  import('./dither').then(({ createDither }) => {
+    if (cancelled)
+      return
+    ditherController = createDither(el, ditherConfig.value, moodWeights.value, isMotionPaused.value)
+    activateTimer = setTimeout(() => {
+      if (!cancelled)
+        emit('activate')
+    }, 600)
+  })
+  onCleanup(() => {
+    cancelled = true
+    if (activateTimer !== undefined)
+      clearTimeout(activateTimer)
+    ditherController?.destroy()
+    ditherController = null
+  })
+}, { immediate: true })
+
+watch(ditherConfig, (cfg) => {
+  ditherController?.update(cfg)
+})
+
+watch(moodWeights, (weights) => {
+  ditherController?.setMood(weights)
+})
+
+watch(isMotionPaused, (paused) => {
+  ditherController?.setPaused(paused)
 })
 
 const rootStyle = computed<CSSProperties>(() => ({
@@ -367,6 +452,7 @@ const rootStyle = computed<CSSProperties>(() => ({
   <div
     ref="rootEl"
     :data-beam="id"
+    :data-look="isDither ? 'dither' : undefined"
     :data-active="isActive && !isFading ? '' : undefined"
     :data-fading="isFading ? '' : undefined"
     :data-paused="isActive && !isFading && isMotionPaused ? '' : undefined"
@@ -374,7 +460,7 @@ const rootStyle = computed<CSSProperties>(() => ({
     @animationend="onAnimationEnd"
   >
     <slot />
-    <div data-beam-bloom />
+    <div v-if="!isDither" data-beam-bloom />
     <InstanceStyle :css="cssStyles" />
   </div>
 </template>

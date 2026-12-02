@@ -62,6 +62,7 @@ const EXPECTED_IDS = [
   'card-spread',
   'carousel-3d',
   'data-mosaic',
+  'deployment-deck',
   'device-mockup',
   'flip-book',
   'flip-overlay',
@@ -75,6 +76,7 @@ const EXPECTED_IDS = [
   'motion-metric',
   'motion-text',
   'motion-transition',
+  'paper-crumple',
   'physics-motion',
   'transition',
 ] as const

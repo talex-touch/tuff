@@ -62,6 +62,9 @@ export interface TxBaseSurfaceWcProps {
 /** Properties of `<tx-border-beam>` (TuffEx Pro `TxBorderBeam`). */
 export interface TxBorderBeamWcProps {
   size?: string
+  look?: string
+  mood?: string | Record<string, unknown> | null
+  done?: boolean
   colorVariant?: string
   theme?: string
   staticColors?: boolean
@@ -70,8 +73,10 @@ export interface TxBorderBeamWcProps {
   borderRadius?: number
   brightness?: number
   saturation?: number
+  glowSize?: number
   hueRange?: number
   strength?: number
+  css?: string
 }
 
 /** Properties of `<tx-corner-overlay>` (TuffEx Pro `TxCornerOverlay`). */
@@ -1958,6 +1963,128 @@ export interface TxVirtualListWcProps {
   renderItem?: (item: unknown, index: number) => string | Node | null | undefined
 }
 
+/** Properties of `<tx-crystalized-ball>` (TuffEx Pro `TxCrystalizedBall`). */
+export interface TxCrystalizedBallWcProps {
+  preset?: string
+  color?: string
+  theme?: string
+  size?: number
+  strands?: number
+  crackle?: number
+  flares?: number
+  glow?: number
+  haze?: number
+  sparks?: number
+  particleCount?: number
+  fill?: number
+  motion?: string
+  particleShape?: string
+  depth?: number
+  twinkle?: number
+  speed?: number
+  dustSpeed?: number
+  sway?: number
+  interactive?: boolean
+  hoverStrength?: number
+  paused?: boolean
+}
+
+/** Properties of `<tx-deployment-deck>` (TuffEx Pro `TxDeploymentDeck`). */
+export interface TxDeploymentDeckWcProps {
+  stages?: unknown[]
+  activeIndex?: number
+  maxVisibleStack?: number
+  stackOffset?: number
+  matrixRows?: number
+  matrixHeight?: number
+  showMatrix?: boolean
+  interactive?: boolean
+  theme?: string
+  paused?: boolean
+  ariaLabel?: string
+}
+
+/** Properties of `<tx-gradient-ascii>` (TuffEx Pro `TxGradientAscii`). */
+export interface TxGradientAsciiWcProps {
+  preset?: string
+  colors?: string[]
+  shape?: string
+  characters?: string
+  cellSize?: number
+  density?: number
+  glyphOpacity?: number
+  gradientOpacity?: number
+  glow?: number
+  flicker?: number
+  softness?: number
+  scale?: number
+  flow?: number
+  speed?: number
+  grain?: number
+  scrambleRadius?: number
+  clickEffect?: string
+  interactive?: boolean
+  theme?: string
+  paused?: boolean
+}
+
+/** Properties of `<tx-micro-slats>` (TuffEx Pro `TxMicroSlats`). */
+export interface TxMicroSlatsWcProps {
+  preset?: string
+  color?: string
+  glintColor?: string
+  backgroundColor?: string
+  slatWidth?: number
+  slatHeight?: number
+  gap?: number
+  roundness?: number
+  scale?: number
+  speed?: number
+  direction?: number
+  chop?: number
+  stretch?: number
+  glint?: number
+  contrast?: number
+  perspective?: number
+  fog?: number
+  interactive?: boolean
+  cursorStrength?: number
+  cursorSize?: number
+  trail?: number
+  paused?: boolean
+}
+
+/** Properties of `<tx-paper-crumple>` (TuffEx Pro `TxPaperCrumple`). */
+export interface TxPaperCrumpleWcProps {
+  src?: string
+  alt?: string
+  releaseMode?: string
+  crumpleAmount?: number
+  holdDuration?: number
+  releaseDuration?: number
+  creaseStrength?: number
+  foldDensity?: number
+  foldSharpness?: number
+  wrinkleDepth?: number
+  paperGrain?: number
+  roughness?: number
+  paperBack?: string
+  lightStrength?: number
+  lightAngle?: number
+  shadows?: boolean
+  shadowOpacity?: number
+  draggable?: boolean
+  dragTilt?: number
+  dropRadius?: number
+  returnToCenter?: boolean
+  imageFit?: string
+  width?: number
+  height?: number
+  rotation?: number
+  foldSeed?: number
+  disabled?: boolean
+}
+
 export interface TxProCustomElementPropsMap {
   'tx-allocation-bar': TxAllocationBarWcProps
   'tx-base-surface': TxBaseSurfaceWcProps
@@ -1996,6 +2123,7 @@ export interface TxProCustomElementPropsMap {
   'tx-fusion': TxFusionWcProps
   'tx-fusion-surface': TxFusionSurfaceWcProps
   'tx-glass-surface': TxGlassSurfaceWcProps
+  'tx-gradient-ascii': TxGradientAsciiWcProps
   'tx-icon-morph': TxIconMorphWcProps
   'tx-image-generation': TxImageGenerationWcProps
   'tx-liquid': TxLiquidWcProps
@@ -2003,7 +2131,11 @@ export interface TxProCustomElementPropsMap {
   'tx-metal-fx': TxMetalFxWcProps
   'tx-metal-badge': TxMetalBadgeWcProps
   'tx-metal-text': TxMetalTextWcProps
+  'tx-micro-slats': TxMicroSlatsWcProps
+  'tx-paper-crumple': TxPaperCrumpleWcProps
   'tx-pixel-field': TxPixelFieldWcProps
+  'tx-crystalized-ball': TxCrystalizedBallWcProps
+  'tx-deployment-deck': TxDeploymentDeckWcProps
   'tx-text-morph': TxTextMorphWcProps
   'tx-text-transformer': TxTextTransformerWcProps
   'tx-touch-surface': TxTouchSurfaceWcProps
@@ -2087,13 +2219,16 @@ declare global {
     'tx-motion-dock': TxCustomElement<'tx-motion-dock'>
     'tx-card-spread': TxCustomElement<'tx-card-spread'>
     'tx-carousel-3d': TxCustomElement<'tx-carousel-3d'>
+    'tx-crystalized-ball': TxCustomElement<'tx-crystalized-ball'>
     'tx-data-mosaic': TxCustomElement<'tx-data-mosaic'>
+    'tx-deployment-deck': TxCustomElement<'tx-deployment-deck'>
     'tx-flip-book': TxCustomElement<'tx-flip-book'>
     'tx-fold-page': TxCustomElement<'tx-fold-page'>
     'tx-fold-corner': TxCustomElement<'tx-fold-corner'>
     'tx-fusion': TxCustomElement<'tx-fusion'>
     'tx-fusion-surface': TxCustomElement<'tx-fusion-surface'>
     'tx-glass-surface': TxCustomElement<'tx-glass-surface'>
+    'tx-gradient-ascii': TxCustomElement<'tx-gradient-ascii'>
     'tx-icon-morph': TxCustomElement<'tx-icon-morph'>
     'tx-image-generation': TxCustomElement<'tx-image-generation'>
     'tx-liquid': TxCustomElement<'tx-liquid'>
@@ -2101,6 +2236,8 @@ declare global {
     'tx-metal-fx': TxCustomElement<'tx-metal-fx'>
     'tx-metal-badge': TxCustomElement<'tx-metal-badge'>
     'tx-metal-text': TxCustomElement<'tx-metal-text'>
+    'tx-micro-slats': TxCustomElement<'tx-micro-slats'>
+    'tx-paper-crumple': TxCustomElement<'tx-paper-crumple'>
     'tx-pixel-field': TxCustomElement<'tx-pixel-field'>
     'tx-text-morph': TxCustomElement<'tx-text-morph'>
     'tx-text-transformer': TxCustomElement<'tx-text-transformer'>
@@ -2186,13 +2323,16 @@ declare module 'vue' {
     'tx-motion-dock': TuffexVueCustomElements['tx-motion-dock']
     'tx-card-spread': TuffexVueCustomElements['tx-card-spread']
     'tx-carousel-3d': TuffexVueCustomElements['tx-carousel-3d']
+    'tx-crystalized-ball': TuffexVueCustomElements['tx-crystalized-ball']
     'tx-data-mosaic': TuffexVueCustomElements['tx-data-mosaic']
+    'tx-deployment-deck': TuffexVueCustomElements['tx-deployment-deck']
     'tx-flip-book': TuffexVueCustomElements['tx-flip-book']
     'tx-fold-page': TuffexVueCustomElements['tx-fold-page']
     'tx-fold-corner': TuffexVueCustomElements['tx-fold-corner']
     'tx-fusion': TuffexVueCustomElements['tx-fusion']
     'tx-fusion-surface': TuffexVueCustomElements['tx-fusion-surface']
     'tx-glass-surface': TuffexVueCustomElements['tx-glass-surface']
+    'tx-gradient-ascii': TuffexVueCustomElements['tx-gradient-ascii']
     'tx-icon-morph': TuffexVueCustomElements['tx-icon-morph']
     'tx-image-generation': TuffexVueCustomElements['tx-image-generation']
     'tx-liquid': TuffexVueCustomElements['tx-liquid']
@@ -2200,6 +2340,8 @@ declare module 'vue' {
     'tx-metal-fx': TuffexVueCustomElements['tx-metal-fx']
     'tx-metal-badge': TuffexVueCustomElements['tx-metal-badge']
     'tx-metal-text': TuffexVueCustomElements['tx-metal-text']
+    'tx-micro-slats': TuffexVueCustomElements['tx-micro-slats']
+    'tx-paper-crumple': TuffexVueCustomElements['tx-paper-crumple']
     'tx-pixel-field': TuffexVueCustomElements['tx-pixel-field']
     'tx-text-morph': TuffexVueCustomElements['tx-text-morph']
     'tx-text-transformer': TuffexVueCustomElements['tx-text-transformer']

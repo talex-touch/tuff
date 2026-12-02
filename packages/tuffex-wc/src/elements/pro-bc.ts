@@ -1,6 +1,8 @@
 import TxCardSpread from '@tuffex-src/card-spread/src/TxCardSpread.vue'
 import TxCarousel3D from '@tuffex-src/carousel-3d/src/TxCarousel3D.vue'
+import TxCrystalizedBall from '@tuffex-src/crystalized-ball/src/TxCrystalizedBall.vue'
 import TxDataMosaic from '@tuffex-src/data-mosaic/src/TxDataMosaic.vue'
+import TxDeploymentDeck from '@tuffex-src/deployment-deck/src/TxDeploymentDeck.vue'
 import TxDeviceMockup from '@tuffex-src/device-mockup/src/TxDeviceMockup.vue'
 import TxFlipBook from '@tuffex-src/flip-book/src/TxFlipBook.vue'
 import TxFoldCorner from '@tuffex-src/fold-page/src/TxFoldCorner.vue'
@@ -8,15 +10,18 @@ import TxFoldPage from '@tuffex-src/fold-page/src/TxFoldPage.vue'
 import TxFusionSurface from '@tuffex-src/fusion-surface/src/TxFusionSurface.vue'
 import TxFusion from '@tuffex-src/fusion/src/TxFusion.vue'
 import TxGlassSurface from '@tuffex-src/glass-surface/src/TxGlassSurface.vue'
+import TxGradientAscii from '@tuffex-src/gradient-ascii/src/TxGradientAscii.vue'
 import TxIconMorph from '@tuffex-src/icon-morph/src/TxIconMorph.vue'
 import TxLiquid from '@tuffex-src/liquid/src/TxLiquid.vue'
 import TxLiquidItem from '@tuffex-src/liquid/src/TxLiquidItem.vue'
 import TxMetalBadge from '@tuffex-src/metal-fx/src/TxMetalBadge.vue'
 import TxMetalFx from '@tuffex-src/metal-fx/src/TxMetalFx.vue'
 import TxMetalText from '@tuffex-src/metal-fx/src/TxMetalText.vue'
+import TxMicroSlats from '@tuffex-src/micro-slats/src/TxMicroSlats.vue'
 import TxMotionButton from '@tuffex-src/motion-button/src/TxMotionButton.vue'
 import TxMotionControl from '@tuffex-src/motion-control/src/TxMotionControl.vue'
 import TxMotionDock from '@tuffex-src/motion-dock/src/TxMotionDock.vue'
+import TxPaperCrumple from '@tuffex-src/paper-crumple/src/TxPaperCrumple.vue'
 import TxPixelField from '@tuffex-src/pixel-field/src/TxPixelField.vue'
 import TxTextMorph from '@tuffex-src/text-morph/src/TxTextMorph.vue'
 import TxTextTransformer from '@tuffex-src/text-transformer/src/TxTextTransformer.vue'
@@ -973,6 +978,165 @@ const voiceRingBundle = createTxCustomElement({
 export const TxVoiceRingElement = voiceRingBundle.ElementClass
 export const defineTxVoiceRing = voiceRingBundle.define
 
+// 27. tx-crystalized-ball (crystalized-ball)
+const crystalizedBallBundle = createTxCustomElement({
+  tag: 'tx-crystalized-ball',
+  component: TxCrystalizedBall,
+  props: {
+    preset: 'string',
+    color: 'string',
+    theme: 'string',
+    size: 'number',
+    strands: 'number',
+    crackle: 'number',
+    flares: 'number',
+    glow: 'number',
+    haze: 'number',
+    sparks: 'number',
+    particleCount: 'number',
+    fill: 'number',
+    motion: 'string',
+    particleShape: 'string',
+    depth: 'number',
+    twinkle: 'number',
+    speed: 'number',
+    dustSpeed: 'number',
+    sway: 'number',
+    interactive: 'boolean',
+    hoverStrength: 'number',
+    paused: 'boolean',
+  },
+  slots: ['default'],
+})
+export const TxCrystalizedBallElement = crystalizedBallBundle.ElementClass
+export const defineTxCrystalizedBall = crystalizedBallBundle.define
+
+// 28. tx-deployment-deck (deployment-deck)
+const deploymentDeckBundle = createTxCustomElement({
+  tag: 'tx-deployment-deck',
+  component: TxDeploymentDeck,
+  props: {
+    stages: 'json',
+    activeIndex: 'number',
+    maxVisibleStack: 'number',
+    stackOffset: 'number',
+    matrixRows: 'number',
+    matrixHeight: 'number',
+    showMatrix: 'boolean',
+    interactive: 'boolean',
+    theme: 'string',
+    paused: 'boolean',
+    ariaLabel: 'string',
+  },
+  emits: ['update:active-index', 'select'],
+  slots: ['badge', 'footer', 'actions'],
+})
+export const TxDeploymentDeckElement = deploymentDeckBundle.ElementClass
+export const defineTxDeploymentDeck = deploymentDeckBundle.define
+
+// 29. tx-gradient-ascii (gradient-ascii)
+const gradientAsciiBundle = createTxCustomElement({
+  tag: 'tx-gradient-ascii',
+  component: TxGradientAscii,
+  props: {
+    preset: 'string',
+    colors: 'json',
+    shape: 'string',
+    characters: 'string',
+    cellSize: 'number',
+    density: 'number',
+    glyphOpacity: 'number',
+    gradientOpacity: 'number',
+    glow: 'number',
+    flicker: 'number',
+    softness: 'number',
+    scale: 'number',
+    flow: 'number',
+    speed: 'number',
+    grain: 'number',
+    scrambleRadius: 'number',
+    clickEffect: 'string',
+    interactive: 'boolean',
+    theme: 'string',
+    paused: 'boolean',
+  },
+  slots: ['default'],
+})
+export const TxGradientAsciiElement = gradientAsciiBundle.ElementClass
+export const defineTxGradientAscii = gradientAsciiBundle.define
+
+// 30. tx-micro-slats (micro-slats)
+const microSlatsBundle = createTxCustomElement({
+  tag: 'tx-micro-slats',
+  component: TxMicroSlats,
+  props: {
+    preset: 'string',
+    color: 'string',
+    glintColor: 'string',
+    backgroundColor: 'string',
+    slatWidth: 'number',
+    slatHeight: 'number',
+    gap: 'number',
+    roundness: 'number',
+    scale: 'number',
+    speed: 'number',
+    direction: 'number',
+    chop: 'number',
+    stretch: 'number',
+    glint: 'number',
+    contrast: 'number',
+    perspective: 'number',
+    fog: 'number',
+    interactive: 'boolean',
+    cursorStrength: 'number',
+    cursorSize: 'number',
+    trail: 'number',
+    paused: 'boolean',
+  },
+  slots: ['default'],
+})
+export const TxMicroSlatsElement = microSlatsBundle.ElementClass
+export const defineTxMicroSlats = microSlatsBundle.define
+
+// 31. tx-paper-crumple (paper-crumple)
+const paperCrumpleBundle = createTxCustomElement({
+  tag: 'tx-paper-crumple',
+  component: TxPaperCrumple,
+  props: {
+    src: 'string',
+    alt: 'string',
+    releaseMode: 'string',
+    crumpleAmount: 'number',
+    holdDuration: 'number',
+    releaseDuration: 'number',
+    creaseStrength: 'number',
+    foldDensity: 'number',
+    foldSharpness: 'number',
+    wrinkleDepth: 'number',
+    paperGrain: 'number',
+    roughness: 'number',
+    paperBack: 'string',
+    lightStrength: 'number',
+    lightAngle: 'number',
+    shadows: 'boolean',
+    shadowOpacity: 'number',
+    draggable: 'boolean',
+    dragTilt: 'number',
+    dropRadius: 'number',
+    returnToCenter: 'boolean',
+    imageFit: 'string',
+    width: 'number',
+    height: 'number',
+    rotation: 'number',
+    foldSeed: 'number',
+    disabled: 'boolean',
+  },
+  emits: ['crumple-start', 'crumple-end', 'release'],
+  exposeMethods: ['crumple', 'reset'],
+})
+export const TxPaperCrumpleElement = paperCrumpleBundle.ElementClass
+export const defineTxPaperCrumple = paperCrumpleBundle.define
+
 export const PRO_BC_BUNDLES = [
   deviceMockupBundle,
   motionButtonBundle,
@@ -980,13 +1144,16 @@ export const PRO_BC_BUNDLES = [
   motionDockBundle,
   cardSpreadBundle,
   carousel3DBundle,
+  crystalizedBallBundle,
   dataMosaicBundle,
+  deploymentDeckBundle,
   flipBookBundle,
   foldPageBundle,
   foldCornerBundle,
   fusionBundle,
   fusionSurfaceBundle,
   glassSurfaceBundle,
+  gradientAsciiBundle,
   iconMorphBundle,
   imageGenerationBundle,
   liquidBundle,
@@ -994,6 +1161,8 @@ export const PRO_BC_BUNDLES = [
   metalFxBundle,
   metalBadgeBundle,
   metalTextBundle,
+  microSlatsBundle,
+  paperCrumpleBundle,
   pixelFieldBundle,
   textMorphBundle,
   textTransformerBundle,

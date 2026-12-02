@@ -54,8 +54,21 @@ code: |
 ---
 :::
 
+### 像素抖动与情绪自适应
+设置 `look="dither"` 将光束切换为有序抖动（Bayer）像素画布，带余晖微尘与指针磁吸效果；配合 `mood`（`calm`、`confused`、`frustrated` 或 `{ mood, reaction }`）可在检测到困惑或烦躁时平滑降低密度、速度与饱和度。
+:::TuffDemoWrapper{demo="BorderBeamDitherDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxBorderBeam look="dither" :mood="mood" color-variant="forest" :done="done" :border-radius="16">
+      <TxCard :radius="16" :padding="24">生成中…</TxCard>
+    </TxBorderBeam>
+  </template>
+---
+:::
+
 ### 配色与主题
-`colorVariant` 有四种配色；`theme` 按背景深浅调色，`auto` 跟随系统。
+`colorVariant` 提供八种配色（`colorful`、`mono`、`ocean`、`sunset`、`forest`、`candy`、`ice`、`gold`）；`theme` 按背景深浅调色，`auto` 跟随系统。
 
 ```vue
 <template>
@@ -96,7 +109,11 @@ code: |
 | 属性名 | 类型 | 默认值 | 说明 |
 |------|------|---------|------|
 | `size` | `'sm' \| 'md' \| 'line' \| 'pulse-outside' \| 'pulse-inner'` | `'md'` | 形态预设：旋转（`sm`、`md`、`line`）或脉冲。 |
-| `colorVariant` | `'colorful' \| 'mono' \| 'ocean' \| 'sunset'` | `'colorful'` | 配色；`mono` 同时冻结色相。 |
+| `look` | `'glow' \| 'dither'` | `'glow'` | 渲染风格：CSS 渐变光晕（`glow`）或带微尘与指针磁吸的抖动像素画布（`dither`）。 |
+| `mood` | `'calm' \| 'confused' \| 'frustrated' \| 'lost' \| 'away' \| null \| { mood: string \| null; reaction?: number }` | - | `look="dither"` 下的情绪自适应输入，平滑过渡密度、速度与饱和度。 |
+| `done` | `boolean` | `false` | 标记任务完成；淡出光束或在 `look="dither"` 下运行 `success` 插件。 |
+| `success` | `BorderBeamSuccess \| null` | `null` | `look="dither"` 完成态自定义效果插件。 |
+| `colorVariant` | `'colorful' \| 'mono' \| 'ocean' \| 'sunset' \| 'forest' \| 'candy' \| 'ice' \| 'gold'` | `'colorful'` | 配色；`mono` 同时冻结色相。 |
 | `theme` | `'dark' \| 'light' \| 'auto'` | `'dark'` | 按背景深浅调色；`auto` 跟随系统。 |
 | `strength` | `number` | `1` | 光束层强度（0–1），不影响插槽内容。 |
 | `duration` | `number` | `1.96` / `3.1` / `2.3` | 周期秒数；默认值依次对应旋转、`line`、脉冲。 |
@@ -104,8 +121,10 @@ code: |
 | `borderRadius` | `number` | 自动检测 | 光束圆角（px）。 |
 | `brightness` | `number` | 按形态预设（`1.3`） | 光晕亮度倍率。 |
 | `saturation` | `number` | `1.2`（暗色） | 光晕饱和度倍率。 |
+| `glowSize` | `number` | `1` | `look="glow"` 光晕模糊半径倍率。 |
 | `hueRange` | `number` | `30` | 色相摆幅（度）；`line` 上限 13。 |
 | `staticColors` | `boolean` | `false` | 关闭色相动画。 |
+| `css` | `string` | - | 追加的实例级自定义 CSS（`{id}` 会替换为当前实例 ID）。 |
 
 ### 事件
 

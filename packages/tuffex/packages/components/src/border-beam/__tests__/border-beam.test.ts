@@ -61,6 +61,7 @@ function mountTracked(...args: Parameters<typeof mount>) {
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', ObserverStub)
   vi.stubGlobal('IntersectionObserver', ObserverStub)
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   document.documentElement.removeAttribute('data-low-battery-motion')
   setDocumentHidden(false)
@@ -301,6 +302,82 @@ describe('txBorderBeam', () => {
     expect(raf.pendingCount()).toBe(1)
 
     unregister()
+    expect(raf.pendingCount()).toBe(0)
+  })
+
+  it('supports look="dither", mood adaptation, new color variants, and cleans up dither layer on unmount', async () => {
+    vi.useFakeTimers()
+    try {
+      const raf = createRafHarness()
+      const wrapper = mountTracked(TxBorderBeam, {
+        props: {
+          look: 'dither',
+          mood: 'calm',
+          colorVariant: 'forest',
+          borderRadius: 18,
+        },
+        slots: { default: '<div class="content">Prompt</div>' },
+      })
+
+      expect(wrapper.attributes('data-look')).toBe('dither')
+      expect(wrapper.find('[data-beam-bloom]').exists()).toBe(false)
+      expect(wrapper.find('style').text()).toContain('border-radius: 18px;')
+
+      // Wait for dynamic import('./dither') to resolve
+      await vi.waitFor(() => {
+        expect(wrapper.element.querySelector('[data-beam-dither]')).not.toBeNull()
+      })
+
+      await vi.advanceTimersByTimeAsync(650)
+      expect(wrapper.emitted('activate')).toHaveLength(1)
+
+      // Update mood (string + object reading) & color variant
+      await wrapper.setProps({ mood: 'confused', colorVariant: 'gold' })
+      await wrapper.setProps({ mood: { mood: 'frustrated', reaction: 0.75 }, colorVariant: 'ice' })
+      await wrapper.setProps({ done: true })
+      await wrapper.setProps({ done: false, colorVariant: 'candy' })
+
+      // Deactivating dither emits deactivate immediately and removes the dither layer
+      await wrapper.setProps({ active: false })
+      await nextTick()
+      expect(wrapper.emitted('deactivate')).toHaveLength(1)
+      expect(wrapper.element.querySelector('[data-beam-dither]')).toBeNull()
+      expect(raf.pendingCount()).toBe(0)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('pauses dither look cleanly on blur/hidden/low-battery and supports glow done/glowSize/css', async () => {
+    const raf = createRafHarness()
+    const wrapper = mountTracked(TxBorderBeam, {
+      props: {
+        look: 'glow',
+        colorVariant: 'gold',
+        glowSize: 1.5,
+        css: '[data-beam="{id}"] { opacity: 0.9; }',
+      },
+    })
+    const beamId = wrapper.attributes('data-beam')
+    expect(wrapper.find('style').text()).toContain(`[data-beam="${beamId}"] { opacity: 0.9; }`)
+
+    await wrapper.setProps({ done: true })
+    expect(wrapper.attributes('data-fading')).toBe('')
+
+    const ditherWrapper = mountTracked(TxBorderBeam, {
+      props: { look: 'dither', mood: 'frustrated' },
+    })
+    await vi.waitFor(() => {
+      expect(ditherWrapper.element.querySelector('[data-beam-dither]')).not.toBeNull()
+    })
+
+    window.dispatchEvent(new Event('blur'))
+    await nextTick()
+    expect(ditherWrapper.attributes('data-paused')).toBe('')
+    expect(raf.pendingCount()).toBe(0)
+
+    ditherWrapper.unmount()
     expect(raf.pendingCount()).toBe(0)
   })
 })

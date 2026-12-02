@@ -54,8 +54,21 @@ code: |
 ---
 :::
 
+### Dither Look & Mood Adaptation
+Set `look="dither"` to draw the beam as ordered-dither square pixels with trailing dust and a pointer magnet. Pair it with `mood` (`calm`, `confused`, `frustrated`, or `{ mood, reaction }`) to automatically calm and mute the effect in real time.
+:::TuffDemoWrapper{demo="BorderBeamDitherDemo" code-lang="vue"}
+---
+code: |
+  <template>
+    <TxBorderBeam look="dither" :mood="mood" color-variant="forest" :done="done" :border-radius="16">
+      <TxCard :radius="16" :padding="24">Generating…</TxCard>
+    </TxBorderBeam>
+  </template>
+---
+:::
+
 ### Color and Theme
-`colorVariant` picks one of four palettes. `theme` tunes the beam for dark or light backgrounds; `auto` follows the system.
+`colorVariant` picks one of eight palettes (`colorful`, `mono`, `ocean`, `sunset`, `forest`, `candy`, `ice`, `gold`). `theme` tunes the beam for dark or light backgrounds; `auto` follows the system.
 
 ```vue
 <template>
@@ -96,7 +109,11 @@ code: |
 | Prop | Type | Default | Description |
 |------|------|---------|------|
 | `size` | `'sm' \| 'md' \| 'line' \| 'pulse-outside' \| 'pulse-inner'` | `'md'` | Type preset: rotating (`sm`, `md`, `line`) or pulse. |
-| `colorVariant` | `'colorful' \| 'mono' \| 'ocean' \| 'sunset'` | `'colorful'` | Palette; `mono` also freezes the hue. |
+| `look` | `'glow' \| 'dither'` | `'glow'` | Renderer style: CSS gradients (`glow`) or Bayer-dithered canvas pixels with dust and pointer magnet (`dither`). |
+| `mood` | `'calm' \| 'confused' \| 'frustrated' \| 'lost' \| 'away' \| null \| { mood: string \| null; reaction?: number }` | - | Adaptive calmness state for `look="dither"`; smoothly eases density, speed, and saturation. |
+| `done` | `boolean` | `false` | Marks work complete; fades the beam out or runs `success` when `look="dither"`. |
+| `success` | `BorderBeamSuccess \| null` | `null` | Optional completion plugin factory for `look="dither"`. |
+| `colorVariant` | `'colorful' \| 'mono' \| 'ocean' \| 'sunset' \| 'forest' \| 'candy' \| 'ice' \| 'gold'` | `'colorful'` | Palette; `mono` also freezes the hue. |
 | `theme` | `'dark' \| 'light' \| 'auto'` | `'dark'` | Tunes the beam for the background; `auto` follows the system. |
 | `strength` | `number` | `1` | Beam-layer intensity (0–1); leaves the slot content untouched. |
 | `duration` | `number` | `1.96` / `3.1` / `2.3` | Cycle length in seconds; defaults are for rotating, `line`, and pulse. |
@@ -104,8 +121,10 @@ code: |
 | `borderRadius` | `number` | auto-detected | Beam corner radius in px. |
 | `brightness` | `number` | per-type preset (`1.3`) | Glow brightness multiplier. |
 | `saturation` | `number` | `1.2` (dark) | Glow saturation multiplier. |
+| `glowSize` | `number` | `1` | Blur radius scale multiplier for `look="glow"`. |
 | `hueRange` | `number` | `30` | Hue drift in degrees; capped at 13 for `line`. |
 | `staticColors` | `boolean` | `false` | Turns off the hue animation. |
+| `css` | `string` | - | Extra per-instance CSS (`{id}` is substituted with the instance id). |
 
 ### Events
 

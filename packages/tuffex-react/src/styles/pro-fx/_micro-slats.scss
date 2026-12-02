@@ -1,0 +1,26 @@
+.tx-micro-slats {
+  --tx-ms-bg: var(--tx-bg-color-page, #120f17);
+  position: relative;
+  width: 100%;
+  min-height: 220px;
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--tx-ms-bg);
+  isolation: isolate;
+}
+
+.tx-micro-slats__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.tx-micro-slats__content {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+}
