@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import type { TxIconConfig, TxIconSource } from './types'
+import { sanitizePluginSvg, validateSwatchColor } from '@talex-touch/utils/core-box'
 import { computed, inject, ref, watch } from 'vue'
 import { shouldRenderSvgAsMask } from './svg-color-mode'
 import { TX_ICON_CONFIG_KEY } from './types'
@@ -181,6 +182,52 @@ const iconColor = computed(() => safeIcon.value.color || 'var(--icon-color, curr
 
 const isAddressable = computed(() => safeIcon.value.type === 'url' || safeIcon.value.type === 'file')
 
+const sanitizedInlineSvg = computed(() => {
+  if (safeIcon.value.type !== 'svg' || !safeIcon.value.value)
+    return null
+  const result = sanitizePluginSvg(safeIcon.value.value)
+  return result.ok ? result : null
+})
+
+const validatedSwatch = computed(() => {
+  if (safeIcon.value.type !== 'swatch' || !safeIcon.value.value)
+    return null
+  const primary = validateSwatchColor(safeIcon.value.value)
+  if (!primary.ok)
+    return null
+  const secondaryResult = safeIcon.value.secondary ? validateSwatchColor(safeIcon.value.secondary) : null
+  const secondary = secondaryResult?.ok ? secondaryResult.color : null
+  const shape = safeIcon.value.shape ?? (secondary ? 'split' : 'rounded')
+  return {
+    primary: primary.color,
+    secondary,
+    shape,
+  }
+})
+
+const swatchStyle = computed((): Record<string, string> => {
+  const swatch = validatedSwatch.value
+  if (!swatch)
+    return {}
+  const base: Record<string, string> = {
+    display: 'block',
+    width: '0.92em',
+    height: '0.92em',
+    borderRadius: swatch.shape === 'circle' ? '9999px' : '0.24em',
+    boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--tx-text-color-primary, currentColor) 14%, transparent)',
+  }
+  if (swatch.secondary && swatch.shape === 'split') {
+    return {
+      ...base,
+      background: `linear-gradient(135deg, ${swatch.primary} 0 50%, ${swatch.secondary} 50% 100%)`,
+    }
+  }
+  return {
+    ...base,
+    backgroundColor: swatch.primary,
+  }
+})
+
 const resolvedUrl = computed(() => {
   const icon = safeIcon.value
   const rawValue = icon.value
@@ -355,7 +402,7 @@ watch(
     :role="alt ? 'img' : undefined"
     :aria-hidden="alt ? undefined : true"
     :data-icon-type="safeIcon.type"
-    :data-icon-value="safeIcon.value"
+    :data-icon-value="safeIcon.type === 'svg' ? undefined : safeIcon.value"
     :style="{ fontSize: size ? `${size}px` : undefined, color: iconColor }"
   >
     <span v-if="!safeIcon.value || (isAddressable && imageLoadFailed)" class="tuff-icon__empty"><slot name="empty">
@@ -402,6 +449,34 @@ watch(
         <path v-else :d="builtin.path" fill="currentColor" />
       </svg>
     </span>
+
+    <template v-else-if="safeIcon.type === 'swatch'">
+      <span
+        v-if="validatedSwatch"
+        class="tuff-icon__swatch"
+        :class="`is-${validatedSwatch.shape}`"
+        :style="swatchStyle"
+      />
+      <span v-else class="tuff-icon__error">
+        <svg viewBox="0 0 24 24" width="1em" height="1em" xmlns="http://www.w3.org/2000/svg">
+          <path :d="ERROR_GLYPH" fill="currentColor" />
+        </svg>
+      </span>
+    </template>
+
+    <template v-else-if="safeIcon.type === 'svg'">
+      <img
+        v-if="sanitizedInlineSvg"
+        class="tuff-icon__inline-svg"
+        :alt="alt"
+        :src="sanitizedInlineSvg.dataUri"
+      >
+      <span v-else class="tuff-icon__error">
+        <svg viewBox="0 0 24 24" width="1em" height="1em" xmlns="http://www.w3.org/2000/svg">
+          <path :d="ERROR_GLYPH" fill="currentColor" />
+        </svg>
+      </span>
+    </template>
 
     <template v-else-if="isAddressable">
       <!-- Mask mode: use currentColor (colorful=false) -->
@@ -498,6 +573,7 @@ watch(
   -webkit-mask-size: contain;
   mask-size: contain;
 }
+
 
 .tuff-icon__builtin {
   display: inline-flex;

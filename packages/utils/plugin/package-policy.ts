@@ -1,14 +1,18 @@
 import type { NpmPackageIdentityIssueCode } from './npm-contract'
 import {
-  CATEGORY_REQUIRED_MIN_VERSION,
-  checkSdkCompatibility,
-  resolveSdkApiVersion,
-} from './sdk-version'
-import {
   normalizePermissionId,
   permissionRegistry,
 } from '../permission'
 import { validateNpmPackageIdentity } from './npm-contract'
+import {
+  PLUGIN_PREFERENCE_MAX_PRIMARY_FIELDS,
+  validatePluginPreferencesSchema,
+} from './preferences'
+import {
+  CATEGORY_REQUIRED_MIN_VERSION,
+  checkSdkCompatibility,
+  resolveSdkApiVersion,
+} from './sdk-version'
 
 export const PLUGIN_PACKAGE_POLICY_VERSION = '1'
 export const PLUGIN_PACKAGE_MAX_ARCHIVE_BYTES = 200 * 1024 * 1024
@@ -78,6 +82,10 @@ export type PluginPackageViolationCode
     | 'PLUGIN_PACKAGE_MANIFEST_CATEGORY_INVALID'
     | 'PLUGIN_PACKAGE_MANIFEST_PERMISSIONS_INVALID'
     | 'PLUGIN_PACKAGE_MANIFEST_PERMISSION_UNKNOWN'
+    | 'PLUGIN_PACKAGE_MANIFEST_PREFERENCES_INVALID'
+    | 'PLUGIN_PACKAGE_MANIFEST_PREFERENCE_DUPLICATE_KEY'
+    | 'PLUGIN_PACKAGE_MANIFEST_PREFERENCE_SECRET_DEFAULT_FORBIDDEN'
+    | 'PLUGIN_PACKAGE_MANIFEST_HELP_FILE_INVALID'
     | 'PLUGIN_PACKAGE_DEV_MODE_ENABLED'
     | 'PLUGIN_PACKAGE_ENTRIES_REQUIRED'
     | 'PLUGIN_PACKAGE_ENTRY_PATH_INVALID'
@@ -121,6 +129,17 @@ export interface PluginPackageViolation {
   meta?: Readonly<Record<string, string | number | boolean>>
 }
 
+export type PluginPackageWarningCode
+  = | 'PLUGIN_PACKAGE_MANIFEST_PREFERENCES_TOO_MANY_PRIMARY'
+    | 'PLUGIN_PACKAGE_MANIFEST_PREFERENCE_REQUIRED_IN_ADVANCED'
+
+export interface PluginPackageWarning {
+  code: PluginPackageWarningCode
+  location: string
+  message: string
+  meta?: Readonly<Record<string, string | number | boolean>>
+}
+
 export interface NormalizedPluginIdentity {
   id: string
   name: string
@@ -143,11 +162,13 @@ export type PluginPackagePolicyResult
     policyVersion: typeof PLUGIN_PACKAGE_POLICY_VERSION
     identity: NormalizedPluginIdentity
     inventory?: NormalizedPluginPackageInventory
+    warnings?: readonly PluginPackageWarning[]
   }
   | {
     ok: false
     policyVersion: typeof PLUGIN_PACKAGE_POLICY_VERSION
     violations: readonly PluginPackageViolation[]
+    warnings?: readonly PluginPackageWarning[]
   }
 
 type ManifestRecord = Record<string, unknown>
@@ -159,7 +180,7 @@ interface NormalizedEntry extends PluginPackageEntry {
 
 const REVERSE_DOMAIN_ID_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?){2,}$/
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
-const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-z-][0-9a-z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-z-][0-9a-z-]*))*))?(?:\+([0-9a-z-]+(?:\.[0-9a-z-]+)*))?$/i
+const SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-z-][0-9a-z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-z-][0-9a-z-]*))*)?(?:\+[0-9a-z-]+(?:\.[0-9a-z-]+)*)?$/i
 const SHA256_FILE_HASH_RE = /^sha256-[a-f0-9]{64}$/i
 
 function isRecord(value: unknown): value is ManifestRecord {
@@ -185,7 +206,8 @@ function collectManifestPermissions(
   violations: PluginPackageViolation[],
 ): string[] {
   const rawPermissions = manifest.permissions
-  if (rawPermissions === undefined) return []
+  if (rawPermissions === undefined)
+    return []
   if (!isRecord(rawPermissions)) {
     addViolation(
       violations,
@@ -210,7 +232,8 @@ function collectManifestPermissions(
   const values: string[] = []
   for (const field of ['required', 'optional'] as const) {
     const raw = rawPermissions[field]
-    if (raw === undefined) continue
+    if (raw === undefined)
+      continue
     if (!Array.isArray(raw) || raw.some(value => typeof value !== 'string' || !value.trim())) {
       addViolation(
         violations,
@@ -247,6 +270,119 @@ function collectManifestPermissions(
     }
   }
   return normalized.sort()
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1F || code === 0x7F)
+      return true
+  }
+  return false
+}
+
+function normalizeContainedRelativeFilePath(raw: unknown): string | undefined {
+  if (typeof raw !== 'string')
+    return undefined
+  const trimmed = raw.trim()
+  if (
+    !trimmed
+    || trimmed !== raw
+    || trimmed.includes('\0')
+    || hasControlChar(trimmed)
+    || trimmed.includes('\\')
+    || trimmed.startsWith('/')
+    || trimmed.startsWith('//')
+    || /^[a-z]:/i.test(trimmed)
+  ) {
+    return undefined
+  }
+  const cleaned = trimmed.startsWith('./') ? trimmed.slice(2) : trimmed
+  const segments = cleaned.split('/')
+  if (
+    !cleaned
+    || segments.some(segment => !segment || segment === '.' || segment === '..')
+  ) {
+    return undefined
+  }
+  return cleaned
+}
+
+function validateManifestPreferences(
+  manifest: ManifestRecord,
+  violations: PluginPackageViolation[],
+  warnings: PluginPackageWarning[],
+): void {
+  if (manifest.preferences === undefined)
+    return
+
+  const result = validatePluginPreferencesSchema(manifest.preferences)
+  for (const error of result.errors) {
+    const baseLocation = error.index !== undefined
+      ? `manifest.preferences[${error.index}]`
+      : 'manifest.preferences'
+    let code: PluginPackageViolationCode = 'PLUGIN_PACKAGE_MANIFEST_PREFERENCES_INVALID'
+    let location = baseLocation
+
+    if (error.code === 'DUPLICATE_KEY') {
+      code = 'PLUGIN_PACKAGE_MANIFEST_PREFERENCE_DUPLICATE_KEY'
+      location = error.index !== undefined ? `${baseLocation}.key` : baseLocation
+    }
+    else if (error.code === 'SECRET_DEFAULT_FORBIDDEN') {
+      code = 'PLUGIN_PACKAGE_MANIFEST_PREFERENCE_SECRET_DEFAULT_FORBIDDEN'
+      location = error.index !== undefined ? `${baseLocation}.default` : baseLocation
+    }
+    else if (error.code === 'INVALID_TYPE' && error.index !== undefined) {
+      location = `${baseLocation}.type`
+    }
+    else if (error.code === 'INVALID_KEY' && error.index !== undefined) {
+      location = `${baseLocation}.key`
+    }
+
+    addViolation(violations, code, location, {
+      reason: error.code,
+      ...(error.fieldKey ? { fieldKey: error.fieldKey } : {}),
+    })
+  }
+
+  for (const warning of result.warnings) {
+    if (warning.code === 'TOO_MANY_PRIMARY_FIELDS') {
+      warnings.push({
+        code: 'PLUGIN_PACKAGE_MANIFEST_PREFERENCES_TOO_MANY_PRIMARY',
+        location: 'manifest.preferences',
+        message: warning.message,
+        meta: {
+          primaryCount: result.primaryCount,
+          limit: PLUGIN_PREFERENCE_MAX_PRIMARY_FIELDS,
+        },
+      })
+    }
+    else if (warning.code === 'REQUIRED_FIELD_IN_ADVANCED') {
+      warnings.push({
+        code: 'PLUGIN_PACKAGE_MANIFEST_PREFERENCE_REQUIRED_IN_ADVANCED',
+        location: warning.index !== undefined
+          ? `manifest.preferences[${warning.index}]`
+          : 'manifest.preferences',
+        message: warning.message,
+        ...(warning.fieldKey ? { meta: { fieldKey: warning.fieldKey } } : {}),
+      })
+    }
+  }
+}
+
+function validateManifestHelpFile(
+  manifest: ManifestRecord,
+  violations: PluginPackageViolation[],
+): void {
+  if (manifest.helpFile === undefined)
+    return
+  if (!normalizeContainedRelativeFilePath(manifest.helpFile)) {
+    addViolation(
+      violations,
+      'PLUGIN_PACKAGE_MANIFEST_HELP_FILE_INVALID',
+      'manifest.helpFile',
+    )
+  }
 }
 
 function normalizeEntryPath(entry: PluginPackageEntry): string | undefined {
@@ -420,7 +556,8 @@ function validatePackagedDevMode(
   violations: PluginPackageViolation[],
 ): void {
   const dev = manifest.dev
-  if (dev === undefined) return
+  if (dev === undefined)
+    return
   if (!isRecord(dev)) {
     addViolation(violations, 'PLUGIN_PACKAGE_DEV_MODE_ENABLED', 'manifest.dev')
     return
@@ -522,6 +659,7 @@ export function validatePluginPackagePolicy(
   input: PluginPackagePolicyInput,
 ): PluginPackagePolicyResult {
   const violations: PluginPackageViolation[] = []
+  const warnings: PluginPackageWarning[] = []
   if (!isRecord(input.manifest)) {
     addViolation(violations, 'PLUGIN_PACKAGE_MANIFEST_INVALID', 'manifest')
     return {
@@ -537,12 +675,16 @@ export function validatePluginPackagePolicy(
   const version = readTrimmedString(manifest, 'version')
   const category = readTrimmedString(manifest, 'category')
 
-  if (!id) addViolation(violations, 'PLUGIN_PACKAGE_MANIFEST_ID_REQUIRED', 'manifest.id')
+  if (!id) {
+    addViolation(violations, 'PLUGIN_PACKAGE_MANIFEST_ID_REQUIRED', 'manifest.id')
+  }
   else if (!REVERSE_DOMAIN_ID_RE.test(id)) {
     addViolation(violations, 'PLUGIN_PACKAGE_MANIFEST_ID_INVALID', 'manifest.id')
   }
 
-  if (!name) addViolation(violations, 'PLUGIN_PACKAGE_MANIFEST_NAME_REQUIRED', 'manifest.name')
+  if (!name) {
+    addViolation(violations, 'PLUGIN_PACKAGE_MANIFEST_NAME_REQUIRED', 'manifest.name')
+  }
   else if (!SLUG_RE.test(name)) {
     addViolation(violations, 'PLUGIN_PACKAGE_MANIFEST_NAME_INVALID', 'manifest.name')
   }
@@ -579,6 +721,8 @@ export function validatePluginPackagePolicy(
   }
 
   const permissions = collectManifestPermissions(manifest, violations)
+  validateManifestPreferences(manifest, violations, warnings)
+  validateManifestHelpFile(manifest, violations)
 
   if (input.expected?.pluginId && input.expected.pluginId !== id) {
     addViolation(
@@ -717,6 +861,7 @@ export function validatePluginPackagePolicy(
       ok: false,
       policyVersion: PLUGIN_PACKAGE_POLICY_VERSION,
       violations,
+      ...(warnings.length > 0 ? { warnings } : {}),
     }
   }
 
@@ -732,6 +877,7 @@ export function validatePluginPackagePolicy(
       permissions,
     },
     ...(inventory ? { inventory } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
   }
 }
 
@@ -739,4 +885,10 @@ export function formatPluginPackageViolation(
   violation: PluginPackageViolation,
 ): string {
   return `${violation.code} at ${violation.location}`
+}
+
+export function formatPluginPackageWarning(
+  warning: PluginPackageWarning,
+): string {
+  return `${warning.code} at ${warning.location}: ${warning.message}`
 }
