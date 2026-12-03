@@ -609,7 +609,11 @@ describe('local decode lifecycle', () => {
           ],
           descriptor,
         },
-        { root, fetchImpl: fakeFetch as unknown as typeof fetch },
+        {
+          root,
+          fetchImpl: fakeFetch as unknown as typeof fetch,
+          lookup: async () => [{ address: '93.184.216.34' }],
+        },
       ),
     ).rejects.toMatchObject({ code: 'SPEECH_BUNDLE_DIGEST_MISMATCH' })
   })

@@ -157,10 +157,182 @@ function resolveDesktopStableId(desktopFilePath: string, rootDir?: string): stri
   return path.basename(desktopFilePath)
 }
 
+const ICON_THEMES = [
+  'Yaru',
+  'hicolor',
+  'Adwaita',
+  'ubuntu-mono-dark',
+  'ubuntu-mono-light',
+  'Humanity'
+] as const
+// Prefer the vector (scalable) icon, then the largest raster, down to 48px —
+// the previous order picked 48px first and looked upscaled in the result slot.
+const ICON_SIZES = ['scalable', '512x512', '256x256', '128x128', '64x64', '48x48'] as const
+const ICON_TYPES = ['apps', 'categories', 'devices', 'mimetypes', 'places', 'status'] as const
+const ICON_EXTS = ['.png', '.svg'] as const
+
+async function listDirectoryFileEntries(
+  dirPath: string,
+  allowedExtensions: readonly string[],
+  boundaryRoot: string
+): Promise<Map<string, Map<string, string>>> {
+  // Maps ext -> (iconName -> resolvedFilePath)
+  const byExt = new Map<string, Map<string, string>>()
+  let entries: import('node:fs').Dirent[]
+  try {
+    entries = await fs.readdir(dirPath, { withFileTypes: true })
+  } catch {
+    return byExt
+  }
+
+  for (const entry of entries) {
+    const fileName = entry.name
+    const matchedExt = allowedExtensions.find((ext) => fileName.endsWith(ext))
+    if (!matchedExt) continue
+    const iconName = fileName.slice(0, -matchedExt.length)
+    if (!iconName) continue
+
+    const fullPath = path.resolve(dirPath, fileName)
+    if (!isPathInsideDir(fullPath, boundaryRoot)) continue
+
+    if (entry.isSymbolicLink()) {
+      const targetStat = await fs.stat(fullPath).catch(() => null)
+      if (!targetStat?.isFile()) continue
+    } else if (!entry.isFile()) {
+      continue
+    }
+
+    let extMap = byExt.get(matchedExt)
+    if (!extMap) {
+      extMap = new Map<string, string>()
+      byExt.set(matchedExt, extMap)
+    }
+    if (!extMap.has(iconName)) {
+      extMap.set(iconName, fullPath)
+    }
+  }
+
+  return byExt
+}
+
+/**
+ * Pre-indexes all existing Linux icon theme roots into a single `Map<iconName, path>` once per
+ * scan. Preserves the exact theme -> size -> type -> extension -> root -> pixmaps precedence
+ * without performing 432 sequential `fs.stat()` probes per application.
+ */
+export async function buildIconIndex(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = os.homedir()
+): Promise<Map<string, string>> {
+  const roots: string[] = []
+  for (const root of resolveIconRoots(env, home)) {
+    const stat = await fs.stat(root).catch(() => null)
+    if (stat?.isDirectory()) roots.push(path.resolve(root))
+  }
+
+  const index = new Map<string, string>()
+  if (roots.length === 0) return index
+
+  const themeSet = new Set<string>(ICON_THEMES)
+  const sizeSet = new Set<string>(ICON_SIZES)
+  const typeSet = new Set<string>(ICON_TYPES)
+
+  // Discover only existing (root, theme, size, type) directories via readdir rather than probing
+  // every theoretical 6 x 6 x 6 x 2 combination with fs.stat().
+  type BucketKey = string
+  const buckets = new Map<BucketKey, Map<string, Map<string, string>>>()
+  const keyOf = (rootIndex: number, theme: string, size: string, type: string): BucketKey =>
+    `${rootIndex}\0${theme}\0${size}\0${type}`
+
+  await Promise.all(
+    roots.map(async (root, rootIndex) => {
+      const rootEntries = await fs.readdir(root, { withFileTypes: true }).catch(() => [])
+      const presentThemes = rootEntries
+        .filter(
+          (entry) => themeSet.has(entry.name) && (entry.isDirectory() || entry.isSymbolicLink())
+        )
+        .map((entry) => entry.name)
+
+      await Promise.all(
+        presentThemes.map(async (theme) => {
+          const themeDir = path.join(root, theme)
+          const sizeEntries = await fs.readdir(themeDir, { withFileTypes: true }).catch(() => [])
+          const presentSizes = sizeEntries
+            .filter(
+              (entry) => sizeSet.has(entry.name) && (entry.isDirectory() || entry.isSymbolicLink())
+            )
+            .map((entry) => entry.name)
+
+          await Promise.all(
+            presentSizes.map(async (size) => {
+              const sizeDir = path.join(themeDir, size)
+              const typeEntries = await fs.readdir(sizeDir, { withFileTypes: true }).catch(() => [])
+              const presentTypes = typeEntries
+                .filter(
+                  (entry) =>
+                    typeSet.has(entry.name) && (entry.isDirectory() || entry.isSymbolicLink())
+                )
+                .map((entry) => entry.name)
+
+              await Promise.all(
+                presentTypes.map(async (type) => {
+                  const typeDir = path.join(sizeDir, type)
+                  const filesByExt = await listDirectoryFileEntries(typeDir, ICON_EXTS, root)
+                  if (filesByExt.size > 0) {
+                    buckets.set(keyOf(rootIndex, theme, size, type), filesByExt)
+                  }
+                })
+              )
+            })
+          )
+        })
+      )
+    })
+  )
+
+  // Merge in strict priority order: theme -> size -> type -> ext -> root.
+  for (const theme of ICON_THEMES) {
+    for (const size of ICON_SIZES) {
+      for (const type of ICON_TYPES) {
+        for (const ext of ICON_EXTS) {
+          for (let rootIndex = 0; rootIndex < roots.length; rootIndex += 1) {
+            const extMap = buckets.get(keyOf(rootIndex, theme, size, type))?.get(ext)
+            if (!extMap) continue
+            for (const [iconName, iconPath] of extMap) {
+              if (!index.has(iconName)) {
+                index.set(iconName, iconPath)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Pixmaps fallback in root order.
+  const seenPixmapsDirs = new Set<string>()
+  for (const root of roots) {
+    const pixmapsDir = path.resolve(path.dirname(root), 'pixmaps')
+    if (seenPixmapsDirs.has(pixmapsDir)) continue
+    seenPixmapsDirs.add(pixmapsDir)
+    const filesByExt = await listDirectoryFileEntries(pixmapsDir, ['.png'], pixmapsDir)
+    const pngMap = filesByExt.get('.png')
+    if (!pngMap) continue
+    for (const [iconName, iconPath] of pngMap) {
+      if (!index.has(iconName)) {
+        index.set(iconName, iconPath)
+      }
+    }
+  }
+
+  return index
+}
+
 export async function findIconPath(
   iconName: string,
   env: NodeJS.ProcessEnv = process.env,
-  home: string = os.homedir()
+  home: string = os.homedir(),
+  iconIndex?: ReadonlyMap<string, string>
 ): Promise<string> {
   if (!iconName || /[\r\n\0]/.test(iconName)) return ''
 
@@ -173,59 +345,14 @@ export async function findIconPath(
     return ''
   }
 
-  const themes = ['Yaru', 'hicolor', 'Adwaita', 'ubuntu-mono-dark', 'ubuntu-mono-light', 'Humanity']
-  // Prefer the vector (scalable) icon, then the largest raster, down to 48px —
-  // the previous order picked 48px first and looked upscaled in the result slot.
-  const sizes = ['scalable', '512x512', '256x256', '128x128', '64x64', '48x48']
-  const types = ['apps', 'categories', 'devices', 'mimetypes', 'places', 'status']
-  const exts = ['.png', '.svg']
-
-  // Roots are filtered to the ones that exist before the search, not inside it. The theme x size
-  // x type x extension sweep is 432 probes per application in the worst case, and multiplying
-  // that by every candidate root -- most of which are absent on any given machine -- is what
-  // would have made adding flatpak support expensive. Four stats up front bound it instead.
-  const roots: string[] = []
-  for (const root of resolveIconRoots(env, home)) {
-    const stat = await fs.stat(root).catch(() => null)
-    if (stat?.isDirectory()) roots.push(path.resolve(root))
-  }
-
-  for (const theme of themes) {
-    for (const size of sizes) {
-      for (const type of types) {
-        for (const ext of exts) {
-          // Roots innermost: a system app still resolves at the first theme that carries it, and a
-          // flatpak app resolves at the same point under its own prefix, rather than after the
-          // whole system sweep has missed.
-          for (const root of roots) {
-            const iconPath = path.resolve(root, theme, size, type, `${iconName}${ext}`)
-            if (!isPathInsideDir(iconPath, root)) continue
-            const stat = await fs.stat(iconPath).catch(() => null)
-            if (stat?.isFile()) {
-              return iconPath
-            }
-          }
-        }
-      }
-    }
-  }
-
-  for (const root of roots) {
-    const pixmapsDir = path.resolve(path.dirname(root), 'pixmaps')
-    const pixmapPath = path.resolve(pixmapsDir, `${iconName}.png`)
-    if (!isPathInsideDir(pixmapPath, pixmapsDir)) continue
-    const stat = await fs.stat(pixmapPath).catch(() => null)
-    if (stat?.isFile()) {
-      return pixmapPath
-    }
-  }
-
-  return ''
+  const resolvedIndex = iconIndex ?? (await buildIconIndex(env, home))
+  return resolvedIndex.get(iconName) ?? ''
 }
 
 export async function parseDesktopFile(
   desktopFilePath: string,
-  rootDir?: string
+  rootDir?: string,
+  iconIndex?: ReadonlyMap<string, string>
 ): Promise<AppInfo | null> {
   try {
     const content = await fs.readFile(desktopFilePath, 'utf8')
@@ -260,7 +387,9 @@ export async function parseDesktopFile(
       return null
     }
     const launchArgs = serializeLaunchArgs(execTokens.slice(1))
-    const iconPath = iconName ? await findIconPath(iconName) : ''
+    const iconPath = iconName
+      ? await findIconPath(iconName, process.env, os.homedir(), iconIndex)
+      : ''
     const stats = await fs.stat(desktopFilePath)
     const stableId = resolveDesktopStableId(desktopFilePath, rootDir)
 
@@ -342,15 +471,20 @@ export async function findDesktopFiles(
 
 export async function getApps(): Promise<AppInfo[]> {
   const roots = resolveApplicationRoots()
-  const nestedDesktopEntries = await Promise.all(
-    roots.map(async (root) => {
-      const files = await findDesktopFiles(root)
-      return files.map((file) => ({ file, root }))
-    })
-  )
+  const [nestedDesktopEntries, iconIndex] = await Promise.all([
+    Promise.all(
+      roots.map(async (root) => {
+        const files = await findDesktopFiles(root)
+        return files.map((file) => ({ file, root }))
+      })
+    ),
+    buildIconIndex()
+  ])
   const allDesktopEntries = nestedDesktopEntries.flat()
 
-  const appInfoPromises = allDesktopEntries.map(({ file, root }) => parseDesktopFile(file, root))
+  const appInfoPromises = allDesktopEntries.map(({ file, root }) =>
+    parseDesktopFile(file, root, iconIndex)
+  )
   const results = await Promise.all(appInfoPromises)
 
   return results.filter((app): app is AppInfo => app !== null)

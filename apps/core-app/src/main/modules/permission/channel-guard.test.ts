@@ -43,6 +43,23 @@ describe('withPermission privileged plugin mode', () => {
     resetPermissionPluginBridge()
   })
 
+  it('fails closed by default for plugin callers when failClosedForPlugin is omitted', async () => {
+    mocks.getPermissionModule.mockReturnValue(null)
+    const callback = vi.fn(() => 'ok')
+    const handler = withPermission({ permissionId: 'voice.speak' }, callback)
+
+    await expect(handler({ _sdkapi: 260615 }, pluginContext)).rejects.toMatchObject({
+      code: 'PERMISSION_UNAVAILABLE',
+      permissionId: 'voice.speak',
+      pluginId: 'touch-test'
+    })
+    expect(callback).not.toHaveBeenCalled()
+
+    // Non-plugin host callers continue to pass when permission runtime is not yet ready.
+    await expect(handler({}, {} as HandlerContext)).resolves.toBe('ok')
+    expect(callback).toHaveBeenCalledOnce()
+  })
+
   it('fails closed when the permission runtime is unavailable', async () => {
     mocks.getPermissionModule.mockReturnValue(null)
     const callback = vi.fn()

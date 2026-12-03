@@ -548,44 +548,4 @@ router.afterEach((to, from) => {
   })()
 })
 
-// router.beforeEach(async (to, from, next) => {
-//
-//     // if( to.name )
-//     //     document.title = `${GlobalConfig.name} | ${String(to.name)}`
-//     //
-//     // if( !to?.meta?.loginRequired ) return next()
-//     //
-//     // const store = useStore()
-//     //
-//     // if( !store.local.loggedIn ) {
-//     //
-//     //     window.$tipper.tip(t('router.login'), {
-//     //         stay: 4200,
-//     //         type: TipType.WARNING
-//     //     })
-//     //
-//     //     return router.back()
-//     //
-//     // }
-//     //
-//     // if( to.meta?.adminRequired ) {
-//     //
-//     //     // @ts-ignore
-//     //     if( !store.local.admin  ) {
-//     //
-//     //         window.$tipper.tip(t('router.permission'), {
-//     //             stay: 4200,
-//     //             type: TipType.WARNING
-//     //         })
-//     //
-//     //         return router.back()
-//     //
-//     //     }
-//     //
-//     // }
-//
-//     return next()
-//
-// })
-
 export default router

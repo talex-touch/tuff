@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
+  buildIconIndex,
   findDesktopFiles,
   findIconPath,
   parseDesktopFile,
@@ -190,6 +191,74 @@ describe('linux desktop hardening', () => {
       expect(calc?.launchKind).toBe('shortcut')
       expect(calc?.launchTarget).toBe('/usr/bin/flatpak')
       expect(calc?.launchArgs).toBe('run org.gnome.Calculator')
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('pre-indexes icon roots once in priority order and resolves lookups in O(1) without stat storms', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'linux-icon-index-'))
+    try {
+      const userDataHome = path.join(root, 'user-share')
+      const systemDataDir = path.join(root, 'system-share')
+
+      const yaruScalableSvg = path.join(
+        userDataHome,
+        'icons',
+        'Yaru',
+        'scalable',
+        'apps',
+        'demo.svg'
+      )
+      const hicolor512Png = path.join(
+        systemDataDir,
+        'icons',
+        'hicolor',
+        '512x512',
+        'apps',
+        'demo.png'
+      )
+      const hicolor48Png = path.join(
+        systemDataDir,
+        'icons',
+        'hicolor',
+        '48x48',
+        'apps',
+        'only-hicolor.png'
+      )
+      const hicolor256Png = path.join(
+        systemDataDir,
+        'icons',
+        'hicolor',
+        '256x256',
+        'apps',
+        'only-hicolor.png'
+      )
+      const pixmapPng = path.join(systemDataDir, 'pixmaps', 'legacy-app.png')
+
+      for (const file of [yaruScalableSvg, hicolor512Png, hicolor48Png, hicolor256Png, pixmapPng]) {
+        await fs.mkdir(path.dirname(file), { recursive: true })
+        await fs.writeFile(file, 'icon-bytes', 'utf8')
+      }
+
+      const env = { XDG_DATA_HOME: userDataHome, XDG_DATA_DIRS: systemDataDir }
+      const statSpy = vi.spyOn(fs, 'stat')
+      try {
+        const iconIndex = await buildIconIndex(env, root)
+        // Building the index only stats candidate roots (far below the old 432-stat sweep per app).
+        expect(statSpy.mock.calls.length).toBeLessThan(16)
+
+        statSpy.mockClear()
+        // Theme priority (Yaru over hicolor), size priority (256x256 over 48x48), and pixmaps fallback.
+        expect(await findIconPath('demo', env, root, iconIndex)).toBe(yaruScalableSvg)
+        expect(await findIconPath('only-hicolor', env, root, iconIndex)).toBe(hicolor256Png)
+        expect(await findIconPath('legacy-app', env, root, iconIndex)).toBe(pixmapPng)
+        expect(await findIconPath('nonexistent-icon', env, root, iconIndex)).toBe('')
+        // Zero fs.stat() calls when reusing the pre-built scan index.
+        expect(statSpy).not.toHaveBeenCalled()
+      } finally {
+        statSpy.mockRestore()
+      }
     } finally {
       await fs.rm(root, { recursive: true, force: true })
     }

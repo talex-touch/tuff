@@ -59,12 +59,12 @@ export class ConcurrencyAdjuster {
     } else if (speed > 2 * 1024 * 1024) {
       // > 2MB/s
       multiplier = 1.1
+    } else if (speed < 512 * 1024) {
+      // < 512KB/s (must precede < 1MB/s or this branch is unreachable)
+      multiplier = 0.5
     } else if (speed < 1 * 1024 * 1024) {
       // < 1MB/s
       multiplier = 0.7
-    } else if (speed < 512 * 1024) {
-      // < 512KB/s
-      multiplier = 0.5
     }
 
     return Math.round(baseConcurrency * multiplier)

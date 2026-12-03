@@ -24,11 +24,13 @@
  */
 
 import type { Buffer } from 'node:buffer'
+import type { DnsLookupFn } from '../http'
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
+import { isSafeRemoteUrl, safeFetchWithRedirects } from '../http'
 
 export type SpeechBundleFileRole = 'weights' | 'tokenizer' | 'runtime' | 'vad' | 'punctuation'
 
@@ -62,6 +64,10 @@ export interface SpeechBundleInstallOptions {
   /** Root of the model store, as `resolveModelStoreRoot()` returns it. */
   root: string
   fetchImpl?: typeof fetch
+  /** Optional DNS lookup override for SSRF-checked downloads (primarily for tests). */
+  lookup?: DnsLookupFn
+  /** Optional escape hatch to skip DNS checks when using a mocked fetch in tests. */
+  skipDnsLookup?: boolean
   onProgress?: (progress: { file: string, received: number, total: number }) => void
   signal?: AbortSignal
 }
@@ -118,8 +124,8 @@ export function assertSpeechBundleSpec(spec: SpeechBundleSpec): void {
       throw invalid(`${file.file}: bytes must be a positive integer`)
     if (!SHA256_PATTERN.test(file.sha256))
       throw invalid(`${file.file}: sha256 is malformed`)
-    if (!/^https:\/\//.test(file.url))
-      throw invalid(`${file.file}: url must be https`)
+    if (typeof file.url !== 'string' || !isSafeRemoteUrl(file.url, ['https:']))
+      throw invalid(`${file.file}: url must be a safe remote HTTPS URL`)
     if (file.role === 'weights') {
       if (weights)
         throw invalid('bundle declares two weights files')
@@ -178,18 +184,25 @@ async function downloadVerified(
   spec: SpeechBundleFileSpec,
   destination: string,
   fetchImpl: typeof fetch,
-  onProgress: SpeechBundleInstallOptions['onProgress'],
-  signal?: AbortSignal,
+  options: Pick<SpeechBundleInstallOptions, 'lookup' | 'skipDnsLookup' | 'onProgress' | 'signal'>,
 ): Promise<{ bytes: number }> {
   const partial = `${destination}.part`
   await rm(partial, { force: true })
 
   const downloadAbort = new AbortController()
-  const activeSignal = signal ? AbortSignal.any([signal, downloadAbort.signal]) : downloadAbort.signal
+  const activeSignal = options.signal ? AbortSignal.any([options.signal, downloadAbort.signal]) : downloadAbort.signal
 
   let response: Response
   try {
-    response = await fetchImpl(spec.url, { redirect: 'follow', signal: activeSignal })
+    response = await safeFetchWithRedirects(
+      { url: spec.url, method: 'GET', signal: activeSignal },
+      {
+        fetchImpl,
+        allowedProtocols: ['https:'],
+        lookup: options.lookup,
+        skipDnsLookup: options.skipDnsLookup,
+      },
+    )
   }
   catch (error) {
     throw new SpeechBundleInstallError(
@@ -214,6 +227,7 @@ async function downloadVerified(
     const declaredLength = Number(declaredLengthHeader)
     if (Number.isFinite(declaredLength) && declaredLength > spec.bytes) {
       downloadAbort.abort()
+      await response.body.cancel().catch(() => {})
       throw new SpeechBundleInstallError(
         'SPEECH_BUNDLE_DIGEST_MISMATCH',
         `${spec.file}: response Content-Length (${declaredLength}) exceeds declared size (${spec.bytes} bytes).`,
@@ -225,6 +239,8 @@ async function downloadVerified(
   let received = 0
   const sink = createWriteStream(partial)
   const writeFailure = new Promise<never>((_finished, failed) => sink.once('error', failed))
+  // Prevent UnhandledPromiseRejection if `sink` errors before backpressure or `sink.end()`.
+  void writeFailure.catch(() => {})
   const bodyStream = Readable.fromWeb(response.body as never)
   try {
     for await (const chunk of bodyStream) {
@@ -241,13 +257,16 @@ async function downloadVerified(
       hash.update(buffer)
       if (!sink.write(buffer))
         await Promise.race([new Promise<void>(done => sink.once('drain', () => done())), writeFailure])
-      onProgress?.({ file: spec.file, received, total: spec.bytes })
+      options.onProgress?.({ file: spec.file, received, total: spec.bytes })
     }
-    await new Promise<void>((finished, failed) => {
-      sink.once('error', failed)
-      sink.once('finish', () => finished())
-      sink.end()
-    })
+    await Promise.race([
+      new Promise<void>((finished, failed) => {
+        sink.once('error', failed)
+        sink.once('finish', () => finished())
+        sink.end()
+      }),
+      writeFailure,
+    ])
   }
   catch (error) {
     downloadAbort.abort()
@@ -312,7 +331,12 @@ export async function installSpeechBundle(
       report.reused.push({ file: file.file, bytes: file.bytes })
       continue
     }
-    const result = await downloadVerified(file, destination, fetchImpl, options.onProgress, options.signal)
+    const result = await downloadVerified(file, destination, fetchImpl, {
+      lookup: options.lookup,
+      skipDnsLookup: options.skipDnsLookup,
+      onProgress: options.onProgress,
+      signal: options.signal,
+    })
     report.downloaded.push({ file: file.file, bytes: result.bytes })
   }
 

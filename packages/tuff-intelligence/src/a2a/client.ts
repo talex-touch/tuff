@@ -28,11 +28,13 @@ import {
   A2A_DEFAULT_RPC_PATH,
   A2A_JSON_RPC_ERRORS,
   A2A_LEGACY_AGENT_CARD_PATH,
+  A2A_MAX_BODY_BYTES,
   A2A_WELL_KNOWN_AGENT_CARD_PATH,
 } from './types'
 import {
   A2AProtocolError,
   assertValidA2AUrl,
+  isLoopbackHostname,
   SseEventParser,
   validateA2AAgentCard,
   validateA2AStreamEvent,
@@ -174,10 +176,12 @@ export class A2AClient {
   private nextRequestId = 1
 
   constructor(options: A2AClientOptions) {
-    this.allowHttpLoopback = options.allowHttpLoopback !== false
+    const requestedAllowHttpLoopback = options.allowHttpLoopback !== false
     this.baseUrl = assertValidA2AUrl(options.baseUrl, {
-      allowHttpLoopback: this.allowHttpLoopback,
+      allowHttpLoopback: requestedAllowHttpLoopback,
     })
+    // Never permit loopback redirects/pivots when the configured baseUrl is non-loopback.
+    this.allowHttpLoopback = requestedAllowHttpLoopback && isLoopbackHostname(this.baseUrl.hostname)
     if (options.rpcUrl !== undefined) {
       this.explicitRpcUrl = assertValidA2AUrl(options.rpcUrl, {
         allowHttpLoopback: this.allowHttpLoopback,
@@ -197,7 +201,7 @@ export class A2AClient {
     const primaryUrl = resolveOriginUrl(this.baseUrl, A2A_WELL_KNOWN_AGENT_CARD_PATH)
     try {
       const card = await this.fetchAgentCard(primaryUrl, options)
-      this.discoveredRpcUrl = card.url
+      this.discoveredRpcUrl = this.assertSameOriginDiscoveredRpcUrl(card.url)
       return card
     }
     catch (error) {
@@ -209,7 +213,7 @@ export class A2AClient {
 
     const legacyUrl = resolveOriginUrl(this.baseUrl, A2A_LEGACY_AGENT_CARD_PATH)
     const card = await this.fetchAgentCard(legacyUrl, options)
-    this.discoveredRpcUrl = card.url
+    this.discoveredRpcUrl = this.assertSameOriginDiscoveredRpcUrl(card.url)
     return card
   }
 
@@ -251,6 +255,7 @@ export class A2AClient {
         method: 'POST',
         url: rpcUrl,
         headers: this.buildHeaders(
+          rpcUrl,
           {
             'content-type': 'application/json',
             accept: 'text/event-stream, application/json',
@@ -280,13 +285,24 @@ export class A2AClient {
       reader = stream.getReader()
       const decoder = new TextDecoder('utf-8')
 
-      // If server returned an immediate JSON-RPC error instead of SSE, decode & raise it.
+      // If server returned an immediate JSON-RPC error instead of SSE, decode & raise it
+      // while capping buffered bytes at A2A_MAX_BODY_BYTES to prevent unbounded memory reads.
       if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
         let rawJson = ''
+        let totalBytes = 0
         while (true) {
           const { done, value } = await reader.read()
           if (done) break
-          if (value) rawJson += decoder.decode(value, { stream: true })
+          if (value) {
+            totalBytes += value.byteLength
+            if (totalBytes > A2A_MAX_BODY_BYTES) {
+              throw new A2AProtocolError(
+                A2A_JSON_RPC_ERRORS.INVALID_REQUEST,
+                `Non-SSE response body exceeds maximum size of ${A2A_MAX_BODY_BYTES} bytes`,
+              )
+            }
+            rawJson += decoder.decode(value, { stream: true })
+          }
         }
         rawJson += decoder.decode()
         const parsed = JSON.parse(rawJson) as unknown
@@ -346,7 +362,7 @@ export class A2AClient {
       const response = await this.network.request<unknown>({
         method: 'GET',
         url,
-        headers: this.buildHeaders({ accept: 'application/json' }, options.headers),
+        headers: this.buildHeaders(url, { accept: 'application/json' }, options.headers),
         responseType: 'json',
         signal: combined.signal,
         captureErrorResponseData: true,
@@ -378,6 +394,7 @@ export class A2AClient {
         method: 'POST',
         url: rpcUrl,
         headers: this.buildHeaders(
+          rpcUrl,
           {
             'content-type': 'application/json',
             accept: 'application/json',
@@ -416,6 +433,19 @@ export class A2AClient {
     return validateA2AStreamEvent(result)
   }
 
+  private assertSameOriginDiscoveredRpcUrl(cardUrl: string): string {
+    const parsed = assertValidA2AUrl(cardUrl, {
+      allowHttpLoopback: this.allowHttpLoopback,
+    })
+    if (parsed.origin !== this.baseUrl.origin) {
+      throw new A2AProtocolError(
+        A2A_JSON_RPC_ERRORS.INVALID_PARAMS,
+        `Agent Card RPC URL origin (${parsed.origin}) does not match client baseUrl origin (${this.baseUrl.origin})`,
+      )
+    }
+    return parsed.toString()
+  }
+
   private resolveRpcUrl(): string {
     if (this.explicitRpcUrl) return this.explicitRpcUrl
     if (this.discoveredRpcUrl) return this.discoveredRpcUrl
@@ -426,13 +456,21 @@ export class A2AClient {
   }
 
   private buildHeaders(
+    targetUrl: string,
     base: Record<string, string>,
     override?: Record<string, string>,
   ): Record<string, string> {
+    let sameOrigin = false
+    try {
+      sameOrigin = new URL(targetUrl).origin === this.baseUrl.origin
+    }
+    catch {
+      sameOrigin = false
+    }
     return {
       ...this.defaultHeaders,
       ...base,
-      ...(this.token ? { authorization: `Bearer ${this.token}` } : {}),
+      ...(this.token && sameOrigin ? { authorization: `Bearer ${this.token}` } : {}),
       ...(override ?? {}),
     }
   }

@@ -166,15 +166,106 @@ export function validatePayloadByteLength(
 }
 
 export function isLoopbackHostname(hostname: string): boolean {
-  return LOOPBACK_HOSTS.has(hostname.toLowerCase())
+  const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  return LOOPBACK_HOSTS.has(normalized) || normalized.endsWith('.localhost')
+}
+
+function parseIpv4Octets(host: string): [number, number, number, number] | null {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (!match) return null
+  const octets = [
+    Number.parseInt(match[1]!, 10),
+    Number.parseInt(match[2]!, 10),
+    Number.parseInt(match[3]!, 10),
+    Number.parseInt(match[4]!, 10),
+  ] as [number, number, number, number]
+  if (octets.some(octet => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
+    return null
+  }
+  return octets
+}
+
+function isIpv4Loopback(octets: [number, number, number, number]): boolean {
+  return octets[0] === 127
+}
+
+function isPrivateOrReservedIpv4(octets: [number, number, number, number]): boolean {
+  const [a, b, c] = octets
+  if (a === 0) return true // 0.0.0.0/8 unspecified
+  if (a === 10) return true // 10.0.0.0/8 RFC 1918
+  if (a === 100 && b >= 64 && b <= 127) return true // 100.64.0.0/10 CGNAT
+  if (a === 169 && b === 254) return true // 169.254.0.0/16 link-local & cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true // 172.16.0.0/12 RFC 1918
+  if (a === 192 && b === 0 && c === 0) return true // 192.0.0.0/24 IETF protocol
+  if (a === 192 && b === 168) return true // 192.168.0.0/16 RFC 1918
+  if (a === 198 && (b === 18 || b === 19)) return true // 198.18.0.0/15 benchmark
+  if (a >= 224) return true // multicast & reserved / broadcast
+  return false
+}
+
+function extractMappedIpv4FromIpv6(normalizedIpv6: string): [number, number, number, number] | null {
+  const dotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(normalizedIpv6)
+  if (dotted) return parseIpv4Octets(dotted[1]!)
+  const hexPair = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(normalizedIpv6)
+  if (hexPair) {
+    const hi = Number.parseInt(hexPair[1]!, 16)
+    const lo = Number.parseInt(hexPair[2]!, 16)
+    return [(hi >> 8) & 0xFF, hi & 0xFF, (lo >> 8) & 0xFF, lo & 0xFF]
+  }
+  return null
+}
+
+function isBlockedA2AHostname(hostname: string, allowLoopback: boolean): boolean {
+  const stripped = hostname.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0] ?? ''
+  if (!stripped) return true
+
+  if (
+    stripped === 'metadata.google.internal' ||
+    stripped === 'metadata.goog' ||
+    stripped === 'instance-data' ||
+    stripped.endsWith('.internal')
+  ) {
+    return true
+  }
+
+  if (stripped === 'localhost' || stripped.endsWith('.localhost')) {
+    return !allowLoopback
+  }
+
+  const ipv4 = parseIpv4Octets(stripped)
+  if (ipv4) {
+    if (isIpv4Loopback(ipv4)) return !allowLoopback
+    return isPrivateOrReservedIpv4(ipv4)
+  }
+
+  if (stripped.includes(':')) {
+    if (stripped === '::' || stripped === '0:0:0:0:0:0:0:0') return true
+    if (stripped === '::1' || stripped === '0:0:0:0:0:0:0:1') return !allowLoopback
+    const mapped = extractMappedIpv4FromIpv6(stripped)
+    if (mapped) {
+      if (isIpv4Loopback(mapped)) return !allowLoopback
+      return isPrivateOrReservedIpv4(mapped)
+    }
+    if (
+      /^fe[89ab][0-9a-f]:/.test(stripped) || // fe80::/10 link-local
+      /^f[cd][0-9a-f]{2}:/.test(stripped) || // fc00::/7 ULA private
+      /^ff[0-9a-f]{2}:/.test(stripped) || // ff00::/8 multicast
+      stripped.startsWith('64:ff9b::') // NAT64 well-known prefix
+    ) {
+      return true
+    }
+  }
+
+  return false
 }
 
 /**
  * Strict URL guard for A2A discovery & RPC endpoints.
  *
- * Allows `https:` for remote endpoints and `http:` strictly for loopback hosts
- * (`127.0.0.1`, `localhost`, `::1`). Rejects embedded userinfo credentials and
- * all other schemes (`file:`, `javascript:`, `data:`, etc.).
+ * Allows `https:` for public remote endpoints and `http:` strictly for loopback
+ * hosts (`127.0.0.1`, `localhost`, `::1`) when `allowHttpLoopback` is enabled.
+ * Rejects embedded userinfo credentials, private/link-local/metadata IP ranges,
+ * loopback targets when `allowHttpLoopback` is false, and non-HTTP(S) schemes.
  */
 export function assertValidA2AUrl(
   rawUrl: string,
@@ -199,14 +290,21 @@ export function assertValidA2AUrl(
     )
   }
 
+  const allowHttpLoopback = options.allowHttpLoopback !== false
+
   if (parsed.protocol === 'https:') {
     if (!parsed.hostname) {
       throw new A2AProtocolError(A2A_JSON_RPC_ERRORS.INVALID_PARAMS, 'A2A URL must include a hostname')
     }
+    if (isBlockedA2AHostname(parsed.hostname, allowHttpLoopback)) {
+      throw new A2AProtocolError(
+        A2A_JSON_RPC_ERRORS.INVALID_PARAMS,
+        `A2A URL target host is blocked: ${parsed.hostname}`,
+      )
+    }
     return parsed
   }
 
-  const allowHttpLoopback = options.allowHttpLoopback !== false
   if (parsed.protocol === 'http:' && allowHttpLoopback && isLoopbackHostname(parsed.hostname)) {
     return parsed
   }

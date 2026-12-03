@@ -1,4 +1,4 @@
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -22,17 +22,20 @@ const ONE_PIXEL_PNG = Buffer.from(
 )
 
 describe('readSafeVisionImageFile', () => {
+  let userDataRoot: string
   let allowedDir: string
   let outsideDir: string
 
   beforeEach(async () => {
-    allowedDir = await mkdtemp(path.join(os.tmpdir(), 'vision-allowed-'))
+    userDataRoot = await mkdtemp(path.join(os.tmpdir(), 'vision-userdata-'))
+    allowedDir = path.join(userDataRoot, 'temp')
+    await mkdir(allowedDir, { recursive: true })
     outsideDir = await mkdtemp(path.join(os.tmpdir(), 'vision-outside-'))
-    tempState.allowedRoot = allowedDir
+    tempState.allowedRoot = userDataRoot
   })
 
   afterEach(async () => {
-    await rm(allowedDir, { recursive: true, force: true })
+    await rm(userDataRoot, { recursive: true, force: true })
     await rm(outsideDir, { recursive: true, force: true })
   })
 
@@ -65,6 +68,13 @@ describe('readSafeVisionImageFile', () => {
     const envFile = path.join(allowedDir, '.env')
     await writeFile(envFile, ONE_PIXEL_PNG)
     await expect(readSafeVisionImageFile(envFile)).rejects.toThrow()
+
+    // Raw os.tmpdir() paths outside Tuff's dedicated userData/temp subdir must be rejected.
+    const rawTempImg = path.join(outsideDir, 'raw-temp.png')
+    await writeFile(rawTempImg, ONE_PIXEL_PNG)
+    await expect(readSafeVisionImageFile(rawTempImg)).rejects.toThrow(
+      'VISION_FILE_SOURCE_FORBIDDEN'
+    )
 
     await expect(readSafeVisionImageFile('/etc/passwd')).rejects.toThrow()
   })

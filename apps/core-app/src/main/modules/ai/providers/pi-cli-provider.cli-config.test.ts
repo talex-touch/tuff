@@ -159,6 +159,19 @@ describe.each(CLIS)('PiCliProvider routing for $cli', ({ cli, id, origin, schedu
     expect(seen[0].modelPreference).toEqual(['upstream-model'])
   })
 
+  it('preserves reused endpoint provider attribution in non-streaming chat() responses', async () => {
+    const seen: IntelligenceInvokeOptions[] = []
+    resolveCliConfigEndpoint.mockReturnValue(reusedEndpoint(seen))
+    const provider = new PiCliProvider(cliConfig(id, origin), () => false)
+    const options = {
+      metadata: { profileId: 'default-pi' },
+      modelPreference: ['requested-model']
+    } as IntelligenceInvokeOptions
+    const response = await provider.chat(PAYLOAD, options)
+    expect(response.result).toBe('hello')
+    expect(response.provider).toBe('reused-config')
+  })
+
   it('runs its own binary only under its own Main-authorized scheduler', async () => {
     const provider = new PiCliProvider(cliConfig(id, origin), () => false)
     const options = markSchedulerProfileAuthority(

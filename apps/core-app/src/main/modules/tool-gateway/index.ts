@@ -20,12 +20,14 @@ import type { TalexEvents } from '../../core/eventbus/touch-event'
 import type { ConfirmationDecision, ConfirmationRequest, ToolGatewayHandle } from './gateway-server'
 import { ToolConfirmationUnavailableError } from './gateway-server'
 import { randomUUID } from 'node:crypto'
+import { realpath } from 'node:fs/promises'
 import {
   AGENT_TOOL_CONFIRMATION_TIMEOUT_MS,
   AgentToolEvents
 } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 import { shell } from 'electron'
 import { resolveMainRuntime } from '../../core/runtime-accessor'
+import { isDangerousOpenFilePath } from '../../utils/dangerous-open-extensions'
 import { createLogger } from '../../utils/logger'
 import { BaseModule } from '../abstract-base-module'
 import { aiImportContentStore } from '../ai/ai-import-content-store'
@@ -39,7 +41,7 @@ import { pluginModule } from '../plugin/plugin-module'
 import { createAgentContextSource } from './agent-context-source'
 import { startToolGateway } from './gateway-server'
 import { createPluginFeatureSource } from './plugin-feature-source'
-import { createToolRegistry, type ToolDefinition } from './tool-registry'
+import { createToolRegistry, isDeniedSensitiveToolPath, type ToolDefinition } from './tool-registry'
 
 export * from './agent-context-source'
 export * from './gateway-server'
@@ -293,7 +295,16 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
           .filter((entry) => entry.name || entry.path)
           .slice(0, limit)
       },
-      openPath: async (path: string) => shell.openPath(path),
+      openPath: async (targetPath: string) => {
+        if (isDangerousOpenFilePath(targetPath) || isDeniedSensitiveToolPath(targetPath, 'open')) {
+          return 'Opening executable, script, bundle, or sensitive credential paths is blocked'
+        }
+        const canonical = await realpath(targetPath).catch(() => targetPath)
+        if (isDangerousOpenFilePath(canonical) || isDeniedSensitiveToolPath(canonical, 'open')) {
+          return 'Opening executable, script, bundle, or sensitive credential paths is blocked'
+        }
+        return shell.openPath(canonical)
+      },
       agentContext: this.agentContext,
       pluginFeatures: this.pluginFeatures,
       getHerdrPlane: () => getRegisteredHerdrRuntimePlane()

@@ -227,7 +227,33 @@ describe('widget sandbox browser containment', () => {
     ['Reflect.get escape', 'Reflect.get(obj, prop)'],
     ['String.fromCharCode obfuscation', 'String.fromCharCode(99, 111, 110)'],
     ['setTimeout string eval', 'setTimeout("alert(1)", 0)'],
-    ['setInterval template eval', 'setInterval(`alert(1)`, 10)']
+    ['setInterval template eval', 'setInterval(`alert(1)`, 10)'],
+    ['concat bracket constructor bypass', "(() => {})['cons'.concat('tructor')]('return this')()"],
+    [
+      'chained concat constructor bypass',
+      "(() => {})['co'.concat('ns').concat('tructor')]('return this')()"
+    ],
+    [
+      'reverse join bracket bypass',
+      "fn['rotcurtsnoc'.split('').reverse().join('')]('return this')()"
+    ],
+    ['atob bracket bypass', "fn[atob('Y29uc3RydWN0b3I=')]('return this')()"],
+    ['optional chain constructor bypass', 'fn?.constructor("return this")()'],
+    [
+      'destructured constructor bypass',
+      'const { constructor } = () => {}; constructor("return this")()'
+    ],
+    ['aliased Object.getPrototypeOf bypass', 'const gp = Object.getPrototypeOf; gp(() => {})'],
+    ['computed Object.getPrototypeOf bypass', "Object['getProto'.concat('typeOf')](() => {})"],
+    ['standalone Reflect bypass', 'const r = Reflect; r.get(obj, key)'],
+    ['indirect eval bypass', '(0, eval)("this")'],
+    ['aliased Function bypass', 'const F = Function; F("return this")()'],
+    ['bare __proto__ bypass', 'const { __proto__ } = obj'],
+    [
+      'esbuild preamble alias abuse',
+      'var __getProtoOf = Object.getPrototypeOf;\nconst p = __getProtoOf(() => {})'
+    ],
+    ['template interpolation bracket trick', 'obj[`${a}${b}`]()']
   ])('rejects %s dynamic source before widget evaluation', (_name, source) => {
     const { widgetId } = createPolicy()
 
@@ -252,6 +278,43 @@ describe('widget sandbox browser containment', () => {
         ].join('\n')
       )
     ).not.toThrow()
+  })
+
+  it('allows compiled official widget code with esbuild CJS preamble helpers', () => {
+    const { widgetId } = createPolicy()
+    const esbuildCompiled = [
+      'var __create = Object.create;',
+      'var __defProp = Object.defineProperty;',
+      'var __getOwnPropDesc = Object.getOwnPropertyDescriptor;',
+      'var __getOwnPropNames = Object.getOwnPropertyNames;',
+      'var __getProtoOf = Object.getPrototypeOf;',
+      'var __hasOwnProp = Object.prototype.hasOwnProperty;',
+      'var __export = (target, all) => {',
+      '  for (var name in all)',
+      '    __defProp(target, name, { get: all[name], enumerable: true });',
+      '};',
+      'var __copyProps = (to, from, except, desc) => {',
+      '  if (from && typeof from === "object" || typeof from === "function") {',
+      '    for (let key of __getOwnPropNames(from))',
+      '      if (!__hasOwnProp.call(to, key) && key !== except)',
+      '        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });',
+      '  }',
+      '  return to;',
+      '};',
+      'var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(',
+      '  // compat comment',
+      '  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,',
+      '  mod',
+      '));',
+      'var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);',
+      'var stdin_exports = {};',
+      '__export(stdin_exports, { default: () => stdin_default });',
+      'module.exports = __toCommonJS(stdin_exports);',
+      'var import_vue = __toESM(require("vue"));',
+      'var stdin_default = { setup: () => () => (0, import_vue.h)("div", "ok") };'
+    ].join('\n')
+
+    expect(() => assertWidgetDynamicSource(widgetId, esbuildCompiled)).not.toThrow()
   })
 
   it('prevents anchor and form navigation before it reaches the host browser', () => {

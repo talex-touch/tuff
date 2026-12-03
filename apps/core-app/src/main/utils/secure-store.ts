@@ -1,10 +1,14 @@
 import { Buffer } from 'node:buffer'
+import { execFile } from 'node:child_process'
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { constants as fsConstants, existsSync, readFileSync } from 'node:fs'
 import { promises as fs } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
-import { types as utilTypes } from 'node:util'
+import { promisify, types as utilTypes } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 export const SECURE_STORE_FILE = 'secure-store.json'
 export const LOCAL_SECRET_FILE = 'local-secret.v1.key'
@@ -345,9 +349,55 @@ async function readSecureStoreFile(
   }
 }
 
+/**
+ * Builds `icacls` arguments that disable ACL inheritance and grant Read/Write strictly to the
+ * current Windows user. Exported so ACL construction can be verified deterministically off-Windows.
+ */
+export function buildWindowsOwnerOnlyAclArgs(filePath: string, username?: string): string[] | null {
+  const resolvedUser = (username ?? resolveCurrentWindowsUsername()).trim()
+  if (!resolvedUser || /[\r\n\0"<>|&^%;]/.test(resolvedUser)) {
+    return null
+  }
+  return [filePath, '/inheritance:r', '/grant:r', `${resolvedUser}:(R,W)`]
+}
+
+function resolveCurrentWindowsUsername(): string {
+  try {
+    const info = os.userInfo()
+    if (info?.username) {
+      const domain = process.env.USERDOMAIN?.trim()
+      return domain && !info.username.includes('\\') ? `${domain}\\${info.username}` : info.username
+    }
+  } catch {
+    // Fallback to environment variables below.
+  }
+  const user = process.env.USERNAME?.trim() || ''
+  const domain = process.env.USERDOMAIN?.trim() || ''
+  if (!user) return ''
+  return domain && !user.includes('\\') ? `${domain}\\${user}` : user
+}
+
+async function hardenSecretFilePermissions(filePath: string, warn?: WarnHandler): Promise<void> {
+  if (process.platform !== 'win32') {
+    await fs.chmod(filePath, 0o600).catch(() => undefined)
+    return
+  }
+  const args = buildWindowsOwnerOnlyAclArgs(filePath)
+  if (!args) return
+  try {
+    await execFileAsync('icacls', args, {
+      windowsHide: true,
+      timeout: 5_000
+    })
+  } catch (error) {
+    warn?.('Failed to tighten Windows NTFS ACL on secure store file', error)
+  }
+}
+
 async function writeSecureStoreFile(
   rootPath: string,
-  store: Record<string, string>
+  store: Record<string, string>,
+  warn?: WarnHandler
 ): Promise<void> {
   const storePath = getSecureStorePath(rootPath)
   const directoryPath = path.dirname(storePath)
@@ -362,8 +412,8 @@ async function writeSecureStoreFile(
     await handle.close()
     handle = undefined
     await fs.rename(temporaryPath, storePath)
+    await hardenSecretFilePermissions(storePath, warn)
     if (process.platform !== 'win32') {
-      await fs.chmod(storePath, 0o600).catch(() => undefined)
       const directoryHandle = await fs.open(directoryPath, 'r').catch(() => null)
       if (directoryHandle) {
         await directoryHandle.sync().catch(() => undefined)
@@ -378,8 +428,20 @@ async function writeSecureStoreFile(
 
 async function readLocalSecret(rootPath: string): Promise<Buffer | null> {
   const secretPath = getLocalSecretPath(rootPath)
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined
   try {
-    const raw = (await fs.readFile(secretPath, 'utf-8')).trim()
+    const lstat = await fs.lstat(secretPath)
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      throw new Error('LOCAL_SECRET_UNSAFE_FILE_TYPE')
+    }
+    if (process.platform !== 'win32' && (lstat.mode & 0o077) !== 0) {
+      await fs.chmod(secretPath, 0o600).catch(() => undefined)
+    }
+    const flags =
+      fsConstants.O_RDONLY |
+      (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0)
+    handle = await fs.open(secretPath, flags)
+    const raw = (await handle.readFile({ encoding: 'utf-8' })).trim()
     const secret = fromBase64(raw)
     if (secret.byteLength !== AES_256_KEY_BYTES) {
       throw new Error('LOCAL_SECRET_INVALID_LENGTH')
@@ -390,6 +452,8 @@ async function readLocalSecret(rootPath: string): Promise<Buffer | null> {
       return null
     }
     throw error
+  } finally {
+    await handle?.close().catch(() => undefined)
   }
 }
 
@@ -432,9 +496,7 @@ async function getOrCreateLocalSecret(rootPath: string, warn?: WarnHandler): Pro
     secret.fill(0)
     throw error
   }
-  if (process.platform !== 'win32') {
-    await fs.chmod(secretPath, 0o600).catch(() => undefined)
-  }
+  await hardenSecretFilePermissions(secretPath, warn)
   return secret
 }
 

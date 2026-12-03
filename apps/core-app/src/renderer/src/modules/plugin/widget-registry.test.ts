@@ -886,6 +886,42 @@ describe('widget-registry runtime hosts', () => {
     )
   })
 
+  it('rejects allowlisted widget payloads without verified provenance when provenance is required or forged', async () => {
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const spoofed = makePayload(
+      'vue',
+      'console.log("spoofed-ran"); module.exports = { setup: () => () => null }',
+      'touch-translation'
+    )
+
+    await expect(handleWidgetRegister(spoofed, { requireProvenance: true })).rejects.toThrow(
+      'untrusted-plugin-in-process-widget-provenance-blocked'
+    )
+
+    await expect(
+      handleWidgetRegister({
+        ...spoofed,
+        provenance: { verified: true, source: 'nexus-attested', pluginName: 'touch-intelligence' }
+      })
+    ).rejects.toThrow('untrusted-plugin-in-process-widget-provenance-blocked')
+
+    expect(consoleLog).not.toHaveBeenCalled()
+
+    await expect(
+      handleWidgetRegister(
+        {
+          ...makePayload(
+            'vue',
+            'const { h } = require("vue"); module.exports = { setup: () => () => h("span", "verified") }',
+            'touch-translation'
+          ),
+          provenance: { verified: true, source: 'nexus-attested', pluginName: 'touch-translation' }
+        },
+        { requireProvenance: true }
+      )
+    ).resolves.toBeUndefined()
+  })
+
   it('rejects non-function setTimeout/setInterval callbacks at runtime and cleans up active timers on unregister', async () => {
     vi.useFakeTimers()
     try {

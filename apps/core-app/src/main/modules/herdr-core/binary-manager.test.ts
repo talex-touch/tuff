@@ -46,7 +46,7 @@ describe('herdr-core binary-manager', () => {
 
   it('evaluates supported platforms and produces platform-specific install hints', () => {
     expect(isSupportedHerdrPlatform('darwin', 'arm64')).toBe(true)
-    expect(isSupportedHerdrPlatform('darwin', 'x64')).toBe(true)
+    expect(isSupportedHerdrPlatform('darwin', 'x64')).toBe(false)
     expect(isSupportedHerdrPlatform('linux', 'x64')).toBe(true)
     expect(isSupportedHerdrPlatform('linux', 'arm64')).toBe(true)
     expect(isSupportedHerdrPlatform('win32', 'x64')).toBe(true)

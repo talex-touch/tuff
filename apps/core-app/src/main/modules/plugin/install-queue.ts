@@ -45,6 +45,8 @@ interface InstallTask {
   prepared?: PreparedPluginInstall
   officialHint?: boolean
   officialActual?: boolean
+  /** True only after cryptographic Nexus attestation succeeds for an official registry package. */
+  verifiedOfficial?: boolean
   /** Force update existing plugin */
   forceUpdate?: boolean
   /** Auto re-enable plugin after update */
@@ -220,6 +222,9 @@ export class PluginInstallQueue {
             trustMetadata
           )
           if (!trustResult.ok) throw new Error(trustResult.code)
+          if (task.officialActual && providerMetadata?.sourceType === 'registry') {
+            task.verifiedOfficial = true
+          }
         } else if (isNpmProvider) {
           task.officialActual = false
           pluginInstallQueueLog.debug('Handled npm package trust gate without Nexus attestation', {
@@ -364,6 +369,11 @@ export class PluginInstallQueue {
 
     if (task.autoReEnable) {
       options.autoReEnable = true
+      hasOptions = true
+    }
+
+    if (task.verifiedOfficial === true) {
+      options.verifiedOfficial = true
       hasOptions = true
     }
 

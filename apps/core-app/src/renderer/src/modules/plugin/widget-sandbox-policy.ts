@@ -23,7 +23,13 @@ const FORBIDDEN_MEMBER_NAMES = new Set([
   '__lookupGetter__',
   '__lookupSetter__',
   '__defineGetter__',
-  '__defineSetter__'
+  '__defineSetter__',
+  'getPrototypeOf',
+  'setPrototypeOf',
+  'getOwnPropertyDescriptor',
+  'getOwnPropertyDescriptors',
+  'fromCharCode',
+  'fromCodePoint'
 ])
 const auditEntries: WidgetSandboxAuditEntry[] = []
 const policies = new Map<string, WidgetSandboxPolicy>()
@@ -598,7 +604,7 @@ function decodeJsStringEscape(
 
 type StringToken =
   | { kind: 'str'; value: string }
-  | { kind: 'op'; value: '+' | '(' | ')' | '[' | ']' | ',' | '.join' | 'other' }
+  | { kind: 'op'; value: '+' | '(' | ')' | '[' | ']' | ',' | '.join' | '.concat' | 'other' }
 
 function foldStringTokens(tokens: StringToken[]): string[] {
   const folded: string[] = []
@@ -607,8 +613,9 @@ function foldStringTokens(tokens: StringToken[]): string[] {
   // Iteratively fold:
   //   (str) -> str
   //   str + str -> str
+  //   str.concat(str, ...) -> str
   //   [str, str, ...].join(sep) -> str
-  for (let pass = 0; pass < 8; pass += 1) {
+  for (let pass = 0; pass < 12; pass += 1) {
     const next: StringToken[] = []
     let changed = false
     let i = 0
@@ -640,6 +647,40 @@ function foldStringTokens(tokens: StringToken[]): string[] {
         i += 3
         changed = true
         continue
+      }
+      // str.concat(str, ...) -> str
+      if (
+        tok.kind === 'str' &&
+        current[i + 1]?.kind === 'op' &&
+        current[i + 1]?.value === '.concat' &&
+        current[i + 2]?.kind === 'op' &&
+        current[i + 2]?.value === '('
+      ) {
+        let j = i + 3
+        const parts: string[] = [tok.value]
+        let validConcat = true
+        while (j < current.length) {
+          const item = current[j]!
+          if (item.kind === 'op' && item.value === ')') break
+          if (item.kind === 'str') {
+            parts.push(item.value)
+            j += 1
+            if (current[j]?.kind === 'op' && current[j]?.value === ',') {
+              j += 1
+            }
+          } else {
+            validConcat = false
+            break
+          }
+        }
+        if (validConcat && current[j]?.kind === 'op' && current[j]?.value === ')') {
+          const combined = parts.join('')
+          folded.push(combined)
+          next.push({ kind: 'str', value: combined })
+          i = j + 1
+          changed = true
+          continue
+        }
       }
       // [str, str, ...].join(str) -> str
       if (tok.kind === 'op' && tok.value === '[') {
@@ -699,14 +740,170 @@ function foldStringTokens(tokens: StringToken[]): string[] {
   return folded
 }
 
+const ESBUILD_CJS_PREAMBLE_PATTERNS: readonly RegExp[] = [
+  /^[ \t]*var __create = Object\.create;\r?\n/,
+  /^[ \t]*var __defProp = Object\.defineProperty;\r?\n/,
+  /^[ \t]*var __getOwnPropDesc = Object\.getOwnPropertyDescriptor;\r?\n/,
+  /^[ \t]*var __getOwnPropNames = Object\.getOwnPropertyNames;\r?\n/,
+  /^[ \t]*var __getProtoOf = Object\.getPrototypeOf;\r?\n/,
+  /^[ \t]*var __hasOwnProp = Object\.prototype\.hasOwnProperty;\r?\n/,
+  /^[ \t]*var __export = \(target, all\) => \{\r?\n[ \t]*for \(var name in all\)\r?\n[ \t]*__defProp\(target, name, \{ get: all\[name\], enumerable: true \}\);\r?\n[ \t]*\};\r?\n/,
+  /^[ \t]*var __copyProps = \(to, from, except, desc\) => \{\r?\n[ \t]*if \(from && typeof from === "object" \|\| typeof from === "function"\) \{\r?\n[ \t]*for \(let key of __getOwnPropNames\(from\)\)\r?\n[ \t]*if \(!__hasOwnProp\.call\(to, key\) && key !== except\)\r?\n[ \t]*__defProp\(to, key, \{ get: \(\) => from\[key\], enumerable: !\(desc = __getOwnPropDesc\(from, key\)\) \|\| desc\.enumerable \}\);\r?\n[ \t]*\}\r?\n[ \t]*return to;\r?\n[ \t]*\};\r?\n/,
+  /^[ \t]*var __toESM = \(mod, isNodeMode, target\) => \(target = mod != null \? __create\(__getProtoOf\(mod\)\) : \{\}, __copyProps\(\r?\n(?:[ \t]*\/\/[^\r\n]*\r?\n)*[ \t]*isNodeMode \|\| !mod \|\| !mod\.__esModule \? __defProp\(target, "default", \{ value: mod, enumerable: true \}\) : target,\r?\n[ \t]*mod\r?\n[ \t]*\)\);\r?\n/,
+  /^[ \t]*var __toCommonJS = \(mod\) => __copyProps\(__defProp\(\{\}, "__esModule", \{ value: true \}\), mod\);\r?\n/
+]
+
+function stripTrustedEsbuildCjsPreamble(code: string): string {
+  let cursor = code.replace(/^\uFEFF/, '')
+  let strippedAny = true
+  while (strippedAny) {
+    strippedAny = false
+    for (const pattern of ESBUILD_CJS_PREAMBLE_PATTERNS) {
+      const match = pattern.exec(cursor)
+      if (match) {
+        cursor = cursor.slice(match[0].length)
+        strippedAny = true
+      }
+    }
+  }
+  return cursor
+}
+
+const NON_MEMBER_PRECEDING_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'case',
+  'yield',
+  'await',
+  'typeof',
+  'void',
+  'delete',
+  'in',
+  'of',
+  'new',
+  'instanceof',
+  'else',
+  'do'
+])
+
+function isMemberBracketAccess(code: string, executable: string, openIndex: number): boolean {
+  let prev = openIndex - 1
+  while (prev >= 0 && /\s/.test(code[prev]!)) prev -= 1
+  if (prev < 0) return false
+  const ch = code[prev]!
+  if (ch === ')' || ch === ']' || ch === "'" || ch === '"' || ch === '`') return true
+  if (ch === '.' && code[prev - 1] === '?') return true
+  if (/[A-Za-z0-9_$]/.test(ch)) {
+    let start = prev
+    while (start > 0 && /[A-Za-z0-9_$]/.test(code[start - 1]!)) start -= 1
+    const word = executable.slice(start, prev + 1)
+    if (!word) return false
+    return !NON_MEMBER_PRECEDING_KEYWORDS.has(word)
+  }
+  return false
+}
+
+function isSuspiciousLiteralReceiver(code: string, executable: string, openIndex: number): boolean {
+  let prev = openIndex - 1
+  while (prev >= 0 && /\s/.test(code[prev]!)) prev -= 1
+  if (prev < 0) return false
+  if (code[prev] === '.' && code[prev - 1] === '?') {
+    prev -= 2
+    while (prev >= 0 && /\s/.test(code[prev]!)) prev -= 1
+    if (prev < 0) return false
+  }
+  if (code[prev] === ']') {
+    let depth = 0
+    for (let i = prev; i >= 0; i -= 1) {
+      const c = executable[i]!
+      if (c === ']') depth += 1
+      else if (c === '[') {
+        depth -= 1
+        if (depth === 0) {
+          const inner = executable.slice(i + 1, prev).trim()
+          return inner === ''
+        }
+      }
+    }
+    return false
+  }
+  if (code[prev] !== ')') return false
+  let depth = 0
+  let openParen = -1
+  for (let i = prev; i >= 0; i -= 1) {
+    const c = executable[i]!
+    if (c === ')') depth += 1
+    else if (c === '(') {
+      depth -= 1
+      if (depth === 0) {
+        openParen = i
+        break
+      }
+    }
+  }
+  if (openParen < 0) return false
+  const inner = executable.slice(openParen + 1, prev).trim()
+  if (inner === '{}' || inner === '[]') return true
+  if (/=>|\bfunction\b/u.test(inner)) return true
+  return false
+}
+
+function hasUnsafeComputedMemberAccess(
+  code: string,
+  executable: string,
+  templateIndices: ReadonlySet<number>
+): boolean {
+  const stack: Array<{ openIndex: number; isMember: boolean }> = []
+  for (let i = 0; i < executable.length; i += 1) {
+    const ch = executable[i]!
+    if (ch === '[') {
+      stack.push({
+        openIndex: i,
+        isMember: isMemberBracketAccess(code, executable, i)
+      })
+      continue
+    }
+    if (ch === ']' && stack.length > 0) {
+      const frame = stack.pop()!
+      if (!frame.isMember) continue
+      const innerExecutable = executable.slice(frame.openIndex + 1, i)
+      if (isSuspiciousLiteralReceiver(code, executable, frame.openIndex)) {
+        return true
+      }
+      if (
+        /(?:\.|\?\.)\s*(?:concat|join|slice|substring|substr|replace|replaceAll|split|reverse|repeat|trim|trimStart|trimEnd|toLowerCase|toUpperCase|charAt|at|normalize|padStart|padEnd)\s*\(/u.test(
+          innerExecutable
+        )
+      ) {
+        return true
+      }
+      if (
+        /\b(?:atob|decodeURI|decodeURIComponent|unescape|String|JSON\s*(?:\.|\?\.)\s*parse)\b/u.test(
+          innerExecutable
+        )
+      ) {
+        return true
+      }
+      for (const templateIndex of templateIndices) {
+        if (templateIndex > frame.openIndex && templateIndex < i) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
 function maskNonExecutableText(code: string): {
   executable: string
   stringValues: string[]
   hasStringTimerCall: boolean
+  templateIndices: Set<number>
 } {
   let executable = ''
   const stringValues: string[] = []
   const tokens: StringToken[] = []
+  const templateIndices = new Set<number>()
   let index = 0
   let state: 'code' | 'single' | 'double' | 'template' | 'line-comment' | 'block-comment' = 'code'
   let value = ''
@@ -840,6 +1037,7 @@ function maskNonExecutableText(code: string): {
     }
     if (char === '`') {
       checkTimerStringArg()
+      templateIndices.add(index)
       tokens.push({ kind: 'op', value: '(' })
       executable += ' '
       index += 1
@@ -850,6 +1048,13 @@ function maskNonExecutableText(code: string): {
     if (char === '.' && /^\.\s*join\b/.test(code.slice(index))) {
       const match = /^\.\s*join\b/.exec(code.slice(index))!
       tokens.push({ kind: 'op', value: '.join' })
+      executable += match[0]
+      index += match[0].length
+      continue
+    }
+    if (char === '.' && /^\.\s*concat\b/.test(code.slice(index))) {
+      const match = /^\.\s*concat\b/.exec(code.slice(index))!
+      tokens.push({ kind: 'op', value: '.concat' })
       executable += match[0]
       index += match[0].length
       continue
@@ -875,11 +1080,11 @@ function maskNonExecutableText(code: string): {
     stringValues.push(entry)
   }
 
-  return { executable, stringValues, hasStringTimerCall }
+  return { executable, stringValues, hasStringTimerCall, templateIndices }
 }
 
 function hasUnsafeDefaultViewAccess(executable: string): boolean {
-  const re = /\.\s*defaultView\b/gu
+  const re = /(?:\.|\?\.)\s*defaultView\b/gu
   let match: RegExpExecArray | null
   while ((match = re.exec(executable)) !== null) {
     const before = executable.slice(0, match.index)
@@ -891,35 +1096,49 @@ function hasUnsafeDefaultViewAccess(executable: string): boolean {
   return false
 }
 
-function findDynamicSourceViolation(code: string): string | null {
+export function findDynamicSourceViolation(code: string): string | null {
   if (code.length > WIDGET_SANDBOX_SOURCE_MAX_CHARS) return 'source-size-limit-exceeded'
-  const { executable, stringValues, hasStringTimerCall } = maskNonExecutableText(code)
+  const inspectableCode = stripTrustedEsbuildCjsPreamble(code)
+  const { executable, stringValues, hasStringTimerCall, templateIndices } =
+    maskNonExecutableText(inspectableCode)
   if (/\\u(?:\{|[0-9a-f])/iu.test(executable)) return 'escaped-identifiers-are-blocked'
-  if (/\beval\s*\(/u.test(executable)) return 'eval-call-blocked'
-  if (/\b(?:Async|Generator|AsyncGenerator)?Function\s*\(/u.test(executable))
+  if (/\beval\b/u.test(executable)) return 'eval-call-blocked'
+  if (/\b(?:Async|Generator|AsyncGenerator)?Function\b/u.test(executable))
     return 'Function-constructor-blocked'
   if (/\bimport\s*\(/u.test(executable)) return 'dynamic-import-blocked'
-  if (/\bimportScripts\s*\(/u.test(executable)) return 'importScripts-blocked'
+  if (/\bimportScripts\b/u.test(executable)) return 'importScripts-blocked'
   if (/\bWebAssembly\b/u.test(executable)) return 'WebAssembly-blocked'
   if (hasStringTimerCall) return 'string-timer-callback-blocked'
   if (
-    /\.\s*(?:constructor|__proto__|ownerDocument|parentWindow|contentWindow|contentDocument|frameElement|__lookupGetter__|__lookupSetter__|__defineGetter__|__defineSetter__)\b/u.test(
+    /(?:\.|\?\.)\s*(?:constructor|__proto__|ownerDocument|parentWindow|contentWindow|contentDocument|frameElement|__lookupGetter__|__lookupSetter__|__defineGetter__|__defineSetter__)\b/u.test(
       executable
     ) ||
+    /\b__proto__\b/u.test(executable) ||
     hasUnsafeDefaultViewAccess(executable)
   ) {
     return 'intrinsic-constructor-escape-blocked'
   }
   if (
-    /\b(?:Object\s*\.\s*(?:getPrototypeOf|setPrototypeOf|getOwnPropertyDescriptor)|Reflect\s*\.\s*(?:get|getPrototypeOf|setPrototypeOf|construct)|String\s*\.\s*(?:fromCharCode|fromCodePoint))\s*\(/u.test(
+    /\bReflect\b/u.test(executable) ||
+    /\b(?:__getProtoOf|__getOwnPropDesc)\b/u.test(executable) ||
+    /\bObject\s*(?:\.|\?\.)\s*(?:getPrototypeOf|setPrototypeOf|getOwnPropertyDescriptor|getOwnPropertyDescriptors)\b/u.test(
       executable
-    )
+    ) ||
+    /\bString\s*(?:\.|\?\.)\s*(?:fromCharCode|fromCodePoint|raw)\b/u.test(executable) ||
+    /\batob\s*\(/u.test(executable)
   ) {
     return 'reflective-escape-blocked'
   }
-  if (/\b(?:constructor|__proto__)\s*:/u.test(executable))
+  if (
+    /\b(?:constructor|__proto__)\s*:/u.test(executable) ||
+    /[{,]\s*(?:constructor|__proto__)\s*(?=[},=:])/u.test(executable)
+  ) {
     return 'intrinsic-member-definition-blocked'
+  }
   if (stringValues.some((value) => FORBIDDEN_MEMBER_NAMES.has(value))) {
+    return 'computed-intrinsic-member-blocked'
+  }
+  if (hasUnsafeComputedMemberAccess(inspectableCode, executable, templateIndices)) {
     return 'computed-intrinsic-member-blocked'
   }
   return null

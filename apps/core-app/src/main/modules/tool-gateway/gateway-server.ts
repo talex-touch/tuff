@@ -17,6 +17,10 @@ const gatewayLog = createLogger('agent-tools')
 
 /** Bodies larger than this are refused outright rather than buffered. */
 const MAX_BODY_BYTES = 256 * 1024
+/** Upper bound on distinct conversation approval buckets kept in memory (LRU evicted). */
+const DEFAULT_MAX_CONVERSATION_APPROVAL_BUCKETS = 256
+/** Upper bound on remembered approval keys stored within a single bucket. */
+const DEFAULT_MAX_APPROVALS_PER_BUCKET = 512
 
 export interface ConfirmationRequest {
   callId: string
@@ -72,6 +76,10 @@ export interface ToolGatewayOptions {
   onLog?: (message: string) => void
   /** Receives only the versioned, strict audit projection. Sink failures are ignored. */
   onAudit?: (event: AgentToolAuditEvent) => void
+  /** Optional bounded LRU capacity for per-conversation approval buckets (default 256). */
+  maxConversationApprovalBuckets?: number
+  /** Optional per-bucket remembered-approval cap (default 512). */
+  maxApprovalsPerBucket?: number
 }
 
 export interface ToolGatewayScopeRuntime {
@@ -82,7 +90,6 @@ export interface ToolGatewayScopeRuntime {
 interface ActiveGatewayScope {
   token: string
   origin: AgentToolOrigin
-  remembered: Set<string>
   active: Set<AbortController>
 }
 
@@ -93,6 +100,8 @@ export interface ToolGatewayHandle {
   scope: (origin: AgentToolOrigin) => ToolGatewayScopeRuntime
   /** Clears remembered approvals — call when a new conversation starts. */
   resetSessionApprovals: () => void
+  /** Evicts remembered approvals for a single conversation on teardown. */
+  evictConversationApprovals?: (conversationId: string) => void
   close: () => Promise<void>
 }
 
@@ -195,13 +204,66 @@ function waitForActiveCall<T>(
  */
 export async function startToolGateway(options: ToolGatewayOptions): Promise<ToolGatewayHandle> {
   const token = randomBytes(32).toString('hex')
+  const maxConversationBuckets =
+    typeof options.maxConversationApprovalBuckets === 'number' &&
+    Number.isInteger(options.maxConversationApprovalBuckets) &&
+    options.maxConversationApprovalBuckets > 0
+      ? options.maxConversationApprovalBuckets
+      : DEFAULT_MAX_CONVERSATION_APPROVAL_BUCKETS
+  const maxApprovalsPerBucket =
+    typeof options.maxApprovalsPerBucket === 'number' &&
+    Number.isInteger(options.maxApprovalsPerBucket) &&
+    options.maxApprovalsPerBucket > 0
+      ? options.maxApprovalsPerBucket
+      : DEFAULT_MAX_APPROVALS_PER_BUCKET
   /** Tools the user chose to stop being asked about, for this session only. */
   const remembered = new Set<string>()
   const conversationApprovals = new Map<string, Set<string>>()
+  const conversationActiveScopes = new Map<string, number>()
   const scopes = new Map<string, ActiveGatewayScope>()
   const activeCalls = new Set<AbortController>()
   let closing = false
   let closePromise: Promise<void> | null = null
+
+  const touchConversationBucket = (conversationId: string): Set<string> => {
+    const existing = conversationApprovals.get(conversationId)
+    if (existing) {
+      conversationApprovals.delete(conversationId)
+      conversationApprovals.set(conversationId, existing)
+      return existing
+    }
+    const created = new Set<string>()
+    conversationApprovals.set(conversationId, created)
+    while (conversationApprovals.size > maxConversationBuckets) {
+      let evicted = false
+      for (const candidateId of conversationApprovals.keys()) {
+        if (candidateId === conversationId) continue
+        if ((conversationActiveScopes.get(candidateId) ?? 0) === 0) {
+          conversationApprovals.delete(candidateId)
+          evicted = true
+          break
+        }
+      }
+      if (!evicted) {
+        const oldest = conversationApprovals.keys().next().value
+        if (oldest === undefined || oldest === conversationId) break
+        conversationApprovals.delete(oldest)
+      }
+    }
+    return created
+  }
+
+  const recordApproval = (bucket: Set<string>, key: string): void => {
+    if (bucket.has(key)) {
+      bucket.delete(key)
+    }
+    bucket.add(key)
+    while (bucket.size > maxApprovalsPerBucket) {
+      const oldest = bucket.values().next().value
+      if (oldest === undefined) break
+      bucket.delete(oldest)
+    }
+  }
 
   const server: Server = createServer((request, response) => {
     const clientAbortController = new AbortController()
@@ -241,7 +303,6 @@ export async function startToolGateway(options: ToolGatewayOptions): Promise<Too
         return
       }
       scope?.active.add(clientAbortController)
-      const callApprovals = scope?.remembered ?? remembered
 
       const startedAt = Date.now()
       let callId: string = randomUUID()
@@ -376,7 +437,13 @@ export async function startToolGateway(options: ToolGatewayOptions): Promise<Too
         return
       }
       auditCall()
-      if (callApprovals.has(plan.rememberKey)) {
+      const currentApprovals = scope
+        ? conversationApprovals.get(scope.origin.conversationId)
+        : remembered
+      if (currentApprovals?.has(plan.rememberKey)) {
+        if (scope) {
+          touchConversationBucket(scope.origin.conversationId)
+        }
         auditDecision('remembered')
       } else {
         let decision: ConfirmationDecision | typeof CALL_ABORTED
@@ -420,7 +487,12 @@ export async function startToolGateway(options: ToolGatewayOptions): Promise<Too
         }
         // Write/execute tools re-ask every time no matter what the user
         // ticked — a single yes must not become a standing grant.
-        if (decision.remember && isRememberable(plan.risk)) callApprovals.add(plan.rememberKey)
+        if (decision.remember && isRememberable(plan.risk)) {
+          const targetBucket = scope
+            ? touchConversationBucket(scope.origin.conversationId)
+            : remembered
+          recordApproval(targetBucket, plan.rememberKey)
+        }
       }
 
       if (clientAbortController.signal.aborted || closing) {
@@ -441,6 +513,9 @@ export async function startToolGateway(options: ToolGatewayOptions): Promise<Too
       scope?.active.delete(clientAbortController)
       request.removeListener('aborted', abortClientCall)
       response.removeListener('close', abortOnPrematureResponseClose)
+      if (closing && activeCalls.size === 0) {
+        server.closeIdleConnections?.()
+      }
     })
   })
 
@@ -461,12 +536,14 @@ export async function startToolGateway(options: ToolGatewayOptions): Promise<Too
     scope: (origin) => {
       if (closing) throw new Error('TOOL_GATEWAY_CLOSED')
       const scopedToken = randomBytes(32).toString('hex')
-      const approvals = conversationApprovals.get(origin.conversationId) ?? new Set<string>()
-      conversationApprovals.set(origin.conversationId, approvals)
+      const conversationId = origin.conversationId
+      conversationActiveScopes.set(
+        conversationId,
+        (conversationActiveScopes.get(conversationId) ?? 0) + 1
+      )
       const record = {
         token: scopedToken,
         origin: { ...origin },
-        remembered: approvals,
         active: new Set<AbortController>()
       }
       scopes.set(scopedToken, record)
@@ -475,12 +552,25 @@ export async function startToolGateway(options: ToolGatewayOptions): Promise<Too
         release: () => {
           if (!scopes.delete(scopedToken)) return
           for (const controller of record.active) controller.abort()
+          const remaining = (conversationActiveScopes.get(conversationId) ?? 1) - 1
+          if (remaining <= 0) {
+            conversationActiveScopes.delete(conversationId)
+            const bucket = conversationApprovals.get(conversationId)
+            if (bucket && bucket.size === 0) {
+              conversationApprovals.delete(conversationId)
+            }
+          } else {
+            conversationActiveScopes.set(conversationId, remaining)
+          }
         }
       }
     },
     resetSessionApprovals: () => {
       remembered.clear()
-      for (const approvals of conversationApprovals.values()) approvals.clear()
+      conversationApprovals.clear()
+    },
+    evictConversationApprovals: (conversationId: string) => {
+      conversationApprovals.delete(conversationId)
     },
     close: () => {
       if (closePromise) return closePromise
@@ -488,12 +578,26 @@ export async function startToolGateway(options: ToolGatewayOptions): Promise<Too
       closing = true
       scopes.clear()
       conversationApprovals.clear()
+      conversationActiveScopes.clear()
       let resolveClose!: () => void
+      let forceCloseTimer: ReturnType<typeof setTimeout> | undefined
       closePromise = new Promise<void>((resolve) => {
-        resolveClose = resolve
+        resolveClose = () => {
+          if (forceCloseTimer) clearTimeout(forceCloseTimer)
+          resolve()
+        }
       })
       for (const controller of activeCalls) controller.abort()
       server.close(resolveClose)
+      server.closeIdleConnections?.()
+      if (activeCalls.size === 0) {
+        server.closeAllConnections?.()
+      } else {
+        forceCloseTimer = setTimeout(() => {
+          server.closeAllConnections?.()
+        }, 250)
+        forceCloseTimer.unref?.()
+      }
       return closePromise
     }
   }

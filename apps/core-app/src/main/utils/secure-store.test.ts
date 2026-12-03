@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  stat,
+  symlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -387,4 +396,62 @@ describe('secure-store local encrypted backend', () => {
       secureStore.getSecureStoreValue(rootPath, 'auth.token', 'auth-token')
     ).resolves.toBeNull()
   })
+
+  it('builds owner-only Windows icacls arguments and returns null for empty or unsafe owners', async () => {
+    const secureStore = await import('./secure-store')
+    expect(
+      secureStore.buildWindowsOwnerOnlyAclArgs(
+        'C:\\Users\\Alice\\tuff\\local-secret.v1.key',
+        'Alice'
+      )
+    ).toEqual([
+      'C:\\Users\\Alice\\tuff\\local-secret.v1.key',
+      '/inheritance:r',
+      '/grant:r',
+      'Alice:(R,W)'
+    ])
+    expect(
+      secureStore.buildWindowsOwnerOnlyAclArgs('C:\\Users\\Alice\\tuff\\local-secret.v1.key', '   ')
+    ).toBeNull()
+    expect(
+      secureStore.buildWindowsOwnerOnlyAclArgs(
+        'C:\\Users\\Alice\\tuff\\local-secret.v1.key',
+        'Alice&calc'
+      )
+    ).toBeNull()
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects a symlinked local-secret key file and repairs loose POSIX permissions to 0600',
+    async () => {
+      const rootPath = await mkdtemp(path.join(tmpdir(), 'tuff-secure-store-'))
+      const secureStore = await import('./secure-store')
+
+      await expect(
+        secureStore.setSecureStoreValue(rootPath, 'auth.token', 'secret-val', 'auth-token')
+      ).resolves.toBe(true)
+
+      const keyPath = path.join(rootPath, 'config', secureStore.LOCAL_SECRET_FILE)
+      await chmod(keyPath, 0o644)
+      expect((await stat(keyPath)).mode & 0o777).toBe(0o644)
+
+      await expect(
+        secureStore.getSecureStoreValueStrict(rootPath, 'auth.token', 'auth-token')
+      ).resolves.toBe('secret-val')
+      expect((await stat(keyPath)).mode & 0o777).toBe(0o600)
+
+      // A symlinked root key file must be rejected as unavailable.
+      const symlinkRoot = await mkdtemp(path.join(tmpdir(), 'tuff-secure-store-link-'))
+      await mkdir(path.join(symlinkRoot, 'config'), { recursive: true })
+      const decoyKey = path.join(symlinkRoot, 'decoy.key')
+      await writeFile(decoyKey, await readFile(keyPath, 'utf-8'), { mode: 0o600 })
+      await symlink(decoyKey, path.join(symlinkRoot, 'config', secureStore.LOCAL_SECRET_FILE))
+
+      await expect(secureStore.getSecureStoreHealth(symlinkRoot)).resolves.toMatchObject({
+        backend: 'unavailable',
+        available: false,
+        degraded: true
+      })
+    }
+  )
 })

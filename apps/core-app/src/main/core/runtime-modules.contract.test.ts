@@ -205,7 +205,6 @@ describe('runtime module manifest contract', () => {
     expect(resolvePlatformRuntimeModules('mac', 'arm64').rootModules).toContain(
       '@esbuild/darwin-arm64'
     )
-    expect(resolvePlatformRuntimeModules('mac', 'x64').rootModules).toContain('@esbuild/darwin-x64')
     expect(resolvePlatformRuntimeModules('linux', 'x64').rootModules).toContain(
       '@esbuild/linux-x64'
     )

@@ -17,7 +17,7 @@ import type { ClientRequest } from 'node:http'
 import type { ConfirmationDecision, ConfirmationRequest, ToolGatewayHandle } from './gateway-server'
 import type { ToolDefinition } from './tool-registry'
 import { Buffer } from 'node:buffer'
-import { request as httpRequest } from 'node:http'
+import { Agent as HttpAgent, request as httpRequest } from 'node:http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { startToolGateway } from './gateway-server'
 
@@ -243,5 +243,86 @@ describe('tool gateway per-turn bearer scopes', () => {
     handle.resetSessionApprovals()
     await readResponse(handle.url, scope.token, { tool: 'echo', args: { value: '3' } })
     expect(confirm).toHaveBeenCalledTimes(4)
+  })
+
+  it('bounds conversationApprovals with LRU eviction and supports explicit eviction', async () => {
+    const confirm = vi.fn(async (_request: ConfirmationRequest, _signal: AbortSignal) => ({
+      approved: true,
+      remember: true
+    }))
+    handle = await startToolGateway({
+      tools: new Map([['echo', echoTool()]]),
+      confirm,
+      maxConversationApprovalBuckets: 2
+    })
+
+    const a = handle.scope({ conversationId: 'conv-lru-a' })
+    const b = handle.scope({ conversationId: 'conv-lru-b' })
+    const c = handle.scope({ conversationId: 'conv-lru-c' })
+
+    await readResponse(handle.url, a.token, { tool: 'echo', args: { value: '1' } })
+    await readResponse(handle.url, b.token, { tool: 'echo', args: { value: '2' } })
+    // Touch conv-a so conv-b becomes least-recently used.
+    await readResponse(handle.url, a.token, { tool: 'echo', args: { value: '3' } })
+    expect(confirm).toHaveBeenCalledTimes(2)
+
+    // Adding conv-c evicts conv-b (capacity = 2).
+    await readResponse(handle.url, c.token, { tool: 'echo', args: { value: '4' } })
+    expect(confirm).toHaveBeenCalledTimes(3)
+
+    // conv-a is still cached; conv-b was evicted and must re-confirm.
+    await readResponse(handle.url, a.token, { tool: 'echo', args: { value: '5' } })
+    expect(confirm).toHaveBeenCalledTimes(3)
+    await readResponse(handle.url, b.token, { tool: 'echo', args: { value: '6' } })
+    expect(confirm).toHaveBeenCalledTimes(4)
+
+    // Explicit eviction clears conv-b immediately.
+    handle.evictConversationApprovals?.('conv-lru-b')
+    await readResponse(handle.url, b.token, { tool: 'echo', args: { value: '7' } })
+    expect(confirm).toHaveBeenCalledTimes(5)
+  })
+
+  it('closes promptly even when an idle HTTP keep-alive socket is open', async () => {
+    const agent = new HttpAgent({ keepAlive: true, keepAliveMsecs: 30_000 })
+    try {
+      handle = await startToolGateway({
+        tools: new Map([['echo', echoTool()]]),
+        confirm: async () => ({ approved: true, remember: false })
+      })
+
+      const target = new URL(handle.url)
+      const payload = JSON.stringify({ tool: 'echo', args: { value: 'keep-alive' } })
+      const responseStatus = await new Promise<number>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            path: target.pathname,
+            method: 'POST',
+            agent,
+            headers: {
+              authorization: `Bearer ${handle!.token}`,
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(payload),
+              connection: 'keep-alive'
+            }
+          },
+          (res) => {
+            res.resume()
+            res.on('end', () => resolve(res.statusCode ?? 0))
+          }
+        )
+        req.on('error', reject)
+        req.end(payload)
+      })
+      expect(responseStatus).toBe(200)
+
+      const startedAt = Date.now()
+      await handle.close()
+      handle = null
+      expect(Date.now() - startedAt).toBeLessThan(1_000)
+    } finally {
+      agent.destroy()
+    }
   })
 })

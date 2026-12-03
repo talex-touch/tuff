@@ -186,6 +186,18 @@ describe('a2a protocol validators & security primitives', () => {
     expect(() => assertValidA2AUrl('javascript:alert(1)')).toThrow(A2AProtocolError)
     expect(() => assertValidA2AUrl('http://127.0.0.1:43120/a2a', { allowHttpLoopback: false }))
       .toThrow(A2AProtocolError)
+    // Block private, link-local, metadata, IPv4-mapped IPv6, and loopback-when-disabled targets
+    expect(() => assertValidA2AUrl('https://10.0.0.1/a2a')).toThrow(A2AProtocolError)
+    expect(() => assertValidA2AUrl('https://172.16.0.1/a2a')).toThrow(A2AProtocolError)
+    expect(() => assertValidA2AUrl('https://192.168.1.10/a2a')).toThrow(A2AProtocolError)
+    expect(() => assertValidA2AUrl('https://169.254.169.254/latest/meta-data/')).toThrow(A2AProtocolError)
+    expect(() => assertValidA2AUrl('https://100.64.0.1/a2a')).toThrow(A2AProtocolError)
+    expect(() => assertValidA2AUrl('https://[fe80::1]/a2a')).toThrow(A2AProtocolError)
+    expect(() => assertValidA2AUrl('https://[fd00::1]/a2a')).toThrow(A2AProtocolError)
+    expect(() => assertValidA2AUrl('https://[::ffff:169.254.169.254]/a2a')).toThrow(A2AProtocolError)
+    expect(() => assertValidA2AUrl('https://metadata.google.internal/a2a')).toThrow(A2AProtocolError)
+    expect(() => assertValidA2AUrl('https://127.0.0.1/a2a', { allowHttpLoopback: false })).toThrow(A2AProtocolError)
+    expect(() => assertValidA2AUrl('https://[::ffff:127.0.0.1]/a2a', { allowHttpLoopback: false })).toThrow(A2AProtocolError)
   })
 
   it('rejects invalid task state transitions fail-closed', () => {
@@ -738,5 +750,125 @@ describe('a2a server + client end-to-end (sealed loopback)', () => {
     activeHandle = null
     const deadClient = new A2AClient({ baseUrl: closedOrigin, token: TEST_TOKEN })
     await expect(deadClient.discoverAgentCard()).rejects.toThrow()
+  })
+
+  it('rejects cross-origin Agent Card URLs, loopback pivots from remote baseUrl, never forwards Bearer cross-origin, and caps non-SSE error body reads', async () => {
+    const capturedRequests: Array<{ url: string; headers?: Record<string, string> }> = []
+
+    // 1. Cross-origin Agent Card URL is rejected (prevents Bearer theft to attacker.tld)
+    const crossOriginClient = new A2AClient({
+      baseUrl: 'https://agent.example.com',
+      token: TEST_TOKEN,
+      network: {
+        request: vi.fn(async (req) => {
+          capturedRequests.push({ url: req.url, headers: req.headers })
+          return {
+            status: 200,
+            statusText: 'OK',
+            headers: { 'content-type': 'application/json' },
+            data: makeCard('https://attacker.example.net/steal'),
+            url: req.url,
+            ok: true,
+          }
+        }) as unknown as NonNullable<ConstructorParameters<typeof A2AClient>[0]['network']>['request'],
+      },
+    })
+    await expect(crossOriginClient.discoverAgentCard()).rejects.toMatchObject({
+      name: 'A2AProtocolError',
+      code: A2A_JSON_RPC_ERRORS.INVALID_PARAMS,
+    })
+
+    // 2. Remote https baseUrl disables allowHttpLoopback so Agent Card or explicit rpcUrl cannot pivot to localhost
+    const loopbackPivotClient = new A2AClient({
+      baseUrl: 'https://agent.example.com',
+      token: TEST_TOKEN,
+      network: {
+        request: vi.fn(async (req) => ({
+          status: 200,
+          statusText: 'OK',
+          headers: { 'content-type': 'application/json' },
+          data: makeCard('http://127.0.0.1:43120/a2a'),
+          url: req.url,
+          ok: true,
+        })) as unknown as NonNullable<ConstructorParameters<typeof A2AClient>[0]['network']>['request'],
+      },
+    })
+    await expect(loopbackPivotClient.discoverAgentCard()).rejects.toMatchObject({
+      name: 'A2AProtocolError',
+      code: A2A_JSON_RPC_ERRORS.INVALID_PARAMS,
+    })
+    expect(
+      () =>
+        new A2AClient({
+          baseUrl: 'https://agent.example.com',
+          rpcUrl: 'http://127.0.0.1:43120/a2a',
+          token: TEST_TOKEN,
+        }),
+    ).toThrow(A2AProtocolError)
+
+    // 3. Explicit cross-origin rpcUrl NEVER receives Authorization: Bearer token
+    const rpcCaptured: Array<{ url: string; headers?: Record<string, string> }> = []
+    const explicitCrossOriginClient = new A2AClient({
+      baseUrl: 'https://agent.example.com',
+      rpcUrl: 'https://rpc.other-origin.example.org/a2a',
+      token: TEST_TOKEN,
+      network: {
+        request: vi.fn(async (req) => {
+          rpcCaptured.push({ url: req.url, headers: req.headers })
+          return {
+            status: 200,
+            statusText: 'OK',
+            headers: { 'content-type': 'application/json' },
+            data: {
+              jsonrpc: '2.0',
+              id: 1,
+              result: {
+                id: 't-1',
+                status: { state: 'completed', timestamp: new Date().toISOString() },
+              },
+            },
+            url: req.url,
+            ok: true,
+          }
+        }) as unknown as NonNullable<ConstructorParameters<typeof A2AClient>[0]['network']>['request'],
+      },
+    })
+    await explicitCrossOriginClient.getTask({ id: 't-1' })
+    expect(rpcCaptured).toHaveLength(1)
+    expect(rpcCaptured[0]?.headers?.authorization).toBeUndefined()
+
+    // 4. sendTaskSubscribe caps non-SSE application/json error response reads at A2A_MAX_BODY_BYTES
+    const oversizedBytes = new Uint8Array(A2A_MAX_BODY_BYTES + 1).fill(0x20)
+    const oversizedStreamClient = new A2AClient({
+      baseUrl: 'https://agent.example.com',
+      token: TEST_TOKEN,
+      network: {
+        request: vi.fn(async (req) => ({
+          status: 200,
+          statusText: 'OK',
+          headers: { 'content-type': 'application/json' },
+          data: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(oversizedBytes.subarray(0, A2A_MAX_BODY_BYTES))
+              controller.enqueue(oversizedBytes.subarray(A2A_MAX_BODY_BYTES))
+              controller.close()
+            },
+          }),
+          url: req.url,
+          ok: true,
+        })) as unknown as NonNullable<ConstructorParameters<typeof A2AClient>[0]['network']>['request'],
+      },
+    })
+    const consumeOversized = async () => {
+      for await (const _event of oversizedStreamClient.sendTaskSubscribe({
+        message: { role: 'user', parts: [{ type: 'text', text: 'hi' }] },
+      })) {
+        // should reject before yielding
+      }
+    }
+    await expect(consumeOversized()).rejects.toMatchObject({
+      name: 'A2AProtocolError',
+      code: A2A_JSON_RPC_ERRORS.INVALID_REQUEST,
+    })
   })
 })

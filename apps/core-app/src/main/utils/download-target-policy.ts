@@ -5,6 +5,7 @@ import path from 'node:path'
 import { isSafePathSegment } from '@talex-touch/utils/common/utils/safe-path'
 import { app } from 'electron'
 import { resolveRuntimeRootPath } from './app-root-path'
+import { isDangerousOpenFilePath } from './dangerous-open-extensions'
 
 export type DownloadTargetRejection =
   | 'unsafe-filename'
@@ -22,74 +23,6 @@ export interface DownloadRootsAppLike extends AppPathLike {
 }
 
 const SAFE_DOWNLOAD_TASK_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
-
-const DANGEROUS_DOWNLOAD_OPEN_EXTENSIONS: ReadonlySet<string> = new Set([
-  '.action',
-  '.app',
-  '.appex',
-  '.appimage',
-  '.applescript',
-  '.bash',
-  '.bat',
-  '.bin',
-  '.bundle',
-  '.cmd',
-  '.com',
-  '.command',
-  '.component',
-  '.cpl',
-  '.csh',
-  '.deb',
-  '.desktop',
-  '.dext',
-  '.dmg',
-  '.exe',
-  '.framework',
-  '.hta',
-  '.inetloc',
-  '.inf',
-  '.jar',
-  '.js',
-  '.jse',
-  '.kext',
-  '.ksh',
-  '.lnk',
-  '.mpkg',
-  '.msi',
-  '.msp',
-  '.msu',
-  '.osascript',
-  '.php',
-  '.pif',
-  '.pkg',
-  '.pl',
-  '.plugin',
-  '.prefpane',
-  '.ps1',
-  '.psd1',
-  '.psm1',
-  '.py',
-  '.rb',
-  '.reg',
-  '.rpm',
-  '.run',
-  '.saver',
-  '.scpt',
-  '.scptd',
-  '.scr',
-  '.sh',
-  '.systemextension',
-  '.terminal',
-  '.vbe',
-  '.vbs',
-  '.wdgt',
-  '.webloc',
-  '.workflow',
-  '.wsf',
-  '.wsh',
-  '.xpc',
-  '.zsh'
-])
 
 function safeAppPath(
   appLike: Pick<DownloadRootsAppLike, 'getPath'>,
@@ -247,8 +180,7 @@ export function isAllowedDownloadTempDir(
  * `shell.openPath`.
  */
 export function isDangerousDownloadOpenFile(filePath: string): boolean {
-  const ext = path.extname(filePath).toLowerCase()
-  return Boolean(ext) && DANGEROUS_DOWNLOAD_OPEN_EXTENSIONS.has(ext)
+  return isDangerousOpenFilePath(filePath)
 }
 
 /**

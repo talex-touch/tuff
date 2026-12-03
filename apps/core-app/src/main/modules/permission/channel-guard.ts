@@ -71,7 +71,7 @@ export function withPermission<TReq = unknown, TRes = unknown>(
   const {
     permissionId,
     errorMessage,
-    failClosedForPlugin = false,
+    failClosedForPlugin = true,
     requireVerifiedPlugin = false,
     unavailableCode = 'PERMISSION_UNAVAILABLE',
     deniedCode,

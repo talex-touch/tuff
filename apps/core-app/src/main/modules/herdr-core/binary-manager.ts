@@ -18,7 +18,7 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/i
 const SEMVER_TOKEN_RE = /(?:^|\s)v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?:\s|$)/
 
 const SUPPORTED_HERDR_PLATFORMS: Readonly<Record<string, readonly string[]>> = {
-  darwin: ['arm64', 'x64'],
+  darwin: ['arm64'],
   linux: ['x64', 'arm64'],
   win32: ['x64', 'arm64']
 }
