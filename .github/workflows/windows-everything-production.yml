@@ -95,10 +95,10 @@ jobs:
           src/renderer/src/views/base/settings/setting-everything-state.test.ts
 
       # This workflow packages a Windows app with CI=true, and build-target.js treats its required
-      # addon list as fatal there — audio is on that list now, and `pnpm install` never builds it
-      # (binding.gyp declares only ocr and everything; audio and screenshot are Cargo artifacts).
-      # Without this step the snapshot below fails; with it, the same two addons the release
-      # pipeline builds are the ones under test.
+      # addon list as fatal there — audio, screenshot, and file-index are on that list now, and
+      # `pnpm install` never builds them (binding.gyp declares only ocr and everything; audio,
+      # screenshot, and file-index are Cargo artifacts). Without this step the snapshot below fails;
+      # with it, the same addons the release pipeline builds are the ones under test.
       # Pinned to match native-protocol.yml and build-and-release.yml (#1794).
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -115,7 +115,9 @@ jobs:
           pnpm -C packages/tuff-native run build:audio &&
           pnpm -C packages/tuff-native run verify:audio-production &&
           pnpm -C packages/tuff-native run build:screenshot &&
-          pnpm -C packages/tuff-native run verify:screenshot-production
+          pnpm -C packages/tuff-native run verify:screenshot-production &&
+          pnpm -C packages/tuff-native run build:file-index &&
+          pnpm -C packages/tuff-native run test:file-index
 
       - name: Build Chrome Native Messaging host
         run: node packages/tuff-native/scripts/build-browser-bridge.js

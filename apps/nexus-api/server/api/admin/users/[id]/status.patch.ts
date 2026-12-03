@@ -1,4 +1,5 @@
 import { createError, defineEventHandler, readBody } from 'h3'
+import { logAdminAudit } from '../../../../utils/adminAuditStore'
 import { requireAdmin } from '../../../../utils/auth'
 import { getUserById, setUserStatus } from '../../../../utils/authStore'
 
@@ -31,6 +32,18 @@ export default defineEventHandler(async (event) => {
   const updated = await setUserStatus(event, id, status)
   if (!updated)
     throw createError({ statusCode: 404, statusMessage: 'User not found.' })
+
+  await logAdminAudit(event, {
+    adminUserId: adminId,
+    action: 'user.status.update',
+    targetType: 'user',
+    targetId: updated.id,
+    targetLabel: updated.email,
+    metadata: {
+      before: { status: existing.status },
+      after: { status: updated.status },
+    },
+  })
 
   return {
     user: {

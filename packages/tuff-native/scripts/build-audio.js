@@ -11,6 +11,10 @@ const crateDir = path.join(rootDir, 'native-audio')
 const releaseDir = path.join(workspaceDir, 'target', 'release')
 const packagedOutDir = path.join(rootDir, 'build', 'Release')
 
+if (process.platform === 'darwin' && process.arch !== 'arm64') {
+  throw new Error(`Unsupported macOS host architecture "${process.arch}": native audio addon supports Apple Silicon (arm64) only`)
+}
+
 const platformLibraryName
   = process.platform === 'win32'
     ? 'tuff_native_audio.dll'
@@ -37,6 +41,7 @@ try {
   const stagedNodePath = path.join(stagingDir, 'tuff_native_audio.node')
   fs.copyFileSync(path.join(releaseDir, platformLibraryName), stagedNodePath)
   if (process.platform === 'darwin') {
+    execFileSync('lipo', [stagedNodePath, '-verify_arch', 'arm64'], { stdio: 'pipe' })
     execFileSync('codesign', ['--force', '--sign', '-', stagedNodePath], { stdio: 'inherit' })
   }
   // Never truncate an addon still mapped by a running development process.

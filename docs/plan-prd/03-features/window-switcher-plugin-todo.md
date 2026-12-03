@@ -1,19 +1,21 @@
 # 窗口切换插件开发 TODO
 
-> 状态：规划；未开始实现。
+> **状态（2026-12-03 同步）：Windows / macOS 已在官方插件 `plugins/touch-window-manager`（v1.0.0，`sdkapi 261130`，`window.manage`）落地；Linux Wayland / X11 支持与 macOS AX 窗口级深化仍开放。**
+>
+> - **已落地部分**：`plugins/touch-window-manager` 已接入受控 `system.window-manager` capability 与短时单次 token，在 Windows / macOS（`platform: { win32: true, darwin: true, linux: false }`）上支持窗口激活、贴左/贴右（snap）、切换置顶（topmost）、关闭/隐藏/退出与启动。
+> - **仍开放部分**：Linux X11/EWMH 与 Wayland compositor 适配（KDE KWin / Sway / Hyprland 等）、macOS Accessibility 细粒度单窗口枚举与聚焦（超越按应用进程激活），以及跨平台真实桌面会话冒烟。
 >
 > 目标：在 CoreBox 中按窗口标题或应用名召回**已打开的窗口**，用户选择结果后切换到该窗口。标题只是召回字段；交付承诺是准确切换，不是启动应用、打开文件或恢复历史会话。
 >
-> 优先级：在现有 Search / Cross-Platform remediation 之后排期。Linux 的会话模型是本功能的架构约束，不是收尾兼容项。
+> 优先级：Linux / macOS AX 深化在现有 Search / Cross-Platform remediation 之后排期。Linux 的会话模型是本功能的架构约束，不是收尾兼容项。
 
 ## 已有基础与缺口
 
-- 宿主已有受控 capability：`system.window-manager`，仅授权给 `touch-window-manager`，并且要求 `system.shell`。
+- 宿主已有受控 capability：`system.window-manager`，授权给官方插件 `plugins/touch-window-manager`（v1.0.0，`sdkapi 261130`），要求 `system.shell`、`search.root-results` 与 `window.manage`。
 - capability 返回受限 DTO 与短时、单次有效 token；插件不接触 PID、原生窗口 ID、应用路径或 shell。
-- Windows 已能按原生窗口枚举与动作。
-- macOS 当前一应用只投影第一个非空标题，且 `activate` 以应用进程为单位，不能保证切到同一应用内匹配标题的准确窗口。
-- Linux 当前被 capability 标记为 unsupported；不能把它与 Windows/macOS 共用同一“shell 后备”实现。
-- 仓库注册了 `touch-window-manager` 的特权 capability，但没有对应 bundled plugin 目录；开发应以新的官方插件与宿主窗口级契约为完整交付单位。
+- Windows 已能按原生窗口枚举与动作，并已接入 `plugins/touch-window-manager`。
+- macOS 已接入 `plugins/touch-window-manager`，但当前按进程/首标题投影与 `activate` 仍以应用进程为主，尚需 AX 窗口级实现以保证同应用多窗口精准切换。
+- Linux 当前在 `manifest.json`（`linux: false`）与宿主 capability 侧均标记为 unsupported；不能把它与 Windows/macOS 共用同一“shell 后备”实现。
 
 ## 不变边界
 

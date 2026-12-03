@@ -1,7 +1,41 @@
 # 变更日志
 
-> 更新时间：2026-11-27
+> 更新时间：2026-12-03
 > 定位：只保留当前阶段的高信号变更索引。早期流水记录已从文档树移除，可从 Git 历史追溯。
+
+## 2026-11-28 ~ 2026-12-03
+
+### security/platform: Wave 0/1 安全与依赖加固、Electron `^43.8.13` 零豁免升级与 macOS Apple Silicon (`arm64`) 唯一策略（2026-12-03）
+
+- **macOS 平台策略收口（2026-12-03）**：确立不再支持 macOS Intel（`darwin/x64`）策略，macOS 仅保留 Apple Silicon（`darwin/arm64`）构建、签名、公证、原生 addon 与 OTA 验收，已完成 `darwin/x64` 构建矩阵/脚本清理，活审计 R2 已按 Won't Fix / Retired 结案（Windows 与 Linux 支持保持不变）。
+- **Electron `^43.8.13` 零豁免升级**：已将 Electron 从 `^41.10.6` 直接升级至 `^43.8.13`（修复 `GHSA-jr5w-w6x2-84p9` `#328` 且保持同步 clipboard 兼容），彻底清空 `.github/prod-audit-allowlist.json` 最后 1 条豁免，`check-prod-audit.mjs` 已以零 Critical/High 豁免通过。
+- **全仓安全与打包收敛**：已补齐 `tuff_native_file_index.node` 发布构建与打包保留链路，完成 CoreApp（插件 VM 沙箱/Widget allowlist/A2AClient/Tool Gateway/`tfile://`/权限 fail-closed/语音安装器）、Nexus-API 割接安全/计费/防误触发 CI 门禁与 CLI/TuffEx/SSR Markdown/CI 盲区修复，并同步对齐全仓路线图、审计、TODO 文档与根目录过期文档清理。
+
+### core-app/plugins/cli: CoreBox 声明式中间层 UI、偏好设置与 11 插件升级（2026-12-02，`76a5ea328`..`4a172f20f`，PR `#2411`）
+
+- 落地 `TuffView` IR、声明式偏好设置 `PluginPreferencesService`、CoreBox Detail/Grid/Form/Ticker/EmptyState 与 MenuBar IPC，并修复 IPC clone 错误、动态 `tfile://` 根目录、查询泄漏与 Surface Escape/焦点问题（`76a5ea328`、`fb2cf0516`、`972e78b50`、`a7b09b332`）。
+- 重构 `tuff create` 三层脚手架与 manifest `preferences`/`helpFile` 校验（`a71b1ddb1`），升级 11 个官方插件接入声明式 UI/偏好设置与存储拒绝韧性（`31190855b`、`372edf9dd`），并关闭残留声明式中间层 UI 与插件审计问题（PR `#2411` `4a172f20f`）。
+- 合入 5 笔依赖与 CI 更新：`actions/download-artifact` 8（`#2396`）、`jdx/mise-action` 5.4.0（`#2395`）、`actions/cache` 6（`#2397`）、`nitropack` 2.14.0（`#2394`）与 `napi-build`（`#2398`）。
+
+### tuffex/tuffex-docs/uikit: TuffEx `0.9.7`–`0.9.15`（207/207 跨框架齐平）、独立 SSG 文档站与 OIDC 受信发包（2026-11-27 ~ 12-02）
+
+- **独立文档站与 TDS 门禁**：将 TuffEx 文档从 `apps/nexus` 拆分为独立 Nuxt SSG 站点 `apps/tuffex-docs`（`/tuffex/*`，PR `#2345` `473468a87`、`#2351`），并合入 TDS CI 令牌门禁、共享主题 SDK 与 Nexus TDS 文档（PR `#2324` `ba3650da1`）。
+- **TuffEx `0.9.7`–`0.9.15` 与多框架 `0.3.2`**：交付 99/99 Basics Suite 与 Pro Suite 的 React / Web Components 跨框架实现并最终达成 **207/207 模块齐平**，新增 `TxDeviceMockup`、`TxDistortionWave`、`TxVoiceRing`、`TxPixelField`、`TxMotionButton`、`TxMetricCard`、`TxNeonText`（`0.9.10`）、`TxDataMosaic`（`0.9.11`）、`SurfaceIcon`/`SurfaceMenu` 与 `DemoStage`（PR `#2346`–`#2348`、`#2350`、`#2352`–`#2353`、`#2363`–`#2365`、`#2383`–`#2384`、`#2387`、`#2404`、`#2407`、`#2410`、`#2412` `1b3289326`）。
+- **发包与 UIKit**：TuffEx 家族（`tuffex` / `tuffex-core` / `tuffex-react` / `tuffex-wc`）全面切至纯 OIDC 受信发布并放宽 npm 生效等待窗（PR `#2378`、`#2379`、`#2388` `dce5d6c73`、`#2401`）；同步 `core-app` 与 `intelligence-uikit` 高 ROI 预览/审查/UX 工作流（PR `#2400` `2ed3ba3f2`）。
+
+### release/wave2: 发布 `v2.4.15-beta.16` 与 Wave 2 全量收敛（2026-11-29 ~ 12-01，tag `6845e0d88`，PR `#2377` / `#2389` / `#2390`）
+
+- **Wave 2 核心能力落地（PR `#2377` `692c38a7b` + PR `#2389` `aefeeb583`）**：
+  - **Secret Vault Broker Phase 1**：落地 `0059_secret_vault`、加密存储、本地回环桥接、隔离审批窗、无明文执行器、`.env` 写入器、输出脱敏、`SettingSecretVault.vue` 与零明文 `tuff vault` CLI。
+  - **A2A Host & 外部 CLI 收敛**：将 `a2a-host` 接入 CoreApp 启动序列、渲染端类型化 SDK 与 `SettingA2aHost.vue` 并补齐回环联调测试，同时推进 `LocalKnowledgeEngine` 本地嵌入混合检索。
+  - **5 款启动器导入 & Memory P2**：落地 Alfred / Raycast / uTools / Rubick / HapiGo 本地发现与导入（`launcher-import`、`SettingLauncherImport.vue`）及 `0058_intelligence_memory_scope_ref` 工作区/项目级记忆作用域隔离。
+  - **R9 `AppProvider` 持久化收敛 & Nexus i18n**：新增 `AppIndexPersistenceService` 收敛 `AppProvider` 主库写入并消除 `db/utils.ts` 回滚无策略写（`app-provider.ts` 棘轮收紧至 `3,570` 行，密封真实 libSQL 6/6 通过）；清除 Nexus 中文 `t()` 内联回退并接入守卫。
+- **CoreApp 架构、启动恢复与生态（PR `#2349`、`#2366`–`#2374`、`#2386`）**：主进程完成严格下三角 8x8 公理化矩阵解耦（`#2349` `6a0394750`）；新增有界 Working 轨迹面板（`#2374`）；修复 Agent SQLite 忙锁启动恢复与监听风暴（`#2386`）及 `beforeunload` 存储风暴（`#2368`）；落地 Space 隔离浏览器标签（`#2366`/`#2367`）、CoreBox M3 底部栏（`#2372`）与新版插件商店/SDK `261130` 解包/默认 GitHub & NPM 源（`#2370`/`#2373`）。
+
+### security/nexus-razor: 全仓 7-PR 安全加固波与 Nexus Razor Worker 拆包（2026-11-28 ~ 11-29，PR `#2355`–`#2362`、`#2369`、`#2371`、`#2385`）
+
+- **7-PR 安全加固波（`#2355`–`#2361`）与 `cross-spawn@7.1.0`（`#2385`）**：覆盖插件边界、IPC、SSRF、SQLite/WAL、原生能力、语音/剪贴板、Widget 沙箱/CSP/SVG 清洗、发布脚本/CI 与 Nexus 认证/设备绑定/计费/管理控制，并修复 `GHSA-ghv9-86vm-4v8m`。
+- **Nexus Razor 拆包（PR `#2362` `632be3500`、`#2369` `22331ec8f`、`#2371` `107b49946`）**：将 Nexus 解耦为 `apps/nexus-api`（Nitro/H3 API）、`apps/tuff-web`（Nuxt 4 Pure SSG）与 `apps/nexus-console`（Vite+Vue3 SPA）三个独立 Worker；AI 供应商配置切为抽屉并支持协议自适应探测；修复带查询参数控制台路由 404 语言重定向循环。（注：`apps/nexus` 仍为当前生产全量回滚网，`apps/nexus-api` 尚缺 188 条生产路由与割接门禁，待补齐后再切换生产流量。）
 
 ## 2026-11-27
 

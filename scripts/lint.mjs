@@ -26,6 +26,10 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const WORKSPACE_FILTERS = [
   './apps/core-app',
   './apps/nexus',
+  './apps/nexus-api',
+  './apps/nexus-console',
+  './apps/tuff-web',
+  './apps/tuffex-docs',
   './apps/tuff-analyse',
   './packages/*',
   './plugins/*',

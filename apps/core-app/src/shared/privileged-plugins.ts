@@ -135,6 +135,28 @@ export const TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES: readonly string[] = Object.
   ])
 ])
 
+const TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES_LOWER: ReadonlySet<string> = new Set(
+  TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES.map((name) => name.toLowerCase())
+)
+
+export const TRUSTED_WIDGET_PROVENANCE_SOURCES = Object.freeze([
+  'nexus-attested',
+  'bundled-seed',
+  'dev-local'
+] as const)
+
+export type TrustedWidgetProvenanceSource = (typeof TRUSTED_WIDGET_PROVENANCE_SOURCES)[number]
+
+export interface TrustedWidgetProvenance {
+  readonly verified: boolean
+  readonly source?: TrustedWidgetProvenanceSource
+  readonly pluginName: string
+}
+
+const TRUSTED_WIDGET_PROVENANCE_SOURCE_SET: ReadonlySet<string> = new Set(
+  TRUSTED_WIDGET_PROVENANCE_SOURCES
+)
+
 /**
  * Plugins reserved for a bundled client runtime.
  * Empty under the SDK 261130 unbundled architecture: all plugins are installed and updated
@@ -202,6 +224,40 @@ export function isReservedPrivilegedPluginName(pluginName: string | undefined): 
   }
   const normalized = normalizePluginNameForCollision(pluginName)
   return normalized.length > 0 && PRIVILEGED_PLUGIN_NAMES_LOWER.has(normalized)
+}
+
+/**
+ * Case-insensitive / NTFS-collision-normalized reservation check for official plugin names
+ * that are allowlisted for in-process renderer widget execution.
+ * Untrusted third-party packages must never claim these names without verified first-party
+ * provenance (cryptographic Nexus attestation or bundled official seed).
+ */
+export function isReservedTrustedWidgetPluginName(pluginName: string | undefined): boolean {
+  if (typeof pluginName !== 'string') {
+    return false
+  }
+  const normalized = normalizePluginNameForCollision(pluginName)
+  return normalized.length > 0 && TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES_LOWER.has(normalized)
+}
+
+/**
+ * Validates a main-process-asserted provenance record for an in-process renderer widget payload.
+ */
+export function isTrustedWidgetProvenanceVerified(
+  provenance: unknown,
+  expectedPluginName: string
+): boolean {
+  if (!provenance || typeof provenance !== 'object') {
+    return false
+  }
+  const candidate = provenance as Partial<TrustedWidgetProvenance>
+  return (
+    candidate.verified === true &&
+    typeof candidate.pluginName === 'string' &&
+    candidate.pluginName === expectedPluginName &&
+    typeof candidate.source === 'string' &&
+    TRUSTED_WIDGET_PROVENANCE_SOURCE_SET.has(candidate.source)
+  )
 }
 
 /** Legacy reference list of official system-action plugin names. */

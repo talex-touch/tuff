@@ -29,15 +29,31 @@ const SKIP_DIRECTORIES = new Set([
   '.git',
   '.nuxt',
   '.output',
-  'build',
   'coverage',
   'dist',
   'node_modules',
   'out',
 ])
 
+const GENERATED_BUILD_MARKERS = [
+  'binding.Makefile',
+  'CMakeCache.txt',
+  'config.gypi',
+  '.ninja_deps',
+]
+
 export function shouldSkipDirectory(name, skip = SKIP_DIRECTORIES) {
   return skip.has(name) || name.startsWith('.dsh-plugin-hub-')
+}
+
+/**
+ * Distinguishes generated native/tooling `build/` output (such as node-gyp's
+ * `packages/tuff-native/build`) from authored `build/` source directories that
+ * hold build scripts and their unit tests (`apps/nexus/build`, `apps/tuff-web/build`,
+ * `apps/tuffex-docs/build`, `packages/tuffex/packages/script/build`).
+ */
+export function isGeneratedBuildDirectory(dirPath, exists = fs.existsSync) {
+  return GENERATED_BUILD_MARKERS.some(marker => exists(path.join(dirPath, marker)))
 }
 
 /**
@@ -45,8 +61,14 @@ export function shouldSkipDirectory(name, skip = SKIP_DIRECTORIES) {
  * test file whose name happens to start with a staging prefix (`.dsh-plugin-hub-example.test.ts`),
  * so the decision is taken on the entry, not on its name.
  */
-export function shouldSkipEntry(entry, skip = SKIP_DIRECTORIES) {
-  return entry.isDirectory() && shouldSkipDirectory(entry.name, skip)
+export function shouldSkipEntry(entry, skip = SKIP_DIRECTORIES, parentDir = null, exists = fs.existsSync) {
+  if (!entry.isDirectory())
+    return false
+  if (shouldSkipDirectory(entry.name, skip))
+    return true
+  if (entry.name === 'build' && parentDir)
+    return isGeneratedBuildDirectory(path.join(parentDir, entry.name), exists)
+  return false
 }
 
 const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/
@@ -62,6 +84,9 @@ export const COVERAGE = [
   /* eslint-disable no-template-curly-in-string */
   {
     root: 'apps/core-app',
+    // apps/core-app/vitest.config.ts excludes scripts/search-index-stress/** so the blanket
+    // apps/core-app root must not falsely mark those stress-harness tests as CI-covered.
+    exclude: ['scripts/search-index-stress'],
     workflow: '.github/workflows/ci.yml',
     command: 'pnpm -C "apps/${{ matrix.app }}" exec vitest run',
   },
@@ -80,6 +105,11 @@ export const COVERAGE = [
     root: 'apps/nexus-console',
     workflow: '.github/workflows/nexus-razor-ci.yml',
     command: 'pnpm -C apps/nexus-console exec vitest run',
+  },
+  {
+    root: 'apps/tuff-web',
+    workflow: '.github/workflows/nexus-razor-ci.yml',
+    command: 'pnpm -C apps/tuff-web exec vitest run',
   },
   {
     root: 'apps/tuffex-docs',
@@ -159,13 +189,27 @@ export const COVERAGE = [
  * fails, so it cannot outlive the problem it describes -- an exemption list that can only be
  * appended to is how a gate becomes decoration.
  */
-export const KNOWN_ORPHANS = []
+export const KNOWN_ORPHANS = [
+  {
+    prefix: 'apps/core-app/scripts/search-index-stress',
+    reason: 'Excluded by apps/core-app/vitest.config.ts (macOS-only search/index stress harness); tracked explicitly until wired into a dedicated CI job.',
+  },
+]
+
+function matchesKnownEntry(file, entry) {
+  if (entry.file)
+    return file === entry.file
+  if (entry.prefix)
+    return file === entry.prefix || file.startsWith(`${entry.prefix}/`)
+  return false
+}
 
 export function partitionKnown(orphans, known = KNOWN_ORPHANS) {
-  const knownFiles = new Set(known.map(entry => entry.file))
   return {
-    unexpected: orphans.filter(file => !knownFiles.has(file)),
-    staleEntries: known.filter(entry => !orphans.includes(entry.file)).map(entry => entry.file),
+    unexpected: orphans.filter(file => !known.some(entry => matchesKnownEntry(file, entry))),
+    staleEntries: known
+      .filter(entry => !orphans.some(file => matchesKnownEntry(file, entry)))
+      .map(entry => entry.file ?? entry.prefix),
   }
 }
 
@@ -198,7 +242,7 @@ export function findTestFiles(root, skip = SKIP_DIRECTORIES) {
       return
     }
     for (const entry of entries) {
-      if (shouldSkipEntry(entry, skip))
+      if (shouldSkipEntry(entry, skip, dir))
         continue
       const full = path.join(dir, entry.name)
       if (entry.isDirectory())
@@ -211,11 +255,25 @@ export function findTestFiles(root, skip = SKIP_DIRECTORIES) {
   return found.sort()
 }
 
+function matchesCoverageEntry(file, entry) {
+  if (file !== entry.root && !file.startsWith(`${entry.root}/`))
+    return false
+  if (Array.isArray(entry.exclude) && entry.exclude.length > 0) {
+    const relative = file === entry.root ? '' : file.slice(entry.root.length + 1)
+    const excluded = entry.exclude.some(
+      prefix => relative === prefix || relative.startsWith(`${prefix}/`),
+    )
+    if (excluded)
+      return false
+  }
+  return true
+}
+
 /** Longest prefix wins, so a single-file entry can override the package it sits in. */
 export function coverageFor(file, coverage = COVERAGE) {
   return [...coverage]
     .sort((a, b) => b.root.length - a.root.length)
-    .find(entry => file === entry.root || file.startsWith(`${entry.root}/`))
+    .find(entry => matchesCoverageEntry(file, entry))
 }
 
 export function findOrphans(files, coverage = COVERAGE) {
@@ -246,7 +304,7 @@ export function findBrokenClaims(coverage = COVERAGE, readFile = readWorkflow) {
 /** A root that matches nothing means the directory moved and the entry is now decorative. */
 export function findEmptyRoots(files, coverage = COVERAGE) {
   return coverage
-    .filter(entry => !files.some(file => file === entry.root || file.startsWith(`${entry.root}/`)))
+    .filter(entry => !files.some(file => matchesCoverageEntry(file, entry)))
     .map(entry => entry.root)
 }
 
@@ -349,6 +407,40 @@ function selfTest() {
       actual: shouldSkipEntry({ name: '.dsh-plugin-hub-staging', isDirectory: () => true }),
       expected: true,
     },
+    {
+      name: 'an excluded subtree under a covered root is surfaced as an orphan',
+      actual: findOrphans(
+        ['apps/a/excluded/one.test.ts', 'apps/a/keep.test.ts'],
+        [{ root: 'apps/a', exclude: ['excluded'], workflow: 'w.yml', command: 'run a' }],
+      ),
+      expected: ['apps/a/excluded/one.test.ts'],
+    },
+    {
+      name: 'a known orphan prefix matches files under it and goes stale when none remain',
+      actual: {
+        covered: partitionKnown(['apps/a/ex/1.test.ts'], [{ prefix: 'apps/a/ex', reason: 'r' }]).unexpected.length,
+        stale: partitionKnown([], [{ prefix: 'apps/a/ex', reason: 'r' }]).staleEntries,
+      },
+      expected: { covered: 0, stale: ['apps/a/ex'] },
+    },
+    {
+      name: 'authored build/ directories are traversed while generated node-gyp build/ directories are skipped',
+      actual: {
+        authoredSkipped: shouldSkipEntry(
+          { name: 'build', isDirectory: () => true },
+          SKIP_DIRECTORIES,
+          '/repo/apps/tuff-web',
+          () => false,
+        ),
+        generatedSkipped: shouldSkipEntry(
+          { name: 'build', isDirectory: () => true },
+          SKIP_DIRECTORIES,
+          '/repo/packages/tuff-native',
+          candidate => candidate.endsWith('config.gypi'),
+        ),
+      },
+      expected: { authoredSkipped: false, generatedSkipped: true },
+    },
   ]
 
   let failures = 0
@@ -370,59 +462,64 @@ function selfTest() {
   return failures
 }
 
-if (process.argv.includes('--self-test'))
-  process.exit(selfTest() > 0 ? 1 : 0)
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 
-const files = findTestFiles(repoRoot)
+if (isMain) {
+  if (process.argv.includes('--self-test'))
+    process.exit(selfTest() > 0 ? 1 : 0)
 
-// Finding nothing is not a pass. A moved repo root or a broken walk would otherwise report a
-// clean sweep, which is precisely the failure shape this script exists to detect.
-if (files.length === 0) {
-  console.error('\n\x1B[31mNo test files found at all — this check read nothing.\x1B[0m\n')
-  process.exit(1)
-}
+  const files = findTestFiles(repoRoot)
 
-const coverage = [...COVERAGE, ...pluginCoverage()]
-const orphans = findOrphans(files, coverage)
-const { unexpected, staleEntries } = partitionKnown(orphans)
-const broken = findBrokenClaims(coverage)
-const empty = findEmptyRoots(files, coverage)
+  // Finding nothing is not a pass. A moved repo root or a broken walk would otherwise report a
+  // clean sweep, which is precisely the failure shape this script exists to detect.
+  if (files.length === 0) {
+    console.error('\n\x1B[31mNo test files found at all — this check read nothing.\x1B[0m\n')
+    process.exit(1)
+  }
 
-if (unexpected.length > 0) {
-  console.error(`\n\x1B[31m${unexpected.length} test file(s) no CI job runs:\x1B[0m`)
-  for (const file of unexpected)
-    console.error(`  ${file}`)
-  console.error(
-    '\nEither wire them into a workflow and add the root to COVERAGE in this script, or delete them.\n',
+  const coverage = [...COVERAGE, ...pluginCoverage()]
+  const orphans = findOrphans(files, coverage)
+  const { unexpected, staleEntries } = partitionKnown(orphans)
+  const broken = findBrokenClaims(coverage)
+  const empty = findEmptyRoots(files, coverage)
+
+  if (unexpected.length > 0) {
+    console.error(`\n\x1B[31m${unexpected.length} test file(s) no CI job runs:\x1B[0m`)
+    for (const file of unexpected)
+      console.error(`  ${file}`)
+    console.error(
+      '\nEither wire them into a workflow and add the root to COVERAGE in this script, or delete them.\n',
+    )
+  }
+
+  if (staleEntries.length > 0) {
+    console.error('\n\x1B[31mKNOWN_ORPHANS names files that are no longer orphans — remove them:\x1B[0m')
+    for (const file of staleEntries)
+      console.error(`  ${file}`)
+    console.error('')
+  }
+
+  if (broken.length > 0) {
+    console.error('\n\x1B[31mCOVERAGE claims a runner that is not there:\x1B[0m')
+    for (const entry of broken)
+      console.error(`  ${entry.root} — ${entry.reason} (${entry.workflow})`)
+    console.error('')
+  }
+
+  if (empty.length > 0) {
+    console.error('\n\x1B[31mCOVERAGE roots matching no test file — the directory moved:\x1B[0m')
+    for (const root of empty)
+      console.error(`  ${root}`)
+    console.error('')
+  }
+
+  if (unexpected.length > 0 || staleEntries.length > 0 || broken.length > 0 || empty.length > 0)
+    process.exit(1)
+
+  const recordedCount = orphans.length - unexpected.length
+  console.log(
+    `\n\x1B[32m${files.length} test files, ${files.length - recordedCount} reachable by a CI job `
+    + `(${COVERAGE.length} declared roots, ${coverage.length - COVERAGE.length} plugin suites, `
+    + `${recordedCount} recorded orphan${recordedCount === 1 ? '' : 's'}).\x1B[0m\n`,
   )
 }
-
-if (staleEntries.length > 0) {
-  console.error('\n\x1B[31mKNOWN_ORPHANS names files that are no longer orphans — remove them:\x1B[0m')
-  for (const file of staleEntries)
-    console.error(`  ${file}`)
-  console.error('')
-}
-
-if (broken.length > 0) {
-  console.error('\n\x1B[31mCOVERAGE claims a runner that is not there:\x1B[0m')
-  for (const entry of broken)
-    console.error(`  ${entry.root} — ${entry.reason} (${entry.workflow})`)
-  console.error('')
-}
-
-if (empty.length > 0) {
-  console.error('\n\x1B[31mCOVERAGE roots matching no test file — the directory moved:\x1B[0m')
-  for (const root of empty)
-    console.error(`  ${root}`)
-  console.error('')
-}
-
-if (unexpected.length > 0 || staleEntries.length > 0 || broken.length > 0 || empty.length > 0)
-  process.exit(1)
-
-console.log(
-  `\n\x1B[32m${files.length} test files, every one reachable by a CI job `
-  + `(${COVERAGE.length} declared roots, ${coverage.length - COVERAGE.length} plugin suites, `
-  + `${KNOWN_ORPHANS.length} recorded orphan).\x1B[0m\n`,
-)

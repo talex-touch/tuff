@@ -142,11 +142,49 @@ function hasLoopbackEndpoint(value: unknown): boolean {
   }
 }
 
+const REMOTE_CLI_PROVIDER_IDS = new Set<string>([
+  'pi-cli',
+  'omp-cli',
+  'codex-cli',
+  'claude-cli',
+  'antigravity-cli',
+  'opencode-cli',
+  'gemini-cli',
+  'kiro-cli',
+  'cursor-cli',
+  'codex-config',
+  'claude-config',
+  'omp-config'
+])
+
+const REMOTE_CLI_ORIGINS = new Set<string>([
+  'pi-cli',
+  'omp-cli',
+  'codex-cli',
+  'claude-cli',
+  'antigravity-cli',
+  'opencode-cli',
+  'gemini-cli',
+  'kiro-cli',
+  'cursor-cli'
+])
+
+function isRemoteCliBackedProvider(provider: Record<string, unknown>): boolean {
+  if (typeof provider.id === 'string' && REMOTE_CLI_PROVIDER_IDS.has(provider.id)) {
+    return true
+  }
+  const metadata = ownValues(provider.metadata)
+  if (!metadata) return false
+  if (metadata.isLocalCli === true) return true
+  return typeof metadata.origin === 'string' && REMOTE_CLI_ORIGINS.has(metadata.origin)
+}
+
 function destinationFor(
   provider: Record<string, unknown>
 ): PrivacyProviderDisclosure['destinationClass'] {
   if (isNexusProvider(provider)) return 'nexus-managed'
   if (hasLoopbackEndpoint(provider.baseUrl)) return 'local'
+  if (isRemoteCliBackedProvider(provider)) return 'remote'
   if (provider.type === 'local' && provider.baseUrl === undefined) return 'local'
   return 'remote'
 }

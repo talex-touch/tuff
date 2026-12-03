@@ -10,23 +10,28 @@ const packagedOutDir = path.join(workspaceDir, 'build', 'Release')
 const args = process.argv.slice(2)
 const targetIndex = args.indexOf('--target')
 
+if (args.includes('--universal')) {
+  throw new Error('macOS OCR helper targets Apple Silicon (aarch64-apple-darwin) only; --universal is no longer supported')
+}
 if (
   args.some(
     (arg, index) =>
-      arg !== '--universal' && arg !== '--target' && !(targetIndex !== -1 && index === targetIndex + 1),
+      arg !== '--target' && !(targetIndex !== -1 && index === targetIndex + 1),
   )
 ) {
-  throw new Error('Usage: build-ocr.js [--universal | --target <rust-target>]')
+  throw new Error('Usage: build-ocr.js [--target <rust-target>]')
 }
 if (targetIndex !== -1 && !args[targetIndex + 1]) {
   throw new Error('--target requires a Rust target')
 }
-if (args.includes('--universal') && (process.platform !== 'darwin' || targetIndex !== -1)) {
-  throw new Error('--universal requires macOS and cannot be combined with --target')
-}
 
 const explicitTarget = targetIndex !== -1 ? args[targetIndex + 1] : null
-const universal = args.includes('--universal')
+if (explicitTarget === 'x86_64-apple-darwin') {
+  throw new Error('macOS Intel (x86_64-apple-darwin) is no longer supported; use aarch64-apple-darwin')
+}
+if (process.platform === 'darwin' && !explicitTarget && process.arch !== 'arm64') {
+  throw new Error(`Unsupported macOS host architecture "${process.arch}": macOS builds support Apple Silicon (arm64) only`)
+}
 const isWindowsTarget = explicitTarget
   ? explicitTarget.includes('windows')
   : process.platform === 'win32'
@@ -58,22 +63,14 @@ fs.mkdirSync(packagedOutDir, { recursive: true })
 const stagingDir = fs.mkdtempSync(path.join(packagedOutDir, '.ocr-'))
 try {
   const stagedBinaryPath = path.join(stagingDir, binaryName)
-  if (universal) {
-    const armBinary = runCargoBuild('aarch64-apple-darwin')
-    const x64Binary = runCargoBuild('x86_64-apple-darwin')
-    execFileSync('lipo', ['-create', armBinary, x64Binary, '-output', stagedBinaryPath], {
-      stdio: 'inherit',
-    })
-  }
-  else {
-    const builtBinary = runCargoBuild(explicitTarget)
-    fs.copyFileSync(builtBinary, stagedBinaryPath)
-  }
+  const builtBinary = runCargoBuild(explicitTarget)
+  fs.copyFileSync(builtBinary, stagedBinaryPath)
 
   if (!isWindowsTarget) {
     fs.chmodSync(stagedBinaryPath, 0o755)
   }
   if (process.platform === 'darwin' && (!explicitTarget || explicitTarget.includes('apple-darwin'))) {
+    execFileSync('lipo', [stagedBinaryPath, '-verify_arch', 'arm64'], { stdio: 'pipe' })
     execFileSync('codesign', ['--force', '--sign', '-', stagedBinaryPath], { stdio: 'inherit' })
   }
   // Never truncate a binary still mapped by a running process.

@@ -222,10 +222,13 @@ export class TpexPluginProvider implements PluginProvider {
         })
       }
 
-      const official = typeof manifest?.author === 'string' && /talex-touch/i.test(manifest.author)
+      // Security invariant: NEVER grant official trust from self-declared manifest.author on
+      // unattested local/URL .tpex files. Only cryptographically attested Nexus registry installs
+      // may claim official provenance.
+      const official = false
 
       this.log.success('TPEX plugin prepared', {
-        meta: { official: official ? 'true' : 'false' }
+        meta: { official: 'false' }
       })
 
       return {

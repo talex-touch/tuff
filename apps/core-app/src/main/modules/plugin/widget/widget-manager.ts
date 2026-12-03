@@ -26,6 +26,12 @@ import { app } from 'electron'
 import fse from 'fs-extra'
 import { getRegisteredMainRuntime } from '../../../core/runtime-accessor'
 import { getCoreBoxWindow } from '../../box-tool/core-box/window'
+import {
+  isReservedTrustedWidgetPluginName,
+  normalizePluginNameForCollision,
+  type TrustedWidgetProvenance
+} from '../../../../shared/privileged-plugins'
+import { getPluginInstallSourceData } from '../plugin-install-source-tracker'
 import { compileWidgetSource } from './widget-compiler'
 import { pushWidgetFeatureIssue } from './widget-issue'
 import {
@@ -443,10 +449,136 @@ const pluginWidgetFailedEvent = PluginEvents.widget.failed
 const resolveKeyManager = (channel: { keyManager?: unknown }): unknown =>
   channel.keyManager ?? channel
 
+type WidgetRegistrationPayloadWithProvenance = WidgetRegistrationPayload & {
+  provenance?: TrustedWidgetProvenance
+}
+
+export interface WidgetManagerOptions {
+  resolveInstallSource?: (plugin: ITouchPlugin) => Promise<Record<string, unknown> | null>
+  isAppPackaged?: () => boolean
+  resolveBundledSeedDir?: () => string | null
+}
+
+function readManifestFingerprintForProvenance(manifest: Record<string, unknown> | null): string {
+  if (!manifest) return ''
+  if (typeof manifest._signature === 'string' && manifest._signature.trim()) {
+    return manifest._signature.trim()
+  }
+  if (manifest._files && typeof manifest._files === 'object') {
+    return JSON.stringify(manifest._files)
+  }
+  return ''
+}
+
+function hasVerifiedRegistryInstallSource(
+  pluginName: string,
+  sourceRecord: Record<string, unknown> | null
+): boolean {
+  if (!sourceRecord || sourceRecord.official !== true) {
+    return false
+  }
+  const providerMetadata =
+    sourceRecord.providerMetadata && typeof sourceRecord.providerMetadata === 'object'
+      ? (sourceRecord.providerMetadata as Record<string, unknown>)
+      : null
+  if (!providerMetadata || providerMetadata.sourceType !== 'registry') {
+    return false
+  }
+  if (!providerMetadata.nexusAttestation || typeof providerMetadata.nexusAttestation !== 'object') {
+    return false
+  }
+  const normalizedTarget = normalizePluginNameForCollision(pluginName)
+  const declaredNames = [providerMetadata.pluginName, providerMetadata.slug].filter(
+    (entry): entry is string => typeof entry === 'string' && entry.trim().length > 0
+  )
+  if (declaredNames.length === 0) {
+    return false
+  }
+  return declaredNames.some(
+    (candidate) => normalizePluginNameForCollision(candidate) === normalizedTarget
+  )
+}
+
 export class WidgetManager {
-  private readonly cache = new Map<string, WidgetRegistrationPayload>()
+  private readonly cache = new Map<string, WidgetRegistrationPayloadWithProvenance>()
   private readonly watchers = new Map<string, FSWatcher>()
   private readonly compileFailures = new Map<string, WidgetCompileFailureCache>()
+  private readonly options: WidgetManagerOptions
+
+  constructor(options: WidgetManagerOptions = {}) {
+    this.options = options
+  }
+
+  private async readPluginInstallSourceRecord(
+    plugin: ITouchPlugin
+  ): Promise<Record<string, unknown> | null> {
+    if (this.options.resolveInstallSource) {
+      return await this.options.resolveInstallSource(plugin)
+    }
+    try {
+      const { pluginModule } = await import('../plugin-module')
+      const dbUtils = pluginModule.pluginManager?.dbUtils
+      if (!dbUtils) return null
+      const folderName = plugin.pluginPath ? path.basename(plugin.pluginPath) : plugin.name
+      const row = await getPluginInstallSourceData(dbUtils, plugin.name, folderName)
+      if (!row?.value || typeof row.value !== 'string') return null
+      const parsed = JSON.parse(row.value) as unknown
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+    } catch {
+      return null
+    }
+  }
+
+  private async hasMatchingBundledOfficialSeed(plugin: ITouchPlugin): Promise<boolean> {
+    const seedRoot =
+      this.options.resolveBundledSeedDir?.() ??
+      (process.resourcesPath ? path.join(process.resourcesPath, 'official-plugins') : null)
+    if (!seedRoot || !plugin.pluginPath) return false
+    const seedManifestPath = path.join(seedRoot, plugin.name, 'manifest.json')
+    const pluginManifestPath = path.join(plugin.pluginPath, 'manifest.json')
+    try {
+      if (
+        !(await fse.pathExists(seedManifestPath)) ||
+        !(await fse.pathExists(pluginManifestPath))
+      ) {
+        return false
+      }
+      const [seedManifest, pluginManifest] = await Promise.all([
+        fse.readJSON(seedManifestPath) as Promise<Record<string, unknown>>,
+        fse.readJSON(pluginManifestPath) as Promise<Record<string, unknown>>
+      ])
+      if (seedManifest?.name !== plugin.name || pluginManifest?.name !== plugin.name) {
+        return false
+      }
+      const seedFingerprint = readManifestFingerprintForProvenance(seedManifest)
+      const pluginFingerprint = readManifestFingerprintForProvenance(pluginManifest)
+      return seedFingerprint.length > 0 && seedFingerprint === pluginFingerprint
+    } catch {
+      return false
+    }
+  }
+
+  private async resolveTrustedWidgetProvenance(
+    plugin: ITouchPlugin
+  ): Promise<TrustedWidgetProvenance> {
+    if (!isReservedTrustedWidgetPluginName(plugin.name)) {
+      return { verified: false, pluginName: plugin.name }
+    }
+    const isPackaged = this.options.isAppPackaged
+      ? this.options.isAppPackaged()
+      : Boolean(app?.isPackaged)
+    if (!isPackaged && plugin.dev?.enable === true && plugin.dev?.source === true) {
+      return { verified: true, source: 'dev-local', pluginName: plugin.name }
+    }
+    const installSource = await this.readPluginInstallSourceRecord(plugin)
+    if (hasVerifiedRegistryInstallSource(plugin.name, installSource)) {
+      return { verified: true, source: 'nexus-attested', pluginName: plugin.name }
+    }
+    if (await this.hasMatchingBundledOfficialSeed(plugin)) {
+      return { verified: true, source: 'bundled-seed', pluginName: plugin.name }
+    }
+    return { verified: false, pluginName: plugin.name }
+  }
 
   private get transport() {
     const channel = getRegisteredMainRuntime('plugin-module').channel
@@ -472,9 +604,9 @@ export class WidgetManager {
     feature: IPluginFeature,
     widgetId: string,
     compiledCache: WidgetCompiledCache | WidgetPrecompiledCache,
-    options?: { emitAsUpdate?: boolean }
+    options?: { emitAsUpdate?: boolean; provenance?: TrustedWidgetProvenance }
   ): Promise<WidgetRegistrationPayload | null> {
-    const payload: WidgetRegistrationPayload = {
+    const payload: WidgetRegistrationPayloadWithProvenance = {
       widgetId,
       pluginName: plugin.name,
       featureId: feature.id,
@@ -486,7 +618,8 @@ export class WidgetManager {
       hash: compiledCache.hash,
       code: compiledCache.code,
       styles: compiledCache.styles,
-      dependencies: compiledCache.dependencies
+      dependencies: compiledCache.dependencies,
+      ...(options?.provenance?.verified ? { provenance: options.provenance } : {})
     }
 
     try {
@@ -526,13 +659,27 @@ export class WidgetManager {
     const isDev = plugin.dev?.enable && plugin.dev?.source
     const interactionPath = feature.interaction?.path
     const widgetId = makeWidgetId(plugin.name, feature.id)
+    const provenance = await this.resolveTrustedWidgetProvenance(plugin)
+    if (isReservedTrustedWidgetPluginName(plugin.name) && !provenance.verified) {
+      const failure = this.buildAndPushFailure(plugin, feature, {
+        widgetId,
+        code: 'WIDGET_UNTRUSTED_PROVENANCE',
+        message: `Blocked in-process widget registration for "${plugin.name}": first-party provenance is not verified.`
+      })
+      await this.clearCachedWidgetRuntime(widgetId)
+      await this.emitFailure(failure)
+      return null
+    }
     const cachedRegistration = this.cache.get(widgetId)
     if (cachedRegistration && !options?.emitAsUpdate && !canRuntimeCompileWidget(plugin)) {
-      await this.emitPayload('register', cachedRegistration)
+      const payloadToEmit: WidgetRegistrationPayloadWithProvenance = provenance.verified
+        ? { ...cachedRegistration, provenance }
+        : cachedRegistration
+      await this.emitPayload('register', payloadToEmit)
       if (isDev) {
         plugin.logger.debug(`[WidgetManager] Widget cache hit for "${widgetId}"`)
       }
-      return cachedRegistration
+      return payloadToEmit
     }
     if (isDev) {
       plugin.logger.info(
@@ -553,7 +700,7 @@ export class WidgetManager {
             feature,
             widgetId,
             precompiled.cache,
-            options
+            { ...options, provenance }
           )
           if (payload) {
             plugin.logger.info(
@@ -578,13 +725,10 @@ export class WidgetManager {
         ? await loadCompiledWidgetCache(plugin, sourceHint, Boolean(isDev))
         : null
       if (compiledCache) {
-        const payload = await this.emitCompiledCache(
-          plugin,
-          feature,
-          widgetId,
-          compiledCache,
-          options
-        )
+        const payload = await this.emitCompiledCache(plugin, feature, widgetId, compiledCache, {
+          ...options,
+          provenance
+        })
         if (payload && isDev) {
           plugin.logger.info(
             `[WidgetManager] Widget ${options?.emitAsUpdate ? 'update' : 'register'} sent from compiled cache: ${widgetId}`
@@ -819,7 +963,7 @@ export class WidgetManager {
       }
     }
 
-    const payload: WidgetRegistrationPayload = {
+    const payload: WidgetRegistrationPayloadWithProvenance = {
       widgetId: source.widgetId,
       pluginName: source.pluginName,
       featureId: source.featureId,
@@ -829,7 +973,8 @@ export class WidgetManager {
       hash: source.hash,
       code: compiled.code,
       styles: compiled.styles,
-      dependencies: compiled.dependencies || []
+      dependencies: compiled.dependencies || [],
+      ...(provenance.verified ? { provenance } : {})
     }
 
     try {

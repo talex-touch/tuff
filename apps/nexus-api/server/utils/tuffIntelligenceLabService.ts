@@ -28,7 +28,18 @@ import {
   assertIntelligenceProviderQuota,
   recordIntelligenceProviderRequest,
 } from "./providerQuota";
+import { recordPlatformGovernanceEvent } from "./platformGovernanceStore";
 import { recordProviderUsageLedger } from "./providerUsageLedgerStore";
+import { consumeCredits, releaseConsumedCredits } from "./creditsStore";
+import {
+  computeCreditCharge,
+  computeCreditReservation,
+  resolveSellableCreditPricingRule,
+  type CreditPricingRule,
+  type CreditPricingUnit,
+  type CreditPricingUsage,
+} from "./creditPricingStore";
+import { recordWeeklyAiUsage } from "./teamStore";
 import type {
   SceneRunFallbackTrailItem,
   SceneRunResult,
@@ -107,16 +118,31 @@ interface NexusInvokeAuditContext {
   workflowStepId?: string;
 }
 
-type IntelligenceMeterUnit = "1k_tokens" | "image" | "audio_second" | "transcript_unit";
-
 /** Provider-reported consumption of one capability invoke, in its usage unit. */
 interface IntelligenceInvokeMeter {
-  unit: IntelligenceMeterUnit;
+  unit: CreditPricingUnit;
   /** Native quantity in `unit` that the provider reported. */
   quantity: number;
   billable: boolean;
   /** True when the quantity is our own count rather than provider-reported usage. */
   estimated: boolean;
+  /**
+   * The provider reported against a unit the price list does not sell. The quantity
+   * cannot be converted, so this is an integrity fault the settlement keeps the hold
+   * for rather than a zero the settlement refunds.
+   */
+  unitMismatch?: boolean;
+}
+
+interface IntelligenceInvokeReservation {
+  reserveId: string;
+  rule: CreditPricingRule;
+  /** Credits actually held before dispatch. */
+  reservedCredits: number;
+  /** Ledger entry of the hold, so a settlement can point at the money it kept. */
+  ledgerId?: string;
+  /** Team whose credits hold it: the call counts toward that team's weekly AI usage. */
+  teamId: string;
 }
 
 interface InvokeModelAttemptError {
@@ -136,6 +162,20 @@ interface InvokeModelWithFallbackResult {
 
 const DEFAULT_TIMEOUT_MS = 45_000;
 const DEFAULT_PROVIDER_RETRY_COUNT = 0;
+const CREDITS_EXCEEDED_MESSAGES = new Set([
+  "Team credits exceeded.",
+  "User credits exceeded.",
+  "Credits exceeded.",
+]);
+const INVOKE_RESERVE_TOKEN_ESTIMATE = 512;
+const VISION_IMAGE_TOKEN_ESTIMATE = 765;
+const CJK_CHARACTER = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const INVOKE_RESERVE_UNIT_ESTIMATE: Record<CreditPricingUnit, number> = {
+  "1k_tokens": INVOKE_RESERVE_TOKEN_ESTIMATE,
+  image: 1,
+  audio_second: 60,
+  transcript_unit: 60,
+};
 const RETRYABLE_HTTP_STATUS_CODES = new Set([
   408, 409, 425, 429, 500, 502, 503, 504,
 ]);
@@ -272,8 +312,8 @@ function isSafeProviderFallbackError(error: Error): boolean {
 }
 
 async function recordProviderQuotaBlockedEvidence(
-  _event: H3Event,
-  _input: {
+  event: H3Event,
+  input: {
     actorId: string;
     providerId: string;
     channel: string;
@@ -282,7 +322,28 @@ async function recordProviderQuotaBlockedEvidence(
     error: Error;
   },
 ): Promise<void> {
-  // Quota enforcement runs directly against provider_registry.metadata.quota.
+  try {
+    await recordPlatformGovernanceEvent(event, {
+      scope: "intelligence",
+      action: "provider.quota.blocked",
+      actorId: input.actorId,
+      resourceType: "provider",
+      resourceId: input.providerId,
+      channel: input.channel,
+      unit: "request",
+      quantity: 1,
+      metadata: {
+        source: input.source,
+        stage: input.stage,
+        code: getErrorCode(input.error),
+      },
+    });
+  } catch (error) {
+    console.warn(
+      "[tuffIntelligenceLabService] Failed to record provider quota blocked evidence",
+      error,
+    );
+  }
 }
 
 function readProviderModels(provider: ProviderRegistryRecord): string[] {
@@ -1042,6 +1103,32 @@ function resolveInvokeAuditContext(
   };
 }
 
+function buildInvokeCreditMetadata(
+  invocation: NexusIntelligenceInvokeResult,
+  usage: IntelligenceUsageInfo,
+  audit: NexusInvokeAuditContext,
+) {
+  return {
+    capabilityId: invocation.capabilityId,
+    providerId: invocation.provider,
+    providerGovernanceId: invocation.metadata.providerGovernanceId,
+    providerName: invocation.metadata.providerName,
+    providerType: invocation.metadata.providerType,
+    model: invocation.model,
+    traceId: invocation.traceId,
+    tokens: usage.totalTokens,
+    promptTokens: usage.promptTokens,
+    completionTokens: usage.completionTokens,
+    source: audit.source,
+    caller: audit.caller,
+    sessionId: audit.sessionId,
+    workflowId: audit.workflowId,
+    workflowName: audit.workflowName,
+    workflowRunId: audit.workflowRunId,
+    workflowStepId: audit.workflowStepId,
+  };
+}
+
 function resolveInvocationGovernanceProviderId(
   invocation: NexusIntelligenceInvokeResult,
 ): string {
@@ -1091,8 +1178,10 @@ function buildInvokeTrace(
 
 async function recordIntelligenceInvokeUsageLedger(
   event: H3Event,
+  userId: string,
   invocation: NexusIntelligenceInvokeResult,
   audit: NexusInvokeAuditContext,
+  reservation: IntelligenceInvokeReservation,
   meter: IntelligenceInvokeMeter,
 ): Promise<string[]> {
   const createdAt = new Date().toISOString();
@@ -1145,7 +1234,7 @@ async function recordIntelligenceInvokeUsageLedger(
     output: null,
   };
 
-  const entries = await recordProviderUsageLedger(event, run).catch((error) => {
+  const ledgerWrite = recordProviderUsageLedger(event, run).catch((error) => {
     console.warn(
       "[tuffIntelligenceLabService] Failed to record intelligence invoke usage ledger",
       error,
@@ -1153,7 +1242,47 @@ async function recordIntelligenceInvokeUsageLedger(
     return [] as Awaited<ReturnType<typeof recordProviderUsageLedger>>;
   });
 
+  const governanceWrite = (async () => {
+    await recordPlatformGovernanceEvent(event, {
+      scope: "intelligence",
+      action: "provider.usage",
+      contextId: invocation.traceId,
+      resourceType: "provider",
+      resourceId: governanceProviderId,
+      channel: invocation.capabilityId,
+      unit: meter.unit,
+      quantity: meter.quantity,
+      metadata: {
+        billable: meter.billable,
+        estimated: meter.estimated,
+        model: invocation.model,
+        providerType: invocation.metadata.providerType ?? null,
+        providerUsageRef: invocation.traceId,
+        source: audit.source,
+        settleFailed: invocation.metadata.billing?.settleFailed === true,
+        unsettledCredits: invocation.metadata.billing?.unsettledCredits ?? 0,
+      },
+    });
+  })().catch((error) => {
+    console.warn(
+      "[tuffIntelligenceLabService] Failed to record intelligence invoke governance usage",
+      error,
+    );
+  });
+
+  runAfterResponse(event, "intelligence weekly AI usage", () =>
+    recordWeeklyAiUsage(event, reservation.teamId, userId, {
+      aiRequests: 1,
+      aiTokens: invocation.usage.totalTokens,
+    }),
+  );
+
+  const [entries] = await Promise.all([ledgerWrite, governanceWrite]);
   return entries.map((entry) => entry.id);
+}
+
+function isCreditsExceededError(error: unknown): error is Error {
+  return error instanceof Error && CREDITS_EXCEEDED_MESSAGES.has(error.message);
 }
 
 /** Output cap the caller asked for, if it asked for one. */
@@ -1165,6 +1294,334 @@ function readDeclaredOutputTokens(
     readOptionalNumber(options.metadata?.maxOutputTokens) ??
     readOptionalNumber(options.metadata?.max_tokens);
   return declared !== undefined && declared > 0 ? declared : undefined;
+}
+
+function estimatePromptTokens(messages: IntelligenceMessage[]): number {
+  let tokens = 0;
+  for (const message of messages) {
+    let latin = 0;
+    for (const character of message.content) {
+      if (CJK_CHARACTER.test(character)) {
+        tokens += 1 + Math.ceil(latin / 4);
+        latin = 0;
+        continue;
+      }
+      latin += 1;
+    }
+    tokens += Math.ceil(latin / 4);
+    tokens += (message.attachments?.length ?? 0) * VISION_IMAGE_TOKEN_ESTIMATE;
+  }
+  return tokens;
+}
+
+function estimateInvokeUsage(
+  rule: CreditPricingRule,
+  options: NexusInvokeOptions,
+  messages: IntelligenceMessage[],
+): CreditPricingUsage {
+  if (rule.unit === "1k_tokens") {
+    const outputTokens =
+      readDeclaredOutputTokens(options) ?? INVOKE_RESERVE_UNIT_ESTIMATE["1k_tokens"];
+    return {
+      tokens: estimatePromptTokens(messages) + outputTokens,
+    };
+  }
+  if (rule.unit === "image")
+    return { images: INVOKE_RESERVE_UNIT_ESTIMATE.image };
+  if (rule.unit === "audio_second")
+    return { seconds: INVOKE_RESERVE_UNIT_ESTIMATE.audio_second };
+  return { units: INVOKE_RESERVE_UNIT_ESTIMATE.transcript_unit };
+}
+
+function resolveInvokeMeter(
+  rule: CreditPricingRule,
+  reported: IntelligenceInvokeMeter,
+): IntelligenceInvokeMeter {
+  const quantity =
+    Number.isFinite(reported.quantity) && reported.quantity > 0
+      ? reported.quantity
+      : 0;
+  if (reported.unit !== rule.unit) {
+    return {
+      unit: rule.unit,
+      quantity: 0,
+      billable: reported.billable,
+      estimated: reported.estimated,
+      unitMismatch: true,
+    };
+  }
+  return { ...reported, quantity };
+}
+
+function toCreditPricingUsage(
+  meter: IntelligenceInvokeMeter,
+): CreditPricingUsage {
+  const quantity = meter.quantity > 0 ? meter.quantity : null;
+  switch (meter.unit) {
+    case "1k_tokens":
+      return { tokens: quantity };
+    case "image":
+      return { images: quantity };
+    case "audio_second":
+      return { seconds: quantity };
+    case "transcript_unit":
+      return { units: quantity };
+  }
+}
+
+async function reserveIntelligenceInvokeCredits(
+  event: H3Event,
+  userId: string,
+  capabilityId: string,
+  audit: NexusInvokeAuditContext,
+  options: NexusInvokeOptions,
+  messages: IntelligenceMessage[],
+): Promise<IntelligenceInvokeReservation> {
+  const rule = await resolveSellableCreditPricingRule(event, capabilityId);
+  const estimate = estimateInvokeUsage(rule, options, messages);
+  const reservedCredits = computeCreditReservation(rule, estimate);
+  const reserveId = createId("reserve");
+
+  try {
+    const consumption = await consumeCredits(
+      event,
+      userId,
+      reservedCredits,
+      "intelligence-invoke-reserve",
+      {
+        reserveId,
+        capabilityId,
+        unit: rule.unit,
+        reservedCredits,
+        estimatedUsage: estimate,
+        source: audit.source,
+        caller: audit.caller,
+        sessionId: audit.sessionId,
+      },
+      { idempotencyKey: `intelligence-invoke-reserve:${reserveId}` },
+    );
+    return {
+      reserveId,
+      rule,
+      reservedCredits: consumption.amount,
+      ledgerId: consumption.ledgerId,
+      teamId: consumption.teamId,
+    };
+  } catch (error) {
+    if (isCreditsExceededError(error)) {
+      throw createError({
+        statusCode: 402,
+        statusMessage: "CREDITS_EXCEEDED",
+        data: {
+          code: "CREDITS_EXCEEDED",
+          capabilityId,
+          reason: error.message,
+        },
+      });
+    }
+    throw error;
+  }
+}
+
+async function releaseIntelligenceInvokeCredits(
+  event: H3Event,
+  userId: string,
+  capabilityId: string,
+  reservation: IntelligenceInvokeReservation,
+  amount: number,
+  traceId: string | undefined,
+  metadata: Record<string, unknown>,
+): Promise<void> {
+  if (amount <= 0) return;
+  await releaseConsumedCredits(
+    event,
+    userId,
+    amount,
+    "intelligence-invoke-release",
+    {
+      ...metadata,
+      traceId,
+      reserveId: reservation.reserveId,
+      capabilityId,
+      reservedCredits: reservation.reservedCredits,
+      releasedCredits: amount,
+    },
+    {
+      idempotencyKey: `intelligence-invoke-release:${traceId ?? reservation.reserveId}`,
+      reservationLedgerId: reservation.ledgerId,
+    },
+  );
+}
+
+async function releaseIntelligenceInvokeCreditsQuietly(
+  event: H3Event,
+  userId: string,
+  capabilityId: string,
+  reservation: IntelligenceInvokeReservation,
+  amount: number,
+  traceId: string | undefined,
+  metadata: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await releaseIntelligenceInvokeCredits(
+      event,
+      userId,
+      capabilityId,
+      reservation,
+      amount,
+      traceId,
+      metadata,
+    );
+  } catch (error) {
+    console.warn(
+      "[tuffIntelligenceLabService] Failed to release an intelligence invoke credit reservation",
+      {
+        ...metadata,
+        traceId,
+        reserveId: reservation.reserveId,
+        capabilityId,
+        amount,
+        error,
+      },
+    );
+  }
+}
+
+async function withInvokeReservation<T>(
+  event: H3Event,
+  userId: string,
+  capabilityId: string,
+  audit: NexusInvokeAuditContext,
+  options: NexusInvokeOptions,
+  messages: IntelligenceMessage[],
+  dispatch: (reservation: IntelligenceInvokeReservation) => Promise<T>,
+): Promise<T> {
+  const reservation = await reserveIntelligenceInvokeCredits(
+    event,
+    userId,
+    capabilityId,
+    audit,
+    options,
+    messages,
+  );
+  try {
+    return await dispatch(reservation);
+  } catch (error) {
+    await releaseIntelligenceInvokeCreditsQuietly(
+      event,
+      userId,
+      capabilityId,
+      reservation,
+      reservation.reservedCredits,
+      undefined,
+      { traceOutcome: "dispatch-failed" },
+    );
+    throw error;
+  }
+}
+
+async function settleIntelligenceInvokeCredits(
+  event: H3Event,
+  userId: string,
+  invocation: NexusIntelligenceInvokeResult,
+  audit: NexusInvokeAuditContext,
+  reservation: IntelligenceInvokeReservation,
+  meter: IntelligenceInvokeMeter,
+): Promise<NexusIntelligenceInvokeResult["metadata"]["billing"]> {
+  const charge = computeCreditCharge(
+    reservation.rule,
+    toCreditPricingUsage(meter),
+  );
+  const billing = {
+    chargedCredits: charge,
+    unit: reservation.rule.unit,
+    quantity: meter.quantity,
+    reservedCredits: reservation.reservedCredits,
+    reserveId: reservation.reserveId,
+    billable: meter.billable && charge > 0,
+    reason: "intelligence-invoke" as const,
+  };
+
+  if (meter.unitMismatch) {
+    console.warn(
+      "[tuffIntelligenceLabService] Intelligence invoke reported usage in an unsellable unit; keeping the reservation",
+      {
+        traceId: invocation.traceId,
+        capabilityId: invocation.capabilityId,
+        providerId: invocation.provider,
+        reportedUnit: meter.unit,
+        reservedCredits: reservation.reservedCredits,
+      },
+    );
+    return {
+      ...billing,
+      chargedCredits: reservation.reservedCredits,
+      billable: true,
+      ledgerId: reservation.ledgerId,
+    };
+  }
+
+  if (charge <= 0) {
+    await releaseIntelligenceInvokeCreditsQuietly(
+      event,
+      userId,
+      invocation.capabilityId,
+      reservation,
+      reservation.reservedCredits,
+      invocation.traceId,
+      { traceOutcome: "unmetered" },
+    );
+    return billing;
+  }
+
+  if (charge > reservation.reservedCredits) {
+    try {
+      const consumption = await consumeCredits(
+        event,
+        userId,
+        charge - reservation.reservedCredits,
+        "intelligence-invoke-settle",
+        buildInvokeCreditMetadata(
+          invocation,
+          normalizeUsage(invocation.usage),
+          audit,
+        ),
+        { idempotencyKey: `intelligence-invoke-settle:${invocation.traceId}` },
+      );
+      return { ...billing, ledgerId: consumption.ledgerId };
+    } catch (error) {
+      console.warn(
+        "[tuffIntelligenceLabService] Intelligence invoke settlement exceeded its reservation and could not be settled",
+        {
+          traceId: invocation.traceId,
+          capabilityId: invocation.capabilityId,
+          providerId: invocation.provider,
+          reservedCredits: reservation.reservedCredits,
+          chargedCredits: charge,
+          error,
+        },
+      );
+      return {
+        ...billing,
+        ledgerId: reservation.ledgerId,
+        settleFailed: true,
+        unsettledCredits: charge - reservation.reservedCredits,
+      };
+    }
+  }
+
+  if (charge < reservation.reservedCredits) {
+    await releaseIntelligenceInvokeCreditsQuietly(
+      event,
+      userId,
+      invocation.capabilityId,
+      reservation,
+      reservation.reservedCredits - charge,
+      invocation.traceId,
+      { chargedCredits: charge },
+    );
+  }
+  return { ...billing, ledgerId: reservation.ledgerId };
 }
 
 async function resolveVisionOcrProvider(
@@ -1218,6 +1675,18 @@ export interface NexusIntelligenceInvokeResult {
     workflowRunId?: string;
     workflowStepId?: string;
     providerGovernanceId?: string;
+    billing?: {
+      ledgerId?: string;
+      chargedCredits: number;
+      unit: CreditPricingUnit;
+      quantity: number;
+      reservedCredits: number;
+      reserveId: string;
+      billable: boolean;
+      settleFailed?: boolean;
+      unsettledCredits?: number;
+      reason: "intelligence-invoke";
+    };
     providerUsageLedgerIds?: string[];
     /**
      * How the requested reasoning effort resolved on the upstream that answered — `applied` /
@@ -1292,10 +1761,21 @@ export async function invokeIntelligenceCapability(
       capabilityId,
     );
     const startedAt = now();
-    const ocr = await invokeIntelligenceVisionOcr(
+    const { reservation, ocr } = await withInvokeReservation(
       event,
-      provider,
-      normalizedRequest.payload,
+      userId,
+      capabilityId,
+      audit,
+      options,
+      [],
+      async (reservation) => ({
+        reservation,
+        ocr: await invokeIntelligenceVisionOcr(
+          event,
+          provider,
+          normalizedRequest.payload,
+        ),
+      }),
     );
     const result: NexusIntelligenceInvokeResult = {
       capabilityId,
@@ -1325,17 +1805,27 @@ export async function invokeIntelligenceCapability(
         providerGovernanceId: governanceProviderId,
       },
     };
-    const meter: IntelligenceInvokeMeter = {
+    const meter = resolveInvokeMeter(reservation.rule, {
       unit: "image",
-      quantity: Number.isFinite(ocr.usage.quantity) && ocr.usage.quantity > 0 ? ocr.usage.quantity : 0,
+      quantity: ocr.usage.quantity,
       billable: ocr.usage.billable,
       estimated: ocr.usage.estimated,
-    };
+    });
+    result.metadata.billing = await settleIntelligenceInvokeCredits(
+      event,
+      userId,
+      result,
+      audit,
+      reservation,
+      meter,
+    );
     result.metadata.providerUsageLedgerIds =
       await recordIntelligenceInvokeUsageLedger(
         event,
+        userId,
         result,
         audit,
+        reservation,
         meter,
       );
     return result;
@@ -1346,21 +1836,32 @@ export async function invokeIntelligenceCapability(
     normalizedRequest.payload,
   );
   const resolvedContexts = await resolveProviderCandidates(event, userId, { capabilityId, timeoutMs });
-  const invocation = await invokeModel(event, userId, {
+  const { reservation, invocation } = await withInvokeReservation(
+    event,
+    userId,
     capabilityId,
-    resolvedContexts,
-    timeoutMs,
-    maxTokens: readDeclaredOutputTokens(options),
-    // Chat only: every other capability is sent no reasoning parameter.
-    reasoningEffort:
-      capabilityId === "text.chat"
-        ? normalizeReasoningEffort(options.reasoningEffort)
-        : undefined,
+    audit,
+    options,
     messages,
-    source: audit.source,
-    stage: `capability:${capabilityId}`,
-    sessionId: audit.sessionId,
-  });
+    async (reservation) => ({
+      reservation,
+      invocation: await invokeModel(event, userId, {
+        capabilityId,
+        resolvedContexts,
+        timeoutMs,
+        maxTokens: readDeclaredOutputTokens(options),
+        // Chat only: every other capability is sent no reasoning parameter.
+        reasoningEffort:
+          capabilityId === "text.chat"
+            ? normalizeReasoningEffort(options.reasoningEffort)
+            : undefined,
+        messages,
+        source: audit.source,
+        stage: `capability:${capabilityId}`,
+        sessionId: audit.sessionId,
+      }),
+    }),
+  );
 
   const result: NexusIntelligenceInvokeResult = {
     capabilityId,
@@ -1392,17 +1893,27 @@ export async function invokeIntelligenceCapability(
         : {}),
     },
   };
-  const meter: IntelligenceInvokeMeter = {
+  const meter = resolveInvokeMeter(reservation.rule, {
     unit: "1k_tokens",
     quantity: result.usage.totalTokens,
     billable: result.usage.totalTokens > 0,
     estimated: false,
-  };
+  });
+  result.metadata.billing = await settleIntelligenceInvokeCredits(
+    event,
+    userId,
+    result,
+    audit,
+    reservation,
+    meter,
+  );
   result.metadata.providerUsageLedgerIds =
     await recordIntelligenceInvokeUsageLedger(
       event,
+      userId,
       result,
       audit,
+      reservation,
       meter,
     );
   return result;
@@ -1435,21 +1946,32 @@ export async function streamIntelligenceCapability(
     normalizedRequest.payload,
   );
   const resolvedContexts = await resolveProviderCandidates(event, userId, { capabilityId, timeoutMs });
-  const invocation = await invokeModelStream(
+  const { reservation, invocation } = await withInvokeReservation(
     event,
     userId,
-    {
-      capabilityId,
-      resolvedContexts,
-      timeoutMs,
-      maxTokens: readDeclaredOutputTokens(options),
-      reasoningEffort: normalizeReasoningEffort(options.reasoningEffort),
-      messages,
-      source: audit.source,
-      stage: `capability:${capabilityId}`,
-      sessionId: audit.sessionId,
-    },
-    { ...hooks, capabilityId },
+    capabilityId,
+    audit,
+    options,
+    messages,
+    async (reservation) => ({
+      reservation,
+      invocation: await invokeModelStream(
+        event,
+        userId,
+        {
+          capabilityId,
+          resolvedContexts,
+          timeoutMs,
+          maxTokens: readDeclaredOutputTokens(options),
+          reasoningEffort: normalizeReasoningEffort(options.reasoningEffort),
+          messages,
+          source: audit.source,
+          stage: `capability:${capabilityId}`,
+          sessionId: audit.sessionId,
+        },
+        { ...hooks, capabilityId },
+      ),
+    }),
   );
 
   const result: NexusIntelligenceInvokeResult = {
@@ -1482,17 +2004,27 @@ export async function streamIntelligenceCapability(
         : {}),
     },
   };
-  const meter: IntelligenceInvokeMeter = {
+  const meter = resolveInvokeMeter(reservation.rule, {
     unit: "1k_tokens",
     quantity: result.usage.totalTokens,
     billable: result.usage.totalTokens > 0,
     estimated: false,
-  };
+  });
+  result.metadata.billing = await settleIntelligenceInvokeCredits(
+    event,
+    userId,
+    result,
+    audit,
+    reservation,
+    meter,
+  );
   result.metadata.providerUsageLedgerIds =
     await recordIntelligenceInvokeUsageLedger(
       event,
+      userId,
       result,
       audit,
+      reservation,
       meter,
     );
   return result;

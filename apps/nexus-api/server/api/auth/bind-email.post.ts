@@ -1,13 +1,28 @@
-import { createError, readBody } from 'h3'
-import { useRuntimeConfig } from 'nitropack/runtime'
-import { createVerificationToken, getUserByEmail, getUserById, setEmailState, setUserEmail  } from '../../utils/authStore'
-import { sendEmail } from '../../utils/email'
+import { createError, defineEventHandler, readBody } from 'h3'
 import { requireSessionAuth } from '../../utils/auth'
+import { requireAuthCsrf } from '../../utils/authCsrf'
+import { resolveAuthBaseUrl } from '../../utils/authOAuth'
+import {
+  createVerificationToken,
+  getUserByEmail,
+  getUserById,
+  setEmailState,
+  setPendingUserEmail,
+} from '../../utils/authStore'
+import { sendEmail } from '../../utils/email'
+import { enforceRateLimit } from '../../utils/rateLimit'
+import { hashIpForRateLimit, resolveRequestIp } from '../../utils/requestIp'
+
+const BIND_EMAIL_USER_LIMIT = { limit: 5, windowMs: 10 * 60_000 } as const
+const BIND_EMAIL_IP_LIMIT = { limit: 10, windowMs: 10 * 60_000 } as const
+const BIND_EMAIL_TARGET_LIMIT = { limit: 3, windowMs: 15 * 60_000 } as const
 
 export default defineEventHandler(async (event) => {
   const auth = await requireSessionAuth(event)
   const { userId } = auth
   const body = await readBody(event)
+  await requireAuthCsrf(event, body && typeof body === 'object' ? body as Record<string, unknown> : null)
+
   const skip = Boolean(body?.skip)
   const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : ''
 
@@ -24,19 +39,35 @@ export default defineEventHandler(async (event) => {
     return { success: true, skipped: true }
   }
 
-  if (!email || !email.includes('@')) {
+  if (!email || !email.includes('@') || email.length > 320) {
     throw createError({ statusCode: 400, statusMessage: 'Invalid email.' })
   }
 
+  await enforceRateLimit(event, {
+    key: `auth:bind-email:user:${userId}`,
+    ...BIND_EMAIL_USER_LIMIT,
+  })
+  const requestIp = resolveRequestIp(event)
+  if (requestIp) {
+    await enforceRateLimit(event, {
+      key: `auth:bind-email:ip:${hashIpForRateLimit(requestIp)}`,
+      ...BIND_EMAIL_IP_LIMIT,
+    })
+  }
+  await enforceRateLimit(event, {
+    key: `auth:bind-email:target:${email}`,
+    ...BIND_EMAIL_TARGET_LIMIT,
+  })
+
   const existing = await getUserByEmail(event, email)
-  if (existing && existing.id !== userId) {
+  if (existing && existing.id !== userId && existing.emailState === 'verified') {
     throw createError({ statusCode: 409, statusMessage: 'Email already registered.' })
   }
 
-  await setUserEmail(event, userId, email, 'unverified', null)
+  await setPendingUserEmail(event, userId, email)
 
-  const token = await createVerificationToken(event, email, 1000 * 60 * 60 * 24)
-  const origin = useRuntimeConfig(event).auth?.origin as string | undefined
+  const token = await createVerificationToken(event, email, 1000 * 60 * 60 * 24, undefined, userId)
+  const origin = resolveAuthBaseUrl(event)
   const verifyUrl = origin ? `${origin}/verify?email=${encodeURIComponent(email)}&token=${token}` : ''
   await sendEmail({
     to: email,

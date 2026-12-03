@@ -225,7 +225,19 @@ function verifyOfficialSignedApps(appDirs) {
       throw new Error(`Official build is not signed with a Developer ID identity: ${appPath}`)
     }
 
-    console.log(`  ✓ Verified Developer ID signature (${teamIdentifier}): ${appPath}`)
+    const appName = path.basename(appPath, '.app')
+    const mainExecutable = path.join(appPath, 'Contents', 'MacOS', appName)
+    const archCheck = spawnSync('/usr/bin/lipo', ['-archs', mainExecutable], {
+      encoding: 'utf8'
+    })
+    const archs = (archCheck.stdout || '').trim()
+    if (archCheck.status !== 0 || archs !== 'arm64') {
+      throw new Error(
+        `Official macOS build must be Apple Silicon (arm64) only (${mainExecutable}, found "${archs || 'unknown'}")`
+      )
+    }
+
+    console.log(`  ✓ Verified Developer ID signature (${teamIdentifier}, arm64): ${appPath}`)
   })
 }
 
@@ -234,15 +246,22 @@ function resolveMacAppBundleArch(appPath, fallbackArch = 'arm64') {
   if (parentName === 'mac-arm64' || parentName === 'mac-aarch64') {
     return 'arm64'
   }
-  if (parentName === 'mac-x64' || parentName === 'mac-amd64' || parentName === 'mac') {
-    // electron-builder omits the suffix for its default macOS arch (Arch.x64 -> dist/mac/*.app)
-    // and appends -arm64 / -universal for non-default architectures.
-    return 'x64'
+  if (
+    parentName === 'mac-x64' ||
+    parentName === 'mac-amd64' ||
+    parentName === 'mac' ||
+    parentName === 'mac-universal'
+  ) {
+    throw new Error(
+      `Unsupported macOS app bundle architecture directory "${parentName}" (${appPath}): macOS packaging supports Apple Silicon (arm64) only.`
+    )
   }
-  if (parentName === 'mac-universal') {
-    return 'universal'
+  if (fallbackArch && fallbackArch !== 'arm64') {
+    throw new Error(
+      `Unsupported macOS architecture "${fallbackArch}" (${appPath}): macOS packaging supports Apple Silicon (arm64) only.`
+    )
   }
-  return fallbackArch || 'arm64'
+  return 'arm64'
 }
 
 function findExistingElectronBuilderZip(distDir, appStem, version, bundleArch) {

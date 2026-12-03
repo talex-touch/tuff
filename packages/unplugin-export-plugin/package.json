@@ -64,8 +64,8 @@
     "test": "vitest run",
     "lint": "node ../../node_modules/eslint/bin/eslint.js --cache \"src/**/*.{ts,tsx}\"",
     "lint:fix": "node ../../node_modules/eslint/bin/eslint.js --cache --fix \"src/**/*.{ts,tsx}\"",
-    "prepublishOnly": "npm run build",
-    "release": "bumpp && npm publish --access public"
+    "prepublishOnly": "pnpm run build",
+    "release": "bumpp && pnpm publish --access public"
   },
   "peerDependencies": {
     "chalk": "^5.6.0",

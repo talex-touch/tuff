@@ -2,8 +2,8 @@ import type { PluginClipboardItem } from '@talex-touch/utils/plugin/sdk/types'
 import type { ResolvedApplication } from '@talex-touch/utils/transport/events/types'
 
 /**
- * 分类条的取值。`link` / `video` / `color` / `command` / `secret` 依赖 C2 的内容形态分类器，
- * 在它接入前这些分类没有判定依据，UI 侧渲染为禁用而不是临时写一套会和分类器打架的规则。
+ * 分类条的取值。`text` / `image` / `files` 可直接下推到 `getHistory` 查询，
+ * 其余内容形态分类（`link` / `video` / `color` / `command` / `secret` / `favorite`）在前端按项过滤。
  */
 export type ClipboardFilter =
   | 'all'

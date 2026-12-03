@@ -5,12 +5,12 @@ import { createRequire } from 'node:module'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
-const {
-  verifyPackagedEverythingNative,
-  verifyPackagedFdBinary,
-  verifyPackagedNativeAddons,
-  verifyPackagedOfficialPluginSeeds
-} = require('./after-pack.js') as {
+const afterPack = require('./after-pack.js') as ((context: {
+  appOutDir: string
+  electronPlatformName: string
+  arch: number
+  packager?: { appInfo?: { productFilename?: string } }
+}) => Promise<void>) & {
   verifyPackagedEverythingNative: (context: {
     appOutDir: string
     electronPlatformName: string
@@ -29,6 +29,12 @@ const {
     packager: { projectDir: string }
   }) => void
 }
+const {
+  verifyPackagedEverythingNative,
+  verifyPackagedFdBinary,
+  verifyPackagedNativeAddons,
+  verifyPackagedOfficialPluginSeeds
+} = afterPack
 const { OFFICIAL_PLUGIN_BUILD_TARGETS } = require('../lib/touch-translation-runtime-sync.js') as {
   OFFICIAL_PLUGIN_BUILD_TARGETS: readonly Array<{
     packageName: string
@@ -296,6 +302,7 @@ describe('verifyPackagedNativeAddons', () => {
     const { appOutDir, releaseDir } = await createPackagedNativeAddonFixture([
       'tuff_native_ocr.node',
       'tuff_native_audio.node',
+      'tuff_native_file_index.node',
       'tuff-native-translation',
       'tuff-native-update',
       'tuff-browser-bridge'
@@ -307,10 +314,27 @@ describe('verifyPackagedNativeAddons', () => {
     ).toThrow(/Packaged native addons missing from .*: tuff_native_audio\.node\./)
   })
 
+  it('rejects a strict darwin package that lost the file-index addon', async () => {
+    const { appOutDir, releaseDir } = await createPackagedNativeAddonFixture([
+      'tuff_native_ocr.node',
+      'tuff_native_audio.node',
+      'tuff_native_file_index.node',
+      'tuff-native-translation',
+      'tuff-native-update',
+      'tuff-browser-bridge'
+    ])
+    await fs.rm(path.join(releaseDir, 'tuff_native_file_index.node'))
+
+    expect(() =>
+      verifyPackagedNativeAddons({ appOutDir, electronPlatformName: 'darwin' }, { strict: true })
+    ).toThrow(/Packaged native addons missing from .*: tuff_native_file_index\.node\./)
+  })
+
   it('rejects a strict darwin package whose browser bridge is missing', async () => {
     const { appOutDir, releaseDir } = await createPackagedNativeAddonFixture([
       'tuff_native_ocr.node',
       'tuff_native_audio.node',
+      'tuff_native_file_index.node',
       'tuff-native-translation',
       'tuff-native-update',
       'tuff-browser-bridge'
@@ -327,6 +351,7 @@ describe('verifyPackagedNativeAddons', () => {
     const { appOutDir, releaseDir } = await createPackagedNativeAddonFixture([
       'tuff_native_ocr.node',
       'tuff_native_audio.node',
+      'tuff_native_file_index.node',
       'tuff-native-update',
       'tuff-browser-bridge',
       helperName
@@ -347,6 +372,7 @@ describe('verifyPackagedNativeAddons', () => {
     const { appOutDir, releaseDir } = await createPackagedNativeAddonFixture([
       'tuff_native_ocr.node',
       'tuff_native_audio.node',
+      'tuff_native_file_index.node',
       'tuff-native-update',
       'tuff-browser-bridge'
     ])
@@ -367,6 +393,7 @@ describe('verifyPackagedNativeAddons', () => {
     const { appOutDir } = await createPackagedNativeAddonFixture([
       'tuff_native_ocr.node',
       'tuff_native_audio.node',
+      'tuff_native_file_index.node',
       'tuff-browser-bridge.exe'
     ])
 
@@ -383,6 +410,7 @@ describe('verifyPackagedNativeAddons', () => {
       const { appOutDir, releaseDir } = await createPackagedNativeAddonFixture([
         'tuff_native_ocr.node',
         'tuff_native_audio.node',
+        'tuff_native_file_index.node',
         'tuff-native-translation',
         'tuff-native-update',
         'tuff-browser-bridge'
@@ -512,18 +540,42 @@ describe('verifyPackagedFdBinary', () => {
   })
 
   it('skips verification for a target with no bundled fd and leaves the package build intact', async () => {
-    // darwin-x64 has no platform package: packaging must succeed and the runtime falls back to
+    // linux-arm has no prebuilt fd package: packaging must succeed and the runtime falls back to
     // the legacy walker rather than failing the build for a binary that does not exist.
     const { appOutDir } = await createPackagedFdFixture()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     try {
       expect(() =>
-        verifyPackagedFdBinary({ appOutDir, electronPlatformName: 'darwin', arch: 1 })
+        verifyPackagedFdBinary({ appOutDir, electronPlatformName: 'linux', arch: 2 })
       ).not.toThrow()
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('darwin-x64'))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('linux-arm'))
     } finally {
       warn.mockRestore()
     }
+  })
+})
+
+describe('afterPack macOS architecture guard', () => {
+  it('rejects macOS Intel (x64) packaging in afterPack', async () => {
+    const workspaceRoot = await fs.mkdtemp(path.join(tmpdir(), 'after-pack-darwin-x64-'))
+    fixtureRoots.push(workspaceRoot)
+
+    const appOutDir = path.join(workspaceRoot, 'dist', 'mac')
+    const plistPath = path.join(appOutDir, 'tuff.app', 'Contents', 'Info.plist')
+    await fs.mkdir(path.dirname(plistPath), { recursive: true })
+    await fs.writeFile(
+      plistPath,
+      '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>LSUIElement</key><true/></dict></plist>\n'
+    )
+
+    await expect(
+      afterPack({
+        appOutDir,
+        electronPlatformName: 'darwin',
+        arch: 1,
+        packager: { appInfo: { productFilename: 'tuff' } }
+      })
+    ).rejects.toThrow(/Apple Silicon \(arm64\) only/)
   })
 })

@@ -9,6 +9,7 @@ import { Marked } from 'marked'
 import { forwardRef, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useSignal } from '../../hooks/useReactivity'
 import { cn, mergeRefs } from '../../utils/cn'
+import { sanitizeHtmlForSsr, ssrDropRawHtmlExtension } from '../../utils/ssr-markdown-sanitize'
 import { TxImagePreview } from '../base-b/media'
 import { TxEdgeFadeMask } from '../pro/edge-fade-mask'
 import { createReactiveStreamPacer, segmentWords, streamRevealDuration } from '../stream-pacer'
@@ -585,7 +586,7 @@ function lastCharacterRect(el: HTMLElement): DOMRect | null {
 function sanitizeHtml(html: string): string {
   if (hasWindow() && typeof DOMPurify?.sanitize === 'function')
     return DOMPurify.sanitize(html)
-  return ''
+  return sanitizeHtmlForSsr(html)
 }
 
 export const TxStreamMarkdown = forwardRef<HTMLDivElement, TxStreamMarkdownProps>((
@@ -666,6 +667,9 @@ export const TxStreamMarkdown = forwardRef<HTMLDivElement, TxStreamMarkdownProps
     copyTableText,
   }
 
+  const sanitizeRef = useRef(sanitize)
+  sanitizeRef.current = sanitize
+
   const markedInstance = useMemo(() => {
     return new Marked({ gfm: true, breaks: true })
       .use(cjkEmphasisExtension())
@@ -681,6 +685,7 @@ export const TxStreamMarkdown = forwardRef<HTMLDivElement, TxStreamMarkdownProps
           },
         })),
       )
+      .use(ssrDropRawHtmlExtension(() => !hasWindow() && sanitizeRef.current))
   }, [renderMath])
 
   // Word-level pacer when `paced` is enabled
@@ -785,9 +790,6 @@ export const TxStreamMarkdown = forwardRef<HTMLDivElement, TxStreamMarkdownProps
   }, [isPacing, content, revealed, pacedUnitEnds])
 
   const effectiveStreaming = streaming || (isPacing && (pacerState === 'streaming' || pacerState === 'draining'))
-
-  const sanitizeRef = useRef(sanitize)
-  sanitizeRef.current = sanitize
 
   const blockStreamRef = useRef<{ marked: Marked, stream: ReturnType<typeof createBlockStream> } | null>(null)
   if (!blockStreamRef.current || blockStreamRef.current.marked !== markedInstance) {

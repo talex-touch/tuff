@@ -1385,7 +1385,7 @@ export async function runCreate(options: CreateOptions = {}): Promise<void> {
 
   const tier: PluginScaffoldTier = options.type
     ? normalizePluginTier(options.type)
-    : await askSelect(t('create.selectType'), tierOptions)
+    : (options.yes ? 'declarative' : await askSelect(t('create.selectType'), tierOptions))
 
   let language: 'typescript' | 'javascript' = options.language || (tier === 'surface' ? 'typescript' : 'javascript')
   if (tier === 'surface' && !options.language && !options.yes) {

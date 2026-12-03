@@ -73,6 +73,8 @@ function serveFiles(bodies: Record<string, Buffer>): Map<string, number> {
   return calls
 }
 
+const publicLookup = async () => [{ address: '93.184.216.34' }]
+
 async function storeRoot(): Promise<string> {
   return await mkdtemp(join(tmpdir(), 'tuff-model-install-'))
 }
@@ -86,7 +88,7 @@ describe('installing a speech bundle', () => {
     const root = await storeRoot()
     serveFiles({ 'https://cdn.test/demo.bin': WEIGHTS })
 
-    const report = await installSpeechBundle(spec(), { root })
+    const report = await installSpeechBundle(spec(), { root, lookup: publicLookup })
 
     expect(report.downloaded).toEqual([{ file: 'demo.bin', bytes: WEIGHTS.byteLength }])
     // The real assertion: this is the store's own resolver, not a check on files we assume.
@@ -101,7 +103,7 @@ describe('installing a speech bundle', () => {
     const root = await storeRoot()
     serveFiles({ 'https://cdn.test/demo.bin': Buffer.from('a different model entirely'.repeat(4)) })
 
-    await expect(installSpeechBundle(spec(), { root })).rejects.toMatchObject({
+    await expect(installSpeechBundle(spec(), { root, lookup: publicLookup })).rejects.toMatchObject({
       code: 'SPEECH_BUNDLE_DIGEST_MISMATCH',
     })
 
@@ -129,7 +131,7 @@ describe('installing a speech bundle', () => {
       ],
     })
 
-    await expect(installSpeechBundle(twoFiles, { root })).rejects.toMatchObject({
+    await expect(installSpeechBundle(twoFiles, { root, lookup: publicLookup })).rejects.toMatchObject({
       code: 'SPEECH_BUNDLE_DIGEST_MISMATCH',
     })
 
@@ -141,8 +143,8 @@ describe('installing a speech bundle', () => {
     const root = await storeRoot()
     const calls = serveFiles({ 'https://cdn.test/demo.bin': WEIGHTS })
 
-    await installSpeechBundle(spec(), { root })
-    const report = await installSpeechBundle(spec(), { root })
+    await installSpeechBundle(spec(), { root, lookup: publicLookup })
+    const report = await installSpeechBundle(spec(), { root, lookup: publicLookup })
 
     expect(report.reused).toEqual([{ file: 'demo.bin', bytes: WEIGHTS.byteLength }])
     expect(calls.get('https://cdn.test/demo.bin')).toBe(1)
@@ -151,10 +153,10 @@ describe('installing a speech bundle', () => {
   it('replaces a file on disk that no longer matches', async () => {
     const root = await storeRoot()
     serveFiles({ 'https://cdn.test/demo.bin': WEIGHTS })
-    await installSpeechBundle(spec(), { root })
+    await installSpeechBundle(spec(), { root, lookup: publicLookup })
     await writeFile(join(root, 'demo-model', '1.0.0', 'demo.bin'), 'corrupted')
 
-    const report = await installSpeechBundle(spec(), { root })
+    const report = await installSpeechBundle(spec(), { root, lookup: publicLookup })
 
     expect(report.downloaded).toHaveLength(1)
     expect((await readFile(join(root, 'demo-model', '1.0.0', 'demo.bin'))).equals(WEIGHTS)).toBe(true)
@@ -202,9 +204,51 @@ describe('installing a speech bundle', () => {
   it('removes an installed version and its directory', async () => {
     const root = await storeRoot()
     serveFiles({ 'https://cdn.test/demo.bin': WEIGHTS })
-    await installSpeechBundle(spec(), { root })
+    await installSpeechBundle(spec(), { root, lookup: publicLookup })
 
     expect(await removeSpeechBundle(root, 'demo-model', '1.0.0')).toBe(true)
     expect(await listInstalledModels(root)).toEqual([])
+  })
+
+  it('rejects private, loopback, metadata, and non-HTTPS bundle URLs upfront', async () => {
+    const root = await storeRoot()
+    const fetchSpy = vi.fn()
+
+    for (const unsafeUrl of [
+      'http://cdn.test/demo.bin',
+      'https://127.0.0.1/demo.bin',
+      'https://localhost/demo.bin',
+      'https://169.254.169.254/latest/meta-data',
+      'https://10.0.0.1/demo.bin',
+    ]) {
+      await expect(
+        installSpeechBundle(
+          spec({
+            files: [{ ...spec().files[0]!, url: unsafeUrl }],
+          }),
+          { root, fetchImpl: fetchSpy as unknown as typeof fetch, lookup: publicLookup },
+        ),
+      ).rejects.toMatchObject({ code: 'SPEECH_BUNDLE_INVALID' })
+    }
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('blocks redirect downgrades to HTTP, loopback, or metadata endpoints', async () => {
+    const root = await storeRoot()
+
+    for (const redirectTarget of [
+      'http://127.0.0.1/evil.bin',
+      'https://127.0.0.1/evil.bin',
+      'https://169.254.169.254/latest/meta-data',
+    ]) {
+      const redirectFetch = vi.fn(async () => new Response(null, {
+        status: 302,
+        headers: { location: redirectTarget },
+      })) as unknown as typeof fetch
+
+      await expect(
+        installSpeechBundle(spec(), { root, fetchImpl: redirectFetch, lookup: publicLookup }),
+      ).rejects.toMatchObject({ code: 'SPEECH_BUNDLE_DOWNLOAD_FAILED' })
+    }
   })
 })

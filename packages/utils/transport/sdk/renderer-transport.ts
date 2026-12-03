@@ -1129,10 +1129,7 @@ export class TuffRendererTransport implements ITuffTransport {
   }
 
   /**
-   * Forces immediate flush of all pending batch requests.
-   *
-   * @remarks
-   * Phase 1: No-op. Batching will be implemented in Phase 2.
+   * Forces immediate flush of all pending batch requests across all queued events.
    */
   async flush(): Promise<void> {
     const eventNames = Array.from(this.batchQueues.keys())

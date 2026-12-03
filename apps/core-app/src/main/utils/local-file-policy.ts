@@ -112,8 +112,6 @@ export function getAllowedLocalFileRoots(options: { includeCwd?: boolean } = {})
     path.join(userData, 'temp'),
     path.join(runtimeRoot, 'temp'),
     ...runtimePluginResourceRoots,
-    appPathSafe('temp'),
-    os.tmpdir(),
     ...winRoots,
     ...linuxRoots,
     '/Applications',

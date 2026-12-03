@@ -1,11 +1,16 @@
-import { createError, readBody } from 'h3'
+import { createError, defineEventHandler, readBody } from 'h3'
 import { requireAuth } from '../../utils/auth'
+import { requireAuthCsrf } from '../../utils/authCsrf'
 import { updateUserProfile } from '../../utils/authStore'
 import { normalizeLocaleCode } from '../../utils/locale'
 
 export default defineEventHandler(async (event) => {
-  const { userId } = await requireAuth(event)
+  const auth = await requireAuth(event)
+  const { userId } = auth
   const body = await readBody(event)
+  if (auth.authSource === 'session') {
+    await requireAuthCsrf(event, body && typeof body === 'object' ? body as Record<string, unknown> : null)
+  }
   const hasName = Object.prototype.hasOwnProperty.call(body ?? {}, 'name')
   const hasImage = Object.prototype.hasOwnProperty.call(body ?? {}, 'image')
   const hasLocale = Object.prototype.hasOwnProperty.call(body ?? {}, 'locale')

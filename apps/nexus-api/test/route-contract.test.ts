@@ -176,7 +176,9 @@ describe('nexus-api route & architecture contract guard', () => {
     expect(allDepNames.filter(dep => forbiddenDeps.includes(dep))).toEqual([])
 
     const serverFiles = walkFiles(serverRoot).filter(f => /\.[cm]?ts$/.test(f))
-    const badImportPattern = /(?:from|import)\s+['"](?:#imports|nuxt|vue|@nuxt\/content|@sidebase\/nuxt-auth|next-auth|.*(?:platformGovernanceStore|adminAuditStore|ipSecurityStore|uploadGovernance|notificationDispatcher|creditsStore|creditPricingStore|subscriptionStore|planCatalog|teamStore|teamContext|teamInviteValidation|syncStoreV1|syncErrors|deviceAttestStore|browserNotificationInboxStore|browserPushSubscriptionStore))['"]/
+    // Keep Nuxt/Vue/legacy-auth and truly retired feature modules forbidden, while allowing the
+    // required billing, security, governance-event, and admin-audit stores restored for cutover parity.
+    const badImportPattern = /(?:from|import)\s+['"](?:#imports|nuxt|vue|@nuxt\/content|@sidebase\/nuxt-auth|next-auth|.*(?:uploadGovernance|notificationDispatcher|teamContext|teamInviteValidation|syncStoreV1|syncErrors|deviceAttestStore|browserNotificationInboxStore|browserPushSubscriptionStore))['"]/
     const violations: string[] = []
     for (const file of serverFiles) {
       const content = readFileSync(file, 'utf8')

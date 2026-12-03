@@ -15,6 +15,7 @@ import {
   type LlmAdapterKey,
   type LlmWireProtocol,
 } from '#shared/provider-registry'
+import { isPrivateHost } from './webhookUrlPolicy'
 
 export type { LlmAdapterKey, LlmWireProtocol }
 
@@ -202,6 +203,15 @@ export function assertHttpBaseUrl(rawUrl: string): string {
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw createError({ statusCode: 400, statusMessage: 'Provider endpoint must use http:// or https://.' })
+  }
+  if (parsed.username || parsed.password) {
+    throw createError({ statusCode: 400, statusMessage: 'Provider endpoint must not embed credentials.' })
+  }
+  if (isPrivateHost(parsed.hostname)) {
+    throw createError({
+      statusCode: 400,
+      statusMessage: 'Provider endpoint must not target private, loopback, or link-local addresses.',
+    })
   }
   return trimmed
 }

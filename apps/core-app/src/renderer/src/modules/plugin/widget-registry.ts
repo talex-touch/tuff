@@ -35,7 +35,11 @@ import {
   recordWidgetFailure,
   recordWidgetSandboxEvidence
 } from './widget-diagnostics'
-import { TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES } from '../../../../shared/privileged-plugins'
+import {
+  TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES,
+  isTrustedWidgetProvenanceVerified,
+  type TrustedWidgetProvenance
+} from '../../../../shared/privileged-plugins'
 import {
   WIDGET_SANDBOX_AUDIT_MAX_ENTRIES,
   WIDGET_SANDBOX_QUOTA_MAX_CALLS,
@@ -1916,19 +1920,44 @@ function recordWidgetRuntimeFailure(
   recordWidgetFailure(failure)
 }
 
-function assertTrustedInProcessWidgetPlugin(payload: WidgetRegistrationPayload): void {
-  if (isTrustedInProcessWidgetPlugin(payload.pluginName)) {
-    return
-  }
-  throw recordWidgetSandboxDenial(
-    payload.widgetId,
-    payload.pluginName,
-    'dynamicExecution',
-    'untrusted-plugin-in-process-widget-blocked'
-  )
+type WidgetRegistrationPayloadWithProvenance = WidgetRegistrationPayload & {
+  provenance?: TrustedWidgetProvenance
 }
 
-export async function handleWidgetRegister(payload: WidgetRegistrationPayload): Promise<void> {
+export interface HandleWidgetRegisterOptions {
+  requireProvenance?: boolean
+}
+
+function assertTrustedInProcessWidgetPlugin(
+  payload: WidgetRegistrationPayloadWithProvenance,
+  options?: HandleWidgetRegisterOptions
+): void {
+  if (!isTrustedInProcessWidgetPlugin(payload.pluginName)) {
+    throw recordWidgetSandboxDenial(
+      payload.widgetId,
+      payload.pluginName,
+      'dynamicExecution',
+      'untrusted-plugin-in-process-widget-blocked'
+    )
+  }
+  const hasExplicitProvenance = Object.prototype.hasOwnProperty.call(payload, 'provenance')
+  if (
+    (options?.requireProvenance === true || hasExplicitProvenance) &&
+    !isTrustedWidgetProvenanceVerified(payload.provenance, payload.pluginName)
+  ) {
+    throw recordWidgetSandboxDenial(
+      payload.widgetId,
+      payload.pluginName,
+      'dynamicExecution',
+      'untrusted-plugin-in-process-widget-provenance-blocked'
+    )
+  }
+}
+
+export async function handleWidgetRegister(
+  payload: WidgetRegistrationPayloadWithProvenance,
+  options?: HandleWidgetRegisterOptions
+): Promise<void> {
   if (
     registeredWidgetHashes.get(payload.widgetId) === payload.hash &&
     getCustomRenderer(payload.widgetId)
@@ -1945,7 +1974,7 @@ export async function handleWidgetRegister(payload: WidgetRegistrationPayload): 
     clearWidgetSandboxEvidence(payload.widgetId)
     sandboxEvidence = buildWidgetSandboxEvidence(payload)
     recordWidgetSandboxEvidence(sandboxEvidence)
-    assertTrustedInProcessWidgetPlugin(payload)
+    assertTrustedInProcessWidgetPlugin(payload, options)
     if (isDev) {
       devLog(
         `[WidgetRegistry] register widget ${payload.widgetId} (${payload.pluginName}:${payload.featureId})`
@@ -1996,14 +2025,17 @@ export async function handleWidgetRegister(payload: WidgetRegistrationPayload): 
   }
 }
 
-export async function handleWidgetUpdate(payload: WidgetRegistrationPayload): Promise<void> {
+export async function handleWidgetUpdate(
+  payload: WidgetRegistrationPayloadWithProvenance,
+  options?: HandleWidgetRegisterOptions
+): Promise<void> {
   let sandboxEvidence: WidgetSandboxEvidence | undefined
   try {
     clearWidgetFailure(payload.widgetId)
     clearWidgetSandboxEvidence(payload.widgetId)
     sandboxEvidence = buildWidgetSandboxEvidence(payload)
     recordWidgetSandboxEvidence(sandboxEvidence)
-    assertTrustedInProcessWidgetPlugin(payload)
+    assertTrustedInProcessWidgetPlugin(payload, options)
     if (isDev) {
       devLog(
         `[WidgetRegistry] update widget ${payload.widgetId} (${payload.pluginName}:${payload.featureId})`
@@ -2086,8 +2118,20 @@ function bindTransportHandlers(): boolean {
   if (transportBindingsReady) return true
   const disposers: Array<() => void> = []
   try {
-    disposers.push(transport.on(widgetRegisterEvent, handleWidgetRegister))
-    disposers.push(transport.on(widgetUpdateEvent, handleWidgetUpdate))
+    disposers.push(
+      transport.on(widgetRegisterEvent, (payload) =>
+        handleWidgetRegister(payload as WidgetRegistrationPayloadWithProvenance, {
+          requireProvenance: true
+        })
+      )
+    )
+    disposers.push(
+      transport.on(widgetUpdateEvent, (payload) =>
+        handleWidgetUpdate(payload as WidgetRegistrationPayloadWithProvenance, {
+          requireProvenance: true
+        })
+      )
+    )
     disposers.push(transport.on(widgetFailedEvent, handleWidgetFailed))
     disposers.push(transport.on(widgetUnregisterEvent, handleWidgetUnregister))
     transportBindingsReady = true

@@ -11,7 +11,6 @@ import type { PublisherSigningKeyRecord, VerifiedPublisherSignature } from './pl
 import type { TpexExtractedMetadata } from './tpex'
 import { Buffer } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
-import process from 'node:process'
 import { serializePluginSecurityScanReport } from '@talex-touch/utils/plugin'
 import { createError } from 'h3'
 import { useStorage } from 'nitropack/runtime/internal/storage'
@@ -165,33 +164,6 @@ async function extractTpexForAdmission(
     throw error
   }
 }
-
-// region debug [DBG-nexus-coreapp-planprd-2026-01-12]
-const DBG_SID = 'DBG-nexus-coreapp-planprd-2026-01-12'
-const DBG_ENABLED = process.env.TALEX_WORKFLOW_DEBUG === DBG_SID
-const DBG_LOG_PATH = '.workflow/.debug/DBG-nexus-coreapp-planprd-2026-01-12/debug.log'
-
-async function dbgLog(
-  hid: string,
-  loc: string,
-  msg: string,
-  data: Record<string, unknown>,
-): Promise<void> {
-  if (!DBG_ENABLED)
-    return
-
-  try {
-    const fs = await import('node:fs')
-    const path = await import('node:path')
-    fs.mkdirSync(path.dirname(DBG_LOG_PATH), { recursive: true })
-    fs.appendFileSync(
-      DBG_LOG_PATH,
-      `${JSON.stringify({ sid: DBG_SID, hid, loc, msg, data, ts: Date.now() })}\n`,
-    )
-  }
-  catch {}
-}
-// endregion
 
 export type PluginChannel = 'SNAPSHOT' | 'BETA' | 'RELEASE'
 export type PluginStatus = 'draft' | 'pending' | 'approved' | 'rejected'
@@ -3627,14 +3599,6 @@ export async function incrementPluginInstalls(event: H3Event, pluginId: string):
     `).bind(pluginId).first<{ installs: number }>()
 
     const installs = Number(row?.installs ?? 0)
-    // region debug [H2]
-    await dbgLog(
-      'H2',
-      'nexus/server/utils/pluginsStore.ts:incrementPluginInstalls',
-      'increment installs (d1)',
-      { pluginId, hasDb: true, installs },
-    )
-    // endregion
     return installs
   }
 
@@ -3655,14 +3619,6 @@ export async function incrementPluginInstalls(event: H3Event, pluginId: string):
   }
   await writeCollection(PLUGINS_KEY, plugins)
 
-  // region debug [H2]
-  await dbgLog(
-    'H2',
-    'nexus/server/utils/pluginsStore.ts:incrementPluginInstalls',
-    'increment installs (fallback)',
-    { pluginId, hasDb: false, installs },
-  )
-  // endregion
   return installs
 }
 

@@ -111,8 +111,7 @@ jobs:
         # up by that exact string. Renaming `os` therefore disables code signing silently.
         # `image` is the runner that actually executes, pinned so a tag rebuild cannot land on
         # a different toolchain. Bump `image` deliberately; leave `os` alone.
-        # `timeout` is per platform. macOS builds, signs and notarizes two architectures:
-        # v2.4.15-beta.6 took 59m51s and beta.9 56m against the old shared 60-minute cap.
+        # `timeout` is per platform. macOS builds, signs and notarizes Apple Silicon (arm64) only.
         include:
           - os: windows-2022
             image: windows-2022
@@ -503,12 +502,12 @@ jobs:
 
       # `pnpm install` does not build these. The package's install hook is
       # `node-gyp configure build`, and binding.gyp declares only the ocr and everything targets;
-      # the audio and screenshot addons are Rust artifacts. Until now the only things that built
-      # them were the dev wrapper (`apps/core-app/scripts/dev-electron-wrapper.mjs`, developer
-      # machines only) and native-protocol.yml, which is a contract-test workflow and produces no
-      # release artifact. So the packaged app shipped without them: 2.4.14-beta.47 had no
-      # tuff_native_audio.node and every voice entry point in that build was dead (#322), and the
-      # screenshot addon was absent the same way (#321).
+      # the audio, screenshot, and file-index addons are Rust artifacts. Until now the only things
+      # that built them were the dev wrapper (`apps/core-app/scripts/dev-electron-wrapper.mjs`,
+      # developer machines only) and native-protocol.yml, which is a contract-test workflow and
+      # produces no release artifact. So the packaged app shipped without them: 2.4.14-beta.47 had
+      # no tuff_native_audio.node and every voice entry point in that build was dead (#322), and the
+      # screenshot and file-index addons were absent the same way (#321).
       #
       # Both verifiers pass on a runner with no microphone and no display server — they
       # distinguish the reason the *native module* reports (no-input-device,
@@ -520,10 +519,6 @@ jobs:
         with:
           toolchain: '1.100.0'
 
-      - name: Prepare universal Chrome bridge targets
-        if: matrix.os == 'macos-latest'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
       - name: Cache Rust workspace
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -534,21 +529,23 @@ jobs:
           pnpm -C packages/tuff-native run build:audio &&
           pnpm -C packages/tuff-native run verify:audio-production &&
           pnpm -C packages/tuff-native run build:screenshot &&
-          pnpm -C packages/tuff-native run verify:screenshot-production
+          pnpm -C packages/tuff-native run verify:screenshot-production &&
+          pnpm -C packages/tuff-native run build:file-index &&
+          pnpm -C packages/tuff-native run test:file-index
 
       - name: Build Rust OCR helper
-        run: node packages/tuff-native/scripts/build-ocr.js ${{ matrix.os == 'macos-latest' && '--universal' || '' }}
+        run: node packages/tuff-native/scripts/build-ocr.js
 
       - name: Build Chrome Native Messaging host
-        run: node packages/tuff-native/scripts/build-browser-bridge.js ${{ matrix.os == 'macos-latest' && '--universal' || '' }}
+        run: node packages/tuff-native/scripts/build-browser-bridge.js
 
       - name: Build macOS on-device translation helper
         if: matrix.os == 'macos-latest'
-        run: node packages/tuff-native/scripts/build-translation.js --universal
+        run: node packages/tuff-native/scripts/build-translation.js
 
       - name: Build macOS atomic update helper
         if: matrix.os == 'macos-latest'
-        run: node packages/tuff-native/scripts/build-update.js --universal
+        run: node packages/tuff-native/scripts/build-update.js
 
       - name: Build Tuff App
         shell: bash
@@ -598,9 +595,9 @@ jobs:
                 echo "ERROR: Windows beta build failed with exit code $?"
               }
             elif [ "$RUNNER_OS" = "macOS" ]; then
-              echo "Building macOS beta..."
-              echo "Using NODE_OPTIONS=--max-old-space-size=6144 for macOS beta build"
-              NODE_OPTIONS="--max-old-space-size=6144" SKIP_INSTALL_APP_DEPS=true pnpm build:app --target=mac --type=beta || {
+              echo "Building macOS arm64 beta..."
+              echo "Using NODE_OPTIONS=--max-old-space-size=6144 for macOS arm64 beta build"
+              NODE_OPTIONS="--max-old-space-size=6144" SKIP_INSTALL_APP_DEPS=true pnpm build:app --target=mac --arch=arm64 --type=beta || {
                 BUILD_FAILED=true
                 echo "ERROR: macOS beta build failed with exit code $?"
               }
@@ -620,9 +617,9 @@ jobs:
                 echo "ERROR: Windows snapshot build failed with exit code $?"
               }
             elif [ "$RUNNER_OS" = "macOS" ]; then
-              echo "Building macOS snapshot..."
-              echo "Using NODE_OPTIONS=--max-old-space-size=6144 for macOS snapshot build"
-              NODE_OPTIONS="--max-old-space-size=6144" SKIP_INSTALL_APP_DEPS=true pnpm build:app --target=mac --type=snapshot || {
+              echo "Building macOS arm64 snapshot..."
+              echo "Using NODE_OPTIONS=--max-old-space-size=6144 for macOS arm64 snapshot build"
+              NODE_OPTIONS="--max-old-space-size=6144" SKIP_INSTALL_APP_DEPS=true pnpm build:app --target=mac --arch=arm64 --type=snapshot || {
                 BUILD_FAILED=true
                 echo "ERROR: macOS snapshot build failed with exit code $?"
               }
@@ -642,9 +639,9 @@ jobs:
                 echo "ERROR: Windows release build failed with exit code $?"
               }
             elif [ "$RUNNER_OS" = "macOS" ]; then
-              echo "Building macOS release..."
-              echo "Using NODE_OPTIONS=--max-old-space-size=6144 for macOS release build"
-              NODE_OPTIONS="--max-old-space-size=6144" SKIP_INSTALL_APP_DEPS=true pnpm build:app --target=mac --type=release || {
+              echo "Building macOS arm64 release..."
+              echo "Using NODE_OPTIONS=--max-old-space-size=6144 for macOS arm64 release build"
+              NODE_OPTIONS="--max-old-space-size=6144" SKIP_INSTALL_APP_DEPS=true pnpm build:app --target=mac --arch=arm64 --type=release || {
                 BUILD_FAILED=true
                 echo "ERROR: macOS release build failed with exit code $?"
               }
@@ -990,20 +987,23 @@ jobs:
           while IFS= read -r app_bundle; do
             app_bundles+=("${app_bundle}")
           done < <(find apps/core-app/dist -type d -name "*.app" -prune -print | sort)
-          if [ "${#app_bundles[@]}" -ne 2 ]; then
-            echo "Expected exactly two macOS app bundles, found ${#app_bundles[@]}."
+          if [ "${#app_bundles[@]}" -ne 1 ]; then
+            echo "Expected exactly one macOS arm64 app bundle, found ${#app_bundles[@]}."
             printf '  %s\n' "${app_bundles[@]}"
             exit 1
           fi
 
-          app_bundle_args=()
-          for app_bundle in "${app_bundles[@]}"; do
-            app_bundle_args+=(--app-bundle "${app_bundle}")
-          done
+          app_bundle="${app_bundles[0]}"
+          main_bin="${app_bundle}/Contents/MacOS/$(basename "${app_bundle}" .app)"
+          bundle_archs=$(lipo -archs "${main_bin}")
+          if [ "${bundle_archs}" != "arm64" ]; then
+            echo "Expected arm64-only macOS executable at ${main_bin}, found: ${bundle_archs}"
+            exit 1
+          fi
 
           node apps/core-app/scripts/verify-macos-release-signing.mjs \
             --mode "${TUFF_MAC_NATIVE_SIGNING_MODE:-developer-id}" \
-            "${app_bundle_args[@]}" \
+            --app-bundle "${app_bundle}" \
             --output apps/core-app/dist/release-signing-evidence.json
 
       - name: Cleanup macOS Notarization Credential File

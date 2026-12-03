@@ -1,4 +1,4 @@
-import { createError, send, setResponseHeader } from 'h3'
+import { createError, defineEventHandler, send, setResponseHeader } from 'h3'
 import { requireAuth } from '../../../utils/auth'
 import { openEdgeCache } from '../../../utils/edgeCache'
 import {
@@ -37,11 +37,13 @@ export default defineEventHandler(async (event) => {
   try {
     catalog = await readSpeechCatalog()
   } catch (error) {
-    if (error instanceof SpeechCatalogUnavailableError)
+    if (error instanceof SpeechCatalogUnavailableError) {
+      console.error('[v1/speech/models] Speech model catalog unavailable:', error)
       throw createError({
         statusCode: 502,
-        statusMessage: `Speech model catalog is unavailable: ${error.message}`,
+        statusMessage: 'Speech model catalog is unavailable.',
       })
+    }
     throw error
   }
 

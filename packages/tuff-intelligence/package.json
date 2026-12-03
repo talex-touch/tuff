@@ -70,6 +70,8 @@
     "dev": "tsup src/index.ts src/client.ts src/light.ts src/types/intelligence.ts src/a2a/index.ts src/acp/index.ts --format esm --dts --splitting --clean --target node24 --platform node --watch",
     "lint": "eslint \"src/**/*.{ts,tsx}\"",
     "lint:fix": "eslint \"src/**/*.{ts,tsx}\" --fix",
+    "test": "vitest run --testTimeout 120000",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "clean": "rimraf dist"
   },
   "peerDependencies": {

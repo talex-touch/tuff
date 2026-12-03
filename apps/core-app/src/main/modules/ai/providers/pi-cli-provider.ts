@@ -245,9 +245,9 @@ function firstUserPrompt(payload: IntelligenceChatPayload): string {
  * Chat backed by the locally installed `pi` CLI.
  *
  * Registered under `LOCAL` rather than as a new provider type: `hasUsableRuntimeCredential` treats
- * every `LOCAL` provider as usable without a key, which is exactly right here — `pi` carries its own
- * credentials — and the privacy layer already classifies a `local` provider with no `baseUrl` as an
- * on-device destination.
+ * every `LOCAL` provider as usable without a key, which is right here because `pi` and external
+ * CLIs carry their own credentials. Privacy disclosure classifies CLI-backed providers as remote
+ * destinations unless an explicit loopback `baseUrl` is configured.
  */
 /**
  * Each third-party CLI binary runs only under its own scheduler; the scheduler picks the executor,
@@ -791,6 +791,7 @@ export class PiCliProvider extends IntelligenceProvider {
     let committedLength = 0
     let usage: IntelligenceUsageInfo | undefined
     let model: string | undefined
+    let provider: string | undefined
 
     for await (const chunk of this.chatStream(payload, options)) {
       if (chunk.partEvent?.kind === 'message-commit') committedLength = content.length
@@ -798,6 +799,7 @@ export class PiCliProvider extends IntelligenceProvider {
       if (chunk.delta) content += chunk.delta
       if (chunk.usage) usage = chunk.usage
       if (chunk.model) model = chunk.model
+      if (chunk.provider) provider = chunk.provider
     }
 
     return {
@@ -807,7 +809,7 @@ export class PiCliProvider extends IntelligenceProvider {
       model: model ?? this.resolveModel(options) ?? 'pi',
       latency: Date.now() - startTime,
       traceId,
-      provider: this.type
+      provider: provider ?? this.type
     }
   }
 

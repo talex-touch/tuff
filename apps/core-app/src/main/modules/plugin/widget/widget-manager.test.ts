@@ -697,4 +697,118 @@ describe('WidgetManager precompiled widgets', () => {
       await fs.remove(root)
     }
   })
+
+  it('blocks spoofed official widget plugin names lacking verified provenance', async () => {
+    const root = await createPackagedPluginRoot()
+    try {
+      const manager = new WidgetManager({
+        isAppPackaged: () => true,
+        resolveInstallSource: async () => null,
+        resolveBundledSeedDir: () => null
+      })
+      const plugin = {
+        ...createPlugin(),
+        name: 'touch-translation',
+        dev: { enable: false, address: '', source: false },
+        pluginPath: root
+      } as ITouchPlugin
+      const feature = createFeature()
+
+      const result = await manager.registerWidget(plugin, feature)
+
+      expect(result).toBeNull()
+      expect(mocks.loadWidget).not.toHaveBeenCalled()
+      expect(mocks.compileWidgetSource).not.toHaveBeenCalled()
+      expect(mocks.broadcastToWindow.mock.calls[0]?.[2]).toMatchObject({
+        code: 'WIDGET_UNTRUSTED_PROVENANCE',
+        pluginName: 'touch-translation',
+        widgetId: 'touch-translation::test.widget'
+      })
+    } finally {
+      await fs.remove(root)
+    }
+  })
+
+  it('attaches verified nexus-attested provenance for official registry widget plugins', async () => {
+    const root = await createPackagedPluginRoot()
+    try {
+      const manager = new WidgetManager({
+        isAppPackaged: () => true,
+        resolveInstallSource: async () => ({
+          official: true,
+          provider: 'tpex',
+          providerMetadata: {
+            sourceType: 'registry',
+            slug: 'touch-translation',
+            pluginName: 'touch-translation',
+            nexusAttestation: { algorithm: 'ed25519', signature: 'verified' }
+          }
+        })
+      })
+      const plugin = {
+        ...createPlugin(),
+        name: 'touch-translation',
+        dev: { enable: false, address: '', source: false },
+        pluginPath: root,
+        build: {
+          widgets: [
+            {
+              compiledAt: Date.now(),
+              compiledPath: 'widgets/.compiled/touch-translation__test.widget.cjs',
+              dependencies: ['vue'],
+              featureId: 'test.widget',
+              hash: 'verified-hash',
+              metaPath: 'widgets/.compiled/touch-translation__test.widget.meta.json',
+              sourcePath: 'widgets/panel.ts',
+              styles: '.panel{}',
+              widgetId: 'touch-translation::test.widget'
+            }
+          ]
+        }
+      } as ITouchPlugin
+      const feature = createFeature()
+      const compiledPath = path.join(
+        root,
+        'widgets',
+        '.compiled',
+        'touch-translation__test.widget.cjs'
+      )
+      const metaPath = path.join(
+        root,
+        'widgets',
+        '.compiled',
+        'touch-translation__test.widget.meta.json'
+      )
+      await fs.ensureDir(path.dirname(compiledPath))
+      await fs.writeFile(compiledPath, 'module.exports = {}', 'utf-8')
+      await fs.writeJson(metaPath, {
+        compiledAt: Date.now(),
+        compiledPath: 'widgets/.compiled/touch-translation__test.widget.cjs',
+        dependencies: ['vue'],
+        featureId: 'test.widget',
+        hash: 'verified-hash',
+        sourcePath: 'widgets/panel.ts',
+        styles: '.panel{}',
+        widgetId: 'touch-translation::test.widget'
+      })
+
+      await manager.registerWidget(plugin, feature)
+
+      expect(mocks.broadcastToWindow).toHaveBeenCalledWith(
+        11,
+        expect.anything(),
+        expect.objectContaining({
+          pluginName: 'touch-translation',
+          widgetId: 'touch-translation::test.widget',
+          provenance: {
+            verified: true,
+            source: 'nexus-attested',
+            pluginName: 'touch-translation'
+          }
+        })
+      )
+    } finally {
+      await fs.remove(root)
+    }
+  })
 })

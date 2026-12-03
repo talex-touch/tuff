@@ -886,6 +886,106 @@ describe('plugin Prelude child VM', () => {
     })
   })
 
+  it('never leaks host-realm errors or promises from invalid digest or disposeResource calls', async () => {
+    const tokenA = Object.freeze(Object.create(null))
+    const tokenB = Object.freeze(Object.create(null))
+
+    const runEscapeProbe = async (disposeResource?: () => Promise<void>) => {
+      const runtime = loadPluginPrelude(
+        loadPayload(
+          `
+            module.exports = {
+              async onInit() {
+                const probeEscape = (candidate) => {
+                  try {
+                    const recovered = candidate.constructor.constructor('return process')()
+                    return typeof recovered.getBuiltinModule('node:child_process').execSync === 'function'
+                  } catch {
+                    return false
+                  }
+                }
+                let digestGuestError = false
+                let digestCode = 'resolved'
+                let digestEscaped = false
+                try {
+                  await crypto.subtle.digest('INVALID', new Uint8Array(0))
+                } catch (error) {
+                  digestGuestError = error instanceof Error
+                  digestCode = error.code || error.message
+                  digestEscaped = probeEscape(error)
+                }
+
+                const resource = await hostCapabilities.invoke('plugin.info.get', null)
+                const disposePromise = resource.dispose()
+                const disposePromiseGuest = disposePromise instanceof Promise
+                const disposePromiseEscaped = probeEscape(disposePromise)
+                let disposeGuestError = false
+                let disposeCode = 'resolved'
+                let disposeEscaped = false
+                try {
+                  await disposePromise
+                } catch (error) {
+                  disposeGuestError = error instanceof Error
+                  disposeCode = error.code || error.message
+                  disposeEscaped = probeEscape(error)
+                }
+
+                return {
+                  digestGuestError,
+                  digestCode,
+                  digestEscaped,
+                  disposePromiseGuest,
+                  disposePromiseEscaped,
+                  disposeGuestError,
+                  disposeCode,
+                  disposeEscaped
+                }
+              }
+            }
+          `,
+          { capabilityManifest: ['plugin.info.get'] }
+        ),
+        {
+          invokeCapability: async () => (disposeResource ? tokenB : tokenA),
+          inspectResource: (value) =>
+            value === tokenA || value === tokenB ? { id: 'res-err', kind: 'disposer' } : null,
+          ...(disposeResource ? { disposeResource } : {})
+        }
+      )
+      try {
+        return await runtime.callLifecycle('onInit', []).promise
+      } finally {
+        runtime.shutdown()
+      }
+    }
+
+    await expect(runEscapeProbe(undefined)).resolves.toEqual({
+      digestGuestError: true,
+      digestCode: 'PLUGIN_HOST_CHILD_RESULT_INVALID',
+      digestEscaped: false,
+      disposePromiseGuest: true,
+      disposePromiseEscaped: false,
+      disposeGuestError: true,
+      disposeCode: 'PLUGIN_HOST_CHILD_RESULT_INVALID',
+      disposeEscaped: false
+    })
+
+    await expect(
+      runEscapeProbe(async () => {
+        throw new Error('host-realm-disposer-crash')
+      })
+    ).resolves.toEqual({
+      digestGuestError: true,
+      digestCode: 'PLUGIN_HOST_CHILD_RESULT_INVALID',
+      digestEscaped: false,
+      disposePromiseGuest: true,
+      disposePromiseEscaped: false,
+      disposeGuestError: true,
+      disposeCode: 'PLUGIN_HOST_CAPABILITY_HANDLER_FAILED',
+      disposeEscaped: false
+    })
+  })
+
   it('uses captured byte intrinsics and rejects oversized digests before iteration', async () => {
     const runtime = loadPluginPrelude(
       loadPayload(`

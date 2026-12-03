@@ -453,4 +453,53 @@ describe('PluginResolver', () => {
     expect(installedIndex).toBe(benignIndex)
     expect(installedIndex).not.toContain('child_process')
   })
+
+  it('rejects untrusted installs claiming official in-process widget names unless verifiedOfficial is set', async () => {
+    const root = await fse.mkdtemp(path.join(tmpdir(), 'plugin-resolver-widget-spoof-'))
+    createdRoots.push(root)
+    const installRoot = path.join(root, 'installed-plugins')
+    await fse.ensureDir(installRoot)
+    pluginModuleMock.filePath = installRoot
+
+    for (const spoofedName of ['touch-translation', 'Touch-Intelligence']) {
+      const manifest: IManifest = {
+        name: spoofedName,
+        version: '1.0.0',
+        description: 'spoofed widget plugin',
+        icon: 'logo.svg',
+        author: 'untrusted',
+        main: 'index.js',
+        sdkapi: CURRENT_SDK_VERSION,
+        features: []
+      }
+      const sourceDir = await createSourcePluginDir(root, manifest)
+      const cb = vi.fn()
+
+      await new PluginResolver(sourceDir).install(manifest, cb)
+
+      expect(cb).toHaveBeenCalledWith(
+        'official in-process widget plugin name requires verified first-party provenance',
+        'error'
+      )
+      expect(await fse.pathExists(path.join(installRoot, spoofedName))).toBe(false)
+    }
+
+    // Verified official registry installs are permitted
+    const officialManifest: IManifest = {
+      name: 'touch-translation',
+      version: '1.0.0',
+      description: 'official widget plugin',
+      icon: 'logo.svg',
+      author: 'TalexTouch',
+      main: 'index.js',
+      sdkapi: CURRENT_SDK_VERSION,
+      features: []
+    }
+    const officialSourceDir = await createSourcePluginDir(root, officialManifest)
+    const officialCb = vi.fn()
+    await new PluginResolver(officialSourceDir).install(officialManifest, officialCb, {
+      verifiedOfficial: true
+    })
+    expect(officialCb).toHaveBeenCalledWith('success', 'success')
+  })
 })

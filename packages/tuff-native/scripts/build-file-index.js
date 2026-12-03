@@ -12,6 +12,10 @@ const releaseDir = path.join(workspaceDir, 'target', 'release')
 const outDir = path.join(rootDir, 'build', 'Release')
 const macosDeploymentTarget = '12.3'
 
+if (process.platform === 'darwin' && process.arch !== 'arm64') {
+  throw new Error(`Unsupported macOS host architecture "${process.arch}": native file-index addon supports Apple Silicon (arm64) only`)
+}
+
 const platformLibraryName
   = process.platform === 'win32'
     ? 'tuff_native_file_index.dll'
@@ -45,6 +49,7 @@ function installBuild() {
   fs.mkdirSync(outDir, { recursive: true })
   fs.copyFileSync(path.join(releaseDir, platformLibraryName), outNodePath)
   if (process.platform === 'darwin') {
+    execFileSync('lipo', [outNodePath, '-verify_arch', 'arm64'], { stdio: 'pipe' })
     execFileSync('codesign', ['--force', '--sign', '-', outNodePath], { stdio: 'inherit' })
   }
 }

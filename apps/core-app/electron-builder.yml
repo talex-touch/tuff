@@ -161,15 +161,14 @@ mac:
   # `dir` produces an unpackaged .app: nothing a user can download and install, and nothing the
   # updater can consume (#594). dmg is what people install from; zip is what electron-updater
   # reads on macOS, so dropping it would ship an app that cannot update itself.
+  # macOS ships Apple Silicon (arm64) only; Intel (darwin/x64) support has been retired.
   target:
     - target: dmg
       arch:
         - arm64
-        - x64
     - target: zip
       arch:
         - arm64
-        - x64
   icon: build/icon.icns
   category: public.app-category.productivity
   # Deliberately left off. The release job hard-errors when credentials are missing, so the gate
@@ -181,11 +180,9 @@ mac:
   signIgnore:
     - '(^|/)node_modules/node-pty/third_party/conpty/'
   hardenedRuntime: true
-  # Both parts are load-bearing. ${arch}: without it the arm64 and x64 builds resolve to the same
-  # filename and one silently overwrites the other. `macos`: inferCoreArtifactIdentity recognises
-  # a mac artifact by `macos`/`darwin` in the name or a `.dmg`/`.app.zip` suffix, so a plain
-  # `-arm64.zip` counted as a core package it could not identify, and manifest validation rejects
-  # an artifact whose platform cannot be inferred (#311).
+  # Both parts are load-bearing. ${arch} preserves explicit architecture identification in
+  # filenames (`arm64`), and `macos` ensures inferCoreArtifactIdentity recognises a mac artifact
+  # (`.dmg` or `.zip`), since a plain `-arm64.zip` counted as an unidentifiable core package (#311).
   artifactName: ${productName}-${version}-macos-${arch}.${ext}
 dmg:
 # Use the static FUSE3 AppImage runtime (1.0.3) instead of legacy FUSE2 (0.0.0 / appimage-12.0.1).

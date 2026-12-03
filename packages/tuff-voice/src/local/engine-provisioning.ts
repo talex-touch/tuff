@@ -336,6 +336,7 @@ export async function installSpeechRuntime(
   let received = 0
   const sink = createWriteStream(archive)
   const writeFailure = new Promise<never>((_finished, failed) => sink.once('error', failed))
+  void writeFailure.catch(() => {})
   const bodyStream = Readable.fromWeb(response.body as never)
   try {
     for await (const chunk of bodyStream) {

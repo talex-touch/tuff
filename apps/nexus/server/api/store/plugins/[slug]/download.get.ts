@@ -14,33 +14,6 @@ import { recordPlatformGovernanceEvent } from '../../../../utils/platformGoverna
 import { resolvePluginStoreAudience } from '../../../../utils/pluginStoreAccess'
 import { resolveRequestGeo } from '../../../../utils/requestGeo'
 
-// region debug [DBG-nexus-coreapp-planprd-2026-01-12]
-const DBG_SID = 'DBG-nexus-coreapp-planprd-2026-01-12'
-const DBG_ENABLED = process.env.TALEX_WORKFLOW_DEBUG === DBG_SID
-const DBG_LOG_PATH = '.workflow/.debug/DBG-nexus-coreapp-planprd-2026-01-12/debug.log'
-
-async function dbgLog(
-  hid: string,
-  loc: string,
-  msg: string,
-  data: Record<string, unknown>,
-): Promise<void> {
-  if (!DBG_ENABLED)
-    return
-
-  try {
-    const fs = await import('node:fs')
-    const path = await import('node:path')
-    fs.mkdirSync(path.dirname(DBG_LOG_PATH), { recursive: true })
-    fs.appendFileSync(
-      DBG_LOG_PATH,
-      `${JSON.stringify({ sid: DBG_SID, hid, loc, msg, data, ts: Date.now() })}\n`,
-    )
-  }
-  catch {}
-}
-// endregion
-
 export default defineEventHandler(async (event) => {
   const slug = event.context.params?.slug
   const query = getQuery(event)
@@ -88,21 +61,6 @@ export default defineEventHandler(async (event) => {
     await blockPluginVersionAdmission(event, plugin.id, targetVersion.id, 'artifact-digest-mismatch')
     throw createError({ statusCode: 409, statusMessage: 'Plugin artifact is quarantined.' })
   }
-
-  // region debug [H1]
-  await dbgLog(
-    'H1',
-    'nexus/server/api/store/plugins/[slug]/download.get.ts',
-    'store plugin download requested',
-    {
-      slug,
-      requestedVersion: version ?? null,
-      selectedVersion: targetVersion.version ?? null,
-      pluginId: plugin.id,
-      packageUrl: targetVersion.packageUrl,
-    },
-  )
-  // endregion
 
   // Counted after the response: the download no longer waits for three writes, and on a Worker an
   // unawaited write could be cut off with the request and the install lost.

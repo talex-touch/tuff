@@ -94,18 +94,50 @@ describe('clean H3 session & JWT auth', () => {
       name: 'Bob',
     })
 
-    const csrfRes = await csrfHandler(createTestEvent({ db, url: '/api/auth/csrf' }))
+    const csrfEvent = createTestEvent({ db, url: '/api/auth/csrf' })
+    const csrfRes = await csrfHandler(csrfEvent)
     expect(typeof csrfRes.csrfToken).toBe('string')
     expect(csrfRes.csrfToken.length).toBeGreaterThan(10)
+    const rawCsrfHeader = csrfEvent.node.res.getHeader('set-cookie')
+    const csrfSetCookie = Array.isArray(rawCsrfHeader) ? rawCsrfHeader[0] : String(rawCsrfHeader || '')
+    const csrfCookiePair = csrfSetCookie.split(';')[0] || ''
+    expect(csrfCookiePair).toContain('nexus_csrf_token=')
 
     const providersRes = await providersHandler(createTestEvent({ db, url: '/api/auth/providers' }))
     expect(providersRes.credentials).toBeDefined()
 
     const loginToken = await createLoginToken(createTestEvent({ db }), user.id, 'passkey', 5 * 60 * 1000)
+
+    // Missing CSRF token must be rejected with 403
+    await expect(credentialsHandler(createTestEvent({
+      db,
+      method: 'POST',
+      url: '/api/auth/signin/credentials',
+      body: { loginToken },
+    }))).rejects.toMatchObject({ statusCode: 403 })
+
+    // Cross-origin request must be rejected with 403 even with valid CSRF token
+    await expect(credentialsHandler(createTestEvent({
+      db,
+      method: 'POST',
+      url: '/api/auth/signin/credentials',
+      headers: {
+        cookie: csrfCookiePair,
+        origin: 'https://evil.example',
+        'x-csrf-token': csrfRes.csrfToken,
+      },
+      body: { loginToken },
+    }))).rejects.toMatchObject({ statusCode: 403 })
+
     const signInEvent = createTestEvent({
       db,
       method: 'POST',
       url: '/api/auth/signin/credentials',
+      headers: {
+        cookie: csrfCookiePair,
+        origin: 'https://tuff.tagzxia.com',
+        'x-csrf-token': csrfRes.csrfToken,
+      },
       body: { loginToken },
     })
     const signInRes = await credentialsHandler(signInEvent)
@@ -124,11 +156,23 @@ describe('clean H3 session & JWT auth', () => {
     expect((sessionRes as any).user?.id).toBe(user.id)
     expect((sessionRes as any).user?.email).toBe('bob@example.com')
 
-    const signOutEvent = createTestEvent({
+    // Sign-out without valid CSRF must be rejected with 403
+    await expect(signoutHandler(createTestEvent({
       db,
       method: 'POST',
       url: '/api/auth/signout',
       headers: { cookie: cookieHeader },
+    }))).rejects.toMatchObject({ statusCode: 403 })
+
+    const signOutEvent = createTestEvent({
+      db,
+      method: 'POST',
+      url: '/api/auth/signout',
+      headers: {
+        cookie: `${cookieHeader}; ${csrfCookiePair}`,
+        origin: 'https://tuff.tagzxia.com',
+        'x-csrf-token': csrfRes.csrfToken,
+      },
     })
     const signOutRes = await signoutHandler(signOutEvent)
     expect(signOutRes.ok).toBe(true)

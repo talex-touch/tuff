@@ -93,7 +93,9 @@ export default defineNitroConfig({
       secret: process.env.RELEASE_DOWNLOAD_SIGNING_SECRET || '',
       fallbackSecret: authSecret,
       signedTtlSeconds: Number(process.env.RELEASE_DOWNLOAD_SIGNED_TTL_SECONDS || 15 * 60),
-      allowUnsignedFallback: process.env.RELEASE_DOWNLOAD_ALLOW_UNSIGNED_FALLBACK !== 'false',
+      allowUnsignedFallback: isDev
+        ? process.env.RELEASE_DOWNLOAD_ALLOW_UNSIGNED_FALLBACK !== 'false'
+        : process.env.RELEASE_DOWNLOAD_ALLOW_UNSIGNED_FALLBACK === 'true',
     },
     appAuthJwtSecret: process.env.APP_AUTH_JWT_SECRET,
     adminBootstrap: {

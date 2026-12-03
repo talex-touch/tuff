@@ -166,6 +166,7 @@ import {
 } from './everything-parser'
 import { DownloadStatus } from '@talex-touch/utils'
 import { toTfileUrl } from '@talex-touch/utils/network'
+import { configureAdditionalAllowedLocalFileRoots } from '../../../../utils/local-file-policy'
 import {
   everythingSetCliPathEvent,
   everythingInstallStartEvent,
@@ -936,6 +937,7 @@ describe('everything-provider fallback chain', () => {
     const iconPath = path.join(iconDir, 'demo.png')
     fs.writeFileSync(iconPath, ONE_PIXEL_PNG)
     iconServiceGetFileIconPath.mockResolvedValue(iconPath)
+    const releaseAllowedRoots = configureAdditionalAllowedLocalFileRoots([iconDir])
 
     try {
       const first = await withPlatform('win32', () =>
@@ -965,6 +967,7 @@ describe('everything-provider fallback chain', () => {
       expect(iconServiceGetFileIconPath).toHaveBeenCalledTimes(1)
       expect(appTaskWaitForIdle).toHaveBeenCalledTimes(1)
     } finally {
+      releaseAllowedRoots()
       fs.rmSync(iconDir, { recursive: true, force: true })
     }
   })

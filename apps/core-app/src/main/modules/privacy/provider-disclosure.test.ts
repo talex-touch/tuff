@@ -245,3 +245,56 @@ describe('nexus attribution is not spoofable', () => {
     expect((shipped as { metadata?: { origin?: string } }).metadata?.origin).toBe('tuff-nexus')
   })
 })
+
+describe('CLI-backed providers disclose remote destination accurately', () => {
+  const disclose = async (provider: Record<string, unknown>) => {
+    const service = createPrivacyProviderDisclosureService({
+      getConfig: () => ({ providers: [provider], capabilities: {} })
+    })
+    const [disclosure] = await service.getProviders()
+    return disclosure
+  }
+
+  it.each([
+    { id: 'codex-cli', metadata: { origin: 'codex-cli', isLocalCli: true } },
+    { id: 'claude-cli', metadata: { origin: 'claude-cli', isLocalCli: true } },
+    { id: 'omp-cli', metadata: { origin: 'omp-cli', isLocalCli: true } },
+    { id: 'pi-cli', metadata: { origin: 'pi-cli', isLocalCli: true } },
+    { id: 'codex-config', metadata: {} },
+    { id: 'claude-config', metadata: {} },
+    { id: 'omp-config', metadata: {} },
+    { id: 'custom-cli-alias', metadata: { isLocalCli: true } }
+  ])('classifies $id (type=local without loopback baseUrl) as remote', async (entry) => {
+    const disclosure = await disclose({
+      id: entry.id,
+      type: 'local',
+      name: entry.id,
+      enabled: true,
+      capabilities: ['text.chat'],
+      metadata: entry.metadata
+    })
+    expect(disclosure).toMatchObject({
+      providerId: entry.id,
+      destinationClass: 'remote',
+      displayName: 'Remote provider',
+      dataCategories: expect.arrayContaining(['text', 'usage-metadata'])
+    })
+  })
+
+  it('still classifies a CLI provider with an explicit loopback baseUrl as local', async () => {
+    const disclosure = await disclose({
+      id: 'codex-cli',
+      type: 'local',
+      name: 'Codex Loopback',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      enabled: true,
+      capabilities: ['text.chat'],
+      metadata: { origin: 'codex-cli', isLocalCli: true }
+    })
+    expect(disclosure).toMatchObject({
+      providerId: 'codex-cli',
+      destinationClass: 'local',
+      displayName: 'Local provider'
+    })
+  })
+})

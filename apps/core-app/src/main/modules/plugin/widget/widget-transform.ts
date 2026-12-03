@@ -140,7 +140,6 @@ function resolveEsbuildPlatformPackage(): string {
   const platform = process.platform
 
   if (platform === 'darwin' && arch === 'arm64') return '@esbuild/darwin-arm64'
-  if (platform === 'darwin' && arch === 'x64') return '@esbuild/darwin-x64'
   if (platform === 'linux' && arch === 'arm64') return '@esbuild/linux-arm64'
   if (platform === 'linux' && arch === 'x64') return '@esbuild/linux-x64'
   if (platform === 'win32' && arch === 'arm64') return '@esbuild/win32-arm64'

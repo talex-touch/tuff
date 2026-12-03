@@ -12,7 +12,7 @@ import type { PluginFeatureSource } from './plugin-feature-source'
 import { constants as fsConstants } from 'node:fs'
 import { open, realpath, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
   CHART_RESULT_PREFIX,
   FORM_RESULT_PREFIX,
@@ -26,6 +26,7 @@ import {
   projectToolError,
   projectToolErrorCode
 } from '../ai/tool-error-projection'
+import { isDangerousOpenFilePath } from '../../utils/dangerous-open-extensions'
 import { createLogger } from '../../utils/logger'
 import { createHerdrTools } from './herdr-tools'
 
@@ -139,6 +140,88 @@ const BINARY_EXTENSIONS = new Set([
 function looksBinary(path: string): boolean {
   const dot = path.lastIndexOf('.')
   return dot >= 0 && BINARY_EXTENSIONS.has(path.slice(dot).toLowerCase())
+}
+
+const DENIED_CREDENTIAL_BASENAMES: ReadonlySet<string> = new Set([
+  'local-secret.v1.key',
+  'secure-store.json',
+  'vault-bridge.json',
+  '.netrc',
+  '_netrc',
+  '.npmrc',
+  '.pypirc',
+  '.git-credentials',
+  'id_rsa',
+  'id_rsa.pub',
+  'id_ed25519',
+  'id_ed25519.pub',
+  'id_ecdsa',
+  'id_dsa',
+  'authorized_keys',
+  'known_hosts',
+  'key4.db',
+  'logins.json'
+])
+
+const DENIED_SENSITIVE_SEGMENTS: readonly string[] = [
+  '/.ssh',
+  '/.gnupg',
+  '/.aws',
+  '/.kube',
+  '/.azure',
+  '/.tuff/run',
+  '/.config/gcloud',
+  '/library/keychains'
+]
+
+const DENIED_WRITE_PERSISTENCE_SEGMENTS: readonly string[] = [
+  '/library/launchagents',
+  '/library/launchdaemons',
+  '/start menu/programs/startup'
+]
+
+function normalizePathForPolicy(targetPath: string): string {
+  return resolve(targetPath).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/**
+ * Denylists credential/secret stores and sensitive OS key material against agent file tools
+ * (`tuff_read_file`, `tuff_write_file`, `tuff_open_path`), plus persistence directories for
+ * writes/opens. Checked against both requested and canonicalized (`realpath`) targets.
+ */
+export function isDeniedSensitiveToolPath(
+  targetPath: string,
+  mode: 'read' | 'write' | 'open' = 'read'
+): boolean {
+  const normalized = normalizePathForPolicy(targetPath)
+  const fileName = basename(normalized)
+  if (DENIED_CREDENTIAL_BASENAMES.has(fileName) || fileName.startsWith('secure-store.json.tmp-')) {
+    return true
+  }
+  if (normalized.endsWith('/.docker/config.json')) {
+    return true
+  }
+  for (const segment of DENIED_SENSITIVE_SEGMENTS) {
+    if (
+      normalized === segment ||
+      normalized.endsWith(segment) ||
+      normalized.includes(`${segment}/`)
+    ) {
+      return true
+    }
+  }
+  if (mode === 'write' || mode === 'open') {
+    for (const segment of DENIED_WRITE_PERSISTENCE_SEGMENTS) {
+      if (
+        normalized === segment ||
+        normalized.endsWith(segment) ||
+        normalized.includes(`${segment}/`)
+      ) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 /**
@@ -437,12 +520,14 @@ export function createToolRegistry(options: ToolRegistryOptions): Map<string, To
       execute: async (args) => {
         const path = resolveUserPath(readStringArg(args, 'path'))
         if (!path) return toolFailure('TOOL_INPUT_INVALID')
-        if (looksBinary(path)) return toolFailure('TOOL_INPUT_INVALID')
+        if (looksBinary(path) || isDeniedSensitiveToolPath(path, 'read'))
+          return toolFailure('TOOL_INPUT_INVALID')
 
         let handle: Awaited<ReturnType<typeof open>> | undefined
         try {
           const canonical = await realpath(path)
-          if (looksBinary(canonical)) return toolFailure('TOOL_INPUT_INVALID')
+          if (looksBinary(canonical) || isDeniedSensitiveToolPath(canonical, 'read'))
+            return toolFailure('TOOL_INPUT_INVALID')
           const flags =
             fsConstants.O_RDONLY |
             (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0) |
@@ -482,13 +567,23 @@ export function createToolRegistry(options: ToolRegistryOptions): Map<string, To
         if (content === null) return toolFailure('TOOL_INPUT_INVALID')
         if (Buffer.byteLength(content, 'utf8') > MAX_WRITE_BYTES)
           return toolFailure('TOOL_INPUT_INVALID')
-        if (looksBinary(path)) return toolFailure('TOOL_INPUT_INVALID')
+        if (looksBinary(path) || isDeniedSensitiveToolPath(path, 'write'))
+          return toolFailure('TOOL_INPUT_INVALID')
 
         try {
+          const canonicalExisting = await realpath(path).catch(() => null)
+          if (canonicalExisting && isDeniedSensitiveToolPath(canonicalExisting, 'write')) {
+            return toolFailure('TOOL_INPUT_INVALID')
+          }
+          const canonicalParent = await realpath(dirname(path)).catch(() => dirname(path))
+          const canonicalTarget = join(canonicalParent, basename(path))
+          if (isDeniedSensitiveToolPath(canonicalTarget, 'write')) {
+            return toolFailure('TOOL_INPUT_INVALID')
+          }
           // `wx` is the whole safety story: this tool creates, never clobbers.
           // Overwriting would let one hallucinated path destroy a real file;
           // the model can pick a fresh name when the write bounces.
-          await writeFile(path, content, { encoding: 'utf8', flag: 'wx' })
+          await writeFile(canonicalTarget, content, { encoding: 'utf8', flag: 'wx' })
           return { output: `Created ${path}`, isError: false }
         } catch (error) {
           return projectedToolFailure(error)
@@ -502,7 +597,14 @@ export function createToolRegistry(options: ToolRegistryOptions): Map<string, To
       execute: async (args) => {
         const path = resolveUserPath(readStringArg(args, 'path'))
         if (!path) return toolFailure('TOOL_INPUT_INVALID')
-        const failure = await options.openPath(path)
+        if (isDangerousOpenFilePath(path) || isDeniedSensitiveToolPath(path, 'open')) {
+          return toolFailure('TOOL_INPUT_INVALID')
+        }
+        const canonical = await realpath(path).catch(() => path)
+        if (isDangerousOpenFilePath(canonical) || isDeniedSensitiveToolPath(canonical, 'open')) {
+          return toolFailure('TOOL_INPUT_INVALID')
+        }
+        const failure = await options.openPath(canonical)
         return failure
           ? projectedToolFailure(failure)
           : { output: `Opened ${path}`, isError: false }

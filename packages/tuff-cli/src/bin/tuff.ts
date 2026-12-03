@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /* eslint-disable no-console */
 import type { BuildConfig, DevConfig } from '@talex-touch/tuff-cli-core'
-import type { Locale } from '../cli/i18n'
 import type { SkillInstallPlan, SkillInstallPlanItem } from '../cli/local-capabilities'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -35,6 +34,13 @@ import {
   validateNexusBaseUrl,
 } from '@talex-touch/utils/env'
 import { networkClient } from '@talex-touch/utils/network'
+import {
+  formatCliError,
+  formatCreateHelp,
+  parseCreateArgs,
+  parseGlobalFlags,
+  parseSetupMcpArgs,
+} from '../cli/cli-args'
 import { runCreate, runVaultCommand } from '../cli/commands'
 import {
   initI18n,
@@ -150,6 +156,7 @@ function printHelp() {
   console.log('  --api-base     Override Nexus API base URL (e.g. https://staging.example.com)')
   console.log('  --config-dir   Override CLI config directory (default: ~/.tuff)')
   console.log('  --non-interactive  Disable interactive prompts')
+  console.log('  --debug        Show full error stack traces')
   console.log('')
   console.log(`Run \`${CLI_COMMAND_NAME} <command> --help\` for command-specific help.`)
   console.log('')
@@ -170,7 +177,12 @@ function printAbout() {
   console.log('  - scan:    Security-scan built plugin packages')
   console.log('  - validate: Validate manifest compatibility, package.json parity, and permissions')
   console.log('  - doctor:  Inspect local AI tools and skill readiness')
-  console.log('  - setup:   Configure optional Codex skills and MCP capability hints')
+  console.log('  - setup:   Configure optional Codex skills and inspect MCP status')
+  console.log('  - vault:   Zero-plaintext Secret Vault broker client')
+}
+
+function printCreateHelp() {
+  console.log(formatCreateHelp(CLI_COMMAND_NAME))
 }
 
 function printVersion() {
@@ -256,7 +268,7 @@ function printSetupHelp() {
   console.log('')
   console.log('Commands:')
   console.log('  skills        Install optional Codex skills')
-  console.log('  mcp           Show MCP setup boundary and current status')
+  console.log('  mcp           Inspect local MCP readiness (pass --status or --json for read-only report)')
   console.log('')
   console.log('Options for skills:')
   console.log('  --include-gated       Include gated skills for external services')
@@ -264,6 +276,10 @@ function printSetupHelp() {
   console.log('  --overwrite           Replace existing generated SKILL.md files')
   console.log('  --dry-run             Preview changes without writing files')
   console.log('  --yes                 Skip confirmation prompts')
+  console.log('')
+  console.log('Options for mcp:')
+  console.log('  --status              Print read-only local MCP readiness status and exit 0')
+  console.log('  --json                Emit machine-readable local MCP readiness status and exit 0')
   console.log('')
 }
 
@@ -1339,17 +1355,44 @@ async function runSetupSkillsCommand(args: string[]): Promise<void> {
   printInfo(`Installed ${result.written.length} skill file(s), skipped ${result.skipped.length}.`)
 }
 
-async function runSetupMcpCommand(): Promise<void> {
+async function runSetupMcpCommand(args: string[] = []): Promise<void> {
+  const options = parseSetupMcpArgs(args)
+  if (options.help) {
+    printSetupHelp()
+    return
+  }
+
   const environment = await getLocalCapabilityEnvironment(process.cwd())
-  printHeader('MCP setup')
-  printWarning('Persistent MCP profile installation is not enabled in this CLI MVP.')
+  const codexInstalled = Boolean(environment.tools.find(tool => tool.id === 'codex')?.installed)
+  const detectedConfigFiles = environment.configFiles.filter(file => file.exists).length
+
+  if (options.json) {
+    console.log(JSON.stringify({
+      persistentProfileInstallSupported: false,
+      coreAppRuntimeRegistryAvailable: true,
+      codexInstalled,
+      codexSkillsRoot: environment.skillsRoot,
+      detectedConfigFiles,
+    }, null, 2))
+    return
+  }
+
+  printHeader('MCP status')
   printList([
-    'Core App already has a runtime MCP registry for workflow metadata profiles.',
-    'Use tuff doctor to inspect local tools and skills before enabling MCP profiles.',
-    'Next implementation slice should add an auditable profile manifest with --dry-run and --yes.',
-    `Codex installed: ${formatBoolean(Boolean(environment.tools.find(tool => tool.id === 'codex')?.installed))}`,
+    'Core App runtime MCP registry: available for workflow metadata profiles.',
+    `Codex CLI installed: ${formatBoolean(codexInstalled)}`,
+    `Detected local AI config files: ${detectedConfigFiles}/${environment.configFiles.length}`,
     `Codex skills root: ${environment.skillsRoot}`,
   ])
+
+  if (options.status) {
+    printInfo('Persistent MCP profile writes are managed in Core App; this report is read-only.')
+    return
+  }
+
+  printWarning('Persistent MCP profile installation is not supported by tuff-cli.')
+  printInfo(`Use Core App to manage MCP profiles, or run \`${CLI_COMMAND_NAME} setup mcp --status\` / \`${CLI_COMMAND_NAME} doctor\` for read-only inspection.`)
+  process.exitCode = 1
 }
 
 async function runSetupCommand(args: string[]): Promise<void> {
@@ -1368,7 +1411,7 @@ async function runSetupCommand(args: string[]): Promise<void> {
   }
 
   if (subcommand === 'mcp') {
-    await runSetupMcpCommand()
+    await runSetupMcpCommand(commandArgs)
     return
   }
 
@@ -1382,7 +1425,7 @@ async function runSetupCommand(args: string[]): Promise<void> {
       await runSetupSkillsCommand([])
     }
     else if (action === 'mcp') {
-      await runSetupMcpCommand()
+      await runSetupMcpCommand(['--status'])
     }
     return
   }
@@ -1608,130 +1651,55 @@ async function runInteractiveMode(): Promise<void> {
   }
 }
 
-/**
- * Parse --lang flag from args
- */
-interface GlobalFlags {
-  args: string[]
-  lang: Locale | null
-  local: boolean
-  apiBase: string | null
-  configDir: string | null
-  nonInteractive: boolean
-}
-
-function parseGlobalFlags(argv: string[]): GlobalFlags {
-  let lang: Locale | null = null
-  let local = false
-  let apiBase: string | null = null
-  let configDir: string | null = null
-  let nonInteractive = false
-  const args: string[] = []
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]
-    if (arg.startsWith('--lang=')) {
-      const value = arg.slice(7).toLowerCase()
-      if (value === 'en' || value === 'zh')
-        lang = value
-      continue
-    }
-    if (arg === '--lang') {
-      const next = argv[i + 1]
-      if (!next || next.startsWith('-'))
-        throw new Error('Missing value for --lang')
-      const value = next.toLowerCase()
-      if (value !== 'en' && value !== 'zh')
-        throw new Error(`Invalid --lang value: ${next}`)
-      lang = value as Locale
-      i += 1
-      continue
-    }
-    if (arg === '--local') {
-      local = true
-      continue
-    }
-    if (arg === '--non-interactive') {
-      nonInteractive = true
-      continue
-    }
-    if (arg === '--api-base') {
-      const next = argv[i + 1]
-      if (!next || next.startsWith('-'))
-        throw new Error('Missing value for --api-base')
-      apiBase = next
-      i += 1
-      continue
-    }
-    if (arg.startsWith('--api-base=')) {
-      apiBase = arg.slice(11)
-      if (!apiBase)
-        throw new Error('Missing value for --api-base')
-      continue
-    }
-    if (arg === '--config-dir') {
-      const next = argv[i + 1]
-      if (!next || next.startsWith('-'))
-        throw new Error('Missing value for --config-dir')
-      configDir = next
-      i += 1
-      continue
-    }
-    if (arg.startsWith('--config-dir=')) {
-      configDir = arg.slice(13)
-      if (!configDir)
-        throw new Error('Missing value for --config-dir')
-      continue
-    }
-    args.push(arg)
-  }
-
-  return { args, lang, local, apiBase, configDir, nonInteractive }
-}
-
 async function main() {
-  // Check for language flag
-  const {
-    args: cliArgs,
-    lang,
-    local,
-    apiBase,
-    configDir,
-    nonInteractive,
-  } = parseGlobalFlags(process.argv.slice(2))
-  if (lang)
-    setLocale(lang)
-  if (configDir) {
-    process.env.TUFF_CONFIG_DIR = path.resolve(configDir)
-  }
-  if (nonInteractive) {
-    process.env.TUFF_NON_INTERACTIVE = '1'
-  }
-
-  const hasCustomBase = Boolean(apiBase) || local
-  if (apiBase) {
-    // The shared resolver ignores an override it cannot trust (a remote cleartext origin would put
-    // the account token on the wire), and carrying on would send every later request at the
-    // production backend instead of the one just asked for — so validate here and say so.
-    const validation = validateNexusBaseUrl(apiBase)
-    if (!validation.ok) {
-      throw new Error(`Invalid --api-base (${validation.error}): ${apiBase}`)
-    }
-    setRuntimeEnv({
-      [TUFF_NEXUS_BASE_URL_ENV]: validation.value,
-    })
-  }
-  else if (local) {
-    applyLocalRuntime()
-  }
-  cliCustomBase = hasCustomBase
-  cliLocalMode = local
-
-  const command = (cliArgs[0] || '').toLowerCase()
-  const commandArgs = cliArgs.slice(1)
-  const hasHelpFlag = cliArgs.includes('--help') || cliArgs.includes('-h')
+  const rawArgv = process.argv.slice(2)
+  let debugMode = rawArgv.includes('--debug')
+  let command = ''
 
   try {
+    // Check for global flags
+    const {
+      args: cliArgs,
+      lang,
+      local,
+      apiBase,
+      configDir,
+      nonInteractive,
+      debug,
+    } = parseGlobalFlags(rawArgv)
+    debugMode = debug
+    if (lang)
+      setLocale(lang)
+    if (configDir) {
+      process.env.TUFF_CONFIG_DIR = path.resolve(configDir)
+    }
+    if (nonInteractive) {
+      process.env.TUFF_NON_INTERACTIVE = '1'
+    }
+
+    const hasCustomBase = Boolean(apiBase) || local
+    if (apiBase) {
+      // The shared resolver ignores an override it cannot trust (a remote cleartext origin would put
+      // the account token on the wire), and carrying on would send every later request at the
+      // production backend instead of the one just asked for — so validate here and say so.
+      const validation = validateNexusBaseUrl(apiBase)
+      if (!validation.ok) {
+        throw new Error(`Invalid --api-base (${validation.error}): ${apiBase}`)
+      }
+      setRuntimeEnv({
+        [TUFF_NEXUS_BASE_URL_ENV]: validation.value,
+      })
+    }
+    else if (local) {
+      applyLocalRuntime()
+    }
+    cliCustomBase = hasCustomBase
+    cliLocalMode = local
+
+    command = (cliArgs[0] || '').toLowerCase()
+    const commandArgs = cliArgs.slice(1)
+    const hasHelpFlag = cliArgs.includes('--help') || cliArgs.includes('-h')
+
     if (command === '--help' || command === '-h') {
       printHelp()
       return
@@ -1741,11 +1709,13 @@ async function main() {
       return
     }
     if (command === 'create') {
-      // Parse create options from args
-      const nameArg = commandArgs[0]
-      await runCreate({
-        name: nameArg && !nameArg.startsWith('-') ? nameArg : undefined,
-      })
+      const parsed = parseCreateArgs(commandArgs, { nonInteractive })
+      if (parsed.help) {
+        printCreateHelp()
+      }
+      else {
+        await runCreate(parsed.options)
+      }
     }
     else if (command === 'build') {
       await runBuild(commandArgs)
@@ -1822,8 +1792,7 @@ async function main() {
     }
   }
   catch (error) {
-    const message = error instanceof Error ? error.stack ?? error.message : String(error)
-    console.error(message)
+    console.error(formatCliError(error, { debug: debugMode }))
     if (command !== 'help' && command !== 'about' && command !== '--version' && command !== '-v' && command !== 'version')
       console.error(`Run \`${CLI_COMMAND_NAME} help\` to see available commands.`)
     process.exitCode = 1

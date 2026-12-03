@@ -18,7 +18,7 @@ function verifyMacUpdateHelper(releaseDir) {
     fs.accessSync(helper, fs.constants.X_OK)
   } catch (error) {
     throw new Error(
-      `Required macOS update helper missing or not executable: ${helper}. Run build:update -- --universal in @talex-touch/tuff-native.`,
+      `Required macOS update helper missing or not executable: ${helper}. Run build:update in @talex-touch/tuff-native.`,
       { cause: error }
     )
   }
@@ -31,8 +31,9 @@ function verifyMacUpdateHelper(releaseDir) {
  *
  * Preserving them when present does NOT make them required for local developer builds
  * (`preserveRequiredNativeAddons` skips missing files), while ensuring CI release builds — which
- * explicitly ran `build:screenshot` and `build-ocr.js` prior to `build-target.js` — do not lose
- * them on Windows and Linux (#321 / R1).
+ * explicitly ran `build:screenshot`, `build:file-index`, and `build-ocr.js` prior to `build-target.js`
+ * — do not lose them on Windows and Linux (#321 / R1). `tuff_native_file_index.node` is preserved
+ * through `requiredNativeAddonNames(target)`.
  */
 function separatelyBuiltNativeAddonNames(target) {
   const isWin = target === 'win' || target === 'win32'

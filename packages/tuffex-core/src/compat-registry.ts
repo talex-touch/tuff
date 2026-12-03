@@ -47,8 +47,8 @@ function ready(
 }
 
 /**
- * Single Source of Truth Compatibility Matrix covering all 202 exported modules
- * in `packages/tuffex/packages/components/src/components.ts` with 202/202 Vue,
+ * Single Source of Truth Compatibility Matrix covering all 207 exported modules
+ * in `packages/tuffex/packages/components/src/components.ts` with 207/207 Vue,
  * React, and Web Components parity.
  */
 export const COMPAT_REGISTRY: readonly CompatEntry[] = Object.freeze([

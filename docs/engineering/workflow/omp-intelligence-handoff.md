@@ -1,5 +1,10 @@
 # OMP 运行时与 HomePage / UIKit 对接交付手册
 
+> **状态（2026-12-03 同步）：✅ Phase A & Phase B 均已完成并合入 `origin/master`（本文件为 2026-11-01 历史交接归档）**
+>
+> - **已完成交付**：`omp` ACP 接入与编排接线已于 PR `#2254`（`282ae52cc`）落地；`HomePage.vue` 与 `@talex-touch/intelligence-uikit` 二期收敛已于 PR `#2261`（`b4cc1d762`）与 PR `#2264`（`7d3df3c1f`）全部完成（`HomePage.vue` 从 3,763 行收敛至 781 行；后续统一多 CLI ACP、Working 轨迹面板与 UX 工作流同步另于 `#2282`–`#2314`、`#2374`、`#2400` 落地）。
+> - **剩余验收追踪**：真实本机/打包 `omp` 端到端实测与打包 Electron 交互验收见 [`docs/plan-prd/TODO-AI.md`](../../plan-prd/TODO-AI.md)；下文保留原交接记录供溯源，不再作为待执行清单。
+
 ## 1. 当前已就绪的底层产物（由当前 Agent 完成并验证）
 
 ### 1.1 `@talex-touch/tuff-intelligence/omp`

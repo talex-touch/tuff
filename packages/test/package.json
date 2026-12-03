@@ -13,7 +13,7 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:vitest:watch": "vitest",
-    "test:watch": "nodemon"
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@talex-touch/tuff-intelligence": "workspace:^",

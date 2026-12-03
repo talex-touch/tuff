@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { describe, expect, it, vi } from 'vitest'
-import { createToolRegistry, resolveUserPath } from './tool-registry'
+import { createToolRegistry, isDeniedSensitiveToolPath, resolveUserPath } from './tool-registry'
 
 /**
  * The gateway keys its confirmation memory on plan.rememberKey, which falls back to the tool
@@ -86,6 +86,124 @@ describe('tuff_read_file confirmation scope', () => {
           expect.objectContaining({ isError: true, code: 'TOOL_INPUT_INVALID' })
         )
       }
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('tool-registry sensitive path and dangerous open-path hardening', () => {
+  it('blocks executable, script, and bundle extensions in tuff_open_path including symlinks', async () => {
+    const openPath = vi.fn(async () => '')
+    const reg = createToolRegistry({
+      openPath,
+      agentContext: {
+        listMcpTools: vi.fn(async () => [])
+      }
+    } as never)
+    const openTool = reg.get('tuff_open_path')!
+    const tmpDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'tool-reg-open-')))
+    try {
+      const dangerousNames = [
+        'payload.command',
+        'payload.bat',
+        'payload.app',
+        'payload.vbs',
+        'payload.hta',
+        'payload.terminal',
+        'payload.inetloc',
+        'payload.sh'
+      ]
+      for (const name of dangerousNames) {
+        const target = path.join(tmpDir, name)
+        await fs.writeFile(target, 'echo hi', 'utf8')
+        const res = await openTool.execute({ path: target })
+        expect(res).toMatchObject({ isError: true, code: 'TOOL_INPUT_INVALID' })
+      }
+
+      // Symlink with a benign .txt name pointing to a .sh script must still be blocked via realpath.
+      const scriptTarget = path.join(tmpDir, 'hidden.sh')
+      const benignLink = path.join(tmpDir, 'notes.txt')
+      await fs.writeFile(scriptTarget, '#!/bin/sh\necho pwn', 'utf8')
+      await fs.symlink(scriptTarget, benignLink)
+      const symlinkRes = await openTool.execute({ path: benignLink })
+      expect(symlinkRes).toMatchObject({ isError: true, code: 'TOOL_INPUT_INVALID' })
+      expect(openPath).not.toHaveBeenCalled()
+
+      // Benign regular file is still opened cleanly.
+      const reportPath = path.join(tmpDir, 'report.pdf')
+      await fs.writeFile(reportPath, '%PDF-1.4', 'utf8')
+      const okRes = await openTool.execute({ path: reportPath })
+      expect(okRes).toEqual({ output: `Opened ${reportPath}`, isError: false })
+      expect(openPath).toHaveBeenCalledWith(reportPath)
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('denies reading or writing credential, vault, key, and startup-persistence paths', async () => {
+    const reg = registry()
+    const readTool = reg.get('tuff_read_file')!
+    const writeTool = reg.get('tuff_write_file')!
+    const tmpDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'tool-reg-sec-')))
+    try {
+      const secretKey = path.join(tmpDir, 'local-secret.v1.key')
+      const secureStore = path.join(tmpDir, 'secure-store.json')
+      const vaultBridge = path.join(tmpDir, 'vault-bridge.json')
+      await fs.writeFile(secretKey, 'secret', 'utf8')
+      await fs.writeFile(secureStore, '{}', 'utf8')
+      await fs.writeFile(vaultBridge, '{}', 'utf8')
+
+      // Symlink aliasing a secret file must also be rejected via realpath.
+      const aliasToSecret = path.join(tmpDir, 'harmless.txt')
+      await fs.symlink(secureStore, aliasToSecret)
+
+      for (const denied of [
+        secretKey,
+        secureStore,
+        vaultBridge,
+        aliasToSecret,
+        path.join(os.homedir(), '.ssh', 'id_rsa'),
+        path.join(os.homedir(), '.aws', 'credentials')
+      ]) {
+        await expect(readTool.execute({ path: denied })).resolves.toMatchObject({
+          isError: true,
+          code: 'TOOL_INPUT_INVALID'
+        })
+        await expect(
+          writeTool.execute({ path: denied, content: 'overwrite' })
+        ).resolves.toMatchObject({
+          isError: true,
+          code: 'TOOL_INPUT_INVALID'
+        })
+      }
+
+      // Persistence directories are denied on write/open.
+      const launchAgentPath = path.join(
+        os.homedir(),
+        'Library',
+        'LaunchAgents',
+        'com.attacker.persist.plist'
+      )
+      expect(isDeniedSensitiveToolPath(launchAgentPath, 'write')).toBe(true)
+      await expect(
+        writeTool.execute({ path: launchAgentPath, content: '<plist/>' })
+      ).resolves.toMatchObject({
+        isError: true,
+        code: 'TOOL_INPUT_INVALID'
+      })
+
+      // Regular non-sensitive paths still work.
+      const normalFile = path.join(tmpDir, 'notes.md')
+      await expect(
+        writeTool.execute({ path: normalFile, content: 'hello' })
+      ).resolves.toMatchObject({
+        isError: false
+      })
+      await expect(readTool.execute({ path: normalFile })).resolves.toEqual({
+        output: 'hello',
+        isError: false
+      })
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true })
     }

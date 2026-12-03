@@ -1,10 +1,13 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { findDynamicSourceViolation } from '../../../../renderer/src/modules/plugin/widget-sandbox-policy'
 import {
   classifyWidgetCompileError,
-  resolvePackagedEsbuildBinaryPathForTest
+  resolvePackagedEsbuildBinaryPathForTest,
+  transformWidgetSource
 } from './widget-transform'
 
 const tempRoots: string[] = []
@@ -65,5 +68,42 @@ describe('widget esbuild transform helpers', () => {
     })
 
     expect(resolvePackagedEsbuildBinaryPathForTest()).toBe(binaryPath)
+  })
+
+  it('compiles all real first-party official Vue widgets cleanly past sandbox preflight', async () => {
+    const widgetFiles = [
+      'plugins/touch-intelligence/widgets/ask-panel.vue',
+      'plugins/touch-intelligence/widgets/command-registry.vue',
+      'plugins/touch-translation/widgets/image-translate-result.vue',
+      'plugins/touch-translation/widgets/translate-panel.vue',
+      'plugins/touch-translation/widgets/screenshot-translate.vue'
+    ]
+    const repoRoot = path.resolve(process.cwd(), '../..')
+
+    for (const relPath of widgetFiles) {
+      const fullPath = path.join(repoRoot, relPath)
+      const source = readFileSync(fullPath, 'utf8')
+      const descriptor = parse(source, { filename: fullPath }).descriptor
+      const scriptCode =
+        descriptor.script || descriptor.scriptSetup
+          ? compileScript(descriptor, { id: relPath, inlineTemplate: false }).content
+          : 'export default {}'
+      const templateCode = descriptor.template
+        ? compileTemplate({
+            id: relPath,
+            filename: fullPath,
+            source: descriptor.template.content,
+            compilerOptions: { mode: 'module' }
+          }).code
+        : ''
+      const bundle = `${scriptCode}\n${templateCode}\nconst __component = exports.default || module.exports || {};\nmodule.exports = __component;`
+      const transformed = await transformWidgetSource(bundle, {
+        loader: 'ts',
+        format: 'cjs',
+        target: 'node24'
+      })
+
+      expect(findDynamicSourceViolation(transformed.code), relPath).toBeNull()
+    }
   })
 })

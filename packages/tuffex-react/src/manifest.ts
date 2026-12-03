@@ -19,7 +19,7 @@ export interface ReactComponentManifestEntry {
 }
 
 /**
- * Complete 202-module manifest (101/101 Basics Suite + 64/64 Pro Suite + 37/37 AI Suite)
+ * Complete 207-module manifest (101/101 Basics Suite + 69/69 Pro Suite + 37/37 AI Suite)
  * for `@talex-touch/tuffex-react`. Matches `tuffex-core/compat`, `tuffex-wc`, and `apps/tuffex-docs`.
  */
 export const REACT_COMPONENTS_MANIFEST: Readonly<Record<string, ReactComponentManifestEntry>> = {
@@ -273,7 +273,7 @@ export const REACT_COMPONENTS_MANIFEST: Readonly<Record<string, ReactComponentMa
   // Pack B Basics Suite (33)
   ...BASE_B_REACT_MANIFEST,
 
-  // Pro Suite native ports (17 + 15 + 18 + 14 = 64)
+  // Pro Suite native ports (17 + 18 + 20 + 14 = 69)
   ...PRO_REACT_MANIFEST,
   ...PRO_FX_REACT_MANIFEST,
   ...PRO_MOTION_REACT_MANIFEST,

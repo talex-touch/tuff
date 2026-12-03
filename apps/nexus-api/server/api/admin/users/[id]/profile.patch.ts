@@ -1,9 +1,10 @@
 import { createError, defineEventHandler, readBody } from 'h3'
+import { logAdminAudit } from '../../../../utils/adminAuditStore'
 import { requireAdmin } from '../../../../utils/auth'
 import { getUserById, updateUserProfile } from '../../../../utils/authStore'
 
 export default defineEventHandler(async (event) => {
-  await requireAdmin(event)
+  const { userId: adminId } = await requireAdmin(event)
   const id = event.context.params?.id
 
   if (!id)
@@ -32,6 +33,18 @@ export default defineEventHandler(async (event) => {
   const updated = await updateUserProfile(event, id, payload)
   if (!updated)
     throw createError({ statusCode: 404, statusMessage: 'User not found.' })
+
+  await logAdminAudit(event, {
+    adminUserId: adminId,
+    action: 'user.profile.update',
+    targetType: 'user',
+    targetId: updated.id,
+    targetLabel: updated.email,
+    metadata: {
+      before: { name: existing.name, image: existing.image, locale: existing.locale },
+      after: { name: updated.name, image: updated.image, locale: updated.locale },
+    },
+  })
 
   return {
     user: {

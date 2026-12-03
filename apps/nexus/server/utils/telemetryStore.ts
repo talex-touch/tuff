@@ -306,29 +306,49 @@ export async function storeTelemetryBatchReceipt(
   ).run()
 }
 
+function isDuplicateColumnError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /duplicate column name/i.test(message)
+}
+
 async function ensureTelemetryColumns(db: D1Database): Promise<void> {
+  let columns: Set<string>
   try {
     const { results } = await db.prepare(`PRAGMA table_info(${TELEMETRY_TABLE});`).all<{ name?: string }>()
-    const columns = new Set((results ?? []).map(item => item.name).filter(Boolean) as string[])
-    const addColumnIfMissing = async (column: string, ddl: string) => {
-      if (!columns.has(column)) {
-        await db.prepare(`ALTER TABLE ${TELEMETRY_TABLE} ADD COLUMN ${ddl};`).run()
-      }
-    }
-
-    await addColumnIfMissing('ip', 'ip TEXT')
-    await addColumnIfMissing('client_id', 'client_id TEXT')
-    await addColumnIfMissing('country_code', 'country_code TEXT')
-    await addColumnIfMissing('region_code', 'region_code TEXT')
-    await addColumnIfMissing('region_name', 'region_name TEXT')
-    await addColumnIfMissing('city', 'city TEXT')
-    await addColumnIfMissing('latitude', 'latitude REAL')
-    await addColumnIfMissing('longitude', 'longitude REAL')
-    await addColumnIfMissing('timezone', 'timezone TEXT')
-    await addColumnIfMissing('geo_source', 'geo_source TEXT')
+    columns = new Set((results ?? []).map(item => item.name).filter(Boolean) as string[])
   }
-  catch {
-    // ignore schema evolution failures
+  catch (error) {
+    console.warn('[telemetryStore] Failed to inspect telemetry_events schema columns', error)
+    return
+  }
+
+  const requiredColumns: ReadonlyArray<readonly [string, string]> = [
+    ['ip', 'ip TEXT'],
+    ['client_id', 'client_id TEXT'],
+    ['country_code', 'country_code TEXT'],
+    ['region_code', 'region_code TEXT'],
+    ['region_name', 'region_name TEXT'],
+    ['city', 'city TEXT'],
+    ['latitude', 'latitude REAL'],
+    ['longitude', 'longitude REAL'],
+    ['timezone', 'timezone TEXT'],
+    ['geo_source', 'geo_source TEXT'],
+  ]
+
+  for (const [column, ddl] of requiredColumns) {
+    if (columns.has(column))
+      continue
+    try {
+      await db.prepare(`ALTER TABLE ${TELEMETRY_TABLE} ADD COLUMN ${ddl};`).run()
+      columns.add(column)
+    }
+    catch (error) {
+      if (isDuplicateColumnError(error)) {
+        columns.add(column)
+        continue
+      }
+      console.warn('[telemetryStore] Failed to evolve telemetry_events column', { column, ddl, error })
+    }
   }
 }
 

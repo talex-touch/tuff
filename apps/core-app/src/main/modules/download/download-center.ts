@@ -934,6 +934,12 @@ export class DownloadCenterModule extends BaseModule {
     if (config.concurrency?.maxConcurrent) {
       this.concurrencyAdjuster.setMaxConcurrency(config.concurrency.maxConcurrent)
     }
+    if (typeof config.concurrency?.autoAdjust === 'boolean') {
+      this.concurrencyAdjuster.setAutoAdjust(config.concurrency.autoAdjust)
+    }
+    if (typeof config.concurrency?.networkAware === 'boolean') {
+      this.concurrencyAdjuster.setNetworkAware(config.concurrency.networkAware)
+    }
     // 如果临时目录配置改变，更新 ChunkManager
     if (config.storage?.tempDir) {
       this.chunkManager.setBaseTempDir(nextStorage.tempDir)
@@ -1365,7 +1371,11 @@ export class DownloadCenterModule extends BaseModule {
 
         // 根据网络状况调整并发数
         if (this.config.concurrency.autoAdjust) {
-          this.concurrencyAdjuster.adjustConcurrency()
+          const previous = this.concurrencyAdjuster.getCurrentConcurrency()
+          const next = this.concurrencyAdjuster.adjustConcurrency()
+          if (next > previous && this.taskQueue.getPendingTasks().length > 0) {
+            this.scheduleNextTaskTick(0)
+          }
         }
       },
       { interval: 30, unit: 'seconds', initialDelayMs: 1000 + Math.floor(Math.random() * 5000) }
@@ -1502,9 +1512,17 @@ export class DownloadCenterModule extends BaseModule {
     }
   }
 
+  private getEffectiveMaxConcurrency(): number {
+    const configuredMax = this.config.concurrency.maxConcurrent
+    if (!this.config.concurrency.autoAdjust) {
+      return configuredMax
+    }
+    return Math.max(1, Math.min(configuredMax, this.concurrencyAdjuster.getCurrentConcurrency()))
+  }
+
   // 查找可用的工作器
   private findAvailableWorker(): DownloadWorker | null {
-    if (this.taskWorkerMap.size >= this.config.concurrency.maxConcurrent) {
+    if (this.taskWorkerMap.size >= this.getEffectiveMaxConcurrency()) {
       return null
     }
     return this.downloadWorkers.find((worker) => worker.canAcceptTask()) || null

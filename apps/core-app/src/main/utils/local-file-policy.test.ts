@@ -83,13 +83,13 @@ describe('getAllowedLocalFileRoots', () => {
     expect(roots).not.toContain(path.normalize(HOME))
   })
 
-  it('keeps app icons, non-sensitive userData asset subdirs, and temp without exposing bare userData', () => {
+  it('keeps app icons and non-sensitive userData asset subdirs without exposing bare userData or raw os.tmpdir()', () => {
     expect(roots).toContain(path.join(CACHE, 'app-icons'))
     expect(roots).toContain(path.join(USER_DATA, 'cache'))
     expect(roots).toContain(path.join(USER_DATA, 'wallpapers'))
     expect(roots).toContain(path.join(USER_DATA, 'temp'))
     expect(roots).not.toContain(path.normalize(USER_DATA))
-    expect(roots).toContain(path.normalize(os.tmpdir()))
+    expect(roots).not.toContain(path.normalize(os.tmpdir()))
   })
 
   it('keeps a home-relative scan root for the current platform', () => {
@@ -116,7 +116,8 @@ describe('isAllowedLocalFilePath against the narrowed roots', () => {
     path.join(USER_DATA, 'tuff', 'config', 'local-secret.v1.key'),
     path.join(USER_DATA, 'tuff', 'config', 'secure-store.json'),
     path.join(USER_DATA, 'tuff', 'database', 'core.db'),
-    path.join(USER_DATA, 'Cookies')
+    path.join(USER_DATA, 'Cookies'),
+    path.join(os.tmpdir(), 'other-app-secret.tmp')
   ]
 
   it.each(secrets)('refuses %s', (filePath) => {
@@ -247,10 +248,12 @@ describe('runtime plugin resource policy', () => {
 describe('isServableLocalFilePath', () => {
   it('answers for the built-in roots and the roots the tfile module adds', async () => {
     const policy = await import('./local-file-policy')
-    const tmpFile = path.join(os.tmpdir(), 'servable-check.png')
+    const tuffTempFile = path.join(USER_DATA, 'temp', 'servable-check.png')
+    const rawTmpFile = path.join(os.tmpdir(), 'servable-check.png')
 
-    // os.tmpdir() is a built-in root; an arbitrary path is not.
-    expect(policy.isServableLocalFilePath(tmpFile)).toBe(true)
+    // Tuff's dedicated userData/temp subdir is a built-in root; raw os.tmpdir() and arbitrary paths are not.
+    expect(policy.isServableLocalFilePath(tuffTempFile)).toBe(true)
+    expect(policy.isServableLocalFilePath(rawTmpFile)).toBe(false)
     expect(policy.isServableLocalFilePath('/definitely/not/allowed/shot.png')).toBe(false)
 
     // The thumbnail cache lives under a root the file-protocol module registers at init; the

@@ -108,15 +108,20 @@ interface ContextBridge {
   clearTimer(id: number): void
   reportUnhandledError(): void
   utf8ByteLength(value: string): number
-  encodeUtf8(value: string): number[]
+  encodeUtf8(value: string): string
   decodeUtf8(value: number[]): string
   parseUrl(input: string, base?: string): string
   buildDeclarativeUi(method: string, argsJson: string): string
-  randomBytes(length: number): number[]
+  randomBytes(length: number): string
   randomUUID(): string
-  digest(algorithm: string, value: number[]): number[]
-  invokeCapability(capability: string, payloadJson: string, callbacks: unknown[]): Promise<string>
-  disposeResource(id: string, kind: string): Promise<void>
+  digest(algorithm: string, value: number[]): string
+  invokeCapability(
+    capability: string,
+    payloadJson: string,
+    callbacks: unknown[],
+    settle: (outcomeJson: string) => void
+  ): void
+  disposeResource(id: string, kind: string, settle: (outcomeJson: string) => void): void
 }
 
 export interface PluginPreludeLifecycleCall {
@@ -732,14 +737,18 @@ const CONTEXT_BOOTSTRAP = String.raw`
   const mapGet = Map.prototype.get
   const hasSetValue = (set, value) => reflectApply(setHas, set, [value])
   const getMapValue = (map, value) => reflectApply(mapGet, map, [value])
+  const numberConstructor = Number
   const numberIsFinite = Number.isFinite
   const numberIsSafeInteger = Number.isSafeInteger
   const stringConstructor = String
+  const stringCharCodeAt = String.prototype.charCodeAt
   const stringIndexOf = String.prototype.indexOf
   const stringReplaceAll = String.prototype.replaceAll
   const stringSlice = String.prototype.slice
   const stringTrim = String.prototype.trim
   const stringToUpperCase = String.prototype.toUpperCase
+  const regExpTest = RegExp.prototype.test
+  const capabilityCodePattern = /^[A-Z][A-Z0-9_]{0,127}$/
   const encodeUriComponent = encodeURIComponent
   const decodeUriComponent = decodeURIComponent
   const symbolIterator = Symbol.iterator
@@ -756,6 +765,61 @@ const CONTEXT_BOOTSTRAP = String.raw`
   const rejectPromise = (reason) => reflectApply(promiseReject, promiseConstructor, [reason])
   const thenPromise = (promise, onFulfilled, onRejected) =>
     reflectApply(promiseThen, promise, [onFulfilled, onRejected])
+  const createCapabilityError = (code) => {
+    const error = new errorConstructor(code)
+    objectDefineProperty(error, 'code', { value: code, enumerable: true })
+    return error
+  }
+  const normalizeCapabilityErrorCode = (value, fallback) =>
+    typeof value === 'string' && reflectApply(regExpTest, capabilityCodePattern, [value])
+      ? value
+      : fallback
+  const invokeAsyncBridge = (starter) =>
+    new promiseConstructor((resolve) => {
+      let settled = false
+      const settle = (outcomeJson) => {
+        if (settled) return
+        settled = true
+        resolve(typeof outcomeJson === 'string' ? outcomeJson : '{"ok":false}')
+      }
+      try {
+        starter(settle)
+      } catch {
+        settle('{"ok":false}')
+      }
+    })
+  const utf8ByteLength = (value) => {
+    let length
+    try {
+      length = bridge.utf8ByteLength(value)
+    } catch {
+      throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+    }
+    if (!numberIsSafeInteger(length) || length < 0) {
+      throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+    }
+    return length
+  }
+  const decodeHexBytes = (hex) => {
+    if (typeof hex !== 'string' || (hex.length & 1) !== 0) {
+      throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+    }
+    const length = hex.length / 2
+    const output = new uint8ArrayConstructor(length)
+    for (let index = 0; index < length; index += 1) {
+      const hi = reflectApply(stringCharCodeAt, hex, [index * 2])
+      const lo = reflectApply(stringCharCodeAt, hex, [index * 2 + 1])
+      const hiVal =
+        hi >= 48 && hi <= 57 ? hi - 48 : hi >= 97 && hi <= 102 ? hi - 87 : hi >= 65 && hi <= 70 ? hi - 55 : -1
+      const loVal =
+        lo >= 48 && lo <= 57 ? lo - 48 : lo >= 97 && lo <= 102 ? lo - 87 : lo >= 65 && lo <= 70 ? lo - 55 : -1
+      if (hiVal < 0 || loVal < 0) {
+        throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+      }
+      output[index] = (hiVal << 4) | loVal
+    }
+    return output
+  }
   const reportUnhandledError = () => {
     try { bridge.reportUnhandledError() } catch {}
   }
@@ -801,7 +865,7 @@ const CONTEXT_BOOTSTRAP = String.raw`
         if (bytes + value.length + 8 > snapshot.wireLimits.maxBytes) {
           throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
         }
-        addBytes(bridge.utf8ByteLength(value) + 8)
+        addBytes(utf8ByteLength(value) + 8)
       }
     }
   }
@@ -864,9 +928,14 @@ const CONTEXT_BOOTSTRAP = String.raw`
       case 'boolean': budget.addBytes(8); return node.value
       case 'number': budget.addBytes(8); return node.value
       case 'string': budget.addString(node.value); return node.value
-      case 'bytes':
+      case 'bytes': {
         budget.addBytes(node.value.length + 32)
-        return reflectApply(arrayFrom, uint8ArrayConstructor, [node.value])
+        const output = new uint8ArrayConstructor(node.value.length)
+        for (let index = 0; index < node.value.length; index += 1) {
+          output[index] = node.value[index]
+        }
+        return output
+      }
       case 'array':
         budget.addMembers(node.value.length)
         return mapArray(node.value, (entry) => decodeNode(entry, budget, depth + 1))
@@ -893,7 +962,34 @@ const CONTEXT_BOOTSTRAP = String.raw`
         const dispose = () => {
           if (disposed) return resolvePromise()
           disposed = true
-          return thenPromise(resolvePromise(), () => bridge.disposeResource(descriptor.id, descriptor.kind))
+          const invoked = thenPromise(resolvePromise(), () =>
+            invokeAsyncBridge((settle) =>
+              bridge.disposeResource(descriptor.id, descriptor.kind, settle)
+            )
+          )
+          return thenPromise(
+            invoked,
+            (outcomeJson) => {
+              let outcome
+              try {
+                outcome = parseJson(outcomeJson)
+              } catch {
+                throw createCapabilityError('PLUGIN_HOST_CHILD_RESULT_INVALID')
+              }
+              if (!outcome || typeof outcome !== 'object' || outcome.ok !== true) {
+                throw createCapabilityError(
+                  normalizeCapabilityErrorCode(
+                    outcome && outcome.code,
+                    'PLUGIN_HOST_CHILD_RESULT_INVALID'
+                  )
+                )
+              }
+              return undefined
+            },
+            () => {
+              throw createCapabilityError('PLUGIN_HOST_CHILD_RESULT_INVALID')
+            }
+          )
         }
         objectDefineProperty(resource, 'id', { value: descriptor.id, enumerable: true })
         objectDefineProperty(resource, 'kind', { value: descriptor.kind, enumerable: true })
@@ -1046,7 +1142,7 @@ const CONTEXT_BOOTSTRAP = String.raw`
       ) {
         throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
       }
-      bytes += bridge.utf8ByteLength(pair[0]) + bridge.utf8ByteLength(pair[1]) + 40
+      bytes += utf8ByteLength(pair[0]) + utf8ByteLength(pair[1]) + 40
       if (bytes > snapshot.wireLimits.maxBytes) {
         throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
       }
@@ -1073,7 +1169,7 @@ const CONTEXT_BOOTSTRAP = String.raw`
   }
   const parseSearchParamString = (input) => {
     let normalized = stringConstructor(input)
-    if (bridge.utf8ByteLength(normalized) > snapshot.wireLimits.maxBytes) {
+    if (utf8ByteLength(normalized) > snapshot.wireLimits.maxBytes) {
       throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
     }
     if (normalized[0] === '?') normalized = reflectApply(stringSlice, normalized, [1])
@@ -1174,7 +1270,7 @@ const CONTEXT_BOOTSTRAP = String.raw`
       for (let index = 0; index < this.#pairs.length; index += 1) {
         const pair = this.#pairs[index]
         maximumEncodedBytes +=
-          (bridge.utf8ByteLength(pair[0]) + bridge.utf8ByteLength(pair[1])) * 3 +
+          (utf8ByteLength(pair[0]) + utf8ByteLength(pair[1])) * 3 +
           1 +
           (index === 0 ? 0 : 1)
         if (maximumEncodedBytes > snapshot.wireLimits.maxBytes) {
@@ -1202,14 +1298,21 @@ const CONTEXT_BOOTSTRAP = String.raw`
       const normalizedInput = stringConstructor(input)
       const normalizedBase = base === undefined ? undefined : stringConstructor(base)
       if (
-        bridge.utf8ByteLength(normalizedInput) > snapshot.wireLimits.maxBytes ||
+        utf8ByteLength(normalizedInput) > snapshot.wireLimits.maxBytes ||
         (normalizedBase !== undefined &&
-          bridge.utf8ByteLength(normalizedBase) > snapshot.wireLimits.maxBytes)
+          utf8ByteLength(normalizedBase) > snapshot.wireLimits.maxBytes)
       ) {
         throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
       }
-      const parsed = parseJson(bridge.parseUrl(normalizedInput, normalizedBase))
-      if (!parsed.ok) throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+      let parsed
+      try {
+        parsed = parseJson(bridge.parseUrl(normalizedInput, normalizedBase))
+      } catch {
+        throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+      }
+      if (!parsed || parsed.ok !== true || !parsed.value || typeof parsed.value !== 'object') {
+        throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+      }
       this.#data = parsed.value
       this.searchParams = new TuffURLSearchParams(this.#data.searchParams, searchParamsInternalToken)
     }
@@ -1230,15 +1333,34 @@ const CONTEXT_BOOTSTRAP = String.raw`
   class TuffTextEncoder {
     encode(value = '') {
       const normalized = stringConstructor(value)
-      if (bridge.utf8ByteLength(normalized) > snapshot.wireLimits.maxBytes) {
+      if (utf8ByteLength(normalized) > snapshot.wireLimits.maxBytes) {
         throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
       }
-      return new uint8ArrayConstructor(bridge.encodeUtf8(normalized))
+      let outcome
+      try {
+        outcome = parseJson(bridge.encodeUtf8(normalized))
+      } catch {
+        throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+      }
+      if (!outcome || outcome.ok !== true || typeof outcome.value !== 'string') {
+        throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+      }
+      return decodeHexBytes(outcome.value)
     }
   }
   class TuffTextDecoder {
     decode(value = new uint8ArrayConstructor()) {
-      return bridge.decodeUtf8(copyByteView(value))
+      const bytes = copyByteView(value)
+      let outcome
+      try {
+        outcome = parseJson(bridge.decodeUtf8(bytes))
+      } catch {
+        throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+      }
+      if (!outcome || outcome.ok !== true || typeof outcome.value !== 'string') {
+        throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+      }
+      return outcome.value
     }
   }
   objectFreeze(TuffURLSearchParams.prototype)
@@ -1252,7 +1374,12 @@ const CONTEXT_BOOTSTRAP = String.raw`
 
   const subtleCrypto = objectCreate(null)
   const digest = (algorithm, value) => {
-    const normalized = reflectApply(stringToUpperCase, stringConstructor(algorithm), [])
+    let normalized
+    try {
+      normalized = reflectApply(stringToUpperCase, stringConstructor(algorithm), [])
+    } catch {
+      return rejectPromise(createCapabilityError('PLUGIN_HOST_CHILD_RESULT_INVALID'))
+    }
     let bytes
     try {
       bytes = copyByteView(value)
@@ -1260,8 +1387,28 @@ const CONTEXT_BOOTSTRAP = String.raw`
       return rejectPromise(createCapabilityError('PLUGIN_HOST_CHILD_RESULT_INVALID'))
     }
     return thenPromise(resolvePromise(), () => {
-      const output = bridge.digest(normalized, bytes)
-      return new uint8ArrayConstructor(output).buffer
+      let outcomeJson
+      try {
+        outcomeJson = bridge.digest(normalized, bytes)
+      } catch {
+        throw createCapabilityError('PLUGIN_HOST_CHILD_RESULT_INVALID')
+      }
+      let outcome
+      try {
+        outcome = parseJson(outcomeJson)
+      } catch {
+        throw createCapabilityError('PLUGIN_HOST_CHILD_RESULT_INVALID')
+      }
+      if (!outcome || outcome.ok !== true || typeof outcome.value !== 'string') {
+        throw createCapabilityError(
+          normalizeCapabilityErrorCode(
+            outcome && outcome.code,
+            'PLUGIN_HOST_CHILD_RESULT_INVALID'
+          )
+        )
+      }
+      const output = decodeHexBytes(outcome.value)
+      return reflectApply(typedArrayBufferGetter, output, [])
     })
   }
   objectFreeze(digest)
@@ -1273,11 +1420,31 @@ const CONTEXT_BOOTSTRAP = String.raw`
     if (!arrayBufferIsView(value) || info.byteLength > 65536) {
       throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
     }
-    reflectApply(uint8ArraySet, info.view, [bridge.randomBytes(info.byteLength)])
+    let outcome
+    try {
+      outcome = parseJson(bridge.randomBytes(info.byteLength))
+    } catch {
+      throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+    }
+    if (!outcome || outcome.ok !== true || typeof outcome.value !== 'string') {
+      throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+    }
+    reflectApply(uint8ArraySet, info.view, [decodeHexBytes(outcome.value)])
     return value
   }
   objectFreeze(getRandomValues)
-  const randomUuid = () => bridge.randomUUID()
+  const randomUuid = () => {
+    let outcome
+    try {
+      outcome = parseJson(bridge.randomUUID())
+    } catch {
+      throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+    }
+    if (!outcome || outcome.ok !== true || typeof outcome.value !== 'string') {
+      throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+    }
+    return outcome.value
+  }
   objectFreeze(randomUuid)
   objectDefineProperty(crypto, 'randomUUID', { value: randomUuid, enumerable: true })
   objectDefineProperty(crypto, 'getRandomValues', { value: getRandomValues, enumerable: true })
@@ -1285,11 +1452,6 @@ const CONTEXT_BOOTSTRAP = String.raw`
   objectDefineProperty(crypto, 'subtle', { value: subtleCrypto, enumerable: true })
   objectFreeze(crypto)
 
-  const createCapabilityError = (code) => {
-    const error = new errorConstructor(code)
-    objectDefineProperty(error, 'code', { value: code, enumerable: true })
-    return error
-  }
   const fixedCapabilities = new setConstructor(snapshot.fixedCapabilities)
   const declaredCapabilities = new mapConstructor(
     mapArray(snapshot.capabilityManifest, (entry) => [
@@ -1323,9 +1485,13 @@ const CONTEXT_BOOTSTRAP = String.raw`
       return rejectPromise(createCapabilityError('PLUGIN_HOST_CHILD_CAPABILITY_PAYLOAD_INVALID'))
     }
     const invoked = thenPromise(resolvePromise(), () =>
-      bridge.invokeCapability(capability, payloadJson, callbacks)
+      invokeAsyncBridge((settle) =>
+        bridge.invokeCapability(capability, payloadJson, callbacks, settle)
+      )
     )
-    return thenPromise(invoked, (outcomeJson) => {
+    return thenPromise(
+      invoked,
+      (outcomeJson) => {
         let outcome
         try { outcome = parseJson(outcomeJson) } catch {
           throw createCapabilityError('PLUGIN_HOST_CHILD_CAPABILITY_RESULT_INVALID')
@@ -1334,15 +1500,21 @@ const CONTEXT_BOOTSTRAP = String.raw`
           throw createCapabilityError('PLUGIN_HOST_CHILD_CAPABILITY_RESULT_INVALID')
         }
         if (!outcome.ok) {
-          const code = typeof outcome.code === 'string' && /^[A-Z][A-Z0-9_]{0,127}$/.test(outcome.code)
-            ? outcome.code
-            : 'PLUGIN_HOST_CHILD_CAPABILITY_RESULT_INVALID'
-          throw createCapabilityError(code)
+          throw createCapabilityError(
+            normalizeCapabilityErrorCode(
+              outcome.code,
+              'PLUGIN_HOST_CHILD_CAPABILITY_RESULT_INVALID'
+            )
+          )
         }
         try { return decodeNode(outcome.value) } catch {
           throw createCapabilityError('PLUGIN_HOST_CHILD_CAPABILITY_RESULT_INVALID')
         }
-      })
+      },
+      () => {
+        throw createCapabilityError('PLUGIN_HOST_CHILD_CAPABILITY_RESULT_INVALID')
+      }
+    )
   }
   objectFreeze(invokeCapability)
   const hostCapabilities = objectCreate(null)
@@ -3156,7 +3328,7 @@ const CONTEXT_BOOTSTRAP = String.raw`
       if (typeof value !== 'string') {
         throw new typeErrorConstructor('PLUGIN_HOST_CHILD_LOG_INVALID')
       }
-      if (bridge.utf8ByteLength(value) > 4096) {
+      if (utf8ByteLength(value) > 4096) {
         throw new typeErrorConstructor('PLUGIN_HOST_CHILD_LOG_INVALID')
       }
     }
@@ -3177,7 +3349,12 @@ const CONTEXT_BOOTSTRAP = String.raw`
           args[index] === undefined ? null : cloneLocalDto(args[index])
         ])
       }
-      const outcomeJson = bridge.buildDeclarativeUi(methodName, stringifyJson(encodedArgs))
+      let outcomeJson
+      try {
+        outcomeJson = bridge.buildDeclarativeUi(methodName, stringifyJson(encodedArgs))
+      } catch {
+        throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+      }
       let outcome
       try {
         outcome = parseJson(outcomeJson)
@@ -3324,24 +3501,56 @@ const CONTEXT_BOOTSTRAP = String.raw`
 
   objectDefineProperties(globalThis, {
     setTimeout: {
-      value: (callback, delay = 0, ...args) =>
-        typeof callback === 'function'
-          ? bridge.setTimeout(createTimerTask(callback, args), Number(delay))
-          : 0
+      value: (callback, delay = 0, ...args) => {
+        if (typeof callback !== 'function') return 0
+        try {
+          return bridge.setTimeout(createTimerTask(callback, args), numberConstructor(delay))
+        } catch {
+          return 0
+        }
+      }
     },
-    clearTimeout: { value: (id) => bridge.clearTimer(Number(id)) },
+    clearTimeout: {
+      value: (id) => {
+        try {
+          bridge.clearTimer(numberConstructor(id))
+        } catch {}
+      }
+    },
     setInterval: {
-      value: (callback, delay = 0, ...args) =>
-        typeof callback === 'function'
-          ? bridge.setInterval(createTimerTask(callback, args), Number(delay))
-          : 0
+      value: (callback, delay = 0, ...args) => {
+        if (typeof callback !== 'function') return 0
+        try {
+          return bridge.setInterval(createTimerTask(callback, args), numberConstructor(delay))
+        } catch {
+          return 0
+        }
+      }
     },
-    clearInterval: { value: (id) => bridge.clearTimer(Number(id)) },
+    clearInterval: {
+      value: (id) => {
+        try {
+          bridge.clearTimer(numberConstructor(id))
+        } catch {}
+      }
+    },
     setImmediate: {
-      value: (callback, ...args) =>
-        typeof callback === 'function' ? bridge.setImmediate(createTimerTask(callback, args)) : 0
+      value: (callback, ...args) => {
+        if (typeof callback !== 'function') return 0
+        try {
+          return bridge.setImmediate(createTimerTask(callback, args))
+        } catch {
+          return 0
+        }
+      }
     },
-    clearImmediate: { value: (id) => bridge.clearTimer(Number(id)) },
+    clearImmediate: {
+      value: (id) => {
+        try {
+          bridge.clearTimer(numberConstructor(id))
+        } catch {}
+      }
+    },
     queueMicrotask: { value: scheduleMicrotask },
     URL: { value: TuffURL },
     URLSearchParams: { value: TuffURLSearchParams },
@@ -3409,6 +3618,42 @@ const CONTEXT_BOOTSTRAP = String.raw`
 })()
 `
 
+function readHostByteArray(value: unknown, maxBytes: number): Uint8Array | null {
+  if (!Array.isArray(value) || utilTypes.isProxy(value) || value.length > maxBytes) {
+    return null
+  }
+  const descriptors = Object.getOwnPropertyDescriptors(value)
+  const lengthDescriptor = Object.getOwnPropertyDescriptor(value, 'length')
+  if (
+    !lengthDescriptor ||
+    !('value' in lengthDescriptor) ||
+    lengthDescriptor.value !== value.length
+  ) {
+    return null
+  }
+  const bytes = new Uint8Array(value.length)
+  const allowedKeys = new Set<PropertyKey>(['length'])
+  for (let index = 0; index < value.length; index += 1) {
+    const key = String(index)
+    allowedKeys.add(key)
+    const descriptor = descriptors[key]
+    const entry = descriptor && 'value' in descriptor ? descriptor.value : undefined
+    if (
+      !descriptor?.enumerable ||
+      !Number.isInteger(entry) ||
+      Number(entry) < 0 ||
+      Number(entry) > 255
+    ) {
+      return null
+    }
+    bytes[index] = Number(entry)
+  }
+  if (Reflect.ownKeys(descriptors).some((key) => !allowedKeys.has(key))) {
+    return null
+  }
+  return bytes
+}
+
 function createContextBridge(
   timers: TimerRegistry,
   options: LoadPluginPreludeOptions,
@@ -3431,19 +3676,88 @@ function createContextBridge(
       ? descriptor.value
       : 'PLUGIN_HOST_CAPABILITY_HANDLER_FAILED'
   }
+  const deliverAsyncOutcome = (
+    settle: (outcomeJson: string) => void,
+    outcomeJson: string
+  ): void => {
+    try {
+      if (typeof settle === 'function') settle(outcomeJson)
+    } catch {
+      try {
+        options.onUnhandledError?.()
+      } catch {
+        // Never allow host callback errors to escape across the VM boundary.
+      }
+    }
+  }
 
   return Object.freeze<ContextBridge>({
-    setTimeout: (callback, delay) => timers.setTimeout(callback, delay),
-    setInterval: (callback, delay) => timers.setInterval(callback, delay),
-    setImmediate: (callback) => timers.setImmediate(callback),
-    clearTimer: (id) => timers.clear(id),
-    reportUnhandledError: () => options.onUnhandledError?.(),
-    utf8ByteLength: (value) => Buffer.byteLength(value, 'utf8'),
-    encodeUtf8: (value) => Array.from(Buffer.from(value, 'utf8')),
-    decodeUtf8: (value) => Buffer.from(value).toString('utf8'),
+    setTimeout: (callback, delay) => {
+      try {
+        return timers.setTimeout(callback, delay)
+      } catch {
+        return 0
+      }
+    },
+    setInterval: (callback, delay) => {
+      try {
+        return timers.setInterval(callback, delay)
+      } catch {
+        return 0
+      }
+    },
+    setImmediate: (callback) => {
+      try {
+        return timers.setImmediate(callback)
+      } catch {
+        return 0
+      }
+    },
+    clearTimer: (id) => {
+      try {
+        timers.clear(id)
+      } catch {
+        // Ignore timer cleanup errors across the VM boundary.
+      }
+    },
+    reportUnhandledError: () => {
+      try {
+        options.onUnhandledError?.()
+      } catch {
+        // Never leak host errors across the VM boundary.
+      }
+    },
+    utf8ByteLength: (value) => {
+      try {
+        return typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : -1
+      } catch {
+        return -1
+      }
+    },
+    encodeUtf8: (value) => {
+      try {
+        if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > limits.maxBytes) {
+          return '{"ok":false}'
+        }
+        return JSON.stringify({ ok: true, value: Buffer.from(value, 'utf8').toString('hex') })
+      } catch {
+        return '{"ok":false}'
+      }
+    },
+    decodeUtf8: (value) => {
+      try {
+        const bytes = readHostByteArray(value, limits.maxBytes)
+        if (!bytes) return '{"ok":false}'
+        return JSON.stringify({ ok: true, value: Buffer.from(bytes).toString('utf8') })
+      } catch {
+        return '{"ok":false}'
+      }
+    },
     parseUrl: (input, base) => {
       try {
         if (
+          typeof input !== 'string' ||
+          (base !== undefined && typeof base !== 'string') ||
           Buffer.byteLength(input, 'utf8') > limits.maxBytes ||
           (base !== undefined && Buffer.byteLength(base, 'utf8') > limits.maxBytes)
         ) {
@@ -3519,61 +3833,70 @@ function createContextBridge(
         return JSON.stringify({ ok: false, message })
       }
     },
-    randomBytes: (length) => Array.from(randomBytes(length)),
-    randomUUID,
-    digest: (algorithm, value) => {
-      const resolved = CHILD_DIGEST_ALGORITHMS.get(algorithm)
-      if (
-        !resolved ||
-        !Array.isArray(value) ||
-        utilTypes.isProxy(value) ||
-        value.length > limits.maxBytes
-      ) {
-        throw new PluginHostChildError('PLUGIN_HOST_CHILD_RESULT_INVALID')
-      }
-      const descriptors = Object.getOwnPropertyDescriptors(value)
-      const lengthDescriptor = Object.getOwnPropertyDescriptor(value, 'length')
-      if (
-        !lengthDescriptor ||
-        !('value' in lengthDescriptor) ||
-        lengthDescriptor.value !== value.length
-      ) {
-        throw new PluginHostChildError('PLUGIN_HOST_CHILD_RESULT_INVALID')
-      }
-      const bytes = new Uint8Array(value.length)
-      const allowedKeys = new Set<PropertyKey>(['length'])
-      for (let index = 0; index < value.length; index += 1) {
-        const key = String(index)
-        allowedKeys.add(key)
-        const descriptor = descriptors[key]
-        const entry = descriptor && 'value' in descriptor ? descriptor.value : undefined
-        if (
-          !descriptor?.enumerable ||
-          !Number.isInteger(entry) ||
-          Number(entry) < 0 ||
-          Number(entry) > 255
-        ) {
-          throw new PluginHostChildError('PLUGIN_HOST_CHILD_RESULT_INVALID')
+    randomBytes: (length) => {
+      try {
+        if (!Number.isSafeInteger(length) || length < 0 || length > 65536) {
+          return '{"ok":false}'
         }
-        bytes[index] = Number(entry)
+        return JSON.stringify({ ok: true, value: randomBytes(length).toString('hex') })
+      } catch {
+        return '{"ok":false}'
       }
-      if (Reflect.ownKeys(descriptors).some((key) => !allowedKeys.has(key))) {
-        throw new PluginHostChildError('PLUGIN_HOST_CHILD_RESULT_INVALID')
-      }
-      return Array.from(createHash(resolved).update(bytes).digest())
     },
-    disposeResource: async (id, kind) => {
-      if (typeof id !== 'string' || typeof kind !== 'string' || !options.disposeResource) {
-        throw new PluginHostChildError('PLUGIN_HOST_CHILD_RESULT_INVALID')
+    randomUUID: () => {
+      try {
+        return JSON.stringify({ ok: true, value: randomUUID() })
+      } catch {
+        return '{"ok":false}'
       }
-      await options.disposeResource(id, kind as HostWireResourceDescriptor['kind'])
     },
-    invokeCapability: async (capability, payloadJson, callbacks) => {
-      if (!options.invokeCapability) {
+    digest: (algorithm, value) => {
+      try {
+        const resolved =
+          typeof algorithm === 'string' ? CHILD_DIGEST_ALGORITHMS.get(algorithm) : undefined
+        if (!resolved) {
+          return '{"ok":false,"code":"PLUGIN_HOST_CHILD_RESULT_INVALID"}'
+        }
+        const bytes = readHostByteArray(value, limits.maxBytes)
+        if (!bytes) {
+          return '{"ok":false,"code":"PLUGIN_HOST_CHILD_RESULT_INVALID"}'
+        }
         return JSON.stringify({
-          ok: false,
-          code: 'PLUGIN_HOST_CAPABILITY_RUNTIME_UNAVAILABLE'
+          ok: true,
+          value: createHash(resolved).update(bytes).digest('hex')
         })
+      } catch {
+        return '{"ok":false,"code":"PLUGIN_HOST_CHILD_RESULT_INVALID"}'
+      }
+    },
+    disposeResource: (id, kind, settle) => {
+      if (typeof id !== 'string' || typeof kind !== 'string' || !options.disposeResource) {
+        deliverAsyncOutcome(settle, '{"ok":false,"code":"PLUGIN_HOST_CHILD_RESULT_INVALID"}')
+        return
+      }
+      const disposer = options.disposeResource
+      void (async () => {
+        try {
+          await disposer(id, kind as HostWireResourceDescriptor['kind'])
+          deliverAsyncOutcome(settle, '{"ok":true}')
+        } catch (error) {
+          deliverAsyncOutcome(
+            settle,
+            JSON.stringify({ ok: false, code: stableCapabilityCode(error) })
+          )
+        }
+      })()
+    },
+    invokeCapability: (capability, payloadJson, callbacks, settle) => {
+      if (!options.invokeCapability) {
+        deliverAsyncOutcome(
+          settle,
+          JSON.stringify({
+            ok: false,
+            code: 'PLUGIN_HOST_CAPABILITY_RUNTIME_UNAVAILABLE'
+          })
+        )
+        return
       }
       let payload: unknown
       try {
@@ -3630,38 +3953,60 @@ function createContextBridge(
           throw new PluginHostChildError('PLUGIN_HOST_CHILD_RESULT_INVALID')
         }
       } catch {
-        return JSON.stringify({
-          ok: false,
-          code: 'PLUGIN_HOST_CHILD_CAPABILITY_PAYLOAD_INVALID'
-        })
-      }
-      try {
-        const result = await options.invokeCapability(
-          capability as PluginHostCapability,
-          payload,
-          currentCapabilityScope()
-        )
-        try {
-          return JSON.stringify({
-            ok: true,
-            value: valueToContextNode(
-              result,
-              limits,
-              undefined,
-              undefined,
-              0,
-              options.inspectResource
-            )
-          })
-        } catch {
-          return JSON.stringify({
+        deliverAsyncOutcome(
+          settle,
+          JSON.stringify({
             ok: false,
-            code: 'PLUGIN_HOST_CHILD_CAPABILITY_RESULT_INVALID'
+            code: 'PLUGIN_HOST_CHILD_CAPABILITY_PAYLOAD_INVALID'
           })
-        }
-      } catch (error) {
-        return JSON.stringify({ ok: false, code: stableCapabilityCode(error) })
+        )
+        return
       }
+      let scopeId: number | undefined
+      try {
+        scopeId = currentCapabilityScope()
+      } catch (error) {
+        deliverAsyncOutcome(
+          settle,
+          JSON.stringify({ ok: false, code: stableCapabilityCode(error) })
+        )
+        return
+      }
+      const invoker = options.invokeCapability
+      void (async () => {
+        try {
+          const result = await invoker(capability as PluginHostCapability, payload, scopeId)
+          try {
+            deliverAsyncOutcome(
+              settle,
+              JSON.stringify({
+                ok: true,
+                value: valueToContextNode(
+                  result,
+                  limits,
+                  undefined,
+                  undefined,
+                  0,
+                  options.inspectResource
+                )
+              })
+            )
+          } catch {
+            deliverAsyncOutcome(
+              settle,
+              JSON.stringify({
+                ok: false,
+                code: 'PLUGIN_HOST_CHILD_CAPABILITY_RESULT_INVALID'
+              })
+            )
+          }
+        } catch (error) {
+          deliverAsyncOutcome(
+            settle,
+            JSON.stringify({ ok: false, code: stableCapabilityCode(error) })
+          )
+        }
+      })()
     }
   })
 }

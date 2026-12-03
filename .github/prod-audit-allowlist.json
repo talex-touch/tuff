@@ -19,19 +19,8 @@
     "2026-11-18: GHSA-fc5q-39xc-vjpf (picomatch 2.3.2, 4.0.5) entered the --prod audit with patched_versions: null (no upstream fix published yet), failing every PR. Allowlisted for 30 days with traced paths; remove once picomatch ships a patched release.",
     "2026-11-22: GHSA-fc5q-39xc-vjpf (picomatch) no longer matches a live advisory in pnpm audit --prod and its allowlist entry was removed.",
     "2026-11-22: Renewed GHSA-jr5w-w6x2-84p9 (electron 41.10.7) for 30 days (to 2026-12-23) with owner approval; no patched 41.x release exists and leaving Electron 41 requires a dedicated major-upgrade validation batch.",
-    "2026-11-26: Completed the Nuxt 4.5.2 / unhead 3.x migration (#1098) and bumped @nuxt/devtools 3.4.2 -> 3.4.3 (which drops simple-git). Cleared all 5 nuxt HIGH advisories and all 4 simple-git / @simple-git/argv-parser CRITICAL/HIGH advisories, removing their 9 allowlist entries. Only Electron 41 remains."
+    "2026-11-26: Completed the Nuxt 4.5.2 / unhead 3.x migration (#1098) and bumped @nuxt/devtools 3.4.2 -> 3.4.3 (which drops simple-git). Cleared all 5 nuxt HIGH advisories and all 4 simple-git / @simple-git/argv-parser CRITICAL/HIGH advisories, removing their 9 allowlist entries. Only Electron 41 remains.",
+    "2026-12-03: Upgraded Electron to ^43.8.13 (patching GHSA-jr5w-w6x2-84p9) and removed the final allowlist exemption. Zero Critical/High production advisories remain allowlisted."
   ],
-  "advisories": [
-    {
-      "id": "GHSA-jr5w-w6x2-84p9",
-      "module": "electron",
-      "severity": "high",
-      "versions": [
-        "41.10.7"
-      ],
-      "reason": "The runtime the packaged app ships. Reaches --prod through the root package.json's electron ^41.10.6 dependency and through @electron-toolkit/preload and @electron-toolkit/utils, production dependencies of @talex-touch/core-app that take electron as a peer (`pnpm audit --prod --json`, 3 paths). The advisory is Chromium's distrust of compromised eMudhra intermediate certificates: until the runtime moves, the app's network stack still accepts certificates chained to them. No 41.x release carries the fix (patched in 42.11.16, 43.8.1, 44.9.1 and 45.0.0-beta.6), and leaving Electron 41 is a major upgrade with its own native-module and packaging verification. Remove this entry when core-app moves to a patched major.",
-      "owner": "#328",
-      "expires": "2026-12-23"
-    }
-  ]
+  "advisories": []
 }

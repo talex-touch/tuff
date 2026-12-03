@@ -1717,28 +1717,31 @@ export class IntelligenceModule extends BaseModule<TalexEvents> {
           throw new Error('Invalid chat payload')
         }
 
-        const scopedData = withHostDefaultCaller(
-          bindPluginMetadataCaller(data, context),
+        const { messages, providerId, model, promptTemplate, promptVariables, metadata } = data
+
+        ensureIntelligenceConfigLoaded()
+
+        const invokeOptions = withHostDefaultCaller(
+          bindPluginInvokeCaller(
+            {
+              preferredProviderId: providerId,
+              modelPreference: model ? [model] : undefined,
+              metadata: {
+                ...(metadata && typeof metadata === 'object' ? metadata : {}),
+                promptTemplate,
+                promptVariables
+              }
+            },
+            context
+          ) ?? {},
           Boolean(context.plugin),
           HOST_CHAT_DEFAULT_CALLER
         )
-        const { messages, providerId, model, promptTemplate, promptVariables, metadata } =
-          scopedData
-
-        ensureIntelligenceConfigLoaded()
 
         const result = await tuffIntelligence.invoke<string>(
           'text.chat',
           { messages },
-          {
-            preferredProviderId: providerId,
-            modelPreference: model ? [model] : undefined,
-            metadata: {
-              ...metadata,
-              promptTemplate,
-              promptVariables
-            }
-          }
+          invokeOptions
         )
 
         return result
