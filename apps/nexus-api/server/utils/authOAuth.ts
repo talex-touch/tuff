@@ -235,12 +235,13 @@ export async function completeOAuthUserSignIn(
 
   const emailToStore = normalizedEmail || `missing+${crypto.randomUUID()}@tuff.local`
   const hasRealEmail = Boolean(normalizedEmail)
+  const emailVerifiedByProvider = hasRealEmail && oauthEmailProvesMailboxControl(input.provider, input.profile)
   const user = await createUser(event, {
     email: emailToStore,
     name: input.name ?? null,
     image: input.image ?? null,
-    emailVerified: hasRealEmail ? new Date().toISOString() : null,
-    emailState: hasRealEmail ? 'verified' : 'missing',
+    emailVerified: emailVerifiedByProvider ? new Date().toISOString() : null,
+    emailState: !hasRealEmail ? 'missing' : emailVerifiedByProvider ? 'verified' : 'unverified',
   })
   await linkAccount(event, user.id, input.provider, input.providerAccountId)
   await issueBrowserSessionForUser(event, user, input.provider)

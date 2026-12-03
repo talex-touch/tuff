@@ -16,6 +16,16 @@ import { invokeIntelligenceVisionOcr } from './intelligenceVisionOcrProvider'
 import { buildCapabilityMessages } from './tuffIntelligenceCapabilityMessages'
 import { invokeLlmWithAutoAdapt, type LlmAdapterKey } from './llmProtocolAdapter'
 import { invokeTencentImageTranslate, invokeTencentTextTranslate } from './tencentMachineTranslationProvider'
+import { consumeCredits, releaseConsumedCredits } from './creditsStore'
+import {
+  computeCreditCharge,
+  computeCreditReservation,
+  resolveCreditPricingRule,
+  resolveSellableCreditPricingRule,
+  type CreditPricingRule,
+  type CreditPricingUnit,
+  type CreditPricingUsage,
+} from './creditPricingStore'
 import {
   clearSceneCapabilityAdapterRegistryForTest,
   registerSceneCapabilityAdapterRegistryEntry,
@@ -32,11 +42,13 @@ export type SceneRunMode = 'dry_run' | 'execute'
 export type SceneRunTraceStatus = 'success' | 'skipped' | 'failed'
 export type SceneRunErrorCode =
   | 'SCENE_NOT_FOUND'
+  | 'SCENE_FORBIDDEN'
   | 'SCENE_DISABLED'
   | 'CAPABILITY_UNSUPPORTED'
   | 'PROVIDER_UNAVAILABLE'
   | 'PROVIDER_ADAPTER_UNAVAILABLE'
   | 'PROVIDER_ADAPTER_FAILED'
+  | 'CREDITS_EXCEEDED'
 
 export interface SceneRunUsage {
   unit: string
@@ -91,6 +103,15 @@ export interface SceneRunFallbackTrailItem {
   reason?: string
 }
 
+export interface SceneRunBilling {
+  reservedCredits: number
+  chargedCredits: number
+  releasedCredits: number
+  ledgerId: string | null
+  settlementLedgerId: string | null
+  settleFailed: boolean
+}
+
 export interface SceneRunResult {
   runId: string
   sceneId: string
@@ -104,6 +125,7 @@ export interface SceneRunResult {
   trace: SceneRunTraceStep[]
   usage: SceneRunUsage[]
   output: unknown
+  billing?: SceneRunBilling
   error?: {
     code: SceneRunErrorCode
     message: string
@@ -1439,6 +1461,297 @@ async function finalizeSceneRun(event: H3Event, run: SceneRunResult): Promise<Sc
   return run
 }
 
+const SCENE_RUN_RESERVE_REASON = 'scene-run-reserve'
+const SCENE_RUN_SETTLE_REASON = 'scene-run-settle'
+const SCENE_RUN_RELEASE_REASON = 'scene-run-release'
+
+const CREDITS_EXCEEDED_MESSAGES: Record<string, true> = {
+  'Team credits exceeded.': true,
+  'User credits exceeded.': true,
+  'Credits exceeded.': true,
+}
+
+const SCENE_RUN_MEDIA_INPUT_KEYS: Record<string, true> = {
+  asset: true,
+  assets: true,
+  audio: true,
+  audiobase64: true,
+  base64: true,
+  data: true,
+  dataurl: true,
+  file: true,
+  files: true,
+  image: true,
+  imagebase64: true,
+  imagedata: true,
+  imageurl: true,
+  url: true,
+  urls: true,
+  video: true,
+  videobase64: true,
+}
+
+interface SceneRunCreditContext {
+  ownerId: string
+  sceneId: string
+  runId: string
+}
+
+interface SceneRunCreditReservation {
+  context: SceneRunCreditContext
+  rules: Map<string, CreditPricingRule>
+  billing: SceneRunBilling
+}
+
+interface SceneRunUnitMismatch {
+  capability: string
+  providerId: string | null
+  reportedUnit: string
+  pricedUnit: CreditPricingUnit
+  ruleUnit: CreditPricingUnit
+}
+
+interface SceneRunCharge {
+  credits: number
+  unitMismatches: SceneRunUnitMismatch[]
+}
+
+function estimateSceneInputCharacters(value: unknown, depth = 0): number {
+  if (depth > 8)
+    return 0
+  if (typeof value === 'string')
+    return value.length
+  if (Array.isArray(value))
+    return value.reduce((total, item) => total + estimateSceneInputCharacters(item, depth + 1), 0)
+  if (!isRecord(value))
+    return 0
+
+  let total = 0
+  for (const [key, entry] of Object.entries(value)) {
+    if (Object.hasOwn(SCENE_RUN_MEDIA_INPUT_KEYS, normalizeConfigKey(key)))
+      continue
+    total += estimateSceneInputCharacters(entry, depth + 1)
+  }
+  return total
+}
+
+function estimateSceneCapabilityUsage(rule: CreditPricingRule, input: unknown): CreditPricingUsage {
+  if (rule.unit === 'image')
+    return { images: 1 }
+  if (rule.unit === 'audio_second' || rule.unit === 'transcript_unit')
+    return {}
+
+  const characters = estimateSceneInputCharacters(input)
+  if (characters <= 0)
+    return {}
+  return { tokens: characters }
+}
+
+function toCreditPricingUsage(
+  usage: SceneRunUsage,
+): { unit: CreditPricingUnit, usage: CreditPricingUsage } | null {
+  const quantity = Number(usage.quantity)
+  if (!Number.isFinite(quantity) || quantity <= 0)
+    return null
+
+  switch (usage.unit) {
+    case 'image':
+      return { unit: 'image', usage: { images: quantity } }
+    case 'second':
+    case 'audio_second':
+      return { unit: 'audio_second', usage: { seconds: quantity } }
+    case 'transcript_unit':
+    case 'unit':
+      return { unit: 'transcript_unit', usage: { units: quantity } }
+    default:
+      return { unit: '1k_tokens', usage: { tokens: quantity } }
+  }
+}
+
+function convertiblePricingUnits(rule: CreditPricingRule): CreditPricingUnit[] {
+  return rule.secondaryUnit && rule.secondaryCreditsPerUnit !== null
+    ? [rule.unit, rule.secondaryUnit]
+    : [rule.unit]
+}
+
+async function reserveSceneRunCredits(
+  event: H3Event,
+  context: SceneRunCreditContext,
+  request: { capabilities: string[], requestInput: unknown },
+): Promise<SceneRunCreditReservation> {
+  const rules = new Map<string, CreditPricingRule>()
+  let estimatedCredits = 0
+  for (const capability of request.capabilities) {
+    const rule = await resolveSellableCreditPricingRule(event, capability)
+    rules.set(capability, rule)
+    estimatedCredits += computeCreditReservation(rule, estimateSceneCapabilityUsage(rule, request.requestInput))
+  }
+
+  const billing: SceneRunBilling = {
+    reservedCredits: 0,
+    chargedCredits: 0,
+    releasedCredits: 0,
+    ledgerId: null,
+    settlementLedgerId: null,
+    settleFailed: false,
+  }
+  if (estimatedCredits > 0) {
+    const consumption = await consumeCredits(event, context.ownerId, estimatedCredits, SCENE_RUN_RESERVE_REASON, {
+      sceneId: context.sceneId,
+      runId: context.runId,
+      capabilities: request.capabilities,
+    }, { idempotencyKey: `scene-run-reserve:${context.runId}` })
+    billing.reservedCredits = consumption.amount
+    billing.ledgerId = consumption.ledgerId
+  }
+
+  return { context, rules, billing }
+}
+
+async function computeSceneRunChargeCredits(
+  event: H3Event,
+  usage: readonly SceneRunUsage[],
+  rules: Map<string, CreditPricingRule>,
+): Promise<SceneRunCharge> {
+  let total = 0
+  const unitMismatches: SceneRunUnitMismatch[] = []
+  for (const item of usage) {
+    if (item.billable === false)
+      continue
+    const reported = toCreditPricingUsage(item)
+    if (!reported)
+      continue
+
+    const capability = readOptionalString(item.capability, 180) ?? ''
+    let rule = rules.get(capability)
+    if (!rule) {
+      rule = await resolveCreditPricingRule(event, capability)
+      rules.set(capability, rule)
+    }
+
+    if (!convertiblePricingUnits(rule).includes(reported.unit)) {
+      unitMismatches.push({
+        capability,
+        providerId: readOptionalString(item.providerId, 180) ?? null,
+        reportedUnit: item.unit,
+        pricedUnit: reported.unit,
+        ruleUnit: rule.unit,
+      })
+      continue
+    }
+
+    total += computeCreditCharge(rule, reported.usage)
+  }
+  return { credits: total, unitMismatches }
+}
+
+async function settleSceneRunCredits(
+  event: H3Event,
+  reservation: SceneRunCreditReservation,
+  usage: readonly SceneRunUsage[],
+): Promise<void> {
+  const { billing, context, rules } = reservation
+
+  let charge: SceneRunCharge
+  try {
+    charge = await computeSceneRunChargeCredits(event, usage, rules)
+  }
+  catch (error) {
+    billing.chargedCredits = billing.reservedCredits
+    billing.settleFailed = true
+    console.warn('[sceneOrchestrator] Failed to derive credit charge; reservation kept (metering integrity)', error)
+    return
+  }
+
+  if (charge.unitMismatches.length > 0) {
+    billing.chargedCredits = billing.reservedCredits
+    billing.settleFailed = true
+    console.warn('[sceneOrchestrator] Scene run reported usage in an unsellable unit; keeping the reservation', {
+      sceneId: context.sceneId,
+      runId: context.runId,
+      reservedCredits: billing.reservedCredits,
+      unitMismatches: charge.unitMismatches,
+    })
+    return
+  }
+
+  billing.chargedCredits = charge.credits
+
+  if (billing.chargedCredits <= billing.reservedCredits) {
+    const releaseCredits = billing.reservedCredits - billing.chargedCredits
+    if (releaseCredits <= 0)
+      return
+    try {
+      const released = await releaseConsumedCredits(event, context.ownerId, releaseCredits, SCENE_RUN_RELEASE_REASON, {
+        sceneId: context.sceneId,
+        runId: context.runId,
+        chargedCredits: billing.chargedCredits,
+      }, { idempotencyKey: `scene-run-release:${context.runId}`, reservationLedgerId: billing.ledgerId ?? undefined })
+      billing.releasedCredits = released.amount
+    }
+    catch (error) {
+      billing.settleFailed = true
+      console.warn('[sceneOrchestrator] Failed to release unused credit reservation (metering integrity)', error)
+    }
+    return
+  }
+
+  try {
+    const consumption = await consumeCredits(
+      event,
+      context.ownerId,
+      billing.chargedCredits - billing.reservedCredits,
+      SCENE_RUN_SETTLE_REASON,
+      {
+        sceneId: context.sceneId,
+        runId: context.runId,
+        chargedCredits: billing.chargedCredits,
+      },
+      { idempotencyKey: `scene-run-settle:${context.runId}` },
+    )
+    billing.settlementLedgerId = consumption.ledgerId
+  }
+  catch (error) {
+    billing.settleFailed = true
+    console.warn('[sceneOrchestrator] Credit settlement top-up failed (metering integrity)', error)
+  }
+}
+
+async function releaseSceneRunCredits(
+  event: H3Event,
+  reservation: SceneRunCreditReservation,
+  failureCode: string,
+): Promise<void> {
+  const { billing, context } = reservation
+  const remaining = billing.reservedCredits - billing.chargedCredits - billing.releasedCredits
+  if (remaining <= 0)
+    return
+
+  try {
+    const released = await releaseConsumedCredits(event, context.ownerId, remaining, SCENE_RUN_RELEASE_REASON, {
+      sceneId: context.sceneId,
+      runId: context.runId,
+      failureCode,
+    }, { idempotencyKey: `scene-run-release:${context.runId}`, reservationLedgerId: billing.ledgerId ?? undefined })
+    billing.releasedCredits += released.amount
+  }
+  catch (error) {
+    console.warn('[sceneOrchestrator] Failed to release credit reservation', error)
+  }
+}
+
+function assertSceneOwnership(
+  scene: SceneRegistryRecord,
+  ownerId: string | null,
+): void {
+  if (scene.ownerScope === 'user' && (!ownerId || scene.ownerId !== ownerId)) {
+    throw createRunError(403, 'SCENE_FORBIDDEN', 'Scene access is forbidden.')
+  }
+  if (scene.ownerScope === 'workspace') {
+    throw createRunError(403, 'SCENE_FORBIDDEN', 'Scene workspace scope is unresolved.')
+  }
+}
+
 async function throwRunError(
   event: H3Event,
   statusCode: number,
@@ -1484,6 +1797,7 @@ export async function resolveSceneProviderCandidates(
   if (!scene || scene.status !== 'enabled') {
     throw createError({ statusCode: 409, statusMessage: 'Scene is unavailable.' })
   }
+  assertSceneOwnership(scene, readOptionalString(options.ownerId, 180))
 
   const capability = toRegistryCapabilityId(toRuntimeCapabilityId(options.capability))
   const trace: SceneRunTraceStep[] = []
@@ -1543,6 +1857,8 @@ export async function runSceneOrchestrator(
   if (!scene) {
     throw createRunError(404, 'SCENE_NOT_FOUND', 'Scene registry entry not found.')
   }
+  const ownerId = readOptionalString(request.ownerId, 180)
+  assertSceneOwnership(scene, ownerId)
   addTrace(trace, 'scene.load', 'success', 'Loaded scene registry entry.', {
     sceneId: scene.id,
     status: scene.status,
@@ -1592,7 +1908,6 @@ export async function runSceneOrchestrator(
 
   const providerCache = new Map<string, ProviderRegistryRecord | null>()
   const requestedProviderId = readOptionalString(request.providerId, 160)
-  const ownerId = readOptionalString(request.ownerId, 180)
 
   for (const capability of requestedCapabilities) {
     const resolvedCandidates = await resolveCandidatesForCapability(event, scene, capability, ownerId, providerCache, trace, fallbackTrail)
@@ -1649,119 +1964,170 @@ export async function runSceneOrchestrator(
     })
   }
 
-  const outputs: Record<string, unknown> = {}
-  for (const plan of capabilityPlans) {
-    let completed = false
-    let selectedPlan: SceneRunSelection | null = null
-    let lastFailure: SceneRunFailure = {
-      statusCode: 500,
-      code: 'PROVIDER_UNAVAILABLE',
-      message: 'Selected provider path is incomplete.',
-    }
-
-    for (const { candidate, provider, binding } of plan.candidates) {
-      const selection = toSelection(candidate, provider)
-      const adapter = resolveAdapter(provider, plan.capability)
-      const adapterConfig = resolveSceneAdapterMergedConfig(scene, provider, binding, plan.capability)
-      fallbackTrail.push({
-        providerId: provider.id,
-        capability: plan.capability,
-        status: 'selected',
+  const creditContext = ownerId ? { ownerId, sceneId: scene.id, runId } : null
+  let reservation: SceneRunCreditReservation | null = null
+  if (creditContext) {
+    try {
+      reservation = await reserveSceneRunCredits(event, creditContext, {
+        capabilities: capabilityPlans.map(plan => plan.capability),
+        requestInput: request.input,
       })
-
-      if (!adapter) {
-        const message = `No provider adapter registered for ${provider.vendor}:${plan.capability}.`
-        lastFailure = {
-          statusCode: 501,
-          code: 'PROVIDER_ADAPTER_UNAVAILABLE',
-          message,
-        }
-        fallbackTrail.push({
-          providerId: provider.id,
-          capability: plan.capability,
-          status: 'failed',
-          reason: 'provider_adapter_unavailable',
-        })
-        addTrace(trace, 'adapter.dispatch', 'failed', message, buildAdapterTraceMetadata(provider.id, plan.capability, adapterConfig))
-        if (scene.fallback !== 'enabled')
-          break
-        continue
-      }
-
-      try {
-        await assertIntelligenceProviderQuota(event, provider.id, plan.capability)
-        await recordIntelligenceProviderRequest(event, provider.id, plan.capability)
-        const adapterInput = buildCapabilityInput(plan.capability, request.input, outputs)
-        const result = await adapter({
-          event,
-          runId,
-          scene,
-          provider,
-          capability: plan.capability,
-          input: adapterInput,
-          originalInput: request.input,
-          outputs,
-          binding,
-          model: binding.model,
-          adapterConfig,
-        })
-        const assetResult = await uploadSceneAdapterAssets({
-          event,
-          runId,
-          ownerId: request.ownerId,
-          sceneId: scene.id,
-          providerId: provider.id,
-          capability: plan.capability,
-          output: result.output,
-          resultAssets: result.assets,
-          adapterConfig,
-        })
-        outputs[plan.capability] = assetResult.output
-        usage.push(...(result.usage ?? []))
-        addTrace(trace, 'adapter.dispatch', 'success', `Provider adapter completed ${plan.capability}.`, buildAdapterTraceMetadata(provider.id, plan.capability, adapterConfig, {
-          providerRequestId: result.providerRequestId ?? null,
-          latencyMs: result.latencyMs ?? null,
-          uploadedAssets: assetResult.uploadedAssets,
-        }))
-        selectedPlan = selection
-        completed = true
-        break
-      }
-      catch (error) {
-        const retrySafe = isRetrySafeProviderFailure(error)
-        lastFailure = {
-          statusCode: 502,
-          code: 'PROVIDER_ADAPTER_FAILED',
-          message: retrySafe
-            ? 'Provider rejected the request before acceptance.'
-            : 'Provider dispatch failed or acceptance is uncertain.',
-        }
-        fallbackTrail.push({
-          providerId: provider.id,
-          capability: plan.capability,
-          status: 'failed',
-          reason: retrySafe ? 'provider_rejected_pre_acceptance' : 'provider_failed_uncertain',
-        })
-        addTrace(trace, 'adapter.dispatch', 'failed', `Provider adapter failed ${plan.capability}.`, buildAdapterTraceMetadata(provider.id, plan.capability, adapterConfig, {
-          retrySafe,
-        }))
-        if (scene.fallback !== 'enabled' || !retrySafe)
-          break
-      }
     }
-
-    if (!completed) {
-      const run = createFailedRun(baseRun, outputs, lastFailure)
-      await throwRunError(event, lastFailure.statusCode, lastFailure.code, lastFailure.message, run)
+    catch (error) {
+      if (!(error instanceof Error) || !Object.hasOwn(CREDITS_EXCEEDED_MESSAGES, error.message))
+        throw error
+      const denied = error.message
+      addTrace(trace, 'adapter.dispatch', 'failed', 'Credit reservation was declined before provider dispatch.', {
+        capabilities: capabilityPlans.length,
+      })
+      const run: SceneRunResult = {
+        ...baseRun,
+        status: 'failed',
+        output: null,
+        error: {
+          code: 'CREDITS_EXCEEDED',
+          message: denied,
+        },
+      }
+      throw createError({
+        statusCode: 402,
+        statusMessage: 'CREDITS_EXCEEDED',
+        data: {
+          code: 'CREDITS_EXCEEDED',
+          reason: denied,
+          run,
+        },
+      })
     }
-    if (selectedPlan)
-      selected.push(selectedPlan)
+    baseRun.billing = reservation.billing
   }
 
-  const firstCapability = requestedCapabilities[0]
-  return await finalizeSceneRun(event, {
-    ...baseRun,
-    status: 'completed',
-    output: requestedCapabilities.length === 1 && firstCapability ? outputs[firstCapability] : outputs,
-  })
+  try {
+    const outputs: Record<string, unknown> = {}
+    for (const plan of capabilityPlans) {
+      let completed = false
+      let selectedPlan: SceneRunSelection | null = null
+      let lastFailure: SceneRunFailure = {
+        statusCode: 500,
+        code: 'PROVIDER_UNAVAILABLE',
+        message: 'Selected provider path is incomplete.',
+      }
+
+      for (const { candidate, provider, binding } of plan.candidates) {
+        const selection = toSelection(candidate, provider)
+        const adapter = resolveAdapter(provider, plan.capability)
+        const adapterConfig = resolveSceneAdapterMergedConfig(scene, provider, binding, plan.capability)
+        fallbackTrail.push({
+          providerId: provider.id,
+          capability: plan.capability,
+          status: 'selected',
+        })
+
+        if (!adapter) {
+          const message = `No provider adapter registered for ${provider.vendor}:${plan.capability}.`
+          lastFailure = {
+            statusCode: 501,
+            code: 'PROVIDER_ADAPTER_UNAVAILABLE',
+            message,
+          }
+          fallbackTrail.push({
+            providerId: provider.id,
+            capability: plan.capability,
+            status: 'failed',
+            reason: 'provider_adapter_unavailable',
+          })
+          addTrace(trace, 'adapter.dispatch', 'failed', message, buildAdapterTraceMetadata(provider.id, plan.capability, adapterConfig))
+          if (scene.fallback !== 'enabled')
+            break
+          continue
+        }
+
+        try {
+          await assertIntelligenceProviderQuota(event, provider.id, plan.capability)
+          await recordIntelligenceProviderRequest(event, provider.id, plan.capability)
+          const adapterInput = buildCapabilityInput(plan.capability, request.input, outputs)
+          const result = await adapter({
+            event,
+            runId,
+            scene,
+            provider,
+            capability: plan.capability,
+            input: adapterInput,
+            originalInput: request.input,
+            outputs,
+            binding,
+            model: binding.model,
+            adapterConfig,
+          })
+          const assetResult = await uploadSceneAdapterAssets({
+            event,
+            runId,
+            ownerId: request.ownerId,
+            sceneId: scene.id,
+            providerId: provider.id,
+            capability: plan.capability,
+            output: result.output,
+            resultAssets: result.assets,
+            adapterConfig,
+          })
+          outputs[plan.capability] = assetResult.output
+          usage.push(...(result.usage ?? []))
+          addTrace(trace, 'adapter.dispatch', 'success', `Provider adapter completed ${plan.capability}.`, buildAdapterTraceMetadata(provider.id, plan.capability, adapterConfig, {
+            providerRequestId: result.providerRequestId ?? null,
+            latencyMs: result.latencyMs ?? null,
+            uploadedAssets: assetResult.uploadedAssets,
+          }))
+          selectedPlan = selection
+          completed = true
+          break
+        }
+        catch (error) {
+          const retrySafe = isRetrySafeProviderFailure(error)
+          lastFailure = {
+            statusCode: 502,
+            code: 'PROVIDER_ADAPTER_FAILED',
+            message: retrySafe
+              ? 'Provider rejected the request before acceptance.'
+              : 'Provider dispatch failed or acceptance is uncertain.',
+          }
+          fallbackTrail.push({
+            providerId: provider.id,
+            capability: plan.capability,
+            status: 'failed',
+            reason: retrySafe ? 'provider_rejected_pre_acceptance' : 'provider_failed_uncertain',
+          })
+          addTrace(trace, 'adapter.dispatch', 'failed', `Provider adapter failed ${plan.capability}.`, buildAdapterTraceMetadata(provider.id, plan.capability, adapterConfig, {
+            retrySafe,
+          }))
+          if (scene.fallback !== 'enabled' || !retrySafe)
+            break
+        }
+      }
+
+      if (!completed) {
+        const run = createFailedRun(baseRun, outputs, lastFailure)
+        await throwRunError(event, lastFailure.statusCode, lastFailure.code, lastFailure.message, run)
+      }
+      if (selectedPlan)
+        selected.push(selectedPlan)
+    }
+
+    if (reservation)
+      await settleSceneRunCredits(event, reservation, usage)
+
+    const firstCapability = requestedCapabilities[0]
+    return await finalizeSceneRun(event, {
+      ...baseRun,
+      status: 'completed',
+      output: requestedCapabilities.length === 1 && firstCapability ? outputs[firstCapability] : outputs,
+    })
+  }
+  catch (error) {
+    if (reservation) {
+      const errorData = error && typeof error === 'object' && 'data' in error ? readRecord(error.data) : null
+      const failureCode = readOptionalString(errorData?.code, 60) ?? 'SCENE_RUN_UNSETTLED'
+      await releaseSceneRunCredits(event, reservation, failureCode)
+    }
+    throw error
+  }
 }

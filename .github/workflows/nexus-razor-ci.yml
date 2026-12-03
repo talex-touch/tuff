@@ -37,6 +37,11 @@ on:
         description: 'Deploy built Nexus Razor apps to Cloudflare Workers'
         type: boolean
         default: false
+      confirm_production_cutover:
+        description: 'Type CUTOVER to confirm production Cloudflare Workers deployment'
+        type: string
+        default: ''
+        required: false
 
 permissions:
   contents: read
@@ -88,7 +93,7 @@ jobs:
           test -f apps/nexus-api/.output/server/index.mjs
 
       - name: Upload Nexus API bundle
-        if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy_cloudflare == true)) }}
+        if: ${{ github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.deploy_cloudflare == true && inputs.confirm_production_cutover == 'CUTOVER' }}
         uses: actions/upload-artifact@v7
         with:
           name: nexus-api-output
@@ -159,7 +164,7 @@ jobs:
           fi
 
       - name: Upload staged Tuff Web assets
-        if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy_cloudflare == true)) }}
+        if: ${{ github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.deploy_cloudflare == true && inputs.confirm_production_cutover == 'CUTOVER' }}
         uses: actions/upload-artifact@v7
         with:
           name: tuff-web-dist-cf
@@ -214,7 +219,7 @@ jobs:
           test -d apps/nexus-console/dist/_console
 
       - name: Upload Nexus Console assets
-        if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy_cloudflare == true)) }}
+        if: ${{ github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.deploy_cloudflare == true && inputs.confirm_production_cutover == 'CUTOVER' }}
         uses: actions/upload-artifact@v7
         with:
           name: nexus-console-dist
@@ -231,8 +236,22 @@ jobs:
       - nexus_api_ci
       - tuff_web_ci
       - nexus_console_ci
-    if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy_cloudflare == true)) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy_cloudflare == true }}
     steps:
+      - name: Enforce explicit production cutover confirmation
+        env:
+          CONFIRM_CUTOVER: ${{ inputs.confirm_production_cutover }}
+          TARGET_REF: ${{ github.ref }}
+        run: |
+          if [ "${TARGET_REF}" != "refs/heads/master" ]; then
+            echo "::error::Production Cloudflare Workers deployment is restricted to refs/heads/master (got ${TARGET_REF})."
+            exit 1
+          fi
+          if [ "${CONFIRM_CUTOVER}" != "CUTOVER" ]; then
+            echo "::error::Refusing Cloudflare Workers production cutover: confirm_production_cutover must be exactly 'CUTOVER'."
+            exit 1
+          fi
+
       - name: Checkout Code
         uses: actions/checkout@v7
         with:
@@ -268,35 +287,59 @@ jobs:
       - name: Install Wrangler dependencies without lifecycle scripts
         run: pnpm install --frozen-lockfile --ignore-scripts --filter @talex-touch/nexus-api --filter @talex-touch/tuff-web --filter @talex-touch/nexus-console
 
-      - name: Preflight Cloudflare secrets and deploy Workers atomically
+      - name: Preflight Cloudflare secrets and deploy Workers
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ] || [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
-            echo "Skipping Cloudflare Workers deploy: CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN not configured."
-            exit 0
+            echo "::error::Missing Cloudflare deployment credentials: CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN must be configured."
+            exit 1
           fi
 
-          SECRETS_JSON="$(pnpm -C apps/nexus-api exec wrangler secret list --format json 2>/dev/null || echo '[]')"
+          if ! SECRETS_JSON="$(pnpm -C apps/nexus-api exec wrangler secret list --format json)"; then
+            echo "::error::Failed to query Cloudflare Worker secrets for tuff-nexus-api."
+            exit 1
+          fi
           export SECRETS_JSON
           MISSING_SECRETS="$(node -e '
-            const required = ["AUTH_SECRET", "APP_AUTH_JWT_SECRET", "PROVIDER_REGISTRY_SECURE_STORE_KEY"];
+            const required = [
+              "AUTH_SECRET",
+              "APP_AUTH_JWT_SECRET",
+              "PROVIDER_REGISTRY_SECURE_STORE_KEY",
+              "GITHUB_CLIENT_ID",
+              "GITHUB_CLIENT_SECRET",
+              "LINUXDO_CLIENT_ID",
+              "LINUXDO_CLIENT_SECRET",
+              "RESEND_API_KEY",
+              "EXCHANGE_RATE_API_KEY",
+              "RELEASE_DOWNLOAD_SIGNING_SECRET",
+              "PLUGIN_ATTESTATION_PRIVATE_KEY_PEM",
+            ];
+            const anyOfGroups = [
+              ["ADMINSECRET", "ADMIN_SECRET"],
+            ];
+            const parsed = JSON.parse(process.env.SECRETS_JSON || "null");
+            if (!Array.isArray(parsed)) {
+              console.error("Invalid JSON returned by wrangler secret list.");
+              process.exit(1);
+            }
             const names = new Set();
-            try {
-              const parsed = JSON.parse(process.env.SECRETS_JSON || "[]");
-              if (Array.isArray(parsed)) {
-                for (const entry of parsed) {
-                  if (entry && typeof entry.name === "string") names.add(entry.name);
-                }
+            for (const entry of parsed) {
+              if (entry && typeof entry.name === "string") names.add(entry.name);
+            }
+            const missing = required.filter((k) => !names.has(k));
+            for (const group of anyOfGroups) {
+              if (!group.some((k) => names.has(k))) {
+                missing.push(group.join(" or "));
               }
-            } catch {}
-            process.stdout.write(required.filter((k) => !names.has(k)).join(", "));
+            }
+            process.stdout.write(missing.join(", "));
           ')"
 
           if [ -n "${MISSING_SECRETS}" ]; then
-            echo "Skipping Cloudflare Workers deploy until required tuff-nexus-api production secrets are configured: ${MISSING_SECRETS}"
-            exit 0
+            echo "::error::Refusing Cloudflare Workers deploy: missing required tuff-nexus-api production secrets: ${MISSING_SECRETS}"
+            exit 1
           fi
 
           pnpm -C apps/nexus-api exec wrangler deploy

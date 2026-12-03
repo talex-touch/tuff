@@ -1,4 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types'
+import { createError, defineEventHandler, getQuery } from 'h3'
 import { requireAdmin } from '../../../utils/auth'
 import { readCloudflareBindings } from '../../../utils/cloudflare'
 
@@ -111,7 +112,7 @@ export default defineEventHandler(async (event) => {
     console.error('[admin/users] Error:', error)
     throw createError({
       statusCode: 500,
-      statusMessage: error.message || 'Failed to list users',
+      statusMessage: 'Failed to list users.',
     })
   }
 })

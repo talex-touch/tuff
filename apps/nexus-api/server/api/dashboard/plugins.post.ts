@@ -180,7 +180,7 @@ export default defineEventHandler(async (event) => {
       slug,
       userId,
     })
-    throw createError({ statusCode: 500, statusMessage: `Failed to create plugin: ${errorMessage}` })
+    throw createError({ statusCode: 500, statusMessage: 'Failed to create plugin.' })
   }
 
   let initialVersionRecord = null

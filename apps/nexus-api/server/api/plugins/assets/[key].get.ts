@@ -2,7 +2,10 @@ import { createError, defineEventHandler, send, sendStream, setResponseHeader } 
 import { getOptionalAuth } from '../../../utils/auth'
 import { getUserById } from '../../../utils/authStore'
 import { openPluginPackage } from '../../../utils/pluginPackageStorage'
-import { findVersionByPackageKey } from '../../../utils/pluginsStore'
+import {
+  findVersionByPackageKey,
+  getPluginVersionEligibility,
+} from '../../../utils/pluginsStore'
 import { resolvePluginStoreAudience } from '../../../utils/pluginStoreAccess'
 
 export default defineEventHandler(async (event) => {
@@ -23,24 +26,20 @@ export default defineEventHandler(async (event) => {
   const optionalAuth = await getOptionalAuth(event)
   if (optionalAuth) {
     viewerId = optionalAuth.userId
-    const user = await getUserById(event, optionalAuth.userId)
-    viewerIsAdmin = user?.role === 'admin'
+    const user = optionalAuth.user ?? await getUserById(event, optionalAuth.userId)
+    viewerIsAdmin = Boolean(user && user.status === 'active' && user.role === 'admin')
   }
 
-  const canAccessBeta = () => {
-    if (audience === 'beta')
-      return true
-    if (version.channel !== 'BETA')
-      return true
-    if (viewerIsAdmin)
-      return true
-    if (viewerId === plugin.userId)
-      return true
-    return false
-  }
+  if (!viewerIsAdmin) {
+    if (version.artifactState === 'quarantined') {
+      throw createError({ statusCode: 403, statusMessage: 'Plugin artifact is quarantined.' })
+    }
 
-  if (!canAccessBeta()) {
-    throw createError({ statusCode: 403, statusMessage: 'You are not allowed to download this package.' })
+    const effectiveAudience = viewerId && viewerId === plugin.userId ? 'owner' : audience
+    const eligibility = getPluginVersionEligibility(plugin, version, effectiveAudience)
+    if (!eligibility.eligible) {
+      throw createError({ statusCode: 403, statusMessage: 'You are not allowed to download this package.' })
+    }
   }
 
   const packageResult = await openPluginPackage(event, key)

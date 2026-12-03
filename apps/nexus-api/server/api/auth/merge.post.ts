@@ -1,10 +1,12 @@
-import { createError, readBody } from 'h3'
+import { createError, defineEventHandler, readBody } from 'h3'
 import { requireSessionAuth } from '../../utils/auth'
+import { requireAuthCsrf } from '../../utils/authCsrf'
 import { consumeLoginToken, mergeUsers } from '../../utils/authStore'
 
 export default defineEventHandler(async (event) => {
   const { userId } = await requireSessionAuth(event)
   const body = await readBody(event)
+  await requireAuthCsrf(event, body && typeof body === 'object' ? body as Record<string, unknown> : null)
   const token = typeof body?.token === 'string' ? body.token.trim() : ''
   const confirm = body?.confirm === true
   const reason = typeof body?.reason === 'string' ? body.reason.trim() : null

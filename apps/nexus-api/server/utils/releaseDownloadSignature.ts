@@ -2,6 +2,9 @@ import type { H3Event } from 'h3'
 import { Buffer } from 'node:buffer'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { getQuery } from 'h3'
+import { useRuntimeConfig } from 'nitropack/runtime'
+import { readCloudflareBindings } from './cloudflare'
+import { isLocalDevelopmentRuntime, selectRuntimeCredential } from './runtimeCredentialPolicy'
 import { deriveSecureCredentialKey } from './secureCredentialStore'
 
 interface ReleaseDownloadRuntimeConfig {
@@ -45,16 +48,24 @@ function normalizeTtlSeconds(value: unknown): number {
  * value also signs user sessions and backs the doc-analytics token, and one secret serving three
  * trust domains means any single disclosure compromises all three.
  */
-function resolveSigningKey(runtimeConfig: ReleaseDownloadRuntimeConfig): Buffer | null {
-  const dedicated = typeof runtimeConfig.releaseDownload?.secret === 'string'
-    ? runtimeConfig.releaseDownload.secret.trim()
-    : ''
+function resolveSigningKey(
+  event: H3Event,
+  runtimeConfig: ReleaseDownloadRuntimeConfig,
+): Buffer | null {
+  const bindings = readCloudflareBindings(event)
+  const rawDedicated = selectRuntimeCredential(bindings, bindings?.RELEASE_DOWNLOAD_SIGNING_SECRET, [
+    runtimeConfig.releaseDownload?.secret,
+    process.env.RELEASE_DOWNLOAD_SIGNING_SECRET,
+  ])
+  const dedicated = typeof rawDedicated === 'string' ? rawDedicated.trim() : ''
   if (dedicated)
     return Buffer.from(dedicated, 'utf-8')
 
-  const fallback = typeof runtimeConfig.releaseDownload?.fallbackSecret === 'string'
-    ? runtimeConfig.releaseDownload.fallbackSecret.trim()
-    : ''
+  const rawFallback = selectRuntimeCredential(bindings, bindings?.AUTH_SECRET, [
+    runtimeConfig.releaseDownload?.fallbackSecret,
+    process.env.AUTH_SECRET,
+  ])
+  const fallback = typeof rawFallback === 'string' ? rawFallback.trim() : ''
   if (!fallback)
     return null
 
@@ -65,16 +76,55 @@ function resolveSigningKey(runtimeConfig: ReleaseDownloadRuntimeConfig): Buffer 
   })
 }
 
+function parseOptionalBoolean(value: unknown): boolean | null {
+  if (typeof value === 'boolean')
+    return value
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase()
+    if (normalized === 'true')
+      return true
+    if (normalized === 'false')
+      return false
+  }
+  return null
+}
+
+function resolveAllowUnsignedFallback(
+  event: H3Event,
+  runtimeConfig: ReleaseDownloadRuntimeConfig,
+): boolean {
+  const bindings = readCloudflareBindings(event)
+  const fromBinding = parseOptionalBoolean(bindings?.RELEASE_DOWNLOAD_ALLOW_UNSIGNED_FALLBACK)
+  if (fromBinding !== null)
+    return fromBinding
+
+  const fromEnv = parseOptionalBoolean(process.env.RELEASE_DOWNLOAD_ALLOW_UNSIGNED_FALLBACK)
+  if (fromEnv !== null)
+    return fromEnv
+
+  const localDev = isLocalDevelopmentRuntime(bindings?.NEXUS_LOCAL_PAGES_PREVIEW, bindings)
+  if (!localDev)
+    return false
+
+  const fromConfig = parseOptionalBoolean(runtimeConfig.releaseDownload?.allowUnsignedFallback)
+  return fromConfig ?? true
+}
+
 function resolveConfig(event: H3Event): {
   signingKey: Buffer | null
   signedTtlSeconds: number
   allowUnsignedFallback: boolean
 } {
+  const bindings = readCloudflareBindings(event)
   const runtimeConfig = useRuntimeConfig(event) as ReleaseDownloadRuntimeConfig
   return {
-    signingKey: resolveSigningKey(runtimeConfig),
-    signedTtlSeconds: normalizeTtlSeconds(runtimeConfig.releaseDownload?.signedTtlSeconds),
-    allowUnsignedFallback: runtimeConfig.releaseDownload?.allowUnsignedFallback !== false,
+    signingKey: resolveSigningKey(event, runtimeConfig),
+    signedTtlSeconds: normalizeTtlSeconds(
+      bindings?.RELEASE_DOWNLOAD_SIGNED_TTL_SECONDS
+      ?? runtimeConfig.releaseDownload?.signedTtlSeconds
+      ?? process.env.RELEASE_DOWNLOAD_SIGNED_TTL_SECONDS,
+    ),
+    allowUnsignedFallback: resolveAllowUnsignedFallback(event, runtimeConfig),
   }
 }
 
