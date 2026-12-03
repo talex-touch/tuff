@@ -2,7 +2,7 @@
   "name": "@talex-touch/tuffex",
   "version": "0.9.15",
   "engines": {
-    "node": ">=26.0.0"
+    "node": ">=20.0.0"
   },
   "author": "TalexDreamSoul<TalexDreamSoul@gmail.com>",
   "description": "TuffEx - Vue 3 UI source package for the Tuff ecosystem.",
@@ -154,7 +154,6 @@
     "@shikijs/engine-javascript": "^4.4.2",
     "@talex-touch/tuffex-core": "workspace:^",
     "@talex-touch/utils": "workspace:^",
-    "@types/three": "^0.186.0",
     "@vue/reactivity": "^3.5.27",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-image": "^0.9.0",
@@ -184,6 +183,7 @@
     "@types/gulp-sass": "^6.0.0",
     "@types/katex": "^0.16.8",
     "@types/node": "catalog:dev",
+    "@types/three": "^0.186.0",
     "@vitejs/plugin-vue": "^6.0.7",
     "@vue/test-utils": "^2.4.11",
     "chalk": "^5.6.2",

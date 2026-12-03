@@ -172,4 +172,11 @@ describe('compat-registry Single Source of Truth', () => {
     expect(summary.wcUnsupported).toBe(0)
     expect(summary.byTier.D).toBe(BASE_TIER_D_IDS.length + proTierD.length + AI_TIER_D_IDS.length)
   })
+
+  it('keeps compat-registry.ts header documentation counts aligned with exported module counts', () => {
+    const source = readFileSync(resolve(here, '../src/compat-registry.ts'), 'utf-8')
+    const count = componentIds.length
+    expect(source).toContain(`covering all ${count} exported modules`)
+    expect(source).toContain(`with ${count}/${count} Vue,`)
+  })
 })

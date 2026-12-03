@@ -80,7 +80,6 @@
     "@floating-ui/vue": "catalog:",
     "@lezer/highlight": "^1.2.3",
     "@shikijs/engine-javascript": "^4.4.2",
-    "@talex-touch/tuffex": "workspace:^",
     "@talex-touch/tuffex-core": "workspace:^",
     "@talex-touch/utils": "workspace:^",
     "@xterm/addon-fit": "^0.11.0",

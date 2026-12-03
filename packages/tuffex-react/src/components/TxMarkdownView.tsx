@@ -2,8 +2,9 @@ import type { HTMLAttributes } from 'react'
 import { hasDocument, hasWindow } from '@talex-touch/tuffex-core'
 import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
-import { forwardRef, useEffect, useMemo, useState } from 'react'
+import { forwardRef, useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '../utils/cn'
+import { sanitizeHtmlForSsr, ssrDropRawHtmlExtension } from '../utils/ssr-markdown-sanitize'
 
 export type TxMarkdownViewTheme = 'auto' | 'light' | 'dark'
 
@@ -38,7 +39,12 @@ export const TxMarkdownView = forwardRef<HTMLDivElement, TxMarkdownViewProps>((
   },
   ref,
 ) => {
-  const markedInstance = useMemo(() => new Marked({ gfm: true, breaks: true }), [])
+  const sanitizeRef = useRef(sanitize)
+  sanitizeRef.current = sanitize
+  const markedInstance = useMemo(
+    () => new Marked({ gfm: true, breaks: true }).use(ssrDropRawHtmlExtension(() => !hasWindow() && sanitizeRef.current)),
+    [],
+  )
   const [autoTheme, setAutoTheme] = useState<'light' | 'dark'>(() => resolveAutoTheme())
 
   useEffect(() => {
@@ -63,7 +69,7 @@ export const TxMarkdownView = forwardRef<HTMLDivElement, TxMarkdownViewProps>((
       return raw
     if (hasWindow() && typeof DOMPurify?.sanitize === 'function')
       return DOMPurify.sanitize(raw)
-    return ''
+    return sanitizeHtmlForSsr(raw)
   }, [markedInstance, content, sanitize])
 
   const resolvedTheme: 'light' | 'dark' = theme === 'auto' ? autoTheme : theme === 'dark' ? 'dark' : 'light'

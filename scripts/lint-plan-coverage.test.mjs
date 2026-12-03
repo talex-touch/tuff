@@ -175,6 +175,21 @@ describe('plugin lint coverage against the real lint plan', () => {
     })
   })
 
+  it('includes newer workspace apps (nexus-api, nexus-console, tuff-web, tuffex-docs) in the lint plan', () => {
+    withFixture((root) => {
+      const result = printPlan(root)
+      assert.equal(result.status, 0, `--print-plan should succeed:\n${result.stderr}`)
+      const plan = JSON.parse(result.stdout)
+      const workspacePass = plan[0]
+      for (const appFilter of ['./apps/nexus-api', './apps/nexus-console', './apps/tuff-web', './apps/tuffex-docs']) {
+        assert.ok(
+          workspacePass.includes(appFilter),
+          `expected lint plan workspace pass to include ${appFilter}, got ${JSON.stringify(workspacePass)}`,
+        )
+      }
+    })
+  })
+
   it('reports the plan without needing pnpm, so reading it cannot run lint', () => {
     withFixture((root) => {
       const emptyPath = path.join(root, 'empty-path')

@@ -81,6 +81,9 @@ jobs:
       - name: Run unit tests
         run: pnpm -C apps/tuffex-docs exec vitest run
 
+      - name: Lint TuffEx Docs
+        run: pnpm -C apps/tuffex-docs exec eslint --max-warnings=0 --no-warn-ignored .
+
       - name: Typecheck app and server
         run: |
           pnpm -C apps/tuffex-docs run prepare
