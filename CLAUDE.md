@@ -23,7 +23,7 @@ Git commit, merge, push, PR creation, and publication require explicit user auth
 `--target` selects the platform (default: host) and `--type` the channel (default: release).
 
 - `pnpm build:app --target=win --type=snapshot` - Build Windows snapshot
-- `pnpm build:app --target=mac --type=snapshot` - Build macOS snapshot
+- `pnpm build:app --target=mac --type=snapshot` - Build macOS Apple Silicon (`arm64`-only; Intel `darwin/x64` retired 2026-12-03) snapshot
 - `pnpm build:app --target=linux --type=snapshot` - Build Linux snapshot
 
 ### Type Checking (within apps/core-app/)
@@ -51,16 +51,16 @@ Git commit, merge, push, PR creation, and publication require explicit user auth
 ## Architecture Overview
 
 ### Monorepo Structure
-This is a pnpm workspace monorepo with the main application in `apps/core-app/`, utility packages in `packages/`, plugins in `plugins/` (24 plugin packages), and the documentation & ecosystem site in `apps/nexus/`.
+This is a pnpm workspace monorepo with the main Electron application in `apps/core-app/` (macOS Apple Silicon `arm64`-only; Intel `darwin/x64` retired 2026-12-03; Windows & Linux supported), utility and UI packages in `packages/`, plugins in `plugins/` (41 plugin dirs: 39 active + 2 legacy placeholders `touch-code-snippets`/`touch-text-snippets`), the standalone TuffEx docs site in `apps/tuffex-docs/`, and the Nexus ecosystem apps (`apps/nexus-api/`, `apps/tuff-web/`, `apps/nexus-console/` from the Razor Worker split alongside `apps/nexus/` as the live production rollback net until route parity is complete).
 
 ### Technology Stack
-- **Electron**: 41.10.1+ with Node.js 26.0.0+
-- **Vue**: 3.5.39+ with Vue Router 4.6.4 and Pinia 3.0.4
+- **Electron**: ^43.8.13 (upgrading from `^41.10.6` in Wave 0/1 hardening to patch `GHSA-jr5w-w6x2-84p9` and eliminate the `.github/prod-audit-allowlist.json` exemption; macOS Apple Silicon `arm64`-only) with Node.js 26.0.0+
+- **Vue**: ^3.5.42 with Vue Router ^5.5.0 and Pinia ^3.0.4
 - **TypeScript**: 5.9.3
-- **Build Tools**: Electron-Vite 4.0.1, Vite 7.3.6, Electron-Builder 26.15.3
-- **UI**: Tuffex, UnoCSS 66.7.5, SASS 1.101.0
-- **Database**: Drizzle ORM 0.45.2 with LibSQL 0.17.4
-- **Utilities**: VueUse 14.3.0, Dayjs 1.11.21, @talex-touch/tuff-native (native OCR), XTerm 5.3.0
+- **Build Tools**: Electron-Vite 4.0.1, Vite 7.3.6 (7.3.7 override), Electron-Builder 26.15.3
+- **UI**: TuffEx (`0.9.15` + `tuffex-core`/`tuffex-react`/`tuffex-wc` `0.3.2`, 207/207 parity), UnoCSS 66.7.5, SASS 1.101.0
+- **Database**: Drizzle ORM 0.45.2 with LibSQL ^0.18.0 (`@libsql/client`)
+- **Utilities**: VueUse ^14.4.0, Dayjs 1.11.21, `@talex-touch/tuff-native` (native OCR / screenshot / audio / Everything / translation), `@xterm/xterm` 6.0.0 / `node-pty`
 - **Logging**: log4js 6.9.1
 
 ### Core Application Architecture (apps/core-app/)
@@ -80,6 +80,9 @@ This is a pnpm workspace monorepo with the main application in `apps/core-app/`,
 - **Terminal** ([modules/terminal/](apps/core-app/src/main/modules/terminal/)): Piped-stdio command runner (XTerm.js renderer UI; not a full PTY — no TTY semantics)
 - **OCR** ([modules/ocr/](apps/core-app/src/main/modules/ocr/)): Native OCR via @talex-touch/tuff-native (Apple Vision / Windows OCR) with AI-provider fallback
 - **Clipboard** ([modules/clipboard/](apps/core-app/src/main/modules/clipboard/)): System clipboard operations
+- **SecretVault** ([modules/secret-vault/](apps/core-app/src/main/modules/secret-vault/)): Main-process Secret Vault Broker (`0059_secret_vault`, encrypted store, loopback bridge, blind runner, redactor, isolated approval prompt, `tuff vault` CLI)
+- **A2AHost** ([modules/a2a-host/](apps/core-app/src/main/modules/a2a-host/)): Agent-to-Agent interoperability host, typed SDK, and settings
+- **LauncherImport** ([modules/launcher-import/](apps/core-app/src/main/modules/launcher-import/)): Local migration importer for Alfred, Raycast, uTools, Rubick, and HapiGo
 
 **Module Loading Order**
 
@@ -359,7 +362,7 @@ Modules subscribe to events: `touchEventBus.on(TalexEvents.ALL_MODULES_LOADED, (
 
 ### Shared Utilities Package
 
-**`@talex-touch/utils`** (npm package v1.0.50) provides shared types and utilities:
+**`@talex-touch/utils`** (npm package v3.1.0) provides shared types and utilities:
 
 ```
 packages/utils/
@@ -426,7 +429,7 @@ await accountSDK.hasPrioritySupport()     // Priority support
 ## Development Notes
 
 - Node.js version: 26.0.0+ (enforced by the `engines` field and Volta; the `preinstall` hook only enforces pnpm as the package manager, not the Node version)
-- Uses Electron 40.0.0+ with Vue 3.5.27+
+- Uses Electron ^43.8.13 (upgrading from `^41.10.6` to eliminate the `prod-audit` allowlist exemption; macOS Apple Silicon `arm64`-only, Intel `darwin/x64` retired 2026-12-03) with Vue 3.5.42+
 - Development uses hot-reloading with process cleanup via DevProcessManager
 - Plugin development supports live reloading when Manifest (`manifest.json`) or Prelude (`index.js`) files change
 - CoreBox positioning is screen-aware and adapts to multi-monitor setups

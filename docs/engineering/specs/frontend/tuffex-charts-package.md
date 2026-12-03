@@ -1,6 +1,11 @@
 # TuffEx Charts Package
 
-> Contracts for `packages/tuffex-charts` (@talex-touch/tuffex-charts) — the kumo-parity chart family. Reference sources live in the `research/kumo-reference/` directory of the archived task record [`08-30-tuffex-charts`](https://github.com/talex-touch/tuff/tree/0ca5b37b8c4a8e177b6dc0ac06f30e51c5ea748e/.trellis/tasks/archive/2026-08/08-30-tuffex-charts/research/kumo-reference) (kumo is MIT; attribute ports in code comments).
+> **状态（2026-12-03 同步）：独立包 `packages/tuffex-charts` 已合并入 `@talex-touch/tuffex`（commit `0fad5b79e`）**
+>
+> - 图表源码现统一位于 `packages/tuffex/packages/components/src/charts/`，通过 `@talex-touch/tuffex` 导出（`./charts/src/*`），组件文档已迁移至独立文档站 `apps/tuffex-docs`（PR `#2345`）。
+> - 本地磁盘若残留旧 `packages/tuffex-charts/` 目录（仅含未跟踪的 `.eslintcache` / `dist/`，0 个 git 跟踪文件），属历史幽灵目录待清理。下文主题与组件契约仍适用于 `@talex-touch/tuffex` 内的 Charts 模块（注：合并后同时提供 ECharts 宿主封装）。
+
+> Contracts for the former `packages/tuffex-charts` (@talex-touch/tuffex-charts) — the kumo-parity chart family, now housed under `packages/tuffex/packages/components/src/charts/`. Reference sources live in the `research/kumo-reference/` directory of the archived task record [`08-30-tuffex-charts`](https://github.com/talex-touch/tuff/tree/0ca5b37b8c4a8e177b6dc0ac06f30e51c5ea748e/.trellis/tasks/archive/2026-08/08-30-tuffex-charts/research/kumo-reference) (kumo is MIT; attribute ports in code comments).
 
 ---
 

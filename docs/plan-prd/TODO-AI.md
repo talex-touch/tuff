@@ -1,6 +1,6 @@
 # Tuff AI Stable TODO
 
-> 更新时间：2026-11-27
+> 更新时间：2026-12-03
 > 范围：Roadmap R2 / AI 2.5.0 Stable。主验收矩阵以 `04-implementation/Evidence-Matrix-AI-Stable-2026-06-18.md` 为准；全局执行顺序服从 [`TODO.md`](./TODO.md)，本文件不单独抢占稳定化窗口。
 
 ## 当前口径
@@ -33,7 +33,7 @@
 
 目标：复用现有 Capability / Provider 路由，把通过运行时探针的 macOS 系统能力作为机器本地 provider 自动注入；不把机器可用性持久化或同步到其他设备，也不建立第二套同名能力路由。
 
-- [ ] **原生 OCR / `vision.ocr`**：已确认（macOS `packages/tuff-native/native/src/platform/macos/vision_ocr.mm` 调用 `<Vision/Vision.h>` / `VNRequestTextRecognitionLevelAccurate`）并完成常驻 Rust 化升级（不重复注册）——`local-system-ocr`（`LocalProvider.visionOcr`）已通过 `@talex-touch/tuff-native` 封装 macOS Apple Vision（`apple-vision`）与 Windows WinRT（`windows-ocr`），支持 `blocks` 布局坐标、语言提示与 `AbortSignal` / 超时取消；现已升级为常驻 Rust `tuff-native-ocr` helper（`file` 直读与 ImageIO/WIC `<= 2000px` 原生缩放 + `utilityProcess` 降级，避免 `sharp` 主/子进程搬运与大图卡顿，并免除 `vision.ocr` 缓存 key 序列化）。**Windows CI 已绿（已入 `origin/master`）**：`#1517` 已关闭，真实 `windows-2022`（`native-protocol.yml` run `45913147990` / job `140226035793`）`build:ocr`、`ocr-helper.test.js` 与 `tuff-native-ocr.test.ts`（`6/6`，`TUFF_NATIVE_OCR_REQUIRED=1`）全部通过；`v2.4.15-beta.13` 打包剥离 `tuff-native-ocr(.exe)` 的根因已随 PR `#2333`（`9c75810aa`）合入 `origin/master` 修复。**仍待补**：① 非沙盒 macOS 桌面 `.accurate` 实图冒烟；② `v2.4.15-beta.15+` 发布包二进制复核；③ `apps/core-app/src/main/modules/ai/intelligence-config.ts` 已以 fail-closed `isNativeOcrAvailable()` 门控注入与放行，但 Linux 原生 OCR（仅 stub）与多语言评测边界仍开放。
+- [ ] **原生 OCR / `vision.ocr`**：已确认（macOS `packages/tuff-native/native/src/platform/macos/vision_ocr.mm` 调用 `<Vision/Vision.h>` / `VNRequestTextRecognitionLevelAccurate`）并完成常驻 Rust 化升级（不重复注册）——`local-system-ocr`（`LocalProvider.visionOcr`）已通过 `@talex-touch/tuff-native` 封装 macOS Apple Vision（`apple-vision`，2026-12-03 起仅维护 Apple Silicon `arm64`）与 Windows WinRT（`windows-ocr`），支持 `blocks` 布局坐标、语言提示与 `AbortSignal` / 超时取消；现已升级为常驻 Rust `tuff-native-ocr` helper（`file` 直读与 ImageIO/WIC `<= 2000px` 原生缩放 + `utilityProcess` 降级，避免 `sharp` 主/子进程搬运与大图卡顿，并免除 `vision.ocr` 缓存 key 序列化）。**Windows CI 已绿（已入 `origin/master`）**：`#1517` 已关闭，真实 `windows-2022`（`native-protocol.yml` run `45913147990` / job `140226035793`）`build:ocr`、`ocr-helper.test.js` 与 `tuff-native-ocr.test.ts`（`6/6`，`TUFF_NATIVE_OCR_REQUIRED=1`）全部通过；`v2.4.15-beta.13` 打包剥离 `tuff-native-ocr(.exe)` 的根因已随 PR `#2333`（`9c75810aa`）合入 `origin/master` 修复。**仍待补**：① 非沙盒 macOS `arm64` 桌面 `.accurate` 实图冒烟；② `v2.4.15-beta.16+` 发布包二进制复核；③ `apps/core-app/src/main/modules/ai/intelligence-config.ts` 已以 fail-closed `isNativeOcrAvailable()` 门控注入与放行，但 Linux 原生 OCR（仅 stub）与多语言评测边界仍开放。
 - [x] **原生翻译 / `text.translate`**：已接入 macOS 26+ 的后台 `TranslationSession(installedSource:target:)`。`local-system-translation` 仅在实际会话就绪后注入，复用 Swift 进程与语言对会话；translation 插件优先使用本地路由。macOS 27 真机中英互译、插件宿主、测试进程禁网、缺包、取消和超时恢复已通过。语言包由系统设置安装，不自动下载；macOS 26 真机与正式安装包验收未覆盖。
 - [x] **语言识别（翻译内部）**：已使用 `NLLanguageRecognizer` 自动识别源语言。简繁共用字短句按已安装的中文语言包提供识别提示；显式源语言不变。不新增独立渠道。
 - [ ] **原生语音识别 / `audio.stt`**：2026-11-27 实查确认 `packages/tuff-native` 与 `apps/core-app` 当前针对 macOS `Speech.framework` / `SFSpeechRecognizer` / `SpeechAnalyzer` 为 **0 处钩子**（`native-audio` 仅负责麦克风采集/RNNoise、播放、AX 输入与 Fn/Esc HID 监听；本地 ASR 当前走 `packages/tuff-voice` 的 `whisper-cpp` 与 `sherpa-onnx`）。评估实时/批量、离线能力、语言覆盖、模型下载与权限恢复，只有真实流式延迟和稳定性达到现有语音会话要求时才进入渠道列表。
@@ -60,7 +60,10 @@
 - **Packaged `omp` 与 Tern Daemon Phase 4 实查现状（2026-11-27）**：`OmpAgentRuntimeHost` 仅从宿主 `PATH` 解析 `omp` 二进制（`electron-builder.yml` 未随应用内置打包 `omp`，打包 Electron 端到端实测仍开放）；Tern Daemon Phase 4（`daemon.sock` / `tern ctl` / `carly`）当前仓库 **0 行代码**。
 - **`#1880` 语音转写历史与词库进展（2026-11-27，Option A 已随 PR `#2339` 合入，实机/打包验收仍开放）**：
   - **已入 `origin/master`（PR `#2339` `9cde7c34c`，`Refs #1880`）**：在既有 SQLite `voice_recognition_records`、HUD `retryLastFailure`、Composer `VoiceKeptRecordings` 与 `voiceInput.customWords` 基础上，落地 Option A（本地保留音频重转写）——失败/取消/空会话落盘显式来源（`dictate` vs `ask`）与规范目录内 WAV 路径；新增 host-only `retryRecord` / `deleteRecognitionRecord` / `updateRecognitionRecordText` 与并发重试去重；新增可配置 `voiceInput.historyRetention`（`7d` / `30d` / `off`，默认 `30d`）与启动后/每 6 小时自动清理，并对齐隐私文案与敏感数据清册；新增按日分组、`All`/`Dictate`/`Ask` 来源筛选与自定义词库 CRUD 及编辑自动学习。
-  - **仍开放**：`v2.4.15-beta.15+` 打包实机语音录制/历史重试/TTL 清理验收，以及百炼 DashScope 异步 `vocabulary_id` 同步后续支持（当前已透传 `providerOptions` 并文档化其异步约束）。
+  - **仍开放**：`v2.4.15-beta.16+` 打包实机语音录制/历史重试/TTL 清理验收、百炼 DashScope 异步 `vocabulary_id` 同步后续支持（当前已透传 `providerOptions` 并文档化其异步约束），以及 Nexus `speechCatalogStore.ts` 为 Windows / Linux 补齐 `sherpa-onnx` 自动下发条目（当前仅发布 `darwin-arm64`；`darwin-x64` 已于 2026-12-03 随 macOS Intel 退役移除范围）。
+- **2026-11-29 ~ 12-03 Wave 2 智能体能力落地与 Stable 门禁核对（PR `#2374` / `#2377` / `#2389` / `#2400`）**：
+  - **已入 `origin/master`**：有界 Working 轨迹面板（`#2374`）、A2A Host（`#2377`/`#2389`）、Secret Vault Broker Phase 1（`0059_secret_vault`，`#2389`）、`LocalKnowledgeEngine` 本地嵌入混合检索（`#2377`）、ContextHygiene Memory P2 作用域隔离（`0058`，`#2389`）及 `intelligence-uikit` UX 工作流同步（`#2400`）；Wave 0/1 正在同步加固 `A2AClient` 同源/SSRF/流读边界、Tool Gateway 凭据路径拒绝与 `pi-cli-provider` / `chatLangChain` 契约。
+  - **R2 Stable 严格门禁现状（2026-12-03 复核，仍 FAIL）**：`visible:experience:verify --requireCurrentVersion` 当前返回 5 项失败（`baselineVersion=2.4.12-beta.8` vs `2.4.15-beta.16`、4 个历史引用文件磁盘缺失、清单仍含 2 个已退役 Assistant surface，且 `AI-STABLE-06` 需按真实 SSE 能力拒绝复采），待无 `core:dev` 冲突窗口在当前打包产物全量重采闭环。
 
 ## 已完成
 
