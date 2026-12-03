@@ -41,10 +41,17 @@ vi.mock('../database', () => ({
   }
 }))
 
-// No permission runtime: a plugin call is let through (voice is not fail-closed), which is what
-// lets the plugin half of each channel reach the SDK at all.
+// Provide an allowing permission runtime and declared sdkapi: voice channels fail closed for
+// plugins when the permission runtime is absent, and this suite exercises the SDK usage-limit gate
+// after permission admission.
 vi.mock('../permission/permission-module-ref', () => ({
-  getPermissionModule: vi.fn(() => null)
+  getPermissionModule: vi.fn(() => ({
+    checkPermission: vi.fn(() => ({ allowed: true }))
+  }))
+}))
+
+vi.mock('../permission/permission-ports', () => ({
+  resolvePermissionPluginDeclaredSdkApi: vi.fn(async () => 261011)
 }))
 
 vi.mock('@talex-touch/tuff-native/audio', () => ({

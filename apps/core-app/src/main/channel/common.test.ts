@@ -645,7 +645,7 @@ describe('CommonChannelModule private helpers', () => {
 
     fsReadFileMock.mockReturnValueOnce(readPromise)
 
-    const payload = { source: '/tmp/common-channel-read.txt' }
+    const payload = { source: '/tmp/temp/common-channel-read.txt' }
     const first = module.readSystemFile(payload)
     const second = module.readSystemFile(payload)
 
@@ -667,7 +667,7 @@ describe('CommonChannelModule private helpers', () => {
 
     await expect(
       module.readSystemFile({
-        source: '/tmp/common-channel-missing.txt',
+        source: '/tmp/temp/common-channel-missing.txt',
         allowMissing: true
       })
     ).resolves.toBe('')

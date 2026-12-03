@@ -103,6 +103,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { registerFileAssetBridge } from './file-asset-bridge'
+import { configureAdditionalAllowedLocalFileRoots } from '../../../../utils/local-file-policy'
 import {
   __test__,
   linuxNativeFileProvider,
@@ -281,6 +282,7 @@ describe('native-file-search-provider', () => {
     iconCacheGetMock.mockImplementation((filePath: string) =>
       filePath === '/Users/demo/Documents/cached-icon.docx' ? cachedIcon : null
     )
+    const releaseAllowedRoots = configureAdditionalAllowedLocalFileRoots([iconDir])
 
     try {
       execFileMock.mockImplementation((_command, args, _options, callback) => {
@@ -330,6 +332,7 @@ describe('native-file-search-provider', () => {
         expect.objectContaining({ size: 12 })
       )
     } finally {
+      releaseAllowedRoots()
       fs.rmSync(iconDir, { recursive: true, force: true })
     }
   })
@@ -341,6 +344,7 @@ describe('native-file-search-provider', () => {
     const thumbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spotlight-thumbs-'))
     const thumbnail = path.join(thumbDir, 'shot.jpg')
     fs.writeFileSync(thumbnail, 'jpg')
+    const releaseAllowedRoots = configureAdditionalAllowedLocalFileRoots([thumbDir])
     const indexedRow = (id: number, filePath: string) => ({
       id,
       path: filePath,
@@ -426,6 +430,7 @@ describe('native-file-search-provider', () => {
       )
       expect(result.items[0]?.id).toBe('/Users/demo/Pictures/shot.png')
     } finally {
+      releaseAllowedRoots()
       disposeBridge()
       fs.rmSync(thumbDir, { recursive: true, force: true })
     }

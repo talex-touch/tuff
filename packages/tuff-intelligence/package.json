@@ -63,7 +63,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=26.0.0"
   },
   "scripts": {
     "build": "tsup src/index.ts src/client.ts src/light.ts src/types/intelligence.ts src/a2a/index.ts src/acp/index.ts --format esm --dts --splitting --clean --target node24 --platform node",
