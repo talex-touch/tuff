@@ -7,9 +7,9 @@
 
 ### security/platform: Wave 0/1 安全与依赖加固、Electron `^43.8.13` 零豁免升级与 macOS Apple Silicon (`arm64`) 唯一策略（2026-12-03，进行中：`task/fix/security-electron-arm64-hardening`）
 
-- **macOS 平台策略收口（2026-12-03）**：正式停止支持 macOS Intel（`darwin/x64`），macOS 仅保留 Apple Silicon（`darwin/arm64`）构建、签名、公证、原生 addon 与 OTA 验收；活审计 R2 已按 Won't Fix / Retired 结案（Windows 与 Linux 支持保持不变）。
-- **Electron `^43.8.13` 零豁免升级**：启动 Electron 从 `^41.10.6` 直接升级至 `^43.8.13`（修复 `GHSA-jr5w-w6x2-84p9` `#328` 且保持同步 clipboard 兼容），彻底删除 `.github/prod-audit-allowlist.json` 中最后 1 条豁免，使 `prod-audit` 门禁实现零豁免通过。
-- **全仓安全与打包收敛**：补齐 `tuff_native_file_index.node` 发布打包链路，推进 CoreApp（插件 VM 沙箱/Widget allowlist/A2AClient/Tool Gateway/`tfile://`/权限 fail-closed）、Nexus-API 割接安全/计费/防误触发 CI 门禁与 CLI/TuffEx/lint 门禁修复，并同步对齐全仓路线图、审计与 TODO 文档。
+- **macOS 平台策略收口（2026-12-03）**：确立不再支持 macOS Intel（`darwin/x64`）策略，macOS 仅保留 Apple Silicon（`darwin/arm64`）构建、签名、公证、原生 addon 与 OTA 验收，活审计 R2 已按 Won't Fix / Retired 结案（Windows 与 Linux 支持保持不变；对应 `darwin/x64` 构建/脚本清理在 Wave 0/1 推进中）。
+- **Electron `^43.8.13` 零豁免升级（进行中）**：正推进 Electron 从 `^41.10.6` 直接升级至 `^43.8.13`（目标修复 `GHSA-jr5w-w6x2-84p9` `#328` 且保持同步 clipboard 兼容），拟彻底删除 `.github/prod-audit-allowlist.json` 中最后 1 条豁免，以实现 `prod-audit` 门禁零豁免通过。
+- **全仓安全与打包收敛（进行中）**：正补齐 `tuff_native_file_index.node` 发布打包链路，推进 CoreApp（插件 VM 沙箱/Widget allowlist/A2AClient/Tool Gateway/`tfile://`/权限 fail-closed）、Nexus-API 割接安全/计费/防误触发 CI 门禁与 CLI/TuffEx/lint 门禁修复，并同步对齐全仓路线图、审计与 TODO 文档。
 
 ### core-app/plugins/cli: CoreBox 声明式中间层 UI、偏好设置与 11 插件升级（2026-12-02，`76a5ea328`..`4a172f20f`，PR `#2411`）
 

@@ -41,7 +41,7 @@
 - [ ] View Mode：生命周期与安全矩阵回归持续补样本。
 - [ ] AttachUIView：Warm/Cold 分层、Score 模型、可视化调试工具。
 - [ ] Multi Attach View：并行视图容器与布局切换能力。
-- [x] Widget Sandbox：clipboard/history/location/postMessage/worker 扩展拦截已落地并验证。`widget-sandbox-policy.ts` 对全部扩展 API 实施沙箱化或阻断，单测 12/12 通过（2026-12-03 Wave 0/1 同步追加插件 VM host-realm Error 隔离、受信任 widget 来源/保留名校验与 `findDynamicSourceViolation` `.concat()` 绕过加固）。
+- [x] Widget Sandbox：clipboard/history/location/postMessage/worker 扩展拦截已落地并验证。`widget-sandbox-policy.ts` 对全部扩展 API 实施沙箱化或阻断，单测 12/12 通过（另：2026-12-03 Wave 0/1 正同步推进插件 VM host-realm Error 隔离、受信任 widget 来源/保留名校验与 `findDynamicSourceViolation` `.concat()` 绕过加固，进行中）。
 - [x] Widget Sandbox：调用限额与审计记录已落地并验证。固定窗口（10s / 120次）超额熔断，脱敏审计日志最大 2048 条已受控运行，单测 12/12 通过。
 - [x] Plugin Capability：`touch-workspace-scripts` 用户 shell 命令已纳入统一 capability/permission/audit/unsupported reason 模型。受控 generation token、只读与执行权限分离、不合规路径与伪造执行已被封锁，主进程 capability 聚焦单测 24/24 通过。
 ## C. 产品能力闭环
@@ -58,7 +58,7 @@
 
 ## D. 发布与生态
 
-- [x] macOS 归档防覆盖、macOS `arm64`-only 策略与 P0 `chokidar-fsevents` 打包守卫（2026-11-26 PR `#2318` `67ea177c0` + PR `#2325` `469cfca37`；2026-12-03 更新）：修复 `postprocess-mac.js` 归档覆盖与重复构建、以 `unplugin@<3.0.0: catalog:build` 消除 `electron-builder` 重复依赖冲突并将 `chokidar-fsevents` 纳入跨平台打包强检；**2026-12-03 起确立 macOS Apple Silicon（`arm64`）唯一架构策略**（正式退役 Intel `darwin/x64` 构建/签名/公证与 Universal lipo，Windows 与 Linux 不变），并同步在 Wave 0/1 补齐 `tuff_native_file_index.node` 发布打包与校验。
+- [x] macOS 归档防覆盖、macOS `arm64`-only 策略与 P0 `chokidar-fsevents` 打包守卫（2026-11-26 PR `#2318` `67ea177c0` + PR `#2325` `469cfca37`；2026-12-03 更新）：修复 `postprocess-mac.js` 归档覆盖与重复构建、以 `unplugin@<3.0.0: catalog:build` 消除 `electron-builder` 重复依赖冲突并将 `chokidar-fsevents` 纳入跨平台打包强检；**2026-12-03 起确立 macOS Apple Silicon（`arm64`）唯一架构策略**（政策决定正式退役 Intel `darwin/x64` 构建/签名/公证与 Universal lipo，Windows 与 Linux 不变；Wave 0/1 正同步清理 `darwin/x64` 构建矩阵并补齐 `tuff_native_file_index.node` 发布打包与校验，进行中）。
 - [ ] Build Signature：OIDC + RSA 门禁已接入候选（2026-10-18），待真实 GitHub Actions 签发与验签。平台构建器对最终包生成固定版本的 GitHub OIDC provenance，发布组装校验仓库、工作流、源 SHA、issuer、SLSA predicate 和 hosted runner；既有 RSA sidecar/嵌入证明/客户端 pinned key 不变。`actionlint`/ShellCheck 通过，实际 shell gate 对匹配 SHA 通过、错误 SHA 和空包集合拒绝。旧无 OIDC 的恢复产物不豁免；未触发发布，未声称 hosted OIDC 验收通过。
 - [ ] Nexus 支付多渠道 provider 抽象与回调联调（2026-11-27 实查：当前仅存在 56 行未使用骨架 `apps/nexus/server/utils/billing/{types,registry,index}.ts`，0 个 provider、0 条 `/api/billing/*` 或 `/api/payments/*` 路由、0 调用方；线上仅运行激活码与内部积分账本，受阻于 [`Pricing-SoT-2026-06-18.md`](./04-implementation/Pricing-SoT-2026-06-18.md) §4 商业与支付渠道决策）。
 - [ ] TuffEx：源码包构建/测试/审计与 Nexus 展示门禁持续收敛。
