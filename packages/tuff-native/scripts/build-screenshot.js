@@ -12,6 +12,10 @@ const releaseDir = path.join(workspaceDir, 'target', 'release')
 const outDir = path.join(rootDir, 'build', 'Release')
 const macosDeploymentTarget = '12.3'
 
+if (process.platform === 'darwin' && process.arch !== 'arm64') {
+  throw new Error(`Unsupported macOS host architecture "${process.arch}": native screenshot addon supports Apple Silicon (arm64) only`)
+}
+
 const platformLibraryName
   = process.platform === 'win32'
     ? 'tuff_native_screenshot.dll'
@@ -52,6 +56,7 @@ function installBuild() {
   // cargo emits a path-bound linker signature. Re-sign the installed copy so
   // pnpm/Electron can load byte-identical package copies from other paths.
   if (process.platform === 'darwin') {
+    execFileSync('lipo', [outNodePath, '-verify_arch', 'arm64'], { stdio: 'pipe' })
     execFileSync('codesign', ['--force', '--sign', '-', outNodePath], { stdio: 'inherit' })
   }
 }

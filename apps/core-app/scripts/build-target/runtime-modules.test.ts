@@ -11,6 +11,7 @@ const {
   getPackagedRuntimeRootModules,
   getPlatformRuntimeRootModules,
   requiredNativeAddonNames,
+  resolvePlatformRuntimeModules,
   syncMissingPackagedRuntimeModules
 } = require('./runtime-modules.js') as {
   collectPackagedRuntimeModuleEntries: (
@@ -21,6 +22,16 @@ const {
   getPackagedRuntimeRootModules: () => string[]
   getPlatformRuntimeRootModules: (platform: string, architecture: string) => string[]
   requiredNativeAddonNames: (target: string) => string[]
+  resolvePlatformRuntimeModules: (
+    platform: string,
+    architecture: string
+  ) => {
+    archKey: string
+    hasArchModules: boolean
+    hasPlatformModules: boolean
+    platformKey: string
+    rootModules: string[]
+  }
   syncMissingPackagedRuntimeModules: (
     searchRoot: string,
     options?: Record<string, unknown>
@@ -131,6 +142,7 @@ const TARGET_NATIVE_ADDONS: Array<[target: string, expectedAddons: string[]]> = 
     [
       'tuff_native_ocr.node',
       'tuff_native_audio.node',
+      'tuff_native_file_index.node',
       'tuff-native-translation',
       'tuff-native-update',
       'tuff-browser-bridge'
@@ -141,17 +153,27 @@ const TARGET_NATIVE_ADDONS: Array<[target: string, expectedAddons: string[]]> = 
     [
       'tuff_native_ocr.node',
       'tuff_native_audio.node',
+      'tuff_native_file_index.node',
       'tuff-native-translation',
       'tuff-native-update',
       'tuff-browser-bridge'
     ]
   ],
-  ['linux', ['tuff_native_ocr.node', 'tuff_native_audio.node', 'tuff-browser-bridge']],
+  [
+    'linux',
+    [
+      'tuff_native_ocr.node',
+      'tuff_native_audio.node',
+      'tuff_native_file_index.node',
+      'tuff-browser-bridge'
+    ]
+  ],
   [
     'win',
     [
       'tuff_native_ocr.node',
       'tuff_native_audio.node',
+      'tuff_native_file_index.node',
       'tuff_native_everything.node',
       'tuff-browser-bridge.exe'
     ]
@@ -161,6 +183,7 @@ const TARGET_NATIVE_ADDONS: Array<[target: string, expectedAddons: string[]]> = 
     [
       'tuff_native_ocr.node',
       'tuff_native_audio.node',
+      'tuff_native_file_index.node',
       'tuff_native_everything.node',
       'tuff-browser-bridge.exe'
     ]
@@ -179,5 +202,17 @@ describe('required native addon projection', () => {
     for (const [target] of TARGET_NATIVE_ADDONS) {
       expect(requiredNativeAddonNames(target)).not.toContain('tuff_native_screenshot.node')
     }
+  })
+
+  it('declares macOS platform modules for arm64 only and drops darwin/x64', () => {
+    const macArm64 = resolvePlatformRuntimeModules('mac', 'arm64')
+    expect(macArm64.hasArchModules).toBe(true)
+    expect(macArm64.rootModules).toContain('@libsql/darwin-arm64')
+    expect(macArm64.rootModules).toContain('@esbuild/darwin-arm64')
+
+    const macX64 = resolvePlatformRuntimeModules('mac', 'x64')
+    expect(macX64.hasArchModules).toBe(false)
+    expect(macX64.rootModules).not.toContain('@libsql/darwin-x64')
+    expect(macX64.rootModules).not.toContain('@esbuild/darwin-x64')
   })
 })

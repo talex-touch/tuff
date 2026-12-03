@@ -8,11 +8,13 @@ const process = require('node:process')
 if (process.platform !== 'darwin') {
   throw new Error('The native macOS update helper must be built on macOS')
 }
-const universal = process.argv.includes('--universal')
+if (process.argv.includes('--universal')) {
+  throw new Error('macOS atomic update helper targets Apple Silicon (arm64) only; --universal is no longer supported')
+}
 const root = path.resolve(__dirname, '..')
 const source = path.join(root, 'native-update', 'update.c')
 const output = path.join(root, 'build', 'Release', 'tuff-native-update')
-const architectures = universal ? ['arm64', 'x86_64'] : [process.arch === 'x64' ? 'x86_64' : 'arm64']
+const architectures = ['arm64']
 const newestInput = Math.max(fs.statSync(source).mtimeMs, fs.statSync(__filename).mtimeMs)
 if (fs.existsSync(output) && fs.lstatSync(output).isFile() && fs.statSync(output).mtimeMs >= newestInput) {
   try {
@@ -27,27 +29,21 @@ if (fs.existsSync(output) && fs.lstatSync(output).isFile() && fs.statSync(output
 fs.mkdirSync(path.dirname(output), { recursive: true })
 const temporary = fs.mkdtempSync(path.join(path.dirname(output), '.tuff-update-build-'))
 try {
-  const binaries = architectures.map((arch) => {
-    const binary = path.join(temporary, `update-${arch}`)
-    execFileSync('xcrun', [
-      'clang',
-      '-std=c11',
-      '-O2',
-      '-Wall',
-      '-Wextra',
-      '-Werror',
-      '-target',
-      `${arch}-apple-macos11.0`,
-      source,
-      '-o',
-      binary,
-    ], { stdio: 'inherit' })
-    return binary
-  })
   const staged = path.join(temporary, 'tuff-native-update')
-  if (binaries.length === 1)
-    fs.renameSync(binaries[0], staged)
-  else execFileSync('lipo', ['-create', ...binaries, '-output', staged], { stdio: 'inherit' })
+  execFileSync('xcrun', [
+    'clang',
+    '-std=c11',
+    '-O2',
+    '-Wall',
+    '-Wextra',
+    '-Werror',
+    '-target',
+    'arm64-apple-macos11.0',
+    source,
+    '-o',
+    staged,
+  ], { stdio: 'inherit' })
+  execFileSync('lipo', [staged, '-verify_arch', ...architectures], { stdio: 'pipe' })
   fs.chmodSync(staged, 0o755)
   execFileSync('codesign', ['--force', '--sign', '-', '--timestamp=none', staged], { stdio: 'inherit' })
   // Replace rather than truncate an executable a detached updater may still be running.

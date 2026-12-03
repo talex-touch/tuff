@@ -68,7 +68,7 @@
     "prepublishOnly": "pnpm run build"
   },
   "peerDependencies": {
-    "electron": "^40.0.0 || ^41.0.0",
+    "electron": "^40.0.0 || ^41.0.0 || ^42.0.0 || ^43.0.0",
     "vue": "^3.5.27"
   },
   "dependencies": {

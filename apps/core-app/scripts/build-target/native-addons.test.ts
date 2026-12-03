@@ -21,19 +21,24 @@ const require = createRequire(import.meta.url)
 
 type PreservedAddons = { backupDir: string; kept: string[] }
 
-const { nativeAddonReleaseDir, preserveRequiredNativeAddons, restorePreservedNativeAddons } =
-  require('./native-addons.js') as {
-    nativeAddonReleaseDir: (projectRoot: string) => string
-    preserveRequiredNativeAddons: (options: {
-      projectRoot: string
-      target: string
-      tempRoot?: string
-    }) => PreservedAddons
-    restorePreservedNativeAddons: (options: {
-      projectRoot: string
-      preserved: PreservedAddons
-    }) => string[]
-  }
+const {
+  nativeAddonReleaseDir,
+  preserveRequiredNativeAddons,
+  restorePreservedNativeAddons,
+  separatelyBuiltNativeAddonNames
+} = require('./native-addons.js') as {
+  nativeAddonReleaseDir: (projectRoot: string) => string
+  preserveRequiredNativeAddons: (options: {
+    projectRoot: string
+    target: string
+    tempRoot?: string
+  }) => PreservedAddons
+  restorePreservedNativeAddons: (options: {
+    projectRoot: string
+    preserved: PreservedAddons
+  }) => string[]
+  separatelyBuiltNativeAddonNames: (target: string) => string[]
+}
 const { copyRuntimeModuleToNodeModules, requiredNativeAddonNames } =
   require('./runtime-modules.js') as {
     copyRuntimeModuleToNodeModules: (
@@ -316,7 +321,9 @@ describe('restorePreservedNativeAddons', () => {
 
     const restored = restorePreservedNativeAddons({ projectRoot: fixture.projectRoot, preserved })
 
-    expect(restored.sort()).toEqual([AUDIO_ADDON, 'tuff-browser-bridge.exe'].sort())
+    expect(restored.sort()).toEqual(
+      [AUDIO_ADDON, 'tuff_native_file_index.node', 'tuff-browser-bridge.exe'].sort()
+    )
     for (const addonName of GYP_BUILT_ADDONS) {
       expect(readFileSync(path.join(fixture.releaseDir, addonName), 'utf8')).toBe(
         `node-gyp-rebuilt:${addonName}\n`
@@ -497,8 +504,31 @@ describe('macOS native helper reuse guards', () => {
     expect(copiedOutputMtime).toBeGreaterThanOrEqual(copiedScriptMtime)
   })
 
+  it('includes tuff_native_file_index.node in separatelyBuiltNativeAddonNames on every target', () => {
+    for (const target of ['mac', 'darwin', 'win', 'win32', 'linux']) {
+      expect(separatelyBuiltNativeAddonNames(target)).toContain('tuff_native_file_index.node')
+    }
+  })
+
+  it.each<[scriptName: string, args: string[]]>([
+    ['build-ocr.js', ['--universal']],
+    ['build-ocr.js', ['--target', 'x86_64-apple-darwin']],
+    ['build-browser-bridge.js', ['--universal']],
+    ['build-browser-bridge.js', ['--target', 'x86_64-apple-darwin']],
+    ['build-translation.js', ['--universal']],
+    ['build-update.js', ['--universal']]
+  ])('rejects macOS Intel/universal invocation for %s (%j)', (scriptName, args) => {
+    const scriptPath = path.join(tuffNativeRoot, 'scripts', scriptName)
+    expect(() =>
+      execFileSync(process.execPath, [scriptPath, ...args], {
+        encoding: 'utf8',
+        stdio: 'pipe'
+      })
+    ).toThrow()
+  })
+
   it.skipIf(process.platform !== 'darwin')(
-    'reuses the universal macOS atomic update helper on a second invocation',
+    'reuses the arm64 macOS atomic update helper on a second invocation and rejects --universal',
     () => {
       const tempRoot = mkdtempSync(path.join(tmpdir(), 'tuff-build-update-reuse-'))
       fixtureRoots.push(tempRoot)
@@ -515,15 +545,22 @@ describe('macOS native helper reuse guards', () => {
       )
 
       const scriptPath = path.join(tempRoot, 'scripts', 'build-update.js')
-      const firstOutput = execFileSync(process.execPath, [scriptPath, '--universal'], {
+      const firstOutput = execFileSync(process.execPath, [scriptPath], {
         encoding: 'utf8'
       })
-      expect(firstOutput).toContain('[build-update] Built arm64+x86_64 helper:')
+      expect(firstOutput).toContain('[build-update] Built arm64 helper:')
 
-      const secondOutput = execFileSync(process.execPath, [scriptPath, '--universal'], {
+      const secondOutput = execFileSync(process.execPath, [scriptPath], {
         encoding: 'utf8'
       })
-      expect(secondOutput).toContain('[build-update] Reusing arm64+x86_64 helper')
+      expect(secondOutput).toContain('[build-update] Reusing arm64 helper')
+
+      expect(() =>
+        execFileSync(process.execPath, [scriptPath, '--universal'], {
+          encoding: 'utf8',
+          stdio: 'pipe'
+        })
+      ).toThrow(/arm64/)
     }
   )
 })

@@ -70,27 +70,33 @@ afterEach(() => {
 })
 
 describe('resolveMacAppBundleArch', () => {
-  it('derives the per-bundle architecture from electron-builder output directories', () => {
+  it('accepts Apple Silicon (arm64) bundles and rejects Intel (x64) or universal bundles', () => {
     expect(resolveMacAppBundleArch('/dist/mac-arm64/tuff.app', 'arm64')).toBe('arm64')
-    expect(resolveMacAppBundleArch('/dist/mac/tuff.app', 'arm64')).toBe('x64')
-    expect(resolveMacAppBundleArch('/dist/mac-x64/tuff.app', 'arm64')).toBe('x64')
-    expect(resolveMacAppBundleArch('/dist/mac-universal/tuff.app', 'arm64')).toBe('universal')
+    expect(resolveMacAppBundleArch('/dist/mac-aarch64/tuff.app', 'arm64')).toBe('arm64')
     expect(resolveMacAppBundleArch('/dist/custom/tuff.app', 'arm64')).toBe('arm64')
+    expect(() => resolveMacAppBundleArch('/dist/mac/tuff.app', 'arm64')).toThrow(
+      /Apple Silicon \(arm64\) only/
+    )
+    expect(() => resolveMacAppBundleArch('/dist/mac-x64/tuff.app', 'arm64')).toThrow(
+      /Apple Silicon \(arm64\) only/
+    )
+    expect(() => resolveMacAppBundleArch('/dist/mac-universal/tuff.app', 'arm64')).toThrow(
+      /Apple Silicon \(arm64\) only/
+    )
+    expect(() => resolveMacAppBundleArch('/dist/custom/tuff.app', 'x64')).toThrow(
+      /Apple Silicon \(arm64\) only/
+    )
   })
 })
 
 describe('planMacAppZipArchives & zipApps', () => {
-  it('skips redundant .app.zip archives on official builds when electron-builder zips already exist', () => {
+  it('skips redundant .app.zip archives on official builds when electron-builder arm64 zip already exists', () => {
     const distDir = createDistFixture()
     const armApp = path.join(distDir, 'mac-arm64', 'tuff.app')
-    const x64App = path.join(distDir, 'mac', 'tuff.app')
     mkdirSync(armApp, { recursive: true })
-    mkdirSync(x64App, { recursive: true })
 
     const existingArmZip = path.join(distDir, 'tuff-2.4.15-beta.15-macos-arm64.zip')
-    const existingX64Zip = path.join(distDir, 'tuff-2.4.15-beta.15-macos-x64.zip')
     writeFileSync(existingArmZip, 'arm64-zip-bytes')
-    writeFileSync(existingX64Zip, 'x64-zip-bytes')
 
     const verifiedApps: string[] = []
     const spawned: Array<{ file: string; args: string[] }> = []
@@ -102,7 +108,7 @@ describe('planMacAppZipArchives & zipApps', () => {
       }
     })
 
-    expect(verifiedApps).toEqual([armApp, x64App].sort())
+    expect(verifiedApps).toEqual([armApp])
     expect(spawned).toEqual([])
     expect(plans).toEqual([
       expect.objectContaining({
@@ -110,27 +116,18 @@ describe('planMacAppZipArchives & zipApps', () => {
         appPath: armApp,
         bundleArch: 'arm64',
         existingZipPath: existingArmZip
-      }),
-      expect.objectContaining({
-        action: 'skip',
-        appPath: x64App,
-        bundleArch: 'x64',
-        existingZipPath: existingX64Zip
       })
     ])
     expect(existsSync(path.join(distDir, 'tuff-2.4.15-beta.15-arm64.app.zip'))).toBe(false)
-    expect(existsSync(path.join(distDir, 'tuff-2.4.15-beta.15-x64.app.zip'))).toBe(false)
   })
 
-  it('creates distinct per-arch .app.zip archives without overwriting when no electron-builder zip exists', () => {
+  it('creates an arm64 .app.zip archive when no electron-builder zip exists', () => {
     const distDir = createDistFixture()
     const armApp = path.join(distDir, 'mac-arm64', 'tuff.app')
-    const x64App = path.join(distDir, 'mac', 'tuff.app')
     mkdirSync(armApp, { recursive: true })
-    mkdirSync(x64App, { recursive: true })
 
     const invocations: Array<{ file: string; args: string[] }> = []
-    const plans = zipApps([armApp, x64App], distDir, '2.4.15-beta.15', 'arm64', true, {
+    const plans = zipApps([armApp], distDir, '2.4.15-beta.15', 'arm64', true, {
       execFileSync: (file, args) => {
         invocations.push({ file, args })
         const outPath = args[args.length - 1]
@@ -141,28 +138,19 @@ describe('planMacAppZipArchives & zipApps', () => {
 
     expect(
       plans.map((p) => ({ action: p.action, arch: p.bundleArch, zip: path.basename(p.zipPath!) }))
-    ).toEqual([
-      { action: 'create', arch: 'arm64', zip: 'tuff-2.4.15-beta.15-arm64.app.zip' },
-      { action: 'create', arch: 'x64', zip: 'tuff-2.4.15-beta.15-x64.app.zip' }
-    ])
-    expect(invocations).toHaveLength(2)
+    ).toEqual([{ action: 'create', arch: 'arm64', zip: 'tuff-2.4.15-beta.15-arm64.app.zip' }])
+    expect(invocations).toHaveLength(1)
     expect(invocations[0].file).toBe('/usr/bin/ditto')
-    expect(readFileSync(path.join(distDir, 'tuff-2.4.15-beta.15-x64.app.zip'), 'utf8')).toBe(
-      `archive:${x64App}`
-    )
     expect(readFileSync(path.join(distDir, 'tuff-2.4.15-beta.15-arm64.app.zip'), 'utf8')).toBe(
       `archive:${armApp}`
     )
   })
 
-  it('still archives ad-hoc signed local bundles per architecture even when electron-builder zips exist', () => {
+  it('still archives ad-hoc signed local arm64 bundle even when electron-builder zip exists', () => {
     const distDir = createDistFixture()
     const armApp = path.join(distDir, 'mac-arm64', 'tuff.app')
-    const x64App = path.join(distDir, 'mac', 'tuff.app')
     mkdirSync(armApp, { recursive: true })
-    mkdirSync(x64App, { recursive: true })
     writeFileSync(path.join(distDir, 'tuff-2.4.15-beta.15-macos-arm64.zip'), 'unsigned-arm64')
-    writeFileSync(path.join(distDir, 'tuff-2.4.15-beta.15-macos-x64.zip'), 'unsigned-x64')
 
     const plans = planMacAppZipArchives(
       findAppDirs(distDir),
@@ -174,10 +162,7 @@ describe('planMacAppZipArchives & zipApps', () => {
 
     expect(
       plans.map((p) => ({ action: p.action, arch: p.bundleArch, zip: path.basename(p.zipPath!) }))
-    ).toEqual([
-      { action: 'create', arch: 'arm64', zip: 'tuff-2.4.15-beta.15-arm64.app.zip' },
-      { action: 'create', arch: 'x64', zip: 'tuff-2.4.15-beta.15-x64.app.zip' }
-    ])
+    ).toEqual([{ action: 'create', arch: 'arm64', zip: 'tuff-2.4.15-beta.15-arm64.app.zip' }])
   })
 
   it('refuses to silently overwrite when two bundles resolve to the same output archive path', () => {

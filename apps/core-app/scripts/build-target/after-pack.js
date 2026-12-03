@@ -269,7 +269,7 @@ function verifyPackagedNativeAddons(context, options = {}) {
 
   const message =
     `[afterPack] Packaged native addons missing from ${path.join(nativePackageRoot, 'build', 'Release')}: ` +
-    `${missing.join(', ')}. Build them with the native package rebuild, build:audio, build:browser-bridge, build:translation, and build:update scripts.`
+    `${missing.join(', ')}. Build them with the native package rebuild, build:audio, build:file-index, build:browser-bridge, build:translation, and build:update scripts.`
   if (strict) {
     throw new Error(message)
   }
@@ -397,7 +397,16 @@ function verifyPackagedFdBinary(context) {
 
 module.exports = async function afterPack(context) {
   ensureMacMainAppLsuiElement(context)
-  const targetArch = resolveTargetArchNames(context)[0]
+  const targetArchs = resolveTargetArchNames(context)
+  const targetArch = targetArchs[0]
+  if (
+    context.electronPlatformName === 'darwin' &&
+    (targetArchs.length !== 1 || targetArch !== 'arm64')
+  ) {
+    throw new Error(
+      `[afterPack] Unsupported macOS packaging architecture (${targetArchs.join('+') || 'unknown'}): macOS supports Apple Silicon (arm64) only.`
+    )
+  }
   const requiredModules = getPlatformRuntimeRootModules(context.electronPlatformName, targetArch)
 
   syncPackagedResourceModules(context.appOutDir, {

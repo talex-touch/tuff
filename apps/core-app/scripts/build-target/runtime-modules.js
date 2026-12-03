@@ -62,8 +62,7 @@ const RUNTIME_MODULE_MANIFEST = Object.freeze({
     ],
     modules: {
       darwin: {
-        arm64: ['@libsql/darwin-arm64', '@esbuild/darwin-arm64'],
-        x64: ['@libsql/darwin-x64', '@esbuild/darwin-x64']
+        arm64: ['@libsql/darwin-arm64', '@esbuild/darwin-arm64']
       },
       linux: {
         x64: ['@libsql/linux-x64-gnu', '@libsql/linux-x64-musl', '@esbuild/linux-x64'],
@@ -90,7 +89,10 @@ const PLATFORM_RUNTIME_MODULE_MAP = RUNTIME_MODULE_MANIFEST.platform.modules
  *
  * `tuff_native_audio.node` is on the list because nothing used to cover it: no workflow built it,
  * no CI step loaded it, and no check required it, so release 2.4.14-beta.47 shipped without it and
- * every voice entry point in that build died on `assertSupported` (#322). Screenshot stays off the
+ * every voice entry point in that build died on `assertSupported` (#322). `tuff_native_file_index.node`
+ * joined it for the same reason: native-protocol.yml built and tested it on all three runners, but the
+ * release workflow never ran `build:file-index`, so packaged apps silently fell back to the JS walker
+ * (audit R1). Screenshot stays off the
  * list for the reason it always was — `screenshot-protocol.js` degrades to `binding-unavailable`
  * instead of throwing, so demanding it would turn a soft capability loss into a hard build
  * failure. The release pipeline builds and verifies that addon on its own.
@@ -99,7 +101,7 @@ const PLATFORM_RUNTIME_MODULE_MAP = RUNTIME_MODULE_MANIFEST.platform.modules
  * in Electron's `win32`.
  */
 function requiredNativeAddonNames(target) {
-  const names = ['tuff_native_ocr.node', 'tuff_native_audio.node']
+  const names = ['tuff_native_ocr.node', 'tuff_native_audio.node', 'tuff_native_file_index.node']
   if (target === 'mac' || target === 'darwin') {
     names.push('tuff-native-translation', 'tuff-native-update')
   }

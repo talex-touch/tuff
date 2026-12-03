@@ -64,9 +64,9 @@ describe('macOS release targets', () => {
     expect(mac).not.toMatch(/-\s*target:\s*dir\b/)
   })
 
-  it('covers both architectures', () => {
+  it('targets Apple Silicon (arm64) only and drops Intel (x64)', () => {
     expect(mac).toContain('arm64')
-    expect(mac).toContain('x64')
+    expect(mac).not.toContain('x64')
   })
 
   it('keeps the architecture in the artifact name', () => {
@@ -91,7 +91,7 @@ describe('macOS release targets', () => {
     // rejected there -- after the release has been built. Asserting through the real inference
     // closes the gap between "the template looks right" and "the output is usable".
     const template = mac.match(/artifactName:\s*(.+)/)[1].trim()
-    for (const arch of ['arm64', 'x64']) {
+    for (const arch of ['arm64']) {
       for (const ext of ['dmg', 'zip']) {
         /* eslint-disable no-template-curly-in-string -- electron-builder's placeholder syntax,
            matched literally; backticks here would interpolate them away. */

@@ -181,7 +181,7 @@ function verifyNativeModules(strict, target) {
 
   const message =
     `Required native modules missing from ${releaseDir}: ${missingModuleNames.join(', ')}. ` +
-    'Run the native package rebuild, build:audio, build:browser-bridge, and (on macOS) build:translation and build:update scripts to produce them.'
+    'Run the native package rebuild, build:audio, build:file-index, build:browser-bridge, and (on macOS) build:translation and build:update scripts to produce them.'
 
   if (strict || target === 'win') {
     throw new Error(message)
@@ -538,6 +538,12 @@ function build() {
     // Determine architecture (default based on target)
     const defaultArch = normalizedTarget === 'mac' ? 'arm64' : 'x64'
     const effectiveArch = arch || defaultArch
+    if (normalizedTarget === 'mac' && effectiveArch !== 'arm64') {
+      console.error(
+        `Unsupported macOS architecture "${effectiveArch}". macOS builds support Apple Silicon (arm64) only.`
+      )
+      process.exit(1)
+    }
 
     // Set environment variables for downstream tooling. (ELECTRON_PLATFORM / ELECTRON_ARCH used to
     // be exported here as well; nothing in the repo or in electron-builder reads them.)
@@ -677,12 +683,12 @@ function build() {
     if (normalizedTarget === 'mac' && process.platform === 'darwin') {
       execFileSync(
         process.execPath,
-        [path.join(nativeAddonReleaseDir(projectRoot), '..', '..', 'scripts', 'build-translation.js'), '--universal'],
+        [path.join(nativeAddonReleaseDir(projectRoot), '..', '..', 'scripts', 'build-translation.js')],
         { stdio: 'inherit' }
       )
       execFileSync(
         process.execPath,
-        [path.join(nativeAddonReleaseDir(projectRoot), '..', '..', 'scripts', 'build-update.js'), '--universal'],
+        [path.join(nativeAddonReleaseDir(projectRoot), '..', '..', 'scripts', 'build-update.js')],
         { stdio: 'inherit' }
       )
     }

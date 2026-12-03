@@ -16,7 +16,7 @@ module.exports = async function beforePack(context) {
     const releaseDir = nativeAddonReleaseDir(context.packager.projectDir)
     execFileSync(
       process.execPath,
-      [path.resolve(releaseDir, '..', '..', 'scripts', 'build-update.js'), '--universal'],
+      [path.resolve(releaseDir, '..', '..', 'scripts', 'build-update.js')],
       { stdio: 'inherit' }
     )
     verifyMacUpdateHelper(releaseDir)
