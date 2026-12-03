@@ -167,9 +167,9 @@
     - 已入 `origin/master`：`native-protocol.yml`（run `45913147990`，2026-11-26）三端 **3/3 GREEN**（macOS `140226035731`、Ubuntu `140226035743`、Windows `140226035793`）。但在 `v2.4.15-beta.13` 发布产物（run `45135360654`，Windows `137565261789` / Ubuntu `137565261816`）中，`electron-builder install-app-deps` 清空了 `build/Release/`，而 `native-addons.js:preserveRequiredNativeAddons()` 漏掉了 `tuff_native_screenshot.node` 与 `tuff-native-ocr(.exe)`（Linux AppImage 实查 0 个截图/Rust OCR 二进制）。
     - **已合入 `origin/master`（PR `#2333` `9c75810aa`）**：在 `apps/core-app/scripts/build-target/native-addons.js` 新增 `separatelyBuiltNativeAddonNames(target)` 跨 `install-app-deps` 保留上述二进制，并补齐 `native-addons.test.ts`（19/19 通过）。
     - **仍待发布包与真机**：`#321` / R1 保持开放，直至在 `v2.4.15-beta.15+` 发布 CI 实证 Windows / Linux 打包产物包含 `tuff_native_screenshot.node` 且完成物理/GUI 截图捕获验收。
-  - **2026-12-03 平台策略与打包收敛更新（Wave 0/1 加固进行中）**：
+  - **2026-12-03 平台策略与打包收敛更新（Wave 0/1 加固已落地）**：
     - **macOS `arm64`-only 策略生效**：自 `2026-12-03` 起正式停止支持 macOS Intel（`darwin/x64`），macOS 仅构建、签名、公证并验证 Apple Silicon（`darwin/arm64`）原生 addon（不再为 macOS audio/screenshot 维护双架构或 Universal lipo 要求）。
-    - **`tuff_native_file_index.node` 打包遗漏修复进行中**：审计确认全平台发布链（`build-and-release.yml`、`native-addons.js`、`runtime-modules.js`）未接线 `build:file-index` 且打包后校验未覆盖 `tuff_native_file_index.node`，当前在 `task/fix/security-electron-arm64-hardening` 补齐发布构建与打包保留。
+    - **`tuff_native_file_index.node` 打包遗漏修复已落地**：已补齐全平台发布链（`build-and-release.yml`、`native-addons.js`、`runtime-modules.js`）的 `build:file-index` 接线与打包保留/校验（Wave 0/1）。
     - R1 继续保持 `[ ]` 开放：等待 `v2.4.15-beta.16+` 发布包实证 Windows / Linux 包含 `tuff_native_screenshot.node`、`tuff-native-ocr(.exe)` 与 `tuff_native_file_index.node`，并补齐 Windows / Linux 物理/GUI 截图与 OCR 运行冒烟（`#321` / `#322`）。
 
 - [x] **R2 — macOS Intel（`darwin/x64`）已退役 / Won't Fix（2026-12-03 起 macOS 仅支持 Apple Silicon `arm64`）** ✅ 已按平台策略关闭
@@ -310,7 +310,7 @@
 | `07-16-unify-file-filtering-service`           | B4                                                                                                        | ✅ done（统一策略 + 索引/发布双门，83 tests + typecheck + smoke） |
 | `07-28-migrate-search-index-split-write-paths` | R9 remaining provider/file/embedding write migration; default-on topology, readiness-order, isolated-profile evidence, and `=0` rollback gate | 🧊 冻结；`2026-11-23` `beta.13` 打包 split `62/62` 已过（见 [`search-index-split-write-acceptance.md`](./search-index-split-write-acceptance.md)），`2026-12-01` `#2389` 已落地 `AppIndexPersistenceService` 与 `db/utils.ts` 回滚收敛（密封真实 libSQL 6/6）；余 dev-launch/新包隔离复跑、libSQL owner registry 与 aux mirror 退场开放 |
 | `07-17-windows-everything-productionization` | Windows Everything SDK / CLI / unavailable UI 打包门禁（`#308`） | 🧊 冻结；`2026-11-26` PR `#2319`（`6022abdce`）托管 `windows-2022` `26/26` 全通过（run `45913177460`），余 strict Windows acceptance manifest 回填开放 |
-| (待建)                                         | R1 Windows/Linux 截图与 `tuff_native_file_index.node` 打包验收 / R3(`#318`)・R8(`#213`)・C6(`#350`) 后续实证（R2 `darwin/x64` 已于 2026-12-03 退役关闭） | 代码与基准修复已随 PR `#2333`（`9c75810aa`）合入 `master`，`tuff_native_file_index.node` 打包修复与 macOS `arm64`-only 精简在 Wave 0/1 进行中；`v2.4.15-beta.16+` 发布包与 Windows/Linux 真机验收仍开放 |
+| (待建)                                         | R1 Windows/Linux 截图与 `tuff_native_file_index.node` 打包验收 / R3(`#318`)・R8(`#213`)・C6(`#350`) 后续实证（R2 `darwin/x64` 已于 2026-12-03 退役关闭） | 代码与基准修复已随 PR `#2333`（`9c75810aa`）合入 `master`，`tuff_native_file_index.node` 打包修复与 macOS `arm64`-only 精简已在 Wave 0/1 落地；`v2.4.15-beta.16+` 发布包与 Windows/Linux 真机验收仍开放 |
 
 ### 遗留 carve-out（B1 派生，未做）
 

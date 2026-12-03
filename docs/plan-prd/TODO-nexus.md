@@ -154,7 +154,7 @@
   - **已入 `origin/master`**：TuffEx 组件文档已拆分为独立 Nuxt SSG 站点 `apps/tuffex-docs`（`/tuffex/*`，PR `#2345`，TuffEx 推进至 `0.9.15` / 多框架 `0.3.2`）；Nexus 拆分为 `apps/nexus-api`（Nitro/H3 API）、`apps/tuff-web`（Nuxt 4 Pure SSG）与 `apps/nexus-console`（Vite+Vue3 SPA）（PR `#2362` `632be3500`），同步落地 AI 供应商抽屉配置与协议自适应探测（PR `#2369` `22331ec8f`）、带查询参数控制台路由修复（PR `#2371` `107b49946`）及 Nexus 中文 `t()` 回退清零与守卫（PR `#2389` `aefeeb583`；余 `governance.vue` i18n 债务待清）。
   - **🚨 `apps/nexus-api` 生产割接核心阻断（2026-12-03 实查，割接前不得切走 `apps/nexus` 生产流量）**：
     1. **188 条生产路由缺口**：`apps/nexus/server/api` 共有 **323** 条非测试路由，而 `apps/nexus-api/server/api` 仅 **170** 条（**188 条仅存在于 `apps/nexus`**，覆盖 12 个缺失路由组：`admin-bootstrap`、`content`、`credits`、`docs`、`internal`、`login-history.get.ts`、`notes`、`oauth`、`pageview.ts`、`subscription`、`sync`、`team`；前端页面 `apps/nexus` 90 页 vs `nexus-console` 25 + `tuff-web` 19）。`apps/nexus` 仍为当前唯一功能完备的生产后端（根 `wrangler.toml` 仍指向 `apps/nexus/dist`）。
-    2. **安全 / 计费 / CI 自动部署硬化（Wave 0/1 进行中）**：正锁死 `.github/workflows/nexus-razor-ci.yml`（禁止 `master` push 自动发布生产 Worker，改为显式 `workflow_dispatch` + 完整密钥 fail-closed 校验），并在 `apps/nexus-api` 补齐 AI/Realtime Audio 积分与并发门禁、隔离 `.tpex` 下载拦截 + 入库治理审计、管理端供应商探测 SSRF/密钥外泄防护、认证 CSRF/限流/pending-email 齐平、CF Worker 运行时密钥读取与 `adminAuditStore`。
+    2. **安全 / 计费 / CI 自动部署硬化（Wave 0/1 已落地）**：已锁死 `.github/workflows/nexus-razor-ci.yml`（禁止 `master` push 自动发布生产 Worker，改为显式 `workflow_dispatch` + 完整密钥 fail-closed 校验），并在 `apps/nexus-api` 补齐 AI/Realtime Audio 积分与并发门禁、隔离 `.tpex` 下载拦截 + 入库治理审计、管理端供应商探测 SSRF/密钥外泄防护、认证 CSRF/限流/pending-email 齐平、CF Worker 运行时密钥读取与 `adminAuditStore`。
     3. **当前版本 `--require-deployed-preview` 重采仍开放**：需在 Nuxt 4.5.2 + Razor + i18n 更新部署到 Cloudflare Pages preview 后，按操作员凭据重采当前版本 HAR 与运行证据（不以 11-23 旧版线上烟雾替代）。
 
 ## 2026-10-24 本轮剩余
