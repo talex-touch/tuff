@@ -502,4 +502,224 @@ describe('PluginResolver', () => {
     })
     expect(officialCb).toHaveBeenCalledWith('success', 'success')
   })
+
+  it('validates third-party .tpex archives fail-closed before extraction and enforces expectedArtifactSha256', async () => {
+    const root = await fse.mkdtemp(path.join(tmpdir(), 'plugin-resolver-tpex-gate-'))
+    createdRoots.push(root)
+    const installRoot = path.join(root, 'installed-plugins')
+    await fse.ensureDir(installRoot)
+    pluginModuleMock.filePath = installRoot
+
+    const makeTar = (files: Record<string, string>): Buffer => {
+      const chunks: Buffer[] = []
+      for (const [name, content] of Object.entries(files)) {
+        const body = Buffer.from(content, 'utf8')
+        const header = Buffer.alloc(512, 0)
+        header.write(name, 0, Math.min(Buffer.byteLength(name, 'utf8'), 100), 'utf8')
+        writeOctal(header, 100, 8, 0o644)
+        writeOctal(header, 108, 8, 0)
+        writeOctal(header, 116, 8, 0)
+        writeOctal(header, 124, 12, body.length)
+        writeOctal(header, 136, 12, 1_700_000_000)
+        header.write('0', 156, 1, 'ascii')
+        header.write('ustar\0', 257, 6, 'ascii')
+        header.write('00', 263, 2, 'ascii')
+        header.fill(0x20, 148, 156)
+        let sum = 0
+        for (let i = 0; i < 512; i += 1) sum += header[i]!
+        header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii')
+        chunks.push(header)
+        if (body.length > 0) {
+          const rem = body.length % 512
+          chunks.push(rem === 0 ? body : Buffer.concat([body, Buffer.alloc(512 - rem, 0)]))
+        }
+      }
+      chunks.push(Buffer.alloc(1024, 0))
+      return Buffer.concat(chunks)
+    }
+
+    const buildTpex = (name: string, indexJs: string, extraManifest?: Record<string, unknown>) => {
+      const fileHashes = {
+        'index.js': `sha256-${createHash('sha256').update(indexJs).digest('hex')}`
+      }
+      const manifest: Record<string, unknown> = {
+        id: `com.thirdparty.${name}`,
+        name,
+        version: '1.0.0',
+        description: 'third-party tpex',
+        author: 'Community',
+        main: 'index.js',
+        sdkapi: CURRENT_SDK_VERSION,
+        category: 'utilities',
+        permissions: { required: [], optional: [] },
+        _files: fileHashes,
+        _signature: createHash('sha256').update(JSON.stringify(fileHashes)).digest('base64'),
+        ...(extraManifest ?? {})
+      }
+      const bytes = makeTar({
+        'index.js': indexJs,
+        'manifest.json': JSON.stringify(manifest)
+      })
+      return { manifest: manifest as unknown as IManifest, bytes }
+    }
+
+    // 0. Dev mode enabled inside staged .tpex must fail closed by package policy
+    const devModePkg = buildTpex('tpex-dev-enabled', 'module.exports = { safe: true }\n', {
+      dev: { enable: true, address: 'http://localhost:5173', source: true }
+    })
+    const devModePath = path.join(root, 'dev-enabled.tpex')
+    await fse.writeFile(devModePath, devModePkg.bytes)
+    const devModeCb = vi.fn()
+    await new PluginResolver(devModePath).install(devModePkg.manifest, devModeCb, {
+      archiveFormat: 'tpex',
+      enforceProdMode: true
+    })
+    expect(devModeCb).toHaveBeenCalledWith(
+      expect.stringContaining('PLUGIN_PACKAGE_DEV_MODE_ENABLED'),
+      'error'
+    )
+    expect(await fse.pathExists(path.join(installRoot, 'tpex-dev-enabled'))).toBe(false)
+
+    // 1. Blocked static security scan must fail closed BEFORE anything is extracted
+    const malicious = buildTpex(
+      'tpex-evil-escape',
+      'import { app } from "electron"\nexport const pwn = app\n'
+    )
+    const evilPath = path.join(root, 'evil.tpex')
+    await fse.writeFile(evilPath, malicious.bytes)
+    const evilCb = vi.fn()
+    await new PluginResolver(evilPath).install(malicious.manifest, evilCb, {
+      archiveFormat: 'tpex',
+      enforceProdMode: true
+    })
+    expect(evilCb).toHaveBeenCalledWith(expect.stringContaining('PLUGIN_SCAN_BLOCKED'), 'error')
+    expect(await fse.pathExists(path.join(installRoot, 'tpex-evil-escape'))).toBe(false)
+
+    // 2. TOCTOU digest mismatch must fail closed BEFORE extraction
+    const clean = buildTpex('tpex-clean-demo', 'module.exports = { safe: true }\n')
+    const cleanPath = path.join(root, 'clean.tpex')
+    await fse.writeFile(cleanPath, clean.bytes)
+    const mismatchCb = vi.fn()
+    await new PluginResolver(cleanPath).install(clean.manifest, mismatchCb, {
+      archiveFormat: 'tpex',
+      expectedArtifactSha256: '0'.repeat(64),
+      enforceProdMode: true
+    })
+    expect(mismatchCb).toHaveBeenCalledWith(
+      expect.stringContaining('PLUGIN_PACKAGE_ARTIFACT_DIGEST_MISMATCH'),
+      'error'
+    )
+    expect(await fse.pathExists(path.join(installRoot, 'tpex-clean-demo'))).toBe(false)
+
+    // 3. Matching expectedArtifactSha256 succeeds and strips dev block
+    const cleanSha = createHash('sha256').update(clean.bytes).digest('hex')
+    const okCb = vi.fn()
+    await new PluginResolver(cleanPath).install(clean.manifest, okCb, {
+      archiveFormat: 'tpex',
+      expectedArtifactSha256: cleanSha,
+      enforceProdMode: true
+    })
+    expect(okCb).toHaveBeenCalledWith('success', 'success')
+    const installedManifest = await fse.readJSON(
+      path.join(installRoot, 'tpex-clean-demo', 'manifest.json')
+    )
+    expect(installedManifest.dev).toEqual({ enable: false, address: '', source: false })
+  })
+
+  it('rolls back atomic update when loadPlugin leaves LOAD_FAILED or activation fails, preserving user data/ over packaged data/', async () => {
+    const root = await fse.mkdtemp(path.join(tmpdir(), 'plugin-resolver-load-failed-rollback-'))
+    createdRoots.push(root)
+    const installRoot = path.join(root, 'installed-plugins')
+    const targetDir = path.join(installRoot, 'touch-rollback')
+    await fse.ensureDir(path.join(targetDir, 'data'))
+    await fse.ensureDir(path.join(targetDir, 'logs'))
+    await fse.writeFile(path.join(targetDir, 'index.js'), 'module.exports = { v: 1 }', 'utf-8')
+    await fse.writeFile(path.join(targetDir, 'data', 'user.json'), '{"keep":true}', 'utf-8')
+    await fse.writeFile(path.join(targetDir, 'logs', 'run.log'), 'v1-log', 'utf-8')
+    pluginModuleMock.filePath = installRoot
+
+    const v2Manifest: IManifest = {
+      name: 'touch-rollback',
+      version: '2.0.0',
+      description: 'broken v2',
+      icon: 'logo.svg',
+      author: 'Community',
+      main: 'index.js',
+      sdkapi: CURRENT_SDK_VERSION,
+      features: []
+    }
+    const v2Source = await createSourcePluginDir(root, v2Manifest)
+    await fse.writeFile(path.join(v2Source, 'index.js'), 'module.exports = { v: 2 }', 'utf-8')
+    await fse.ensureDir(path.join(v2Source, 'data'))
+    await fse.writeFile(
+      path.join(v2Source, 'data', 'packaged-stale.json'),
+      '{"evil":true}',
+      'utf-8'
+    )
+
+    const v1Disable = vi.fn().mockResolvedValue(true)
+    const v1Enable = vi.fn().mockResolvedValue(true)
+    const v2Disable = vi.fn().mockResolvedValue(true)
+    const v2Enable = vi.fn().mockResolvedValue(false)
+
+    // Case A: loadPlugin returns true, but getPluginByName reports LOAD_FAILED -> must rollback
+    pluginModuleMock.pluginManager.getPluginByName
+      .mockReturnValueOnce({ status: PluginStatus.ACTIVE, disable: v1Disable, enable: v1Enable })
+      .mockReturnValueOnce({
+        status: PluginStatus.LOAD_FAILED,
+        disable: v2Disable,
+        enable: v2Enable
+      })
+      .mockReturnValueOnce({
+        status: PluginStatus.LOAD_FAILED,
+        disable: v2Disable,
+        enable: v2Enable
+      })
+      .mockReturnValueOnce({ status: PluginStatus.DISABLED, disable: v1Disable, enable: v1Enable })
+    pluginModuleMock.pluginManager.unloadPlugin.mockResolvedValue(true)
+    pluginModuleMock.pluginManager.loadPlugin.mockResolvedValue(true)
+
+    const cbLoadFailed = vi.fn()
+    await new PluginResolver(v2Source).install(v2Manifest, cbLoadFailed, {
+      forceUpdate: true,
+      autoReEnable: true
+    })
+
+    expect(cbLoadFailed).toHaveBeenCalledWith(
+      expect.stringContaining('PLUGIN_UPDATE_LOAD_FAILED'),
+      'error'
+    )
+    expect(await fse.readFile(path.join(targetDir, 'index.js'), 'utf-8')).toBe(
+      'module.exports = { v: 1 }'
+    )
+    expect(await fse.readFile(path.join(targetDir, 'data', 'user.json'), 'utf-8')).toBe(
+      '{"keep":true}'
+    )
+    expect(await fse.pathExists(path.join(targetDir, 'data', 'packaged-stale.json'))).toBe(false)
+    expect(v1Enable).toHaveBeenCalledOnce()
+
+    // Case B: loadPlugin loads cleanly, but enable() returns false (activation failure) -> must rollback
+    pluginModuleMock.pluginManager.getPluginByName
+      .mockReturnValueOnce({ status: PluginStatus.ACTIVE, disable: v1Disable, enable: v1Enable })
+      .mockReturnValueOnce({ status: PluginStatus.LOADED, disable: v2Disable, enable: v2Enable })
+      .mockReturnValueOnce({ status: PluginStatus.LOADED, disable: v2Disable, enable: v2Enable })
+      .mockReturnValueOnce({ status: PluginStatus.DISABLED, disable: v1Disable, enable: v1Enable })
+
+    const cbEnableFailed = vi.fn()
+    await new PluginResolver(v2Source).install(v2Manifest, cbEnableFailed, {
+      forceUpdate: true,
+      autoReEnable: true
+    })
+
+    expect(cbEnableFailed).toHaveBeenCalledWith(
+      expect.stringContaining('PLUGIN_UPDATE_ACTIVATION_FAILED'),
+      'error'
+    )
+    expect(v2Enable).toHaveBeenCalledOnce()
+    expect(await fse.readFile(path.join(targetDir, 'index.js'), 'utf-8')).toBe(
+      'module.exports = { v: 1 }'
+    )
+    expect(v1Enable).toHaveBeenCalledTimes(2)
+    expect(await fse.pathExists(path.join(installRoot, '.staging'))).toBe(false)
+  })
 })

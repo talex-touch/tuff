@@ -3,8 +3,9 @@ import type {
   PluginSecurityScanReport,
   PluginSecurityScanWaiver,
 } from '@talex-touch/utils/plugin'
+import type { TpexSecurityScanInput } from './tpex-security-reader'
 import process from 'node:process'
-import { scanPluginPackage } from '@talex-touch/utils/plugin'
+import { formatPluginPackageViolation, scanPluginPackage } from '@talex-touch/utils/plugin'
 import fs from 'fs-extra'
 import { globSync } from 'glob'
 import path from 'pathe'
@@ -246,7 +247,10 @@ export function parseSecurityScanArgs(
   }
 }
 
-function printHumanReport(report: PluginSecurityScanReport): void {
+function printHumanReport(
+  report: PluginSecurityScanReport,
+  archive?: TpexSecurityScanInput,
+): void {
   console.log(`Security scan: ${report.decision}`)
   console.log(`Artifact: ${report.artifactSha256}`)
   console.log(`Rules: ${report.ruleSetVersion}; files: ${report.inspectedFiles}; bytes: ${report.inspectedBytes}`)
@@ -257,8 +261,17 @@ function printHumanReport(report: PluginSecurityScanReport): void {
     const waived = finding.waiver ? ` [waived by ${finding.waiver.owner}]` : ''
     console.log(`- ${finding.severity} ${finding.code} ${finding.location.path}${position}${waived}`)
   }
-  if (report.failure)
+  if (report.failure) {
     console.log(`Failure: ${report.failure.code}`)
+    if (archive && !archive.policy.ok) {
+      for (const violation of archive.policy.violations) {
+        console.log(`  policy: ${violation.code} (${formatPluginPackageViolation(violation)})`)
+      }
+    }
+    if (archive && !archive.integrityPassed && archive.integrityReason) {
+      console.log(`  integrity: ${archive.integrityReason}`)
+    }
+  }
 }
 
 export async function runSecurityScan(args: readonly string[]): Promise<PluginSecurityScanReport> {
@@ -271,10 +284,18 @@ export async function runSecurityScan(args: readonly string[]): Promise<PluginSe
     root: options.root,
     waiversPath: options.waiversPath,
   })
-  const report = scanBuiltPluginPackage({ packagePath, waivers })
+  const archive = readTpexSecurityScanInput(packagePath)
+  const report = scanPluginPackage({
+    artifactSha256: archive.artifactSha256,
+    policyVersion: archive.policy.policyVersion,
+    policyPassed: archive.policy.ok && archive.integrityPassed,
+    manifest: archive.manifest,
+    files: archive.files,
+    waivers,
+  })
   if (options.json)
     console.log(JSON.stringify(report))
-  else printHumanReport(report)
+  else printHumanReport(report, archive)
   assertPluginSecurityScan(report, waivers)
   return report
 }

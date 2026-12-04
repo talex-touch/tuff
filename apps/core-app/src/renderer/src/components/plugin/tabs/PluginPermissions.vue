@@ -12,10 +12,14 @@ import { TxTag } from '@talex-touch/tuffex/tag'
 import { TxSpinner } from '@talex-touch/tuffex/spinner'
 import { PERMISSION_ENFORCEMENT_MIN_VERSION } from '@talex-touch/utils/plugin'
 import { usePermissionSdk } from '@talex-touch/utils/renderer'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { toast } from 'vue-sonner'
 import { resolvePluginSdkBlockedState } from '../../../../../shared/plugin-sdk-blocked'
 import { describePluginSdkBlock } from '~/modules/plugin/plugin-issue-display'
+import type { PluginSecretCleanupSummary } from '~/modules/plugin/plugin-secret-cleanup-events'
+import { pluginSDK } from '~/modules/sdk/plugin-sdk'
+import { focusModalDialog, handleModalDialogKeydown } from '~/utils/modal-dialog'
 import TuffBlockLine from '~/components/tuff/TuffBlockLine.vue'
 import TuffBlockSlot from '~/components/tuff/TuffBlockSlot.vue'
 import TuffBlockSwitch from '~/components/tuff/TuffBlockSwitch.vue'
@@ -70,6 +74,19 @@ const loading = ref(true)
 const status = ref<PluginPermissionStatus | null>(null)
 const backendState = ref<PermissionBackendState | null>(null)
 const mutationError = ref<string | null>(null)
+const secretCleanupSummary = ref<PluginSecretCleanupSummary | null>(null)
+
+type RevokeCleanupMode = 'revoke-all' | 'revoke-single' | 'manual'
+const revokeDialogVisible = ref(false)
+const revokeDialogMode = ref<RevokeCleanupMode>('revoke-all')
+const revokeTargetPermissionId = ref<string | null>(null)
+const revokeCleanupSecrets = ref(true)
+const revokeClearStorage = ref(false)
+const revokePending = ref(false)
+const revokeStatusMessage = ref('')
+const revokeDialogElement = ref<HTMLElement | null>(null)
+let revokeTriggerElement: HTMLElement | null = null
+let revokeDisposed = false
 
 const sdkBlockedState = computed(() => resolvePluginSdkBlockedState(props.plugin))
 const sdkBlocked = computed(() => sdkBlockedState.value.blocked)
@@ -195,6 +212,141 @@ const backendUnavailable = computed(
 const permissionMutationsDisabled = computed(
   () => backendUnavailable.value || permissionBlocked.value || !status.value?.enforcePermissions
 )
+const hasSecretCleanupTargets = computed(
+  () =>
+    Boolean(secretCleanupSummary.value?.hasSensitiveData) ||
+    (secretCleanupSummary.value?.tempItemCount ?? 0) > 0
+)
+
+async function loadSecretCleanupSummary(): Promise<PluginSecretCleanupSummary | null> {
+  if (typeof pluginSDK.inspectSecretCleanup !== 'function') {
+    secretCleanupSummary.value = null
+    return null
+  }
+  const targetPlugin = props.plugin.name
+  const summary = await pluginSDK.inspectSecretCleanup(targetPlugin)
+  if (!revokeDisposed && props.plugin.name === targetPlugin) {
+    secretCleanupSummary.value = summary
+  }
+  return summary
+}
+
+function restoreRevokeTriggerFocus(): void {
+  const trigger = revokeTriggerElement
+  revokeTriggerElement = null
+  void nextTick(() => {
+    if (trigger?.isConnected && !trigger.matches(':disabled')) trigger.focus()
+  })
+}
+
+function closeRevokeDialog(allowPending = false): void {
+  if (!allowPending && revokePending.value) return
+  revokeDialogVisible.value = false
+  revokeTargetPermissionId.value = null
+  revokeStatusMessage.value = ''
+  restoreRevokeTriggerFocus()
+}
+
+function handleRevokeDialogKeydown(event: KeyboardEvent): void {
+  handleModalDialogKeydown(event, revokeDialogElement.value, {
+    close: () => closeRevokeDialog(),
+    pending: revokePending.value
+  })
+}
+
+async function openRevokeCleanupDialog(
+  mode: RevokeCleanupMode,
+  permissionId: string | null,
+  trigger: HTMLElement | null
+): Promise<void> {
+  revokeDialogMode.value = mode
+  revokeTargetPermissionId.value = permissionId
+  revokeStatusMessage.value = ''
+  revokeTriggerElement = trigger
+  const summary = await loadSecretCleanupSummary()
+  revokeCleanupSecrets.value =
+    mode === 'manual'
+      ? true
+      : Boolean(summary?.hasSensitiveData || (summary?.tempItemCount ?? 0) > 0)
+  revokeClearStorage.value = false
+  revokeDialogVisible.value = true
+  void nextTick(() => focusModalDialog(revokeDialogElement.value))
+}
+
+async function confirmRevokeAndCleanup(): Promise<void> {
+  if (revokePending.value) return
+  revokePending.value = true
+  revokeStatusMessage.value = ''
+  const pluginName = props.plugin.name
+  const mode = revokeDialogMode.value
+  const targetPermissionId = revokeTargetPermissionId.value
+
+  try {
+    if (mode === 'revoke-all') {
+      const result = (await permissionSdk.revokeAll({
+        pluginId: pluginName
+      })) as PermissionMutationResult
+      if (!handleMutationResult(result)) {
+        revokeStatusMessage.value = result?.error || t('plugin.permissions.backendMutationFailed')
+        return
+      }
+    } else if (mode === 'revoke-single' && targetPermissionId) {
+      const result = (await permissionSdk.revoke({
+        pluginId: pluginName,
+        permissionId: targetPermissionId
+      })) as PermissionMutationResult
+      if (!handleMutationResult(result)) {
+        revokeStatusMessage.value = result?.error || t('plugin.permissions.backendMutationFailed')
+        return
+      }
+    }
+
+    const shouldCleanSecrets = mode === 'manual' ? true : revokeCleanupSecrets.value
+    const shouldClearStorage = revokeClearStorage.value
+
+    if (
+      (shouldCleanSecrets || shouldClearStorage) &&
+      typeof pluginSDK.executeSecretCleanup === 'function'
+    ) {
+      const cleanupResult = await pluginSDK.executeSecretCleanup({
+        pluginName,
+        trigger: mode === 'manual' ? 'manual' : 'permission-revoke',
+        clearCredentials: shouldCleanSecrets,
+        clearVaultBindings: shouldCleanSecrets,
+        clearTempFiles: shouldCleanSecrets,
+        clearStorage: shouldClearStorage
+      })
+
+      if (!cleanupResult || !cleanupResult.success || !cleanupResult.verifiedClean) {
+        const message = t('plugin.permissions.secretCleanup.partialFailure')
+        revokeStatusMessage.value = message
+        toast.warning(message)
+        await Promise.all([loadStatus(), loadSecretCleanupSummary()])
+        return
+      }
+
+      toast.success(
+        t('plugin.permissions.secretCleanup.success', {
+          credentials: cleanupResult.removedCredentials,
+          vaultBindings: cleanupResult.removedVaultBindings,
+          tempItems: cleanupResult.clearedTempItems
+        })
+      )
+    } else if (mode !== 'manual') {
+      toast.success(t('plugin.permissions.secretCleanup.revokedWithoutPurge'))
+    }
+
+    await Promise.all([loadStatus(), loadSecretCleanupSummary()])
+    closeRevokeDialog(true)
+  } catch (error) {
+    pluginPermissionsLog.error('Failed to revoke permission or execute secret cleanup:', error)
+    const message = t('plugin.permissions.secretCleanup.failed')
+    revokeStatusMessage.value = message
+    toast.error(message)
+  } finally {
+    revokePending.value = false
+  }
+}
 
 function handleMutationResult(result: PermissionMutationResult | null | undefined): boolean {
   if (result?.backendState) {
@@ -364,12 +516,15 @@ async function loadStatus() {
     const required = [...(props.plugin.declaredPermissions?.required || [])]
     const optional = [...(props.plugin.declaredPermissions?.optional || [])]
 
-    const result = (await permissionSdk.getStatus({
-      pluginId: props.plugin.name,
-      sdkapi: props.plugin.sdkapi,
-      required,
-      optional
-    })) as PluginPermissionStatusResult | null
+    const [result] = await Promise.all([
+      permissionSdk.getStatus({
+        pluginId: props.plugin.name,
+        sdkapi: props.plugin.sdkapi,
+        required,
+        optional
+      }) as Promise<PluginPermissionStatusResult | null>,
+      loadSecretCleanupSummary()
+    ])
     backendState.value = result?.backendState || null
     status.value = result
       ? {
@@ -389,6 +544,14 @@ async function loadStatus() {
 // Toggle permission
 async function handleToggle(permissionId: string, granted: boolean) {
   if (permissionMutationsDisabled.value) return
+  if (!granted && permissionId === 'storage.plugin') {
+    await openRevokeCleanupDialog(
+      'revoke-single',
+      permissionId,
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    )
+    return
+  }
   try {
     let result: PermissionMutationResult | null = null
     if (granted) {
@@ -431,28 +594,32 @@ async function handleGrantAll() {
 }
 
 // Revoke all
-async function handleRevokeAll() {
+async function handleRevokeAll(event?: MouseEvent) {
   if (permissionMutationsDisabled.value) return
-  try {
-    const result = (await permissionSdk.revokeAll({
-      pluginId: props.plugin.name
-    })) as PermissionMutationResult
-    if (!handleMutationResult(result)) {
-      return
-    }
-    await loadStatus()
-  } catch (e) {
-    pluginPermissionsLog.error('Failed to revoke all permissions:', e)
-  }
+  const trigger = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  await openRevokeCleanupDialog('revoke-all', null, trigger)
+}
+
+async function handleManualSecretCleanup(event?: MouseEvent) {
+  const trigger = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  await openRevokeCleanupDialog('manual', null, trigger)
 }
 
 // Watch plugin changes
 watch(
   () => props.plugin.name,
   () => {
+    revokeDialogVisible.value = false
+    revokeTargetPermissionId.value = null
+    revokeStatusMessage.value = ''
     loadStatus()
   }
 )
+
+onBeforeUnmount(() => {
+  revokeDisposed = true
+  revokeTriggerElement = null
+})
 
 onMounted(() => {
   loadStatus()
@@ -516,6 +683,22 @@ onMounted(() => {
             </TxTag>
           </template>
         </TuffBlockLine>
+        <TuffBlockLine
+          v-if="secretCleanupSummary"
+          :title="t('plugin.permissions.secretCleanup.summaryLabel')"
+        >
+          <template #description>
+            <span data-testid="plugin-permissions-secret-summary" class="text-xs">
+              {{
+                t('plugin.permissions.secretCleanup.summaryMetrics', {
+                  credentials: secretCleanupSummary.credentialsCount,
+                  vaultBindings: secretCleanupSummary.vaultBindingCount,
+                  tempItems: secretCleanupSummary.tempItemCount
+                })
+              }}
+            </span>
+          </template>
+        </TuffBlockLine>
 
         <!-- Actions -->
         <TuffBlockSlot
@@ -524,7 +707,7 @@ onMounted(() => {
           default-icon="i-carbon-settings"
           active-icon="i-carbon-settings"
         >
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <TxButton variant="flat" @click="loadStatus">
               <i class="i-ri-refresh-line" />
               <span>{{ t('plugin.permissions.actions.refresh') }}</span>
@@ -539,9 +722,19 @@ onMounted(() => {
               <span>{{ t('plugin.permissions.actions.grantAll') }}</span>
             </TxButton>
             <TxButton
+              v-if="hasSecretCleanupTargets"
+              variant="flat"
+              data-testid="plugin-permissions-clean-secrets"
+              @click="handleManualSecretCleanup"
+            >
+              <i class="i-ri-shield-keyhole-line" />
+              <span>{{ t('plugin.permissions.secretCleanup.cleanNowButton') }}</span>
+            </TxButton>
+            <TxButton
               v-if="status?.granted.length"
               variant="flat"
               class="danger"
+              data-testid="plugin-permissions-revoke-all"
               :disabled="permissionMutationsDisabled"
               @click="handleRevokeAll"
             >
@@ -666,6 +859,137 @@ onMounted(() => {
     </template>
 
     <PluginSearchProviders v-if="!loading" :plugin="plugin" />
+
+    <div
+      v-if="revokeDialogVisible"
+      class="PluginPermissions-RevokeBackdrop"
+      role="presentation"
+      @click.self="closeRevokeDialog()"
+    >
+      <section
+        ref="revokeDialogElement"
+        class="PluginPermissions-RevokeDialog"
+        data-testid="plugin-permission-revoke-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="plugin-revoke-dialog-title"
+        aria-describedby="plugin-revoke-dialog-desc"
+        :aria-busy="revokePending"
+        tabindex="-1"
+        @keydown="handleRevokeDialogKeydown"
+      >
+        <h3 id="plugin-revoke-dialog-title">
+          {{
+            revokeDialogMode === 'manual'
+              ? t('plugin.permissions.secretCleanup.manualTitle')
+              : revokeDialogMode === 'revoke-single'
+                ? t('plugin.permissions.secretCleanup.revokeSingleTitle', {
+                    permission: getPermissionName(revokeTargetPermissionId || '')
+                  })
+                : t('plugin.permissions.secretCleanup.revokeAllTitle')
+          }}
+        </h3>
+        <p id="plugin-revoke-dialog-desc">
+          {{
+            revokeDialogMode === 'manual'
+              ? t('plugin.permissions.secretCleanup.manualDesc', { name: plugin.name })
+              : t('plugin.permissions.secretCleanup.revokeDesc', { name: plugin.name })
+          }}
+        </p>
+
+        <div
+          v-if="secretCleanupSummary"
+          class="PluginPermissions-CleanupFootprint"
+          data-testid="plugin-revoke-cleanup-summary"
+        >
+          <ul>
+            <li>
+              {{
+                t('plugin.permissions.secretCleanup.credentialsCount', {
+                  count: secretCleanupSummary.credentialsCount
+                })
+              }}
+            </li>
+            <li>
+              {{
+                t('plugin.permissions.secretCleanup.vaultBindingsCount', {
+                  count: secretCleanupSummary.vaultBindingCount
+                })
+              }}
+            </li>
+            <li>
+              {{
+                t('plugin.permissions.secretCleanup.tempStorageCount', {
+                  tempCount: secretCleanupSummary.tempItemCount,
+                  storageCount: secretCleanupSummary.storageFileCount
+                })
+              }}
+            </li>
+          </ul>
+        </div>
+
+        <label v-if="revokeDialogMode !== 'manual'" class="PluginPermissions-CleanupChoice">
+          <input
+            v-model="revokeCleanupSecrets"
+            data-testid="plugin-revoke-cleanup-secrets"
+            type="checkbox"
+            :disabled="revokePending"
+          />
+          <span>
+            <strong>{{ t('plugin.permissions.secretCleanup.purgeSecretsLabel') }}</strong>
+            <small>{{ t('plugin.permissions.secretCleanup.purgeSecretsDesc') }}</small>
+          </span>
+        </label>
+
+        <label class="PluginPermissions-CleanupChoice">
+          <input
+            v-model="revokeClearStorage"
+            data-testid="plugin-revoke-clear-storage"
+            type="checkbox"
+            :disabled="revokePending"
+          />
+          <span>
+            <strong>{{ t('plugin.permissions.secretCleanup.clearStorageLabel') }}</strong>
+            <small>{{ t('plugin.permissions.secretCleanup.clearStorageDesc') }}</small>
+          </span>
+        </label>
+
+        <p
+          v-if="revokeStatusMessage"
+          data-testid="plugin-revoke-status"
+          role="alert"
+          class="PluginPermissions-RevokeStatus"
+        >
+          {{ revokeStatusMessage }}
+        </p>
+
+        <div class="PluginPermissions-RevokeActions">
+          <button
+            type="button"
+            data-testid="plugin-revoke-cancel"
+            :disabled="revokePending"
+            @click="closeRevokeDialog()"
+          >
+            {{ t('common.cancel') }}
+          </button>
+          <button
+            type="button"
+            data-testid="plugin-revoke-confirm"
+            class="danger"
+            :disabled="revokePending"
+            @click="confirmRevokeAndCleanup"
+          >
+            {{
+              revokePending
+                ? t('plugin.permissions.secretCleanup.cleaning')
+                : revokeDialogMode === 'manual'
+                  ? t('plugin.permissions.secretCleanup.confirmCleanButton')
+                  : t('plugin.permissions.secretCleanup.confirmRevokeButton')
+            }}
+          </button>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
@@ -693,5 +1017,113 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.PluginPermissions-RevokeBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.PluginPermissions-RevokeDialog {
+  width: min(480px, 100%);
+  padding: 20px;
+  border: 1px solid var(--tx-border-color);
+  border-radius: 12px;
+  background: var(--tx-bg-color);
+  color: var(--tx-text-color-primary);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+
+  h3 {
+    margin: 0 0 8px;
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  p {
+    margin: 0 0 12px;
+    font-size: 13px;
+    color: var(--tx-text-color-secondary);
+  }
+}
+
+.PluginPermissions-CleanupFootprint {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--tx-color-warning) 35%, var(--tx-border-color));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--tx-color-warning) 8%, var(--tx-fill-color-light));
+  font-size: 12px;
+
+  ul {
+    margin: 0;
+    padding-left: 16px;
+    color: var(--tx-text-color-secondary);
+  }
+}
+
+.PluginPermissions-CleanupChoice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--tx-border-color);
+  font-size: 13px;
+
+  input {
+    margin-top: 2px;
+  }
+
+  > span {
+    display: grid;
+    gap: 2px;
+  }
+
+  small {
+    font-size: 12px;
+    color: var(--tx-text-color-secondary);
+  }
+}
+
+.PluginPermissions-RevokeStatus {
+  color: var(--tx-color-danger) !important;
+  font-size: 12px;
+}
+
+.PluginPermissions-RevokeActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+
+  button {
+    padding: 7px 12px;
+    border: 1px solid var(--tx-border-color);
+    border-radius: 6px;
+    background: var(--tx-bg-color);
+    color: var(--tx-text-color-primary);
+    cursor: pointer;
+  }
+
+  button.danger {
+    border-color: var(--tx-color-danger);
+    background: var(--tx-color-danger);
+    color: #fff !important;
+  }
+
+  button:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+
+  button:focus-visible {
+    outline: 2px solid var(--tx-color-primary);
+    outline-offset: 2px;
+  }
 }
 </style>

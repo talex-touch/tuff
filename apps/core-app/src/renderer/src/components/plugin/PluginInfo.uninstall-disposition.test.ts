@@ -19,7 +19,8 @@ const pluginInfoMocks = vi.hoisted(() => {
       openFolder: vi.fn(),
       reconnectDevServer: vi.fn(),
       reload: vi.fn(),
-      uninstall: vi.fn()
+      uninstall: vi.fn(),
+      inspectSecretCleanup: vi.fn()
     },
     toast: {
       error: vi.fn(),
@@ -268,6 +269,8 @@ describe('PluginInfo uninstall data disposition', () => {
     pluginInfoMocks.pluginSdk.openFolder.mockReset()
     pluginInfoMocks.pluginSdk.reconnectDevServer.mockReset()
     pluginInfoMocks.pluginSdk.reload.mockReset()
+    pluginInfoMocks.pluginSdk.inspectSecretCleanup.mockReset()
+    pluginInfoMocks.pluginSdk.inspectSecretCleanup.mockResolvedValue(null)
     pluginInfoMocks.toast.error.mockReset()
     pluginInfoMocks.toast.info.mockReset()
     pluginInfoMocks.toast.success.mockReset()
@@ -609,5 +612,33 @@ describe('PluginInfo uninstall data disposition', () => {
     expect(pluginInfoMocks.toast.success).not.toHaveBeenCalled()
     expect(pluginInfoMocks.toast.error).not.toHaveBeenCalled()
     expect(pluginInfoMocks.logger.error).not.toHaveBeenCalled()
+  })
+
+  it('displays credential, Secret Vault binding, storage, and temp cleanup summary in the uninstall dialog without disrupting focus order', async () => {
+    pluginInfoMocks.pluginSdk.inspectSecretCleanup.mockResolvedValueOnce({
+      pluginName: 'synthetic-plugin',
+      credentialsCount: 3,
+      storageSecretCount: 2,
+      preferenceSecretCount: 1,
+      vaultBindingCount: 2,
+      storageFileCount: 5,
+      storageTotalBytes: 4096,
+      tempItemCount: 4,
+      tempTotalBytes: 1024,
+      hasSensitiveData: true,
+      hasAnyCleanupTargets: true
+    })
+
+    const wrapper = mountPluginInfo()
+    await openUninstallDialog(wrapper)
+
+    const summary = wrapper.get('[data-testid="plugin-uninstall-cleanup-summary"]')
+    expect(summary.text()).toContain('plugin.uninstall.cleanupCredentialsCount:3')
+    expect(summary.text()).toContain('plugin.uninstall.cleanupVaultBindingsCount:2')
+    expect(summary.text()).toContain('plugin.uninstall.cleanupStorageTempCount:5:4')
+    expect(document.activeElement).toBe(
+      wrapper.get('[data-testid="plugin-uninstall-ordinary-export"]').element
+    )
+    wrapper.unmount()
   })
 })

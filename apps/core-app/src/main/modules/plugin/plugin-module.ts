@@ -49,7 +49,6 @@ import {
   StoreEvents
 } from '@talex-touch/utils/transport/events'
 import { normalizePluginUninstallRequest } from '@talex-touch/utils/transport/events/types'
-import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
 import {
   PluginInstallCompletedEvent,
   TalexEvents,
@@ -67,7 +66,6 @@ import {
 import { performStoreHttpRequest } from '../../service/store-http.service'
 import { discoverNativeBrowsers } from '../../utils/browser-inventory'
 import { createLogger } from '../../utils/logger'
-import { deleteSecureStoreValuesByPrefixes } from '../../utils/secure-store'
 import { tempFileService } from '../../service/temp-file.service'
 import type { PluginDataDispositionCoordinator } from './plugin-data-disposition'
 import {
@@ -75,6 +73,12 @@ import {
   type ProductionPluginDataDispositionOwner
 } from './plugin-data-disposition-production'
 import { purgePluginTempNamespace } from './plugin-temp-namespace'
+import {
+  createPluginSecretCleanupService,
+  registerPluginSecretCleanupTransportHandlers,
+  type PluginSecretCleanupService,
+  type PluginSecretVaultBindingAdapter
+} from './services/plugin-secret-cleanup-service'
 import { openValidatedExternalUrl } from '../../utils/external-url-policy'
 import { getLocale, onLocaleChange, t } from '../../utils/i18n-helper'
 import { BaseModule } from '../abstract-base-module'
@@ -96,10 +100,7 @@ import {
 import { DevServerHealthMonitor } from './dev-server-monitor'
 import { shouldInstallPluginRuntimeServiceByDefault } from './plugin-runtime-rollout'
 import { getClipboardHostService } from '../clipboard/clipboard-host-service'
-import {
-  createPluginBusinessCapabilities,
-  pluginBusinessSecretPrefix
-} from './host/plugin-business-capabilities'
+import { createPluginBusinessCapabilities } from './host/plugin-business-capabilities'
 import {
   createPluginPreferencesAndUiBundle,
   type PluginPreferencesAndUiBundle
@@ -813,7 +814,8 @@ function createPluginModuleInternal(
   pluginSqliteResources?: PluginSqliteResourceOwnerRegistry,
   purgePluginSecrets?: (pluginName: string) => Promise<void>,
   secureStoreRootPath?: string,
-  invalidatePluginAuthority?: (pluginName: string) => Promise<void>
+  invalidatePluginAuthority?: (pluginName: string) => Promise<void>,
+  vaultBindings?: PluginSecretVaultBindingAdapter
 ): IPluginManager {
   const plugins: Map<string, ITouchPlugin> = new Map()
   let active: string = ''
@@ -1564,6 +1566,7 @@ function createPluginModuleInternal(
     tempFileService,
     sqliteResources: pluginSqliteResources,
     purgeSecrets: purgePluginSecrets,
+    vaultBindings,
     resolveOwner: (pluginName) => resolveDispositionOwner(pluginName),
     canStart: (owner) => {
       const plugin = plugins.get(owner.folderName)
@@ -2034,9 +2037,39 @@ export class PluginModule extends BaseModule {
   private pluginSqliteResources = new PluginSqliteResourceOwnerRegistry()
   private pluginBusinessCapabilities: PluginBusinessCapabilities | null = null
   private preferencesAndUi: PluginPreferencesAndUiBundle | null = null
+  private secretCleanupService: PluginSecretCleanupService | null = null
+  private secretVaultBindingAdapters = new Set<PluginSecretVaultBindingAdapter>()
 
   public getPreferencesAndUi(): PluginPreferencesAndUiBundle | null {
     return this.preferencesAndUi
+  }
+
+  public getSecretCleanupService(): PluginSecretCleanupService | null {
+    return this.secretCleanupService
+  }
+
+  registerSecretVaultBindingAdapter(adapter: PluginSecretVaultBindingAdapter): () => void {
+    this.secretVaultBindingAdapters.add(adapter)
+    return () => this.secretVaultBindingAdapters.delete(adapter)
+  }
+
+  private getCompositeVaultBindingAdapter(): PluginSecretVaultBindingAdapter {
+    return {
+      countBindings: async (pluginName: string) => {
+        let total = 0
+        for (const adapter of this.secretVaultBindingAdapters) {
+          total += Math.max(0, Number(await adapter.countBindings(pluginName)) || 0)
+        }
+        return total
+      },
+      revokeBindings: async (pluginName: string) => {
+        let total = 0
+        for (const adapter of this.secretVaultBindingAdapters) {
+          total += Math.max(0, Number(await adapter.revokeBindings(pluginName)) || 0)
+        }
+        return total
+      }
+    }
   }
   private runtimeService: PluginRuntimeService | null = null
   private secureStoreRootPath = ''
@@ -2087,6 +2120,7 @@ export class PluginModule extends BaseModule {
     const hostsBackupDirectory = path.join(app.getPath('userData'), 'backups', 'hosts')
     await fse.ensureDir(hostsBackupDirectory, { mode: 0o700 })
 
+    const vaultBindings = this.getCompositeVaultBindingAdapter()
     const pluginRuntime = buildPluginManagerRuntime({
       pluginRootDir: file.dirPath!,
       transport: ioRuntime.transport,
@@ -2100,16 +2134,13 @@ export class PluginModule extends BaseModule {
           mainWindowId,
           this.pluginSqliteResources,
           async (pluginName) => {
-            const reportFailure = (message: string): void =>
-              pluginLog.warn(message, { error: 'PLUGIN_SECRET_UNAVAILABLE' })
-            await deleteSecureStoreValuesByPrefixes(
-              this.secureStoreRootPath,
-              [`plugin.${pluginName}.`, pluginBusinessSecretPrefix(pluginName)],
-              reportFailure
-            )
+            await this.secretCleanupService?.purgePluginSecretsAndVaultBindings(pluginName, {
+              includeHostVaultBindings: false
+            })
           },
           this.secureStoreRootPath,
-          (pluginName) => this.invalidatePluginAuthority(pluginName)
+          (pluginName) => this.invalidatePluginAuthority(pluginName),
+          vaultBindings
         ),
       createHealthMonitor: (manager) => new DevServerHealthMonitor(manager)
     })
@@ -2122,6 +2153,16 @@ export class PluginModule extends BaseModule {
       const plugin = this.pluginManager?.getPluginByName(pluginName)
       return plugin instanceof TouchPlugin ? plugin : undefined
     }
+    this.secretCleanupService = createPluginSecretCleanupService({
+      secureStoreRootPath: this.secureStoreRootPath,
+      tempFileService,
+      sqliteResources: this.pluginSqliteResources,
+      dbUtils: this.pluginManager?.dbUtils,
+      vaultBindings,
+      resolvePlugin: resolveTouchPlugin,
+      onSecretUnavailable: (message) =>
+        pluginLog.warn(message, { error: 'PLUGIN_SECRET_UNAVAILABLE' })
+    })
     this.preferencesAndUi = createPluginPreferencesAndUiBundle({
       resolvePlugin: resolveTouchPlugin,
       secureStoreRootPath: this.secureStoreRootPath,
@@ -3455,72 +3496,14 @@ export class PluginModule extends BaseModule {
           pluginIns.clearCoreBoxItems()
         }
       }),
-      transport.on(
-        defineRawEvent<
-          Record<string, unknown>,
-          { success: boolean; pluginName?: string; error?: string }
-        >('plugin:new'),
-        async (payload) => {
-          try {
-            const form = isRecord(payload) ? payload : {}
-            const name = typeof form.name === 'string' ? form.name.trim() : ''
-            if (!name || /[\\/:*?"<>|]/.test(name)) {
-              return { success: false, error: 'Invalid plugin name' }
-            }
-
-            const pluginRootDir = path.resolve(manager.pluginPath, name)
-            if (await fse.pathExists(pluginRootDir)) {
-              return { success: false, error: 'Plugin already exists' }
-            }
-
-            const desc = typeof form.desc === 'string' ? form.desc : ''
-            const version =
-              typeof form.version === 'string' && form.version.trim().length > 0
-                ? form.version.trim()
-                : '0.0.1'
-            const icon =
-              isRecord(form.icon) &&
-              typeof form.icon.type === 'string' &&
-              typeof form.icon.value === 'string'
-                ? { type: form.icon.type, value: form.icon.value }
-                : { type: 'class', value: 'i-ri-remixicon-line' }
-            const devAddress =
-              isRecord(form.dev) && typeof form.dev.address === 'string'
-                ? form.dev.address.trim()
-                : ''
-            const readme = (typeof form.readme === 'string' ? form.readme : '') || `# ${name}`
-
-            const manifest = {
-              name,
-              version,
-              description: desc,
-              author: '',
-              main: 'index.js',
-              icon,
-              ...(devAddress ? { dev: { enable: true, address: devAddress, source: false } } : {}),
-              features: []
-            }
-
-            await fse.ensureDir(pluginRootDir)
-            await fse.writeJSON(path.resolve(pluginRootDir, 'manifest.json'), manifest, {
-              spaces: 2
-            })
-            await fse.writeFile(
-              path.resolve(pluginRootDir, 'index.js'),
-              'module.exports = {\n  onFeatureTriggered(featureId, query, feature) {\n    // TODO\n  }\n}\n'
-            )
-            await fse.writeFile(path.resolve(pluginRootDir, 'README.md'), readme)
-
-            await manager.loadPlugin(name)
-
-            return { success: true, pluginName: name }
-          } catch (error) {
-            logIpcHandlerError('plugin:new', error)
-            return { success: false, error: toErrorMessage(error) }
-          }
-        }
-      ),
-      ...(this.preferencesAndUi?.registerTransportHandlers(transport) ?? [])
+      ...(this.preferencesAndUi?.registerTransportHandlers(transport) ?? []),
+      ...(this.secretCleanupService
+        ? registerPluginSecretCleanupTransportHandlers({
+            transport,
+            service: this.secretCleanupService,
+            logHandlerError: logIpcHandlerError
+          })
+        : [])
     )
     this.transportDisposers.push(
       ...registerPluginWindowTransportHandlers({

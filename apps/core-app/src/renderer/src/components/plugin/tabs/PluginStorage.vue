@@ -16,6 +16,7 @@ import { TxScroll } from '@talex-touch/tuffex/scroll'
 import { TxSpinner } from '@talex-touch/tuffex/spinner'
 import TuffBlockSlot from '~/components/tuff/TuffBlockSlot.vue'
 import TuffGroupBlock from '~/components/tuff/TuffGroupBlock.vue'
+import type { PluginSecretCleanupSummary } from '~/modules/plugin/plugin-secret-cleanup-events'
 import { pluginSDK } from '~/modules/sdk/plugin-sdk'
 import { createRendererLogger } from '~/utils/renderer-log'
 
@@ -33,6 +34,9 @@ const pluginStorageLog = createRendererLogger('PluginStorage')
 
 const loading = ref(false)
 const clearing = ref(false)
+const cleaningSecrets = ref(false)
+const secretCleanupConfirmVisible = ref(false)
+const secretCleanupSummary = ref<PluginSecretCleanupSummary | null>(null)
 const detailsVisible = ref(false)
 const detailsActionsOpen = ref(false)
 const detailsSource = ref<HTMLElement | null>(null)
@@ -153,6 +157,18 @@ async function loadPluginPaths(): Promise<void> {
   } catch (error) {
     pluginStorageLog.warn('Failed to load plugin paths:', error)
     pluginPaths.value = null
+  }
+}
+
+async function loadSecretCleanupSummary(): Promise<void> {
+  if (typeof pluginSDK.inspectSecretCleanup !== 'function') {
+    secretCleanupSummary.value = null
+    return
+  }
+  const targetPlugin = props.plugin.name
+  const summary = await pluginSDK.inspectSecretCleanup(targetPlugin)
+  if (props.plugin.name === targetPlugin) {
+    secretCleanupSummary.value = summary
   }
 }
 
@@ -316,6 +332,46 @@ async function handleClearStorage(): Promise<void> {
   requestClearStorage()
 }
 
+function requestCleanSecrets(): void {
+  secretCleanupConfirmVisible.value = true
+}
+
+function closeSecretCleanupConfirm(): void {
+  secretCleanupConfirmVisible.value = false
+}
+
+async function confirmCleanSecrets(): Promise<boolean> {
+  if (cleaningSecrets.value || typeof pluginSDK.executeSecretCleanup !== 'function') return true
+  cleaningSecrets.value = true
+  try {
+    const result = await pluginSDK.executeSecretCleanup({
+      pluginName: props.plugin.name,
+      trigger: 'manual',
+      clearCredentials: true,
+      clearVaultBindings: true,
+      clearTempFiles: true,
+      clearStorage: false
+    })
+    if (result?.success && result.verifiedClean) {
+      toast.success(
+        t('plugin.permissions.secretCleanup.success', {
+          credentials: result.removedCredentials,
+          vaultBindings: result.removedVaultBindings,
+          tempItems: result.clearedTempItems
+        })
+      )
+    } else {
+      toast.warning(t('plugin.permissions.secretCleanup.partialFailure'))
+    }
+    await refreshData()
+  } catch {
+    toast.error(t('plugin.permissions.secretCleanup.failed'))
+  } finally {
+    cleaningSecrets.value = false
+  }
+  return true
+}
+
 async function handleOpenFolder(): Promise<void> {
   try {
     await transport.send(PluginEvents.storage.openFolder, {
@@ -341,13 +397,11 @@ function openStorageDetails(event?: MouseEvent): void {
 }
 
 async function refreshData(): Promise<void> {
-  await loadStorageData()
-  await loadPluginPaths()
+  await Promise.all([loadStorageData(), loadPluginPaths(), loadSecretCleanupSummary()])
 }
 
 onMounted(() => {
-  void loadStorageData()
-  void loadPluginPaths()
+  void refreshData()
 })
 
 watch(
@@ -355,8 +409,8 @@ watch(
   () => {
     entries.value = []
     detailsVisible.value = false
-    void loadStorageData()
-    void loadPluginPaths()
+    secretCleanupConfirmVisible.value = false
+    void refreshData()
   }
 )
 </script>
@@ -429,6 +483,32 @@ watch(
       >
         <TxButton variant="flat" icon="i-ri-information-2-line" @click.stop="openStorageDetails">
           {{ t('plugin.storage.actions.details') }}
+        </TxButton>
+      </TuffBlockSlot>
+
+      <TuffBlockSlot
+        v-if="secretCleanupSummary"
+        :title="t('plugin.storage.configuration.credentialsTitle')"
+        :description="
+          t('plugin.permissions.secretCleanup.summaryMetrics', {
+            credentials: secretCleanupSummary.credentialsCount,
+            vaultBindings: secretCleanupSummary.vaultBindingCount,
+            tempItems: secretCleanupSummary.tempItemCount
+          })
+        "
+        default-icon="i-carbon-password"
+      >
+        <TxButton
+          variant="flat"
+          :disabled="
+            cleaningSecrets ||
+            (!secretCleanupSummary.hasSensitiveData && secretCleanupSummary.tempItemCount === 0)
+          "
+          icon="i-ri-shield-keyhole-line"
+          data-testid="plugin-storage-clean-secrets"
+          @click.stop="requestCleanSecrets"
+        >
+          {{ t('plugin.permissions.secretCleanup.cleanNowButton') }}
         </TxButton>
       </TuffBlockSlot>
 
@@ -673,6 +753,22 @@ watch(
         }
       ]"
       :close="closeClearConfirm"
+    />
+
+    <TxBottomDialog
+      v-if="secretCleanupConfirmVisible"
+      :title="t('plugin.permissions.secretCleanup.manualTitle')"
+      :message="t('plugin.permissions.secretCleanup.manualDesc', { name: plugin.name })"
+      :close-label="t('common.close')"
+      :btns="[
+        { content: t('plugin.storage.confirm.cancel'), type: 'info', onClick: () => true },
+        {
+          content: t('plugin.permissions.secretCleanup.confirmCleanButton'),
+          type: 'error',
+          onClick: confirmCleanSecrets
+        }
+      ]"
+      :close="closeSecretCleanupConfirm"
     />
   </div>
 </template>

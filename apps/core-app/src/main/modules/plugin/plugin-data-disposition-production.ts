@@ -27,8 +27,11 @@ import {
   createPrivacySecretService
 } from '../privacy/privacy-secret-service'
 import { createPluginDataDispositionCoordinator } from './plugin-data-disposition'
-import { pluginBusinessSecretPrefix } from './host/plugin-business-capabilities'
 import { hasPluginTempNamespaceResidual, purgePluginTempNamespace } from './plugin-temp-namespace'
+import {
+  buildPluginCredentialPrefixes,
+  type PluginSecretVaultBindingAdapter
+} from './services/plugin-secret-cleanup-service'
 
 export interface ProductionPluginDataDispositionOwner extends PluginDataDispositionOwner {
   readonly dataRootPath: string
@@ -67,6 +70,7 @@ export interface ProductionPluginDataDispositionOptions {
     readonly pendingAuthority: boolean
   }>
   readonly purgeSecrets?: (pluginName: string) => Promise<void>
+  readonly vaultBindings?: PluginSecretVaultBindingAdapter
   readonly deletePluginRow?: (owner: ProductionPluginDataDispositionOwner) => Promise<void>
   readonly finalize: (
     owner: ProductionPluginDataDispositionOwner
@@ -197,7 +201,7 @@ function asProductionOwner(
 }
 
 function secretPrefixes(pluginName: string): readonly string[] {
-  return Object.freeze([`plugin.${pluginName}.`, pluginBusinessSecretPrefix(pluginName)])
+  return buildPluginCredentialPrefixes(pluginName)
 }
 
 async function entryExists(targetPath: string): Promise<boolean> {
@@ -375,6 +379,16 @@ export function createProductionPluginDataDispositionCoordinator(
           () => options.reportLocalError?.('PLUGIN_SECRET_UNAVAILABLE')
         )
       }
+      if (options.vaultBindings) {
+        await options.vaultBindings.revokeBindings(current.pluginName)
+        const remainingVaultBindings = Math.max(
+          0,
+          Number(await options.vaultBindings.countBindings(current.pluginName)) || 0
+        )
+        if (remainingVaultBindings > 0) {
+          return 'residual'
+        }
+      }
       return 'completed'
     },
     deleteData: async (owner) => {
@@ -421,6 +435,7 @@ export function createProductionPluginDataDispositionCoordinator(
         sqliteFileStates,
         authorityResiduals,
         secretCount,
+        vaultBindingResidualCount,
         tempNamespaceResidual,
         localTemp,
         cache,
@@ -439,6 +454,9 @@ export function createProductionPluginDataDispositionCoordinator(
               () => options.reportLocalError?.('PLUGIN_SECRET_UNAVAILABLE')
             )
           : Promise.resolve(0),
+        options.vaultBindings
+          ? Promise.resolve(options.vaultBindings.countBindings(current.pluginName))
+          : Promise.resolve(0),
         hasPluginTempNamespaceResidual(options.tempFileService, current.pluginName),
         entryExists(path.join(current.dataRootPath, 'temp')),
         entryExists(path.join(current.dataRootPath, 'cache')),
@@ -454,7 +472,7 @@ export function createProductionPluginDataDispositionCoordinator(
         sqliteFile: sqliteFileStates.some(Boolean),
         permissions: authorityResiduals.permissions,
         pendingAuthority: authorityResiduals.pendingAuthority,
-        secrets: secretCount > 0,
+        secrets: secretCount > 0 || vaultBindingResidualCount > 0,
         temp: tempNamespaceResidual || localTemp,
         cache,
         data: data || dataRecovery,

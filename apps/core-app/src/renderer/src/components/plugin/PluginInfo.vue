@@ -27,6 +27,7 @@ import PluginIssues from './tabs/PluginIssues.vue'
 import PluginLogs from './tabs/PluginLogs.vue'
 import PluginOverview from './tabs/PluginOverview.vue'
 import { pluginPreferencesOpenEvent } from '~/modules/plugin/plugin-declarative-ui-events'
+import type { PluginSecretCleanupSummary } from '~/modules/plugin/plugin-secret-cleanup-events'
 import PluginPermissions from './tabs/PluginPermissions.vue'
 import PluginPreferences from './tabs/PluginPreferences.vue'
 import PluginStorage from './tabs/PluginStorage.vue'
@@ -251,6 +252,7 @@ const uninstallPasswordConfirmation = ref('')
 const uninstallPasswordError = ref('')
 const uninstallStatus = ref('')
 const uninstallCanRetry = ref(true)
+const uninstallCleanupSummary = ref<PluginSecretCleanupSummary | null>(null)
 const uninstallDialogElement = ref<HTMLElement | null>(null)
 let uninstallDialogIdentity: UninstallIdentitySnapshot | null = null
 let uninstallRequestRevision = 0
@@ -310,7 +312,24 @@ function resetUninstallForm(): void {
   uninstallPasswordError.value = ''
   uninstallStatus.value = ''
   uninstallCanRetry.value = true
+  uninstallCleanupSummary.value = null
   clearUninstallPasswords()
+}
+
+async function loadUninstallCleanupSummary(identity: UninstallIdentitySnapshot): Promise<void> {
+  if (typeof pluginSDK.inspectSecretCleanup !== 'function') return
+  try {
+    const summary = await pluginSDK.inspectSecretCleanup(identity.name)
+    if (
+      !uninstallDisposed &&
+      uninstallConfirmVisible.value &&
+      isSameUninstallIdentity(uninstallDialogIdentity, identity)
+    ) {
+      uninstallCleanupSummary.value = summary
+    }
+  } catch {
+    // Non-blocking preview: uninstall cleanup still runs fail-closed in main process.
+  }
 }
 
 function requestUninstall(trigger: HTMLElement | null): void {
@@ -321,6 +340,8 @@ function requestUninstall(trigger: HTMLElement | null): void {
   if (!uninstallDialogIdentity) {
     uninstallCanRetry.value = false
     uninstallStatus.value = t('plugin.uninstall.identityUnavailable')
+  } else {
+    void loadUninstallCleanupSummary(uninstallDialogIdentity)
   }
   void nextTick(() => focusModalDialog(uninstallDialogElement.value))
 }
@@ -814,6 +835,38 @@ async function handlePrimaryAction(): Promise<void> {
           {{ t('plugin.uninstall.dataDispositionDescription', { name: plugin.name }) }}
         </p>
 
+        <div
+          v-if="uninstallCleanupSummary"
+          class="PluginInfo-UninstallCleanupSummary"
+          data-testid="plugin-uninstall-cleanup-summary"
+        >
+          <strong>{{ t('plugin.uninstall.cleanupSummaryTitle') }}</strong>
+          <ul>
+            <li>
+              {{
+                t('plugin.uninstall.cleanupCredentialsCount', {
+                  count: uninstallCleanupSummary.credentialsCount
+                })
+              }}
+            </li>
+            <li>
+              {{
+                t('plugin.uninstall.cleanupVaultBindingsCount', {
+                  count: uninstallCleanupSummary.vaultBindingCount
+                })
+              }}
+            </li>
+            <li>
+              {{
+                t('plugin.uninstall.cleanupStorageTempCount', {
+                  storageCount: uninstallCleanupSummary.storageFileCount,
+                  tempCount: uninstallCleanupSummary.tempItemCount
+                })
+              }}
+            </li>
+          </ul>
+        </div>
+
         <label class="PluginInfo-UninstallChoice">
           <input
             v-model="uninstallOrdinaryExport"
@@ -1126,6 +1179,28 @@ async function handlePrimaryAction(): Promise<void> {
 .PluginInfo-UninstallImpact {
   margin-top: 10px;
   color: var(--tx-color-danger);
+}
+
+.PluginInfo-UninstallCleanupSummary {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--tx-color-warning) 35%, var(--tx-border-color));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--tx-color-warning) 8%, var(--tx-fill-color-light));
+  font-size: 12px;
+  line-height: 1.5;
+
+  strong {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--tx-text-color-primary);
+  }
+
+  ul {
+    margin: 0;
+    padding-left: 16px;
+    color: var(--tx-text-color-secondary);
+  }
 }
 
 .PluginInfo-UninstallPasswords {

@@ -22,6 +22,13 @@ import type {
 import { PollingService } from '@talex-touch/utils/common/utils/polling'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { createPluginSdk } from '@talex-touch/utils/transport/sdk/domains/plugin'
+import {
+  pluginSecretCleanupExecuteEvent,
+  pluginSecretCleanupInspectEvent,
+  type PluginSecretCleanupRequest,
+  type PluginSecretCleanupResult,
+  type PluginSecretCleanupSummary
+} from '~/modules/plugin/plugin-secret-cleanup-events'
 import { createRendererLogger } from '~/utils/renderer-log'
 
 type PluginStateCallback = (event: PluginStateEvent) => void
@@ -343,6 +350,33 @@ class PluginSDK {
    */
   async uninstall(request: PluginApiUninstallRequest): Promise<PluginApiUninstallResponse> {
     return pluginTransportSdk.uninstall(request)
+  }
+
+  /**
+   * Inspect plugin credential, Secret Vault binding, storage, and temp cleanup counts (zero plaintext).
+   */
+  async inspectSecretCleanup(name: string): Promise<PluginSecretCleanupSummary | null> {
+    try {
+      const response = await transport.send(pluginSecretCleanupInspectEvent, { pluginName: name })
+      return response?.success && response.summary ? response.summary : null
+    } catch (error) {
+      pluginSdkLog.warn('Failed to inspect plugin secret cleanup summary', error)
+      return null
+    }
+  }
+
+  /**
+   * Execute host-only cleanup for plugin credentials, Secret Vault bindings, temp files, and optional storage.
+   */
+  async executeSecretCleanup(
+    request: PluginSecretCleanupRequest
+  ): Promise<PluginSecretCleanupResult | null> {
+    try {
+      return await transport.send(pluginSecretCleanupExecuteEvent, request)
+    } catch (error) {
+      pluginSdkLog.error('Failed to execute plugin secret cleanup', error)
+      return null
+    }
   }
 
   // ============================================

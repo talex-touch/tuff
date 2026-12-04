@@ -4135,7 +4135,13 @@
         "trustPackageMismatch": "The downloaded package doesn't match the one the store published. Try again.",
         "trustNotApproved": "The store hasn't cleared this version for installation.",
         "trustReviewPending": "This version is still under review in the store.",
-        "trustUnverified": "The package's signature couldn't be verified, so it wasn't installed."
+        "trustUnverified": "The package's signature couldn't be verified, so it wasn't installed.",
+        "securityScanBlocked": "Blocked by static security scan: the package contains disallowed runtime or execution patterns.",
+        "securityScanUnavailable": "Security scan verification did not complete; installation was blocked fail-closed.",
+        "packageIntegrityInvalid": "Package file integrity or manifest signature verification failed.",
+        "packageNodeModulesForbidden": "Invalid package: third-party .tpex archives must not bundle node_modules.",
+        "packagePolicyRejected": "Package rejected by security policy (disallowed entries, paths, or size limits).",
+        "updateRolledBack": "The updated plugin failed to load or activate and was rolled back to the previous version."
       },
       "activeUi": {
         "coreBox": "CoreBox",
@@ -4290,7 +4296,14 @@
       "alreadyInstalledMessage": "Plugin \"{name}\" is already installed. Do you want to update it?",
       "update": "Update",
       "successMessage": "Plugin \"{name}\" installed successfully.",
-      "unexpected": "Plugin installation hit an unexpected error. Please retry later."
+      "unexpected": "Plugin installation hit an unexpected error. Please retry later.",
+      "securityScanBlocked": "Installation blocked: this .tpex package failed static security scanning.",
+      "securityScanUnavailable": "Installation blocked: security scan verification could not complete.",
+      "integrityFailed": "Installation blocked: package integrity or file checksum verification failed.",
+      "nodeModulesForbidden": "Installation blocked: .tpex packages must not bundle node_modules.",
+      "policyRejected": "Installation blocked: this .tpex package violates package security policy.",
+      "sdkapiBlocked": "Installation blocked: plugin sdkapi version does not meet the minimum supported baseline.",
+      "updateRolledBack": "Plugin update failed to load or activate and was safely rolled back to the previous version."
     },
     "emptyState": {
       "message": "Choose a plugin to view details",
@@ -4687,6 +4700,30 @@
           "session": "Allow Once",
           "always": "Always Allow"
         }
+      },
+      "secretCleanup": {
+        "summaryLabel": "Credentials & Secret Vault",
+        "summaryMetrics": "{credentials} credentials · {vaultBindings} vault bindings · {tempItems} temp files",
+        "cleanNowButton": "Clean Credentials",
+        "manualTitle": "Clean plugin credentials and bindings?",
+        "manualDesc": "This permanently removes encrypted credentials, Secret Vault bindings, and temporary files owned by \"{name}\".",
+        "revokeAllTitle": "Revoke all permissions and clean credentials?",
+        "revokeSingleTitle": "Revoke \"{permission}\" and clean credentials?",
+        "revokeDesc": "Revoking permissions stops \"{name}\" from accessing protected APIs. You can also purge its credentials and Secret Vault bindings now.",
+        "credentialsCount": "Encrypted credentials & preference secrets: {count}",
+        "vaultBindingsCount": "Secret Vault bindings: {count}",
+        "tempStorageCount": "Temporary files: {tempCount} · Local storage files: {storageCount}",
+        "purgeSecretsLabel": "Purge credentials, Secret Vault bindings, and temporary files",
+        "purgeSecretsDesc": "Deletes encrypted secrets, revokes Secret Vault bindings, and clears temp files owned by this plugin.",
+        "clearStorageLabel": "Also clear plugin local storage data",
+        "clearStorageDesc": "Permanently deletes local plugin configuration and data files (cannot be undone).",
+        "cleaning": "Cleaning...",
+        "confirmCleanButton": "Clean Now",
+        "confirmRevokeButton": "Revoke & Apply",
+        "success": "Cleaned {credentials} credentials, {vaultBindings} vault bindings, and {tempItems} temp files.",
+        "revokedWithoutPurge": "Permissions revoked. Plugin credentials were kept.",
+        "partialFailure": "Permissions updated, but some plugin credentials or temp files could not be removed. Please retry.",
+        "failed": "Failed to complete permission revocation or credential cleanup."
       }
     },
     "storage": {
@@ -4737,7 +4774,8 @@
         "pluginPath": "Plugin Path",
         "dataDirectory": "Data Directory",
         "configDirectory": "Config Directory",
-        "logsDirectory": "Logs Directory"
+        "logsDirectory": "Logs Directory",
+        "credentialsTitle": "Credentials & Secret Vault Bindings"
       },
       "details": {
         "title": "Storage File Details",
@@ -5148,7 +5186,11 @@
       "terminalFailure": "Uninstall did not complete. The plugin remains installed, but this operation cannot be retried from the current state.",
       "outcomeUnknown": "The uninstall outcome could not be confirmed. Review the current plugin state before retrying.",
       "identityUnavailable": "The plugin identity changed or is unavailable. Reopen the plugin details before trying again.",
-      "alreadyRemoved": "{name} is no longer installed."
+      "alreadyRemoved": "{name} is no longer installed.",
+      "cleanupSummaryTitle": "Items to be permanently removed on uninstall",
+      "cleanupCredentialsCount": "Encrypted credentials & preference secrets: {count}",
+      "cleanupVaultBindingsCount": "Secret Vault bindings: {count}",
+      "cleanupStorageTempCount": "Local storage files: {storageCount} · Temporary files: {tempCount}"
     },
     "details": {
       "basicInfo": "Basic Information",

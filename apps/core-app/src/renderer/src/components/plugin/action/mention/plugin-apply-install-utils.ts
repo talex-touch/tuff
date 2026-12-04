@@ -22,5 +22,42 @@ export function resolvePluginApplyInstallErrorMessage(
     return t('plugin.dropInstall.invalidPackage')
   }
 
+  if (normalized.startsWith('PLUGIN_SCAN_BLOCKED')) {
+    return t('plugin.dropInstall.securityScanBlocked')
+  }
+
+  if (normalized.startsWith('PLUGIN_SCAN_UNAVAILABLE')) {
+    return t('plugin.dropInstall.securityScanUnavailable')
+  }
+
+  if (
+    normalized.startsWith('PLUGIN_PACKAGE_INTEGRITY_INVALID') ||
+    normalized.startsWith('PLUGIN_PACKAGE_ARTIFACT_DIGEST_MISMATCH')
+  ) {
+    return t('plugin.dropInstall.integrityFailed')
+  }
+
+  if (normalized.startsWith('PLUGIN_PACKAGE_NODE_MODULES_FORBIDDEN')) {
+    return t('plugin.dropInstall.nodeModulesForbidden')
+  }
+
+  if (
+    normalized.startsWith('PLUGIN_PACKAGE_ENTRY_') ||
+    normalized.startsWith('PLUGIN_PACKAGE_POLICY_')
+  ) {
+    return t('plugin.dropInstall.policyRejected')
+  }
+
+  if (normalized.startsWith('SDKAPI_BLOCKED')) {
+    return t('plugin.dropInstall.sdkapiBlocked')
+  }
+
+  if (
+    normalized.startsWith('PLUGIN_UPDATE_LOAD_FAILED') ||
+    normalized.startsWith('PLUGIN_UPDATE_ACTIVATION_FAILED')
+  ) {
+    return t('plugin.dropInstall.updateRolledBack')
+  }
+
   return t('plugin.dropInstall.installFailed')
 }

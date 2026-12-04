@@ -14,6 +14,7 @@ import { PluginEvents } from '@talex-touch/utils/transport/events'
 import { createLogger } from '../../utils/logger'
 import { checkPluginActiveUI } from './plugin-ui-utils'
 import { extractPluginTrustMetadata, verifyPluginPackageTrust } from './signature-verifier'
+import { inspectTpexPackage, isTpexPackagePath } from './tpex-package-inspector'
 
 const pluginInstallQueueLog = createLogger('PluginSystem').child('InstallQueue')
 
@@ -222,6 +223,20 @@ export class PluginInstallQueue {
             trustMetadata
           )
           if (!trustResult.ok) throw new Error(trustResult.code)
+          if (isTpexPackagePath(prepared.providerResult.filePath)) {
+            const inspection = await inspectTpexPackage({
+              filePath: prepared.providerResult.filePath,
+              expectedArtifactSha256: trustResult.artifactSha256,
+              expected: {
+                pluginId: trustMetadata.pluginId,
+                pluginName: trustMetadata.pluginName,
+                version: trustMetadata.version
+              }
+            })
+            prepared.manifest = inspection.manifest
+            prepared.artifactSha256 = inspection.artifactSha256
+            prepared.securityScanDecision = inspection.securityScan.decision
+          }
           if (task.officialActual && providerMetadata?.sourceType === 'registry') {
             task.verifiedOfficial = true
           }
@@ -234,6 +249,22 @@ export class PluginInstallQueue {
               trustTier: npmTrustTier ?? 'npm-community'
             }
           })
+        } else if (isTpexPackagePath(prepared.providerResult.filePath)) {
+          task.officialActual = false
+          const inspection = await inspectTpexPackage({
+            filePath: prepared.providerResult.filePath,
+            expectedArtifactSha256: prepared.artifactSha256
+          })
+          prepared.manifest = inspection.manifest
+          prepared.artifactSha256 = inspection.artifactSha256
+          prepared.securityScanDecision = inspection.securityScan.decision
+          prepared.providerResult.manifest = inspection.manifest
+          prepared.providerResult.metadata = {
+            ...(prepared.providerResult.metadata ?? {}),
+            artifactSha256: inspection.artifactSha256,
+            ...(inspection.fileMapSha256 ? { fileMapSha256: inspection.fileMapSha256 } : {}),
+            securityScanDecision: inspection.securityScan.decision
+          }
         }
 
         this.emitProgress(task, 'verifying', { progress: 100 })
@@ -385,6 +416,12 @@ export class PluginInstallQueue {
       const npmTrustTier = readNpmTrustTier(providerResult.metadata)
       if (npmTrustTier === 'npm-community' && providerResult.metadata?.unstamped !== false) {
         options.allowUnstampedNpm = true
+      }
+      hasOptions = true
+    } else if (isTpexPackagePath(providerResult?.filePath)) {
+      options.archiveFormat = 'tpex'
+      if (task.prepared?.artifactSha256) {
+        options.expectedArtifactSha256 = task.prepared.artifactSha256
       }
       hasOptions = true
     }

@@ -1,4 +1,4 @@
-import type { IManifest } from '@talex-touch/utils/plugin'
+import type { IManifest, PluginSecurityScanReport } from '@talex-touch/utils/plugin'
 import type {
   PluginInstallRequest,
   PluginInstallResult,
@@ -14,6 +14,7 @@ import { t } from '../../utils/i18n-helper'
 import { createLogger } from '../../utils/logger'
 import { ensureDefaultProvidersRegistered, installFromRegistry } from './providers'
 import { getPluginSdkHardCutGate, SDKAPI_BLOCKED_CODE } from './sdkapi-hard-cut-gate'
+import { inspectTpexPackage, isTpexPackagePath } from './tpex-package-inspector'
 
 const pluginInstallerLog = createLogger('PluginSystem').child('Installer')
 
@@ -120,6 +121,8 @@ export interface PreparedPluginInstall {
   request: PluginInstallRequest
   providerResult: PluginInstallResult
   manifest?: IManifest
+  artifactSha256?: string
+  securityScanDecision?: PluginSecurityScanReport['decision']
 }
 
 export interface PluginInstallOptions {
@@ -177,9 +180,45 @@ export class PluginInstaller {
       throw new Error('No provider found to handle this source')
     }
 
-    const manifest = providerResult.manifest
-      ? providerResult.manifest
-      : (await this.previewManifest(providerResult.filePath!))?.manifest
+    assertManifestSdkCompatibility(providerResult.manifest)
+
+    let manifest = providerResult.manifest
+    let artifactSha256: string | undefined
+    let securityScanDecision: PluginSecurityScanReport['decision'] | undefined
+
+    const isRegistrySource = providerResult.metadata?.sourceType === 'registry'
+    if (
+      providerResult.filePath &&
+      isTpexPackagePath(providerResult.filePath) &&
+      !isRegistrySource
+    ) {
+      try {
+        const expectedArtifactSha256 =
+          typeof providerResult.metadata?.artifactSha256 === 'string'
+            ? providerResult.metadata.artifactSha256
+            : undefined
+        const inspection = await inspectTpexPackage({
+          filePath: providerResult.filePath,
+          expectedArtifactSha256
+        })
+        manifest = inspection.manifest
+        artifactSha256 = inspection.artifactSha256
+        securityScanDecision = inspection.securityScan.decision
+        providerResult.manifest = inspection.manifest
+        providerResult.metadata = {
+          ...(providerResult.metadata ?? {}),
+          artifactSha256: inspection.artifactSha256,
+          ...(inspection.fileMapSha256 ? { fileMapSha256: inspection.fileMapSha256 } : {}),
+          securityScanDecision: inspection.securityScan.decision
+        }
+      } catch (error) {
+        await this.cleanupIfNeeded(request.source, providerResult.filePath)
+        throw error
+      }
+    } else if (!manifest && providerResult.filePath) {
+      manifest = (await this.previewManifest(providerResult.filePath))?.manifest
+    }
+
     assertManifestSdkCompatibility(manifest)
 
     if (options?.onDownloadProgress) {
@@ -196,7 +235,9 @@ export class PluginInstaller {
     return {
       request,
       providerResult,
-      manifest
+      manifest,
+      ...(artifactSha256 ? { artifactSha256 } : {}),
+      ...(securityScanDecision ? { securityScanDecision } : {})
     }
   }
 
@@ -204,8 +245,23 @@ export class PluginInstaller {
     prepared: PreparedPluginInstall,
     options?: { installOptions?: ResolverOptions['installOptions'] }
   ): Promise<PluginInstallSummary> {
+    const baseInstallOptions = options?.installOptions
+    const installOptions =
+      prepared.artifactSha256 || isTpexPackagePath(prepared.providerResult.filePath)
+        ? {
+            ...baseInstallOptions,
+            ...(isTpexPackagePath(prepared.providerResult.filePath) &&
+            !baseInstallOptions?.archiveFormat
+              ? { archiveFormat: 'tpex' as const }
+              : {}),
+            ...(prepared.artifactSha256 && !baseInstallOptions?.expectedArtifactSha256
+              ? { expectedArtifactSha256: prepared.artifactSha256 }
+              : {})
+          }
+        : baseInstallOptions
+
     await runResolver(prepared.providerResult.filePath!, true, {
-      installOptions: options?.installOptions
+      installOptions
     })
 
     await this.cleanupIfNeeded(prepared.request.source, prepared.providerResult.filePath)

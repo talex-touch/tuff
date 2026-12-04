@@ -34,4 +34,37 @@ describe('plugin-apply-install-utils', () => {
       'plugin.dropInstall.installFailed:null'
     )
   })
+
+  it('maps third-party .tpex security scan, integrity, policy, sdkapi, and rollback codes', () => {
+    expect(
+      resolvePluginApplyInstallErrorMessage(
+        'PLUGIN_SCAN_BLOCKED: PLUGIN_SCAN_DYNAMIC_EXECUTION at index.js',
+        translate
+      )
+    ).toBe('plugin.dropInstall.securityScanBlocked:null')
+    expect(
+      resolvePluginApplyInstallErrorMessage('PLUGIN_SCAN_UNAVAILABLE: fail-closed', translate)
+    ).toBe('plugin.dropInstall.securityScanUnavailable:null')
+    expect(
+      resolvePluginApplyInstallErrorMessage('PLUGIN_PACKAGE_INTEGRITY_INVALID: bad hash', translate)
+    ).toBe('plugin.dropInstall.integrityFailed:null')
+    expect(
+      resolvePluginApplyInstallErrorMessage(
+        'PLUGIN_PACKAGE_NODE_MODULES_FORBIDDEN: node_modules',
+        translate
+      )
+    ).toBe('plugin.dropInstall.nodeModulesForbidden:null')
+    expect(
+      resolvePluginApplyInstallErrorMessage('PLUGIN_PACKAGE_ENTRY_TYPE_DENIED: symlink', translate)
+    ).toBe('plugin.dropInstall.policyRejected:null')
+    expect(resolvePluginApplyInstallErrorMessage('SDKAPI_BLOCKED: below floor', translate)).toBe(
+      'plugin.dropInstall.sdkapiBlocked:null'
+    )
+    expect(
+      resolvePluginApplyInstallErrorMessage(
+        'PLUGIN_UPDATE_LOAD_FAILED: status LOAD_FAILED',
+        translate
+      )
+    ).toBe('plugin.dropInstall.updateRolledBack:null')
+  })
 })
