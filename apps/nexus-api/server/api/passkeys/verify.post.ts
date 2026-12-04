@@ -1,8 +1,12 @@
 import { Buffer } from 'node:buffer'
-import { createError, readBody } from 'h3'
-import { useRuntimeConfig } from 'nitropack/runtime'
+import { createError, defineEventHandler, readBody } from 'h3'
+import { resolveAuthBaseUrl } from '../../utils/authOAuth'
 import { consumeWebAuthnChallenge, createLoginToken, getPasskeyByCredentialId, getUserById, logLoginAttempt, updatePasskeyCounter } from '../../utils/authStore'
+import { enforceRateLimit } from '../../utils/rateLimit'
+import { hashIpForRateLimit, resolveRequestIp } from '../../utils/requestIp'
 import { verifyAssertionResponse } from '../../utils/webauthn'
+
+const PASSKEY_VERIFY_RATE_LIMIT = { limit: 30, windowMs: 10 * 60_000 } as const
 
 function decodeBase64Url(input: string): string {
   let normalized = input.replace(/-/g, '+').replace(/_/g, '/')
@@ -12,13 +16,31 @@ function decodeBase64Url(input: string): string {
   return Buffer.from(normalized, 'base64').toString('utf8')
 }
 
+function parseClientDataChallenge(clientDataJSON: string): string {
+  try {
+    const parsed = JSON.parse(decodeBase64Url(clientDataJSON)) as { challenge?: unknown }
+    return typeof parsed?.challenge === 'string' ? parsed.challenge : ''
+  }
+  catch {
+    throw createError({ statusCode: 400, statusMessage: 'Invalid clientDataJSON.' })
+  }
+}
+
 export default defineEventHandler(async (event) => {
+  const ip = resolveRequestIp(event)
+  if (ip) {
+    await enforceRateLimit(event, {
+      key: `passkey-verify:ip:${hashIpForRateLimit(ip)}`,
+      ...PASSKEY_VERIFY_RATE_LIMIT,
+    })
+  }
+
   const body = await readBody(event)
   const credential = body?.credential
   if (!credential?.id || !credential?.response?.clientDataJSON) {
     throw createError({ statusCode: 400, statusMessage: 'Invalid credential.' })
   }
-  const challenge = JSON.parse(decodeBase64Url(credential.response.clientDataJSON))?.challenge
+  const challenge = parseClientDataChallenge(String(credential.response.clientDataJSON))
   if (!challenge) {
     throw createError({ statusCode: 400, statusMessage: 'Missing challenge.' })
   }
@@ -40,12 +62,18 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 404, statusMessage: 'User not found.' })
   }
 
-  const origin = useRuntimeConfig().auth?.origin as string | undefined
+  const origin = resolveAuthBaseUrl(event)
   if (!origin) {
     throw createError({ statusCode: 500, statusMessage: 'AUTH_ORIGIN missing.' })
   }
   const rpId = new URL(origin).hostname
-  const publicKeyJwk = JSON.parse(passkey.public_key as string)
+  let publicKeyJwk: Record<string, unknown>
+  try {
+    publicKeyJwk = JSON.parse(passkey.public_key as string) as Record<string, unknown>
+  }
+  catch {
+    throw createError({ statusCode: 500, statusMessage: 'Stored passkey is corrupted.' })
+  }
   if (process.env.NODE_ENV !== 'production') {
     console.info('[passkey] verify', {
       expectedOrigin: origin,

@@ -1,15 +1,13 @@
 import { Buffer } from 'node:buffer'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createError, defineEventHandler, readBody, type H3Event } from 'h3'
-import { useRuntimeConfig } from 'nitropack/runtime'
 import { logAdminAudit } from '../../../utils/adminAuditStore'
+import { resolveAdminBootstrapSecret } from '../../../utils/adminBootstrapSecret'
 import { requireSessionAuth } from '../../../utils/auth'
 import { requireAuthCsrf } from '../../../utils/authCsrf'
 import { getAdminBootstrapState, getUserById, promoteFirstUserToAdmin } from '../../../utils/authStore'
-import { readCloudflareBindings } from '../../../utils/cloudflare'
 import { enforceRateLimit } from '../../../utils/rateLimit'
 import { hashIpForRateLimit, resolveRequestIp } from '../../../utils/requestIp'
-import { selectRuntimeCredential } from '../../../utils/runtimeCredentialPolicy'
 
 interface PromoteRequestBody {
   secret?: string
@@ -30,14 +28,7 @@ function constantTimeEqual(left: string, right: string): boolean {
 }
 
 function getExpectedSecret(event: H3Event): string {
-  const bindings = readCloudflareBindings(event)
-  const config = useRuntimeConfig(event) as { adminBootstrap?: { secret?: string } }
-  const rawSecret = selectRuntimeCredential(
-    bindings,
-    bindings?.ADMINSECRET || bindings?.ADMIN_SECRET,
-    [config.adminBootstrap?.secret, process.env.ADMINSECRET, process.env.ADMIN_SECRET],
-  )
-  const secret = typeof rawSecret === 'string' ? rawSecret.trim() : ''
+  const secret = resolveAdminBootstrapSecret(event)
   if (!secret) {
     throw createError({
       statusCode: 503,

@@ -37,6 +37,8 @@ declare global {
     VOICE_PROVIDER_CATALOG_KEYS?: string
     ADMINSECRET?: string
     ADMIN_SECRET?: string
+    MAINTENANCE_SECRET?: string
+    NEXUS_SPEECH_CATALOG_URL?: string
     NEXUS_LOCAL_PAGES_PREVIEW?: string
     NEXUS_SERVER_TIMING?: string
   }

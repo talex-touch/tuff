@@ -8,7 +8,7 @@ import { TxSelect } from '@talex-touch/tuffex/select'
 import { TxSwitch } from '@talex-touch/tuffex/switch'
 import { TxTag } from '@talex-touch/tuffex/tag'
 import { hasDocument, hasNavigator, hasWindow } from '@talex-touch/utils/env'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { consoleApi } from '@/api/endpoints'
@@ -35,6 +35,10 @@ const session = useSession()
 
 const feedback = ref<{ type: 'success' | 'error', message: string } | null>(null)
 const savingProfile = ref(false)
+const bindingEmail = ref(false)
+const bindEmailAddress = ref('')
+const promotingAdmin = ref(false)
+const bootstrapSecret = ref('')
 const registeringPasskey = ref(false)
 const savingSettings = ref(false)
 const exportingData = ref(false)
@@ -46,6 +50,20 @@ const profileForm = reactive({
   image: session.user.value?.image ?? '',
   locale: (session.user.value?.locale ?? 'en') as 'en' | 'zh',
 })
+
+watch(
+  () => session.user.value,
+  (next) => {
+    if (!next)
+      return
+    profileForm.name = next.name ?? ''
+    profileForm.image = next.image ?? ''
+    profileForm.locale = (next.locale ?? 'en') as 'en' | 'zh'
+    if (!bindEmailAddress.value && next.email)
+      bindEmailAddress.value = next.email
+  },
+  { immediate: true },
+)
 
 const security = reactive<SecuritySettings>({
   allowCliIpMismatch: false,
@@ -142,6 +160,44 @@ async function saveProfile() {
   }
 }
 
+async function submitBindEmail() {
+  const email = bindEmailAddress.value.trim().toLowerCase()
+  if (!email)
+    return
+  bindingEmail.value = true
+  feedback.value = null
+  try {
+    await consoleApi.bindEmail({ email })
+    feedback.value = { type: 'success', message: t('dashboard.emailBindSent') }
+  }
+  catch (cause) {
+    feedback.value = { type: 'error', message: resolveErrorMessage(cause, t('common.unknownError')) }
+  }
+  finally {
+    bindingEmail.value = false
+  }
+}
+
+async function submitAdminBootstrap() {
+  const secret = bootstrapSecret.value.trim()
+  if (!secret)
+    return
+  promotingAdmin.value = true
+  feedback.value = null
+  try {
+    await consoleApi.promoteAdminBootstrap({ secret })
+    bootstrapSecret.value = ''
+    await session.refresh()
+    feedback.value = { type: 'success', message: t('dashboard.adminBootstrapSuccess') }
+  }
+  catch (cause) {
+    feedback.value = { type: 'error', message: resolveErrorMessage(cause, t('common.unknownError')) }
+  }
+  finally {
+    promotingAdmin.value = false
+  }
+}
+
 async function registerPasskey() {
   if (!isWebAuthnSupported() || !hasNavigator()) {
     feedback.value = { type: 'error', message: t('auth.passkeyUnsupported') }
@@ -225,7 +281,7 @@ async function submitCreateKey() {
       scopes,
       expiresInDays: Number.isFinite(days) && days > 0 ? days : undefined,
     })
-    createdSecret.value = res.key.secret ?? res.key.key ?? null
+    createdSecret.value = res.key.secretKey ?? res.key.secret ?? res.key.key ?? null
     createKeyOpen.value = false
     keyForm.name = ''
     allKeysCache.value = null
@@ -289,7 +345,7 @@ async function confirmDeleteAccount() {
   try {
     await consoleApi.deleteMyAccount({ confirm: 'DELETE_MY_DATA' })
     deleteDialogOpen.value = false
-    await session.signOut()
+    session.clearLocalSession()
     await router.replace('/sign-in')
   }
   catch (cause) {
@@ -338,6 +394,66 @@ onMounted(() => void loadSettings())
         <div>
           <TxButton variant="primary" size="sm" native-type="submit" :loading="savingProfile">
             {{ t('common.save') }}
+          </TxButton>
+        </div>
+      </form>
+    </ConsoleSection>
+
+    <ConsoleSection
+      v-if="session.user.value && session.user.value.emailState !== 'verified'"
+      :title="t('dashboard.emailBindSection')"
+      :description="t('dashboard.emailBindDesc')"
+    >
+      <form class="console-form-stack" @submit.prevent="submitBindEmail">
+        <div class="console-form-grid">
+          <ConsoleFormField :label="t('auth.emailLabel')" for-id="acc-bind-email">
+            <TuffInput
+              id="acc-bind-email"
+              v-model="bindEmailAddress"
+              type="email"
+              :placeholder="t('auth.emailPlaceholder')"
+            />
+          </ConsoleFormField>
+        </div>
+        <div>
+          <TxButton
+            variant="primary"
+            size="sm"
+            native-type="submit"
+            :loading="bindingEmail"
+            :disabled="!bindEmailAddress.trim()"
+          >
+            {{ t('dashboard.emailBindButton') }}
+          </TxButton>
+        </div>
+      </form>
+    </ConsoleSection>
+
+    <ConsoleSection
+      v-if="session.user.value?.adminBootstrap?.canPromote"
+      :title="t('dashboard.adminBootstrapSection')"
+      :description="t('dashboard.adminBootstrapDesc')"
+    >
+      <form class="console-form-stack" @submit.prevent="submitAdminBootstrap">
+        <div class="console-form-grid">
+          <ConsoleFormField :label="t('dashboard.adminBootstrapSecretLabel')" for-id="acc-bootstrap-secret">
+            <TuffInput
+              id="acc-bootstrap-secret"
+              v-model="bootstrapSecret"
+              type="password"
+              autocomplete="off"
+            />
+          </ConsoleFormField>
+        </div>
+        <div>
+          <TxButton
+            variant="primary"
+            size="sm"
+            native-type="submit"
+            :loading="promotingAdmin"
+            :disabled="!bootstrapSecret.trim()"
+          >
+            {{ t('dashboard.adminBootstrapPromote') }}
           </TxButton>
         </div>
       </form>

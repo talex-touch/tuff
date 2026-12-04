@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createError, defineEventHandler, readBody } from 'h3'
 import { resolveProviderProtocol } from '#shared/provider-registry'
+import { logAdminAudit } from '../../../../utils/adminAuditStore'
 import { requireAdmin } from '../../../../utils/auth'
 import { storeProviderCredential } from '../../../../utils/providerCredentialStore'
 import { extractProviderQuotaConfig } from '../../../../utils/providerQuota'
@@ -84,6 +85,20 @@ export default defineEventHandler(async (event) => {
     }, userId)
     hasCredential = true
   }
+
+  await logAdminAudit(event, {
+    adminUserId: userId,
+    action: 'ai.provider.create',
+    targetType: 'ai_provider',
+    targetId: created.id,
+    targetLabel: created.name,
+    metadata: {
+      vendor: created.vendor,
+      authType: created.authType,
+      status: created.status,
+      hasCredential,
+    },
+  })
 
   return {
     provider: {

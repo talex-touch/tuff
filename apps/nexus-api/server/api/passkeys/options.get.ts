@@ -1,10 +1,22 @@
 import { createError, defineEventHandler, getQuery } from 'h3'
-import { useRuntimeConfig } from 'nitropack/runtime'
+import { resolveAuthBaseUrl } from '../../utils/authOAuth'
 import { createWebAuthnChallenge, getUserByEmail, listPasskeys } from '../../utils/authStore'
 import { enforceRateLimit } from '../../utils/rateLimit'
 import { hashIpForRateLimit, resolveRequestIp } from '../../utils/requestIp'
 
 const PASSKEY_OPTIONS_RATE_LIMIT = { limit: 20, windowMs: 10 * 60_000 } as const
+
+function parseTransports(raw: unknown): string[] | undefined {
+  if (typeof raw !== 'string' || !raw.trim())
+    return undefined
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : undefined
+  }
+  catch {
+    return undefined
+  }
+}
 
 export default defineEventHandler(async (event) => {
   const query = getQuery(event)
@@ -24,8 +36,7 @@ export default defineEventHandler(async (event) => {
   if (email && (!user || user.status !== 'active')) {
     throw createError({ statusCode: 404, statusMessage: 'User not found.' })
   }
-  const config = useRuntimeConfig(event) as { auth?: { origin?: string } }
-  const origin = config.auth?.origin
+  const origin = resolveAuthBaseUrl(event)
   if (!origin) {
     throw createError({ statusCode: 500, statusMessage: 'AUTH_ORIGIN missing.' })
   }
@@ -39,7 +50,7 @@ export default defineEventHandler(async (event) => {
     ? (await listPasskeys(event, user.id)).map(row => ({
         id: row.credential_id,
         type: 'public-key',
-        transports: row.transports ? JSON.parse(row.transports as string) : undefined,
+        transports: parseTransports(row.transports),
       }))
     : undefined
   return {

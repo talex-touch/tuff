@@ -3,8 +3,8 @@ import { requireAuth } from '../../../utils/auth'
 import { openEdgeCache } from '../../../utils/edgeCache'
 import {
   readSpeechCatalog,
+  resolveSpeechCatalogSource,
   SPEECH_CATALOG_CACHE_MS,
-  SPEECH_MODEL_CATALOG_SOURCE,
   SpeechCatalogUnavailableError,
 } from '../../../utils/speechCatalogStore'
 
@@ -29,13 +29,14 @@ import {
 export default defineEventHandler(async (event) => {
   await requireAuth(event)
 
-  const edge = await openEdgeCache(event, { name: 'v1/speech/models', params: { source: SPEECH_MODEL_CATALOG_SOURCE } })
+  const catalogSource = resolveSpeechCatalogSource(event)
+  const edge = await openEdgeCache(event, { name: 'v1/speech/models', params: { source: catalogSource } })
   if (edge?.hit)
     return edge.hit
 
   let catalog: Awaited<ReturnType<typeof readSpeechCatalog>>
   try {
-    catalog = await readSpeechCatalog()
+    catalog = await readSpeechCatalog(catalogSource)
   } catch (error) {
     if (error instanceof SpeechCatalogUnavailableError) {
       console.error('[v1/speech/models] Speech model catalog unavailable:', error)

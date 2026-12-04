@@ -78,6 +78,7 @@ const versionColumns = computed<DataTableColumn<VersionRow>[]>(() => [
 const pluginColumns = computed<DataTableColumn<PluginRow>[]>(() => [
   { key: 'pluginId', title: t('admin.pluginCol'), minWidth: 180 },
   { key: 'installs', title: t('admin.installsCol'), align: 'right', minWidth: 110 },
+  { key: 'actions', title: t('admin.actionsCol'), align: 'right', minWidth: 110 },
 ])
 
 const errorColumns = computed<DataTableColumn<ErrorRow>[]>(() => [
@@ -281,6 +282,9 @@ onMounted(() => void loadUsage())
           </template>
           <template #cell-installs="{ row }">
             {{ formatNumber(row.installs, locale) }}
+          </template>
+          <template #cell-actions="{ row }">
+            {{ formatNumber(row.actions ?? 0, locale) }}
           </template>
         </ConsoleTable>
       </div>

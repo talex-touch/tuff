@@ -7,8 +7,12 @@ import type {
   AdminAiScene,
   AdminAiSceneBinding,
   AdminAiUsageResponse,
+  AdminBootstrapStatus,
+  AdminExchangeHistoryResponse,
+  AdminPluginScanWaiverItem,
   AdminStoreReviewItem,
   AdminUsageResponse,
+  AdminUserDeletionResponse,
   AdminUserItem,
   ApiKeyItem,
   AuthUser,
@@ -17,6 +21,7 @@ import type {
   DeviceAuthInfoResponse,
   ExchangeLatestResponse,
   PaginationMeta,
+  PluginScanWaiverRuleId,
   PrivacySettings,
   ReleaseItem,
   SecuritySettings,
@@ -30,6 +35,7 @@ import type {
  */
 export const API_ROUTES = {
   auth: {
+    csrf: '/api/auth/csrf',
     me: '/api/auth/me',
     profile: '/api/auth/profile',
     verify: '/api/auth/verify',
@@ -40,6 +46,8 @@ export const API_ROUTES = {
     emailSignIn: '/api/auth/signin/email',
     credentialsSignIn: '/api/auth/signin/credentials',
     signOut: '/api/auth/signout',
+    adminBootstrapStatus: '/api/auth/admin-bootstrap/status',
+    adminBootstrapPromote: '/api/auth/admin-bootstrap/promote',
   },
   passkeys: {
     options: '/api/passkeys/options',
@@ -83,11 +91,14 @@ export const API_ROUTES = {
     users: '/api/admin/users',
     userRole: (id: string) => `/api/admin/users/${encodeURIComponent(id)}/role`,
     userStatus: (id: string) => `/api/admin/users/${encodeURIComponent(id)}/status`,
+    userDeletion: (id: string) => `/api/admin/users/${encodeURIComponent(id)}/deletion`,
     pendingPlugins: '/api/admin/plugins/pending',
     storePlugins: '/api/admin/store/plugins',
     storePluginStatus: (id: string) => `/api/admin/store/plugins/${encodeURIComponent(id)}/status`,
     pendingReviews: '/api/admin/store/reviews/pending',
     reviewStatus: (id: string) => `/api/admin/store/reviews/${encodeURIComponent(id)}/status`,
+    pluginScanWaivers: '/api/admin/plugin-scan-waivers',
+    pluginScanWaiverById: (id: string) => `/api/admin/plugin-scan-waivers/${encodeURIComponent(id)}`,
     releases: '/api/releases',
     releaseByTag: (tag: string) => `/api/releases/${encodeURIComponent(tag)}`,
     publishRelease: (tag: string) => `/api/releases/${encodeURIComponent(tag)}/publish`,
@@ -95,6 +106,8 @@ export const API_ROUTES = {
     updateById: (id: string) => `/api/updates/${encodeURIComponent(id)}`,
     exchangeLatest: '/api/exchange/latest',
     exchangeRefresh: '/api/admin/exchange/refresh',
+    exchangeHistory: '/api/admin/exchange/history',
+    maintenanceRetention: '/api/admin/maintenance/retention',
     aiProviders: '/api/admin/ai/providers',
     aiProviderModels: '/api/admin/ai/providers/models',
     aiProviderTest: '/api/admin/ai/providers/test',
@@ -111,16 +124,40 @@ export const consoleApi = {
   // ─── Auth & Passkeys ──────────────────────────────────────────────────────
   getMe: () => apiGet<AuthUser | null>(API_ROUTES.auth.me),
   updateProfile: (payload: { name?: string | null, image?: string | null, locale?: 'en' | 'zh' | null }) =>
-    apiPatch<AuthUser>(API_ROUTES.auth.profile, payload),
+    apiPatch<AuthUser>(API_ROUTES.auth.profile, payload, undefined, { withCsrf: true }),
   verifyEmail: (payload: { email: string, token: string }) =>
     apiPost<{ success: boolean }>(API_ROUTES.auth.verify, payload),
   bindEmail: (payload: { email: string }) =>
-    apiPost<{ success: boolean }>(API_ROUTES.auth.bindEmail, payload),
+    apiPost<{ success?: boolean, ok?: boolean, email?: string }>(
+      API_ROUTES.auth.bindEmail,
+      payload,
+      undefined,
+      { withCsrf: true },
+    ),
   requestEmailSignIn: (payload: { email: string, callbackUrl?: string }) =>
-    apiPost<{ ok?: boolean, url?: string }>(API_ROUTES.auth.emailSignIn, payload),
+    apiPost<{ ok?: boolean, url?: string }>(
+      API_ROUTES.auth.emailSignIn,
+      payload,
+      undefined,
+      { withCsrf: true },
+    ),
   signInWithLoginToken: (payload: { loginToken: string, callbackUrl?: string }) =>
-    apiPost<{ ok?: boolean, url?: string, user?: AuthUser }>(API_ROUTES.auth.credentialsSignIn, payload),
-  signOut: () => apiPost<{ ok?: boolean }>(API_ROUTES.auth.signOut, {}),
+    apiPost<{ ok?: boolean, url?: string, user?: AuthUser }>(
+      API_ROUTES.auth.credentialsSignIn,
+      payload,
+      undefined,
+      { withCsrf: true },
+    ),
+  signOut: () => apiPost<{ ok?: boolean }>(API_ROUTES.auth.signOut, {}, undefined, { withCsrf: true }),
+  getAdminBootstrapStatus: () =>
+    apiGet<AdminBootstrapStatus>(API_ROUTES.auth.adminBootstrapStatus),
+  promoteAdminBootstrap: (payload: { secret: string }) =>
+    apiPost<{ success: boolean, user: { id: string, email: string, role: string } }>(
+      API_ROUTES.auth.adminBootstrapPromote,
+      payload,
+      undefined,
+      { withCsrf: true },
+    ),
   getPasskeyOptions: (email?: string) =>
     apiGet<Record<string, unknown>>(API_ROUTES.passkeys.options, email ? { email } : undefined),
   verifyPasskey: (credential: Record<string, unknown>) =>
@@ -197,6 +234,8 @@ export const consoleApi = {
     apiPatch<{ user: AdminUserItem }>(API_ROUTES.admin.userRole(id), { role }),
   updateAdminUserStatus: (id: string, status: 'active' | 'disabled') =>
     apiPatch<{ user: AdminUserItem }>(API_ROUTES.admin.userStatus(id), { status }),
+  requestAdminUserDeletion: (id: string, confirmEmail: string) =>
+    apiPost<AdminUserDeletionResponse>(API_ROUTES.admin.userDeletion(id), { confirmEmail }),
 
   // ─── Admin: Store & Plugin Review ─────────────────────────────────────────
   listPendingPlugins: () =>
@@ -214,6 +253,17 @@ export const consoleApi = {
     ),
   updateStoreReviewStatus: (id: string, status: 'approved' | 'rejected') =>
     apiPatch<{ review: AdminStoreReviewItem }>(API_ROUTES.admin.reviewStatus(id), { status }),
+  listPluginScanWaivers: (params?: { artifactSha256?: string }) =>
+    apiGet<{ waivers: AdminPluginScanWaiverItem[] }>(API_ROUTES.admin.pluginScanWaivers, params),
+  createPluginScanWaiver: (payload: {
+    artifactSha256: string
+    ruleId: PluginScanWaiverRuleId
+    reason: string
+    expiresAt: string
+    ticket?: string
+  }) => apiPost<{ waiver: AdminPluginScanWaiverItem }>(API_ROUTES.admin.pluginScanWaivers, payload),
+  revokePluginScanWaiver: (id: string) =>
+    apiDelete<{ waiver: AdminPluginScanWaiverItem }>(API_ROUTES.admin.pluginScanWaiverById(id)),
 
   // ─── Admin: Releases, Updates & Exchange ──────────────────────────────────
   listReleases: (params?: { channel?: string, status?: string, limit?: number, assets?: string }) =>
@@ -270,6 +320,8 @@ export const consoleApi = {
     API_ROUTES.admin.exchangeRefresh,
     {},
   ),
+  listAdminExchangeHistory: (params?: { limit?: number, offset?: number, target?: string }) =>
+    apiGet<AdminExchangeHistoryResponse>(API_ROUTES.admin.exchangeHistory, params),
 
   // ─── Admin: Unified AI Gateway ────────────────────────────────────────────
   listAiProviders: (params?: { vendor?: string, status?: string, ownerScope?: string }) =>

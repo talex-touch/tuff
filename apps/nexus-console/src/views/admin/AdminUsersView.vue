@@ -26,7 +26,7 @@ const session = useSession()
 
 const feedback = ref<{ type: 'success' | 'error', message: string } | null>(null)
 const pendingAction = ref<{
-  kind: 'role' | 'status'
+  kind: 'role' | 'status' | 'deletion'
   user: AdminUserItem
   nextValue: string
 } | null>(null)
@@ -71,7 +71,7 @@ const columns = computed<DataTableColumn<AdminUserItem>[]>(() => [
   { key: 'status', title: t('common.status'), minWidth: 120 },
   { key: 'emailState', title: t('admin.emailStateCol'), minWidth: 110 },
   { key: 'createdAt', title: t('common.createdAt'), minWidth: 150 },
-  { key: 'actions', title: t('common.actions'), type: 'actions', align: 'right', minWidth: 200 },
+  { key: 'actions', title: t('common.actions'), type: 'actions', align: 'right', minWidth: 270 },
 ])
 
 function isSelf(user: AdminUserItem): boolean {
@@ -85,10 +85,16 @@ async function confirmAction() {
   feedback.value = null
   try {
     const { kind, user, nextValue } = pendingAction.value
-    if (kind === 'role')
+    if (kind === 'role') {
       await consoleApi.updateAdminUserRole(user.id, nextValue as 'admin' | 'user')
-    else
+    }
+    else if (kind === 'status') {
       await consoleApi.updateAdminUserStatus(user.id, nextValue as 'active' | 'disabled')
+    }
+    else {
+      await consoleApi.requestAdminUserDeletion(user.id, user.email)
+      feedback.value = { type: 'success', message: t('admin.deleteUserSuccess', { email: user.email }) }
+    }
     pendingAction.value = null
     await userList.refresh()
   }
@@ -186,10 +192,18 @@ async function confirmAction() {
             <TxButton
               :variant="row.status === 'active' ? 'danger' : 'primary'"
               size="sm"
-              :disabled="isSelf(row) || row.status === 'merged'"
+              :disabled="isSelf(row) || row.status === 'merged' || row.status === 'deletion_pending'"
               @click="pendingAction = { kind: 'status', user: row, nextValue: row.status === 'active' ? 'disabled' : 'active' }"
             >
               {{ row.status === 'active' ? t('admin.disableUser') : t('admin.enableUser') }}
+            </TxButton>
+            <TxButton
+              variant="danger"
+              size="sm"
+              :disabled="isSelf(row) || row.status !== 'active'"
+              @click="pendingAction = { kind: 'deletion', user: row, nextValue: 'deletion_pending' }"
+            >
+              {{ t('admin.deleteUser') }}
             </TxButton>
           </div>
         </template>
@@ -198,11 +212,18 @@ async function confirmAction() {
 
     <ConsoleConfirmDialog
       :open="Boolean(pendingAction)"
-      :title="pendingAction?.kind === 'role' ? t('admin.changeRoleTitle') : t('admin.changeStatusTitle')"
+      :title="pendingAction?.kind === 'role'
+        ? t('admin.changeRoleTitle')
+        : pendingAction?.kind === 'deletion'
+          ? t('admin.deleteUserTitle')
+          : t('admin.changeStatusTitle')"
       :description="pendingAction?.kind === 'role'
         ? t('admin.changeRoleDesc', { email: pendingAction.user.email, role: pendingAction.nextValue })
-        : t('admin.changeStatusDesc', { email: pendingAction?.user.email || '', status: pendingAction?.nextValue || '' })"
-      :tone="pendingAction?.nextValue === 'disabled' ? 'danger' : 'warning'"
+        : pendingAction?.kind === 'deletion'
+          ? t('admin.deleteUserDesc', { email: pendingAction.user.email })
+          : t('admin.changeStatusDesc', { email: pendingAction?.user.email || '', status: pendingAction?.nextValue || '' })"
+      :require-text="pendingAction?.kind === 'deletion' ? pendingAction.user.email : undefined"
+      :tone="pendingAction?.kind === 'deletion' || pendingAction?.nextValue === 'disabled' ? 'danger' : 'warning'"
       :loading="acting"
       @update:open="!$event && (pendingAction = null)"
       @confirm="confirmAction"

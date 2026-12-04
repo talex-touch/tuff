@@ -1,16 +1,8 @@
-import type { H3Event } from 'h3'
-import { useRuntimeConfig } from 'nitropack/runtime'
+import { defineEventHandler } from 'h3'
+import { hasAdminBootstrapSecret } from '../../utils/adminBootstrapSecret'
 import { requireAuth } from '../../utils/auth'
 import { ensureDeviceForRequest, getUserAccountOverview, getUserById } from '../../utils/authStore'
 import { normalizeLocaleCode } from '../../utils/locale'
-
-function hasBootstrapSecret(event: H3Event) {
-  const config = useRuntimeConfig(event)
-  const secret = typeof config.adminBootstrap?.secret === 'string'
-    ? config.adminBootstrap.secret.trim()
-    : ''
-  return secret.length > 0
-}
 
 export default defineEventHandler(async (event) => {
   const auth = await requireAuth(event)
@@ -22,7 +14,7 @@ export default defineEventHandler(async (event) => {
     return null
 
   const { passkeyCount, bootstrap } = await getUserAccountOverview(event, user)
-  const bootstrapEnabled = hasBootstrapSecret(event)
+  const bootstrapEnabled = hasAdminBootstrapSecret(event)
 
   return {
     id: user.id,
