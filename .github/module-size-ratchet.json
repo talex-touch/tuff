@@ -50,9 +50,9 @@
     },
     {
       "file": "apps/core-app/src/main/modules/box-tool/search-engine/search-core.ts",
-      "ceiling": 2405,
+      "ceiling": 1981,
       "issue": "#343 (Wave 0)",
-      "note": "2026-11-17: 2,405 code lines (2,850 raw lines; grew back from ~1,880 in the 2026-07 search audit). Ratcheted ahead of 3.0 Phase 1 utilityProcess / SearchEngineCore split."
+      "note": "2026-11-17: 2,405 code lines (2,850 raw lines; grew back from ~1,880 in the 2026-07 search audit). Ratcheted ahead of 3.0 Phase 1 utilityProcess / SearchEngineCore split. 2026-12-05: search trace/Sentry/execute telemetry moved to search-telemetry-service.ts and index-commit stream coalescing/throttled recommendation invalidation moved to search-index-commit-dispatcher.ts, 2,405 -> 1,981."
     }
   ]
 }

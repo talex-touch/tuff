@@ -91,10 +91,10 @@ catalog:
 
 catalogs:
   build:
-    '@nuxt/content': ^3.15.0
+    '@nuxt/content': ^3.17.0
     '@nuxt/devtools': 3.4.3
     '@nuxt/eslint': 1.15.2
-    '@nuxt/kit': 4.5.2
+    '@nuxt/kit': 4.6.4
     '@nuxtjs/color-mode': ^3.5.2
     '@nuxtjs/i18n': ^10.4.0
     '@pinia/nuxt': ^1.0.2
@@ -103,7 +103,7 @@ catalogs:
     '@unocss/preset-typography': ^66.7.5
     '@vite-pwa/nuxt': ^1.1.1
     '@vueuse/nuxt': ^13.9.0
-    nuxt: 4.5.2
+    nuxt: 4.6.4
     unocss: ^66.7.5
     unplugin: ^2.3.11
     vite: ^7.3.7
@@ -152,6 +152,8 @@ allowBuilds:
 overrides:
   '@babel/core': 7.29.6
   '@babel/plugin-transform-modules-systemjs': 7.29.4
+  '@hono/node-server': 2.1.11
+  '@humanfs/node@^0.16.0': 0.16.8
   # @nuxtjs/i18n aliases vue-i18n and @intlify/* to paths it resolves itself, so every importer
   # must resolve one version of the family; two sets break the Nexus build.
   '@intlify/core': 11.4.16
@@ -180,17 +182,18 @@ overrides:
   devalue: 5.9.3
   diff@^4.0.0: 4.0.4
   diff@^8.0.0: 8.0.4
-  dompurify: 3.4.17
+  dompurify: 3.5.1
   esbuild: 0.28.1
-  fast-uri: 3.1.7
+  fast-uri: 3.1.9
   fast-xml-parser: 5.10.1
   flatted: 3.4.2
   follow-redirects: 1.16.2
   form-data: 4.0.6
+  glob@^13.0.0: 13.0.7
   h3: 1.15.11
-  hono: 4.12.34
+  hono: 4.13.23
   immutable: 5.1.9
-  ip-address: 10.3.1
+  ip-address: 10.7.7
   js-cookie: 3.0.7
   js-yaml: 4.3.2
   langsmith: 0.6.0
@@ -204,11 +207,12 @@ overrides:
   minimatch@^9.0.0: 9.0.9
   nanoid@^3.0.0: 3.3.18
   nitropack: 2.14.0
-  node-forge: 1.4.1
+  node-forge: 1.4.4
   nuxt: catalog:build
   picomatch@^2.0.0: 2.3.2
   picomatch@^4.0.0: 4.0.5
   postcss: 8.5.33
+  postcss-selector-parser@^7.0.0: 7.2.1
   preact: 10.29.6
   qs: 6.16.1
   proxy-addr: 2.0.8
@@ -217,7 +221,7 @@ overrides:
   rollup@^3.0.0: 3.30.0
   rollup@^4.0.0: 4.62.2
   semver@^7.0.0: 7.8.5
-  serialize-javascript: 7.0.7
+  serialize-javascript: 7.1.4
   seroval: 1.6.11
   shell-quote: 1.12.0
   socket.io-parser@^4.0.0: 4.2.7
