@@ -484,6 +484,15 @@ describe('Cloudflare Workers Static Assets staging pipeline', () => {
       const llms = readFileSync(join(stageRoot, 'docs/llms.txt'), 'utf8')
       expect(llms).toContain('https://tuff.tagzxia.com/en/docs/')
       expect(llms).not.toMatch(/localhost/i)
+      expect(readFileSync(join(stageRoot, 'en/docs/llms.txt'), 'utf8')).toBe(llms)
+      expect(readFileSync(join(stageRoot, 'en/docs/search-index.en.json'), 'utf8')).toBe(
+        readFileSync(join(stageRoot, 'docs/search-index.en.json'), 'utf8'),
+      )
+      expect(readFileSync(join(stageRoot, 'en/docs/search-index.zh.json'), 'utf8')).toBe(
+        readFileSync(join(stageRoot, 'docs/search-index.zh.json'), 'utf8'),
+      )
+      expect(headers).toContain('/en/docs/search-index.*.json')
+      expect(headers).toContain('/en/docs/llms.txt')
 
       const sitemap = readFileSync(join(stageRoot, 'sitemap.xml'), 'utf8')
       expect(sitemap).toContain('https://tuff.tagzxia.com/en/updates/all')
