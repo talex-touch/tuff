@@ -435,8 +435,18 @@ describe('content capacity policy transitions', () => {
       expect((await client.execute('SELECT status FROM file_index_progress')).rows).toEqual([
         { status: 'pending' }
       ])
-      expect((await client.execute('SELECT content FROM files')).rows).toEqual([
-        { content: 'replacement body' }
+      expect((await client.execute('SELECT content FROM files')).rows).toEqual([{ content: null }])
+      const extRows = (
+        await client.execute(
+          'SELECT key, value FROM file_extensions WHERE file_id = 7 ORDER BY key ASC'
+        )
+      ).rows
+      expect(extRows).toEqual([
+        { key: FILE_CONTENT_CHUNKS_KEY, value: '[{"text":"replacement body"}]' },
+        {
+          key: 'content_hash',
+          value: expect.stringMatching(/^[a-f0-9]{64}$/)
+        }
       ])
     } finally {
       runtime.dispose()

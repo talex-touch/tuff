@@ -1134,12 +1134,14 @@ export class SearchIndexService {
         f.last_indexed_at AS lastIndexedAt,
         f.is_dir AS isDir,
         f.type AS type,
-        f.content AS content,
+        COALESCE(f.content, NULLIF(si.content, '')) AS content,
         f.embedding_status AS embeddingStatus,
         fe.key AS extensionKey,
         fe.value AS extensionValue
       FROM files f
       LEFT JOIN file_extensions fe ON f.id = fe.file_id
+      LEFT JOIN search_index_meta sim ON sim.provider_id = 'file-provider' AND sim.item_id = f.path
+      LEFT JOIN search_index si ON si.rowid = sim.fts_rowid
       WHERE (+f.type = 'file' OR +f.type = 'directory')
         AND f.path IN (${sql.join(
           uniquePaths.map((p) => sql`${p}`),
@@ -1212,12 +1214,14 @@ export class SearchIndexService {
         f.last_indexed_at AS lastIndexedAt,
         f.is_dir AS isDir,
         f.type AS type,
-        f.content AS content,
+        COALESCE(f.content, NULLIF(si.content, '')) AS content,
         f.embedding_status AS embeddingStatus,
         fe.key AS extensionKey,
         fe.value AS extensionValue
       FROM files f
       LEFT JOIN file_extensions fe ON f.id = fe.file_id
+      LEFT JOIN search_index_meta sim ON sim.provider_id = 'file-provider' AND sim.item_id = f.path
+      LEFT JOIN search_index si ON si.rowid = sim.fts_rowid
       WHERE +f.type = 'file'
         AND f.id IN (${sql.join(
           uniqueIds.map((id) => sql`${id}`),

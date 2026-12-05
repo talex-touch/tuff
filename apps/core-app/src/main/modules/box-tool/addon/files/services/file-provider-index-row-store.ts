@@ -173,7 +173,10 @@ export class FileProviderIndexRowStore {
         sql: "UPDATE search_index SET content = '' WHERE provider = ?",
         args: [this.deps.sourceId]
       },
-      { sql: "DELETE FROM file_extensions WHERE key = 'content_chunks'", args: [] }
+      {
+        sql: "DELETE FROM file_extensions WHERE key IN ('content_chunks', 'content_hash')",
+        args: []
+      }
     ]
 
     if (this.deps.isSearchSplitEnabled()) {

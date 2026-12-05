@@ -608,3 +608,9 @@ export function getTypeTagsForExtension(extension: string): FileTypeTag[] {
   const metadata = EXTENSION_METADATA[extension]
   return metadata?.tags ?? ['other']
 }
+
+/**
+ * `file_extensions` key holding the SHA-256 hex digest of indexed file body
+ * content so `files.content` can stay NULL (single copy in `search_index`).
+ */
+export const FILE_CONTENT_HASH_KEY = 'content_hash'

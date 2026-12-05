@@ -1,5 +1,5 @@
 import { createClient, type Client } from '@libsql/client'
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/libsql'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,7 +8,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { IndexedWorkerPersistEntryMapperService } from '@talex-touch/utils/search'
 import * as schema from '../../../db/schema'
 import { isSqliteStorageFullError } from '../../../db/sqlite-retry'
+import { FILE_CONTENT_HASH_KEY } from '../addon/files/constants'
 import {
+  sha256Hex,
   SqliteFileIndexPersistenceRepository,
   type FileMetadataUpdateRecord,
   type FilePersistenceEntry
@@ -74,6 +76,14 @@ describe('SqliteFileIndexPersistenceRepository', () => {
         last_error TEXT,
         started_at INTEGER,
         updated_at INTEGER NOT NULL DEFAULT 0
+      )
+    `)
+    await client.execute(`
+      CREATE TABLE file_extensions (
+        file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        value TEXT,
+        PRIMARY KEY (file_id, key)
       )
     `)
     await client.execute(`
@@ -467,7 +477,18 @@ describe('SqliteFileIndexPersistenceRepository fileVersion fencing', () => {
       staleFileIds: []
     })
     const freshFiles = await db.select().from(schema.files).where(eq(schema.files.id, 1))
-    expect(freshFiles[0]?.content).toBe('mapped-content')
+    expect(freshFiles[0]?.content).toBeNull()
+    expect(
+      await db
+        .select()
+        .from(schema.fileExtensions)
+        .where(
+          and(
+            eq(schema.fileExtensions.fileId, 1),
+            eq(schema.fileExtensions.key, FILE_CONTENT_HASH_KEY)
+          )
+        )
+    ).toEqual([expect.objectContaining({ value: sha256Hex('mapped-content') })])
     expect(await db.select().from(schema.fileIndexProgress)).toEqual([
       expect.objectContaining({ fileId: 1, status: 'completed' })
     ])
@@ -502,7 +523,18 @@ describe('SqliteFileIndexPersistenceRepository fileVersion fencing', () => {
       supersededFileIds: []
     })
     const freshFiles = await db.select().from(schema.files).where(eq(schema.files.id, 1))
-    expect(freshFiles[0]?.content).toBe('mapped-content')
+    expect(freshFiles[0]?.content).toBeNull()
+    expect(
+      await db
+        .select()
+        .from(schema.fileExtensions)
+        .where(
+          and(
+            eq(schema.fileExtensions.fileId, 1),
+            eq(schema.fileExtensions.key, FILE_CONTENT_HASH_KEY)
+          )
+        )
+    ).toEqual([expect.objectContaining({ value: sha256Hex('mapped-content') })])
     expect(await db.select().from(schema.fileIndexProgress)).toEqual([
       expect.objectContaining({ fileId: 1, status: 'completed' })
     ])
@@ -568,7 +600,18 @@ describe('SqliteFileIndexPersistenceRepository fileVersion fencing', () => {
     })
 
     const files = await db.select().from(schema.files).where(eq(schema.files.id, 1))
-    expect(files[0]?.content).toBe('stale-content')
+    expect(files[0]?.content).toBeNull()
+    expect(
+      await db
+        .select()
+        .from(schema.fileExtensions)
+        .where(
+          and(
+            eq(schema.fileExtensions.fileId, 1),
+            eq(schema.fileExtensions.key, FILE_CONTENT_HASH_KEY)
+          )
+        )
+    ).toEqual([expect.objectContaining({ value: sha256Hex('stale-content') })])
     const progress = await db.select().from(schema.fileIndexProgress)
     expect(progress).toEqual([expect.objectContaining({ fileId: 1, status: 'completed' })])
   })
@@ -599,7 +642,18 @@ describe('SqliteFileIndexPersistenceRepository fileVersion fencing', () => {
     })
 
     const files = await db.select().from(schema.files).where(eq(schema.files.id, 1))
-    expect(files[0]?.content).toBe('stale-content')
+    expect(files[0]?.content).toBeNull()
+    expect(
+      await db
+        .select()
+        .from(schema.fileExtensions)
+        .where(
+          and(
+            eq(schema.fileExtensions.fileId, 1),
+            eq(schema.fileExtensions.key, FILE_CONTENT_HASH_KEY)
+          )
+        )
+    ).toEqual([expect.objectContaining({ value: sha256Hex('stale-content') })])
   })
 
   it('does not fence a legacy result that carries no fileVersion', async () => {
@@ -612,15 +666,31 @@ describe('SqliteFileIndexPersistenceRepository fileVersion fencing', () => {
     })
 
     const files = await db.select().from(schema.files).where(eq(schema.files.id, 1))
-    expect(files[0]?.content).toBe('stale-content')
+    expect(files[0]?.content).toBeNull()
+    expect(
+      await db
+        .select()
+        .from(schema.fileExtensions)
+        .where(
+          and(
+            eq(schema.fileExtensions.fileId, 1),
+            eq(schema.fileExtensions.key, FILE_CONTENT_HASH_KEY)
+          )
+        )
+    ).toEqual([expect.objectContaining({ value: sha256Hex('stale-content') })])
   })
 
   it('refuses content for a file without any once the index reaches its reserve, and still replaces content', async () => {
     const { db, repository } = await seedFile(2, null)
     await client!.execute(`
       INSERT INTO files (id, path, name, mtime, ctime, last_indexed_at, is_dir, type, content)
-      VALUES (2, '/synthetic/read.txt', 'read.txt', 2, 2, 0, 0, 'file', 'read before')
+      VALUES (2, '/synthetic/read.txt', 'read.txt', 2, 2, 0, 0, 'file', 'read before'),
+             (3, '/synthetic/plan-c.txt', 'plan-c.txt', 2, 2, 0, 0, 'file', NULL)
     `)
+    await client!.execute({
+      sql: 'INSERT INTO file_extensions (file_id, key, value) VALUES (?, ?, ?)',
+      args: [3, FILE_CONTENT_HASH_KEY, sha256Hex('plan-c before')]
+    })
     const pages = Number((await client!.execute('PRAGMA page_count')).rows[0]?.page_count)
     // One free page under the cap, which is within its reserve.
     await client!.execute(`PRAGMA max_page_count = ${pages + 1}`)
@@ -631,18 +701,38 @@ describe('SqliteFileIndexPersistenceRepository fileVersion fencing', () => {
     await expect(repository.persistEntries([entry(2, 2_000)])).resolves.toMatchObject({
       fileUpdates: 1
     })
+    await expect(repository.persistEntries([entry(3, 2_000)])).resolves.toMatchObject({
+      fileUpdates: 1
+    })
     const contentById = async () =>
       new Map((await db.select().from(schema.files)).map((row) => [row.id, row.content ?? null]))
+    const contentHashById = async () =>
+      new Map(
+        (
+          await db
+            .select()
+            .from(schema.fileExtensions)
+            .where(eq(schema.fileExtensions.key, FILE_CONTENT_HASH_KEY))
+        ).map((row) => [row.fileId, row.value])
+      )
     expect(await contentById()).toEqual(
       new Map([
         [1, null],
-        [2, 'stale-content']
+        [2, null],
+        [3, null]
+      ])
+    )
+    expect(await contentHashById()).toEqual(
+      new Map([
+        [2, sha256Hex('stale-content')],
+        [3, sha256Hex('stale-content')]
       ])
     )
 
     await client!.execute('PRAGMA max_page_count = 1000000')
     await repository.persistEntries([entry(1, 2_000)])
-    expect((await contentById()).get(1)).toBe('stale-content')
+    expect((await contentById()).get(1)).toBeNull()
+    expect((await contentHashById()).get(1)).toBe(sha256Hex('stale-content'))
   })
 
   it('reports a deleted parent as stale rather than superseded', async () => {
@@ -788,7 +878,13 @@ describe('SqliteFileIndexPersistenceRepository durable content locators', () => 
       .where(eq(schema.fileExtensions.key, 'content_chunks'))
     const reopenedChunks = reopened.flatMap((row) => (row.value ? [JSON.parse(row.value)] : []))
     expect(reopenedChunks).toEqual([chunks])
-    expect((await db.select().from(schema.files))[0]?.content).toBe(update.fileUpdate!.content)
+    expect((await db.select().from(schema.files))[0]?.content).toBeNull()
+    expect(
+      await db
+        .select()
+        .from(schema.fileExtensions)
+        .where(eq(schema.fileExtensions.key, FILE_CONTENT_HASH_KEY))
+    ).toEqual([expect.objectContaining({ value: sha256Hex(update.fileUpdate!.content!) })])
     expect((await db.select().from(schema.embeddings)).map((row) => row.contentHash)).toEqual([
       'old-page'
     ])
@@ -810,7 +906,13 @@ describe('SqliteFileIndexPersistenceRepository durable content locators', () => 
       .where(eq(schema.fileExtensions.key, 'content_chunks'))
     const afterStaleChunks = afterStale.flatMap((row) => (row.value ? [JSON.parse(row.value)] : []))
     expect(afterStaleChunks).toEqual([replacement])
-    expect((await db.select().from(schema.files))[0]?.content).toBe(replacement[0]!.text)
+    expect((await db.select().from(schema.files))[0]?.content).toBeNull()
+    expect(
+      await db
+        .select()
+        .from(schema.fileExtensions)
+        .where(eq(schema.fileExtensions.key, FILE_CONTENT_HASH_KEY))
+    ).toEqual([expect.objectContaining({ value: sha256Hex(replacement[0]!.text) })])
     expect(await db.select().from(schema.embeddings)).toEqual([])
 
     await repository.persistEntries([
