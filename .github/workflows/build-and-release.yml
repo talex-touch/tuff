@@ -596,8 +596,8 @@ jobs:
               }
             elif [ "$RUNNER_OS" = "macOS" ]; then
               echo "Building macOS arm64 beta..."
-              echo "Using NODE_OPTIONS=--max-old-space-size=6144 for macOS arm64 beta build"
-              NODE_OPTIONS="--max-old-space-size=6144" SKIP_INSTALL_APP_DEPS=true pnpm build:app --target=mac --arch=arm64 --type=beta || {
+              echo "Using NODE_OPTIONS=--max-old-space-size=8192 for macOS arm64 beta build"
+              NODE_OPTIONS="--max-old-space-size=8192" SKIP_INSTALL_APP_DEPS=true pnpm build:app --target=mac --arch=arm64 --type=beta || {
                 BUILD_FAILED=true
                 echo "ERROR: macOS beta build failed with exit code $?"
               }
@@ -618,8 +618,8 @@ jobs:
               }
             elif [ "$RUNNER_OS" = "macOS" ]; then
               echo "Building macOS arm64 snapshot..."
-              echo "Using NODE_OPTIONS=--max-old-space-size=6144 for macOS arm64 snapshot build"
-              NODE_OPTIONS="--max-old-space-size=6144" SKIP_INSTALL_APP_DEPS=true pnpm build:app --target=mac --arch=arm64 --type=snapshot || {
+              echo "Using NODE_OPTIONS=--max-old-space-size=8192 for macOS arm64 snapshot build"
+              NODE_OPTIONS="--max-old-space-size=8192" SKIP_INSTALL_APP_DEPS=true pnpm build:app --target=mac --arch=arm64 --type=snapshot || {
                 BUILD_FAILED=true
                 echo "ERROR: macOS snapshot build failed with exit code $?"
               }
@@ -640,8 +640,8 @@ jobs:
               }
             elif [ "$RUNNER_OS" = "macOS" ]; then
               echo "Building macOS arm64 release..."
-              echo "Using NODE_OPTIONS=--max-old-space-size=6144 for macOS arm64 release build"
-              NODE_OPTIONS="--max-old-space-size=6144" SKIP_INSTALL_APP_DEPS=true pnpm build:app --target=mac --arch=arm64 --type=release || {
+              echo "Using NODE_OPTIONS=--max-old-space-size=8192 for macOS arm64 release build"
+              NODE_OPTIONS="--max-old-space-size=8192" SKIP_INSTALL_APP_DEPS=true pnpm build:app --target=mac --arch=arm64 --type=release || {
                 BUILD_FAILED=true
                 echo "ERROR: macOS release build failed with exit code $?"
               }

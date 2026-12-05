@@ -212,7 +212,7 @@ function verifyMacFileEventsBackend(target) {
 }
 
 function ensureBuildNodeOptions(buildEnv) {
-  const defaultHeapSize = process.env.BUILD_HEAP_MB || '6144'
+  const defaultHeapSize = process.env.BUILD_HEAP_MB || '8192'
   const hasHeapLimit = /--max-old-space-size(?:=|\s+)\d+/.test(buildEnv.NODE_OPTIONS || '')
 
   if (!hasHeapLimit) {
