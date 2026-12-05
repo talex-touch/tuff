@@ -72,7 +72,6 @@ const EXPECTED_PLUGIN_DOC_GAPS = new Set([
   'touch-quickops',
   'touch-regex-lab',
   'touch-snipaste',
-  'touch-snippets',
   'touch-svg-craft',
   'touch-text-tools',
   'touch-totp-vault',
