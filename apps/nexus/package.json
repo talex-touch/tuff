@@ -58,7 +58,7 @@
     "echarts": "^6.1.0",
     "gsap": "catalog:",
     "h3": "1.15.11",
-    "katex": "^0.16.45",
+    "katex": "~0.18.10",
     "mermaid": "catalog:",
     "micromark-extension-math": "^3.1.0",
     "nitropack": "^2.14.0",

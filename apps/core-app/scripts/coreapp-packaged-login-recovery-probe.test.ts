@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildScenarioFailures,
+  clickLoginExpression,
+  routeToSettingsExpression,
   selectSettingsTarget,
   type DevToolsTarget,
   type LoginRecoveryDom
@@ -59,6 +61,55 @@ describe('coreapp packaged login recovery probe checks', () => {
     ])
 
     expect(selected?.target.id).toBe('settings')
+  })
+
+  it('refuses to select overlay or devtools targets when no main/settings target exists', () => {
+    const selected = selectSettingsTarget([
+      {
+        target: makeTarget('devtools', 'devtools://devtools/bundled/inspector.html', 'DevTools'),
+        dom: makeDom({ href: 'devtools://devtools/bundled/inspector.html', bodyText: 'DevTools' })
+      },
+      {
+        target: makeTarget('corebox', 'app://tuff/#/core-box', 'CoreBox'),
+        dom: makeDom({ href: 'app://tuff/#/core-box', bodyText: 'Login' })
+      }
+    ])
+
+    expect(selected).toBeUndefined()
+  })
+
+  it('routes to #/setting/overview and matches English Login button copy', () => {
+    const routeExpr = routeToSettingsExpression()
+    expect(routeExpr).toContain('/setting/overview')
+
+    const loginExpr = clickLoginExpression()
+    expect(loginExpr).toContain('Login')
+    expect(loginExpr).toContain('登录')
+  })
+
+  it('passes English browser-open failure evidence when copy strings are in English', () => {
+    const failures = buildScenarioFailures(
+      'browser-open-failure',
+      makeDom({
+        href: 'app://tuff/#/setting/overview',
+        bodyText:
+          'Account\nLogin\nThe system browser did not open automatically, but the sign-in session is still waiting.',
+        dialogText:
+          'Complete sign-in in your browser\nThe system browser did not open automatically, but the sign-in session is still waiting. Code: TUFF26.',
+        manualHintText:
+          'The system browser did not open automatically, but the sign-in session is still waiting.',
+        loginStageText:
+          'The authorization page has been opened. Reopen it if the page did not open or was closed. 120s remaining.',
+        visibleButtons: ['Copy sign-in link', 'Copy code', 'Reopen', 'Cancel sign-in']
+      }),
+      'login-browser-open-failure.png',
+      {
+        link: 'success',
+        code: 'success'
+      }
+    )
+
+    expect(failures).toEqual([])
   })
 
   it('passes browser-open failure evidence with copy actions and screenshot', () => {

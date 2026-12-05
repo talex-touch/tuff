@@ -4,7 +4,9 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:net'
 import path from 'node:path'
 import process from 'node:process'
+import { pathToFileURL } from 'node:url'
 import packageJson from '../package.json'
+import { RAW_MAIN_PROCESS_CHANNEL } from '../src/shared/ipc/raw-channel'
 
 type AppIndexLaunchKind = 'path' | 'shortcut' | 'uwp' | 'protocol'
 type AppIndexDiagnosticStageKey = 'precise' | 'phrase' | 'prefix' | 'fts' | 'ngram' | 'subsequence'
@@ -21,7 +23,7 @@ interface CliOptions {
   launchTimeoutMs: number
 }
 
-interface DevToolsTarget {
+export interface DevToolsTarget {
   id: string
   title: string
   type: string
@@ -253,20 +255,27 @@ function buildArtifactPaths(options: CliOptions): ProbeResult['artifactPaths'] {
   }
 }
 
+export function buildIsolatedAppSetting(): {
+  beginner: { init: boolean }
+  dev: { developerMode: boolean }
+} {
+  return {
+    beginner: {
+      init: true
+    },
+    dev: {
+      developerMode: true
+    }
+  }
+}
+
 async function prepareIsolatedUserData(options: CliOptions): Promise<void> {
   await rm(options.userDataDir, { recursive: true, force: true })
   const configDir = path.join(options.userDataDir, 'tuff', 'modules', 'config')
   await mkdir(configDir, { recursive: true })
   await writeFile(
     path.join(configDir, 'app-setting.ini'),
-    JSON.stringify({
-      beginner: {
-        init: true
-      },
-      dev: {
-        advancedSettings: true
-      }
-    })
+    JSON.stringify(buildIsolatedAppSetting())
   )
 }
 
@@ -677,22 +686,65 @@ async function seedEntriesWithSqliteFallback(
   }
 }
 
-function waitForAppIndexReadyExpression(timeoutMs = 18_000): string {
-  return `async () => {
-    const invoke = window.electron?.ipcRenderer?.invoke?.bind(window.electron.ipcRenderer)
-    if (!invoke) throw new Error('window.electron.ipcRenderer.invoke is unavailable')
+/**
+ * Renderer-side channel request helper for `Runtime.evaluate`.
+ *
+ * Preload deliberately exposes `send` / `on` / `removeListener` without `invoke` (#1775),
+ * while `AppEvents.appIndex.*` listens on the raw main channel.
+ */
+function channelRequestPrelude(): string {
+  return `
+    const bridge = window.electron?.ipcRenderer
+    if (!bridge || typeof bridge.send !== 'function' || typeof bridge.on !== 'function') {
+      throw new Error('window.electron.ipcRenderer send/on are unavailable')
+    }
     const invokeWithTimeout = (eventName, payload, timeoutMs = 2500) =>
-      Promise.race([
-        invoke(eventName, payload),
-        new Promise((resolve) => setTimeout(() => resolve({ success: false, status: 'timeout', reason: 'ipc-timeout' }), timeoutMs))
-      ])
+      new Promise((resolve) => {
+        const id = Date.now() + '#' + eventName + '@probe' + Math.random().toString(16).slice(2)
+        let settled = false
+        let off = null
+        let timer = null
+        const finish = (value) => {
+          if (settled) return
+          settled = true
+          if (timer !== null) clearTimeout(timer)
+          if (typeof off === 'function') off()
+          resolve(value)
+        }
+        off = bridge.on(${JSON.stringify(RAW_MAIN_PROCESS_CHANNEL)}, (_event, raw) => {
+          if (!raw || typeof raw !== 'object') return
+          if (raw.header && raw.header.status !== 'reply') return
+          if (!raw.sync || raw.sync.id !== id) return
+          finish(raw.data)
+        })
+        timer = setTimeout(
+          () => finish({ success: false, status: 'timeout', reason: 'ipc-timeout' }),
+          timeoutMs
+        )
+        bridge.send(${JSON.stringify(RAW_MAIN_PROCESS_CHANNEL)}, {
+          code: 200,
+          data: payload,
+          sync: { timeStamp: Date.now(), timeout: timeoutMs, id },
+          name: eventName,
+          header: { status: 'request', type: 'main' }
+        })
+      })
+  `
+}
+
+export function waitForAppIndexReadyExpression(timeoutMs = 18_000): string {
+  return `async () => {
+    ${channelRequestPrelude()}
     const startedAt = Date.now()
     let lastResult = null
     while (Date.now() - startedAt < ${timeoutMs}) {
       try {
         const listedEntries = await invokeWithTimeout(${JSON.stringify(APP_INDEX_EVENTS.listEntries)})
-        lastResult = { ready: true, listedEntries }
-        return lastResult
+        if (listedEntries?.status !== 'timeout') {
+          lastResult = { ready: true, listedEntries }
+          return lastResult
+        }
+        lastResult = { ready: false, reason: listedEntries.reason || 'ipc-timeout' }
       } catch (error) {
         lastResult = {
           ready: false,
@@ -705,19 +757,13 @@ function waitForAppIndexReadyExpression(timeoutMs = 18_000): string {
   }`
 }
 
-function buildSeedExpression(seedEntries: ManagedEntrySeed[]): string {
+export function buildSeedExpression(seedEntries: ManagedEntrySeed[]): string {
   return `async () => {
-    const invoke = window.electron?.ipcRenderer?.invoke?.bind(window.electron.ipcRenderer)
-    if (!invoke) throw new Error('window.electron.ipcRenderer.invoke is unavailable')
+    ${channelRequestPrelude()}
     const entries = ${JSON.stringify(seedEntries)}
     const results = []
     const diagnostics = {}
     const reindexResults = {}
-    const invokeWithTimeout = (eventName, payload, timeoutMs = 2500) =>
-      Promise.race([
-        invoke(eventName, payload),
-        new Promise((resolve) => setTimeout(() => resolve({ success: false, status: 'timeout', reason: 'ipc-timeout' }), timeoutMs))
-      ])
     const invokeWithRetry = async (eventName, payload, accepts) => {
       let lastResult = null
       for (let attempt = 0; attempt < 10; attempt += 1) {
@@ -804,22 +850,16 @@ function buildSeedExpression(seedEntries: ManagedEntrySeed[]): string {
   }`
 }
 
-function buildDiagnosticRefreshExpression(seedEntries: ManagedEntrySeed[]): string {
+export function buildDiagnosticRefreshExpression(seedEntries: ManagedEntrySeed[]): string {
   return `async () => {
-    const invoke = window.electron?.ipcRenderer?.invoke?.bind(window.electron.ipcRenderer)
-    if (!invoke) throw new Error('window.electron.ipcRenderer.invoke is unavailable')
+    ${channelRequestPrelude()}
     const entries = ${JSON.stringify(seedEntries)}
     const diagnostics = {}
     const reindexResults = {}
-    const invokeWithTimeout = (eventName, payload, timeoutMs = 3500) =>
-      Promise.race([
-        invoke(eventName, payload),
-        new Promise((resolve) => setTimeout(() => resolve({ success: false, status: 'timeout', reason: 'ipc-timeout' }), timeoutMs))
-      ])
     const invokeWithRetry = async (eventName, payload, accepts) => {
       let lastResult = null
       for (let attempt = 0; attempt < 10; attempt += 1) {
-        lastResult = await invokeWithTimeout(eventName, payload)
+        lastResult = await invokeWithTimeout(eventName, payload, 3500)
         if (accepts(lastResult)) return lastResult
         if (lastResult?.reason !== 'db-not-ready' && lastResult?.error !== 'db-not-ready') {
           return lastResult
@@ -869,28 +909,89 @@ function buildDiagnosticRefreshExpression(seedEntries: ManagedEntrySeed[]): stri
   }`
 }
 
-function openManagerExpression(): string {
+export const OPEN_MANAGER_EXPRESSION_TIMEOUT_MS = 35_000
+export const OPEN_MANAGER_EVALUATE_TIMEOUT_MS = 45_000
+
+export function openManagerExpression(timeoutMs = OPEN_MANAGER_EXPRESSION_TIMEOUT_MS): string {
   return `async () => {
+    const textOf = (node) => (node?.textContent || '').replace(/\\s+/g, ' ').trim()
+    const deadline = Date.now() + ${timeoutMs}
+    const waitForValue = async (read, stepMaxMs = 12000) => {
+      const stepDeadline = Math.min(deadline, Date.now() + stepMaxMs)
+      while (Date.now() < stepDeadline) {
+        const value = read()
+        if (value) return value
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      }
+      return read() || null
+    }
+    const findManagerButton = () =>
+      Array.from(document.querySelectorAll('button')).find((button) => {
+        const text = textOf(button)
+        return text.includes('Open Manager') || text.includes('打开管理')
+      }) || null
+
     if (window.__VUE_ROUTER__?.push) {
-      await window.__VUE_ROUTER__.push({ path: '/setting', query: { section: 'file-index' } })
+      await window.__VUE_ROUTER__.push('/setting/file-index')
     } else {
-      location.hash = '#/setting?section=file-index'
+      location.hash = '#/setting/file-index'
     }
-    await new Promise((resolve) => setTimeout(resolve, 2200))
-    document.querySelector('[data-settings-section="file-index"]')?.scrollIntoView({ block: 'start' })
-    await new Promise((resolve) => setTimeout(resolve, 600))
-    const buttons = Array.from(document.querySelectorAll('button'))
-    const managerButton = buttons.find((button) => {
-      const text = (button.textContent || '').trim()
-      return text.includes('Open Manager') || text.includes('打开管理')
+
+    const fileIndexButton = await waitForValue(() => {
+      if (!location.hash.startsWith('#/setting/file-index')) return null
+      if (!document.querySelector('.SettingsPage')) return null
+      return findManagerButton()
     })
-    if (!managerButton) {
-      return { opened: false, reason: 'manager-button-not-found', text: document.body?.innerText?.slice(0, 2000) || '' }
+    if (!fileIndexButton) {
+      return {
+        opened: false,
+        reason: 'manager-button-not-found',
+        href: location.href,
+        text: document.body?.innerText?.slice(0, 2000) || ''
+      }
     }
-    managerButton.click()
-    await new Promise((resolve) => setTimeout(resolve, 1800))
+    fileIndexButton.scrollIntoView({ block: 'center' })
+    fileIndexButton.click()
+
+    // SettingFileIndex "Open Manager" routes to /setting/applications, whose aside-footer button
+    // opens the launch-zone drawer housing <SettingFileIndexAppIndexManager />.
+    const immediateManager = await waitForValue(
+      () => document.querySelector('.app-index-manager'),
+      1500
+    )
+    if (immediateManager) {
+      return {
+        opened: true,
+        href: location.href,
+        text: document.body?.innerText?.slice(0, 2000) || ''
+      }
+    }
+
+    const applicationsButton = await waitForValue(() => {
+      if (!location.hash.startsWith('#/setting/applications')) return null
+      if (!document.querySelector('.SettingsPage')) return null
+      return findManagerButton()
+    })
+    if (!applicationsButton) {
+      return {
+        opened: false,
+        reason: 'applications-manager-button-not-found',
+        href: location.href,
+        text: document.body?.innerText?.slice(0, 2000) || ''
+      }
+    }
+    applicationsButton.scrollIntoView({ block: 'center' })
+    applicationsButton.click()
+
+    const manager = await waitForValue(
+      () =>
+        document.querySelector('[data-testid="app-index-launch-zone"] .app-index-manager') ||
+        document.querySelector('.app-index-manager')
+    )
     return {
-      opened: Boolean(document.querySelector('.app-index-manager')),
+      opened: Boolean(manager),
+      reason: manager ? undefined : 'app-index-manager-not-mounted',
+      href: location.href,
       text: document.body?.innerText?.slice(0, 2000) || ''
     }
   }`
@@ -1011,31 +1112,79 @@ function applyFilteredEmptyExpression(): string {
   }`
 }
 
-function pickSettingsTarget(targets: DevToolsTarget[]): DevToolsTarget | undefined {
-  return targets.find(
-    (target) =>
-      target.type === 'page' &&
-      Boolean(target.webSocketDebuggerUrl) &&
-      (target.url.includes('#/setting') || target.url.includes('/renderer/index.html'))
-  )
-}
+const EXCLUDED_SHELL_ROUTES = [
+  'devtools://',
+  '#/meta-overlay',
+  '#/core-box',
+  '#/division-box',
+  '#/screenshot-surface',
+  '#/assistant',
+  '#/voice'
+]
 
-interface TargetProbeSnapshot {
+export interface TargetProbeSnapshot {
   href: string
   readyState: string
   hasRouter: boolean
-  hasIpcInvoke: boolean
+  hasChannelBridge: boolean
   hasSettingsShell: boolean
+  isOverlayWindow?: boolean
   text: string
 }
 
-function inspectTargetExpression(): string {
+function isExcludedShellTarget(entry: {
+  target: DevToolsTarget
+  snapshot: Pick<TargetProbeSnapshot, 'href' | 'isOverlayWindow'>
+}): boolean {
+  if (entry.snapshot.isOverlayWindow) return true
+  const url = `${entry.target.url}\n${entry.snapshot.href || ''}`.toLowerCase()
+  return EXCLUDED_SHELL_ROUTES.some((route) => url.includes(route))
+}
+
+export function selectSettingsTarget(
+  snapshots: Array<{
+    target: DevToolsTarget
+    snapshot: TargetProbeSnapshot
+  }>,
+  options: { allowAppShell?: boolean } = {}
+): DevToolsTarget | undefined {
+  const interactiveTargets = snapshots.filter((entry) => {
+    return (
+      entry.target.type === 'page' &&
+      Boolean(entry.target.webSocketDebuggerUrl) &&
+      entry.snapshot.hasRouter &&
+      entry.snapshot.hasChannelBridge &&
+      !isExcludedShellTarget(entry)
+    )
+  })
+  const settingsTarget = interactiveTargets.find(
+    (entry) =>
+      entry.snapshot.hasSettingsShell ||
+      entry.target.url.includes('#/setting') ||
+      entry.snapshot.href.includes('#/setting') ||
+      entry.snapshot.text.includes('应用设置') ||
+      entry.snapshot.text.includes('App Settings')
+  )
+  if (settingsTarget) return settingsTarget.target
+  if (!options.allowAppShell) return undefined
+
+  return interactiveTargets[0]?.target
+}
+
+export function inspectTargetExpression(): string {
   return `(() => ({
     href: location.href,
     readyState: document.readyState,
     hasRouter: Boolean(window.__VUE_ROUTER__?.push),
-    hasIpcInvoke: Boolean(window.electron?.ipcRenderer?.invoke),
-    hasSettingsShell: Boolean(document.querySelector('.AppSettings-Container')),
+    hasChannelBridge:
+      typeof window.electron?.ipcRenderer?.send === 'function' &&
+      typeof window.electron?.ipcRenderer?.on === 'function',
+    hasSettingsShell: Boolean(document.querySelector('.SettingsPage')),
+    isOverlayWindow: Boolean(
+      document.body?.classList?.contains('core-box') ||
+      document.body?.classList?.contains('division-box') ||
+      document.body?.classList?.contains('screenshot-surface')
+    ),
     text: document.body?.innerText?.slice(0, 1000) || ''
   }))()`
 }
@@ -1053,33 +1202,30 @@ async function pickInteractiveSettingsTarget(
       (target) =>
         target.type === 'page' &&
         Boolean(target.webSocketDebuggerUrl) &&
-        target.url.includes('/renderer/index.html')
+        target.url.includes('/renderer/index.html') &&
+        !target.url.startsWith('devtools://')
     )
 
+    const snapshots: Array<{ target: DevToolsTarget; snapshot: TargetProbeSnapshot }> = []
     for (const target of pageTargets) {
       try {
         const snapshot = await withTarget(target, (send) =>
           evaluate<TargetProbeSnapshot>(send, inspectTargetExpression(), 5000)
         )
-        if (
-          snapshot.hasRouter &&
-          snapshot.hasIpcInvoke &&
-          (snapshot.hasSettingsShell ||
-            snapshot.text.includes('应用设置') ||
-            snapshot.text.includes('App Settings'))
-        ) {
-          return { target, targets: latestTargets }
-        }
+        snapshots.push({ target, snapshot })
       } catch {
         // Skip renderer targets that are still booting or not interactive.
       }
     }
 
+    const selected = selectSettingsTarget(snapshots, { allowAppShell: true })
+    if (selected) return { target: selected, targets: latestTargets }
+
     await sleep(750)
   }
 
   return {
-    target: pickSettingsTarget(latestTargets),
+    target: undefined,
     targets: latestTargets
   }
 }
@@ -1375,7 +1521,8 @@ async function runProbe(options: CliOptions): Promise<ProbeResult> {
 
       const openResult = await evaluate<{ opened: boolean; reason?: string; text?: string }>(
         send,
-        `(${openManagerExpression()})()`
+        `(${openManagerExpression()})()`,
+        OPEN_MANAGER_EVALUATE_TIMEOUT_MS
       )
       if (!openResult.opened) {
         result.failures.push(openResult.reason || 'app index manager did not open')
@@ -1458,7 +1605,10 @@ async function main(): Promise<void> {
   void outputDir
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error))
-  process.exitCode = 1
-})
+const entryPath = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : ''
+if (entryPath && import.meta.url === entryPath) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exitCode = 1
+  })
+}

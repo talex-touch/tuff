@@ -299,21 +299,49 @@ async function inspectTarget(target: DevToolsTarget): Promise<LoginRecoveryDom> 
   )
 }
 
-function routeToSettingsExpression(): string {
-  return `(() => {
-    if (!location.hash.includes('/setting')) {
-      location.hash = '#/setting'
-      return 'navigated'
+export function routeToSettingsExpression(): string {
+  return `(async () => {
+    const waitFor = async (predicate, timeoutMs = 8000) => {
+      const startedAt = Date.now()
+      while (Date.now() - startedAt < timeoutMs) {
+        if (predicate()) return true
+        await new Promise((resolve) => setTimeout(resolve, 150))
+      }
+      return false
     }
-    return 'already-settings'
+    const status = location.hash.startsWith('#/setting/overview') ? 'already-settings' : 'navigated'
+    if (status === 'navigated') {
+      if (window.__VUE_ROUTER__?.push) {
+        await window.__VUE_ROUTER__.push('/setting/overview')
+      } else {
+        location.hash = '#/setting/overview'
+      }
+    }
+    await waitFor(
+      () =>
+        location.hash.startsWith('#/setting/overview') &&
+        Boolean(
+          document.querySelector('[data-testid="login-recovery-dialog"]') ||
+          Array.from(document.querySelectorAll('button')).some((button) =>
+            /^(登录|Login|Sign in|Log in)$/i.test((button.textContent || '').trim())
+          )
+        )
+    )
+    return status
   })()`
 }
 
-function clickLoginExpression(): string {
+export function clickLoginExpression(): string {
   return `(() => {
-    const buttons = Array.from(document.querySelectorAll('button'))
-    const loginButton = buttons.find((button) => /^(登录|Sign in|Log in)$/i.test((button.textContent || '').trim()))
-      || buttons.find((button) => /登录|Sign in|Log in/i.test(button.textContent || ''))
+    if (document.querySelector('[data-testid="login-recovery-dialog"]')) {
+      return true
+    }
+    const buttons = Array.from(document.querySelectorAll('button')).filter(
+      (button) => button instanceof HTMLElement && !button.hasAttribute('disabled')
+    )
+    const loginButton =
+      buttons.find((button) => /^(登录|Login|Sign in|Log in)$/i.test((button.textContent || '').trim())) ||
+      buttons.find((button) => /登录|Login|Sign in|Log in/i.test(button.textContent || ''))
     if (!(loginButton instanceof HTMLElement)) return false
     loginButton.click()
     return true
@@ -323,10 +351,9 @@ function clickLoginExpression(): string {
 async function prepareLoginDialog(target: DevToolsTarget): Promise<boolean> {
   return await withTarget(target, async (send) => {
     await evaluate<string>(send, routeToSettingsExpression())
-    await sleep(800)
     const clicked = await evaluate<boolean>(send, clickLoginExpression())
     if (!clicked) return false
-    await sleep(1_200)
+    await sleep(600)
     return true
   })
 }
@@ -378,11 +405,18 @@ async function clickCopyAction(
       })()`
     )
     if (!clicked) return 'missing'
-    await sleep(300)
-    const state = await evaluate<string>(
-      send,
-      `document.querySelector('[data-testid="${testId}"]')?.getAttribute('data-copy-state') || ''`
-    )
+    const deadline = Date.now() + 3_000
+    let state = ''
+    while (Date.now() < deadline) {
+      state = await evaluate<string>(
+        send,
+        `document.querySelector('[data-testid="${testId}"]')?.getAttribute('data-copy-state') || ''`
+      )
+      if (state && state !== 'idle' && state !== 'pending') {
+        return state
+      }
+      await sleep(150)
+    }
     return state || 'clicked'
   })
 }
@@ -403,11 +437,28 @@ async function captureScreenshot(target: DevToolsTarget, screenshotPath: string)
   })
 }
 
+const EXCLUDED_SETTINGS_TARGET_ROUTES = [
+  'devtools://',
+  '#/meta-overlay',
+  '#/core-box',
+  '#/division-box',
+  '#/screenshot-surface',
+  '#/assistant',
+  '#/voice'
+]
+
+function isExcludedTargetUrl(url: string): boolean {
+  const normalized = url.toLowerCase()
+  return EXCLUDED_SETTINGS_TARGET_ROUTES.some((route) => normalized.includes(route))
+}
+
 export function selectSettingsTarget(
   inspected: Array<{ target: DevToolsTarget; dom: LoginRecoveryDom }>
 ): { target: DevToolsTarget; dom: LoginRecoveryDom } | undefined {
   return inspected
+    .filter((item) => !isExcludedTargetUrl(`${item.target.url}\n${item.dom.href}`))
     .map((item, index) => ({ item, index, score: scoreSettingsTarget(item) }))
+    .filter((entry) => entry.score > 0)
     .sort((left, right) => right.score - left.score || left.index - right.index)[0]?.item
 }
 
@@ -415,11 +466,12 @@ function scoreSettingsTarget(item: { target: DevToolsTarget; dom: LoginRecoveryD
   const href = `${item.target.url}\n${item.dom.href}`.toLowerCase()
   const text = `${item.dom.bodyText}\n${item.target.title}`.toLowerCase()
   let score = 0
-  if (href.includes('/setting')) score += 80
+  if (href.includes('/setting/overview')) score += 100
+  else if (href.includes('/setting')) score += 80
+  else if (href.includes('#/home') || href.includes('/renderer/index.html')) score += 10
   if (text.includes('账户') || text.includes('account')) score += 40
-  if (text.includes('登录') || text.includes('sign in')) score += 30
+  if (text.includes('登录') || text.includes('login') || text.includes('sign in')) score += 30
   if (item.dom.hasLoginRecoveryDialog) score += 100
-  if (href.includes('meta-overlay')) score -= 50
   return score
 }
 
@@ -482,7 +534,10 @@ async function runProbe(options: CliOptions): Promise<LoginRecoveryProbeResult> 
 
   const targets = await loadTargets(options.remoteDebuggingUrl)
   const pageTargets = targets.filter(
-    (target) => target.type === 'page' && Boolean(target.webSocketDebuggerUrl)
+    (target) =>
+      target.type === 'page' &&
+      Boolean(target.webSocketDebuggerUrl) &&
+      !target.url.startsWith('devtools://')
   )
   result.targets = pageTargets.map((target) => ({
     id: target.id,

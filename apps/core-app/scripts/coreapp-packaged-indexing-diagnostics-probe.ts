@@ -702,7 +702,7 @@ async function captureScreenshot(send: CdpSend, outputPath: string): Promise<voi
   await writeFile(outputPath, Buffer.from(data, 'base64'))
 }
 
-function inspectTargetExpression(): string {
+export function inspectTargetExpression(): string {
   return `(() => ({
     href: location.href,
     readyState: document.readyState,
@@ -715,7 +715,12 @@ function inspectTargetExpression(): string {
     hasChannelBridge:
       typeof window.electron?.ipcRenderer?.send === 'function' &&
       typeof window.electron?.ipcRenderer?.on === 'function',
-    hasSettingsShell: Boolean(document.querySelector('.AppSettings-Container')),
+    hasSettingsShell: Boolean(document.querySelector('.SettingsPage')),
+    isOverlayWindow: Boolean(
+      document.body?.classList?.contains('core-box') ||
+      document.body?.classList?.contains('division-box') ||
+      document.body?.classList?.contains('screenshot-surface')
+    ),
     text: document.body?.innerText?.slice(0, 1000) || ''
   }))()`
 }
@@ -746,6 +751,27 @@ function openFileIndexSettingsExpression(): string {
       href: location.href,
       text: document.body?.innerText?.slice(0, 2000) || ''
     }
+  }`
+}
+
+export function waitForSourceDiagnosticsExpression(sourceId: string): string {
+  const expectedTitles = resolveIndexedSourceTitles(sourceId)
+  return `async () => {
+    const textOf = (node) => (node?.textContent || '').replace(/\\s+/g, ' ').trim()
+    const expectedTitles = ${JSON.stringify(expectedTitles)}
+    const startedAt = Date.now()
+    while (Date.now() - startedAt < 12000) {
+      const visible = Array.from(
+        document.querySelectorAll('.source-diagnostic-detail-button')
+      ).some((button) => {
+        const row = button.closest('.TBlockSlot-Container')
+        const text = textOf(row)
+        return Boolean(row) && expectedTitles.some((title) => text.includes(title))
+      })
+      if (visible) return true
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    }
+    return false
   }`
 }
 
@@ -1135,13 +1161,34 @@ function inspectSettingsDomExpression(
   })()`
 }
 
+const EXCLUDED_SHELL_ROUTES = [
+  '#/meta-overlay',
+  '#/core-box',
+  '#/division-box',
+  '#/screenshot-surface',
+  '#/assistant',
+  '#/voice'
+]
+
+function isExcludedShellTarget(entry: {
+  target: DevToolsTarget
+  snapshot: { href?: string; isOverlayWindow?: boolean }
+}): boolean {
+  if (entry.snapshot.isOverlayWindow) return true
+  return EXCLUDED_SHELL_ROUTES.some(
+    (route) => entry.target.url.includes(route) || (entry.snapshot.href || '').includes(route)
+  )
+}
+
 export function selectSettingsTarget(
   snapshots: Array<{
     target: DevToolsTarget
     snapshot: {
+      href?: string
       hasRouter: boolean
       hasChannelBridge: boolean
       hasSettingsShell: boolean
+      isOverlayWindow?: boolean
       text: string
     }
   }>,
@@ -1153,30 +1200,21 @@ export function selectSettingsTarget(
       Boolean(entry.target.webSocketDebuggerUrl) &&
       entry.snapshot.hasRouter &&
       entry.snapshot.hasChannelBridge &&
-      (entry.snapshot.hasSettingsShell ||
-        entry.snapshot.text.includes('应用设置') ||
-        entry.snapshot.text.includes('App Settings'))
+      !isExcludedShellTarget(entry)
     )
   })
   const settingsTarget = interactiveTargets.find(
     (entry) =>
       entry.snapshot.hasSettingsShell ||
+      entry.target.url.includes('#/setting') ||
+      (entry.snapshot.href || '').includes('#/setting') ||
       entry.snapshot.text.includes('应用设置') ||
       entry.snapshot.text.includes('App Settings')
   )
   if (settingsTarget) return settingsTarget.target
   if (!options.allowAppShell) return undefined
 
-  const excludedRoutes = [
-    '#/meta-overlay',
-    '#/core-box',
-    '#/division-box',
-    '#/assistant',
-    '#/voice'
-  ]
-  return interactiveTargets.find(
-    (entry) => !excludedRoutes.some((route) => entry.target.url.includes(route))
-  )?.target
+  return interactiveTargets[0]?.target
 }
 
 async function pickInteractiveSettingsTarget(
@@ -1199,9 +1237,11 @@ async function pickInteractiveSettingsTarget(
     const snapshots: Array<{
       target: DevToolsTarget
       snapshot: {
+        href?: string
         hasRouter: boolean
         hasChannelBridge: boolean
         hasSettingsShell: boolean
+        isOverlayWindow?: boolean
         text: string
       }
     }> = []
@@ -1209,9 +1249,11 @@ async function pickInteractiveSettingsTarget(
       try {
         const snapshot = await withTarget(target, (send) =>
           evaluate<{
+            href?: string
             hasRouter: boolean
             hasChannelBridge: boolean
             hasSettingsShell: boolean
+            isOverlayWindow?: boolean
             text: string
           }>(send, inspectTargetExpression(), 5000)
         )
