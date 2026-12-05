@@ -202,6 +202,54 @@ describe('agent ToolRegistry Tuff bridge', () => {
     expect('failureReason' in plainResult).toBe(false)
   })
 
+  it('preserves MCP failureReason from tool-kit error.detail when registerTuffTool handler throws createMcpFailure', async () => {
+    const registry = new ToolRegistry()
+    registry.registerTuffTool({
+      id: 'mcp.tuff.unavailable',
+      name: 'MCP Tuff Unavailable',
+      description: 'Throws server-unavailable through TuffTool kit.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        throw createMcpFailure('server-unavailable', CANARY)
+      }
+    })
+    registry.registerTuffTool({
+      id: 'mcp.tuff.tool-failed',
+      name: 'MCP Tuff Tool Failed',
+      description: 'Throws tool-failed through TuffTool kit.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        throw createMcpFailure('tool-failed', CANARY)
+      }
+    })
+
+    const unavailableResult = await registry.executeTool(
+      'mcp.tuff.unavailable',
+      {},
+      { taskId: 'task-1', agentId: 'agent-1', errorProjection: 'stable' }
+    )
+    expect(unavailableResult).toEqual({
+      success: false,
+      error: 'MCP_SERVER_UNAVAILABLE: MCP server is unavailable.',
+      errorCode: 'MCP_SERVER_UNAVAILABLE',
+      failureReason: 'server-unavailable'
+    })
+    expect(JSON.stringify(unavailableResult)).not.toContain(CANARY)
+
+    const toolFailedResult = await registry.executeTool(
+      'mcp.tuff.tool-failed',
+      {},
+      { taskId: 'task-1', agentId: 'agent-1', errorProjection: 'stable' }
+    )
+    expect(toolFailedResult).toEqual({
+      success: false,
+      error: 'MCP_TOOL_FAILED: MCP tool execution failed.',
+      errorCode: 'MCP_TOOL_FAILED',
+      failureReason: 'tool-failed'
+    })
+    expect(JSON.stringify(toolFailedResult)).not.toContain(CANARY)
+  })
+
   it('uses stable codes for missing tools and invalid input without changing legacy messages', async () => {
     const registry = new ToolRegistry()
     registry.registerTool(

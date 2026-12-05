@@ -15,6 +15,7 @@ import './intelligence-test-harness'
 import {
   ContextHygieneService,
   doesMemorySupersedeCandidate,
+  extractMemoryConflictKeys,
   rankMemoriesByDecayScore,
   scoreMemoryRelevance
 } from './intelligence-context-hygiene'
@@ -359,5 +360,227 @@ describe('ContextHygiene P2/P3 decay scoring & conflict supersession', () => {
       })
     ).rejects.toThrow('MEMORY_POLICY_REJECTED_SECRET')
     expect(executeSpy).not.toHaveBeenCalled()
+  })
+
+  it('keeps topic:* memories coexisting and excludes <scheme>:// URLs from inferred subject keys', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    let now = 1_700_000_000_000
+    vi.setSystemTime(now)
+    const { client: db, service } = await openMigratedService()
+
+    const firstTopic = await service.saveMemory({
+      id: 'mem-topic-1',
+      type: 'knowledge',
+      scope: 'global',
+      content: 'Gateway validates plugin capability tokens on every invoke.',
+      tags: ['topic:architecture']
+    })
+    const firstUrl = await service.saveMemory({
+      id: 'mem-url-1',
+      type: 'knowledge',
+      scope: 'global',
+      content: 'https://docs.example.com/plugin-security'
+    })
+    expect(Array.from(extractMemoryConflictKeys(firstUrl))).toEqual([])
+    expect(
+      Array.from(
+        extractMemoryConflictKeys(
+          buildMemoryItem({
+            content: 'editor.theme: Dark',
+            summary: 'editor.theme: Dark'
+          })
+        )
+      )
+    ).toContain('subject:editor.theme')
+
+    now += 1_000
+    vi.setSystemTime(now)
+
+    const secondTopic = await service.saveMemory({
+      id: 'mem-topic-2',
+      type: 'knowledge',
+      scope: 'global',
+      content: 'Scheduler owns CLI executor routing decisions.',
+      tags: ['topic:architecture']
+    })
+    const secondUrl = await service.saveMemory({
+      id: 'mem-url-2',
+      type: 'knowledge',
+      scope: 'global',
+      content: 'https://docs.example.com/scheduler-routing'
+    })
+
+    expect(firstTopic.id).toBe('mem-topic-1')
+    expect(secondTopic.replacesMemoryId).toBeUndefined()
+    expect(secondUrl.replacesMemoryId).toBeUndefined()
+
+    const rows = await db.execute({
+      sql: 'SELECT id, enabled FROM intelligence_memory_items WHERE id IN (?, ?, ?, ?) ORDER BY id',
+      args: ['mem-topic-1', 'mem-topic-2', 'mem-url-1', 'mem-url-2']
+    })
+    expect(rows.rows).toEqual([
+      { id: 'mem-topic-1', enabled: 1 },
+      { id: 'mem-topic-2', enabled: 1 },
+      { id: 'mem-url-1', enabled: 1 },
+      { id: 'mem-url-2', enabled: 1 }
+    ])
+  })
+
+  it('persists conflictKey for unstructured memories without tags and respects supersedeConflicts: false with explicit supersedes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    let now = 1_700_000_000_000
+    vi.setSystemTime(now)
+    const { client: db, service } = await openMigratedService()
+
+    // Unstructured preference with no user tags, keyed solely by persisted conflictKey.
+    const firstStyle = await service.saveMemory({
+      id: 'mem-style-v1',
+      type: 'preference',
+      scope: 'global',
+      content: 'Use short bullet replies',
+      conflictKey: 'reply-style'
+    })
+    const unrelatedNote = await service.saveMemory({
+      id: 'mem-explicit-target',
+      type: 'preference',
+      scope: 'global',
+      content: 'Legacy format preference'
+    })
+
+    now += 1_000
+    vi.setSystemTime(now)
+
+    // With supersedeConflicts: false, automatic conflictKey matches do NOT supersede `mem-style-v1`,
+    // while explicit `supersedes` STILL supersedes `mem-explicit-target`.
+    const optedOutSave = await service.saveMemory({
+      id: 'mem-style-opted-out',
+      type: 'preference',
+      scope: 'global',
+      content: 'Alternative verbose guide',
+      conflictKey: 'reply-style',
+      supersedeConflicts: false,
+      supersedes: [unrelatedNote.id]
+    })
+    expect(optedOutSave.replacesMemoryId).toBe(unrelatedNote.id)
+
+    now += 1_000
+    vi.setSystemTime(now)
+
+    // Default supersedeConflicts supersedes both earlier live entries sharing persisted `reply-style`.
+    const finalStyle = await service.saveMemory({
+      id: 'mem-style-v2',
+      type: 'preference',
+      scope: 'global',
+      content: 'Use structured checklist replies',
+      conflictKey: 'reply-style'
+    })
+    expect(firstStyle.id).toBe('mem-style-v1')
+    expect(finalStyle.replacesMemoryId).toBe('mem-style-opted-out')
+
+    const rows = await db.execute({
+      sql: 'SELECT id, enabled FROM intelligence_memory_items WHERE id IN (?, ?, ?, ?) ORDER BY id',
+      args: ['mem-explicit-target', 'mem-style-opted-out', 'mem-style-v1', 'mem-style-v2']
+    })
+    expect(rows.rows).toEqual([
+      { id: 'mem-explicit-target', enabled: 0 },
+      { id: 'mem-style-opted-out', enabled: 0 },
+      { id: 'mem-style-v1', enabled: 0 },
+      { id: 'mem-style-v2', enabled: 1 }
+    ])
+  })
+
+  it('scopes conflict candidates before truncation, fetches explicit supersedes past candidate limit, and rejects tombstoned IDs', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    let now = 1_700_000_000_000
+    vi.setSystemTime(now)
+    const { client: db, service } = await openMigratedService()
+
+    const oldExplicit = await service.saveMemory({
+      id: 'mem-old-explicit',
+      type: 'knowledge',
+      scope: 'global',
+      content: 'Old global note beyond 50-row candidate window'
+    })
+    now += 100
+    vi.setSystemTime(now)
+    const targetWorkspaceOld = await service.saveMemory({
+      id: 'mem-ws-alpha-old',
+      type: 'preference',
+      scope: 'workspace',
+      scopeRef: 'workspace:alpha',
+      content: 'editor.tabSize: 2',
+      conflictKey: 'tab-size'
+    })
+
+    // Insert 55 newer memories in an unrelated workspace that share type+scope.
+    for (let i = 0; i < 55; i += 1) {
+      now += 10
+      vi.setSystemTime(now)
+      await service.saveMemory({
+        id: `mem-other-ws-${i}`,
+        type: 'preference',
+        scope: 'workspace',
+        scopeRef: 'workspace:other',
+        content: `Unrelated setting ${i}`
+      })
+    }
+
+    now += 1_000
+    vi.setSystemTime(now)
+
+    const targetWorkspaceNew = await service.saveMemory({
+      id: 'mem-ws-alpha-new',
+      type: 'preference',
+      scope: 'workspace',
+      scopeRef: 'workspace:alpha',
+      content: 'editor.tabSize: 4',
+      conflictKey: 'tab-size',
+      supersedes: [oldExplicit.id]
+    })
+
+    expect(targetWorkspaceNew.replacesMemoryId).toBe('mem-ws-alpha-old')
+    const supersededRows = await db.execute({
+      sql: 'SELECT id, enabled FROM intelligence_memory_items WHERE id IN (?, ?, ?) ORDER BY id',
+      args: [oldExplicit.id, targetWorkspaceOld.id, targetWorkspaceNew.id]
+    })
+    expect(supersededRows.rows).toEqual([
+      { id: 'mem-old-explicit', enabled: 0 },
+      { id: 'mem-ws-alpha-new', enabled: 1 },
+      { id: 'mem-ws-alpha-old', enabled: 0 }
+    ])
+
+    // Re-saving an already-tombstoned ID must reject without disabling its live replacement.
+    await expect(
+      service.saveMemory({
+        id: targetWorkspaceOld.id,
+        type: 'preference',
+        scope: 'workspace',
+        scopeRef: 'workspace:alpha',
+        content: 'Attempted resurrection of tombstoned memory',
+        conflictKey: 'tab-size'
+      })
+    ).rejects.toThrow('MEMORY_TOMBSTONED')
+
+    const liveAfterReject = await db.execute({
+      sql: 'SELECT id, enabled, content FROM intelligence_memory_items WHERE id IN (?, ?) ORDER BY id',
+      args: [targetWorkspaceNew.id, targetWorkspaceOld.id]
+    })
+    expect(liveAfterReject.rows).toEqual([
+      { id: 'mem-ws-alpha-new', enabled: 1, content: 'editor.tabSize: 4' },
+      { id: 'mem-ws-alpha-old', enabled: 0, content: 'editor.tabSize: 2' }
+    ])
+
+    // Saving/updating a live (non-tombstoned) ID remains allowed.
+    now += 1_000
+    vi.setSystemTime(now)
+    const updatedLive = await service.saveMemory({
+      id: targetWorkspaceNew.id,
+      type: 'preference',
+      scope: 'workspace',
+      scopeRef: 'workspace:alpha',
+      content: 'editor.tabSize: 8',
+      conflictKey: 'tab-size'
+    })
+    expect(updatedLive.content).toBe('editor.tabSize: 8')
   })
 })

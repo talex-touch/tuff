@@ -11047,5 +11047,8 @@
         "description": "Opens a common folder"
       }
     }
+  },
+  "windowManager": {
+    "accessibilityGuidance": "macOS Accessibility permission is required to enumerate or focus individual windows. Enable it in System Settings > Privacy & Security > Accessibility."
   }
 }

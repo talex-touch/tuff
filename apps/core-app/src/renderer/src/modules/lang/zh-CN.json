@@ -11047,5 +11047,8 @@
         "description": "打开一个常用文件夹"
       }
     }
+  },
+  "windowManager": {
+    "accessibilityGuidance": "需要 macOS 辅助功能权限才能枚举或聚焦单个窗口。请在“系统设置 > 隐私与安全性 > 辅助功能”中启用权限。"
   }
 }

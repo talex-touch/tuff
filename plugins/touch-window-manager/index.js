@@ -138,6 +138,8 @@ function selectedAction(item, context) {
 }
 
 function resultMessage(reason) {
+  if (reason === 'permission-required')
+    return '需要辅助功能权限，请在系统设置中授权'
   if (reason === 'token-expired' || reason === 'token-replayed')
     return '窗口列表已过期，请重新搜索'
   if (reason === 'native-replaced')
@@ -147,6 +149,20 @@ function resultMessage(reason) {
   if (reason === 'platform-unsupported')
     return '当前平台暂不支持该动作'
   return '窗口令牌无效，请重新搜索'
+}
+
+function permissionRequiredBlocked(result) {
+  const guidance = normalizeText(result?.guidance) || '请在系统设置 > 隐私与安全性 > 辅助功能中授予辅助功能权限'
+  return {
+    externalAction: true,
+    success: false,
+    status: 'blocked',
+    reason: 'permission-required',
+    message: guidance,
+    ...(normalizeText(result?.permission) ? { permission: normalizeText(result.permission) } : {}),
+    guidance,
+    ...(normalizeText(result?.settingsUrl) ? { settingsUrl: normalizeText(result.settingsUrl) } : {}),
+  }
 }
 
 const pluginLifecycle = {
@@ -189,6 +205,33 @@ const pluginLifecycle = {
     }
 
     if (result?.status === 'blocked') {
+      if (result.reason === 'permission-required') {
+        const guidance
+          = normalizeText(result.guidance)
+            || '请在系统设置 > 隐私与安全性 > 辅助功能中授予辅助功能权限'
+        await publishItems([
+          new TuffItemBuilder(`${featureId}-permission-required`)
+            .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
+            .setTitle('需要辅助功能权限')
+            .setSubtitle(guidance)
+            .setIcon(ICON)
+            .setMeta({
+              pluginName: PLUGIN_NAME,
+              featureId,
+              status: 'blocked',
+              reason: 'permission-required',
+              ...(normalizeText(result.permission)
+                ? { permission: normalizeText(result.permission) }
+                : {}),
+              guidance,
+              ...(normalizeText(result.settingsUrl)
+                ? { settingsUrl: normalizeText(result.settingsUrl) }
+                : {}),
+            })
+            .build(),
+        ])
+        return true
+      }
       await publishItems([
         buildInfoItem({
           id: `${featureId}-blocked`,
@@ -286,8 +329,11 @@ const pluginLifecycle = {
           message: '窗口动作已完成',
         }
       }
-      if (result?.status === 'blocked')
+      if (result?.status === 'blocked') {
+        if (result.reason === 'permission-required')
+          return permissionRequiredBlocked(result)
         return blocked(normalizeText(result.reason) || 'blocked', resultMessage(result.reason))
+      }
       return blocked('action-failed', '窗口动作执行失败', 'failed')
     }
     catch (error) {

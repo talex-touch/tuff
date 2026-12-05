@@ -52,10 +52,11 @@ const MEMORY_RECENCY_HALF_LIFE_MS = 7 * 24 * 60 * 60 * 1000
 const MEMORY_USAGE_HALF_LIFE_MS = 14 * 24 * 60 * 60 * 1000
 const MEMORY_QUERY_CANDIDATE_LIMIT = 50
 const MEMORY_INJECTION_LIMIT = 5
-const CONFLICT_TAG_PATTERN = /^(key|slot|pref|setting|conflict|topic):(.+)$/i
+const CONFLICT_TAG_PATTERN = /^(key|slot|pref|setting|conflict):(.+)$/i
 const EXPLICIT_SUPERSEDES_TAG_PATTERN = /^supersedes:([^\s]+)$/i
+const URL_SCHEME_PREFIX_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i
 const STRUCTURED_SUBJECT_PATTERN =
-  /^([a-z0-9\u4e00-\u9fa5][a-z0-9\u4e00-\u9fa5._\-\s]{1,40}?)\s*(?::|=)\s*\S/i
+  /^([a-z0-9\u4e00-\u9fa5][a-z0-9\u4e00-\u9fa5._\-\s]{1,40}?)\s*(?::(?!\/\/)|=)\s*\S/i
 
 export interface MemorySaveOptions {
   /** Explicit older memory id(s) superseded by this write. */
@@ -443,11 +444,27 @@ function memoryEvaluationFingerprint(content: string, candidate: MemoryPolicyCan
     .digest('hex')
 }
 
-function createMemoryItem(
-  input: MemoryUpsertInput,
-  now = Date.now(),
-  forcedId?: string
-): MemoryItem {
+function normalizeConflictKey(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined
+  }
+  if (typeof raw !== 'string') {
+    throw new Error('Invalid memory: conflictKey must be a string')
+  }
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    throw new Error('Invalid memory: conflictKey cannot be empty')
+  }
+  if (hasControlChars(trimmed) || trimmed.length > 80) {
+    throw new Error('Invalid memory: conflictKey is invalid')
+  }
+  if (containsSecret(trimmed)) {
+    throw new Error('MEMORY_POLICY_REJECTED_SECRET')
+  }
+  return trimmed.toLowerCase()
+}
+
+function createMemoryItem(input: MemorySaveInput, now = Date.now(), forcedId?: string): MemoryItem {
   const content = String(input.content || '').trim()
   if (!content) {
     throw new Error('Invalid memory: content is required')
@@ -456,9 +473,22 @@ function createMemoryItem(
   if ((input.scope === 'workspace' || input.scope === 'project') && !scopeRef) {
     throw new Error('MEMORY_SCOPE_REF_REQUIRED')
   }
+  const normalizedConflictKey = normalizeConflictKey(input.conflictKey)
   const summary = normalizeMemorySummary(input, content)
-  const tags = normalizeMemoryTags(input.tags)
-  const policyText = [content, summary, ...tags, ...(scopeRef ? [scopeRef] : [])].join('\n')
+  const baseTags = normalizeMemoryTags(input.tags)
+  const tags = normalizedConflictKey
+    ? [
+        ...baseTags.filter((tag) => tag.toLowerCase() !== `conflict:${normalizedConflictKey}`),
+        `conflict:${normalizedConflictKey}`
+      ]
+    : baseTags
+  const policyText = [
+    content,
+    summary,
+    ...tags,
+    ...(scopeRef ? [scopeRef] : []),
+    ...(normalizedConflictKey ? [normalizedConflictKey] : [])
+  ].join('\n')
   const privacyLevel = input.privacyLevel ?? (containsSecret(policyText) ? 'secret' : 'normal')
   if (privacyLevel !== 'normal' || containsSecret(policyText)) {
     throw new Error('MEMORY_POLICY_REJECTED_SECRET')
@@ -871,6 +901,9 @@ export function extractMemoryConflictKeys(
   }
   for (const textCandidate of [memory.summary, memory.content.split(/\r?\n/)[0] ?? '']) {
     const line = String(textCandidate || '').trim()
+    if (!line || URL_SCHEME_PREFIX_PATTERN.test(line)) {
+      continue
+    }
     const subjectMatch = STRUCTURED_SUBJECT_PATTERN.exec(line)
     if (subjectMatch?.[1]) {
       keys.add(`subject:${subjectMatch[1].trim().toLowerCase()}`)
@@ -2572,50 +2605,106 @@ export class ContextHygieneService {
   }
 
   async saveMemory(input: MemorySaveInput): Promise<MemoryItem> {
-    if (typeof input.conflictKey === 'string' && containsSecret(input.conflictKey)) {
-      throw new Error('MEMORY_POLICY_REJECTED_SECRET')
-    }
     const now = Date.now()
     const memory = createMemoryItem(input, now)
+    const normalizedConflictKey = normalizeConflictKey(input.conflictKey)
     const client = this.requireClient()
-    const shouldSupersede = input.supersedeConflicts !== false
+    const shouldAutoSupersede = input.supersedeConflicts !== false
     const explicitIds = extractExplicitSupersedesIds(input, memory.tags)
 
     await this.withDbWrite('intelligence.context.saveMemory', async () => {
       const transaction = await client.transaction('write')
       try {
-        let supersededCandidates: MemoryItem[] = []
-        if (shouldSupersede && memory.enabled && memory.privacyLevel === 'normal') {
-          const explicitArray = Array.from(explicitIds).filter((idValue) => idValue !== memory.id)
-          const explicitClause =
-            explicitArray.length > 0
-              ? ` OR m.id IN (${explicitArray.map(() => '?').join(', ')})`
-              : ''
-          const candidateResult = await transaction.execute({
-            sql: `
-              SELECT m.*
-              FROM intelligence_memory_items m
-              LEFT JOIN intelligence_memory_tombstones t ON t.memory_id = m.id
-              WHERE m.enabled = 1
-                AND m.privacy_level = 'normal'
-                AND t.memory_id IS NULL
-                AND m.id != ?
-                AND ((m.type = ? AND m.scope = ?)${explicitClause})
-              ORDER BY m.updated_at DESC
-              LIMIT ${MEMORY_QUERY_CANDIDATE_LIMIT}
-            `,
-            args: [memory.id, memory.type, memory.scope, ...explicitArray]
-          })
-          supersededCandidates = (candidateResult.rows as unknown as MemoryRow[])
-            .map(memoryFromRow)
-            .filter((candidate) =>
-              doesMemorySupersedeCandidate(memory, candidate, {
-                explicitIds,
-                conflictKey: input.conflictKey
-              })
-            )
-            .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+        const tombstoneCheck = await transaction.execute({
+          sql: 'SELECT 1 FROM intelligence_memory_tombstones WHERE memory_id = ? LIMIT 1',
+          args: [memory.id]
+        })
+        if (tombstoneCheck.rows.length > 0) {
+          throw new Error('MEMORY_TOMBSTONED')
         }
+
+        const candidateMap = new Map<string, MemoryItem>()
+        if (memory.enabled && memory.privacyLevel === 'normal') {
+          const explicitArray = Array.from(explicitIds).filter((idValue) => idValue !== memory.id)
+          if (explicitArray.length > 0) {
+            const explicitResult = await transaction.execute({
+              sql: `
+                SELECT m.*
+                FROM intelligence_memory_items m
+                LEFT JOIN intelligence_memory_tombstones t ON t.memory_id = m.id
+                WHERE m.id IN (${explicitArray.map(() => '?').join(', ')})
+                  AND m.enabled = 1
+                  AND m.privacy_level = 'normal'
+                  AND t.memory_id IS NULL
+              `,
+              args: explicitArray
+            })
+            for (const candidate of (explicitResult.rows as unknown as MemoryRow[]).map(
+              memoryFromRow
+            )) {
+              if (doesMemorySupersedeCandidate(memory, candidate, { explicitIds })) {
+                candidateMap.set(candidate.id, candidate)
+              }
+            }
+          }
+
+          if (shouldAutoSupersede) {
+            const incomingKeys = extractMemoryConflictKeys(memory, normalizedConflictKey)
+            if (incomingKeys.size > 0) {
+              const whereClauses = [
+                'm.enabled = 1',
+                "m.privacy_level = 'normal'",
+                't.memory_id IS NULL',
+                'm.id != ?',
+                'm.type = ?',
+                'm.scope = ?',
+                'm.updated_at <= ?',
+                'TRIM(m.content) != ?'
+              ]
+              const autoArgs: Array<string | number> = [
+                memory.id,
+                memory.type,
+                memory.scope,
+                memory.updatedAt,
+                memory.content.trim()
+              ]
+              if (memory.scope === 'workspace' || memory.scope === 'project') {
+                whereClauses.push('m.scope_ref = ?')
+                autoArgs.push(memory.scopeRef!)
+              } else if (memory.scope === 'session') {
+                whereClauses.push("COALESCE(m.source_session_id, '') = ?")
+                autoArgs.push(memory.sourceSessionId ?? '')
+              }
+
+              const autoResult = await transaction.execute({
+                sql: `
+                  SELECT m.*
+                  FROM intelligence_memory_items m
+                  LEFT JOIN intelligence_memory_tombstones t ON t.memory_id = m.id
+                  WHERE ${whereClauses.join(' AND ')}
+                  ORDER BY m.updated_at DESC
+                  LIMIT ${MEMORY_QUERY_CANDIDATE_LIMIT}
+                `,
+                args: autoArgs
+              })
+              for (const candidate of (autoResult.rows as unknown as MemoryRow[]).map(
+                memoryFromRow
+              )) {
+                if (
+                  doesMemorySupersedeCandidate(memory, candidate, {
+                    conflictKey: normalizedConflictKey
+                  })
+                ) {
+                  candidateMap.set(candidate.id, candidate)
+                }
+              }
+            }
+          }
+        }
+
+        const supersededCandidates = Array.from(candidateMap.values()).sort(
+          (a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
+        )
 
         if (supersededCandidates.length > 0 && !memory.replacesMemoryId) {
           memory.replacesMemoryId = supersededCandidates[0]!.id

@@ -396,6 +396,9 @@ export function tuffToolResultToAgentToolResult(result: TuffToolInvocationResult
 }
 
 function projectRegistryError(error: unknown): StableToolErrorProjection {
+  if (readMcpFailureReason(error)) {
+    return projectToolError(error)
+  }
   let declaredCode: unknown
   try {
     declaredCode =
@@ -450,19 +453,27 @@ function tuffToolToAgentTool(tool: AnyTuffTool): {
           | {
               code?: string
               message?: string
+              detail?: unknown
               details?: unknown
               mcpFailureReason?: unknown
             }
           | undefined
-        const code = errorDetails?.code
+        const rawCode = errorDetails?.code
         const mcpFailureReason =
           readMcpFailureReason(errorDetails) ??
+          readMcpFailureReason(errorDetails?.detail) ??
           readMcpFailureReason(errorDetails?.details) ??
-          (code === 'MCP_SERVER_UNAVAILABLE'
+          (rawCode === 'MCP_SERVER_UNAVAILABLE'
             ? 'server-unavailable'
-            : code === 'MCP_TOOL_FAILED'
+            : rawCode === 'MCP_TOOL_FAILED'
               ? 'tool-failed'
               : undefined)
+        const code =
+          mcpFailureReason === 'server-unavailable'
+            ? 'MCP_SERVER_UNAVAILABLE'
+            : mcpFailureReason === 'tool-failed'
+              ? 'MCP_TOOL_FAILED'
+              : rawCode
         throw Object.assign(new Error(errorDetails?.message || `Tool ${tool.id} failed`), {
           code,
           ...(mcpFailureReason ? { [MCP_FAILURE_REASON_KEY]: mcpFailureReason } : {})

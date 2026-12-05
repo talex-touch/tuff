@@ -265,3 +265,56 @@ test('production Prelude contains no privileged, reflective or test-only surface
     assert.doesNotMatch(source, pattern)
   }
 })
+
+test('presents macOS Accessibility permission-required state with guidance and settingsUrl in both list and action handlers', async () => {
+  const originalList = globalThis.plugin.windowManager.list
+  const guidance = 'macOS Accessibility permission is required to enumerate or focus individual windows.'
+  const settingsUrl = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+
+  try {
+    await pluginModule.onFeatureTriggered('window-app', '')
+    const item = state.items.find(entry => entry.title === 'Terminal')
+    assert.ok(item)
+
+    globalThis.plugin.windowManager.list = async () => ({
+      operation: 'list',
+      status: 'blocked',
+      reason: 'permission-required',
+      permission: 'accessibility',
+      guidance,
+      settingsUrl,
+    })
+    assert.equal(await pluginModule.onFeatureTriggered('window-app', ''), true)
+    assert.equal(state.items.length, 1)
+    assert.equal(state.items[0].title, '需要辅助功能权限')
+    assert.equal(state.items[0].subtitle, guidance)
+    assert.equal(state.items[0].meta.reason, 'permission-required')
+    assert.equal(state.items[0].meta.permission, 'accessibility')
+    assert.equal(state.items[0].meta.guidance, guidance)
+    assert.equal(state.items[0].meta.settingsUrl, settingsUrl)
+
+    state.result = {
+      operation: 'act',
+      action: 'activate',
+      status: 'blocked',
+      reason: 'permission-required',
+      permission: 'accessibility',
+      guidance,
+      settingsUrl,
+    }
+    const actionBlocked = await pluginModule.onItemAction(item, { actionId: 'activate' })
+    assert.deepEqual(actionBlocked, {
+      externalAction: true,
+      success: false,
+      status: 'blocked',
+      reason: 'permission-required',
+      message: guidance,
+      permission: 'accessibility',
+      guidance,
+      settingsUrl,
+    })
+  }
+  finally {
+    globalThis.plugin.windowManager.list = originalList
+  }
+})

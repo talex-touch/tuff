@@ -65,12 +65,20 @@ export interface OcrTranslateFallbackInvoker {
     estimatedTokens?: number,
     signal?: AbortSignal
   ): Promise<{ allowed: boolean; reason?: string }>
+  getBoundProviderIds?(capabilityId: 'vision.ocr' | 'text.translate'): string[]
 }
 
 export interface OcrTranslateFallbackOptions {
   caller?: string
   preferredOcrProviderId?: string
   preferredTranslateProviderId?: string
+  /**
+   * Controls automatic fallback to configured/cloud providers across BOTH local-unavailable and
+   * local-failure branches for both OCR and translation.
+   *
+   * When `false`, configured/cloud fallback is blocked in both branches unless an explicit
+   * `preferredOcrProviderId` / `preferredTranslateProviderId` is provided. Defaults to `true`.
+   */
   allowConfiguredFallback?: boolean
   signal?: AbortSignal
   metadata?: Record<string, unknown>
@@ -78,6 +86,11 @@ export interface OcrTranslateFallbackOptions {
   isLocalOcrAvailable?: () => boolean
   isLocalTranslationAvailable?: () => boolean
   listEnabledProvidersForCapability?: (capabilityId: 'vision.ocr' | 'text.translate') => string[]
+  /**
+   * Optional priority-ordered list of enabled provider bindings on the capability (`vision.ocr` /
+   * `text.translate`). When non-empty, automatic fallback is restricted to these bound providers.
+   */
+  listBoundProvidersForCapability?: (capabilityId: 'vision.ocr' | 'text.translate') => string[]
 }
 
 export interface OcrTranslateFallbackResult {
@@ -223,6 +236,130 @@ async function defaultListEnabledProviders(
   } catch {
     return []
   }
+}
+
+async function defaultListBoundProviders(
+  invoker: OcrTranslateFallbackInvoker,
+  capabilityId: 'vision.ocr' | 'text.translate'
+): Promise<string[]> {
+  if (typeof invoker.getBoundProviderIds === 'function') {
+    try {
+      return invoker.getBoundProviderIds(capabilityId)
+    } catch {
+      return []
+    }
+  }
+  try {
+    const sdkModule = await import('./intelligence-sdk')
+    return sdkModule.tuffIntelligence.getBoundProviderIds(capabilityId)
+  } catch {
+    return []
+  }
+}
+
+function resolvePrimaryLanguageHint(hints: string[] | undefined): string | undefined {
+  if (!Array.isArray(hints)) return undefined
+  for (const hint of hints) {
+    if (typeof hint === 'string') {
+      const trimmed = hint.trim()
+      if (trimmed) return trimmed
+    }
+  }
+  return undefined
+}
+
+interface FallbackStageOutcome<TResult> {
+  result: IntelligenceInvokeResult<TResult>
+  selectedChannel: string
+  usedLocalSystem: boolean
+}
+
+async function runFallbackStage<TResult>(params: {
+  stage: 'ocr' | 'translate'
+  localProviderId: string
+  preferredProviderId?: string
+  localReady: boolean
+  enabledProviders: string[]
+  boundProviders: string[]
+  allowConfiguredFallback: boolean
+  unavailableCode: 'OCR_UNAVAILABLE' | 'TRANSLATION_FAILED'
+  unavailableMessage: string
+  signal?: AbortSignal
+  invokeStage: (
+    extraOptions: Partial<IntelligenceInvokeOptions>
+  ) => Promise<IntelligenceInvokeResult<TResult>>
+}): Promise<FallbackStageOutcome<TResult>> {
+  const {
+    stage,
+    localProviderId,
+    preferredProviderId,
+    localReady,
+    enabledProviders,
+    boundProviders,
+    allowConfiguredFallback,
+    unavailableCode,
+    unavailableMessage,
+    signal,
+    invokeStage
+  } = params
+
+  if (preferredProviderId) {
+    const result = await invokeStage({ preferredProviderId })
+    return {
+      result,
+      selectedChannel: preferredProviderId,
+      usedLocalSystem: preferredProviderId === localProviderId
+    }
+  }
+
+  const hasExplicitBindings = boundProviders.length > 0
+  const boundEnabledProviders = hasExplicitBindings
+    ? boundProviders.filter((id) => enabledProviders.length === 0 || enabledProviders.includes(id))
+    : enabledProviders
+  const fallbackProviders = boundEnabledProviders.filter((id) => id !== localProviderId)
+
+  const invokeConfiguredFallback = async (
+    priorError?: unknown
+  ): Promise<FallbackStageOutcome<TResult>> => {
+    if (!allowConfiguredFallback) {
+      if (priorError !== undefined) throw priorError
+      throw new OcrTranslateFallbackError(unavailableCode, unavailableMessage, stage)
+    }
+    if (hasExplicitBindings || enabledProviders.length > 0) {
+      if (fallbackProviders.length === 0) {
+        if (priorError !== undefined) throw priorError
+        throw new OcrTranslateFallbackError(unavailableCode, unavailableMessage, stage)
+      }
+      const result = await invokeStage({ allowedProviderIds: fallbackProviders })
+      return {
+        result,
+        selectedChannel: fallbackProviders.length === 1 ? fallbackProviders[0]! : result.provider,
+        usedLocalSystem: false
+      }
+    }
+    const result = await invokeStage({})
+    return {
+      result,
+      selectedChannel: result.provider,
+      usedLocalSystem: false
+    }
+  }
+
+  if (localReady) {
+    try {
+      const result = await invokeStage({ preferredProviderId: localProviderId })
+      return {
+        result,
+        selectedChannel: localProviderId,
+        usedLocalSystem: true
+      }
+    } catch (localError) {
+      rethrowNonRecoverableStageError(localError, stage, signal)
+      return await invokeConfiguredFallback(localError)
+    }
+  }
+
+  return await invokeConfiguredFallback()
 }
 
 function resolveCaller(
@@ -388,28 +525,47 @@ export async function translateImageWithOcrFallback(
   const enabledOcrProviders = options.listEnabledProvidersForCapability
     ? options.listEnabledProvidersForCapability('vision.ocr')
     : await defaultListEnabledProviders('vision.ocr')
+  const boundOcrProviders = options.listBoundProvidersForCapability
+    ? options.listBoundProvidersForCapability('vision.ocr')
+    : await defaultListBoundProviders(invoker, 'vision.ocr')
+  const eligibleOcrProviders =
+    boundOcrProviders.length > 0
+      ? boundOcrProviders.filter(
+          (id) => enabledOcrProviders.length === 0 || enabledOcrProviders.includes(id)
+        )
+      : enabledOcrProviders
   const explicitLocalOcr = options.isLocalOcrAvailable?.()
   const localOcrReady =
     explicitLocalOcr ??
-    (enabledOcrProviders.length > 0
-      ? enabledOcrProviders.includes(LOCAL_SYSTEM_OCR_PROVIDER_ID)
+    (boundOcrProviders.length > 0 || enabledOcrProviders.length > 0
+      ? eligibleOcrProviders.includes(LOCAL_SYSTEM_OCR_PROVIDER_ID)
       : defaultIsLocalOcrAvailable())
 
   const enabledTranslateProviders = options.listEnabledProvidersForCapability
     ? options.listEnabledProvidersForCapability('text.translate')
     : await defaultListEnabledProviders('text.translate')
+  const boundTranslateProviders = options.listBoundProvidersForCapability
+    ? options.listBoundProvidersForCapability('text.translate')
+    : await defaultListBoundProviders(invoker, 'text.translate')
+  const eligibleTranslateProviders =
+    boundTranslateProviders.length > 0
+      ? boundTranslateProviders.filter(
+          (id) => enabledTranslateProviders.length === 0 || enabledTranslateProviders.includes(id)
+        )
+      : enabledTranslateProviders
   const explicitLocalTranslation = options.isLocalTranslationAvailable?.()
   const localTranslationReady =
     explicitLocalTranslation ??
-    (enabledTranslateProviders.length > 0
-      ? enabledTranslateProviders.includes(LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID)
+    (boundTranslateProviders.length > 0 || enabledTranslateProviders.length > 0
+      ? eligibleTranslateProviders.includes(LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID)
       : defaultIsLocalTranslationAvailable())
 
   await enforceStageQuota(invoker, caller, 0, 'ocr', signal)
 
+  const primaryLanguageHint = resolvePrimaryLanguageHint(payload.languageHints)
   const ocrPayload: IntelligenceVisionOcrPayload = {
     source: payload.source,
-    ...(payload.languageHints ? { languageHints: payload.languageHints } : {}),
+    ...(primaryLanguageHint ? { language: primaryLanguageHint } : {}),
     ...(payload.includeLayout !== undefined ? { includeLayout: payload.includeLayout } : {}),
     ...(payload.prompt ? { prompt: payload.prompt } : {})
   }
@@ -425,31 +581,21 @@ export async function translateImageWithOcrFallback(
     })
   }
 
-  let ocrResult: IntelligenceInvokeResult<IntelligenceVisionOcrResult>
+  let ocrOutcome: FallbackStageOutcome<IntelligenceVisionOcrResult>
   try {
-    if (options.preferredOcrProviderId) {
-      ocrResult = await invokeOcrStage({ preferredProviderId: options.preferredOcrProviderId })
-    } else if (localOcrReady) {
-      try {
-        ocrResult = await invokeOcrStage({ preferredProviderId: LOCAL_SYSTEM_OCR_PROVIDER_ID })
-      } catch (localOcrError) {
-        rethrowNonRecoverableStageError(localOcrError, 'ocr', signal)
-        if (!allowConfiguredFallback) {
-          throw localOcrError
-        }
-        const configuredOcrProviders = enabledOcrProviders.filter(
-          (id) => id !== LOCAL_SYSTEM_OCR_PROVIDER_ID
-        )
-        if (enabledOcrProviders.length > 0 && configuredOcrProviders.length === 0) {
-          throw localOcrError
-        }
-        ocrResult = await invokeOcrStage(
-          configuredOcrProviders.length > 0 ? { allowedProviderIds: configuredOcrProviders } : {}
-        )
-      }
-    } else {
-      ocrResult = await invokeOcrStage({})
-    }
+    ocrOutcome = await runFallbackStage<IntelligenceVisionOcrResult>({
+      stage: 'ocr',
+      localProviderId: LOCAL_SYSTEM_OCR_PROVIDER_ID,
+      preferredProviderId: options.preferredOcrProviderId,
+      localReady: localOcrReady,
+      enabledProviders: enabledOcrProviders,
+      boundProviders: boundOcrProviders,
+      allowConfiguredFallback,
+      unavailableCode: 'OCR_UNAVAILABLE',
+      unavailableMessage: 'Local OCR is unavailable and configured fallback is disabled',
+      signal,
+      invokeStage: invokeOcrStage
+    })
   } catch (error) {
     if (error instanceof OcrTranslateFallbackError) throw error
     rethrowNonRecoverableStageError(error, 'ocr', signal)
@@ -460,6 +606,7 @@ export async function translateImageWithOcrFallback(
       error
     )
   }
+  const ocrResult = ocrOutcome.result
 
   throwIfAborted(signal)
 
@@ -492,37 +639,21 @@ export async function translateImageWithOcrFallback(
     })
   }
 
-  let translateResult: IntelligenceInvokeResult<string>
+  let translateOutcome: FallbackStageOutcome<string>
   try {
-    if (options.preferredTranslateProviderId) {
-      translateResult = await invokeTranslateStage({
-        preferredProviderId: options.preferredTranslateProviderId
-      })
-    } else if (localTranslationReady) {
-      try {
-        translateResult = await invokeTranslateStage({
-          preferredProviderId: LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID
-        })
-      } catch (localTranslateError) {
-        rethrowNonRecoverableStageError(localTranslateError, 'translate', signal)
-        if (!allowConfiguredFallback) {
-          throw localTranslateError
-        }
-        const configuredTranslateProviders = enabledTranslateProviders.filter(
-          (id) => id !== LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID
-        )
-        if (enabledTranslateProviders.length > 0 && configuredTranslateProviders.length === 0) {
-          throw localTranslateError
-        }
-        translateResult = await invokeTranslateStage(
-          configuredTranslateProviders.length > 0
-            ? { allowedProviderIds: configuredTranslateProviders }
-            : {}
-        )
-      }
-    } else {
-      translateResult = await invokeTranslateStage({})
-    }
+    translateOutcome = await runFallbackStage<string>({
+      stage: 'translate',
+      localProviderId: LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID,
+      preferredProviderId: options.preferredTranslateProviderId,
+      localReady: localTranslationReady,
+      enabledProviders: enabledTranslateProviders,
+      boundProviders: boundTranslateProviders,
+      allowConfiguredFallback,
+      unavailableCode: 'TRANSLATION_FAILED',
+      unavailableMessage: 'Local translation is unavailable and configured fallback is disabled',
+      signal,
+      invokeStage: invokeTranslateStage
+    })
   } catch (error) {
     if (error instanceof OcrTranslateFallbackError) throw error
     rethrowNonRecoverableStageError(error, 'translate', signal)
@@ -533,6 +664,7 @@ export async function translateImageWithOcrFallback(
       error
     )
   }
+  const translateResult = translateOutcome.result
 
   throwIfAborted(signal)
 
@@ -563,8 +695,8 @@ export async function translateImageWithOcrFallback(
       translationMode: OCR_TRANSLATE_FALLBACK_MODE,
       layoutPreserved: false,
       capabilityRoute: OCR_TRANSLATE_CAPABILITY_ROUTE,
-      usedLocalSystemOcr: ocrResult.provider === LOCAL_SYSTEM_OCR_PROVIDER_ID,
-      usedLocalSystemTranslation: translateResult.provider === LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID
+      usedLocalSystemOcr: ocrOutcome.usedLocalSystem,
+      usedLocalSystemTranslation: translateOutcome.usedLocalSystem
     }
   }
 }

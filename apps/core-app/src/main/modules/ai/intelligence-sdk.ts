@@ -1659,6 +1659,16 @@ export class TuffIntelligenceSDK {
       : (this.config.capabilities?.[fallbackCapabilityId] ?? capabilityRouting)
   }
 
+  getBoundProviderIds(capabilityId: string): string[] {
+    const capabilityRouting = this.resolveCapabilityRouting(capabilityId)
+    return (
+      capabilityRouting?.providers
+        ?.filter((binding) => binding.enabled !== false)
+        .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999))
+        .map((binding) => binding.providerId) ?? []
+    )
+  }
+
   private prepareRuntimeOptions(
     capabilityId: string,
     options: HostIntelligenceInvokeOptions
@@ -3273,6 +3283,9 @@ export class TuffIntelligenceSDK {
       translateImageWithOcrFallback(payload, {
         ...options,
         sdk: this,
+        listBoundProvidersForCapability:
+          options?.listBoundProvidersForCapability ??
+          ((capabilityId) => this.getBoundProviderIds(capabilityId)),
         listEnabledProvidersForCapability:
           options?.listEnabledProvidersForCapability ??
           ((capabilityId) => {

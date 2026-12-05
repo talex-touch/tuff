@@ -1,8 +1,10 @@
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import vm from 'node:vm'
 import type { PluginActivationIdentity } from '@talex-touch/utils/transport'
 import { issuePluginSecurityContext } from '@talex-touch/utils/transport/security/plugin-identity'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getLocale, setLocale } from '../../../utils/i18n-helper'
 import { PluginHostCapabilityRegistry } from './plugin-host-capabilities'
 import {
   createFixedPluginWindowManagerService,
@@ -164,8 +166,15 @@ function firstToken(result: unknown, kind: 'window' | 'app' = 'window'): string 
 }
 
 describe('isolated window manager capability', () => {
+  const initialLocale = getLocale()
+
   beforeEach(() => {
     vi.useRealTimers()
+    setLocale('en-US')
+  })
+
+  afterEach(() => {
+    setLocale(initialLocale)
   })
 
   it('lists bounded redacted DTOs with opaque tokens and fixed host scripts', async () => {
@@ -227,9 +236,9 @@ describe('isolated window manager capability', () => {
         },
         {
           name: 'Safari',
-          title: 'Indexed AX Fallback Window',
+          title: 'Third Stable Window',
           pid: 42,
-          nativeId: '42:ax:2',
+          nativeId: '42:id:103',
           startTime: '42:com.apple.Safari:/Applications/Safari.app',
           appPath: '/Applications/Safari.app',
           topmost: false,
@@ -290,7 +299,7 @@ describe('isolated window manager capability', () => {
     expect(windowItems.map((entry) => entry.title)).toEqual([
       '\'; do shell script "open /Applications/Calculator.app"; \'',
       'Second Tab Window',
-      'Indexed AX Fallback Window'
+      'Third Stable Window'
     ])
     expect(windowItems[0]?.actions).toEqual(['activate', 'close', 'hide', 'quit'])
 
@@ -337,7 +346,7 @@ describe('isolated window manager capability', () => {
       '42',
       '42:com.apple.Safari:/Applications/Safari.app',
       '',
-      '42:ax:2'
+      '42:id:103'
     ])
     expect(String(closeActionArgs[3])).toContain('AXClose')
     expect(String(closeActionArgs[3])).toContain('findTargetWindow')
@@ -451,6 +460,478 @@ describe('isolated window manager capability', () => {
     expect(macScript).toContain('AXIsProcessTrusted')
     expect(macScript).toContain('AXRaise')
     expect(macScript).not.toContain('windows[0]')
+
+    await capability.close()
+  })
+
+  it('resolves accessibility guidance from i18n catalog while preserving machine-readable permission fields', async () => {
+    const axDeniedInventory = JSON.stringify({
+      permissionDenied: true,
+      permission: 'accessibility'
+    })
+    const spawn = vi
+      .fn()
+      .mockReturnValueOnce(completedProcess(axDeniedInventory))
+      .mockReturnValueOnce(completedProcess(axDeniedInventory))
+    const service = createFixedPluginWindowManagerService({
+      platform: 'darwin',
+      windowsDirectory: 'C:\\Windows',
+      spawn
+    })
+    const capability = createPluginWindowManagerCapabilities({
+      activation,
+      platform: 'darwin',
+      resolveCurrentActivation: () => activation,
+      resolveHostGeneration: () => 7,
+      authorizeShell: () => true,
+      watchShellPermissionRevoked: () => () => undefined,
+      service
+    })
+    const registry = new PluginHostCapabilityRegistry({
+      owner: { protocolVersion: 2, activationHandle: 'window-manager-host', hostGeneration: 7 },
+      activation,
+      resolveCurrentActivation: () => activation,
+      authorize: () => true,
+      watchPermissionRevoked: () => () => undefined,
+      isActive: () => true,
+      onFatalViolation() {}
+    })
+    registry.register(capability.definitions[0])
+
+    setLocale('en-US')
+    const enDenied = await registry.dispatch('system.window-manager', { operation: 'list' })
+    expect(enDenied).toEqual({
+      operation: 'list',
+      status: 'blocked',
+      reason: 'permission-required',
+      permission: 'accessibility',
+      settingsUrl: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+      guidance:
+        'macOS Accessibility permission is required to enumerate or focus individual windows. Enable it in System Settings > Privacy & Security > Accessibility.'
+    })
+
+    setLocale('zh-CN')
+    const zhDenied = await registry.dispatch('system.window-manager', { operation: 'list' })
+    expect(zhDenied).toEqual({
+      operation: 'list',
+      status: 'blocked',
+      reason: 'permission-required',
+      permission: 'accessibility',
+      settingsUrl: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+      guidance: expect.stringContaining('辅助功能')
+    })
+
+    await capability.close()
+  })
+
+  it('catches System Events Apple Events denial (-1743) in both list and action JXA scripts without falling back to list-failed', async () => {
+    const captureScripts: string[] = []
+    const dummyInventory = JSON.stringify({
+      windows: [
+        {
+          name: 'Safari',
+          title: 'Docs',
+          pid: 42,
+          nativeId: '42:id:101',
+          startTime: '1700000',
+          appPath: '/Applications/Safari.app',
+          topmost: false,
+          isFront: true
+        }
+      ],
+      apps: []
+    })
+    const spawn = vi.fn((_exec: string, args: readonly string[]) => {
+      const script = String(
+        args.at(-1) === '' || !String(args.at(-1)).includes('TuffWindowManagerOperation')
+          ? args[3]
+          : args.at(-1)
+      )
+      captureScripts.push(script)
+      return completedProcess(dummyInventory)
+    })
+    const service = createFixedPluginWindowManagerService({
+      platform: 'darwin',
+      windowsDirectory: 'C:\\Windows',
+      spawn
+    })
+    const capability = createPluginWindowManagerCapabilities({
+      activation,
+      platform: 'darwin',
+      resolveCurrentActivation: () => activation,
+      resolveHostGeneration: () => 7,
+      authorizeShell: () => true,
+      watchShellPermissionRevoked: () => () => undefined,
+      service
+    })
+    const registry = new PluginHostCapabilityRegistry({
+      owner: { protocolVersion: 2, activationHandle: 'window-manager-host', hostGeneration: 7 },
+      activation,
+      resolveCurrentActivation: () => activation,
+      authorize: () => true,
+      watchPermissionRevoked: () => () => undefined,
+      isActive: () => true,
+      onFatalViolation() {}
+    })
+    registry.register(capability.definitions[0])
+
+    const listed = await registry.dispatch('system.window-manager', { operation: 'list' })
+    await registry.dispatch('system.window-manager', {
+      operation: 'act',
+      action: 'activate',
+      token: firstToken(listed)
+    })
+    const listScript = captureScripts[0]!
+    const activateScript = captureScripts[2]!
+
+    const createSandbox = (whoseImpl: () => unknown) => ({
+      ObjC: { import: vi.fn(), unwrap: (value: unknown) => value },
+      $: {
+        AXIsProcessTrusted: () => true,
+        NSApplicationActivateIgnoringOtherApps: 1,
+        NSRunningApplication: {
+          runningApplicationWithProcessIdentifier: () => ({
+            launchDate: { timeIntervalSince1970: 1700 },
+            bundleIdentifier: 'com.apple.Safari',
+            activateWithOptions: () => true
+          })
+        }
+      },
+      Application: () => ({
+        applicationProcesses: {
+          whose: () => whoseImpl
+        }
+      })
+    })
+
+    const appleEventsDenied = Object.assign(
+      new Error('Not authorized to send Apple events to System Events.'),
+      {
+        errorNumber: -1743
+      }
+    )
+    const listOut = String(
+      vm.runInNewContext(
+        listScript,
+        createSandbox(() => {
+          throw appleEventsDenied
+        })
+      )
+    )
+    expect(() => service.parseInventory(listOut)).toThrow('permission')
+
+    const actionOut = String(
+      vm.runInNewContext(`${activateScript}\n;run(argv);`, {
+        ...createSandbox(() => {
+          throw appleEventsDenied
+        }),
+        argv: ['42', '1700000', '', '42:id:101']
+      })
+    )
+    expect(() => service.parseAction(actionOut)).toThrow('permission')
+
+    expect(() =>
+      vm.runInNewContext(
+        listScript,
+        createSandbox(() => {
+          throw new Error('unrelated osascript failure')
+        })
+      )
+    ).toThrow('unrelated osascript failure')
+
+    expect(() =>
+      vm.runInNewContext(`${activateScript}\n;run(argv);`, {
+        ...createSandbox(() => {
+          throw new Error('unrelated action error')
+        }),
+        argv: ['42', '1700000', '', '42:id:101']
+      })
+    ).toThrow('unrelated action error')
+
+    await capability.close()
+  })
+
+  it('rejects unstable pid:ax:* nativeIds and guarantees closing window B never substitutes window C', async () => {
+    // 1. Parser / host rejects AX positional `pid:ax:*` tokens fail-closed.
+    const positionalInventory = JSON.stringify({
+      windows: [
+        {
+          name: 'Safari',
+          title: 'Window B',
+          pid: 42,
+          nativeId: '42:ax:1',
+          startTime: '1700000',
+          appPath: '/Applications/Safari.app',
+          topmost: false,
+          isFront: false
+        }
+      ],
+      apps: []
+    })
+    const positionalHarnessSpawn = vi
+      .fn()
+      .mockReturnValueOnce(completedProcess(positionalInventory))
+    const positionalService = createFixedPluginWindowManagerService({
+      platform: 'darwin',
+      windowsDirectory: 'C:\\Windows',
+      spawn: positionalHarnessSpawn
+    })
+    const positionalCap = createPluginWindowManagerCapabilities({
+      activation,
+      platform: 'darwin',
+      resolveCurrentActivation: () => activation,
+      resolveHostGeneration: () => 7,
+      authorizeShell: () => true,
+      watchShellPermissionRevoked: () => () => undefined,
+      service: positionalService
+    })
+    const positionalReg = new PluginHostCapabilityRegistry({
+      owner: { protocolVersion: 2, activationHandle: 'window-manager-host', hostGeneration: 7 },
+      activation,
+      resolveCurrentActivation: () => activation,
+      authorize: () => true,
+      watchPermissionRevoked: () => () => undefined,
+      isActive: () => true,
+      onFatalViolation() {}
+    })
+    positionalReg.register(positionalCap.definitions[0])
+    await expect(
+      positionalReg.dispatch('system.window-manager', { operation: 'list' })
+    ).resolves.toEqual({ operation: 'list', status: 'failed', reason: 'list-failed' })
+    await positionalCap.close()
+
+    // 2. Host TOCTOU re-list prevents closing window B from substituting window C even when C shifts.
+    const withABC = JSON.stringify({
+      windows: [
+        {
+          name: 'Safari',
+          title: 'Window A',
+          pid: 42,
+          nativeId: '42:id:100',
+          startTime: '1700000',
+          appPath: '/Applications/Safari.app',
+          topmost: false,
+          isFront: false
+        },
+        {
+          name: 'Safari',
+          title: 'Window B',
+          pid: 42,
+          nativeId: '42:id:101',
+          startTime: '1700000',
+          appPath: '/Applications/Safari.app',
+          topmost: false,
+          isFront: false
+        },
+        {
+          name: 'Safari',
+          title: 'Window C',
+          pid: 42,
+          nativeId: '42:id:102',
+          startTime: '1700000',
+          appPath: '/Applications/Safari.app',
+          topmost: false,
+          isFront: true
+        }
+      ],
+      apps: []
+    })
+    const afterBClosedWithCAtIndex1 = JSON.stringify({
+      windows: [
+        {
+          name: 'Safari',
+          title: 'Window A',
+          pid: 42,
+          nativeId: '42:id:100',
+          startTime: '1700000',
+          appPath: '/Applications/Safari.app',
+          topmost: false,
+          isFront: false
+        },
+        {
+          name: 'Safari',
+          title: 'Window C',
+          pid: 42,
+          nativeId: '42:id:102',
+          startTime: '1700000',
+          appPath: '/Applications/Safari.app',
+          topmost: false,
+          isFront: true
+        }
+      ],
+      apps: []
+    })
+    const capturedScripts: string[] = []
+    const spawn = vi
+      .fn()
+      .mockImplementationOnce((_exec, args) => {
+        capturedScripts.push(String(args.at(-1)))
+        return completedProcess(withABC)
+      })
+      .mockImplementationOnce(() => completedProcess(afterBClosedWithCAtIndex1))
+      .mockImplementationOnce(() => completedProcess(withABC))
+      .mockImplementationOnce(() => completedProcess(withABC))
+      .mockImplementationOnce((_exec, args) => {
+        capturedScripts.push(String(args[3]))
+        return completedProcess('{"success":true}')
+      })
+
+    const service = createFixedPluginWindowManagerService({
+      platform: 'darwin',
+      windowsDirectory: 'C:\\Windows',
+      spawn
+    })
+    const capability = createPluginWindowManagerCapabilities({
+      activation,
+      platform: 'darwin',
+      resolveCurrentActivation: () => activation,
+      resolveHostGeneration: () => 7,
+      authorizeShell: () => true,
+      watchShellPermissionRevoked: () => () => undefined,
+      service
+    })
+    const registry = new PluginHostCapabilityRegistry({
+      owner: { protocolVersion: 2, activationHandle: 'window-manager-host', hostGeneration: 7 },
+      activation,
+      resolveCurrentActivation: () => activation,
+      authorize: () => true,
+      watchPermissionRevoked: () => () => undefined,
+      isActive: () => true,
+      onFatalViolation() {}
+    })
+    registry.register(capability.definitions[0])
+
+    const initialList = (await registry.dispatch('system.window-manager', {
+      operation: 'list'
+    })) as {
+      items: Array<{ title?: string; token: string }>
+    }
+    const tokenB = initialList.items.find((entry) => entry.title === 'Window B')!.token
+    await expect(
+      registry.dispatch('system.window-manager', {
+        operation: 'act',
+        action: 'close',
+        token: tokenB
+      })
+    ).resolves.toEqual({
+      operation: 'act',
+      action: 'close',
+      status: 'blocked',
+      reason: 'native-replaced'
+    })
+    expect(spawn).toHaveBeenCalledTimes(2)
+
+    // 3. JXA script itself binds ONLY by AXWindowNumber / id(), omits unidentifiable windows,
+    // and rejects in findTargetWindow when B is gone and C shifted into index 1.
+    const secondList = (await registry.dispatch('system.window-manager', {
+      operation: 'list'
+    })) as {
+      items: Array<{ title?: string; token: string }>
+    }
+    await registry.dispatch('system.window-manager', {
+      operation: 'act',
+      action: 'close',
+      token: secondList.items.find((entry) => entry.title === 'Window B')!.token
+    })
+    const listScript = capturedScripts[0]!
+    const closeScript = capturedScripts[1]!
+
+    const makeJxaWindow = (
+      title: string,
+      opts: { axWindowNumber?: number; scriptId?: number },
+      closeSpy = vi.fn()
+    ) => ({
+      name: () => title,
+      id: opts.scriptId !== undefined ? () => opts.scriptId : undefined,
+      attributes: {
+        byName: (attrName: string) => {
+          if (attrName === 'AXWindowNumber' && opts.axWindowNumber !== undefined) {
+            return { value: () => opts.axWindowNumber }
+          }
+          if (attrName === 'AXMain') return { value: () => title === 'Window C' }
+          if (attrName === 'AXTitle') return { value: () => title }
+          return null
+        }
+      },
+      actions: {
+        byName: (actionName: string) => ({
+          exists: () => actionName === 'AXClose',
+          perform: closeSpy
+        })
+      }
+    })
+
+    const unstableListOut = String(
+      vm.runInNewContext(listScript, {
+        ObjC: { import: vi.fn(), unwrap: (value: unknown) => value },
+        $: {
+          AXIsProcessTrusted: () => true,
+          NSRunningApplication: {
+            runningApplicationWithProcessIdentifier: () => ({
+              launchDate: { timeIntervalSince1970: 1700 },
+              bundleIdentifier: 'com.apple.Safari'
+            })
+          }
+        },
+        Application: () => ({
+          applicationProcesses: {
+            whose: () => () => [
+              {
+                unixId: () => 42,
+                name: () => 'Safari',
+                applicationFile: () => ({ posixPath: () => '/Applications/Safari.app' }),
+                frontmost: () => true,
+                windows: () => [
+                  makeJxaWindow('Window A', { axWindowNumber: 100 }),
+                  makeJxaWindow('Window Unidentifiable', {}),
+                  makeJxaWindow('Window C', { scriptId: 102 })
+                ]
+              }
+            ]
+          }
+        })
+      })
+    )
+    const parsedUnstable = JSON.parse(unstableListOut) as {
+      windows: Array<{ title: string; nativeId: string }>
+    }
+    expect(parsedUnstable.windows.map((w) => [w.title, w.nativeId])).toEqual([
+      ['Window A', '42:id:100'],
+      ['Window C', '42:id:102']
+    ])
+
+    const closeWindowCSpy = vi.fn()
+    const windowA = makeJxaWindow('Window A', { axWindowNumber: 100 })
+    const windowCShiftedToIndex1 = makeJxaWindow(
+      'Window C',
+      { axWindowNumber: 102 },
+      closeWindowCSpy
+    )
+    expect(() =>
+      vm.runInNewContext(`${closeScript}\n;run(argv);`, {
+        ObjC: { import: vi.fn(), unwrap: (value: unknown) => value },
+        $: {
+          AXIsProcessTrusted: () => true,
+          NSRunningApplication: {
+            runningApplicationWithProcessIdentifier: () => ({
+              launchDate: { timeIntervalSince1970: 1700 },
+              bundleIdentifier: 'com.apple.Safari'
+            })
+          }
+        },
+        Application: () => ({
+          applicationProcesses: {
+            whose: () => () => [
+              {
+                windows: () => [windowA, windowCShiftedToIndex1]
+              }
+            ]
+          }
+        }),
+        argv: ['42', '1700000', '', '42:id:101']
+      })
+    ).toThrow('window unavailable')
+    expect(closeWindowCSpy).not.toHaveBeenCalled()
 
     await capability.close()
   })

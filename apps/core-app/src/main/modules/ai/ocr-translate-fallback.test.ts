@@ -214,11 +214,11 @@ describe('ocr-translate-fallback', () => {
     const localOcrSpy = vi.fn().mockResolvedValue({
       result: {
         text: 'Hello macOS',
-        language: 'en',
+        language: 'ja-JP',
         blocks: [{ text: 'Hello macOS' }]
       },
-      model: 'apple-vision',
-      provider: LOCAL_SYSTEM_OCR_PROVIDER_ID,
+      model: 'system-ocr',
+      provider: IntelligenceProviderType.LOCAL,
       traceId: 'ocr-trace-1',
       usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12, cost: 0 },
       latency: 8
@@ -227,7 +227,7 @@ describe('ocr-translate-fallback', () => {
     const localTranslateSpy = vi.fn().mockResolvedValue({
       result: '你好 macOS',
       model: 'system-translation',
-      provider: LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID,
+      provider: IntelligenceProviderType.LOCAL,
       traceId: 'tr-trace-1',
       usage: { promptTokens: 4, completionTokens: 4, totalTokens: 8, cost: 0 },
       latency: 6
@@ -304,6 +304,7 @@ describe('ocr-translate-fallback', () => {
         source: IMAGE_SOURCE,
         sourceLang: 'en',
         targetLang: 'zh-CN',
+        languageHints: ['  ', 'ja-JP', 'en-US'],
         includeLayout: true,
         metadata: {
           capabilityId: 'image.translate.e2e',
@@ -318,13 +319,18 @@ describe('ocr-translate-fallback', () => {
     )
 
     expect(localOcrSpy).toHaveBeenCalledTimes(1)
+    expect(localOcrSpy.mock.calls[0]?.[0]).toMatchObject({
+      source: IMAGE_SOURCE,
+      language: 'ja-JP',
+      includeLayout: true
+    })
     expect(cloudOcrSpy).not.toHaveBeenCalled()
     expect(localTranslateSpy).toHaveBeenCalledTimes(1)
     expect(cloudTranslateSpy).not.toHaveBeenCalled()
     expect(result.sourceText).toBe('Hello macOS')
     expect(result.translatedText).toBe('你好 macOS')
-    expect(result.ocrProvider).toBe(LOCAL_SYSTEM_OCR_PROVIDER_ID)
-    expect(result.translateProvider).toBe(LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID)
+    expect(result.ocrProvider).toBe(IntelligenceProviderType.LOCAL)
+    expect(result.translateProvider).toBe(IntelligenceProviderType.LOCAL)
     expect(result.usage).toEqual({
       promptTokens: 14,
       completionTokens: 6,
@@ -481,8 +487,8 @@ describe('ocr-translate-fallback', () => {
   it('enforces quota governance on both OCR and translate stages', async () => {
     const invoke = vi.fn().mockResolvedValue({
       result: { text: 'Extracted source sentence' },
-      model: 'apple-vision',
-      provider: LOCAL_SYSTEM_OCR_PROVIDER_ID,
+      model: 'system-ocr',
+      provider: IntelligenceProviderType.LOCAL,
       traceId: 't1',
       usage: { promptTokens: 5, completionTokens: 2, totalTokens: 7 },
       latency: 4
@@ -556,8 +562,8 @@ describe('ocr-translate-fallback', () => {
     const translateStarted = Promise.withResolvers<void>()
     const localOcrSpy = vi.fn().mockResolvedValue({
       result: { text: 'Cancel during translation' },
-      model: 'apple-vision',
-      provider: LOCAL_SYSTEM_OCR_PROVIDER_ID,
+      model: 'system-ocr',
+      provider: IntelligenceProviderType.LOCAL,
       traceId: 'ocr-cancel',
       usage: { promptTokens: 2, completionTokens: 2, totalTokens: 4 },
       latency: 2
@@ -736,5 +742,212 @@ describe('ocr-translate-fallback', () => {
         }
       )
     ).rejects.toMatchObject({ code: 'TRANSLATION_FAILED', stage: 'translate' })
+  })
+
+  it('restricts automatic fallback to enabled capability bindings when bindings exist', async () => {
+    registerCapabilities()
+    vi.spyOn(intelligenceQuotaManager, 'checkQuota').mockResolvedValue({ allowed: true })
+    vi.spyOn(intelligenceAuditLogger, 'log').mockResolvedValue(undefined)
+
+    const localOcrSpy = vi.fn().mockRejectedValue(new Error('local ocr unavailable'))
+    const boundOcrSpy = vi.fn().mockResolvedValue({
+      result: { text: 'Bound OCR Text' },
+      model: 'bound-ocr-model',
+      provider: 'custom',
+      traceId: 'ocr-bound-trace',
+      usage: { promptTokens: 4, completionTokens: 2, totalTokens: 6 },
+      latency: 5
+    })
+    const unboundOcrSpy = vi.fn()
+
+    const localTranslateSpy = vi.fn().mockRejectedValue(new Error('local translate failed'))
+    const unboundTranslateSpy = vi.fn().mockResolvedValue({
+      result: 'should never run',
+      model: 'unbound-tr-model',
+      provider: 'custom',
+      traceId: 'tr-unbound',
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      latency: 1
+    })
+
+    setIntelligenceProviderManager(
+      createFakeManager([
+        makeProvider(
+          {
+            id: LOCAL_SYSTEM_OCR_PROVIDER_ID,
+            type: IntelligenceProviderType.LOCAL,
+            name: 'macOS OCR',
+            enabled: true,
+            priority: 1,
+            models: [{ id: 'system-ocr' }],
+            defaultModel: 'system-ocr',
+            capabilities: ['vision.ocr']
+          },
+          { visionOcr: localOcrSpy }
+        ),
+        makeProvider(
+          {
+            id: 'unbound-ocr',
+            type: IntelligenceProviderType.CUSTOM,
+            name: 'Unbound OCR',
+            enabled: true,
+            apiKey: 'unbound-ocr-key',
+            priority: 1,
+            models: [{ id: 'unbound-ocr-model' }],
+            defaultModel: 'unbound-ocr-model',
+            capabilities: ['vision.ocr']
+          },
+          { visionOcr: unboundOcrSpy }
+        ),
+        makeProvider(
+          {
+            id: 'bound-ocr',
+            type: IntelligenceProviderType.CUSTOM,
+            name: 'Bound OCR',
+            enabled: true,
+            apiKey: 'bound-ocr-key',
+            priority: 5,
+            models: [{ id: 'bound-ocr-model' }],
+            defaultModel: 'bound-ocr-model',
+            capabilities: ['vision.ocr']
+          },
+          { visionOcr: boundOcrSpy }
+        ),
+        makeProvider(
+          {
+            id: LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID,
+            type: IntelligenceProviderType.LOCAL,
+            name: 'macOS Translation',
+            enabled: true,
+            priority: 1,
+            models: [{ id: 'system-translation' }],
+            defaultModel: 'system-translation',
+            capabilities: ['text.translate']
+          },
+          { translate: localTranslateSpy }
+        ),
+        makeProvider(
+          {
+            id: 'unbound-translate',
+            type: IntelligenceProviderType.CUSTOM,
+            name: 'Unbound Translate',
+            enabled: true,
+            apiKey: 'unbound-tr-key',
+            priority: 1,
+            models: [{ id: 'unbound-tr-model' }],
+            defaultModel: 'unbound-tr-model',
+            capabilities: ['text.translate']
+          },
+          { translate: unboundTranslateSpy }
+        )
+      ])
+    )
+
+    const sdk = new TuffIntelligenceSDK({
+      enableAudit: false,
+      enableQuota: false,
+      enableCache: false,
+      capabilities: {
+        'vision.ocr': {
+          providers: [
+            { providerId: LOCAL_SYSTEM_OCR_PROVIDER_ID, enabled: true, priority: 1 },
+            { providerId: 'bound-ocr', enabled: true, priority: 2 }
+          ]
+        },
+        'text.translate': {
+          providers: [
+            { providerId: LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID, enabled: true, priority: 1 }
+          ]
+        }
+      }
+    })
+
+    // Since text.translate only binds local-system-translation, failing locally must NOT
+    // spill over to globally enabled `unbound-translate`, while vision.ocr must pick `bound-ocr`
+    // and never call `unbound-ocr`.
+    await expect(
+      sdk.image.translateOcrFallback({ source: IMAGE_SOURCE, targetLang: 'zh-CN' })
+    ).rejects.toMatchObject({ code: 'TRANSLATION_FAILED', stage: 'translate' })
+
+    expect(localOcrSpy).toHaveBeenCalledTimes(1)
+    expect(boundOcrSpy).toHaveBeenCalledTimes(1)
+    expect(unboundOcrSpy).not.toHaveBeenCalled()
+    expect(localTranslateSpy).toHaveBeenCalledTimes(1)
+    expect(unboundTranslateSpy).not.toHaveBeenCalled()
+  })
+
+  it('blocks configured/cloud fallback on both local-unavailable and local-failure branches when allowConfiguredFallback is false', async () => {
+    const invoke = vi.fn(async (cap: string) => {
+      if (cap === 'vision.ocr') {
+        return {
+          result: { text: 'Ok source' },
+          model: 'system-ocr',
+          provider: IntelligenceProviderType.LOCAL,
+          traceId: 'ocr-ok',
+          usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+          latency: 1
+        } as never
+      }
+      throw new Error('local translate failed')
+    })
+
+    // Local OCR unavailable + allowConfiguredFallback: false -> must NOT invoke configured OCR
+    await expect(
+      translateImageWithOcrFallback(
+        { source: IMAGE_SOURCE, targetLang: 'zh-CN' },
+        {
+          allowConfiguredFallback: false,
+          sdk: { invoke },
+          isLocalOcrAvailable: () => false,
+          isLocalTranslationAvailable: () => true,
+          listEnabledProvidersForCapability: (cap) =>
+            cap === 'vision.ocr' ? ['cloud-ocr'] : [LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID]
+        }
+      )
+    ).rejects.toMatchObject({ code: 'OCR_UNAVAILABLE', stage: 'ocr' })
+    expect(invoke).not.toHaveBeenCalled()
+
+    // Local OCR succeeds, local translation unavailable + allowConfiguredFallback: false -> blocks cloud translate
+    await expect(
+      translateImageWithOcrFallback(
+        { source: IMAGE_SOURCE, targetLang: 'zh-CN' },
+        {
+          allowConfiguredFallback: false,
+          sdk: { invoke },
+          isLocalOcrAvailable: () => true,
+          isLocalTranslationAvailable: () => false,
+          listEnabledProvidersForCapability: (cap) =>
+            cap === 'vision.ocr' ? [LOCAL_SYSTEM_OCR_PROVIDER_ID] : ['cloud-translate']
+        }
+      )
+    ).rejects.toMatchObject({ code: 'TRANSLATION_FAILED', stage: 'translate' })
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(invoke).toHaveBeenCalledWith('vision.ocr', expect.anything(), expect.anything())
+
+    invoke.mockClear()
+
+    // Local OCR succeeds, local translation fails + allowConfiguredFallback: false -> blocks cloud translate
+    await expect(
+      translateImageWithOcrFallback(
+        { source: IMAGE_SOURCE, targetLang: 'zh-CN' },
+        {
+          allowConfiguredFallback: false,
+          sdk: { invoke },
+          isLocalOcrAvailable: () => true,
+          isLocalTranslationAvailable: () => true,
+          listEnabledProvidersForCapability: (cap) =>
+            cap === 'vision.ocr'
+              ? [LOCAL_SYSTEM_OCR_PROVIDER_ID]
+              : [LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID, 'cloud-translate']
+        }
+      )
+    ).rejects.toMatchObject({ code: 'TRANSLATION_FAILED', stage: 'translate' })
+    expect(invoke).toHaveBeenCalledTimes(2)
+    expect(invoke).toHaveBeenNthCalledWith(
+      2,
+      'text.translate',
+      expect.anything(),
+      expect.objectContaining({ preferredProviderId: LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID })
+    )
   })
 })

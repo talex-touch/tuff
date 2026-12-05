@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { types as utilTypes } from 'node:util'
+import { t } from '../../../utils/i18n-helper'
 import {
   PluginHostCapabilityError,
   type PluginHostCapabilityDefinition
@@ -141,18 +142,36 @@ type WindowManagerDisplayItem = WindowDisplayItem | AppDisplayItem
 const MACOS_ACCESSIBILITY_PERMISSION = 'accessibility' as const
 const MACOS_ACCESSIBILITY_SETTINGS_URL =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
-const MACOS_ACCESSIBILITY_GUIDANCE =
+const MACOS_ACCESSIBILITY_GUIDANCE_KEY = 'windowManager.accessibilityGuidance'
+const DEFAULT_MACOS_ACCESSIBILITY_GUIDANCE =
   'macOS Accessibility permission is required to enumerate or focus individual windows. Enable it in System Settings > Privacy & Security > Accessibility.'
+
+function resolveMacosAccessibilityGuidance(): string {
+  try {
+    const translated = t(MACOS_ACCESSIBILITY_GUIDANCE_KEY)
+    if (
+      typeof translated === 'string' &&
+      translated.trim().length > 0 &&
+      translated !== MACOS_ACCESSIBILITY_GUIDANCE_KEY
+    ) {
+      return translated
+    }
+  } catch {
+    // Fall back to default message if main i18n catalog is unavailable.
+  }
+  return DEFAULT_MACOS_ACCESSIBILITY_GUIDANCE
+}
 
 class WindowManagerPermissionRequiredError extends Error {
   readonly reason = 'permission-required' as const
   readonly permission = MACOS_ACCESSIBILITY_PERMISSION
   readonly settingsUrl = MACOS_ACCESSIBILITY_SETTINGS_URL
-  readonly guidance = MACOS_ACCESSIBILITY_GUIDANCE
+  readonly guidance: string
 
-  constructor() {
-    super(MACOS_ACCESSIBILITY_GUIDANCE)
+  constructor(guidance = resolveMacosAccessibilityGuidance()) {
+    super(guidance)
     this.name = 'WindowManagerPermissionRequiredError'
+    this.guidance = guidance
   }
 }
 
@@ -294,103 +313,127 @@ const MAC_ACCESSIBILITY_ERROR_HELPER = String.raw`function isAccessibilityDenied
   return false;
 }`
 
+const MAC_STABLE_WINDOW_ID_HELPER = String.raw`function readStableWindowId(entry) {
+  try {
+    const attr = entry && entry.attributes && entry.attributes.byName('AXWindowNumber');
+    if (attr) {
+      const rawAttr = Number(ObjC.unwrap(attr.value()));
+      if (Number.isSafeInteger(rawAttr) && rawAttr > 0) return rawAttr;
+    }
+  } catch (err) {
+    if (isAccessibilityDeniedError(err)) throw err;
+  }
+  try {
+    if (entry && typeof entry.id === 'function') {
+      const rawId = Number(entry.id());
+      if (Number.isSafeInteger(rawId) && rawId > 0) return rawId;
+    }
+  } catch (err) {
+    if (isAccessibilityDeniedError(err)) throw err;
+  }
+  return null;
+}`
+
 const MAC_LIST_SCRIPT = String.raw`ObjC.import('AppKit');
 ObjC.import('ApplicationServices');
 const TuffWindowManagerOperation = 'list';
 ${MAC_ACCESSIBILITY_ERROR_HELPER}
+${MAC_STABLE_WINDOW_ID_HELPER}
 if (typeof $.AXIsProcessTrusted === 'function' && !Boolean($.AXIsProcessTrusted())) {
   JSON.stringify({ permissionDenied: true, permission: 'accessibility' });
 } else {
-  const systemEvents = Application('System Events');
-  const processes = systemEvents.applicationProcesses.whose({ backgroundOnly: false })();
   const windows = [];
   const apps = [];
   let permissionDenied = false;
-  for (let index = 0; index < processes.length && windows.length < 129 && !permissionDenied; index += 1) {
-    try {
-      const target = processes[index];
-      const pid = Number(target.unixId());
-      const name = String(target.name());
-      let appPath = '';
+  try {
+    const systemEvents = Application('System Events');
+    const processes = systemEvents.applicationProcesses.whose({ backgroundOnly: false })();
+    for (let index = 0; index < processes.length && windows.length < 129 && !permissionDenied; index += 1) {
       try {
-        appPath = String(target.applicationFile().posixPath() || '');
-      } catch {}
-      const normalizedAppPath =
-        appPath.startsWith('/Applications/') || appPath.startsWith('/System/Applications/') ? appPath : '';
-      const running = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
-      const launchTime = Number(running.launchDate.timeIntervalSince1970);
-      if (!Number.isFinite(launchTime)) continue;
-      const bundleValue = running.bundleIdentifier;
-      const bundleId = bundleValue ? String(ObjC.unwrap(bundleValue)) : '';
-      const startTime = String(Math.trunc(launchTime * 1000));
-      const isAppFront = Boolean(target.frontmost());
-      let axWindows = [];
-      try {
-        axWindows = target.windows();
-      } catch (axErr) {
-        if (isAccessibilityDeniedError(axErr)) {
-          permissionDenied = true;
-          break;
-        }
-        axWindows = [];
-      }
-      const seenWindowIds = new Set();
-      for (let winIndex = 0; winIndex < axWindows.length && windows.length < 129; winIndex += 1) {
+        const target = processes[index];
+        const pid = Number(target.unixId());
+        const name = String(target.name());
+        let appPath = '';
         try {
-          const entry = axWindows[winIndex];
-          let rawWindowId = NaN;
-          try {
-            if (typeof entry.id === 'function') rawWindowId = Number(entry.id());
-          } catch {}
-          let candidateNativeId =
-            Number.isSafeInteger(rawWindowId) && rawWindowId > 0
-              ? String(pid) + ':id:' + String(rawWindowId)
-              : String(pid) + ':ax:' + String(winIndex);
-          if (seenWindowIds.has(candidateNativeId)) {
-            candidateNativeId = String(pid) + ':ax:' + String(winIndex);
-          }
-          if (seenWindowIds.has(candidateNativeId)) continue;
-          seenWindowIds.add(candidateNativeId);
-          let winTitle = '';
-          try {
-            winTitle = String(entry.name() || '').trim();
-          } catch {}
-          if (!winTitle) {
-            try {
-              const titleAttr = entry.attributes && entry.attributes.byName('AXTitle');
-              winTitle = titleAttr ? String(ObjC.unwrap(titleAttr.value()) || '').trim() : '';
-            } catch {}
-          }
-          let isMain = winIndex === 0;
-          try {
-            const mainAttr = entry.attributes && entry.attributes.byName('AXMain');
-            if (mainAttr) isMain = Boolean(ObjC.unwrap(mainAttr.value()));
-          } catch {}
-          windows.push({
-            name,
-            title: winTitle || name,
-            pid,
-            nativeId: candidateNativeId,
-            startTime,
-            appPath: normalizedAppPath,
-            topmost: false,
-            isFront: isAppFront && isMain
-          });
-        } catch (winErr) {
-          if (isAccessibilityDeniedError(winErr)) {
+          appPath = String(target.applicationFile().posixPath() || '');
+        } catch {}
+        const normalizedAppPath =
+          appPath.startsWith('/Applications/') || appPath.startsWith('/System/Applications/') ? appPath : '';
+        const running = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+        const launchTime = Number(running.launchDate.timeIntervalSince1970);
+        if (!Number.isFinite(launchTime)) continue;
+        const bundleValue = running.bundleIdentifier;
+        const bundleId = bundleValue ? String(ObjC.unwrap(bundleValue)) : '';
+        const startTime = String(Math.trunc(launchTime * 1000));
+        const isAppFront = Boolean(target.frontmost());
+        let axWindows = [];
+        try {
+          axWindows = target.windows();
+        } catch (axErr) {
+          if (isAccessibilityDeniedError(axErr)) {
             permissionDenied = true;
             break;
           }
+          axWindows = [];
+        }
+        const seenWindowIds = new Set();
+        for (let winIndex = 0; winIndex < axWindows.length && windows.length < 129; winIndex += 1) {
+          try {
+            const entry = axWindows[winIndex];
+            // Fail closed when neither AXWindowNumber nor entry.id() yields a positive window ID;
+            // never bind window tokens to volatile AX array positions (pid:ax:winIndex).
+            const rawWindowId = readStableWindowId(entry);
+            if (!Number.isSafeInteger(rawWindowId) || rawWindowId <= 0) continue;
+            const candidateNativeId = String(pid) + ':id:' + String(rawWindowId);
+            if (seenWindowIds.has(candidateNativeId)) continue;
+            seenWindowIds.add(candidateNativeId);
+            let winTitle = '';
+            try {
+              winTitle = String(entry.name() || '').trim();
+            } catch {}
+            if (!winTitle) {
+              try {
+                const titleAttr = entry.attributes && entry.attributes.byName('AXTitle');
+                winTitle = titleAttr ? String(ObjC.unwrap(titleAttr.value()) || '').trim() : '';
+              } catch {}
+            }
+            let isMain = winIndex === 0;
+            try {
+              const mainAttr = entry.attributes && entry.attributes.byName('AXMain');
+              if (mainAttr) isMain = Boolean(ObjC.unwrap(mainAttr.value()));
+            } catch {}
+            windows.push({
+              name,
+              title: winTitle || name,
+              pid,
+              nativeId: candidateNativeId,
+              startTime,
+              appPath: normalizedAppPath,
+              topmost: false,
+              isFront: isAppFront && isMain
+            });
+          } catch (winErr) {
+            if (isAccessibilityDeniedError(winErr)) {
+              permissionDenied = true;
+              break;
+            }
+          }
+        }
+        if (!permissionDenied && bundleId && normalizedAppPath && apps.length < 65 && !apps.some((entry) => entry.appPath === normalizedAppPath)) {
+          apps.push({ name, pid, nativeId: bundleId, startTime, appPath: normalizedAppPath, running: true });
+        }
+      } catch (procErr) {
+        if (isAccessibilityDeniedError(procErr)) {
+          permissionDenied = true;
+          break;
         }
       }
-      if (!permissionDenied && bundleId && normalizedAppPath && apps.length < 65 && !apps.some((entry) => entry.appPath === normalizedAppPath)) {
-        apps.push({ name, pid, nativeId: bundleId, startTime, appPath: normalizedAppPath, running: true });
-      }
-    } catch (procErr) {
-      if (isAccessibilityDeniedError(procErr)) {
-        permissionDenied = true;
-        break;
-      }
+    }
+  } catch (topErr) {
+    if (isAccessibilityDeniedError(topErr)) {
+      permissionDenied = true;
+    } else {
+      throw topErr;
     }
   }
   permissionDenied
@@ -494,34 +537,31 @@ close.perform();`
 ObjC.import('ApplicationServices');
 const TuffWindowManagerOperation = '${operation}';
 ${MAC_ACCESSIBILITY_ERROR_HELPER}
+${MAC_STABLE_WINDOW_ID_HELPER}
 function findTargetWindow(processTarget, expectedPid, windowNativeId) {
   const idPrefix = String(expectedPid) + ':id:';
-  const axPrefix = String(expectedPid) + ':ax:';
+  if (typeof windowNativeId !== 'string' || !windowNativeId.startsWith(idPrefix)) {
+    throw new Error('window identity invalid');
+  }
+  const expectedWindowId = Number(windowNativeId.slice(idPrefix.length));
+  if (!Number.isSafeInteger(expectedWindowId) || expectedWindowId < 1) {
+    throw new Error('window identity invalid');
+  }
   const windows = processTarget.windows();
-  if (windowNativeId.startsWith(idPrefix)) {
-    const expectedWindowId = Number(windowNativeId.slice(idPrefix.length));
-    if (!Number.isSafeInteger(expectedWindowId) || expectedWindowId < 1) {
-      throw new Error('window identity invalid');
-    }
-    for (let i = 0; i < windows.length; i += 1) {
-      try {
-        if (typeof windows[i].id === 'function' && Number(windows[i].id()) === expectedWindowId) {
-          return windows[i];
-        }
-      } catch (err) {
-        if (isAccessibilityDeniedError(err)) throw err;
+  let matchedWindow = null;
+  for (let i = 0; i < windows.length; i += 1) {
+    const currentWindowId = readStableWindowId(windows[i]);
+    if (currentWindowId === expectedWindowId) {
+      if (matchedWindow !== null) {
+        throw new Error('window identity ambiguous');
       }
+      matchedWindow = windows[i];
     }
+  }
+  if (matchedWindow === null) {
     throw new Error('window unavailable');
   }
-  if (windowNativeId.startsWith(axPrefix)) {
-    const expectedIndex = Number(windowNativeId.slice(axPrefix.length));
-    if (!Number.isSafeInteger(expectedIndex) || expectedIndex < 0 || expectedIndex >= windows.length) {
-      throw new Error('window unavailable');
-    }
-    return windows[expectedIndex];
-  }
-  throw new Error('window identity invalid');
+  return matchedWindow;
 }
 function run(argv) {
   const pid = Number(argv[0]);
@@ -536,10 +576,10 @@ function run(argv) {
     throw new Error('native identity changed');
   if (expectedBundleId && bundleId !== expectedBundleId)
     throw new Error('native identity changed');
-  const matches = Application('System Events').applicationProcesses.whose({ unixId: pid })();
-  if (matches.length !== 1) throw new Error('process unavailable');
-  const target = matches[0];
   try {
+    const matches = Application('System Events').applicationProcesses.whose({ unixId: pid })();
+    if (matches.length !== 1) throw new Error('process unavailable');
+    const target = matches[0];
     ${statement}
   } catch (err) {
     if (isAccessibilityDeniedError(err)) {
@@ -935,6 +975,11 @@ function safeNativeId(value: unknown): string {
   return snapshotString(value, 128, 512)
 }
 
+function isStableMacWindowNativeId(nativeId: string, pid: number): boolean {
+  const idMatch = /^([1-9][0-9]{0,9}):id:([1-9][0-9]{0,15})$/.exec(nativeId)
+  return Boolean(idMatch && Number(idMatch[1]) === pid)
+}
+
 function safeWindowNativeId(value: unknown, platform: NodeJS.Platform, pid: number): string {
   const nativeId = safeNativeId(value)
   if (platform === 'win32') {
@@ -947,10 +992,7 @@ function safeWindowNativeId(value: unknown, platform: NodeJS.Platform, pid: numb
     return nativeId
   }
   if (platform === 'darwin') {
-    const idMatch = /^([1-9][0-9]{0,9}):id:([1-9][0-9]{0,15})$/.exec(nativeId)
-    if (idMatch && Number(idMatch[1]) === pid) return nativeId
-    const axMatch = /^([1-9][0-9]{0,9}):ax:([0-9]{1,4})$/.exec(nativeId)
-    if (axMatch && Number(axMatch[1]) === pid) return nativeId
+    if (isStableMacWindowNativeId(nativeId, pid)) return nativeId
     invalid()
   }
   invalid()
@@ -1356,14 +1398,26 @@ export function createFixedPluginWindowManagerService(
   return service
 }
 
-function sameNativeTarget(left: NativeTarget, right: NativeTarget): boolean {
-  return (
-    left.kind === right.kind &&
-    left.pid === right.pid &&
-    left.nativeId === right.nativeId &&
-    left.startTime === right.startTime &&
-    left.appPath === right.appPath
-  )
+function sameNativeTarget(
+  left: NativeTarget,
+  right: NativeTarget,
+  platform: NodeJS.Platform
+): boolean {
+  if (
+    left.kind !== right.kind ||
+    left.pid !== right.pid ||
+    !left.nativeId ||
+    !right.nativeId ||
+    left.nativeId !== right.nativeId ||
+    left.startTime !== right.startTime ||
+    left.appPath !== right.appPath
+  ) {
+    return false
+  }
+  if (left.kind === 'window' && platform === 'darwin') {
+    return isStableMacWindowNativeId(left.nativeId, left.pid)
+  }
+  return true
 }
 
 function assertSignal(signal: AbortSignal): void {
@@ -1783,7 +1837,7 @@ export function createPluginWindowManagerCapabilities(
         })
       }
       const currentTargets = target.kind === 'window' ? inventory.windows : inventory.apps
-      const current = currentTargets.find((entry) => sameNativeTarget(entry, target))
+      const current = currentTargets.find((entry) => sameNativeTarget(entry, target, platform))
       if (!current) {
         return Object.freeze({
           operation: 'act',
