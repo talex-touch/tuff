@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import type { PluginActivationIdentity, PluginSecurityContext } from '@talex-touch/utils/transport'
+import { PLUGIN_BLOCKED_REASONS } from '@talex-touch/utils'
 import { isAuthoritativePluginContext } from '@talex-touch/utils/transport/security/plugin-identity'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
@@ -163,7 +164,7 @@ function resolveMacosAccessibilityGuidance(): string {
 }
 
 class WindowManagerPermissionRequiredError extends Error {
-  readonly reason = 'permission-required' as const
+  readonly reason = PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED
   readonly permission = MACOS_ACCESSIBILITY_PERMISSION
   readonly settingsUrl = MACOS_ACCESSIBILITY_SETTINGS_URL
   readonly guidance: string
@@ -191,7 +192,7 @@ type WindowManagerResult =
   | ({
       readonly operation: 'list'
       readonly status: 'blocked'
-      readonly reason: 'permission-required'
+      readonly reason: typeof PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED
     } & PermissionRequiredMetadata)
   | {
       readonly operation: 'list'
@@ -208,7 +209,7 @@ type WindowManagerResult =
       readonly operation: 'act'
       readonly action: PluginWindowManagerActionId
       readonly status: 'blocked'
-      readonly reason: 'permission-required'
+      readonly reason: typeof PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED
     } & PermissionRequiredMetadata)
   | {
       readonly operation: 'act'
@@ -867,7 +868,7 @@ function validateResult(value: unknown): WindowManagerResult {
     }
     if (
       record.status === 'blocked' &&
-      record.reason === 'permission-required' &&
+      record.reason === PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED &&
       !Object.hasOwn(record, 'action') &&
       !Object.hasOwn(record, 'platform') &&
       !Object.hasOwn(record, 'items')
@@ -876,7 +877,7 @@ function validateResult(value: unknown): WindowManagerResult {
       return Object.freeze({
         operation: 'list',
         status: 'blocked',
-        reason: 'permission-required',
+        reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
         permission: MACOS_ACCESSIBILITY_PERMISSION,
         settingsUrl: MACOS_ACCESSIBILITY_SETTINGS_URL,
         guidance: record.guidance as string
@@ -916,7 +917,7 @@ function validateResult(value: unknown): WindowManagerResult {
   }
   if (
     record.status === 'blocked' &&
-    record.reason === 'permission-required' &&
+    record.reason === PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED &&
     !Object.hasOwn(record, 'platform') &&
     !Object.hasOwn(record, 'items')
   ) {
@@ -925,7 +926,7 @@ function validateResult(value: unknown): WindowManagerResult {
       operation: 'act',
       action: record.action,
       status: 'blocked',
-      reason: 'permission-required',
+      reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
       permission: MACOS_ACCESSIBILITY_PERMISSION,
       settingsUrl: MACOS_ACCESSIBILITY_SETTINGS_URL,
       guidance: record.guidance as string
@@ -1751,7 +1752,7 @@ export function createPluginWindowManagerCapabilities(
             return Object.freeze({
               operation: 'list',
               status: 'blocked',
-              reason: 'permission-required',
+              reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
               permission: error.permission,
               settingsUrl: error.settingsUrl,
               guidance: error.guidance
@@ -1823,7 +1824,7 @@ export function createPluginWindowManagerCapabilities(
             operation: 'act',
             action: normalized.action,
             status: 'blocked',
-            reason: 'permission-required',
+            reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
             permission: error.permission,
             settingsUrl: error.settingsUrl,
             guidance: error.guidance
@@ -1867,7 +1868,7 @@ export function createPluginWindowManagerCapabilities(
             operation: 'act',
             action: normalized.action,
             status: 'blocked',
-            reason: 'permission-required',
+            reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
             permission: error.permission,
             settingsUrl: error.settingsUrl,
             guidance: error.guidance
