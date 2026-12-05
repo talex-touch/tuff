@@ -14,13 +14,17 @@ const onboardingGateMock = vi.hoisted(() => ({
 
 vi.mock('../../storage', () => ({
   storageModule: {},
-  onboardingGate: onboardingGateMock
+  onboardingGate: onboardingGateMock,
+  getMainConfig: vi.fn(() => ({}))
 }))
 
 import {
   buildSearchProviderRegistrySnapshot,
   collectSearchProviderIdsForIndexedSource,
-  SearchProviderRegistry
+  SearchProviderIdCollisionError,
+  SearchProviderNotFoundError,
+  SearchProviderRegistry,
+  type SearchProviderLifecycleState
 } from './search-provider-registry'
 
 function createIndexedSource(id: string): IndexedSourceDiagnostics {
@@ -436,5 +440,185 @@ describe('search provider registry', () => {
         ]
       })
     ).toEqual(['browser-bookmarks', 'touch-browser-data.browser-bookmarks'])
+  })
+
+  it('tracks provider lifecycle state machine transitions, idempotent load/stop, and collision errors', async () => {
+    let clock = 1_000
+    const nextNow = () => {
+      clock += 10
+      return clock
+    }
+    const onProviderDeactivated = vi.fn()
+    const registry = new SearchProviderRegistry({
+      beforeProvidersLoad: async () => undefined,
+      onProvidersReady: async () => undefined,
+      getSearchIndexService: () => ({}) as never,
+      getTouchApp: () => ({}) as never,
+      onProviderDeactivated,
+      now: nextNow
+    })
+
+    let releaseLoad!: () => void
+    let failFirstLoad = true
+    const onLoad = vi.fn(async () => {
+      if (failFirstLoad) {
+        throw Object.assign(new Error('index unavailable'), { code: 'INDEX_INIT_ERROR' })
+      }
+      await new Promise<void>((resolve) => {
+        releaseLoad = resolve
+      })
+    })
+    const onActivate = vi.fn(async () => undefined)
+    const onDeactivate = vi.fn(async () => undefined)
+
+    const provider = {
+      id: 'alpha-provider',
+      type: 'app' as never,
+      onSearch: vi.fn(async () => ({ items: [] })) as never,
+      onLoad,
+      onActivate,
+      onDeactivate
+    }
+
+    expect(registry.register(provider as never)).toBe(true)
+    expect(registry.getLifecycleState('alpha-provider')).toEqual({
+      state: 'registered',
+      updatedAt: 1_010
+    })
+
+    // Duplicate registration must fail with a typed collision error.
+    expect(() => registry.register(provider as never)).toThrowError(SearchProviderIdCollisionError)
+    try {
+      registry.register(provider as never)
+    } catch (error) {
+      expect(error).toBeInstanceOf(SearchProviderIdCollisionError)
+      expect((error as SearchProviderIdCollisionError).code).toBe('SEARCH_PROVIDER_ID_COLLISION')
+      expect((error as SearchProviderIdCollisionError).providerId).toBe('alpha-provider')
+    }
+
+    // Failed load transitions to degraded, excluding from active pools while remaining visible in snapshot.
+    const degradedEntry = await registry.loadProvider('alpha-provider')
+    expect(degradedEntry).toMatchObject({
+      state: 'degraded',
+      reasonCode: 'INDEX_INIT_ERROR',
+      errorMessage: 'index unavailable'
+    })
+    expect(registry.getActive()).toEqual([])
+    expect(registry.getActiveFor(new Map([['alpha-provider', { id: 'alpha-provider' }]]))).toEqual(
+      []
+    )
+    expect(registry.getLifecycleSnapshot()['alpha-provider']).toEqual(degradedEntry)
+
+    // Recovery load: concurrent calls share single flight and transition to ready.
+    failFirstLoad = false
+    const firstLoad = registry.loadProvider('alpha-provider')
+    const secondLoad = registry.loadProvider('alpha-provider')
+    expect(registry.getLifecycleState('alpha-provider')?.state).toBe('loading')
+    releaseLoad()
+    const [r1, r2] = await Promise.all([firstLoad, secondLoad])
+    expect(r1.state).toBe('ready')
+    expect(r2.state).toBe('ready')
+    expect(onLoad).toHaveBeenCalledTimes(2)
+
+    // Idempotent load on already ready provider skips onLoad.
+    const alreadyReady = await registry.loadProvider('alpha-provider')
+    expect(alreadyReady.state).toBe('ready')
+    expect(onLoad).toHaveBeenCalledTimes(2)
+    expect(registry.getActive().map((p) => p.id)).toEqual(['alpha-provider'])
+
+    // Async activate/deactivate hooks settle and keep activation state deterministic.
+    await registry.activate([{ id: 'alpha-provider' }])
+    expect(onActivate).toHaveBeenCalledTimes(1)
+    expect(registry.getActive().map((p) => p.id)).toEqual(['alpha-provider'])
+
+    // Idempotent stop transitions to stopped, clears activations, excludes from active pools.
+    const stopped1 = await registry.stopProvider('alpha-provider')
+    const stopped2 = await registry.stopProvider('alpha-provider')
+    expect(stopped1.state).toBe('stopped')
+    expect(stopped2.state).toBe('stopped')
+    expect(onDeactivate).toHaveBeenCalledTimes(1)
+    expect(onProviderDeactivated).toHaveBeenCalledWith('alpha-provider', false, true)
+    expect(registry.getActive()).toEqual([])
+    expect(registry.getActiveFor(new Map([['alpha-provider', { id: 'alpha-provider' }]]))).toEqual(
+      []
+    )
+
+    await expect(registry.loadProvider('missing-provider')).rejects.toBeInstanceOf(
+      SearchProviderNotFoundError
+    )
+    await expect(registry.stopProvider('missing-provider')).rejects.toBeInstanceOf(
+      SearchProviderNotFoundError
+    )
+
+    await registry.destroy()
+    const destroyedState: SearchProviderLifecycleState | undefined =
+      registry.getLifecycleState('alpha-provider')?.state
+    expect(destroyedState).toBe('destroyed')
+    expect(registry.getLifecycleSnapshot()['alpha-provider']?.state).toBe('destroyed')
+  })
+
+  it('awaits async onDeactivate during destroy and prevents late load from overwriting stopProvider', async () => {
+    let finishLoad!: () => void
+    let deactivateResolved = false
+    let finishDeactivate!: () => void
+    let markDeactivateEntered!: () => void
+    const deactivateEntered = new Promise<void>((resolve) => {
+      markDeactivateEntered = resolve
+    })
+    const registry = new SearchProviderRegistry({
+      beforeProvidersLoad: async () => undefined,
+      onProvidersReady: async () => undefined,
+      getSearchIndexService: () => ({}) as never,
+      getTouchApp: () => ({}) as never,
+      onProviderDeactivated: () => undefined
+    })
+
+    registry.register({
+      id: 'race-provider',
+      type: 'app' as never,
+      onSearch: vi.fn(async () => ({ items: [] })) as never,
+      onLoad: async () => {
+        await new Promise<void>((resolve) => {
+          finishLoad = resolve
+        })
+      },
+      onDeactivate: async () => {
+        markDeactivateEntered()
+        await new Promise<void>((resolve) => {
+          finishDeactivate = () => {
+            deactivateResolved = true
+            resolve()
+          }
+        })
+      }
+    } as never)
+
+    const loading = registry.loadProvider('race-provider')
+    await Promise.resolve()
+    const stopping = registry.stopProvider('race-provider')
+    finishLoad()
+    await deactivateEntered
+    finishDeactivate()
+
+    const [loadResult, stopResult] = await Promise.all([loading, stopping])
+    expect(deactivateResolved).toBe(true)
+    expect(loadResult.state).not.toBe('ready')
+    expect(stopResult.state).toBe('stopped')
+    expect(registry.getLifecycleState('race-provider')?.state).toBe('stopped')
+
+    deactivateResolved = false
+    registry.register({
+      id: 'async-destroy-deactivate',
+      type: 'app' as never,
+      onSearch: vi.fn(async () => ({ items: [] })) as never,
+      onDeactivate: async () => {
+        await Promise.resolve()
+        deactivateResolved = true
+      }
+    } as never)
+
+    await registry.destroy()
+    expect(deactivateResolved).toBe(true)
+    expect(registry.getLifecycleState('async-destroy-deactivate')?.state).toBe('destroyed')
   })
 })

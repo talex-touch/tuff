@@ -1774,12 +1774,12 @@ export interface ISearchProvider<C> {
    * Optional method to handle activation.
    * Called when the provider is prioritized, e.g., via an activation keyword.
    */
-  onActivate?: () => void
+  onActivate?: () => void | Promise<void>
 
   /**
    * Optional method to handle deactivation.
    */
-  onDeactivate?: () => void
+  onDeactivate?: () => void | Promise<void>
 
   /**
    * Optional method to execute an item.

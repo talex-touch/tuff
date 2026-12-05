@@ -634,16 +634,16 @@ export class SearchEngineCore
     recommendationSourceRegistry.unregister(providerId)
   }
 
-  activateProviders(activations: IProviderActivate[] | null): void {
-    this.providerRegistry.activate(activations)
+  activateProviders(activations: IProviderActivate[] | null): Promise<void> {
+    return this.providerRegistry.activate(activations)
   }
 
-  deactivateProvider(uniqueKey: string): void {
-    this.providerRegistry.deactivate(uniqueKey)
+  deactivateProvider(uniqueKey: string): Promise<void> {
+    return this.providerRegistry.deactivate(uniqueKey)
   }
 
-  deactivateProviders(): void {
-    this.providerRegistry.deactivateAll()
+  deactivateProviders(): Promise<void> {
+    return this.providerRegistry.deactivateAll()
   }
 
   getActiveProviders(
@@ -1983,7 +1983,7 @@ export class SearchEngineCore
           }
 
           if (outcome.activation) {
-            instance.activateProviders([outcome.activation])
+            await instance.activateProviders([outcome.activation])
             if (!hasConcreteActivationFeature(outcome.activation)) {
               const query: TuffQuery = { text: '' }
               await instance.search(query)
@@ -2007,7 +2007,7 @@ export class SearchEngineCore
               meta: item.meta?.extension || {}
             }
           }
-          instance.activateProviders([activation])
+          await instance.activateProviders([activation])
 
           if (!hasConcreteActivationFeature(activation)) {
             const query: TuffQuery = { text: '' }

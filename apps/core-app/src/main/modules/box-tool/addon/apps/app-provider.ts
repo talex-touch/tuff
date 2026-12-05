@@ -27,7 +27,6 @@ import type {
 import type { SearchIndexService } from '../../search-engine/search-index-service'
 import type { ProviderContext } from '../../search-engine/types'
 import { existsSync } from 'node:fs'
-import fs from 'node:fs/promises'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import process from 'node:process'
@@ -42,13 +41,10 @@ import type {
   AppIndexUpsertEntryRequest
 } from '@talex-touch/utils/transport/events/types'
 import { sleep, startTiming, StorageList } from '@talex-touch/utils'
-import { normalizeFsPath } from '@talex-touch/utils/common/file-scan-utils'
 import { pollingService } from '@talex-touch/utils/common/utils/polling'
 import { TuffInputType, TuffSearchResultBuilder } from '@talex-touch/utils/core-box'
 import {
-  IndexedSourceGroupedEvidenceService,
   IndexedSourceResetReasons,
-  IndexedSourceRootEvidenceService,
   IndexedSourceScanReasons,
   buildSearchKeywordLookupTerms,
   collectSearchKeywordMatches,
@@ -75,13 +71,12 @@ import { deviceIdleService } from '../../../../service/device-idle-service'
 import { iconService } from '../../../../service/icon-service'
 import { getMainConfig, saveMainConfig } from '../../../storage'
 import { operationalErrorService } from '../../../observability'
-import { mapWindowsSourceResultsToGroupedEvidence } from '../../../platform/windows-powershell'
 import FileSystemWatcher from '../../file-system-watcher'
 import { resolvePreviousAppContext } from '../../search-engine/app-launch-recorder'
 import { recordAcceptedExecute, resolveExecuteEventId } from '../../search-engine/execute-recorder'
 import { launchApp } from './app-launcher'
 
-import { appScanner, type AppScannerSourceScanResult } from './app-scanner'
+import { appScanner } from './app-scanner'
 import { resolveApplicationProjection } from './app-resolution-service'
 import {
   getRetryableStabilityError,
@@ -101,6 +96,11 @@ import { AppManagedEntryService } from './services/app-managed-entry-service'
 // Leaf modules: they reach the database, the launcher and the active-app service only, never back
 // into search-core, so they do not re-enter the module cycle documented above. The three stores
 // and the entry actions live behind them, which is why this file only wires them.
+import {
+  AppIndexEvidenceService,
+  type AppSearchIndexHealth
+} from './services/app-index-evidence-service'
+import { AppResolutionRetryService } from './services/app-resolution-retry-service'
 import { AppManagedEntryActionsService } from './services/app-managed-entry-actions-service'
 import { AppUserAliasService } from './services/app-user-alias-service'
 import {
@@ -113,13 +113,7 @@ import {
   APP_ALTERNATE_NAMES_EXTENSION_KEY,
   APP_DISPLAY_NAME_QUALITY_EXTENSION_KEY,
   APP_DISPLAY_NAME_SOURCE_EXTENSION_KEY,
-  APP_DISPLAY_PATH_EXTENSION_KEY,
-  APP_ENTRY_SOURCE_EXTENSION_KEY,
-  APP_ENTRY_SOURCE_MANUAL,
   APP_IDENTIFIER_EXTENSION_KEYS,
-  APP_IDENTITY_KIND_EXTENSION_KEY,
-  APP_LAUNCH_KIND_EXTENSION_KEY,
-  APP_LAUNCH_TARGET_EXTENSION_KEY,
   isAppEntryEnabledExtensionMap,
   isManagedEntryExtensionMap,
   normalizeAppDisplayNameQuality,
@@ -148,11 +142,7 @@ import {
   APP_SEMANTIC_ALIAS_CATALOG_VERSION,
   resolveScannedAppSemanticAliases
 } from './app-semantic-catalog'
-import {
-  APP_TOOL_SOURCE_CATALOG_VERSION,
-  getAppToolSourceCatalogSummary,
-  resolveAppToolSourceIds
-} from './app-tool-source-catalog'
+import { resolveAppToolSourceIds } from './app-tool-source-catalog'
 import {
   finishAppSearch,
   searchAppCatalog,
@@ -183,40 +173,12 @@ type AppIndexSyncStats = {
   skipped: number
   errors: number
 }
-type AppSourceEvidenceKey =
-  | 'watch-roots'
-  | 'manual'
-  | 'windows-start-menu'
-  | 'windows-uwp'
-  | 'windows-registry'
-  | 'windows-app-paths'
-  | 'windows-steam'
-  | 'macos-mdfind'
-  | 'macos-mdls'
-  | 'linux-desktop'
-  | 'unknown'
 type FileSystemPathEvent =
   | FileAddedEvent
   | FileChangedEvent
   | FileUnlinkedEvent
   | DirectoryAddedEvent
   | DirectoryUnlinkedEvent
-
-const APP_SOURCE_EVIDENCE_LABELS: Record<AppSourceEvidenceKey, string> = {
-  'watch-roots': 'Watch roots',
-  manual: 'Manual app entries',
-  'windows-start-menu': 'Windows Start Menu shortcuts',
-  'windows-uwp': 'Windows UWP apps',
-  'windows-registry': 'Windows uninstall registry',
-  'windows-app-paths': 'Windows App Paths registry',
-  'windows-steam': 'Steam apps',
-  'macos-mdfind': 'macOS mdfind applications',
-  'macos-mdls': 'macOS mdls metadata repair',
-  'linux-desktop': 'Linux desktop entries',
-  unknown: 'Unclassified app records'
-}
-const appGroupedEvidenceService = new IndexedSourceGroupedEvidenceService()
-const appRootEvidenceService = new IndexedSourceRootEvidenceService()
 
 const MISSING_ICON_CONFIG_KEY = 'app_provider_missing_icon_apps'
 const PENDING_DELETION_CONFIG_KEY = 'app_provider_pending_deletion'
@@ -233,22 +195,6 @@ const STARTUP_BACKFILL_MIN_INTERVAL_DEV_MS = 6 * 60 * 60 * 1000
 const STARTUP_MDLS_SCAN_MIN_INTERVAL_DEV_MS = 6 * 60 * 60 * 1000
 const PROD_MDLS_SCAN_MIN_INTERVAL_MS = 60 * 60 * 1000
 const WINDOWS_REALTIME_APP_EXTENSIONS = new Set(['.lnk', '.exe', '.appref-ms'])
-
-// Per-path resolution retry (F1). A transient failure — chunk load, mdls throttle, Spotlight lag,
-// bundle mid-write — is retried out of band so the watch route (and its source mutation lease) is
-// not held for the whole backoff. Retries are scheduled, never awaited inline.
-const APP_RESOLUTION_RETRY_DELAYS_MS = [2_000, 8_000, 30_000] as const
-const APP_RESOLUTION_RETRY_MAX_TRACKED_PATHS = 64
-// Dead-letter sweep runs only while the set is non-empty and is torn down as soon as it drains,
-// so an idle app index holds zero timers.
-const APP_RESOLUTION_DEAD_LETTER_SWEEP_INTERVAL_MS = 10 * 60 * 1000
-const APP_RESOLUTION_DEAD_LETTER_MAX_SWEEPS = 3
-const APP_RESOLUTION_DEAD_LETTER_MAX_ENTRIES = 64
-
-// The watch-root cardinality probe (F4) only ever runs on macOS, so it states the normalization
-// platform instead of reading the running one: the two unicode forms it has to reconcile are an
-// Apple filesystem artefact, and on a byte-exact filesystem they would be two different bundles.
-const WATCH_ROOT_PROBE_PLATFORM = 'darwin'
 
 function resolveScannedDisplayName(app: Pick<ScannedAppInfo, 'displayName' | 'name'>): string {
   return resolveDisplayName(app.displayName, app.name)
@@ -311,19 +257,6 @@ interface PendingDeletionEntry {
   missCount: number
 }
 
-interface AppResolutionRetryEntry {
-  /** Retries already scheduled for this path; indexes into APP_RESOLUTION_RETRY_DELAYS_MS. */
-  attempt: number
-  managedEntry: boolean
-  timer: NodeJS.Timeout | null
-}
-
-interface AppResolutionDeadLetterEntry {
-  managedEntry: boolean
-  sweeps: number
-  lastError: string
-}
-
 class AppProvider implements ISearchProvider<ProviderContext> {
   readonly id = 'app-provider'
   readonly name = 'App Provider'
@@ -360,10 +293,26 @@ class AppProvider implements ISearchProvider<ProviderContext> {
   private startupBackfillTask: Promise<void> | null = null
   private semanticAliasCatalogTimer: NodeJS.Timeout | null = null
   private semanticAliasCatalogTask: Promise<void> | null = null
-  private readonly appResolutionRetries = new Map<string, AppResolutionRetryEntry>()
-  private readonly appResolutionDeadLetters = new Map<string, AppResolutionDeadLetterEntry>()
-  private appResolutionSweepTimer: NodeJS.Timeout | null = null
   private readonly startupProducerAbort = new AbortController()
+  private readonly resolutionRetry = new AppResolutionRetryService({
+    isShuttingDown: () => this.shuttingDown,
+    processAppPath: (appPath, options) => this.processAppPath(appPath, options),
+    publishRecoveredApp: async (appInfo) => {
+      await this.publishAppRuntimeUpsert(appInfo, 'app-resolution-retry-upsert')
+    },
+    logApp: (message, style, meta) => {
+      logApp(message, style, meta)
+    }
+  })
+  protected get appResolutionRetries() {
+    return this.resolutionRetry.retries
+  }
+  protected get appResolutionDeadLetters() {
+    return this.resolutionRetry.deadLetters
+  }
+  protected get appResolutionSweepTimer() {
+    return this.resolutionRetry.sweepTimer
+  }
   private readonly externalMutationTasks = new Set<Promise<unknown>>()
   /** Paths that received another watch event while `processAppPath` was already running them. */
   private readonly dirtyProcessingPaths = new Set<string>()
@@ -457,6 +406,21 @@ class AppProvider implements ISearchProvider<ProviderContext> {
   private readonly maintenance = new AppIndexMaintenanceService({
     runFullSyncIfDue: async () => await this._runFullSyncIfDue()
   })
+  private readonly evidenceService = new AppIndexEvidenceService({
+    providerId: this.id,
+    isMac: this.isMac,
+    getDbUtils: () => this.dbUtils,
+    getSearchIndex: () => this.searchIndex,
+    getMaintenanceSearchIndex: () => this.maintenanceSearchIndex,
+    getStartupAbortSignal: () => this.startupProducerAbort.signal,
+    resolveWatchDepthForPath: (watchPath) => this.resolveWatchDepthForPath(watchPath),
+    fetchExtensionsForFiles: (apps) => this.fetchExtensionsForFiles(apps),
+    logApp: (message, style, meta) => {
+      logApp(message, style, meta)
+    },
+    getLastFullSyncTime: () => this.volatileLastFullSyncTime,
+    isFullSyncRegistered: () => this.maintenance.isFullSyncRegistered()
+  })
 
   constructor() {
     logApp('Initializing AppProvider service', LogStyle.info)
@@ -501,7 +465,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
         this.shuttingDown = true
         this.startupProducerAbort.abort(new Error('APP_PROVIDER_SHUTTING_DOWN'))
         this.clearStartupProducerTimers()
-        this.clearAppResolutionTimers()
+        this.resolutionRetry.clearTimers()
         pollingService.unregister('app_provider_mdls_update_scan')
         const settlement = Promise.allSettled([
           this.mdlsReconcileTask,
@@ -804,42 +768,15 @@ class AppProvider implements ISearchProvider<ProviderContext> {
   public async getIndexedSourceHealth(): Promise<IndexedSourceHealth> {
     const health = await this.getAppSearchIndexHealth()
     const isWarming = await this.isAppIndexWarming()
-
-    return {
-      status: health.healthy ? 'ready' : isWarming ? 'warming' : 'degraded',
-      permissionState: 'not-required',
-      itemCount: health.appCount,
-      watchState: 'active',
-      reconcileState: this.maintenance.isFullSyncRegistered() ? 'scheduled' : 'idle',
-      reason: health.healthy
-        ? undefined
-        : `App index rows=${health.appCount}, searchIndexRows=${health.indexedItemCount ?? 'unknown'}`,
-      lastIndexedAt: this.volatileLastFullSyncTime ?? undefined
-    }
+    return this.evidenceService.buildIndexedSourceHealth(health, isWarming)
   }
 
   public getIndexedSourceRoots(): IndexedSourceRoot[] {
-    return appScanner.getWatchPaths().map((watchPath) => ({
-      sourceId: this.id,
-      path: watchPath,
-      permissionState: 'not-required',
-      watchDepth: this.resolveWatchDepthForPath(watchPath)
-    }))
+    return this.evidenceService.getIndexedSourceRoots()
   }
 
   public async getIndexedSourceEvidence(): Promise<IndexedSourceEvidence[]> {
-    const watchRoots = this.getIndexedSourceRoots()
-    const evidence: IndexedSourceEvidence[] = [
-      appRootEvidenceService.build({
-        id: 'app-provider:watch-roots',
-        label: APP_SOURCE_EVIDENCE_LABELS['watch-roots'],
-        roots: watchRoots.map((root) => root.path),
-        emptyReason: 'app-watch-roots-empty'
-      })
-    ]
-
-    const appEvidence = await this.getIndexedAppRecordEvidence()
-    return [...evidence, this.getIndexedToolSourceEvidence(), ...appEvidence]
+    return this.evidenceService.getIndexedSourceEvidence()
   }
 
   public async *scanIndexedSource(
@@ -1437,107 +1374,10 @@ class AppProvider implements ISearchProvider<ProviderContext> {
    *   points that can act on the answer (startup health check, backfill guard) ask for the
    *   filesystem cardinality too. It is a readdir per root, never polled.
    */
-  private async getAppSearchIndexHealth(options?: { probeFilesystem?: boolean }): Promise<{
-    appCount: number
-    indexedItemCount: number | null
-    healthy: boolean | null
-    unindexedOnDisk?: number
-  }> {
-    const searchIndex =
-      options?.probeFilesystem === true ? this.maintenanceSearchIndex : this.searchIndex
-    if (!this.dbUtils || !searchIndex) {
-      return { appCount: 0, indexedItemCount: null, healthy: null }
-    }
-
-    // Routing/diagnostics stay meta-backed on the interactive reader. Startup decisions count
-    // only FTS rows a meta locator verifies (never more than the exact count, so never a missed
-    // backfill) on the existing maintenance reader, away from the fast search queue.
-    const countIndexedItems = (
-      options?.probeFilesystem === true
-        ? searchIndex.countByProviderViaLocators(this.id, this.startupProducerAbort.signal)
-        : searchIndex.countByProviderViaMeta(this.id)
-    ).catch((error) => {
-      logApp('Failed to count app search index rows', LogStyle.warning, {
-        error: error instanceof Error ? error.message : String(error)
-      })
-      return null
-    })
-    const [apps, indexedItemCount] = await Promise.all([
-      this.dbUtils.getFilesByType('app'),
-      countIndexedItems
-    ])
-
-    const countsHealthy = indexedItemCount === null ? null : apps.length > 0 && indexedItemCount > 0
-    if (!countsHealthy || options?.probeFilesystem !== true) {
-      return { appCount: apps.length, indexedItemCount, healthy: countsHealthy }
-    }
-
-    const unindexedOnDisk = await this.countUnindexedWatchRootApps(apps)
-    if (unindexedOnDisk > 0) {
-      logApp(
-        `Watch roots hold ${chalk.yellow(unindexedOnDisk)} app(s) missing from the index`,
-        LogStyle.warning
-      )
-    }
-
-    return {
-      appCount: apps.length,
-      indexedItemCount,
-      healthy: unindexedOnDisk === 0,
-      unindexedOnDisk
-    }
-  }
-
-  /**
-   * Counts `.app` bundles sitting directly in a watch root that have no row yet. Cardinality only:
-   * no stat of the bundle contents, no plist read, no mdls. The scan depth for these roots is 1, so
-   * a single readdir per root sees everything the watcher itself would report.
-   *
-   * Because a non-zero answer is what makes the source unhealthy, a miscount is expensive: it buys
-   * a full backfill on every launch. Two things are therefore checked before counting an entry —
-   * both sides of the comparison are normalized (macOS hands out decomposed names where the stored
-   * row is composed, see normalizeFsPath), and the entry has to carry a manifest, because a
-   * directory merely named `*.app` can never produce a row and would otherwise pin the source
-   * unhealthy forever. The manifest check costs one `access` per *unmatched* entry, so a healthy
-   * index pays nothing for it.
-   */
-  private async countUnindexedWatchRootApps(appRows: DbAppRecord[]): Promise<number> {
-    if (!this.isMac) return 0
-
-    const indexedPaths = new Set(
-      appRows.map((row) => normalizeFsPath(path.resolve(row.path), WATCH_ROOT_PROBE_PLATFORM))
-    )
-    let unindexed = 0
-
-    for (const watchPath of appScanner.getWatchPaths()) {
-      if (!watchPath) continue
-      let entries: string[]
-      try {
-        entries = await fs.readdir(watchPath)
-      } catch {
-        // A missing or unreadable root is the watcher's problem, not evidence of a stale index.
-        continue
-      }
-
-      for (const entry of entries) {
-        if (!entry.endsWith('.app')) continue
-        const entryPath = path.resolve(watchPath, entry)
-        if (indexedPaths.has(normalizeFsPath(entryPath, WATCH_ROOT_PROBE_PLATFORM))) continue
-        if (!(await this.hasBundleManifest(entryPath))) continue
-        unindexed += 1
-      }
-    }
-
-    return unindexed
-  }
-
-  private async hasBundleManifest(bundlePath: string): Promise<boolean> {
-    try {
-      await fs.access(path.join(bundlePath, 'Contents', 'Info.plist'))
-      return true
-    } catch {
-      return false
-    }
+  private async getAppSearchIndexHealth(options?: {
+    probeFilesystem?: boolean
+  }): Promise<AppSearchIndexHealth> {
+    return this.evidenceService.getAppSearchIndexHealth(options)
   }
 
   private isAppIndexPipelineBusy(): boolean {
@@ -1589,200 +1429,6 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     } finally {
       if (onAbort) signal.removeEventListener('abort', onAbort)
     }
-  }
-
-  private async getIndexedAppRecordEvidence(): Promise<IndexedSourceEvidence[]> {
-    const scannerEvidence = await this.getScannerAppSourceEvidence()
-    if (scannerEvidence) {
-      return scannerEvidence
-    }
-
-    if (!this.dbUtils) {
-      return [
-        this.buildAppSourceEvidence('unknown', 0, {
-          status: 'degraded',
-          reason: 'app-db-unavailable'
-        })
-      ]
-    }
-
-    const apps = await this.dbUtils.getFilesByType('app')
-    const appsWithExtensions = await this.fetchExtensionsForFiles(apps)
-    const counts = new Map<AppSourceEvidenceKey, number>()
-
-    for (const app of appsWithExtensions) {
-      const key = this.resolveAppSourceEvidenceKey(app)
-      counts.set(key, (counts.get(key) ?? 0) + 1)
-    }
-
-    return this.getPlatformEvidenceKeys()
-      .filter((key) => key === 'manual' || key === 'macos-mdls' || (counts.get(key) ?? 0) > 0)
-      .map((key) =>
-        this.buildAppSourceEvidence(key, counts.get(key) ?? 0, {
-          status:
-            key === 'macos-mdls' ? 'ready' : (counts.get(key) ?? 0) > 0 ? 'ready' : 'degraded',
-          reason:
-            key === 'manual' && (counts.get(key) ?? 0) === 0
-              ? 'manual-app-entries-empty'
-              : undefined
-        })
-      )
-  }
-
-  private async getScannerAppSourceEvidence(): Promise<IndexedSourceEvidence[] | null> {
-    if (process.platform !== 'win32') return null
-
-    try {
-      const results = await appScanner.getAppsBySource()
-      if (!results) return null
-
-      return this.buildWindowsScannerEvidence(results)
-    } catch (error) {
-      return [
-        this.buildAppSourceEvidence('unknown', 0, {
-          status: 'degraded',
-          reason: `windows-scanner-source-evidence-failed: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-          metadata: {
-            evidenceSource: 'scanner'
-          }
-        })
-      ]
-    }
-  }
-
-  private getIndexedToolSourceEvidence(): IndexedSourceEvidence {
-    const summary = getAppToolSourceCatalogSummary()
-    return {
-      id: 'app-provider:tool-sources',
-      label: 'Tool source aliases',
-      status: summary.length > 0 ? 'ready' : 'degraded',
-      itemCount: summary.reduce((total, source) => total + source.appCount, 0),
-      lastCheckedAt: Date.now(),
-      reason: summary.length > 0 ? undefined : 'app-tool-source-catalog-empty',
-      metadata: {
-        catalogVersion: APP_TOOL_SOURCE_CATALOG_VERSION,
-        semanticAliasCatalogVersion: APP_SEMANTIC_ALIAS_CATALOG_VERSION,
-        sources: summary.map((source) => ({
-          id: source.sourceId,
-          label: source.label,
-          appCount: source.appCount,
-          aliasCount: source.aliasCount
-        }))
-      }
-    }
-  }
-
-  private buildWindowsScannerEvidence(
-    results: AppScannerSourceScanResult[]
-  ): IndexedSourceEvidence[] {
-    return appGroupedEvidenceService.build({
-      sourceId: this.id,
-      keys: this.getPlatformEvidenceKeys().filter((key) => key !== 'unknown'),
-      labels: APP_SOURCE_EVIDENCE_LABELS,
-      results: mapWindowsSourceResultsToGroupedEvidence(results),
-      metadata: {
-        platform: process.platform
-      },
-      resultMetadata: {
-        evidenceSource: 'scanner'
-      },
-      emptyReason: (key) => `${key}-empty`,
-      overrides: {
-        manual: {
-          itemCount: 0,
-          status: 'degraded',
-          reason: 'manual-app-entries-not-scanned',
-          metadata: {
-            evidenceSource: 'scanner'
-          }
-        }
-      }
-    })
-  }
-
-  private buildAppSourceEvidence(
-    key: AppSourceEvidenceKey,
-    itemCount: number,
-    options: {
-      status?: IndexedSourceEvidence['status']
-      reason?: string
-      metadata?: Record<string, unknown>
-    } = {}
-  ): IndexedSourceEvidence {
-    return {
-      id: `app-provider:${key}`,
-      label: APP_SOURCE_EVIDENCE_LABELS[key],
-      status: options.status ?? (itemCount > 0 ? 'ready' : 'degraded'),
-      itemCount,
-      lastCheckedAt: Date.now(),
-      reason: options.reason,
-      metadata: {
-        platform: process.platform,
-        ...options.metadata
-      }
-    }
-  }
-
-  private getPlatformEvidenceKeys(): AppSourceEvidenceKey[] {
-    if (process.platform === 'win32') {
-      return [
-        'windows-start-menu',
-        'windows-uwp',
-        'windows-registry',
-        'windows-app-paths',
-        'windows-steam',
-        'manual',
-        'unknown'
-      ]
-    }
-
-    if (process.platform === 'darwin') {
-      return ['macos-mdfind', 'macos-mdls', 'manual', 'unknown']
-    }
-
-    if (process.platform === 'linux') {
-      return ['linux-desktop', 'manual', 'unknown']
-    }
-
-    return ['manual', 'unknown']
-  }
-
-  private resolveAppSourceEvidenceKey(app: DbAppWithExtensions): AppSourceEvidenceKey {
-    if (app.extensions[APP_ENTRY_SOURCE_EXTENSION_KEY] === APP_ENTRY_SOURCE_MANUAL) {
-      return 'manual'
-    }
-
-    const identityKind = app.extensions[APP_IDENTITY_KIND_EXTENSION_KEY]
-    const launchKind = app.extensions[APP_LAUNCH_KIND_EXTENSION_KEY]
-    const displayNameSource = (
-      app.extensions[APP_DISPLAY_NAME_SOURCE_EXTENSION_KEY] ?? ''
-    ).toLowerCase()
-    const displayPath = (
-      app.extensions[APP_DISPLAY_PATH_EXTENSION_KEY] ??
-      app.path ??
-      ''
-    ).toLowerCase()
-    const launchTarget = (app.extensions[APP_LAUNCH_TARGET_EXTENSION_KEY] ?? '').toLowerCase()
-
-    if (identityKind === 'windows-uwp' || launchKind === 'uwp') return 'windows-uwp'
-    if (launchKind === 'protocol' && launchTarget.startsWith('steam://')) return 'windows-steam'
-    if (displayNameSource.includes('app paths')) return 'windows-app-paths'
-    if (displayNameSource.includes('registry')) return 'windows-registry'
-    if (identityKind === 'windows-shortcut' || displayPath.endsWith('.lnk')) {
-      return 'windows-start-menu'
-    }
-    if (identityKind === 'linux-desktop' || displayPath.endsWith('.desktop')) return 'linux-desktop'
-    if (
-      identityKind === 'macos-bundle' ||
-      identityKind === 'macos-path' ||
-      app.path.endsWith('.app')
-    ) {
-      return 'macos-mdfind'
-    }
-
-    return 'unknown'
   }
 
   private _scheduleStartupIndexHealthCheck(): void {
@@ -2753,11 +2399,11 @@ class AppProvider implements ISearchProvider<ProviderContext> {
         const stability = await this._checkItemStability(appPath)
         if (stability.status !== 'stable') {
           if (stability.status === 'missing') {
-            this.forgetAppResolutionFailure(appPath)
+            this.resolutionRetry.forgetFailure(appPath)
           } else {
             const retryError = getRetryableStabilityError(stability)
             if (retryError !== null) {
-              this.handleAppResolutionFailure(appPath, retryError, options)
+              this.resolutionRetry.handleFailure(appPath, retryError, options)
             }
           }
           return { success: false, status: 'invalid', reason: 'unstable' }
@@ -2769,7 +2415,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
       if (!resolution.ok) {
         if (resolution.outcome === 'not-app') {
           logApp(`Not an app, skipping: ${chalk.yellow(appPath)}`, LogStyle.warning)
-          this.forgetAppResolutionFailure(appPath)
+          this.resolutionRetry.forgetFailure(appPath)
           return { success: false, status: 'invalid', reason: 'not-app' }
         }
 
@@ -2777,7 +2423,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
           error:
             resolution.error instanceof Error ? resolution.error.message : String(resolution.error)
         })
-        this.handleAppResolutionFailure(appPath, resolution.error, options)
+        this.resolutionRetry.handleFailure(appPath, resolution.error, options)
         return { success: false, status: 'error', reason: 'scan-failed' }
       }
 
@@ -2787,7 +2433,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
         discovery: options.discovery ?? 'scan'
       })
       this.scheduleAppIconHydration([appInfo])
-      this.forgetAppResolutionFailure(appPath)
+      this.resolutionRetry.forgetFailure(appPath)
       return { success: true, status, path: appInfo.path, appInfo }
     } catch (error) {
       const report = operationalErrorService.report({
@@ -2825,206 +2471,8 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     }
   }
 
-  /**
-   * Parks a transient resolution failure for an out-of-band retry. The watch route must not await
-   * the backoff: it runs under the per-source mutation lease, so sleeping here would stall every
-   * other app event for the length of the ladder.
-   */
-  private handleAppResolutionFailure(
-    appPath: string,
-    error: unknown,
-    options: { managedEntry?: boolean; scheduleRetry?: boolean } = {}
-  ): void {
-    if (options.scheduleRetry === false || this.shuttingDown) return
-
-    const managedEntry = options.managedEntry === true
-    const existing = this.appResolutionRetries.get(appPath)
-    const attempt = existing?.attempt ?? 0
-    if (existing?.timer) clearTimeout(existing.timer)
-
-    const delayMs = APP_RESOLUTION_RETRY_DELAYS_MS[attempt]
-    if (delayMs === undefined) {
-      this.moveAppResolutionToDeadLetter(appPath, error, managedEntry, attempt, 'retries-exhausted')
-      return
-    }
-    if (!existing && this.appResolutionRetries.size >= APP_RESOLUTION_RETRY_MAX_TRACKED_PATHS) {
-      // Too many paths are failing at once to give this one a ladder of its own; it skips straight
-      // to the sweep, which is the bounded queue the ladder would have handed it to anyway.
-      this.moveAppResolutionToDeadLetter(appPath, error, managedEntry, attempt, 'retry-slots-full')
-      return
-    }
-
-    const timer = setTimeout(() => {
-      const entry = this.appResolutionRetries.get(appPath)
-      if (entry) entry.timer = null
-      void this.retryAppResolution(appPath, managedEntry)
-    }, delayMs)
-    timer.unref?.()
-    // The attempt counter must survive the timer firing, otherwise the ladder restarts at its
-    // first delay on every failure and never reaches the dead letter.
-    this.appResolutionRetries.set(appPath, { attempt: attempt + 1, managedEntry, timer })
-
-    logApp(
-      `App resolution failed, retry ${attempt + 1}/${APP_RESOLUTION_RETRY_DELAYS_MS.length} in ${Math.round(
-        delayMs / 1000
-      )}s: ${chalk.yellow(appPath)}`,
-      LogStyle.warning
-    )
-  }
-
-  private async retryAppResolution(appPath: string, managedEntry: boolean): Promise<void> {
-    if (this.shuttingDown) return
-    try {
-      const result = await this.processAppPath(appPath, { managedEntry })
-      if (this.shuttingDown || !result.success || !result.appInfo) return
-      logApp(`App resolution recovered on retry: ${chalk.green(appPath)}`, LogStyle.success)
-      await this.publishRecoveredAppResolution(result.appInfo)
-    } catch (error) {
-      logApp('App resolution retry failed', LogStyle.warning, {
-        error: error instanceof Error ? error.message : String(error)
-      })
-    }
-  }
-
-  /**
-   * A retry runs outside the watch route, so nothing downstream publishes its record; the provider
-   * has to hand the recovered app to the runtime itself or the row would stay out of the index.
-   */
-  private async publishRecoveredAppResolution(appInfo: ScannedAppInfo): Promise<void> {
-    try {
-      await this.publishAppRuntimeUpsert(appInfo, 'app-resolution-retry-upsert')
-    } catch (error) {
-      logApp('Failed to publish recovered app resolution', LogStyle.warning, {
-        error: error instanceof Error ? error.message : String(error)
-      })
-    }
-  }
-
-  private moveAppResolutionToDeadLetter(
-    appPath: string,
-    error: unknown,
-    managedEntry: boolean,
-    attempts: number,
-    cause: 'retries-exhausted' | 'retry-slots-full'
-  ): void {
-    const existing = this.appResolutionRetries.get(appPath)
-    if (existing?.timer) clearTimeout(existing.timer)
-    this.appResolutionRetries.delete(appPath)
-
-    const message = error instanceof Error ? error.message : String(error)
-    const report = operationalErrorService.report({
-      domain: 'app-index',
-      operation: 'resolve-path',
-      error: error instanceof Error ? error : new Error(message),
-      code: 'APP_INDEX_RESOLVE_RETRIES_EXHAUSTED',
-      userImpact: 'degraded',
-      context: { attempts, cause }
-    })
-
-    if (
-      !this.appResolutionDeadLetters.has(appPath) &&
-      this.appResolutionDeadLetters.size >= APP_RESOLUTION_DEAD_LETTER_MAX_ENTRIES
-    ) {
-      const oldest = this.appResolutionDeadLetters.keys().next()
-      if (!oldest.done) this.appResolutionDeadLetters.delete(oldest.value)
-    }
-    this.appResolutionDeadLetters.set(appPath, { managedEntry, sweeps: 0, lastError: message })
-
-    logApp(
-      cause === 'retries-exhausted'
-        ? `App resolution exhausted ${attempts} retries, parked for sweep: ${chalk.yellow(appPath)}`
-        : `App resolution retry slots are full, parked for sweep without retrying: ${chalk.yellow(
-            appPath
-          )}`,
-      LogStyle.error,
-      { reportId: report.id, deadLetters: this.appResolutionDeadLetters.size }
-    )
-    this.ensureAppResolutionSweep()
-  }
-
-  /** The sweep exists only while something is parked, so an idle app index holds no timer. */
-  private ensureAppResolutionSweep(): void {
-    if (this.appResolutionSweepTimer || this.shuttingDown) return
-    if (this.appResolutionDeadLetters.size === 0) return
-
-    const timer = setInterval(() => {
-      void this.sweepAppResolutionDeadLetters()
-    }, APP_RESOLUTION_DEAD_LETTER_SWEEP_INTERVAL_MS)
-    timer.unref?.()
-    this.appResolutionSweepTimer = timer
-  }
-
-  private stopAppResolutionSweep(): void {
-    if (!this.appResolutionSweepTimer) return
-    clearInterval(this.appResolutionSweepTimer)
-    this.appResolutionSweepTimer = null
-  }
-
-  private async sweepAppResolutionDeadLetters(): Promise<void> {
-    if (this.shuttingDown) {
-      this.stopAppResolutionSweep()
-      return
-    }
-
-    for (const [appPath, entry] of [...this.appResolutionDeadLetters]) {
-      // A later watch event can put a parked path back on the ladder. The ladder then owns it: it
-      // ends either by resolving the path (which clears both maps) or by parking it here again,
-      // whereas a sweep running in parallel would only race it and leave a retry entry that
-      // nothing re-arms.
-      if (this.appResolutionRetries.has(appPath)) continue
-
-      if (entry.sweeps >= APP_RESOLUTION_DEAD_LETTER_MAX_SWEEPS) {
-        this.appResolutionDeadLetters.delete(appPath)
-        logApp(
-          `Dropping app path that stayed unresolvable across ${entry.sweeps} sweeps: ${chalk.yellow(
-            appPath
-          )}`,
-          LogStyle.warning,
-          { lastError: entry.lastError }
-        )
-        continue
-      }
-
-      entry.sweeps += 1
-      // The sweep is the ladder's continuation, not a new failure, so it must not re-enter the
-      // backoff schedule — the sweep count is what bounds it from here.
-      const result = await this.processAppPath(appPath, {
-        managedEntry: entry.managedEntry,
-        scheduleRetry: false
-      })
-      if (this.shuttingDown) {
-        this.stopAppResolutionSweep()
-        return
-      }
-      if (result.success && result.appInfo) {
-        logApp(`App resolution recovered on sweep: ${chalk.green(appPath)}`, LogStyle.success)
-        await this.publishRecoveredAppResolution(result.appInfo)
-      }
-    }
-
-    if (this.appResolutionDeadLetters.size === 0) this.stopAppResolutionSweep()
-  }
-
-  /** Called whenever a path reaches a terminal state (resolved, not an app, or removed). */
-  private forgetAppResolutionFailure(appPath: string): void {
-    const retry = this.appResolutionRetries.get(appPath)
-    if (retry) {
-      if (retry.timer) clearTimeout(retry.timer)
-      this.appResolutionRetries.delete(appPath)
-    }
-    if (this.appResolutionDeadLetters.delete(appPath)) {
-      if (this.appResolutionDeadLetters.size === 0) this.stopAppResolutionSweep()
-    }
-  }
-
-  private clearAppResolutionTimers(): void {
-    for (const entry of this.appResolutionRetries.values()) {
-      if (entry.timer) clearTimeout(entry.timer)
-      entry.timer = null
-    }
-    this.appResolutionRetries.clear()
-    this.appResolutionDeadLetters.clear()
-    this.stopAppResolutionSweep()
+  protected async sweepAppResolutionDeadLetters(): Promise<void> {
+    await this.resolutionRetry.sweepDeadLetters()
   }
 
   private handleItemUnlinked = async (event: unknown): Promise<string[]> => {
@@ -3048,7 +2496,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     logApp(`App deletion detected: ${chalk.cyan(appPath)}`, LogStyle.process)
     // A removed bundle will never resolve, so retiring its pending retries here is what keeps a
     // deleted app from holding a timer (and eventually a dead-letter slot) for nothing.
-    this.forgetAppResolutionFailure(appPath)
+    this.resolutionRetry.forgetFailure(appPath)
     this.processingPaths.add(appPath)
 
     try {

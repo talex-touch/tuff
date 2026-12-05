@@ -20,15 +20,15 @@
   "files": [
     {
       "file": "apps/core-app/src/main/modules/plugin/plugin.ts",
-      "ceiling": 3249,
+      "ceiling": 2966,
       "issue": "#339",
-      "note": "~3,060 when #339 was filed; peaked at 4,069 while three extraction PRs were landing."
+      "note": "~3,060 when #339 was filed; peaked at 4,069 while three extraction PRs were landing. 2026-12-06: plugin file/storage inspection, quota projection, tree/preview and storage-update broadcasts extracted to services/plugin-storage-file-service.ts, 3,243 -> 2,966."
     },
     {
       "file": "apps/core-app/src/main/modules/plugin/plugin-module.ts",
-      "ceiling": 3322,
+      "ceiling": 2807,
       "issue": "#339 (Wave 0)",
-      "note": "2026-11-17: 3,322 code lines (3,568 raw lines). Ratcheted alongside plugin.ts ahead of Wave 4 installer/permission/view host split."
+      "note": "2026-11-17: 3,322 code lines (3,568 raw lines). Ratcheted alongside plugin.ts ahead of Wave 4 installer/permission/view host split. 2026-12-06: child-process outcome helpers, QuickOps dispatch, widget precompile/unused warnings, file-tree scanner, and issue normalization extracted to services/plugin-host-support-service.ts, 3,304 -> 2,807."
     },
     {
       "file": "apps/core-app/src/main/modules/quick-ops/index.ts",
@@ -38,9 +38,9 @@
     },
     {
       "file": "apps/core-app/src/main/modules/box-tool/addon/apps/app-provider.ts",
-      "ceiling": 3570,
+      "ceiling": 3117,
       "issue": "#343",
-      "note": "~4,223 when #343 was filed, which is exactly the number that issue cites. +377 since. 2026-09-22: logging and stage timing moved to app-provider-log.ts, 3,985 -> 3,878. 2026-11-23: B1 item stability probe moved to app-provider-item-stability.ts and unstable paths routed into the retry ladder, 3,878 -> 3,868. 2026-12-01: R9 app catalog persistence moved into services/app-index-persistence-service.ts, 3,868 -> 3,570."
+      "note": "~4,223 when #343 was filed, which is exactly the number that issue cites. +377 since. 2026-09-22: logging and stage timing moved to app-provider-log.ts, 3,985 -> 3,878. 2026-11-23: B1 item stability probe moved to app-provider-item-stability.ts and unstable paths routed into the retry ladder, 3,878 -> 3,868. 2026-12-01: R9 app catalog persistence moved into services/app-index-persistence-service.ts, 3,868 -> 3,570. 2026-12-06: search-index health/watch-root cardinality/evidence moved to services/app-index-evidence-service.ts and retry/dead-letter sweep moved to services/app-resolution-retry-service.ts, 3,566 -> 3,117."
     },
     {
       "file": "apps/core-app/src/main/modules/box-tool/addon/files/file-provider.ts",
