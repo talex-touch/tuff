@@ -406,27 +406,32 @@ app.whenReady().then(async () => {
       }
     }
 
-    const foregroundModuleMetrics = (await loadStartupModules({
-      modules: foregroundModulesToLoad,
-      loadModule: async (moduleCtor) => {
-        const order = foregroundModulesToLoad.indexOf(moduleCtor)
-        const name = resolveStartupModuleName(moduleCtor, order)
-        const exitContext = enterPerfContext(`StartupModule:${name}`, undefined, {
-          mode: 'blocking',
-          warnMs: 100
-        })
-        try {
-          return await touchApp.moduleManager.loadModule(moduleCtor)
-        } finally {
-          exitContext()
-        }
-      },
-      optionalModules: optionalModulesToLoad,
-      onOptionalModuleLoadFailed: async (_moduleCtor, metric) => {
-        reportOptionalModuleFailure('foreground', metric.name)
-      },
-      onLoaded: handleModuleLoaded
-    })) as ModuleLoadMetric[]
+    let foregroundModuleMetrics: ModuleLoadMetric[]
+    try {
+      foregroundModuleMetrics = (await loadStartupModules({
+        modules: foregroundModulesToLoad,
+        loadModule: async (moduleCtor) => {
+          const order = foregroundModulesToLoad.indexOf(moduleCtor)
+          const name = resolveStartupModuleName(moduleCtor, order)
+          const exitContext = enterPerfContext(`StartupModule:${name}`, undefined, {
+            mode: 'blocking',
+            warnMs: 100
+          })
+          try {
+            return await touchApp.moduleManager.loadModule(moduleCtor)
+          } finally {
+            exitContext()
+          }
+        },
+        optionalModules: optionalModulesToLoad,
+        onOptionalModuleLoadFailed: async (_moduleCtor, metric) => {
+          reportOptionalModuleFailure('foreground', metric.name)
+        },
+        onLoaded: handleModuleLoaded
+      })) as ModuleLoadMetric[]
+    } finally {
+      touchApp.markForegroundModulesLoaded()
+    }
 
     const totalForegroundLoadTime = foregroundModuleMetrics.reduce((sum, m) => sum + m.loadTime, 0)
     const topSlowModules = [...foregroundModuleMetrics]

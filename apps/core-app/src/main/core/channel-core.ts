@@ -354,18 +354,20 @@ class TouchChannel {
     if (this.startupSettledBound) return
     this.startupSettledBound = true
 
-    void this.app
-      .waitUntilInitialized()
-      .catch(() => undefined)
-      .then(() => {
-        this.startupPending = false
-        const deferred = this.deferredRequests
-        this.deferredRequests = []
-        for (const request of deferred) {
-          if (request.e.sender.isDestroyed()) continue
-          this.__handle_main(request.e, request.arg, request.sourceLane)
-        }
-      })
+    const waiters: Promise<unknown>[] = [this.app.waitUntilInitialized().catch(() => undefined)]
+    if (typeof this.app.waitUntilForegroundModulesLoaded === 'function') {
+      waiters.push(this.app.waitUntilForegroundModulesLoaded().catch(() => undefined))
+    }
+
+    void Promise.all(waiters).then(() => {
+      this.startupPending = false
+      const deferred = this.deferredRequests
+      this.deferredRequests = []
+      for (const request of deferred) {
+        if (request.e.sender.isDestroyed()) continue
+        this.__handle_main(request.e, request.arg, request.sourceLane)
+      }
+    })
   }
 
   /**
