@@ -24,7 +24,11 @@ import {
   type FileEmbeddingGenerator
 } from './embedding-service'
 import { readStoredVector } from '../../../../db/embedding-vector-codec'
-import { SqliteFileIndexPersistenceRepository } from '../../search-engine/file-index-persistence-repository'
+import {
+  sha256Hex,
+  SqliteFileIndexPersistenceRepository
+} from '../../search-engine/file-index-persistence-repository'
+import { FILE_CONTENT_HASH_KEY } from './constants'
 import { getSearchIndexReadWorkerTestPath } from '../../search-engine/workers/search-index-read-worker.test-harness'
 import { hashFileContentChunk } from './services/file-content-match'
 import { tuffIntelligence } from '../../../ai/intelligence-sdk'
@@ -63,6 +67,12 @@ const FILES_DDL = `CREATE TABLE files (
   is_dir INTEGER NOT NULL DEFAULT 0, type TEXT NOT NULL DEFAULT 'file',
   content TEXT, embedding_status TEXT NOT NULL DEFAULT 'pending'
 )`
+const FILE_EXTENSIONS_DDL = `CREATE TABLE file_extensions (
+  file_id INTEGER NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT,
+  PRIMARY KEY (file_id, key)
+)`
 const CHUNKS = [
   { text: 'Lease cover and rent payment schedule.', pageNumber: 1 },
   { text: 'Tenant shall not keep any pets without written consent.', pageNumber: 4 }
@@ -86,6 +96,7 @@ async function makeDb(name: string) {
   await client.execute(EMBEDDINGS_DDL)
   await client.execute('PRAGMA max_page_count = 128')
   await client.execute(FILES_DDL)
+  await client.execute(FILE_EXTENSIONS_DDL)
   await client.execute(
     "INSERT INTO files (id, path, name, mtime, ctime, size) VALUES (1, '/lease.pdf', 'lease.pdf', 2, 2, 64), (2, '/other.pdf', 'other.pdf', 2, 2, 64)"
   )
@@ -525,9 +536,6 @@ describe('EmbeddingService semantic scan and publication fences', () => {
   it('cannot republish chunks or vectors when cleanup commits after preflight but before the worker batch', async () => {
     const main = await makeDb('queued-main')
     const home = await makeDb('queued-worker')
-    await home.client.execute(
-      'CREATE TABLE file_extensions (id INTEGER PRIMARY KEY AUTOINCREMENT, file_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL)'
-    )
     await home.client.execute(`CREATE TABLE file_index_progress (
       file_id INTEGER PRIMARY KEY, status TEXT NOT NULL, progress INTEGER NOT NULL,
       processed_bytes INTEGER, total_bytes INTEGER, last_error TEXT, started_at INTEGER, updated_at INTEGER NOT NULL
@@ -767,9 +775,6 @@ describe('EmbeddingService real image publication contracts', () => {
     )`)
     await home.client.execute(
       "INSERT INTO file_index_progress (file_id, status, progress, updated_at) VALUES (1, 'pending', 0, 0)"
-    )
-    await home.client.execute(
-      'CREATE TABLE file_extensions (id INTEGER PRIMARY KEY AUTOINCREMENT, file_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL)'
     )
     vi.spyOn(getLocalEmbeddingRuntime(), 'isImageReady').mockReturnValue(true)
     vi.spyOn(tuffIntelligence.embedding, 'generateLocalImage').mockImplementation(async (input) => {
@@ -1484,4 +1489,197 @@ describe('EmbeddingService orphan and stale-model cleanup (A16)', () => {
       }
     }
   )
+})
+
+describe('EmbeddingService Plan C single-copy content_hash fences', () => {
+  it.each([true, false])(
+    'accepts text embeddings when files.content is NULL and content_hash matches (split=%s)',
+    async (split) => {
+      const main = await makeDb(`plan-c-text-main-${split}`)
+      const search = split ? await makeDb(`plan-c-text-search-${split}`) : main
+      const content = 'Single-copy Plan C lease clause text.'
+      await search.client.execute({
+        sql: "UPDATE files SET content = NULL, embedding_status = 'pending' WHERE id IN (1, 2)",
+        args: []
+      })
+      await search.client.execute({
+        sql: 'INSERT INTO file_extensions (file_id, key, value) VALUES (1, ?, ?), (2, ?, ?)',
+        args: [
+          FILE_CONTENT_HASH_KEY,
+          sha256Hex(content),
+          FILE_CONTENT_HASH_KEY,
+          sha256Hex('newer replaced body')
+        ]
+      })
+
+      const service = createEmbeddingService({
+        isSplitEnabled: () => split,
+        getReadDb: () => search.db,
+        getDatabasePath: () => search.databasePath,
+        getPrimaryDb: () => main.db,
+        execWrite: async (statements) =>
+          search.client.batch(
+            statements.map((stmt) => ({ sql: stmt.sql, args: stmt.args as InValue[] })),
+            'write'
+          )
+      })
+
+      await expect(
+        service.indexFiles([{ fileId: '1', content, fileVersion: 2_000, fileSize: 64 }])
+      ).resolves.toEqual({ indexed: 1, skipped: 0, failed: 0 })
+
+      // File 2 holds a mismatched content_hash (newer write happened before inference wrote back).
+      await expect(
+        service.indexFiles([{ fileId: '2', content, fileVersion: 2_000, fileSize: 64 }])
+      ).resolves.toEqual({ indexed: 0, skipped: 1, failed: 0 })
+    }
+  )
+
+  it('rejects image embeddings when files.content is NULL but content_hash is present', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'plan-c-image-fence-'))
+    try {
+      const imagePath = join(dir, 'doc.png')
+      await writeFile(
+        imagePath,
+        await sharp({
+          create: { width: 8, height: 8, channels: 3, background: { r: 20, g: 40, b: 60 } }
+        })
+          .png()
+          .toBuffer()
+      )
+      const details = await stat(imagePath)
+      const main = await makeDb('plan-c-img-main')
+      const search = await makeDb('plan-c-img-search')
+      await search.client.execute({
+        sql: "UPDATE files SET path = ?, name = 'doc.png', extension = '.png', size = ?, mtime = ?, content = NULL, embedding_status = 'pending' WHERE id = 1",
+        args: [imagePath, details.size, Math.floor(details.mtimeMs / 1000)]
+      })
+      await search.client.execute(`CREATE TABLE IF NOT EXISTS file_index_progress (
+        file_id INTEGER PRIMARY KEY, status TEXT NOT NULL, progress INTEGER NOT NULL,
+        processed_bytes INTEGER, total_bytes INTEGER, last_error TEXT, started_at INTEGER, updated_at INTEGER NOT NULL
+      )`)
+      await search.client.execute(
+        "INSERT INTO file_index_progress (file_id, status, progress, updated_at) VALUES (1, 'pending', 0, 0)"
+      )
+      await search.client.execute({
+        sql: 'INSERT INTO file_extensions (file_id, key, value) VALUES (1, ?, ?)',
+        args: [FILE_CONTENT_HASH_KEY, sha256Hex('indexed ocr text')]
+      })
+      vi.spyOn(getLocalEmbeddingRuntime(), 'isImageReady').mockReturnValue(true)
+      vi.spyOn(tuffIntelligence.embedding, 'generateLocalImage').mockResolvedValue({
+        result: [0.5, 0.5, 0.5],
+        model: LOCAL_EMBEDDING_MODEL_KEY,
+        provider: 'local',
+        traceId: 'plan-c-img',
+        latency: 0,
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+      })
+
+      const service = createEmbeddingService({
+        isSplitEnabled: () => true,
+        getReadDb: () => search.db,
+        getDatabasePath: () => search.databasePath,
+        getPrimaryDb: () => main.db,
+        execWrite: async (statements) =>
+          search.client.batch(
+            statements.map((stmt) => ({ sql: stmt.sql, args: stmt.args as InValue[] })),
+            'write'
+          )
+      })
+
+      const fileVersion = Math.floor(details.mtimeMs / 1000) * 1000
+      await expect(
+        service.indexFiles([
+          {
+            fileId: '1',
+            content: null,
+            image: { path: imagePath, mtime: details.mtimeMs, size: details.size },
+            fileVersion,
+            fileSize: details.size
+          }
+        ])
+      ).resolves.toEqual({ indexed: 0, skipped: 1, failed: 0 })
+
+      await search.client.execute({
+        sql: 'DELETE FROM file_extensions WHERE file_id = 1 AND key = ?',
+        args: [FILE_CONTENT_HASH_KEY]
+      })
+      await expect(
+        service.indexFiles([
+          {
+            fileId: '1',
+            content: null,
+            image: { path: imagePath, mtime: details.mtimeMs, size: details.size },
+            fileVersion,
+            fileSize: details.size
+          }
+        ])
+      ).resolves.toEqual({ indexed: 1, skipped: 0, failed: 0 })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('retains and re-arms stale vectors when files.content is NULL with content_hash in cleanupStaleEmbeddings', async () => {
+    const main = await makeDb('plan-c-cleanup-main')
+    const search = await makeDb('plan-c-cleanup-search')
+    await search.client.executeMultiple(`
+      CREATE TABLE IF NOT EXISTS file_index_progress (
+        file_id INTEGER PRIMARY KEY,
+        status TEXT NOT NULL,
+        progress INTEGER NOT NULL,
+        processed_bytes INTEGER,
+        total_bytes INTEGER,
+        last_error TEXT,
+        started_at INTEGER,
+        updated_at INTEGER NOT NULL
+      );
+      UPDATE files SET content = NULL, embedding_status = 'completed' WHERE id = 1;
+      UPDATE files SET content = NULL, embedding_status = 'completed' WHERE id = 2;
+      INSERT INTO file_extensions (file_id, key, value) VALUES
+        (1, '${FILE_CONTENT_HASH_KEY}', '${sha256Hex('text one')}'),
+        (2, '${FILE_CONTENT_HASH_KEY}', '${sha256Hex('text two')}');
+      INSERT INTO file_index_progress (file_id, status, progress, updated_at) VALUES
+        (1, 'completed', 100, 10),
+        (2, 'completed', 100, 10);
+      INSERT INTO embeddings (source_id, source_type, embedding, model, content_hash) VALUES
+        ('1', 'file', '[1,0,0]', 'obsolete-model', 'h1'),
+        ('2', 'file', '[0,1,0]', '${MODEL}', 'h2');
+    `)
+
+    const service = createEmbeddingService(
+      {
+        isSplitEnabled: () => true,
+        getReadDb: () => search.db,
+        getDatabasePath: () => search.databasePath,
+        getPrimaryDb: () => main.db,
+        execWrite: async (statements) =>
+          search.client.batch(
+            statements.map((stmt) => ({ sql: stmt.sql, args: stmt.args as InValue[] })),
+            'write'
+          )
+      },
+      async () => ({ vector: [0, 1, 0], model: MODEL })
+    )
+
+    const summary = await service.cleanupStaleEmbeddings({ activeTextModel: MODEL })
+    expect(summary).toEqual({
+      orphanedRemoved: 0,
+      staleModelRemoved: 1,
+      requeuedFiles: 1
+    })
+    const remaining = (
+      await search.client.execute('SELECT source_id, model FROM embeddings ORDER BY id')
+    ).rows
+    expect(remaining).toEqual([{ source_id: '2', model: MODEL }])
+    const statuses = (
+      await search.client.execute(
+        'SELECT id, embedding_status FROM files WHERE id IN (1, 2) ORDER BY id'
+      )
+    ).rows
+    expect(statuses).toEqual([
+      { id: 1, embedding_status: 'pending' },
+      { id: 2, embedding_status: 'completed' }
+    ])
+  })
 })

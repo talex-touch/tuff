@@ -84,6 +84,10 @@ async function createService(): Promise<EmbeddingService> {
     mtime INTEGER NOT NULL, ctime INTEGER NOT NULL, content TEXT,
     embedding_status TEXT NOT NULL
   )`)
+  await client.execute(`CREATE TABLE file_extensions (
+    file_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT,
+    PRIMARY KEY (file_id, key)
+  )`)
   await client.batch(
     Array.from({ length: 12 }, (_, index) => ({
       sql: 'INSERT INTO files (id, path, name, mtime, ctime, content, embedding_status) VALUES (?, ?, ?, 0, 0, ?, ?)',

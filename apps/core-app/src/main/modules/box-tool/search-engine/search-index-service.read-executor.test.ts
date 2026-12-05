@@ -353,6 +353,74 @@ describe('SearchIndexService read executor parity', () => {
       expect(byIds[0]?.file.id).toBe(1)
       expect(reads).toHaveLength(1)
       expect(byIds).toEqual(fallback)
+
+      // Plan C hydration: when files.content is NULL, candidate reads fall back to search_index via
+      // search_index_meta.fts_rowid, while leaving empty FTS strings as null (images / cleared files).
+      await readerClient.execute({
+        sql: `INSERT INTO files (id, path, name, display_name, extension, size, mtime, ctime, last_indexed_at, is_dir, type, content, embedding_status)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?),
+                     (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          2,
+          '/tmp/plan-c.txt',
+          'plan-c.txt',
+          'Plan C Doc',
+          '.txt',
+          512,
+          1700000000,
+          1690000000,
+          1710000000,
+          0,
+          'file',
+          null,
+          'completed',
+          3,
+          '/tmp/empty-body.png',
+          'empty-body.png',
+          'Empty Image',
+          '.png',
+          256,
+          1700000000,
+          1690000000,
+          1710000000,
+          0,
+          'file',
+          null,
+          'completed'
+        ]
+      })
+      const ftsPlanC = await readerClient.execute({
+        sql: `INSERT INTO search_index (item_id, provider, type, title, title_compact, keywords, tags, path, content)
+              VALUES ('/tmp/plan-c.txt', 'file-provider', 'file', 'plan-c.txt', 'planctxt', '', '', '/tmp/plan-c.txt', 'hydrated single-copy fts body')`
+      })
+      const ftsEmpty = await readerClient.execute({
+        sql: `INSERT INTO search_index (item_id, provider, type, title, title_compact, keywords, tags, path, content)
+              VALUES ('/tmp/empty-body.png', 'file-provider', 'file', 'empty-body.png', 'emptybodypng', '', '', '/tmp/empty-body.png', '')`
+      })
+      await readerClient.execute({
+        sql: `INSERT INTO search_index_meta (provider_id, item_id, keyword_hash, fts_rowid)
+              VALUES ('file-provider', '/tmp/plan-c.txt', 'kw-2', ?),
+                     ('file-provider', '/tmp/empty-body.png', 'kw-3', ?)`,
+        args: [Number(ftsPlanC.lastInsertRowid), Number(ftsEmpty.lastInsertRowid)]
+      })
+
+      const planCByPath = await reader.loadFileCandidatesByPaths([
+        '/tmp/plan-c.txt',
+        '/tmp/empty-body.png'
+      ])
+      const sortRows = (rows: typeof planCByPath) =>
+        rows.map((row) => [row.file.id, row.file.content] as const).sort((a, b) => a[0] - b[0])
+
+      expect(sortRows(planCByPath)).toEqual([
+        [2, 'hydrated single-copy fts body'],
+        [3, null]
+      ])
+
+      const planCById = await reader.loadFileCandidatesByIds([2, 3])
+      expect(sortRows(planCById)).toEqual([
+        [2, 'hydrated single-copy fts body'],
+        [3, null]
+      ])
     })
   })
 })

@@ -5,13 +5,16 @@ import type { LibSQLDatabase } from 'drizzle-orm/libsql'
 import type * as schema from '../../../../db/schema'
 import { performance } from 'node:perf_hooks'
 import { stat } from 'node:fs/promises'
-import { eq, and, gt, inArray, isNull, sql } from 'drizzle-orm'
+import { eq, and, gt, inArray, isNull, or, sql } from 'drizzle-orm'
 import { getLogger } from '@talex-touch/utils/common/logger'
 import {
   embeddings as embeddingsSchema,
+  fileExtensions,
   fileIndexProgress,
   files as filesSchema
 } from '../../../../db/schema'
+import { sha256Hex } from '../../search-engine/file-index-persistence-repository'
+import { FILE_CONTENT_HASH_KEY } from './constants'
 import { scheduleDbWrite } from '../../../../db/db-write'
 import { encodeVectorBlob } from '../../../../db/embedding-vector-codec'
 import { enterPerfContext } from '../../../../utils/perf-context'
@@ -462,9 +465,18 @@ export class EmbeddingService {
         }
         generated.push(result)
       }
+      const contentHash = sha256Hex(content)
       const fileFence = and(
         eq(filesSchema.id, Number(fileId)),
-        eq(filesSchema.content, content),
+        or(
+          eq(filesSchema.content, content),
+          sql`EXISTS (
+            SELECT 1 FROM ${fileExtensions}
+            WHERE ${fileExtensions.fileId} = ${filesSchema.id}
+              AND ${fileExtensions.key} = ${FILE_CONTENT_HASH_KEY}
+              AND ${fileExtensions.value} = ${contentHash}
+          )`
+        ),
         input.fileVersion == null ? undefined : eq(filesSchema.mtime, new Date(input.fileVersion)),
         input.fileSize == null ? undefined : eq(filesSchema.size, input.fileSize)
       )
@@ -558,6 +570,11 @@ export class EmbeddingService {
         eq(filesSchema.mtime, new Date(input.fileVersion ?? image.mtime)),
         eq(filesSchema.size, image.size),
         isNull(filesSchema.content),
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${fileExtensions}
+          WHERE ${fileExtensions.fileId} = ${filesSchema.id}
+            AND ${fileExtensions.key} = ${FILE_CONTENT_HASH_KEY}
+        )`,
         eq(filesSchema.embeddingStatus, 'pending')
       )
       const current = await this.routing
@@ -760,7 +777,15 @@ export class EmbeddingService {
       const liveFilesById = new Map<number, { hasContent: boolean }>()
       if (candidateFileIds.size > 0) {
         const fileRows = await this.routing.getReadDb().all<{ id: number; hasContent: number }>(
-          sql`SELECT id, CASE WHEN content IS NULL THEN 0 ELSE 1 END AS hasContent
+          sql`SELECT id,
+                CASE
+                  WHEN content IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM file_extensions fe
+                    WHERE fe.file_id = files.id
+                      AND fe.key = ${FILE_CONTENT_HASH_KEY}
+                  ) THEN 1
+                  ELSE 0
+                END AS hasContent
               FROM files
               WHERE +type = 'file'
                 AND id IN (${sql.join(

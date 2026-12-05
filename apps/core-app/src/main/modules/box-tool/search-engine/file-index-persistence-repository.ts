@@ -4,8 +4,9 @@ import type { Client } from '@libsql/client'
 import type { LibSQLDatabase } from 'drizzle-orm/libsql'
 import type { SearchIndexService } from './search-index-service'
 import type { SearchIndexWriteTx } from './search-index-document-store'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { and, eq, inArray, ne, sql } from 'drizzle-orm'
+import { FILE_CONTENT_HASH_KEY } from '../addon/files/constants'
 import * as schema from '../../../db/schema'
 import {
   hasSearchIndexRoomForNewData,
@@ -39,6 +40,10 @@ export const FILE_INDEX_PERSISTENCE_RETRY_LABELS = {
   removeFileExtensions: 'search-index.worker.removeFileExtensions',
   updateFileMetadata: 'search-index.worker.updateFileMetadata'
 } as const
+
+export function sha256Hex(value: string): string {
+  return createHash('sha256').update(value).digest('hex')
+}
 
 export interface FilePersistenceEntry {
   fileId: number
@@ -507,7 +512,11 @@ export class SqliteFileIndexPersistenceRepository implements FileIndexPersistenc
                 fileId: schema.files.id,
                 mtime: schema.files.mtime,
                 size: schema.files.size,
-                hasContent: sql<number>`${schema.files.content} IS NOT NULL`
+                hasContent: sql<number>`(${schema.files.content} IS NOT NULL OR EXISTS (
+                  SELECT 1 FROM ${schema.fileExtensions}
+                  WHERE ${schema.fileExtensions.fileId} = ${schema.files.id}
+                    AND ${schema.fileExtensions.key} = ${FILE_CONTENT_HASH_KEY}
+                ))`
               })
               .from(schema.files)
               .where(
@@ -564,27 +573,38 @@ export class SqliteFileIndexPersistenceRepository implements FileIndexPersistenc
                 await tx
                   .update(schema.files)
                   .set({
-                    content: fileUpdate.content,
+                    // Plan C single-copy storage: FTS owns indexed text, while files keeps content NULL.
+                    content: null,
                     embeddingStatus: fileUpdate.embeddingStatus as 'none' | 'pending' | 'completed'
                   })
                   .where(eq(schema.files.id, fileId))
                 summary.fileUpdates += 1
                 summary.persistedRows += 1
-                // Replace the content-owned locator alongside its version-fenced body.
+                // Replace the content-owned locator and SHA-256 digest alongside FTS indexing.
                 await tx
                   .delete(schema.fileExtensions)
                   .where(
                     and(
                       eq(schema.fileExtensions.fileId, fileId),
-                      eq(schema.fileExtensions.key, FILE_CONTENT_CHUNKS_KEY)
+                      inArray(schema.fileExtensions.key, [
+                        FILE_CONTENT_CHUNKS_KEY,
+                        FILE_CONTENT_HASH_KEY
+                      ])
                     )
                   )
-                if (fileUpdate.content !== null && fileUpdate.chunks?.length) {
+                if (fileUpdate.content !== null) {
                   await tx.insert(schema.fileExtensions).values({
                     fileId,
-                    key: FILE_CONTENT_CHUNKS_KEY,
-                    value: JSON.stringify(fileUpdate.chunks)
+                    key: FILE_CONTENT_HASH_KEY,
+                    value: sha256Hex(fileUpdate.content)
                   })
+                  if (fileUpdate.chunks?.length) {
+                    await tx.insert(schema.fileExtensions).values({
+                      fileId,
+                      key: FILE_CONTENT_CHUNKS_KEY,
+                      value: JSON.stringify(fileUpdate.chunks)
+                    })
+                  }
                 }
 
                 // A content replacement invalidates old vectors immediately, including

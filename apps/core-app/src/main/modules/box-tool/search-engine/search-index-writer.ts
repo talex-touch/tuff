@@ -1,5 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { readdir, rm, stat } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import {
+  measureSearchIndexFileBytes,
+  readSearchIndexMaxBytes
+} from '../../../db/search-index-size-cap'
 import type { CoreBoxSearchIndexCommitPayload } from '@talex-touch/utils/transport/events/types'
 import type { LibSQLDatabase } from 'drizzle-orm/libsql'
 import type * as schema from '../../../db/schema'
@@ -69,6 +75,136 @@ const searchIndexWriterLog = createLogger('SearchIndex').child('Writer')
 /** Set for the duration of a `withPausedAdmission` operation, so its own writes bypass the gate. */
 const pausedAdmissionScope = new AsyncLocalStorage<true>()
 const VISIBILITY_RETRY_DELAYS_MS = [100, 500, 2_000] as const
+const DEFAULT_MAX_CORRUPT_SNAPSHOTS = 1
+
+export interface CorruptSnapshotPruneOptions {
+  /** Total byte ceiling (`activeDb + retainedBackups`). Defaults to `readSearchIndexMaxBytes`. */
+  maxBytes?: number
+  /** Maximum number of newest corrupt snapshot groups to retain (defaults to 1). */
+  maxBackups?: number
+}
+
+export interface CorruptSnapshotPruneSummary {
+  kept: number
+  removed: number
+  removedFiles: number
+  reclaimedBytes: number
+}
+
+function parseCorruptSnapshotKey(baseName: string, entryName: string): string | null {
+  for (const sidecar of ['', '-wal', '-shm', '-journal']) {
+    const marker = `${baseName}${sidecar}.corrupt`
+    if (entryName.startsWith(marker)) {
+      return entryName.slice(marker.length).replace(/-(?:wal|shm|journal)$/, '')
+    }
+  }
+  return null
+}
+
+/**
+ * Keeps at most one newest `.corrupt*` recovery snapshot group beside `dbPath` and drops backups
+ * whenever keeping them alongside the active index would exceed `maxBytes` (A8).
+ */
+export async function pruneCorruptRecoverySnapshots(
+  dbPath: string,
+  options?: CorruptSnapshotPruneOptions
+): Promise<CorruptSnapshotPruneSummary> {
+  if (!dbPath || dbPath === ':memory:' || dbPath.startsWith('file::memory:')) {
+    return { kept: 0, removed: 0, removedFiles: 0, reclaimedBytes: 0 }
+  }
+
+  const directory = dirname(dbPath)
+  const baseName = basename(dbPath)
+  if (!baseName) {
+    return { kept: 0, removed: 0, removedFiles: 0, reclaimedBytes: 0 }
+  }
+
+  let entries
+  try {
+    entries = await readdir(directory, { withFileTypes: true })
+  } catch {
+    return { kept: 0, removed: 0, removedFiles: 0, reclaimedBytes: 0 }
+  }
+
+  const groups = new Map<
+    string,
+    {
+      key: string
+      newestMtimeMs: number
+      totalBytes: number
+      files: Array<{ path: string; size: number }>
+    }
+  >()
+
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const snapshotKey = parseCorruptSnapshotKey(baseName, entry.name)
+    if (snapshotKey === null) continue
+    const fullPath = join(directory, entry.name)
+    try {
+      const fileStat = await stat(fullPath)
+      const group = groups.get(snapshotKey) ?? {
+        key: snapshotKey,
+        newestMtimeMs: 0,
+        totalBytes: 0,
+        files: []
+      }
+      group.files.push({ path: fullPath, size: fileStat.size })
+      group.totalBytes += fileStat.size
+      if (fileStat.mtimeMs > group.newestMtimeMs) {
+        group.newestMtimeMs = fileStat.mtimeMs
+      }
+      groups.set(snapshotKey, group)
+    } catch {
+      // Snapshot file disappeared before inspection.
+    }
+  }
+
+  if (groups.size === 0) {
+    return { kept: 0, removed: 0, removedFiles: 0, reclaimedBytes: 0 }
+  }
+
+  const sortedGroups = Array.from(groups.values()).sort((a, b) => {
+    if (b.newestMtimeMs !== a.newestMtimeMs) {
+      return b.newestMtimeMs - a.newestMtimeMs
+    }
+    return b.key.localeCompare(a.key, undefined, { numeric: true })
+  })
+
+  const maxBackups = Math.max(0, options?.maxBackups ?? DEFAULT_MAX_CORRUPT_SNAPSHOTS)
+  const maxBytes = options?.maxBytes ?? (await readSearchIndexMaxBytes(directory))
+  const activeBytes = await measureSearchIndexFileBytes(dbPath)
+
+  let kept = 0
+  let retainedBytes = 0
+  let removed = 0
+  let removedFiles = 0
+  let reclaimedBytes = 0
+
+  for (let index = 0; index < sortedGroups.length; index += 1) {
+    const group = sortedGroups[index]!
+    const isNewestCandidate = index < maxBackups
+    const withinStorageCap = activeBytes + retainedBytes + group.totalBytes <= maxBytes
+    if (isNewestCandidate && withinStorageCap) {
+      kept += 1
+      retainedBytes += group.totalBytes
+      continue
+    }
+
+    removed += 1
+    for (const file of group.files) {
+      try {
+        await rm(file.path, { force: true })
+        removedFiles += 1
+        reclaimedBytes += file.size
+      } catch {
+        // Ignore locked/already-deleted snapshot artifact.
+      }
+    }
+  }
+
+  return { kept, removed, removedFiles, reclaimedBytes }
+}
 
 /**
  * Indexes earlier versions created that nothing reads any more:
@@ -493,8 +629,25 @@ export class SearchIndexWriter implements SearchIndexPhysicalWriter, SearchIndex
     if (this.initializationPromise) return this.initializationPromise
 
     this.readiness = { state: 'pending' }
-    const initialization = this.client
-      .init(dbPath)
+    const initialization = pruneCorruptRecoverySnapshots(dbPath)
+      .then((prune) => {
+        if (prune.removedFiles > 0) {
+          searchIndexWriterLog.info('Pruned stale corrupt search-index recovery snapshots', {
+            meta: {
+              kept: prune.kept,
+              removed: prune.removed,
+              removedFiles: prune.removedFiles,
+              reclaimedBytes: prune.reclaimedBytes
+            }
+          })
+        }
+      })
+      .catch((error) => {
+        searchIndexWriterLog.warn('Failed to prune corrupt search-index recovery snapshots', {
+          error
+        })
+      })
+      .then(() => this.client.init(dbPath))
       .then(() => {
         this.readiness = { state: 'ready' }
         this.scheduleIndexRetirement()

@@ -15,7 +15,13 @@ import { config as configSchema, files as filesSchema, fileTypeIs } from '../../
 import type { DbUtils } from '../../../../../db/utils'
 import { appTaskGate } from '../../../../../service/app-task-gate'
 import { searchIndexWriter } from '../../../search-engine/search-index-writer'
-import { chunkArray, FILE_CONTENT_MAX_CHARS, FILE_CONTENT_TOO_LONG_REASON } from '../constants'
+import { sha256Hex } from '../../../search-engine/file-index-persistence-repository'
+import {
+  chunkArray,
+  FILE_CONTENT_HASH_KEY,
+  FILE_CONTENT_MAX_CHARS,
+  FILE_CONTENT_TOO_LONG_REASON
+} from '../constants'
 import type { FileIndexedSourceRuntimeMutationDelegate } from '../file-provider-index-contracts'
 import {
   findLinkedWorktreeHolding,
@@ -40,6 +46,10 @@ import {
   type FileLegacyExtensionsWindow
 } from './file-provider-legacy-extensions-cleanup-service'
 import { FileProviderOverlongContentCleanupService } from './file-provider-overlong-content-cleanup-service'
+import {
+  FileProviderSingleCopyContentCleanupService,
+  type FileSingleCopyContentCandidate
+} from './file-provider-single-copy-content-cleanup-service'
 import type { EmbeddingService } from '../embedding-service'
 import type { FileProviderMaintenanceService } from './file-provider-maintenance-service'
 import {
@@ -59,6 +69,7 @@ const FILE_KEYWORD_BACKFILL_CONFIG_KEY = 'file_provider_keyword_schema_version'
 const FILE_EMBEDDING_BLOB_CONFIG_KEY = 'file_provider_embedding_blob_version'
 const FILE_OVERLONG_CONTENT_CONFIG_KEY = 'file_provider_overlong_content_cleanup_version'
 const FILE_LEGACY_EXTENSIONS_CONFIG_KEY = 'file_provider_legacy_extensions_cleanup_version'
+const FILE_SINGLE_COPY_CONTENT_CONFIG_KEY = 'file_provider_single_copy_content_cleanup_version'
 
 export interface FileProviderBootPassServiceDeps {
   sourceId: string
@@ -107,6 +118,7 @@ export class FileProviderBootPassService {
   private readonly embeddingBlobMigrationService: FileProviderEmbeddingBlobMigrationService
   private readonly overlongContentCleanupService: FileProviderOverlongContentCleanupService<FileRecord>
   private readonly legacyExtensionsCleanupService: FileProviderLegacyExtensionsCleanupService
+  private readonly singleCopyContentCleanupService: FileProviderSingleCopyContentCleanupService
 
   constructor(private readonly deps: FileProviderBootPassServiceDeps) {
     this.pathNormalizationService = new FileProviderPathNormalizationService({
@@ -133,11 +145,9 @@ export class FileProviderBootPassService {
       reindexRows: async (ids) => {
         const dbUtils = this.deps.getDbUtils()
         if (!dbUtils || ids.length === 0) return
-        const rows = await dbUtils
-          .getFileIndexReadDb()
-          .select()
-          .from(filesSchema)
-          .where(inArray(filesSchema.id, ids))
+        const readDb = dbUtils.getFileIndexReadDb()
+        const rawRows = await readDb.select().from(filesSchema).where(inArray(filesSchema.id, ids))
+        const rows = await this.hydrateMissingContent(readDb, rawRows)
         for (const chunk of chunkArray(rows, 10)) {
           await this.deps.getMaintenance().withFileMutationSlice(undefined, (mutationLeaseId) =>
             this.deps.getRuntimeMutationDelegate().applyBatch({
@@ -221,6 +231,28 @@ export class FileProviderBootPassService {
         await dbWriteScheduler.waitForCapacity(4)
       },
       yieldBetweenWindows: async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      },
+      logInfo: (message, meta) => this.deps.logInfo(message, meta),
+      logWarn: (message, error, meta) => this.deps.logWarn(message, error, meta)
+    })
+    this.singleCopyContentCleanupService = new FileProviderSingleCopyContentCleanupService({
+      getAppliedVersion: () => this.readAppliedVersion(FILE_SINGLE_COPY_CONTENT_CONFIG_KEY),
+      setAppliedVersion: (version) =>
+        this.writeAppliedVersion(
+          FILE_SINGLE_COPY_CONTENT_CONFIG_KEY,
+          'file-index.single-copy-content-cleanup.version',
+          version
+        ),
+      isReady: () => this.deps.isRuntimeReady(),
+      isStopping: () => this.deps.isShuttingDown(),
+      loadPage: (afterId, limit) => this.loadSingleCopyContentPage(afterId, limit),
+      migratePage: (rows) => this.migrateSingleCopyContentPage(rows),
+      waitForWriteCapacity: async () => {
+        await appTaskGate.waitForIdle()
+        await dbWriteScheduler.waitForCapacity(4)
+      },
+      yieldBetweenPages: async () => {
         await new Promise<void>((resolve) => setImmediate(resolve))
       },
       logInfo: (message, meta) => this.deps.logInfo(message, meta),
@@ -479,6 +511,9 @@ export class FileProviderBootPassService {
             .then(() =>
               this.deps.isShuttingDown() ? undefined : this.runLegacyExtensionsCleanup()
             )
+            .then(() =>
+              this.deps.isShuttingDown() ? undefined : this.runSingleCopyContentCleanup()
+            )
             .then(() => (this.deps.isShuttingDown() ? undefined : this.runStaleEmbeddingCleanup()))
             .then(() => (this.deps.isShuttingDown() ? undefined : this.runEmbeddingBlobMigration()))
             .finally(() => {
@@ -495,13 +530,44 @@ export class FileProviderBootPassService {
     if (!dbUtils) return []
     // Split-aware home: the re-emit writes into the index the worker owns, so
     // the rows must come from that same home (contracts §6).
-    return await dbUtils
-      .getFileIndexReadDb()
+    const readDb = dbUtils.getFileIndexReadDb()
+    const rows = await readDb
       .select()
       .from(filesSchema)
       .where(and(eq(filesSchema.type, 'file'), gt(filesSchema.id, afterId)))
       .orderBy(filesSchema.id)
       .limit(limit)
+    return await this.hydrateMissingContent(readDb, rows)
+  }
+
+  /** Restores FTS body text for Plan C rows (`files.content IS NULL`) before re-emitting items. */
+  private async hydrateMissingContent(
+    readDb: ReturnType<DbUtils['getFileIndexReadDb']>,
+    rows: FileRecord[]
+  ): Promise<FileRecord[]> {
+    const missingPaths = Array.from(
+      new Set(rows.filter((row) => row.content == null).map((row) => row.path))
+    )
+    if (missingPaths.length === 0 || typeof readDb.all !== 'function') return rows
+    const ftsRows = await readDb.all<{ path: string; content: string | null }>(sql`
+      SELECT sim.item_id AS path, NULLIF(si.content, '') AS content
+      FROM search_index_meta sim
+      INNER JOIN search_index si ON si.rowid = sim.fts_rowid
+      WHERE sim.provider_id = ${this.deps.sourceId}
+        AND sim.item_id IN (${sql.join(
+          missingPaths.map((filePath) => sql`${filePath}`),
+          sql`, `
+        )})
+        AND si.content IS NOT NULL
+        AND si.content != ''
+    `)
+    if (ftsRows.length === 0) return rows
+    const contentByPath = new Map(ftsRows.map((row) => [row.path, row.content]))
+    return rows.map((row) =>
+      row.content == null && contentByPath.has(row.path)
+        ? { ...row, content: contentByPath.get(row.path) ?? null }
+        : row
+    )
   }
 
   /**
@@ -545,7 +611,14 @@ export class FileProviderBootPassService {
           fileTypeIs('file'),
           gt(filesSchema.id, afterId),
           sql`(length(${filesSchema.content}) > ${FILE_CONTENT_MAX_CHARS}
-            OR ${filesSchema.id} IN (SELECT file_id FROM file_index_progress WHERE status = 'truncated'))`
+            OR ${filesSchema.id} IN (SELECT file_id FROM file_index_progress WHERE status = 'truncated')
+            OR EXISTS (
+              SELECT 1 FROM search_index_meta sim
+              INNER JOIN search_index si ON si.rowid = sim.fts_rowid
+              WHERE sim.provider_id = ${this.deps.sourceId}
+                AND sim.item_id = ${filesSchema.path}
+                AND length(si.content) > ${FILE_CONTENT_MAX_CHARS}
+            ))`
         )
       )
       .orderBy(filesSchema.id)
@@ -581,7 +654,7 @@ export class FileProviderBootPassService {
             args: ids.map(String)
           },
           {
-            sql: `DELETE FROM file_extensions WHERE key = 'content_chunks' AND file_id IN (${marks})`,
+            sql: `DELETE FROM file_extensions WHERE key IN ('content_chunks', '${FILE_CONTENT_HASH_KEY}') AND file_id IN (${marks})`,
             args: ids
           },
           {
@@ -614,7 +687,7 @@ export class FileProviderBootPassService {
           sql`DELETE FROM embeddings WHERE source_type = 'file' AND source_id IN (${sourceIds})`
         )
         await tx.run(
-          sql`DELETE FROM file_extensions WHERE key = 'content_chunks' AND file_id IN (${fileIds})`
+          sql`DELETE FROM file_extensions WHERE key IN ('content_chunks', ${FILE_CONTENT_HASH_KEY}) AND file_id IN (${fileIds})`
         )
         await tx.run(sql`INSERT INTO file_index_progress (file_id, status, progress, last_error, updated_at)
           SELECT id, 'skipped', 100, ${reason}, strftime('%s', 'now') FROM files WHERE id IN (${fileIds})
@@ -633,6 +706,151 @@ export class FileProviderBootPassService {
     } catch (error) {
       this.deps.logWarn('Legacy file_extensions cleanup failed', error)
     }
+  }
+
+  private async runSingleCopyContentCleanup(): Promise<void> {
+    try {
+      const result = await this.singleCopyContentCleanupService.run()
+      if (result.status === 'skipped') {
+        this.deps.logDebug('Single-copy file content cleanup skipped', { reason: result.reason })
+      }
+    } catch (error) {
+      this.deps.logWarn('Single-copy file content cleanup failed', error)
+    }
+  }
+
+  private async loadSingleCopyContentPage(
+    afterId: number,
+    limit: number
+  ): Promise<FileSingleCopyContentCandidate[]> {
+    const dbUtils = this.deps.getDbUtils()
+    if (!dbUtils) return []
+    const rows = await dbUtils.getFileIndexReadDb().all<{
+      id: number
+      content: string
+      hasFtsCopy: number
+    }>(sql`
+      SELECT
+        f.id AS id,
+        f.content AS content,
+        CASE WHEN sim.fts_rowid IS NOT NULL THEN 1 ELSE 0 END AS hasFtsCopy
+      FROM files f
+      LEFT JOIN search_index_meta sim
+        ON sim.provider_id = ${this.deps.sourceId}
+        AND sim.item_id = f.path
+      WHERE +f.type = 'file'
+        AND f.content IS NOT NULL
+        AND f.id > ${afterId}
+      ORDER BY f.id ASC
+      LIMIT ${limit}
+    `)
+    return rows.map((row) => ({
+      id: Number(row.id),
+      content: row.content,
+      hasFtsCopy: Number(row.hasFtsCopy) === 1
+    }))
+  }
+
+  private async migrateSingleCopyContentPage(
+    rows: Array<{ id: number; content: string }>
+  ): Promise<number> {
+    const dbUtils = this.deps.getDbUtils()
+    if (!dbUtils || rows.length === 0) return 0
+
+    const sourceId = this.deps.sourceId
+    const statements: Array<{ sql: string; args: Array<string | number> }> = []
+    for (const row of rows) {
+      const digest = sha256Hex(row.content)
+      statements.push(
+        {
+          sql: `INSERT INTO file_extensions (file_id, key, value)
+                SELECT f.id, ?, ?
+                FROM files f
+                INNER JOIN search_index_meta sim
+                  ON sim.provider_id = ?
+                  AND sim.item_id = f.path
+                  AND sim.fts_rowid IS NOT NULL
+                WHERE f.id = ?
+                  AND f.content IS NOT NULL
+                  AND f.content = ?
+                ON CONFLICT(file_id, key) DO UPDATE SET value = excluded.value`,
+          args: [FILE_CONTENT_HASH_KEY, digest, sourceId, row.id, row.content]
+        },
+        {
+          sql: `UPDATE files
+                SET content = NULL
+                WHERE id = ?
+                  AND content IS NOT NULL
+                  AND content = ?
+                  AND EXISTS (
+                    SELECT 1 FROM search_index_meta sim
+                    WHERE sim.provider_id = ?
+                      AND sim.item_id = files.path
+                      AND sim.fts_rowid IS NOT NULL
+                  )
+                  AND EXISTS (
+                    SELECT 1 FROM file_extensions fe
+                    WHERE fe.file_id = files.id
+                      AND fe.key = ?
+                      AND fe.value = ?
+                  )`,
+          args: [row.id, row.content, sourceId, FILE_CONTENT_HASH_KEY, digest]
+        }
+      )
+    }
+
+    if (this.deps.isSearchSplitEnabled()) {
+      const results = await searchIndexWriter.execWrite(statements, 'transaction')
+      let migrated = 0
+      for (let i = 1; i < results.length; i += 2) {
+        migrated += Number(results[i]?.rowsAffected ?? 0)
+      }
+      return migrated
+    }
+
+    const db = dbUtils.getDb()
+    return await scheduleDbWrite('file-index.single-copy-content-cleanup', async () => {
+      return await db.transaction(async (tx) => {
+        let migrated = 0
+        for (const row of rows) {
+          const digest = sha256Hex(row.content)
+          await tx.run(sql`
+            INSERT INTO file_extensions (file_id, key, value)
+            SELECT f.id, ${FILE_CONTENT_HASH_KEY}, ${digest}
+            FROM files f
+            INNER JOIN search_index_meta sim
+              ON sim.provider_id = ${sourceId}
+              AND sim.item_id = f.path
+              AND sim.fts_rowid IS NOT NULL
+            WHERE f.id = ${row.id}
+              AND f.content IS NOT NULL
+              AND f.content = ${row.content}
+            ON CONFLICT(file_id, key) DO UPDATE SET value = excluded.value
+          `)
+          const updated = await tx.run(sql`
+            UPDATE files
+            SET content = NULL
+            WHERE id = ${row.id}
+              AND content IS NOT NULL
+              AND content = ${row.content}
+              AND EXISTS (
+                SELECT 1 FROM search_index_meta sim
+                WHERE sim.provider_id = ${sourceId}
+                  AND sim.item_id = files.path
+                  AND sim.fts_rowid IS NOT NULL
+              )
+              AND EXISTS (
+                SELECT 1 FROM file_extensions fe
+                WHERE fe.file_id = files.id
+                  AND fe.key = ${FILE_CONTENT_HASH_KEY}
+                  AND fe.value = ${digest}
+              )
+          `)
+          migrated += Number(updated.rowsAffected ?? 0)
+        }
+        return migrated
+      })
+    })
   }
 
   private async loadLegacyExtensionsWindow(
