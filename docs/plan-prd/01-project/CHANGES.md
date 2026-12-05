@@ -1,7 +1,16 @@
 # 变更日志
 
-> 更新时间：2026-12-05
+> 更新时间：2026-12-06
 > 定位：只保留当前阶段的高信号变更索引。早期流水记录已从文档树移除，可从 Git 历史追溯。
+
+## 2026-12-06
+
+### release/v2.4.15-beta.18: 主进程减债、搜索单份存储、macOS/AI 深化与审计清零（2026-12-06，PR `#2416`–`#2419`）
+
+- **搜索存储方案 C & A8 损坏快照封顶（PR `#2416` `ec32e3713`）**：无需 SQLite DDL 迁移，通过 `file_extensions['content_hash']`（SHA-256）+ FTS5 `search_index` 回读消除 `files.content` 双写，并新增启动期分页迁移 `FileProviderSingleCopyContentCleanupService`；120 份 5–30 KB 文件真实 libSQL 实测将数据库由 `5,320,704 B` 压至 `3,432,448 B`（**-35.49%**、0 freelist、0 FTS 漂移）；同步在 `SearchIndexWriter` 封顶 `.corrupt*` 恢复快照仅保留最新 1 组（A8）。
+- **主进程架构与债务治理（PR `#2417` `cd597b4be`）**：新增类型化三态 `withOSAdapterResult` 并在 `PlatformPermissionService` 与 `AppIndexEvidenceService` 率先落地，更新 `platform-branch-inventory.md`；将 `ISearchProvider` 与 `SearchProviderRegistry` 升级为 6 态异步生命周期与启动退避重试；拆出 `AppIndexEvidenceService`、`AppResolutionRetryService`、`PluginHostSupportService`、`PluginStorageFileService`，将 `.github/module-size-ratchet.json` 中的 `app-provider.ts`（`3,570 -> 3,117`）、`plugin-module.ts`（`3,322 -> 2,807`）与 `plugin.ts`（`3,249 -> 2,966`）净削减 1,223 代码行；落地 `LibsqlClientRegistry` 会话归属追踪并接入 `database/index.ts`。
+- **macOS 原生窗口、OCR 翻译链与 AI 深化（PR `#2419` `040de6884`）**：实现基于稳定原生标识的 macOS AX 单窗枚举/聚焦及 `PERMISSION_REQUIRED`（注册于 `@talex-touch/utils`）fail-closed 授权恢复流与 `touch-window-manager` 提示；落地 `OCR -> translate` 显式降级链（`ocr-text-fallback`）；打通 `#971` MCP 断连原因向 Home UI 的端到端呈现闭环、`ContextHygiene` P2/P3 TTL/使用率衰减与 tombstone-safe 取代契约、`#970` 工具重试观测日志，以及 AI Wave B SSE/鉴权/渠道矩阵回归。
+- **依赖安全清零与工程卫生收口（PR `#2418` `d573eee69`）**：升级 `glob@^14.0.6`、`readdir-glob@^4.0.0`、`katex@0.18.10`、`mermaid@^12.4.1` 与 `@sentry/nuxt@10.65.0`，使 `pnpm audit --prod` 降至 **0 条漏洞**（`0C/0H/0M/0L`）且 `.github/prod-audit-allowlist.json` 保持零豁免；修复 3 套已漂移探针（`#1775`）、加固 `ensure-node-pty-helper.cjs`（`#1843`，规范 `0o755`）、对齐 `apps/core-app/eslint.config.mjs` 全量零告警通过，上调打包默认 Node 堆上限（`6144 -> 8192 MB`），并推进 `v2.4.15-beta.18` 双语发布说明。
 
 ## 2026-12-05
 
