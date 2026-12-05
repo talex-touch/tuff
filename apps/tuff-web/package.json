@@ -34,7 +34,7 @@
     "ogl": "catalog:",
     "simplex-noise": "catalog:",
     "theme-colors": "catalog:",
-    "vue-i18n": "11.4.16",
+    "vue-i18n": "11.4.24",
     "vue-router": "catalog:"
   },
   "devDependencies": {

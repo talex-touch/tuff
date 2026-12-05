@@ -156,11 +156,11 @@ overrides:
   '@humanfs/node@^0.16.0': 0.16.8
   # @nuxtjs/i18n aliases vue-i18n and @intlify/* to paths it resolves itself, so every importer
   # must resolve one version of the family; two sets break the Nexus build.
-  '@intlify/core': 11.4.16
-  '@intlify/core-base': 11.4.16
-  '@intlify/devtools-types': 11.4.16
-  '@intlify/message-compiler': 11.4.16
-  '@intlify/shared@^11.0.0': 11.4.16
+  '@intlify/core': 11.4.24
+  '@intlify/core-base': 11.4.24
+  '@intlify/devtools-types': 11.4.24
+  '@intlify/message-compiler': 11.4.24
+  '@intlify/shared@^11.0.0': 11.4.24
   '@isaacs/brace-expansion': 5.0.1
   '@lezer/common': 1.5.2
   '@nuxt/devtools': catalog:build
@@ -177,7 +177,7 @@ overrides:
   brace-expansion@^5.0.0: 5.0.12
   browserslist: 4.28.7
   cookie: 0.7.2
-  cross-spawn: 7.1.0
+  cross-spawn: 7.1.2
   defu: 6.1.7
   devalue: 5.9.3
   diff@^4.0.0: 4.0.4
@@ -202,6 +202,7 @@ overrides:
   lodash-es: 4.18.1
   mdast-util-to-hast: 13.2.1
   minimatch@^10.0.0: 10.2.5
+  minimatch@^11.0.0: 11.0.10
   minimatch@^3.0.0: 3.1.5
   minimatch@^5.0.0: 5.1.9
   minimatch@^9.0.0: 9.0.9
@@ -242,7 +243,7 @@ overrides:
   unplugin@<3.0.0: catalog:build
   uuid: 14.0.1
   vite@^7.0.0: 7.3.7
-  vue-i18n: 11.4.16
+  vue-i18n: 11.4.24
   # Nuxt (#app) and apps/nexus sfc-typed-router must share one vue-router copy so
   # RouteNamedMap and NavigationGuard types do not split across two resolved versions.
   vue-router: ^5.5.0

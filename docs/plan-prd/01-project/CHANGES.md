@@ -7,7 +7,7 @@
 
 ### converge/cleanup: 依赖安全减量、Nexus Razor 路由齐平、第三方 `.tpex` 全生命周期与退役占位插件清理（2026-12-05）
 
-- **依赖安全与模块棘轮收口**：合入 `@codemirror/lint@^6.9.8`、`packages/tuff-native` `cc@1.12.0`、`@nuxt/content@^3.17.0` 联动 `nuxt`/`@nuxt/kit@4.6.4`，并移除 `packages/tuff-native/binding.gyp` 已废弃 `node_api.gyp:nothing` 依赖；`pnpm audit --prod` 告警由 49 条降至 4 条（0 Critical/High，`.github/prod-audit-allowlist.json` 维持零豁免）；`search-core.ts` 抽出 `SearchTelemetryService` 与 `SearchIndexCommitDispatcher`，棘轮上限收紧至 `1,981` 行（-424 行）。
+- **依赖安全与模块棘轮收口**：合入 `@codemirror/lint@^6.9.8`、`packages/tuff-native` `cc@1.12.0`、`@nuxt/content@^3.17.0` 联动 `nuxt`/`@nuxt/kit@4.6.4`，同步升级 `cross-spawn@7.1.2`、`vue-i18n`/`@intlify/*@11.4.24` 与 `minimatch@11.0.10` 修复最新披露的高危传递告警，并移除 `packages/tuff-native/binding.gyp` 已废弃 `node_api.gyp:nothing` 依赖；`pnpm audit --prod` 降至 0 Critical/High（仅余 4 moderate / 1 low，`.github/prod-audit-allowlist.json` 维持零豁免）；`search-core.ts` 抽出 `SearchTelemetryService` 与 `SearchIndexCommitDispatcher`，棘轮上限收紧至 `1,981` 行（-424 行）。
 - **Nexus Razor 路由齐平与加固**：`apps/nexus-api` 补齐 6 条非退役生产路由（170 -> 176），补齐 cookie 同源 CSRF 中间件、CF 运行时绑定读取、passkey/邮件限流与 11 条管理写路由审计；`apps/nexus-console` 修复 CSRF 403 阻断与多项管理视图缺口并接入新路由；`apps/tuff-web` 对齐多语言重定向与静态产物守卫。
 - **第三方 `.tpex` 生态与 Secret Cleanup 闭环**：补齐 `tuff-cli-core` / CoreApp 解压前默认拒绝安全扫描与 TOCTOU 摘要校验、原子升级/回滚保护、卸载与撤销授权的 `PluginSecretCleanupService` + UI 零明文清理确认及密封 E2E 生命周期测试（`plugin-module.ts` 代码行同步压低 14 行）。
 - **物理清理退役占位插件**：删除已退役的 2 套占位插件目录（原 41 -> 39 个官方插件，统一由 `plugins/touch-snippets` 承载），同步更新 lint 覆盖门禁、插件校验、隔离冒烟与单测、TuffEx 控制台示例及 `apps/nexus` / `apps/tuff-web` 插件文档。

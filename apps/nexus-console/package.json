@@ -20,7 +20,7 @@
     "@talex-touch/utils": "workspace:*",
     "@vueuse/core": "catalog:frontend",
     "vue": "catalog:frontend",
-    "vue-i18n": "11.4.16",
+    "vue-i18n": "11.4.24",
     "vue-router": "catalog:"
   },
   "devDependencies": {
