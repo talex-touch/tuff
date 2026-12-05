@@ -187,4 +187,113 @@ describe('production plugin data disposition identity', () => {
     )
     await expect(readFile(join(parkedRoot, 'manifest.json'), 'utf8')).resolves.toBe('{}')
   })
+
+  it('revokes Secret Vault bindings on uninstall and fails closed when vault residuals remain', async () => {
+    const temporaryRoot = await mkdtemp(join(tmpdir(), 'plugin-disposition-vault-'))
+    roots.push(temporaryRoot)
+    const root = await realpath(temporaryRoot)
+    const dataRootPath = join(root, 'data', 'touch-vault-plugin')
+    const codePath = join(root, 'plugins', 'touch-vault-plugin')
+    await mkdir(dataRootPath, { recursive: true })
+    await mkdir(codePath, { recursive: true })
+    await writeFile(join(codePath, 'manifest.json'), '{}')
+
+    const owner: ProductionPluginDataDispositionOwner = Object.freeze({
+      pluginName: 'touch-vault-plugin',
+      folderName: 'touch-vault-plugin',
+      pluginInstanceId: 'vault-instance',
+      activationGeneration: 1,
+      dataRootPath,
+      codePath
+    })
+    let currentOwner: ProductionPluginDataDispositionOwner | null = owner
+    let remainingBindings = 2
+    const revokeBindings = vi.fn(() => {
+      remainingBindings = 1
+      return 1
+    })
+
+    const namespaces = new Map<string, unknown>()
+    const tempFileService = {
+      getNamespaceConfig: vi.fn((namespace: string) => namespaces.get(namespace) ?? null),
+      registerNamespace: vi.fn((config: { namespace: string }) => {
+        namespaces.set(config.namespace, config)
+      }),
+      cleanupNamespace: vi.fn(async () => ({
+        deletedItemCount: 0,
+        deletedByteCount: 0,
+        failedItemCount: 0,
+        bounded: false,
+        cancelled: false
+      })),
+      inspectNamespace: vi.fn(async () => ({
+        itemCount: 0,
+        byteCount: 0,
+        failedItemCount: 0,
+        bounded: false,
+        cancelled: false
+      }))
+    } as unknown as TempFileService
+
+    const coordinator = createProductionPluginDataDispositionCoordinator({
+      secureStoreRootPath: '',
+      dbUtils: {
+        listPluginData: async () => [],
+        countPluginData: async () => 0,
+        deletePluginData: async () => undefined
+      },
+      tempFileService,
+      vaultBindings: {
+        countBindings: () => remainingBindings,
+        revokeBindings
+      },
+      resolveOwner: () => currentOwner,
+      canStart: () => true,
+      closeAdmission: async () => 'completed',
+      closeRuntime: async () => 'completed',
+      closeLogger: async () => 'completed',
+      revokePermissions: async () => undefined,
+      invalidateAuthority: async () => undefined,
+      inspectAuthorityResiduals: async () => ({
+        runtime: false,
+        permissions: false,
+        pendingAuthority: false
+      }),
+      purgeSecrets: async () => undefined,
+      finalize: async () => {
+        currentOwner = null
+        return 'completed'
+      },
+      reportUninstall: async () => 'completed'
+    })
+
+    const request: PluginApiUninstallRequest = Object.freeze({
+      version: 1,
+      plugin: Object.freeze({
+        name: owner.pluginName,
+        pluginInstanceId: owner.pluginInstanceId,
+        activationGeneration: owner.activationGeneration
+      }),
+      disposition: Object.freeze({
+        confirmation: 'delete-plugin-and-data',
+        ordinaryExport: Object.freeze({ enabled: false }),
+        portableSecretBackup: Object.freeze({ enabled: false })
+      })
+    })
+
+    const first = await coordinator.uninstall(request)
+    expect(revokeBindings).toHaveBeenCalledWith('touch-vault-plugin')
+    expect(first).toMatchObject({
+      success: false,
+      code: 'PLUGIN_UNINSTALL_CLEANUP_FAILED',
+      installed: true
+    })
+
+    revokeBindings.mockImplementationOnce(() => {
+      remainingBindings = 0
+      return 1
+    })
+    const second = await coordinator.uninstall(request)
+    expect(second).toMatchObject({ success: true, installed: false })
+  })
 })

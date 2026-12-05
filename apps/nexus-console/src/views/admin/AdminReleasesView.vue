@@ -13,7 +13,12 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { consoleApi } from '@/api/endpoints'
 import { resolveErrorMessage } from '@/api/http'
-import type { ExchangeLatestResponse, ReleaseItem, UpdateAnnouncementItem } from '@/api/types'
+import type {
+  AdminExchangeSnapshotItem,
+  ExchangeLatestResponse,
+  ReleaseItem,
+  UpdateAnnouncementItem,
+} from '@/api/types'
 import ConsoleConfirmDialog from '@/components/ConsoleConfirmDialog.vue'
 import ConsoleFilterBar from '@/components/ConsoleFilterBar.vue'
 import ConsoleFormField from '@/components/ConsoleFormField.vue'
@@ -97,15 +102,19 @@ const releasesList = useConsoleList<ReleaseItem, { q: string, channel: string, s
   debounceKeys: ['q'],
   fetch: async ({ page, limit, filters }) => {
     if (!releasesCache.value) {
-      const [pubRes, draftRes] = await Promise.allSettled([
+      const [pubRes, draftRes, archivedRes] = await Promise.allSettled([
         consoleApi.listReleases({ status: 'published', limit: 50 }),
         consoleApi.listReleases({ status: 'draft', limit: 50 }),
+        consoleApi.listReleases({ status: 'archived', limit: 50 }),
       ])
-      const all = [
-        ...(pubRes.status === 'fulfilled' ? pubRes.value.releases : []),
-        ...(draftRes.status === 'fulfilled' ? draftRes.value.releases : []),
-      ]
-      releasesCache.value = all
+      const byTag = new Map<string, ReleaseItem>()
+      for (const settled of [pubRes, draftRes, archivedRes]) {
+        if (settled.status !== 'fulfilled')
+          continue
+        for (const item of settled.value.releases ?? [])
+          byTag.set(item.tag, item)
+      }
+      releasesCache.value = Array.from(byTag.values())
     }
     const q = filters.q.toLowerCase()
     const filtered = releasesCache.value.filter((r) => {
@@ -377,6 +386,7 @@ interface ExchangeRow {
 const exchangeLoading = ref(true)
 const refreshingRates = ref(false)
 const exchange = ref<ExchangeLatestResponse | null>(null)
+const exchangeHistory = ref<AdminExchangeSnapshotItem[]>([])
 const exchangeSearch = ref('')
 const exchangePage = ref(1)
 const exchangeLimit = ref(10)
@@ -399,13 +409,26 @@ const exchangeColumns = computed<DataTableColumn<ExchangeRow>[]>(() => [
   { key: 'rate', title: t('admin.rateCol'), align: 'right', minWidth: 180 },
 ])
 
+const exchangeHistoryColumns = computed<DataTableColumn<AdminExchangeSnapshotItem>[]>(() => [
+  { key: 'id', title: t('admin.snapshotIdCol'), minWidth: 160 },
+  { key: 'baseCurrency', title: t('admin.exchangeBase'), minWidth: 100 },
+  { key: 'fetchedAt', title: t('admin.fetchedAtCol'), minWidth: 160 },
+  { key: 'providerUpdatedAt', title: t('admin.providerUpdatedCol'), minWidth: 160 },
+])
+
 async function loadExchange() {
   exchangeLoading.value = true
   try {
-    exchange.value = await consoleApi.getExchangeLatest()
-  }
-  catch (cause) {
-    feedback.value = { type: 'error', message: resolveErrorMessage(cause, t('common.loadFailed')) }
+    const [latestRes, historyRes] = await Promise.allSettled([
+      consoleApi.getExchangeLatest(),
+      consoleApi.listAdminExchangeHistory({ limit: 10 }),
+    ])
+    if (latestRes.status === 'fulfilled')
+      exchange.value = latestRes.value
+    else
+      feedback.value = { type: 'error', message: resolveErrorMessage(latestRes.reason, t('common.loadFailed')) }
+    if (historyRes.status === 'fulfilled')
+      exchangeHistory.value = historyRes.value.items ?? []
   }
   finally {
     exchangeLoading.value = false
@@ -622,6 +645,36 @@ onMounted(() => void loadExchange())
               </template>
               <template #cell-rate="{ row }">
                 <span class="console-mono">{{ Number(row.rate).toFixed(4) }}</span>
+              </template>
+            </ConsoleTable>
+          </ConsoleSection>
+
+          <ConsoleSection
+            :title="t('admin.exchangeHistoryTitle')"
+            :description="t('admin.exchangeHistoryDesc')"
+            :padded="false"
+          >
+            <ConsoleTable
+              :columns="exchangeHistoryColumns"
+              :rows="exchangeHistory"
+              row-key="id"
+              :loading="exchangeLoading"
+              :page="1"
+              :limit="10"
+              :total="exchangeHistory.length"
+              @retry="loadExchange"
+            >
+              <template #cell-id="{ row }">
+                <span class="console-mono">{{ row.id.slice(0, 12) }}</span>
+              </template>
+              <template #cell-baseCurrency="{ row }">
+                <TxTag :label="row.baseCurrency" size="sm" variant="soft" />
+              </template>
+              <template #cell-fetchedAt="{ row }">
+                {{ formatDateTime(row.fetchedAt, locale) }}
+              </template>
+              <template #cell-providerUpdatedAt="{ row }">
+                {{ formatDateTime(row.providerUpdatedAt, locale) }}
               </template>
             </ConsoleTable>
           </ConsoleSection>

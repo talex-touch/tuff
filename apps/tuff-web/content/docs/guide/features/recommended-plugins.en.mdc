@@ -10,7 +10,7 @@ This onboarding page helps new users set up a practical plugin stack in minutes.
 5. **Quick Actions** (`touch-quick-actions`) for lock/mute/settings shortcuts.
 
 ## Engineering Bundle
-- **Code Snippets** + **Text Snippets** for repeatable input.
+- **Snippets** (`touch-snippets`) for repeatable text, code, and prompt input.
 - **Dev Utils** for UUID, JWT, timestamps, query strings, and naming transforms.
 - **Batch Rename** for asset/file naming work.
 - **Window Manager / Window Presets** for desktop orchestration.

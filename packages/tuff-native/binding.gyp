@@ -13,9 +13,6 @@
         "<!@(node -p \"require('node-addon-api').include\")",
         "native/src"
       ],
-      "dependencies": [
-        "<!(node -p \"require('node-addon-api').gyp\")"
-      ],
       "defines": [
         "NAPI_CPP_EXCEPTIONS"
       ],
@@ -112,9 +109,6 @@
       "include_dirs": [
         "<!@(node -p \"require('node-addon-api').include\")",
         "native/src"
-      ],
-      "dependencies": [
-        "<!(node -p \"require('node-addon-api').gyp\")"
       ],
       "defines": [
         "NAPI_CPP_EXCEPTIONS"

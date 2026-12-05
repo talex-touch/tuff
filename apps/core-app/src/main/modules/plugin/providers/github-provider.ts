@@ -186,6 +186,7 @@ export class GithubPluginProvider implements PluginProvider {
         official: isOfficial,
         filePath,
         metadata: {
+          cleanupTempFile: true,
           owner: parsed.owner,
           repo: parsed.repo,
           ref: parsed.ref,

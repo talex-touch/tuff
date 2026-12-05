@@ -94,9 +94,9 @@ describe('TpexApiProvider', () => {
           updatedAt: '2026-04-21T00:00:00.000Z'
         },
         {
-          id: 'text-snippets',
-          slug: 'touch-text-snippets',
-          name: 'touch-text-snippets',
+          id: 'legacy-placeholder',
+          slug: 'touch-legacy-placeholder',
+          name: 'touch-legacy-placeholder',
           summary: 'legacy placeholder',
           category: 'tools',
           installs: 0,
@@ -109,7 +109,7 @@ describe('TpexApiProvider', () => {
             id: 'version-legacy',
             version: '1.0.1',
             channel: 'stable',
-            packageUrl: '/downloads/touch-text-snippets.tpex',
+            packageUrl: '/downloads/touch-legacy-placeholder.tpex',
             packageSize: 1024,
             createdAt: '2026-04-21T00:00:00.000Z'
           },

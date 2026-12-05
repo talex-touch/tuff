@@ -43,6 +43,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Python
+        id: setup-python
         uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -60,6 +61,8 @@ jobs:
           cache: pnpm
 
       - name: Install dependencies
+        env:
+          npm_config_python: ${{ steps.setup-python.outputs.python-path }}
         run: pnpm install --frozen-lockfile
 
       - name: Test native evidence and resource contracts
@@ -68,6 +71,8 @@ jobs:
 
       - name: Rebuild native addon for Node.js
         working-directory: packages/tuff-native
+        env:
+          npm_config_python: ${{ steps.setup-python.outputs.python-path }}
         run: pnpm run rebuild
 
       - name: Install verified Everything runtime

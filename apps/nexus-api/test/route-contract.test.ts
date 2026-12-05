@@ -160,10 +160,18 @@ describe('nexus-api route & architecture contract guard', () => {
       'telemetry/record.post.ts',
       'telemetry/batch.post.ts',
       'admin/usage.get.ts',
+      // Parity: Admin Bootstrap aliases, Exchange History, Retention, Admin User Deletion & Internal Maintenance
+      'admin-bootstrap/status.get.ts',
+      'admin-bootstrap/promote.post.ts',
+      'admin/exchange/history.get.ts',
+      'admin/maintenance/retention.post.ts',
+      'admin/users/[id]/deletion.post.ts',
+      'internal/maintenance/[task].post.ts',
     ]
 
     const missing = requiredRoutes.filter(route => !apiRoutes.includes(route))
     expect(missing).toEqual([])
+    expect(existsSync(join(serverRoot, 'middleware/csrf-origin.ts'))).toBe(true)
   })
 
   it('has zero Nuxt, Vue, @nuxt/content, or @sidebase/nuxt-auth dependencies or retired server imports', () => {

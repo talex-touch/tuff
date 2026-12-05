@@ -175,7 +175,7 @@ describe('tuff-web pure-SSG architecture & contracts', () => {
 })
 
 describe('prerender routes, navigation & link rewriting', () => {
-  it('enumerates all public routes, 214 product/SDK docs, and excludes all deleted legacy routes', () => {
+  it('enumerates all public routes, 212 product/SDK docs, and excludes all deleted legacy routes', () => {
     const publicRoutes = createPublicPrerenderRoutes()
     for (const required of [
       '/',
@@ -207,9 +207,9 @@ describe('prerender routes, navigation & link rewriting', () => {
     }
 
     const docRoutes = createTuffWebDocPrerenderRoutes(APP_ROOT)
-    expect(docRoutes.length).toBe(214)
-    expect(docRoutes.filter(r => r.startsWith('/en/docs')).length).toBe(107)
-    expect(docRoutes.filter(r => r.startsWith('/zh/docs')).length).toBe(107)
+    expect(docRoutes.length).toBe(212)
+    expect(docRoutes.filter(r => r.startsWith('/en/docs')).length).toBe(106)
+    expect(docRoutes.filter(r => r.startsWith('/zh/docs')).length).toBe(106)
     expect(docRoutes).toContain('/en/docs')
     expect(docRoutes).toContain('/zh/docs')
     expect(docRoutes).toContain('/en/docs/guide/start')
@@ -235,8 +235,8 @@ describe('prerender routes, navigation & link rewriting', () => {
     const enNav = buildTuffWebNavigationFromDisk(CONTENT_DOCS_DIR, 'en')
     const zhNav = buildTuffWebNavigationFromDisk(CONTENT_DOCS_DIR, 'zh')
 
-    expect(enNav.items.length).toBe(107)
-    expect(zhNav.items.length).toBe(107)
+    expect(enNav.items.length).toBe(106)
+    expect(zhNav.items.length).toBe(106)
     expect(enNav.sections.map(s => s.key)).toEqual(['guide', 'dev'])
     expect(zhNav.sections.map(s => s.key)).toEqual(['guide', 'dev'])
 
@@ -281,10 +281,10 @@ describe('build-time pure-JS Shiki & MDC -> Vue 3 SFC compilation', () => {
     expect(html).toContain('--shiki-dark:')
   })
 
-  it('compiles all 214 product/SDK docs and all 5 legal markdown files into valid Vue 3 SFCs', async () => {
+  it('compiles all 212 product/SDK docs and all 5 legal markdown files into valid Vue 3 SFCs', async () => {
     const docFiles = walkFiles(CONTENT_DOCS_DIR).filter(f => /\.(?:mdc|md)$/i.test(f))
     const legalFiles = walkFiles(CONTENT_APP_DIR).filter(f => /\.(?:mdc|md)$/i.test(f))
-    expect(docFiles.length).toBe(214)
+    expect(docFiles.length).toBe(212)
     expect(legalFiles.length).toBe(5)
 
     const remarkPlugins = {
@@ -353,12 +353,19 @@ describe('Cloudflare Workers Static Assets staging pipeline', () => {
     expect(rules).toContain('/terms /license 308')
     expect(rules).toContain('/en/sign-in /sign-in 308')
     expect(rules).toContain('/zh/sign-in /sign-in 308')
+    expect(rules).toContain('/en/login /sign-in 308')
+    expect(rules).toContain('/zh/login /sign-in 308')
+    expect(rules).toContain('/en/sign-up /sign-in 308')
+    expect(rules).toContain('/zh/sign-up /sign-in 308')
     expect(rules).toContain('/en/verify /verify 308')
     expect(rules).toContain('/zh/verify /verify 308')
     expect(rules).toContain('/en/verify-waiting /verify-waiting 308')
     expect(rules).toContain('/zh/verify-waiting /verify-waiting 308')
     expect(rules).toContain('/en/device-auth /device-auth 308')
     expect(rules).toContain('/zh/device-auth /device-auth 308')
+    expect(rules).toContain('/auth/device /device-auth 308')
+    expect(rules).toContain('/en/auth/device /device-auth 308')
+    expect(rules).toContain('/zh/auth/device /device-auth 308')
     expect(rules).toContain('/en/dashboard /dashboard 308')
     expect(rules).toContain('/zh/dashboard /dashboard 308')
     expect(rules).toContain('/en/dashboard/* /dashboard/:splat 308')
@@ -471,14 +478,16 @@ describe('Cloudflare Workers Static Assets staging pipeline', () => {
       }
       expect(enIndex.locale).toBe('en')
       expect(zhIndex.locale).toBe('zh')
-      expect(enIndex.items.length).toBe(107)
-      expect(zhIndex.items.length).toBe(107)
+      expect(enIndex.items.length).toBe(106)
+      expect(zhIndex.items.length).toBe(106)
 
       const llms = readFileSync(join(stageRoot, 'docs/llms.txt'), 'utf8')
       expect(llms).toContain('https://tuff.tagzxia.com/en/docs/')
       expect(llms).not.toMatch(/localhost/i)
 
       const sitemap = readFileSync(join(stageRoot, 'sitemap.xml'), 'utf8')
+      expect(sitemap).toContain('https://tuff.tagzxia.com/en/updates/all')
+      expect(sitemap).toContain('https://tuff.tagzxia.com/zh/updates/all')
       expect(sitemap).toContain('https://tuff.tagzxia.com/en/docs/guide/start')
       expect(sitemap).toContain('https://tuff.tagzxia.com/zh/docs/guide/start')
       expect(sitemap).toContain('hreflang="zh"')

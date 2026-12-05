@@ -114,16 +114,16 @@ describe('NexusStoreProvider', () => {
           }
         },
         {
-          id: 'touch-text-snippets',
-          slug: 'touch-text-snippets',
-          name: 'touch-text-snippets',
+          id: 'touch-legacy-placeholder',
+          slug: 'touch-legacy-placeholder',
+          name: 'touch-legacy-placeholder',
           version: '1.0.0',
           deprecated: true,
           hidden: true,
           replacedBy: 'touch-snippets',
           latestVersion: {
             version: '1.0.0',
-            packageUrl: '/downloads/touch-text-snippets.tpex'
+            packageUrl: '/downloads/touch-legacy-placeholder.tpex'
           }
         }
       ],

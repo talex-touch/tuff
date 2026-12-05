@@ -11,6 +11,11 @@ import { removeNodeModulesDirs, shouldSkipNodeModulesPath } from './plugin-insta
 import { type PackagedManifest, ensurePluginRuntimeIntegrity } from './plugin-runtime-integrity'
 import { extractArchiveSafely } from './safe-archive-extract'
 import {
+  inspectTpexPackage,
+  isTpexPackagePath,
+  TpexPackageInspectorError
+} from './tpex-package-inspector'
+import {
   hasUnsafePluginNameEdgeChars,
   isReservedPrivilegedPluginName,
   isReservedTrustedWidgetPluginName,
@@ -49,6 +54,11 @@ export interface ResolverInstallOptions {
    */
   archiveFormat?: 'tgz' | 'tpex' | 'tar' | 'zip'
   /**
+   * Expected SHA-256 hex digest of a `.tpex` package verified during `prepareInstall`.
+   * Re-verified before extraction to defeat TOCTOU package replacement.
+   */
+  expectedArtifactSha256?: string
+  /**
    * Permit unstamped npm community packages (both `_files` and `_signature` absent).
    * Must only be passed from the verified `npm-community` install pipeline.
    */
@@ -85,6 +95,10 @@ export class PluginResolver {
     )
   }
 
+  private isTpexArchive(source: string, options?: ResolverInstallOptions): boolean {
+    return options?.archiveFormat === 'tpex' || isTpexPackagePath(source)
+  }
+
   private async uncompress(
     source: string,
     target: string,
@@ -97,6 +111,11 @@ export class PluginResolver {
         stripRootDir: options?.stripRootDir ?? 'package',
         skipNodeModules: true
       })
+      return
+    }
+
+    if (options?.archiveFormat === 'tpex') {
+      await extractArchiveSafely(source, target, 'tar', { skipNodeModules: true })
       return
     }
 
@@ -146,9 +165,11 @@ export class PluginResolver {
     stagedRoot: string
   ): Promise<void> {
     for (const entryName of PRESERVED_RUNTIME_ENTRIES) {
+      const stagedEntry = path.join(stagedRoot, entryName)
+      await fse.remove(stagedEntry).catch(() => undefined)
       const currentEntry = path.join(currentRoot, entryName)
       if (await fse.pathExists(currentEntry)) {
-        await fse.copy(currentEntry, path.join(stagedRoot, entryName), { overwrite: true })
+        await fse.copy(currentEntry, stagedEntry, { overwrite: true })
       }
     }
   }
@@ -222,6 +243,20 @@ export class PluginResolver {
     let swappedTarget = false
 
     try {
+      // Phase 0: Fail-closed in-memory `.tpex` inspection before extracting any bytes to disk.
+      if (this.isTpexArchive(this.filePath, options)) {
+        await inspectTpexPackage({
+          filePath: this.filePath,
+          expectedArtifactSha256: options?.expectedArtifactSha256,
+          expected: {
+            pluginName: manifest.name,
+            ...(typeof manifest.version === 'string' && manifest.version.trim()
+              ? { version: manifest.version.trim() }
+              : {})
+          }
+        })
+      }
+
       // Phase 1: Stage & validate into <pluginsRoot>/.staging/<name>-<nonce> before touching live files.
       await fse.ensureDir(stagingDir)
       await this.uncompress(this.filePath, stagingDir, options)
@@ -300,15 +335,40 @@ export class PluginResolver {
       await fse.move(stagingDir, _target)
       swappedTarget = true
 
-      await pluginModule.pluginManager!.loadPlugin(manifest.name)
+      const manager = pluginModule.pluginManager!
+      const loaded = await manager.loadPlugin(manifest.name)
+      if (loaded === false) {
+        throw new Error('PLUGIN_UPDATE_LOAD_FAILED')
+      }
+
+      const newPluginInstance = manager.getPluginByName(manifest.name)
+      if (
+        newPluginInstance &&
+        (newPluginInstance.status === PluginStatus.LOAD_FAILED ||
+          newPluginInstance.status === PluginStatus.CRASHED)
+      ) {
+        throw new Error('PLUGIN_UPDATE_LOAD_FAILED')
+      }
 
       if (options?.forceUpdate && options?.autoReEnable && wasEnabled) {
         pluginResolverLog.info('Auto re-enabling plugin after update', {
           meta: { pluginName }
         })
-        const newPluginInstance = pluginModule.pluginManager?.getPluginByName(manifest.name)
         if (newPluginInstance) {
-          await newPluginInstance.enable()
+          const enabled =
+            typeof manager.enablePlugin === 'function'
+              ? await manager.enablePlugin(manifest.name)
+              : await newPluginInstance.enable()
+          const pendingPermissions = (
+            manager as { pendingPermissionPlugins?: Map<string, unknown> }
+          ).pendingPermissionPlugins
+          const awaitingPermission = Boolean(pendingPermissions?.has(manifest.name))
+          const crashedOrFailed =
+            newPluginInstance.status === PluginStatus.LOAD_FAILED ||
+            newPluginInstance.status === PluginStatus.CRASHED
+          if (crashedOrFailed || (enabled === false && !awaitingPermission)) {
+            throw new Error('PLUGIN_UPDATE_ACTIVATION_FAILED')
+          }
         }
       }
 
@@ -336,18 +396,35 @@ export class PluginResolver {
 
       if (movedToBackup) {
         try {
+          const manager = pluginModule.pluginManager
+          if (swappedTarget && manager) {
+            const failedInstance = manager.getPluginByName(manifest.name)
+            if (failedInstance) {
+              if (
+                failedInstance.status !== PluginStatus.DISABLED &&
+                failedInstance.status !== PluginStatus.LOADED
+              ) {
+                await failedInstance.disable().catch(() => undefined)
+              }
+              await manager.unloadPlugin(manifest.name).catch(() => undefined)
+            }
+          }
           if (swappedTarget || (await fse.pathExists(_target))) {
             await fse.remove(_target)
           }
           if (await fse.pathExists(backupDir)) {
             await fse.move(backupDir, _target, { overwrite: true })
           }
-          if (unloadedExisting) {
-            await pluginModule.pluginManager?.loadPlugin(manifest.name)
+          if (unloadedExisting && manager) {
+            await manager.loadPlugin(manifest.name)
             if (wasEnabled) {
-              const restoredInstance = pluginModule.pluginManager?.getPluginByName(manifest.name)
-              if (restoredInstance) {
-                await restoredInstance.enable()
+              if (typeof manager.enablePlugin === 'function') {
+                await manager.enablePlugin(manifest.name)
+              } else {
+                const restoredInstance = manager.getPluginByName(manifest.name)
+                if (restoredInstance) {
+                  await restoredInstance.enable()
+                }
               }
             }
           }
@@ -359,6 +436,19 @@ export class PluginResolver {
         }
       } else if (swappedTarget) {
         try {
+          const manager = pluginModule.pluginManager
+          if (manager) {
+            const failedInstance = manager.getPluginByName(manifest.name)
+            if (failedInstance) {
+              if (
+                failedInstance.status !== PluginStatus.DISABLED &&
+                failedInstance.status !== PluginStatus.LOADED
+              ) {
+                await failedInstance.disable().catch(() => undefined)
+              }
+              await manager.unloadPlugin(manifest.name).catch(() => undefined)
+            }
+          }
           await fse.remove(_target)
         } catch (cleanupError: unknown) {
           pluginResolverLog.warn('Failed to cleanup broken plugin directory after install error', {
@@ -383,6 +473,52 @@ export class PluginResolver {
       meta: { source: this.filePath, whole }
     })
     const event: ResolverEvent = { msg: '' }
+
+    if (this.isTpexArchive(this.filePath, options?.installOptions)) {
+      try {
+        const inspection = await inspectTpexPackage({
+          filePath: this.filePath,
+          expectedArtifactSha256: options?.installOptions?.expectedArtifactSha256
+        })
+        if (whole) {
+          await this.install(
+            inspection.manifest,
+            (msg, type = 'error') => {
+              event.msg = msg
+              callback({ event, type })
+            },
+            {
+              ...options?.installOptions,
+              archiveFormat: 'tpex',
+              expectedArtifactSha256:
+                options?.installOptions?.expectedArtifactSha256 ?? inspection.artifactSha256
+            }
+          )
+        } else {
+          event.msg = inspection.manifest
+          callback({ event, type: 'success' })
+        }
+      } catch (error: unknown) {
+        pluginResolverLog.error('Failed to inspect TPEX plugin package', {
+          meta: { source: this.filePath, whole },
+          error
+        })
+        if (error instanceof TpexPackageInspectorError) {
+          if (error.code === 'PLUGIN_MANIFEST_NOT_FOUND') {
+            event.msg = ResolverStatus.MANIFEST_NOT_FOUND
+          } else if (error.code === 'PLUGIN_PACKAGE_MANIFEST_INVALID') {
+            event.msg = ResolverStatus.INVALID_MANIFEST
+          } else {
+            event.msg = error.message
+          }
+        } else {
+          event.msg = ResolverStatus.UNCOMPRESS_ERROR
+        }
+        callback({ event, type: 'error' })
+      }
+      return
+    }
+
     const tempDir = path.join(
       os.tmpdir(),
       `talex-touch-resolve-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`

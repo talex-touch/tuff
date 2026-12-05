@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { consoleApi } from '@/api/endpoints'
-import { ApiError, resolveErrorMessage } from '@/api/http'
+import { ApiError, clearCsrfTokenCache, resolveErrorMessage } from '@/api/http'
 import type { AuthUser } from '@/api/types'
 import { setConsoleLocale } from '@/i18n'
 
@@ -68,6 +68,13 @@ export function useSession() {
     return refresh()
   }
 
+  function clearLocalSession(): void {
+    clearCsrfTokenCache()
+    user.value = null
+    loaded.value = true
+    error.value = null
+  }
+
   async function signOut(): Promise<void> {
     try {
       await consoleApi.signOut()
@@ -76,9 +83,7 @@ export function useSession() {
       // Clear local session state even if cookie was already invalidated.
     }
     finally {
-      user.value = null
-      loaded.value = true
-      error.value = null
+      clearLocalSession()
     }
   }
 
@@ -91,6 +96,7 @@ export function useSession() {
     isAdmin,
     refresh,
     ensureLoaded,
+    clearLocalSession,
     signOut,
   }
 }

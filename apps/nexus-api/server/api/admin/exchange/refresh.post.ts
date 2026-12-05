@@ -1,10 +1,23 @@
 import { defineEventHandler } from 'h3'
+import { logAdminAudit } from '../../../utils/adminAuditStore'
 import { requireAdmin } from '../../../utils/auth'
 import { refreshUsdRates } from '../../../utils/exchangeRateService'
 
 export default defineEventHandler(async (event) => {
-  await requireAdmin(event)
+  const { userId } = await requireAdmin(event)
   const { snapshot, source } = await refreshUsdRates(event, { force: true })
+
+  await logAdminAudit(event, {
+    adminUserId: userId,
+    action: 'exchange.rates.refresh',
+    targetType: 'exchange_rates',
+    targetId: snapshot.id,
+    targetLabel: snapshot.baseCurrency,
+    metadata: {
+      source,
+      currencyCount: Object.keys(snapshot.rates).length,
+    },
+  })
 
   return {
     ok: true,

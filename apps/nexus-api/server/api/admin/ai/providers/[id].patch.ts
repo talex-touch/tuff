@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createError, defineEventHandler, getRouterParam, readBody } from 'h3'
+import { logAdminAudit } from '../../../../utils/adminAuditStore'
 import { requireAdmin } from '../../../../utils/auth'
 import {
   deleteProviderCredential,
@@ -95,6 +96,20 @@ export default defineEventHandler(async (event) => {
   const hasCredential = updated.authType === 'none'
     ? true
     : Boolean(updated.authRef && await hasProviderCredential(event, updated.authRef).catch(() => false))
+
+  await logAdminAudit(event, {
+    adminUserId: userId,
+    action: 'ai.provider.update',
+    targetType: 'ai_provider',
+    targetId: updated.id,
+    targetLabel: updated.name,
+    metadata: {
+      vendor: updated.vendor,
+      status: updated.status,
+      credentialRotated: credentials !== undefined,
+      credentialCleared: clearCredentials === true,
+    },
+  })
 
   return {
     provider: {

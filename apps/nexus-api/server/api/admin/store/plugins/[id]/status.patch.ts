@@ -1,4 +1,5 @@
 import { createError, defineEventHandler, getRouterParam, readBody } from 'h3'
+import { logAdminAudit } from '../../../../../utils/adminAuditStore'
 import { requireAdmin } from '../../../../../utils/auth'
 import { getPluginById, setPluginStatus } from '../../../../../utils/pluginsStore'
 
@@ -24,6 +25,19 @@ export default defineEventHandler(async (event) => {
     actorId: userId,
     actorRole: 'admin',
     reason: status === 'rejected' ? (reason || null) : null,
+  })
+
+  await logAdminAudit(event, {
+    adminUserId: userId,
+    action: 'store.plugin.status.update',
+    targetType: 'plugin',
+    targetId: plugin.id,
+    targetLabel: plugin.slug,
+    metadata: {
+      previousStatus: plugin.status,
+      status,
+      ...(status === 'rejected' && reason ? { reason } : {}),
+    },
   })
 
   return { plugin: updated }

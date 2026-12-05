@@ -23,7 +23,6 @@ const COMPATIBLE_OFFICIAL_PRELUDES = Object.freeze([
   'touch-browser-data',
   'touch-browser-open',
   'touch-calc-pad',
-  'touch-code-snippets',
   'touch-color-studio',
   'touch-cron-craft',
   'touch-dev-toolbox',
@@ -46,7 +45,6 @@ const COMPATIBLE_OFFICIAL_PRELUDES = Object.freeze([
   'touch-snippets',
   'touch-svg-craft',
   'touch-system-actions',
-  'touch-text-snippets',
   'touch-text-tools',
   'touch-totp-vault',
   'touch-translation',
@@ -85,12 +83,12 @@ function officialManifestNames(): string[] {
 }
 
 describe('plugin runtime production rollout gate', () => {
-  it('enables the production default only after all 41 manifested activations are compatible', () => {
+  it('enables the production default only after all 39 manifested activations are compatible', () => {
     const official = officialManifestNames()
     const compatible = new Set<string>(COMPATIBLE_OFFICIAL_PRELUDES)
     const unmigrated = official.filter((name) => !compatible.has(name))
 
-    expect(official).toHaveLength(41)
+    expect(official).toHaveLength(39)
     // The inventory used to be compared against a hardcoded copy of itself here, which was
     // already a tautology when both lived in production. Now that the list is this file's own
     // constant, the meaningful direction is the other one: every plugin on disk must be in it,
@@ -132,7 +130,6 @@ describe('plugin runtime production rollout gate', () => {
       'touch-browser-bookmarks',
       'touch-browser-data',
       'touch-browser-open',
-      'touch-code-snippets',
       'touch-dev-toolbox',
       'touch-dev-utils',
       'touch-dictation',
@@ -143,7 +140,6 @@ describe('plugin runtime production rollout gate', () => {
       'touch-snipaste',
       'touch-snippets',
       'touch-system-actions',
-      'touch-text-snippets',
       'touch-text-tools',
       'touch-window-manager',
       'touch-window-presets',

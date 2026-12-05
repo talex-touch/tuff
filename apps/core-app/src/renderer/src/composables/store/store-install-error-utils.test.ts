@@ -65,4 +65,40 @@ describe('resolveStoreInstallFailureReason', () => {
       'Install queue is not ready'
     )
   })
+
+  it('maps third-party .tpex security scan, integrity, policy, and rollback failure codes', () => {
+    expect(
+      resolveStoreInstallFailureReason(
+        'PLUGIN_SCAN_BLOCKED: PLUGIN_SCAN_RAW_RUNTIME_ESCAPE at index.js',
+        translate
+      )
+    ).toBe('store.installation.reasons.securityScanBlocked:null')
+    expect(
+      resolveStoreInstallFailureReason('PLUGIN_SCAN_UNAVAILABLE: engine failed', translate)
+    ).toBe('store.installation.reasons.securityScanUnavailable:null')
+    expect(
+      resolveStoreInstallFailureReason(
+        'PLUGIN_PACKAGE_INTEGRITY_INVALID: _signature mismatch',
+        translate
+      )
+    ).toBe('store.installation.reasons.packageIntegrityInvalid:null')
+    expect(
+      resolveStoreInstallFailureReason(
+        'PLUGIN_PACKAGE_NODE_MODULES_FORBIDDEN: node_modules/x/index.js',
+        translate
+      )
+    ).toBe('store.installation.reasons.packageNodeModulesForbidden:null')
+    expect(
+      resolveStoreInstallFailureReason(
+        'PLUGIN_PACKAGE_ARTIFACT_DIGEST_MISMATCH: changed before extraction',
+        translate
+      )
+    ).toBe('store.installation.reasons.trustPackageMismatch:null')
+    expect(
+      resolveStoreInstallFailureReason(
+        'PLUGIN_UPDATE_ACTIVATION_FAILED: plugin threw during enable',
+        translate
+      )
+    ).toBe('store.installation.reasons.updateRolledBack:null')
+  })
 })

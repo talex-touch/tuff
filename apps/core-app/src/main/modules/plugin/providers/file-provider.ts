@@ -63,7 +63,8 @@ export class FilePluginProvider implements PluginProvider {
         official: false,
         filePath,
         metadata: {
-          size: stats.size
+          size: stats.size,
+          cleanupTempFile: false
         }
       }
     } catch (error) {

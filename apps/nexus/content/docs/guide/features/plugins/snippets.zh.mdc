@@ -1,0 +1,24 @@
+# 统一片段库（`touch-snippets`）
+
+## 适用场景
+- 在统一片段库中检索、保存并复制文本话术、代码模板与提示词片段。
+
+## 触发方式
+- Feature ID：`snippets-search`、`snippets-save`、`snippets-manage`
+- Commands：`snippet / snippets / 片段 / 模板 / 话术 / 代码 / prompt`
+
+## 核心能力
+- 统一片段库：集中管理文本、代码与提示词模板，支持动态占位符（`{{date}}`、`{{time}}`、`{{uuid}}`、`{{clipboard}}`）
+- 支持平台：`win32, darwin, linux`
+
+## 配置与数据
+- 配置/数据文件：`snippets.json`
+- 插件目录：`plugins/touch-snippets`
+
+## 权限说明
+- 必需：`clipboard.write`、`search.root-results`、`storage.plugin`；可选：`clipboard.read`、`network.internet`、`account.cloud-publish`
+
+## 快速上手
+1. 在 CoreBox 输入 `snippet` 或 `片段`。
+2. 看到目标片段或动作后直接回车执行。
+3. 若涉及权限，按提示授权即可。

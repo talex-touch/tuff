@@ -57,7 +57,20 @@ const REASON_KEYS: Record<string, string> = {
   PLUGIN_TRUST_ADMISSION_REJECTED: 'trustNotApproved',
   PLUGIN_TRUST_POLICY_REJECTED: 'trustNotApproved',
   PLUGIN_TRUST_SCAN_REJECTED: 'trustNotApproved',
-  PLUGIN_TRUST_REVIEW_REQUIRED: 'trustReviewPending'
+  PLUGIN_TRUST_REVIEW_REQUIRED: 'trustReviewPending',
+  PLUGIN_SCAN_BLOCKED: 'securityScanBlocked',
+  PLUGIN_SCAN_UNAVAILABLE: 'securityScanUnavailable',
+  PLUGIN_PACKAGE_INTEGRITY_INVALID: 'packageIntegrityInvalid',
+  PLUGIN_PACKAGE_NODE_MODULES_FORBIDDEN: 'packageNodeModulesForbidden',
+  PLUGIN_PACKAGE_POLICY_REJECTED: 'packagePolicyRejected',
+  PLUGIN_PACKAGE_ARTIFACT_DIGEST_MISMATCH: 'trustPackageMismatch',
+  PLUGIN_PACKAGE_ENTRY_TYPE_DENIED: 'packagePolicyRejected',
+  PLUGIN_PACKAGE_ENTRY_PATH_INVALID: 'packagePolicyRejected',
+  PLUGIN_PACKAGE_ARCHIVE_SIZE_INVALID: 'packageUnreadable',
+  PLUGIN_PACKAGE_ARCHIVE_SIZE_EXCEEDED: 'packagePolicyRejected',
+  PLUGIN_PACKAGE_MANIFEST_INVALID: 'manifestInvalid',
+  PLUGIN_UPDATE_LOAD_FAILED: 'updateRolledBack',
+  PLUGIN_UPDATE_ACTIVATION_FAILED: 'updateRolledBack'
 }
 
 type StoreTranslate = (key: string, params?: Record<string, unknown>) => string
@@ -140,6 +153,11 @@ export function resolveStoreInstallFailureReason(
   const reasonKey = REASON_KEYS[normalized]
   if (reasonKey) {
     return t(`store.installation.reasons.${reasonKey}`)
+  }
+
+  const codePrefixMatch = normalized.match(/^([A-Z][A-Z0-9_]+):\s*/)
+  if (codePrefixMatch && REASON_KEYS[codePrefixMatch[1]!]) {
+    return t(`store.installation.reasons.${REASON_KEYS[codePrefixMatch[1]!]}`)
   }
 
   const activeUi = resolveStoreInstallActiveUi(normalized, t)

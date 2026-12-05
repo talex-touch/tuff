@@ -29,14 +29,10 @@ import {
   TalexEvents,
   touchEventBus
 } from '../../../core/eventbus/touch-event'
-import { dbWriteScheduler } from '../../../db/db-write-scheduler'
 import { createDbUtils } from '../../../db/utils'
-import { appTaskGate } from '../../../service/app-task-gate'
 import { enterPerfContext } from '../../../utils/perf-context'
-import { perfMonitor } from '../../../utils/perf-monitor'
 import { normalizeResultFilePath } from '../../../utils/local-renderable-assets'
 import { databaseModule } from '../../database'
-import { getSentryService } from '../../sentry'
 import { getBoxToolDefaultPluginSearchProviders } from '../ports/plugin-host-port'
 import {
   getMainConfig,
@@ -84,8 +80,14 @@ import { isIndexMaintenanceIdle } from './search-activity'
 import { IndexMaintenanceRunner } from './index-maintenance-runner'
 import { SearchIndexService } from './search-index-service'
 import { searchIndexCommitHub } from './search-index-commit-hub'
-import { SearchIndexCommitCoalescer } from './search-index-commit-coalescer'
-import { LeadingTrailingThrottle } from './leading-trailing-throttle'
+import { SearchIndexCommitDispatcher } from './search-index-commit-dispatcher'
+import {
+  SearchTelemetryService,
+  type SearchFirstResultMetrics,
+  type SearchMetricsRecordParams,
+  type SearchPipelineStageDurations,
+  type SearchTraceParams
+} from './search-telemetry-service'
 import {
   LegacySearchIndexWriter,
   SourceScopedIndexWriterRouter,
@@ -107,13 +109,8 @@ import { resolvePreviousAppContext, withPreviousAppContext } from './app-launch-
 import type { UsageEntryPoint } from './usage-entry-point'
 import { resolveUsageIdentity } from './usage-identity'
 import {
-  buildProviderSummary,
-  buildProviderTelemetry,
   isDeferredSemanticQueryEligible,
   isIndexOwnedFileItem,
-  roundDuration,
-  resolveProviderCategory,
-  resolveSearchScene,
   toQueryHash
 } from './search-core-utils'
 import type { SearchTraceSourceStat } from './search-core-utils'
@@ -151,7 +148,6 @@ const SEARCH_CACHE_ITEM_LIMIT = 200
  * timed out by the gather, so a longer wait would only keep the lane's single slot occupied.
  */
 const FAST_READ_LANE_TIMEOUT_MS = 3000
-const SEARCH_TRACE_SCHEMA = 'search-trace/v1'
 const SEARCH_TRACE_SLOW_THRESHOLD_MS = 800
 
 const searchEngineLog = getLogger('search-engine')
@@ -159,8 +155,6 @@ const resolveKeyManager = (channel: { keyManager?: unknown }): unknown =>
   channel.keyManager ?? channel
 const SEARCH_MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000
 const SEARCH_MAINTENANCE_JITTER_MS = 10 * 60 * 1000
-/** How often a stream of file commits may drop the recommendation ranking cache. */
-const FILE_COMMIT_INVALIDATION_INTERVAL_MS = 60_000
 /** Every id the file index commits under; the per-platform providers are one logical source. */
 const FILE_RECOMMENDATION_SOURCE_IDS: ReadonlySet<string> = new Set([
   FILE_RECOMMENDATION_SOURCE_ID,
@@ -189,25 +183,10 @@ function isForegroundActivityTrackingEnabled(): boolean {
   }
 }
 
-interface SearchPipelineStageDurations {
-  parseDuration: number
-  providerAggregationDuration: number
-  mergeRankDuration: number
-}
-
 interface QueryOrchestrationResult {
   providerFilter?: string
   cacheKey: string
   providerConfigSignature: string
-}
-
-interface SearchFirstResultMetrics {
-  firstResultMs: number
-  firstResultCount: number
-  sortingDuration: number
-  usageStatsDuration?: number
-  completionDuration?: number
-  stageDurations: SearchPipelineStageDurations
 }
 
 export class SearchEngineCore
@@ -271,11 +250,8 @@ export class SearchEngineCore
    */
   private readonly cacheTelemetry = new SearchCacheTelemetry()
   private searchFirstResultMetrics = new Map<string, SearchFirstResultMetrics>()
-  /** Each open renderer stream and the trailing window that paces what it is told. */
-  private readonly indexCommitStreams = new Map<
-    StreamContext<CoreBoxSearchIndexCommitPayload>,
-    SearchIndexCommitCoalescer
-  >()
+  private readonly telemetryService: SearchTelemetryService
+  private readonly indexCommitDispatcher: SearchIndexCommitDispatcher
   private indexCommitUnsubscribe: (() => void) | null = null
 
   private usageChangedUnsubscribe: (() => void) | null = null
@@ -444,6 +420,24 @@ export class SearchEngineCore
     this.searchUsageService = new SearchUsageService({
       getDbUtils: () => this.dbUtils
     })
+    this.telemetryService = new SearchTelemetryService({
+      logger: searchEngineLog,
+      firstResultMetrics: this.searchFirstResultMetrics
+    })
+    this.indexCommitDispatcher = new SearchIndexCommitDispatcher({
+      appSourceId: APP_INDEXED_SOURCE_ID,
+      fileRecommendationSourceIds: FILE_RECOMMENDATION_SOURCE_IDS,
+      isBulkIndexing: () => fileProvider.getIndexingStatus().isInitializing,
+      getRevision: () => searchIndexCommitHub.getRevision(),
+      invalidateRecommendations: () => {
+        if (!this.recommendationEngine) return false
+        this.recommendationEngine.invalidateCache()
+        return true
+      },
+      onWarn: (message, error) => {
+        searchEngineLog.warn(message, { error })
+      }
+    })
   }
 
   private getTransport(): ReturnType<typeof getTuffTransportMain> {
@@ -585,36 +579,9 @@ export class SearchEngineCore
   }
 
   registerIndexCommitStream(context: StreamContext<CoreBoxSearchIndexCommitPayload>): void {
-    if (context.signal.aborted) return
-    // Notifications are paced per stream, never the commits themselves: the hub revision still
-    // moves on every commit, so cache correctness does not wait for the window.
-    const coalescer = new SearchIndexCommitCoalescer({
-      emit: (payload) => {
-        if (context.isCancelled()) {
-          this.releaseIndexCommitStream(context)
-          return
-        }
-        context.emit(payload)
-      },
-      isBulkIndexing: () => fileProvider.getIndexingStatus().isInitializing,
-      onEmitError: (error) => {
-        searchEngineLog.warn('Index commit notification failed', { error })
-      }
-    })
-    this.indexCommitStreams.set(context, coalescer)
-    context.signal.addEventListener(
-      'abort',
-      () => {
-        this.releaseIndexCommitStream(context)
-      },
-      { once: true }
-    )
+    this.indexCommitDispatcher.registerStream(context)
   }
 
-  private releaseIndexCommitStream(context: StreamContext<CoreBoxSearchIndexCommitPayload>): void {
-    this.indexCommitStreams.get(context)?.dispose()
-    this.indexCommitStreams.delete(context)
-  }
   /**
    * A hydrated app icon changes only presentation: application search-index records, their
    * revision, and search-result cache entries remain valid. The existing commit stream is the
@@ -622,21 +589,7 @@ export class SearchEngineCore
    * invalidation rather than inventing an icon-only index mutation.
    */
   public invalidateAppRecommendationPresentation(): void {
-    this.refreshRecommendationGrid()
-  }
-
-  /** Drops the ranking cache and tells open CoreBox streams to re-read the empty-query grid. */
-  private refreshRecommendationGrid(): void {
-    if (!this.recommendationEngine) return
-
-    this.recommendationEngine.invalidateCache()
-    this.emitIndexCommit({
-      revision: searchIndexCommitHub.getRevision(),
-      providerIds: [],
-      sourceGenerations: {},
-      committedAt: Date.now(),
-      recommendationsInvalidated: true
-    })
+    this.indexCommitDispatcher.refreshRecommendationGrid()
   }
 
   /**
@@ -663,93 +616,8 @@ export class SearchEngineCore
     return tracker
   }
 
-  private emitIndexCommit(payload: CoreBoxSearchIndexCommitPayload): void {
-    for (const [context, coalescer] of this.indexCommitStreams) {
-      if (context.isCancelled()) {
-        this.releaseIndexCommitStream(context)
-        continue
-      }
-      coalescer.push(payload)
-    }
-  }
-
-  /**
-   * Paces the ranking invalidation a file commit asks for. The first commit of a window
-   * invalidates inline; the ones inside it are held and answered by one refresh when it closes.
-   */
-  private readonly fileCommitInvalidation = new LeadingTrailingThrottle({
-    intervalMs: FILE_COMMIT_INVALIDATION_INTERVAL_MS,
-    onTrailing: () => {
-      this.refreshRecommendationGrid()
-    },
-    onError: (error) => {
-      searchEngineLog.warn('Trailing recommendation invalidation failed', { error })
-    }
-  })
-
-  /**
-   * An index commit no longer clears the cache eagerly (#346).
-   *
-   * `classifySearchCacheLookup` already had a `revision-mismatch` outcome meaning "the entry was
-   * there but the index moved on" -- which the comment at the classify site calls the point of the
-   * whole taxonomy. Clearing here made that outcome unreachable: by the time any lookup compared
-   * revisions the entry was gone, so every repeat denied by a commit was counted as `absent`, the
-   * same bucket as a query nobody repeated.
-   *
-   * That is the distinction #346 exists to measure, and it read as its own opposite -- "nobody
-   * repeats queries, remove the cache" when the truth may be "repeats happen and the index keeps
-   * denying them".
-   *
-   * Entries now stay until a lookup rejects them on revision, which drops them there and counts
-   * the reason. Nothing stale is served: the outcome is computed before the hit branch. The cost
-   * is that a superseded entry holds its slot until it is looked up, expires at the 5s TTL, or is
-   * evicted by the existing LRU bound.
-   */
   private handleSearchIndexCommit(payload: CoreBoxSearchIndexCommitPayload): void {
-    // No searchCache.clear() here. #1729/#1730 removed it deliberately: cacheSearchResult
-    // already refuses a write whose revision the hub has moved past, so the clear was redundant --
-    // and while it was there, `revision-mismatch` could never be observed and the telemetry could
-    // not say why an entry went away. app-shell-v2 still had the clear because it branched before
-    // that; its recommendation invalidation below is the part worth keeping.
-    //
-    // The recommendation ranking is cached for 30 minutes, so something that appeared just now
-    // would otherwise stay invisible for that long. App commits are rare and deliberate, so they
-    // invalidate outright. File commits fire continuously while an index builds, so they are
-    // throttled: the freshness dimension already ignores everything but files born inside the
-    // novelty window, and this bounds how often we recompute regardless of commit rate. A commit
-    // the throttle holds back is answered by one trailing refresh, not dropped.
-    const recommendationsInvalidated = payload.providerIds.includes(APP_INDEXED_SOURCE_ID)
-      ? true
-      : this.shouldInvalidateForFileCommit(payload)
-    if (recommendationsInvalidated) {
-      this.recommendationEngine?.invalidateCache()
-    }
-
-    // Dropping the cache is only half the job: a CoreBox that is already open on the empty query
-    // keeps showing the stale grid until the user closes and reopens it, because the renderer's
-    // index-commit refresh only runs for non-empty queries. Tell it explicitly when a refresh is
-    // warranted — the renderer cannot derive this from `providerIds`, and guessing would make it
-    // re-query on every file commit during an index build.
-    const enrichedPayload: CoreBoxSearchIndexCommitPayload = {
-      ...payload,
-      recommendationsInvalidated
-    }
-    this.emitIndexCommit(enrichedPayload)
-  }
-
-  /**
-   * Rate-limits file commits to one recommendation invalidation per window.
-   *
-   * An index build emits a commit per batch; without this, a first scan of a large folder would
-   * drop the ranking cache thousands of times and each drop restarts a full recompute. One per
-   * minute makes the storm impossible. The first commit invalidates now (true); a commit inside the
-   * window returns false and is answered when the window closes, so a file saved just after an
-   * invalidation reaches the grid within a window instead of waiting for a later commit.
-   */
-  private shouldInvalidateForFileCommit(payload: CoreBoxSearchIndexCommitPayload): boolean {
-    if (!payload.providerIds.some((id) => FILE_RECOMMENDATION_SOURCE_IDS.has(id))) return false
-
-    return this.fileCommitInvalidation.trigger()
+    this.indexCommitDispatcher.handleCommit(payload)
   }
 
   registerProvider(provider: ISearchProvider<ProviderContext>): void {
@@ -794,96 +662,8 @@ export class SearchEngineCore
   public getProvidersByIds(ids: string[]): ISearchProvider<ProviderContext>[] {
     return this.providerRegistry.getByIds(ids)
   }
-  private logSearchTrace(params: {
-    event:
-      | 'ipc.query.received'
-      | 'session.start'
-      | 'first.result'
-      | 'session.end'
-      | 'session.cancel'
-      | 'session.error'
-    sessionId: string
-    query: TuffQuery
-    timings?: Partial<{
-      parseMs: number
-      providerSelectMs: number
-      mergeRankMs: number
-      totalMs: number
-    }>
-    result?: Partial<{ firstCount: number; totalCount: number }>
-    sourceStats?: SearchTraceSourceStat[]
-    includeDetails?: boolean
-    cancelled?: boolean
-    providerFilter?: string
-    error?: unknown
-  }): void {
-    if (!searchLogger.isEnabled()) return
-
-    const queryText = params.query.text || ''
-    const inputTypes = (params.query.inputs ?? []).map((input) => String(input.type))
-    const providerSummary = buildProviderSummary(params.sourceStats ?? [])
-    const dbQueue = dbWriteScheduler.getStats()
-    const loopLag = perfMonitor.getRecentEventLoopLagSnapshot()
-    const appTaskSnapshot = appTaskGate.getSnapshot()
-
-    const payload: Record<string, unknown> = {
-      schema: SEARCH_TRACE_SCHEMA,
-      event: params.event,
-      sessionId: params.sessionId,
-      ts: Date.now(),
-      query: {
-        len: queryText.length,
-        hash: toQueryHash(queryText)
-      },
-      inputCount: (params.query.inputs ?? []).length,
-      inputTypes,
-      timing: {
-        parseMs: roundDuration(params.timings?.parseMs),
-        providerSelectMs: roundDuration(params.timings?.providerSelectMs),
-        mergeRankMs: roundDuration(params.timings?.mergeRankMs),
-        totalMs: roundDuration(params.timings?.totalMs)
-      },
-      result: {
-        firstCount: params.result?.firstCount,
-        totalCount: params.result?.totalCount
-      },
-      providers: {
-        summary: params.includeDetails
-          ? providerSummary
-          : { total: providerSummary.total, byStatus: providerSummary.byStatus }
-      },
-      contention: {
-        dbQueue: {
-          queued: dbQueue.queued,
-          processing: dbQueue.processing,
-          currentTaskLabel: dbQueue.currentTaskLabel ?? undefined
-        },
-        loopLag:
-          loopLag === null
-            ? null
-            : {
-                lagMs: loopLag.lagMs,
-                severity: loopLag.severity,
-                at: loopLag.at
-              },
-        appTaskGate: appTaskSnapshot
-      },
-      cancelled: params.cancelled === true ? true : undefined,
-      providerFilter: params.providerFilter ?? undefined
-    }
-
-    if (params.error) {
-      payload.error =
-        params.error instanceof Error ? params.error.message : String(params.error ?? 'unknown')
-    }
-
-    try {
-      searchEngineLog.info(`[${SEARCH_TRACE_SCHEMA}] ${JSON.stringify(payload)}`)
-    } catch (error) {
-      searchEngineLog.warn('Failed to serialize search trace payload', {
-        meta: { event: params.event, sessionId: params.sessionId, error: String(error) }
-      })
-    }
+  private logSearchTrace(params: SearchTraceParams): void {
+    this.telemetryService.logSearchTrace(params)
   }
 
   public cancelSearch(searchId: string, caller?: SearchCallerIdentity): boolean {
@@ -1852,127 +1632,8 @@ export class SearchEngineCore
     this.searchUsageService.invalidatePinnedCache()
   }
 
-  /**
-   * Record search metrics for Sentry analytics
-   */
-  private _recordSearchMetrics({
-    sessionId,
-    query,
-    totalDuration,
-    firstResultMs,
-    firstResultCount,
-    sortingDuration,
-    usageStatsDuration,
-    completionDuration,
-    stageDurations,
-    sourceStats,
-    resultCount,
-    providerFilter
-  }: {
-    sessionId: string
-    query: TuffQuery
-    totalDuration: number
-    firstResultMs?: number
-    firstResultCount?: number
-    sortingDuration: number
-    usageStatsDuration?: number
-    completionDuration?: number
-    stageDurations?: SearchPipelineStageDurations
-    sourceStats: SearchTraceSourceStat[]
-    resultCount: number
-    providerFilter?: string
-  }): void {
-    try {
-      const sentryService = getSentryService()
-      if (!sentryService.isTelemetryEnabled()) {
-        return
-      }
-
-      const {
-        providerTimings,
-        providerResults,
-        providerStatus,
-        providerErrorCount,
-        providerTimeoutCount
-      } = buildProviderTelemetry(sourceStats)
-
-      // Extract input types
-      const inputTypes = query.inputs
-        ? query.inputs.map((input) => input.type).filter(Boolean)
-        : ['text']
-
-      const queryLength = (query.text || '').length
-      const queryType = query.type || 'text'
-      const hasFilters = Boolean(
-        query.filters?.kinds?.length || query.filters?.sources?.length || query.filters?.date_range
-      )
-      const filterKinds = query.filters?.kinds?.length ? query.filters.kinds : undefined
-      const filterSources = query.filters?.sources?.length ? query.filters.sources : undefined
-      const searchScene = resolveSearchScene(query, inputTypes)
-      const resultCategories = Object.entries(providerResults).reduce<Record<string, number>>(
-        (acc, [providerId, count]) => {
-          const category = resolveProviderCategory(providerId)
-          acc[category] = (acc[category] ?? 0) + count
-          return acc
-        },
-        {}
-      )
-
-      if (stageDurations) {
-        searchEngineLog.debug('Search pipeline stage timings', {
-          meta: {
-            sessionId,
-            parseDuration: Math.round(stageDurations.parseDuration),
-            providerAggregationDuration: Math.round(stageDurations.providerAggregationDuration),
-            mergeRankDuration: Math.round(stageDurations.mergeRankDuration)
-          }
-        })
-      }
-
-      // Also queue Nexus telemetry for dashboard
-      try {
-        sentryService.queueNexusTelemetry({
-          eventType: 'search',
-          searchQuery: undefined,
-          searchDurationMs: Math.round(totalDuration),
-          searchResultCount: resultCount,
-          providerTimings,
-          inputTypes,
-          metadata: {
-            sessionId,
-            firstResultMs:
-              typeof firstResultMs === 'number' ? Math.round(firstResultMs) : undefined,
-            firstResultCount,
-            totalDurationMs: Math.round(totalDuration),
-            sortingDuration: Math.round(sortingDuration),
-            usageStatsDuration: usageStatsDuration ? Math.round(usageStatsDuration) : undefined,
-            completionDuration: completionDuration ? Math.round(completionDuration) : undefined,
-            parseDuration: stageDurations ? Math.round(stageDurations.parseDuration) : undefined,
-            providerAggregationDuration: stageDurations
-              ? Math.round(stageDurations.providerAggregationDuration)
-              : undefined,
-            mergeRankDuration: stageDurations
-              ? Math.round(stageDurations.mergeRankDuration)
-              : undefined,
-            queryLength,
-            queryType,
-            searchScene,
-            hasFilters,
-            filterKinds,
-            filterSources,
-            providerResults,
-            providerStatus,
-            providerErrorCount,
-            providerTimeoutCount,
-            resultCategories,
-            providerFilter: providerFilter || undefined
-          }
-        })
-      } catch {}
-    } catch (error) {
-      // Silently fail to not disrupt search flow
-      searchEngineLog.debug('Failed to record search metrics for Sentry', { error })
-    }
+  private _recordSearchMetrics(params: SearchMetricsRecordParams): void {
+    this.telemetryService.recordSearchMetrics(params)
   }
 
   private async withExecuteSourceApp<T>(
@@ -2047,180 +1708,7 @@ export class SearchEngineCore
   }
 
   private queueExecuteTelemetry(sessionId: string, item: TuffItem, startedAt?: number): void {
-    try {
-      // Released before the telemetry check, not after: with telemetry off (the
-      // privacy default) the early return used to skip the cleanup entirely.
-      this.searchFirstResultMetrics.delete(sessionId)
-
-      const sentryService = getSentryService()
-      if (!sentryService.isTelemetryEnabled()) {
-        return
-      }
-
-      const meta = item.meta as Record<string, unknown> | undefined
-      const metadata: Record<string, unknown> = {
-        sessionId,
-        action: 'execute',
-        sourceType: item.source.type,
-        sourceId: item.source.id,
-        sourceName: item.source.name,
-        sourceVersion: item.source.version,
-        itemKind: item.kind
-      }
-
-      if (startedAt) {
-        metadata.executeLatencyMs = Math.max(0, Math.round(Date.now() - startedAt))
-      }
-
-      const pluginName = typeof meta?.pluginName === 'string' ? meta.pluginName : undefined
-      const featureId = typeof meta?.featureId === 'string' ? meta.featureId : undefined
-      if (pluginName) metadata.pluginName = pluginName
-      if (featureId) metadata.featureId = featureId
-
-      const usageCategory = this.resolveTelemetryCategory(item, meta)
-      metadata.usageCategoryL1 = usageCategory.level1
-      metadata.usageCategoryL2 = usageCategory.level2
-
-      sentryService.queueNexusTelemetry({
-        eventType: 'feature_use',
-        metadata
-      })
-    } catch {
-      // ignore telemetry errors
-    }
-  }
-
-  private resolveTelemetryCategory(
-    item: TuffItem,
-    meta?: Record<string, unknown>
-  ): { level1: string; level2: string } {
-    if (item.kind === 'app') {
-      const appMeta = meta?.app as { bundleId?: string } | undefined
-      const bundleId = typeof appMeta?.bundleId === 'string' ? appMeta.bundleId : ''
-      const level2 = this.resolveAppUsageCategory(
-        bundleId,
-        item.render?.basic?.title,
-        item.source.id
-      )
-      return { level1: 'app', level2 }
-    }
-
-    if (item.source.type === 'plugin') {
-      return { level1: 'plugin', level2: 'others' }
-    }
-
-    if (item.kind === 'feature') {
-      return { level1: 'feature', level2: 'others' }
-    }
-
-    const level1 =
-      typeof item.source.type === 'string' && item.source.type ? item.source.type : 'others'
-
-    return { level1, level2: 'others' }
-  }
-
-  private resolveAppUsageCategory(bundleId: string, title?: string, sourceId?: string): string {
-    const fingerprint = `${bundleId}|${title || ''}|${sourceId || ''}`.toLowerCase()
-    if (!fingerprint.trim()) {
-      return 'others'
-    }
-
-    const rules: Array<{ category: string; keywords: string[] }> = [
-      {
-        category: 'developer_tools',
-        keywords: [
-          'code',
-          'cursor',
-          'codex',
-          'warp',
-          'iterm',
-          'terminal',
-          'xcode',
-          'android-studio',
-          'jetbrains',
-          'intellij',
-          'webstorm',
-          'pycharm',
-          'clion',
-          'goland',
-          'dev.',
-          'devtools',
-          'docker',
-          'postman'
-        ]
-      },
-      {
-        category: 'browser',
-        keywords: ['chrome', 'safari', 'firefox', 'edge', 'brave', 'arc', 'opera', 'browser']
-      },
-      {
-        category: 'communication',
-        keywords: [
-          'chatapp',
-          'qq',
-          'telegram',
-          'slack',
-          'discord',
-          'whatsapp',
-          'teams',
-          'zoom',
-          'feishu',
-          'lark',
-          'im',
-          'messenger'
-        ]
-      },
-      {
-        category: 'productivity',
-        keywords: ['notion', 'obsidian', 'todo', 'evernote', 'calendar', 'notes', 'memo', 'notepad']
-      },
-      {
-        category: 'media',
-        keywords: [
-          'music',
-          'spotify',
-          'netease',
-          'qqmusic',
-          'video',
-          'vlc',
-          'iina',
-          'player',
-          'podcast'
-        ]
-      },
-      {
-        category: 'design',
-        keywords: [
-          'figma',
-          'sketch',
-          'photoshop',
-          'illustrator',
-          'canva',
-          'premiere',
-          'finalcut',
-          'affinity'
-        ]
-      },
-      {
-        category: 'system',
-        keywords: [
-          'activitymonitor',
-          'systempreferences',
-          'system settings',
-          'finder',
-          'explorer',
-          'taskmgr'
-        ]
-      }
-    ]
-
-    for (const rule of rules) {
-      if (rule.keywords.some((keyword) => fingerprint.includes(keyword))) {
-        return rule.category
-      }
-    }
-
-    return 'others'
+    this.telemetryService.queueExecuteTelemetry(sessionId, item, startedAt)
   }
 
   maintain(): void {
@@ -2682,7 +2170,7 @@ export class SearchEngineCore
 
   async destroy(): Promise<void> {
     this.destroying = true
-    this.fileCommitInvalidation.dispose()
+    this.indexCommitDispatcher.disposeThrottle()
     this.indexMaintenanceRunner.stop()
     const drainFailures: Error[] = []
     try {
@@ -2808,13 +2296,7 @@ export class SearchEngineCore
       this.indexCommitUnsubscribe = null
       this.usageChangedUnsubscribe?.()
       this.usageChangedUnsubscribe = null
-      for (const [context, coalescer] of this.indexCommitStreams) {
-        coalescer.dispose()
-        if (!context.isCancelled()) {
-          context.end()
-        }
-      }
-      this.indexCommitStreams.clear()
+      this.indexCommitDispatcher.disposeStreams()
 
       foregroundAppSnapshotStore.setInstantSource(null)
       await this.foregroundActivity?.stop().catch((error) => {

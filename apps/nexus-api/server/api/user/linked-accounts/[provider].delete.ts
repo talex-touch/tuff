@@ -1,4 +1,6 @@
+import { createError, defineEventHandler, getRouterParam } from 'h3'
 import { requireAuth } from '../../../utils/auth'
+import { resolveAuthProviderConfig } from '../../../utils/authOAuth'
 import {
   getUserById,
   listPasskeys,
@@ -27,8 +29,8 @@ export default defineEventHandler(async (event) => {
   const passkeys = await listPasskeys(event, userId)
   const user = auth.user ?? await getUserById(event, userId)
 
-  const config = useRuntimeConfig()
-  const emailProviderEnabled = Boolean(config.auth?.email?.from)
+  const providers = resolveAuthProviderConfig(event)
+  const emailProviderEnabled = Boolean(providers.email.from)
   const hasEmailFallback = Boolean(emailProviderEnabled && user?.emailState !== 'missing')
 
   if (!hasEmailFallback && passkeys.length === 0 && remainingOauthCount === 0) {

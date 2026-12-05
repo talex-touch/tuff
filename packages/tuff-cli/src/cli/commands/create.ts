@@ -291,7 +291,7 @@ function buildTierManifest(config: {
           key: 'apiToken',
           type: 'secret',
           title: 'Optional API token',
-          description: 'Stored automatically in OS Keychain via host safeStorage',
+          description: 'Stored automatically in the host encrypted secure store',
         },
       ],
       features: [

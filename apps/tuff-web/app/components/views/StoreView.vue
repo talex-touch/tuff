@@ -443,6 +443,18 @@ async function submitReview() {
     toast.success(t('store.detail.reviews.submitSuccess', 'Review submitted.'))
   }
   catch (error: unknown) {
+    const errRecord = error && typeof error === 'object' ? error as Record<string, unknown> : null
+    const dataRecord = errRecord?.data && typeof errRecord.data === 'object'
+      ? errRecord.data as Record<string, unknown>
+      : null
+    const responseRecord = errRecord?.response && typeof errRecord.response === 'object'
+      ? errRecord.response as Record<string, unknown>
+      : null
+    const statusCode = Number(
+      errRecord?.statusCode ?? errRecord?.status ?? responseRecord?.status ?? dataRecord?.statusCode ?? 0,
+    )
+    if (statusCode === 401 || statusCode === 403)
+      isLoggedIn.value = false
     const fallback = t('store.detail.reviews.submitFailed', 'Failed to submit review.')
     const message = error instanceof Error ? error.message : fallback
     toast.error(fallback, message)

@@ -14,6 +14,9 @@ import { NetworkTimeoutError, isTimeoutLikeError } from '@talex-touch/utils/netw
 import { t } from '../../../utils/i18n-helper'
 import { getNetworkService } from '../../network'
 import { createProviderLogger } from './logger'
+import { INSTALLER_TEMP_FILE_PREFIX, isInstallerManagedTempFile } from './temp-file-utils'
+
+export { isInstallerManagedTempFile }
 
 const pluginProviderUtilsLog = createProviderLogger('utils')
 const DOWNLOAD_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
@@ -183,7 +186,7 @@ export async function downloadToTempFile(
         }
       })()
 
-  const fileName = `talex-plugin-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${resolvedExt}`
+  const fileName = `${INSTALLER_TEMP_FILE_PREFIX}${Date.now()}-${crypto.randomBytes(6).toString('hex')}${resolvedExt}`
   const filePath = path.join(os.tmpdir(), fileName)
 
   const response = await requestDownloadStream(url, requestTimeout, options).catch((error) => {

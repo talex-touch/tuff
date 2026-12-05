@@ -5,6 +5,14 @@ export interface PaginationMeta {
   totalPages: number
 }
 
+export interface AdminBootstrapStatus {
+  enabled: boolean
+  required: boolean
+  adminExists?: boolean
+  canPromote: boolean
+  isFirstUser: boolean
+}
+
 export interface AuthUser {
   id: string
   email: string
@@ -16,6 +24,7 @@ export interface AuthUser {
   emailState: string
   isRestricted: boolean
   passkeyCount: number
+  adminBootstrap?: AdminBootstrapStatus
 }
 
 export interface DeviceAuthInfoResponse {
@@ -51,6 +60,7 @@ export interface ApiKeyItem {
   lastUsedAt?: string | null
   expiresAt?: string | null
   createdAt: string
+  secretKey?: string
   secret?: string
   key?: string
 }
@@ -194,15 +204,46 @@ export interface AdminUserItem {
   createdAt: string
 }
 
+export interface AdminUserDeletionResponse {
+  user: AdminUserItem & {
+    deletionRequestedAt?: string | null
+    deletionScheduledAt?: string | null
+  }
+  revokedDevices: number
+  deletedApiKeys: number
+}
+
 export interface AdminStoreReviewItem {
   id: string
   pluginId: string
   userId: string
   rating: number
+  title?: string | null
+  content?: string | null
   comment?: string | null
   status: string
   createdAt: string
+  author?: { name?: string | null, avatarUrl?: string | null } | null
   plugin?: { id: string, slug: string, name: string } | null
+}
+
+export type PluginScanWaiverRuleId
+  = | 'PLUGIN_SCAN_PRODUCTION_DEV_SOURCE'
+    | 'PLUGIN_SCAN_DYNAMIC_EXECUTION'
+    | 'PLUGIN_SCAN_NATIVE_BINARY'
+    | 'PLUGIN_SCAN_PERMISSION_MISMATCH'
+    | 'PLUGIN_SCAN_FILE_LIMIT_EXCEEDED'
+
+export interface AdminPluginScanWaiverItem {
+  id: string
+  artifactSha256: string
+  ruleId: PluginScanWaiverRuleId | string
+  ownerId: string
+  reason: string
+  ticket?: string | null
+  createdAt: string
+  expiresAt: string
+  revokedAt?: string | null
 }
 
 export interface ReleaseItem {
@@ -244,6 +285,22 @@ export interface ExchangeLatestResponse {
   providerUpdatedAt?: string | null
   source?: string
   rates: Record<string, number>
+}
+
+export interface AdminExchangeSnapshotItem {
+  id: string
+  baseCurrency: string
+  fetchedAt: number
+  providerUpdatedAt?: number | null
+  providerNextUpdateAt?: number | null
+}
+
+export interface AdminExchangeHistoryResponse {
+  base: string
+  target?: string
+  items: AdminExchangeSnapshotItem[]
+  limit: number
+  offset: number
 }
 
 export interface AdminAiAdapterProtocol {

@@ -1,12 +1,13 @@
-import { createError, defineEventHandler, readBody } from 'h3'
+import { createError, defineEventHandler, getRouterParam, readBody } from 'h3'
+import { logAdminAudit } from '../../../../../utils/adminAuditStore'
 import { requireAdmin } from '../../../../../utils/auth'
 import { setPluginReviewStatus } from '../../../../../utils/pluginReviewStore'
 
 const ALLOWED_STATUSES = ['approved', 'rejected'] as const
 
 export default defineEventHandler(async (event) => {
-  await requireAdmin(event)
-  const id = event.context.params?.id
+  const { userId } = await requireAdmin(event)
+  const id = (getRouterParam(event, 'id') ?? event.context.params?.id ?? '').trim()
 
   if (!id) {
     throw createError({ statusCode: 400, statusMessage: 'Review id is required.' })
@@ -24,6 +25,15 @@ export default defineEventHandler(async (event) => {
   if (!review) {
     throw createError({ statusCode: 404, statusMessage: 'Review not found.' })
   }
+
+  await logAdminAudit(event, {
+    adminUserId: userId,
+    action: 'store.review.status.update',
+    targetType: 'plugin_review',
+    targetId: review.id,
+    targetLabel: review.pluginId,
+    metadata: { status },
+  })
 
   return { review }
 })

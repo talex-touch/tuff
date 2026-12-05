@@ -190,8 +190,9 @@ export class TpexPluginProvider implements PluginProvider {
     // Handle .tpex file directly
     try {
       let filePath = request.source
+      const downloadedTempFile = isRemote(request.source)
 
-      if (isRemote(request.source)) {
+      if (downloadedTempFile) {
         this.log.debug('Detected remote TPEX resource, starting download')
         const requestHeaders = this.getExplicitRequestHeaders(context?.downloadOptions?.headers)
         filePath = await downloadToTempFile(request.source, '.tpex', {
@@ -238,6 +239,7 @@ export class TpexPluginProvider implements PluginProvider {
         manifest,
         metadata: {
           sourceType: 'file',
+          cleanupTempFile: downloadedTempFile,
           icon: manifest?.icon,
           name: manifest?.name,
           version: manifest?.version
@@ -401,6 +403,7 @@ export class TpexPluginProvider implements PluginProvider {
       manifest,
       metadata: {
         sourceType: 'registry',
+        cleanupTempFile: true,
         slug: plugin.slug,
         pluginId: targetVersion.nexusAttestation.payload.pluginId,
         pluginName: targetVersion.nexusAttestation.payload.pluginName,

@@ -31,14 +31,22 @@ const EXEMPT = {}
 
 /**
  * The brace list from the lint execution plan: `plugins/{a,b,c}/**`.
- * Returns null when the plan no longer has that shape, which is itself worth failing on —
- * silently reading zero names would report every plugin as uncovered.
+ * When every plugin is a workspace package, pass 1 still covers them via
+ * `--filter ./plugins/*` and pass 2 carries no explicit brace glob (`[]`).
+ * Returns null when the plan carries an empty `plugins/{}` glob or neither
+ * a brace list nor `--filter ./plugins/*`, failing closed instead of
+ * silently reading zero names from an unrecognized command.
  */
 export function parseBraceList(lintScript) {
-  const match = /plugins\/\{([^}]+)\}/.exec(lintScript ?? '')
-  if (!match)
+  const source = lintScript ?? ''
+  if (/plugins\/\{\s*\}/.test(source))
     return null
-  return match[1].split(',').map(name => name.trim()).filter(Boolean)
+  const match = /plugins\/\{([^}]+)\}/.exec(source)
+  if (match)
+    return match[1].split(',').map(name => name.trim()).filter(Boolean)
+  if (/--filter\s+\.\/plugins\/\*/.test(source))
+    return []
+  return null
 }
 
 export function findUncovered(pluginDirs, braceList, hasPackageJson, exempt = EXEMPT) {
@@ -177,8 +185,19 @@ function selfTest() {
     failures += 1
 
   const noList = parseBraceList('eslint "src/**/*.ts"')
-  console.log(`${noList === null ? 'ok  ' : 'FAIL'} a lint script without a brace list is rejected, not read as empty`)
+  console.log(`${noList === null ? 'ok  ' : 'FAIL'} a lint script without a brace list or workspace plugin filter is rejected, not read as empty`)
   if (noList !== null)
+    failures += 1
+
+  const emptyBrace = parseBraceList('pnpm -r --filter ./plugins/* exec eslint && exec eslint plugins/{}/**/*.js')
+  console.log(`${emptyBrace === null ? 'ok  ' : 'FAIL'} an empty plugins/{} brace glob is rejected`)
+  if (emptyBrace !== null)
+    failures += 1
+
+  const workspaceOnly = parseBraceList('pnpm -r --filter ./plugins/* exec eslint **/*.js')
+  const workspaceOnlyOk = Array.isArray(workspaceOnly) && workspaceOnly.length === 0
+  console.log(`${workspaceOnlyOk ? 'ok  ' : 'FAIL'} a workspace-only lint plan with --filter ./plugins/* parses as an empty explicit list`)
+  if (!workspaceOnlyOk)
     failures += 1
 
   const gaps = findLintStagedGaps(['owns-config', 'also-owns'], ['also-owns', 'no-config'])
@@ -216,7 +235,7 @@ function evaluate() {
   if (braceList === null) {
     problems.push(
       'The root `lint` script must invoke `node scripts/lint.mjs`, whose --print-plan output '
-      + 'must contain the explicit `plugins/{…}` glob; do not leave this check reading nothing.',
+      + 'must contain `--filter ./plugins/*` (and any explicit `plugins/{…}` glob); do not leave this check reading nothing.',
     )
     return { problems, braceList: [], pluginDirs: [] }
   }

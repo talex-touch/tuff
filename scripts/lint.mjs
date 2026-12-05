@@ -44,14 +44,12 @@ const VUE_LINT_EXTENSIONS = '**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}'
 const SCRIPT_LINT_EXTENSIONS = '**/*.{js,jsx,ts,tsx,mjs,cjs,cts,mts}'
 
 /**
- * Plugins excluded from the root `./plugins/*` filter above, linted explicitly
- * in pass 2. The list has to stay in sync with pnpm-workspace.yaml; a plugin in
- * neither was the #562 drift this pair of passes exists to catch.
+ * Plugins excluded from the root `./plugins/*` filter above (those without a
+ * `package.json`), linted explicitly in pass 2. Empty while every shipped
+ * plugin is a workspace package; `check-plugin-lint-coverage.mjs` catches any
+ * package.json-less plugin added later.
  */
-const EXPLICIT_PLUGIN_DIRS = [
-  'touch-code-snippets',
-  'touch-text-snippets',
-]
+const EXPLICIT_PLUGIN_DIRS = []
 
 const argv = process.argv.slice(2).filter(arg => arg !== '--')
 const unknown = argv.filter(arg => arg !== '--fix' && arg !== '--print-plan')
@@ -73,6 +71,10 @@ function run(args) {
   return result.status ?? 1
 }
 
+const explicitPluginGlobs = EXPLICIT_PLUGIN_DIRS.length > 0
+  ? [`plugins/{${EXPLICIT_PLUGIN_DIRS.join(',')}}/${VUE_LINT_EXTENSIONS}`]
+  : []
+
 const commands = [
   [
     '-r',
@@ -89,7 +91,7 @@ const commands = [
     ...eslintFlags,
     `scripts/${SCRIPT_LINT_EXTENSIONS}`,
     `apps/browser-connector/${SCRIPT_LINT_EXTENSIONS}`,
-    `plugins/{${EXPLICIT_PLUGIN_DIRS.join(',')}}/${VUE_LINT_EXTENSIONS}`,
+    ...explicitPluginGlobs,
   ],
 ]
 

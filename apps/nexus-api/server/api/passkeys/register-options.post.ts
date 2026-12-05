@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
-import { createError } from 'h3'
-import { useRuntimeConfig } from 'nitropack/runtime'
+import { createError, defineEventHandler } from 'h3'
 import { requireSessionAuth } from '../../utils/auth'
+import { resolveAuthBaseUrl } from '../../utils/authOAuth'
 import { createWebAuthnChallenge, getUserById } from '../../utils/authStore'
 
 export default defineEventHandler(async (event) => {
@@ -12,7 +12,7 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 404, statusMessage: 'User not found.' })
   }
 
-  const origin = useRuntimeConfig().auth?.origin as string | undefined
+  const origin = resolveAuthBaseUrl(event)
   if (!origin) {
     throw createError({ statusCode: 500, statusMessage: 'AUTH_ORIGIN missing.' })
   }

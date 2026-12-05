@@ -27,13 +27,24 @@
  * is installable".
  */
 
-import { NetworkHttpStatusError, network } from '@talex-touch/utils/network'
+import type { H3Event } from 'h3'
 import { createHash } from 'node:crypto'
+import process from 'node:process'
+import { NetworkHttpStatusError, network } from '@talex-touch/utils/network'
+import { readCloudflareBindings } from './cloudflare'
+
+const DEFAULT_SPEECH_MODEL_CATALOG_SOURCE = 'https://raw.githubusercontent.com/talex-touch/tuff-speech-models/main'
 
 /** Where the canonical catalog lives. Overridable so dev and tests can point elsewhere. */
 export const SPEECH_MODEL_CATALOG_SOURCE =
   process.env.NEXUS_SPEECH_CATALOG_URL?.trim() ||
-  'https://raw.githubusercontent.com/talex-touch/tuff-speech-models/main'
+  DEFAULT_SPEECH_MODEL_CATALOG_SOURCE
+
+export function resolveSpeechCatalogSource(event?: H3Event): string {
+  const fromBinding = event ? readCloudflareBindings(event)?.NEXUS_SPEECH_CATALOG_URL?.trim() : ''
+  const fromEnv = process.env.NEXUS_SPEECH_CATALOG_URL?.trim() || ''
+  return (fromBinding || fromEnv || DEFAULT_SPEECH_MODEL_CATALOG_SOURCE).replace(/\/+$/, '')
+}
 
 export const SPEECH_CATALOG_CACHE_MS = 5 * 60 * 1000
 export const SPEECH_CATALOG_DESCRIPTOR_CONCURRENCY = 4

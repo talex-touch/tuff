@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { API_ROUTES, consoleApi } from '@/api/endpoints'
-import { assertSameOriginApiPath } from '@/api/http'
+import { assertSameOriginApiPath, clearCsrfTokenCache } from '@/api/http'
 import { en } from '@/i18n/en'
 import { zh } from '@/i18n/zh'
 import { resolveLocalizedText } from '@/utils/format'
@@ -50,6 +50,7 @@ function flattenKeys(obj: Record<string, unknown>, prefix = ''): string[] {
 
 describe('API client contract & deleted-route guard', () => {
   afterEach(() => {
+    clearCsrfTokenCache()
     vi.unstubAllGlobals()
   })
 
@@ -186,5 +187,87 @@ describe('API client contract & deleted-route guard', () => {
     expect(resolveLocalizedText({ en: 'Fallback EN' }, 'zh')).toBe('Fallback EN')
     expect(resolveLocalizedText('Plain string', 'en')).toBe('Plain string')
     expect(resolveLocalizedText(null, 'en')).toBe('')
+  })
+
+  it('fetches and injects X-CSRF-Token and retries once on CSRF 403 for auth mutations', async () => {
+    let csrfCalls = 0
+    let signInAttempts = 0
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') {
+        csrfCalls += 1
+        return Promise.resolve(new Response(JSON.stringify({ csrfToken: `token-${csrfCalls}` }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }))
+      }
+      if (url === '/api/auth/signin/email') {
+        signInAttempts += 1
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        if (signInAttempts === 1) {
+          expect(headers['X-CSRF-Token']).toBe('token-1')
+          return Promise.resolve(new Response(JSON.stringify({ statusMessage: 'Invalid or missing CSRF token.' }), {
+            status: 403,
+            headers: { 'content-type': 'application/json' },
+          }))
+        }
+        expect(headers['X-CSRF-Token']).toBe('token-2')
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ok: true, success: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await consoleApi.requestEmailSignIn({ email: 'user@example.com' })
+    await consoleApi.updateProfile({ name: 'Alice' })
+    await consoleApi.bindEmail({ email: 'alice@example.com' })
+    await consoleApi.promoteAdminBootstrap({ secret: 'boot-secret' })
+    await consoleApi.signOut()
+
+    expect(csrfCalls).toBe(2)
+    expect(signInAttempts).toBe(2)
+
+    const methodsAndUrls = fetchMock.mock.calls.map(([url, init]) => `${(init as RequestInit)?.method ?? 'GET'} ${String(url)}`)
+    expect(methodsAndUrls).toEqual([
+      'GET /api/auth/csrf',
+      'POST /api/auth/signin/email',
+      'GET /api/auth/csrf',
+      'POST /api/auth/signin/email',
+      'PATCH /api/auth/profile',
+      'POST /api/auth/bind-email',
+      'POST /api/auth/admin-bootstrap/promote',
+      'POST /api/auth/signout',
+    ])
+  })
+
+  it('wires admin user deletion, exchange history, and plugin scan waiver routes cleanly', async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ ok: true, items: [], waivers: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await consoleApi.requestAdminUserDeletion('user-42', 'victim@example.com')
+    await consoleApi.listAdminExchangeHistory({ limit: 10 })
+    await consoleApi.listPluginScanWaivers()
+    await consoleApi.createPluginScanWaiver({
+      artifactSha256: 'a'.repeat(64),
+      ruleId: 'PLUGIN_SCAN_NATIVE_BINARY',
+      reason: 'Audited native addon',
+      expiresAt: '2030-01-01T00:00:00.000Z',
+    })
+    await consoleApi.revokePluginScanWaiver('waiver-1')
+
+    const calls = fetchMock.mock.calls.map(([url, init]) => `${(init as RequestInit)?.method ?? 'GET'} ${String(url)}`)
+    expect(calls).toEqual([
+      'POST /api/admin/users/user-42/deletion',
+      'GET /api/admin/exchange/history?limit=10',
+      'GET /api/admin/plugin-scan-waivers',
+      'POST /api/admin/plugin-scan-waivers',
+      'DELETE /api/admin/plugin-scan-waivers/waiver-1',
+    ])
   })
 })

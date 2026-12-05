@@ -1,8 +1,13 @@
 import type { PluginInstallConfirmRequest } from '@talex-touch/utils/plugin'
+import { Buffer } from 'node:buffer'
+import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import fse from 'fs-extra'
 import { CURRENT_SDK_VERSION } from '@talex-touch/utils/plugin'
 import type { PluginInstallRequest } from '@talex-touch/utils/plugin/providers/types'
 import type { ITuffTransportMain } from '@talex-touch/utils/transport/main'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PluginEvents } from '@talex-touch/utils/transport/events'
 import { PluginInstallQueue } from './install-queue'
 import type { PluginInstaller, PreparedPluginInstall } from './plugin-installer'
@@ -589,6 +594,188 @@ describe('PluginInstallQueue npm trust tier gate', () => {
         archiveFormat: 'tgz',
         stripRootDir: 'package',
         allowUnstampedNpm: true
+      }
+    })
+  })
+})
+
+describe('PluginInstallQueue third-party .tpex pre-confirmation security gate', () => {
+  const tempRoots: string[] = []
+
+  afterEach(async () => {
+    await Promise.all(tempRoots.splice(0).map((dir) => fse.remove(dir)))
+  })
+
+  function buildTpexFile(indexJs: string, manifestOverrides?: Record<string, unknown>): Buffer {
+    const fileHashes = {
+      'index.js': `sha256-${createHash('sha256').update(indexJs).digest('hex')}`
+    }
+    const manifest: Record<string, unknown> = {
+      id: 'com.thirdparty.queue-demo',
+      name: 'queue-tpex-demo',
+      version: '1.0.0',
+      description: 'third-party queue demo',
+      author: 'Community',
+      main: 'index.js',
+      sdkapi: CURRENT_SDK_VERSION,
+      category: 'utilities',
+      permissions: { required: ['storage.plugin'], optional: [] },
+      _files: fileHashes,
+      _signature: createHash('sha256').update(JSON.stringify(fileHashes)).digest('base64'),
+      ...(manifestOverrides ?? {})
+    }
+    const entries: Array<[string, string]> = [
+      ['index.js', indexJs],
+      ['manifest.json', JSON.stringify(manifest)]
+    ]
+    const chunks: Buffer[] = []
+    for (const [name, content] of entries) {
+      const body = Buffer.from(content, 'utf8')
+      const header = Buffer.alloc(512, 0)
+      header.write(name, 0, 100, 'utf8')
+      header.write(`${(0o644).toString(8).padStart(7, '0')}\0`, 100, 8, 'ascii')
+      header.write(`${'0'.repeat(7)}\0`, 108, 8, 'ascii')
+      header.write(`${'0'.repeat(7)}\0`, 116, 8, 'ascii')
+      header.write(`${body.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii')
+      header.write(`${(1_700_000_000).toString(8).padStart(11, '0')}\0`, 136, 12, 'ascii')
+      header.write('0', 156, 1, 'ascii')
+      header.write('ustar\0', 257, 6, 'ascii')
+      header.write('00', 263, 2, 'ascii')
+      header.fill(0x20, 148, 156)
+      let sum = 0
+      for (let i = 0; i < 512; i += 1) sum += header[i]!
+      header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii')
+      chunks.push(header)
+      const rem = body.length % 512
+      chunks.push(rem === 0 ? body : Buffer.concat([body, Buffer.alloc(512 - rem, 0)]))
+    }
+    chunks.push(Buffer.alloc(1024, 0))
+    return Buffer.concat(chunks)
+  }
+
+  it('blocks malicious third-party .tpex at verifying stage before prompting the user', async () => {
+    const root = await fse.mkdtemp(path.join(tmpdir(), 'install-queue-tpex-blocked-'))
+    tempRoots.push(root)
+    const badTpexPath = path.join(root, 'malicious.tpex')
+    await fse.writeFile(badTpexPath, buildTpexFile('import { app } from "electron"\n'))
+
+    const installRequest: PluginInstallRequest = { source: badTpexPath }
+    const prepared = {
+      request: installRequest,
+      providerResult: {
+        provider: 'file',
+        official: false,
+        filePath: badTpexPath,
+        metadata: {}
+      },
+      manifest: {
+        name: 'queue-tpex-demo',
+        version: '1.0.0',
+        sdkapi: CURRENT_SDK_VERSION
+      }
+    } as unknown as PreparedPluginInstall
+
+    const installer = {
+      prepareInstall: vi.fn().mockResolvedValue(prepared),
+      finalizeInstall: vi.fn(),
+      discardPrepared: vi.fn().mockResolvedValue(undefined)
+    } as unknown as PluginInstaller
+
+    const confirmPrompts: PluginInstallConfirmRequest[] = []
+    const transport = {
+      sendToWindow: vi.fn().mockImplementation(async (_windowId, event, payload) => {
+        if (event === PluginEvents.install.confirm) {
+          confirmPrompts.push(payload as PluginInstallConfirmRequest)
+        }
+      })
+    } as unknown as ITuffTransportMain
+
+    const queue = new PluginInstallQueue(installer, transport, 1, {})
+    const result = await queue.enqueue(installRequest)
+
+    expect(result.status).toBe('error')
+    if (result.status === 'error') {
+      expect(result.message).toContain('PLUGIN_SCAN_BLOCKED')
+    }
+    expect(confirmPrompts).toHaveLength(0)
+    expect(installer.finalizeInstall).not.toHaveBeenCalled()
+    expect(installer.discardPrepared).toHaveBeenCalledWith(prepared)
+  })
+
+  it('passes verified third-party .tpex with expectedArtifactSha256 and archiveFormat: tpex to finalizeInstall', async () => {
+    const root = await fse.mkdtemp(path.join(tmpdir(), 'install-queue-tpex-clean-'))
+    tempRoots.push(root)
+    const cleanBytes = buildTpexFile('module.exports = { ready: true }\n')
+    const expectedSha = createHash('sha256').update(cleanBytes).digest('hex')
+    const cleanTpexPath = path.join(root, 'clean.tpex')
+    await fse.writeFile(cleanTpexPath, cleanBytes)
+
+    const installRequest: PluginInstallRequest = {
+      source: cleanTpexPath,
+      metadata: { official: true, trusted: true }
+    }
+    const prepared = {
+      request: installRequest,
+      providerResult: {
+        provider: 'file',
+        official: false,
+        filePath: cleanTpexPath,
+        metadata: {}
+      },
+      manifest: {
+        name: 'queue-tpex-demo',
+        version: '1.0.0',
+        sdkapi: CURRENT_SDK_VERSION
+      }
+    } as unknown as PreparedPluginInstall
+
+    const installer = {
+      prepareInstall: vi.fn().mockResolvedValue(prepared),
+      finalizeInstall: vi.fn().mockResolvedValue({
+        manifest: prepared.manifest,
+        providerResult: prepared.providerResult
+      }),
+      discardPrepared: vi.fn().mockResolvedValue(undefined)
+    } as unknown as PluginInstaller
+
+    const confirmKinds: string[] = []
+    let queueRef: PluginInstallQueue | null = null
+    const transport = {
+      sendToWindow: vi.fn().mockImplementation(async (_windowId, event, payload) => {
+        if (event !== PluginEvents.install.confirm) return
+        const req = payload as PluginInstallConfirmRequest
+        if (req.kind) confirmKinds.push(req.kind)
+        queueRef?.handleConfirmResponse({
+          taskId: req.taskId,
+          decision: 'accept',
+          grantMode: 'always'
+        })
+      })
+    } as unknown as ITuffTransportMain
+
+    const queue = new PluginInstallQueue(installer, transport, 1, {
+      resolvePermissionConfirmation: () => ({
+        taskId: '',
+        kind: 'permissions',
+        pluginId: 'queue-tpex-demo',
+        pluginName: 'queue-tpex-demo',
+        permissions: {
+          required: ['storage.plugin'],
+          optional: [],
+          reasons: { 'storage.plugin': 'store plugin settings' }
+        }
+      })
+    })
+    queueRef = queue
+
+    const result = await queue.enqueue(installRequest)
+    expect(result).toMatchObject({ status: 'success', official: false })
+    expect(confirmKinds).toEqual(['source', 'permissions'])
+    expect(installer.finalizeInstall).toHaveBeenCalledWith(prepared, {
+      installOptions: {
+        enforceProdMode: true,
+        archiveFormat: 'tpex',
+        expectedArtifactSha256: expectedSha
       }
     })
   })

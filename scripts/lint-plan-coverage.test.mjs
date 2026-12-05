@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
@@ -85,11 +85,14 @@ function plannedPluginDirs(root) {
   assert.ok(Array.isArray(plan) && plan.length > 0, 'the plan should be a non-empty array of command argument arrays')
 
   const names = new Set()
+  let hasWorkspacePluginFilter = false
   for (const command of plan) {
     assert.ok(
       Array.isArray(command) && command.every(arg => typeof arg === 'string'),
       `every plan entry should be a string argv, got ${JSON.stringify(command)}`,
     )
+    if (command.includes('./plugins/*'))
+      hasWorkspacePluginFilter = true
     for (const arg of command) {
       const match = /plugins\/\{([^}]+)\}/.exec(arg)
       if (match) {
@@ -97,7 +100,10 @@ function plannedPluginDirs(root) {
       }
     }
   }
-  assert.ok(names.size > 0, 'the plan should carry the plugins/{…} brace glob the guard reads')
+  assert.ok(
+    hasWorkspacePluginFilter || names.size > 0,
+    'the plan should carry the ./plugins/* workspace filter or plugins/{…} brace glob the guard reads',
+  )
   return [...names]
 }
 
@@ -144,9 +150,27 @@ describe('plugin lint coverage against the real lint plan', () => {
 
   it('fails when the plan still names a plugin directory that no longer exists', () => {
     withFixture((root) => {
-      const [stale, ...rest] = plannedPluginDirs(root)
-      for (const name of rest)
-        mkdirSync(path.join(root, 'plugins', name))
+      const planned = plannedPluginDirs(root)
+      let stale
+      if (planned.length > 0) {
+        const [first, ...rest] = planned
+        stale = first
+        for (const name of rest)
+          mkdirSync(path.join(root, 'plugins', name))
+      }
+      else {
+        stale = 'touch-deleted-plugin'
+        const lintPath = path.join(root, 'scripts', 'lint.mjs')
+        const source = readFileSync(lintPath, 'utf8')
+        assert.ok(
+          source.includes('const EXPLICIT_PLUGIN_DIRS = []'),
+          'expected scripts/lint.mjs fixture to declare empty EXPLICIT_PLUGIN_DIRS',
+        )
+        writeFileSync(
+          lintPath,
+          source.replace('const EXPLICIT_PLUGIN_DIRS = []', `const EXPLICIT_PLUGIN_DIRS = ['${stale}']`),
+        )
+      }
 
       const result = runGate(root)
 
@@ -200,10 +224,9 @@ describe('plugin lint coverage against the real lint plan', () => {
       const result = printPlan(root, { ...process.env, PATH: emptyPath })
 
       assert.equal(result.status, 0, `--print-plan must not spawn pnpm:\n${result.stderr}`)
-      assert.match(
-        result.stdout,
-        /plugins\/\{[^}]+\}/,
-        `the printed plan should carry the plugin brace glob the guard reads:\n${result.stdout}`,
+      assert.ok(
+        result.stdout.includes('./plugins/*'),
+        `the printed plan should carry the ./plugins/* workspace filter the guard reads:\n${result.stdout}`,
       )
     })
   })

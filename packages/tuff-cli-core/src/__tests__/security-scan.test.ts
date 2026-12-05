@@ -12,6 +12,7 @@ import {
   scanBuiltPluginPackage,
   SECURITY_WAIVERS_FILENAME,
 } from '../security-scan'
+import { generateSignature } from '../security-util'
 import { readTpexSecurityScanInput } from '../tpex-security-reader'
 
 const TAR_BLOCK_SIZE = 512
@@ -380,5 +381,163 @@ describe('file-scoped security waivers', () => {
     await fs.writeJson(path.join(root, SECURITY_WAIVERS_FILENAME), [unscoped])
 
     expect(() => resolveSecurityScanWaivers({ root })).toThrow(/needs "fileSha256"/)
+  })
+})
+
+describe('tpex security reader integrity and PAX long paths', () => {
+  function createPaxHeaderEntry(longPath: string): Buffer {
+    const body = `path=${longPath}\n`
+    let length = Buffer.byteLength(body, 'utf8') + 2
+    while (String(length).length + 1 + Buffer.byteLength(body, 'utf8') !== length) {
+      length = String(length).length + 1 + Buffer.byteLength(body, 'utf8')
+    }
+    const record = `${length} ${body}`
+    const contentBuffer = Buffer.from(record, 'utf8')
+    const header = Buffer.alloc(TAR_BLOCK_SIZE)
+    header.write('PaxHeader/entry', 0, 15, 'utf8')
+    writeOctal(header, 0o644, 100, 8)
+    writeOctal(header, contentBuffer.length, 124, 12)
+    header.fill(' ', 148, 156)
+    header.write('x', 156, 1, 'ascii')
+    header.write('ustar\0', 257, 6, 'ascii')
+    header.write('00', 263, 2, 'ascii')
+    let checksum = 0
+    for (const byte of header)
+      checksum += byte
+    header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii')
+    const padding = Buffer.alloc((TAR_BLOCK_SIZE - (contentBuffer.length % TAR_BLOCK_SIZE)) % TAR_BLOCK_SIZE)
+    return Buffer.concat([header, contentBuffer, padding])
+  }
+
+  it('rejects a .tpex with a tampered _signature checksum', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tuff-tpex-sig-'))
+    fixtureRoots.push(root)
+    const source = 'export const ok = true'
+    const files = { 'index.js': `sha256-${createHash('sha256').update(source).digest('hex')}` }
+    const manifest = {
+      id: 'com.tuffex.demo-plugin',
+      name: 'demo-plugin',
+      version: '1.0.0',
+      sdkapi: 260428,
+      category: 'utilities',
+      permissions: { required: [], optional: [] },
+      _files: files,
+      _signature: 'tampered-signature-value==',
+    }
+    const pkgPath = path.join(root, 'tampered-sig.tpex')
+    await fs.writeFile(pkgPath, Buffer.concat([
+      createTarEntry('index.js', source),
+      createTarEntry('manifest.json', JSON.stringify(manifest)),
+      Buffer.alloc(TAR_BLOCK_SIZE * 2),
+    ]))
+
+    const scanned = readTpexSecurityScanInput(pkgPath)
+    expect(scanned.integrityPassed).toBe(false)
+    expect(scanned.integrityReason).toContain('_signature')
+
+    const report = scanBuiltPluginPackage({ packagePath: pkgPath })
+    expect(report.decision).toBe('unavailable')
+    expect(report.failure?.code).toBe('PLUGIN_SCAN_PACKAGE_POLICY_REQUIRED')
+  })
+
+  it('accepts SHA-256 _signature digests and resolves PAX extended long paths', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tuff-tpex-pax-'))
+    fixtureRoots.push(root)
+    const longPath = `assets/${'nested-directory-segment/'.repeat(5)}deep-asset-data-file.json`
+    expect(longPath.length).toBeGreaterThan(100)
+    const indexSrc = 'export const ok = true'
+    const assetSrc = '{"ok":true}'
+    const files = {
+      'index.js': `sha256-${createHash('sha256').update(indexSrc).digest('hex')}`,
+      [longPath]: `sha256-${createHash('sha256').update(assetSrc).digest('hex')}`,
+    }
+    const manifest = {
+      id: 'com.tuffex.demo-plugin',
+      name: 'demo-plugin',
+      version: '1.0.0',
+      sdkapi: 260428,
+      category: 'utilities',
+      permissions: { required: [], optional: [] },
+      _files: files,
+      _signature: generateSignature(files),
+    }
+    const pkgPath = path.join(root, 'pax-long-path.tpex')
+    await fs.writeFile(pkgPath, Buffer.concat([
+      createTarEntry('index.js', indexSrc),
+      createPaxHeaderEntry(longPath),
+      createTarEntry('truncated-placeholder-name', assetSrc),
+      createTarEntry('manifest.json', JSON.stringify(manifest)),
+      Buffer.alloc(TAR_BLOCK_SIZE * 2),
+    ]))
+
+    const scanned = readTpexSecurityScanInput(pkgPath)
+    expect(scanned.policy.ok).toBe(true)
+    expect(scanned.integrityPassed).toBe(true)
+    expect(scanned.files.some(file => file.path === longPath)).toBe(true)
+
+    const report = scanBuiltPluginPackage({ packagePath: pkgPath })
+    expect(report.decision).toBe('passed')
+  })
+
+  it('rejects corrupted tar header checksums, truncated buffers, and trailing non-zero data', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tuff-tpex-tar-integrity-'))
+    fixtureRoots.push(root)
+    const validBytes = createTpex('export const ok = true')
+
+    // 1. Corrupted header checksum
+    const badChecksum = Buffer.from(validBytes)
+    badChecksum[0] = badChecksum[0]! ^ 0x01
+    const badChecksumPath = path.join(root, 'bad-checksum.tpex')
+    await fs.writeFile(badChecksumPath, badChecksum)
+    expect(() => readTpexSecurityScanInput(badChecksumPath)).toThrow(/invalid tar header checksum/i)
+
+    // 2. Truncated / non-512-byte-aligned archive
+    const truncatedPath = path.join(root, 'truncated.tpex')
+    await fs.writeFile(truncatedPath, validBytes.subarray(0, validBytes.length - 17))
+    expect(() => readTpexSecurityScanInput(truncatedPath)).toThrow(/512-byte aligned/i)
+
+    // 3. Non-zero trailing garbage after end-of-archive zero block
+    const trailingGarbage = Buffer.from(validBytes)
+    trailingGarbage[trailingGarbage.length - 1] = 0x7F
+    const trailingPath = path.join(root, 'trailing-garbage.tpex')
+    await fs.writeFile(trailingPath, trailingGarbage)
+    expect(() => readTpexSecurityScanInput(trailingPath)).toThrow(/trailing data/i)
+  })
+
+  it('rejects bundled node_modules entries under package policy', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tuff-tpex-nm-'))
+    fixtureRoots.push(root)
+    const indexSrc = 'export const ok = true'
+    const depSrc = 'module.exports = 1'
+    const files = {
+      'index.js': `sha256-${createHash('sha256').update(indexSrc).digest('hex')}`,
+      'node_modules/evil/index.js': `sha256-${createHash('sha256').update(depSrc).digest('hex')}`,
+    }
+    const manifest = {
+      id: 'com.tuffex.demo-plugin',
+      name: 'demo-plugin',
+      version: '1.0.0',
+      sdkapi: 260428,
+      category: 'utilities',
+      permissions: { required: [], optional: [] },
+      _files: files,
+      _signature: generateSignature(files),
+    }
+    const pkgPath = path.join(root, 'with-node-modules.tpex')
+    await fs.writeFile(pkgPath, Buffer.concat([
+      createTarEntry('index.js', indexSrc),
+      createTarEntry('node_modules/evil/index.js', depSrc),
+      createTarEntry('manifest.json', JSON.stringify(manifest)),
+      Buffer.alloc(TAR_BLOCK_SIZE * 2),
+    ]))
+
+    const scanned = readTpexSecurityScanInput(pkgPath)
+    expect(scanned.policy.ok).toBe(false)
+    expect(
+      scanned.policy.ok === false
+      && scanned.policy.violations.some(v => v.code === 'PLUGIN_PACKAGE_NODE_MODULES_FORBIDDEN'),
+    ).toBe(true)
+    const report = scanBuiltPluginPackage({ packagePath: pkgPath })
+    expect(report.decision).toBe('unavailable')
   })
 })

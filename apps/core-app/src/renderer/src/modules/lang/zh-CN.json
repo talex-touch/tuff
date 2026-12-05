@@ -4135,7 +4135,13 @@
         "trustPackageMismatch": "下载的安装包与插件市场发布的不一致，请重试。",
         "trustNotApproved": "插件市场未允许安装这个版本。",
         "trustReviewPending": "这个版本仍在插件市场审核中。",
-        "trustUnverified": "安装包的签名未通过校验，已停止安装。"
+        "trustUnverified": "安装包的签名未通过校验，已停止安装。",
+        "securityScanBlocked": "已被静态安全扫描拦截：插件包包含不允许的运行时逃逸或动态执行模式。",
+        "securityScanUnavailable": "安全扫描校验未能完成，系统已按默认拒绝策略阻止安装。",
+        "packageIntegrityInvalid": "插件包文件完整性或清单签名校验失败。",
+        "packageNodeModulesForbidden": "插件包不符合规范：第三方 .tpex 包禁止携带 node_modules。",
+        "packagePolicyRejected": "插件包违反包结构安全策略（包含禁止条目、非法路径或超出体积限制）。",
+        "updateRolledBack": "新版本插件加载或激活失败，已自动回滚至先前的可用版本。"
       },
       "activeUi": {
         "coreBox": "CoreBox",
@@ -4290,7 +4296,14 @@
       "alreadyInstalledMessage": "插件“{name}”已安装，是否更新它？",
       "update": "更新",
       "successMessage": "插件“{name}”已安装成功。",
-      "unexpected": "插件安装遇到异常，请稍后重试。"
+      "unexpected": "插件安装遇到异常，请稍后重试。",
+      "securityScanBlocked": "安装已拦截：该 .tpex 插件包未通过静态安全扫描。",
+      "securityScanUnavailable": "安装已拦截：安全扫描引擎未能完成校验（默认拒绝）。",
+      "integrityFailed": "安装已拦截：插件包完整性或文件校验和不匹配。",
+      "nodeModulesForbidden": "安装已拦截：.tpex 插件包禁止打包 node_modules。",
+      "policyRejected": "安装已拦截：该 .tpex 插件包违反包结构与安全策略。",
+      "sdkapiBlocked": "安装已拦截：插件声明的 sdkapi 版本低于受支持的最低基线。",
+      "updateRolledBack": "插件更新加载或激活失败，已安全回滚至上一版本。"
     },
     "emptyState": {
       "message": "选择一个插件查看详情",
@@ -4687,6 +4700,30 @@
           "session": "仅本次允许",
           "always": "始终允许"
         }
+      },
+      "secretCleanup": {
+        "summaryLabel": "凭据与 Secret Vault",
+        "summaryMetrics": "{credentials} 项凭据 · {vaultBindings} 项 Vault 绑定 · {tempItems} 个临时文件",
+        "cleanNowButton": "清理凭据与绑定",
+        "manualTitle": "确认清理插件凭据与绑定？",
+        "manualDesc": "将永久删除插件“{name}”持有的加密凭据、Secret Vault 绑定及临时文件。",
+        "revokeAllTitle": "撤销全部权限并清理凭据？",
+        "revokeSingleTitle": "撤销“{permission}”并清理凭据？",
+        "revokeDesc": "撤销权限后“{name}”将无法访问受保护能力，你可同时清理其凭据与 Secret Vault 绑定。",
+        "credentialsCount": "加密凭据与偏好密钥：{count} 项",
+        "vaultBindingsCount": "Secret Vault 绑定：{count} 项",
+        "tempStorageCount": "临时文件：{tempCount} 项 · 本地存储文件：{storageCount} 项",
+        "purgeSecretsLabel": "同时清理凭据、Secret Vault 绑定与临时文件",
+        "purgeSecretsDesc": "删除该插件的加密密钥、撤销 Secret Vault 绑定并清空临时目录。",
+        "clearStorageLabel": "同时清空插件本地存储数据",
+        "clearStorageDesc": "永久删除插件本地配置与数据文件（不可恢复）。",
+        "cleaning": "清理中...",
+        "confirmCleanButton": "立即清理",
+        "confirmRevokeButton": "撤销并执行",
+        "success": "已清理 {credentials} 项凭据、{vaultBindings} 项 Vault 绑定与 {tempItems} 个临时文件。",
+        "revokedWithoutPurge": "权限已撤销，已保留插件凭据。",
+        "partialFailure": "权限已更新，但部分凭据或临时文件未能彻底清除，请重试。",
+        "failed": "权限撤销或凭据清理执行失败，请重试。"
       }
     },
     "storage": {
@@ -4737,7 +4774,8 @@
         "pluginPath": "插件路径",
         "dataDirectory": "数据目录",
         "configDirectory": "配置目录",
-        "logsDirectory": "日志目录"
+        "logsDirectory": "日志目录",
+        "credentialsTitle": "凭据与 Secret Vault 绑定"
       },
       "details": {
         "title": "存储文件详情",
@@ -5148,7 +5186,11 @@
       "terminalFailure": "卸载未完成。插件仍保留，但当前状态下无法重试此操作。",
       "outcomeUnknown": "无法确认卸载结果，请检查插件当前状态后再重试。",
       "identityUnavailable": "插件身份已变化或不可用，请重新打开插件详情后再试。",
-      "alreadyRemoved": "{name} 已不在本机安装。"
+      "alreadyRemoved": "{name} 已不在本机安装。",
+      "cleanupSummaryTitle": "卸载时将永久清除以下敏感与本地资产",
+      "cleanupCredentialsCount": "加密凭据与偏好密钥：{count} 项",
+      "cleanupVaultBindingsCount": "Secret Vault 绑定：{count} 项",
+      "cleanupStorageTempCount": "本地存储文件：{storageCount} 项 · 临时文件：{tempCount} 项"
     },
     "details": {
       "basicInfo": "基础信息",

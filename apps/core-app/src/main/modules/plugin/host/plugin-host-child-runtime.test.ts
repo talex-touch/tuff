@@ -1183,23 +1183,7 @@ describe('plugin Prelude child VM', () => {
     expect(clipboardBuild).not.toContain('__esModule')
 
     const scripts = [
-      { name: 'clipboard-history', scriptContent: clipboardBuild, methods: [] },
-      {
-        name: 'touch-code-snippets',
-        scriptContent: readFileSync(
-          path.join(pluginRoot, 'touch-code-snippets', 'index.js'),
-          'utf8'
-        ),
-        methods: ['onInit']
-      },
-      {
-        name: 'touch-text-snippets',
-        scriptContent: readFileSync(
-          path.join(pluginRoot, 'touch-text-snippets', 'index.js'),
-          'utf8'
-        ),
-        methods: ['onInit']
-      }
+      { name: 'clipboard-history', scriptContent: clipboardBuild, methods: [] }
     ] as const
 
     for (const script of scripts) {

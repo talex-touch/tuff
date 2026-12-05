@@ -1,4 +1,5 @@
 import { createError, defineEventHandler, getRouterParam, readBody } from 'h3'
+import { logAdminAudit } from '../../../../utils/adminAuditStore'
 import { requireAdmin } from '../../../../utils/auth'
 import {
   createSceneRegistryEntry,
@@ -25,6 +26,15 @@ export default defineEventHandler(async (event) => {
     : await createSceneRegistryEntry(event, { ...body, id }, userId)
   if (!saved)
     throw createError({ statusCode: 500, statusMessage: 'Failed to save scene.' })
+
+  await logAdminAudit(event, {
+    adminUserId: userId,
+    action: existing ? 'ai.scene.update' : 'ai.scene.create',
+    targetType: 'ai_scene',
+    targetId: saved.id,
+    targetLabel: saved.displayName || saved.id,
+    metadata: { status: saved.status, bindingCount: saved.bindings.length },
+  })
 
   return {
     scene: await withSceneRegistryReadiness(event, saved),

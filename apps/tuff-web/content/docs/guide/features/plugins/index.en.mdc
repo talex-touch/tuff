@@ -9,8 +9,7 @@ This catalog is used in onboarding: each built-in plugin has its own page so use
 | Browser Bookmarks | `browser.bookmarks` | [Read](./browser-bookmarks.en.mdc) |
 | Intelligence Ask | `intelligence.ask` | [Read](./intelligence.en.mdc) |
 | Translation | `touch-translate` | [Read](./translation.en.mdc) |
-| Code Snippets | `code-snippets.search` | [Read](./code-snippets.en.mdc) |
-| Text Snippets | `text-snippets.search` | [Read](./text-snippets.en.mdc) |
+| Snippets | `snippets-search` | [Read](./snippets.en.mdc) |
 | Batch Rename | `batch-rename` | [Read](./batch-rename.en.mdc) |
 | Workspace Scripts | `workspace.scripts` | [Read](./workspace-scripts.en.mdc) |
 | Dev Toolbox | `dev-toolbox` | [Read](./dev-toolbox.en.mdc) |

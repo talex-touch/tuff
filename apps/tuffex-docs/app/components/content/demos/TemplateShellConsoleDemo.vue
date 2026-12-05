@@ -349,7 +349,7 @@ const PROJECT_NAMES: Record<string, Bilingual> = {
   notes: { zh: '剪贴板转笔记', en: 'Clip to note' },
   emoji: { zh: '表情与符号', en: 'Emoji & Symbols' },
   text: { zh: '文本工具', en: 'Text Tools' },
-  snippets: { zh: '代码片段', en: 'Code Snippets' },
+  snippets: { zh: '统一片段库', en: 'Snippets' },
 }
 
 const KIND_META: Record<ProjectKind, { icon: string, tone: IconChipTone, label: Bilingual, untitled: Bilingual }> = {
@@ -399,7 +399,7 @@ function seedProjects(): Project[] {
     { id: 'mist', workspace: 'personal', kind: 'theme', status: 'draft', icon: 'i-carbon-color-palette', tone: 'red', editors: ['mia'], minutes: 2000 },
     { id: 'emoji', workspace: 'community', kind: 'plugin', pluginId: 'touch-emoji-symbols', status: 'published', version: '1.3.0', icon: 'i-carbon-face-add', tone: 'orange', editors: ['sam'], minutes: 300 },
     { id: 'text', workspace: 'community', kind: 'plugin', pluginId: 'touch-text-tools', status: 'review', version: '0.9.0', icon: 'i-carbon-text-font', tone: 'accent', editors: ['kai', 'mia'], minutes: 2950 },
-    { id: 'snippets', workspace: 'community', kind: 'plugin', pluginId: 'touch-code-snippets', status: 'draft', icon: 'i-carbon-code', tone: 'ink', editors: ['mia'], minutes: 6000 },
+    { id: 'snippets', workspace: 'community', kind: 'plugin', pluginId: 'touch-snippets', status: 'draft', icon: 'i-carbon-code', tone: 'ink', editors: ['mia'], minutes: 6000 },
   ]
 }
 
