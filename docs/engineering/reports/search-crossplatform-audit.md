@@ -199,11 +199,10 @@
   - 位置：`addon/files/file-provider.ts:523-870`（347 行 DI 接线板）；30+ service 中大量薄适配层；`search-engine/indexing-write-*.ts`（3-9 行 re-export）vs `packages/utils/search/indexing-write-*.ts`（500+ 行实现）并存，grep 极易读错文件。
   - 2026-07-18 进展：将 worker 内嵌的文件持久化拆到 `SqliteFileIndexPersistenceRepository`，worker 只保留消息分派；repository 用 `BEGIN IMMEDIATE` 事务内父行校验跳过已删除 fileId，并为竞态补真实 SQLite 回归。R5 仍保持 open：FileProvider DI 接线板、薄 service/re-export 并存问题尚未整体收敛。
 
-- [ ] **R6 — 平台分支散落、`withOSAdapter` 采用不足**
-  - 位置：main 目录 141 处 `process.platform`（`touch-window.ts:83`、`update-system.ts:1445`、`capability-adapter.ts` 通篇内联三分支…），`withOSAdapter` 几乎只有 startup-guard 用。**注意**：审计 OS-04/OS-05 已判定并非全部是 bypass，迁移需逐项复核。
-  - 2026-08-07 **已完成归类**（[#349](https://github.com/talex-touch/tuff/issues/349)，清单见 `docs/engineering/platform-branch-inventory.md`）：现为 **296 处**，但**只有 209 处比较 + 2 个 switch 是真分支**；53 处是 `platform: process.platform` 数据传递、32 处是模板/日志。**把 296 当迁移目标会高估 41%**；11 个文件的全部出现都属数据传递（`screenshot-service.ts` 独占 8 处），`plugin-module.ts` 的 14 处**全部**如此——它出现在「平台分支」排行第六是误读。
-  - 归类：A 原生/后端边界（保持显式，如 Windows 独有的 `everything-provider.ts`）· B 策略/能力三路判定（`platform-permission-service.ts` 25 处为首选候选）· C adapter 层自身（`capability-adapter.ts`，位置正确）· D 偶发重复（同一决策写多遍，如 `everything-provider.ts:325-330` 六行各自重算 `=== 'win32'`）· E 数据传递（非分支）。
-  - ⚠️ **`withOSAdapter` 目前不是合格的迁移目标**：它返回 `T | undefined`（`packages/utils/electron/env-tool.ts:79`），**没有类型化的 supported/degraded/unsupported，也没有 reason/recovery 码**，而 #349 验收条 4 正要求这些。先补契约再迁移，否则要迁两次。`withOSAdapter` 现有 5 个采用点。
+- [ ] **R6 — 平台分支散落、`withOSAdapter` 采用推进中（PR `#2417` 已落地类型化三态契约与首批迁移）**
+  - 位置：main 目录原统计与迁移策略。**注意**：审计 OS-04/OS-05 已判定并非全部是 bypass，迁移需逐项复核。
+  - 2026-08-07 **已完成归类**（[#349](https://github.com/talex-touch/tuff/issues/349)，清单见 `docs/engineering/platform-branch-inventory.md`）。
+  - **2026-12-06 类型化三态契约与首批迁移落地（PR `#2417`，`cd597b4be`）**：在 `packages/utils/electron/env-tool.ts` 新增 `withOSAdapterResult<R, T>`（输出 `supported` / `degraded` / `unsupported` 与 `reasonCode` / `recovery`）并保留旧 `withOSAdapter` 兼容；`PlatformPermissionService` 11 项权限分支已全部收敛至 `withOSAdapterResult`（非测试代码 `process.platform` 由 26 降至 **5**），新增的 `AppIndexEvidenceService.getPlatformEvidenceKeys()` 同步采用 `withOSAdapterResult`，并更新 `platform-branch-inventory.md`（1,131 非测试文件共 430 处 / 132 文件，其中 302 比较 + 2 switch）。保持 `[ ]` 待继续迁移 `desktop-shortcut.ts` / `quick-ops-*` 等其余 B 类策略分支后收口 `#349`。
 
 - [x] **R7 — `getStatus` 轮询架空 worker 空闲关闭** ✅ 已修（[#345](https://github.com/talex-touch/tuff/issues/345) / [PR #1089](https://github.com/talex-touch/tuff/pull/1089)，2026-08-07）
   - 根因比原描述窄：`IdleWorkerShutdownController.schedule()` 本就幂等，真正让截止时间可移动的**只有 `getStatus()` 开头那一次 `cancel()`**。移除后状态读取变为纯观察——不创建 worker、不移动截止时间；metrics 在途仍会推迟终止，但走 `shouldShutdown()` 读 `metricsPending`，而不是重置时钟。fake-timer 测试覆盖高频轮询/活跃任务/已终止客户端/shutdown 四类。
@@ -229,7 +228,10 @@
   - **2026-12-01 AppProvider 持久化收敛与密封 SQLite 回归**：
     - 新增 `AppIndexPersistencePort` / `SqliteAppIndexPersistenceService`（`addon/apps/services/app-index-persistence-service.ts`），将 `AppProvider`（增/改/删/图标水合/图标指针修复/重建/配置）、`AppManagedEntryService`、`AppUserAliasService` 与 `AppShortcutService` 的主库写入统一收敛到 `scheduleDbWrite` 单写者通道与 `BEGIN IMMEDIATE` 原子事务边界（`app-provider.ts` 由 `3,857` 降至 `3,570` 代码行，棘轮同步收紧至 `3,570`）；消除 `AppManagedEntryService` 事务外无策略的 `dbUtils.addFileExtension(s)` 直写与 `db/utils.ts` 回滚模式无策略 `runWrite` 泄漏，并将 `SearchIndexService` 7 处写事务升为 `BEGIN IMMEDIATE`（`schedule([^)]*withSqliteRetry` 保持 0 命中）。
     - 密封真实 libSQL 回归 `app-index-persistence-service.test.ts`（6/6 通过，真实 `fs.mkdtemp` 文件、零 `sleep`）验证 split-on 与 split-off（`=0`）全生命周期一致性（app 目录固定留主库、`search_index` 按拓扑路由且查询一致）、`file_extensions` 失败原子回滚、真实双连接 `SQLITE_BUSY` 延迟重入队恢复不阻塞调度队列、`dbUtils` 回滚经调度器写入，以及 60 轮写批次 FD 句柄稳定（`<= +2`）。
-    - **R9 仍保持 `[ ]` 开放**：本轮未启动 Electron（`pnpm core:dev` 在 `localhost:5173` 运行中），打包 Electron / dev-launch harness 复跑、真实 profile 验收，以及 libSQL client/session owner registry 与 aux compatibility mirror 退场仍待后续闭环。
+  - **2026-12-06 libSQL 会话注册表、Plan C 单份存储与 A8 快照上限落地（PR `#2416`、`#2417`）**：
+    - `database/client-registry.ts`（`LibsqlClientRegistry`，PR `#2417`）已接入 `database/index.ts`，对 primary / aux / search 客户端会话归属与重复/泄漏关闭实施统一登记追踪。
+    - `PR #2416`（`ec32e3713`）落地 **Plan C 正文单份存储**（`file_extensions['content_hash']` + FTS5 回读 + 启动期分页清理 `FileProviderSingleCopyContentCleanupService`，120 份 5–30 KB 真实 libSQL 实测体积 `-35.49%` / `0` freelist / `0` FTS 漂移）与 **A8 `.corrupt*` 恢复快照上限**（`SearchIndexWriter` 仅保留最新 1 组）。
+    - **R9 仍保持 `[ ]` 开放**：dev-launch / 后 `#2389` 与非 macOS 打包 Electron 隔离 split 复跑、真实 profile 验收，以及 aux compatibility mirror 退场仍待后续闭环。
 
 - [x] **R10 — indexing 期间主进程同步 SQLite 语句与每事件 diagnostics 扇出** ✅ 已逐项量化、修复或证伪（2026-09-27）
   - 2026-09-21 现场证据（dev 会话 `tuff-dev/logs/D.2026-09-21.log`）：fullScan 期间 `[Perf:EventLoop] Event loop lag` 连续 0.4–1.3s，并使一次 `storage:app:save` 的 IPC 请求超时——配置未落盘，UI 显示「存储服务返回失败（版本 71）」，而主进程日志里没有任何 storage 侧失败、DB revision 停在 71。

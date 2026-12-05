@@ -1,6 +1,6 @@
 # Tuff AI Stable TODO
 
-> 更新时间：2026-12-03
+> 更新时间：2026-12-06
 > 范围：Roadmap R2 / AI 2.5.0 Stable。主验收矩阵以 `04-implementation/Evidence-Matrix-AI-Stable-2026-06-18.md` 为准；全局执行顺序服从 [`TODO.md`](./TODO.md)，本文件不单独抢占稳定化窗口。
 
 ## 当前口径
@@ -37,7 +37,7 @@
 - [x] **原生翻译 / `text.translate`**：已接入 macOS 26+ 的后台 `TranslationSession(installedSource:target:)`。`local-system-translation` 仅在实际会话就绪后注入，复用 Swift 进程与语言对会话；translation 插件优先使用本地路由。macOS 27 真机中英互译、插件宿主、测试进程禁网、缺包、取消和超时恢复已通过。语言包由系统设置安装，不自动下载；macOS 26 真机与正式安装包验收未覆盖。
 - [x] **语言识别（翻译内部）**：已使用 `NLLanguageRecognizer` 自动识别源语言。简繁共用字短句按已安装的中文语言包提供识别提示；显式源语言不变。不新增独立渠道。
 - [ ] **原生语音识别 / `audio.stt`**：2026-11-27 实查确认 `packages/tuff-native` 与 `apps/core-app` 当前针对 macOS `Speech.framework` / `SFSpeechRecognizer` / `SpeechAnalyzer` 为 **0 处钩子**（`native-audio` 仅负责麦克风采集/RNNoise、播放、AX 输入与 Fn/Esc HID 监听；本地 ASR 当前走 `packages/tuff-voice` 的 `whisper-cpp` 与 `sherpa-onnx`）。评估实时/批量、离线能力、语言覆盖、模型下载与权限恢复，只有真实流式延迟和稳定性达到现有语音会话要求时才进入渠道列表。
-- [ ] **OCR → 翻译组合**：允许复用 `vision.ocr` 与 `text.translate` 形成图片文字翻译降级链；不得把“提取文字后翻译”标成保留排版的 `image.translate.e2e`。
+- [x] **OCR → 翻译组合**（2026-12-06，PR `#2419`）：已在 `ocr-translate-fallback.ts` 与 `intelligence-sdk.ts` 落地 `OCR -> translate` 显式降级链（`translationMode: 'ocr-text-fallback'`，严禁伪装为保留排版的 `image.translate.e2e`），支持 `languageHints -> language` 透传、基于已启用能力绑定的自动降级限定、`allowConfiguredFallback: false` 在本地不可用与失败双路径全阻断及本地通道隔离统计（7/7 单测通过；非沙盒真实图片 Apple Vision 与打包验收仍随上方 `vision.ocr` 追踪）。
 
 接入门禁：
 
@@ -64,6 +64,10 @@
 - **2026-11-29 ~ 12-03 Wave 2 智能体能力落地与 Stable 门禁核对（PR `#2374` / `#2377` / `#2389` / `#2400`）**：
   - **已入 `origin/master` & Wave 0/1 加固**：有界 Working 轨迹面板（`#2374`）、A2A Host（`#2377`/`#2389`）、Secret Vault Broker Phase 1（`0059_secret_vault`，`#2389`）、`LocalKnowledgeEngine` 本地嵌入混合检索（`#2377`）、ContextHygiene Memory P2 作用域隔离（`0058`，`#2389`）及 `intelligence-uikit` UX 工作流同步（`#2400`）已入主线；Wave 0/1 已落地 `A2AClient` 同源/SSRF/流读边界、Tool Gateway 凭据路径拒绝与 `pi-cli-provider` / `chatLangChain` 契约加固。
   - **R2 Stable 严格门禁现状（2026-12-03 复核，仍 FAIL）**：`visible:experience:verify --requireCurrentVersion` 当前返回 5 项失败（`baselineVersion=2.4.12-beta.8` vs `2.4.15-beta.16`、4 个历史引用文件磁盘缺失、清单仍含 2 个已退役 Assistant surface，且 `AI-STABLE-06` 需按真实 SSE 能力拒绝复采），待无 `core:dev` 冲突窗口在当前打包产物全量重采闭环。
+- **2026-12-06 PR `#2419`（macOS 原生窗口 / MCP 可观测 / ContextHygiene P3 / AI Wave B）**：
+  - **MCP 断连端到端 UI 呈现实闭环（`#971`）**：`ToolRegistry`（读取 `result.error.detail` 保留 `MCP_*` 错误码）-> `PiAgentRuntimeHost`/worker/protocol -> `HomeMessageRow.vue`（`mcp-tool-failure.ts`）、`HomePreviewActivity.vue` 与中英文 i18n，端到端向用户暴露断连原因与可操作修复动作。
+  - **ContextHygiene P2/P3 记忆治理与 `#970` 重试观测**：落地 P2/P3 TTL 与使用频率衰减、显式 `supersedes` 与 `conflictKey` 持久化（不含 `topic:*` 误替换、排除 URL 误提取、拒绝已 tombstone ID 覆盖活记忆及 `shouldSupersede: false` 保留显式取代），并在 `tuff-intelligence-runtime.ts` 补齐 `#970` 工具重试日志可观测性；同步补齐 `intelligence-wave-b.regression.test.ts`（SSE 断线、鉴权与渠道矩阵集成回归，严守“调度器决定执行器”不变量）。
+  - **macOS AX 单窗聚焦 & 规范权限阻断原因**：`plugin-window-manager-capabilities.ts` 实现基于稳定原生窗口 ID（`:id:`）的逐窗枚举与 `AXRaise` 聚焦（完全移除不安全的 `:ax:` 位次替补并在无稳定身份时 fail-closed），同时将 `System Events` Apple Event 拒绝纳入 `permission-required`（注册于 `@talex-touch/utils` `PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED`）并接入 `touch-window-manager` 授权引导态；真实 macOS 物理窗口实测仍待人工窗口复核。
 
 ## 已完成
 
