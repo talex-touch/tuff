@@ -680,6 +680,7 @@ export class NpmPluginProvider implements PluginProvider {
         filePath: downloadedFilePath,
         manifest: inspection.manifest,
         metadata: {
+          cleanupTempFile: true,
           packageName: parsed.packageName,
           resolvedVersion,
           version: resolvedVersion,

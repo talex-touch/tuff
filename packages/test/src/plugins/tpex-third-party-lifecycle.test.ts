@@ -327,6 +327,9 @@ describe('third-party .tpex plugin ecosystem full lifecycle (sealed E2E)', () =>
     })
     const v1Path = path.join(packagesDir, `${pluginName}-1.0.0.tpex`)
     await writeFile(v1Path, v1Pkg.bytes)
+    // Exercise raw os.tmpdir() prefix on all platforms (including macOS where realpath
+    // rewrites /var/folders -> /private/var/folders while Linux keeps /tmp verbatim).
+    const v1TmpdirSourcePath = path.join(rawRoot, 'packages', `${pluginName}-1.0.0.tpex`)
 
     const cliCleanReport = scanBuiltPluginPackage({ packagePath: v1Path })
     expect(cliCleanReport.decision).toBe('passed')
@@ -400,10 +403,11 @@ describe('third-party .tpex plugin ecosystem full lifecycle (sealed E2E)', () =>
     }
     expect(promptHistory).toHaveLength(0)
     expect(await pathExists(path.join(installRoot, 'evil-escape'))).toBe(false)
+    expect(await pathExists(evilEscapePath)).toBe(true)
 
     // 3b. User denies permission on v1 -> fail closed, zero installed files, permission still denied
     const deniedResult = await queue.enqueue({
-      source: v1Path,
+      source: v1TmpdirSourcePath,
       // Attempt to spoof official/trusted flags -> must be ignored by main process
       metadata: { official: true, trusted: true },
     })
@@ -413,6 +417,7 @@ describe('third-party .tpex plugin ecosystem full lifecycle (sealed E2E)', () =>
       { kind: 'permissions', official: undefined },
     ])
     expect(await pathExists(path.join(installRoot, pluginName))).toBe(false)
+    expect(await pathExists(v1TmpdirSourcePath)).toBe(true)
     expect(permissionGuard.check(pluginName, 'fs:read', CURRENT_SDK_VERSION)).toMatchObject({
       allowed: false,
       code: 'PERMISSION_DENIED',
@@ -420,8 +425,9 @@ describe('third-party .tpex plugin ecosystem full lifecycle (sealed E2E)', () =>
 
     // 3c. User accepts source + grants fs.read & storage.plugin -> v1 installs cleanly with prod mode enforced
     denyPermissionNext = false
-    const installedResult = await queue.enqueue({ source: v1Path })
+    const installedResult = await queue.enqueue({ source: v1TmpdirSourcePath })
     expect(installedResult).toMatchObject({ status: 'success', official: false })
+    expect(await pathExists(v1TmpdirSourcePath)).toBe(true)
 
     const installedCodeDir = path.join(installRoot, pluginName)
     const installedManifest = JSON.parse(

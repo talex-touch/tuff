@@ -6,13 +6,16 @@ import type {
 } from '@talex-touch/utils/plugin/providers'
 import type { RiskPromptHandler, RiskPromptInput } from '@talex-touch/utils/plugin/risk'
 import type { ResolverOptions } from './plugin-resolver'
-import os from 'node:os'
+import fs from 'node:fs'
 import path from 'node:path'
+import url from 'node:url'
+import { PluginProviderType } from '@talex-touch/utils/plugin/providers'
 import { BrowserWindow, dialog, type MessageBoxOptions } from 'electron'
 import fse from 'fs-extra'
 import { t } from '../../utils/i18n-helper'
 import { createLogger } from '../../utils/logger'
 import { ensureDefaultProvidersRegistered, installFromRegistry } from './providers'
+import { isInstallerManagedTempFile } from './providers/temp-file-utils'
 import { getPluginSdkHardCutGate, SDKAPI_BLOCKED_CODE } from './sdkapi-hard-cut-gate'
 import { inspectTpexPackage, isTpexPackagePath } from './tpex-package-inspector'
 
@@ -48,6 +51,40 @@ function createDialogRiskPrompt(): RiskPromptHandler {
 
 function isRemoteSource(source: string): boolean {
   return /^https?:\/\//i.test(source)
+}
+
+function resolveLocalSourcePath(source: string): string | null {
+  const trimmed = source.trim()
+  if (!trimmed || isRemoteSource(trimmed)) return null
+  if (/^(?:tpex|npm|github):/i.test(trimmed)) return null
+  if (trimmed.toLowerCase().startsWith('file://')) {
+    try {
+      return url.fileURLToPath(trimmed)
+    } catch {
+      return null
+    }
+  }
+  return path.resolve(trimmed)
+}
+
+function normalizeComparablePath(targetPath: string): string {
+  const resolved = path.resolve(targetPath)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function isSameFilePath(left: string, right: string): boolean {
+  const normalizedLeft = normalizeComparablePath(left)
+  const normalizedRight = normalizeComparablePath(right)
+  if (normalizedLeft === normalizedRight) return true
+
+  try {
+    return (
+      normalizeComparablePath(fs.realpathSync(left)) ===
+      normalizeComparablePath(fs.realpathSync(right))
+    )
+  } catch {
+    return false
+  }
 }
 
 /** The install failure code for each `ResolverStatus` a package read can fail with, by name. */
@@ -212,7 +249,7 @@ export class PluginInstaller {
           securityScanDecision: inspection.securityScan.decision
         }
       } catch (error) {
-        await this.cleanupIfNeeded(request.source, providerResult.filePath)
+        await this.cleanupIfNeeded(request.source, providerResult)
         throw error
       }
     } else if (!manifest && providerResult.filePath) {
@@ -264,7 +301,7 @@ export class PluginInstaller {
       installOptions
     })
 
-    await this.cleanupIfNeeded(prepared.request.source, prepared.providerResult.filePath)
+    await this.cleanupIfNeeded(prepared.request.source, prepared.providerResult)
 
     return {
       manifest: prepared.manifest,
@@ -273,7 +310,7 @@ export class PluginInstaller {
   }
 
   async discardPrepared(prepared: PreparedPluginInstall): Promise<void> {
-    await this.cleanupIfNeeded(prepared.request.source, prepared.providerResult.filePath)
+    await this.cleanupIfNeeded(prepared.request.source, prepared.providerResult)
   }
 
   private async previewManifest(filePath: string): Promise<{ manifest?: IManifest }> {
@@ -288,18 +325,45 @@ export class PluginInstaller {
     }
   }
 
-  private async cleanupIfNeeded(source: string, filePath?: string): Promise<void> {
-    if (!filePath) return
-    const normalized = path.normalize(filePath)
-    if (isRemoteSource(source) || normalized.startsWith(os.tmpdir())) {
-      try {
-        await fse.remove(normalized)
-      } catch (error) {
-        pluginInstallerLog.warn('Failed to cleanup temporary plugin install file', {
-          meta: { source, filePath: normalized },
-          error
-        })
+  private shouldCleanupArtifact(source: string, providerResult: PluginInstallResult): boolean {
+    const filePath = providerResult.filePath
+    if (!filePath) return false
+
+    const explicitCleanup = providerResult.metadata?.cleanupTempFile
+    if (explicitCleanup === false) return false
+
+    // Never unlink a user-owned local file supplied directly as the install source,
+    // even when that file lives inside os.tmpdir() (e.g. Linux /tmp or temp test fixtures).
+    if (!isRemoteSource(source)) {
+      const localSourcePath = resolveLocalSourcePath(source)
+      if (localSourcePath && isSameFilePath(localSourcePath, filePath)) {
+        return false
       }
+      if (providerResult.provider === PluginProviderType.FILE) {
+        return false
+      }
+    }
+
+    if (explicitCleanup === true) return true
+    if (isRemoteSource(source)) return true
+    return isInstallerManagedTempFile(filePath)
+  }
+
+  private async cleanupIfNeeded(
+    source: string,
+    providerResult: PluginInstallResult
+  ): Promise<void> {
+    const filePath = providerResult.filePath
+    if (!filePath || !this.shouldCleanupArtifact(source, providerResult)) return
+
+    const normalized = path.normalize(filePath)
+    try {
+      await fse.remove(normalized)
+    } catch (error) {
+      pluginInstallerLog.warn('Failed to cleanup temporary plugin install file', {
+        meta: { source, filePath: normalized },
+        error
+      })
     }
   }
 }
