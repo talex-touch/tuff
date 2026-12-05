@@ -11,14 +11,19 @@ export namespace TalexTouch {
     rootPath: string
 
     /**
-     * Resolves once the runtime finished loading its module chain, and rejects when initialization
-     * failed.
-     *
-     * Channel dispatch awaits this before answering a request whose handler is not registered yet:
-     * the window is shown while modules are still loading, so an early renderer request is a timing
-     * artefact rather than an unknown event.
+     * Resolves once the main window finished its initial renderer boot, and rejects when
+     * initialization failed.
      */
     waitUntilInitialized: () => Promise<void>
+
+    /**
+     * Resolves once the main-process foreground module chain has finished registering its startup
+     * IPC handlers (or settled on bootstrap failure).
+     *
+     * Channel dispatch awaits both `waitUntilInitialized` and this barrier when present so an early
+     * renderer request arriving after a fast `loadFile()` is deferred until foreground handlers exist.
+     */
+    waitUntilForegroundModulesLoaded?: () => Promise<void>
   }
 
   export enum AppVersion {

@@ -302,7 +302,7 @@ function createDevSearchIndexPlugin(contentDocsDir: string): Plugin {
     configureServer(server: ViteDevServer) {
       server.middlewares.use((req, res, next) => {
         const url = req.url?.split('?')[0] ?? ''
-        const match = url.match(/^\/docs\/search-index\.(en|zh)\.json$/)
+        const match = url.match(/^\/(?:en\/)?docs\/search-index\.(en|zh)\.json$/)
         if (!match) {
           next()
           return

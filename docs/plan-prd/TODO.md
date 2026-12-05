@@ -41,7 +41,7 @@
 - **R8-F CatalogService MVP** 的 domain-lexicon 产品触发仍暂停；已获执行授权的 `09-13-voice-provider-cloud-pack` 是独立 scoped extension，代码与本地验证（含 `catalog/` 与 `0026`/`0046` 数据库表结构）已合入主线（`ad49febb0`），仅剩生产签名配置与付费真机调用运维验收。AI/Assistant/OmniPanel polish、desktop fireworks 与 broad search-class refactors 继续按原顺序暂停。
 - **macOS Apple Silicon (`arm64`) 唯一支持策略（2026-12-03）**：macOS Intel（`darwin/x64`）支持已正式退役（活审计 R2 以 Won't Fix 关闭），不再维护 `darwin/x64` 构建、签名公证、Universal lipo 或物理 Intel Mac 验收；Windows 与 Linux 支持保持不变。
 - **Electron `^43.8.13` 零豁免升级**：Wave 0/1 已不再续期 `.github/prod-audit-allowlist.json` 中 `electron@41.10.7`（`GHSA-jr5w-w6x2-84p9`，`#328`）豁免，直接升级至 Electron `^43.8.13` 并清空 allowlist（`check-prod-audit.mjs` 零 Critical/High 豁免通过）。
-- **Nexus Razor (`apps/nexus-api`) 生产割接阻断门禁**：`apps/nexus`（323 路由 / 90 页面）仍是唯一全功能生产后端，`apps/nexus-api`（170 路由）尚缺 188 条生产路由（12 个路由组：含 `credits` / `subscription` / `sync` / `oauth` / `docs` / `team` 等）；割接生产前必须补齐路由齐平、锁死 `nexus-razor-ci.yml` 手动割接门禁并完成安全/计费/入库审计硬化（详见 [`TODO-nexus.md`](./TODO-nexus.md)）。
+- **Nexus Razor（`apps/nexus-api` + `apps/nexus-console` + `apps/tuff-web`）生产状态（2026-12-06 更新）**：三个 Cloudflare Worker 已承接 `https://tuff.tagzxia.com` 生产流量（`apps/nexus-api` 176 条现役路由已补齐全部非退役接口；原统计的 188 条差额中 181 条为显式退役前缀）。Wave 0/1 安全/计费/CSRF/管理审计硬化及 `#2414` 路由/控制台/Web 修复已于 2026-12-06 同步部署线上并完成端到端 HTTP 实测；`nexus-razor-ci.yml` 手动割接门禁继续保持生效，另需按需补齐 `tuff-nexus-api` 上可选的 `RESEND_API_KEY`、`EXCHANGE_RATE_API_KEY`、`RELEASE_DOWNLOAD_SIGNING_SECRET`（未配时派生自 `AUTH_SECRET`）与 `MAINTENANCE_SECRET` 密钥（详见 [`TODO-nexus.md`](./TODO-nexus.md)）。
 - **macOS 原生能力渠道化**先进入 AI topical backlog，不抢占当前 release/search blocker：评估机器本地能力的运行时发现、自动注入与平台降级，详细范围见 [`TODO-AI.md`](./TODO-AI.md#macos-原生能力渠道化候选)。
 
 ## Search index storage follow-ups

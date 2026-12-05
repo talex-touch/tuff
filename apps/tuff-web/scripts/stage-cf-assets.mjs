@@ -480,7 +480,9 @@ export function buildHeadersFile(stageRoot) {
     `/zh/docs\n  Cache-Control: ${HTML_CACHE_CONTROL}${docsLink}`,
     `/zh/docs/*\n  Cache-Control: ${HTML_CACHE_CONTROL}${docsLink}`,
     `/docs/search-index.*.json\n  Content-Type: application/json; charset=utf-8\n  Cache-Control: ${FEED_CACHE_CONTROL}`,
+    `/en/docs/search-index.*.json\n  Content-Type: application/json; charset=utf-8\n  Cache-Control: ${FEED_CACHE_CONTROL}`,
     `/docs/llms.txt\n  Content-Type: text/plain; charset=utf-8\n  Cache-Control: ${FEED_CACHE_CONTROL}`,
+    `/en/docs/llms.txt\n  Content-Type: text/plain; charset=utf-8\n  Cache-Control: ${FEED_CACHE_CONTROL}`,
     `/sitemap.xml\n  Content-Type: application/xml; charset=utf-8\n  Cache-Control: ${FEED_CACHE_CONTROL}`,
   ]
 
@@ -561,6 +563,9 @@ function runHardAssertions(stageRoot) {
     'docs/search-index.en.json',
     'docs/search-index.zh.json',
     'docs/llms.txt',
+    'en/docs/search-index.en.json',
+    'en/docs/search-index.zh.json',
+    'en/docs/llms.txt',
     'sitemap.xml',
     'en/docs/guide/start.md',
     'zh/docs/guide/start.md',
@@ -710,9 +715,14 @@ export function stageCfAssets(appRoot) {
   const removed = stripForbiddenBuildArtifacts(stageRoot)
 
   // 4. Generate static /docs/llms.txt, /docs/search-index.{en,zh}.json, /sitemap.xml, and raw .md twins
+  // Mirror under en/docs/ as well because Cloudflare Workers Static Assets evaluates `_redirects`
+  // (`/docs/* -> /en/docs/:splat 308`) before asset lookup.
   const records = collectDocRecords(contentDocsDir)
+  const llmsContent = buildDocsLlmsTxt(records)
   mkdirSync(join(stageRoot, 'docs'), { recursive: true })
-  writeFileSync(join(stageRoot, 'docs/llms.txt'), buildDocsLlmsTxt(records))
+  mkdirSync(join(stageRoot, 'en/docs'), { recursive: true })
+  writeFileSync(join(stageRoot, 'docs/llms.txt'), llmsContent)
+  writeFileSync(join(stageRoot, 'en/docs/llms.txt'), llmsContent)
   writeFileSync(join(stageRoot, 'sitemap.xml'), buildSitemapXml(records))
 
   for (const locale of ['en', 'zh']) {
@@ -729,10 +739,9 @@ export function stageCfAssets(appRoot) {
         description: r.description,
         tags: r.tags,
       }))
-    writeFileSync(
-      join(stageRoot, `docs/search-index.${locale}.json`),
-      JSON.stringify({ locale, items }),
-    )
+    const payload = JSON.stringify({ locale, items })
+    writeFileSync(join(stageRoot, `docs/search-index.${locale}.json`), payload)
+    writeFileSync(join(stageRoot, `en/docs/search-index.${locale}.json`), payload)
   }
 
   let rawMdCount = 0

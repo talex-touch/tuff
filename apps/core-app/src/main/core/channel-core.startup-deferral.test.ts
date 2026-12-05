@@ -152,3 +152,60 @@ describe('channel-core defers requests that arrive before the runtime is initial
     expect(replyEnvelope.header._originData).toBeUndefined()
   })
 })
+
+describe('channel-core waits for foreground modules even when renderer boot settles first', () => {
+  it('窗口先于前景模块就绪时，继续延后 auth/herdr 首屏请求直至模块注册完成后重放', async () => {
+    vi.resetModules()
+    const { genTouchChannel: genFreshTouchChannel } = await import('./channel-core')
+
+    let releaseForegroundModules: (() => void) | undefined
+    const foregroundReady = new Promise<void>((resolve) => {
+      releaseForegroundModules = resolve
+    })
+
+    const freshChannel = genFreshTouchChannel({
+      window: { window: {} },
+      app: { on: vi.fn() },
+      waitUntilInitialized: () => Promise.resolve(),
+      waitUntilForegroundModulesLoaded: () => foregroundReady
+    } as never) as unknown as HandleMainCapable
+
+    const authCall = fakeSenderEvent()
+    const herdrCall = fakeSenderEvent()
+    const received: string[] = []
+
+    freshChannel.__handle_main(authCall.event, asyncRequest('auth:session:get-state', 'req-auth'))
+    freshChannel.__handle_main(
+      herdrCall.event,
+      asyncRequest('herdr:runtime:get-snapshot', 'req-herdr')
+    )
+
+    // Flush microtasks so an already-resolved waitUntilInitialized() would have released the queue
+    // if channel-core had not also awaited waitUntilForegroundModulesLoaded().
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(authCall.send).not.toHaveBeenCalled()
+    expect(herdrCall.send).not.toHaveBeenCalled()
+
+    freshChannel.regChannel('main', 'auth:session:get-state', () => {
+      received.push('auth:session:get-state')
+      return { signedIn: false }
+    })
+    freshChannel.regChannel('main', 'herdr:runtime:get-snapshot', () => {
+      received.push('herdr:runtime:get-snapshot')
+      return { ready: true }
+    })
+
+    releaseForegroundModules?.()
+
+    await vi.waitFor(() => {
+      expect(received).toEqual(['auth:session:get-state', 'herdr:runtime:get-snapshot'])
+    })
+
+    // After both barriers settle, genuinely unregistered events still get immediate no-handler replies.
+    const lateUnknown = fakeSenderEvent()
+    freshChannel.__handle_main(lateUnknown.event, asyncRequest('touch:never-registered', 'req-end'))
+    expect(lateUnknown.send).toHaveBeenCalledTimes(1)
+  })
+})

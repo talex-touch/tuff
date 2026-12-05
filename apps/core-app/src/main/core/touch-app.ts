@@ -67,6 +67,9 @@ export class TouchApp implements TalexTouch.TouchApp {
   private mainWindowBoundsSaveTimer: NodeJS.Timeout | null = null
   private readonly initPromise: Promise<void>
   private initError: unknown | null = null
+  private foregroundModulesLoaded = false
+  private resolveForegroundModulesLoaded!: () => void
+  private readonly foregroundModulesReadyPromise: Promise<void>
 
   private resolveRendererOverrideStatePath(): string {
     return path.join(this.rootPath, 'config', 'renderer-override.json')
@@ -396,6 +399,10 @@ export class TouchApp implements TalexTouch.TouchApp {
       })
     }
 
+    this.foregroundModulesReadyPromise = new Promise<void>((resolve) => {
+      this.resolveForegroundModulesLoaded = resolve
+    })
+
     this.window = new TouchWindow(_windowOptions)
     this.registerMainWindowBoundsPersistence()
     this.channel = genTouchChannel(this)
@@ -434,6 +441,16 @@ export class TouchApp implements TalexTouch.TouchApp {
       }
       throw new Error(String(this.initError))
     }
+  }
+
+  public markForegroundModulesLoaded(): void {
+    if (this.foregroundModulesLoaded) return
+    this.foregroundModulesLoaded = true
+    this.resolveForegroundModulesLoaded()
+  }
+
+  public waitUntilForegroundModulesLoaded(): Promise<void> {
+    return this.foregroundModulesReadyPromise
   }
 
   public isSilentStart(): boolean {

@@ -90,7 +90,7 @@ async function ensureIndexLoaded(targetLocale: SupportedLocale) {
   loadError.value = false
   try {
     const [docsResult, tuffexResult] = await Promise.allSettled([
-      $fetch(`/docs/search-index.${targetLocale}.json`).catch(() => loadTuffWebDocsNav(targetLocale)),
+      $fetch(`/en/docs/search-index.${targetLocale}.json`).catch(() => loadTuffWebDocsNav(targetLocale)),
       $fetch(`/tuffex/search-index.${targetLocale}.json`),
     ])
 
