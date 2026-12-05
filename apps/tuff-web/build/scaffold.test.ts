@@ -175,7 +175,7 @@ describe('tuff-web pure-SSG architecture & contracts', () => {
 })
 
 describe('prerender routes, navigation & link rewriting', () => {
-  it('enumerates all public routes, 214 product/SDK docs, and excludes all deleted legacy routes', () => {
+  it('enumerates all public routes, 212 product/SDK docs, and excludes all deleted legacy routes', () => {
     const publicRoutes = createPublicPrerenderRoutes()
     for (const required of [
       '/',
@@ -207,9 +207,9 @@ describe('prerender routes, navigation & link rewriting', () => {
     }
 
     const docRoutes = createTuffWebDocPrerenderRoutes(APP_ROOT)
-    expect(docRoutes.length).toBe(214)
-    expect(docRoutes.filter(r => r.startsWith('/en/docs')).length).toBe(107)
-    expect(docRoutes.filter(r => r.startsWith('/zh/docs')).length).toBe(107)
+    expect(docRoutes.length).toBe(212)
+    expect(docRoutes.filter(r => r.startsWith('/en/docs')).length).toBe(106)
+    expect(docRoutes.filter(r => r.startsWith('/zh/docs')).length).toBe(106)
     expect(docRoutes).toContain('/en/docs')
     expect(docRoutes).toContain('/zh/docs')
     expect(docRoutes).toContain('/en/docs/guide/start')
@@ -235,8 +235,8 @@ describe('prerender routes, navigation & link rewriting', () => {
     const enNav = buildTuffWebNavigationFromDisk(CONTENT_DOCS_DIR, 'en')
     const zhNav = buildTuffWebNavigationFromDisk(CONTENT_DOCS_DIR, 'zh')
 
-    expect(enNav.items.length).toBe(107)
-    expect(zhNav.items.length).toBe(107)
+    expect(enNav.items.length).toBe(106)
+    expect(zhNav.items.length).toBe(106)
     expect(enNav.sections.map(s => s.key)).toEqual(['guide', 'dev'])
     expect(zhNav.sections.map(s => s.key)).toEqual(['guide', 'dev'])
 
@@ -281,10 +281,10 @@ describe('build-time pure-JS Shiki & MDC -> Vue 3 SFC compilation', () => {
     expect(html).toContain('--shiki-dark:')
   })
 
-  it('compiles all 214 product/SDK docs and all 5 legal markdown files into valid Vue 3 SFCs', async () => {
+  it('compiles all 212 product/SDK docs and all 5 legal markdown files into valid Vue 3 SFCs', async () => {
     const docFiles = walkFiles(CONTENT_DOCS_DIR).filter(f => /\.(?:mdc|md)$/i.test(f))
     const legalFiles = walkFiles(CONTENT_APP_DIR).filter(f => /\.(?:mdc|md)$/i.test(f))
-    expect(docFiles.length).toBe(214)
+    expect(docFiles.length).toBe(212)
     expect(legalFiles.length).toBe(5)
 
     const remarkPlugins = {
@@ -478,8 +478,8 @@ describe('Cloudflare Workers Static Assets staging pipeline', () => {
       }
       expect(enIndex.locale).toBe('en')
       expect(zhIndex.locale).toBe('zh')
-      expect(enIndex.items.length).toBe(107)
-      expect(zhIndex.items.length).toBe(107)
+      expect(enIndex.items.length).toBe(106)
+      expect(zhIndex.items.length).toBe(106)
 
       const llms = readFileSync(join(stageRoot, 'docs/llms.txt'), 'utf8')
       expect(llms).toContain('https://tuff.tagzxia.com/en/docs/')

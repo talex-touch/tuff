@@ -51,7 +51,7 @@ Git commit, merge, push, PR creation, and publication require explicit user auth
 ## Architecture Overview
 
 ### Monorepo Structure
-This is a pnpm workspace monorepo with the main Electron application in `apps/core-app/` (macOS Apple Silicon `arm64`-only; Intel `darwin/x64` retired 2026-12-03; Windows & Linux supported), utility and UI packages in `packages/`, plugins in `plugins/` (41 plugin dirs: 39 active + 2 legacy placeholders `touch-code-snippets`/`touch-text-snippets`), the standalone TuffEx docs site in `apps/tuffex-docs/`, and the Nexus ecosystem apps (`apps/nexus-api/`, `apps/tuff-web/`, `apps/nexus-console/` from the Razor Worker split alongside `apps/nexus/` as the live production rollback net until route parity is complete).
+This is a pnpm workspace monorepo with the main Electron application in `apps/core-app/` (macOS Apple Silicon `arm64`-only; Intel `darwin/x64` retired 2026-12-03; Windows & Linux supported), utility and UI packages in `packages/`, plugins in `plugins/` (39 active plugin dirs), the standalone TuffEx docs site in `apps/tuffex-docs/`, and the Nexus ecosystem apps (`apps/nexus-api/`, `apps/tuff-web/`, `apps/nexus-console/` from the Razor Worker split alongside `apps/nexus/` as the live production rollback net until route parity is complete).
 
 ### Technology Stack
 - **Electron**: ^43.8.13 (upgrading from `^41.10.6` in Wave 0/1 hardening to patch `GHSA-jr5w-w6x2-84p9` and eliminate the `.github/prod-audit-allowlist.json` exemption; macOS Apple Silicon `arm64`-only) with Node.js 26.0.0+

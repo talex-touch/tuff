@@ -1,0 +1,24 @@
+# Snippets (`touch-snippets`)
+
+## When to Use
+- Search, save, and copy reusable text, code, and prompt templates in one unified library.
+
+## Trigger
+- Feature ID: `snippets-search`, `snippets-save`, `snippets-manage`
+- Commands: `snippet / snippets / prompt / snippet-save / snippet-manage`
+
+## Core Capabilities
+- Unified snippets library for text phrases, code templates, and AI prompts with dynamic placeholders (`{{date}}`, `{{time}}`, `{{uuid}}`, `{{clipboard}}`).
+- Supported platforms: `win32, darwin, linux`
+
+## Config & Data
+- Config/data files: `snippets.json`
+- Plugin directory: `plugins/touch-snippets`
+
+## Permissions
+- Required: `clipboard.write`, `search.root-results`, `storage.plugin`; Optional: `clipboard.read`, `network.internet`, `account.cloud-publish`
+
+## Quick Start
+1. In CoreBox, type `snippet`.
+2. Press Enter on the snippet or action you need.
+3. Grant permissions when prompted.

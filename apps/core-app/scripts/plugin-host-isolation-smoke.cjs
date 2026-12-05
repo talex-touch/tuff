@@ -1703,10 +1703,6 @@ async function run() {
         readFileSync(path.join(officialPluginRoot, 'touch-image', 'index.js'), 'utf8')
       ],
       [
-        'touch-code-snippets',
-        readFileSync(path.join(officialPluginRoot, 'touch-code-snippets', 'index.js'), 'utf8')
-      ],
-      [
         'touch-dev-toolbox',
         readFileSync(path.join(officialPluginRoot, 'touch-dev-toolbox', 'index.js'), 'utf8')
       ],
@@ -1745,10 +1741,6 @@ async function run() {
       [
         'touch-system-actions',
         readFileSync(path.join(officialPluginRoot, 'touch-system-actions', 'index.js'), 'utf8')
-      ],
-      [
-        'touch-text-snippets',
-        readFileSync(path.join(officialPluginRoot, 'touch-text-snippets', 'index.js'), 'utf8')
       ],
       [
         'touch-text-tools',

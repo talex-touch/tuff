@@ -1019,9 +1019,9 @@ function selfTest() {
     {
       name: 'manifest-only tombstone without package.json passes parity check',
       run: () => checkPackageManifestParity(
-        'touch-code-snippets',
+        'touch-legacy-tombstone',
         null,
-        { id: 'com.tuffex.code-snippets', name: 'touch-code-snippets', version: '1.0.1', sdkapi: 261011, category: 'utilities' },
+        { id: 'com.tuffex.legacy-tombstone', name: 'touch-legacy-tombstone', version: '1.0.1', sdkapi: 261011, category: 'utilities' },
       ),
       expect: false,
     },
