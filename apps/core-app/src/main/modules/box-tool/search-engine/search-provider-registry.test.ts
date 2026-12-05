@@ -621,4 +621,52 @@ describe('search provider registry', () => {
     expect(deactivateResolved).toBe(true)
     expect(registry.getLifecycleState('async-destroy-deactivate')?.state).toBe('destroyed')
   })
+
+  it('degrades failing startup providers behind loadWhenOnboardingAllows, excludes them from getActive(), and recovers on retry', async () => {
+    vi.useFakeTimers()
+    onboardingGateMock.waitForDecision.mockResolvedValueOnce({ state: 'allowed' })
+    let attempts = 0
+    const onProvidersReady = vi.fn(async () => undefined)
+    const registry = new SearchProviderRegistry({
+      beforeProvidersLoad: async () => undefined,
+      onProvidersReady,
+      getSearchIndexService: () => ({}) as never,
+      getTouchApp: () => ({}) as never,
+      onProviderDeactivated: () => undefined
+    })
+
+    registry.register({
+      id: 'flaky-startup-provider',
+      type: 'app' as never,
+      onSearch: vi.fn(async () => ({ items: [] })) as never,
+      onLoad: vi.fn(async () => {
+        attempts += 1
+        if (attempts === 1) {
+          throw Object.assign(new Error('worker init failed'), { code: 'INDEX_INIT_ERROR' })
+        }
+      })
+    } as never)
+
+    await expect(registry.loadWhenOnboardingAllows('all-modules-loaded')).resolves.toEqual({
+      state: 'allowed'
+    })
+    expect(attempts).toBe(1)
+    expect(onProvidersReady).not.toHaveBeenCalled()
+    expect(registry.getLifecycleState('flaky-startup-provider')).toMatchObject({
+      state: 'degraded',
+      reasonCode: 'INDEX_INIT_ERROR',
+      errorMessage: 'worker init failed'
+    })
+    expect(registry.getActive()).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(attempts).toBe(2)
+    expect(onProvidersReady).toHaveBeenCalledTimes(1)
+    expect(registry.getLifecycleState('flaky-startup-provider')?.state).toBe('ready')
+    expect(registry.getActive().map((provider) => provider.id)).toEqual(['flaky-startup-provider'])
+
+    await registry.destroy()
+    vi.useRealTimers()
+  })
 })

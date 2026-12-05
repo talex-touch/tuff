@@ -527,9 +527,8 @@ export class SearchProviderRegistry {
         ) {
           return this.getLifecycleState(providerId) ?? { state: 'destroyed', updatedAt: this.now() }
         }
-        this.providersToLoad = this.providersToLoad.filter(
-          (candidate) => candidate.id !== providerId
-        )
+        // Keep failed providers in `providersToLoad` so startup batch retries (`loadAll`)
+        // re-attempt them on backoff instead of dropping them permanently in `degraded`.
         return this.setLifecycleEntry(providerId, {
           state: 'degraded',
           reasonCode: resolveLoadFailureReasonCode(error),
@@ -793,22 +792,57 @@ export class SearchProviderRegistry {
       log.debug(
         `Loading ${this.providersToLoad.length} providers sequentially (reason: ${reason})...`
       )
+      const visited = new Set<string>()
+      const failedErrors: Error[] = []
       const pendingToLoad = [...this.providersToLoad]
       while (pendingToLoad.length > 0) {
         const provider = pendingToLoad.shift()!
+        if (visited.has(provider.id)) continue
+        visited.add(provider.id)
         this.assertActive(generation)
-        await this.loadProviderInternal(provider.id, generation)
+        const stateBefore = this.lifecycleStates.get(provider.id)?.state
+        if (
+          !this.providers.has(provider.id) ||
+          stateBefore === 'stopped' ||
+          stateBefore === 'destroyed'
+        ) {
+          continue
+        }
+        const entry = await this.loadProviderInternal(provider.id, generation)
+        if (entry.state === 'degraded') {
+          failedErrors.push(
+            new Error(entry.errorMessage ?? entry.reasonCode ?? 'SEARCH_PROVIDER_LOAD_FAILED')
+          )
+        }
         this.assertActive(generation)
-        await new Promise<void>((resolve) => setImmediate(resolve))
+        if (pendingToLoad.length > 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
       }
       for (const provider of this.providers.values()) {
+        if (visited.has(provider.id)) continue
+        visited.add(provider.id)
         this.assertActive(generation)
-        if (this.lifecycleStates.get(provider.id)?.state === 'registered') {
-          await this.loadProviderInternal(provider.id, generation)
+        const currentState = this.lifecycleStates.get(provider.id)?.state
+        if (currentState === 'registered' || currentState === 'degraded') {
+          const entry = await this.loadProviderInternal(provider.id, generation)
+          if (entry.state === 'degraded') {
+            failedErrors.push(
+              new Error(entry.errorMessage ?? entry.reasonCode ?? 'SEARCH_PROVIDER_LOAD_FAILED')
+            )
+          }
         }
       }
       this.assertActive(generation)
-      this.providersToLoad = []
+      if (failedErrors.length > 0 || this.providersToLoad.length > 0) {
+        const summaryError =
+          failedErrors[0] ??
+          new Error(`SEARCH_PROVIDER_LOAD_INCOMPLETE (${this.providersToLoad.length} pending)`)
+        log.warn(
+          `Search provider load finished incomplete (failed=${failedErrors.length}, pending=${this.providersToLoad.length}); deferring readiness for retry`
+        )
+        throw summaryError
+      }
       this.providersLoaded = true
       log.info('All providers loaded successfully')
     } finally {
