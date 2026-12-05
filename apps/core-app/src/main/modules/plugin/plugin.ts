@@ -99,7 +99,6 @@ import { installPluginStorageSyncMethods } from './plugin-storage-sync'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { clampBatteryPercent } from '@talex-touch/utils'
-import { resolveSafePath } from '@talex-touch/utils/common/utils/safe-path'
 import { TuffItemBuilder, type RecommendProvider } from '@talex-touch/utils/core-box'
 import { createIntelligenceClient } from '@talex-touch/utils/intelligence/client'
 import { normalizePermissionId } from '@talex-touch/utils/permission'
@@ -181,6 +180,13 @@ import {
 import { resolvePluginPrelude } from './runtime/plugin-prelude-resolver'
 import { PluginViewLoader } from './view/plugin-view-loader'
 import { widgetManager } from './widget/widget-manager'
+import {
+  PLUGIN_CONFIG_MAX_FILES,
+  PLUGIN_CONFIG_MAX_SIZE,
+  PluginStorageFileService,
+  type PluginStorageRoot,
+  type StorageTreeNode
+} from './services/plugin-storage-file-service'
 
 interface FeatureEventUtil {
   onFeatureLifeCycle: (id: string, callback: ITargetFeatureLifeCycle) => void
@@ -189,34 +195,9 @@ interface FeatureEventUtil {
 
 type BoxItemWriteScope = 'root-results' | 'active-feature'
 
-interface StorageTreeNode {
-  name: string
-  path: string
-  type: 'file' | 'directory'
-  size: number
-  modified: number
-  children?: StorageTreeNode[]
-}
-
-type PluginStorageRootKind = 'config' | 'runtimeLogs' | 'dataLogs' | 'temp'
-
-interface PluginStorageRoot {
-  kind: PluginStorageRootKind
-  name: string
-  path: string
-}
-
 const pluginSystemLog = createLogger('PluginSystem').child('Plugin')
 
-/**
- * Per-plugin config storage quota. Caps both a single write and the directory total, so a plugin
- * cannot get around it by splitting one oversized payload across many files.
- *
- * Exported so quota tests derive their fixtures from it; a hard-coded payload count stops
- * reaching the ceiling the moment the quota moves and the test then passes without testing.
- */
-export const PLUGIN_CONFIG_MAX_SIZE = 100 * 1024 * 1024
-export const PLUGIN_CONFIG_MAX_FILES = 1_000
+export { PLUGIN_CONFIG_MAX_FILES, PLUGIN_CONFIG_MAX_SIZE }
 const TRANSIENT_ISSUE_CODES = new Set([
   'RUNTIME_ERROR',
   'AUTO_DISABLED_EXCESSIVE_ERRORS',
@@ -361,6 +342,20 @@ export class TouchPlugin implements ITouchPlugin {
   private windowPresetCapability: PluginWindowPresetCapabilities | null = null
   private workspaceScriptCapability: PluginWorkspaceScriptCapabilities | null = null
   private classicUtilityCapabilityBundle: PluginClassicUtilityCapabilityBundle | null = null
+  private storageFiles: PluginStorageFileService | null = null
+
+  private resolveStorageFiles(): PluginStorageFileService {
+    if (!this.storageFiles) {
+      this.storageFiles = new PluginStorageFileService({
+        getPluginName: () => this.name,
+        getConfigPath: () => this.getConfigPath(),
+        getStorageRoots: () => this.getStorageRoots(),
+        resolveTransport: () => this.resolveTransport(),
+        log: pluginSystemLog
+      })
+    }
+    return this.storageFiles
+  }
 
   dev: IPluginDev
   name: string
@@ -1629,7 +1624,7 @@ export class TouchPlugin implements ITouchPlugin {
 
   private notifyBusinessStorageUpdate(name: string): void {
     try {
-      this.broadcastStorageUpdate(name)
+      this.resolveStorageFiles().broadcastStorageUpdate(name)
     } catch {
       pluginSystemLog.warn(`[Plugin ${this.name}] Failed to broadcast business storage update`, {
         error: 'PLUGIN_BUSINESS_STORAGE_NOTIFICATION_FAILED'
@@ -3397,73 +3392,8 @@ export class TouchPlugin implements ITouchPlugin {
 
   // ==================== 存储相关方法 ====================
 
-  /**
-   * 获取插件文件
-   * @param fileName 文件名
-   * @returns 文件内容
-   */
   getPluginFile(fileName: string): object {
-    const configPath = this.getConfigPath()
-    const safePath = resolveSafePath(configPath, fileName)
-    if (!safePath.resolvedPath) {
-      pluginSystemLog.warn(`[Plugin ${this.name}] Invalid file path`, {
-        meta: { fileName },
-        error: safePath.error
-      })
-      return {}
-    }
-    const p = safePath.resolvedPath
-
-    // 确保目录存在
-    fse.ensureDirSync(configPath)
-
-    const file = fse.existsSync(p) ? JSON.parse(fse.readFileSync(p, 'utf-8')) : {}
-    return file
-  }
-
-  /**
-   * 保存插件文件
-   * @param fileName 文件名
-   * @param content 文件内容
-   * @returns 保存结果
-   */
-  /**
-   * Size and file count of the config directory as they would be after writing `targetPath`
-   * with `nextBytes`. `targetPath` is excluded from the walk because it is being replaced.
-   *
-   * The 10MB figure getStorageStats reports as `maxSize` is a per-plugin budget, but
-   * savePluginFile only ever compared the single payload against it, so a plugin could write
-   * 100 distinct 9MB files and occupy ~900MB while the stats reported usagePercent in the
-   * thousands (#774). This mirrors assertProjectedQuota in plugin-business-file-storage.
-   *
-   * Scoped to the config directory this API owns. getStorageRoots also covers logs and temp,
-   * and counting those here would let ordinary log growth lock a plugin out of its own storage.
-   */
-  private projectConfigStorage(
-    configPath: string,
-    targetPath: string,
-    nextBytes: number
-  ): { totalBytes: number; fileCount: number } {
-    let totalBytes = nextBytes
-    let fileCount = 1
-
-    const walk = (dirPath: string): void => {
-      for (const name of fse.readdirSync(dirPath)) {
-        const entryPath = path.join(dirPath, name)
-        const entry = fse.lstatSync(entryPath)
-        if (entry.isDirectory()) {
-          walk(entryPath)
-          continue
-        }
-        if (!entry.isFile() || entryPath === targetPath) continue
-        fileCount += 1
-        totalBytes += entry.size
-      }
-    }
-
-    if (fse.existsSync(configPath)) walk(configPath)
-
-    return { totalBytes, fileCount }
+    return this.resolveStorageFiles().getPluginFile(fileName)
   }
 
   savePluginFile(
@@ -3471,93 +3401,20 @@ export class TouchPlugin implements ITouchPlugin {
     content: unknown,
     options?: { broadcast?: boolean }
   ): { success: boolean; error?: string } {
-    const configPath = this.getConfigPath()
-    const safePath = resolveSafePath(configPath, fileName)
-    if (!safePath.resolvedPath) {
-      return { success: false, error: safePath.error ?? 'Invalid file path' }
-    }
-    const configData = JSON.stringify(content)
-    if (typeof configData !== 'string') {
-      return { success: false, error: 'Invalid content' }
-    }
-
-    const nextBytes = Buffer.byteLength(configData, 'utf-8')
-    if (nextBytes > PLUGIN_CONFIG_MAX_SIZE) {
-      return {
-        success: false,
-        error: `File size exceeds the ${PLUGIN_CONFIG_MAX_SIZE} limit for plugin ${this.name}`
-      }
-    }
-
-    const p = safePath.resolvedPath
-
-    const projected = this.projectConfigStorage(configPath, p, nextBytes)
-    if (
-      projected.totalBytes > PLUGIN_CONFIG_MAX_SIZE ||
-      projected.fileCount > PLUGIN_CONFIG_MAX_FILES
-    ) {
-      return {
-        success: false,
-        error:
-          `Storage quota exceeded for plugin ${this.name}: ` +
-          `${projected.fileCount} file(s), ${projected.totalBytes} bytes would exceed ` +
-          `${PLUGIN_CONFIG_MAX_FILES} files / ${PLUGIN_CONFIG_MAX_SIZE} bytes`
-      }
-    }
-
-    fse.ensureDirSync(configPath)
-    fse.writeFileSync(p, configData)
-
-    if (options?.broadcast !== false) {
-      this.broadcastStorageUpdate(fileName)
-    }
-
-    return { success: true }
+    return this.resolveStorageFiles().savePluginFile(fileName, content, options)
   }
 
-  /**
-   * 删除插件文件
-   * @param fileName 文件名
-   * @returns 删除结果
-   */
   deletePluginFile(
     fileName: string,
     options?: { broadcast?: boolean }
   ): { success: boolean; error?: string } {
-    const configPath = this.getConfigPath()
-    const safePath = resolveSafePath(configPath, fileName)
-    if (!safePath.resolvedPath) {
-      return { success: false, error: safePath.error ?? 'Invalid file path' }
-    }
-    const p = safePath.resolvedPath
-
-    if (fse.existsSync(p)) {
-      fse.removeSync(p)
-      // 发送存储更新事件
-      if (options?.broadcast !== false) {
-        this.broadcastStorageUpdate(fileName)
-      }
-      return { success: true }
-    }
-
-    return { success: false, error: 'File not found' }
+    return this.resolveStorageFiles().deletePluginFile(fileName, options)
   }
 
-  /**
-   * 列出插件所有文件
-   * @returns 文件列表
-   */
   listPluginFiles(): string[] {
-    const configPath = this.getConfigPath()
-    if (!fse.existsSync(configPath)) return []
-
-    return fse.readdirSync(configPath).filter((file) => file.endsWith('.json'))
+    return this.resolveStorageFiles().listPluginFiles()
   }
 
-  /**
-   * 获取存储统计信息
-   * @returns 存储统计数据
-   */
   getStorageStats(): {
     totalSize: number
     fileCount: number
@@ -3565,111 +3422,13 @@ export class TouchPlugin implements ITouchPlugin {
     maxSize: number
     usagePercent: number
   } {
-    const maxSize = 100 * 1024 * 1024 // 100MB
-
-    let totalSize = 0
-    let fileCount = 0
-    let dirCount = 0
-
-    const calculateSize = (dirPath: string): void => {
-      const items = fse.readdirSync(dirPath)
-      for (const item of items) {
-        const itemPath = path.join(dirPath, item)
-        const stats = fse.statSync(itemPath)
-
-        if (stats.isDirectory()) {
-          dirCount++
-          calculateSize(itemPath)
-        } else {
-          fileCount++
-          totalSize += stats.size
-        }
-      }
-    }
-
-    for (const root of this.getStorageRoots()) {
-      if (!fse.existsSync(root.path)) continue
-      dirCount++
-      calculateSize(root.path)
-    }
-
-    return {
-      totalSize,
-      fileCount,
-      dirCount,
-      maxSize,
-      usagePercent: Math.min(100, (totalSize / maxSize) * 100)
-    }
+    return this.resolveStorageFiles().getStorageStats()
   }
 
-  /**
-   * 获取存储目录树结构
-   * @returns 树形结构数组
-   */
-  getStorageTree(): Array<{
-    name: string
-    path: string
-    type: 'file' | 'directory'
-    size: number
-    modified: number
-    children?: StorageTreeNode[]
-  }> {
-    const buildTree = (dirPath: string, relativePath: string = ''): StorageTreeNode[] => {
-      const items = fse.readdirSync(dirPath)
-      const result: StorageTreeNode[] = []
-
-      for (const item of items) {
-        const itemPath = path.join(dirPath, item)
-        const itemRelativePath = relativePath ? path.join(relativePath, item) : item
-        const stats = fse.statSync(itemPath)
-
-        if (stats.isDirectory()) {
-          const children = buildTree(itemPath, itemRelativePath)
-          const dirSize = children.reduce((sum, child) => sum + child.size, 0)
-
-          result.push({
-            name: item,
-            path: itemRelativePath,
-            type: 'directory' as const,
-            size: dirSize,
-            modified: stats.mtimeMs,
-            children
-          })
-        } else {
-          result.push({
-            name: item,
-            path: itemRelativePath,
-            type: 'file' as const,
-            size: stats.size,
-            modified: stats.mtimeMs
-          })
-        }
-      }
-
-      return result
-    }
-
-    return this.getStorageRoots()
-      .filter((root) => fse.existsSync(root.path))
-      .map((root) => {
-        const children = buildTree(root.path, root.name)
-        const stats = fse.statSync(root.path)
-        return {
-          name: root.name,
-          path: root.name,
-          type: 'directory' as const,
-          size: children.reduce((sum, child) => sum + child.size, 0),
-          modified: stats.mtimeMs,
-          children
-        }
-      })
+  getStorageTree(): StorageTreeNode[] {
+    return this.resolveStorageFiles().getStorageTree()
   }
 
-  /**
-   * 获取文件详细信息
-   * @param fileName 文件名或相对路径
-   * @returns 文件详情
-   */
   getFileDetails(fileName: string): {
     name: string
     path: string
@@ -3680,174 +3439,19 @@ export class TouchPlugin implements ITouchPlugin {
     content?: unknown
     truncated?: boolean
   } | null {
-    const configPath = this.getConfigPath()
-    const safePath = resolveSafePath(configPath, fileName)
-    if (!safePath.resolvedPath) {
-      pluginSystemLog.warn(`[Plugin ${this.name}] Invalid file path`, {
-        meta: { fileName },
-        error: safePath.error
-      })
-      return null
-    }
-    const filePath = safePath.resolvedPath
-
-    if (!fse.existsSync(filePath)) {
-      return null
-    }
-
-    const stats = fse.statSync(filePath)
-
-    if (stats.isDirectory()) {
-      return null
-    }
-
-    const ext = path.extname(fileName).toLowerCase()
-    const fileType = this.getFileType(ext)
-
-    const result: {
-      name: string
-      path: string
-      size: number
-      created: number
-      modified: number
-      type: string
-      content?: unknown
-      truncated?: boolean
-    } = {
-      name: path.basename(fileName),
-      path: fileName,
-      size: stats.size,
-      created: stats.birthtimeMs,
-      modified: stats.mtimeMs,
-      type: fileType
-    }
-
-    // 读取文件内容（根据类型和大小限制）
-    const maxPreviewSize = this.getMaxPreviewSize(fileType)
-    if (stats.size <= maxPreviewSize) {
-      try {
-        if (fileType === 'json' || fileType === 'text') {
-          if (fileType === 'json') {
-            const text = fse.readFileSync(filePath, 'utf-8')
-            try {
-              result.content = JSON.parse(text)
-            } catch {
-              // 如果解析失败，保持文本格式
-              result.content = text
-            }
-          } else {
-            result.content = fse.readFileSync(filePath, 'utf-8')
-          }
-        } else if (fileType === 'image') {
-          // 对于图片，返回 base64
-          const buffer = fse.readFileSync(filePath)
-          result.content = `data:image/${ext.slice(1)};base64,${buffer.toString('base64')}`
-        }
-      } catch (error) {
-        pluginSystemLog.error(`Failed to read file content: ${fileName}`, { error: toError(error) })
-      }
-    } else {
-      result.truncated = true
-    }
-
-    return result
+    return this.resolveStorageFiles().getFileDetails(fileName)
   }
 
-  /**
-   * 清空存储
-   * @returns 操作结果
-   */
   clearStorage(): { success: boolean; error?: string } {
-    try {
-      for (const root of this.getStorageRoots()) {
-        if (fse.existsSync(root.path)) {
-          fse.emptyDirSync(root.path)
-        } else if (root.kind !== 'runtimeLogs') {
-          fse.ensureDirSync(root.path)
-        }
-      }
-      try {
-        this.broadcastStorageUpdate()
-      } catch (error) {
-        pluginSystemLog.warn(`[Plugin ${this.name}] Failed to broadcast storage cleanup`, {
-          error: toError(error)
-        })
-      }
-      return { success: true }
-    } catch (error) {
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Unknown error'
-      }
-    }
+    return this.resolveStorageFiles().clearStorage()
   }
 
-  /**
-   * 获取文件类型
-   */
-  private getFileType(ext: string): string {
-    const typeMap: Record<string, string> = {
-      '.json': 'json',
-      '.log': 'log',
-      '.txt': 'text',
-      '.md': 'text',
-      '.png': 'image',
-      '.jpg': 'image',
-      '.jpeg': 'image',
-      '.gif': 'image',
-      '.webp': 'image',
-      '.svg': 'image'
-    }
-
-    return typeMap[ext] || 'other'
-  }
-
-  /**
-   * 获取不同文件类型的预览大小限制
-   */
-  private getMaxPreviewSize(fileType: string): number {
-    const sizeMap: Record<string, number> = {
-      json: 100 * 1024, // 100KB
-      text: 50 * 1024, // 50KB
-      log: 50 * 1024, // 50KB
-      image: 5 * 1024 * 1024, // 5MB
-      other: 0 // 不预览
-    }
-
-    return sizeMap[fileType] || 0
-  }
-
-  /**
-   * 获取插件配置（向后兼容）
-   * @returns 配置内容
-   */
   getPluginConfig(): object {
-    return this.getPluginFile('config.json')
+    return this.resolveStorageFiles().getPluginConfig()
   }
 
-  /**
-   * 保存插件配置（向后兼容）
-   * @param content 配置内容
-   * @returns 保存结果
-   */
   savePluginConfig(content: object): { success: boolean; error?: string } {
-    return this.savePluginFile('config.json', content)
-  }
-
-  /**
-   * 广播存储更新事件
-   */
-  private broadcastStorageUpdate(fileName?: string): void {
-    const transport = this.resolveTransport()
-    transport.broadcast(PluginEvents.storage.update, {
-      name: this.name,
-      fileName
-    })
-
-    touchEventBus.emit(
-      TalexEvents.PLUGIN_STORAGE_UPDATED,
-      new PluginStorageUpdatedEvent(this.name, fileName)
-    )
+    return this.resolveStorageFiles().savePluginConfig(content)
   }
 }
 installPluginStorageSyncMethods(TouchPlugin.prototype)

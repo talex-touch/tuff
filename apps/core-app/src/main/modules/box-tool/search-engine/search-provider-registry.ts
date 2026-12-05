@@ -169,6 +169,69 @@ export function collectSearchProviderIdsForIndexedSource(
   )
 }
 
+export type SearchProviderLifecycleState =
+  | 'registered'
+  | 'loading'
+  | 'ready'
+  | 'degraded'
+  | 'stopped'
+  | 'destroyed'
+
+export interface SearchProviderLifecycleEntry {
+  state: SearchProviderLifecycleState
+  reasonCode?: string
+  errorMessage?: string
+  updatedAt: number
+}
+
+export class SearchProviderIdCollisionError extends Error {
+  readonly code = 'SEARCH_PROVIDER_ID_COLLISION' as const
+  readonly providerId: string
+
+  constructor(providerId: string) {
+    super(`Search provider '${providerId}' is already registered`)
+    this.name = 'SearchProviderIdCollisionError'
+    this.providerId = providerId
+  }
+}
+
+export class SearchProviderNotFoundError extends Error {
+  readonly code = 'SEARCH_PROVIDER_NOT_FOUND' as const
+  readonly providerId: string
+
+  constructor(providerId: string) {
+    super(`Search provider '${providerId}' is not registered`)
+    this.name = 'SearchProviderNotFoundError'
+    this.providerId = providerId
+  }
+}
+
+const INELIGIBLE_SEARCH_STATES = new Set<SearchProviderLifecycleState>([
+  'degraded',
+  'stopped',
+  'destroyed'
+])
+
+function toErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error ?? 'Unknown error')
+}
+
+function resolveLoadFailureReasonCode(error: unknown): string {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof (error as { code?: unknown }).code === 'string'
+  ) {
+    return (error as { code: string }).code
+  }
+  const message = toErrorMessage(error)
+  if (message.startsWith('SEARCH_PROVIDER_CONTEXT_UNAVAILABLE')) {
+    return 'SEARCH_PROVIDER_CONTEXT_UNAVAILABLE'
+  }
+  return 'SEARCH_PROVIDER_LOAD_FAILED'
+}
+
 export interface SearchProviderRegistryDeps {
   getTouchApp: () => TouchApp | null
   /**
@@ -179,10 +242,16 @@ export interface SearchProviderRegistryDeps {
   beforeProvidersLoad?: (reason: string) => Promise<void>
   onProvidersReady: () => Promise<void> | void
   onProviderDeactivated: (key: string, pluginFeature: boolean, allDeactivated: boolean) => void
+  /** Optional clock override for deterministic unit tests. */
+  now?: () => number
 }
 
 export class SearchProviderRegistry {
   private readonly providers = new Map<string, ISearchProvider<ProviderContext>>()
+  private readonly lifecycleStates = new Map<string, SearchProviderLifecycleEntry>()
+  private readonly inFlightLoads = new Map<string, Promise<SearchProviderLifecycleEntry>>()
+  private readonly inFlightStops = new Map<string, Promise<SearchProviderLifecycleEntry>>()
+  private readonly providerOperationGenerations = new Map<string, number>()
   private providersToLoad: ISearchProvider<ProviderContext>[] = []
   private activatedProviders: Map<string, IProviderActivate> | null = null
   private providersLoaded = false
@@ -196,17 +265,62 @@ export class SearchProviderRegistry {
 
   constructor(private readonly deps: SearchProviderRegistryDeps) {}
 
+  private now(): number {
+    return this.deps.now ? this.deps.now() : Date.now()
+  }
+
+  private bumpProviderOperationGeneration(providerId: string): number {
+    const next = (this.providerOperationGenerations.get(providerId) ?? 0) + 1
+    this.providerOperationGenerations.set(providerId, next)
+    return next
+  }
+
+  private getProviderOperationGeneration(providerId: string): number {
+    return this.providerOperationGenerations.get(providerId) ?? 0
+  }
+
+  private setLifecycleEntry(
+    providerId: string,
+    entry: Omit<SearchProviderLifecycleEntry, 'updatedAt'>
+  ): SearchProviderLifecycleEntry {
+    const next: SearchProviderLifecycleEntry = {
+      ...entry,
+      updatedAt: this.now()
+    }
+    this.lifecycleStates.set(providerId, next)
+    return { ...next }
+  }
+
+  private isProviderSearchEligible(providerId: string): boolean {
+    const state = this.lifecycleStates.get(providerId)?.state
+    return !state || !INELIGIBLE_SEARCH_STATES.has(state)
+  }
+
+  getLifecycleState(providerId: string): SearchProviderLifecycleEntry | undefined {
+    const entry = this.lifecycleStates.get(providerId)
+    return entry ? { ...entry } : undefined
+  }
+
+  getLifecycleSnapshot(): Record<string, SearchProviderLifecycleEntry> {
+    const snapshot: Record<string, SearchProviderLifecycleEntry> = {}
+    for (const [id, entry] of this.lifecycleStates.entries()) {
+      snapshot[id] = { ...entry }
+    }
+    return snapshot
+  }
+
   /**
-   * @returns `true` when the provider was newly registered, `false` when the id was already taken.
-   * Callers that mirror registration elsewhere (the recommendation source registry) need to know
-   * which of the two happened; the duplicate branch must not fan out a second time.
+   * Registers a provider in `'registered'` state.
+   * Throws `SearchProviderIdCollisionError` when a provider with the same `id` is already registered.
    */
   register(provider: ISearchProvider<ProviderContext>): boolean {
+    this.assertActive()
     if (this.providers.has(provider.id)) {
       log.warn(`Search provider '${provider.id}' is already registered`)
-      return false
+      throw new SearchProviderIdCollisionError(provider.id)
     }
     this.providers.set(provider.id, provider)
+    this.setLifecycleEntry(provider.id, { state: 'registered' })
     log.info(`Search provider '${provider.id}' registered`)
     if (provider.onLoad) this.providersToLoad.push(provider)
     return true
@@ -219,38 +333,112 @@ export class SearchProviderRegistry {
       log.warn(`Search provider '${providerId}' is not registered`)
       return false
     }
-    provider.onDeactivate?.()
+    this.bumpProviderOperationGeneration(providerId)
+    this.removeActivationsForProvider(providerId)
+    void Promise.resolve(provider.onDeactivate?.()).catch((error) => {
+      log.warn(`Provider '${providerId}' deactivation failed during unregister`, { error })
+    })
     this.providers.delete(providerId)
+    this.lifecycleStates.delete(providerId)
+    this.inFlightLoads.delete(providerId)
+    this.inFlightStops.delete(providerId)
     this.providersToLoad = this.providersToLoad.filter((candidate) => candidate.id !== providerId)
     log.info(`Search provider '${providerId}' unregistered`)
     return true
   }
 
-  activate(activations: IProviderActivate[] | null): void {
+  private removeActivationsForProvider(providerId: string): void {
+    const activeMap = this.activatedProviders
+    if (!activeMap) return
+    const keysToRemove: string[] = []
+    for (const [key, activation] of activeMap.entries()) {
+      if (activation.id === providerId) {
+        keysToRemove.push(key)
+      }
+    }
+    if (keysToRemove.length === 0) return
+    for (const key of keysToRemove) {
+      activeMap.delete(key)
+      const allDeactivated = activeMap.size === 0
+      this.deps.onProviderDeactivated(key, providerId === 'plugin-features', allDeactivated)
+      if (allDeactivated && this.activatedProviders === activeMap) {
+        this.activatedProviders = null
+      }
+    }
+  }
+
+  private async invokeProviderActivate(providerId: string): Promise<void> {
+    const provider = this.providers.get(providerId)
+    if (!provider?.onActivate || !this.isProviderSearchEligible(providerId)) return
+    try {
+      await provider.onActivate()
+    } catch (error) {
+      log.warn(`Provider '${providerId}' onActivate failed`, { error })
+    }
+  }
+
+  private async invokeProviderDeactivate(providerId: string): Promise<void> {
+    const provider = this.providers.get(providerId)
+    if (!provider?.onDeactivate) return
+    try {
+      await provider.onDeactivate()
+    } catch (error) {
+      log.warn(`Provider '${providerId}' onDeactivate failed`, { error })
+    }
+  }
+
+  async activate(activations: IProviderActivate[] | null): Promise<void> {
     if (!activations?.length) {
-      this.deactivateAll()
+      await this.deactivateAll()
       return
     }
+    const previousIds = new Set(
+      this.activatedProviders ? [...this.activatedProviders.values()].map((item) => item.id) : []
+    )
     const uniqueProviders = new Map<string, IProviderActivate>()
     for (const activation of activations) {
       const key = getActivationKey(activation)
       if (!uniqueProviders.has(key)) uniqueProviders.set(key, activation)
     }
     this.activatedProviders = uniqueProviders.size > 0 ? uniqueProviders : null
+
+    const nextIds = new Set([...uniqueProviders.values()].map((item) => item.id))
+    for (const previousId of previousIds) {
+      if (!nextIds.has(previousId)) {
+        await this.invokeProviderDeactivate(previousId)
+      }
+    }
+    for (const nextId of nextIds) {
+      if (!previousIds.has(nextId)) {
+        await this.invokeProviderActivate(nextId)
+      }
+    }
   }
 
-  deactivate(key: string): void {
+  async deactivate(key: string): Promise<void> {
     const activation = this.activatedProviders?.get(key)
     if (!activation || !this.activatedProviders) return
     this.activatedProviders.delete(key)
     const allDeactivated = this.activatedProviders.size === 0
     this.deps.onProviderDeactivated(key, activation.id === 'plugin-features', allDeactivated)
+    const stillActive =
+      !allDeactivated &&
+      [...this.activatedProviders.values()].some((candidate) => candidate.id === activation.id)
     if (allDeactivated) this.activatedProviders = null
+    if (!stillActive) {
+      await this.invokeProviderDeactivate(activation.id)
+    }
   }
 
-  deactivateAll(): void {
+  async deactivateAll(): Promise<void> {
+    const previousIds = new Set(
+      this.activatedProviders ? [...this.activatedProviders.values()].map((item) => item.id) : []
+    )
     this.activatedProviders = null
     this.deps.onProviderDeactivated('*', false, true)
+    for (const providerId of previousIds) {
+      await this.invokeProviderDeactivate(providerId)
+    }
   }
 
   get(providerId: string): ISearchProvider<ProviderContext> | undefined {
@@ -270,8 +458,159 @@ export class SearchProviderRegistry {
   getActiveFor(
     activations: ReadonlyMap<string, IProviderActivate> | null
   ): ISearchProvider<ProviderContext>[] {
-    if (!activations) return this.applyUserConfig([...this.providers.values()])
-    return this.getByIds([...new Set([...activations.values()].map((activation) => activation.id))])
+    if (!activations) {
+      return this.applyUserConfig(
+        [...this.providers.values()].filter((provider) =>
+          this.isProviderSearchEligible(provider.id)
+        )
+      )
+    }
+    return this.getByIds([
+      ...new Set([...activations.values()].map((activation) => activation.id))
+    ]).filter((provider) => this.isProviderSearchEligible(provider.id))
+  }
+
+  async loadProvider(providerId: string): Promise<SearchProviderLifecycleEntry> {
+    return await this.loadProviderInternal(providerId, this.lifecycleGeneration)
+  }
+
+  private async loadProviderInternal(
+    providerId: string,
+    generation: number
+  ): Promise<SearchProviderLifecycleEntry> {
+    this.assertActive(generation)
+    const provider = this.providers.get(providerId)
+    if (!provider) {
+      throw new SearchProviderNotFoundError(providerId)
+    }
+
+    const current = this.lifecycleStates.get(providerId)
+    if (current?.state === 'destroyed') {
+      throw new Error('SEARCH_PROVIDER_REGISTRY_DESTROYED')
+    }
+    if (current?.state === 'ready') {
+      return { ...current }
+    }
+    const existingLoad = this.inFlightLoads.get(providerId)
+    if (existingLoad) {
+      return await existingLoad
+    }
+
+    const opGen = this.bumpProviderOperationGeneration(providerId)
+    this.setLifecycleEntry(providerId, { state: 'loading' })
+
+    const loadOperation = (async (): Promise<SearchProviderLifecycleEntry> => {
+      try {
+        if (provider.onLoad) {
+          await this.load(provider)
+        }
+        if (this.destroyed || generation !== this.lifecycleGeneration) {
+          throw new Error('SEARCH_PROVIDER_REGISTRY_DESTROYED')
+        }
+        if (
+          this.getProviderOperationGeneration(providerId) !== opGen ||
+          !this.providers.has(providerId)
+        ) {
+          return this.getLifecycleState(providerId) ?? { state: 'destroyed', updatedAt: this.now() }
+        }
+        this.providersToLoad = this.providersToLoad.filter(
+          (candidate) => candidate.id !== providerId
+        )
+        return this.setLifecycleEntry(providerId, { state: 'ready' })
+      } catch (error) {
+        if (this.destroyed || generation !== this.lifecycleGeneration) {
+          throw new Error('SEARCH_PROVIDER_REGISTRY_DESTROYED')
+        }
+        if (
+          this.getProviderOperationGeneration(providerId) !== opGen ||
+          !this.providers.has(providerId)
+        ) {
+          return this.getLifecycleState(providerId) ?? { state: 'destroyed', updatedAt: this.now() }
+        }
+        // Keep failed providers in `providersToLoad` so startup batch retries (`loadAll`)
+        // re-attempt them on backoff instead of dropping them permanently in `degraded`.
+        return this.setLifecycleEntry(providerId, {
+          state: 'degraded',
+          reasonCode: resolveLoadFailureReasonCode(error),
+          errorMessage: toErrorMessage(error)
+        })
+      }
+    })().finally(() => {
+      if (this.inFlightLoads.get(providerId) === loadOperation) {
+        this.inFlightLoads.delete(providerId)
+      }
+    })
+
+    this.inFlightLoads.set(providerId, loadOperation)
+    return await loadOperation
+  }
+
+  async stopProvider(providerId: string): Promise<SearchProviderLifecycleEntry> {
+    this.assertActive()
+    const provider = this.providers.get(providerId)
+    if (!provider) {
+      throw new SearchProviderNotFoundError(providerId)
+    }
+
+    const current = this.lifecycleStates.get(providerId)
+    if (current?.state === 'destroyed') {
+      throw new Error('SEARCH_PROVIDER_REGISTRY_DESTROYED')
+    }
+    if (current?.state === 'stopped') {
+      return { ...current }
+    }
+    const existingStop = this.inFlightStops.get(providerId)
+    if (existingStop) {
+      return await existingStop
+    }
+
+    const generation = this.lifecycleGeneration
+    const opGen = this.bumpProviderOperationGeneration(providerId)
+
+    const stopOperation = (async (): Promise<SearchProviderLifecycleEntry> => {
+      const pendingLoad = this.inFlightLoads.get(providerId)
+      if (pendingLoad) {
+        await pendingLoad.catch(() => undefined)
+      }
+      if (this.destroyed || generation !== this.lifecycleGeneration) {
+        throw new Error('SEARCH_PROVIDER_REGISTRY_DESTROYED')
+      }
+      if (
+        this.getProviderOperationGeneration(providerId) !== opGen ||
+        !this.providers.has(providerId)
+      ) {
+        return this.getLifecycleState(providerId) ?? { state: 'destroyed', updatedAt: this.now() }
+      }
+
+      this.removeActivationsForProvider(providerId)
+      this.providersToLoad = this.providersToLoad.filter((candidate) => candidate.id !== providerId)
+
+      try {
+        await provider.onDeactivate?.()
+      } catch (error) {
+        log.warn(`Provider '${providerId}' stop failed during deactivation`, { error })
+        if (this.destroyed || generation !== this.lifecycleGeneration) {
+          throw new Error('SEARCH_PROVIDER_REGISTRY_DESTROYED')
+        }
+        return this.setLifecycleEntry(providerId, {
+          state: 'degraded',
+          reasonCode: 'SEARCH_PROVIDER_STOP_FAILED',
+          errorMessage: toErrorMessage(error)
+        })
+      }
+
+      if (this.destroyed || generation !== this.lifecycleGeneration) {
+        throw new Error('SEARCH_PROVIDER_REGISTRY_DESTROYED')
+      }
+      return this.setLifecycleEntry(providerId, { state: 'stopped' })
+    })().finally(() => {
+      if (this.inFlightStops.get(providerId) === stopOperation) {
+        this.inFlightStops.delete(providerId)
+      }
+    })
+
+    this.inFlightStops.set(providerId, stopOperation)
+    return await stopOperation
   }
 
   getActivationState(): IProviderActivate[] | null {
@@ -411,21 +750,36 @@ export class SearchProviderRegistry {
     this.lifecycleGeneration += 1
     this.clearProviderLoadRetry()
     this.clearOnboardingSubscription()
-    const activeLoads = [...this.ensureLoadedOperations]
+    const activeLoads = [
+      ...this.ensureLoadedOperations,
+      ...this.inFlightLoads.values(),
+      ...this.inFlightStops.values()
+    ]
     if (activeLoads.length > 0) await Promise.allSettled(activeLoads)
     // Sequential rather than Promise.all: teardown touches the shared index and the writer, and one
     // that rejects must not abort the rest -- which is why the catch is inside the loop.
     for (const provider of this.providers.values()) {
       try {
-        // `onDestroy` is declared on `ISearchProvider` as `() => void | Promise<void>`, so the
-        // await settles the async implementations rather than leaving a floating promise (#334).
+        // `onDestroy` and `onDeactivate` are declared as `() => void | Promise<void>`, so the
+        // await settles async implementations rather than leaving a floating promise (#334).
+        const currentState = this.lifecycleStates.get(provider.id)?.state
         if (provider.onDestroy) await provider.onDestroy()
-        else provider.onDeactivate?.()
+        else if (currentState !== 'stopped' && currentState !== 'destroyed') {
+          await provider.onDeactivate?.()
+        }
       } catch (error) {
         log.warn(`Provider '${provider.id}' cleanup failed`, { error })
       }
+      this.setLifecycleEntry(provider.id, { state: 'destroyed' })
+    }
+    for (const id of this.lifecycleStates.keys()) {
+      if (this.lifecycleStates.get(id)?.state !== 'destroyed') {
+        this.setLifecycleEntry(id, { state: 'destroyed' })
+      }
     }
     this.providers.clear()
+    this.inFlightLoads.clear()
+    this.inFlightStops.clear()
     this.providersToLoad = []
     this.activatedProviders = null
     this.providersLoaded = false
@@ -438,16 +792,57 @@ export class SearchProviderRegistry {
       log.debug(
         `Loading ${this.providersToLoad.length} providers sequentially (reason: ${reason})...`
       )
-      while (this.providersToLoad.length > 0) {
-        const provider = this.providersToLoad[0]!
+      const visited = new Set<string>()
+      const failedErrors: Error[] = []
+      const pendingToLoad = [...this.providersToLoad]
+      while (pendingToLoad.length > 0) {
+        const provider = pendingToLoad.shift()!
+        if (visited.has(provider.id)) continue
+        visited.add(provider.id)
         this.assertActive(generation)
-        await this.load(provider)
+        const stateBefore = this.lifecycleStates.get(provider.id)?.state
+        if (
+          !this.providers.has(provider.id) ||
+          stateBefore === 'stopped' ||
+          stateBefore === 'destroyed'
+        ) {
+          continue
+        }
+        const entry = await this.loadProviderInternal(provider.id, generation)
+        if (entry.state === 'degraded') {
+          failedErrors.push(
+            new Error(entry.errorMessage ?? entry.reasonCode ?? 'SEARCH_PROVIDER_LOAD_FAILED')
+          )
+        }
         this.assertActive(generation)
-        this.providersToLoad.shift()
-        await new Promise<void>((resolve) => setImmediate(resolve))
+        if (pendingToLoad.length > 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
+      }
+      for (const provider of this.providers.values()) {
+        if (visited.has(provider.id)) continue
+        visited.add(provider.id)
+        this.assertActive(generation)
+        const currentState = this.lifecycleStates.get(provider.id)?.state
+        if (currentState === 'registered' || currentState === 'degraded') {
+          const entry = await this.loadProviderInternal(provider.id, generation)
+          if (entry.state === 'degraded') {
+            failedErrors.push(
+              new Error(entry.errorMessage ?? entry.reasonCode ?? 'SEARCH_PROVIDER_LOAD_FAILED')
+            )
+          }
+        }
       }
       this.assertActive(generation)
-      this.providersToLoad = []
+      if (failedErrors.length > 0 || this.providersToLoad.length > 0) {
+        const summaryError =
+          failedErrors[0] ??
+          new Error(`SEARCH_PROVIDER_LOAD_INCOMPLETE (${this.providersToLoad.length} pending)`)
+        log.warn(
+          `Search provider load finished incomplete (failed=${failedErrors.length}, pending=${this.providersToLoad.length}); deferring readiness for retry`
+        )
+        throw summaryError
+      }
       this.providersLoaded = true
       log.info('All providers loaded successfully')
     } finally {

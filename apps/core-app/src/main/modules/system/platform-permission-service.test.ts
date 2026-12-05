@@ -452,4 +452,166 @@ describe('platform-permission-service', () => {
       PlatformPermissionService.getInstance().openSystemSettings('linux')
     ).rejects.toThrow('Linux system settings is unavailable')
   })
+
+  it('opens macOS and Windows system settings and fails closed on unsupported platforms', async () => {
+    const service = PlatformPermissionService.getInstance()
+
+    await expect(service.openSystemSettings('darwin')).resolves.toBeUndefined()
+    expect(openExternalMock).toHaveBeenCalledWith(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy'
+    )
+
+    await expect(service.openSystemSettings('win32')).resolves.toBeUndefined()
+    expect(openExternalMock).toHaveBeenCalledWith('ms-settings:privacy')
+
+    await expect(service.openSystemSettings('freebsd' as NodeJS.Platform)).rejects.toThrow(
+      'System settings is unsupported on platform: freebsd'
+    )
+  })
+
+  it('routes accessibility, screen recording, and full disk access across darwin/win32/linux', () => {
+    const service = PlatformPermissionService.getInstance()
+
+    const darwinAccessibility = withPlatform('darwin', () => service.checkAccessibility())
+    expect(darwinAccessibility).toMatchObject({
+      status: PermissionStatus.GRANTED,
+      canRequest: true
+    })
+
+    for (const platform of ['win32', 'linux'] as const) {
+      const accessibility = withPlatform(platform, () => service.checkAccessibility())
+      const screenRecording = withPlatform(platform, () => service.checkScreenRecording())
+      const fullDiskAccess = withPlatform(platform, () => service.checkFullDiskAccess())
+
+      expect(accessibility).toEqual({
+        status: PermissionStatus.UNSUPPORTED,
+        canRequest: false,
+        message: 'Accessibility permission is only available on macOS'
+      })
+      expect(screenRecording).toEqual({
+        status: PermissionStatus.UNSUPPORTED,
+        canRequest: false,
+        message: 'Screen recording permission status is only available on macOS'
+      })
+      expect(fullDiskAccess).toEqual({
+        status: PermissionStatus.UNSUPPORTED,
+        canRequest: false,
+        message: 'Full Disk Access is a macOS-only concept'
+      })
+    }
+  })
+
+  it('evaluates admin privileges and microphone denial policies per platform', () => {
+    const service = PlatformPermissionService.getInstance()
+
+    const darwinAdmin = withPlatform('darwin', () => service.checkAdminPrivileges())
+    expect(darwinAdmin).toEqual({
+      status: PermissionStatus.UNSUPPORTED,
+      canRequest: false,
+      message: 'Admin privileges check is only available on Windows and Linux'
+    })
+
+    const originalGetuid = process.getuid
+    process.getuid = () => 1000
+    try {
+      const linuxNonRoot = withPlatform('linux', () => service.checkAdminPrivileges())
+      expect(linuxNonRoot).toMatchObject({
+        status: PermissionStatus.DENIED,
+        canRequest: false
+      })
+
+      process.getuid = () => 0
+      const linuxRoot = withPlatform('linux', () => service.checkAdminPrivileges())
+      expect(linuxRoot).toMatchObject({
+        status: PermissionStatus.GRANTED,
+        canRequest: false
+      })
+    } finally {
+      process.getuid = originalGetuid
+    }
+
+    getMediaAccessStatusMock.mockReturnValue('denied')
+    expect(withPlatform('win32', () => service.checkMicrophone())).toMatchObject({
+      status: PermissionStatus.DENIED,
+      canRequest: true
+    })
+    expect(withPlatform('linux', () => service.checkMicrophone())).toMatchObject({
+      status: PermissionStatus.DENIED,
+      canRequest: false
+    })
+  })
+
+  it('applies platform-specific file access denial hints and default path fail-closed rules', () => {
+    const service = PlatformPermissionService.getInstance()
+    const missingPath = path.join(os.tmpdir(), 'tuff-missing-file-access-probe')
+    const blockedPath = path.join(os.tmpdir(), 'tuff-blocked-file-access-probe')
+
+    const opendirSpy = vi.spyOn(fs, 'opendirSync').mockImplementation((target) => {
+      if (target === blockedPath) {
+        throw Object.assign(new Error('denied'), { code: 'EACCES' })
+      }
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+    })
+
+    try {
+      const winDenied = withPlatform('win32', () =>
+        service.checkFileAccess(blockedPath, { allowPrompt: true })
+      )
+      expect(winDenied.status).toBe(PermissionStatus.DENIED)
+      expect(winDenied.message).toContain('administrator privileges')
+
+      const linuxDenied = withPlatform('linux', () =>
+        service.checkFileAccess(blockedPath, { allowPrompt: true })
+      )
+      expect(linuxDenied.status).toBe(PermissionStatus.DENIED)
+      expect(linuxDenied.message).toContain('file access permissions')
+
+      expect(withPlatform('darwin', () => service.checkFileAccess(missingPath))).toMatchObject({
+        status: PermissionStatus.NOT_DETERMINED,
+        canRequest: true
+      })
+      expect(withPlatform('linux', () => service.checkFileAccess(missingPath))).toMatchObject({
+        status: PermissionStatus.NOT_DETERMINED,
+        canRequest: false
+      })
+      expect(withPlatform('freebsd' as NodeJS.Platform, () => service.checkFileAccess())).toEqual({
+        status: PermissionStatus.UNSUPPORTED,
+        canRequest: false,
+        message: 'File access permission check is not supported on platform: freebsd'
+      })
+    } finally {
+      opendirSpy.mockRestore()
+    }
+  })
+
+  it('routes notification and microphone requests across darwin/win32/linux', async () => {
+    const service = PlatformPermissionService.getInstance()
+
+    await expect(
+      withPlatform('darwin', () => service.requestPermission(PermissionType.NOTIFICATIONS))
+    ).resolves.toBe(true)
+    expect(openExternalMock).toHaveBeenCalledWith(
+      'x-apple.systempreferences:com.apple.preference.notifications'
+    )
+
+    await expect(
+      withPlatform('win32', () => service.requestPermission(PermissionType.NOTIFICATIONS))
+    ).resolves.toBe(true)
+    expect(openExternalMock).toHaveBeenCalledWith('ms-settings:notifications')
+
+    await expect(
+      withPlatform('win32', () => service.requestPermission(PermissionType.MICROPHONE))
+    ).resolves.toBe(true)
+    expect(openExternalMock).toHaveBeenCalledWith('ms-settings:privacy-microphone')
+
+    await expect(
+      withPlatform('linux', () => service.requestPermission(PermissionType.MICROPHONE))
+    ).resolves.toBe(false)
+    await expect(
+      withPlatform('darwin', () => service.requestPermission(PermissionType.ADMIN_PRIVILEGES))
+    ).resolves.toBe(false)
+    await expect(
+      withPlatform('win32', () => service.requestPermission(PermissionType.ADMIN_PRIVILEGES))
+    ).resolves.toBe(false)
+  })
 })

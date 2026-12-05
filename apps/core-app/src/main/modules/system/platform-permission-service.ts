@@ -12,6 +12,11 @@ import path from 'node:path'
 import process from 'node:process'
 import { StorageList } from '@talex-touch/utils'
 import { getLogger } from '@talex-touch/utils/common/logger'
+import {
+  osAdapterUnsupported,
+  withOSAdapterResult,
+  type OSAdapterResult
+} from '@talex-touch/utils/electron'
 import { getTuffTransportMain } from '@talex-touch/utils/transport/main'
 import { defineEvent } from '@talex-touch/utils/transport/event/builder'
 import { app, Notification, shell, systemPreferences } from 'electron'
@@ -88,21 +93,30 @@ function toErrorCode(error: unknown): string | undefined {
     : undefined
 }
 
-function resolveDefaultFileAccessPath(platform: NodeJS.Platform): {
-  path?: string
-  unsupportedReason?: string
-} {
-  switch (platform) {
-    case 'win32':
-      return { path: 'C:\\' }
-    case 'darwin':
-      return { path: '/Applications' }
-    case 'linux':
-      return { path: '/usr' }
-    default:
-      return {
-        unsupportedReason: `File access permission check is not supported on platform: ${platform}`
-      }
+function resolveDefaultFileAccessPath(platform: NodeJS.Platform): OSAdapterResult<string> {
+  return withOSAdapterResult<void, string>({
+    platform,
+    win32: () => 'C:\\',
+    darwin: () => '/Applications',
+    linux: () => '/usr',
+    unsupportedReasonCode: 'PERMISSION_FILE_ACCESS_UNSUPPORTED_PLATFORM',
+    unsupportedRecovery: `File access permission check is not supported on platform: ${platform}`
+  })
+}
+
+function unwrapPermissionCheckAdapter(
+  result: OSAdapterResult<PermissionCheckResult>
+): PermissionCheckResult {
+  if (result.status === 'supported') {
+    return result.value
+  }
+  if (result.status === 'degraded' && result.value) {
+    return result.value
+  }
+  return {
+    status: PermissionStatus.UNSUPPORTED,
+    canRequest: false,
+    message: result.recovery ?? result.reasonCode
   }
 }
 
@@ -161,31 +175,31 @@ export class PlatformPermissionService {
    * Check accessibility permission (macOS only)
    */
   public checkAccessibility(): PermissionCheckResult {
-    if (process.platform !== 'darwin') {
-      return {
-        status: PermissionStatus.UNSUPPORTED,
-        canRequest: false,
-        message: 'Accessibility permission is only available on macOS'
-      }
-    }
+    const adapterResult = withOSAdapterResult<void, PermissionCheckResult>({
+      darwin: () => {
+        try {
+          const isTrusted = systemPreferences.isTrustedAccessibilityClient(false)
+          return {
+            status: isTrusted ? PermissionStatus.GRANTED : PermissionStatus.DENIED,
+            canRequest: true,
+            message: isTrusted
+              ? 'Accessibility permission is granted'
+              : 'Accessibility permission is required for app scanning features'
+          }
+        } catch (error) {
+          platformPermissionLog.error('Failed to check accessibility permission', { error })
+          return {
+            status: PermissionStatus.NOT_DETERMINED,
+            canRequest: false,
+            message: 'Unable to check accessibility permission status'
+          }
+        }
+      },
+      unsupportedReasonCode: 'PERMISSION_ACCESSIBILITY_UNSUPPORTED_PLATFORM',
+      unsupportedRecovery: 'Accessibility permission is only available on macOS'
+    })
 
-    try {
-      const isTrusted = systemPreferences.isTrustedAccessibilityClient(false)
-      return {
-        status: isTrusted ? PermissionStatus.GRANTED : PermissionStatus.DENIED,
-        canRequest: true,
-        message: isTrusted
-          ? 'Accessibility permission is granted'
-          : 'Accessibility permission is required for app scanning features'
-      }
-    } catch (error) {
-      platformPermissionLog.error('Failed to check accessibility permission', { error })
-      return {
-        status: PermissionStatus.NOT_DETERMINED,
-        canRequest: false,
-        message: 'Unable to check accessibility permission status'
-      }
-    }
+    return unwrapPermissionCheckAdapter(adapterResult)
   }
 
   /**
@@ -198,42 +212,55 @@ export class PlatformPermissionService {
    * back to UNVERIFIABLE everywhere else.
    */
   public async checkNotifications(): Promise<PermissionCheckResult> {
-    if (process.platform === 'darwin') {
-      if (!Notification.isSupported()) {
-        return {
-          status: PermissionStatus.UNSUPPORTED,
-          canRequest: false,
-          message: 'Native notifications are not supported on this macOS build'
+    const adapterResult = withOSAdapterResult<void, Promise<PermissionCheckResult>>({
+      darwin: () => {
+        if (!Notification.isSupported()) {
+          return osAdapterUnsupported(
+            'PERMISSION_NOTIFICATIONS_DARWIN_UNSUPPORTED',
+            'Native notifications are not supported on this macOS build'
+          )
         }
-      }
 
-      if (app.isPackaged) {
-        const native = await this.readNativeNotificationStatus()
-        if (native) {
-          return native
-        }
-      }
+        return (async () => {
+          if (app.isPackaged) {
+            const native = await this.readNativeNotificationStatus()
+            if (native) {
+              return native
+            }
+          }
 
-      return {
-        status: PermissionStatus.UNVERIFIABLE,
-        canRequest: true,
-        message:
-          'Native notifications are supported, but the permission state could not be read here. Please confirm it in System Settings.'
-      }
+          return {
+            status: PermissionStatus.UNVERIFIABLE,
+            canRequest: true,
+            message:
+              'Native notifications are supported, but the permission state could not be read here. Please confirm it in System Settings.'
+          }
+        })()
+      },
+      win32: () =>
+        osAdapterUnsupported(
+          'PERMISSION_NOTIFICATIONS_WINDOWS_UNVERIFIABLE',
+          'Windows notification permission cannot be verified programmatically'
+        ),
+      linux: () =>
+        osAdapterUnsupported(
+          'PERMISSION_NOTIFICATIONS_LINUX_UNVERIFIABLE',
+          'Linux notification permission depends on desktop environment and is not verifiable'
+        ),
+      unsupportedReasonCode: 'PERMISSION_NOTIFICATIONS_UNSUPPORTED_PLATFORM',
+      unsupportedRecovery: 'Notification permission cannot be verified on this platform'
+    })
+
+    if (adapterResult.status === 'supported') {
+      return await adapterResult.value
     }
-
-    if (process.platform === 'win32') {
-      return {
-        status: PermissionStatus.UNSUPPORTED,
-        canRequest: false,
-        message: 'Windows notification permission cannot be verified programmatically'
-      }
+    if (adapterResult.status === 'degraded' && adapterResult.value) {
+      return await adapterResult.value
     }
-
     return {
       status: PermissionStatus.UNSUPPORTED,
       canRequest: false,
-      message: 'Linux notification permission depends on desktop environment and is not verifiable'
+      message: adapterResult.recovery ?? adapterResult.reasonCode
     }
   }
 
@@ -303,6 +330,11 @@ export class PlatformPermissionService {
       const status = systemPreferences.getMediaAccessStatus(
         'microphone' as Parameters<typeof systemPreferences.getMediaAccessStatus>[0]
       )
+      const canRequestPolicy = withOSAdapterResult<void, boolean>({
+        darwin: () => true,
+        win32: () => true,
+        linux: () => status !== 'denied'
+      })
       return {
         status:
           status === 'granted'
@@ -310,8 +342,7 @@ export class PlatformPermissionService {
             : status === 'denied'
               ? PermissionStatus.DENIED
               : PermissionStatus.NOT_DETERMINED,
-        canRequest:
-          process.platform === 'darwin' || process.platform === 'win32' || status !== 'denied',
+        canRequest: canRequestPolicy.status === 'supported' ? canRequestPolicy.value : false,
         message: `Microphone permission: ${status}`
       }
     } catch (error) {
@@ -328,87 +359,92 @@ export class PlatformPermissionService {
    * Check screen recording permission (macOS only)
    */
   public checkScreenRecording(): PermissionCheckResult {
-    if (
-      process.platform !== 'darwin' ||
-      typeof systemPreferences.getMediaAccessStatus !== 'function'
-    ) {
-      return {
-        status: PermissionStatus.UNSUPPORTED,
-        canRequest: false,
-        message: 'Screen recording permission status is only available on macOS'
-      }
-    }
+    const adapterResult = withOSAdapterResult<void, PermissionCheckResult>({
+      darwin: () => {
+        if (typeof systemPreferences.getMediaAccessStatus !== 'function') {
+          return osAdapterUnsupported(
+            'PERMISSION_SCREEN_RECORDING_API_UNAVAILABLE',
+            'Screen recording permission status is only available on macOS'
+          )
+        }
 
-    try {
-      const status = systemPreferences.getMediaAccessStatus(
-        'screen' as Parameters<typeof systemPreferences.getMediaAccessStatus>[0]
-      )
-      return {
-        status:
-          status === 'granted'
-            ? PermissionStatus.GRANTED
-            : status === 'denied'
-              ? PermissionStatus.DENIED
-              : PermissionStatus.NOT_DETERMINED,
-        canRequest: true,
-        message: `Screen recording permission: ${status}`
-      }
-    } catch (error) {
-      platformPermissionLog.error('Failed to check screen recording permission', { error })
-      return {
-        status: PermissionStatus.NOT_DETERMINED,
-        canRequest: true,
-        message: 'Unable to check screen recording permission status'
-      }
-    }
+        try {
+          const status = systemPreferences.getMediaAccessStatus(
+            'screen' as Parameters<typeof systemPreferences.getMediaAccessStatus>[0]
+          )
+          return {
+            status:
+              status === 'granted'
+                ? PermissionStatus.GRANTED
+                : status === 'denied'
+                  ? PermissionStatus.DENIED
+                  : PermissionStatus.NOT_DETERMINED,
+            canRequest: true,
+            message: `Screen recording permission: ${status}`
+          }
+        } catch (error) {
+          platformPermissionLog.error('Failed to check screen recording permission', { error })
+          return {
+            status: PermissionStatus.NOT_DETERMINED,
+            canRequest: true,
+            message: 'Unable to check screen recording permission status'
+          }
+        }
+      },
+      unsupportedReasonCode: 'PERMISSION_SCREEN_RECORDING_UNSUPPORTED_PLATFORM',
+      unsupportedRecovery: 'Screen recording permission status is only available on macOS'
+    })
+
+    return unwrapPermissionCheckAdapter(adapterResult)
   }
 
   /**
    * Check admin privileges (Windows/Linux only)
    */
   public checkAdminPrivileges(): PermissionCheckResult {
-    if (process.platform === 'win32') {
-      try {
-        const isAdmin = this.isWindowsAdmin()
-        if (isAdmin === null) {
+    const adapterResult = withOSAdapterResult<void, PermissionCheckResult>({
+      win32: () => {
+        try {
+          const isAdmin = this.isWindowsAdmin()
+          if (isAdmin === null) {
+            return {
+              status: PermissionStatus.NOT_DETERMINED,
+              canRequest: false,
+              message: 'Unable to verify administrator privileges on Windows'
+            }
+          }
+          return {
+            status: isAdmin ? PermissionStatus.GRANTED : PermissionStatus.DENIED,
+            canRequest: true,
+            message: isAdmin
+              ? 'Administrator privileges are available'
+              : 'Administrator privileges are not active for current process'
+          }
+        } catch (error) {
+          platformPermissionLog.error('Failed to check admin privileges', { error })
           return {
             status: PermissionStatus.NOT_DETERMINED,
             canRequest: false,
-            message: 'Unable to verify administrator privileges on Windows'
+            message: 'Unable to check administrator privileges status'
           }
         }
+      },
+      linux: () => {
+        // On Linux, check if running as root (not recommended for security)
+        const isRoot = process.getuid && process.getuid() === 0
         return {
-          status: isAdmin ? PermissionStatus.GRANTED : PermissionStatus.DENIED,
-          canRequest: true,
-          message: isAdmin
-            ? 'Administrator privileges are available'
-            : 'Administrator privileges are not active for current process'
-        }
-      } catch (error) {
-        platformPermissionLog.error('Failed to check admin privileges', { error })
-        return {
-          status: PermissionStatus.NOT_DETERMINED,
+          status: isRoot ? PermissionStatus.GRANTED : PermissionStatus.DENIED,
           canRequest: false,
-          message: 'Unable to check administrator privileges status'
+          message: isRoot
+            ? 'Running with root privileges'
+            : 'Root privileges may be needed for some system directories'
         }
-      }
-    } else if (process.platform === 'linux') {
-      // On Linux, check if running as root (not recommended for security)
-      const isRoot = process.getuid && process.getuid() === 0
-      return {
-        status: isRoot ? PermissionStatus.GRANTED : PermissionStatus.DENIED,
-        canRequest: false,
-        message: isRoot
-          ? 'Running with root privileges'
-          : 'Root privileges may be needed for some system directories'
-      }
-    } else {
-      return {
-        status: PermissionStatus.UNSUPPORTED,
-        canRequest: false,
-        message: 'Admin privileges check is only available on Windows and Linux'
-      }
-    }
+      },
+      unsupportedReasonCode: 'PERMISSION_ADMIN_PRIVILEGES_UNSUPPORTED_PLATFORM',
+      unsupportedRecovery: 'Admin privileges check is only available on Windows and Linux'
+    })
+
+    return unwrapPermissionCheckAdapter(adapterResult)
   }
 
   /**
@@ -513,15 +549,18 @@ export class PlatformPermissionService {
     filePath?: string,
     options: FileAccessProbeOptions = {}
   ): PermissionCheckResult {
-    const fallback = resolveDefaultFileAccessPath(process.platform)
-    if (!filePath && !fallback.path) {
-      return {
-        status: PermissionStatus.UNSUPPORTED,
-        canRequest: false,
-        message: fallback.unsupportedReason
+    let testPath = filePath
+    if (!testPath) {
+      const fallback = resolveDefaultFileAccessPath(process.platform)
+      if (fallback.status !== 'supported') {
+        return {
+          status: PermissionStatus.UNSUPPORTED,
+          canRequest: false,
+          message: fallback.recovery ?? fallback.reasonCode
+        }
       }
+      testPath = fallback.value
     }
-    const testPath = filePath || fallback.path!
     const status = this.probeFileAccessStatus(testPath, options)
 
     switch (status) {
@@ -531,22 +570,34 @@ export class PlatformPermissionService {
           canRequest: false,
           message: `File access to ${testPath} is granted`
         }
-      case PermissionStatus.DENIED:
+      case PermissionStatus.DENIED: {
+        const denialPolicy = withOSAdapterResult<void, string>({
+          win32: () => 'May require administrator privileges.',
+          darwin: () => 'May require file access permissions.',
+          linux: () => 'May require file access permissions.'
+        })
+        const denialHint =
+          denialPolicy.status === 'supported'
+            ? denialPolicy.value
+            : 'May require file access permissions.'
         return {
           status,
           canRequest: true,
-          message: `File access to ${testPath} is denied. ${
-            process.platform === 'win32'
-              ? 'May require administrator privileges.'
-              : 'May require file access permissions.'
-          }`
+          message: `File access to ${testPath} is denied. ${denialHint}`
         }
-      default:
+      }
+      default: {
+        const undeterminedPolicy = withOSAdapterResult<void, boolean>({
+          darwin: () => true,
+          win32: () => false,
+          linux: () => false
+        })
         return {
           status: PermissionStatus.NOT_DETERMINED,
-          canRequest: process.platform === 'darwin',
+          canRequest: undeterminedPolicy.status === 'supported' ? undeterminedPolicy.value : false,
           message: `File access to ${testPath} could not be determined`
         }
+      }
     }
   }
 
@@ -555,45 +606,45 @@ export class PlatformPermissionService {
    * openable with Full Disk Access, so a successful open implies FDA is granted.
    */
   public checkFullDiskAccess(): PermissionCheckResult {
-    if (process.platform !== 'darwin') {
-      return {
-        status: PermissionStatus.UNSUPPORTED,
-        canRequest: false,
-        message: 'Full Disk Access is a macOS-only concept'
-      }
-    }
-
-    const probePath = path.join(
-      os.homedir(),
-      'Library',
-      'Application Support',
-      'com.apple.TCC',
-      'TCC.db'
-    )
-    try {
-      const fd = fs.openSync(probePath, 'r')
-      fs.closeSync(fd)
-      return {
-        status: PermissionStatus.GRANTED,
-        canRequest: false,
-        message: 'Full Disk Access is granted'
-      }
-    } catch (error) {
-      const code = toErrorCode(error)
-      if (code === 'EPERM' || code === 'EACCES') {
-        return {
-          status: PermissionStatus.DENIED,
-          canRequest: true,
-          message: 'Full Disk Access is not granted'
+    const adapterResult = withOSAdapterResult<void, PermissionCheckResult>({
+      darwin: () => {
+        const probePath = path.join(
+          os.homedir(),
+          'Library',
+          'Application Support',
+          'com.apple.TCC',
+          'TCC.db'
+        )
+        try {
+          const fd = fs.openSync(probePath, 'r')
+          fs.closeSync(fd)
+          return {
+            status: PermissionStatus.GRANTED,
+            canRequest: false,
+            message: 'Full Disk Access is granted'
+          }
+        } catch (error) {
+          const code = toErrorCode(error)
+          if (code === 'EPERM' || code === 'EACCES') {
+            return {
+              status: PermissionStatus.DENIED,
+              canRequest: true,
+              message: 'Full Disk Access is not granted'
+            }
+          }
+          // ENOENT etc.: the probe file may not exist on this macOS build; we cannot tell.
+          return {
+            status: PermissionStatus.NOT_DETERMINED,
+            canRequest: true,
+            message: 'Full Disk Access status could not be determined'
+          }
         }
-      }
-      // ENOENT etc.: the probe file may not exist on this macOS build; we cannot tell.
-      return {
-        status: PermissionStatus.NOT_DETERMINED,
-        canRequest: true,
-        message: 'Full Disk Access status could not be determined'
-      }
-    }
+      },
+      unsupportedReasonCode: 'PERMISSION_FULL_DISK_ACCESS_UNSUPPORTED_PLATFORM',
+      unsupportedRecovery: 'Full Disk Access is a macOS-only concept'
+    })
+
+    return unwrapPermissionCheckAdapter(adapterResult)
   }
 
   public hasFullDiskAccess(): boolean {
@@ -615,7 +666,13 @@ export class PlatformPermissionService {
   public checkFileAccessRoots(
     options: FileAccessRootCheckOptions = {}
   ): FileAccessRootCheckResult[] {
-    const probeAccess = options.probeAccess ?? process.platform !== 'darwin'
+    const defaultProbe = withOSAdapterResult<void, boolean>({
+      darwin: () => false,
+      win32: () => true,
+      linux: () => true
+    })
+    const probeAccess =
+      options.probeAccess ?? (defaultProbe.status === 'supported' ? defaultProbe.value : false)
     const allowPrompt = options.allowPrompt ?? false
 
     return getFileAccessRootDescriptors().map((root) => {
@@ -687,89 +744,108 @@ $principal.IsInRole([Security.Principal.WindowsBuiltinRole]::Administrator)
    * Request permission (opens system settings where applicable)
    */
   public async requestPermission(type: PermissionType): Promise<boolean> {
+    const executeAdapter = (adapter: OSAdapterResult<Promise<boolean>>): Promise<boolean> =>
+      adapter.status === 'supported' ? adapter.value : Promise.resolve(false)
+
     switch (type) {
       case PermissionType.ACCESSIBILITY:
-        if (process.platform === 'darwin') {
-          systemPreferences.isTrustedAccessibilityClient(true)
-          // Open macOS System Preferences > Security & Privacy > Privacy > Accessibility
-          await shell.openExternal(
-            'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
-          )
-          return true
-        }
-        break
+        return executeAdapter(
+          withOSAdapterResult<void, Promise<boolean>>({
+            darwin: async () => {
+              systemPreferences.isTrustedAccessibilityClient(true)
+              // Open macOS System Preferences > Security & Privacy > Privacy > Accessibility
+              await shell.openExternal(
+                'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+              )
+              return true
+            }
+          })
+        )
 
       case PermissionType.NOTIFICATIONS:
-        if (process.platform === 'darwin') {
-          // macOS notification settings
-          await shell.openExternal('x-apple.systempreferences:com.apple.preference.notifications')
-          return true
-        } else if (process.platform === 'win32') {
-          // Windows notification settings
-          await shell.openExternal('ms-settings:notifications')
-          return true
-        } else if (process.platform === 'linux') {
-          await this.openSystemSettings('linux')
-          return true
-        }
-        break
+        return executeAdapter(
+          withOSAdapterResult<void, Promise<boolean>>({
+            darwin: async () => {
+              await shell.openExternal(
+                'x-apple.systempreferences:com.apple.preference.notifications'
+              )
+              return true
+            },
+            win32: async () => {
+              await shell.openExternal('ms-settings:notifications')
+              return true
+            },
+            linux: async () => {
+              await this.openSystemSettings('linux')
+              return true
+            }
+          })
+        )
 
       case PermissionType.MICROPHONE:
-        if (process.platform === 'darwin') {
-          const status =
-            typeof systemPreferences.getMediaAccessStatus === 'function'
-              ? systemPreferences.getMediaAccessStatus(
-                  'microphone' as Parameters<typeof systemPreferences.getMediaAccessStatus>[0]
+        return executeAdapter(
+          withOSAdapterResult<void, Promise<boolean>>({
+            darwin: async () => {
+              const status =
+                typeof systemPreferences.getMediaAccessStatus === 'function'
+                  ? systemPreferences.getMediaAccessStatus(
+                      'microphone' as Parameters<typeof systemPreferences.getMediaAccessStatus>[0]
+                    )
+                  : undefined
+              if (status === 'denied') {
+                await shell.openExternal(
+                  'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'
                 )
-              : undefined
-          if (status === 'denied') {
-            await shell.openExternal(
-              'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'
-            )
-            return true
-          }
-          if (typeof systemPreferences.askForMediaAccess === 'function') {
-            return await systemPreferences.askForMediaAccess(
-              'microphone' as Parameters<typeof systemPreferences.askForMediaAccess>[0]
-            )
-          }
-        } else if (process.platform === 'win32') {
-          await shell.openExternal('ms-settings:privacy-microphone')
-          return true
-        }
-        break
+                return true
+              }
+              if (typeof systemPreferences.askForMediaAccess === 'function') {
+                return await systemPreferences.askForMediaAccess(
+                  'microphone' as Parameters<typeof systemPreferences.askForMediaAccess>[0]
+                )
+              }
+              return false
+            },
+            win32: async () => {
+              await shell.openExternal('ms-settings:privacy-microphone')
+              return true
+            }
+          })
+        )
 
       case PermissionType.SCREEN_RECORDING:
-        if (process.platform === 'darwin') {
-          await shell.openExternal(
-            'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
-          )
-          return true
-        }
-        break
+        return executeAdapter(
+          withOSAdapterResult<void, Promise<boolean>>({
+            darwin: async () => {
+              await shell.openExternal(
+                'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
+              )
+              return true
+            }
+          })
+        )
 
       case PermissionType.FULL_DISK_ACCESS:
-        if (process.platform === 'darwin') {
-          await shell.openExternal(
-            'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'
-          )
-          return true
-        }
-        break
+        return executeAdapter(
+          withOSAdapterResult<void, Promise<boolean>>({
+            darwin: async () => {
+              await shell.openExternal(
+                'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'
+              )
+              return true
+            }
+          })
+        )
 
       case PermissionType.ADMIN_PRIVILEGES:
-        if (process.platform === 'win32') {
-          // Show dialog explaining how to run as administrator
-          // User needs to restart the app with admin privileges
-          return false
-        }
-        break
+        return executeAdapter(
+          withOSAdapterResult<void, Promise<boolean>>({
+            win32: async () => false
+          })
+        )
 
       default:
         return false
     }
-
-    return false
   }
 
   /**
@@ -778,23 +854,21 @@ $principal.IsInRole([Security.Principal.WindowsBuiltinRole]::Administrator)
   public async openSystemSettings(platform?: NodeJS.Platform): Promise<void> {
     const targetPlatform = platform || process.platform
 
-    if (targetPlatform === 'darwin') {
-      // Open macOS System Preferences
-      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy')
-      return
+    const adapterResult = withOSAdapterResult<void, Promise<void>>({
+      platform: targetPlatform,
+      darwin: () =>
+        shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy'),
+      win32: () => shell.openExternal('ms-settings:privacy'),
+      linux: () => this.openLinuxSystemSettings(),
+      unsupportedReasonCode: 'PERMISSION_SETTINGS_UNSUPPORTED_PLATFORM',
+      unsupportedRecovery: `System settings is unsupported on platform: ${targetPlatform}`
+    })
+
+    if (adapterResult.status !== 'supported') {
+      throw new Error(adapterResult.recovery ?? adapterResult.reasonCode)
     }
 
-    if (targetPlatform === 'win32') {
-      // Open Windows Settings > Privacy
-      await shell.openExternal('ms-settings:privacy')
-      return
-    }
-
-    if (targetPlatform !== 'linux') {
-      throw new Error(`System settings is unsupported on platform: ${targetPlatform}`)
-    }
-
-    await this.openLinuxSystemSettings()
+    await adapterResult.value
   }
 
   private async openLinuxSystemSettings(): Promise<void> {

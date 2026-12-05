@@ -50,25 +50,26 @@
 
 上表 53 处。`plugin-module.ts` 的 14 处**全部**属于此类，它在「平台分支」排行里位列第六完全是误读。
 
-## ⚠️ 结论：`withOSAdapter` 目前还不是合格的迁移目标
+## 类型化 Adapter 契约与当前采用情况
 
-验收条 4 要求「平台能力结果暴露 supported/degraded/unsupported 以及稳定的 reason/recovery」。现有实现（`packages/utils/electron/env-tool.ts:79`）是：
+`packages/utils/electron/env-tool.ts` 已在保留向后兼容的 `withOSAdapter<R, T>()` 之外，新增类型化三态结果契约 `withOSAdapterResult<R, T>(options)`（输出 `OSAdapterStatus = 'supported' | 'degraded' | 'unsupported'`、`OSAdapterResult<T>` 联合类型，以及 `reasonCode` / `recovery`、可选 `onBeforeExecute` 和纯单测 `platform` 覆盖），并从 `packages/utils/electron/index.ts` 重新导出。
 
-```ts
-export function withOSAdapter<R, T>(options: OSAdapter<R, T>): T | undefined {
-  switch (process.platform) {
-    case 'win32': return options.win32?.(arg)
-    case 'darwin': return options.darwin?.(arg)
-    case 'linux': return options.linux?.(arg)
-    default: ...
-  }
-}
-```
+### 2026-12-06 实测复盘（`apps/core-app/src/main` 非测试文件，共扫描 1,131 个文件 / 132 个含 `process.platform`）
 
-返回 `T | undefined`，**既没有类型化的三态结果，也没有 reason/recovery 码**。把 B 类分支搬进去，只会把 `if/else` 换成回调形式，得不到验收条 4 要的东西——`undefined` 无法区分「不支持」与「支持但本次没结果」。
+| 用途 | 次数 | 说明 |
+|---|--:|---|
+| 比较（`===` / `!==`） | **302** | 条件分支判定（含原生/后端边界与待迁移策略分支） |
+| `switch (process.platform)` | **2** | 显式 switch 分支 |
+| 数据传递 / 参数转发 | **121** | telemetry、平台元数据与参数透传（如 `platform: process.platform`） |
+| 模板字符串 / 日志 / 类型注解 | **5** | 日志与类型表达，非运行期分支 |
+| **合计** | **430** | |
 
-**所以次序必须是：先给 `withOSAdapter`（或其继任者）补上类型化结果契约，再迁移 B 类。** 反过来做等于要迁两次。
+- **`withOSAdapter`（5 个文件）**：`core/startup-version-guard.ts`、`modules/box-tool/addon/apps/app-launch-adapter.ts`、`modules/box-tool/addon/apps/app-scanner.ts`、`modules/system/active-app.ts`、`modules/system/wallpaper-adapter.ts`。
+- **`withOSAdapterResult`（2 个文件）**：
+  - `modules/system/platform-permission-service.ts`：三路权限判定（`checkAccessibility`、`checkNotifications`、`checkMicrophone`、`checkScreenRecording`、`checkAdminPrivileges`、`checkFileAccess`、`checkFullDiskAccess`、`checkFileAccessRoots`、`requestPermission`、`openSystemSettings`、`resolveDefaultFileAccessPath`）已收敛至 `withOSAdapterResult` / `osAdapterUnsupported`，非测试代码 `process.platform` 出现次数从 **26**（含历史 25 处清单与 1 处默认值传递）降至 **5**（保留 macOS TCC/mdutil、Windows 管理员检查、默认值读取与参数转发等真实原生边界）。
+  - `modules/box-tool/addon/apps/services/app-index-evidence-service.ts`：`getPlatformEvidenceKeys()` 已通过 `withOSAdapterResult` 统一 darwin/win32/linux 与未知平台降级键列表（从 `app-provider.ts` 拆出）；`app-provider.ts` 现余 **12** 处（`isMac` 字段 + macOS mdls/Windows 扫描边界）。
 
-## 当前采用情况
+### 后续 B 类迁移优先级
 
-`withOSAdapter` 已在 5 个文件使用：`core/startup-version-guard.ts`、`modules/box-tool/addon/apps/app-launch-adapter.ts`、`modules/box-tool/addon/apps/app-scanner.ts`、`modules/system/active-app.ts`、`modules/system/wallpaper-adapter.ts`。
+- 保持 A 类显式原生边界不动（`everything-provider.ts`、`addon/apps/{darwin,win,linux}.ts`、`native-capabilities/*`）。
+- 下一步优先评估 `modules/system/desktop-shortcut.ts`、`modules/quick-ops/quick-ops-system-service.ts`、`modules/quick-ops/quick-ops-network-service.ts` 等三路能力策略分支向 `withOSAdapterResult` 收敛；`plugin-module.ts`（当前 29 处中 16 处为数据传递）与 `screenshot-service.ts`（8 处全为数据传递）继续按 E 类/平台元数据透传处理，不强行改写为策略分支。

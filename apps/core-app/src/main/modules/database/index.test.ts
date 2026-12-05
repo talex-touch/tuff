@@ -626,4 +626,28 @@ describe('DatabaseModule aux WAL checkpointing and shutdown teardown', () => {
     expect(module.isAuxReady()).toBe(false)
     expect(module.isSearchDbReady()).toBe(false)
   })
+
+  it('exposes libSQL client owner diagnostics via getClientDiagnostics and clears leaks on onDestroy', async () => {
+    const module = new DatabaseModule()
+    const registry = module.getClientRegistry()
+    const searchWriteClient = { close: vi.fn() }
+    registry.open({
+      role: 'search-write',
+      dbPath: '/tmp/search-index.db',
+      create: () => searchWriteClient
+    })
+
+    const activeSnapshot = module.getClientDiagnostics({ staleAfterMs: 0 })
+    expect(activeSnapshot.activeCount).toBe(1)
+    expect(activeSnapshot.owners['search-write']?.role).toBe('search-write')
+
+    await module.onDestroy()
+
+    expect(searchWriteClient.close).toHaveBeenCalledTimes(1)
+    const closedSnapshot = module.getClientDiagnostics({ staleAfterMs: 0 })
+    expect(closedSnapshot.activeCount).toBe(0)
+    expect(closedSnapshot.leakedCount).toBe(0)
+    expect(closedSnapshot.totalOpened).toBe(1)
+    expect(closedSnapshot.totalClosed).toBe(1)
+  })
 })

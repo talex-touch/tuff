@@ -50,6 +50,14 @@ import {
   reclaimIncrementalVacuumPages,
   type WalCheckpointMode
 } from './wal-maintenance'
+import {
+  DuplicateLibsqlClientOwnerError,
+  LibsqlClientRegistry,
+  type LibsqlClientDuplicateViolation,
+  type LibsqlClientOwnerRole,
+  type LibsqlClientRegistrySnapshot,
+  type LibsqlClientSessionEntry
+} from './client-registry'
 
 const dbLog = getLogger('database')
 const AUX_MIGRATION_MARKER_KEY = 'db.aux.migration.v2.complete'
@@ -112,6 +120,7 @@ export class DatabaseModule extends BaseModule {
   private backgroundStartupPromise: Promise<void> | null = null
   private destroying = false
   private disposeRetryExhaustedListener: (() => void) | null = null
+  private readonly clientRegistry = new LibsqlClientRegistry()
   private readonly walMaintenance = new DatabaseWalMaintenance({
     getClient: () => this.client,
     getAuxClient: () => this.auxClient,
@@ -139,6 +148,14 @@ export class DatabaseModule extends BaseModule {
 
   public getAuxClient(): Client | null {
     return this.auxClient
+  }
+
+  public getClientRegistry(): LibsqlClientRegistry {
+    return this.clientRegistry
+  }
+
+  public getClientDiagnostics(options?: { staleAfterMs?: number }): LibsqlClientRegistrySnapshot {
+    return this.clientRegistry.getSnapshot(options)
   }
 
   public isAuxEnabled(): boolean {
@@ -477,11 +494,7 @@ export class DatabaseModule extends BaseModule {
       meta: { dbPath }
     })
 
-    try {
-      client.close()
-    } catch {
-      // The handle is already unusable; ignore close failures.
-    }
+    this.clientRegistry.closeOwner(label, client)
 
     await this.quarantineCorruptDatabaseFiles(dbPath)
 
@@ -489,7 +502,13 @@ export class DatabaseModule extends BaseModule {
     // (e.g. WAL unsupported on the filesystem) must never leave this.client
     // pointing at the closed corrupt handle — migrations still run on the fresh,
     // empty database, just without the optimal pragmas.
-    const freshClient = createClient({ url: `file:${dbPath}`, timeout: MAIN_DB_BUSY_TIMEOUT_MS })
+    const { client: freshClient } = this.clientRegistry.open({
+      ownerId: label,
+      role: label,
+      dbPath,
+      onDuplicate: 'replace',
+      create: () => createClient({ url: `file:${dbPath}`, timeout: MAIN_DB_BUSY_TIMEOUT_MS })
+    })
     if (label === 'primary') {
       this.client = freshClient
       this.db = drizzle(freshClient, { schema })
@@ -967,10 +986,18 @@ export class DatabaseModule extends BaseModule {
     await this.resetOversizedSearchDatabase()
 
     const setupSearch = async (): Promise<void> => {
-      this.searchClient = createClient({
-        url: `file:${this.searchDbPath}`,
-        timeout: MAIN_DB_BUSY_TIMEOUT_MS
+      const { client: searchClient } = this.clientRegistry.open({
+        ownerId: 'search',
+        role: 'search',
+        dbPath: this.searchDbPath,
+        onDuplicate: 'replace',
+        create: () =>
+          createClient({
+            url: `file:${this.searchDbPath}`,
+            timeout: MAIN_DB_BUSY_TIMEOUT_MS
+          })
       })
+      this.searchClient = searchClient
       await this.configureSqliteClient(this.searchClient, 'search')
       // Search/file-index tables are rebuildable — no data migration. Apply the
       // same drizzle migrations to the dedicated file; providers re-index on
@@ -1047,11 +1074,7 @@ export class DatabaseModule extends BaseModule {
           error,
           meta: { dbPath: this.searchDbPath }
         })
-        try {
-          this.searchClient?.close()
-        } catch {
-          // ignore
-        }
+        this.clientRegistry.closeOwner('search', this.searchClient)
         this.searchClient = null
         await this.quarantineCorruptDatabaseFiles(this.searchDbPath)
         try {
@@ -1079,11 +1102,7 @@ export class DatabaseModule extends BaseModule {
           error,
           meta: { dbPath: this.searchDbPath }
         })
-        try {
-          this.searchClient?.close()
-        } catch {
-          // ignore
-        }
+        this.clientRegistry.closeOwner('search', this.searchClient)
         this.searchClient = null
         await deleteSearchIndexFiles(this.searchDbPath)
         try {
@@ -1101,11 +1120,7 @@ export class DatabaseModule extends BaseModule {
       }
       this.searchInitialized = false
       this.searchDb = null
-      try {
-        this.searchClient?.close()
-      } catch {
-        // ignore
-      }
+      this.clientRegistry.closeOwner('search', this.searchClient)
       this.searchClient = null
       this.searchDbPath = ''
     }
@@ -1119,10 +1134,18 @@ export class DatabaseModule extends BaseModule {
 
     try {
       this.auxDbPath = path.join(databaseDirPath, 'database-aux.db')
-      this.auxClient = createClient({
-        url: `file:${this.auxDbPath}`,
-        timeout: MAIN_DB_BUSY_TIMEOUT_MS
+      const { client: auxClient } = this.clientRegistry.open({
+        ownerId: 'aux',
+        role: 'aux',
+        dbPath: this.auxDbPath,
+        onDuplicate: 'replace',
+        create: () =>
+          createClient({
+            url: `file:${this.auxDbPath}`,
+            timeout: MAIN_DB_BUSY_TIMEOUT_MS
+          })
       })
+      this.auxClient = auxClient
       await this.configureSqliteClient(this.auxClient, 'aux')
       await this.ensureDatabaseIntegrity(this.auxDbPath, 'aux', this.probeDbIntegrity)
       const auxDb = drizzle(this.auxClient, { schema })
@@ -1155,11 +1178,7 @@ export class DatabaseModule extends BaseModule {
       this.auxInitialized = false
       setDbBusyRecovery('aux', null)
       this.auxDb = null
-      try {
-        this.auxClient?.close()
-      } catch {
-        // ignore
-      }
+      this.clientRegistry.closeOwner('aux', this.auxClient)
       this.auxClient = null
       this.auxDbPath = ''
     }
@@ -1224,7 +1243,14 @@ export class DatabaseModule extends BaseModule {
     } catch (error) {
       dbLog.warn('Failed to write database running marker', { error })
     }
-    this.client = createClient({ url: `file:${dbPath}`, timeout: MAIN_DB_BUSY_TIMEOUT_MS })
+    const { client: primaryClient } = this.clientRegistry.open({
+      ownerId: 'primary',
+      role: 'primary',
+      dbPath,
+      onDuplicate: 'replace',
+      create: () => createClient({ url: `file:${dbPath}`, timeout: MAIN_DB_BUSY_TIMEOUT_MS })
+    })
+    this.client = primaryClient
 
     this.db = drizzle(this.client, { schema })
 
@@ -1686,20 +1712,18 @@ export class DatabaseModule extends BaseModule {
     } catch (error) {
       dbLog.warn('Final aux WAL checkpoint on shutdown failed', { error })
     }
-    try {
-      primaryClient?.close()
-    } catch {
-      // ignore
-    }
-    try {
-      auxClient?.close()
-    } catch {
-      // ignore
-    }
-    try {
-      searchClient?.close()
-    } catch {
-      // ignore
+    this.clientRegistry.closeOwner('primary', primaryClient)
+    this.clientRegistry.closeOwner('aux', auxClient)
+    this.clientRegistry.closeOwner('search', searchClient)
+    const remainingLeaks = this.clientRegistry.detectLeaks(0)
+    if (remainingLeaks.length > 0) {
+      dbLog.warn('DatabaseManager shutdown left active libSQL sessions open', {
+        meta: {
+          owners: remainingLeaks.map((entry) => entry.ownerId),
+          count: remainingLeaks.length
+        }
+      })
+      await this.clientRegistry.closeAll()
     }
     // Clean shutdown reached: remove the running marker so the next boot skips
     // the full-file quick_check. (If we crash before here, the marker persists
@@ -1731,4 +1755,12 @@ export class DatabaseModule extends BaseModule {
 
 const databaseModule = new DatabaseModule()
 
-export { databaseModule }
+export {
+  databaseModule,
+  DuplicateLibsqlClientOwnerError,
+  LibsqlClientRegistry,
+  type LibsqlClientDuplicateViolation,
+  type LibsqlClientOwnerRole,
+  type LibsqlClientRegistrySnapshot,
+  type LibsqlClientSessionEntry
+}
