@@ -120,17 +120,28 @@ function safeDecode(value: string): string {
   }
 }
 
-/** Whether the host loaded KaTeX's stylesheet; without it the HTML output is unreadable. */
-function hasKatexStylesheet(): boolean {
+/**
+ * Whether the host loaded a compatible KaTeX 0.18 stylesheet; without it HTML output is unreadable
+ * and older 0.16 sheets (which lack `.katex .katex-base { display: inline-block }`) misalign DOM.
+ */
+export function hasKatexStylesheet(): boolean {
   if (typeof document === 'undefined' || !document.body || typeof getComputedStyle !== 'function')
     return false
   const probe = document.createElement('span')
   probe.className = 'katex'
   probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none'
+  const base = document.createElement('span')
+  base.className = 'katex-base'
+  probe.appendChild(base)
   document.body.appendChild(probe)
-  const family = getComputedStyle(probe).fontFamily
-  probe.remove()
-  return /katex/i.test(family)
+  try {
+    const family = getComputedStyle(probe).fontFamily
+    const baseDisplay = getComputedStyle(base).display
+    return /katex/i.test(family) && baseDisplay === 'inline-block'
+  }
+  finally {
+    probe.remove()
+  }
 }
 
 function highlightExtension(): TokenizerAndRendererExtension {

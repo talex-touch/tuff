@@ -93,7 +93,7 @@ function ensureExecutable(filePath, options = {}) {
 
   try {
     const mode = fsImpl.statSync(filePath).mode & 0o777
-    if ((mode & 0o111) === 0o111 && isExecutable(filePath, fsImpl)) {
+    if (mode === 0o755 && isExecutable(filePath, fsImpl)) {
       return { path: filePath, ok: true, status: 'already-executable' }
     }
   } catch {

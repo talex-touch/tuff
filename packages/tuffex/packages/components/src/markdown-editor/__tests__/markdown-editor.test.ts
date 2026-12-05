@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import * as components from '../../index'
+import { MarkdownRenderer, hasKatexStylesheet } from '../src/markdown-render'
 import TxMarkdownEditor from '../src/TxMarkdownEditor.vue'
 
 vi.mock('dompurify', () => ({
@@ -193,5 +194,55 @@ describe('txMarkdownEditor', () => {
     expect(emitted).not.toContain('\\|')
 
     wrapper.unmount()
+  })
+
+  it('requires KaTeX 0.18 .katex-base styling before emitting KaTeX HTML output', async () => {
+    let baseDisplay = 'inline'
+    const originalGetComputedStyle = window.getComputedStyle
+    const computedSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudoElt) => {
+      if (element.classList.contains('katex')) {
+        return { fontFamily: 'KaTeX_Main' } as CSSStyleDeclaration
+      }
+      if (element.classList.contains('katex-base') && element.parentElement?.classList.contains('katex')) {
+        return { display: baseDisplay } as CSSStyleDeclaration
+      }
+      return originalGetComputedStyle.call(window, element, pseudoElt)
+    })
+
+    try {
+      const renderOptions = {
+        math: true,
+        emoji: false,
+        highlight: false,
+        callouts: false,
+        sanitize: false,
+      }
+
+      // KaTeX 0.16 stylesheet lacks `.katex .katex-base { display: inline-block }`, so 0.18 DOM falls back to MathML.
+      expect(hasKatexStylesheet()).toBe(false)
+      expect(document.body.querySelector('.katex')).toBeNull()
+
+      const fallbackRenderer = new MarkdownRenderer(renderOptions)
+      expect(fallbackRenderer.typesetTex('x^2', false)).toBeNull()
+      await vi.dynamicImportSettled()
+      const mathml = fallbackRenderer.typesetTex('x^2', false)
+      expect(mathml).toContain('<math')
+      expect(mathml).not.toContain('katex-html')
+
+      // KaTeX 0.18 stylesheet adds `.katex .katex-base { display: inline-block }`.
+      baseDisplay = 'inline-block'
+      expect(hasKatexStylesheet()).toBe(true)
+      expect(document.body.querySelector('.katex')).toBeNull()
+
+      const htmlRenderer = new MarkdownRenderer(renderOptions)
+      expect(htmlRenderer.typesetTex('x^2', false)).toBeNull()
+      await vi.dynamicImportSettled()
+      const html = htmlRenderer.typesetTex('x^2', false)
+      expect(html).toContain('katex-html')
+      expect(html).toContain('katex-base')
+    }
+    finally {
+      computedSpy.mockRestore()
+    }
   })
 })

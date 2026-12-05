@@ -680,7 +680,8 @@ onBeforeUnmount(() => {
  * font files by URL, and a library build inlines those URLs without emitting
  * the fonts — every formula then renders in a fallback face, which is visibly
  * wrong because KaTeX positions glyphs against its own metrics. The host app
- * must include `katex/dist/katex.min.css` so its own bundler emits the fonts.
+ * must include a KaTeX 0.18 stylesheet (`katex/dist/katex.min.css`, which defines
+ * `.katex .katex-base`) so its own bundler emits the fonts and 0.18 layout rules.
  *
  * The vendored GitHub sheet is not `@import`-ed here either. `index.ts` imports
  * it as a module specifier, which the bundler loads exactly once; an SFC

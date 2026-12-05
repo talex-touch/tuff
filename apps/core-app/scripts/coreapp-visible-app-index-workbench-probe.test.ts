@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  OPEN_MANAGER_EVALUATE_TIMEOUT_MS,
+  OPEN_MANAGER_EXPRESSION_TIMEOUT_MS,
   buildDiagnosticRefreshExpression,
   buildIsolatedAppSetting,
   buildSeedExpression,
@@ -118,7 +120,10 @@ describe('visible app index workbench probe helpers', () => {
   })
 
   it('routes through /setting/file-index -> /setting/applications to open the launch-zone drawer', () => {
+    expect(OPEN_MANAGER_EVALUATE_TIMEOUT_MS).toBeGreaterThan(OPEN_MANAGER_EXPRESSION_TIMEOUT_MS)
     const expr = openManagerExpression()
+    expect(expr).toContain('const deadline = Date.now() +')
+    expect(expr).toContain('Math.min(deadline, Date.now() + stepMaxMs)')
     expect(expr).toContain('/setting/file-index')
     expect(expr).toContain('/setting/applications')
     expect(expr).toContain('[data-testid="app-index-launch-zone"] .app-index-manager')

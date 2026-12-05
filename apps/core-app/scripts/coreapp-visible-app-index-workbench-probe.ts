@@ -909,17 +909,21 @@ export function buildDiagnosticRefreshExpression(seedEntries: ManagedEntrySeed[]
   }`
 }
 
-export function openManagerExpression(): string {
+export const OPEN_MANAGER_EXPRESSION_TIMEOUT_MS = 35_000
+export const OPEN_MANAGER_EVALUATE_TIMEOUT_MS = 45_000
+
+export function openManagerExpression(timeoutMs = OPEN_MANAGER_EXPRESSION_TIMEOUT_MS): string {
   return `async () => {
     const textOf = (node) => (node?.textContent || '').replace(/\\s+/g, ' ').trim()
-    const waitForValue = async (read, timeoutMs = 12000) => {
-      const startedAt = Date.now()
-      while (Date.now() - startedAt < timeoutMs) {
+    const deadline = Date.now() + ${timeoutMs}
+    const waitForValue = async (read, stepMaxMs = 12000) => {
+      const stepDeadline = Math.min(deadline, Date.now() + stepMaxMs)
+      while (Date.now() < stepDeadline) {
         const value = read()
         if (value) return value
         await new Promise((resolve) => setTimeout(resolve, 200))
       }
-      return null
+      return read() || null
     }
     const findManagerButton = () =>
       Array.from(document.querySelectorAll('button')).find((button) => {
@@ -1518,7 +1522,7 @@ async function runProbe(options: CliOptions): Promise<ProbeResult> {
       const openResult = await evaluate<{ opened: boolean; reason?: string; text?: string }>(
         send,
         `(${openManagerExpression()})()`,
-        30_000
+        OPEN_MANAGER_EVALUATE_TIMEOUT_MS
       )
       if (!openResult.opened) {
         result.failures.push(openResult.reason || 'app index manager did not open')

@@ -69,15 +69,17 @@ afterEach(() => {
 
 describe('ensure-node-pty-helper', () => {
   it('resolves node-pty root via package.json first and falls back to entry path', () => {
-    const root = '/tmp/fake-node-pty'
+    const root = path.resolve('/tmp/fake-node-pty')
     expect(
-      resolveNodePtyRoot((id) => (id === 'node-pty/package.json' ? `${root}/package.json` : ''))
+      resolveNodePtyRoot((id) =>
+        id === 'node-pty/package.json' ? path.join(root, 'package.json') : ''
+      )
     ).toBe(root)
 
     expect(
       resolveNodePtyRoot((id) => {
         if (id === 'node-pty/package.json') throw new Error('missing package.json')
-        if (id === 'node-pty') return `${root}/lib/index.js`
+        if (id === 'node-pty') return path.join(root, 'lib', 'index.js')
         throw new Error('unexpected')
       })
     ).toBe(root)
@@ -90,10 +92,11 @@ describe('ensure-node-pty-helper', () => {
   })
 
   it('searches build/Release, build/Debug, and prebuilds in node-pty load order', () => {
-    expect(getHelperSearchDirs('/opt/node-pty', 'darwin', 'arm64')).toEqual([
-      { kind: 'build-release', dir: '/opt/node-pty/build/Release' },
-      { kind: 'build-debug', dir: '/opt/node-pty/build/Debug' },
-      { kind: 'prebuild', dir: '/opt/node-pty/prebuilds/darwin-arm64' }
+    const root = path.resolve('/opt/node-pty')
+    expect(getHelperSearchDirs(root, 'darwin', 'arm64')).toEqual([
+      { kind: 'build-release', dir: path.join(root, 'build', 'Release') },
+      { kind: 'build-debug', dir: path.join(root, 'build', 'Debug') },
+      { kind: 'prebuild', dir: path.join(root, 'prebuilds', 'darwin-arm64') }
     ])
   })
 
@@ -139,7 +142,40 @@ describe('ensure-node-pty-helper', () => {
       kind: 'prebuild',
       hasBinding: true
     })
-    expect(fs.statSync(helperPath).mode & 0o777).toBe(0o755)
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(helperPath).mode & 0o777).toBe(0o755)
+    }
+    expect(logger.warn).not.toHaveBeenCalled()
+  })
+
+  it('normalizes world-writable 0777 spawn-helper permissions to 0755', () => {
+    const root = makeTempRoot()
+    const prebuildDir = path.join(root, 'prebuilds', 'darwin-arm64')
+    fs.mkdirSync(prebuildDir, { recursive: true })
+    const helperPath = path.join(prebuildDir, 'spawn-helper')
+    fs.writeFileSync(helperPath, '#!/bin/sh\nexit 0\n', { mode: 0o777 })
+    fs.chmodSync(helperPath, 0o777)
+    fs.writeFileSync(path.join(prebuildDir, 'pty.node'), '')
+
+    const logger = { warn: vi.fn() }
+    const result = ensureSpawnHelper({
+      platform: 'darwin',
+      arch: 'arm64',
+      resolveFn: () => path.join(root, 'package.json'),
+      logger
+    })
+
+    expect(result.status).toBe('ready')
+    expect(result.prepared[0]).toMatchObject({
+      path: helperPath,
+      ok: true,
+      status: 'chmodded',
+      kind: 'prebuild',
+      hasBinding: true
+    })
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(helperPath).mode & 0o777).toBe(0o755)
+    }
     expect(logger.warn).not.toHaveBeenCalled()
   })
 
