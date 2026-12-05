@@ -10,6 +10,7 @@ import {
   buildLaunchFailure,
   buildPackagedAppLaunchEnv,
   buildProbeFailures,
+  inspectTargetExpression,
   resolveIndexedSourceDetailTargetText,
   resolveProbeEvidencePolicy,
   seedRecentTaskEvidence,
@@ -17,6 +18,7 @@ import {
   validateSeedRecentTaskEvidenceMode,
   validateRemoteDebuggingUrl,
   verifyFixtureRootBundlePreflight,
+  waitForSourceDiagnosticsExpression,
   type DevToolsTarget,
   type IndexingDiagnosticsMaintenanceAction,
   type IndexingDiagnosticsDomSnapshot
@@ -276,6 +278,48 @@ describe('packaged indexing diagnostics probe helpers', () => {
     ])
 
     expect(selected).toBeUndefined()
+  })
+
+  it('selects cold-boot #/home main shell via allowAppShell while skipping overlay windows', () => {
+    const selected = selectSettingsTarget(
+      [
+        {
+          target: makeTarget('corebox', 'app://tuff/renderer/index.html#/core-box', 'CoreBox'),
+          snapshot: {
+            hasRouter: true,
+            hasChannelBridge: true,
+            hasSettingsShell: false,
+            isOverlayWindow: true,
+            text: 'App Settings'
+          }
+        },
+        {
+          target: makeTarget('home', 'app://tuff/renderer/index.html#/home', 'Tuff'),
+          snapshot: {
+            href: 'app://tuff/renderer/index.html#/home',
+            hasRouter: true,
+            hasChannelBridge: true,
+            hasSettingsShell: false,
+            isOverlayWindow: false,
+            text: 'Home Settings'
+          }
+        }
+      ],
+      { allowAppShell: true }
+    )
+
+    expect(selected?.id).toBe('home')
+  })
+
+  it('inspects .SettingsPage rather than retired .AppSettings-Container and restores waitForSourceDiagnosticsExpression', () => {
+    const inspectExpr = inspectTargetExpression()
+    expect(inspectExpr).toContain('.SettingsPage')
+    expect(inspectExpr).not.toContain('.AppSettings-Container')
+    expect(inspectExpr).toContain('isOverlayWindow')
+
+    const waitExpr = waitForSourceDiagnosticsExpression('file-index')
+    expect(waitExpr).toContain('.source-diagnostic-detail-button')
+    expect(waitExpr).toContain('.TBlockSlot-Container')
   })
 
   it('builds stable artifact names for packaged evidence', () => {

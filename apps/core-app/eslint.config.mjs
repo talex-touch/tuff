@@ -156,30 +156,22 @@ export default tseslint.config(
       'vue/require-default-prop': 'off',
       'vue/multi-word-component-names': 'off',
       'vue/block-lang': 'off',
-      '@typescript-eslint/ban-ts-comment': 'off',
-      '@typescript-eslint/no-explicit-any': 'warn',
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/explicit-function-return-type': 'off',
       '@typescript-eslint/no-this-alias': 'off',
       '@typescript-eslint/no-unsafe-function-type': 'off',
       '@typescript-eslint/no-unused-vars': 'off',
       'no-undef': 'off', // Disable no-undef for auto-imported globals since TypeScript handles this
-      'no-constant-binary-expression': 'off',
-      'no-prototype-builtins': 'off',
       'no-useless-escape': 'off',
-      'prefer-rest-params': 'off',
       'vue/no-dupe-keys': 'off',
-      'vue/no-mutating-props': 'off',
-      'vue/no-ref-as-operand': 'off',
-      'vue/no-unused-components': 'off',
-      'vue/require-v-for-key': 'off',
-      'vue/valid-template-root': 'off'
+      'vue/no-ref-as-operand': 'off'
     }
   },
   {
     files: ['**/*.{ts,mts,tsx}'],
     rules: {
       '@typescript-eslint/explicit-function-return-type': 'off',
-      '@typescript-eslint/no-explicit-any': 'warn'
+      '@typescript-eslint/no-explicit-any': 'error'
     }
   },
   {
@@ -189,24 +181,26 @@ export default tseslint.config(
       '@typescript-eslint/no-empty-function': 'off',
       '@typescript-eslint/no-require-imports': 'off',
       '@typescript-eslint/no-unused-vars': [
-        'warn',
+        'error',
         {
           argsIgnorePattern: '^_',
           varsIgnorePattern: '^_',
           caughtErrorsIgnorePattern: '^_'
         }
       ],
-      '@typescript-eslint/ban-ts-comment': 'off',
       '@typescript-eslint/no-this-alias': 'off',
       '@typescript-eslint/no-unsafe-function-type': 'off',
-      'no-prototype-builtins': 'off',
-      'no-useless-catch': 'off',
       'prefer-const': 'off',
-      'prefer-rest-params': 'off',
-      'no-case-declarations': 'off',
       'no-empty': 'off',
       'no-useless-escape': 'off',
       'require-yield': 'off'
+    }
+  },
+  {
+    files: ['src/renderer/**/*.{ts,mts,tsx,vue}'],
+    rules: {
+      'no-prototype-builtins': 'off',
+      'prefer-rest-params': 'off'
     }
   },
   {

@@ -60,7 +60,7 @@ catalog:
   '@langchain/openai': ^1.8.0
   '@nuxtjs/mdc': ^0.22.2
   '@panva/hkdf': 1.2.1
-  '@sentry/nuxt': ^10.64.0
+  '@sentry/nuxt': 10.65.0
   '@sidebase/nuxt-auth': ^1.4.0
   '@unocss/preset-web-fonts': ^66.7.5
   '@vue/compiler-sfc': ^3.5.41
@@ -71,10 +71,10 @@ catalog:
   gsap: ^3.15.0
   h3: 1.15.11
   jszip: ^3.10.2
-  katex: ^0.16.45
+  katex: ~0.18.10
   markdown-it: 15.0.3
   marked: ^17.0.6
-  mermaid: ^11.16.1
+  mermaid: ^12.4.1
   micromark-extension-math: ^3.1.0
   next-auth: ~4.24.15
   nitropack: ^2.14.0
@@ -188,9 +188,10 @@ overrides:
   fast-xml-parser: 5.10.1
   flatted: 3.4.2
   follow-redirects: 1.16.2
+  '@sentry/bundler-plugins>glob': ^14.0.6
   form-data: 4.0.6
-  glob@^13.0.0: 13.0.7
   h3: 1.15.11
+  katex: 0.18.10
   hono: 4.13.23
   immutable: 5.1.9
   ip-address: 10.7.7
@@ -217,6 +218,7 @@ overrides:
   preact: 10.29.6
   qs: 6.16.1
   proxy-addr: 2.0.8
+  readdir-glob@^3.0.0: ^4.0.0
   source-map-js: 1.2.2
   rollup@^2.0.0: 2.80.0
   rollup@^3.0.0: 3.30.0
