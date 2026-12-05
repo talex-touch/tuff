@@ -12,6 +12,7 @@ import {
 } from '@talex-touch/intelligence-uikit/utils'
 import { isStoppedTurn } from '~/modules/conversation/useTurnFailureWording'
 import { useI18n } from 'vue-i18n'
+import { describeMcpToolFailurePresentation } from '../composables/mcp-tool-failure'
 import HomePreviewEmpty from './HomePreviewEmpty.vue'
 
 /**
@@ -38,6 +39,10 @@ function toolErrorText(error: string): string {
   return error === INTERRUPTED_TOOL_CALL_ERROR
     ? t('home.toolInterrupted')
     : describeToolCallError(error, t)
+}
+
+function mcpFailureOf(error: string) {
+  return describeMcpToolFailurePresentation(error, error, t)
 }
 
 /** Main stores a reply the reader or the app stopped as failed; the row says it stopped. */
@@ -291,9 +296,17 @@ function contextBadgeTitle(turn: ActivityTurn): string {
                 />
                 <span class="HomePreviewActivity-Text">
                   <span class="HomePreview-Name">{{ tool.name }}</span>
-                  <span v-if="tool.error" class="HomePreviewActivity-Error">{{
-                    toolErrorText(tool.error)
-                  }}</span>
+                  <template v-if="tool.error">
+                    <span class="HomePreviewActivity-Error">{{ toolErrorText(tool.error) }}</span>
+                    <span
+                      v-if="mcpFailureOf(tool.error)"
+                      class="HomePreviewActivity-ErrorHint"
+                      :data-mcp-failure-reason="mcpFailureOf(tool.error)?.reason"
+                      data-testid="home-preview-mcp-failure-hint"
+                    >
+                      {{ mcpFailureOf(tool.error)?.badge }} · {{ mcpFailureOf(tool.error)?.hint }}
+                    </span>
+                  </template>
                   <span v-else-if="tool.summary" class="HomePreview-Detail">{{
                     tool.summary
                   }}</span>
@@ -745,6 +758,12 @@ function contextBadgeTitle(turn: ActivityTurn): string {
   font-size: var(--shell-fs-caption);
   line-height: 1.4;
   word-break: break-word;
+}
+
+.HomePreviewActivity-ErrorHint {
+  color: var(--shell-text-muted);
+  font-size: 11px;
+  line-height: 1.35;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -29,6 +29,26 @@ const intelligenceSdkMocks = vi.hoisted(() => ({
   invoke: vi.fn()
 }))
 
+const loggerWarnSpy = vi.hoisted(() => vi.fn())
+
+vi.mock('../../utils/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../utils/logger')>()
+  const wrapLogger = (
+    logger: ReturnType<typeof actual.createLogger>
+  ): ReturnType<typeof actual.createLogger> => ({
+    ...logger,
+    warn: (message: unknown, options?: Parameters<typeof logger.warn>[1]) => {
+      loggerWarnSpy(logger.namespace, message, options)
+      logger.warn(message, options)
+    },
+    child: (suffix: string) => wrapLogger(logger.child(suffix))
+  })
+  return {
+    ...actual,
+    createLogger: (namespace: string) => wrapLogger(actual.createLogger(namespace))
+  }
+})
+
 const CANARY = 'sk-live-token@/Users/private/native-stack.ts:42'
 const registeredToolIds = new Set<string>()
 
@@ -547,6 +567,108 @@ describe('TuffIntelligenceRuntime tool evidence boundary', () => {
         })
       ])
     )
+  })
+
+  it('#970 emits structured retry observability metadata for attempt, maxAttempts, toolId, and reason without leaking secrets', async () => {
+    vi.useFakeTimers()
+    try {
+      const toolId = 'runtime.retry.observed'
+      const executor = vi
+        .fn()
+        .mockRejectedValueOnce(
+          Object.assign(new Error(`ECONNRESET ${CANARY}`), { code: 'ECONNRESET' })
+        )
+        .mockResolvedValueOnce({ recovered: true })
+      registerRuntimeTool(toolId, executor)
+
+      const runtime = new TuffIntelligenceRuntimeCtor() as TuffIntelligenceRuntimeHarness
+      const sessionId = 'session_retry_obs'
+      await runtime.startSession({ sessionId })
+
+      const pendingCall = runtime.callTool({
+        sessionId,
+        toolId,
+        input: { value: CANARY },
+        callId: 'call.retry.obs'
+      })
+      await vi.runAllTimersAsync()
+      const result = await pendingCall
+
+      expect(executor).toHaveBeenCalledTimes(2)
+      expect(result).toMatchObject({
+        success: true,
+        output: { recovered: true }
+      })
+
+      const runtimeWarnCalls = loggerWarnSpy.mock.calls.filter(
+        ([ns]) => ns === 'Intelligence:TuffRuntime'
+      )
+      expect(runtimeWarnCalls).toEqual([
+        [
+          'Intelligence:TuffRuntime',
+          expect.stringContaining('attempt 1/2 failed'),
+          {
+            meta: {
+              attempt: 1,
+              maxAttempts: 2,
+              toolId: 'runtime.retry.observed',
+              reason: 'TOOL_SERVICE_UNAVAILABLE',
+              willRetry: true
+            }
+          }
+        ]
+      ])
+      expect(JSON.stringify(runtimeWarnCalls)).not.toContain(CANARY)
+
+      loggerWarnSpy.mockClear()
+      const alwaysFailingTool = 'runtime.retry.exhausted'
+      registerRuntimeTool(alwaysFailingTool, async () => {
+        throw Object.assign(new Error(`boom ${CANARY}`), { code: 'ENOENT' })
+      })
+      const exhaustedPromise = runtime.callTool({
+        sessionId,
+        toolId: alwaysFailingTool,
+        input: { value: CANARY },
+        callId: 'call.retry.exhausted'
+      })
+      await vi.runAllTimersAsync()
+      const exhausted = await exhaustedPromise
+      expect(exhausted.success).toBe(false)
+
+      const exhaustedWarns = loggerWarnSpy.mock.calls.filter(
+        ([ns]) => ns === 'Intelligence:TuffRuntime'
+      )
+      expect(exhaustedWarns).toEqual([
+        [
+          'Intelligence:TuffRuntime',
+          expect.stringContaining('attempt 1/2 failed'),
+          {
+            meta: {
+              attempt: 1,
+              maxAttempts: 2,
+              toolId: 'runtime.retry.exhausted',
+              reason: 'TOOL_RESOURCE_NOT_FOUND',
+              willRetry: true
+            }
+          }
+        ],
+        [
+          'Intelligence:TuffRuntime',
+          expect.stringContaining('attempt 2/2 failed'),
+          {
+            meta: {
+              attempt: 2,
+              maxAttempts: 2,
+              toolId: 'runtime.retry.exhausted',
+              reason: 'TOOL_RESOURCE_NOT_FOUND',
+              willRetry: false
+            }
+          }
+        ]
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

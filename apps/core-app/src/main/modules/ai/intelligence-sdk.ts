@@ -104,6 +104,11 @@ import {
 } from './reasoning-effort-runtime'
 import { IntelligenceProvider } from './runtime/base-provider'
 import { getLocalEmbeddingRuntime, type LocalEmbeddingImageInput } from './local-embedding-runtime'
+import {
+  translateImageWithOcrFallback,
+  type OcrTranslateFallbackOptions,
+  type OcrTranslateFallbackPayload
+} from './ocr-translate-fallback'
 import { LOCAL_EMBEDDING_MODEL_KEY } from './local-embedding-model'
 import { shouldPersistAuditDetail } from './usage-ledger/audit-retention-policy'
 import { HOME_CONVERSATION_CALLER } from './usage-ledger/constants'
@@ -264,6 +269,7 @@ const EMBEDDING_CHUNK_CHARS = 2_000
 const MAX_EMBEDDING_CHUNKS = 16
 const CANCELLABLE_CAPABILITIES: Readonly<Record<string, true>> = {
   'text.chat': true,
+  'text.translate': true,
   'vision.ocr': true,
   'audio.stt': true
 }
@@ -1651,6 +1657,16 @@ export class TuffIntelligenceSDK {
     return hasEnabledCapabilityBinding
       ? capabilityRouting
       : (this.config.capabilities?.[fallbackCapabilityId] ?? capabilityRouting)
+  }
+
+  getBoundProviderIds(capabilityId: string): string[] {
+    const capabilityRouting = this.resolveCapabilityRouting(capabilityId)
+    return (
+      capabilityRouting?.providers
+        ?.filter((binding) => binding.enabled !== false)
+        .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999))
+        .map((binding) => binding.providerId) ?? []
+    )
   }
 
   private prepareRuntimeOptions(
@@ -3130,7 +3146,7 @@ export class TuffIntelligenceSDK {
     chatStream: (payload: IntelligenceChatPayload, options?: IntelligenceInvokeOptions) =>
       this.invokeStream('text.chat', payload, options),
 
-    translate: (payload: IntelligenceTranslatePayload, options?: IntelligenceInvokeOptions) =>
+    translate: (payload: IntelligenceTranslatePayload, options?: HostIntelligenceInvokeOptions) =>
       this.invoke<string>('text.translate', payload, options),
 
     summarize: (payload: IntelligenceSummarizePayload, options?: IntelligenceInvokeOptions) =>
@@ -3259,6 +3275,42 @@ export class TuffIntelligenceSDK {
       payload: IntelligenceImageTranslateE2ePayload,
       options?: IntelligenceInvokeOptions
     ) => this.invoke<IntelligenceImageTranslateE2eResult>('image.translate.e2e', payload, options),
+
+    translateOcrFallback: (
+      payload: OcrTranslateFallbackPayload,
+      options?: Omit<OcrTranslateFallbackOptions, 'sdk'>
+    ) =>
+      translateImageWithOcrFallback(payload, {
+        ...options,
+        sdk: this,
+        listBoundProvidersForCapability:
+          options?.listBoundProvidersForCapability ??
+          ((capabilityId) => this.getBoundProviderIds(capabilityId)),
+        listEnabledProvidersForCapability:
+          options?.listEnabledProvidersForCapability ??
+          ((capabilityId) => {
+            try {
+              const manager = ensureProviderManager()
+              const capability = intelligenceCapabilityRegistry.get(capabilityId)
+              return manager
+                .getEnabled()
+                .filter((provider) => {
+                  const config = provider.getConfig()
+                  if (!hasUsableRuntimeCredential(config)) return false
+                  if (!capability) {
+                    return !config.capabilities || config.capabilities.includes(capabilityId)
+                  }
+                  return (
+                    capability.supportedProviders.includes(config.type) &&
+                    providerSupportsCapability(provider, capabilityId, capability.type, false)
+                  )
+                })
+                .map((provider) => provider.getConfig().id)
+            } catch {
+              return []
+            }
+          })
+      }),
 
     edit: (payload: IntelligenceImageEditPayload, options?: IntelligenceInvokeOptions) =>
       this.invoke<IntelligenceImageEditResult>('image.edit', payload, options)

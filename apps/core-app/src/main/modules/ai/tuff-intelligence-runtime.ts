@@ -1389,8 +1389,12 @@ export class TuffIntelligenceRuntime {
     error?: string
     errorCode?: StableToolErrorCode
   }> {
+    const maxAttempts = DEFAULT_TOOL_RETRY + 1
+    const safeToolId = toSafeRuntimeIdentifier(toolId, 'unknown')
     let lastFailure = stableToolFailure('TOOL_EXECUTION_FAILED')
     for (let attempt = 0; attempt <= DEFAULT_TOOL_RETRY; attempt += 1) {
+      const currentAttempt = attempt + 1
+      const willRetry = attempt < DEFAULT_TOOL_RETRY
       let timeoutHandle: ReturnType<typeof setTimeout> | undefined
       try {
         const execution = toolRegistry.executeTool(toolId, input, context)
@@ -1406,11 +1410,35 @@ export class TuffIntelligenceRuntime {
             output: result.output
           }
         }
-        lastFailure = stableToolFailure(result.errorCode ?? 'TOOL_EXECUTION_FAILED')
+        const failureCode = result.errorCode ?? 'TOOL_EXECUTION_FAILED'
+        const reason = result.failureReason ?? failureCode
+        runtimeLog.warn(
+          `Tool ${safeToolId} attempt ${currentAttempt}/${maxAttempts} failed | ${reason}`,
+          {
+            meta: {
+              attempt: currentAttempt,
+              maxAttempts,
+              toolId: safeToolId,
+              reason,
+              willRetry
+            }
+          }
+        )
+        lastFailure = stableToolFailure(failureCode)
       } catch (error) {
         const projection = projectToolError(error)
+        const reason = `${projection.code}: ${describeToolFailure(error)}`
         runtimeLog.warn(
-          `Tool ${toSafeRuntimeIdentifier(toolId, 'unknown')} attempt ${attempt + 1} threw | ${describeToolFailure(error)}`
+          `Tool ${safeToolId} attempt ${currentAttempt}/${maxAttempts} threw | ${describeToolFailure(error)}`,
+          {
+            meta: {
+              attempt: currentAttempt,
+              maxAttempts,
+              toolId: safeToolId,
+              reason,
+              willRetry
+            }
+          }
         )
         lastFailure = {
           error: formatStableToolError(projection),
@@ -1420,7 +1448,7 @@ export class TuffIntelligenceRuntime {
         if (timeoutHandle) clearTimeout(timeoutHandle)
       }
 
-      if (attempt < DEFAULT_TOOL_RETRY) {
+      if (willRetry) {
         const backoff = 200 * Math.pow(2, attempt)
         await sleep(backoff)
       }

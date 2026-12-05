@@ -1,10 +1,12 @@
 import type { ChildProcess } from 'node:child_process'
 import type { PluginActivationIdentity, PluginSecurityContext } from '@talex-touch/utils/transport'
+import { PLUGIN_BLOCKED_REASONS } from '@talex-touch/utils'
 import { isAuthoritativePluginContext } from '@talex-touch/utils/transport/security/plugin-identity'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { types as utilTypes } from 'node:util'
+import { t } from '../../../utils/i18n-helper'
 import {
   PluginHostCapabilityError,
   type PluginHostCapabilityDefinition
@@ -138,6 +140,48 @@ interface AppDisplayItem {
 
 type WindowManagerDisplayItem = WindowDisplayItem | AppDisplayItem
 
+const MACOS_ACCESSIBILITY_PERMISSION = 'accessibility' as const
+const MACOS_ACCESSIBILITY_SETTINGS_URL =
+  'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+const MACOS_ACCESSIBILITY_GUIDANCE_KEY = 'windowManager.accessibilityGuidance'
+const DEFAULT_MACOS_ACCESSIBILITY_GUIDANCE =
+  'macOS Accessibility permission is required to enumerate or focus individual windows. Enable it in System Settings > Privacy & Security > Accessibility.'
+
+function resolveMacosAccessibilityGuidance(): string {
+  try {
+    const translated = t(MACOS_ACCESSIBILITY_GUIDANCE_KEY)
+    if (
+      typeof translated === 'string' &&
+      translated.trim().length > 0 &&
+      translated !== MACOS_ACCESSIBILITY_GUIDANCE_KEY
+    ) {
+      return translated
+    }
+  } catch {
+    // Fall back to default message if main i18n catalog is unavailable.
+  }
+  return DEFAULT_MACOS_ACCESSIBILITY_GUIDANCE
+}
+
+class WindowManagerPermissionRequiredError extends Error {
+  readonly reason = PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED
+  readonly permission = MACOS_ACCESSIBILITY_PERMISSION
+  readonly settingsUrl = MACOS_ACCESSIBILITY_SETTINGS_URL
+  readonly guidance: string
+
+  constructor(guidance = resolveMacosAccessibilityGuidance()) {
+    super(guidance)
+    this.name = 'WindowManagerPermissionRequiredError'
+    this.guidance = guidance
+  }
+}
+
+type PermissionRequiredMetadata = {
+  readonly permission: typeof MACOS_ACCESSIBILITY_PERMISSION
+  readonly settingsUrl: string
+  readonly guidance: string
+}
+
 type WindowManagerResult =
   | {
       readonly operation: 'list'
@@ -145,6 +189,11 @@ type WindowManagerResult =
       readonly platform: 'win32' | 'darwin'
       readonly items: readonly WindowManagerDisplayItem[]
     }
+  | ({
+      readonly operation: 'list'
+      readonly status: 'blocked'
+      readonly reason: typeof PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED
+    } & PermissionRequiredMetadata)
   | {
       readonly operation: 'list'
       readonly status: 'blocked'
@@ -156,6 +205,12 @@ type WindowManagerResult =
       readonly action: PluginWindowManagerActionId
       readonly status: 'completed'
     }
+  | ({
+      readonly operation: 'act'
+      readonly action: PluginWindowManagerActionId
+      readonly status: 'blocked'
+      readonly reason: typeof PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED
+    } & PermissionRequiredMetadata)
   | {
       readonly operation: 'act'
       readonly action: PluginWindowManagerActionId
@@ -251,33 +306,141 @@ Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -
 }
 [pscustomobject]@{ windows = $windows; apps = $apps } | ConvertTo-Json -Depth 4 -Compress`
 
-const MAC_LIST_SCRIPT = String.raw`ObjC.import('AppKit');
-const TuffWindowManagerOperation = 'list';
-const systemEvents = Application('System Events');
-const processes = systemEvents.applicationProcesses.whose({ backgroundOnly: false })();
-const windows = [];
-const apps = [];
-for (let index = 0; index < processes.length && windows.length < 129; index += 1) {
+const MAC_ACCESSIBILITY_ERROR_HELPER = String.raw`function isAccessibilityDeniedError(err) {
+  const num = err && typeof err.errorNumber !== 'undefined' ? Number(err.errorNumber) : NaN;
+  const text = String((err && (err.message || err.localizedDescription || err)) || '');
+  if (num === -25211 || num === -1743) return true;
+  if (/assistive|accessibility|not allowed assistive|not authorized|kAXErrorAPIDisabled/i.test(text)) return true;
+  return false;
+}`
+
+const MAC_STABLE_WINDOW_ID_HELPER = String.raw`function readStableWindowId(entry) {
   try {
-    const target = processes[index];
-    const pid = Number(target.unixId());
-    const name = String(target.name());
-    const appPath = String(target.applicationFile().posixPath());
-    const running = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
-    const launchTime = Number(running.launchDate.timeIntervalSince1970);
-    if (!Number.isFinite(launchTime)) continue;
-    const bundleValue = running.bundleIdentifier;
-    const bundleId = bundleValue ? String(ObjC.unwrap(bundleValue)) : '';
-    const titles = target.windows().map((entry) => String(entry.name() || '')).filter(Boolean);
-    const title = titles[0] || name;
-    const startTime = String(Math.trunc(launchTime * 1000));
-    windows.push({ name, title, pid, nativeId: String(pid), startTime, appPath, topmost: false, isFront: Boolean(target.frontmost()) });
-    if (bundleId && apps.length < 65 && !apps.some((entry) => entry.appPath === appPath)) {
-      apps.push({ name, pid, nativeId: bundleId, startTime, appPath, running: true });
+    const attr = entry && entry.attributes && entry.attributes.byName('AXWindowNumber');
+    if (attr) {
+      const rawAttr = Number(ObjC.unwrap(attr.value()));
+      if (Number.isSafeInteger(rawAttr) && rawAttr > 0) return rawAttr;
     }
-  } catch {}
-}
-JSON.stringify({ windows, apps });`
+  } catch (err) {
+    if (isAccessibilityDeniedError(err)) throw err;
+  }
+  try {
+    if (entry && typeof entry.id === 'function') {
+      const rawId = Number(entry.id());
+      if (Number.isSafeInteger(rawId) && rawId > 0) return rawId;
+    }
+  } catch (err) {
+    if (isAccessibilityDeniedError(err)) throw err;
+  }
+  return null;
+}`
+
+const MAC_LIST_SCRIPT = String.raw`ObjC.import('AppKit');
+ObjC.import('ApplicationServices');
+const TuffWindowManagerOperation = 'list';
+${MAC_ACCESSIBILITY_ERROR_HELPER}
+${MAC_STABLE_WINDOW_ID_HELPER}
+if (typeof $.AXIsProcessTrusted === 'function' && !Boolean($.AXIsProcessTrusted())) {
+  JSON.stringify({ permissionDenied: true, permission: 'accessibility' });
+} else {
+  const windows = [];
+  const apps = [];
+  let permissionDenied = false;
+  try {
+    const systemEvents = Application('System Events');
+    const processes = systemEvents.applicationProcesses.whose({ backgroundOnly: false })();
+    for (let index = 0; index < processes.length && windows.length < 129 && !permissionDenied; index += 1) {
+      try {
+        const target = processes[index];
+        const pid = Number(target.unixId());
+        const name = String(target.name());
+        let appPath = '';
+        try {
+          appPath = String(target.applicationFile().posixPath() || '');
+        } catch {}
+        const normalizedAppPath =
+          appPath.startsWith('/Applications/') || appPath.startsWith('/System/Applications/') ? appPath : '';
+        const running = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+        const launchTime = Number(running.launchDate.timeIntervalSince1970);
+        if (!Number.isFinite(launchTime)) continue;
+        const bundleValue = running.bundleIdentifier;
+        const bundleId = bundleValue ? String(ObjC.unwrap(bundleValue)) : '';
+        const startTime = String(Math.trunc(launchTime * 1000));
+        const isAppFront = Boolean(target.frontmost());
+        let axWindows = [];
+        try {
+          axWindows = target.windows();
+        } catch (axErr) {
+          if (isAccessibilityDeniedError(axErr)) {
+            permissionDenied = true;
+            break;
+          }
+          axWindows = [];
+        }
+        const seenWindowIds = new Set();
+        for (let winIndex = 0; winIndex < axWindows.length && windows.length < 129; winIndex += 1) {
+          try {
+            const entry = axWindows[winIndex];
+            // Fail closed when neither AXWindowNumber nor entry.id() yields a positive window ID;
+            // never bind window tokens to volatile AX array positions (pid:ax:winIndex).
+            const rawWindowId = readStableWindowId(entry);
+            if (!Number.isSafeInteger(rawWindowId) || rawWindowId <= 0) continue;
+            const candidateNativeId = String(pid) + ':id:' + String(rawWindowId);
+            if (seenWindowIds.has(candidateNativeId)) continue;
+            seenWindowIds.add(candidateNativeId);
+            let winTitle = '';
+            try {
+              winTitle = String(entry.name() || '').trim();
+            } catch {}
+            if (!winTitle) {
+              try {
+                const titleAttr = entry.attributes && entry.attributes.byName('AXTitle');
+                winTitle = titleAttr ? String(ObjC.unwrap(titleAttr.value()) || '').trim() : '';
+              } catch {}
+            }
+            let isMain = winIndex === 0;
+            try {
+              const mainAttr = entry.attributes && entry.attributes.byName('AXMain');
+              if (mainAttr) isMain = Boolean(ObjC.unwrap(mainAttr.value()));
+            } catch {}
+            windows.push({
+              name,
+              title: winTitle || name,
+              pid,
+              nativeId: candidateNativeId,
+              startTime,
+              appPath: normalizedAppPath,
+              topmost: false,
+              isFront: isAppFront && isMain
+            });
+          } catch (winErr) {
+            if (isAccessibilityDeniedError(winErr)) {
+              permissionDenied = true;
+              break;
+            }
+          }
+        }
+        if (!permissionDenied && bundleId && normalizedAppPath && apps.length < 65 && !apps.some((entry) => entry.appPath === normalizedAppPath)) {
+          apps.push({ name, pid, nativeId: bundleId, startTime, appPath: normalizedAppPath, running: true });
+        }
+      } catch (procErr) {
+        if (isAccessibilityDeniedError(procErr)) {
+          permissionDenied = true;
+          break;
+        }
+      }
+    }
+  } catch (topErr) {
+    if (isAccessibilityDeniedError(topErr)) {
+      permissionDenied = true;
+    } else {
+      throw topErr;
+    }
+  }
+  permissionDenied
+    ? JSON.stringify({ permissionDenied: true, permission: 'accessibility' })
+    : JSON.stringify({ windows, apps });
+}`
 
 function windowsActionScript(action: PluginWindowManagerActionId): string {
   if (action === 'launch') {
@@ -345,25 +508,67 @@ ${body}
 function macActionScript(action: PluginWindowManagerActionId): string {
   const operation = `act:${action}`
   const statement =
-    action === 'activate' || action === 'launch'
+    action === 'launch'
       ? String.raw`if (!Boolean(running.activateWithOptions($.NSApplicationActivateIgnoringOtherApps)))
   throw new Error('activation unavailable');`
-      : action === 'quit'
-        ? String.raw`if (!Boolean(running.terminate))
+      : action === 'activate'
+        ? String.raw`if (typeof $.AXIsProcessTrusted === 'function' && !Boolean($.AXIsProcessTrusted())) {
+  return JSON.stringify({ success: false, permissionDenied: true, permission: 'accessibility' });
+}
+const targetWindow = findTargetWindow(target, pid, expectedWindowNativeId);
+const raise = targetWindow.actions.byName('AXRaise');
+if (!raise.exists()) throw new Error('window raise unavailable');
+if (!Boolean(running.activateWithOptions($.NSApplicationActivateIgnoringOtherApps))) {
+  target.frontmost = true;
+}
+raise.perform();`
+        : action === 'quit'
+          ? String.raw`if (!Boolean(running.terminate))
   throw new Error('termination unavailable');`
-        : action === 'hide'
-          ? 'target.visible = false;'
-          : String.raw`const windows = target.windows();
-if (windows.length < 1) throw new Error('window unavailable');
-const close = windows[0].actions.byName('AXClose');
+          : action === 'hide'
+            ? 'target.visible = false;'
+            : String.raw`if (typeof $.AXIsProcessTrusted === 'function' && !Boolean($.AXIsProcessTrusted())) {
+  return JSON.stringify({ success: false, permissionDenied: true, permission: 'accessibility' });
+}
+const targetWindow = findTargetWindow(target, pid, expectedWindowNativeId);
+const close = targetWindow.actions.byName('AXClose');
 if (!close.exists()) throw new Error('close unavailable');
 close.perform();`
   return String.raw`ObjC.import('AppKit');
+ObjC.import('ApplicationServices');
 const TuffWindowManagerOperation = '${operation}';
+${MAC_ACCESSIBILITY_ERROR_HELPER}
+${MAC_STABLE_WINDOW_ID_HELPER}
+function findTargetWindow(processTarget, expectedPid, windowNativeId) {
+  const idPrefix = String(expectedPid) + ':id:';
+  if (typeof windowNativeId !== 'string' || !windowNativeId.startsWith(idPrefix)) {
+    throw new Error('window identity invalid');
+  }
+  const expectedWindowId = Number(windowNativeId.slice(idPrefix.length));
+  if (!Number.isSafeInteger(expectedWindowId) || expectedWindowId < 1) {
+    throw new Error('window identity invalid');
+  }
+  const windows = processTarget.windows();
+  let matchedWindow = null;
+  for (let i = 0; i < windows.length; i += 1) {
+    const currentWindowId = readStableWindowId(windows[i]);
+    if (currentWindowId === expectedWindowId) {
+      if (matchedWindow !== null) {
+        throw new Error('window identity ambiguous');
+      }
+      matchedWindow = windows[i];
+    }
+  }
+  if (matchedWindow === null) {
+    throw new Error('window unavailable');
+  }
+  return matchedWindow;
+}
 function run(argv) {
   const pid = Number(argv[0]);
   const expectedStartTime = String(argv[1]);
   const expectedBundleId = String(argv[2] || '');
+  const expectedWindowNativeId = String(argv[3] || '');
   const running = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
   const launchTime = Number(running.launchDate.timeIntervalSince1970);
   const bundleValue = running.bundleIdentifier;
@@ -372,10 +577,17 @@ function run(argv) {
     throw new Error('native identity changed');
   if (expectedBundleId && bundleId !== expectedBundleId)
     throw new Error('native identity changed');
-  const matches = Application('System Events').applicationProcesses.whose({ unixId: pid })();
-  if (matches.length !== 1) throw new Error('process unavailable');
-  const target = matches[0];
-  ${statement}
+  try {
+    const matches = Application('System Events').applicationProcesses.whose({ unixId: pid })();
+    if (matches.length !== 1) throw new Error('process unavailable');
+    const target = matches[0];
+    ${statement}
+  } catch (err) {
+    if (isAccessibilityDeniedError(err)) {
+      return JSON.stringify({ success: false, permissionDenied: true, permission: 'accessibility' });
+    }
+    throw err;
+  }
   return JSON.stringify({ success: true });
 }`
 }
@@ -600,18 +812,45 @@ function snapshotDisplayItem(
   invalid()
 }
 
+function validatePermissionRequiredFields(record: Record<string, unknown>): void {
+  if (
+    record.permission !== MACOS_ACCESSIBILITY_PERMISSION ||
+    record.settingsUrl !== MACOS_ACCESSIBILITY_SETTINGS_URL ||
+    typeof record.guidance !== 'string' ||
+    record.guidance.trim().length === 0
+  ) {
+    invalid()
+  }
+}
+
+function hasAnyOwnKey(record: Record<string, unknown>, keys: readonly string[]): boolean {
+  return keys.some((key) => Object.hasOwn(record, key))
+}
+
 function validateResult(value: unknown): WindowManagerResult {
   const record = exactRecord(
     value,
-    ['operation', 'action', 'status', 'platform', 'items', 'reason'],
+    [
+      'operation',
+      'action',
+      'status',
+      'platform',
+      'items',
+      'reason',
+      'permission',
+      'guidance',
+      'settingsUrl'
+    ],
     ['operation', 'status']
   )
+  const permissionKeys = ['permission', 'guidance', 'settingsUrl'] as const
   if (record.operation === 'list') {
     if (
       record.status === 'available' &&
       (record.platform === 'win32' || record.platform === 'darwin') &&
       !Object.hasOwn(record, 'action') &&
-      !Object.hasOwn(record, 'reason')
+      !Object.hasOwn(record, 'reason') &&
+      !hasAnyOwnKey(record, permissionKeys)
     ) {
       const resultPlatform = record.platform
       const items = Object.freeze(
@@ -629,10 +868,28 @@ function validateResult(value: unknown): WindowManagerResult {
     }
     if (
       record.status === 'blocked' &&
-      record.reason === 'platform-unsupported' &&
+      record.reason === PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED &&
       !Object.hasOwn(record, 'action') &&
       !Object.hasOwn(record, 'platform') &&
       !Object.hasOwn(record, 'items')
+    ) {
+      validatePermissionRequiredFields(record)
+      return Object.freeze({
+        operation: 'list',
+        status: 'blocked',
+        reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+        permission: MACOS_ACCESSIBILITY_PERMISSION,
+        settingsUrl: MACOS_ACCESSIBILITY_SETTINGS_URL,
+        guidance: record.guidance as string
+      })
+    }
+    if (
+      record.status === 'blocked' &&
+      record.reason === 'platform-unsupported' &&
+      !Object.hasOwn(record, 'action') &&
+      !Object.hasOwn(record, 'platform') &&
+      !Object.hasOwn(record, 'items') &&
+      !hasAnyOwnKey(record, permissionKeys)
     ) {
       return Object.freeze({ operation: 'list', status: 'blocked', reason: 'platform-unsupported' })
     }
@@ -641,7 +898,8 @@ function validateResult(value: unknown): WindowManagerResult {
       record.reason === 'list-failed' &&
       !Object.hasOwn(record, 'action') &&
       !Object.hasOwn(record, 'platform') &&
-      !Object.hasOwn(record, 'items')
+      !Object.hasOwn(record, 'items') &&
+      !hasAnyOwnKey(record, permissionKeys)
     ) {
       return Object.freeze({ operation: 'list', status: 'failed', reason: 'list-failed' })
     }
@@ -652,9 +910,27 @@ function validateResult(value: unknown): WindowManagerResult {
     record.status === 'completed' &&
     !Object.hasOwn(record, 'platform') &&
     !Object.hasOwn(record, 'items') &&
-    !Object.hasOwn(record, 'reason')
+    !Object.hasOwn(record, 'reason') &&
+    !hasAnyOwnKey(record, permissionKeys)
   ) {
     return Object.freeze({ operation: 'act', action: record.action, status: 'completed' })
+  }
+  if (
+    record.status === 'blocked' &&
+    record.reason === PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED &&
+    !Object.hasOwn(record, 'platform') &&
+    !Object.hasOwn(record, 'items')
+  ) {
+    validatePermissionRequiredFields(record)
+    return Object.freeze({
+      operation: 'act',
+      action: record.action,
+      status: 'blocked',
+      reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+      permission: MACOS_ACCESSIBILITY_PERMISSION,
+      settingsUrl: MACOS_ACCESSIBILITY_SETTINGS_URL,
+      guidance: record.guidance as string
+    })
   }
   const blockedReasons = new Set([
     'token-invalid',
@@ -669,7 +945,8 @@ function validateResult(value: unknown): WindowManagerResult {
     typeof record.reason === 'string' &&
     blockedReasons.has(record.reason) &&
     !Object.hasOwn(record, 'platform') &&
-    !Object.hasOwn(record, 'items')
+    !Object.hasOwn(record, 'items') &&
+    !hasAnyOwnKey(record, permissionKeys)
   ) {
     return Object.freeze({
       operation: 'act',
@@ -682,7 +959,8 @@ function validateResult(value: unknown): WindowManagerResult {
     record.status === 'failed' &&
     record.reason === 'action-failed' &&
     !Object.hasOwn(record, 'platform') &&
-    !Object.hasOwn(record, 'items')
+    !Object.hasOwn(record, 'items') &&
+    !hasAnyOwnKey(record, permissionKeys)
   ) {
     return Object.freeze({
       operation: 'act',
@@ -698,6 +976,11 @@ function safeNativeId(value: unknown): string {
   return snapshotString(value, 128, 512)
 }
 
+function isStableMacWindowNativeId(nativeId: string, pid: number): boolean {
+  const idMatch = /^([1-9][0-9]{0,9}):id:([1-9][0-9]{0,15})$/.exec(nativeId)
+  return Boolean(idMatch && Number(idMatch[1]) === pid)
+}
+
 function safeWindowNativeId(value: unknown, platform: NodeJS.Platform, pid: number): string {
   const nativeId = safeNativeId(value)
   if (platform === 'win32') {
@@ -709,7 +992,10 @@ function safeWindowNativeId(value: unknown, platform: NodeJS.Platform, pid: numb
     }
     return nativeId
   }
-  if (platform === 'darwin' && nativeId === String(pid)) return nativeId
+  if (platform === 'darwin') {
+    if (isStableMacWindowNativeId(nativeId, pid)) return nativeId
+    invalid()
+  }
   invalid()
 }
 
@@ -811,6 +1097,19 @@ function parseInventory(stdout: string, platform: NodeJS.Platform): NativeInvent
   } catch {
     invalid()
   }
+  if (
+    platform === 'darwin' &&
+    parsed &&
+    typeof parsed === 'object' &&
+    !Array.isArray(parsed) &&
+    Object.hasOwn(parsed, 'permissionDenied')
+  ) {
+    const denied = exactRecord(parsed, ['permissionDenied', 'permission'])
+    if (denied.permissionDenied === true && denied.permission === MACOS_ACCESSIBILITY_PERMISSION) {
+      throw new WindowManagerPermissionRequiredError()
+    }
+    invalid()
+  }
   const record = exactRecord(parsed, ['windows', 'apps'])
   const windowEntries = snapshotArray(record.windows, PLUGIN_WINDOW_MANAGER_MAX_WINDOWS)
   const appEntries = snapshotArray(record.apps, PLUGIN_WINDOW_MANAGER_MAX_APPS)
@@ -831,12 +1130,29 @@ function parseInventory(stdout: string, platform: NodeJS.Platform): NativeInvent
   return Object.freeze({ windows: Object.freeze(windows), apps: Object.freeze(apps) })
 }
 
-function parseAction(stdout: string): void {
+function parseAction(stdout: string, platform: NodeJS.Platform): void {
   if (Buffer.byteLength(stdout, 'utf8') > PLUGIN_WINDOW_MANAGER_MAX_STDOUT_BYTES) invalid()
   let parsed: unknown
   try {
     parsed = JSON.parse(stdout)
   } catch {
+    invalid()
+  }
+  if (
+    platform === 'darwin' &&
+    parsed &&
+    typeof parsed === 'object' &&
+    !Array.isArray(parsed) &&
+    Object.hasOwn(parsed, 'permissionDenied')
+  ) {
+    const denied = exactRecord(parsed, ['success', 'permissionDenied', 'permission'])
+    if (
+      denied.success === false &&
+      denied.permissionDenied === true &&
+      denied.permission === MACOS_ACCESSIBILITY_PERMISSION
+    ) {
+      throw new WindowManagerPermissionRequiredError()
+    }
     invalid()
   }
   const record = exactRecord(parsed, ['success'])
@@ -1050,6 +1366,9 @@ export function createFixedPluginWindowManagerService(
         if (target.kind === 'app' && !/^[A-Za-z0-9][A-Za-z0-9.-]{1,254}$/.test(target.nativeId)) {
           invalid()
         }
+        if (target.kind === 'window') {
+          safeWindowNativeId(target.nativeId, 'darwin', target.pid)
+        }
         if (!MAC_WINDOW_ACTIONS.includes(action) && action !== 'launch') invalid()
         return start(
           macExecutable,
@@ -1060,7 +1379,8 @@ export function createFixedPluginWindowManagerService(
             macActionScript(action),
             String(target.pid),
             target.startTime,
-            target.kind === 'app' ? target.nativeId : ''
+            target.kind === 'app' ? target.nativeId : '',
+            target.kind === 'window' ? target.nativeId : ''
           ],
           '/usr/bin',
           macEnvironment
@@ -1072,21 +1392,33 @@ export function createFixedPluginWindowManagerService(
       return parseInventory(stdout, platform)
     },
     parseAction(stdout: string): void {
-      parseAction(stdout)
+      parseAction(stdout, platform)
     }
   }) as TrustedPluginWindowManagerService
   TRUSTED_SERVICES.add(service)
   return service
 }
 
-function sameNativeTarget(left: NativeTarget, right: NativeTarget): boolean {
-  return (
-    left.kind === right.kind &&
-    left.pid === right.pid &&
-    left.nativeId === right.nativeId &&
-    left.startTime === right.startTime &&
-    left.appPath === right.appPath
-  )
+function sameNativeTarget(
+  left: NativeTarget,
+  right: NativeTarget,
+  platform: NodeJS.Platform
+): boolean {
+  if (
+    left.kind !== right.kind ||
+    left.pid !== right.pid ||
+    !left.nativeId ||
+    !right.nativeId ||
+    left.nativeId !== right.nativeId ||
+    left.startTime !== right.startTime ||
+    left.appPath !== right.appPath
+  ) {
+    return false
+  }
+  if (left.kind === 'window' && platform === 'darwin') {
+    return isStableMacWindowNativeId(left.nativeId, left.pid)
+  }
+  return true
 }
 
 function assertSignal(signal: AbortSignal): void {
@@ -1416,6 +1748,16 @@ export function createPluginWindowManagerCapabilities(
           inventory = await listNative(context, signal)
         } catch (error) {
           if (error instanceof PluginHostCapabilityError) throw error
+          if (error instanceof WindowManagerPermissionRequiredError) {
+            return Object.freeze({
+              operation: 'list',
+              status: 'blocked',
+              reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+              permission: error.permission,
+              settingsUrl: error.settingsUrl,
+              guidance: error.guidance
+            })
+          }
           return Object.freeze({ operation: 'list', status: 'failed', reason: 'list-failed' })
         }
         assertAdmission(context, signal)
@@ -1477,6 +1819,17 @@ export function createPluginWindowManagerCapabilities(
         inventory = await listNative(context, signal)
       } catch (error) {
         if (error instanceof PluginHostCapabilityError) throw error
+        if (error instanceof WindowManagerPermissionRequiredError) {
+          return Object.freeze({
+            operation: 'act',
+            action: normalized.action,
+            status: 'blocked',
+            reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+            permission: error.permission,
+            settingsUrl: error.settingsUrl,
+            guidance: error.guidance
+          })
+        }
         return Object.freeze({
           operation: 'act',
           action: normalized.action,
@@ -1485,7 +1838,7 @@ export function createPluginWindowManagerCapabilities(
         })
       }
       const currentTargets = target.kind === 'window' ? inventory.windows : inventory.apps
-      const current = currentTargets.find((entry) => sameNativeTarget(entry, target))
+      const current = currentTargets.find((entry) => sameNativeTarget(entry, target, platform))
       if (!current) {
         return Object.freeze({
           operation: 'act',
@@ -1510,6 +1863,17 @@ export function createPluginWindowManagerCapabilities(
         })
       } catch (error) {
         if (error instanceof PluginHostCapabilityError) throw error
+        if (error instanceof WindowManagerPermissionRequiredError) {
+          return Object.freeze({
+            operation: 'act',
+            action: normalized.action,
+            status: 'blocked',
+            reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+            permission: error.permission,
+            settingsUrl: error.settingsUrl,
+            guidance: error.guidance
+          })
+        }
         return Object.freeze({
           operation: 'act',
           action: normalized.action,

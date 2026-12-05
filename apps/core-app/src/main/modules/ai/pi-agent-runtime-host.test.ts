@@ -2069,4 +2069,60 @@ describe('piAgentRuntimeHost protocol boundary', () => {
 
     await completeRun(payload, execution)
   })
+
+  it('propagates MCP failureReason server-unavailable vs tool-failed in tool.response', async () => {
+    const payload = startPayload()
+    toolMocks.executeTool
+      .mockResolvedValueOnce({
+        success: false,
+        error: 'MCP_SERVER_UNAVAILABLE: MCP server is unavailable.',
+        errorCode: 'MCP_SERVER_UNAVAILABLE',
+        failureReason: 'server-unavailable'
+      })
+      .mockResolvedValueOnce({
+        success: false,
+        error: 'MCP_TOOL_FAILED: MCP tool execution failed.',
+        errorCode: 'MCP_TOOL_FAILED',
+        failureReason: 'tool-failed'
+      })
+    const host = new PiAgentRuntimeHost()
+    const execution = host.execute(payload)
+    await settleAsyncWork()
+
+    hostMocks.emit('message', {
+      protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+      type: 'tool.request',
+      payload: { ...toolRequest(payload, {}), requestId: 'req-mcp-1', toolCallId: 'call-mcp-1' }
+    })
+    await settleAsyncWork()
+    expect(hostMocks.child.postMessage).toHaveBeenLastCalledWith({
+      type: 'tool.response',
+      protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+      payload: {
+        requestId: 'req-mcp-1',
+        runId: payload.run.id,
+        error: 'MCP_SERVER_UNAVAILABLE: MCP server is unavailable.',
+        failureReason: 'server-unavailable'
+      }
+    })
+
+    hostMocks.emit('message', {
+      protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+      type: 'tool.request',
+      payload: { ...toolRequest(payload, {}), requestId: 'req-mcp-2', toolCallId: 'call-mcp-2' }
+    })
+    await settleAsyncWork()
+    expect(hostMocks.child.postMessage).toHaveBeenLastCalledWith({
+      type: 'tool.response',
+      protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+      payload: {
+        requestId: 'req-mcp-2',
+        runId: payload.run.id,
+        error: 'MCP_TOOL_FAILED: MCP tool execution failed.',
+        failureReason: 'tool-failed'
+      }
+    })
+
+    await completeRun(payload, execution)
+  })
 })

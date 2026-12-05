@@ -32,6 +32,8 @@ export const PLUGIN_BLOCKED_REASONS = {
   PERMISSION_SDK_UNAVAILABLE: 'permission-sdk-unavailable',
   /** The permission check itself threw. 3 plugins. */
   PERMISSION_CHECK_FAILED: 'permission-check-failed',
+  /** OS-level authorization (e.g. macOS Accessibility) is required before the host capability can proceed. */
+  PERMISSION_REQUIRED: 'permission-required',
   /**
    * The host cannot perform the action, independent of permission.
    *
@@ -89,6 +91,7 @@ export const PLUGIN_PERMISSION_BLOCKED_REASONS: readonly PluginBlockedReason[] =
   PLUGIN_BLOCKED_REASONS.PERMISSION_UNAVAILABLE,
   PLUGIN_BLOCKED_REASONS.PERMISSION_SDK_UNAVAILABLE,
   PLUGIN_BLOCKED_REASONS.PERMISSION_CHECK_FAILED,
+  PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
   PLUGIN_BLOCKED_REASONS.CAPABILITY_UNAVAILABLE,
   PLUGIN_BLOCKED_REASONS.NETWORK_INTERNET_PERMISSION_REQUIRED,
 ]

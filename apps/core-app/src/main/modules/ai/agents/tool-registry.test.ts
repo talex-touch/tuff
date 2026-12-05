@@ -142,8 +142,112 @@ describe('agent ToolRegistry Tuff bridge', () => {
     ).resolves.toEqual({
       success: false,
       error: 'MCP_SERVER_UNAVAILABLE: MCP server is unavailable.',
-      errorCode: 'MCP_SERVER_UNAVAILABLE'
+      errorCode: 'MCP_SERVER_UNAVAILABLE',
+      failureReason: 'server-unavailable'
     })
+  })
+
+  it('preserves failureReason for tool-failed MCP calls and omits it for non-MCP errors', async () => {
+    const registry = new ToolRegistry()
+    registry.registerTool(
+      {
+        id: 'mcp.tool-fail',
+        name: 'MCP Tool Fail',
+        description: 'Fails in MCP tool execution.',
+        inputSchema: { type: 'object', properties: {} }
+      },
+      async () => {
+        throw createMcpFailure('tool-failed', CANARY)
+      }
+    )
+    registry.registerTool(
+      {
+        id: 'plain.fail',
+        name: 'Plain Fail',
+        description: 'Plain failure.',
+        inputSchema: { type: 'object', properties: {} }
+      },
+      async () => {
+        throw new Error('plain failure')
+      }
+    )
+
+    await expect(
+      registry.executeTool(
+        'mcp.tool-fail',
+        {},
+        {
+          taskId: 'task-1',
+          agentId: 'agent-1',
+          errorProjection: 'stable'
+        }
+      )
+    ).resolves.toEqual({
+      success: false,
+      error: 'MCP_TOOL_FAILED: MCP tool execution failed.',
+      errorCode: 'MCP_TOOL_FAILED',
+      failureReason: 'tool-failed'
+    })
+
+    const plainResult = await registry.executeTool(
+      'plain.fail',
+      {},
+      { taskId: 'task-1', agentId: 'agent-1', errorProjection: 'stable' }
+    )
+    expect(plainResult).toEqual({
+      success: false,
+      error: 'TOOL_EXECUTION_FAILED: Tool execution failed.',
+      errorCode: 'TOOL_EXECUTION_FAILED'
+    })
+    expect('failureReason' in plainResult).toBe(false)
+  })
+
+  it('preserves MCP failureReason from tool-kit error.detail when registerTuffTool handler throws createMcpFailure', async () => {
+    const registry = new ToolRegistry()
+    registry.registerTuffTool({
+      id: 'mcp.tuff.unavailable',
+      name: 'MCP Tuff Unavailable',
+      description: 'Throws server-unavailable through TuffTool kit.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        throw createMcpFailure('server-unavailable', CANARY)
+      }
+    })
+    registry.registerTuffTool({
+      id: 'mcp.tuff.tool-failed',
+      name: 'MCP Tuff Tool Failed',
+      description: 'Throws tool-failed through TuffTool kit.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        throw createMcpFailure('tool-failed', CANARY)
+      }
+    })
+
+    const unavailableResult = await registry.executeTool(
+      'mcp.tuff.unavailable',
+      {},
+      { taskId: 'task-1', agentId: 'agent-1', errorProjection: 'stable' }
+    )
+    expect(unavailableResult).toEqual({
+      success: false,
+      error: 'MCP_SERVER_UNAVAILABLE: MCP server is unavailable.',
+      errorCode: 'MCP_SERVER_UNAVAILABLE',
+      failureReason: 'server-unavailable'
+    })
+    expect(JSON.stringify(unavailableResult)).not.toContain(CANARY)
+
+    const toolFailedResult = await registry.executeTool(
+      'mcp.tuff.tool-failed',
+      {},
+      { taskId: 'task-1', agentId: 'agent-1', errorProjection: 'stable' }
+    )
+    expect(toolFailedResult).toEqual({
+      success: false,
+      error: 'MCP_TOOL_FAILED: MCP tool execution failed.',
+      errorCode: 'MCP_TOOL_FAILED',
+      failureReason: 'tool-failed'
+    })
+    expect(JSON.stringify(toolFailedResult)).not.toContain(CANARY)
   })
 
   it('uses stable codes for missing tools and invalid input without changing legacy messages', async () => {

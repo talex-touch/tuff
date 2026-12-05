@@ -22,6 +22,7 @@ import {
   type StableToolErrorCode,
   type StableToolErrorProjection
 } from '../tool-error-projection'
+import { MCP_FAILURE_REASON_KEY, readMcpFailureReason } from '../intelligence-mcp-failure'
 import { isApprovalRequiredControlError } from '../pi-agent-runtime-control-error'
 import type { PiWorkspaceAuthority } from '../pi-agent-runtime-host'
 
@@ -224,6 +225,7 @@ export class ToolRegistry {
       }
 
       const projection = projectRegistryError(error)
+      const failureReason = readMcpFailureReason(error)
       logWarn(
         `Agent tool failed: ${formatStableToolError(projection)} tool=${redactProviderDetail(toolId)} | ${describeToolFailure(error)}`
       )
@@ -236,7 +238,8 @@ export class ToolRegistry {
             : error instanceof Error
               ? error.message
               : String(error),
-        ...(context.errorProjection === 'stable' ? { errorCode: projection.code } : {})
+        ...(context.errorProjection === 'stable' ? { errorCode: projection.code } : {}),
+        ...(failureReason ? { failureReason } : {})
       }
     }
   }
@@ -393,6 +396,9 @@ export function tuffToolResultToAgentToolResult(result: TuffToolInvocationResult
 }
 
 function projectRegistryError(error: unknown): StableToolErrorProjection {
+  if (readMcpFailureReason(error)) {
+    return projectToolError(error)
+  }
   let declaredCode: unknown
   try {
     declaredCode =
@@ -443,8 +449,34 @@ function tuffToolToAgentTool(tool: AnyTuffTool): {
         }
       })
       if (!result.ok) {
-        throw Object.assign(new Error(result.error?.message || `Tool ${tool.id} failed`), {
-          code: result.error?.code
+        const errorDetails = result.error as
+          | {
+              code?: string
+              message?: string
+              detail?: unknown
+              details?: unknown
+              mcpFailureReason?: unknown
+            }
+          | undefined
+        const rawCode = errorDetails?.code
+        const mcpFailureReason =
+          readMcpFailureReason(errorDetails) ??
+          readMcpFailureReason(errorDetails?.detail) ??
+          readMcpFailureReason(errorDetails?.details) ??
+          (rawCode === 'MCP_SERVER_UNAVAILABLE'
+            ? 'server-unavailable'
+            : rawCode === 'MCP_TOOL_FAILED'
+              ? 'tool-failed'
+              : undefined)
+        const code =
+          mcpFailureReason === 'server-unavailable'
+            ? 'MCP_SERVER_UNAVAILABLE'
+            : mcpFailureReason === 'tool-failed'
+              ? 'MCP_TOOL_FAILED'
+              : rawCode
+        throw Object.assign(new Error(errorDetails?.message || `Tool ${tool.id} failed`), {
+          code,
+          ...(mcpFailureReason ? { [MCP_FAILURE_REASON_KEY]: mcpFailureReason } : {})
         })
       }
       return result.output
