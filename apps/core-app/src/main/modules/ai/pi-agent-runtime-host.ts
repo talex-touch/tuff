@@ -35,7 +35,8 @@ import path from 'node:path'
 import process from 'node:process'
 import { app, utilityProcess } from 'electron'
 import { createLogger } from '../../utils/logger'
-import { AgentPermission } from '@talex-touch/utils'
+import { AgentPermission, type McpFailureReason } from '@talex-touch/utils'
+import { readMcpFailureReason } from './intelligence-mcp-failure'
 import { agentManager, toolRegistry } from './agents'
 import { markSchedulerProfileAuthority } from './intelligence-invoke-purpose'
 import { tuffIntelligence } from './intelligence-sdk'
@@ -84,6 +85,7 @@ import { projectRunFailureDetail } from './run-failure-detail'
 export type PiRuntimeToolCallOutcome = {
   error?: string
   output?: unknown
+  failureReason?: McpFailureReason
 }
 
 interface ActiveRunContext {
@@ -151,8 +153,31 @@ const runtimeLog = createLogger('Intelligence').child('PiRuntimeHost')
 
 const MODEL_REQUEST_FAILED = 'MODEL_REQUEST_FAILED: Model request failed.'
 
-function stableToolFailure(code: StableToolErrorCode): PiRuntimeToolCallOutcome {
-  return { error: formatStableToolError(projectToolErrorCode(code)) }
+function stableToolFailure(
+  code: StableToolErrorCode,
+  failureReason?: McpFailureReason
+): PiRuntimeToolCallOutcome {
+  return {
+    error: formatStableToolError(projectToolErrorCode(code)),
+    ...(failureReason ? { failureReason } : {})
+  }
+}
+
+function mcpFailureReasonFromErrorCode(
+  code: StableToolErrorCode | undefined
+): McpFailureReason | undefined {
+  if (code === 'MCP_SERVER_UNAVAILABLE') return 'server-unavailable'
+  if (code === 'MCP_TOOL_FAILED') return 'tool-failed'
+  return undefined
+}
+
+function resolveMcpStableErrorCode(
+  failureReason: McpFailureReason | undefined,
+  fallbackCode?: StableToolErrorCode
+): StableToolErrorCode {
+  if (failureReason === 'server-unavailable') return 'MCP_SERVER_UNAVAILABLE'
+  if (failureReason === 'tool-failed') return 'MCP_TOOL_FAILED'
+  return fallbackCode ?? 'TOOL_EXECUTION_FAILED'
 }
 
 function projectRuntimeToolFailure(error: unknown): string {
@@ -1106,10 +1131,12 @@ export class PiAgentRuntimeHost {
     } catch (error) {
       if (isPiRuntimeControlError(error)) controlError = error
       else runtimeLog.warn(`Pi runtime tool request failed | ${describeToolFailure(error)}`)
+      const failureReason = isPiRuntimeControlError(error) ? undefined : readMcpFailureReason(error)
       response = {
         requestId: request.requestId,
         runId: request.runId,
-        error: isPiRuntimeControlError(error) ? error.message : projectRuntimeToolFailure(error)
+        error: isPiRuntimeControlError(error) ? error.message : projectRuntimeToolFailure(error),
+        ...(failureReason ? { failureReason } : {})
       }
     }
     if (!controlError) {
@@ -1140,6 +1167,17 @@ export class PiAgentRuntimeHost {
       if (persisted.error) {
         if (isInterruptedToolCallMessage(persisted.error, request.toolCallId)) {
           throw createInterruptedToolCallError(request.toolCallId)
+        }
+        const persistedOutcome = persisted as PiRuntimeToolCallOutcome
+        const persistedReason =
+          persistedOutcome.failureReason ??
+          (persisted.error.startsWith('MCP_SERVER_UNAVAILABLE:')
+            ? 'server-unavailable'
+            : persisted.error.startsWith('MCP_TOOL_FAILED:')
+              ? 'tool-failed'
+              : undefined)
+        if (persistedReason) {
+          return stableToolFailure(resolveMcpStableErrorCode(persistedReason), persistedReason)
         }
         return stableToolFailure('TOOL_EXECUTION_FAILED')
       }
@@ -1173,7 +1211,7 @@ export class PiAgentRuntimeHost {
           : {}
       const profileId = typeof input.profileId === 'string' ? input.profileId : ''
       const profile = profileId ? intelligenceMcpRegistry.getProfile(profileId) : undefined
-      if (!profile) return stableToolFailure('MCP_SERVER_UNAVAILABLE')
+      if (!profile) return stableToolFailure('MCP_SERVER_UNAVAILABLE', 'server-unavailable')
       requiredPermissions.add(
         profile.transport.type === 'stdio'
           ? AgentPermission.SYSTEM_EXEC
@@ -1315,7 +1353,15 @@ export class PiAgentRuntimeHost {
           )
         }
       }
-      return stableToolFailure(result.errorCode ?? 'TOOL_EXECUTION_FAILED')
+      const failureReason =
+        result.failureReason ??
+        (result.errorCode && request.toolId.startsWith('mcp.')
+          ? mcpFailureReasonFromErrorCode(result.errorCode)
+          : undefined)
+      return stableToolFailure(
+        resolveMcpStableErrorCode(result.failureReason, result.errorCode),
+        failureReason
+      )
     }
 
     const outcome = { output: serializeToolOutput(result.output) }

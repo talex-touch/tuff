@@ -674,7 +674,15 @@ function createTools(payload: PiRuntimeStartPayload): AgentTool[] {
           active.approvalRequired = response.error
           active.agent.abort()
         }
-        throw new Error(response.error)
+        const prefixedError =
+          response.failureReason === 'server-unavailable' &&
+          !response.error.startsWith('MCP_SERVER_UNAVAILABLE:')
+            ? `MCP_SERVER_UNAVAILABLE: ${response.error}`
+            : response.failureReason === 'tool-failed' &&
+                !response.error.startsWith('MCP_TOOL_FAILED:')
+              ? `MCP_TOOL_FAILED: ${response.error}`
+              : response.error
+        throw new Error(prefixedError)
       }
       const text =
         typeof response.output === 'string'

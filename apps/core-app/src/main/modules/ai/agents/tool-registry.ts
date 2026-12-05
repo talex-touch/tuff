@@ -22,6 +22,7 @@ import {
   type StableToolErrorCode,
   type StableToolErrorProjection
 } from '../tool-error-projection'
+import { MCP_FAILURE_REASON_KEY, readMcpFailureReason } from '../intelligence-mcp-failure'
 import { isApprovalRequiredControlError } from '../pi-agent-runtime-control-error'
 import type { PiWorkspaceAuthority } from '../pi-agent-runtime-host'
 
@@ -224,6 +225,7 @@ export class ToolRegistry {
       }
 
       const projection = projectRegistryError(error)
+      const failureReason = readMcpFailureReason(error)
       logWarn(
         `Agent tool failed: ${formatStableToolError(projection)} tool=${redactProviderDetail(toolId)} | ${describeToolFailure(error)}`
       )
@@ -236,7 +238,8 @@ export class ToolRegistry {
             : error instanceof Error
               ? error.message
               : String(error),
-        ...(context.errorProjection === 'stable' ? { errorCode: projection.code } : {})
+        ...(context.errorProjection === 'stable' ? { errorCode: projection.code } : {}),
+        ...(failureReason ? { failureReason } : {})
       }
     }
   }
@@ -443,8 +446,26 @@ function tuffToolToAgentTool(tool: AnyTuffTool): {
         }
       })
       if (!result.ok) {
-        throw Object.assign(new Error(result.error?.message || `Tool ${tool.id} failed`), {
-          code: result.error?.code
+        const errorDetails = result.error as
+          | {
+              code?: string
+              message?: string
+              details?: unknown
+              mcpFailureReason?: unknown
+            }
+          | undefined
+        const code = errorDetails?.code
+        const mcpFailureReason =
+          readMcpFailureReason(errorDetails) ??
+          readMcpFailureReason(errorDetails?.details) ??
+          (code === 'MCP_SERVER_UNAVAILABLE'
+            ? 'server-unavailable'
+            : code === 'MCP_TOOL_FAILED'
+              ? 'tool-failed'
+              : undefined)
+        throw Object.assign(new Error(errorDetails?.message || `Tool ${tool.id} failed`), {
+          code,
+          ...(mcpFailureReason ? { [MCP_FAILURE_REASON_KEY]: mcpFailureReason } : {})
         })
       }
       return result.output

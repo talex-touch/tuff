@@ -271,12 +271,20 @@ export interface AgentTool {
 }
 
 /**
+ * MCP failure classification propagated from the tool registry through agent tool results.
+ */
+export const AGENT_MCP_FAILURE_REASONS = ['server-unavailable', 'tool-failed'] as const
+
+export type McpFailureReason = (typeof AGENT_MCP_FAILURE_REASONS)[number]
+
+/**
  * Tool execution result
  */
 export interface ToolResult {
   success: boolean
   output?: unknown
   error?: string
+  failureReason?: McpFailureReason
 }
 
 // ============================================================================

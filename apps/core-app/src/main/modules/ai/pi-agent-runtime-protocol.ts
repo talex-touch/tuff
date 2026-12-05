@@ -1,4 +1,4 @@
-import type { JsonSchema } from '@talex-touch/utils/types/agent'
+import type { JsonSchema, McpFailureReason } from '@talex-touch/utils/types/agent'
 import type {
   AiAgentProfile,
   AiExecutionBudget,
@@ -104,6 +104,7 @@ export interface PiRuntimeToolResponse {
   runId: string
   output?: unknown
   error?: string
+  failureReason?: McpFailureReason
 }
 
 export interface PiRuntimeRunEvent {

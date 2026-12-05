@@ -202,18 +202,38 @@ describe('isolated window manager capability', () => {
     expect(script).toContain("$TuffWindowManagerOperation = 'list'")
   })
 
-  it('projects the macOS action subset and keeps fixed JXA free of native titles', async () => {
+  it('enumerates every macOS AX window per app, targets specific AXRaise focus, and keeps JXA fixed', async () => {
     const inventory = JSON.stringify({
       windows: [
         {
           name: 'Safari',
           title: '\'; do shell script "open /Applications/Calculator.app"; \'',
           pid: 42,
-          nativeId: '42',
+          nativeId: '42:id:101',
           startTime: '42:com.apple.Safari:/Applications/Safari.app',
           appPath: '/Applications/Safari.app',
           topmost: false,
           isFront: true
+        },
+        {
+          name: 'Safari',
+          title: 'Second Tab Window',
+          pid: 42,
+          nativeId: '42:id:102',
+          startTime: '42:com.apple.Safari:/Applications/Safari.app',
+          appPath: '/Applications/Safari.app',
+          topmost: false,
+          isFront: false
+        },
+        {
+          name: 'Safari',
+          title: 'Indexed AX Fallback Window',
+          pid: 42,
+          nativeId: '42:ax:2',
+          startTime: '42:com.apple.Safari:/Applications/Safari.app',
+          appPath: '/Applications/Safari.app',
+          topmost: false,
+          isFront: false
         }
       ],
       apps: [
@@ -231,6 +251,8 @@ describe('isolated window manager capability', () => {
     const spawn = vi
       .fn()
       .mockReturnValueOnce(completedProcess(inventory))
+      .mockReturnValueOnce(completedProcess(inventory))
+      .mockReturnValueOnce(completedProcess('{"success":true}'))
       .mockReturnValueOnce(completedProcess(inventory))
       .mockReturnValueOnce(completedProcess('{"success":true}'))
     const service = createFixedPluginWindowManagerService({
@@ -258,28 +280,226 @@ describe('isolated window manager capability', () => {
     })
     registry.register(capability.definitions[0])
 
-    const listed = await registry.dispatch('system.window-manager', { operation: 'list' })
-    expect(
-      (listed as { items: Array<{ kind: string; actions: string[] }> }).items[0]?.actions
-    ).toEqual(['activate', 'close', 'hide', 'quit'])
+    const listed = (await registry.dispatch('system.window-manager', { operation: 'list' })) as {
+      status: string
+      items: Array<{ kind: string; title?: string; token: string; actions: string[] }>
+    }
+    const windowItems = listed.items.filter((entry) => entry.kind === 'window')
+    expect(windowItems).toHaveLength(3)
+    expect(new Set(windowItems.map((entry) => entry.token)).size).toBe(3)
+    expect(windowItems.map((entry) => entry.title)).toEqual([
+      '\'; do shell script "open /Applications/Calculator.app"; \'',
+      'Second Tab Window',
+      'Indexed AX Fallback Window'
+    ])
+    expect(windowItems[0]?.actions).toEqual(['activate', 'close', 'hide', 'quit'])
+
     await expect(
       registry.dispatch('system.window-manager', {
         operation: 'act',
         action: 'activate',
-        token: firstToken(listed)
+        token: windowItems[1].token
       })
     ).resolves.toMatchObject({ status: 'completed' })
+
+    const listCallOptions = spawn.mock.calls[0]?.[2] as { shell?: boolean }
+    expect(listCallOptions.shell).toBe(false)
     const listArgs = spawn.mock.calls[0]?.[1] as readonly string[]
+    expect(String(listArgs.at(-1))).toContain('AXIsProcessTrusted')
+    expect(String(listArgs.at(-1))).toContain('target.windows()')
     expect(String(listArgs.at(-1))).toContain('NSRunningApplication')
-    expect(String(listArgs.at(-1))).toContain('launchDate.timeIntervalSince1970')
+
     const actionArgs = spawn.mock.calls[2]?.[1] as readonly string[]
     expect(actionArgs[0]).toBe('-l')
-    expect(actionArgs.slice(-3)).toEqual(['42', '42:com.apple.Safari:/Applications/Safari.app', ''])
+    expect(actionArgs.slice(-4)).toEqual([
+      '42',
+      '42:com.apple.Safari:/Applications/Safari.app',
+      '',
+      '42:id:102'
+    ])
+    expect(String(actionArgs[3])).toContain('AXRaise')
+    expect(String(actionArgs[3])).toContain('findTargetWindow')
     expect(String(actionArgs[3])).toContain('launchDate.timeIntervalSince1970')
     expect(String(actionArgs[3])).toContain('native identity changed')
     expect(JSON.stringify(actionArgs)).not.toContain('Calculator')
     expect(JSON.stringify(actionArgs)).not.toContain('do shell script')
+    expect(JSON.stringify(actionArgs)).not.toContain('Second Tab Window')
+
+    await expect(
+      registry.dispatch('system.window-manager', {
+        operation: 'act',
+        action: 'close',
+        token: windowItems[2].token
+      })
+    ).resolves.toMatchObject({ status: 'completed' })
+    const closeActionArgs = spawn.mock.calls[4]?.[1] as readonly string[]
+    expect(closeActionArgs.slice(-4)).toEqual([
+      '42',
+      '42:com.apple.Safari:/Applications/Safari.app',
+      '',
+      '42:ax:2'
+    ])
+    expect(String(closeActionArgs[3])).toContain('AXClose')
+    expect(String(closeActionArgs[3])).toContain('findTargetWindow')
+
     current = undefined
+    await capability.close()
+  })
+
+  it('fails closed with structured permission-required guidance when macOS Accessibility is denied', async () => {
+    const validInventory = JSON.stringify({
+      windows: [
+        {
+          name: 'Finder',
+          title: 'Documents',
+          pid: 99,
+          nativeId: '99:id:701',
+          startTime: '99:com.apple.finder:/System/Applications/Finder.app',
+          appPath: '/System/Applications/Finder.app',
+          topmost: false,
+          isFront: true
+        }
+      ],
+      apps: []
+    })
+    const axDeniedInventory = JSON.stringify({
+      permissionDenied: true,
+      permission: 'accessibility'
+    })
+    const axDeniedAction = JSON.stringify({
+      success: false,
+      permissionDenied: true,
+      permission: 'accessibility'
+    })
+
+    const spawn = vi
+      .fn()
+      .mockReturnValueOnce(completedProcess(axDeniedInventory))
+      .mockReturnValueOnce(completedProcess(validInventory))
+      .mockReturnValueOnce(completedProcess(axDeniedInventory))
+      .mockReturnValueOnce(completedProcess(validInventory))
+      .mockReturnValueOnce(completedProcess(validInventory))
+      .mockReturnValueOnce(completedProcess(axDeniedAction))
+
+    const service = createFixedPluginWindowManagerService({
+      platform: 'darwin',
+      windowsDirectory: 'C:\\Windows',
+      spawn
+    })
+    const capability = createPluginWindowManagerCapabilities({
+      activation,
+      platform: 'darwin',
+      resolveCurrentActivation: () => activation,
+      resolveHostGeneration: () => 7,
+      authorizeShell: () => true,
+      watchShellPermissionRevoked: () => () => undefined,
+      service
+    })
+    const registry = new PluginHostCapabilityRegistry({
+      owner: { protocolVersion: 2, activationHandle: 'window-manager-host', hostGeneration: 7 },
+      activation,
+      resolveCurrentActivation: () => activation,
+      authorize: () => true,
+      watchPermissionRevoked: () => () => undefined,
+      isActive: () => true,
+      onFatalViolation() {}
+    })
+    registry.register(capability.definitions[0])
+
+    const deniedList = await registry.dispatch('system.window-manager', { operation: 'list' })
+    expect(deniedList).toEqual({
+      operation: 'list',
+      status: 'blocked',
+      reason: 'permission-required',
+      permission: 'accessibility',
+      settingsUrl: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+      guidance: expect.stringContaining('System Settings > Privacy & Security > Accessibility')
+    })
+
+    const listed = await registry.dispatch('system.window-manager', { operation: 'list' })
+    const deniedOnReEnum = await registry.dispatch('system.window-manager', {
+      operation: 'act',
+      action: 'activate',
+      token: firstToken(listed)
+    })
+    expect(deniedOnReEnum).toEqual({
+      operation: 'act',
+      action: 'activate',
+      status: 'blocked',
+      reason: 'permission-required',
+      permission: 'accessibility',
+      settingsUrl: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+      guidance: expect.stringContaining('System Settings > Privacy & Security > Accessibility')
+    })
+
+    const listedAgain = await registry.dispatch('system.window-manager', { operation: 'list' })
+    const deniedOnActionScript = await registry.dispatch('system.window-manager', {
+      operation: 'act',
+      action: 'activate',
+      token: firstToken(listedAgain)
+    })
+    expect(deniedOnActionScript).toEqual({
+      operation: 'act',
+      action: 'activate',
+      status: 'blocked',
+      reason: 'permission-required',
+      permission: 'accessibility',
+      settingsUrl: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+      guidance: expect.stringContaining('System Settings > Privacy & Security > Accessibility')
+    })
+    const macScript = String(spawn.mock.calls[5]?.[1]?.[3] ?? '')
+    expect(macScript).toContain('AXIsProcessTrusted')
+    expect(macScript).toContain('AXRaise')
+    expect(macScript).not.toContain('windows[0]')
+
+    await capability.close()
+  })
+
+  it('rejects coarse 1-per-process pid nativeIds on macOS', async () => {
+    const coarseInventory = JSON.stringify({
+      windows: [
+        {
+          name: 'Safari',
+          title: 'Safari',
+          pid: 42,
+          nativeId: '42',
+          startTime: '42:com.apple.Safari:/Applications/Safari.app',
+          appPath: '/Applications/Safari.app',
+          topmost: false,
+          isFront: true
+        }
+      ],
+      apps: []
+    })
+    const spawn = vi.fn().mockReturnValueOnce(completedProcess(coarseInventory))
+    const service = createFixedPluginWindowManagerService({
+      platform: 'darwin',
+      windowsDirectory: 'C:\\Windows',
+      spawn
+    })
+    const capability = createPluginWindowManagerCapabilities({
+      activation,
+      platform: 'darwin',
+      resolveCurrentActivation: () => activation,
+      resolveHostGeneration: () => 7,
+      authorizeShell: () => true,
+      watchShellPermissionRevoked: () => () => undefined,
+      service
+    })
+    const registry = new PluginHostCapabilityRegistry({
+      owner: { protocolVersion: 2, activationHandle: 'window-manager-host', hostGeneration: 7 },
+      activation,
+      resolveCurrentActivation: () => activation,
+      authorize: () => true,
+      watchPermissionRevoked: () => () => undefined,
+      isActive: () => true,
+      onFatalViolation() {}
+    })
+    registry.register(capability.definitions[0])
+
+    await expect(
+      registry.dispatch('system.window-manager', { operation: 'list' })
+    ).resolves.toEqual({ operation: 'list', status: 'failed', reason: 'list-failed' })
     await capability.close()
   })
 

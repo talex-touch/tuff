@@ -5,7 +5,9 @@ import type { CodeRunPayload, StreamMarkdownCodePreview } from '@talex-touch/tuf
 import { TxAttachmentTray } from '@talex-touch/tuffex/attachment-tray'
 import { TxContextChunk, type ContextChunk } from '@talex-touch/tuffex/context-cards'
 import { TxMessageActions } from '@talex-touch/tuffex/message-actions'
+import { TxToolCallCard } from '@talex-touch/tuffex/tool-call-card'
 import { TxVoiceClip } from '@talex-touch/tuffex/voice-clip'
+import type { AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
 import { computed, inject, nextTick, ref, unref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useWidgetSandbox } from '~/modules/widget-sandbox/use-widget-sandbox'
@@ -21,6 +23,11 @@ import {
   type PassageAnnotation,
   type PendingPassageAnnotation
 } from './composables/usePassageSelection'
+import {
+  describeMcpToolFailurePresentation,
+  isMcpFailureToolPart,
+  type McpToolFailurePresentation
+} from './composables/mcp-tool-failure'
 import { useTurnError } from './composables/useTurnError'
 import { parseQuotedUserMessage } from './user-message-quote'
 
@@ -315,6 +322,19 @@ const userQuoteChunk = computed<ContextChunk | null>(() => {
 function copyReply(text: string): void {
   void navigator.clipboard.writeText(text).catch(() => {})
 }
+
+function mcpToolFaceCheck(part: AiToolCallPart): boolean {
+  return isMcpFailureToolPart(part, props.message.parts, t)
+}
+
+function mcpFailureOf(part: AiToolCallPart): McpToolFailurePresentation | undefined {
+  if (part.status !== 'error') return undefined
+  const rawPart = props.message.parts?.find(
+    (entry) => entry.type === 'tool-call' && entry.id === part.id
+  )
+  const rawError = rawPart && 'error' in rawPart ? rawPart.error : undefined
+  return describeMcpToolFailurePresentation(rawError, part.error, t)
+}
 </script>
 
 <template>
@@ -400,6 +420,7 @@ function copyReply(text: string): void {
           ...codePartProps
         }"
         :tool-call-props="{ class: 'HomePage-Tool', ...toolCallLabels }"
+        :has-tool-face="mcpToolFaceCheck"
         :group-work="true"
         :working-started-at="message.createdAt"
         :working-duration-ms="message.meta?.latencyMs"
@@ -430,7 +451,36 @@ function copyReply(text: string): void {
         @branch="emit('branch')"
         @retry="emit('retry')"
         @error-action="activateErrorAction(message.error)"
-      />
+      >
+        <template #tool="{ segment }">
+          <div
+            v-if="mcpFailureOf(segment.part)"
+            class="HomeMessageRow-McpToolFailure"
+            :class="`is-${mcpFailureOf(segment.part)?.reason}`"
+            :data-mcp-failure-reason="mcpFailureOf(segment.part)?.reason"
+            data-testid="home-message-mcp-tool-failure"
+          >
+            <TxToolCallCard
+              class="HomePage-Tool"
+              v-bind="{ ...toolCallLabels }"
+              :tool-call="segment.part"
+              :default-expanded="true"
+            />
+            <div
+              class="HomeMessageRow-McpFailureNote"
+              role="note"
+              data-testid="home-message-mcp-failure-hint"
+            >
+              <span class="HomeMessageRow-McpFailureBadge">
+                {{ mcpFailureOf(segment.part)?.badge }}
+              </span>
+              <span class="HomeMessageRow-McpFailureHint">
+                {{ mcpFailureOf(segment.part)?.hint }}
+              </span>
+            </div>
+          </div>
+        </template>
+      </TxAiAssistantTurn>
     </template>
 
     <!-- Inline annotation composer opened when the reader chooses "Comment" on a highlighted span -->
@@ -890,5 +940,40 @@ function copyReply(text: string): void {
   .HomePage-Message.HomePage-Message--enter {
     opacity: 1;
   }
+}
+
+.HomeMessageRow-McpToolFailure {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.HomeMessageRow-McpFailureNote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--shell-radius-md);
+  background: color-mix(in srgb, var(--shell-danger, #ef4444) 8%, var(--shell-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-danger, #ef4444) 24%, transparent);
+  color: var(--shell-text-secondary);
+  font-size: var(--shell-fs-caption);
+  line-height: 1.45;
+}
+
+.HomeMessageRow-McpFailureBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--shell-danger, #ef4444) 14%, transparent);
+  color: var(--shell-danger, #ef4444);
+  font-weight: 600;
+}
+
+.HomeMessageRow-McpFailureHint {
+  min-width: 0;
+  color: var(--shell-text-secondary);
 }
 </style>
