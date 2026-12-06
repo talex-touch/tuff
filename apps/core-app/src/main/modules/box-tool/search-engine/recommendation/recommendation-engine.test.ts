@@ -146,6 +146,7 @@ import {
   registerBoxToolAiCapabilityPort,
   resetBoxToolAiCapabilityPort
 } from '../../ports/ai-capability-port'
+import { registerFileRecommendationBridge } from '../../addon/files/file-recommendation-bridge'
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
@@ -2783,6 +2784,442 @@ describe('RecommendationEngine', () => {
     expect(result.items.map((item) => item.id)).toContain('/Applications/Habit.app')
   })
 
+  it('awards the single unused novelty slot by recency across newly-installed apps and newly-added files', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-06T12:00:00.000Z'))
+    try {
+      const makeHabit = () => [
+        {
+          sourceId: 'app-provider',
+          itemId: '/Applications/Habit.app',
+          sourceType: 'application',
+          usageStats: createUsageStats('/Applications/Habit.app', {
+            executeCount: 40,
+            lastExecuted: new Date(Date.now() - HOUR_MS)
+          })
+        }
+      ]
+      const makeFileRow = (filePath: string, bornAgoMs: number) => ({
+        id: Math.abs(filePath.length * 31),
+        path: filePath,
+        name: filePath.split('/').pop(),
+        size: 4096,
+        isDir: false,
+        ctime: new Date(Date.now() - bornAgoMs),
+        mtime: new Date(Date.now() - bornAgoMs)
+      })
+      const makeBehaviorLookup =
+        (executedIds: ReadonlySet<string> = new Set()) =>
+        async (keys: Array<{ sourceId: string; itemId: string }>): Promise<UsageBehaviorRow[]> =>
+          keys.map((key) => {
+            if (key.itemId === '/Applications/Habit.app') {
+              return {
+                ...createBehaviorRow(key.itemId, {
+                  executeCount: 40,
+                  executeCount30: 14,
+                  executeCount7: 5,
+                  activeDays30: 6,
+                  decayedExecuteScore30: 11,
+                  lastExecutedAt: Date.now() - HOUR_MS
+                }),
+                sourceId: key.sourceId
+              }
+            }
+            if (executedIds.has(key.itemId)) {
+              return {
+                ...createBehaviorRow(key.itemId, {
+                  executeCount: 1,
+                  executeCount30: 1,
+                  executeCount7: 1,
+                  activeDays30: 1,
+                  decayedExecuteScore30: 1,
+                  lastExecutedAt: Date.now() - 10_000
+                }),
+                sourceId: key.sourceId
+              }
+            }
+            return { ...createBehaviorRow(key.itemId), sourceId: key.sourceId }
+          })
+
+      // 1. Newer unused screenshot (5s ago) beats older unused app (3d ago), preserving habits.
+      const dbA = Object.assign(createDbUtils(), {
+        getRecentlyCreatedFiles: vi.fn(async () => [
+          makeFileRow('/Users/x/Desktop/Screenshot.png', 5_000)
+        ]),
+        getUsageBehaviorBatch: vi.fn(makeBehaviorLookup())
+      })
+      const catalogA = createCatalogDbUtils(
+        [createCatalogApp('/Applications/OldUnused.app', 3 * DAY_MS, 1)],
+        { 1: 3 * DAY_MS }
+      )
+      const engineA = new RecommendationEngine(dbA as never, catalogA as never)
+      stubDimensions(engineA, { getFrequentItems: vi.fn(async () => makeHabit()) })
+
+      const resA = await engineA.recommend({ limit: 10 })
+      const noveltyA = resA.items.filter((item) => {
+        const src = (item.meta?.recommendation as { source?: string } | undefined)?.source
+        return src === 'newly-installed' || src === 'newly-added'
+      })
+      expect(noveltyA).toHaveLength(1)
+      expect(noveltyA[0]?.id).toBe('/Users/x/Desktop/Screenshot.png')
+      expect((noveltyA[0]?.meta?.recommendation as { source?: string } | undefined)?.source).toBe(
+        'newly-added'
+      )
+      expect(resA.items.map((item) => item.id)).not.toContain('/Applications/OldUnused.app')
+      expect(resA.items.map((item) => item.id)).toContain('/Applications/Habit.app')
+
+      // 2. Newer unused app (10s ago) beats older unused screenshot (2h ago), preserving habits.
+      const dbB = Object.assign(createDbUtils(), {
+        getRecentlyCreatedFiles: vi.fn(async () => [
+          makeFileRow('/Users/x/Desktop/Earlier.png', 2 * HOUR_MS)
+        ]),
+        getUsageBehaviorBatch: vi.fn(makeBehaviorLookup())
+      })
+      const catalogB = createCatalogDbUtils(
+        [createCatalogApp('/Applications/BrandNew.app', 10_000, 1)],
+        { 1: 10_000 }
+      )
+      const engineB = new RecommendationEngine(dbB as never, catalogB as never)
+      stubDimensions(engineB, { getFrequentItems: vi.fn(async () => makeHabit()) })
+
+      const resB = await engineB.recommend({ limit: 10 })
+      const noveltyB = resB.items.filter((item) => {
+        const src = (item.meta?.recommendation as { source?: string } | undefined)?.source
+        return src === 'newly-installed' || src === 'newly-added'
+      })
+      expect(noveltyB).toHaveLength(1)
+      expect(noveltyB[0]?.id).toBe('/Applications/BrandNew.app')
+      expect((noveltyB[0]?.meta?.recommendation as { source?: string } | undefined)?.source).toBe(
+        'newly-installed'
+      )
+      expect(resB.items.map((item) => item.id)).not.toContain('/Users/x/Desktop/Earlier.png')
+      expect(resB.items.map((item) => item.id)).toContain('/Applications/Habit.app')
+
+      // 3. Exact firstSeenAt tie produces deterministic stable ordering across repeated runs.
+      const dbTie = Object.assign(createDbUtils(), {
+        getRecentlyCreatedFiles: vi.fn(async () => [
+          makeFileRow('/Users/x/Desktop/Tied.png', 2 * HOUR_MS)
+        ]),
+        getUsageBehaviorBatch: vi.fn(makeBehaviorLookup())
+      })
+      const catalogTie = createCatalogDbUtils(
+        [createCatalogApp('/Applications/Tied.app', 2 * HOUR_MS, 1)],
+        { 1: 2 * HOUR_MS }
+      )
+      const engineTie = new RecommendationEngine(dbTie as never, catalogTie as never)
+      stubDimensions(engineTie, { getFrequentItems: vi.fn(async () => makeHabit()) })
+
+      const firstTie = await engineTie.recommend({ limit: 10 })
+      engineTie.invalidateCache()
+      const secondTie = await engineTie.recommend({ limit: 10 })
+      expect(firstTie.items.map((item) => item.id)).toEqual(secondTie.items.map((item) => item.id))
+      expect(
+        firstTie.items.filter((item) => {
+          const src = (item.meta?.recommendation as { source?: string } | undefined)?.source
+          return src === 'newly-installed' || src === 'newly-added'
+        })
+      ).toHaveLength(1)
+
+      // 4. Executing the winning screenshot ends its novelty claim and yields the slot to the unused app.
+      const executedShot = '/Users/x/Desktop/Screenshot.png'
+      const dbAfterOpen = Object.assign(createDbUtils(), {
+        getRecentlyCreatedFiles: vi.fn(async () => [makeFileRow(executedShot, 5_000)]),
+        getUsageStatsBatch: vi.fn(async () => [
+          {
+            ...createUsageStats(executedShot, {
+              executeCount: 1,
+              lastExecuted: new Date(Date.now() - 10_000)
+            }),
+            sourceId: 'file-provider',
+            itemId: executedShot
+          }
+        ]),
+        getUsageBehaviorBatch: vi.fn(makeBehaviorLookup(new Set([executedShot])))
+      })
+      const engineAfterOpen = new RecommendationEngine(dbAfterOpen as never, catalogA as never)
+      stubDimensions(engineAfterOpen, { getFrequentItems: vi.fn(async () => makeHabit()) })
+
+      const resAfterOpen = await engineAfterOpen.recommend({ limit: 10 })
+      const noveltyAfterOpen = resAfterOpen.items.filter((item) => {
+        const src = (item.meta?.recommendation as { source?: string } | undefined)?.source
+        return src === 'newly-installed' || src === 'newly-added'
+      })
+      expect(noveltyAfterOpen).toHaveLength(1)
+      expect(noveltyAfterOpen[0]?.id).toBe('/Applications/OldUnused.app')
+      expect(resAfterOpen.items.map((item) => item.id)).toContain('/Applications/Habit.app')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('breaks 48h novelty plateau ties by firstSeenAt on cold start without changing the 48h factor', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-06T12:00:00.000Z'))
+    try {
+      expect(calculateNoveltyFactor(5_000)).toBe(1)
+      expect(calculateNoveltyFactor(24 * HOUR_MS)).toBe(1)
+      expect(calculateNoveltyFactor(48 * HOUR_MS)).toBe(1)
+
+      const dbUtils = Object.assign(createDbUtils(), {
+        getRecentlyCreatedFiles: vi.fn(async () => [
+          {
+            id: 77,
+            path: '/Users/x/Desktop/FreshShot.png',
+            name: 'FreshShot.png',
+            size: 16_384,
+            isDir: false,
+            ctime: new Date(Date.now() - 5_000),
+            mtime: new Date(Date.now() - 5_000)
+          }
+        ])
+      })
+      const catalog = createCatalogDbUtils(
+        [createCatalogApp('/Applications/Yesterday.app', 24 * HOUR_MS, 1)],
+        { 1: 24 * HOUR_MS }
+      )
+      const engine = new RecommendationEngine(dbUtils as never, catalog as never)
+      stubDimensions(engine, {
+        getRecommendationSemanticSettings: vi.fn(async () => ({
+          localVectorEnabled: false,
+          aiRerankEnabled: false,
+          aiEmbeddingEnabled: false
+        }))
+      })
+
+      const result = await engine.recommend({ limit: 10 })
+      const ids = result.items.map((item) => item.id)
+      expect(ids[0]).toBe('/Users/x/Desktop/FreshShot.png')
+      expect(ids.indexOf('/Applications/Yesterday.app')).toBeGreaterThan(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('invalidates persisted recommendation cache written in the exact same second', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-06T12:00:00.000Z'))
+    try {
+      const staleItem = {
+        id: '/Applications/Stale.app',
+        source: { id: 'app-provider', type: 'app', name: 'app-provider' },
+        kind: 'app',
+        render: { mode: 'default', basic: { title: 'Stale' } },
+        scoring: { final: 1 },
+        meta: { recommendation: { source: 'frequent', score: 1 } }
+      }
+      const persistedCreatedAt = new Date(Date.now())
+      const dbUtils = Object.assign(createDbUtils(), {
+        getRecommendationCache: vi.fn(async () => ({
+          cacheKey: 'same-second-key',
+          recommendedItems: JSON.stringify([staleItem]),
+          createdAt: persistedCreatedAt,
+          expiresAt: new Date(Date.now() + 20 * 60_000)
+        })),
+        getRecentlyCreatedFiles: vi.fn(async () => [
+          {
+            id: 88,
+            path: '/Users/x/Desktop/SameSecond.png',
+            name: 'SameSecond.png',
+            size: 8_192,
+            isDir: false,
+            ctime: new Date(Date.now() - 1_000),
+            mtime: new Date(Date.now() - 1_000)
+          }
+        ])
+      })
+      const engine = new RecommendationEngine(dbUtils as never)
+      stubDimensions(engine)
+
+      const cached = await engine.recommend({ limit: 5 })
+      expect(cached.fromCache).toBe(true)
+      expect(cached.items.map((item) => item.id)).toEqual(['/Applications/Stale.app'])
+
+      // Invalidate within the exact same second (`createdAt.getTime() === cacheInvalidatedAt`).
+      engine.invalidateCache()
+      const fresh = await engine.recommend({ limit: 5 })
+      expect(fresh.fromCache).toBe(false)
+      expect(fresh.items.map((item) => item.id)).toContain('/Users/x/Desktop/SameSecond.png')
+      expect(fresh.items.map((item) => item.id)).not.toContain('/Applications/Stale.app')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('serves a fresh same-second post-invalidation DB cache row on memory-cache miss and rejects it on a second invalidation', async () => {
+    vi.useFakeTimers()
+    const baseSecondMs = Date.parse('2026-12-06T12:00:00.000Z')
+    try {
+      const persistedRows = new Map<string, RecommendationCacheRecord>()
+      let currentContextKey = 'context-a'
+      let latestFileName = 'FreshAfterFirstInvalidation.png'
+
+      const dbUtils = Object.assign(createDbUtils(), {
+        getRecommendationCache: vi.fn(
+          async (cacheKey: string): Promise<RecommendationCacheRecord | null> =>
+            persistedRows.get(cacheKey) ?? null
+        ),
+        setRecommendationCache: vi.fn(
+          async (cacheKey: string, items: TuffItem[], expiresAt: Date): Promise<void> => {
+            // Mirrors Drizzle `integer('created_at', { mode: 'timestamp' })` 1-second flooring.
+            const flooredCreatedAt = new Date(Math.floor(Date.now() / 1000) * 1000)
+            persistedRows.set(cacheKey, {
+              cacheKey,
+              recommendedItems: JSON.stringify(items),
+              createdAt: flooredCreatedAt,
+              expiresAt
+            })
+          }
+        ),
+        getRecentlyCreatedFiles: vi.fn(async () => [
+          {
+            id: 91,
+            path: `/Users/x/Desktop/${latestFileName}`,
+            name: latestFileName,
+            size: 8_192,
+            isDir: false,
+            ctime: new Date(Date.now() - 1_000),
+            mtime: new Date(Date.now() - 1_000)
+          }
+        ])
+      })
+
+      const engine = new RecommendationEngine(dbUtils as never)
+      stubDimensions(engine, {
+        contextProvider: {
+          getCurrentContext: vi.fn(async () => morningContext),
+          generateCacheKey: () => currentContextKey
+        }
+      })
+
+      // 1. Invalidate at T.200ms, then compute & persist fresh row for context-a at T.500ms
+      //    (Drizzle floors stored `createdAt` to T.000ms <= T.200ms).
+      vi.setSystemTime(baseSecondMs + 200)
+      engine.invalidateCache()
+
+      vi.setSystemTime(baseSecondMs + 500)
+      const computedA = await engine.recommend({ limit: 5 })
+      expect(computedA.fromCache).toBe(false)
+      expect(computedA.items.map((item) => item.id)).toContain(
+        '/Users/x/Desktop/FreshAfterFirstInvalidation.png'
+      )
+
+      // 2. Switch context A -> B -> A so the single-slot memory cache misses; DB hit must succeed.
+      vi.setSystemTime(baseSecondMs + 550)
+      currentContextKey = 'context-b'
+      await engine.recommend({ limit: 5 })
+
+      vi.setSystemTime(baseSecondMs + 600)
+      currentContextKey = 'context-a'
+      const dbHitA = await engine.recommend({ limit: 5 })
+      expect(dbHitA.fromCache).toBe(true)
+      expect(dbHitA.items.map((item) => item.id)).toContain(
+        '/Users/x/Desktop/FreshAfterFirstInvalidation.png'
+      )
+
+      // 3. A second invalidation inside the same second (T.700ms) must reject the T.000ms row again.
+      vi.setSystemTime(baseSecondMs + 700)
+      latestFileName = 'FreshAfterSecondInvalidation.png'
+      engine.invalidateCache()
+
+      vi.setSystemTime(baseSecondMs + 800)
+      const recomputedA = await engine.recommend({ limit: 5 })
+      expect(recomputedA.fromCache).toBe(false)
+      expect(recomputedA.items.map((item) => item.id)).toContain(
+        '/Users/x/Desktop/FreshAfterSecondInvalidation.png'
+      )
+      expect(recomputedA.items.map((item) => item.id)).not.toContain(
+        '/Users/x/Desktop/FreshAfterFirstInvalidation.png'
+      )
+
+      // 4. Minutes later after a context switch A -> B -> A, the freshly persisted T.000ms row is still served.
+      vi.setSystemTime(baseSecondMs + 120_000)
+      currentContextKey = 'context-b'
+      await engine.recommend({ limit: 5 })
+
+      currentContextKey = 'context-a'
+      const laterDbHitA = await engine.recommend({ limit: 5 })
+      expect(laterDbHitA.fromCache).toBe(true)
+      expect(laterDbHitA.items.map((item) => item.id)).toContain(
+        '/Users/x/Desktop/FreshAfterSecondInvalidation.png'
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not whitelist a same-second DB cache key when a pre-invalidation write resolves after invalidateCache', async () => {
+    vi.useFakeTimers()
+    const baseSecondMs = Date.parse('2026-12-06T12:00:00.000Z')
+    try {
+      const persistedRows = new Map<string, RecommendationCacheRecord>()
+      const pendingPreInvalidationWrite = Promise.withResolvers<void>()
+      let writeCall = 0
+      let latestFileName = 'PreInvalidation.png'
+
+      const dbUtils = Object.assign(createDbUtils(), {
+        getRecommendationCache: vi.fn(
+          async (cacheKey: string): Promise<RecommendationCacheRecord | null> =>
+            persistedRows.get(cacheKey) ?? null
+        ),
+        setRecommendationCache: vi.fn(
+          async (cacheKey: string, items: TuffItem[], expiresAt: Date): Promise<void> => {
+            writeCall += 1
+            const flooredCreatedAt = new Date(Math.floor(Date.now() / 1000) * 1000)
+            if (writeCall === 1) {
+              await pendingPreInvalidationWrite.promise
+            }
+            persistedRows.set(cacheKey, {
+              cacheKey,
+              recommendedItems: JSON.stringify(items),
+              createdAt: flooredCreatedAt,
+              expiresAt
+            })
+          }
+        ),
+        getRecentlyCreatedFiles: vi.fn(async () => [
+          {
+            id: 92,
+            path: `/Users/x/Desktop/${latestFileName}`,
+            name: latestFileName,
+            size: 8_192,
+            isDir: false,
+            ctime: new Date(Date.now() - 1_000),
+            mtime: new Date(Date.now() - 1_000)
+          }
+        ])
+      })
+
+      const engine = new RecommendationEngine(dbUtils as never)
+      stubDimensions(engine)
+
+      // Start and complete first recommend at T.100ms while its async DB write is still pending.
+      vi.setSystemTime(baseSecondMs + 100)
+      const first = await engine.recommend({ limit: 5 })
+      expect(first.fromCache).toBe(false)
+      expect(first.items.map((item) => item.id)).toContain('/Users/x/Desktop/PreInvalidation.png')
+
+      // Invalidate at T.300ms, THEN let the stale pre-invalidation write resolve at T.400ms.
+      vi.setSystemTime(baseSecondMs + 300)
+      latestFileName = 'PostInvalidation.png'
+      engine.invalidateCache()
+
+      vi.setSystemTime(baseSecondMs + 400)
+      pendingPreInvalidationWrite.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+
+      // The late-resolving pre-invalidation write must NOT whitelist the key.
+      const after = await engine.recommend({ limit: 5 })
+      expect(after.fromCache).toBe(false)
+      expect(after.items.map((item) => item.id)).toContain('/Users/x/Desktop/PostInvalidation.png')
+      expect(after.items.map((item) => item.id)).not.toContain(
+        '/Users/x/Desktop/PreInvalidation.png'
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps the newly installed app in a grid the diversity filter trims', async () => {
     const dbUtils = createDbUtils()
     const catalog = createCatalogDbUtils(
@@ -4061,6 +4498,81 @@ describe('RecommendationEngine newly added files', () => {
     expect(
       (candidate as unknown as { usageStats: { executeCount: number } }).usageStats.executeCount
     ).toBe(0)
+  })
+
+  it('does not starve an unopened screenshot behind recently opened files', async () => {
+    const openedPaths = [
+      '/Users/x/Downloads/opened-1.pdf',
+      '/Users/x/Downloads/opened-2.pdf',
+      '/Users/x/Downloads/opened-3.pdf',
+      '/Users/x/Downloads/opened-4.pdf'
+    ]
+    const unopenedShot = '/Users/x/Desktop/Unopened.png'
+    const { collect } = engineWith(
+      [
+        ...openedPaths.map((p, index) => fileRow(p, (index + 1) * 60_000)),
+        fileRow(unopenedShot, 5 * 60_000)
+      ],
+      openedPaths.map((p) => ({
+        ...createUsageStats(p, { executeCount: 2 }),
+        sourceId: 'file-provider',
+        itemId: p
+      }))
+    )
+
+    const candidates = await collect(4)
+    expect(candidates.map((candidate) => candidate.itemId)).toEqual([unopenedShot])
+  })
+
+  it('passes acceptPath pre-filter through the file recommendation bridge and drops non-finite ctime rows', async () => {
+    const listRecentFiles = vi.fn(
+      async (options: {
+        limit: number
+        createdAfterMs?: number
+        acceptPath?: (p: string) => boolean
+      }) => {
+        expect(options.limit).toBeGreaterThanOrEqual(24)
+        expect(options.acceptPath?.('/Users/x/Desktop/Fresh.png')).toBe(true)
+        expect(options.acceptPath?.('/Users/x/project/dist/bundle.js')).toBe(false)
+        expect(options.acceptPath?.('/Users/x/app.log')).toBe(false)
+        expect(options.acceptPath?.('/Users/x/.ssh/id_rsa')).toBe(false)
+        return [
+          {
+            path: '/Users/x/Desktop/BrokenDate.png',
+            name: 'BrokenDate.png',
+            extension: 'png',
+            size: 1024,
+            mtime: new Date(Number.NaN),
+            ctime: new Date(Number.NaN),
+            isDir: false
+          },
+          {
+            path: '/Users/x/Desktop/Fresh.png',
+            name: 'Fresh.png',
+            extension: 'png',
+            size: 2048,
+            mtime: new Date(Date.now() - 5_000),
+            ctime: new Date(Date.now() - 5_000),
+            isDir: false
+          }
+        ]
+      }
+    )
+    const dispose = registerFileRecommendationBridge({
+      lookupFilesByPaths: vi.fn(async () => new Map()),
+      listRecentFiles,
+      recallSemanticFiles: vi.fn(async () => [])
+    })
+    try {
+      const { collect } = engineWith([])
+      const candidates = await collect(4)
+      expect(listRecentFiles).toHaveBeenCalledTimes(1)
+      expect(candidates.map((candidate) => candidate.itemId)).toEqual([
+        '/Users/x/Desktop/Fresh.png'
+      ])
+    } finally {
+      dispose()
+    }
   })
 
   it('degrades to [] when the lookup fails', async () => {

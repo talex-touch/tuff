@@ -6,13 +6,18 @@ import {
   getFileIndexSupport,
   getFseventsVolumeCheckpoint,
   type NativeArenaIndexStats,
+  type NativeArenaSearchMatchItem,
   type NativeFileArenaHandle,
   type NativeScanFilterOptions
 } from '@talex-touch/tuff-native/file-index'
 import type { files as filesSchema } from '../../../../../../db/schema'
 import type { FileTypeTag } from '../../constants'
 import type { FileProviderSearchFilters } from '../file-provider-search-result-service'
-import { NativeIndexFsEventsController } from './native-index-fsevents'
+import {
+  NativeIndexFsEventsController,
+  type NativeFsDeltaSummary,
+  type NativeIndexFsEventsDeps
+} from './native-index-fsevents'
 import { executeNativeArenaSearch } from './native-index-search'
 import {
   buildWatchRootsKey,
@@ -29,6 +34,10 @@ type NativeArenaWithHasPath = NativeFileArenaHandle & {
   hasPath?: (fullPath: string) => boolean
 }
 
+export type NativeIndexMutation =
+  | { kind: 'delta'; summary: NativeFsDeltaSummary }
+  | { kind: 'full-scan' }
+
 export interface FileProviderNativeIndexServiceDeps {
   providerId: string
   providerName: string
@@ -40,6 +49,8 @@ export interface FileProviderNativeIndexServiceDeps {
   buildItem: (file: FileRecord, extensions: Record<string, string>) => TuffItem
   extractFilters: (rawText: string) => FileProviderSearchFilters
   resolveExtensionsForTypeFilters: (typeFilters: Set<FileTypeTag>) => string[]
+  onIndexMutated?: (mutation: NativeIndexMutation) => void
+  createWatcher?: NativeIndexFsEventsDeps['createWatcher']
   logInfo: (message: string, meta?: Record<string, unknown>) => void
   logDebug: (message: string, meta?: Record<string, unknown>) => void
   logWarn: (message: string, error?: unknown, meta?: Record<string, unknown>) => void
@@ -103,8 +114,12 @@ export class FileProviderNativeIndexService {
       isPathAdmitted: deps.isPathAdmitted,
       normalizePath: deps.normalizePath,
       scanPolicy: this.scanPolicy,
-      onDeltaApplied: () => this.markSnapshotDirty(),
+      onDeltaApplied: (summary) => {
+        this.markSnapshotDirty()
+        this.deps.onIndexMutated?.({ kind: 'delta', summary })
+      },
       onReplayUnavailable: () => this.scheduleCatchupScan(),
+      createWatcher: deps.createWatcher,
       logDebug: deps.logDebug,
       logWarn: deps.logWarn
     })
@@ -121,6 +136,14 @@ export class FileProviderNativeIndexService {
 
   public getStats(): NativeArenaIndexStats | null {
     return this.arena?.getStats() ?? null
+  }
+
+  public async listRecentArenaFiles(limit: number): Promise<NativeArenaSearchMatchItem[]> {
+    if (!this.isReady() || !this.arena || this.deps.isContentIndexingEnabled() || limit <= 0) {
+      return []
+    }
+    const outcome = await this.arena.search('', { limit, typeFilter: 'file' })
+    return outcome.items
   }
 
   public async checkIndexedFile(candidatePath: string): Promise<boolean> {
@@ -275,6 +298,7 @@ export class FileProviderNativeIndexService {
     if (this.stopping) return false
 
     this.ready = true
+    this.deps.onIndexMutated?.({ kind: 'full-scan' })
     this.fsEvents.start(roots)
     return true
   }
@@ -303,6 +327,9 @@ export class FileProviderNativeIndexService {
       durationMs: Math.round(stats.lastScanMs),
       backend: stats.backend
     })
+    if (this.ready && !this.stopping) {
+      this.deps.onIndexMutated?.({ kind: 'full-scan' })
+    }
   }
 
   private scheduleCatchupScan(): void {

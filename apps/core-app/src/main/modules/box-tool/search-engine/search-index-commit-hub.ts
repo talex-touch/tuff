@@ -1,7 +1,18 @@
 import type { CoreBoxSearchIndexCommitPayload } from '@talex-touch/utils/transport/events/types'
 import { getLogger } from '@talex-touch/utils/common/logger'
 
-export type SearchIndexCommitListener = (payload: CoreBoxSearchIndexCommitPayload) => void
+export interface SearchIndexCommitOptions {
+  /**
+   * True when the commit includes a newly created/settled recommendable file from the native
+   * index delta path (bypasses the 60s bulk/generic file throttle via the short burst window).
+   */
+  freshRecommendableFile?: boolean
+}
+
+export type SearchIndexCommitListener = (
+  payload: CoreBoxSearchIndexCommitPayload,
+  options?: SearchIndexCommitOptions
+) => void
 
 const log = getLogger('search-index-commit')
 
@@ -10,7 +21,10 @@ export class SearchIndexCommitHub {
   private readonly listeners = new Set<SearchIndexCommitListener>()
   private readonly sourceGenerations = new Map<string, number>()
 
-  markCommitted(providerIds: Iterable<string> = []): CoreBoxSearchIndexCommitPayload {
+  markCommitted(
+    providerIds: Iterable<string> = [],
+    options?: SearchIndexCommitOptions
+  ): CoreBoxSearchIndexCommitPayload {
     const normalizedProviderIds = Array.from(new Set(providerIds)).filter(Boolean).sort()
     const sourceGenerations: Record<string, number> = {}
     for (const providerId of normalizedProviderIds) {
@@ -27,7 +41,11 @@ export class SearchIndexCommitHub {
 
     for (const listener of this.listeners) {
       try {
-        listener(payload)
+        if (options !== undefined) {
+          listener(payload, options)
+        } else {
+          listener(payload)
+        }
       } catch (error) {
         log.warn('Search index commit listener failed', { error })
       }

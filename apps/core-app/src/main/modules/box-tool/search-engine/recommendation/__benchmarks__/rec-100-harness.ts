@@ -2693,12 +2693,25 @@ async function runHybridRankingScenario(
       [habitApp.id, env.appExtensionsByFileId.get(habitApp.id) ?? []]
     ])
 
+    // Isolate from the shared corpus's 3-second-old `#309` download in dual-layer mode:
+    // recency-ordered exploration arbitration (EXPLORATION_LIMIT = 1) otherwise awards the sole
+    // unused novelty slot to 3s-old `#309` over 2h-old BrandNewTool.app.
+    const isolatedBridge: FileRecommendationBridge | null =
+      mode === 'dual-layer-gemma-arena'
+        ? {
+            lookupFilesByPaths: async () => new Map(),
+            listRecentFiles: async () => [],
+            recallSemanticFiles: async () => []
+          }
+        : null
+
     // Before first execution: BrandNewTool gets 9e5 novelty boost > moderate habit
     const beforeOpen = await withConfiguredEngine(
       {
         mode,
         env,
         hooks,
+        customBridge: isolatedBridge,
         contextQueue: [
           { time: { hourOfDay: 10, dayOfWeek: 2, isWorkingHours: true, timeSlot: 'morning' } }
         ],
@@ -2723,6 +2736,7 @@ async function runHybridRankingScenario(
         mode,
         env,
         hooks,
+        customBridge: isolatedBridge,
         contextQueue: [
           { time: { hourOfDay: 10, dayOfWeek: 2, isWorkingHours: true, timeSlot: 'morning' } }
         ],

@@ -616,10 +616,6 @@ export class SearchEngineCore
     return tracker
   }
 
-  private handleSearchIndexCommit(payload: CoreBoxSearchIndexCommitPayload): void {
-    this.indexCommitDispatcher.handleCommit(payload)
-  }
-
   registerProvider(provider: ISearchProvider<ProviderContext>): void {
     if (!this.providerRegistry.register(provider)) return
     // Providers that can rebuild recommendation items opt in by implementing the capability;
@@ -1768,8 +1764,8 @@ export class SearchEngineCore
       writer: searchIndexWriter
     })
     instance.indexCommitUnsubscribe?.()
-    instance.indexCommitUnsubscribe = searchIndexCommitHub.subscribe((payload) => {
-      instance.handleSearchIndexCommit(payload)
+    instance.indexCommitUnsubscribe = searchIndexCommitHub.subscribe((payload, options) => {
+      instance.indexCommitDispatcher.handleCommit(payload, options)
     })
     instance.searchIndexReadWorker = new SearchIndexReadWorkerClient(
       databaseModule.getSearchDatabaseFilePath()

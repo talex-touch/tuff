@@ -546,6 +546,7 @@ export async function collectNewlyAddedFileItems(
     const createdAfter = new Date(createdAfterMs)
 
     const bridge = getFileRecommendationBridge()
+    const bridgeScanLimit = Math.max(limit * 4, 24)
     const [dbRows, bridgeRows] = await Promise.all([
       dbUtils.getRecentlyCreatedFiles(createdAfter, NEWLY_ADDED_FILE_SCAN_LIMIT),
       bridge
@@ -553,7 +554,10 @@ export async function collectNewlyAddedFileItems(
             .listRecentFiles({
               createdAfterMs,
               modifiedAfterMs: createdAfterMs,
-              limit: NEWLY_ADDED_FILE_SCAN_LIMIT
+              limit: bridgeScanLimit,
+              acceptPath: (filePath) =>
+                !isSensitiveFilePath(filePath) &&
+                isRecommendableNewFile({ path: filePath, isDir: false })
             })
             .catch((error) => {
               log.debug('Failed to list recent files from FileRecommendationBridge', {
@@ -572,7 +576,9 @@ export async function collectNewlyAddedFileItems(
     for (const record of bridgeRows) {
       if (!record.path) continue
       const ctimeMs = record.ctime?.getTime()
-      if (typeof ctimeMs === 'number' && ctimeMs < createdAfterMs) continue
+      if (typeof ctimeMs !== 'number' || !Number.isFinite(ctimeMs) || ctimeMs < createdAfterMs) {
+        continue
+      }
       const existing = mergedByPath.get(record.path)
       if (!existing) {
         mergedByPath.set(record.path, {
@@ -581,7 +587,7 @@ export async function collectNewlyAddedFileItems(
           isDir: record.isDir,
           ctime: record.ctime
         })
-      } else if ((record.ctime?.getTime() ?? 0) > (existing.ctime?.getTime() ?? 0)) {
+      } else if (ctimeMs > (existing.ctime?.getTime() ?? 0)) {
         mergedByPath.set(record.path, {
           ...existing,
           ctime: record.ctime
@@ -598,13 +604,14 @@ export async function collectNewlyAddedFileItems(
           )
         : [...mergedByPath.values()]
 
+    const usageCheckLimit = Math.max(limit * 4, 16)
     const admissible = orderedRows
       .filter(
         (row) =>
           !isSensitiveFilePath(row.path) &&
           isRecommendableNewFile({ path: row.path, size: row.size, isDir: row.isDir })
       )
-      .slice(0, limit)
+      .slice(0, usageCheckLimit)
     if (admissible.length === 0) return []
 
     const usageStatsMap = new Map(
@@ -615,10 +622,13 @@ export async function collectNewlyAddedFileItems(
       ).map((stat) => [`${stat.sourceId}:${stat.itemId}`, stat])
     )
 
-    const unused = admissible.filter(
-      (row) =>
-        (usageStatsMap.get(`${FILE_RECOMMENDATION_SOURCE_ID}:${row.path}`)?.executeCount ?? 0) === 0
-    )
+    const unused = admissible
+      .filter(
+        (row) =>
+          (usageStatsMap.get(`${FILE_RECOMMENDATION_SOURCE_ID}:${row.path}`)?.executeCount ?? 0) ===
+          0
+      )
+      .slice(0, limit)
     if (unused.length === 0) return []
 
     return unused.map((row) => ({
@@ -726,20 +736,48 @@ export function hasAnyUsageHistory(behaviorByKey: Map<string, UsageBehaviorRow>)
   return false
 }
 
-export function admitExplorationWithinBudget(candidates: CandidateItem[]): CandidateItem[] {
-  let admitted = 0
-  const result: CandidateItem[] = []
+function isUnusedNoveltyCandidate(item: CandidateItem): boolean {
+  return (
+    (item.source === 'newly-installed' || item.source === 'newly-added') &&
+    (item.behavior?.executeCount ?? 0) === 0
+  )
+}
 
-  for (const item of candidates) {
-    const isUnusedNovelty =
-      (item.source === 'newly-installed' || item.source === 'newly-added') &&
-      (item.behavior?.executeCount ?? 0) === 0
-    if (!isUnusedNovelty) {
-      result.push(item)
-      continue
+function resolveNoveltyTimestamp(item: CandidateItem): number {
+  return typeof item.firstSeenAt === 'number' && Number.isFinite(item.firstSeenAt)
+    ? item.firstSeenAt
+    : Number.NEGATIVE_INFINITY
+}
+
+export function admitExplorationWithinBudget(candidates: CandidateItem[]): CandidateItem[] {
+  const noveltyCandidates: Array<{ index: number; firstSeenAt: number }> = []
+
+  for (let index = 0; index < candidates.length; index += 1) {
+    const item = candidates[index]!
+    if (isUnusedNoveltyCandidate(item)) {
+      noveltyCandidates.push({ index, firstSeenAt: resolveNoveltyTimestamp(item) })
     }
-    if (admitted < EXPLORATION_LIMIT) {
-      admitted += 1
+  }
+
+  if (noveltyCandidates.length <= EXPLORATION_LIMIT) {
+    return [...candidates]
+  }
+
+  noveltyCandidates.sort((left, right) => {
+    if (right.firstSeenAt !== left.firstSeenAt) {
+      return right.firstSeenAt - left.firstSeenAt
+    }
+    return left.index - right.index
+  })
+
+  const admittedIndices = new Set(
+    noveltyCandidates.slice(0, EXPLORATION_LIMIT).map((entry) => entry.index)
+  )
+
+  const result: CandidateItem[] = []
+  for (let index = 0; index < candidates.length; index += 1) {
+    const item = candidates[index]!
+    if (!isUnusedNoveltyCandidate(item) || admittedIndices.has(index)) {
       result.push(item)
     }
   }

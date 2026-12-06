@@ -1330,7 +1330,16 @@ export function useSearch(
     })
   }
 
-  const applyRecommendationResult = (initialResult: TuffSearchResult): void => {
+  const applyRecommendationResult = (
+    initialResult: TuffSearchResult,
+    options?: ExecuteSearchOptions,
+    selectedItemId: string | null = null
+  ): void => {
+    const targetSelectedId = options?.preserveSelection
+      ? boxOptions.focus > 0
+        ? (res.value[boxOptions.focus]?.id ?? selectedItemId)
+        : null
+      : null
     // A sectioned grid numbers focus by section order, so the list must follow the sections or
     // `res[focus]` (preview pane, footer, ⌘-digits) resolves to a different item than the
     // highlighted tile.
@@ -1350,6 +1359,13 @@ export function useSearch(
     // Items and layout land in one update: executeSearch left the previous pair on screen, and
     // swapping only one of them renders a grid's items as a list for a frame.
     boxOptions.layout = layout
+
+    if (options?.preserveSelection) {
+      const preservedIndex = targetSelectedId
+        ? res.value.findIndex((item) => item.id === targetSelectedId)
+        : -1
+      boxOptions.focus = preservedIndex >= 0 ? preservedIndex : res.value.length > 0 ? 0 : -1
+    }
 
     activeActivations.value = initialResult.activate?.length ? initialResult.activate : null
 
@@ -1577,7 +1593,7 @@ export function useSearch(
     const queryKey = buildQueryKey(searchVal.value, inputs, activeActivations.value)
     // Same rule as a streamed batch: an index-commit refresh keeps a row the user moved to, and
     // leaves the untouched default on row 0 instead of chasing the item that used to sit there.
-    const selectedItemId =
+    let selectedItemId =
       options.preserveSelection && boxOptions.focus > 0
         ? (res.value[boxOptions.focus]?.id ?? null)
         : null
@@ -1604,7 +1620,9 @@ export function useSearch(
       }
 
       const currentSequence = beginSearchSequence(inputs, options)
-      boxOptions.focus = 0
+      if (!options.preserveSelection) {
+        boxOptions.focus = 0
+      }
       // What is on screen stays, with its layout, until the recommendation snapshot replaces both
       // in one update (applyRecommendationResult). Clearing them here would unmount the results
       // area and leave the window's old height blank until the snapshot lands, on every open and
@@ -1622,6 +1640,9 @@ export function useSearch(
       recommendationTimeoutId = setTimeout(() => {
         if (recommendationTimeoutSequence !== currentSequence) return
         if (recommendationPending.value) {
+          if (options.preserveSelection) {
+            selectedItemId = boxOptions.focus > 0 ? (res.value[boxOptions.focus]?.id ?? null) : null
+          }
           // Past the budget, what is still on screen belongs to an earlier query or a stale grid.
           searchResults.value = []
           searchResult.value = null
@@ -1649,7 +1670,7 @@ export function useSearch(
 
         const requestStartedAt = performance.now()
         const initialResult = await requestSearchSnapshot(query, currentSequence, (result) => {
-          applyRecommendationResult(result)
+          applyRecommendationResult(result, options, selectedItemId)
           loading.value = false
           recommendationPending.value = false
         })

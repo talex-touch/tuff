@@ -5,8 +5,10 @@ export {
 } from './native-index/file-provider-native-bridge'
 export {
   FileProviderNativeIndexService,
-  type FileProviderNativeIndexServiceDeps
+  type FileProviderNativeIndexServiceDeps,
+  type NativeIndexMutation
 } from './native-index/file-provider-native-index-service'
+export type { NativeFsDeltaSummary } from './native-index/native-index-fsevents'
 export {
   NativeScanPolicy,
   buildNativeScanFilterOptions,

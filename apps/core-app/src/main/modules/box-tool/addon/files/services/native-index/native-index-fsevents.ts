@@ -13,6 +13,7 @@ import {
   type NativeScanFilterOptions
 } from '@talex-touch/tuff-native/file-index'
 import { normalizeFsPath } from '@talex-touch/utils/common/file-scan-utils'
+import { isRecommendableNewFile } from '../../../../search-engine/recommendation/file-recommendation-admission'
 import { buildWatchRootsKey, type NativeFsCheckpointState } from './native-index-store'
 import {
   NativeScanPolicy,
@@ -24,6 +25,18 @@ export const NATIVE_DELTA_DEBOUNCE_MS = 160
 export const NATIVE_FSEVENTS_LSTAT_CONCURRENCY = 16
 export const NATIVE_FSEVENTS_MAX_PENDING_EVENTS = 2_048
 export const NATIVE_FSEVENTS_MAX_STORM_SUBTREES = 32
+const NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+const NATIVE_RECENT_CREATE_SETTLE_MS = 60_000
+const NATIVE_SUBTREE_SETTLE_LSTAT_CAP = 16
+
+export interface NativeFsDeltaSummary {
+  upserts: number
+  removedPaths: number
+  removedPrefixes: number
+  hasFreshRecommendableFile: boolean
+  hasSubtreeRecommendableFile: boolean
+  stormCollapsed: boolean
+}
 
 export interface NativeIndexFsEventsDeps {
   getArena: () => NativeFileArenaHandle | null
@@ -34,7 +47,7 @@ export interface NativeIndexFsEventsDeps {
   isPathAdmitted: (filePath: string) => boolean
   normalizePath: (rawPath: string) => string
   scanPolicy: NativeScanPolicy
-  onDeltaApplied: () => void
+  onDeltaApplied: (summary: NativeFsDeltaSummary) => void
   onReplayUnavailable: () => void
   logDebug: (message: string, meta?: Record<string, unknown>) => void
   logWarn: (message: string, error?: unknown, meta?: Record<string, unknown>) => void
@@ -44,10 +57,32 @@ export interface NativeIndexFsEventsDeps {
     isSymbolicLink: () => boolean
     isDirectory: () => boolean
     mtimeMs: number
+    size?: number
+    birthtimeMs?: number
+    ctimeMs?: number
   }>
+  now?: () => number
   maxPendingEvents?: number
   debounceMs?: number
   lstatConcurrency?: number
+}
+
+function resolveStatCreatedAtMs(stat: {
+  birthtimeMs?: number
+  ctimeMs?: number
+  mtimeMs: number
+}): number {
+  if (
+    typeof stat.birthtimeMs === 'number' &&
+    Number.isFinite(stat.birthtimeMs) &&
+    stat.birthtimeMs > 0
+  ) {
+    return stat.birthtimeMs
+  }
+  if (typeof stat.ctimeMs === 'number' && Number.isFinite(stat.ctimeMs) && stat.ctimeMs > 0) {
+    return stat.ctimeMs
+  }
+  return stat.mtimeMs
 }
 
 function isMissingFileError(error: unknown): boolean {
@@ -125,7 +160,11 @@ export class NativeIndexFsEventsController {
     isSymbolicLink: () => boolean
     isDirectory: () => boolean
     mtimeMs: number
+    size?: number
+    birthtimeMs?: number
+    ctimeMs?: number
   }>
+  private readonly nowFn: () => number
 
   constructor(private readonly deps: NativeIndexFsEventsDeps) {
     this.maxPendingEvents = Math.max(
@@ -137,6 +176,7 @@ export class NativeIndexFsEventsController {
     this.createWatcherFn = deps.createWatcher ?? createNativeFsEventsWatcher
     this.scanBulkFn = deps.scanBulk ?? scanDirectoryBulk
     this.lstatFn = deps.lstat ?? ((target) => fs.lstat(target))
+    this.nowFn = deps.now ?? Date.now
   }
 
   public start(roots: string[], hasNativeFsevents = getFileIndexSupport().hasNativeFsevents): void {
@@ -358,6 +398,12 @@ export class NativeIndexFsEventsController {
     }
 
     const dedupedMustScanDirs = collapseSubtreePaths(rawMustScanDirs)
+    const now = this.nowFn()
+    const stormCollapsed = stormCollapses > 0
+    const hasPathInArena = (fullPath: string): boolean =>
+      typeof arena.hasPath === 'function' ? arena.hasPath(fullPath) : false
+    let hasFreshRecommendableFile = false
+    let hasSubtreeRecommendableFile = false
     const upserts: NativeDeltaEntry[] = []
     const removedPaths: string[] = []
     const removedPrefixes: string[] = []
@@ -431,6 +477,19 @@ export class NativeIndexFsEventsController {
             isDir,
             mtimeSec: Math.max(0, Math.floor(stat.mtimeMs / 1000))
           })
+          if (!stormCollapsed && !isDir && !hasFreshRecommendableFile) {
+            const createdAtMs = resolveStatCreatedAtMs(stat)
+            const ageMs = now - createdAtMs
+            if (
+              ageMs <= NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS &&
+              isRecommendableNewFile({ path: event.path, size: stat.size, isDir: false })
+            ) {
+              const wasAlreadyIndexed = hasPathInArena(event.path)
+              if (!wasAlreadyIndexed || ageMs <= NATIVE_RECENT_CREATE_SETTLE_MS) {
+                hasFreshRecommendableFile = true
+              }
+            }
+          }
           if (isDir && event.action === 'renamed') {
             renamedDirsToScan.push(event.path)
           }
@@ -474,6 +533,7 @@ export class NativeIndexFsEventsController {
             }
           }
         }
+        const recentIndexedSubtreeCandidates: string[] = []
         for (const entry of scanned.entries) {
           upserts.push({
             dir: entry.dir,
@@ -481,6 +541,58 @@ export class NativeIndexFsEventsController {
             isDir: entry.isDir,
             mtimeSec: entry.mtimeSec
           })
+          if (
+            !stormCollapsed &&
+            !entry.isDir &&
+            !hasSubtreeRecommendableFile &&
+            !hasFreshRecommendableFile
+          ) {
+            const entryPath = path.join(entry.dir, entry.name)
+            const mtimeMs = entry.mtimeSec * 1000
+            if (
+              now - mtimeMs <= NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS &&
+              isRecommendableNewFile({ path: entryPath, isDir: false })
+            ) {
+              if (!hasPathInArena(entryPath)) {
+                hasSubtreeRecommendableFile = true
+              } else if (
+                mtimeMs >= now - NATIVE_RECENT_CREATE_SETTLE_MS - 1_000 &&
+                recentIndexedSubtreeCandidates.length < NATIVE_SUBTREE_SETTLE_LSTAT_CAP
+              ) {
+                recentIndexedSubtreeCandidates.push(entryPath)
+              }
+            }
+          }
+        }
+        if (
+          !stormCollapsed &&
+          !hasSubtreeRecommendableFile &&
+          !hasFreshRecommendableFile &&
+          !this.stopping &&
+          recentIndexedSubtreeCandidates.length > 0
+        ) {
+          await runWithConcurrency(
+            recentIndexedSubtreeCandidates,
+            this.lstatConcurrency,
+            () => this.stopping || hasSubtreeRecommendableFile,
+            async (entryPath) => {
+              if (hasSubtreeRecommendableFile) return
+              try {
+                const stat = await this.lstatFn(entryPath)
+                if (stat.isSymbolicLink() || stat.isDirectory()) return
+                const createdAtMs = resolveStatCreatedAtMs(stat)
+                const ageMs = now - createdAtMs
+                if (
+                  ageMs <= NATIVE_RECENT_CREATE_SETTLE_MS &&
+                  isRecommendableNewFile({ path: entryPath, size: stat.size, isDir: false })
+                ) {
+                  hasSubtreeRecommendableFile = true
+                }
+              } catch {
+                // File disappeared or became unreadable between bulk scan and settle check.
+              }
+            }
+          )
         }
       }
     }
@@ -494,13 +606,19 @@ export class NativeIndexFsEventsController {
 
     if ((upserts.length > 0 || removedPaths.length > 0 || removedPrefixes.length > 0) && arena) {
       const stats: NativeArenaIndexStats = arena.applyDelta(upserts, removedPaths, removedPrefixes)
-      this.deps.logDebug('Applied native FSEvents delta', {
+      const summary: NativeFsDeltaSummary = {
         upserts: upserts.length,
         removedPaths: removedPaths.length,
         removedPrefixes: removedPrefixes.length,
+        hasFreshRecommendableFile,
+        hasSubtreeRecommendableFile,
+        stormCollapsed
+      }
+      this.deps.logDebug('Applied native FSEvents delta', {
+        ...summary,
         activeCount: stats.activeCount
       })
-      this.deps.onDeltaApplied()
+      this.deps.onDeltaApplied(summary)
     }
   }
 }

@@ -24,8 +24,13 @@ import { mapFileToTuffItem } from '../../utils'
 import { FileRecommendationBridgeImpl } from '../file-provider-recommendation-bridge-impl'
 import { resolveExtensionsForTypeFilters } from '../file-provider-search-service'
 import {
+  searchIndexCommitHub,
+  type SearchIndexCommitHub
+} from '../../../../search-engine/search-index-commit-hub'
+import {
   FileProviderNativeIndexService,
-  type FileProviderNativeIndexServiceDeps
+  type FileProviderNativeIndexServiceDeps,
+  type NativeIndexMutation
 } from './file-provider-native-index-service'
 
 export interface FileProviderNativeBridgeOptions {
@@ -41,6 +46,7 @@ export interface FileProviderNativeBridgeOptions {
   isPathAdmitted: (filePath: string) => boolean
   normalizePath: (rawPath: string) => string
   extractFilters: FileProviderNativeIndexServiceDeps['extractFilters']
+  commitHub?: Pick<SearchIndexCommitHub, 'markCommitted'>
   logInfo?: FileProviderNativeIndexServiceDeps['logInfo']
   logDebug?: FileProviderNativeIndexServiceDeps['logDebug']
   logWarn?: FileProviderNativeIndexServiceDeps['logWarn']
@@ -71,6 +77,7 @@ export class FileProviderNativeBridge {
         mapFileToTuffItem(file, extensions, options.providerId, options.providerName),
       extractFilters: options.extractFilters,
       resolveExtensionsForTypeFilters,
+      onIndexMutated: (mutation) => this.handleIndexMutated(mutation),
       logInfo,
       logDebug,
       logWarn
@@ -214,6 +221,25 @@ export class FileProviderNativeBridge {
   /** Exposed for `FileRecommendationBridgeImpl` — read-only access to the underlying service. */
   public getIndexService(): FileProviderNativeIndexService {
     return this.service
+  }
+
+  private handleIndexMutated(mutation: NativeIndexMutation): void {
+    if (this.options.isShuttingDown() || this.options.isContentIndexingEnabled()) return
+    const commitHub = this.options.commitHub ?? searchIndexCommitHub
+
+    if (mutation.kind === 'full-scan') {
+      commitHub.markCommitted([this.options.providerId])
+      return
+    }
+    if (mutation.summary.hasFreshRecommendableFile) {
+      commitHub.markCommitted([this.options.providerId], { freshRecommendableFile: true })
+      return
+    }
+    if (mutation.summary.hasSubtreeRecommendableFile) {
+      commitHub.markCommitted([this.options.providerId])
+      return
+    }
+    commitHub.markCommitted([])
   }
 }
 

@@ -1092,6 +1092,250 @@ describe('useSearch CoreBox reopen behavior', () => {
     }
   })
 
+  it('preserves user-moved selection across empty-query live refreshes while keeping untouched focus on index 0', async () => {
+    vi.useFakeTimers()
+    const makeGridResult = (ids: string[], index: number): TuffSearchResult => ({
+      items: ids.map(
+        (id) =>
+          ({
+            id,
+            kind: 'app',
+            source: { id: 'test-source', type: 'system' },
+            render: { mode: 'default', basic: { title: id } }
+          }) as TuffItem
+      ),
+      query: { text: '', inputs: [] },
+      duration: 1,
+      sources: [],
+      sessionId: `grid-session-${index}`
+    })
+
+    let nextIds = ['app-a', 'app-b', 'app-c']
+    state.searchResultForRequest = (_payload, requestIndex) => makeGridResult(nextIds, requestIndex)
+
+    try {
+      const boxOptions = reactive(createBoxOptions())
+      const hook = useSearch(boxOptions, createClipboardOptions())
+      await flushPromises()
+      hook.searchVal.value = ''
+      await nextTick()
+      await flushPromises()
+
+      expect(hook.res.value.map((item) => item.id)).toEqual(['app-a', 'app-b', 'app-c'])
+      expect(boxOptions.focus).toBe(0)
+
+      const commitStream = Array.from(state.streams.entries()).find(([name]) =>
+        name.includes('index-committed')
+      )?.[1]
+      expect(commitStream).toBeDefined()
+
+      // 1. Untouched focus at 0 stays at 0 so the newly arrived screenshot at index 0 is highlighted.
+      nextIds = ['shot-1.png', 'app-a', 'app-b', 'app-c']
+      commitStream?.onData({
+        revision: 1,
+        providerIds: ['file-provider'],
+        committedAt: 1,
+        recommendationsInvalidated: true
+      })
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+      expect(hook.res.value.map((item) => item.id)).toEqual([
+        'shot-1.png',
+        'app-a',
+        'app-b',
+        'app-c'
+      ])
+      expect(boxOptions.focus).toBe(0)
+      expect(hook.activeItem.value?.id).toBe('shot-1.png')
+
+      // Pause 5s so the commit backoff resets cleanly to 500ms.
+      await vi.advanceTimersByTimeAsync(5_000)
+
+      // 2. User moves focus to index 2 ('app-b'); new screenshot shifts it to index 3 and focus follows it.
+      boxOptions.focus = 2
+      expect(hook.activeItem.value?.id).toBe('app-b')
+      nextIds = ['shot-2.png', 'shot-1.png', 'app-a', 'app-b', 'app-c']
+      commitStream?.onData({
+        revision: 2,
+        providerIds: ['file-provider'],
+        committedAt: 2,
+        recommendationsInvalidated: true
+      })
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+      expect(boxOptions.focus).toBe(3)
+      expect(hook.activeItem.value?.id).toBe('app-b')
+
+      await vi.advanceTimersByTimeAsync(5_000)
+
+      // 3. Unchanged grid keeps user-moved focus on 'app-b' at index 3.
+      commitStream?.onData({
+        revision: 3,
+        providerIds: ['file-provider'],
+        committedAt: 3,
+        recommendationsInvalidated: true
+      })
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+      expect(boxOptions.focus).toBe(3)
+      expect(hook.activeItem.value?.id).toBe('app-b')
+
+      await vi.advanceTimersByTimeAsync(5_000)
+
+      // 4. When the focused item disappears on refresh, focus falls back cleanly to index 0.
+      nextIds = ['app-a', 'app-c']
+      commitStream?.onData({
+        revision: 4,
+        providerIds: ['file-provider'],
+        committedAt: 4,
+        recommendationsInvalidated: true
+      })
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+      expect(boxOptions.focus).toBe(0)
+      expect(hook.activeItem.value?.id).toBe('app-a')
+    } finally {
+      for (const callback of state.beforeUnmountCallbacks) callback()
+      vi.useRealTimers()
+    }
+  })
+
+  it('preserves focus moved during a slow empty-query refresh even after the 400ms timeout clears the stale grid', async () => {
+    vi.useFakeTimers()
+    const makeGridResult = (ids: string[], index: number): TuffSearchResult => ({
+      items: ids.map(
+        (id) =>
+          ({
+            id,
+            kind: 'app',
+            source: { id: 'test-source', type: 'system' },
+            render: { mode: 'default', basic: { title: id } }
+          }) as TuffItem
+      ),
+      query: { text: '', inputs: [] },
+      duration: 1,
+      sources: [],
+      sessionId: `slow-grid-session-${index}`
+    })
+
+    let holdSlowRefresh = false
+    const deferredRefresh = Promise.withResolvers<TuffSearchResult>()
+    let resolvedSlowRefresh = false
+    state.searchResultForRequest = (_payload, requestIndex) => {
+      if (holdSlowRefresh) {
+        holdSlowRefresh = false
+        return deferredRefresh.promise
+      }
+      return makeGridResult(['app-a', 'app-b', 'app-c'], requestIndex)
+    }
+
+    try {
+      const boxOptions = reactive(createBoxOptions())
+      const hook = useSearch(boxOptions, createClipboardOptions())
+      await flushPromises()
+      hook.searchVal.value = ''
+      await nextTick()
+      await flushPromises()
+
+      // User starts on 'app-b' (index 1).
+      boxOptions.focus = 1
+      expect(hook.activeItem.value?.id).toBe('app-b')
+
+      const commitStream = Array.from(state.streams.entries()).find(([name]) =>
+        name.includes('index-committed')
+      )?.[1]
+      expect(commitStream).toBeDefined()
+
+      holdSlowRefresh = true
+      commitStream?.onData({
+        revision: 1,
+        providerIds: ['file-provider'],
+        committedAt: 1,
+        recommendationsInvalidated: true
+      })
+      // 500ms debounce launches the refresh; it is now in flight.
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+
+      // Before the 400ms timeout clears the stale grid, user moves focus from 'app-b' to 'app-c' (index 2).
+      await vi.advanceTimersByTimeAsync(200)
+      boxOptions.focus = 2
+      expect(hook.activeItem.value?.id).toBe('app-c')
+
+      // Advance past the 400ms recommendation timeout so the stale grid is cleared to [].
+      await vi.advanceTimersByTimeAsync(250)
+      await flushPromises()
+      expect(hook.res.value).toEqual([])
+
+      // Snapshot finally lands with a new screenshot at index 0; focus must stay on 'app-c' (index 3), not jump back to 'app-b'.
+      resolvedSlowRefresh = true
+      deferredRefresh.resolve(makeGridResult(['shot-new.png', 'app-a', 'app-b', 'app-c'], 99))
+      await flushPromises()
+
+      expect(boxOptions.focus).toBe(3)
+      expect(hook.activeItem.value?.id).toBe('app-c')
+    } finally {
+      if (!resolvedSlowRefresh) {
+        deferredRefresh.resolve(makeGridResult(['app-a', 'app-b', 'app-c'], 99))
+      }
+      for (const callback of state.beforeUnmountCallbacks) callback()
+      vi.useRealTimers()
+    }
+  })
+
+  it('defers hidden empty-query recommendation invalidations until corebox:shown and ignores empty-provider noise', async () => {
+    vi.useFakeTimers()
+    try {
+      const boxOptions = reactive(createBoxOptions())
+      const hook = useSearch(boxOptions, createClipboardOptions())
+      await flushPromises()
+      hook.searchVal.value = ''
+      await nextTick()
+      await flushPromises()
+
+      const commitStream = Array.from(state.streams.entries()).find(([name]) =>
+        name.includes('index-committed')
+      )?.[1]
+      expect(commitStream).toBeDefined()
+
+      const baseline = state.searchRequests.length
+
+      // Native delete/noise commit (`providerIds: []`, `recommendationsInvalidated: false`) does not re-query.
+      commitStream?.onData({
+        revision: 1,
+        providerIds: [],
+        committedAt: 1,
+        recommendationsInvalidated: false
+      })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await flushPromises()
+      expect(state.searchRequests).toHaveLength(baseline)
+
+      // Hidden CoreBox holds flagged empty-query refresh until shown again.
+      setRendererActivity(false)
+      commitStream?.onData({
+        revision: 2,
+        providerIds: ['file-provider'],
+        committedAt: 2,
+        recommendationsInvalidated: true
+      })
+      await vi.advanceTimersByTimeAsync(5_000)
+      await flushPromises()
+      expect(state.searchRequests).toHaveLength(baseline)
+
+      window.dispatchEvent(new CustomEvent('corebox:shown'))
+      setRendererActivity(true)
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(5_000)
+      await flushPromises()
+      expect(state.searchRequests).toHaveLength(baseline + 1)
+    } finally {
+      for (const callback of state.beforeUnmountCallbacks) callback()
+      setRendererActivity(true)
+      vi.useRealTimers()
+    }
+  })
+
   it('runs one trailing committed index refresh after an in-flight search ends', async () => {
     vi.useFakeTimers()
     const queryText = 'progressive-refresh'

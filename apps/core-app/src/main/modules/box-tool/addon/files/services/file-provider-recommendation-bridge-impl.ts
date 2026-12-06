@@ -72,18 +72,53 @@ async function statToRecord(fullPath: string): Promise<NativeRecommendedFileReco
   try {
     const stat = await fs.lstat(fullPath)
     if (stat.isSymbolicLink()) return null
+    const isDir = stat.isDirectory()
+    const isFile = typeof stat.isFile === 'function' ? stat.isFile() : !isDir
+    if (!isFile && !isDir) return null
+    const birthtimeMs = stat.birthtime?.getTime()
+    const createdAt =
+      typeof birthtimeMs === 'number' && Number.isFinite(birthtimeMs) && birthtimeMs > 0
+        ? stat.birthtime
+        : stat.ctime
     return {
       path: fullPath,
       name: path.basename(fullPath),
       extension: path.extname(fullPath).replace(/^\./, ''),
-      size: stat.isDirectory() ? null : stat.size,
+      size: isDir ? null : stat.size,
       mtime: stat.mtime,
-      ctime: stat.birthtime ?? stat.ctime,
-      isDir: stat.isDirectory()
+      ctime: createdAt,
+      isDir
     }
   } catch {
     return null
   }
+}
+
+interface RecentArenaItemLike {
+  path: string
+  mtimeSec?: number
+  mtimeMs?: number
+  isDir: boolean
+}
+
+async function readRecentArenaItems(
+  nativeService: FileProviderNativeIndexService,
+  limit: number
+): Promise<RecentArenaItemLike[] | null> {
+  if (typeof nativeService.listRecentArenaFiles === 'function') {
+    return await nativeService.listRecentArenaFiles(limit)
+  }
+  const legacyArena =
+    (
+      nativeService as unknown as {
+        arena?: {
+          search: (q: string, opts: object) => Promise<{ items: RecentArenaItemLike[] }>
+        } | null
+      }
+    ).arena ?? null
+  if (!legacyArena) return null
+  const outcome = await legacyArena.search('', { limit, typeFilter: 'file' })
+  return outcome.items
 }
 
 // ---------------------------------------------------------------------------
@@ -136,8 +171,9 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
     createdAfterMs?: number
     modifiedAfterMs?: number
     limit: number
+    acceptPath?: (filePath: string) => boolean
   }): Promise<NativeRecommendedFileRecord[]> {
-    const { limit, createdAfterMs, modifiedAfterMs } = options
+    const { limit, createdAfterMs, modifiedAfterMs, acceptPath } = options
     if (limit <= 0) return []
 
     const nativeService = this.deps.getNativeIndexService()
@@ -146,58 +182,62 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
     // The arena returns items sorted by recency when query is empty.
     if (nativeService?.isReady()) {
       try {
-        // We fetch a larger set so we can filter and still fill `limit`.
-        const arena =
-          (
-            nativeService as unknown as {
-              arena?: {
-                search: (
-                  q: string,
-                  opts: object
-                ) => Promise<{
-                  items: Array<{
-                    path: string
-                    mtimeSec?: number
-                    mtimeMs?: number
-                    isDir: boolean
-                  }>
-                }>
-              } | null
-            }
-          ).arena ?? null
-        if (arena) {
-          const fetchLimit = Math.min(limit * 4, 2000)
-          const outcome = await arena.search('', { limit: fetchLimit, typeFilter: 'file' })
+        // Fetch a wider RAM slice so noisy non-recommendable files don't starve real candidates
+        // before bounded lazy `fs.lstat` runs.
+        const fetchLimit = Math.min(Math.max(limit * 8, 512), 2000)
+        const arenaItems = await readRecentArenaItems(nativeService, fetchLimit)
+        if (arenaItems) {
           const candidates: Array<{ path: string; mtimeEpoch: number | undefined }> = []
 
-          for (const item of outcome.items) {
+          for (const item of arenaItems) {
             if (item.isDir) continue
-            // Use mtimeMs when available (from @rust-engine), fall back to mtimeSec * 1000.
+            // NativeFileArena stores integer `mtime_sec` (floored to whole seconds), so apply 1s tolerance.
             const mtimeEpoch =
               item.mtimeMs ?? (item.mtimeSec != null ? item.mtimeSec * 1000 : undefined)
-            if (modifiedAfterMs != null && mtimeEpoch != null && mtimeEpoch < modifiedAfterMs)
+            if (
+              modifiedAfterMs != null &&
+              mtimeEpoch != null &&
+              mtimeEpoch + 1_000 < modifiedAfterMs
+            ) {
               continue
+            }
             const normalizedPath = this.deps.normalizePath(item.path)
             if (!normalizedPath || !this.deps.isPathAdmitted(normalizedPath)) continue
+            const name = path.basename(normalizedPath)
+            const extension = path.extname(normalizedPath).replace(/^\./, '')
+            if (
+              fileFilterService.getManualIndexExclusionReason({
+                path: normalizedPath,
+                name,
+                extension
+              }) !== null
+            ) {
+              continue
+            }
+            if (acceptPath && !acceptPath(normalizedPath)) continue
             candidates.push({ path: normalizedPath, mtimeEpoch })
           }
 
-          // If createdAfterMs is requested, we need real ctime → bounded lstat on top candidates.
+          // If createdAfterMs is requested, inspect the full bounded lstat pool before sorting by
+          // creation time so recently modified older files cannot hide a newly created screenshot.
           if (createdAfterMs != null && candidates.length > 0) {
-            const lstatResults = await runConcurrent(
-              candidates
-                .slice(0, Math.min(candidates.length, limit * 2))
-                .map((c) => () => statToRecord(c.path)),
+            const maxStatCandidates = Math.min(candidates.length, Math.max(limit * 4, 64))
+            const records: NativeRecommendedFileRecord[] = []
+            const slice = candidates.slice(0, maxStatCandidates)
+            const waveResults = await runConcurrent(
+              slice.map((c) => () => statToRecord(c.path)),
               LSTAT_CONCURRENCY
             )
-            const records: NativeRecommendedFileRecord[] = []
-            for (const record of lstatResults) {
-              if (!record) continue
+            for (const record of waveResults) {
+              if (!record || record.isDir) continue
               if (record.ctime.getTime() < createdAfterMs) continue
+              if (modifiedAfterMs != null && record.mtime.getTime() < modifiedAfterMs) continue
               records.push(record)
-              if (records.length >= limit) break
             }
-            if (records.length > 0) return records
+            if (records.length > 0) {
+              records.sort((a, b) => b.ctime.getTime() - a.ctime.getTime())
+              return records.slice(0, limit)
+            }
             // Fall through to DB if arena+lstat produced nothing.
           } else {
             // No ctime filter — return directly from arena without lstat.
@@ -233,6 +273,7 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
         for (const row of rows) {
           const normalizedPath = this.deps.normalizePath(row.path)
           if (!normalizedPath || !this.deps.isPathAdmitted(normalizedPath)) continue
+          if (acceptPath && !acceptPath(normalizedPath)) continue
 
           const ctimeEpoch =
             row.ctime instanceof Date ? row.ctime.getTime() : Number(row.ctime ?? 0)

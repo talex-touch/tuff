@@ -2,14 +2,18 @@ import type { StreamContext } from '@talex-touch/utils/transport/main'
 import type { CoreBoxSearchIndexCommitPayload } from '@talex-touch/utils/transport/events/types'
 import { LeadingTrailingThrottle } from './leading-trailing-throttle'
 import { SearchIndexCommitCoalescer } from './search-index-commit-coalescer'
+import type { SearchIndexCommitOptions } from './search-index-commit-hub'
 
-/** How often a stream of file commits may drop the recommendation ranking cache. */
+/** How often a stream of generic file commits may drop the recommendation ranking cache. */
 export const FILE_COMMIT_INVALIDATION_INTERVAL_MS = 60_000
+/** Short burst-guard window for verified fresh recommendable file creations (e.g. screenshots). */
+export const FRESH_FILE_COMMIT_INVALIDATION_INTERVAL_MS = 3_000
 
 export interface SearchIndexCommitDispatcherDeps {
   appSourceId: string
   fileRecommendationSourceIds: ReadonlySet<string>
   fileCommitInvalidationIntervalMs?: number
+  freshFileCommitInvalidationIntervalMs?: number
   isBulkIndexing: () => boolean
   getRevision: () => number
   invalidateRecommendations: () => boolean
@@ -26,6 +30,7 @@ export class SearchIndexCommitDispatcher {
     SearchIndexCommitCoalescer
   >()
   private readonly fileCommitInvalidation: LeadingTrailingThrottle
+  private readonly freshFileCommitInvalidation: LeadingTrailingThrottle
 
   constructor(private readonly deps: SearchIndexCommitDispatcherDeps) {
     this.fileCommitInvalidation = new LeadingTrailingThrottle({
@@ -35,6 +40,16 @@ export class SearchIndexCommitDispatcher {
       },
       onError: (error) => {
         this.deps.onWarn('Trailing recommendation invalidation failed', error)
+      }
+    })
+    this.freshFileCommitInvalidation = new LeadingTrailingThrottle({
+      intervalMs:
+        deps.freshFileCommitInvalidationIntervalMs ?? FRESH_FILE_COMMIT_INVALIDATION_INTERVAL_MS,
+      onTrailing: () => {
+        this.refreshRecommendationGrid()
+      },
+      onError: (error) => {
+        this.deps.onWarn('Trailing fresh-file recommendation invalidation failed', error)
       }
     })
   }
@@ -99,10 +114,13 @@ export class SearchIndexCommitDispatcher {
    * Search cache entries are intentionally NOT cleared here (#346 / #1729): lookups reject stale
    * revisions explicitly so cache telemetry can classify `revision-mismatch` accurately.
    */
-  public handleCommit(payload: CoreBoxSearchIndexCommitPayload): void {
+  public handleCommit(
+    payload: CoreBoxSearchIndexCommitPayload,
+    options?: SearchIndexCommitOptions
+  ): void {
     const recommendationsInvalidated = payload.providerIds.includes(this.deps.appSourceId)
       ? true
-      : this.shouldInvalidateForFileCommit(payload)
+      : this.shouldInvalidateForFileCommit(payload, options)
     if (recommendationsInvalidated) {
       this.deps.invalidateRecommendations()
     }
@@ -116,6 +134,7 @@ export class SearchIndexCommitDispatcher {
 
   public disposeThrottle(): void {
     this.fileCommitInvalidation.dispose()
+    this.freshFileCommitInvalidation.dispose()
   }
 
   public disposeStreams(): void {
@@ -133,9 +152,16 @@ export class SearchIndexCommitDispatcher {
     this.disposeStreams()
   }
 
-  private shouldInvalidateForFileCommit(payload: CoreBoxSearchIndexCommitPayload): boolean {
+  private shouldInvalidateForFileCommit(
+    payload: CoreBoxSearchIndexCommitPayload,
+    options?: SearchIndexCommitOptions
+  ): boolean {
     if (!payload.providerIds.some((id) => this.deps.fileRecommendationSourceIds.has(id))) {
       return false
+    }
+
+    if (options?.freshRecommendableFile === true) {
+      return this.freshFileCommitInvalidation.trigger()
     }
 
     return this.fileCommitInvalidation.trigger()
