@@ -2386,6 +2386,78 @@ describe('SearchEngineCore facade contracts', () => {
 
       expect(state.invalidateRecommendationCache).toHaveBeenCalledTimes(1)
     })
+
+    it('invalidates fresh recommendable file commits immediately inside an open 60s generic window and notifies streams', async () => {
+      const stream = openStream()
+
+      // Open the generic 60s file window.
+      searchIndexCommitHub.markCommitted(['file-provider'])
+      expect(state.invalidateRecommendationCache).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      searchIndexCommitHub.markCommitted(['file-provider'], { freshRecommendableFile: true })
+      expect(state.invalidateRecommendationCache).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(INDEX_COMMIT_NOTIFY_WINDOW_MS)
+      expect(stream.emit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ recommendationsInvalidated: true })
+      )
+
+      // Another fresh screenshot 10s later (still inside the 60s window) invalidates immediately too.
+      await vi.advanceTimersByTimeAsync(10_000)
+      searchIndexCommitHub.markCommitted(['file-provider'], { freshRecommendableFile: true })
+      expect(state.invalidateRecommendationCache).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(INDEX_COMMIT_NOTIFY_WINDOW_MS)
+      expect(stream.emit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ recommendationsInvalidated: true })
+      )
+
+      stream.close()
+    })
+
+    it('folds a burst of fresh recommendable file commits to one leading and one trailing invalidation at 3s', async () => {
+      const FRESH_FILE_INVALIDATION_WINDOW_MS = 3_000
+      for (let i = 0; i < 50; i += 1) {
+        searchIndexCommitHub.markCommitted(['file-provider'], { freshRecommendableFile: true })
+      }
+      expect(state.invalidateRecommendationCache).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(FRESH_FILE_INVALIDATION_WINDOW_MS - 1)
+      expect(state.invalidateRecommendationCache).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(state.invalidateRecommendationCache).toHaveBeenCalledTimes(2)
+    })
+
+    it('drops a held fresh-file trailing invalidation when the facade is destroyed', async () => {
+      searchIndexCommitHub.markCommitted(['file-provider'], { freshRecommendableFile: true })
+      searchIndexCommitHub.markCommitted(['file-provider'], { freshRecommendableFile: true })
+
+      const destroy = core.destroy()
+      await vi.advanceTimersByTimeAsync(10_000)
+      await destroy
+
+      expect(state.invalidateRecommendationCache).toHaveBeenCalledTimes(1)
+    })
+
+    it('advances hub revision on empty-provider native noise commits without invalidating recommendations', async () => {
+      const stream = openStream()
+      const startRevision = searchIndexCommitHub.getRevision()
+
+      searchIndexCommitHub.markCommitted([])
+      expect(searchIndexCommitHub.getRevision()).toBe(startRevision + 1)
+      expect(state.invalidateRecommendationCache).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(INDEX_COMMIT_NOTIFY_WINDOW_MS)
+      expect(stream.emit).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          revision: startRevision + 1,
+          providerIds: [],
+          recommendationsInvalidated: false
+        })
+      )
+
+      stream.close()
+    })
   })
 
   it('notifies open CoreBox streams about hydrated app-icon presentation without mutating the index', async () => {

@@ -12,7 +12,11 @@ vi.mock('electron', () => ({
 import { normalizeFsPath } from '@talex-touch/utils/common/file-scan-utils'
 import { TuffInputType } from '@talex-touch/utils'
 import { getTypeTagsForExtension, WHITELISTED_EXTENSIONS } from '../constants'
-import { FileProviderNativeIndexService } from './file-provider-native-index-service'
+import {
+  FileProviderNativeIndexService,
+  type NativeIndexMutation
+} from './file-provider-native-index-service'
+import { FileProviderNativeBridge } from './native-index/file-provider-native-bridge'
 import { resolveExtensionsForTypeFilters, resolveTypeTag } from './file-provider-search-service'
 import { mapFileToTuffItem } from '../utils'
 
@@ -265,5 +269,139 @@ describe('FileProviderNativeIndexService (integration)', () => {
     await expect(service.checkIndexedFile(path.join(watchDir, 'dir-99', 'index.ts'))).resolves.toBe(
       false
     )
+  })
+
+  it('emits full-scan onIndexMutated after ready, exposes listRecentArenaFiles, and stays silent on lazy stale eviction', async () => {
+    if (!service.isSupported()) return
+
+    const mutations: Array<{ mutation: NativeIndexMutation; readyAtCallback: boolean }> = []
+    let trackedService: FileProviderNativeIndexService
+    trackedService = new FileProviderNativeIndexService({
+      providerId: 'file-provider',
+      providerName: 'File Provider',
+      getWatchPaths: () => [watchDir],
+      getStorageDir: () => storageDir,
+      isContentIndexingEnabled: () => contentEnabled,
+      isPathAdmitted: (p) => normalizeFsPath(p).startsWith(watchDir),
+      normalizePath: (p) => normalizeFsPath(p),
+      buildItem: (file, exts) => mapFileToTuffItem(file, exts, 'file-provider', 'File Provider'),
+      extractFilters: extractSimpleFilters,
+      resolveExtensionsForTypeFilters,
+      onIndexMutated: (mutation) => {
+        mutations.push({ mutation, readyAtCallback: trackedService.isReady() })
+      },
+      logInfo: vi.fn(),
+      logDebug: vi.fn(),
+      logWarn: vi.fn()
+    })
+    service = trackedService
+
+    const shotPath = path.join(watchDir, 'capture-test.png')
+    await fs.writeFile(shotPath, 'png-bytes')
+    await expect(trackedService.start()).resolves.toBe(true)
+
+    expect(mutations).toEqual([{ mutation: { kind: 'full-scan' }, readyAtCallback: true }])
+    const recent = await trackedService.listRecentArenaFiles(10)
+    expect(recent.map((item) => item.path)).toContain(normalizeFsPath(shotPath))
+
+    // Deleting the file and triggering lazy stale eviction inside search() must NOT emit onIndexMutated.
+    mutations.length = 0
+    await fs.unlink(shotPath)
+    const afterDelete = await trackedService.search(
+      { text: 'capture-test', inputs: [{ type: TuffInputType.Text, content: 'capture-test' }] },
+      new AbortController().signal
+    )
+    expect(afterDelete?.items).toEqual([])
+    expect(mutations).toEqual([])
+  })
+})
+
+describe('FileProviderNativeBridge mutation routing', () => {
+  it('routes native mutations to searchIndexCommitHub according to freshness and respects shutdown/content-indexing guards', async () => {
+    let contentIndexingEnabled = false
+    let shuttingDown = false
+    const markCommitted = vi.fn()
+    const bridge = new FileProviderNativeBridge({
+      providerId: 'file-provider',
+      providerName: 'File Provider',
+      getWatchPaths: () => [],
+      getStorageDir: () => null,
+      isContentIndexingEnabled: () => contentIndexingEnabled,
+      isShuttingDown: () => shuttingDown,
+      isPathAdmitted: () => true,
+      normalizePath: (p) => p,
+      extractFilters: extractSimpleFilters,
+      commitHub: { markCommitted },
+      logInfo: vi.fn(),
+      logDebug: vi.fn(),
+      logWarn: vi.fn()
+    })
+
+    const emitMutation = (mutation: NativeIndexMutation) => {
+      ;(
+        bridge as unknown as { handleIndexMutated: (m: NativeIndexMutation) => void }
+      ).handleIndexMutated(mutation)
+    }
+
+    try {
+      // 1. Fresh recommendable file -> freshRecommendableFile option.
+      emitMutation({
+        kind: 'delta',
+        summary: {
+          upserts: 1,
+          removedPaths: 0,
+          removedPrefixes: 0,
+          hasFreshRecommendableFile: true,
+          hasSubtreeRecommendableFile: false,
+          stormCollapsed: false
+        }
+      })
+      expect(markCommitted).toHaveBeenLastCalledWith(['file-provider'], {
+        freshRecommendableFile: true
+      })
+
+      // 2. Non-storm subtree recommendable file -> normal provider commit (60s window).
+      emitMutation({
+        kind: 'delta',
+        summary: {
+          upserts: 5,
+          removedPaths: 0,
+          removedPrefixes: 1,
+          hasFreshRecommendableFile: false,
+          hasSubtreeRecommendableFile: true,
+          stormCollapsed: false
+        }
+      })
+      expect(markCommitted).toHaveBeenLastCalledWith(['file-provider'])
+
+      // 3. Full scan -> normal provider commit.
+      emitMutation({ kind: 'full-scan' })
+      expect(markCommitted).toHaveBeenLastCalledWith(['file-provider'])
+
+      // 4. Deletes / non-recommendable noise / storm collapse -> revision-only commit `[]`.
+      emitMutation({
+        kind: 'delta',
+        summary: {
+          upserts: 0,
+          removedPaths: 2,
+          removedPrefixes: 0,
+          hasFreshRecommendableFile: false,
+          hasSubtreeRecommendableFile: false,
+          stormCollapsed: false
+        }
+      })
+      expect(markCommitted).toHaveBeenLastCalledWith([])
+
+      // 5. Suppressed while content indexing is enabled or shutting down.
+      markCommitted.mockClear()
+      contentIndexingEnabled = true
+      emitMutation({ kind: 'full-scan' })
+      contentIndexingEnabled = false
+      shuttingDown = true
+      emitMutation({ kind: 'full-scan' })
+      expect(markCommitted).not.toHaveBeenCalled()
+    } finally {
+      await bridge.stop()
+    }
   })
 })

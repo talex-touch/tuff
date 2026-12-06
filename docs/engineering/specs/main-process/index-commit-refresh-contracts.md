@@ -89,13 +89,15 @@ export class LeadingTrailingThrottle {
   dispose(): void // clears the timer and what it held; later triggers return false
 }
 
-// search-engine/search-core.ts
-private readonly indexCommitStreams: Map<
-  StreamContext<CoreBoxSearchIndexCommitPayload>,
-  SearchIndexCommitCoalescer
->
+// search-engine/search-index-commit-hub.ts
+export interface SearchIndexCommitOptions {
+  freshRecommendableFile?: boolean // internal main-process signal; never widens the IPC payload
+}
+
+// search-engine/search-index-commit-dispatcher.ts
 private readonly fileCommitInvalidation: LeadingTrailingThrottle // FILE_COMMIT_INVALIDATION_INTERVAL_MS = 60_000
-private refreshRecommendationGrid(): void // drop the ranking cache, push { providerIds: [], recommendationsInvalidated: true }
+private readonly freshFileCommitInvalidation: LeadingTrailingThrottle // FRESH_FILE_COMMIT_INVALIDATION_INTERVAL_MS = 3_000
+public refreshRecommendationGrid(): void // drop the ranking cache, push { providerIds: [], recommendationsInvalidated: true }
 ```
 
 ### 3. Contracts
@@ -158,10 +160,25 @@ sourceGenerations: {}, recommendationsInvalidated: true }` through the same coal
   `{ revision: <current>, providerIds: [], sourceGenerations: {}, recommendationsInvalidated: true }`
   through the per-stream coalescers. Dropping the cache alone would leave an open CoreBox on the
   empty query showing the stale grid. App commits never go through the throttle.
-- **The throttle's timer is `unref`'d and owned by the engine.** `destroy()` disposes it first, so
-  no refresh runs against a half-torn-down engine; a throw from the trailing refresh is caught and
-  logged (`Trailing recommendation invalidation failed`), because the timer callback is where
-  nothing else would catch it.
+- **Native FSEvents fresh-file fast lane (2026-12-06).** On macOS non-content native indexing,
+  `NativeIndexFsEventsController` classifies each applied delta before `FileProviderNativeBridge`
+  publishes to `searchIndexCommitHub`:
+  - A verified fresh, recommendable, non-storm file creation (passes `isRecommendableNewFile`,
+    creation time ≤ 7d, and either absent from `NativeFileArena` prior to `applyDelta` or still
+    within the 60s creation-settle window for 2-step 0-byte screenshot writes) publishes
+    `markCommitted(['file-provider'], { freshRecommendableFile: true })`. `SearchIndexCommitDispatcher`
+    routes it through `freshFileCommitInvalidation` (`LeadingTrailingThrottle`, 3s), so consecutive
+    screenshots 10s apart both invalidate immediately while rapid bursts fold into 1 leading + 1
+    trailing refresh.
+  - Non-storm `must-scan` subtree discoveries with fresh recommendable files and completed native
+    full scans publish `markCommitted(['file-provider'])` through the standard 60s throttle.
+  - Deletes, non-recommendable files (`.log`, `.tmp`, `.crdownload`, dotfiles, `dist/`), old-file
+    or already-indexed edits, and storm collapses publish `markCommitted([])` so search-cache
+    revisions and open non-empty queries stay fresh without invalidating recommendations or burning
+    either throttle. Lazy stale-path eviction inside `search()` never publishes a commit.
+- **The throttle timers are `unref`'d and owned by the dispatcher.** `destroy()` disposes both
+  throttles first, so no refresh runs against a half-torn-down engine; a throw from either trailing
+  refresh is caught and logged, because the timer callback is where nothing else would catch it.
 
 ### 4. Validation & Error Matrix
 

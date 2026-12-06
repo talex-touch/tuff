@@ -217,4 +217,249 @@ describe('native-index-fsevents', () => {
     // Collapsed into watch root '/watch' when distinct subtrees exceed 32.
     expect(scanBulk.mock.calls[0]?.[0]).toEqual(['/watch'])
   })
+
+  describe('NativeFsDeltaSummary recommendation classification', () => {
+    const FIXED_NOW = 1_765_000_000_000
+    const DAY_MS = 24 * 60 * 60 * 1000
+
+    function createHarness(options: {
+      indexedPaths?: Set<string>
+      lstat: NonNullable<ConstructorParameters<typeof NativeIndexFsEventsController>[0]['lstat']>
+      scanBulk?: ConstructorParameters<typeof NativeIndexFsEventsController>[0]['scanBulk']
+      maxPendingEvents?: number
+    }) {
+      const indexedPaths = options.indexedPaths ?? new Set<string>()
+      const applyDelta = vi.fn<NativeFileArenaHandle['applyDelta']>((upserts) => {
+        for (const entry of upserts) {
+          indexedPaths.add(path.join(entry.dir, entry.name))
+        }
+        return createStats()
+      })
+      const onDeltaApplied = vi.fn()
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta,
+            hasPath: (p: string) => indexedPaths.has(p)
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => null,
+        setCheckpoint: vi.fn(),
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied,
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn: vi.fn(),
+        now: () => FIXED_NOW,
+        lstat: options.lstat,
+        scanBulk: options.scanBulk,
+        maxPendingEvents: options.maxPendingEvents
+      })
+      return { controller, onDeltaApplied, indexedPaths }
+    }
+
+    it('marks a freshly created recommendable PNG as hasFreshRecommendableFile', async () => {
+      const { controller, onDeltaApplied } = createHarness({
+        lstat: async () => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          size: 40_960,
+          birthtimeMs: FIXED_NOW - 2_000,
+          ctimeMs: FIXED_NOW - 2_000,
+          mtimeMs: FIXED_NOW - 2_000
+        })
+      })
+
+      controller.handleFsEvents([
+        createEvent('/watch/Desktop/Screenshot.png', { action: 'created' })
+      ])
+      await controller.flushPendingEvents()
+
+      expect(onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          upserts: 1,
+          hasFreshRecommendableFile: true,
+          hasSubtreeRecommendableFile: false,
+          stormCollapsed: false
+        })
+      )
+    })
+
+    it('handles two-step 0-byte screenshot creation followed by non-empty data flush', async () => {
+      let currentSize = 0
+      const { controller, onDeltaApplied } = createHarness({
+        lstat: async () => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          size: currentSize,
+          birthtimeMs: FIXED_NOW - 2_000,
+          ctimeMs: FIXED_NOW - 2_000,
+          mtimeMs: FIXED_NOW - 1_000
+        })
+      })
+
+      // Step 1: macOS creates 0-byte placeholder.
+      controller.handleFsEvents([createEvent('/watch/Desktop/Capture.png', { action: 'created' })])
+      await controller.flushPendingEvents()
+      expect(onDeltaApplied).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          upserts: 1,
+          hasFreshRecommendableFile: false
+        })
+      )
+
+      // Step 2: payload flushes 2s after creation while path is already in arena.
+      currentSize = 40_960
+      controller.handleFsEvents([createEvent('/watch/Desktop/Capture.png', { action: 'modified' })])
+      await controller.flushPendingEvents()
+      expect(onDeltaApplied).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          upserts: 1,
+          hasFreshRecommendableFile: true
+        })
+      )
+    })
+
+    it('does not mark old edits or repeated edits to already-indexed files past the 60s settle window', async () => {
+      const indexedPaths = new Set(['/watch/docs/notes.md', '/watch/docs/yesterday.md'])
+      const { controller, onDeltaApplied } = createHarness({
+        indexedPaths,
+        lstat: async (filePath) => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          size: 4_096,
+          birthtimeMs: filePath.endsWith('notes.md') ? FIXED_NOW - 30 * DAY_MS : FIXED_NOW - DAY_MS,
+          ctimeMs: FIXED_NOW - 1_000,
+          mtimeMs: FIXED_NOW - 1_000
+        })
+      })
+
+      controller.handleFsEvents([
+        createEvent('/watch/docs/notes.md', { action: 'modified' }),
+        createEvent('/watch/docs/yesterday.md', { action: 'modified' })
+      ])
+      await controller.flushPendingEvents()
+
+      expect(onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          upserts: 2,
+          hasFreshRecommendableFile: false,
+          hasSubtreeRecommendableFile: false
+        })
+      )
+    })
+
+    it('suppresses non-recommendable files, directories, and pure deletes', async () => {
+      const { controller, onDeltaApplied } = createHarness({
+        lstat: async (filePath) => {
+          if (filePath.endsWith('/deleted.png')) {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+          return {
+            isSymbolicLink: () => false,
+            isDirectory: () => filePath.endsWith('/NewFolder'),
+            size: 1_024,
+            birthtimeMs: FIXED_NOW - 1_000,
+            ctimeMs: FIXED_NOW - 1_000,
+            mtimeMs: FIXED_NOW - 1_000
+          }
+        }
+      })
+
+      controller.handleFsEvents([
+        createEvent('/watch/app.log', { action: 'created' }),
+        createEvent('/watch/download.crdownload', { action: 'created' }),
+        createEvent('/watch/scratch.tmp', { action: 'created' }),
+        createEvent('/watch/.env', { action: 'created' }),
+        createEvent('/watch/dist/bundle.js', { action: 'created' }),
+        createEvent('/watch/NewFolder', { kind: 'dir', action: 'created' }),
+        createEvent('/watch/deleted.png', { action: 'removed' })
+      ])
+      await controller.flushPendingEvents()
+
+      expect(onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hasFreshRecommendableFile: false,
+          hasSubtreeRecommendableFile: false,
+          removedPaths: expect.any(Number)
+        })
+      )
+      const summary = onDeltaApplied.mock.calls[0]?.[0] as { removedPaths: number }
+      expect(summary.removedPaths).toBeGreaterThanOrEqual(1)
+    })
+
+    it('flags non-storm must-scan fresh files as hasSubtreeRecommendableFile and suppresses storm collapse', async () => {
+      const freshMtimeSec = Math.floor((FIXED_NOW - 5_000) / 1000)
+      const scanBulk = vi.fn(
+        async (roots: string[]): Promise<NativeBulkScanResult> => ({
+          entries: [
+            {
+              dir: roots[0] ?? '/watch/Desktop',
+              name: 'ScannedShot.png',
+              isDir: false,
+              mtimeSec: freshMtimeSec
+            }
+          ],
+          fileCount: 1,
+          dirCount: 0,
+          skippedCount: 0,
+          errorCount: 0,
+          durationMs: 1,
+          backend: 'test'
+        })
+      )
+
+      const normalHarness = createHarness({
+        lstat: async () => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => true,
+          mtimeMs: FIXED_NOW
+        }),
+        scanBulk
+      })
+      normalHarness.controller.handleFsEvents([
+        createEvent('/watch/Desktop', { kind: 'dir', action: 'must-scan' })
+      ])
+      await normalHarness.controller.flushPendingEvents()
+      expect(normalHarness.onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hasFreshRecommendableFile: false,
+          hasSubtreeRecommendableFile: true,
+          stormCollapsed: false
+        })
+      )
+
+      const stormHarness = createHarness({
+        maxPendingEvents: 16,
+        lstat: async () => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => true,
+          mtimeMs: FIXED_NOW
+        }),
+        scanBulk
+      })
+      const stormEvents = Array.from({ length: 120 }, (_, i) =>
+        createEvent(path.join('/watch', `dir-${i % 40}`, `file-${i}.png`), { action: 'created' })
+      )
+      stormHarness.controller.handleFsEvents(stormEvents)
+      await stormHarness.controller.flushPendingEvents()
+      expect(stormHarness.onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hasFreshRecommendableFile: false,
+          hasSubtreeRecommendableFile: false,
+          stormCollapsed: true
+        })
+      )
+    })
+  })
 })

@@ -35,4 +35,20 @@ describe('search index commit hub', () => {
       expect.objectContaining({ revision: 1, providerIds: ['app-provider'] })
     )
   })
+
+  it('forwards optional commit options without altering single-argument listeners when omitted', () => {
+    const hub = new SearchIndexCommitHub()
+    const listener = vi.fn()
+    hub.subscribe(listener)
+
+    hub.markCommitted(['file-provider'])
+    expect(listener.mock.calls[0]).toHaveLength(1)
+
+    hub.markCommitted(['file-provider'], { freshRecommendableFile: true })
+    expect(listener.mock.calls[1]).toHaveLength(2)
+    expect(listener).toHaveBeenLastCalledWith(
+      expect.objectContaining({ revision: 2, providerIds: ['file-provider'] }),
+      { freshRecommendableFile: true }
+    )
+  })
 })

@@ -45,6 +45,7 @@ export interface FileRecommendationBridge {
    * - `createdAfterMs`  — only include files whose `ctime` is after this epoch-ms value.
    * - `modifiedAfterMs` — only include files whose `mtime` is after this epoch-ms value.
    * - `limit`           — maximum number of records to return (required).
+   * - `acceptPath`      — optional fast in-memory path predicate applied before `fs.lstat`.
    *
    * When `@rust-engine` exposes `mtimeMs` on `NativeSearchMatchItem`, the
    * implementation can avoid extra `fs.lstat` calls for the top candidates.
@@ -53,6 +54,7 @@ export interface FileRecommendationBridge {
     createdAfterMs?: number
     modifiedAfterMs?: number
     limit: number
+    acceptPath?: (filePath: string) => boolean
   }): Promise<NativeRecommendedFileRecord[]>
 
   /**

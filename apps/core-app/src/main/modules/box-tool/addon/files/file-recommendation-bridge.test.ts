@@ -149,6 +149,10 @@ describe('FileRecommendationBridgeImpl.lookupFilesByPaths', () => {
 })
 
 describe('FileRecommendationBridgeImpl.listRecentFiles', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+  })
+
   it('returns empty for limit 0', async () => {
     const impl = new FileRecommendationBridgeImpl(makeDeps())
     const result = await impl.listRecentFiles({ limit: 0 })
@@ -177,6 +181,207 @@ describe('FileRecommendationBridgeImpl.listRecentFiles', () => {
     expect(result[0].path).toBe('/home/user/file.txt')
     expect(result[0].name).toBe('file.txt')
     expect(result[0].extension).toBe('txt')
+  })
+
+  it('lists fresh PNGs via typed native arena ordered by full-precision birthtime desc', async () => {
+    const baseMs = 1_765_000_000_000
+    const statMock = vi.mocked(fs.lstat)
+    const statsByPath: Record<string, Partial<Stats>> = {
+      '/Users/x/Desktop/older.png': {
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isFile: () => true,
+        size: 12_000,
+        mtime: new Date(baseMs - 1_000),
+        birthtime: new Date(baseMs - 5_000),
+        ctime: new Date(baseMs - 1_000)
+      },
+      '/Users/x/Desktop/newer.png': {
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isFile: () => true,
+        size: 24_000,
+        mtime: new Date(baseMs - 1_000),
+        birthtime: new Date(baseMs - 500),
+        ctime: new Date(baseMs - 500)
+      }
+    }
+    statMock.mockImplementation(async (p) => statsByPath[String(p)] as Stats)
+
+    const listRecentArenaFiles = vi.fn(async () => [
+      { path: '/Users/x/Desktop/older.png', mtimeSec: Math.floor((baseMs - 1_000) / 1000) },
+      { path: '/Users/x/Desktop/newer.png', mtimeSec: Math.floor((baseMs - 1_000) / 1000) }
+    ])
+    const impl = new FileRecommendationBridgeImpl(
+      makeDeps({
+        getNativeIndexService: () => ({ isReady: () => true, listRecentArenaFiles }) as never
+      })
+    )
+
+    const result = await impl.listRecentFiles({ limit: 4, createdAfterMs: baseMs - 60_000 })
+    expect(listRecentArenaFiles).toHaveBeenCalledTimes(1)
+    expect(result.map((r) => r.path)).toEqual([
+      '/Users/x/Desktop/newer.png',
+      '/Users/x/Desktop/older.png'
+    ])
+    expect(result[0]).toMatchObject({ extension: 'png', size: 24_000, isDir: false })
+  })
+
+  it('falls back to stat.ctime when birthtime is epoch zero', async () => {
+    const baseMs = 1_765_000_000_000
+    vi.mocked(fs.lstat).mockResolvedValue({
+      isSymbolicLink: () => false,
+      isDirectory: () => false,
+      isFile: () => true,
+      size: 512,
+      mtime: new Date(baseMs - 2_000),
+      birthtime: new Date(0),
+      ctime: new Date(baseMs - 1_000)
+    } as unknown as Stats)
+
+    const impl = new FileRecommendationBridgeImpl(
+      makeDeps({
+        getNativeIndexService: () =>
+          ({
+            isReady: () => true,
+            listRecentArenaFiles: async () => [
+              {
+                path: '/Users/x/Desktop/no-birth.png',
+                mtimeSec: Math.floor((baseMs - 2_000) / 1000)
+              }
+            ]
+          }) as never
+      })
+    )
+
+    const result = await impl.listRecentFiles({ limit: 4, createdAfterMs: baseMs - 60_000 })
+    expect(result).toHaveLength(1)
+    expect(result[0]?.ctime.getTime()).toBe(baseMs - 1_000)
+  })
+
+  it('applies 1-second floor tolerance to arena mtimeSec boundary checks', async () => {
+    const createdAfterMs = 1_765_000_000_500 // 500ms past integer second 1_765_000_000
+    const withinFloorSec = Math.floor(createdAfterMs / 1000) // epochMs = ...000 (500ms below cutoff)
+    const outsideFloorSec = withinFloorSec - 1 // epochMs = ...999_000 (1500ms below cutoff)
+
+    vi.mocked(fs.lstat).mockImplementation(
+      async () =>
+        ({
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          isFile: () => true,
+          size: 1024,
+          mtime: new Date(createdAfterMs + 100),
+          birthtime: new Date(createdAfterMs + 100),
+          ctime: new Date(createdAfterMs + 100)
+        }) as unknown as Stats
+    )
+
+    const impl = new FileRecommendationBridgeImpl(
+      makeDeps({
+        getNativeIndexService: () =>
+          ({
+            isReady: () => true,
+            listRecentArenaFiles: async () => [
+              { path: '/Users/x/Desktop/boundary-keep.png', mtimeSec: withinFloorSec },
+              { path: '/Users/x/Desktop/boundary-drop.png', mtimeSec: outsideFloorSec }
+            ]
+          }) as never
+      })
+    )
+
+    const result = await impl.listRecentFiles({
+      limit: 4,
+      createdAfterMs,
+      modifiedAfterMs: createdAfterMs
+    })
+    expect(result.map((r) => r.path)).toEqual(['/Users/x/Desktop/boundary-keep.png'])
+    expect(vi.mocked(fs.lstat)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(fs.lstat)).toHaveBeenCalledWith('/Users/x/Desktop/boundary-keep.png')
+  })
+
+  it('pre-filters rejected paths before fs.lstat, exits waves early once limit is met, and skips symlinks/non-files/ENOENT', async () => {
+    const baseMs = 1_765_000_000_000
+    const mtimeSec = Math.floor(baseMs / 1000)
+    const statMock = vi.mocked(fs.lstat)
+    statMock.mockImplementation(async (p) => {
+      const filePath = String(p)
+      if (filePath.endsWith('missing.png')) {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+      }
+      if (filePath.endsWith('link.png')) {
+        return {
+          isSymbolicLink: () => true,
+          isDirectory: () => false,
+          isFile: () => false,
+          size: 100,
+          mtime: new Date(baseMs),
+          birthtime: new Date(baseMs),
+          ctime: new Date(baseMs)
+        } as unknown as Stats
+      }
+      if (filePath.endsWith('fifo.png')) {
+        return {
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          isFile: () => false,
+          size: 100,
+          mtime: new Date(baseMs),
+          birthtime: new Date(baseMs),
+          ctime: new Date(baseMs)
+        } as unknown as Stats
+      }
+      return {
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isFile: () => true,
+        size: 2048,
+        mtime: new Date(baseMs),
+        birthtime: new Date(baseMs),
+        ctime: new Date(baseMs)
+      } as unknown as Stats
+    })
+
+    const trailingFiles = Array.from({ length: 40 }, (_, i) => ({
+      path: `/Users/x/Desktop/trailing-${i}.png`,
+      mtimeSec: mtimeSec - 10 - i
+    }))
+    const impl = new FileRecommendationBridgeImpl(
+      makeDeps({
+        getNativeIndexService: () =>
+          ({
+            isReady: () => true,
+            listRecentArenaFiles: async () => [
+              { path: '/Users/x/Desktop/debug.log', mtimeSec },
+              { path: '/Users/x/project/dist/bundle.js', mtimeSec },
+              { path: '/Users/x/Desktop/missing.png', mtimeSec },
+              { path: '/Users/x/Desktop/link.png', mtimeSec },
+              { path: '/Users/x/Desktop/fifo.png', mtimeSec },
+              { path: '/Users/x/Desktop/good-1.png', mtimeSec },
+              { path: '/Users/x/Desktop/good-2.png', mtimeSec },
+              ...trailingFiles
+            ]
+          }) as never
+      })
+    )
+
+    const result = await impl.listRecentFiles({
+      limit: 2,
+      createdAfterMs: baseMs - 60_000,
+      acceptPath: (p) => !p.endsWith('.log') && !p.includes('/dist/')
+    })
+
+    expect(result).toHaveLength(2)
+    expect(result.map((r) => r.path)).toEqual([
+      '/Users/x/Desktop/good-1.png',
+      '/Users/x/Desktop/good-2.png'
+    ])
+    const statPaths = statMock.mock.calls.map((call) => String(call[0]))
+    expect(statPaths).not.toContain('/Users/x/Desktop/debug.log')
+    expect(statPaths).not.toContain('/Users/x/project/dist/bundle.js')
+    // Early-exit wave stops after first wave of 16 instead of lstat'ing all 40 trailing candidates.
+    expect(statPaths.length).toBeLessThanOrEqual(16)
+    expect(statPaths).not.toContain('/Users/x/Desktop/trailing-39.png')
   })
 })
 

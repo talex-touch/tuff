@@ -39,9 +39,16 @@ touching recommendation cache invalidation. Introduced by 08-06-reco-item-freshn
   `onConflictDoUpdate` set — keep it that way). Gate 1 alone misclassifies a fresh
   Touch install on an old machine; gate 2 alone misclassifies app self-updates
   (bundle rebuild refreshes fs birthtime).
-- **Novelty handoff**: boost = `noveltyFactor(age) * NEWLY_INSTALLED_WEIGHT`, only while
+- **Novelty handoff & recency arbitration**: boost = `noveltyFactor(age) * NOVELTY_WEIGHT`, only while
   `executeCount === 0`; factor is 1 through 48h, linear to 0 at 7d. First execution
   hands ranking back to frecency; the item may still enter via frequent/recent.
+  When the user has usage history, unused novelty candidates across both `newly-installed` apps and
+  `newly-added` files compete for the single exploration slot (`EXPLORATION_LIMIT = 1`) by
+  `firstSeenAt` descending (deterministic original-order tie-break) rather than candidate collection
+  order — so a newly saved screenshot is never starved by an older unused app, and a newly installed
+  app wins right after install. On cold start (and any equal-score tie inside the 48h full-strength
+  plateau), `scoreAndRank` breaks equal scores by `firstSeenAt` descending without altering
+  `calculateNoveltyFactor`.
 - **Label rule (decided 2026-08-06)**: dimension-6 candidates keep
   `source: 'newly-installed'` even with `executeCount > 0` (it is the true reason they
   entered the pool); dedupe only promotes an existing candidate's source when
@@ -62,13 +69,21 @@ touching recommendation cache invalidation. Introduced by 08-06-reco-item-freshn
   needs a badge entry, checked by `recommendation-presentation.test.ts` and the
   `Record<ScoredItem['source'], …>` type of `RECOMMENDATION_BADGES`.
 - **Cache invalidation**: `invalidateCache()` correctness = synchronous read guard
-  (`cacheInvalidatedAt` rejects older rows) + generation counter (a recommend() started
-  before invalidation may not write back to any layer). The aux `recommendation_cache`
-  row deletion runs with `dropPolicy: 'drop'` — it is cleanup, never the mechanism.
+  (`cacheInvalidatedAt > 0 && cached.createdAt.getTime() <= cacheInvalidatedAt` rejects older and
+  same-second Drizzle timestamp rows unless the key's post-invalidation DB write already completed
+  for the current `cacheGeneration` in that same second via `sameSecondPersistedCacheKeys`, which is
+  cleared on every `invalidateCache()`) + generation counter (a recommend() started before
+  invalidation may not write back to any layer or whitelist a same-second key). The aux
+  `recommendation_cache` row deletion runs with `dropPolicy: 'drop'` — it is cleanup, never the
+  mechanism.
   An index commit triggers it from `search-core`: a commit whose `providerIds` contain
-  `APP_INDEXED_SOURCE_ID` at once, a file-source commit through a 60s leading + trailing throttle
-  (the first commit of a window now; the ones inside it as one refresh when the window closes, so
-  a file saved just after an invalidation is not left out of the grid). See
+  `APP_INDEXED_SOURCE_ID` at once; a verified fresh native recommendable file creation
+  (`freshRecommendableFile: true`) through a 3s leading + trailing burst-guard throttle; and a
+  generic file-source commit through a 60s leading + trailing throttle (the first commit of a window
+  now; the ones inside it as one refresh when the window closes, so a file saved just after an
+  invalidation is not left out of the grid). Non-recommendable files, old-file edits, pure deletes,
+  and storm collapses from native FSEvents publish `markCommitted([])` so search revisions still
+  advance without invalidating recommendations or burning either throttle. See
   [index-commit-refresh-contracts.md](index-commit-refresh-contracts.md).
 - **Candidate-shape cache versions.** Persisted keys begin with `reco-v<schemaVersion>` (currently
   4), followed by local date/hour/minute, time-source availability, source-app identity, semantic

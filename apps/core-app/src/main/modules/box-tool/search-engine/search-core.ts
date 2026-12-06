@@ -79,7 +79,7 @@ import { gatherAggregator } from './search-gather'
 import { isIndexMaintenanceIdle } from './search-activity'
 import { IndexMaintenanceRunner } from './index-maintenance-runner'
 import { SearchIndexService } from './search-index-service'
-import { searchIndexCommitHub } from './search-index-commit-hub'
+import { searchIndexCommitHub, type SearchIndexCommitOptions } from './search-index-commit-hub'
 import { SearchIndexCommitDispatcher } from './search-index-commit-dispatcher'
 import {
   SearchTelemetryService,
@@ -616,8 +616,11 @@ export class SearchEngineCore
     return tracker
   }
 
-  private handleSearchIndexCommit(payload: CoreBoxSearchIndexCommitPayload): void {
-    this.indexCommitDispatcher.handleCommit(payload)
+  private handleSearchIndexCommit(
+    payload: CoreBoxSearchIndexCommitPayload,
+    options?: SearchIndexCommitOptions
+  ): void {
+    this.indexCommitDispatcher.handleCommit(payload, options)
   }
 
   registerProvider(provider: ISearchProvider<ProviderContext>): void {
@@ -1768,8 +1771,8 @@ export class SearchEngineCore
       writer: searchIndexWriter
     })
     instance.indexCommitUnsubscribe?.()
-    instance.indexCommitUnsubscribe = searchIndexCommitHub.subscribe((payload) => {
-      instance.handleSearchIndexCommit(payload)
+    instance.indexCommitUnsubscribe = searchIndexCommitHub.subscribe((payload, options) => {
+      instance.handleSearchIndexCommit(payload, options)
     })
     instance.searchIndexReadWorker = new SearchIndexReadWorkerClient(
       databaseModule.getSearchDatabaseFilePath()

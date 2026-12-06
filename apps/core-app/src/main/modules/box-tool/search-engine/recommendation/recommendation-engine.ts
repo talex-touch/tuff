@@ -167,6 +167,13 @@ export class RecommendationEngine {
 
   private cacheGeneration = 0
   private cacheInvalidatedAt = 0
+  /**
+   * Cache keys whose post-invalidation DB write resolved during the same whole second as
+   * `cacheInvalidatedAt`. Drizzle stores `recommendation_cache.created_at` with 1s precision
+   * (floored), so without tracking completed same-second writes those freshly persisted rows
+   * would otherwise appear `<= cacheInvalidatedAt` on a later memory-cache miss.
+   */
+  private readonly sameSecondPersistedCacheKeys = new Set<string>()
   private disposeOwnedSources: Array<() => void> = []
 
   private readonly CACHE_DURATION_MS = 30 * 60 * 1000
@@ -498,6 +505,7 @@ export class RecommendationEngine {
     this.appActivityCatalog = null
     this.cacheGeneration += 1
     this.cacheInvalidatedAt = Date.now()
+    this.sameSecondPersistedCacheKeys.clear()
     void scheduleAuxWrite(
       'recommendation.cache.invalidate',
       (db) => db.delete(schema.recommendationCache),
@@ -688,7 +696,8 @@ export class RecommendationEngine {
         context,
         semanticSettings,
         pinnedCacheSignature,
-        combinedItems
+        combinedItems,
+        cacheGeneration
       )
     }
 
@@ -1444,7 +1453,19 @@ export class RecommendationEngine {
       scored.push({ ...candidate, score })
     }
 
-    const locallySorted = scored.sort((a, b) => b.score - a.score)
+    const locallySorted = scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score
+      const aSeen =
+        typeof a.firstSeenAt === 'number' && Number.isFinite(a.firstSeenAt)
+          ? a.firstSeenAt
+          : Number.NEGATIVE_INFINITY
+      const bSeen =
+        typeof b.firstSeenAt === 'number' && Number.isFinite(b.firstSeenAt)
+          ? b.firstSeenAt
+          : Number.NEGATIVE_INFINITY
+      if (bSeen !== aSeen) return bSeen - aSeen
+      return 0
+    })
     const embedded = await this.semanticScorer.applyAiEmbeddingScores(
       locallySorted,
       semanticProfile,
@@ -1761,7 +1782,18 @@ export class RecommendationEngine {
 
     if (!cached) return null
     if (cached.expiresAt.getTime() < Date.now()) return null
-    if (cached.createdAt.getTime() < this.cacheInvalidatedAt) return null
+    if (this.cacheInvalidatedAt > 0) {
+      const createdAtMs = cached.createdAt.getTime()
+      const invalidatedSecondFloorMs = Math.floor(this.cacheInvalidatedAt / 1000) * 1000
+      if (
+        createdAtMs <= this.cacheInvalidatedAt &&
+        !(
+          createdAtMs >= invalidatedSecondFloorMs && this.sameSecondPersistedCacheKeys.has(cacheKey)
+        )
+      ) {
+        return null
+      }
+    }
 
     try {
       const items = JSON.parse(cached.recommendedItems)
@@ -1776,20 +1808,32 @@ export class RecommendationEngine {
     context: ContextSignal,
     semanticSettings: RecommendationSemanticSettings,
     pinnedCacheSignature: string,
-    items: TuffItem[]
+    items: TuffItem[],
+    generation: number
   ): Promise<void> {
     const cacheKey = this.buildRecommendationCacheKey(
       context,
       semanticSettings,
       pinnedCacheSignature
     )
-    const expiresAt = new Date(Date.now() + this.CACHE_DURATION_MS)
+    const enqueuedAtMs = Date.now()
+    const expiresAt = new Date(enqueuedAtMs + this.CACHE_DURATION_MS)
 
-    void this.dbUtils.setRecommendationCache(cacheKey, items, expiresAt).catch((error) => {
-      recommendationLog.debug('Failed to persist recommendation cache', {
-        meta: toErrorMeta(error)
+    void Promise.resolve(this.dbUtils.setRecommendationCache(cacheKey, items, expiresAt))
+      .then(() => {
+        if (
+          generation === this.cacheGeneration &&
+          this.cacheInvalidatedAt > 0 &&
+          Math.floor(enqueuedAtMs / 1000) * 1000 <= this.cacheInvalidatedAt
+        ) {
+          this.sameSecondPersistedCacheKeys.add(cacheKey)
+        }
       })
-    })
+      .catch((error) => {
+        recommendationLog.debug('Failed to persist recommendation cache', {
+          meta: toErrorMeta(error)
+        })
+      })
   }
 }
 
