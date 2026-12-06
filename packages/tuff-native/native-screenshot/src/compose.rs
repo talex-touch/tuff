@@ -283,65 +283,145 @@ fn checked_pixel(value: f64) -> Result<u32, ProtocolError> {
 }
 
 fn apply_effects(canvas: &mut RgbaImage, effects: &ComposeEffects, scale: AxisScale) {
-    let thickness = scale.x().max(scale.y()).ceil().max(1.0) as u32;
-    if effects.shadow {
-        let depth = thickness
-            .saturating_mul(3)
-            .min(canvas.width().min(canvas.height()) / 3);
-        for inset in 0..depth {
-            let alpha = ((depth - inset) * 18 / depth.max(1)).min(18) as u8;
-            draw_inset(canvas, inset, Rgba([0, 0, 0, alpha]));
-        }
-    }
-    if effects.border {
-        for inset in 0..thickness.min(canvas.width().min(canvas.height()) / 2 + 1) {
-            draw_inset(canvas, inset, Rgba([45, 212, 191, 255]));
-        }
-    }
-    if effects.corner_radius > 0.0 {
-        apply_corner_radius(
-            canvas,
-            (effects.corner_radius * scale.x().max(scale.y())).round() as u32,
-        );
-    }
-}
-
-fn apply_corner_radius(canvas: &mut RgbaImage, radius: u32) {
-    let radius = radius.min(canvas.width().min(canvas.height()) / 2);
-    if radius == 0 {
+    let width = canvas.width();
+    let height = canvas.height();
+    if width == 0 || height == 0 {
         return;
     }
-    let radius_f = f64::from(radius);
-    for y in 0..radius {
-        for x in 0..radius {
-            let dx = radius_f - (f64::from(x) + 0.5);
-            let dy = radius_f - (f64::from(y) + 0.5);
-            if dx * dx + dy * dy <= radius_f * radius_f {
-                continue;
+
+    let max_scale = scale.x().max(scale.y()).max(1.0);
+    let thickness = max_scale.ceil() as u32;
+    let min_dim = width.min(height);
+    let max_radius = f64::from(min_dim) / 2.0;
+    let radius = if effects.corner_radius > 0.0 {
+        (effects.corner_radius * max_scale).min(max_radius)
+    } else {
+        0.0
+    };
+    let shadow_depth = if effects.shadow {
+        f64::from(thickness.saturating_mul(4).min(min_dim / 3))
+    } else {
+        0.0
+    };
+    let border_width = if effects.border {
+        f64::from(thickness.min(min_dim / 2 + 1))
+    } else {
+        0.0
+    };
+
+    if shadow_depth <= 0.0 && border_width <= 0.0 && radius <= 0.0 {
+        return;
+    }
+
+    let margin = (radius.ceil() as u32)
+        .max(shadow_depth.ceil() as u32)
+        .max(border_width.ceil() as u32)
+        .saturating_add(2);
+    let half_w = f64::from(width) / 2.0;
+    let half_h = f64::from(height) / 2.0;
+
+    for y in 0..height {
+        let in_y_band = y < margin || y >= height.saturating_sub(margin);
+        if in_y_band {
+            for x in 0..width {
+                apply_effects_pixel(
+                    canvas.get_pixel_mut(x, y),
+                    f64::from(x) + 0.5,
+                    f64::from(y) + 0.5,
+                    half_w,
+                    half_h,
+                    radius,
+                    shadow_depth,
+                    border_width,
+                );
             }
-            let right = canvas.width() - x - 1;
-            let bottom = canvas.height() - y - 1;
-            canvas.get_pixel_mut(x, y)[3] = 0;
-            canvas.get_pixel_mut(right, y)[3] = 0;
-            canvas.get_pixel_mut(x, bottom)[3] = 0;
-            canvas.get_pixel_mut(right, bottom)[3] = 0;
+        } else {
+            let left_end = margin.min(width);
+            for x in 0..left_end {
+                apply_effects_pixel(
+                    canvas.get_pixel_mut(x, y),
+                    f64::from(x) + 0.5,
+                    f64::from(y) + 0.5,
+                    half_w,
+                    half_h,
+                    radius,
+                    shadow_depth,
+                    border_width,
+                );
+            }
+            let right_start = width.saturating_sub(margin).max(left_end);
+            for x in right_start..width {
+                apply_effects_pixel(
+                    canvas.get_pixel_mut(x, y),
+                    f64::from(x) + 0.5,
+                    f64::from(y) + 0.5,
+                    half_w,
+                    half_h,
+                    radius,
+                    shadow_depth,
+                    border_width,
+                );
+            }
         }
     }
 }
 
-fn draw_inset(canvas: &mut RgbaImage, inset: u32, color: Rgba<u8>) {
-    if canvas.width() <= inset.saturating_mul(2) || canvas.height() <= inset.saturating_mul(2) {
+/// Signed distance from a rounded rectangle covering `[0, 2*half_w] x [0, 2*half_h]`.
+/// Negative inside, zero on the perimeter, positive outside.
+fn rounded_rect_sdf(px: f64, py: f64, half_w: f64, half_h: f64, radius: f64) -> f64 {
+    let qx = (px - half_w).abs() - (half_w - radius);
+    let qy = (py - half_h).abs() - (half_h - radius);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_effects_pixel(
+    pixel: &mut Rgba<u8>,
+    px: f64,
+    py: f64,
+    half_w: f64,
+    half_h: f64,
+    radius: f64,
+    shadow_depth: f64,
+    border_width: f64,
+) {
+    let sdf = rounded_rect_sdf(px, py, half_w, half_h, radius);
+    let outer_coverage = if radius > 0.0 {
+        (0.5 - sdf).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if outer_coverage <= 0.0 {
+        *pixel = Rgba([0, 0, 0, 0]);
         return;
     }
-    let right = canvas.width() - inset - 1;
-    let bottom = canvas.height() - inset - 1;
-    for x in inset..=right {
-        blend_pixel(canvas.get_pixel_mut(x, inset), color);
-        blend_pixel(canvas.get_pixel_mut(x, bottom), color);
+
+    let inward = -sdf;
+    if shadow_depth > 0.0 && inward > 0.0 && inward < shadow_depth {
+        let t = (1.0 - inward / shadow_depth).clamp(0.0, 1.0);
+        let alpha = (t * t * 24.0).round().clamp(0.0, 24.0) as u8;
+        if alpha > 0 {
+            blend_pixel(pixel, Rgba([0, 0, 0, alpha]));
+        }
     }
-    for y in inset..=bottom {
-        blend_pixel(canvas.get_pixel_mut(inset, y), color);
-        blend_pixel(canvas.get_pixel_mut(right, y), color);
+
+    if border_width > 0.0 && inward < border_width + 0.5 {
+        let inner_coverage = (border_width + 0.5 - inward).clamp(0.0, 1.0);
+        let alpha = (216.0 * inner_coverage).round().clamp(0.0, 216.0) as u8;
+        if alpha > 0 {
+            blend_pixel(pixel, Rgba([148, 163, 184, alpha]));
+        }
+    }
+
+    if radius > 0.0 && outer_coverage < 1.0 {
+        let next_alpha = (f64::from(pixel[3]) * outer_coverage)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        if next_alpha == 0 {
+            *pixel = Rgba([0, 0, 0, 0]);
+        } else {
+            pixel[3] = next_alpha;
+        }
     }
 }
 
@@ -618,5 +698,95 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "SCREENSHOT_INVALID_REGION");
+    }
+
+    #[test]
+    fn anti_aliases_rounded_corners_and_clears_transparent_rgb() {
+        let source = attachment("source:0", png([255, 255, 255, 255], 40, 40));
+        let result = compose_region(
+            json!({
+                "generation": "generation:test",
+                "rect": { "x": 0.0, "y": 0.0, "width": 40.0, "height": 40.0 },
+                "sources": [{
+                    "globalRect": { "x": 0.0, "y": 0.0, "width": 40.0, "height": 40.0 },
+                    "imageParts": [{ "attachmentId": "source:0", "offset": 0, "byteLength": source.data.len() }]
+                }],
+                "effects": { "cornerRadius": 10.0 }
+            }),
+            vec![source],
+            ScreenshotLimits::default(),
+        )
+        .unwrap();
+        let image = image::load_from_memory(&result.png_bytes)
+            .unwrap()
+            .into_rgba8();
+
+        assert_eq!(image.get_pixel(0, 0).0, [0, 0, 0, 0]);
+        assert_eq!(image.get_pixel(39, 39).0, [0, 0, 0, 0]);
+        assert_eq!(image.get_pixel(20, 20).0, [255, 255, 255, 255]);
+
+        let has_antialiased_edge = (0..10).any(|y| {
+            (0..10).any(|x| {
+                let alpha = image.get_pixel(x, y)[3];
+                alpha > 0 && alpha < 255
+            })
+        });
+        assert!(
+            has_antialiased_edge,
+            "expected smooth sub-pixel anti-aliasing along the rounded corner arc"
+        );
+    }
+
+    #[test]
+    fn wraps_border_along_rounded_corners_without_double_blending_square_corners() {
+        let rounded_src = attachment("source:0", png([255, 255, 255, 255], 40, 40));
+        let rounded = compose_region(
+            json!({
+                "generation": "generation:test",
+                "rect": { "x": 0.0, "y": 0.0, "width": 40.0, "height": 40.0 },
+                "sources": [{
+                    "globalRect": { "x": 0.0, "y": 0.0, "width": 40.0, "height": 40.0 },
+                    "imageParts": [{ "attachmentId": "source:0", "offset": 0, "byteLength": rounded_src.data.len() }]
+                }],
+                "effects": { "border": true, "cornerRadius": 10.0 }
+            }),
+            vec![rounded_src],
+            ScreenshotLimits::default(),
+        )
+        .unwrap();
+        let rounded_img = image::load_from_memory(&rounded.png_bytes)
+            .unwrap()
+            .into_rgba8();
+
+        // Diagonal pixel just inside the rounded arc (center at (10, 10), radius 10: (3, 3) is at r≈9.19)
+        // must carry the border stroke rather than pure white or transparent.
+        let arc_pixel = rounded_img.get_pixel(3, 3).0;
+        assert_eq!(arc_pixel[3], 255);
+        assert!(
+            arc_pixel[0] < 220,
+            "expected rounded border to wrap along corner arc, got {arc_pixel:?}"
+        );
+
+        // Square border/shadow must blend corner (0, 0) identically to edge (10, 0) (no double-blend).
+        let square_src = attachment("source:0", png([200, 200, 200, 255], 32, 32));
+        let square = compose_region(
+            json!({
+                "generation": "generation:test",
+                "rect": { "x": 0.0, "y": 0.0, "width": 32.0, "height": 32.0 },
+                "sources": [{
+                    "globalRect": { "x": 0.0, "y": 0.0, "width": 32.0, "height": 32.0 },
+                    "imageParts": [{ "attachmentId": "source:0", "offset": 0, "byteLength": square_src.data.len() }]
+                }],
+                "effects": { "border": true, "shadow": true }
+            }),
+            vec![square_src],
+            ScreenshotLimits::default(),
+        )
+        .unwrap();
+        let square_img = image::load_from_memory(&square.png_bytes)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(square_img.get_pixel(0, 0).0, square_img.get_pixel(16, 0).0);
+        assert_eq!(square_img.get_pixel(16, 16).0, [200, 200, 200, 255]);
     }
 }

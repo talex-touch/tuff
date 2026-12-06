@@ -1442,8 +1442,43 @@ describe('waitForIndexQuiescence', () => {
 
     expect(result.settled).toBe(true)
     expect(result.rows).toBe(4)
-    // step 3 (t=2000) records lastSignature='4:4:3:1:0'; step 4 (t=3000) opens stableSince;
+    // step 3 (t=2000) records lastSignature='4:4:0:3:1:0'; step 4 (t=3000) opens stableSince;
     // stableMs=3000 is reached at t=6000 (sample 7).
+    expect(result.samples).toBe(7)
+  })
+
+  it('resets the quiet window while target file_extensions content_hash rows are still landing', async () => {
+    let nowMs = 0
+    let step = 0
+    const result = await waitForIndexQuiescence('/tmp/p', {
+      phase: 'rollback',
+      maxIndexMs: 25_000,
+      stableMs: 3_000,
+      now: () => nowMs,
+      sleep: async (ms) => {
+        nowMs += ms
+      },
+      measure: async () => {
+        step += 1
+        // files=4 from step 1, but file_extensions climbs from 0 -> 4 by step 3
+        const ext = step < 3 ? 0 : 4
+        return makeMeasurement(
+          { app: 1, file: 4 },
+          { file: 4 },
+          {
+            primary: {
+              file_index_progress: 4,
+              file_extensions: ext,
+              search_index: 4,
+              scan_progress: 1
+            }
+          }
+        )
+      }
+    })
+
+    expect(result.settled).toBe(true)
+    expect(result.rows).toBe(4)
     expect(result.samples).toBe(7)
   })
 

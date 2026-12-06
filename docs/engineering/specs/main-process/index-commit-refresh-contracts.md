@@ -1040,10 +1040,13 @@ export function pushIndexWorkerFailureSample(samples: string[], lastError: strin
 leaseId)`, then `waitForSearchIndexDrain(label, leaseId)`. A leased `applySourceBatch` applies
   within the lease and never calls `drainMutations`, so the round's own commits never reach
   `drainIndexedSourceMutations` → `resume()`.
-- **Cooldown.** A round starts one cooldown (45s) after the previous one ended. A request during a round
+- **Cooldown.** A round starts one cooldown (45s) after the previous active round ended. A request during a round
   sets `rerunRequested`; requests during the cooldown are absorbed by the one pending timer
   (`scheduleFollowUp` arms at most one, `unref`'d). A round that ends `paused` or `wrapped`, or with a
-  rerun requested, schedules one follow-up. The wait is `min(45s, lastRoundEndedAt + 45s −
+  rerun requested, schedules one follow-up. An idle probe that completes with zero rows scheduled and
+  no failure/pause (for example startup on an empty/rolled-back database before base indexing inserts
+  files) does not arm the 45s cooldown, and allows at most one immediate follow-up when a new commit
+  arrives mid-probe before falling back to the 45s cooldown. The wait is `min(45s, lastRoundEndedAt + 45s −
 Date.now())`, so a wall clock set back never holds recovery longer than one cooldown.
 - **Independent fresh / retry / legacy cursors (2026-10-12).** Missing progress forms the fresh
   lane; `pending` / `processing` forms retry; previously skipped images with
