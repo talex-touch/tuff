@@ -29,6 +29,12 @@ const SCHEDULER_DISPATCH_FAILED = 'INDEXED_WORKER_SCHEDULER_DISPATCH_FAILED'
  */
 type ResumeRoundOutcome = 'completed' | 'wrapped' | 'paused' | 'stopped'
 
+interface ResumeRoundResult {
+  outcome: ResumeRoundOutcome
+  scheduled: number
+  failedPages: number
+}
+
 export interface FileProviderEnrichmentResumeServiceDeps {
   /** Pages recoverable rows through its read worker; null while the index is unavailable. */
   getSearchIndex: () => Pick<SearchIndexService, 'readFileEnrichmentPage'> | null
@@ -73,6 +79,7 @@ export class FileProviderEnrichmentResumeService {
   private readonly cursors = { fresh: 0, retry: 0, legacy: 0 }
   private lastRoundEndedAt: number | null = null
   private cooldownTimer: ReturnType<typeof setTimeout> | null = null
+  private emptyRerunCount = 0
 
   constructor(private readonly deps: FileProviderEnrichmentResumeServiceDeps) {}
 
@@ -105,6 +112,7 @@ export class FileProviderEnrichmentResumeService {
 
   stop(): void {
     this.rerunRequested = false
+    this.emptyRerunCount = 0
     if (this.cooldownTimer) {
       clearTimeout(this.cooldownTimer)
       this.cooldownTimer = null
@@ -116,24 +124,45 @@ export class FileProviderEnrichmentResumeService {
   }
 
   private startRound(reason: string): void {
-    const run: Promise<void> = this.run(reason)
-      .catch((error): ResumeRoundOutcome => {
+    const { promise: run, resolve } = Promise.withResolvers<void>()
+    this.resumePromise = run
+    void this.run(reason)
+      .catch((error): ResumeRoundResult => {
         this.deps.logWarn('Deferred file enrichment recovery paused', error, { reason })
-        return 'paused'
+        return { outcome: 'paused', scheduled: 0, failedPages: 0 }
       })
-      .then((outcome) => {
+      .then(({ outcome, scheduled, failedPages }) => {
         if (this.resumePromise === run) this.resumePromise = null
-        this.lastRoundEndedAt = Date.now()
+        // Only arm the 45s cooldown when this pass actually attempted/published work,
+        // paused, or wrapped mid-lane. An empty startup probe over an unpopulated index
+        // publishes zero commits and must not defer the first base-scan commit by 45s.
+        const shouldArmCooldown =
+          scheduled > 0 || failedPages > 0 || outcome === 'paused' || outcome === 'wrapped'
+        if (shouldArmCooldown) {
+          this.lastRoundEndedAt = Date.now()
+          this.emptyRerunCount = 0
+        }
         // The round's own publications do not call resume
         // (FileProvider.drainIndexedSourceMutations), so a paused or partial
         // pass would otherwise wait for some unrelated mutation.
         const followUp = this.rerunRequested || outcome === 'paused' || outcome === 'wrapped'
         this.rerunRequested = false
         if (followUp && !this.deps.isShuttingDown() && this.deps.isEnabled()) {
-          this.scheduleFollowUp(ENRICHMENT_RESUME_ROUND_COOLDOWN_MS, 'follow-up')
+          if (!shouldArmCooldown && this.emptyRerunCount === 0) {
+            this.emptyRerunCount = 1
+            this.startRound('follow-up')
+          } else {
+            if (!shouldArmCooldown) {
+              this.lastRoundEndedAt = Date.now()
+              this.emptyRerunCount = 0
+            }
+            this.scheduleFollowUp(ENRICHMENT_RESUME_ROUND_COOLDOWN_MS, 'follow-up')
+          }
+        } else if (!followUp && !shouldArmCooldown) {
+          this.emptyRerunCount = 0
         }
       })
-    this.resumePromise = run
+      .finally(resolve)
   }
 
   /** Arms the single cooldown timer; while it is pending, further requests add nothing. */
@@ -153,9 +182,11 @@ export class FileProviderEnrichmentResumeService {
     this.cooldownTimer = timer
   }
 
-  private async run(reason: string): Promise<ResumeRoundOutcome> {
+  private async run(reason: string): Promise<ResumeRoundResult> {
     const searchIndex = this.deps.getSearchIndex()
-    if (!searchIndex || this.deps.isShuttingDown() || !this.deps.isEnabled()) return 'stopped'
+    if (!searchIndex || this.deps.isShuttingDown() || !this.deps.isEnabled()) {
+      return { outcome: 'stopped', scheduled: 0, failedPages: 0 }
+    }
 
     const label = `enrichment-resume.${reason}`
     const lanes = {
@@ -319,7 +350,7 @@ export class FileProviderEnrichmentResumeService {
         ...(failedPages > 0 ? { failedPages } : {})
       })
     }
-    return outcome
+    return { outcome, scheduled, failedPages }
   }
 
   /**

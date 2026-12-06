@@ -25,6 +25,7 @@ import { useTuffTransport } from '@talex-touch/utils/transport'
 import { useI18n } from 'vue-i18n'
 import {
   AnnotationDocument,
+  HIT_BORDER_TOLERANCE_DIP,
   renderDocumentToPng,
   drawAnnotationObject,
   drawSelectionBox,
@@ -36,6 +37,18 @@ import {
   type AnnotationObject,
   type AnnotationPoint
 } from './annotation'
+import {
+  computeLoupePosition,
+  computeLoupeSampleProjection,
+  computeToolbarLayout,
+  constrainAnnotationEndpoint,
+  isEditableEventTarget,
+  isMeaningfulAnnotation,
+  nextCornerRadiusPreset,
+  resolveAnnotationToolShortcut,
+  resolveEditSurfaceGeometry,
+  shouldDockBadgeInside
+} from './screenshot-overlay-helpers'
 import { getCurrentRendererPlatformState } from '~/modules/platform/renderer-platform'
 import { shortcutChordLabel } from '~/modules/shortcuts/shortcut-chord'
 
@@ -52,6 +65,16 @@ interface AnnotationDragState {
   start: AnnotationPoint
   initialObject?: AnnotationObject
   currentObject?: AnnotationObject
+  movingIndex?: number
+  moved?: boolean
+}
+
+interface TextDraft {
+  canvasPoint: AnnotationPoint
+  cssX: number
+  cssY: number
+  value: string
+  fontSizeCss: number
 }
 
 const HANDLE_NAMES: ScreenshotResizeHandle[] = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw']
@@ -102,6 +125,12 @@ const pointerLocal = ref<ScreenshotGeometryPoint | null>(null)
 const toolbarRef = ref<HTMLElement | null>(null)
 const frozenImgRef = ref<HTMLImageElement | null>(null)
 const loupeCanvasRef = ref<HTMLCanvasElement | null>(null)
+const textInputRef = ref<HTMLInputElement | null>(null)
+
+// Live toolbar dimensions (measured via ResizeObserver so mode switches never clip off-screen)
+const toolbarSize = ref({ width: 440, height: 38 })
+const frozenImageLoaded = ref(false)
+const copyConfirmed = ref(false)
 
 // Pixel Loupe State
 const loupeColorHex = ref('#007AFF')
@@ -115,18 +144,62 @@ const gridStack = ref<ScreenshotGeometryRect[]>([])
 const isEditing = computed(() => state.value?.phase === 'editing')
 const editState = computed(() => state.value?.edit ?? null)
 const annotationDoc = shallowRef(new AnnotationDocument())
+const annotationVersion = ref(0)
 const activeTool = ref<AnnotationTool>('rectangle')
 const currentStyle = ref<AnnotationStyle>({ ...DEFAULT_ANNOTATION_STYLE })
 const styleCapsuleOpen = ref(false)
 const baseImage = ref<HTMLImageElement | null>(null)
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const annotationDrag = ref<AnnotationDragState | null>(null)
+const textDraft = ref<TextDraft | null>(null)
+
+const canUndo = computed(() => {
+  void annotationVersion.value
+  return annotationDoc.value.canUndo
+})
+const canRedo = computed(() => {
+  void annotationVersion.value
+  return annotationDoc.value.canRedo
+})
 
 let pointerSequence = 0
 let disposeStateListener: (() => void) | null = null
+let toolbarResizeObserver: ResizeObserver | null = null
 let lastHitTestAt = 0
 let suppressEscapeUntil = 0
 let commitDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let errorDismissTimer: ReturnType<typeof setTimeout> | null = null
+let copyConfirmTimer: ReturnType<typeof setTimeout> | null = null
+
+function bumpAnnotationState(): void {
+  annotationVersion.value += 1
+}
+
+function showError(code: string): void {
+  errorCode.value = code
+  if (errorDismissTimer) clearTimeout(errorDismissTimer)
+  errorDismissTimer = setTimeout(() => {
+    errorCode.value = ''
+    errorDismissTimer = null
+  }, 3500)
+}
+
+function clearError(): void {
+  errorCode.value = ''
+  if (errorDismissTimer) {
+    clearTimeout(errorDismissTimer)
+    errorDismissTimer = null
+  }
+}
+
+function flashCopyConfirmed(): void {
+  copyConfirmed.value = true
+  if (copyConfirmTimer) clearTimeout(copyConfirmTimer)
+  copyConfirmTimer = setTimeout(() => {
+    copyConfirmed.value = false
+    copyConfirmTimer = null
+  }, 1400)
+}
 
 const displayBounds = computed<ScreenshotGeometryRect | null>(
   () => state.value?.display?.bounds ?? null
@@ -165,11 +238,35 @@ const candidateStyle = computed(() => {
 const selectionStyle = computed(() => {
   const current = localSelection.value
   if (!current) return { display: 'none' }
+  const cornerRadius = optionState.value?.cornerRadius ?? 0
   return {
     left: `${current.x}px`,
     top: `${current.y}px`,
     width: `${current.width}px`,
-    height: `${current.height}px`
+    height: `${current.height}px`,
+    ...(cornerRadius > 0 ? { borderRadius: `${cornerRadius}px` } : {})
+  }
+})
+
+const editSurface = computed(() => {
+  const edit = editState.value
+  const display = displayBounds.value
+  if (!edit || !display) return null
+  return resolveEditSurfaceGeometry(edit.bounds, display, edit.width, edit.height)
+})
+
+const editCanvasScale = computed(() => editSurface.value?.scale ?? 1)
+
+const editContainerStyle = computed(() => {
+  const surface = editSurface.value
+  if (!surface) return { display: 'none' }
+  const cornerRadius = optionState.value?.cornerRadius ?? 0
+  return {
+    left: `${surface.localBounds.x}px`,
+    top: `${surface.localBounds.y}px`,
+    width: `${surface.localBounds.width}px`,
+    height: `${surface.localBounds.height}px`,
+    ...(cornerRadius > 0 ? { borderRadius: `${cornerRadius}px` } : {})
   }
 })
 
@@ -180,6 +277,14 @@ const safeAreaInsets = computed(() => ({
   left: state.value?.safeAreaInsets?.left ?? 0
 }))
 
+const selectionBadgeInside = computed(() =>
+  shouldDockBadgeInside(localSelection.value, safeAreaInsets.value.top)
+)
+
+const candidateBadgeInside = computed(() =>
+  shouldDockBadgeInside(localCandidate.value, safeAreaInsets.value.top)
+)
+
 const overlayStyle = computed<Record<string, string>>(() => ({
   '--screenshot-safe-top': `${safeAreaInsets.value.top}px`,
   '--screenshot-safe-right': `${safeAreaInsets.value.right}px`,
@@ -189,80 +294,50 @@ const overlayStyle = computed<Record<string, string>>(() => ({
 
 // Whether to show the Pixel Magnifier Loupe
 const showLoupe = computed(() => {
-  if (isEditing.value || gridNavActive.value || !pointerLocal.value) return false
-  if (interaction.value?.kind === 'create') return true
+  if (
+    !isFrozen.value ||
+    !frozenImageLoaded.value ||
+    isEditing.value ||
+    gridNavActive.value ||
+    !pointerLocal.value
+  ) {
+    return false
+  }
+  if (interaction.value?.kind === 'create' || interaction.value?.kind === 'resize') return true
   return !selection.value
 })
 
-// Dynamic Loupe positioning (flips when close to screen edges)
+// Dynamic Loupe positioning (flips near edges and clamps cleanly inside safe area)
 const loupeStyle = computed(() => {
   const pt = pointerLocal.value
   const display = displayBounds.value
   if (!pt || !display) return null
-
-  const cardW = 138
-  const cardH = 146
-  const gap = 16
-
-  let left = pt.x + gap
-  let top = pt.y + gap
-
-  if (left + cardW > display.width - 12) {
-    left = pt.x - cardW - gap
-  }
-  if (top + cardH > display.height - 12) {
-    top = pt.y - cardH - gap
-  }
-
+  const pos = computeLoupePosition(pt, display, safeAreaInsets.value)
   return {
-    left: `${Math.round(left)}px`,
-    top: `${Math.round(top)}px`
+    left: `${pos.left}px`,
+    top: `${pos.top}px`
   }
 })
 
-// Smart Toolbar positioning: directly anchors to localSelection, flips above when near bottom
-const toolbarStyle = computed(() => {
+// Smart Toolbar positioning: anchors to localSelection, flips above near bottom, and decides style capsule side
+const toolbarLayout = computed(() => {
   const sel = localSelection.value
   const display = displayBounds.value
-  if (!sel || !display) return { display: 'none' }
+  if (!sel || !display) return null
+  return computeToolbarLayout(sel, display, safeAreaInsets.value, toolbarSize.value)
+})
 
-  const tbWidth = toolbarRef.value?.offsetWidth || (isEditing.value ? 540 : 420)
-  const tbHeight = toolbarRef.value?.offsetHeight || 40
-  const gap = 10
-
-  const safe = safeAreaInsets.value
-  const minX = safe.left + 8
-  const maxX = display.width - safe.right - tbWidth - 8
-  const minY = safe.top + 8
-  const maxY = display.height - safe.bottom - tbHeight - 8
-
-  // Right-align with the selection right edge
-  let left = sel.x + sel.width - tbWidth
-  // If selection is narrower than toolbar, center it
-  if (sel.width < tbWidth) {
-    left = sel.x + (sel.width - tbWidth) / 2
-  }
-  left = Math.max(minX, Math.min(left, maxX))
-
-  // Default placement: below selection
-  let top = sel.y + sel.height + gap
-  // If not enough room below, flip above selection
-  if (top > maxY) {
-    const above = sel.y - tbHeight - gap
-    if (above >= minY) {
-      top = above
-    } else {
-      // If full screen, dock inside bottom
-      top = Math.max(minY, Math.min(sel.y + sel.height - tbHeight - gap, maxY))
-    }
-  }
-
+const toolbarStyle = computed(() => {
+  const layout = toolbarLayout.value
+  if (!layout) return { display: 'none' }
   return {
     position: 'absolute' as const,
-    left: `${Math.round(left)}px`,
-    top: `${Math.round(top)}px`
+    left: `${layout.left}px`,
+    top: `${layout.top}px`
   }
 })
+
+const styleCapsuleBelow = computed(() => toolbarLayout.value?.styleCapsulePlacement === 'below')
 
 const optionState = computed(() => state.value?.options)
 const hasOutputTarget = computed(() => Boolean(selection.value || state.value?.candidate))
@@ -300,9 +375,18 @@ function updateInputs(rect: ScreenshotGeometryRect | null): void {
   heightInput.value = rect ? String(Math.round(rect.height)) : ''
 }
 
+function handleFrozenImageLoad(): void {
+  frozenImageLoaded.value = true
+  const pt = pointerLocal.value
+  if (pt) {
+    void nextTick(() => updateLoupeCanvas(pt.x, pt.y))
+  }
+}
+
 async function dispatchCommand(command: ScreenshotOverlayCommand): Promise<boolean> {
   const current = state.value
   if (!current) return false
+  clearError()
   try {
     const response = await transport.send(ScreenshotSessionEvents.overlay.command, {
       sessionId: current.sessionId,
@@ -310,7 +394,7 @@ async function dispatchCommand(command: ScreenshotOverlayCommand): Promise<boole
     })
     return response.accepted
   } catch {
-    errorCode.value = 'transport-failed'
+    showError('transport-failed')
     return false
   }
 }
@@ -322,26 +406,64 @@ function updateLoupeCanvas(localX: number, localY: number): void {
   if (!canvas || !img || !display) return
   if (!img.complete || img.naturalWidth === 0) return
 
-  const ctx = canvas.getContext('2d')
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx) return
-
-  const scaleX = img.naturalWidth / display.width
-  const scaleY = img.naturalHeight / display.height
 
   const dipSampleW = 16
   const dipSampleH = 12
-  const srcW = Math.round(dipSampleW * scaleX)
-  const srcH = Math.round(dipSampleH * scaleY)
-  const srcX = Math.round((localX - dipSampleW / 2) * scaleX)
-  const srcY = Math.round((localY - dipSampleH / 2) * scaleY)
+  const projection = computeLoupeSampleProjection(
+    localX,
+    localY,
+    display.width,
+    display.height,
+    img.naturalWidth,
+    img.naturalHeight,
+    dipSampleW,
+    dipSampleH,
+    canvas.width,
+    canvas.height
+  )
+  if (!projection) return
 
   ctx.imageSmoothingEnabled = false
-  ctx.clearRect(0, 0, canvas.width, canvas.height)
-  ctx.drawImage(img, srcX, srcY, srcW, srcH, 0, 0, canvas.width, canvas.height)
+  ctx.fillStyle = '#0b0c0e'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  if (projection.sw > 0 && projection.sh > 0) {
+    ctx.drawImage(
+      img,
+      projection.sx,
+      projection.sy,
+      projection.sw,
+      projection.sh,
+      projection.dx,
+      projection.dy,
+      projection.dw,
+      projection.dh
+    )
+  }
+
+  // Sample exact target pixel color BEFORE drawing gridlines and crosshair overlays
+  try {
+    const sampleX = Math.min(
+      canvas.width - 1,
+      Math.max(0, Math.floor(projection.centerCellX + projection.cellW / 2))
+    )
+    const sampleY = Math.min(
+      canvas.height - 1,
+      Math.max(0, Math.floor(projection.centerCellY + projection.cellH / 2))
+    )
+    const pixel = ctx.getImageData(sampleX, sampleY, 1, 1).data
+    const r = pixel[0]
+    const g = pixel[1]
+    const b = pixel[2]
+    loupeColorHex.value = `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1).toUpperCase()}`
+    loupeColorRgb.value = `${r}, ${g}, ${b}`
+  } catch {
+    // Graceful fallback if CORS tainted
+  }
 
   // Pixel grid overlay
-  const cellW = canvas.width / dipSampleW
-  const cellH = canvas.height / dipSampleH
+  const { cellW, cellH, centerCellX, centerCellY } = projection
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)'
   ctx.lineWidth = 0.5
   for (let x = 1; x < dipSampleW; x++) {
@@ -357,23 +479,13 @@ function updateLoupeCanvas(localX: number, localY: number): void {
     ctx.stroke()
   }
 
-  // Center crosshair / pixel indicator
-  const centerX = Math.floor(dipSampleW / 2) * cellW
-  const centerY = Math.floor(dipSampleH / 2) * cellH
+  // Dual-ring center pixel indicator (visible on both bright white and dark/blue surfaces)
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)'
+  ctx.lineWidth = 2.5
+  ctx.strokeRect(centerCellX, centerCellY, cellW, cellH)
   ctx.strokeStyle = '#007AFF'
-  ctx.lineWidth = 1.5
-  ctx.strokeRect(centerX, centerY, cellW, cellH)
-
-  try {
-    const pixel = ctx.getImageData(centerX + cellW / 2, centerY + cellH / 2, 1, 1).data
-    const r = pixel[0]
-    const g = pixel[1]
-    const b = pixel[2]
-    loupeColorHex.value = `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1).toUpperCase()}`
-    loupeColorRgb.value = `${r}, ${g}, ${b}`
-  } catch {
-    // Graceful fallback if CORS tainted
-  }
+  ctx.lineWidth = 1.25
+  ctx.strokeRect(centerCellX, centerCellY, cellW, cellH)
 }
 
 function startCreate(event: PointerEvent): void {
@@ -487,22 +599,21 @@ async function cycleCandidateLevel(): Promise<void> {
 
 async function finishPointer(event: PointerEvent): Promise<void> {
   const currentInteraction = interaction.value
-  if (!currentInteraction) {
-    await selectCandidate()
-    return
-  }
+  if (!currentInteraction) return
   const point = localToGlobal(event)
   const candidateClick =
     currentInteraction.kind === 'create' &&
     point !== null &&
     Math.hypot(point.x - currentInteraction.start.x, point.y - currentInteraction.start.y) < 6 &&
     Boolean(state.value?.candidate)
+  if (!candidateClick) {
+    updatePointer(event)
+  }
   interaction.value = null
   if (candidateClick) {
     await selectCandidate()
     return
   }
-  updatePointer(event)
   if (selection.value) {
     await dispatchCommand({
       type: 'set-selection',
@@ -532,6 +643,10 @@ async function setOption(patch: Partial<ScreenshotOverlayOptions>): Promise<void
 
 function toggleCursor(): void {
   void setOption({ cursor: !optionState.value?.cursor })
+}
+
+function cycleCornerRadius(): void {
+  void setOption({ cornerRadius: nextCornerRadiusPreset(optionState.value?.cornerRadius) })
 }
 
 async function applyManualSize(): Promise<void> {
@@ -584,6 +699,49 @@ function popGridNav(): void {
 }
 
 // Inline Annotation Editing Handlers
+function clearPendingEditCommit(): void {
+  if (commitDebounceTimer) {
+    clearTimeout(commitDebounceTimer)
+    commitDebounceTimer = null
+  }
+}
+
+function commitTextDraft(): void {
+  const draft = textDraft.value
+  if (!draft) return
+  textDraft.value = null
+  const text = draft.value.trim()
+  if (!text) return
+  const scale = editCanvasScale.value
+  const fontSize = Math.round(draft.fontSizeCss * scale)
+  annotationDoc.value.add({
+    id: `anno_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    kind: 'text',
+    x: draft.canvasPoint.x,
+    y: draft.canvasPoint.y + fontSize * 0.85,
+    text,
+    color: currentStyle.value.color,
+    strokeWidth: Math.max(1, Math.round(scale)),
+    fontSize
+  })
+  bumpAnnotationState()
+  redrawCanvas()
+  void scheduleCommitEdit()
+}
+
+function cancelTextDraft(): void {
+  textDraft.value = null
+}
+
+function selectAnnotationTool(tool: AnnotationTool): void {
+  if (textDraft.value) commitTextDraft()
+  activeTool.value = tool
+  if (tool !== 'select') {
+    annotationDoc.value.selectedIndex = null
+    redrawCanvas()
+  }
+}
+
 async function startEdit(): Promise<void> {
   if (!selection.value || busy.value || isEditing.value) return
   busy.value = true
@@ -591,11 +749,19 @@ async function startEdit(): Promise<void> {
   busy.value = false
   if (accepted) {
     annotationDoc.value = new AnnotationDocument()
+    annotationDrag.value = null
+    textDraft.value = null
+    styleCapsuleOpen.value = false
+    bumpAnnotationState()
   }
 }
 
 async function endEdit(): Promise<void> {
   if (!isEditing.value || busy.value) return
+  clearPendingEditCommit()
+  cancelTextDraft()
+  annotationDrag.value = null
+  styleCapsuleOpen.value = false
   busy.value = true
   await dispatchCommand({ type: 'end-edit' })
   busy.value = false
@@ -611,24 +777,37 @@ function redrawCanvas(): void {
   ctx.clearRect(0, 0, canvas.width, canvas.height)
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
 
-  for (const obj of annotationDoc.value.objects) {
-    drawAnnotationObject(ctx, obj)
+  const activeDrag = annotationDrag.value
+  for (const [index, obj] of annotationDoc.value.objects.entries()) {
+    if (
+      activeDrag?.kind === 'move' &&
+      activeDrag.movingIndex === index &&
+      activeDrag.currentObject
+    ) {
+      drawAnnotationObject(ctx, activeDrag.currentObject)
+    } else {
+      drawAnnotationObject(ctx, obj)
+    }
   }
 
-  if (annotationDrag.value?.currentObject) {
-    drawAnnotationObject(ctx, annotationDrag.value.currentObject)
+  if (activeDrag?.kind === 'create' && activeDrag.currentObject) {
+    drawAnnotationObject(ctx, activeDrag.currentObject)
   }
 
-  const selected = annotationDoc.value.selectedObject
+  const selected =
+    activeDrag?.kind === 'move' && activeDrag.currentObject
+      ? activeDrag.currentObject
+      : annotationDoc.value.selectedObject
   if (selected && activeTool.value === 'select') {
     const bounds = AnnotationDocument.getBounds(selected)
-    drawSelectionBox(ctx, bounds)
+    drawSelectionBox(ctx, bounds, 1 / editCanvasScale.value)
   }
 }
 
 async function scheduleCommitEdit(): Promise<void> {
-  if (commitDebounceTimer) clearTimeout(commitDebounceTimer)
+  clearPendingEditCommit()
   commitDebounceTimer = setTimeout(async () => {
+    commitDebounceTimer = null
     const edit = editState.value
     const img = baseImage.value
     if (!edit || !img || !isEditing.value) return
@@ -650,6 +829,7 @@ function getCanvasPoint(event: PointerEvent): AnnotationPoint | null {
   const canvas = canvasRef.value
   if (!canvas) return null
   const rect = canvas.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return null
   const scaleX = canvas.width / rect.width
   const scaleY = canvas.height / rect.height
   return {
@@ -660,12 +840,42 @@ function getCanvasPoint(event: PointerEvent): AnnotationPoint | null {
 
 function handleCanvasPointerDown(event: PointerEvent): void {
   if (event.button !== 0 || !isEditing.value) return
+  if (textDraft.value) {
+    commitTextDraft()
+  }
   const pt = getCanvasPoint(event)
   if (!pt) return
+  const scale = editCanvasScale.value
+
+  if (activeTool.value === 'text') {
+    const surface = editSurface.value
+    const fontSizeCss = Math.max(14, currentStyle.value.strokeWidth * 4 + 8)
+    const cssX = surface
+      ? Math.min(Math.max(4, pt.x / surface.scaleX), Math.max(4, surface.localBounds.width - 96))
+      : pt.x
+    const cssY = surface
+      ? Math.min(
+          Math.max(4, pt.y / surface.scaleY - fontSizeCss * 0.5),
+          Math.max(4, surface.localBounds.height - fontSizeCss - 12)
+        )
+      : pt.y
+    textDraft.value = {
+      canvasPoint: pt,
+      cssX: Math.round(cssX),
+      cssY: Math.round(cssY),
+      value: '',
+      fontSizeCss
+    }
+    void nextTick(() => {
+      textInputRef.value?.focus()
+    })
+    return
+  }
+
   ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
 
   if (activeTool.value === 'select') {
-    const hitIdx = annotationDoc.value.hitTest(pt)
+    const hitIdx = annotationDoc.value.hitTest(pt, HIT_BORDER_TOLERANCE_DIP * scale)
     annotationDoc.value.selectedIndex = hitIdx
     if (hitIdx !== null) {
       const initialObj = annotationDoc.value.objects[hitIdx]
@@ -673,7 +883,9 @@ function handleCanvasPointerDown(event: PointerEvent): void {
         kind: 'move',
         start: pt,
         initialObject: initialObj,
-        currentObject: initialObj
+        currentObject: initialObj,
+        movingIndex: hitIdx,
+        moved: false
       }
     }
     redrawCanvas()
@@ -683,6 +895,7 @@ function handleCanvasPointerDown(event: PointerEvent): void {
   annotationDoc.value.selectedIndex = null
   const id = `anno_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
   const style = currentStyle.value
+  const scaledStrokeWidth = Math.max(1, Math.round(style.strokeWidth * scale))
   let initialObj: AnnotationObject
 
   switch (activeTool.value) {
@@ -692,10 +905,10 @@ function handleCanvasPointerDown(event: PointerEvent): void {
         kind: 'rectangle',
         x: pt.x,
         y: pt.y,
-        width: 1,
-        height: 1,
+        width: 0,
+        height: 0,
         color: style.color,
-        strokeWidth: style.strokeWidth,
+        strokeWidth: scaledStrokeWidth,
         filled: style.filled
       }
       break
@@ -705,10 +918,10 @@ function handleCanvasPointerDown(event: PointerEvent): void {
         kind: 'ellipse',
         x: pt.x,
         y: pt.y,
-        width: 1,
-        height: 1,
+        width: 0,
+        height: 0,
         color: style.color,
-        strokeWidth: style.strokeWidth,
+        strokeWidth: scaledStrokeWidth,
         filled: style.filled
       }
       break
@@ -719,7 +932,7 @@ function handleCanvasPointerDown(event: PointerEvent): void {
         start: pt,
         end: pt,
         color: style.color,
-        strokeWidth: style.strokeWidth
+        strokeWidth: scaledStrokeWidth
       }
       break
     case 'line':
@@ -729,7 +942,7 @@ function handleCanvasPointerDown(event: PointerEvent): void {
         start: pt,
         end: pt,
         color: style.color,
-        strokeWidth: style.strokeWidth
+        strokeWidth: scaledStrokeWidth
       }
       break
     case 'brush':
@@ -738,38 +951,20 @@ function handleCanvasPointerDown(event: PointerEvent): void {
         kind: 'brush',
         points: [pt],
         color: style.color,
-        strokeWidth: style.strokeWidth
+        strokeWidth: scaledStrokeWidth
       }
       break
-    case 'text': {
-      const defaultText = window.prompt(t('screenshot.editor.textPrompt'))
-      if (defaultText && defaultText.trim()) {
-        annotationDoc.value.add({
-          id,
-          kind: 'text',
-          x: pt.x,
-          y: pt.y,
-          text: defaultText.trim(),
-          color: style.color,
-          strokeWidth: 1,
-          fontSize: Math.max(14, style.strokeWidth * 6)
-        })
-        redrawCanvas()
-        void scheduleCommitEdit()
-      }
-      return
-    }
     case 'pixelate':
       initialObj = {
         id,
         kind: 'pixelate',
         x: pt.x,
         y: pt.y,
-        width: 1,
-        height: 1,
+        width: 0,
+        height: 0,
         color: '',
         strokeWidth: 0,
-        blockSize: 8
+        blockSize: Math.max(6, Math.round(8 * scale))
       }
       break
     default:
@@ -795,24 +990,27 @@ function handleCanvasPointerMove(event: PointerEvent): void {
     const init = drag.initialObject
     switch (init.kind) {
       case 'rectangle': {
-        const x = Math.min(drag.start.x, pt.x)
-        const y = Math.min(drag.start.y, pt.y)
-        const width = Math.abs(pt.x - drag.start.x)
-        const height = Math.abs(pt.y - drag.start.y)
+        const end = constrainAnnotationEndpoint('rectangle', drag.start, pt, event.shiftKey)
+        const x = Math.min(drag.start.x, end.x)
+        const y = Math.min(drag.start.y, end.y)
+        const width = Math.abs(end.x - drag.start.x)
+        const height = Math.abs(end.y - drag.start.y)
         drag.currentObject = { ...init, x, y, width, height }
         break
       }
       case 'ellipse': {
-        const x = Math.min(drag.start.x, pt.x)
-        const y = Math.min(drag.start.y, pt.y)
-        const width = Math.abs(pt.x - drag.start.x)
-        const height = Math.abs(pt.y - drag.start.y)
+        const end = constrainAnnotationEndpoint('ellipse', drag.start, pt, event.shiftKey)
+        const x = Math.min(drag.start.x, end.x)
+        const y = Math.min(drag.start.y, end.y)
+        const width = Math.abs(end.x - drag.start.x)
+        const height = Math.abs(end.y - drag.start.y)
         drag.currentObject = { ...init, x, y, width, height }
         break
       }
       case 'arrow':
       case 'line': {
-        drag.currentObject = { ...init, end: pt }
+        const end = constrainAnnotationEndpoint(init.kind, drag.start, pt, event.shiftKey)
+        drag.currentObject = { ...init, end }
         break
       }
       case 'brush': {
@@ -834,11 +1032,10 @@ function handleCanvasPointerMove(event: PointerEvent): void {
   } else if (drag.kind === 'move' && drag.initialObject) {
     const deltaX = pt.x - drag.start.x
     const deltaY = pt.y - drag.start.y
-    const moved = AnnotationDocument.translate(drag.initialObject, deltaX, deltaY)
-    drag.currentObject = moved
-    if (annotationDoc.value.selectedIndex !== null) {
-      annotationDoc.value.replace(annotationDoc.value.selectedIndex, moved)
+    if (deltaX !== 0 || deltaY !== 0) {
+      drag.moved = true
     }
+    drag.currentObject = AnnotationDocument.translate(drag.initialObject, deltaX, deltaY)
     redrawCanvas()
   }
 }
@@ -848,15 +1045,33 @@ function handleCanvasPointerUp(_event: PointerEvent): void {
   const drag = annotationDrag.value
   annotationDrag.value = null
 
+  let changed = false
   if (drag.kind === 'create' && drag.currentObject) {
-    annotationDoc.value.add(drag.currentObject)
+    if (isMeaningfulAnnotation(drag.currentObject, Math.max(2, editCanvasScale.value))) {
+      annotationDoc.value.add(drag.currentObject)
+      changed = true
+    }
+  } else if (
+    drag.kind === 'move' &&
+    drag.moved &&
+    drag.movingIndex !== undefined &&
+    drag.currentObject
+  ) {
+    annotationDoc.value.replace(drag.movingIndex, drag.currentObject)
+    annotationDoc.value.selectedIndex = drag.movingIndex
+    changed = true
+  }
+
+  if (changed) {
+    bumpAnnotationState()
+    void scheduleCommitEdit()
   }
   redrawCanvas()
-  void scheduleCommitEdit()
 }
 
 function undoAnnotation(): void {
   if (annotationDoc.value.undo()) {
+    bumpAnnotationState()
     redrawCanvas()
     void scheduleCommitEdit()
   }
@@ -864,6 +1079,7 @@ function undoAnnotation(): void {
 
 function redoAnnotation(): void {
   if (annotationDoc.value.redo()) {
+    bumpAnnotationState()
     redrawCanvas()
     void scheduleCommitEdit()
   }
@@ -873,6 +1089,7 @@ function deleteSelectedAnnotation(): void {
   if (annotationDoc.value.selectedIndex !== null) {
     annotationDoc.value.remove(annotationDoc.value.selectedIndex)
     annotationDoc.value.selectedIndex = null
+    bumpAnnotationState()
     redrawCanvas()
     void scheduleCommitEdit()
   }
@@ -881,11 +1098,18 @@ function deleteSelectedAnnotation(): void {
 // Output command runner with edit revision pass-through
 async function runOutput(action: 'copy' | 'save' | 'confirm'): Promise<void> {
   if (busy.value) return
+  if (textDraft.value) commitTextDraft()
+  clearPendingEditCommit()
   busy.value = true
   const revision = isEditing.value ? annotationDoc.value.revision : undefined
 
-  // If in edit mode, ensure latest PNG is committed before output
-  if (isEditing.value && editState.value && baseImage.value) {
+  // If in edit mode, commit the latest PNG only when this revision has not yet been committed
+  if (
+    isEditing.value &&
+    editState.value &&
+    baseImage.value &&
+    editState.value.committedRevision !== annotationDoc.value.revision
+  ) {
     try {
       const pngBytes = await renderDocumentToPng(
         baseImage.value,
@@ -906,8 +1130,10 @@ async function runOutput(action: 'copy' | 'save' | 'confirm'): Promise<void> {
 
   const result = await dispatchCommand({ type: action, revision })
   busy.value = false
-  if (!result) {
-    errorCode.value = 'command-rejected'
+  if (result && action === 'copy') {
+    flashCopyConfirmed()
+  } else if (!result) {
+    showError('command-rejected')
   }
 }
 
@@ -917,11 +1143,13 @@ async function confirm(): Promise<void> {
 
 async function cancel(): Promise<void> {
   if (busy.value) return
+  clearPendingEditCommit()
+  cancelTextDraft()
   busy.value = true
   const result = await dispatchCommand({ type: 'cancel' })
   busy.value = false
   if (!result) {
-    errorCode.value = 'command-rejected'
+    showError('command-rejected')
   }
 }
 
@@ -931,8 +1159,21 @@ function handleKeydown(event: KeyboardEvent): void {
     return
   }
 
+  // Never hijack typing inside dimension inputs, anchor/aspect selects, or inline text entry
+  if (isEditableEventTarget(event.target)) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      ;(event.target as HTMLElement | null)?.blur?.()
+    }
+    return
+  }
+
   if (event.key === 'Escape') {
     event.preventDefault()
+    if (styleCapsuleOpen.value) {
+      styleCapsuleOpen.value = false
+      return
+    }
     if (gridNavActive.value) {
       gridNavActive.value = false
       gridStack.value = []
@@ -948,6 +1189,21 @@ function handleKeydown(event: KeyboardEvent): void {
     }
     void cancel()
     return
+  }
+
+  // Cmd/Ctrl+C and Cmd/Ctrl+S quick output actions whenever a target exists
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && hasOutputTarget.value) {
+    const lower = event.key.toLowerCase()
+    if (lower === 'c') {
+      event.preventDefault()
+      void runOutput('copy')
+      return
+    }
+    if (lower === 's') {
+      event.preventDefault()
+      void runOutput('save')
+      return
+    }
   }
 
   // Space toggles free-region vs object mode when no selection
@@ -1008,6 +1264,14 @@ function handleKeydown(event: KeyboardEvent): void {
       event.preventDefault()
       redoAnnotation()
       return
+    }
+    if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+      const toolShortcut = resolveAnnotationToolShortcut(event.key)
+      if (toolShortcut) {
+        event.preventDefault()
+        selectAnnotationTool(toolShortcut)
+        return
+      }
     }
     if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault()
@@ -1082,18 +1346,46 @@ function handleKeydown(event: KeyboardEvent): void {
   void dispatchCommand({ type: 'set-selection', selection: snapshotScreenshotSelection(next) })
 }
 
+// Watch frozen frame URL changes so loupe only activates once pixels are ready
+watch(
+  () => state.value?.display?.frozenTfileUrl,
+  () => {
+    frozenImageLoaded.value = Boolean(
+      frozenImgRef.value?.complete && frozenImgRef.value.naturalWidth > 0
+    )
+  }
+)
+
+// Keep toolbar measurements reactive across mode switches (free-region / object / edit)
+watch(toolbarRef, (el) => {
+  toolbarResizeObserver?.disconnect()
+  toolbarResizeObserver = null
+  if (!el) return
+  const syncSize = (): void => {
+    if (el.offsetWidth > 0 && el.offsetHeight > 0) {
+      toolbarSize.value = { width: el.offsetWidth, height: el.offsetHeight }
+    }
+  }
+  syncSize()
+  if (typeof ResizeObserver !== 'undefined') {
+    toolbarResizeObserver = new ResizeObserver(syncSize)
+    toolbarResizeObserver.observe(el)
+  }
+})
+
 // Watch edit state to load base image
 watch(
-  () => state.value?.edit,
-  (edit) => {
-    if (edit && edit.sourceUrl) {
+  () => state.value?.edit?.sourceUrl,
+  (sourceUrl) => {
+    if (sourceUrl) {
       const img = new Image()
       img.crossOrigin = 'anonymous'
       img.onload = () => {
+        if (state.value?.edit?.sourceUrl !== sourceUrl) return
         baseImage.value = img
         redrawCanvas()
       }
-      img.src = edit.sourceUrl
+      img.src = sourceUrl
     } else {
       baseImage.value = null
     }
@@ -1118,11 +1410,19 @@ onMounted(async () => {
     selection.value = initial.selection ?? null
     updateInputs(selection.value)
   } catch {
-    errorCode.value = 'overlay-unavailable'
+    showError('overlay-unavailable')
   }
 })
 
 onBeforeUnmount(() => {
+  clearPendingEditCommit()
+  clearError()
+  if (copyConfirmTimer) {
+    clearTimeout(copyConfirmTimer)
+    copyConfirmTimer = null
+  }
+  toolbarResizeObserver?.disconnect()
+  toolbarResizeObserver = null
   disposeStateListener?.()
   disposeStateListener = null
   window.removeEventListener('keydown', handleKeydown)
@@ -1148,6 +1448,7 @@ onBeforeUnmount(() => {
       alt=""
       draggable="false"
       crossorigin="anonymous"
+      @load="handleFrozenImageLoad"
     />
 
     <!-- Transparent feather-light mask -->
@@ -1206,7 +1507,11 @@ onBeforeUnmount(() => {
         class="target-grid-point"
         :class="`is-${point}`"
       />
-      <div v-if="state?.candidate" class="candidate-tag">
+      <div
+        v-if="state?.candidate"
+        class="candidate-tag"
+        :class="{ 'is-inside': candidateBadgeInside }"
+      >
         <span class="candidate-kind">{{
           state.candidate.kind === 'ui-element'
             ? t('screenshot.overlay.candidateUiElement')
@@ -1228,9 +1533,14 @@ onBeforeUnmount(() => {
     <section
       v-if="localSelection && !isEditing"
       class="selection"
+      :class="{
+        'has-preview-border': optionState?.border,
+        'has-preview-shadow': optionState?.shadow
+      }"
       :style="selectionStyle"
       :aria-label="t('screenshot.overlay.selectionRegion')"
       @pointerdown.stop="startMove"
+      @dblclick.stop="confirm"
     >
       <span
         v-for="point in TARGET_GRID_POINTS"
@@ -1238,7 +1548,7 @@ onBeforeUnmount(() => {
         class="target-grid-point"
         :class="`is-${point}`"
       />
-      <span class="selection-size">
+      <span class="selection-size" :class="{ 'is-inside': selectionBadgeInside }">
         {{ Math.round(selection?.width ?? 0) }} × {{ Math.round(selection?.height ?? 0) }}
       </span>
       <button
@@ -1252,16 +1562,12 @@ onBeforeUnmount(() => {
       />
     </section>
 
-    <!-- Inline Annotation Canvas -->
+    <!-- Inline Annotation Canvas (CSS size in DIP, backing canvas in full Retina pixels) -->
     <div
-      v-if="isEditing && editState"
+      v-if="isEditing && editState && editSurface"
       class="annotation-canvas-container"
-      :style="{
-        left: `${editState.bounds.x - (displayBounds?.x ?? 0)}px`,
-        top: `${editState.bounds.y - (displayBounds?.y ?? 0)}px`,
-        width: `${editState.width}px`,
-        height: `${editState.height}px`
-      }"
+      :class="{ 'is-select-tool': activeTool === 'select', 'is-text-tool': activeTool === 'text' }"
+      :style="editContainerStyle"
     >
       <canvas
         ref="canvasRef"
@@ -1271,6 +1577,25 @@ onBeforeUnmount(() => {
         @pointerdown="handleCanvasPointerDown"
         @pointermove="handleCanvasPointerMove"
         @pointerup="handleCanvasPointerUp"
+      />
+      <input
+        v-if="textDraft"
+        ref="textInputRef"
+        v-model="textDraft.value"
+        type="text"
+        class="inline-text-editor"
+        :placeholder="t('screenshot.editor.textPrompt')"
+        :aria-label="t('screenshot.editor.textPrompt')"
+        :style="{
+          left: `${textDraft.cssX}px`,
+          top: `${textDraft.cssY}px`,
+          color: currentStyle.color,
+          fontSize: `${textDraft.fontSizeCss}px`
+        }"
+        @pointerdown.stop
+        @keydown.stop.enter.prevent="commitTextDraft"
+        @keydown.stop.escape.prevent="cancelTextDraft"
+        @blur="commitTextDraft"
       />
     </div>
 
@@ -1360,6 +1685,7 @@ onBeforeUnmount(() => {
             class="dim-input"
             inputmode="numeric"
             @change="applyManualSize"
+            @keydown.enter.prevent="applyManualSize"
           />
           <span class="dim-cross">×</span>
           <input
@@ -1367,6 +1693,7 @@ onBeforeUnmount(() => {
             class="dim-input"
             inputmode="numeric"
             @change="applyManualSize"
+            @keydown.enter.prevent="applyManualSize"
           />
         </div>
 
@@ -1424,6 +1751,20 @@ onBeforeUnmount(() => {
           <i class="i-ri-contrast-drop-2-line" />
         </button>
 
+        <button
+          type="button"
+          class="icon-button corner-radius-btn"
+          :class="{ active: (optionState?.cornerRadius ?? 0) > 0 }"
+          :aria-pressed="(optionState?.cornerRadius ?? 0) > 0"
+          :title="t('screenshot.overlay.cornerRadius')"
+          @click="cycleCornerRadius"
+        >
+          <i class="i-ri-rounded-corner" />
+          <span v-if="(optionState?.cornerRadius ?? 0) > 0" class="corner-radius-badge">
+            {{ optionState?.cornerRadius }}
+          </span>
+        </button>
+
         <span class="separator" />
 
         <!-- Enter Annotation Edit Mode -->
@@ -1444,7 +1785,7 @@ onBeforeUnmount(() => {
           class="icon-button"
           :class="{ active: activeTool === 'select' }"
           :title="t('screenshot.editor.toolSelect')"
-          @click="activeTool = 'select'"
+          @click="selectAnnotationTool('select')"
         >
           <i class="i-ri-cursor-line" />
         </button>
@@ -1453,7 +1794,7 @@ onBeforeUnmount(() => {
           class="icon-button"
           :class="{ active: activeTool === 'rectangle' }"
           :title="t('screenshot.editor.toolRect')"
-          @click="activeTool = 'rectangle'"
+          @click="selectAnnotationTool('rectangle')"
         >
           <i class="i-ri-checkbox-blank-line" />
         </button>
@@ -1462,7 +1803,7 @@ onBeforeUnmount(() => {
           class="icon-button"
           :class="{ active: activeTool === 'ellipse' }"
           :title="t('screenshot.editor.toolEllipse')"
-          @click="activeTool = 'ellipse'"
+          @click="selectAnnotationTool('ellipse')"
         >
           <i class="i-ri-checkbox-blank-circle-line" />
         </button>
@@ -1471,7 +1812,7 @@ onBeforeUnmount(() => {
           class="icon-button"
           :class="{ active: activeTool === 'arrow' }"
           :title="t('screenshot.editor.toolArrow')"
-          @click="activeTool = 'arrow'"
+          @click="selectAnnotationTool('arrow')"
         >
           <i class="i-ri-arrow-right-up-line" />
         </button>
@@ -1480,7 +1821,7 @@ onBeforeUnmount(() => {
           class="icon-button"
           :class="{ active: activeTool === 'line' }"
           :title="t('screenshot.editor.toolLine')"
-          @click="activeTool = 'line'"
+          @click="selectAnnotationTool('line')"
         >
           <i class="i-ri-subtract-line" />
         </button>
@@ -1489,7 +1830,7 @@ onBeforeUnmount(() => {
           class="icon-button"
           :class="{ active: activeTool === 'brush' }"
           :title="t('screenshot.editor.toolPen')"
-          @click="activeTool = 'brush'"
+          @click="selectAnnotationTool('brush')"
         >
           <i class="i-ri-brush-line" />
         </button>
@@ -1498,7 +1839,7 @@ onBeforeUnmount(() => {
           class="icon-button"
           :class="{ active: activeTool === 'text' }"
           :title="t('screenshot.editor.toolText')"
-          @click="activeTool = 'text'"
+          @click="selectAnnotationTool('text')"
         >
           <i class="i-ri-text" />
         </button>
@@ -1507,7 +1848,7 @@ onBeforeUnmount(() => {
           class="icon-button"
           :class="{ active: activeTool === 'pixelate' }"
           :title="t('screenshot.editor.toolMosaic')"
-          @click="activeTool = 'pixelate'"
+          @click="selectAnnotationTool('pixelate')"
         >
           <i class="i-ri-blur-off-line" />
         </button>
@@ -1525,8 +1866,13 @@ onBeforeUnmount(() => {
           <span class="color-indicator" :style="{ backgroundColor: currentStyle.color }" />
         </button>
 
-        <!-- Floating style capsule rendered above the toolbar pill -->
-        <div v-if="styleCapsuleOpen" class="style-capsule" @pointerdown.stop>
+        <!-- Floating style capsule rendered above (or below when near top) the toolbar pill -->
+        <div
+          v-if="styleCapsuleOpen"
+          class="style-capsule"
+          :class="{ 'is-below': styleCapsuleBelow }"
+          @pointerdown.stop
+        >
           <div class="color-presets">
             <button
               v-for="color in PRESET_COLORS"
@@ -1570,7 +1916,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="icon-button"
-          :disabled="!annotationDoc.canUndo"
+          :disabled="!canUndo"
           :title="t('screenshot.editor.undo', { shortcut: undoShortcut })"
           @click="undoAnnotation"
         >
@@ -1579,7 +1925,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="icon-button"
-          :disabled="!annotationDoc.canRedo"
+          :disabled="!canRedo"
           :title="t('screenshot.editor.redo', { shortcut: redoShortcut })"
           @click="redoAnnotation"
         >
@@ -1605,11 +1951,12 @@ onBeforeUnmount(() => {
       <button
         type="button"
         class="icon-button"
+        :class="{ 'is-copied': copyConfirmed }"
         :disabled="!hasOutputTarget || busy"
         :title="t('screenshot.editor.copy')"
         @click="runOutput('copy')"
       >
-        <i class="i-ri-file-copy-line" />
+        <i :class="copyConfirmed ? 'i-ri-check-line' : 'i-ri-file-copy-line'" />
       </button>
 
       <button
@@ -1817,18 +2164,24 @@ onBeforeUnmount(() => {
 
 .candidate-tag {
   position: absolute;
-  top: -24px;
+  top: -26px;
   left: 0;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 2px 8px;
-  border-radius: 4px;
+  border-radius: 5px;
   background: #007aff;
   color: #ffffff;
   font-size: 11px;
   font-weight: 600;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+
+.candidate-tag.is-inside {
+  top: 6px;
+  left: 6px;
 }
 
 /* Selection Box */
@@ -1839,6 +2192,18 @@ onBeforeUnmount(() => {
   border: 1.5px solid #007aff;
   background: transparent;
   cursor: move;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
+}
+
+.selection.has-preview-border {
+  outline: 1.5px solid rgba(148, 163, 184, 0.85);
+  outline-offset: -2.5px;
+}
+
+.selection.has-preview-shadow {
+  box-shadow:
+    inset 0 0 12px rgba(0, 0, 0, 0.2),
+    0 0 0 1px rgba(255, 255, 255, 0.45);
 }
 
 /* Cinematic translucent dimming ONLY outside the selection */
@@ -1846,7 +2211,8 @@ onBeforeUnmount(() => {
   content: '';
   position: absolute;
   inset: -1.5px;
-  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.26);
+  border-radius: inherit;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.28);
   pointer-events: none;
 }
 
@@ -1905,32 +2271,49 @@ onBeforeUnmount(() => {
 
 .selection-size {
   position: absolute;
-  top: -24px;
+  top: -26px;
   left: 0;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(20, 20, 22, 0.85);
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(20, 20, 22, 0.88);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
   color: #ffffff;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   pointer-events: none;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+
+.selection-size.is-inside {
+  top: 6px;
+  left: 6px;
 }
 
 .resize-handle {
   position: absolute;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: #ffffff;
-  border: 1px solid rgba(0, 0, 0, 0.35);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  border: 1.5px solid #007aff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
   transform: translate(-50%, -50%);
   padding: 0;
   cursor: pointer;
   z-index: 6;
+}
+
+/* Expanded invisible hit target around crisp 8px handle dot */
+.resize-handle::after {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
 }
 
 .resize-handle.is-nw {
@@ -1978,15 +2361,46 @@ onBeforeUnmount(() => {
 .annotation-canvas-container {
   position: absolute;
   z-index: 6;
+  box-sizing: border-box;
   border: 1.5px solid #007aff;
-  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.26);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.28);
   cursor: crosshair;
+  overflow: hidden;
+}
+
+.annotation-canvas-container.is-select-tool {
+  cursor: default;
+}
+
+.annotation-canvas-container.is-text-tool {
+  cursor: text;
 }
 
 .annotation-canvas {
   width: 100%;
   height: 100%;
   display: block;
+}
+
+.inline-text-editor {
+  position: absolute;
+  z-index: 12;
+  min-width: 96px;
+  max-width: calc(100% - 12px);
+  padding: 2px 6px;
+  border: 1.5px solid #007aff;
+  border-radius: 4px;
+  background: rgba(20, 21, 24, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+  line-height: 1.2;
+  outline: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+}
+
+.inline-text-editor::placeholder {
+  color: rgba(255, 255, 255, 0.45);
 }
 
 /* Pixel Magnifier Loupe */
@@ -2068,6 +2482,7 @@ onBeforeUnmount(() => {
 .loupe-coord {
   margin-left: auto;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: #38bdf8;
 }
 
@@ -2116,6 +2531,33 @@ onBeforeUnmount(() => {
 .toolbar .icon-button.active {
   background: #007aff;
   color: #ffffff;
+}
+
+.toolbar .icon-button:focus-visible,
+.seg-button:focus-visible,
+.aspect-select:focus-visible,
+.anchor-select:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 1px;
+}
+
+.toolbar .icon-button.is-copied {
+  background: rgba(52, 199, 89, 0.22);
+  color: #34c759;
+}
+
+.corner-radius-btn {
+  position: relative;
+}
+
+.corner-radius-badge {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .toolbar .icon-button:disabled {
@@ -2284,6 +2726,11 @@ onBeforeUnmount(() => {
   border-radius: 10px;
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4);
   z-index: 110;
+}
+
+.style-capsule.is-below {
+  bottom: auto;
+  top: calc(100% + 8px);
 }
 
 .color-presets {

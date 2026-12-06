@@ -1628,6 +1628,7 @@ export function readQuiescenceProgress(topology: Topology, phase: PhaseName): Qu
   const signature = [
     targetRows,
     counts.file_index_progress ?? 0,
+    counts.file_extensions ?? 0,
     counts.search_index ?? 0,
     counts.scan_progress ?? 0,
     otherRows

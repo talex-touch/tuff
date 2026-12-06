@@ -489,6 +489,125 @@ describe('FileProviderEnrichmentResumeService round spacing and cursor', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('does not arm the 45s cooldown after an empty startup probe so the first base commit enriches immediately', async () => {
+    useCooldownClock()
+    const pages: Array<Array<Record<string, unknown>>> = [[]]
+    const harness = createHarness({
+      pages,
+      scheduleIndexing: (payload) => ({ accepted: payload.length, deferred: 0 })
+    })
+
+    // Startup probe finds zero files (e.g. fresh rollback database before base scan writes rows).
+    harness.service.resume('startup')
+    await settleResume()
+    expect(harness.scheduleIndexing).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+
+    // 1s later, base scan commits files and triggers enrichment resume: must start immediately
+    // rather than waiting out the 45s round cooldown.
+    await vi.advanceTimersByTimeAsync(1_000)
+    pages.push([fileRow(1), fileRow(2)], [])
+    harness.service.resume('base-maintenance-commit')
+    await settleResume()
+
+    expect(scheduledIds(harness.scheduleIndexing)).toEqual([[1, 2]])
+    expect(harness.scheduleIndexing.mock.calls[0]![1]).toBe(
+      'enrichment-resume.base-maintenance-commit'
+    )
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Once a round actually scheduled work, subsequent requests still obey the 45s cooldown.
+    pages.push([fileRow(3)], [])
+    harness.service.resume('indexed-source.watch')
+    await settleResume()
+    expect(harness.scheduleIndexing).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(ENRICHMENT_RESUME_ROUND_COOLDOWN_MS)
+    await settleResume()
+    expect(scheduledIds(harness.scheduleIndexing)).toEqual([[1, 2], [3]])
+  })
+
+  it('runs one immediate follow-up when new rows arrive mid-empty-probe, then cools down if empty repeats', async () => {
+    useCooldownClock()
+    let readCount = 0
+    const pendingRows: Array<Record<string, unknown>> = []
+    const scheduleIndexing = vi.fn(
+      async (files: Array<Record<string, unknown>>, _reason: string, _mutationLeaseId: string) => ({
+        accepted: files.length,
+        deferred: 0
+      })
+    )
+    let serviceRef: FileProviderEnrichmentResumeService | null = null
+    const service = new FileProviderEnrichmentResumeService({
+      getSearchIndex: () => ({
+        readFileEnrichmentPage: async () => {
+          readCount += 1
+          if (readCount === 1) {
+            // Simulate base-maintenance-commit arriving while the empty startup probe is in flight.
+            pendingRows.push(fileRow(10))
+            serviceRef?.resume('base-maintenance-commit')
+            return []
+          }
+          if (readCount === 3) {
+            // Fresh lane of the immediate follow-up round (reads 1-2 were fresh/retry of round 1).
+            return pendingRows.splice(0)
+          }
+          return []
+        }
+      }),
+      isShuttingDown: () => false,
+      isEnabled: () => true,
+      isImageEmbeddingReady: () => false,
+      withMutationLease: createImmediateLease(),
+      scheduleIndexing,
+      waitForSearchIndexDrain: async () => undefined,
+      yieldToEventLoop: async () => undefined,
+      logInfo: vi.fn(),
+      logWarn: vi.fn()
+    } as unknown as FileProviderEnrichmentResumeServiceDeps)
+    serviceRef = service
+
+    service.resume('startup')
+    await settleResume()
+
+    expect(scheduledIds(scheduleIndexing)).toEqual([[10]])
+    expect(scheduleIndexing.mock.calls[0]![1]).toBe('enrichment-resume.follow-up')
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Pathological guard: consecutive empty rounds with repeated mid-probe requests back off to 45s.
+    let spinReads = 0
+    const spinSchedule = vi.fn(async () => ({ accepted: 0, deferred: 0 }))
+    let spinServiceRef: FileProviderEnrichmentResumeService | null = null
+    const spinService = new FileProviderEnrichmentResumeService({
+      getSearchIndex: () => ({
+        readFileEnrichmentPage: async () => {
+          spinReads += 1
+          if (spinReads === 1 || spinReads === 3) {
+            spinServiceRef?.resume('repeated-empty-signal')
+          }
+          return []
+        }
+      }),
+      isShuttingDown: () => false,
+      isEnabled: () => true,
+      isImageEmbeddingReady: () => false,
+      withMutationLease: createImmediateLease(),
+      scheduleIndexing: spinSchedule,
+      waitForSearchIndexDrain: async () => undefined,
+      yieldToEventLoop: async () => undefined,
+      logInfo: vi.fn(),
+      logWarn: vi.fn()
+    } as unknown as FileProviderEnrichmentResumeServiceDeps)
+    spinServiceRef = spinService
+
+    spinService.resume('startup')
+    await settleResume()
+    expect(spinReads).toBe(4)
+    expect(vi.getTimerCount()).toBe(1)
+    spinService.stop()
+  })
+
   it('never holds a request longer than one cooldown when the clock is set back', async () => {
     useCooldownClock()
     const harness = createHarness({
