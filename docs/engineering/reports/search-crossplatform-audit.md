@@ -157,12 +157,12 @@
     2. **打包前闸门**：必需 addon 清单移入 `scripts/build-target/runtime-modules.js` 的 `requiredNativeAddonNames(target)`（`ocr` + `audio`，win 另加 `everything`；**screenshot 仍不在清单内**，因为 `screenshot-protocol.js` 缺件时降级为 `binding-unavailable` 而非抛错，要求它会软化能力损失为硬构建失败）。`build-target.js` 的 `verifyNativeModules()` 改用它，于是 CI 缺 audio 即失败。
     3. **打包后校验 + 运行期能力信号**：`after-pack.js` 新增 `verifyPackagedNativeAddons()`（CI 严格、本地仅警告），校验 addon 真的活着走出 asar→`Resources/node_modules` 的搬运；主进程新增导出的 `captureUnavailableCode()`，把原生 reason 收敛成**封闭 code 集**（`VOICE_CAPTURE_UNAVAILABLE_CODES`，含 `componentMissing`），`assertSupported` 与 `getRecognitionStatus().capture` 共用它；渲染层按 code 分类（不再猜文案），并在 `componentMissing` 时**不给**输入框麦克风入口，而不是让用户点了才报错。
   - 实测证据（2026-09-27）：本地 `CI=true pnpm build:app --target=mac --type=snapshot` 跑完 `afterPack` —— 日志同时出现 `✓ Native module found: …tuff_native_audio.node` 与 `[afterPack] Verified packaged native addons: tuff_native_ocr.node, tuff_native_audio.node`；产出的 `dist/mac-arm64/tuff.app/Contents/Resources/node_modules/@talex-touch/tuff-native/build/Release/` 含 **4 个** addon（audio / screenshot / ocr / everything，对比安装版 beta.47 只有 2 个），`app.asar.unpacked` 同步含 4 个；直接 `require` 打包树里的 `tuff_native_audio.node` 返回 `{supported:true, platform:"macos"}` 且导出齐全。该次构建唯一失败点是 `forceCodeSigning` 找不到 Developer ID（本地无证书，CI 提供），发生在 `afterPack` 之后，与本项无关。
-  - 仍未闭环：`screenshot` 的**打包运行时**证据（真的在有屏幕的会话里截一张）仍由 `07-29-screenshot-packaged-evidence` 承接；#321 / #322 需在下次 tag 发布后核对产物再关。
+  - 仍未闭环：`screenshot` 的**打包运行时**证据（真的在有屏幕的会话里截一张）仍由 `07-29-screenshot-packaged-evidence` 承接；`#321` 需在后续跨平台 tag 发布后核对产物再关（`#322` 已关闭）。
   - 2026-10-18 官方安装包只读复核：arm64 `2.4.15-beta.7` 的物理 `app.asar.unpacked` 包含 screenshot、audio、OCR、Everything addon 与 translation helper；Developer ID/deep strict codesign、Gatekeeper、公证与 RSA build-attestation/asar 摘要校验通过。未启动该安装包截图，也未把 Node/浏览器 smoke 当 packaged 原生运行证据。
   - **2026-11-23 官方签名打包运行实证（`/Applications/Tuff.app` `v2.4.15-beta.13`, `darwin/arm64`, commit `645e8a01a`）**：
     - `codesign --verify --deep --strict` 与 `spctl --assess`（Notarized Developer ID）及运行期官方构建证明（`BuildVerificationModule`）全部通过；`app.asar.unpacked` 与 `Resources/node_modules/@talex-touch/tuff-native/build/Release/` 含全部 4 个 `.node` addon（screenshot / audio / ocr / everything）。
     - 通过 `/Applications/Tuff.app/Contents/MacOS/tuff`（`ELECTRON_RUN_AS_NODE=1`）加载打包内 `screenshot-protocol.js` -> `loadScreenshotCarrier()` -> `handshake`（`engine: screen-capture-kit`, `state: available`, `buildProfile: release`）-> `probe`（`screenRecording: granted`, `accessibility: granted`, `72ms`）-> `refresh`（`2` 显示器、`32` 窗口）-> `capture`（主屏 `display:mac:1:1` 真实截屏 `4112x2658` PNG、`2,310,105 bytes`、魔数 `89504e470d0a1a0a`、`944ms`）；同包 `tuff_native_audio.node`（`{supported: true, platform: 'macos'}`）与 `tuff_native_ocr.node`（`{supported: true, platform: 'darwin'}`）加载通过。
-    - R1 保持开放：macOS arm64 官方签名包截图运行实证已完成，仍留待 Windows / Linux 打包实机截图验收与 issue `#321` / `#322` 关闭收口（不以 macOS arm64 实证替代 Windows / Linux 跨平台运行验收）。
+    - R1 保持开放：macOS arm64 官方签名包截图运行实证已完成，仍留待 Windows / Linux 打包实机截图验收与 issue `#321` 关闭收口（`#322` 已关闭；不以 macOS arm64 实证替代 Windows / Linux 跨平台运行验收）。
   - **2026-11-27 跨平台实查与 P0 打包剥离修复**：
     - 已入 `origin/master`：`native-protocol.yml`（run `45913147990`，2026-11-26）三端 **3/3 GREEN**（macOS `140226035731`、Ubuntu `140226035743`、Windows `140226035793`）。但在 `v2.4.15-beta.13` 发布产物（run `45135360654`，Windows `137565261789` / Ubuntu `137565261816`）中，`electron-builder install-app-deps` 清空了 `build/Release/`，而 `native-addons.js:preserveRequiredNativeAddons()` 漏掉了 `tuff_native_screenshot.node` 与 `tuff-native-ocr(.exe)`（Linux AppImage 实查 0 个截图/Rust OCR 二进制）。
     - **已合入 `origin/master`（PR `#2333` `9c75810aa`）**：在 `apps/core-app/scripts/build-target/native-addons.js` 新增 `separatelyBuiltNativeAddonNames(target)` 跨 `install-app-deps` 保留上述二进制，并补齐 `native-addons.test.ts`（19/19 通过）。
@@ -170,7 +170,7 @@
   - **2026-12-03 平台策略与打包收敛更新（Wave 0/1 加固已落地）**：
     - **macOS `arm64`-only 策略生效**：自 `2026-12-03` 起正式停止支持 macOS Intel（`darwin/x64`），macOS 仅构建、签名、公证并验证 Apple Silicon（`darwin/arm64`）原生 addon（不再为 macOS audio/screenshot 维护双架构或 Universal lipo 要求）。
     - **`tuff_native_file_index.node` 打包遗漏修复已落地**：已补齐全平台发布链（`build-and-release.yml`、`native-addons.js`、`runtime-modules.js`）的 `build:file-index` 接线与打包保留/校验（Wave 0/1）。
-    - R1 继续保持 `[ ]` 开放：等待 `v2.4.15-beta.16+` 发布包实证 Windows / Linux 包含 `tuff_native_screenshot.node`、`tuff-native-ocr(.exe)` 与 `tuff_native_file_index.node`，并补齐 Windows / Linux 物理/GUI 截图与 OCR 运行冒烟（`#321` / `#322`）。
+    - R1 继续保持 `[ ]` 开放：等待 `v2.4.15-beta.16+` 发布包实证 Windows / Linux 包含 `tuff_native_screenshot.node`、`tuff-native-ocr(.exe)` 与 `tuff_native_file_index.node`，并补齐 Windows / Linux 物理/GUI 截图与 OCR 运行冒烟（`#321`；`#322` 已关闭）。
 
 - [x] **R2 — macOS Intel（`darwin/x64`）已退役 / Won't Fix（2026-12-03 起 macOS 仅支持 Apple Silicon `arm64`）** ✅ 已按平台策略关闭
   - 2026-10-18 当前源码及正式资产复核：`electron-builder.yml` 的 DMG/ZIP 均声明 `arm64` 与 `x64`。官方 `v2.4.15-beta.7` GitHub inventory 含两种架构的 DMG、ZIP 及签名；发布 manifest 为 `darwin/arm64` 与 `darwin/x64` 分别列出首选 DMG、SHA-256 和签名。
@@ -188,7 +188,7 @@
   - **2026-11-27 分页对账 + SQLite 持久化实测（已合入 `origin/master`：PR `#2333` `9c75810aa`）**：新增真实 Node + 真实 libSQL 基准 `apps/core-app/scripts/file-reconcile-memory-benchmark.mjs`（驱动 `scanDirectoryBatches`、对账服务、`SqliteFileIndexPersistenceRepository` 与 keyset 分页，`batch=500`、`page=64`、5% 增/改/删）：
     - `25k` steady（`--expose-gc`）：`pages=411, peakRSS=202.8 MiB, peakHeap=56.1 MiB, retained=1.4 MiB, fds=1->1, parity=OK`；`25k@64MiB`（`--max-old-space-size=64`）：`peakRSS=180.1 MiB, peakHeap=54.7 MiB, retained=-0.7 MiB, fds=1->1, parity=OK`。
     - `100k` steady：`pages=1641, peakRSS=241.5 MiB, peakHeap=89.1 MiB, retained=-1.7 MiB, fds=1->1, parity=OK`；`100k@128MiB`（`--max-old-space-size=128`）：`peakRSS=169.6 MiB, peakHeap=61.4 MiB, retained=-0.6 MiB, fds=1->1, parity=OK`。
-    - 中途取消（`25k`，`--cancel-at 5000`）：`pages=0, parity=OK`，零破坏性删除；对账/持久化路径未发现无界分配缺陷。保持 `[ ]` 待后续发布与真实大目录复核后收口 [#318](https://github.com/talex-touch/tuff/issues/318) / [#480](https://github.com/talex-touch/tuff/issues/480)。
+    - 中途取消（`25k`，`--cancel-at 5000`）：`pages=0, parity=OK`，零破坏性删除；对账/持久化路径未发现无界分配缺陷。保持 `[ ]` 待后续发布与真实大目录复核后收口 [#318](https://github.com/talex-touch/tuff/issues/318)（[#480](https://github.com/talex-touch/tuff/issues/480) 已关闭）。
 
 ### 🟡 中危架构债
 

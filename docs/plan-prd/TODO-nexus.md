@@ -1,6 +1,6 @@
 # Nexus Performance TODO
 
-> 更新时间：2026-12-03
+> 更新时间：2026-12-06
 > 范围：`apps/nexus` 文档站、生态站、Dashboard、Provider Registry、Data Governance 与公开控制台性能收口。全局执行顺序服从 [`TODO.md`](./TODO.md)。
 
 ## Goal

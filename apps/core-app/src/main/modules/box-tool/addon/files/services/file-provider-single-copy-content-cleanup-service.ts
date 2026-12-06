@@ -10,18 +10,28 @@ export const FILE_SINGLE_COPY_CONTENT_CLEANUP_VERSION = 1
 
 const PAGE_LIMIT = 200
 
+export type FileSingleCopyDocumentLocatorsState = 'ready' | 'pending' | 'complete'
+
 export interface FileSingleCopyContentCandidate {
   id: number
-  content: string
+  content?: string
+  contentHex?: string
   hasFtsCopy: boolean
+}
+
+export interface FileSingleCopyContentMigrationRow {
+  id: number
+  content?: string
+  contentHex?: string
 }
 
 export interface FileSingleCopyContentCleanupResult {
   status: 'skipped' | 'completed'
-  reason?: 'already-applied' | 'unavailable'
+  reason?: 'already-applied' | 'unavailable' | 'locators-pending'
   pages: number
   migrated: number
   skippedNoFts: number
+  unmatched: number
   failed: number
 }
 
@@ -30,8 +40,9 @@ export interface FileProviderSingleCopyContentCleanupDeps {
   setAppliedVersion: (version: number) => Promise<void>
   isReady: () => boolean
   isStopping?: () => boolean
+  getDocumentLocatorsState?: () => Promise<FileSingleCopyDocumentLocatorsState>
   loadPage: (afterId: number, limit: number) => Promise<FileSingleCopyContentCandidate[]>
-  migratePage: (rows: Array<{ id: number; content: string }>) => Promise<number>
+  migratePage: (rows: FileSingleCopyContentMigrationRow[]) => Promise<number>
   waitForWriteCapacity: () => Promise<void>
   yieldBetweenPages: () => Promise<void>
   logInfo: (message: string, meta?: Record<string, unknown>) => void
@@ -50,6 +61,7 @@ export class FileProviderSingleCopyContentCleanupService {
         pages: 0,
         migrated: 0,
         skippedNoFts: 0,
+        unmatched: 0,
         failed: 0
       }
     }
@@ -60,6 +72,22 @@ export class FileProviderSingleCopyContentCleanupService {
         pages: 0,
         migrated: 0,
         skippedNoFts: 0,
+        unmatched: 0,
+        failed: 0
+      }
+    }
+
+    const locatorsState: FileSingleCopyDocumentLocatorsState = this.deps.getDocumentLocatorsState
+      ? await this.deps.getDocumentLocatorsState()
+      : 'ready'
+    if (locatorsState === 'pending') {
+      return {
+        status: 'skipped',
+        reason: 'locators-pending',
+        pages: 0,
+        migrated: 0,
+        skippedNoFts: 0,
+        unmatched: 0,
         failed: 0
       }
     }
@@ -67,6 +95,7 @@ export class FileProviderSingleCopyContentCleanupService {
     let pages = 0
     let migrated = 0
     let skippedNoFts = 0
+    let unmatched = 0
     let failed = 0
     let stopped = false
     let afterId = 0
@@ -78,10 +107,10 @@ export class FileProviderSingleCopyContentCleanupService {
       pages += 1
       afterId = rows[rows.length - 1]!.id
 
-      const convertible: Array<{ id: number; content: string }> = []
+      const convertible: FileSingleCopyContentMigrationRow[] = []
       for (const row of rows) {
         if (row.hasFtsCopy) {
-          convertible.push({ id: row.id, content: row.content })
+          convertible.push({ id: row.id, content: row.content, contentHex: row.contentHex })
         } else {
           skippedNoFts += 1
         }
@@ -98,7 +127,22 @@ export class FileProviderSingleCopyContentCleanupService {
           break
         }
         try {
-          migrated += await this.deps.migratePage(convertible)
+          const migratedThisPage = await this.deps.migratePage(convertible)
+          migrated += migratedThisPage
+          if (migratedThisPage < convertible.length) {
+            const pageUnmatched = convertible.length - migratedThisPage
+            unmatched += pageUnmatched
+            this.deps.logWarn(
+              'Single-copy file content cleanup page had unmatched rows; deferring version freeze',
+              undefined,
+              {
+                afterId,
+                convertible: convertible.length,
+                migrated: migratedThisPage,
+                unmatched: pageUnmatched
+              }
+            )
+          }
         } catch (error) {
           failed += convertible.length
           this.deps.logWarn('Failed to migrate legacy files.content page to single copy', error, {
@@ -115,19 +159,28 @@ export class FileProviderSingleCopyContentCleanupService {
       stopped = true
     }
 
-    // Only freeze version when zero convertible rows failed and zero rows lacked FTS coverage.
-    if (failed === 0 && !stopped && skippedNoFts === 0) {
+    // Freeze version only when no page failed, no convertible row went unmatched, and either
+    // every candidate had FTS coverage or `document-locators` already proved unlocated rows
+    // have no FTS body (preserving their `files.content` without wedging future boots).
+    if (
+      failed === 0 &&
+      !stopped &&
+      unmatched === 0 &&
+      (locatorsState === 'complete' || skippedNoFts === 0)
+    ) {
       await this.deps.setAppliedVersion(FILE_SINGLE_COPY_CONTENT_CLEANUP_VERSION)
     }
 
     this.deps.logInfo('Single-copy file content cleanup completed', {
       version: FILE_SINGLE_COPY_CONTENT_CLEANUP_VERSION,
+      locatorsState,
       pages,
       migrated,
       skippedNoFts,
+      unmatched,
       failed,
       stopped
     })
-    return { status: 'completed', pages, migrated, skippedNoFts, failed }
+    return { status: 'completed', pages, migrated, skippedNoFts, unmatched, failed }
   }
 }

@@ -36,6 +36,8 @@ export interface LoginRecoveryDom {
   hasUserCodeCopy: boolean
   hasReopenAction: boolean
   hasRetryAction: boolean
+  isOverlayWindow?: boolean
+  hasRouter?: boolean
   copyStates: {
     link: string
     code: string
@@ -271,6 +273,14 @@ function inspectExpression(): string {
     const copyCode = findButton('login-recovery-copy-code', /(复制短码|copy code|copy sign-in code)/i)
     const reopen = findButton('login-recovery-reopen', /(重新打开|reopen)/i)
     const retry = findButton('login-recovery-retry', /(重试|retry)/i)
+    const bodyClasses = document.body?.classList
+    const isOverlayWindow = Boolean(
+      bodyClasses?.contains('core-box') ||
+      bodyClasses?.contains('division-box') ||
+      bodyClasses?.contains('screenshot-surface') ||
+      bodyClasses?.contains('plugin-view')
+    )
+    const hasRouter = Boolean(window.__VUE_ROUTER__?.push)
     return {
       href: location.href,
       title: document.title,
@@ -285,6 +295,8 @@ function inspectExpression(): string {
       hasUserCodeCopy: Boolean(copyCode),
       hasReopenAction: Boolean(reopen),
       hasRetryAction: Boolean(retry),
+      isOverlayWindow,
+      hasRouter,
       copyStates: {
         link: copyLink?.getAttribute('data-copy-state') || '',
         code: copyCode?.getAttribute('data-copy-state') || ''
@@ -456,7 +468,11 @@ export function selectSettingsTarget(
   inspected: Array<{ target: DevToolsTarget; dom: LoginRecoveryDom }>
 ): { target: DevToolsTarget; dom: LoginRecoveryDom } | undefined {
   return inspected
-    .filter((item) => !isExcludedTargetUrl(`${item.target.url}\n${item.dom.href}`))
+    .filter(
+      (item) =>
+        item.dom.isOverlayWindow !== true &&
+        !isExcludedTargetUrl(`${item.target.url}\n${item.dom.href}`)
+    )
     .map((item, index) => ({ item, index, score: scoreSettingsTarget(item) }))
     .filter((entry) => entry.score > 0)
     .sort((left, right) => right.score - left.score || left.index - right.index)[0]?.item
@@ -469,6 +485,7 @@ function scoreSettingsTarget(item: { target: DevToolsTarget; dom: LoginRecoveryD
   if (href.includes('/setting/overview')) score += 100
   else if (href.includes('/setting')) score += 80
   else if (href.includes('#/home') || href.includes('/renderer/index.html')) score += 10
+  if (item.dom.hasRouter === true) score += 20
   if (text.includes('账户') || text.includes('account')) score += 40
   if (text.includes('登录') || text.includes('login') || text.includes('sign in')) score += 30
   if (item.dom.hasLoginRecoveryDialog) score += 100

@@ -32,7 +32,7 @@ Prebuilt packages for all three platforms are published on the [Releases page](h
 
 | Platform | Packages |
 | --- | --- |
-| macOS | `.dmg` / `.zip`, Apple Silicon and Intel |
+| macOS | `.dmg` / `.zip`, Apple Silicon (`arm64`) only |
 | Windows | `.exe` installer (x64) |
 | Linux | `.deb` (recommended) / `.AppImage` |
 

@@ -227,7 +227,11 @@ export async function scanDirectory(
   excludePaths?: Set<string>,
 ): Promise<ScannedFileInfo[]> {
   // 选项只在入口合并一次，避免每层递归重复展开生成垃圾对象
-  const opts = { ...DEFAULT_SCAN_OPTIONS, ...options };
+  const opts: FileScanOptions = {
+    ...DEFAULT_SCAN_OPTIONS,
+    ...options,
+    watchRoot: options.watchRoot ?? dirPath,
+  };
   const files: ScannedFileInfo[] = [];
   await scanDirectoryInto(
     dirPath,
@@ -280,7 +284,11 @@ export async function scanDirectoryBatches(
   excludePaths?: Set<string>,
   batchOptions: ScanDirectoryBatchOptions = {},
 ): Promise<ScanDirectoryStats> {
-  const opts = { ...DEFAULT_SCAN_OPTIONS, ...options };
+  const opts: FileScanOptions = {
+    ...DEFAULT_SCAN_OPTIONS,
+    ...options,
+    watchRoot: options.watchRoot ?? dirPath,
+  };
   const pending: ScannedFileInfo[] = [];
   const stats = createScanDirectoryStats();
   const sink: ScanDirectoryBatchSink = {

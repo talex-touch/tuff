@@ -8,6 +8,7 @@ import { fileFilterService } from '@talex-touch/utils/common/file-filter-service
 import { normalizeFsPath } from '@talex-touch/utils/common/file-scan-utils'
 import { and, eq, gt, inArray, sql } from 'drizzle-orm'
 import { createHash } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { DbUtils } from '../../../../../db/utils'
@@ -49,6 +50,7 @@ import type {
   FileIndexRunOptions
 } from '../file-provider-index-contracts'
 import {
+  findDeepestContainingRoot,
   findLinkedWorktreeRootBelow,
   getFileTraversalExclusionReason,
   isLinkedWorktreeRoot
@@ -167,6 +169,7 @@ export class FileProviderMaintenanceService {
   private readonly cleanupDirectoryReads = new Map<string, Promise<string[]>>()
   private readonly cleanupWorktreeChecks = new Map<string, Promise<boolean>>()
   private watchPaths: string[] = []
+  private effectiveWatchRoots: string[] = []
   private extraPaths: string[] = []
   private readonly cleanupDeleteService: FileProviderCleanupDeleteService<
     FileProviderReconciliationDbRecord,
@@ -273,6 +276,16 @@ export class FileProviderMaintenanceService {
     const signature = JSON.stringify([watchPaths, extraPaths])
     if (signature === this.watchConfigurationSignature) return
     this.watchPaths = [...watchPaths]
+    const expandedRoots = new Set<string>()
+    for (const root of watchPaths) {
+      expandedRoots.add(root)
+      try {
+        expandedRoots.add(realpathSync(root))
+      } catch {
+        // Nonexistent or inaccessible watch root: keep the logical path only.
+      }
+    }
+    this.effectiveWatchRoots = Array.from(expandedRoots)
     this.extraPaths = [...extraPaths]
     this.watchConfigurationSignature = signature
     this.watchConfigurationGeneration += 1
@@ -428,13 +441,18 @@ export class FileProviderMaintenanceService {
     return await this.capacity.admit(
       records.filter((record) => {
         const extension = record.extension?.toLowerCase() || path.extname(record.name).toLowerCase()
+        const watchRoot =
+          findDeepestContainingRoot(record.path, this.effectiveWatchRoots) ?? undefined
         return (
           WHITELISTED_EXTENSIONS.has(extension) &&
-          fileFilterService.getIndexExclusionReason({
-            path: record.path,
-            name: record.name,
-            extension
-          }) === null &&
+          fileFilterService.getIndexExclusionReason(
+            {
+              path: record.path,
+              name: record.name,
+              extension
+            },
+            watchRoot ? { watchRoot } : undefined
+          ) === null &&
           this.deps.isWithinWatchRoots(record.path) &&
           !this.isStaleExcludedIndexPath(record.path)
         )
@@ -450,12 +468,16 @@ export class FileProviderMaintenanceService {
   }
 
   public isStaleExcludedIndexPath(filePath: string): boolean {
-    const reason = fileFilterService.getSearchExclusionReason({
-      path: filePath,
-      name: path.basename(filePath),
-      extension: path.extname(filePath),
-      isDirectory: false
-    })
+    const watchRoot = findDeepestContainingRoot(filePath, this.effectiveWatchRoots) ?? undefined
+    const reason = fileFilterService.getSearchExclusionReason(
+      {
+        path: filePath,
+        name: path.basename(filePath),
+        extension: path.extname(filePath),
+        isDirectory: false
+      },
+      watchRoot ? { watchRoot } : undefined
+    )
     if (
       this.isUserMonitoredPath(filePath) &&
       (reason === 'development-path' ||

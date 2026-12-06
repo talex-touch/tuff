@@ -48,7 +48,9 @@ import {
 import { FileProviderOverlongContentCleanupService } from './file-provider-overlong-content-cleanup-service'
 import {
   FileProviderSingleCopyContentCleanupService,
-  type FileSingleCopyContentCandidate
+  type FileSingleCopyContentCandidate,
+  type FileSingleCopyContentMigrationRow,
+  type FileSingleCopyDocumentLocatorsState
 } from './file-provider-single-copy-content-cleanup-service'
 import type { EmbeddingService } from '../embedding-service'
 import type { FileProviderMaintenanceService } from './file-provider-maintenance-service'
@@ -70,6 +72,8 @@ const FILE_EMBEDDING_BLOB_CONFIG_KEY = 'file_provider_embedding_blob_version'
 const FILE_OVERLONG_CONTENT_CONFIG_KEY = 'file_provider_overlong_content_cleanup_version'
 const FILE_LEGACY_EXTENSIONS_CONFIG_KEY = 'file_provider_legacy_extensions_cleanup_version'
 const FILE_SINGLE_COPY_CONTENT_CONFIG_KEY = 'file_provider_single_copy_content_cleanup_version'
+const FILE_SINGLE_COPY_LOCATORS_RETRY_DELAY_MS = 60_000
+const FILE_SINGLE_COPY_LOCATORS_MAX_RETRIES = 5
 
 export interface FileProviderBootPassServiceDeps {
   sourceId: string
@@ -113,6 +117,11 @@ export class FileProviderBootPassService {
   /** Once-per-boot guard for the keyword schema backfill pass. */
   private keywordBackfillScheduled = false
   private keywordBackfillTimer: NodeJS.Timeout | null = null
+  private singleCopyLocatorsRetryTimer: NodeJS.Timeout | null = null
+  private singleCopyLocatorsRetries = 0
+  private bootMaintenanceChainDone = false
+  private singleCopyDeferredCompactionReady = false
+  private bootMaintenanceCompactionDispatched = false
   private readonly pathNormalizationService: FileProviderPathNormalizationService
   private readonly keywordBackfillService: FileProviderKeywordBackfillService<FileRecord>
   private readonly embeddingBlobMigrationService: FileProviderEmbeddingBlobMigrationService
@@ -246,6 +255,7 @@ export class FileProviderBootPassService {
         ),
       isReady: () => this.deps.isRuntimeReady(),
       isStopping: () => this.deps.isShuttingDown(),
+      getDocumentLocatorsState: () => this.getSingleCopyDocumentLocatorsState(),
       loadPage: (afterId, limit) => this.loadSingleCopyContentPage(afterId, limit),
       migratePage: (rows) => this.migrateSingleCopyContentPage(rows),
       waitForWriteCapacity: async () => {
@@ -277,6 +287,11 @@ export class FileProviderBootPassService {
       clearTimeout(this.hotCatchupRetryTimer)
       this.hotCatchupRetryTimer = null
     }
+    if (this.singleCopyLocatorsRetryTimer) {
+      clearTimeout(this.singleCopyLocatorsRetryTimer)
+      this.singleCopyLocatorsRetryTimer = null
+    }
+    this.singleCopyDeferredCompactionReady = false
   }
 
   getReconciliationDeferralReason(): string | null {
@@ -507,19 +522,26 @@ export class FileProviderBootPassService {
           // extensions, and orphan/stale-model vectors go before the BLOB pass so we never convert
           // vectors that are about to be deleted, and compaction runs once after all of them.
           if (this.deps.isShuttingDown()) return
+          this.bootMaintenanceChainDone = false
+          this.singleCopyDeferredCompactionReady = false
+          this.bootMaintenanceCompactionDispatched = false
+          let deferredForLocators = false
           void this.runOverlongContentCleanup()
             .then(() =>
               this.deps.isShuttingDown() ? undefined : this.runLegacyExtensionsCleanup()
             )
-            .then(() =>
-              this.deps.isShuttingDown() ? undefined : this.runSingleCopyContentCleanup()
-            )
+            .then(async () => {
+              if (this.deps.isShuttingDown()) return
+              deferredForLocators = await this.runSingleCopyContentCleanup()
+            })
             .then(() => (this.deps.isShuttingDown() ? undefined : this.runStaleEmbeddingCleanup()))
             .then(() => (this.deps.isShuttingDown() ? undefined : this.runEmbeddingBlobMigration()))
             .finally(() => {
-              if (!this.deps.isShuttingDown()) {
-                void this.deps.getMaintenance().compactSearchIndex('boot-check')
+              this.bootMaintenanceChainDone = true
+              if (!deferredForLocators) {
+                this.singleCopyDeferredCompactionReady = true
               }
+              this.maybeTriggerDeferredBootCompaction()
             })
         })
     }, delayMs)
@@ -708,15 +730,132 @@ export class FileProviderBootPassService {
     }
   }
 
-  private async runSingleCopyContentCleanup(): Promise<void> {
+  private async runSingleCopyContentCleanup(): Promise<boolean> {
     try {
       const result = await this.singleCopyContentCleanupService.run()
       if (result.status === 'skipped') {
         this.deps.logDebug('Single-copy file content cleanup skipped', { reason: result.reason })
+        if (result.reason === 'locators-pending') {
+          return this.scheduleSingleCopyLocatorsRetry()
+        }
       }
     } catch (error) {
       this.deps.logWarn('Single-copy file content cleanup failed', error)
     }
+    return false
+  }
+
+  private maybeTriggerDeferredBootCompaction(): void {
+    if (
+      this.deps.isShuttingDown() ||
+      this.bootMaintenanceCompactionDispatched ||
+      !this.bootMaintenanceChainDone ||
+      !this.singleCopyDeferredCompactionReady
+    ) {
+      return
+    }
+    this.bootMaintenanceCompactionDispatched = true
+    void this.deps.getMaintenance().compactSearchIndex('boot-check')
+  }
+
+  private scheduleSingleCopyLocatorsRetry(): boolean {
+    if (
+      this.deps.isShuttingDown() ||
+      this.singleCopyLocatorsRetryTimer !== null ||
+      this.singleCopyLocatorsRetries >= FILE_SINGLE_COPY_LOCATORS_MAX_RETRIES
+    ) {
+      return false
+    }
+    this.singleCopyLocatorsRetries += 1
+    this.singleCopyLocatorsRetryTimer = setTimeout(() => {
+      this.singleCopyLocatorsRetryTimer = null
+      if (this.deps.isShuttingDown()) return
+      void this.runSingleCopyContentCleanup().then((deferredAgain) => {
+        if (!deferredAgain && !this.deps.isShuttingDown()) {
+          this.singleCopyDeferredCompactionReady = true
+          this.maybeTriggerDeferredBootCompaction()
+        }
+      })
+    }, FILE_SINGLE_COPY_LOCATORS_RETRY_DELAY_MS)
+    this.singleCopyLocatorsRetryTimer.unref?.()
+    return true
+  }
+
+  private isMissingTableError(error: unknown): boolean {
+    let current: unknown = error
+    for (let depth = 0; depth < 4 && current != null; depth += 1) {
+      const message =
+        current instanceof Error
+          ? current.message
+          : typeof current === 'object' && 'message' in current
+            ? String((current as { message?: unknown }).message ?? '')
+            : String(current)
+      if (/no such table/i.test(message)) {
+        return true
+      }
+      current =
+        typeof current === 'object' && 'cause' in current
+          ? (current as { cause?: unknown }).cause
+          : null
+    }
+    return false
+  }
+
+  private async getSingleCopyDocumentLocatorsState(): Promise<FileSingleCopyDocumentLocatorsState> {
+    const dbUtils = this.deps.getDbUtils()
+    if (!dbUtils) return 'ready'
+    const readDb = dbUtils.getFileIndexReadDb()
+    try {
+      const progress = await readDb.all<{ cursor: number }>(sql`
+        SELECT cursor FROM search_index_maintenance_progress WHERE task = 'document-locators'
+      `)
+      if (progress.length > 0 && Number(progress[0]?.cursor) === -1) {
+        return 'complete'
+      }
+    } catch (error) {
+      if (this.isMissingTableError(error)) {
+        return 'ready'
+      }
+      this.deps.logWarn(
+        'Failed to read document-locators progress for single-copy content cleanup; deferring',
+        error
+      )
+      return 'pending'
+    }
+    try {
+      const [missingLocator, hasFtsRows] = await Promise.all([
+        readDb.all<{ found: number }>(sql`
+          SELECT 1 AS found
+          FROM files f
+          LEFT JOIN search_index_meta sim
+            ON sim.provider_id = ${this.deps.sourceId}
+            AND sim.item_id = f.path
+          WHERE +f.type = 'file'
+            AND f.content IS NOT NULL
+            AND sim.fts_rowid IS NULL
+          LIMIT 1
+        `),
+        readDb.all<{ found: number }>(sql`
+          SELECT 1 AS found
+          FROM search_index
+          WHERE provider = ${this.deps.sourceId}
+          LIMIT 1
+        `)
+      ])
+      if (missingLocator.length > 0 && hasFtsRows.length > 0) {
+        return 'pending'
+      }
+    } catch (error) {
+      if (this.isMissingTableError(error)) {
+        return 'ready'
+      }
+      this.deps.logWarn(
+        'Failed to probe document-locators readiness for single-copy content cleanup; deferring',
+        error
+      )
+      return 'pending'
+    }
+    return 'ready'
   }
 
   private async loadSingleCopyContentPage(
@@ -727,12 +866,12 @@ export class FileProviderBootPassService {
     if (!dbUtils) return []
     const rows = await dbUtils.getFileIndexReadDb().all<{
       id: number
-      content: string
+      contentHex: string
       hasFtsCopy: number
     }>(sql`
       SELECT
         f.id AS id,
-        f.content AS content,
+        hex(CAST(f.content AS BLOB)) AS contentHex,
         CASE WHEN sim.fts_rowid IS NOT NULL THEN 1 ELSE 0 END AS hasFtsCopy
       FROM files f
       LEFT JOIN search_index_meta sim
@@ -746,21 +885,31 @@ export class FileProviderBootPassService {
     `)
     return rows.map((row) => ({
       id: Number(row.id),
-      content: row.content,
+      contentHex: String(row.contentHex ?? ''),
       hasFtsCopy: Number(row.hasFtsCopy) === 1
     }))
   }
 
   private async migrateSingleCopyContentPage(
-    rows: Array<{ id: number; content: string }>
+    rows: FileSingleCopyContentMigrationRow[]
   ): Promise<number> {
     const dbUtils = this.deps.getDbUtils()
     if (!dbUtils || rows.length === 0) return 0
 
     const sourceId = this.deps.sourceId
+    const normalizedRows = rows.map((row) => {
+      const contentHex =
+        typeof row.contentHex === 'string'
+          ? row.contentHex.toUpperCase()
+          : Buffer.from(row.content ?? '', 'utf8')
+              .toString('hex')
+              .toUpperCase()
+      const digest = sha256Hex(Buffer.from(contentHex, 'hex'))
+      return { id: row.id, contentHex, digest }
+    })
+
     const statements: Array<{ sql: string; args: Array<string | number> }> = []
-    for (const row of rows) {
-      const digest = sha256Hex(row.content)
+    for (const row of normalizedRows) {
       statements.push(
         {
           sql: `INSERT INTO file_extensions (file_id, key, value)
@@ -772,16 +921,16 @@ export class FileProviderBootPassService {
                   AND sim.fts_rowid IS NOT NULL
                 WHERE f.id = ?
                   AND f.content IS NOT NULL
-                  AND f.content = ?
+                  AND hex(CAST(f.content AS BLOB)) = ?
                 ON CONFLICT(file_id, key) DO UPDATE SET value = excluded.value`,
-          args: [FILE_CONTENT_HASH_KEY, digest, sourceId, row.id, row.content]
+          args: [FILE_CONTENT_HASH_KEY, row.digest, sourceId, row.id, row.contentHex]
         },
         {
           sql: `UPDATE files
                 SET content = NULL
                 WHERE id = ?
                   AND content IS NOT NULL
-                  AND content = ?
+                  AND hex(CAST(content AS BLOB)) = ?
                   AND EXISTS (
                     SELECT 1 FROM search_index_meta sim
                     WHERE sim.provider_id = ?
@@ -794,7 +943,7 @@ export class FileProviderBootPassService {
                       AND fe.key = ?
                       AND fe.value = ?
                   )`,
-          args: [row.id, row.content, sourceId, FILE_CONTENT_HASH_KEY, digest]
+          args: [row.id, row.contentHex, sourceId, FILE_CONTENT_HASH_KEY, row.digest]
         }
       )
     }
@@ -812,11 +961,10 @@ export class FileProviderBootPassService {
     return await scheduleDbWrite('file-index.single-copy-content-cleanup', async () => {
       return await db.transaction(async (tx) => {
         let migrated = 0
-        for (const row of rows) {
-          const digest = sha256Hex(row.content)
+        for (const row of normalizedRows) {
           await tx.run(sql`
             INSERT INTO file_extensions (file_id, key, value)
-            SELECT f.id, ${FILE_CONTENT_HASH_KEY}, ${digest}
+            SELECT f.id, ${FILE_CONTENT_HASH_KEY}, ${row.digest}
             FROM files f
             INNER JOIN search_index_meta sim
               ON sim.provider_id = ${sourceId}
@@ -824,7 +972,7 @@ export class FileProviderBootPassService {
               AND sim.fts_rowid IS NOT NULL
             WHERE f.id = ${row.id}
               AND f.content IS NOT NULL
-              AND f.content = ${row.content}
+              AND hex(CAST(f.content AS BLOB)) = ${row.contentHex}
             ON CONFLICT(file_id, key) DO UPDATE SET value = excluded.value
           `)
           const updated = await tx.run(sql`
@@ -832,7 +980,7 @@ export class FileProviderBootPassService {
             SET content = NULL
             WHERE id = ${row.id}
               AND content IS NOT NULL
-              AND content = ${row.content}
+              AND hex(CAST(content AS BLOB)) = ${row.contentHex}
               AND EXISTS (
                 SELECT 1 FROM search_index_meta sim
                 WHERE sim.provider_id = ${sourceId}
@@ -843,7 +991,7 @@ export class FileProviderBootPassService {
                 SELECT 1 FROM file_extensions fe
                 WHERE fe.file_id = files.id
                   AND fe.key = ${FILE_CONTENT_HASH_KEY}
-                  AND fe.value = ${digest}
+                  AND fe.value = ${row.digest}
               )
           `)
           migrated += Number(updated.rowsAffected ?? 0)
