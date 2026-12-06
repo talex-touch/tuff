@@ -78,6 +78,78 @@ describe('coreapp packaged login recovery probe checks', () => {
     expect(selected).toBeUndefined()
   })
 
+  it('excludes packaged CoreBox overlay targets even when URL lacks #/core-box hash', () => {
+    const packagedRendererUrl =
+      'file:///Applications/Tuff.app/Contents/Resources/app.asar/out/renderer/index.html'
+    const selected = selectSettingsTarget([
+      {
+        target: makeTarget('corebox-overlay', packagedRendererUrl, 'Tuff'),
+        dom: makeDom({
+          href: packagedRendererUrl,
+          bodyText: 'Account\nLogin',
+          hasLoginRecoveryDialog: false,
+          isOverlayWindow: true,
+          hasRouter: false
+        })
+      },
+      {
+        target: makeTarget('main-window', `${packagedRendererUrl}#/home`, 'Tuff'),
+        dom: makeDom({
+          href: `${packagedRendererUrl}#/home`,
+          bodyText: 'Home',
+          hasLoginRecoveryDialog: false,
+          isOverlayWindow: false,
+          hasRouter: true
+        })
+      }
+    ])
+
+    expect(selected?.target.id).toBe('main-window')
+
+    const overlayOnly = selectSettingsTarget([
+      {
+        target: makeTarget('corebox-overlay', packagedRendererUrl, 'Tuff'),
+        dom: makeDom({
+          href: packagedRendererUrl,
+          bodyText: 'Account\nLogin',
+          hasLoginRecoveryDialog: true,
+          isOverlayWindow: true,
+          hasRouter: false
+        })
+      }
+    ])
+    expect(overlayOnly).toBeUndefined()
+  })
+
+  it('prefers targets with a mounted Vue router over non-router renderer windows', () => {
+    const packagedRendererUrl =
+      'file:///Applications/Tuff.app/Contents/Resources/app.asar/out/renderer/index.html'
+    const selected = selectSettingsTarget([
+      {
+        target: makeTarget('auxiliary', packagedRendererUrl, 'Tuff'),
+        dom: makeDom({
+          href: packagedRendererUrl,
+          bodyText: 'Welcome',
+          hasLoginRecoveryDialog: false,
+          isOverlayWindow: false,
+          hasRouter: false
+        })
+      },
+      {
+        target: makeTarget('main-router', `${packagedRendererUrl}#/home`, 'Tuff'),
+        dom: makeDom({
+          href: `${packagedRendererUrl}#/home`,
+          bodyText: 'Welcome',
+          hasLoginRecoveryDialog: false,
+          isOverlayWindow: false,
+          hasRouter: true
+        })
+      }
+    ])
+
+    expect(selected?.target.id).toBe('main-router')
+  })
+
   it('routes to #/setting/overview and matches English Login button copy', () => {
     const routeExpr = routeToSettingsExpression()
     expect(routeExpr).toContain('/setting/overview')

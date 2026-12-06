@@ -18,6 +18,7 @@ import {
   FIXTURE_SEARCH_TOKEN,
   assertIsolatedFixtureRoot,
   assertIsolatedProfileDir,
+  ensureContentIndexingEnabledSettings,
   hasProfileOwnershipMarker,
   prepareFixtureRoot,
   prepareIsolatedProfile,
@@ -301,6 +302,77 @@ describe('prepareFixtureRoot / prepareIsolatedProfile boundaries', () => {
             existsSync(path.join(fixture, 'Downloads', name))
         ).toBe(true)
       }
+      // Both app root configs seed contentIndexingEnabled=true so split/rollback evidence exercises
+      // SQLite file indexing even when the native non-content file index addon is packaged.
+      for (const rootName of ['tuff', 'tuff-dev']) {
+        const fileIndexSettingsPath = path.join(
+          profile,
+          rootName,
+          'modules',
+          'config',
+          'file-index-settings.json'
+        )
+        expect(JSON.parse(await readFile(fileIndexSettingsPath, 'utf8'))).toEqual({
+          contentIndexingEnabled: true
+        })
+      }
+    } finally {
+      await rm(base, { recursive: true, force: true })
+    }
+  })
+
+  it('ensures contentIndexingEnabled=true on reused owned profiles while preserving sibling settings and refusing escapes', async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), 'tuff-split-reuse-settings-'))
+    try {
+      const profile = path.join(base, 'profile')
+      const fixture = path.join(profile, 'home')
+      await prepareIsolatedProfile(profile, fixture)
+
+      const tuffSettings = path.join(
+        profile,
+        'tuff',
+        'modules',
+        'config',
+        'file-index-settings.json'
+      )
+      const devSettings = path.join(
+        profile,
+        'tuff-dev',
+        'modules',
+        'config',
+        'file-index-settings.json'
+      )
+      // Simulate an older owned profile missing tuff/file-index-settings.json and having extra keys
+      // with contentIndexingEnabled=false in tuff-dev.
+      await rm(tuffSettings, { force: true })
+      await writeFile(
+        devSettings,
+        `${JSON.stringify({ contentIndexingEnabled: false, maxFileSizeMb: 12 }, null, 2)}\n`,
+        'utf8'
+      )
+
+      await ensureContentIndexingEnabledSettings(profile)
+
+      expect(JSON.parse(await readFile(tuffSettings, 'utf8'))).toEqual({
+        contentIndexingEnabled: true
+      })
+      expect(JSON.parse(await readFile(devSettings, 'utf8'))).toEqual({
+        contentIndexingEnabled: true,
+        maxFileSizeMb: 12
+      })
+
+      // Unowned profile is refused.
+      const unowned = path.join(base, 'unowned')
+      await mkdir(unowned, { recursive: true })
+      await expect(ensureContentIndexingEnabledSettings(unowned)).rejects.toThrow(/refusing/)
+
+      // Symlinked settings file pointing outside the profile is refused without clobbering target.
+      const outside = path.join(base, 'outside.json')
+      await writeFile(outside, '{"keep":true}\n', 'utf8')
+      await rm(tuffSettings, { force: true })
+      await symlink(outside, tuffSettings)
+      await expect(ensureContentIndexingEnabledSettings(profile)).rejects.toThrow(/refusing/)
+      expect(await readFile(outside, 'utf8')).toBe('{"keep":true}\n')
     } finally {
       await rm(base, { recursive: true, force: true })
     }

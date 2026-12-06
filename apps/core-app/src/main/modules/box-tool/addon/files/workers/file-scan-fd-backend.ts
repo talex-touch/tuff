@@ -69,6 +69,10 @@ export async function scanDirectoryBatchesWithFd(
   const maxDepth = Math.max(0, Math.floor(options.maxDepth ?? FILE_SCAN_MAX_DEPTH))
   const normalizedRoot = path.resolve(rootPath)
   const canonicalRoot = await resolveCanonicalPath(normalizedRoot)
+  const normalizedExplicitWatchRoot = options.watchRoot ? path.resolve(options.watchRoot) : null
+  const canonicalExplicitWatchRoot = normalizedExplicitWatchRoot
+    ? await resolveCanonicalPath(normalizedExplicitWatchRoot)
+    : null
   const normalizedExcludeRoots = await resolveExcludeRoots(
     excludePaths,
     normalizedRoot,
@@ -147,6 +151,8 @@ export async function scanDirectoryBatchesWithFd(
         resolvedPath,
         canonicalRoot,
         normalizedRoot,
+        canonicalExplicitWatchRoot,
+        normalizedExplicitWatchRoot,
         options,
         traversalCache
       )
@@ -156,7 +162,20 @@ export async function scanDirectoryBatchesWithFd(
 
     const fileName = path.basename(resolvedPath)
     const extension = path.extname(fileName).toLowerCase()
-    if (!isIndexableFile(resolvedPath, extension, fileName, options)) return null
+    const directoryPath = path.dirname(resolvedPath)
+    const effectiveRoot =
+      resolveContainingRoot(directoryPath, canonicalRoot, normalizedRoot) ?? canonicalRoot
+    const fileOptions: FileScanOptions = {
+      ...options,
+      watchRoot: resolveEffectiveWatchRoot(
+        directoryPath,
+        effectiveRoot,
+        canonicalExplicitWatchRoot,
+        normalizedExplicitWatchRoot,
+        options.watchRoot
+      )
+    }
+    if (!isIndexableFile(resolvedPath, extension, fileName, fileOptions)) return null
 
     try {
       const fileStats = await fs.lstat(resolvedPath)
@@ -301,26 +320,58 @@ function resolveContainingRoot(
   return null
 }
 
+function resolveEffectiveWatchRoot(
+  directoryPath: string,
+  effectiveRoot: string,
+  canonicalExplicitWatchRoot: string | null,
+  normalizedExplicitWatchRoot: string | null,
+  rawExplicitWatchRoot?: string
+): string {
+  if (canonicalExplicitWatchRoot && isPathInsideRoot(directoryPath, canonicalExplicitWatchRoot)) {
+    return canonicalExplicitWatchRoot
+  }
+  if (
+    normalizedExplicitWatchRoot &&
+    normalizedExplicitWatchRoot !== canonicalExplicitWatchRoot &&
+    isPathInsideRoot(directoryPath, normalizedExplicitWatchRoot)
+  ) {
+    return normalizedExplicitWatchRoot
+  }
+  return rawExplicitWatchRoot ?? effectiveRoot
+}
+
 async function isTraversalExcluded(
   filePath: string,
   canonicalRoot: string,
   normalizedRoot: string,
+  canonicalExplicitWatchRoot: string | null,
+  normalizedExplicitWatchRoot: string | null,
   options: FileScanOptions,
   cache: Map<string, Promise<boolean>>
 ): Promise<boolean> {
   let directoryPath = path.dirname(filePath)
   const effectiveRoot = resolveContainingRoot(directoryPath, canonicalRoot, normalizedRoot)
   if (!effectiveRoot) return true
+  const rootOptions: FileScanOptions = {
+    ...options,
+    watchRoot: resolveEffectiveWatchRoot(
+      directoryPath,
+      effectiveRoot,
+      canonicalExplicitWatchRoot,
+      normalizedExplicitWatchRoot,
+      options.watchRoot
+    )
+  }
 
   while (isPathInsideRoot(directoryPath, effectiveRoot)) {
     let decision = cache.get(directoryPath)
     if (!decision) {
       decision = Promise.resolve(
         directoryPath === effectiveRoot
-          ? fileFilterService.getTraversalExclusionReason(directoryPath, options, {
+          ? fileFilterService.getTraversalExclusionReason(directoryPath, rootOptions, {
               siblingNames: undefined
             }) !== null
-          : getDirectoryLevelExclusionReason(directoryPath, undefined, options).then(
+          : getDirectoryLevelExclusionReason(directoryPath, undefined, rootOptions).then(
               async (reason) => reason !== null || (await isLinkedWorktreeRoot(directoryPath))
             )
       )

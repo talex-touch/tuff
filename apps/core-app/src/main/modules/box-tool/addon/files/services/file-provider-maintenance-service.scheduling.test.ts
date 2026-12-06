@@ -1,6 +1,6 @@
 import { createClient, type Client } from '@libsql/client'
 import { drizzle } from 'drizzle-orm/libsql'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, normalize } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -354,4 +354,149 @@ describe('durable orphan discovery identity convergence', () => {
       await consumer.stop()
     }
   })
+
+  it('admits scan records under explicit temp watch roots while enforcing below-root and real-home exclusions', async () => {
+    const tempWatchRoot = '/private/tmp/tuff-split-evidence/home'
+    const realHomeRoot = '/Users/alice'
+    const unsupported = (): never => {
+      throw new Error('unexpected admission fixture operation')
+    }
+    const now = new Date('2026-01-01T00:00:00.000Z')
+    const makeRecord = (filePath: string) => ({
+      path: filePath,
+      name: filePath.slice(filePath.lastIndexOf('/') + 1),
+      extension: filePath.slice(filePath.lastIndexOf('.')).toLowerCase(),
+      size: 64,
+      mtime: now,
+      ctime: now,
+      lastIndexedAt: now,
+      isDir: false,
+      type: 'file'
+    })
+
+    const service = new FileProviderMaintenanceService({
+      sourceId: 'file-provider',
+      getDbUtils: () => null,
+      getSearchIndex: () => null,
+      getFilePersistencePort: unsupported,
+      getRuntimeMutationDelegate: unsupported,
+      isSplitEnabled: () => false,
+      isShuttingDown: () => false,
+      isInitializing: () => false,
+      isWithinWatchRoots: (filePath) =>
+        filePath.startsWith(`${tempWatchRoot}/`) || filePath.startsWith(`${realHomeRoot}/`),
+      normalizePath: normalize,
+      mapRecord: unsupported,
+      onBaseCommitReady: () => undefined,
+      emitCleanupProgress: () => undefined,
+      logInfo: () => undefined,
+      logDebug: () => undefined,
+      logWarn: () => undefined
+    })
+    maintenance = service
+    service.updateConfiguration([tempWatchRoot, realHomeRoot], [])
+
+    try {
+      const admittedDoc = `${tempWatchRoot}/Documents/tuffsplitevidencealpha.txt`
+      const excludedNodeModules = `${tempWatchRoot}/node_modules/pkg/readme.md`
+      const excludedHidden = `${tempWatchRoot}/.hidden/secret.txt`
+      const excludedHomeGoCache = `${realHomeRoot}/go/pkg/mod/cache.txt`
+      const excludedHomeNodeModules = `${realHomeRoot}/workspace/node_modules/pkg/index.js`
+      const excludedHomeLibrary = `${realHomeRoot}/Library/Caches/cache-note.txt`
+      const admittedHomeDoc = `${realHomeRoot}/Documents/report.md`
+
+      expect(service.isStaleExcludedIndexPath(admittedDoc)).toBe(false)
+      expect(service.isStaleExcludedIndexPath(excludedNodeModules)).toBe(true)
+      expect(service.isStaleExcludedIndexPath(excludedHidden)).toBe(true)
+      expect(service.isStaleExcludedIndexPath(excludedHomeGoCache)).toBe(true)
+      expect(service.isStaleExcludedIndexPath(excludedHomeNodeModules)).toBe(true)
+      if (process.platform === 'darwin') {
+        expect(service.isStaleExcludedIndexPath(excludedHomeLibrary)).toBe(true)
+      }
+      expect(service.isStaleExcludedIndexPath(admittedHomeDoc)).toBe(false)
+
+      const candidates = [
+        makeRecord(admittedDoc),
+        makeRecord(excludedNodeModules),
+        makeRecord(excludedHidden),
+        makeRecord(excludedHomeGoCache),
+        makeRecord(excludedHomeNodeModules),
+        ...(process.platform === 'darwin' ? [makeRecord(excludedHomeLibrary)] : []),
+        makeRecord(admittedHomeDoc)
+      ]
+      const admitted = await service.admitScanRecords(candidates)
+      expect(admitted.map((record) => record.path)).toEqual([admittedDoc, admittedHomeDoc])
+    } finally {
+      await service.stop()
+    }
+  })
+  ;(process.platform === 'win32' ? it.skip : it)(
+    'canonicalizes symlinked temp watch roots so realpath scan records match their explicit watch root',
+    async () => {
+      const tempBase = await mkdtemp(join(tmpdir(), 'tuff-maint-symlink-root-'))
+      directory = tempBase
+      const realRoot = join(tempBase, 'real-home')
+      const linkedRoot = join(tempBase, 'linked-home')
+      await mkdir(join(realRoot, 'Documents'), { recursive: true })
+      await mkdir(join(realRoot, 'node_modules', 'pkg'), { recursive: true })
+      await symlink(realRoot, linkedRoot, 'dir')
+      const canonicalRealRoot = await realpath(realRoot)
+      const missingWatchRoot = join(tempBase, 'does-not-exist-root')
+
+      const unsupported = (): never => {
+        throw new Error('unexpected symlink admission fixture operation')
+      }
+      const now = new Date('2026-01-01T00:00:00.000Z')
+      const makeRecord = (filePath: string) => ({
+        path: filePath,
+        name: filePath.slice(filePath.lastIndexOf('/') + 1),
+        extension: filePath.slice(filePath.lastIndexOf('.')).toLowerCase(),
+        size: 64,
+        mtime: now,
+        ctime: now,
+        lastIndexedAt: now,
+        isDir: false,
+        type: 'file'
+      })
+
+      const service = new FileProviderMaintenanceService({
+        sourceId: 'file-provider',
+        getDbUtils: () => null,
+        getSearchIndex: () => null,
+        getFilePersistencePort: unsupported,
+        getRuntimeMutationDelegate: unsupported,
+        isSplitEnabled: () => false,
+        isShuttingDown: () => false,
+        isInitializing: () => false,
+        isWithinWatchRoots: (filePath) =>
+          filePath.startsWith(`${linkedRoot}/`) || filePath.startsWith(`${canonicalRealRoot}/`),
+        normalizePath: normalize,
+        mapRecord: unsupported,
+        onBaseCommitReady: () => undefined,
+        emitCleanupProgress: () => undefined,
+        logInfo: () => undefined,
+        logDebug: () => undefined,
+        logWarn: () => undefined
+      })
+      maintenance = service
+      // Include a nonexistent watch root alongside the symlinked root to ensure realpathSync errors are ignored cleanly.
+      service.updateConfiguration([linkedRoot, missingWatchRoot], [])
+
+      try {
+        const canonicalAdmitted = `${canonicalRealRoot}/Documents/alpha.txt`
+        const canonicalExcluded = `${canonicalRealRoot}/node_modules/pkg/readme.md`
+
+        expect(service.isStaleExcludedIndexPath(canonicalAdmitted)).toBe(false)
+        expect(service.isStaleExcludedIndexPath(canonicalExcluded)).toBe(true)
+
+        const admitted = await service.admitScanRecords([
+          makeRecord(canonicalAdmitted),
+          makeRecord(canonicalExcluded)
+        ])
+        expect(admitted.map((record) => record.path)).toEqual([canonicalAdmitted])
+      } finally {
+        await service.stop()
+      }
+    }
+  )
 })

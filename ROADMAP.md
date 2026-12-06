@@ -1,14 +1,14 @@
 # Tuff 项目综合路线图
 
-> 更新时间：2026-12-03（基线校准记录见冻结任务 [`07-30-docs-roadmap-consolidation-cleanup`](docs/engineering/workflow/backlog.md#07-30-docs-roadmap-consolidation-cleanup)；全新长期架构基线见 [`roadmap-brand-new.md`](roadmap-brand-new.md)）
+> 更新时间：2026-12-06（基线校准记录见冻结任务 [`07-30-docs-roadmap-consolidation-cleanup`](docs/engineering/workflow/backlog.md#07-30-docs-roadmap-consolidation-cleanup)；全新长期架构基线见 [`roadmap-brand-new.md`](roadmap-brand-new.md)）
 > 2026-10-03：工作流切换为 Comet Native，原「活跃任务」表改为冻结记录，只读保留。
 > 定位：项目全貌一览。执行顺序见 [`docs/plan-prd/TODO.md`](docs/plan-prd/TODO.md)；当前工作以用户确认的范围与验收、现有 PRD、工程规格、真实运行证据和当前负责人交接为准；切换前的任务已冻结，见 [`docs/engineering/workflow/backlog.md`](docs/engineering/workflow/backlog.md)。`docs/comet/` 只读保留退出前记录，不作为实时状态。本文不复制易漂移细节，只保留稳定入口与高层状态。
 
-## 🎯 当前版本：v2.4.15-beta.16+
+## 🎯 当前版本：v2.4.15-beta.18
 
 | 维度 | 状态 |
 |------|------|
-| CoreApp 版本 | `2.4.15-beta.16`（tag `6845e0d88`，`origin/master` `1b3289326` 已领先 19 笔提交，叠加 CoreBox 声明式 UI `#2411` 与 Wave 0/1 安全/Electron/arm64 加固） |
+| CoreApp 版本 | `2.4.15-beta.18`（tag `7bc7cae8c`，含 CoreBox 声明式 UI `#2411`、Wave 0/1 安全/Electron/arm64 加固、Plan C 单副本存储 `#2416`、平台适配器三态契约 `#2417` 与探针/依赖治理 `#2418`） |
 | Node.js | `>=26.0.0`（`.node-version` / 根 `package.json`） |
 | pnpm | `11.24.0`（根 `package.json` `packageManager`） |
 | Electron | `^43.8.13`（已从 `^41.10.6` 直接升级以修复 `GHSA-jr5w-w6x2-84p9` 并清空 `.github/prod-audit-allowlist.json`，实现零豁免） |
@@ -31,7 +31,7 @@
 | **R4** | QuickOps 产品化 | 🔄 OmniPanel 基础能力与功能门控已合入，番茄钟已由官方插件 `plugins/touch-pomodoro-zen`（v1.1.0，`#2287`/`#2411`）交付；清洁屏幕 / app quit cleanup 开放 |
 | **R5** | Plugin Trust Boundary | 🔄 权限 surface fail-closed、Widget 沙箱、零执行 npm 插件生态（`#2287`）、强制渲染层 CSP（`#2320`）、7-PR 全仓安全加固波（`#2355`–`#2361`）、Store 重构与 SDK `261130` 解包（`#2370`/`#2373`）、CoreBox 声明式 UI / Preferences IR 与 11 插件升级（`#2411`）及 Wave 0/1 插件 VM/Widget/ToolGateway 深度加固已落地；secret cleanup UX 与第三方 `.tpex` 全生命周期闭环开放 |
 | **R6** | UI / TuffEx | 🔄 TuffEx `0.9.15` + `tuffex-core`/`react`/`wc` `0.3.2`（207/207 跨框架齐平，`#2347`/`#2384`/`#2404`/`#2407`/`#2410`/`#2412`）、独立 SSG 文档站 `apps/tuffex-docs`（`#2345`）、TDS M0–M3 & CI 令牌门禁（`#2316`/`#2324`）、CoreBox M3 底部栏（`#2372`）与 `intelligence-uikit` UX 工作流（`#2400`）已入 `origin/master`；visual smoke 恢复与实机交互验收开放 |
-| **R7** | Nexus Governance | 🔄 Admin Console 13/13（`#2334`）、Nuxt 4.5.2（`#2321`）、文档全量 SSG 与 Worker 预算门禁（`#2230`/`#2255`/`#2265`/`#2274`）、`#1788` 数据原子幂等（`#2332`）、Razor 拆包（`nexus-api`/`tuff-web`/`nexus-console`，`#2362`/`#2369`/`#2371`）与 i18n CJK 回退清零（`#2389`）已入 `origin/master`；`apps/nexus` 在 `nexus-api` 补齐 188 条缺失路由及安全/计费割接门禁前继续作为生产全量后端；`#1788` Preview/生产 soak、`--require-deployed-preview` 重采与多渠道支付商业决策开放 |
+| **R7** | Nexus Governance | 🔄 Admin Console 13/13（`#2334`）、Nuxt 4.5.2（`#2321`）、文档全量 SSG 与 Worker 预算门禁（`#2230`/`#2255`/`#2265`/`#2274`）、`#1788` 数据原子幂等（`#2332`）、i18n CJK 回退清零（`#2389`）及 Razor 三 Worker 生产割接（`tuff-nexus-api` 176/176 现役路由、`tuff-nexus-console`、`tuff-web`，`#2362`/`#2369`/`#2371`/`#2413`/`#2414`，2026-12-06 已承接 `https://tuff.tagzxia.com` 生产流量并完成线上实测）均已落地；余 `tuff-nexus-api` 可选密钥按需补配、`#1788` Preview/生产 soak、`--require-deployed-preview` 重采与多渠道支付商业决策开放 |
 | **R8** | i18n / Domain Lexicon / Catalog 2.6.0 | ⏸️ domain-lexicon 产品触发暂停；`09-13-voice-provider-cloud-pack` scoped extension 已合入主线（`ad49febb0`），生产签名配置与付费调用验收开放 |
 | **R9** | AI 2.5.x 后续 | ⏸️ 暂停；`LocalKnowledgeEngine` 本地嵌入混合检索（`#2377`）与 ContextHygiene Memory P2 作用域隔离（`0058`，`#2389`）已落地；知识检索打包 helper / 本地 GGUF（2.5.5） / ASR（2.5.8） / Memory P3 保留路线 |
 
@@ -43,7 +43,7 @@
 
 1. **关闭已验证的 release 和 runtime blocker** — Wave 0/1 安全/Electron `^43.8.13`（零豁免）/macOS `arm64`-only 收敛、OTA、macOS `arm64` release-evidence、application-icon acceptance
 2. **完成搜索和跨平台修复** — Windows Everything acceptance manifest 回填（hosted CI 已于 PR `#2319` / run `45913177460` 26/26 通过）、search-index split 后续验收与真实 profile 迁移证据（flag 自 `cd39bdbf6` / 2026-08-05 起默认 **on**，`v2.4.15-beta.13` 打包 62/62 通过，`AppProvider` R9 持久化已于 `#2389` 收敛至 `AppIndexPersistenceService`）
-3. **继续其余独立工作** — 3.0 内核进程化/空闲预算/渲染能耗打包复测、`nexus-api` 割接路由齐平与安全门禁，以及冻结任务先与用户重新确认范围和验收，再核对现有 PRD、工程规格与真实运行证据，并与当前负责人确认交接
+3. **继续其余独立工作** — 3.0 内核进程化/空闲预算/渲染能耗打包复测、`tuff-nexus-api` 可选密钥与 `#1788` soak 收口，以及冻结任务先与用户重新确认范围和验收，再核对现有 PRD、工程规格与真实运行证据，并与当前负责人确认交接
 
 ### 安全门禁（不可绕过）
 
@@ -88,7 +88,7 @@
 talex-touch/
 ├── apps/
 │   ├── core-app/              # Electron 主产品（Main + Renderer + Utility Kernel；macOS 仅 arm64）
-│   ├── nexus/                 # Nuxt 4 生产全量站（Razor 拆包过渡期回滚网）
+│   ├── nexus/                 # 历史 Nuxt 4 全量站（Razor 三 Worker 生产割接后保留回滚参考）
 │   ├── nexus-api/             # 独立 Nitro / H3 Cloudflare Workers API 后端（#2362）
 │   ├── tuff-web/              # 独立 Nuxt 4 Pure SSG 公开站与文档（#2362）
 │   ├── nexus-console/         # 独立 Vite + Vue 3 SPA 认证/控制台/管理后台（#2362）
@@ -180,12 +180,12 @@ talex-touch/
 | **安全与 CI** | 渲染层 CSP（`#689`）、Nuxt 生产审计豁免（`#1098`）与 Rust 工具链/`Protocol` 门禁（`#1794`） | ✅ 已闭环（PR `#2320` 响应头强制 CSP；PR `#2321` 升级 Nuxt 4.5.2/unhead 3 清除 9 条豁免、锁定 Rust `1.100.0` 并启用 `Protocol` 必检门禁） |
 | **Windows Everything** | Windows Everything 打包 CoreBox UI 与降级验收（`#308`） | 🔄 PR `#2319`（`6022abdce`）在 `windows-2022` 通过 `26/26`（run `45913177460`，含 SDK 与 unavailable 降级 UI）；余 `#308` 严格 acceptance manifest 补录开放 |
 | **代码质量** | `quality:release` 发布门禁与既有 lint 债务 | ✅ 2026-09-13 5/5 段通过并接入发布流水线（PR `#2252` 补齐 `tuff-analyse` lint）；仅余 `apps/core-app` warn 口径收紧债务 |
-| **跨平台（R1）** | 原生截图跨平台打包运行验收与 `tuff_native_file_index.node` 打包（`#321` / `#322`） | 🟠 macOS `arm64` 签名包实测通过（`v2.4.15-beta.13`）；Windows/Linux 打包保留 `tuff_native_screenshot.node` / `tuff-native-ocr(.exe)` 已随 PR `#2333`（`9c75810aa`）合入，`tuff_native_file_index.node` 发布构建与打包保留已在 Wave 0/1 落地；仍待 `v2.4.15-beta.16+` Windows/Linux 发布包与真机截图/OCR 验收 |
+| **跨平台（R1）** | 原生截图跨平台打包运行验收与 `tuff_native_file_index.node` 打包（`#321`；`#322` 已关闭） | 🟠 macOS `arm64` 签名包实测通过（`v2.4.15-beta.13`）；Windows/Linux 打包保留 `tuff_native_screenshot.node` / `tuff-native-ocr(.exe)` 已随 PR `#2333`（`9c75810aa`）合入，`tuff_native_file_index.node` 发布构建与打包保留已在 Wave 0/1 落地；仍待 `v2.4.15-beta.16+` Windows/Linux 发布包与真机截图/OCR 验收 |
 | **跨平台（R2）** | macOS Intel（`darwin/x64`）跨架构发行与运行验证（`#311` 已关闭） | ✅ **已退役 / Won't Fix（2026-12-03）**：确立 macOS 仅支持 Apple Silicon（`arm64`）策略，正式停止 `darwin/x64` 构建与物理 Intel Mac 验收；macOS `arm64` 已完成签名公证与打包实测 |
 | **搜索（R3）** | 大目录扫描/对账内存峰值（`#318`） | 🟡 traversal 已实测 400k @ 64 MiB；真实 libSQL 25k/100k 分页对账与持久化基准（64/128 MiB 均 `parity=OK`）已随 PR `#2333`（`9c75810aa`）合入 `master`，`#318` 仍待真实大目录打包复核收口 |
 | **跨平台（R8 / C6）** | Linux 成熟度（`#213`）与 Windows PowerShell 依赖（`#350`） | 🟠 `#213`（Ubuntu 24.04 FUSE3/AppArmor/`.deb` 冒烟）与 `#350`（`reg.exe` 回退与降级诊断）已随 PR `#2333`（`9c75810aa`）合入 `master`；`v2.4.15-beta.16+` 发布 CI 实证及 Linux 应用扫描/OCR/更新器/独立验收框架仍开放 |
 | **安全与依赖（`#483` / `#1788`）** | Electron `^43.8.13` 零豁免升级、Dependabot 告警与数据原子性（`#1788`） | 🟠 `cross-spawn@7.1.0`（`#2385`）与 12-02 5 笔依赖更新（`#2394`–`#2398`）已合入；Wave 0/1 已将 Electron 直接升级至 `^43.8.13`（修复 `GHSA-jr5w-w6x2-84p9` `#328`）并清空 `.github/prod-audit-allowlist.json`（零 Critical/High 豁免）；余 47 条中低危 `--prod` 告警（`low: 10, moderate: 37`）、dev 告警、4 个新 Dependabot 分支与 `#1788` Preview/生产 soak 仍开放 |
-| **Nexus Razor 割接** | `apps/nexus-api` 188 条路由缺口与生产割接门禁 | 🟠 `apps/nexus`（323 路由 / 90 页面）仍为生产全量回滚网，`apps/nexus-api`（170 路由）尚缺 188 条路由（12 个路由组）；Wave 0/1 已锁死 `nexus-razor-ci.yml` 手动割接门禁并补齐安全/计费/入库审计硬化，仍待路由齐平后再割接生产流量 |
+| **Nexus Razor 割接** | 三 Worker 路由齐平与生产割接门禁 | ✅ 已于 2026-12-06 完成生产割接并线上实测（`tuff-nexus-api` 176/176 现役路由齐平：PR `#2414` 补齐最后 6 条非退役生产路由，`170 → 176`，与 `apps/nexus` 323 条的其余差额均为 `check-api-routes.mjs` 显式退役前缀；`#2413`+`#2414` 安全加固版本已承接 `https://tuff.tagzxia.com` 流量）；`nexus-razor-ci.yml` 手动 `CUTOVER` 门禁继续生效，余可选密钥与旧 Pages 下线按运维安排收口 |
 | **存储（R9）** | SQLite 单写缓解分散与剩余写者收敛 | 🟡 打包 split 62/62 通过，`AppProvider` 已于 `2026-12-01`（PR `#2389` `aefeeb583`）收敛至类型化 `AppIndexPersistenceService` 并消除 `db/utils.ts` 回滚无策略写入（密封真实 libSQL 6/6 通过）；余 dev-launch/新包隔离复跑、真实 profile 迁移证据、libSQL client/session owner registry 与 aux mirror 退场开放 |
 | **能耗（R13 / 3.0）** | 3.0 空闲能耗与安装版真实 profile 持续低能耗验收 | 🟠 Phase 0 Metric 1/3、Phase 1 可选 `utilityProcess`（PR `#2279`/`#2280`）、Phase 2 空闲预算（PR `#2322`）、Phase 3 渲染停帧（PR `#2281`）已落地；Phase 0 Metric 2（`sudo powermetrics`）与 `v2.4.15-beta.16+` 打包 10 分钟空闲态/真实 profile 持续复测仍开放 |
 | **文档治理** | `docs:verify` 断链守卫与 `CHANGES.md` 按月归档 | 🟡 `docs:verify` 已作为 CI 必检阻断断链与发布说明契约；`CHANGES.md` 历史按月归档列长期债务 |

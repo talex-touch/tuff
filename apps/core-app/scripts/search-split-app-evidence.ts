@@ -1351,6 +1351,45 @@ export async function prepareFixtureRoot(fixtureRoot: string, profile: string): 
 }
 
 /**
+ * Ensure `modules/config/file-index-settings.json` enables SQLite content indexing for both
+ * packaged (`tuff`) and dev (`tuff-dev`) profile roots, merging with any existing settings so
+ * reused owned profiles stay compatible even if created before this setting was seeded.
+ */
+export async function ensureContentIndexingEnabledSettings(profile: string): Promise<void> {
+  const target = assertIsolatedProfileDir(profile)
+  if (!(await hasProfileOwnershipMarker(target))) {
+    throw new Error(
+      `refusing to update file-index settings in ${target}: profile carries no ownership marker`
+    )
+  }
+  const canonicalTarget = canonicalizeNearestExisting(target)
+  for (const rootName of PROFILE_ROOT_NAMES) {
+    const configDir = path.join(describeProfileHome(target, rootName).root, 'modules', 'config')
+    const settingsPath = path.join(configDir, 'file-index-settings.json')
+    if (!isInside(canonicalizeNearestExisting(settingsPath), canonicalTarget)) {
+      throw new Error(`refusing settings file ${settingsPath}: it resolves outside ${target}`)
+    }
+    await mkdir(configDir, { recursive: true })
+    let existing: Record<string, unknown> = {}
+    if (existsSync(settingsPath)) {
+      try {
+        const parsed = JSON.parse(await readFile(settingsPath, 'utf8')) as unknown
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          existing = parsed as Record<string, unknown>
+        }
+      } catch {
+        // Malformed settings file: replace with the required baseline flag.
+      }
+    }
+    await writeFile(
+      settingsPath,
+      `${JSON.stringify({ ...existing, contentIndexingEnabled: true }, null, 2)}\n`,
+      'utf8'
+    )
+  }
+}
+
+/**
  * Reset the isolated profile for a fresh bootstrap.
  *
  * This is the only destructive step in the harness, so it does not trust its caller: it re-runs
@@ -1393,6 +1432,7 @@ export async function prepareIsolatedProfile(profile: string, fixtureRoot: strin
     await mkdir(configDir, { recursive: true })
     await writeFile(path.join(configDir, 'app-setting.ini'), setting, 'utf8')
   }
+  await ensureContentIndexingEnabledSettings(target)
   await prepareFixtureRoot(fixture, target)
 }
 
@@ -1662,11 +1702,12 @@ async function runPhase(
   const before = await measureProfile(options.profile)
 
   const built = buildLaunchCommand(options)
+  const canonicalFixtureRoot = canonicalizeNearestExisting(options.fixtureRoot)
   const child = spawn(built.command, built.args, {
     cwd: options.coreAppDir,
     env: buildLaunchEnv({
       userDataDir: options.profile,
-      homeDir: options.fixtureRoot,
+      homeDir: canonicalFixtureRoot,
       splitFlagEnv: splitFlag,
       precoreDiagPath
     }),
@@ -1966,6 +2007,7 @@ async function runEvidence(
   if (!(await hasProfileOwnershipMarker(options.profile))) {
     await prepareIsolatedProfile(options.profile, options.fixtureRoot)
   } else {
+    await ensureContentIndexingEnabledSettings(options.profile)
     await prepareFixtureRoot(options.fixtureRoot, options.profile)
   }
 

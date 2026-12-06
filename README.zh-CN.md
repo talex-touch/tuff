@@ -32,7 +32,7 @@ Tuff (原 TalexTouch) 是一个基于 Electron、TypeScript 和 Vue.js 构建的
 
 | 平台 | 安装包 |
 | --- | --- |
-| macOS | `.dmg` / `.zip`，支持 Apple Silicon 与 Intel |
+| macOS | `.dmg` / `.zip`，仅支持 Apple Silicon（`arm64`） |
 | Windows | `.exe` 安装器（x64） |
 | Linux | `.deb`（推荐） / `.AppImage` |
 

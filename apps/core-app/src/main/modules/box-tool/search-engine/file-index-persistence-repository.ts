@@ -41,7 +41,7 @@ export const FILE_INDEX_PERSISTENCE_RETRY_LABELS = {
   updateFileMetadata: 'search-index.worker.updateFileMetadata'
 } as const
 
-export function sha256Hex(value: string): string {
+export function sha256Hex(value: string | Uint8Array): string {
   return createHash('sha256').update(value).digest('hex')
 }
 

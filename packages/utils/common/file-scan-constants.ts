@@ -596,6 +596,13 @@ export interface FileScanOptions {
   /** Maximum depth relative to the requested scan root. */
   maxDepth?: number;
   /**
+   * Explicitly configured watch root being scanned or admitted.
+   * When this root itself sits under a system/cache/dev ancestor (for example `/tmp/...` or
+   * `/var/folders/...`), ancestor path-pattern exclusions above `watchRoot` are ignored while
+   * every exclusion rule below `watchRoot` remains enforced.
+   */
+  watchRoot?: string;
+  /**
    * 是否启用 Photos Library 智能过滤
    * @description 仅在 macOS 上有效，自动过滤 Photos Library 的缓存和数据库目录
    * @default true

@@ -276,6 +276,7 @@ describe('FileProviderSingleCopyContentCleanupService', () => {
       pages: 1,
       migrated: fileCount,
       skippedNoFts: 0,
+      unmatched: 0,
       failed: 0
     })
     expect(execWriteSpy).toHaveBeenCalledTimes(1)
@@ -439,6 +440,7 @@ describe('FileProviderSingleCopyContentCleanupService', () => {
         pages: 2,
         migrated: 250,
         skippedNoFts: 2,
+        unmatched: 0,
         failed: 0
       })
       if (topology === 'split') {
@@ -486,6 +488,7 @@ describe('FileProviderSingleCopyContentCleanupService', () => {
         pages: 1,
         migrated: 2,
         skippedNoFts: 0,
+        unmatched: 0,
         failed: 0
       })
       expect(
@@ -503,6 +506,7 @@ describe('FileProviderSingleCopyContentCleanupService', () => {
         pages: 0,
         migrated: 0,
         skippedNoFts: 0,
+        unmatched: 0,
         failed: 0
       })
     }
@@ -691,5 +695,733 @@ describe('FileProviderSingleCopyContentCleanupService', () => {
         { recordId: '/boot/planc.txt', content: 'already migrated body' }
       ])
     )
+  })
+
+  it.each(['shared', 'split'] as const)(
+    'migrates legacy files.content rows containing embedded NUL bytes on %s using exact BLOB hex matching',
+    async (topology) => {
+      const primary = await openLibsqlHome(`primary-nul-${topology}`)
+      const search = topology === 'split' ? await openLibsqlHome(`search-nul-${topology}`) : primary
+      const rawBody = '前缀中文-before-nul\0suffix-after-nul-测试-1234567890'
+      const rawBytes = Buffer.from(rawBody, 'utf8')
+      const rawHex = rawBytes.toString('hex').toUpperCase()
+      expect(sha256Hex(rawBytes)).toBe(sha256Hex(rawBody))
+
+      await search.client.batch(
+        [
+          {
+            sql: `INSERT INTO files (id, path, name, mtime, ctime, type, content)
+                  VALUES (1, '/nul-doc.bin', 'nul-doc.bin', 1, 1, 'file', CAST(X'${rawHex}' AS TEXT))`,
+            args: []
+          },
+          {
+            sql: `INSERT INTO search_index_meta (provider_id, item_id, keyword_hash, fts_rowid)
+                  VALUES ('file-provider', '/nul-doc.bin', 'kw', 1)`,
+            args: []
+          }
+        ],
+        'write'
+      )
+
+      // Confirm SQLite stored the full NUL-containing payload in `TEXT` and confirm whether
+      // libSQL's plain TEXT read truncates at the first NUL byte.
+      const storedCheck = (
+        await search.client.execute(
+          'SELECT length(CAST(content AS BLOB)) AS byteLen, hex(CAST(content AS BLOB)) AS rawHex FROM files WHERE id = 1'
+        )
+      ).rows[0]
+      expect(Number(storedCheck?.byteLen)).toBe(rawBytes.length)
+      expect(String(storedCheck?.rawHex)).toBe(rawHex)
+
+      const execWriteSpy = vi
+        .spyOn(searchIndexWriter, 'execWrite')
+        .mockImplementation(async (statements) => {
+          const batchResult = await search.client.batch(
+            statements.map((stmt) => ({
+              sql: stmt.sql,
+              args: stmt.args as InValue[]
+            })),
+            'write'
+          )
+          return batchResult.map((entry) => ({
+            rowsAffected: entry.rowsAffected,
+            lastInsertRowid:
+              entry.lastInsertRowid === undefined ? null : String(entry.lastInsertRowid),
+            rows: entry.rows.map((row) => ({ ...row }))
+          }))
+        })
+
+      const dbUtils = createDbUtils(
+        primary.db,
+        primary.db,
+        topology === 'split'
+          ? { enabled: true, searchDb: search.db, writer: searchIndexWriter }
+          : undefined
+      )
+      const bootPass = new FileProviderBootPassService({
+        sourceId: 'file-provider',
+        getDbUtils: () => dbUtils,
+        isShuttingDown: () => false,
+        isSearchSplitEnabled: () => topology === 'split',
+        isRuntimeReady: () => true,
+        getRuntimeMutationDelegate: () => ({}) as never,
+        getMaintenance: () => ({ signal: new AbortController().signal }) as never,
+        getWatchPaths: () => [],
+        countIndexedRows: async () => 1,
+        mapRecord: (row) => ({
+          sourceId: 'file-provider',
+          recordId: row.path,
+          stableKey: row.path,
+          kind: 'file',
+          title: row.name
+        }),
+        emitRecordBatch: async () => undefined,
+        logInfo: () => undefined,
+        logDebug: () => undefined,
+        logWarn: () => undefined
+      })
+
+      const internal = bootPass as unknown as {
+        singleCopyContentCleanupService: FileProviderSingleCopyContentCleanupService
+      }
+      const result = await internal.singleCopyContentCleanupService.run()
+      expect(result).toEqual({
+        status: 'completed',
+        pages: 1,
+        migrated: 1,
+        skippedNoFts: 0,
+        unmatched: 0,
+        failed: 0
+      })
+      if (topology === 'split') {
+        expect(execWriteSpy).toHaveBeenCalledTimes(1)
+      }
+      expect((await search.client.execute('SELECT content FROM files WHERE id = 1')).rows).toEqual([
+        { content: null }
+      ])
+      expect(
+        (
+          await search.client.execute({
+            sql: 'SELECT value FROM file_extensions WHERE file_id = 1 AND key = ?',
+            args: [FILE_CONTENT_HASH_KEY]
+          })
+        ).rows
+      ).toEqual([{ value: sha256Hex(rawBytes) }])
+      expect(
+        (
+          await primary.client.execute(
+            "SELECT value FROM config WHERE key = 'file_provider_single_copy_content_cleanup_version'"
+          )
+        ).rows
+      ).toEqual([{ value: String(FILE_SINGLE_COPY_CONTENT_CLEANUP_VERSION) }])
+
+      // Also verify lowercase `contentHex` normalization in migrateSingleCopyContentPage.
+      const lowerBody = '小写十六进制\0lowercase-hex-body'
+      const lowerBytes = Buffer.from(lowerBody, 'utf8')
+      const lowerHex = lowerBytes.toString('hex').toLowerCase()
+      await search.client.batch(
+        [
+          {
+            sql: `INSERT INTO files (id, path, name, mtime, ctime, type, content)
+                  VALUES (2, '/nul-lower.bin', 'nul-lower.bin', 1, 1, 'file', CAST(X'${lowerHex.toUpperCase()}' AS TEXT))`,
+            args: []
+          },
+          {
+            sql: `INSERT INTO search_index_meta (provider_id, item_id, keyword_hash, fts_rowid)
+                  VALUES ('file-provider', '/nul-lower.bin', 'kw', 2)`,
+            args: []
+          }
+        ],
+        'write'
+      )
+      const internalMigrate = bootPass as unknown as {
+        migrateSingleCopyContentPage: (
+          rows: Array<{ id: number; contentHex?: string }>
+        ) => Promise<number>
+      }
+      expect(
+        await internalMigrate.migrateSingleCopyContentPage([{ id: 2, contentHex: lowerHex }])
+      ).toBe(1)
+      expect((await search.client.execute('SELECT content FROM files WHERE id = 2')).rows).toEqual([
+        { content: null }
+      ])
+      expect(
+        (
+          await search.client.execute({
+            sql: 'SELECT value FROM file_extensions WHERE file_id = 2 AND key = ?',
+            args: [FILE_CONTENT_HASH_KEY]
+          })
+        ).rows
+      ).toEqual([{ value: sha256Hex(lowerBody) }])
+    }
+  )
+
+  it('tracks unmatched rows and refuses to freeze v1 when migratePage affects fewer rows than convertible', async () => {
+    const primary = await openLibsqlHome('primary-unmatched')
+    await primary.client.batch(
+      [
+        {
+          sql: `INSERT INTO files (id, path, name, mtime, ctime, type, content)
+                VALUES (1, '/u/one.txt', 'one.txt', 1, 1, 'file', 'body one'),
+                       (2, '/u/two.txt', 'two.txt', 1, 1, 'file', 'body two')`,
+          args: []
+        },
+        {
+          sql: `INSERT INTO search_index_meta (provider_id, item_id, keyword_hash, fts_rowid)
+                VALUES ('file-provider', '/u/one.txt', 'kw', 1),
+                       ('file-provider', '/u/two.txt', 'kw', 2)`,
+          args: []
+        }
+      ],
+      'write'
+    )
+
+    const dbUtils = createDbUtils(primary.db, primary.db)
+    const warnings: Array<{ message: string; meta?: Record<string, unknown> }> = []
+    const bootPass = new FileProviderBootPassService({
+      sourceId: 'file-provider',
+      getDbUtils: () => dbUtils,
+      isShuttingDown: () => false,
+      isSearchSplitEnabled: () => false,
+      isRuntimeReady: () => true,
+      getRuntimeMutationDelegate: () => ({}) as never,
+      getMaintenance: () => ({ signal: new AbortController().signal }) as never,
+      getWatchPaths: () => [],
+      countIndexedRows: async () => 2,
+      mapRecord: (row) => ({
+        sourceId: 'file-provider',
+        recordId: row.path,
+        stableKey: row.path,
+        kind: 'file',
+        title: row.name
+      }),
+      emitRecordBatch: async () => undefined,
+      logInfo: () => undefined,
+      logDebug: () => undefined,
+      logWarn: (message, _error, meta) => {
+        warnings.push({ message, meta })
+      }
+    })
+
+    const internal = bootPass as unknown as {
+      loadSingleCopyContentPage: (
+        afterId: number,
+        limit: number
+      ) => Promise<Array<{ id: number; contentHex?: string; hasFtsCopy: boolean }>>
+      migrateSingleCopyContentPage: (
+        rows: Array<{ id: number; contentHex?: string }>
+      ) => Promise<number>
+      singleCopyContentCleanupService: FileProviderSingleCopyContentCleanupService
+    }
+
+    const originalLoad = internal.loadSingleCopyContentPage.bind(bootPass)
+    let mutated = false
+    const setAppliedVersion = vi.fn(async () => undefined)
+    const service = new FileProviderSingleCopyContentCleanupService({
+      getAppliedVersion: async () => null,
+      setAppliedVersion,
+      isReady: () => true,
+      loadPage: async (afterId, limit) => {
+        const page = await originalLoad(afterId, limit)
+        if (!mutated && page.length > 0) {
+          mutated = true
+          // Simulate a concurrent write replacing row 2 after snapshot read and before migratePage.
+          await primary.client.execute(
+            "UPDATE files SET content = 'concurrently updated body' WHERE id = 2"
+          )
+        }
+        return page
+      },
+      migratePage: (rows) => internal.migrateSingleCopyContentPage(rows),
+      waitForWriteCapacity: async () => undefined,
+      yieldBetweenPages: async () => undefined,
+      logInfo: () => undefined,
+      logWarn: (message, _error, meta) => {
+        warnings.push({ message, meta })
+      }
+    })
+
+    const result = await service.run()
+    expect(result).toEqual({
+      status: 'completed',
+      pages: 1,
+      migrated: 1,
+      skippedNoFts: 0,
+      unmatched: 1,
+      failed: 0
+    })
+    expect(setAppliedVersion).not.toHaveBeenCalled()
+    expect(warnings.some((entry) => entry.meta?.unmatched === 1)).toBe(true)
+    expect(
+      (await primary.client.execute('SELECT id, content FROM files ORDER BY id ASC')).rows
+    ).toEqual([
+      { id: 1, content: null },
+      { id: 2, content: 'concurrently updated body' }
+    ])
+  })
+
+  it('defers single-copy cleanup and compaction while document-locators is pending, then completes and freezes v1 on orphan-safe retry', async () => {
+    const home = await openLibsqlHome('locators-gate', { initFts: true })
+    await home.client.batch(
+      [
+        {
+          sql: `INSERT INTO config (key, value) VALUES
+                  ('file_provider_keyword_schema_version', '999'),
+                  ('file_provider_overlong_content_cleanup_version', '1'),
+                  ('file_provider_legacy_extensions_cleanup_version', '1'),
+                  ('file_provider_embedding_blob_version', '1')`,
+          args: []
+        },
+        {
+          sql: `INSERT INTO files (id, path, name, mtime, ctime, type, content)
+                VALUES (1, '/legacy/indexed.txt', 'indexed.txt', 1, 1, 'file', 'legacy fts body'),
+                       (2, '/legacy/orphan.txt', 'orphan.txt', 1, 1, 'file', 'orphan keeps content')`,
+          args: []
+        },
+        // Legacy 2.4.14 shape: search_index holds the FTS row, but search_index_meta has fts_rowid = NULL
+        // and document-locators has not reached cursor = -1 yet.
+        {
+          sql: `INSERT INTO search_index (item_id, provider, type, title, title_compact, keywords, tags, path, content)
+                VALUES ('/legacy/indexed.txt', 'file-provider', 'file', 'indexed.txt', 'indexedtxt', '', '', '/legacy/indexed.txt', 'legacy fts body')`,
+          args: []
+        },
+        {
+          sql: `INSERT INTO search_index_meta (provider_id, item_id, keyword_hash, fts_rowid, updated_at)
+                VALUES ('file-provider', '/legacy/indexed.txt', 'kw', NULL, 1)`,
+          args: []
+        }
+      ],
+      'write'
+    )
+
+    const dbUtils = createDbUtils(home.db, home.db)
+    const compactReasons: string[] = []
+    const compactSearchIndex = vi.fn(async (reason: string) => {
+      compactReasons.push(reason)
+    })
+
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'Date']
+    })
+
+    const bootPass = new FileProviderBootPassService({
+      sourceId: 'file-provider',
+      getDbUtils: () => dbUtils,
+      isShuttingDown: () => false,
+      isSearchSplitEnabled: () => false,
+      isRuntimeReady: () => true,
+      getRuntimeMutationDelegate: () => ({}) as never,
+      getMaintenance: () =>
+        ({
+          signal: new AbortController().signal,
+          compactSearchIndex
+        }) as never,
+      getWatchPaths: () => [],
+      countIndexedRows: async () => 1,
+      mapRecord: (row) => ({
+        sourceId: 'file-provider',
+        recordId: row.path,
+        stableKey: row.path,
+        kind: 'file',
+        title: row.name
+      }),
+      emitRecordBatch: async () => undefined,
+      logInfo: () => undefined,
+      logDebug: () => undefined,
+      logWarn: () => undefined
+    })
+
+    const internal = bootPass as unknown as {
+      scheduleKeywordSchemaBackfill: () => void
+      singleCopyContentCleanupService: FileProviderSingleCopyContentCleanupService
+      singleCopyLocatorsRetryTimer: NodeJS.Timeout | null
+    }
+
+    // Direct check while document-locators is still pending: zero page scans, v1 not stamped.
+    const pendingRun = await internal.singleCopyContentCleanupService.run()
+    expect(pendingRun).toEqual({
+      status: 'skipped',
+      reason: 'locators-pending',
+      pages: 0,
+      migrated: 0,
+      skippedNoFts: 0,
+      unmatched: 0,
+      failed: 0
+    })
+
+    // Boot chain sees locators-pending: defers compactSearchIndex instead of compacting prematurely.
+    // Startup degrade window is 120s, so advance up to 150s in bounded 5s virtual steps.
+    internal.scheduleKeywordSchemaBackfill()
+    for (let step = 0; step < 30 && internal.singleCopyLocatorsRetryTimer === null; step += 1) {
+      await vi.advanceTimersByTimeAsync(5_000)
+    }
+    expect(internal.singleCopyLocatorsRetryTimer).not.toBeNull()
+    expect(compactReasons).toEqual([])
+    expect(
+      (await home.client.execute('SELECT id, content FROM files ORDER BY id ASC')).rows
+    ).toEqual([
+      { id: 1, content: 'legacy fts body' },
+      { id: 2, content: 'orphan keeps content' }
+    ])
+
+    // IndexMaintenanceRunner finishes backfilling document-locators (cursor = -1).
+    let backfilled = false
+    for (let step = 0; step < 8 && !backfilled; step += 1) {
+      backfilled = (await home.searchIndex!.backfillDocumentLocators(64)).done
+    }
+    expect(backfilled).toBe(true)
+
+    // Bounded retry fires after 60s: indexed row migrates, orphan keeps content, v1 freezes, compaction runs once.
+    for (let step = 0; step < 20 && compactReasons.length === 0; step += 1) {
+      await vi.advanceTimersByTimeAsync(5_000)
+    }
+    expect(compactReasons).toEqual(['boot-check'])
+    expect(
+      (await home.client.execute('SELECT id, content FROM files ORDER BY id ASC')).rows
+    ).toEqual([
+      { id: 1, content: null },
+      { id: 2, content: 'orphan keeps content' }
+    ])
+    expect(
+      (
+        await home.client.execute({
+          sql: 'SELECT value FROM file_extensions WHERE file_id = 1 AND key = ?',
+          args: [FILE_CONTENT_HASH_KEY]
+        })
+      ).rows
+    ).toEqual([{ value: sha256Hex('legacy fts body') }])
+    expect(
+      (
+        await home.client.execute(
+          "SELECT value FROM config WHERE key = 'file_provider_single_copy_content_cleanup_version'"
+        )
+      ).rows
+    ).toEqual([{ value: String(FILE_SINGLE_COPY_CONTENT_CLEANUP_VERSION) }])
+    bootPass.cancel()
+  })
+
+  it('clears armed locators retry timer on cancel() and runs compaction once after retry exhaustion', async () => {
+    const home = await openLibsqlHome('locators-cancel-and-exhaust', { initFts: true })
+    await home.client.batch(
+      [
+        {
+          sql: `INSERT INTO config (key, value) VALUES
+                  ('file_provider_keyword_schema_version', '999'),
+                  ('file_provider_overlong_content_cleanup_version', '1'),
+                  ('file_provider_legacy_extensions_cleanup_version', '1'),
+                  ('file_provider_embedding_blob_version', '1')`,
+          args: []
+        },
+        {
+          sql: `INSERT INTO files (id, path, name, mtime, ctime, type, content)
+                VALUES (1, '/legacy/stuck.txt', 'stuck.txt', 1, 1, 'file', 'stuck legacy body')`,
+          args: []
+        },
+        {
+          sql: `INSERT INTO search_index (item_id, provider, type, title, title_compact, keywords, tags, path, content)
+                VALUES ('/legacy/stuck.txt', 'file-provider', 'file', 'stuck.txt', 'stucktxt', '', '', '/legacy/stuck.txt', 'stuck legacy body')`,
+          args: []
+        },
+        {
+          sql: `INSERT INTO search_index_meta (provider_id, item_id, keyword_hash, fts_rowid, updated_at)
+                VALUES ('file-provider', '/legacy/stuck.txt', 'kw', NULL, 1)`,
+          args: []
+        }
+      ],
+      'write'
+    )
+
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'Date']
+    })
+
+    const dbUtils = createDbUtils(home.db, home.db)
+    const makeBootPass = (compactSearchIndex: (reason: string) => Promise<void>) =>
+      new FileProviderBootPassService({
+        sourceId: 'file-provider',
+        getDbUtils: () => dbUtils,
+        isShuttingDown: () => false,
+        isSearchSplitEnabled: () => false,
+        isRuntimeReady: () => true,
+        getRuntimeMutationDelegate: () => ({}) as never,
+        getMaintenance: () =>
+          ({
+            signal: new AbortController().signal,
+            compactSearchIndex
+          }) as never,
+        getWatchPaths: () => [],
+        countIndexedRows: async () => 1,
+        mapRecord: (row) => ({
+          sourceId: 'file-provider',
+          recordId: row.path,
+          stableKey: row.path,
+          kind: 'file',
+          title: row.name
+        }),
+        emitRecordBatch: async () => undefined,
+        logInfo: () => undefined,
+        logDebug: () => undefined,
+        logWarn: () => undefined
+      })
+
+    // 1. cancel() disarms the pending retry timer so compaction never fires after teardown.
+    const cancelCompact = vi.fn(async () => undefined)
+    const cancelPass = makeBootPass(cancelCompact)
+    const cancelInternal = cancelPass as unknown as {
+      scheduleKeywordSchemaBackfill: () => void
+      singleCopyLocatorsRetryTimer: NodeJS.Timeout | null
+    }
+    cancelInternal.scheduleKeywordSchemaBackfill()
+    for (
+      let step = 0;
+      step < 30 && cancelInternal.singleCopyLocatorsRetryTimer === null;
+      step += 1
+    ) {
+      await vi.advanceTimersByTimeAsync(5_000)
+    }
+    expect(cancelInternal.singleCopyLocatorsRetryTimer).not.toBeNull()
+    cancelPass.cancel()
+    expect(cancelInternal.singleCopyLocatorsRetryTimer).toBeNull()
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(cancelCompact).not.toHaveBeenCalled()
+
+    // 2. When document-locators never completes, bounded 5 retries exhaust and compact runs once.
+    const exhaustCompact = vi.fn(async () => undefined)
+    const exhaustPass = makeBootPass(exhaustCompact)
+    const exhaustInternal = exhaustPass as unknown as {
+      scheduleKeywordSchemaBackfill: () => void
+      singleCopyLocatorsRetryTimer: NodeJS.Timeout | null
+      singleCopyLocatorsRetries: number
+    }
+    exhaustInternal.scheduleKeywordSchemaBackfill()
+    for (let step = 0; step < 90 && exhaustCompact.mock.calls.length === 0; step += 1) {
+      await vi.advanceTimersByTimeAsync(10_000)
+    }
+    expect(exhaustInternal.singleCopyLocatorsRetries).toBe(5)
+    expect(exhaustInternal.singleCopyLocatorsRetryTimer).toBeNull()
+    expect(exhaustCompact).toHaveBeenCalledTimes(1)
+    expect(exhaustCompact).toHaveBeenCalledWith('boot-check')
+    // Advancing further must not re-arm retries or double-compact.
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(exhaustCompact).toHaveBeenCalledTimes(1)
+    exhaustPass.cancel()
+  })
+
+  it('waits for the rest of the boot maintenance chain before running deferred compaction when retry finishes early', async () => {
+    const home = await openLibsqlHome('locators-retry-before-chain', { initFts: true })
+    await home.client.batch(
+      [
+        {
+          sql: `INSERT INTO config (key, value) VALUES
+                  ('file_provider_keyword_schema_version', '999'),
+                  ('file_provider_overlong_content_cleanup_version', '1'),
+                  ('file_provider_legacy_extensions_cleanup_version', '1'),
+                  ('file_provider_embedding_blob_version', '1')`,
+          args: []
+        },
+        {
+          sql: `INSERT INTO files (id, path, name, mtime, ctime, type, content)
+                VALUES (1, '/legacy/slow-chain.txt', 'slow-chain.txt', 1, 1, 'file', 'slow chain body')`,
+          args: []
+        },
+        {
+          sql: `INSERT INTO search_index (item_id, provider, type, title, title_compact, keywords, tags, path, content)
+                VALUES ('/legacy/slow-chain.txt', 'file-provider', 'file', 'slow-chain.txt', 'slowchaintxt', '', '', '/legacy/slow-chain.txt', 'slow chain body')`,
+          args: []
+        },
+        {
+          sql: `INSERT INTO search_index_meta (provider_id, item_id, keyword_hash, fts_rowid, updated_at)
+                VALUES ('file-provider', '/legacy/slow-chain.txt', 'kw', NULL, 1)`,
+          args: []
+        }
+      ],
+      'write'
+    )
+
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'Date']
+    })
+
+    let resolveStaleCleanup!: (summary: {
+      orphanedRemoved: number
+      staleModelRemoved: number
+      requeuedFiles: number
+    }) => void
+    const staleCleanupPromise = new Promise<{
+      orphanedRemoved: number
+      staleModelRemoved: number
+      requeuedFiles: number
+    }>((resolve) => {
+      resolveStaleCleanup = resolve
+    })
+    let staleCleanupStarted = false
+    const compactSearchIndex = vi.fn(async () => undefined)
+    const dbUtils = createDbUtils(home.db, home.db)
+
+    const bootPass = new FileProviderBootPassService({
+      sourceId: 'file-provider',
+      getDbUtils: () => dbUtils,
+      isShuttingDown: () => false,
+      isSearchSplitEnabled: () => false,
+      isRuntimeReady: () => true,
+      getRuntimeMutationDelegate: () => ({}) as never,
+      getMaintenance: () =>
+        ({
+          signal: new AbortController().signal,
+          compactSearchIndex
+        }) as never,
+      getEmbeddingService: () => ({
+        cleanupStaleEmbeddings: () => {
+          staleCleanupStarted = true
+          return staleCleanupPromise
+        }
+      }),
+      getWatchPaths: () => [],
+      countIndexedRows: async () => 1,
+      mapRecord: (row) => ({
+        sourceId: 'file-provider',
+        recordId: row.path,
+        stableKey: row.path,
+        kind: 'file',
+        title: row.name
+      }),
+      emitRecordBatch: async () => undefined,
+      logInfo: () => undefined,
+      logDebug: () => undefined,
+      logWarn: () => undefined
+    })
+
+    const internal = bootPass as unknown as {
+      scheduleKeywordSchemaBackfill: () => void
+      singleCopyLocatorsRetryTimer: NodeJS.Timeout | null
+    }
+
+    internal.scheduleKeywordSchemaBackfill()
+    for (
+      let step = 0;
+      step < 30 && (!staleCleanupStarted || internal.singleCopyLocatorsRetryTimer === null);
+      step += 1
+    ) {
+      await vi.advanceTimersByTimeAsync(5_000)
+    }
+    expect(staleCleanupStarted).toBe(true)
+    expect(internal.singleCopyLocatorsRetryTimer).not.toBeNull()
+
+    // Finish document-locators while runStaleEmbeddingCleanup is still in flight, then advance past the 60s retry.
+    let backfilled = false
+    for (let step = 0; step < 8 && !backfilled; step += 1) {
+      backfilled = (await home.searchIndex!.backfillDocumentLocators(64)).done
+    }
+    expect(backfilled).toBe(true)
+
+    for (let step = 0; step < 15 && internal.singleCopyLocatorsRetryTimer !== null; step += 1) {
+      await vi.advanceTimersByTimeAsync(5_000)
+    }
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    // Retry migrated the row and stamped v1, yet compaction MUST wait until stale embedding cleanup completes.
+    expect((await home.client.execute('SELECT content FROM files WHERE id = 1')).rows).toEqual([
+      { content: null }
+    ])
+    expect(compactSearchIndex).not.toHaveBeenCalled()
+
+    // Now finish runStaleEmbeddingCleanup: compaction fires exactly once.
+    resolveStaleCleanup({ orphanedRemoved: 0, staleModelRemoved: 0, requeuedFiles: 0 })
+    for (let step = 0; step < 10 && compactSearchIndex.mock.calls.length === 0; step += 1) {
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    expect(compactSearchIndex).toHaveBeenCalledTimes(1)
+    expect(compactSearchIndex).toHaveBeenCalledWith('boot-check')
+    bootPass.cancel()
+  })
+
+  it('treats transient DB errors in document-locators check as pending with warning while allowing missing-table schemas', async () => {
+    const warnings: Array<{ message: string; error: unknown }> = []
+    const makeBootPass = (readDbAll: () => Promise<unknown[]>) =>
+      new FileProviderBootPassService({
+        sourceId: 'file-provider',
+        getDbUtils: () =>
+          ({
+            getFileIndexReadDb: () => ({ all: readDbAll })
+          }) as never,
+        isShuttingDown: () => false,
+        isSearchSplitEnabled: () => false,
+        isRuntimeReady: () => true,
+        getRuntimeMutationDelegate: () => ({}) as never,
+        getMaintenance: () => ({ signal: new AbortController().signal }) as never,
+        getWatchPaths: () => [],
+        countIndexedRows: async () => 0,
+        mapRecord: (row) => ({
+          sourceId: 'file-provider',
+          recordId: row.path,
+          stableKey: row.path,
+          kind: 'file',
+          title: row.name
+        }),
+        emitRecordBatch: async () => undefined,
+        logInfo: () => undefined,
+        logDebug: () => undefined,
+        logWarn: (message, error) => {
+          warnings.push({ message, error })
+        }
+      })
+
+    // 1. Minimal schema missing search_index_maintenance_progress (wrapped in Drizzle-style cause) -> 'ready', no warning.
+    const missingProgressPass = makeBootPass(async () => {
+      throw new Error('Failed query: SELECT cursor FROM search_index_maintenance_progress', {
+        cause: new Error('SQLITE_ERROR: no such table: search_index_maintenance_progress')
+      })
+    })
+    const getMissingProgressState = (
+      missingProgressPass as unknown as {
+        getSingleCopyDocumentLocatorsState: () => Promise<string>
+      }
+    ).getSingleCopyDocumentLocatorsState.bind(missingProgressPass)
+    expect(await getMissingProgressState()).toBe('ready')
+    expect(warnings).toHaveLength(0)
+
+    // 2. Minimal schema missing search_index on the second probe -> 'ready', no warning.
+    let probeCall = 0
+    const missingFtsPass = makeBootPass(async () => {
+      probeCall += 1
+      if (probeCall === 1) return []
+      throw new Error('SQLITE_ERROR: no such table: search_index')
+    })
+    const getMissingFtsState = (
+      missingFtsPass as unknown as {
+        getSingleCopyDocumentLocatorsState: () => Promise<string>
+      }
+    ).getSingleCopyDocumentLocatorsState.bind(missingFtsPass)
+    expect(await getMissingFtsState()).toBe('ready')
+    expect(warnings).toHaveLength(0)
+
+    // 3. Transient SQLITE_BUSY on query 1 -> logs warning and returns 'pending'.
+    const busyQuery1Pass = makeBootPass(async () => {
+      throw new Error('Failed query: SELECT cursor FROM search_index_maintenance_progress', {
+        cause: new Error('SQLITE_BUSY: database is locked')
+      })
+    })
+    const getBusyQuery1State = (
+      busyQuery1Pass as unknown as {
+        getSingleCopyDocumentLocatorsState: () => Promise<string>
+      }
+    ).getSingleCopyDocumentLocatorsState.bind(busyQuery1Pass)
+    expect(await getBusyQuery1State()).toBe('pending')
+    expect(warnings).toHaveLength(1)
+
+    // 4. Transient SQLITE_BUSY on query 2 -> logs warning and returns 'pending'.
+    let busyProbeCall = 0
+    const busyQuery2Pass = makeBootPass(async () => {
+      busyProbeCall += 1
+      if (busyProbeCall === 1) return []
+      throw new Error('SQLITE_BUSY: database is locked')
+    })
+    const getBusyQuery2State = (
+      busyQuery2Pass as unknown as {
+        getSingleCopyDocumentLocatorsState: () => Promise<string>
+      }
+    ).getSingleCopyDocumentLocatorsState.bind(busyQuery2Pass)
+    expect(await getBusyQuery2State()).toBe('pending')
+    expect(warnings).toHaveLength(2)
   })
 })

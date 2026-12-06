@@ -59,7 +59,7 @@
 ## D. 发布与生态
 
 - [x] macOS 归档防覆盖、macOS `arm64`-only 策略与 P0 `chokidar-fsevents` 打包守卫（2026-11-26 PR `#2318` `67ea177c0` + PR `#2325` `469cfca37`；2026-12-03 更新）：修复 `postprocess-mac.js` 归档覆盖与重复构建、以 `unplugin@<3.0.0: catalog:build` 消除 `electron-builder` 重复依赖冲突并将 `chokidar-fsevents` 纳入跨平台打包强检；**2026-12-03 起确立 macOS Apple Silicon（`arm64`）唯一架构策略**（政策决定正式退役 Intel `darwin/x64` 构建/签名/公证与 Universal lipo，Windows 与 Linux 不变；Wave 0/1 已清理 `darwin/x64` 构建矩阵并补齐 `tuff_native_file_index.node` 发布打包与校验，待后续发布包实证）。
-- [ ] Build Signature：OIDC + RSA 门禁已接入候选（2026-10-18），待真实 GitHub Actions 签发与验签。平台构建器对最终包生成固定版本的 GitHub OIDC provenance，发布组装校验仓库、工作流、源 SHA、issuer、SLSA predicate 和 hosted runner；既有 RSA sidecar/嵌入证明/客户端 pinned key 不变。`actionlint`/ShellCheck 通过，实际 shell gate 对匹配 SHA 通过、错误 SHA 和空包集合拒绝。旧无 OIDC 的恢复产物不豁免；未触发发布，未声称 hosted OIDC 验收通过。
+- [x] Build Signature：OIDC + RSA 门禁已完成真实 GitHub Actions 签发与验签（2026-10-18 接入候选，2026-12-06 在 `v2.4.15-beta.18` 发布工作流 run `47565785504` 实测通过）。平台构建器对最终包生成固定版本的 GitHub OIDC SLSA provenance，发布组装 `Verify source-bound package provenance` 门禁校验仓库、工作流、源 SHA、issuer、SLSA predicate 与 hosted runner 均绿灯通过；既有 RSA sidecar / 嵌入证明 / 客户端 pinned key 保持不变，旧无 OIDC 的恢复产物不豁免。
 - [ ] Nexus 支付多渠道 provider 抽象与回调联调（2026-11-27 实查：当前仅存在 56 行未使用骨架 `apps/nexus/server/utils/billing/{types,registry,index}.ts`，0 个 provider、0 条 `/api/billing/*` 或 `/api/payments/*` 路由、0 调用方；线上仅运行激活码与内部积分账本，受阻于 [`Pricing-SoT-2026-06-18.md`](./04-implementation/Pricing-SoT-2026-06-18.md) §4 商业与支付渠道决策）。
 - [ ] TuffEx：源码包构建/测试/审计与 Nexus 展示门禁持续收敛。
 - [ ] Terminal：后续评估 Ghostty/libghostty Web/WASM 引擎接入 `TxTerminal`，重新核对上游能力、维护风险和终端兼容性。本轮仅交付 xterm.js 与 PTY，不嵌入原生 Ghostty 窗口，不添加 Ghostty 依赖或空实现。

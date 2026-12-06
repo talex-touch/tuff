@@ -127,6 +127,7 @@ const LOWERCASE_SYSTEM_METADATA_NAMES = lowerCaseSet(
 const LOWERCASE_SEARCH_HIDDEN_EXTENSIONS = lowerCaseSet(
   SEARCH_HIDDEN_FILE_EXTENSIONS,
 );
+const WATCH_ROOT_REBASE_SENTINEL = "/__tuff_watch_root__";
 
 function lowerCaseSet(values: ReadonlySet<string>): ReadonlySet<string> {
   return new Set(Array.from(values, (value) => value.toLowerCase()));
@@ -136,8 +137,67 @@ function normalizePath(value: string): string {
   return value.trim().replace(/\\/g, "/");
 }
 
+function trimTrailingSlash(normalized: string): string {
+  return normalized.length > 1 ? normalized.replace(/\/+$/, "") : normalized;
+}
+
 function pathSegments(value: string): string[] {
   return normalizePath(value).split("/").filter(Boolean);
+}
+
+function isWatchRootAncestorExcluded(rawWatchRoot: string): boolean {
+  const trimmed = rawWatchRoot.trim();
+  if (!trimmed) return false;
+  const normalized = trimTrailingSlash(normalizePath(trimmed));
+  const segments = pathSegments(normalized);
+  if (segments.length === 0) return false;
+  const lowerLeaf = (segments.at(-1) ?? "").toLowerCase();
+  if (
+    isFilesystemRootChild(normalized, segments) &&
+    LOWERCASE_SYSTEM_DIRS.has(lowerLeaf)
+  ) {
+    return true;
+  }
+  const normalizedWithSlash = normalized.endsWith("/")
+    ? normalized
+    : `${normalized}/`;
+  const trimmedNoTrailing = trimmed.replace(/[\\/]+$/, "");
+  const rawWithSep = `${trimmedNoTrailing}${trimmed.includes("\\") ? "\\" : "/"}`;
+  const candidates =
+    rawWithSep === normalizedWithSlash
+      ? [normalizedWithSlash]
+      : [rawWithSep, normalizedWithSlash];
+  return candidates.some(
+    (candidate) =>
+      matchesPattern(candidate, PATH_PATTERNS.SYSTEM_PATHS) ||
+      matchesPattern(candidate, PATH_PATTERNS.CACHE_PATHS) ||
+      matchesPattern(candidate, PATH_PATTERNS.DEV_PATHS),
+  );
+}
+
+/**
+ * Rebases paths inside an explicitly configured watch root ONLY when that root's own ancestor
+ * prefix would otherwise trigger a system/cache/dev path exclusion (e.g. `/tmp/...` or
+ * `/var/folders/...`). Normal user roots such as `/Users/<user>` are returned untouched so
+ * home-anchored rules (`~/Library`, `~/go/pkg`, `~/OrbStack`, iCloud Drive) behave identically.
+ */
+export function rebasePathForExplicitWatchRoot(
+  targetPath: string,
+  watchRoot?: string,
+): string {
+  if (!watchRoot) return targetPath;
+  const normalizedRoot = trimTrailingSlash(normalizePath(watchRoot));
+  if (!normalizedRoot || normalizedRoot === "/") return targetPath;
+  const normalizedTarget = trimTrailingSlash(normalizePath(targetPath));
+  if (
+    normalizedTarget !== normalizedRoot &&
+    !normalizedTarget.startsWith(`${normalizedRoot}/`)
+  ) {
+    return targetPath;
+  }
+  if (!isWatchRootAncestorExcluded(watchRoot)) return targetPath;
+  const suffix = normalizedTarget.slice(normalizedRoot.length);
+  return suffix ? `${WATCH_ROOT_REBASE_SENTINEL}${suffix}` : WATCH_ROOT_REBASE_SENTINEL;
 }
 
 /**
@@ -438,10 +498,11 @@ export class FileFilterService {
     options: FileScanOptions = DEFAULT_SCAN_OPTIONS,
     context?: TraversalContext,
   ): FileFilterReason | null {
-    const path = directoryPath.trim();
-    if (!path) return "excluded-path";
-    if (options.customExcludePaths?.has(path)) return "excluded-path";
+    const rawPath = directoryPath.trim();
+    if (!rawPath) return "excluded-path";
+    if (options.customExcludePaths?.has(rawPath)) return "excluded-path";
 
+    const path = rebasePathForExplicitWatchRoot(rawPath, options.watchRoot);
     const segments = pathSegments(path);
     const directoryName = segments.at(-1) ?? "";
     const lowerDirectoryName = directoryName.toLowerCase();
@@ -655,11 +716,18 @@ export class FileFilterService {
       : null;
   }
 
-  getSearchExclusionReason(target: FileFilterTarget): FileFilterReason | null {
+  getSearchExclusionReason(
+    target: FileFilterTarget,
+    options?: Pick<FileScanOptions, "watchRoot">,
+  ): FileFilterReason | null {
     const path = target.path.trim();
     if (!path) return null;
 
-    const segments = pathSegments(path);
+    const effectivePath = rebasePathForExplicitWatchRoot(
+      path,
+      options?.watchRoot,
+    );
+    const segments = pathSegments(effectivePath);
     if (hasHiddenSegment(segments)) return "hidden-name";
     if (hasBundleSegment(segments)) return "bundle-internal";
 
@@ -689,6 +757,7 @@ export class FileFilterService {
     const containingReason = this.getReadTimeDirectoryExclusionReason(
       path,
       target.isDirectory === true,
+      options?.watchRoot,
     );
     if (containingReason) return containingReason;
 
@@ -761,6 +830,7 @@ export class FileFilterService {
   private getReadTimeDirectoryExclusionReason(
     filePath: string,
     isDirectory: boolean,
+    watchRoot?: string,
   ): FileFilterReason | null {
     let directoryPath = filePath;
     if (!isDirectory) {
@@ -773,7 +843,11 @@ export class FileFilterService {
     }
     if (!directoryPath) return null;
 
-    const segments = pathSegments(directoryPath);
+    const effectiveDirectoryPath = rebasePathForExplicitWatchRoot(
+      directoryPath,
+      watchRoot,
+    );
+    const segments = pathSegments(effectiveDirectoryPath);
     for (const segment of segments) {
       const lower = segment.toLowerCase();
       if (
@@ -784,7 +858,7 @@ export class FileFilterService {
       }
     }
 
-    const normalized = normalizePath(directoryPath);
+    const normalized = normalizePath(effectiveDirectoryPath);
     const options: FileScanOptions = {
       ...DEFAULT_SCAN_OPTIONS,
       enableDevPathFilter: false,
@@ -795,7 +869,7 @@ export class FileFilterService {
     };
     // An empty sibling list marks a caller that cannot see the folder: context-dependent leaf
     // names stay quiet and the unanchored substring patterns are skipped, as for a walker.
-    return this.getTraversalExclusionReason(directoryPath, options, {
+    return this.getTraversalExclusionReason(effectiveDirectoryPath, options, {
       siblingNames: [],
     });
   }

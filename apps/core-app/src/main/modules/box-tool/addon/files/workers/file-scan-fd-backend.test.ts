@@ -11,7 +11,10 @@ import os from 'node:os'
 import path from 'node:path'
 import type * as NodeModule from 'node:module'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { FileScanOptions } from '@talex-touch/utils/common/file-scan-constants'
+import {
+  DEFAULT_SCAN_OPTIONS,
+  type FileScanOptions
+} from '@talex-touch/utils/common/file-scan-constants'
 import { fileFilterService } from '@talex-touch/utils/common/file-filter-service'
 import {
   scanDirectoryBatches,
@@ -782,5 +785,84 @@ describePosix('file-scan-fd-backend', () => {
     expect(Number.isInteger(childPid)).toBe(true)
     // The scan only settles after its `finally` awaited the child exit, so the process is gone.
     expect(() => process.kill(childPid, 0)).toThrow()
+  })
+
+  it('admits files under an explicit temp watch root with DEFAULT_SCAN_OPTIONS while enforcing below-root exclusions', async () => {
+    const options: FileScanOptions = { ...DEFAULT_SCAN_OPTIONS, maxDepth: 5 }
+    const fdOutcome = await runFdScan({
+      testBinaryPath: writeFixture('default-filters-fd.cjs', 'emitAll()'),
+      options
+    })
+    const legacyFiles: ScannedFileInfo[] = []
+    await scanDirectoryBatches(
+      root,
+      async (batch) => {
+        legacyFiles.push(...batch)
+      },
+      options
+    )
+
+    const fdPaths = sortedPaths(fdOutcome.files)
+    const legacyPaths = sortedPaths(legacyFiles)
+    expect(fdPaths).toEqual(legacyPaths)
+    expect(fdPaths).toContain(fixturePath('root.txt'))
+    expect(fdPaths).toContain(fixturePath(path.join('nested', 'nested.txt')))
+    expect(fdPaths).toContain(fixturePath(path.join('docs', 'build', 'notes.txt')))
+    expect(fdPaths).toContain(fixturePath(path.join('lib-sub', 'sub.txt')))
+
+    // Rules below the explicit temp root remain strictly enforced.
+    expect(fdPaths).not.toContain(fixturePath(path.join('node_modules', 'package.json')))
+    expect(fdPaths).not.toContain(fixturePath(path.join('.hidden-dir', 'inner.txt')))
+    expect(fdPaths).not.toContain(fixturePath(path.join('Tool.app', 'Contents', 'notes.txt')))
+    expect(fdPaths).not.toContain(fixturePath(path.join('project', 'build', 'bundle.txt')))
+    expect(fdPaths).not.toContain(
+      fixturePath(path.join('project', 'packages', 'lib', 'dist', 'out.txt'))
+    )
+    expect(fdPaths).not.toContain(fixturePath(path.join('wt', 'copy.txt')))
+  })
+
+  it('canonicalizes symlinked explicit options.watchRoot when scanning a nested subtree', async () => {
+    const aliasDir = mkdtempSync(path.join(os.tmpdir(), 'tuff-fd-watchroot-alias-'))
+    const linkedWatchRoot = path.join(aliasDir, 'linked-watch-root')
+    symlinkSync(root, linkedWatchRoot, 'dir')
+
+    try {
+      const fdBinary = writeFixture('symlink-watchroot-fd.cjs', 'emitAll()')
+
+      // Scanning an allowed nested subtree through a symlinked watchRoot must still admit its files
+      // even though fd emits canonical realpaths under `root` rather than `linkedWatchRoot`.
+      const nestedOutcome = await runFdScan({
+        rootPath: path.join(linkedWatchRoot, 'nested'),
+        testBinaryPath: fdBinary,
+        options: {
+          ...DEFAULT_SCAN_OPTIONS,
+          maxDepth: 5,
+          watchRoot: linkedWatchRoot
+        }
+      })
+      const nestedPaths = sortedPaths(nestedOutcome.files)
+      expect(nestedPaths).toEqual(
+        [
+          fixturePath(path.join('nested', 'nested.txt')),
+          fixturePath(path.join('nested', 'deeper', 'deeper.txt'))
+        ].sort()
+      )
+
+      // Scanning an excluded nested subtree (`node_modules`) under the same symlinked ancestor
+      // watchRoot must stay excluded, proving the ancestor watchRoot is preserved rather than
+      // resetting to the scanned subtree root.
+      const excludedSubtreeOutcome = await runFdScan({
+        rootPath: path.join(linkedWatchRoot, 'node_modules'),
+        testBinaryPath: fdBinary,
+        options: {
+          ...DEFAULT_SCAN_OPTIONS,
+          maxDepth: 5,
+          watchRoot: linkedWatchRoot
+        }
+      })
+      expect(excludedSubtreeOutcome.files).toEqual([])
+    } finally {
+      rmSync(aliasDir, { recursive: true, force: true })
+    }
   })
 })
