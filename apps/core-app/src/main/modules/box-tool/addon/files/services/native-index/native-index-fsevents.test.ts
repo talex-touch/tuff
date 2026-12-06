@@ -461,5 +461,134 @@ describe('native-index-fsevents', () => {
         })
       )
     })
+
+    it('detects an already-indexed 0-byte screenshot settling under must-scan while suppressing old edits and bounding lstats', async () => {
+      const recentMtimeSec = Math.floor((FIXED_NOW - 2_000) / 1000)
+
+      // 1. Already-indexed screenshot flushes from 0B to 40KB while covered by a subtree must-scan.
+      const settledHarness = createHarness({
+        indexedPaths: new Set(['/watch/Desktop/Capture.png']),
+        lstat: async (filePath) => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => filePath === '/watch/Desktop',
+          size: filePath.endsWith('Capture.png') ? 40_960 : 0,
+          birthtimeMs: FIXED_NOW - 2_000,
+          ctimeMs: FIXED_NOW - 2_000,
+          mtimeMs: FIXED_NOW - 2_000
+        }),
+        scanBulk: async () => ({
+          entries: [
+            {
+              dir: '/watch/Desktop',
+              name: 'Capture.png',
+              isDir: false,
+              mtimeSec: recentMtimeSec
+            }
+          ],
+          fileCount: 1,
+          dirCount: 0,
+          skippedCount: 0,
+          errorCount: 0,
+          durationMs: 1,
+          backend: 'test'
+        })
+      })
+      settledHarness.controller.handleFsEvents([
+        createEvent('/watch/Desktop', { kind: 'dir', action: 'must-scan' }),
+        createEvent('/watch/Desktop/Capture.png', { kind: 'file', action: 'modified' })
+      ])
+      await settledHarness.controller.flushPendingEvents()
+      expect(settledHarness.onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hasFreshRecommendableFile: false,
+          hasSubtreeRecommendableFile: true,
+          stormCollapsed: false
+        })
+      )
+
+      // 2. Still-0-byte indexed screenshot under must-scan does NOT trigger invalidation.
+      const zeroByteHarness = createHarness({
+        indexedPaths: new Set(['/watch/Desktop/StillZero.png']),
+        lstat: async (filePath) => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => filePath === '/watch/Desktop',
+          size: 0,
+          birthtimeMs: FIXED_NOW - 2_000,
+          ctimeMs: FIXED_NOW - 2_000,
+          mtimeMs: FIXED_NOW - 2_000
+        }),
+        scanBulk: async () => ({
+          entries: [
+            {
+              dir: '/watch/Desktop',
+              name: 'StillZero.png',
+              isDir: false,
+              mtimeSec: recentMtimeSec
+            }
+          ],
+          fileCount: 1,
+          dirCount: 0,
+          skippedCount: 0,
+          errorCount: 0,
+          durationMs: 1,
+          backend: 'test'
+        })
+      })
+      zeroByteHarness.controller.handleFsEvents([
+        createEvent('/watch/Desktop', { kind: 'dir', action: 'must-scan' })
+      ])
+      await zeroByteHarness.controller.flushPendingEvents()
+      expect(zeroByteHarness.onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hasFreshRecommendableFile: false,
+          hasSubtreeRecommendableFile: false,
+          stormCollapsed: false
+        })
+      )
+
+      // 3. Burst of 30 recently-modified already-indexed old files stays false and caps settle lstats <= 16.
+      const oldEntries = Array.from({ length: 30 }, (_, i) => ({
+        dir: '/watch/docs',
+        name: `old-${i}.md`,
+        isDir: false,
+        mtimeSec: recentMtimeSec
+      }))
+      let fileLstatCount = 0
+      const oldEditHarness = createHarness({
+        indexedPaths: new Set(oldEntries.map((entry) => path.join(entry.dir, entry.name))),
+        lstat: async (filePath) => {
+          if (filePath !== '/watch/docs') fileLstatCount += 1
+          return {
+            isSymbolicLink: () => false,
+            isDirectory: () => filePath === '/watch/docs',
+            size: 4_096,
+            birthtimeMs: FIXED_NOW - 30 * DAY_MS,
+            ctimeMs: FIXED_NOW - 2_000,
+            mtimeMs: FIXED_NOW - 2_000
+          }
+        },
+        scanBulk: async () => ({
+          entries: oldEntries,
+          fileCount: oldEntries.length,
+          dirCount: 0,
+          skippedCount: 0,
+          errorCount: 0,
+          durationMs: 1,
+          backend: 'test'
+        })
+      })
+      oldEditHarness.controller.handleFsEvents([
+        createEvent('/watch/docs', { kind: 'dir', action: 'must-scan' })
+      ])
+      await oldEditHarness.controller.flushPendingEvents()
+      expect(oldEditHarness.onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hasFreshRecommendableFile: false,
+          hasSubtreeRecommendableFile: false,
+          stormCollapsed: false
+        })
+      )
+      expect(fileLstatCount).toBeLessThanOrEqual(16)
+    })
   })
 })

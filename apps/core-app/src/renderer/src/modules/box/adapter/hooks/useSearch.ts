@@ -1593,7 +1593,7 @@ export function useSearch(
     const queryKey = buildQueryKey(searchVal.value, inputs, activeActivations.value)
     // Same rule as a streamed batch: an index-commit refresh keeps a row the user moved to, and
     // leaves the untouched default on row 0 instead of chasing the item that used to sit there.
-    const selectedItemId =
+    let selectedItemId =
       options.preserveSelection && boxOptions.focus > 0
         ? (res.value[boxOptions.focus]?.id ?? null)
         : null
@@ -1640,6 +1640,9 @@ export function useSearch(
       recommendationTimeoutId = setTimeout(() => {
         if (recommendationTimeoutSequence !== currentSequence) return
         if (recommendationPending.value) {
+          if (options.preserveSelection) {
+            selectedItemId = boxOptions.focus > 0 ? (res.value[boxOptions.focus]?.id ?? null) : null
+          }
           // Past the budget, what is still on screen belongs to an earlier query or a stale grid.
           searchResults.value = []
           searchResult.value = null

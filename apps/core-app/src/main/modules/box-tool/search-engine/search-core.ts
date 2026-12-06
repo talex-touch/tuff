@@ -79,7 +79,7 @@ import { gatherAggregator } from './search-gather'
 import { isIndexMaintenanceIdle } from './search-activity'
 import { IndexMaintenanceRunner } from './index-maintenance-runner'
 import { SearchIndexService } from './search-index-service'
-import { searchIndexCommitHub, type SearchIndexCommitOptions } from './search-index-commit-hub'
+import { searchIndexCommitHub } from './search-index-commit-hub'
 import { SearchIndexCommitDispatcher } from './search-index-commit-dispatcher'
 import {
   SearchTelemetryService,
@@ -614,13 +614,6 @@ export class SearchEngineCore
         searchEngineLog.warn('Failed to start foreground app activity tracking', { error })
       })
     return tracker
-  }
-
-  private handleSearchIndexCommit(
-    payload: CoreBoxSearchIndexCommitPayload,
-    options?: SearchIndexCommitOptions
-  ): void {
-    this.indexCommitDispatcher.handleCommit(payload, options)
   }
 
   registerProvider(provider: ISearchProvider<ProviderContext>): void {
@@ -1772,7 +1765,7 @@ export class SearchEngineCore
     })
     instance.indexCommitUnsubscribe?.()
     instance.indexCommitUnsubscribe = searchIndexCommitHub.subscribe((payload, options) => {
-      instance.handleSearchIndexCommit(payload, options)
+      instance.indexCommitDispatcher.handleCommit(payload, options)
     })
     instance.searchIndexReadWorker = new SearchIndexReadWorkerClient(
       databaseModule.getSearchDatabaseFilePath()

@@ -1200,6 +1200,89 @@ describe('useSearch CoreBox reopen behavior', () => {
     }
   })
 
+  it('preserves focus moved during a slow empty-query refresh even after the 400ms timeout clears the stale grid', async () => {
+    vi.useFakeTimers()
+    const makeGridResult = (ids: string[], index: number): TuffSearchResult => ({
+      items: ids.map(
+        (id) =>
+          ({
+            id,
+            kind: 'app',
+            source: { id: 'test-source', type: 'system' },
+            render: { mode: 'default', basic: { title: id } }
+          }) as TuffItem
+      ),
+      query: { text: '', inputs: [] },
+      duration: 1,
+      sources: [],
+      sessionId: `slow-grid-session-${index}`
+    })
+
+    let holdSlowRefresh = false
+    const deferredRefresh = Promise.withResolvers<TuffSearchResult>()
+    let resolvedSlowRefresh = false
+    state.searchResultForRequest = (_payload, requestIndex) => {
+      if (holdSlowRefresh) {
+        holdSlowRefresh = false
+        return deferredRefresh.promise
+      }
+      return makeGridResult(['app-a', 'app-b', 'app-c'], requestIndex)
+    }
+
+    try {
+      const boxOptions = reactive(createBoxOptions())
+      const hook = useSearch(boxOptions, createClipboardOptions())
+      await flushPromises()
+      hook.searchVal.value = ''
+      await nextTick()
+      await flushPromises()
+
+      // User starts on 'app-b' (index 1).
+      boxOptions.focus = 1
+      expect(hook.activeItem.value?.id).toBe('app-b')
+
+      const commitStream = Array.from(state.streams.entries()).find(([name]) =>
+        name.includes('index-committed')
+      )?.[1]
+      expect(commitStream).toBeDefined()
+
+      holdSlowRefresh = true
+      commitStream?.onData({
+        revision: 1,
+        providerIds: ['file-provider'],
+        committedAt: 1,
+        recommendationsInvalidated: true
+      })
+      // 500ms debounce launches the refresh; it is now in flight.
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+
+      // Before the 400ms timeout clears the stale grid, user moves focus from 'app-b' to 'app-c' (index 2).
+      await vi.advanceTimersByTimeAsync(200)
+      boxOptions.focus = 2
+      expect(hook.activeItem.value?.id).toBe('app-c')
+
+      // Advance past the 400ms recommendation timeout so the stale grid is cleared to [].
+      await vi.advanceTimersByTimeAsync(250)
+      await flushPromises()
+      expect(hook.res.value).toEqual([])
+
+      // Snapshot finally lands with a new screenshot at index 0; focus must stay on 'app-c' (index 3), not jump back to 'app-b'.
+      resolvedSlowRefresh = true
+      deferredRefresh.resolve(makeGridResult(['shot-new.png', 'app-a', 'app-b', 'app-c'], 99))
+      await flushPromises()
+
+      expect(boxOptions.focus).toBe(3)
+      expect(hook.activeItem.value?.id).toBe('app-c')
+    } finally {
+      if (!resolvedSlowRefresh) {
+        deferredRefresh.resolve(makeGridResult(['app-a', 'app-b', 'app-c'], 99))
+      }
+      for (const callback of state.beforeUnmountCallbacks) callback()
+      vi.useRealTimers()
+    }
+  })
+
   it('defers hidden empty-query recommendation invalidations until corebox:shown and ignores empty-provider noise', async () => {
     vi.useFakeTimers()
     try {

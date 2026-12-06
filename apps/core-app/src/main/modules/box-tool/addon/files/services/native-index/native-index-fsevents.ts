@@ -27,6 +27,7 @@ export const NATIVE_FSEVENTS_MAX_PENDING_EVENTS = 2_048
 export const NATIVE_FSEVENTS_MAX_STORM_SUBTREES = 32
 const NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const NATIVE_RECENT_CREATE_SETTLE_MS = 60_000
+const NATIVE_SUBTREE_SETTLE_LSTAT_CAP = 16
 
 export interface NativeFsDeltaSummary {
   upserts: number
@@ -532,6 +533,7 @@ export class NativeIndexFsEventsController {
             }
           }
         }
+        const recentIndexedSubtreeCandidates: string[] = []
         for (const entry of scanned.entries) {
           upserts.push({
             dir: entry.dir,
@@ -539,17 +541,58 @@ export class NativeIndexFsEventsController {
             isDir: entry.isDir,
             mtimeSec: entry.mtimeSec
           })
-          if (!stormCollapsed && !entry.isDir && !hasSubtreeRecommendableFile) {
+          if (
+            !stormCollapsed &&
+            !entry.isDir &&
+            !hasSubtreeRecommendableFile &&
+            !hasFreshRecommendableFile
+          ) {
             const entryPath = path.join(entry.dir, entry.name)
             const mtimeMs = entry.mtimeSec * 1000
             if (
               now - mtimeMs <= NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS &&
-              !hasPathInArena(entryPath) &&
               isRecommendableNewFile({ path: entryPath, isDir: false })
             ) {
-              hasSubtreeRecommendableFile = true
+              if (!hasPathInArena(entryPath)) {
+                hasSubtreeRecommendableFile = true
+              } else if (
+                mtimeMs >= now - NATIVE_RECENT_CREATE_SETTLE_MS - 1_000 &&
+                recentIndexedSubtreeCandidates.length < NATIVE_SUBTREE_SETTLE_LSTAT_CAP
+              ) {
+                recentIndexedSubtreeCandidates.push(entryPath)
+              }
             }
           }
+        }
+        if (
+          !stormCollapsed &&
+          !hasSubtreeRecommendableFile &&
+          !hasFreshRecommendableFile &&
+          !this.stopping &&
+          recentIndexedSubtreeCandidates.length > 0
+        ) {
+          await runWithConcurrency(
+            recentIndexedSubtreeCandidates,
+            this.lstatConcurrency,
+            () => this.stopping || hasSubtreeRecommendableFile,
+            async (entryPath) => {
+              if (hasSubtreeRecommendableFile) return
+              try {
+                const stat = await this.lstatFn(entryPath)
+                if (stat.isSymbolicLink() || stat.isDirectory()) return
+                const createdAtMs = resolveStatCreatedAtMs(stat)
+                const ageMs = now - createdAtMs
+                if (
+                  ageMs <= NATIVE_RECENT_CREATE_SETTLE_MS &&
+                  isRecommendableNewFile({ path: entryPath, size: stat.size, isDir: false })
+                ) {
+                  hasSubtreeRecommendableFile = true
+                }
+              } catch {
+                // File disappeared or became unreadable between bulk scan and settle check.
+              }
+            }
+          )
         }
       }
     }

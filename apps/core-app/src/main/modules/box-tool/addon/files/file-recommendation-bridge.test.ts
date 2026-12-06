@@ -259,23 +259,27 @@ describe('FileRecommendationBridgeImpl.listRecentFiles', () => {
     expect(result[0]?.ctime.getTime()).toBe(baseMs - 1_000)
   })
 
-  it('applies 1-second floor tolerance to arena mtimeSec boundary checks', async () => {
+  it('applies 1-second floor tolerance to arena mtimeSec and enforces exact modifiedAfterMs after lstat', async () => {
     const createdAfterMs = 1_765_000_000_500 // 500ms past integer second 1_765_000_000
     const withinFloorSec = Math.floor(createdAfterMs / 1000) // epochMs = ...000 (500ms below cutoff)
     const outsideFloorSec = withinFloorSec - 1 // epochMs = ...999_000 (1500ms below cutoff)
 
-    vi.mocked(fs.lstat).mockImplementation(
-      async () =>
-        ({
-          isSymbolicLink: () => false,
-          isDirectory: () => false,
-          isFile: () => true,
-          size: 1024,
-          mtime: new Date(createdAfterMs + 100),
-          birthtime: new Date(createdAfterMs + 100),
-          ctime: new Date(createdAfterMs + 100)
-        }) as unknown as Stats
-    )
+    vi.mocked(fs.lstat).mockImplementation(async (p) => {
+      const filePath = String(p)
+      // File that passed arena's 1s floor tolerance, but whose exact stat.mtime is < modifiedAfterMs.
+      const mtimeMs = filePath.endsWith('stale-mtime.png')
+        ? createdAfterMs - 200
+        : createdAfterMs + 100
+      return {
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isFile: () => true,
+        size: 1024,
+        mtime: new Date(mtimeMs),
+        birthtime: new Date(createdAfterMs + 100),
+        ctime: new Date(createdAfterMs + 100)
+      } as unknown as Stats
+    })
 
     const impl = new FileRecommendationBridgeImpl(
       makeDeps({
@@ -284,6 +288,7 @@ describe('FileRecommendationBridgeImpl.listRecentFiles', () => {
             isReady: () => true,
             listRecentArenaFiles: async () => [
               { path: '/Users/x/Desktop/boundary-keep.png', mtimeSec: withinFloorSec },
+              { path: '/Users/x/Desktop/stale-mtime.png', mtimeSec: withinFloorSec },
               { path: '/Users/x/Desktop/boundary-drop.png', mtimeSec: outsideFloorSec }
             ]
           }) as never
@@ -296,11 +301,12 @@ describe('FileRecommendationBridgeImpl.listRecentFiles', () => {
       modifiedAfterMs: createdAfterMs
     })
     expect(result.map((r) => r.path)).toEqual(['/Users/x/Desktop/boundary-keep.png'])
-    expect(vi.mocked(fs.lstat)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(fs.lstat)).toHaveBeenCalledTimes(2)
     expect(vi.mocked(fs.lstat)).toHaveBeenCalledWith('/Users/x/Desktop/boundary-keep.png')
+    expect(vi.mocked(fs.lstat)).toHaveBeenCalledWith('/Users/x/Desktop/stale-mtime.png')
   })
 
-  it('pre-filters rejected paths before fs.lstat, exits waves early once limit is met, and skips symlinks/non-files/ENOENT', async () => {
+  it('pre-filters rejected paths before fs.lstat, bounds lstat pool size, and skips symlinks/non-files/ENOENT', async () => {
     const baseMs = 1_765_000_000_000
     const mtimeSec = Math.floor(baseMs / 1000)
     const statMock = vi.mocked(fs.lstat)
@@ -331,18 +337,19 @@ describe('FileRecommendationBridgeImpl.listRecentFiles', () => {
           ctime: new Date(baseMs)
         } as unknown as Stats
       }
+      const isGood = filePath.endsWith('good-1.png') || filePath.endsWith('good-2.png')
       return {
         isSymbolicLink: () => false,
         isDirectory: () => false,
         isFile: () => true,
         size: 2048,
-        mtime: new Date(baseMs),
-        birthtime: new Date(baseMs),
-        ctime: new Date(baseMs)
+        mtime: new Date(isGood ? baseMs : baseMs - 10_000),
+        birthtime: new Date(isGood ? baseMs : baseMs - 10_000),
+        ctime: new Date(isGood ? baseMs : baseMs - 10_000)
       } as unknown as Stats
     })
 
-    const trailingFiles = Array.from({ length: 40 }, (_, i) => ({
+    const trailingFiles = Array.from({ length: 80 }, (_, i) => ({
       path: `/Users/x/Desktop/trailing-${i}.png`,
       mtimeSec: mtimeSec - 10 - i
     }))
@@ -379,9 +386,57 @@ describe('FileRecommendationBridgeImpl.listRecentFiles', () => {
     const statPaths = statMock.mock.calls.map((call) => String(call[0]))
     expect(statPaths).not.toContain('/Users/x/Desktop/debug.log')
     expect(statPaths).not.toContain('/Users/x/project/dist/bundle.js')
-    // Early-exit wave stops after first wave of 16 instead of lstat'ing all 40 trailing candidates.
-    expect(statPaths.length).toBeLessThanOrEqual(16)
-    expect(statPaths).not.toContain('/Users/x/Desktop/trailing-39.png')
+    // Pool cap (`Math.max(limit * 4, 64)`) bounds lstat work so trailing overflow is skipped.
+    expect(statPaths.length).toBeLessThanOrEqual(64)
+    expect(statPaths).not.toContain('/Users/x/Desktop/trailing-79.png')
+  })
+
+  it('inspects the full bounded lstat pool so recently modified older files do not hide a newly created screenshot', async () => {
+    const baseMs = 1_765_000_000_000
+    const DAY_MS = 24 * 60 * 60 * 1000
+    const mtimeSec = Math.floor(baseMs / 1000)
+
+    const yesterdayModifiedFiles = Array.from({ length: 20 }, (_, i) => ({
+      path: `/Users/x/Documents/edited-${i}.md`,
+      mtimeSec // modified right now, but created 24h ago
+    }))
+    const freshShotPath = '/Users/x/Desktop/Screenshot-5s.png'
+
+    vi.mocked(fs.lstat).mockImplementation(async (p) => {
+      const filePath = String(p)
+      const isFreshShot = filePath === freshShotPath
+      return {
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isFile: () => true,
+        size: isFreshShot ? 32_768 : 2_048,
+        mtime: new Date(isFreshShot ? baseMs - 5_000 : baseMs - 1_000),
+        birthtime: new Date(isFreshShot ? baseMs - 5_000 : baseMs - DAY_MS),
+        ctime: new Date(isFreshShot ? baseMs - 5_000 : baseMs - DAY_MS)
+      } as unknown as Stats
+    })
+
+    const impl = new FileRecommendationBridgeImpl(
+      makeDeps({
+        getNativeIndexService: () =>
+          ({
+            isReady: () => true,
+            listRecentArenaFiles: async () => [
+              ...yesterdayModifiedFiles,
+              { path: freshShotPath, mtimeSec: mtimeSec - 5 }
+            ]
+          }) as never
+      })
+    )
+
+    const result = await impl.listRecentFiles({
+      limit: 2,
+      createdAfterMs: baseMs - 7 * DAY_MS,
+      modifiedAfterMs: baseMs - 7 * DAY_MS
+    })
+
+    expect(result).toHaveLength(2)
+    expect(result[0]?.path).toBe(freshShotPath)
   })
 })
 

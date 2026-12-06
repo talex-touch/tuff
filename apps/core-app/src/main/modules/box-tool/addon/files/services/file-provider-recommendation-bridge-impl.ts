@@ -218,26 +218,21 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
             candidates.push({ path: normalizedPath, mtimeEpoch })
           }
 
-          // If createdAfterMs is requested, verify real creation time via bounded early-exit lstat waves.
+          // If createdAfterMs is requested, inspect the full bounded lstat pool before sorting by
+          // creation time so recently modified older files cannot hide a newly created screenshot.
           if (createdAfterMs != null && candidates.length > 0) {
             const maxStatCandidates = Math.min(candidates.length, Math.max(limit * 4, 64))
-            const waveSize = LSTAT_CONCURRENCY * 2
             const records: NativeRecommendedFileRecord[] = []
-            for (
-              let offset = 0;
-              offset < maxStatCandidates && records.length < limit;
-              offset += waveSize
-            ) {
-              const slice = candidates.slice(offset, Math.min(offset + waveSize, maxStatCandidates))
-              const waveResults = await runConcurrent(
-                slice.map((c) => () => statToRecord(c.path)),
-                LSTAT_CONCURRENCY
-              )
-              for (const record of waveResults) {
-                if (!record || record.isDir) continue
-                if (record.ctime.getTime() < createdAfterMs) continue
-                records.push(record)
-              }
+            const slice = candidates.slice(0, maxStatCandidates)
+            const waveResults = await runConcurrent(
+              slice.map((c) => () => statToRecord(c.path)),
+              LSTAT_CONCURRENCY
+            )
+            for (const record of waveResults) {
+              if (!record || record.isDir) continue
+              if (record.ctime.getTime() < createdAfterMs) continue
+              if (modifiedAfterMs != null && record.mtime.getTime() < modifiedAfterMs) continue
+              records.push(record)
             }
             if (records.length > 0) {
               records.sort((a, b) => b.ctime.getTime() - a.ctime.getTime())

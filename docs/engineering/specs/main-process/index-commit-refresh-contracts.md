@@ -9,7 +9,7 @@ with search off it.
 ```
 SourceScopedIndexWriterRouter.publishCommit      (search-index-writer.ts, after the visibility barrier)
   → SearchIndexCommitHub.markCommitted            revision++ on every commit: cache correctness
-  → SearchEngineCore.handleSearchIndexCommit      recommendation invalidation, per commit
+  → SearchIndexCommitDispatcher.handleCommit      recommendation invalidation, per commit
   → SearchIndexCommitCoalescer, one per stream    Scenario 1: the notification is paced
   → core-box:search:index-committed               stream, MessagePort by default
   → useSearch scheduleIndexCommitRefresh          Scenario 2: backoff, hidden hold, reconcile
@@ -36,7 +36,7 @@ Path prefixes: `utils/` = `packages/utils/`, `main/` = `apps/core-app/src/main/`
 
 - Changing `search-engine/search-index-commit-coalescer.ts` or
   `search-engine/leading-trailing-throttle.ts`; `SearchEngineCore`'s
-  `registerIndexCommitStream`, `emitIndexCommit`, `handleSearchIndexCommit`,
+  `registerIndexCommitStream`, `emitIndexCommit`, `indexCommitDispatcher.handleCommit`,
   `refreshRecommendationGrid`, `invalidateAppRecommendationPresentation` or `destroy`
   (`search-engine/search-core.ts`);
   `CoreBoxSearchIndexCommitPayload` (`utils/transport/events/types/core-box.ts`); or anything that
@@ -103,7 +103,7 @@ public refreshRecommendationGrid(): void // drop the ranking cache, push { provi
 ### 3. Contracts
 
 - **Only the notification is paced.** `markCommitted` still increments the revision synchronously,
-  and `handleSearchIndexCommit` still runs per commit: an app commit drops the recommendation cache, a
+  and `indexCommitDispatcher.handleCommit` still runs per commit: an app commit drops the recommendation cache, a
   file commit through `fileCommitInvalidation` (below), at most once per
   `FILE_COMMIT_INVALIDATION_INTERVAL_MS` (60s). `cacheSearchResult`
   refuses a result whose revision the hub has passed, and a lookup against an older revision

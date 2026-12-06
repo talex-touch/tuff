@@ -13,7 +13,11 @@ import {
 import type { files as filesSchema } from '../../../../../../db/schema'
 import type { FileTypeTag } from '../../constants'
 import type { FileProviderSearchFilters } from '../file-provider-search-result-service'
-import { NativeIndexFsEventsController, type NativeFsDeltaSummary } from './native-index-fsevents'
+import {
+  NativeIndexFsEventsController,
+  type NativeFsDeltaSummary,
+  type NativeIndexFsEventsDeps
+} from './native-index-fsevents'
 import { executeNativeArenaSearch } from './native-index-search'
 import {
   buildWatchRootsKey,
@@ -46,6 +50,7 @@ export interface FileProviderNativeIndexServiceDeps {
   extractFilters: (rawText: string) => FileProviderSearchFilters
   resolveExtensionsForTypeFilters: (typeFilters: Set<FileTypeTag>) => string[]
   onIndexMutated?: (mutation: NativeIndexMutation) => void
+  createWatcher?: NativeIndexFsEventsDeps['createWatcher']
   logInfo: (message: string, meta?: Record<string, unknown>) => void
   logDebug: (message: string, meta?: Record<string, unknown>) => void
   logWarn: (message: string, error?: unknown, meta?: Record<string, unknown>) => void
@@ -114,6 +119,7 @@ export class FileProviderNativeIndexService {
         this.deps.onIndexMutated?.({ kind: 'delta', summary })
       },
       onReplayUnavailable: () => this.scheduleCatchupScan(),
+      createWatcher: deps.createWatcher,
       logDebug: deps.logDebug,
       logWarn: deps.logWarn
     })

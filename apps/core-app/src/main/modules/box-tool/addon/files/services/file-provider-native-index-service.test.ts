@@ -12,11 +12,13 @@ vi.mock('electron', () => ({
 import { normalizeFsPath } from '@talex-touch/utils/common/file-scan-utils'
 import { TuffInputType } from '@talex-touch/utils'
 import { getTypeTagsForExtension, WHITELISTED_EXTENSIONS } from '../constants'
+import { getFileIndexSupport } from '@talex-touch/tuff-native/file-index'
 import {
   FileProviderNativeIndexService,
   type NativeIndexMutation
 } from './file-provider-native-index-service'
 import { FileProviderNativeBridge } from './native-index/file-provider-native-bridge'
+import { isRecommendableNewFile } from '../../../search-engine/recommendation/file-recommendation-admission'
 import { resolveExtensionsForTypeFilters, resolveTypeTag } from './file-provider-search-service'
 import { mapFileToTuffItem } from '../utils'
 
@@ -290,6 +292,9 @@ describe('FileProviderNativeIndexService (integration)', () => {
       onIndexMutated: (mutation) => {
         mutations.push({ mutation, readyAtCallback: trackedService.isReady() })
       },
+      // Disable real OS FSEvents delivery so the unlink + search() lazy-eviction assertion
+      // cannot race with background watcher callbacks on macOS.
+      createWatcher: () => null,
       logInfo: vi.fn(),
       logDebug: vi.fn(),
       logWarn: vi.fn()
@@ -313,6 +318,93 @@ describe('FileProviderNativeIndexService (integration)', () => {
     )
     expect(afterDelete?.items).toEqual([])
     expect(mutations).toEqual([])
+  })
+
+  it('forwards watcher delta notifications to onIndexMutated independently of lazy eviction', async () => {
+    if (!service.isSupported()) return
+
+    const mutations: NativeIndexMutation[] = []
+    let deliverEvents: ((events: Array<Record<string, unknown>>) => void) | null = null
+    const trackedService = new FileProviderNativeIndexService({
+      providerId: 'file-provider',
+      providerName: 'File Provider',
+      getWatchPaths: () => [watchDir],
+      getStorageDir: () => storageDir,
+      isContentIndexingEnabled: () => contentEnabled,
+      isPathAdmitted: (p) => normalizeFsPath(p).startsWith(watchDir),
+      normalizePath: (p) => normalizeFsPath(p),
+      buildItem: (file, exts) => mapFileToTuffItem(file, exts, 'file-provider', 'File Provider'),
+      extractFilters: extractSimpleFilters,
+      resolveExtensionsForTypeFilters,
+      onIndexMutated: (mutation) => {
+        mutations.push(mutation)
+      },
+      createWatcher: () =>
+        ({
+          start: (_opts: unknown, cb: (events: Array<Record<string, unknown>>) => void) => {
+            deliverEvents = cb
+            return {
+              replayingSinceWhen: true,
+              checkpoint: { volumeUuid: 'vol-test', currentEventId: '1' }
+            }
+          },
+          stop: vi.fn()
+        }) as never,
+      logInfo: vi.fn(),
+      logDebug: vi.fn(),
+      logWarn: vi.fn()
+    })
+    service = trackedService
+
+    await expect(trackedService.start()).resolves.toBe(true)
+    expect(mutations).toEqual([{ kind: 'full-scan' }])
+    mutations.length = 0
+
+    const freshShot = path.join(watchDir, 'watcher-shot.png')
+    const payload = 'png-payload-bytes'
+    await fs.writeFile(freshShot, payload)
+    const eventBatch = [
+      {
+        eventId: '2',
+        path: freshShot,
+        kind: 'file',
+        action: 'created',
+        flags: 0,
+        isHistoryDone: false
+      }
+    ]
+    const fsEventsInternal = (
+      trackedService as unknown as {
+        fsEvents: {
+          handleFsEvents: (events: Array<Record<string, unknown>>) => void
+          flushPendingEvents: () => Promise<void>
+        }
+      }
+    ).fsEvents
+    if (getFileIndexSupport().hasNativeFsevents) {
+      expect(deliverEvents).toBeTypeOf('function')
+      deliverEvents!(eventBatch)
+    } else {
+      fsEventsInternal.handleFsEvents(eventBatch)
+    }
+    await fsEventsInternal.flushPendingEvents()
+
+    expect(mutations).toEqual([
+      {
+        kind: 'delta',
+        summary: expect.objectContaining({
+          upserts: 1,
+          removedPaths: 0,
+          removedPrefixes: 0,
+          hasFreshRecommendableFile: isRecommendableNewFile({
+            path: freshShot,
+            size: Buffer.byteLength(payload),
+            isDir: false
+          }),
+          stormCollapsed: false
+        })
+      }
+    ])
   })
 })
 
