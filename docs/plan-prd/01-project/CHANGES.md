@@ -5,6 +5,12 @@
 
 ## 2026-12-06
 
+### release/v2.4.15-beta.19: CoreBox 推荐实时刷新、方案 C/回滚加固与截图 Rust/浮层 UI 精修（2026-12-06，PR `#2421`–`#2423`）
+
+- **CoreBox 空态推荐实时性与原生索引快车道（PR `#2421` `754f5d86a`）**：探索配额改为按 `firstSeenAt` 倒序准入并补齐冷启动 48 小时平台期决胜，解决旧未使用应用挤占新截图/文件槽位问题；在 macOS `NativeIndexFsEventsController` 与 `SearchIndexCommitDispatcher` 打通 3 秒新鲜文件刷新快车道（含两段式 0 字节截图落盘识别，真机实测 351 ms 触发刷新并排第 1），同步修复同秒缓存竞态与空态焦点保持。
+- **方案 C NUL 行加固、打包探针与文档校准（PR `#2422` `5ff8065a3`）**：`FileProviderSingleCopyContentCleanupService` 改用 `hex(CAST(f.content AS BLOB))` 读取与 `Uint8Array` SHA-256 校验（实机 7.26 GB APFS 副本 1.707 秒迁移 `18,628/18,628`、含 NUL 3/3 匹配）、增加 `unmatched === 0` 定格守卫及 `document-locators` 延迟压缩协同；修复 `search-split:app-evidence` 显式监听根过滤与 `login-recovery-probe` 自动排除 CoreBox 浮层窗；对齐 `README`、活审计、路线图与 SLSA OIDC 实测记录。
+- **回滚补齐冷却修复与截图 Rust/UI 优化（PR `#2423` `445b27d49`）**：`FileProviderEnrichmentResumeService` 空库启动探测不再触发 45 秒冷却，`search-split:app-evidence` 静默签名纳入 `file_extensions`；Rust `native-screenshot` `compose.rs` 升级为 O(周长) SDF 抗锯齿圆角与贴合圆角边框；`ScreenshotOverlay.vue` 修复 Retina 2× 标注画布放大错位、以画布内联输入框取代 `window.prompt()`、修复撤销/重做响应与拖拽历史刷爆、接通全部工具快捷键/Shift 吸附/输入框防误触、修正放大镜边缘偏移与工具栏/样式胶囊/角标防裁切并开放圆角切换；将单二进制 `tuff-helper` 后续收口记入长期债务池并推进 `v2.4.15-beta.19` 双语发布说明。
+
 ### release/v2.4.15-beta.18: 主进程减债、搜索单份存储、macOS/AI 深化与审计清零（2026-12-06，PR `#2416`–`#2419`）
 
 - **搜索存储方案 C & A8 损坏快照封顶（PR `#2416` `ec32e3713`）**：无需 SQLite DDL 迁移，通过 `file_extensions['content_hash']`（SHA-256）+ FTS5 `search_index` 回读消除 `files.content` 双写，并新增启动期分页迁移 `FileProviderSingleCopyContentCleanupService`；120 份 5–30 KB 文件真实 libSQL 实测将数据库由 `5,320,704 B` 压至 `3,432,448 B`（**-35.49%**、0 freelist、0 FTS 漂移）；同步在 `SearchIndexWriter` 封顶 `.corrupt*` 恢复快照仅保留最新 1 组（A8）。
