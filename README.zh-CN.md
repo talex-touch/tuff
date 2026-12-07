@@ -14,7 +14,7 @@
 
   [官网](https://tuff.tagzxia.com) · [下载](https://github.com/talex-touch/tuff/releases) · [文档](https://tuff.tagzxia.com/docs) · [插件商店](https://tuff.tagzxia.com/store)
 
-  [English](./README.md) | 简体中文
+  [English](./README.md) | 简体中文 | [Türkçe](./README.tr.md)
 
 </div>
 
@@ -24,7 +24,7 @@
 
 Tuff (原 TalexTouch) 是一个基于 Electron、TypeScript 和 Vue.js 构建的、本地优先、AI 原生、可无限扩展的桌面指令中心。它旨在成为您工作流的无缝延伸，帮助您更快地查找任何内容、执行任何指令。
 
-在任意界面按下 <kbd>⌘</kbd> <kbd>E</kbd>（Windows 与 Linux 为 <kbd>Ctrl</kbd> <kbd>E</kbd>）即可唤起 CoreBox。
+在任意界面按下 <kbd>⌥</kbd> <kbd>Space</kbd>（Windows 与 Linux 为 <kbd>Alt</kbd> <kbd>Space</kbd>）即可唤起 CoreBox。
 
 ## ⬇️ 下载
 
@@ -36,7 +36,7 @@ Tuff (原 TalexTouch) 是一个基于 Electron、TypeScript 和 Vue.js 构建的
 | Windows | `.exe` 安装器（x64） |
 | Linux | `.deb`（推荐） / `.AppImage` |
 
-Ubuntu 24.04 及以上请安装 `.deb` 而不是 AppImage。24.04 默认限制非特权用户命名空间，而 Electron 的沙箱需要它；`.deb` 会在安装时注册一份授予 `userns` 的 AppArmor 配置，AppImage 没有安装步骤，无处注册。若必须使用 AppImage，可用 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` 临时放开。相关追踪见 [#213](https://github.com/talex-touch/tuff/issues/213)，该 issue 仍在等待一份说明「用的是两者中哪一个」的复测报告。
+Ubuntu 24.04 及以上请安装 `.deb` 而不是 AppImage。24.04 默认限制非特权用户命名空间，而 Electron 的沙箱需要它；`.deb` 会在安装时注册一份授予 `userns` 的 AppArmor 配置，AppImage 没有安装步骤，无处注册。若必须使用 AppImage，可用 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` 在系统范围内关闭该限制（退出登录仍生效，直到重启或执行 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1` 恢复），或改用 `.deb`。相关追踪见 [#213](https://github.com/talex-touch/tuff/issues/213)，该 issue 仍在等待一份说明「用的是两者中哪一个」的复测报告。
 
 ## 📌 发布与平台状态
 

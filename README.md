@@ -14,7 +14,7 @@
 
   [Website](https://tuff.tagzxia.com) · [Download](https://github.com/talex-touch/tuff/releases) · [Docs](https://tuff.tagzxia.com/docs) · [Plugin store](https://tuff.tagzxia.com/store)
 
-  English | [简体中文](./README.zh-CN.md)
+  English | [简体中文](./README.zh-CN.md) | [Türkçe](./README.tr.md)
 
 </div>
 
@@ -24,7 +24,7 @@
 
 Tuff (formerly TalexTouch) is a local-first, AI-native, extensible desktop command center. It helps you find applications and files, run commands, automate workflows, and connect governed AI providers from one keyboard-first surface.
 
-Press <kbd>⌘</kbd> <kbd>E</kbd> (<kbd>Ctrl</kbd> <kbd>E</kbd> on Windows and Linux) from anywhere to open CoreBox.
+Press <kbd>⌥</kbd> <kbd>Space</kbd> (<kbd>Alt</kbd> <kbd>Space</kbd> on Windows and Linux) from anywhere to open CoreBox.
 
 ## ⬇️ Download
 
@@ -39,10 +39,11 @@ Prebuilt packages for all three platforms are published on the [Releases page](h
 On Ubuntu 24.04 and later, install from the `.deb` rather than the AppImage. 24.04 restricts
 unprivileged user namespaces by default, which Electron's sandbox needs; the `.deb` registers an
 AppArmor profile granting `userns` during installation, and an AppImage has no install step in
-which to do that. If you must use the AppImage, either allow it for that session with
-`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, or use the `.deb`. Tracked in
-[#213](https://github.com/talex-touch/tuff/issues/213), which is still waiting on a report that
-says which of the two was used.
+which to do that. If you must use the AppImage, you can disable the restriction system-wide with
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (this remains active after logout
+until reboot or restored with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1`), or
+use the `.deb` instead. Tracked in [#213](https://github.com/talex-touch/tuff/issues/213), which is
+still waiting on a report that says which of the two was used.
 
 ## 📌 Release and platform status
 
