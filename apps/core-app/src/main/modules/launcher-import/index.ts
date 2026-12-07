@@ -34,6 +34,19 @@ import {
 import { LauncherImportEvents } from '@talex-touch/utils/transport/sdk/domains/launcher-import'
 import { BaseModule } from '../abstract-base-module'
 import { discoverInstalledLaunchers, gunzipBounded, readBoundedSourceTree } from './discovery'
+import {
+  RaycastConfigImporter,
+  type ApplyRaycastConfigResult,
+  type RaycastConfigPreviewReport,
+  type RaycastDeepTargetWriter,
+  type RaycastMergeStrategy
+} from './raycast-config-importer'
+import {
+  RaycastScriptCommandImporter,
+  type ApplyRaycastScriptImportResult,
+  type RaycastScriptImportPreviewReport,
+  type RaycastScriptTargetWriter
+} from './raycast-script-importer'
 import { createTuffPluginTargetWriter } from './target-writer'
 
 const importLog = getLogger('launcher-import')
@@ -118,6 +131,8 @@ export class LauncherImportService {
   private readonly hostEnv: HostPathEnv
   private readonly previews = new Map<string, CachedPreviewEntry>()
   private readonly appliedFingerprints = new Set<string>()
+  private readonly raycastConfigImporter: RaycastConfigImporter
+  private readonly raycastScriptImporter: RaycastScriptCommandImporter
 
   constructor(options: LauncherImportServiceOptions = {}) {
     this.now = options.now ?? (() => Date.now())
@@ -126,6 +141,17 @@ export class LauncherImportService {
     this.maxFileSizeBytes = options.maxFileSizeBytes ?? DEFAULT_MAX_IMPORT_FILE_BYTES
     this.maxItemsPerSource = options.maxItemsPerSource ?? DEFAULT_MAX_IMPORT_ITEMS
     this.hostEnv = options.hostEnv ?? {}
+    this.raycastConfigImporter = new RaycastConfigImporter({
+      now: this.now,
+      previewTtlMs: this.previewTtlMs,
+      maxFileSizeBytes: this.maxFileSizeBytes,
+      maxItems: this.maxItemsPerSource
+    })
+    this.raycastScriptImporter = new RaycastScriptCommandImporter({
+      now: this.now,
+      previewTtlMs: this.previewTtlMs,
+      maxFileSizeBytes: this.maxFileSizeBytes
+    })
   }
 
   /**
@@ -490,9 +516,44 @@ export class LauncherImportService {
     this.previews.clear()
   }
 
+  async previewRaycastConfig(
+    targetPath: string,
+    readOptions: BoundedReadOptions = {}
+  ): Promise<RaycastConfigPreviewReport> {
+    return await this.raycastConfigImporter.previewRayconfig(targetPath, readOptions)
+  }
+
+  async applyRaycastConfig(
+    previewId: string,
+    targetWriter: RaycastDeepTargetWriter,
+    options: {
+      readonly selectedIds?: readonly string[]
+      readonly mergeStrategy?: RaycastMergeStrategy
+    } = {}
+  ): Promise<ApplyRaycastConfigResult> {
+    return await this.raycastConfigImporter.applyRayconfig(previewId, targetWriter, options)
+  }
+
+  async previewRaycastScriptCommands(
+    directoryOrFilePath: string,
+    readOptions: BoundedReadOptions = {}
+  ): Promise<RaycastScriptImportPreviewReport> {
+    return await this.raycastScriptImporter.previewDirectory(directoryOrFilePath, readOptions)
+  }
+
+  async applyRaycastScriptCommands(
+    previewId: string,
+    targetWriter: RaycastScriptTargetWriter,
+    selectedIds?: readonly string[]
+  ): Promise<ApplyRaycastScriptImportResult> {
+    return await this.raycastScriptImporter.applyImport(previewId, targetWriter, selectedIds)
+  }
+
   dispose(): void {
     this.previews.clear()
     this.appliedFingerprints.clear()
+    this.raycastConfigImporter.dispose()
+    this.raycastScriptImporter.dispose()
   }
 
   private buildReport(input: {
@@ -767,3 +828,5 @@ export const launcherImportModule = new LauncherImportModule()
 
 export * from './discovery'
 export * from './target-writer'
+export * from './raycast-config-importer'
+export * from './raycast-script-importer'
