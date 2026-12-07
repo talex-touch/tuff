@@ -17,24 +17,25 @@ import { RAYCAST_ELEMENT_SYMBOL, RAYCAST_FRAGMENT_SYMBOL, RaycastSecurityError }
 export const RAYCAST_MAX_SERIALIZED_TREE_BYTES = 2 * 1024 * 1024 // 2 MiB
 
 /**
- * Pure VM-realm bootstrap source evaluated inside `vm.createContext(..., {
+ * Pure VM-realm bootstrap evaluated inside `vm.createContext(Object.create(null), {
  *   codeGeneration: { strings: false, wasm: false },
  *   microtaskMode: 'afterEvaluate'
  * })`.
  *
- * Security invariant:
- * - Zero host-realm objects, functions, Promises, or Errors are ever exposed to guest code.
- * - All guest-visible APIs (`require`, `module`, `exports`, `console`, `@raycast/api`, `react`,
- *   hooks, Promises, Errors) are constructed strictly inside the VM realm.
- * - Host calls cross the membrane solely via primitive JSON strings through closure-private
- *   callbacks that never leak onto `globalThis` or guest objects.
- * - All guest execution (module eval, `Command()` render, `runNoView()`, `onAction()`,
- *   `onSubmit()`, `onSearchTextChange()`, and post-`await` microtask continuations) runs
- *   through a non-enumerable random-keyed VM trampoline invoked via `vm.Script.runInContext`
- *   with a hard V8 `{ timeout }`.
+ * Security invariants:
+ * - ZERO host-realm functions or objects are EVER passed into the VM realm (`initMembrane`
+ *   takes ONLY a single primitive JSON string `configJson`).
+ * - Because zero host JS frames can ever be on the VM call stack, even JIT-warmed stack-overflow
+ *   probes can only ever produce a VM-realm `RangeError` (whose `.constructor.constructor` is
+ *   the VM-realm `Function`, blocked by `codeGeneration: { strings: false }`).
+ * - Host I/O crosses the boundary exclusively via a pure JSON inbox/outbox protocol returned
+ *   as a primitive JSON string from the trampoline.
+ * - `globalThis.globalThis` and the random-keyed trampoline binding are locked non-writable
+ *   and non-configurable, and the trampoline is invoked by direct identifier (never via
+ *   mutable `globalThis[...]` property lookup).
  */
 const VM_MEMBRANE_BOOTSTRAP = `
-(function initMembrane(configJson, hostCallSync, hostCallAsync) {
+(function initMembrane(configJson) {
   'use strict';
 
   const _JSON_parse = JSON.parse;
@@ -42,7 +43,6 @@ const VM_MEMBRANE_BOOTSTRAP = `
   const _Promise = Promise;
   const _Error = Error;
   const _Object = Object;
-  const _Object_create = Object.create;
   const _Object_freeze = Object.freeze;
   const _Object_keys = Object.keys;
   const _Object_defineProperty = Object.defineProperty;
@@ -66,6 +66,16 @@ const VM_MEMBRANE_BOOTSTRAP = `
   const MAX_RENDER_DEPTH = 32;
   const MAX_RENDER_NODES = 2000;
   const MAX_NAV_DEPTH = 16;
+  const MAX_OUTBOX_LOGS = 100;
+  const MAX_PENDING_ASYNC_CALLS = 64;
+
+  // Lock globalThis itself so guest code cannot hijack globalThis with a Proxy
+  _Object_defineProperty(globalThis, 'globalThis', {
+    value: globalThis,
+    writable: false,
+    configurable: false,
+    enumerable: false
+  });
 
   function makeVmError(code, message) {
     const err = new _Error(_String(message || code || 'RAYCAST_ERROR'));
@@ -95,25 +105,44 @@ const VM_MEMBRANE_BOOTSTRAP = `
     }
   }
 
-  function callSync(op, payload) {
-    const raw = hostCallSync(op, _JSON_stringify(payload === undefined ? null : payload));
-    const parsed = _JSON_parse(raw);
-    if (!parsed.ok) {
-      throw makeVmError(parsed.code, parsed.message);
-    }
-    return parsed.value;
-  }
-
+  // ---- Pure VM-realm Outboxes (drained strictly as JSON after runInContext) ----
+  const logOutbox = [];
+  const asyncOutbox = [];
+  const settledRunsOutbox = [];
   let asyncCallSeq = 0;
   const pendingAsyncCalls = new _Map();
 
-  function callAsync(op, payload) {
+  function enqueueAsyncCall(op, payload) {
+    if (pendingAsyncCalls.size >= MAX_PENDING_ASYNC_CALLS) {
+      return _Promise.reject(
+        makeVmError('RAYCAST_ASYNC_LIMIT_EXCEEDED', 'Too many concurrent host API calls in sandbox')
+      );
+    }
     return new _Promise(function (resolve, reject) {
       asyncCallSeq += 1;
       const callId = 'async-' + asyncCallSeq;
       pendingAsyncCalls.set(callId, { resolve: resolve, reject: reject });
-      hostCallAsync(callId, op, _JSON_stringify(payload === undefined ? null : payload));
+      asyncOutbox.push({
+        callId: callId,
+        op: op,
+        payload: payload === undefined ? null : payload
+      });
     });
+  }
+
+  function buildEnvelope(body) {
+    const envelope = {
+      ok: _Boolean(body.ok),
+      logs: logOutbox.splice(0, logOutbox.length),
+      asyncCalls: asyncOutbox.splice(0, asyncOutbox.length),
+      settledRuns: settledRunsOutbox.splice(0, settledRunsOutbox.length)
+    };
+    const keys = _Object_keys(body);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (k !== 'ok') envelope[k] = body[k];
+    }
+    return _JSON_stringify(envelope);
   }
 
   // ---- Pure VM-realm Element & Hooks Runtime ----
@@ -393,22 +422,32 @@ const VM_MEMBRANE_BOOTSTRAP = `
   });
 
   const Clipboard = _Object_freeze({
-    copy: function (content) { return callAsync('clipboard.copy', { content: content }); },
-    paste: function (content) { return callAsync('clipboard.paste', { content: content }); },
-    readText: function () { return callAsync('clipboard.readText', {}); },
-    clear: function () { return callAsync('clipboard.clear', {}); }
+    copy: function (content) { return enqueueAsyncCall('clipboard.copy', { content: content }); },
+    paste: function (content) { return enqueueAsyncCall('clipboard.paste', { content: content }); },
+    readText: function () { return enqueueAsyncCall('clipboard.readText', {}); },
+    clear: function () { return enqueueAsyncCall('clipboard.clear', {}); }
   });
 
   const LocalStorage = _Object_freeze({
-    getItem: function (key) { return callAsync('storage.getItem', { key: key }); },
-    setItem: function (key, value) { return callAsync('storage.setItem', { key: key, value: value }); },
-    removeItem: function (key) { return callAsync('storage.removeItem', { key: key }); },
-    allItems: function () { return callAsync('storage.allItems', {}); },
-    clear: function () { return callAsync('storage.clear', {}); }
+    getItem: function (key) { return enqueueAsyncCall('storage.getItem', { key: key }); },
+    setItem: function (key, value) { return enqueueAsyncCall('storage.setItem', { key: key, value: value }); },
+    removeItem: function (key) { return enqueueAsyncCall('storage.removeItem', { key: key }); },
+    allItems: function () { return enqueueAsyncCall('storage.allItems', {}); },
+    clear: function () { return enqueueAsyncCall('storage.clear', {}); }
   });
 
+  const frozenPreferencesSnapshot = config.preferencesAllowed && config.preferences
+    ? _Object_freeze(config.preferences)
+    : null;
+
   function getPreferenceValues() {
-    return _Object_freeze(callSync('preferences.get', {}));
+    if (!config.preferencesAllowed || !frozenPreferencesSnapshot) {
+      throw makeVmError(
+        'RAYCAST_CAPABILITY_DENIED',
+        'Raycast extension "' + config.environment.extensionName + '" lacks capability "preferences.read": getPreferenceValues'
+      );
+    }
+    return frozenPreferencesSnapshot;
   }
 
   function showToast(optionsOrStyle, title, message) {
@@ -424,7 +463,7 @@ const VM_MEMBRANE_BOOTSTRAP = `
     } else {
       payload = { style: config.toast.Style.Success, title: '' };
     }
-    return callAsync('notifications.showToast', payload).then(function (info) {
+    return enqueueAsyncCall('notifications.showToast', payload).then(function (info) {
       let curStyle = info && info.style ? info.style : payload.style;
       let curTitle = info && info.title ? info.title : payload.title;
       let curMessage = info ? info.message : payload.message;
@@ -441,14 +480,14 @@ const VM_MEMBRANE_BOOTSTRAP = `
   }
 
   function showHUD(title, hudOptions) {
-    return callAsync('notifications.showHUD', {
+    return enqueueAsyncCall('notifications.showHUD', {
       title: _String(title || ''),
       options: hudOptions
     });
   }
 
   function open(target, application) {
-    return callAsync('open.url', {
+    return enqueueAsyncCall('open.url', {
       target: target,
       application: application
     });
@@ -467,7 +506,7 @@ const VM_MEMBRANE_BOOTSTRAP = `
             : undefined
         }
       : { title: '' };
-    return callAsync('notifications.confirmAlert', cleanOpts).then(function (accepted) {
+    return enqueueAsyncCall('notifications.confirmAlert', cleanOpts).then(function (accepted) {
       const ok = _Boolean(accepted);
       if (ok && alertOptions && alertOptions.primaryAction && typeof alertOptions.primaryAction.onAction === 'function') {
         return _Promise.resolve(alertOptions.primaryAction.onAction()).then(function () { return true; });
@@ -507,11 +546,12 @@ const VM_MEMBRANE_BOOTSTRAP = `
 
   // ---- Pure VM-realm Module System & Console ----
   function emitLog(level, args) {
+    if (logOutbox.length >= MAX_OUTBOX_LOGS) return;
     const parts = [];
     for (let i = 0; i < args.length; i += 1) {
       parts.push(safeSerializeForLog(args[i]));
     }
-    callSync('log', { level: level, message: parts.join(' ').slice(0, 512) });
+    logOutbox.push('[' + level + '] ' + parts.join(' ').slice(0, 512));
   }
 
   const vmConsole = _Object_freeze({
@@ -536,12 +576,12 @@ const VM_MEMBRANE_BOOTSTRAP = `
     );
   }
 
-  globalThis.module = vmModule;
-  globalThis.exports = vmModule.exports;
-  globalThis.require = vmRequire;
-  globalThis.console = vmConsole;
-  globalThis.__raycastCreateElement = createElement;
-  globalThis.__raycastFragment = FRAGMENT_SYM;
+  _Object_defineProperty(globalThis, 'module', { value: vmModule, writable: true, enumerable: true, configurable: false });
+  _Object_defineProperty(globalThis, 'exports', { value: vmModule.exports, writable: true, enumerable: true, configurable: false });
+  _Object_defineProperty(globalThis, 'require', { value: vmRequire, writable: false, enumerable: true, configurable: false });
+  _Object_defineProperty(globalThis, 'console', { value: vmConsole, writable: false, enumerable: true, configurable: false });
+  _Object_defineProperty(globalThis, '__raycastCreateElement', { value: createElement, writable: false, enumerable: false, configurable: false });
+  _Object_defineProperty(globalThis, '__raycastFragment', { value: FRAGMENT_SYM, writable: false, enumerable: false, configurable: false });
 
   // ---- Pure VM-realm Tree Serializer (Zero guest objects leave the VM) ----
   let cbSeq = 0;
@@ -679,10 +719,14 @@ const VM_MEMBRANE_BOOTSTRAP = `
     throw makeVmError('RAYCAST_COMMAND_EXPORT_INVALID', 'Command must export a default function');
   }
 
-  // ---- Non-enumerable Trampoline for Bounded Timeout Execution ----
+  // ---- Non-writable, Non-configurable Direct-Identifier Trampoline ----
   let pendingOpJson = null;
 
   function runOp(op) {
+    if (op.kind === 'drain') {
+      return buildEnvelope({ ok: true, navDepth: navStack.length });
+    }
+
     if (op.kind === 'render') {
       callbackMap.clear();
       pushTargetMap.clear();
@@ -705,7 +749,7 @@ const VM_MEMBRANE_BOOTSTRAP = `
         }
       }
       const tree = serializeNode(renderedNode, 0, { nodes: 0 });
-      return _JSON_stringify({
+      return buildEnvelope({
         ok: true,
         tree: tree,
         navDepth: navStack.length
@@ -722,10 +766,10 @@ const VM_MEMBRANE_BOOTSTRAP = `
         const runId = op.runId;
         ret.then(
           function () {
-            callSync('run-settled', { runId: runId, ok: true });
+            settledRunsOutbox.push({ runId: runId, ok: true });
           },
           function (err) {
-            callSync('run-settled', {
+            settledRunsOutbox.push({
               runId: runId,
               ok: false,
               code: err && typeof err.code === 'string' ? err.code : 'RAYCAST_NO_VIEW_FAILED',
@@ -733,15 +777,19 @@ const VM_MEMBRANE_BOOTSTRAP = `
             });
           }
         );
-        return _JSON_stringify({ ok: true, async: true, runId: runId });
+        return buildEnvelope({ ok: true, async: true, runId: runId });
       }
-      return _JSON_stringify({ ok: true, async: false });
+      return buildEnvelope({ ok: true, async: false });
     }
 
     if (op.kind === 'invoke-callback') {
       const fn = callbackMap.get(op.cbId);
       if (typeof fn !== 'function') {
-        return _JSON_stringify({ ok: false, code: 'RAYCAST_CALLBACK_NOT_FOUND', message: 'Callback not found' });
+        return buildEnvelope({
+          ok: false,
+          code: 'RAYCAST_CALLBACK_NOT_FOUND',
+          message: 'Callback not found'
+        });
       }
       const args = _Array_isArray(op.args) ? op.args : [];
       const ret = fn.apply(undefined, args);
@@ -751,10 +799,10 @@ const VM_MEMBRANE_BOOTSTRAP = `
           function () {
             const dirty = hookDirty;
             hookDirty = false;
-            callSync('run-settled', { runId: runId, ok: true, dirty: dirty, navDepth: navStack.length });
+            settledRunsOutbox.push({ runId: runId, ok: true, dirty: dirty, navDepth: navStack.length });
           },
           function (err) {
-            callSync('run-settled', {
+            settledRunsOutbox.push({
               runId: runId,
               ok: false,
               code: err && typeof err.code === 'string' ? err.code : 'RAYCAST_ACTION_FAILED',
@@ -762,30 +810,34 @@ const VM_MEMBRANE_BOOTSTRAP = `
             });
           }
         );
-        return _JSON_stringify({ ok: true, async: true, runId: runId });
+        return buildEnvelope({ ok: true, async: true, runId: runId });
       }
       const dirty = hookDirty;
       hookDirty = false;
-      return _JSON_stringify({ ok: true, async: false, dirty: dirty, navDepth: navStack.length });
+      return buildEnvelope({ ok: true, async: false, dirty: dirty, navDepth: navStack.length });
     }
 
     if (op.kind === 'push-target') {
       const target = pushTargetMap.get(op.pushId);
       if (target === undefined) {
-        return _JSON_stringify({ ok: false, code: 'RAYCAST_PUSH_TARGET_MISSING', message: 'Push target missing' });
+        return buildEnvelope({
+          ok: false,
+          code: 'RAYCAST_PUSH_TARGET_MISSING',
+          message: 'Push target missing'
+        });
       }
       pushNavTarget(target);
-      return _JSON_stringify({ ok: true, navDepth: navStack.length });
+      return buildEnvelope({ ok: true, navDepth: navStack.length });
     }
 
     if (op.kind === 'pop-nav') {
       popNavTarget();
-      return _JSON_stringify({ ok: true, navDepth: navStack.length });
+      return buildEnvelope({ ok: true, navDepth: navStack.length });
     }
 
     if (op.kind === 'settle-async') {
       const pending = pendingAsyncCalls.get(op.callId);
-      if (!pending) return _JSON_stringify({ ok: true });
+      if (!pending) return buildEnvelope({ ok: true });
       pendingAsyncCalls.delete(op.callId);
       const outcome = _JSON_parse(op.resultJson);
       if (outcome.ok) {
@@ -793,7 +845,7 @@ const VM_MEMBRANE_BOOTSTRAP = `
       } else {
         pending.reject(makeVmError(outcome.code, outcome.message));
       }
-      return _JSON_stringify({ ok: true });
+      return buildEnvelope({ ok: true });
     }
 
     if (op.kind === 'dispose') {
@@ -807,21 +859,21 @@ const VM_MEMBRANE_BOOTSTRAP = `
       pushTargetMap.clear();
       pendingAsyncCalls.clear();
       navStack.length = 0;
-      return _JSON_stringify({ ok: true });
+      return buildEnvelope({ ok: true });
     }
 
-    return _JSON_stringify({ ok: false, code: 'UNKNOWN_VM_OP', message: 'Unknown VM op' });
+    return buildEnvelope({ ok: false, code: 'UNKNOWN_VM_OP', message: 'Unknown VM op' });
   }
 
   _Object_defineProperty(globalThis, config.trampolineKey, {
     value: function tuffVmTrampoline() {
       const raw = pendingOpJson;
       pendingOpJson = null;
-      if (!raw) return '{"ok":true}';
+      if (!raw) return buildEnvelope({ ok: true });
       try {
         return runOp(_JSON_parse(raw));
       } catch (err) {
-        return _JSON_stringify({
+        return buildEnvelope({
           ok: false,
           code: err && typeof err.code === 'string' ? err.code : 'RAYCAST_VM_ERROR',
           message: err && typeof err.message === 'string' ? err.message : _String(err)
@@ -847,7 +899,30 @@ export interface RaycastVmMembraneOptions {
   readonly filename: string
   readonly timeoutMs: number
   readonly bridge: RaycastApiBridgeContext
+  readonly preferencesAllowed: boolean
   readonly onLog: (entry: string) => void
+}
+
+interface SettledRunEntry {
+  readonly runId: string
+  readonly ok: boolean
+  readonly dirty?: boolean
+  readonly navDepth?: number
+  readonly code?: string
+  readonly message?: string
+}
+
+interface OutboxAsyncCall {
+  readonly callId: string
+  readonly op: string
+  readonly payload: Record<string, unknown> | null
+}
+
+interface MembraneEnvelope extends Record<string, unknown> {
+  readonly ok: boolean
+  readonly logs?: readonly string[]
+  readonly asyncCalls?: readonly OutboxAsyncCall[]
+  readonly settledRuns?: readonly SettledRunEntry[]
 }
 
 interface PendingAsyncRun {
@@ -894,14 +969,16 @@ function extractErrorInfo(error: unknown, fallbackCode: string): { code: string;
 }
 
 /**
- * Hardened VM-realm membrane hosting a compiled Raycast extension command.
- * Guarantees zero host-object leakage into the VM realm, zero guest-object leakage into the host,
- * and V8 `{ timeout }` enforcement across module evaluation, renders, callbacks, and async continuations.
+ * Hardened VM-realm membrane hosting a compiled Raycast extension command with ZERO host
+ * functions or host objects injected into the VM context. All communication uses pure
+ * primitive JSON inbox/outbox envelopes with `microtaskMode: 'afterEvaluate'` and locked
+ * direct-identifier trampoline invocation under V8 `{ timeout }`.
  */
 export class RaycastVmMembrane {
   private readonly context: vm.Context
   private readonly controller: VmController
   private readonly trampolineScript: vm.Script
+  private readonly moduleScript: vm.Script
   private readonly timeoutMs: number
   private readonly bridge: RaycastApiBridgeContext
   private readonly onLog: (entry: string) => void
@@ -930,15 +1007,22 @@ export class RaycastVmMembrane {
     })
     const initFn = bootstrapScript.runInContext(this.context, {
       timeout: this.timeoutMs
-    }) as (
-      configJson: string,
-      hostCallSync: (op: string, payloadJson: string) => string,
-      hostCallAsync: (callId: string, op: string, payloadJson: string) => void
-    ) => VmController
+    }) as (configJson: string) => VmController
+
+    let snapshotPrefs: Record<string, unknown> | null = null
+    if (options.preferencesAllowed) {
+      try {
+        snapshotPrefs = { ...options.bridge.api.getPreferenceValues() }
+      } catch {
+        snapshotPrefs = null
+      }
+    }
 
     const configJson = JSON.stringify({
       trampolineKey,
       environment: options.bridge.api.environment,
+      preferencesAllowed: options.preferencesAllowed && snapshotPrefs !== null,
+      preferences: snapshotPrefs,
       icon: RaycastIcon,
       color: RaycastColor,
       image: Image,
@@ -950,32 +1034,30 @@ export class RaycastVmMembrane {
       intrinsics: RAYCAST_INTRINSIC
     })
 
-    this.controller = initFn(
-      configJson,
-      (op, payloadJson) => this.handleHostSync(op, payloadJson),
-      (callId, op, payloadJson) => {
-        void this.handleHostAsync(callId, op, payloadJson)
-      }
-    )
+    // ZERO host functions passed: `initFn` receives ONLY a primitive JSON string!
+    this.controller = initFn(configJson)
 
-    this.trampolineScript = new vm.Script(`globalThis[${JSON.stringify(trampolineKey)}]()`, {
+    // Direct non-writable/non-configurable global identifier call (immune to globalThis Proxy hijack)
+    this.trampolineScript = new vm.Script(`${trampolineKey}()`, {
       filename: 'tuff-raycast-trampoline.cjs'
     })
 
-    this.moduleScript = new vm.Script(options.bundledCjs, {
+    // Wrap bundled guest code inside a module function so top-level `let`/`const` cannot shadow global bindings
+    const wrappedModuleSource = `(function(exports, require, module) {\n${options.bundledCjs}\n})(exports, require, module);`
+    this.moduleScript = new vm.Script(wrappedModuleSource, {
       filename: options.filename
     })
   }
-
-  private readonly moduleScript: vm.Script
 
   private ensureModuleLoaded(): void {
     if (this.moduleLoaded) return
     this.moduleScript.runInContext(this.context, { timeout: this.timeoutMs })
     this.moduleLoaded = true
+    // Drain any module-load logs or outbox calls
+    this.execOp({ kind: 'drain' })
   }
 
-  private execOp(op: Record<string, unknown>): Record<string, unknown> {
+  private execOp(op: Record<string, unknown>): MembraneEnvelope {
     this.controller.queueOp(JSON.stringify(op))
     const raw = this.trampolineScript.runInContext(this.context, {
       timeout: this.timeoutMs
@@ -989,85 +1071,93 @@ export class RaycastVmMembrane {
         'VM membrane serialized output exceeded maximum size limit'
       )
     }
-    return JSON.parse(raw) as Record<string, unknown>
+    const envelope = JSON.parse(raw) as MembraneEnvelope
+    this.processOutboxes(envelope)
+
+    // When `microtaskMode: 'afterEvaluate'` finishes settling a VM Promise synchronously inside
+    // `runInContext` (e.g. already-resolved Promise or `settle-async`), its `.then()` pushed
+    // `settledRuns`/`asyncCalls`/`logs` AFTER `buildEnvelope` returned; drain once more if needed!
+    if (
+      (op.kind === 'run-no-view' || op.kind === 'invoke-callback' || op.kind === 'settle-async') &&
+      !this.disposed
+    ) {
+      this.controller.queueOp('{"kind":"drain"}')
+      const drainedRaw = this.trampolineScript.runInContext(this.context, {
+        timeout: this.timeoutMs
+      }) as string
+      if (typeof drainedRaw === 'string') {
+        this.processOutboxes(JSON.parse(drainedRaw) as MembraneEnvelope)
+      }
+    }
+
+    return envelope
   }
 
-  private handleHostSync(op: string, payloadJson: string): string {
-    try {
-      const payload = JSON.parse(payloadJson) as Record<string, unknown> | null
-      if (op === 'log') {
-        const level = typeof payload?.level === 'string' ? payload.level : 'log'
-        const message = typeof payload?.message === 'string' ? payload.message : ''
-        this.onLog(`[${level}] ${message}`)
-        return JSON.stringify({ ok: true })
+  private processOutboxes(envelope: MembraneEnvelope): void {
+    if (Array.isArray(envelope.logs)) {
+      for (const entry of envelope.logs) {
+        if (typeof entry === 'string') this.onLog(entry)
       }
-      if (op === 'preferences.get') {
-        const prefs = this.bridge.api.getPreferenceValues()
-        return JSON.stringify({ ok: true, value: prefs })
-      }
-      if (op === 'run-settled') {
-        const runId = typeof payload?.runId === 'string' ? payload.runId : ''
-        const pending = this.pendingRuns.get(runId)
+    }
+    if (Array.isArray(envelope.settledRuns)) {
+      for (const settled of envelope.settledRuns) {
+        const pending = this.pendingRuns.get(settled.runId)
         if (pending) {
           clearTimeout(pending.timer)
-          this.pendingRuns.delete(runId)
-          if (typeof payload?.navDepth === 'number') this.navDepth = payload.navDepth
+          this.pendingRuns.delete(settled.runId)
+          if (typeof settled.navDepth === 'number') this.navDepth = settled.navDepth
           pending.resolve({
-            ok: Boolean(payload?.ok),
-            dirty: Boolean(payload?.dirty),
-            navDepth: typeof payload?.navDepth === 'number' ? payload.navDepth : undefined,
-            code: typeof payload?.code === 'string' ? payload.code : undefined,
-            message: typeof payload?.message === 'string' ? payload.message : undefined
+            ok: Boolean(settled.ok),
+            dirty: Boolean(settled.dirty),
+            navDepth: settled.navDepth,
+            code: settled.code,
+            message: settled.message
           })
         }
-        return JSON.stringify({ ok: true })
       }
-      return JSON.stringify({
-        ok: false,
-        code: 'UNKNOWN_HOST_SYNC_OP',
-        message: `Unknown host sync op: ${op}`
-      })
-    } catch (error) {
-      const info = extractErrorInfo(error, 'RAYCAST_HOST_SYNC_ERROR')
-      return JSON.stringify({ ok: false, code: info.code, message: info.message })
+    }
+    if (Array.isArray(envelope.asyncCalls) && envelope.asyncCalls.length > 0) {
+      for (const call of envelope.asyncCalls) {
+        void this.dispatchHostAsync(call)
+      }
     }
   }
 
-  private async handleHostAsync(callId: string, op: string, payloadJson: string): Promise<void> {
+  private async dispatchHostAsync(call: OutboxAsyncCall): Promise<void> {
     let resultJson: string
     try {
-      const payload = (JSON.parse(payloadJson) as Record<string, unknown> | null) ?? {}
-      if (op === 'clipboard.copy') {
+      const payload = call.payload ?? {}
+      if (call.op === 'clipboard.copy') {
         await this.bridge.api.Clipboard.copy(payload.content as string)
         resultJson = JSON.stringify({ ok: true })
-      } else if (op === 'clipboard.paste') {
+      } else if (call.op === 'clipboard.paste') {
         await this.bridge.api.Clipboard.paste(payload.content as string)
         resultJson = JSON.stringify({ ok: true })
-      } else if (op === 'clipboard.readText') {
+      } else if (call.op === 'clipboard.readText') {
         const text = await this.bridge.api.Clipboard.readText()
         resultJson = JSON.stringify({ ok: true, value: text })
-      } else if (op === 'clipboard.clear') {
+      } else if (call.op === 'clipboard.clear') {
         await this.bridge.api.Clipboard.clear()
         resultJson = JSON.stringify({ ok: true })
-      } else if (op === 'storage.getItem') {
+      } else if (call.op === 'storage.getItem') {
         const value = await this.bridge.api.LocalStorage.getItem(payload.key as string)
         resultJson = JSON.stringify({ ok: true, value })
-      } else if (op === 'storage.setItem') {
+      } else if (call.op === 'storage.setItem') {
         await this.bridge.api.LocalStorage.setItem(
           payload.key as string,
           payload.value as string | number | boolean
         )
         resultJson = JSON.stringify({ ok: true })
-      } else if (op === 'storage.removeItem') {
+      } else if (call.op === 'storage.removeItem') {
         await this.bridge.api.LocalStorage.removeItem(payload.key as string)
         resultJson = JSON.stringify({ ok: true })
-      } else if (op === 'storage.allItems') {
+      } else if (call.op === 'storage.allItems') {
         const items = await this.bridge.api.LocalStorage.allItems()
         resultJson = JSON.stringify({ ok: true, value: items })
-      } else if (op === 'storage.clear') {
+      } else if (call.op === 'storage.clear') {
         await this.bridge.api.LocalStorage.clear()
         resultJson = JSON.stringify({ ok: true })
-      } else if (op === 'notifications.showToast') {
+      } else if (call.op === 'notifications.showToast') {
         const handle = await this.bridge.api.showToast({
           style: payload.style as 'SUCCESS' | 'FAILURE' | 'ANIMATED',
           title: String(payload.title ?? ''),
@@ -1077,19 +1167,19 @@ export class RaycastVmMembrane {
           ok: true,
           value: { style: handle.style, title: handle.title, message: handle.message }
         })
-      } else if (op === 'notifications.showHUD') {
+      } else if (call.op === 'notifications.showHUD') {
         await this.bridge.api.showHUD(
           String(payload.title ?? ''),
           payload.options as { clearRootSearch?: boolean } | undefined
         )
         resultJson = JSON.stringify({ ok: true })
-      } else if (op === 'open.url') {
+      } else if (call.op === 'open.url') {
         await this.bridge.api.open(
           payload.target as string,
           payload.application as string | undefined
         )
         resultJson = JSON.stringify({ ok: true })
-      } else if (op === 'notifications.confirmAlert') {
+      } else if (call.op === 'notifications.confirmAlert') {
         const accepted = await this.bridge.api.confirmAlert({
           title: String(payload.title ?? ''),
           ...(payload.message !== undefined ? { message: String(payload.message) } : {})
@@ -1099,7 +1189,7 @@ export class RaycastVmMembrane {
         resultJson = JSON.stringify({
           ok: false,
           code: 'UNKNOWN_HOST_ASYNC_OP',
-          message: `Unknown host async op: ${op}`
+          message: `Unknown host async op: ${call.op}`
         })
       }
     } catch (error) {
@@ -1110,9 +1200,8 @@ export class RaycastVmMembrane {
     if (this.disposed) return
 
     try {
-      this.execOp({ kind: 'settle-async', callId, resultJson })
+      this.execOp({ kind: 'settle-async', callId: call.callId, resultJson })
     } catch (error) {
-      // If a post-await continuation timed out or crashed inside the VM, fail any waiting runs cleanly
       const info = extractErrorInfo(error, 'RAYCAST_VM_TIMEOUT')
       for (const [runId, pending] of Array.from(this.pendingRuns.entries())) {
         clearTimeout(pending.timer)
@@ -1239,14 +1328,13 @@ export class RaycastVmMembrane {
   }
 
   /**
-   * Invokes a VM-registered callback (e.g., `onAction`, `onSubmit`, `onSearchTextChange`)
-   * inside the VM under `{ timeout }`.
+   * Invokes a VM-registered callback (`onAction`, `onSubmit`, etc.) inside the VM under `{ timeout }`.
    */
   async invokeCallback(cbId: string, args: unknown[]): Promise<{ dirty: boolean }> {
     this.runSeq += 1
     const runId = `cb-run-${this.runSeq}`
     const settledPromise = this.createPendingRun(runId)
-    let res: Record<string, unknown>
+    let res: MembraneEnvelope
     try {
       res = this.execOp({ kind: 'invoke-callback', cbId, runId, args })
     } catch (error) {

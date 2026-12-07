@@ -528,6 +528,7 @@ export class RaycastCommandSession {
       filename: `${this.compiled.manifest.name}/${this.compiled.command.name}.cjs`,
       timeoutMs,
       bridge: this.bridge,
+      preferencesAllowed: this.options.policy.granted.has('preferences.read'),
       onLog: (entry) => {
         if (this.logs.length < 100) this.logs.push(entry)
       }

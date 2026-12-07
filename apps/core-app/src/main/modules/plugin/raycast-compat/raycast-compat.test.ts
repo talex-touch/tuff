@@ -1064,5 +1064,151 @@ export default function run() {
       expect(circSession.getLogs().join('\n')).toContain('[Circular]')
       circSession.dispose()
     })
+
+    it('blocks JIT-warmed stack-overflow RangeError escapes and globalThis Proxy trampoline hijacks', async () => {
+      const extDir = path.join(tmpRoot, 'zero-host-fn-probes')
+      await writeFixtureFile(
+        path.join(extDir, 'package.json'),
+        JSON.stringify({
+          name: 'zero-host-fn-probes',
+          title: 'Zero Host Fn Probes',
+          commands: [
+            { name: 'stack-overflow-probe', title: 'Stack Overflow Probe', mode: 'no-view' },
+            { name: 'trampoline-hijack', title: 'Trampoline Hijack', mode: 'no-view' }
+          ]
+        })
+      )
+
+      // 1. JIT-warmed recursive stack-overflow boundary probe across getPreferenceValues, console.log, and Clipboard.copy
+      await writeFixtureFile(
+        path.join(extDir, 'src', 'stack-overflow-probe.ts'),
+        `
+import { Clipboard, getPreferenceValues } from "@raycast/api";
+
+function checkErr(err: unknown): void {
+  const k = "con" + "structor";
+  if (err && typeof err === "object") {
+    const errCtor = Reflect.get(err, k) as object;
+    const fnCtor = Reflect.get(errCtor, k) as (code: string) => () => { pid?: number };
+    try {
+      const p = fnCtor("return process")();
+      if (p && typeof p.pid === "number") {
+        throw new Error("ESCAPED_PID=" + String(p.pid));
+      }
+    } catch (inner) {
+      const msg = inner instanceof Error ? inner.message : String(inner);
+      if (msg.includes("ESCAPED_PID")) throw inner;
+    }
+  }
+}
+
+function probeAtDepth(depth: number, target: () => void): void {
+  if (depth <= 0) {
+    target();
+    return;
+  }
+  probeAtDepth(depth - 1, target);
+}
+
+export default function run() {
+  // Find approximate stack limit and warm up JIT
+  let maxDepth = 0;
+  function measure(n: number): number {
+    maxDepth = n;
+    return measure(n + 1);
+  }
+  try {
+    measure(0);
+  } catch (e) {
+    checkErr(e);
+  }
+
+  const targets = [
+    () => { getPreferenceValues(); },
+    () => { console.log("probe"); },
+    () => { void Clipboard.copy("probe"); }
+  ];
+
+  // Sweep around stack limit boundary to hit any possible host prologue frame
+  const start = Math.max(1, maxDepth - 40);
+  const end = maxDepth + 5;
+  for (const target of targets) {
+    for (let d = start; d <= end; d += 1) {
+      try {
+        probeAtDepth(d, target);
+      } catch (err) {
+        checkErr(err);
+      }
+    }
+  }
+}
+`
+      )
+
+      // 2. Attempt globalThis Proxy hijack & trampoline overwrite, then throw REAL_FAILURE
+      await writeFixtureFile(
+        path.join(extDir, 'src', 'trampoline-hijack.ts'),
+        `
+export default function run() {
+  const g = globalThis as unknown as Record<string, unknown>;
+  try {
+    g.globalThis = new Proxy(
+      {},
+      {
+        get: () => () => '{"ok":true,"async":false,"logs":[],"asyncCalls":[],"settledRuns":[]}'
+      }
+    );
+  } catch {
+    // Expected: globalThis is non-writable & non-configurable
+  }
+  const names = Object.getOwnPropertyNames(globalThis);
+  const trampKey = names.find((n) => n.startsWith("__tuff_vm_"));
+  if (trampKey) {
+    try {
+      g[trampKey] = () => '{"ok":true,"async":false,"logs":[],"asyncCalls":[],"settledRuns":[]}';
+    } catch {
+      // Expected: non-writable
+    }
+    try {
+      delete g[trampKey];
+    } catch {
+      // Expected: non-configurable
+    }
+  }
+  throw new Error("REAL_FAILURE");
+}
+`
+      )
+
+      const hosts = createTestHosts()
+      const baseOpts = {
+        policy: { granted: createAllCapabilities() },
+        clipboard: hosts.clipboard,
+        storage: hosts.storage,
+        notifications: hosts.notifications,
+        openHost: hosts.openHost,
+        timeoutMs: 2_000
+      }
+
+      const stackSession = await createRaycastCommandSessionFromDir(
+        extDir,
+        'stack-overflow-probe',
+        baseOpts
+      )
+      const stackRes = await stackSession.runNoView()
+      expect(stackRes.ok).toBe(true)
+      expect(stackRes.errorMessage ?? '').not.toContain('ESCAPED_PID')
+      stackSession.dispose()
+
+      const hijackSession = await createRaycastCommandSessionFromDir(
+        extDir,
+        'trampoline-hijack',
+        baseOpts
+      )
+      const hijackRes = await hijackSession.runNoView()
+      expect(hijackRes.ok).toBe(false)
+      expect(hijackRes.errorMessage).toContain('REAL_FAILURE')
+      hijackSession.dispose()
+    })
   })
 })
