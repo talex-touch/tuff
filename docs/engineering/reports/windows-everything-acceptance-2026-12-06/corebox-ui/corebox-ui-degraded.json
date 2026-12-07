@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "kind": "everything-corebox-ui-evidence",
+  "createdAt": "2026-12-06T15:58:16.571Z",
+  "runtime": {
+    "packaged": true,
+    "mode": "packaged-app",
+    "platform": "win32",
+    "appVersion": "2.4.15-beta.19",
+    "profileIsolated": true
+  },
+  "backend": {
+    "expected": "unavailable",
+    "observed": "unavailable",
+    "available": false,
+    "health": "degraded",
+    "version": null,
+    "errorCode": "No available Everything backend (SDK/CLI)",
+    "fallbackChain": [
+      "sdk-napi",
+      "cli",
+      "unavailable"
+    ],
+    "statusChannelAvailable": true
+  },
+  "window": {
+    "coreBoxVisible": true,
+    "visibilityState": "visible",
+    "resultSurfaceVisible": false,
+    "screenshotCount": 4
+  },
+  "emptyState": {
+    "query": "tuff-corebox-empty-state-7c41q9",
+    "observed": true,
+    "rowCount": 0,
+    "reason": "No available Everything backend (SDK/CLI)"
+  },
+  "degradedState": {
+    "observed": true,
+    "zeroResultRows": true,
+    "coreBoxInteractive": true,
+    "backend": "unavailable",
+    "backendReason": "No available Everything backend (SDK/CLI)",
+    "noticeVisible": true
+  },
+  "redaction": {
+    "queryIncluded": false,
+    "resultPathsIncluded": false,
+    "resultTitlesIncluded": false,
+    "userHomeIncluded": false
+  },
+  "modes": [
+    {
+      "mode": "normal",
+      "query": "tuff-everything-ci-marker.txt",
+      "attempted": true,
+      "resultSource": "none",
+      "rowCount": 0,
+      "markerMatchCount": 0,
+      "emptyResult": true,
+      "noticeVisible": false,
+      "durationMs": 30113,
+      "screenshot": "corebox-everything-normal-2026-12-06T15-57-41-406Z.png",
+      "domSnapshot": "corebox-everything-normal-2026-12-06T15-57-41-406Z-dom.json"
+    },
+    {
+      "mode": "explicit-file",
+      "query": "@file tuff-everything-ci-marker.txt",
+      "attempted": true,
+      "resultSource": "none",
+      "rowCount": 0,
+      "markerMatchCount": 0,
+      "emptyResult": true,
+      "noticeVisible": true,
+      "durationMs": 2026,
+      "screenshot": "corebox-everything-explicit-file-2026-12-06T15-57-43-771Z.png",
+      "domSnapshot": "corebox-everything-explicit-file-2026-12-06T15-57-43-771Z-dom.json"
+    },
+    {
+      "mode": "structured-filter",
+      "query": "ext:txt tuff-everything-ci-marker",
+      "attempted": true,
+      "resultSource": "none",
+      "rowCount": 0,
+      "markerMatchCount": 0,
+      "emptyResult": true,
+      "noticeVisible": false,
+      "durationMs": 30074,
+      "screenshot": "corebox-everything-structured-filter-2026-12-06T15-58-14-211Z.png",
+      "domSnapshot": "corebox-everything-structured-filter-2026-12-06T15-58-14-211Z-dom.json"
+    }
+  ],
+  "artifacts": {
+    "screenshots": [
+      "corebox-everything-normal-2026-12-06T15-57-41-406Z.png",
+      "corebox-everything-explicit-file-2026-12-06T15-57-43-771Z.png",
+      "corebox-everything-structured-filter-2026-12-06T15-58-14-211Z.png",
+      "corebox-everything-empty-2026-12-06T15-58-16-552Z.png"
+    ],
+    "domSnapshots": [
+      "corebox-everything-normal-2026-12-06T15-57-41-406Z-dom.json",
+      "corebox-everything-explicit-file-2026-12-06T15-57-43-771Z-dom.json",
+      "corebox-everything-structured-filter-2026-12-06T15-58-14-211Z-dom.json"
+    ]
+  }
+}

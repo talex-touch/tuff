@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildReleaseNotesEvidenceChecks,
+  dismissDialogExpression,
   navigateToUpdatePageExpression,
   readReleaseNotesDomExpression,
   attachableTargets,
@@ -167,6 +168,10 @@ describe('expressions and artefact names', () => {
     expect(source).toContain('.whats-changed-dialog__summary li')
     expect(source).toContain('.whats-changed-dialog__actions')
     expect(source).toContain('.SettingsPage')
+  })
+
+  it('dismisses the release-notes dialog via its action button before routing', () => {
+    expect(dismissDialogExpression()).toContain('.whats-changed-dialog__actions button')
   })
 
   it('navigates to the hash the judge checks for', () => {

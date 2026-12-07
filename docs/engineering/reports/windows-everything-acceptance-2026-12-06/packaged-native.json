@@ -1,0 +1,9 @@
+{
+  "schema": "windows-everything-packaged-native/v1",
+  "ok": true,
+  "wrapper": "everything.js",
+  "resourceManifest": "everything-resources.js",
+  "native": "tuff_native_everything.node",
+  "nativeSize": 189440,
+  "nativeSha256": "e4896435a6e89e4ef1360b1b84548172cfc265c671ceb2b5351d772734d8d74f"
+}

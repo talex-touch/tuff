@@ -1,0 +1,26 @@
+{
+  "schema": "everything-cli-selfcheck/v1",
+  "ok": true,
+  "backend": "cli",
+  "platform": "win32",
+  "version": "1.1.0.30",
+  "nonEmptySampleCount": 200,
+  "queryIncluded": false,
+  "resultPathsIncluded": false,
+  "performance": {
+    "sampleCount": 200,
+    "durationSampleCount": 200,
+    "p50Ms": 9,
+    "p95Ms": 11,
+    "maxMs": 14.0,
+    "successCount": 200,
+    "timeoutCount": 0,
+    "errorCount": 0,
+    "abortedCount": 0,
+    "sdkCount": 0,
+    "cliCount": 200,
+    "fallbackCount": 200,
+    "fallbackRatio": 1
+  },
+  "errorCode": null
+}

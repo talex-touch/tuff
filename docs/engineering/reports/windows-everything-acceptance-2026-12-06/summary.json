@@ -1,0 +1,12 @@
+{
+  "schema": "windows-everything-production-evidence/v1",
+  "ok": true,
+  "sampleCount": 200,
+  "states": [
+    "sdk-napi",
+    "cli",
+    "unavailable"
+  ],
+  "queryIncluded": false,
+  "resultPathsIncluded": false
+}
