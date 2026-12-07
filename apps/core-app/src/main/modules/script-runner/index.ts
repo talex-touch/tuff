@@ -47,6 +47,20 @@ export function assertHostOwnedScriptRunner(context: HandlerContext): void {
   }
 }
 
+export interface ScriptRunnerNavigationGuardWebContents {
+  setWindowOpenHandler: (handler: () => { action: 'deny' }) => void
+  on: (event: 'will-navigate', listener: (event: { preventDefault: () => void }) => void) => void
+}
+
+export function installScriptRunnerNavigationGuards(
+  webContents: ScriptRunnerNavigationGuardWebContents
+): void {
+  webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  webContents.on('will-navigate', (event) => {
+    event.preventDefault()
+  })
+}
+
 function resolvePreloadPath(): string {
   const root = app?.getAppPath?.() ?? process.cwd()
   return path.join(root, 'out', 'preload', 'index.js')
@@ -220,6 +234,7 @@ export class ScriptRunnerModule extends BaseModule<TalexEvents> {
       })
 
       try {
+        installScriptRunnerNavigationGuards(win.window.webContents)
         if (process.platform === 'darwin') {
           win.window.setAlwaysOnTop(true, 'floating')
         }

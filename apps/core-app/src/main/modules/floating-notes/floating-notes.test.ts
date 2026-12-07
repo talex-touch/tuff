@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MarkdownNotesRepository } from './repository'
 import { FloatingNotesQuitGuard } from './quit-guard'
 import { FloatingNotesSearchProvider } from './provider'
-import { FloatingNotesModule, assertHostOwnedFloatingNotes } from './index'
+import {
+  FloatingNotesModule,
+  assertHostOwnedFloatingNotes,
+  installFloatingNotesNavigationGuards
+} from './index'
 
 vi.mock('electron', () => ({
   app: {
@@ -215,5 +219,42 @@ describe('FloatingNotesSearchProvider & FloatingNotesModule', () => {
     expect(noteItem).toBeTruthy()
     await provider.onExecute({ item: noteItem } as never)
     expect(opened.at(-1)).toEqual({ noteId: note.id })
+  })
+
+  it('installs setWindowOpenHandler and will-navigate guards routing only safe external URLs to OS browser', async () => {
+    const openedExternal: string[] = []
+    let windowOpenHandler: ((details: { url: string }) => { action: 'deny' }) | null = null
+    let willNavigateHandler: ((event: { preventDefault: () => void }, url: string) => void) | null =
+      null
+
+    installFloatingNotesNavigationGuards(
+      {
+        setWindowOpenHandler(handler) {
+          windowOpenHandler = handler
+        },
+        on(_event, listener) {
+          willNavigateHandler = listener
+        }
+      },
+      async (url) => {
+        openedExternal.push(url)
+      }
+    )
+
+    expect(windowOpenHandler).toBeTypeOf('function')
+    expect(willNavigateHandler).toBeTypeOf('function')
+
+    expect(windowOpenHandler!({ url: 'https://tuff.tagzxia.com/docs' })).toEqual({ action: 'deny' })
+    expect(windowOpenHandler!({ url: 'javascript:alert(1)' })).toEqual({ action: 'deny' })
+    expect(windowOpenHandler!({ url: 'https://user:pass@example.com/secret' })).toEqual({
+      action: 'deny'
+    })
+
+    const preventDefault = vi.fn()
+    willNavigateHandler!({ preventDefault }, 'https://example.com/page')
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+
+    await Promise.resolve()
+    expect(openedExternal).toEqual(['https://tuff.tagzxia.com/docs', 'https://example.com/page'])
   })
 })

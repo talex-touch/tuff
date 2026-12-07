@@ -20,7 +20,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { buildWindowArgs } from '@talex-touch/utils/renderer/window-role'
 import { getTuffTransportMain } from '@talex-touch/utils/transport/main'
-import { app, dialog } from 'electron'
+import { app, dialog, shell } from 'electron'
 import {
   floatingNotesCreateEvent,
   floatingNotesDeleteEvent,
@@ -43,6 +43,7 @@ import { getCurrentTouchApp } from '../../core/main-runtime-state'
 import { TouchWindow } from '../../core/touch-window'
 import { buildWindowWebPreferences } from '../../core/window-security-profile'
 import { createLogger } from '../../utils/logger'
+import { openValidatedExternalUrl } from '../../utils/external-url-policy'
 import { getCoreBoxRendererUrl } from '../../utils/renderer-url'
 import { BaseModule } from '../abstract-base-module'
 import searchEngineCore from '../box-tool/search-engine/search-core'
@@ -59,6 +60,45 @@ export function assertHostOwnedFloatingNotes(context: HandlerContext): void {
       `[FloatingNotes] Plugin '${pluginId}' cannot access floating notes control plane`
     )
   }
+}
+
+export interface UtilityNavigationGuardWebContents {
+  setWindowOpenHandler: (handler: (details: { url: string }) => { action: 'deny' }) => void
+  on: (
+    event: 'will-navigate',
+    listener: (event: { preventDefault: () => void }, url: string) => void
+  ) => void
+}
+
+function isSafeBrowserExternalUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      !parsed.username &&
+      !parsed.password
+    )
+  } catch {
+    return false
+  }
+}
+
+export function installFloatingNotesNavigationGuards(
+  webContents: UtilityNavigationGuardWebContents,
+  openExternal: (url: string) => Promise<void> = (url) => shell.openExternal(url)
+): void {
+  webContents.setWindowOpenHandler(({ url }) => {
+    if (isSafeBrowserExternalUrl(url)) {
+      void openValidatedExternalUrl(url, { opener: openExternal }).catch(() => undefined)
+    }
+    return { action: 'deny' }
+  })
+  webContents.on('will-navigate', (event, url) => {
+    event.preventDefault()
+    if (isSafeBrowserExternalUrl(url)) {
+      void openValidatedExternalUrl(url, { opener: openExternal }).catch(() => undefined)
+    }
+  })
 }
 
 export interface FloatingNotesModuleOptions {
@@ -405,6 +445,7 @@ export class FloatingNotesModule extends BaseModule<TalexEvents> {
       })
 
       try {
+        installFloatingNotesNavigationGuards(win.window.webContents)
         win.window.webContents.on('before-input-event', (event, input) => {
           this.quitGuard.handleBeforeInputEvent(input, () => event.preventDefault())
         })

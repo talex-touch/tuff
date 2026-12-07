@@ -1,22 +1,31 @@
 <script name="App" lang="ts" setup>
+import { hasWindow } from '@talex-touch/utils/env'
 import { isAssistantWindow, isCoreBox } from '@talex-touch/utils/renderer'
 import { until } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { useBeginnerGuide } from '~/composables/useBeginnerGuide'
 import { useStartupInfo } from '~/modules/hooks/useStartupInfo'
+import { setupLanguageSync, useLanguage } from '~/modules/lang'
 import Beginner from '~/views/base/begin/Beginner.vue'
 import AppShell from '~/views/layout/AppShell.vue'
 import AppEntrance from './AppEntrance.vue'
+
+const STANDALONE_UTILITY_HASH_PREFIXES = ['#/floating-notes', '#/script-runner'] as const
 
 const MainWindowRuntimeServices = defineAsyncComponent(
   () => import('~/components/app/MainWindowRuntimeServices.vue')
 )
 useStartupInfo()
 const currentRoute = useRoute()
-const isStandaloneUtilityRoute = computed(() =>
-  Boolean((currentRoute.meta as { standaloneUtility?: boolean } | undefined)?.standaloneUtility)
+const isStandaloneUtilityHash =
+  hasWindow() &&
+  STANDALONE_UTILITY_HASH_PREFIXES.some((prefix) => window.location.hash.startsWith(prefix))
+const isStandaloneUtilityRoute = computed(
+  () =>
+    isStandaloneUtilityHash ||
+    Boolean((currentRoute.meta as { standaloneUtility?: boolean } | undefined)?.standaloneUtility)
 )
-const isLightweightWindow = isCoreBox() || isAssistantWindow()
+const isLightweightWindow = isCoreBox() || isAssistantWindow() || isStandaloneUtilityHash
 
 const { visible: beginner, open: openBeginner } = useBeginnerGuide()
 const mainRuntimeReady = ref(isLightweightWindow)
@@ -30,6 +39,17 @@ function handleBeginnerRequired(): void {
  * Initialize renderer-only services once the lifecycle is ready.
  */
 async function init(): Promise<void> {
+  if (isStandaloneUtilityHash) {
+    try {
+      const { initializeLanguage } = useLanguage()
+      await initializeLanguage()
+      setupLanguageSync()
+    } catch {
+      // Fall back to default locale if hydration is unavailable in utility popup.
+    }
+    return
+  }
+
   if (isLightweightWindow) {
     return
   }

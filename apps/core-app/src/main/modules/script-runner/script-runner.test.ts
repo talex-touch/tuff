@@ -10,7 +10,7 @@ import {
   extractProgressHint,
   type ScriptProcessSpawner
 } from './stream-controller'
-import { assertHostOwnedScriptRunner } from './index'
+import { assertHostOwnedScriptRunner, installScriptRunnerNavigationGuards } from './index'
 
 vi.mock('electron', () => ({
   app: {
@@ -133,6 +133,60 @@ describe('ScriptStreamController', () => {
     const snapshot = controller.getRun(started.run?.runId)
     expect(snapshot?.truncated).toBe(true)
     expect((snapshot?.chunks.length ?? 0) < 6).toBe(true)
+  })
+
+  it('clips a single oversized UTF-8 stdout chunk to maxOutputBytes before storing or emitting', async () => {
+    const fakeChild = new FakeChildProcess()
+    const emittedChunks: string[] = []
+    const controller = new ScriptStreamController({
+      spawnProcess: () => fakeChild as unknown as ChildProcess,
+      maxOutputBytes: 32,
+      maxChunks: 10,
+      onChunk: (chunk) => emittedChunks.push(chunk.text)
+    })
+
+    const started = await controller.start({
+      title: 'huge-single-chunk',
+      executable: '/bin/echo',
+      args: ['big'],
+      cwd: tempDir
+    })
+    expect(started.ok).toBe(true)
+
+    // Single chunk well above 32 bytes, containing multi-byte Chinese characters
+    fakeChild.stdout.write(Buffer.from('前缀内容'.repeat(20) + '尾部结束', 'utf8'))
+    fakeChild.emit('close', 0, null)
+
+    const snapshot = controller.getRun(started.run?.runId)
+    expect(snapshot?.truncated).toBe(true)
+    expect(emittedChunks).toHaveLength(1)
+    expect(Buffer.byteLength(emittedChunks[0]!, 'utf8')).toBeLessThanOrEqual(32)
+    expect(emittedChunks[0]).toContain('尾部结束')
+    expect(emittedChunks[0]).not.toContain('\uFFFD')
+    const storedBytes = (snapshot?.chunks ?? []).reduce(
+      (sum, c) => sum + Buffer.byteLength(c.text, 'utf8'),
+      0
+    )
+    expect(storedBytes).toBeLessThanOrEqual(32)
+  })
+
+  it('installs strict deny setWindowOpenHandler and will-navigate guard on Script Runner window', () => {
+    let windowOpenHandler: (() => { action: 'deny' }) | null = null
+    let willNavigateHandler: ((event: { preventDefault: () => void }) => void) | null = null
+
+    installScriptRunnerNavigationGuards({
+      setWindowOpenHandler(handler) {
+        windowOpenHandler = handler
+      },
+      on(_event, listener) {
+        willNavigateHandler = listener
+      }
+    })
+
+    expect(windowOpenHandler!()).toEqual({ action: 'deny' })
+    const preventDefault = vi.fn()
+    willNavigateHandler!({ preventDefault })
+    expect(preventDefault).toHaveBeenCalledTimes(1)
   })
 
   it('cancels with bounded SIGTERM -> SIGKILL escalation and cleans up timers', async () => {

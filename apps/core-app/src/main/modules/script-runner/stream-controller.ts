@@ -151,6 +151,18 @@ function defaultSpawnProcess(
  * - Enforces concurrency cap, bounded output ring buffer, and stateful UTF-8 decoding.
  * - Cancels runs with bounded `SIGTERM` -> `SIGKILL` escalation and clears every timer on exit.
  */
+function sliceUtf8Tail(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return ''
+  const buf = Buffer.from(text, 'utf8')
+  if (buf.length <= maxBytes) return text
+  let start = buf.length - maxBytes
+  // Advance past UTF-8 continuation bytes (10xxxxxx) so we never cut inside a multi-byte code point.
+  while (start < buf.length && (buf[start]! & 0xc0) === 0x80) {
+    start += 1
+  }
+  return buf.subarray(start).toString('utf8')
+}
+
 export class ScriptStreamController {
   private readonly spawnProcess: ScriptProcessSpawner
   private readonly maxConcurrentRuns: number
@@ -240,20 +252,30 @@ export class ScriptStreamController {
 
   private appendChunk(record: InternalRunRecord, stream: ScriptOutputStream, text: string): void {
     if (!text) return
-    const bytes = Buffer.byteLength(text, 'utf8')
-    record.totalBytes += bytes
-    record.bufferedBytes += bytes
+    const rawBytes = Buffer.byteLength(text, 'utf8')
+    record.totalBytes += rawBytes
 
     const progress = extractProgressHint(text)
     if (progress !== null) {
       record.progressPercent = progress
     }
 
+    let boundedText = text
+    let bytes = rawBytes
+    if (rawBytes > this.maxOutputBytes) {
+      boundedText = sliceUtf8Tail(text, this.maxOutputBytes)
+      bytes = Buffer.byteLength(boundedText, 'utf8')
+      record.truncated = true
+    }
+    if (!boundedText) return
+
+    record.bufferedBytes += bytes
+
     const chunk: ScriptOutputChunk = {
       runId: record.runId,
       seq: record.nextSeq,
       stream,
-      text,
+      text: boundedText,
       timestamp: this.now()
     }
     record.nextSeq += 1
@@ -295,6 +317,7 @@ export class ScriptStreamController {
           // Ignore escalation errors on already-exited processes.
         }
       }, this.killGraceMs)
+      record.killTimer.unref?.()
     }
   }
 
@@ -453,6 +476,7 @@ export class ScriptStreamController {
       record.timedOut = true
       this.terminateProcess(record)
     }, timeoutMs)
+    record.timeoutTimer.unref?.()
 
     const initialSnapshot = this.toSnapshot(record)
     this.onStateChange?.(initialSnapshot)

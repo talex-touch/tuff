@@ -114,13 +114,39 @@ interface UiohookKeyEvent {
   metaKey?: boolean
 }
 
+export interface UiohookLike {
+  on: (event: string, listener: (event: UiohookKeyEvent) => void) => void
+  off?: (event: string, listener: (event: UiohookKeyEvent) => void) => void
+  removeListener?: (event: string, listener: (event: UiohookKeyEvent) => void) => void
+  listenerCount?: (event: string) => number
+  eventNames?: () => Array<string | symbol>
+  start: () => void
+  stop: () => void
+}
+
 interface UiohookModule {
-  uIOhook?: {
-    on: (event: string, listener: (event: UiohookKeyEvent) => void) => void
-    off?: (event: string, listener: (event: UiohookKeyEvent) => void) => void
-    start: () => void
-    stop: () => void
+  uIOhook?: UiohookLike
+}
+
+const SHARED_UIOHOOK_EVENTS = ['keydown', 'keyup', 'mousedown', 'mouseup', 'mousemove'] as const
+
+function countRemainingUiohookListeners(hook: UiohookLike): number | null {
+  if (typeof hook.listenerCount !== 'function') {
+    return null
   }
+  const eventNames =
+    typeof hook.eventNames === 'function' ? hook.eventNames() : [...SHARED_UIOHOOK_EVENTS]
+  const eventsToInspect = new Set<string>([...SHARED_UIOHOOK_EVENTS])
+  for (const name of eventNames) {
+    if (typeof name === 'string') {
+      eventsToInspect.add(name)
+    }
+  }
+  let total = 0
+  for (const eventName of eventsToInspect) {
+    total += hook.listenerCount(eventName)
+  }
+  return total
 }
 
 function defaultCheckAccessibility(platform: NodeJS.Platform): boolean {
@@ -134,55 +160,75 @@ function defaultCheckAccessibility(platform: NodeJS.Platform): boolean {
   }
 }
 
-function createUiohookAdapter(): GlobalKeyHookHandle | null {
-  try {
-    const mod = requireFromModule('uiohook-napi') as UiohookModule
-    const hook = mod?.uIOhook
-    if (!hook) return null
+export function createUiohookAdapterFromHook(hook: UiohookLike): GlobalKeyHookHandle {
+  let listener: ((event: UiohookKeyEvent) => void) | null = null
+  let startedByUs = false
 
-    let listener: ((event: UiohookKeyEvent) => void) | null = null
-    return {
-      start(onKey: (event: KeystrokeInputEvent) => void): void {
-        listener = (rawEvent: UiohookKeyEvent) => {
-          const keycode = Number(rawEvent.keycode)
-          const hasCommandModifier = Boolean(
-            rawEvent.ctrlKey || rawEvent.metaKey || rawEvent.altKey
-          )
-          if (hasCommandModifier) {
-            onKey({ hasCommandModifier: true, clearsBuffer: true })
-            return
-          }
-          // Backspace = 14, Tab = 15, Enter = 28, Escape = 1
-          if (keycode === 14) {
-            onKey({ isBackspace: true })
-            return
-          }
-          if (keycode === 1 || keycode === 15 || keycode === 28) {
-            onKey({ clearsBuffer: true })
-            return
-          }
-          const mapped = KEYCODE_BASE_MAP[keycode]
-          if (!mapped) {
-            onKey({ clearsBuffer: true })
-            return
-          }
-          onKey({ char: rawEvent.shiftKey ? mapped[1] : mapped[0] })
+  return {
+    start(onKey: (event: KeystrokeInputEvent) => void): void {
+      const priorListeners = countRemainingUiohookListeners(hook)
+      listener = (rawEvent: UiohookKeyEvent) => {
+        const keycode = Number(rawEvent.keycode)
+        const hasCommandModifier = Boolean(rawEvent.ctrlKey || rawEvent.metaKey || rawEvent.altKey)
+        if (hasCommandModifier) {
+          onKey({ hasCommandModifier: true, clearsBuffer: true })
+          return
         }
-        hook.on('keydown', listener)
+        // Backspace = 14, Tab = 15, Enter = 28, Escape = 1
+        if (keycode === 14) {
+          onKey({ isBackspace: true })
+          return
+        }
+        if (keycode === 1 || keycode === 15 || keycode === 28) {
+          onKey({ clearsBuffer: true })
+          return
+        }
+        const mapped = KEYCODE_BASE_MAP[keycode]
+        if (!mapped) {
+          onKey({ clearsBuffer: true })
+          return
+        }
+        onKey({ char: rawEvent.shiftKey ? mapped[1] : mapped[0] })
+      }
+      hook.on('keydown', listener)
+      if (priorListeners === null || priorListeners === 0) {
         hook.start()
-      },
-      stop(): void {
-        if (listener && typeof hook.off === 'function') {
+        startedByUs = true
+      } else {
+        startedByUs = false
+      }
+    },
+    stop(): void {
+      if (listener) {
+        if (typeof hook.off === 'function') {
           hook.off('keydown', listener)
+        } else if (typeof hook.removeListener === 'function') {
+          hook.removeListener('keydown', listener)
         }
-        listener = null
+      }
+      listener = null
+
+      // Never tear down the process-global uIOhook singleton while OmniPanel or another consumer
+      // still holds listeners (or when listenerCount is unavailable to prove zero listeners remain).
+      const remaining = countRemainingUiohookListeners(hook)
+      if (startedByUs && remaining === 0) {
         try {
           hook.stop()
         } catch {
           // Ignore teardown errors if another subsystem stopped the hook.
         }
       }
+      startedByUs = false
     }
+  }
+}
+
+function createUiohookAdapter(): GlobalKeyHookHandle | null {
+  try {
+    const mod = requireFromModule('uiohook-napi') as UiohookModule
+    const hook = mod?.uIOhook
+    if (!hook) return null
+    return createUiohookAdapterFromHook(hook)
   } catch {
     return null
   }

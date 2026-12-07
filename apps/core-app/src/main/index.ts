@@ -276,9 +276,6 @@ const foregroundModulesToLoad = [
   // CoreBox renderers subscribe during window creation; Clipboard stream handlers must exist first.
   clipboardModule,
   coreBoxModule,
-  snippetsModule,
-  floatingNotesModule,
-  scriptRunnerModule,
   omniPanelModule,
   assistantModule,
   addonOpenerModule,
@@ -291,10 +288,21 @@ const foregroundModulesToLoad = [
   downloadCenterModule
 ]
 
-const deferredModulesToLoad = [extensionLoaderModule, FileSystemWatcher]
+const deferredModulesToLoad = [
+  extensionLoaderModule,
+  FileSystemWatcher,
+  snippetsModule,
+  floatingNotesModule,
+  scriptRunnerModule
+]
 
 const modulesToLoad = [...foregroundModulesToLoad, ...deferredModulesToLoad]
-const optionalModulesToLoad = new Set([trayManagerModule])
+const optionalModulesToLoad = new Set([
+  trayManagerModule,
+  snippetsModule,
+  floatingNotesModule,
+  scriptRunnerModule
+])
 
 // Record when Electron becomes ready
 let electronReadyTime: number
@@ -417,7 +425,7 @@ app.whenReady().then(async () => {
       foregroundModuleMetrics = (await loadStartupModules({
         modules: foregroundModulesToLoad,
         loadModule: async (moduleCtor) => {
-          const order = foregroundModulesToLoad.indexOf(moduleCtor)
+          const order = (foregroundModulesToLoad as readonly unknown[]).indexOf(moduleCtor)
           const name = resolveStartupModuleName(moduleCtor, order)
           const exitContext = enterPerfContext(`StartupModule:${name}`, undefined, {
             mode: 'blocking',

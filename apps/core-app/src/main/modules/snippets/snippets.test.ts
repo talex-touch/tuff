@@ -7,10 +7,13 @@ import { expandSnippetPlaceholders } from './placeholders'
 import { MarkdownSnippetRepository } from './repository'
 import {
   SnippetKeywordExpansionEngine,
+  createUiohookAdapterFromHook,
   type GlobalKeyHookHandle,
   type KeywordExpansionDelivery,
-  type KeystrokeInputEvent
+  type KeystrokeInputEvent,
+  type UiohookLike
 } from './keyword-expander'
+import { EventEmitter } from 'node:events'
 import { SnippetsSearchProvider } from './provider'
 import { SnippetsModule, assertHostOwnedSnippets } from './index'
 
@@ -302,6 +305,46 @@ describe('SnippetKeywordExpansionEngine', () => {
     engine.dispose()
     expect(stopSpy).toHaveBeenCalledTimes(1)
     expect(engine.getStatus().active).toBe(false)
+  })
+
+  it('detaches only its own listener on shared uIOhook without stopping OmniPanel listeners', () => {
+    const sharedEmitter = new EventEmitter()
+    const startSpy = vi.fn()
+    const stopSpy = vi.fn()
+    const sharedHook: UiohookLike = {
+      on: (event, listener) => {
+        sharedEmitter.on(event, listener)
+      },
+      off: (event, listener) => {
+        sharedEmitter.off(event, listener)
+      },
+      listenerCount: (event) => sharedEmitter.listenerCount(event),
+      eventNames: () => sharedEmitter.eventNames(),
+      start: startSpy,
+      stop: stopSpy
+    }
+
+    // Another module (e.g. OmniPanel) already holds a listener on the global uIOhook singleton.
+    const omniListener = vi.fn()
+    sharedHook.on('mousedown', omniListener)
+
+    const adapter = createUiohookAdapterFromHook(sharedHook)
+    adapter.start(vi.fn())
+    expect(startSpy).not.toHaveBeenCalled()
+    expect(sharedEmitter.listenerCount('keydown')).toBe(1)
+
+    adapter.stop()
+    expect(sharedEmitter.listenerCount('keydown')).toBe(0)
+    expect(sharedEmitter.listenerCount('mousedown')).toBe(1)
+    expect(stopSpy).not.toHaveBeenCalled()
+
+    // When no other listeners exist, adapter owns start/stop cleanly.
+    sharedHook.off?.('mousedown', omniListener)
+    const soloAdapter = createUiohookAdapterFromHook(sharedHook)
+    soloAdapter.start(vi.fn())
+    expect(startSpy).toHaveBeenCalledTimes(1)
+    soloAdapter.stop()
+    expect(stopSpy).toHaveBeenCalledTimes(1)
   })
 })
 
