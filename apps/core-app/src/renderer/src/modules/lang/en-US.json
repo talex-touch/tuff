@@ -5882,6 +5882,8 @@
     "intelligenceAgents": "Intelligence Agents",
     "intelligenceWorkflows": "Intelligence Workflows",
     "metaOverlay": "Meta Overlay",
+    "floatingNotes": "Floating Notes",
+    "scriptRunner": "Script Output",
     "storePublisher": "Publisher"
   },
   "textPreview": {
@@ -11050,5 +11052,69 @@
   },
   "windowManager": {
     "accessibilityGuidance": "macOS Accessibility permission is required to enumerate or focus individual windows. Enable it in System Settings > Privacy & Security > Accessibility."
+  },
+  "floatingNotes": {
+    "title": "Floating Notes",
+    "searchPlaceholder": "Search notes...",
+    "emptyList": "No notes yet",
+    "editorPlaceholder": "Write plain Markdown notes...",
+    "emptyEditor": "Select a note or create a new Markdown file.",
+    "status": {
+      "saving": "Saving...",
+      "unsaved": "Unsaved",
+      "conflict": "Conflict",
+      "error": "Save failed",
+      "saved": "Saved"
+    },
+    "actions": {
+      "toggleSidebar": "Toggle notes list",
+      "newNote": "New Note",
+      "edit": "Edit",
+      "preview": "Preview",
+      "pinned": "Pinned",
+      "pin": "Pin",
+      "close": "Close window",
+      "saveNow": "Save Now",
+      "delete": "Delete"
+    },
+    "quitGuard": {
+      "cmdQBlocked": "Quit blocked because you have an unsaved draft.",
+      "closeBlocked": "Close blocked because you have an unsaved draft."
+    },
+    "conflict": {
+      "message": "This note changed on disk outside Floating Notes.",
+      "reloadDisk": "Reload from Disk",
+      "overwrite": "Overwrite Disk Copy"
+    }
+  },
+  "scriptRunner": {
+    "title": "Script Output",
+    "elapsed": "Elapsed time",
+    "truncatedNotice": "Older output was trimmed to stay within the memory limit.",
+    "waitingOutput": "Waiting for script output...",
+    "noOutput": "No output recorded.",
+    "status": {
+      "running": "Running",
+      "succeeded": "Succeeded",
+      "failed": "Failed",
+      "cancelled": "Cancelled",
+      "timedOut": "Timed Out",
+      "idle": "Idle"
+    },
+    "summary": {
+      "empty": "Ready",
+      "running": "Streaming live output...",
+      "cancelled": "Cancelled after {duration}",
+      "timedOut": "Timed out after {duration}",
+      "exited": "Exited with code {code} in {duration}"
+    },
+    "actions": {
+      "cancelling": "Stopping...",
+      "cancel": "Stop",
+      "copied": "Copied",
+      "copy": "Copy",
+      "close": "Close window",
+      "jumpBottom": "Jump to Bottom"
+    }
   }
 }

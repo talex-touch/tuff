@@ -4,10 +4,19 @@ const PLUGIN_NAME = 'touch-workspace-scripts'
 const SOURCE_ID = 'plugin-features'
 const FEATURE_ID = 'workspace-scripts'
 const ICON = { type: 'class', value: 'i-ri-terminal-box-line' }
-const ACTIONS = new Set(['select-workspace', 'run-script'])
+const ACTIONS = new Set([
+  'select-workspace',
+  'run-script',
+  'toggle-output-mode',
+  'open-output',
+  'cancel-run',
+])
+const RUN_ID_RE = /^wsr_[\w-]{8,64}$/
 
 let currentWorkspace = null
 let currentScripts = []
+let outputMode = 'window'
+let activeRun = null
 
 function locale() {
   try {
@@ -33,6 +42,10 @@ function getQueryText(query) {
 function matchesQuery(name, query) {
   const keyword = normalizeText(query).toLowerCase()
   return !keyword || name.toLowerCase().includes(keyword)
+}
+
+function isValidRunId(value) {
+  return typeof value === 'string' && RUN_ID_RE.test(value)
 }
 
 function buildInfoItem({ id, featureId, title, subtitle }) {
@@ -66,11 +79,84 @@ function buildSelectItem(featureId) {
     .build()
 }
 
+function buildOutputModeItem(featureId) {
+  const isWindow = outputMode === 'window'
+  return new TuffItemBuilder(`${featureId}-output-mode`)
+    .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
+    .setTitle(
+      isWindow
+        ? t('实时输出窗口：已开启', 'Live Output Window: On')
+        : t('实时输出窗口：静默模式', 'Live Output Window: Silent'),
+    )
+    .setSubtitle(
+      isWindow
+        ? t('运行脚本时弹出彩色实时日志浮窗（点击切换）', 'Open ANSI-colored streaming window on run (click to switch)')
+        : t('后台静默运行脚本（点击开启实时输出窗口）', 'Run silently in background (click to enable live window)'),
+    )
+    .setIcon(ICON)
+    .setMeta({
+      pluginName: PLUGIN_NAME,
+      featureId,
+      defaultAction: 'toggle-output-mode',
+    })
+    .createAndAddAction('toggle-output-mode', 'plugin', t('切换模式', 'Switch Mode'), {
+      operation: 'toggle-output-mode',
+    })
+    .build()
+}
+
+function buildActiveRunItems(featureId) {
+  if (!activeRun || !isValidRunId(activeRun.runId))
+    return []
+  const items = []
+  if (typeof plugin.workspaceScripts?.openOutput === 'function') {
+    items.push(
+      new TuffItemBuilder(`${featureId}-open-output`)
+        .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
+        .setTitle(t(`查看输出：${activeRun.scriptName}`, `Inspect Output: ${activeRun.scriptName}`))
+        .setSubtitle(t('打开当前脚本的彩色实时输出窗口', 'Open the live ANSI output window for this run'))
+        .setIcon(ICON)
+        .setMeta({
+          pluginName: PLUGIN_NAME,
+          featureId,
+          defaultAction: 'open-output',
+        })
+        .createAndAddAction('open-output', 'plugin', t('打开窗口', 'Open Window'), {
+          runId: activeRun.runId,
+        })
+        .build(),
+    )
+  }
+  if (typeof plugin.workspaceScripts?.cancel === 'function') {
+    items.push(
+      new TuffItemBuilder(`${featureId}-cancel-run`)
+        .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
+        .setTitle(t(`停止脚本：${activeRun.scriptName}`, `Stop Script: ${activeRun.scriptName}`))
+        .setSubtitle(t('安全终止正在运行的脚本进程', 'Terminate the active script cleanly'))
+        .setIcon(ICON)
+        .setMeta({
+          pluginName: PLUGIN_NAME,
+          featureId,
+          defaultAction: 'cancel-run',
+        })
+        .createAndAddAction('cancel-run', 'plugin', t('停止', 'Stop'), {
+          runId: activeRun.runId,
+        })
+        .build(),
+    )
+  }
+  return items
+}
+
 function buildScriptItem(featureId, index, script) {
   return new TuffItemBuilder(`${featureId}-script-${index}`)
     .setSource('plugin', SOURCE_ID, PLUGIN_NAME)
     .setTitle(script.name)
-    .setSubtitle(t('运行 package.json 脚本', 'Run package.json script'))
+    .setSubtitle(
+      outputMode === 'window'
+        ? t('运行 package.json 脚本（实时输出窗口）', 'Run package.json script (live output window)')
+        : t('运行 package.json 脚本', 'Run package.json script'),
+    )
     .setIcon(ICON)
     .setMeta({
       pluginName: PLUGIN_NAME,
@@ -97,6 +183,8 @@ async function publishItems(featureId, query = '') {
         ),
       }),
     )
+    items.push(buildOutputModeItem(featureId))
+    items.push(...buildActiveRunItems(featureId))
   }
 
   const filtered = currentScripts.filter(script => matchesQuery(script.name, query))
@@ -175,6 +263,20 @@ function selectedAction(item, context) {
     return { actionId }
   }
   if (
+    actionId === 'toggle-output-mode'
+    && Object.keys(payload).length === 1
+    && payload.operation === 'toggle-output-mode'
+  ) {
+    return { actionId }
+  }
+  if (
+    (actionId === 'open-output' || actionId === 'cancel-run')
+    && Object.keys(payload).length === 1
+    && isValidRunId(payload.runId)
+  ) {
+    return { actionId, runId: payload.runId }
+  }
+  if (
     actionId === 'run-script'
     && Object.keys(payload).length === 1
     && typeof payload.scriptToken === 'string'
@@ -221,6 +323,7 @@ const pluginLifecycle = {
       logger?.error?.(`[touch-workspace-scripts] ${failure.reason}`)
       currentWorkspace = null
       currentScripts = []
+      activeRun = null
       await plugin.feature.clearItems()
       await plugin.feature.pushItems([
         buildInfoItem({
@@ -247,11 +350,40 @@ const pluginLifecycle = {
       return external({ status: 'blocked', reason: 'capability-unavailable' })
 
     try {
+      if (selected.actionId === 'toggle-output-mode') {
+        outputMode = outputMode === 'window' ? 'silent' : 'window'
+        await publishItems(FEATURE_ID)
+        return external({ status: 'completed' }, true)
+      }
+
+      if (selected.actionId === 'open-output') {
+        if (typeof plugin.workspaceScripts.openOutput !== 'function')
+          return external({ status: 'blocked', reason: 'capability-unavailable' })
+        await plugin.workspaceScripts.openOutput(selected.runId)
+        return external({ status: 'started' }, true)
+      }
+
+      if (selected.actionId === 'cancel-run') {
+        if (typeof plugin.workspaceScripts.cancel !== 'function')
+          return external({ status: 'blocked', reason: 'capability-unavailable' })
+        const cancelResult = await plugin.workspaceScripts.cancel(selected.runId)
+        if (cancelResult?.status === 'cancelled' || cancelResult?.ok === true) {
+          activeRun = null
+          await publishItems(FEATURE_ID)
+          return external({ status: 'cancelled' }, true)
+        }
+        return external({
+          status: cancelResult?.status || 'failed',
+          reason: cancelResult?.reason || 'cancel-failed',
+        })
+      }
+
       if (selected.actionId === 'select-workspace') {
         const result = await plugin.workspaceScripts.select()
         if (result?.status === 'selected') {
           currentWorkspace = result.workspace
           currentScripts = []
+          activeRun = null
           const listed = await refreshScripts()
           await publishItems(FEATURE_ID)
           return external(
@@ -267,9 +399,20 @@ const pluginLifecycle = {
         })
       }
 
-      const result = await plugin.workspaceScripts.run(selected.scriptToken)
-      if (result?.status === 'started')
+      const useOutputRunner
+        = outputMode === 'window' && typeof plugin.workspaceScripts.runWithOutput === 'function'
+      const result = useOutputRunner
+        ? await plugin.workspaceScripts.runWithOutput(selected.scriptToken)
+        : await plugin.workspaceScripts.run(selected.scriptToken)
+      if (result?.status === 'started') {
+        if (isValidRunId(result.runId)) {
+          activeRun = {
+            runId: result.runId,
+            scriptName: normalizeText(result.scriptName) || 'script',
+          }
+        }
         return external({ status: 'started' }, true)
+      }
       return external({
         status: result?.status || 'failed',
         reason: result?.reason || 'execution-failed',
@@ -285,6 +428,8 @@ const pluginLifecycle = {
   async onDestroy() {
     currentWorkspace = null
     currentScripts = []
+    activeRun = null
+    outputMode = 'window'
   },
 }
 

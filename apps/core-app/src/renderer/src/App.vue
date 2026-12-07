@@ -1,6 +1,7 @@
 <script name="App" lang="ts" setup>
 import { isAssistantWindow, isCoreBox } from '@talex-touch/utils/renderer'
 import { until } from '@vueuse/core'
+import { useRoute } from 'vue-router'
 import { useBeginnerGuide } from '~/composables/useBeginnerGuide'
 import { useStartupInfo } from '~/modules/hooks/useStartupInfo'
 import Beginner from '~/views/base/begin/Beginner.vue'
@@ -11,10 +12,19 @@ const MainWindowRuntimeServices = defineAsyncComponent(
   () => import('~/components/app/MainWindowRuntimeServices.vue')
 )
 useStartupInfo()
+const currentRoute = useRoute()
+const isStandaloneUtilityRoute = computed(() =>
+  Boolean((currentRoute.meta as { standaloneUtility?: boolean } | undefined)?.standaloneUtility)
+)
 const isLightweightWindow = isCoreBox() || isAssistantWindow()
 
 const { visible: beginner, open: openBeginner } = useBeginnerGuide()
 const mainRuntimeReady = ref(isLightweightWindow)
+
+function handleBeginnerRequired(): void {
+  if (isStandaloneUtilityRoute.value) return
+  openBeginner()
+}
 
 /**
  * Initialize renderer-only services once the lifecycle is ready.
@@ -33,22 +43,25 @@ async function init(): Promise<void> {
 <template>
   <MainWindowRuntimeServices
     v-if="!isLightweightWindow"
-    @beginner-required="openBeginner"
+    @beginner-required="handleBeginnerRequired"
     @ready="mainRuntimeReady = true"
   />
   <AppEntrance v-if="mainRuntimeReady" :on-ready="init">
-    <!--
-      `AppShell` owns navigation now, so the old `#navbar` / `#plugins` / `#title` slots are gone.
+    <router-view v-if="isStandaloneUtilityRoute" />
+    <template v-else>
+      <!--
+        `AppShell` owns navigation now, so the old `#navbar` / `#plugins` / `#title` slots are gone.
 
-      - store / intelligence / setting moved into `ShellSidebar` as first-class nav items.
-      - details and styles left the sidebar; their routes stay reachable and get re-homed under
-        settings categories in 08-04-settings-ia-primitives.
-      - `PluginNavTree` (components/plugin/PluginNavTree.vue) has no place in the v2 sidebar and is
-        intentionally unmounted here — NOT dead code. It gets re-mounted under
-        「设置 › 插件与工具」 in 08-04-settings-ia-primitives.
-    -->
-    <AppShell />
+        - store / intelligence / setting moved into `ShellSidebar` as first-class nav items.
+        - details and styles left the sidebar; their routes stay reachable and get re-homed under
+          settings categories in 08-04-settings-ia-primitives.
+        - `PluginNavTree` (components/plugin/PluginNavTree.vue) has no place in the v2 sidebar and is
+          intentionally unmounted here — NOT dead code. It gets re-mounted under
+          「设置 › 插件与工具」 in 08-04-settings-ia-primitives.
+      -->
+      <AppShell />
 
-    <Beginner v-if="beginner" />
+      <Beginner v-if="beginner" />
+    </template>
   </AppEntrance>
 </template>
