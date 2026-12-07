@@ -170,7 +170,12 @@
   - **2026-12-03 平台策略与打包收敛更新（Wave 0/1 加固已落地）**：
     - **macOS `arm64`-only 策略生效**：自 `2026-12-03` 起正式停止支持 macOS Intel（`darwin/x64`），macOS 仅构建、签名、公证并验证 Apple Silicon（`darwin/arm64`）原生 addon（不再为 macOS audio/screenshot 维护双架构或 Universal lipo 要求）。
     - **`tuff_native_file_index.node` 打包遗漏修复已落地**：已补齐全平台发布链（`build-and-release.yml`、`native-addons.js`、`runtime-modules.js`）的 `build:file-index` 接线与打包保留/校验（Wave 0/1）。
-    - R1 继续保持 `[ ]` 开放：等待 `v2.4.15-beta.16+` 发布包实证 Windows / Linux 包含 `tuff_native_screenshot.node`、`tuff-native-ocr(.exe)` 与 `tuff_native_file_index.node`，并补齐 Windows / Linux 物理/GUI 截图与 OCR 运行冒烟（`#321`；`#322` 已关闭）。
+    - **2026-12-07 `v2.4.15-beta.19`（`19c6ab5ef`，run `47669642649`）官方跨平台安装包实拆与 macOS 原生复测**：
+      - **三平台安装包逐一拆包字节实证（PR `#2333` + Wave 1 保留全部生效）**：
+        - Ubuntu `.deb`（`sha256:5ace2fcf...`）与 `.AppImage`（`sha256:86d780f3...`）的 `app.asar.unpacked` 与 `resources/node_modules` 均完整包含全部 7 个原生制品：`tuff_native_screenshot.node`（`8,344,504 B`）、`tuff-native-ocr`（`623,848 B`）、`tuff_native_file_index.node`（`1,394,504 B`）、`tuff_native_audio.node`（`6,076,888 B`）、`tuff_native_ocr.node`（`128,160 B`）、`tuff_native_everything.node`（`47,120 B`）与 `tuff-browser-bridge`（`414,456 B`）。
+        - Windows `-setup.exe`（`sha256:f2b070eb...`，NSIS `$PLUGINSDIR/app-64.7z`）的 `app.asar.unpacked` 与 `resources/node_modules` 均完整包含全部 7 个原生制品：`tuff_native_screenshot.node`（`2,304,000 B`）、`tuff-native-ocr.exe`（`347,648 B`）、`tuff_native_file_index.node`（`931,840 B`）、`tuff_native_audio.node`（`3,812,864 B`）、`tuff_native_everything.node`（`189,440 B`）、`tuff_native_ocr.node`（`214,016 B`）与 `tuff-browser-bridge.exe`（`216,064 B`）。
+      - **macOS `arm64` 官方签名公证包实测（`/Applications/Tuff.app` `v2.4.15-beta.19`）**：`ELECTRON_RUN_AS_NODE=1` 加载 `tuff_native_screenshot.node`（`screen-capture-kit`, `frozen-compose`）实跑 `compose`（`120x80`, `border: true, shadow: true, cornerRadius: 12`, `1ms`），输出有效 PNG（`1,234 B`），左上 `20x20` 实测 `23` 透明角像素、`19` SDF 抗锯齿过渡像素（`0 < alpha < 255`）与 `92` 边框/阴影像素；同包 `tuff_native_audio.node`、`tuff_native_ocr.node`、`tuff_native_file_index.node`（含 bulk scanner / native FSEvents / Spotlight / frontmost app）全部加载通过。
+    - R1 继续保持 `[ ]` 开放：发布包三端二进制留存已于 `v2.4.15-beta.19` 全部实证闭环，仅剩 Windows / Linux 真实 GUI 桌面会话的截图捕获与 OCR 运行冒烟（`#321`；`#322` 已关闭）。
 
 - [x] **R2 — macOS Intel（`darwin/x64`）已退役 / Won't Fix（2026-12-03 起 macOS 仅支持 Apple Silicon `arm64`）** ✅ 已按平台策略关闭
   - 2026-10-18 当前源码及正式资产复核：`electron-builder.yml` 的 DMG/ZIP 均声明 `arm64` 与 `x64`。官方 `v2.4.15-beta.7` GitHub inventory 含两种架构的 DMG、ZIP 及签名；发布 manifest 为 `darwin/arm64` 与 `darwin/x64` 分别列出首选 DMG、SHA-256 和签名。
@@ -210,7 +215,7 @@
 
 - [ ] **R8 — Linux 全面二等公民**
   - 应用扫描 139 行 / 图标暴力 360 次 stat 无缓存（`addon/apps/linux.ts:15`）/ 无 OCR / 更新只 openPath / Everything 无对等 / 无验收框架（仅 windows-acceptance-\*）。
-  - **2026-11-27 `#213` Ubuntu 24.04 启动修复（已合入 `origin/master`：PR `#2333` `9c75810aa`）**：查明 `v2.4.15-beta.13` 的 `ubuntu-24.04` AppImage 冒烟实为假绿（45s 超时截断解压，且默认 FUSE2 `toolsets.appimage: '0.0.0'`）；已切换 FUSE3 `toolsets.appimage: '1.0.3'`、显式配置 `deb.appArmorProfile`（`userns`）与 Ubuntu 24.04 `t64` OR 依赖，在 `build-and-release.yml` 拆分解压超时并补真实 `.deb` 安装与 `/etc/apparmor.d/tuff` 冒烟，并在 `classify-app-launch.mjs` 补齐 `missing-fuse` / `extract-timeout` 分类（57/57 `--self-test`）。待 `v2.4.15-beta.15` 发布 CI 实证及 R8 其余 Linux 能力与验收缺口收口，保持开放。
+  - **2026-12-07 `v2.4.15-beta.19` Ubuntu 24.04 `userns=1` 实证（run `47669642649`，job `146150983122`）**：`.deb` 安装包实拆确认含 `resources/apparmor-profile`（`501 B`）与 `postinst` 自动装入 `/etc/apparmor.d/tuff` + `apparmor_parser --replace`；Ubuntu 24.04 CI 在 `kernel.apparmor_restrict_unprivileged_userns=1` 开启条件下，FUSE3 AppImage 解压启动与 `.deb` 安装后 `/opt/tuff/tuff` 无 `--no-sandbox` 启动均通过 `verdict: ok`（`#213` 已回写等待外部报告者实机复测；R8 其余 Linux 原生能力与验收缺口保持开放）。
 
 - [ ] **R9 — SQLite 单写瓶颈缓解逻辑分散 5+ 处**
   - `dbWriteScheduler` + `withSqliteRetry` + worker `directMode` + `AdaptiveBatchScheduler` + `UsageStatsQueue` 采样丢弃；同一痛点各自处理，新人难判断某次写走哪条路。
@@ -231,7 +236,8 @@
   - **2026-12-06 libSQL 会话注册表、Plan C 单份存储与 A8 快照上限落地（PR `#2416`、`#2417`）**：
     - `database/client-registry.ts`（`LibsqlClientRegistry`，PR `#2417`）已接入 `database/index.ts`，对 primary / aux / search 客户端会话归属与重复/泄漏关闭实施统一登记追踪。
     - `PR #2416`（`ec32e3713`）落地 **Plan C 正文单份存储**（`file_extensions['content_hash']` + FTS5 回读 + 启动期分页清理 `FileProviderSingleCopyContentCleanupService`，120 份 5–30 KB 真实 libSQL 实测体积 `-35.49%` / `0` freelist / `0` FTS 漂移）与 **A8 `.corrupt*` 恢复快照上限**（`SearchIndexWriter` 仅保留最新 1 组）。
-    - **R9 仍保持 `[ ]` 开放**：dev-launch / 后 `#2389` 与非 macOS 打包 Electron 隔离 split 复跑、真实 profile 验收，以及 aux compatibility mirror 退场仍待后续闭环。
+    - **2026-12-07 `v2.4.15-beta.19` 官方签名公证包隔离 split 复跑 62/62 全通过（`19c6ab5ef`，后 `#2389`/`#2416`/`#2417`/`#2423`）**：`search-split:app-evidence --launch packaged --appBundle /Applications/Tuff.app --seedAppCatalog --cleanupProfile` **62/62 runnable checks passed**（`0` 失败、`0 SQLITE_BUSY`、`0 SQLITE_LOCKED`、已装哨兵守卫检测到 `0` 次主库越界写入；沿用既有边界：2 项 FTS5 触发器检查未执行，哨兵不覆盖 `embeddings` 与 `search_keyword_postings`；回滚正对照 `29` 次主库写含 `file_extensions.insert=4`，证实 `#2423` 的 45 秒冷却修复生效；7/7 parity 完全一致，记录见 [`search-index-split-write-acceptance.md`](./search-index-split-write-acceptance.md)）。
+    - **R9 仍保持 `[ ]` 开放**：dev-launch、非 macOS 打包 Electron 隔离 split 复跑、真实 profile 验收，以及 aux compatibility mirror 退场仍待后续闭环。
 
 - [x] **R10 — indexing 期间主进程同步 SQLite 语句与每事件 diagnostics 扇出** ✅ 已逐项量化、修复或证伪（2026-09-27）
   - 2026-09-21 现场证据（dev 会话 `tuff-dev/logs/D.2026-09-21.log`）：fullScan 期间 `[Perf:EventLoop] Event loop lag` 连续 0.4–1.3s，并使一次 `storage:app:save` 的 IPC 请求超时——配置未落盘，UI 显示「存储服务返回失败（版本 71）」，而主进程日志里没有任何 storage 侧失败、DB revision 停在 71。
@@ -279,7 +285,7 @@
   - **2026-11-23 进展（3.0 Phase 1，PR `#2279` `d73e7cb1c` + PR `#2280` `5f3439b6f`）**：已落地同包体 `utilityProcess` 搜索内核宿主与读写客户端桥接（可选开关 `TUFF_SEARCH_KERNEL_UTILITY_PROCESS=1`，默认仍为 `worker_threads`），纯 Node 跨进程基准主进程峰值 RSS `-71.94%`；默认切换待 Phase 0 Metric 2 与 `v2.4.15-beta.15` 打包 Electron soak 验收，Provider 整体迁出主进程仍开放。
 - [ ] **R13 — 安装版真实 profile 的持续低能耗验收未完成**（2026-09-30 实测，源提交 `d28dc473d`）
   - 补丁后另一 120 s 窗口仍为 CPU 116.171%、Energy Impact 4582.138；随后较安静窗口 3.564% / 85.559 不能抵消高负载，能耗问题未关闭。
-  - **2026-11-23 ~ 11-26 进展**：已合入 3.0 Phase 0 探针与 `beta.13` Metric 1/3 实测（PR `#2259`/`#2275`/`#2278`）、Phase 3 后台渲染 0 Hz 停帧（PR `#2281` `fe5862dcc`）与 Phase 2 `IdleBudgetCoordinator` 空闲轮询暂停（PR `#2322` `be7b69729`）；Phase 0 Metric 2（`sudo powermetrics`）与 `v2.4.15-beta.15` 安装版真实 profile 持续低能耗复测仍保持开放。
+  - **2026-12-07 `v2.4.15-beta.19` 官方签名包隔离空闲基线实测（`/Applications/Tuff.app`，`coreapp-energy-baseline-probe.mjs`，60s / 13 样本 / 5 进程）**：冷启动至 CoreBox 可交互 **`2,973ms`**；总空闲 CPU 中位 **`0.03%`**（min `0.01%`、mean `1.09%`；Browser `0.03%`、GPU `0.00%`、Renderer ×2 `0.00%`、Utility `0.00%`），总 RSS 中位 `1,119.83 MiB`（p95 `1,351.19 MiB`）。该探针仅采样进程 CPU 与 RSS，不直接测量渲染帧率或 `IdleBudgetCoordinator` 状态；Phase 0 Metric 2（`sudo powermetrics`）与安装版真实 profile 持续低能耗复测仍保持开放。
   - 验收需在安装版真实 profile 上做持续窗口复测；research 原始 JSON 未入库，结论以本条为准。
 
 ### 🟢 低危清理
@@ -310,9 +316,9 @@
 | `07-13-fix-ranking-dead-features`              | B1 + B2                                                                                                   | ✅ B2 已修；B1 写侧接通且隔离真实 EmbeddingGemma 2 页级写入/重开/召回已验收；packaged helper 发布验收另列 |
 | `07-16-fix-usage-statistics-double-counting`   | B3                                                                                                        | ✅ done（单写者 + 保守迁移，4 tests + smoke）                     |
 | `07-16-unify-file-filtering-service`           | B4                                                                                                        | ✅ done（统一策略 + 索引/发布双门，83 tests + typecheck + smoke） |
-| `07-28-migrate-search-index-split-write-paths` | R9 remaining provider/file/embedding write migration; default-on topology, readiness-order, isolated-profile evidence, and `=0` rollback gate | 🧊 冻结；`2026-11-23` `beta.13` 打包 split `62/62` 已过（见 [`search-index-split-write-acceptance.md`](./search-index-split-write-acceptance.md)），`2026-12-01` `#2389` 已落地 `AppIndexPersistenceService` 与 `db/utils.ts` 回滚收敛（密封真实 libSQL 6/6）；余 dev-launch/新包隔离复跑、libSQL owner registry 与 aux mirror 退场开放 |
-| `07-17-windows-everything-productionization` | Windows Everything SDK / CLI / unavailable UI 打包门禁（`#308`） | 🧊 冻结；`2026-11-26` PR `#2319`（`6022abdce`）托管 `windows-2022` `26/26` 全通过（run `45913177460`），余 strict Windows acceptance manifest 回填开放 |
-| (待建)                                         | R1 Windows/Linux 截图与 `tuff_native_file_index.node` 打包验收 / R3(`#318`)・R8(`#213`)・C6(`#350`) 后续实证（R2 `darwin/x64` 已于 2026-12-03 退役关闭） | 代码与基准修复已随 PR `#2333`（`9c75810aa`）合入 `master`，`tuff_native_file_index.node` 打包修复与 macOS `arm64`-only 精简已在 Wave 0/1 落地；`v2.4.15-beta.16+` 发布包与 Windows/Linux 真机验收仍开放 |
+| `07-28-migrate-search-index-split-write-paths` | R9 remaining provider/file/embedding write migration; default-on topology, readiness-order, isolated-profile evidence, and `=0` rollback gate | 🧊 冻结；`beta.13`（2026-11-23）与官方签名 `v2.4.15-beta.19`（2026-12-07，后 `#2389`/`#2416`/`#2417`/`#2423`）打包 split 均 **62/62** 通过（见 [`search-index-split-write-acceptance.md`](./search-index-split-write-acceptance.md)），`LibsqlClientRegistry` 与 Plan C 已入主线；余 dev-launch/非 macOS 打包复跑、真实 profile 与 aux mirror 退场开放 |
+| `07-17-windows-everything-productionization` | Windows Everything SDK / CLI / unavailable UI 打包门禁（`#308`） | 🧊 冻结；`v2.4.15-beta.19`（run `47666822632`）脱敏打包 CoreBox UI 证据已归档至 [`windows-everything-acceptance-2026-12-06/`](./windows-everything-acceptance-2026-12-06/README.md) 并通过 `everything-corebox-ui-verify.ts` 严格门禁（SDK + degraded 双绿），余将 `manualChecks.everythingSearch` 回填至 `#308` Windows acceptance manifest 及非 Everything 桌面用例开放 |
+| (待建)                                         | R1 Windows/Linux 截图与 `tuff_native_file_index.node` 打包验收 / R3(`#318`)・R8(`#213`)・C6(`#350`) 后续实证（R2 `darwin/x64` 已于 2026-12-03 退役关闭） | `v2.4.15-beta.19` 三平台发布包实拆确认全部 7 个原生制品留存、Ubuntu 24.04 `userns=1` `.deb`/AppImage CI 启动绿灯、macOS `arm64` `compose` SDF 实测通过；余 Windows/Linux 真实 GUI 桌面截图/OCR 冒烟、`#318` 真实大目录打包确认、`#350` Windows 运行/发布复核与 `#213` 外部报告者确认开放 |
 
 ### 遗留 carve-out（B1 派生，未做）
 

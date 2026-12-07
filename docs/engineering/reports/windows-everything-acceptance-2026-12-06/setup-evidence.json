@@ -1,0 +1,7 @@
+{
+  "schema": "windows-everything-ci-setup/v1",
+  "ready": true,
+  "architecture": "x64",
+  "marker": "tuff-everything-ci-marker.txt",
+  "resourceCount": 3
+}

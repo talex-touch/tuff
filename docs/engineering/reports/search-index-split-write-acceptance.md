@@ -7,7 +7,7 @@
 > record is in the [backlog](../workflow/backlog.md#07-28-migrate-search-index-split-write-paths). Attach the
 > run report here. The current owner closes R3 against user-agreed acceptance and observed application evidence; the frozen task remains read-only.
 
-Status: **packaged isolated run executed and passed 62/62 on `v2.4.15-beta.13` (`darwin/arm64`, 2026-11-23); dev-launch path and non-macOS packaged runs remain unexercised.** Nothing below is claimed as observed except the sections marked `[executed]`. The frozen task record (`07-28-migrate-search-index-split-write-paths`) remains read-only, and all coverage boundaries below continue to apply.
+Status: **packaged isolated runs executed and passed 62/62 on `v2.4.15-beta.13` (`darwin/arm64`, 2026-11-23) and re-verified 62/62 on official signed/notarized `v2.4.15-beta.19` (`darwin/arm64`, 2026-12-07, post-`#2389`/`#2416`/`#2417`/`#2423`); dev-launch path and non-macOS packaged runs remain unexercised.** Nothing below is claimed as observed except the sections marked `[executed]`. The frozen task record (`07-28-migrate-search-index-split-write-paths`) remains read-only, and all coverage boundaries below continue to apply.
 
 ## The one harness
 
@@ -137,12 +137,17 @@ whose core guards could not be armed fails outright.
   - Observed metrics: `0 SQLITE_BUSY`, `0 SQLITE_LOCKED`, `0` worker-owned sentinel writes reaching primary `database.db`; `database.db` held `198` app rows; `search-index.db` held `4` non-app file rows and `202` `search_index` rows; rollback positive control recorded `13` primary writes; exact count-parity and query-parity matched across split and shared topologies.
   - Companion bug found & fixed: `file-scan-fd-backend.ts` did not canonicalize symlinked watch roots via `fs.realpath`, causing `isPathInsideRoot` to silently drop files under symlinked temp roots (fixed in PR `#2273` `44daa9e97`).
 
+- `[executed]` **2026-12-07 packaged isolated 3-phase re-run on official signed/notarized `v2.4.15-beta.19` (`darwin/arm64`, commit `19c6ab5ef`, post-`#2389`/`#2416`/`#2417`/`#2423`)**:
+  - Command: `env -u ELECTRON_RUN_AS_NODE TMPDIR=/tmp nice -n 10 ./apps/core-app/node_modules/.bin/tsx apps/core-app/scripts/search-split-app-evidence.ts --profile /tmp/tuff-beta19-split-profile --launch packaged --appBundle /Applications/Tuff.app --seedAppCatalog --cleanupProfile` (`sha256:a7f0987d8f083bc75d0de169b11caf39968fc9fc1b082f6974497e2f02d15b36`, Notarized Developer ID `2L5YC85FQ7`).
+  - Result: **62/62 runnable checks passed** (`not exercised: 2`, both `search_index instrumented` FTS5 virtual table triggers; `0` failures; profile auto-cleaned).
+  - Observed metrics: `0 SQLITE_BUSY`, `0 SQLITE_LOCKED`, `0` contention warnings, `0` worker-owned sentinel writes reaching primary `database.db`; `bootstrap` (`185` app rows on `database.db`, `4` non-app file rows & `189` `search_index` rows on `search-index.db`); `split` (`186` app rows on `database.db`, `4` non-app file rows, `4` `file_index_progress`, `190` `search_index` rows on `search-index.db`); `rollback` (`=0`) positive control recorded **29 primary writes** including **`file_extensions.insert=4`** (confirming `#2423`'s empty-probe 45s cooldown fix eliminated the rollback `content_hash` failure); exact parity across both topologies (`app-catalog: 186`, `file-extensions: 4`, `non-app-files: 4`, `search-index-hits: 5`).
+
 ## Remaining unexercised scope (not claimed)
 
 - The dev launch path (`pnpm run dev` → `electron-vite`) remains wired but unexercised by this harness.
-- Non-macOS packaged runs (Windows / Linux) were not exercised by the 2026-11-23 `darwin/arm64` run.
+- Non-macOS packaged runs (Windows / Linux) were not exercised by the 2026-11-23 or 2026-12-07 `darwin/arm64` runs.
 - All limits in `## Coverage boundaries` remain in force (no renderer-level UI search assertion; no `embeddings` sentinel trigger — owned by `EmbeddingService` split unit evidence).
-- Frozen task `07-28-migrate-search-index-split-write-paths` remains read-only; remaining R9 write-path convergence (such as AppProvider migration onto the worker typed persistence port) stays tracked in [`search-crossplatform-audit.md`](./search-crossplatform-audit.md).
+- Frozen task `07-28-migrate-search-index-split-write-paths` remains read-only; remaining R9 write-path convergence (aux compatibility mirror retirement and real-profile acceptance) stays tracked in [`search-crossplatform-audit.md`](./search-crossplatform-audit.md).
 
 ## Hand-off for re-runs
 

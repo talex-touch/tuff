@@ -1,0 +1,15 @@
+{
+  "schema": "everything-unavailable-selfcheck/v1",
+  "ok": true,
+  "backend": "unavailable",
+  "platform": "win32",
+  "clientStopped": true,
+  "serviceStopped": true,
+  "sdkUnavailable": true,
+  "cliUnavailable": true,
+  "queryIncluded": false,
+  "resultPathsIncluded": false,
+  "sdkErrorCode": "ERR_EVERYTHING_QUERY_FAILED",
+  "sdkBackendErrorCode": 2,
+  "cliErrorCode": 8
+}

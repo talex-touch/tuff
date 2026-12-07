@@ -1,0 +1,29 @@
+{
+  "schema": "everything-native-selfcheck/v1",
+  "ok": false,
+  "backend": "sdk-napi",
+  "platform": "win32",
+  "version": "0.0.0.0",
+  "resultCount": 0,
+  "nonEmptySampleCount": 0,
+  "queryIncluded": false,
+  "resultPathsIncluded": false,
+  "performance": {
+    "sampleCount": 0,
+    "durationSampleCount": 0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "maxMs": null,
+    "successCount": 0,
+    "timeoutCount": 0,
+    "errorCount": 1,
+    "abortedCount": 0,
+    "sdkCount": 0,
+    "cliCount": 0,
+    "fallbackCount": 0,
+    "fallbackRatio": 0
+  },
+  "error": "Everything query failed, error code: 2",
+  "errorCode": "ERR_EVERYTHING_QUERY_FAILED",
+  "backendErrorCode": 2
+}

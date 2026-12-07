@@ -129,6 +129,7 @@ export type ReleaseNotesEvidenceTag =
   | 'dialog-shown'
   | 'dialog-has-entries'
   | 'dialog-dismissible'
+  | 'dialog-dismissed-before-update-page'
   | 'update-page-reached'
   | 'dialog-not-shown'
   | 'renderer-not-ready'
@@ -269,6 +270,17 @@ export function readReleaseNotesDomExpression(): string {
  */
 export const UPDATE_ROUTE_HASH = '#/setting/update'
 
+export function dismissDialogExpression(): string {
+  return `(() => {
+    const button = document.querySelector('.whats-changed-dialog__actions button')
+    if (button instanceof HTMLElement) {
+      button.click()
+      return { clicked: true }
+    }
+    return { clicked: false }
+  })()`
+}
+
 export function navigateToUpdatePageExpression(): string {
   return `(() => {
     const target = '${UPDATE_ROUTE_HASH}'
@@ -353,6 +365,16 @@ export async function runProbe(send: CdpSend, outDir: string): Promise<ProbeRunR
   }
 
   await send('Runtime.evaluate', {
+    expression: dismissDialogExpression(),
+    returnByValue: true
+  })
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const current = await readDom(send)
+    if (!current.hasDialog) break
+  }
+
+  await send('Runtime.evaluate', {
     expression: navigateToUpdatePageExpression(),
     returnByValue: true
   })
@@ -363,11 +385,24 @@ export async function runProbe(send: CdpSend, outDir: string): Promise<ProbeRunR
   const navChecks = buildReleaseNotesEvidenceChecks(afterNav).filter(
     (check) => check.tag === 'update-page-reached'
   )
+  if (afterNav.hasDialog) {
+    checks.push({
+      tag: 'dialog-dismissed-before-update-page',
+      ok: false,
+      detail: '.whats-changed-dialog remained open over #/setting/update'
+    })
+  } else {
+    checks.push({
+      tag: 'dialog-dismissed-before-update-page',
+      ok: true,
+      detail: '.whats-changed-dialog dismissed before capturing #/setting/update'
+    })
+  }
   checks.push(...navChecks)
 
   // Only capture what the checks say is actually on screen. A PNG named `update-page` that shows
   // something else is worse than no PNG: it is filed as evidence and read as one.
-  if (navChecks.every((check) => check.ok)) {
+  if (!afterNav.hasDialog && navChecks.every((check) => check.ok)) {
     for (const viewport of VIEWPORTS) {
       await applyViewport(send, viewport)
       const file = path.join(outDir, screenshotFileName(viewport, 'update-page'))

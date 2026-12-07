@@ -1,0 +1,73 @@
+{
+  "mode": "structured-filter",
+  "query": "ext:txt tuff-everything-ci-marker",
+  "observation": {
+    "inputPresent": true,
+    "rowCount": 0,
+    "markerMatchCount": 0,
+    "emptyResult": true,
+    "errorVisible": false,
+    "noticeVisible": false,
+    "statusText": "",
+    "resultSurfaceVisible": false,
+    "visibilityState": "visible",
+    "durationMs": 30074
+  },
+  "sourceRead": {
+    "available": true,
+    "resultCount": 0,
+    "sources": [
+      {
+        "providerId": "app-destination-provider",
+        "resultCount": 0
+      },
+      {
+        "providerId": "context-actions",
+        "resultCount": 0
+      },
+      {
+        "providerId": "windows-shell-file-provider",
+        "resultCount": 0
+      },
+      {
+        "providerId": "plugin-features",
+        "resultCount": 0
+      },
+      {
+        "providerId": "app-provider",
+        "resultCount": 0
+      },
+      {
+        "providerId": "plugin-entities",
+        "resultCount": 0
+      },
+      {
+        "providerId": "system-actions-provider",
+        "resultCount": 0
+      },
+      {
+        "providerId": "preview-provider",
+        "resultCount": 0
+      },
+      {
+        "providerId": "conversation-provider",
+        "resultCount": 0
+      }
+    ]
+  },
+  "domSummary": {
+    "hasInput": true,
+    "hasResultsSurface": true,
+    "resultSurfaceVisible": false,
+    "resultRowCount": 0,
+    "noticeRowCount": 0,
+    "statusLiveText": "",
+    "errorVisible": false,
+    "visibilityState": "visible",
+    "resultsGeometry": {
+      "width": 0,
+      "height": 0,
+      "top": 0
+    }
+  }
+}

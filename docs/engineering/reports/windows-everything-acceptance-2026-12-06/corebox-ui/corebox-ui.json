@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "kind": "everything-corebox-ui-evidence",
+  "createdAt": "2026-12-06T15:56:47.581Z",
+  "runtime": {
+    "packaged": true,
+    "mode": "packaged-app",
+    "platform": "win32",
+    "appVersion": "2.4.15-beta.19",
+    "profileIsolated": true
+  },
+  "backend": {
+    "expected": "sdk-napi",
+    "observed": "sdk-napi",
+    "available": true,
+    "health": "healthy",
+    "version": "1.4.1.1032",
+    "errorCode": null,
+    "fallbackChain": [
+      "sdk-napi",
+      "cli",
+      "unavailable"
+    ],
+    "statusChannelAvailable": true
+  },
+  "window": {
+    "coreBoxVisible": true,
+    "visibilityState": "visible",
+    "resultSurfaceVisible": false,
+    "screenshotCount": 4
+  },
+  "emptyState": {
+    "query": "tuff-corebox-empty-state-7c41q9",
+    "observed": true,
+    "rowCount": 0,
+    "reason": null
+  },
+  "degradedState": {
+    "observed": false,
+    "zeroResultRows": false,
+    "coreBoxInteractive": true,
+    "backend": "sdk-napi",
+    "backendReason": null,
+    "noticeVisible": false
+  },
+  "redaction": {
+    "queryIncluded": false,
+    "resultPathsIncluded": false,
+    "resultTitlesIncluded": false,
+    "userHomeIncluded": false
+  },
+  "modes": [
+    {
+      "mode": "normal",
+      "query": "tuff-everything-ci-marker.txt",
+      "attempted": true,
+      "resultSource": "everything-provider",
+      "rowCount": 1,
+      "markerMatchCount": 1,
+      "emptyResult": false,
+      "noticeVisible": false,
+      "durationMs": 2022,
+      "screenshot": "corebox-everything-normal-2026-12-06T15-56-40-472Z.png",
+      "domSnapshot": "corebox-everything-normal-2026-12-06T15-56-40-471Z-dom.json"
+    },
+    {
+      "mode": "explicit-file",
+      "query": "@file tuff-everything-ci-marker.txt",
+      "attempted": true,
+      "resultSource": "everything-provider",
+      "rowCount": 1,
+      "markerMatchCount": 1,
+      "emptyResult": false,
+      "noticeVisible": false,
+      "durationMs": 2018,
+      "screenshot": "corebox-everything-explicit-file-2026-12-06T15-56-42-841Z.png",
+      "domSnapshot": "corebox-everything-explicit-file-2026-12-06T15-56-42-841Z-dom.json"
+    },
+    {
+      "mode": "structured-filter",
+      "query": "ext:txt tuff-everything-ci-marker",
+      "attempted": true,
+      "resultSource": "file-provider",
+      "rowCount": 1,
+      "markerMatchCount": 1,
+      "emptyResult": false,
+      "noticeVisible": false,
+      "durationMs": 2019,
+      "screenshot": "corebox-everything-structured-filter-2026-12-06T15-56-45-197Z.png",
+      "domSnapshot": "corebox-everything-structured-filter-2026-12-06T15-56-45-196Z-dom.json"
+    }
+  ],
+  "artifacts": {
+    "screenshots": [
+      "corebox-everything-normal-2026-12-06T15-56-40-472Z.png",
+      "corebox-everything-explicit-file-2026-12-06T15-56-42-841Z.png",
+      "corebox-everything-structured-filter-2026-12-06T15-56-45-197Z.png",
+      "corebox-everything-empty-2026-12-06T15-56-47-563Z.png"
+    ],
+    "domSnapshots": [
+      "corebox-everything-normal-2026-12-06T15-56-40-471Z-dom.json",
+      "corebox-everything-explicit-file-2026-12-06T15-56-42-841Z-dom.json",
+      "corebox-everything-structured-filter-2026-12-06T15-56-45-196Z-dom.json"
+    ]
+  }
+}

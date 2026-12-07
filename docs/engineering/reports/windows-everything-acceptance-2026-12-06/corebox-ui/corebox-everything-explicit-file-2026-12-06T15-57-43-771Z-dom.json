@@ -1,0 +1,45 @@
+{
+  "mode": "explicit-file",
+  "query": "@file tuff-everything-ci-marker.txt",
+  "observation": {
+    "inputPresent": true,
+    "rowCount": 0,
+    "markerMatchCount": 0,
+    "emptyResult": true,
+    "errorVisible": false,
+    "noticeVisible": true,
+    "statusText": "",
+    "resultSurfaceVisible": true,
+    "visibilityState": "visible",
+    "durationMs": 2026
+  },
+  "sourceRead": {
+    "available": true,
+    "resultCount": 1,
+    "sources": [
+      {
+        "providerId": "windows-shell-file-provider",
+        "resultCount": 0
+      },
+      {
+        "providerId": "file-provider",
+        "resultCount": 0
+      }
+    ]
+  },
+  "domSummary": {
+    "hasInput": true,
+    "hasResultsSurface": true,
+    "resultSurfaceVisible": true,
+    "resultRowCount": 0,
+    "noticeRowCount": 1,
+    "statusLiveText": "",
+    "errorVisible": false,
+    "visibilityState": "visible",
+    "resultsGeometry": {
+      "width": 720,
+      "height": 134,
+      "top": 56
+    }
+  }
+}
