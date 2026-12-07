@@ -27,10 +27,10 @@ use darwin_app::get_frontmost_application;
 use fsevents::{NativeStreamHandle, get_volume_checkpoint};
 use napi_types::{
     ArenaApplyDeltaTask, ArenaIndexTask, ArenaLoadSnapshotTask, ArenaReconcileSubtreesTask,
-    ArenaSaveSnapshotTask, ArenaSearchTask, BulkScanTask, FileIndexCapabilities,
-    JsArenaIndexStats, JsArenaReconcileOptions, JsDeltaEntry, JsFrontmostAppInfo, JsFsEventItem,
-    JsFsEventsCheckpoint, JsFsEventsStartOptions, JsFsEventsStartResult, JsScanFilterOptions,
-    JsSearchOptions, SpotlightQueryTask, apply_arena_delta, arena_read, arena_write, delta_to_raw,
+    ArenaSaveSnapshotTask, ArenaSearchTask, BulkScanTask, FileIndexCapabilities, JsArenaIndexStats,
+    JsArenaReconcileOptions, JsDeltaEntry, JsFrontmostAppInfo, JsFsEventItem, JsFsEventsCheckpoint,
+    JsFsEventsStartOptions, JsFsEventsStartResult, JsScanFilterOptions, JsSearchOptions,
+    SpotlightQueryTask, apply_arena_delta, arena_read, arena_write, delta_to_raw,
     start_fsevents_watcher, stats_from_arena, stop_fsevents_watcher, to_js_checkpoint,
     to_js_frontmost_app, to_scan_config,
 };

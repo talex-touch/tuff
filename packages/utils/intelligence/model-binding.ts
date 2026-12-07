@@ -479,8 +479,11 @@ export interface CompactableProviderModelOption {
 export function compactProviderModelOptions<T extends CompactableProviderModelOption>(
   options: readonly T[],
 ): T[] {
+  if (!Array.isArray(options)) {
+    return []
+  }
   return options.map((option) => {
-    if (option.effectiveModels.length === 0) {
+    if (!option || !Array.isArray(option.effectiveModels) || option.effectiveModels.length === 0) {
       return option
     }
     const profiles: IntelligenceEffectiveModelProfile[] = []
@@ -529,9 +532,19 @@ export function compactProviderModelOptions<T extends CompactableProviderModelOp
 export function expandProviderModelOptions<T extends CompactableProviderModelOption>(
   options: readonly T[],
 ): T[] {
+  if (!Array.isArray(options)) {
+    return []
+  }
   return options.map((option) => {
+    if (!option || typeof option !== 'object') {
+      return option
+    }
     const compact = option.effectiveModelsCompact
-    if (!compact || option.effectiveModels.length > 0) {
+    if (
+      !compact
+      || !Array.isArray(option.models)
+      || (Array.isArray(option.effectiveModels) && option.effectiveModels.length > 0)
+    ) {
       return option
     }
     const effectiveModels: IntelligenceEffectiveModel[] = []
