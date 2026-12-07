@@ -247,4 +247,51 @@ describe('PreviewProvider', () => {
     })
     expect(item.actions?.map((action) => action.id)).toEqual(['preview-copy-primary'])
   })
+
+  it('records executed calculations, recalls ans, browses history, and supports copy-expression', async () => {
+    const sdk = createSdk()
+    const provider = new PreviewProvider(sdk)
+
+    const calcResult = await provider.onSearch(
+      { text: '2 + 2', inputs: [] },
+      new AbortController().signal
+    )
+    const calcItem = calcResult.items[0]!
+    expect(calcItem.actions?.map((action) => action.id)).toEqual([
+      'preview-copy-primary',
+      'preview-copy-expression'
+    ])
+
+    await provider.onExecute({ item: calcItem, searchResult: calcResult })
+    expect(electronMocks.writeText).toHaveBeenCalledWith('4')
+    expect(provider.getHistoryStore().size()).toBe(1)
+
+    await provider.onExecute({
+      item: calcItem,
+      searchResult: calcResult,
+      actionId: 'preview-copy-expression'
+    })
+    expect(electronMocks.writeText).toHaveBeenLastCalledWith('2 + 2')
+
+    await provider.onSearch({ text: 'ans * 10', inputs: [] }, new AbortController().signal)
+    expect(sdk.resolve).toHaveBeenLastCalledWith({
+      query: { text: '4 * 10', inputs: [] },
+      locale: 'zh-CN',
+      signal: expect.any(AbortSignal)
+    })
+
+    const historySearch = await provider.onSearch(
+      { text: 'calc history 2', inputs: [] },
+      new AbortController().signal
+    )
+    expect(historySearch.items).toHaveLength(1)
+    expect(historySearch.items[0]?.render?.basic?.title).toBe('2 + 2 = 4')
+
+    await provider.onExecute({
+      item: historySearch.items[0]!,
+      searchResult: historySearch,
+      actionId: 'preview-delete-history-entry'
+    })
+    expect(provider.getHistoryStore().size()).toBe(0)
+  })
 })

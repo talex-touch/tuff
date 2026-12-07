@@ -573,3 +573,53 @@ test('falls back to BUILTIN_ENGINES without crashing when storage.plugin permiss
     globalThis.plugin.storage = originalStorage
   }
 })
+
+test('quicklink hot entries support {argument} substitution, default fallback, and targetBrowser', async () => {
+  state.files.set('search-settings.json', {
+    engines: [],
+    hotEntries: [
+      {
+        id: 'github-repo',
+        name: 'GitHub',
+        keyword: 'gh',
+        url: 'https://github.com/{argument name="Repo"}',
+        targetBrowser: 'chrome',
+        enabled: true,
+      },
+      {
+        id: 'docs-search',
+        name: 'Docs',
+        keyword: 'docs',
+        url: 'https://docs.example.com/{argument default="getting-started"}',
+        enabled: true,
+      },
+    ],
+  })
+  await pluginModule.onInit()
+
+  const ghFeature = feature('hot-github-repo')
+  assert.ok(ghFeature)
+  const ghRegex = new RegExp(ghFeature.commands[0].value)
+  assert.equal(ghRegex.test('gh talex-touch/tuff'), true)
+  assert.equal(ghRegex.test('gh'), true)
+
+  const opened = await pluginModule.onFeatureTriggered('hot-github-repo', {
+    text: 'gh talex-touch/tuff',
+  })
+  assert.equal(opened, false)
+  assert.deepEqual(state.openCalls, [
+    { url: 'https://github.com/talex-touch%2Ftuff', token: TOKEN_A },
+  ])
+
+  state.openCalls.length = 0
+  const missingArg = await pluginModule.onFeatureTriggered('hot-github-repo', { text: 'gh' })
+  assert.equal(missingArg.status, 'blocked')
+  assert.equal(missingArg.reason, 'missing-argument')
+  assert.deepEqual(state.openCalls, [])
+
+  const withDefault = await pluginModule.onFeatureTriggered('hot-docs-search', { text: 'docs' })
+  assert.equal(withDefault, false)
+  assert.deepEqual(state.openCalls, [
+    { url: 'https://docs.example.com/getting-started', token: undefined },
+  ])
+})

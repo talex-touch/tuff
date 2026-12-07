@@ -343,15 +343,47 @@ function sanitizeFeatureIdPart(value) {
   return normalized || 'entry'
 }
 
+const PLACEHOLDER_PATTERN = /\{(argument|query)(?:[ \t]+([^\s}][^}]*))?\}/gi
+const PLACEHOLDER_ATTR_PATTERN = /([a-z]+)[ \t]*=[ \t]*"([^"]*)"/gi
+
+function hasDynamicPlaceholder(template) {
+  PLACEHOLDER_PATTERN.lastIndex = 0
+  return PLACEHOLDER_PATTERN.test(normalizeText(template))
+}
+
+function parsePlaceholderDefault(attrString) {
+  if (!attrString)
+    return undefined
+  PLACEHOLDER_ATTR_PATTERN.lastIndex = 0
+  for (
+    let match = PLACEHOLDER_ATTR_PATTERN.exec(attrString);
+    match !== null;
+    match = PLACEHOLDER_ATTR_PATTERN.exec(attrString)
+  ) {
+    if (match[1].toLowerCase() === 'default')
+      return match[2]
+  }
+  return undefined
+}
+
 function buildTemplateUrl(template, text) {
   const rawTemplate = normalizeText(template)
   const query = normalizeSearchText(text)
-  if (!rawTemplate || !query)
+  if (!rawTemplate || !hasDynamicPlaceholder(rawTemplate))
     return null
-  const parts = rawTemplate.split('{query}')
-  if (parts.length < 2)
+  let missing = false
+  PLACEHOLDER_PATTERN.lastIndex = 0
+  const substituted = rawTemplate.replace(PLACEHOLDER_PATTERN, (_full, _kind, attrString) => {
+    const value = query || parsePlaceholderDefault(attrString)
+    if (!value) {
+      missing = true
+      return ''
+    }
+    return encodeURIComponent(value)
+  })
+  if (missing)
     return null
-  return normalizeUrlInput(parts.join(encodeURIComponent(query)))
+  return normalizeUrlInput(substituted)
 }
 
 function normalizeEngineEntry(raw, builtin) {
@@ -368,7 +400,7 @@ function normalizeEngineEntry(raw, builtin) {
   const urlTemplate = normalizeText(source.urlTemplate || builtin?.urlTemplate)
   if (!urlTemplate || urlTemplate.length > 512 || containsControlCharacter(urlTemplate))
     return null
-  if (!urlTemplate.includes('{query}') || !/^https?:\/\//i.test(urlTemplate) || !buildTemplateUrl(urlTemplate, 'test'))
+  if (!hasDynamicPlaceholder(urlTemplate) || !/^https?:\/\//i.test(urlTemplate) || !buildTemplateUrl(urlTemplate, 'test'))
     return null
   const enabled = typeof source.enabled === 'boolean' ? source.enabled : Boolean(builtin)
   return {
@@ -386,6 +418,11 @@ function normalizeEngineEntry(raw, builtin) {
   }
 }
 
+function normalizeTargetBrowserId(raw) {
+  const id = normalizeText(raw).toLowerCase()
+  return /^[a-z][a-z0-9-]{0,31}$/.test(id) ? id : ''
+}
+
 function normalizeHotEntry(raw) {
   const source = raw && typeof raw === 'object' ? raw : {}
   const id = normalizeText(source.id)
@@ -397,14 +434,23 @@ function normalizeHotEntry(raw) {
   const keyword = normalizeSearchText(source.keyword)
   if (!keyword || keyword.length > 32 || containsControlCharacter(keyword))
     return null
-  const url = normalizeUrlInput(source.url)
-  if (!url)
+  const rawUrl = normalizeText(source.url || source.urlTemplate || source.link)
+  if (!rawUrl || containsControlCharacter(rawUrl) || utf8Length(rawUrl) > URL_BYTE_LIMIT)
     return null
+  const parameterized = hasDynamicPlaceholder(rawUrl)
+  const validatedUrl = parameterized
+    ? (/^https?:\/\//i.test(rawUrl) && buildTemplateUrl(rawUrl, 'test') ? rawUrl : null)
+    : normalizeUrlInput(rawUrl)
+  if (!validatedUrl)
+    return null
+  const targetBrowser = normalizeTargetBrowserId(source.targetBrowser || source.openWith)
   return {
     id,
     name,
     keyword,
-    url,
+    url: validatedUrl,
+    parameterized,
+    ...(targetBrowser ? { targetBrowser } : {}),
     enabled: source.enabled !== false,
   }
 }
@@ -485,6 +531,7 @@ function normalizeSearchSettings(raw) {
       name: entry.name,
       keyword: entry.keyword,
       url: entry.url,
+      ...(entry.targetBrowser ? { targetBrowser: entry.targetBrowser } : {}),
       enabled: entry.enabled,
     })),
   }
@@ -1016,11 +1063,61 @@ async function handleDirectSearchFeature(featureId, query) {
   return openInDefaultBrowser(url, 'search-open-failed')
 }
 
-async function handleDirectHotFeature(featureId) {
+function extractHotArgument(entry, query) {
+  const text = resolveQueryText(query)
+  if (!text)
+    return ''
+  const lower = text.toLowerCase()
+  const prefixes = [...new Set([entry.name, entry.keyword])].sort((a, b) => b.length - a.length)
+  for (const prefix of prefixes) {
+    const normPrefix = normalizeSearchText(prefix).toLowerCase()
+    if (!normPrefix)
+      continue
+    if (lower === normPrefix)
+      return ''
+    if (lower.startsWith(`${normPrefix} `))
+      return normalizeSearchText(text.slice(normPrefix.length))
+  }
+  return text
+}
+
+async function openInTargetBrowser(url, targetBrowserId, fallbackReason) {
+  if (!targetBrowserId)
+    return openInDefaultBrowser(url, fallbackReason)
+  if (!plugin.browser || typeof plugin.browser.open !== 'function')
+    return triggerRefusal('blocked', 'capability-unavailable')
+  try {
+    const result = await listBrowsers()
+    if (result?.status !== 'available')
+      return triggerRefusal('blocked', result?.reason || 'browser-list-failed')
+    const browser = result.browsers.find(entry => entry.id === targetBrowserId)
+    if (!browser)
+      return triggerRefusal('blocked', 'browser-unavailable')
+    const opened = await plugin.browser.open(url, browser.token)
+    if (opened?.status !== 'completed')
+      return triggerRefusal(opened?.status === 'blocked' ? 'blocked' : 'failed', opened?.reason || 'open-failed')
+    await saveRecentBrowser({ id: browser.id, name: browser.name })
+    return false
+  }
+  catch (error) {
+    const failure = stableFailure(error, fallbackReason)
+    logger?.error?.(`[touch-browser-open] ${failure.reason}`)
+    return triggerRefusal(failure.status, failure.reason)
+  }
+}
+
+async function handleDirectHotFeature(featureId, query) {
   const entry = hotEntriesByFeatureId.get(featureId)
   if (!entry)
     return triggerRefusal('blocked', 'unknown-entry')
-  return openInDefaultBrowser(entry.url, 'hot-open-failed')
+  let resolvedUrl = entry.url
+  if (hasDynamicPlaceholder(entry.url)) {
+    const arg = extractHotArgument(entry, query)
+    resolvedUrl = buildTemplateUrl(entry.url, arg)
+    if (!resolvedUrl)
+      return triggerRefusal('blocked', 'missing-argument')
+  }
+  return openInTargetBrowser(resolvedUrl, entry.targetBrowser || null, 'hot-open-failed')
 }
 
 function selectedAction(item, context) {
@@ -1061,7 +1158,11 @@ function buildDirectSearchPattern() {
 
 function buildHotPattern(entry) {
   const alternation = toRegExpAlternation([entry.name, entry.keyword])
-  return alternation ? `^\\s*(?:${alternation})\\s*$` : null
+  if (!alternation)
+    return null
+  return hasDynamicPlaceholder(entry.url)
+    ? `^\\s*(?:${alternation})(?:\\s+[\\s\\S]+)?\\s*$`
+    : `^\\s*(?:${alternation})\\s*$`
 }
 
 function buildDirectSearchFeature(engine, pattern, isDefault) {
@@ -1079,10 +1180,14 @@ function buildDirectSearchFeature(engine, pattern, isDefault) {
 }
 
 function buildHotFeature(entry, pattern) {
+  const parameterized = hasDynamicPlaceholder(entry.url)
+  const targetLabel = entry.targetBrowser ? ` (${entry.targetBrowser})` : ''
   return {
     id: `${HOT_OPEN_FEATURE_PREFIX}${entry.id}`,
     name: `打开${entry.name}`,
-    desc: `直接打开 ${entry.name}`,
+    desc: parameterized
+      ? `输入 "${entry.keyword} <参数>" 打开 ${entry.name}${targetLabel}`
+      : `直接打开 ${entry.name}${targetLabel}`,
     icon: ICON,
     keywords: [entry.name, entry.keyword].slice(0, MAX_FEATURE_KEYWORDS),
     push: false,
