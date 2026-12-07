@@ -1,7 +1,15 @@
 # 变更日志
 
-> 更新时间：2026-12-06
+> 更新时间：2026-12-07
 > 定位：只保留当前阶段的高信号变更索引。早期流水记录已从文档树移除，可从 Git 历史追溯。
+
+## 2026-12-07
+
+### release/v2.4.15: 发布 `v2.4.15` 正式版，合入 `beta.19` 验收落库与三语 README 同步（2026-12-07，PR `#2425`、`#2426`）
+
+- **`v2.4.15` 正式版发布准备**：将根清单与 `apps/core-app/package.json` 版本号由 `2.4.15-beta.19` 提升至 `2.4.15`，补齐汇总 `v2.4.14..v2.4.15` 全部 19 轮 beta 迭代与破坏性变更/已知限制的双语正式版发布说明 `notes/update_2.4.15.{zh,en}.md`，按 `branch-and-release.md` 在 `master` 主线推进正式版发版。
+- **`v2.4.15-beta.19` 验收证据落库与 `#482` 闭环（PR `#2425` `7e27fea90`）**：归档官方签名公证 `/Applications/Tuff.app`（`19c6ab5ef`）的 62/62 隔离 split 复跑、原生 Rust SDF `compose`/音频/OCR/文件索引二进制实测、60 秒空闲 CPU/RSS 基线（总空闲 CPU 中位 `0.03%`）、三平台安装包 7 个原生制品实拆校验与脱敏 Windows Everything 打包 CoreBox UI 双态门禁证据；修复 `coreapp-visible-release-notes-probe.ts` 在截取 `Settings -> Update` 前显式关闭 `WhatsChangedDialog` 并补全 `ReleaseNotesEvidenceTag`，归档 4 张无遮挡桌面/窄窗截图并关闭 `#482`。
+- **土耳其语 README 与三语入口校准（PR `#2426` `c1aa1d65b`）**：以 `Co-authored-by: Burakceliks` 保留贡献者署名合入社区贡献的 `README.tr.md`（替代 `#2354`），同步 macOS Apple Silicon (`arm64`) 唯一支持说明、修正 Ubuntu 24.04 AppImage `sysctl` 命令系统级生效范围与 `=1` 恢复指引，并将三语 README 的新装默认 CoreBox 唤起快捷键统一更新为 `⌥Space` / `Alt+Space`。
 
 ## 2026-12-06
 
