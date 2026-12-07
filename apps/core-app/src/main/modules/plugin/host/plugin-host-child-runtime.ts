@@ -21,6 +21,7 @@ import { PLUGIN_SNIPASTE_ACTION_IDS } from './plugin-process-capabilities'
 import { PLUGIN_SYSTEM_ACTION_IDS } from './plugin-system-capabilities'
 import { PLUGIN_WINDOW_MANAGER_ACTION_IDS } from './plugin-window-manager-capabilities'
 import { PLUGIN_WINDOW_PRESET_ACTION_IDS } from './plugin-window-preset-capabilities'
+import { WINDOW_GEOMETRY_COMMAND_IDS } from '../../window-ax/types'
 import { privilegedPluginFor } from '../../../../shared/privileged-plugins'
 import {
   PLUGIN_HOST_CAPABILITIES,
@@ -1644,6 +1645,7 @@ const CONTEXT_BOOTSTRAP = String.raw`
   const fixedSystemActions = new setConstructor(${JSON.stringify(PLUGIN_SYSTEM_ACTION_IDS)})
   const fixedWindowPresetActions = new setConstructor(${JSON.stringify(PLUGIN_WINDOW_PRESET_ACTION_IDS)})
   const fixedWindowManagerActions = new setConstructor(${JSON.stringify(PLUGIN_WINDOW_MANAGER_ACTION_IDS)})
+  const fixedWindowGeometryCommands = new setConstructor(${JSON.stringify(WINDOW_GEOMETRY_COMMAND_IDS)})
   const isBrowserOpenToken = (value) => {
     if (
       typeof value !== 'string' ||
@@ -1687,6 +1689,63 @@ const CONTEXT_BOOTSTRAP = String.raw`
       if (!valid) return false
     }
     return true
+  }
+  const isMenuBarToken = (value) => {
+    if (
+      typeof value !== 'string' ||
+      value.length !== 35 ||
+      value[0] !== 'm' ||
+      value[1] !== 'b' ||
+      value[2] !== '_'
+    ) {
+      return false
+    }
+    for (let index = 3; index < value.length; index += 1) {
+      const character = value[index]
+      const valid =
+        (character >= 'A' && character <= 'Z') ||
+        (character >= 'a' && character <= 'z') ||
+        (character >= '0' && character <= '9') ||
+        character === '_' ||
+        character === '-'
+      if (!valid) return false
+    }
+    return true
+  }
+  const isWindowLayoutId = (value) => {
+    if (typeof value !== 'string' || value.length < 11 || value.length > 47) return false
+    if (
+      value[0] !== 'l' ||
+      value[1] !== 'a' ||
+      value[2] !== 'y' ||
+      value[3] !== 'o' ||
+      value[4] !== 'u' ||
+      value[5] !== 't' ||
+      value[6] !== '_'
+    ) {
+      return false
+    }
+    for (let index = 7; index < value.length; index += 1) {
+      const character = value[index]
+      const valid =
+        (character >= 'A' && character <= 'Z') ||
+        (character >= 'a' && character <= 'z') ||
+        (character >= '0' && character <= '9') ||
+        character === '_' ||
+        character === '-'
+      if (!valid) return false
+    }
+    return true
+  }
+  const isWindowLayoutName = (value) => {
+    if (typeof value !== 'string' || value.length < 1 || value.length > 80) return false
+    let hasVisible = false
+    for (let index = 0; index < value.length; index += 1) {
+      const code = value.charCodeAt(index)
+      if (code === 0 || code === 10 || code === 13) return false
+      if (code > 32) hasVisible = true
+    }
+    return hasVisible
   }
   const isWorkspaceToken = (value) => {
     if (
@@ -2838,6 +2897,71 @@ const CONTEXT_BOOTSTRAP = String.raw`
       }
       return mapCapabilityResult(
         invokeCapability('system.window-manager', { operation: 'act', action, token }),
+        (result) => cloneLocalDto(result)
+      )
+    })
+    defineFacadeMethod(windowManagerFacade, 'runCommand', (command, token) => {
+      if (
+        typeof command !== 'string' ||
+        !hasSetValue(fixedWindowGeometryCommands, command) ||
+        (token !== undefined && (typeof token !== 'string' || !isWindowManagerToken(token)))
+      ) {
+        return rejectPromise(createCapabilityError('PLUGIN_HOST_CHILD_OPERATION_NOT_DECLARED'))
+      }
+      const payload =
+        token === undefined
+          ? { operation: 'geometry', command }
+          : { operation: 'geometry', command, token }
+      return mapCapabilityResult(
+        invokeCapability('system.window-manager', payload),
+        (result) => cloneLocalDto(result)
+      )
+    })
+    defineFacadeMethod(windowManagerFacade, 'listLayouts', () =>
+      mapCapabilityResult(
+        invokeCapability('system.window-manager', { operation: 'list-layouts' }),
+        (result) => cloneLocalDto(result)
+      )
+    )
+    defineFacadeMethod(windowManagerFacade, 'saveLayout', (name) => {
+      if (!isWindowLayoutName(name)) {
+        return rejectPromise(createCapabilityError('PLUGIN_HOST_CHILD_OPERATION_NOT_DECLARED'))
+      }
+      return mapCapabilityResult(
+        invokeCapability('system.window-manager', { operation: 'save-layout', name }),
+        (result) => cloneLocalDto(result)
+      )
+    })
+    defineFacadeMethod(windowManagerFacade, 'applyLayout', (layoutId) => {
+      if (!isWindowLayoutId(layoutId)) {
+        return rejectPromise(createCapabilityError('PLUGIN_HOST_CHILD_OPERATION_NOT_DECLARED'))
+      }
+      return mapCapabilityResult(
+        invokeCapability('system.window-manager', { operation: 'apply-layout', layoutId }),
+        (result) => cloneLocalDto(result)
+      )
+    })
+    defineFacadeMethod(windowManagerFacade, 'deleteLayout', (layoutId) => {
+      if (!isWindowLayoutId(layoutId)) {
+        return rejectPromise(createCapabilityError('PLUGIN_HOST_CHILD_OPERATION_NOT_DECLARED'))
+      }
+      return mapCapabilityResult(
+        invokeCapability('system.window-manager', { operation: 'delete-layout', layoutId }),
+        (result) => cloneLocalDto(result)
+      )
+    })
+    defineFacadeMethod(windowManagerFacade, 'listMenuBar', () =>
+      mapCapabilityResult(
+        invokeCapability('system.window-manager', { operation: 'list-menu-bar' }),
+        (result) => cloneLocalDto(result)
+      )
+    )
+    defineFacadeMethod(windowManagerFacade, 'pressMenuBar', (token) => {
+      if (!isMenuBarToken(token)) {
+        return rejectPromise(createCapabilityError('PLUGIN_HOST_CHILD_OPERATION_NOT_DECLARED'))
+      }
+      return mapCapabilityResult(
+        invokeCapability('system.window-manager', { operation: 'press-menu-bar', token }),
         (result) => cloneLocalDto(result)
       )
     })

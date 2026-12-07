@@ -2,8 +2,41 @@
 import type { TuffItem } from '@talex-touch/utils'
 import type { PreviewCardPayload } from '@talex-touch/utils/core-box'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { computed } from 'vue'
+import { hasWindow } from '@talex-touch/utils/env'
+import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+
+interface ColorContrastReadout {
+  ratio: number
+  grade: 'AAA' | 'AA' | 'AA Large' | 'Fail'
+}
+
+interface ColorFormatItem {
+  id: 'hex' | 'rgb' | 'hsl' | 'oklch'
+  label: string
+  value: string
+}
+
+interface ColorPreviewMeta {
+  cssColor: string
+  sourceFormat: string
+  hex: string
+  rgb: string
+  hsl: string
+  oklch: string
+  alpha: number
+  inSrgbGamut: boolean
+  inP3Gamut: boolean
+  gamut: 'srgb' | 'display-p3' | 'out-of-gamut'
+  relativeLuminance: number
+  recommendedForeground: string
+  contrast: {
+    onWhite: ColorContrastReadout
+    onBlack: ColorContrastReadout
+  }
+  formats: ColorFormatItem[]
+}
 
 const { t } = useI18n()
 
@@ -14,7 +47,11 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'copy-primary'): void
+  (e: 'copy-value', value: string): void
 }>()
+
+const copiedValue = ref<string | null>(null)
+let copiedResetTimer: ReturnType<typeof setTimeout> | null = null
 
 const resolvedPayload = computed<PreviewCardPayload | undefined>(() => {
   if (props.payload) return props.payload
@@ -38,9 +75,76 @@ const qrCodeSrc = computed(() => {
   return dataUrl.startsWith('data:image/svg+xml') ? dataUrl : ''
 })
 
+const colorPreview = computed<ColorPreviewMeta | null>(() => {
+  const raw = (resolvedPayload.value?.meta as { colorPreview?: unknown } | undefined)?.colorPreview
+  if (!raw || typeof raw !== 'object') return null
+  const candidate = raw as Partial<ColorPreviewMeta>
+  if (
+    typeof candidate.cssColor !== 'string' ||
+    !Array.isArray(candidate.formats) ||
+    !candidate.contrast?.onWhite ||
+    !candidate.contrast?.onBlack
+  ) {
+    return null
+  }
+  return candidate as ColorPreviewMeta
+})
+
+const expressionToCopy = computed(() => {
+  const meta = resolvedPayload.value?.meta as
+    | { resolvedQuery?: unknown; rawQuery?: unknown }
+    | undefined
+  const expr =
+    typeof meta?.resolvedQuery === 'string' && meta.resolvedQuery.trim()
+      ? meta.resolvedQuery.trim()
+      : ''
+  if (!expr || expr === resolvedPayload.value?.primaryValue) return ''
+  if (resolvedPayload.value?.abilityId === 'preview.quickops.developer') return ''
+  return expr
+})
+
+const gamutBadgeText = computed(() => {
+  if (!colorPreview.value) return ''
+  if (colorPreview.value.gamut === 'srgb') return 'sRGB'
+  if (colorPreview.value.gamut === 'display-p3') {
+    return t('previewCard.color.gamutDisplayP3')
+  }
+  return t('previewCard.color.gamutWide')
+})
+
+const copyExpressionLabel = computed(() => t('previewCard.common.copyExpression'))
+const copiedLabel = computed(() => t('previewCard.common.copied'))
+
 const accentStyle = computed(() => {
   const accent = resolvedPayload.value?.accentColor
   return accent ? { color: accent } : undefined
+})
+
+function copySpecificValue(value: string): void {
+  if (!value) return
+  emit('copy-value', value)
+  if (hasWindow()) {
+    window.dispatchEvent(
+      new CustomEvent(CoreBoxEvents.preview.copy.toEventName(), {
+        detail: { value }
+      })
+    )
+  }
+  copiedValue.value = value
+  if (copiedResetTimer) {
+    clearTimeout(copiedResetTimer)
+  }
+  copiedResetTimer = setTimeout(() => {
+    copiedValue.value = null
+    copiedResetTimer = null
+  }, 1400)
+}
+
+onBeforeUnmount(() => {
+  if (copiedResetTimer) {
+    clearTimeout(copiedResetTimer)
+    copiedResetTimer = null
+  }
 })
 </script>
 
@@ -56,13 +160,97 @@ const accentStyle = computed(() => {
         <span class="ability-id">{{ resolvedPayload?.abilityId }}</span>
       </div>
       <div class="card-actions">
-        <TxButton variant="bare" class="hint" native-type="button" @click="emit('copy-primary')">
+        <TxButton
+          v-if="expressionToCopy"
+          variant="bare"
+          class="hint"
+          native-type="button"
+          data-testid="preview-copy-expression-btn"
+          @click="copySpecificValue(expressionToCopy)"
+        >
+          <span class="hint-key">⌘↵</span>
+          {{ copiedValue === expressionToCopy ? copiedLabel : copyExpressionLabel }}
+        </TxButton>
+        <TxButton
+          variant="bare"
+          class="hint"
+          native-type="button"
+          data-testid="preview-copy-primary-btn"
+          @click="emit('copy-primary')"
+        >
           <span class="hint-key">↵</span>
           {{ t('previewCard.common.copyResult') }}
         </TxButton>
       </div>
     </div>
-    <div class="card-body">
+
+    <div v-if="colorPreview" class="card-body color-card-body" data-testid="color-swatch-card">
+      <div class="color-hero">
+        <div class="swatch-frame" :title="colorPreview.hex">
+          <div
+            class="swatch-fill"
+            :style="{
+              backgroundColor: colorPreview.cssColor,
+              color: colorPreview.recommendedForeground
+            }"
+          >
+            <span class="swatch-sample">Aa</span>
+          </div>
+        </div>
+        <div class="color-hero-meta">
+          <div class="primary-value color-primary-value">
+            {{ resolvedPayload?.primaryValue || colorPreview.hex }}
+          </div>
+          <div class="contrast-row">
+            <span class="gamut-pill" :class="{ wide: !colorPreview.inSrgbGamut }">
+              {{ gamutBadgeText }}
+            </span>
+            <span
+              class="contrast-pill"
+              :class="{ pass: colorPreview.contrast.onWhite.ratio >= 4.5 }"
+            >
+              {{ t('previewCard.color.contrastWhite') }} {{ colorPreview.contrast.onWhite.ratio }}:1
+              ·
+              {{ colorPreview.contrast.onWhite.grade }}
+            </span>
+            <span
+              class="contrast-pill"
+              :class="{ pass: colorPreview.contrast.onBlack.ratio >= 4.5 }"
+            >
+              {{ t('previewCard.color.contrastBlack') }} {{ colorPreview.contrast.onBlack.ratio }}:1
+              ·
+              {{ colorPreview.contrast.onBlack.grade }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="color-formats-grid">
+        <button
+          v-for="fmt in colorPreview.formats"
+          :key="fmt.id"
+          type="button"
+          class="color-format-btn"
+          :class="{ copied: copiedValue === fmt.value }"
+          :data-testid="`color-copy-${fmt.id}`"
+          :title="`${fmt.label}: ${fmt.value}`"
+          @click="copySpecificValue(fmt.value)"
+        >
+          <span class="format-label">{{ fmt.label }}</span>
+          <span class="format-value">{{
+            copiedValue === fmt.value ? copiedLabel : fmt.value
+          }}</span>
+        </button>
+      </div>
+
+      <div v-if="resolvedPayload?.warnings?.length" class="warnings">
+        <div v-for="warning in resolvedPayload.warnings" :key="warning" class="warning">
+          {{ warning }}
+        </div>
+      </div>
+    </div>
+
+    <div v-else class="card-body">
       <div class="primary">
         <div class="primary-label">
           {{ resolvedPayload?.primaryLabel || t('previewCard.common.result') }}
@@ -93,10 +281,20 @@ const accentStyle = computed(() => {
         <span v-for="badge in badges" :key="badge" class="pill">{{ badge }}</span>
       </div>
       <div v-if="chips.length" class="chip-row">
-        <div v-for="(chip, index) in chips" :key="index" class="chip">
+        <button
+          v-for="(chip, index) in chips"
+          :key="index"
+          type="button"
+          class="chip"
+          :class="{ copied: copiedValue === chip.value }"
+          :title="chip.value"
+          @click="copySpecificValue(chip.value)"
+        >
           <span class="chip-label">{{ chip.label }}</span>
-          <span class="chip-value">{{ chip.value }}</span>
-        </div>
+          <span class="chip-value">{{
+            copiedValue === chip.value ? copiedLabel : chip.value
+          }}</span>
+        </button>
       </div>
       <div v-if="detailRows.length" class="detail-grid">
         <div v-for="row in detailRows" :key="row.label" class="detail">
@@ -123,7 +321,7 @@ const accentStyle = computed(() => {
 .PreviewResultCard {
   width: 100%;
   border-radius: 25px;
-  padding: 0.75rem 1rem 0.5rem;
+  padding: 0.75rem 1rem 0.75rem;
   background: var(--tx-bg-color);
   display: flex;
   flex-direction: column;
@@ -193,6 +391,130 @@ const accentStyle = computed(() => {
   gap: 12px;
 }
 
+.color-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.swatch-frame {
+  width: 60px;
+  height: 60px;
+  border-radius: 14px;
+  flex: none;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter);
+  background-image:
+    linear-gradient(45deg, var(--tx-fill-color) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--tx-fill-color) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--tx-fill-color) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--tx-fill-color) 75%);
+  background-size: 12px 12px;
+  background-position:
+    0 0,
+    0 6px,
+    6px -6px,
+    -6px 0;
+}
+
+.swatch-fill {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.swatch-sample {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.color-hero-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.color-primary-value {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--tx-text-color-primary);
+  word-break: break-all;
+}
+
+.contrast-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gamut-pill,
+.contrast-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--tx-fill-color-light);
+  color: var(--tx-text-color-secondary);
+}
+
+.gamut-pill.wide {
+  background: var(--tx-color-warning-light-9);
+  color: var(--tx-color-warning-dark-2);
+}
+
+.contrast-pill.pass {
+  background: var(--tx-color-success-light-9);
+  color: var(--tx-color-success-dark-2);
+}
+
+.color-formats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.color-format-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: none;
+  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter);
+  background: var(--tx-fill-color-light);
+  color: var(--tx-text-color-primary);
+  text-align: left;
+  cursor: pointer;
+
+  &:hover,
+  &:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1px var(--tx-color-primary);
+    background: var(--tx-fill-color);
+  }
+
+  &.copied {
+    box-shadow: inset 0 0 0 1px var(--tx-color-success);
+  }
+
+  .format-label {
+    font-size: 11px;
+    color: var(--tx-text-color-secondary);
+  }
+
+  .format-value {
+    font-size: 13px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    word-break: break-all;
+  }
+}
+
 .primary {
   display: flex;
   flex-direction: column;
@@ -220,7 +542,7 @@ const accentStyle = computed(() => {
     height: 148px;
     padding: 10px;
     border-radius: 8px;
-    background: #fff;
+    background: var(--tx-bg-color-overlay);
     border: 1px solid var(--tx-border-color-lighter);
 
     img {
@@ -268,10 +590,27 @@ const accentStyle = computed(() => {
   gap: 6px;
 
   .chip {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    border: none;
     border-radius: 8px;
     padding: 6px 8px;
     background: var(--tx-fill-color-light);
     min-width: 120px;
+    text-align: left;
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+      outline: none;
+      box-shadow: inset 0 0 0 1px var(--tx-color-primary);
+    }
+
+    &.copied {
+      box-shadow: inset 0 0 0 1px var(--tx-color-success);
+    }
 
     .chip-label {
       font-size: 11px;
@@ -300,7 +639,6 @@ const accentStyle = computed(() => {
       font-size: 11px;
       color: var(--tx-text-color-secondary);
       text-transform: uppercase;
-      letter-spacing: 0.02em;
     }
 
     .detail-value {

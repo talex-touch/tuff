@@ -1,7 +1,7 @@
 {
   "id": "com.tuffex.window-manager",
   "name": "touch-window-manager",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "TalexTouch Team",
   "sdkapi": 261130,
   "category": "utilities",
@@ -9,7 +9,7 @@
     "type": "file",
     "value": "assets/logo.svg"
   },
-  "description": "桌面窗口调度：激活、关闭、贴边、置顶、启动",
+  "description": "桌面窗口调度、全套几何排版命令、窗口布局房间、跨应用窗口切换与 macOS 菜单栏搜索",
   "main": "index.js",
   "permissions": {
     "required": [
@@ -20,9 +20,9 @@
     "optional": []
   },
   "permissionReasons": {
-    "system.shell": "调用系统脚本管理应用窗口",
-    "search.root-results": "将窗口管理入口推送到 CoreBox 根搜索结果",
-    "window.manage": "枚举并控制系统窗口布局与焦点（需 SDK 261130+ 高危授权）"
+    "system.shell": "调用系统脚本管理应用窗口与菜单栏项",
+    "search.root-results": "将窗口管理、布局房间、窗口切换与菜单栏搜索入口推送到 CoreBox 根搜索结果",
+    "window.manage": "枚举并控制系统窗口布局、焦点与 macOS 菜单栏（需 SDK 261130+ 高危授权）"
   },
   "searchProviders": [
     {
@@ -34,6 +34,86 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 92,
+      "permissionScopes": [
+        "root-results"
+      ],
+      "defaultState": "ask",
+      "requiresUserConsent": true,
+      "pushesToRootResults": true
+    },
+    {
+      "id": "touch-window-manager.window-commands",
+      "displayName": "窗口排版命令",
+      "featureId": "window-commands",
+      "kind": "system-action",
+      "owner": "official-plugin",
+      "mode": "push",
+      "priority": "fast",
+      "defaultOrder": 93,
+      "permissionScopes": [
+        "root-results"
+      ],
+      "defaultState": "ask",
+      "requiresUserConsent": true,
+      "pushesToRootResults": true
+    },
+    {
+      "id": "touch-window-manager.window-layouts",
+      "displayName": "窗口布局房间",
+      "featureId": "window-layouts",
+      "kind": "system-action",
+      "owner": "official-plugin",
+      "mode": "push",
+      "priority": "fast",
+      "defaultOrder": 95,
+      "permissionScopes": [
+        "root-results"
+      ],
+      "defaultState": "ask",
+      "requiresUserConsent": true,
+      "pushesToRootResults": true
+    },
+    {
+      "id": "touch-window-manager.switch-windows",
+      "displayName": "切换窗口",
+      "featureId": "switch-windows",
+      "kind": "system-action",
+      "owner": "official-plugin",
+      "mode": "push",
+      "priority": "fast",
+      "defaultOrder": 96,
+      "permissionScopes": [
+        "root-results"
+      ],
+      "defaultState": "ask",
+      "requiresUserConsent": true,
+      "pushesToRootResults": true
+    },
+    {
+      "id": "touch-window-manager.switch-windows-backwards",
+      "displayName": "反向切换窗口",
+      "featureId": "switch-windows-backwards",
+      "kind": "system-action",
+      "owner": "official-plugin",
+      "mode": "push",
+      "priority": "fast",
+      "defaultOrder": 97,
+      "permissionScopes": [
+        "root-results"
+      ],
+      "defaultState": "ask",
+      "requiresUserConsent": true,
+      "pushesToRootResults": true
+    },
+    {
+      "id": "touch-window-manager.menubar-search",
+      "displayName": "搜索菜单栏",
+      "featureId": "menubar-search",
+      "kind": "system-action",
+      "owner": "official-plugin",
+      "mode": "push",
+      "priority": "fast",
+      "defaultOrder": 98,
       "permissionScopes": [
         "root-results"
       ],
@@ -94,6 +174,263 @@
             "app",
             "应用",
             "窗口管理"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "window-commands",
+      "name": {
+        "default": "窗口排版命令",
+        "locales": {
+          "zh-CN": "窗口排版命令",
+          "en-US": "Window Management Commands"
+        }
+      },
+      "desc": {
+        "default": "半屏、三分屏、四分屏、六分屏、居中、最大化、微调、贴边、跨显示器与桌面空间切换",
+        "locales": {
+          "zh-CN": "半屏、三分屏、四分屏、六分屏、居中、最大化、微调、贴边、跨显示器与桌面空间切换",
+          "en-US": "Halves, thirds, quarters, sixths, center, maximize, resize, nudge, edges, displays & spaces"
+        }
+      },
+      "icon": {
+        "type": "file",
+        "value": "assets/logo.svg"
+      },
+      "keywords": [
+        "tile",
+        "half",
+        "third",
+        "quarter",
+        "sixth",
+        "maximize",
+        "center",
+        "reasonable",
+        "restore",
+        "nudge",
+        "edge",
+        "display",
+        "space",
+        "左半屏",
+        "右半屏",
+        "三分之一",
+        "四分之一",
+        "六分之一",
+        "最大化",
+        "居中",
+        "微调",
+        "显示器",
+        "桌面空间"
+      ],
+      "push": true,
+      "priority": 6,
+      "acceptedInputTypes": [
+        "text"
+      ],
+      "commands": [
+        {
+          "type": "over",
+          "value": [
+            "tile",
+            "win",
+            "window-commands",
+            "window-tile",
+            "窗口排版",
+            "窗口命令"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "window-layouts",
+      "name": {
+        "default": "窗口布局房间",
+        "locales": {
+          "zh-CN": "窗口布局房间",
+          "en-US": "Window Layouts & Rooms"
+        }
+      },
+      "desc": {
+        "default": "保存、列表、恢复或删除多窗口多显示器桌面布局房间",
+        "locales": {
+          "zh-CN": "保存、列表、恢复或删除多窗口多显示器桌面布局房间",
+          "en-US": "Save, list, apply and delete multi-window, multi-display rooms"
+        }
+      },
+      "icon": {
+        "type": "file",
+        "value": "assets/logo.svg"
+      },
+      "keywords": [
+        "room",
+        "rooms",
+        "window-layouts",
+        "save-layout",
+        "apply-layout",
+        "窗口房间",
+        "窗口方案",
+        "保存布局",
+        "恢复布局"
+      ],
+      "push": true,
+      "priority": 6,
+      "acceptedInputTypes": [
+        "text"
+      ],
+      "commands": [
+        {
+          "type": "over",
+          "value": [
+            "room",
+            "rooms",
+            "window-room",
+            "window-layouts",
+            "窗口房间",
+            "窗口方案"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "switch-windows",
+      "name": {
+        "default": "切换窗口",
+        "locales": {
+          "zh-CN": "切换窗口",
+          "en-US": "Switch Windows"
+        }
+      },
+      "desc": {
+        "default": "跨应用模糊搜索并切换打开的窗口，支持快速关闭、隐藏与安全退出（⌃⇧Q）",
+        "locales": {
+          "zh-CN": "跨应用模糊搜索并切换打开的窗口，支持快速关闭、隐藏与安全退出（⌃⇧Q）",
+          "en-US": "Fuzzy search open windows across apps with quick close, hide & safe quit (⌃⇧Q)"
+        }
+      },
+      "icon": {
+        "type": "file",
+        "value": "assets/logo.svg"
+      },
+      "keywords": [
+        "switch",
+        "switch-windows",
+        "focus",
+        "tab",
+        "close",
+        "hide",
+        "quit",
+        "切换窗口",
+        "切窗",
+        "关闭窗口",
+        "退出应用"
+      ],
+      "push": true,
+      "priority": 7,
+      "acceptedInputTypes": [
+        "text"
+      ],
+      "commands": [
+        {
+          "type": "over",
+          "value": [
+            "switch",
+            "sw",
+            "switch-windows",
+            "切换窗口",
+            "切窗"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "switch-windows-backwards",
+      "name": {
+        "default": "反向切换窗口",
+        "locales": {
+          "zh-CN": "反向切换窗口",
+          "en-US": "Switch Windows Backwards"
+        }
+      },
+      "desc": {
+        "default": "按逆序循环模糊切换已打开的应用窗口",
+        "locales": {
+          "zh-CN": "按逆序循环模糊切换已打开的应用窗口",
+          "en-US": "Cycle backwards through open application windows with fuzzy search"
+        }
+      },
+      "icon": {
+        "type": "file",
+        "value": "assets/logo.svg"
+      },
+      "keywords": [
+        "switch-backwards",
+        "previous-window",
+        "cycle",
+        "反向切换",
+        "上一窗口"
+      ],
+      "push": true,
+      "priority": 6,
+      "acceptedInputTypes": [
+        "text"
+      ],
+      "commands": [
+        {
+          "type": "over",
+          "value": [
+            "switch-back",
+            "swb",
+            "switch-windows-backwards",
+            "反向切换窗口"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "menubar-search",
+      "name": {
+        "default": "搜索菜单栏",
+        "locales": {
+          "zh-CN": "搜索菜单栏",
+          "en-US": "Search Menu Bar Items"
+        }
+      },
+      "desc": {
+        "default": "模糊搜索当前前台 macOS 应用的菜单栏层级路径并一键触发",
+        "locales": {
+          "zh-CN": "模糊搜索当前前台 macOS 应用的菜单栏层级路径并一键触发",
+          "en-US": "Fuzzy search and invoke menu bar items of the frontmost macOS application"
+        }
+      },
+      "icon": {
+        "type": "file",
+        "value": "assets/logo.svg"
+      },
+      "keywords": [
+        "menu",
+        "menubar",
+        "menu-bar",
+        "ax",
+        "command",
+        "菜单",
+        "菜单栏",
+        "搜索菜单栏"
+      ],
+      "push": true,
+      "priority": 7,
+      "acceptedInputTypes": [
+        "text"
+      ],
+      "commands": [
+        {
+          "type": "over",
+          "value": [
+            "menu",
+            "menubar",
+            "search-menu",
+            "菜单栏",
+            "搜索菜单"
           ]
         }
       ]

@@ -5882,6 +5882,8 @@
     "intelligenceAgents": "智能体",
     "intelligenceWorkflows": "智能工作流",
     "metaOverlay": "元信息",
+    "floatingNotes": "悬浮笔记",
+    "scriptRunner": "脚本输出",
     "storePublisher": "发布管理"
   },
   "textPreview": {
@@ -8667,6 +8669,8 @@
     "common": {
       "result": "结果",
       "copyResult": "复制结果",
+      "copyExpression": "复制表达式",
+      "copied": "已复制",
       "expression": "表达式",
       "details": "详情",
       "conversion": "{from} → {to}",
@@ -8688,7 +8692,11 @@
       "color": "颜色",
       "suggestions": "生成建议",
       "lightness": "亮度",
-      "saturation": "饱和度"
+      "saturation": "饱和度",
+      "gamutDisplayP3": "P3 广色域 (已映射)",
+      "gamutWide": "超色域 (已映射)",
+      "contrastWhite": "白底",
+      "contrastBlack": "黑底"
     },
     "percent": {
       "subtitleArithmetic": "百分比运算",
@@ -11050,5 +11058,69 @@
   },
   "windowManager": {
     "accessibilityGuidance": "需要 macOS 辅助功能权限才能枚举或聚焦单个窗口。请在“系统设置 > 隐私与安全性 > 辅助功能”中启用权限。"
+  },
+  "floatingNotes": {
+    "title": "悬浮笔记",
+    "searchPlaceholder": "搜索笔记...",
+    "emptyList": "暂无笔记",
+    "editorPlaceholder": "输入纯 Markdown 笔记内容...",
+    "emptyEditor": "选择一篇笔记，或新建一个 Markdown 文件。",
+    "status": {
+      "saving": "保存中...",
+      "unsaved": "未保存",
+      "conflict": "文件冲突",
+      "error": "保存失败",
+      "saved": "已保存"
+    },
+    "actions": {
+      "toggleSidebar": "切换笔记列表",
+      "newNote": "新建笔记",
+      "edit": "编辑",
+      "preview": "预览",
+      "pinned": "已置顶",
+      "pin": "置顶",
+      "close": "关闭窗口",
+      "saveNow": "立即保存",
+      "delete": "删除"
+    },
+    "quitGuard": {
+      "cmdQBlocked": "检测到未保存草稿，已拦截本次退出快捷键。",
+      "closeBlocked": "检测到未保存草稿，已拦截本次关闭操作。"
+    },
+    "conflict": {
+      "message": "该笔记已在外部被修改，请先处理冲突。",
+      "reloadDisk": "从磁盘重新加载",
+      "overwrite": "覆盖磁盘版本"
+    }
+  },
+  "scriptRunner": {
+    "title": "脚本输出",
+    "elapsed": "运行时长",
+    "truncatedNotice": "为控制内存占用，较早的输出日志已被截断。",
+    "waitingOutput": "等待脚本输出...",
+    "noOutput": "暂无输出内容。",
+    "status": {
+      "running": "运行中",
+      "succeeded": "已完成",
+      "failed": "失败",
+      "cancelled": "已取消",
+      "timedOut": "已超时",
+      "idle": "空闲"
+    },
+    "summary": {
+      "empty": "就绪",
+      "running": "正在实时输出日志...",
+      "cancelled": "已取消（耗时 {duration}）",
+      "timedOut": "运行超时（耗时 {duration}）",
+      "exited": "已退出，退出码 {code}（耗时 {duration}）"
+    },
+    "actions": {
+      "cancelling": "正在停止...",
+      "cancel": "停止",
+      "copied": "已复制",
+      "copy": "复制",
+      "close": "关闭窗口",
+      "jumpBottom": "跳到底部"
+    }
   }
 }

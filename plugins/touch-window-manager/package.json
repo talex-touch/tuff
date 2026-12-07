@@ -1,8 +1,8 @@
 {
   "name": "@talex-touch/touch-window-manager-plugin",
   "private": true,
-  "version": "1.0.0",
-  "description": "桌面窗口调度：激活、关闭、贴边、置顶、启动",
+  "version": "1.1.0",
+  "description": "桌面窗口调度、全套几何排版命令、窗口布局房间、跨应用窗口切换与 macOS 菜单栏搜索",
   "license": "MIT",
   "packageManager": "pnpm@11.24.0",
   "keywords": [

@@ -417,6 +417,30 @@ const routes: RouteRecordRaw[] = [
     meta: {
       index: 0
     }
+  },
+  {
+    path: '/floating-notes',
+    name: '$I18n:router.floatingNotes',
+    component: withRouteComponentPerf(
+      '/floating-notes',
+      () => import('../views/floating-notes/FloatingNotesView.vue')
+    ),
+    meta: {
+      index: 0,
+      standaloneUtility: true
+    }
+  },
+  {
+    path: '/script-runner',
+    name: '$I18n:router.scriptRunner',
+    component: withRouteComponentPerf(
+      '/script-runner',
+      () => import('../views/script-runner/ScriptRunnerView.vue')
+    ),
+    meta: {
+      index: 0,
+      standaloneUtility: true
+    }
   }
 ]
 

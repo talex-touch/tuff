@@ -14,12 +14,14 @@ export interface DynamicExecutionInventoryItem {
   replacementPlan: string
 }
 
-const CORE_APP_ADAPTER_ABILITY_IDS = new Set(['preview.currency'])
+const CORE_APP_ADAPTER_ABILITY_IDS = new Set(['preview.currency', 'preview.crypto.unit'])
 
 const MIGRATED_ABILITY_IDS = new Set([
   'preview.expression.advanced',
   'preview.expression.basic',
+  'preview.developer.conversion',
   'preview.currency',
+  'preview.crypto.unit',
   'preview.percent',
   'preview.textstats',
   'preview.color',
@@ -27,6 +29,8 @@ const MIGRATED_ABILITY_IDS = new Set([
   'preview.radix',
   'preview.lines',
   'preview.constants.scientific',
+  'preview.chemistry.molar-mass',
+  'preview.time.enhanced',
   'preview.time'
 ])
 
@@ -35,15 +39,24 @@ const ABILITY_FILES: Record<string, string> = {
     'packages/utils/core-box/preview/abilities/basic-expression-ability.ts',
   'preview.expression.advanced':
     'packages/utils/core-box/preview/abilities/advanced-expression-ability.ts',
+  'preview.developer.conversion':
+    'apps/core-app/src/main/modules/box-tool/addon/preview/abilities/developer-conversion-ability.ts',
   'preview.percent': 'packages/utils/core-box/preview/abilities/percentage-ability.ts',
   'preview.textstats': 'packages/utils/core-box/preview/abilities/text-stats-ability.ts',
-  'preview.color': 'packages/utils/core-box/preview/abilities/color-ability.ts',
+  'preview.color':
+    'apps/core-app/src/main/modules/box-tool/addon/preview/abilities/color-ability.ts',
   'preview.unit': 'packages/utils/core-box/preview/abilities/unit-conversion-ability.ts',
   'preview.radix': 'packages/utils/core-box/preview/abilities/radix-ability.ts',
   'preview.lines': 'packages/utils/core-box/preview/abilities/line-tools-ability.ts',
   'preview.constants.scientific':
     'packages/utils/core-box/preview/abilities/scientific-constants-ability.ts',
+  'preview.chemistry.molar-mass':
+    'apps/core-app/src/main/modules/box-tool/addon/preview/abilities/chemistry-molar-mass-ability.ts',
+  'preview.time.enhanced':
+    'apps/core-app/src/main/modules/box-tool/addon/preview/abilities/enhanced-time-ability.ts',
   'preview.time': 'packages/utils/core-box/preview/abilities/time-delta-ability.ts',
+  'preview.crypto.unit':
+    'apps/core-app/src/main/modules/box-tool/addon/preview/abilities/crypto-unit-ability.ts',
   'preview.currency':
     'apps/core-app/src/main/modules/box-tool/addon/preview/abilities/currency-ability.ts'
 }

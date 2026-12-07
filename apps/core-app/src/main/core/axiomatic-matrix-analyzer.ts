@@ -47,7 +47,8 @@ export const DOMAIN_HIERARCHY: readonly DomainSpec[] = [
       'terminal-cmd',
       'download',
       'drop-manager',
-      'app-destination'
+      'app-destination',
+      'window-ax'
     ]
   },
   {
@@ -94,7 +95,20 @@ export const DOMAIN_HIERARCHY: readonly DomainSpec[] = [
     index: 6,
     rank: 7,
     label: 'Surface',
-    modules: ['division-box', 'omni-panel', 'assistant', 'browser', 'browser-connection', 'tray']
+    modules: [
+      'division-box',
+      'omni-panel',
+      'assistant',
+      'browser',
+      'browser-connection',
+      'tray',
+      'floating-notes',
+      'mac-calendar',
+      'mac-shortcuts',
+      'quick-camera',
+      'script-runner',
+      'snippets'
+    ]
   },
   {
     id: 'DP8',
@@ -112,7 +126,8 @@ export const COMMON_INFRA_MODULES: readonly string[] = [
   'network',
   'analytics',
   'sentry',
-  'global-shortcon'
+  'global-shortcon',
+  'startup-lazy-guard'
 ] as const
 
 const MODULE_TO_DOMAIN = new Map<string, DomainSpec>()

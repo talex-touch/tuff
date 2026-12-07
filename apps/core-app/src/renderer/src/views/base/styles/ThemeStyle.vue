@@ -505,7 +505,7 @@ watch(
   () => appSetting.background?.source,
   (source) => {
     if ((source === 'desktop' || source === 'auto') && !desktopBgPath.value) {
-      void refreshDesktopWallpaperInternal({ silentError: true })
+      void refreshDesktopWallpaperInternal({ setSource: false, silentError: true })
     }
   }
 )

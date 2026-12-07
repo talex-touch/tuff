@@ -72,8 +72,18 @@
       .degraded-detail { margin: 0; color: var(--muted); font-size: 12px; }
       .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
       .panel.is-degraded { opacity: 0.6; pointer-events: none; }
-      .grid { display: grid; grid-template-columns: 34px 1.1fr 1fr 2fr 46px 34px; gap: 8px; align-items: center; }
-      .grid.hot { grid-template-columns: 34px 1fr 1fr 2fr 34px; }
+      .grid { display: grid; grid-template-columns: 34px 1.1fr 1fr 2fr 46px 68px; gap: 8px; align-items: center; }
+      .grid.hot { grid-template-columns: 34px 1fr 0.9fr 1.9fr 0.9fr 68px; }
+      .row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
+      button.icon-secondary { border: none; background: none; color: var(--muted); font-size: 13px; padding: 2px 6px; }
+      button.icon-secondary:hover { color: var(--accent); }
+      .io-panel { margin-top: 16px; display: none; }
+      .io-panel.visible { display: block; }
+      textarea.json-box {
+        width: 100%; min-height: 110px; padding: 8px; border-radius: 7px;
+        border: 1px solid var(--border); background: transparent; color: inherit;
+        font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical;
+      }
       .grid.head { color: var(--muted); font-size: 12px; padding: 0 0 6px; }
       input[type="text"], input[type="url"] {
         width: 100%; padding: 6px 8px; border-radius: 7px;
@@ -120,7 +130,7 @@
       <h2>搜索引擎</h2>
       <div id="engines-panel" class="panel">
         <div class="grid head">
-          <span>启用</span><span>名称</span><span>关键词</span><span>搜索地址模板（http/https 且含 {query}）</span><span>默认</span><span></span>
+          <span>启用</span><span>名称</span><span>关键词</span><span>搜索地址模板（含 {query} 或 {argument}）</span><span>默认</span><span>操作</span>
         </div>
         <div id="engines"></div>
         <div class="row" style="margin-top:8px">
@@ -128,14 +138,23 @@
         </div>
       </div>
 
-      <h2>热搜 / 快捷入口</h2>
+      <h2>热搜 / 快捷链接（Quicklinks）</h2>
       <div id="hot-panel" class="panel">
         <div class="grid hot head">
-          <span>启用</span><span>名称</span><span>关键词</span><span>地址（http/https）</span><span></span>
+          <span>启用</span><span>名称</span><span>关键词</span><span>地址 / 模板（支持 {argument} / {query}）</span><span>目标浏览器</span><span>操作</span>
         </div>
         <div id="hot"></div>
-        <div class="row" style="margin-top:8px">
-          <button id="add-hot" type="button">+ 添加入口</button>
+        <div class="row" style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap">
+          <button id="add-hot" type="button">+ 添加快捷链接</button>
+          <button id="export-json" type="button">导出 JSON</button>
+          <button id="toggle-import-json" type="button">导入 JSON</button>
+        </div>
+        <div id="io-panel" class="io-panel">
+          <textarea id="json-input" class="json-box" aria-label="Quicklinks JSON" placeholder="粘贴导出的 JSON 配置后点击“确认导入”"></textarea>
+          <div class="row" style="margin-top:8px; display:flex; gap:8px">
+            <button id="apply-import-json" class="primary" type="button">确认导入</button>
+            <button id="close-import-json" type="button">取消</button>
+          </div>
         </div>
       </div>
     </div>
@@ -198,6 +217,13 @@
       const degradedDetail = document.getElementById('degraded-detail')
       const addEngineButton = document.getElementById('add-engine')
       const addHotButton = document.getElementById('add-hot')
+      const exportJsonButton = document.getElementById('export-json')
+      const toggleImportJsonButton = document.getElementById('toggle-import-json')
+      const ioPanel = document.getElementById('io-panel')
+      const jsonInput = document.getElementById('json-input')
+      const applyImportJsonButton = document.getElementById('apply-import-json')
+      const closeImportJsonButton = document.getElementById('close-import-json')
+      const PLACEHOLDER_REGEX = /\{(argument|query)(?:[ \t]+[^\s}][^}]*)?\}/gi
       const statusNode = document.getElementById('status')
       const saveButton = document.getElementById('save')
       const reloadButton = document.getElementById('reload')
@@ -256,11 +282,21 @@
         }
       }
 
+      function hasDynamicPlaceholder(raw) {
+        PLACEHOLDER_REGEX.lastIndex = 0
+        return PLACEHOLDER_REGEX.test(String(raw || '').trim())
+      }
+
       function isValidHttpUrlTemplate(raw) {
         const trimmed = String(raw || '').trim()
-        if (!trimmed || !trimmed.includes('{query}') || containsControlCharacter(trimmed))
+        if (!trimmed || !hasDynamicPlaceholder(trimmed) || containsControlCharacter(trimmed))
           return false
-        return isValidHttpUrl(trimmed.split('{query}').join('test'))
+        PLACEHOLDER_REGEX.lastIndex = 0
+        return isValidHttpUrl(trimmed.replace(PLACEHOLDER_REGEX, 'test'))
+      }
+
+      function isValidQuicklinkUrl(raw) {
+        return hasDynamicPlaceholder(raw) ? isValidHttpUrlTemplate(raw) : isValidHttpUrl(raw)
       }
 
       function parseStored(raw) {
@@ -304,7 +340,8 @@
             id: String(entry && entry.id ? entry.id : ''),
             name: String(entry && entry.name ? entry.name : ''),
             keyword: String(entry && entry.keyword ? entry.keyword : ''),
-            url: String(entry && entry.url ? entry.url : ''),
+            url: String(entry && (entry.url || entry.urlTemplate || entry.link) ? (entry.url || entry.urlTemplate || entry.link) : ''),
+            targetBrowser: String(entry && (entry.targetBrowser || entry.openWith) ? (entry.targetBrowser || entry.openWith) : ''),
             enabled: entry ? entry.enabled !== false : true,
           })),
         }
@@ -383,6 +420,29 @@
           defaultCell.appendChild(radio)
           row.appendChild(defaultCell)
 
+          const actionsCell = document.createElement('div')
+          actionsCell.className = 'row-actions'
+
+          const duplicate = document.createElement('button')
+          duplicate.type = 'button'
+          duplicate.className = 'icon-secondary'
+          duplicate.title = '复制副本'
+          duplicate.setAttribute('aria-label', `复制 ${engine.name}`)
+          duplicate.textContent = '⧉'
+          duplicate.disabled = degraded
+          duplicate.addEventListener('click', () => {
+            settings.engines.splice(index + 1, 0, {
+              id: makeId('engine'),
+              name: `${engine.name} 副本`,
+              keyword: `${engine.keyword}-copy`,
+              urlTemplate: engine.urlTemplate,
+              enabled: true,
+              builtin: false,
+            })
+            renderEngines()
+          })
+          actionsCell.appendChild(duplicate)
+
           const remove = document.createElement('button')
           remove.type = 'button'
           remove.className = 'icon'
@@ -396,7 +456,8 @@
               settings.defaultEngine = settings.engines.find(entry => entry.enabled)?.id || ''
             renderEngines()
           })
-          row.appendChild(remove)
+          actionsCell.appendChild(remove)
+          row.appendChild(actionsCell)
 
           enginesRoot.appendChild(row)
         })
@@ -416,9 +477,33 @@
           row.className = 'grid hot row'
 
           row.appendChild(checkboxField(entry.enabled, (value) => { entry.enabled = value }))
-          row.appendChild(textField(entry.name, '微博热搜', value => { entry.name = value }, `hot-name-${entry.id}`))
-          row.appendChild(textField(entry.keyword, 'weibo', value => { entry.keyword = value }, `hot-keyword-${entry.id}`))
-          row.appendChild(textField(entry.url, 'https://s.weibo.com/top/summary', value => { entry.url = value }, `hot-url-${entry.id}`))
+          row.appendChild(textField(entry.name, 'GitHub 仓库', value => { entry.name = value }, `hot-name-${entry.id}`))
+          row.appendChild(textField(entry.keyword, 'gh', value => { entry.keyword = value }, `hot-keyword-${entry.id}`))
+          row.appendChild(textField(entry.url, 'https://github.com/{argument}', value => { entry.url = value }, `hot-url-${entry.id}`))
+          row.appendChild(textField(entry.targetBrowser || '', '默认浏览器 (如 chrome)', value => { entry.targetBrowser = value }, `hot-browser-${entry.id}`))
+
+          const actionsCell = document.createElement('div')
+          actionsCell.className = 'row-actions'
+
+          const duplicate = document.createElement('button')
+          duplicate.type = 'button'
+          duplicate.className = 'icon-secondary'
+          duplicate.title = '复制副本'
+          duplicate.setAttribute('aria-label', `复制 ${entry.name}`)
+          duplicate.textContent = '⧉'
+          duplicate.disabled = degraded
+          duplicate.addEventListener('click', () => {
+            settings.hotEntries.splice(index + 1, 0, {
+              id: makeId('hot'),
+              name: `${entry.name} 副本`,
+              keyword: `${entry.keyword}-copy`,
+              url: entry.url,
+              targetBrowser: entry.targetBrowser || '',
+              enabled: entry.enabled,
+            })
+            renderHotEntries()
+          })
+          actionsCell.appendChild(duplicate)
 
           const remove = document.createElement('button')
           remove.type = 'button'
@@ -431,7 +516,8 @@
             settings.hotEntries.splice(index, 1)
             renderHotEntries()
           })
-          row.appendChild(remove)
+          actionsCell.appendChild(remove)
+          row.appendChild(actionsCell)
 
           hotRoot.appendChild(row)
         })
@@ -486,9 +572,9 @@
             problems.push(`搜索引擎 ${engine.id} 缺少关键词`)
           }
           const trimmedTemplate = engine.urlTemplate.trim()
-          if (!trimmedTemplate.includes('{query}')) {
+          if (!hasDynamicPlaceholder(trimmedTemplate)) {
             markInvalidField(`engine-template-${engine.id}`)
-            problems.push(`搜索引擎 ${engine.id} 的模板必须包含 {query}`)
+            problems.push(`搜索引擎 ${engine.id} 的模板必须包含 {query} 或 {argument}`)
           }
           else if (!isValidHttpUrlTemplate(trimmedTemplate)) {
             markInvalidField(`engine-template-${engine.id}`)
@@ -515,9 +601,14 @@
             markInvalidField(`hot-keyword-${entry.id}`)
             problems.push(`入口 ${entry.id} 缺少关键词`)
           }
-          if (!isValidHttpUrl(entry.url)) {
+          if (!isValidQuicklinkUrl(entry.url)) {
             markInvalidField(`hot-url-${entry.id}`)
-            problems.push(`入口 ${entry.id} 的地址必须是合法的 http(s) 链接`)
+            problems.push(`入口 ${entry.id} 的地址必须是合法的 http(s) 链接或 {argument} 模板`)
+          }
+          const targetBrowser = String(entry.targetBrowser || '').trim().toLowerCase()
+          if (targetBrowser && !ID_PATTERN.test(targetBrowser)) {
+            markInvalidField(`hot-browser-${entry.id}`)
+            problems.push(`入口 ${entry.id} 的目标浏览器 ID 不合法（如 chrome / safari）`)
           }
         }
         return problems
@@ -534,13 +625,17 @@
             urlTemplate: engine.urlTemplate.trim(),
             enabled: engine.enabled,
           })),
-          hotEntries: settings.hotEntries.map(entry => ({
-            id: entry.id,
-            name: entry.name.trim(),
-            keyword: entry.keyword.trim(),
-            url: entry.url.trim(),
-            enabled: entry.enabled,
-          })),
+          hotEntries: settings.hotEntries.map(entry => {
+            const targetBrowser = String(entry.targetBrowser || '').trim().toLowerCase()
+            return {
+              id: entry.id,
+              name: entry.name.trim(),
+              keyword: entry.keyword.trim(),
+              url: entry.url.trim(),
+              ...(targetBrowser ? { targetBrowser } : {}),
+              enabled: entry.enabled,
+            }
+          }),
         }
       }
 
@@ -618,12 +713,88 @@
           return
         settings.hotEntries.push({
           id: makeId('hot'),
-          name: '新入口',
-          keyword: 'hot',
+          name: '新快捷链接',
+          keyword: 'link',
           url: '',
+          targetBrowser: '',
           enabled: true,
         })
         renderHotEntries()
+      })
+
+      exportJsonButton.addEventListener('click', () => {
+        const payload = JSON.stringify(toPayload(), null, 2)
+        ioPanel.classList.add('visible')
+        jsonInput.value = payload
+        jsonInput.select()
+        setStatus('已生成 JSON 导出内容（可直接复制保存）', 'ok')
+      })
+
+      toggleImportJsonButton.addEventListener('click', () => {
+        if (degraded)
+          return
+        ioPanel.classList.toggle('visible')
+        if (ioPanel.classList.contains('visible'))
+          jsonInput.focus()
+      })
+
+      closeImportJsonButton.addEventListener('click', () => {
+        ioPanel.classList.remove('visible')
+      })
+
+      applyImportJsonButton.addEventListener('click', () => {
+        if (degraded)
+          return
+        const parsed = parseStored(jsonInput.value)
+        if (!parsed) {
+          setStatus('JSON 格式无效，无法导入', 'error')
+          return
+        }
+        const incomingHot = Array.isArray(parsed)
+          ? parsed
+          : (Array.isArray(parsed.hotEntries) ? parsed.hotEntries : (Array.isArray(parsed.quicklinks) ? parsed.quicklinks : []))
+        const incomingEngines = Array.isArray(parsed.engines) ? parsed.engines : []
+        let added = 0
+        for (const item of incomingHot) {
+          const url = String(item?.url || item?.urlTemplate || item?.link || '').trim()
+          const name = String(item?.name || '').trim()
+          const keyword = String(item?.keyword || '').trim()
+          if (!name || !keyword || !isValidQuicklinkUrl(url))
+            continue
+          const existing = settings.hotEntries.find(e => e.id === item.id || (e.keyword === keyword && e.url === url))
+          if (existing)
+            continue
+          settings.hotEntries.push({
+            id: ID_PATTERN.test(String(item?.id || '')) && !settings.hotEntries.some(e => e.id === item.id) ? item.id : makeId('hot'),
+            name,
+            keyword,
+            url,
+            targetBrowser: String(item?.targetBrowser || item?.openWith || '').trim().toLowerCase(),
+            enabled: item?.enabled !== false,
+          })
+          added += 1
+        }
+        for (const engine of incomingEngines) {
+          const urlTemplate = String(engine?.urlTemplate || '').trim()
+          const name = String(engine?.name || '').trim()
+          const keyword = String(engine?.keyword || '').trim()
+          if (!name || !keyword || !isValidHttpUrlTemplate(urlTemplate))
+            continue
+          if (settings.engines.some(e => e.id === engine.id || e.urlTemplate === urlTemplate))
+            continue
+          settings.engines.push({
+            id: ID_PATTERN.test(String(engine?.id || '')) && !settings.engines.some(e => e.id === engine.id) ? engine.id : makeId('engine'),
+            name,
+            keyword,
+            urlTemplate,
+            enabled: engine?.enabled !== false,
+            builtin: false,
+          })
+          added += 1
+        }
+        render()
+        ioPanel.classList.remove('visible')
+        setStatus(`已导入 ${added} 条配置，点击“保存”生效`, 'ok')
       })
 
       saveButton.addEventListener('click', save)

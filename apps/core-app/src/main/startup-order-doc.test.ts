@@ -38,7 +38,16 @@ describe('startup arrays', () => {
     // and the first version of this parser did return an empty deferred list — the array is written
     // on one line, which a per-line regex silently truncates to its first entry.
     expect(foreground.length).toBeGreaterThan(30)
-    expect(deferred).toEqual(['extensionLoaderModule', 'FileSystemWatcher'])
+    expect(deferred).toEqual([
+      'extensionLoaderModule',
+      'FileSystemWatcher',
+      'snippetsModule',
+      'floatingNotesModule',
+      'scriptRunnerModule',
+      'macCalendarModule',
+      'macShortcutsModule',
+      'quickCameraModule'
+    ])
     expect(foreground[0]).toBe('databaseModule')
   })
 
@@ -78,9 +87,22 @@ describe('CLAUDE.md startup section', () => {
   })
 
   it('still describes the optional-module escape hatch', () => {
-    const optional = /optionalModulesToLoad = new Set\(\[(.*?)\]/s.exec(INDEX)?.[1]?.trim()
+    const optionalBlock = /optionalModulesToLoad = new Set\(\[(.*?)\]/s.exec(INDEX)?.[1] ?? ''
+    const optional = optionalBlock
+      .replace(/\/\/[^\n]*/g, '')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
 
-    expect(optional).toBe('trayManagerModule')
+    expect(optional).toEqual([
+      'trayManagerModule',
+      'snippetsModule',
+      'floatingNotesModule',
+      'scriptRunnerModule',
+      'macCalendarModule',
+      'macShortcutsModule',
+      'quickCameraModule'
+    ])
     expect(CLAUDE_MD).toContain('optionalModulesToLoad')
   })
 })

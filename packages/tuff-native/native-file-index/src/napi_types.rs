@@ -658,7 +658,9 @@ impl Task for ArenaReconcileSubtreesTask {
                 Ok(_) => {
                     absent_dirs.push(dir.clone());
                 }
-                Err(err) if err.kind() == ErrorKind::NotFound => {
+                Err(err)
+                    if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                {
                     absent_dirs.push(dir.clone());
                 }
                 Err(_) => {
@@ -693,7 +695,9 @@ impl Task for ArenaReconcileSubtreesTask {
                 Ok(meta) if !meta.is_dir() || meta.file_type().is_symlink() => {
                     absent_dirs.push(failed_dir.clone());
                 }
-                Err(err) if err.kind() == ErrorKind::NotFound => {
+                Err(err)
+                    if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                {
                     absent_dirs.push(failed_dir.clone());
                 }
                 _ => {

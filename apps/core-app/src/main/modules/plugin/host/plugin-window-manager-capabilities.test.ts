@@ -1519,4 +1519,217 @@ describe('isolated window manager capability', () => {
     await expect(terminating).rejects.toThrow('PLUGIN_WINDOW_MANAGER_PROCESS_OUTPUT_LIMIT')
     expect(child.kill).toHaveBeenCalledOnce()
   })
+
+  it('supports macOS geometry commands, restore-frame history, layouts, and bounded AXMenuBar search/press with fail-closed tokens', async () => {
+    const axSnapshot = JSON.stringify({
+      displays: [
+        {
+          id: 'cg-1',
+          index: 0,
+          isPrimary: true,
+          frame: { x: 0, y: 0, width: 1920, height: 1080 },
+          visibleFrame: { x: 0, y: 25, width: 1920, height: 1005 }
+        }
+      ],
+      windows: [
+        {
+          nativeId: '42:id:101',
+          pid: 42,
+          startTime: '1700000',
+          appName: 'Safari',
+          bundleId: 'com.apple.Safari',
+          appPath: '/Applications/Safari.app',
+          title: 'Docs',
+          frame: { x: 200, y: 120, width: 1000, height: 700 },
+          isFront: true,
+          isMinimized: false,
+          hasUnsavedDocument: false
+        }
+      ]
+    })
+    const menuBarOutput = JSON.stringify({
+      appName: 'Safari',
+      bundleId: 'com.apple.Safari',
+      pid: 42,
+      startTime: '1700000',
+      items: [{ title: 'PDF…', path: ['File', 'Export', 'PDF…'], shortcut: '⇧⌘E', enabled: true }],
+      truncated: false,
+      truncateReason: 'none',
+      visitedNodes: 6,
+      elapsedMs: 9
+    })
+
+    const spawn = vi.fn((_exec: string, args: readonly string[]) => {
+      const script = String(args[3] ?? '')
+      if (script.includes("TuffWindowAxOperation = 'snapshot'")) {
+        return completedProcess(axSnapshot)
+      }
+      if (script.includes("TuffWindowAxOperation = 'menubar-list'")) {
+        return completedProcess(menuBarOutput)
+      }
+      return completedProcess('{"success":true}')
+    })
+
+    const service = createFixedPluginWindowManagerService({
+      platform: 'darwin',
+      windowsDirectory: 'C:\\Windows',
+      spawn
+    })
+    const capability = createPluginWindowManagerCapabilities({
+      activation,
+      platform: 'darwin',
+      resolveCurrentActivation: () => activation,
+      resolveHostGeneration: () => 7,
+      authorizeShell: () => true,
+      watchShellPermissionRevoked: () => () => undefined,
+      service,
+      layoutStoragePath: null
+    })
+    const registry = new PluginHostCapabilityRegistry({
+      owner: { protocolVersion: 2, activationHandle: 'window-manager-host', hostGeneration: 7 },
+      activation,
+      resolveCurrentActivation: () => activation,
+      authorize: () => true,
+      watchPermissionRevoked: () => () => undefined,
+      isActive: () => true,
+      onFatalViolation() {}
+    })
+    registry.register(capability.definitions[0])
+
+    // 1. Geometry command + restore-frame history
+    await expect(
+      registry.dispatch('system.window-manager', { operation: 'geometry', command: 'first-third' })
+    ).resolves.toEqual({ operation: 'geometry', command: 'first-third', status: 'completed' })
+    await expect(
+      registry.dispatch('system.window-manager', {
+        operation: 'geometry',
+        command: 'restore-frame'
+      })
+    ).resolves.toEqual({ operation: 'geometry', command: 'restore-frame', status: 'completed' })
+    await expect(
+      registry.dispatch('system.window-manager', {
+        operation: 'geometry',
+        command: 'restore-frame'
+      })
+    ).resolves.toEqual({
+      operation: 'geometry',
+      command: 'restore-frame',
+      status: 'blocked',
+      reason: 'no-history'
+    })
+    await expect(
+      registry.dispatch('system.window-manager', { operation: 'geometry', command: 'next-space' })
+    ).resolves.toEqual({ operation: 'geometry', command: 'next-space', status: 'completed' })
+
+    // 2. Layouts: save -> list -> apply -> delete
+    const saved = (await registry.dispatch('system.window-manager', {
+      operation: 'save-layout',
+      name: 'Coding'
+    })) as { status: string; layout: { id: string; name: string } }
+    expect(saved.status).toBe('completed')
+    expect(saved.layout.name).toBe('Coding')
+
+    await expect(
+      registry.dispatch('system.window-manager', { operation: 'list-layouts' })
+    ).resolves.toMatchObject({
+      operation: 'list-layouts',
+      status: 'available',
+      layouts: [expect.objectContaining({ id: saved.layout.id, name: 'Coding', windowCount: 1 })]
+    })
+
+    await expect(
+      registry.dispatch('system.window-manager', {
+        operation: 'apply-layout',
+        layoutId: saved.layout.id
+      })
+    ).resolves.toEqual({
+      operation: 'apply-layout',
+      status: 'completed',
+      layoutName: 'Coding',
+      applied: 1,
+      skipped: 0,
+      failed: 0,
+      total: 1
+    })
+
+    await expect(
+      registry.dispatch('system.window-manager', {
+        operation: 'delete-layout',
+        layoutId: saved.layout.id
+      })
+    ).resolves.toEqual({ operation: 'delete-layout', status: 'completed' })
+
+    // 3. Menu bar enumeration + single-use mb_ token press + replay rejection + redaction
+    const menuListed = (await registry.dispatch('system.window-manager', {
+      operation: 'list-menu-bar'
+    })) as {
+      status: string
+      appName: string
+      items: Array<{ token: string; breadcrumb: string; shortcut: string }>
+    }
+    expect(menuListed.status).toBe('available')
+    expect(menuListed.appName).toBe('Safari')
+    expect(menuListed.items[0]?.breadcrumb).toBe('File > Export > PDF…')
+    expect(menuListed.items[0]?.token).toMatch(/^mb_[A-Za-z0-9_-]{32}$/)
+    expect(withoutTokens(menuListed)).not.toMatch(/1700000|pid|bundleId/i)
+
+    const mbToken = menuListed.items[0]!.token
+    await expect(
+      registry.dispatch('system.window-manager', { operation: 'press-menu-bar', token: mbToken })
+    ).resolves.toEqual({ operation: 'press-menu-bar', status: 'completed' })
+    await expect(
+      registry.dispatch('system.window-manager', { operation: 'press-menu-bar', token: mbToken })
+    ).resolves.toEqual({
+      operation: 'press-menu-bar',
+      status: 'blocked',
+      reason: 'token-replayed'
+    })
+
+    await capability.close()
+  })
+
+  it('fails closed on Accessibility denial for geometry, layouts, and menu bar operations', async () => {
+    const denied = JSON.stringify({ permissionDenied: true, permission: 'accessibility' })
+    const spawn = vi.fn(() => completedProcess(denied))
+    const service = createFixedPluginWindowManagerService({
+      platform: 'darwin',
+      windowsDirectory: 'C:\\Windows',
+      spawn
+    })
+    const capability = createPluginWindowManagerCapabilities({
+      activation,
+      platform: 'darwin',
+      resolveCurrentActivation: () => activation,
+      resolveHostGeneration: () => 7,
+      authorizeShell: () => true,
+      watchShellPermissionRevoked: () => () => undefined,
+      service,
+      layoutStoragePath: null
+    })
+    const registry = new PluginHostCapabilityRegistry({
+      owner: { protocolVersion: 2, activationHandle: 'window-manager-host', hostGeneration: 7 },
+      activation,
+      resolveCurrentActivation: () => activation,
+      authorize: () => true,
+      watchPermissionRevoked: () => () => undefined,
+      isActive: () => true,
+      onFatalViolation() {}
+    })
+    registry.register(capability.definitions[0])
+
+    for (const req of [
+      { operation: 'geometry', command: 'left-half' },
+      { operation: 'save-layout', name: 'Work' },
+      { operation: 'list-menu-bar' }
+    ]) {
+      await expect(registry.dispatch('system.window-manager', req)).resolves.toMatchObject({
+        status: 'blocked',
+        reason: 'permission-required',
+        permission: 'accessibility',
+        settingsUrl: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+      })
+    }
+
+    await capability.close()
+  })
 })

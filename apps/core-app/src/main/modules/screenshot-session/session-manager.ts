@@ -684,9 +684,10 @@ export class ScreenshotSessionManager {
     if (session.phase !== 'selecting' || session.targetMode !== 'object' || session.selection) {
       return { accepted: false, reason: 'object-selection-inactive' }
     }
-    const effectiveSequence = isSequence(sequence) ? sequence : ++session.pointerSequence
+    const hasExplicitSequence = isSequence(sequence)
+    const effectiveSequence = hasExplicitSequence ? sequence : ++session.pointerSequence
     if (
-      effectiveSequence < session.pointerSequence ||
+      (hasExplicitSequence && effectiveSequence <= session.pointerSequence) ||
       !Number.isFinite(point?.x) ||
       !Number.isFinite(point?.y)
     ) {

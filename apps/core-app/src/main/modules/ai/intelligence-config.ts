@@ -1406,6 +1406,7 @@ export function ensureIntelligenceConfigLoaded(force = false): void {
     if (typeof teardownConfigUpdateListener === 'function') {
       cachedRuntimeConfigRef = stored
       cachedRuntimeProbeSignature = probeSignature
+      cachedRuntimeAuthToken = currentAuthToken
     }
     return
   }
