@@ -543,7 +543,7 @@ export class NativeIndexFsEventsController {
       )
     }
 
-    let nativeReconcileAttempted = false
+    let fallbackDirsToScan: string[] = dirsToScan
     if (
       dirsToScan.length > 0 &&
       !this.stopping &&
@@ -551,7 +551,7 @@ export class NativeIndexFsEventsController {
       arena &&
       typeof arena.reconcileSubtrees === 'function'
     ) {
-      nativeReconcileAttempted = true
+      fallbackDirsToScan = []
       const activeRootSet = new Set(activeRoots.map((root) => normalizeFsPath(root)))
       const dirUpserts: NativeDeltaEntry[] = []
       await runWithConcurrency(
@@ -659,6 +659,8 @@ export class NativeIndexFsEventsController {
 
       // Reconcile rejected: re-queue the failed subtrees (bounded) and fall through so any
       // independent file upserts/removals in the same batch are still applied via applyDeltaAsync.
+      // Once a subtree exhausts retries, hand it to the JS `scanBulkFn` fallback so the `must-scan`
+      // invalidation is not dropped silently.
       for (const dir of dirsToScan) {
         const attempts = this.reconcileRetryCounts.get(dir) ?? 0
         if (attempts < 3 && !this.stopping && !this.pendingEvents.has(dir)) {
@@ -671,17 +673,20 @@ export class NativeIndexFsEventsController {
             flags: 0,
             isHistoryDone: false
           })
+        } else {
+          this.reconcileRetryCounts.delete(dir)
+          fallbackDirsToScan.push(dir)
         }
       }
     }
 
-    if (dirsToScan.length > 0 && !this.stopping && !nativeReconcileAttempted) {
-      const scanned = await this.scanBulkFn(dirsToScan, this.deps.getFilterOptions()).catch(
+    if (fallbackDirsToScan.length > 0 && !this.stopping) {
+      const scanned = await this.scanBulkFn(fallbackDirsToScan, this.deps.getFilterOptions()).catch(
         () => null
       )
       if (scanned) {
         const activeRootSet = new Set(activeRoots.map((root) => normalizeFsPath(root)))
-        for (const dir of dirsToScan) {
+        for (const dir of fallbackDirsToScan) {
           removedPrefixes.push(dir)
           const normalizedDir = normalizeFsPath(dir)
           if (!activeRootSet.has(normalizedDir)) {
