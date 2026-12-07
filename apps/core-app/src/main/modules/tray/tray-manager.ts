@@ -51,6 +51,8 @@ export class TrayManager extends BaseModule {
   private eventDisposers: Array<() => void> = []
   private touchApp: TrayTouchAppRuntime | null = null
   private suppressNextMacActivateShow = false
+  private meetingSummaryTitle: string | null = null
+  private meetingSummaryTooltip: string | null = null
 
   private readonly appEmitter = app as unknown as {
     on: (eventName: string, handler: (...args: unknown[]) => void) => void
@@ -128,7 +130,7 @@ export class TrayManager extends BaseModule {
       }
 
       this.tray = new Tray(icon)
-      this.tray.setToolTip(t('tray.tooltip'))
+      this.applyMeetingSummaryToTray()
       this.bindTrayEvents()
       this.updateMenu()
 
@@ -261,6 +263,27 @@ export class TrayManager extends BaseModule {
     } else {
       mainWindow.show()
       mainWindow.focus()
+    }
+  }
+
+  public setMeetingSummaryTitle(title: string | null, tooltip?: string | null): void {
+    this.meetingSummaryTitle = title && title.trim() ? title.trim() : null
+    this.meetingSummaryTooltip = tooltip && tooltip.trim() ? tooltip.trim() : null
+    this.applyMeetingSummaryToTray()
+  }
+
+  private applyMeetingSummaryToTray(): void {
+    if (!this.tray) return
+    try {
+      if (process.platform === 'darwin' && typeof this.tray.setTitle === 'function') {
+        this.tray.setTitle(this.meetingSummaryTitle ?? '')
+      }
+      const baseTooltip = t('tray.tooltip')
+      this.tray.setToolTip(
+        this.meetingSummaryTooltip ? `${baseTooltip} — ${this.meetingSummaryTooltip}` : baseTooltip
+      )
+    } catch (error) {
+      trayManagerLog.warn('Failed to apply meeting summary to tray', { error })
     }
   }
 

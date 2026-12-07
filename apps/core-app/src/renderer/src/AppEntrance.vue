@@ -1,4 +1,5 @@
 <script name="AppEntrance" setup lang="ts">
+import { preloadRemoveOverlay } from '@talex-touch/utils/preload'
 import { useArgMapper } from '@talex-touch/utils/renderer'
 import { configureZIndex } from '@talex-touch/tuffex/utils'
 import { Toaster } from 'vue-sonner'
@@ -18,6 +19,9 @@ const VoiceDock = defineAsyncComponent(() => import('./views/assistant/VoiceDock
 const ScreenshotOverlay = defineAsyncComponent(
   () => import('./views/screenshot/ScreenshotOverlay.vue')
 )
+const QuickCameraView = defineAsyncComponent(
+  () => import('./views/quick-camera/QuickCameraView.vue')
+)
 
 const props = defineProps<{
   onReady: () => Promise<void>
@@ -32,11 +36,29 @@ const entranceLog = createRendererLogger('AppEntrance')
 const appEntranceMode = computed<AppEntranceMode>(() => {
   return startupContext.value?.windowMode ?? 'MainApp'
 })
+const isQuickCameraSurface = computed(() => {
+  if (appEntranceMode.value !== 'MainApp') return false
+  if (window.location.hash.startsWith('#/quick-camera')) return true
+  try {
+    return new URLSearchParams(window.location.search).get('surface') === 'quick-camera'
+  } catch {
+    return false
+  }
+})
 const showUpdateIndicator = computed(() => {
-  return startupContext.value?.windowMode === 'MainApp' && appStates.hasUpdate
+  return (
+    startupContext.value?.windowMode === 'MainApp' &&
+    !isQuickCameraSurface.value &&
+    appStates.hasUpdate
+  )
 })
 
 async function initializeEntrance(): Promise<void> {
+  if (isQuickCameraSurface.value) {
+    preloadRemoveOverlay()
+    init.value = true
+    return
+  }
   await entry(props.onReady)
   const mode = appEntranceMode.value
   if (mode === 'CoreBox' && argMapper.rawCoreType && import.meta.env.DEV) {
@@ -74,6 +96,7 @@ watchEffect(() => {
   <div class="AppEntrance absolute inset-0" :class="{ 'has-update': showUpdateIndicator }">
     <Toaster
       v-if="
+        !isQuickCameraSurface &&
         appEntranceMode !== 'CoreBox' &&
         appEntranceMode !== 'DivisionBox' &&
         appEntranceMode !== 'ScreenshotOverlay'
@@ -82,9 +105,12 @@ watchEffect(() => {
       :theme="resolvedTheme"
       rich-colors
     />
-    <UpdateRestartOverlay />
-    <WhatsChangedDialog v-if="appEntranceMode === 'MainApp'" />
-    <template v-if="appEntranceMode === 'MetaOverlay'">
+    <UpdateRestartOverlay v-if="!isQuickCameraSurface" />
+    <WhatsChangedDialog v-if="appEntranceMode === 'MainApp' && !isQuickCameraSurface" />
+    <template v-if="isQuickCameraSurface">
+      <QuickCameraView />
+    </template>
+    <template v-else-if="appEntranceMode === 'MetaOverlay'">
       <MetaOverlay />
     </template>
     <template v-else-if="appEntranceMode === 'AssistantVoiceDock'">
