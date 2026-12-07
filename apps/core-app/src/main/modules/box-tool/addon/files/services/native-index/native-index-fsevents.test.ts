@@ -591,4 +591,75 @@ describe('native-index-fsevents', () => {
       expect(fileLstatCount).toBeLessThanOrEqual(16)
     })
   })
+
+  it('reconciles must-scan subtrees in-arena via reconcileSubtrees without JS bulk materialization and prefers applyDeltaAsync', async () => {
+    const applyDelta = vi.fn<NativeFileArenaHandle['applyDelta']>(() => createStats())
+    const applyDeltaAsync = vi.fn<NonNullable<NativeFileArenaHandle['applyDeltaAsync']>>(async () =>
+      createStats()
+    )
+    const reconcileSubtrees = vi.fn<NonNullable<NativeFileArenaHandle['reconcileSubtrees']>>(
+      async () => ({
+        stats: { ...createStats(), activeCount: 500 },
+        scannedCount: 500,
+        newRecentFilePaths: ['/watch/docs/brand-new.pdf'],
+        settleCandidatePaths: []
+      })
+    )
+    const onDeltaApplied = vi.fn()
+
+    const controller = new NativeIndexFsEventsController({
+      getArena: () =>
+        ({
+          applyDelta,
+          applyDeltaAsync,
+          reconcileSubtrees,
+          hasPath: () => false
+        }) as unknown as NativeFileArenaHandle,
+      getActiveRoots: () => ['/watch'],
+      getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+      getCheckpoint: () => null,
+      setCheckpoint: vi.fn(),
+      isPathAdmitted: (p) => p.startsWith('/watch'),
+      normalizePath: (p) => p,
+      scanPolicy: new NativeScanPolicy({
+        readdir: async () => [],
+        readFile: async () => {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        }
+      }),
+      onDeltaApplied,
+      onReplayUnavailable: vi.fn(),
+      logDebug: vi.fn(),
+      logWarn: vi.fn(),
+      lstat: async () => ({
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        mtimeMs: Date.now()
+      })
+    })
+
+    // 1. Root-level must-scan routes through reconcileSubtrees off the main thread
+    controller.handleFsEvents([
+      createEvent('/watch', { kind: 'dir', action: 'must-scan' }),
+      createEvent('/watch/sub/deep', { kind: 'dir', action: 'must-scan' })
+    ])
+    await controller.flushPendingEvents()
+
+    expect(reconcileSubtrees).toHaveBeenCalledTimes(1)
+    expect(reconcileSubtrees.mock.calls[0]?.[0]).toEqual(['/watch'])
+    expect(applyDelta).not.toHaveBeenCalled()
+    expect(onDeltaApplied).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upserts: 500,
+        hasSubtreeRecommendableFile: true
+      })
+    )
+
+    // 2. Normal incremental file event uses applyDeltaAsync instead of sync applyDelta
+    controller.handleFsEvents([createEvent('/watch/single.md', { action: 'modified' })])
+    await controller.flushPendingEvents()
+
+    expect(applyDeltaAsync).toHaveBeenCalledTimes(1)
+    expect(applyDelta).not.toHaveBeenCalled()
+  })
 })

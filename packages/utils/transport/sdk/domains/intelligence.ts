@@ -1,3 +1,7 @@
+import {
+  expandProviderModelOptions,
+  type CompactEffectiveModelsPayload,
+} from "../../../intelligence/model-binding";
 import type {
   AiAgentProfile,
   AiAutomationApproveRequest,
@@ -232,6 +236,8 @@ export interface IntelligenceProviderModelOption {
    * keep the id list.
    */
   effectiveModels: IntelligenceEffectiveModel[];
+  /** Optional profile-deduplicated wire representation expanded transparently by the SDK. */
+  effectiveModelsCompact?: CompactEffectiveModelsPayload;
   defaultModel: string | null;
   capabilities: string[];
   available: boolean;
@@ -870,6 +876,8 @@ export interface IntelligenceSdk {
   }) => Promise<IntelligenceCapabilityStatus>;
   getProviderModelOptions: (payload?: {
     capabilityId?: string;
+    providerId?: string;
+    compact?: boolean;
   }) => Promise<IntelligenceProviderModelOption[]>;
   fetchModels: (
     config: IntelligenceProviderConfig,
@@ -1177,7 +1185,7 @@ export const intelligenceApiEvents = {
     .module("api")
     .event("get-provider-model-options")
     .define<
-      { capabilityId?: string } | undefined,
+      { capabilityId?: string; providerId?: string; compact?: boolean } | undefined,
       IntelligenceApiResponse<IntelligenceProviderModelOption[]>
     >(),
   fetchModels: defineEvent("intelligence")
@@ -1884,10 +1892,11 @@ export function createIntelligenceSdk(
         intelligenceApiEvents.getProviderModelOptions,
         payload,
       );
-      return assertApiResponse(
+      const raw = assertApiResponse(
         response,
         "Failed to get provider model options",
       );
+      return expandProviderModelOptions(raw);
     },
 
     async fetchModels(config) {

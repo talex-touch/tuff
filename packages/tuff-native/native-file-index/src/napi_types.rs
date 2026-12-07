@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -127,6 +128,22 @@ pub struct JsDeltaEntry {
 }
 
 #[napi(object)]
+pub struct JsArenaReconcileOptions {
+    pub scan_options: Option<JsScanFilterOptions>,
+    pub recent_mtime_cutoff_sec: Option<u32>,
+    pub settle_mtime_cutoff_sec: Option<u32>,
+    pub recent_file_cap: Option<u32>,
+}
+
+#[napi(object)]
+pub struct JsArenaReconcileResult {
+    pub stats: JsArenaIndexStats,
+    pub scanned_count: u32,
+    pub new_recent_file_paths: Vec<String>,
+    pub settle_candidate_paths: Vec<String>,
+}
+
+#[napi(object)]
 pub struct JsFsEventsCheckpoint {
     pub supported: bool,
     pub volume_uuid: Option<String>,
@@ -232,9 +249,7 @@ pub fn apply_arena_delta(
     removed_paths: Vec<String>,
     removed_prefixes: Vec<String>,
 ) -> JsArenaIndexStats {
-    for prefix in removed_prefixes {
-        guard.remove_prefix(&prefix);
-    }
+    guard.remove_prefixes(&removed_prefixes);
     for p in removed_paths {
         guard.remove_full_path(&p);
     }
@@ -474,6 +489,156 @@ impl Task for ArenaSearchTask {
             evaluated_candidates: outcome.evaluated_candidates as u32,
             duration_ms: outcome.duration_ms,
         })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ArenaApplyDeltaTask {
+    pub state: Arc<RwLock<ArenaState>>,
+    pub upserts: Vec<JsDeltaEntry>,
+    pub removed_paths: Vec<String>,
+    pub removed_prefixes: Vec<String>,
+}
+
+impl Task for ArenaApplyDeltaTask {
+    type Output = JsArenaIndexStats;
+    type JsValue = JsArenaIndexStats;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let mut guard = arena_write(&self.state)?;
+        Ok(apply_arena_delta(
+            &mut guard,
+            std::mem::take(&mut self.upserts),
+            std::mem::take(&mut self.removed_paths),
+            std::mem::take(&mut self.removed_prefixes),
+        ))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ArenaReconcileSubtreesTask {
+    pub state: Arc<RwLock<ArenaState>>,
+    pub dirs: Vec<String>,
+    pub extra_upserts: Vec<JsDeltaEntry>,
+    pub removed_paths: Vec<String>,
+    pub removed_prefixes: Vec<String>,
+    pub config: ScanFilterConfig,
+    pub recent_mtime_cutoff_sec: Option<u32>,
+    pub settle_mtime_cutoff_sec: Option<u32>,
+    pub recent_file_cap: usize,
+}
+
+impl Task for ArenaReconcileSubtreesTask {
+    type Output = JsArenaReconcileResult;
+    type JsValue = JsArenaReconcileResult;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        // Scan outside the arena write lock so concurrent search() queries remain unblocked.
+        let outcome = scan_roots_bulk_grouped(&self.dirs, &self.config, None);
+        let mut guard = arena_write(&self.state)?;
+
+        let mut new_recent_file_paths: Vec<String> = Vec::new();
+        let mut settle_candidate_paths: Vec<String> = Vec::new();
+        if let Some(recent_cutoff) = self.recent_mtime_cutoff_sec
+            && self.recent_file_cap > 0
+        {
+            for group in &outcome.groups {
+                for entry in &group.entries {
+                    if entry.is_dir || entry.mtime_sec < recent_cutoff {
+                        continue;
+                    }
+                    let already_indexed = guard.has_dir_and_name(&group.dir, &entry.name);
+                    if !already_indexed {
+                        if new_recent_file_paths.len() < self.recent_file_cap {
+                            let full_path = Path::new(&group.dir)
+                                .join(&entry.name)
+                                .to_string_lossy()
+                                .into_owned();
+                            new_recent_file_paths.push(full_path);
+                        }
+                    } else if let Some(settle_cutoff) = self.settle_mtime_cutoff_sec
+                        && entry.mtime_sec >= settle_cutoff
+                        && settle_candidate_paths.len() < self.recent_file_cap
+                    {
+                        let full_path = Path::new(&group.dir)
+                            .join(&entry.name)
+                            .to_string_lossy()
+                            .into_owned();
+                        settle_candidate_paths.push(full_path);
+                    }
+                }
+            }
+        }
+
+        let mut prefixes = std::mem::take(&mut self.removed_prefixes);
+        prefixes.extend(self.dirs.iter().cloned());
+        guard.remove_prefixes(&prefixes);
+        for p in std::mem::take(&mut self.removed_paths) {
+            guard.remove_full_path(&p);
+        }
+        let scanned_count = guard.upsert_from_groups(&outcome.groups);
+        for e in std::mem::take(&mut self.extra_upserts) {
+            guard.upsert(&e.dir, &e.name, e.is_dir, e.mtime_sec.unwrap_or(0));
+        }
+        guard.last_scan_ms = outcome.duration_ms;
+        guard.compact_if_needed();
+
+        Ok(JsArenaReconcileResult {
+            stats: stats_from_arena(&guard, outcome.backend),
+            scanned_count: scanned_count as u32,
+            new_recent_file_paths,
+            settle_candidate_paths,
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ArenaSaveSnapshotTask {
+    pub state: Arc<RwLock<ArenaState>>,
+    pub snapshot_path: PathBuf,
+}
+
+impl Task for ArenaSaveSnapshotTask {
+    type Output = u32;
+    type JsValue = u32;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let guard = arena_read(&self.state)?;
+        let bytes = guard
+            .save_snapshot(&self.snapshot_path)
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(bytes as u32)
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ArenaLoadSnapshotTask {
+    pub state: Arc<RwLock<ArenaState>>,
+    pub snapshot_path: PathBuf,
+}
+
+impl Task for ArenaLoadSnapshotTask {
+    type Output = JsArenaIndexStats;
+    type JsValue = JsArenaIndexStats;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let mut guard = arena_write(&self.state)?;
+        guard
+            .load_snapshot(&self.snapshot_path)
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(stats_from_arena(&guard, "snapshot"))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {

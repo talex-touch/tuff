@@ -97,6 +97,20 @@ export interface NativeDeltaEntry {
   mtimeSec?: number
 }
 
+export interface NativeArenaReconcileOptions {
+  scanOptions?: NativeScanFilterOptions
+  recentMtimeCutoffSec?: number
+  settleMtimeCutoffSec?: number
+  recentFileCap?: number
+}
+
+export interface NativeArenaReconcileResult {
+  stats: NativeArenaIndexStats
+  scannedCount: number
+  newRecentFilePaths: string[]
+  settleCandidatePaths: string[]
+}
+
 export interface NativeFsEventsCheckpoint {
   supported: boolean
   volumeUuid?: string | null
@@ -132,10 +146,24 @@ export interface NativeFileArenaHandle {
     removedPaths: string[],
     removedPrefixes: string[],
   ) => NativeArenaIndexStats
+  applyDeltaAsync?: (
+    upserts: NativeDeltaEntry[],
+    removedPaths: string[],
+    removedPrefixes: string[],
+  ) => Promise<NativeArenaIndexStats>
+  reconcileSubtrees?: (
+    dirs: string[],
+    extraUpserts: NativeDeltaEntry[],
+    removedPaths: string[],
+    removedPrefixes: string[],
+    options?: NativeArenaReconcileOptions,
+  ) => Promise<NativeArenaReconcileResult>
   hasPath: (fullPath: string) => boolean
   search: (query: string, options?: NativeArenaSearchOptions) => Promise<NativeArenaSearchResult>
   saveSnapshot: (snapshotPath: string) => number
+  saveSnapshotAsync?: (snapshotPath: string) => Promise<number>
   loadSnapshot: (snapshotPath: string) => NativeArenaIndexStats
+  loadSnapshotAsync?: (snapshotPath: string) => Promise<NativeArenaIndexStats>
   getStats: () => NativeArenaIndexStats
 }
 

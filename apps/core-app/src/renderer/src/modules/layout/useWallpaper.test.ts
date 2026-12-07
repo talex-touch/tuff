@@ -5,7 +5,14 @@ const state = vi.hoisted(() => ({
   appSettingTarget: {
     background: {}
   } as { background: Record<string, unknown> },
-  desktopResult: { path: null as string | null, error: undefined as string | undefined },
+  desktopResult: {
+    path: null,
+    error: undefined
+  } as {
+    path: string | null
+    error?: string
+    deferred?: boolean
+  },
   folderImages: [] as string[],
   networkRequest: vi.fn(),
   transportSend: vi.fn(),
@@ -307,5 +314,43 @@ describe('useWallpaper', () => {
     expect(api.wallpaperStyle.value).toEqual({})
 
     stop()
+  })
+
+  it('uses persisted desktopPath immediately on boot without firing wallpaper:get-desktop', async () => {
+    const { api, stop } = await createHarness({
+      source: 'auto',
+      desktopPath: '/Users/me/Desktop/persisted.jpg'
+    })
+
+    expect(sentEventNames()).not.toContain('wallpaper:get-desktop')
+    expect(state.pollingTasks.has('wallpaper.desktop.refresh')).toBe(true)
+    expect(api.activeImagePath.value).toBe('/Users/me/Desktop/persisted.jpg')
+
+    stop()
+  })
+
+  it('defers desktop wallpaper retry quietly when main reports startup deferral', async () => {
+    vi.useFakeTimers()
+    try {
+      state.desktopResult = { path: null, error: undefined, deferred: true }
+      const { api, stop } = await createHarness({ source: 'auto' })
+
+      expect(sentEventNames()).toEqual(['wallpaper:get-desktop'])
+      expect(state.networkRequest).not.toHaveBeenCalled()
+      expect(state.toastError).not.toHaveBeenCalled()
+
+      state.desktopResult = {
+        path: '/Users/me/Desktop/warmed.jpg',
+        error: undefined,
+        deferred: undefined
+      }
+      await vi.advanceTimersByTimeAsync(2_500)
+      await flushAsync()
+
+      expect(api.activeImagePath.value).toBe('/Users/me/Desktop/warmed.jpg')
+      stop()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

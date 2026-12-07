@@ -161,7 +161,7 @@ import { TalexTouch } from '../types'
 import { setLocale, t } from '../utils/i18n-helper'
 import { createLogger } from '../utils/logger'
 import { safeOpHandler, toErrorMessage } from '../utils/safe-handler'
-import { enterPerfContext } from '../utils/perf-context'
+import { enterPerfContext, getPerfContextSnapshot } from '../utils/perf-context'
 import { perfMonitor } from '../utils/perf-monitor'
 import {
   getStorageUsageReport,
@@ -326,9 +326,10 @@ const wallpaperListImagesEvent = defineRawEvent<
   { folderPath: string; recursive?: boolean },
   { images: string[] }
 >('wallpaper:list-images')
-const wallpaperGetDesktopEvent = defineRawEvent<void, { path: string | null; error?: string }>(
-  'wallpaper:get-desktop'
-)
+const wallpaperGetDesktopEvent = defineRawEvent<
+  void,
+  { path: string | null; error?: string; deferred?: boolean }
+>('wallpaper:get-desktop')
 const wallpaperCopyToLibraryEvent = defineRawEvent<
   { sourcePath: string; type: 'file' | 'folder' },
   { storedPath: string | null; skippedCount: number; error?: string }
@@ -1200,6 +1201,29 @@ export class CommonChannelModule extends BaseModule {
       }),
       transport.on(wallpaperGetDesktopEvent, async () => {
         try {
+          const isStartupBlocking = getPerfContextSnapshot(8).some((ctx) =>
+            ctx.label.startsWith('StartupModule:')
+          )
+          if (isStartupBlocking) {
+            const cached = wallpaperAdapter.peekDesktopWallpaperPath?.()
+            if (cached?.cached) {
+              if (cached.path) {
+                await recordDialogPath(cached.path, 'read')
+                lastWallpaperUnavailableLogAt = 0
+                lastWallpaperUnavailableMessage = ''
+                return { path: cached.path }
+              }
+              const error = 'Desktop wallpaper path is unavailable on current system.'
+              logWallpaperUnavailable(error, true)
+              return { path: null, error }
+            }
+            const timer = setTimeout(() => {
+              wallpaperAdapter.primeDesktopWallpaperPath?.()
+            }, 1_500)
+            timer.unref?.()
+            return { path: null, deferred: true }
+          }
+
           const desktopPath = await wallpaperAdapter.getDesktopWallpaperPath()
           if (desktopPath) {
             await recordDialogPath(desktopPath, 'read')

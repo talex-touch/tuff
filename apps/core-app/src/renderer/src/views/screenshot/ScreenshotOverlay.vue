@@ -544,7 +544,7 @@ function updatePointer(event: PointerEvent): void {
   const point = localToGlobal(event)
   if (!bounds || !point) return
   if (!currentInteraction) {
-    if (selection.value) return
+    if (selection.value || !isObjectMode.value) return
     if (performance.now() - lastHitTestAt >= 48) {
       lastHitTestAt = performance.now()
       void dispatchCommand({ type: 'pointer', point, sequence: ++pointerSequence })

@@ -461,6 +461,31 @@ mod tests {
     }
 
     #[test]
+    fn self_process_hit_test_returns_unsupported_without_invoking_ax() {
+        let generation = DescriptorId::new("generation:mac:test").unwrap();
+        let state = AxActorState {
+            limits: ScreenshotLimits::default(),
+            generation: Some(generation.clone()),
+            element_counter: 0,
+            elements: HashMap::new(),
+        };
+        let cancellation = CancellationToken::new();
+        let result = state.prepare_hit_test(
+            MacAxHitRequest {
+                generation,
+                point: GlobalDipPoint::new(10.0, 10.0).unwrap(),
+                window_id: DescriptorId::new("window:mac:self").unwrap(),
+                window_frame: GlobalDipRect::new(0.0, 0.0, 100.0, 100.0).unwrap(),
+                process_id: std::process::id(),
+            },
+            &cancellation,
+        );
+        assert_eq!(result.err(), Some(AccessibilityFallback::Unsupported));
+        assert_eq!(state.element_counter, 0);
+        assert!(state.elements.is_empty());
+    }
+
+    #[test]
     fn ax_failure_mapping_is_complete_and_element_capacity_is_bounded() {
         assert_eq!(
             map_ax_failure(MacAxFailure::PermissionDenied),

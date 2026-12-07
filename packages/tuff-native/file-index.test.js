@@ -147,6 +147,72 @@ test('scan filter enforces excludeDirSuffixes, excludeHidden, and case-insensiti
   }
 })
 
+test('NativeFileArena async reconcileSubtrees, applyDeltaAsync, and async snapshot persistence work off main thread', async () => {
+  const arena = nativeFileIndex.createNativeFileArena()
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tuff-reconcile-test-')))
+  try {
+    const subA = path.join(tmp, 'sub-a')
+    const subB = path.join(tmp, 'sub-b')
+    fs.mkdirSync(subA, { recursive: true })
+    fs.mkdirSync(subB, { recursive: true })
+    const oldFile = path.join(subA, 'old.txt')
+    const keepFile = path.join(subB, 'keep.txt')
+    fs.writeFileSync(oldFile, 'old')
+    fs.writeFileSync(keepFile, 'keep')
+
+    await arena.indexRoots([tmp], { includeDirs: true })
+    assert.equal(arena.hasPath(oldFile), true)
+    assert.equal(arena.hasPath(keepFile), true)
+
+    // Replace subA contents on disk and reconcile entirely inside Rust
+    fs.rmSync(oldFile)
+    const freshFile = path.join(subA, 'fresh.md')
+    fs.writeFileSync(freshFile, '# fresh')
+    const nowSec = Math.floor(Date.now() / 1000)
+
+    const reconciled = await arena.reconcileSubtrees(
+      [subA],
+      [],
+      [],
+      [],
+      {
+        scanOptions: { includeDirs: true },
+        recentMtimeCutoffSec: Math.max(0, nowSec - 600),
+        settleMtimeCutoffSec: Math.max(0, nowSec - 60),
+        recentFileCap: 16,
+      },
+    )
+    assert.equal(reconciled.scannedCount >= 1, true)
+    assert.equal(reconciled.newRecentFilePaths.includes(freshFile), true)
+    assert.equal(arena.hasPath(oldFile), false)
+    assert.equal(arena.hasPath(freshFile), true)
+    assert.equal(arena.hasPath(keepFile), true)
+
+    const deltaPath = path.join(tmp, 'async-delta.txt')
+    const afterDelta = await arena.applyDeltaAsync(
+      [{ dir: tmp, name: 'async-delta.txt', isDir: false, mtimeSec: nowSec }],
+      [],
+      [],
+    )
+    assert.equal(afterDelta.backend, 'delta')
+    assert.equal(arena.hasPath(deltaPath), true)
+
+    const snapPath = path.join(tmp, 'async-arena.bin')
+    const bytes = await arena.saveSnapshotAsync(snapPath)
+    assert.ok(bytes > 24)
+
+    const reloaded = nativeFileIndex.createNativeFileArena()
+    const stats = await reloaded.loadSnapshotAsync(snapPath)
+    assert.equal(stats.backend, 'snapshot')
+    assert.equal(reloaded.hasPath(freshFile), true)
+    assert.equal(reloaded.hasPath(deltaPath), true)
+    assert.equal(reloaded.hasPath(oldFile), false)
+  }
+  finally {
+    cleanupTempDir(tmp)
+  }
+})
+
 if (process.platform === 'darwin') {
   test('getFrontmostApplicationDarwin returns valid metadata and hits PID cache cleanly', () => {
     const first = nativeFileIndex.getFrontmostApplicationDarwin()

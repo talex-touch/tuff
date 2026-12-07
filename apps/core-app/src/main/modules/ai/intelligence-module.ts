@@ -106,6 +106,7 @@ import { projectMemoryReplaceError } from './memory-error-projection'
 import { registerMcpServerAdminChannels } from './mcp-server-admin-runtime'
 import { registerSkillLocalChannels } from './skill-local-runtime'
 import { registerMcpInventoryChannels } from './resource-inventory/mcp-inventory-runtime'
+import { compactProviderModelOptions } from '@talex-touch/utils/intelligence/model-binding'
 import { getProviderModelOptions } from './intelligence-provider-model-options'
 import {
   setIntelligenceAutonomousRuntimeAdapter,
@@ -2034,13 +2035,32 @@ export class IntelligenceModule extends BaseModule<TalexEvents> {
       intelligenceApiEvents.getProviderModelOptions,
       'Get provider model options',
       'intelligence.basic',
-      async (data) => {
+      async (data, context) => {
         const capabilityId =
           data && typeof data === 'object' && typeof data.capabilityId === 'string'
             ? data.capabilityId
             : 'text.chat'
+        const providerId =
+          data && typeof data === 'object' && typeof data.providerId === 'string'
+            ? data.providerId
+            : undefined
+        const compactPreference =
+          data && typeof data === 'object' && typeof data.compact === 'boolean'
+            ? data.compact
+            : undefined
 
-        return getProviderModelOptions(capabilityId)
+        const options = getProviderModelOptions(
+          capabilityId,
+          providerId ? { providerId } : undefined
+        )
+        const totalEffectiveModels = options.reduce(
+          (sum, option) => sum + (option.effectiveModels?.length ?? 0),
+          0
+        )
+        const shouldCompact =
+          compactPreference === true ||
+          (compactPreference !== false && !context?.plugin && totalEffectiveModels > 32)
+        return shouldCompact ? compactProviderModelOptions(options) : options
       }
     )
 
