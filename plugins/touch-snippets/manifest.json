@@ -26,7 +26,7 @@
   "permissionReasons": {
     "search.root-results": "将片段搜索、保存与管理入口推送到 CoreBox 根搜索结果",
     "clipboard.write": "复制片段内容到剪贴板",
-    "clipboard.read": "支持 {{clipboard}} 占位符与从剪贴板保存片段",
+    "clipboard.read": "支持 {clipboard} / {{clipboard}} 占位符与从剪贴板或选中文本保存片段",
     "storage.plugin": "保存片段库与本地管理状态",
     "network.internet": "通过宿主代理浏览、发布和安装 CloudShare 片段包",
     "account.cloud-publish": "使用当前登录账号凭据将片段内容包发布到云端"
@@ -73,6 +73,22 @@
       "mode": "push",
       "priority": "fast",
       "defaultOrder": 82,
+      "permissionScopes": [
+        "root-results"
+      ],
+      "defaultState": "ask",
+      "requiresUserConsent": true,
+      "pushesToRootResults": true
+    },
+    {
+      "id": "touch-snippets.save-selection",
+      "displayName": "从选中文本创建片段",
+      "featureId": "snippets-save-selection",
+      "kind": "plugin",
+      "owner": "official-plugin",
+      "mode": "push",
+      "priority": "fast",
+      "defaultOrder": 83,
       "permissionScopes": [
         "root-results"
       ],
@@ -226,6 +242,53 @@
             "snippet-manage",
             "片段管理",
             "模板管理"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "snippets-save-selection",
+      "name": {
+        "default": "从选中文本创建片段",
+        "locales": {
+          "zh-CN": "从选中文本创建片段",
+          "en-US": "Create Snippet from Selected Text"
+        }
+      },
+      "desc": {
+        "default": "将当前选中文本快速保存为 Markdown 片段",
+        "locales": {
+          "zh-CN": "将当前选中文本快速保存为 Markdown 片段",
+          "en-US": "Save currently selected text as a Markdown snippet"
+        }
+      },
+      "icon": {
+        "type": "file",
+        "value": "assets/logo.svg"
+      },
+      "keywords": [
+        "create snippet from selected text",
+        "snippet from selection",
+        "从选中文本创建片段",
+        "选中片段"
+      ],
+      "push": true,
+      "priority": 6,
+      "acceptedInputTypes": [
+        "text"
+      ],
+      "platform": {
+        "win32": true,
+        "darwin": true,
+        "linux": true
+      },
+      "commands": [
+        {
+          "type": "over",
+          "value": [
+            "create snippet from selected text",
+            "snippet from selection",
+            "从选中文本创建片段"
           ]
         }
       ]

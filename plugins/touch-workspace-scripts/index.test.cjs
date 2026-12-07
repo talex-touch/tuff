@@ -264,3 +264,68 @@ test('production Prelude contains no privileged, reflective or test-only surface
     assert.doesNotMatch(source, pattern)
   }
 })
+
+test('toggles output mode and dispatches runWithOutput / openOutput / cancel when host supports streaming output', async () => {
+  const RUN_ID = 'wsr_1234567890abcdef'
+  const streamCalls = []
+  globalThis.plugin.workspaceScripts.runWithOutput = async (scriptToken) => {
+    streamCalls.push({ operation: 'runWithOutput', scriptToken })
+    return { operation: 'run-script', status: 'started', scriptName: 'lint', runId: RUN_ID }
+  }
+  globalThis.plugin.workspaceScripts.openOutput = async (runId) => {
+    streamCalls.push({ operation: 'openOutput', runId })
+    return { ok: true }
+  }
+  globalThis.plugin.workspaceScripts.cancel = async (runId) => {
+    streamCalls.push({ operation: 'cancel', runId })
+    return { ok: true, status: 'cancelled' }
+  }
+
+  try {
+    await pluginModule.onFeatureTriggered('workspace-scripts', '')
+    const selectItem = state.items.find(item => item.meta.defaultAction === 'select-workspace')
+    await pluginModule.onItemAction(selectItem, { actionId: 'select-workspace' })
+
+    // Default mode is live output window -> calls runWithOutput
+    const scriptItem = state.items.find(item => item.title === 'lint')
+    const runRes = await pluginModule.onItemAction(scriptItem, { actionId: 'run-script' })
+    assert.deepEqual(runRes, { externalAction: true, success: true, status: 'started' })
+    assert.deepEqual(streamCalls[0], { operation: 'runWithOutput', scriptToken: SCRIPT_TOKEN })
+
+    // Refreshing items publishes inspect & cancel actions for the active opaque runId
+    await pluginModule.onFeatureTriggered('workspace-scripts', '')
+    const openItem = state.items.find(item => item.meta.defaultAction === 'open-output')
+    const cancelItem = state.items.find(item => item.meta.defaultAction === 'cancel-run')
+    assert.ok(openItem)
+    assert.ok(cancelItem)
+
+    await pluginModule.onItemAction(openItem, { actionId: 'open-output' })
+    await pluginModule.onItemAction(cancelItem, { actionId: 'cancel-run' })
+    assert.deepEqual(streamCalls[1], { operation: 'openOutput', runId: RUN_ID })
+    assert.deepEqual(streamCalls[2], { operation: 'cancel', runId: RUN_ID })
+
+    // Switching output mode to silent falls back to standard run(scriptToken)
+    const toggleItem = state.items.find(item => item.meta.defaultAction === 'toggle-output-mode')
+    assert.ok(toggleItem)
+    await pluginModule.onItemAction(toggleItem, { actionId: 'toggle-output-mode' })
+    const scriptAfterToggle = state.items.find(item => item.title === 'lint')
+    await pluginModule.onItemAction(scriptAfterToggle, { actionId: 'run-script' })
+    assert.deepEqual(state.calls.at(-1), { operation: 'run', scriptToken: SCRIPT_TOKEN })
+
+    // Forged runId payloads are rejected fail-closed
+    const forged = await pluginModule.onItemAction(
+      {
+        meta: { defaultAction: 'cancel-run' },
+        actions: [{ id: 'cancel-run', payload: { runId: '../../bad' } }],
+      },
+      { actionId: 'cancel-run' },
+    )
+    assert.equal(forged.status, 'blocked')
+    assert.equal(forged.reason, 'invalid-action')
+  }
+  finally {
+    delete globalThis.plugin.workspaceScripts.runWithOutput
+    delete globalThis.plugin.workspaceScripts.openOutput
+    delete globalThis.plugin.workspaceScripts.cancel
+  }
+})

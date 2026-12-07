@@ -492,3 +492,81 @@ test('handles storage.plugin permission denial without crashing onInit and rende
     assert.equal(state.items[0].meta.defaultAction, 'none')
   }
 })
+
+test('expands {argument}, {clipboard}, {date}, and {cursor} placeholders with keyword argument extraction', async () => {
+  const files = new Map([
+    ['snippets.json', {
+      snippets: [
+        {
+          id: 'greet',
+          title: 'Greeting',
+          keyword: ';hi',
+          content: 'Hi {argument:Team}, clip={clipboard}, today={date:YYYY}, here={cursor}!',
+          tags: ['greeting'],
+        },
+      ],
+    }],
+  ])
+  const writes = []
+  const { plugin, state } = loadPlugin({
+    files,
+    clipboard: {
+      async readText() {
+        return 'CLIP-$&'
+      },
+      async writeText(value) {
+        writes.push(value)
+      },
+    },
+  })
+
+  await plugin.onFeatureTriggered('snippets-search', { text: ';hi Alice' })
+  const result = await plugin.onItemAction(actionItem(state.items, 'copy'))
+  const currentYear = String(new Date().getFullYear())
+  assert.equal(result.status, 'started')
+  assert.equal(typeof result.cursorOffset, 'number')
+  assert.deepEqual(writes, [`Hi Alice, clip=CLIP-$&, today=${currentYear}, here=!`])
+  assert.equal(result.cursorOffset, writes[0].length - 1)
+})
+
+test('supports YAML frontmatter saving, pinning sort order, and creating snippets from selected text', async () => {
+  const { plugin, state } = loadPlugin()
+  await plugin.onInit()
+
+  const mdDraft = [
+    '---',
+    'title: Standup Note',
+    'keyword: ;standup',
+    'tags: [daily, team]',
+    'pinned: true',
+    '---',
+    'Yesterday / Today',
+  ].join('\n')
+
+  await plugin.onFeatureTriggered('snippets-save', { text: mdDraft })
+  const savedResult = await plugin.onItemAction(actionItem(state.items, 'save'))
+  assert.deepEqual(savedResult, { externalAction: true, status: 'started' })
+
+  const stored = state.files.get('snippets.json').snippets
+  const standup = stored.find(entry => entry.title === 'Standup Note')
+  assert.ok(standup)
+  assert.equal(standup.keyword, ';standup')
+  assert.equal(standup.pinned, true)
+  assert.deepEqual(standup.tags, ['daily', 'team'])
+  assert.equal(standup.content, 'Yesterday / Today')
+
+  // Pinned snippet sorts ahead of unpinned Welcome snippet
+  await plugin.onFeatureTriggered('snippets-search', { text: '' })
+  assert.equal(state.items[0].title, 'Standup Note')
+
+  // Unpin via toggle-pin action
+  const toggleResult = await plugin.onItemAction(actionItem(state.items, 'toggle-pin'), { actionId: 'toggle-pin' })
+  assert.equal(toggleResult.status, 'started')
+  assert.equal(toggleResult.pinned, false)
+
+  // Create Snippet from Selected Text feature
+  await plugin.onFeatureTriggered('snippets-save-selection', { text: 'Selected snippet body' })
+  const selResult = await plugin.onItemAction(actionItem(state.items, 'save-selection'))
+  assert.deepEqual(selResult, { externalAction: true, status: 'started' })
+  assert.equal(state.files.get('snippets.json').snippets.some(entry => entry.content === 'Selected snippet body'), true)
+})

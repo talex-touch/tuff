@@ -42,6 +42,7 @@ import { divisionBoxModule } from './modules/division-box'
 import { downloadCenterModule } from './modules/download/download-center'
 import { extensionLoaderModule } from './modules/extension-loader'
 import { fileProtocolModule } from './modules/file-protocol'
+import { floatingNotesModule } from './modules/floating-notes'
 import { flowBusModule } from './modules/flow-bus'
 import { shortcutModule } from './modules/global-shortcon'
 import { herdrCoreModule } from './modules/herdr-core'
@@ -58,8 +59,10 @@ import { privacyLifecycleModule } from './modules/privacy/privacy-module'
 import { projectModule } from './modules/project'
 import { quickOpsModule } from './modules/quick-ops'
 import { screenshotSessionModule } from './modules/screenshot-session'
+import { scriptRunnerModule } from './modules/script-runner'
 import { secretVaultModule } from './modules/secret-vault'
 import { sentryModule } from './modules/sentry'
+import { snippetsModule } from './modules/snippets'
 import { getMainConfig, storageModule, subscribeMainConfig } from './modules/storage'
 import { readStartupAppConfig } from './modules/storage/app-config-repository'
 import { syncModule } from './modules/sync'
@@ -285,10 +288,21 @@ const foregroundModulesToLoad = [
   downloadCenterModule
 ]
 
-const deferredModulesToLoad = [extensionLoaderModule, FileSystemWatcher]
+const deferredModulesToLoad = [
+  extensionLoaderModule,
+  FileSystemWatcher,
+  snippetsModule,
+  floatingNotesModule,
+  scriptRunnerModule
+]
 
 const modulesToLoad = [...foregroundModulesToLoad, ...deferredModulesToLoad]
-const optionalModulesToLoad = new Set([trayManagerModule])
+const optionalModulesToLoad = new Set([
+  trayManagerModule,
+  snippetsModule,
+  floatingNotesModule,
+  scriptRunnerModule
+])
 
 // Record when Electron becomes ready
 let electronReadyTime: number
@@ -411,7 +425,7 @@ app.whenReady().then(async () => {
       foregroundModuleMetrics = (await loadStartupModules({
         modules: foregroundModulesToLoad,
         loadModule: async (moduleCtor) => {
-          const order = foregroundModulesToLoad.indexOf(moduleCtor)
+          const order = (foregroundModulesToLoad as readonly unknown[]).indexOf(moduleCtor)
           const name = resolveStartupModuleName(moduleCtor, order)
           const exitContext = enterPerfContext(`StartupModule:${name}`, undefined, {
             mode: 'blocking',
