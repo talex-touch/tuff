@@ -347,7 +347,10 @@ mod tests {
             Err(MacAxFailure::Unsupported)
         );
         let other = if current == 42 { 43 } else { 42 };
-        assert_eq!(resolve_target_application_pid(other, current), Ok(other as i32));
+        assert_eq!(
+            resolve_target_application_pid(other, current),
+            Ok(other as i32)
+        );
     }
 
     #[test]

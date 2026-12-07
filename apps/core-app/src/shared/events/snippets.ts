@@ -1,4 +1,4 @@
-import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
+import { defineEvent } from '@talex-touch/utils/transport/event/builder'
 
 export interface MarkdownSnippet {
   readonly id: string
@@ -75,44 +75,52 @@ export interface SnippetsConfigPatch {
   keywordExpansionEnabled?: boolean
 }
 
-export const snippetsListEvent = defineRawEvent<{ query?: string } | undefined, MarkdownSnippet[]>(
-  'snippets:list'
-)
+export const snippetsListEvent = defineEvent('snippets')
+  .module('store')
+  .event('list')
+  .define<{ query?: string } | undefined, MarkdownSnippet[]>()
 
-export const snippetsGetEvent = defineRawEvent<{ id: string }, MarkdownSnippet | null>(
-  'snippets:get'
-)
+export const snippetsGetEvent = defineEvent('snippets')
+  .module('store')
+  .event('get')
+  .define<{ id: string }, MarkdownSnippet | null>()
 
-export const snippetsCreateEvent = defineRawEvent<SnippetCreateInput, MarkdownSnippet>(
-  'snippets:create'
-)
+export const snippetsCreateEvent = defineEvent('snippets')
+  .module('store')
+  .event('create')
+  .define<SnippetCreateInput, MarkdownSnippet>()
 
-export const snippetsUpdateEvent = defineRawEvent<SnippetUpdateInput, MarkdownSnippet | null>(
-  'snippets:update'
-)
+export const snippetsUpdateEvent = defineEvent('snippets')
+  .module('store')
+  .event('update')
+  .define<SnippetUpdateInput, MarkdownSnippet | null>()
 
-export const snippetsDeleteEvent = defineRawEvent<{ id: string }, { ok: boolean }>(
-  'snippets:delete'
-)
+export const snippetsDeleteEvent = defineEvent('snippets')
+  .module('store')
+  .event('delete')
+  .define<{ id: string }, { ok: boolean }>()
 
-export const snippetsTogglePinEvent = defineRawEvent<{ id: string }, MarkdownSnippet | null>(
-  'snippets:toggle-pin'
-)
+export const snippetsTogglePinEvent = defineEvent('snippets')
+  .module('store')
+  .event('toggle-pin')
+  .define<{ id: string }, MarkdownSnippet | null>()
 
-export const snippetsExpandEvent = defineRawEvent<SnippetExpandRequest, SnippetExpandResponse>(
-  'snippets:expand'
-)
+export const snippetsExpandEvent = defineEvent('snippets')
+  .module('store')
+  .event('expand')
+  .define<SnippetExpandRequest, SnippetExpandResponse>()
 
-export const snippetsCreateFromSelectionEvent = defineRawEvent<
-  SnippetCreateFromSelectionRequest | undefined,
-  SnippetCreateFromSelectionResponse
->('snippets:create-from-selection')
+export const snippetsCreateFromSelectionEvent = defineEvent('snippets')
+  .module('store')
+  .event('create-from-selection')
+  .define<SnippetCreateFromSelectionRequest | undefined, SnippetCreateFromSelectionResponse>()
 
-export const snippetsGetConfigEvent = defineRawEvent<void, SnippetsConfigSnapshot>(
-  'snippets:config:get'
-)
+export const snippetsGetConfigEvent = defineEvent('snippets')
+  .module('config')
+  .event('get')
+  .define<void, SnippetsConfigSnapshot>()
 
-export const snippetsUpdateConfigEvent = defineRawEvent<
-  SnippetsConfigPatch,
-  SnippetsConfigSnapshot
->('snippets:config:update')
+export const snippetsUpdateConfigEvent = defineEvent('snippets')
+  .module('config')
+  .event('update')
+  .define<SnippetsConfigPatch, SnippetsConfigSnapshot>()

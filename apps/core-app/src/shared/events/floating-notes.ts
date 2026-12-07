@@ -1,4 +1,4 @@
-import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
+import { defineEvent } from '@talex-touch/utils/transport/event/builder'
 
 export interface FloatingNoteSummary {
   readonly id: string
@@ -73,63 +73,72 @@ export interface FloatingNotesQuitGuardPromptPayload {
   activeNoteId: string | null
 }
 
-export const floatingNotesListEvent = defineRawEvent<void, FloatingNoteSummary[]>(
-  'floating-notes:list'
-)
+export const floatingNotesListEvent = defineEvent('floating-notes')
+  .module('notes')
+  .event('list')
+  .define<void, FloatingNoteSummary[]>()
 
-export const floatingNotesReadEvent = defineRawEvent<{ id: string }, FloatingNoteDocument | null>(
-  'floating-notes:read'
-)
+export const floatingNotesReadEvent = defineEvent('floating-notes')
+  .module('notes')
+  .event('read')
+  .define<{ id: string }, FloatingNoteDocument | null>()
 
-export const floatingNotesCreateEvent = defineRawEvent<
-  FloatingNoteCreateRequest | undefined,
-  FloatingNoteDocument
->('floating-notes:create')
+export const floatingNotesCreateEvent = defineEvent('floating-notes')
+  .module('notes')
+  .event('create')
+  .define<FloatingNoteCreateRequest | undefined, FloatingNoteDocument>()
 
-export const floatingNotesSaveEvent = defineRawEvent<
-  FloatingNoteSaveRequest,
-  FloatingNoteSaveResponse
->('floating-notes:save')
+export const floatingNotesSaveEvent = defineEvent('floating-notes')
+  .module('notes')
+  .event('save')
+  .define<FloatingNoteSaveRequest, FloatingNoteSaveResponse>()
 
-export const floatingNotesDeleteEvent = defineRawEvent<{ id: string }, { ok: boolean }>(
-  'floating-notes:delete'
-)
+export const floatingNotesDeleteEvent = defineEvent('floating-notes')
+  .module('notes')
+  .event('delete')
+  .define<{ id: string }, { ok: boolean }>()
 
-export const floatingNotesSearchEvent = defineRawEvent<
-  { query: string },
-  FloatingNoteSearchResult[]
->('floating-notes:search')
+export const floatingNotesSearchEvent = defineEvent('floating-notes')
+  .module('notes')
+  .event('search')
+  .define<{ query: string }, FloatingNoteSearchResult[]>()
 
-export const floatingNotesShowEvent = defineRawEvent<
-  FloatingNotesShowRequest | undefined,
-  FloatingNotesWindowState
->('floating-notes:window:show')
+export const floatingNotesShowEvent = defineEvent('floating-notes')
+  .module('window')
+  .event('show')
+  .define<FloatingNotesShowRequest | undefined, FloatingNotesWindowState>()
 
-export const floatingNotesHideEvent = defineRawEvent<void, void>('floating-notes:window:hide')
+export const floatingNotesHideEvent = defineEvent('floating-notes')
+  .module('window')
+  .event('hide')
+  .define<void, void>()
 
-export const floatingNotesSetPinnedEvent = defineRawEvent<
-  { pinned: boolean },
-  FloatingNotesWindowState
->('floating-notes:window:set-pinned')
+export const floatingNotesSetPinnedEvent = defineEvent('floating-notes')
+  .module('window')
+  .event('set-pinned')
+  .define<{ pinned: boolean }, FloatingNotesWindowState>()
 
-export const floatingNotesGetStateEvent = defineRawEvent<void, FloatingNotesWindowState>(
-  'floating-notes:window:get-state'
-)
+export const floatingNotesGetStateEvent = defineEvent('floating-notes')
+  .module('window')
+  .event('get-state')
+  .define<void, FloatingNotesWindowState>()
 
-export const floatingNotesSetDraftStateEvent = defineRawEvent<FloatingNotesDraftStateUpdate, void>(
-  'floating-notes:draft:set-state'
-)
+export const floatingNotesSetDraftStateEvent = defineEvent('floating-notes')
+  .module('draft')
+  .event('set-state')
+  .define<FloatingNotesDraftStateUpdate, void>()
 
-export const floatingNotesStatePushEvent = defineRawEvent<FloatingNotesWindowState, void>(
-  'floating-notes:window:state-push'
-)
+export const floatingNotesStatePushEvent = defineEvent('floating-notes')
+  .module('window')
+  .event('state-push')
+  .define<FloatingNotesWindowState, void>()
 
-export const floatingNotesFocusNoteEvent = defineRawEvent<
-  { noteId?: string; searchQuery?: string },
-  void
->('floating-notes:window:focus-note')
+export const floatingNotesFocusNoteEvent = defineEvent('floating-notes')
+  .module('window')
+  .event('focus-note')
+  .define<{ noteId?: string; searchQuery?: string }, void>()
 
-export const floatingNotesQuitGuardPromptEvent = defineRawEvent<
-  FloatingNotesQuitGuardPromptPayload,
-  void
->('floating-notes:quit-guard:prompt')
+export const floatingNotesQuitGuardPromptEvent = defineEvent('floating-notes')
+  .module('quit-guard')
+  .event('prompt')
+  .define<FloatingNotesQuitGuardPromptPayload, void>()

@@ -399,7 +399,8 @@ impl ArenaState {
         let mut upserted = 0usize;
         let total_entries: usize = groups.iter().map(|g| g.entries.len()).sum();
         if total_entries > 0 {
-            self.dirs.reserve_buckets_for(self.dirs.len() + groups.len());
+            self.dirs
+                .reserve_buckets_for(self.dirs.len() + groups.len());
             self.reserve_for_records(self.records.len().saturating_add(total_entries));
         }
         for group in groups {

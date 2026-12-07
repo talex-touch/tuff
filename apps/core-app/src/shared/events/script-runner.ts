@@ -1,4 +1,4 @@
-import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
+import { defineEvent } from '@talex-touch/utils/transport/event/builder'
 
 export type ScriptRunStatus =
   | 'queued'
@@ -63,31 +63,42 @@ export interface ScriptRunnerCancelResponse {
   readonly reason?: 'not-found' | 'already-finished'
 }
 
-export const scriptRunnerStartEvent = defineRawEvent<
-  ScriptRunnerStartRequest,
-  ScriptRunnerStartResponse
->('script-runner:start')
+export const scriptRunnerStartEvent = defineEvent('script-runner')
+  .module('run')
+  .event('start')
+  .define<ScriptRunnerStartRequest, ScriptRunnerStartResponse>()
 
-export const scriptRunnerCancelEvent = defineRawEvent<
-  { runId: string },
-  ScriptRunnerCancelResponse
->('script-runner:cancel')
+export const scriptRunnerCancelEvent = defineEvent('script-runner')
+  .module('run')
+  .event('cancel')
+  .define<{ runId: string }, ScriptRunnerCancelResponse>()
 
-export const scriptRunnerGetRunEvent = defineRawEvent<
-  { runId?: string } | undefined,
-  ScriptRunSnapshot | null
->('script-runner:get-run')
+export const scriptRunnerGetRunEvent = defineEvent('script-runner')
+  .module('run')
+  .event('get')
+  .define<{ runId?: string } | undefined, ScriptRunSnapshot | null>()
 
-export const scriptRunnerListRunsEvent = defineRawEvent<void, ScriptRunSnapshot[]>(
-  'script-runner:list-runs'
-)
+export const scriptRunnerListRunsEvent = defineEvent('script-runner')
+  .module('run')
+  .event('list')
+  .define<void, ScriptRunSnapshot[]>()
 
-export const scriptRunnerOpenWindowEvent = defineRawEvent<{ runId?: string } | undefined, void>(
-  'script-runner:window:open'
-)
+export const scriptRunnerOpenWindowEvent = defineEvent('script-runner')
+  .module('window')
+  .event('open')
+  .define<{ runId?: string } | undefined, void>()
 
-export const scriptRunnerCloseWindowEvent = defineRawEvent<void, void>('script-runner:window:close')
+export const scriptRunnerCloseWindowEvent = defineEvent('script-runner')
+  .module('window')
+  .event('close')
+  .define<void, void>()
 
-export const scriptRunnerChunkEvent = defineRawEvent<ScriptOutputChunk, void>('script-runner:chunk')
+export const scriptRunnerChunkEvent = defineEvent('script-runner')
+  .module('run')
+  .event('chunk')
+  .define<ScriptOutputChunk, void>()
 
-export const scriptRunnerStateEvent = defineRawEvent<ScriptRunSnapshot, void>('script-runner:state')
+export const scriptRunnerStateEvent = defineEvent('script-runner')
+  .module('run')
+  .event('state')
+  .define<ScriptRunSnapshot, void>()

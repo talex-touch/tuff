@@ -147,6 +147,11 @@ function scrollToBottom(): void {
   el.scrollTop = el.scrollHeight
 }
 
+function jumpToBottom(): void {
+  autoScroll.value = true
+  scrollToBottom()
+}
+
 function appendParsedChunk(chunk: ScriptOutputChunk): void {
   const prevState = chunk.stream === 'stderr' ? stderrAnsiState : stdoutAnsiState
   const { segments, endState } = parseAnsiSegments(chunk.text, prevState)
@@ -363,15 +368,7 @@ onBeforeUnmount(() => {
 
     <footer class="ScriptRunner-Footer">
       <span class="ScriptRunner-Summary">{{ exitSummary }}</span>
-      <TxButton
-        v-if="!autoScroll"
-        size="sm"
-        variant="ghost"
-        @click="
-          autoScroll = true
-          scrollToBottom()
-        "
-      >
+      <TxButton v-if="!autoScroll" size="sm" variant="ghost" @click="jumpToBottom">
         {{ t('scriptRunner.actions.jumpBottom') }}
       </TxButton>
     </footer>
