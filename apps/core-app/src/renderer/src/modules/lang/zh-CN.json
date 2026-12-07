@@ -8669,6 +8669,8 @@
     "common": {
       "result": "结果",
       "copyResult": "复制结果",
+      "copyExpression": "复制表达式",
+      "copied": "已复制",
       "expression": "表达式",
       "details": "详情",
       "conversion": "{from} → {to}",
@@ -8690,7 +8692,11 @@
       "color": "颜色",
       "suggestions": "生成建议",
       "lightness": "亮度",
-      "saturation": "饱和度"
+      "saturation": "饱和度",
+      "gamutDisplayP3": "P3 广色域 (已映射)",
+      "gamutWide": "超色域 (已映射)",
+      "contrastWhite": "白底",
+      "contrastBlack": "黑底"
     },
     "percent": {
       "subtitleArithmetic": "百分比运算",

@@ -8669,6 +8669,8 @@
     "common": {
       "result": "Result",
       "copyResult": "Copy Result",
+      "copyExpression": "Copy Expr",
+      "copied": "Copied",
       "expression": "Expression",
       "details": "Details",
       "conversion": "{from} → {to}",
@@ -8690,7 +8692,11 @@
       "color": "Color",
       "suggestions": "Suggestions",
       "lightness": "Lightness",
-      "saturation": "Saturation"
+      "saturation": "Saturation",
+      "gamutDisplayP3": "Display P3 (mapped)",
+      "gamutWide": "Wide Gamut (mapped)",
+      "contrastWhite": "White",
+      "contrastBlack": "Black"
     },
     "percent": {
       "subtitleArithmetic": "Percentage math",

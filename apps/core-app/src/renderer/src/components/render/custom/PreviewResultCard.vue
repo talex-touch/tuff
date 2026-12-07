@@ -38,7 +38,7 @@ interface ColorPreviewMeta {
   formats: ColorFormatItem[]
 }
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 
 const props = defineProps<{
   item: TuffItem
@@ -52,12 +52,6 @@ const emit = defineEmits<{
 
 const copiedValue = ref<string | null>(null)
 let copiedResetTimer: ReturnType<typeof setTimeout> | null = null
-
-const isZh = computed(() =>
-  String(locale?.value ?? 'zh-CN')
-    .toLowerCase()
-    .startsWith('zh')
-)
 
 const resolvedPayload = computed<PreviewCardPayload | undefined>(() => {
   if (props.payload) return props.payload
@@ -113,13 +107,13 @@ const gamutBadgeText = computed(() => {
   if (!colorPreview.value) return ''
   if (colorPreview.value.gamut === 'srgb') return 'sRGB'
   if (colorPreview.value.gamut === 'display-p3') {
-    return isZh.value ? 'P3 广色域 (已映射)' : 'Display P3 (mapped)'
+    return t('previewCard.color.gamutDisplayP3')
   }
-  return isZh.value ? '超色域 (已映射)' : 'Wide Gamut (mapped)'
+  return t('previewCard.color.gamutWide')
 })
 
-const copyExpressionLabel = computed(() => (isZh.value ? '复制表达式' : 'Copy Expr'))
-const copiedLabel = computed(() => (isZh.value ? '已复制' : 'Copied'))
+const copyExpressionLabel = computed(() => t('previewCard.common.copyExpression'))
+const copiedLabel = computed(() => t('previewCard.common.copied'))
 
 const accentStyle = computed(() => {
   const accent = resolvedPayload.value?.accentColor
@@ -215,14 +209,16 @@ onBeforeUnmount(() => {
               class="contrast-pill"
               :class="{ pass: colorPreview.contrast.onWhite.ratio >= 4.5 }"
             >
-              {{ isZh ? '白底' : 'White' }} {{ colorPreview.contrast.onWhite.ratio }}:1 ·
+              {{ t('previewCard.color.contrastWhite') }} {{ colorPreview.contrast.onWhite.ratio }}:1
+              ·
               {{ colorPreview.contrast.onWhite.grade }}
             </span>
             <span
               class="contrast-pill"
               :class="{ pass: colorPreview.contrast.onBlack.ratio >= 4.5 }"
             >
-              {{ isZh ? '黑底' : 'Black' }} {{ colorPreview.contrast.onBlack.ratio }}:1 ·
+              {{ t('previewCard.color.contrastBlack') }} {{ colorPreview.contrast.onBlack.ratio }}:1
+              ·
               {{ colorPreview.contrast.onBlack.grade }}
             </span>
           </div>

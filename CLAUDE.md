@@ -86,12 +86,12 @@ This is a pnpm workspace monorepo with the main Electron application in `apps/co
 
 **Module Loading Order**
 
-The order is defined by `foregroundModulesToLoad` and `deferredModulesToLoad` in [src/main/index.ts](apps/core-app/src/main/index.ts) — read those arrays rather than a list here, which goes stale as modules are added. Currently 49 foreground and 2 deferred.
+The order is defined by `foregroundModulesToLoad` and `deferredModulesToLoad` in [src/main/index.ts](apps/core-app/src/main/index.ts) — read those arrays rather than a list here, which goes stale as modules are added. Currently 49 foreground and 8 deferred.
 
 What the arrays alone don't tell you:
 
-- **Two phases.** Foreground modules load sequentially once Electron is ready. Deferred modules (`extensionLoaderModule`, `FileSystemWatcher`) are scheduled via `setImmediate` after the first window is up, so they must not be depended on during startup.
-- **Optional modules.** Members of `optionalModulesToLoad` (currently `trayManagerModule`) log a warning and let startup continue if they fail. Every other module failing to load aborts startup.
+- **Two phases.** Foreground modules load sequentially once Electron is ready. Deferred modules (`extensionLoaderModule`, `FileSystemWatcher`, `snippetsModule`, `floatingNotesModule`, `scriptRunnerModule`, `macCalendarModule`, `macShortcutsModule`, `quickCameraModule`) are scheduled via `setImmediate` after the first window is up, so they must not be depended on during startup.
+- **Optional modules.** Members of `optionalModulesToLoad` (currently `trayManagerModule`, `snippetsModule`, `floatingNotesModule`, `scriptRunnerModule`, `macCalendarModule`, `macShortcutsModule`, `quickCameraModule`) log a warning and let startup continue if they fail. Every other module failing to load aborts startup.
 - **Ordering constraints that are load-bearing**, and are marked as such in the array: `permissionModule` must precede `pluginModule`, and `flowBusModule` must follow it. `databaseModule` is first because storage and everything downstream reads through it.
 
 When inserting a module, place it by the dependency you actually have — the array position is the whole contract, and getting it wrong reproduces only at startup.
