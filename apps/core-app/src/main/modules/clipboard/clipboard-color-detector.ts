@@ -5,7 +5,7 @@ import {
   parseColorLiteral,
   type ColorPreviewCardMeta,
   type ParsedColorValue
-} from '../box-tool/addon/preview/color-engine'
+} from '../../shared/color-engine'
 
 const MAX_COLOR_SCAN_CHARS = 16_384
 const MAX_EXTRACTED_COLORS = 12
