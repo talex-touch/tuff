@@ -1,4 +1,7 @@
 use std::collections::HashSet;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -127,6 +130,27 @@ pub struct JsDeltaEntry {
 }
 
 #[napi(object)]
+pub struct JsArenaReconcileOptions {
+    pub scan_options: Option<JsScanFilterOptions>,
+    pub recent_mtime_cutoff_sec: Option<u32>,
+    pub settle_mtime_cutoff_sec: Option<u32>,
+    pub recent_file_cap: Option<u32>,
+    pub novelty_exclude_extensions: Option<Vec<String>>,
+    pub novelty_exclude_basenames: Option<Vec<String>>,
+    pub novelty_exclude_segments: Option<Vec<String>>,
+    pub novelty_require_extension: Option<bool>,
+    pub novelty_exclude_dotfiles: Option<bool>,
+}
+
+#[napi(object)]
+pub struct JsArenaReconcileResult {
+    pub stats: JsArenaIndexStats,
+    pub scanned_count: u32,
+    pub new_recent_file_paths: Vec<String>,
+    pub settle_candidate_paths: Vec<String>,
+}
+
+#[napi(object)]
 pub struct JsFsEventsCheckpoint {
     pub supported: bool,
     pub volume_uuid: Option<String>,
@@ -232,9 +256,7 @@ pub fn apply_arena_delta(
     removed_paths: Vec<String>,
     removed_prefixes: Vec<String>,
 ) -> JsArenaIndexStats {
-    for prefix in removed_prefixes {
-        guard.remove_prefix(&prefix);
-    }
+    guard.remove_prefixes(&removed_prefixes);
     for p in removed_paths {
         guard.remove_full_path(&p);
     }
@@ -478,5 +500,377 @@ impl Task for ArenaSearchTask {
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
         Ok(output)
+    }
+}
+
+pub struct ArenaApplyDeltaTask {
+    pub state: Arc<RwLock<ArenaState>>,
+    pub upserts: Vec<JsDeltaEntry>,
+    pub removed_paths: Vec<String>,
+    pub removed_prefixes: Vec<String>,
+}
+
+impl Task for ArenaApplyDeltaTask {
+    type Output = JsArenaIndexStats;
+    type JsValue = JsArenaIndexStats;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let mut guard = arena_write(&self.state)?;
+        Ok(apply_arena_delta(
+            &mut guard,
+            std::mem::take(&mut self.upserts),
+            std::mem::take(&mut self.removed_paths),
+            std::mem::take(&mut self.removed_prefixes),
+        ))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+#[derive(Default)]
+pub struct NoveltyEligibilityFilter {
+    pub exclude_extensions: HashSet<String>,
+    pub exclude_basenames: HashSet<String>,
+    pub exclude_segments: HashSet<String>,
+    pub require_extension: bool,
+    pub exclude_dotfiles: bool,
+}
+
+impl NoveltyEligibilityFilter {
+    pub fn from_options(
+        exclude_extensions: Option<Vec<String>>,
+        exclude_basenames: Option<Vec<String>>,
+        exclude_segments: Option<Vec<String>>,
+        require_extension: Option<bool>,
+        exclude_dotfiles: Option<bool>,
+    ) -> Self {
+        Self {
+            exclude_extensions: exclude_extensions
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect(),
+            exclude_basenames: exclude_basenames
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect(),
+            exclude_segments: exclude_segments
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect(),
+            require_extension: require_extension.unwrap_or(false),
+            exclude_dotfiles: exclude_dotfiles.unwrap_or(false),
+        }
+    }
+
+    pub fn is_eligible(&self, dir: &str, name: &str) -> bool {
+        if self.exclude_extensions.is_empty()
+            && self.exclude_basenames.is_empty()
+            && self.exclude_segments.is_empty()
+            && !self.require_extension
+            && !self.exclude_dotfiles
+        {
+            return true;
+        }
+        let lower_name = name.to_ascii_lowercase();
+        if lower_name.is_empty() || self.exclude_basenames.contains(&lower_name) {
+            return false;
+        }
+        if self.exclude_dotfiles && lower_name.starts_with('.') {
+            return false;
+        }
+        let ext = match lower_name.rfind('.') {
+            Some(pos) if pos > 0 && pos + 1 < lower_name.len() => Some(&lower_name[pos..]),
+            _ => None,
+        };
+        if self.require_extension && ext.is_none() {
+            return false;
+        }
+        if let Some(ext_str) = ext
+            && self.exclude_extensions.contains(ext_str)
+        {
+            return false;
+        }
+        if self.exclude_dotfiles || !self.exclude_segments.is_empty() {
+            for seg in dir.split(['/', '\\']) {
+                if seg.is_empty() {
+                    continue;
+                }
+                let lower_seg = seg.to_ascii_lowercase();
+                if self.exclude_dotfiles && lower_seg.starts_with('.') {
+                    return false;
+                }
+                if self.exclude_segments.contains(&lower_seg) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+fn path_matches_or_under(full_path: &str, prefix: &str) -> bool {
+    let clean_path = full_path.trim_end_matches(['/', '\\']);
+    let clean_prefix = prefix.trim_end_matches(['/', '\\']);
+    if clean_prefix.is_empty() {
+        return false;
+    }
+    if clean_path == clean_prefix {
+        return true;
+    }
+    clean_path
+        .strip_prefix(clean_prefix)
+        .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
+}
+
+pub struct ArenaReconcileSubtreesTask {
+    pub state: Arc<RwLock<ArenaState>>,
+    pub dirs: Vec<String>,
+    pub extra_upserts: Vec<JsDeltaEntry>,
+    pub removed_paths: Vec<String>,
+    pub removed_prefixes: Vec<String>,
+    pub config: ScanFilterConfig,
+    pub recent_mtime_cutoff_sec: Option<u32>,
+    pub settle_mtime_cutoff_sec: Option<u32>,
+    pub recent_file_cap: usize,
+    pub novelty_filter: NoveltyEligibilityFilter,
+}
+
+impl Task for ArenaReconcileSubtreesTask {
+    type Output = JsArenaReconcileResult;
+    type JsValue = JsArenaReconcileResult;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        // Pre-classify each requested root before mutating the arena so an unreadable existing
+        // subtree is never silently wiped while confirmed-absent subtrees are cleanly removed.
+        let mut scannable_dirs: Vec<String> = Vec::with_capacity(self.dirs.len());
+        let mut absent_dirs: Vec<String> = Vec::new();
+        let mut unreadable_dirs: Vec<String> = Vec::new();
+        for dir in &self.dirs {
+            match fs::symlink_metadata(dir) {
+                Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+                    scannable_dirs.push(dir.clone());
+                }
+                Ok(_) => {
+                    absent_dirs.push(dir.clone());
+                }
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    absent_dirs.push(dir.clone());
+                }
+                Err(_) => {
+                    unreadable_dirs.push(dir.clone());
+                }
+            }
+        }
+
+        // Scan outside the arena write lock so concurrent search() queries remain unblocked.
+        let outcome = if scannable_dirs.is_empty() {
+            crate::scanner::ScanGroupedOutcome {
+                groups: Vec::new(),
+                file_count: 0,
+                dir_count: 0,
+                skipped_count: 0,
+                error_count: 0,
+                failed_roots: Vec::new(),
+                duration_ms: 0.0,
+                backend: if cfg!(target_os = "macos") {
+                    "getattrlistbulk"
+                } else {
+                    "readdir"
+                },
+            }
+        } else {
+            scan_roots_bulk_grouped(&scannable_dirs, &self.config, None)
+        };
+
+        let failed_root_set: HashSet<String> = outcome.failed_roots.into_iter().collect();
+        for failed_dir in &failed_root_set {
+            match fs::symlink_metadata(failed_dir) {
+                Ok(meta) if !meta.is_dir() || meta.file_type().is_symlink() => {
+                    absent_dirs.push(failed_dir.clone());
+                }
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    absent_dirs.push(failed_dir.clone());
+                }
+                _ => {
+                    unreadable_dirs.push(failed_dir.clone());
+                }
+            }
+        }
+
+        if !unreadable_dirs.is_empty() {
+            return Err(Error::new(
+                Status::GenericFailure,
+                format!(
+                    "Failed to read existing reconcile root(s): {}",
+                    unreadable_dirs.join(", ")
+                ),
+            ));
+        }
+
+        let mut guard = arena_write(&self.state)?;
+
+        let mut new_recent_file_paths: Vec<String> = Vec::new();
+        let mut settle_candidate_paths: Vec<String> = Vec::new();
+        let want_recent = self.recent_mtime_cutoff_sec.is_some();
+        let want_settle = self.settle_mtime_cutoff_sec.is_some();
+        if (want_recent || want_settle) && self.recent_file_cap > 0 {
+            for group in &outcome.groups {
+                for entry in &group.entries {
+                    if entry.is_dir {
+                        continue;
+                    }
+                    let recent_match = self
+                        .recent_mtime_cutoff_sec
+                        .is_some_and(|cutoff| entry.mtime_sec >= cutoff);
+                    let settle_match = self
+                        .settle_mtime_cutoff_sec
+                        .is_some_and(|cutoff| entry.mtime_sec >= cutoff);
+                    if !recent_match && !settle_match {
+                        continue;
+                    }
+                    if !self.novelty_filter.is_eligible(&group.dir, &entry.name) {
+                        continue;
+                    }
+                    let already_indexed = guard.has_dir_and_name(&group.dir, &entry.name);
+                    if !already_indexed {
+                        if recent_match && new_recent_file_paths.len() < self.recent_file_cap {
+                            let full_path = Path::new(&group.dir)
+                                .join(&entry.name)
+                                .to_string_lossy()
+                                .into_owned();
+                            new_recent_file_paths.push(full_path);
+                        }
+                    } else if settle_match && settle_candidate_paths.len() < self.recent_file_cap {
+                        let full_path = Path::new(&group.dir)
+                            .join(&entry.name)
+                            .to_string_lossy()
+                            .into_owned();
+                        settle_candidate_paths.push(full_path);
+                    }
+                }
+            }
+        }
+
+        let mut prefixes = std::mem::take(&mut self.removed_prefixes);
+        for dir in &scannable_dirs {
+            if !failed_root_set.contains(dir) {
+                prefixes.push(dir.clone());
+            }
+        }
+        prefixes.extend(absent_dirs.iter().cloned());
+        guard.remove_prefixes(&prefixes);
+        for p in std::mem::take(&mut self.removed_paths) {
+            guard.remove_full_path(&p);
+        }
+        let scanned_count = guard.upsert_from_groups(&outcome.groups);
+        for e in std::mem::take(&mut self.extra_upserts) {
+            if !absent_dirs.is_empty() {
+                let entry_full = Path::new(&e.dir)
+                    .join(&e.name)
+                    .to_string_lossy()
+                    .into_owned();
+                if absent_dirs
+                    .iter()
+                    .any(|absent| path_matches_or_under(&entry_full, absent))
+                {
+                    continue;
+                }
+            }
+            guard.upsert(&e.dir, &e.name, e.is_dir, e.mtime_sec.unwrap_or(0));
+        }
+        guard.last_scan_ms = outcome.duration_ms;
+        guard.compact_if_needed();
+
+        Ok(JsArenaReconcileResult {
+            stats: stats_from_arena(&guard, outcome.backend),
+            scanned_count: scanned_count as u32,
+            new_recent_file_paths,
+            settle_candidate_paths,
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ArenaSaveSnapshotTask {
+    pub state: Arc<RwLock<ArenaState>>,
+    pub snapshot_path: PathBuf,
+}
+
+impl Task for ArenaSaveSnapshotTask {
+    type Output = u32;
+    type JsValue = u32;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let guard = arena_read(&self.state)?;
+        let bytes = guard
+            .save_snapshot(&self.snapshot_path)
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(bytes as u32)
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ArenaLoadSnapshotTask {
+    pub state: Arc<RwLock<ArenaState>>,
+    pub snapshot_path: PathBuf,
+}
+
+impl Task for ArenaLoadSnapshotTask {
+    type Output = JsArenaIndexStats;
+    type JsValue = JsArenaIndexStats;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let mut guard = arena_write(&self.state)?;
+        guard
+            .load_snapshot(&self.snapshot_path)
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(stats_from_arena(&guard, "snapshot"))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NoveltyEligibilityFilter, path_matches_or_under};
+
+    #[test]
+    fn novelty_filter_excludes_noise_before_candidate_cap() {
+        let filter = NoveltyEligibilityFilter::from_options(
+            Some(vec![".log".to_string(), ".tmp".to_string()]),
+            Some(vec![".ds_store".to_string()]),
+            Some(vec!["node_modules".to_string(), "logs".to_string()]),
+            Some(true),
+            Some(true),
+        );
+
+        assert!(!filter.is_eligible("/watch/docs", "app.log"));
+        assert!(!filter.is_eligible("/watch/docs", ".env"));
+        assert!(!filter.is_eligible("/watch/docs", "README"));
+        assert!(!filter.is_eligible("/watch/.git/objects", "report.pdf"));
+        assert!(!filter.is_eligible("/watch/logs", "report.pdf"));
+        assert!(filter.is_eligible("/watch/docs", "report.pdf"));
+    }
+
+    #[test]
+    fn path_matches_or_under_respects_directory_boundaries() {
+        assert!(path_matches_or_under("/watch/a", "/watch/a"));
+        assert!(path_matches_or_under("/watch/a/", "/watch/a"));
+        assert!(path_matches_or_under("/watch/a/child.txt", "/watch/a"));
+        assert!(!path_matches_or_under("/watch/ab", "/watch/a"));
+        assert!(!path_matches_or_under("/watch/ab/child.txt", "/watch/a"));
     }
 }

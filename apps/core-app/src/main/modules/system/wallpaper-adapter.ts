@@ -7,6 +7,8 @@ const WALLPAPER_CACHE_TTL_MS = 60_000
 
 export interface WallpaperAdapter {
   getDesktopWallpaperPath(): Promise<string | null>
+  peekDesktopWallpaperPath?(): { cached: boolean; path: string | null }
+  primeDesktopWallpaperPath?(): void
 }
 
 async function execFileOutput(command: string, args: string[]): Promise<string | null> {
@@ -44,6 +46,19 @@ class DesktopWallpaperAdapter implements WallpaperAdapter {
 
     // Cold reads share one query. Warm readers never wait on an OS refresh.
     return this.cache ? this.cache.path : await this.inFlight
+  }
+
+  peekDesktopWallpaperPath(): { cached: boolean; path: string | null } {
+    if (!this.cache) {
+      return { cached: false, path: null }
+    }
+    return { cached: true, path: this.cache.path }
+  }
+
+  primeDesktopWallpaperPath(): void {
+    if (this.inFlight) return
+    if (this.cache && Date.now() < this.cache.expiresAt) return
+    void this.getDesktopWallpaperPath().catch(() => null)
   }
 
   private async resolveDesktopWallpaperPath(): Promise<string | null> {

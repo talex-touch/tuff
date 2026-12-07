@@ -1233,4 +1233,32 @@ describe('WindowManager CoreBox compact bounds', () => {
       }
     })
   })
+
+  it('cancels a pending delayed hide timer when show() is called within 100ms, and cancels delayed focus on hide()', () => {
+    const manager = new WindowManager()
+    const browserWindow = createHiddenCoreBoxWindow()
+    manager.windows = [{ window: browserWindow } as unknown as WindowManager['windows'][number]]
+
+    vi.useFakeTimers()
+    try {
+      manager.hide()
+      vi.advanceTimersByTime(50)
+      manager.show(true)
+      vi.advanceTimersByTime(100)
+
+      // The cancelled hide timer must never hide the freshly summoned CoreBox window.
+      expect(browserWindow.hide).not.toHaveBeenCalled()
+
+      // Conversely, hiding within 100ms of show() cancels the delayed focus() retry.
+      browserWindow.focus.mockClear()
+      manager.show(false)
+      vi.advanceTimersByTime(40)
+      manager.hide({ immediate: true })
+      vi.advanceTimersByTime(100)
+
+      expect(browserWindow.focus).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -13,7 +13,10 @@ import {
   type NativeScanFilterOptions
 } from '@talex-touch/tuff-native/file-index'
 import { normalizeFsPath } from '@talex-touch/utils/common/file-scan-utils'
-import { isRecommendableNewFile } from '../../../../search-engine/recommendation/file-recommendation-admission'
+import {
+  RECOMMENDABLE_NEW_FILE_POLICY,
+  isRecommendableNewFile
+} from '../../../../search-engine/recommendation/file-recommendation-admission'
 import { buildWatchRootsKey, type NativeFsCheckpointState } from './native-index-store'
 import {
   NativeScanPolicy,
@@ -147,11 +150,13 @@ export class NativeIndexFsEventsController {
   private deltaFlushInFlight: Promise<void> | null = null
   private stopping = false
   private overflowCollapseCount = 0
+  private readonly reconcileRetryCounts = new Map<string, number>()
 
   private readonly maxPendingEvents: number
   private readonly debounceMs: number
   private readonly lstatConcurrency: number
   private readonly createWatcherFn: () => NativeFsEventsWatcherHandle | null
+  private readonly hasCustomScanBulk: boolean
   private readonly scanBulkFn: (
     roots: string[],
     options?: NativeScanFilterOptions
@@ -174,6 +179,7 @@ export class NativeIndexFsEventsController {
     this.debounceMs = Math.max(0, deps.debounceMs ?? NATIVE_DELTA_DEBOUNCE_MS)
     this.lstatConcurrency = Math.max(1, deps.lstatConcurrency ?? NATIVE_FSEVENTS_LSTAT_CONCURRENCY)
     this.createWatcherFn = deps.createWatcher ?? createNativeFsEventsWatcher
+    this.hasCustomScanBulk = typeof deps.scanBulk === 'function'
     this.scanBulkFn = deps.scanBulk ?? scanDirectoryBulk
     this.lstatFn = deps.lstat ?? ((target) => fs.lstat(target))
     this.nowFn = deps.now ?? Date.now
@@ -503,7 +509,173 @@ export class NativeIndexFsEventsController {
     )
 
     const dirsToScan = collapseSubtreePaths([...activeMustScans, ...renamedDirsToScan])
-    if (dirsToScan.length > 0 && !this.stopping) {
+    const inspectSettleCandidates = async (candidatePaths: readonly string[]): Promise<void> => {
+      if (
+        stormCollapsed ||
+        hasSubtreeRecommendableFile ||
+        hasFreshRecommendableFile ||
+        this.stopping ||
+        candidatePaths.length === 0
+      ) {
+        return
+      }
+      await runWithConcurrency(
+        candidatePaths,
+        this.lstatConcurrency,
+        () => this.stopping || hasSubtreeRecommendableFile,
+        async (entryPath) => {
+          if (hasSubtreeRecommendableFile) return
+          try {
+            const stat = await this.lstatFn(entryPath)
+            if (stat.isSymbolicLink() || stat.isDirectory()) return
+            const createdAtMs = resolveStatCreatedAtMs(stat)
+            const ageMs = now - createdAtMs
+            if (
+              ageMs <= NATIVE_RECENT_CREATE_SETTLE_MS &&
+              isRecommendableNewFile({ path: entryPath, size: stat.size, isDir: false })
+            ) {
+              hasSubtreeRecommendableFile = true
+            }
+          } catch {
+            // File disappeared or became unreadable between bulk scan and settle check.
+          }
+        }
+      )
+    }
+
+    let nativeReconcileAttempted = false
+    if (
+      dirsToScan.length > 0 &&
+      !this.stopping &&
+      !this.hasCustomScanBulk &&
+      arena &&
+      typeof arena.reconcileSubtrees === 'function'
+    ) {
+      nativeReconcileAttempted = true
+      const activeRootSet = new Set(activeRoots.map((root) => normalizeFsPath(root)))
+      const dirUpserts: NativeDeltaEntry[] = []
+      await runWithConcurrency(
+        dirsToScan,
+        this.lstatConcurrency,
+        () => this.stopping,
+        async (dir) => {
+          const normalizedDir = normalizeFsPath(dir)
+          if (activeRootSet.has(normalizedDir)) return
+          try {
+            const dirStat = await this.lstatFn(dir)
+            const dirName = path.basename(dir)
+            if (
+              !dirStat.isSymbolicLink() &&
+              dirStat.isDirectory() &&
+              isSearchableNativeEntry(dir, dirName, true, activeRoots)
+            ) {
+              dirUpserts.push({
+                dir: path.dirname(dir),
+                name: dirName,
+                isDir: true,
+                mtimeSec: Math.max(0, Math.floor(dirStat.mtimeMs / 1000))
+              })
+            }
+          } catch {
+            // Directory disappeared between event and scan; removedPrefixes already covers it.
+          }
+        }
+      )
+      if (this.stopping) return
+
+      const collapsedRemovedPrefixes = collapseSubtreePaths(removedPrefixes)
+      const checkNovelty = !stormCollapsed && !hasFreshRecommendableFile
+      const combinedUpserts = dirUpserts.length > 0 ? [...upserts, ...dirUpserts] : upserts
+      const reconciled = await arena
+        .reconcileSubtrees(dirsToScan, combinedUpserts, removedPaths, collapsedRemovedPrefixes, {
+          scanOptions: this.deps.getFilterOptions(),
+          recentMtimeCutoffSec: checkNovelty
+            ? Math.max(0, Math.floor((now - NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS) / 1000))
+            : undefined,
+          settleMtimeCutoffSec: checkNovelty
+            ? Math.max(0, Math.floor((now - NATIVE_RECENT_CREATE_SETTLE_MS - 1_000) / 1000))
+            : undefined,
+          recentFileCap: checkNovelty ? NATIVE_SUBTREE_SETTLE_LSTAT_CAP : 0,
+          noveltyExcludeExtensions: checkNovelty
+            ? [...RECOMMENDABLE_NEW_FILE_POLICY.excludeExtensions]
+            : undefined,
+          noveltyExcludeBasenames: checkNovelty
+            ? [...RECOMMENDABLE_NEW_FILE_POLICY.excludeBasenames]
+            : undefined,
+          noveltyExcludeSegments: checkNovelty
+            ? [...RECOMMENDABLE_NEW_FILE_POLICY.excludeSegments]
+            : undefined,
+          noveltyRequireExtension: checkNovelty
+            ? RECOMMENDABLE_NEW_FILE_POLICY.requireExtension
+            : undefined,
+          noveltyExcludeDotfiles: checkNovelty
+            ? RECOMMENDABLE_NEW_FILE_POLICY.excludeDotfiles
+            : undefined
+        })
+        .catch((error) => {
+          this.deps.logWarn('Native subtree reconcile failed', error, {
+            scannedSubtrees: dirsToScan.length
+          })
+          return null
+        })
+
+      if (reconciled) {
+        for (const dir of dirsToScan) {
+          this.reconcileRetryCounts.delete(dir)
+        }
+        if (stormCollapses > 0) {
+          this.deps.logDebug('Collapsed FSEvents burst into bounded subtree scans', {
+            collapses: stormCollapses,
+            scannedSubtrees: dirsToScan.length
+          })
+        }
+        if (checkNovelty) {
+          for (const candidatePath of reconciled.newRecentFilePaths) {
+            if (isRecommendableNewFile({ path: candidatePath, isDir: false })) {
+              hasSubtreeRecommendableFile = true
+              break
+            }
+          }
+          if (!hasSubtreeRecommendableFile) {
+            await inspectSettleCandidates(reconciled.settleCandidatePaths)
+          }
+        }
+        const summary: NativeFsDeltaSummary = {
+          upserts: combinedUpserts.length + reconciled.scannedCount,
+          removedPaths: removedPaths.length,
+          removedPrefixes: collapseSubtreePaths([...collapsedRemovedPrefixes, ...dirsToScan])
+            .length,
+          hasFreshRecommendableFile,
+          hasSubtreeRecommendableFile,
+          stormCollapsed
+        }
+        this.deps.logDebug('Applied native FSEvents subtree reconcile', {
+          ...summary,
+          activeCount: reconciled.stats.activeCount
+        })
+        this.deps.onDeltaApplied(summary)
+        return
+      }
+
+      // Reconcile rejected: re-queue the failed subtrees (bounded) and fall through so any
+      // independent file upserts/removals in the same batch are still applied via applyDeltaAsync.
+      for (const dir of dirsToScan) {
+        const attempts = this.reconcileRetryCounts.get(dir) ?? 0
+        if (attempts < 3 && !this.stopping && !this.pendingEvents.has(dir)) {
+          this.reconcileRetryCounts.set(dir, attempts + 1)
+          this.pendingEvents.set(dir, {
+            eventId: '0',
+            path: dir,
+            kind: 'dir',
+            action: 'must-scan',
+            flags: 0,
+            isHistoryDone: false
+          })
+        }
+      }
+    }
+
+    if (dirsToScan.length > 0 && !this.stopping && !nativeReconcileAttempted) {
       const scanned = await this.scanBulkFn(dirsToScan, this.deps.getFilterOptions()).catch(
         () => null
       )
@@ -564,36 +736,7 @@ export class NativeIndexFsEventsController {
             }
           }
         }
-        if (
-          !stormCollapsed &&
-          !hasSubtreeRecommendableFile &&
-          !hasFreshRecommendableFile &&
-          !this.stopping &&
-          recentIndexedSubtreeCandidates.length > 0
-        ) {
-          await runWithConcurrency(
-            recentIndexedSubtreeCandidates,
-            this.lstatConcurrency,
-            () => this.stopping || hasSubtreeRecommendableFile,
-            async (entryPath) => {
-              if (hasSubtreeRecommendableFile) return
-              try {
-                const stat = await this.lstatFn(entryPath)
-                if (stat.isSymbolicLink() || stat.isDirectory()) return
-                const createdAtMs = resolveStatCreatedAtMs(stat)
-                const ageMs = now - createdAtMs
-                if (
-                  ageMs <= NATIVE_RECENT_CREATE_SETTLE_MS &&
-                  isRecommendableNewFile({ path: entryPath, size: stat.size, isDir: false })
-                ) {
-                  hasSubtreeRecommendableFile = true
-                }
-              } catch {
-                // File disappeared or became unreadable between bulk scan and settle check.
-              }
-            }
-          )
-        }
+        await inspectSettleCandidates(recentIndexedSubtreeCandidates)
       }
     }
 
@@ -604,12 +747,19 @@ export class NativeIndexFsEventsController {
       })
     }
 
-    if ((upserts.length > 0 || removedPaths.length > 0 || removedPrefixes.length > 0) && arena) {
-      const stats: NativeArenaIndexStats = arena.applyDelta(upserts, removedPaths, removedPrefixes)
+    const collapsedRemovedPrefixes = collapseSubtreePaths(removedPrefixes)
+    if (
+      (upserts.length > 0 || removedPaths.length > 0 || collapsedRemovedPrefixes.length > 0) &&
+      arena
+    ) {
+      const stats: NativeArenaIndexStats =
+        typeof arena.applyDeltaAsync === 'function'
+          ? await arena.applyDeltaAsync(upserts, removedPaths, collapsedRemovedPrefixes)
+          : arena.applyDelta(upserts, removedPaths, collapsedRemovedPrefixes)
       const summary: NativeFsDeltaSummary = {
         upserts: upserts.length,
         removedPaths: removedPaths.length,
-        removedPrefixes: removedPrefixes.length,
+        removedPrefixes: collapsedRemovedPrefixes.length,
         hasFreshRecommendableFile,
         hasSubtreeRecommendableFile,
         stormCollapsed

@@ -51,6 +51,10 @@ export class TrayManager extends BaseModule {
   private eventDisposers: Array<() => void> = []
   private touchApp: TrayTouchAppRuntime | null = null
   private suppressNextMacActivateShow = false
+  private currentMacActivationPolicy: 'regular' | 'accessory' | null = null
+  private currentMacDockVisible: boolean | null = null
+  private lastMacDockShowAt = 0
+  private pendingMacDockHideTimer: NodeJS.Timeout | null = null
 
   private readonly appEmitter = app as unknown as {
     on: (eventName: string, handler: (...args: unknown[]) => void) => void
@@ -96,6 +100,7 @@ export class TrayManager extends BaseModule {
   }
 
   private setMacActivationPolicy(policy: 'regular' | 'accessory'): void {
+    if (this.currentMacActivationPolicy === policy) return
     const disposePolicy = enterPerfContext(
       'Tray.setActivationPolicy',
       { policy },
@@ -103,6 +108,7 @@ export class TrayManager extends BaseModule {
     )
     try {
       app.setActivationPolicy(policy)
+      this.currentMacActivationPolicy = policy
       trayManagerLog.info('Activation policy updated', { meta: { policy } })
     } catch (error) {
       trayManagerLog.warn('Failed to set activation policy', {
@@ -111,6 +117,44 @@ export class TrayManager extends BaseModule {
     } finally {
       disposePolicy()
     }
+  }
+
+  private clearPendingMacDockHideTimer(): void {
+    if (!this.pendingMacDockHideTimer) return
+    clearTimeout(this.pendingMacDockHideTimer)
+    this.pendingMacDockHideTimer = null
+  }
+
+  private setMacDockVisible(visible: boolean): void {
+    if (visible) {
+      this.clearPendingMacDockHideTimer()
+      if (this.currentMacDockVisible === true) return
+      app.dock?.show()
+      this.lastMacDockShowAt = Date.now()
+      this.currentMacDockVisible = true
+      return
+    }
+
+    if (this.currentMacDockVisible === false && !this.pendingMacDockHideTimer) return
+    // macOS ignores `app.dock.hide()` when invoked within ~1s after `app.dock.show()`.
+    // Defer the hide past that cooldown window and only cache `false` once hide actually fires.
+    const elapsedSinceShow = this.lastMacDockShowAt > 0 ? Date.now() - this.lastMacDockShowAt : 1100
+    if (elapsedSinceShow < 1100) {
+      if (this.pendingMacDockHideTimer) return
+      const delayMs = 1100 - elapsedSinceShow
+      this.pendingMacDockHideTimer = setTimeout(() => {
+        this.pendingMacDockHideTimer = null
+        if (this.currentMacDockVisible === false) return
+        app.dock?.hide()
+        this.currentMacDockVisible = false
+      }, delayMs)
+      this.pendingMacDockHideTimer.unref?.()
+      return
+    }
+
+    this.clearPendingMacDockHideTimer()
+    app.dock?.hide()
+    this.currentMacDockVisible = false
   }
 
   private initializeTray(): void {
@@ -496,24 +540,24 @@ export class TrayManager extends BaseModule {
 
     if (!trayAvailable) {
       this.setMacActivationPolicy('regular')
-      app.dock?.show()
+      this.setMacDockVisible(true)
       return
     }
 
     if (!hideDock) {
       this.setMacActivationPolicy('regular')
-      app.dock?.show()
+      this.setMacDockVisible(true)
       return
     }
 
     if (mainWindow.isVisible() || hasDivisionBox) {
       this.setMacActivationPolicy('regular')
-      app.dock?.show()
+      this.setMacDockVisible(true)
       return
     }
 
     this.setMacActivationPolicy('accessory')
-    app.dock?.hide()
+    this.setMacDockVisible(false)
   }
 
   public getRuntimeSettingsSnapshot(): {
@@ -597,6 +641,10 @@ export class TrayManager extends BaseModule {
       }
     }
     this.appDisposers = []
+    this.clearPendingMacDockHideTimer()
+    this.currentMacActivationPolicy = null
+    this.currentMacDockVisible = null
+    this.lastMacDockShowAt = 0
 
     this.destroyTray()
   }

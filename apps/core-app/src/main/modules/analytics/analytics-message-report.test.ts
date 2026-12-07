@@ -181,4 +181,47 @@ describe('AnalyticsModule message report idempotency & ACK handling', () => {
     expect(thirdKey).not.toBe(firstKey)
     expect(mod.messageReportQueue).toHaveLength(0)
   })
+
+  it('bounds report timeout, opens circuit after 2 consecutive failures, and does not reset active circuit timer on new messages', async () => {
+    const mod = new AnalyticsModule() as unknown as TestableAnalyticsModule & {
+      messageReportCircuitOpenUntil: number
+    }
+    const baseMsg = (id: string) => ({
+      id,
+      source: 'system' as const,
+      severity: 'warn' as const,
+      title: `Perf-${id}`,
+      message: `slow-${id}`,
+      status: 'unread' as const,
+      createdAt: Date.now()
+    })
+
+    mod.enqueueMessageReport(baseMsg('m1'))
+    if (mod.messageReportTimer) {
+      clearTimeout(mod.messageReportTimer)
+      mod.messageReportTimer = null
+    }
+
+    networkRequestMock.mockRejectedValue(new Error('ECONNREFUSED'))
+    await mod.flushMessageReportQueue()
+    expect(networkRequestMock.mock.calls[0]?.[0]).toMatchObject({ timeoutMs: 6_000 })
+    if (mod.messageReportTimer) {
+      clearTimeout(mod.messageReportTimer)
+      mod.messageReportTimer = null
+    }
+
+    await mod.flushMessageReportQueue()
+    expect(mod.messageReportCircuitOpenUntil).toBeGreaterThan(Date.now())
+    const activeTimer = mod.messageReportTimer
+    expect(activeTimer).not.toBeNull()
+
+    // Enqueuing another message while circuit is open must NOT cancel/reset the circuit timer.
+    mod.enqueueMessageReport(baseMsg('m2'))
+    expect(mod.messageReportTimer).toBe(activeTimer)
+
+    if (mod.messageReportTimer) {
+      clearTimeout(mod.messageReportTimer)
+      mod.messageReportTimer = null
+    }
+  })
 })

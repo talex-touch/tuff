@@ -65,7 +65,10 @@ let refreshTimer: ReturnType<typeof setTimeout> | undefined
 
 async function refreshMainResolution(): Promise<void> {
   try {
-    const options = await aiClient.getProviderModelOptions({ capabilityId: 'text.chat' })
+    const options = await aiClient.getProviderModelOptions({
+      capabilityId: 'text.chat',
+      providerId: props.provider.id
+    })
     const option = options.find((candidate) => candidate.providerId === props.provider.id)
     mainResolved.value = new Map(
       (option?.effectiveModels ?? []).map((model) => [model.modelId, model])

@@ -26,11 +26,13 @@ use arena::ArenaState;
 use darwin_app::get_frontmost_application;
 use fsevents::{NativeStreamHandle, get_volume_checkpoint};
 use napi_types::{
-    ArenaIndexTask, ArenaSearchTask, BulkScanTask, FileIndexCapabilities, JsArenaIndexStats,
-    JsDeltaEntry, JsFrontmostAppInfo, JsFsEventItem, JsFsEventsCheckpoint, JsFsEventsStartOptions,
-    JsFsEventsStartResult, JsScanFilterOptions, JsSearchOptions, SpotlightQueryTask,
-    apply_arena_delta, arena_read, arena_write, delta_to_raw, start_fsevents_watcher,
-    stats_from_arena, stop_fsevents_watcher, to_js_checkpoint, to_js_frontmost_app, to_scan_config,
+    ArenaApplyDeltaTask, ArenaIndexTask, ArenaLoadSnapshotTask, ArenaReconcileSubtreesTask,
+    ArenaSaveSnapshotTask, ArenaSearchTask, BulkScanTask, FileIndexCapabilities, JsArenaIndexStats,
+    JsArenaReconcileOptions, JsDeltaEntry, JsFrontmostAppInfo, JsFsEventItem, JsFsEventsCheckpoint,
+    JsFsEventsStartOptions, JsFsEventsStartResult, JsScanFilterOptions, JsSearchOptions,
+    NoveltyEligibilityFilter, SpotlightQueryTask, apply_arena_delta, arena_read, arena_write,
+    delta_to_raw, start_fsevents_watcher, stats_from_arena, stop_fsevents_watcher,
+    to_js_checkpoint, to_js_frontmost_app, to_scan_config,
 };
 
 #[napi]
@@ -143,6 +145,66 @@ impl NativeFileArena {
     }
 
     #[napi]
+    pub fn apply_delta_async(
+        &self,
+        upserts: Vec<JsDeltaEntry>,
+        removed_paths: Vec<String>,
+        removed_prefixes: Vec<String>,
+    ) -> AsyncTask<ArenaApplyDeltaTask> {
+        AsyncTask::new(ArenaApplyDeltaTask {
+            state: Arc::clone(&self.state),
+            upserts,
+            removed_paths,
+            removed_prefixes,
+        })
+    }
+
+    #[napi]
+    pub fn reconcile_subtrees(
+        &self,
+        dirs: Vec<String>,
+        extra_upserts: Vec<JsDeltaEntry>,
+        removed_paths: Vec<String>,
+        removed_prefixes: Vec<String>,
+        options: Option<JsArenaReconcileOptions>,
+    ) -> AsyncTask<ArenaReconcileSubtreesTask> {
+        let (
+            scan_options,
+            recent_mtime_cutoff_sec,
+            settle_mtime_cutoff_sec,
+            recent_file_cap,
+            novelty_filter,
+        ) = match options {
+            Some(opt) => (
+                opt.scan_options,
+                opt.recent_mtime_cutoff_sec,
+                opt.settle_mtime_cutoff_sec,
+                opt.recent_file_cap.unwrap_or(16).min(64) as usize,
+                NoveltyEligibilityFilter::from_options(
+                    opt.novelty_exclude_extensions,
+                    opt.novelty_exclude_basenames,
+                    opt.novelty_exclude_segments,
+                    opt.novelty_require_extension,
+                    opt.novelty_exclude_dotfiles,
+                ),
+            ),
+            None => (None, None, None, 0, NoveltyEligibilityFilter::default()),
+        };
+        AsyncTask::new(ArenaReconcileSubtreesTask {
+            state: Arc::clone(&self.state),
+            dirs,
+            extra_upserts,
+            removed_paths,
+            removed_prefixes,
+            config: to_scan_config(scan_options),
+            recent_mtime_cutoff_sec,
+            settle_mtime_cutoff_sec,
+            recent_file_cap,
+            novelty_filter,
+        })
+    }
+
+    #[napi]
     pub fn has_path(&self, full_path: String) -> Result<bool> {
         let guard = arena_read(&self.state)?;
         Ok(guard.has_full_path(&full_path))
@@ -176,12 +238,28 @@ impl NativeFileArena {
     }
 
     #[napi]
+    pub fn save_snapshot_async(&self, snapshot_path: String) -> AsyncTask<ArenaSaveSnapshotTask> {
+        AsyncTask::new(ArenaSaveSnapshotTask {
+            state: Arc::clone(&self.state),
+            snapshot_path: PathBuf::from(snapshot_path),
+        })
+    }
+
+    #[napi]
     pub fn load_snapshot(&self, snapshot_path: String) -> Result<JsArenaIndexStats> {
         let mut guard = arena_write(&self.state)?;
         guard
             .load_snapshot(&PathBuf::from(snapshot_path))
             .map_err(|e| Error::new(Status::GenericFailure, e))?;
         Ok(stats_from_arena(&guard, "snapshot"))
+    }
+
+    #[napi]
+    pub fn load_snapshot_async(&self, snapshot_path: String) -> AsyncTask<ArenaLoadSnapshotTask> {
+        AsyncTask::new(ArenaLoadSnapshotTask {
+            state: Arc::clone(&self.state),
+            snapshot_path: PathBuf::from(snapshot_path),
+        })
     }
 
     #[napi]

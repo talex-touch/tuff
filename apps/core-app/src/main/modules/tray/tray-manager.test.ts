@@ -776,4 +776,51 @@ describe('TrayManager', () => {
       }
     }
   )
+
+  it('does not re-invoke setActivationPolicy or dock.hide redundantly when secondary windows show in accessory mode', () => {
+    const mainWindow = {
+      isVisible: vi.fn(() => false),
+      isDestroyed: vi.fn(() => false)
+    }
+    const trayManager = new TrayManager() as unknown as {
+      touchApp: {
+        window: { window: typeof mainWindow }
+        config: { data: Record<string, unknown> }
+        isQuitting: boolean
+        version: string
+      }
+      tray: object | null
+      updateDockVisibility: () => void
+    }
+
+    getMainConfigMock.mockReturnValue({
+      setup: { showTray: true, hideDock: true },
+      window: { startSilent: false }
+    })
+    divisionBoxManagerMock.getActiveSessions.mockReturnValue([])
+    trayManager.touchApp = {
+      window: { window: mainWindow },
+      config: { data: {} },
+      isQuitting: false,
+      version: 'dev'
+    }
+    trayManager.tray = {}
+
+    trayManager.updateDockVisibility()
+    trayManager.updateDockVisibility()
+    trayManager.updateDockVisibility()
+
+    expect(appMock.setActivationPolicy).toHaveBeenCalledTimes(1)
+    expect(appMock.setActivationPolicy).toHaveBeenCalledWith('accessory')
+    expect(appMock.dock.hide).toHaveBeenCalledTimes(1)
+
+    // Showing main window transitions cleanly to regular + dock.show once
+    mainWindow.isVisible.mockReturnValue(true)
+    trayManager.updateDockVisibility()
+    trayManager.updateDockVisibility()
+
+    expect(appMock.setActivationPolicy).toHaveBeenCalledTimes(2)
+    expect(appMock.setActivationPolicy).toHaveBeenLastCalledWith('regular')
+    expect(appMock.dock.show).toHaveBeenCalledTimes(1)
+  })
 })

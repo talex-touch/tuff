@@ -204,6 +204,51 @@ const CLI_PROVIDER_NAME_MIGRATIONS: Array<{ id: string; from: string; to: string
 let lastAppliedRuntimeConfigSignature: string | null = null
 let teardownConfigUpdateListener: (() => void) | null = null
 let teardownAuthStateListener: (() => void) | null = null
+let cachedStoredConfig: IntelligenceSDKPersistedConfig | null = null
+let cachedRuntimeConfigRef: IntelligenceSDKPersistedConfig | null = null
+let cachedRuntimeProbeSignature: string | null = null
+let cachedRuntimeAuthToken: string | null = null
+let batchReadDepth = 0
+let batchStoredConfig: IntelligenceSDKPersistedConfig | null = null
+
+export function invalidateIntelligenceConfigCache(): void {
+  cachedStoredConfig = null
+  cachedRuntimeConfigRef = null
+  cachedRuntimeProbeSignature = null
+  cachedRuntimeAuthToken = null
+  batchStoredConfig = null
+}
+
+function persistStoredConfig(config: IntelligenceSDKPersistedConfig): void {
+  saveMainConfig(StorageList.IntelligenceConfig, config)
+  cachedRuntimeConfigRef = null
+  cachedRuntimeProbeSignature = null
+  cachedRuntimeAuthToken = null
+  if (typeof teardownConfigUpdateListener === 'function') {
+    cachedStoredConfig = config
+  }
+  if (batchReadDepth > 0) {
+    batchStoredConfig = config
+  }
+}
+
+/**
+ * Shares a single storage snapshot across synchronous nested reads (for example
+ * `getProviderModelOptions` calling `ensureIntelligenceConfigLoaded`,
+ * `getCapabilityOptions`, and `getEffectiveCapabilityRoutingConfig`) so one IPC
+ * request never multiplies `aisdk-config` storage reads.
+ */
+export function withIntelligenceConfigReadBatch<T>(fn: () => T): T {
+  batchReadDepth += 1
+  try {
+    return fn()
+  } finally {
+    batchReadDepth -= 1
+    if (batchReadDepth === 0) {
+      batchStoredConfig = null
+    }
+  }
+}
 
 /**
  * Signed-in value this module last acted on, or `null` before the first observation.
@@ -284,7 +329,7 @@ function applyNexusRouteUserPreference(): boolean {
   if (previous === null || previous === enabled) return false
 
   if (!setNexusRouteDisabledByUser(stored, !enabled)) return false
-  saveMainConfig(StorageList.IntelligenceConfig, stored)
+  persistStoredConfig(stored)
   intelligenceConfigLog.info('Nexus route preference recorded', { enabled })
   return true
 }
@@ -362,7 +407,7 @@ export function ensureLocalAsrRoute(installedModelIds: string[]): void {
     capability.providers = bindings.filter(
       (candidate) => candidate.providerId !== LOCAL_ASR_PROVIDER_ID
     )
-    saveMainConfig(StorageList.IntelligenceConfig, stored)
+    persistStoredConfig(stored)
     intelligenceConfigLog.info('Released the on-device ASR route: no model is installed')
     return
   }
@@ -421,7 +466,7 @@ export function ensureLocalAsrRoute(installedModelIds: string[]): void {
         candidate.providerId === LOCAL_ASR_PROVIDER_ID ? nextBinding : candidate
       )
     : [...bindings, nextBinding]
-  saveMainConfig(StorageList.IntelligenceConfig, stored)
+  persistStoredConfig(stored)
   intelligenceConfigLog.info('Bound the installed on-device model to audio.asr', { modelId })
 }
 
@@ -474,7 +519,7 @@ function applyNexusAsrRouteUserPreference(): boolean {
   if (metadata[NEXUS_ASR_USER_DISABLED_KEY] === true) return false
   metadata[NEXUS_ASR_USER_DISABLED_KEY] = true
   provider.metadata = metadata
-  saveMainConfig(StorageList.IntelligenceConfig, stored)
+  persistStoredConfig(stored)
   intelligenceConfigLog.info('Signed cloud ASR route closed by the user')
   return true
 }
@@ -531,7 +576,7 @@ export function ensureNexusAsrRoute(packModelIds: string[]): void {
         candidate.providerId === NEXUS_ASR_PROVIDER_ID ? nextBinding : candidate
       )
     : [...bindings, nextBinding]
-  saveMainConfig(StorageList.IntelligenceConfig, stored)
+  persistStoredConfig(stored)
   intelligenceConfigLog.info('Bound the signed cloud voice route to audio.asr', { modelId })
 }
 
@@ -1150,16 +1195,31 @@ function patchStoredConfigDefaults(config: IntelligenceSDKPersistedConfig): bool
 }
 
 /**
- * 实时从 storage 获取最新配置，不使用内部缓存
+ * 读取最新配置：已注册 `subscribeMainConfig` 监听时复用内存快照，在配置变更或强制刷新时立即失效，
+ * 避免热路径在 10 秒内重复触发几十次 storage 读告警。
  */
-function getLatestConfig(): IntelligenceSDKPersistedConfig | undefined {
+function getLatestConfig(bypassCache = false): IntelligenceSDKPersistedConfig | undefined {
+  const canUseListenerCache = !bypassCache && typeof teardownConfigUpdateListener === 'function'
+  if (canUseListenerCache && cachedStoredConfig) {
+    return cachedStoredConfig
+  }
+  if (!bypassCache && batchReadDepth > 0 && batchStoredConfig) {
+    return batchStoredConfig
+  }
+
   const stored = getMainConfig(StorageList.IntelligenceConfig) as
     | IntelligenceSDKPersistedConfig
     | undefined
   if (!stored || Object.keys(stored).length === 0) {
     const seeded = createDefaultPersistedConfig()
-    saveMainConfig(StorageList.IntelligenceConfig, seeded)
+    persistStoredConfig(seeded)
     return seeded
+  }
+  if (typeof teardownConfigUpdateListener === 'function') {
+    cachedStoredConfig = stored
+  }
+  if (batchReadDepth > 0) {
+    batchStoredConfig = stored
   }
   return stored
 }
@@ -1240,10 +1300,34 @@ function withSystemTranslationBinding(
 }
 
 export function ensureIntelligenceConfigLoaded(force = false): void {
-  // 每次都实时从 storage 读取最新配置
-  const stored = getLatestConfig()
+  if (force) {
+    invalidateIntelligenceConfigCache()
+  }
+  const stored = getLatestConfig(force)
 
   if (!stored) {
+    return
+  }
+
+  const probeSignature = [
+    isNativeOcrAvailable() ? '1' : '0',
+    isSystemTranslationAvailable() ? '1' : '0',
+    getResolvedOmpExecutable() ?? '',
+    getResolvedPiExecutable() ?? '',
+    getResolvedCodexExecutable() ?? '',
+    getResolvedClaudeExecutable() ?? ''
+  ].join('|')
+
+  const currentAuthToken = getAiAuthPort().getAuthToken() ?? ''
+
+  if (
+    !force &&
+    typeof teardownConfigUpdateListener === 'function' &&
+    cachedRuntimeConfigRef === stored &&
+    cachedRuntimeProbeSignature === probeSignature &&
+    cachedRuntimeAuthToken === currentAuthToken &&
+    lastAppliedRuntimeConfigSignature !== null
+  ) {
     return
   }
 
@@ -1253,7 +1337,7 @@ export function ensureIntelligenceConfigLoaded(force = false): void {
 
   const patched = patchStoredConfigDefaults(stored)
   if (patched) {
-    saveMainConfig(StorageList.IntelligenceConfig, stored)
+    persistStoredConfig(stored)
   }
 
   const normalizedStrategy =
@@ -1319,10 +1403,19 @@ export function ensureIntelligenceConfigLoaded(force = false): void {
 
   const signature = safeJsonStringify(nextRuntimeConfig)
   if (!force && signature === lastAppliedRuntimeConfigSignature) {
+    if (typeof teardownConfigUpdateListener === 'function') {
+      cachedRuntimeConfigRef = stored
+      cachedRuntimeProbeSignature = probeSignature
+    }
     return
   }
 
   lastAppliedRuntimeConfigSignature = signature
+  if (typeof teardownConfigUpdateListener === 'function') {
+    cachedRuntimeConfigRef = stored
+    cachedRuntimeProbeSignature = probeSignature
+    cachedRuntimeAuthToken = currentAuthToken
+  }
   tuffIntelligence.updateConfig(nextRuntimeConfig)
 }
 
@@ -1475,7 +1568,7 @@ function applyNexusProviderAuthState(signedIn: boolean): boolean {
     // closing the route, permanently, the first time the app started before auth was ready.
     observedNexusEnabled = false
     if (!changed) return false
-    saveMainConfig(StorageList.IntelligenceConfig, stored)
+    persistStoredConfig(stored)
     return true
   }
 
@@ -1530,7 +1623,7 @@ function applyNexusProviderAuthState(signedIn: boolean): boolean {
   }
   if (!changed) return false
 
-  saveMainConfig(StorageList.IntelligenceConfig, stored)
+  persistStoredConfig(stored)
   return true
 }
 
@@ -1559,8 +1652,10 @@ function applyAuthSignedInTransition(signedIn: boolean): void {
  */
 export function setupConfigUpdateListener(): void {
   if (!teardownConfigUpdateListener) {
+    invalidateIntelligenceConfigCache()
     teardownConfigUpdateListener = subscribeMainConfig(StorageList.IntelligenceConfig, () => {
       try {
+        invalidateIntelligenceConfigCache()
         // Before the reload refreshes the observed value: this is what tells the user's own
         // on/off click apart from a config write of ours.
         applyNexusRouteUserPreference()
@@ -1578,6 +1673,7 @@ export function setupConfigUpdateListener(): void {
     // transition went unnoticed until the next restart.
     teardownAuthStateListener = subscribeAiAuthState((state) => {
       try {
+        invalidateIntelligenceConfigCache()
         applyAuthSignedInTransition(state.isSignedIn === true)
         ensureIntelligenceConfigLoaded()
       } catch {
@@ -1631,7 +1727,7 @@ export function setupConfigUpdateListener(): void {
 
     if (changed) {
       stored.providers = nextProviders
-      saveMainConfig(StorageList.IntelligenceConfig, stored)
+      persistStoredConfig(stored)
       ensureIntelligenceConfigLoaded(true)
     }
   })
@@ -1641,7 +1737,7 @@ export function setupConfigUpdateListener(): void {
  * Save Intelligence SDK config to storage
  */
 export function saveIntelligenceConfig(config: IntelligenceSDKPersistedConfig): void {
-  saveMainConfig(StorageList.IntelligenceConfig, config)
+  persistStoredConfig(config)
 }
 
 let lastNexusSyncAt = 0

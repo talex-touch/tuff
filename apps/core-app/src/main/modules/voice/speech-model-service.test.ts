@@ -33,6 +33,7 @@ import { registerVoicePorts } from './voice-ports'
 import {
   clearSpeechCatalogCache,
   fetchSpeechCatalog,
+  isExpectedSpeechCatalogAuthError,
   installSpeechModel,
   projectSpeechCatalogApiError
 } from './speech-model-service'
@@ -243,6 +244,17 @@ describe('speech catalog failure projection', () => {
     expect(projectSpeechCatalogApiError(new Error('raw upstream detail'))).toBeUndefined()
     expect(projectSpeechCatalogApiError('raw upstream detail')).toBeUndefined()
     expect(projectSpeechCatalogApiError(undefined)).toBeUndefined()
+    expect(isExpectedSpeechCatalogAuthError(new Error('raw upstream detail'))).toBe(false)
+  })
+
+  it('classifies unauthenticated speech catalog errors as expected auth states', async () => {
+    auth.performNexusRequestWithAuth.mockResolvedValueOnce(null)
+    const authErr = await catalogFailure()
+    expect(isExpectedSpeechCatalogAuthError(authErr)).toBe(true)
+
+    auth.performNexusRequestWithAuth.mockRejectedValueOnce(new NetworkTimeoutError(5_000))
+    const timeoutErr = await catalogFailure()
+    expect(isExpectedSpeechCatalogAuthError(timeoutErr)).toBe(false)
   })
 
   it('reuses in-memory cached catalog on consecutive calls within TTL', async () => {

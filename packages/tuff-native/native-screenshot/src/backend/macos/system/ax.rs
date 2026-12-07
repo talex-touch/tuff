@@ -35,77 +35,109 @@ pub struct MacAxElementHandle {
     pub frame: CGRect,
 }
 
+fn resolve_target_application_pid(
+    expected_process_id: u32,
+    current_process_id: u32,
+) -> Result<i32, MacAxFailure> {
+    if expected_process_id == 0 || expected_process_id == current_process_id {
+        return Err(MacAxFailure::Unsupported);
+    }
+    i32::try_from(expected_process_id).map_err(|_| MacAxFailure::Unsupported)
+}
+
 pub fn hit_test_element(
     point: CGPoint,
     expected_process_id: u32,
     expected_window_frame: CGRect,
     timeout_seconds: f32,
 ) -> Result<MacAxElementData, MacAxFailure> {
-    // SAFETY: Non-prompting process trust query accepts no pointers.
-    if !unsafe { AXIsProcessTrusted() } {
-        return Err(MacAxFailure::PermissionDenied);
-    }
-    // SAFETY: Constructor returns a retained system-wide AX object.
-    let system = unsafe { AXUIElement::new_system_wide() };
-    // SAFETY: Positive finite timeout and retained AXUIElement.
-    let timeout = unsafe { system.set_messaging_timeout(timeout_seconds) };
-    ensure_ax_success(timeout)?;
+    let current_process_id = std::process::id();
+    let target_pid = resolve_target_application_pid(expected_process_id, current_process_id)?;
 
-    let mut raw_element: *const AXUIElement = std::ptr::null();
-    // SAFETY: Output pointer is valid writable storage and the system element is retained.
-    let result = unsafe {
-        system.copy_element_at_position(
-            point.x as f32,
-            point.y as f32,
-            NonNull::from(&mut raw_element),
-        )
-    };
-    ensure_ax_success(result)?;
-    let raw_element = NonNull::new(raw_element.cast_mut()).ok_or(MacAxFailure::Unsupported)?;
-    // SAFETY: CopyElementAtPosition follows the Copy rule and returned a non-null AXUIElement.
-    let element = unsafe { CFRetained::from_raw(raw_element) };
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: Non-prompting process trust query accepts no pointers.
+        if !unsafe { AXIsProcessTrusted() } {
+            return Err(MacAxFailure::PermissionDenied);
+        }
+        // Query the target application's AXUIElement directly instead of AXUIElementCreateSystemWide:
+        // 1) Tuff's fullscreen always-on-top ScreenshotOverlay sits at `point`; system-wide hit-test
+        //    hits Tuff's own PID and HIServices dispatches synchronously into AppKit/Electron UI code
+        //    on this background Rust thread, tripping Chromium's UI-thread CHECK (EXC_BREAKPOINT).
+        // 2) Targeting `expected_process_id` via `new_application(target_pid)` sends Mach IPC
+        //    straight to the inspected application behind the overlay and never re-enters self.
+        // SAFETY: `target_pid` is strictly positive, fits `pid_t`, and is never `std::process::id()`.
+        let application = unsafe { AXUIElement::new_application(target_pid) };
+        // SAFETY: Positive finite timeout and retained AXUIElement.
+        let timeout = unsafe { application.set_messaging_timeout(timeout_seconds) };
+        ensure_ax_success(timeout)?;
 
-    let mut process_id = 0_i32;
-    // SAFETY: Output PID storage is valid and element is retained.
-    ensure_ax_success(unsafe { element.pid(NonNull::from(&mut process_id)) })?;
-    if u32::try_from(process_id).ok() != Some(expected_process_id) {
-        return Err(MacAxFailure::UnverifiedWindow);
-    }
+        let mut raw_element: *const AXUIElement = std::ptr::null();
+        // SAFETY: Output pointer is valid writable storage and the application element is retained.
+        let result = unsafe {
+            application.copy_element_at_position(
+                point.x as f32,
+                point.y as f32,
+                NonNull::from(&mut raw_element),
+            )
+        };
+        ensure_ax_success(result)?;
+        let raw_element = NonNull::new(raw_element.cast_mut()).ok_or(MacAxFailure::Unsupported)?;
+        // SAFETY: CopyElementAtPosition follows the Copy rule and returned a non-null AXUIElement.
+        let element = unsafe { CFRetained::from_raw(raw_element) };
+        // `AXUIElementSetMessagingTimeout` on an application element is scoped to that object only,
+        // so propagate the configured timeout onto the returned element before reading attributes.
+        // SAFETY: Positive finite timeout and retained AXUIElement.
+        ensure_ax_success(unsafe { element.set_messaging_timeout(timeout_seconds) })?;
 
-    let window = required_attribute::<AXUIElement>(&element, "AXWindow")?;
-    let window_frame = required_frame(&window)?;
-    if !rects_are_coherent(window_frame, expected_window_frame) {
-        return Err(MacAxFailure::UnverifiedWindow);
-    }
+        let mut process_id = 0_i32;
+        // SAFETY: Output PID storage is valid and element is retained.
+        ensure_ax_success(unsafe { element.pid(NonNull::from(&mut process_id)) })?;
+        let returned_pid = u32::try_from(process_id).ok();
+        if returned_pid == Some(current_process_id) {
+            return Err(MacAxFailure::Unsupported);
+        }
+        if returned_pid != Some(expected_process_id) {
+            return Err(MacAxFailure::UnverifiedWindow);
+        }
 
-    let role = required_string(&element, "AXRole")?;
-    let subrole = optional_string(&element, "AXSubrole")?;
-    let position = required_point(&element, "AXPosition")?;
-    let size = required_size(&element, "AXSize")?;
-    if !position.x.is_finite()
-        || !position.y.is_finite()
-        || !size.width.is_finite()
-        || !size.height.is_finite()
-        || size.width <= 0.0
-        || size.height <= 0.0
-    {
-        return Err(MacAxFailure::Unsupported);
-    }
-    let element_frame = CGRect::new(position, size);
-    if !rect_contains_with_tolerance(expected_window_frame, element_frame)
-        || !rect_contains_point_with_tolerance(element_frame, point)
-    {
-        return Err(MacAxFailure::UnverifiedWindow);
-    }
-    let enabled = optional_boolean(&element, "AXEnabled")?;
-    let focused = optional_boolean(&element, "AXFocused")?;
-    Ok(MacAxElementData {
-        handle: element,
-        role,
-        subrole,
-        frame: element_frame,
-        enabled,
-        focused,
+        let window = required_attribute::<AXUIElement>(&element, "AXWindow")?;
+        // Propagate the messaging timeout onto the window element before geometry reads.
+        // SAFETY: Positive finite timeout and retained AXUIElement.
+        ensure_ax_success(unsafe { window.set_messaging_timeout(timeout_seconds) })?;
+        let window_frame = required_frame(&window)?;
+        if !rects_are_coherent(window_frame, expected_window_frame) {
+            return Err(MacAxFailure::UnverifiedWindow);
+        }
+
+        let role = required_string(&element, "AXRole")?;
+        let subrole = optional_string(&element, "AXSubrole")?;
+        let position = required_point(&element, "AXPosition")?;
+        let size = required_size(&element, "AXSize")?;
+        if !position.x.is_finite()
+            || !position.y.is_finite()
+            || !size.width.is_finite()
+            || !size.height.is_finite()
+            || size.width <= 0.0
+            || size.height <= 0.0
+        {
+            return Err(MacAxFailure::Unsupported);
+        }
+        let element_frame = CGRect::new(position, size);
+        if !rect_contains_with_tolerance(expected_window_frame, element_frame)
+            || !rect_contains_point_with_tolerance(element_frame, point)
+        {
+            return Err(MacAxFailure::UnverifiedWindow);
+        }
+        let enabled = optional_boolean(&element, "AXEnabled")?;
+        let focused = optional_boolean(&element, "AXFocused")?;
+        Ok(MacAxElementData {
+            handle: element,
+            role,
+            subrole,
+            frame: element_frame,
+            enabled,
+            focused,
+        })
     })
 }
 
@@ -304,5 +336,40 @@ mod tests {
             rect(10.0, 20.0, 30.0, 40.0),
             CGPoint::new(50.0, 60.0)
         ));
+    }
+
+    #[test]
+    fn resolve_target_application_pid_rejects_self_zero_and_overflow() {
+        let current = std::process::id();
+        assert_eq!(
+            resolve_target_application_pid(0, current),
+            Err(MacAxFailure::Unsupported)
+        );
+        assert_eq!(
+            resolve_target_application_pid(current, current),
+            Err(MacAxFailure::Unsupported)
+        );
+        assert_eq!(
+            resolve_target_application_pid(u32::MAX, current),
+            Err(MacAxFailure::Unsupported)
+        );
+        let other = if current == 42 { 43 } else { 42 };
+        assert_eq!(
+            resolve_target_application_pid(other, current),
+            Ok(other as i32)
+        );
+    }
+
+    #[test]
+    fn hit_test_element_short_circuits_for_self_and_zero_pid_before_ax() {
+        let window = rect(0.0, 0.0, 800.0, 600.0);
+        assert_eq!(
+            hit_test_element(CGPoint::new(20.0, 20.0), std::process::id(), window, 0.25).err(),
+            Some(MacAxFailure::Unsupported)
+        );
+        assert_eq!(
+            hit_test_element(CGPoint::new(20.0, 20.0), 0, window, 0.25).err(),
+            Some(MacAxFailure::Unsupported)
+        );
     }
 }

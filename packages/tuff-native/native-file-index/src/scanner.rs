@@ -81,6 +81,7 @@ pub struct ScanGroupedOutcome {
     pub dir_count: usize,
     pub skipped_count: usize,
     pub error_count: usize,
+    pub failed_roots: Vec<String>,
     pub duration_ms: f64,
     pub backend: &'static str,
 }
@@ -136,6 +137,7 @@ struct WorkerAcc {
     dir_count: usize,
     skipped_count: usize,
     error_count: usize,
+    failed_roots: Vec<String>,
 }
 
 fn process_dir_task(
@@ -152,6 +154,9 @@ fn process_dir_task(
 
     if list_directory_fast(&frame.path, scratch).is_err() {
         acc.error_count += 1;
+        if frame.is_root {
+            acc.failed_roots.push(frame.path);
+        }
         return;
     }
 
@@ -323,6 +328,7 @@ pub fn scan_roots_bulk_grouped(
             dir_count: 0,
             skipped_count: 0,
             error_count: init_errors,
+            failed_roots: Vec::new(),
             duration_ms: started.elapsed().as_secs_f64() * 1000.0,
             backend: if cfg!(target_os = "macos") {
                 "getattrlistbulk"
@@ -423,12 +429,14 @@ pub fn scan_roots_bulk_grouped(
     let mut dir_count = 0usize;
     let mut skipped_count = 0usize;
     let mut error_count = init_errors;
+    let mut failed_roots = Vec::new();
 
     for r in worker_results {
         file_count += r.file_count;
         dir_count += r.dir_count;
         skipped_count += r.skipped_count;
         error_count += r.error_count;
+        failed_roots.extend(r.failed_roots);
         groups.extend(r.groups);
     }
 
@@ -438,6 +446,7 @@ pub fn scan_roots_bulk_grouped(
         dir_count,
         skipped_count,
         error_count,
+        failed_roots,
         duration_ms: started.elapsed().as_secs_f64() * 1000.0,
         backend: if cfg!(target_os = "macos") {
             "getattrlistbulk"

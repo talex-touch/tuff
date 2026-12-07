@@ -1540,4 +1540,35 @@ describe('SentryServiceModule ends an outbox round on an endpoint-wide failure (
       expect(store.markAttempt).toHaveBeenCalledWith(1, 'TELEMETRY_ACK_INVALID')
     }
   )
+
+  it('bounds request timeout, caps items per flush round, and backs off exponentially on repeated failures', async () => {
+    const items = Array.from({ length: 8 }, (_, index) => outboxItem(index + 1))
+    const { service } = await createService(items)
+    networkRequestMock.mockResolvedValue({ status: 200, data: '' })
+
+    await service.flushQueuedNexusTelemetryOutbox()
+
+    // One flush round is bounded to 5 items with a tightened 5s request timeout.
+    expect(networkRequestMock).toHaveBeenCalledTimes(5)
+    expect(networkRequestMock.mock.calls[0]?.[0]).toMatchObject({ timeoutMs: 5_000 })
+
+    // Consecutive endpoint failures double cooldown instead of sticking at a flat 5 minutes.
+    networkRequestMock.mockReset()
+    networkRequestMock.mockResolvedValue({ status: 503, data: '' })
+    const start1 = Date.now()
+    await service.flushQueuedNexusTelemetryOutbox()
+    const firstUntil = (service as unknown as { telemetryCooldownUntil: number | null })
+      .telemetryCooldownUntil!
+    const firstCooldown = firstUntil - start1
+    expect(firstCooldown).toBeGreaterThanOrEqual(4.5 * 60_000)
+    expect(firstCooldown).toBeLessThanOrEqual(5.5 * 60_000)
+    ;(service as unknown as { telemetryCooldownUntil: number | null }).telemetryCooldownUntil = null
+    const start2 = Date.now()
+    await service.flushQueuedNexusTelemetryOutbox()
+    const secondUntil = (service as unknown as { telemetryCooldownUntil: number | null })
+      .telemetryCooldownUntil!
+    const secondCooldown = secondUntil - start2
+    expect(secondCooldown).toBeGreaterThanOrEqual(9.5 * 60_000)
+    expect(secondCooldown).toBeLessThanOrEqual(10.5 * 60_000)
+  })
 })

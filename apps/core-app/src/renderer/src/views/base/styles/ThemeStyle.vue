@@ -74,9 +74,10 @@ const copyWallpaperEvent = defineRawEvent<
   { sourcePath: string; type: 'file' | 'folder' },
   { storedPath: string | null; skippedCount: number; error?: string }
 >('wallpaper:copy-to-library')
-const getDesktopWallpaperEvent = defineRawEvent<void, { path: string | null; error?: string }>(
-  'wallpaper:get-desktop'
-)
+const getDesktopWallpaperEvent = defineRawEvent<
+  void,
+  { path: string | null; deferred?: boolean; error?: string }
+>('wallpaper:get-desktop')
 
 const styleValue = ref(0)
 type RouteTransitionStyle = 'slide' | 'fade' | 'zoom'
@@ -385,25 +386,32 @@ async function selectBackgroundFolderInternal(options?: { setSource?: boolean })
 async function refreshDesktopWallpaperInternal(options?: {
   setSource?: boolean
   silentError?: boolean
-}): Promise<boolean> {
+}): Promise<'resolved' | 'deferred' | 'failed'> {
   try {
     const result = await transport.send(getDesktopWallpaperEvent)
     const desktopPath = result?.path ?? ''
     if (!desktopPath) {
+      if (result?.deferred) {
+        if (options?.setSource !== false) {
+          ensureBackground()
+          appSetting.background!.source = 'desktop'
+        }
+        return 'deferred'
+      }
       themeStyleLog.error('Failed to refresh desktop wallpaper:', result?.error)
       if (!options?.silentError) {
         toast.error(
           t('themeStyle.desktopWallpaperUnavailable', 'Desktop wallpaper is unavailable.')
         )
       }
-      return false
+      return 'failed'
     }
     ensureBackground()
     appSetting.background!.desktopPath = desktopPath
     if (options?.setSource !== false) {
       appSetting.background!.source = 'desktop'
     }
-    return true
+    return 'resolved'
   } catch (error) {
     themeStyleLog.error('Failed to refresh desktop wallpaper:', error)
     if (!options?.silentError) {
@@ -411,7 +419,7 @@ async function refreshDesktopWallpaperInternal(options?: {
         t('themeStyle.desktopWallpaperRefreshFailed', 'Failed to refresh desktop wallpaper.')
       )
     }
-    return false
+    return 'failed'
   }
 }
 
@@ -448,8 +456,8 @@ async function ensureWallpaperSourceReady(
     return
   }
   if (nextSource === 'desktop' && !desktopBgPath.value) {
-    const refreshed = await refreshDesktopWallpaperInternal({ setSource: false })
-    if (!refreshed) {
+    const refreshStatus = await refreshDesktopWallpaperInternal({ setSource: false })
+    if (refreshStatus === 'failed') {
       rollbackWallpaperSource(nextSource, previousSource, token)
     }
   }

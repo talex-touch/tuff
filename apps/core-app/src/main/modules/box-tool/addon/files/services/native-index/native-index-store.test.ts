@@ -108,4 +108,56 @@ describe('native-index-store', () => {
     expect(restored.checkpoint?.lastEventId).toBe('99')
     expect(restored.stats?.fileCount).toBe(3)
   })
+
+  it('prefers async snapshot save and load methods when provided by the native arena', async () => {
+    const store = new NativeIndexStore({
+      getStorageDir: () => tmpDir,
+      logInfo: vi.fn(),
+      logDebug: vi.fn(),
+      logWarn: vi.fn()
+    })
+
+    const stats: NativeArenaIndexStats = {
+      fileCount: 7,
+      dirCount: 2,
+      activeCount: 9,
+      tombstoneCount: 0,
+      arenaBytes: 512,
+      lastScanMs: 1,
+      backend: 'snapshot'
+    }
+
+    const saveSnapshot = vi.fn()
+    const loadSnapshot = vi.fn()
+    const saveSnapshotAsync = vi.fn(async (targetPath: string) => {
+      await fs.writeFile(targetPath, 'TUFFIDX3-async-mock')
+      return 19
+    })
+    const loadSnapshotAsync = vi.fn(async () => stats)
+
+    const arena = {
+      saveSnapshot,
+      loadSnapshot,
+      saveSnapshotAsync,
+      loadSnapshotAsync
+    } as unknown as NativeFileArenaHandle
+
+    const checkpoint = {
+      version: 1 as const,
+      watchRootsKey: buildWatchRootsKey(['/watch']),
+      volumeUuid: 'vol-async',
+      lastEventId: '101',
+      updatedAt: 1_700_000_000_000
+    }
+
+    expect(await store.persist(arena, checkpoint)).toBe(true)
+    expect(saveSnapshotAsync).toHaveBeenCalledTimes(1)
+    expect(saveSnapshot).not.toHaveBeenCalled()
+
+    const restored = await store.restore(arena, ['/watch'])
+    expect(restored.restored).toBe(true)
+    expect(loadSnapshotAsync).toHaveBeenCalledTimes(1)
+    expect(loadSnapshot).not.toHaveBeenCalled()
+    expect(restored.stats?.fileCount).toBe(7)
+  })
 })

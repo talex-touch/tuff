@@ -544,7 +544,7 @@ function updatePointer(event: PointerEvent): void {
   const point = localToGlobal(event)
   if (!bounds || !point) return
   if (!currentInteraction) {
-    if (selection.value) return
+    if (selection.value || !isObjectMode.value) return
     if (performance.now() - lastHitTestAt >= 48) {
       lastHitTestAt = performance.now()
       void dispatchCommand({ type: 'pointer', point, sequence: ++pointerSequence })
@@ -582,7 +582,7 @@ async function selectCandidate(): Promise<void> {
   updateInputs(next)
   await dispatchCommand({
     type: 'lock-candidate',
-    sequence: pointerSequence
+    sequence: candidate.sequence
   })
 }
 
@@ -592,7 +592,7 @@ async function cycleCandidateLevel(): Promise<void> {
   const nextLevel = (candidate.level + 1) % candidate.levels
   await dispatchCommand({
     type: 'set-candidate-level',
-    sequence: pointerSequence,
+    sequence: candidate.sequence,
     level: nextLevel
   })
 }
@@ -1397,6 +1397,11 @@ onMounted(async () => {
   window.addEventListener('keydown', handleKeydown)
   disposeStateListener = transport.on(ScreenshotSessionEvents.overlay.state, (nextState) => {
     if (state.value && nextState.sessionId !== state.value.sessionId) return
+    pointerSequence = Math.max(
+      pointerSequence,
+      nextState.pointerSequence ?? 0,
+      nextState.candidate?.sequence ?? 0
+    )
     state.value = nextState
     if (!interaction.value) {
       selection.value = nextState.selection ?? null
@@ -1406,6 +1411,11 @@ onMounted(async () => {
 
   try {
     const initial = await transport.send(ScreenshotSessionEvents.overlay.ready, undefined)
+    pointerSequence = Math.max(
+      pointerSequence,
+      initial.pointerSequence ?? 0,
+      initial.candidate?.sequence ?? 0
+    )
     state.value = initial
     selection.value = initial.selection ?? null
     updateInputs(selection.value)

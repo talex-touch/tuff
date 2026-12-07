@@ -11,7 +11,10 @@ import type {
   VoiceFileTranscriptionEvent,
   VoiceSpeechModelInstallPayload
 } from '@talex-touch/utils/transport/sdk/domains/voice'
-import { voiceApiEvents } from '@talex-touch/utils/transport/sdk/domains/voice'
+import {
+  VOICE_SPEECH_CATALOG_ERROR_CODES,
+  voiceApiEvents
+} from '@talex-touch/utils/transport/sdk/domains/voice'
 import type { TalexEvents } from '../../core/eventbus/touch-event'
 import { resolveMainRuntime } from '../../core/runtime-accessor'
 import {
@@ -23,6 +26,7 @@ import {
   getSpeechModelProgress,
   installSpeechModel,
   installedSpeechModels,
+  isExpectedSpeechCatalogAuthError,
   projectSpeechCatalogApiError,
   speechModelCatalogView,
   uninstallSpeechModel
@@ -573,7 +577,15 @@ export class VoiceModule extends BaseModule<TalexEvents> {
             return speechModelCatalogView()
           },
           {
-            onError: (error) => voiceLog.error('Speech model catalog read failed:', { error }),
+            onError: (error) => {
+              if (isExpectedSpeechCatalogAuthError(error)) {
+                voiceLog.info('Speech model catalog unavailable: authentication required', {
+                  meta: { code: VOICE_SPEECH_CATALOG_ERROR_CODES.authRequired }
+                })
+                return
+              }
+              voiceLog.error('Speech model catalog read failed:', { error })
+            },
             projectError: projectSpeechCatalogApiError
           }
         )
@@ -609,7 +621,15 @@ export class VoiceModule extends BaseModule<TalexEvents> {
             return result
           },
           {
-            onError: (error) => voiceLog.error('Speech model install failed:', { error }),
+            onError: (error) => {
+              if (isExpectedSpeechCatalogAuthError(error)) {
+                voiceLog.info('Speech model install requires authentication', {
+                  meta: { code: VOICE_SPEECH_CATALOG_ERROR_CODES.authRequired }
+                })
+                return
+              }
+              voiceLog.error('Speech model install failed:', { error })
+            },
             projectError: projectSpeechCatalogApiError
           }
         )

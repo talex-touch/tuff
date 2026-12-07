@@ -69,6 +69,13 @@ class SpeechCatalogClientError extends Error {
   }
 }
 
+export function isExpectedSpeechCatalogAuthError(error: unknown): boolean {
+  return (
+    error instanceof SpeechCatalogClientError &&
+    error.code === VOICE_SPEECH_CATALOG_ERROR_CODES.authRequired
+  )
+}
+
 export function projectSpeechCatalogApiError(
   error: unknown
 ): { error: string; code: VoiceSpeechCatalogErrorCode; retryable: boolean } | undefined {

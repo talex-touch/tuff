@@ -449,3 +449,129 @@ export function bindingDefaultThinkingChoices(
   return bindingDefaultThinkingMenuLevels(levels ? [...levels] : undefined)
     .filter(level => level === 'omit' || toReasoningSetting(level) !== undefined)
 }
+
+export interface IntelligenceEffectiveModelProfile {
+  contextWindow: IntelligenceEffectiveModel['contextWindow']
+  maxOutputTokens: IntelligenceEffectiveModel['maxOutputTokens']
+  thinking: IntelligenceEffectiveModel['thinking']
+  imageInput: IntelligenceEffectiveModel['imageInput']
+}
+
+export interface CompactEffectiveModelsPayload {
+  profiles: IntelligenceEffectiveModelProfile[]
+  /** Index into `profiles` per entry in `models` (same order as `models`). */
+  refs: number[]
+  /** Sparse map of model index -> alias when any model carries an explicit alias. */
+  aliases?: Record<number, string>
+}
+
+export interface CompactableProviderModelOption {
+  providerId: string
+  models: string[]
+  effectiveModels: IntelligenceEffectiveModel[]
+  effectiveModelsCompact?: CompactEffectiveModelsPayload
+}
+
+/**
+ * Deduplicates repeated effective-model capability profiles on the IPC wire while keeping
+ * lossless expansion back into `IntelligenceEffectiveModel[]`.
+ */
+export function compactProviderModelOptions<T extends CompactableProviderModelOption>(
+  options: readonly T[],
+): T[] {
+  if (!Array.isArray(options)) {
+    return []
+  }
+  return options.map((option) => {
+    if (!option || !Array.isArray(option.effectiveModels) || option.effectiveModels.length === 0) {
+      return option
+    }
+    const profiles: IntelligenceEffectiveModelProfile[] = []
+    const profileKeyToIndex = new Map<string, number>()
+    const refs: number[] = []
+    let aliases: Record<number, string> | undefined
+
+    for (let index = 0; index < option.effectiveModels.length; index += 1) {
+      const effective = option.effectiveModels[index]!
+      const profile: IntelligenceEffectiveModelProfile = {
+        contextWindow: effective.contextWindow,
+        maxOutputTokens: effective.maxOutputTokens,
+        thinking: effective.thinking,
+        imageInput: effective.imageInput,
+      }
+      const key = JSON.stringify(profile)
+      let profileIndex = profileKeyToIndex.get(key)
+      if (profileIndex === undefined) {
+        profileIndex = profiles.length
+        profileKeyToIndex.set(key, profileIndex)
+        profiles.push(profile)
+      }
+      refs.push(profileIndex)
+      if (effective.alias) {
+        aliases ??= {}
+        aliases[index] = effective.alias
+      }
+    }
+
+    return {
+      ...option,
+      effectiveModels: [],
+      effectiveModelsCompact: {
+        profiles,
+        refs,
+        ...(aliases ? { aliases } : {}),
+      },
+    }
+  })
+}
+
+/**
+ * Losslessly expands a compact wire payload produced by `compactProviderModelOptions`.
+ * Options that already carry full `effectiveModels` pass through unchanged.
+ */
+export function expandProviderModelOptions<T extends CompactableProviderModelOption>(
+  options: readonly T[],
+): T[] {
+  if (!Array.isArray(options)) {
+    return []
+  }
+  return options.map((option) => {
+    if (!option || typeof option !== 'object') {
+      return option
+    }
+    const compact = option.effectiveModelsCompact
+    if (
+      !compact
+      || !Array.isArray(option.models)
+      || (Array.isArray(option.effectiveModels) && option.effectiveModels.length > 0)
+    ) {
+      return option
+    }
+    const effectiveModels: IntelligenceEffectiveModel[] = []
+    for (let index = 0; index < option.models.length; index += 1) {
+      const modelId = option.models[index]!
+      const profileIndex = compact.refs[index]
+      const profile = profileIndex !== undefined ? compact.profiles[profileIndex] : undefined
+      if (!profile) continue
+      const alias = compact.aliases?.[index]
+      effectiveModels.push({
+        providerId: option.providerId,
+        modelId,
+        ...(alias ? { alias } : {}),
+        label: alias ?? modelId,
+        contextWindow: { ...profile.contextWindow },
+        maxOutputTokens: { ...profile.maxOutputTokens },
+        thinking: {
+          ...profile.thinking,
+          levels: [...profile.thinking.levels],
+        },
+        imageInput: { ...profile.imageInput },
+      })
+    }
+    const { effectiveModelsCompact: _dropped, ...rest } = option
+    return {
+      ...rest,
+      effectiveModels,
+    } as T
+  })
+}
