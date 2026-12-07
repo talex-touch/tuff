@@ -24,6 +24,8 @@ export class BrowserConnectionModule extends BaseModule<TalexEvents> {
   private installer: BrowserBridgeInstaller | null = null
   private disposers: Array<() => void> = []
   private installed = false
+  private destroyed = false
+  private gateGeneration = 0
   constructor() {
     super(BrowserConnectionModule.key, { create: false })
   }
@@ -96,16 +98,54 @@ export class BrowserConnectionModule extends BaseModule<TalexEvents> {
       storage.getConfig(BROWSER_CONNECTIONS_STORAGE_KEY)
     )
     this.manager = manager
-    const server = new BrowserConnectionServer(manager)
-    this.server = server
-    if (installation.installed)
-      await installer.setEndpoint(await server.start(), manager.getServerPublicKey())
+    this.destroyed = false
+    let server: BrowserConnectionServer | null = null
     let enabled = isBetaFeatureEnabled(getMainConfig(StorageList.APP_SETTING), 'browserWorkspace')
+
+    const ensureServerStarted = async (): Promise<string> => {
+      if (!server) {
+        server = new BrowserConnectionServer(manager)
+        this.server = server
+      }
+      return await server.start()
+    }
+
+    const stopServerIfRunning = async (): Promise<void> => {
+      const current = server
+      server = null
+      this.server = null
+      if (current) {
+        await current.dispose()
+      }
+      if (this.installed) {
+        await installer.clearEndpoint()
+      }
+    }
+
+    // Strict lazy-load invariant (#20): never bind the local TCP bridge when browserWorkspace is disabled.
+    if (enabled && installation.installed) {
+      await installer.setEndpoint(await ensureServerStarted(), manager.getServerPublicKey())
+    }
+
     this.disposers.push(
       subscribeMainConfig(StorageList.APP_SETTING, (settings) => {
         const next = isBetaFeatureEnabled(settings, 'browserWorkspace')
         if (next === enabled) return
         enabled = next
+        const generation = ++this.gateGeneration
+        if (!next) {
+          void stopServerIfRunning().catch(() => {})
+        } else if (this.installed) {
+          void ensureServerStarted()
+            .then(async (endpoint) => {
+              if (this.destroyed || !enabled || generation !== this.gateGeneration) {
+                await stopServerIfRunning()
+                return
+              }
+              await installer.setEndpoint(endpoint, manager.getServerPublicKey())
+            })
+            .catch(() => {})
+        }
         void manager.featureGateChanged().catch(() => {})
       })
     )
@@ -113,7 +153,7 @@ export class BrowserConnectionModule extends BaseModule<TalexEvents> {
       registerBrowserConnectionHandlers(runtime.transport, owner, manager, {
         install: async () => {
           manager.assertEnabled()
-          await installer.setEndpoint(await server.start(), manager.getServerPublicKey())
+          await installer.setEndpoint(await ensureServerStarted(), manager.getServerPublicKey())
           manager.assertEnabled()
           const state = await installer.install()
           this.installed = state.installed
@@ -128,6 +168,8 @@ export class BrowserConnectionModule extends BaseModule<TalexEvents> {
     )
   }
   async onDestroy(): Promise<void> {
+    this.destroyed = true
+    this.gateGeneration += 1
     for (const dispose of this.disposers.splice(0).reverse()) dispose()
     await this.server?.dispose()
     await this.manager?.dispose()

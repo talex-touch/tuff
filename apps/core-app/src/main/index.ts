@@ -48,6 +48,8 @@ import { shortcutModule } from './modules/global-shortcon'
 import { herdrCoreModule } from './modules/herdr-core'
 import { launcherImportModule } from './modules/launcher-import'
 import { localAiCliModule } from './modules/local-ai-cli'
+import { macCalendarModule } from './modules/mac-calendar'
+import { macShortcutsModule } from './modules/mac-shortcuts'
 import { mcpHostModule } from './modules/mcp-host'
 import { nativeCapabilitiesModule } from './modules/native-capabilities'
 import { networkModule } from './modules/network'
@@ -57,12 +59,14 @@ import { PermissionModule } from './modules/permission'
 import { pluginModule } from './modules/plugin/plugin-module'
 import { privacyLifecycleModule } from './modules/privacy/privacy-module'
 import { projectModule } from './modules/project'
+import { quickCameraModule } from './modules/quick-camera'
 import { quickOpsModule } from './modules/quick-ops'
 import { screenshotSessionModule } from './modules/screenshot-session'
 import { scriptRunnerModule } from './modules/script-runner'
 import { secretVaultModule } from './modules/secret-vault'
 import { sentryModule } from './modules/sentry'
 import { snippetsModule } from './modules/snippets'
+import { startupLazyGuard } from './modules/startup-lazy-guard'
 import { getMainConfig, storageModule, subscribeMainConfig } from './modules/storage'
 import { readStartupAppConfig } from './modules/storage/app-config-repository'
 import { syncModule } from './modules/sync'
@@ -293,7 +297,10 @@ const deferredModulesToLoad = [
   FileSystemWatcher,
   snippetsModule,
   floatingNotesModule,
-  scriptRunnerModule
+  scriptRunnerModule,
+  macCalendarModule,
+  macShortcutsModule,
+  quickCameraModule
 ]
 
 const modulesToLoad = [...foregroundModulesToLoad, ...deferredModulesToLoad]
@@ -301,7 +308,10 @@ const optionalModulesToLoad = new Set([
   trayManagerModule,
   snippetsModule,
   floatingNotesModule,
-  scriptRunnerModule
+  scriptRunnerModule,
+  macCalendarModule,
+  macShortcutsModule,
+  quickCameraModule
 ])
 
 // Record when Electron becomes ready
@@ -512,6 +522,16 @@ app.whenReady().then(async () => {
       // Start the global polling service after all modules are loaded or deferred loading has failed.
       pollingService.start()
       idleBudgetCoordinator.start()
+      try {
+        const appSettings = getMainConfig(StorageList.APP_SETTING)
+        startupLazyGuard.auditAfterBootstrap({
+          appSettings,
+          macCalendar: macCalendarModule.getSettings(),
+          macShortcuts: macShortcutsModule.getSettings()
+        })
+      } catch (error) {
+        mainLog.warn('Startup lazy-load audit skipped', { error })
+      }
       touchEventBus.once(TalexEvents.WILL_QUIT, () => {
         idleBudgetCoordinator.destroy()
       })
