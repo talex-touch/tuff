@@ -102,6 +102,11 @@ export interface NativeArenaReconcileOptions {
   recentMtimeCutoffSec?: number
   settleMtimeCutoffSec?: number
   recentFileCap?: number
+  noveltyExcludeExtensions?: string[]
+  noveltyExcludeBasenames?: string[]
+  noveltyExcludeSegments?: string[]
+  noveltyRequireExtension?: boolean
+  noveltyExcludeDotfiles?: boolean
 }
 
 export interface NativeArenaReconcileResult {

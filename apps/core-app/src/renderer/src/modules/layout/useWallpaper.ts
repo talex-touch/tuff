@@ -63,6 +63,9 @@ export function useWallpaper() {
   let lastDesktopErrorLogAt = 0
   let lastDesktopErrorLogMessage = ''
   let deferredDesktopRetryTimer: ReturnType<typeof setTimeout> | null = null
+  let deferredDesktopRetryAttempts = 0
+  let disposed = false
+  const MAX_DEFERRED_DESKTOP_RETRIES = 5
 
   function clearDeferredDesktopRetry(): void {
     if (deferredDesktopRetryTimer !== null) {
@@ -266,13 +269,24 @@ export function useWallpaper() {
 
   function scheduleDeferredDesktopRetry(mode: 'auto' | 'desktop'): void {
     clearDeferredDesktopRetry()
+    if (disposed || deferredDesktopRetryAttempts >= MAX_DEFERRED_DESKTOP_RETRIES) {
+      return
+    }
+    deferredDesktopRetryAttempts += 1
     deferredDesktopRetryTimer = setTimeout(() => {
       deferredDesktopRetryTimer = null
-      if (background.value.source !== mode) return
+      if (disposed || background.value.source !== mode) return
       if (mode === 'auto') {
         void applyAutoWallpaper({ forceRefresh: true })
       } else {
-        void applyDesktopWallpaper({ forceRefresh: true })
+        void applyDesktopWallpaper({ forceRefresh: true }).then((status) => {
+          if (disposed || background.value.source !== 'desktop') return
+          if (status === 'deferred') {
+            scheduleDeferredDesktopRetry('desktop')
+          } else {
+            deferredDesktopRetryAttempts = 0
+          }
+        })
       }
     }, WALLPAPER_STARTUP_RETRY_DELAY_MS)
   }
@@ -303,10 +317,16 @@ export function useWallpaper() {
       forceRefresh: options?.forceRefresh
     })
     if (status === 'resolved') {
+      deferredDesktopRetryAttempts = 0
       return
     }
     if (status === 'deferred') {
-      scheduleDeferredDesktopRetry('auto')
+      if (!disposed && background.value.source === 'auto') {
+        scheduleDeferredDesktopRetry('auto')
+      }
+      return
+    }
+    if (disposed || background.value.source !== 'auto') {
       return
     }
     await applyBingWallpaper()
@@ -326,6 +346,7 @@ export function useWallpaper() {
     ],
     async () => {
       clearDeferredDesktopRetry()
+      deferredDesktopRetryAttempts = 0
       stopFolderRotation()
       stopDesktopWallpaperRefresh()
       activeImagePath.value = ''
@@ -350,7 +371,7 @@ export function useWallpaper() {
       if (background.value.source === 'desktop') {
         startDesktopWallpaperRefresh()
         const status = await applyDesktopWallpaper({ forceRefresh: !background.value.desktopPath })
-        if (status === 'deferred') {
+        if (!disposed && background.value.source === 'desktop' && status === 'deferred') {
           scheduleDeferredDesktopRetry('desktop')
         }
         return
@@ -385,6 +406,7 @@ export function useWallpaper() {
   )
 
   onBeforeUnmount(() => {
+    disposed = true
     clearDeferredDesktopRetry()
     stopFolderRotation()
     stopDesktopWallpaperRefresh()

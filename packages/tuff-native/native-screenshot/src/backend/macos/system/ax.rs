@@ -84,6 +84,10 @@ pub fn hit_test_element(
         let raw_element = NonNull::new(raw_element.cast_mut()).ok_or(MacAxFailure::Unsupported)?;
         // SAFETY: CopyElementAtPosition follows the Copy rule and returned a non-null AXUIElement.
         let element = unsafe { CFRetained::from_raw(raw_element) };
+        // `AXUIElementSetMessagingTimeout` on an application element is scoped to that object only,
+        // so propagate the configured timeout onto the returned element before reading attributes.
+        // SAFETY: Positive finite timeout and retained AXUIElement.
+        ensure_ax_success(unsafe { element.set_messaging_timeout(timeout_seconds) })?;
 
         let mut process_id = 0_i32;
         // SAFETY: Output PID storage is valid and element is retained.
@@ -97,6 +101,9 @@ pub fn hit_test_element(
         }
 
         let window = required_attribute::<AXUIElement>(&element, "AXWindow")?;
+        // Propagate the messaging timeout onto the window element before geometry reads.
+        // SAFETY: Positive finite timeout and retained AXUIElement.
+        ensure_ax_success(unsafe { window.set_messaging_timeout(timeout_seconds) })?;
         let window_frame = required_frame(&window)?;
         if !rects_are_coherent(window_frame, expected_window_frame) {
             return Err(MacAxFailure::UnverifiedWindow);

@@ -520,6 +520,7 @@ export class ScreenshotSessionManager {
               ...(session.hover.fallback ? { fallback: session.hover.fallback } : {})
             }
           : undefined,
+      pointerSequence: session.pointerSequence,
       hitTestError: session.hitTestError,
       edit: edit
         ? {

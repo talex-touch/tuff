@@ -334,15 +334,16 @@ impl ArenaState {
         self.cold_slab.get_str(meta.py_full_off, meta.py_full_len)
     }
 
-    pub fn try_reserve_for_records(&mut self, expected: usize) -> Result<(), String> {
+    pub fn try_reserve_additional_records(&mut self, additional: usize) -> Result<(), String> {
         self.records
-            .try_reserve(expected)
+            .try_reserve(additional)
             .map_err(|e| format!("Arena records allocation failed: {e}"))?;
-        let name_est = expected
+        let name_est = additional
             .checked_mul(24)
             .ok_or_else(|| "Arena name_slab reservation overflow".to_string())?;
         self.name_slab.try_reserve(name_est)?;
-        let doubled = expected
+        let projected_total = self.records.len().saturating_add(additional);
+        let doubled = projected_total
             .checked_mul(2)
             .ok_or_else(|| "Arena record_buckets capacity overflow".to_string())?;
         let needed_buckets = doubled
@@ -357,6 +358,15 @@ impl ArenaState {
             self.rehash_record_buckets();
         }
         Ok(())
+    }
+
+    pub fn try_reserve_for_records(&mut self, expected: usize) -> Result<(), String> {
+        let additional = expected.saturating_sub(self.records.len());
+        self.try_reserve_additional_records(additional)
+    }
+
+    pub fn reserve_additional_records(&mut self, additional: usize) {
+        let _ = self.try_reserve_additional_records(additional);
     }
 
     pub fn reserve_for_records(&mut self, expected: usize) {
@@ -401,7 +411,7 @@ impl ArenaState {
         if total_entries > 0 {
             self.dirs
                 .reserve_buckets_for(self.dirs.len() + groups.len());
-            self.reserve_for_records(self.records.len().saturating_add(total_entries));
+            self.reserve_additional_records(total_entries);
         }
         for group in groups {
             if group.entries.is_empty() {
@@ -874,5 +884,31 @@ mod tests {
         assert_eq!(upserted, 1);
         assert!(arena.has_dir_and_name("/root/a", "fresh-a.ts"));
         assert!(arena.has_full_path("/root/c/keep.ts"));
+    }
+
+    #[test]
+    fn upsert_from_groups_reserves_additional_not_double_capacity() {
+        use crate::scanner::ScannedGroupEntry;
+
+        let mut arena = ArenaState::new();
+        for i in 0..2000 {
+            arena.upsert("/root/existing", &format!("file-{i}.txt"), false, 10);
+        }
+        arena.records.shrink_to_fit();
+        let before_cap = arena.records.capacity();
+        assert_eq!(before_cap, 2000);
+
+        arena.upsert_from_groups(&[ScannedDirGroup {
+            dir: "/root/batch".to_string(),
+            entries: vec![ScannedGroupEntry {
+                name: "one.txt".to_string(),
+                is_dir: false,
+                mtime_sec: 20,
+            }],
+        }]);
+        // Only 1 additional record was requested (not 2001 additional), so standard Vec growth
+        // stays well below 4001 and certainly does not reserve 2000 extra on top of existing len.
+        assert!(arena.records.capacity() <= 4000);
+        assert_eq!(arena.records.len(), 2001);
     }
 }
