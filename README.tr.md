@@ -24,7 +24,7 @@
 
 Tuff (eski adıyla TalexTouch), yerel öncelikli, yapay zeka yerlisi ve genişletilebilir bir masaüstü komut merkezidir. Tek bir klavye odaklı arayüz üzerinden uygulamaları ve dosyaları bulmanıza, komutları çalıştırmanıza, iş akışlarını otomatikleştirmenize ve yönetilen yapay zeka sağlayıcılarını bağlamanıza yardımcı olur.
 
-CoreBox'ı açmak için her yerden <kbd>⌘</kbd> <kbd>E</kbd> (Windows ve Linux'ta <kbd>Ctrl</kbd> <kbd>E</kbd>) tuşlarına basın.
+CoreBox'ı açmak için her yerden <kbd>⌥</kbd> <kbd>Space</kbd> (Windows ve Linux'ta <kbd>Alt</kbd> <kbd>Space</kbd>) tuşlarına basın.
 
 ## ⬇️ İndir
 

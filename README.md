@@ -24,7 +24,7 @@
 
 Tuff (formerly TalexTouch) is a local-first, AI-native, extensible desktop command center. It helps you find applications and files, run commands, automate workflows, and connect governed AI providers from one keyboard-first surface.
 
-Press <kbd>⌘</kbd> <kbd>E</kbd> (<kbd>Ctrl</kbd> <kbd>E</kbd> on Windows and Linux) from anywhere to open CoreBox.
+Press <kbd>⌥</kbd> <kbd>Space</kbd> (<kbd>Alt</kbd> <kbd>Space</kbd> on Windows and Linux) from anywhere to open CoreBox.
 
 ## ⬇️ Download
 

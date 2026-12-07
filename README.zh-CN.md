@@ -24,7 +24,7 @@
 
 Tuff (原 TalexTouch) 是一个基于 Electron、TypeScript 和 Vue.js 构建的、本地优先、AI 原生、可无限扩展的桌面指令中心。它旨在成为您工作流的无缝延伸，帮助您更快地查找任何内容、执行任何指令。
 
-在任意界面按下 <kbd>⌘</kbd> <kbd>E</kbd>（Windows 与 Linux 为 <kbd>Ctrl</kbd> <kbd>E</kbd>）即可唤起 CoreBox。
+在任意界面按下 <kbd>⌥</kbd> <kbd>Space</kbd>（Windows 与 Linux 为 <kbd>Alt</kbd> <kbd>Space</kbd>）即可唤起 CoreBox。
 
 ## ⬇️ 下载
 
