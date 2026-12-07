@@ -5,6 +5,11 @@
 
 ## 2026-12-07
 
+### release/v2.4.16-beta.1: 截屏崩溃根治、异步原生索引与 18 项高 ROI 生产力套件（2026-12-07，PR `#2428`、`#2429`）
+
+- **macOS 截屏自命中崩溃根治与 P0 运行时性能/日志热点治理（PR `#2428` `5c3bf0b43`）**：定位 `v2.4.15` 截屏 `EXC_BREAKPOINT` 崩溃根因为 `tuff-macos-ax` 后台线程调用 `AXUIElement::new_system_wide().copy_element_at_position()` 误命中置顶 `ScreenshotOverlay` 触发主线程 `CHECK`，改为 `AXUIElement::new_application(target_pid)` + 自身/0 PID 守卫 + `autoreleasepool` + 返回元素/窗口超时传播与跨屏会话序号同步；将目录重算、批量增删与快照 I/O 全部下沉至 Rust libuv `AsyncTask`（10,000 文件改名实测 `reconcileSubtrees` 6.76 ms、主线程事件循环推进 465 次），并补齐 AI 运行时缓存（含 Nexus token 刷新失效）、遥测 5s/18s 预算、macOS Dock 1.1s 冷却窗、壁纸 `deferred` 挂起与语音/CoreBox 降噪。
+- **v2.4.16 生产力套件 18 项能力合流（PR `#2429` `ddef8d6f1`）**：涵盖 Raycast 兼容零宿主函数纯 JSON VM 沙箱与 Alfred/Raycast 配置导入、macOS 43 项窗口几何命令/布局/切换器与 `AXMenuBar` 菜单搜索、CoreBox 增强计算器/双向色彩引擎（HEX/RGB/HSL/OKLCH 与 WCAG 对比度）/剪贴板色彩识别/Quicklinks、Markdown Snippets 关键词展开/悬浮笔记窗口/ANSI 脚本运行器，以及 macOS 日历/Shortcuts/Quick Camera/启动懒加载护栏；全量通过严格 8×8 MIT Axiomatic Design 架构契约（0/28 上三角违例）、强类型 `defineEvent` 边界与 `macwork`（macOS `arm64`）完整构建及 57 模块隔离 Electron 冒烟。
+
 ### release/v2.4.15: 发布 `v2.4.15` 正式版，合入 `beta.19` 验收落库与三语 README 同步（2026-12-07，PR `#2425`、`#2426`）
 
 - **`v2.4.15` 正式版发布准备**：将根清单与 `apps/core-app/package.json` 版本号由 `2.4.15-beta.19` 提升至 `2.4.15`，补齐汇总 `v2.4.14..v2.4.15` 全部 19 轮 beta 迭代与破坏性变更/已知限制的双语正式版发布说明 `notes/update_2.4.15.{zh,en}.md`，按 `branch-and-release.md` 在 `master` 主线推进正式版发版。
