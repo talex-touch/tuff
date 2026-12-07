@@ -206,4 +206,60 @@ describe('ClipboardLocalSyncService & privacy filtering', () => {
       )
     )
   })
+
+  it('rejects excluded-app items identified only via meta.sourceBundleId and preserves portable metadata on round-trip', () => {
+    const hostilePayload = JSON.stringify({
+      schemaVersion: 1,
+      kind: 'tuff-clipboard-export',
+      exportedAt: Date.parse('2026-12-07T12:00:00Z'),
+      deviceId: 'peer-mac',
+      itemCount: 1,
+      skippedCount: 0,
+      skippedReasons: {},
+      items: [
+        {
+          syncId: 'ignored-recomputed',
+          type: 'text',
+          content: 'ordinary looking vault note',
+          timestamp: Date.parse('2026-12-07T11:30:00Z'),
+          isFavorite: false,
+          sourceApp: null,
+          deviceId: 'peer-mac',
+          meta: { sourceBundleId: 'com.1password.1password' }
+        }
+      ]
+    })
+
+    const blocked = importClipboardHistoryFromJson(hostilePayload, [])
+    expect(blocked.ok).toBe(true)
+    expect(blocked.importedItems).toHaveLength(0)
+    expect(blocked.skippedCount).toBe(1)
+
+    const exported = exportClipboardHistoryToJson([
+      {
+        type: 'text',
+        content: 'Round-trip metadata check',
+        timestamp: new Date('2026-12-07T10:30:00Z'),
+        sourceApp: 'com.apple.Safari',
+        meta: {
+          note: 'Design reference',
+          tags: ['design'],
+          color: '#3B82F6',
+          source_bundleId: 'com.apple.Safari',
+          source_displayName: 'Safari'
+        }
+      }
+    ])
+
+    const roundTripped = importClipboardHistoryFromJson(exported, [])
+    expect(roundTripped.ok).toBe(true)
+    expect(roundTripped.importedItems).toHaveLength(1)
+    expect(roundTripped.importedItems[0]?.meta).toEqual({
+      note: 'Design reference',
+      tags: ['design'],
+      color: '#3B82F6',
+      sourceBundleId: 'com.apple.Safari',
+      sourceDisplayName: 'Safari'
+    })
+  })
 })

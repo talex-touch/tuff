@@ -62,6 +62,12 @@ describe('quicklink-template', () => {
     })
     expect(withDate.ok).toBe(true)
     expect(withDate.url).toBe('https://example.com/logs/2026-12-07?q=error')
+
+    const multiUnnamed = resolveQuicklinkTemplate('https://github.com/{argument}/{argument}', {
+      argument: ['talex', 'touch']
+    })
+    expect(multiUnnamed.ok).toBe(true)
+    expect(multiUnnamed.url).toBe('https://github.com/talex/touch')
   })
 
   it('reports missing required placeholders and rejects unsafe schemes', () => {
@@ -243,5 +249,31 @@ describe('QuicklinkStore & QuicklinksProvider', () => {
     expect(electronMocks.writeText).toHaveBeenCalledWith(
       expect.stringContaining('tuff-quicklinks-export')
     )
+  })
+
+  it('does not rewrite storage file on read-only load and rejects symlinked storage files', () => {
+    const filePath = makeTempPath()
+    const seedStore = new QuicklinkStore({ storagePath: filePath, platform: 'darwin' })
+    seedStore.create({
+      id: 'docs',
+      name: 'Docs',
+      keyword: 'docs',
+      urlTemplate: 'https://tuff.talex.app/{argument}'
+    })
+
+    const originalContent = fs.readFileSync(filePath, 'utf8')
+    const pastTime = new Date('2025-01-01T00:00:00Z')
+    fs.utimesSync(filePath, pastTime, pastTime)
+
+    const readerStore = new QuicklinkStore({ storagePath: filePath, platform: 'darwin' })
+    expect(readerStore.list()).toHaveLength(1)
+    expect(readerStore.getById('docs')?.name).toBe('Docs')
+    expect(fs.readFileSync(filePath, 'utf8')).toBe(originalContent)
+    expect(fs.lstatSync(filePath).mtimeMs).toBe(pastTime.getTime())
+
+    const symlinkPath = path.join(path.dirname(filePath), 'quicklinks-link.json')
+    fs.symlinkSync(filePath, symlinkPath)
+    const symlinkStore = new QuicklinkStore({ storagePath: symlinkPath, platform: 'darwin' })
+    expect(symlinkStore.list()).toEqual([])
   })
 })

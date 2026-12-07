@@ -220,11 +220,17 @@ function isExcludedApp(
   if (typeof item.sourceApp === 'string' && item.sourceApp.trim()) {
     candidates.push(item.sourceApp.trim().toLowerCase())
   }
-  if (typeof meta.source_bundleId === 'string' && meta.source_bundleId.trim()) {
-    candidates.push(meta.source_bundleId.trim().toLowerCase())
-  }
-  if (typeof meta.source_displayName === 'string' && meta.source_displayName.trim()) {
-    candidates.push(meta.source_displayName.trim().toLowerCase())
+  const metaKeys = [
+    'source_bundleId',
+    'sourceBundleId',
+    'source_displayName',
+    'sourceDisplayName'
+  ] as const
+  for (const key of metaKeys) {
+    const value = meta[key]
+    if (typeof value === 'string' && value.trim()) {
+      candidates.push(value.trim().toLowerCase())
+    }
   }
   if (isRecord(meta.source)) {
     if (typeof meta.source.bundleId === 'string' && meta.source.bundleId.trim()) {
@@ -332,11 +338,26 @@ function sanitizePortableMeta(meta: Record<string, unknown>): PortableClipboardM
   if (typeof meta.color === 'string' && meta.color.trim()) {
     out.color = meta.color.trim().slice(0, 32)
   }
-  if (typeof meta.source_displayName === 'string' && meta.source_displayName.trim()) {
-    out.sourceDisplayName = meta.source_displayName.trim().slice(0, 128)
+  const sourceDisplayName =
+    (typeof meta.sourceDisplayName === 'string' && meta.sourceDisplayName.trim()) ||
+    (typeof meta.source_displayName === 'string' && meta.source_displayName.trim()) ||
+    (isRecord(meta.source) &&
+      typeof meta.source.displayName === 'string' &&
+      meta.source.displayName.trim()) ||
+    ''
+  if (sourceDisplayName) {
+    out.sourceDisplayName = sourceDisplayName.slice(0, 128)
   }
-  if (typeof meta.source_bundleId === 'string' && meta.source_bundleId.trim()) {
-    out.sourceBundleId = meta.source_bundleId.trim().slice(0, 128)
+
+  const sourceBundleId =
+    (typeof meta.sourceBundleId === 'string' && meta.sourceBundleId.trim()) ||
+    (typeof meta.source_bundleId === 'string' && meta.source_bundleId.trim()) ||
+    (isRecord(meta.source) &&
+      typeof meta.source.bundleId === 'string' &&
+      meta.source.bundleId.trim()) ||
+    ''
+  if (sourceBundleId) {
+    out.sourceBundleId = sourceBundleId.slice(0, 128)
   }
   return Object.keys(out).length > 0 ? out : undefined
 }
@@ -567,13 +588,22 @@ export function importClipboardHistoryFromJson(
       continue
     }
 
+    const rawMeta = isRecord(candidate) && isRecord(candidate.meta) ? candidate.meta : undefined
+    const checkMeta: Record<string, unknown> | undefined =
+      entry.meta || rawMeta
+        ? {
+            ...(rawMeta ?? {}),
+            ...(entry.meta ?? {})
+          }
+        : undefined
     const privacyCheck = evaluateClipboardItemSyncEligibility(
       {
         type: 'text',
         content: entry.content,
         sourceApp: entry.sourceApp,
         isFavorite: entry.isFavorite,
-        timestamp: new Date(entry.timestamp)
+        timestamp: new Date(entry.timestamp),
+        ...(checkMeta ? { meta: checkMeta } : {})
       },
       {
         excludedApps: options?.excludedApps,

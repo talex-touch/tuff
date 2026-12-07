@@ -278,8 +278,8 @@ export class CalculationHistoryStore {
 
     try {
       if (!fs.existsSync(filePath)) return
-      const stat = fs.statSync(filePath)
-      if (!stat.isFile() || stat.size > MAX_HISTORY_FILE_BYTES) return
+      const stat = fs.lstatSync(filePath)
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_HISTORY_FILE_BYTES) return
       const raw = fs.readFileSync(filePath, 'utf8')
       const parsed = JSON.parse(raw) as unknown
       if (!isRecord(parsed) || !Array.isArray(parsed.entries)) return

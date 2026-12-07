@@ -184,10 +184,12 @@ export function resolveQuicklinkTemplate(
   const missingPlaceholders: QuicklinkPlaceholderSpec[] = []
   const now = context.now ?? new Date()
   let positionalCursor = 0
+  let specIndex = 0
   const assignedByName = new Map<string, string>()
 
   const substituted = template.replace(PLACEHOLDER_REGEX, (fullMatch) => {
-    const spec = specs.find((candidate) => candidate.raw === fullMatch)
+    const spec = specs[specIndex]
+    specIndex += 1
     if (!spec) return fullMatch
 
     if (spec.kind === 'date') {

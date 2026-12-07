@@ -230,7 +230,7 @@ export class QuicklinkStore {
 
   public importFromJson(
     rawJson: string,
-    options?: { mode?: 'merge' | 'replace' }
+    options?: { mode?: 'merge' | 'replace'; persist?: boolean }
   ): QuicklinkImportResult {
     this.ensureLoaded()
     if (typeof rawJson !== 'string' || Buffer.byteLength(rawJson, 'utf8') > MAX_JSON_BYTES) {
@@ -361,7 +361,12 @@ export class QuicklinkStore {
           typeof rawItem.createdAt === 'number' && Number.isFinite(rawItem.createdAt)
             ? rawItem.createdAt
             : ts,
-        updatedAt: ts
+        updatedAt:
+          options?.persist === false &&
+          typeof rawItem.updatedAt === 'number' &&
+          Number.isFinite(rawItem.updatedAt)
+            ? rawItem.updatedAt
+            : ts
       }
 
       const existingIdx = byId.get(id)
@@ -378,7 +383,9 @@ export class QuicklinkStore {
     }
 
     this.entries = workingEntries
-    this.persist()
+    if (options?.persist !== false) {
+      this.persist()
+    }
 
     return {
       ok: true,
@@ -411,10 +418,10 @@ export class QuicklinkStore {
 
     try {
       if (!fs.existsSync(filePath)) return
-      const stat = fs.statSync(filePath)
-      if (!stat.isFile() || stat.size > MAX_JSON_BYTES) return
+      const stat = fs.lstatSync(filePath)
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_JSON_BYTES) return
       const raw = fs.readFileSync(filePath, 'utf8')
-      this.importFromJson(raw, { mode: 'replace' })
+      this.importFromJson(raw, { mode: 'replace', persist: false })
     } catch {
       this.entries = []
     }
