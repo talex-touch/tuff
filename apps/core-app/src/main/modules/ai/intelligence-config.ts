@@ -207,6 +207,7 @@ let teardownAuthStateListener: (() => void) | null = null
 let cachedStoredConfig: IntelligenceSDKPersistedConfig | null = null
 let cachedRuntimeConfigRef: IntelligenceSDKPersistedConfig | null = null
 let cachedRuntimeProbeSignature: string | null = null
+let cachedRuntimeAuthToken: string | null = null
 let batchReadDepth = 0
 let batchStoredConfig: IntelligenceSDKPersistedConfig | null = null
 
@@ -214,6 +215,7 @@ export function invalidateIntelligenceConfigCache(): void {
   cachedStoredConfig = null
   cachedRuntimeConfigRef = null
   cachedRuntimeProbeSignature = null
+  cachedRuntimeAuthToken = null
   batchStoredConfig = null
 }
 
@@ -221,6 +223,7 @@ function persistStoredConfig(config: IntelligenceSDKPersistedConfig): void {
   saveMainConfig(StorageList.IntelligenceConfig, config)
   cachedRuntimeConfigRef = null
   cachedRuntimeProbeSignature = null
+  cachedRuntimeAuthToken = null
   if (typeof teardownConfigUpdateListener === 'function') {
     cachedStoredConfig = config
   }
@@ -1315,11 +1318,14 @@ export function ensureIntelligenceConfigLoaded(force = false): void {
     getResolvedClaudeExecutable() ?? ''
   ].join('|')
 
+  const currentAuthToken = getAiAuthPort().getAuthToken() ?? ''
+
   if (
     !force &&
     typeof teardownConfigUpdateListener === 'function' &&
     cachedRuntimeConfigRef === stored &&
     cachedRuntimeProbeSignature === probeSignature &&
+    cachedRuntimeAuthToken === currentAuthToken &&
     lastAppliedRuntimeConfigSignature !== null
   ) {
     return
@@ -1408,6 +1414,7 @@ export function ensureIntelligenceConfigLoaded(force = false): void {
   if (typeof teardownConfigUpdateListener === 'function') {
     cachedRuntimeConfigRef = stored
     cachedRuntimeProbeSignature = probeSignature
+    cachedRuntimeAuthToken = currentAuthToken
   }
   tuffIntelligence.updateConfig(nextRuntimeConfig)
 }

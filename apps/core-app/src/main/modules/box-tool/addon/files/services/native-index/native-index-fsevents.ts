@@ -13,7 +13,10 @@ import {
   type NativeScanFilterOptions
 } from '@talex-touch/tuff-native/file-index'
 import { normalizeFsPath } from '@talex-touch/utils/common/file-scan-utils'
-import { isRecommendableNewFile } from '../../../../search-engine/recommendation/file-recommendation-admission'
+import {
+  RECOMMENDABLE_NEW_FILE_POLICY,
+  isRecommendableNewFile
+} from '../../../../search-engine/recommendation/file-recommendation-admission'
 import { buildWatchRootsKey, type NativeFsCheckpointState } from './native-index-store'
 import {
   NativeScanPolicy,
@@ -147,6 +150,7 @@ export class NativeIndexFsEventsController {
   private deltaFlushInFlight: Promise<void> | null = null
   private stopping = false
   private overflowCollapseCount = 0
+  private readonly reconcileRetryCounts = new Map<string, number>()
 
   private readonly maxPendingEvents: number
   private readonly debounceMs: number
@@ -539,6 +543,7 @@ export class NativeIndexFsEventsController {
       )
     }
 
+    let nativeReconcileAttempted = false
     if (
       dirsToScan.length > 0 &&
       !this.stopping &&
@@ -546,7 +551,9 @@ export class NativeIndexFsEventsController {
       arena &&
       typeof arena.reconcileSubtrees === 'function'
     ) {
+      nativeReconcileAttempted = true
       const activeRootSet = new Set(activeRoots.map((root) => normalizeFsPath(root)))
+      const dirUpserts: NativeDeltaEntry[] = []
       await runWithConcurrency(
         dirsToScan,
         this.lstatConcurrency,
@@ -562,7 +569,7 @@ export class NativeIndexFsEventsController {
               dirStat.isDirectory() &&
               isSearchableNativeEntry(dir, dirName, true, activeRoots)
             ) {
-              upserts.push({
+              dirUpserts.push({
                 dir: path.dirname(dir),
                 name: dirName,
                 isDir: true,
@@ -578,8 +585,9 @@ export class NativeIndexFsEventsController {
 
       const collapsedRemovedPrefixes = collapseSubtreePaths(removedPrefixes)
       const checkNovelty = !stormCollapsed && !hasFreshRecommendableFile
+      const combinedUpserts = dirUpserts.length > 0 ? [...upserts, ...dirUpserts] : upserts
       const reconciled = await arena
-        .reconcileSubtrees(dirsToScan, upserts, removedPaths, collapsedRemovedPrefixes, {
+        .reconcileSubtrees(dirsToScan, combinedUpserts, removedPaths, collapsedRemovedPrefixes, {
           scanOptions: this.deps.getFilterOptions(),
           recentMtimeCutoffSec: checkNovelty
             ? Math.max(0, Math.floor((now - NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS) / 1000))
@@ -587,7 +595,22 @@ export class NativeIndexFsEventsController {
           settleMtimeCutoffSec: checkNovelty
             ? Math.max(0, Math.floor((now - NATIVE_RECENT_CREATE_SETTLE_MS - 1_000) / 1000))
             : undefined,
-          recentFileCap: checkNovelty ? NATIVE_SUBTREE_SETTLE_LSTAT_CAP : 0
+          recentFileCap: checkNovelty ? NATIVE_SUBTREE_SETTLE_LSTAT_CAP : 0,
+          noveltyExcludeExtensions: checkNovelty
+            ? [...RECOMMENDABLE_NEW_FILE_POLICY.excludeExtensions]
+            : undefined,
+          noveltyExcludeBasenames: checkNovelty
+            ? [...RECOMMENDABLE_NEW_FILE_POLICY.excludeBasenames]
+            : undefined,
+          noveltyExcludeSegments: checkNovelty
+            ? [...RECOMMENDABLE_NEW_FILE_POLICY.excludeSegments]
+            : undefined,
+          noveltyRequireExtension: checkNovelty
+            ? RECOMMENDABLE_NEW_FILE_POLICY.requireExtension
+            : undefined,
+          noveltyExcludeDotfiles: checkNovelty
+            ? RECOMMENDABLE_NEW_FILE_POLICY.excludeDotfiles
+            : undefined
         })
         .catch((error) => {
           this.deps.logWarn('Native subtree reconcile failed', error, {
@@ -596,14 +619,16 @@ export class NativeIndexFsEventsController {
           return null
         })
 
-      if (stormCollapses > 0) {
-        this.deps.logDebug('Collapsed FSEvents burst into bounded subtree scans', {
-          collapses: stormCollapses,
-          scannedSubtrees: dirsToScan.length
-        })
-      }
-
       if (reconciled) {
+        for (const dir of dirsToScan) {
+          this.reconcileRetryCounts.delete(dir)
+        }
+        if (stormCollapses > 0) {
+          this.deps.logDebug('Collapsed FSEvents burst into bounded subtree scans', {
+            collapses: stormCollapses,
+            scannedSubtrees: dirsToScan.length
+          })
+        }
         if (checkNovelty) {
           for (const candidatePath of reconciled.newRecentFilePaths) {
             if (isRecommendableNewFile({ path: candidatePath, isDir: false })) {
@@ -616,7 +641,7 @@ export class NativeIndexFsEventsController {
           }
         }
         const summary: NativeFsDeltaSummary = {
-          upserts: upserts.length + reconciled.scannedCount,
+          upserts: combinedUpserts.length + reconciled.scannedCount,
           removedPaths: removedPaths.length,
           removedPrefixes: collapseSubtreePaths([...collapsedRemovedPrefixes, ...dirsToScan])
             .length,
@@ -629,11 +654,28 @@ export class NativeIndexFsEventsController {
           activeCount: reconciled.stats.activeCount
         })
         this.deps.onDeltaApplied(summary)
+        return
       }
-      return
+
+      // Reconcile rejected: re-queue the failed subtrees (bounded) and fall through so any
+      // independent file upserts/removals in the same batch are still applied via applyDeltaAsync.
+      for (const dir of dirsToScan) {
+        const attempts = this.reconcileRetryCounts.get(dir) ?? 0
+        if (attempts < 3 && !this.stopping && !this.pendingEvents.has(dir)) {
+          this.reconcileRetryCounts.set(dir, attempts + 1)
+          this.pendingEvents.set(dir, {
+            eventId: '0',
+            path: dir,
+            kind: 'dir',
+            action: 'must-scan',
+            flags: 0,
+            isHistoryDone: false
+          })
+        }
+      }
     }
 
-    if (dirsToScan.length > 0 && !this.stopping) {
+    if (dirsToScan.length > 0 && !this.stopping && !nativeReconcileAttempted) {
       const scanned = await this.scanBulkFn(dirsToScan, this.deps.getFilterOptions()).catch(
         () => null
       )

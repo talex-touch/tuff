@@ -30,9 +30,9 @@ use napi_types::{
     ArenaSaveSnapshotTask, ArenaSearchTask, BulkScanTask, FileIndexCapabilities, JsArenaIndexStats,
     JsArenaReconcileOptions, JsDeltaEntry, JsFrontmostAppInfo, JsFsEventItem, JsFsEventsCheckpoint,
     JsFsEventsStartOptions, JsFsEventsStartResult, JsScanFilterOptions, JsSearchOptions,
-    SpotlightQueryTask, apply_arena_delta, arena_read, arena_write, delta_to_raw,
-    start_fsevents_watcher, stats_from_arena, stop_fsevents_watcher, to_js_checkpoint,
-    to_js_frontmost_app, to_scan_config,
+    NoveltyEligibilityFilter, SpotlightQueryTask, apply_arena_delta, arena_read, arena_write,
+    delta_to_raw, start_fsevents_watcher, stats_from_arena, stop_fsevents_watcher,
+    to_js_checkpoint, to_js_frontmost_app, to_scan_config,
 };
 
 #[napi]
@@ -168,16 +168,28 @@ impl NativeFileArena {
         removed_prefixes: Vec<String>,
         options: Option<JsArenaReconcileOptions>,
     ) -> AsyncTask<ArenaReconcileSubtreesTask> {
-        let (scan_options, recent_mtime_cutoff_sec, settle_mtime_cutoff_sec, recent_file_cap) =
-            match options {
-                Some(opt) => (
-                    opt.scan_options,
-                    opt.recent_mtime_cutoff_sec,
-                    opt.settle_mtime_cutoff_sec,
-                    opt.recent_file_cap.unwrap_or(16).min(64) as usize,
+        let (
+            scan_options,
+            recent_mtime_cutoff_sec,
+            settle_mtime_cutoff_sec,
+            recent_file_cap,
+            novelty_filter,
+        ) = match options {
+            Some(opt) => (
+                opt.scan_options,
+                opt.recent_mtime_cutoff_sec,
+                opt.settle_mtime_cutoff_sec,
+                opt.recent_file_cap.unwrap_or(16).min(64) as usize,
+                NoveltyEligibilityFilter::from_options(
+                    opt.novelty_exclude_extensions,
+                    opt.novelty_exclude_basenames,
+                    opt.novelty_exclude_segments,
+                    opt.novelty_require_extension,
+                    opt.novelty_exclude_dotfiles,
                 ),
-                None => (None, None, None, 0),
-            };
+            ),
+            None => (None, None, None, 0, NoveltyEligibilityFilter::default()),
+        };
         AsyncTask::new(ArenaReconcileSubtreesTask {
             state: Arc::clone(&self.state),
             dirs,
@@ -188,6 +200,7 @@ impl NativeFileArena {
             recent_mtime_cutoff_sec,
             settle_mtime_cutoff_sec,
             recent_file_cap,
+            novelty_filter,
         })
     }
 

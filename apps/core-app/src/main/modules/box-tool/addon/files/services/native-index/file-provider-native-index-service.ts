@@ -89,7 +89,8 @@ export class FileProviderNativeIndexService {
   private cachedFilterOptions: NativeScanFilterOptions | null = null
   private checkpoint: NativeFsCheckpointState | null = null
   private snapshotSaveTimer: NodeJS.Timeout | null = null
-  private snapshotDirty = false
+  private snapshotDirtyGeneration = 0
+  private persistedSnapshotGeneration = 0
   private refreshInFlight: Promise<void> | null = null
 
   private readonly scanPolicy = new NativeScanPolicy()
@@ -221,9 +222,8 @@ export class FileProviderNativeIndexService {
     await this.startPromise?.catch(() => undefined)
     await this.refreshInFlight?.catch(() => undefined)
 
-    if (this.snapshotDirty && this.arena) {
-      const saved = await this.store.persist(this.arena, this.checkpoint)
-      if (saved) this.snapshotDirty = false
+    if (this.hasPendingSnapshotChanges() && this.arena) {
+      await this.persistCurrentSnapshot()
     }
 
     this.scanPolicy.clear()
@@ -318,9 +318,8 @@ export class FileProviderNativeIndexService {
       lastEventId: preScanCheckpoint.currentEventId ?? null,
       updatedAt: Date.now()
     }
-    this.snapshotDirty = true
-    const saved = await this.store.persist(this.arena, this.checkpoint)
-    if (saved) this.snapshotDirty = false
+    this.snapshotDirtyGeneration += 1
+    await this.persistCurrentSnapshot()
     this.deps.logInfo('Completed native getattrlistbulk index scan', {
       files: stats.fileCount,
       dirs: stats.dirCount,
@@ -344,14 +343,44 @@ export class FileProviderNativeIndexService {
     this.refreshInFlight = run
   }
 
+  private hasPendingSnapshotChanges(): boolean {
+    return this.snapshotDirtyGeneration > this.persistedSnapshotGeneration
+  }
+
+  private async persistCurrentSnapshot(): Promise<boolean> {
+    if (!this.arena) return false
+    const targetGeneration = this.snapshotDirtyGeneration
+    const saved = await this.store.persist(this.arena, this.checkpoint)
+    if (saved && targetGeneration > this.persistedSnapshotGeneration) {
+      this.persistedSnapshotGeneration = targetGeneration
+    }
+    return saved
+  }
+
   private markSnapshotDirty(): void {
-    this.snapshotDirty = true
+    this.snapshotDirtyGeneration += 1
     if (this.snapshotSaveTimer || this.stopping) return
     this.snapshotSaveTimer = setTimeout(() => {
       this.snapshotSaveTimer = null
       if (!this.arena || this.stopping) return
-      void this.store.persist(this.arena, this.checkpoint).then((saved) => {
-        if (saved) this.snapshotDirty = false
+      void this.persistCurrentSnapshot().then((saved) => {
+        if (saved && this.hasPendingSnapshotChanges() && !this.stopping) {
+          this.scheduleSnapshotSave()
+        }
+      })
+    }, NATIVE_SNAPSHOT_SAVE_DEBOUNCE_MS)
+    this.snapshotSaveTimer.unref?.()
+  }
+
+  private scheduleSnapshotSave(): void {
+    if (this.snapshotSaveTimer || this.stopping || !this.hasPendingSnapshotChanges()) return
+    this.snapshotSaveTimer = setTimeout(() => {
+      this.snapshotSaveTimer = null
+      if (!this.arena || this.stopping) return
+      void this.persistCurrentSnapshot().then((saved) => {
+        if (saved && this.hasPendingSnapshotChanges() && !this.stopping) {
+          this.scheduleSnapshotSave()
+        }
       })
     }, NATIVE_SNAPSHOT_SAVE_DEBOUNCE_MS)
     this.snapshotSaveTimer.unref?.()

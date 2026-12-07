@@ -71,6 +71,14 @@ const EXCLUDED_BASENAMES: ReadonlySet<string> = new Set([
   '.localized'
 ])
 
+export const RECOMMENDABLE_NEW_FILE_POLICY = {
+  excludeExtensions: Array.from(EXCLUDED_EXTENSIONS),
+  excludeBasenames: Array.from(EXCLUDED_BASENAMES),
+  excludeSegments: Array.from(EXCLUDED_PATH_SEGMENTS),
+  requireExtension: true,
+  excludeDotfiles: true
+} as const
+
 export interface RecommendableFileInput {
   path: string
   size?: number | null

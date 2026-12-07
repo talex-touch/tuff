@@ -1667,6 +1667,7 @@ export class SentryServiceModule extends BaseModule {
           }),
           responseType: 'text',
           timeoutMs: NEXUS_TELEMETRY_REQUEST_TIMEOUT_MS,
+          retryPolicy: { maxRetries: 0 },
           validateStatus: Array.from({ length: 500 }, (_, index) => index + 100)
         })
 

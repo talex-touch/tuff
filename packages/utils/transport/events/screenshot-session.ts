@@ -148,6 +148,7 @@ export interface ScreenshotOverlayState {
   selection?: ScreenshotRect
   selectionTarget?: ScreenshotOverlaySelectionTarget
   candidate?: ScreenshotOverlayCandidate
+  pointerSequence?: number
   hitTestError?: string
   edit?: ScreenshotOverlayEditState
   options: ScreenshotOverlayOptions
