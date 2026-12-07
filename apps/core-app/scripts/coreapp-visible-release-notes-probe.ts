@@ -129,6 +129,7 @@ export type ReleaseNotesEvidenceTag =
   | 'dialog-shown'
   | 'dialog-has-entries'
   | 'dialog-dismissible'
+  | 'dialog-dismissed-before-update-page'
   | 'update-page-reached'
   | 'dialog-not-shown'
   | 'renderer-not-ready'
