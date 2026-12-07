@@ -8,6 +8,42 @@ import { StringDecoder } from 'node:string_decoder'
 import { types as utilTypes } from 'node:util'
 import { t } from '../../../utils/i18n-helper'
 import {
+  clampRectToBounds,
+  computeWindowCommandFrame,
+  DEFAULT_MENUBAR_BUDGET,
+  findDisplayForRect,
+  isSpaceCommand,
+  isWindowGeometryCommandId,
+  MAC_AX_MENUBAR_LIST_SCRIPT,
+  MAC_AX_MENUBAR_PRESS_SCRIPT,
+  MAC_AX_SET_FRAME_SCRIPT,
+  MAC_AX_SNAPSHOT_SCRIPT,
+  MAC_AX_SPACE_SWITCH_SCRIPT,
+  MAX_LAYOUT_NAME_LENGTH,
+  MAX_MENUBAR_ITEMS_HARD_CAP,
+  MAX_SAVED_LAYOUTS,
+  parseAxActionResult,
+  parseAxSnapshot,
+  parseMacMenuBarSnapshot,
+  planLayoutApplication,
+  sanitizeLayoutName,
+  summarizeLayout,
+  WIN_WINDOW_SET_FRAME_SCRIPT,
+  WIN_WINDOW_SNAPSHOT_SCRIPT,
+  WindowAxIdentityChangedError,
+  WindowAxPermissionError,
+  WindowAxUnsupportedError,
+  WindowFrameHistory,
+  WindowLayoutStore,
+  type AxRect,
+  type AxSystemSnapshot,
+  type AxWindowInfo,
+  type MenuBarEnumerationBudget,
+  type MenuBarSnapshot,
+  type WindowGeometryCommandId,
+  type WindowLayoutSummary
+} from '../../window-ax'
+import {
   PluginHostCapabilityError,
   type PluginHostCapabilityDefinition
 } from './plugin-host-capabilities'
@@ -79,12 +115,27 @@ interface NativeInventory {
   readonly apps: readonly NativeAppTarget[]
 }
 
+interface MenuBarTokenTarget {
+  readonly pid: number
+  readonly startTime: string
+  readonly bundleId: string | null
+  readonly path: readonly string[]
+}
+
 interface TrustedPluginWindowManagerService {
   readonly platform: NodeJS.Platform
   startList(): PluginWindowManagerProcess
   startAction(action: PluginWindowManagerActionId, target: NativeTarget): PluginWindowManagerProcess
   parseInventory(stdout: string): NativeInventory
   parseAction(stdout: string): void
+  startSnapshot(): PluginWindowManagerProcess
+  startSetFrame(window: AxWindowInfo, frame: AxRect): PluginWindowManagerProcess
+  startSwitchSpace(direction: 'next' | 'previous'): PluginWindowManagerProcess
+  startMenuBarList(budget: MenuBarEnumerationBudget): PluginWindowManagerProcess
+  startMenuBarPress(target: MenuBarTokenTarget): PluginWindowManagerProcess
+  parseSnapshot(stdout: string): AxSystemSnapshot
+  parseFrameAction(stdout: string): void
+  parseMenuBar(stdout: string): MenuBarSnapshot
 }
 
 export interface FixedPluginWindowManagerServiceOptions {
@@ -105,6 +156,7 @@ export interface PluginWindowManagerCapabilitiesOptions {
   authorizeShell(pluginName: string): boolean
   watchShellPermissionRevoked(pluginName: string, onRevoke: () => void): () => void
   readonly service: TrustedPluginWindowManagerService
+  readonly layoutStoragePath?: string | null
 }
 
 export interface PluginWindowManagerCapabilities {
@@ -119,6 +171,24 @@ type WindowManagerRequest =
       readonly action: PluginWindowManagerActionId
       readonly token: string
     }
+  | {
+      readonly operation: 'geometry'
+      readonly command: WindowGeometryCommandId
+      readonly token?: string
+    }
+  | { readonly operation: 'list-layouts' }
+  | { readonly operation: 'save-layout'; readonly name: string }
+  | { readonly operation: 'apply-layout'; readonly layoutId: string }
+  | { readonly operation: 'delete-layout'; readonly layoutId: string }
+  | { readonly operation: 'list-menu-bar' }
+  | { readonly operation: 'press-menu-bar'; readonly token: string }
+
+interface MenuBarDisplayItem {
+  readonly token: string
+  readonly title: string
+  readonly breadcrumb: string
+  readonly shortcut: string
+}
 
 interface WindowDisplayItem {
   readonly kind: 'window'
@@ -229,11 +299,167 @@ type WindowManagerResult =
       readonly status: 'failed'
       readonly reason: 'action-failed'
     }
+  | {
+      readonly operation: 'geometry'
+      readonly command: WindowGeometryCommandId
+      readonly status: 'completed'
+    }
+  | ({
+      readonly operation: 'geometry'
+      readonly command: WindowGeometryCommandId
+      readonly status: 'blocked'
+      readonly reason: typeof PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED
+    } & PermissionRequiredMetadata)
+  | {
+      readonly operation: 'geometry'
+      readonly command: WindowGeometryCommandId
+      readonly status: 'blocked'
+      readonly reason:
+        | 'token-invalid'
+        | 'token-expired'
+        | 'token-replayed'
+        | 'native-replaced'
+        | 'no-target'
+        | 'no-history'
+        | 'space-control-unsupported'
+        | 'platform-unsupported'
+    }
+  | {
+      readonly operation: 'geometry'
+      readonly command: WindowGeometryCommandId
+      readonly status: 'failed'
+      readonly reason: 'action-failed'
+    }
+  | {
+      readonly operation: 'list-layouts'
+      readonly status: 'available'
+      readonly layouts: readonly WindowLayoutSummary[]
+    }
+  | {
+      readonly operation: 'list-layouts'
+      readonly status: 'blocked'
+      readonly reason: 'platform-unsupported'
+    }
+  | {
+      readonly operation: 'list-layouts'
+      readonly status: 'failed'
+      readonly reason: 'layout-failed'
+    }
+  | {
+      readonly operation: 'save-layout'
+      readonly status: 'completed'
+      readonly layout: WindowLayoutSummary
+    }
+  | ({
+      readonly operation: 'save-layout'
+      readonly status: 'blocked'
+      readonly reason: typeof PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED
+    } & PermissionRequiredMetadata)
+  | {
+      readonly operation: 'save-layout'
+      readonly status: 'blocked'
+      readonly reason: 'platform-unsupported' | 'layout-limit-reached' | 'no-target'
+    }
+  | {
+      readonly operation: 'save-layout'
+      readonly status: 'failed'
+      readonly reason: 'layout-failed'
+    }
+  | {
+      readonly operation: 'apply-layout'
+      readonly status: 'completed'
+      readonly layoutName: string
+      readonly applied: number
+      readonly skipped: number
+      readonly failed: number
+      readonly total: number
+    }
+  | ({
+      readonly operation: 'apply-layout'
+      readonly status: 'blocked'
+      readonly reason: typeof PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED
+    } & PermissionRequiredMetadata)
+  | {
+      readonly operation: 'apply-layout'
+      readonly status: 'blocked'
+      readonly reason: 'layout-not-found' | 'platform-unsupported'
+    }
+  | {
+      readonly operation: 'apply-layout'
+      readonly status: 'failed'
+      readonly reason: 'layout-failed'
+    }
+  | {
+      readonly operation: 'delete-layout'
+      readonly status: 'completed'
+    }
+  | {
+      readonly operation: 'delete-layout'
+      readonly status: 'blocked'
+      readonly reason: 'layout-not-found' | 'platform-unsupported'
+    }
+  | {
+      readonly operation: 'delete-layout'
+      readonly status: 'failed'
+      readonly reason: 'layout-failed'
+    }
+  | {
+      readonly operation: 'list-menu-bar'
+      readonly status: 'available'
+      readonly appName: string
+      readonly truncated: boolean
+      readonly items: readonly MenuBarDisplayItem[]
+    }
+  | ({
+      readonly operation: 'list-menu-bar'
+      readonly status: 'blocked'
+      readonly reason: typeof PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED
+    } & PermissionRequiredMetadata)
+  | {
+      readonly operation: 'list-menu-bar'
+      readonly status: 'blocked'
+      readonly reason: 'platform-unsupported'
+    }
+  | {
+      readonly operation: 'list-menu-bar'
+      readonly status: 'failed'
+      readonly reason: 'menubar-failed'
+    }
+  | {
+      readonly operation: 'press-menu-bar'
+      readonly status: 'completed'
+    }
+  | ({
+      readonly operation: 'press-menu-bar'
+      readonly status: 'blocked'
+      readonly reason: typeof PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED
+    } & PermissionRequiredMetadata)
+  | {
+      readonly operation: 'press-menu-bar'
+      readonly status: 'blocked'
+      readonly reason:
+        | 'token-invalid'
+        | 'token-expired'
+        | 'token-replayed'
+        | 'native-replaced'
+        | 'platform-unsupported'
+    }
+  | {
+      readonly operation: 'press-menu-bar'
+      readonly status: 'failed'
+      readonly reason: 'action-failed'
+    }
 
 interface TokenRecord {
   readonly epoch: number
   readonly expiresAt: number
   readonly target: NativeTarget
+}
+
+interface MenuBarTokenRecord {
+  readonly epoch: number
+  readonly expiresAt: number
+  readonly target: MenuBarTokenTarget
 }
 
 interface OwnedProcess {
@@ -252,6 +478,8 @@ const MAC_WINDOW_ACTIONS = Object.freeze<readonly PluginWindowManagerActionId[]>
 ])
 const APP_ACTIONS = Object.freeze(['launch'] as const)
 const TOKEN_PATTERN = /^wm_[A-Za-z0-9_-]{32}$/
+const MENUBAR_TOKEN_PATTERN = /^mb_[A-Za-z0-9_-]{32}$/
+const LAYOUT_ID_PATTERN = /^layout_[A-Za-z0-9_-]{4,40}$/
 const TRUSTED_SERVICES = new WeakSet<object>()
 const TRUSTED_PROCESSES = new WeakSet<object>()
 const TRUSTED_TARGETS = new WeakSet<object>()
@@ -712,25 +940,104 @@ function validateToken(value: unknown): string {
   return value
 }
 
-function validateRequest(value: unknown): WindowManagerRequest {
-  const record = exactRecord(value, ['operation', 'action', 'token'], ['operation'])
+function validateMenuBarToken(value: unknown): string {
+  if (typeof value !== 'string' || !MENUBAR_TOKEN_PATTERN.test(value)) invalid()
+  return value
+}
+
+function validateLayoutId(value: unknown): string {
+  if (typeof value !== 'string' || !LAYOUT_ID_PATTERN.test(value)) invalid()
+  return value
+}
+
+function validateLayoutName(value: unknown): string {
   if (
-    record.operation === 'list' &&
-    !Object.hasOwn(record, 'action') &&
-    !Object.hasOwn(record, 'token')
+    typeof value !== 'string' ||
+    value.length < 1 ||
+    value.length > MAX_LAYOUT_NAME_LENGTH ||
+    /[\0\r\n]/.test(value)
   ) {
+    invalid()
+  }
+  try {
+    return sanitizeLayoutName(value)
+  } catch {
+    invalid()
+  }
+}
+
+function validateRequest(value: unknown): WindowManagerRequest {
+  const probe = exactRecord(
+    value,
+    ['operation', 'action', 'token', 'command', 'name', 'layoutId'],
+    ['operation']
+  )
+  const keys = Object.keys(probe)
+  if (probe.operation === 'list' && keys.length === 1) {
     return Object.freeze({ operation: 'list' })
   }
   if (
-    record.operation === 'act' &&
-    Object.hasOwn(record, 'action') &&
-    Object.hasOwn(record, 'token') &&
-    isAction(record.action)
+    probe.operation === 'act' &&
+    keys.length === 3 &&
+    Object.hasOwn(probe, 'action') &&
+    Object.hasOwn(probe, 'token') &&
+    isAction(probe.action)
   ) {
     return Object.freeze({
       operation: 'act',
-      action: record.action,
-      token: validateToken(record.token)
+      action: probe.action,
+      token: validateToken(probe.token)
+    })
+  }
+  if (
+    probe.operation === 'geometry' &&
+    Object.hasOwn(probe, 'command') &&
+    isWindowGeometryCommandId(probe.command)
+  ) {
+    if (keys.length === 2) {
+      return Object.freeze({ operation: 'geometry', command: probe.command })
+    }
+    if (keys.length === 3 && Object.hasOwn(probe, 'token')) {
+      return Object.freeze({
+        operation: 'geometry',
+        command: probe.command,
+        token: validateToken(probe.token)
+      })
+    }
+    invalid()
+  }
+  if (probe.operation === 'list-layouts' && keys.length === 1) {
+    return Object.freeze({ operation: 'list-layouts' })
+  }
+  if (probe.operation === 'save-layout' && keys.length === 2 && Object.hasOwn(probe, 'name')) {
+    return Object.freeze({
+      operation: 'save-layout',
+      name: validateLayoutName(probe.name)
+    })
+  }
+  if (probe.operation === 'apply-layout' && keys.length === 2 && Object.hasOwn(probe, 'layoutId')) {
+    return Object.freeze({
+      operation: 'apply-layout',
+      layoutId: validateLayoutId(probe.layoutId)
+    })
+  }
+  if (
+    probe.operation === 'delete-layout' &&
+    keys.length === 2 &&
+    Object.hasOwn(probe, 'layoutId')
+  ) {
+    return Object.freeze({
+      operation: 'delete-layout',
+      layoutId: validateLayoutId(probe.layoutId)
+    })
+  }
+  if (probe.operation === 'list-menu-bar' && keys.length === 1) {
+    return Object.freeze({ operation: 'list-menu-bar' })
+  }
+  if (probe.operation === 'press-menu-bar' && keys.length === 2 && Object.hasOwn(probe, 'token')) {
+    return Object.freeze({
+      operation: 'press-menu-bar',
+      token: validateMenuBarToken(probe.token)
     })
   }
   invalid()
@@ -827,7 +1134,461 @@ function hasAnyOwnKey(record: Record<string, unknown>, keys: readonly string[]):
   return keys.some((key) => Object.hasOwn(record, key))
 }
 
+function snapshotLayoutSummary(value: unknown): WindowLayoutSummary {
+  const record = exactRecord(value, ['id', 'name', 'windowCount', 'displayCount', 'updatedAt'])
+  if (
+    !Number.isSafeInteger(record.windowCount) ||
+    Number(record.windowCount) < 0 ||
+    Number(record.windowCount) > PLUGIN_WINDOW_MANAGER_MAX_WINDOWS ||
+    !Number.isSafeInteger(record.displayCount) ||
+    Number(record.displayCount) < 0 ||
+    Number(record.displayCount) > 16
+  ) {
+    invalid()
+  }
+  return Object.freeze({
+    id: validateLayoutId(record.id),
+    name: validateLayoutName(record.name),
+    windowCount: Number(record.windowCount),
+    displayCount: Number(record.displayCount),
+    updatedAt: snapshotString(record.updatedAt, 64, 128)
+  })
+}
+
+function snapshotMenuBarDisplayItem(value: unknown): MenuBarDisplayItem {
+  const record = exactRecord(value, ['token', 'title', 'breadcrumb', 'shortcut'])
+  const shortcut = record.shortcut === '' ? '' : snapshotString(record.shortcut, 32, 128)
+  return Object.freeze({
+    token: validateMenuBarToken(record.token),
+    title: snapshotString(record.title, 256, 1024),
+    breadcrumb: snapshotString(record.breadcrumb, 512, 2048),
+    shortcut
+  })
+}
+
+function snapshotCount(value: unknown, max: number): number {
+  if (!Number.isSafeInteger(value) || Number(value) < 0 || Number(value) > max) invalid()
+  return Number(value)
+}
+
 function validateResult(value: unknown): WindowManagerResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || utilTypes.isProxy(value)) {
+    invalid()
+  }
+  const opDesc = Object.getOwnPropertyDescriptor(value, 'operation')
+  const operation = opDesc && 'value' in opDesc ? opDesc.value : undefined
+  const permissionKeys = ['permission', 'guidance', 'settingsUrl'] as const
+
+  if (operation === 'geometry') {
+    const record = exactRecord(
+      value,
+      ['operation', 'command', 'status', 'reason', 'permission', 'guidance', 'settingsUrl'],
+      ['operation', 'command', 'status']
+    )
+    if (!isWindowGeometryCommandId(record.command)) invalid()
+    if (
+      record.status === 'completed' &&
+      !Object.hasOwn(record, 'reason') &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({
+        operation: 'geometry',
+        command: record.command,
+        status: 'completed'
+      })
+    }
+    if (
+      record.status === 'blocked' &&
+      record.reason === PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED
+    ) {
+      validatePermissionRequiredFields(record)
+      return Object.freeze({
+        operation: 'geometry',
+        command: record.command,
+        status: 'blocked',
+        reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+        permission: MACOS_ACCESSIBILITY_PERMISSION,
+        settingsUrl: MACOS_ACCESSIBILITY_SETTINGS_URL,
+        guidance: record.guidance as string
+      })
+    }
+    const geometryBlockedReasons = new Set([
+      'token-invalid',
+      'token-expired',
+      'token-replayed',
+      'native-replaced',
+      'no-target',
+      'no-history',
+      'space-control-unsupported',
+      'platform-unsupported'
+    ])
+    if (
+      record.status === 'blocked' &&
+      typeof record.reason === 'string' &&
+      geometryBlockedReasons.has(record.reason) &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({
+        operation: 'geometry',
+        command: record.command,
+        status: 'blocked',
+        reason: record.reason
+      }) as WindowManagerResult
+    }
+    if (
+      record.status === 'failed' &&
+      record.reason === 'action-failed' &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({
+        operation: 'geometry',
+        command: record.command,
+        status: 'failed',
+        reason: 'action-failed'
+      })
+    }
+    invalid()
+  }
+
+  if (operation === 'list-layouts') {
+    const record = exactRecord(
+      value,
+      ['operation', 'status', 'layouts', 'reason'],
+      ['operation', 'status']
+    )
+    if (
+      record.status === 'available' &&
+      Object.hasOwn(record, 'layouts') &&
+      !Object.hasOwn(record, 'reason')
+    ) {
+      const layouts = Object.freeze(
+        snapshotArray(record.layouts, MAX_SAVED_LAYOUTS).map(snapshotLayoutSummary)
+      )
+      return Object.freeze({ operation: 'list-layouts', status: 'available', layouts })
+    }
+    if (
+      record.status === 'blocked' &&
+      record.reason === 'platform-unsupported' &&
+      !Object.hasOwn(record, 'layouts')
+    ) {
+      return Object.freeze({
+        operation: 'list-layouts',
+        status: 'blocked',
+        reason: 'platform-unsupported'
+      })
+    }
+    if (
+      record.status === 'failed' &&
+      record.reason === 'layout-failed' &&
+      !Object.hasOwn(record, 'layouts')
+    ) {
+      return Object.freeze({
+        operation: 'list-layouts',
+        status: 'failed',
+        reason: 'layout-failed'
+      })
+    }
+    invalid()
+  }
+
+  if (operation === 'save-layout') {
+    const record = exactRecord(
+      value,
+      ['operation', 'status', 'layout', 'reason', 'permission', 'guidance', 'settingsUrl'],
+      ['operation', 'status']
+    )
+    if (
+      record.status === 'completed' &&
+      Object.hasOwn(record, 'layout') &&
+      !Object.hasOwn(record, 'reason') &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({
+        operation: 'save-layout',
+        status: 'completed',
+        layout: snapshotLayoutSummary(record.layout)
+      })
+    }
+    if (
+      record.status === 'blocked' &&
+      record.reason === PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED &&
+      !Object.hasOwn(record, 'layout')
+    ) {
+      validatePermissionRequiredFields(record)
+      return Object.freeze({
+        operation: 'save-layout',
+        status: 'blocked',
+        reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+        permission: MACOS_ACCESSIBILITY_PERMISSION,
+        settingsUrl: MACOS_ACCESSIBILITY_SETTINGS_URL,
+        guidance: record.guidance as string
+      })
+    }
+    if (
+      record.status === 'blocked' &&
+      (record.reason === 'platform-unsupported' ||
+        record.reason === 'layout-limit-reached' ||
+        record.reason === 'no-target') &&
+      !Object.hasOwn(record, 'layout') &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({
+        operation: 'save-layout',
+        status: 'blocked',
+        reason: record.reason
+      })
+    }
+    if (
+      record.status === 'failed' &&
+      record.reason === 'layout-failed' &&
+      !Object.hasOwn(record, 'layout') &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({
+        operation: 'save-layout',
+        status: 'failed',
+        reason: 'layout-failed'
+      })
+    }
+    invalid()
+  }
+
+  if (operation === 'apply-layout') {
+    const record = exactRecord(
+      value,
+      [
+        'operation',
+        'status',
+        'layoutName',
+        'applied',
+        'skipped',
+        'failed',
+        'total',
+        'reason',
+        'permission',
+        'guidance',
+        'settingsUrl'
+      ],
+      ['operation', 'status']
+    )
+    if (
+      record.status === 'completed' &&
+      !Object.hasOwn(record, 'reason') &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({
+        operation: 'apply-layout',
+        status: 'completed',
+        layoutName: validateLayoutName(record.layoutName),
+        applied: snapshotCount(record.applied, PLUGIN_WINDOW_MANAGER_MAX_WINDOWS),
+        skipped: snapshotCount(record.skipped, PLUGIN_WINDOW_MANAGER_MAX_WINDOWS),
+        failed: snapshotCount(record.failed, PLUGIN_WINDOW_MANAGER_MAX_WINDOWS),
+        total: snapshotCount(record.total, PLUGIN_WINDOW_MANAGER_MAX_WINDOWS)
+      })
+    }
+    if (
+      record.status === 'blocked' &&
+      record.reason === PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED &&
+      !hasAnyOwnKey(record, ['layoutName', 'applied', 'skipped', 'failed', 'total'])
+    ) {
+      validatePermissionRequiredFields(record)
+      return Object.freeze({
+        operation: 'apply-layout',
+        status: 'blocked',
+        reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+        permission: MACOS_ACCESSIBILITY_PERMISSION,
+        settingsUrl: MACOS_ACCESSIBILITY_SETTINGS_URL,
+        guidance: record.guidance as string
+      })
+    }
+    if (
+      record.status === 'blocked' &&
+      (record.reason === 'layout-not-found' || record.reason === 'platform-unsupported') &&
+      !hasAnyOwnKey(record, ['layoutName', 'applied', 'skipped', 'failed', 'total']) &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({
+        operation: 'apply-layout',
+        status: 'blocked',
+        reason: record.reason
+      })
+    }
+    if (
+      record.status === 'failed' &&
+      record.reason === 'layout-failed' &&
+      !hasAnyOwnKey(record, ['layoutName', 'applied', 'skipped', 'failed', 'total']) &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({
+        operation: 'apply-layout',
+        status: 'failed',
+        reason: 'layout-failed'
+      })
+    }
+    invalid()
+  }
+
+  if (operation === 'delete-layout') {
+    const record = exactRecord(value, ['operation', 'status', 'reason'], ['operation', 'status'])
+    if (record.status === 'completed' && !Object.hasOwn(record, 'reason')) {
+      return Object.freeze({ operation: 'delete-layout', status: 'completed' })
+    }
+    if (
+      record.status === 'blocked' &&
+      (record.reason === 'layout-not-found' || record.reason === 'platform-unsupported')
+    ) {
+      return Object.freeze({
+        operation: 'delete-layout',
+        status: 'blocked',
+        reason: record.reason
+      })
+    }
+    if (record.status === 'failed' && record.reason === 'layout-failed') {
+      return Object.freeze({
+        operation: 'delete-layout',
+        status: 'failed',
+        reason: 'layout-failed'
+      })
+    }
+    invalid()
+  }
+
+  if (operation === 'list-menu-bar') {
+    const record = exactRecord(
+      value,
+      [
+        'operation',
+        'status',
+        'appName',
+        'truncated',
+        'items',
+        'reason',
+        'permission',
+        'guidance',
+        'settingsUrl'
+      ],
+      ['operation', 'status']
+    )
+    if (
+      record.status === 'available' &&
+      typeof record.truncated === 'boolean' &&
+      !Object.hasOwn(record, 'reason') &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      const appName = record.appName === '' ? '' : snapshotString(record.appName, 128, 512)
+      const items = Object.freeze(
+        snapshotArray(record.items, MAX_MENUBAR_ITEMS_HARD_CAP).map(snapshotMenuBarDisplayItem)
+      )
+      return Object.freeze({
+        operation: 'list-menu-bar',
+        status: 'available',
+        appName,
+        truncated: record.truncated,
+        items
+      })
+    }
+    if (
+      record.status === 'blocked' &&
+      record.reason === PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED &&
+      !hasAnyOwnKey(record, ['appName', 'truncated', 'items'])
+    ) {
+      validatePermissionRequiredFields(record)
+      return Object.freeze({
+        operation: 'list-menu-bar',
+        status: 'blocked',
+        reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+        permission: MACOS_ACCESSIBILITY_PERMISSION,
+        settingsUrl: MACOS_ACCESSIBILITY_SETTINGS_URL,
+        guidance: record.guidance as string
+      })
+    }
+    if (
+      record.status === 'blocked' &&
+      record.reason === 'platform-unsupported' &&
+      !hasAnyOwnKey(record, ['appName', 'truncated', 'items']) &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({
+        operation: 'list-menu-bar',
+        status: 'blocked',
+        reason: 'platform-unsupported'
+      })
+    }
+    if (
+      record.status === 'failed' &&
+      record.reason === 'menubar-failed' &&
+      !hasAnyOwnKey(record, ['appName', 'truncated', 'items']) &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({
+        operation: 'list-menu-bar',
+        status: 'failed',
+        reason: 'menubar-failed'
+      })
+    }
+    invalid()
+  }
+
+  if (operation === 'press-menu-bar') {
+    const record = exactRecord(
+      value,
+      ['operation', 'status', 'reason', 'permission', 'guidance', 'settingsUrl'],
+      ['operation', 'status']
+    )
+    if (
+      record.status === 'completed' &&
+      !Object.hasOwn(record, 'reason') &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({ operation: 'press-menu-bar', status: 'completed' })
+    }
+    if (
+      record.status === 'blocked' &&
+      record.reason === PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED
+    ) {
+      validatePermissionRequiredFields(record)
+      return Object.freeze({
+        operation: 'press-menu-bar',
+        status: 'blocked',
+        reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+        permission: MACOS_ACCESSIBILITY_PERMISSION,
+        settingsUrl: MACOS_ACCESSIBILITY_SETTINGS_URL,
+        guidance: record.guidance as string
+      })
+    }
+    const menuBlockedReasons = new Set([
+      'token-invalid',
+      'token-expired',
+      'token-replayed',
+      'native-replaced',
+      'platform-unsupported'
+    ])
+    if (
+      record.status === 'blocked' &&
+      typeof record.reason === 'string' &&
+      menuBlockedReasons.has(record.reason) &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({
+        operation: 'press-menu-bar',
+        status: 'blocked',
+        reason: record.reason
+      }) as WindowManagerResult
+    }
+    if (
+      record.status === 'failed' &&
+      record.reason === 'action-failed' &&
+      !hasAnyOwnKey(record, permissionKeys)
+    ) {
+      return Object.freeze({
+        operation: 'press-menu-bar',
+        status: 'failed',
+        reason: 'action-failed'
+      })
+    }
+    invalid()
+  }
+
   const record = exactRecord(
     value,
     [
@@ -843,7 +1604,6 @@ function validateResult(value: unknown): WindowManagerResult {
     ],
     ['operation', 'status']
   )
-  const permissionKeys = ['permission', 'guidance', 'settingsUrl'] as const
   if (record.operation === 'list') {
     if (
       record.status === 'available' &&
@@ -1393,6 +2153,169 @@ export function createFixedPluginWindowManagerService(
     },
     parseAction(stdout: string): void {
       parseAction(stdout, platform)
+    },
+    startSnapshot(): PluginWindowManagerProcess {
+      if (platform === 'darwin') {
+        return start(
+          macExecutable,
+          ['-l', 'JavaScript', '-e', MAC_AX_SNAPSHOT_SCRIPT],
+          '/usr/bin',
+          macEnvironment
+        )
+      }
+      if (platform === 'win32') {
+        return start(
+          windowsExecutable,
+          [
+            '-NoLogo',
+            '-NoProfile',
+            '-NonInteractive',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-Command',
+            WIN_WINDOW_SNAPSHOT_SCRIPT
+          ],
+          windowsExecutableDirectory,
+          windowsEnvironment
+        )
+      }
+      invalid()
+    },
+    startSetFrame(window: AxWindowInfo, frame: AxRect): PluginWindowManagerProcess {
+      const x = String(Math.round(frame.x))
+      const y = String(Math.round(frame.y))
+      const w = String(Math.max(1, Math.round(frame.width)))
+      const h = String(Math.max(1, Math.round(frame.height)))
+      if (platform === 'darwin') {
+        safeWindowNativeId(window.nativeId, 'darwin', window.pid)
+        return start(
+          macExecutable,
+          [
+            '-l',
+            'JavaScript',
+            '-e',
+            MAC_AX_SET_FRAME_SCRIPT,
+            String(window.pid),
+            window.startTime,
+            window.bundleId ?? '',
+            window.nativeId,
+            x,
+            y,
+            w,
+            h
+          ],
+          '/usr/bin',
+          macEnvironment
+        )
+      }
+      if (platform === 'win32') {
+        safeWindowNativeId(window.nativeId, 'win32', window.pid)
+        return start(
+          windowsExecutable,
+          [
+            '-NoLogo',
+            '-NoProfile',
+            '-NonInteractive',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-Command',
+            WIN_WINDOW_SET_FRAME_SCRIPT,
+            window.nativeId,
+            String(window.pid),
+            window.startTime,
+            x,
+            y,
+            w,
+            h
+          ],
+          windowsExecutableDirectory,
+          windowsEnvironment
+        )
+      }
+      invalid()
+    },
+    startSwitchSpace(direction: 'next' | 'previous'): PluginWindowManagerProcess {
+      if (platform !== 'darwin') {
+        throw new WindowAxUnsupportedError('space-control-unsupported')
+      }
+      if (direction !== 'next' && direction !== 'previous') invalid()
+      return start(
+        macExecutable,
+        ['-l', 'JavaScript', '-e', MAC_AX_SPACE_SWITCH_SCRIPT, direction],
+        '/usr/bin',
+        macEnvironment
+      )
+    },
+    startMenuBarList(budget: MenuBarEnumerationBudget): PluginWindowManagerProcess {
+      if (platform !== 'darwin') {
+        throw new WindowAxUnsupportedError('platform-unsupported')
+      }
+      return start(
+        macExecutable,
+        [
+          '-l',
+          'JavaScript',
+          '-e',
+          MAC_AX_MENUBAR_LIST_SCRIPT,
+          String(budget.maxDepth),
+          String(budget.maxNodes),
+          String(budget.maxItems),
+          String(budget.maxChildrenPerMenu),
+          String(budget.timeBudgetMs)
+        ],
+        '/usr/bin',
+        macEnvironment
+      )
+    },
+    startMenuBarPress(target: MenuBarTokenTarget): PluginWindowManagerProcess {
+      if (platform !== 'darwin') {
+        throw new WindowAxUnsupportedError('platform-unsupported')
+      }
+      return start(
+        macExecutable,
+        [
+          '-l',
+          'JavaScript',
+          '-e',
+          MAC_AX_MENUBAR_PRESS_SCRIPT,
+          String(target.pid),
+          target.startTime,
+          target.bundleId ?? '',
+          JSON.stringify(target.path)
+        ],
+        '/usr/bin',
+        macEnvironment
+      )
+    },
+    parseSnapshot(stdout: string): AxSystemSnapshot {
+      try {
+        return parseAxSnapshot(stdout, platform)
+      } catch (error) {
+        if (error instanceof WindowAxPermissionError) {
+          throw new WindowManagerPermissionRequiredError()
+        }
+        throw error
+      }
+    },
+    parseFrameAction(stdout: string): void {
+      try {
+        parseAxActionResult(stdout, platform)
+      } catch (error) {
+        if (error instanceof WindowAxPermissionError) {
+          throw new WindowManagerPermissionRequiredError()
+        }
+        throw error
+      }
+    },
+    parseMenuBar(stdout: string): MenuBarSnapshot {
+      try {
+        return parseMacMenuBarSnapshot(stdout)
+      } catch (error) {
+        if (error instanceof WindowAxPermissionError) {
+          throw new WindowManagerPermissionRequiredError()
+        }
+        throw error
+      }
     }
   }) as TrustedPluginWindowManagerService
   TRUSTED_SERVICES.add(service)
@@ -1445,15 +2368,28 @@ async function awaitWithAbort<T>(operation: Promise<T>, signal: AbortSignal): Pr
 export function createPluginWindowManagerCapabilities(
   rawOptions: PluginWindowManagerCapabilitiesOptions
 ): PluginWindowManagerCapabilities {
-  const options = exactRecord(rawOptions, [
-    'activation',
-    'platform',
-    'resolveCurrentActivation',
-    'resolveHostGeneration',
-    'authorizeShell',
-    'watchShellPermissionRevoked',
-    'service'
-  ])
+  const options = exactRecord(
+    rawOptions,
+    [
+      'activation',
+      'platform',
+      'resolveCurrentActivation',
+      'resolveHostGeneration',
+      'authorizeShell',
+      'watchShellPermissionRevoked',
+      'service',
+      'layoutStoragePath'
+    ],
+    [
+      'activation',
+      'platform',
+      'resolveCurrentActivation',
+      'resolveHostGeneration',
+      'authorizeShell',
+      'watchShellPermissionRevoked',
+      'service'
+    ]
+  )
   if (
     typeof options.platform !== 'string' ||
     typeof options.resolveCurrentActivation !== 'function' ||
@@ -1466,7 +2402,13 @@ export function createPluginWindowManagerCapabilities(
     utilTypes.isProxy(options.watchShellPermissionRevoked) ||
     !options.service ||
     typeof options.service !== 'object' ||
-    !TRUSTED_SERVICES.has(options.service)
+    !TRUSTED_SERVICES.has(options.service) ||
+    (Object.hasOwn(options, 'layoutStoragePath') &&
+      options.layoutStoragePath !== null &&
+      options.layoutStoragePath !== undefined &&
+      (typeof options.layoutStoragePath !== 'string' ||
+        options.layoutStoragePath.length < 1 ||
+        /[\0\r\n]/.test(options.layoutStoragePath)))
   ) {
     invalid()
   }
@@ -1487,6 +2429,61 @@ export function createPluginWindowManagerCapabilities(
     service,
     'parseAction'
   )
+  const startSnapshot = dataMethod<TrustedPluginWindowManagerService['startSnapshot']>(
+    service,
+    'startSnapshot'
+  )
+  const startSetFrame = dataMethod<TrustedPluginWindowManagerService['startSetFrame']>(
+    service,
+    'startSetFrame'
+  )
+  const startSwitchSpace = dataMethod<TrustedPluginWindowManagerService['startSwitchSpace']>(
+    service,
+    'startSwitchSpace'
+  )
+  const startMenuBarList = dataMethod<TrustedPluginWindowManagerService['startMenuBarList']>(
+    service,
+    'startMenuBarList'
+  )
+  const startMenuBarPress = dataMethod<TrustedPluginWindowManagerService['startMenuBarPress']>(
+    service,
+    'startMenuBarPress'
+  )
+  const parseServiceSnapshot = dataMethod<TrustedPluginWindowManagerService['parseSnapshot']>(
+    service,
+    'parseSnapshot'
+  )
+  const parseServiceFrameAction = dataMethod<TrustedPluginWindowManagerService['parseFrameAction']>(
+    service,
+    'parseFrameAction'
+  )
+  const parseServiceMenuBar = dataMethod<TrustedPluginWindowManagerService['parseMenuBar']>(
+    service,
+    'parseMenuBar'
+  )
+  const explicitLayoutPath = Object.hasOwn(options, 'layoutStoragePath')
+    ? ((options.layoutStoragePath as string | null | undefined) ?? null)
+    : undefined
+  let resolvedLayoutStore: WindowLayoutStore | null =
+    explicitLayoutPath !== undefined ? new WindowLayoutStore(explicitLayoutPath) : null
+  const getLayoutStore = async (): Promise<WindowLayoutStore> => {
+    if (resolvedLayoutStore) return resolvedLayoutStore
+    let storagePath: string | null = null
+    if (typeof process.versions?.electron === 'string') {
+      try {
+        const electron = await import('electron')
+        const userData = electron?.app?.getPath?.('userData')
+        if (typeof userData === 'string' && userData.length > 0) {
+          storagePath = path.join(userData, 'window-ax', 'layouts.json')
+        }
+      } catch {
+        storagePath = null
+      }
+    }
+    resolvedLayoutStore = new WindowLayoutStore(storagePath)
+    return resolvedLayoutStore
+  }
+  const frameHistory = new WindowFrameHistory()
   const resolveCurrentActivation =
     options.resolveCurrentActivation as PluginWindowManagerCapabilitiesOptions['resolveCurrentActivation']
   const resolveHostGeneration =
@@ -1498,7 +2495,10 @@ export function createPluginWindowManagerCapabilities(
   const owned = new Set<OwnedProcess>()
   const tokens = new Map<string, TokenRecord>()
   const retiredTokens = new Map<string, number>()
+  const menuBarTokens = new Map<string, MenuBarTokenRecord>()
+  const retiredMenuBarTokens = new Map<string, number>()
   let listEpoch = 0
+  let menuBarEpoch = 0
   let closed = false
   let revoked = false
   let closePromise: Promise<void> | null = null
@@ -1507,20 +2507,32 @@ export function createPluginWindowManagerCapabilities(
   let permissionDisposer: (() => void) | null = null
   let permissionWatcherAvailable = true
 
-  const trimRetiredTokens = (): void => {
-    while (retiredTokens.size > 1024) {
-      const oldest = retiredTokens.keys().next().value
+  const trimRetiredMap = (map: Map<string, number>): void => {
+    while (map.size > 1024) {
+      const oldest = map.keys().next().value
       if (typeof oldest !== 'string') break
-      retiredTokens.delete(oldest)
+      map.delete(oldest)
     }
   }
   const retireToken = (token: string): void => {
     retiredTokens.set(token, Date.now())
-    trimRetiredTokens()
+    trimRetiredMap(retiredTokens)
   }
-  const retireAllTokens = (): void => {
+  const retireMenuBarToken = (token: string): void => {
+    retiredMenuBarTokens.set(token, Date.now())
+    trimRetiredMap(retiredMenuBarTokens)
+  }
+  const retireAllMenuBarTokens = (): void => {
+    for (const token of menuBarTokens.keys()) retireMenuBarToken(token)
+    menuBarTokens.clear()
+  }
+  const retireWindowTokens = (): void => {
     for (const token of tokens.keys()) retireToken(token)
     tokens.clear()
+  }
+  const retireAllTokens = (): void => {
+    retireWindowTokens()
+    retireAllMenuBarTokens()
   }
   const beginOperation = (): (() => void) => {
     if (closed) throw new PluginHostCapabilityError('PLUGIN_HOST_CAPABILITY_CANCELLED')
@@ -1684,6 +2696,14 @@ export function createPluginWindowManagerCapabilities(
     return parseServiceInventory.call(service, stdout)
   }
 
+  const snapshotNative = async (
+    context: PluginSecurityContext,
+    signal: AbortSignal
+  ): Promise<AxSystemSnapshot> => {
+    const stdout = await runProcess(() => startSnapshot.call(service), context, signal)
+    return parseServiceSnapshot.call(service, stdout)
+  }
+
   const createToken = (target: NativeTarget, epoch: number): string => {
     let token = ''
     do {
@@ -1712,8 +2732,60 @@ export function createPluginWindowManagerCapabilities(
     return Object.freeze({ target: record.target })
   }
 
+  const createMenuBarToken = (target: MenuBarTokenTarget, epoch: number): string => {
+    let token = ''
+    do {
+      token = `mb_${randomBytes(24).toString('base64url')}`
+    } while (menuBarTokens.has(token) || retiredMenuBarTokens.has(token))
+    menuBarTokens.set(
+      token,
+      Object.freeze({ epoch, expiresAt: Date.now() + PLUGIN_WINDOW_MANAGER_TOKEN_TTL_MS, target })
+    )
+    return token
+  }
+
+  const consumeMenuBarToken = (
+    token: string
+  ): {
+    readonly target?: MenuBarTokenTarget
+    readonly reason?: 'token-invalid' | 'token-expired' | 'token-replayed'
+  } => {
+    if (retiredMenuBarTokens.has(token)) return Object.freeze({ reason: 'token-replayed' })
+    const record = menuBarTokens.get(token)
+    if (!record) return Object.freeze({ reason: 'token-invalid' })
+    menuBarTokens.delete(token)
+    retireMenuBarToken(token)
+    if (record.epoch !== menuBarEpoch) return Object.freeze({ reason: 'token-replayed' })
+    if (Date.now() >= record.expiresAt) return Object.freeze({ reason: 'token-expired' })
+    return Object.freeze({ target: record.target })
+  }
+
   const actionsForWindow = (): readonly PluginWindowManagerActionId[] =>
     platform === 'darwin' ? MAC_WINDOW_ACTIONS : WINDOWS_ACTIONS
+
+  const unsupportedPlatformResult = (req: WindowManagerRequest): WindowManagerResult => {
+    if (req.operation === 'act') {
+      return Object.freeze({
+        operation: 'act',
+        action: req.action,
+        status: 'blocked',
+        reason: 'platform-unsupported'
+      })
+    }
+    if (req.operation === 'geometry') {
+      return Object.freeze({
+        operation: 'geometry',
+        command: req.command,
+        status: 'blocked',
+        reason: 'platform-unsupported'
+      })
+    }
+    return Object.freeze({
+      operation: req.operation,
+      status: 'blocked',
+      reason: 'platform-unsupported'
+    }) as WindowManagerResult
+  }
 
   const definition: PluginHostCapabilityDefinition = Object.freeze<PluginHostCapabilityDefinition>({
     id: 'system.window-manager',
@@ -1730,19 +2802,12 @@ export function createPluginWindowManagerCapabilities(
       if (closed) throw new PluginHostCapabilityError('PLUGIN_HOST_CAPABILITY_CANCELLED')
       const normalized = request as WindowManagerRequest
       if (platform !== 'win32' && platform !== 'darwin') {
-        return normalized.operation === 'list'
-          ? Object.freeze({ operation: 'list', status: 'blocked', reason: 'platform-unsupported' })
-          : Object.freeze({
-              operation: 'act',
-              action: normalized.action,
-              status: 'blocked',
-              reason: 'platform-unsupported'
-            })
+        return unsupportedPlatformResult(normalized)
       }
 
       if (normalized.operation === 'list') {
         listEpoch += 1
-        retireAllTokens()
+        retireWindowTokens()
         let inventory: NativeInventory
         try {
           inventory = await listNative(context, signal)
@@ -1791,6 +2856,504 @@ export function createPluginWindowManagerCapabilities(
           platform,
           items: Object.freeze(items)
         })
+      }
+
+      if (normalized.operation === 'geometry') {
+        assertAdmission(context, signal)
+        let tokenizedWindow: NativeWindowTarget | null = null
+        if (normalized.token) {
+          const consumed = consumeToken(normalized.token)
+          if (!consumed.target) {
+            return Object.freeze({
+              operation: 'geometry',
+              command: normalized.command,
+              status: 'blocked',
+              reason: consumed.reason ?? 'token-invalid'
+            })
+          }
+          if (consumed.target.kind !== 'window') {
+            return Object.freeze({
+              operation: 'geometry',
+              command: normalized.command,
+              status: 'blocked',
+              reason: 'token-invalid'
+            })
+          }
+          tokenizedWindow = consumed.target
+        }
+
+        if (isSpaceCommand(normalized.command)) {
+          if (platform !== 'darwin') {
+            return Object.freeze({
+              operation: 'geometry',
+              command: normalized.command,
+              status: 'blocked',
+              reason: 'space-control-unsupported'
+            })
+          }
+          try {
+            const stdout = await runProcess(
+              () =>
+                startSwitchSpace.call(
+                  service,
+                  normalized.command === 'next-space' ? 'next' : 'previous'
+                ),
+              context,
+              signal
+            )
+            parseServiceFrameAction.call(service, stdout)
+            assertAdmission(context, signal)
+            return Object.freeze({
+              operation: 'geometry',
+              command: normalized.command,
+              status: 'completed'
+            })
+          } catch (error) {
+            if (error instanceof PluginHostCapabilityError) throw error
+            if (error instanceof WindowManagerPermissionRequiredError) {
+              return Object.freeze({
+                operation: 'geometry',
+                command: normalized.command,
+                status: 'blocked',
+                reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+                permission: error.permission,
+                settingsUrl: error.settingsUrl,
+                guidance: error.guidance
+              })
+            }
+            if (error instanceof WindowAxUnsupportedError) {
+              return Object.freeze({
+                operation: 'geometry',
+                command: normalized.command,
+                status: 'blocked',
+                reason: 'space-control-unsupported'
+              })
+            }
+            return Object.freeze({
+              operation: 'geometry',
+              command: normalized.command,
+              status: 'failed',
+              reason: 'action-failed'
+            })
+          }
+        }
+
+        let snapshot: AxSystemSnapshot
+        try {
+          snapshot = await snapshotNative(context, signal)
+        } catch (error) {
+          if (error instanceof PluginHostCapabilityError) throw error
+          if (error instanceof WindowManagerPermissionRequiredError) {
+            return Object.freeze({
+              operation: 'geometry',
+              command: normalized.command,
+              status: 'blocked',
+              reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+              permission: error.permission,
+              settingsUrl: error.settingsUrl,
+              guidance: error.guidance
+            })
+          }
+          return Object.freeze({
+            operation: 'geometry',
+            command: normalized.command,
+            status: 'failed',
+            reason: 'action-failed'
+          })
+        }
+
+        if (snapshot.displays.length === 0 || snapshot.windows.length === 0) {
+          return Object.freeze({
+            operation: 'geometry',
+            command: normalized.command,
+            status: 'blocked',
+            reason: tokenizedWindow ? 'native-replaced' : 'no-target'
+          })
+        }
+
+        const targetWindow = tokenizedWindow
+          ? snapshot.windows.find(
+              (entry) =>
+                entry.pid === tokenizedWindow.pid &&
+                entry.nativeId === tokenizedWindow.nativeId &&
+                entry.startTime === tokenizedWindow.startTime
+            )
+          : (snapshot.windows.find((entry) => entry.isFront && !entry.isMinimized) ??
+            snapshot.windows.find((entry) => !entry.isMinimized) ??
+            snapshot.windows[0])
+
+        if (!targetWindow) {
+          return Object.freeze({
+            operation: 'geometry',
+            command: normalized.command,
+            status: 'blocked',
+            reason: tokenizedWindow ? 'native-replaced' : 'no-target'
+          })
+        }
+
+        let targetFrame: AxRect | null
+        let recordedHistory = false
+        if (normalized.command === 'restore-frame') {
+          const previous = frameHistory.pop(targetWindow.nativeId)
+          if (!previous) {
+            return Object.freeze({
+              operation: 'geometry',
+              command: normalized.command,
+              status: 'blocked',
+              reason: 'no-history'
+            })
+          }
+          const display = findDisplayForRect(previous, snapshot.displays)
+          targetFrame = clampRectToBounds(previous, display.visibleFrame)
+        } else {
+          targetFrame = computeWindowCommandFrame(
+            normalized.command,
+            targetWindow.frame,
+            snapshot.displays
+          )
+          if (!targetFrame) {
+            return Object.freeze({
+              operation: 'geometry',
+              command: normalized.command,
+              status: 'blocked',
+              reason: 'no-target'
+            })
+          }
+          frameHistory.record(targetWindow.nativeId, targetWindow.frame)
+          recordedHistory = true
+        }
+
+        assertAdmission(context, signal)
+        try {
+          const stdout = await runProcess(
+            () => startSetFrame.call(service, targetWindow, targetFrame),
+            context,
+            signal
+          )
+          parseServiceFrameAction.call(service, stdout)
+          assertAdmission(context, signal)
+          return Object.freeze({
+            operation: 'geometry',
+            command: normalized.command,
+            status: 'completed'
+          })
+        } catch (error) {
+          if (recordedHistory) frameHistory.pop(targetWindow.nativeId)
+          if (error instanceof PluginHostCapabilityError) throw error
+          if (error instanceof WindowManagerPermissionRequiredError) {
+            return Object.freeze({
+              operation: 'geometry',
+              command: normalized.command,
+              status: 'blocked',
+              reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+              permission: error.permission,
+              settingsUrl: error.settingsUrl,
+              guidance: error.guidance
+            })
+          }
+          if (error instanceof WindowAxIdentityChangedError) {
+            return Object.freeze({
+              operation: 'geometry',
+              command: normalized.command,
+              status: 'blocked',
+              reason: 'native-replaced'
+            })
+          }
+          return Object.freeze({
+            operation: 'geometry',
+            command: normalized.command,
+            status: 'failed',
+            reason: 'action-failed'
+          })
+        }
+      }
+
+      if (normalized.operation === 'list-layouts') {
+        assertAdmission(context, signal)
+        try {
+          const store = await getLayoutStore()
+          const layouts = (await store.list()).map(summarizeLayout)
+          return Object.freeze({
+            operation: 'list-layouts',
+            status: 'available',
+            layouts: Object.freeze(layouts)
+          })
+        } catch (error) {
+          if (error instanceof PluginHostCapabilityError) throw error
+          return Object.freeze({
+            operation: 'list-layouts',
+            status: 'failed',
+            reason: 'layout-failed'
+          })
+        }
+      }
+
+      if (normalized.operation === 'save-layout') {
+        assertAdmission(context, signal)
+        let snapshot: AxSystemSnapshot
+        try {
+          snapshot = await snapshotNative(context, signal)
+        } catch (error) {
+          if (error instanceof PluginHostCapabilityError) throw error
+          if (error instanceof WindowManagerPermissionRequiredError) {
+            return Object.freeze({
+              operation: 'save-layout',
+              status: 'blocked',
+              reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+              permission: error.permission,
+              settingsUrl: error.settingsUrl,
+              guidance: error.guidance
+            })
+          }
+          return Object.freeze({
+            operation: 'save-layout',
+            status: 'failed',
+            reason: 'layout-failed'
+          })
+        }
+        if (snapshot.displays.length === 0 || snapshot.windows.length === 0) {
+          return Object.freeze({
+            operation: 'save-layout',
+            status: 'blocked',
+            reason: 'no-target'
+          })
+        }
+        try {
+          const store = await getLayoutStore()
+          const saved = await store.save(normalized.name, snapshot.windows, snapshot.displays)
+          return Object.freeze({
+            operation: 'save-layout',
+            status: 'completed',
+            layout: summarizeLayout(saved)
+          })
+        } catch (error) {
+          if (error instanceof PluginHostCapabilityError) throw error
+          if (error instanceof Error && error.message === 'WINDOW_LAYOUT_LIMIT_REACHED') {
+            return Object.freeze({
+              operation: 'save-layout',
+              status: 'blocked',
+              reason: 'layout-limit-reached'
+            })
+          }
+          return Object.freeze({
+            operation: 'save-layout',
+            status: 'failed',
+            reason: 'layout-failed'
+          })
+        }
+      }
+
+      if (normalized.operation === 'apply-layout') {
+        assertAdmission(context, signal)
+        const store = await getLayoutStore()
+        const layout = await store.get(normalized.layoutId)
+        if (!layout) {
+          return Object.freeze({
+            operation: 'apply-layout',
+            status: 'blocked',
+            reason: 'layout-not-found'
+          })
+        }
+        let snapshot: AxSystemSnapshot
+        try {
+          snapshot = await snapshotNative(context, signal)
+        } catch (error) {
+          if (error instanceof PluginHostCapabilityError) throw error
+          if (error instanceof WindowManagerPermissionRequiredError) {
+            return Object.freeze({
+              operation: 'apply-layout',
+              status: 'blocked',
+              reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+              permission: error.permission,
+              settingsUrl: error.settingsUrl,
+              guidance: error.guidance
+            })
+          }
+          return Object.freeze({
+            operation: 'apply-layout',
+            status: 'failed',
+            reason: 'layout-failed'
+          })
+        }
+        const plan = planLayoutApplication(layout, snapshot.windows, snapshot.displays)
+        let applied = 0
+        let failed = 0
+        for (const move of plan.moves) {
+          assertAdmission(context, signal)
+          frameHistory.record(move.targetWindow.nativeId, move.targetWindow.frame)
+          try {
+            const stdout = await runProcess(
+              () => startSetFrame.call(service, move.targetWindow, move.targetFrame),
+              context,
+              signal
+            )
+            parseServiceFrameAction.call(service, stdout)
+            applied += 1
+          } catch (error) {
+            frameHistory.pop(move.targetWindow.nativeId)
+            if (error instanceof PluginHostCapabilityError) throw error
+            if (error instanceof WindowManagerPermissionRequiredError) {
+              return Object.freeze({
+                operation: 'apply-layout',
+                status: 'blocked',
+                reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+                permission: error.permission,
+                settingsUrl: error.settingsUrl,
+                guidance: error.guidance
+              })
+            }
+            failed += 1
+          }
+        }
+        return Object.freeze({
+          operation: 'apply-layout',
+          status: 'completed',
+          layoutName: layout.name,
+          applied,
+          skipped: plan.skippedEntries.length,
+          failed,
+          total: layout.windows.length
+        })
+      }
+
+      if (normalized.operation === 'delete-layout') {
+        assertAdmission(context, signal)
+        try {
+          const store = await getLayoutStore()
+          const deleted = await store.delete(normalized.layoutId)
+          if (!deleted) {
+            return Object.freeze({
+              operation: 'delete-layout',
+              status: 'blocked',
+              reason: 'layout-not-found'
+            })
+          }
+          return Object.freeze({ operation: 'delete-layout', status: 'completed' })
+        } catch (error) {
+          if (error instanceof PluginHostCapabilityError) throw error
+          return Object.freeze({
+            operation: 'delete-layout',
+            status: 'failed',
+            reason: 'layout-failed'
+          })
+        }
+      }
+
+      if (normalized.operation === 'list-menu-bar') {
+        assertAdmission(context, signal)
+        if (platform !== 'darwin') {
+          return Object.freeze({
+            operation: 'list-menu-bar',
+            status: 'blocked',
+            reason: 'platform-unsupported'
+          })
+        }
+        menuBarEpoch += 1
+        retireAllMenuBarTokens()
+        let snapshot: MenuBarSnapshot
+        try {
+          const stdout = await runProcess(
+            () => startMenuBarList.call(service, DEFAULT_MENUBAR_BUDGET),
+            context,
+            signal
+          )
+          snapshot = parseServiceMenuBar.call(service, stdout)
+        } catch (error) {
+          if (error instanceof PluginHostCapabilityError) throw error
+          if (error instanceof WindowManagerPermissionRequiredError) {
+            return Object.freeze({
+              operation: 'list-menu-bar',
+              status: 'blocked',
+              reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+              permission: error.permission,
+              settingsUrl: error.settingsUrl,
+              guidance: error.guidance
+            })
+          }
+          return Object.freeze({
+            operation: 'list-menu-bar',
+            status: 'failed',
+            reason: 'menubar-failed'
+          })
+        }
+        assertAdmission(context, signal)
+        const epoch = menuBarEpoch
+        const items: MenuBarDisplayItem[] = snapshot.items.map((item) =>
+          Object.freeze({
+            token: createMenuBarToken(
+              Object.freeze({
+                pid: snapshot.pid,
+                startTime: snapshot.startTime,
+                bundleId: snapshot.bundleId,
+                path: item.path
+              }),
+              epoch
+            ),
+            title: item.title,
+            breadcrumb: item.breadcrumb,
+            shortcut: item.shortcut
+          })
+        )
+        return Object.freeze({
+          operation: 'list-menu-bar',
+          status: 'available',
+          appName: snapshot.appName,
+          truncated: snapshot.truncated,
+          items: Object.freeze(items)
+        })
+      }
+
+      if (normalized.operation === 'press-menu-bar') {
+        assertAdmission(context, signal)
+        if (platform !== 'darwin') {
+          return Object.freeze({
+            operation: 'press-menu-bar',
+            status: 'blocked',
+            reason: 'platform-unsupported'
+          })
+        }
+        const consumed = consumeMenuBarToken(normalized.token)
+        if (!consumed.target) {
+          return Object.freeze({
+            operation: 'press-menu-bar',
+            status: 'blocked',
+            reason: consumed.reason ?? 'token-invalid'
+          })
+        }
+        try {
+          const stdout = await runProcess(
+            () => startMenuBarPress.call(service, consumed.target!),
+            context,
+            signal
+          )
+          parseServiceFrameAction.call(service, stdout)
+          assertAdmission(context, signal)
+          return Object.freeze({ operation: 'press-menu-bar', status: 'completed' })
+        } catch (error) {
+          if (error instanceof PluginHostCapabilityError) throw error
+          if (error instanceof WindowManagerPermissionRequiredError) {
+            return Object.freeze({
+              operation: 'press-menu-bar',
+              status: 'blocked',
+              reason: PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED,
+              permission: error.permission,
+              settingsUrl: error.settingsUrl,
+              guidance: error.guidance
+            })
+          }
+          if (error instanceof WindowAxIdentityChangedError) {
+            return Object.freeze({
+              operation: 'press-menu-bar',
+              status: 'blocked',
+              reason: 'native-replaced'
+            })
+          }
+          return Object.freeze({
+            operation: 'press-menu-bar',
+            status: 'failed',
+            reason: 'action-failed'
+          })
+        }
       }
 
       assertAdmission(context, signal)
