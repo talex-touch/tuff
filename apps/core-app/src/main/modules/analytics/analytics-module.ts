@@ -64,7 +64,8 @@ const MESSAGE_REPORT_BATCH_SIZE = 25
 const MESSAGE_REPORT_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const MESSAGE_REPORT_JITTER_RATIO = 0.2
 const MESSAGE_REPORT_FAILURE_LOG_THROTTLE_MS = 3 * 60_000
-const MESSAGE_REPORT_CIRCUIT_OPEN_AFTER_FAILURES = 3
+const MESSAGE_REPORT_REQUEST_TIMEOUT_MS = 6_000
+const MESSAGE_REPORT_CIRCUIT_OPEN_AFTER_FAILURES = 2
 const MESSAGE_REPORT_CIRCUIT_BASE_COOLDOWN_MS = 10 * 60_000
 const MESSAGE_REPORT_CIRCUIT_MAX_COOLDOWN_MS = 60 * 60_000
 const MESSAGE_REPORT_HEALTH_LOG_INTERVAL_MS = 5 * 60_000
@@ -602,7 +603,12 @@ export class AnalyticsModule extends BaseModule {
     }
 
     this.pruneMessageReportQueue(now)
-    this.scheduleMessageReportFlush(MESSAGE_REPORT_BASE_DELAY_MS, true)
+    const nextDelayMs =
+      this.messageReportCircuitOpenUntil > now
+        ? Math.max(this.messageReportBackoffMs, this.messageReportCircuitOpenUntil - now)
+        : this.messageReportBackoffMs
+    // Never reset an active backoff or open-circuit cooldown timer when new messages arrive.
+    this.scheduleMessageReportFlush(nextDelayMs, false)
   }
 
   private scheduleMessageReportFlush(delayMs: number, reset: boolean): void {
@@ -702,7 +708,8 @@ export class AnalyticsModule extends BaseModule {
           'X-Idempotency-Key': idempotencyKey
         },
         body: payload,
-        responseType: 'text'
+        responseType: 'text',
+        timeoutMs: MESSAGE_REPORT_REQUEST_TIMEOUT_MS
       })
 
       if (response?.data && typeof response.data === 'string' && response.data.trim()) {
@@ -901,10 +908,13 @@ export class AnalyticsModule extends BaseModule {
     const sampleDropRate = sampledTotal > 0 ? this.sdkEventSampledOutCount / sampledTotal : 0
     const sampleRate = this.resolveSdkEventSampleRate()
 
-    const logFn =
-      failRate >= 0.5 || dropRate >= 0.3 || queueDepth >= MESSAGE_REPORT_MAX_QUEUE / 2
-        ? analyticsLog.warn.bind(analyticsLog)
-        : analyticsLog.info.bind(analyticsLog)
+    const circuitOpen = this.messageReportCircuitOpenUntil > now
+    const shouldWarn =
+      !circuitOpen &&
+      (failRate >= 0.5 || dropRate >= 0.3 || queueDepth >= MESSAGE_REPORT_MAX_QUEUE / 2)
+    const logFn = shouldWarn
+      ? analyticsLog.warn.bind(analyticsLog)
+      : analyticsLog.info.bind(analyticsLog)
 
     logFn('Analytics reporter health', {
       meta: {
@@ -916,7 +926,8 @@ export class AnalyticsModule extends BaseModule {
         avgBatchSize: Number(avgBatchSize.toFixed(1)),
         deliveryRate: Number((deliveryRate * 100).toFixed(1)),
         sdkSampleRate: Number((sampleRate * 100).toFixed(0)),
-        sdkSampleDropRate: Number((sampleDropRate * 100).toFixed(1))
+        sdkSampleDropRate: Number((sampleDropRate * 100).toFixed(1)),
+        circuitOpen
       }
     })
 

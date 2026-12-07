@@ -114,6 +114,13 @@ impl ScreenshotBackend for MacBackend {
                 result.accessibility_fallback = None;
                 return Ok(result);
             };
+            if candidate.window.is_self
+                || candidate.window.owner.process_id == 0
+                || candidate.window.owner.process_id == std::process::id()
+            {
+                result.accessibility_fallback = Some(AccessibilityFallback::Unsupported);
+                return Ok(result);
+            }
             let Some(ax_actor) = ax_actor else {
                 result.accessibility_fallback = Some(AccessibilityFallback::PermissionDenied);
                 return Ok(result);

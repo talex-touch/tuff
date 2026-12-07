@@ -2,6 +2,11 @@ import path from 'node:path'
 
 export const FILE_WATCH_SUBTREE_RECONCILE_REASON = 'file-watch-subtree'
 
+const yieldToEventLoop = (): Promise<void> =>
+  new Promise((resolve) => {
+    setImmediate(resolve)
+  })
+
 export interface WatchSubtreeRecord {
   id: number
   path: string
@@ -104,6 +109,7 @@ export class FileWatchSubtreeService<
     const scopeExists = await this.deps.pathExists(normalizedScope, signal)
     signal?.throwIfAborted()
     if (scopeExists) {
+      let scanChunksProcessed = 0
       for await (const records of this.deps.scan(normalizedScope, signal)) {
         signal?.throwIfAborted()
         const admitted = records.filter((record) => this.isInScope(normalizedScope, record.path))
@@ -116,6 +122,11 @@ export class FileWatchSubtreeService<
           result.changed += updated.changed
           result.skipped += Math.max(0, chunk.length - updated.added - updated.changed)
           signal?.throwIfAborted()
+          scanChunksProcessed += 1
+          if (scanChunksProcessed % 4 === 0) {
+            await yieldToEventLoop()
+            signal?.throwIfAborted()
+          }
         }
       }
     }

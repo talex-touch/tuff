@@ -135,7 +135,10 @@ export class NativeIndexStore {
         await this.wipe()
         return { restored: false, checkpoint: null, stats: null, wipedReason: 'snapshot-empty' }
       }
-      const stats = arena.loadSnapshot(paths.snapshotPath)
+      const stats =
+        typeof arena.loadSnapshotAsync === 'function'
+          ? await arena.loadSnapshotAsync(paths.snapshotPath)
+          : arena.loadSnapshot(paths.snapshotPath)
       this.deps.logInfo('Loaded native file index snapshot', {
         files: stats.fileCount,
         dirs: stats.dirCount,
@@ -170,7 +173,11 @@ export class NativeIndexStore {
       const tempCheckpoint = `${paths.checkpointPath}.tmp`
       try {
         await fs.mkdir(path.dirname(paths.snapshotPath), { recursive: true })
-        arena.saveSnapshot(paths.snapshotPath)
+        if (typeof arena.saveSnapshotAsync === 'function') {
+          await arena.saveSnapshotAsync(paths.snapshotPath)
+        } else {
+          arena.saveSnapshot(paths.snapshotPath)
+        }
         if (checkpoint) {
           await fs.writeFile(tempCheckpoint, JSON.stringify(checkpoint), 'utf8')
           await fs.rename(tempCheckpoint, paths.checkpointPath)

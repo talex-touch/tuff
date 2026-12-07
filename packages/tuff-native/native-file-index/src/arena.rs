@@ -393,6 +393,41 @@ impl ArenaState {
         }
     }
 
+    /// Upserts directory-grouped scan batches into the existing arena without
+    /// clearing unrelated roots, interning each directory only once per group.
+    pub fn upsert_from_groups(&mut self, groups: &[ScannedDirGroup]) -> usize {
+        let mut upserted = 0usize;
+        let total_entries: usize = groups.iter().map(|g| g.entries.len()).sum();
+        if total_entries > 0 {
+            self.dirs.reserve_buckets_for(self.dirs.len() + groups.len());
+            self.reserve_for_records(self.records.len().saturating_add(total_entries));
+        }
+        for group in groups {
+            if group.entries.is_empty() {
+                continue;
+            }
+            let Ok(dir_id) = self.dirs.try_intern_dir(&group.dir) else {
+                continue;
+            };
+            for entry in &group.entries {
+                self.upsert_with_dir_id(dir_id, &entry.name, entry.is_dir, entry.mtime_sec);
+                upserted += 1;
+            }
+        }
+        upserted
+    }
+
+    pub fn has_dir_and_name(&self, dir: &str, name: &str) -> bool {
+        let Some(dir_id) = self.dirs.lookup(dir) else {
+            return false;
+        };
+        let key_hash = hash_dir_id_and_name(dir_id, name.as_bytes());
+        let Some(idx) = self.find_record_bucket(dir_id, name.as_bytes(), key_hash) else {
+            return false;
+        };
+        !self.records[idx as usize].is_deleted()
+    }
+
     pub fn upsert(&mut self, dir: &str, name: &str, is_dir: bool, mtime_sec: u32) {
         if name.is_empty() || name.len() > u16::MAX as usize {
             return;
@@ -564,42 +599,90 @@ impl ArenaState {
     }
 
     pub fn remove_prefix(&mut self, prefix_path: &str) -> usize {
-        let clean = prefix_path.trim_end_matches(['/', '\\']);
+        self.remove_prefix_slices(&[prefix_path])
+    }
+
+    /// Removes all records under any of `prefix_paths` in a single pass over
+    /// `self.dirs` and a single pass over `self.records`, avoiding O(P * N)
+    /// scans when reconciling multiple invalidated subtrees.
+    pub fn remove_prefixes(&mut self, prefix_paths: &[String]) -> usize {
+        if prefix_paths.is_empty() {
+            return 0;
+        }
+        let slices: Vec<&str> = prefix_paths.iter().map(String::as_str).collect();
+        self.remove_prefix_slices(&slices)
+    }
+
+    fn remove_prefix_slices(&mut self, prefix_paths: &[&str]) -> usize {
+        if prefix_paths.is_empty() {
+            return 0;
+        }
+        let mut seen_cleans: HashSet<&str> = HashSet::with_capacity(prefix_paths.len());
+        let mut cleans: Vec<&str> = Vec::with_capacity(prefix_paths.len());
+        let mut has_root_clean = false;
+        let mut known_clean_ids: Vec<u32> = Vec::new();
+        let mut fallback_cleans: Vec<&str> = Vec::new();
+
+        for raw in prefix_paths {
+            let clean = raw.trim_end_matches(['/', '\\']);
+            if !seen_cleans.insert(clean) {
+                continue;
+            }
+            cleans.push(clean);
+            if clean.is_empty() {
+                has_root_clean = true;
+            } else if let Some(clean_id) = self.dirs.lookup(clean) {
+                known_clean_ids.push(clean_id);
+            } else {
+                fallback_cleans.push(clean);
+            }
+        }
+
         let mut affected_dirs = HashSet::new();
-        if clean.is_empty() {
-            for dir_id in 0..self.dirs.len() {
-                let d_id = dir_id as u32;
-                if self.dirs.full_len(d_id) == 0 || self.dirs.starts_with_slash(d_id) {
-                    affected_dirs.insert(d_id);
-                }
+        let mut dir_buf = String::new();
+        let min_fallback_len = fallback_cleans
+            .iter()
+            .map(|c| c.len())
+            .min()
+            .unwrap_or(usize::MAX);
+
+        for dir_id in 0..self.dirs.len() {
+            let d_id = dir_id as u32;
+            if has_root_clean
+                && (self.dirs.full_len(d_id) == 0 || self.dirs.starts_with_slash(d_id))
+            {
+                affected_dirs.insert(d_id);
+                continue;
             }
-        } else if let Some(clean_id) = self.dirs.lookup(clean) {
-            for dir_id in 0..self.dirs.len() {
-                let d_id = dir_id as u32;
-                if self.dirs.is_self_or_ancestor(d_id, clean_id) {
-                    affected_dirs.insert(d_id);
-                }
+            if known_clean_ids
+                .iter()
+                .any(|&clean_id| self.dirs.is_self_or_ancestor(d_id, clean_id))
+            {
+                affected_dirs.insert(d_id);
+                continue;
             }
-        } else {
-            let mut dir_buf = String::new();
-            for dir_id in 0..self.dirs.len() {
-                let d_id = dir_id as u32;
-                if self.dirs.full_len(d_id) >= clean.len() {
-                    self.dirs.write_dir_to(d_id, &mut dir_buf);
-                    if dir_buf == clean
+            if !fallback_cleans.is_empty() && self.dirs.full_len(d_id) >= min_fallback_len {
+                self.dirs.write_dir_to(d_id, &mut dir_buf);
+                let matched = fallback_cleans.iter().any(|clean| {
+                    dir_buf == *clean
                         || (dir_buf.starts_with(clean)
                             && matches!(
                                 dir_buf.as_bytes().get(clean.len()),
                                 Some(b'/') | Some(b'\\')
                             ))
-                    {
-                        affected_dirs.insert(d_id);
-                    }
+                });
+                if matched {
+                    affected_dirs.insert(d_id);
                 }
             }
         }
 
-        let mut removed = usize::from(self.remove_full_path(clean));
+        let mut removed = 0usize;
+        for clean in cleans {
+            if !clean.is_empty() {
+                removed += usize::from(self.remove_full_path(clean));
+            }
+        }
         if affected_dirs.is_empty() {
             return removed;
         }
@@ -756,5 +839,39 @@ mod tests {
         assert_eq!(arena.cold_metas.len(), 2);
         assert!(arena.records[2].has_lower());
         assert!(arena.records[2].has_pinyin());
+    }
+
+    #[test]
+    fn remove_prefixes_and_upsert_from_groups_reconcile_in_single_pass() {
+        use crate::scanner::ScannedGroupEntry;
+
+        let mut arena = ArenaState::new();
+        arena.upsert("/root/a", "old-a.ts", false, 10);
+        arena.upsert("/root/a/deep", "nested.ts", false, 10);
+        arena.upsert("/root/b", "old-b.ts", false, 10);
+        arena.upsert("/root/c", "keep.ts", false, 10);
+
+        let removed = arena.remove_prefixes(&[
+            "/root/a".to_string(),
+            "/root/a/deep".to_string(),
+            "/root/b/".to_string(),
+        ]);
+        assert_eq!(removed, 3);
+        assert!(!arena.has_full_path("/root/a/old-a.ts"));
+        assert!(!arena.has_full_path("/root/a/deep/nested.ts"));
+        assert!(!arena.has_full_path("/root/b/old-b.ts"));
+        assert!(arena.has_full_path("/root/c/keep.ts"));
+
+        let upserted = arena.upsert_from_groups(&[ScannedDirGroup {
+            dir: "/root/a".to_string(),
+            entries: vec![ScannedGroupEntry {
+                name: "fresh-a.ts".to_string(),
+                is_dir: false,
+                mtime_sec: 20,
+            }],
+        }]);
+        assert_eq!(upserted, 1);
+        assert!(arena.has_dir_and_name("/root/a", "fresh-a.ts"));
+        assert!(arena.has_full_path("/root/c/keep.ts"));
     }
 }

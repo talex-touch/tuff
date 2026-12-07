@@ -1942,4 +1942,23 @@ describe('intelligence-config CLI provider defaults and Nexus priority', () => {
     expect(nexusTranslate?.priority).toBe(2)
     expect(customTranslate?.priority).toBe(1)
   })
+
+  it('caches aisdk-config reads once subscribeMainConfig is active and invalidates immediately on config change', async () => {
+    const { config } = await importFreshConfigModule()
+    config.setupConfigUpdateListener()
+    config.invalidateIntelligenceConfigCache()
+    storageMocks.getMainConfig.mockClear()
+
+    // First read populates the listener-backed snapshot; repeated hot-path reads do not re-read storage.
+    config.ensureIntelligenceConfigLoaded()
+    config.getCapabilityOptions('text.chat')
+    config.getEffectiveCapabilityRoutingConfig('text.chat')
+    config.ensureIntelligenceConfigLoaded()
+    config.getCapabilityOptions('text.translate')
+    expect(storageMocks.getMainConfig).toHaveBeenCalledTimes(1)
+
+    // Any storage update notification invalidates the cache immediately.
+    storageMocks.emitConfigChanged()
+    expect(storageMocks.getMainConfig.mock.calls.length).toBeGreaterThan(1)
+  })
 })

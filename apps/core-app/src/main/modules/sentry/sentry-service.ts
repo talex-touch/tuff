@@ -150,9 +150,12 @@ const NEXUS_TELEMETRY_OUTBOX_MAX_COUNT = 2000
 const NEXUS_TELEMETRY_OUTBOX_BACKOFF_BASE_MS = 30_000
 const NEXUS_TELEMETRY_OUTBOX_BACKOFF_MAX_MS = 10 * 60_000
 const NEXUS_TELEMETRY_STARTUP_GRACE_MS = 45_000
-const NEXUS_TELEMETRY_REQUEST_TIMEOUT_MS = 15_000
+const NEXUS_TELEMETRY_REQUEST_TIMEOUT_MS = 5_000
 /** Wall-clock budget for one outbox drain; checked between items, so one more request may follow. */
-const NEXUS_TELEMETRY_FLUSH_BUDGET_MS = 20_000
+const NEXUS_TELEMETRY_FLUSH_BUDGET_MS = 8_000
+const NEXUS_TELEMETRY_FLUSH_MAX_ITEMS_PER_ROUND = 5
+const NEXUS_TELEMETRY_FAILURE_COOLDOWN_BASE_MS = 5 * 60_000
+const NEXUS_TELEMETRY_FAILURE_COOLDOWN_MAX_MS = 60 * 60_000
 /**
  * The polling task's own bound. Budget plus one in-flight request plus slack: the task has to
  * finish on its own terms. Left at the polling default (30s) it was timed out at 30,002ms with a
@@ -351,6 +354,7 @@ export class SentryServiceModule extends BaseModule {
   private totalNexusUploads = 0
   private failedNexusUploads = 0
   private telemetryCooldownUntil: number | null = null
+  private consecutiveTelemetryFailures = 0
   private lastTelemetryFailureAt: number | null = null
   private lastTelemetryFailureMessage: string | null = null
   private telemetryStatsStore: TelemetryUploadStatsStore | null = null
@@ -1613,6 +1617,7 @@ export class SentryServiceModule extends BaseModule {
     if (!items.length) return
 
     const deadline = Date.now() + NEXUS_TELEMETRY_FLUSH_BUDGET_MS
+    let sentInRound = 0
     for (const item of items) {
       const endpoint = resolveTelemetryBatchEndpoint()
       if (!this.isNexusBatchPayload(item.payload)) {
@@ -1626,7 +1631,8 @@ export class SentryServiceModule extends BaseModule {
       // an unreachable endpoint cost one timeout per outbox item -- this task
       // was observed holding its io slot for 638s. Items are only removed on
       // success, so stopping early just defers them to the next interval.
-      if (Date.now() >= deadline) break
+      if (sentInRound >= NEXUS_TELEMETRY_FLUSH_MAX_ITEMS_PER_ROUND || Date.now() >= deadline) break
+      sentInRound += 1
 
       try {
         const payload = item.payload as {
@@ -1672,11 +1678,14 @@ export class SentryServiceModule extends BaseModule {
           // and the next one may still go through.
           const cooldownMs =
             response.status === 403
-              ? 60 * 60_000
+              ? NEXUS_TELEMETRY_FAILURE_COOLDOWN_MAX_MS
               : response.status === 429 || response.status >= 500
-                ? 5 * 60_000
+                ? this.computeTelemetryFailureCooldownMs()
                 : 0
-          if (cooldownMs) this.telemetryCooldownUntil = Date.now() + cooldownMs
+          if (cooldownMs) {
+            this.consecutiveTelemetryFailures += 1
+            this.telemetryCooldownUntil = Date.now() + cooldownMs
+          }
           this.failedNexusUploads++
           this.schedulePersistTelemetryStats()
           const failureCode = `HTTP_${response.status}`
@@ -1703,13 +1712,16 @@ export class SentryServiceModule extends BaseModule {
 
         await store.remove(item.id)
         this.telemetryCooldownUntil = null
+        this.consecutiveTelemetryFailures = 0
         this.totalNexusUploads++
         this.lastNexusUploadTime = Date.now()
         this.schedulePersistTelemetryStats()
       } catch (error) {
         this.failedNexusUploads++
         this.schedulePersistTelemetryStats()
-        this.telemetryCooldownUntil = Date.now() + 5 * 60_000
+        const cooldownMs = this.computeTelemetryFailureCooldownMs()
+        this.consecutiveTelemetryFailures += 1
+        this.telemetryCooldownUntil = Date.now() + cooldownMs
         const failureCode = stableTelemetryFailureCode(error, 'TELEMETRY_UPLOAD_FAILED')
         this.recordTelemetryFailure('Telemetry upload exception', {
           code: failureCode
@@ -1721,6 +1733,14 @@ export class SentryServiceModule extends BaseModule {
         break
       }
     }
+  }
+
+  private computeTelemetryFailureCooldownMs(): number {
+    const exponent = Math.min(4, this.consecutiveTelemetryFailures)
+    return Math.min(
+      NEXUS_TELEMETRY_FAILURE_COOLDOWN_BASE_MS * 2 ** exponent,
+      NEXUS_TELEMETRY_FAILURE_COOLDOWN_MAX_MS
+    )
   }
 
   private recordTelemetryFailure(message: string, meta?: Record<string, unknown>): boolean {

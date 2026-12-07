@@ -2,6 +2,10 @@ import {
   IntelligenceCapabilityType,
   IntelligenceProviderType
 } from '@talex-touch/tuff-intelligence'
+import {
+  compactProviderModelOptions,
+  expandProviderModelOptions
+} from '@talex-touch/utils/intelligence/model-binding'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createChatProvider,
@@ -649,6 +653,26 @@ describe('pi provider model sourcing', () => {
 
     expect(options.some((option) => option.providerId === 'pi-cli-default')).toBe(false)
     expect(options.some((option) => option.providerId === 'openai-chat')).toBe(true)
+  })
+
+  it('reads storage at most once per getProviderModelOptions call, supports providerId filtering, and compacts large catalogs losslessly', () => {
+    piMocks.patterns = Array.from({ length: 700 }, (_, i) => `anthropic/claude-model-${i}`)
+    storageMocks.getMainConfig.mockClear()
+
+    const fullOptions = getProviderModelOptions('text.chat')
+    expect(storageMocks.getMainConfig).toHaveBeenCalledTimes(1)
+
+    const filtered = getProviderModelOptions('text.chat', { providerId: 'openai-chat' })
+    expect(filtered.map((option) => option.providerId)).toEqual(['openai-chat'])
+
+    const expandedBytes = Buffer.byteLength(JSON.stringify(fullOptions), 'utf8')
+    const compacted = compactProviderModelOptions(fullOptions)
+    const compactBytes = Buffer.byteLength(JSON.stringify(compacted), 'utf8')
+    expect(expandedBytes).toBeGreaterThan(200 * 1024)
+    expect(compactBytes).toBeLessThan(64 * 1024)
+
+    const roundTripped = expandProviderModelOptions(compacted)
+    expect(roundTripped).toEqual(fullOptions)
   })
 })
 

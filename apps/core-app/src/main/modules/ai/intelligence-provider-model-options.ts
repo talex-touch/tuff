@@ -10,7 +10,8 @@ import { intelligenceCapabilityRegistry } from './intelligence-capability-regist
 import {
   ensureIntelligenceConfigLoaded,
   getCapabilityOptions,
-  getEffectiveCapabilityRoutingConfig
+  getEffectiveCapabilityRoutingConfig,
+  withIntelligenceConfigReadBatch
 } from './intelligence-config'
 import { getIntelligenceProviderManager, providerSupportsCapability } from './intelligence-sdk'
 import {
@@ -175,94 +176,104 @@ function hasUsableRuntimeCredential(provider: IntelligenceProviderConfig): boole
   return Boolean(apiKey) && apiKey !== 'guest' && provider.metadata?.tokenMode !== 'guest'
 }
 
+export interface ProviderModelOptionsQuery {
+  providerId?: string
+}
+
 export function getProviderModelOptions(
-  capabilityId = 'text.chat'
+  capabilityId = 'text.chat',
+  query: ProviderModelOptionsQuery = {}
 ): IntelligenceProviderModelOption[] {
-  ensureIntelligenceConfigLoaded()
+  return withIntelligenceConfigReadBatch(() => {
+    ensureIntelligenceConfigLoaded()
 
-  const capability = intelligenceCapabilityRegistry.get(capabilityId)
-  if (!capability) {
-    return []
-  }
+    const capability = intelligenceCapabilityRegistry.get(capabilityId)
+    if (!capability) {
+      return []
+    }
 
-  const options = getCapabilityOptions(capabilityId, { withCliChatBindings: true })
-  const allowedProviderIds = new Set(options.allowedProviderIds ?? [])
-  const capabilityBindings = getEffectiveCapabilityRoutingConfig(capabilityId)?.providers ?? []
-  const systemTranslationProviderId =
-    capabilityId === 'text.translate'
-      ? capabilityBindings.find(
-          (binding) =>
-            binding.enabled !== false && binding.providerId === 'local-system-translation'
-        )?.providerId
-      : undefined
+    const filterProviderId = normalizeString(query.providerId)
+    const options = getCapabilityOptions(capabilityId, { withCliChatBindings: true })
+    const allowedProviderIds = new Set(options.allowedProviderIds ?? [])
+    const capabilityBindings = getEffectiveCapabilityRoutingConfig(capabilityId)?.providers ?? []
+    const systemTranslationProviderId =
+      capabilityId === 'text.translate'
+        ? capabilityBindings.find(
+            (binding) =>
+              binding.enabled !== false && binding.providerId === 'local-system-translation'
+          )?.providerId
+        : undefined
 
-  return getIntelligenceProviderManager()
-    .getEnabled()
-    .filter((provider) =>
-      providerSupportsCapability(provider, capabilityId, capability.type, false)
-    )
-    .map((provider) => provider.getConfig())
-    .filter((provider) => provider.enabled !== false)
-    .filter(
-      (provider) => capabilityId !== 'audio.asr' || Boolean(getVoiceAsrMetadata(provider.metadata))
-    )
-    .filter((provider) => capability.supportedProviders.includes(provider.type))
-    .filter((provider) => allowedProviderIds.size === 0 || allowedProviderIds.has(provider.id))
-    .map((provider) => {
-      const capabilityModels = normalizeStringList(
-        capabilityBindings
-          .filter((binding) => binding.providerId === provider.id && binding.enabled !== false)
-          .flatMap((binding) => binding.models ?? [])
+    return getIntelligenceProviderManager()
+      .getEnabled()
+      .filter((provider) =>
+        providerSupportsCapability(provider, capabilityId, capability.type, false)
       )
-      const isNexusStt = capabilityId === 'audio.stt' && isNexusManagedProvider(provider)
-      const configuredDefaultModel = normalizeString(provider.defaultModel)
-      const fallbackModels = normalizeStringList(
-        resolveCapabilityFallbackModels(capabilityId, provider.type)
+      .map((provider) => provider.getConfig())
+      .filter((provider) => provider.enabled !== false)
+      .filter((provider) => !filterProviderId || provider.id === filterProviderId)
+      .filter(
+        (provider) =>
+          capabilityId !== 'audio.asr' || Boolean(getVoiceAsrMetadata(provider.metadata))
       )
-      const recommendedModels = getVoiceCapabilityRecommendedModels(capabilityId, {
-        ...(provider.metadata ?? {}),
-        baseUrl: provider.baseUrl
+      .filter((provider) => capability.supportedProviders.includes(provider.type))
+      .filter((provider) => allowedProviderIds.size === 0 || allowedProviderIds.has(provider.id))
+      .map((provider) => {
+        const capabilityModels = normalizeStringList(
+          capabilityBindings
+            .filter((binding) => binding.providerId === provider.id && binding.enabled !== false)
+            .flatMap((binding) => binding.models ?? [])
+        )
+        const isNexusStt = capabilityId === 'audio.stt' && isNexusManagedProvider(provider)
+        const configuredDefaultModel = normalizeString(provider.defaultModel)
+        const fallbackModels = normalizeStringList(
+          resolveCapabilityFallbackModels(capabilityId, provider.type)
+        )
+        const recommendedModels = getVoiceCapabilityRecommendedModels(capabilityId, {
+          ...(provider.metadata ?? {}),
+          baseUrl: provider.baseUrl
+        })
+        const defaultModel = isNexusStt
+          ? NEXUS_AUDIO_TRANSCRIBE_MODEL
+          : (capabilityModels[0] ??
+            recommendedModels[0] ??
+            fallbackModels[0] ??
+            (configuredDefaultModel || null))
+        const models = isNexusStt
+          ? [NEXUS_AUDIO_TRANSCRIBE_MODEL]
+          : sortModels(
+              resolveCapabilityModels(capabilityId, provider, capabilityModels, defaultModel),
+              defaultModel
+            )
+        const available = hasUsableRuntimeCredential(provider) && models.length > 0
+
+        return {
+          providerId: provider.id,
+          providerName: normalizeString(provider.name) || provider.id,
+          providerType: provider.type,
+          models,
+          // The same resolution the request planner applies, so the picker cannot promise a window,
+          // effort or image input the request then does not get.
+          effectiveModels: models.map((model) => resolveProviderEffectiveModel(provider, model)),
+          defaultModel,
+          capabilities: normalizeStringList(provider.capabilities ?? []),
+          available
+        }
       })
-      const defaultModel = isNexusStt
-        ? NEXUS_AUDIO_TRANSCRIBE_MODEL
-        : (capabilityModels[0] ??
-          recommendedModels[0] ??
-          fallbackModels[0] ??
-          (configuredDefaultModel || null))
-      const models = isNexusStt
-        ? [NEXUS_AUDIO_TRANSCRIBE_MODEL]
-        : sortModels(
-            resolveCapabilityModels(capabilityId, provider, capabilityModels, defaultModel),
-            defaultModel
-          )
-      const available = hasUsableRuntimeCredential(provider) && models.length > 0
-
-      return {
-        providerId: provider.id,
-        providerName: normalizeString(provider.name) || provider.id,
-        providerType: provider.type,
-        models,
-        // The same resolution the request planner applies, so the picker cannot promise a window,
-        // effort or image input the request then does not get.
-        effectiveModels: models.map((model) => resolveProviderEffectiveModel(provider, model)),
-        defaultModel,
-        capabilities: normalizeStringList(provider.capabilities ?? []),
-        available
-      }
-    })
-    .filter((provider) => provider.models.length > 0)
-    .sort((a, b) => {
-      if (a.available !== b.available) return a.available ? -1 : 1
-      if (systemTranslationProviderId) {
-        const aIsSystem = a.providerId === systemTranslationProviderId
-        const bIsSystem = b.providerId === systemTranslationProviderId
-        if (aIsSystem !== bIsSystem) return aIsSystem ? -1 : 1
-      }
-      const aIsNexus =
-        a.providerId === TUFF_NEXUS_PROVIDER_ID || isNexusManagedProvider({ id: a.providerId })
-      const bIsNexus =
-        b.providerId === TUFF_NEXUS_PROVIDER_ID || isNexusManagedProvider({ id: b.providerId })
-      if (aIsNexus !== bIsNexus) return aIsNexus ? -1 : 1
-      return a.providerName.localeCompare(b.providerName)
-    })
+      .filter((provider) => provider.models.length > 0)
+      .sort((a, b) => {
+        if (a.available !== b.available) return a.available ? -1 : 1
+        if (systemTranslationProviderId) {
+          const aIsSystem = a.providerId === systemTranslationProviderId
+          const bIsSystem = b.providerId === systemTranslationProviderId
+          if (aIsSystem !== bIsSystem) return aIsSystem ? -1 : 1
+        }
+        const aIsNexus =
+          a.providerId === TUFF_NEXUS_PROVIDER_ID || isNexusManagedProvider({ id: a.providerId })
+        const bIsNexus =
+          b.providerId === TUFF_NEXUS_PROVIDER_ID || isNexusManagedProvider({ id: b.providerId })
+        if (aIsNexus !== bIsNexus) return aIsNexus ? -1 : 1
+        return a.providerName.localeCompare(b.providerName)
+      })
+  })
 }

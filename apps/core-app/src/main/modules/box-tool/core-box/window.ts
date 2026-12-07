@@ -99,6 +99,8 @@ export class WindowManager {
   private readonly focusPolicy = new CoreBoxFocusPolicy()
   private appSettingUnsubscribe: (() => void) | null = null
   private creationPromise: Promise<TouchWindow> | null = null
+  private pendingHideTimer: NodeJS.Timeout | null = null
+  private pendingShowFocusTimer: NodeJS.Timeout | null = null
   private focusTelemetry: Promise<SentryServiceModule> | null = null
   private focusWindow: TouchWindow | null = null
   private readonly focusDiagnostics = new CoreBoxFocusDiagnostics({
@@ -529,6 +531,7 @@ export class WindowManager {
         summonId
       )
     }
+    this.clearPendingVisibilityTimers()
     // Before anything below takes focus: the recommendation context wants the
     // app the user was in, and every later query answers "Touch".
     captureForegroundAppSnapshot()
@@ -616,7 +619,8 @@ export class WindowManager {
         undefined
       )
     }
-    setTimeout(() => {
+    this.pendingShowFocusTimer = setTimeout(() => {
+      this.pendingShowFocusTimer = null
       if (window.window.isDestroyed()) return
       try {
         window.window.focus()
@@ -631,6 +635,17 @@ export class WindowManager {
     }, 100)
   }
 
+  private clearPendingVisibilityTimers(): void {
+    if (this.pendingHideTimer) {
+      clearTimeout(this.pendingHideTimer)
+      this.pendingHideTimer = null
+    }
+    if (this.pendingShowFocusTimer) {
+      clearTimeout(this.pendingShowFocusTimer)
+      this.pendingShowFocusTimer = null
+    }
+  }
+
   /**
    * Hide the CoreBox window.
    *
@@ -639,6 +654,7 @@ export class WindowManager {
    * Hiding the application here would instead un-hide every Tuff window on the next activation.
    */
   public hide(options: { immediate?: boolean } = {}): void {
+    this.clearPendingVisibilityTimers()
     this.focusDiagnostics.cancel('hidden')
     foregroundAppSnapshotStore.clear()
     const window = this.current
@@ -665,7 +681,8 @@ export class WindowManager {
       }
     }
 
-    setTimeout(() => {
+    this.pendingHideTimer = setTimeout(() => {
+      this.pendingHideTimer = null
       if (window.window.isDestroyed()) return
       window.window.hide()
     }, 100)
@@ -954,6 +971,7 @@ export class WindowManager {
   }
 
   public destroy(): void {
+    this.clearPendingVisibilityTimers()
     this.focusDiagnostics.cancel('shutdown')
     metaOverlayManager.destroy()
     for (const window of this.windows) {

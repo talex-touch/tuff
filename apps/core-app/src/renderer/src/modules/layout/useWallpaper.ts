@@ -22,13 +22,15 @@ const listImagesEvent = defineRawEvent<
   { folderPath: string; recursive?: boolean },
   { images: string[] }
 >('wallpaper:list-images')
-const getDesktopEvent = defineRawEvent<void, { path: string | null; error?: string }>(
-  'wallpaper:get-desktop'
-)
+const getDesktopEvent = defineRawEvent<
+  void,
+  { path: string | null; error?: string; deferred?: boolean }
+>('wallpaper:get-desktop')
 
 const FOLDER_ROTATION_TASK = 'wallpaper.folder.rotate'
 const DESKTOP_WALLPAPER_REFRESH_TASK = 'wallpaper.desktop.refresh'
 const WALLPAPER_UNAVAILABLE_LOG_INTERVAL_MS = 60 * 60_000
+const WALLPAPER_STARTUP_RETRY_DELAY_MS = 2_500
 
 /**
  * A wallpaper may be a local path or a remote/data URL. `toTfileUrl` passes anything it cannot
@@ -60,6 +62,14 @@ export function useWallpaper() {
   const lastFolderEmptyToast = ref('')
   let lastDesktopErrorLogAt = 0
   let lastDesktopErrorLogMessage = ''
+  let deferredDesktopRetryTimer: ReturnType<typeof setTimeout> | null = null
+
+  function clearDeferredDesktopRetry(): void {
+    if (deferredDesktopRetryTimer !== null) {
+      clearTimeout(deferredDesktopRetryTimer)
+      deferredDesktopRetryTimer = null
+    }
+  }
 
   function logDesktopWallpaperFailure(message: string, expected: boolean): void {
     const now = Date.now()
@@ -130,9 +140,14 @@ export function useWallpaper() {
     return false
   }
 
-  async function refreshDesktopWallpaper(options?: { silentError?: boolean }): Promise<boolean> {
+  async function refreshDesktopWallpaper(options?: {
+    silentError?: boolean
+  }): Promise<'resolved' | 'deferred' | 'unavailable'> {
     try {
       const result = await transport.send(getDesktopEvent)
+      if (result?.deferred) {
+        return 'deferred'
+      }
       if (result?.error) {
         // Main's reason is English and goes to the log; the toast says it in the interface language.
         logDesktopWallpaperFailure(result.error, true)
@@ -155,7 +170,7 @@ export function useWallpaper() {
         lastDesktopErrorLogAt = 0
         lastDesktopErrorLogMessage = ''
       }
-      return Boolean(path)
+      return path ? 'resolved' : 'unavailable'
     } catch (error) {
       logDesktopWallpaperFailure(toErrorMessage(error), false)
       const message = t(
@@ -166,7 +181,7 @@ export function useWallpaper() {
         toast.error(message)
         lastDesktopErrorToast.value = message
       }
-      return false
+      return 'unavailable'
     }
   }
 
@@ -249,23 +264,49 @@ export function useWallpaper() {
     activeImagePath.value = bingUrl.value
   }
 
+  function scheduleDeferredDesktopRetry(mode: 'auto' | 'desktop'): void {
+    clearDeferredDesktopRetry()
+    deferredDesktopRetryTimer = setTimeout(() => {
+      deferredDesktopRetryTimer = null
+      if (background.value.source !== mode) return
+      if (mode === 'auto') {
+        void applyAutoWallpaper({ forceRefresh: true })
+      } else {
+        void applyDesktopWallpaper({ forceRefresh: true })
+      }
+    }, WALLPAPER_STARTUP_RETRY_DELAY_MS)
+  }
+
   async function applyDesktopWallpaper(options?: {
     silentError?: boolean
     forceRefresh?: boolean
-  }): Promise<boolean> {
+  }): Promise<'resolved' | 'deferred' | 'unavailable'> {
     if (!desktopPath.value && background.value.desktopPath) {
       desktopPath.value = background.value.desktopPath
     }
+    let status: 'resolved' | 'deferred' | 'unavailable' = desktopPath.value
+      ? 'resolved'
+      : 'unavailable'
     if (options?.forceRefresh || !desktopPath.value) {
-      await refreshDesktopWallpaper({ silentError: options?.silentError })
+      status = await refreshDesktopWallpaper({ silentError: options?.silentError })
     }
     activeImagePath.value = desktopPath.value || background.value.desktopPath
-    return Boolean(activeImagePath.value)
+    if (activeImagePath.value) {
+      return 'resolved'
+    }
+    return status
   }
 
-  async function applyAutoWallpaper(): Promise<void> {
-    const hasDesktop = await applyDesktopWallpaper({ silentError: true, forceRefresh: true })
-    if (hasDesktop) {
+  async function applyAutoWallpaper(options?: { forceRefresh?: boolean }): Promise<void> {
+    const status = await applyDesktopWallpaper({
+      silentError: true,
+      forceRefresh: options?.forceRefresh
+    })
+    if (status === 'resolved') {
+      return
+    }
+    if (status === 'deferred') {
+      scheduleDeferredDesktopRetry('auto')
       return
     }
     await applyBingWallpaper()
@@ -284,6 +325,7 @@ export function useWallpaper() {
       background.value.desktopPath
     ],
     async () => {
+      clearDeferredDesktopRetry()
       stopFolderRotation()
       stopDesktopWallpaperRefresh()
       activeImagePath.value = ''
@@ -295,7 +337,8 @@ export function useWallpaper() {
 
       if (background.value.source === 'auto') {
         startDesktopWallpaperRefresh()
-        await applyAutoWallpaper()
+        // Use persisted desktopPath immediately on boot instead of blocking startup on a forced OS query.
+        await applyAutoWallpaper({ forceRefresh: !background.value.desktopPath })
         return
       }
 
@@ -306,7 +349,10 @@ export function useWallpaper() {
 
       if (background.value.source === 'desktop') {
         startDesktopWallpaperRefresh()
-        await applyDesktopWallpaper({ forceRefresh: true })
+        const status = await applyDesktopWallpaper({ forceRefresh: !background.value.desktopPath })
+        if (status === 'deferred') {
+          scheduleDeferredDesktopRetry('desktop')
+        }
         return
       }
 
@@ -339,6 +385,7 @@ export function useWallpaper() {
   )
 
   onBeforeUnmount(() => {
+    clearDeferredDesktopRetry()
     stopFolderRotation()
     stopDesktopWallpaperRefresh()
   })
