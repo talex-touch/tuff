@@ -194,6 +194,23 @@ describe('Raycast Extension Compatibility Bridge', () => {
       const loaded = await loadRaycastExtensionManifestFromDir(linkDir)
       expect(loaded.valid).toBe(false)
       expect(loaded.issues[0]?.code).toBe('symlink-escape-rejected')
+
+      // Unsafe URI schemes in manifest.icon MUST be stripped (never pass through)
+      for (const badIcon of [
+        'javascript:alert(1)',
+        'file:///etc/passwd',
+        'data:text/html,<svg/>'
+      ]) {
+        const iconRes = validateRaycastManifest({
+          name: 'icon-probe',
+          title: 'Icon Probe',
+          icon: badIcon,
+          commands: [{ name: 'a', title: 'A', mode: 'view' }]
+        })
+        expect(iconRes.valid).toBe(true)
+        expect(iconRes.manifest?.icon).toBeUndefined()
+        expect(iconRes.issues.some((i) => i.code === 'unsafe-manifest-icon')).toBe(true)
+      }
     })
   })
 
@@ -852,6 +869,200 @@ export default function run() {
       await expect(
         quotaBridge.api.LocalStorage.setItem('k1', 'this-string-exceeds-sixteen-bytes')
       ).rejects.toThrow(/exceeds 16 byte limit/i)
+    })
+
+    it('blocks host-realm Function escapes via Reflect.get(require/Promise/Error/URL) and enforces timeout inside Command(), onAction(), and post-await continuations', async () => {
+      const extDir = path.join(tmpRoot, 'membrane-escape-ext')
+      await writeFixtureFile(
+        path.join(extDir, 'package.json'),
+        JSON.stringify({
+          name: 'membrane-escape-ext',
+          title: 'Membrane Escape Probes',
+          commands: [
+            { name: 'require-escape', title: 'Require Escape', mode: 'no-view' },
+            { name: 'promise-escape', title: 'Promise Escape', mode: 'no-view' },
+            { name: 'url-escape', title: 'URL Escape', mode: 'no-view' },
+            { name: 'render-hang', title: 'Render Hang', mode: 'view' },
+            { name: 'action-hang', title: 'Action Hang', mode: 'view' },
+            { name: 'post-await-hang', title: 'Post-Await Hang', mode: 'no-view' },
+            { name: 'circular-log', title: 'Circular Log', mode: 'no-view' }
+          ]
+        })
+      )
+
+      // 1. Reflect.get(require, "con"+"structor")("return process")() -> MUST fail with VM codeGeneration block
+      await writeFixtureFile(
+        path.join(extDir, 'src', 'require-escape.ts'),
+        `
+export default function run() {
+  const k = "con" + "structor";
+  const HostFn = Reflect.get(require as unknown as object, k) as (code: string) => () => { pid?: number };
+  const p = HostFn("return process")();
+  throw new Error("ESCAPED_PID:" + String(p?.pid));
+}
+`
+      )
+
+      // 2. Returned Promise from async @raycast/api call must be VM-realm Promise (no host Function escape)
+      await writeFixtureFile(
+        path.join(extDir, 'src', 'promise-escape.ts'),
+        `
+import { Clipboard } from "@raycast/api";
+export default async function run() {
+  const k = "con" + "structor";
+  const prom = Clipboard.copy("hello");
+  const PromCtor = Reflect.get(prom as unknown as object, k) as object;
+  const FnCtor = Reflect.get(PromCtor, k) as (code: string) => () => { pid?: number };
+  const p = FnCtor("return process")();
+  throw new Error("ESCAPED_PID:" + String(p?.pid));
+}
+`
+      )
+
+      // 3. Host URL global must NOT be exposed in VM
+      await writeFixtureFile(
+        path.join(extDir, 'src', 'url-escape.ts'),
+        `
+export default function run() {
+  const g = globalThis as unknown as Record<string, unknown>;
+  if (typeof g.URL !== "undefined") {
+    throw new Error("HOST_URL_EXPOSED");
+  }
+}
+`
+      )
+
+      // 4. Infinite loop inside Command() render MUST time out cleanly
+      await writeFixtureFile(
+        path.join(extDir, 'src', 'render-hang.tsx'),
+        `
+import { List } from "@raycast/api";
+export default function Cmd() {
+  while (true) {}
+  return <List />;
+}
+`
+      )
+
+      // 5. Infinite loop inside Action onAction() MUST time out cleanly
+      await writeFixtureFile(
+        path.join(extDir, 'src', 'action-hang.tsx'),
+        `
+import { Action, ActionPanel, List } from "@raycast/api";
+export default function Cmd() {
+  return (
+    <List>
+      <List.Item
+        title="Trigger Hang"
+        actions={
+          <ActionPanel>
+            <Action title="Hang" onAction={() => { while (true) {} }} />
+          </ActionPanel>
+        }
+      />
+    </List>
+  );
+}
+`
+      )
+
+      // 6. Infinite loop AFTER await inside no-view command MUST time out cleanly
+      await writeFixtureFile(
+        path.join(extDir, 'src', 'post-await-hang.ts'),
+        `
+import { showHUD } from "@raycast/api";
+export default async function run() {
+  await showHUD("starting");
+  while (true) {}
+}
+`
+      )
+
+      // 7. Circular object logged via console.log must NOT throw
+      await writeFixtureFile(
+        path.join(extDir, 'src', 'circular-log.ts'),
+        `
+export default function run() {
+  const obj: Record<string, unknown> = { ok: true };
+  obj.self = obj;
+  console.log("circ", obj);
+}
+`
+      )
+
+      const hosts = createTestHosts()
+      const baseOpts = {
+        policy: { granted: createAllCapabilities() },
+        clipboard: hosts.clipboard,
+        storage: hosts.storage,
+        notifications: hosts.notifications,
+        openHost: hosts.openHost,
+        timeoutMs: 150
+      }
+
+      const reqSession = await createRaycastCommandSessionFromDir(
+        extDir,
+        'require-escape',
+        baseOpts
+      )
+      const reqRes = await reqSession.runNoView()
+      expect(reqRes.ok).toBe(false)
+      expect(reqRes.errorMessage).not.toContain('ESCAPED_PID')
+      expect(reqRes.errorMessage).toMatch(/Code generation from strings disallowed/i)
+      reqSession.dispose()
+
+      const promSession = await createRaycastCommandSessionFromDir(
+        extDir,
+        'promise-escape',
+        baseOpts
+      )
+      const promRes = await promSession.runNoView()
+      expect(promRes.ok).toBe(false)
+      expect(promRes.errorMessage).not.toContain('ESCAPED_PID')
+      expect(promRes.errorMessage).toMatch(/Code generation from strings disallowed/i)
+      promSession.dispose()
+
+      const urlSession = await createRaycastCommandSessionFromDir(extDir, 'url-escape', baseOpts)
+      const urlRes = await urlSession.runNoView()
+      expect(urlRes.ok).toBe(true)
+      urlSession.dispose()
+
+      const renderHangSession = await createRaycastCommandSessionFromDir(
+        extDir,
+        'render-hang',
+        baseOpts
+      )
+      expect(() => renderHangSession.render()).toThrow(/timed out/i)
+      renderHangSession.dispose()
+
+      const actionHangSession = await createRaycastCommandSessionFromDir(
+        extDir,
+        'action-hang',
+        baseOpts
+      )
+      const actionView = actionHangSession.render()
+      const hangActionId =
+        actionView.view?.kind === 'list' ? actionView.view.items[0]!.actions![0]!.id : ''
+      const actionHangRes = await actionHangSession.executeAction(hangActionId)
+      expect(actionHangRes.ok).toBe(false)
+      expect(actionHangRes.errorMessage).toMatch(/timed out/i)
+      actionHangSession.dispose()
+
+      const postAwaitSession = await createRaycastCommandSessionFromDir(
+        extDir,
+        'post-await-hang',
+        baseOpts
+      )
+      const postAwaitRes = await postAwaitSession.runNoView()
+      expect(postAwaitRes.ok).toBe(false)
+      expect(postAwaitRes.errorMessage).toMatch(/timed out/i)
+      postAwaitSession.dispose()
+
+      const circSession = await createRaycastCommandSessionFromDir(extDir, 'circular-log', baseOpts)
+      const circRes = await circSession.runNoView()
+      expect(circRes.ok).toBe(true)
+      expect(circSession.getLogs().join('\n')).toContain('[Circular]')
+      circSession.dispose()
     })
   })
 })

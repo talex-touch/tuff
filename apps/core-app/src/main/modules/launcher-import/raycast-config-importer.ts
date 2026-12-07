@@ -802,10 +802,13 @@ export function parseDeepRaycastConfigPayload(
 
     if (Object.keys(safeValues).length === 0 && omitted.size === 0) return
 
+    const canonicalEntries = Object.keys(safeValues)
+      .sort()
+      .map((k) => [k, safeValues[k]])
     const fingerprint = buildDeepFingerprint('ext-pref', [
       cleanExt,
       cleanCmd,
-      JSON.stringify(Object.keys(safeValues).sort())
+      JSON.stringify(canonicalEntries)
     ])
     if (seenFingerprints.has(fingerprint)) return
     seenFingerprints.add(fingerprint)
@@ -1913,7 +1916,9 @@ export class RaycastConfigImporter {
 
     for (const id of selectedIds) {
       const entry = cached.itemMap.get(id)!
-      if (this.appliedFingerprints.has(entry.item.fingerprint)) {
+      const bypassAppliedCache =
+        strategy === 'merge-non-empty' && entry.kind === 'extension-preference'
+      if (!bypassAppliedCache && this.appliedFingerprints.has(entry.item.fingerprint)) {
         duplicates += 1
         continue
       }
@@ -1936,12 +1941,31 @@ export class RaycastConfigImporter {
         }
         webSearchesToWrite.push(entry.item)
       } else if (entry.kind === 'alias') {
+        if (
+          containsSecret(entry.item.alias) ||
+          containsSecret(entry.item.targetId) ||
+          containsSecret(entry.item.targetTitle ?? '')
+        ) {
+          sensitiveBlocked += 1
+          continue
+        }
         aliasesToWrite.push(entry.item)
       } else if (entry.kind === 'hotkey') {
         hotkeysToWrite.push(entry.item)
       } else if (entry.kind === 'extension-preference') {
+        const hasSecretPref = Object.entries(entry.item.values).some(
+          ([k, v]) => isSensitiveFieldName(k) || (typeof v === 'string' && containsSecret(v))
+        )
+        if (hasSecretPref) {
+          sensitiveBlocked += 1
+          continue
+        }
         extPrefsToWrite.push(entry.item)
       } else if (entry.kind === 'window-layout') {
+        if (containsSecret(entry.item.name)) {
+          sensitiveBlocked += 1
+          continue
+        }
         layoutsToWrite.push(entry.item)
       }
     }

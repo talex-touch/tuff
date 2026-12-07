@@ -431,7 +431,28 @@ function parseScriptArgumentJson(
   }
 }
 
-function resolveScriptIcon(rawIcon: string | undefined): ITuffIcon {
+function validateSafePublicUrl(raw: string, requireHttps: boolean): string | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed || containsSecret(trimmed)) return undefined
+  const decision = validateExternalUrl(trimmed)
+  if (!decision.allowed) return undefined
+  if (requireHttps && decision.protocol !== 'https:') return undefined
+  if (!requireHttps && decision.protocol !== 'https:' && decision.protocol !== 'http:') {
+    return undefined
+  }
+  try {
+    const parsed = new URL(decision.url)
+    if (parsed.username || parsed.password) return undefined
+    return parsed.toString()
+  } catch {
+    return undefined
+  }
+}
+
+function resolveScriptIcon(
+  rawIcon: string | undefined,
+  issues?: RaycastScriptValidationIssue[]
+): ITuffIcon {
   const fallback: ITuffIcon = { type: 'class', value: 'i-ri-terminal-box-line' }
   if (!rawIcon) return fallback
   const trimmed = rawIcon.trim()
@@ -444,11 +465,18 @@ function resolveScriptIcon(rawIcon: string | undefined): ITuffIcon {
   ) {
     return sanitizeDeclarativeIcon({ type: 'emoji', value: trimmed }) ?? fallback
   }
-  if (/^https:\/\//i.test(trimmed)) {
-    const decision = validateExternalUrl(trimmed)
-    if (decision.allowed && decision.protocol === 'https:') {
-      return { type: 'url', value: decision.url }
+  if (/^https?:\/\//i.test(trimmed)) {
+    const safeUrl = validateSafePublicUrl(trimmed, true)
+    if (safeUrl) {
+      return { type: 'url', value: safeUrl }
     }
+    issues?.push({
+      severity: 'warning',
+      code: 'unsafe-icon-url',
+      field: 'icon',
+      message:
+        'Rejected unsafe or credential-bearing @raycast.icon URL; using default terminal icon'
+    })
     return fallback
   }
   if (isSafeRelativeAsset(trimmed) && /\.(?:png|jpe?g|webp|gif|svg|ico)$/i.test(trimmed)) {
@@ -644,8 +672,15 @@ export function parseRaycastScriptCommandContent(
   const description = normalizeSingleLine(headerMap.get('description'), 240) || undefined
   const author = normalizeSingleLine(headerMap.get('author'), 80) || undefined
   const rawAuthorUrl = headerMap.get('authorurl')
-  const authorUrlDecision = rawAuthorUrl ? validateExternalUrl(rawAuthorUrl) : null
-  const authorURL = authorUrlDecision?.allowed ? authorUrlDecision.url : undefined
+  const authorURL = rawAuthorUrl ? validateSafePublicUrl(rawAuthorUrl, false) : undefined
+  if (rawAuthorUrl && !authorURL) {
+    issues.push({
+      severity: 'warning',
+      code: 'unsafe-author-url',
+      field: 'authorURL',
+      message: 'Rejected unsafe or credential-bearing @raycast.authorURL'
+    })
+  }
 
   const rawIcon = headerMap.get('icon')
   const rawIconDark = headerMap.get('icondark')
@@ -657,7 +692,7 @@ export function parseRaycastScriptCommandContent(
       message: 'Rejected parent-traversal @raycast.icon path; using default terminal icon'
     })
   }
-  const icon = resolveScriptIcon(rawIcon)
+  const icon = resolveScriptIcon(rawIcon, issues)
 
   const rawCwd = normalizeSingleLine(headerMap.get('currentdirectorypath'), 256)
   let currentDirectoryPath: string | undefined

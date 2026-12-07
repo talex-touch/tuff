@@ -392,13 +392,20 @@ export function validateRaycastManifest(raw: unknown): RaycastManifestValidation
   const version = readCleanString(raw.version, 32) ?? '1.0.0'
   const license = readCleanString(raw.license, 64)
   const icon = readCleanString(raw.icon, 256)
+  const isUnsafeIcon = Boolean(
+    icon &&
+    (icon.includes('..') ||
+      path.isAbsolute(icon) ||
+      /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(icon) ||
+      /^[a-zA-Z]:[\\/]/.test(icon))
+  )
 
-  if (icon && (icon.includes('..') || path.isAbsolute(icon) || /^[a-zA-Z]+:/.test(icon))) {
+  if (isUnsafeIcon) {
     issues.push({
       severity: 'warning',
       code: 'unsafe-manifest-icon',
       field: 'icon',
-      message: 'Manifest icon path must be a safe relative asset path'
+      message: 'Manifest icon path must be a safe relative asset path (no URI schemes or traversal)'
     })
   }
 
@@ -582,7 +589,7 @@ export function validateRaycastManifest(raw: unknown): RaycastManifestValidation
     ...(owner ? { owner } : {}),
     version,
     ...(license ? { license } : {}),
-    ...(icon && !icon.includes('..') && !path.isAbsolute(icon) ? { icon } : {}),
+    ...(icon && !isUnsafeIcon ? { icon } : {}),
     ...(categories && categories.length > 0 ? { categories } : {}),
     ...(platforms && platforms.length > 0 ? { platforms } : {}),
     commands,

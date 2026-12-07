@@ -376,6 +376,49 @@ describe('Deepened .rayconfig Backup Importer (#3)', () => {
       org: 'user-custom-org',
       defaultBranch: 'main'
     })
+
+    // Regression: applying a.rayconfig ({ host: "" }) then b.rayconfig ({ host: "https://ghe.internal" })
+    // on the SAME importer instance with merge-non-empty MUST update empty keys and stay idempotent on retry
+    const seqImporter = new RaycastConfigImporter()
+    const seqStore = createFakeRuntimeWithDeepStore()
+    const seqWriter = createRaycastDeepTargetWriter(seqStore.runtime, seqStore.deepStore.handle)
+    const fileA = path.join(tmpRoot, 'a.rayconfig')
+    const fileB = path.join(tmpRoot, 'b.rayconfig')
+    await writeText(fileA, JSON.stringify({ extensionPreferences: { github: { host: '' } } }))
+    await writeText(
+      fileB,
+      JSON.stringify({ extensionPreferences: { github: { host: 'https://ghe.internal' } } })
+    )
+
+    const prevA = await seqImporter.previewRayconfig(fileA)
+    const resA = await seqImporter.applyRayconfig(prevA.previewId, seqWriter, {
+      mergeStrategy: 'merge-non-empty'
+    })
+    expect(resA.success).toBe(true)
+    expect(resA.applied.extensionPreferences).toBe(1)
+
+    const prevB = await seqImporter.previewRayconfig(fileB)
+    expect(prevB.extensionPreferences[0]!.fingerprint).not.toBe(
+      prevA.extensionPreferences[0]!.fingerprint
+    )
+    const resB = await seqImporter.applyRayconfig(prevB.previewId, seqWriter, {
+      mergeStrategy: 'merge-non-empty'
+    })
+    expect(resB.success).toBe(true)
+    expect(resB.applied.extensionPreferences).toBe(1)
+    expect(resB.skipped.duplicates).toBe(0)
+
+    const seqSaved = seqStore.deepStore.files.get(
+      RAYCAST_MIGRATED_CONFIG_FILE
+    ) as RaycastDeepStoredConfig
+    expect(seqSaved.extensionPreferences[0]?.values).toEqual({ host: 'https://ghe.internal' })
+
+    const resBRetry = await seqImporter.applyRayconfig(prevB.previewId, seqWriter, {
+      mergeStrategy: 'merge-non-empty'
+    })
+    expect(resBRetry.success).toBe(true)
+    expect(resBRetry.applied.extensionPreferences).toBe(0)
+    expect(resBRetry.skipped.duplicates).toBe(1)
   })
 })
 
@@ -591,6 +634,37 @@ echo broken
     expect(outcome.valid).toBe(true)
     expect(outcome.command?.icon).toEqual({ type: 'class', value: 'i-ri-terminal-box-line' })
     expect(outcome.issues.some((i) => i.code === 'unsafe-icon-path')).toBe(true)
+
+    // Regression: reject embedded credentials & secret tokens in @raycast.icon and @raycast.authorURL
+    const credUrlOutcome = parseRaycastScriptCommandContent(
+      [
+        '#!/bin/bash',
+        '# @raycast.schemaVersion 1',
+        '# @raycast.title Cred URL Test',
+        '# @raycast.mode compact',
+        '# @raycast.icon https://alice:SuperSecretPass123@example.com/icon.png',
+        '# @raycast.authorURL https://alice:SuperSecretPass123@example.com/profile',
+        'echo ok'
+      ].join('\n'),
+      'cred-url.sh'
+    )
+    expect(credUrlOutcome.valid).toBe(true)
+    expect(credUrlOutcome.command?.icon).toEqual({ type: 'class', value: 'i-ri-terminal-box-line' })
+    expect(credUrlOutcome.metadata?.authorURL).toBeUndefined()
+    expect(credUrlOutcome.issues.some((i) => i.code === 'unsafe-icon-url')).toBe(true)
+    expect(credUrlOutcome.issues.some((i) => i.code === 'unsafe-author-url')).toBe(true)
+    expect(JSON.stringify(credUrlOutcome.command)).not.toContain('SuperSecretPass123')
+
+    const tokenIconOutcome = parseRaycastScriptCommandContent(
+      '#!/bin/bash\n# @raycast.schemaVersion 1\n# @raycast.title Token Icon\n# @raycast.mode compact\n# @raycast.icon https://example.com/icon.png?token=ghp_1234567890abcdefghij123456\necho ok\n',
+      'token-icon.sh'
+    )
+    expect(tokenIconOutcome.valid).toBe(true)
+    expect(tokenIconOutcome.command?.icon).toEqual({
+      type: 'class',
+      value: 'i-ri-terminal-box-line'
+    })
+    expect(JSON.stringify(tokenIconOutcome.command)).not.toContain('ghp_1234567890')
 
     // Verify LauncherImportModule.onInit still performs zero disk scans with new importers wired
     const lstatSpy = vi.spyOn(fs, 'lstat')

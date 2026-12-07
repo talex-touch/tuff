@@ -4,7 +4,6 @@ import type {
   RaycastCapabilityPolicy,
   RaycastClipboardHost,
   RaycastCommandMode,
-  RaycastComponent,
   RaycastExtensionManifest,
   RaycastManifestCommand,
   RaycastNode,
@@ -17,25 +16,21 @@ import { constants as fsConstants } from 'node:fs'
 import fs from 'node:fs/promises'
 import { builtinModules } from 'node:module'
 import path from 'node:path'
-import vm from 'node:vm'
 import { createDeclarativeUiHelpers, redactFormValuesForLog } from '@talex-touch/utils/core-box'
 import { build } from 'esbuild'
 import {
-  createMiniReactHookRuntime,
   createRaycastApiBridge,
-  createRaycastElement,
-  RaycastFragment,
   type RaycastApiBridgeContext,
   type RaycastNavigationController
 } from './api-bridge'
 import { loadRaycastExtensionManifestFromDir } from './manifest'
 import { renderRaycastNodeToTuffView } from './renderer'
 import { RaycastSecurityError } from './types'
+import { RaycastVmMembrane } from './vm-membrane'
 
 export const RAYCAST_COMMAND_MAX_SOURCE_BYTES = 1024 * 1024 // 1 MiB
+export const RAYCAST_COMMAND_MAX_BUNDLE_BYTES = 2 * 1024 * 1024 // 2 MiB
 export const RAYCAST_SANDBOX_TIMEOUT_MS = 2_000
-const MAX_NAVIGATION_STACK_DEPTH = 16
-const MAX_RENDER_RECONCILE_PASSES = 8
 
 const ALLOWED_VIRTUAL_MODULES = new Set([
   '@raycast/api',
@@ -307,6 +302,13 @@ export async function loadAndCompileRaycastCommand(
   let rawSource: string
   try {
     handle = await fs.open(entryPath, openFlags)
+    const fdStat = await handle.stat()
+    if (!fdStat.isFile() || fdStat.size > RAYCAST_COMMAND_MAX_SOURCE_BYTES) {
+      throw new RaycastSecurityError(
+        'RAYCAST_COMMAND_TOO_LARGE',
+        `Command "${commandName}" is not a regular file or exceeds ${RAYCAST_COMMAND_MAX_SOURCE_BYTES} byte limit`
+      )
+    }
     const buf = await handle.readFile()
     if (buf.byteLength > RAYCAST_COMMAND_MAX_SOURCE_BYTES) {
       throw new RaycastSecurityError(
@@ -354,6 +356,13 @@ export async function loadAndCompileRaycastCommand(
     throw new RaycastSecurityError(
       'RAYCAST_COMMAND_BUNDLE_FAILED',
       `Bundling command "${commandName}" produced empty output`
+    )
+  }
+
+  if (Buffer.byteLength(buildOutput, 'utf8') > RAYCAST_COMMAND_MAX_BUNDLE_BYTES) {
+    throw new RaycastSecurityError(
+      'RAYCAST_COMMAND_BUNDLE_TOO_LARGE',
+      `Bundled command "${commandName}" exceeds ${RAYCAST_COMMAND_MAX_BUNDLE_BYTES} byte limit`
     )
   }
 
@@ -437,18 +446,19 @@ function buildEffectivePreferences(
 
 /**
  * Sandboxed execution session for a compiled Raycast extension command.
- * Executes inside a locked-down V8 `vm.Context` with `codeGeneration: { strings: false, wasm: false }`
- * (enforcing zero `eval`/`new Function`/Wasm), bounded CPU timeout, zero `process`/`fs`/`electron`
- * globals, and strict capability enforcement.
+ * Runs exclusively through `RaycastVmMembrane`:
+ * - Zero host-realm objects, functions, Promises, or Errors cross into the VM realm.
+ * - `codeGeneration: { strings: false, wasm: false }` + `microtaskMode: 'afterEvaluate'`.
+ * - Bounded V8 `{ timeout }` enforced on module load, `Command()` render, `runNoView()`,
+ *   `onAction()`, `onSubmit()`, `onSearchTextChange()`, and post-`await` continuations.
  */
 export class RaycastCommandSession {
   private readonly compiled: CompiledRaycastCommand
   private readonly options: RaycastSessionOptions
   private readonly bridge: RaycastApiBridgeContext
-  private readonly hooks: ReturnType<typeof createMiniReactHookRuntime>
+  private readonly navigation: RaycastNavigationController
   private readonly logs: string[] = []
-  private readonly navigationStack: RaycastNode[] = []
-  private rootExport: unknown = null
+  private membrane: RaycastVmMembrane | null = null
   private lastRender: RaycastRenderResult | null = null
   private disposed = false
 
@@ -456,18 +466,24 @@ export class RaycastCommandSession {
     this.compiled = compiled
     this.options = options
 
-    const navigation: RaycastNavigationController = {
+    this.navigation = {
       push: (target: RaycastNode) => {
-        if (this.navigationStack.length >= MAX_NAVIGATION_STACK_DEPTH) {
+        if (
+          target &&
+          typeof target === 'object' &&
+          '__tuffPushId' in target &&
+          typeof (target as { __tuffPushId?: unknown }).__tuffPushId === 'string'
+        ) {
+          this.ensureMembrane().pushTargetById((target as { __tuffPushId: string }).__tuffPushId)
+        } else {
           throw new RaycastSecurityError(
-            'NAVIGATION_STACK_OVERFLOW',
-            `Navigation stack exceeded maximum depth of ${MAX_NAVIGATION_STACK_DEPTH}`
+            'RAYCAST_PUSH_TARGET_INVALID',
+            'Invalid Action.Push target reference'
           )
         }
-        this.navigationStack.push(target)
       },
       pop: () => {
-        this.navigationStack.pop()
+        this.ensureMembrane().popNavigation()
       }
     }
 
@@ -496,88 +512,27 @@ export class RaycastCommandSession {
       storage: options.storage,
       notifications: options.notifications,
       openHost: options.openHost,
-      navigation
+      navigation: this.navigation
     })
-
-    this.hooks = createMiniReactHookRuntime()
   }
 
-  private loadExportInSandbox(): unknown {
-    if (this.rootExport !== null) return this.rootExport
-
+  private ensureMembrane(): RaycastVmMembrane {
+    if (this.membrane) return this.membrane
     const timeoutMs = Math.min(
       Math.max(100, this.options.timeoutMs ?? RAYCAST_SANDBOX_TIMEOUT_MS),
       10_000
     )
-
-    const recordLog = (level: string, args: unknown[]): void => {
-      if (this.logs.length >= 100) return
-      const msg = args
-        .map((a) => (typeof a === 'string' ? a : JSON.stringify(a)))
-        .join(' ')
-        .slice(0, 512)
-      this.logs.push(`[${level}] ${msg}`)
-    }
-
-    const sandboxRequire = (moduleId: string): unknown => {
-      if (moduleId === '@raycast/api') return this.bridge.api
-      if (moduleId === 'react') return this.hooks.reactShim
-      if (moduleId === 'react/jsx-runtime' || moduleId === 'react/jsx-dev-runtime') {
-        return this.hooks.jsxRuntimeShim
+    this.membrane = new RaycastVmMembrane({
+      contextName: `tuff-raycast:${this.compiled.manifest.name}/${this.compiled.command.name}`,
+      bundledCjs: this.compiled.bundledCjs,
+      filename: `${this.compiled.manifest.name}/${this.compiled.command.name}.cjs`,
+      timeoutMs,
+      bridge: this.bridge,
+      onLog: (entry) => {
+        if (this.logs.length < 100) this.logs.push(entry)
       }
-      throw new RaycastSecurityError(
-        'RAYCAST_SANDBOX_DENIED_MODULE',
-        `Module "${moduleId}" is not permitted inside Tuff Raycast sandbox`
-      )
-    }
-
-    const moduleObj: { exports: unknown } = { exports: {} }
-    const sandboxGlobals: Record<string, unknown> = Object.create(null)
-    sandboxGlobals.module = moduleObj
-    sandboxGlobals.exports = moduleObj.exports
-    sandboxGlobals.require = sandboxRequire
-    sandboxGlobals.__raycastCreateElement = createRaycastElement
-    sandboxGlobals.__raycastFragment = RaycastFragment
-    sandboxGlobals.URL = URL
-    sandboxGlobals.URLSearchParams = URLSearchParams
-    sandboxGlobals.TextEncoder = TextEncoder
-    sandboxGlobals.TextDecoder = TextDecoder
-    sandboxGlobals.Intl = Intl
-    sandboxGlobals.console = Object.freeze({
-      log: (...args: unknown[]) => recordLog('log', args),
-      info: (...args: unknown[]) => recordLog('info', args),
-      warn: (...args: unknown[]) => recordLog('warn', args),
-      error: (...args: unknown[]) => recordLog('error', args),
-      debug: (...args: unknown[]) => recordLog('debug', args)
     })
-
-    const context = vm.createContext(sandboxGlobals, {
-      name: `tuff-raycast:${this.compiled.manifest.name}/${this.compiled.command.name}`,
-      codeGeneration: { strings: false, wasm: false }
-    })
-
-    const script = new vm.Script(this.compiled.bundledCjs, {
-      filename: `${this.compiled.manifest.name}/${this.compiled.command.name}.cjs`
-    })
-    script.runInContext(context, { timeout: timeoutMs })
-
-    const rawExports = moduleObj.exports as Record<string, unknown> | Function
-    const entry =
-      typeof rawExports === 'function'
-        ? rawExports
-        : rawExports && typeof rawExports === 'object' && typeof rawExports.default === 'function'
-          ? rawExports.default
-          : null
-
-    if (!entry) {
-      throw new RaycastSecurityError(
-        'RAYCAST_COMMAND_EXPORT_INVALID',
-        `Command "${this.compiled.command.name}" must export a default function`
-      )
-    }
-
-    this.rootExport = entry
-    return entry
+    return this.membrane
   }
 
   /**
@@ -625,47 +580,20 @@ export class RaycastCommandSession {
       return result
     }
 
-    // If a pushed view is active on the navigation stack, render the top pushed view
-    if (this.navigationStack.length > 0) {
-      const topNode = this.navigationStack[this.navigationStack.length - 1]!
-      const rendered = renderRaycastNodeToTuffView(topNode, {
-        extensionName: this.compiled.manifest.name,
-        commandName: this.compiled.command.name,
-        appearance: this.options.appearance ?? 'dark',
-        bridge: this.bridge,
-        navigation: this.bridge.api.useNavigation()
-      })
-      this.lastRender = rendered
-      return rendered
-    }
-
-    const CommandFn = this.loadExportInSandbox() as RaycastComponent<Record<string, unknown>>
-    const launchProps = Object.freeze({
-      arguments: Object.freeze({ ...(this.options.commandArguments ?? {}) }),
-      launchType: this.bridge.api.environment.launchType
-    })
-
-    let renderedNode: RaycastNode = null
-    for (let pass = 0; pass < MAX_RENDER_RECONCILE_PASSES; pass += 1) {
-      this.hooks.beginRender()
-      renderedNode = CommandFn(launchProps)
-      this.hooks.flushEffects()
-      if (!this.hooks.consumeDirty()) break
-    }
-
+    const renderedNode = this.ensureMembrane().renderTree(this.options.commandArguments ?? {})
     const result = renderRaycastNodeToTuffView(renderedNode, {
       extensionName: this.compiled.manifest.name,
       commandName: this.compiled.command.name,
       appearance: this.options.appearance ?? 'dark',
       bridge: this.bridge,
-      navigation: this.bridge.api.useNavigation()
+      navigation: this.navigation
     })
     this.lastRender = result
     return result
   }
 
   /**
-   * Executes a `no-view` Raycast command inside the locked-down sandbox.
+   * Executes a `no-view` Raycast command inside the locked-down VM membrane under bounded timeout.
    */
   async runNoView(): Promise<RaycastNoViewRunResult> {
     this.assertNotDisposed()
@@ -684,43 +612,24 @@ export class RaycastCommandSession {
       }
     }
 
-    try {
-      const entry = this.loadExportInSandbox() as (props: {
-        arguments: Readonly<Record<string, string>>
-      }) => unknown
-      await entry({
-        arguments: Object.freeze({ ...(this.options.commandArguments ?? {}) })
-      })
-      return {
-        ok: true,
-        toasts: this.bridge.getToasts(),
-        huds: this.bridge.getHuds()
-      }
-    } catch (error) {
-      const code =
-        error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
-          ? error.code
-          : 'RAYCAST_NO_VIEW_FAILED'
-      return {
-        ok: false,
-        errorCode: code,
-        errorMessage:
-          error instanceof Error
-            ? error.message
-            : error &&
-                typeof error === 'object' &&
-                'message' in error &&
-                typeof error.message === 'string'
-              ? error.message
-              : String(error),
-        toasts: this.bridge.getToasts(),
-        huds: this.bridge.getHuds()
-      }
-    }
+    const outcome = await this.ensureMembrane().runNoView(this.options.commandArguments ?? {})
+    return outcome.ok
+      ? {
+          ok: true,
+          toasts: this.bridge.getToasts(),
+          huds: this.bridge.getHuds()
+        }
+      : {
+          ok: false,
+          errorCode: outcome.code ?? 'RAYCAST_NO_VIEW_FAILED',
+          errorMessage: outcome.message ?? 'Command execution failed',
+          toasts: this.bridge.getToasts(),
+          huds: this.bridge.getHuds()
+        }
   }
 
   /**
-   * Updates search text on the active `List`/`Grid` component and re-renders.
+   * Updates search text on the active `List`/`Grid` component under bounded timeout and re-renders.
    */
   setSearchText(text: string): RaycastRenderResult {
     this.assertNotDisposed()
@@ -733,7 +642,7 @@ export class RaycastCommandSession {
 
   /**
    * Executes a registered declarative action by id, enforcing capability boundaries
-   * and re-rendering if state or navigation changed.
+   * and bounded VM execution timeout.
    */
   async executeAction(
     actionId: string,
@@ -752,8 +661,13 @@ export class RaycastCommandSession {
       }
     }
 
+    const depthBefore = this.getNavigationDepth()
     const result = await reg.execute({ formValues })
-    if (result.ok && (result.navigated || result.popped || this.hooks.consumeDirty())) {
+    const dirty = this.membrane?.consumeCallbackDirty() ?? false
+    if (
+      result.ok &&
+      (result.navigated || result.popped || this.getNavigationDepth() !== depthBefore || dirty)
+    ) {
       const next = this.render()
       return { ...result, view: next.view }
     }
@@ -762,7 +676,7 @@ export class RaycastCommandSession {
 
   /**
    * Submits values for a rendered `Form` view, redacting secret fields for audit logging
-   * before invoking the command's `Action.SubmitForm` handler.
+   * before invoking the command's `Action.SubmitForm` handler inside the VM membrane.
    */
   async submitForm(values: Record<string, unknown>): Promise<RaycastActionExecutionResult> {
     this.assertNotDisposed()
@@ -793,12 +707,12 @@ export class RaycastCommandSession {
 
   popNavigation(): RaycastRenderResult {
     this.assertNotDisposed()
-    this.navigationStack.pop()
+    this.ensureMembrane().popNavigation()
     return this.render()
   }
 
   getNavigationDepth(): number {
-    return this.navigationStack.length
+    return this.membrane ? this.membrane.getNavigationDepth() : 0
   }
 
   getToasts(): ReturnType<RaycastApiBridgeContext['getToasts']> {
@@ -816,10 +730,9 @@ export class RaycastCommandSession {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    this.hooks.dispose()
-    this.navigationStack.length = 0
+    this.membrane?.dispose()
+    this.membrane = null
     this.lastRender = null
-    this.rootExport = null
   }
 
   private assertNotDisposed(): void {
