@@ -60,6 +60,11 @@
       "types": "./file-index.d.ts",
       "require": "./file-index.js",
       "default": "./file-index.js"
+    },
+    "./tuff-helper": {
+      "types": "./tuff-helper.d.ts",
+      "require": "./tuff-helper.js",
+      "default": "./tuff-helper.js"
     }
   },
   "files": [
@@ -135,6 +140,14 @@
     "file-index.js",
     "file-index.d.ts",
     "scripts/build-file-index.js",
+    "tuff-helper/Cargo.toml",
+    "tuff-helper/Cargo.lock",
+    "tuff-helper/src",
+    "tuff-helper.js",
+    "tuff-helper.d.ts",
+    "scripts/build-tuff-helper.js",
+    "build/Release/tuff-helper",
+    "build/Release/tuff-helper.exe",
     "build/Release/*.node",
     "everything.js",
     "everything.d.ts",
@@ -152,6 +165,7 @@
     "build:audio": "node scripts/build-audio.js",
     "build:ocr": "node scripts/build-ocr.js",
     "build:file-index": "node scripts/build-file-index.js",
+    "build:tuff-helper": "node scripts/build-tuff-helper.js",
     "build:translation": "node scripts/build-translation.js",
     "build:update": "node scripts/build-update.js",
     "build:browser-bridge": "node scripts/build-browser-bridge.js",
@@ -159,6 +173,7 @@
     "test:protocol": "node --test protocol-contract.test.js protocol-napi.test.js protocol-carrier.test.js protocol-package.test.js protocol-error-cause.test.js protocol-error-envelope.test.js",
     "test:ocr-helper": "node --test ocr-helper.test.js",
     "test:file-index": "node --test file-index.test.js",
+    "test:tuff-helper": "node --test tuff-helper.test.js",
     "test:screenshot-protocol": "node --test screenshot-addon-contract.test.js screenshot-protocol.test.js",
     "verify:audio-production": "node scripts/verify-audio-production.js",
     "verify:screenshot-production": "node scripts/verify-screenshot-production.js",

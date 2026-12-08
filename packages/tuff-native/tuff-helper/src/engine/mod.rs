@@ -1,6 +1,11 @@
+#[cfg(test)]
 pub mod catalog_store;
+#[cfg(test)]
 pub mod content_store;
+#[cfg(test)]
 pub mod file_store;
+pub mod native_backend;
+#[cfg(test)]
 pub mod vector_store;
 
 use crate::protocol::{
@@ -11,18 +16,21 @@ use crate::protocol::{
     VectorRemoveParams, VectorSearchParams, VectorSearchResult, VectorStats, VectorUpsertItem,
 };
 
+#[cfg(test)]
 use catalog_store::CatalogStore;
+#[cfg(test)]
 use content_store::ContentStore;
+#[cfg(test)]
 use file_store::FileIndexStore;
+pub use native_backend::NativeFileIndexBackend;
+#[cfg(test)]
 use vector_store::VectorStore;
 
 /// Pluggable Rust search engine backend trait.
 ///
-/// By default `BuiltinSearchBackend` executes all four indexes in pure Rust so `tuff-helper`
-/// compiles and runs standalone in any workspace. Once `@rust-engine`'s `tuff-native-file-index`
-/// crate exposes `crate-type = ["cdylib", "rlib"]` in the integrated workspace, a thin
-/// `NativeFileIndexBackend` implementation of this trait plugs directly in without altering
-/// daemon RPC framing, transport, or client contracts.
+/// `NativeFileIndexBackend` wires the real `tuff-native-file-index` rlib engine (24-byte
+/// `HotRecord` arena, `TUFFIDX4` + Delta WAL, `UnifiedCatalog`, NEON SIMD `VectorStore`, and
+/// BM25 `ContentIndex`) directly into `tuff-helper search-daemon`.
 pub trait SearchBackend: Send + Sync {
     fn backend_name(&self) -> &'static str;
 
@@ -66,6 +74,8 @@ pub trait SearchBackend: Send + Sync {
     fn content_search(&self, params: &ContentSearchParams) -> ContentSearchResult;
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 #[derive(Default)]
 pub struct BuiltinSearchBackend {
     files: FileIndexStore,
@@ -74,12 +84,15 @@ pub struct BuiltinSearchBackend {
     content: ContentStore,
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 impl BuiltinSearchBackend {
     pub fn new() -> Self {
         Self::default()
     }
 }
 
+#[cfg(test)]
 impl SearchBackend for BuiltinSearchBackend {
     fn backend_name(&self) -> &'static str {
         "builtin-rust"

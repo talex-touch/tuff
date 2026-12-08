@@ -19,8 +19,7 @@ crc32fast = "1.5"
 flate2 = "1.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-# Path dependency `tuff-native-file-index = { path = "../native-file-index" }` is wired once
-# `@rust-engine`'s `rlib` crate-type lands in the integrated workspace (see `src/engine/mod.rs`).
+tuff-native-file-index = { path = "../native-file-index", default-features = false, features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

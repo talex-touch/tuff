@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::content_parser::extract_and_chunk_file;
 use crate::embedding_supervisor::EmbeddingSupervisor;
-use crate::engine::{BuiltinSearchBackend, SearchBackend};
+use crate::engine::{NativeFileIndexBackend, SearchBackend};
 use crate::protocol::{
     CatalogRemoveParams, CatalogSearchParams, CatalogUpsertParams, ContentIngestFileParams,
     ContentIngestFileResult, ContentSearchParams, DaemonReadyBanner, DaemonStatsResult,
@@ -156,7 +156,7 @@ fn run_search_daemon_inner(
     let server = IpcServer::bind(&config.socket_path)?;
     let wake = server.wake_handle();
     let shutdown = Arc::new(AtomicBool::new(false));
-    let backend: Arc<dyn SearchBackend> = Arc::new(BuiltinSearchBackend::new());
+    let backend: Arc<dyn SearchBackend> = Arc::new(NativeFileIndexBackend::new());
     let embedding = Arc::new(EmbeddingSupervisor::new());
 
     let active_conns = Arc::new(Mutex::new(HashMap::new()));
@@ -616,9 +616,16 @@ mod tests {
         let mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "UDS socket must have 0600 permissions");
 
-        // Warmup ping
+        // Verify backend identity is the real wired `native-file-index` engine.
         let pong = send_rpc(&mut stream, 1, "ping", Value::Null);
         assert!(pong.ok);
+        assert_eq!(
+            pong.result
+                .as_ref()
+                .and_then(|v| v.get("backend"))
+                .and_then(Value::as_str),
+            Some("native-file-index")
+        );
 
         // Measure 100 UDS RPC roundtrips (target p95 < 2ms)
         let mut latencies_ms = Vec::with_capacity(100);
@@ -642,6 +649,189 @@ mod tests {
             !sock_path.exists(),
             "socket file must be unlinked on shutdown"
         );
+    }
+
+    #[test]
+    fn uds_rpc_latency_benchmark_against_wired_native_file_index_backend() {
+        let dir = tempdir().unwrap();
+        let sock_path = dir.path().join("bench.sock");
+        let data_dir = dir.path().join("data");
+        let cfg = DaemonConfig::with_defaults(sock_path.to_string_lossy().into_owned(), data_dir);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let handle = thread::spawn(move || run_search_daemon_inner(cfg, Some(ready_tx)).unwrap());
+        ready_rx.recv().unwrap();
+
+        let mut stream = UnixStream::connect(&sock_path).unwrap();
+
+        // Populate 20,000 files, 1,000 catalog items, and 2,000 x 768-dim vectors over real UDS RPC.
+        let upserts: Vec<Value> = (0..20_000usize)
+            .map(|i| {
+                let name = if i == 12_345 {
+                    "SearchEngineHotpathController.ts".to_string()
+                } else {
+                    format!("module_{}_component_{}.ts", i / 100, i)
+                };
+                serde_json::json!({
+                    "dir": format!("/workspace/packages/pkg_{}/src", i % 64),
+                    "name": name,
+                    "isDir": false,
+                    "mtimeSec": 1_750_000_000u32 + (i as u32 % 1000),
+                })
+            })
+            .collect();
+        let delta_resp = send_rpc(
+            &mut stream,
+            1,
+            "file.applyDelta",
+            serde_json::json!({ "upserts": upserts }),
+        );
+        assert!(
+            delta_resp.ok,
+            "file.applyDelta failed: {:?}",
+            delta_resp.error
+        );
+
+        let catalog_items: Vec<Value> = (0..1_000usize)
+            .map(|i| {
+                serde_json::json!({
+                    "id": format!("app-{i}"),
+                    "source": "apps",
+                    "title": if i == 42 { "Visual Studio Code".to_string() } else { format!("Desktop Tool {i}") },
+                    "aliases": if i == 42 { vec!["code", "vscode"] } else { vec![] },
+                    "usageCount": i % 50,
+                })
+            })
+            .collect();
+        let cat_up = send_rpc(
+            &mut stream,
+            2,
+            "catalog.upsert",
+            serde_json::json!({ "items": catalog_items }),
+        );
+        assert!(cat_up.ok);
+
+        let dim = 768usize;
+        let vec_items: Vec<Value> = (0..500usize)
+            .map(|i| {
+                let mut v = vec![0.01f32; dim];
+                v[i % dim] = 1.0;
+                serde_json::json!({
+                    "id": format!("vec-{i}"),
+                    "source": "files",
+                    "vector": v,
+                })
+            })
+            .collect();
+        let vec_up = send_rpc(
+            &mut stream,
+            3,
+            "vector.upsert",
+            serde_json::json!({ "items": vec_items }),
+        );
+        assert!(vec_up.ok);
+
+        // Warmup + measure 50 file.search + 50 catalog.search + 20 vector.search UDS RPC roundtrips.
+        let mut req_id = 10u64;
+        let mut file_ms = Vec::with_capacity(50);
+        for _ in 0..50 {
+            let t0 = Instant::now();
+            let resp = send_rpc(
+                &mut stream,
+                req_id,
+                "file.search",
+                serde_json::json!({ "query": "hotpath controller", "limit": 20 }),
+            );
+            req_id += 1;
+            assert!(resp.ok);
+            let first = resp
+                .result
+                .as_ref()
+                .and_then(|v| v.get("items"))
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(|i| i.get("name"))
+                .and_then(Value::as_str);
+            assert_eq!(first, Some("SearchEngineHotpathController.ts"));
+            file_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        let mut catalog_ms = Vec::with_capacity(50);
+        for _ in 0..50 {
+            let t0 = Instant::now();
+            let resp = send_rpc(
+                &mut stream,
+                req_id,
+                "catalog.search",
+                serde_json::json!({ "query": "vsc", "limit": 10 }),
+            );
+            req_id += 1;
+            assert!(resp.ok);
+            let first = resp
+                .result
+                .as_ref()
+                .and_then(|v| v.get("items"))
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(|i| i.get("id"))
+                .and_then(Value::as_str);
+            assert_eq!(first, Some("app-42"));
+            catalog_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        let mut query_vec = vec![0.01f32; dim];
+        query_vec[42] = 1.0;
+        let mut vector_ms = Vec::with_capacity(20);
+        for _ in 0..20 {
+            let t0 = Instant::now();
+            let resp = send_rpc(
+                &mut stream,
+                req_id,
+                "vector.search",
+                serde_json::json!({ "vector": query_vec, "limit": 5, "minScore": 0.5 }),
+            );
+            req_id += 1;
+            assert!(resp.ok);
+            let first = resp
+                .result
+                .as_ref()
+                .and_then(|v| v.get("items"))
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(|i| i.get("id"))
+                .and_then(Value::as_str);
+            assert_eq!(first, Some("vec-42"));
+            vector_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        file_ms.sort_by(|a, b| a.total_cmp(b));
+        catalog_ms.sort_by(|a, b| a.total_cmp(b));
+        vector_ms.sort_by(|a, b| a.total_cmp(b));
+        let file_p95 = file_ms[47];
+        let catalog_p95 = catalog_ms[47];
+        let vector_p95 = vector_ms[18];
+
+        eprintln!(
+            "TUFF_HELPER_UDS_NATIVE_BENCH file_20k_p50={:.3}ms file_20k_p95={:.3}ms catalog_1k_p50={:.3}ms catalog_1k_p95={:.3}ms vector_500x768_p50={:.3}ms vector_500x768_p95={:.3}ms",
+            file_ms[25], file_p95, catalog_ms[25], catalog_p95, vector_ms[10], vector_p95
+        );
+
+        let limit_ms = if cfg!(debug_assertions) { 50.0 } else { 10.0 };
+        assert!(
+            file_p95 < limit_ms,
+            "UDS file.search p95 {file_p95:.3}ms exceeded {limit_ms}ms"
+        );
+        assert!(
+            catalog_p95 < limit_ms,
+            "UDS catalog.search p95 {catalog_p95:.3}ms exceeded {limit_ms}ms"
+        );
+        assert!(
+            vector_p95 < limit_ms,
+            "UDS vector.search p95 {vector_p95:.3}ms exceeded {limit_ms}ms"
+        );
+
+        assert!(send_rpc(&mut stream, req_id, "shutdown", Value::Null).ok);
+        drop(stream);
+        handle.join().unwrap();
     }
 
     #[test]

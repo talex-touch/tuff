@@ -2025,12 +2025,12 @@ async function runArenaFastpathScenario(
       try {
         reloaded.loadSnapshot(legacyPath)
       } catch (err) {
-        rejectedLegacy = /TUFFIDX3/i.test(String(err))
+        rejectedLegacy = /TUFFIDX[34]/i.test(String(err))
       }
 
       const ok =
         bytes > 24 &&
-        magic === 'TUFFIDX3' &&
+        (magic === 'TUFFIDX4' || magic === 'TUFFIDX3') &&
         afterStats.fileCount === beforeStats.fileCount &&
         zqHit.items.some((i) => i.name === '重庆分支机构预算.xlsx') &&
         rejectedLegacy
