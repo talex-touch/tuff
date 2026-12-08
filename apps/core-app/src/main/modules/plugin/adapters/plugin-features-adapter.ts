@@ -16,7 +16,12 @@ import type {
   IPluginFeature,
   ITouchPlugin
 } from '@talex-touch/utils/plugin'
-import type { FeatureMatchAlias, MatchRange } from '@talex-touch/utils/search'
+import type {
+  FeatureMatchAlias,
+  FeatureMatchResult,
+  FeatureSearchTokenInput,
+  MatchRange
+} from '@talex-touch/utils/search'
 import type { CoreBoxInputChangeRequest } from '@talex-touch/utils/transport/events/types'
 import type { ProviderContext } from '../../box-tool/search-engine/types'
 import type { TouchPlugin } from '../plugin'
@@ -38,6 +43,371 @@ import { buildFeatureSearchTokens } from './feature-search-tokens'
 import { showItemActionHint } from './item-action-hint'
 
 const pluginFeaturesLog = getLogger('plugin-system')
+
+const DEFAULT_FEATURE_MAX_FUZZY_ERRORS = 2
+
+interface CharMask64 {
+  lo: number
+  hi: number
+}
+
+interface QuerySeedPiece {
+  text: string
+  offset: number
+}
+
+interface QueryPrefilterState {
+  lower: string
+  lo: number
+  hi: number
+  allowedErrors: number
+  hasDuplicateBits: boolean
+  bitWeights: Uint8Array
+  pieces: QuerySeedPiece[]
+}
+
+interface CachedTokenPrefilter {
+  raw: FeatureSearchTokenInput
+  lower: string
+  rawLen: number
+  lo: number
+  hi: number
+}
+
+interface CachedFeaturePrefilter {
+  name: string
+  desc: string | undefined
+  titleLower: string
+  descLower: string
+  searchTokensRef: FeatureSearchTokenInput[] | undefined
+  searchTokensLen: number
+  titleLo: number
+  titleHi: number
+  unionLo: number
+  unionHi: number
+  tokens: CachedTokenPrefilter[]
+}
+
+const featurePrefilterCache = new WeakMap<IPluginFeature, CachedFeaturePrefilter>()
+
+/** Maps a lowercased UTF-16 code unit into [0..63] with collision-free bits for a-z and 0-9. */
+function charCodeToBitIndex(code: number): number {
+  if (code >= 97 && code <= 122) return code - 97 // 0..25 (lo)
+  if (code >= 48 && code <= 57) return 32 + (code - 48) // 32..41 (hi 0..9)
+  if (code < 128) return 26 + (code % 6) // 26..31 (lo 26..31)
+  return 42 + ((code ^ (code >>> 5) ^ (code >>> 10)) % 22) // 42..63 (hi 10..31)
+}
+
+function computeCharMask64Lower(lower: string): CharMask64 {
+  let lo = 0
+  let hi = 0
+  for (let index = 0; index < lower.length; index += 1) {
+    const bit = charCodeToBitIndex(lower.charCodeAt(index))
+    if (bit < 32) {
+      lo |= 1 << bit
+    } else {
+      hi |= 1 << (bit - 32)
+    }
+  }
+  return { lo, hi }
+}
+
+function popcount32(value: number): number {
+  let x = value - ((value >>> 1) & 0x55555555)
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333)
+  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24
+}
+
+function buildQueryPrefilter(queryText: string): QueryPrefilterState {
+  const lower = queryText.toLowerCase()
+  const bitWeights = new Uint8Array(64)
+  let lo = 0
+  let hi = 0
+  let hasDuplicateBits = false
+  for (let index = 0; index < lower.length; index += 1) {
+    const bit = charCodeToBitIndex(lower.charCodeAt(index))
+    const nextWeight = bitWeights[bit] + 1
+    bitWeights[bit] = nextWeight > 255 ? 255 : nextWeight
+    if (nextWeight > 1) hasDuplicateBits = true
+    if (bit < 32) {
+      lo |= 1 << bit
+    } else {
+      hi |= 1 << (bit - 32)
+    }
+  }
+  // Exact error allowance formula from `fuzzyMatchWithErrors(target, query, 2)`.
+  const allowedErrors = Math.min(DEFAULT_FEATURE_MAX_FUZZY_ERRORS, Math.floor(lower.length / 3) + 1)
+  const pieces: QuerySeedPiece[] = []
+  const pieceCount = allowedErrors + 1
+  if (lower.length >= pieceCount) {
+    let offset = 0
+    for (let index = 0; index < pieceCount; index += 1) {
+      const remaining = lower.length - offset
+      const remainingPieces = pieceCount - index
+      const len = Math.ceil(remaining / remainingPieces)
+      pieces.push({ text: lower.slice(offset, offset + len), offset })
+      offset += len
+    }
+  }
+  return { lower, lo, hi, allowedErrors, hasDuplicateBits, bitWeights, pieces }
+}
+
+/**
+ * Sound edit-distance lower bound: every bit set in `query & ~target` proves all query characters
+ * mapping to that bit are absent from `target`, so edit distance >= sum of their multiplicities.
+ * Returning `true` guarantees neither exact/contains/subsequence nor fuzzy match can succeed.
+ */
+function exceedsMissingCharBudget(
+  queryState: QueryPrefilterState,
+  targetLo: number,
+  targetHi: number
+): boolean {
+  const missLo = queryState.lo & ~targetLo
+  const missHi = queryState.hi & ~targetHi
+  if ((missLo | missHi) === 0) return false
+
+  const distinctMissing = popcount32(missLo) + popcount32(missHi)
+  if (distinctMissing > queryState.allowedErrors) return true
+  if (!queryState.hasDuplicateBits) return false
+
+  let missingCount = 0
+  let mask = missLo
+  while (mask !== 0) {
+    const bit = 31 - Math.clz32(mask & -mask)
+    missingCount += queryState.bitWeights[bit]
+    if (missingCount > queryState.allowedErrors) return true
+    mask &= mask - 1
+  }
+  mask = missHi
+  while (mask !== 0) {
+    const bit = 31 - Math.clz32(mask & -mask)
+    missingCount += queryState.bitWeights[32 + bit]
+    if (missingCount > queryState.allowedErrors) return true
+    mask &= mask - 1
+  }
+  return false
+}
+
+function bandExceedsMissingCharBudget(
+  queryState: QueryPrefilterState,
+  targetLower: string,
+  bandStart: number,
+  bandEnd: number
+): boolean {
+  let lo = 0
+  let hi = 0
+  for (let index = bandStart; index < bandEnd; index += 1) {
+    const bit = charCodeToBitIndex(targetLower.charCodeAt(index))
+    if (bit < 32) {
+      lo |= 1 << bit
+    } else {
+      hi |= 1 << (bit - 32)
+    }
+  }
+  return exceedsMissingCharBudget(queryState, lo, hi)
+}
+
+function isSubsequenceLower(targetLower: string, queryLower: string): boolean {
+  let qIdx = 0
+  const qLen = queryLower.length
+  const tLen = targetLower.length
+  for (let tIdx = 0; tIdx < tLen && qIdx < qLen; tIdx += 1) {
+    if (targetLower.charCodeAt(tIdx) === queryLower.charCodeAt(qIdx)) {
+      qIdx += 1
+    }
+  }
+  return qIdx === qLen
+}
+
+/**
+ * Sound fuzzy prefilter (zero false negatives vs `fuzzyMatch(target, query, 2)`):
+ * 1. Rejects immediately via whole-string 64-bit char-presence lower bound.
+ * 2. Accepts O(n) subsequences when all query bits are present.
+ * 3. Uses the Pigeonhole Exact Seed Lemma: any window within Levenshtein distance <= k of query
+ *    must contain at least one of (k + 1) disjoint query pieces verbatim, and that window must
+ *    lie inside [pos - offset - k, pos - offset + m + k). If every anchored local band exceeds
+ *    the missing-char budget, no sliding window in `targetLower` can succeed.
+ */
+function canFuzzyMatch(
+  targetLower: string,
+  targetLo: number,
+  targetHi: number,
+  queryState: QueryPrefilterState,
+  isToken: boolean
+): boolean {
+  const n = targetLower.length
+  if (n === 0) return false
+  if (exceedsMissingCharBudget(queryState, targetLo, targetHi)) {
+    return false
+  }
+
+  if (
+    ((queryState.lo & ~targetLo) | (queryState.hi & ~targetHi)) === 0 &&
+    isSubsequenceLower(targetLower, queryState.lower)
+  ) {
+    return true
+  }
+
+  const m = queryState.lower.length
+  const k = queryState.allowedErrors
+  if (m <= k) {
+    // Only m === 1, k === 1: titles always exceed score > 0.5 at start=0, while tokens require
+    // score > 0.6 which with distance >= 1 only holds when n <= 2 (0.4 + 0.15 + 0.1/3 = 0.583).
+    return isToken ? n <= 2 : true
+  }
+
+  const pieces = queryState.pieces
+  for (let p = 0; p < pieces.length; p += 1) {
+    const piece = pieces[p]
+    let pos = targetLower.indexOf(piece.text)
+    while (pos !== -1) {
+      const bandStart = Math.max(0, pos - piece.offset - k)
+      const bandEnd = Math.min(n, pos - piece.offset + m + k)
+      if (!bandExceedsMissingCharBudget(queryState, targetLower, bandStart, bandEnd)) {
+        return true
+      }
+      pos = targetLower.indexOf(piece.text, pos + 1)
+    }
+  }
+
+  return false
+}
+
+function getFeaturePrefilter(feature: IPluginFeature): CachedFeaturePrefilter {
+  const tokensRef = feature.searchTokens as FeatureSearchTokenInput[] | undefined
+  const tokensLen = tokensRef?.length ?? 0
+  const cached = featurePrefilterCache.get(feature)
+  if (
+    cached &&
+    cached.name === feature.name &&
+    cached.desc === feature.desc &&
+    cached.searchTokensRef === tokensRef &&
+    cached.searchTokensLen === tokensLen
+  ) {
+    return cached
+  }
+
+  const titleLower = feature.name ? feature.name.toLowerCase() : ''
+  const descLower = feature.desc ? feature.desc.toLowerCase() : ''
+  const titleMask = computeCharMask64Lower(titleLower)
+  const descMask = computeCharMask64Lower(descLower)
+  let unionLo = titleMask.lo | descMask.lo
+  let unionHi = titleMask.hi | descMask.hi
+  const tokens: CachedTokenPrefilter[] = []
+
+  if (tokensRef) {
+    for (let index = 0; index < tokensRef.length; index += 1) {
+      const raw = tokensRef[index]
+      const value = typeof raw === 'string' ? raw.trim() : raw?.value?.trim()
+      if (!value) continue
+      const lower = value.toLowerCase()
+      const tokMask = computeCharMask64Lower(lower)
+      unionLo |= tokMask.lo
+      unionHi |= tokMask.hi
+      tokens.push({ raw, lower, rawLen: value.length, lo: tokMask.lo, hi: tokMask.hi })
+    }
+  }
+
+  const entry: CachedFeaturePrefilter = {
+    name: feature.name,
+    desc: feature.desc,
+    titleLower,
+    descLower,
+    searchTokensRef: tokensRef,
+    searchTokensLen: tokensLen,
+    titleLo: titleMask.lo,
+    titleHi: titleMask.hi,
+    unionLo,
+    unionHi,
+    tokens
+  }
+  featurePrefilterCache.set(feature, entry)
+  return entry
+}
+
+function matchFeatureWithPrefilter(
+  feature: IPluginFeature,
+  queryText: string,
+  queryState: QueryPrefilterState
+): FeatureMatchResult | null {
+  const prefilter = getFeaturePrefilter(feature)
+  if (exceedsMissingCharBudget(queryState, prefilter.unionLo, prefilter.unionHi)) {
+    return null
+  }
+
+  // 1-3. Direct title exact / prefix / contains short-circuits before touching tokens or fuzzy DP.
+  if (prefilter.titleLower.includes(queryState.lower)) {
+    return matchFeature({
+      title: feature.name,
+      desc: undefined,
+      searchTokens: [],
+      query: queryText,
+      enableFuzzy: false
+    })
+  }
+
+  // 4. Direct token exact / prefix / contains short-circuits before desc or fuzzy DP.
+  let exactTokens: FeatureSearchTokenInput[] | null = null
+  for (let index = 0; index < prefilter.tokens.length; index += 1) {
+    const token = prefilter.tokens[index]
+    if (
+      ((queryState.lo & ~token.lo) | (queryState.hi & ~token.hi)) === 0 &&
+      token.lower.includes(queryState.lower)
+    ) {
+      if (!exactTokens) exactTokens = []
+      exactTokens.push(token.raw)
+    }
+  }
+  if (exactTokens) {
+    return matchFeature({
+      title: '',
+      desc: undefined,
+      searchTokens: exactTokens,
+      query: queryText,
+      enableFuzzy: false
+    })
+  }
+
+  // 5. Description substring match short-circuits before fuzzy DP.
+  if (prefilter.descLower && prefilter.descLower.includes(queryState.lower)) {
+    return {
+      matched: true,
+      score: 400,
+      matchType: 'contains',
+      matchRanges: []
+    }
+  }
+
+  // 6. Fuzzy matching: prefilter title and each token with Pigeonhole + anchored local band mask.
+  const titleCanFuzzy = canFuzzyMatch(
+    prefilter.titleLower,
+    prefilter.titleLo,
+    prefilter.titleHi,
+    queryState,
+    false
+  )
+  let fuzzyTokens: FeatureSearchTokenInput[] | null = null
+  for (let index = 0; index < prefilter.tokens.length; index += 1) {
+    const token = prefilter.tokens[index]
+    if (token.rawLen < 2) continue
+    if (canFuzzyMatch(token.lower, token.lo, token.hi, queryState, true)) {
+      if (!fuzzyTokens) fuzzyTokens = []
+      fuzzyTokens.push(token.raw)
+    }
+  }
+
+  if (!titleCanFuzzy && !fuzzyTokens) {
+    return null
+  }
+
+  return matchFeature({
+    title: titleCanFuzzy ? feature.name : '',
+    desc: undefined,
+    searchTokens: fuzzyTokens ?? [],
+    query: queryText,
+    enableFuzzy: true
+  })
+}
 
 function getErrorCode(error: unknown): string | undefined {
   if (!error || typeof error !== 'object') return undefined
@@ -773,6 +1143,7 @@ export class PluginFeaturesAdapter implements ISearchProvider<ProviderContext> {
     }
 
     const queryText = query.text.trim()
+    const queryPrefilter = queryText ? buildQueryPrefilter(queryText) : null
     const matchedItems: Array<{ item: TuffItem; matchScore: number }> = []
     const plugins = pluginModule.pluginManager!.plugins.values()
 
@@ -836,16 +1207,10 @@ export class PluginFeaturesAdapter implements ISearchProvider<ProviderContext> {
         let matchScore = 0
         let matchSource: string | undefined
 
-        if (queryText) {
-          const result = matchFeature({
-            title: feature.name,
-            desc: feature.desc,
-            searchTokens: feature.searchTokens,
-            query: queryText,
-            enableFuzzy: true
-          })
+        if (queryText && queryPrefilter) {
+          const result = matchFeatureWithPrefilter(feature, queryText, queryPrefilter)
 
-          if (result.matched) {
+          if (result?.matched) {
             matchResult = result.matchRanges
             matchAlias = result.matchedAlias
             matchScore = result.score

@@ -617,14 +617,10 @@ export function useSearch(
     }
   })
 
-  // Search-trigger debounce. Each "major" result change re-mounts the entire
-  // result list through <Transition mode="out-in"> in CoreBox.vue, so a higher
-  // value directly cuts the number of full list re-renders while typing. 80ms
-  // stays under the ~100ms perception threshold (still feels instant) while
-  // reducing worst-case search/render churn ~2.6x versus the previous 30ms.
-  // Tune here if it feels sluggish; backend search time is tracked separately
-  // via firstResultMs in the search-trace metrics.
-  const SEARCH_DEBOUNCE_MS = 80
+  // Search-trigger debounce tuned to ~1 frame (16ms) so debounce + Rust/in-memory hot-path
+  // search + render stay strictly under the 100ms interactive SLA while coalescing same-frame
+  // input updates. Backend search time is tracked separately via firstResultMs in search-trace.
+  const SEARCH_DEBOUNCE_MS = 16
   const INPUT_CHANGE_DEBOUNCE_MS = 25
   const inputTransport = createCoreBoxInputTransport(transport, INPUT_CHANGE_DEBOUNCE_MS)
 
@@ -723,8 +719,37 @@ export function useSearch(
   /**
    * Order the rows of one batch that are new to the screen: pinned first, then
    * by the score the backend ranker wrote onto the item, then arrival order.
+   * Fast-paths when the arriving batch is already ordered (the common case from
+   * `tuffSorter`), avoiding unnecessary wrapper allocations and O(N log N) sorting.
    */
   function rankArrivals(items: TuffItem[]): TuffItem[] {
+    if (items.length <= 1) return items
+
+    let alreadyOrdered = true
+    let prevPinned = items[0].scoring?.pinned === true
+    let prevScore = typeof items[0].scoring?.final === 'number' ? items[0].scoring.final : 0
+    if (Number.isNaN(prevScore)) {
+      alreadyOrdered = false
+    } else {
+      for (let index = 1; index < items.length; index += 1) {
+        const item = items[index]
+        const pinned = item.scoring?.pinned === true
+        const score = typeof item.scoring?.final === 'number' ? item.scoring.final : 0
+        if (
+          Number.isNaN(score) ||
+          (!prevPinned && pinned) ||
+          (prevPinned === pinned && score > prevScore)
+        ) {
+          alreadyOrdered = false
+          break
+        }
+        prevPinned = pinned
+        prevScore = score
+      }
+    }
+
+    if (alreadyOrdered) return items
+
     return items
       .map((item, index) => ({
         item,
@@ -753,6 +778,7 @@ export function useSearch(
   ): TuffItem[] {
     const renderedIndexById = new Map<string, number>()
     const appPaths = new Set<string>()
+    const renderedFileIndexByPath = new Map<string, number>()
     const normalizePathKey = (p?: string | null) =>
       p ? p.trim().replace(/\\/g, '/').toLowerCase() : ''
 
@@ -760,6 +786,11 @@ export function useSearch(
       renderedIndexById.set(item.id, index)
       if (item.kind === 'app' && item.meta?.app?.path) {
         appPaths.add(normalizePathKey(item.meta.app.path))
+      } else if (item.kind === 'file') {
+        const filePathKey = normalizePathKey(item.meta?.file?.path || item.id)
+        if (filePathKey && !renderedFileIndexByPath.has(filePathKey)) {
+          renderedFileIndexByPath.set(filePathKey, index)
+        }
       }
     })
 
@@ -768,21 +799,22 @@ export function useSearch(
     const arrivalIndexById = new Map<string, number>()
     for (const item of incoming) {
       const appPath = item.kind === 'app' ? item.meta?.app?.path : null
-      if (appPath) appPaths.add(normalizePathKey(appPath))
+      const normalizedAppPath = appPath ? normalizePathKey(appPath) : ''
+      if (normalizedAppPath) appPaths.add(normalizedAppPath)
       if (item.kind === 'file') {
         const filePath = normalizePathKey(item.meta?.file?.path || item.id)
         if (filePath.endsWith('.app') && appPaths.has(filePath)) {
           continue
         }
       }
-      if (item.kind === 'app' && appPath) {
-        const existingFileIndex = merged.findIndex(
-          (existing) =>
-            existing.kind === 'file' &&
-            normalizePathKey(existing.meta?.file?.path || existing.id) === normalizePathKey(appPath)
-        )
-        if (existingFileIndex >= 0) {
+      if (item.kind === 'app' && normalizedAppPath && !renderedIndexById.has(item.id)) {
+        const existingFileIndex = renderedFileIndexByPath.get(normalizedAppPath)
+        if (existingFileIndex !== undefined) {
+          const previous = merged[existingFileIndex]
           merged[existingFileIndex] = item
+          renderedFileIndexByPath.delete(normalizedAppPath)
+          if (previous) renderedIndexById.delete(previous.id)
+          renderedIndexById.set(item.id, existingFileIndex)
           continue
         }
       }
