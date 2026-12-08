@@ -1,7 +1,14 @@
 # 变更日志
 
-> 更新时间：2026-12-07
+> 更新时间：2026-12-08
 > 定位：只保留当前阶段的高信号变更索引。早期流水记录已从文档树移除，可从 Git 历史追溯。
+
+## 2026-12-08
+
+### release/v2.4.16-beta.2: 原生文件索引 CPU/内存热循环根治、自更新误报修复与语音隐私保留期收敛（2026-12-08，PR `#2431`）
+
+- **P0 原生文件索引 500–624% CPU / 1 GB RSS 热循环根治（PR `#2431` `6e00ff32f`）**：在 `NativeIndexFsEventsController` 入口忽略自身 `storageDir` 与未入库的排除目录（`~/Library`、`.git`、`node_modules` 等）`removed`/`renamed` 抖动（丢弃前保留 `.git` 等项目标记的 `scanPolicy.invalidatePaths()`），风暴先收敛至根下 1 级目录（按 `path.sep` 切分），为 watch-root `must-scan` 与传统 `FileWatchSubtreeService` 根级 `event-loss` 引入 10 分钟冷却与跨重启持久化恢复（`deferredMustScanRoots`、单调 `rootInvalidationSeq`、`BigInt` 游标防提前推进、有界退避重试、关闭排空与 fallback 逐根 `errorCount` 归因），零变更跳过脏快照；Rust `native-file-index` 补齐可选 `maxWorkers`（显式支持 `1..=8`，缺省时冷扫默认 `2..=4`、后台 `reconcile` 默认 `2`）、连续文件名打包、`FLAG_RECONCILE_PENDING` 原地复用与精确变更计数、`groups` 压缩前释放及仅在收缩路径回收容量。
+- **P1/P2 实机日志问题收口（PR `#2431` `6e00ff32f`）**：`UpdateService` 将 `isUpdateCandidate` 判定前置至日志、遥测与落库之前，落库后再检查忽略/跳过状态以拦截通知与消息提示，补齐 `version.ts` `+build` 剥离与多连字符预发布比较，修复运行 `2.4.16-beta.1` 对远端 `v2.4.16-beta.1` 误报 `hasUpdate=true`；将语音历史过期清理迁至应用级 `PrivacyLifecycle`（独立 Phase 2 子预算、未升格 aux DB 时跳过 primary 孤儿 WAV 扫描、区分已不存在与删除失败并回报部分可重试失败、同步 `sensitive-data-inventory.json`），清零关闭态 `VoiceModule` 的 `StartupLazyGuard` 轮询违例；补齐 `app-provider` 索引源 `reset: true` 契约并给外部 `network:request` 单独配置 `{ warn: 1000, error: 10000 }` IPC 阈值。
 
 ## 2026-12-07
 
