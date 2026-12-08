@@ -28,6 +28,8 @@ export const NATIVE_DELTA_DEBOUNCE_MS = 160
 export const NATIVE_FSEVENTS_LSTAT_CONCURRENCY = 16
 export const NATIVE_FSEVENTS_MAX_PENDING_EVENTS = 2_048
 export const NATIVE_FSEVENTS_MAX_STORM_SUBTREES = 32
+export const NATIVE_ROOT_MUST_SCAN_COOLDOWN_MS = 10 * 60 * 1000
+export const NATIVE_FSEVENTS_RECONCILE_MAX_WORKERS = 2
 const NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const NATIVE_RECENT_CREATE_SETTLE_MS = 60_000
 const NATIVE_SUBTREE_SETTLE_LSTAT_CAP = 16
@@ -39,12 +41,15 @@ export interface NativeFsDeltaSummary {
   hasFreshRecommendableFile: boolean
   hasSubtreeRecommendableFile: boolean
   stormCollapsed: boolean
+  /** False when a reconcile completed without mutating any arena records. */
+  mutated?: boolean
 }
 
 export interface NativeIndexFsEventsDeps {
   getArena: () => NativeFileArenaHandle | null
   getActiveRoots: () => readonly string[]
   getFilterOptions: () => NativeScanFilterOptions
+  getStorageDir?: () => string | null
   getCheckpoint: () => NativeFsCheckpointState | null
   setCheckpoint: (next: NativeFsCheckpointState) => void
   isPathAdmitted: (filePath: string) => boolean
@@ -68,6 +73,7 @@ export interface NativeIndexFsEventsDeps {
   maxPendingEvents?: number
   debounceMs?: number
   lstatConcurrency?: number
+  rootMustScanCooldownMs?: number
 }
 
 function resolveStatCreatedAtMs(stat: {
@@ -118,6 +124,40 @@ export function collapseSubtreePaths(rawPaths: readonly string[]): string[] {
   return kept
 }
 
+/**
+ * Collapses deep directory paths up to depth-1 children of their deepest matching watch root
+ * (e.g. `~/Workspace/a/b/c` -> `~/Workspace`) so localized bursts do not escalate immediately
+ * into a whole-home watch-root scan.
+ */
+export function collapseSubtreesToDepthOneChildren(
+  dirs: readonly string[],
+  activeRoots: readonly string[],
+  normalizePath: (rawPath: string) => string = (p) => p
+): string[] {
+  if (dirs.length === 0) return []
+  const normalizedRoots = Array.from(
+    new Set(activeRoots.map((root) => normalizePath(root)).filter(Boolean))
+  ).sort((a, b) => b.length - a.length)
+
+  const candidates: string[] = []
+  for (const dir of dirs) {
+    const matchedRoot = normalizedRoots.find((root) => isPathEqualOrDescendant(dir, root))
+    if (!matchedRoot || dir === matchedRoot) {
+      candidates.push(dir)
+      continue
+    }
+    const relative = path.relative(matchedRoot, dir)
+    const firstSegment = relative.split(/[/\\]+/).find(Boolean)
+    if (!firstSegment || firstSegment === '.' || firstSegment === '..') {
+      candidates.push(matchedRoot)
+      continue
+    }
+    const depthOne = normalizePath(path.join(matchedRoot, firstSegment))
+    candidates.push(depthOne || matchedRoot)
+  }
+  return collapseSubtreePaths(candidates)
+}
+
 async function runWithConcurrency<T>(
   items: readonly T[],
   concurrency: number,
@@ -151,10 +191,18 @@ export class NativeIndexFsEventsController {
   private stopping = false
   private overflowCollapseCount = 0
   private readonly reconcileRetryCounts = new Map<string, number>()
+  private readonly lastRootScanAt = new Map<string, number>()
+  private readonly deferredRootMustScans = new Map<
+    string,
+    { dir: string; dueAt: number; stormCollapsed: boolean }
+  >()
+  private deferredRootTimer: NodeJS.Timeout | null = null
+  private deferredRootTimerDueAt: number | null = null
 
   private readonly maxPendingEvents: number
   private readonly debounceMs: number
   private readonly lstatConcurrency: number
+  private readonly rootMustScanCooldownMs: number
   private readonly createWatcherFn: () => NativeFsEventsWatcherHandle | null
   private readonly hasCustomScanBulk: boolean
   private readonly scanBulkFn: (
@@ -178,6 +226,10 @@ export class NativeIndexFsEventsController {
     )
     this.debounceMs = Math.max(0, deps.debounceMs ?? NATIVE_DELTA_DEBOUNCE_MS)
     this.lstatConcurrency = Math.max(1, deps.lstatConcurrency ?? NATIVE_FSEVENTS_LSTAT_CONCURRENCY)
+    this.rootMustScanCooldownMs = Math.max(
+      0,
+      deps.rootMustScanCooldownMs ?? NATIVE_ROOT_MUST_SCAN_COOLDOWN_MS
+    )
     this.createWatcherFn = deps.createWatcher ?? createNativeFsEventsWatcher
     this.hasCustomScanBulk = typeof deps.scanBulk === 'function'
     this.scanBulkFn = deps.scanBulk ?? scanDirectoryBulk
@@ -228,6 +280,10 @@ export class NativeIndexFsEventsController {
       clearTimeout(this.deltaTimer)
       this.deltaTimer = null
     }
+    this.clearDeferredRootTimer()
+    this.deferredRootMustScans.clear()
+    this.lastRootScanAt.clear()
+    this.reconcileRetryCounts.clear()
     this.pendingEvents.clear()
     this.stopWatcherOnly()
     await this.deltaFlushInFlight?.catch(() => undefined)
@@ -241,11 +297,45 @@ export class NativeIndexFsEventsController {
     return this.pendingEvents.size
   }
 
+  public getDeferredRootCount(): number {
+    return this.deferredRootMustScans.size
+  }
+
+  /**
+   * Records completion of a full/root scan (startup restore, full scan, or root reconcile) so
+   * subsequent watch-root `must-scan` bursts coalesce onto a single deferred timer within cooldown.
+   */
+  public recordRootScanCompleted(
+    roots: readonly string[] = this.deps.getActiveRoots(),
+    timestamp = this.nowFn()
+  ): void {
+    for (const rawRoot of roots) {
+      const normalized = this.deps.normalizePath(rawRoot)
+      if (!normalized) continue
+      const key = normalizeFsPath(normalized)
+      this.lastRootScanAt.set(key, timestamp)
+      if (this.deferredRootMustScans.delete(key) && this.deferredRootMustScans.size === 0) {
+        this.clearDeferredRootTimer()
+      }
+    }
+  }
+
   /** Accepts a batch of raw FSEvents, coalesces paths, bounds storms, and schedules debounced flush. */
   public handleFsEvents(events: NativeFsEventItem[]): void {
     if (this.stopping || events.length === 0) return
 
     const activeRoots = this.deps.getActiveRoots()
+    const normalizedActiveRoots = activeRoots
+      .map((root) => this.deps.normalizePath(root))
+      .filter(Boolean)
+    const rawStorageDir = this.deps.getStorageDir?.()
+    const normalizedStorageDir = rawStorageDir ? this.deps.normalizePath(rawStorageDir) : null
+    const ignoredStorageDir =
+      normalizedStorageDir &&
+      !normalizedActiveRoots.some((root) => isPathEqualOrDescendant(root, normalizedStorageDir))
+        ? normalizedStorageDir
+        : null
+    const arena = this.deps.getArena()
     let newestEventId: string | null = null
 
     for (const event of events) {
@@ -258,15 +348,27 @@ export class NativeIndexFsEventsController {
       const normalized = this.deps.normalizePath(event.path)
       if (!normalized) continue
 
-      const normalizedFs = normalizeFsPath(normalized)
-      // Drop high-volume excluded non-removal churn (node_modules/.git/~/Library) before queueing.
-      if (
-        event.action !== 'removed' &&
-        event.action !== 'renamed' &&
-        (!this.deps.isPathAdmitted(normalized) ||
-          hasExcludedPathSegmentNormalized(normalizedFs, activeRoots, event.kind === 'dir'))
-      ) {
+      // Never feed Tuff's own snapshot/checkpoint/DB directory churn back into FSEvents.
+      if (ignoredStorageDir && isPathEqualOrDescendant(normalized, ignoredStorageDir)) {
         continue
+      }
+
+      const normalizedFs = normalizeFsPath(normalized)
+      const isDirLike = event.kind === 'dir' || event.action === 'must-scan'
+      const isExcluded =
+        !this.deps.isPathAdmitted(normalized) ||
+        hasExcludedPathSegmentNormalized(normalizedFs, activeRoots, isDirLike)
+
+      // Drop excluded churn (~/Library, .git, node_modules, .t3, atomic temp writes) for ALL
+      // actions including removed/renamed unless the exact path is currently indexed in the arena.
+      if (isExcluded) {
+        const keepIndexedRemoval =
+          (event.action === 'removed' || event.action === 'renamed') &&
+          typeof arena?.hasPath === 'function' &&
+          arena.hasPath(normalized)
+        if (!keepIndexedRemoval) {
+          continue
+        }
       }
 
       const existing = this.pendingEvents.get(normalized)
@@ -290,7 +392,7 @@ export class NativeIndexFsEventsController {
       this.deps.setCheckpoint({
         ...checkpoint,
         lastEventId: newestEventId,
-        updatedAt: Date.now()
+        updatedAt: this.nowFn()
       })
     }
 
@@ -365,6 +467,13 @@ export class NativeIndexFsEventsController {
 
     let collapsed = collapseSubtreePaths(parentDirs)
     if (collapsed.length > NATIVE_FSEVENTS_MAX_STORM_SUBTREES) {
+      collapsed = collapseSubtreesToDepthOneChildren(
+        collapsed,
+        activeRoots,
+        this.deps.normalizePath
+      )
+    }
+    if (collapsed.length > NATIVE_FSEVENTS_MAX_STORM_SUBTREES) {
       collapsed = collapseSubtreePaths(
         activeRoots.map((root) => this.deps.normalizePath(root)).filter(Boolean)
       )
@@ -383,6 +492,122 @@ export class NativeIndexFsEventsController {
     }
   }
 
+  private getReconcileScanOptions(): NativeScanFilterOptions {
+    const base = this.deps.getFilterOptions()
+    return {
+      ...base,
+      maxWorkers: base.maxWorkers ?? NATIVE_FSEVENTS_RECONCILE_MAX_WORKERS
+    }
+  }
+
+  private shouldDeferRootMustScan(
+    normalizedRootKey: string,
+    activeRootSet: ReadonlySet<string>,
+    now: number
+  ): boolean {
+    if (this.rootMustScanCooldownMs <= 0 || !activeRootSet.has(normalizedRootKey)) {
+      return false
+    }
+    const lastScanAt = this.lastRootScanAt.get(normalizedRootKey)
+    if (lastScanAt === undefined) {
+      return false
+    }
+    return now >= lastScanAt && now - lastScanAt < this.rootMustScanCooldownMs
+  }
+
+  private deferRootMustScan(
+    dirPath: string,
+    normalizedRootKey: string,
+    now: number,
+    stormCollapsed: boolean
+  ): void {
+    const lastScanAt = this.lastRootScanAt.get(normalizedRootKey) ?? now
+    const dueAt = lastScanAt + this.rootMustScanCooldownMs
+    const existing = this.deferredRootMustScans.get(normalizedRootKey)
+    if (existing) {
+      existing.stormCollapsed = existing.stormCollapsed || stormCollapsed
+      if (dueAt < existing.dueAt) {
+        existing.dueAt = dueAt
+      }
+    } else {
+      this.deferredRootMustScans.set(normalizedRootKey, {
+        dir: dirPath,
+        dueAt,
+        stormCollapsed
+      })
+      this.deps.logDebug('Deferred watch-root must-scan within cooldown window', {
+        remainingMs: Math.max(0, dueAt - now)
+      })
+    }
+    this.armDeferredRootTimer(now)
+  }
+
+  private clearDeferredRootTimer(): void {
+    if (this.deferredRootTimer) {
+      clearTimeout(this.deferredRootTimer)
+      this.deferredRootTimer = null
+    }
+    this.deferredRootTimerDueAt = null
+  }
+
+  private armDeferredRootTimer(now: number): void {
+    if (this.stopping || this.deferredRootMustScans.size === 0) {
+      this.clearDeferredRootTimer()
+      return
+    }
+    let earliestDueAt = Number.POSITIVE_INFINITY
+    for (const entry of this.deferredRootMustScans.values()) {
+      if (entry.dueAt < earliestDueAt) {
+        earliestDueAt = entry.dueAt
+      }
+    }
+    if (
+      this.deferredRootTimer !== null &&
+      this.deferredRootTimerDueAt !== null &&
+      this.deferredRootTimerDueAt <= earliestDueAt
+    ) {
+      return
+    }
+    this.clearDeferredRootTimer()
+    const delayMs = Math.max(1, earliestDueAt - now)
+    this.deferredRootTimerDueAt = earliestDueAt
+    this.deferredRootTimer = setTimeout(() => {
+      this.deferredRootTimer = null
+      this.deferredRootTimerDueAt = null
+      this.flushDueDeferredRootMustScans()
+    }, delayMs)
+    this.deferredRootTimer.unref?.()
+  }
+
+  private flushDueDeferredRootMustScans(): void {
+    if (this.stopping || this.deferredRootMustScans.size === 0) return
+    const now = this.nowFn()
+    let queuedAny = false
+    for (const [key, entry] of this.deferredRootMustScans) {
+      if (now >= entry.dueAt) {
+        this.deferredRootMustScans.delete(key)
+        this.pendingEvents.set(entry.dir, {
+          eventId: '0',
+          path: entry.dir,
+          kind: 'dir',
+          action: 'must-scan',
+          flags: 0,
+          isHistoryDone: false
+        })
+        if (entry.stormCollapsed) {
+          this.overflowCollapseCount += 1
+        }
+        queuedAny = true
+      }
+    }
+    if (this.deferredRootMustScans.size > 0) {
+      this.armDeferredRootTimer(now)
+    }
+    if (queuedAny) {
+      void this.flushPendingEvents()
+    }
+  }
+
   private async processBatch(
     batch: readonly NativeFsEventItem[],
     stormCollapses: number
@@ -391,12 +616,25 @@ export class NativeIndexFsEventsController {
     if (!arena || this.stopping) return
 
     const activeRoots = this.deps.getActiveRoots()
+    const activeRootSet = new Set(
+      activeRoots
+        .map((root) => this.deps.normalizePath(root))
+        .filter(Boolean)
+        .map((root) => normalizeFsPath(root))
+    )
     this.deps.scanPolicy.invalidatePaths(batch.map((event) => event.path))
 
+    const now = this.nowFn()
+    const stormCollapsed = stormCollapses > 0
     const rawMustScanDirs: string[] = []
     const itemEvents: NativeFsEventItem[] = []
     for (const event of batch) {
       if (event.action === 'must-scan') {
+        const normalizedRootKey = normalizeFsPath(event.path)
+        if (this.shouldDeferRootMustScan(normalizedRootKey, activeRootSet, now)) {
+          this.deferRootMustScan(event.path, normalizedRootKey, now, stormCollapsed)
+          continue
+        }
         rawMustScanDirs.push(event.path)
       } else {
         itemEvents.push(event)
@@ -404,8 +642,6 @@ export class NativeIndexFsEventsController {
     }
 
     const dedupedMustScanDirs = collapseSubtreePaths(rawMustScanDirs)
-    const now = this.nowFn()
-    const stormCollapsed = stormCollapses > 0
     const hasPathInArena = (fullPath: string): boolean =>
       typeof arena.hasPath === 'function' ? arena.hasPath(fullPath) : false
     let hasFreshRecommendableFile = false
@@ -552,7 +788,6 @@ export class NativeIndexFsEventsController {
       typeof arena.reconcileSubtrees === 'function'
     ) {
       fallbackDirsToScan = []
-      const activeRootSet = new Set(activeRoots.map((root) => normalizeFsPath(root)))
       const dirUpserts: NativeDeltaEntry[] = []
       await runWithConcurrency(
         dirsToScan,
@@ -588,7 +823,7 @@ export class NativeIndexFsEventsController {
       const combinedUpserts = dirUpserts.length > 0 ? [...upserts, ...dirUpserts] : upserts
       const reconciled = await arena
         .reconcileSubtrees(dirsToScan, combinedUpserts, removedPaths, collapsedRemovedPrefixes, {
-          scanOptions: this.deps.getFilterOptions(),
+          scanOptions: this.getReconcileScanOptions(),
           recentMtimeCutoffSec: checkNovelty
             ? Math.max(0, Math.floor((now - NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS) / 1000))
             : undefined,
@@ -623,6 +858,10 @@ export class NativeIndexFsEventsController {
         for (const dir of dirsToScan) {
           this.reconcileRetryCounts.delete(dir)
         }
+        const scannedRoots = dirsToScan.filter((dir) => activeRootSet.has(normalizeFsPath(dir)))
+        if (scannedRoots.length > 0) {
+          this.recordRootScanCompleted(scannedRoots, this.nowFn())
+        }
         if (stormCollapses > 0) {
           this.deps.logDebug('Collapsed FSEvents burst into bounded subtree scans', {
             collapses: stormCollapses,
@@ -640,6 +879,21 @@ export class NativeIndexFsEventsController {
             await inspectSettleCandidates(reconciled.settleCandidatePaths)
           }
         }
+        const hasMutation =
+          typeof reconciled.mutatedCount === 'number'
+            ? reconciled.mutatedCount > 0
+            : combinedUpserts.length > 0 ||
+              reconciled.scannedCount > 0 ||
+              removedPaths.length > 0 ||
+              collapsedRemovedPrefixes.length > 0
+        if (!hasMutation && !hasFreshRecommendableFile && !hasSubtreeRecommendableFile) {
+          this.deps.logDebug('Skipped no-op native FSEvents subtree reconcile', {
+            scannedSubtrees: dirsToScan.length,
+            scannedCount: reconciled.scannedCount,
+            activeCount: reconciled.stats.activeCount
+          })
+          return
+        }
         const summary: NativeFsDeltaSummary = {
           upserts: combinedUpserts.length + reconciled.scannedCount,
           removedPaths: removedPaths.length,
@@ -647,7 +901,8 @@ export class NativeIndexFsEventsController {
             .length,
           hasFreshRecommendableFile,
           hasSubtreeRecommendableFile,
-          stormCollapsed
+          stormCollapsed,
+          mutated: hasMutation
         }
         this.deps.logDebug('Applied native FSEvents subtree reconcile', {
           ...summary,
@@ -681,11 +936,17 @@ export class NativeIndexFsEventsController {
     }
 
     if (fallbackDirsToScan.length > 0 && !this.stopping) {
-      const scanned = await this.scanBulkFn(fallbackDirsToScan, this.deps.getFilterOptions()).catch(
-        () => null
-      )
+      const scanned = await this.scanBulkFn(
+        fallbackDirsToScan,
+        this.getReconcileScanOptions()
+      ).catch(() => null)
       if (scanned) {
-        const activeRootSet = new Set(activeRoots.map((root) => normalizeFsPath(root)))
+        const scannedRoots = fallbackDirsToScan.filter((dir) =>
+          activeRootSet.has(normalizeFsPath(dir))
+        )
+        if (scannedRoots.length > 0) {
+          this.recordRootScanCompleted(scannedRoots, this.nowFn())
+        }
         for (const dir of fallbackDirsToScan) {
           removedPrefixes.push(dir)
           const normalizedDir = normalizeFsPath(dir)
@@ -767,7 +1028,8 @@ export class NativeIndexFsEventsController {
         removedPrefixes: collapsedRemovedPrefixes.length,
         hasFreshRecommendableFile,
         hasSubtreeRecommendableFile,
-        stormCollapsed
+        stormCollapsed,
+        mutated: true
       }
       this.deps.logDebug('Applied native FSEvents delta', {
         ...summary,

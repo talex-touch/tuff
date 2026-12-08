@@ -1,12 +1,20 @@
+import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type {
   NativeArenaIndexStats,
   NativeBulkScanResult,
   NativeFileArenaHandle,
-  NativeFsEventItem
+  NativeFsEventItem,
+  NativeScanFilterOptions
 } from '@talex-touch/tuff-native/file-index'
-import { NativeIndexFsEventsController, collapseSubtreePaths } from './native-index-fsevents'
+import {
+  NATIVE_FSEVENTS_RECONCILE_MAX_WORKERS,
+  NATIVE_ROOT_MUST_SCAN_COOLDOWN_MS,
+  NativeIndexFsEventsController,
+  collapseSubtreePaths,
+  collapseSubtreesToDepthOneChildren
+} from './native-index-fsevents'
 import { NativeScanPolicy, buildNativeScanFilterOptions } from './native-scan-policy'
 
 function createEvent(
@@ -661,5 +669,493 @@ describe('native-index-fsevents', () => {
 
     expect(applyDeltaAsync).toHaveBeenCalledTimes(1)
     expect(applyDelta).not.toHaveBeenCalled()
+  })
+
+  describe('P0 CPU/RAM hot-loop guards (ingress filtering, depth-1 storm collapse, root cooldown, no-op skip)', () => {
+    it('drops removed/renamed atomic-write storms in ~/Library, .git, node_modules, .t3, and Tuff storageDir at ingress', async () => {
+      const home = os.homedir()
+      const storageDir = path.join(home, 'TuffStorage')
+      const applyDelta = vi.fn<NativeFileArenaHandle['applyDelta']>(() => createStats())
+      const applyDeltaAsync = vi.fn<NonNullable<NativeFileArenaHandle['applyDeltaAsync']>>(
+        async () => createStats()
+      )
+      const reconcileSubtrees = vi.fn<NonNullable<NativeFileArenaHandle['reconcileSubtrees']>>(
+        async () => ({
+          stats: createStats(),
+          scannedCount: 0,
+          mutatedCount: 0,
+          newRecentFilePaths: [],
+          settleCandidatePaths: []
+        })
+      )
+      const onDeltaApplied = vi.fn()
+      const lstat = vi.fn()
+
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta,
+            applyDeltaAsync,
+            reconcileSubtrees,
+            hasPath: () => false
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => [home],
+        getFilterOptions: () => buildNativeScanFilterOptions([home]),
+        getStorageDir: () => storageDir,
+        getCheckpoint: () => null,
+        setCheckpoint: vi.fn(),
+        isPathAdmitted: (p) => p.startsWith(home) && !p.startsWith(path.join(home, 'Library')),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied,
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn: vi.fn(),
+        maxPendingEvents: 16,
+        lstat
+      })
+
+      const storm: NativeFsEventItem[] = []
+      for (let i = 0; i < 600; i += 1) {
+        storm.push(
+          createEvent(
+            path.join(home, 'Library', 'Application Support', 'Google', 'Chrome', `Cache-${i}.tmp`),
+            { action: 'renamed' }
+          ),
+          createEvent(path.join(home, 'Library', 'Caches', `wal-${i}.sqlite-wal`), {
+            action: 'removed'
+          }),
+          createEvent(path.join(home, 'Workspace', 'repo', '.git', 'objects', `obj-${i}`), {
+            action: 'renamed'
+          }),
+          createEvent(path.join(home, 'Workspace', 'repo', 'node_modules', 'pkg', `f-${i}.js`), {
+            action: 'removed'
+          }),
+          createEvent(path.join(home, '.t3', 'userdata', `session-${i}.jsonl`), {
+            action: 'renamed'
+          }),
+          createEvent(path.join(storageDir, `file-index.arena.bin.tmp`), {
+            action: 'renamed'
+          }),
+          createEvent(path.join(storageDir, 'file-index.checkpoint.json.tmp'), {
+            action: 'removed'
+          })
+        )
+      }
+
+      controller.handleFsEvents(storm)
+      expect(controller.getPendingCount()).toBe(0)
+      await controller.flushPendingEvents()
+
+      expect(lstat).not.toHaveBeenCalled()
+      expect(reconcileSubtrees).not.toHaveBeenCalled()
+      expect(applyDelta).not.toHaveBeenCalled()
+      expect(applyDeltaAsync).not.toHaveBeenCalled()
+      expect(onDeltaApplied).not.toHaveBeenCalled()
+    })
+
+    it('handles admitted->excluded, excluded->admitted, and previously-indexed excluded renames accurately', async () => {
+      const indexedPaths = new Set<string>([
+        '/watch/docs',
+        '/watch/docs/plan.md',
+        '/watch/report.pdf',
+        '/watch/.stale-indexed'
+      ])
+      const applyDelta = vi.fn<NativeFileArenaHandle['applyDelta']>(() => createStats())
+      const scanBulk = vi.fn(
+        async (
+          roots: string[],
+          _options?: NativeScanFilterOptions
+        ): Promise<NativeBulkScanResult> => ({
+          entries: roots.map((dir) => ({
+            dir,
+            name: 'inside-visible.md',
+            isDir: false,
+            mtimeSec: 1_700_000_000
+          })),
+          fileCount: 1,
+          dirCount: 0,
+          skippedCount: 0,
+          errorCount: 0,
+          durationMs: 1,
+          backend: 'test'
+        })
+      )
+      const lstat = vi.fn(
+        async (
+          target: string
+        ): Promise<{
+          isSymbolicLink: () => boolean
+          isDirectory: () => boolean
+          size?: number
+          mtimeMs: number
+        }> => {
+          if (target === '/watch/visible-dir') {
+            return {
+              isSymbolicLink: () => false,
+              isDirectory: () => true,
+              mtimeMs: 1_700_000_000_000
+            }
+          }
+          if (target === '/watch/final.pdf') {
+            return {
+              isSymbolicLink: () => false,
+              isDirectory: () => false,
+              size: 2_048,
+              mtimeMs: 1_700_000_000_000
+            }
+          }
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        }
+      )
+
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta,
+            hasPath: (p: string) => indexedPaths.has(p)
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => null,
+        setCheckpoint: vi.fn(),
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied: vi.fn(),
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn: vi.fn(),
+        scanBulk,
+        lstat
+      })
+
+      controller.handleFsEvents([
+        // Direction 1: Admitted -> Excluded (source passes & evicted; excluded dest dropped at ingress)
+        createEvent('/watch/docs', { kind: 'dir', action: 'renamed' }),
+        createEvent('/watch/.docs', { kind: 'dir', action: 'renamed' }),
+        createEvent('/watch/report.pdf', { kind: 'file', action: 'renamed' }),
+        createEvent('/watch/.report.pdf', { kind: 'file', action: 'renamed' }),
+        // Direction 2: Excluded -> Admitted (excluded src dropped; admitted dest indexed/scanned)
+        createEvent('/watch/.hidden-dir', { kind: 'dir', action: 'renamed' }),
+        createEvent('/watch/visible-dir', { kind: 'dir', action: 'renamed' }),
+        createEvent('/watch/.draft.pdf', { kind: 'file', action: 'renamed' }),
+        createEvent('/watch/final.pdf', { kind: 'file', action: 'renamed' }),
+        // Direction 3: Excluded path that WAS previously indexed still evicts
+        createEvent('/watch/.stale-indexed', { kind: 'file', action: 'removed' })
+      ])
+      await controller.flushPendingEvents()
+
+      const lstatPaths = lstat.mock.calls.map((call) => call[0])
+      expect(lstatPaths).not.toContain('/watch/.docs')
+      expect(lstatPaths).not.toContain('/watch/.report.pdf')
+      expect(lstatPaths).not.toContain('/watch/.hidden-dir')
+      expect(lstatPaths).not.toContain('/watch/.draft.pdf')
+      expect(scanBulk).toHaveBeenCalledTimes(1)
+      expect(scanBulk.mock.calls[0]?.[0]).toEqual(['/watch/visible-dir'])
+      expect(scanBulk.mock.calls[0]?.[1]?.maxWorkers).toBe(NATIVE_FSEVENTS_RECONCILE_MAX_WORKERS)
+
+      expect(applyDelta).toHaveBeenCalledTimes(1)
+      const [upserts, removedPaths, removedPrefixes] = applyDelta.mock.calls[0]!
+      expect(removedPrefixes).toContain('/watch/docs')
+      expect(removedPaths).toContain('/watch/report.pdf')
+      expect(removedPaths).toContain('/watch/.stale-indexed')
+      expect(upserts.map((e) => path.join(e.dir, e.name))).toEqual(
+        expect.arrayContaining(['/watch/final.pdf', '/watch/visible-dir/inside-visible.md'])
+      )
+    })
+
+    it('collapses deep bursts to depth-1 children of active roots before falling back to watch roots', async () => {
+      expect(
+        collapseSubtreesToDepthOneChildren(
+          [
+            '/Users/demo/Workspace/repo-a/src/components',
+            '/Users/demo/Workspace/repo-b/packages/core',
+            '/Users/demo/Downloads/archive/nested',
+            '/Users/demo/Library/Mobile Documents/Notes/sub/deep'
+          ],
+          ['/Users/demo', '/Users/demo/Library/Mobile Documents']
+        )
+      ).toEqual([
+        '/Users/demo/Workspace',
+        '/Users/demo/Downloads',
+        '/Users/demo/Library/Mobile Documents/Notes'
+      ])
+
+      const applyDelta = vi.fn<NativeFileArenaHandle['applyDelta']>(() => createStats())
+      const scanBulk = vi.fn(
+        async (_roots: string[]): Promise<NativeBulkScanResult> => ({
+          entries: [],
+          fileCount: 0,
+          dirCount: 0,
+          skippedCount: 0,
+          errorCount: 0,
+          durationMs: 1,
+          backend: 'test'
+        })
+      )
+      const controller = new NativeIndexFsEventsController({
+        getArena: () => ({ applyDelta }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => null,
+        setCheckpoint: vi.fn(),
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied: vi.fn(),
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn: vi.fn(),
+        maxPendingEvents: 16,
+        scanBulk,
+        lstat: async () => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => true,
+          mtimeMs: 1_700_000_000_000
+        })
+      })
+
+      // 45 distinct deep subdirs under only 2 depth-1 folders -> collapses to those 2 folders, NOT '/watch'.
+      const events = Array.from({ length: 90 }, (_, i) => {
+        const top = i % 2 === 0 ? 'Workspace' : 'Downloads'
+        return createEvent(path.join('/watch', top, `sub-${i % 45}`, `file-${i}.ts`), {
+          action: 'created'
+        })
+      })
+      controller.handleFsEvents(events)
+      await controller.flushPendingEvents()
+
+      expect(scanBulk).toHaveBeenCalledTimes(1)
+      expect(scanBulk.mock.calls[0]?.[0]?.slice().sort()).toEqual([
+        '/watch/Downloads',
+        '/watch/Workspace'
+      ])
+    })
+
+    it('coalesces watch-root must-scans within cooldown onto a single deferred timer while keeping non-root fast-lane instant', async () => {
+      vi.useFakeTimers()
+      try {
+        vi.setSystemTime(1_765_000_000_000)
+        const reconcileSubtrees = vi.fn<NonNullable<NativeFileArenaHandle['reconcileSubtrees']>>(
+          async (dirs) => ({
+            stats: { ...createStats(), activeCount: 10 },
+            scannedCount: dirs.length,
+            mutatedCount: dirs.length,
+            newRecentFilePaths: [],
+            settleCandidatePaths: []
+          })
+        )
+        const onDeltaApplied = vi.fn()
+
+        const controller = new NativeIndexFsEventsController({
+          getArena: () =>
+            ({
+              applyDelta: vi.fn(() => createStats()),
+              applyDeltaAsync: vi.fn(async () => createStats()),
+              reconcileSubtrees,
+              hasPath: () => false
+            }) as unknown as NativeFileArenaHandle,
+          getActiveRoots: () => ['/watch'],
+          getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+          getCheckpoint: () => null,
+          setCheckpoint: vi.fn(),
+          isPathAdmitted: (p) => p.startsWith('/watch'),
+          normalizePath: (p) => p,
+          scanPolicy: new NativeScanPolicy({
+            readdir: async () => [],
+            readFile: async () => {
+              throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+            }
+          }),
+          onDeltaApplied,
+          onReplayUnavailable: vi.fn(),
+          logDebug: vi.fn(),
+          logWarn: vi.fn(),
+          lstat: async (filePath) => ({
+            isSymbolicLink: () => false,
+            isDirectory: () => !filePath.endsWith('.png'),
+            size: filePath.endsWith('.png') ? 40_960 : 0,
+            birthtimeMs: Date.now() - 1_000,
+            ctimeMs: Date.now() - 1_000,
+            mtimeMs: Date.now() - 1_000
+          })
+        })
+
+        // Startup restore / full scan anchors cooldown for '/watch'.
+        controller.recordRootScanCompleted(['/watch'])
+
+        // 10s later: watch-root must-scan arrives together with a non-root subtree & fresh screenshot.
+        vi.advanceTimersByTime(10_000)
+        controller.handleFsEvents([
+          createEvent('/watch', { kind: 'dir', action: 'must-scan' }),
+          createEvent('/watch/Downloads', { kind: 'dir', action: 'must-scan' }),
+          createEvent('/watch/Desktop/Screenshot.png', { kind: 'file', action: 'created' })
+        ])
+        await controller.flushPendingEvents()
+
+        // '/watch' was deferred, while '/watch/Downloads' and the fresh screenshot ran immediately!
+        expect(controller.getDeferredRootCount()).toBe(1)
+        expect(reconcileSubtrees).toHaveBeenCalledTimes(1)
+        expect(reconcileSubtrees.mock.calls[0]?.[0]).toEqual(['/watch/Downloads'])
+        expect(reconcileSubtrees.mock.calls[0]?.[4]?.scanOptions?.maxWorkers).toBe(
+          NATIVE_FSEVENTS_RECONCILE_MAX_WORKERS
+        )
+        expect(onDeltaApplied).toHaveBeenCalledWith(
+          expect.objectContaining({ hasFreshRecommendableFile: true })
+        )
+
+        // Repeated root must-scans during cooldown coalesce without launching extra scans.
+        for (let i = 0; i < 5; i += 1) {
+          vi.advanceTimersByTime(15_000)
+          controller.handleFsEvents([createEvent('/watch', { kind: 'dir', action: 'must-scan' })])
+          await controller.flushPendingEvents()
+        }
+        expect(reconcileSubtrees).toHaveBeenCalledTimes(1)
+        expect(controller.getDeferredRootCount()).toBe(1)
+
+        // Advance past the 10-minute cooldown -> exactly ONE deferred root scan executes.
+        await vi.advanceTimersByTimeAsync(NATIVE_ROOT_MUST_SCAN_COOLDOWN_MS)
+        expect(reconcileSubtrees).toHaveBeenCalledTimes(2)
+        expect(reconcileSubtrees.mock.calls[1]?.[0]).toEqual(['/watch'])
+        expect(controller.getDeferredRootCount()).toBe(0)
+
+        // Defer another root scan and verify stop() clears the timer cleanly.
+        vi.advanceTimersByTime(5_000)
+        controller.handleFsEvents([createEvent('/watch', { kind: 'dir', action: 'must-scan' })])
+        await controller.flushPendingEvents()
+        expect(controller.getDeferredRootCount()).toBe(1)
+
+        await controller.stop()
+        expect(controller.getDeferredRootCount()).toBe(0)
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('skips onDeltaApplied when reconcileSubtrees reports zero actual mutations', async () => {
+      const reconcileSubtrees = vi.fn<NonNullable<NativeFileArenaHandle['reconcileSubtrees']>>(
+        async () => ({
+          stats: { ...createStats(), activeCount: 2_233_160 },
+          scannedCount: 2_233_160,
+          mutatedCount: 0,
+          newRecentFilePaths: [],
+          settleCandidatePaths: []
+        })
+      )
+      const onDeltaApplied = vi.fn()
+
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta: vi.fn(() => createStats()),
+            reconcileSubtrees,
+            hasPath: () => true
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => null,
+        setCheckpoint: vi.fn(),
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied,
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn: vi.fn(),
+        lstat: async () => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => true,
+          mtimeMs: Date.now()
+        })
+      })
+
+      controller.handleFsEvents([createEvent('/watch', { kind: 'dir', action: 'must-scan' })])
+      await controller.flushPendingEvents()
+
+      expect(reconcileSubtrees).toHaveBeenCalledTimes(1)
+      expect(onDeltaApplied).not.toHaveBeenCalled()
+    })
+
+    it('still notifies recommendation settle when mutatedCount is 0 while signaling mutated: false so snapshot stays clean', async () => {
+      const fixedNow = 1_765_000_000_000
+      const reconcileSubtrees = vi.fn<NonNullable<NativeFileArenaHandle['reconcileSubtrees']>>(
+        async () => ({
+          stats: { ...createStats(), activeCount: 50 },
+          scannedCount: 50,
+          mutatedCount: 0,
+          newRecentFilePaths: [],
+          settleCandidatePaths: ['/watch/Desktop/SettledShot.png']
+        })
+      )
+      const onDeltaApplied = vi.fn()
+
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta: vi.fn(() => createStats()),
+            reconcileSubtrees,
+            hasPath: () => true
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => null,
+        setCheckpoint: vi.fn(),
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied,
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn: vi.fn(),
+        now: () => fixedNow,
+        lstat: async (filePath) => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => !filePath.endsWith('.png'),
+          size: filePath.endsWith('.png') ? 40_960 : 0,
+          birthtimeMs: fixedNow - 1_500,
+          ctimeMs: fixedNow - 1_500,
+          mtimeMs: fixedNow - 1_500
+        })
+      })
+
+      controller.handleFsEvents([
+        createEvent('/watch/Desktop', { kind: 'dir', action: 'must-scan' })
+      ])
+      await controller.flushPendingEvents()
+
+      expect(onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mutated: false,
+          hasSubtreeRecommendableFile: true
+        })
+      )
+    })
   })
 })

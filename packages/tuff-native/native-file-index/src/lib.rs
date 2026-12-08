@@ -190,13 +190,18 @@ impl NativeFileArena {
             ),
             None => (None, None, None, 0, NoveltyEligibilityFilter::default()),
         };
+        let mut config = to_scan_config(scan_options);
+        if config.max_workers.is_none() {
+            // Cap default background subtree reconciliation concurrency to avoid laptop CPU spikes.
+            config.max_workers = Some(2);
+        }
         AsyncTask::new(ArenaReconcileSubtreesTask {
             state: Arc::clone(&self.state),
             dirs,
             extra_upserts,
             removed_paths,
             removed_prefixes,
-            config: to_scan_config(scan_options),
+            config,
             recent_mtime_cutoff_sec,
             settle_mtime_cutoff_sec,
             recent_file_cap,

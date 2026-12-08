@@ -51,6 +51,7 @@ export interface FileProviderNativeIndexServiceDeps {
   resolveExtensionsForTypeFilters: (typeFilters: Set<FileTypeTag>) => string[]
   onIndexMutated?: (mutation: NativeIndexMutation) => void
   createWatcher?: NativeIndexFsEventsDeps['createWatcher']
+  rootMustScanCooldownMs?: number
   logInfo: (message: string, meta?: Record<string, unknown>) => void
   logDebug: (message: string, meta?: Record<string, unknown>) => void
   logWarn: (message: string, error?: unknown, meta?: Record<string, unknown>) => void
@@ -108,6 +109,7 @@ export class FileProviderNativeIndexService {
       getArena: () => this.arena,
       getActiveRoots: () => this.activeRoots,
       getFilterOptions: () => this.getFilterOptions(),
+      getStorageDir: deps.getStorageDir,
       getCheckpoint: () => this.checkpoint,
       setCheckpoint: (next) => {
         this.checkpoint = next
@@ -116,11 +118,23 @@ export class FileProviderNativeIndexService {
       normalizePath: deps.normalizePath,
       scanPolicy: this.scanPolicy,
       onDeltaApplied: (summary) => {
-        this.markSnapshotDirty()
-        this.deps.onIndexMutated?.({ kind: 'delta', summary })
+        const hasMutation =
+          summary.mutated ??
+          (summary.upserts > 0 || summary.removedPaths > 0 || summary.removedPrefixes > 0)
+        if (hasMutation) {
+          this.markSnapshotDirty()
+        }
+        if (
+          hasMutation ||
+          summary.hasFreshRecommendableFile ||
+          summary.hasSubtreeRecommendableFile
+        ) {
+          this.deps.onIndexMutated?.({ kind: 'delta', summary })
+        }
       },
       onReplayUnavailable: () => this.scheduleCatchupScan(),
       createWatcher: deps.createWatcher,
+      rootMustScanCooldownMs: deps.rootMustScanCooldownMs,
       logDebug: deps.logDebug,
       logWarn: deps.logWarn
     })
@@ -250,6 +264,7 @@ export class FileProviderNativeIndexService {
       resolveExtensionsForTypeFilters: this.deps.resolveExtensionsForTypeFilters,
       logDebug: this.deps.logDebug,
       onStalePathsDetected: (stalePaths) => {
+        if (stalePaths.length === 0) return
         try {
           arena.applyDelta([], stalePaths, [])
           this.markSnapshotDirty()
@@ -287,6 +302,7 @@ export class FileProviderNativeIndexService {
     const restoreResult = await this.store.restore(arena, roots)
     if (restoreResult.restored) {
       this.checkpoint = restoreResult.checkpoint
+      this.fsEvents.recordRootScanCompleted(roots)
     }
 
     if (this.stopping) return false
@@ -311,6 +327,7 @@ export class FileProviderNativeIndexService {
 
     if (this.stopping) return
 
+    this.fsEvents.recordRootScanCompleted(roots)
     this.checkpoint = {
       version: 1,
       watchRootsKey: rootsKey,

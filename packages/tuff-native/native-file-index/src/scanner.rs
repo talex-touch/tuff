@@ -11,6 +11,22 @@ use crate::scanner_io::{
     write_lowercase_into,
 };
 
+pub const DEFAULT_SCAN_MIN_WORKERS: usize = 2;
+pub const DEFAULT_SCAN_MAX_WORKERS: usize = 4;
+pub const MAX_EXPLICIT_SCAN_WORKERS: usize = 8;
+
+pub fn resolve_worker_count(max_workers: Option<usize>) -> usize {
+    match max_workers {
+        Some(explicit) => explicit.clamp(1, MAX_EXPLICIT_SCAN_WORKERS),
+        None => std::thread::available_parallelism()
+            .map(|n| {
+                n.get()
+                    .clamp(DEFAULT_SCAN_MIN_WORKERS, DEFAULT_SCAN_MAX_WORKERS)
+            })
+            .unwrap_or(DEFAULT_SCAN_MIN_WORKERS),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ScanFilterConfig {
     pub exclude_names: HashSet<String>,
@@ -23,6 +39,7 @@ pub struct ScanFilterConfig {
     pub max_depth: usize,
     pub include_dirs: bool,
     pub skip_linked_worktrees: bool,
+    pub max_workers: Option<usize>,
 }
 
 impl Default for ScanFilterConfig {
@@ -38,6 +55,7 @@ impl Default for ScanFilterConfig {
             max_depth: 24,
             include_dirs: true,
             skip_linked_worktrees: true,
+            max_workers: None,
         }
     }
 }
@@ -57,10 +75,97 @@ pub struct ScannedGroupEntry {
     pub mtime_sec: u32,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PackedGroupEntry {
+    name_off: u32,
+    name_len: u16,
+    is_dir: bool,
+    mtime_sec: u32,
+}
+
+/// Directory-grouped scan batch with names packed in a single contiguous UTF-8 buffer
+/// to avoid millions of tiny per-file `String` heap allocations during bulk scans.
 #[derive(Debug, Clone)]
 pub struct ScannedDirGroup {
     pub dir: String,
-    pub entries: Vec<ScannedGroupEntry>,
+    name_buf: String,
+    entries: Vec<PackedGroupEntry>,
+}
+
+impl ScannedDirGroup {
+    pub fn new(dir: String) -> Self {
+        Self {
+            dir,
+            name_buf: String::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn from_entries(dir: String, entries: Vec<ScannedGroupEntry>) -> Self {
+        let total_name_bytes: usize = entries.iter().map(|e| e.name.len()).sum();
+        let mut group = Self {
+            dir,
+            name_buf: String::with_capacity(total_name_bytes),
+            entries: Vec::with_capacity(entries.len()),
+        };
+        for entry in entries {
+            group.push(&entry.name, entry.is_dir, entry.mtime_sec);
+        }
+        group
+    }
+
+    #[inline]
+    pub fn push(&mut self, name: &str, is_dir: bool, mtime_sec: u32) {
+        if name.is_empty() || name.len() > u16::MAX as usize {
+            return;
+        }
+        let Ok(name_off) = u32::try_from(self.name_buf.len()) else {
+            return;
+        };
+        if self
+            .name_buf
+            .len()
+            .checked_add(name.len())
+            .is_none_or(|total| total > u32::MAX as usize)
+        {
+            return;
+        }
+        self.name_buf.push_str(name);
+        self.entries.push(PackedGroupEntry {
+            name_off,
+            name_len: name.len() as u16,
+            is_dir,
+            mtime_sec,
+        });
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[inline]
+    pub fn name_bytes_len(&self) -> usize {
+        self.name_buf.len()
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        self.name_buf.shrink_to_fit();
+        self.entries.shrink_to_fit();
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, bool, u32)> {
+        self.entries.iter().map(|entry| {
+            let start = entry.name_off as usize;
+            let end = start + entry.name_len as usize;
+            (&self.name_buf[start..end], entry.is_dir, entry.mtime_sec)
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -196,7 +301,7 @@ fn process_dir_task(
         frame.inside_project || has_project_marker
     };
 
-    let mut group_entries = Vec::new();
+    let mut group = ScannedDirGroup::new(String::new());
     let has_dir_suffixes = !config.exclude_dir_suffixes.is_empty();
     let has_prefix_rules = !config.exclude_path_prefixes.is_empty();
 
@@ -245,11 +350,7 @@ fn process_dir_task(
             }
 
             if config.include_dirs {
-                group_entries.push(ScannedGroupEntry {
-                    name: name.to_owned(),
-                    is_dir: true,
-                    mtime_sec: meta.mtime_sec,
-                });
+                group.push(name, true, meta.mtime_sec);
                 acc.dir_count += 1;
             }
 
@@ -266,20 +367,15 @@ fn process_dir_task(
                 acc.skipped_count += 1;
                 continue;
             }
-            group_entries.push(ScannedGroupEntry {
-                name: name.to_owned(),
-                is_dir: false,
-                mtime_sec: meta.mtime_sec,
-            });
+            group.push(name, false, meta.mtime_sec);
             acc.file_count += 1;
         }
     }
 
-    if !group_entries.is_empty() {
-        acc.groups.push(ScannedDirGroup {
-            dir: frame.path,
-            entries: group_entries,
-        });
+    if !group.is_empty() {
+        group.dir = frame.path;
+        group.shrink_to_fit();
+        acc.groups.push(group);
     }
 }
 
@@ -338,9 +434,7 @@ pub fn scan_roots_bulk_grouped(
         };
     }
 
-    let num_workers = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(2, 6))
-        .unwrap_or(4);
+    let num_workers = resolve_worker_count(config.max_workers);
 
     let shared = Mutex::new(SharedQueue {
         queue: initial_queue,
@@ -464,12 +558,12 @@ pub fn scan_roots_bulk(
     let grouped = scan_roots_bulk_grouped(roots, config, cancel_flag);
     let mut entries = Vec::with_capacity(grouped.file_count + grouped.dir_count);
     for group in grouped.groups {
-        for item in group.entries {
+        for (name, is_dir, mtime_sec) in group.iter() {
             entries.push(RawScannedEntry {
                 dir: group.dir.clone(),
-                name: item.name,
-                is_dir: item.is_dir,
-                mtime_sec: item.mtime_sec,
+                name: name.to_owned(),
+                is_dir,
+                mtime_sec,
             });
         }
     }
@@ -579,6 +673,63 @@ mod tests {
         let icloud_scan =
             scan_roots_bulk(&[allowed_sub.to_string_lossy().into_owned()], &cfg, None);
         assert!(icloud_scan.entries.iter().any(|e| e.name == "cloud.txt"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_worker_count_caps_defaults_and_honors_explicit_max_workers() {
+        let default_count = resolve_worker_count(None);
+        assert!(
+            (DEFAULT_SCAN_MIN_WORKERS..=DEFAULT_SCAN_MAX_WORKERS).contains(&default_count),
+            "default worker count {default_count} must stay within {DEFAULT_SCAN_MIN_WORKERS}..={DEFAULT_SCAN_MAX_WORKERS}"
+        );
+        assert_eq!(resolve_worker_count(Some(0)), 1);
+        assert_eq!(resolve_worker_count(Some(1)), 1);
+        assert_eq!(resolve_worker_count(Some(2)), 2);
+        assert_eq!(resolve_worker_count(Some(4)), 4);
+        assert_eq!(resolve_worker_count(Some(64)), MAX_EXPLICIT_SCAN_WORKERS);
+    }
+
+    #[test]
+    fn scan_roots_bulk_grouped_matches_across_explicit_worker_counts() {
+        let root = make_temp_dir("workers");
+        for i in 0..8 {
+            let sub = root.join(format!("dir-{i}"));
+            fs::create_dir_all(&sub).unwrap();
+            for j in 0..5 {
+                fs::write(sub.join(format!("file-{j}.txt")), "ok").unwrap();
+            }
+        }
+        let root_str = root.to_string_lossy().into_owned();
+
+        let cfg1 = ScanFilterConfig {
+            max_workers: Some(1),
+            ..ScanFilterConfig::default()
+        };
+        let cfg2 = ScanFilterConfig {
+            max_workers: Some(2),
+            ..ScanFilterConfig::default()
+        };
+
+        let out1 = scan_roots_bulk_grouped(std::slice::from_ref(&root_str), &cfg1, None);
+        let out2 = scan_roots_bulk_grouped(std::slice::from_ref(&root_str), &cfg2, None);
+
+        assert_eq!(out1.file_count, 40);
+        assert_eq!(out1.dir_count, 8);
+        assert_eq!(out2.file_count, out1.file_count);
+        assert_eq!(out2.dir_count, out1.dir_count);
+
+        let collect_paths = |groups: &[ScannedDirGroup]| -> HashSet<String> {
+            groups
+                .iter()
+                .flat_map(|g| {
+                    g.iter()
+                        .map(move |(name, _, _)| format!("{}/{name}", g.dir))
+                })
+                .collect()
+        };
+        assert_eq!(collect_paths(&out1.groups), collect_paths(&out2.groups));
 
         let _ = fs::remove_dir_all(&root);
     }

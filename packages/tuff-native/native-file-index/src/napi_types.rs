@@ -60,6 +60,7 @@ pub struct JsScanFilterOptions {
     pub max_depth: Option<u32>,
     pub include_dirs: Option<bool>,
     pub skip_linked_worktrees: Option<bool>,
+    pub max_workers: Option<u32>,
 }
 
 #[napi(object)]
@@ -146,6 +147,7 @@ pub struct JsArenaReconcileOptions {
 pub struct JsArenaReconcileResult {
     pub stats: JsArenaIndexStats,
     pub scanned_count: u32,
+    pub mutated_count: u32,
     pub new_recent_file_paths: Vec<String>,
     pub settle_candidate_paths: Vec<String>,
 }
@@ -210,6 +212,7 @@ pub fn to_scan_config(options: Option<JsScanFilterOptions>) -> ScanFilterConfig 
         max_depth: opt.max_depth.unwrap_or(24) as usize,
         include_dirs: opt.include_dirs.unwrap_or(true),
         skip_linked_worktrees: opt.skip_linked_worktrees.unwrap_or(true),
+        max_workers: opt.max_workers.map(|w| w as usize),
     }
 }
 
@@ -257,6 +260,7 @@ pub fn apply_arena_delta(
     removed_prefixes: Vec<String>,
 ) -> JsArenaIndexStats {
     guard.remove_prefixes(&removed_prefixes);
+    drop(removed_prefixes);
     for p in removed_paths {
         guard.remove_full_path(&p);
     }
@@ -718,40 +722,44 @@ impl Task for ArenaReconcileSubtreesTask {
 
         let mut guard = arena_write(&self.state)?;
 
+        let groups = outcome.groups;
+        let scan_duration_ms = outcome.duration_ms;
+        let scan_backend = outcome.backend;
+
         let mut new_recent_file_paths: Vec<String> = Vec::new();
         let mut settle_candidate_paths: Vec<String> = Vec::new();
         let want_recent = self.recent_mtime_cutoff_sec.is_some();
         let want_settle = self.settle_mtime_cutoff_sec.is_some();
         if (want_recent || want_settle) && self.recent_file_cap > 0 {
-            for group in &outcome.groups {
-                for entry in &group.entries {
-                    if entry.is_dir {
+            for group in &groups {
+                for (name, is_dir, mtime_sec) in group.iter() {
+                    if is_dir {
                         continue;
                     }
                     let recent_match = self
                         .recent_mtime_cutoff_sec
-                        .is_some_and(|cutoff| entry.mtime_sec >= cutoff);
+                        .is_some_and(|cutoff| mtime_sec >= cutoff);
                     let settle_match = self
                         .settle_mtime_cutoff_sec
-                        .is_some_and(|cutoff| entry.mtime_sec >= cutoff);
+                        .is_some_and(|cutoff| mtime_sec >= cutoff);
                     if !recent_match && !settle_match {
                         continue;
                     }
-                    if !self.novelty_filter.is_eligible(&group.dir, &entry.name) {
+                    if !self.novelty_filter.is_eligible(&group.dir, name) {
                         continue;
                     }
-                    let already_indexed = guard.has_dir_and_name(&group.dir, &entry.name);
+                    let already_indexed = guard.has_dir_and_name(&group.dir, name);
                     if !already_indexed {
                         if recent_match && new_recent_file_paths.len() < self.recent_file_cap {
                             let full_path = Path::new(&group.dir)
-                                .join(&entry.name)
+                                .join(name)
                                 .to_string_lossy()
                                 .into_owned();
                             new_recent_file_paths.push(full_path);
                         }
                     } else if settle_match && settle_candidate_paths.len() < self.recent_file_cap {
                         let full_path = Path::new(&group.dir)
-                            .join(&entry.name)
+                            .join(name)
                             .to_string_lossy()
                             .into_owned();
                         settle_candidate_paths.push(full_path);
@@ -767,32 +775,42 @@ impl Task for ArenaReconcileSubtreesTask {
             }
         }
         prefixes.extend(absent_dirs.iter().cloned());
-        guard.remove_prefixes(&prefixes);
-        for p in std::mem::take(&mut self.removed_paths) {
-            guard.remove_full_path(&p);
-        }
-        let scanned_count = guard.upsert_from_groups(&outcome.groups);
-        for e in std::mem::take(&mut self.extra_upserts) {
-            if !absent_dirs.is_empty() {
+
+        let removed_paths = std::mem::take(&mut self.removed_paths);
+        let filtered_extra_upserts: Vec<RawScannedEntry> = std::mem::take(&mut self.extra_upserts)
+            .into_iter()
+            .filter(|e| {
+                if absent_dirs.is_empty() {
+                    return true;
+                }
                 let entry_full = Path::new(&e.dir)
                     .join(&e.name)
                     .to_string_lossy()
                     .into_owned();
-                if absent_dirs
+                !absent_dirs
                     .iter()
                     .any(|absent| path_matches_or_under(&entry_full, absent))
-                {
-                    continue;
-                }
-            }
-            guard.upsert(&e.dir, &e.name, e.is_dir, e.mtime_sec.unwrap_or(0));
-        }
-        guard.last_scan_ms = outcome.duration_ms;
-        guard.compact_if_needed();
+            })
+            .map(|e| RawScannedEntry {
+                dir: e.dir,
+                name: e.name,
+                is_dir: e.is_dir,
+                mtime_sec: e.mtime_sec.unwrap_or(0),
+            })
+            .collect();
+
+        let apply_outcome = guard.reconcile_groups(
+            &prefixes,
+            &removed_paths,
+            groups,
+            filtered_extra_upserts,
+            scan_duration_ms,
+        );
 
         Ok(JsArenaReconcileResult {
-            stats: stats_from_arena(&guard, outcome.backend),
-            scanned_count: scanned_count as u32,
+            stats: stats_from_arena(&guard, scan_backend),
+            scanned_count: apply_outcome.scanned_count as u32,
+            mutated_count: apply_outcome.mutated_count as u32,
             new_recent_file_paths,
             settle_candidate_paths,
         })
@@ -849,7 +867,28 @@ impl Task for ArenaLoadSnapshotTask {
 
 #[cfg(test)]
 mod tests {
-    use super::{NoveltyEligibilityFilter, path_matches_or_under};
+    use super::{
+        JsScanFilterOptions, NoveltyEligibilityFilter, path_matches_or_under, to_scan_config,
+    };
+
+    #[test]
+    fn to_scan_config_preserves_optional_max_workers() {
+        assert_eq!(to_scan_config(None).max_workers, None);
+        let opts = JsScanFilterOptions {
+            exclude_names: None,
+            context_dependent_names: None,
+            project_markers: None,
+            exclude_dir_suffixes: None,
+            exclude_hidden: None,
+            exclude_path_prefixes: None,
+            allow_path_prefixes: None,
+            max_depth: None,
+            include_dirs: None,
+            skip_linked_worktrees: None,
+            max_workers: Some(2),
+        };
+        assert_eq!(to_scan_config(Some(opts)).max_workers, Some(2));
+    }
 
     #[test]
     fn novelty_filter_excludes_noise_before_candidate_cap() {

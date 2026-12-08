@@ -35,6 +35,7 @@ export const NATIVE_ANCESTOR_CACHE_TTL_MS = 60_000
 export type CompatibleNativeScanFilterOptions = NativeScanFilterOptions & {
   excludeDirSuffixes?: string[]
   excludeHidden?: boolean
+  maxWorkers?: number
 }
 
 const LOWERCASE_CONTEXT_DEPENDENT_DIRS = new Set(

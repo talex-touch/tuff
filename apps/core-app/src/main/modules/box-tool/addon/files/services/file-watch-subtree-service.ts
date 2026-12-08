@@ -1,6 +1,44 @@
+import os from 'node:os'
 import path from 'node:path'
 
 export const FILE_WATCH_SUBTREE_RECONCILE_REASON = 'file-watch-subtree'
+export const FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS = 10 * 60 * 1000
+const MAX_ROOT_COOLDOWN_ENTRIES = 64
+
+const defaultRootCooldownState = new Map<string, number>()
+
+export function resetFileWatchSubtreeRootCooldownState(): void {
+  defaultRootCooldownState.clear()
+}
+
+function isBroadWatchRootScope(
+  normalizedScope: string,
+  normalizePath: (candidate: string) => string
+): boolean {
+  const parsedRoot = path.parse(normalizedScope).root
+  if (parsedRoot && normalizedScope === parsedRoot) {
+    return true
+  }
+  try {
+    const home = normalizePath(os.homedir())
+    if (home && normalizedScope === home) {
+      return true
+    }
+  } catch {
+    // Fall back to non-root when homedir cannot be resolved.
+  }
+  return false
+}
+
+function recordRootCooldownTimestamp(state: Map<string, number>, scope: string, at: number): void {
+  state.delete(scope)
+  state.set(scope, at)
+  while (state.size > MAX_ROOT_COOLDOWN_ENTRIES) {
+    const oldest = state.keys().next().value
+    if (oldest === undefined) break
+    state.delete(oldest)
+  }
+}
 
 const yieldToEventLoop = (): Promise<void> =>
   new Promise((resolve) => {
@@ -49,6 +87,14 @@ export interface FileWatchSubtreeDeps<
    */
   isTransientReadFailure?: (error: unknown) => boolean
   now?: () => number
+  /** Identifies watch-root scopes subject to back-to-back root scan cooldown. */
+  isWatchRoot?: (normalizedScope: string) => boolean
+  /** Cooldown window (ms) between whole-root scans; defaults to 10 minutes. Set 0 to disable. */
+  rootCooldownMs?: number
+  /** Clock (ms) for root cooldown checks; defaults to `deps.now ?? Date.now`. */
+  rootCooldownNow?: () => number
+  /** Optional external store for root scan timestamps (defaults to shared module state). */
+  rootCooldownState?: Map<string, number>
 }
 
 export interface FileWatchSubtreeOptions {
@@ -97,6 +143,28 @@ export class FileWatchSubtreeService<
       deferred: false
     }
     if (!this.deps.isAdmitted(normalizedScope)) return { ...result, skipped: 1 }
+    const rootCooldownMs = Math.max(
+      0,
+      this.deps.rootCooldownMs ?? FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS
+    )
+    const isRootScope =
+      rootCooldownMs > 0 &&
+      (this.deps.isWatchRoot
+        ? this.deps.isWatchRoot(normalizedScope)
+        : isBroadWatchRootScope(normalizedScope, this.deps.normalizePath))
+    const cooldownState = this.deps.rootCooldownState ?? defaultRootCooldownState
+    const cooldownNow = this.deps.rootCooldownNow ?? this.deps.now ?? Date.now
+    if (isRootScope) {
+      const lastRootRunAt = cooldownState.get(normalizedScope)
+      const currentCooldownNow = cooldownNow()
+      if (
+        lastRootRunAt !== undefined &&
+        currentCooldownNow >= lastRootRunAt &&
+        currentCooldownNow - lastRootRunAt < rootCooldownMs
+      ) {
+        return { ...result, skipped: 1, deferred: true }
+      }
+    }
     let throughId: number | null
     try {
       throughId = await this.deps.getHighWaterMark(normalizedScope, signal)
@@ -133,6 +201,9 @@ export class FileWatchSubtreeService<
     // scan() must reject partial/unknown-quality runs. Its completion is the
     // prerequisite for this durable job, never a TEMP seen-path restart cursor.
     signal?.throwIfAborted()
+    if (isRootScope && scopeExists) {
+      recordRootCooldownTimestamp(cooldownState, normalizedScope, cooldownNow())
+    }
     if (throughId === null) return { ...result, deferred: true }
     await this.deps.beginMissingSweep(normalizedScope, signal)
     let afterId = await this.deps.loadCursor(normalizedScope, signal)

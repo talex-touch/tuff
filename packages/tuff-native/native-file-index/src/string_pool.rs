@@ -115,6 +115,11 @@ impl Utf8Slab {
     }
 
     #[inline]
+    pub fn shrink_to_fit(&mut self) {
+        self.buf.shrink_to_fit();
+    }
+
+    #[inline]
     pub fn get_bytes(&self, off: u32, len: u16) -> &[u8] {
         let start = off as usize;
         let end = start + len as usize;
@@ -170,6 +175,32 @@ impl DirTable {
         self.slab.clear();
         self.nodes.clear();
         self.buckets.fill(EMPTY_BUCKET);
+    }
+
+    pub fn empty() -> Self {
+        Self {
+            slab: Utf8Slab::default(),
+            nodes: Vec::new(),
+            buckets: Vec::new(),
+        }
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        self.slab.shrink_to_fit();
+        self.nodes.shrink_to_fit();
+        let needed = self
+            .nodes
+            .len()
+            .saturating_mul(2)
+            .checked_next_power_of_two()
+            .unwrap_or(self.buckets.len())
+            .max(16);
+        if needed < self.buckets.len() && self.buckets.len() > 4096 {
+            self.buckets = vec![EMPTY_BUCKET; needed];
+            self.rehash_buckets();
+        } else {
+            self.buckets.shrink_to_fit();
+        }
     }
 
     #[inline]

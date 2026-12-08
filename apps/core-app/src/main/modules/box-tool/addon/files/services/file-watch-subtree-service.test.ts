@@ -1,7 +1,10 @@
+import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS,
   FileWatchSubtreeService,
+  resetFileWatchSubtreeRootCooldownState,
   type FileWatchSubtreeDeps,
   type WatchSubtreeRecord
 } from './file-watch-subtree-service'
@@ -922,5 +925,97 @@ describe('subtree sweeps over an unavailable index reader', () => {
       })
     ).rejects.toBe(unavailable)
     expect(harness.deps.scan).not.toHaveBeenCalled()
+  })
+})
+
+describe('watch-root subtree reconcile cooldown', () => {
+  it('throttles back-to-back root reconciles across fresh instances while keeping nested subtrees instant', async () => {
+    const cooldownState = new Map<string, number>()
+    let clock = 10_000
+    const harness = createHarness([
+      { path: '/workspace/Desktop/note.md', content: 'note' },
+      { path: '/workspace/Downloads/file.pdf', content: 'pdf' }
+    ])
+    harness.deps.isWatchRoot = (scope) => scope === '/workspace'
+    harness.deps.rootCooldownMs = FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS
+    harness.deps.rootCooldownNow = () => clock
+    harness.deps.rootCooldownState = cooldownState
+
+    // First root reconcile executes normally.
+    const first = await new FileWatchSubtreeService(harness.deps).execute('/workspace')
+    expect(first).toMatchObject({ deferred: false, errors: 0 })
+    expect(harness.deps.scan).toHaveBeenCalledTimes(1)
+
+    // Back-to-back root reconcile from a fresh instance within cooldown is deferred without scanning.
+    clock += 30_000
+    const throttled = await new FileWatchSubtreeService(harness.deps).execute('/workspace')
+    expect(throttled).toEqual({
+      added: 0,
+      changed: 0,
+      deleted: 0,
+      skipped: 1,
+      errors: 0,
+      deferred: true
+    })
+    expect(harness.deps.scan).toHaveBeenCalledTimes(1)
+    expect(harness.deps.getHighWaterMark).toHaveBeenCalledTimes(1)
+
+    // Nested subtrees run immediately with zero root-cooldown penalty.
+    const nested = await new FileWatchSubtreeService(harness.deps).execute('/workspace/Desktop')
+    expect(nested).toMatchObject({ deferred: false, errors: 0 })
+    expect(harness.deps.scan).toHaveBeenCalledTimes(2)
+
+    // Once cooldown expires, the root reconcile runs again.
+    clock += FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS
+    const afterCooldown = await new FileWatchSubtreeService(harness.deps).execute('/workspace')
+    expect(afterCooldown).toMatchObject({ deferred: false, errors: 0 })
+    expect(harness.deps.scan).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not engage root cooldown when a root scan fails or aborts mid-run', async () => {
+    const cooldownState = new Map<string, number>()
+    const harness = createHarness([{ path: '/workspace/keep.txt', content: 'keep' }])
+    const failure = new Error('scan failed')
+    let shouldFail = true
+    const originalScan = harness.deps.scan
+    harness.deps.scan = vi.fn(async function* (scope, signal) {
+      if (shouldFail) {
+        throw failure
+      }
+      yield* originalScan(scope, signal)
+    })
+    harness.deps.isWatchRoot = (scope) => scope === '/workspace'
+    harness.deps.rootCooldownNow = () => 1_000
+    harness.deps.rootCooldownState = cooldownState
+
+    await expect(new FileWatchSubtreeService(harness.deps).execute('/workspace')).rejects.toBe(
+      failure
+    )
+    expect(cooldownState.size).toBe(0)
+
+    shouldFail = false
+    const recovered = await new FileWatchSubtreeService(harness.deps).execute('/workspace')
+    expect(recovered).toMatchObject({ deferred: false, errors: 0 })
+    expect(harness.deps.scan).toHaveBeenCalledTimes(2)
+  })
+
+  it('defaults broad home-directory watch roots to shared cooldown throttling', async () => {
+    resetFileWatchSubtreeRootCooldownState()
+    try {
+      const home = path.normalize(os.homedir())
+      let clock = 50_000
+      const harness = createHarness([{ path: path.join(home, 'Documents', 'a.txt'), content: 'a' }])
+      harness.deps.rootCooldownNow = () => clock
+
+      await new FileWatchSubtreeService(harness.deps).execute(home)
+      expect(harness.deps.scan).toHaveBeenCalledTimes(1)
+
+      clock += 5_000
+      const repeated = await new FileWatchSubtreeService(harness.deps).execute(home)
+      expect(repeated).toMatchObject({ skipped: 1, deferred: true })
+      expect(harness.deps.scan).toHaveBeenCalledTimes(1)
+    } finally {
+      resetFileWatchSubtreeRootCooldownState()
+    }
   })
 })
