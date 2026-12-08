@@ -13,6 +13,7 @@ on:
       - master
     paths:
       - '.github/workflows/native-protocol.yml'
+      - 'apps/core-app/src/main/modules/box-tool/search-engine/helper/**'
       - 'apps/core-app/src/main/modules/native-capabilities/**'
       - 'packages/test/src/native/**'
       - 'packages/tuff-native/**'
@@ -42,6 +43,7 @@ jobs:
           filters: |
             native:
               - '.github/workflows/native-protocol.yml'
+              - 'apps/core-app/src/main/modules/box-tool/search-engine/helper/**'
               - 'apps/core-app/src/main/modules/native-capabilities/**'
               - 'packages/test/src/native/**'
               - 'packages/tuff-native/**'
@@ -112,13 +114,19 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Check Rust formatting
-        run: cargo fmt --manifest-path packages/tuff-native/Cargo.toml --all -- --check
+        run: >-
+          cargo fmt --manifest-path packages/tuff-native/Cargo.toml --all -- --check &&
+          cargo fmt --manifest-path packages/tuff-native/tuff-helper/Cargo.toml -- --check
 
       - name: Lint Rust workspace
-        run: cargo clippy --manifest-path packages/tuff-native/Cargo.toml --workspace --all-targets -- -D warnings
+        run: >-
+          cargo clippy --manifest-path packages/tuff-native/Cargo.toml --workspace --all-targets -- -D warnings &&
+          cargo clippy --manifest-path packages/tuff-native/tuff-helper/Cargo.toml --all-targets -- -D warnings
 
       - name: Test Rust workspace
-        run: cargo test --manifest-path packages/tuff-native/Cargo.toml --workspace
+        run: >-
+          cargo test --manifest-path packages/tuff-native/Cargo.toml --workspace &&
+          cargo test --manifest-path packages/tuff-native/tuff-helper/Cargo.toml --release
 
       - name: Build Rust workspace release addons
         run: cargo build --manifest-path packages/tuff-native/Cargo.toml --workspace --release
@@ -155,6 +163,15 @@ jobs:
         run: >-
           pnpm -C packages/tuff-native run build:file-index &&
           pnpm -C packages/tuff-native run test:file-index
+
+      - name: Build and test Rust tuff-helper daemon
+        env:
+          TUFF_REQUIRE_NATIVE_HELPER: '1'
+        run: >-
+          pnpm -C packages/tuff-native run build:tuff-helper &&
+          pnpm -C packages/tuff-native run test:tuff-helper &&
+          pnpm -C apps/core-app exec vitest run
+          src/main/modules/box-tool/search-engine/helper/tuff-helper-client.test.ts
 
       - name: Build deterministic screenshot addon
         env:

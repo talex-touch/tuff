@@ -15,14 +15,14 @@ use tuff_native_file_index::content_index::{
     ContentChunkInput, ContentIndex, ContentSearchOptions, tokenize_content,
 };
 use tuff_native_file_index::scanner::{
-    RawScannedEntry, ScanFilterConfig, ScanGroupedOutcome, scan_roots_bulk_grouped,
+    RawScannedEntry, ScanFilterConfig, ScanGroupedOutcome, ScannedDirGroup, scan_roots_bulk_grouped,
 };
 use tuff_native_file_index::scorer::{
     SearchArenaOptions, search_arena_candidates, verify_search_outcome,
 };
 use tuff_native_file_index::snapshot::{
-    append_delta_wal, commit_snapshot_bytes, encode_snapshot_bytes, load_snapshot_standalone,
-    wal_path_for_snapshot,
+    append_delta_wal, append_groups_wal, commit_snapshot_bytes, encode_snapshot_bytes,
+    load_snapshot_standalone, wal_path_for_snapshot,
 };
 use tuff_native_file_index::vector_store::{
     VectorEntryInput, VectorSearchOptions, VectorStore as NativeVectorStore,
@@ -77,6 +77,34 @@ struct ContentState {
     doc_paths: HashMap<String, String>,
 }
 
+enum BufferedFileMutation {
+    Delta {
+        upserts: Vec<RawScannedEntry>,
+        removed_paths: Vec<String>,
+        removed_prefixes: Vec<String>,
+        had_wal_append: bool,
+    },
+    Reconcile {
+        prefixes: Vec<String>,
+        removed_paths: Vec<String>,
+        groups: Vec<ScannedDirGroup>,
+        extra_upserts: Vec<RawScannedEntry>,
+        duration_ms: f64,
+        had_wal_append: bool,
+    },
+}
+
+struct InFlightScanGuard<'a> {
+    slot: &'a Mutex<Option<Vec<BufferedFileMutation>>>,
+}
+
+impl Drop for InFlightScanGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+}
+
 /// Production `SearchBackend` backed by the real `tuff-native-file-index` Rust engine:
 /// - 24-byte `HotRecord` file arena + `TUFFIDX4` CRC32 snapshots + `TWL1` Delta WAL
 /// - Multi-threaded `getattrlistbulk` / `readdir` directory scanner
@@ -86,10 +114,12 @@ struct ContentState {
 /// - BM25 `ContentIndex` with camelCase + CJK bigram tokenization
 ///
 /// Lock discipline:
-/// - Strict lock hierarchy: `wal_io_lock` -> `arena`. Never acquire `wal_io_lock` while holding `arena`.
+/// - Strict lock hierarchy: `index_roots_lock` -> `wal_io_lock` -> `arena` -> `in_flight_scan`.
 /// - Zero locks are ever held across filesystem scans, `lstat` verification, or WAL/snapshot disk I/O.
 pub struct NativeFileIndexBackend {
     arena: RwLock<ArenaState>,
+    index_roots_lock: Mutex<()>,
+    in_flight_scan: Mutex<Option<Vec<BufferedFileMutation>>>,
     wal_io_lock: Mutex<()>,
     wal_pending_ops: AtomicU64,
     wal_bytes: AtomicU64,
@@ -108,6 +138,8 @@ impl NativeFileIndexBackend {
     pub fn new() -> Self {
         Self {
             arena: RwLock::new(ArenaState::new()),
+            index_roots_lock: Mutex::new(()),
+            in_flight_scan: Mutex::new(None),
             wal_io_lock: Mutex::new(()),
             wal_pending_ops: AtomicU64::new(0),
             wal_bytes: AtomicU64::new(0),
@@ -148,13 +180,86 @@ impl SearchBackend for NativeFileIndexBackend {
         options: Option<&ScanFilterOptions>,
     ) -> Result<FileIndexStats, String> {
         let config = to_scan_filter_config(options);
+        // Serialize concurrent full scans while recording any incremental delta/reconcile RPCs
+        // that commit while this lock-free disk walk is running, then replay them on top so full
+        // scans never clobber newer acknowledged increments.
+        let _scan_lock = self
+            .index_roots_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        {
+            let mut slot = self
+                .in_flight_scan
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *slot = Some(Vec::new());
+        }
+        let _clear_guard = InFlightScanGuard {
+            slot: &self.in_flight_scan,
+        };
+
         // Disk scanning runs completely OUTSIDE `arena` and `wal_io_lock`.
         let outcome = scan_roots_bulk_grouped(roots, &config, None);
 
+        let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut guard = self.arena.write().unwrap_or_else(|e| e.into_inner());
         guard.replace_from_groups(outcome.groups, outcome.duration_ms);
-        self.wal_pending_ops.store(0, Ordering::Release);
-        self.wal_bytes.store(0, Ordering::Release);
+
+        let buffered = {
+            let mut slot = self
+                .in_flight_scan
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            slot.take().unwrap_or_default()
+        };
+        let mut saw_concurrent_wal = false;
+        for mutation in buffered {
+            match mutation {
+                BufferedFileMutation::Delta {
+                    upserts,
+                    removed_paths,
+                    removed_prefixes,
+                    had_wal_append,
+                } => {
+                    if had_wal_append {
+                        saw_concurrent_wal = true;
+                    }
+                    if !removed_prefixes.is_empty() {
+                        guard.remove_prefixes(&removed_prefixes);
+                    }
+                    for path in &removed_paths {
+                        guard.remove_full_path(path);
+                    }
+                    for entry in &upserts {
+                        guard.upsert(&entry.dir, &entry.name, entry.is_dir, entry.mtime_sec);
+                    }
+                    guard.compact_if_needed();
+                }
+                BufferedFileMutation::Reconcile {
+                    prefixes,
+                    removed_paths,
+                    groups,
+                    extra_upserts,
+                    duration_ms,
+                    had_wal_append,
+                } => {
+                    if had_wal_append {
+                        saw_concurrent_wal = true;
+                    }
+                    guard.reconcile_groups(
+                        &prefixes,
+                        &removed_paths,
+                        groups,
+                        extra_upserts,
+                        duration_ms,
+                    );
+                }
+            }
+        }
+        if !saw_concurrent_wal {
+            self.wal_pending_ops.store(0, Ordering::Release);
+            self.wal_bytes.store(0, Ordering::Release);
+        }
         Ok(self.build_file_stats(&guard))
     }
 
@@ -198,6 +303,21 @@ impl SearchBackend for NativeFileIndexBackend {
             guard.upsert(&entry.dir, &entry.name, entry.is_dir, entry.mtime_sec);
         }
         guard.compact_if_needed();
+
+        if has_changes {
+            let mut in_flight = self
+                .in_flight_scan
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(buf) = in_flight.as_mut() {
+                buf.push(BufferedFileMutation::Delta {
+                    upserts: raw_upserts,
+                    removed_paths: removed_paths.to_vec(),
+                    removed_prefixes: removed_prefixes.to_vec(),
+                    had_wal_append: appended_wal_bytes.is_some(),
+                });
+            }
+        }
 
         if let Some(wal_bytes) = appended_wal_bytes {
             self.wal_pending_ops.fetch_add(1, Ordering::AcqRel);
@@ -314,11 +434,26 @@ impl SearchBackend for NativeFileIndexBackend {
             .min(64);
         let novelty_filter = NoveltyFilter::from_options(options);
 
+        let wal_snapshot_path = options
+            .and_then(|o| o.wal_snapshot_path.as_deref())
+            .filter(|s| !s.is_empty());
+
         let mut new_recent_file_paths = Vec::new();
         let mut settle_candidate_paths = Vec::new();
 
+        // Strict lock hierarchy: acquire `wal_io_lock` BEFORE `arena.write()`, drop `arena.write()`,
+        // then perform WAL disk append OUTSIDE `arena` so search readers stay unblocked.
+        let _io_guard =
+            wal_snapshot_path.map(|_| self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner()));
+
+        let wal_backup = if wal_snapshot_path.is_some() {
+            Some((outcome.groups.clone(), filtered_extra.clone()))
+        } else {
+            None
+        };
+
         // Step 2: Apply reconciled groups atomically under a brief `arena.write()` guard.
-        let (stats, apply_outcome) = {
+        let (mut stats, apply_outcome) = {
             let mut guard = self.arena.write().unwrap_or_else(|e| e.into_inner());
             if (recent_cutoff.is_some() || settle_cutoff.is_some()) && recent_cap > 0 {
                 for group in &outcome.groups {
@@ -356,6 +491,18 @@ impl SearchBackend for NativeFileIndexBackend {
                 }
             }
 
+            let in_flight_backup = {
+                let in_flight = self
+                    .in_flight_scan
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if in_flight.is_some() {
+                    Some((outcome.groups.clone(), filtered_extra.clone()))
+                } else {
+                    None
+                }
+            };
+
             let apply = guard.reconcile_groups(
                 &prefixes,
                 removed_paths,
@@ -363,8 +510,58 @@ impl SearchBackend for NativeFileIndexBackend {
                 filtered_extra,
                 outcome.duration_ms,
             );
+
+            if let Some((groups_copy, extra_copy)) = in_flight_backup
+                && apply.mutated_count > 0
+            {
+                let mut in_flight = self
+                    .in_flight_scan
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(buf) = in_flight.as_mut() {
+                    buf.push(BufferedFileMutation::Reconcile {
+                        prefixes: prefixes.clone(),
+                        removed_paths: removed_paths.to_vec(),
+                        groups: groups_copy,
+                        extra_upserts: extra_copy,
+                        duration_ms: outcome.duration_ms,
+                        had_wal_append: wal_snapshot_path.is_some(),
+                    });
+                }
+            }
+
             (self.build_file_stats(&guard), apply)
         };
+
+        let mut wal_appended = false;
+        let mut persisted = true;
+        let mut persist_error = None;
+        if apply_outcome.mutated_count > 0
+            && let Some(wal_snap) = wal_snapshot_path
+            && let Some((wal_groups, wal_extra)) = wal_backup
+        {
+            match append_groups_wal(
+                Path::new(wal_snap),
+                &wal_groups,
+                &wal_extra,
+                removed_paths,
+                &prefixes,
+            ) {
+                Ok(wal_stats) => {
+                    wal_appended = true;
+                    persisted = true;
+                    self.wal_pending_ops.fetch_add(1, Ordering::AcqRel);
+                    self.wal_bytes.store(wal_stats.wal_bytes, Ordering::Release);
+                    stats.wal_pending_ops = self.wal_pending_ops.load(Ordering::Acquire);
+                    stats.wal_bytes = wal_stats.wal_bytes;
+                }
+                Err(err) => {
+                    wal_appended = false;
+                    persisted = false;
+                    persist_error = Some(err);
+                }
+            }
+        }
 
         Ok(FileReconcileResult {
             stats,
@@ -372,6 +569,9 @@ impl SearchBackend for NativeFileIndexBackend {
             mutated_count: apply_outcome.mutated_count as u64,
             new_recent_file_paths,
             settle_candidate_paths,
+            wal_appended,
+            persisted,
+            persist_error,
         })
     }
 
@@ -735,7 +935,7 @@ impl SearchBackend for NativeFileIndexBackend {
     fn vector_remove(&self, params: &VectorRemoveParams) -> VectorMutationResult {
         let mut guard = self.vectors.write().unwrap_or_else(|e| e.into_inner());
         if guard.store.stats().active_count == 0
-            || (params.ids.is_empty() && params.source.is_none())
+            || (params.ids.is_empty() && params.source.is_none() && params.id_prefix.is_none())
         {
             let stats = guard.store.stats();
             return VectorMutationResult {
@@ -750,6 +950,7 @@ impl SearchBackend for NativeFileIndexBackend {
         }
 
         let id_set: HashSet<&str> = params.ids.iter().map(String::as_str).collect();
+        let id_prefix = params.id_prefix.as_deref();
         let keys_to_remove: Vec<String> = guard
             .meta
             .iter()
@@ -759,7 +960,8 @@ impl SearchBackend for NativeFileIndexBackend {
                     .as_deref()
                     .is_none_or(|src| meta.source == src);
                 let id_ok = params.ids.is_empty() || id_set.contains(meta.id.as_str());
-                if src_ok && id_ok {
+                let prefix_ok = id_prefix.is_none_or(|prefix| meta.id.starts_with(prefix));
+                if src_ok && id_ok && prefix_ok {
                     Some(key.clone())
                 } else {
                     None
@@ -1383,6 +1585,7 @@ mod tests {
         let v_rm = backend.vector_remove(&VectorRemoveParams {
             ids: vec!["v1".into()],
             source: Some("files".into()),
+            id_prefix: None,
         });
         assert_eq!(v_rm.total_vectors, 1);
 
@@ -1413,5 +1616,120 @@ mod tests {
         });
         assert_eq!(zh.items.len(), 1);
         assert_eq!(zh.items[0].chunk_index, 1);
+    }
+
+    #[test]
+    fn full_scan_replays_concurrent_delta_and_reconcile_persists_wal_honestly() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("workspace");
+        for d in 0..25 {
+            let sub = root.join(format!("dir_{d}"));
+            fs::create_dir_all(&sub).unwrap();
+            for i in 0..40 {
+                fs::write(sub.join(format!("seed_{i}.txt")), "seed").unwrap();
+            }
+        }
+        let backend = std::sync::Arc::new(NativeFileIndexBackend::new());
+        let root_str = root.to_string_lossy().into_owned();
+
+        // Simulate an in-flight scan by spawning a full scan and waiting until `in_flight_scan`
+        // is armed before committing a concurrent delta for a synthetic path not on disk.
+        let b_scan = std::sync::Arc::clone(&backend);
+        let root_clone = root_str.clone();
+        let scan_thread = std::thread::spawn(move || {
+            b_scan.file_index_roots(&[root_clone], None).unwrap();
+        });
+        let spin_start = Instant::now();
+        while backend
+            .in_flight_scan
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+            && spin_start.elapsed() < std::time::Duration::from_secs(2)
+        {
+            std::thread::yield_now();
+        }
+        let synthetic_delta = DeltaEntry {
+            dir: root_str.clone(),
+            name: "concurrent_live_delta.rs".into(),
+            is_dir: false,
+            mtime_sec: Some(1_750_000_999),
+        };
+        backend
+            .file_apply_delta(&[synthetic_delta], &[], &[], None)
+            .unwrap();
+        scan_thread.join().unwrap();
+
+        let found = backend.file_search(&FileSearchParams {
+            query: "concurrent_live_delta.rs".into(),
+            limit: Some(5),
+            extensions: None,
+            type_filter: None,
+            verify_exists: Some(false),
+        });
+        assert_eq!(
+            found.items.len(),
+            1,
+            "concurrent delta committed during full scan must survive scan commit"
+        );
+
+        // Verify reconcile_subtrees WAL persistence succeeds on valid path and reports persisted=false on unwritable path.
+        let snap = dir.path().join("reconcile.tuffidx4");
+        backend.file_save_snapshot(&snap.to_string_lossy()).unwrap();
+        fs::write(root.join("new_reconcile_file.md"), "hello").unwrap();
+        let ok_rec = backend
+            .file_reconcile_subtrees(
+                std::slice::from_ref(&root_str),
+                &[],
+                &[],
+                &[],
+                Some(&ReconcileOptions {
+                    wal_snapshot_path: Some(snap.to_string_lossy().into_owned()),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert!(ok_rec.wal_appended);
+        assert!(ok_rec.persisted);
+        assert!(ok_rec.persist_error.is_none());
+
+        // Reload snapshot into fresh backend and confirm WAL-reconciled file survived restart.
+        let reloaded = NativeFileIndexBackend::new();
+        reloaded
+            .file_load_snapshot(&snap.to_string_lossy())
+            .unwrap();
+        let after_restart = reloaded.file_search(&FileSearchParams {
+            query: "new_reconcile_file.md".into(),
+            limit: Some(5),
+            extensions: None,
+            type_filter: None,
+            verify_exists: Some(false),
+        });
+        assert_eq!(after_restart.items.len(), 1);
+
+        // Unwritable snapshot path (parent is a regular file, not a directory) must report persisted=false honestly.
+        let blocking_file = dir.path().join("blocking-regular-file");
+        fs::write(&blocking_file, "not a dir").unwrap();
+        fs::write(root.join("fail_persist.md"), "world").unwrap();
+        let bad_rec = backend
+            .file_reconcile_subtrees(
+                &[root_str],
+                &[],
+                &[],
+                &[],
+                Some(&ReconcileOptions {
+                    wal_snapshot_path: Some(
+                        blocking_file
+                            .join("snap.bin")
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert!(!bad_rec.wal_appended);
+        assert!(!bad_rec.persisted);
+        assert!(bad_rec.persist_error.is_some());
     }
 }

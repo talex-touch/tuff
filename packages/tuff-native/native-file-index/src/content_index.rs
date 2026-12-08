@@ -570,47 +570,75 @@ impl ContentIndex {
         }
 
         let evaluated_chunks = scores.len();
-        let heap_cap = if options.dedupe_by_doc_id {
-            options.limit.saturating_mul(4).clamp(options.limit, 256)
-        } else {
-            options.limit
-        };
-        let mut heap: BinaryHeap<ScoredChunk> = BinaryHeap::with_capacity(heap_cap + 1);
+        let limit = options.limit.min(500);
         let token_total = query_tokens.len() as f64;
+        let mut heap: BinaryHeap<ScoredChunk> = BinaryHeap::with_capacity(limit + 1);
 
-        for (cid, (raw_bm25, hits)) in scores {
-            let chunk = &self.chunks[cid as usize];
-            let coverage = (hits as f64) / token_total;
-            let mut score = raw_bm25 * (0.55 + 0.45 * coverage);
-            if query_tokens.len() >= 2 && chunk.text.to_lowercase().contains(&query_lower) {
-                score *= 1.25;
+        if options.dedupe_by_doc_id {
+            // Reduce to the single highest-scoring chunk per `doc_id` BEFORE selecting top-K
+            // so a multi-chunk document can never crowd out distinct matching documents.
+            let mut best_by_doc: HashMap<&str, ScoredChunk> =
+                HashMap::with_capacity(scores.len().min(4096));
+            for (cid, (raw_bm25, hits)) in scores {
+                let chunk = &self.chunks[cid as usize];
+                let coverage = (hits as f64) / token_total;
+                let mut score = raw_bm25 * (0.55 + 0.45 * coverage);
+                if query_tokens.len() >= 2 && chunk.text.to_lowercase().contains(&query_lower) {
+                    score *= 1.25;
+                }
+                let cand = ScoredChunk {
+                    chunk_id: cid,
+                    score,
+                    mtime_sec: chunk.mtime_sec,
+                };
+                match best_by_doc.get_mut(chunk.doc_id.as_str()) {
+                    Some(existing) => {
+                        if cand < *existing {
+                            *existing = cand;
+                        }
+                    }
+                    None => {
+                        best_by_doc.insert(chunk.doc_id.as_str(), cand);
+                    }
+                }
             }
-            let cand = ScoredChunk {
-                chunk_id: cid,
-                score,
-                mtime_sec: chunk.mtime_sec,
-            };
-            if heap.len() < heap_cap {
-                heap.push(cand);
-            } else if let Some(mut worst) = heap.peek_mut()
-                && cand < *worst
-            {
-                *worst = cand;
+            for cand in best_by_doc.into_values() {
+                if heap.len() < limit {
+                    heap.push(cand);
+                } else if let Some(mut worst) = heap.peek_mut()
+                    && cand < *worst
+                {
+                    *worst = cand;
+                }
+            }
+        } else {
+            for (cid, (raw_bm25, hits)) in scores {
+                let chunk = &self.chunks[cid as usize];
+                let coverage = (hits as f64) / token_total;
+                let mut score = raw_bm25 * (0.55 + 0.45 * coverage);
+                if query_tokens.len() >= 2 && chunk.text.to_lowercase().contains(&query_lower) {
+                    score *= 1.25;
+                }
+                let cand = ScoredChunk {
+                    chunk_id: cid,
+                    score,
+                    mtime_sec: chunk.mtime_sec,
+                };
+                if heap.len() < limit {
+                    heap.push(cand);
+                } else if let Some(mut worst) = heap.peek_mut()
+                    && cand < *worst
+                {
+                    *worst = cand;
+                }
             }
         }
 
         let sorted = heap.into_sorted_vec();
-        let mut items = Vec::with_capacity(options.limit.min(sorted.len()));
-        let mut seen_docs: HashMap<&str, ()> = HashMap::new();
+        let mut items = Vec::with_capacity(limit.min(sorted.len()));
 
         for cand in sorted {
             let chunk = &self.chunks[cand.chunk_id as usize];
-            if options.dedupe_by_doc_id && seen_docs.contains_key(chunk.doc_id.as_str()) {
-                continue;
-            }
-            if options.dedupe_by_doc_id {
-                seen_docs.insert(chunk.doc_id.as_str(), ());
-            }
             let (snippet, matched_ranges) = extract_snippet_and_ranges(
                 &chunk.text,
                 &query_lower,
@@ -627,7 +655,7 @@ impl ContentIndex {
                 mtime_sec: chunk.mtime_sec,
                 matched_ranges,
             });
-            if items.len() >= options.limit {
+            if items.len() >= limit {
                 break;
             }
         }
@@ -859,5 +887,55 @@ mod tests {
         let err = idx.load_snapshot(&bad).unwrap_err();
         assert!(err.contains("remaining file size"));
         let _ = fs::remove_file(&bad);
+    }
+
+    #[test]
+    fn dedupe_by_doc_id_never_crowds_out_second_document_and_handles_high_limit() {
+        let mut idx = ContentIndex::new();
+        // Doc A has 12 chunks all strongly matching "rust".
+        let doc_a_chunks: Vec<String> = (0..12)
+            .map(|i| format!("rust rust rust engine architecture chunk {i}"))
+            .collect();
+        idx.upsert_document(
+            "/docs/a.md".into(),
+            "file".into(),
+            "Doc A".into(),
+            doc_a_chunks,
+            100,
+        );
+        // Doc B has 1 chunk matching "rust".
+        idx.upsert_document(
+            "/docs/b.md".into(),
+            "file".into(),
+            "Doc B".into(),
+            vec!["notes about rust indexing".into()],
+            90,
+        );
+
+        let res = idx.search(
+            "rust",
+            &ContentSearchOptions {
+                limit: 2,
+                source_type: Some("file".into()),
+                dedupe_by_doc_id: true,
+                prefix_match: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(res.items.len(), 2);
+        assert_eq!(res.items[0].doc_id, "/docs/a.md");
+        assert_eq!(res.items[1].doc_id, "/docs/b.md");
+
+        let res_high = idx.search(
+            "rust",
+            &ContentSearchOptions {
+                limit: 500,
+                source_type: Some("file".into()),
+                dedupe_by_doc_id: true,
+                prefix_match: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(res_high.items.len(), 2);
     }
 }

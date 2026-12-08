@@ -16,6 +16,8 @@ const SEMANTIC_MIN_SCORE = 0.3
 const LEGACY_JSON_MIN_SCORE_SLACK = 0.299
 const LEGACY_JSON_CANDIDATE_BUFFER = 8
 const MAX_CACHED_STORES = 2
+const MAX_NATIVE_VECTOR_CACHE_BYTES = 256 * 1024 * 1024
+const VECTOR_META_OVERHEAD_BYTES = 128
 const NATIVE_FILE_INDEX_SPECIFIER = '@talex-touch/tuff-native/file-index'
 
 interface CachedVectorStoreEntry {
@@ -23,6 +25,7 @@ interface CachedVectorStoreEntry {
   dataVersion: number
   model: string
   dims: number
+  estimatedBytes: number
   legacyJsonIds: Set<string>
 }
 
@@ -32,6 +35,8 @@ export interface NativeSemanticVectorCacheOptions {
     dims: number
   ) => Promise<NativeVectorStoreHandle | null> | NativeVectorStoreHandle | null
   maxCachedStores?: number
+  /** Hard byte ceiling across all cached native slabs; over-budget models fall back to paged JS scan. */
+  maxNativeBytes?: number
 }
 
 export interface NativeSemanticVectorCacheStats {
@@ -193,8 +198,10 @@ export class NativeSemanticVectorCache {
     dims: number
   ) => Promise<NativeVectorStoreHandle | null> | NativeVectorStoreHandle | null
   private readonly maxCachedStores: number
+  private readonly maxNativeBytes: number
   private readonly isDefaultFactory: boolean
   private defaultNativeUnavailable = false
+  private totalCachedBytes = 0
   private cacheHits = 0
   private rebuilds = 0
   private jsFallbacks = 0
@@ -203,6 +210,7 @@ export class NativeSemanticVectorCache {
     this.isDefaultFactory = !options.createVectorStore
     this.createVectorStore = options.createVectorStore ?? defaultCreateNativeVectorStore
     this.maxCachedStores = Math.max(1, options.maxCachedStores ?? MAX_CACHED_STORES)
+    this.maxNativeBytes = Math.max(1024, options.maxNativeBytes ?? MAX_NATIVE_VECTOR_CACHE_BYTES)
   }
 
   getStats(): NativeSemanticVectorCacheStats {
@@ -223,6 +231,7 @@ export class NativeSemanticVectorCache {
       }
     }
     this.cache.clear()
+    this.totalCachedBytes = 0
   }
 
   async rankSemanticFiles(
@@ -272,6 +281,10 @@ export class NativeSemanticVectorCache {
       )
       if (built === 'cancelled') {
         return []
+      }
+      if (built === 'over-budget') {
+        this.jsFallbacks += 1
+        return await rankSemanticFilesJs(client, request)
       }
       if (built === 'unavailable') {
         if (this.isDefaultFactory) {
@@ -329,7 +342,30 @@ export class NativeSemanticVectorCache {
     dims: number,
     versionBefore: number,
     cancelled: Int32Array
-  ): Promise<{ entry: CachedVectorStoreEntry; cacheable: boolean } | 'cancelled' | 'unavailable'> {
+  ): Promise<
+    | { entry: CachedVectorStoreEntry; cacheable: boolean }
+    | 'cancelled'
+    | 'unavailable'
+    | 'over-budget'
+  > {
+    const bytesPerVector = dims * Float32Array.BYTES_PER_ELEMENT + VECTOR_META_OVERHEAD_BYTES
+    try {
+      const countRes = await client.execute({
+        sql: 'SELECT COUNT(*) AS cnt FROM embeddings WHERE source_type = ? AND model = ?',
+        args: [SEMANTIC_SOURCE_TYPE, model]
+      })
+      const rowCount = Number(countRes.rows[0]?.cnt ?? countRes.rows[0]?.[0] ?? 0)
+      if (
+        Number.isFinite(rowCount) &&
+        rowCount > 0 &&
+        rowCount * bytesPerVector > this.maxNativeBytes
+      ) {
+        return 'over-budget'
+      }
+    } catch {
+      // If COUNT(*) fails on a minimal mock client, proceed with streaming byte guard below.
+    }
+
     let store: NativeVectorStoreHandle | null = null
     try {
       store = await this.createVectorStore(dims)
@@ -341,6 +377,7 @@ export class NativeSemanticVectorCache {
     }
 
     const legacyJsonIds = new Set<string>()
+    let loadedVectors = 0
     let cursor = 0
     try {
       for (;;) {
@@ -370,6 +407,14 @@ export class NativeSemanticVectorCache {
           if (typeof row.source_id !== 'string') continue
           const candidate = readStoredVector(row.embedding, dims)
           if (!candidate || computeVectorNorm(candidate) <= 0) continue
+          if ((loadedVectors + batch.length + 1) * bytesPerVector > this.maxNativeBytes) {
+            try {
+              store.clear()
+            } catch {
+              // Ignore cleanup errors.
+            }
+            return 'over-budget'
+          }
           const id = String(row.id)
           if (typeof row.embedding === 'string') {
             legacyJsonIds.add(id)
@@ -385,6 +430,7 @@ export class NativeSemanticVectorCache {
         }
         if (batch.length > 0) {
           store.upsertBatch(batch)
+          loadedVectors += batch.length
         }
         if (result.rows.length < SEMANTIC_PAGE_SIZE) break
         await new Promise<void>((resolve) => setImmediate(resolve))
@@ -400,12 +446,15 @@ export class NativeSemanticVectorCache {
 
     const versionAfter = await readDataVersion(client)
     this.rebuilds += 1
+    const stats = typeof store.getStats === 'function' ? store.getStats() : null
+    const estimatedBytes = Math.max(loadedVectors * bytesPerVector, stats?.slabBytes ?? 0)
     return {
       entry: {
         store,
         dataVersion: versionBefore,
         model,
         dims,
+        estimatedBytes,
         legacyJsonIds
       },
       cacheable: versionAfter === versionBefore
@@ -478,8 +527,15 @@ export class NativeSemanticVectorCache {
   }
 
   private insertIntoCache(cacheKey: string, entry: CachedVectorStoreEntry): void {
+    if (this.cache.has(cacheKey)) {
+      this.evictKey(cacheKey)
+    }
     this.cache.set(cacheKey, entry)
-    while (this.cache.size > this.maxCachedStores) {
+    this.totalCachedBytes += entry.estimatedBytes
+    while (
+      this.cache.size > this.maxCachedStores ||
+      (this.cache.size > 1 && this.totalCachedBytes > this.maxNativeBytes)
+    ) {
       const oldestKey = this.cache.keys().next().value
       if (oldestKey === undefined) break
       this.evictKey(oldestKey)
@@ -490,6 +546,7 @@ export class NativeSemanticVectorCache {
     const existing = this.cache.get(cacheKey)
     if (!existing) return
     this.cache.delete(cacheKey)
+    this.totalCachedBytes = Math.max(0, this.totalCachedBytes - existing.estimatedBytes)
     try {
       existing.store.clear()
     } catch {

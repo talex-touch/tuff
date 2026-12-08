@@ -165,7 +165,37 @@ fn open_regular_nofollow(path: &Path) -> Result<File, ParseError> {
                 }
             })
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+        // Open without following reparse points (symlinks/junctions), then verify the opened
+        // handle's attributes atomically to eliminate check-then-open TOCTOU.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|e| ParseError::new("ERR_CONTENT_IO", format!("open failed: {e}")))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| ParseError::new("ERR_CONTENT_IO", format!("fstat failed: {e}")))?;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(ParseError::new(
+                "ERR_CONTENT_SYMLINK_REJECTED",
+                "refusing to follow symlink or reparse point during content ingestion",
+            ));
+        }
+        if !meta.file_type().is_file() {
+            return Err(ParseError::new(
+                "ERR_CONTENT_NOT_REGULAR_FILE",
+                "target path is not a regular file",
+            ));
+        }
+        Ok(file)
+    }
+    #[cfg(all(not(unix), not(windows)))]
     {
         let meta = std::fs::symlink_metadata(path)
             .map_err(|e| ParseError::new("ERR_CONTENT_IO", format!("lstat failed: {e}")))?;

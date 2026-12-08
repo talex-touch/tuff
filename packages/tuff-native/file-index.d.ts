@@ -151,6 +151,9 @@ export interface NativeArenaReconcileResult {
   mutatedCount?: number
   newRecentFilePaths: string[]
   settleCandidatePaths: string[]
+  walAppended?: boolean
+  persisted?: boolean
+  persistError?: string | null
 }
 
 export interface NativeFsEventsCheckpoint {

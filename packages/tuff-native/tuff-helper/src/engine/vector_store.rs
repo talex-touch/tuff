@@ -159,11 +159,17 @@ impl VectorStore {
         }
 
         let id_set: HashSet<&str> = params.ids.iter().map(String::as_str).collect();
+        let id_prefix = params.id_prefix.as_deref();
         let mut remove_slots = Vec::new();
         for (slot, meta) in guard.metas.iter().enumerate() {
             let src_ok = params.source.as_deref().is_none_or(|s| meta.source == s);
             let id_ok = params.ids.is_empty() || id_set.contains(meta.id.as_str());
-            if src_ok && id_ok && (params.source.is_some() || !params.ids.is_empty()) {
+            let prefix_ok = id_prefix.is_none_or(|prefix| meta.id.starts_with(prefix));
+            if src_ok
+                && id_ok
+                && prefix_ok
+                && (params.source.is_some() || !params.ids.is_empty() || id_prefix.is_some())
+            {
                 remove_slots.push(slot);
             }
         }

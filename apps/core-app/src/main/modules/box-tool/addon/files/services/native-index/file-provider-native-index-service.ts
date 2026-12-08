@@ -1,3 +1,4 @@
+import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { TuffItem, TuffQuery, TuffSearchResult } from '@talex-touch/utils'
@@ -26,7 +27,12 @@ import {
   NativeIndexStore,
   type NativeFsCheckpointState
 } from './native-index-store'
-import { NativeScanPolicy, buildNativeScanFilterOptions } from './native-scan-policy'
+import {
+  NativeScanPolicy,
+  buildNativeScanFilterOptions,
+  resolveMacICloudDriveRoot
+} from './native-scan-policy'
+import type { ExtendedNativeFileArenaHandle } from './native-index-extended-types'
 
 type FileRecord = typeof filesSchema.$inferSelect
 
@@ -52,6 +58,7 @@ export interface FileProviderNativeIndexServiceDeps {
   extractFilters: (rawText: string) => FileProviderSearchFilters
   resolveExtensionsForTypeFilters: (typeFilters: Set<FileTypeTag>) => string[]
   onIndexMutated?: (mutation: NativeIndexMutation) => void
+  onWatcherStartFailed?: () => void
   createWatcher?: NativeIndexFsEventsDeps['createWatcher']
   rootMustScanCooldownMs?: number
   logInfo: (message: string, meta?: Record<string, unknown>) => void
@@ -63,19 +70,27 @@ async function resolveExistingRoots(
   rawPaths: string[],
   normalizePath: (rawPath: string) => string
 ): Promise<string[]> {
+  const seen = new Set<string>()
   const resolved = await Promise.all(
     rawPaths.map(async (raw) => {
-      const normalized = normalizePath(raw)
-      if (!normalized) return null
+      const canonical = normalizeFsPath(raw.trim())
+      const dedupeKey = normalizePath(canonical)
+      if (!canonical || !dedupeKey) return null
       try {
-        const stat = await fs.lstat(normalized)
-        return stat.isDirectory() && !stat.isSymbolicLink() ? normalized : null
+        const stat = await fs.lstat(canonical)
+        return stat.isDirectory() && !stat.isSymbolicLink() ? { canonical, dedupeKey } : null
       } catch {
         return null
       }
     })
   )
-  return Array.from(new Set(resolved.filter((p): p is string => Boolean(p))))
+  const out: string[] = []
+  for (const item of resolved) {
+    if (!item || seen.has(item.dedupeKey)) continue
+    seen.add(item.dedupeKey)
+    out.push(item.canonical)
+  }
+  return out
 }
 
 /**
@@ -91,6 +106,8 @@ export class FileProviderNativeIndexService {
   private stopping = false
   private ready = false
   private activeRoots: string[] = []
+  private uncoveredSpotlightSubtrees: string[] = []
+  private rootsSyncVersion = 0
   private cachedFilterOptions: NativeScanFilterOptions | null = null
   private checkpoint: NativeFsCheckpointState | null = null
   private snapshotSaveTimer: NodeJS.Timeout | null = null
@@ -147,6 +164,7 @@ export class FileProviderNativeIndexService {
         }
       },
       onReplayUnavailable: () => this.scheduleCatchupScan(),
+      onWatcherStartFailed: () => this.deps.onWatcherStartFailed?.(),
       onDeferredRootsCheckpointChanged: () => this.markCheckpointDirty(),
       createWatcher: deps.createWatcher,
       rootMustScanCooldownMs: deps.rootMustScanCooldownMs,
@@ -158,6 +176,23 @@ export class FileProviderNativeIndexService {
   public isSupported(): boolean {
     const support = getFileIndexSupport()
     return Boolean(support.supported && support.hasBulkScanner)
+  }
+
+  /**
+   * True only when the platform supports BOTH native bulk scanning AND live native incremental
+   * watching (macOS FSEvents) and the native watcher has not failed at runtime. Platforms without
+   * a native incremental watcher (Windows/Linux) keep JS `FileSystemWatcher` active instead of
+   * entering native-exclusive mode.
+   */
+  public canOwnNonContentIndex(): boolean {
+    const support = getFileIndexSupport()
+    return Boolean(
+      support.supported &&
+      support.hasBulkScanner &&
+      support.hasNativeFsevents &&
+      !this.startFailed &&
+      !this.fsEvents.hasWatcherStartFailed()
+    )
   }
 
   public isReady(): boolean {
@@ -174,6 +209,10 @@ export class FileProviderNativeIndexService {
 
   public getActiveRoots(): readonly string[] {
     return this.activeRoots
+  }
+
+  public getUncoveredSpotlightSubtrees(): readonly string[] {
+    return this.uncoveredSpotlightSubtrees
   }
 
   public getStats(): NativeArenaIndexStats | null {
@@ -244,6 +283,7 @@ export class FileProviderNativeIndexService {
     if (this.stopping || this.deps.isContentIndexingEnabled() || !this.isSupported()) {
       return Promise.resolve(false)
     }
+    this.rootsSyncVersion += 1
     if (this.rebuildInFlight) {
       return this.rebuildInFlight
     }
@@ -257,17 +297,24 @@ export class FileProviderNativeIndexService {
 
   private async rebuildInternal(): Promise<boolean> {
     if (!this.arena) {
-      return await this.start()
+      const started = await this.start()
+      if (!started || this.stopping) return false
     }
-    const roots = await resolveExistingRoots(this.deps.getWatchPaths(), this.deps.normalizePath)
-    if (roots.length === 0 || this.stopping) return false
-    this.setActiveRoots(roots)
-    this.scanPolicy.clear()
-    await this.performFullScan(roots)
-    if (this.stopping) return false
-    this.ready = true
-    this.fsEvents.start(roots)
-    return true
+    let lastResult = false
+    while (!this.stopping) {
+      const targetVersion = this.rootsSyncVersion
+      const roots = await resolveExistingRoots(this.deps.getWatchPaths(), this.deps.normalizePath)
+      if (roots.length === 0 || this.stopping) return false
+      this.setActiveRoots(roots)
+      this.scanPolicy.clear()
+      await this.performFullScan(roots)
+      if (this.stopping) return false
+      this.ready = true
+      this.fsEvents.start(roots)
+      lastResult = true
+      if (this.rootsSyncVersion === targetVersion) break
+    }
+    return lastResult
   }
 
   public async syncWatchRoots(): Promise<boolean> {
@@ -275,6 +322,77 @@ export class FileProviderNativeIndexService {
       return false
     }
     return await this.rebuild()
+  }
+
+  /**
+   * Executes a real native reconciliation pass for settings-page "补漏" / manual catch-up instead
+   * of returning placeholder zeroes. Propagates native errors cleanly to the caller.
+   */
+  public async reconcileNow(targetRoots?: readonly string[]): Promise<{
+    scanned: number
+    mutated: number
+    activeCount: number
+    persisted: boolean
+  }> {
+    if (this.stopping || this.deps.isContentIndexingEnabled() || !this.isSupported()) {
+      throw new Error('NATIVE_FILE_INDEX_UNAVAILABLE')
+    }
+    if (!this.arena || !this.ready) {
+      const started = await this.start()
+      if (!started || !this.arena) {
+        throw new Error('NATIVE_FILE_INDEX_START_FAILED')
+      }
+    }
+    const candidateRoots =
+      targetRoots && targetRoots.length > 0 ? [...targetRoots] : this.deps.getWatchPaths()
+    const dirs = await resolveExistingRoots(candidateRoots, this.deps.normalizePath)
+    if (dirs.length === 0) {
+      return {
+        scanned: 0,
+        mutated: 0,
+        activeCount: this.arena.getStats().activeCount,
+        persisted: true
+      }
+    }
+
+    const extendedArena = this.arena as ExtendedNativeFileArenaHandle
+    if (typeof extendedArena.reconcileSubtrees === 'function') {
+      const walSnapshotPath =
+        this.hasPersistedBaseSnapshot && this.store.supportsDeltaWal(this.arena)
+          ? (this.store.getPaths()?.snapshotPath ?? undefined)
+          : undefined
+      const result = await this.store.runExclusive(async () => {
+        return await extendedArena.reconcileSubtrees!(dirs, [], [], [], {
+          scanOptions: this.getFilterOptions(),
+          ...(walSnapshotPath ? { walSnapshotPath } : {})
+        })
+      })
+      const persisted = result.persisted !== false
+      const mutated = result.mutatedCount ?? 0
+      if (!persisted || (mutated > 0 && !result.walAppended)) {
+        this.markSnapshotDirty()
+      } else if (mutated > 0) {
+        this.markCheckpointDirty()
+      }
+      if (mutated > 0) {
+        this.deps.onIndexMutated?.({ kind: 'full-scan' })
+      }
+      return {
+        scanned: result.scannedCount,
+        mutated,
+        activeCount: result.stats.activeCount,
+        persisted
+      }
+    }
+
+    await this.performFullScan(dirs)
+    const stats = this.arena.getStats()
+    return {
+      scanned: stats.activeCount,
+      mutated: stats.activeCount,
+      activeCount: stats.activeCount,
+      persisted: !this.hasPendingSnapshotChanges()
+    }
   }
 
   public async upsertFile(rawPath: string): Promise<boolean> {
@@ -392,7 +510,43 @@ export class FileProviderNativeIndexService {
 
   private setActiveRoots(roots: string[]): void {
     this.activeRoots = roots
-    this.cachedFilterOptions = buildNativeScanFilterOptions(roots)
+    const filterOptions = buildNativeScanFilterOptions(roots)
+    this.cachedFilterOptions = filterOptions
+    this.uncoveredSpotlightSubtrees = this.computeUncoveredSpotlightSubtrees(roots, filterOptions)
+  }
+
+  private computeUncoveredSpotlightSubtrees(
+    roots: readonly string[],
+    filterOptions: NativeScanFilterOptions
+  ): string[] {
+    const icloudRoot = resolveMacICloudDriveRoot()
+    if (!icloudRoot) return []
+    const lowerIcloud = icloudRoot.toLowerCase()
+    const isCoveredByActiveRoot = roots.some((root) => {
+      const lowerRoot = root.toLowerCase()
+      return (
+        lowerRoot === '/' || lowerIcloud === lowerRoot || lowerIcloud.startsWith(`${lowerRoot}/`)
+      )
+    })
+    if (!isCoveredByActiveRoot) return []
+
+    const isAllowed = (filterOptions.allowPathPrefixes ?? []).some((prefix) => {
+      const lowerPrefix = prefix.toLowerCase()
+      return lowerIcloud === lowerPrefix || lowerIcloud.startsWith(`${lowerPrefix}/`)
+    })
+    if (isAllowed) return []
+
+    const isExcluded = (filterOptions.excludePathPrefixes ?? []).some((prefix) => {
+      const lowerPrefix = prefix.toLowerCase()
+      return lowerIcloud === lowerPrefix || lowerIcloud.startsWith(`${lowerPrefix}/`)
+    })
+    if (!isExcluded) return []
+
+    try {
+      return fsSync.existsSync(icloudRoot) ? [icloudRoot] : []
+    } catch {
+      return []
+    }
   }
 
   private getFilterOptions(): NativeScanFilterOptions {

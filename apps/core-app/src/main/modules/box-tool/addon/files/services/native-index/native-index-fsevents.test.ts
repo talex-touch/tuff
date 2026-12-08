@@ -2820,5 +2820,83 @@ describe('native-index-fsevents', () => {
       )
       await controller.stop()
     })
+
+    it('holds back FSEvents checkpoint and marks dirty when reconcileSubtrees reports persisted: false', async () => {
+      let checkpoint: NativeFsCheckpointState = {
+        version: 1,
+        watchRootsKey: '/watch',
+        volumeUuid: 'vol-persist-fail',
+        lastEventId: '100',
+        updatedAt: 1_700_000_000_000
+      }
+      const onDeltaApplied = vi.fn()
+      const logWarn = vi.fn()
+      const reconcileSubtrees = vi.fn(async () => ({
+        stats: { ...createStats(), activeCount: 51 },
+        scannedCount: 1,
+        mutatedCount: 1,
+        newRecentFilePaths: [],
+        settleCandidatePaths: [],
+        walAppended: false,
+        persisted: false,
+        persistError: 'EACCES: read-only snapshot path'
+      }))
+
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta: vi.fn(() => createStats()),
+            reconcileSubtrees,
+            hasPath: () => false
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getWalSnapshotPath: () => '/readonly/arena.tuffidx4',
+        getCheckpoint: () => checkpoint,
+        setCheckpoint: (next) => {
+          checkpoint = next
+        },
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied,
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn,
+        lstat: async () => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => true,
+          mtimeMs: 1_700_000_000_000
+        })
+      })
+
+      controller.handleFsEvents([
+        createEvent('/watch/sub', {
+          eventId: '150',
+          kind: 'dir',
+          action: 'must-scan'
+        })
+      ])
+      await controller.flushPendingEvents()
+
+      // Checkpoint MUST stay at 100 (NOT advance to 150) when WAL write failed!
+      expect(checkpoint.lastEventId).toBe('100')
+      expect(onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mutated: true
+        })
+      )
+      expect(onDeltaApplied.mock.calls[0]?.[0]?.walAppended).toBeUndefined()
+      expect(logWarn).toHaveBeenCalledWith(
+        expect.stringContaining('checkpoint held back'),
+        'EACCES: read-only snapshot path',
+        expect.any(Object)
+      )
+    })
   })
 })

@@ -225,6 +225,9 @@ pub struct JsArenaReconcileResult {
     pub mutated_count: u32,
     pub new_recent_file_paths: Vec<String>,
     pub settle_candidate_paths: Vec<String>,
+    pub wal_appended: bool,
+    pub persisted: bool,
+    pub persist_error: Option<String>,
 }
 
 #[napi(object)]
@@ -482,7 +485,7 @@ pub fn to_search_options(options: Option<JsSearchOptions>) -> SearchArenaOptions
         None
     };
     SearchArenaOptions {
-        limit: opt.limit.unwrap_or(50) as usize,
+        limit: (opt.limit.unwrap_or(50) as usize).min(crate::scorer::MAX_SEARCH_LIMIT),
         extensions: opt.extensions,
         type_filter: opt.type_filter,
         enable_typo: opt.enable_typo.unwrap_or(true),
@@ -951,6 +954,7 @@ impl Task for BulkScanTask {
 
 pub struct ArenaIndexTask {
     pub state: Arc<RwLock<ArenaState>>,
+    pub wal_io_lock: Arc<Mutex<()>>,
     pub roots: Vec<String>,
     pub config: ScanFilterConfig,
 }
@@ -961,6 +965,7 @@ impl Task for ArenaIndexTask {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let outcome = scan_roots_bulk_grouped(&self.roots, &self.config, None);
+        let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut guard = self
             .state
             .write()
@@ -1034,6 +1039,7 @@ impl Task for ArenaSearchTask {
 
 pub struct ArenaApplyDeltaTask {
     pub state: Arc<RwLock<ArenaState>>,
+    pub wal_io_lock: Arc<Mutex<()>>,
     pub upserts: Vec<JsDeltaEntry>,
     pub removed_paths: Vec<String>,
     pub removed_prefixes: Vec<String>,
@@ -1044,6 +1050,7 @@ impl Task for ArenaApplyDeltaTask {
     type JsValue = JsArenaIndexStats;
 
     fn compute(&mut self) -> Result<Self::Output> {
+        let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut guard = arena_write(&self.state)?;
         Ok(apply_arena_delta(
             &mut guard,
@@ -1447,14 +1454,45 @@ impl Task for ArenaReconcileSubtreesTask {
 
         // Persist incremental WAL (or full snapshot for >50k mutations) OUTSIDE `arena_write`
         // while still holding `_io_guard` to prevent any WAL-vs-snapshot interleaving race.
+        // Never swallow disk errors: surface exact durability outcome so callers only advance
+        // FSEvents checkpoints once persistence succeeds.
+        let mut wal_appended = false;
+        let mut persisted = true;
+        let mut persist_error: Option<String> = None;
+
         if apply_outcome.mutated_count > 0
             && let Some(wal_snap) = self.wal_snapshot_path.as_ref()
         {
             if let Some((wal_groups, wal_extra)) = wal_backup {
-                let _ =
-                    append_groups_wal(wal_snap, &wal_groups, &wal_extra, &removed_paths, &prefixes);
+                match append_groups_wal(
+                    wal_snap,
+                    &wal_groups,
+                    &wal_extra,
+                    &removed_paths,
+                    &prefixes,
+                ) {
+                    Ok(_) => {
+                        wal_appended = true;
+                        persisted = true;
+                    }
+                    Err(err) => {
+                        wal_appended = false;
+                        persisted = false;
+                        persist_error = Some(err);
+                    }
+                }
             } else if let Some(encoded) = full_snapshot_bytes {
-                let _ = commit_snapshot_bytes(&encoded, wal_snap);
+                match commit_snapshot_bytes(&encoded, wal_snap) {
+                    Ok(_) => {
+                        wal_appended = false;
+                        persisted = true;
+                    }
+                    Err(err) => {
+                        wal_appended = false;
+                        persisted = false;
+                        persist_error = Some(err);
+                    }
+                }
             }
         }
 
@@ -1464,6 +1502,9 @@ impl Task for ArenaReconcileSubtreesTask {
             mutated_count: apply_outcome.mutated_count as u32,
             new_recent_file_paths,
             settle_candidate_paths,
+            wal_appended,
+            persisted,
+            persist_error,
         })
     }
 
@@ -1509,13 +1550,12 @@ impl Task for ArenaLoadSnapshotTask {
     type JsValue = JsArenaIndexStats;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        // Read, verify CRC32, decode slabs, and replay WAL completely OUTSIDE `RwLock::write()`
-        // so concurrent `search()` queries stay completely unblocked during startup/reload.
-        let (loaded, _info) = {
-            let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
-            load_snapshot_standalone(&self.snapshot_path)
-                .map_err(|e| Error::new(Status::GenericFailure, e))?
-        };
+        // Hold `wal_io_lock` across snapshot decode + WAL replay + final O(1) arena swap
+        // (while still keeping `RwLock::write()` free during disk I/O so `search()` readers
+        // stay unblocked), preventing any concurrent delta from committing and being clobbered.
+        let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (loaded, _info) = load_snapshot_standalone(&self.snapshot_path)
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
         let mut guard = arena_write(&self.state)?;
         *guard = loaded;
         Ok(stats_from_arena(&guard, "snapshot"))

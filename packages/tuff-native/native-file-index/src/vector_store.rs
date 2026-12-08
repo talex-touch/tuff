@@ -115,6 +115,76 @@ impl Ord for ScoredSlot {
     }
 }
 
+const MAX_VECTOR_SEARCH_LIMIT: usize = 500;
+
+#[inline]
+fn is_better_scored_slot(candidate: ScoredSlot, incumbent: ScoredSlot) -> bool {
+    match candidate.score.total_cmp(&incumbent.score) {
+        Ordering::Greater => true,
+        Ordering::Less => false,
+        Ordering::Equal => candidate.slot < incumbent.slot,
+    }
+}
+
+/// Maintains the exact top-`limit` distinct `source_id`s in O(limit) memory while rejecting
+/// sub-threshold chunks in O(1) without touching the map.
+fn insert_deduped_source<'a>(
+    best_by_source: &mut HashMap<&'a str, ScoredSlot>,
+    worst: &mut Option<(&'a str, ScoredSlot)>,
+    limit: usize,
+    source_id: &'a str,
+    cand: ScoredSlot,
+) {
+    if limit == 0 {
+        return;
+    }
+    if best_by_source.len() >= limit
+        && let Some((_, w)) = *worst
+        && !is_better_scored_slot(cand, w)
+    {
+        return;
+    }
+
+    if let Some(existing) = best_by_source.get_mut(source_id) {
+        if !is_better_scored_slot(cand, *existing) {
+            return;
+        }
+        *existing = cand;
+        if worst.is_some_and(|(w_src, _)| w_src == source_id) {
+            *worst = find_worst_source(best_by_source);
+        }
+        return;
+    }
+
+    if best_by_source.len() < limit {
+        best_by_source.insert(source_id, cand);
+        if best_by_source.len() == limit {
+            *worst = find_worst_source(best_by_source);
+        }
+        return;
+    }
+
+    if let Some((w_src, _)) = *worst {
+        best_by_source.remove(w_src);
+    }
+    best_by_source.insert(source_id, cand);
+    *worst = find_worst_source(best_by_source);
+}
+
+fn find_worst_source<'a>(
+    best_by_source: &HashMap<&'a str, ScoredSlot>,
+) -> Option<(&'a str, ScoredSlot)> {
+    let mut worst: Option<(&'a str, ScoredSlot)> = None;
+    for (&src, &slot) in best_by_source {
+        match worst {
+            None => worst = Some((src, slot)),
+            Some((_, cur)) if is_better_scored_slot(cur, slot) => worst = Some((src, slot)),
+            _ => {}
+        }
+    }
+    worst
+}
+
 #[inline]
 fn push_scored_slot(heap: &mut BinaryHeap<ScoredSlot>, cap: usize, item: ScoredSlot) {
     if cap == 0 {
@@ -470,13 +540,69 @@ impl VectorStore {
         (evaluated, heap)
     }
 
+    fn scan_slot_range_deduped<'a>(
+        &'a self,
+        q_norm: &[f32],
+        options: &VectorSearchOptions,
+        limit: usize,
+        start: usize,
+        end: usize,
+    ) -> (usize, HashMap<&'a str, ScoredSlot>) {
+        let mut evaluated = 0usize;
+        let mut best_by_source: HashMap<&'a str, ScoredSlot> =
+            HashMap::with_capacity(limit.min(512));
+        let mut worst: Option<(&'a str, ScoredSlot)> = None;
+        let dims = self.dims;
+        let source_filter = options.source_type.as_deref();
+        let model_filter = options.model.as_deref();
+        let min_score = options.min_score;
+
+        for (slot, meta) in self.metas.iter().enumerate().take(end).skip(start) {
+            if meta.deleted || !meta.valid_norm {
+                continue;
+            }
+            if let Some(sf) = source_filter
+                && meta.source_type != sf
+            {
+                continue;
+            }
+            if let Some(mf) = model_filter
+                && meta.model != mf
+            {
+                continue;
+            }
+            evaluated += 1;
+            let off = slot * dims;
+            let score = dot_product_f32_simd(q_norm, &self.slab[off..off + dims]);
+            if !score.is_finite() || score <= min_score {
+                continue;
+            }
+            let cand = ScoredSlot { slot, score };
+            if best_by_source.len() >= limit
+                && let Some((_, w)) = worst
+                && !is_better_scored_slot(cand, w)
+            {
+                continue;
+            }
+            insert_deduped_source(
+                &mut best_by_source,
+                &mut worst,
+                limit,
+                meta.source_id.as_str(),
+                cand,
+            );
+        }
+        (evaluated, best_by_source)
+    }
+
     pub fn search(
         &self,
         query_vector: &[f32],
         options: &VectorSearchOptions,
     ) -> Result<VectorSearchOutcome, String> {
         let started = Instant::now();
-        if options.limit == 0 || self.active_count == 0 {
+        let limit = options.limit.min(MAX_VECTOR_SEARCH_LIMIT);
+        if limit == 0 || self.active_count == 0 {
             return Ok(VectorSearchOutcome {
                 items: Vec::new(),
                 total_vectors: self.active_count,
@@ -502,17 +628,63 @@ impl VectorStore {
             });
         }
 
-        // When deduplicating by `source_id`, collect extra candidates per worker so multiple
-        // chunks from the same document don't crowd out distinct top-K documents.
-        let heap_cap = if options.dedupe_by_source_id {
-            options.limit.saturating_mul(4).clamp(options.limit, 512)
-        } else {
-            options.limit
-        };
-
         let total_slots = self.metas.len();
-        let (evaluated, raw_sorted) = if total_slots < 2048 {
-            let (ev, heap) = self.scan_slot_range(&q_norm, options, heap_cap, 0, total_slots);
+        let (evaluated, raw_sorted) = if options.dedupe_by_source_id {
+            if total_slots < 2048 {
+                let (ev, best_map) =
+                    self.scan_slot_range_deduped(&q_norm, options, limit, 0, total_slots);
+                let mut winners: Vec<ScoredSlot> = best_map.into_values().collect();
+                winners.sort_unstable();
+                (ev, winners)
+            } else {
+                let num_chunks = 12usize.min((total_slots / 512).max(1));
+                let chunk_size = total_slots.div_ceil(num_chunks);
+                let chunk_results: Vec<Mutex<(usize, Vec<ScoredSlot>)>> = (0..num_chunks)
+                    .map(|_| Mutex::new((0, Vec::new())))
+                    .collect();
+
+                let pool = SearchPool::init_global();
+                let q_ref = q_norm.as_slice();
+                let results_ref = &chunk_results;
+
+                pool.scope_chunks(num_chunks, &|chunk_idx| {
+                    let start = chunk_idx * chunk_size;
+                    let end = ((chunk_idx + 1) * chunk_size).min(total_slots);
+                    if start >= end {
+                        return;
+                    }
+                    let (ev, local_map) =
+                        self.scan_slot_range_deduped(q_ref, options, limit, start, end);
+                    if let Ok(mut guard) = results_ref[chunk_idx].lock() {
+                        *guard = (ev, local_map.into_values().collect());
+                    }
+                });
+
+                let mut total_eval = 0usize;
+                let mut merged_by_source: HashMap<&str, ScoredSlot> =
+                    HashMap::with_capacity(limit.min(512));
+                let mut merged_worst: Option<(&str, ScoredSlot)> = None;
+                for slot in chunk_results {
+                    if let Ok(mut guard) = slot.lock() {
+                        total_eval += guard.0;
+                        for cand in guard.1.drain(..) {
+                            let src = self.metas[cand.slot].source_id.as_str();
+                            insert_deduped_source(
+                                &mut merged_by_source,
+                                &mut merged_worst,
+                                limit,
+                                src,
+                                cand,
+                            );
+                        }
+                    }
+                }
+                let mut winners: Vec<ScoredSlot> = merged_by_source.into_values().collect();
+                winners.sort_unstable();
+                (total_eval, winners)
+            }
+        } else if total_slots < 2048 {
+            let (ev, heap) = self.scan_slot_range(&q_norm, options, limit, 0, total_slots);
             (ev, heap.into_sorted_vec())
         } else {
             let num_chunks = 12usize.min((total_slots / 512).max(1));
@@ -531,57 +703,38 @@ impl VectorStore {
                 if start >= end {
                     return;
                 }
-                let (ev, local_heap) = self.scan_slot_range(q_ref, options, heap_cap, start, end);
+                let (ev, local_heap) = self.scan_slot_range(q_ref, options, limit, start, end);
                 if let Ok(mut guard) = results_ref[chunk_idx].lock() {
                     *guard = (ev, local_heap.into_vec());
                 }
             });
 
             let mut total_eval = 0usize;
-            let mut merged = BinaryHeap::with_capacity(heap_cap.min(512) + 1);
+            let mut merged = BinaryHeap::with_capacity(limit.min(512) + 1);
             for slot in chunk_results {
                 if let Ok(mut guard) = slot.lock() {
                     total_eval += guard.0;
                     for cand in guard.1.drain(..) {
-                        push_scored_slot(&mut merged, heap_cap, cand);
+                        push_scored_slot(&mut merged, limit, cand);
                     }
                 }
             }
             (total_eval, merged.into_sorted_vec())
         };
 
-        let mut items = Vec::with_capacity(options.limit.min(raw_sorted.len()));
-        if options.dedupe_by_source_id {
-            let mut seen_sources: HashMap<&str, usize> = HashMap::with_capacity(options.limit);
-            for cand in raw_sorted {
-                let meta = &self.metas[cand.slot];
-                if seen_sources.contains_key(meta.source_id.as_str()) {
-                    continue;
-                }
-                seen_sources.insert(meta.source_id.as_str(), items.len());
-                items.push(VectorSearchHit {
-                    id: meta.id.clone(),
-                    source_id: meta.source_id.clone(),
-                    source_type: meta.source_type.clone(),
-                    model: meta.model.clone(),
-                    content_hash: meta.content_hash.clone(),
-                    score: cand.score,
-                });
-                if items.len() >= options.limit {
-                    break;
-                }
-            }
-        } else {
-            for cand in raw_sorted.into_iter().take(options.limit) {
-                let meta = &self.metas[cand.slot];
-                items.push(VectorSearchHit {
-                    id: meta.id.clone(),
-                    source_id: meta.source_id.clone(),
-                    source_type: meta.source_type.clone(),
-                    model: meta.model.clone(),
-                    content_hash: meta.content_hash.clone(),
-                    score: cand.score,
-                });
+        let mut items = Vec::with_capacity(limit.min(raw_sorted.len()));
+        for cand in raw_sorted {
+            let meta = &self.metas[cand.slot];
+            items.push(VectorSearchHit {
+                id: meta.id.clone(),
+                source_id: meta.source_id.clone(),
+                source_type: meta.source_type.clone(),
+                model: meta.model.clone(),
+                content_hash: meta.content_hash.clone(),
+                score: cand.score,
+            });
+            if items.len() >= limit {
+                break;
             }
         }
 
@@ -856,5 +1009,51 @@ mod tests {
         let err = store.load_snapshot(&bad).unwrap_err();
         assert!(err.contains("remaining file size"));
         let _ = fs::remove_file(&bad);
+    }
+
+    #[test]
+    fn dedupe_by_source_id_never_crowds_out_second_file_and_handles_high_limit() {
+        let mut store = VectorStore::new(4);
+        let mut entries = Vec::new();
+        // 12 high-scoring chunks for file A (more than 4x limit=2).
+        for p in 0..12 {
+            entries.push(VectorEntryInput {
+                id: format!("a#p{p}"),
+                source_id: "/docs/a.pdf".into(),
+                source_type: "file".into(),
+                model: "gemma2".into(),
+                content_hash: Some(format!("hash-a-{p}")),
+                vector: vec![1.0, (p as f32) * 0.01, 0.0, 0.0],
+            });
+        }
+        // 1 lower-but-qualifying chunk for file B.
+        entries.push(VectorEntryInput {
+            id: "b#p0".into(),
+            source_id: "/docs/b.pdf".into(),
+            source_type: "file".into(),
+            model: "gemma2".into(),
+            content_hash: Some("hash-b-0".into()),
+            vector: vec![0.8, 0.6, 0.0, 0.0],
+        });
+        store.upsert_batch(entries).unwrap();
+
+        let opts = VectorSearchOptions {
+            limit: 2,
+            min_score: 0.5,
+            source_type: Some("file".into()),
+            model: Some("gemma2".into()),
+            dedupe_by_source_id: true,
+        };
+        let res = store.search(&[1.0, 0.0, 0.0, 0.0], &opts).unwrap();
+        assert_eq!(res.items.len(), 2);
+        assert_eq!(res.items[0].source_id, "/docs/a.pdf");
+        assert_eq!(res.items[0].id, "a#p0");
+        assert_eq!(res.items[1].source_id, "/docs/b.pdf");
+        assert_eq!(res.items[1].id, "b#p0");
+
+        // High limit (500) must not panic in clamp bounds.
+        let high = VectorSearchOptions { limit: 500, ..opts };
+        let res_high = store.search(&[1.0, 0.0, 0.0, 0.0], &high).unwrap();
+        assert_eq!(res_high.items.len(), 2);
     }
 }

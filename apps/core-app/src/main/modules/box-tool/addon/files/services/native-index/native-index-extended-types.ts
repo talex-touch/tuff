@@ -69,6 +69,12 @@ export interface ExtendedNativeArenaReconcileOptions extends NativeArenaReconcil
   walSnapshotPath?: string
 }
 
+export interface ExtendedNativeArenaReconcileResult extends NativeArenaReconcileResult {
+  walAppended?: boolean
+  persisted?: boolean
+  persistError?: string
+}
+
 export interface ExtendedNativeFileArenaHandle extends Omit<
   NativeFileArenaHandle,
   'search' | 'reconcileSubtrees'
@@ -83,7 +89,7 @@ export interface ExtendedNativeFileArenaHandle extends Omit<
     removedPaths: string[],
     removedPrefixes: string[],
     options?: ExtendedNativeArenaReconcileOptions
-  ) => Promise<NativeArenaReconcileResult>
+  ) => Promise<ExtendedNativeArenaReconcileResult>
   appendDeltaWal?: (
     snapshotPath: string,
     upserts: NativeDeltaEntry[],

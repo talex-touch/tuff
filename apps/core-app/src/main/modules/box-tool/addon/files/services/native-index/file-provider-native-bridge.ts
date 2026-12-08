@@ -58,6 +58,7 @@ export interface FileProviderNativeBridgeOptions {
   isPathAdmitted: (filePath: string) => boolean
   normalizePath: (rawPath: string) => string
   extractFilters: FileProviderNativeIndexServiceDeps['extractFilters']
+  onNativeWatcherFallback?: () => void
   commitHub?: Pick<SearchIndexCommitHub, 'markCommitted'>
   logInfo?: FileProviderNativeIndexServiceDeps['logInfo']
   logDebug?: FileProviderNativeIndexServiceDeps['logDebug']
@@ -91,6 +92,7 @@ export class FileProviderNativeBridge {
       extractFilters: options.extractFilters,
       resolveExtensionsForTypeFilters,
       onIndexMutated: (mutation) => this.handleIndexMutated(mutation),
+      onWatcherStartFailed: () => options.onNativeWatcherFallback?.(),
       logInfo,
       logDebug,
       logWarn
@@ -126,7 +128,8 @@ export class FileProviderNativeBridge {
     if (this.disposeCoverageBridge) return
     this.disposeCoverageBridge = registerNativeFileArenaCoverage({
       isActive: () => this.isActive(),
-      getActiveRoots: () => this.service.getActiveRoots()
+      getActiveRoots: () => this.service.getActiveRoots(),
+      getUncoveredSubtreeRoots: () => this.service.getUncoveredSpotlightSubtrees()
     })
   }
 
@@ -139,15 +142,13 @@ export class FileProviderNativeBridge {
   }
 
   /**
-   * True whenever the Rust native arena owns non-content file indexing (before and after async
-   * warmup), so SQLite full scans, boot passes, and JS `FileSystemWatcher` streams stay off.
+   * True whenever the Rust native arena owns non-content file indexing AND live native incremental
+   * watching (macOS FSEvents), so SQLite full scans, boot passes, and JS `FileSystemWatcher`
+   * streams stay off. Returns false on Windows/Linux or after a native watcher failure so JS
+   * incremental watching remains active.
    */
   public ownsNonContentIndex(): boolean {
-    return (
-      !this.options.isContentIndexingEnabled() &&
-      this.service.isSupported() &&
-      !this.service.hasStartFailed()
-    )
+    return !this.options.isContentIndexingEnabled() && this.service.canOwnNonContentIndex()
   }
 
   public isRebuilding(): boolean {
@@ -242,7 +243,7 @@ export class FileProviderNativeBridge {
     if (this.ownsNonContentIndex()) {
       const started = await this.startIfSupported()
       if (this.options.isShuttingDown()) return
-      if (!this.options.isContentIndexingEnabled() && (started || !this.service.hasStartFailed())) {
+      if (!this.options.isContentIndexingEnabled() && started && this.ownsNonContentIndex()) {
         if (hooks.needsLegacyContentCleanup()) {
           await hooks.runLegacyContentCleanup()
           if (this.options.isShuttingDown()) return
@@ -274,22 +275,24 @@ export class FileProviderNativeBridge {
     }
   }
 
-  public tryHandleReconcile(
+  public async tryHandleReconcile(
     request: IndexedSourceReconcileRequest
-  ): IndexedSourceReconcileResult | null {
+  ): Promise<IndexedSourceReconcileResult | null> {
     if (!this.ownsNonContentIndex()) return null
-    const now = Date.now()
+    const startedAt = Date.now()
+    const targetRoots = request.roots?.map((root) => root.path).filter(Boolean)
+    const outcome = await this.service.reconcileNow(targetRoots)
     return {
       sourceId: this.options.providerId,
-      added: 0,
+      added: outcome.mutated,
       changed: 0,
       deleted: 0,
-      skipped: 0,
-      errors: 0,
+      skipped: Math.max(0, outcome.scanned - outcome.mutated),
+      errors: outcome.persisted ? 0 : 1,
       deltas: [],
-      startedAt: now,
-      completedAt: now,
-      reason: request.reason ?? 'native-index-active'
+      startedAt,
+      completedAt: Date.now(),
+      reason: request.reason ?? 'native-index-reconcile'
     }
   }
 

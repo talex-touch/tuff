@@ -613,4 +613,68 @@ describe('AppSearchCatalogService lifecycle', () => {
     expect(multiTokenTypo.isFuzzySearch).toBe(true)
     expect(multiTokenTypo.stats.ngram).toBeGreaterThan(0)
   })
+
+  it('merges below-the-line path-segment hits even when Rust NativeUnifiedCatalog already returned an above-the-line match (Contract #6)', async () => {
+    const soundApp = createRow({
+      id: 901,
+      name: 'Sound',
+      path: '/Applications/Sound.app'
+    })
+    const zebraInSoundDir = createRow({
+      id: 902,
+      name: 'Zebra',
+      path: '/Applications/Sound/Zebra.app'
+    })
+
+    const service = new AppSearchCatalogService({
+      providerId: 'app-provider',
+      loadRows: async () => [soundApp, zebraInSoundDir],
+      ...deps,
+      subscribeCommits: () => () => undefined,
+      createNativeCatalog: () => ({
+        upsertItems: vi.fn(() => 0),
+        replaceSource: vi.fn(() => 2),
+        removeItems: vi.fn(() => 0),
+        clearSource: vi.fn(() => 0),
+        clear: vi.fn(),
+        setPinned: vi.fn(() => false),
+        updateUsage: vi.fn(() => false),
+        recordCompletion: vi.fn(),
+        clearCompletions: vi.fn(),
+        search: (query) =>
+          query === 'sound'
+            ? {
+                items: [
+                  {
+                    id: '/Applications/Sound.app',
+                    source: 'app-provider',
+                    title: 'Sound',
+                    score: 1.0,
+                    matchScore: 1.0,
+                    frecencyScore: 0,
+                    completionBoost: 0,
+                    pinned: false,
+                    matchKind: 'exact',
+                    matchedRanges: [[0, 5]]
+                  }
+                ],
+                totalItems: 2,
+                evaluated: 2,
+                durationMs: 0.05
+              }
+            : { items: [], totalItems: 2, evaluated: 2, durationMs: 0.05 }
+      })
+    })
+
+    await service.reload('merge-below-line')
+
+    const merged = service.recall({ text: 'sound' } as never)
+    expect(names(merged.rows)).toEqual(['Sound', 'Zebra'])
+    expect(merged.isFuzzySearch).toBe(false)
+    expect(merged.stats.precise).toBe(2)
+
+    // Transposition typo of the path segment still must NOT recall Zebra (below-the-line path pieces are never typo/n-gram sources).
+    const typo = service.recall({ text: 'suond' } as never)
+    expect(names(typo.rows)).not.toContain('Zebra')
+  })
 })

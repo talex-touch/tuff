@@ -569,8 +569,66 @@ export class AppSearchCatalogService {
         }
       }
 
-      // When Rust returns 0 hits (e.g. below-the-line path-piece exact match, multi-word typo,
-      // or subsequence fallback), fall back to the JS funnel so Contract #6 parity is lossless.
+      // Merge deterministic exact/prefix/FTS hits from below-the-line path segments and descriptions
+      // that are intentionally withheld from Rust's typo-enabled keyword set (Contract #6).
+      // This ensures e.g. `sound` returns BOTH `Sound.app` (from Rust) AND `/Applications/Sound/Zebra.app`
+      // without exposing path segments to typo/n-gram matching.
+      const baseTerms = normalizedQuery.split(/[\s/]+/).filter(Boolean)
+      const terms = baseTerms.length > 0 ? baseTerms : [normalizedQuery]
+      const cleanedQuery = normalizeSearchText(rawText)
+      const shouldCheckPhrase = baseTerms.length > 1 || baseTerms.length === 0
+      const termVariants = terms.map((term) => expandSearchLookupVariants(term))
+      const phraseVariants = shouldCheckPhrase ? expandSearchLookupVariants(normalizedQuery) : []
+      const hasAnyKeyword = (entry: AppCatalogEntry, variants: readonly string[]): boolean =>
+        variants.some((variant) => entry.keywords.has(variant))
+      const prefixNeedle = cleanedQuery || normalizedQuery
+      const ftsTokens = buildFtsQueryTokens(terms)
+      const ftsPrefixMode = ftsTokens.length <= 3
+
+      for (const entry of this.entries) {
+        if (rows.length >= MAX_CANDIDATE_COUNT) break
+        if (seen.has(entry.row)) continue
+        const exactHit =
+          termVariants.every((variants) => hasAnyKeyword(entry, variants)) ||
+          (shouldCheckPhrase && hasAnyKeyword(entry, phraseVariants))
+        if (exactHit) {
+          seen.add(entry.row)
+          rows.push(entry.row)
+          precise += 1
+          continue
+        }
+        if (allowPrefixPrecise && prefixNeedle) {
+          let matchedPrefix = false
+          for (const keyword of entry.keywords) {
+            if (keyword.startsWith(prefixNeedle)) {
+              matchedPrefix = true
+              break
+            }
+          }
+          if (matchedPrefix) {
+            seen.add(entry.row)
+            rows.push(entry.row)
+            prefix += 1
+            continue
+          }
+        }
+        if (ftsTokens.length > 0) {
+          const ftsHit = ftsTokens.every((token) => {
+            for (const candidate of entry.ftsTokens) {
+              if (ftsPrefixMode ? candidate.startsWith(token) : candidate === token) return true
+            }
+            return false
+          })
+          if (ftsHit) {
+            seen.add(entry.row)
+            rows.push(entry.row)
+            fts += 1
+          }
+        }
+      }
+
+      // When both Rust and below-the-line deterministic recall return 0 hits (e.g. multi-word typo
+      // or subsequence fallback), fall back to the full JS funnel so Contract #6 parity is lossless.
       if (rows.length === 0) {
         return null
       }

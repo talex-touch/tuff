@@ -111,6 +111,7 @@ fn sla_benchmark_2_35m_files_catalog_vector_content_and_wal() {
         "reprot",
         "org-8/repo-20/quarterly",
     ];
+    let broad_queries = ["re", "pkg-", "repo-1/"];
 
     let mut arena_latencies = Vec::with_capacity(queries.len());
     for q in &queries {
@@ -120,6 +121,21 @@ fn sla_benchmark_2_35m_files_catalog_vector_content_and_wal() {
             "benchmark query '{q}' should return matches"
         );
         arena_latencies.push(res.duration_ms);
+    }
+    let mut broad_latencies = Vec::with_capacity(broad_queries.len());
+    for q in &broad_queries {
+        let res = search_arena(&arena, q, 50, None, None);
+        assert!(
+            !res.items.is_empty(),
+            "broad query '{q}' should return matches"
+        );
+        eprintln!(
+            "[SLA] 2.35M broad query '{q}': {:.2}ms (hits={}, eval={})",
+            res.duration_ms,
+            res.items.len(),
+            res.evaluated_candidates
+        );
+        broad_latencies.push((*q, res.duration_ms));
     }
     arena_latencies.sort_by(|a, b| a.total_cmp(b));
     let arena_p50 = percentile(&arena_latencies, 0.50);
@@ -325,6 +341,12 @@ fn sla_benchmark_2_35m_files_catalog_vector_content_and_wal() {
             arena_p95 < 25.0,
             "2.35M files search p95 ({arena_p95:.2}ms) exceeded 25ms SLA"
         );
+        for (q, ms) in &broad_latencies {
+            assert!(
+                *ms < 50.0,
+                "2.35M files broad query '{q}' ({ms:.2}ms) exceeded 50ms SLA"
+            );
+        }
         assert!(
             cat_p95 < 2.0,
             "UnifiedCatalog p95 ({cat_p95:.3}ms) exceeded 2ms SLA"

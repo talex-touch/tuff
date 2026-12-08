@@ -937,5 +937,43 @@ describe('native-file-search-provider', () => {
         disposeCoverage()
       }
     })
+
+    it('keeps querying macOS iCloud Drive via Spotlight when active NativeFileArena excludes ~/Library without allowing iCloud', async () => {
+      const iCloudPath = '/Users/demo/Library/Mobile Documents'
+      const disposeCoverage = registerNativeFileArenaCoverage({
+        isActive: () => true,
+        getActiveRoots: () => ['/Users/demo'],
+        getUncoveredSubtreeRoots: () => [iCloudPath]
+      })
+
+      try {
+        execFileMock.mockImplementation((_command, _args, _options, callback) => {
+          callback(null, {
+            stdout: `${iCloudPath}/com~apple~CloudDocs/QuarterlyPlan.pdf\0`
+          })
+        })
+        statMock.mockResolvedValue({
+          size: 2048,
+          mtime: new Date('2026-05-12T00:00:00.000Z'),
+          ctime: new Date('2026-05-12T00:00:00.000Z'),
+          isDirectory: () => false
+        })
+
+        const provider = macSpotlightFileProvider as unknown as SearchableSpotlightProvider
+        const results = await provider.searchNative('QuarterlyPlan', new AbortController().signal)
+
+        expect(results.map((r) => r.path)).toEqual([
+          `${iCloudPath}/com~apple~CloudDocs/QuarterlyPlan.pdf`
+        ])
+        const args = execFileMock.mock.calls[0]?.[1] as string[]
+        const onlyInRoots = args.reduce<string[]>((roots, arg, index) => {
+          if (arg === '-onlyin') roots.push(args[index + 1]!)
+          return roots
+        }, [])
+        expect(onlyInRoots).toEqual([iCloudPath])
+      } finally {
+        disposeCoverage()
+      }
+    })
   })
 })

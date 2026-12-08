@@ -228,6 +228,9 @@ impl FileIndexStore {
             mutated_count,
             new_recent_file_paths: new_recent,
             settle_candidate_paths: settle_candidates,
+            wal_appended: false,
+            persisted: true,
+            persist_error: None,
         })
     }
 

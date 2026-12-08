@@ -2,8 +2,9 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -18,6 +19,11 @@ const MAX_RESTARTS_PER_WINDOW: u32 = 5;
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
 const BASE_BACKOFF_MS: u64 = 200;
 const MAX_BACKOFF_MS: u64 = 5_000;
+const DEFAULT_READY_TIMEOUT_MS: u64 = 20_000;
+const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 60_000;
+const MIN_TIMEOUT_MS: u64 = 100;
+const MAX_READY_TIMEOUT_MS: u64 = 120_000;
+const MAX_REQUEST_TIMEOUT_MS: u64 = 300_000;
 
 #[derive(Debug, Clone)]
 struct SupervisorConfig {
@@ -30,6 +36,74 @@ struct SupervisorConfig {
     expected_runtime: String,
     expected_dtype: String,
     expected_dim: usize,
+    ready_timeout: Duration,
+    request_timeout: Duration,
+}
+
+/// Cancellable per-operation watchdog that kills `child_pid` if a blocking pipe read exceeds
+/// its deadline, unblocking `BufReader::read_line()` promptly without leaking background threads.
+struct ChildDeadlineGuard {
+    state: Arc<(Mutex<bool>, Condvar)>,
+    timed_out: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl ChildDeadlineGuard {
+    fn start(child_pid: u32, active_pid_slot: Option<&AtomicU32>, timeout: Duration) -> Self {
+        let state = Arc::new((Mutex::new(false), Condvar::new()));
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let state_bg = Arc::clone(&state);
+        let timed_out_bg = Arc::clone(&timed_out);
+        let _ = active_pid_slot;
+        let handle = thread::Builder::new()
+            .name("tuff-embed-deadline".into())
+            .spawn(move || {
+                let (lock, cvar) = &*state_bg;
+                let mut cancelled = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let deadline = Instant::now() + timeout;
+                while !*cancelled {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        timed_out_bg.store(true, Ordering::Release);
+                        force_kill_pid(child_pid);
+                        break;
+                    }
+                    let (guard, wait_res) = cvar
+                        .wait_timeout(cancelled, deadline.saturating_duration_since(now))
+                        .unwrap_or_else(|e| e.into_inner());
+                    cancelled = guard;
+                    if wait_res.timed_out() && !*cancelled {
+                        timed_out_bg.store(true, Ordering::Release);
+                        force_kill_pid(child_pid);
+                        break;
+                    }
+                }
+            })
+            .ok();
+        Self {
+            state,
+            timed_out,
+            handle,
+        }
+    }
+
+    fn did_timeout(&self) -> bool {
+        self.timed_out.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for ChildDeadlineGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.state;
+        {
+            let mut cancelled = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *cancelled = true;
+            cvar.notify_one();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 struct LiveWorker {
@@ -42,7 +116,9 @@ struct LiveWorker {
 
 impl LiveWorker {
     fn shutdown(mut self) {
+        let pid = self.child.id();
         drop(self.stdin);
+        force_kill_pid(pid);
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -130,6 +206,18 @@ impl EmbeddingSupervisor {
                 .expected_dtype
                 .unwrap_or_else(|| "text-q8_0+mmproj-q8_0".to_string()),
             expected_dim: params.expected_dim.unwrap_or(EMBEDDING_DEFAULT_DIM),
+            ready_timeout: Duration::from_millis(
+                params
+                    .ready_timeout_ms
+                    .unwrap_or(DEFAULT_READY_TIMEOUT_MS)
+                    .clamp(MIN_TIMEOUT_MS, MAX_READY_TIMEOUT_MS),
+            ),
+            request_timeout: Duration::from_millis(
+                params
+                    .request_timeout_ms
+                    .unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS)
+                    .clamp(MIN_TIMEOUT_MS, MAX_REQUEST_TIMEOUT_MS),
+            ),
         };
 
         let mut guard = self.worker_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -164,12 +252,18 @@ impl EmbeddingSupervisor {
 
         let mut guard = self.worker_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.ensure_worker_started(&mut guard)?;
+        let request_timeout = guard
+            .config
+            .as_ref()
+            .map(|c| c.request_timeout)
+            .unwrap_or(Duration::from_millis(DEFAULT_REQUEST_TIMEOUT_MS));
 
         let result: Result<EmbeddingEmbedResult, String> = (|| {
             let worker = guard
                 .worker
                 .as_mut()
                 .ok_or_else(|| "embedding worker not running".to_string())?;
+            let child_pid = worker.child.id();
             let id = worker.next_id;
             worker.next_id += 1;
 
@@ -182,17 +276,41 @@ impl EmbeddingSupervisor {
                 .map_err(|e| format!("encode embedding request failed: {e}"))?;
             line.push('\n');
 
+            let deadline = ChildDeadlineGuard::start(child_pid, None, request_timeout);
             worker
                 .stdin
                 .write_all(line.as_bytes())
                 .and_then(|_| worker.stdin.flush())
-                .map_err(|e| format!("write to embedding worker failed: {e}"))?;
+                .map_err(|e| {
+                    if deadline.did_timeout() {
+                        format!(
+                            "embedding request timed out after {}ms",
+                            request_timeout.as_millis()
+                        )
+                    } else {
+                        format!("write to embedding worker failed: {e}")
+                    }
+                })?;
 
             let mut resp_line = String::new();
-            let n = worker
-                .stdout
-                .read_line(&mut resp_line)
-                .map_err(|e| format!("read from embedding worker failed: {e}"))?;
+            let n = worker.stdout.read_line(&mut resp_line).map_err(|e| {
+                if deadline.did_timeout() {
+                    format!(
+                        "embedding request timed out after {}ms",
+                        request_timeout.as_millis()
+                    )
+                } else {
+                    format!("read from embedding worker failed: {e}")
+                }
+            })?;
+            let timed_out = deadline.did_timeout();
+            drop(deadline);
+            if timed_out {
+                return Err(format!(
+                    "embedding request timed out after {}ms",
+                    request_timeout.as_millis()
+                ));
+            }
             if n == 0 {
                 return Err("embedding worker closed stdout unexpectedly".to_string());
             }
@@ -330,6 +448,18 @@ impl EmbeddingSupervisor {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Place the embedding worker in its own process group so deadline/shutdown kills
+            // terminate any spawned grandchildren and immediately close inherited stdout pipes.
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::setpgid(0, 0);
+                    Ok(())
+                });
+            }
+        }
 
         let mut child = cmd
             .spawn()
@@ -354,12 +484,22 @@ impl EmbeddingSupervisor {
         let mut stdout = BufReader::new(stdout_raw);
 
         let mut ready_line = String::new();
+        let ready_deadline = ChildDeadlineGuard::start(child_pid, None, cfg.ready_timeout);
         let read_res = stdout.read_line(&mut ready_line);
-        if read_res.is_err() || ready_line.trim().is_empty() {
+        let ready_timed_out = ready_deadline.did_timeout();
+        drop(ready_deadline);
+        if ready_timed_out || read_res.is_err() || ready_line.trim().is_empty() {
             self.active_child_pid.store(0, Ordering::Release);
             let _ = child.kill();
             let _ = child.wait();
-            let msg = "embedding worker exited before emitting readiness banner".to_string();
+            let msg = if ready_timed_out {
+                format!(
+                    "embedding worker readiness timed out after {}ms",
+                    cfg.ready_timeout.as_millis()
+                )
+            } else {
+                "embedding worker exited before emitting readiness banner".to_string()
+            };
             record_crash(state, msg.clone());
             *self
                 .status_snapshot
@@ -450,6 +590,7 @@ impl Drop for EmbeddingSupervisor {
 fn force_kill_pid(pid: u32) {
     if pid > 1 {
         unsafe {
+            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
             libc::kill(pid as libc::pid_t, libc::SIGKILL);
         }
     }
@@ -790,6 +931,8 @@ done
                 expected_runtime: None,
                 expected_dtype: None,
                 expected_dim: Some(4),
+                ready_timeout_ms: None,
+                request_timeout_ms: None,
             })
             .unwrap();
         assert!(status.available);
@@ -833,6 +976,8 @@ exec cat >/dev/null
             expected_runtime: None,
             expected_dtype: None,
             expected_dim: Some(4),
+            ready_timeout_ms: None,
+            request_timeout_ms: None,
         })
         .unwrap();
 
@@ -856,5 +1001,54 @@ exec cat >/dev/null
             shutdown_ms < 300,
             "shutdown must preempt hung worker quickly, took {shutdown_ms}ms"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn server_side_deadline_kills_wedged_embedding_worker_promptly() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let script = dir.path().join("wedged-embed.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+echo '{"ready":true,"info":{"model":"google/embeddinggemma-2","revision":"rev1","runtime":"llama.cpp-vectors1","dtype":"text-q8_0+mmproj-q8_0","dim":4,"text_only":true}}'
+while IFS= read -r _line; do
+  sleep 60
+done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let sup = EmbeddingSupervisor::new();
+        sup.configure(EmbeddingConfigureParams {
+            helper_path: script.to_string_lossy().into_owned(),
+            helper_sha256: None,
+            model_directory: dir.path().to_string_lossy().into_owned(),
+            text_only: Some(true),
+            expected_model: None,
+            expected_revision: Some("rev1".into()),
+            expected_runtime: None,
+            expected_dtype: None,
+            expected_dim: Some(4),
+            ready_timeout_ms: Some(1_000),
+            request_timeout_ms: Some(250),
+        })
+        .unwrap();
+
+        let t0 = Instant::now();
+        let err = sup.embed_text("will wedge").unwrap_err();
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert!(
+            err.contains("timed out"),
+            "expected timeout error, got: {err}"
+        );
+        assert!(
+            elapsed_ms < 1_500,
+            "deadline must kill wedged worker promptly, took {elapsed_ms}ms"
+        );
+        assert!(!sup.status().running);
     }
 }

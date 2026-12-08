@@ -117,6 +117,11 @@ function isWithinOrEqualPrefix(candidate: string, prefix: string): boolean {
   if (prefix === '/' || prefix === '\\') {
     return candidate.startsWith(prefix)
   }
+  if (PLATFORM.IS_MACOS || PLATFORM.IS_WINDOWS) {
+    const c = candidate.toLowerCase()
+    const p = prefix.toLowerCase()
+    return c === p || c.startsWith(`${p}${path.sep}`)
+  }
   return candidate === prefix || candidate.startsWith(`${prefix}${path.sep}`)
 }
 

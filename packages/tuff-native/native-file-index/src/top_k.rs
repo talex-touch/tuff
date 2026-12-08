@@ -233,7 +233,7 @@ pub(crate) fn compute_match_ranges(
         }
         "multi_token" => {
             let mut spans: Vec<(u32, u32)> = Vec::new();
-            for tok in q_lower.split_whitespace().take(8) {
+            for tok in q_lower.split_whitespace() {
                 if let Some((s, e)) = find_ci_utf16_range(name, tok) {
                     spans.push((s, e));
                     continue;

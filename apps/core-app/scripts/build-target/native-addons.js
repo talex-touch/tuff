@@ -40,7 +40,8 @@ function separatelyBuiltNativeAddonNames(target) {
   return [
     ...requiredNativeAddonNames(target),
     'tuff_native_screenshot.node',
-    isWin ? 'tuff-native-ocr.exe' : 'tuff-native-ocr'
+    isWin ? 'tuff-native-ocr.exe' : 'tuff-native-ocr',
+    isWin ? 'tuff-helper.exe' : 'tuff-helper'
   ]
 }
 

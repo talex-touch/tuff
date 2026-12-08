@@ -532,13 +532,13 @@ fn scan_wal_frames(wal_bytes: &[u8]) -> (u32, u32, bool) {
     (frames, ops, truncated_tail)
 }
 
-fn replay_wal_into(arena: &mut ArenaState, wal_path: &Path) -> Result<(u32, bool), String> {
+fn replay_wal_into(arena: &mut ArenaState, wal_path: &Path) -> Result<(u32, bool, u64), String> {
     let meta = match fs::metadata(wal_path) {
         Ok(m) if m.is_file() => m,
-        _ => return Ok((0, false)),
+        _ => return Ok((0, false, 0)),
     };
     if meta.len() == 0 {
-        return Ok((0, false));
+        return Ok((0, false, 0));
     }
     if meta.len() > MAX_WAL_FILE_BYTES {
         return Err(format!(
@@ -647,7 +647,16 @@ fn replay_wal_into(arena: &mut ArenaState, wal_path: &Path) -> Result<(u32, bool
         arena.compact_if_needed();
     }
 
-    Ok((replayed_frames, truncated_tail))
+    Ok((replayed_frames, truncated_tail, cursor as u64))
+}
+
+fn truncate_wal_to_valid_offset(wal_path: &Path, valid_bytes: u64) -> Result<(), String> {
+    let file = OpenOptions::new()
+        .write(true)
+        .open(wal_path)
+        .map_err(|e| e.to_string())?;
+    file.set_len(valid_bytes).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())
 }
 
 pub fn get_wal_stats(
@@ -998,7 +1007,13 @@ pub fn load_snapshot_standalone(
 
     // Replay any append-only WAL frames persisted after this base snapshot.
     let wal_path = wal_path_for_snapshot(snapshot_path);
-    let (wal_frames_replayed, wal_truncated_tail) = replay_wal_into(&mut next, &wal_path)?;
+    let (wal_frames_replayed, wal_truncated_tail, wal_valid_bytes) =
+        replay_wal_into(&mut next, &wal_path)?;
+    if wal_truncated_tail {
+        // Truncate corrupt/partial tail immediately (caller holds `wal_io_lock`) so subsequent
+        // WAL appends land cleanly at `wal_valid_bytes` and are never shadowed on later restarts.
+        truncate_wal_to_valid_offset(&wal_path, wal_valid_bytes)?;
+    }
 
     next.shrink_to_fit();
     let active_count = next.active_files + next.active_dirs;
@@ -1148,7 +1163,7 @@ mod tests {
             f.write_all(b"TWL1\xFF\x00\x00\x00corrupt").unwrap();
         }
 
-        // Load standalone: replays both valid frames and cleanly ignores torn tail
+        // Load standalone: replays both valid frames and truncates the torn tail in place
         let (replayed, info) = load_snapshot_standalone(&snap).expect("load + replay wal");
         assert_eq!(info.wal_frames_replayed, 2);
         assert!(info.wal_truncated_tail);
@@ -1158,9 +1173,28 @@ mod tests {
         assert!(!replayed.has_full_path("/Users/dev/proj/remove-me.ts"));
         assert!(!replayed.has_full_path("/Users/dev/old/wiped.ts"));
 
-        // Compact snapshot removes WAL and folds all changes into base TUFFIDX4
-        let compacted = compact_snapshot_if_needed(&replayed, &snap, None, None, false)
-            .expect("compact on torn tail");
+        // Appending a valid frame AFTER torn-tail recovery without immediate compaction must survive
+        // a second restart (proving the torn tail was truncated and does not shadow subsequent frames).
+        let post_recovery_upserts = vec![RawScannedEntry {
+            dir: "/Users/dev/proj".into(),
+            name: "after-torn-tail.ts".into(),
+            is_dir: false,
+            mtime_sec: 4000,
+        }];
+        append_delta_wal(&snap, &post_recovery_upserts, &[], &[]).expect("wal append 3");
+        let (replayed2, info2) =
+            load_snapshot_standalone(&snap).expect("second restart preserves post-tail frame");
+        assert_eq!(info2.wal_frames_replayed, 3);
+        assert!(!info2.wal_truncated_tail);
+        assert!(replayed2.has_full_path("/Users/dev/proj/after-torn-tail.ts"));
+
+        // Compact snapshot removes WAL once frame threshold is met and folds all changes into base TUFFIDX4
+        let post_recovery_stats = get_wal_stats(&snap, Some(1024 * 1024), Some(10)).unwrap();
+        assert_eq!(post_recovery_stats.frame_count, 3);
+        assert!(!post_recovery_stats.needs_compaction);
+
+        let compacted = compact_snapshot_if_needed(&replayed2, &snap, None, Some(2), false)
+            .expect("compact on post-recovery wal");
         assert!(compacted.compacted);
         assert!(!wal.exists());
 
@@ -1169,6 +1203,7 @@ mod tests {
         assert!(!post_info.wal_truncated_tail);
         assert!(post_compact.has_full_path("/Users/dev/proj/added-via-wal.rs"));
         assert!(post_compact.has_full_path("/Users/dev/proj/sub/nested-wal.md"));
+        assert!(post_compact.has_full_path("/Users/dev/proj/after-torn-tail.ts"));
 
         let _ = fs::remove_file(&snap);
         let _ = fs::remove_file(&wal);

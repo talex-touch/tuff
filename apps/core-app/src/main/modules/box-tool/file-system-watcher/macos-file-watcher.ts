@@ -47,7 +47,7 @@ interface PendingFile {
 }
 
 export class MacOSFileWatcher extends EventEmitter {
-  private readonly stops: Array<() => Promise<void>> = []
+  private readonly stopsByRoot = new Map<string, () => Promise<void>>()
   private readonly registrations = new Map<string, Promise<void>>()
   private readonly pending = new Map<string, PendingFile>()
   private readonly knownFiles = new Map<string, string>()
@@ -88,15 +88,38 @@ export class MacOSFileWatcher extends EventEmitter {
     if (this.closed) return
     const native = this.options.native ?? (await this.loadNative())
     if (this.closed) return
-    this.stops.push(
-      native.watch(canonicalRoot, (filePath, flags) => {
-        try {
-          this.receive(logicalRoot, canonicalRoot, native, filePath, flags)
-        } catch (error) {
-          if (!this.closed) this.emit('error', error)
-        }
-      })
-    )
+    const stop = native.watch(canonicalRoot, (filePath, flags) => {
+      try {
+        this.receive(logicalRoot, canonicalRoot, native, filePath, flags)
+      } catch (error) {
+        if (!this.closed) this.emit('error', error)
+      }
+    })
+    if (this.closed || !this.registrations.has(logicalRoot)) {
+      await stop().catch(() => undefined)
+      return
+    }
+    this.stopsByRoot.set(logicalRoot, stop)
+  }
+
+  async unwatch(root: string): Promise<void> {
+    const logicalRoot = path.resolve(root)
+    const pendingReg = this.registrations.get(logicalRoot)
+    this.registrations.delete(logicalRoot)
+    if (pendingReg) {
+      await pendingReg.catch(() => undefined)
+    }
+    const stop = this.stopsByRoot.get(logicalRoot)
+    if (stop) {
+      this.stopsByRoot.delete(logicalRoot)
+      await stop().catch(() => undefined)
+    }
+    this.overflowRoots.delete(logicalRoot)
+    for (const [key, item] of this.pending.entries()) {
+      if (item.rootPath === logicalRoot) {
+        this.pending.delete(key)
+      }
+    }
   }
 
   private receive(
@@ -341,7 +364,9 @@ export class MacOSFileWatcher extends EventEmitter {
 
   private async stop(): Promise<void> {
     await Promise.allSettled(this.registrations.values())
-    const results = await Promise.allSettled(this.stops.splice(0).map(async (stop) => stop()))
+    const stops = Array.from(this.stopsByRoot.values())
+    this.stopsByRoot.clear()
+    const results = await Promise.allSettled(stops.map(async (stop) => stop()))
     await Promise.allSettled(this.workers)
     this.registrations.clear()
     const failures = results

@@ -3,6 +3,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, UNIX_EPOCH};
 
 use crate::arena::{ArenaState, EXT_NONE, EXT_OVERFLOW, HotRecord, compute_char_mask};
@@ -17,7 +18,72 @@ use crate::top_k::{HeapCandidate, build_search_outcome, heap_min_needed_score, p
 
 pub use crate::top_k::{NativeSearchMatchItem, NativeSearchOutcome};
 
-const MAX_MULTI_TOKENS: usize = 8;
+pub const MAX_SEARCH_LIMIT: usize = 500;
+const DEFAULT_VERIFY_POOL_CAP: usize = 512;
+
+#[derive(Default)]
+struct SharedTierBudget {
+    exact_hits: AtomicUsize,
+    prefix_hits: AtomicUsize,
+    above_085_hits: AtomicUsize,
+    above_072_hits: AtomicUsize,
+}
+
+impl SharedTierBudget {
+    #[inline]
+    fn record(&self, score: f64, limit: usize) {
+        if score >= 1.0 {
+            if self.exact_hits.load(Ordering::Relaxed) < limit {
+                self.exact_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            if self.prefix_hits.load(Ordering::Relaxed) < limit {
+                self.prefix_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            if self.above_085_hits.load(Ordering::Relaxed) < limit {
+                self.above_085_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            if self.above_072_hits.load(Ordering::Relaxed) < limit {
+                self.above_072_hits.fetch_add(1, Ordering::Relaxed);
+            }
+        } else if score >= 0.97 {
+            if self.prefix_hits.load(Ordering::Relaxed) < limit {
+                self.prefix_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            if self.above_085_hits.load(Ordering::Relaxed) < limit {
+                self.above_085_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            if self.above_072_hits.load(Ordering::Relaxed) < limit {
+                self.above_072_hits.fetch_add(1, Ordering::Relaxed);
+            }
+        } else if score > 0.85 {
+            if self.above_085_hits.load(Ordering::Relaxed) < limit {
+                self.above_085_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            if self.above_072_hits.load(Ordering::Relaxed) < limit {
+                self.above_072_hits.fetch_add(1, Ordering::Relaxed);
+            }
+        } else if score > 0.72 && self.above_072_hits.load(Ordering::Relaxed) < limit {
+            self.above_072_hits.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    fn floor_for(&self, limit: usize) -> f64 {
+        // Sound global lower bounds that preserve same-tier tiebreaks (`mtime_sec` / `name_len`)
+        // while allowing every worker chunk to skip provably unreachable lower tiers immediately.
+        if self.exact_hits.load(Ordering::Relaxed) >= limit {
+            0.971
+        } else if self.prefix_hits.load(Ordering::Relaxed) >= limit {
+            0.921
+        } else if self.above_085_hits.load(Ordering::Relaxed) >= limit {
+            0.851
+        } else if self.above_072_hits.load(Ordering::Relaxed) >= limit {
+            0.721
+        } else {
+            0.0
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -224,6 +290,9 @@ struct PathSplit {
     dir_prefix_chars: Vec<char>,
     dir_prefix_ascii: bool,
     dir_prefix_mask: u64,
+    tail_part: String,
+    tail_chars: Vec<char>,
+    tail_ascii: bool,
     tail_mask: u64,
 }
 
@@ -238,6 +307,7 @@ struct QueryScanParams<'a> {
     limit: usize,
     ext_mask: Option<&'a ExtFilterMask<'a>>,
     type_filter: Option<&'a str>,
+    budget: SharedTierBudget,
 }
 
 fn score_pinyin_for_record(
@@ -400,13 +470,31 @@ fn score_path_against_query(
     None
 }
 
+fn score_dir_buffer_against_query(
+    dir_or_path: &str,
+    q_lower: &str,
+    q_chars: &[char],
+    q_is_ascii: bool,
+    fzf: &mut FzfScratch,
+    lower_buf: &mut String,
+) -> Option<f64> {
+    if let Some((path_score, _)) = score_fzf_subsequence(dir_or_path, q_chars, q_lower, false, fzf)
+    {
+        return Some(path_score * 0.72);
+    }
+    if contains_ci(dir_or_path, q_lower, q_is_ascii, lower_buf) {
+        return Some(0.70);
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_multi_token_record(
     arena: &ArenaState,
     rec: &HotRecord,
     rec_idx: usize,
     params: &QueryScanParams<'_>,
-    dir_token_hits: u16,
+    dir_token_hits: u64,
     dir_loaded: &mut bool,
     min_needed_score: f64,
     scratch: &mut WorkerScratch,
@@ -457,8 +545,22 @@ fn eval_multi_token_record(
         }
 
         if tok_score.is_none() {
-            if !tok.is_path && ((dir_token_hits >> ti) & 1) != 0 {
+            if !tok.is_path && ti < 64 && ((dir_token_hits >> ti) & 1) != 0 {
                 tok_score = Some(0.76);
+            } else if !tok.is_path && ti >= 64 {
+                if !*dir_loaded {
+                    arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                    *dir_loaded = true;
+                }
+                if contains_ci(
+                    &scratch.dir_buf,
+                    &tok.lower,
+                    tok.is_ascii,
+                    &mut scratch.lower_buf,
+                ) || is_subsequence_ci(&scratch.dir_buf, &tok.lower, &tok.chars, tok.is_ascii)
+                {
+                    tok_score = Some(0.76);
+                }
             } else if tok.is_path {
                 if !*dir_loaded {
                     arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
@@ -506,7 +608,7 @@ fn scan_record_range(
     let mut rejected = 0usize;
     let mut evaluated = 0usize;
     let mut scratch = WorkerScratch::new();
-    let mut heap: BinaryHeap<HeapCandidate> = BinaryHeap::with_capacity(params.limit.min(256) + 1);
+    let mut heap: BinaryHeap<HeapCandidate> = BinaryHeap::with_capacity(params.limit.min(512) + 1);
     let records = &arena.records;
 
     let is_multi_token = params.tokens.len() >= 2;
@@ -516,11 +618,13 @@ fn scan_record_range(
     let mut cached_dir_mask: u64 = 0;
     // Single-token non-path cache: -1 = unchecked, 0 = false, 1 = true
     let mut cached_dir_contains_q: i8 = -1;
+    let mut cached_dir_fallback_score: Option<Option<f64>> = None;
     // Path-query cache
     let mut cached_dir_has_prefix: bool = false;
     let mut cached_dir_matches_full: bool = false;
-    // Multi-token cache
-    let mut cached_dir_token_hits: u16 = 0;
+    let mut cached_dir_path_score: Option<f64> = None;
+    // Multi-token cache (first 64 tokens cached in bitmask; tokens >= 64 evaluated inline)
+    let mut cached_dir_token_hits: u64 = 0;
     let mut cached_required_name_mask: u64 = 0;
     let mut cached_dir_written: bool = false;
 
@@ -557,7 +661,9 @@ fn scan_record_range(
                             &tok.chars,
                             tok.is_ascii,
                         ) {
-                            cached_dir_token_hits |= 1u16 << ti;
+                            if ti < 64 {
+                                cached_dir_token_hits |= 1u64 << ti;
+                            }
                             continue;
                         }
                     }
@@ -585,10 +691,11 @@ fn scan_record_range(
             }
 
             evaluated += 1;
-            let Some(min_needed) = heap_min_needed_score(&heap, params.limit, rec, idx as u32)
+            let Some(local_min) = heap_min_needed_score(&heap, params.limit, rec, idx as u32)
             else {
                 continue;
             };
+            let min_needed = local_min.max(params.budget.floor_for(params.limit));
             if !matches_record_filters(arena, rec, idx, params.ext_mask, params.type_filter) {
                 continue;
             }
@@ -602,6 +709,7 @@ fn scan_record_range(
                 min_needed,
                 &mut scratch,
             ) {
+                params.budget.record(score, params.limit);
                 push_top_k(
                     &mut heap,
                     params.limit,
@@ -624,6 +732,7 @@ fn scan_record_range(
                 cached_dir_written = false;
                 cached_dir_has_prefix = false;
                 cached_dir_matches_full = false;
+                cached_dir_path_score = None;
 
                 if let Some(ref ps) = params.path_split
                     && (cached_dir_mask & ps.dir_prefix_mask) == ps.dir_prefix_mask
@@ -640,17 +749,53 @@ fn scan_record_range(
                             ps.dir_prefix_ascii,
                         );
                     }
-                    if cached_dir_has_prefix && (cached_dir_mask & params.q_mask) == params.q_mask {
-                        if !cached_dir_written {
-                            arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
-                            cached_dir_written = true;
+                    if cached_dir_has_prefix {
+                        if ps.tail_part.is_empty() {
+                            // Query ends with `/` or `\` (e.g. `repo-1/`): score ONCE per directory
+                            // against `dir + sep` instead of running DP per file across millions of rows.
+                            if !cached_dir_written {
+                                arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                                cached_dir_written = true;
+                            }
+                            append_full_path_into(&scratch.dir_buf, "", &mut scratch.path_buf);
+                            if is_subsequence_ci(
+                                &scratch.path_buf,
+                                params.q_lower,
+                                params.q_chars,
+                                params.q_is_ascii,
+                            ) {
+                                cached_dir_matches_full = true;
+                                cached_dir_path_score = score_dir_buffer_against_query(
+                                    &scratch.path_buf,
+                                    params.q_lower,
+                                    params.q_chars,
+                                    params.q_is_ascii,
+                                    &mut scratch.fzf,
+                                    &mut scratch.lower_buf,
+                                );
+                            }
+                        } else if (cached_dir_mask & params.q_mask) == params.q_mask {
+                            if !cached_dir_written {
+                                arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                                cached_dir_written = true;
+                            }
+                            if is_subsequence_ci(
+                                &scratch.dir_buf,
+                                params.q_lower,
+                                params.q_chars,
+                                params.q_is_ascii,
+                            ) {
+                                cached_dir_matches_full = true;
+                                cached_dir_path_score = score_dir_buffer_against_query(
+                                    &scratch.dir_buf,
+                                    params.q_lower,
+                                    params.q_chars,
+                                    params.q_is_ascii,
+                                    &mut scratch.fzf,
+                                    &mut scratch.lower_buf,
+                                );
+                            }
                         }
-                        cached_dir_matches_full = is_subsequence_ci(
-                            &scratch.dir_buf,
-                            params.q_lower,
-                            params.q_chars,
-                            params.q_is_ascii,
-                        );
                     }
                 }
             }
@@ -659,16 +804,25 @@ fn scan_record_range(
                 rejected += 1;
                 continue;
             }
-            if !cached_dir_matches_full {
-                let tail_mask = params.path_split.as_ref().map(|p| p.tail_mask).unwrap_or(0);
-                if (rec.char_mask & tail_mask) != tail_mask {
+            let ps_ref = params.path_split.as_ref();
+            let tail_empty = ps_ref.is_some_and(|p| p.tail_part.is_empty());
+            if tail_empty {
+                if !cached_dir_matches_full {
                     rejected += 1;
                     continue;
                 }
-            }
-            if ((rec.char_mask | cached_dir_mask) & params.q_mask) != params.q_mask {
-                rejected += 1;
-                continue;
+            } else {
+                if !cached_dir_matches_full {
+                    let tail_mask = ps_ref.map(|p| p.tail_mask).unwrap_or(0);
+                    if (rec.char_mask & tail_mask) != tail_mask {
+                        rejected += 1;
+                        continue;
+                    }
+                }
+                if ((rec.char_mask | cached_dir_mask) & params.q_mask) != params.q_mask {
+                    rejected += 1;
+                    continue;
+                }
             }
 
             evaluated += 1;
@@ -682,17 +836,39 @@ fn scan_record_range(
             if !matches_record_filters(arena, rec, idx, params.ext_mask, params.type_filter) {
                 continue;
             }
-            if !cached_dir_written {
-                arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
-                cached_dir_written = true;
-            }
-            if let Some(score) = score_path_against_query(
-                arena.name_str(rec),
-                params.q_lower,
-                params.q_chars,
-                params.q_is_ascii,
-                &mut scratch,
-            ) && score >= min_needed
+
+            let score_opt = if tail_empty {
+                cached_dir_path_score
+            } else {
+                let name = arena.name_str(rec);
+                let tail_matches_name = ps_ref.is_some_and(|ps| {
+                    (rec.char_mask & ps.tail_mask) == ps.tail_mask
+                        && is_subsequence_ci(name, &ps.tail_part, &ps.tail_chars, ps.tail_ascii)
+                });
+                if !tail_matches_name {
+                    // Only directory itself matched the full query — reuse the cached per-dir score.
+                    if cached_dir_matches_full {
+                        cached_dir_path_score
+                    } else {
+                        None
+                    }
+                } else {
+                    if !cached_dir_written {
+                        arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                        cached_dir_written = true;
+                    }
+                    score_path_against_query(
+                        name,
+                        params.q_lower,
+                        params.q_chars,
+                        params.q_is_ascii,
+                        &mut scratch,
+                    )
+                }
+            };
+
+            if let Some(score) = score_opt
+                && score >= min_needed
             {
                 push_top_k(
                     &mut heap,
@@ -710,10 +886,13 @@ fn scan_record_range(
         }
 
         // Fast single-token non-path query path
+        let global_floor = params.budget.floor_for(params.limit);
         let name_pass = (rec.char_mask & params.q_mask) == params.q_mask;
         if !name_pass {
-            // If heap is already saturated above the max path-fallback score (0.72), skip in O(1).
-            if heap.len() >= params.limit && heap.peek().is_some_and(|w| w.score > 0.72) {
+            // If local heap OR global shared tier budget already exceeds max path score (0.72), skip in O(1).
+            if global_floor > 0.72
+                || (heap.len() >= params.limit && heap.peek().is_some_and(|w| w.score > 0.72))
+            {
                 rejected += 1;
                 continue;
             }
@@ -721,6 +900,7 @@ fn scan_record_range(
                 cached_dir_id = rec.dir_id;
                 cached_dir_mask = arena.dirs.path_mask(rec.dir_id);
                 cached_dir_contains_q = -1;
+                cached_dir_fallback_score = None;
                 cached_dir_written = false;
             }
             if (cached_dir_mask & params.q_mask) != params.q_mask {
@@ -744,9 +924,10 @@ fn scan_record_range(
         }
 
         evaluated += 1;
-        let Some(min_needed) = heap_min_needed_score(&heap, params.limit, rec, idx as u32) else {
+        let Some(local_min) = heap_min_needed_score(&heap, params.limit, rec, idx as u32) else {
             continue;
         };
+        let min_needed = local_min.max(global_floor);
         if !matches_record_filters(arena, rec, idx, params.ext_mask, params.type_filter) {
             continue;
         }
@@ -771,6 +952,7 @@ fn scan_record_range(
                 cached_dir_id = rec.dir_id;
                 cached_dir_mask = arena.dirs.path_mask(rec.dir_id);
                 cached_dir_contains_q = -1;
+                cached_dir_fallback_score = None;
                 cached_dir_written = false;
             }
             if (cached_dir_mask & params.q_mask) == params.q_mask {
@@ -785,17 +967,30 @@ fn scan_record_range(
                     ));
                 }
                 if cached_dir_contains_q == 1 {
-                    if !cached_dir_written {
-                        arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
-                        cached_dir_written = true;
-                    }
-                    if let Some(ps) = score_path_against_query(
-                        arena.name_str(rec),
-                        params.q_lower,
-                        params.q_chars,
-                        params.q_is_ascii,
-                        &mut scratch,
-                    ) {
+                    // Directory itself contains the query verbatim: compute its path score ONCE per
+                    // directory instead of running Smith-Waterman DP per file across 2.35M entries.
+                    let dir_score = match cached_dir_fallback_score {
+                        Some(s) => s,
+                        None => {
+                            if !cached_dir_written {
+                                arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                                cached_dir_written = true;
+                            }
+                            let s = score_dir_buffer_against_query(
+                                &scratch.dir_buf,
+                                params.q_lower,
+                                params.q_chars,
+                                params.q_is_ascii,
+                                &mut scratch.fzf,
+                                &mut scratch.lower_buf,
+                            );
+                            cached_dir_fallback_score = Some(s);
+                            s
+                        }
+                    };
+                    if let Some(ps) = dir_score
+                        && ps >= min_needed
+                    {
                         hit = Some((ps, "path"));
                     }
                 }
@@ -803,6 +998,7 @@ fn scan_record_range(
         }
 
         if let Some((score, match_kind)) = hit {
+            params.budget.record(score, params.limit);
             push_top_k(
                 &mut heap,
                 params.limit,
@@ -1280,7 +1476,7 @@ pub fn search_arena_candidates(
 ) -> NativeSearchOutcome {
     let started = Instant::now();
     let trimmed = query.trim();
-    let limit = options.limit;
+    let limit = options.limit.min(MAX_SEARCH_LIMIT);
     let ext_lower: Option<Vec<String>> = options.extensions.as_ref().map(|list| {
         list.iter()
             .map(|e| e.trim().trim_start_matches('.').to_lowercase())
@@ -1301,13 +1497,14 @@ pub fn search_arena_candidates(
         };
     }
 
+    let max_pool = DEFAULT_VERIFY_POOL_CAP.max(limit);
     let fetch_limit = if options.verify_exists {
         options
             .verify_filter
             .as_ref()
             .and_then(|f| f.candidate_pool_limit)
-            .unwrap_or_else(|| limit.saturating_mul(3).clamp(limit, 256))
-            .max(limit)
+            .unwrap_or_else(|| limit.saturating_mul(3).clamp(limit, max_pool))
+            .clamp(limit, max_pool)
     } else {
         limit
     };
@@ -1359,7 +1556,6 @@ pub fn search_arena_candidates(
 
     let tokens: Vec<QueryToken> = q_lower
         .split_whitespace()
-        .take(MAX_MULTI_TOKENS)
         .map(|part| {
             let is_ascii = part.is_ascii();
             let chars = if is_ascii {
@@ -1387,11 +1583,20 @@ pub fn search_arena_candidates(
                 } else {
                     dir_part.chars().collect()
                 };
+                let tail_ascii = tail_part.is_ascii();
+                let tail_chars = if tail_ascii {
+                    Vec::new()
+                } else {
+                    tail_part.chars().collect()
+                };
                 PathSplit {
                     dir_prefix: dir_part.to_owned(),
                     dir_prefix_chars: dir_chars,
                     dir_prefix_ascii: dir_ascii,
                     dir_prefix_mask: compute_char_mask(dir_part),
+                    tail_part: tail_part.to_owned(),
+                    tail_chars,
+                    tail_ascii,
                     tail_mask: compute_char_mask(tail_part),
                 }
             })
@@ -1411,6 +1616,7 @@ pub fn search_arena_candidates(
         limit: fetch_limit,
         ext_mask: ext_mask.as_ref(),
         type_filter,
+        budget: SharedTierBudget::default(),
     };
 
     let total_records = arena.records.len();
@@ -1976,5 +2182,48 @@ mod tests {
         for w in recent_files.items.windows(2) {
             assert!(w[0].mtime_ms >= w[1].mtime_ms);
         }
+    }
+
+    #[test]
+    fn high_limit_with_verify_exists_does_not_panic_and_enforces_ninth_token() {
+        let mut arena = ArenaState::new();
+        arena.replace_all(
+            vec![
+                RawScannedEntry {
+                    dir: "/Users/dev/a/b/c/d".into(),
+                    name: "e_f_g_h_zebra.md".into(),
+                    is_dir: false,
+                    mtime_sec: 1000,
+                },
+                RawScannedEntry {
+                    dir: "/Users/dev/a/b/c/d".into(),
+                    name: "e_f_g_h_other.md".into(),
+                    is_dir: false,
+                    mtime_sec: 2000,
+                },
+            ],
+            1.0,
+        );
+
+        // 9-token query: previously silently dropped tokens past #8.
+        let res = search_arena(&arena, "a b c d e f g h zebra", 500, None, None);
+        assert_eq!(res.items.len(), 1);
+        assert_eq!(res.items[0].name, "e_f_g_h_zebra.md");
+
+        // limit = 500 with verify_exists = true previously panicked in clamp(min, max).
+        let verified = search_arena_with_options(
+            &arena,
+            "zebra",
+            &SearchArenaOptions {
+                limit: 500,
+                extensions: None,
+                type_filter: None,
+                enable_typo: true,
+                verify_exists: true,
+                verify_filter: None,
+            },
+        );
+        assert!(verified.items.is_empty());
+        assert_eq!(verified.stale_paths.len(), 1);
     }
 }

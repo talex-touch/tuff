@@ -76,6 +76,7 @@ export class FileProviderWatchService {
   private autoIndexTaskRegistered = false
   private fsEventsSubscribed = false
   private watchPathsRegistered = false
+  private readonly registeredWatchPaths = new Set<string>()
   /**
    * The boot check. Files created while the app was offline are covered by the same eligibility
    * rules as any other run — an unseen or stale root — so boot never forces a scan on its own.
@@ -500,6 +501,28 @@ export class FileProviderWatchService {
     return { allowed: true, battery }
   }
 
+  async disposeAndReleaseWatchers(): Promise<void> {
+    this.dispose()
+    await this.releaseFileSystemWatchers()
+  }
+
+  async releaseFileSystemWatchers(): Promise<void> {
+    const targets = Array.from(this.registeredWatchPaths)
+    this.registeredWatchPaths.clear()
+    this.watchPathsRegistered = false
+    if (targets.length === 0) return
+    const removePath = (FileSystemWatcher as { removePath?: (p: string) => Promise<void> })
+      .removePath
+    if (typeof removePath !== 'function') return
+    await Promise.all(
+      targets.map((watchPath) =>
+        removePath.call(FileSystemWatcher, watchPath).catch((error) => {
+          this.logWarn('Failed to release watch path', error, { path: watchPath })
+        })
+      )
+    )
+  }
+
   async ensureFileSystemWatchers(input: {
     subscribeToFileSystemEvents: () => void
   }): Promise<void> {
@@ -507,7 +530,8 @@ export class FileProviderWatchService {
       this.logDebug('Skipping SQLite FileSystemWatcher registration in native non-content mode')
       return
     }
-    if (this.watchPathsRegistered) {
+    const missingPaths = this.watchPaths.filter((p) => !this.registeredWatchPaths.has(p))
+    if (this.watchPathsRegistered && missingPaths.length === 0) {
       if (!this.fsEventsSubscribed) {
         input.subscribeToFileSystemEvents()
         this.fsEventsSubscribed = true
@@ -520,21 +544,24 @@ export class FileProviderWatchService {
       return
     }
 
+    const toRegister = this.watchPathsRegistered ? missingPaths : this.watchPaths
     this.logDebug('Registering watch paths', {
-      count: this.watchPaths.length,
-      sample: this.watchPaths.slice(0, 3).join(', ')
+      count: toRegister.length,
+      sample: toRegister.slice(0, 3).join(', ')
     })
 
     try {
       await Promise.all(
-        this.watchPaths.map((watchPath) =>
-          FileSystemWatcher.addPath(watchPath, this.getWatchDepthForPath(watchPath)).catch(
-            (error) => {
+        toRegister.map((watchPath) =>
+          FileSystemWatcher.addPath(watchPath, this.getWatchDepthForPath(watchPath))
+            .then(() => {
+              this.registeredWatchPaths.add(watchPath)
+            })
+            .catch((error) => {
               this.logError('Failed to watch path', error, {
                 path: watchPath
               })
-            }
-          )
+            })
         )
       )
     } catch (error) {
@@ -542,7 +569,9 @@ export class FileProviderWatchService {
     }
 
     this.watchPathsRegistered = true
-    input.subscribeToFileSystemEvents()
-    this.fsEventsSubscribed = true
+    if (!this.fsEventsSubscribed) {
+      input.subscribeToFileSystemEvents()
+      this.fsEventsSubscribed = true
+    }
   }
 }

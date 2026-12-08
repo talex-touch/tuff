@@ -245,8 +245,13 @@ export class SearchUsageService {
           'usage-logs.search.flush',
           async () => {
             if (generation !== this.searchLogClearGeneration) return
-            for (const entry of batch) {
-              await dbUtils.addUsageLog(entry)
+            if (batch.length === 0) return
+            if (typeof dbUtils.addUsageLogs === 'function') {
+              await dbUtils.addUsageLogs(batch)
+            } else {
+              for (const entry of batch) {
+                await dbUtils.addUsageLog(entry)
+              }
             }
           },
           {

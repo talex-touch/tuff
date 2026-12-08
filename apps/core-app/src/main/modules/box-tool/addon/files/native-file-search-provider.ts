@@ -282,7 +282,8 @@ function isWithinMacSpotlightSearchRoots(
 
 function resolveUncoveredSpotlightRoots(
   searchRoots: readonly MacSpotlightSearchRoot[],
-  arenaRoots: readonly string[]
+  arenaRoots: readonly string[],
+  uncoveredSubtreeRoots: readonly string[] = []
 ): MacSpotlightSearchRoot[] {
   const arenaKeys = Array.from(
     new Set(
@@ -292,13 +293,27 @@ function resolveUncoveredSpotlightRoots(
     )
   )
   if (arenaKeys.length === 0) return [...searchRoots]
-  return searchRoots.filter(
+  const uncovered = searchRoots.filter(
     (root) =>
       !arenaKeys.some(
         (arenaKey) =>
           arenaKey === '/' || root.key === arenaKey || root.key.startsWith(`${arenaKey}/`)
       )
   )
+  if (uncoveredSubtreeRoots.length === 0) return uncovered
+
+  const existingKeys = new Set(uncovered.map((root) => root.key))
+  const combined = [...uncovered]
+  for (const rawSubtree of uncoveredSubtreeRoots) {
+    if (typeof rawSubtree !== 'string' || !rawSubtree.trim()) continue
+    const resolvedSubtree = path.resolve(rawSubtree.trim())
+    const subtreeKey = normalizeMacSpotlightPathKey(resolvedSubtree)
+    if (existingKeys.has(subtreeKey)) continue
+    if (findMacSpotlightSearchRootKeyByKey(subtreeKey, searchRoots) === null) continue
+    existingKeys.add(subtreeKey)
+    combined.push({ path: resolvedSubtree, key: subtreeKey })
+  }
+  return combined
 }
 
 let cachedMacHomePath: string | null = null
@@ -730,7 +745,13 @@ class MacSpotlightFileProvider extends BaseNativeFileSearchProvider {
     if (!coverage?.isActive()) return false
     const searchRoots = getMacSpotlightSearchRoots()
     if (searchRoots.length === 0) return true
-    return resolveUncoveredSpotlightRoots(searchRoots, coverage.getActiveRoots()).length === 0
+    return (
+      resolveUncoveredSpotlightRoots(
+        searchRoots,
+        coverage.getActiveRoots(),
+        coverage.getUncoveredSubtreeRoots?.() ?? []
+      ).length === 0
+    )
   }
 
   protected async searchNative(
@@ -744,7 +765,11 @@ class MacSpotlightFileProvider extends BaseNativeFileSearchProvider {
     }
     const coverage = getNativeFileArenaCoverage()
     const searchRoots = coverage?.isActive()
-      ? resolveUncoveredSpotlightRoots(allSearchRoots, coverage.getActiveRoots())
+      ? resolveUncoveredSpotlightRoots(
+          allSearchRoots,
+          coverage.getActiveRoots(),
+          coverage.getUncoveredSubtreeRoots?.() ?? []
+        )
       : allSearchRoots
     if (searchRoots.length === 0) {
       return []

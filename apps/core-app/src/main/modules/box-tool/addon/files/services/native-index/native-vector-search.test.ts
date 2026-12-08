@@ -327,4 +327,36 @@ describe('NativeSemanticVectorCache (SIMD VectorStore + PRAGMA data_version cohe
     expect(errorCache.getStats().jsFallbacks).toBe(1)
     expect(errorCache.getStats().cachedKeys).toEqual([])
   })
+
+  it('enforces maxNativeBytes budget and falls back to bounded paged JS scan when model exceeds cap', async () => {
+    const model = 'over-budget/dim8'
+    const rows: InValue[][] = []
+    for (let i = 0; i < 16; i += 1) {
+      const vec = [i === 0 ? 1 : 0.4, i === 0 ? 0 : 0.9, 0, 0, 0, 0, 0, 0]
+      rows.push([`file-${i}`, 'file', encodeVectorBlob(vec), model, `h-${i}`])
+    }
+    await writer!.batch(
+      rows.map((args) => ({
+        sql: 'INSERT INTO embeddings (source_id, source_type, embedding, model, content_hash) VALUES (?, ?, ?, ?, ?)',
+        args
+      })),
+      'write'
+    )
+
+    const createVectorStore = vi.fn((dims: number) => createMockNativeVectorStore(dims))
+    // 16 vectors * (8*4 + 128) = 2560 bytes > 1024 byte cap.
+    const cappedCache = new NativeSemanticVectorCache({
+      createVectorStore,
+      maxNativeBytes: 1024
+    })
+
+    const matches = await cappedCache.rankSemanticFiles(
+      reader!,
+      createRequest([1, 0, 0, 0, 0, 0, 0, 0], model, 3)
+    )
+    expect(matches[0]?.sourceId).toBe('file-0')
+    expect(createVectorStore).not.toHaveBeenCalled()
+    expect(cappedCache.getStats().jsFallbacks).toBe(1)
+    expect(cappedCache.getStats().cachedKeys).toEqual([])
+  })
 })

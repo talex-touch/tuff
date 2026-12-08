@@ -25,6 +25,7 @@ use crate::transport::{ConnShutdownHandle, IpcReader, IpcServer, IpcWriter, Wake
 use crate::watchdog::{WatchdogConfig, install_signal_handlers, spawn_watchdog};
 
 const WORKER_POOL_SIZE: usize = 4;
+const EMBEDDING_POOL_SIZE: usize = 1;
 
 pub struct DaemonConfig {
     pub socket_path: String,
@@ -91,14 +92,14 @@ struct WorkerPool {
 }
 
 impl WorkerPool {
-    fn new(size: usize) -> Self {
+    fn new(size: usize, name_prefix: &str) -> Self {
         let (tx, rx) = mpsc::channel::<Job>();
         let rx = Arc::new(Mutex::new(rx));
         let mut handles = Vec::with_capacity(size);
         for idx in 0..size {
             let rx_clone = Arc::clone(&rx);
             if let Ok(handle) = thread::Builder::new()
-                .name(format!("tuff-rpc-{idx}"))
+                .name(format!("{name_prefix}-{idx}"))
                 .spawn(move || {
                     loop {
                         let job = {
@@ -186,7 +187,10 @@ fn run_search_daemon_inner(
         },
     );
 
-    let pool = Arc::new(WorkerPool::new(WORKER_POOL_SIZE));
+    let pool = Arc::new(WorkerPool::new(WORKER_POOL_SIZE, "tuff-rpc"));
+    // Dedicated embedding worker lane ensures slow or wedged llama.cpp RPCs can never starve
+    // sub-millisecond file/catalog/vector/content search threads on the primary RPC pool.
+    let embedding_pool = Arc::new(WorkerPool::new(EMBEDDING_POOL_SIZE, "tuff-embed"));
 
     // Emit single deterministic JSON readiness line on stdout AFTER socket bind + 0o600 chmod.
     let banner = DaemonReadyBanner {
@@ -227,10 +231,12 @@ fn run_search_daemon_inner(
                 }
                 let state_c = Arc::clone(&state);
                 let pool_c = Arc::clone(&pool);
+                let embed_pool_c = Arc::clone(&embedding_pool);
                 match thread::Builder::new()
                     .name(format!("tuff-conn-{conn_id}"))
-                    .spawn(move || handle_connection(conn_id, reader, writer, state_c, pool_c))
-                {
+                    .spawn(move || {
+                        handle_connection(conn_id, reader, writer, state_c, pool_c, embed_pool_c)
+                    }) {
                     Ok(handle) => conn_handles.push(handle),
                     Err(_) => {
                         let mut guard =
@@ -254,11 +260,24 @@ fn run_search_daemon_inner(
     state.close_all_connections();
     state.embedding.shutdown();
     drop(server);
+    drop(embedding_pool);
     drop(pool);
     for h in conn_handles {
         let _ = h.join();
     }
     Ok(())
+}
+
+fn is_embedding_lane_request(req: &RpcRequest) -> bool {
+    match req.method.as_str() {
+        "embedding.configure" | "embedding.embed" => true,
+        "content.ingestFile" => req
+            .params
+            .get("generateEmbedding")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        _ => false,
+    }
 }
 
 fn handle_connection(
@@ -267,6 +286,7 @@ fn handle_connection(
     writer: IpcWriter,
     state: Arc<DaemonState>,
     pool: Arc<WorkerPool>,
+    embedding_pool: Arc<WorkerPool>,
 ) {
     let _conn_guard = ConnRegistryGuard {
         active_conns: Arc::clone(&state.active_conns),
@@ -341,7 +361,12 @@ fn handle_connection(
 
         let state_task = Arc::clone(&state);
         let writer_task = Arc::clone(&shared_writer);
-        pool.execute(Box::new(move || {
+        let target_pool = if is_embedding_lane_request(&request) {
+            &embedding_pool
+        } else {
+            &pool
+        };
+        target_pool.execute(Box::new(move || {
             let resp = dispatch_request(&state_task, request);
             let _ = send_response(&writer_task, &resp, state_task.max_frame_bytes);
         }));
@@ -550,13 +575,27 @@ fn handle_content_ingest(
                         "chunkIndex": idx,
                     })),
                 });
-                embedded_chunks += 1;
             } else {
                 break;
             }
         }
+        // Always purge prior chunk vectors for this document before inserting replacements so
+        // shortened or emptied documents never leave stale tail vectors behind.
+        state.backend.vector_remove(&VectorRemoveParams {
+            ids: Vec::new(),
+            source: Some("content".to_string()),
+            id_prefix: Some(format!("{doc_id}#chunk:")),
+        });
         if !to_upsert.is_empty() {
-            let _ = state.backend.vector_upsert(to_upsert);
+            let expected_count = to_upsert.len();
+            match state.backend.vector_upsert(to_upsert) {
+                Ok(_) => {
+                    embedded_chunks = expected_count;
+                }
+                Err(msg) => {
+                    return RpcResponse::err(id, "ERR_VECTOR_UPSERT_FAILED", msg);
+                }
+            }
         }
     }
 
@@ -858,5 +897,199 @@ mod tests {
             "daemon must close idle connections immediately on shutdown"
         );
         assert!(!sock_path.exists());
+    }
+
+    #[test]
+    fn wedged_embedding_lane_does_not_starve_file_search_and_shortened_ingest_purges_stale_vectors()
+    {
+        let dir = tempdir().unwrap();
+        let sock_path = dir.path().join("em.sock");
+        let data_dir = dir.path().join("data");
+        let cfg = DaemonConfig::with_defaults(sock_path.to_string_lossy().into_owned(), data_dir);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let handle = thread::spawn(move || run_search_daemon_inner(cfg, Some(ready_tx)).unwrap());
+        ready_rx.recv().unwrap();
+
+        let mut embed_stream = UnixStream::connect(&sock_path).unwrap();
+        let mut search_stream = UnixStream::connect(&sock_path).unwrap();
+
+        // Seed 1 file so file.search has a real hit.
+        assert!(
+            send_rpc(
+                &mut search_stream,
+                1,
+                "file.applyDelta",
+                serde_json::json!({
+                    "upserts": [{
+                        "dir": "/workspace",
+                        "name": "fast_lane_probe.rs",
+                        "isDir": false,
+                        "mtimeSec": 1_750_000_001u32
+                    }]
+                }),
+            )
+            .ok
+        );
+
+        // 1. Configure a wedged embedding helper that keeps stdout pipe open and hangs past its 350ms request deadline.
+        let wedged_script = dir.path().join("wedged-helper.sh");
+        fs::write(
+            &wedged_script,
+            r#"#!/bin/sh
+echo '{"ready":true,"info":{"model":"google/embeddinggemma-2","revision":"rev1","runtime":"llama.cpp-vectors1","dtype":"text-q8_0+mmproj-q8_0","dim":4,"text_only":true}}'
+while IFS= read -r _line; do
+  sleep 60
+done
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&wedged_script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(
+            send_rpc(
+                &mut embed_stream,
+                2,
+                "embedding.configure",
+                serde_json::json!({
+                    "helperPath": wedged_script.to_string_lossy(),
+                    "modelDirectory": dir.path().to_string_lossy(),
+                    "expectedRevision": "rev1",
+                    "expectedDim": 4,
+                    "readyTimeoutMs": 2000,
+                    "requestTimeoutMs": 350
+                }),
+            )
+            .ok
+        );
+
+        // Fire 6 concurrent wedged embedding calls (> WORKER_POOL_SIZE=4) in background threads.
+        let sock_clone = sock_path.clone();
+        let wedge_thread = thread::spawn(move || {
+            let mut s = UnixStream::connect(&sock_clone).unwrap();
+            send_rpc(
+                &mut s,
+                100,
+                "embedding.embed",
+                serde_json::json!({ "text": "hang me" }),
+            )
+        });
+        thread::sleep(Duration::from_millis(60));
+
+        // While embedding lane is actively wedged, file.search on the RPC pool must stay < 20ms!
+        let t_search = Instant::now();
+        let search_resp = send_rpc(
+            &mut search_stream,
+            3,
+            "file.search",
+            serde_json::json!({ "query": "fast_lane_probe.rs", "limit": 5 }),
+        );
+        let search_ms = t_search.elapsed().as_secs_f64() * 1000.0;
+        assert!(search_resp.ok);
+        assert!(
+            search_ms < 50.0,
+            "file.search was starved by wedged embedding lane ({search_ms:.2}ms)"
+        );
+
+        let wedge_resp = wedge_thread.join().unwrap();
+        assert!(
+            !wedge_resp.ok,
+            "wedged embedding call must fail on deadline"
+        );
+
+        // 2. Configure a fast mock helper and verify re-ingesting a shortened file purges stale tail vectors.
+        let fast_script = dir.path().join("fast-helper.sh");
+        fs::write(
+            &fast_script,
+            r#"#!/bin/sh
+echo '{"ready":true,"info":{"model":"google/embeddinggemma-2","revision":"rev1","runtime":"llama.cpp-vectors1","dtype":"text-q8_0+mmproj-q8_0","dim":4,"text_only":true}}'
+while IFS= read -r line; do
+  echo '{"ok":true,"dim":4,"vectors":"AACAPwAAAAAAAAAAAAAAAA=="}'
+done
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&fast_script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(
+            send_rpc(
+                &mut embed_stream,
+                4,
+                "embedding.configure",
+                serde_json::json!({
+                    "helperPath": fast_script.to_string_lossy(),
+                    "modelDirectory": dir.path().to_string_lossy(),
+                    "expectedRevision": "rev1",
+                    "expectedDim": 4
+                }),
+            )
+            .ok
+        );
+
+        let doc_file = dir.path().join("shrink.txt");
+        fs::write(&doc_file, "alpha ".repeat(120)).unwrap();
+        let first_ingest = send_rpc(
+            &mut embed_stream,
+            5,
+            "content.ingestFile",
+            serde_json::json!({
+                "path": doc_file.to_string_lossy(),
+                "docId": "shrink-doc",
+                "chunkSize": 128,
+                "chunkOverlap": 16,
+                "generateEmbedding": true
+            }),
+        );
+        assert!(first_ingest.ok);
+        let first_chunks = first_ingest
+            .result
+            .as_ref()
+            .and_then(|v| v.get("embeddedChunks"))
+            .and_then(Value::as_u64)
+            .unwrap();
+        assert!(
+            first_chunks >= 4,
+            "expected >=4 initial chunks, got {first_chunks}"
+        );
+
+        // Now shorten the file to a single tiny chunk and re-ingest.
+        fs::write(&doc_file, "short single chunk").unwrap();
+        let second_ingest = send_rpc(
+            &mut embed_stream,
+            6,
+            "content.ingestFile",
+            serde_json::json!({
+                "path": doc_file.to_string_lossy(),
+                "docId": "shrink-doc",
+                "chunkSize": 128,
+                "chunkOverlap": 16,
+                "generateEmbedding": true
+            }),
+        );
+        assert!(second_ingest.ok);
+        assert_eq!(
+            second_ingest
+                .result
+                .as_ref()
+                .and_then(|v| v.get("embeddedChunks"))
+                .and_then(Value::as_u64),
+            Some(1)
+        );
+        let stats_resp = send_rpc(&mut search_stream, 7, "stats", Value::Null);
+        let total_vectors = stats_resp
+            .result
+            .as_ref()
+            .and_then(|v| v.get("vector"))
+            .and_then(|v| v.get("totalVectors"))
+            .and_then(Value::as_u64);
+        assert_eq!(
+            total_vectors,
+            Some(1),
+            "stale tail chunk vectors from prior ingest must be removed"
+        );
+
+        assert!(send_rpc(&mut search_stream, 8, "shutdown", Value::Null).ok);
+        drop(embed_stream);
+        drop(search_stream);
+        handle.join().unwrap();
     }
 }

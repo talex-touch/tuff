@@ -169,6 +169,7 @@ mod napi_exports {
         ) -> AsyncTask<ArenaIndexTask> {
             AsyncTask::new(ArenaIndexTask {
                 state: Arc::clone(&self.state),
+                wal_io_lock: Arc::clone(&self.wal_io_lock),
                 roots,
                 config: to_scan_config(options),
             })
@@ -180,6 +181,7 @@ mod napi_exports {
             entries: Vec<JsDeltaEntry>,
             scan_ms: Option<f64>,
         ) -> Result<JsArenaIndexStats> {
+            let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut guard = arena_write(&self.state)?;
             guard.replace_all(delta_to_raw(entries), scan_ms.unwrap_or(0.0));
             Ok(stats_from_arena(&guard, "memory"))
@@ -192,6 +194,7 @@ mod napi_exports {
             removed_paths: Vec<String>,
             removed_prefixes: Vec<String>,
         ) -> Result<JsArenaIndexStats> {
+            let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut guard = arena_write(&self.state)?;
             Ok(apply_arena_delta(
                 &mut guard,
@@ -210,6 +213,7 @@ mod napi_exports {
         ) -> AsyncTask<ArenaApplyDeltaTask> {
             AsyncTask::new(ArenaApplyDeltaTask {
                 state: Arc::clone(&self.state),
+                wal_io_lock: Arc::clone(&self.wal_io_lock),
                 upserts,
                 removed_paths,
                 removed_prefixes,
@@ -321,11 +325,9 @@ mod napi_exports {
 
         #[napi]
         pub fn load_snapshot(&self, snapshot_path: String) -> Result<JsArenaIndexStats> {
-            let (loaded, _info) = {
-                let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
-                load_snapshot_standalone(&PathBuf::from(snapshot_path))
-                    .map_err(|e| Error::new(Status::GenericFailure, e))?
-            };
+            let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (loaded, _info) = load_snapshot_standalone(&PathBuf::from(snapshot_path))
+                .map_err(|e| Error::new(Status::GenericFailure, e))?;
             let mut guard = arena_write(&self.state)?;
             *guard = loaded;
             Ok(stats_from_arena(&guard, "snapshot"))

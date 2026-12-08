@@ -171,10 +171,10 @@ describe('preserveRequiredNativeAddons', () => {
   })
 
   it.each<[target: 'win' | 'linux', extraAddons: string[]]>([
-    ['win', ['tuff_native_screenshot.node', 'tuff-native-ocr.exe']],
-    ['linux', ['tuff_native_screenshot.node', 'tuff-native-ocr']]
+    ['win', ['tuff_native_screenshot.node', 'tuff-native-ocr.exe', 'tuff-helper.exe']],
+    ['linux', ['tuff_native_screenshot.node', 'tuff-native-ocr', 'tuff-helper']]
   ])(
-    'preserves and restores separately-built screenshot and Rust OCR binaries on %s across install-app-deps (#321)',
+    'preserves and restores separately-built screenshot, OCR, and tuff-helper binaries on %s across install-app-deps (#321)',
     (target, extraAddons) => {
       const targetAddons = requiredNativeAddonNames(target)
       const fixture = createNativeAddonsFixture([
@@ -504,9 +504,13 @@ describe('macOS native helper reuse guards', () => {
     expect(copiedOutputMtime).toBeGreaterThanOrEqual(copiedScriptMtime)
   })
 
-  it('includes tuff_native_file_index.node in separatelyBuiltNativeAddonNames on every target', () => {
+  it('includes tuff_native_file_index.node and tuff-helper in separatelyBuiltNativeAddonNames on every target', () => {
     for (const target of ['mac', 'darwin', 'win', 'win32', 'linux']) {
-      expect(separatelyBuiltNativeAddonNames(target)).toContain('tuff_native_file_index.node')
+      const names = separatelyBuiltNativeAddonNames(target)
+      expect(names).toContain('tuff_native_file_index.node')
+      expect(names).toContain(
+        target === 'win' || target === 'win32' ? 'tuff-helper.exe' : 'tuff-helper'
+      )
     }
   })
 

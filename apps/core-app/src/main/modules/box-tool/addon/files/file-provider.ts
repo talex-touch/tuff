@@ -975,7 +975,8 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       isShuttingDown: () => this.shuttingDown,
       isPathAdmitted: (filePath) => this.isSearchPathAdmitted(filePath),
       normalizePath: (rawPath) => this.normalizePath(rawPath),
-      extractFilters: (rawText) => this.searchResultService.extractFilters(rawText)
+      extractFilters: (rawText) => this.searchResultService.extractFilters(rawText),
+      onNativeWatcherFallback: () => !this.shuttingDown && void this.ensureFileSystemWatchers()
     })
     this.logDebug('Watching paths', {
       count: this.watchPaths.length
@@ -1848,7 +1849,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     request: IndexedSourceReconcileRequest
   ): Promise<IndexedSourceReconcileResult> {
     if (this.shuttingDown) throw new Error('FILE_PROVIDER_SHUTTING_DOWN')
-    const nativeReconcile = this.nativeIndexBridge.tryHandleReconcile(request)
+    const nativeReconcile = await this.nativeIndexBridge.tryHandleReconcile(request)
     if (nativeReconcile) return nativeReconcile
     if (request.reason === FILE_WATCH_SUBTREE_RECONCILE_REASON) {
       for (const root of request.roots ?? [])
@@ -2002,9 +2003,10 @@ class FileProvider implements ISearchProvider<ProviderContext> {
             await this.runSqliteBackgroundStartup('content-indexing-enabled')
           }
         },
-        onContentIndexingDisabled: () => {
+        onContentIndexingDisabled: async () => {
           this.indexStatsCache = null
-          if (this.nativeIndexBridge.ownsNonContentIndex()) this.watchService.dispose()
+          if (this.nativeIndexBridge.ownsNonContentIndex())
+            await this.watchService.disposeAndReleaseWatchers()
         }
       }
     )

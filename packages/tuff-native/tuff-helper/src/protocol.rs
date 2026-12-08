@@ -334,6 +334,8 @@ pub struct ReconcileOptions {
     pub novelty_exclude_segments: Vec<String>,
     pub novelty_require_extension: Option<bool>,
     pub novelty_exclude_dotfiles: Option<bool>,
+    #[serde(default)]
+    pub wal_snapshot_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -351,6 +353,10 @@ pub struct FileReconcileSubtreesParams {
     pub options: Option<ReconcileOptions>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileReconcileResult {
@@ -359,6 +365,12 @@ pub struct FileReconcileResult {
     pub mutated_count: u64,
     pub new_recent_file_paths: Vec<String>,
     pub settle_candidate_paths: Vec<String>,
+    #[serde(default)]
+    pub wal_appended: bool,
+    #[serde(default = "default_true")]
+    pub persisted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persist_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -481,6 +493,8 @@ pub struct VectorRemoveParams {
     pub ids: Vec<String>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub id_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -595,6 +609,10 @@ pub struct EmbeddingConfigureParams {
     pub expected_dtype: Option<String>,
     #[serde(default)]
     pub expected_dim: Option<usize>,
+    #[serde(default)]
+    pub ready_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub request_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

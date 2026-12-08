@@ -11,8 +11,11 @@ import type {
 
 const mockNativeState = vi.hoisted(() => ({
   supported: true,
+  hasNativeFsevents: true,
   indexRootsShouldFail: false,
+  reconcileShouldFail: false,
   indexRootsCalls: 0,
+  reconcileCalls: 0,
   fileCount: 4210
 }))
 
@@ -39,7 +42,7 @@ vi.mock('@talex-touch/tuff-native/file-index', () => ({
     supported: mockNativeState.supported,
     platform: process.platform,
     hasBulkScanner: mockNativeState.supported,
-    hasNativeFsevents: mockNativeState.supported,
+    hasNativeFsevents: mockNativeState.supported && mockNativeState.hasNativeFsevents,
     hasNativeSpotlight: false,
     hasNativeFrontmostApp: false
   }),
@@ -59,6 +62,21 @@ vi.mock('@talex-touch/tuff-native/file-index', () => ({
     replaceEntries: () => createMockStats(),
     applyDelta: () => createMockStats(),
     applyDeltaAsync: async () => createMockStats(),
+    reconcileSubtrees: async () => {
+      mockNativeState.reconcileCalls += 1
+      if (mockNativeState.reconcileShouldFail) {
+        throw new Error('simulated native reconcile failure')
+      }
+      return {
+        stats: createMockStats(),
+        scannedCount: 120,
+        mutatedCount: 7,
+        newRecentFilePaths: [],
+        settleCandidatePaths: [],
+        walAppended: true,
+        persisted: true
+      }
+    },
     hasPath: () => false,
     search: async () => ({
       items: [],
@@ -112,8 +130,11 @@ describe('FileProviderNativeBridge dual-index deduplication & lifecycle', () => 
     storageDir = path.join(tmpRoot, 'storage')
     await fs.mkdir(watchDir, { recursive: true })
     mockNativeState.supported = true
+    mockNativeState.hasNativeFsevents = true
     mockNativeState.indexRootsShouldFail = false
+    mockNativeState.reconcileShouldFail = false
     mockNativeState.indexRootsCalls = 0
+    mockNativeState.reconcileCalls = 0
     mockNativeState.fileCount = 4210
   })
 
@@ -196,11 +217,17 @@ describe('FileProviderNativeBridge dual-index deduplication & lifecycle', () => 
     expect(scanResult?.batches).toHaveLength(1)
     expect(mockNativeState.indexRootsCalls).toBe(2)
 
-    const reconcileResult = bridge.tryHandleReconcile({
+    const reconcileResult = await bridge.tryHandleReconcile({
       sourceId: 'file-provider',
       reason: 'periodic'
     })
-    expect(reconcileResult).toMatchObject({ sourceId: 'file-provider', added: 0, changed: 0 })
+    expect(mockNativeState.reconcileCalls).toBe(1)
+    expect(reconcileResult).toMatchObject({
+      sourceId: 'file-provider',
+      added: 7,
+      skipped: 113,
+      errors: 0
+    })
 
     // Toggle contentIndexingEnabled false -> true smoothly activates SQLite pipeline.
     const onContentIndexingEnabled = vi.fn(async () => undefined)
@@ -297,5 +324,47 @@ describe('FileProviderNativeBridge dual-index deduplication & lifecycle', () => 
     nativeNonContent = false
     await bootPass.maybeRunBootstrapReindex()
     expect(countIndexedRows).toHaveBeenCalled()
+  })
+
+  it('does not claim non-content ownership on platforms without native FSEvents and propagates reconcile errors', async () => {
+    mockNativeState.hasNativeFsevents = false
+    const bridgeNoFsEvents = new FileProviderNativeBridge({
+      providerId: 'file-provider',
+      providerName: 'File Provider',
+      getWatchPaths: () => [watchDir],
+      getStorageDir: () => storageDir,
+      isContentIndexingEnabled: () => false,
+      isShuttingDown: () => false,
+      isPathAdmitted: (p) => normalizeFsPath(p).startsWith(watchDir),
+      normalizePath: (p) => normalizeFsPath(p),
+      extractFilters: () => ({ text: '', typeFilters: new Set(), extensionFilters: [] }),
+      logInfo: vi.fn(),
+      logDebug: vi.fn(),
+      logWarn: vi.fn()
+    })
+    expect(bridgeNoFsEvents.isSupported()).toBe(true)
+    expect(bridgeNoFsEvents.ownsNonContentIndex()).toBe(false)
+
+    mockNativeState.hasNativeFsevents = true
+    mockNativeState.reconcileShouldFail = true
+    const bridgeWithError = new FileProviderNativeBridge({
+      providerId: 'file-provider',
+      providerName: 'File Provider',
+      getWatchPaths: () => [watchDir],
+      getStorageDir: () => storageDir,
+      isContentIndexingEnabled: () => false,
+      isShuttingDown: () => false,
+      isPathAdmitted: (p) => normalizeFsPath(p).startsWith(watchDir),
+      normalizePath: (p) => normalizeFsPath(p),
+      extractFilters: () => ({ text: '', typeFilters: new Set(), extensionFilters: [] }),
+      logInfo: vi.fn(),
+      logDebug: vi.fn(),
+      logWarn: vi.fn()
+    })
+    activeBridge = bridgeWithError
+    await bridgeWithError.startIfSupported()
+    await expect(
+      bridgeWithError.tryHandleReconcile({ sourceId: 'file-provider', reason: 'manual' })
+    ).rejects.toThrow('simulated native reconcile failure')
   })
 })
