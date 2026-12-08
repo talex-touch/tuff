@@ -13,7 +13,8 @@ import {
   NATIVE_ROOT_MUST_SCAN_COOLDOWN_MS,
   NativeIndexFsEventsController,
   collapseSubtreePaths,
-  collapseSubtreesToDepthOneChildren
+  collapseSubtreesToDepthOneChildren,
+  maxFsEventId
 } from './native-index-fsevents'
 import { NativeScanPolicy, buildNativeScanFilterOptions } from './native-scan-policy'
 import type { NativeFsCheckpointState } from './native-index-store'
@@ -1627,6 +1628,364 @@ describe('native-index-fsevents', () => {
       await expect(controllerDeltaError.flushPendingEvents()).rejects.toThrow('delta failed')
       await controllerDeltaError.stop()
       expect(checkpointDeltaError?.deferredMustScanRoots).toEqual(['/watch'])
+    })
+
+    it('compares 64-bit unsigned FSEvents IDs safely and ignores zero/invalid values', () => {
+      expect(maxFsEventId('9', '10')).toBe('10')
+      expect(maxFsEventId('10', '9')).toBe('10')
+      expect(maxFsEventId('0', '42')).toBe('42')
+      expect(maxFsEventId('42', '0')).toBe('42')
+      expect(maxFsEventId('0', null)).toBeNull()
+      expect(maxFsEventId('not-a-number', '7')).toBe('7')
+      expect(maxFsEventId('18446744073709551614', '18446744073709551615')).toBe(
+        '18446744073709551615'
+      )
+    })
+
+    it('preserves replay cursor before unflushed pending events across two-root deferral, stop, and restart', async () => {
+      vi.useFakeTimers()
+      try {
+        vi.setSystemTime(1_765_000_000_000)
+        const roots = ['/watch-a', '/watch-b']
+        let checkpoint1: NativeFsCheckpointState | null = {
+          version: 1,
+          watchRootsKey: roots.join('|'),
+          volumeUuid: 'vol-two-roots',
+          lastEventId: '100',
+          updatedAt: Date.now()
+        }
+        const applyDeltaAsync1 = vi.fn<NonNullable<NativeFileArenaHandle['applyDeltaAsync']>>(
+          async () => createStats()
+        )
+        const reconcileSubtrees1 = vi.fn<NonNullable<NativeFileArenaHandle['reconcileSubtrees']>>(
+          async () => ({
+            stats: createStats(),
+            scannedCount: 0,
+            mutatedCount: 0,
+            newRecentFilePaths: [],
+            settleCandidatePaths: []
+          })
+        )
+        const onDeferredChanged1 = vi.fn()
+
+        const controller1 = new NativeIndexFsEventsController({
+          getArena: () =>
+            ({
+              applyDelta: vi.fn(() => createStats()),
+              applyDeltaAsync: applyDeltaAsync1,
+              reconcileSubtrees: reconcileSubtrees1,
+              hasPath: () => false
+            }) as unknown as NativeFileArenaHandle,
+          getActiveRoots: () => roots,
+          getFilterOptions: () => buildNativeScanFilterOptions(roots),
+          getCheckpoint: () => checkpoint1,
+          setCheckpoint: (next) => {
+            checkpoint1 = next
+          },
+          isPathAdmitted: (p) => roots.some((r) => p === r || p.startsWith(`${r}/`)),
+          normalizePath: (p) => p,
+          scanPolicy: new NativeScanPolicy({
+            readdir: async () => [],
+            readFile: async () => {
+              throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+            }
+          }),
+          onDeltaApplied: vi.fn(),
+          onReplayUnavailable: vi.fn(),
+          onDeferredRootsCheckpointChanged: onDeferredChanged1,
+          logDebug: vi.fn(),
+          logWarn: vi.fn(),
+          lstat: async () => ({
+            isSymbolicLink: () => false,
+            isDirectory: () => false,
+            size: 128,
+            mtimeMs: Date.now()
+          })
+        })
+
+        // 1. Anchor cooldown for both roots, then defer watch-root A must-scan (eventId 105).
+        controller1.recordRootScanCompleted(roots)
+        vi.advanceTimersByTime(10_000)
+        controller1.handleFsEvents([
+          createEvent('/watch-a', { eventId: '105', kind: 'dir', action: 'must-scan' })
+        ])
+        // Cursor must NOT advance before pendingEvents is flushed.
+        expect(checkpoint1?.lastEventId).toBe('100')
+
+        await controller1.flushPendingEvents()
+        expect(controller1.getDeferredRootCount()).toBe(1)
+        expect(checkpoint1?.deferredMustScanRoots).toEqual(['/watch-a'])
+        expect(checkpoint1?.lastEventId).toBe('105')
+        expect(onDeferredChanged1).toHaveBeenCalledTimes(1)
+
+        // 2. A file event under root B (eventId 110) arrives and remains UNFLUSHED, followed by
+        //    an excluded-only event (eventId 115) while root B's delta is still pending.
+        controller1.handleFsEvents([
+          createEvent('/watch-b/new-file.md', {
+            eventId: '110',
+            kind: 'file',
+            action: 'created'
+          })
+        ])
+        controller1.handleFsEvents([
+          createEvent('/watch-b/.git/index', {
+            eventId: '115',
+            kind: 'file',
+            action: 'modified'
+          })
+        ])
+        expect(controller1.getPendingCount()).toBe(1)
+        expect(checkpoint1?.lastEventId).toBe('105')
+
+        // 3. stop() runs before the debounce flush discards pendingEvents: persisted checkpoint
+        //    retains deferredMustScanRoots: ['/watch-a'] AND keeps lastEventId strictly before 110.
+        await controller1.stop()
+        expect(applyDeltaAsync1).not.toHaveBeenCalled()
+        expect(checkpoint1?.deferredMustScanRoots).toEqual(['/watch-a'])
+        expect(checkpoint1?.lastEventId).toBe('105')
+
+        // 4. Fresh controller restarts from persisted checkpoint: replays from 105 (receiving 110)
+        //    AND reconciles deferred root A.
+        let checkpoint2: NativeFsCheckpointState | null = { ...checkpoint1! }
+        let deliverReplay: ((events: NativeFsEventItem[]) => void) | null = null
+        const watcherStart2 = vi.fn((_opts: unknown, cb: (events: NativeFsEventItem[]) => void) => {
+          deliverReplay = cb
+          return {
+            replayingSinceWhen: true,
+            checkpoint: { volumeUuid: 'vol-two-roots', currentEventId: '115' }
+          }
+        })
+        const reconcileSubtrees2 = vi.fn<NonNullable<NativeFileArenaHandle['reconcileSubtrees']>>(
+          async () => ({
+            stats: createStats(),
+            scannedCount: 2,
+            mutatedCount: 2,
+            newRecentFilePaths: [],
+            settleCandidatePaths: []
+          })
+        )
+        const controller2 = new NativeIndexFsEventsController({
+          getArena: () =>
+            ({
+              applyDelta: vi.fn(() => createStats()),
+              applyDeltaAsync: vi.fn(async () => createStats()),
+              reconcileSubtrees: reconcileSubtrees2,
+              hasPath: () => false
+            }) as unknown as NativeFileArenaHandle,
+          getActiveRoots: () => roots,
+          getFilterOptions: () => buildNativeScanFilterOptions(roots),
+          getCheckpoint: () => checkpoint2,
+          setCheckpoint: (next) => {
+            checkpoint2 = next
+          },
+          isPathAdmitted: (p) => roots.some((r) => p === r || p.startsWith(`${r}/`)),
+          normalizePath: (p) => p,
+          scanPolicy: new NativeScanPolicy({
+            readdir: async () => [],
+            readFile: async () => {
+              throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+            }
+          }),
+          onDeltaApplied: vi.fn(),
+          onReplayUnavailable: vi.fn(),
+          createWatcher: () => ({
+            start: watcherStart2 as never,
+            stop: vi.fn(),
+            isRunning: () => true
+          }),
+          logDebug: vi.fn(),
+          logWarn: vi.fn(),
+          lstat: async () => ({
+            isSymbolicLink: () => false,
+            isDirectory: () => false,
+            size: 128,
+            mtimeMs: Date.now()
+          })
+        })
+
+        controller2.start(roots, true)
+        expect(watcherStart2).toHaveBeenCalledWith(
+          expect.objectContaining({ sinceEventId: '105' }),
+          expect.any(Function)
+        )
+        deliverReplay!([
+          createEvent('/watch-b/new-file.md', {
+            eventId: '110',
+            kind: 'file',
+            action: 'created'
+          })
+        ])
+        await controller2.flushPendingEvents()
+
+        expect(reconcileSubtrees2).toHaveBeenCalledTimes(1)
+        expect(reconcileSubtrees2.mock.calls[0]?.[0]).toEqual(['/watch-a'])
+        expect(
+          reconcileSubtrees2.mock.calls[0]?.[1]?.map((e) => path.join(e.dir, e.name))
+        ).toContain('/watch-b/new-file.md')
+        expect(checkpoint2?.deferredMustScanRoots).toBeUndefined()
+        expect(checkpoint2?.lastEventId).toBe('110')
+        await controller2.stop()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('advances cursor on idle skipped-only batches, holds it during in-flight batches, and never advances past failed or stopped batches', async () => {
+      let checkpoint: NativeFsCheckpointState | null = {
+        version: 1,
+        watchRootsKey: '/watch',
+        volumeUuid: 'vol-cursor',
+        lastEventId: '18446744073709551600',
+        updatedAt: 1_765_000_000_000
+      }
+      const lstatGate: { resolve: (() => void) | null } = { resolve: null }
+      const waitForLstatGate = async (): Promise<() => void> => {
+        while (!lstatGate.resolve) {
+          await Promise.resolve()
+        }
+        const release = lstatGate.resolve
+        lstatGate.resolve = null
+        return release
+      }
+      let blockLstat = false
+      let failApplyDelta = false
+      let failReconcileSubtrees = false
+
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta: vi.fn(() => createStats()),
+            applyDeltaAsync: vi.fn(async () => {
+              if (failApplyDelta) throw new Error('applyDelta boom')
+              return createStats()
+            }),
+            reconcileSubtrees: vi.fn(async () => {
+              if (failReconcileSubtrees) throw new Error('reconcile boom')
+              return {
+                stats: createStats(),
+                scannedCount: 1,
+                mutatedCount: 1,
+                newRecentFilePaths: [],
+                settleCandidatePaths: []
+              }
+            }),
+            hasPath: () => false
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => checkpoint,
+        setCheckpoint: (next) => {
+          checkpoint = next
+        },
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied: vi.fn(),
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn: vi.fn(),
+        lstat: async () => {
+          if (blockLstat) {
+            await new Promise<void>((resolve) => {
+              lstatGate.resolve = resolve
+            })
+          }
+          return {
+            isSymbolicLink: () => false,
+            isDirectory: () => false,
+            size: 64,
+            mtimeMs: 1_765_000_000_000
+          }
+        }
+      })
+
+      // 1. Idle skipped-only batch advances lastEventId immediately (with 64-bit unsigned comparison).
+      controller.handleFsEvents([
+        createEvent('/watch/.git/HEAD', {
+          eventId: '18446744073709551605',
+          kind: 'file',
+          action: 'modified'
+        })
+      ])
+      expect(checkpoint?.lastEventId).toBe('18446744073709551605')
+
+      // 2. While a batch is in flight, skipped-only events do NOT leapfrog it; once the batch
+      //    succeeds with empty pendingEvents, cursor catches up to the higher skipped eventId.
+      blockLstat = true
+      controller.handleFsEvents([
+        createEvent('/watch/inflight.txt', {
+          eventId: '18446744073709551610',
+          kind: 'file',
+          action: 'created'
+        })
+      ])
+      const flushPromise = controller.flushPendingEvents()
+      const releaseInFlightLstat = await waitForLstatGate()
+      controller.handleFsEvents([
+        createEvent('/watch/.git/objects/ab', {
+          eventId: '18446744073709551612',
+          kind: 'file',
+          action: 'modified'
+        })
+      ])
+      expect(checkpoint?.lastEventId).toBe('18446744073709551605')
+
+      blockLstat = false
+      releaseInFlightLstat()
+      await flushPromise
+      expect(checkpoint?.lastEventId).toBe('18446744073709551612')
+
+      // 3. Failed reconcileSubtrees that re-queues the subtree does NOT advance lastEventId until retry succeeds.
+      failReconcileSubtrees = true
+      controller.handleFsEvents([
+        createEvent('/watch/sub', {
+          eventId: '18446744073709551613',
+          kind: 'dir',
+          action: 'must-scan'
+        })
+      ])
+      await controller.flushPendingEvents()
+      expect(controller.getPendingCount()).toBe(1)
+      expect(checkpoint?.lastEventId).toBe('18446744073709551612')
+
+      failReconcileSubtrees = false
+      await controller.flushPendingEvents()
+      expect(controller.getPendingCount()).toBe(0)
+      expect(checkpoint?.lastEventId).toBe('18446744073709551613')
+
+      // 4. Failed applyDeltaAsync does NOT advance lastEventId.
+      failApplyDelta = true
+      controller.handleFsEvents([
+        createEvent('/watch/fail.txt', {
+          eventId: '18446744073709551614',
+          kind: 'file',
+          action: 'created'
+        })
+      ])
+      await expect(controller.flushPendingEvents()).rejects.toThrow('applyDelta boom')
+      expect(checkpoint?.lastEventId).toBe('18446744073709551613')
+
+      // 5. In-flight batch interrupted by stop() before applyDeltaAsync does NOT advance lastEventId.
+      failApplyDelta = false
+      blockLstat = true
+      controller.handleFsEvents([
+        createEvent('/watch/stopped.txt', {
+          eventId: '18446744073709551615',
+          kind: 'file',
+          action: 'created'
+        })
+      ])
+      const interruptedFlush = controller.flushPendingEvents()
+      const releaseStoppedLstat = await waitForLstatGate()
+      const stopPromise = controller.stop()
+      releaseStoppedLstat()
+      await Promise.all([interruptedFlush, stopPromise])
+      expect(checkpoint?.lastEventId).toBe('18446744073709551613')
     })
   })
 })

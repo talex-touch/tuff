@@ -452,4 +452,306 @@ describe('watched subtree reconcile against the search index reader', () => {
       vi.useRealTimers()
     }
   })
+
+  it('re-queues a deferred broad-root reconcile with bounded backoff on transient failure and succeeds on retry', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(1_765_000_000_000)
+      let scanCalls = 0
+      const logWarn = vi.fn()
+      const harness = createHarness(
+        {},
+        {
+          isWatchRoot: (scope) => scope === parent,
+          rootCooldownMs: 10_000,
+          deferredRootRetryBaseMs: 2_000,
+          deferredRootMaxRetries: 3,
+          logWarn,
+          scanDirectoryBatchesWithWorker: async function* (dir, _exclude, _signal, onStats) {
+            scanCalls += 1
+            if (scanCalls === 2) {
+              throw new Error('EIO: transient worker failure')
+            }
+            yield [{ path: path.join(dir, SHOT) }] as never
+            onStats?.({ errorCount: 0 } as FileScanRunStats)
+          }
+        }
+      )
+
+      // 1. Prime cooldown, then queue a deferred broad-root reconcile.
+      await reconcile(harness, parent)
+      vi.advanceTimersByTime(1_000)
+      await reconcile(harness, parent)
+      expect(scanCalls).toBe(1)
+      expect(harness.service.getDeferredRootCount()).toBe(1)
+
+      // 2. Cooldown expires -> first deferred attempt fails with transient error -> re-queued with 2s backoff.
+      await vi.advanceTimersByTimeAsync(9_000)
+      await harness.service.waitForDeferredReconciles()
+      expect(scanCalls).toBe(2)
+      expect(harness.service.getDeferredRootCount()).toBe(1)
+      expect(vi.getTimerCount()).toBe(1)
+      expect(logWarn).toHaveBeenCalledWith(
+        expect.stringContaining('scheduling bounded retry'),
+        expect.any(Error),
+        expect.objectContaining({ attempt: 1, maxRetries: 3, delayMs: 2_000 })
+      )
+
+      // 3. Before backoff expires, retry does not fire.
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(scanCalls).toBe(2)
+      expect(harness.service.getDeferredRootCount()).toBe(1)
+
+      // 4. Crossing backoff delay executes retry #1 and succeeds cleanly.
+      await vi.advanceTimersByTimeAsync(1)
+      await harness.service.waitForDeferredReconciles()
+      expect(scanCalls).toBe(3)
+      expect(harness.service.getDeferredRootCount()).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+
+      await harness.service.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('caps deferred broad-root retries at maxAttempts with cooldown-bounded exponential backoff and warns once exhausted', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(1_765_000_000_000)
+      let scanCalls = 0
+      const logWarn = vi.fn()
+      const harness = createHarness(
+        {},
+        {
+          isWatchRoot: (scope) => scope === parent,
+          rootCooldownMs: 5_000,
+          deferredRootRetryBaseMs: 2_000,
+          deferredRootMaxRetries: 3,
+          logWarn,
+          scanDirectoryBatchesWithWorker: async function* (dir, _exclude, _signal, onStats) {
+            scanCalls += 1
+            if (scanCalls === 1) {
+              yield [{ path: path.join(dir, SHOT) }] as never
+              onStats?.({ errorCount: 0 } as FileScanRunStats)
+              return
+            }
+            throw new Error(`persistent failure #${scanCalls}`)
+          }
+        }
+      )
+
+      // Prime cooldown and defer.
+      await reconcile(harness, parent)
+      vi.advanceTimersByTime(1_000)
+      await reconcile(harness, parent)
+      expect(scanCalls).toBe(1)
+
+      // Initial deferred attempt fails -> retry 1 scheduled at min(2_000 * 2^0, 5_000) = 2_000ms.
+      await vi.advanceTimersByTimeAsync(4_000)
+      await harness.service.waitForDeferredReconciles()
+      expect(scanCalls).toBe(2)
+      expect(harness.service.getDeferredRootCount()).toBe(1)
+      expect(logWarn).toHaveBeenLastCalledWith(
+        expect.stringContaining('scheduling bounded retry'),
+        expect.any(Error),
+        expect.objectContaining({ attempt: 1, delayMs: 2_000 })
+      )
+
+      // Retry 1 fails -> retry 2 scheduled at min(2_000 * 2^1, 5_000) = 4_000ms.
+      await vi.advanceTimersByTimeAsync(2_000)
+      await harness.service.waitForDeferredReconciles()
+      expect(scanCalls).toBe(3)
+      expect(harness.service.getDeferredRootCount()).toBe(1)
+      expect(logWarn).toHaveBeenLastCalledWith(
+        expect.stringContaining('scheduling bounded retry'),
+        expect.any(Error),
+        expect.objectContaining({ attempt: 2, delayMs: 4_000 })
+      )
+
+      // Retry 2 fails -> retry 3 scheduled at min(2_000 * 2^2, 5_000) = 5_000ms (capped by rootCooldownMs).
+      await vi.advanceTimersByTimeAsync(4_000)
+      await harness.service.waitForDeferredReconciles()
+      expect(scanCalls).toBe(4)
+      expect(harness.service.getDeferredRootCount()).toBe(1)
+      expect(logWarn).toHaveBeenLastCalledWith(
+        expect.stringContaining('scheduling bounded retry'),
+        expect.any(Error),
+        expect.objectContaining({ attempt: 3, delayMs: 5_000 })
+      )
+
+      // Retry 3 fails -> retries exhausted (4 total deferred runs: 1 initial + 3 retries), warning logged, no more timers.
+      await vi.advanceTimersByTimeAsync(5_000)
+      await harness.service.waitForDeferredReconciles()
+      expect(scanCalls).toBe(5)
+      expect(harness.service.getDeferredRootCount()).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(logWarn).toHaveBeenLastCalledWith(
+        expect.stringContaining('exhausted retry attempts'),
+        expect.any(Error),
+        expect.objectContaining({ attempts: 4, maxRetries: 3 })
+      )
+
+      // Further time advancement triggers no additional attempts.
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(scanCalls).toBe(5)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not re-queue deferred broad-root reconciles on AbortError or shutdown and merges concurrent fresh requests cleanly', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      vi.setSystemTime(1_765_000_000_000)
+
+      // Case A: AbortError does not re-queue.
+      const abortWarn = vi.fn()
+      let abortScanCalls = 0
+      const abortHarness = createHarness(
+        {},
+        {
+          isWatchRoot: (scope) => scope === parent,
+          rootCooldownMs: 5_000,
+          deferredRootRetryBaseMs: 1_000,
+          logWarn: abortWarn,
+          scanDirectoryBatchesWithWorker: async function* (dir, _exclude, _signal, onStats) {
+            abortScanCalls += 1
+            if (abortScanCalls === 1) {
+              yield [{ path: path.join(dir, SHOT) }] as never
+              onStats?.({ errorCount: 0 } as FileScanRunStats)
+              return
+            }
+            throw Object.assign(new Error('aborted by worker'), { name: 'AbortError' })
+          }
+        }
+      )
+      await reconcile(abortHarness, parent)
+      vi.advanceTimersByTime(1_000)
+      await reconcile(abortHarness, parent)
+      await vi.advanceTimersByTimeAsync(4_000)
+      await abortHarness.service.waitForDeferredReconciles()
+      expect(abortScanCalls).toBe(2)
+      expect(abortHarness.service.getDeferredRootCount()).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(abortWarn).not.toHaveBeenCalled()
+
+      // Case B: Shutdown becoming true mid-flight suppresses re-queueing even on a non-abort error.
+      let shuttingDown = false
+      const shutdownWarn = vi.fn()
+      let shutdownScanCalls = 0
+      const shutdownHarness = createHarness(
+        {},
+        {
+          isWatchRoot: (scope) => scope === parent,
+          isShuttingDown: () => shuttingDown,
+          rootCooldownMs: 5_000,
+          deferredRootRetryBaseMs: 1_000,
+          logWarn: shutdownWarn,
+          scanDirectoryBatchesWithWorker: async function* (dir, _exclude, _signal, onStats) {
+            shutdownScanCalls += 1
+            if (shutdownScanCalls === 1) {
+              yield [{ path: path.join(dir, SHOT) }] as never
+              onStats?.({ errorCount: 0 } as FileScanRunStats)
+              return
+            }
+            shuttingDown = true
+            throw new Error('FILE_PROVIDER_PERSISTENCE_UNAVAILABLE')
+          }
+        }
+      )
+      await reconcile(shutdownHarness, parent)
+      vi.advanceTimersByTime(1_000)
+      await reconcile(shutdownHarness, parent)
+      await vi.advanceTimersByTimeAsync(4_000)
+      await shutdownHarness.service.waitForDeferredReconciles()
+      expect(shutdownScanCalls).toBe(2)
+      expect(shutdownHarness.service.getDeferredRootCount()).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(shutdownWarn).not.toHaveBeenCalled()
+
+      // Case C: Fresh request arriving for the same root while a failing retry is in flight merges cleanly.
+      let mergeScanCalls = 0
+      let releaseFailingSweep: (() => void) | null = null
+      let failingSweepEntered = false
+      const mergeReasons: Array<string | undefined> = []
+      const mergeWarn = vi.fn()
+      const mergeHarness = createHarness(
+        {
+          bound: async () => ({ highWaterMark: 1, small: true }),
+          page: async () => []
+        },
+        {
+          isWatchRoot: (scope) => scope === parent,
+          rootCooldownMs: 10_000,
+          deferredRootRetryBaseMs: 2_000,
+          deferredRootMaxRetries: 3,
+          logWarn: mergeWarn,
+          persistMissingScope: async () => {
+            if (mergeScanCalls === 2) {
+              failingSweepEntered = true
+              await new Promise<void>((resolve) => {
+                releaseFailingSweep = resolve
+              })
+              throw new Error('transient sweep persistence failure')
+            }
+          },
+          scanDirectoryBatchesWithWorker: async function* (dir, _exclude, _signal, onStats) {
+            mergeScanCalls += 1
+            yield [{ path: path.join(dir, SHOT) }] as never
+            onStats?.({ errorCount: 0 } as FileScanRunStats)
+          }
+        }
+      )
+      const originalReconcile = mergeHarness.service.reconcile.bind(mergeHarness.service)
+      vi.spyOn(mergeHarness.service, 'reconcile').mockImplementation(async (request) => {
+        mergeReasons.push(request.reason)
+        return await originalReconcile(request)
+      })
+
+      await mergeHarness.service.reconcile({
+        sourceId: 'file-provider',
+        roots: [root(parent)],
+        reason: 'initial-root'
+      })
+      vi.advanceTimersByTime(1_000)
+      await mergeHarness.service.reconcile({
+        sourceId: 'file-provider',
+        roots: [root(parent)],
+        reason: 'first-deferred'
+      })
+
+      // Fire deferred reconcile #1; its scan updates cooldown, then persistMissingScope pauses before throwing.
+      await vi.advanceTimersByTimeAsync(9_000)
+      while (!failingSweepEntered) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+
+      // While deferred reconcile #1 is still in flight, a fresh request arrives and hits cooldown.
+      await mergeHarness.service.reconcile({
+        sourceId: 'file-provider',
+        roots: [root(parent)],
+        reason: 'fresh-inflight-reason'
+      })
+      expect(mergeHarness.service.getDeferredRootCount()).toBe(1)
+
+      // Now deferred reconcile #1 throws; retry merges cleanly into the existing fresh entry (count remains 1).
+      releaseFailingSweep!()
+      await mergeHarness.service.waitForDeferredReconciles()
+      expect(mergeHarness.service.getDeferredRootCount()).toBe(1)
+      expect(mergeWarn).toHaveBeenCalledTimes(1)
+
+      // Advance across retry/cooldown -> merged request executes carrying the fresher reason and clears cleanly.
+      await vi.advanceTimersByTimeAsync(10_000)
+      await mergeHarness.service.waitForDeferredReconciles()
+      expect(mergeScanCalls).toBe(3)
+      expect(mergeReasons).toContain('fresh-inflight-reason')
+      expect(mergeHarness.service.getDeferredRootCount()).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+
+      await mergeHarness.service.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

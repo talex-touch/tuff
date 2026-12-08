@@ -21,6 +21,7 @@ import type { FileProviderReconciliationDbRecord } from './file-provider-reconci
 import type { FileProviderIncrementalChangeEntry } from './file-provider-incremental-write-service'
 import {
   FILE_WATCH_SUBTREE_RECONCILE_REASON,
+  FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS,
   FileWatchSubtreeService
 } from './file-watch-subtree-service'
 import {
@@ -28,6 +29,7 @@ import {
   getDirectoryTraversalExclusionReasonBelowRoots
 } from '../file-traversal-policy'
 import type { files as filesSchema } from '../../../../../db/schema'
+import { createLogger, type Primitive } from '../../../../../utils/logger'
 import type { IndexedWriteDeleteExecutorResult } from '../../../search-engine/indexing-write-delete-executor-service'
 import { isTransientSubtreeReadError } from '../../../search-engine/file-subtree-reads'
 import type { SearchIndexService } from '../../../search-engine/search-index-service'
@@ -94,19 +96,38 @@ export interface FileProviderWatchSubtreeReconcileDeps {
   rootCooldownNow?: () => number
   /** Optional external store for root scan timestamps (defaults to per-instance state). */
   rootCooldownState?: Map<string, number>
+  /** Optional warning logger; defaults to the FileProvider WatchSubtreeReconcile logger. */
+  logWarn?: (message: string, error?: unknown, meta?: Record<string, unknown>) => void
+  /** Base backoff delay (ms) for retrying failed deferred broad-root reconciles; defaults to 30s. */
+  deferredRootRetryBaseMs?: number
+  /** Maximum retry attempts for failed deferred broad-root reconciles; defaults to 3. */
+  deferredRootMaxRetries?: number
 }
 
 interface PendingDeferredRootReconcile {
   root: IndexedSourceRoot
   reason?: string
   dueAt: number
+  retryAttempt: number
+  seq: number
 }
 
 const MAX_DEFERRED_ROOT_RECONCILES = 64
+export const DEFERRED_ROOT_RECONCILE_RETRY_BASE_MS = 30_000
+export const DEFERRED_ROOT_RECONCILE_MAX_RETRIES = 3
+
+const watchSubtreeReconcileLog = createLogger('FileProvider').child('WatchSubtreeReconcile')
+
+function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const record = error as { name?: unknown; code?: unknown }
+  return record.name === 'AbortError' || record.code === 'ABORT_ERR'
+}
 
 export class FileProviderWatchSubtreeReconcileService {
   private readonly rootCooldownState: Map<string, number>
   private readonly pendingDeferredRoots = new Map<string, PendingDeferredRootReconcile>()
+  private deferredScheduleSeq = 0
   private deferredRootTimer: NodeJS.Timeout | null = null
   private deferredRootTimerDueAt: number | null = null
   private deferredFlushInFlight: Promise<void> | null = null
@@ -184,6 +205,7 @@ export class FileProviderWatchSubtreeReconcileService {
       }
       let small = false
       let deferredByCooldown = false
+      const reconcileStartSeq = this.deferredScheduleSeq
       const normalizeScopePath = (rawPath: string): string => normalizeFsPath(path.resolve(rawPath))
       const service = new FileWatchSubtreeService<
         ScannedFileInfo,
@@ -247,7 +269,7 @@ export class FileProviderWatchSubtreeReconcileService {
       deleted += result.deleted
       skipped += result.skipped
       if (!deferredByCooldown) {
-        this.clearPendingDeferredRoot(normalizeScopePath(root.path))
+        this.clearPendingDeferredRoot(normalizeScopePath(root.path), reconcileStartSeq)
         if (result.deferred) this.deps.resumeMaintenance()
       }
     }
@@ -330,6 +352,65 @@ export class FileProviderWatchSubtreeReconcileService {
     return this.deps.rootCooldownNow ? this.deps.rootCooldownNow() : Date.now()
   }
 
+  private getDeferredRootMaxRetries(): number {
+    const raw = this.deps.deferredRootMaxRetries
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return Math.max(0, Math.floor(raw))
+    }
+    return DEFERRED_ROOT_RECONCILE_MAX_RETRIES
+  }
+
+  private computeDeferredRetryDelayMs(attempt: number): number {
+    const rawBase = this.deps.deferredRootRetryBaseMs
+    const baseMs =
+      typeof rawBase === 'number' && Number.isFinite(rawBase) && rawBase > 0
+        ? rawBase
+        : DEFERRED_ROOT_RECONCILE_RETRY_BASE_MS
+    const effectiveCooldownMs = Math.max(
+      0,
+      this.deps.rootCooldownMs ?? FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS
+    )
+    const exponentialDelayMs = baseMs * 2 ** Math.max(0, attempt - 1)
+    const boundedDelayMs =
+      effectiveCooldownMs > 0
+        ? Math.min(exponentialDelayMs, effectiveCooldownMs)
+        : exponentialDelayMs
+    return Math.max(1, Math.round(boundedDelayMs))
+  }
+
+  private logWarn(message: string, error?: unknown, meta?: Record<string, unknown>): void {
+    if (this.deps.logWarn) {
+      this.deps.logWarn(message, error, meta)
+      return
+    }
+    const primitiveMeta: Record<string, Primitive> = {}
+    if (meta) {
+      for (const [key, value] of Object.entries(meta)) {
+        if (
+          value === null ||
+          value === undefined ||
+          typeof value === 'string' ||
+          typeof value === 'number' ||
+          typeof value === 'boolean'
+        ) {
+          primitiveMeta[key] = value
+        }
+      }
+    }
+    watchSubtreeReconcileLog.warn(message, {
+      error,
+      ...(Object.keys(primitiveMeta).length > 0 ? { meta: primitiveMeta } : {})
+    })
+  }
+
+  private evictExcessPendingDeferredRoots(): void {
+    while (this.pendingDeferredRoots.size > MAX_DEFERRED_ROOT_RECONCILES) {
+      const oldest = this.pendingDeferredRoots.keys().next().value
+      if (oldest === undefined) break
+      this.pendingDeferredRoots.delete(oldest)
+    }
+  }
+
   private scheduleDeferredRootReconcile(
     normalizedScope: string,
     root: IndexedSourceRoot,
@@ -339,10 +420,12 @@ export class FileProviderWatchSubtreeReconcileService {
     if (this.isDeferredSchedulingStopped()) {
       return
     }
+    const nextSeq = ++this.deferredScheduleSeq
     const existing = this.pendingDeferredRoots.get(normalizedScope)
     if (existing) {
       existing.root = { ...root }
       existing.reason = reason ?? existing.reason
+      existing.seq = nextSeq
       if (dueAt < existing.dueAt) {
         existing.dueAt = dueAt
       }
@@ -350,21 +433,71 @@ export class FileProviderWatchSubtreeReconcileService {
       this.pendingDeferredRoots.set(normalizedScope, {
         root: { ...root },
         reason,
-        dueAt
+        dueAt,
+        retryAttempt: 0,
+        seq: nextSeq
       })
-      while (this.pendingDeferredRoots.size > MAX_DEFERRED_ROOT_RECONCILES) {
-        const oldest = this.pendingDeferredRoots.keys().next().value
-        if (oldest === undefined) break
-        this.pendingDeferredRoots.delete(oldest)
-      }
+      this.evictExcessPendingDeferredRoots()
     }
     this.armDeferredRootTimer(this.getRootCooldownNow())
   }
 
-  private clearPendingDeferredRoot(normalizedScope: string): void {
-    if (!this.pendingDeferredRoots.delete(normalizedScope)) {
+  private handleDeferredRootReconcileFailure(
+    normalizedScope: string,
+    entry: PendingDeferredRootReconcile,
+    error: unknown
+  ): void {
+    const maxRetries = this.getDeferredRootMaxRetries()
+    const nextAttempt = entry.retryAttempt + 1
+    if (nextAttempt > maxRetries) {
+      this.logWarn(
+        'Deferred broad-root reconcile exhausted retry attempts; waiting for next event or maintenance pass',
+        error,
+        {
+          attempts: nextAttempt,
+          maxRetries,
+          reason: entry.reason ?? FILE_WATCH_SUBTREE_RECONCILE_REASON
+        }
+      )
       return
     }
+
+    const delayMs = this.computeDeferredRetryDelayMs(nextAttempt)
+    const retryDueAt = this.getRootCooldownNow() + delayMs
+    this.logWarn('Deferred broad-root reconcile failed; scheduling bounded retry', error, {
+      attempt: nextAttempt,
+      maxRetries,
+      delayMs,
+      reason: entry.reason ?? FILE_WATCH_SUBTREE_RECONCILE_REASON
+    })
+
+    const existing = this.pendingDeferredRoots.get(normalizedScope)
+    if (existing) {
+      // A fresh request for the same root arrived while this attempt was in flight:
+      // keep the fresher root/reason, honor the earlier due time, and retain bounded retryAttempt.
+      existing.reason = existing.reason ?? entry.reason
+      if (retryDueAt < existing.dueAt) {
+        existing.dueAt = retryDueAt
+      }
+      existing.retryAttempt = Math.max(existing.retryAttempt, nextAttempt)
+    } else {
+      this.pendingDeferredRoots.set(normalizedScope, {
+        root: { ...entry.root },
+        reason: entry.reason,
+        dueAt: retryDueAt,
+        retryAttempt: nextAttempt,
+        seq: ++this.deferredScheduleSeq
+      })
+      this.evictExcessPendingDeferredRoots()
+    }
+  }
+
+  private clearPendingDeferredRoot(normalizedScope: string, maxSeq?: number): void {
+    const existing = this.pendingDeferredRoots.get(normalizedScope)
+    if (!existing || (maxSeq !== undefined && existing.seq > maxSeq)) {
+      return
+    }
+    this.pendingDeferredRoots.delete(normalizedScope)
     if (this.pendingDeferredRoots.size === 0) {
       this.clearDeferredRootTimer()
     } else {
@@ -428,11 +561,11 @@ export class FileProviderWatchSubtreeReconcileService {
     }
 
     const now = this.getRootCooldownNow()
-    const dueEntries: PendingDeferredRootReconcile[] = []
+    const dueEntries: Array<{ key: string; entry: PendingDeferredRootReconcile }> = []
     for (const [key, entry] of this.pendingDeferredRoots) {
       if (now >= entry.dueAt) {
         this.pendingDeferredRoots.delete(key)
-        dueEntries.push(entry)
+        dueEntries.push({ key, entry })
       }
     }
     if (dueEntries.length === 0) {
@@ -444,7 +577,7 @@ export class FileProviderWatchSubtreeReconcileService {
       const abortController = new AbortController()
       this.deferredAbortController = abortController
       try {
-        for (const entry of dueEntries) {
+        for (const { key, entry } of dueEntries) {
           if (this.isDeferredSchedulingStopped() || abortController.signal.aborted) {
             break
           }
@@ -455,8 +588,15 @@ export class FileProviderWatchSubtreeReconcileService {
               reason: entry.reason ?? FILE_WATCH_SUBTREE_RECONCILE_REASON,
               signal: abortController.signal
             })
-          } catch {
-            // Deferred background root reconcile must never surface an unhandled rejection.
+          } catch (error) {
+            if (this.isDeferredSchedulingStopped() || abortController.signal.aborted) {
+              break
+            }
+            if (isAbortError(error)) {
+              continue
+            }
+            // Re-queue transient failures with bounded backoff; never surface unhandled rejections.
+            this.handleDeferredRootReconcileFailure(key, entry, error)
           }
         }
       } finally {

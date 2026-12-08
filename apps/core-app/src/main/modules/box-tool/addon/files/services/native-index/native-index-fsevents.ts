@@ -103,6 +103,32 @@ function isMissingFileError(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR'
 }
 
+const NUMERIC_EVENT_ID_RE = /^\d+$/
+
+function parseFsEventId(eventId: string | null | undefined): bigint | null {
+  if (!eventId || eventId === '0' || !NUMERIC_EVENT_ID_RE.test(eventId)) return null
+  const parsed = BigInt(eventId)
+  return parsed > 0n ? parsed : null
+}
+
+/**
+ * Returns the larger of two unsigned 64-bit numeric FSEvents event IDs, ignoring `'0'` and
+ * invalid/empty values.
+ */
+export function maxFsEventId(
+  a: string | null | undefined,
+  b: string | null | undefined
+): string | null {
+  const parsedA = parseFsEventId(a)
+  const parsedB = parseFsEventId(b)
+  if (parsedA !== null && parsedB !== null) {
+    return parsedB > parsedA ? b! : a!
+  }
+  if (parsedB !== null) return b!
+  if (parsedA !== null) return a!
+  return null
+}
+
 export function isPathEqualOrDescendant(candidatePath: string, ancestorPath: string): boolean {
   if (candidatePath === ancestorPath) return true
   if (ancestorPath === '/' || ancestorPath === '\\') {
@@ -189,6 +215,8 @@ async function runWithConcurrency<T>(
 export class NativeIndexFsEventsController {
   private watcher: NativeFsEventsWatcherHandle | null = null
   private pendingEvents = new Map<string, NativeFsEventItem>()
+  private pendingMaxEventId: string | null = null
+  private skippedMaxEventId: string | null = null
   private deltaTimer: NodeJS.Timeout | null = null
   private deltaFlushInFlight: Promise<void> | null = null
   private stopping = false
@@ -333,6 +361,8 @@ export class NativeIndexFsEventsController {
       }
     }
     this.pendingEvents.clear()
+    this.pendingMaxEventId = null
+    this.skippedMaxEventId = null
     this.deferredRootMustScans.clear()
 
     await this.deltaFlushInFlight?.catch(() => undefined)
@@ -400,11 +430,10 @@ export class NativeIndexFsEventsController {
     const arena = this.deps.getArena()
     const droppedPolicyInvalidations: string[] = []
     let newestEventId: string | null = null
+    let queuedAny = false
 
     for (const event of events) {
-      if (event.eventId && event.eventId !== '0') {
-        newestEventId = event.eventId
-      }
+      newestEventId = maxFsEventId(newestEventId, event.eventId)
       if (event.isHistoryDone || event.action === 'history-done') {
         continue
       }
@@ -442,6 +471,7 @@ export class NativeIndexFsEventsController {
       const existing = this.pendingEvents.get(normalized)
       if (existing?.action === 'must-scan' && event.action !== 'must-scan') {
         // Never downgrade a subtree invalidation into a single-item modification/creation.
+        queuedAny = true
         continue
       }
 
@@ -449,23 +479,30 @@ export class NativeIndexFsEventsController {
 
       if (!existing && this.pendingEvents.size >= this.maxPendingEvents) {
         this.collapsePendingStorm(normalized, nextItem, activeRoots)
+        queuedAny = true
         continue
       }
 
       this.pendingEvents.set(normalized, nextItem)
+      queuedAny = true
     }
 
     if (droppedPolicyInvalidations.length > 0) {
       this.deps.scanPolicy.invalidatePaths(droppedPolicyInvalidations)
     }
 
-    const checkpoint = this.deps.getCheckpoint()
-    if (newestEventId && checkpoint) {
-      this.deps.setCheckpoint({
-        ...checkpoint,
-        lastEventId: newestEventId,
-        updatedAt: this.nowFn()
-      })
+    if (newestEventId) {
+      if (!queuedAny && this.pendingEvents.size === 0 && !this.deltaFlushInFlight) {
+        // Safe to advance immediately only when nothing was queued, nothing sits pending, and no
+        // batch is in flight; otherwise hold the cursor until applied in `processBatch()`.
+        const targetEventId = maxFsEventId(this.skippedMaxEventId, newestEventId)
+        this.skippedMaxEventId = null
+        this.advanceCheckpointEventId(targetEventId)
+      } else if (queuedAny) {
+        this.pendingMaxEventId = maxFsEventId(this.pendingMaxEventId, newestEventId)
+      } else {
+        this.skippedMaxEventId = maxFsEventId(this.skippedMaxEventId, newestEventId)
+      }
     }
 
     this.scheduleFlushIfNeeded()
@@ -480,10 +517,12 @@ export class NativeIndexFsEventsController {
 
     const batch = Array.from(this.pendingEvents.values())
     this.pendingEvents.clear()
+    const batchMaxEventId = this.pendingMaxEventId
+    this.pendingMaxEventId = null
     const stormCollapses = this.overflowCollapseCount
     this.overflowCollapseCount = 0
 
-    const run = this.processBatch(batch, stormCollapses).finally(() => {
+    const run = this.processBatch(batch, stormCollapses, batchMaxEventId).finally(() => {
       if (this.deltaFlushInFlight === run) {
         this.deltaFlushInFlight = null
       }
@@ -775,9 +814,32 @@ export class NativeIndexFsEventsController {
     }
   }
 
+  private advanceCheckpointEventId(candidateEventId: string | null): void {
+    if (!candidateEventId) return
+    const checkpoint = this.deps.getCheckpoint()
+    if (!checkpoint) return
+    const nextEventId = maxFsEventId(checkpoint.lastEventId, candidateEventId)
+    if (!nextEventId || nextEventId === checkpoint.lastEventId) return
+    this.deps.setCheckpoint({
+      ...checkpoint,
+      lastEventId: nextEventId,
+      updatedAt: this.nowFn()
+    })
+  }
+
+  private commitBatchEventId(batchMaxEventId: string | null): void {
+    let targetEventId = batchMaxEventId
+    if (!this.stopping && this.pendingEvents.size === 0 && this.skippedMaxEventId) {
+      targetEventId = maxFsEventId(targetEventId, this.skippedMaxEventId)
+      this.skippedMaxEventId = null
+    }
+    this.advanceCheckpointEventId(targetEventId)
+  }
+
   private async processBatch(
     batch: readonly NativeFsEventItem[],
-    stormCollapses: number
+    stormCollapses: number,
+    batchMaxEventId: string | null
   ): Promise<void> {
     const arena = this.deps.getArena()
     if (!arena || this.stopping) return
@@ -949,6 +1011,7 @@ export class NativeIndexFsEventsController {
       )
     }
 
+    let hasUnappliedSubtrees = false
     let fallbackDirsToScan: string[] = dirsToScan
     if (
       dirsToScan.length > 0 &&
@@ -1049,6 +1112,7 @@ export class NativeIndexFsEventsController {
             await inspectSettleCandidates(reconciled.settleCandidatePaths)
           }
         }
+        this.commitBatchEventId(batchMaxEventId)
         const hasMutation =
           typeof reconciled.mutatedCount === 'number'
             ? reconciled.mutatedCount > 0
@@ -1098,6 +1162,8 @@ export class NativeIndexFsEventsController {
             flags: 0,
             isHistoryDone: false
           })
+          hasUnappliedSubtrees = true
+          this.pendingMaxEventId = maxFsEventId(this.pendingMaxEventId, batchMaxEventId)
         } else {
           this.reconcileRetryCounts.delete(dir)
           fallbackDirsToScan.push(dir)
@@ -1111,7 +1177,9 @@ export class NativeIndexFsEventsController {
         fallbackDirsToScan,
         this.getReconcileScanOptions()
       ).catch(() => null)
-      if (scanned && !this.stopping) {
+      if (!scanned) {
+        hasUnappliedSubtrees = true
+      } else if (!this.stopping) {
         fallbackScannedRoots = fallbackDirsToScan.filter((dir) =>
           activeRootSet.has(normalizeFsPath(dir))
         )
@@ -1195,6 +1263,9 @@ export class NativeIndexFsEventsController {
       if (fallbackScannedRoots.length > 0) {
         this.recordRootScanCompleted(fallbackScannedRoots, this.nowFn())
       }
+      if (!hasUnappliedSubtrees) {
+        this.commitBatchEventId(batchMaxEventId)
+      }
       const summary: NativeFsDeltaSummary = {
         upserts: upserts.length,
         removedPaths: removedPaths.length,
@@ -1209,6 +1280,8 @@ export class NativeIndexFsEventsController {
         activeCount: stats.activeCount
       })
       this.deps.onDeltaApplied(summary)
+    } else if (!hasUnappliedSubtrees) {
+      this.commitBatchEventId(batchMaxEventId)
     }
   }
 }
