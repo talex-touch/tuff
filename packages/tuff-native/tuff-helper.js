@@ -17,6 +17,7 @@ function normalizeAsarUnpacked(candidate) {
 
 function getTuffHelperCandidatePaths(options = {}) {
   const platform = options.platform || process.platform
+  const pathMod = platform === 'win32' ? path.win32 : path.posix
   const env = options.env || process.env
   const binaryName = getTuffHelperBinaryName(platform)
   const candidates = []
@@ -49,10 +50,10 @@ function getTuffHelperCandidatePaths(options = {}) {
   if (resourcesPath && resourcesPath.trim().length > 0) {
     // Canonical macOS bundle placement: Tuff.app/Contents/Helpers/tuff-helper
     if (platform === 'darwin') {
-      pushUnique(path.join(resourcesPath, '..', 'Helpers', binaryName))
+      pushUnique(pathMod.join(resourcesPath, '..', 'Helpers', binaryName))
     }
     pushUnique(
-      path.join(
+      pathMod.join(
         resourcesPath,
         'node_modules',
         '@talex-touch',
@@ -65,7 +66,7 @@ function getTuffHelperCandidatePaths(options = {}) {
   }
 
   const baseDir = typeof options.baseDir === 'string' ? options.baseDir : __dirname
-  pushUnique(path.join(normalizeAsarUnpacked(baseDir), 'build', 'Release', binaryName))
+  pushUnique(pathMod.join(normalizeAsarUnpacked(baseDir), 'build', 'Release', binaryName))
 
   return candidates
 }
