@@ -1,7 +1,13 @@
 import type { TuffQuery } from '@talex-touch/utils/core-box'
 import type { files as filesSchema } from '../../../../../db/schema'
+import type {
+  ExtendedFileIndexModule,
+  NativeCatalogItemInput,
+  NativeUnifiedCatalogHandle
+} from '../../files/services/native-index/native-index-extended-types'
 import type { ScannedAppInfo } from '../app-types'
 import path from 'node:path'
+import * as tuffNativeFileIndex from '@talex-touch/tuff-native/file-index'
 import { getLogger } from '@talex-touch/utils/common/logger'
 import {
   expandSearchLookupVariants,
@@ -9,6 +15,7 @@ import {
   normalizeSearchText
 } from '@talex-touch/utils/search'
 import { resolveAppItemId, resolveAppItemIds } from '../app-index-metadata'
+import { warmLocalFileExistencePaths } from '../app-icon-existence-cache'
 
 const log = getLogger('app-search-catalog')
 
@@ -67,9 +74,23 @@ export interface AppSearchCatalogDeps {
    * when the snapshot lands, an uninstalled app stayed in repeated results for the full cache TTL.
    */
   onSnapshotReplaced?: () => void
+  /** Optional native catalog factory override (primarily for testing). */
+  createNativeCatalog?: () => NativeUnifiedCatalogHandle | null
   now?: () => number
   debounceMs?: number
   staleAfterMs?: number
+}
+
+function defaultCreateNativeUnifiedCatalog(): NativeUnifiedCatalogHandle | null {
+  const ext = tuffNativeFileIndex as unknown as ExtendedFileIndexModule
+  if (typeof ext.createNativeUnifiedCatalog !== 'function') {
+    return null
+  }
+  try {
+    return ext.createNativeUnifiedCatalog()
+  } catch {
+    return null
+  }
 }
 
 /** The SQL funnel's constants, kept so the memory path recalls the same candidate set. */
@@ -428,7 +449,10 @@ export function recallAppCatalogEntries(
  */
 export class AppSearchCatalogService {
   private entries: readonly AppCatalogEntry[] = []
+  private entriesByCatalogId = new Map<string, AppCatalogEntry>()
   private rowsByItemId = new Map<string, AppCatalogRow>()
+  private nativeCatalog: NativeUnifiedCatalogHandle | null = null
+  private nativeCatalogReady = false
   private ready = false
   private loadedAt = 0
   private reloading: Promise<void> | null = null
@@ -439,11 +463,13 @@ export class AppSearchCatalogService {
   private readonly now: () => number
   private readonly debounceMs: number
   private readonly staleAfterMs: number
+  private readonly createNativeCatalog: () => NativeUnifiedCatalogHandle | null
 
   constructor(private readonly deps: AppSearchCatalogDeps) {
     this.now = deps.now ?? (() => Date.now())
     this.debounceMs = deps.debounceMs ?? DEFAULT_DEBOUNCE_MS
     this.staleAfterMs = deps.staleAfterMs ?? DEFAULT_STALE_AFTER_MS
+    this.createNativeCatalog = deps.createNativeCatalog ?? defaultCreateNativeUnifiedCatalog
     this.unsubscribeCommits = deps.subscribeCommits((providerIds) => {
       if (providerIds.includes(deps.providerId)) this.scheduleReload('index-commit')
     })
@@ -451,6 +477,10 @@ export class AppSearchCatalogService {
 
   isReady(): boolean {
     return this.ready
+  }
+
+  isNativeCatalogActive(): boolean {
+    return this.nativeCatalog !== null && this.nativeCatalogReady
   }
 
   size(): number {
@@ -472,7 +502,70 @@ export class AppSearchCatalogService {
     ) {
       this.scheduleReload('stale')
     }
-    return recallAppCatalogEntries(this.entries, query.text.trim())
+    const rawText = query.text.trim()
+    if (this.nativeCatalog && this.nativeCatalogReady && rawText.length > 0) {
+      const nativeRecall = this.recallViaNativeCatalog(rawText)
+      if (nativeRecall) {
+        return nativeRecall
+      }
+    }
+    return recallAppCatalogEntries(this.entries, rawText)
+  }
+
+  private recallViaNativeCatalog(rawText: string): AppCatalogRecall | null {
+    if (!this.nativeCatalog) return null
+    try {
+      const nativeResult = this.nativeCatalog.search(rawText.normalize('NFC'), {
+        limit: MAX_CANDIDATE_COUNT,
+        sources: [this.deps.providerId],
+        nowMs: this.now(),
+        enableTypo: true
+      })
+      const rows: AppCatalogRow[] = []
+      const seen = new Set<AppCatalogRow>()
+      let precise = 0
+      let prefix = 0
+      let fts = 0
+      let ngram = 0
+      let subsequence = 0
+
+      for (const hit of nativeResult.items) {
+        const entry = this.entriesByCatalogId.get(hit.id)
+        if (!entry || seen.has(entry.row)) continue
+        seen.add(entry.row)
+        rows.push(entry.row)
+        const kind = hit.matchKind.toLowerCase()
+        if (kind === 'exact' || kind === 'keyword_exact' || kind === 'title_exact') {
+          precise += 1
+        } else if (kind === 'prefix' || kind === 'keyword_prefix' || kind === 'title_prefix') {
+          prefix += 1
+        } else if (kind === 'typo' || kind === 'ngram' || kind === 'fuzzy_typo') {
+          ngram += 1
+        } else if (kind === 'subsequence' || kind === 'acronym' || kind === 'initials') {
+          subsequence += 1
+        } else {
+          fts += 1
+        }
+      }
+
+      return {
+        rows,
+        isFuzzySearch: precise === 0 && prefix === 0,
+        stats: {
+          precise,
+          prefix,
+          fts,
+          ngram,
+          subsequence,
+          candidates: rows.length
+        }
+      }
+    } catch (error) {
+      log.warn('NativeUnifiedCatalog search failed; falling back to JS app catalog', {
+        error
+      })
+      return null
+    }
   }
 
   /** Coalesces bursts of writes into one reload; a reload already running is followed by one more. */
@@ -509,6 +602,15 @@ export class AppSearchCatalogService {
     }
     this.unsubscribeCommits?.()
     this.unsubscribeCommits = null
+    if (this.nativeCatalog) {
+      try {
+        this.nativeCatalog.clear()
+      } catch {
+        // Ignore native cleanup failures during shutdown.
+      }
+      this.nativeCatalog = null
+      this.nativeCatalogReady = false
+    }
   }
 
   private async runReload(reason: string): Promise<void> {
@@ -527,6 +629,7 @@ export class AppSearchCatalogService {
         }
       }
       const rowsByItemId = new Map<string, AppCatalogRow>()
+      const entriesByCatalogId = new Map<string, AppCatalogEntry>()
       for (const entry of entries) {
         const info = this.deps.toScannedInfo(entry.row)
         const ids = resolveAppItemIds({
@@ -541,14 +644,58 @@ export class AppSearchCatalogService {
             rowsByItemId.set(id, entry.row)
           }
         }
+        const baseCatalogId = entry.itemId || String(entry.row.id)
+        const catalogId = entriesByCatalogId.has(baseCatalogId)
+          ? `${baseCatalogId}#${entry.row.id}`
+          : baseCatalogId
+        entriesByCatalogId.set(catalogId, entry)
       }
+
+      if (this.disposed) return
+
+      let nativeReady = false
+      if (!this.nativeCatalog) {
+        this.nativeCatalog = this.createNativeCatalog()
+      }
+      if (this.nativeCatalog) {
+        try {
+          const nativeItems: NativeCatalogItemInput[] = []
+          for (const [catalogId, entry] of entriesByCatalogId) {
+            nativeItems.push({
+              id: catalogId,
+              source: this.deps.providerId,
+              title: entry.title,
+              subtitle: entry.row.path,
+              keywords: Array.from(entry.keywords),
+              category: 'app'
+            })
+          }
+          this.nativeCatalog.replaceSource(this.deps.providerId, nativeItems)
+          nativeReady = true
+        } catch (error) {
+          log.warn('NativeUnifiedCatalog sync failed; falling back to JS app catalog', {
+            error
+          })
+          this.nativeCatalog = null
+          nativeReady = false
+        }
+      }
+
       this.entries = entries
+      this.entriesByCatalogId = entriesByCatalogId
       this.rowsByItemId = rowsByItemId
+      this.nativeCatalogReady = nativeReady
       this.loadedAt = this.now()
       this.ready = true
+      void warmLocalFileExistencePaths(rows.map((row) => row.extensions.icon))
       this.deps.onSnapshotReplaced?.()
       log.debug('App search catalog loaded', {
-        meta: { reason, entries: entries.length, durationMs: this.loadedAt - startedAt }
+        meta: {
+          reason,
+          entries: entries.length,
+          nativeCatalog: nativeReady,
+          durationMs: this.loadedAt - startedAt
+        }
       })
     } catch (error) {
       // The previous snapshot stays in service; a catalog that failed to refresh is still a

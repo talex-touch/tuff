@@ -28,6 +28,7 @@ import { recordAcceptedExecute, resolveExecuteEventId } from '../../search-engin
 import type { FileIndexSettings } from './types'
 import { EverythingIconCache } from './everything-icon-cache'
 import { getFileAssetBridge, type IndexedFileAssets } from './file-asset-bridge'
+import { getNativeFileArenaCoverage } from './native-file-arena-coverage'
 import { getDirectoryLevelExclusionReason, mapFileToTuffItem } from './utils'
 import { isLinkedWorktreeRoot } from './file-traversal-policy'
 
@@ -279,6 +280,27 @@ function isWithinMacSpotlightSearchRoots(
   return findMacSpotlightSearchRootKeyByKey(normalizeMacSpotlightPathKey(filePath), roots) !== null
 }
 
+function resolveUncoveredSpotlightRoots(
+  searchRoots: readonly MacSpotlightSearchRoot[],
+  arenaRoots: readonly string[]
+): MacSpotlightSearchRoot[] {
+  const arenaKeys = Array.from(
+    new Set(
+      arenaRoots
+        .filter((root): root is string => typeof root === 'string' && root.trim().length > 0)
+        .map((root) => normalizeMacSpotlightPathKey(root))
+    )
+  )
+  if (arenaKeys.length === 0) return [...searchRoots]
+  return searchRoots.filter(
+    (root) =>
+      !arenaKeys.some(
+        (arenaKey) =>
+          arenaKey === '/' || root.key === arenaKey || root.key.startsWith(`${arenaKey}/`)
+      )
+  )
+}
+
 let cachedMacHomePath: string | null = null
 let cachedMacICloudRootKey: string | null = null
 
@@ -504,9 +526,18 @@ abstract class BaseNativeFileSearchProvider implements NativeFileSearchProvider 
     return process.platform === this.capabilities.platform && this.available
   }
 
+  protected isSupersededByNativeIndex(_query: TuffQuery): boolean {
+    return false
+  }
+
   async onSearch(query: TuffQuery, signal: AbortSignal): Promise<TuffSearchResult> {
     const searchText = query.text.trim()
-    if (!searchText || !this.isSearchReady() || signal.aborted) {
+    if (
+      !searchText ||
+      !this.isSearchReady() ||
+      signal.aborted ||
+      this.isSupersededByNativeIndex(query)
+    ) {
       return emptyResult(query)
     }
 
@@ -694,12 +725,27 @@ class MacSpotlightFileProvider extends BaseNativeFileSearchProvider {
     )
   }
 
+  protected override isSupersededByNativeIndex(_query: TuffQuery): boolean {
+    const coverage = getNativeFileArenaCoverage()
+    if (!coverage?.isActive()) return false
+    const searchRoots = getMacSpotlightSearchRoots()
+    if (searchRoots.length === 0) return true
+    return resolveUncoveredSpotlightRoots(searchRoots, coverage.getActiveRoots()).length === 0
+  }
+
   protected async searchNative(
     text: string,
     signal: AbortSignal
   ): Promise<NativeFileSearchResult[]> {
     if (signal.aborted) return []
-    const searchRoots = getMacSpotlightSearchRoots()
+    const allSearchRoots = getMacSpotlightSearchRoots()
+    if (allSearchRoots.length === 0) {
+      return []
+    }
+    const coverage = getNativeFileArenaCoverage()
+    const searchRoots = coverage?.isActive()
+      ? resolveUncoveredSpotlightRoots(allSearchRoots, coverage.getActiveRoots())
+      : allSearchRoots
     if (searchRoots.length === 0) {
       return []
     }
@@ -861,5 +907,6 @@ export const linuxNativeFileProvider = new LinuxNativeFileProvider()
 
 export const __test__ = {
   createMacSpotlightSearchRoots,
-  isWithinMacSpotlightSearchRoots
+  isWithinMacSpotlightSearchRoots,
+  resolveUncoveredSpotlightRoots
 }

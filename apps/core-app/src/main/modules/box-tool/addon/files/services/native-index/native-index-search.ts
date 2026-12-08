@@ -5,12 +5,18 @@ import { TuffSearchResultBuilder } from '@talex-touch/utils'
 import { toTfileUrl } from '@talex-touch/utils/network'
 import type {
   NativeArenaSearchMatchItem,
-  NativeFileArenaHandle
+  NativeFileArenaHandle,
+  NativeScanFilterOptions
 } from '@talex-touch/tuff-native/file-index'
 import type { files as filesSchema } from '../../../../../../db/schema'
 import { normalizeTuffItemLocalAssets } from '../../../../../../utils/local-renderable-assets'
 import type { FileTypeTag } from '../../constants'
 import type { FileProviderSearchFilters } from '../file-provider-search-result-service'
+import type {
+  ExtendedNativeArenaSearchMatchItem,
+  ExtendedNativeArenaSearchOptions,
+  ExtendedNativeFileArenaHandle
+} from './native-index-extended-types'
 import { NativeScanPolicy, isSearchableNativeEntry } from './native-scan-policy'
 
 type FileRecord = typeof filesSchema.$inferSelect
@@ -23,6 +29,8 @@ export interface NativeIndexSearchDeps {
   arena: NativeFileArenaHandle
   watchRoots: readonly string[]
   scanPolicy: NativeScanPolicy
+  filterOptions?: NativeScanFilterOptions
+  enableRustVerifyExists?: boolean
   isPathAdmitted: (filePath: string) => boolean
   buildItem: (file: FileRecord, extensions: Record<string, string>) => TuffItem
   extractFilters: (rawText: string) => FileProviderSearchFilters
@@ -37,6 +45,13 @@ export interface NativeIndexSearchDeps {
     isDirectory: () => boolean
     isSymbolicLink: () => boolean
   }>
+}
+
+function supportsRustVerifySearch(arena: NativeFileArenaHandle): boolean {
+  const ext = arena as ExtendedNativeFileArenaHandle
+  return (
+    typeof ext.appendDeltaWal === 'function' || typeof ext.compactSnapshotIfNeeded === 'function'
+  )
 }
 
 function isMissingPathError(error: unknown): boolean {
@@ -111,6 +126,52 @@ interface VerifiedCandidate {
   finalScore: number
 }
 
+function buildScoredNativeCandidate(
+  candidate: NativeArenaSearchMatchItem,
+  stat: { size: number; mtime: Date; ctime: Date; isDirectory: () => boolean },
+  idxSeed: number,
+  rawText: string,
+  hasTypeBoost: number,
+  now: number,
+  buildItem: NativeIndexSearchDeps['buildItem']
+): VerifiedCandidate | null {
+  const record = buildSyntheticFileRecord(candidate, stat, idxSeed)
+  const baseItem = buildItem(record, {})
+  const ageDays = Math.max(0, (now - stat.mtime.getTime()) / 86_400_000)
+  const recencyScore = Math.exp(-0.05 * ageDays)
+  const finalScore = Math.min(1, candidate.score * 0.85 + recencyScore * 0.15 + hasTypeBoost)
+
+  baseItem.scoring = {
+    final: finalScore,
+    match: candidate.score,
+    recency: recencyScore,
+    frequency: 0,
+    base: recencyScore,
+    match_details:
+      candidate.matchKind === 'exact' || candidate.matchKind === 'prefix'
+        ? { type: 'exact', query: rawText }
+        : { type: 'fuzzy', query: rawText, confidence: candidate.score }
+  }
+  const matchRanges = candidate.matchedRanges.map(([start, end]) => ({ start, end }))
+  baseItem.meta ??= {}
+  baseItem.meta.usage = { clickCount: 0 }
+  baseItem.meta.extension = {
+    ...(baseItem.meta.extension ?? {}),
+    matchResult: matchRanges,
+    search: {
+      keywordMatch: candidate.matchKind === 'exact' || candidate.matchKind === 'prefix',
+      ftsScore: 0,
+      fuzzyScore: candidate.score,
+      semanticScore: 0,
+      matchKind: candidate.matchKind
+    }
+  }
+
+  const normalizedItem = normalizeVerifiedNativeItem(baseItem, record)
+  if (!normalizedItem) return null
+  return { item: normalizedItem, finalScore }
+}
+
 /**
  * Inspects ranked candidates with a bounded concurrency pool in demand-sized windows so healthy
  * indexes `lstat` at most 50 entries without wave stalls, while stale hits trigger targeted backfill
@@ -146,42 +207,15 @@ export async function verifyCandidatesWithLazyLstat(
       ) {
         return null
       }
-
-      const record = buildSyntheticFileRecord(candidate, stat, idxSeed)
-      const baseItem = deps.buildItem(record, {})
-      const ageDays = Math.max(0, (now - stat.mtime.getTime()) / 86_400_000)
-      const recencyScore = Math.exp(-0.05 * ageDays)
-      const finalScore = Math.min(1, candidate.score * 0.85 + recencyScore * 0.15 + hasTypeBoost)
-
-      baseItem.scoring = {
-        final: finalScore,
-        match: candidate.score,
-        recency: recencyScore,
-        frequency: 0,
-        base: recencyScore,
-        match_details:
-          candidate.matchKind === 'exact' || candidate.matchKind === 'prefix'
-            ? { type: 'exact', query: rawText }
-            : { type: 'fuzzy', query: rawText, confidence: candidate.score }
-      }
-      const matchRanges = candidate.matchedRanges.map(([start, end]) => ({ start, end }))
-      baseItem.meta ??= {}
-      baseItem.meta.usage = { clickCount: 0 }
-      baseItem.meta.extension = {
-        ...(baseItem.meta.extension ?? {}),
-        matchResult: matchRanges,
-        search: {
-          keywordMatch: candidate.matchKind === 'exact' || candidate.matchKind === 'prefix',
-          ftsScore: 0,
-          fuzzyScore: candidate.score,
-          semanticScore: 0,
-          matchKind: candidate.matchKind
-        }
-      }
-
-      const normalizedItem = normalizeVerifiedNativeItem(baseItem, record)
-      if (!normalizedItem) return null
-      return { item: normalizedItem, finalScore }
+      return buildScoredNativeCandidate(
+        candidate,
+        stat,
+        idxSeed,
+        rawText,
+        hasTypeBoost,
+        now,
+        deps.buildItem
+      )
     } catch (error) {
       if (isMissingPathError(error)) {
         stalePaths.push(candidate.path)
@@ -269,18 +303,38 @@ export async function executeNativeArenaSearch(
 
   const arenaExtensions =
     hasMixedFolderAndExtensions || rawExtensions.length === 0 ? undefined : rawExtensions
+  const useRustVerify =
+    deps.enableRustVerifyExists ?? (!deps.lstat && supportsRustVerifySearch(deps.arena))
 
-  const outcome = await deps.arena.search(filters.text, {
-    limit: NATIVE_SEARCH_CANDIDATE_POOL,
-    extensions: arenaExtensions,
-    typeFilter
-  })
+  const searchOptions: ExtendedNativeArenaSearchOptions = useRustVerify
+    ? {
+        limit: hasMixedFolderAndExtensions
+          ? NATIVE_SEARCH_CANDIDATE_POOL
+          : NATIVE_SEARCH_RESULT_LIMIT,
+        candidatePoolLimit: NATIVE_SEARCH_CANDIDATE_POOL,
+        extensions: arenaExtensions,
+        typeFilter,
+        enableTypo: true,
+        verifyExists: true,
+        watchRoots: [...deps.watchRoots],
+        ...(deps.filterOptions ? { verifyFilter: deps.filterOptions } : {})
+      }
+    : {
+        limit: NATIVE_SEARCH_CANDIDATE_POOL,
+        extensions: arenaExtensions,
+        typeFilter
+      }
+
+  const outcome = await (deps.arena as ExtendedNativeFileArenaHandle).search(
+    filters.text,
+    searchOptions
+  )
 
   if (signal.aborted) {
     return new TuffSearchResultBuilder(query).build()
   }
 
-  const filteredCandidates: NativeArenaSearchMatchItem[] = []
+  const filteredCandidates: ExtendedNativeArenaSearchMatchItem[] = []
   for (const item of outcome.items) {
     if (!deps.isPathAdmitted(item.path)) continue
     if (!isSearchableNativeEntry(item.path, item.name, item.isDir, deps.watchRoots)) continue
@@ -292,14 +346,58 @@ export async function executeNativeArenaSearch(
     filteredCandidates.push(item)
   }
 
-  const { liveItems, stalePaths } = await verifyCandidatesWithLazyLstat(
-    filteredCandidates,
-    rawText,
-    filters,
-    signal,
-    deps
-  )
+  const preVerified = filteredCandidates.filter((item) => item.verified === true)
+  const unverified = filteredCandidates.filter((item) => item.verified !== true)
 
+  let liveItems: TuffItem[]
+  const stalePathSet = new Set<string>(Array.isArray(outcome.stalePaths) ? outcome.stalePaths : [])
+
+  if (preVerified.length > 0 && unverified.length === 0) {
+    const now = Date.now()
+    const hasTypeBoost = filters.typeFilters.size > 0 ? 0.08 : 0
+    const scored: VerifiedCandidate[] = []
+    for (
+      let index = 0;
+      index < preVerified.length && scored.length < NATIVE_SEARCH_RESULT_LIMIT;
+      index += 1
+    ) {
+      const candidate = preVerified[index]!
+      const mtimeMs = Number.isFinite(candidate.mtimeMs)
+        ? candidate.mtimeMs
+        : candidate.mtimeSec * 1000
+      const ctimeMs =
+        typeof candidate.ctimeMs === 'number' && Number.isFinite(candidate.ctimeMs)
+          ? candidate.ctimeMs
+          : mtimeMs
+      const built = buildScoredNativeCandidate(
+        candidate,
+        {
+          size:
+            typeof candidate.size === 'number' && Number.isFinite(candidate.size)
+              ? candidate.size
+              : 0,
+          mtime: new Date(mtimeMs),
+          ctime: new Date(ctimeMs),
+          isDirectory: () => candidate.isDir
+        },
+        index,
+        rawText,
+        hasTypeBoost,
+        now,
+        deps.buildItem
+      )
+      if (built) scored.push(built)
+    }
+    scored.sort((a, b) => b.finalScore - a.finalScore)
+    liveItems = scored.map((entry) => entry.item)
+  } else {
+    const { liveItems: jsVerifiedItems, stalePaths: jsStalePaths } =
+      await verifyCandidatesWithLazyLstat(filteredCandidates, rawText, filters, signal, deps)
+    liveItems = jsVerifiedItems
+    for (const stale of jsStalePaths) stalePathSet.add(stale)
+  }
+
+  const stalePaths = Array.from(stalePathSet)
   if (stalePaths.length > 0) {
     deps.onStalePathsDetected(stalePaths)
   }

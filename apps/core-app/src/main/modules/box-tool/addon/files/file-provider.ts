@@ -50,9 +50,7 @@ import process from 'node:process'
 import { StorageList, TuffInputType } from '@talex-touch/utils'
 import { fileFilterService } from '@talex-touch/utils/common/file-filter-service'
 import { runAdaptiveTaskQueue } from '@talex-touch/utils/common/utils'
-import { OpenerEvents } from '@talex-touch/utils/transport/events'
-
-import { getTuffTransportMain, type ITuffTransportMain } from '@talex-touch/utils/transport/main'
+import type { ITuffTransportMain } from '@talex-touch/utils/transport/main'
 import {
   IndexedWriteFlushSnapshotService,
   IndexedSourceResetReasons,
@@ -67,7 +65,7 @@ import { t } from '../../../../utils/i18n-helper'
 import emptyOpenerSvg from '../../../../../renderer/src/assets/svg/EmptyAppPlaceholder.svg?raw'
 import { dbWriteScheduler } from '../../../../db/db-write-scheduler'
 import { scheduleDbWrite } from '../../../../db/db-write'
-import { fileIndexProgress, files as filesSchema, fileTypeIs } from '../../../../db/schema'
+import { files as filesSchema, fileTypeIs } from '../../../../db/schema'
 import { isSqliteBusyError } from '../../../../db/sqlite-retry'
 import { createDbUtils } from '../../../../db/utils'
 import { appTaskGate } from '../../../../service/app-task-gate'
@@ -119,6 +117,7 @@ import {
   readFileRowsByPath
 } from './services/file-provider-subtree-persist-service'
 import { FileProviderOpenerService } from './services/file-provider-opener-service'
+import { registerFileOpenersChannel } from './services/file-provider-openers-channel'
 import {
   FileProviderIncrementalQueueService,
   type FileProviderIncrementalAction,
@@ -131,7 +130,10 @@ import {
 } from './services/file-provider-incremental-write-service'
 import { FileProviderEmbeddingIndexService } from './services/file-provider-embedding-index-service'
 import { FileProviderIndexRuntimeService } from './services/file-provider-index-runtime-service'
-import { computeFileIndexStats } from './services/file-provider-index-stats'
+import {
+  computeFileIndexStats,
+  queryFailedFileSummaries
+} from './services/file-provider-index-stats'
 import {
   buildFileProviderRuntimeEvidence,
   buildIndexWorkerWorkload,
@@ -211,12 +213,12 @@ import {
 } from './file-provider-index-contracts'
 import { resolveFileProviderBaseWatchPaths } from './file-provider-watch-paths'
 import {
+  awaitShutdownTaskWithTimeout,
   awaitWithAbort,
   sleepWithAbort,
   yieldToEventLoop
 } from './services/file-provider-async-utils'
 import {
-  classifyFailedFileIndexError,
   mapFileToIndexedSourceRecord,
   mapWorkerResultToIndexedSourceRecord,
   toFileTimestamp
@@ -438,6 +440,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     getDbUtils: () => this.dbUtils,
     isShuttingDown: () => this.shuttingDown,
     isSearchSplitEnabled: () => this.isSearchSplitEnabledNow(),
+    isNativeNonContentMode: () => Boolean(this.nativeIndexBridge?.ownsNonContentIndex()),
     isRuntimeReady: () => Boolean(this.dbUtils && this.indexedSourceRuntimeMutationDelegate),
     getRuntimeMutationDelegate: () => this.requireRuntimeMutationDelegate(),
     getMaintenance: () => this.maintenanceService,
@@ -485,7 +488,8 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       isSearchSplitEnabled: () =>
         Boolean(this.initializationContext?.databaseManager.isSearchSplitEnabled()),
       execSearchIndexWrite: async (statements, mode) =>
-        await searchIndexWriter.execWrite(statements, mode)
+        await searchIndexWriter.execWrite(statements, mode),
+      isNativeNonContentMode: () => Boolean(this.nativeIndexBridge?.ownsNonContentIndex())
     })
     this.assetService = new FileProviderAssetService({
       getDbUtils: () => this.dbUtils,
@@ -999,23 +1003,8 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     this.filePersistenceReady = null
   }
 
-  private async awaitShutdownProducer(task: Promise<unknown>, label: string): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        reject(new Error(`FILE_PROVIDER_SHUTDOWN_PRODUCER_TIMEOUT:${label}`))
-      }, FILE_INDEX_SEARCH_DRAIN_TIMEOUT_MS)
-      timeout.unref?.()
-      void task.then(
-        () => {
-          clearTimeout(timeout)
-          resolve()
-        },
-        (error) => {
-          clearTimeout(timeout)
-          reject(error)
-        }
-      )
-    })
+  private awaitShutdownProducer(task: Promise<unknown>, label: string): Promise<void> {
+    return awaitShutdownTaskWithTimeout(task, label, FILE_INDEX_SEARCH_DRAIN_TIMEOUT_MS)
   }
 
   public async prepareForSearchIndexShutdown(): Promise<void> {
@@ -1447,6 +1436,46 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     this.syncWatchServiceState()
   }
 
+  private async runSqliteBackgroundStartup(reason: string): Promise<void> {
+    const workerReady = await this.ensureSearchIndexWorkerReady(reason)
+    if (this.shuttingDown) return
+    this.initializeBackgroundTaskService()
+    if (workerReady) {
+      await this.contentIndexPolicyService.reconcileAtStartup()
+      if (this.shuttingDown) return
+    }
+    await this.ensureFileSystemWatchers()
+    if (this.shuttingDown) return
+
+    if (workerReady) {
+      this.backgroundStartupReady = true
+      void this.bootPassService.maybeRunHotCatchup()
+      this.maintenanceService.scheduleFileMaintenance()
+      void this.bootPassService.maybeRunBootstrapReindex()
+      this.bootPassService.schedulePathNormalizationMigration()
+      this.assetService.scheduleLegacyIconMigration(
+        Math.max(30_000, getStartupDegradeWindowRemainingMs())
+      )
+      void this.nativeIndexBridge.startIfSupported()
+    } else {
+      const error = new Error('Search index worker initialization failed')
+      this.backgroundStartupError = error
+      const report = operationalErrorService.report({
+        domain: 'file-index',
+        operation: 'background-startup.worker-ready',
+        error,
+        code: 'FILE_INDEX_STARTUP_WORKER_UNAVAILABLE',
+        retryable: true,
+        userImpact: 'degraded'
+      })
+      this.backgroundStartupFailure = {
+        code: report.code,
+        retryable: report.retryable,
+        reportId: report.id
+      }
+    }
+  }
+
   private scheduleBackgroundStartupTasks(loadStart: number): void {
     if (this.shuttingDown || this.backgroundStartupPromise) return
 
@@ -1459,49 +1488,19 @@ class FileProvider implements ISearchProvider<ProviderContext> {
         await waitForIndexMaintenanceIdle(this.maintenanceService.signal)
         if (this.shuttingDown) return
         this.logDebug('FileProvider background startup running')
-
-        const workerReady = await this.ensureSearchIndexWorkerReady('startup.background')
-        if (this.shuttingDown) return
-        this.initializeBackgroundTaskService()
-        if (workerReady) {
-          await this.contentIndexPolicyService.reconcileAtStartup()
-          if (this.shuttingDown) return
-        }
-        await this.ensureFileSystemWatchers()
-        if (this.shuttingDown) return
-
-        if (workerReady) {
-          this.backgroundStartupReady = true
-          void this.bootPassService.maybeRunHotCatchup()
-          this.maintenanceService.scheduleFileMaintenance()
-          // Layer-2 safety net for the split topology: if the (rebuildable)
-          // search file holds zero index rows while watch roots exist, request
-          // one Startup scan through the normal eligibility gate. Development
-          // and production use the same path; a contained failure must never
-          // reject the startup chain.
-          void this.bootPassService.maybeRunBootstrapReindex()
-          this.bootPassService.schedulePathNormalizationMigration()
-          this.assetService.scheduleLegacyIconMigration(
-            Math.max(30_000, getStartupDegradeWindowRemainingMs())
-          )
-          this.nativeIndexBridge.startIfSupported()
-        } else {
-          const error = new Error('Search index worker initialization failed')
-          this.backgroundStartupError = error
-          const report = operationalErrorService.report({
-            domain: 'file-index',
-            operation: 'background-startup.worker-ready',
-            error,
-            code: 'FILE_INDEX_STARTUP_WORKER_UNAVAILABLE',
-            retryable: true,
-            userImpact: 'degraded'
-          })
-          this.backgroundStartupFailure = {
-            code: report.code,
-            retryable: report.retryable,
-            reportId: report.id
-          }
-        }
+        await this.nativeIndexBridge.runStartup({
+          needsLegacyContentCleanup: () =>
+            this.fileIndexSettings.contentIndexCleanupVersion < FILE_CONTENT_INDEX_POLICY_VERSION,
+          runLegacyContentCleanup: async () => {
+            if (await this.ensureSearchIndexWorkerReady('startup.content-cleanup')) {
+              await this.contentIndexPolicyService.reconcileAtStartup()
+            }
+          },
+          markStartupReady: () => {
+            this.backgroundStartupReady = true
+          },
+          runSqliteStartup: () => this.runSqliteBackgroundStartup('startup.background')
+        })
       })
       .catch((error) => {
         const normalizedError = error instanceof Error ? error : new Error(String(error))
@@ -1545,7 +1544,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
 
   private async runAutoIndexing(): Promise<boolean> {
     if (this.shuttingDown || isIndexFullFailure(this.initializationFailure)) return false
-    if (this.nativeIndexBridge.isActive()) return true
+    if (this.nativeIndexBridge.ownsNonContentIndex()) return true
     const decision = await this.shouldRunAutoIndexing()
     if (!decision.allowed) {
       this.logDebug('Auto index scan skipped', {
@@ -1742,6 +1741,11 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     if (request.reason === IndexedSourceScanReasons.SchemaMigration) {
       throw new Error('FILE_SCHEMA_MIGRATION_REQUIRES_STREAMING_SNAPSHOT')
     }
+    const nativeScan = await this.nativeIndexBridge.tryHandleScan(
+      request,
+      Boolean(options?.onRecordBatch)
+    )
+    if (nativeScan) return nativeScan
 
     const batches: IndexedSourceRecordBatch[] = []
     await this.ensureFileSystemWatchers()
@@ -1844,6 +1848,8 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     request: IndexedSourceReconcileRequest
   ): Promise<IndexedSourceReconcileResult> {
     if (this.shuttingDown) throw new Error('FILE_PROVIDER_SHUTTING_DOWN')
+    const nativeReconcile = this.nativeIndexBridge.tryHandleReconcile(request)
+    if (nativeReconcile) return nativeReconcile
     if (request.reason === FILE_WATCH_SUBTREE_RECONCILE_REASON) {
       for (const root of request.roots ?? [])
         await this.maintenanceService.scheduleChangedFilterScope(root.path)
@@ -1875,6 +1881,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   public async handleIndexedSourceWatchEvent(
     event: IndexedSourceWatchEvent
   ): Promise<IndexedSourceDelta[]> {
+    if (this.nativeIndexBridge.ownsNonContentIndex()) return []
     await this.maintenanceService.scheduleChangedFilterScope(event.path)
     return await this.watchSubtreeReconcileService.handleWatchEvent(event)
   }
@@ -1972,49 +1979,12 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   }
 
   public registerOpenersChannel(contextOrTransport?: ProviderContext | ITuffTransportMain): void {
-    if (this.openersChannelRegistered) {
-      return
-    }
-
-    let transport: ITuffTransportMain | null = null
-    if (
-      contextOrTransport &&
-      'on' in contextOrTransport &&
-      typeof contextOrTransport.on === 'function'
-    ) {
-      transport = contextOrTransport
-    } else if (contextOrTransport && 'touchApp' in contextOrTransport) {
-      const channel = contextOrTransport.touchApp.channel
-      const keyManager =
-        channel && typeof channel === 'object' && 'keyManager' in channel
-          ? channel.keyManager
-          : channel
-      transport = getTuffTransportMain(channel, keyManager)
-    }
-
-    if (!transport) {
-      return
-    }
-
-    const resolveOpenerHandler = async (payload: { extension?: string }) => {
-      const extension = typeof payload?.extension === 'string' ? payload.extension : null
-      if (!extension) {
-        return null
-      }
-
-      try {
-        return await this.openerService.getOpenerForExtension(extension)
-      } catch (error) {
-        this.logError('Failed to resolve opener for extension', error, {
-          extension
-        })
-        return null
-      }
-    }
-
-    transport.on(OpenerEvents.app.resolve, resolveOpenerHandler)
-
-    this.openersChannelRegistered = true
+    if (this.openersChannelRegistered) return
+    this.openersChannelRegistered = registerFileOpenersChannel(
+      contextOrTransport,
+      (extension) => this.openerService.getOpenerForExtension(extension),
+      (message, error, meta) => this.logError(message, error, meta)
+    )
   }
 
   public async getContentIndexSettings(): Promise<FileIndexContentSettings> {
@@ -2022,8 +1992,21 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   }
 
   public updateContentIndexSettings(contentIndexingEnabled: boolean) {
-    return this.nativeIndexBridge.updateContentIndexing(contentIndexingEnabled, (enabled) =>
-      this.contentIndexPolicyService.update(enabled)
+    return this.nativeIndexBridge.updateContentIndexing(
+      contentIndexingEnabled,
+      (enabled) => this.contentIndexPolicyService.update(enabled),
+      {
+        onContentIndexingEnabled: async () => {
+          this.indexStatsCache = null
+          if (!this.shuttingDown) {
+            await this.runSqliteBackgroundStartup('content-indexing-enabled')
+          }
+        },
+        onContentIndexingDisabled: () => {
+          this.indexStatsCache = null
+          if (this.nativeIndexBridge.ownsNonContentIndex()) this.watchService.dispose()
+        }
+      }
     )
   }
 
@@ -2044,7 +2027,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
    * 原始 Error 保留在主进程本地诊断（logError / operationalErrorService）。
    */
   public getIndexingStatus() {
-    const isIndexing = this.isInitializing !== null
+    const isIndexing = this.isInitializing !== null || this.nativeIndexBridge.isRebuilding()
     const contentSettings = this.contentIndexPolicyService.getSnapshot()
     return {
       isInitializing: isIndexing,
@@ -2136,31 +2119,8 @@ class FileProvider implements ISearchProvider<ProviderContext> {
    * 获取失败文件的安全摘要：只有 basename 和稳定分类跨越 transport 边界，
    * 绝对路径与原始解析错误仅保留在主进程本地诊断中。
    */
-  public async getFailedFiles(): Promise<FileIndexFailedFilesResult> {
-    if (!this.dbUtils) return { files: [] }
-
-    // Same home as the failed-files cleanup task reads/deletes.
-    const db = this.dbUtils.getFileIndexReadDb()
-    const rows = await db
-      .select({
-        fileId: fileIndexProgress.fileId,
-        path: filesSchema.path,
-        lastError: fileIndexProgress.lastError,
-        updatedAt: fileIndexProgress.updatedAt
-      })
-      .from(fileIndexProgress)
-      .innerJoin(filesSchema, eq(fileIndexProgress.fileId, filesSchema.id))
-      .where(eq(fileIndexProgress.status, 'failed'))
-      .limit(500)
-
-    return {
-      files: rows.map((row) => ({
-        fileId: row.fileId,
-        fileName: path.basename(row.path),
-        errorCode: classifyFailedFileIndexError(row.lastError),
-        updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null
-      }))
-    }
+  public getFailedFiles(): Promise<FileIndexFailedFilesResult> {
+    return queryFailedFileSummaries(this.dbUtils)
   }
 
   /**
@@ -2179,7 +2139,10 @@ class FileProvider implements ISearchProvider<ProviderContext> {
    * 手动触发重建索引（清空 scan_progress 强制全量扫描）
    */
   public async rebuildIndex(request?: FileIndexRebuildRequest): Promise<FileIndexRebuildResult> {
-    if (this.isInitializing && this.indexRunSource === 'manual') {
+    if (
+      (this.isInitializing && this.indexRunSource === 'manual') ||
+      this.nativeIndexBridge.isRebuilding()
+    ) {
       return {
         success: false,
         reason: 'initializing'
@@ -2213,6 +2176,23 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       batteryLevel: batteryStatus?.level ?? null,
       batteryCharging: batteryStatus?.charging ?? null
     })
+
+    if (this.nativeIndexBridge.ownsNonContentIndex()) {
+      return this.nativeIndexBridge.triggerManualRebuild({
+        battery: batteryStatus,
+        onStart: () => {
+          this.initializationFailed = false
+          this.initializationFailure = null
+          this.indexStatsCache = null
+          this.manualRebuildPendingNotification = true
+        },
+        onCompleted: () => this.notifyManualRebuildCompleted(),
+        onFailed: (error) => {
+          this.manualRebuildPendingNotification = false
+          this.logWarn('Manual native index rebuild failed', error)
+        }
+      })
+    }
 
     // 如果 onLoad 中途失败导致 dbUtils 为空，尝试用 initializationContext 重新初始化
     if (!this.dbUtils && this.initializationContext) {
@@ -2279,7 +2259,6 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     this.initializationFailed = false
     this.initializationFailure = null
     await this.ensureFileSystemWatchers()
-    this.nativeIndexBridge.rebuildIfSupported()
     this.manualRebuildPendingNotification = true
     void this.requireRuntimeMutationDelegate()
       .scanSource(IndexedSourceScanReasons.ManualRebuild)
@@ -2317,16 +2296,16 @@ class FileProvider implements ISearchProvider<ProviderContext> {
 
     if (this.isWithinWatchRoots(watchPath)) {
       if (isFileTarget) {
-        await this.preemptBackgroundIndexing()
-        this.logDebug('addWatchPath exists(root), enqueue incremental add', {
-          path: resolved,
-          watchPath
-        })
-        this.logInfo('File index addPath hit existing watch root; enqueue incremental add', {
-          path: resolved,
-          watchPath
-        })
-        this.enqueueIncrementalUpdate(resolved, 'add', { manual: true })
+        if (this.nativeIndexBridge.ownsNonContentIndex()) {
+          void this.nativeIndexBridge.upsertFileIfSupported(resolved)
+        } else {
+          await this.preemptBackgroundIndexing()
+          this.logInfo('File index addPath hit existing watch root; enqueue incremental add', {
+            path: resolved,
+            watchPath
+          })
+          this.enqueueIncrementalUpdate(resolved, 'add', { manual: true })
+        }
       }
       return { success: true, status: 'exists', path: watchPath }
     }
@@ -2351,6 +2330,11 @@ class FileProvider implements ISearchProvider<ProviderContext> {
         errorCode: report.code,
         reportId: report.id
       }
+    }
+
+    if (this.nativeIndexBridge.ownsNonContentIndex()) {
+      void this.nativeIndexBridge.syncWatchRootsIfSupported()
+      return { success: true, status: 'added', path: watchPath }
     }
 
     if (this.watchPathsRegistered) {
@@ -2975,6 +2959,10 @@ class FileProvider implements ISearchProvider<ProviderContext> {
 
   public hasSearchFilters(rawText: string): boolean {
     return this.searchResultService.hasFilters(rawText)
+  }
+
+  public isFastReady(): boolean {
+    return this.nativeIndexBridge.isActive()
   }
 
   onSearch(query: TuffQuery, signal: AbortSignal): Promise<TuffSearchResult> {

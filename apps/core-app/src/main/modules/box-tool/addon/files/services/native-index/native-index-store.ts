@@ -2,10 +2,18 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import type {
   NativeArenaIndexStats,
+  NativeDeltaEntry,
   NativeFileArenaHandle
 } from '@talex-touch/tuff-native/file-index'
+import type {
+  ExtendedNativeFileArenaHandle,
+  NativeCompactSnapshotResult,
+  NativeWalCompactOptions,
+  NativeWalStats
+} from './native-index-extended-types'
 
 export const NATIVE_ARENA_SNAPSHOT_FILE = 'file-index.arena.bin'
+export const NATIVE_ARENA_WAL_SUFFIX = '.wal'
 export const NATIVE_FSEVENTS_CHECKPOINT_FILE = 'file-index.checkpoint.json'
 
 export interface NativeFsCheckpointState {
@@ -111,13 +119,34 @@ export class NativeIndexStore {
 
   constructor(private readonly deps: NativeIndexStoreDeps) {}
 
-  public getPaths(): { snapshotPath: string; checkpointPath: string } | null {
+  public getPaths(): { snapshotPath: string; walPath: string; checkpointPath: string } | null {
     const dir = this.deps.getStorageDir()
     if (!dir) return null
+    const snapshotPath = path.join(dir, NATIVE_ARENA_SNAPSHOT_FILE)
     return {
-      snapshotPath: path.join(dir, NATIVE_ARENA_SNAPSHOT_FILE),
+      snapshotPath,
+      walPath: `${snapshotPath}${NATIVE_ARENA_WAL_SUFFIX}`,
       checkpointPath: path.join(dir, NATIVE_FSEVENTS_CHECKPOINT_FILE)
     }
+  }
+
+  public supportsDeltaWal(arena: NativeFileArenaHandle | null): boolean {
+    if (!arena) return false
+    const ext = arena as ExtendedNativeFileArenaHandle
+    return typeof ext.appendDeltaWal === 'function' || typeof ext.appendDeltaWalSync === 'function'
+  }
+
+  public runExclusive<T>(operation: () => Promise<T>): Promise<T> {
+    const next = this.persistChain.then(operation)
+    this.persistChain = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
+  }
+
+  public flush(): Promise<void> {
+    return this.persistChain
   }
 
   public async restore(
@@ -198,6 +227,11 @@ export class NativeIndexStore {
         } else {
           arena.saveSnapshot(paths.snapshotPath)
         }
+        // Clear any pre-snapshot WAL so older deltas cannot replay onto a freshly saved full snapshot.
+        await Promise.all([
+          fs.rm(paths.walPath, { force: true }).catch(() => undefined),
+          fs.rm(`${paths.walPath}.tmp`, { force: true }).catch(() => undefined)
+        ])
         if (checkpoint) {
           await fs.writeFile(tempCheckpoint, JSON.stringify(checkpoint), 'utf8')
           await fs.rename(tempCheckpoint, paths.checkpointPath)
@@ -242,15 +276,82 @@ export class NativeIndexStore {
     return await next
   }
 
+  public async appendDeltaWal(
+    arena: NativeFileArenaHandle,
+    upserts: NativeDeltaEntry[],
+    removedPaths: string[],
+    removedPrefixes: string[],
+    checkpoint: NativeFsCheckpointState | null
+  ): Promise<{ supported: boolean; persisted: boolean; walStats?: NativeWalStats }> {
+    const ext = arena as ExtendedNativeFileArenaHandle
+    if (typeof ext.appendDeltaWal !== 'function' && typeof ext.appendDeltaWalSync !== 'function') {
+      return { supported: false, persisted: false }
+    }
+    const paths = this.getPaths()
+    if (!paths) return { supported: true, persisted: false }
+
+    return await this.runExclusive(async () => {
+      const tempCheckpoint = `${paths.checkpointPath}.tmp`
+      try {
+        await fs.mkdir(path.dirname(paths.snapshotPath), { recursive: true })
+        const walStats =
+          typeof ext.appendDeltaWal === 'function'
+            ? await ext.appendDeltaWal(paths.snapshotPath, upserts, removedPaths, removedPrefixes)
+            : ext.appendDeltaWalSync!(paths.snapshotPath, upserts, removedPaths, removedPrefixes)
+        if (checkpoint) {
+          await fs.writeFile(tempCheckpoint, JSON.stringify(checkpoint), 'utf8')
+          await fs.rename(tempCheckpoint, paths.checkpointPath)
+        }
+        return { supported: true, persisted: true, walStats }
+      } catch (error) {
+        await fs.rm(tempCheckpoint, { force: true }).catch(() => undefined)
+        this.deps.logWarn('Failed to append native file index delta WAL', error)
+        return { supported: true, persisted: false }
+      }
+    })
+  }
+
+  public async compactSnapshotIfNeeded(
+    arena: NativeFileArenaHandle,
+    checkpoint: NativeFsCheckpointState | null,
+    options?: NativeWalCompactOptions
+  ): Promise<NativeCompactSnapshotResult | null> {
+    const ext = arena as ExtendedNativeFileArenaHandle
+    if (typeof ext.compactSnapshotIfNeeded !== 'function') {
+      return null
+    }
+    const paths = this.getPaths()
+    if (!paths) return null
+
+    return await this.runExclusive(async () => {
+      const tempCheckpoint = `${paths.checkpointPath}.tmp`
+      try {
+        const result = await ext.compactSnapshotIfNeeded!(paths.snapshotPath, options)
+        if (result.compacted && checkpoint) {
+          await fs.writeFile(tempCheckpoint, JSON.stringify(checkpoint), 'utf8')
+          await fs.rename(tempCheckpoint, paths.checkpointPath)
+        }
+        return result
+      } catch (error) {
+        await fs.rm(tempCheckpoint, { force: true }).catch(() => undefined)
+        this.deps.logWarn('Failed to compact native file index WAL snapshot', error)
+        return null
+      }
+    })
+  }
+
   public async wipe(): Promise<void> {
     const paths = this.getPaths()
     if (!paths) return
     const snapshotTmp = paths.snapshotPath.replace(/\.bin$/, '.tmp')
+    const walTmp = `${paths.walPath}.tmp`
     const checkpointTmp = `${paths.checkpointPath}.tmp`
     await Promise.all([
       fs.rm(paths.snapshotPath, { force: true }).catch(() => undefined),
+      fs.rm(paths.walPath, { force: true }).catch(() => undefined),
       fs.rm(paths.checkpointPath, { force: true }).catch(() => undefined),
       fs.rm(snapshotTmp, { force: true }).catch(() => undefined),
+      fs.rm(walTmp, { force: true }).catch(() => undefined),
       fs.rm(checkpointTmp, { force: true }).catch(() => undefined)
     ])
   }

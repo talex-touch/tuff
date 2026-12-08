@@ -3,14 +3,13 @@ import type {
   SearchIndexReadWorkerQueryMessage,
   SearchIndexReadWorkerResponse,
   SearchIndexReadWorkerSemanticMessage,
-  SearchIndexSemanticMatch,
   SearchIndexReadWorkerShutdownMessage
 } from './search-index-read-worker-types'
 import { lstat } from 'node:fs/promises'
 import { parentPort, workerData } from 'node:worker_threads'
 import { createClient, type Client } from '@libsql/client'
+import { NativeSemanticVectorCache } from '../../addon/files/services/native-index/native-vector-search'
 import { serializeSearchIndexWorkerError } from './search-index-worker-error'
-import { readStoredVector } from '../../../../db/embedding-vector-codec'
 
 const databasePath =
   workerData &&
@@ -24,6 +23,7 @@ if (!parentPort || !databasePath) {
 }
 
 const port = parentPort
+const semanticVectorCache = new NativeSemanticVectorCache()
 let clientPromise: Promise<Client> | null = null
 let closing: Promise<void> | null = null
 /** Settles when the query the reader is running has left the native client. */
@@ -98,65 +98,6 @@ function isSemanticRequest(value: unknown): value is SearchIndexReadWorkerSemant
   )
 }
 
-async function rankSemanticFiles(
-  client: Client,
-  request: SearchIndexReadWorkerSemanticMessage
-): Promise<SearchIndexSemanticMatch[]> {
-  const { vector, model } = request
-  const limit = Number.isFinite(request.limit) ? Math.max(0, Math.floor(request.limit)) : 0
-  if (!limit || !model || !vector.length || !vector.every(Number.isFinite)) return []
-  const cancelled = new Int32Array(request.cancelFlag)
-  let queryNorm = 0
-  for (const value of vector) queryNorm += value * value
-  if (!Number.isFinite(queryNorm) || queryNorm <= 0) return []
-  queryNorm = Math.sqrt(queryNorm)
-  const bestByFile = new Map<string, SearchIndexSemanticMatch>()
-  let cursor = 0
-  for (;;) {
-    if (Atomics.load(cancelled, 0)) return []
-    const result = await client.execute({
-      sql: 'SELECT id, source_id, embedding, content_hash FROM embeddings WHERE source_type = ? AND model = ? AND id > ? ORDER BY id LIMIT 128',
-      args: ['file', model, cursor]
-    })
-    for (const row of result.rows) {
-      if (Atomics.load(cancelled, 0)) return []
-      cursor = Number(row.id)
-      if (typeof row.source_id !== 'string') continue
-      const candidate = readStoredVector(row.embedding, vector.length)
-      if (!candidate) continue
-      let dot = 0
-      let norm = 0
-      for (let index = 0; index < vector.length; index++) {
-        const value = candidate[index]!
-        dot += vector[index] * value
-        norm += value * value
-      }
-      const score = dot / (queryNorm * Math.sqrt(norm))
-      if (
-        !Number.isFinite(score) ||
-        score <= 0.3 ||
-        score <= (bestByFile.get(row.source_id)?.score ?? -1)
-      )
-        continue
-      bestByFile.set(row.source_id, {
-        sourceId: row.source_id,
-        score,
-        contentHash: typeof row.content_hash === 'string' ? row.content_hash : null
-      })
-      if (bestByFile.size > limit) {
-        let worst: SearchIndexSemanticMatch | undefined
-        for (const entry of bestByFile.values())
-          if (!worst || entry.score < worst.score) worst = entry
-        if (worst) bestByFile.delete(worst.sourceId)
-      }
-    }
-    if (result.rows.length < 128) break
-    // Let graceful shutdown and queued port messages run between bounded pages.
-    await new Promise<void>((resolve) => setImmediate(resolve))
-  }
-  return [...bestByFile.values()].sort((left, right) => right.score - left.score)
-}
-
 function post(message: SearchIndexReadWorkerResponse): void {
   port.postMessage(message)
 }
@@ -169,7 +110,7 @@ function executeQuery(
       const client = await getClient()
       const rows =
         request.type === 'semantic-search'
-          ? await rankSemanticFiles(client, request)
+          ? await semanticVectorCache.rankSemanticFiles(client, request)
           : (await client.execute({ sql: request.sql, args: request.args as InValue[] })).rows
       // Project libSQL's null-prototype records before crossing the boundary.
       post({
@@ -204,6 +145,7 @@ async function shutdown(): Promise<void> {
   if (!closing) {
     closing = (async () => {
       await activeQuery.catch(() => undefined)
+      semanticVectorCache.clear()
       const pending = clientPromise
       clientPromise = null
       const client = await (pending ?? Promise.resolve(null)).catch(() => null)

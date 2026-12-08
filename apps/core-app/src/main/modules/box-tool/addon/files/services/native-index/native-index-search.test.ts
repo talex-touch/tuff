@@ -16,7 +16,7 @@ import {
   executeNativeArenaSearch,
   verifyCandidatesWithLazyLstat
 } from './native-index-search'
-import { NativeScanPolicy } from './native-scan-policy'
+import { NativeScanPolicy, buildNativeScanFilterOptions } from './native-scan-policy'
 
 function makeCandidate(
   index: number,
@@ -198,5 +198,74 @@ describe('native-index-search', () => {
       typeFilter: undefined
     })
     expect(result.items.map((item) => item.render.basic?.title)).toEqual(['Projects', 'notes.md'])
+  })
+
+  it('uses Rust verifyExists fast path with zero JS lstat/readdir calls and forwards Rust stalePaths', async () => {
+    const arenaSearch = vi.fn(async () => ({
+      items: [
+        {
+          ...makeCandidate(0, {
+            path: '/watch/docs/verified-report.md',
+            name: 'verified-report.md',
+            extension: 'md'
+          }),
+          size: 4096,
+          ctimeMs: 1_700_000_000_000,
+          verified: true
+        }
+      ],
+      stalePaths: ['/watch/docs/vanished.md'],
+      totalIndexed: 100,
+      bitmapRejected: 80,
+      evaluatedCandidates: 20,
+      durationMs: 0.3
+    }))
+    const readdir = vi.fn(async () => [])
+    const onStalePathsDetected = vi.fn()
+    const filterOptions = buildNativeScanFilterOptions(['/watch'])
+
+    const result = await executeNativeArenaSearch(
+      { text: 'verified' },
+      new AbortController().signal,
+      {
+        arena: {
+          search: arenaSearch,
+          appendDeltaWal: vi.fn()
+        } as unknown as NativeFileArenaHandle,
+        watchRoots: ['/watch'],
+        filterOptions,
+        scanPolicy: new NativeScanPolicy({
+          readdir,
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        buildItem: (file, exts) => mapFileToTuffItem(file, exts, 'file-provider', 'File Provider'),
+        extractFilters: () => ({
+          text: 'verified',
+          typeFilters: new Set(),
+          extensionFilters: []
+        }),
+        resolveExtensionsForTypeFilters,
+        onStalePathsDetected,
+        logDebug: vi.fn()
+      }
+    )
+
+    expect(arenaSearch).toHaveBeenCalledWith('verified', {
+      limit: NATIVE_SEARCH_RESULT_LIMIT,
+      extensions: undefined,
+      typeFilter: undefined,
+      enableTypo: true,
+      verifyExists: true,
+      watchRoots: ['/watch'],
+      verifyFilter: filterOptions,
+      candidatePoolLimit: 120
+    })
+    expect(readdir).not.toHaveBeenCalled()
+    expect(onStalePathsDetected).toHaveBeenCalledWith(['/watch/docs/vanished.md'])
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0]?.render.basic?.title).toBe('verified-report.md')
   })
 })

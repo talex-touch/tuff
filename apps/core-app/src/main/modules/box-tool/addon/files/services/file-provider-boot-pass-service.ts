@@ -80,6 +80,8 @@ export interface FileProviderBootPassServiceDeps {
   getDbUtils: () => DbUtils | null
   isShuttingDown: () => boolean
   isSearchSplitEnabled: () => boolean
+  /** True when the Rust native arena owns non-content indexing (skip SQLite boot passes). */
+  isNativeNonContentMode?: () => boolean
   /** The keyword backfill re-emits through the runtime, so it waits for both. */
   isRuntimeReady: () => boolean
   getRuntimeMutationDelegate: () => FileIndexedSourceRuntimeMutationDelegate
@@ -314,7 +316,13 @@ export class FileProviderBootPassService {
    * index is missing user-visible search capability, not background maintenance.
    */
   async maybeRunBootstrapReindex(): Promise<void> {
-    if (this.deps.isShuttingDown() || this.bootstrapReindexChecked) return
+    if (
+      this.deps.isShuttingDown() ||
+      this.bootstrapReindexChecked ||
+      this.deps.isNativeNonContentMode?.()
+    ) {
+      return
+    }
     this.bootstrapReindexChecked = true
 
     try {
@@ -363,7 +371,14 @@ export class FileProviderBootPassService {
    * Contained: a failure here must never reject the startup chain.
    */
   async maybeRunHotCatchup(): Promise<void> {
-    if (this.deps.isShuttingDown() || this.hotCatchupStarted || !this.deps.isRuntimeReady()) return
+    if (
+      this.deps.isShuttingDown() ||
+      this.hotCatchupStarted ||
+      !this.deps.isRuntimeReady() ||
+      this.deps.isNativeNonContentMode?.()
+    ) {
+      return
+    }
     try {
       const delegate = this.deps.getRuntimeMutationDelegate()
       const withLane = delegate.withHotSubtreeLane?.bind(delegate)

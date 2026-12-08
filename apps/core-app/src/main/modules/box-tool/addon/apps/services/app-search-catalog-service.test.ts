@@ -375,4 +375,82 @@ describe('AppSearchCatalogService lifecycle', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1)
     expect(loadRows).toHaveBeenCalledTimes(1)
   })
+
+  it('uses feature-detected NativeUnifiedCatalog fast path and falls back seamlessly on error or absence', async () => {
+    const obsidianRow = createRow(catalog[2]!)
+    const terminalRow = createRow(catalog[7]!)
+    const replaceSource = vi.fn(() => 2)
+    const clear = vi.fn()
+    const search = vi.fn(() => ({
+      items: [
+        {
+          id: '/Applications/Obsidian.app',
+          source: 'app-provider',
+          title: 'Obsidian',
+          score: 0.95,
+          matchScore: 0.95,
+          frecencyScore: 0,
+          completionBoost: 0,
+          pinned: false,
+          matchKind: 'prefix',
+          matchedRanges: [[0, 3]]
+        }
+      ],
+      totalItems: 2,
+      evaluated: 2,
+      durationMs: 0.1
+    }))
+
+    const service = new AppSearchCatalogService({
+      providerId: 'app-provider',
+      loadRows: async () => [obsidianRow, terminalRow],
+      ...deps,
+      subscribeCommits: () => () => undefined,
+      createNativeCatalog: () => ({
+        upsertItems: vi.fn(() => 0),
+        replaceSource,
+        removeItems: vi.fn(() => 0),
+        clearSource: vi.fn(() => 0),
+        clear,
+        setPinned: vi.fn(() => false),
+        updateUsage: vi.fn(() => false),
+        recordCompletion: vi.fn(),
+        clearCompletions: vi.fn(),
+        search
+      })
+    })
+
+    await service.reload('native-test')
+    expect(service.isNativeCatalogActive()).toBe(true)
+    expect(replaceSource).toHaveBeenCalledWith(
+      'app-provider',
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: '/Applications/Obsidian.app',
+          title: 'Obsidian',
+          source: 'app-provider'
+        })
+      ])
+    )
+
+    const nativeRecall = service.recall({ text: 'obs' } as never)
+    expect(search).toHaveBeenCalledWith(
+      'obs',
+      expect.objectContaining({ sources: ['app-provider'], enableTypo: true })
+    )
+    expect(names(nativeRecall.rows)).toEqual(['Obsidian'])
+    expect(nativeRecall.isFuzzySearch).toBe(false)
+    expect(nativeRecall.stats.prefix).toBe(1)
+
+    // Seamless fallback to JS funnel when native search throws.
+    search.mockImplementationOnce(() => {
+      throw new Error('native search panic')
+    })
+    const fallbackRecall = service.recall({ text: 'term' } as never)
+    expect(names(fallbackRecall.rows)).toEqual(['Terminal'])
+
+    service.dispose()
+    expect(clear).toHaveBeenCalledTimes(1)
+    expect(service.isNativeCatalogActive()).toBe(false)
+  })
 })

@@ -240,4 +240,103 @@ describe('native-index-store', () => {
     expect(malformed.restored).toBe(false)
     expect(malformed.wipedReason).toBe('checkpoint-invalid-or-roots-changed')
   })
+
+  it('appends incremental deltas to Delta WAL without rewriting full snapshot, compacts on threshold, and wipes WAL files', async () => {
+    const store = new NativeIndexStore({
+      getStorageDir: () => tmpDir,
+      logInfo: vi.fn(),
+      logDebug: vi.fn(),
+      logWarn: vi.fn()
+    })
+
+    const saveSnapshotAsync = vi.fn(async (targetPath: string) => {
+      await fs.writeFile(targetPath, 'TUFFIDX3-base')
+      return 13
+    })
+    const appendDeltaWal = vi.fn(async (snapshotPath: string) => {
+      await fs.writeFile(`${snapshotPath}.wal`, 'wal-frame-1')
+      return {
+        walBytes: 128,
+        frameCount: 1,
+        totalOps: 2,
+        snapshotBytes: 13,
+        needsCompaction: false
+      }
+    })
+    const compactSnapshotIfNeeded = vi.fn(async () => ({
+      compacted: true,
+      snapshotBytes: 256,
+      previousWalBytes: 128,
+      previousWalFrames: 1
+    }))
+
+    const arena = {
+      saveSnapshotAsync,
+      appendDeltaWal,
+      compactSnapshotIfNeeded
+    } as unknown as NativeFileArenaHandle
+
+    expect(store.supportsDeltaWal(arena)).toBe(true)
+
+    const checkpoint = {
+      version: 1 as const,
+      watchRootsKey: buildWatchRootsKey(['/watch']),
+      volumeUuid: 'vol-wal',
+      lastEventId: '300',
+      updatedAt: 1_700_000_000_000
+    }
+    expect(await store.persist(arena, checkpoint)).toBe(true)
+    expect(saveSnapshotAsync).toHaveBeenCalledTimes(1)
+
+    // Delta append writes WAL + checkpoint without rewriting full snapshot.
+    const walResult = await store.appendDeltaWal(
+      arena,
+      [{ dir: '/watch', name: 'note.md', isDir: false, mtimeSec: 1_700_000_001 }],
+      ['/watch/old.md'],
+      [],
+      { ...checkpoint, lastEventId: '301' }
+    )
+    expect(walResult.supported).toBe(true)
+    expect(walResult.persisted).toBe(true)
+    expect(walResult.walStats?.walBytes).toBe(128)
+    expect(appendDeltaWal).toHaveBeenCalledTimes(1)
+    expect(saveSnapshotAsync).toHaveBeenCalledTimes(1)
+    expect(compactSnapshotIfNeeded).not.toHaveBeenCalled()
+
+    // Compaction runs via compactSnapshotIfNeeded when Rust reports needsCompaction: true.
+    appendDeltaWal.mockResolvedValueOnce({
+      walBytes: 8 * 1024 * 1024,
+      frameCount: 512,
+      totalOps: 4000,
+      snapshotBytes: 256,
+      needsCompaction: true
+    })
+    const secondWalResult = await store.appendDeltaWal(
+      arena,
+      [{ dir: '/watch', name: 'note2.md', isDir: false, mtimeSec: 1_700_000_002 }],
+      [],
+      [],
+      { ...checkpoint, lastEventId: '302' }
+    )
+    expect(secondWalResult.walStats?.needsCompaction).toBe(true)
+    const compactResult = await store.compactSnapshotIfNeeded(arena, {
+      ...checkpoint,
+      lastEventId: '302'
+    })
+    expect(compactResult?.compacted).toBe(true)
+    expect(compactSnapshotIfNeeded).toHaveBeenCalledTimes(1)
+    expect(saveSnapshotAsync).toHaveBeenCalledTimes(1)
+
+    // Full persist() clears any stale WAL so older deltas cannot replay onto a fresh base snapshot.
+    const paths = store.getPaths()!
+    await fs.writeFile(paths.walPath, 'stale-wal-before-full-save')
+    expect(await store.persist(arena, checkpoint)).toBe(true)
+    await expect(fs.stat(paths.walPath)).rejects.toThrow()
+
+    // wipe() cleans up .wal alongside snapshot & checkpoint.
+    await fs.writeFile(paths.walPath, 'wal-leftover')
+    await store.wipe()
+    await expect(fs.stat(paths.walPath)).rejects.toThrow()
+    await expect(fs.stat(paths.snapshotPath)).rejects.toThrow()
+  })
 })

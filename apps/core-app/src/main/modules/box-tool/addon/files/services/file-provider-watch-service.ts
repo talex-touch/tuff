@@ -47,6 +47,8 @@ export interface FileProviderWatchServiceDeps {
     statements: Array<{ sql: string; args: unknown[] }>,
     mode?: 'single' | 'transaction'
   ) => Promise<unknown>
+  /** True when the Rust native file arena owns non-content indexing and FSEvents watching. */
+  isNativeNonContentMode?: () => boolean
 }
 
 export class FileProviderWatchService {
@@ -63,6 +65,9 @@ export class FileProviderWatchService {
     FileProviderWatchServiceDeps['isSearchSplitEnabled']
   >
   private readonly execSearchIndexWrite: FileProviderWatchServiceDeps['execSearchIndexWrite']
+  private readonly isNativeNonContentMode: NonNullable<
+    FileProviderWatchServiceDeps['isNativeNonContentMode']
+  >
 
   private watchPaths: string[]
   private normalizedWatchPaths: string[]
@@ -89,6 +94,7 @@ export class FileProviderWatchService {
     this.logError = deps.logError
     this.isSearchSplitEnabled = deps.isSearchSplitEnabled ?? (() => false)
     this.execSearchIndexWrite = deps.execSearchIndexWrite
+    this.isNativeNonContentMode = deps.isNativeNonContentMode ?? (() => false)
     const rootSet = resolveIndexedWatchRootSet({
       basePaths: deps.baseWatchPaths,
       normalizePath: deps.normalizePath
@@ -263,6 +269,12 @@ export class FileProviderWatchService {
     }
 
     this.loadFileIndexSettings()
+    if (this.isNativeNonContentMode()) {
+      this.logDebug(
+        'Skipping SQLite background auto-scan initialization in native non-content mode'
+      )
+      return
+    }
     this.activityTracker = AppUsageActivityTracker.getInstance()
 
     this.backgroundTaskService = BackgroundTaskService.getInstance(this.activityTracker, {
@@ -440,6 +452,9 @@ export class FileProviderWatchService {
     reason?: string
     battery?: FileIndexBatteryStatus | null
   }> {
+    if (this.isNativeNonContentMode()) {
+      return { allowed: false, reason: 'native-index-active' }
+    }
     const dbUtils = this.getDbUtils()
     const basePreflightInput = {
       autoScanEnabled: this.fileIndexSettings.autoScanEnabled,
@@ -488,6 +503,10 @@ export class FileProviderWatchService {
   async ensureFileSystemWatchers(input: {
     subscribeToFileSystemEvents: () => void
   }): Promise<void> {
+    if (this.isNativeNonContentMode()) {
+      this.logDebug('Skipping SQLite FileSystemWatcher registration in native non-content mode')
+      return
+    }
     if (this.watchPathsRegistered) {
       if (!this.fsEventsSubscribed) {
         input.subscribeToFileSystemEvents()

@@ -16,6 +16,7 @@ import type { FileTypeTag } from '../../constants'
 import type { FileProviderSearchFilters } from '../file-provider-search-result-service'
 import {
   NativeIndexFsEventsController,
+  type NativeFsDeltaPayload,
   type NativeFsDeltaSummary,
   type NativeIndexFsEventsDeps
 } from './native-index-fsevents'
@@ -85,6 +86,8 @@ async function resolveExistingRoots(
 export class FileProviderNativeIndexService {
   private arena: NativeFileArenaHandle | null = null
   private startPromise: Promise<boolean> | null = null
+  private startFailed = false
+  private rebuildInFlight: Promise<boolean> | null = null
   private stopping = false
   private ready = false
   private activeRoots: string[] = []
@@ -95,6 +98,8 @@ export class FileProviderNativeIndexService {
   private persistedSnapshotGeneration = 0
   private checkpointDirtyGeneration = 0
   private persistedCheckpointGeneration = 0
+  private hasPersistedBaseSnapshot = false
+  private pendingWalCompaction = false
   private refreshInFlight: Promise<void> | null = null
 
   private readonly scanPolicy = new NativeScanPolicy()
@@ -113,6 +118,11 @@ export class FileProviderNativeIndexService {
       getActiveRoots: () => this.activeRoots,
       getFilterOptions: () => this.getFilterOptions(),
       getStorageDir: deps.getStorageDir,
+      getWalSnapshotPath: () =>
+        this.hasPersistedBaseSnapshot && this.store.supportsDeltaWal(this.arena)
+          ? (this.store.getPaths()?.snapshotPath ?? null)
+          : null,
+      runExclusivePersistence: (operation) => this.store.runExclusive(operation),
       getCheckpoint: () => this.checkpoint,
       setCheckpoint: (next) => {
         this.checkpoint = next
@@ -125,7 +135,7 @@ export class FileProviderNativeIndexService {
           summary.mutated ??
           (summary.upserts > 0 || summary.removedPaths > 0 || summary.removedPrefixes > 0)
         if (hasMutation) {
-          this.markSnapshotDirty()
+          this.handleDeltaPersistence(summary)
         }
         if (
           hasMutation ||
@@ -151,6 +161,18 @@ export class FileProviderNativeIndexService {
 
   public isReady(): boolean {
     return this.ready && !this.stopping && this.arena !== null
+  }
+
+  public hasStartFailed(): boolean {
+    return this.startFailed
+  }
+
+  public isRebuilding(): boolean {
+    return this.rebuildInFlight !== null
+  }
+
+  public getActiveRoots(): readonly string[] {
+    return this.activeRoots
   }
 
   public getStats(): NativeArenaIndexStats | null {
@@ -199,8 +221,10 @@ export class FileProviderNativeIndexService {
       return this.startPromise
     }
 
+    this.startFailed = false
     const run = this.initializeInternal()
       .catch((error) => {
+        this.startFailed = true
         this.deps.logWarn(
           'Native file index startup failed; legacy SQLite path remains active',
           error
@@ -215,8 +239,22 @@ export class FileProviderNativeIndexService {
     return run
   }
 
-  public async rebuild(): Promise<boolean> {
-    if (this.stopping || !this.isSupported()) return false
+  public rebuild(): Promise<boolean> {
+    if (this.stopping || this.deps.isContentIndexingEnabled() || !this.isSupported()) {
+      return Promise.resolve(false)
+    }
+    if (this.rebuildInFlight) {
+      return this.rebuildInFlight
+    }
+    this.startFailed = false
+    const run = this.rebuildInternal().finally(() => {
+      if (this.rebuildInFlight === run) this.rebuildInFlight = null
+    })
+    this.rebuildInFlight = run
+    return run
+  }
+
+  private async rebuildInternal(): Promise<boolean> {
     if (!this.arena) {
       return await this.start()
     }
@@ -225,8 +263,61 @@ export class FileProviderNativeIndexService {
     this.setActiveRoots(roots)
     this.scanPolicy.clear()
     await this.performFullScan(roots)
+    if (this.stopping) return false
+    this.ready = true
     this.fsEvents.start(roots)
     return true
+  }
+
+  public async syncWatchRoots(): Promise<boolean> {
+    if (this.stopping || this.deps.isContentIndexingEnabled() || !this.isSupported()) {
+      return false
+    }
+    return await this.rebuild()
+  }
+
+  public async upsertFile(rawPath: string): Promise<boolean> {
+    if (this.stopping || this.deps.isContentIndexingEnabled() || !this.isReady() || !this.arena) {
+      return false
+    }
+    const normalized = this.deps.normalizePath(rawPath)
+    if (!normalized || !this.deps.isPathAdmitted(normalized)) return false
+    try {
+      const stat = await fs.lstat(normalized)
+      if (stat.isSymbolicLink() || stat.isDirectory()) return false
+      const dir = path.dirname(normalized)
+      const name = path.basename(normalized)
+      if (await this.scanPolicy.hasExcludedAncestorDirectory(normalized, this.activeRoots, false)) {
+        return false
+      }
+      const entry = {
+        dir,
+        name,
+        isDir: false,
+        mtimeSec: Math.max(0, Math.floor(stat.mtimeMs / 1000))
+      }
+      if (typeof this.arena.applyDeltaAsync === 'function') {
+        await this.arena.applyDeltaAsync([entry], [], [])
+      } else {
+        this.arena.applyDelta([entry], [], [])
+      }
+      this.persistDeltaOrMarkDirty({ upserts: [entry], removedPaths: [], removedPrefixes: [] })
+      this.deps.onIndexMutated?.({
+        kind: 'delta',
+        summary: {
+          upserts: 1,
+          removedPaths: 0,
+          removedPrefixes: 0,
+          hasFreshRecommendableFile: false,
+          hasSubtreeRecommendableFile: false,
+          stormCollapsed: false,
+          mutated: true
+        }
+      })
+      return true
+    } catch {
+      return false
+    }
   }
 
   public async stop(): Promise<void> {
@@ -238,18 +329,32 @@ export class FileProviderNativeIndexService {
 
     await this.fsEvents.stop()
     await this.startPromise?.catch(() => undefined)
+    await this.rebuildInFlight?.catch(() => undefined)
     await this.refreshInFlight?.catch(() => undefined)
+    await this.store.flush()
 
     if (this.hasPendingSnapshotChanges() && this.arena) {
       await this.persistCurrentSnapshot()
-    } else if (this.hasPendingCheckpointChanges() && this.checkpoint && this.arena) {
-      await this.persistCurrentCheckpoint()
+    } else if (this.arena) {
+      if (this.pendingWalCompaction && this.store.supportsDeltaWal(this.arena)) {
+        this.pendingWalCompaction = false
+        const compacted = await this.store.compactSnapshotIfNeeded(this.arena, this.checkpoint)
+        if (compacted?.compacted) {
+          this.persistedCheckpointGeneration = this.checkpointDirtyGeneration
+        }
+      }
+      if (this.hasPendingCheckpointChanges() && this.checkpoint) {
+        await this.persistCurrentCheckpoint()
+      }
     }
 
     this.scanPolicy.clear()
     this.cachedFilterOptions = null
     this.checkpoint = null
+    this.hasPersistedBaseSnapshot = false
+    this.pendingWalCompaction = false
     this.ready = false
+    this.startFailed = false
     this.arena = null
     this.stopping = false
     this.fsEvents.resetStoppingState()
@@ -265,6 +370,7 @@ export class FileProviderNativeIndexService {
       arena,
       watchRoots: this.activeRoots,
       scanPolicy: this.scanPolicy,
+      filterOptions: this.getFilterOptions(),
       isPathAdmitted: this.deps.isPathAdmitted,
       buildItem: this.deps.buildItem,
       extractFilters: this.deps.extractFilters,
@@ -274,7 +380,11 @@ export class FileProviderNativeIndexService {
         if (stalePaths.length === 0) return
         try {
           arena.applyDelta([], stalePaths, [])
-          this.markSnapshotDirty()
+          this.persistDeltaOrMarkDirty({
+            upserts: [],
+            removedPaths: stalePaths,
+            removedPrefixes: []
+          })
         } catch {
           // Non-fatal eviction error; search results remain clean.
         }
@@ -296,7 +406,10 @@ export class FileProviderNativeIndexService {
 
   private async initializeInternal(): Promise<boolean> {
     const arena = createNativeFileArena()
-    if (!arena || this.stopping) return false
+    if (!arena || this.stopping) {
+      if (!this.stopping) this.startFailed = true
+      return false
+    }
 
     const roots = await resolveExistingRoots(this.deps.getWatchPaths(), this.deps.normalizePath)
     if (roots.length === 0 || this.stopping) {
@@ -308,6 +421,7 @@ export class FileProviderNativeIndexService {
 
     const restoreResult = await this.store.restore(arena, roots)
     if (restoreResult.restored) {
+      this.hasPersistedBaseSnapshot = true
       this.checkpoint = restoreResult.checkpoint
       const pendingDeferredKeys = new Set(
         (restoreResult.checkpoint?.deferredMustScanRoots ?? [])
@@ -394,6 +508,8 @@ export class FileProviderNativeIndexService {
     const targetCheckpointGeneration = this.checkpointDirtyGeneration
     const saved = await this.store.persist(this.arena, this.checkpoint)
     if (saved) {
+      this.hasPersistedBaseSnapshot = true
+      this.pendingWalCompaction = false
       if (targetSnapshotGeneration > this.persistedSnapshotGeneration) {
         this.persistedSnapshotGeneration = targetSnapshotGeneration
       }
@@ -402,6 +518,73 @@ export class FileProviderNativeIndexService {
       }
     }
     return saved
+  }
+
+  private handleDeltaPersistence(summary: NativeFsDeltaSummary): void {
+    if (summary.walAppended) {
+      this.pendingWalCompaction = true
+      this.markCheckpointDirty()
+      return
+    }
+    if (summary.deltaPayload) {
+      this.persistDeltaOrMarkDirty(summary.deltaPayload)
+      return
+    }
+    this.markSnapshotDirty()
+  }
+
+  private persistDeltaOrMarkDirty(payload: NativeFsDeltaPayload): void {
+    const arena = this.arena
+    if (!arena || !this.hasPersistedBaseSnapshot || !this.store.supportsDeltaWal(arena)) {
+      this.markSnapshotDirty()
+      return
+    }
+    const targetCheckpointGeneration = this.checkpointDirtyGeneration + 1
+    this.checkpointDirtyGeneration = targetCheckpointGeneration
+    void this.store
+      .appendDeltaWal(
+        arena,
+        payload.upserts,
+        payload.removedPaths,
+        payload.removedPrefixes,
+        this.checkpoint
+      )
+      .then((result) => {
+        if (this.stopping) return
+        if (!result.supported || !result.persisted) {
+          this.markSnapshotDirty()
+          return
+        }
+        if (targetCheckpointGeneration > this.persistedCheckpointGeneration) {
+          this.persistedCheckpointGeneration = targetCheckpointGeneration
+        }
+        if (result.walStats?.needsCompaction) {
+          this.pendingWalCompaction = true
+          this.scheduleSnapshotSave()
+        }
+      })
+  }
+
+  private async runPendingWalCompaction(): Promise<boolean> {
+    if (!this.arena) return false
+    this.pendingWalCompaction = false
+    const targetCheckpointGeneration = this.checkpointDirtyGeneration
+    const result = await this.store.compactSnapshotIfNeeded(this.arena, this.checkpoint)
+    if (result?.compacted) {
+      if (targetCheckpointGeneration > this.persistedCheckpointGeneration) {
+        this.persistedCheckpointGeneration = targetCheckpointGeneration
+      }
+      this.deps.logDebug('Compacted native file index WAL into base snapshot', {
+        snapshotBytes: result.snapshotBytes,
+        previousWalBytes: result.previousWalBytes,
+        previousWalFrames: result.previousWalFrames
+      })
+      return true
+    }
+    if (this.hasPendingCheckpointChanges()) {
+      return await this.persistCurrentCheckpoint()
+    }
+    return true
   }
 
   private async persistCurrentCheckpoint(): Promise<boolean> {
@@ -429,7 +612,9 @@ export class FileProviderNativeIndexService {
     if (
       this.snapshotSaveTimer ||
       this.stopping ||
-      (!this.hasPendingSnapshotChanges() && !this.hasPendingCheckpointChanges())
+      (!this.hasPendingSnapshotChanges() &&
+        !this.hasPendingCheckpointChanges() &&
+        !this.pendingWalCompaction)
     ) {
       return
     }
@@ -438,17 +623,23 @@ export class FileProviderNativeIndexService {
       if (
         !this.arena ||
         this.stopping ||
-        (!this.hasPendingSnapshotChanges() && !this.hasPendingCheckpointChanges())
+        (!this.hasPendingSnapshotChanges() &&
+          !this.hasPendingCheckpointChanges() &&
+          !this.pendingWalCompaction)
       ) {
         return
       }
       const savePromise = this.hasPendingSnapshotChanges()
         ? this.persistCurrentSnapshot()
-        : this.persistCurrentCheckpoint()
+        : this.pendingWalCompaction && this.store.supportsDeltaWal(this.arena)
+          ? this.runPendingWalCompaction()
+          : this.persistCurrentCheckpoint()
       void savePromise.then((saved) => {
         if (
           saved &&
-          (this.hasPendingSnapshotChanges() || this.hasPendingCheckpointChanges()) &&
+          (this.hasPendingSnapshotChanges() ||
+            this.hasPendingCheckpointChanges() ||
+            this.pendingWalCompaction) &&
           !this.stopping
         ) {
           this.scheduleSnapshotSave()
