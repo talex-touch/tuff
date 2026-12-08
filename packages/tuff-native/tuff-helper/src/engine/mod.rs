@@ -1,11 +1,15 @@
 #[cfg(test)]
+#[allow(dead_code)]
 pub mod catalog_store;
 #[cfg(test)]
+#[allow(dead_code)]
 pub mod content_store;
 #[cfg(test)]
+#[allow(dead_code)]
 pub mod file_store;
 pub mod native_backend;
 #[cfg(test)]
+#[allow(dead_code)]
 pub mod vector_store;
 
 use crate::protocol::{
