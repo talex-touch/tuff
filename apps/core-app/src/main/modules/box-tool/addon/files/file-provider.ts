@@ -1032,15 +1032,13 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     this.indexSchedulerService.close()
     this.fileIndexWorker.shutdown()
     this.watchService.dispose()
-    const nativeIndexDrain = this.nativeIndexBridge.stop()
-    const assetDrain = this.assetService.close()
-    const openerDrain = this.openerService.close()
     this.bootPassService.cancel()
     try {
       const producerDrains: Promise<void>[] = [
-        this.awaitShutdownProducer(nativeIndexDrain, 'file-native-index'),
-        this.awaitShutdownProducer(assetDrain, 'file-assets'),
-        this.awaitShutdownProducer(openerDrain, 'file-openers'),
+        this.awaitShutdownProducer(this.watchSubtreeReconcileService.stop(), 'file-watch-subtree'),
+        this.awaitShutdownProducer(this.nativeIndexBridge.stop(), 'file-native-index'),
+        this.awaitShutdownProducer(this.assetService.close(), 'file-assets'),
+        this.awaitShutdownProducer(this.openerService.close(), 'file-openers'),
         this.awaitShutdownProducer(
           this.embeddingService?.close() ?? Promise.resolve(),
           'file-semantic-reader'

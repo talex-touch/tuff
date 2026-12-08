@@ -1,6 +1,7 @@
 import type { Client, ResultSet } from '@libsql/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPrivacyProductionOwnerRegistry } from './privacy-module'
+import { DEFAULT_PRIVACY_RETENTION_POLICY, PRIVACY_RETENTION_DAY_MS } from './retention-policy'
 import {
   getRegisteredPrivacyVoiceStores,
   registerOrchestratorPrivacyStoreFactory,
@@ -52,10 +53,15 @@ describe('privacy-ports', () => {
     const clearInsights = vi.fn(async () => undefined)
     const listRecords = vi.fn(async () => [{ audioBytes: 128 }, { audioBytes: 256 }])
     const clearRecords = vi.fn(async () => undefined)
+    const purgeExpired = vi.fn(async () => ({
+      deletedRecords: 1,
+      deletedFiles: 1,
+      deletedBytes: 128
+    }))
 
     const disposeVoice = registerPrivacyVoiceStores({
       voiceInsightsStore: { getInsights, clearInsights },
-      voiceRecognitionStore: { list: listRecords, clear: clearRecords }
+      voiceRecognitionStore: { list: listRecords, clear: clearRecords, purgeExpired }
     })
 
     expect(getRegisteredPrivacyVoiceStores()?.voiceInsightsStore).toBeDefined()
@@ -77,12 +83,29 @@ describe('privacy-ports', () => {
       auditLifecycle: { cleanupRetentionPage: vi.fn() },
       contextLifecycle: { cleanupRetentionPage: vi.fn() },
       telemetryLifecycle: { clearFailureBefore: vi.fn() },
-      logDirectory: '/tmp/privacy-ports-logs'
+      logDirectory: '/tmp/privacy-ports-logs',
+      resolveVoiceHistoryRetentionMs: () => 7 * PRIVACY_RETENTION_DAY_MS,
+      isStartupDegradeWindowActive: () => false
     })
 
     const signal = new AbortController().signal
     const nowMs = Date.UTC(2026, 6, 31)
     const voiceOwner = registry.get('voice-insights')
+
+    const [retained] = await voiceOwner.applyRetention(
+      DEFAULT_PRIVACY_RETENTION_POLICY,
+      nowMs,
+      signal
+    )
+    expect(retained).toMatchObject({
+      ok: true,
+      code: 'PRIVACY_OWNER_COMPLETED',
+      category: 'voice-insights',
+      deletedItemCount: 1,
+      deletedByteCount: 128,
+      batches: 1
+    })
+    expect(purgeExpired).toHaveBeenCalledWith(7 * PRIVACY_RETENTION_DAY_MS, nowMs, signal)
 
     const inspected = await voiceOwner.inspect(
       {

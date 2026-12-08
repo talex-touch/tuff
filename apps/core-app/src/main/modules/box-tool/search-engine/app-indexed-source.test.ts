@@ -1,5 +1,10 @@
 import type { IndexedSourceRecordBatch } from '@talex-touch/utils/search'
-import { IndexedSourceScanReasons, isIndexedSourceAdmissionReady } from '@talex-touch/utils/search'
+import {
+  getIndexedSourceLifecycleIssues,
+  IndexedSourceScanReasons,
+  isIndexedSourceAdmissionReady,
+  isIndexedSourceContractReady
+} from '@talex-touch/utils/search'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildAppIndexedSource, buildAppIndexedSourceDescriptor } from './app-indexed-source'
 
@@ -95,11 +100,15 @@ describe('appIndexedSource', () => {
         scan: true,
         watch: true,
         reconcile: true,
+        reset: true,
         clear: true,
         open: true
       }
     })
     expect(isIndexedSourceAdmissionReady(buildAppIndexedSourceDescriptor())).toBe(true)
+    const source = buildAppIndexedSource()
+    expect(getIndexedSourceLifecycleIssues(source)).toEqual([])
+    expect(isIndexedSourceContractReady(source)).toBe(true)
   })
 
   it('delegates health, roots and evidence to AppProvider', async () => {

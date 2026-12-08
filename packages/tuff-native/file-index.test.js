@@ -176,17 +176,25 @@ test('NativeFileArena async reconcileSubtrees, applyDeltaAsync, and async snapsh
       [],
       [],
       {
-        scanOptions: { includeDirs: true },
+        scanOptions: { includeDirs: true, maxWorkers: 2 },
         recentMtimeCutoffSec: Math.max(0, nowSec - 600),
         settleMtimeCutoffSec: Math.max(0, nowSec - 60),
         recentFileCap: 16,
       },
     )
     assert.equal(reconciled.scannedCount >= 1, true)
+    assert.equal(reconciled.mutatedCount >= 2, true)
     assert.equal(reconciled.newRecentFilePaths.includes(freshFile), true)
     assert.equal(arena.hasPath(oldFile), false)
     assert.equal(arena.hasPath(freshFile), true)
     assert.equal(arena.hasPath(keepFile), true)
+
+    // Unchanged second reconcile reports zero actual arena mutations
+    const unchanged = await arena.reconcileSubtrees([subA], [], [], [], {
+      scanOptions: { includeDirs: true, maxWorkers: 2 },
+    })
+    assert.equal(unchanged.scannedCount >= 1, true)
+    assert.equal(unchanged.mutatedCount, 0)
 
     const deltaPath = path.join(tmp, 'async-delta.txt')
     const afterDelta = await arena.applyDeltaAsync(

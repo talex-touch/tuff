@@ -35,6 +35,7 @@ export interface NativeScanFilterOptions {
   maxDepth?: number
   includeDirs?: boolean
   skipLinkedWorktrees?: boolean
+  maxWorkers?: number
 }
 
 export interface NativeBulkScanEntry {
@@ -112,6 +113,7 @@ export interface NativeArenaReconcileOptions {
 export interface NativeArenaReconcileResult {
   stats: NativeArenaIndexStats
   scannedCount: number
+  mutatedCount?: number
   newRecentFilePaths: string[]
   settleCandidatePaths: string[]
 }

@@ -1,7 +1,9 @@
 import type { ModuleInitContext } from '@talex-touch/utils'
 import type { TalexEvents } from '../../core/eventbus/touch-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { PollingService } from '@talex-touch/utils/common/utils/polling'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { voiceApiEvents } from '@talex-touch/utils/transport/sdk/domains/voice'
+import { StartupLazyGuard, type StartupLazyAppSettingsLike } from '../startup-lazy-guard'
 
 interface StreamTestContext {
   plugin?: unknown
@@ -38,7 +40,24 @@ const mocks = vi.hoisted(() => ({
   speechModelCatalogView: vi.fn(),
   uninstallSpeechModel: vi.fn(),
   ensureLocalAsrRoute: vi.fn(),
-  ensureNexusAsrRoute: vi.fn()
+  ensureNexusAsrRoute: vi.fn(),
+  appSettings: {
+    voiceInput: { enabled: false },
+    betaFeatures: { voiceDictation: false, voiceQuickEdit: false },
+    dev: { advancedSettings: false }
+  } as Record<string, unknown>,
+  settingsSubscribers: [] as Array<(next: unknown) => void>
+}))
+
+vi.mock('../storage', () => ({
+  getMainConfig: vi.fn(() => mocks.appSettings),
+  subscribeMainConfig: vi.fn((_key: unknown, listener: (next: unknown) => void) => {
+    mocks.settingsSubscribers.push(listener)
+    return () => {
+      const idx = mocks.settingsSubscribers.indexOf(listener)
+      if (idx >= 0) mocks.settingsSubscribers.splice(idx, 1)
+    }
+  })
 }))
 
 vi.mock('../ai/intelligence-config', () => ({
@@ -476,5 +495,132 @@ describe('VoiceModule recognition record retry/delete/edit transport & retention
     })
 
     await module.onDestroy()
+  })
+})
+
+describe('VoiceModule StartupLazyGuard & retention cleanup lifecycle', () => {
+  const RETENTION_TASK_ID = 'voice-records.retention-cleanup'
+  const disabledSettings: StartupLazyAppSettingsLike = {
+    voiceInput: { enabled: false },
+    betaFeatures: { voiceDictation: false, voiceQuickEdit: false },
+    dev: { advancedSettings: false }
+  }
+  const enabledVoiceInputSettings: StartupLazyAppSettingsLike = {
+    voiceInput: { enabled: true },
+    betaFeatures: { voiceDictation: false, voiceQuickEdit: false },
+    dev: { advancedSettings: false }
+  }
+  const enabledBetaDictationSettings: StartupLazyAppSettingsLike = {
+    voiceInput: { enabled: false },
+    betaFeatures: { voiceDictation: true, voiceQuickEdit: false },
+    dev: { advancedSettings: true }
+  }
+
+  function setAppSettings(next: StartupLazyAppSettingsLike): void {
+    mocks.appSettings = next as Record<string, unknown>
+  }
+
+  function emitAppSettings(next: StartupLazyAppSettingsLike): void {
+    setAppSettings(next)
+    for (const listener of [...mocks.settingsSubscribers]) {
+      listener(next)
+    }
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.handlers.clear()
+    mocks.settingsSubscribers.length = 0
+    setAppSettings(disabledSettings)
+    PollingService.getInstance().unregister(RETENTION_TASK_ID)
+    mocks.on.mockImplementation(() => vi.fn())
+    mocks.onStream.mockImplementation(() => vi.fn())
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    PollingService.getInstance().unregister(RETENTION_TASK_ID)
+  })
+
+  it('allocates zero timers or polling tasks when voiceDictation is disabled and passes StartupLazyGuard', async () => {
+    vi.useFakeTimers()
+    const polling = PollingService.getInstance()
+    const registerSpy = vi.spyOn(polling, 'register')
+    const module = new VoiceModule()
+
+    await module.onInit({} as ModuleInitContext<TalexEvents>)
+
+    try {
+      expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(false)
+      expect(registerSpy).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+
+      const report = new StartupLazyGuard().auditAfterBootstrap({
+        appSettings: disabledSettings
+      })
+      expect(report.passed).toBe(true)
+      expect(report.violations).toEqual([])
+      expect(report.disabledFeatures).toContain('voiceDictation')
+    } finally {
+      registerSpy.mockRestore()
+      await module.onDestroy()
+    }
+  })
+
+  it('allocates zero voice-owned retention timers or polling across enable, disable, and destroy cycles', async () => {
+    vi.useFakeTimers()
+    const polling = PollingService.getInstance()
+    const registerSpy = vi.spyOn(polling, 'register')
+    const module = new VoiceModule()
+
+    await module.onInit({} as ModuleInitContext<TalexEvents>)
+
+    try {
+      expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(false)
+      expect(registerSpy).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+
+      // Retained history expiry is owned by application-level PrivacyLifecycle, so toggling voice
+      // on/off must neither duplicate retention work nor allocate voice-owned timers/polling tasks.
+      emitAppSettings(enabledVoiceInputSettings)
+      emitAppSettings(disabledSettings)
+      emitAppSettings(enabledBetaDictationSettings)
+      emitAppSettings(disabledSettings)
+      await vi.advanceTimersByTimeAsync(130_000)
+
+      expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(false)
+      expect(registerSpy).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(mocks.purgeExpired).not.toHaveBeenCalled()
+
+      const report = new StartupLazyGuard().auditAfterBootstrap({
+        appSettings: disabledSettings
+      })
+      expect(report.passed).toBe(true)
+      expect(report.violations).toEqual([])
+    } finally {
+      registerSpy.mockRestore()
+      await module.onDestroy()
+    }
+
+    expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not leak timers or register gestures when destroyed while speech model adoption is pending', async () => {
+    vi.useFakeTimers()
+    const adoptionGate = Promise.withResolvers<Array<{ id: string }>>()
+    mocks.installedSpeechModels.mockReturnValueOnce(adoptionGate.promise)
+    setAppSettings(enabledBetaDictationSettings)
+    const module = new VoiceModule()
+
+    const initPromise = module.onInit({} as ModuleInitContext<TalexEvents>)
+    await module.onDestroy()
+    adoptionGate.resolve([])
+    await initPromise
+
+    expect(PollingService.getInstance().isRegistered(RETENTION_TASK_ID)).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(mocks.register).not.toHaveBeenCalled()
   })
 })

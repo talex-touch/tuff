@@ -417,6 +417,7 @@ pub fn load_snapshot(arena: &mut ArenaState, snapshot_path: &Path) -> Result<usi
         }
     }
 
+    next.shrink_to_fit();
     *arena = next;
     Ok(arena.active_files + arena.active_dirs)
 }

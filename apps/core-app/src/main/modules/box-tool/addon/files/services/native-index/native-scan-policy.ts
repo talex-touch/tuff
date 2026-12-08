@@ -35,6 +35,7 @@ export const NATIVE_ANCESTOR_CACHE_TTL_MS = 60_000
 export type CompatibleNativeScanFilterOptions = NativeScanFilterOptions & {
   excludeDirSuffixes?: string[]
   excludeHidden?: boolean
+  maxWorkers?: number
 }
 
 const LOWERCASE_CONTEXT_DEPENDENT_DIRS = new Set(
@@ -374,7 +375,7 @@ export function buildNativeScanFilterOptions(
   }
 }
 
-function maybeProjectMarkerName(name: string): boolean {
+export function isProjectExclusionMarkerName(name: string): boolean {
   const lower = name.toLowerCase()
   if (lower === '.git') return true
   if (LOWERCASE_PROJECT_MARKERS.has(lower)) return true
@@ -420,7 +421,7 @@ export class NativeScanPolicy {
       const parent = path.dirname(normalized)
       this.readdirCache.delete(parent)
       this.readdirCache.delete(normalized)
-      if (maybeProjectMarkerName(base)) {
+      if (isProjectExclusionMarkerName(base)) {
         invalidatedPrefixes.add(parent)
       } else {
         invalidatedPrefixes.add(normalized)

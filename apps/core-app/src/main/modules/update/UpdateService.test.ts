@@ -212,6 +212,11 @@ const mocks = vi.hoisted(() => {
       error: vi.fn(),
       debug: vi.fn(),
       success: vi.fn()
+    },
+    messageStoreAdd: vi.fn(),
+    sentry: {
+      isTelemetryEnabled: vi.fn(() => false),
+      queueNexusTelemetry: vi.fn()
     }
   }
 })
@@ -264,11 +269,11 @@ vi.mock('../../utils/version-util', () => ({
 }))
 
 vi.mock('../analytics/message-store', () => ({
-  getAnalyticsMessageStore: vi.fn(() => ({ add: vi.fn() }))
+  getAnalyticsMessageStore: vi.fn(() => ({ add: mocks.messageStoreAdd }))
 }))
 
 vi.mock('../sentry', () => ({
-  getSentryService: vi.fn(() => ({ isTelemetryEnabled: () => false }))
+  getSentryService: vi.fn(() => mocks.sentry)
 }))
 
 vi.mock('../database', () => ({
@@ -478,6 +483,7 @@ describe('UpdateServiceModule facade', () => {
     mocks.lifecycleRepository.listTerminalAttempts.mockResolvedValue([])
     mocks.updateSystem.downloadUpdate.mockResolvedValue('download-task')
     mocks.app.isPackaged = true
+    mocks.sentry.isTelemetryEnabled.mockReturnValue(false)
   })
 
   afterEach(() => {
@@ -1402,6 +1408,180 @@ describe('UpdateServiceModule facade', () => {
         expect(mocks.updateSystem.downloadUpdate).toHaveBeenCalledWith(
           expect.objectContaining({ tag_name: 'v2.4.15-beta.1' })
         )
+      } finally {
+        await service.onDestroy()
+      }
+    })
+  })
+
+  describe('same-version and prerelease update evaluation (Nexus Releases)', () => {
+    function officialReleaseResponse(tag: string, channel: AppPreviewChannel) {
+      return {
+        status: 200,
+        headers: {},
+        data: {
+          release: {
+            tag,
+            name: `Tuff ${tag}`,
+            channel,
+            version: tag.replace(/^v/i, ''),
+            notes: { en: '', zh: '' },
+            status: 'PUBLISHED',
+            createdAt: '2026-12-08T00:00:00.000Z',
+            assets: []
+          }
+        }
+      }
+    }
+
+    it.each(['v2.4.16-beta.1', '2.4.16-beta.1', 'V2.4.16-BETA.1', 'v2.4.16-beta.1+20261208'])(
+      'never reports hasUpdate=true when Nexus returns the already-installed beta tag (%s)',
+      async (remoteTag) => {
+        setAppVersion('2.4.16-beta.1')
+        mocks.sentry.isTelemetryEnabled.mockReturnValue(true)
+        mocks.request.mockResolvedValueOnce(
+          officialReleaseResponse(remoteTag, AppPreviewChannel.BETA)
+        )
+        const service = await createService()
+
+        try {
+          const result = await forceCheck()
+
+          expect(result).toEqual({
+            hasUpdate: false,
+            release: undefined,
+            source: 'Nexus Releases'
+          })
+          expect(mocks.logger.info).toHaveBeenCalledWith('Update check fetched', {
+            meta: {
+              source: 'Nexus Releases',
+              channel: AppPreviewChannel.BETA,
+              hasUpdate: false,
+              tag: remoteTag
+            }
+          })
+          expect(mocks.sentry.queueNexusTelemetry).toHaveBeenCalledWith(
+            expect.objectContaining({
+              metadata: expect.objectContaining({
+                action: 'check_none',
+                sourceVersion: remoteTag
+              })
+            })
+          )
+          expect(mocks.messageStoreAdd).not.toHaveBeenCalledWith(
+            expect.objectContaining({ title: 'Update available' })
+          )
+          expect(mocks.repository.saveRelease).not.toHaveBeenCalled()
+          expect(mocks.transport.broadcast).not.toHaveBeenCalledWith(
+            UpdateEvents.available,
+            expect.anything()
+          )
+          expect(mocks.updateSystem.downloadUpdate).not.toHaveBeenCalled()
+          await expect(mocks.lifecycleRepository.getActive()).resolves.toBeNull()
+        } finally {
+          await service.onDestroy()
+        }
+      }
+    )
+
+    it.each([
+      ['2.4.16-beta.1', 'v2.4.16-beta.2'],
+      ['2.4.16-beta.2', 'v2.4.16-beta.10']
+    ])(
+      'reports hasUpdate=true when Nexus returns a genuinely newer beta (%s -> %s)',
+      async (currentVersion, remoteTag) => {
+        setAppVersion(currentVersion)
+        mocks.sentry.isTelemetryEnabled.mockReturnValue(true)
+        mocks.request.mockResolvedValueOnce(
+          officialReleaseResponse(remoteTag, AppPreviewChannel.BETA)
+        )
+        mocks.updateSystem.downloadUpdate.mockResolvedValue({
+          taskId: `task-${remoteTag}`,
+          rollbackFromVersion: currentVersion,
+          rollbackCompatible: false
+        } as never)
+        const service = await createService()
+
+        try {
+          const result = await forceCheck()
+
+          expect(result).toMatchObject({
+            hasUpdate: true,
+            release: { tag_name: remoteTag, source: 'nexus' },
+            source: 'Nexus Releases'
+          })
+          expect(mocks.logger.info).toHaveBeenCalledWith('Update check fetched', {
+            meta: {
+              source: 'Nexus Releases',
+              channel: AppPreviewChannel.BETA,
+              hasUpdate: true,
+              tag: remoteTag
+            }
+          })
+          expect(mocks.sentry.queueNexusTelemetry).toHaveBeenCalledWith(
+            expect.objectContaining({
+              metadata: expect.objectContaining({
+                action: 'check_found',
+                sourceVersion: remoteTag
+              })
+            })
+          )
+          expect(mocks.messageStoreAdd).toHaveBeenCalledWith(
+            expect.objectContaining({
+              title: 'Update available',
+              message: `Found update ${remoteTag}`
+            })
+          )
+          expect(mocks.repository.saveRelease).toHaveBeenCalledOnce()
+        } finally {
+          await service.onDestroy()
+        }
+      }
+    )
+
+    it('promotes a beta build to stable when the user switches to the RELEASE channel on Nexus', async () => {
+      setAppVersion('2.4.16-beta.1')
+      mocks.request.mockResolvedValueOnce(
+        officialReleaseResponse('v2.4.16', AppPreviewChannel.RELEASE)
+      )
+      mocks.updateSystem.downloadUpdate.mockResolvedValue({
+        taskId: 'task-v2.4.16',
+        rollbackFromVersion: '2.4.16-beta.1',
+        rollbackCompatible: false
+      } as never)
+      const service = await createService()
+
+      try {
+        await useUpdateChannel(AppPreviewChannel.RELEASE)
+        const result = await forceCheck()
+
+        expect(result).toMatchObject({
+          hasUpdate: true,
+          release: { tag_name: 'v2.4.16', source: 'nexus' },
+          source: 'Nexus Releases'
+        })
+      } finally {
+        await service.onDestroy()
+      }
+    })
+
+    it('rejects a channel-mismatched release returned by Nexus instead of false-positiving', async () => {
+      setAppVersion('2.4.16-beta.1')
+      mocks.request.mockResolvedValueOnce(
+        officialReleaseResponse('v2.4.16', AppPreviewChannel.BETA)
+      )
+      const service = await createService()
+
+      try {
+        const result = await forceCheck()
+
+        expect(result).toEqual({
+          hasUpdate: false,
+          release: undefined,
+          source: 'Nexus Releases'
+        })
+        expect(mocks.repository.saveRelease).not.toHaveBeenCalled()
+        expect(mocks.updateSystem.downloadUpdate).not.toHaveBeenCalled()
       } finally {
         await service.onDestroy()
       }

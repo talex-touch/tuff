@@ -26,14 +26,21 @@ vi.setConfig({ testTimeout: 20_000, hookTimeout: 60_000 })
 
 const aux = vi.hoisted(() => ({
   resolution: null as { db: unknown; isAux: boolean } | null,
-  recordingsDir: ''
+  recordingsDir: '',
+  scheduleAuxWriteSpy: vi.fn(),
+  transformWriteDb: null as ((label: string, db: unknown) => unknown) | null,
+  deleteFileOverride: null as ((filePath: string) => Promise<boolean>) | null
 }))
 
 vi.mock('../../db/db-write', () => ({
   resolveCurrentAuxDb: () => aux.resolution,
-  scheduleAuxWrite: async (_label: string, op: (db: unknown) => Promise<unknown>) => {
+  scheduleAuxWrite: async (label: string, op: (db: unknown) => Promise<unknown>) => {
+    aux.scheduleAuxWriteSpy(label)
     if (!aux.resolution) throw new Error('the aux database has not been initialised')
-    return await op(aux.resolution.db)
+    const writeDb = aux.transformWriteDb
+      ? aux.transformWriteDb(label, aux.resolution.db)
+      : aux.resolution.db
+    return await op(writeDb)
   }
 }))
 
@@ -60,6 +67,9 @@ vi.mock('../../service/temp-file.service', () => ({
       }
     ),
     deleteFileFromNamespaces: vi.fn(async (filePath: string) => {
+      if (aux.deleteFileOverride) {
+        return await aux.deleteFileOverride(filePath)
+      }
       try {
         await unlink(filePath)
         return true
@@ -97,6 +107,11 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
+  aux.transformWriteDb = null
+  aux.deleteFileOverride = null
+  if (aux.resolution) {
+    aux.resolution = { db: aux.resolution.db, isAux: true }
+  }
   await client.execute('DELETE FROM voice_recognition_records')
   await rm(aux.recordingsDir, { recursive: true, force: true })
   await mkdir(aux.recordingsDir, { recursive: true })
@@ -381,6 +396,9 @@ describe('VoiceRecognitionStore retained audio safety, retry updates, delete, an
       const result = await store.purgeExpired(retentionMs, nowMs)
       expect(result.deletedRecords).toBe(1)
       expect(result.deletedFiles).toBe(2) // expiredAudio + agedOrphan
+      expect(result.deletedBytes).toBe(
+        pcm16ToWav(Buffer.alloc(320, 1)).byteLength + Buffer.byteLength('old-orphan')
+      )
 
       const remaining = await store.list()
       expect(remaining.map((r) => r.id).sort()).toEqual(['rec-boundary', 'rec-fresh'])
@@ -400,5 +418,259 @@ describe('VoiceRecognitionStore retained audio safety, retry updates, delete, an
     await expect(stat(boundaryAudio)).rejects.toThrow()
     await expect(stat(freshAudio)).rejects.toThrow()
     await expect(stat(freshOrphan)).rejects.toThrow()
+  })
+
+  it('honors AbortSignal and skips aux write transactions when no rows are expired', async () => {
+    const store = new VoiceRecognitionStore()
+    const DAY_MS = 24 * 60 * 60 * 1000
+    const retentionMs = 7 * DAY_MS
+    const nowMs = NOW + 30 * DAY_MS
+    const cutoffMs = nowMs - retentionMs
+
+    await store.record({
+      id: 'rec-expired-aborted',
+      capturedAt: cutoffMs - 1_000,
+      source: 'dictate',
+      status: 'success',
+      audio: Buffer.alloc(320, 5),
+      audioFormat: 'pcm',
+      text: 'should survive pre-aborted purge'
+    })
+    const expiredAudio = (await store.getStoredRow('rec-expired-aborted'))!.audioPath!
+
+    aux.scheduleAuxWriteSpy.mockClear()
+    const aborted = new AbortController()
+    aborted.abort(new Error('cancelled'))
+    const abortedResult = await store.purgeExpired(retentionMs, nowMs, aborted.signal)
+    expect(abortedResult).toEqual({
+      deletedRecords: 0,
+      deletedFiles: 0,
+      deletedBytes: 0,
+      failedAudioFiles: 0
+    })
+    expect(aux.scheduleAuxWriteSpy).not.toHaveBeenCalled()
+    expect(await store.getRecord('rec-expired-aborted')).not.toBeNull()
+    await expect(stat(expiredAudio)).resolves.toBeDefined()
+
+    // Now purge for real, then verify a follow-up purge with no expired rows skips scheduleAuxWrite.
+    await store.record({
+      id: 'rec-fresh-only',
+      capturedAt: nowMs - 1_000,
+      source: 'dictate',
+      status: 'success',
+      text: 'fresh'
+    })
+    const first = await store.purgeExpired(retentionMs, nowMs)
+    expect(first.deletedRecords).toBe(1)
+    expect(first.failedAudioFiles).toBe(0)
+
+    aux.scheduleAuxWriteSpy.mockClear()
+    const second = await store.purgeExpired(retentionMs, nowMs)
+    expect(second).toEqual({
+      deletedRecords: 0,
+      deletedFiles: 0,
+      deletedBytes: 0,
+      failedAudioFiles: 0
+    })
+    expect(aux.scheduleAuxWriteSpy).not.toHaveBeenCalled()
+    expect((await store.list()).map((row) => row.id)).toEqual(['rec-fresh-only'])
+  })
+
+  it('aborts before issuing DELETE if AbortSignal fires while the expired-row SELECT resolves', async () => {
+    const store = new VoiceRecognitionStore()
+    const DAY_MS = 24 * 60 * 60 * 1000
+    const retentionMs = 7 * DAY_MS
+    const nowMs = NOW + 30 * DAY_MS
+    const cutoffMs = nowMs - retentionMs
+
+    await store.record({
+      id: 'rec-abort-mid-select',
+      capturedAt: cutoffMs - 1_000,
+      source: 'dictate',
+      status: 'success',
+      audio: Buffer.alloc(320, 6),
+      audioFormat: 'pcm',
+      text: 'must survive mid-select abort'
+    })
+    const audioPath = (await store.getStoredRow('rec-abort-mid-select'))!.audioPath!
+
+    const controller = new AbortController()
+    const txDeleteSpy = vi.fn()
+    aux.transformWriteDb = (label, realDb) => {
+      if (label !== 'voice-records.purge-expired') return realDb
+      const dbObj = realDb as {
+        transaction: (fn: (tx: unknown) => Promise<unknown>) => Promise<unknown>
+      }
+      return {
+        transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+          await dbObj.transaction(async (tx) => {
+            const realTx = tx as {
+              select: (...args: unknown[]) => {
+                from: (...fArgs: unknown[]) => {
+                  where: (...wArgs: unknown[]) => Promise<unknown>
+                }
+              }
+              delete: (...args: unknown[]) => unknown
+            }
+            const wrappedTx = {
+              select: (...selectArgs: unknown[]) => {
+                const builder = realTx.select(...selectArgs)
+                return {
+                  from: (...fromArgs: unknown[]) => {
+                    const fromBuilder = builder.from(...fromArgs)
+                    return {
+                      where: async (...whereArgs: unknown[]) => {
+                        const rows = await fromBuilder.where(...whereArgs)
+                        controller.abort(new Error('aborted-while-select-resolved'))
+                        return rows
+                      }
+                    }
+                  }
+                }
+              },
+              delete: (...deleteArgs: unknown[]) => {
+                txDeleteSpy(...deleteArgs)
+                return realTx.delete(...deleteArgs)
+              }
+            }
+            return await fn(wrappedTx)
+          })
+      }
+    }
+
+    const result = await store.purgeExpired(retentionMs, nowMs, controller.signal)
+    expect(result).toEqual({
+      deletedRecords: 0,
+      deletedFiles: 0,
+      deletedBytes: 0,
+      failedAudioFiles: 0
+    })
+    expect(txDeleteSpy).not.toHaveBeenCalled()
+    expect(await store.getRecord('rec-abort-mid-select')).not.toBeNull()
+    await expect(stat(audioPath)).resolves.toBeDefined()
+  })
+
+  it('skips orphan WAV sweep in pre-promotion primary-DB fallback so live aux WAVs are preserved', async () => {
+    const store = new VoiceRecognitionStore()
+    const DAY_MS = 24 * 60 * 60 * 1000
+    const retentionMs = 7 * DAY_MS
+    const nowMs = NOW + 30 * DAY_MS
+    const cutoffMs = nowMs - retentionMs
+
+    // Simulate a live WAV owned by aux DB (not present in the pre-promotion primary DB).
+    const liveAuxWav = join(aux.recordingsDir, 'live-aux-recording.wav')
+    await writeFile(liveAuxWav, Buffer.from('live-aux-audio'))
+    const agedDate = new Date(nowMs - 10 * 60_000)
+    await utimes(liveAuxWav, agedDate, agedDate)
+
+    // Case 1: primary fallback has zero rows -> orphan sweep must be skipped.
+    aux.resolution = { db: aux.resolution!.db, isAux: false }
+    const emptyFallback = await store.purgeExpired(retentionMs, nowMs)
+    expect(emptyFallback).toEqual({
+      deletedRecords: 0,
+      deletedFiles: 0,
+      deletedBytes: 0,
+      failedAudioFiles: 0
+    })
+    await expect(stat(liveAuxWav)).resolves.toBeDefined()
+
+    // Case 2: primary fallback has an expired row -> delete that row & its referenced WAV,
+    // but still skip orphan sweep so the unreferenced live aux WAV survives.
+    await store.record({
+      id: 'rec-primary-expired',
+      capturedAt: cutoffMs - 5_000,
+      source: 'dictate',
+      status: 'success',
+      audio: Buffer.alloc(320, 8),
+      audioFormat: 'pcm',
+      text: 'primary expired'
+    })
+    const primaryExpiredWav = (await store.getStoredRow('rec-primary-expired'))!.audioPath!
+
+    const fallbackWithExpired = await store.purgeExpired(retentionMs, nowMs)
+    expect(fallbackWithExpired).toEqual({
+      deletedRecords: 1,
+      deletedFiles: 1,
+      deletedBytes: pcm16ToWav(Buffer.alloc(320, 8)).byteLength,
+      failedAudioFiles: 0
+    })
+    expect(await store.getRecord('rec-primary-expired')).toBeNull()
+    await expect(stat(primaryExpiredWav)).rejects.toThrow()
+    await expect(stat(liveAuxWav)).resolves.toBeDefined()
+  })
+
+  it('distinguishes already-absent expired WAVs from stubborn WAVs that remain on disk after unlink failure', async () => {
+    const store = new VoiceRecognitionStore()
+    const DAY_MS = 24 * 60 * 60 * 1000
+    const retentionMs = 7 * DAY_MS
+    const nowMs = NOW + 30 * DAY_MS
+    const cutoffMs = nowMs - retentionMs
+
+    // (a) Already-absent expired WAV -> clean success with 0 failedAudioFiles.
+    await store.record({
+      id: 'rec-absent-wav',
+      capturedAt: cutoffMs - 2_000,
+      source: 'dictate',
+      status: 'success',
+      audio: Buffer.alloc(320, 9),
+      audioFormat: 'pcm',
+      text: 'wav already gone'
+    })
+    const absentAudioPath = (await store.getStoredRow('rec-absent-wav'))!.audioPath!
+    await unlink(absentAudioPath)
+
+    const absentResult = await store.purgeExpired(retentionMs, nowMs)
+    expect(absentResult).toEqual({
+      deletedRecords: 1,
+      deletedFiles: 0,
+      deletedBytes: 0,
+      failedAudioFiles: 0
+    })
+
+    // (b) Stubborn WAV that fails unlink and remains on disk -> preserve deletedRecords count
+    // and report failedAudioFiles > 0.
+    await store.record({
+      id: 'rec-deletable-wav',
+      capturedAt: cutoffMs - 3_000,
+      source: 'dictate',
+      status: 'success',
+      audio: Buffer.alloc(320, 10),
+      audioFormat: 'pcm',
+      text: 'deletable wav'
+    })
+    await store.record({
+      id: 'rec-stubborn-wav',
+      capturedAt: cutoffMs - 4_000,
+      source: 'ask',
+      status: 'failed',
+      audio: Buffer.alloc(320, 11),
+      audioFormat: 'pcm',
+      errorCode: FAIL_CODE
+    })
+    const deletablePath = (await store.getStoredRow('rec-deletable-wav'))!.audioPath!
+    const stubbornPath = (await store.getStoredRow('rec-stubborn-wav'))!.audioPath!
+
+    aux.deleteFileOverride = async (filePath: string) => {
+      if (resolve(filePath) === resolve(stubbornPath)) {
+        return false
+      }
+      try {
+        await unlink(filePath)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    const stubbornResult = await store.purgeExpired(retentionMs, nowMs)
+    expect(stubbornResult).toEqual({
+      deletedRecords: 2,
+      deletedFiles: 1,
+      deletedBytes: pcm16ToWav(Buffer.alloc(320, 10)).byteLength,
+      failedAudioFiles: 1
+    })
+    expect(await store.list()).toEqual([])
+    await expect(stat(deletablePath)).rejects.toThrow()
+    await expect(stat(stubbornPath)).resolves.toBeDefined()
   })
 })

@@ -1079,4 +1079,183 @@ describe('privacyLifecycleService', () => {
     await Promise.all([first, second])
     expect(settled).toHaveBeenCalledTimes(2)
   })
+
+  it('runs independent-retention voice-insights owner during scheduled cleanup with the same operation clock', async () => {
+    let nowCalls = 0
+    const observed: Array<{ category: string; nowMs: number }> = []
+    const clipboardOwner = owner('clipboard-history', {
+      applyRetention: vi.fn(async (_policy, nowMs) => {
+        observed.push({ category: 'clipboard-history', nowMs })
+        return [
+          privacyOwnerCompletedDelete('clipboard-history', {
+            deletedItemCount: 1,
+            deletedByteCount: 64,
+            batches: 1
+          })
+        ]
+      })
+    })
+    const voiceOwner = owner('voice-insights', {
+      applyRetention: vi.fn(async (_policy, nowMs) => {
+        observed.push({ category: 'voice-insights', nowMs })
+        return [
+          privacyOwnerCompletedDelete('voice-insights', {
+            deletedItemCount: 2,
+            deletedByteCount: 512,
+            batches: 1
+          })
+        ]
+      })
+    })
+    const harness = createHarness({
+      owners: [clipboardOwner, voiceOwner],
+      now: () => 10 * PRIVACY_RETENTION_DAY_MS + nowCalls++
+    })
+
+    const result = await harness.service.runScheduledCleanup()
+    expect(result).toEqual({
+      ok: true,
+      data: {
+        categories: [{ category: 'clipboard-history', deletedItemCount: 1, deletedByteCount: 64 }],
+        partial: false
+      }
+    })
+    expect(nowCalls).toBe(1)
+    expect(observed).toEqual([
+      { category: 'clipboard-history', nowMs: 10 * PRIVACY_RETENTION_DAY_MS },
+      { category: 'voice-insights', nowMs: 10 * PRIVACY_RETENTION_DAY_MS }
+    ])
+    expect(harness.reportError).not.toHaveBeenCalled()
+  })
+
+  it('reports partial scheduled cleanup when voice-insights retention fails without blocking other owners', async () => {
+    const clipboardOwner = owner('clipboard-history', {
+      applyRetention: vi.fn(async () => [
+        privacyOwnerCompletedDelete('clipboard-history', {
+          deletedItemCount: 1,
+          deletedByteCount: 32,
+          batches: 1
+        })
+      ])
+    })
+    const failingVoiceOwner = owner('voice-insights', {
+      applyRetention: vi.fn(async () => {
+        throw new Error('CANARY_VOICE_RETENTION_FAILURE')
+      })
+    })
+    const harness = createHarness({
+      owners: [clipboardOwner, failingVoiceOwner]
+    })
+
+    const result = await harness.service.runScheduledCleanup()
+    expect(result).toEqual({
+      ok: true,
+      data: {
+        categories: [{ category: 'clipboard-history', deletedItemCount: 1, deletedByteCount: 32 }],
+        partial: true,
+        reportId: 'report_privacy_0001'
+      }
+    })
+    expect(harness.reportError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 'PRIVACY_CLEANUP_PARTIAL',
+        operation: 'cleanup.scheduled',
+        categories: expect.arrayContaining(['clipboard-history', 'voice-insights'])
+      })
+    )
+    expect(JSON.stringify(harness.reportError.mock.calls)).not.toContain(
+      'CANARY_VOICE_RETENTION_FAILURE'
+    )
+  })
+
+  it('still executes voice-insights with its own sub-budget when an earlier category owner exhausts the scheduled cleanup timeout', async () => {
+    const slowClipboard = owner('clipboard-history', {
+      applyRetention: vi.fn(async (_policy, _nowMs, signal) => {
+        await new Promise<void>((resolve) => {
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return [
+          {
+            ...privacyOwnerCompletedDelete('clipboard-history'),
+            ok: false as const,
+            code: 'PRIVACY_OWNER_CANCELLED' as const,
+            cancelled: true as const
+          }
+        ]
+      })
+    })
+    let voiceSignalAbortedOnEntry: boolean | undefined
+    const voiceOwner = owner('voice-insights', {
+      applyRetention: vi.fn(async (_policy, _nowMs, signal) => {
+        voiceSignalAbortedOnEntry = signal.aborted
+        return [
+          privacyOwnerCompletedDelete('voice-insights', {
+            deletedItemCount: 2,
+            deletedByteCount: 512,
+            batches: 1
+          })
+        ]
+      })
+    })
+    const harness = createHarness({
+      owners: [slowClipboard, voiceOwner],
+      timeoutMs: 25
+    })
+
+    const result = await harness.service.runScheduledCleanup()
+    expect(voiceOwner.applyRetention).toHaveBeenCalledOnce()
+    expect(voiceSignalAbortedOnEntry).toBe(false)
+    expect(result).toEqual({
+      ok: true,
+      data: {
+        categories: [{ category: 'clipboard-history', deletedItemCount: 0, deletedByteCount: 0 }],
+        partial: true,
+        reportId: 'report_privacy_0001'
+      }
+    })
+    expect(harness.reportError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 'PRIVACY_CLEANUP_PARTIAL',
+        operation: 'cleanup.scheduled',
+        categories: expect.arrayContaining(['clipboard-history', 'voice-insights'])
+      })
+    )
+  })
+
+  it('does not start voice-insights when scheduled cleanup is explicitly cancelled by external shutdown signal', async () => {
+    const external = new AbortController()
+    const slowClipboard = owner('clipboard-history', {
+      applyRetention: vi.fn(async (_policy, _nowMs, signal) => {
+        external.abort(new Error('shutdown'))
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) {
+            resolve()
+            return
+          }
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return [
+          {
+            ...privacyOwnerCompletedDelete('clipboard-history'),
+            ok: false as const,
+            code: 'PRIVACY_OWNER_CANCELLED' as const,
+            cancelled: true as const
+          }
+        ]
+      })
+    })
+    const voiceOwner = owner('voice-insights')
+    const harness = createHarness({
+      owners: [slowClipboard, voiceOwner],
+      timeoutMs: 1_000
+    })
+
+    await expect(harness.service.runScheduledCleanup(external.signal)).resolves.toEqual({
+      ok: false,
+      code: 'PRIVACY_OPERATION_CANCELLED',
+      retryable: false,
+      cancelled: true
+    })
+    expect(voiceOwner.applyRetention).not.toHaveBeenCalled()
+  })
 })

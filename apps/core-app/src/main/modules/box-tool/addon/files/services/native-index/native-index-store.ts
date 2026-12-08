@@ -14,6 +14,8 @@ export interface NativeFsCheckpointState {
   volumeUuid: string | null
   lastEventId: string | null
   updatedAt: number
+  /** Watch-root scopes whose `must-scan` invalidation was deferred and not yet reconciled. */
+  deferredMustScanRoots?: string[]
 }
 
 export interface NativeIndexStoreDeps {
@@ -72,12 +74,30 @@ function parseValidatedCheckpoint(
       ? record.updatedAt
       : Date.now()
 
+  let deferredMustScanRoots: string[] | undefined
+  if (record.deferredMustScanRoots !== undefined) {
+    if (!Array.isArray(record.deferredMustScanRoots)) {
+      return null
+    }
+    const cleaned = Array.from(
+      new Set(
+        record.deferredMustScanRoots.filter(
+          (entry): entry is string => typeof entry === 'string' && entry.length > 0
+        )
+      )
+    )
+    if (cleaned.length > 0) {
+      deferredMustScanRoots = cleaned
+    }
+  }
+
   return {
     version: 1,
     watchRootsKey: expectedRootsKey,
     volumeUuid,
     lastEventId,
-    updatedAt
+    updatedAt,
+    ...(deferredMustScanRoots ? { deferredMustScanRoots } : {})
   }
 }
 
@@ -186,6 +206,31 @@ export class NativeIndexStore {
       } catch (error) {
         await fs.rm(tempCheckpoint, { force: true }).catch(() => undefined)
         this.deps.logWarn('Failed to persist native file index snapshot', error)
+        return false
+      }
+    })
+
+    this.persistChain = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return await next
+  }
+
+  public async persistCheckpoint(checkpoint: NativeFsCheckpointState): Promise<boolean> {
+    const paths = this.getPaths()
+    if (!paths) return false
+
+    const next = this.persistChain.then(async () => {
+      const tempCheckpoint = `${paths.checkpointPath}.tmp`
+      try {
+        await fs.mkdir(path.dirname(paths.checkpointPath), { recursive: true })
+        await fs.writeFile(tempCheckpoint, JSON.stringify(checkpoint), 'utf8')
+        await fs.rename(tempCheckpoint, paths.checkpointPath)
+        return true
+      } catch (error) {
+        await fs.rm(tempCheckpoint, { force: true }).catch(() => undefined)
+        this.deps.logWarn('Failed to persist native file index checkpoint', error)
         return false
       }
     })

@@ -15,6 +15,7 @@ pub const FLAG_DELETED: u16 = 1 << 1;
 pub const FLAG_IS_ASCII: u16 = 1 << 2;
 pub const FLAG_HAS_LOWER: u16 = 1 << 3;
 pub const FLAG_HAS_PINYIN: u16 = 1 << 4;
+pub const FLAG_RECONCILE_PENDING: u16 = 1 << 5;
 const EXT_ID_SHIFT: u16 = 6;
 const EXT_ID_MASK: u16 = 0x03FF;
 
@@ -137,6 +138,20 @@ impl HotRecord {
     pub fn set_ext_id(&mut self, ext_id: u16) {
         self.flags = (self.flags & 0x003F) | ((ext_id & EXT_ID_MASK) << EXT_ID_SHIFT);
     }
+
+    #[inline]
+    pub fn is_reconcile_pending(&self) -> bool {
+        (self.flags & FLAG_RECONCILE_PENDING) != 0
+    }
+
+    #[inline]
+    pub fn set_reconcile_pending(&mut self, pending: bool) {
+        if pending {
+            self.flags |= FLAG_RECONCILE_PENDING;
+        } else {
+            self.flags &= !FLAG_RECONCILE_PENDING;
+        }
+    }
 }
 
 /// Cold metadata stored ONLY for non-ASCII filenames with case-folding or CJK pinyin.
@@ -209,6 +224,26 @@ impl ExtTable {
     pub fn memory_bytes(&self) -> usize {
         self.map.capacity() * (std::mem::size_of::<String>() + std::mem::size_of::<u16>() + 8)
     }
+
+    pub fn shrink_to_fit(&mut self) {
+        self.map.shrink_to_fit();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpsertOutcome {
+    Ignored,
+    RevivedPendingUnchanged,
+    RevivedPendingChanged,
+    UpdatedUnchanged,
+    UpdatedChanged,
+    Inserted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReconcileGroupsOutcome {
+    pub scanned_count: usize,
+    pub mutated_count: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -248,6 +283,90 @@ impl ArenaState {
             active_dirs: 0,
             tombstones: 0,
             last_scan_ms: 0.0,
+        }
+    }
+
+    /// Zero-allocation placeholder used to drop old buffers before allocating a replacement arena.
+    pub fn empty() -> Self {
+        Self {
+            dirs: DirTable::empty(),
+            records: Vec::new(),
+            name_slab: Utf8Slab::default(),
+            cold_slab: Utf8Slab::default(),
+            cold_metas: Vec::new(),
+            cold_map: HashMap::new(),
+            record_buckets: Vec::new(),
+            exts: ExtTable::default(),
+            active_files: 0,
+            active_dirs: 0,
+            tombstones: 0,
+            last_scan_ms: 0.0,
+        }
+    }
+
+    pub fn with_exact_capacity(
+        expected_records: usize,
+        expected_name_bytes: usize,
+        expected_dirs: usize,
+    ) -> Self {
+        let bucket_len = expected_records
+            .saturating_mul(2)
+            .checked_next_power_of_two()
+            .unwrap_or(65536)
+            .max(16);
+        Self {
+            dirs: DirTable::with_capacity(expected_dirs.max(16)),
+            records: Vec::with_capacity(expected_records),
+            name_slab: Utf8Slab::with_capacity(expected_name_bytes.max(1024)),
+            cold_slab: Utf8Slab::with_capacity(if expected_records > 0 { 4096 } else { 0 }),
+            cold_metas: Vec::new(),
+            cold_map: HashMap::new(),
+            record_buckets: vec![EMPTY_BUCKET; bucket_len],
+            exts: ExtTable::default(),
+            active_files: 0,
+            active_dirs: 0,
+            tombstones: 0,
+            last_scan_ms: 0.0,
+        }
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        self.dirs.shrink_to_fit();
+        self.records.shrink_to_fit();
+        self.name_slab.shrink_to_fit();
+        self.cold_slab.shrink_to_fit();
+        self.cold_metas.shrink_to_fit();
+        self.cold_map.shrink_to_fit();
+        self.exts.shrink_to_fit();
+
+        let needed_buckets = self
+            .records
+            .len()
+            .saturating_mul(2)
+            .checked_next_power_of_two()
+            .unwrap_or(self.record_buckets.len())
+            .max(16);
+        if needed_buckets < self.record_buckets.len() && self.record_buckets.len() > 65536 {
+            self.record_buckets = vec![EMPTY_BUCKET; needed_buckets];
+            self.rehash_record_buckets();
+        } else {
+            self.record_buckets.shrink_to_fit();
+        }
+    }
+
+    pub fn shrink_oversized_if_needed(&mut self) {
+        let records_bloated = self.records.capacity() > 65_536
+            && self.records.capacity() > self.records.len().saturating_add(self.records.len() / 2);
+        let slab_bloated = self.name_slab.capacity() > 2 * 1024 * 1024
+            && self.name_slab.capacity()
+                > self
+                    .name_slab
+                    .len()
+                    .saturating_add(self.name_slab.len() / 2);
+        let buckets_bloated = self.record_buckets.len() > 65_536
+            && self.records.len().saturating_mul(4) <= self.record_buckets.len();
+        if records_bloated || slab_bloated || buckets_bloated {
+            self.shrink_to_fit();
         }
     }
 
@@ -374,58 +493,153 @@ impl ArenaState {
     }
 
     pub fn replace_all(&mut self, entries: Vec<RawScannedEntry>, scan_ms: f64) {
-        self.clear();
+        let total_name_bytes: usize = entries.iter().map(|e| e.name.len()).sum();
+        let entry_count = entries.len();
+        *self = ArenaState::empty();
+        *self = ArenaState::with_exact_capacity(entry_count, total_name_bytes, 64);
         self.last_scan_ms = scan_ms;
-        self.reserve_for_records(entries.len());
         for entry in entries {
             self.upsert(&entry.dir, &entry.name, entry.is_dir, entry.mtime_sec);
         }
+        self.shrink_to_fit();
     }
 
     /// Replaces the entire arena directly from directory-grouped scan batches,
-    /// interning each directory only once per group instead of once per file.
+    /// freeing old buffers first and interning each directory only once per group.
     pub fn replace_from_groups(&mut self, groups: Vec<ScannedDirGroup>, scan_ms: f64) {
-        self.clear();
+        let total_entries: usize = groups.iter().map(ScannedDirGroup::len).sum();
+        let total_name_bytes: usize = groups.iter().map(ScannedDirGroup::name_bytes_len).sum();
+        let est_dirs = groups.len().max(64);
+        // Drop existing buffers before allocating the replacement arena to avoid 2x peak RSS.
+        *self = ArenaState::empty();
+        *self = ArenaState::with_exact_capacity(total_entries, total_name_bytes, est_dirs);
         self.last_scan_ms = scan_ms;
-        let total_entries: usize = groups.iter().map(|g| g.entries.len()).sum();
-        self.dirs.reserve_buckets_for(groups.len());
-        self.reserve_for_records(total_entries);
         for group in groups {
-            if group.entries.is_empty() {
+            if group.is_empty() {
                 continue;
             }
             let Ok(dir_id) = self.dirs.try_intern_dir(&group.dir) else {
                 continue;
             };
-            for entry in group.entries {
-                self.upsert_with_dir_id(dir_id, &entry.name, entry.is_dir, entry.mtime_sec);
+            for (name, is_dir, mtime_sec) in group.iter() {
+                self.upsert_with_dir_id(dir_id, name, is_dir, mtime_sec);
             }
         }
+        self.shrink_to_fit();
     }
 
     /// Upserts directory-grouped scan batches into the existing arena without
     /// clearing unrelated roots, interning each directory only once per group.
     pub fn upsert_from_groups(&mut self, groups: &[ScannedDirGroup]) -> usize {
         let mut upserted = 0usize;
-        let total_entries: usize = groups.iter().map(|g| g.entries.len()).sum();
-        if total_entries > 0 {
-            self.dirs
-                .reserve_buckets_for(self.dirs.len() + groups.len());
-            self.reserve_additional_records(total_entries);
+        let total_entries: usize = groups.iter().map(ScannedDirGroup::len).sum();
+        let expected_net_new = total_entries.saturating_sub(self.tombstones);
+        if expected_net_new > 0 {
+            self.reserve_additional_records(expected_net_new);
+        }
+        if self.dirs.is_empty() && !groups.is_empty() {
+            self.dirs.reserve_buckets_for(groups.len());
         }
         for group in groups {
-            if group.entries.is_empty() {
+            if group.is_empty() {
                 continue;
             }
             let Ok(dir_id) = self.dirs.try_intern_dir(&group.dir) else {
                 continue;
             };
-            for entry in &group.entries {
-                self.upsert_with_dir_id(dir_id, &entry.name, entry.is_dir, entry.mtime_sec);
+            for (name, is_dir, mtime_sec) in group.iter() {
+                self.upsert_with_dir_id(dir_id, name, is_dir, mtime_sec);
                 upserted += 1;
             }
         }
         upserted
+    }
+
+    /// Reconciles invalidated prefixes against freshly scanned directory groups in place,
+    /// consuming and dropping `groups`/`extra_upserts` before compaction so peak RSS never
+    /// holds scanned batches alongside a compaction copy and unchanged revivals never
+    /// over-reserve buffers or report spurious mutations.
+    pub fn reconcile_groups(
+        &mut self,
+        removed_prefixes: &[String],
+        removed_paths: &[String],
+        groups: Vec<ScannedDirGroup>,
+        extra_upserts: Vec<RawScannedEntry>,
+        scan_ms: f64,
+    ) -> ReconcileGroupsOutcome {
+        let mut pending_marked = self.remove_prefixes_internal(removed_prefixes, true);
+        for p in removed_paths {
+            pending_marked += usize::from(self.remove_full_path_internal(p, true));
+        }
+
+        let total_entries: usize = groups.iter().map(ScannedDirGroup::len).sum();
+        let expected_net_new = total_entries.saturating_sub(pending_marked);
+        if expected_net_new > 0 {
+            self.reserve_additional_records(expected_net_new);
+        }
+        if self.dirs.is_empty() && !groups.is_empty() {
+            self.dirs.reserve_buckets_for(groups.len());
+        }
+
+        let mut scanned_count = 0usize;
+        let mut revived_pending = 0usize;
+        let mut mutated_count = 0usize;
+
+        for group in groups {
+            if group.is_empty() {
+                continue;
+            }
+            let Ok(dir_id) = self.dirs.try_intern_dir(&group.dir) else {
+                continue;
+            };
+            for (name, is_dir, mtime_sec) in group.iter() {
+                scanned_count += 1;
+                match self.upsert_with_dir_id_tracked(dir_id, name, is_dir, mtime_sec) {
+                    UpsertOutcome::RevivedPendingUnchanged => revived_pending += 1,
+                    UpsertOutcome::RevivedPendingChanged => {
+                        revived_pending += 1;
+                        mutated_count += 1;
+                    }
+                    UpsertOutcome::UpdatedChanged | UpsertOutcome::Inserted => {
+                        mutated_count += 1;
+                    }
+                    UpsertOutcome::UpdatedUnchanged | UpsertOutcome::Ignored => {}
+                }
+            }
+            // Each `group` is dropped at loop end before moving on or compacting.
+        }
+
+        for entry in extra_upserts {
+            match self.upsert_tracked(&entry.dir, &entry.name, entry.is_dir, entry.mtime_sec) {
+                UpsertOutcome::RevivedPendingUnchanged => revived_pending += 1,
+                UpsertOutcome::RevivedPendingChanged => {
+                    revived_pending += 1;
+                    mutated_count += 1;
+                }
+                UpsertOutcome::UpdatedChanged | UpsertOutcome::Inserted => {
+                    mutated_count += 1;
+                }
+                UpsertOutcome::UpdatedUnchanged | UpsertOutcome::Ignored => {}
+            }
+        }
+
+        let net_pending_removed = pending_marked.saturating_sub(revived_pending);
+        mutated_count += net_pending_removed;
+        if net_pending_removed > 0 {
+            for rec in &mut self.records {
+                if rec.is_reconcile_pending() {
+                    rec.set_reconcile_pending(false);
+                }
+            }
+        }
+
+        self.last_scan_ms = scan_ms;
+        self.compact_if_needed();
+
+        ReconcileGroupsOutcome {
+            scanned_count,
+            mutated_count,
+        }
     }
 
     pub fn has_dir_and_name(&self, dir: &str, name: &str) -> bool {
@@ -440,18 +654,38 @@ impl ArenaState {
     }
 
     pub fn upsert(&mut self, dir: &str, name: &str, is_dir: bool, mtime_sec: u32) {
+        let _ = self.upsert_tracked(dir, name, is_dir, mtime_sec);
+    }
+
+    pub fn upsert_tracked(
+        &mut self,
+        dir: &str,
+        name: &str,
+        is_dir: bool,
+        mtime_sec: u32,
+    ) -> UpsertOutcome {
         if name.is_empty() || name.len() > u16::MAX as usize {
-            return;
+            return UpsertOutcome::Ignored;
         }
         let Ok(dir_id) = self.dirs.try_intern_dir(dir) else {
-            return;
+            return UpsertOutcome::Ignored;
         };
-        self.upsert_with_dir_id(dir_id, name, is_dir, mtime_sec);
+        self.upsert_with_dir_id_tracked(dir_id, name, is_dir, mtime_sec)
     }
 
     pub fn upsert_with_dir_id(&mut self, dir_id: u32, name: &str, is_dir: bool, mtime_sec: u32) {
+        let _ = self.upsert_with_dir_id_tracked(dir_id, name, is_dir, mtime_sec);
+    }
+
+    pub fn upsert_with_dir_id_tracked(
+        &mut self,
+        dir_id: u32,
+        name: &str,
+        is_dir: bool,
+        mtime_sec: u32,
+    ) -> UpsertOutcome {
         if name.is_empty() || name.len() > u16::MAX as usize {
-            return;
+            return UpsertOutcome::Ignored;
         }
         let key_hash = hash_dir_id_and_name(dir_id, name.as_bytes());
         if let Some(existing_idx) = self.find_record_bucket(dir_id, name.as_bytes(), key_hash) {
@@ -461,7 +695,14 @@ impl ArenaState {
                 self.exts.intern_file_name_ext(name)
             };
             let existing = &mut self.records[existing_idx as usize];
-            if existing.is_deleted() {
+            let was_deleted = existing.is_deleted();
+            let was_pending = existing.is_reconcile_pending();
+            let prev_is_dir = existing.is_dir();
+            let prev_mtime = existing.mtime_sec;
+            if was_pending {
+                existing.set_reconcile_pending(false);
+            }
+            if was_deleted {
                 existing.set_deleted(false);
                 self.tombstones = self.tombstones.saturating_sub(1);
                 if is_dir {
@@ -469,8 +710,8 @@ impl ArenaState {
                 } else {
                     self.active_files += 1;
                 }
-            } else if existing.is_dir() != is_dir {
-                if existing.is_dir() {
+            } else if prev_is_dir != is_dir {
+                if prev_is_dir {
                     self.active_dirs = self.active_dirs.saturating_sub(1);
                     self.active_files += 1;
                 } else {
@@ -481,11 +722,22 @@ impl ArenaState {
             existing.set_is_dir(is_dir);
             existing.set_ext_id(ext_id);
             existing.mtime_sec = mtime_sec;
-            return;
+            let metadata_changed = prev_is_dir != is_dir || prev_mtime != mtime_sec;
+            return if was_pending {
+                if metadata_changed {
+                    UpsertOutcome::RevivedPendingChanged
+                } else {
+                    UpsertOutcome::RevivedPendingUnchanged
+                }
+            } else if was_deleted || metadata_changed {
+                UpsertOutcome::UpdatedChanged
+            } else {
+                UpsertOutcome::UpdatedUnchanged
+            };
         }
 
         let Some((name_off, name_len)) = self.name_slab.append_str(name) else {
-            return;
+            return UpsertOutcome::Ignored;
         };
 
         let is_ascii = name.is_ascii();
@@ -563,6 +815,7 @@ impl ArenaState {
         } else {
             self.active_files += 1;
         }
+        UpsertOutcome::Inserted
     }
 
     pub fn has_full_path(&self, full_path: &str) -> bool {
@@ -583,6 +836,10 @@ impl ArenaState {
     }
 
     pub fn remove_full_path(&mut self, full_path: &str) -> bool {
+        self.remove_full_path_internal(full_path, false)
+    }
+
+    fn remove_full_path_internal(&mut self, full_path: &str, mark_pending: bool) -> bool {
         let p = Path::new(full_path);
         let Some(name_os) = p.file_name() else {
             return false;
@@ -597,6 +854,9 @@ impl ArenaState {
             let rec = &mut self.records[idx as usize];
             if !rec.is_deleted() {
                 rec.set_deleted(true);
+                if mark_pending {
+                    rec.set_reconcile_pending(true);
+                }
                 self.tombstones += 1;
                 if rec.is_dir() {
                     self.active_dirs = self.active_dirs.saturating_sub(1);
@@ -610,21 +870,25 @@ impl ArenaState {
     }
 
     pub fn remove_prefix(&mut self, prefix_path: &str) -> usize {
-        self.remove_prefix_slices(&[prefix_path])
+        self.remove_prefix_slices(&[prefix_path], false)
     }
 
     /// Removes all records under any of `prefix_paths` in a single pass over
     /// `self.dirs` and a single pass over `self.records`, avoiding O(P * N)
     /// scans when reconciling multiple invalidated subtrees.
     pub fn remove_prefixes(&mut self, prefix_paths: &[String]) -> usize {
+        self.remove_prefixes_internal(prefix_paths, false)
+    }
+
+    fn remove_prefixes_internal(&mut self, prefix_paths: &[String], mark_pending: bool) -> usize {
         if prefix_paths.is_empty() {
             return 0;
         }
         let slices: Vec<&str> = prefix_paths.iter().map(String::as_str).collect();
-        self.remove_prefix_slices(&slices)
+        self.remove_prefix_slices(&slices, mark_pending)
     }
 
-    fn remove_prefix_slices(&mut self, prefix_paths: &[&str]) -> usize {
+    fn remove_prefix_slices(&mut self, prefix_paths: &[&str], mark_pending: bool) -> usize {
         if prefix_paths.is_empty() {
             return 0;
         }
@@ -691,7 +955,7 @@ impl ArenaState {
         let mut removed = 0usize;
         for clean in cleans {
             if !clean.is_empty() {
-                removed += usize::from(self.remove_full_path(clean));
+                removed += usize::from(self.remove_full_path_internal(clean, mark_pending));
             }
         }
         if affected_dirs.is_empty() {
@@ -700,6 +964,9 @@ impl ArenaState {
         for rec in &mut self.records {
             if !rec.is_deleted() && affected_dirs.contains(&rec.dir_id) {
                 rec.set_deleted(true);
+                if mark_pending {
+                    rec.set_reconcile_pending(true);
+                }
                 self.tombstones += 1;
                 removed += 1;
                 if rec.is_dir() {
@@ -713,21 +980,58 @@ impl ArenaState {
     }
 
     pub fn compact_if_needed(&mut self) {
-        if self.records.is_empty() || self.tombstones * 6 < self.records.len() {
+        if self.records.is_empty() {
+            self.shrink_oversized_if_needed();
             return;
         }
-        let mut next = ArenaState::new();
+        if self.tombstones * 6 < self.records.len() {
+            // Preserve standard Vec geometric growth headroom on additive incremental inserts
+            // and small deltas; only reclaim capacity on real contraction/compaction paths.
+            return;
+        }
+        let active_count = self.records.len().saturating_sub(self.tombstones);
+        if active_count == 0 {
+            let last_scan_ms = self.last_scan_ms;
+            *self = ArenaState::empty();
+            *self = ArenaState::new();
+            self.last_scan_ms = last_scan_ms;
+            return;
+        }
+
+        let mut active_name_bytes = 0usize;
+        for rec in &self.records {
+            if !rec.is_deleted() {
+                active_name_bytes += rec.name_len as usize;
+            }
+        }
+        let est_dirs = self.dirs.len().min(active_count).max(64);
+        let mut next = ArenaState::with_exact_capacity(active_count, active_name_bytes, est_dirs);
         next.last_scan_ms = self.last_scan_ms;
-        next.reserve_for_records(self.records.len().saturating_sub(self.tombstones));
+
         let mut dir_buf = String::new();
+        let mut last_old_dir = u32::MAX;
+        let mut last_new_dir = u32::MAX;
         for rec in &self.records {
             if rec.is_deleted() {
                 continue;
             }
-            self.dirs.write_dir_to(rec.dir_id, &mut dir_buf);
+            let new_dir_id = if rec.dir_id == last_old_dir {
+                last_new_dir
+            } else {
+                self.dirs.write_dir_to(rec.dir_id, &mut dir_buf);
+                match next.dirs.try_intern_dir(&dir_buf) {
+                    Ok(id) => {
+                        last_old_dir = rec.dir_id;
+                        last_new_dir = id;
+                        id
+                    }
+                    Err(_) => continue,
+                }
+            };
             let name = self.name_str(rec);
-            next.upsert(&dir_buf, name, rec.is_dir(), rec.mtime_sec);
+            next.upsert_with_dir_id(new_dir_id, name, rec.is_dir(), rec.mtime_sec);
         }
+        next.shrink_to_fit();
         *self = next;
     }
 
@@ -873,14 +1177,14 @@ mod tests {
         assert!(!arena.has_full_path("/root/b/old-b.ts"));
         assert!(arena.has_full_path("/root/c/keep.ts"));
 
-        let upserted = arena.upsert_from_groups(&[ScannedDirGroup {
-            dir: "/root/a".to_string(),
-            entries: vec![ScannedGroupEntry {
+        let upserted = arena.upsert_from_groups(&[ScannedDirGroup::from_entries(
+            "/root/a".to_string(),
+            vec![ScannedGroupEntry {
                 name: "fresh-a.ts".to_string(),
                 is_dir: false,
                 mtime_sec: 20,
             }],
-        }]);
+        )]);
         assert_eq!(upserted, 1);
         assert!(arena.has_dir_and_name("/root/a", "fresh-a.ts"));
         assert!(arena.has_full_path("/root/c/keep.ts"));
@@ -898,17 +1202,275 @@ mod tests {
         let before_cap = arena.records.capacity();
         assert_eq!(before_cap, 2000);
 
-        arena.upsert_from_groups(&[ScannedDirGroup {
-            dir: "/root/batch".to_string(),
-            entries: vec![ScannedGroupEntry {
+        arena.upsert_from_groups(&[ScannedDirGroup::from_entries(
+            "/root/batch".to_string(),
+            vec![ScannedGroupEntry {
                 name: "one.txt".to_string(),
                 is_dir: false,
                 mtime_sec: 20,
             }],
-        }]);
+        )]);
         // Only 1 additional record was requested (not 2001 additional), so standard Vec growth
         // stays well below 4001 and certainly does not reserve 2000 extra on top of existing len.
         assert!(arena.records.capacity() <= 4000);
         assert_eq!(arena.records.len(), 2001);
+    }
+
+    #[test]
+    fn reconcile_groups_revives_unchanged_root_without_growing_capacity_or_reporting_mutations() {
+        use crate::scanner::ScannedGroupEntry;
+
+        let build_groups = || -> Vec<ScannedDirGroup> {
+            (0..20)
+                .map(|d| {
+                    let entries = (0..500)
+                        .map(|f| ScannedGroupEntry {
+                            name: format!("item-{f}.txt"),
+                            is_dir: false,
+                            mtime_sec: 1_700_000_000,
+                        })
+                        .collect();
+                    ScannedDirGroup::from_entries(format!("/watch/dir-{d}"), entries)
+                })
+                .collect()
+        };
+
+        let mut arena = ArenaState::new();
+        arena.replace_from_groups(build_groups(), 10.0);
+        let before_records_cap = arena.records.capacity();
+        let before_buckets_len = arena.record_buckets.len();
+        let before_slab_cap = arena.name_slab.capacity();
+
+        let outcome =
+            arena.reconcile_groups(&["/watch".to_string()], &[], build_groups(), vec![], 5.0);
+
+        assert_eq!(outcome.scanned_count, 10_000);
+        assert_eq!(outcome.mutated_count, 0);
+        assert_eq!(arena.active_files, 10_000);
+        assert_eq!(arena.tombstones, 0);
+        assert_eq!(arena.records.capacity(), before_records_cap);
+        assert_eq!(arena.record_buckets.len(), before_buckets_len);
+        assert_eq!(arena.name_slab.capacity(), before_slab_cap);
+        assert!(arena.records.iter().all(|rec| !rec.is_reconcile_pending()));
+    }
+
+    #[test]
+    fn reconcile_groups_counts_mutations_and_reclaims_memory_after_mass_delete() {
+        use crate::scanner::ScannedGroupEntry;
+
+        let mut initial_groups = Vec::new();
+        for d in 0..40 {
+            let entries = (0..1000)
+                .map(|f| ScannedGroupEntry {
+                    name: format!("large-file-name-{d}-{f}.txt"),
+                    is_dir: false,
+                    mtime_sec: 100,
+                })
+                .collect();
+            initial_groups.push(ScannedDirGroup::from_entries(
+                format!("/watch/dir-{d}"),
+                entries,
+            ));
+        }
+
+        let mut arena = ArenaState::new();
+        arena.replace_from_groups(initial_groups, 12.0);
+        assert_eq!(arena.active_files, 40_000);
+        let peak_bytes = arena.memory_bytes();
+
+        // Keep 200 files in dir-0 (with 1 mtime change) + 1 brand-new file; delete 39,800.
+        let mut kept_entries: Vec<ScannedGroupEntry> = (0..200)
+            .map(|f| ScannedGroupEntry {
+                name: format!("large-file-name-0-{f}.txt"),
+                is_dir: false,
+                mtime_sec: if f == 0 { 200 } else { 100 },
+            })
+            .collect();
+        kept_entries.push(ScannedGroupEntry {
+            name: "brand-new.md".to_string(),
+            is_dir: false,
+            mtime_sec: 300,
+        });
+        let next_groups = vec![ScannedDirGroup::from_entries(
+            "/watch/dir-0".to_string(),
+            kept_entries,
+        )];
+
+        let outcome =
+            arena.reconcile_groups(&["/watch".to_string()], &[], next_groups, vec![], 3.0);
+
+        assert_eq!(outcome.scanned_count, 201);
+        assert_eq!(outcome.mutated_count, 39_800 + 1 + 1);
+        assert_eq!(arena.active_files, 201);
+        assert_eq!(arena.tombstones, 0);
+        assert!(arena.records.iter().all(|rec| !rec.is_reconcile_pending()));
+        assert!(
+            arena.memory_bytes() < peak_bytes / 2,
+            "expected compacted arena ({}) to reclaim >50% of peak memory ({peak_bytes})",
+            arena.memory_bytes()
+        );
+        assert!(arena.has_full_path("/watch/dir-0/brand-new.md"));
+        assert!(!arena.has_full_path("/watch/dir-1/large-file-name-1-0.txt"));
+    }
+
+    #[test]
+    fn compact_if_needed_and_replace_from_groups_reclaim_oversized_buffers() {
+        use crate::scanner::ScannedGroupEntry;
+
+        let mut arena = ArenaState::new();
+        for i in 0..40_000 {
+            arena.upsert("/watch/bulk", &format!("doc-{i}.txt"), false, 10);
+        }
+        let peak_bytes = arena.memory_bytes();
+
+        // Deleting everything and compacting returns arena to fresh baseline.
+        arena.remove_prefix("/watch/bulk");
+        arena.compact_if_needed();
+        assert_eq!(arena.active_files, 0);
+        assert_eq!(arena.tombstones, 0);
+        assert!(arena.records.is_empty());
+
+        // Replacing a large dataset with a tiny dataset also shrinks buffers cleanly.
+        for i in 0..40_000 {
+            arena.upsert("/watch/bulk", &format!("doc-{i}.txt"), false, 10);
+        }
+        arena.replace_from_groups(
+            vec![ScannedDirGroup::from_entries(
+                "/watch/small".to_string(),
+                vec![ScannedGroupEntry {
+                    name: "only.md".to_string(),
+                    is_dir: false,
+                    mtime_sec: 42,
+                }],
+            )],
+            1.0,
+        );
+        assert_eq!(arena.active_files, 1);
+        assert!(
+            arena.memory_bytes() < peak_bytes / 4,
+            "expected replaced arena ({}) to shrink well below peak ({peak_bytes})",
+            arena.memory_bytes()
+        );
+    }
+
+    #[test]
+    fn incremental_inserts_after_bulk_scan_retain_headroom_while_mass_delete_reclaims_memory() {
+        use crate::scanner::ScannedGroupEntry;
+
+        let initial_groups: Vec<ScannedDirGroup> = (0..70)
+            .map(|d| {
+                let entries = (0..1000)
+                    .map(|f| ScannedGroupEntry {
+                        name: format!("bulk-doc-{d}-{f}.txt"),
+                        is_dir: false,
+                        mtime_sec: 100,
+                    })
+                    .collect();
+                ScannedDirGroup::from_entries(format!("/watch/bulk-{d}"), entries)
+            })
+            .collect();
+
+        let mut arena = ArenaState::new();
+        arena.replace_from_groups(initial_groups, 15.0);
+        assert_eq!(arena.records.len(), 70_000);
+        assert_eq!(arena.records.capacity(), 70_000);
+
+        // First additive incremental insert triggers Vec growth above the 65,536 threshold;
+        // compact_if_needed must NOT shrink capacity back down to len.
+        arena.upsert("/watch/live", "delta-0.txt", false, 200);
+        arena.compact_if_needed();
+        assert_eq!(arena.records.len(), 70_001);
+        let cap_after_first = arena.records.capacity();
+        assert!(
+            cap_after_first > arena.records.len(),
+            "expected incremental insert to retain Vec headroom (cap={cap_after_first}, len={})",
+            arena.records.len()
+        );
+
+        // Subsequent small additive deltas reuse that headroom with zero grow/shrink thrashing.
+        for i in 1..=100 {
+            arena.upsert("/watch/live", &format!("delta-{i}.txt"), false, 200 + i);
+            arena.compact_if_needed();
+            assert_eq!(arena.records.capacity(), cap_after_first);
+        }
+        assert_eq!(arena.records.len(), 70_101);
+        let peak_bytes = arena.memory_bytes();
+
+        // Mass-delete compaction still reclaims memory cleanly.
+        let prefixes_to_delete: Vec<String> = (0..65).map(|d| format!("/watch/bulk-{d}")).collect();
+        let removed = arena.remove_prefixes(&prefixes_to_delete);
+        assert_eq!(removed, 65_000);
+        arena.compact_if_needed();
+        assert_eq!(arena.tombstones, 0);
+        assert_eq!(arena.active_files, 5_101);
+        assert!(
+            arena.records.capacity() < cap_after_first / 2,
+            "expected mass-delete compaction to shrink records capacity ({} vs {cap_after_first})",
+            arena.records.capacity()
+        );
+        assert!(
+            arena.memory_bytes() < peak_bytes / 2,
+            "expected mass-delete compaction ({}) to reclaim >50% of peak bytes ({peak_bytes})",
+            arena.memory_bytes()
+        );
+        assert!(arena.has_full_path("/watch/live/delta-100.txt"));
+        assert!(arena.has_full_path("/watch/bulk-69/bulk-doc-69-0.txt"));
+        assert!(!arena.has_full_path("/watch/bulk-0/bulk-doc-0-0.txt"));
+    }
+
+    #[test]
+    fn reconcile_groups_tracks_exact_removed_paths_with_pending_revival_semantics() {
+        let mut arena = ArenaState::new();
+        arena.upsert("/outside", "same.md", false, 100);
+        arena.upsert("/outside", "changed.md", false, 100);
+        arena.upsert("/outside", "gone.md", false, 100);
+        arena.upsert("/outside", "keep.md", false, 100);
+
+        // 1. Exact remove + identical extra_upsert => 0 mutations.
+        let same_outcome = arena.reconcile_groups(
+            &[],
+            &["/outside/same.md".to_string()],
+            vec![],
+            vec![RawScannedEntry {
+                dir: "/outside".to_string(),
+                name: "same.md".to_string(),
+                is_dir: false,
+                mtime_sec: 100,
+            }],
+            1.0,
+        );
+        assert_eq!(same_outcome.mutated_count, 0);
+        assert!(arena.has_full_path("/outside/same.md"));
+        assert_eq!(arena.active_files, 4);
+        assert_eq!(arena.tombstones, 0);
+        assert!(arena.records.iter().all(|rec| !rec.is_reconcile_pending()));
+
+        // 2. Exact remove + changed-metadata extra_upsert => 1 mutation (not 2).
+        let changed_outcome = arena.reconcile_groups(
+            &[],
+            &["/outside/changed.md".to_string()],
+            vec![],
+            vec![RawScannedEntry {
+                dir: "/outside".to_string(),
+                name: "changed.md".to_string(),
+                is_dir: false,
+                mtime_sec: 200,
+            }],
+            1.0,
+        );
+        assert_eq!(changed_outcome.mutated_count, 1);
+        assert!(arena.has_full_path("/outside/changed.md"));
+        assert_eq!(arena.active_files, 4);
+        assert_eq!(arena.tombstones, 0);
+        assert!(arena.records.iter().all(|rec| !rec.is_reconcile_pending()));
+
+        // 3. Exact remove only => 1 mutation, record removed cleanly with pending flag cleared.
+        let remove_only_outcome =
+            arena.reconcile_groups(&[], &["/outside/gone.md".to_string()], vec![], vec![], 1.0);
+        assert_eq!(remove_only_outcome.mutated_count, 1);
+        assert!(!arena.has_full_path("/outside/gone.md"));
+        assert!(arena.has_full_path("/outside/keep.md"));
+        assert_eq!(arena.active_files, 3);
+        assert!(arena.records.iter().all(|rec| !rec.is_reconcile_pending()));
     }
 }
