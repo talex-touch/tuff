@@ -28,7 +28,8 @@ use crate::fsevents::{
 };
 use crate::scanner::{RawScannedEntry, ScanFilterConfig, scan_roots_bulk, scan_roots_bulk_grouped};
 use crate::scorer::{
-    NativeSearchMatchItem, SearchArenaOptions, SearchVerifyFilter, search_arena_with_options,
+    NativeSearchMatchItem, SearchArenaOptions, SearchVerifyFilter, search_arena_candidates,
+    verify_search_outcome,
 };
 use crate::snapshot::{
     CompactSnapshotResult, WalStats, append_delta_wal, append_groups_wal, commit_snapshot_bytes,
@@ -984,11 +985,21 @@ impl Task for ArenaSearchTask {
     type JsValue = JsSearchResult;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let guard = self
-            .state
-            .read()
-            .map_err(|_| Error::new(Status::GenericFailure, "Arena lock poisoned"))?;
-        let outcome = search_arena_with_options(&guard, &self.query, &self.options);
+        // Run pure in-memory arena scan under `RwLock::read`, then DROP the lock BEFORE
+        // executing any filesystem `lstat`/`read_dir` verification so slow disk metadata calls
+        // never block concurrent writers or subsequent searches.
+        let raw = {
+            let guard = self
+                .state
+                .read()
+                .map_err(|_| Error::new(Status::GenericFailure, "Arena lock poisoned"))?;
+            search_arena_candidates(&guard, &self.query, &self.options)
+        };
+        let outcome = if self.options.verify_exists {
+            verify_search_outcome(raw, &self.options)
+        } else {
+            raw
+        };
         Ok(JsSearchResult {
             items: outcome
                 .items
@@ -1346,10 +1357,11 @@ impl Task for ArenaReconcileSubtreesTask {
             })
             .collect();
 
-        // Snapshot WAL entries before `reconcile_groups` consumes `groups` (only for bounded deltas).
-        let wal_backup = if self.wal_snapshot_path.is_some()
-            && groups.iter().map(|g| g.len()).sum::<usize>() <= 50_000
-        {
+        // Snapshot WAL entries before `reconcile_groups` consumes `groups` (for bounded deltas <=50k).
+        // Larger reconciles (>50k entries) atomically commit a fresh checksummed `TUFFIDX4` snapshot
+        // under `wal_io_lock` so durability is never silently skipped.
+        let total_group_entries: usize = groups.iter().map(|g| g.len()).sum();
+        let wal_backup = if self.wal_snapshot_path.is_some() && total_group_entries <= 50_000 {
             Some((groups.clone(), filtered_extra_upserts.clone()))
         } else {
             None
@@ -1358,7 +1370,15 @@ impl Task for ArenaReconcileSubtreesTask {
         let mut new_recent_file_paths: Vec<String> = Vec::new();
         let mut settle_candidate_paths: Vec<String> = Vec::new();
 
-        let (stats, apply_outcome) = {
+        // Strict lock hierarchy: when persisting to WAL/snapshot, acquire `wal_io_lock` AFTER
+        // disk scanning and BEFORE `arena_write` so concurrent `saveSnapshotAsync` cannot interleave
+        // between in-memory mutation and WAL append, then drop `arena_write` BEFORE disk writes.
+        let _io_guard = self
+            .wal_snapshot_path
+            .as_ref()
+            .map(|_| self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner()));
+
+        let (stats, apply_outcome, full_snapshot_bytes) = {
             let mut guard = arena_write(&self.state)?;
 
             let want_recent = self.recent_mtime_cutoff_sec.is_some();
@@ -1410,16 +1430,32 @@ impl Task for ArenaReconcileSubtreesTask {
                 filtered_extra_upserts,
                 scan_duration_ms,
             );
-            (stats_from_arena(&guard, scan_backend), apply_outcome)
+            let encoded_full = if apply_outcome.mutated_count > 0
+                && self.wal_snapshot_path.is_some()
+                && wal_backup.is_none()
+            {
+                Some(encode_snapshot_bytes(&guard))
+            } else {
+                None
+            };
+            (
+                stats_from_arena(&guard, scan_backend),
+                apply_outcome,
+                encoded_full,
+            )
         };
 
-        // Append incremental WAL frame OUTSIDE the arena write lock if mutations occurred.
+        // Persist incremental WAL (or full snapshot for >50k mutations) OUTSIDE `arena_write`
+        // while still holding `_io_guard` to prevent any WAL-vs-snapshot interleaving race.
         if apply_outcome.mutated_count > 0
-            && let (Some(wal_snap), Some((wal_groups, wal_extra))) =
-                (self.wal_snapshot_path.as_ref(), wal_backup)
+            && let Some(wal_snap) = self.wal_snapshot_path.as_ref()
         {
-            let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = append_groups_wal(wal_snap, &wal_groups, &wal_extra, &removed_paths, &prefixes);
+            if let Some((wal_groups, wal_extra)) = wal_backup {
+                let _ =
+                    append_groups_wal(wal_snap, &wal_groups, &wal_extra, &removed_paths, &prefixes);
+            } else if let Some(encoded) = full_snapshot_bytes {
+                let _ = commit_snapshot_bytes(&encoded, wal_snap);
+            }
         }
 
         Ok(JsArenaReconcileResult {

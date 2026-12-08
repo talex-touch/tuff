@@ -641,7 +641,7 @@ impl ContentIndex {
         }
     }
 
-    pub fn save_snapshot(&self, path: &Path) -> Result<usize, String> {
+    pub fn encode_snapshot_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(CONTENT_SNAPSHOT_HEADER_LEN + self.active_chunks * 256);
         out.resize(CONTENT_SNAPSHOT_HEADER_LEN, 0);
 
@@ -664,7 +664,11 @@ impl ContentIndex {
         out[12..16].copy_from_slice(&written.to_le_bytes());
         let crc = crc32_update(crc32_ieee(&out[0..16]), &out[CONTENT_SNAPSHOT_HEADER_LEN..]);
         out[16..20].copy_from_slice(&crc.to_le_bytes());
+        out
+    }
 
+    pub fn save_snapshot(&self, path: &Path) -> Result<usize, String> {
+        let out = self.encode_snapshot_bytes();
         write_atomic_durable(path, &out)?;
         Ok(out.len())
     }
@@ -688,9 +692,20 @@ impl ContentIndex {
         if count > 2_000_000 {
             return Err("TUFFCNT1 chunk count exceeds safe limit".to_string());
         }
+        // Validate minimum encoded chunk size (4 length-prefixed strings + 2 u32s = 24 bytes) before allocation.
+        let remaining = raw.len().saturating_sub(CONTENT_SNAPSHOT_HEADER_LEN);
+        let min_payload_bytes = count
+            .checked_mul(24)
+            .ok_or_else(|| "TUFFCNT1 payload size overflow".to_string())?;
+        if min_payload_bytes > remaining {
+            return Err("TUFFCNT1 header count exceeds remaining file size".to_string());
+        }
 
         let mut cursor = CONTENT_SNAPSHOT_HEADER_LEN;
-        let mut inputs = Vec::with_capacity(count);
+        let mut inputs = Vec::new();
+        inputs
+            .try_reserve(count)
+            .map_err(|e| format!("TUFFCNT1 allocation failed: {e}"))?;
         for _ in 0..count {
             let doc_id = read_str(&raw, &mut cursor)?;
             let chunk_index = read_u32(&raw, &mut cursor)?;
@@ -824,5 +839,25 @@ mod tests {
             idx.chunks.len()
         );
         assert_eq!(idx.stats().chunk_count, 2);
+    }
+
+    #[test]
+    fn rejects_crafted_content_snapshot_header_with_inflated_count_without_allocating() {
+        let bad = std::env::temp_dir().join(format!(
+            "tuffcnt1-inflated-header-{}.bin",
+            std::process::id()
+        ));
+        let mut header = vec![0u8; CONTENT_SNAPSHOT_HEADER_LEN];
+        header[0..8].copy_from_slice(CONTENT_SNAPSHOT_MAGIC);
+        header[8..12].copy_from_slice(&1u32.to_le_bytes());
+        header[12..16].copy_from_slice(&1_500_000u32.to_le_bytes());
+        let crc = crc32_ieee(&header[0..16]);
+        header[16..20].copy_from_slice(&crc.to_le_bytes());
+        fs::write(&bad, &header).unwrap();
+
+        let mut idx = ContentIndex::new();
+        let err = idx.load_snapshot(&bad).unwrap_err();
+        assert!(err.contains("remaining file size"));
+        let _ = fs::remove_file(&bad);
     }
 }

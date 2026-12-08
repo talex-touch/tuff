@@ -13,9 +13,7 @@ use crate::fzf::{
 };
 use crate::scanner_io::is_linked_worktree_git_file;
 use crate::search_pool::SearchPool;
-use crate::top_k::{
-    HeapCandidate, build_search_outcome, compute_match_ranges, heap_min_needed_score, push_top_k,
-};
+use crate::top_k::{HeapCandidate, build_search_outcome, heap_min_needed_score, push_top_k};
 
 pub use crate::top_k::{NativeSearchMatchItem, NativeSearchOutcome};
 
@@ -965,16 +963,18 @@ impl<'a> VerifyPolicyCache<'a> {
         best
     }
 
+    fn is_allowed_by_prefix(&self, path_str: &str) -> bool {
+        self.filter
+            .allow_path_prefixes
+            .iter()
+            .any(|allow| is_path_prefix_match(path_str, allow))
+    }
+
     fn is_excluded_by_prefix(&self, path_str: &str) -> bool {
         if self.filter.exclude_path_prefixes.is_empty() {
             return false;
         }
-        if self
-            .filter
-            .allow_path_prefixes
-            .iter()
-            .any(|allow| is_path_prefix_match(path_str, allow))
-        {
+        if self.is_allowed_by_prefix(path_str) {
             return false;
         }
         self.filter
@@ -1043,15 +1043,21 @@ impl<'a> VerifyPolicyCache<'a> {
 
     fn eval_directory_excluded(&mut self, dir: &Path, matched_root: Option<&Path>) -> bool {
         let dir_str = dir.to_string_lossy();
+        let dir_is_allowed = self.is_allowed_by_prefix(&dir_str);
         if self.is_excluded_by_prefix(&dir_str) {
             return true;
         }
 
         if let Some(parent) = dir.parent()
             && parent != dir
-            && self.is_directory_excluded(parent, matched_root)
         {
-            return true;
+            // Do not walk past an explicit `allow_path_prefixes` boundary into an excluded
+            // ancestor (e.g., `~/Library/Mobile Documents` inside excluded `~/Library`).
+            let parent_crosses_allow_boundary =
+                dir_is_allowed && !self.is_allowed_by_prefix(&parent.to_string_lossy());
+            if !parent_crosses_allow_boundary && self.is_directory_excluded(parent, matched_root) {
+                return true;
+            }
         }
 
         if let Some(name_os) = dir.file_name() {
@@ -1120,7 +1126,14 @@ impl<'a> VerifyPolicyCache<'a> {
             p
         } else {
             match p.parent() {
-                Some(parent) => parent,
+                Some(parent) => {
+                    if self.is_allowed_by_prefix(full_path)
+                        && !self.is_allowed_by_prefix(&parent.to_string_lossy())
+                    {
+                        return false;
+                    }
+                    parent
+                }
                 None => return false,
             }
         };
@@ -1128,50 +1141,78 @@ impl<'a> VerifyPolicyCache<'a> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn verify_and_build_outcome(
-    arena: &ArenaState,
-    top_k: Vec<HeapCandidate>,
-    limit: usize,
-    q_lower: &str,
-    q_chars: &[char],
-    bitmap_rejected: usize,
-    evaluated: usize,
-    started: Instant,
-    verify_filter: Option<&SearchVerifyFilter>,
+/// Runs live filesystem verification (`lstat` + excluded-ancestor / project-marker filtering)
+/// against pre-built search candidates **without** holding any `ArenaState` lock.
+pub fn verify_search_outcome(
+    raw: NativeSearchOutcome,
+    options: &SearchArenaOptions,
 ) -> NativeSearchOutcome {
-    let mut fzf_scratch = FzfScratch::new();
-    let mut items = Vec::with_capacity(limit.min(top_k.len()));
-    let mut stale_paths = Vec::new();
-    let mut policy_cache = verify_filter.map(VerifyPolicyCache::new);
+    let verify_started = Instant::now();
+    let limit = options.limit;
+    let ext_lower: Option<Vec<String>> = options.extensions.as_ref().map(|list| {
+        list.iter()
+            .map(|e| e.trim().trim_start_matches('.').to_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect()
+    });
+    let type_filter = options.type_filter.as_deref();
+    let mut items = Vec::with_capacity(limit.min(raw.items.len()));
+    let mut stale_paths = raw.stale_paths;
+    let mut policy_cache = options.verify_filter.as_ref().map(VerifyPolicyCache::new);
 
-    for cand in top_k {
+    for mut item in raw.items {
         if items.len() >= limit {
             break;
         }
-        let rec_idx = cand.idx as usize;
-        let rec = &arena.records[rec_idx];
-        let name_str = arena.name_str(rec);
-        let full_path = arena.dirs.build_full_path(rec.dir_id, name_str);
 
-        let meta = match fs::symlink_metadata(&full_path) {
+        let meta = match fs::symlink_metadata(&item.path) {
             Ok(m) => m,
             Err(err) => {
                 if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
-                    stale_paths.push(full_path);
+                    stale_paths.push(item.path);
                 }
                 continue;
             }
         };
 
         if meta.file_type().is_symlink() {
-            stale_paths.push(full_path);
+            stale_paths.push(item.path);
             continue;
         }
 
-        let live_is_dir = meta.is_dir() || rec.is_dir();
+        let live_is_dir = meta.is_dir();
+        if let Some(tf) = type_filter {
+            if tf == "folder" && !live_is_dir {
+                continue;
+            }
+            if tf == "file" && live_is_dir {
+                continue;
+            }
+        }
+
+        let extension = if live_is_dir {
+            String::new()
+        } else {
+            item.name
+                .rsplit_once('.')
+                .map(|(_, e)| format!(".{}", e.to_lowercase()))
+                .unwrap_or_default()
+        };
+
+        if let Some(ref allowed_exts) = ext_lower
+            && !allowed_exts.is_empty()
+        {
+            if live_is_dir {
+                continue;
+            }
+            let ext_no_dot = extension.trim_start_matches('.');
+            if !allowed_exts.iter().any(|allowed| allowed == ext_no_dot) {
+                continue;
+            }
+        }
+
         if let Some(ref mut cache) = policy_cache
-            && cache.is_candidate_excluded(&full_path, name_str, live_is_dir)
+            && cache.is_candidate_excluded(&item.path, &item.name, live_is_dir)
         {
             continue;
         }
@@ -1181,7 +1222,7 @@ fn verify_and_build_outcome(
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs_f64() * 1000.0)
-            .unwrap_or_else(|| (rec.mtime_sec as f64) * 1000.0);
+            .unwrap_or(item.mtime_ms);
         let live_mtime_sec = (live_mtime_ms / 1000.0).floor().clamp(0.0, u32::MAX as f64) as u32;
         let live_ctime_ms = meta
             .created()
@@ -1191,45 +1232,22 @@ fn verify_and_build_outcome(
             .or(Some(live_mtime_ms));
         let live_size = if live_is_dir { 0.0 } else { meta.len() as f64 };
 
-        let name = name_str.to_owned();
-        let extension = if live_is_dir {
-            String::new()
-        } else {
-            name.rsplit_once('.')
-                .map(|(_, e)| format!(".{}", e.to_lowercase()))
-                .unwrap_or_default()
-        };
-        let matched_ranges = compute_match_ranges(
-            arena,
-            rec,
-            rec_idx,
-            cand.match_kind,
-            q_lower,
-            q_chars,
-            &mut fzf_scratch,
-        );
-        items.push(NativeSearchMatchItem {
-            path: full_path,
-            name,
-            extension,
-            is_dir: live_is_dir,
-            mtime_sec: live_mtime_sec,
-            mtime_ms: live_mtime_ms,
-            score: cand.score,
-            match_kind: cand.match_kind.to_string(),
-            matched_ranges,
-            size: Some(live_size),
-            ctime_ms: live_ctime_ms,
-            verified: true,
-        });
+        item.is_dir = live_is_dir;
+        item.extension = extension;
+        item.mtime_sec = live_mtime_sec;
+        item.mtime_ms = live_mtime_ms;
+        item.size = Some(live_size);
+        item.ctime_ms = live_ctime_ms;
+        item.verified = true;
+        items.push(item);
     }
 
     NativeSearchOutcome {
         items,
-        total_indexed: arena.active_files + arena.active_dirs,
-        bitmap_rejected,
-        evaluated_candidates: evaluated,
-        duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+        total_indexed: raw.total_indexed,
+        bitmap_rejected: raw.bitmap_rejected,
+        evaluated_candidates: raw.evaluated_candidates,
+        duration_ms: raw.duration_ms + verify_started.elapsed().as_secs_f64() * 1000.0,
         stale_paths,
     }
 }
@@ -1252,7 +1270,10 @@ pub fn search_arena(
     search_arena_with_options(arena, query, &options)
 }
 
-pub fn search_arena_with_options(
+/// Pure in-memory search phase: scores and collects candidates (sized to `candidate_pool_limit`
+/// when `options.verify_exists` is set) without performing any filesystem I/O. Callers holding
+/// an `RwLockReadGuard<ArenaState>` should drop the guard before calling [`verify_search_outcome`].
+pub fn search_arena_candidates(
     arena: &ArenaState,
     query: &str,
     options: &SearchArenaOptions,
@@ -1324,19 +1345,6 @@ pub fn search_arena_with_options(
             );
         }
         let top_k = heap.into_sorted_vec();
-        if options.verify_exists {
-            return verify_and_build_outcome(
-                arena,
-                top_k,
-                limit,
-                "",
-                &[],
-                0,
-                evaluated,
-                started,
-                options.verify_filter.as_ref(),
-            );
-        }
         return build_search_outcome(arena, top_k, "", &[], 0, evaluated, started);
     }
 
@@ -1542,20 +1550,6 @@ pub fn search_arena_with_options(
         top_k.extend(typo_hits);
     }
 
-    if options.verify_exists {
-        return verify_and_build_outcome(
-            arena,
-            top_k,
-            limit,
-            &q_lower,
-            &q_chars,
-            bitmap_rejected,
-            evaluated,
-            started,
-            options.verify_filter.as_ref(),
-        );
-    }
-
     build_search_outcome(
         arena,
         top_k,
@@ -1565,6 +1559,19 @@ pub fn search_arena_with_options(
         evaluated,
         started,
     )
+}
+
+pub fn search_arena_with_options(
+    arena: &ArenaState,
+    query: &str,
+    options: &SearchArenaOptions,
+) -> NativeSearchOutcome {
+    let raw = search_arena_candidates(arena, query, options);
+    if options.verify_exists {
+        verify_search_outcome(raw, options)
+    } else {
+        raw
+    }
 }
 
 #[cfg(test)]
@@ -1800,6 +1807,105 @@ mod tests {
         assert!(res.items[0].size.unwrap_or(0.0) > 0.0);
         assert_eq!(res.stale_paths.len(), 1);
         assert!(res.stale_paths[0].ends_with("deleted-report.rs"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verify_exists_preserves_allow_path_prefixes_under_excluded_parent_and_uses_live_is_dir() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "tuff-verify-allow-prefix-{}-{nanos}",
+            std::process::id()
+        ));
+        let library = root.join("Library");
+        let icloud_dir = library.join("Mobile Documents").join("com~apple~CloudDocs");
+        let icloud_hidden = icloud_dir.join(".hidden");
+        let caches_dir = library.join("Caches");
+        let docs_dir = root.join("docs");
+        fs::create_dir_all(&icloud_dir).unwrap();
+        fs::create_dir_all(&icloud_hidden).unwrap();
+        fs::create_dir_all(&caches_dir).unwrap();
+        fs::create_dir_all(&docs_dir).unwrap();
+
+        fs::write(icloud_dir.join("notes.pdf"), "icloud-notes-body").unwrap();
+        fs::write(icloud_hidden.join("notes.pdf"), "hidden-in-icloud").unwrap();
+        fs::write(caches_dir.join("notes.pdf"), "cached-notes").unwrap();
+        // Indexed as a directory, but on disk it is a regular file.
+        fs::write(docs_dir.join("morphed.txt"), "now-a-regular-file").unwrap();
+
+        let mut arena = ArenaState::new();
+        arena.upsert(&icloud_dir.to_string_lossy(), "notes.pdf", false, 100);
+        arena.upsert(&icloud_hidden.to_string_lossy(), "notes.pdf", false, 110);
+        arena.upsert(&caches_dir.to_string_lossy(), "notes.pdf", false, 120);
+        arena.upsert(&docs_dir.to_string_lossy(), "morphed.txt", true, 130);
+
+        let mut vf = SearchVerifyFilter::default();
+        vf.watch_roots.push(root.to_string_lossy().into_owned());
+        vf.exclude_hidden = true;
+        vf.exclude_path_prefixes
+            .push(library.to_string_lossy().into_owned());
+        vf.allow_path_prefixes.push(
+            library
+                .join("Mobile Documents")
+                .to_string_lossy()
+                .into_owned(),
+        );
+
+        let res = search_arena_with_options(
+            &arena,
+            "notes.pdf",
+            &SearchArenaOptions {
+                limit: 10,
+                extensions: None,
+                type_filter: None,
+                enable_typo: true,
+                verify_exists: true,
+                verify_filter: Some(vf.clone()),
+            },
+        );
+        assert_eq!(res.items.len(), 1);
+        assert_eq!(
+            res.items[0].path,
+            icloud_dir.join("notes.pdf").to_string_lossy()
+        );
+        assert!(res.items[0].verified);
+
+        // Live filesystem type (`is_dir = false`) must override stale indexed `is_dir = true`.
+        let morphed = search_arena_with_options(
+            &arena,
+            "morphed.txt",
+            &SearchArenaOptions {
+                limit: 10,
+                extensions: None,
+                type_filter: None,
+                enable_typo: true,
+                verify_exists: true,
+                verify_filter: Some(vf.clone()),
+            },
+        );
+        assert_eq!(morphed.items.len(), 1);
+        assert!(!morphed.items[0].is_dir);
+        assert_eq!(morphed.items[0].extension, ".txt");
+        assert_eq!(morphed.items[0].size, Some(18.0));
+
+        // Folder-only filter must reject the entry once live stat reveals it is a regular file.
+        let morphed_folder_only = search_arena_with_options(
+            &arena,
+            "morphed.txt",
+            &SearchArenaOptions {
+                limit: 10,
+                extensions: None,
+                type_filter: Some("folder".into()),
+                enable_typo: true,
+                verify_exists: true,
+                verify_filter: Some(vf),
+            },
+        );
+        assert!(morphed_folder_only.items.is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

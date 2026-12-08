@@ -80,7 +80,7 @@ mod napi_exports {
     };
     use crate::snapshot::{
         append_delta_wal, commit_snapshot_bytes, encode_snapshot_bytes, get_wal_stats,
-        load_snapshot_standalone,
+        load_snapshot_standalone, write_atomic_durable,
     };
     use crate::vector_store::VectorStore;
 
@@ -770,14 +770,16 @@ mod napi_exports {
 
         #[napi]
         pub fn save_snapshot(&self, snapshot_path: String) -> Result<u32> {
-            let guard = self
-                .state
-                .read()
-                .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
-            let bytes = guard
-                .save_snapshot(&PathBuf::from(snapshot_path))
+            let encoded = {
+                let guard = self
+                    .state
+                    .read()
+                    .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
+                guard.encode_snapshot_bytes()
+            };
+            write_atomic_durable(&PathBuf::from(snapshot_path), &encoded)
                 .map_err(|e| Error::new(Status::GenericFailure, e))?;
-            Ok(bytes as u32)
+            Ok(encoded.len() as u32)
         }
 
         #[napi]
@@ -901,14 +903,15 @@ mod napi_exports {
 
         #[napi]
         pub fn save_snapshot(&self, snapshot_path: String) -> Result<u32> {
-            let guard = self
-                .state
-                .read()
-                .map_err(|_| Error::new(Status::GenericFailure, "ContentIndex lock poisoned"))?;
-            let bytes = guard
-                .save_snapshot(&PathBuf::from(snapshot_path))
+            let encoded = {
+                let guard = self.state.read().map_err(|_| {
+                    Error::new(Status::GenericFailure, "ContentIndex lock poisoned")
+                })?;
+                guard.encode_snapshot_bytes()
+            };
+            write_atomic_durable(&PathBuf::from(snapshot_path), &encoded)
                 .map_err(|e| Error::new(Status::GenericFailure, e))?;
-            Ok(bytes as u32)
+            Ok(encoded.len() as u32)
         }
 
         #[napi]

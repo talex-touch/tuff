@@ -593,7 +593,7 @@ impl VectorStore {
         })
     }
 
-    pub fn save_snapshot(&self, path: &Path) -> Result<usize, String> {
+    pub fn encode_snapshot_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(
             VECTOR_SNAPSHOT_HEADER_LEN + self.active_count * (self.dims * 4 + 96),
         );
@@ -629,7 +629,11 @@ impl VectorStore {
         out[16..20].copy_from_slice(&written.to_le_bytes());
         let crc = crc32_update(crc32_ieee(&out[0..20]), &out[VECTOR_SNAPSHOT_HEADER_LEN..]);
         out[20..24].copy_from_slice(&crc.to_le_bytes());
+        out
+    }
 
+    pub fn save_snapshot(&self, path: &Path) -> Result<usize, String> {
+        let out = self.encode_snapshot_bytes();
         write_atomic_durable(path, &out)?;
         Ok(out.len())
     }
@@ -655,11 +659,32 @@ impl VectorStore {
         if dims == 0 || dims > 16_384 || count > 5_000_000 {
             return Err("TUFFVEC1 header dimensions/count out of safe range".to_string());
         }
+        // Validate minimum payload byte size before allocating slabs so crafted headers cannot OOM.
+        let remaining = raw.len().saturating_sub(VECTOR_SNAPSHOT_HEADER_LEN);
+        let min_entry_bytes = dims
+            .checked_mul(4)
+            .and_then(|v| v.checked_add(18))
+            .ok_or_else(|| "TUFFVEC1 entry size overflow".to_string())?;
+        let min_payload_bytes = count
+            .checked_mul(min_entry_bytes)
+            .ok_or_else(|| "TUFFVEC1 payload size overflow".to_string())?;
+        if min_payload_bytes > remaining {
+            return Err("TUFFVEC1 header count exceeds remaining file size".to_string());
+        }
 
         let mut next = VectorStore::new(dims);
-        next.slab.reserve(count.saturating_mul(dims));
-        next.metas.reserve(count);
-        next.id_to_slot.reserve(count);
+        let slab_floats = count
+            .checked_mul(dims)
+            .ok_or_else(|| "TUFFVEC1 slab capacity overflow".to_string())?;
+        next.slab
+            .try_reserve(slab_floats)
+            .map_err(|e| format!("TUFFVEC1 slab allocation failed: {e}"))?;
+        next.metas
+            .try_reserve(count)
+            .map_err(|e| format!("TUFFVEC1 metas allocation failed: {e}"))?;
+        next.id_to_slot
+            .try_reserve(count)
+            .map_err(|e| format!("TUFFVEC1 map allocation failed: {e}"))?;
 
         let mut cursor = VECTOR_SNAPSHOT_HEADER_LEN;
         for _ in 0..count {
@@ -810,5 +835,26 @@ mod tests {
         assert_eq!(res2.items.len(), 2);
         assert_eq!(res2.items[0].source_id, "/docs/a.pdf");
         let _ = fs::remove_file(&snap);
+    }
+
+    #[test]
+    fn rejects_crafted_vector_snapshot_header_with_inflated_count_without_allocating() {
+        let bad = std::env::temp_dir().join(format!(
+            "tuffvec1-inflated-header-{}.bin",
+            std::process::id()
+        ));
+        let mut header = vec![0u8; VECTOR_SNAPSHOT_HEADER_LEN];
+        header[0..8].copy_from_slice(VECTOR_SNAPSHOT_MAGIC);
+        header[8..12].copy_from_slice(&1u32.to_le_bytes());
+        header[12..16].copy_from_slice(&768u32.to_le_bytes());
+        header[16..20].copy_from_slice(&1_000_000u32.to_le_bytes());
+        let crc = crc32_ieee(&header[0..20]);
+        header[20..24].copy_from_slice(&crc.to_le_bytes());
+        fs::write(&bad, &header).unwrap();
+
+        let mut store = VectorStore::new(768);
+        let err = store.load_snapshot(&bad).unwrap_err();
+        assert!(err.contains("remaining file size"));
+        let _ = fs::remove_file(&bad);
     }
 }
