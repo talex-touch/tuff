@@ -89,7 +89,7 @@
     "tsup": "^8.5.1",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7",
-    "zod": "4.6.6"
+    "zod": "4.6.7"
   },
   "publishConfig": {
     "access": "public",
