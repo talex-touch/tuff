@@ -382,13 +382,18 @@ describe('watched subtree reconcile against the search index reader', () => {
   })
 
   it('aborts and awaits an in-flight deferred broad-root reconcile when stop() is called', async () => {
+    const realSetTimeout = globalThis.setTimeout
+    const realClearTimeout = globalThis.clearTimeout
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     const secondScanGate: { release: (() => void) | null } = { release: null }
     let harness: ReturnType<typeof createHarness> | null = null
     try {
       vi.setSystemTime(1_765_000_000_000)
       let scanCount = 0
-      let secondScanStarted = false
+      let resolveSecondScanStarted!: () => void
+      const secondScanStartedPromise = new Promise<void>((resolve) => {
+        resolveSecondScanStarted = resolve
+      })
       let secondScanAborted = false
       let secondScanExited = false
 
@@ -404,7 +409,7 @@ describe('watched subtree reconcile against the search index reader', () => {
               onStats?.({ errorCount: 0 } as FileScanRunStats)
               return
             }
-            secondScanStarted = true
+            resolveSecondScanStarted()
             try {
               await new Promise<void>((resolve) => {
                 secondScanGate.release = resolve
@@ -431,14 +436,17 @@ describe('watched subtree reconcile against the search index reader', () => {
 
       // Trigger the deferred reconcile and wait until the scan starts (real fs.lstat runs before scan).
       await vi.advanceTimersByTimeAsync(FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS)
-      let waitTicks = 0
-      while (!secondScanStarted) {
-        if (waitTicks >= 50) {
-          throw new Error('Timed out waiting for deferred broad-root reconcile scan to start')
-        }
-        waitTicks += 1
-        await new Promise<void>((resolve) => setImmediate(resolve))
-      }
+      await new Promise<void>((resolve, reject) => {
+        const timer = realSetTimeout(
+          () =>
+            reject(new Error('Timed out waiting for deferred broad-root reconcile scan to start')),
+          3_000
+        )
+        void secondScanStartedPromise.then(() => {
+          realClearTimeout(timer)
+          resolve()
+        })
+      })
 
       // Calling stop() immediately aborts the in-flight deferred reconcile and waits until it drains.
       let stopResolved = false
@@ -610,6 +618,8 @@ describe('watched subtree reconcile against the search index reader', () => {
   })
 
   it('does not re-queue deferred broad-root reconciles on AbortError or shutdown and merges concurrent fresh requests cleanly', async () => {
+    const realSetTimeout = globalThis.setTimeout
+    const realClearTimeout = globalThis.clearTimeout
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
       vi.setSystemTime(1_765_000_000_000)
@@ -682,7 +692,10 @@ describe('watched subtree reconcile against the search index reader', () => {
       // Case C: Fresh request arriving for the same root while a failing retry is in flight merges cleanly.
       let mergeScanCalls = 0
       const failingSweepGate: { release: (() => void) | null } = { release: null }
-      let failingSweepEntered = false
+      let resolveFailingSweepEntered!: () => void
+      const failingSweepEnteredPromise = new Promise<void>((resolve) => {
+        resolveFailingSweepEntered = resolve
+      })
       const mergeReasons: Array<string | undefined> = []
       const mergeWarn = vi.fn()
       const mergeHarness = createHarness(
@@ -698,7 +711,7 @@ describe('watched subtree reconcile against the search index reader', () => {
           logWarn: mergeWarn,
           persistMissingScope: async () => {
             if (mergeScanCalls === 2) {
-              failingSweepEntered = true
+              resolveFailingSweepEntered()
               await new Promise<void>((resolve) => {
                 failingSweepGate.release = resolve
               })
@@ -733,14 +746,16 @@ describe('watched subtree reconcile against the search index reader', () => {
       // Fire deferred reconcile #1; its scan updates cooldown, then persistMissingScope pauses before throwing.
       try {
         await vi.advanceTimersByTimeAsync(9_000)
-        let sweepWaitTicks = 0
-        while (!failingSweepEntered) {
-          if (sweepWaitTicks >= 50) {
-            throw new Error('Timed out waiting for failing deferred sweep to enter')
-          }
-          sweepWaitTicks += 1
-          await new Promise<void>((resolve) => setImmediate(resolve))
-        }
+        await new Promise<void>((resolve, reject) => {
+          const timer = realSetTimeout(
+            () => reject(new Error('Timed out waiting for failing deferred sweep to enter')),
+            3_000
+          )
+          void failingSweepEnteredPromise.then(() => {
+            realClearTimeout(timer)
+            resolve()
+          })
+        })
 
         // While deferred reconcile #1 is still in flight, a fresh request arrives and hits cooldown.
         await mergeHarness.service.reconcile({
