@@ -940,13 +940,17 @@ describe('watch-root subtree reconcile cooldown', () => {
     harness.deps.rootCooldownMs = FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS
     harness.deps.rootCooldownNow = () => clock
     harness.deps.rootCooldownState = cooldownState
+    const onRootCooldownDeferred = vi.fn()
+    harness.deps.onRootCooldownDeferred = onRootCooldownDeferred
 
     // First root reconcile executes normally.
     const first = await new FileWatchSubtreeService(harness.deps).execute('/workspace')
     expect(first).toMatchObject({ deferred: false, errors: 0 })
     expect(harness.deps.scan).toHaveBeenCalledTimes(1)
+    expect(onRootCooldownDeferred).not.toHaveBeenCalled()
 
-    // Back-to-back root reconcile from a fresh instance within cooldown is deferred without scanning.
+    // Back-to-back root reconcile from a fresh instance within cooldown is deferred without scanning
+    // and reports exact remaining cooldown delay so the caller can schedule expiry execution.
     clock += 30_000
     const throttled = await new FileWatchSubtreeService(harness.deps).execute('/workspace')
     expect(throttled).toEqual({
@@ -957,6 +961,12 @@ describe('watch-root subtree reconcile cooldown', () => {
       errors: 0,
       deferred: true
     })
+    expect(onRootCooldownDeferred).toHaveBeenCalledTimes(1)
+    expect(onRootCooldownDeferred).toHaveBeenCalledWith({
+      scope: '/workspace',
+      retryAfterMs: FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS - 30_000,
+      dueAt: 10_000 + FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS
+    })
     expect(harness.deps.scan).toHaveBeenCalledTimes(1)
     expect(harness.deps.getHighWaterMark).toHaveBeenCalledTimes(1)
 
@@ -964,12 +974,14 @@ describe('watch-root subtree reconcile cooldown', () => {
     const nested = await new FileWatchSubtreeService(harness.deps).execute('/workspace/Desktop')
     expect(nested).toMatchObject({ deferred: false, errors: 0 })
     expect(harness.deps.scan).toHaveBeenCalledTimes(2)
+    expect(onRootCooldownDeferred).toHaveBeenCalledTimes(1)
 
     // Once cooldown expires, the root reconcile runs again.
     clock += FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS
     const afterCooldown = await new FileWatchSubtreeService(harness.deps).execute('/workspace')
     expect(afterCooldown).toMatchObject({ deferred: false, errors: 0 })
     expect(harness.deps.scan).toHaveBeenCalledTimes(3)
+    expect(onRootCooldownDeferred).toHaveBeenCalledTimes(1)
   })
 
   it('does not engage root cooldown when a root scan fails or aborts mid-run', async () => {

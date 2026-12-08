@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { TuffItem, TuffQuery, TuffSearchResult } from '@talex-touch/utils'
+import { normalizeFsPath } from '@talex-touch/utils/common/file-scan-utils'
 import {
   createNativeFileArena,
   getFileIndexSupport,
@@ -92,6 +93,8 @@ export class FileProviderNativeIndexService {
   private snapshotSaveTimer: NodeJS.Timeout | null = null
   private snapshotDirtyGeneration = 0
   private persistedSnapshotGeneration = 0
+  private checkpointDirtyGeneration = 0
+  private persistedCheckpointGeneration = 0
   private refreshInFlight: Promise<void> | null = null
 
   private readonly scanPolicy = new NativeScanPolicy()
@@ -133,6 +136,7 @@ export class FileProviderNativeIndexService {
         }
       },
       onReplayUnavailable: () => this.scheduleCatchupScan(),
+      onDeferredRootsCheckpointChanged: () => this.markCheckpointDirty(),
       createWatcher: deps.createWatcher,
       rootMustScanCooldownMs: deps.rootMustScanCooldownMs,
       logDebug: deps.logDebug,
@@ -238,10 +242,13 @@ export class FileProviderNativeIndexService {
 
     if (this.hasPendingSnapshotChanges() && this.arena) {
       await this.persistCurrentSnapshot()
+    } else if (this.hasPendingCheckpointChanges() && this.checkpoint && this.arena) {
+      await this.persistCurrentCheckpoint()
     }
 
     this.scanPolicy.clear()
     this.cachedFilterOptions = null
+    this.checkpoint = null
     this.ready = false
     this.arena = null
     this.stopping = false
@@ -302,7 +309,18 @@ export class FileProviderNativeIndexService {
     const restoreResult = await this.store.restore(arena, roots)
     if (restoreResult.restored) {
       this.checkpoint = restoreResult.checkpoint
-      this.fsEvents.recordRootScanCompleted(roots)
+      const pendingDeferredKeys = new Set(
+        (restoreResult.checkpoint?.deferredMustScanRoots ?? [])
+          .map((root) => this.deps.normalizePath(root))
+          .filter(Boolean)
+          .map((root) => normalizeFsPath(root))
+      )
+      const cleanRoots = roots.filter(
+        (root) => !pendingDeferredKeys.has(normalizeFsPath(this.deps.normalizePath(root)))
+      )
+      if (cleanRoots.length > 0) {
+        this.fsEvents.recordRootScanCompleted(cleanRoots)
+      }
     }
 
     if (this.stopping) return false
@@ -327,7 +345,6 @@ export class FileProviderNativeIndexService {
 
     if (this.stopping) return
 
-    this.fsEvents.recordRootScanCompleted(roots)
     this.checkpoint = {
       version: 1,
       watchRootsKey: rootsKey,
@@ -335,7 +352,9 @@ export class FileProviderNativeIndexService {
       lastEventId: preScanCheckpoint.currentEventId ?? null,
       updatedAt: Date.now()
     }
+    this.fsEvents.recordRootScanCompleted(roots)
     this.snapshotDirtyGeneration += 1
+    this.checkpointDirtyGeneration += 1
     await this.persistCurrentSnapshot()
     this.deps.logInfo('Completed native getattrlistbulk index scan', {
       files: stats.fileCount,
@@ -364,38 +383,67 @@ export class FileProviderNativeIndexService {
     return this.snapshotDirtyGeneration > this.persistedSnapshotGeneration
   }
 
+  private hasPendingCheckpointChanges(): boolean {
+    return this.checkpointDirtyGeneration > this.persistedCheckpointGeneration
+  }
+
   private async persistCurrentSnapshot(): Promise<boolean> {
     if (!this.arena) return false
-    const targetGeneration = this.snapshotDirtyGeneration
+    const targetSnapshotGeneration = this.snapshotDirtyGeneration
+    const targetCheckpointGeneration = this.checkpointDirtyGeneration
     const saved = await this.store.persist(this.arena, this.checkpoint)
-    if (saved && targetGeneration > this.persistedSnapshotGeneration) {
-      this.persistedSnapshotGeneration = targetGeneration
+    if (saved) {
+      if (targetSnapshotGeneration > this.persistedSnapshotGeneration) {
+        this.persistedSnapshotGeneration = targetSnapshotGeneration
+      }
+      if (targetCheckpointGeneration > this.persistedCheckpointGeneration) {
+        this.persistedCheckpointGeneration = targetCheckpointGeneration
+      }
+    }
+    return saved
+  }
+
+  private async persistCurrentCheckpoint(): Promise<boolean> {
+    if (!this.checkpoint) return false
+    const targetCheckpointGeneration = this.checkpointDirtyGeneration
+    const saved = await this.store.persistCheckpoint(this.checkpoint)
+    if (saved && targetCheckpointGeneration > this.persistedCheckpointGeneration) {
+      this.persistedCheckpointGeneration = targetCheckpointGeneration
     }
     return saved
   }
 
   private markSnapshotDirty(): void {
     this.snapshotDirtyGeneration += 1
-    if (this.snapshotSaveTimer || this.stopping) return
-    this.snapshotSaveTimer = setTimeout(() => {
-      this.snapshotSaveTimer = null
-      if (!this.arena || this.stopping) return
-      void this.persistCurrentSnapshot().then((saved) => {
-        if (saved && this.hasPendingSnapshotChanges() && !this.stopping) {
-          this.scheduleSnapshotSave()
-        }
-      })
-    }, NATIVE_SNAPSHOT_SAVE_DEBOUNCE_MS)
-    this.snapshotSaveTimer.unref?.()
+    this.checkpointDirtyGeneration += 1
+    this.scheduleSnapshotSave()
+  }
+
+  private markCheckpointDirty(): void {
+    this.checkpointDirtyGeneration += 1
+    this.scheduleSnapshotSave()
   }
 
   private scheduleSnapshotSave(): void {
-    if (this.snapshotSaveTimer || this.stopping || !this.hasPendingSnapshotChanges()) return
+    if (
+      this.snapshotSaveTimer ||
+      this.stopping ||
+      (!this.hasPendingSnapshotChanges() && !this.hasPendingCheckpointChanges())
+    ) {
+      return
+    }
     this.snapshotSaveTimer = setTimeout(() => {
       this.snapshotSaveTimer = null
       if (!this.arena || this.stopping) return
-      void this.persistCurrentSnapshot().then((saved) => {
-        if (saved && this.hasPendingSnapshotChanges() && !this.stopping) {
+      const savePromise = this.hasPendingSnapshotChanges()
+        ? this.persistCurrentSnapshot()
+        : this.persistCurrentCheckpoint()
+      void savePromise.then((saved) => {
+        if (
+          saved &&
+          (this.hasPendingSnapshotChanges() || this.hasPendingCheckpointChanges()) &&
+          !this.stopping
+        ) {
           this.scheduleSnapshotSave()
         }
       })

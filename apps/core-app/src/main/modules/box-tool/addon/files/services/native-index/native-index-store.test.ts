@@ -160,4 +160,84 @@ describe('native-index-store', () => {
     expect(loadSnapshot).not.toHaveBeenCalled()
     expect(restored.stats?.fileCount).toBe(7)
   })
+
+  it('persists and restores optional deferredMustScanRoots backward-compatibly and supports checkpoint-only updates', async () => {
+    const store = new NativeIndexStore({
+      getStorageDir: () => tmpDir,
+      logInfo: vi.fn(),
+      logDebug: vi.fn(),
+      logWarn: vi.fn()
+    })
+
+    const stats: NativeArenaIndexStats = {
+      fileCount: 2,
+      dirCount: 1,
+      activeCount: 3,
+      tombstoneCount: 0,
+      arenaBytes: 128,
+      lastScanMs: 1,
+      backend: 'snapshot'
+    }
+
+    const saveSnapshotAsync = vi.fn(async (targetPath: string) => {
+      await fs.writeFile(targetPath, 'TUFFIDX3-deferred-test')
+      return 22
+    })
+    const loadSnapshotAsync = vi.fn(async () => stats)
+    const arena = {
+      saveSnapshotAsync,
+      loadSnapshotAsync
+    } as unknown as NativeFileArenaHandle
+
+    // 1. Persisting with deferredMustScanRoots preserves deduplicated roots across restore.
+    expect(
+      await store.persist(arena, {
+        version: 1,
+        watchRootsKey: buildWatchRootsKey(['/watch']),
+        volumeUuid: 'vol-deferred',
+        lastEventId: '250',
+        updatedAt: 1_700_000_000_000,
+        deferredMustScanRoots: ['/watch', '/watch', '']
+      })
+    ).toBe(true)
+
+    const restoredDeferred = await store.restore(arena, ['/watch'])
+    expect(restoredDeferred.restored).toBe(true)
+    expect(restoredDeferred.checkpoint?.lastEventId).toBe('250')
+    expect(restoredDeferred.checkpoint?.deferredMustScanRoots).toEqual(['/watch'])
+
+    // 2. Checkpoint-only persistence updates checkpoint without rewriting the binary arena snapshot.
+    expect(
+      await store.persistCheckpoint({
+        version: 1,
+        watchRootsKey: buildWatchRootsKey(['/watch']),
+        volumeUuid: 'vol-deferred',
+        lastEventId: '255',
+        updatedAt: 1_700_000_001_000
+      })
+    ).toBe(true)
+    expect(saveSnapshotAsync).toHaveBeenCalledTimes(1)
+
+    const restoredCleared = await store.restore(arena, ['/watch'])
+    expect(restoredCleared.restored).toBe(true)
+    expect(restoredCleared.checkpoint?.lastEventId).toBe('255')
+    expect(restoredCleared.checkpoint?.deferredMustScanRoots).toBeUndefined()
+
+    // 3. Rejects malformed non-array deferredMustScanRoots cleanly.
+    const checkpointPath = path.join(tmpDir, NATIVE_FSEVENTS_CHECKPOINT_FILE)
+    await fs.writeFile(
+      checkpointPath,
+      JSON.stringify({
+        version: 1,
+        watchRootsKey: buildWatchRootsKey(['/watch']),
+        volumeUuid: 'vol-deferred',
+        lastEventId: '256',
+        updatedAt: 1_700_000_002_000,
+        deferredMustScanRoots: '/watch'
+      })
+    )
+    const malformed = await store.restore(arena, ['/watch'])
+    expect(malformed.restored).toBe(false)
+    expect(malformed.wipedReason).toBe('checkpoint-invalid-or-roots-changed')
+  })
 })

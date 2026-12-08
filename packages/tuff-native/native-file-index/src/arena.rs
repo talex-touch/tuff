@@ -981,8 +981,13 @@ impl ArenaState {
     }
 
     pub fn compact_if_needed(&mut self) {
-        if self.records.is_empty() || self.tombstones * 6 < self.records.len() {
+        if self.records.is_empty() {
             self.shrink_oversized_if_needed();
+            return;
+        }
+        if self.tombstones * 6 < self.records.len() {
+            // Preserve standard Vec geometric growth headroom on additive incremental inserts
+            // and small deltas; only reclaim capacity on real contraction/compaction paths.
             return;
         }
         let active_count = self.records.len().saturating_sub(self.tombstones);
@@ -1347,5 +1352,70 @@ mod tests {
             "expected replaced arena ({}) to shrink well below peak ({peak_bytes})",
             arena.memory_bytes()
         );
+    }
+
+    #[test]
+    fn incremental_inserts_after_bulk_scan_retain_headroom_while_mass_delete_reclaims_memory() {
+        use crate::scanner::ScannedGroupEntry;
+
+        let initial_groups: Vec<ScannedDirGroup> = (0..70)
+            .map(|d| {
+                let entries = (0..1000)
+                    .map(|f| ScannedGroupEntry {
+                        name: format!("bulk-doc-{d}-{f}.txt"),
+                        is_dir: false,
+                        mtime_sec: 100,
+                    })
+                    .collect();
+                ScannedDirGroup::from_entries(format!("/watch/bulk-{d}"), entries)
+            })
+            .collect();
+
+        let mut arena = ArenaState::new();
+        arena.replace_from_groups(initial_groups, 15.0);
+        assert_eq!(arena.records.len(), 70_000);
+        assert_eq!(arena.records.capacity(), 70_000);
+
+        // First additive incremental insert triggers Vec growth above the 65,536 threshold;
+        // compact_if_needed must NOT shrink capacity back down to len.
+        arena.upsert("/watch/live", "delta-0.txt", false, 200);
+        arena.compact_if_needed();
+        assert_eq!(arena.records.len(), 70_001);
+        let cap_after_first = arena.records.capacity();
+        assert!(
+            cap_after_first > arena.records.len(),
+            "expected incremental insert to retain Vec headroom (cap={cap_after_first}, len={})",
+            arena.records.len()
+        );
+
+        // Subsequent small additive deltas reuse that headroom with zero grow/shrink thrashing.
+        for i in 1..=100 {
+            arena.upsert("/watch/live", &format!("delta-{i}.txt"), false, 200 + i);
+            arena.compact_if_needed();
+            assert_eq!(arena.records.capacity(), cap_after_first);
+        }
+        assert_eq!(arena.records.len(), 70_101);
+        let peak_bytes = arena.memory_bytes();
+
+        // Mass-delete compaction still reclaims memory cleanly.
+        let prefixes_to_delete: Vec<String> = (0..65).map(|d| format!("/watch/bulk-{d}")).collect();
+        let removed = arena.remove_prefixes(&prefixes_to_delete);
+        assert_eq!(removed, 65_000);
+        arena.compact_if_needed();
+        assert_eq!(arena.tombstones, 0);
+        assert_eq!(arena.active_files, 5_101);
+        assert!(
+            arena.records.capacity() < cap_after_first / 2,
+            "expected mass-delete compaction to shrink records capacity ({} vs {cap_after_first})",
+            arena.records.capacity()
+        );
+        assert!(
+            arena.memory_bytes() < peak_bytes / 2,
+            "expected mass-delete compaction ({}) to reclaim >50% of peak bytes ({peak_bytes})",
+            arena.memory_bytes()
+        );
+        assert!(arena.has_full_path("/watch/live/delta-100.txt"));
+        assert!(arena.has_full_path("/watch/bulk-69/bulk-doc-69-0.txt"));
+        assert!(!arena.has_full_path("/watch/bulk-0/bulk-doc-0-0.txt"));
     }
 }

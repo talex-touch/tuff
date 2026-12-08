@@ -21,7 +21,9 @@ import { buildWatchRootsKey, type NativeFsCheckpointState } from './native-index
 import {
   NativeScanPolicy,
   hasExcludedPathSegmentNormalized,
-  isSearchableNativeEntry
+  isProjectExclusionMarkerName,
+  isSearchableNativeEntry,
+  resolveWatchRootBase
 } from './native-scan-policy'
 
 export const NATIVE_DELTA_DEBOUNCE_MS = 160
@@ -57,6 +59,7 @@ export interface NativeIndexFsEventsDeps {
   scanPolicy: NativeScanPolicy
   onDeltaApplied: (summary: NativeFsDeltaSummary) => void
   onReplayUnavailable: () => void
+  onDeferredRootsCheckpointChanged?: (checkpoint: NativeFsCheckpointState) => void
   logDebug: (message: string, meta?: Record<string, unknown>) => void
   logWarn: (message: string, error?: unknown, meta?: Record<string, unknown>) => void
   createWatcher?: () => NativeFsEventsWatcherHandle | null
@@ -196,6 +199,8 @@ export class NativeIndexFsEventsController {
     string,
     { dir: string; dueAt: number; stormCollapsed: boolean }
   >()
+  private readonly unresolvedDeferredRoots = new Map<string, string>()
+  private hasHydratedPersistedDeferredRoots = false
   private deferredRootTimer: NodeJS.Timeout | null = null
   private deferredRootTimerDueAt: number | null = null
 
@@ -239,13 +244,27 @@ export class NativeIndexFsEventsController {
 
   public start(roots: string[], hasNativeFsevents = getFileIndexSupport().hasNativeFsevents): void {
     this.stopping = false
-    if (!hasNativeFsevents || roots.length === 0) return
+    if (roots.length === 0) return
+
+    const checkpoint = this.deps.getCheckpoint()
+    const persistedDeferredRoots = this.collectPersistedDeferredRoots(roots, checkpoint)
+    this.hasHydratedPersistedDeferredRoots = true
+    for (const activeRoot of persistedDeferredRoots) {
+      this.unresolvedDeferredRoots.set(normalizeFsPath(activeRoot), activeRoot)
+    }
+
+    if (!hasNativeFsevents) {
+      this.enqueuePersistedDeferredRootMustScans(roots)
+      return
+    }
     this.stopWatcherOnly()
 
     const watcher = this.createWatcherFn()
-    if (!watcher) return
+    if (!watcher) {
+      this.enqueuePersistedDeferredRootMustScans(roots)
+      return
+    }
 
-    const checkpoint = this.deps.getCheckpoint()
     try {
       const startResult = watcher.start(
         {
@@ -260,17 +279,24 @@ export class NativeIndexFsEventsController {
 
       if (!startResult.replayingSinceWhen && checkpoint?.lastEventId) {
         this.deps.onReplayUnavailable()
-      } else if (startResult.checkpoint.volumeUuid && startResult.checkpoint.currentEventId) {
-        this.deps.setCheckpoint({
-          version: 1,
-          watchRootsKey: buildWatchRootsKey(roots),
-          volumeUuid: startResult.checkpoint.volumeUuid,
-          lastEventId: checkpoint?.lastEventId ?? startResult.checkpoint.currentEventId,
-          updatedAt: Date.now()
-        })
+      } else {
+        if (startResult.checkpoint.volumeUuid && startResult.checkpoint.currentEventId) {
+          this.deps.setCheckpoint({
+            version: 1,
+            watchRootsKey: buildWatchRootsKey(roots),
+            volumeUuid: startResult.checkpoint.volumeUuid,
+            lastEventId: checkpoint?.lastEventId ?? startResult.checkpoint.currentEventId,
+            updatedAt: this.nowFn(),
+            ...(persistedDeferredRoots.length > 0
+              ? { deferredMustScanRoots: persistedDeferredRoots }
+              : {})
+          })
+        }
+        this.enqueuePersistedDeferredRootMustScans(roots)
       }
     } catch (error) {
       this.deps.logWarn('Failed to start native FSEvents watcher for file arena', error)
+      this.enqueuePersistedDeferredRootMustScans(roots)
     }
   }
 
@@ -281,12 +307,40 @@ export class NativeIndexFsEventsController {
       this.deltaTimer = null
     }
     this.clearDeferredRootTimer()
+    this.stopWatcherOnly()
+
+    const activeRootSet = new Set(
+      this.deps
+        .getActiveRoots()
+        .map((root) => this.deps.normalizePath(root))
+        .filter(Boolean)
+        .map((root) => normalizeFsPath(root))
+    )
+    if (!this.hasHydratedPersistedDeferredRoots) {
+      const checkpoint = this.deps.getCheckpoint()
+      for (const persistedRoot of checkpoint?.deferredMustScanRoots ?? []) {
+        const normalized = this.deps.normalizePath(persistedRoot)
+        if (!normalized) continue
+        this.unresolvedDeferredRoots.set(normalizeFsPath(normalized), normalized)
+      }
+    }
+    for (const event of this.pendingEvents.values()) {
+      if (event.action === 'must-scan') {
+        const key = normalizeFsPath(event.path)
+        if (activeRootSet.has(key)) {
+          this.unresolvedDeferredRoots.set(key, event.path)
+        }
+      }
+    }
+    this.pendingEvents.clear()
     this.deferredRootMustScans.clear()
+
+    await this.deltaFlushInFlight?.catch(() => undefined)
+    this.syncDeferredRootsToCheckpoint()
+    this.unresolvedDeferredRoots.clear()
+    this.hasHydratedPersistedDeferredRoots = false
     this.lastRootScanAt.clear()
     this.reconcileRetryCounts.clear()
-    this.pendingEvents.clear()
-    this.stopWatcherOnly()
-    await this.deltaFlushInFlight?.catch(() => undefined)
   }
 
   public resetStoppingState(): void {
@@ -309,6 +363,7 @@ export class NativeIndexFsEventsController {
     roots: readonly string[] = this.deps.getActiveRoots(),
     timestamp = this.nowFn()
   ): void {
+    let clearedUnresolved = false
     for (const rawRoot of roots) {
       const normalized = this.deps.normalizePath(rawRoot)
       if (!normalized) continue
@@ -317,6 +372,12 @@ export class NativeIndexFsEventsController {
       if (this.deferredRootMustScans.delete(key) && this.deferredRootMustScans.size === 0) {
         this.clearDeferredRootTimer()
       }
+      if (this.unresolvedDeferredRoots.delete(key)) {
+        clearedUnresolved = true
+      }
+    }
+    if (clearedUnresolved) {
+      this.syncDeferredRootsToCheckpoint()
     }
   }
 
@@ -328,6 +389,7 @@ export class NativeIndexFsEventsController {
     const normalizedActiveRoots = activeRoots
       .map((root) => this.deps.normalizePath(root))
       .filter(Boolean)
+    const normalizedActiveRootsFs = normalizedActiveRoots.map((root) => normalizeFsPath(root))
     const rawStorageDir = this.deps.getStorageDir?.()
     const normalizedStorageDir = rawStorageDir ? this.deps.normalizePath(rawStorageDir) : null
     const ignoredStorageDir =
@@ -336,6 +398,7 @@ export class NativeIndexFsEventsController {
         ? normalizedStorageDir
         : null
     const arena = this.deps.getArena()
+    const droppedPolicyInvalidations: string[] = []
     let newestEventId: string | null = null
 
     for (const event of events) {
@@ -361,12 +424,17 @@ export class NativeIndexFsEventsController {
 
       // Drop excluded churn (~/Library, .git, node_modules, .t3, atomic temp writes) for ALL
       // actions including removed/renamed unless the exact path is currently indexed in the arena.
+      // Before dropping a project exclusion marker (e.g. `.git`, `.gitignore`, `.hg`, `.svn`),
+      // invalidate its parent directory's cached policy verdicts without queueing indexing work.
       if (isExcluded) {
         const keepIndexedRemoval =
           (event.action === 'removed' || event.action === 'renamed') &&
           typeof arena?.hasPath === 'function' &&
           arena.hasPath(normalized)
         if (!keepIndexedRemoval) {
+          if (this.shouldInvalidatePolicyForDroppedPath(normalizedFs, normalizedActiveRootsFs)) {
+            droppedPolicyInvalidations.push(normalized)
+          }
           continue
         }
       }
@@ -385,6 +453,10 @@ export class NativeIndexFsEventsController {
       }
 
       this.pendingEvents.set(normalized, nextItem)
+    }
+
+    if (droppedPolicyInvalidations.length > 0) {
+      this.deps.scanPolicy.invalidatePaths(droppedPolicyInvalidations)
     }
 
     const checkpoint = this.deps.getCheckpoint()
@@ -422,6 +494,24 @@ export class NativeIndexFsEventsController {
 
     this.deltaFlushInFlight = run
     await run
+  }
+
+  private shouldInvalidatePolicyForDroppedPath(
+    normalizedFsPath: string,
+    normalizedActiveRootsFs: readonly string[]
+  ): boolean {
+    const base = path.basename(normalizedFsPath)
+    if (!isProjectExclusionMarkerName(base)) {
+      return false
+    }
+    const parentFs = path.dirname(normalizedFsPath)
+    if (!parentFs || parentFs === normalizedFsPath) {
+      return false
+    }
+    if (resolveWatchRootBase(parentFs, normalizedActiveRootsFs) === null) {
+      return false
+    }
+    return !hasExcludedPathSegmentNormalized(parentFs, normalizedActiveRootsFs, true)
   }
 
   private scheduleFlushIfNeeded(): void {
@@ -539,7 +629,84 @@ export class NativeIndexFsEventsController {
         remainingMs: Math.max(0, dueAt - now)
       })
     }
+    this.unresolvedDeferredRoots.set(normalizedRootKey, dirPath)
+    this.syncDeferredRootsToCheckpoint()
     this.armDeferredRootTimer(now)
+  }
+
+  private collectPersistedDeferredRoots(
+    roots: readonly string[],
+    checkpoint: NativeFsCheckpointState | null
+  ): string[] {
+    const persisted = checkpoint?.deferredMustScanRoots
+    if (!persisted || persisted.length === 0) return []
+    const activeRootsByKey = new Map<string, string>()
+    for (const rawRoot of roots) {
+      const normalized = this.deps.normalizePath(rawRoot)
+      if (!normalized) continue
+      activeRootsByKey.set(normalizeFsPath(normalized), normalized)
+    }
+    const matched = new Map<string, string>()
+    for (const rawDeferred of persisted) {
+      const normalized = this.deps.normalizePath(rawDeferred)
+      if (!normalized) continue
+      const key = normalizeFsPath(normalized)
+      const activeRoot = activeRootsByKey.get(key)
+      if (activeRoot) {
+        matched.set(key, activeRoot)
+      }
+    }
+    return Array.from(matched.values()).sort()
+  }
+
+  private enqueuePersistedDeferredRootMustScans(roots: readonly string[]): void {
+    if (this.stopping) return
+    const checkpoint = this.deps.getCheckpoint()
+    const matchedRoots = this.collectPersistedDeferredRoots(roots, checkpoint)
+    if (matchedRoots.length === 0) {
+      if (checkpoint?.deferredMustScanRoots?.length) {
+        this.syncDeferredRootsToCheckpoint()
+      }
+      return
+    }
+    for (const activeRoot of matchedRoots) {
+      const key = normalizeFsPath(activeRoot)
+      this.lastRootScanAt.delete(key)
+      this.unresolvedDeferredRoots.set(key, activeRoot)
+      this.pendingEvents.set(activeRoot, {
+        eventId: '0',
+        path: activeRoot,
+        kind: 'dir',
+        action: 'must-scan',
+        flags: 0,
+        isHistoryDone: false
+      })
+    }
+    this.syncDeferredRootsToCheckpoint()
+    this.scheduleFlushIfNeeded()
+  }
+
+  private syncDeferredRootsToCheckpoint(): void {
+    const checkpoint = this.deps.getCheckpoint()
+    if (!checkpoint) return
+    const nextRoots = Array.from(this.unresolvedDeferredRoots.values()).sort()
+    const prevRoots = checkpoint.deferredMustScanRoots ?? []
+    if (
+      nextRoots.length === prevRoots.length &&
+      nextRoots.every((root, idx) => root === prevRoots[idx])
+    ) {
+      return
+    }
+    const nextCheckpoint: NativeFsCheckpointState = {
+      version: checkpoint.version,
+      watchRootsKey: checkpoint.watchRootsKey,
+      volumeUuid: checkpoint.volumeUuid,
+      lastEventId: checkpoint.lastEventId,
+      updatedAt: this.nowFn(),
+      ...(nextRoots.length > 0 ? { deferredMustScanRoots: nextRoots } : {})
+    }
+    this.deps.setCheckpoint(nextCheckpoint)
+    this.deps.onDeferredRootsCheckpointChanged?.(nextCheckpoint)
   }
 
   private clearDeferredRootTimer(): void {
@@ -634,6 +801,9 @@ export class NativeIndexFsEventsController {
         if (this.shouldDeferRootMustScan(normalizedRootKey, activeRootSet, now)) {
           this.deferRootMustScan(event.path, normalizedRootKey, now, stormCollapsed)
           continue
+        }
+        if (activeRootSet.has(normalizedRootKey)) {
+          this.unresolvedDeferredRoots.set(normalizedRootKey, event.path)
         }
         rawMustScanDirs.push(event.path)
       } else {
@@ -935,18 +1105,16 @@ export class NativeIndexFsEventsController {
       }
     }
 
+    let fallbackScannedRoots: string[] = []
     if (fallbackDirsToScan.length > 0 && !this.stopping) {
       const scanned = await this.scanBulkFn(
         fallbackDirsToScan,
         this.getReconcileScanOptions()
       ).catch(() => null)
-      if (scanned) {
-        const scannedRoots = fallbackDirsToScan.filter((dir) =>
+      if (scanned && !this.stopping) {
+        fallbackScannedRoots = fallbackDirsToScan.filter((dir) =>
           activeRootSet.has(normalizeFsPath(dir))
         )
-        if (scannedRoots.length > 0) {
-          this.recordRootScanCompleted(scannedRoots, this.nowFn())
-        }
         for (const dir of fallbackDirsToScan) {
           removedPrefixes.push(dir)
           const normalizedDir = normalizeFsPath(dir)
@@ -1006,6 +1174,8 @@ export class NativeIndexFsEventsController {
       }
     }
 
+    if (this.stopping) return
+
     if (stormCollapses > 0) {
       this.deps.logDebug('Collapsed FSEvents burst into bounded subtree scans', {
         collapses: stormCollapses,
@@ -1022,6 +1192,9 @@ export class NativeIndexFsEventsController {
         typeof arena.applyDeltaAsync === 'function'
           ? await arena.applyDeltaAsync(upserts, removedPaths, collapsedRemovedPrefixes)
           : arena.applyDelta(upserts, removedPaths, collapsedRemovedPrefixes)
+      if (fallbackScannedRoots.length > 0) {
+        this.recordRootScanCompleted(fallbackScannedRoots, this.nowFn())
+      }
       const summary: NativeFsDeltaSummary = {
         upserts: upserts.length,
         removedPaths: removedPaths.length,

@@ -8,6 +8,7 @@ import {
   FileProviderWatchSubtreeReconcileService,
   type FileProviderWatchSubtreeReconcileDeps
 } from './file-provider-watch-subtree-reconcile-service'
+import { FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS } from './file-watch-subtree-service'
 
 const SHOT = 'shot.png'
 
@@ -42,7 +43,8 @@ describe('watched subtree reconcile against the search index reader', () => {
     reads: {
       bound?: (scope: string) => Promise<{ highWaterMark: number; small: boolean }>
       page?: (scope: string, small: boolean) => Promise<unknown[]>
-    } = {}
+    } = {},
+    overrides: Partial<FileProviderWatchSubtreeReconcileDeps> = {}
   ) {
     const unsupported = (): never => {
       throw new Error('unsupported in this test')
@@ -95,7 +97,8 @@ describe('watched subtree reconcile against the search index reader', () => {
       saveMissingCursor,
       finishMissingScope,
       resumeMaintenance,
-      isLinkedWorktreeRoot: async () => false
+      isLinkedWorktreeRoot: async () => false,
+      ...overrides
     }
     return {
       service: new FileProviderWatchSubtreeReconcileService(deps),
@@ -248,5 +251,205 @@ describe('watched subtree reconcile against the search index reader', () => {
     expect(result.added).toBe(1)
     expect(harness.readFileSubtreeBound).toHaveBeenCalledTimes(1)
     expect(harness.readFileSubtreeBound).toHaveBeenCalledWith(personalBuild, undefined)
+  })
+
+  it('coalesces repeated broad-root reconciles within cooldown and executes once on cooldown expiry while keeping nested subtrees immediate', async () => {
+    const nested = await makeScope('Desktop')
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(1_765_000_000_000)
+      const scanScopes: string[] = []
+      const harness = createHarness(
+        {},
+        {
+          isWatchRoot: (scope) => scope === parent,
+          rootCooldownMs: FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS,
+          scanDirectoryBatchesWithWorker: async function* (dir, _exclude, _signal, onStats) {
+            scanScopes.push(dir)
+            yield [{ path: path.join(dir, SHOT) }] as never
+            onStats?.({ errorCount: 0 } as FileScanRunStats)
+          }
+        }
+      )
+
+      // 1. First broad-root reconcile executes immediately.
+      const first = await reconcile(harness, parent)
+      expect(first.added).toBe(1)
+      expect(scanScopes).toEqual([parent])
+      expect(harness.service.getDeferredRootCount()).toBe(0)
+
+      // 2. Repeated broad-root event-losses within cooldown coalesce into a single deferred request
+      //    and do not invoke resumeMaintenance() or re-scan immediately.
+      vi.advanceTimersByTime(15_000)
+      const deferred1 = await reconcile(harness, parent)
+      vi.advanceTimersByTime(30_000)
+      const deferred2 = await reconcile(harness, parent)
+      vi.advanceTimersByTime(45_000)
+      const deferred3 = await reconcile(harness, parent)
+      expect(deferred1.skipped).toBe(1)
+      expect(deferred2.skipped).toBe(1)
+      expect(deferred3.skipped).toBe(1)
+      expect(scanScopes).toEqual([parent])
+      expect(harness.service.getDeferredRootCount()).toBe(1)
+      expect(harness.resumeMaintenance).not.toHaveBeenCalled()
+
+      // 3. Nested subtree reconciles stay immediate during root cooldown.
+      const nestedRes = await reconcile(harness, nested)
+      expect(nestedRes.added).toBe(1)
+      expect(scanScopes).toEqual([parent, nested])
+      expect(harness.service.getDeferredRootCount()).toBe(1)
+
+      // 4. Advancing just before expiry does not fire the deferred root reconcile yet.
+      await vi.advanceTimersByTimeAsync(FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS - 90_000 - 1_000)
+      expect(scanScopes).toEqual([parent, nested])
+      expect(harness.service.getDeferredRootCount()).toBe(1)
+
+      // 5. Advancing across cooldown expiry executes exactly ONE deferred root reconcile.
+      await vi.advanceTimersByTimeAsync(1_000)
+      await harness.service.waitForDeferredReconciles()
+      expect(scanScopes).toEqual([parent, nested, parent])
+      expect(harness.service.getDeferredRootCount()).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+
+      await harness.service.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels pending deferred broad-root reconciles cleanly on stop()/dispose() and shutdown', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(1_765_000_000_000)
+      const scanScopes: string[] = []
+      let shuttingDown = false
+      const harness = createHarness(
+        {},
+        {
+          isWatchRoot: (scope) => scope === parent,
+          isShuttingDown: () => shuttingDown,
+          rootCooldownMs: FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS,
+          scanDirectoryBatchesWithWorker: async function* (dir, _exclude, _signal, onStats) {
+            scanScopes.push(dir)
+            yield [{ path: path.join(dir, SHOT) }] as never
+            onStats?.({ errorCount: 0 } as FileScanRunStats)
+          }
+        }
+      )
+
+      // Prime cooldown then defer a broad-root reconcile.
+      await reconcile(harness, parent)
+      vi.advanceTimersByTime(10_000)
+      await reconcile(harness, parent)
+      expect(harness.service.getDeferredRootCount()).toBe(1)
+      expect(vi.getTimerCount()).toBe(1)
+
+      // Explicit stop() clears timers and pending deferred roots immediately.
+      await harness.service.stop()
+      expect(harness.service.getDeferredRootCount()).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS * 2)
+      expect(scanScopes).toEqual([parent])
+
+      // Also verify passive shutdown via isShuttingDown() prevents firing on a separate instance.
+      const passiveScopes: string[] = []
+      const passiveHarness = createHarness(
+        {},
+        {
+          isWatchRoot: (scope) => scope === parent,
+          isShuttingDown: () => shuttingDown,
+          rootCooldownMs: FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS,
+          scanDirectoryBatchesWithWorker: async function* (dir, _exclude, _signal, onStats) {
+            passiveScopes.push(dir)
+            yield [{ path: path.join(dir, SHOT) }] as never
+            onStats?.({ errorCount: 0 } as FileScanRunStats)
+          }
+        }
+      )
+      await reconcile(passiveHarness, parent)
+      vi.advanceTimersByTime(10_000)
+      await reconcile(passiveHarness, parent)
+      expect(passiveHarness.service.getDeferredRootCount()).toBe(1)
+
+      shuttingDown = true
+      await vi.advanceTimersByTimeAsync(FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS)
+      expect(passiveScopes).toEqual([parent])
+      expect(passiveHarness.service.getDeferredRootCount()).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('aborts and awaits an in-flight deferred broad-root reconcile when stop() is called', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      vi.setSystemTime(1_765_000_000_000)
+      let scanCount = 0
+      let releaseSecondScan: (() => void) | null = null
+      let secondScanStarted = false
+      let secondScanAborted = false
+      let secondScanExited = false
+
+      const harness = createHarness(
+        {},
+        {
+          isWatchRoot: (scope) => scope === parent,
+          rootCooldownMs: FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS,
+          scanDirectoryBatchesWithWorker: async function* (dir, _exclude, signal, onStats) {
+            scanCount += 1
+            if (scanCount === 1) {
+              yield [{ path: path.join(dir, SHOT) }] as never
+              onStats?.({ errorCount: 0 } as FileScanRunStats)
+              return
+            }
+            secondScanStarted = true
+            try {
+              await new Promise<void>((resolve) => {
+                releaseSecondScan = resolve
+                signal?.addEventListener(
+                  'abort',
+                  () => {
+                    secondScanAborted = true
+                  },
+                  { once: true }
+                )
+              })
+              signal?.throwIfAborted()
+            } finally {
+              secondScanExited = true
+            }
+          }
+        }
+      )
+
+      await reconcile(harness, parent)
+      vi.advanceTimersByTime(10_000)
+      await reconcile(harness, parent)
+      expect(harness.service.getDeferredRootCount()).toBe(1)
+
+      // Trigger the deferred reconcile and wait until the scan starts (real fs.lstat runs before scan).
+      await vi.advanceTimersByTimeAsync(FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS)
+      while (!secondScanStarted) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+
+      // Calling stop() immediately aborts the in-flight deferred reconcile and waits until it drains.
+      let stopResolved = false
+      const stopPromise = harness.service.stop().then(() => {
+        stopResolved = true
+      })
+      await Promise.resolve()
+      expect(secondScanAborted).toBe(true)
+      expect(stopResolved).toBe(false)
+
+      releaseSecondScan!()
+      await stopPromise
+      expect(secondScanExited).toBe(true)
+      expect(stopResolved).toBe(true)
+      expect(harness.service.getDeferredRootCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

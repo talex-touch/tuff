@@ -16,6 +16,7 @@ import {
   collapseSubtreesToDepthOneChildren
 } from './native-index-fsevents'
 import { NativeScanPolicy, buildNativeScanFilterOptions } from './native-scan-policy'
+import type { NativeFsCheckpointState } from './native-index-store'
 
 function createEvent(
   eventPath: string,
@@ -1156,6 +1157,476 @@ describe('native-index-fsevents', () => {
           hasSubtreeRecommendableFile: true
         })
       )
+    })
+
+    it('invalidates cached project-marker verdicts before dropping excluded marker removals/renames without queueing indexing work', async () => {
+      const tree: Record<string, string[]> = {
+        '/watch': ['project'],
+        '/watch/project': ['.git', 'dist'],
+        '/watch/project/dist': ['report.pdf']
+      }
+      const readdir = vi.fn(async (dirPath: string) => {
+        const entries = tree[dirPath]
+        if (!entries) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        return entries
+      })
+      const scanPolicy = new NativeScanPolicy({
+        ttlMs: 60_000,
+        readdir,
+        readFile: async () => {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        }
+      })
+      const applyDelta = vi.fn<NativeFileArenaHandle['applyDelta']>(() => createStats())
+      const lstat = vi.fn(async (target: string) => ({
+        isSymbolicLink: () => false,
+        isDirectory: () => !target.endsWith('.pdf'),
+        size: 4_096,
+        mtimeMs: 1_765_000_000_000
+      }))
+      const invalidateSpy = vi.spyOn(scanPolicy, 'invalidatePaths')
+
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta,
+            hasPath: () => false
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => null,
+        setCheckpoint: vi.fn(),
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy,
+        onDeltaApplied: vi.fn(),
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn: vi.fn(),
+        lstat
+      })
+
+      // Warm the 60s directory/ancestor verdict cache while `.git` is present under `/watch/project`.
+      await expect(
+        scanPolicy.hasExcludedAncestorDirectory('/watch/project/dist/report.pdf', ['/watch'])
+      ).resolves.toBe(true)
+      expect(readdir).toHaveBeenCalledTimes(1)
+
+      // Nested `.git/objects/...` and `node_modules/.../.git` churn must not invalidate policy or queue work.
+      invalidateSpy.mockClear()
+      controller.handleFsEvents([
+        createEvent('/watch/project/.git/objects/ab/cd123', { kind: 'file', action: 'removed' }),
+        createEvent('/watch/project/node_modules/pkg/.git', { kind: 'dir', action: 'removed' })
+      ])
+      expect(controller.getPendingCount()).toBe(0)
+      expect(invalidateSpy).not.toHaveBeenCalled()
+
+      // Remove `/watch/project/.git`: dropped at ingress (0 pending events, no lstat/delta),
+      // yet `/watch/project` policy cache is invalidated immediately.
+      tree['/watch/project'] = ['dist']
+      controller.handleFsEvents([
+        createEvent('/watch/project/.git', { kind: 'dir', action: 'removed' })
+      ])
+      expect(controller.getPendingCount()).toBe(0)
+      expect(invalidateSpy).toHaveBeenCalledTimes(1)
+      expect(invalidateSpy).toHaveBeenCalledWith(['/watch/project/.git'])
+      expect(lstat).not.toHaveBeenCalled()
+      expect(applyDelta).not.toHaveBeenCalled()
+
+      // Immediately adding `/watch/project/dist/report.pdf` is now admitted instead of rejected for 60s.
+      controller.handleFsEvents([
+        createEvent('/watch/project/dist/report.pdf', { kind: 'file', action: 'created' })
+      ])
+      await controller.flushPendingEvents()
+
+      expect(applyDelta).toHaveBeenCalledTimes(1)
+      const [upserts, removedPaths] = applyDelta.mock.calls[0]!
+      expect(upserts.map((entry) => path.join(entry.dir, entry.name))).toContain(
+        '/watch/project/dist/report.pdf'
+      )
+      expect(removedPaths).not.toContain('/watch/project/dist/report.pdf')
+    })
+
+    it('persists unresolved deferred root must-scans in checkpoint across independent deltas, stop, and restart recovery', async () => {
+      vi.useFakeTimers()
+      try {
+        vi.setSystemTime(1_765_000_000_000)
+        let checkpoint: NativeFsCheckpointState | null = {
+          version: 1,
+          watchRootsKey: '/watch',
+          volumeUuid: 'vol-1',
+          lastEventId: '100',
+          updatedAt: Date.now()
+        }
+        const onDeferredRootsCheckpointChanged = vi.fn()
+        const reconcileSubtrees1 = vi.fn<NonNullable<NativeFileArenaHandle['reconcileSubtrees']>>(
+          async () => ({
+            stats: createStats(),
+            scannedCount: 1,
+            mutatedCount: 1,
+            newRecentFilePaths: [],
+            settleCandidatePaths: []
+          })
+        )
+        const applyDeltaAsync1 = vi.fn<NonNullable<NativeFileArenaHandle['applyDeltaAsync']>>(
+          async () => createStats()
+        )
+
+        const controller1 = new NativeIndexFsEventsController({
+          getArena: () =>
+            ({
+              applyDelta: vi.fn(() => createStats()),
+              applyDeltaAsync: applyDeltaAsync1,
+              reconcileSubtrees: reconcileSubtrees1,
+              hasPath: () => false
+            }) as unknown as NativeFileArenaHandle,
+          getActiveRoots: () => ['/watch'],
+          getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+          getCheckpoint: () => checkpoint,
+          setCheckpoint: (next) => {
+            checkpoint = next
+          },
+          isPathAdmitted: (p) => p.startsWith('/watch'),
+          normalizePath: (p) => p,
+          scanPolicy: new NativeScanPolicy({
+            readdir: async () => [],
+            readFile: async () => {
+              throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+            }
+          }),
+          onDeltaApplied: vi.fn(),
+          onReplayUnavailable: vi.fn(),
+          onDeferredRootsCheckpointChanged,
+          logDebug: vi.fn(),
+          logWarn: vi.fn(),
+          lstat: async () => ({
+            isSymbolicLink: () => false,
+            isDirectory: () => false,
+            size: 128,
+            mtimeMs: Date.now()
+          })
+        })
+
+        // 1. Anchor cooldown, then defer a watch-root must-scan at eventId 105.
+        controller1.recordRootScanCompleted(['/watch'])
+        vi.advanceTimersByTime(10_000)
+        controller1.handleFsEvents([
+          createEvent('/watch', { eventId: '105', kind: 'dir', action: 'must-scan' })
+        ])
+        await controller1.flushPendingEvents()
+
+        expect(reconcileSubtrees1).not.toHaveBeenCalled()
+        expect(controller1.getDeferredRootCount()).toBe(1)
+        expect(checkpoint?.lastEventId).toBe('105')
+        expect(checkpoint?.deferredMustScanRoots).toEqual(['/watch'])
+        expect(onDeferredRootsCheckpointChanged).toHaveBeenCalledTimes(1)
+
+        // 2. An independent file delta advances lastEventId to 110 without dropping deferredMustScanRoots.
+        controller1.handleFsEvents([
+          createEvent('/watch/note.txt', { eventId: '110', kind: 'file', action: 'created' })
+        ])
+        await controller1.flushPendingEvents()
+
+        expect(applyDeltaAsync1).toHaveBeenCalledTimes(1)
+        expect(checkpoint?.lastEventId).toBe('110')
+        expect(checkpoint?.deferredMustScanRoots).toEqual(['/watch'])
+
+        // 3. Stop before cooldown expires: timers clear, yet persisted checkpoint preserves deferredMustScanRoots.
+        await controller1.stop()
+        expect(controller1.getDeferredRootCount()).toBe(0)
+        expect(vi.getTimerCount()).toBe(0)
+        expect(checkpoint?.lastEventId).toBe('110')
+        expect(checkpoint?.deferredMustScanRoots).toEqual(['/watch'])
+
+        // 4. Fresh controller starts from restored checkpoint: watcher resumes from 110 AND
+        //    persisted deferred root is immediately queued and reconciled, clearing checkpoint.
+        const persistedCheckpointCopy: NativeFsCheckpointState = { ...checkpoint! }
+        let checkpoint2: NativeFsCheckpointState | null = persistedCheckpointCopy
+        const onDeferredRootsCheckpointChanged2 = vi.fn()
+        const reconcileSubtrees2 = vi.fn<NonNullable<NativeFileArenaHandle['reconcileSubtrees']>>(
+          async () => ({
+            stats: createStats(),
+            scannedCount: 5,
+            mutatedCount: 0,
+            newRecentFilePaths: [],
+            settleCandidatePaths: []
+          })
+        )
+        const watcherStart = vi.fn(() => ({
+          replayingSinceWhen: true,
+          checkpoint: { volumeUuid: 'vol-1', currentEventId: '110' }
+        }))
+        const controller2 = new NativeIndexFsEventsController({
+          getArena: () =>
+            ({
+              applyDelta: vi.fn(() => createStats()),
+              reconcileSubtrees: reconcileSubtrees2,
+              hasPath: () => true
+            }) as unknown as NativeFileArenaHandle,
+          getActiveRoots: () => ['/watch'],
+          getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+          getCheckpoint: () => checkpoint2,
+          setCheckpoint: (next) => {
+            checkpoint2 = next
+          },
+          isPathAdmitted: (p) => p.startsWith('/watch'),
+          normalizePath: (p) => p,
+          scanPolicy: new NativeScanPolicy({
+            readdir: async () => [],
+            readFile: async () => {
+              throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+            }
+          }),
+          onDeltaApplied: vi.fn(),
+          onReplayUnavailable: vi.fn(),
+          onDeferredRootsCheckpointChanged: onDeferredRootsCheckpointChanged2,
+          createWatcher: () => ({
+            start: watcherStart as never,
+            stop: vi.fn(),
+            isRunning: () => true
+          }),
+          logDebug: vi.fn(),
+          logWarn: vi.fn(),
+          lstat: async () => ({
+            isSymbolicLink: () => false,
+            isDirectory: () => true,
+            mtimeMs: Date.now()
+          })
+        })
+
+        controller2.start(['/watch'], true)
+        expect(watcherStart).toHaveBeenCalledWith(
+          expect.objectContaining({ sinceEventId: '110' }),
+          expect.any(Function)
+        )
+        expect(controller2.getPendingCount()).toBe(1)
+
+        await controller2.flushPendingEvents()
+        expect(reconcileSubtrees2).toHaveBeenCalledTimes(1)
+        expect(reconcileSubtrees2.mock.calls[0]?.[0]).toEqual(['/watch'])
+        expect(checkpoint2?.deferredMustScanRoots).toBeUndefined()
+        expect(onDeferredRootsCheckpointChanged2).toHaveBeenCalledWith(
+          expect.not.objectContaining({ deferredMustScanRoots: expect.anything() })
+        )
+        await controller2.stop()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('preserves persisted deferredMustScanRoots when stop() runs before start() or interrupts !replayingSinceWhen catch-up', async () => {
+      // Case A: stop() called before start() on a restored checkpoint with deferredMustScanRoots.
+      let checkpointBeforeStart: NativeFsCheckpointState | null = {
+        version: 1,
+        watchRootsKey: '/watch',
+        volumeUuid: 'vol-1',
+        lastEventId: '200',
+        updatedAt: 1_765_000_000_000,
+        deferredMustScanRoots: ['/watch']
+      }
+      const onChangedBeforeStart = vi.fn()
+      const controllerBeforeStart = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({ applyDelta: vi.fn(() => createStats()) }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => checkpointBeforeStart,
+        setCheckpoint: (next) => {
+          checkpointBeforeStart = next
+        },
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied: vi.fn(),
+        onReplayUnavailable: vi.fn(),
+        onDeferredRootsCheckpointChanged: onChangedBeforeStart,
+        logDebug: vi.fn(),
+        logWarn: vi.fn()
+      })
+
+      await controllerBeforeStart.stop()
+      expect(checkpointBeforeStart?.deferredMustScanRoots).toEqual(['/watch'])
+      expect(onChangedBeforeStart).not.toHaveBeenCalled()
+
+      // Case B: start() enters !replayingSinceWhen (triggers onReplayUnavailable), then stop()
+      // interrupts before catch-up full scan finishes -> deferredMustScanRoots must remain intact.
+      let checkpointReplayGap: NativeFsCheckpointState | null = {
+        version: 1,
+        watchRootsKey: '/watch',
+        volumeUuid: 'vol-1',
+        lastEventId: '200',
+        updatedAt: 1_765_000_000_000,
+        deferredMustScanRoots: ['/watch']
+      }
+      const onReplayUnavailable = vi.fn()
+      const onChangedReplayGap = vi.fn()
+      const controllerReplayGap = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({ applyDelta: vi.fn(() => createStats()) }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => checkpointReplayGap,
+        setCheckpoint: (next) => {
+          checkpointReplayGap = next
+        },
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied: vi.fn(),
+        onReplayUnavailable,
+        onDeferredRootsCheckpointChanged: onChangedReplayGap,
+        createWatcher: () => ({
+          start: vi.fn(() => ({
+            replayingSinceWhen: false,
+            checkpoint: { volumeUuid: 'vol-2', currentEventId: '300' }
+          })) as never,
+          stop: vi.fn(),
+          isRunning: () => true
+        }),
+        logDebug: vi.fn(),
+        logWarn: vi.fn()
+      })
+
+      controllerReplayGap.start(['/watch'], true)
+      expect(onReplayUnavailable).toHaveBeenCalledTimes(1)
+      await controllerReplayGap.stop()
+      expect(checkpointReplayGap?.deferredMustScanRoots).toEqual(['/watch'])
+      expect(onChangedReplayGap).not.toHaveBeenCalled()
+    })
+
+    it('preserves watch-root must-scan in checkpoint when stop() interrupts mid-flight or fallback applyDelta fails', async () => {
+      // Case A: Mid-flight scanBulk interrupted by stop() before applyDelta runs.
+      let checkpointMidFlight: NativeFsCheckpointState | null = {
+        version: 1,
+        watchRootsKey: '/watch',
+        volumeUuid: 'vol-1',
+        lastEventId: '300',
+        updatedAt: 1_765_000_000_000
+      }
+      const scanBulkGate: { resolve: ((value: NativeBulkScanResult) => void) | null } = {
+        resolve: null
+      }
+      const applyDeltaAsyncMidFlight = vi.fn(async () => createStats())
+      const onChangedMidFlight = vi.fn()
+      const controllerMidFlight = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta: vi.fn(() => createStats()),
+            applyDeltaAsync: applyDeltaAsyncMidFlight,
+            hasPath: () => false
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => checkpointMidFlight,
+        setCheckpoint: (next) => {
+          checkpointMidFlight = next
+        },
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied: vi.fn(),
+        onReplayUnavailable: vi.fn(),
+        onDeferredRootsCheckpointChanged: onChangedMidFlight,
+        scanBulk: () =>
+          new Promise<NativeBulkScanResult>((resolve) => {
+            scanBulkGate.resolve = resolve
+          }),
+        logDebug: vi.fn(),
+        logWarn: vi.fn()
+      })
+
+      controllerMidFlight.handleFsEvents([
+        createEvent('/watch', { eventId: '305', kind: 'dir', action: 'must-scan' })
+      ])
+      const flushPromise = controllerMidFlight.flushPendingEvents()
+      while (!scanBulkGate.resolve) {
+        await Promise.resolve()
+      }
+
+      const stopPromise = controllerMidFlight.stop()
+      scanBulkGate.resolve({
+        entries: [],
+        fileCount: 0,
+        dirCount: 0,
+        skippedCount: 0,
+        errorCount: 0,
+        durationMs: 1,
+        backend: 'test'
+      })
+      await Promise.all([flushPromise, stopPromise])
+
+      expect(applyDeltaAsyncMidFlight).not.toHaveBeenCalled()
+      expect(checkpointMidFlight?.deferredMustScanRoots).toEqual(['/watch'])
+      expect(onChangedMidFlight).toHaveBeenCalledWith(
+        expect.objectContaining({ deferredMustScanRoots: ['/watch'] })
+      )
+
+      // Case B: JS scanBulk fallback succeeds, then applyDeltaAsync rejects -> root is NOT marked complete.
+      let checkpointDeltaError: NativeFsCheckpointState | null = {
+        version: 1,
+        watchRootsKey: '/watch',
+        volumeUuid: 'vol-1',
+        lastEventId: '400',
+        updatedAt: 1_765_000_000_000,
+        deferredMustScanRoots: ['/watch']
+      }
+      const controllerDeltaError = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta: vi.fn(() => createStats()),
+            applyDeltaAsync: vi.fn(async () => {
+              throw new Error('delta failed')
+            }),
+            hasPath: () => false
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => checkpointDeltaError,
+        setCheckpoint: (next) => {
+          checkpointDeltaError = next
+        },
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied: vi.fn(),
+        onReplayUnavailable: vi.fn(),
+        scanBulk: async () => ({
+          entries: [],
+          fileCount: 0,
+          dirCount: 0,
+          skippedCount: 0,
+          errorCount: 0,
+          durationMs: 1,
+          backend: 'test'
+        }),
+        logDebug: vi.fn(),
+        logWarn: vi.fn()
+      })
+
+      controllerDeltaError.start(['/watch'], false)
+      await expect(controllerDeltaError.flushPendingEvents()).rejects.toThrow('delta failed')
+      await controllerDeltaError.stop()
+      expect(checkpointDeltaError?.deferredMustScanRoots).toEqual(['/watch'])
     })
   })
 })

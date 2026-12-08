@@ -50,6 +50,12 @@ export interface WatchSubtreeRecord {
   path: string
 }
 
+export interface DeferredRootReconcileInfo {
+  scope: string
+  retryAfterMs: number
+  dueAt: number
+}
+
 export interface FileWatchSubtreeDeps<
   TScanned extends { path: string },
   TRecord extends WatchSubtreeRecord
@@ -95,6 +101,11 @@ export interface FileWatchSubtreeDeps<
   rootCooldownNow?: () => number
   /** Optional external store for root scan timestamps (defaults to shared module state). */
   rootCooldownState?: Map<string, number>
+  /**
+   * Notified when a broad watch-root reconcile is deferred by the active root cooldown window so
+   * the caller can retain one coalesced pending request per root and schedule it on expiry.
+   */
+  onRootCooldownDeferred?: (info: DeferredRootReconcileInfo) => void
 }
 
 export interface FileWatchSubtreeOptions {
@@ -162,6 +173,13 @@ export class FileWatchSubtreeService<
         currentCooldownNow >= lastRootRunAt &&
         currentCooldownNow - lastRootRunAt < rootCooldownMs
       ) {
+        const dueAt = lastRootRunAt + rootCooldownMs
+        const retryAfterMs = Math.max(1, dueAt - currentCooldownNow)
+        this.deps.onRootCooldownDeferred?.({
+          scope: normalizedScope,
+          retryAfterMs,
+          dueAt
+        })
         return { ...result, skipped: 1, deferred: true }
       }
     }

@@ -406,6 +406,171 @@ describe('FileProviderNativeIndexService (integration)', () => {
       }
     ])
   })
+
+  it('persists deferred watch-root must-scan across independent delta snapshot save, stop, and restart recovery', async () => {
+    if (!service.isSupported()) return
+
+    let deliverEvents1: ((events: Array<Record<string, unknown>>) => void) | null = null
+    const service1 = new FileProviderNativeIndexService({
+      providerId: 'file-provider',
+      providerName: 'File Provider',
+      getWatchPaths: () => [watchDir],
+      getStorageDir: () => storageDir,
+      isContentIndexingEnabled: () => contentEnabled,
+      isPathAdmitted: (p) => normalizeFsPath(p).startsWith(watchDir),
+      normalizePath: (p) => normalizeFsPath(p),
+      buildItem: (file, exts) => mapFileToTuffItem(file, exts, 'file-provider', 'File Provider'),
+      extractFilters: extractSimpleFilters,
+      resolveExtensionsForTypeFilters,
+      rootMustScanCooldownMs: 10 * 60 * 1000,
+      createWatcher: () =>
+        ({
+          start: (_opts: unknown, cb: (events: Array<Record<string, unknown>>) => void) => {
+            deliverEvents1 = cb
+            return {
+              replayingSinceWhen: true,
+              checkpoint: { volumeUuid: 'vol-restart', currentEventId: '10' }
+            }
+          },
+          stop: vi.fn()
+        }) as never,
+      logInfo: vi.fn(),
+      logDebug: vi.fn(),
+      logWarn: vi.fn()
+    })
+    service = service1
+
+    await fs.writeFile(path.join(watchDir, 'initial.txt'), 'initial')
+    await expect(service1.start()).resolves.toBe(true)
+
+    const fsEvents1 = (
+      service1 as unknown as {
+        fsEvents: {
+          handleFsEvents: (events: Array<Record<string, unknown>>) => void
+          flushPendingEvents: () => Promise<void>
+          getDeferredRootCount: () => number
+        }
+      }
+    ).fsEvents
+    const pushEvents1 = (events: Array<Record<string, unknown>>) => {
+      if (getFileIndexSupport().hasNativeFsevents && deliverEvents1) {
+        deliverEvents1(events)
+      } else {
+        fsEvents1.handleFsEvents(events)
+      }
+    }
+
+    // 1. Watch-root must-scan arrives during cooldown -> deferred.
+    pushEvents1([
+      {
+        eventId: '20',
+        path: watchDir,
+        kind: 'dir',
+        action: 'must-scan',
+        flags: 0,
+        isHistoryDone: false
+      }
+    ])
+    await fsEvents1.flushPendingEvents()
+    expect(fsEvents1.getDeferredRootCount()).toBe(1)
+
+    // 2. A file lands on disk with no individual FSEvent (simulating the missed root invalidation),
+    //    while an independent file delta advances lastEventId and dirties the snapshot.
+    const missedPath = path.join(watchDir, 'missed-during-cooldown.md')
+    const deltaPath = path.join(watchDir, 'independent-delta.txt')
+    await fs.writeFile(missedPath, '# recovered after restart\n')
+    await fs.writeFile(deltaPath, 'delta')
+    pushEvents1([
+      {
+        eventId: '25',
+        path: deltaPath,
+        kind: 'file',
+        action: 'created',
+        flags: 0,
+        isHistoryDone: false
+      }
+    ])
+    await fsEvents1.flushPendingEvents()
+    await expect(service1.checkIndexedFile(deltaPath)).resolves.toBe(true)
+    await expect(service1.checkIndexedFile(missedPath)).resolves.toBe(false)
+
+    // 2b. Simulate the debounced snapshot save running during cooldown BEFORE stop().
+    await expect(
+      (
+        service1 as unknown as { persistCurrentSnapshot: () => Promise<boolean> }
+      ).persistCurrentSnapshot()
+    ).resolves.toBe(true)
+    const midCooldownCheckpoint = JSON.parse(
+      await fs.readFile(path.join(storageDir, 'file-index.checkpoint.json'), 'utf8')
+    ) as { lastEventId?: string; deferredMustScanRoots?: string[] }
+    expect(midCooldownCheckpoint.lastEventId).toBe('25')
+    expect(midCooldownCheckpoint.deferredMustScanRoots).toEqual([watchDir])
+
+    // 3. Stop before cooldown expires -> persisted checkpoint still carries deferredMustScanRoots.
+    await service1.stop()
+    const savedCheckpoint = JSON.parse(
+      await fs.readFile(path.join(storageDir, 'file-index.checkpoint.json'), 'utf8')
+    ) as { lastEventId?: string; deferredMustScanRoots?: string[] }
+    expect(savedCheckpoint.lastEventId).toBe('25')
+    expect(savedCheckpoint.deferredMustScanRoots).toEqual([watchDir])
+
+    // 4. Restart a fresh service from disk with valid FSEvents replay (no full catch-up scan).
+    const watcherStart2 = vi.fn(() => ({
+      replayingSinceWhen: true,
+      checkpoint: { volumeUuid: 'vol-restart', currentEventId: '25' }
+    }))
+    const service2 = new FileProviderNativeIndexService({
+      providerId: 'file-provider',
+      providerName: 'File Provider',
+      getWatchPaths: () => [watchDir],
+      getStorageDir: () => storageDir,
+      isContentIndexingEnabled: () => contentEnabled,
+      isPathAdmitted: (p) => normalizeFsPath(p).startsWith(watchDir),
+      normalizePath: (p) => normalizeFsPath(p),
+      buildItem: (file, exts) => mapFileToTuffItem(file, exts, 'file-provider', 'File Provider'),
+      extractFilters: extractSimpleFilters,
+      resolveExtensionsForTypeFilters,
+      rootMustScanCooldownMs: 10 * 60 * 1000,
+      createWatcher: () =>
+        ({
+          start: watcherStart2,
+          stop: vi.fn()
+        }) as never,
+      logInfo: vi.fn(),
+      logDebug: vi.fn(),
+      logWarn: vi.fn()
+    })
+    service = service2
+
+    await expect(service2.start()).resolves.toBe(true)
+    const fsEvents2 = (
+      service2 as unknown as {
+        fsEvents: {
+          flushPendingEvents: () => Promise<void>
+        }
+      }
+    ).fsEvents
+    await fsEvents2.flushPendingEvents()
+
+    // 5. Deferred root reconcile recovered the missed file, and stopping persists a clean checkpoint.
+    await expect(service2.checkIndexedFile(missedPath)).resolves.toBe(true)
+    const searchRes = await service2.search(
+      {
+        text: 'missed-during-cooldown',
+        inputs: [{ type: TuffInputType.Text, content: 'missed-during-cooldown' }]
+      },
+      new AbortController().signal
+    )
+    expect(searchRes?.items.map((item) => item.render.basic?.title)).toContain(
+      'missed-during-cooldown.md'
+    )
+
+    await service2.stop()
+    const clearedCheckpoint = JSON.parse(
+      await fs.readFile(path.join(storageDir, 'file-index.checkpoint.json'), 'utf8')
+    ) as { deferredMustScanRoots?: string[] }
+    expect(clearedCheckpoint.deferredMustScanRoots).toBeUndefined()
+  })
 })
 
 describe('FileProviderNativeBridge mutation routing', () => {

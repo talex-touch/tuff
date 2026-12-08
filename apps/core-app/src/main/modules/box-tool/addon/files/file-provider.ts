@@ -1032,12 +1032,14 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     this.indexSchedulerService.close()
     this.fileIndexWorker.shutdown()
     this.watchService.dispose()
+    const watchSubtreeDrain = this.watchSubtreeReconcileService.stop()
     const nativeIndexDrain = this.nativeIndexBridge.stop()
     const assetDrain = this.assetService.close()
     const openerDrain = this.openerService.close()
     this.bootPassService.cancel()
     try {
       const producerDrains: Promise<void>[] = [
+        this.awaitShutdownProducer(watchSubtreeDrain, 'file-watch-subtree'),
         this.awaitShutdownProducer(nativeIndexDrain, 'file-native-index'),
         this.awaitShutdownProducer(assetDrain, 'file-assets'),
         this.awaitShutdownProducer(openerDrain, 'file-openers'),
