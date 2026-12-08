@@ -52,6 +52,7 @@ export interface VoiceRecognitionRetryUpdate {
 export interface VoiceRecognitionPurgeResult {
   deletedRecords: number
   deletedFiles: number
+  deletedBytes: number
 }
 
 export function subscribeVoiceRecognitionRecordMutations(
@@ -589,63 +590,113 @@ export class VoiceRecognitionStore {
    */
   async purgeExpired(
     retentionMs: number | null,
-    nowMs = Date.now()
+    nowMs = Date.now(),
+    signal?: AbortSignal
   ): Promise<VoiceRecognitionPurgeResult> {
     if (
+      signal?.aborted ||
       retentionMs === null ||
       !Number.isFinite(retentionMs) ||
       retentionMs <= 0 ||
       !Number.isFinite(nowMs)
     ) {
-      return { deletedRecords: 0, deletedFiles: 0 }
+      return { deletedRecords: 0, deletedFiles: 0, deletedBytes: 0 }
     }
     const db = resolveCurrentAuxDb()?.db
-    if (!db) return { deletedRecords: 0, deletedFiles: 0 }
+    if (!db) return { deletedRecords: 0, deletedFiles: 0, deletedBytes: 0 }
 
     const tempFileService = await loadTempFileService()
+    if (signal?.aborted) {
+      return { deletedRecords: 0, deletedFiles: 0, deletedBytes: 0 }
+    }
     this.ensureNamespace(tempFileService)
     const cutoffMs = Math.floor(nowMs - retentionMs)
 
-    const outcome = await scheduleAuxWrite(
-      'voice-records.purge-expired',
-      async (writeDb) => {
-        return await writeDb.transaction(async (tx) => {
-          const expired = await tx
-            .select({
-              id: schema.voiceRecognitionRecords.id,
-              audioPath: schema.voiceRecognitionRecords.audioPath
-            })
-            .from(schema.voiceRecognitionRecords)
-            .where(lt(schema.voiceRecognitionRecords.capturedAt, cutoffMs))
-          if (expired.length > 0) {
-            await tx
-              .delete(schema.voiceRecognitionRecords)
-              .where(lt(schema.voiceRecognitionRecords.capturedAt, cutoffMs))
-          }
-          const surviving = await tx
-            .select({ audioPath: schema.voiceRecognitionRecords.audioPath })
-            .from(schema.voiceRecognitionRecords)
-          return {
-            expiredIds: expired.map((row) => row.id),
-            expiredPaths: expired.flatMap((row) => (row.audioPath ? [row.audioPath] : [])),
-            survivingPaths: surviving.flatMap((row) => (row.audioPath ? [row.audioPath] : []))
-          }
-        })
-      },
-      { priority: 'background' }
-    )
+    const hasExpired = await db
+      .select({ id: schema.voiceRecognitionRecords.id })
+      .from(schema.voiceRecognitionRecords)
+      .where(lt(schema.voiceRecognitionRecords.capturedAt, cutoffMs))
+      .limit(1)
+    if (signal?.aborted) {
+      return { deletedRecords: 0, deletedFiles: 0, deletedBytes: 0 }
+    }
 
-    if (outcome.expiredIds.length > 0) {
-      emitVoiceRecognitionRecordMutation({ type: 'prune', ids: outcome.expiredIds })
+    let expiredIds: string[] = []
+    let expiredFiles: Array<{ path: string; audioBytes: number }> = []
+    let survivingPaths: string[] = []
+
+    if (hasExpired.length > 0) {
+      const outcome = await scheduleAuxWrite(
+        'voice-records.purge-expired',
+        async (writeDb) => {
+          if (signal?.aborted) {
+            return {
+              aborted: true as const,
+              expiredIds: [] as string[],
+              expiredFiles: [] as Array<{ path: string; audioBytes: number }>,
+              survivingPaths: [] as string[]
+            }
+          }
+          return await writeDb.transaction(async (tx) => {
+            const expired = await tx
+              .select({
+                id: schema.voiceRecognitionRecords.id,
+                audioPath: schema.voiceRecognitionRecords.audioPath,
+                audioBytes: schema.voiceRecognitionRecords.audioBytes
+              })
+              .from(schema.voiceRecognitionRecords)
+              .where(lt(schema.voiceRecognitionRecords.capturedAt, cutoffMs))
+            if (expired.length > 0) {
+              await tx
+                .delete(schema.voiceRecognitionRecords)
+                .where(lt(schema.voiceRecognitionRecords.capturedAt, cutoffMs))
+            }
+            const surviving = await tx
+              .select({ audioPath: schema.voiceRecognitionRecords.audioPath })
+              .from(schema.voiceRecognitionRecords)
+            return {
+              aborted: false as const,
+              expiredIds: expired.map((row) => row.id),
+              expiredFiles: expired.flatMap((row) =>
+                row.audioPath
+                  ? [{ path: row.audioPath, audioBytes: Math.max(0, row.audioBytes ?? 0) }]
+                  : []
+              ),
+              survivingPaths: surviving.flatMap((row) => (row.audioPath ? [row.audioPath] : []))
+            }
+          })
+        },
+        { priority: 'background' }
+      )
+      if (outcome.aborted) {
+        return { deletedRecords: 0, deletedFiles: 0, deletedBytes: 0 }
+      }
+      expiredIds = outcome.expiredIds
+      expiredFiles = outcome.expiredFiles
+      survivingPaths = outcome.survivingPaths
+    } else {
+      const surviving = await db
+        .select({ audioPath: schema.voiceRecognitionRecords.audioPath })
+        .from(schema.voiceRecognitionRecords)
+      survivingPaths = surviving.flatMap((row) => (row.audioPath ? [row.audioPath] : []))
+    }
+
+    if (expiredIds.length > 0) {
+      emitVoiceRecognitionRecordMutation({ type: 'prune', ids: expiredIds })
     }
 
     let deletedFiles = 0
-    for (const filePath of outcome.expiredPaths) {
+    let deletedBytes = 0
+    for (const file of expiredFiles) {
+      if (signal?.aborted) break
       try {
-        const deleted = await tempFileService.deleteFileFromNamespaces(filePath, [
+        const deleted = await tempFileService.deleteFileFromNamespaces(file.path, [
           RECORDING_NAMESPACE
         ])
-        if (deleted) deletedFiles += 1
+        if (deleted) {
+          deletedFiles += 1
+          deletedBytes += file.audioBytes
+        }
       } catch (error) {
         voiceRecordLog.warn('Expired recognition audio cleanup failed', {
           meta: { code: 'VOICE_RECORD_EXPIRED_AUDIO_CLEANUP_FAILED' },
@@ -654,30 +705,48 @@ export class VoiceRecognitionStore {
       }
     }
 
-    deletedFiles += await this.sweepOrphanedAudioFiles(
-      tempFileService,
-      outcome.survivingPaths,
-      nowMs - ORPHAN_AUDIO_GRACE_MS
-    )
+    if (!signal?.aborted) {
+      const orphanSweep = await this.sweepOrphanedAudioFiles(
+        tempFileService,
+        survivingPaths,
+        nowMs - ORPHAN_AUDIO_GRACE_MS,
+        signal
+      )
+      deletedFiles += orphanSweep.deletedFiles
+      deletedBytes += orphanSweep.deletedBytes
+    }
+
+    if (expiredIds.length > 0 || deletedFiles > 0) {
+      voiceRecordLog.info('Voice recognition retention cleanup completed', {
+        meta: {
+          deletedRecords: expiredIds.length,
+          deletedFiles
+        }
+      })
+    }
 
     return {
-      deletedRecords: outcome.expiredIds.length,
-      deletedFiles
+      deletedRecords: expiredIds.length,
+      deletedFiles,
+      deletedBytes
     }
   }
 
   private async sweepOrphanedAudioFiles(
     tempFileService: TempFileService,
     survivingPaths: readonly string[],
-    orphanCutoffMs: number
-  ): Promise<number> {
-    if (typeof tempFileService.resolveNamespaceDir !== 'function') return 0
+    orphanCutoffMs: number,
+    signal?: AbortSignal
+  ): Promise<{ deletedFiles: number; deletedBytes: number }> {
+    if (signal?.aborted || typeof tempFileService.resolveNamespaceDir !== 'function') {
+      return { deletedFiles: 0, deletedBytes: 0 }
+    }
     const namespaceDir = tempFileService.resolveNamespaceDir(RECORDING_NAMESPACE)
     let canonicalRoot: string
     try {
       canonicalRoot = await fs.realpath(namespaceDir)
     } catch {
-      return 0
+      return { deletedFiles: 0, deletedBytes: 0 }
     }
 
     const referenced = new Set<string>()
@@ -694,11 +763,13 @@ export class VoiceRecognitionStore {
     try {
       entries = await fs.readdir(canonicalRoot, { withFileTypes: true })
     } catch {
-      return 0
+      return { deletedFiles: 0, deletedBytes: 0 }
     }
 
     let deletedFiles = 0
+    let deletedBytes = 0
     for (const entry of entries) {
+      if (signal?.aborted) break
       if (entry.isSymbolicLink() || !entry.isFile()) continue
       if (entry.name.startsWith('.') && entry.name.endsWith('.recovery')) continue
       const candidatePath = path.join(canonicalRoot, entry.name)
@@ -712,12 +783,17 @@ export class VoiceRecognitionStore {
         const deleted = await tempFileService.deleteFileFromNamespaces(canonicalFile, [
           RECORDING_NAMESPACE
         ])
-        if (deleted) deletedFiles += 1
+        if (deleted) {
+          deletedFiles += 1
+          if (Number.isFinite(stat.size) && stat.size > 0) {
+            deletedBytes += Math.floor(stat.size)
+          }
+        }
       } catch {
         // Best-effort orphan cleanup.
       }
     }
-    return deletedFiles
+    return { deletedFiles, deletedBytes }
   }
 
   async clear(): Promise<void> {

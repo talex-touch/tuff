@@ -125,6 +125,11 @@ const OPTION_KEYS = new Set([
 ])
 const DATA_CATEGORY_SET = new Set<string>(PRIVACY_SETTINGS_DATA_CATEGORIES)
 const RETENTION_SET = new Set<string>(PRIVACY_RETENTION_CATEGORIES)
+/**
+ * Categories that enforce their own settings-owned retention window during application-level
+ * scheduled privacy maintenance rather than using a `PrivacyRetentionPolicyV1` preset.
+ */
+const INDEPENDENT_RETENTION_SET = new Set<string>(['voice-insights'])
 const NON_RETENTION_POLICY: PrivacyRetentionCategoryPolicy = Object.freeze({
   enabled: false,
   retentionMs: null
@@ -654,7 +659,7 @@ export function createPrivacyLifecycleService(
 
   function normalizeOwnerDeleteResults(
     value: unknown,
-    expectedCategories: readonly PrivacyRetentionCategory[]
+    expectedCategories: readonly PrivacyDataCategory[]
   ): readonly PrivacyOwnerDeleteResult[] | null {
     if (!Array.isArray(value) || isProxy(value) || value.length > expectedCategories.length)
       return null
@@ -662,7 +667,7 @@ export function createPrivacyLifecycleService(
       const descriptors = Object.getOwnPropertyDescriptors(value)
       const allowedKeys = new Set<PropertyKey>(['length'])
       const results: PrivacyOwnerDeleteResult[] = []
-      const seen = new Set<PrivacyRetentionCategory>()
+      const seen = new Set<PrivacyDataCategory>()
       for (let index = 0; index < value.length; index += 1) {
         const key = String(index)
         allowedKeys.add(key)
@@ -672,14 +677,14 @@ export function createPrivacyLifecycleService(
         const category = ownDataValue(descriptor.value, 'category')
         if (
           typeof category !== 'string' ||
-          !expectedCategories.includes(category as PrivacyRetentionCategory) ||
-          seen.has(category as PrivacyRetentionCategory)
+          !expectedCategories.includes(category as PrivacyDataCategory) ||
+          seen.has(category as PrivacyDataCategory)
         ) {
           return null
         }
-        seen.add(category as PrivacyRetentionCategory)
+        seen.add(category as PrivacyDataCategory)
         results.push(
-          normalizePrivacyOwnerDeleteResult(descriptor.value, category as PrivacyRetentionCategory)
+          normalizePrivacyOwnerDeleteResult(descriptor.value, category as PrivacyDataCategory)
         )
       }
       if (Reflect.ownKeys(descriptors).some((key) => !allowedKeys.has(key))) return null
@@ -1047,22 +1052,31 @@ export function createPrivacyLifecycleService(
 
     runScheduledCleanup: (externalSignal) =>
       withAdmission(async (signal, operationNowMs) => {
-        const categories = availableCategories().filter(
+        const registeredCategories = availableCategories()
+        const categories = registeredCategories.filter(
           (category): category is PrivacyRetentionCategory => RETENTION_SET.has(category)
         )
+        const independentCategories = registeredCategories.filter((category) =>
+          INDEPENDENT_RETENTION_SET.has(category)
+        )
+        const scheduledCategories = Object.freeze([...categories, ...independentCategories])
         try {
           const policy = normalizeStoredPolicy(await loadPolicy())
           const owners = new Set(
-            categories.map((category) => ownerFor(category)).filter((owner) => owner !== undefined)
+            scheduledCategories
+              .map((category) => ownerFor(category))
+              .filter((owner) => owner !== undefined)
           )
           const results: PrivacyOwnerDeleteResult[] = []
+          const independentResults: PrivacyOwnerDeleteResult[] = []
           for (const owner of owners) {
             if (signal.aborted) break
-            const expectedCategories = owner.categories.filter(
-              (category): category is PrivacyRetentionCategory =>
-                RETENTION_SET.has(category) &&
-                policy.categories[category as PrivacyRetentionCategory].enabled
-            )
+            const expectedCategories = owner.categories.filter((category) => {
+              if (RETENTION_SET.has(category)) {
+                return policy.categories[category as PrivacyRetentionCategory].enabled
+              }
+              return INDEPENDENT_RETENTION_SET.has(category)
+            })
             if (expectedCategories.length === 0) continue
             let ownerResults: readonly PrivacyOwnerDeleteResult[] | null = null
             try {
@@ -1075,13 +1089,15 @@ export function createPrivacyLifecycleService(
             }
             if (signal.aborted && ownerResults === null) {
               for (const category of expectedCategories) {
-                results.push(cancelledOwnerDelete(category))
+                const target = RETENTION_SET.has(category) ? results : independentResults
+                target.push(cancelledOwnerDelete(category))
               }
               break
             }
             const byCategory = new Map(ownerResults?.map((result) => [result.category, result]))
             for (const category of expectedCategories) {
-              results.push(byCategory?.get(category) ?? failedOwnerDelete(category))
+              const target = RETENTION_SET.has(category) ? results : independentResults
+              target.push(byCategory?.get(category) ?? failedOwnerDelete(category))
             }
           }
           if (
@@ -1102,13 +1118,19 @@ export function createPrivacyLifecycleService(
               results.push(runHistoryResult)
             }
           }
+          const allResults = [...results, ...independentResults]
           const interrupted = signal.aborted
-          if (interrupted && !hasCompletedDeleteEvidence(results)) return cancelled()
+          if (interrupted && !hasCompletedDeleteEvidence(allResults)) return cancelled()
           const partial =
             interrupted ||
-            results.some((result) => !result.ok || result.partial || result.cancelled)
+            allResults.some((result) => !result.ok || result.partial || result.cancelled)
           const reportId = partial
-            ? report('PRIVACY_CLEANUP_PARTIAL', 'cleanup.scheduled', categories, results)
+            ? report(
+                'PRIVACY_CLEANUP_PARTIAL',
+                'cleanup.scheduled',
+                scheduledCategories,
+                allResults
+              )
             : undefined
           return Object.freeze({
             ok: true as const,
@@ -1131,7 +1153,7 @@ export function createPrivacyLifecycleService(
           const reportId = report(
             'PRIVACY_CLEANUP_FAILED',
             'cleanup.scheduled',
-            categories,
+            scheduledCategories,
             [],
             error
           )

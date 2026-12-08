@@ -26,12 +26,14 @@ vi.setConfig({ testTimeout: 20_000, hookTimeout: 60_000 })
 
 const aux = vi.hoisted(() => ({
   resolution: null as { db: unknown; isAux: boolean } | null,
-  recordingsDir: ''
+  recordingsDir: '',
+  scheduleAuxWriteSpy: vi.fn()
 }))
 
 vi.mock('../../db/db-write', () => ({
   resolveCurrentAuxDb: () => aux.resolution,
-  scheduleAuxWrite: async (_label: string, op: (db: unknown) => Promise<unknown>) => {
+  scheduleAuxWrite: async (label: string, op: (db: unknown) => Promise<unknown>) => {
+    aux.scheduleAuxWriteSpy(label)
     if (!aux.resolution) throw new Error('the aux database has not been initialised')
     return await op(aux.resolution.db)
   }
@@ -381,6 +383,9 @@ describe('VoiceRecognitionStore retained audio safety, retry updates, delete, an
       const result = await store.purgeExpired(retentionMs, nowMs)
       expect(result.deletedRecords).toBe(1)
       expect(result.deletedFiles).toBe(2) // expiredAudio + agedOrphan
+      expect(result.deletedBytes).toBe(
+        pcm16ToWav(Buffer.alloc(320, 1)).byteLength + Buffer.byteLength('old-orphan')
+      )
 
       const remaining = await store.list()
       expect(remaining.map((r) => r.id).sort()).toEqual(['rec-boundary', 'rec-fresh'])
@@ -400,5 +405,50 @@ describe('VoiceRecognitionStore retained audio safety, retry updates, delete, an
     await expect(stat(boundaryAudio)).rejects.toThrow()
     await expect(stat(freshAudio)).rejects.toThrow()
     await expect(stat(freshOrphan)).rejects.toThrow()
+  })
+
+  it('honors AbortSignal and skips aux write transactions when no rows are expired', async () => {
+    const store = new VoiceRecognitionStore()
+    const DAY_MS = 24 * 60 * 60 * 1000
+    const retentionMs = 7 * DAY_MS
+    const nowMs = NOW + 30 * DAY_MS
+    const cutoffMs = nowMs - retentionMs
+
+    await store.record({
+      id: 'rec-expired-aborted',
+      capturedAt: cutoffMs - 1_000,
+      source: 'dictate',
+      status: 'success',
+      audio: Buffer.alloc(320, 5),
+      audioFormat: 'pcm',
+      text: 'should survive pre-aborted purge'
+    })
+    const expiredAudio = (await store.getStoredRow('rec-expired-aborted'))!.audioPath!
+
+    aux.scheduleAuxWriteSpy.mockClear()
+    const aborted = new AbortController()
+    aborted.abort(new Error('cancelled'))
+    const abortedResult = await store.purgeExpired(retentionMs, nowMs, aborted.signal)
+    expect(abortedResult).toEqual({ deletedRecords: 0, deletedFiles: 0, deletedBytes: 0 })
+    expect(aux.scheduleAuxWriteSpy).not.toHaveBeenCalled()
+    expect(await store.getRecord('rec-expired-aborted')).not.toBeNull()
+    await expect(stat(expiredAudio)).resolves.toBeDefined()
+
+    // Now purge for real, then verify a follow-up purge with no expired rows skips scheduleAuxWrite.
+    await store.record({
+      id: 'rec-fresh-only',
+      capturedAt: nowMs - 1_000,
+      source: 'dictate',
+      status: 'success',
+      text: 'fresh'
+    })
+    const first = await store.purgeExpired(retentionMs, nowMs)
+    expect(first.deletedRecords).toBe(1)
+
+    aux.scheduleAuxWriteSpy.mockClear()
+    const second = await store.purgeExpired(retentionMs, nowMs)
+    expect(second).toEqual({ deletedRecords: 0, deletedFiles: 0, deletedBytes: 0 })
+    expect(aux.scheduleAuxWriteSpy).not.toHaveBeenCalled()
+    expect((await store.list()).map((row) => row.id)).toEqual(['rec-fresh-only'])
   })
 })

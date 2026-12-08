@@ -567,7 +567,7 @@ describe('VoiceModule StartupLazyGuard & retention cleanup lifecycle', () => {
     }
   })
 
-  it('registers retention cleanup lazily when toggled on and unregisters cleanly when toggled off', async () => {
+  it('allocates zero voice-owned retention timers or polling across enable, disable, and destroy cycles', async () => {
     vi.useFakeTimers()
     const polling = PollingService.getInstance()
     const registerSpy = vi.spyOn(polling, 'register')
@@ -577,37 +577,21 @@ describe('VoiceModule StartupLazyGuard & retention cleanup lifecycle', () => {
 
     try {
       expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(false)
+      expect(registerSpy).not.toHaveBeenCalled()
       expect(vi.getTimerCount()).toBe(0)
 
-      // Toggle voice input ON -> registers polling + startup cleanup timer once.
+      // Retained history expiry is owned by application-level PrivacyLifecycle, so toggling voice
+      // on/off must neither duplicate retention work nor allocate voice-owned timers/polling tasks.
       emitAppSettings(enabledVoiceInputSettings)
-      expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(true)
-      expect(registerSpy).toHaveBeenCalledTimes(1)
-      expect(vi.getTimerCount()).toBe(1)
-
-      // Duplicate enabled update is idempotent (no double registration or extra timer).
-      emitAppSettings({ ...enabledVoiceInputSettings })
-      expect(registerSpy).toHaveBeenCalledTimes(1)
-      expect(vi.getTimerCount()).toBe(1)
-
-      // Initial startup retention timer fires purgeExpired once outside startup degrade window.
-      await vi.advanceTimersByTimeAsync(125_000)
-      expect(mocks.purgeExpired).toHaveBeenCalledTimes(1)
-
-      // Toggle voice input OFF -> clears timers, unregisters polling, passes StartupLazyGuard again.
       emitAppSettings(disabledSettings)
-      expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(false)
-      expect(vi.getTimerCount()).toBe(0)
-
-      // Toggle ON then OFF before the deferred timer fires -> timer must be cancelled cleanly.
-      emitAppSettings(enabledVoiceInputSettings)
-      expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(true)
-      expect(vi.getTimerCount()).toBe(1)
+      emitAppSettings(enabledBetaDictationSettings)
       emitAppSettings(disabledSettings)
-      expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(false)
-      expect(vi.getTimerCount()).toBe(0)
       await vi.advanceTimersByTimeAsync(130_000)
-      expect(mocks.purgeExpired).toHaveBeenCalledTimes(1)
+
+      expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(false)
+      expect(registerSpy).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(mocks.purgeExpired).not.toHaveBeenCalled()
 
       const report = new StartupLazyGuard().auditAfterBootstrap({
         appSettings: disabledSettings
@@ -618,25 +602,25 @@ describe('VoiceModule StartupLazyGuard & retention cleanup lifecycle', () => {
       registerSpy.mockRestore()
       await module.onDestroy()
     }
+
+    expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('registers retention cleanup at init when enabled and cleans up completely on destroy', async () => {
+  it('does not leak timers or register gestures when destroyed while speech model adoption is pending', async () => {
     vi.useFakeTimers()
-    const polling = PollingService.getInstance()
+    const adoptionGate = Promise.withResolvers<Array<{ id: string }>>()
+    mocks.installedSpeechModels.mockReturnValueOnce(adoptionGate.promise)
     setAppSettings(enabledBetaDictationSettings)
     const module = new VoiceModule()
 
-    await module.onInit({} as ModuleInitContext<TalexEvents>)
-    expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(true)
-    expect(vi.getTimerCount()).toBe(1)
-
+    const initPromise = module.onInit({} as ModuleInitContext<TalexEvents>)
     await module.onDestroy()
-    expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(false)
-    expect(vi.getTimerCount()).toBe(0)
+    adoptionGate.resolve([])
+    await initPromise
 
-    // Subsequent settings updates after destroy must not re-arm retention polling.
-    emitAppSettings(enabledVoiceInputSettings)
-    expect(polling.isRegistered(RETENTION_TASK_ID)).toBe(false)
+    expect(PollingService.getInstance().isRegistered(RETENTION_TASK_ID)).toBe(false)
     expect(vi.getTimerCount()).toBe(0)
+    expect(mocks.register).not.toHaveBeenCalled()
   })
 })

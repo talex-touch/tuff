@@ -14,10 +14,12 @@ import type { PrivacyTransportAdapter } from './privacy-transport-handlers'
 import type { PrivacyRetentionCoordinator } from './retention-coordinator'
 import path from 'node:path'
 import { StorageList } from '@talex-touch/utils'
+import { resolveVoiceHistoryRetentionMs } from '@talex-touch/utils/common/storage/entity/app-settings'
 import { PollingService } from '@talex-touch/utils/common/utils/polling'
 import { isInStartupDegradeWindow } from '../../db/runtime-flags'
 import { resolveMainRuntime } from '../../core/runtime-accessor'
 import { BaseModule } from '../abstract-base-module'
+import { getMainConfig } from '../storage'
 import { createPrivacyDataOwnerRegistry } from './data-owner'
 import {
   createClipboardImageRetentionAdapter,
@@ -73,12 +75,25 @@ export interface PrivacyProductionOwnerDependencies {
   readonly logDirectory: string
   readonly voiceInsightsStore?: VoiceInsightsPrivacyStore
   readonly voiceRecognitionStore?: VoiceRecognitionPrivacyStore
+  readonly resolveVoiceHistoryRetentionMs?: () => number | null
+  readonly isStartupDegradeWindowActive?: () => boolean
 }
 
 const emptyVoiceInsightsPrivacyStore: VoiceInsightsPrivacyStore = Object.freeze({
   getInsights: async () => ({ sessionCount: 0 }),
   clearInsights: async () => undefined
 })
+
+function resolveConfiguredVoiceHistoryRetentionMs(): number | null {
+  try {
+    const setting = getMainConfig(StorageList.APP_SETTING) as
+      | { voiceInput?: { historyRetention?: unknown } }
+      | undefined
+    return resolveVoiceHistoryRetentionMs(setting?.voiceInput?.historyRetention)
+  } catch {
+    return resolveVoiceHistoryRetentionMs(undefined)
+  }
+}
 
 export function createLivePrivacyDatabaseClient(
   resolveClient: () => PrivacyDatabaseClient | null
@@ -112,6 +127,10 @@ export function createPrivacyProductionOwnerRegistry(
     emptyVoiceInsightsPrivacyStore
   const voiceRecognition =
     dependencies.voiceRecognitionStore ?? registeredVoiceStores?.voiceRecognitionStore
+  const isStartupDegradeWindowActive =
+    dependencies.isStartupDegradeWindowActive ?? isInStartupDegradeWindow
+  const resolveVoiceHistoryRetention =
+    dependencies.resolveVoiceHistoryRetentionMs ?? resolveConfiguredVoiceHistoryRetentionMs
 
   return createPrivacyDataOwnerRegistry([
     createClipboardRetentionOwner({
@@ -140,9 +159,12 @@ export function createPrivacyProductionOwnerRegistry(
       logDirectory: dependencies.logDirectory,
       // Startup write-storm gate (R4): scheduled-retention telemetry DB-writes
       // skip while inside the startup degrade window.
-      isStartupDegradeWindowActive: isInStartupDegradeWindow
+      isStartupDegradeWindowActive
     }),
-    createVoiceInsightsPrivacyOwner(voiceInsights, voiceRecognition)
+    createVoiceInsightsPrivacyOwner(voiceInsights, voiceRecognition, {
+      resolveHistoryRetentionMs: resolveVoiceHistoryRetention,
+      isStartupDegradeWindowActive
+    })
   ])
 }
 
