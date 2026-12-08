@@ -36,7 +36,7 @@ pub struct DaemonConfig {
     pub max_frame_bytes: usize,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl DaemonConfig {
     pub fn with_defaults(socket_path: String, data_dir: PathBuf) -> Self {
         Self {
