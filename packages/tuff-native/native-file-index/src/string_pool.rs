@@ -143,7 +143,8 @@ pub struct DirNode {
     pub sep: u8,
     pub _pad: u8,
     pub full_hash: u64,
-    pub tail_mask: u64,
+    /// Full accumulated char bitmask across this directory and all of its ancestors.
+    pub path_mask: u64,
 }
 
 /// Compact parent-trie directory interner backed by a single `Utf8Slab` and
@@ -228,11 +229,16 @@ impl DirTable {
     }
 
     #[inline]
-    pub fn tail_mask(&self, dir_id: u32) -> u64 {
+    pub fn path_mask(&self, dir_id: u32) -> u64 {
         self.nodes
             .get(dir_id as usize)
-            .map(|n| n.tail_mask)
-            .unwrap_or(1u64 << 40)
+            .map(|n| n.path_mask)
+            .unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn tail_mask(&self, dir_id: u32) -> u64 {
+        self.path_mask(dir_id)
     }
 
     #[inline]
@@ -369,8 +375,12 @@ impl DirTable {
                 .append_str(seg)
                 .ok_or_else(|| "Directory segment exceeds slab capacity".to_string())?;
 
-            let tail_seg = seg.rsplit(['/', '\\']).next().unwrap_or("");
-            let tail_mask = compute_tail_mask(tail_seg);
+            let parent_mask = if parent == NO_PARENT {
+                0u64
+            } else {
+                self.nodes[parent as usize].path_mask
+            };
+            let path_mask = parent_mask | compute_dir_segment_mask(seg, sep, parent != NO_PARENT);
             let full_len = full_dir.len() as u32;
             let id = self.nodes.len() as u32;
 
@@ -382,7 +392,7 @@ impl DirTable {
                 sep,
                 _pad: 0,
                 full_hash,
-                tail_mask,
+                path_mask,
             });
             self.insert_bucket(id, full_hash);
             parent = id;
@@ -506,8 +516,8 @@ impl DirTable {
     ) -> Result<u32, String> {
         let seg_bytes = self.slab.get_bytes(seg_off, seg_len);
         let seg_str = std::str::from_utf8(seg_bytes).map_err(|e| e.to_string())?;
-        let (full_len, full_hash) = if parent == NO_PARENT {
-            (seg_bytes.len() as u32, fnv1a_bytes(seg_bytes))
+        let (full_len, full_hash, parent_mask) = if parent == NO_PARENT {
+            (seg_bytes.len() as u32, fnv1a_bytes(seg_bytes), 0u64)
         } else {
             let p = self
                 .nodes
@@ -521,11 +531,10 @@ impl DirTable {
             }
             h = fnv1a_extend(h, seg_bytes);
             len = len.saturating_add(seg_bytes.len() as u32);
-            (len, h)
+            (len, h, p.path_mask)
         };
 
-        let tail_seg = seg_str.rsplit(['/', '\\']).next().unwrap_or("");
-        let tail_mask = compute_tail_mask(tail_seg);
+        let path_mask = parent_mask | compute_dir_segment_mask(seg_str, sep, parent != NO_PARENT);
         let id = self.nodes.len() as u32;
         self.nodes.push(DirNode {
             parent,
@@ -535,7 +544,7 @@ impl DirTable {
             sep,
             _pad: 0,
             full_hash,
-            tail_mask,
+            path_mask,
         });
         self.insert_bucket(id, full_hash);
         Ok(id)
@@ -623,6 +632,27 @@ pub fn compute_tail_mask(tail_seg: &str) -> u64 {
 }
 
 #[inline]
+pub fn compute_dir_segment_mask(seg: &str, sep: u8, has_parent: bool) -> u64 {
+    if seg.is_empty() && sep == 0 && !has_parent {
+        return 0;
+    }
+    // Every non-empty directory contributes the path separator bit (bit 40)
+    // because full paths join `dir` + `/` (or `\`) + `name`.
+    let mut mask = 1u64 << 40;
+    if sep != 0 {
+        mask |= compute_char_mask_bytes(&[sep]);
+    }
+    if seg.is_ascii() {
+        mask |= compute_char_mask_bytes(seg.as_bytes());
+    } else {
+        mask |= compute_char_mask_bytes(seg.as_bytes());
+        let lower = seg.to_lowercase();
+        mask |= compute_char_mask_bytes(lower.as_bytes());
+    }
+    mask
+}
+
+#[inline]
 fn split_dir_segment(dir: &str) -> Option<(&str, u8, &str)> {
     let pos = dir.rfind(['/', '\\'])?;
     if pos + 1 >= dir.len() {
@@ -688,5 +718,21 @@ mod tests {
         let oversized = format!("/ok/{}", "x".repeat((u16::MAX as usize) + 1));
         assert!(dirs.try_intern_dir(&oversized).is_err());
         assert_eq!(dirs.len(), before_nodes);
+    }
+
+    #[test]
+    fn dir_trie_propagates_full_ancestor_path_mask() {
+        let mut dirs = DirTable::with_capacity(16);
+        let deep_id = dirs.intern_dir("/Users/dev/project/sub");
+        let mask = dirs.path_mask(deep_id);
+        let expected = compute_char_mask_bytes(b"/users/dev/project/sub");
+        assert_eq!(
+            mask & expected,
+            expected,
+            "deep directory path_mask must include all ancestor segment bits"
+        );
+        // Empty dir has mask 0
+        let empty_id = dirs.intern_dir("");
+        assert_eq!(dirs.path_mask(empty_id), 0);
     }
 }

@@ -28,6 +28,7 @@ pub fn resolve_worker_count(max_workers: Option<usize>) -> usize {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ScanFilterConfig {
     pub exclude_names: HashSet<String>,
     pub context_dependent_names: HashSet<String>,
@@ -61,6 +62,7 @@ impl Default for ScanFilterConfig {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RawScannedEntry {
     pub dir: String,
     pub name: String,
@@ -69,6 +71,7 @@ pub struct RawScannedEntry {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ScannedGroupEntry {
     pub name: String,
     pub is_dir: bool,

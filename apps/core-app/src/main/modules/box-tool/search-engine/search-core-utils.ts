@@ -1,5 +1,144 @@
 import type { IProviderActivate, TuffItem, TuffQuery } from '@talex-touch/utils'
 import crypto from 'node:crypto'
+import { fileFilterService } from '@talex-touch/utils/common/file-filter-service'
+import {
+  filterExistingPathsAsync,
+  resolveCheckableLocalFilePath
+} from '../../../utils/local-renderable-assets'
+
+interface CheckedFileFilterFingerprint {
+  path: string
+  extension: string | undefined
+  isDir: boolean | undefined
+}
+
+/**
+ * Tracks `item.meta.file` objects that have already passed `fileFilterService.filterSearchItems`.
+ *
+ * `tuffSorter` shallow-copies top-level `TuffItem` objects while retaining `item.meta.file`,
+ * so tracking the `meta.file` identity + fingerprint lets `search-core` skip redundant filter
+ * passes on gather-filtered items while still filtering unfiltered sources (recommendations,
+ * semantic recall, cloned cache hits, or mutated file paths) per B4.
+ */
+const passedFileFilterMeta = new WeakMap<object, CheckedFileFilterFingerprint>()
+
+function isFileFilterChecked(item: TuffItem): boolean {
+  const file = item.meta?.file
+  if (!file?.path) return true
+  const checked = passedFileFilterMeta.get(file)
+  return (
+    checked !== undefined &&
+    checked.path === file.path &&
+    checked.extension === file.extension &&
+    checked.isDir === file.isDir
+  )
+}
+
+function markSingleFileFilterPassed(item: TuffItem): void {
+  const file = item.meta?.file
+  if (!file?.path) return
+  passedFileFilterMeta.set(file, {
+    path: file.path,
+    extension: file.extension,
+    isDir: file.isDir
+  })
+}
+
+export function markFileFilterPassed(items: readonly TuffItem[]): void {
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]
+    if (item) markSingleFileFilterPassed(item)
+  }
+}
+
+/**
+ * Applies `fileFilterService.filterSearchItems` only to items not already verified in this pass,
+ * preserving the mandatory B4 filter boundary without running path/regex checks 2-3x per item.
+ */
+export function filterSearchItemsOnce(items: TuffItem[]): TuffItem[] {
+  if (items.length === 0) return items
+
+  let uncheckedCount = 0
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]
+    if (!item || !isFileFilterChecked(item)) {
+      uncheckedCount += 1
+    }
+  }
+
+  if (uncheckedCount === 0) return items
+
+  if (uncheckedCount === items.length) {
+    const filtered = fileFilterService.filterSearchItems(items)
+    markFileFilterPassed(filtered)
+    return filtered
+  }
+
+  let accepted: TuffItem[] | null = null
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]
+    if (!item) {
+      if (!accepted) accepted = items.slice(0, index)
+      continue
+    }
+    if (!isFileFilterChecked(item)) {
+      if (fileFilterService.getSearchItemExclusionReason(item)) {
+        if (!accepted) accepted = items.slice(0, index)
+        continue
+      }
+      markSingleFileFilterPassed(item)
+    }
+    if (accepted) accepted.push(item)
+  }
+
+  return accepted ?? items
+}
+
+/**
+ * Non-blocking existence filter for cached index-owned file items using bounded async `fs.promises.access`.
+ * Never invokes synchronous `fs.existsSync` on the main thread.
+ */
+export async function dropMissingIndexedFilesAsync(
+  items: TuffItem[],
+  indexedSourceId: string
+): Promise<TuffItem[]> {
+  if (items.length === 0) return items
+
+  const checkPaths: string[] = []
+  const itemLocalPaths = new Map<number, string>()
+
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]
+    const filePath = item.meta?.file?.path
+    if (
+      isIndexOwnedFileItem(item, indexedSourceId) &&
+      typeof filePath === 'string' &&
+      filePath.trim()
+    ) {
+      const localPath = resolveCheckableLocalFilePath(filePath)
+      if (localPath) {
+        itemLocalPaths.set(index, localPath)
+        checkPaths.push(localPath)
+      }
+    }
+  }
+
+  if (checkPaths.length === 0) return items
+
+  const existingPaths = await filterExistingPathsAsync(checkPaths, { bypassCache: true })
+  let kept: TuffItem[] | null = null
+
+  for (let index = 0; index < items.length; index += 1) {
+    const localPath = itemLocalPaths.get(index)
+    if (localPath && !existingPaths.has(localPath)) {
+      if (!kept) kept = items.slice(0, index)
+      continue
+    }
+    if (kept) kept.push(items[index])
+  }
+
+  return kept ?? items
+}
 
 const PROVIDER_ALIASES: Record<string, string[]> = {
   file: [

@@ -1,4 +1,5 @@
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NativeFrontmostAppInfo {
     pub display_name: Option<String>,
     pub bundle_id: Option<String>,

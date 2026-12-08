@@ -3,10 +3,14 @@ use std::collections::BinaryHeap;
 use std::time::Instant;
 
 use crate::arena::{ArenaState, HotRecord};
-use crate::cjk_pinyin::{build_pinyin_projection, lookup_cjk_syllables};
-use crate::fzf::{FzfScratch, find_ascii_ci, merge_ranges_tuples, score_fzf_subsequence};
+use crate::cjk_pinyin::compute_pinyin_match_spans;
+use crate::fzf::{
+    FzfScratch, find_ascii_ci, merge_ranges_tuples, score_fzf_subsequence, score_typo_unicode,
+    typo_budget_for_len,
+};
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NativeSearchMatchItem {
     pub path: String,
     pub name: String,
@@ -17,15 +21,20 @@ pub struct NativeSearchMatchItem {
     pub score: f64,
     pub match_kind: String,
     pub matched_ranges: Vec<Vec<u32>>,
+    pub size: Option<f64>,
+    pub ctime_ms: Option<f64>,
+    pub verified: bool,
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NativeSearchOutcome {
     pub items: Vec<NativeSearchMatchItem>,
     pub total_indexed: usize,
     pub bitmap_rejected: usize,
     pub evaluated_candidates: usize,
     pub duration_ms: f64,
+    pub stale_paths: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -106,110 +115,83 @@ pub(crate) fn heap_min_needed_score(
 }
 
 #[inline]
-fn utf16_offset_for_byte(s: &str, byte_idx: usize) -> u32 {
+pub fn utf16_len(s: &str) -> u32 {
     if s.is_ascii() {
-        return byte_idx.min(s.len()) as u32;
+        return s.len() as u32;
     }
-    s[..byte_idx.min(s.len())]
-        .chars()
-        .map(|c| c.len_utf16() as u32)
-        .sum()
+    s.chars().map(|c| c.len_utf16() as u32).sum()
 }
 
-fn byte_range_to_utf16(s: &str, byte_start: usize, byte_end: usize) -> Vec<u32> {
-    if s.is_ascii() {
-        let start = byte_start.min(s.len()) as u32;
-        let end = byte_end.min(s.len()) as u32;
-        return vec![start, end];
+/// Unicode-safe case-insensitive substring highlight mapper.
+/// NEVER slices `text` using byte offsets computed against `text.to_lowercase()` —
+/// maps every byte of the folded string back to its original character's UTF-16 span
+/// so case-fold length-changing characters like `'İ'` (`"i\u{0307}"`) never panic or misalign.
+pub fn find_ci_utf16_range(text: &str, needle_lower: &str) -> Option<(u32, u32)> {
+    if needle_lower.is_empty() || text.is_empty() {
+        return None;
     }
-    let start = utf16_offset_for_byte(s, byte_start);
-    let len: u32 = s[byte_start.min(s.len())..byte_end.min(s.len())]
-        .chars()
-        .map(|c| c.len_utf16() as u32)
-        .sum();
-    vec![start, start + len]
+    if text.is_ascii() && needle_lower.is_ascii() {
+        let pos = find_ascii_ci(text.as_bytes(), needle_lower.as_bytes())?;
+        return Some((pos as u32, (pos + needle_lower.len()) as u32));
+    }
+
+    let mut lower_buf = String::with_capacity(text.len() + 8);
+    let mut byte_to_u16: Vec<(u32, u32)> = Vec::with_capacity(text.len() + 8);
+    let mut u16_pos = 0u32;
+
+    for ch in text.chars() {
+        let u_len = ch.len_utf16() as u32;
+        let orig_span = (u16_pos, u16_pos + u_len);
+        for lc in ch.to_lowercase() {
+            let mut enc = [0u8; 4];
+            let encoded = lc.encode_utf8(&mut enc);
+            lower_buf.push_str(encoded);
+            for _ in 0..encoded.len() {
+                byte_to_u16.push(orig_span);
+            }
+        }
+        u16_pos += u_len;
+    }
+
+    let b_start = lower_buf.find(needle_lower)?;
+    let b_end = b_start + needle_lower.len();
+    if b_start >= byte_to_u16.len() || b_end == 0 || b_end > byte_to_u16.len() {
+        return None;
+    }
+    Some((byte_to_u16[b_start].0, byte_to_u16[b_end - 1].1))
 }
 
-fn compute_pinyin_ranges(
+/// Unicode-safe case-insensitive prefix highlight length in UTF-16 code units.
+pub fn prefix_ci_utf16_len(text: &str, prefix_lower: &str) -> u32 {
+    if prefix_lower.is_empty() || text.is_empty() {
+        return 0;
+    }
+    if text.is_ascii() && prefix_lower.is_ascii() {
+        return prefix_lower.len().min(text.len()) as u32;
+    }
+    if let Some((0, end)) = find_ci_utf16_range(text, prefix_lower) {
+        return end;
+    }
+    // Fallback: advance original chars while their folded byte lengths cover `prefix_lower.len()`.
+    let mut folded_bytes = 0usize;
+    let mut u16_pos = 0u32;
+    for ch in text.chars() {
+        let u_len = ch.len_utf16() as u32;
+        for lc in ch.to_lowercase() {
+            folded_bytes += lc.len_utf8();
+        }
+        u16_pos += u_len;
+        if folded_bytes >= prefix_lower.len() {
+            break;
+        }
+    }
+    u16_pos
+}
+
+pub(crate) fn compute_match_ranges(
     arena: &ArenaState,
     rec: &HotRecord,
-    rec_idx: usize,
-    name: &str,
-    q_lower: &str,
-) -> Vec<Vec<u32>> {
-    let py_init_raw = arena.py_init_str(rec, rec_idx);
-    let py_full_raw = arena.py_full_str(rec, rec_idx);
-    let proj = build_pinyin_projection(name);
-
-    for variant in py_init_raw.split('|') {
-        if variant.starts_with(q_lower) {
-            let mut spans: Vec<(u32, u32)> = proj
-                .spans
-                .iter()
-                .take(q_lower.len())
-                .map(|&(u_s, u_l, _, _)| (u_s as u32, (u_s + u_l) as u32))
-                .collect();
-            return merge_ranges_tuples(&mut spans);
-        }
-        if let Some(pos) = variant.find(q_lower) {
-            let mut spans: Vec<(u32, u32)> = proj
-                .spans
-                .iter()
-                .skip(pos)
-                .take(q_lower.len())
-                .map(|&(u_s, u_l, _, _)| (u_s as u32, (u_s + u_l) as u32))
-                .collect();
-            return merge_ranges_tuples(&mut spans);
-        }
-    }
-
-    for (v_idx, full_var) in py_full_raw.split('|').enumerate() {
-        if let Some(byte_pos) = full_var.find(q_lower) {
-            let end_byte = byte_pos + q_lower.len();
-            if v_idx == 0 {
-                let mut spans: Vec<(u32, u32)> = proj
-                    .spans
-                    .iter()
-                    .filter(|&&(_, _, p_s, p_e)| {
-                        (p_e as usize) > byte_pos && (p_s as usize) < end_byte
-                    })
-                    .map(|&(u_s, u_l, _, _)| (u_s as u32, (u_s + u_l) as u32))
-                    .collect();
-                return merge_ranges_tuples(&mut spans);
-            }
-            let mut spans = Vec::new();
-            let mut utf16_pos = 0u32;
-            let mut alt_off = 0usize;
-            for ch in name.chars() {
-                let u_len = ch.len_utf16() as u32;
-                if let Some(((_, syl0), alt_opt)) = lookup_cjk_syllables(ch) {
-                    let syl = alt_opt.map(|(_, s1)| s1).unwrap_or(syl0);
-                    let p_s = alt_off;
-                    let p_e = alt_off + syl.len();
-                    alt_off = p_e;
-                    if p_e > byte_pos && p_s < end_byte {
-                        spans.push((utf16_pos, utf16_pos + u_len));
-                    }
-                } else if ch.is_ascii_alphanumeric() {
-                    let p_s = alt_off;
-                    let p_e = alt_off + 1;
-                    alt_off = p_e;
-                    if p_e > byte_pos && p_s < end_byte {
-                        spans.push((utf16_pos, utf16_pos + u_len));
-                    }
-                }
-                utf16_pos += u_len;
-            }
-            return merge_ranges_tuples(&mut spans);
-        }
-    }
-    Vec::new()
-}
-
-fn compute_match_ranges(
-    arena: &ArenaState,
-    rec: &HotRecord,
-    rec_idx: usize,
+    _rec_idx: usize,
     match_kind: &'static str,
     q_lower: &str,
     q_chars: &[char],
@@ -218,30 +200,103 @@ fn compute_match_ranges(
     let name = arena.name_str(rec);
     match match_kind {
         "exact" => {
-            let name_u16_len = utf16_offset_for_byte(name, name.len());
-            vec![vec![0, name_u16_len]]
+            let name_u16_len = utf16_len(name);
+            if name_u16_len > 0 {
+                vec![vec![0, name_u16_len]]
+            } else {
+                Vec::new()
+            }
         }
         "prefix" => {
-            let hl_len = utf16_offset_for_byte(name, q_lower.len().min(name.len()));
-            vec![vec![0, hl_len]]
-        }
-        "substring" => {
-            let byte_pos = if rec.is_ascii() && q_lower.is_ascii() {
-                find_ascii_ci(name.as_bytes(), q_lower.as_bytes()).unwrap_or(0)
+            let hl_len = prefix_ci_utf16_len(name, q_lower);
+            if hl_len > 0 {
+                vec![vec![0, hl_len]]
             } else {
-                arena.lower_str(rec, rec_idx).find(q_lower).unwrap_or(0)
-            };
-            let range = byte_range_to_utf16(
-                name,
-                byte_pos.min(name.len()),
-                (byte_pos + q_lower.len()).min(name.len()),
-            );
-            vec![range]
+                Vec::new()
+            }
         }
-        "pinyin" => compute_pinyin_ranges(arena, rec, rec_idx, name, q_lower),
-        "fuzzy" => score_fzf_subsequence(name, q_chars, q_lower, true, scratch)
-            .map(|(_, ranges)| ranges)
+        "substring" => find_ci_utf16_range(name, q_lower)
+            .map(|(s, e)| vec![vec![s, e]])
             .unwrap_or_default(),
+        "pinyin" => compute_pinyin_match_spans(name, q_lower),
+        "fuzzy" => {
+            let owned_chars: Vec<char>;
+            let chars_slice = if !q_chars.is_empty() || q_lower.is_ascii() {
+                q_chars
+            } else {
+                owned_chars = q_lower.chars().collect();
+                &owned_chars
+            };
+            score_fzf_subsequence(name, chars_slice, q_lower, true, scratch)
+                .map(|(_, ranges)| ranges)
+                .unwrap_or_default()
+        }
+        "multi_token" => {
+            let mut spans: Vec<(u32, u32)> = Vec::new();
+            for tok in q_lower.split_whitespace() {
+                if let Some((s, e)) = find_ci_utf16_range(name, tok) {
+                    spans.push((s, e));
+                    continue;
+                }
+                if rec.has_pinyin() && tok.is_ascii() {
+                    let py_ranges = compute_pinyin_match_spans(name, tok);
+                    if !py_ranges.is_empty() {
+                        for r in py_ranges {
+                            if r.len() == 2 {
+                                spans.push((r[0], r[1]));
+                            }
+                        }
+                        continue;
+                    }
+                }
+                let tok_chars: Vec<char> = if tok.is_ascii() {
+                    Vec::new()
+                } else {
+                    tok.chars().collect()
+                };
+                if let Some((_, fzf_ranges)) =
+                    score_fzf_subsequence(name, &tok_chars, tok, true, scratch)
+                {
+                    for r in fzf_ranges {
+                        if r.len() == 2 {
+                            spans.push((r[0], r[1]));
+                        }
+                    }
+                }
+            }
+            merge_ranges_tuples(&mut spans)
+        }
+        "typo" => {
+            let chars_vec: Vec<char> = if !q_chars.is_empty() {
+                q_chars.to_vec()
+            } else {
+                q_lower.chars().collect()
+            };
+            let max_dist = typo_budget_for_len(chars_vec.len());
+            score_typo_unicode(name, &chars_vec, max_dist, true)
+                .map(|(_, ranges)| ranges)
+                .unwrap_or_default()
+        }
+        "path" => {
+            if let Some((_, tail)) = q_lower.rsplit_once(['/', '\\'])
+                && !tail.is_empty()
+            {
+                if let Some((s, e)) = find_ci_utf16_range(name, tail) {
+                    return vec![vec![s, e]];
+                }
+                let tail_chars: Vec<char> = if tail.is_ascii() {
+                    Vec::new()
+                } else {
+                    tail.chars().collect()
+                };
+                if let Some((_, ranges)) =
+                    score_fzf_subsequence(name, &tail_chars, tail, true, scratch)
+                {
+                    return ranges;
+                }
+            }
+            Vec::new()
+        }
         _ => Vec::new(),
     }
 }
@@ -290,6 +345,9 @@ pub(crate) fn build_search_outcome(
             score: cand.score,
             match_kind: cand.match_kind.to_string(),
             matched_ranges,
+            size: None,
+            ctime_ms: None,
+            verified: false,
         });
     }
 
@@ -299,5 +357,34 @@ pub(crate) fn build_search_outcome(
         bitmap_rejected,
         evaluated_candidates: evaluated,
         duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+        stale_paths: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_highlight_slicing_never_panics_on_length_changing_case_folds() {
+        // Turkish 'İ' (U+0130, 2 UTF-8 bytes) folds to "i\u{0307}" (3 UTF-8 bytes).
+        assert_eq!(
+            find_ci_utf16_range("İabc.txt", "abc"),
+            Some((1, 4)),
+            "substring after 'İ' must align to original UTF-16 offsets"
+        );
+        assert_eq!(
+            find_ci_utf16_range("İé.txt", &"İ".to_lowercase()),
+            Some((0, 1)),
+            "prefix match on 'İ' before multibyte 'é' must not panic"
+        );
+        assert_eq!(prefix_ci_utf16_len("İé.txt", &"İ".to_lowercase()), 1);
+        assert_eq!(
+            find_ci_utf16_range("😀İst.pdf", &"İst".to_lowercase()),
+            Some((2, 5)),
+            "surrogate pair before 'İ' must preserve UTF-16 offsets"
+        );
+        // German 'ẞ' (U+1E9E, 3 UTF-8 bytes) folds to "ß" (2 UTF-8 bytes).
+        assert_eq!(find_ci_utf16_range("STRAẞE.md", "ße"), Some((4, 6)));
     }
 }

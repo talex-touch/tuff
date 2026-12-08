@@ -1,7 +1,18 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { TuffQuery, TuffSearchResult } from '@talex-touch/utils'
-import type { FileIndexStats } from '@talex-touch/utils/transport/events/types'
+import type {
+  FileIndexBatteryStatus,
+  FileIndexRebuildResult,
+  FileIndexStats
+} from '@talex-touch/utils/transport/events/types'
+import {
+  IndexedSourceScanReasons,
+  type IndexedSourceReconcileRequest,
+  type IndexedSourceReconcileResult,
+  type IndexedSourceScanRequest
+} from '@talex-touch/utils/search'
+import type { FileIndexedSourceScanResult } from '../../file-provider-index-contracts'
 import { normalizeFsPath } from '@talex-touch/utils/common/file-scan-utils'
 import { inArray } from 'drizzle-orm'
 import { files as filesSchema } from '../../../../../../db/schema'
@@ -14,6 +25,7 @@ import {
   registerFileAssetBridge,
   type IndexedFileRow
 } from '../../file-asset-bridge'
+import { registerNativeFileArenaCoverage } from '../../native-file-arena-coverage'
 import {
   logFileProviderDebug,
   logFileProviderInfo,
@@ -46,6 +58,7 @@ export interface FileProviderNativeBridgeOptions {
   isPathAdmitted: (filePath: string) => boolean
   normalizePath: (rawPath: string) => string
   extractFilters: FileProviderNativeIndexServiceDeps['extractFilters']
+  onNativeWatcherFallback?: () => void
   commitHub?: Pick<SearchIndexCommitHub, 'markCommitted'>
   logInfo?: FileProviderNativeIndexServiceDeps['logInfo']
   logDebug?: FileProviderNativeIndexServiceDeps['logDebug']
@@ -60,6 +73,7 @@ export class FileProviderNativeBridge {
   private readonly service: FileProviderNativeIndexService
   private disposeAssetBridge: (() => void) | null = null
   private disposeRecommendationBridge: (() => void) | null = null
+  private disposeCoverageBridge: (() => void) | null = null
 
   constructor(private readonly options: FileProviderNativeBridgeOptions) {
     const logInfo = options.logInfo ?? logFileProviderInfo
@@ -78,6 +92,7 @@ export class FileProviderNativeBridge {
       extractFilters: options.extractFilters,
       resolveExtensionsForTypeFilters,
       onIndexMutated: (mutation) => this.handleIndexMutated(mutation),
+      onWatcherStartFailed: () => options.onNativeWatcherFallback?.(),
       logInfo,
       logDebug,
       logWarn
@@ -106,47 +121,198 @@ export class FileProviderNativeBridge {
         })
       )
     }
+    this.ensureCoverageBridgeRegistered()
+  }
+
+  private ensureCoverageBridgeRegistered(): void {
+    if (this.disposeCoverageBridge) return
+    this.disposeCoverageBridge = registerNativeFileArenaCoverage({
+      isActive: () => this.isActive(),
+      getActiveRoots: () => this.service.getActiveRoots(),
+      getUncoveredSubtreeRoots: () => this.service.getUncoveredSpotlightSubtrees()
+    })
+  }
+
+  public isSupported(): boolean {
+    return this.service.isSupported()
   }
 
   public isActive(): boolean {
     return !this.options.isContentIndexingEnabled() && this.service.isReady()
   }
 
-  public startIfSupported(): void {
-    if (
-      !this.options.isShuttingDown() &&
-      !this.options.isContentIndexingEnabled() &&
-      this.service.isSupported()
-    ) {
-      void this.service.start()
-    }
+  /**
+   * True whenever the Rust native arena owns non-content file indexing AND live native incremental
+   * watching (macOS FSEvents), so SQLite full scans, boot passes, and JS `FileSystemWatcher`
+   * streams stay off. Returns false on Windows/Linux or after a native watcher failure so JS
+   * incremental watching remains active.
+   */
+  public ownsNonContentIndex(): boolean {
+    return !this.options.isContentIndexingEnabled() && this.service.canOwnNonContentIndex()
   }
 
-  public rebuildIfSupported(): void {
+  public isRebuilding(): boolean {
+    return this.service.isRebuilding()
+  }
+
+  public startIfSupported(): Promise<boolean> {
     if (
       !this.options.isShuttingDown() &&
       !this.options.isContentIndexingEnabled() &&
       this.service.isSupported()
     ) {
-      void this.service.rebuild()
+      this.ensureCoverageBridgeRegistered()
+      return this.service.start()
     }
+    return Promise.resolve(false)
+  }
+
+  public rebuildIfSupported(): Promise<boolean> {
+    if (
+      !this.options.isShuttingDown() &&
+      !this.options.isContentIndexingEnabled() &&
+      this.service.isSupported()
+    ) {
+      this.ensureCoverageBridgeRegistered()
+      return this.service.rebuild()
+    }
+    return Promise.resolve(false)
+  }
+
+  public syncWatchRootsIfSupported(): Promise<boolean> {
+    if (
+      !this.options.isShuttingDown() &&
+      !this.options.isContentIndexingEnabled() &&
+      this.service.isSupported()
+    ) {
+      this.ensureCoverageBridgeRegistered()
+      return this.service.syncWatchRoots()
+    }
+    return Promise.resolve(false)
+  }
+
+  public upsertFileIfSupported(rawPath: string): Promise<boolean> {
+    if (
+      !this.options.isShuttingDown() &&
+      !this.options.isContentIndexingEnabled() &&
+      this.service.isSupported()
+    ) {
+      return this.service.upsertFile(rawPath)
+    }
+    return Promise.resolve(false)
   }
 
   public async syncContentIndexingSetting(contentIndexingEnabled: boolean): Promise<void> {
     if (contentIndexingEnabled) {
       await this.service.stop()
     } else if (!this.options.isShuttingDown() && this.service.isSupported()) {
+      this.ensureCoverageBridgeRegistered()
       void this.service.start()
     }
   }
 
   public async updateContentIndexing<T extends { contentIndexingEnabled: boolean }>(
     contentIndexingEnabled: boolean,
-    applyPolicy: (enabled: boolean) => Promise<T>
+    applyPolicy: (enabled: boolean) => Promise<T>,
+    hooks?: {
+      onContentIndexingEnabled?: () => Promise<void> | void
+      onContentIndexingDisabled?: () => Promise<void> | void
+    }
   ): Promise<T> {
     const updated = await applyPolicy(contentIndexingEnabled)
     await this.syncContentIndexingSetting(updated.contentIndexingEnabled)
+    if (updated.contentIndexingEnabled) {
+      await hooks?.onContentIndexingEnabled?.()
+    } else {
+      await hooks?.onContentIndexingDisabled?.()
+    }
     return updated
+  }
+
+  /**
+   * Coordinates native-first startup so macOS non-content mode never registers dual FSEvents
+   * watchers or launches SQLite auto-scan/bootstrap/hot-catchup passes while the arena warms up.
+   * Falls back seamlessly to `runSqliteStartup()` if native startup fails at runtime.
+   */
+  public async runStartup(hooks: {
+    needsLegacyContentCleanup: () => boolean
+    runLegacyContentCleanup: () => Promise<void>
+    markStartupReady: () => void
+    runSqliteStartup: () => Promise<void>
+  }): Promise<void> {
+    if (this.ownsNonContentIndex()) {
+      const started = await this.startIfSupported()
+      if (this.options.isShuttingDown()) return
+      if (!this.options.isContentIndexingEnabled() && started && this.ownsNonContentIndex()) {
+        if (hooks.needsLegacyContentCleanup()) {
+          await hooks.runLegacyContentCleanup()
+          if (this.options.isShuttingDown()) return
+        }
+        hooks.markStartupReady()
+        return
+      }
+    }
+    await hooks.runSqliteStartup()
+  }
+
+  public async tryHandleScan(
+    request: IndexedSourceScanRequest,
+    hasBatchCallback: boolean
+  ): Promise<FileIndexedSourceScanResult | null> {
+    if (
+      !this.ownsNonContentIndex() ||
+      request.reason === IndexedSourceScanReasons.SchemaMigration
+    ) {
+      return null
+    }
+    if (request.reason === IndexedSourceScanReasons.ManualRebuild) {
+      await this.rebuildIfSupported()
+    }
+    return {
+      batches: hasBatchCallback
+        ? []
+        : [{ sourceId: this.options.providerId, records: [], done: true }]
+    }
+  }
+
+  public async tryHandleReconcile(
+    request: IndexedSourceReconcileRequest
+  ): Promise<IndexedSourceReconcileResult | null> {
+    if (!this.ownsNonContentIndex()) return null
+    const startedAt = Date.now()
+    const targetRoots = request.roots?.map((root) => root.path).filter(Boolean)
+    const outcome = await this.service.reconcileNow(targetRoots)
+    return {
+      sourceId: this.options.providerId,
+      added: outcome.mutated,
+      changed: 0,
+      deleted: 0,
+      skipped: Math.max(0, outcome.scanned - outcome.mutated),
+      errors: outcome.persisted ? 0 : 1,
+      deltas: [],
+      startedAt,
+      completedAt: Date.now(),
+      reason: request.reason ?? 'native-index-reconcile'
+    }
+  }
+
+  public triggerManualRebuild(hooks: {
+    battery: FileIndexBatteryStatus | null
+    onStart: () => void
+    onCompleted: () => void
+    onFailed: (error: unknown) => void
+  }): FileIndexRebuildResult {
+    hooks.onStart()
+    void this.rebuildIfSupported()
+      .then((rebuilt) => {
+        if (rebuilt) {
+          hooks.onCompleted()
+        } else {
+          hooks.onFailed(new Error('Native file index rebuild did not complete'))
+        }
+      })
+      .catch((error) => hooks.onFailed(error))
+    return { success: true, battery: hooks.battery }
   }
 
   public stop(): Promise<void> {
@@ -154,6 +320,8 @@ export class FileProviderNativeBridge {
     this.disposeAssetBridge = null
     this.disposeRecommendationBridge?.()
     this.disposeRecommendationBridge = null
+    this.disposeCoverageBridge?.()
+    this.disposeCoverageBridge = null
     return this.service.stop()
   }
 
@@ -199,6 +367,19 @@ export class FileProviderNativeBridge {
   public async computeEnrichedIndexStats(
     computeBase: () => Promise<FileIndexStats>
   ): Promise<FileIndexStats> {
+    if (this.isActive()) {
+      const nativeStats = this.service.getStats()
+      if (nativeStats) {
+        return {
+          totalFiles: nativeStats.fileCount,
+          failedFiles: 0,
+          skippedFiles: 0,
+          completedFiles: nativeStats.fileCount,
+          embeddingCompletedFiles: 0,
+          embeddingRows: 0
+        }
+      }
+    }
     return this.enrichIndexStats(await computeBase())
   }
 

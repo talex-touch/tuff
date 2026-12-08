@@ -531,7 +531,9 @@ jobs:
           pnpm -C packages/tuff-native run build:screenshot &&
           pnpm -C packages/tuff-native run verify:screenshot-production &&
           pnpm -C packages/tuff-native run build:file-index &&
-          pnpm -C packages/tuff-native run test:file-index
+          pnpm -C packages/tuff-native run test:file-index &&
+          pnpm -C packages/tuff-native run build:tuff-helper &&
+          pnpm -C packages/tuff-native run test:tuff-helper
 
       - name: Build Rust OCR helper
         run: node packages/tuff-native/scripts/build-ocr.js

@@ -5,6 +5,10 @@ export interface FileIndexCapabilities {
   hasNativeFsevents: boolean
   hasNativeSpotlight: boolean
   hasNativeFrontmostApp: boolean
+  hasDeltaWal?: boolean
+  hasUnifiedCatalog?: boolean
+  hasVectorStore?: boolean
+  hasContentIndex?: boolean
   reason?: string | null
 }
 
@@ -69,6 +73,11 @@ export interface NativeArenaSearchOptions {
   limit?: number
   extensions?: string[]
   typeFilter?: 'file' | 'folder'
+  enableTypo?: boolean
+  verifyExists?: boolean
+  watchRoots?: string[]
+  verifyFilter?: NativeScanFilterOptions
+  candidatePoolLimit?: number
 }
 
 export interface NativeArenaSearchMatchItem {
@@ -81,6 +90,9 @@ export interface NativeArenaSearchMatchItem {
   score: number
   matchKind: string
   matchedRanges: number[][]
+  size?: number | null
+  ctimeMs?: number | null
+  verified?: boolean | null
 }
 
 export interface NativeArenaSearchResult {
@@ -89,6 +101,7 @@ export interface NativeArenaSearchResult {
   bitmapRejected: number
   evaluatedCandidates: number
   durationMs: number
+  stalePaths?: string[]
 }
 
 export interface NativeDeltaEntry {
@@ -96,6 +109,27 @@ export interface NativeDeltaEntry {
   name: string
   isDir: boolean
   mtimeSec?: number
+}
+
+export interface NativeWalStats {
+  walBytes: number
+  frameCount: number
+  totalOps: number
+  snapshotBytes: number
+  needsCompaction: boolean
+}
+
+export interface NativeWalCompactOptions {
+  maxWalBytes?: number
+  maxWalFrames?: number
+  force?: boolean
+}
+
+export interface NativeCompactSnapshotResult {
+  compacted: boolean
+  snapshotBytes: number
+  previousWalBytes: number
+  previousWalFrames: number
 }
 
 export interface NativeArenaReconcileOptions {
@@ -108,6 +142,7 @@ export interface NativeArenaReconcileOptions {
   noveltyExcludeSegments?: string[]
   noveltyRequireExtension?: boolean
   noveltyExcludeDotfiles?: boolean
+  walSnapshotPath?: string
 }
 
 export interface NativeArenaReconcileResult {
@@ -116,6 +151,9 @@ export interface NativeArenaReconcileResult {
   mutatedCount?: number
   newRecentFilePaths: string[]
   settleCandidatePaths: string[]
+  walAppended?: boolean
+  persisted?: boolean
+  persistError?: string | null
 }
 
 export interface NativeFsEventsCheckpoint {
@@ -145,6 +183,11 @@ export interface NativeFsEventsStartResult {
   checkpoint: NativeFsEventsCheckpoint
 }
 
+export interface NativeFsEventsOverflowStats {
+  droppedEvents: number
+  droppedBatches: number
+}
+
 export interface NativeFileArenaHandle {
   indexRoots: (roots: string[], options?: NativeScanFilterOptions) => Promise<NativeArenaIndexStats>
   replaceEntries: (entries: NativeDeltaEntry[], scanMs?: number) => NativeArenaIndexStats
@@ -171,6 +214,26 @@ export interface NativeFileArenaHandle {
   saveSnapshotAsync?: (snapshotPath: string) => Promise<number>
   loadSnapshot: (snapshotPath: string) => NativeArenaIndexStats
   loadSnapshotAsync?: (snapshotPath: string) => Promise<NativeArenaIndexStats>
+  appendDeltaWal?: (
+    snapshotPath: string,
+    upserts: NativeDeltaEntry[],
+    removedPaths: string[],
+    removedPrefixes: string[],
+  ) => Promise<NativeWalStats>
+  appendDeltaWalSync?: (
+    snapshotPath: string,
+    upserts: NativeDeltaEntry[],
+    removedPaths: string[],
+    removedPrefixes: string[],
+  ) => NativeWalStats
+  compactSnapshotIfNeeded?: (
+    snapshotPath: string,
+    options?: NativeWalCompactOptions,
+  ) => Promise<NativeCompactSnapshotResult>
+  getWalStats?: (
+    snapshotPath: string,
+    options?: NativeWalCompactOptions,
+  ) => NativeWalStats
   getStats: () => NativeArenaIndexStats
 }
 
@@ -181,6 +244,206 @@ export interface NativeFsEventsWatcherHandle {
   ) => NativeFsEventsStartResult
   stop: () => void
   isRunning: () => boolean
+  getDroppedEventCount?: () => number
+  takeDroppedEventCount?: () => number
+  getOverflowStats?: () => NativeFsEventsOverflowStats
+}
+
+export interface NativeCatalogItemInput {
+  id: string
+  source: string
+  title: string
+  subtitle?: string
+  keywords?: string[]
+  category?: string
+  pinned?: boolean
+  frecency?: number
+  usageCount?: number
+  lastUsedMs?: number
+  priority?: number
+}
+
+export interface NativeCatalogBoostEntry {
+  id: string
+  boost: number
+}
+
+export interface NativeCatalogSearchOptions {
+  limit?: number
+  sources?: string[]
+  nowMs?: number
+  enableTypo?: boolean
+  pinFirst?: boolean
+  completionBoosts?: NativeCatalogBoostEntry[]
+}
+
+export interface NativeCatalogSearchHit {
+  id: string
+  source: string
+  title: string
+  score: number
+  matchScore: number
+  frecencyScore: number
+  completionBoost: number
+  pinned: boolean
+  matchKind: string
+  matchedRanges: number[][]
+}
+
+export interface NativeCatalogSearchResult {
+  items: NativeCatalogSearchHit[]
+  totalItems: number
+  evaluated: number
+  durationMs: number
+}
+
+export interface NativeCatalogStats {
+  totalItems: number
+  pinnedCount: number
+  sourceCounts: Record<string, number>
+  memoryBytes: number
+}
+
+export interface NativeUnifiedCatalogHandle {
+  upsertItems: (items: NativeCatalogItemInput[]) => number
+  replaceSource: (source: string, items: NativeCatalogItemInput[]) => number
+  removeItems: (ids: string[]) => number
+  clearSource: (source: string) => number
+  clear: () => void
+  setPinned: (id: string, pinned: boolean) => boolean
+  updateUsage: (id: string, usageCount: number, lastUsedMs: number, frecency?: number) => boolean
+  recordCompletion: (prefix: string, id: string, weight: number) => void
+  clearCompletions: () => void
+  search: (query: string, options?: NativeCatalogSearchOptions) => NativeCatalogSearchResult
+  searchAsync: (
+    query: string,
+    options?: NativeCatalogSearchOptions,
+  ) => Promise<NativeCatalogSearchResult>
+  getStats: () => NativeCatalogStats
+}
+
+export interface NativeVectorEntryInput {
+  id: string
+  sourceId: string
+  sourceType: string
+  model: string
+  contentHash?: string | null
+  vector: Float32Array | number[]
+}
+
+export interface NativeVectorSearchOptions {
+  limit?: number
+  minScore?: number
+  sourceType?: string
+  model?: string
+  dedupeBySourceId?: boolean
+}
+
+export interface NativeVectorSearchHit {
+  id: string
+  sourceId: string
+  sourceType: string
+  model: string
+  contentHash?: string | null
+  score: number
+}
+
+export interface NativeVectorSearchResult {
+  items: NativeVectorSearchHit[]
+  totalVectors: number
+  evaluated: number
+  durationMs: number
+}
+
+export interface NativeVectorStats {
+  totalSlots: number
+  activeCount: number
+  dims: number
+  slabBytes: number
+}
+
+export interface NativeVectorStoreHandle {
+  upsert: (item: NativeVectorEntryInput) => boolean
+  upsertBatch: (items: NativeVectorEntryInput[]) => number
+  removeById: (id: string) => boolean
+  removeBySourceId: (sourceId: string) => number
+  clear: () => void
+  compact: () => void
+  search: (
+    queryVector: Float32Array | number[],
+    options?: NativeVectorSearchOptions,
+  ) => NativeVectorSearchResult
+  searchAsync: (
+    queryVector: Float32Array | number[],
+    options?: NativeVectorSearchOptions,
+  ) => Promise<NativeVectorSearchResult>
+  saveSnapshot: (snapshotPath: string) => number
+  loadSnapshot: (snapshotPath: string) => NativeVectorStats
+  getStats: () => NativeVectorStats
+}
+
+export interface NativeContentChunkInput {
+  docId: string
+  chunkIndex: number
+  sourceType: string
+  title: string
+  text: string
+  mtimeSec?: number
+}
+
+export interface NativeContentSearchOptions {
+  limit?: number
+  sourceType?: string
+  dedupeByDocId?: boolean
+  prefixMatch?: boolean
+  snippetMaxChars?: number
+}
+
+export interface NativeContentSearchHit {
+  docId: string
+  chunkIndex: number
+  sourceType: string
+  title: string
+  snippet: string
+  score: number
+  mtimeSec: number
+  matchedRanges: number[][]
+}
+
+export interface NativeContentSearchResult {
+  items: NativeContentSearchHit[]
+  totalDocs: number
+  totalChunks: number
+  evaluatedChunks: number
+  durationMs: number
+}
+
+export interface NativeContentIndexStats {
+  docCount: number
+  chunkCount: number
+  termCount: number
+  memoryBytes: number
+}
+
+export interface NativeContentIndexHandle {
+  upsertDocument: (
+    docId: string,
+    sourceType: string,
+    title: string,
+    chunks: string[],
+    mtimeSec?: number,
+  ) => number
+  upsertChunks: (chunks: NativeContentChunkInput[]) => number
+  removeDocument: (docId: string) => number
+  clear: () => void
+  search: (query: string, options?: NativeContentSearchOptions) => NativeContentSearchResult
+  searchAsync: (
+    query: string,
+    options?: NativeContentSearchOptions,
+  ) => Promise<NativeContentSearchResult>
+  saveSnapshot: (snapshotPath: string) => number
+  loadSnapshot: (snapshotPath: string) => NativeContentIndexStats
+  getStats: () => NativeContentIndexStats
 }
 
 export function getFileIndexSupport(): FileIndexCapabilities
@@ -199,3 +462,6 @@ export function scanDirectoryBulk(
 export function getFseventsVolumeCheckpoint(rootPath: string): NativeFsEventsCheckpoint
 export function createNativeFileArena(): NativeFileArenaHandle | null
 export function createNativeFsEventsWatcher(): NativeFsEventsWatcherHandle | null
+export function createNativeUnifiedCatalog(): NativeUnifiedCatalogHandle | null
+export function createNativeVectorStore(dims?: number): NativeVectorStoreHandle | null
+export function createNativeContentIndex(): NativeContentIndexHandle | null

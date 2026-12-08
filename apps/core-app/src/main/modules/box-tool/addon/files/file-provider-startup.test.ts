@@ -116,6 +116,34 @@ vi.mock('electron', () => ({
   }
 }))
 
+vi.mock('@talex-touch/tuff-native/file-index', () => ({
+  getFileIndexSupport: vi.fn(() => ({
+    supported: false,
+    platform: process.platform,
+    hasBulkScanner: false,
+    hasNativeFsevents: false,
+    hasNativeSpotlight: false,
+    hasNativeFrontmostApp: false,
+    reason: 'mocked-sqlite-startup-suite'
+  })),
+  getFseventsVolumeCheckpoint: vi.fn(() => ({
+    supported: false,
+    volumeUuid: null,
+    currentEventId: null
+  })),
+  createNativeFileArena: vi.fn(() => null),
+  createNativeFsEventsWatcher: vi.fn(() => null),
+  scanDirectoryBulk: vi.fn(async () => ({
+    entries: [],
+    fileCount: 0,
+    dirCount: 0,
+    skippedCount: 0,
+    errorCount: 0,
+    durationMs: 0,
+    backend: 'mock'
+  }))
+}))
+
 vi.mock('@talex-touch/utils/common/logger', () => ({
   loggerManager: {
     getLogger: vi.fn(() => ({

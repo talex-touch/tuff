@@ -103,6 +103,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { registerFileAssetBridge } from './file-asset-bridge'
+import { registerNativeFileArenaCoverage } from './native-file-arena-coverage'
 import { configureAdditionalAllowedLocalFileRoots } from '../../../../utils/local-file-policy'
 import {
   __test__,
@@ -823,6 +824,156 @@ describe('native-file-search-provider', () => {
       expect(readDirs.has('/Users/demo/Documents/proj-0')).toBe(true)
       expect(readDirs.has('/Users/demo/Documents/proj-50')).toBe(false)
       expect(readDirs.has('/Users/demo/Documents/proj-79')).toBe(false)
+    })
+  })
+
+  describe('NativeFileArena coverage gating', () => {
+    it('skips MDQuery/mdfind, stat, and asset lookup when active NativeFileArena covers all Spotlight roots', async () => {
+      const lookupIndexedFiles = vi.fn(async () => new Map())
+      const disposeAssetBridge = registerFileAssetBridge({
+        lookupIndexedFiles,
+        ensureThumbnail: vi.fn(async () => undefined)
+      })
+      const disposeCoverage = registerNativeFileArenaCoverage({
+        isActive: () => true,
+        getActiveRoots: () => ['/Users/demo']
+      })
+
+      try {
+        getFileIndexSupportMock.mockReturnValue({
+          supported: true,
+          platform: 'darwin',
+          hasBulkScanner: true,
+          hasNativeFsevents: true,
+          hasNativeSpotlight: true,
+          hasNativeFrontmostApp: true
+        })
+        await macSpotlightFileProvider.onLoad()
+        execFileMock.mockClear()
+        querySpotlightNativeMock.mockClear()
+        statMock.mockClear()
+        lookupIndexedFiles.mockClear()
+
+        const result = await macSpotlightFileProvider.onSearch(
+          { text: 'notes' },
+          new AbortController().signal
+        )
+
+        expect(result.items).toEqual([])
+        expect(querySpotlightNativeMock).not.toHaveBeenCalled()
+        expect(execFileMock).not.toHaveBeenCalled()
+        expect(statMock).not.toHaveBeenCalled()
+        expect(lookupIndexedFiles).not.toHaveBeenCalled()
+      } finally {
+        disposeCoverage()
+        disposeAssetBridge()
+        getFileIndexSupportMock.mockReturnValue({
+          supported: false,
+          platform: 'darwin',
+          hasBulkScanner: false,
+          hasNativeFsevents: false,
+          hasNativeSpotlight: false,
+          hasNativeFrontmostApp: false
+        })
+      }
+    })
+
+    it('queries only uncovered roots when Spotlight has extra paths outside NativeFileArena roots', async () => {
+      getMainConfigMock.mockReturnValue({ extraPaths: ['/Volumes/Archive'] })
+      const disposeCoverage = registerNativeFileArenaCoverage({
+        isActive: () => true,
+        getActiveRoots: () => ['/Users/demo']
+      })
+
+      try {
+        execFileMock.mockImplementation((_command, _args, _options, callback) => {
+          callback(null, { stdout: '/Volumes/Archive/report.pdf\0' })
+        })
+        statMock.mockResolvedValue({
+          size: 42,
+          mtime: new Date('2026-05-12T00:00:00.000Z'),
+          ctime: new Date('2026-05-12T00:00:00.000Z'),
+          isDirectory: () => false
+        })
+
+        const provider = macSpotlightFileProvider as unknown as SearchableSpotlightProvider
+        const results = await provider.searchNative('report', new AbortController().signal)
+
+        expect(results.map((r) => r.path)).toEqual(['/Volumes/Archive/report.pdf'])
+        const args = execFileMock.mock.calls[0]?.[1] as string[]
+        const onlyInRoots = args.reduce<string[]>((roots, arg, index) => {
+          if (arg === '-onlyin') roots.push(args[index + 1]!)
+          return roots
+        }, [])
+        expect(onlyInRoots).toEqual(['/Volumes/Archive'])
+      } finally {
+        disposeCoverage()
+      }
+    })
+
+    it('falls back to full Spotlight search automatically while NativeFileArena is warming up or inactive', async () => {
+      const disposeCoverage = registerNativeFileArenaCoverage({
+        isActive: () => false,
+        getActiveRoots: () => ['/Users/demo']
+      })
+
+      try {
+        execFileMock.mockImplementation((_command, _args, _options, callback) => {
+          callback(null, { stdout: '/Users/demo/Documents/fallback.md\0' })
+        })
+        statMock.mockResolvedValue({
+          size: 16,
+          mtime: new Date('2026-05-12T00:00:00.000Z'),
+          ctime: new Date('2026-05-12T00:00:00.000Z'),
+          isDirectory: () => false
+        })
+
+        const provider = macSpotlightFileProvider as unknown as SearchableSpotlightProvider
+        const results = await provider.searchNative('fallback', new AbortController().signal)
+
+        expect(results.map((r) => r.path)).toEqual(['/Users/demo/Documents/fallback.md'])
+        expect(execFileMock).toHaveBeenCalledTimes(1)
+      } finally {
+        disposeCoverage()
+      }
+    })
+
+    it('keeps querying macOS iCloud Drive via Spotlight when active NativeFileArena excludes ~/Library without allowing iCloud', async () => {
+      const iCloudPath = '/Users/demo/Library/Mobile Documents'
+      const disposeCoverage = registerNativeFileArenaCoverage({
+        isActive: () => true,
+        getActiveRoots: () => ['/Users/demo'],
+        getUncoveredSubtreeRoots: () => [iCloudPath]
+      })
+
+      try {
+        execFileMock.mockImplementation((_command, _args, _options, callback) => {
+          callback(null, {
+            stdout: `${iCloudPath}/com~apple~CloudDocs/QuarterlyPlan.pdf\0`
+          })
+        })
+        statMock.mockResolvedValue({
+          size: 2048,
+          mtime: new Date('2026-05-12T00:00:00.000Z'),
+          ctime: new Date('2026-05-12T00:00:00.000Z'),
+          isDirectory: () => false
+        })
+
+        const provider = macSpotlightFileProvider as unknown as SearchableSpotlightProvider
+        const results = await provider.searchNative('QuarterlyPlan', new AbortController().signal)
+
+        expect(results.map((r) => r.path)).toEqual([
+          `${iCloudPath}/com~apple~CloudDocs/QuarterlyPlan.pdf`
+        ])
+        const args = execFileMock.mock.calls[0]?.[1] as string[]
+        const onlyInRoots = args.reduce<string[]>((roots, arg, index) => {
+          if (arg === '-onlyin') roots.push(args[index + 1]!)
+          return roots
+        }, [])
+        expect(onlyInRoots).toEqual([iCloudPath])
+      } finally {
+        disposeCoverage()
+      }
     })
   })
 })

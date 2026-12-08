@@ -1,13 +1,18 @@
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 struct JobPacket {
     func: *const (),
     call: unsafe fn(*const (), usize),
     num_tasks: usize,
     next_task: AtomicUsize,
-    active_threads: AtomicUsize,
-    done_lock: Mutex<bool>,
+    cancelled: AtomicBool,
+    /// Number of worker threads currently executing a task from this packet.
+    /// Incremented while holding `PoolState` lock so `ScopeGuard::drop` can wait
+    /// deterministically for zero active workers after removing the packet from the queue.
+    active_claims: AtomicUsize,
+    done_lock: Mutex<()>,
     done_cvar: Condvar,
 }
 
@@ -15,17 +20,14 @@ unsafe impl Send for JobPacket {}
 unsafe impl Sync for JobPacket {}
 
 struct PoolState {
-    epoch: u64,
-    job: *const JobPacket,
+    jobs: VecDeque<Arc<JobPacket>>,
     shutdown: bool,
 }
 
-unsafe impl Send for PoolState {}
-
-/// Persistent worker pool for parallel arena search chunks, avoiding per-query
-/// `pthread_create` overhead on keystroke hot paths.
+/// Persistent concurrent multi-job worker pool for parallel arena/vector search chunks.
+/// Unlike a single-flight lock, multiple concurrent searches enqueue their work packets
+/// simultaneously and share pool workers fairly without degrading to single-threaded scans.
 pub(crate) struct SearchPool {
-    dispatch_lock: Mutex<()>,
     shared: Mutex<PoolState>,
     wake_cvar: Condvar,
     worker_count: AtomicUsize,
@@ -34,10 +36,8 @@ pub(crate) struct SearchPool {
 impl SearchPool {
     fn new() -> Self {
         Self {
-            dispatch_lock: Mutex::new(()),
             shared: Mutex::new(PoolState {
-                epoch: 0,
-                job: std::ptr::null(),
+                jobs: VecDeque::with_capacity(8),
                 shutdown: false,
             }),
             wake_cvar: Condvar::new(),
@@ -51,7 +51,7 @@ impl SearchPool {
         let pool = POOL.get_or_init(SearchPool::new);
         WORKERS_STARTED.get_or_init(|| {
             let total = std::thread::available_parallelism()
-                .map(|n| n.get().clamp(2, 4))
+                .map(|n| n.get().clamp(2, 6))
                 .unwrap_or(2);
             let desired = total.saturating_sub(1);
             let mut spawned = 0usize;
@@ -70,7 +70,7 @@ impl SearchPool {
     }
 
     /// Executes `task_fn(chunk_idx)` across `0..num_tasks` using persistent workers + caller.
-    /// Falls back to sequential execution on the caller thread if another search holds `dispatch_lock`.
+    /// Concurrent callers share the worker pool cleanly without single-flight serialization.
     pub(crate) fn scope_chunks<F>(&self, num_tasks: usize, task_fn: &F)
     where
         F: Fn(usize) + Sync,
@@ -83,120 +83,113 @@ impl SearchPool {
             return;
         }
 
-        let _dispatch_guard = match self.dispatch_lock.try_lock() {
-            Ok(guard) => guard,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                for i in 0..num_tasks {
-                    task_fn(i);
-                }
-                return;
-            }
-        };
-
         unsafe fn trampoline<F: Fn(usize) + Sync>(ptr: *const (), task_idx: usize) {
             let f = unsafe { &*(ptr as *const F) };
             f(task_idx);
         }
 
-        let total_participants = workers + 1;
-        let packet = JobPacket {
+        let packet = Arc::new(JobPacket {
             func: (task_fn as *const F).cast::<()>(),
             call: trampoline::<F>,
             num_tasks,
             next_task: AtomicUsize::new(0),
-            active_threads: AtomicUsize::new(total_participants),
-            done_lock: Mutex::new(false),
+            cancelled: AtomicBool::new(false),
+            active_claims: AtomicUsize::new(0),
+            done_lock: Mutex::new(()),
             done_cvar: Condvar::new(),
-        };
+        });
 
-        struct PacketGuard<'a> {
+        struct ScopeGuard<'a> {
             pool: &'a SearchPool,
-            packet: &'a JobPacket,
+            packet: Arc<JobPacket>,
         }
 
-        impl Drop for PacketGuard<'_> {
+        impl Drop for ScopeGuard<'_> {
             fn drop(&mut self) {
-                {
-                    let mut guard = self
-                        .packet
-                        .done_lock
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    while !*guard {
-                        guard = self
-                            .packet
-                            .done_cvar
-                            .wait(guard)
-                            .unwrap_or_else(|e| e.into_inner());
-                    }
+                if std::thread::panicking() {
+                    self.packet.cancelled.store(true, AtomicOrdering::Release);
                 }
-                let mut state = self.pool.shared.lock().unwrap_or_else(|e| e.into_inner());
-                state.job = std::ptr::null();
-            }
-        }
-
-        struct CallerParticipantGuard<'a> {
-            packet: &'a JobPacket,
-        }
-
-        impl Drop for CallerParticipantGuard<'_> {
-            fn drop(&mut self) {
-                if self
-                    .packet
-                    .active_threads
-                    .fetch_sub(1, AtomicOrdering::AcqRel)
-                    == 1
+                // Remove from shared queue FIRST so no new worker can ever claim this packet again.
                 {
-                    let mut done = self
+                    let mut state = self.pool.shared.lock().unwrap_or_else(|e| e.into_inner());
+                    state.jobs.retain(|j| !Arc::ptr_eq(j, &self.packet));
+                }
+                // Wait until every worker that already claimed a task from this packet finishes.
+                let mut done = self
+                    .packet
+                    .done_lock
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                while self.packet.active_claims.load(AtomicOrdering::Acquire) > 0 {
+                    done = self
                         .packet
-                        .done_lock
-                        .lock()
+                        .done_cvar
+                        .wait(done)
                         .unwrap_or_else(|e| e.into_inner());
-                    *done = true;
-                    self.packet.done_cvar.notify_all();
                 }
             }
         }
 
         {
             let mut state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            state.job = &packet as *const JobPacket;
-            state.epoch = state.epoch.wrapping_add(1);
+            state.jobs.push_back(Arc::clone(&packet));
             self.wake_cvar.notify_all();
         }
-        // Drop order is LIFO: `_caller_guard` drops BEFORE `_packet_guard`, so even if
-        // `run_packet_tasks` unwinds on the caller thread, `active_threads` is decremented
-        // and `done_cvar` is notified before `PacketGuard::drop` waits for workers to finish.
-        let _packet_guard = PacketGuard {
-            pool: self,
-            packet: &packet,
-        };
-        let _caller_guard = CallerParticipantGuard { packet: &packet };
 
-        run_packet_tasks(&packet);
+        let _guard = ScopeGuard {
+            pool: self,
+            packet: Arc::clone(&packet),
+        };
+
+        // Caller participates directly alongside pool workers until all chunks are claimed.
+        loop {
+            if packet.cancelled.load(AtomicOrdering::Acquire) {
+                break;
+            }
+            let task_idx = packet.next_task.fetch_add(1, AtomicOrdering::AcqRel);
+            if task_idx >= packet.num_tasks {
+                break;
+            }
+            unsafe {
+                (packet.call)(packet.func, task_idx);
+            }
+        }
     }
 }
 
-#[inline]
-fn run_packet_tasks(packet: &JobPacket) {
-    loop {
-        let task_idx = packet.next_task.fetch_add(1, AtomicOrdering::AcqRel);
-        if task_idx >= packet.num_tasks {
-            break;
+/// Attempts to pop a single `(JobPacket, task_idx)` from `state.jobs` in round-robin order
+/// so concurrent queries share worker threads fairly.
+fn claim_next_work(state: &mut PoolState) -> Option<(Arc<JobPacket>, usize)> {
+    let mut attempts = state.jobs.len();
+    while attempts > 0 {
+        attempts -= 1;
+        let job = state.jobs.pop_front()?;
+        if job.cancelled.load(AtomicOrdering::Acquire) {
+            continue;
         }
-        unsafe {
-            (packet.call)(packet.func, task_idx);
+        let task_idx = job.next_task.fetch_add(1, AtomicOrdering::AcqRel);
+        if task_idx < job.num_tasks {
+            // Increment active_claims WHILE STILL HOLDING `PoolState` lock so `ScopeGuard::drop`
+            // cannot observe 0 claims after removing `job` from `state.jobs`.
+            job.active_claims.fetch_add(1, AtomicOrdering::AcqRel);
+            if task_idx + 1 < job.num_tasks {
+                // Rotate to back so concurrent jobs interleave fairly across workers.
+                state.jobs.push_back(Arc::clone(&job));
+            }
+            return Some((job, task_idx));
         }
     }
+    None
 }
 
 fn pool_worker_loop(pool: &'static SearchPool) {
-    let mut seen_epoch = 0u64;
     loop {
-        let job_ptr: *const JobPacket = {
+        let (job, task_idx) = {
             let mut state = pool.shared.lock().unwrap_or_else(|e| e.into_inner());
-            while state.epoch == seen_epoch || state.job.is_null() {
+            loop {
+                if let Some(work) = claim_next_work(&mut state) {
+                    break work;
+                }
                 if state.shutdown {
                     return;
                 }
@@ -205,22 +198,16 @@ fn pool_worker_loop(pool: &'static SearchPool) {
                     .wait(state)
                     .unwrap_or_else(|e| e.into_inner());
             }
-            seen_epoch = state.epoch;
-            state.job
         };
 
-        if job_ptr.is_null() {
-            continue;
-        }
-        // SAFETY: `PacketGuard` blocks caller exit until `active_threads` reaches 0.
-        let packet = unsafe { &*job_ptr };
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_packet_tasks(packet);
+        // SAFETY: `ScopeGuard` blocks caller return until `active_claims` reaches 0.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            (job.call)(job.func, task_idx);
         }));
-        if packet.active_threads.fetch_sub(1, AtomicOrdering::AcqRel) == 1 {
-            let mut done = packet.done_lock.lock().unwrap_or_else(|e| e.into_inner());
-            *done = true;
-            packet.done_cvar.notify_all();
+
+        if job.active_claims.fetch_sub(1, AtomicOrdering::AcqRel) == 1 {
+            let _done = job.done_lock.lock().unwrap_or_else(|e| e.into_inner());
+            job.done_cvar.notify_all();
         }
     }
 }
@@ -228,6 +215,32 @@ fn pool_worker_loop(pool: &'static SearchPool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spawn_test_pool(workers: usize) -> (&'static SearchPool, Vec<std::thread::JoinHandle<()>>) {
+        let pool: &'static SearchPool = Box::leak(Box::new(SearchPool::new()));
+        let mut handles = Vec::with_capacity(workers);
+        for i in 0..workers {
+            handles.push(
+                std::thread::Builder::new()
+                    .name(format!("tuff-arena-search-test-{i}"))
+                    .spawn(move || pool_worker_loop(pool))
+                    .expect("spawn test worker"),
+            );
+        }
+        pool.worker_count.store(workers, AtomicOrdering::Release);
+        (pool, handles)
+    }
+
+    fn shutdown_test_pool(pool: &'static SearchPool, handles: Vec<std::thread::JoinHandle<()>>) {
+        {
+            let mut state = pool.shared.lock().unwrap_or_else(|e| e.into_inner());
+            state.shutdown = true;
+            pool.wake_cvar.notify_all();
+        }
+        for h in handles {
+            h.join().expect("join test worker");
+        }
+    }
 
     #[test]
     fn executes_all_chunks_exactly_once_across_calls() {
@@ -242,22 +255,58 @@ mod tests {
     }
 
     #[test]
+    fn dispatches_concurrent_searches_in_parallel_without_single_flight_degradation() {
+        // 2 pool workers + 2 concurrent callers = 4 threads.
+        // Each concurrent search launches 2 chunks that synchronize on a 4-party barrier:
+        // this can ONLY complete if BOTH searches dispatch chunks onto pool workers simultaneously!
+        let (pool, handles) = spawn_test_pool(2);
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let worker_hits_a = Arc::new(AtomicUsize::new(0));
+        let worker_hits_b = Arc::new(AtomicUsize::new(0));
+
+        let b1 = Arc::clone(&barrier);
+        let h1 = Arc::clone(&worker_hits_a);
+        let t1 = std::thread::spawn(move || {
+            let caller_tid = std::thread::current().id();
+            let visited = [AtomicUsize::new(0), AtomicUsize::new(0)];
+            pool.scope_chunks(2, &|idx| {
+                visited[idx].fetch_add(1, AtomicOrdering::SeqCst);
+                if std::thread::current().id() != caller_tid {
+                    h1.fetch_add(1, AtomicOrdering::SeqCst);
+                }
+                b1.wait();
+            });
+            assert_eq!(visited[0].load(AtomicOrdering::SeqCst), 1);
+            assert_eq!(visited[1].load(AtomicOrdering::SeqCst), 1);
+        });
+
+        let b2 = Arc::clone(&barrier);
+        let h2 = Arc::clone(&worker_hits_b);
+        let t2 = std::thread::spawn(move || {
+            let caller_tid = std::thread::current().id();
+            let visited = [AtomicUsize::new(0), AtomicUsize::new(0)];
+            pool.scope_chunks(2, &|idx| {
+                visited[idx].fetch_add(1, AtomicOrdering::SeqCst);
+                if std::thread::current().id() != caller_tid {
+                    h2.fetch_add(1, AtomicOrdering::SeqCst);
+                }
+                b2.wait();
+            });
+            assert_eq!(visited[0].load(AtomicOrdering::SeqCst), 1);
+            assert_eq!(visited[1].load(AtomicOrdering::SeqCst), 1);
+        });
+
+        t1.join().expect("caller 1 finished");
+        t2.join().expect("caller 2 finished");
+        assert_eq!(worker_hits_a.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(worker_hits_b.load(AtomicOrdering::SeqCst), 1);
+
+        shutdown_test_pool(pool, handles);
+    }
+
+    #[test]
     fn caller_panic_does_not_deadlock_pool_or_break_subsequent_calls() {
-        let pool: &'static SearchPool = Box::leak(Box::new(SearchPool {
-            dispatch_lock: Mutex::new(()),
-            shared: Mutex::new(PoolState {
-                epoch: 0,
-                job: std::ptr::null(),
-                shutdown: false,
-            }),
-            wake_cvar: Condvar::new(),
-            worker_count: AtomicUsize::new(0),
-        }));
-        let worker_handle = std::thread::Builder::new()
-            .name("tuff-arena-search-test".into())
-            .spawn(move || pool_worker_loop(pool))
-            .expect("spawn test worker");
-        pool.worker_count.store(1, AtomicOrdering::Release);
+        let (pool, handles) = spawn_test_pool(1);
 
         let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pool.scope_chunks(4, &|_idx| {
@@ -265,8 +314,6 @@ mod tests {
             });
         }));
         assert!(panic_result.is_err());
-        // The caller panic poisoned dispatch_lock; recovery must still dispatch in parallel.
-        assert!(pool.dispatch_lock.is_poisoned());
 
         let caller_tid = std::thread::current().id();
         let barrier = std::sync::Barrier::new(2);
@@ -284,11 +331,6 @@ mod tests {
         }
         assert_eq!(used_worker.load(AtomicOrdering::SeqCst), 1);
 
-        {
-            let mut state = pool.shared.lock().unwrap_or_else(|e| e.into_inner());
-            state.shutdown = true;
-            pool.wake_cvar.notify_all();
-        }
-        worker_handle.join().expect("join test worker");
+        shutdown_test_pool(pool, handles);
     }
 }

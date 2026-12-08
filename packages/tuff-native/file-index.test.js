@@ -13,18 +13,21 @@ function cleanupTempDir(dirPath) {
   fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 }
 
-test('exposes capability flags and optional disable toggle cleanly', () => {
+test('exposes capability flags accurately across platforms', () => {
   const support = nativeFileIndex.getFileIndexSupport()
   assert.equal(support.supported, true)
   assert.equal(typeof support.platform, 'string')
+  assert.equal(support.hasBulkScanner, true)
+  assert.equal(support.hasDeltaWal, true)
+  assert.equal(support.hasUnifiedCatalog, true)
+  assert.equal(support.hasVectorStore, true)
+  assert.equal(support.hasContentIndex, true)
   if (process.platform === 'darwin') {
-    assert.equal(support.hasBulkScanner, true)
     assert.equal(support.hasNativeFsevents, true)
     assert.equal(support.hasNativeSpotlight, true)
     assert.equal(support.hasNativeFrontmostApp, true)
   }
   else {
-    assert.equal(support.hasBulkScanner, false)
     assert.equal(support.hasNativeFsevents, false)
     assert.equal(support.hasNativeSpotlight, false)
     assert.equal(support.hasNativeFrontmostApp, false)
@@ -33,7 +36,7 @@ test('exposes capability flags and optional disable toggle cleanly', () => {
   }
 })
 
-test('NativeFileArena indexes, searches (exact/fzf/pinyin/UTF-16), mutates delta, and reloads snapshot', async () => {
+test('NativeFileArena indexes, searches (exact/fzf/pinyin/UTF-16), mutates delta, and reloads TUFFIDX4/TUFFIDX3 snapshots', async () => {
   const arena = nativeFileIndex.createNativeFileArena()
   assert.ok(arena, 'NativeFileArena should be constructed')
 
@@ -83,13 +86,34 @@ test('NativeFileArena indexes, searches (exact/fzf/pinyin/UTF-16), mutates delta
     assert.ok(recencyFiles.items[0].mtimeMs >= recencyFiles.items[1].mtimeMs)
 
     const snapshotBytes = arena.saveSnapshot(snapPath)
-    assert.ok(snapshotBytes > 24)
-    assert.equal(fs.readFileSync(snapPath).subarray(0, 8).toString('ascii'), 'TUFFIDX3')
+    assert.ok(snapshotBytes > 44)
+    const rawV4 = fs.readFileSync(snapPath)
+    assert.equal(rawV4.subarray(0, 8).toString('ascii'), 'TUFFIDX4')
 
     const reloaded = nativeFileIndex.createNativeFileArena()
     const reloadedStats = reloaded.loadSnapshot(snapPath)
     assert.equal(reloadedStats.fileCount, 2)
     assert.equal(reloaded.hasPath(path.join(tmp, '重庆架构方案😀.md')), true)
+
+    // Backward-compatible TUFFIDX3 snapshot load
+    const v3Snap = path.join(tmp, 'arena-v3.bin')
+    const rawV3 = Buffer.concat([
+      Buffer.from('TUFFIDX3', 'ascii'),
+      rawV4.subarray(8, 40),
+      rawV4.subarray(44),
+    ])
+    fs.writeFileSync(v3Snap, rawV3)
+    const v3Arena = nativeFileIndex.createNativeFileArena()
+    const v3Stats = v3Arena.loadSnapshot(v3Snap)
+    assert.equal(v3Stats.fileCount, 2)
+    assert.equal(v3Arena.hasPath(path.join(tmp, '重庆架构方案😀.md')), true)
+
+    // Corrupted CRC32 in TUFFIDX4 is rejected cleanly
+    const corruptV4 = path.join(tmp, 'corrupt-v4.bin')
+    const flipped = Buffer.from(rawV4)
+    flipped[flipped.length - 1] ^= 0xFF
+    fs.writeFileSync(corruptV4, flipped)
+    assert.throws(() => reloaded.loadSnapshot(corruptV4), /CRC32/)
 
     // Reject legacy TUFFIDX2 snapshots cleanly so caller rebuilds
     const legacySnap = path.join(tmp, 'legacy.bin')
@@ -109,6 +133,141 @@ test('NativeFileArena indexes, searches (exact/fzf/pinyin/UTF-16), mutates delta
     assert.equal(reloaded.hasPath(liveNew), false)
     const afterDelete = await reloaded.search('wx', { limit: 10 })
     assert.equal(afterDelete.items.length, 0)
+  }
+  finally {
+    cleanupTempDir(tmp)
+  }
+})
+
+test('NativeFileArena handles ancestor path queries, multi-token AND, multi-heteronym pinyin, Unicode case-fold, typo fallback, and Rust verifyExists', async () => {
+  const arena = nativeFileIndex.createNativeFileArena()
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tuff-upgraded-search-')))
+  try {
+    const deepSub = path.join(tmp, 'project', 'sub')
+    const reactDir = path.join(tmp, 'src', 'react')
+    const rustProj = path.join(tmp, 'rust-proj')
+    fs.mkdirSync(deepSub, { recursive: true })
+    fs.mkdirSync(reactDir, { recursive: true })
+    fs.mkdirSync(path.join(rustProj, 'target'), { recursive: true })
+    fs.mkdirSync(path.join(rustProj, 'src'), { recursive: true })
+
+    fs.writeFileSync(path.join(deepSub, 'foo.ts'), 'export const x = 1')
+    fs.writeFileSync(path.join(tmp, 'ReactButton.tsx'), 'export function ReactButton() {}')
+    fs.writeFileSync(path.join(reactDir, 'Button.tsx'), 'export function Button() {}')
+    fs.writeFileSync(path.join(tmp, '重庆银行对账单.pdf'), 'bank')
+    fs.writeFileSync(path.join(tmp, 'quarterly-report.pdf'), 'report')
+    fs.writeFileSync(path.join(tmp, 'İabc.txt'), 'turkish')
+    fs.writeFileSync(path.join(tmp, 'İé.txt'), 'turkish2')
+    fs.writeFileSync(path.join(rustProj, 'Cargo.toml'), '[package]')
+    fs.writeFileSync(path.join(rustProj, 'src', 'live-check.rs'), 'fn main() {}')
+    fs.writeFileSync(path.join(rustProj, 'target', 'live-check.bin'), 'bin')
+
+    arena.replaceEntries([
+      { dir: deepSub, name: 'foo.ts', isDir: false, mtimeSec: 100 },
+      { dir: tmp, name: 'ReactButton.tsx', isDir: false, mtimeSec: 110 },
+      { dir: reactDir, name: 'Button.tsx', isDir: false, mtimeSec: 120 },
+      { dir: tmp, name: '重庆银行对账单.pdf', isDir: false, mtimeSec: 130 },
+      { dir: tmp, name: 'quarterly-report.pdf', isDir: false, mtimeSec: 140 },
+      { dir: tmp, name: 'İabc.txt', isDir: false, mtimeSec: 150 },
+      { dir: tmp, name: 'İé.txt', isDir: false, mtimeSec: 160 },
+      { dir: path.join(rustProj, 'src'), name: 'live-check.rs', isDir: false, mtimeSec: 170 },
+      { dir: path.join(rustProj, 'target'), name: 'live-check.bin', isDir: false, mtimeSec: 180 },
+      { dir: path.join(rustProj, 'src'), name: 'live-check-gone.rs', isDir: false, mtimeSec: 190 },
+    ], 1.0)
+
+    // 1. Multi-segment ancestor path query
+    const pathHit = await arena.search('project/foo', { limit: 10 })
+    assert.equal(pathHit.items.length, 1)
+    assert.equal(pathHit.items[0].path, path.join(deepSub, 'foo.ts'))
+
+    // 2. Multi-token space-separated AND
+    const mt = await arena.search('react button', { limit: 10 })
+    assert.equal(mt.items.length, 2)
+    assert.ok(mt.items.some(i => i.name === 'ReactButton.tsx'))
+    assert.ok(mt.items.some(i => i.path === path.join(reactDir, 'Button.tsx')))
+
+    // 3. Multi-heteronym CJK pinyin
+    const py = await arena.search('chongqingyinxing', { limit: 10 })
+    assert.equal(py.items.length, 1)
+    assert.equal(py.items[0].name, '重庆银行对账单.pdf')
+    assert.deepEqual(py.items[0].matchedRanges, [[0, 4]])
+
+    // 4. Unicode case-fold length-changing highlight ('İ') never panics
+    const trSub = await arena.search('abc', { limit: 10 })
+    assert.equal(trSub.items.length, 1)
+    assert.deepEqual(trSub.items[0].matchedRanges, [[1, 4]])
+    const trPrefix = await arena.search('İ', { limit: 10 })
+    assert.equal(trPrefix.items.length, 2)
+    for (const item of trPrefix.items) {
+      assert.deepEqual(item.matchedRanges, [[0, 1]])
+    }
+
+    // 5. Bounded Damerau-Levenshtein typo tolerance fallback
+    const typo = await arena.search('reprot', { limit: 10 })
+    assert.ok(typo.items.some(i => i.name === 'quarterly-report.pdf' && i.matchKind === 'typo'))
+
+    // 6. Rust-side verifyExists filters missing + excluded target/ under Cargo.toml
+    const verified = await arena.search('live-check', {
+      limit: 10,
+      verifyExists: true,
+      watchRoots: [tmp],
+      verifyFilter: {
+        contextDependentNames: ['target'],
+        projectMarkers: ['cargo.toml'],
+        skipLinkedWorktrees: true,
+      },
+    })
+    assert.equal(verified.items.length, 1)
+    assert.equal(verified.items[0].name, 'live-check.rs')
+    assert.equal(verified.items[0].verified, true)
+    assert.ok(typeof verified.items[0].size === 'number' && verified.items[0].size > 0)
+    assert.ok(Array.isArray(verified.stalePaths))
+    assert.equal(verified.stalePaths.length, 1)
+    assert.ok(verified.stalePaths[0].endsWith('live-check-gone.rs'))
+  }
+  finally {
+    cleanupTempDir(tmp)
+  }
+})
+
+test('NativeFileArena Delta WAL appends, replays on loadSnapshotAsync, and compacts cleanly', async () => {
+  const arena = nativeFileIndex.createNativeFileArena()
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tuff-wal-test-')))
+  try {
+    const snapPath = path.join(tmp, 'arena.bin')
+    const walPath = `${snapPath}.wal`
+    arena.replaceEntries([
+      { dir: tmp, name: 'base.ts', isDir: false, mtimeSec: 100 },
+      { dir: tmp, name: 'stale.ts', isDir: false, mtimeSec: 101 },
+    ], 1.0)
+    await arena.saveSnapshotAsync(snapPath)
+
+    const walStats = await arena.appendDeltaWal(
+      snapPath,
+      [{ dir: tmp, name: 'wal-added.rs', isDir: false, mtimeSec: 200 }],
+      [path.join(tmp, 'stale.ts')],
+      [],
+    )
+    assert.ok(walStats.walBytes > 0)
+    assert.equal(fs.existsSync(walPath), true)
+
+    const inspected = arena.getWalStats(snapPath, { maxWalFrames: 10 })
+    assert.equal(inspected.frameCount, 1)
+    assert.equal(inspected.totalOps, 2)
+    assert.equal(inspected.needsCompaction, false)
+
+    // Reloading in a fresh arena replays the WAL delta automatically
+    const reloaded = nativeFileIndex.createNativeFileArena()
+    await reloaded.loadSnapshotAsync(snapPath)
+    assert.equal(reloaded.hasPath(path.join(tmp, 'base.ts')), true)
+    assert.equal(reloaded.hasPath(path.join(tmp, 'wal-added.rs')), true)
+    assert.equal(reloaded.hasPath(path.join(tmp, 'stale.ts')), false)
+
+    // Force compaction merges WAL into base TUFFIDX4 and deletes WAL file
+    const compactRes = await reloaded.compactSnapshotIfNeeded(snapPath, { force: true })
+    assert.equal(compactRes.compacted, true)
+    assert.ok(compactRes.snapshotBytes > 44)
+    assert.equal(fs.existsSync(walPath), false)
   }
   finally {
     cleanupTempDir(tmp)
@@ -164,7 +323,10 @@ test('NativeFileArena async reconcileSubtrees, applyDeltaAsync, and async snapsh
     assert.equal(arena.hasPath(oldFile), true)
     assert.equal(arena.hasPath(keepFile), true)
 
-    // Replace subA contents on disk and reconcile entirely inside Rust
+    const snapPath = path.join(tmp, 'async-arena.bin')
+    await arena.saveSnapshotAsync(snapPath)
+
+    // Replace subA contents on disk and reconcile entirely inside Rust (auto-appending WAL)
     fs.rmSync(oldFile)
     const freshFile = path.join(subA, 'fresh.md')
     fs.writeFileSync(freshFile, '# fresh')
@@ -180,6 +342,7 @@ test('NativeFileArena async reconcileSubtrees, applyDeltaAsync, and async snapsh
         recentMtimeCutoffSec: Math.max(0, nowSec - 600),
         settleMtimeCutoffSec: Math.max(0, nowSec - 60),
         recentFileCap: 16,
+        walSnapshotPath: snapPath,
       },
     )
     assert.equal(reconciled.scannedCount >= 1, true)
@@ -188,6 +351,7 @@ test('NativeFileArena async reconcileSubtrees, applyDeltaAsync, and async snapsh
     assert.equal(arena.hasPath(oldFile), false)
     assert.equal(arena.hasPath(freshFile), true)
     assert.equal(arena.hasPath(keepFile), true)
+    assert.equal(fs.existsSync(`${snapPath}.wal`), true)
 
     // Unchanged second reconcile reports zero actual arena mutations
     const unchanged = await arena.reconcileSubtrees([subA], [], [], [], {
@@ -205,9 +369,8 @@ test('NativeFileArena async reconcileSubtrees, applyDeltaAsync, and async snapsh
     assert.equal(afterDelta.backend, 'delta')
     assert.equal(arena.hasPath(deltaPath), true)
 
-    const snapPath = path.join(tmp, 'async-arena.bin')
     const bytes = await arena.saveSnapshotAsync(snapPath)
-    assert.ok(bytes > 24)
+    assert.ok(bytes > 44)
 
     const reloaded = nativeFileIndex.createNativeFileArena()
     const stats = await reloaded.loadSnapshotAsync(snapPath)
@@ -215,6 +378,158 @@ test('NativeFileArena async reconcileSubtrees, applyDeltaAsync, and async snapsh
     assert.equal(reloaded.hasPath(freshFile), true)
     assert.equal(reloaded.hasPath(deltaPath), true)
     assert.equal(reloaded.hasPath(oldFile), false)
+  }
+  finally {
+    cleanupTempDir(tmp)
+  }
+})
+
+test('NativeUnifiedCatalog supports multi-source search, pinyin, typo, frecency, completion boost, and pin partition', async () => {
+  const catalog = nativeFileIndex.createNativeUnifiedCatalog()
+  assert.ok(catalog, 'NativeUnifiedCatalog should be constructed')
+
+  catalog.upsertItems([
+    {
+      id: 'app:vscode',
+      source: 'app',
+      title: 'Visual Studio Code',
+      keywords: ['vscode', 'editor', 'com.microsoft.VSCode'],
+      usageCount: 25,
+      lastUsedMs: 1_700_000_000_000,
+    },
+    {
+      id: 'app:chrome',
+      source: 'app',
+      title: 'Google Chrome',
+      keywords: ['browser'],
+    },
+    {
+      id: 'bm:cqyh',
+      source: 'bookmark',
+      title: '重庆银行官网',
+      keywords: ['bank'],
+      pinned: true,
+    },
+  ])
+
+  const mt = catalog.search('visual code', { limit: 10 })
+  assert.equal(mt.items.length, 1)
+  assert.equal(mt.items[0].id, 'app:vscode')
+  assert.ok(mt.durationMs < 5)
+
+  const py = catalog.search('chongqingyinxing', { limit: 10 })
+  assert.equal(py.items.length, 1)
+  assert.equal(py.items[0].id, 'bm:cqyh')
+  assert.equal(py.items[0].pinned, true)
+
+  const typo = await catalog.searchAsync('chrone', { limit: 10 })
+  assert.ok(typo.items.some(h => h.id === 'app:chrome' && h.matchKind === 'typo'))
+
+  const stats = catalog.getStats()
+  assert.equal(stats.totalItems, 3)
+  assert.equal(stats.pinnedCount, 1)
+  assert.equal(stats.sourceCounts.app, 2)
+})
+
+test('NativeVectorStore performs SIMD cosine top-K with Float32Array and number[], dedupes sourceId, and snapshots', async () => {
+  const store = nativeFileIndex.createNativeVectorStore(4)
+  assert.ok(store, 'NativeVectorStore should be constructed')
+
+  const count = store.upsertBatch([
+    {
+      id: 'doc1#0',
+      sourceId: '/docs/alpha.pdf',
+      sourceType: 'file',
+      model: 'embeddinggemma-2',
+      contentHash: 'h1',
+      vector: new Float32Array([1, 0, 0, 0]),
+    },
+    {
+      id: 'doc1#1',
+      sourceId: '/docs/alpha.pdf',
+      sourceType: 'file',
+      model: 'embeddinggemma-2',
+      contentHash: 'h1',
+      vector: [0.8, 0.6, 0, 0],
+    },
+    {
+      id: 'doc2#0',
+      sourceId: '/docs/beta.pdf',
+      sourceType: 'file',
+      model: 'embeddinggemma-2',
+      contentHash: 'h2',
+      vector: new Float32Array([0.6, 0.8, 0, 0]),
+    },
+  ])
+  assert.equal(count, 3)
+
+  const res = await store.searchAsync(new Float32Array([1, 0, 0, 0]), {
+    limit: 5,
+    minScore: 0.3,
+    sourceType: 'file',
+    model: 'embeddinggemma-2',
+    dedupeBySourceId: true,
+  })
+  assert.equal(res.items.length, 2)
+  assert.equal(res.items[0].sourceId, '/docs/alpha.pdf')
+  assert.ok(Math.abs(res.items[0].score - 1.0) < 1e-4)
+  assert.equal(res.items[1].sourceId, '/docs/beta.pdf')
+
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tuff-vec-test-')))
+  try {
+    const snap = path.join(tmp, 'vectors.bin')
+    const bytes = store.saveSnapshot(snap)
+    assert.ok(bytes > 24)
+    const reloaded = nativeFileIndex.createNativeVectorStore(4)
+    const stats = reloaded.loadSnapshot(snap)
+    assert.equal(stats.activeCount, 3)
+    assert.equal(stats.dims, 4)
+  }
+  finally {
+    cleanupTempDir(tmp)
+  }
+})
+
+test('NativeContentIndex indexes text/CJK chunks, searches BM25 with snippets, and snapshots', async () => {
+  const index = nativeFileIndex.createNativeContentIndex()
+  assert.ok(index, 'NativeContentIndex should be constructed')
+
+  index.upsertDocument(
+    '/docs/design.md',
+    'markdown',
+    'Rust SearchEngine Design',
+    [
+      'In-memory Rust arena with delta WAL checksums and SIMD vector recall.',
+      'Supports multi-token queries and sub-20ms search latency.',
+    ],
+    1700000000,
+  )
+  index.upsertDocument(
+    '/docs/cn.pdf',
+    'pdf',
+    '本地语义检索方案',
+    ['通过本地向量模型与倒排索引实现毫秒级检索。'],
+    1700000001,
+  )
+
+  const en = index.search('delta WAL SIMD', { limit: 10 })
+  assert.equal(en.items.length, 1)
+  assert.equal(en.items[0].docId, '/docs/design.md')
+  assert.ok(en.items[0].snippet.includes('delta WAL'))
+
+  const cn = await index.searchAsync('向量模型', { limit: 10 })
+  assert.equal(cn.items.length, 1)
+  assert.equal(cn.items[0].docId, '/docs/cn.pdf')
+
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tuff-cnt-test-')))
+  try {
+    const snap = path.join(tmp, 'content.bin')
+    const bytes = index.saveSnapshot(snap)
+    assert.ok(bytes > 20)
+    const reloaded = nativeFileIndex.createNativeContentIndex()
+    const stats = reloaded.loadSnapshot(snap)
+    assert.equal(stats.docCount, 2)
+    assert.equal(stats.chunkCount, 3)
   }
   finally {
     cleanupTempDir(tmp)
@@ -234,7 +549,7 @@ if (process.platform === 'darwin') {
 }
 
 if (process.platform === 'darwin') {
-  test('NativeFsEventsWatcher delivers live events and validated sinceEventId offline replay', async () => {
+  test('NativeFsEventsWatcher delivers live events, exposes overflow stats, and validates sinceEventId replay', async () => {
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tuff-fsev-test-')))
     try {
       const ck = nativeFileIndex.getFseventsVolumeCheckpoint(tmp)
@@ -243,6 +558,9 @@ if (process.platform === 'darwin') {
       assert.ok(ck.currentEventId)
 
       const watcher = nativeFileIndex.createNativeFsEventsWatcher()
+      assert.equal(watcher.getDroppedEventCount(), 0)
+      assert.deepEqual(watcher.getOverflowStats(), { droppedEvents: 0, droppedBatches: 0 })
+
       const seen = []
       const res = watcher.start({
         roots: [tmp],
@@ -260,6 +578,7 @@ if (process.platform === 'darwin') {
       }
       watcher.stop()
       assert.ok(seen.some(e => e.path === offlineFile), 'should deliver new file via FSEventStream')
+      assert.equal(watcher.takeDroppedEventCount(), 0)
     }
     finally {
       fs.rmSync(tmp, { recursive: true, force: true })

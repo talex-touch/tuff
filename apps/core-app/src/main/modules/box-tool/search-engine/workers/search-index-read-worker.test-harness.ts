@@ -12,7 +12,14 @@ let ownedDirectory: string | undefined
 async function buildCurrentReadWorker(): Promise<string> {
   ownedDirectory = await mkdtemp(join(tmpdir(), 'tuff-search-read-worker-test-'))
   const workerPath = join(ownedDirectory, 'search-index-read-worker.cjs')
-  const libsqlPath = createRequire(import.meta.url).resolve('@libsql/client')
+  const req = createRequire(import.meta.url)
+  const libsqlPath = req.resolve('@libsql/client')
+  let tuffNativeFileIndexPath: string | null = null
+  try {
+    tuffNativeFileIndexPath = req.resolve('@talex-touch/tuff-native/file-index')
+  } catch {
+    tuffNativeFileIndexPath = null
+  }
   await build({
     absWorkingDir: fileURLToPath(new URL('.', import.meta.url)),
     entryPoints: [fileURLToPath(new URL('./search-index-read-worker.ts', import.meta.url))],
@@ -23,10 +30,17 @@ async function buildCurrentReadWorker(): Promise<string> {
     target: 'node20',
     plugins: [
       {
-        name: 'external-test-libsql',
+        name: 'external-test-native-deps',
         setup(builder) {
           builder.onResolve({ filter: /^@libsql\/client$/ }, () => ({
             path: libsqlPath,
+            external: true
+          }))
+          builder.onResolve({ filter: /^@talex-touch\/tuff-native(\/.*)?$/ }, (args) => ({
+            path:
+              args.path === '@talex-touch/tuff-native/file-index' && tuffNativeFileIndexPath
+                ? tuffNativeFileIndexPath
+                : args.path,
             external: true
           }))
         }

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import {
   createNativeFsEventsWatcher,
@@ -17,6 +18,11 @@ import {
   RECOMMENDABLE_NEW_FILE_POLICY,
   isRecommendableNewFile
 } from '../../../../search-engine/recommendation/file-recommendation-admission'
+import type {
+  ExtendedNativeFileArenaHandle,
+  ExtendedNativeFsEventsWatcherHandle,
+  NativeWalStats
+} from './native-index-extended-types'
 import { buildWatchRootsKey, type NativeFsCheckpointState } from './native-index-store'
 import {
   NativeScanPolicy,
@@ -34,9 +40,17 @@ export const NATIVE_ROOT_MUST_SCAN_COOLDOWN_MS = 10 * 60 * 1000
 export const NATIVE_DEFERRED_ROOT_RETRY_BASE_MS = 30_000
 export const NATIVE_DEFERRED_ROOT_MAX_RETRIES = 3
 export const NATIVE_FSEVENTS_RECONCILE_MAX_WORKERS = 2
+export const NATIVE_FSEVENTS_FLAG_USER_DROPPED = 0x2
+const DEFAULT_HOT_SUBTREE_NAMES = ['Desktop', 'Downloads', 'Documents', 'Pictures'] as const
 const NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const NATIVE_RECENT_CREATE_SETTLE_MS = 60_000
 const NATIVE_SUBTREE_SETTLE_LSTAT_CAP = 16
+
+export interface NativeFsDeltaPayload {
+  upserts: NativeDeltaEntry[]
+  removedPaths: string[]
+  removedPrefixes: string[]
+}
 
 export interface NativeFsDeltaSummary {
   upserts: number
@@ -47,6 +61,12 @@ export interface NativeFsDeltaSummary {
   stormCollapsed: boolean
   /** False when a reconcile completed without mutating any arena records. */
   mutated?: boolean
+  /** True when the delta WAL frame was already appended atomically with the arena mutation. */
+  walAppended?: boolean
+  /** Latest WAL stats returned when the delta WAL was appended inline. */
+  walStats?: NativeWalStats
+  /** Delta records applied via `applyDelta` when WAL append was not performed inline. */
+  deltaPayload?: NativeFsDeltaPayload
 }
 
 export interface NativeIndexFsEventsDeps {
@@ -54,6 +74,9 @@ export interface NativeIndexFsEventsDeps {
   getActiveRoots: () => readonly string[]
   getFilterOptions: () => NativeScanFilterOptions
   getStorageDir?: () => string | null
+  getWalSnapshotPath?: () => string | null
+  runExclusivePersistence?: <T>(operation: () => Promise<T>) => Promise<T>
+  getHotSubtreeDirs?: () => readonly string[]
   getCheckpoint: () => NativeFsCheckpointState | null
   setCheckpoint: (next: NativeFsCheckpointState) => void
   isPathAdmitted: (filePath: string) => boolean
@@ -61,6 +84,7 @@ export interface NativeIndexFsEventsDeps {
   scanPolicy: NativeScanPolicy
   onDeltaApplied: (summary: NativeFsDeltaSummary) => void
   onReplayUnavailable: () => void
+  onWatcherStartFailed?: () => void
   onDeferredRootsCheckpointChanged?: (checkpoint: NativeFsCheckpointState) => void
   logDebug: (message: string, meta?: Record<string, unknown>) => void
   logWarn: (message: string, error?: unknown, meta?: Record<string, unknown>) => void
@@ -236,6 +260,7 @@ async function runWithConcurrency<T>(
  */
 export class NativeIndexFsEventsController {
   private watcher: NativeFsEventsWatcherHandle | null = null
+  private watcherStartFailed = false
   private pendingEvents = new Map<string, NativeFsEventItem>()
   private pendingMaxEventId: string | null = null
   private skippedMaxEventId: string | null = null
@@ -243,6 +268,8 @@ export class NativeIndexFsEventsController {
   private deltaFlushInFlight: Promise<void> | null = null
   private stopping = false
   private overflowCollapseCount = 0
+  private totalDroppedEvents = 0
+  private lastObservedDroppedEvents = 0
   private readonly reconcileRetryCounts = new Map<string, number>()
   private readonly lastRootScanAt = new Map<string, number>()
   private rootInvalidationSeq = 0
@@ -303,6 +330,14 @@ export class NativeIndexFsEventsController {
     this.nowFn = deps.now ?? Date.now
   }
 
+  public isWatcherActive(): boolean {
+    return this.watcher !== null && !this.watcherStartFailed
+  }
+
+  public hasWatcherStartFailed(): boolean {
+    return this.watcherStartFailed
+  }
+
   public start(roots: string[], hasNativeFsevents = getFileIndexSupport().hasNativeFsevents): void {
     this.stopping = false
     if (roots.length === 0) return
@@ -318,14 +353,18 @@ export class NativeIndexFsEventsController {
     }
 
     if (!hasNativeFsevents) {
+      this.watcherStartFailed = true
       this.enqueuePersistedDeferredRootMustScans(roots)
+      this.deps.onWatcherStartFailed?.()
       return
     }
     this.stopWatcherOnly()
 
     const watcher = this.createWatcherFn()
     if (!watcher) {
+      this.watcherStartFailed = true
       this.enqueuePersistedDeferredRootMustScans(roots)
+      this.deps.onWatcherStartFailed?.()
       return
     }
 
@@ -340,6 +379,7 @@ export class NativeIndexFsEventsController {
         (events) => this.handleFsEvents(events)
       )
       this.watcher = watcher
+      this.watcherStartFailed = false
 
       if (!startResult.replayingSinceWhen && checkpoint?.lastEventId) {
         this.deps.onReplayUnavailable()
@@ -359,8 +399,10 @@ export class NativeIndexFsEventsController {
         this.enqueuePersistedDeferredRootMustScans(roots)
       }
     } catch (error) {
+      this.watcherStartFailed = true
       this.deps.logWarn('Failed to start native FSEvents watcher for file arena', error)
       this.enqueuePersistedDeferredRootMustScans(roots)
+      this.deps.onWatcherStartFailed?.()
     }
   }
 
@@ -424,8 +466,148 @@ export class NativeIndexFsEventsController {
     return this.deferredRootMustScans.size
   }
 
+  public getDroppedEventCount(): number {
+    return this.totalDroppedEvents
+  }
+
   public captureRootInvalidationSeq(): number {
     return this.rootInvalidationSeq
+  }
+
+  private consumeWatcherDroppedEvents(): number {
+    const watcher = this.watcher as ExtendedNativeFsEventsWatcherHandle | null
+    if (!watcher) return 0
+    try {
+      if (typeof watcher.takeDroppedEventCount === 'function') {
+        const count = watcher.takeDroppedEventCount()
+        return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
+      }
+      let cumulative = 0
+      if (typeof watcher.getOverflowStats === 'function') {
+        const stats = watcher.getOverflowStats()
+        cumulative = Number.isFinite(stats?.droppedEvents) ? Math.floor(stats.droppedEvents) : 0
+      } else if (typeof watcher.getDroppedEventCount === 'function') {
+        const count = watcher.getDroppedEventCount()
+        cumulative = Number.isFinite(count) ? Math.floor(count) : 0
+      }
+      if (cumulative > this.lastObservedDroppedEvents) {
+        const delta = cumulative - this.lastObservedDroppedEvents
+        this.lastObservedDroppedEvents = cumulative
+        return delta
+      }
+    } catch {
+      // Non-fatal counter probe failure.
+    }
+    return 0
+  }
+
+  private resolveHotSubtreesForRoots(
+    targetRoots: readonly string[],
+    activeRoots: readonly string[]
+  ): string[] {
+    const rawHotDirs =
+      this.deps.getHotSubtreeDirs?.() ??
+      DEFAULT_HOT_SUBTREE_NAMES.map((name) => path.join(os.homedir(), name))
+    const normalizedTargets = targetRoots
+      .map((root) => this.deps.normalizePath(root))
+      .filter(Boolean)
+    if (normalizedTargets.length === 0) return []
+    const matched: string[] = []
+    for (const rawHot of rawHotDirs) {
+      const normalized = this.deps.normalizePath(rawHot)
+      if (!normalized) continue
+      const normalizedFs = normalizeFsPath(normalized)
+      const strictlyUnderTarget = normalizedTargets.some(
+        (root) => normalized !== root && isPathEqualOrDescendant(normalized, root)
+      )
+      if (!strictlyUnderTarget) continue
+      if (
+        !this.deps.isPathAdmitted(normalized) ||
+        hasExcludedPathSegmentNormalized(normalizedFs, activeRoots, true)
+      ) {
+        continue
+      }
+      matched.push(normalized)
+    }
+    return collapseSubtreePaths(matched).slice(0, NATIVE_FSEVENTS_MAX_STORM_SUBTREES)
+  }
+
+  private enqueueOverflowHotSubtreeCatchup(
+    affectedRoots: readonly string[],
+    activeRoots: readonly string[],
+    activeRootSet: ReadonlySet<string>,
+    eventId: string,
+    includeRoots = true
+  ): boolean {
+    const hotDirs = this.resolveHotSubtreesForRoots(affectedRoots, activeRoots)
+    let queued = false
+    for (const hotDir of hotDirs) {
+      this.pendingEvents.set(hotDir, {
+        eventId,
+        path: hotDir,
+        kind: 'dir',
+        action: 'must-scan',
+        flags: 0,
+        isHistoryDone: false
+      })
+      queued = true
+    }
+    if (includeRoots) {
+      for (const rawRoot of affectedRoots) {
+        const normalized = this.deps.normalizePath(rawRoot)
+        if (!normalized) continue
+        this.pendingEvents.set(normalized, {
+          eventId,
+          path: normalized,
+          kind: 'dir',
+          action: 'must-scan',
+          flags: 0,
+          isHistoryDone: false
+        })
+        const rootKey = normalizeFsPath(normalized)
+        if (activeRootSet.has(rootKey)) {
+          this.markActiveRootInvalidation(rootKey, normalized)
+        }
+        queued = true
+      }
+    }
+    return queued
+  }
+
+  /**
+   * Checks Rust watcher dropped-event counters and queues bounded hot-subtree catch-up if any
+   * events were lost due to TSFN queue overflow.
+   */
+  public checkAndRecoverOverflow(eventId = '0'): number {
+    if (this.stopping) return 0
+    const newlyDropped = this.consumeWatcherDroppedEvents()
+    if (newlyDropped <= 0) return 0
+    this.totalDroppedEvents += newlyDropped
+    this.deps.logWarn(
+      'Native FSEvents watcher dropped events; triggering bounded hot-subtree catch-up',
+      undefined,
+      {
+        newlyDropped,
+        totalDroppedEvents: this.totalDroppedEvents
+      }
+    )
+    const activeRoots = this.deps.getActiveRoots()
+    const normalizedActiveRoots = activeRoots
+      .map((root) => this.deps.normalizePath(root))
+      .filter(Boolean)
+    const activeRootSet = new Set(normalizedActiveRoots.map((root) => normalizeFsPath(root)))
+    if (
+      this.enqueueOverflowHotSubtreeCatchup(
+        normalizedActiveRoots,
+        activeRoots,
+        activeRootSet,
+        eventId,
+        true
+      )
+    ) {
+      this.scheduleFlushIfNeeded()
+    }
+    return newlyDropped
   }
 
   /**
@@ -490,6 +672,29 @@ export class NativeIndexFsEventsController {
     const droppedPolicyInvalidations: string[] = []
     let newestEventId: string | null = null
     let queuedAny = false
+    const newlyDropped = this.consumeWatcherDroppedEvents()
+    if (newlyDropped > 0) {
+      this.totalDroppedEvents += newlyDropped
+      this.deps.logWarn(
+        'Native FSEvents watcher dropped events; triggering bounded hot-subtree catch-up',
+        undefined,
+        {
+          newlyDropped,
+          totalDroppedEvents: this.totalDroppedEvents
+        }
+      )
+      if (
+        this.enqueueOverflowHotSubtreeCatchup(
+          normalizedActiveRoots,
+          activeRoots,
+          activeRootSet,
+          '0',
+          true
+        )
+      ) {
+        queuedAny = true
+      }
+    }
 
     for (const event of events) {
       newestEventId = maxFsEventId(newestEventId, event.eventId)
@@ -525,6 +730,25 @@ export class NativeIndexFsEventsController {
           }
           continue
         }
+      }
+
+      if (
+        event.action === 'must-scan' &&
+        (event.flags & NATIVE_FSEVENTS_FLAG_USER_DROPPED) !== 0 &&
+        activeRootSet.has(normalizedFs)
+      ) {
+        this.deps.logWarn(
+          'Native FSEvents stream signaled user-dropped overflow; scheduling bounded hot-subtree catch-up',
+          undefined,
+          { eventId: event.eventId }
+        )
+        this.enqueueOverflowHotSubtreeCatchup(
+          [normalized],
+          activeRoots,
+          activeRootSet,
+          event.eventId,
+          false
+        )
       }
 
       const existing = this.pendingEvents.get(normalized)
@@ -636,6 +860,7 @@ export class NativeIndexFsEventsController {
       this.deps.logWarn('Failed to stop native FSEvents watcher', error)
     }
     this.watcher = null
+    this.lastObservedDroppedEvents = 0
   }
 
   private collapsePendingStorm(
@@ -1218,38 +1443,51 @@ export class NativeIndexFsEventsController {
       const collapsedRemovedPrefixes = collapseSubtreePaths(removedPrefixes)
       const checkNovelty = !stormCollapsed && !hasFreshRecommendableFile
       const combinedUpserts = dirUpserts.length > 0 ? [...upserts, ...dirUpserts] : upserts
-      const reconciled = await arena
-        .reconcileSubtrees(dirsToScan, combinedUpserts, removedPaths, collapsedRemovedPrefixes, {
-          scanOptions: this.getReconcileScanOptions(),
-          recentMtimeCutoffSec: checkNovelty
-            ? Math.max(0, Math.floor((now - NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS) / 1000))
-            : undefined,
-          settleMtimeCutoffSec: checkNovelty
-            ? Math.max(0, Math.floor((now - NATIVE_RECENT_CREATE_SETTLE_MS - 1_000) / 1000))
-            : undefined,
-          recentFileCap: checkNovelty ? NATIVE_SUBTREE_SETTLE_LSTAT_CAP : 0,
-          noveltyExcludeExtensions: checkNovelty
-            ? [...RECOMMENDABLE_NEW_FILE_POLICY.excludeExtensions]
-            : undefined,
-          noveltyExcludeBasenames: checkNovelty
-            ? [...RECOMMENDABLE_NEW_FILE_POLICY.excludeBasenames]
-            : undefined,
-          noveltyExcludeSegments: checkNovelty
-            ? [...RECOMMENDABLE_NEW_FILE_POLICY.excludeSegments]
-            : undefined,
-          noveltyRequireExtension: checkNovelty
-            ? RECOMMENDABLE_NEW_FILE_POLICY.requireExtension
-            : undefined,
-          noveltyExcludeDotfiles: checkNovelty
-            ? RECOMMENDABLE_NEW_FILE_POLICY.excludeDotfiles
-            : undefined
+      const walSnapshotPath = this.deps.getWalSnapshotPath?.() ?? null
+      const extendedArena = arena as ExtendedNativeFileArenaHandle
+      const executeReconcile = () =>
+        extendedArena.reconcileSubtrees!(
+          dirsToScan,
+          combinedUpserts,
+          removedPaths,
+          collapsedRemovedPrefixes,
+          {
+            scanOptions: this.getReconcileScanOptions(),
+            ...(walSnapshotPath ? { walSnapshotPath } : {}),
+            recentMtimeCutoffSec: checkNovelty
+              ? Math.max(0, Math.floor((now - NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS) / 1000))
+              : undefined,
+            settleMtimeCutoffSec: checkNovelty
+              ? Math.max(0, Math.floor((now - NATIVE_RECENT_CREATE_SETTLE_MS - 1_000) / 1000))
+              : undefined,
+            recentFileCap: checkNovelty ? NATIVE_SUBTREE_SETTLE_LSTAT_CAP : 0,
+            noveltyExcludeExtensions: checkNovelty
+              ? [...RECOMMENDABLE_NEW_FILE_POLICY.excludeExtensions]
+              : undefined,
+            noveltyExcludeBasenames: checkNovelty
+              ? [...RECOMMENDABLE_NEW_FILE_POLICY.excludeBasenames]
+              : undefined,
+            noveltyExcludeSegments: checkNovelty
+              ? [...RECOMMENDABLE_NEW_FILE_POLICY.excludeSegments]
+              : undefined,
+            noveltyRequireExtension: checkNovelty
+              ? RECOMMENDABLE_NEW_FILE_POLICY.requireExtension
+              : undefined,
+            noveltyExcludeDotfiles: checkNovelty
+              ? RECOMMENDABLE_NEW_FILE_POLICY.excludeDotfiles
+              : undefined
+          }
+        )
+      const reconciled = await (
+        walSnapshotPath && this.deps.runExclusivePersistence
+          ? this.deps.runExclusivePersistence(executeReconcile)
+          : executeReconcile()
+      ).catch((error) => {
+        this.deps.logWarn('Native subtree reconcile failed', error, {
+          scannedSubtrees: dirsToScan.length
         })
-        .catch((error) => {
-          this.deps.logWarn('Native subtree reconcile failed', error, {
-            scannedSubtrees: dirsToScan.length
-          })
-          return null
-        })
+        return null
+      })
 
       if (reconciled) {
         for (const dir of dirsToScan) {
@@ -1279,7 +1517,6 @@ export class NativeIndexFsEventsController {
             await inspectSettleCandidates(reconciled.settleCandidatePaths)
           }
         }
-        this.commitBatchEventId(batchMaxEventId)
         const hasMutation =
           typeof reconciled.mutatedCount === 'number'
             ? reconciled.mutatedCount > 0
@@ -1287,7 +1524,29 @@ export class NativeIndexFsEventsController {
               reconciled.scannedCount > 0 ||
               removedPaths.length > 0 ||
               collapsedRemovedPrefixes.length > 0
-        if (!hasMutation && !hasFreshRecommendableFile && !hasSubtreeRecommendableFile) {
+        const persistSucceeded = reconciled.persisted !== false
+        const walAppended = Boolean(
+          walSnapshotPath && hasMutation && persistSucceeded && (reconciled.walAppended ?? true)
+        )
+        if (persistSucceeded) {
+          this.commitBatchEventId(batchMaxEventId)
+        } else {
+          // WAL/snapshot write failed after in-memory mutation: do NOT advance the FSEvents
+          // checkpoint; retain pending event watermark and force snapshot dirty marking so a
+          // subsequent full snapshot persists the mutated arena safely.
+          this.pendingMaxEventId = maxFsEventId(this.pendingMaxEventId, batchMaxEventId)
+          this.deps.logWarn(
+            'Native FSEvents subtree reconcile failed to persist WAL; checkpoint held back',
+            reconciled.persistError ?? 'unknown persistence error',
+            { scannedSubtrees: dirsToScan.length, mutatedCount: reconciled.mutatedCount }
+          )
+        }
+        if (
+          !hasMutation &&
+          persistSucceeded &&
+          !hasFreshRecommendableFile &&
+          !hasSubtreeRecommendableFile
+        ) {
           this.deps.logDebug('Skipped no-op native FSEvents subtree reconcile', {
             scannedSubtrees: dirsToScan.length,
             scannedCount: reconciled.scannedCount,
@@ -1303,10 +1562,12 @@ export class NativeIndexFsEventsController {
           hasFreshRecommendableFile,
           hasSubtreeRecommendableFile,
           stormCollapsed,
-          mutated: hasMutation
+          mutated: hasMutation || !persistSucceeded,
+          ...(walAppended ? { walAppended: true } : {})
         }
         this.deps.logDebug('Applied native FSEvents subtree reconcile', {
           ...summary,
+          persisted: persistSucceeded,
           activeCount: reconciled.stats.activeCount
         })
         this.deps.onDeltaApplied(summary)
@@ -1490,10 +1751,49 @@ export class NativeIndexFsEventsController {
       (upserts.length > 0 || removedPaths.length > 0 || collapsedRemovedPrefixes.length > 0) &&
       arena
     ) {
-      const stats: NativeArenaIndexStats =
-        typeof arena.applyDeltaAsync === 'function'
-          ? await arena.applyDeltaAsync(upserts, removedPaths, collapsedRemovedPrefixes)
-          : arena.applyDelta(upserts, removedPaths, collapsedRemovedPrefixes)
+      const extArena = arena as ExtendedNativeFileArenaHandle
+      const executeDelta = async (): Promise<{
+        stats: NativeArenaIndexStats
+        walAppended: boolean
+        walStats?: NativeWalStats
+      }> => {
+        const stats: NativeArenaIndexStats =
+          typeof arena.applyDeltaAsync === 'function'
+            ? await arena.applyDeltaAsync(upserts, removedPaths, collapsedRemovedPrefixes)
+            : arena.applyDelta(upserts, removedPaths, collapsedRemovedPrefixes)
+        const walSnapshotPath = this.deps.getWalSnapshotPath?.() ?? null
+        if (
+          walSnapshotPath &&
+          (typeof extArena.appendDeltaWal === 'function' ||
+            typeof extArena.appendDeltaWalSync === 'function')
+        ) {
+          try {
+            const walStats =
+              typeof extArena.appendDeltaWal === 'function'
+                ? await extArena.appendDeltaWal(
+                    walSnapshotPath,
+                    upserts,
+                    removedPaths,
+                    collapsedRemovedPrefixes
+                  )
+                : extArena.appendDeltaWalSync!(
+                    walSnapshotPath,
+                    upserts,
+                    removedPaths,
+                    collapsedRemovedPrefixes
+                  )
+            return { stats, walAppended: true, walStats }
+          } catch (error) {
+            this.deps.logWarn('Failed to append inline FSEvents delta WAL', error)
+          }
+        }
+        return { stats, walAppended: false }
+      }
+
+      const deltaOutcome = this.deps.runExclusivePersistence
+        ? await this.deps.runExclusivePersistence(executeDelta)
+        : await executeDelta()
+
       if (fallbackScannedRoots.length > 0) {
         this.recordRootScanCompleted(fallbackScannedRoots, {
           timestamp: this.nowFn(),
@@ -1510,11 +1810,22 @@ export class NativeIndexFsEventsController {
         hasFreshRecommendableFile,
         hasSubtreeRecommendableFile,
         stormCollapsed,
-        mutated: true
+        mutated: true,
+        walAppended: deltaOutcome.walAppended,
+        ...(deltaOutcome.walStats ? { walStats: deltaOutcome.walStats } : {}),
+        ...(deltaOutcome.walAppended
+          ? {}
+          : {
+              deltaPayload: {
+                upserts,
+                removedPaths,
+                removedPrefixes: collapsedRemovedPrefixes
+              }
+            })
       }
       this.deps.logDebug('Applied native FSEvents delta', {
         ...summary,
-        activeCount: stats.activeCount
+        activeCount: deltaOutcome.stats.activeCount
       })
       this.deps.onDeltaApplied(summary)
     } else if (!hasUnappliedSubtrees) {

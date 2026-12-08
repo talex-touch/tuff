@@ -5,18 +5,22 @@ edition.workspace = true
 license.workspace = true
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 name = "tuff_native_file_index"
 
 [package.metadata.tuff-native]
 macos-deployment-target = "12.3"
 
 [features]
+default = ["napi-bindings"]
+napi-bindings = ["dep:napi", "dep:napi-derive"]
+serde = ["dep:serde"]
 linkedit-align-pad = []
 
 [dependencies]
-napi.workspace = true
-napi-derive.workspace = true
+napi = { workspace = true, optional = true }
+napi-derive = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.189"

@@ -114,10 +114,74 @@ function getFileExtension(item: TuffItem, titleLower: string): string {
   return titleLower.slice(dotIndex + 1)
 }
 
+const WORD_DELIMITER_CHAR_REGEX = /[\s._/\\()[\]{}:+-]/
+
+interface SortQueryContext {
+  rawKey: string | undefined
+  normalizedKey: string
+  extensionKey: string
+  keyDotIndex: number
+  keyAfterDot: string
+  keyBeforeDot: string
+  keyHasWordDelimiter: boolean
+  destinationItemId: string | null
+}
+
+interface SearchTokenScan {
+  hasExact: boolean
+  hasPrefix: boolean
+  hasAnyMatch: boolean
+  firstMatchScore: number
+}
+
+function createSortQueryContext(searchKey?: string): SortQueryContext {
+  const normalizedKey = searchKey?.trim().toLowerCase() || ''
+  const keyDotIndex = normalizedKey.lastIndexOf('.')
+  const destination = searchKey ? resolveAppDestinationQuery(searchKey) : null
+  return {
+    rawKey: searchKey,
+    normalizedKey,
+    extensionKey: normalizedKey.startsWith('.') ? normalizedKey.slice(1) : normalizedKey,
+    keyDotIndex,
+    keyAfterDot: keyDotIndex > 0 ? normalizedKey.slice(keyDotIndex + 1) : '',
+    keyBeforeDot: keyDotIndex > 0 ? normalizedKey.slice(0, keyDotIndex) : '',
+    keyHasWordDelimiter: normalizedKey.length >= 2 && WORD_DELIMITER_CHAR_REGEX.test(normalizedKey),
+    destinationItemId: destination?.searchable ? APP_DESTINATION_ITEM_IDS[destination.id] : null
+  }
+}
+
+function isWordDelimiterAt(text: string, index: number): boolean {
+  const code = text.charCodeAt(index)
+  if (code <= 127) {
+    return (
+      code === 32 ||
+      code === 45 ||
+      code === 46 ||
+      code === 95 ||
+      code === 47 ||
+      code === 92 ||
+      code === 40 ||
+      code === 41 ||
+      code === 91 ||
+      code === 93 ||
+      code === 123 ||
+      code === 125 ||
+      code === 58 ||
+      code === 43 ||
+      code === 9 ||
+      code === 10 ||
+      code === 11 ||
+      code === 12 ||
+      code === 13
+    )
+  }
+  return WORD_DELIMITER_CHAR_REGEX.test(text[index])
+}
+
 function calculateFileMatchScore(
   item: TuffItem,
   titleLower: string,
-  normalizedKey: string
+  ctx: SortQueryContext
 ): number {
   if (!titleLower) return 0
 
@@ -128,22 +192,21 @@ function calculateFileMatchScore(
       : titleLower
 
   // "notes.md" typed against notes-2024.md: the extension belongs to the query, so the stems match.
-  const keyDotIndex = normalizedKey.lastIndexOf('.')
-  const stemKey =
-    keyDotIndex > 0 && extension && normalizedKey.slice(keyDotIndex + 1) === extension
-      ? normalizedKey.slice(0, keyDotIndex)
-      : normalizedKey
+  const useStemPrefix = ctx.keyDotIndex > 0 && Boolean(extension) && ctx.keyAfterDot === extension
+  const stemKey = useStemPrefix ? ctx.keyBeforeDot : ctx.normalizedKey
 
   if (stem === stemKey) return FILE_STEM_EXACT_MATCH_SCORE
   if (stem.includes(stemKey)) {
-    if (stem.startsWith(stemKey) || hasTitleWordPrefixMatch(stem, stemKey)) {
+    const stemKeyHasDelimiter = useStemPrefix
+      ? stemKey.length >= 2 && WORD_DELIMITER_CHAR_REGEX.test(stemKey)
+      : ctx.keyHasWordDelimiter
+    if (stem.startsWith(stemKey) || hasTitleWordPrefixMatch(stem, stemKey, stemKeyHasDelimiter)) {
       return FILE_STEM_PREFIX_MATCH_SCORE
     }
     return FILE_STEM_SUBSTRING_MATCH_SCORE
   }
 
-  const extensionKey = normalizedKey.replace(/^\./, '')
-  if (extension && extensionKey && extension.startsWith(extensionKey)) {
+  if (extension && ctx.extensionKey && extension.startsWith(ctx.extensionKey)) {
     return FILE_EXTENSION_ONLY_MATCH_SCORE
   }
 
@@ -207,123 +270,82 @@ function getMatchSource(item: TuffItem): string | null {
   return typeof source === 'string' && source ? source : null
 }
 
-function getSearchTokenValues(item: TuffItem): string[] {
+function scanSearchTokens(
+  item: TuffItem,
+  normalizedKey: string,
+  stopOnFirstMatch: boolean
+): SearchTokenScan {
   const rawTokens = item.meta?.extension?.searchTokens
-  if (!Array.isArray(rawTokens)) return []
-
-  return rawTokens
-    .map((token) => {
-      if (typeof token === 'string') return token
-      if (token && typeof token === 'object') {
-        const value = (token as { value?: unknown }).value
-        return typeof value === 'string' ? value : ''
-      }
-      return ''
-    })
-    .filter(Boolean)
-}
-
-function hasSearchTokenMatch(item: TuffItem, normalizedKey: string): boolean {
-  return getSearchTokenValues(item).some((token) => {
-    const lowerToken = token.toLowerCase()
-    return (
-      lowerToken === normalizedKey ||
-      lowerToken.startsWith(normalizedKey) ||
-      lowerToken.includes(normalizedKey)
-    )
-  })
-}
-
-function hasExactSearchTokenMatch(item: TuffItem, normalizedKey: string): boolean {
-  return getSearchTokenValues(item).some((token) => token.toLowerCase() === normalizedKey)
-}
-
-function hasSearchTokenPrefixMatch(item: TuffItem, normalizedKey: string): boolean {
-  return getSearchTokenValues(item).some((token) => {
-    const lowerToken = token.toLowerCase()
-    return lowerToken !== normalizedKey && lowerToken.startsWith(normalizedKey)
-  })
-}
-
-function hasTitleWordPrefixMatch(titleLower: string, normalizedKey: string): boolean {
-  if (normalizedKey.length < 2) return false
-
-  return titleLower
-    .split(/[\s._/\\()[\]{}:+-]+/)
-    .filter(Boolean)
-    .some((word) => word.startsWith(normalizedKey))
-}
-
-function isLowConfidenceFeatureRecall(item: TuffItem, searchKey?: string): boolean {
-  if (item.kind !== 'feature') return false
-
-  const normalizedKey = searchKey?.trim().toLowerCase()
-  if (!normalizedKey) return false
-
-  const titleLower = item.render.basic?.title?.toLowerCase() || ''
-  if (titleLower.includes(normalizedKey)) return false
-
-  const matchSource = getMatchSource(item)
-  if (matchSource === 'token' || matchSource === 'fuzzy-token') return true
-  if (hasSearchTokenMatch(item, normalizedKey)) return true
-
-  const sourceIdLower = item.source?.id?.toLowerCase()
-  return Boolean(sourceIdLower?.includes(normalizedKey))
-}
-
-function getAppTitleIntentBonus(item: TuffItem, searchKey?: string): number {
-  if (item.kind !== 'app') return 0
-
-  const normalizedKey = searchKey?.trim().toLowerCase()
-  if (!normalizedKey || normalizedKey.length < 2) return 0
-
-  const titleLower = item.render.basic?.title?.toLowerCase() || ''
-  if (!titleLower.includes(normalizedKey)) return 0
-
-  if (titleLower.startsWith(normalizedKey)) return APP_TITLE_PREFIX_INTENT_BONUS
-  if (hasTitleWordPrefixMatch(titleLower, normalizedKey)) return APP_TITLE_PREFIX_INTENT_BONUS
-  return APP_TITLE_SUBSTRING_INTENT_BONUS
-}
-
-function getAppAliasIntentBonus(item: TuffItem, searchKey?: string): number {
-  if (item.kind !== 'app') return 0
-
-  const normalizedKey = searchKey?.trim().toLowerCase()
-  if (!normalizedKey || normalizedKey.length < 2) return 0
-
-  if (hasExactSearchTokenMatch(item, normalizedKey)) {
-    return APP_EXACT_TOKEN_INTENT_BONUS
+  if (!Array.isArray(rawTokens) || rawTokens.length === 0) {
+    return { hasExact: false, hasPrefix: false, hasAnyMatch: false, firstMatchScore: 0 }
   }
 
-  const titleLower = item.render.basic?.title?.toLowerCase() || ''
-  if (titleLower.includes(normalizedKey)) return 0
+  let hasExact = false
+  let hasPrefix = false
+  let hasAnyMatch = false
+  let firstMatchScore = 0
 
-  return hasSearchTokenPrefixMatch(item, normalizedKey) ? APP_PREFIX_TOKEN_INTENT_BONUS : 0
+  for (let index = 0; index < rawTokens.length; index += 1) {
+    const token = rawTokens[index]
+    let rawValue = ''
+    if (typeof token === 'string') {
+      rawValue = token
+    } else if (token && typeof token === 'object') {
+      const value = (token as { value?: unknown }).value
+      if (typeof value === 'string') rawValue = value
+    }
+    if (!rawValue) continue
+
+    const lowerToken = rawValue.trim().toLowerCase()
+    if (!lowerToken) continue
+
+    if (lowerToken === normalizedKey) {
+      hasExact = true
+      hasAnyMatch = true
+      if (firstMatchScore === 0) firstMatchScore = 260
+      if (stopOnFirstMatch) break
+    } else if (lowerToken.startsWith(normalizedKey)) {
+      hasPrefix = true
+      hasAnyMatch = true
+      if (firstMatchScore === 0) firstMatchScore = 240
+      if (stopOnFirstMatch) break
+    } else if (lowerToken.includes(normalizedKey)) {
+      hasAnyMatch = true
+      if (firstMatchScore === 0) firstMatchScore = 180
+      if (stopOnFirstMatch) break
+    }
+  }
+
+  return { hasExact, hasPrefix, hasAnyMatch, firstMatchScore }
 }
 
-function getAppDestinationIntentBonus(item: TuffItem, searchKey?: string): number {
-  if (
-    !searchKey ||
-    item.source?.type !== 'system' ||
-    item.source.id !== APP_DESTINATION_PROVIDER_ID
-  )
-    return 0
+function hasTitleWordPrefixMatch(
+  titleLower: string,
+  normalizedKey: string,
+  keyHasWordDelimiter: boolean
+): boolean {
+  if (normalizedKey.length < 2 || keyHasWordDelimiter) return false
 
-  const destination = resolveAppDestinationQuery(searchKey)
-  return destination?.searchable && item.id === APP_DESTINATION_ITEM_IDS[destination.id]
-    ? APP_DESTINATION_INTENT_BONUS
-    : 0
+  let pos = titleLower.indexOf(normalizedKey)
+  while (pos !== -1) {
+    if (pos === 0 || isWordDelimiterAt(titleLower, pos - 1)) {
+      return true
+    }
+    pos = titleLower.indexOf(normalizedKey, pos + 1)
+  }
+  return false
 }
 
-/**
- * Calculate match score based on title and source.id matching
- * @param item - TuffItem to calculate score for
- * @param searchKey - Search keyword (lowercase)
- * @returns Match score (higher is better)
- */
-function calculateMatchScore(item: TuffItem, searchKey?: string): number {
-  const normalizedKey = searchKey?.trim().toLowerCase()
-
+function calculateMatchScoreWithPrepared(
+  item: TuffItem,
+  ctx: SortQueryContext,
+  titleLower: string,
+  hasDirectTitleMatch: boolean,
+  titleStartsWithKey: boolean,
+  matchSource: string | null,
+  getTokenScan: () => SearchTokenScan
+): number {
+  const { normalizedKey } = ctx
   if (!normalizedKey) return 0
 
   // A preview card answers the query instead of matching it, and its title is usually the query
@@ -331,25 +353,19 @@ function calculateMatchScore(item: TuffItem, searchKey?: string): number {
   // may be typing, so it ranks by its kind bias alone.
   if (item.kind === 'preview') return 0
 
-  const title = item.render.basic?.title
-  const titleLower = title?.toLowerCase() || ''
-  const titleLength = titleLower.length
-  const hasDirectTitleMatch = titleLower.includes(normalizedKey)
-  const matchSource = getMatchSource(item)
-  const searchTokens = getSearchTokenValues(item)
-  const isTokenBackedMatch = matchSource === 'token' || matchSource === 'fuzzy-token'
-
   // Visible title matches should beat hidden token/source matches. This keeps
   // application searches from being displaced by plugin feature aliases.
   if (titleLower === normalizedKey) return 1000
 
   if (isFileItem(item)) {
     return Math.max(
-      calculateFileMatchScore(item, titleLower, normalizedKey),
+      calculateFileMatchScore(item, titleLower, ctx),
       calculateFileSemanticMatchScore(item)
     )
   }
 
+  const titleLength = titleLower.length
+  const isTokenBackedMatch = matchSource === 'token' || matchSource === 'fuzzy-token'
   const matchRanges = item.meta?.extension?.matchResult as
     | { start: number; end: number }[]
     | undefined
@@ -372,8 +388,8 @@ function calculateMatchScore(item: TuffItem, searchKey?: string): number {
     if (start === 0 || isTuffPrefixedDestination) {
       const isInitialsMatch = matchSource === 'initials'
       if (
-        titleLower.startsWith(normalizedKey) ||
-        (isTuffPrefixedDestination && titleLower.slice(5).startsWith(normalizedKey))
+        titleStartsWithKey ||
+        (isTuffPrefixedDestination && titleLower.startsWith(normalizedKey, 5))
       ) {
         score += 300 // 标题真实开头匹配，大幅加分
       } else if (isInitialsMatch || isDestinationItem) {
@@ -402,23 +418,17 @@ function calculateMatchScore(item: TuffItem, searchKey?: string): number {
     return Math.round(score)
   }
 
-  if (titleLength > 0 && titleLower.includes(normalizedKey)) {
-    if (titleLower.startsWith(normalizedKey)) return 500
-    if (hasTitleWordPrefixMatch(titleLower, normalizedKey)) return 500
+  if (hasDirectTitleMatch) {
+    if (titleStartsWithKey) return 500
+    if (hasTitleWordPrefixMatch(titleLower, normalizedKey, ctx.keyHasWordDelimiter)) return 500
     return 300
   }
 
   // Token match (keywords/pinyin/initials generated at registration). Tokens
   // are recall signals, so they stay below visible title matches.
-  if (searchTokens.length > 0) {
-    for (const token of searchTokens) {
-      const lowerToken = token.toLowerCase()
-      if (!lowerToken) continue
-
-      if (lowerToken === normalizedKey) return 260
-      if (lowerToken.startsWith(normalizedKey)) return 240
-      if (lowerToken.includes(normalizedKey)) return 180
-    }
+  const tokenScan = getTokenScan()
+  if (tokenScan.firstMatchScore > 0) {
+    return tokenScan.firstMatchScore
   }
 
   // Check source.id match for features as a low-confidence fallback.
@@ -440,15 +450,57 @@ function calculateMatchScore(item: TuffItem, searchKey?: string): number {
   return 0
 }
 
-export function calculateSortScore(item: TuffItem, searchKey?: string): number {
+function calculateSortScoreWithContext(item: TuffItem, ctx: SortQueryContext): number {
   // A path action carries its own ordinal and leads everything else; see PATH_ACTION_SCORE_BASE.
   const pathActionScore = getPathActionScore(item)
   if (pathActionScore !== null) return pathActionScore
 
-  const matchScore = calculateMatchScore(item, searchKey)
+  const { normalizedKey } = ctx
+  const titleLower = item.render.basic?.title?.toLowerCase() || ''
+  const hasDirectTitleMatch =
+    normalizedKey.length > 0 && titleLower.length > 0 && titleLower.includes(normalizedKey)
+  const titleStartsWithKey = hasDirectTitleMatch && titleLower.startsWith(normalizedKey)
+  const matchSource = getMatchSource(item)
+
+  let cachedTokenScan: SearchTokenScan | null = null
+  const getTokenScan = (): SearchTokenScan => {
+    if (!cachedTokenScan) {
+      const needsFullTokenScan = item.kind === 'app' && normalizedKey.length >= 2
+      cachedTokenScan = scanSearchTokens(item, normalizedKey, !needsFullTokenScan)
+    }
+    return cachedTokenScan
+  }
+
+  const matchScore = calculateMatchScoreWithPrepared(
+    item,
+    ctx,
+    titleLower,
+    hasDirectTitleMatch,
+    titleStartsWithKey,
+    matchSource,
+    getTokenScan
+  )
   const kindBias = getKindBias(item)
-  const appTitleIntentBonus = getAppTitleIntentBonus(item, searchKey)
-  const appAliasIntentBonus = getAppAliasIntentBonus(item, searchKey)
+
+  let appTitleIntentBonus = 0
+  let appAliasIntentBonus = 0
+  if (item.kind === 'app' && normalizedKey.length >= 2) {
+    if (hasDirectTitleMatch) {
+      appTitleIntentBonus =
+        titleStartsWithKey ||
+        hasTitleWordPrefixMatch(titleLower, normalizedKey, ctx.keyHasWordDelimiter)
+          ? APP_TITLE_PREFIX_INTENT_BONUS
+          : APP_TITLE_SUBSTRING_INTENT_BONUS
+    }
+
+    const tokenScan = getTokenScan()
+    if (tokenScan.hasExact) {
+      appAliasIntentBonus = APP_EXACT_TOKEN_INTENT_BONUS
+    } else if (!hasDirectTitleMatch && tokenScan.hasPrefix) {
+      appAliasIntentBonus = APP_PREFIX_TOKEN_INTENT_BONUS
+    }
+  }
+
   let recency = item.scoring?.recency || 0
 
   // 使用增强的频率计算（从 meta.usageStats 读取）
@@ -459,10 +511,25 @@ export function calculateSortScore(item: TuffItem, searchKey?: string): number {
     frequency = calculateSearchBehaviorScore(item.meta.usageStats)
   }
 
-  if (isLowConfidenceFeatureRecall(item, searchKey)) {
-    frequency = Math.min(frequency, LOW_CONFIDENCE_FEATURE_FREQUENCY_CAP)
-    recency = Math.min(recency, LOW_CONFIDENCE_FEATURE_RECENCY_CAP)
+  if (item.kind === 'feature' && normalizedKey.length > 0 && !hasDirectTitleMatch) {
+    const isLowConfidence =
+      matchSource === 'token' ||
+      matchSource === 'fuzzy-token' ||
+      getTokenScan().hasAnyMatch ||
+      Boolean(item.source?.id?.toLowerCase().includes(normalizedKey))
+    if (isLowConfidence) {
+      frequency = Math.min(frequency, LOW_CONFIDENCE_FEATURE_FREQUENCY_CAP)
+      recency = Math.min(recency, LOW_CONFIDENCE_FEATURE_RECENCY_CAP)
+    }
   }
+
+  const appDestinationIntentBonus =
+    ctx.destinationItemId !== null &&
+    item.source?.type === 'system' &&
+    item.source.id === APP_DESTINATION_PROVIDER_ID &&
+    item.id === ctx.destinationItemId
+      ? APP_DESTINATION_INTENT_BONUS
+      : 0
 
   // Scoring formula:
   // 1) matchScore 主导排序，避免按 kind 强制置顶；
@@ -473,33 +540,32 @@ export function calculateSortScore(item: TuffItem, searchKey?: string): number {
   // 6) 补全学习（meta.completion）作为 match 项的有界乘子，让"该前缀历史执行过"的结果在同分时前置。
   const completionBoost = getCompletionBoostFactor(item)
   const frequencyWeighted = Math.log1p(Math.max(0, frequency)) * getFrequencyWeightFactor(item)
-  const finalScore =
+  return (
     matchScore * MATCH_SCORE_MULTIPLIER * completionBoost +
     frequencyWeighted * FREQUENCY_SCORE_MULTIPLIER +
     recency * RECENCY_SCORE_MULTIPLIER +
     kindBias * KIND_SCORE_MULTIPLIER +
     appTitleIntentBonus +
     appAliasIntentBonus +
-    getAppDestinationIntentBonus(item, searchKey)
+    appDestinationIntentBonus
+  )
+}
 
-  return finalScore
+export function calculateSortScore(item: TuffItem, searchKey?: string): number {
+  return calculateSortScoreWithContext(item, createSortQueryContext(searchKey))
 }
 
 export const tuffSorter: ISortMiddleware = {
   name: 'tuff-sorter',
   sort: (items: TuffItem[], query: TuffQuery) => {
-    const searchKey = query.text?.trim().toLowerCase()
-
-    const isPinnedItem = (item: TuffItem): boolean => {
-      return Boolean(item.meta?.pinned?.isPinned)
-    }
+    const queryContext = createSortQueryContext(query.text)
 
     // Use the Schwartzian transform (decorate-sort-undecorate) for performance.
-    // Decorate: Calculate the sort score for each item once.
+    // Decorate: Calculate the sort score for each item once with shared normalized query context.
     const decoratedItems = items.map((item) => ({
       item,
-      score: calculateSortScore(item, searchKey),
-      pinned: isPinnedItem(item)
+      score: calculateSortScoreWithContext(item, queryContext),
+      pinned: Boolean(item.meta?.pinned?.isPinned)
     }))
 
     // Sort: The comparison function is now a simple number comparison.

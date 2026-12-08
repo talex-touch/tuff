@@ -219,6 +219,7 @@ export class FileSystemWatcherModule extends BaseModule {
   name: ModuleKey = FileSystemWatcherModule.key
   private watchers: Map<number, chokidar.FSWatcher | MacOSFileWatcher> = new Map()
   private watchedPaths: Set<string> = new Set()
+  private watchedPathDepths: Map<string, number> = new Map()
   private pendingPaths: Map<string, PendingPath> = new Map()
   private pendingAdditions: Set<string> = new Set()
   private destroyed = false
@@ -431,7 +432,24 @@ export class FileSystemWatcherModule extends BaseModule {
     await watcher.add(p)
     if (this.destroyed) return
     this.watchedPaths.add(p)
+    this.watchedPathDepths.set(p, depth)
     fileSystemWatcherLog.info(`Now watching path: ${p} with depth: ${depth}`)
+  }
+
+  public async removePath(p: string): Promise<void> {
+    this.pendingPaths.delete(p)
+    this.pendingAdditions.delete(p)
+    const depth = this.watchedPathDepths.get(p)
+    this.watchedPathDepths.delete(p)
+    this.watchedPaths.delete(p)
+    if (depth === undefined) return
+    const watcher = this.watchers.get(depth)
+    if (!watcher) return
+    try {
+      await Promise.resolve(watcher.unwatch(p))
+    } catch (error) {
+      fileSystemWatcherLog.warn(`Failed to unwatch path ${p}`, { error })
+    }
   }
 
   public async addPath(p: string, depth: number = isMac ? 1 : 4): Promise<void> {
@@ -547,6 +565,7 @@ export class FileSystemWatcherModule extends BaseModule {
     this.closeWatchersPromise = (async () => {
       await Promise.all(watchers.map((watcher) => watcher.close()))
       this.watchedPaths.clear()
+      this.watchedPathDepths.clear()
       this.pendingAdditions.clear()
       fileSystemWatcherLog.info(`Closed ${watchers.length} native watcher(s)`)
     })()

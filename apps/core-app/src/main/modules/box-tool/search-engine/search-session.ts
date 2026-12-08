@@ -60,6 +60,34 @@ function cloneSerializable<T>(value: T): T {
   return structuredClone(value)
 }
 
+/**
+ * Clones a `TuffQuery` once at session ingress. Plain text-only queries (the common keystroke path)
+ * avoid `structuredClone` overhead while nested inputs/context still take a full structured clone.
+ */
+function cloneQueryOnce(query: TuffQuery): TuffQuery {
+  const hasInputs = Array.isArray(query.inputs) && query.inputs.length > 0
+  const hasContext = query.context !== undefined && query.context !== null
+  if (!hasInputs && !hasContext) {
+    const record = query as unknown as Record<string, unknown>
+    let plain = true
+    for (const key of Object.keys(record)) {
+      const value = record[key]
+      if (value !== null && typeof value === 'object') {
+        if (key === 'inputs' && Array.isArray(value) && value.length === 0) continue
+        plain = false
+        break
+      }
+    }
+    if (plain) {
+      return {
+        ...query,
+        ...(Array.isArray(query.inputs) ? { inputs: [] } : {})
+      }
+    }
+  }
+  return structuredClone(query)
+}
+
 function cloneCaller(caller: SearchCallerIdentity): Readonly<SearchCallerIdentity> {
   return Object.freeze({ ...caller })
 }
@@ -130,7 +158,7 @@ export class SearchSession {
     onDeliveryError?: (error: unknown, session: SearchSession) => void
   }) {
     this.caller = cloneCaller(options.caller)
-    this.query = Object.freeze(cloneSerializable(options.query))
+    this.query = Object.freeze(cloneQueryOnce(options.query))
     this.activations = toActivationMap(options.activations)
     this.sink = options.sink ?? {}
     this.onTerminal = options.onTerminal

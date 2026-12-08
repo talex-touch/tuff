@@ -634,6 +634,10 @@ function createDbUtilsInternal(
     async addUsageLog(log: typeof schema.usageLogs.$inferInsert) {
       return db.insert(schema.usageLogs).values(log).returning()
     },
+    async addUsageLogs(logs: Array<typeof schema.usageLogs.$inferInsert>) {
+      if (logs.length === 0) return []
+      return db.insert(schema.usageLogs).values(logs).returning()
+    },
     async incrementUsageTrendDaily(sourceId: string, itemId: string, timestamp = new Date()) {
       const day = Math.floor(timestamp.getTime() / 86_400_000)
       return db

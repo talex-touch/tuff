@@ -18,7 +18,6 @@ import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import process from 'node:process'
 import { StorageList, TuffSearchResultBuilder, type TuffItem } from '@talex-touch/utils'
-import { fileFilterService } from '@talex-touch/utils/common/file-filter-service'
 import { getLogger } from '@talex-touch/utils/common/logger'
 import { PollingService } from '@talex-touch/utils/common/utils/polling'
 import { getTuffTransportMain } from '@talex-touch/utils/transport/main'
@@ -31,7 +30,6 @@ import {
 } from '../../../core/eventbus/touch-event'
 import { createDbUtils } from '../../../db/utils'
 import { enterPerfContext } from '../../../utils/perf-context'
-import { normalizeResultFilePath } from '../../../utils/local-renderable-assets'
 import { databaseModule } from '../../database'
 import { getBoxToolDefaultPluginSearchProviders } from '../ports/plugin-host-port'
 import {
@@ -109,6 +107,8 @@ import { resolvePreviousAppContext, withPreviousAppContext } from './app-launch-
 import type { UsageEntryPoint } from './usage-entry-point'
 import { resolveUsageIdentity } from './usage-identity'
 import {
+  dropMissingIndexedFilesAsync,
+  filterSearchItemsOnce,
   isDeferredSemanticQueryEligible,
   isIndexOwnedFileItem,
   toQueryHash
@@ -304,7 +304,7 @@ export class SearchEngineCore
   }
 
   private filterCurrentFileScope(items: TuffItem[]): TuffItem[] {
-    const filtered = fileFilterService.filterSearchItems(items)
+    const filtered = filterSearchItemsOnce(items)
     let accepted: TuffItem[] | null = null
     for (let index = 0; index < filtered.length; index += 1) {
       const item = filtered[index]
@@ -320,32 +320,6 @@ export class SearchEngineCore
       if (accepted) accepted.push(item)
     }
     return accepted ?? filtered
-  }
-
-  /**
-   * A cached hit re-checks that each index-owned file still exists, as the file provider does on a
-   * fresh search. A deleted directory tree leaves the index through a subtree reconcile that yields
-   * to foreground search (`waitForIndexMaintenanceIdle`), so its rows -- and the commit that would
-   * reject this entry on revision -- can trail the deletion by seconds while the user keeps typing.
-   * Without this check a query repeated inside the TTL showed the deleted files until it expired.
-   */
-  private dropMissingIndexedFiles(items: TuffItem[]): TuffItem[] {
-    let kept: TuffItem[] | null = null
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index]
-      const filePath = item.meta?.file?.path
-      if (
-        isIndexOwnedFileItem(item, FILE_INDEXED_SOURCE_ID) &&
-        typeof filePath === 'string' &&
-        filePath.trim() &&
-        'missing' in normalizeResultFilePath(filePath)
-      ) {
-        if (!kept) kept = items.slice(0, index)
-        continue
-      }
-      if (kept) kept.push(item)
-    }
-    return kept ?? items
   }
 
   /**
@@ -531,6 +505,7 @@ export class SearchEngineCore
     if (this.startupServicesStarted) return
     this.startupServicesStarted = true
     this.usageSummaryService?.start()
+    void this.queryCompletionService?.warmup?.()
     if (this.indexingRuntime) {
       const controller = new AbortController()
       this.initialAppScanController = controller
@@ -571,6 +546,7 @@ export class SearchEngineCore
 
   public completePrivacyRetentionCleanup(): void {
     this.searchUsageService.invalidateRetentionCaches()
+    this.queryCompletionService?.invalidateCache?.()
     this.cacheTelemetry.recordInvalidation('privacy-cleanup', this.searchCache.size)
     this.searchCache.clear()
     // Clears the in-memory instants synchronously, then reloads only what survived the cutoff.
@@ -745,27 +721,19 @@ export class SearchEngineCore
       let usageStatsDuration = 0
       let completionDuration = 0
 
-      if (enrichmentMode === 'full' && includeCompletion) {
+      if (enrichmentMode === 'full') {
         const usageStatsStartedAt = performance.now()
         const usageStatsContext = enterPerfContext('Search.usageStats', {
           sessionId,
           itemCount: items.length
         })
-        const usageStatsPromise = this._injectUsageStats(items).finally(() => {
+        const usageAndPinnedPromise = this._enrichUsageAndPinned(items).finally(() => {
           usageStatsDuration = performance.now() - usageStatsStartedAt
           usageStatsContext()
         })
 
-        const pinnedContext = enterPerfContext('Search.pinned', {
-          sessionId,
-          itemCount: items.length
-        })
-        const pinnedPromise = this._injectPinnedState(items).finally(() => {
-          pinnedContext()
-        })
-
         let completionPromise: Promise<void> = Promise.resolve()
-        if (this.queryCompletionService) {
+        if (includeCompletion && this.queryCompletionService) {
           const completionStartedAt = performance.now()
           const completionContext = enterPerfContext('Search.completion', {
             sessionId,
@@ -779,23 +747,7 @@ export class SearchEngineCore
             })
         }
 
-        await Promise.all([usageStatsPromise, pinnedPromise, completionPromise])
-      } else if (enrichmentMode === 'full') {
-        const usageStatsStartedAt = performance.now()
-        const usageStatsContext = enterPerfContext('Search.usageStats', {
-          sessionId,
-          itemCount: items.length
-        })
-        await this._injectUsageStats(items)
-        usageStatsDuration = performance.now() - usageStatsStartedAt
-        usageStatsContext()
-
-        const pinnedContext = enterPerfContext('Search.pinned', {
-          sessionId,
-          itemCount: items.length
-        })
-        await this._injectPinnedState(items)
-        pinnedContext()
+        await Promise.all([usageAndPinnedPromise, completionPromise])
       }
 
       const sortingContext = enterPerfContext(
@@ -905,7 +857,6 @@ export class SearchEngineCore
       throw new OnboardingGateError(onboardingDecision)
     }
 
-    const requestQuery = structuredClone(query)
     const caller: SearchCallerIdentity = context?.caller ?? {
       kind: 'background',
       id: `background:${crypto.randomUUID()}`
@@ -916,12 +867,23 @@ export class SearchEngineCore
         : context.activations
     const session = this.sessionRegistry.create({
       caller,
-      query: requestQuery,
+      query,
       activations,
       sink: context?.sink,
       sourceAppContext: caller.kind === 'core-box' ? resolvePreviousAppContext() : undefined
     })
-    const result = this.executeSearch(requestQuery, session)
+    const executionQuery: TuffQuery = {
+      ...session.query,
+      ...(session.query.inputs
+        ? {
+            inputs:
+              session.query.inputs.length > 0
+                ? session.query.inputs.map((input) => ({ ...input }))
+                : []
+          }
+        : {})
+    }
+    const result = this.executeSearch(executionQuery, session)
       .then(async (initialResult) => {
         await session.publishSnapshot(initialResult)
         return initialResult
@@ -1030,8 +992,9 @@ export class SearchEngineCore
     if (cacheOutcome === 'hit' && cachedEntry) {
       this.cacheTelemetry.recordHit(cachedAgeMs, cachedEntry.result.duration)
       const cachedResult = materializeCachedSearchResult(cachedEntry.result, sessionId)
-      cachedResult.items = this.dropMissingIndexedFiles(
-        this.filterCurrentFileScope(cachedResult.items ?? [])
+      cachedResult.items = await dropMissingIndexedFilesAsync(
+        this.filterCurrentFileScope(cachedResult.items ?? []),
+        FILE_INDEXED_SOURCE_ID
       )
       const cachedItems = cachedResult.items.length
       this.logSearchTrace({
@@ -1616,12 +1579,8 @@ export class SearchEngineCore
     await this.searchUsageService.recordSearch(sessionId, query)
   }
 
-  private async _injectUsageStats(items: TuffItem[]): Promise<void> {
-    await this.searchUsageService.injectUsageStats(items)
-  }
-
-  private async _injectPinnedState(items: TuffItem[]): Promise<void> {
-    await this.searchUsageService.injectPinnedState(items)
+  private async _enrichUsageAndPinned(items: TuffItem[]): Promise<void> {
+    await this.searchUsageService.enrichUsageAndPinned(items)
   }
 
   private invalidatePinnedCache(): void {
