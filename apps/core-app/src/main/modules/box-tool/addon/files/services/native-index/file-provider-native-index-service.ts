@@ -340,6 +340,7 @@ export class FileProviderNativeIndexService {
   private async performFullScan(roots: string[]): Promise<void> {
     if (!this.arena || this.stopping) return
     const rootsKey = buildWatchRootsKey(roots)
+    const scanStartSeq = this.fsEvents.captureRootInvalidationSeq()
     const preScanCheckpoint = getFseventsVolumeCheckpoint(roots[0]!)
     const stats = await this.arena.indexRoots(roots, this.getFilterOptions())
 
@@ -352,7 +353,7 @@ export class FileProviderNativeIndexService {
       lastEventId: preScanCheckpoint.currentEventId ?? null,
       updatedAt: Date.now()
     }
-    this.fsEvents.recordRootScanCompleted(roots)
+    this.fsEvents.recordRootScanCompleted(roots, { upToSeq: scanStartSeq })
     this.snapshotDirtyGeneration += 1
     this.checkpointDirtyGeneration += 1
     await this.persistCurrentSnapshot()
@@ -434,7 +435,13 @@ export class FileProviderNativeIndexService {
     }
     this.snapshotSaveTimer = setTimeout(() => {
       this.snapshotSaveTimer = null
-      if (!this.arena || this.stopping) return
+      if (
+        !this.arena ||
+        this.stopping ||
+        (!this.hasPendingSnapshotChanges() && !this.hasPendingCheckpointChanges())
+      ) {
+        return
+      }
       const savePromise = this.hasPendingSnapshotChanges()
         ? this.persistCurrentSnapshot()
         : this.persistCurrentCheckpoint()

@@ -383,15 +383,16 @@ describe('watched subtree reconcile against the search index reader', () => {
 
   it('aborts and awaits an in-flight deferred broad-root reconcile when stop() is called', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const secondScanGate: { release: (() => void) | null } = { release: null }
+    let harness: ReturnType<typeof createHarness> | null = null
     try {
       vi.setSystemTime(1_765_000_000_000)
       let scanCount = 0
-      let releaseSecondScan: (() => void) | null = null
       let secondScanStarted = false
       let secondScanAborted = false
       let secondScanExited = false
 
-      const harness = createHarness(
+      harness = createHarness(
         {},
         {
           isWatchRoot: (scope) => scope === parent,
@@ -406,7 +407,7 @@ describe('watched subtree reconcile against the search index reader', () => {
             secondScanStarted = true
             try {
               await new Promise<void>((resolve) => {
-                releaseSecondScan = resolve
+                secondScanGate.release = resolve
                 signal?.addEventListener(
                   'abort',
                   () => {
@@ -430,7 +431,12 @@ describe('watched subtree reconcile against the search index reader', () => {
 
       // Trigger the deferred reconcile and wait until the scan starts (real fs.lstat runs before scan).
       await vi.advanceTimersByTimeAsync(FILE_WATCH_SUBTREE_ROOT_COOLDOWN_MS)
+      let waitTicks = 0
       while (!secondScanStarted) {
+        if (waitTicks >= 50) {
+          throw new Error('Timed out waiting for deferred broad-root reconcile scan to start')
+        }
+        waitTicks += 1
         await new Promise<void>((resolve) => setImmediate(resolve))
       }
 
@@ -443,12 +449,15 @@ describe('watched subtree reconcile against the search index reader', () => {
       expect(secondScanAborted).toBe(true)
       expect(stopResolved).toBe(false)
 
-      releaseSecondScan!()
+      secondScanGate.release!()
+      secondScanGate.release = null
       await stopPromise
       expect(secondScanExited).toBe(true)
       expect(stopResolved).toBe(true)
       expect(harness.service.getDeferredRootCount()).toBe(0)
     } finally {
+      secondScanGate.release?.()
+      await harness?.service.stop()
       vi.useRealTimers()
     }
   })
@@ -672,7 +681,7 @@ describe('watched subtree reconcile against the search index reader', () => {
 
       // Case C: Fresh request arriving for the same root while a failing retry is in flight merges cleanly.
       let mergeScanCalls = 0
-      let releaseFailingSweep: (() => void) | null = null
+      const failingSweepGate: { release: (() => void) | null } = { release: null }
       let failingSweepEntered = false
       const mergeReasons: Array<string | undefined> = []
       const mergeWarn = vi.fn()
@@ -691,7 +700,7 @@ describe('watched subtree reconcile against the search index reader', () => {
             if (mergeScanCalls === 2) {
               failingSweepEntered = true
               await new Promise<void>((resolve) => {
-                releaseFailingSweep = resolve
+                failingSweepGate.release = resolve
               })
               throw new Error('transient sweep persistence failure')
             }
@@ -722,34 +731,43 @@ describe('watched subtree reconcile against the search index reader', () => {
       })
 
       // Fire deferred reconcile #1; its scan updates cooldown, then persistMissingScope pauses before throwing.
-      await vi.advanceTimersByTimeAsync(9_000)
-      while (!failingSweepEntered) {
-        await new Promise<void>((resolve) => setImmediate(resolve))
+      try {
+        await vi.advanceTimersByTimeAsync(9_000)
+        let sweepWaitTicks = 0
+        while (!failingSweepEntered) {
+          if (sweepWaitTicks >= 50) {
+            throw new Error('Timed out waiting for failing deferred sweep to enter')
+          }
+          sweepWaitTicks += 1
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
+
+        // While deferred reconcile #1 is still in flight, a fresh request arrives and hits cooldown.
+        await mergeHarness.service.reconcile({
+          sourceId: 'file-provider',
+          roots: [root(parent)],
+          reason: 'fresh-inflight-reason'
+        })
+        expect(mergeHarness.service.getDeferredRootCount()).toBe(1)
+
+        // Now deferred reconcile #1 throws; retry merges cleanly into the existing fresh entry (count remains 1).
+        failingSweepGate.release!()
+        failingSweepGate.release = null
+        await mergeHarness.service.waitForDeferredReconciles()
+        expect(mergeHarness.service.getDeferredRootCount()).toBe(1)
+        expect(mergeWarn).toHaveBeenCalledTimes(1)
+
+        // Advance across retry/cooldown -> merged request executes carrying the fresher reason and clears cleanly.
+        await vi.advanceTimersByTimeAsync(10_000)
+        await mergeHarness.service.waitForDeferredReconciles()
+        expect(mergeScanCalls).toBe(3)
+        expect(mergeReasons).toContain('fresh-inflight-reason')
+        expect(mergeHarness.service.getDeferredRootCount()).toBe(0)
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        failingSweepGate.release?.()
+        await mergeHarness.service.stop()
       }
-
-      // While deferred reconcile #1 is still in flight, a fresh request arrives and hits cooldown.
-      await mergeHarness.service.reconcile({
-        sourceId: 'file-provider',
-        roots: [root(parent)],
-        reason: 'fresh-inflight-reason'
-      })
-      expect(mergeHarness.service.getDeferredRootCount()).toBe(1)
-
-      // Now deferred reconcile #1 throws; retry merges cleanly into the existing fresh entry (count remains 1).
-      releaseFailingSweep!()
-      await mergeHarness.service.waitForDeferredReconciles()
-      expect(mergeHarness.service.getDeferredRootCount()).toBe(1)
-      expect(mergeWarn).toHaveBeenCalledTimes(1)
-
-      // Advance across retry/cooldown -> merged request executes carrying the fresher reason and clears cleanly.
-      await vi.advanceTimersByTimeAsync(10_000)
-      await mergeHarness.service.waitForDeferredReconciles()
-      expect(mergeScanCalls).toBe(3)
-      expect(mergeReasons).toContain('fresh-inflight-reason')
-      expect(mergeHarness.service.getDeferredRootCount()).toBe(0)
-      expect(vi.getTimerCount()).toBe(0)
-
-      await mergeHarness.service.stop()
     } finally {
       vi.useRealTimers()
     }

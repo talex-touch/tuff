@@ -567,14 +567,13 @@ impl ArenaState {
         extra_upserts: Vec<RawScannedEntry>,
         scan_ms: f64,
     ) -> ReconcileGroupsOutcome {
-        let prefix_marked = self.remove_prefixes_internal(removed_prefixes, true);
-        let mut explicit_removed = 0usize;
+        let mut pending_marked = self.remove_prefixes_internal(removed_prefixes, true);
         for p in removed_paths {
-            explicit_removed += usize::from(self.remove_full_path_internal(p, false));
+            pending_marked += usize::from(self.remove_full_path_internal(p, true));
         }
 
         let total_entries: usize = groups.iter().map(ScannedDirGroup::len).sum();
-        let expected_net_new = total_entries.saturating_sub(prefix_marked);
+        let expected_net_new = total_entries.saturating_sub(pending_marked);
         if expected_net_new > 0 {
             self.reserve_additional_records(expected_net_new);
         }
@@ -624,9 +623,9 @@ impl ArenaState {
             }
         }
 
-        let net_prefix_removed = prefix_marked.saturating_sub(revived_pending);
-        mutated_count += net_prefix_removed + explicit_removed;
-        if net_prefix_removed > 0 {
+        let net_pending_removed = pending_marked.saturating_sub(revived_pending);
+        mutated_count += net_pending_removed;
+        if net_pending_removed > 0 {
             for rec in &mut self.records {
                 if rec.is_reconcile_pending() {
                     rec.set_reconcile_pending(false);
@@ -1417,5 +1416,61 @@ mod tests {
         assert!(arena.has_full_path("/watch/live/delta-100.txt"));
         assert!(arena.has_full_path("/watch/bulk-69/bulk-doc-69-0.txt"));
         assert!(!arena.has_full_path("/watch/bulk-0/bulk-doc-0-0.txt"));
+    }
+
+    #[test]
+    fn reconcile_groups_tracks_exact_removed_paths_with_pending_revival_semantics() {
+        let mut arena = ArenaState::new();
+        arena.upsert("/outside", "same.md", false, 100);
+        arena.upsert("/outside", "changed.md", false, 100);
+        arena.upsert("/outside", "gone.md", false, 100);
+        arena.upsert("/outside", "keep.md", false, 100);
+
+        // 1. Exact remove + identical extra_upsert => 0 mutations.
+        let same_outcome = arena.reconcile_groups(
+            &[],
+            &["/outside/same.md".to_string()],
+            vec![],
+            vec![RawScannedEntry {
+                dir: "/outside".to_string(),
+                name: "same.md".to_string(),
+                is_dir: false,
+                mtime_sec: 100,
+            }],
+            1.0,
+        );
+        assert_eq!(same_outcome.mutated_count, 0);
+        assert!(arena.has_full_path("/outside/same.md"));
+        assert_eq!(arena.active_files, 4);
+        assert_eq!(arena.tombstones, 0);
+        assert!(arena.records.iter().all(|rec| !rec.is_reconcile_pending()));
+
+        // 2. Exact remove + changed-metadata extra_upsert => 1 mutation (not 2).
+        let changed_outcome = arena.reconcile_groups(
+            &[],
+            &["/outside/changed.md".to_string()],
+            vec![],
+            vec![RawScannedEntry {
+                dir: "/outside".to_string(),
+                name: "changed.md".to_string(),
+                is_dir: false,
+                mtime_sec: 200,
+            }],
+            1.0,
+        );
+        assert_eq!(changed_outcome.mutated_count, 1);
+        assert!(arena.has_full_path("/outside/changed.md"));
+        assert_eq!(arena.active_files, 4);
+        assert_eq!(arena.tombstones, 0);
+        assert!(arena.records.iter().all(|rec| !rec.is_reconcile_pending()));
+
+        // 3. Exact remove only => 1 mutation, record removed cleanly with pending flag cleared.
+        let remove_only_outcome =
+            arena.reconcile_groups(&[], &["/outside/gone.md".to_string()], vec![], vec![], 1.0);
+        assert_eq!(remove_only_outcome.mutated_count, 1);
+        assert!(!arena.has_full_path("/outside/gone.md"));
+        assert!(arena.has_full_path("/outside/keep.md"));
+        assert_eq!(arena.active_files, 3);
+        assert!(arena.records.iter().all(|rec| !rec.is_reconcile_pending()));
     }
 }
