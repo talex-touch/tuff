@@ -9,6 +9,7 @@ import type {
   NativeScanFilterOptions
 } from '@talex-touch/tuff-native/file-index'
 import {
+  NATIVE_FSEVENTS_FLAG_USER_DROPPED,
   NATIVE_FSEVENTS_RECONCILE_MAX_WORKERS,
   NATIVE_ROOT_MUST_SCAN_COOLDOWN_MS,
   NativeIndexFsEventsController,
@@ -2570,6 +2571,253 @@ describe('native-index-fsevents', () => {
       expect(applyDeltaAsync.mock.calls[0]?.[2]).toEqual(['/watch-ok/deleted-sub'])
       expect(checkpoint?.lastEventId).toBe('112')
       expect(checkpoint?.deferredMustScanRoots).toEqual(['/watch-err'])
+      await controller.stop()
+    })
+  })
+
+  describe('Delta WAL handoff and FSEvents overflow recovery', () => {
+    it('passes walSnapshotPath to reconcileSubtrees, sets walAppended, and attaches deltaPayload on applyDeltaAsync', async () => {
+      const applyDeltaAsync = vi.fn<NonNullable<NativeFileArenaHandle['applyDeltaAsync']>>(
+        async () => createStats()
+      )
+      const reconcileSubtrees = vi.fn(async () => ({
+        stats: { ...createStats(), activeCount: 10 },
+        scannedCount: 10,
+        mutatedCount: 3,
+        newRecentFilePaths: [],
+        settleCandidatePaths: []
+      }))
+      const onDeltaApplied = vi.fn()
+      const persistenceRuns: string[] = []
+
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta: () => createStats(),
+            applyDeltaAsync,
+            reconcileSubtrees,
+            hasPath: () => false
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => null,
+        setCheckpoint: vi.fn(),
+        getWalSnapshotPath: () => '/tmp/storage/file-index.arena.bin',
+        runExclusivePersistence: async (fn) => {
+          persistenceRuns.push('begin')
+          const out = await fn()
+          persistenceRuns.push('end')
+          return out
+        },
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied,
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn: vi.fn(),
+        lstat: async () => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          mtimeMs: 1_700_000_000_000
+        })
+      })
+
+      // 1. Subtree reconcile passes walSnapshotPath under exclusive persistence and marks walAppended=true.
+      controller.handleFsEvents([createEvent('/watch/sub', { kind: 'dir', action: 'must-scan' })])
+      await controller.flushPendingEvents()
+
+      expect(reconcileSubtrees).toHaveBeenCalledWith(
+        ['/watch/sub'],
+        [],
+        [],
+        [],
+        expect.objectContaining({
+          walSnapshotPath: '/tmp/storage/file-index.arena.bin'
+        })
+      )
+      expect(persistenceRuns).toEqual(['begin', 'end'])
+      expect(onDeltaApplied).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          walAppended: true
+        })
+      )
+
+      // 2. Incremental applyDeltaAsync emits deltaPayload so the service appends to Delta WAL.
+      controller.handleFsEvents([createEvent('/watch/docs/readme.md', { action: 'modified' })])
+      await controller.flushPendingEvents()
+
+      expect(applyDeltaAsync).toHaveBeenCalledTimes(1)
+      expect(onDeltaApplied).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          walAppended: false,
+          deltaPayload: expect.objectContaining({
+            upserts: [expect.objectContaining({ dir: '/watch/docs', name: 'readme.md' })]
+          })
+        })
+      )
+    })
+
+    it('runs applyDeltaAsync and appendDeltaWal atomically inside a single runExclusivePersistence turn', async () => {
+      const order: string[] = []
+      const applyDeltaAsync = vi.fn(async () => {
+        order.push('applyDeltaAsync')
+        return createStats()
+      })
+      const appendDeltaWal = vi.fn(async () => {
+        order.push('appendDeltaWal')
+        return {
+          walBytes: 256,
+          frameCount: 1,
+          totalOps: 1,
+          snapshotBytes: 1024,
+          needsCompaction: true
+        }
+      })
+      const onDeltaApplied = vi.fn()
+
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta: () => createStats(),
+            applyDeltaAsync,
+            appendDeltaWal,
+            hasPath: () => false
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => null,
+        setCheckpoint: vi.fn(),
+        getWalSnapshotPath: () => '/tmp/storage/file-index.arena.bin',
+        runExclusivePersistence: async (fn) => {
+          order.push('exclusive:enter')
+          const out = await fn()
+          order.push('exclusive:exit')
+          return out
+        },
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied,
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn: vi.fn(),
+        lstat: async () => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          mtimeMs: 1_700_000_000_000
+        })
+      })
+
+      controller.handleFsEvents([createEvent('/watch/docs/inline-wal.md', { action: 'modified' })])
+      await controller.flushPendingEvents()
+
+      expect(order).toEqual([
+        'exclusive:enter',
+        'applyDeltaAsync',
+        'appendDeltaWal',
+        'exclusive:exit'
+      ])
+      expect(onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          walAppended: true,
+          walStats: expect.objectContaining({ needsCompaction: true })
+        })
+      )
+      expect(onDeltaApplied.mock.calls[0]?.[0]?.deltaPayload).toBeUndefined()
+    })
+
+    it('recovers from Rust FSEvents dropped-event counter and FLAG_USER_DROPPED via bounded subtree catch-up', async () => {
+      let dropped = 42
+      const takeDroppedEventCount = vi.fn(() => {
+        const current = dropped
+        dropped = 0
+        return current
+      })
+      const reconcileSubtrees = vi.fn(async () => ({
+        stats: { ...createStats(), activeCount: 5 },
+        scannedCount: 5,
+        mutatedCount: 2,
+        newRecentFilePaths: [],
+        settleCandidatePaths: []
+      }))
+      const logWarn = vi.fn()
+      let watcherCallback: ((events: NativeFsEventItem[]) => void) | null = null
+
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta: () => createStats(),
+            applyDeltaAsync: async () => createStats(),
+            reconcileSubtrees,
+            hasPath: () => false
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => null,
+        setCheckpoint: vi.fn(),
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied: vi.fn(),
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn,
+        createWatcher: () => ({
+          start: (_opts, cb) => {
+            watcherCallback = cb
+            return {
+              replayingSinceWhen: false,
+              checkpoint: { supported: true, volumeUuid: 'vol-overflow', currentEventId: '10' }
+            }
+          },
+          stop: vi.fn(),
+          isRunning: () => true,
+          takeDroppedEventCount
+        }),
+        lstat: async () => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => true,
+          mtimeMs: 1_700_000_000_000
+        })
+      })
+
+      controller.start(['/watch'], true)
+      expect(watcherCallback).toBeTypeOf('function')
+
+      // Simulate overflow signal: Rust reports 42 dropped events alongside a synthetic FLAG_USER_DROPPED event.
+      watcherCallback!([
+        createEvent('/watch/hot', {
+          eventId: '15',
+          kind: 'dir',
+          action: 'must-scan',
+          flags: NATIVE_FSEVENTS_FLAG_USER_DROPPED
+        })
+      ])
+      await controller.flushPendingEvents()
+
+      expect(takeDroppedEventCount).toHaveBeenCalled()
+      expect(reconcileSubtrees).toHaveBeenCalledTimes(1)
+      expect(logWarn).toHaveBeenCalledWith(
+        expect.stringContaining('dropped events'),
+        undefined,
+        expect.objectContaining({ newlyDropped: 42, totalDroppedEvents: 42 })
+      )
       await controller.stop()
     })
   })

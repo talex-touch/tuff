@@ -49,3 +49,26 @@ export async function awaitWithAbort(promise: Promise<void>, signal?: AbortSigna
     if (signal.aborted) abort()
   })
 }
+
+export async function awaitShutdownTaskWithTimeout(
+  task: Promise<unknown>,
+  label: string,
+  timeoutMs: number
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      reject(new Error(`FILE_PROVIDER_SHUTDOWN_PRODUCER_TIMEOUT:${label}`))
+    }, timeoutMs)
+    timeout.unref?.()
+    void task.then(
+      () => {
+        clearTimeout(timeout)
+        resolve()
+      },
+      (error) => {
+        clearTimeout(timeout)
+        reject(error)
+      }
+    )
+  })
+}

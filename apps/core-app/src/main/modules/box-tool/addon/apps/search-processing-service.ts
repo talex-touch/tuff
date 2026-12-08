@@ -7,7 +7,6 @@ import type {
 } from '@talex-touch/utils/search'
 import type { files as filesSchema } from '../../../../db/schema'
 import type { Range } from './highlighting-service'
-import fs from 'node:fs'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { startTiming, timingLogger } from '@talex-touch/utils'
@@ -22,7 +21,12 @@ import { formatLog, LogStyle, parseStringList } from './app-utils'
 import { resolveDisplayName } from './display-name-sync-utils'
 import { createLogger } from '../../../../utils/logger'
 import { isAppEntryEnabledExtensionMap } from './app-index-metadata'
-import { getAppIconCacheDirs, resolveExistingVersionedAppIconCachePath } from './app-icon-cache'
+import {
+  checkLocalFileExistsAsync,
+  clearAppIconExistenceCache,
+  localFileExistsSyncWithCache
+} from './app-icon-existence-cache'
+import { getAppIconCacheDirs, resolveVersionedAppIconCachePath } from './app-icon-cache'
 import { resolveAppSemanticAliases } from './app-semantic-catalog'
 import { resolveAppToolSourceIds } from './app-tool-source-catalog'
 
@@ -51,7 +55,11 @@ export function isSearchableAppRow(app: AppSearchRow): boolean {
   return isAppEntryEnabledExtensionMap(app.extensions)
 }
 
-function buildProcessedAppItem(app: AppSearchRow, match: AppMatchState): ProcessedTuffItem {
+function buildProcessedAppItem(
+  app: AppSearchRow,
+  match: AppMatchState,
+  resolvedIcon?: ResolvedAppIcon
+): ProcessedTuffItem {
   const uniqueId = app.extensions.appIdentity || app.path || app.extensions.bundleId || ''
   const name = app.name
   const displayName = resolveDisplayName(app.displayName, app.name)
@@ -61,7 +69,8 @@ function buildProcessedAppItem(app: AppSearchRow, match: AppMatchState): Process
   const launchKind = (app.extensions.launchKind as AppLaunchKind | null) || 'path'
   const description = app.extensions.description || ''
   const alternateNames = parseStringList(app.extensions[ALTERNATE_NAMES_EXTENSION_KEY])
-  const icon = resolveAppIcon(rawIconValue, app.path, app.extensions.bundleId || '')
+  const icon =
+    resolvedIcon ?? resolveAppIconSync(rawIconValue, app.path, app.extensions.bundleId || '')
   const rawInstalledAt = app.extensions.installedAt ? Number(app.extensions.installedAt) : NaN
   const createdAt =
     Number.isFinite(rawInstalledAt) && rawInstalledAt > 0
@@ -168,25 +177,45 @@ function buildProcessedAppItem(app: AppSearchRow, match: AppMatchState): Process
 
 type ResolvedAppIcon = { type: 'url' | 'class'; value: string; colorful?: boolean }
 
-function localFileExists(filePath: string): boolean {
-  try {
-    return fs.existsSync(filePath)
-  } catch {
-    return false
-  }
-}
+export { clearAppIconExistenceCache }
 
-function resolveMigratedAppIconCachePath(filePath: string): string | null {
+function collectMigratedAppIconCandidates(filePath: string): string[] {
   const normalizedPath = filePath.replace(/\\/g, '/')
   const match = /\/app-icons\/([^/]+)\/([^/]+)$/.exec(normalizedPath)
-  if (!match?.[1] || !match[2]) return null
+  if (!match?.[1] || !match[2]) return []
+  return getAppIconCacheDirs(match[1]).map((cacheDir) => path.join(cacheDir, match[2]!))
+}
 
-  for (const cacheDir of getAppIconCacheDirs(match[1])) {
-    const candidatePath = path.join(cacheDir, match[2])
-    if (localFileExists(candidatePath)) return candidatePath
+async function resolveMigratedAppIconCachePathAsync(filePath: string): Promise<string | null> {
+  for (const candidatePath of collectMigratedAppIconCandidates(filePath)) {
+    if (await checkLocalFileExistsAsync(candidatePath)) return candidatePath
   }
-
   return null
+}
+
+function resolveMigratedAppIconCachePathSync(filePath: string): string | null {
+  for (const candidatePath of collectMigratedAppIconCandidates(filePath)) {
+    if (localFileExistsSyncWithCache(candidatePath)) return candidatePath
+  }
+  return null
+}
+
+async function resolveExistingVersionedAppIconCachePathAsync(
+  appPath: string,
+  bundleId: string
+): Promise<string | null> {
+  const cachePath = resolveVersionedAppIconCachePath(appPath, bundleId)
+  if (!cachePath) return null
+  return (await checkLocalFileExistsAsync(cachePath)) ? cachePath : null
+}
+
+function resolveExistingVersionedAppIconCachePathSync(
+  appPath: string,
+  bundleId: string
+): string | null {
+  const cachePath = resolveVersionedAppIconCachePath(appPath, bundleId)
+  if (!cachePath) return null
+  return localFileExistsSyncWithCache(cachePath) ? cachePath : null
 }
 
 function isAddressableIconUrl(value: string): boolean {
@@ -197,7 +226,15 @@ function isAddressableIconUrl(value: string): boolean {
   }
 }
 
-function resolveAppIcon(rawIconValue: string, appPath: string, bundleId: string): ResolvedAppIcon {
+/**
+ * Search hot-path icon resolver: zero synchronous `fs.existsSync()` calls; uses the bounded TTL
+ * existence cache populated asynchronously via `fs.promises.access`.
+ */
+async function resolveAppIcon(
+  rawIconValue: string,
+  appPath: string,
+  bundleId: string
+): Promise<ResolvedAppIcon> {
   const iconValue = rawIconValue.trim()
 
   if (iconValue.startsWith('data:')) {
@@ -210,13 +247,13 @@ function resolveAppIcon(rawIconValue: string, appPath: string, bundleId: string)
 
   const localPath = resolveLocalFilePath(iconValue)
   if (localPath) {
-    if (localFileExists(localPath)) {
+    if (await checkLocalFileExistsAsync(localPath)) {
       return { type: 'url', value: toTfileUrl(localPath), colorful: true }
     }
 
     const recoveredIconPath =
-      resolveMigratedAppIconCachePath(localPath) ??
-      resolveExistingVersionedAppIconCachePath(appPath, bundleId)
+      (await resolveMigratedAppIconCachePathAsync(localPath)) ??
+      (await resolveExistingVersionedAppIconCachePathAsync(appPath, bundleId))
     return recoveredIconPath
       ? { type: 'url', value: toTfileUrl(recoveredIconPath), colorful: true }
       : { type: 'class', value: APP_FALLBACK_ICON }
@@ -226,10 +263,71 @@ function resolveAppIcon(rawIconValue: string, appPath: string, bundleId: string)
     return { type: 'url', value: iconValue, colorful: true }
   }
 
-  const recoveredIconPath = resolveExistingVersionedAppIconCachePath(appPath, bundleId)
+  const recoveredIconPath = await resolveExistingVersionedAppIconCachePathAsync(appPath, bundleId)
   return recoveredIconPath
     ? { type: 'url', value: toTfileUrl(recoveredIconPath), colorful: true }
     : { type: 'class', value: APP_FALLBACK_ICON }
+}
+
+/**
+ * Synchronous icon resolver for non-keystroke recommendation mapping; checks the async-warmed TTL
+ * cache first and falls back only on a cold cache miss.
+ */
+function resolveAppIconSync(
+  rawIconValue: string,
+  appPath: string,
+  bundleId: string
+): ResolvedAppIcon {
+  const iconValue = rawIconValue.trim()
+
+  if (iconValue.startsWith('data:')) {
+    return { type: 'url', value: iconValue, colorful: true }
+  }
+
+  if (iconValue.startsWith('tfile:')) {
+    return { type: 'url', value: iconValue, colorful: true }
+  }
+
+  const localPath = resolveLocalFilePath(iconValue)
+  if (localPath) {
+    if (localFileExistsSyncWithCache(localPath)) {
+      return { type: 'url', value: toTfileUrl(localPath), colorful: true }
+    }
+
+    const recoveredIconPath =
+      resolveMigratedAppIconCachePathSync(localPath) ??
+      resolveExistingVersionedAppIconCachePathSync(appPath, bundleId)
+    return recoveredIconPath
+      ? { type: 'url', value: toTfileUrl(recoveredIconPath), colorful: true }
+      : { type: 'class', value: APP_FALLBACK_ICON }
+  }
+
+  if (iconValue && isAddressableIconUrl(iconValue)) {
+    return { type: 'url', value: iconValue, colorful: true }
+  }
+
+  const recoveredIconPath = resolveExistingVersionedAppIconCachePathSync(appPath, bundleId)
+  return recoveredIconPath
+    ? { type: 'url', value: toTfileUrl(recoveredIconPath), colorful: true }
+    : { type: 'class', value: APP_FALLBACK_ICON }
+}
+
+/**
+ * Asynchronously warms the bounded icon-existence cache for a loaded app catalog so per-keystroke
+ * searches resolve icons from memory without disk probes.
+ */
+export async function warmAppIconExistenceCache(apps: readonly AppSearchRow[]): Promise<void> {
+  const batchSize = 16
+  for (let index = 0; index < apps.length; index += batchSize) {
+    const slice = apps.slice(index, index + batchSize)
+    await Promise.all(
+      slice.map((app) =>
+        resolveAppIcon(app.extensions.icon ?? '', app.path, app.extensions.bundleId || '').catch(
+          () => undefined
+        )
+      )
+    )
+  }
 }
 
 function getPinyinSyllables(text: string): string[] {
@@ -418,7 +516,7 @@ export async function processSearchResults(
 ): Promise<ProcessedTuffItem[]> {
   const processStart = startTiming()
   const queryText = query.text.trim()
-  const processedItems: ProcessedTuffItem[] = []
+  const matchedCandidates: Array<{ app: AppSearchRow; match: AppMatchState }> = []
 
   for (const app of apps) {
     if (!isSearchableAppRow(app)) {
@@ -462,17 +560,27 @@ export async function processSearchResults(
       continue
     }
 
-    processedItems.push(
-      buildProcessedAppItem(app, {
+    matchedCandidates.push({
+      app,
+      match: {
         highlights: result.matchRanges,
         alias: result.matchedAlias,
         score: normalizeAppMatchScore(result.score),
         source: resolveAppMatchSource(result),
         searchTokens: derived.searchTokens,
         toolSources: derived.toolSourceIds
-      })
-    )
+      }
+    })
   }
+
+  const resolvedIcons = await Promise.all(
+    matchedCandidates.map(({ app }) =>
+      resolveAppIcon(app.extensions.icon ?? '', app.path, app.extensions.bundleId || '')
+    )
+  )
+  const processedItems: ProcessedTuffItem[] = matchedCandidates.map(({ app, match }, index) =>
+    buildProcessedAppItem(app, match, resolvedIcons[index])
+  )
 
   // 结果按分数降序排序
   const sortedResults = processedItems.sort((a, b) => b.score - a.score)

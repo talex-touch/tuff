@@ -131,6 +131,7 @@ function createService(
     dbUtils?: unknown
     normalizePath?: (rawPath: string) => string
     runAutoIndexing?: () => Promise<boolean>
+    isNativeNonContentMode?: () => boolean
   } = {}
 ) {
   return new FileProviderWatchService({
@@ -139,6 +140,7 @@ function createService(
     getWatchDepthForPath: () => 1,
     normalizePath: input.normalizePath ?? ((rawPath) => rawPath),
     runAutoIndexing: input.runAutoIndexing ?? vi.fn(async () => true),
+    isNativeNonContentMode: input.isNativeNonContentMode,
     logDebug: vi.fn(),
     logWarn: vi.fn(),
     logError: vi.fn()
@@ -638,6 +640,54 @@ describe('file-provider-watch-service', () => {
 
     expect(service.getWatchPaths()).toEqual(['/tmp/tuff-index-a', '/tmp/tuff-index-b'])
     expect(service.getNormalizedWatchPaths()).toEqual(['/tmp/tuff-index-a', '/tmp/tuff-index-b'])
+  })
+
+  it('skips SQLite auto-scan timer, background task, and FileSystemWatcher in native non-content mode and activates them on toggle', async () => {
+    vi.useFakeTimers()
+    try {
+      let nativeNonContent = true
+      const runAutoIndexing = vi.fn(async () => true)
+      const subscribeToFileSystemEvents = vi.fn()
+      const { dbUtils, all } = createDbUtils([])
+      const service = createService({
+        dbUtils,
+        runAutoIndexing,
+        isNativeNonContentMode: () => nativeNonContent
+      })
+
+      service.initializeBackgroundTaskService()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(backgroundTaskMocks.registerTask).not.toHaveBeenCalled()
+      expect(runAutoIndexing).not.toHaveBeenCalled()
+
+      await expect(
+        service.shouldRunAutoIndexing({
+          isInitializing: false,
+          hasInitializationContext: true
+        })
+      ).resolves.toEqual({ allowed: false, reason: 'native-index-active' })
+      expect(all).not.toHaveBeenCalled()
+      expect(deviceIdleService.canRun).not.toHaveBeenCalled()
+
+      await service.ensureFileSystemWatchers({ subscribeToFileSystemEvents })
+      expect(FileSystemWatcher.addPath).not.toHaveBeenCalled()
+      expect(subscribeToFileSystemEvents).not.toHaveBeenCalled()
+      expect(service.isWatchPathRegistered()).toBe(false)
+
+      // Toggle contentIndexingEnabled false -> true (leaves native non-content mode).
+      nativeNonContent = false
+      await service.ensureFileSystemWatchers({ subscribeToFileSystemEvents })
+      expect(FileSystemWatcher.addPath).toHaveBeenCalledTimes(2)
+      expect(subscribeToFileSystemEvents).toHaveBeenCalledTimes(1)
+      expect(service.isWatchPathRegistered()).toBe(true)
+
+      service.initializeBackgroundTaskService()
+      expect(findRegisteredTask('file-index.auto-scan')).toBeDefined()
+      await vi.advanceTimersByTimeAsync(2_500)
+      expect(runAutoIndexing).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

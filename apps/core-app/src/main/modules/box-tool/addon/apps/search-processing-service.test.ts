@@ -4,7 +4,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { mapAppsToRecommendationItems, processSearchResults } from './search-processing-service'
+import {
+  clearAppIconExistenceCache,
+  mapAppsToRecommendationItems,
+  processSearchResults,
+  warmAppIconExistenceCache
+} from './search-processing-service'
 
 vi.mock('electron', () => ({
   app: {
@@ -65,6 +70,7 @@ function createAppSearchRow(
 
 describe('search-processing-service', () => {
   beforeEach(() => {
+    clearAppIconExistenceCache()
     fs.rmSync(path.join(os.tmpdir(), 'app-search-cache-root'), { recursive: true, force: true })
   })
 
@@ -599,5 +605,113 @@ describe('search-processing-service', () => {
       source: 'name',
       matchResult: [{ start: 0, end: 5 }]
     })
+  })
+
+  it('resolves local, migrated, and missing icons on the search hot path with zero sync fs.existsSync calls', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-search-async-icons-'))
+    const existingIcon = path.join(tempDir, 'Existing.png')
+    fs.writeFileSync(existingIcon, 'png')
+    const migratedDir = path.join(os.tmpdir(), 'app-search-cache-root', 'app-icons', 'darwin')
+    const migratedIcon = path.join(migratedDir, '11223344556677889900aabbccddeeff.png')
+    fs.mkdirSync(migratedDir, { recursive: true })
+    fs.writeFileSync(migratedIcon, 'png')
+
+    const rows = [
+      createAppSearchRow({
+        id: 1,
+        name: 'Alpha Existing',
+        displayName: 'Alpha Existing',
+        path: '/Applications/Alpha Existing.app',
+        extensions: {
+          appIdentity: '/Applications/Alpha Existing.app',
+          icon: existingIcon,
+          launchKind: 'path',
+          launchTarget: '/Applications/Alpha Existing.app'
+        }
+      }),
+      createAppSearchRow({
+        id: 2,
+        name: 'Alpha Migrated',
+        displayName: 'Alpha Migrated',
+        path: '/Applications/Alpha Migrated.app',
+        extensions: {
+          appIdentity: '/Applications/Alpha Migrated.app',
+          icon: '/OldUser/cache/app-icons/darwin/11223344556677889900aabbccddeeff.png',
+          launchKind: 'path',
+          launchTarget: '/Applications/Alpha Migrated.app'
+        }
+      }),
+      createAppSearchRow({
+        id: 3,
+        name: 'Alpha Missing',
+        displayName: 'Alpha Missing',
+        path: '/Applications/Alpha Missing.app',
+        extensions: {
+          appIdentity: '/Applications/Alpha Missing.app',
+          icon: path.join(tempDir, 'DoesNotExist.png'),
+          launchKind: 'path',
+          launchTarget: '/Applications/Alpha Missing.app'
+        }
+      })
+    ] as unknown as Parameters<typeof processSearchResults>[0]
+
+    const existsSpy = vi.spyOn(fs, 'existsSync')
+    const accessSpy = vi.spyOn(fs.promises, 'access')
+    try {
+      const items = await processSearchResults(
+        rows,
+        { text: 'alpha', inputs: [] } satisfies TuffQuery,
+        false,
+        () => []
+      )
+      expect(existsSpy).not.toHaveBeenCalled()
+      expect(items).toHaveLength(3)
+      const byTitle = new Map(items.map((item) => [item.render.basic?.title, getBasicIcon(item)]))
+      expect(byTitle.get('Alpha Existing')).toMatchObject({
+        type: 'url',
+        value: `tfile://${existingIcon}`,
+        colorful: true
+      })
+      expect(byTitle.get('Alpha Migrated')).toMatchObject({
+        type: 'url',
+        value: `tfile://${migratedIcon}`,
+        colorful: true
+      })
+      expect(byTitle.get('Alpha Missing')).toMatchObject({
+        type: 'class',
+        value: 'i-ri-apps-line'
+      })
+
+      // Second search within TTL hits the in-memory existence cache with zero additional disk probes.
+      const probesAfterFirst = accessSpy.mock.calls.length
+      expect(probesAfterFirst).toBeGreaterThan(0)
+      await processSearchResults(
+        rows,
+        { text: 'alpha', inputs: [] } satisfies TuffQuery,
+        false,
+        () => []
+      )
+      expect(accessSpy.mock.calls.length).toBe(probesAfterFirst)
+      expect(existsSpy).not.toHaveBeenCalled()
+
+      // warmAppIconExistenceCache populates the cache ahead of the first keystroke.
+      clearAppIconExistenceCache()
+      accessSpy.mockClear()
+      await warmAppIconExistenceCache(rows)
+      const probesAfterWarm = accessSpy.mock.calls.length
+      expect(probesAfterWarm).toBeGreaterThan(0)
+      await processSearchResults(
+        rows,
+        { text: 'alpha', inputs: [] } satisfies TuffQuery,
+        false,
+        () => []
+      )
+      expect(accessSpy.mock.calls.length).toBe(probesAfterWarm)
+      expect(existsSpy).not.toHaveBeenCalled()
+    } finally {
+      existsSpy.mockRestore()
+      accessSpy.mockRestore()
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
   })
 })

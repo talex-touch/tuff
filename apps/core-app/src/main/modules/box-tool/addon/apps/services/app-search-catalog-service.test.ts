@@ -375,4 +375,242 @@ describe('AppSearchCatalogService lifecycle', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1)
     expect(loadRows).toHaveBeenCalledTimes(1)
   })
+
+  it('uses feature-detected NativeUnifiedCatalog fast path and falls back seamlessly on error or absence', async () => {
+    const obsidianRow = createRow(catalog[2]!)
+    const terminalRow = createRow(catalog[7]!)
+    const replaceSource = vi.fn(() => 2)
+    const clear = vi.fn()
+    const search = vi.fn(() => ({
+      items: [
+        {
+          id: '/Applications/Obsidian.app',
+          source: 'app-provider',
+          title: 'Obsidian',
+          score: 0.95,
+          matchScore: 0.95,
+          frecencyScore: 0,
+          completionBoost: 0,
+          pinned: false,
+          matchKind: 'prefix',
+          matchedRanges: [[0, 3]]
+        }
+      ],
+      totalItems: 2,
+      evaluated: 2,
+      durationMs: 0.1
+    }))
+
+    const service = new AppSearchCatalogService({
+      providerId: 'app-provider',
+      loadRows: async () => [obsidianRow, terminalRow],
+      ...deps,
+      subscribeCommits: () => () => undefined,
+      createNativeCatalog: () => ({
+        upsertItems: vi.fn(() => 0),
+        replaceSource,
+        removeItems: vi.fn(() => 0),
+        clearSource: vi.fn(() => 0),
+        clear,
+        setPinned: vi.fn(() => false),
+        updateUsage: vi.fn(() => false),
+        recordCompletion: vi.fn(),
+        clearCompletions: vi.fn(),
+        search
+      })
+    })
+
+    await service.reload('native-test')
+    expect(service.isNativeCatalogActive()).toBe(true)
+    expect(replaceSource).toHaveBeenCalledWith(
+      'app-provider',
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: '/Applications/Obsidian.app',
+          title: 'Obsidian',
+          source: 'app-provider'
+        })
+      ])
+    )
+
+    const nativeRecall = service.recall({ text: 'obs' } as never)
+    expect(search).toHaveBeenCalledWith(
+      'obs',
+      expect.objectContaining({ sources: ['app-provider'], enableTypo: true })
+    )
+    expect(names(nativeRecall.rows)).toEqual(['Obsidian'])
+    expect(nativeRecall.isFuzzySearch).toBe(false)
+    expect(nativeRecall.stats.prefix).toBe(1)
+
+    // Seamless fallback to JS funnel when native search throws.
+    search.mockImplementationOnce(() => {
+      throw new Error('native search panic')
+    })
+    const fallbackRecall = service.recall({ text: 'term' } as never)
+    expect(names(fallbackRecall.rows)).toEqual(['Terminal'])
+
+    service.dispose()
+    expect(clear).toHaveBeenCalledTimes(1)
+    expect(service.isNativeCatalogActive()).toBe(false)
+  })
+
+  it('preserves Contract #6 parity with NativeUnifiedCatalog (5-char prefix threshold, folded queries, no path-segment typo leaks, 0-hit fallback)', async () => {
+    const syncedItems: Array<{
+      id: string
+      title: string
+      subtitle?: string
+      keywords?: string[]
+    }> = []
+    const searchQueries: string[] = []
+
+    const search = vi.fn((query: string) => {
+      searchQueries.push(query)
+      if (query === 'obs' || query === 'obsidi') {
+        return {
+          items: [
+            {
+              id: '/Applications/Obsidian.app',
+              source: 'app-provider',
+              title: 'Obsidian',
+              score: 0.9,
+              matchScore: 0.9,
+              frecencyScore: 0,
+              completionBoost: 0,
+              pinned: false,
+              matchKind: 'prefix',
+              matchedRanges: [[0, query.length]]
+            }
+          ],
+          totalItems: syncedItems.length,
+          evaluated: syncedItems.length,
+          durationMs: 0.1
+        }
+      }
+      if (query === 'ubersicht') {
+        return {
+          items: [
+            {
+              id: '/Applications/Übersicht.app',
+              source: 'app-provider',
+              title: 'Übersicht',
+              score: 1.0,
+              matchScore: 1.0,
+              frecencyScore: 0,
+              completionBoost: 0,
+              pinned: false,
+              matchKind: 'exact',
+              matchedRanges: [[0, 9]]
+            }
+          ],
+          totalItems: syncedItems.length,
+          evaluated: syncedItems.length,
+          durationMs: 0.1
+        }
+      }
+      if (query === 'com microsoft vscode') {
+        return {
+          items: [
+            {
+              id: '/Applications/Visual Studio Code.app',
+              source: 'app-provider',
+              title: 'Visual Studio Code',
+              score: 1.0,
+              matchScore: 1.0,
+              frecencyScore: 0,
+              completionBoost: 0,
+              pinned: false,
+              matchKind: 'keyword_exact',
+              matchedRanges: []
+            }
+          ],
+          totalItems: syncedItems.length,
+          evaluated: syncedItems.length,
+          durationMs: 0.1
+        }
+      }
+      // Return 0 hits for multi-token typo, below-the-line path pieces, etc.
+      return {
+        items: [],
+        totalItems: syncedItems.length,
+        evaluated: syncedItems.length,
+        durationMs: 0.1
+      }
+    })
+
+    const rows = [
+      createRow(catalog[0]!),
+      createRow(catalog[1]!),
+      createRow(catalog[2]!),
+      createRow(catalog[6]!),
+      createRow({ id: 40, name: 'Terminal', path: '/Volumes/Workbench/Tools/Terminal.app' })
+    ]
+    const service = new AppSearchCatalogService({
+      providerId: 'app-provider',
+      loadRows: async () => rows,
+      ...deps,
+      subscribeCommits: () => () => undefined,
+      createNativeCatalog: () => ({
+        upsertItems: vi.fn(() => 0),
+        replaceSource: vi.fn((_source, items) => {
+          syncedItems.length = 0
+          syncedItems.push(...items)
+          return items.length
+        }),
+        removeItems: vi.fn(() => 0),
+        clearSource: vi.fn(() => 0),
+        clear: vi.fn(),
+        setPinned: vi.fn(() => false),
+        updateUsage: vi.fn(() => false),
+        recordCompletion: vi.fn(),
+        clearCompletions: vi.fn(),
+        search
+      })
+    })
+
+    await service.reload('parity-test')
+
+    // 1. Path segments and full paths are excluded from Rust typo-eligible keywords & subtitle.
+    const terminalItem = syncedItems.find((item) => item.title === 'Terminal')
+    expect(terminalItem).toBeDefined()
+    expect(terminalItem?.subtitle).toBeUndefined()
+    expect(terminalItem?.keywords).not.toContain('workbench')
+    expect(terminalItem?.keywords).not.toContain('volumes workbench tools terminal app')
+
+    // 2. Prefix <= 5 chars is precise (`isFuzzySearch: false`); prefix > 5 chars stays fuzzy (`isFuzzySearch: true`).
+    const shortPrefix = service.recall({ text: 'obs' } as never)
+    expect(names(shortPrefix.rows)).toEqual(['Obsidian'])
+    expect(shortPrefix.isFuzzySearch).toBe(false)
+    expect(shortPrefix.stats.prefix).toBe(1)
+
+    const longPrefix = service.recall({ text: 'obsidi' } as never)
+    expect(names(longPrefix.rows)).toEqual(['Obsidian'])
+    expect(longPrefix.isFuzzySearch).toBe(true)
+    expect(longPrefix.stats.prefix).toBe(0)
+    expect(longPrefix.stats.fts).toBe(1)
+
+    // 3. Diacritics and punctuation are folded before querying Rust.
+    const accented = service.recall({ text: 'Übersicht' } as never)
+    expect(names(accented.rows)).toEqual(['Übersicht'])
+    expect(accented.isFuzzySearch).toBe(false)
+    expect(searchQueries).toContain('ubersicht')
+
+    const bundle = service.recall({ text: 'com.microsoft.vscode' } as never)
+    expect(names(bundle.rows)).toEqual(['Visual Studio Code'])
+    expect(bundle.isFuzzySearch).toBe(false)
+    expect(searchQueries).toContain('com microsoft vscode')
+
+    // 4. 0-hit native queries transparently fall back to JS funnel for path-piece exact & multi-token typo.
+    const pathExact = service.recall({ text: 'workbench' } as never)
+    expect(names(pathExact.rows)).toEqual(['Terminal'])
+    expect(pathExact.stats.precise).toBe(1)
+    expect(pathExact.isFuzzySearch).toBe(false)
+
+    const pathTypo = service.recall({ text: 'workbnech' } as never)
+    expect(pathTypo.rows).toEqual([])
+    expect(pathTypo.stats.ngram).toBe(0)
+
+    const multiTokenTypo = service.recall({ text: 'visual notes' } as never)
+    expect(multiTokenTypo.isFuzzySearch).toBe(true)
+    expect(multiTokenTypo.stats.ngram).toBeGreaterThan(0)
+  })
 })

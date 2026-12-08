@@ -16,7 +16,7 @@ import {
 import { sha256Hex } from '../../search-engine/file-index-persistence-repository'
 import { FILE_CONTENT_HASH_KEY } from './constants'
 import { scheduleDbWrite } from '../../../../db/db-write'
-import { encodeVectorBlob } from '../../../../db/embedding-vector-codec'
+import { encodeVectorBlob, readStoredVector } from '../../../../db/embedding-vector-codec'
 import { enterPerfContext } from '../../../../utils/perf-context'
 import {
   getBoxToolLocalEmbeddingModelKey,
@@ -426,12 +426,15 @@ export class EmbeddingService {
       const existingByHash = new Map<string, { vector: number[]; model: string }>()
       for (const row of existing) {
         if (row.contentHash && row.model) {
-          const vec = Array.isArray(row.embedding)
-            ? row.embedding
-            : typeof row.embedding === 'string'
-              ? JSON.parse(row.embedding)
-              : null
-          if (usableVector(vec)) {
+          const decoded = Array.isArray(row.embedding)
+            ? (row.embedding as number[])
+            : readStoredVector(row.embedding, first.vector.length)
+          const vec: number[] | null = decoded
+            ? Array.isArray(decoded)
+              ? decoded
+              : Array.from(decoded)
+            : null
+          if (vec && usableVector(vec)) {
             existingByHash.set(row.contentHash, { vector: vec, model: row.model })
           }
         }
