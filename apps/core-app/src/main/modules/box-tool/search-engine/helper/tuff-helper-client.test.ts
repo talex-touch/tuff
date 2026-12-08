@@ -11,7 +11,7 @@ import process from 'node:process'
 import type { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import zlib from 'node:zlib'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TuffHelperClient } from './tuff-helper-client'
 import {
   encodeRpcFrame,
@@ -711,5 +711,96 @@ process.stdin.resume()
     if (process.platform !== 'win32') {
       expect(() => process.kill(banner.pid, 0)).toThrow()
     }
+  })
+
+  it('exits promptly on SIGTERM even while an idle UDS client socket remains open', async () => {
+    if (process.platform === 'win32') return
+    const dir = makeTempDir('tuff-helper-sigterm-')
+    const socketPath = makeShortSocketPath('tuff-term')
+    const child = spawn(
+      compiledHelperPath,
+      [
+        'search-daemon',
+        '--socket',
+        socketPath,
+        '--parent-pid',
+        String(process.pid),
+        '--data-dir',
+        dir,
+        '--watchdog-ms',
+        '30'
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'] }
+    )
+
+    try {
+      const readyLine = await waitForLine(child.stdout)
+      const banner = JSON.parse(readyLine) as { pid: number; socket: string }
+      const idleSocket = net.createConnection(banner.socket)
+      await once(idleSocket, 'connect')
+
+      const exitPromise = once(child, 'exit')
+      const t0 = performance.now()
+      process.kill(banner.pid, 'SIGTERM')
+      await exitPromise
+      const elapsedMs = performance.now() - t0
+
+      idleSocket.destroy()
+      expect(elapsedMs).toBeLessThan(400)
+      expect(fs.existsSync(banner.socket)).toBe(false)
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL')
+      }
+    }
+  })
+
+  it('avoids sync fs.lstatSync in shouldFallbackToInProcess once ready, shares backoff respawn, and handles concurrent start/stop', async () => {
+    if (process.platform === 'win32') return
+    const dataDir = makeTempDir('tuff-helper-races-')
+    const socketPath = makeShortSocketPath('tuff-race')
+    const client = trackClient(
+      new TuffHelperClient({
+        dataDir,
+        socketPath,
+        binaryPath: compiledHelperPath,
+        restartBackoffBaseMs: 25,
+        maxRestartAttempts: 3
+      })
+    )
+
+    const banner1 = await client.start()
+    const lstatSpy = vi.spyOn(fs, 'lstatSync')
+    try {
+      expect(client.shouldFallbackToInProcess()).toBe(false)
+      expect(lstatSpy).not.toHaveBeenCalled()
+    } finally {
+      lstatSpy.mockRestore()
+    }
+
+    // Kill daemon, then fire two concurrent calls during backoff; both must share ONE respawned PID.
+    const observer = net.createConnection(banner1.socket)
+    await once(observer, 'connect')
+    const observerClosed = once(observer, 'close')
+    process.kill(banner1.pid, 'SIGKILL')
+    await observerClosed
+
+    const [p1, p2] = await Promise.all([client.ping(), client.ping()])
+    expect(p1.pid).toBe(p2.pid)
+    expect(p1.pid).not.toBe(banner1.pid)
+
+    // Verify racing stop() against start() never leaves client in 'ready' state.
+    const raceClient = trackClient(
+      new TuffHelperClient({
+        dataDir,
+        socketPath: makeShortSocketPath('tuff-stoprace'),
+        binaryPath: compiledHelperPath
+      })
+    )
+    const startP = raceClient.start().catch(() => null)
+    const stopP = raceClient.stop()
+    await Promise.all([startP, stopP])
+    expect(raceClient.getState()).toBe('stopped')
+    expect(raceClient.getChildPid()).toBeNull()
   })
 })

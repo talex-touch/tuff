@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 use std::time::Instant;
 
+use crate::engine::file_store::find_unicode_safe_char_range;
 use crate::protocol::{ContentSearchMatch, ContentSearchParams, ContentSearchResult, ContentStats};
 
 #[derive(Debug, Clone)]
@@ -16,6 +17,7 @@ struct ChunkRecord {
 #[derive(Debug, Default)]
 struct ContentIndexInner {
     chunks: Vec<Option<ChunkRecord>>,
+    free_slots: Vec<usize>,
     doc_chunks: HashMap<String, Vec<usize>>,
     inverted: HashMap<String, Vec<(usize, u16)>>,
     active_chunks: usize,
@@ -71,12 +73,13 @@ impl ContentStore {
         let count = prepared.len();
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
 
-        // Remove previous chunks for this doc_id if any.
+        // Remove previous chunks for this doc_id if any and return freed slots for reuse.
         if let Some(old_ids) = guard.doc_chunks.remove(&doc_id) {
             let old_set: HashSet<usize> = old_ids.into_iter().collect();
             for &cid in &old_set {
                 if cid < guard.chunks.len() && guard.chunks[cid].take().is_some() {
                     guard.active_chunks = guard.active_chunks.saturating_sub(1);
+                    guard.free_slots.push(cid);
                 }
             }
             guard.inverted.retain(|_, postings| {
@@ -87,8 +90,14 @@ impl ContentStore {
 
         let mut new_ids = Vec::with_capacity(count);
         for (rec, tf) in prepared {
-            let cid = guard.chunks.len();
-            guard.chunks.push(Some(rec));
+            let cid = if let Some(slot) = guard.free_slots.pop() {
+                guard.chunks[slot] = Some(rec);
+                slot
+            } else {
+                let slot = guard.chunks.len();
+                guard.chunks.push(Some(rec));
+                slot
+            };
             guard.active_chunks += 1;
             new_ids.push(cid);
             for (term, freq) in tf {
@@ -242,15 +251,14 @@ fn extract_snippet(text: &str, matched_terms: &[String], max_chars: usize) -> St
     if chars.len() <= max_chars {
         return text.trim().to_string();
     }
-    let lower = text.to_lowercase();
     let mut best_char_pos = 0usize;
     for term in matched_terms {
-        if let Some(byte_pos) = lower.find(term.as_str()) {
-            best_char_pos = lower[..byte_pos].chars().count();
+        if let Some([start_char, _]) = find_unicode_safe_char_range(text, term.as_str()) {
+            best_char_pos = start_char.min(chars.len());
             break;
         }
     }
-    let start = best_char_pos.saturating_sub(max_chars / 3);
+    let start = best_char_pos.min(chars.len()).saturating_sub(max_chars / 3);
     let end = (start + max_chars).min(chars.len());
     let mut snippet: String = chars[start..end].iter().collect();
     snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -294,5 +302,31 @@ mod tests {
         });
         assert_eq!(zh.items.len(), 1);
         assert_eq!(zh.items[0].chunk_index, 1);
+    }
+
+    #[test]
+    fn extract_snippet_handles_case_expanding_unicode_without_panicking() {
+        let text = format!("{} needle target phrase", "İ".repeat(220));
+        let snippet = extract_snippet(&text, &["needle".to_string()], 80);
+        assert!(snippet.contains("needle"));
+    }
+
+    #[test]
+    fn replace_document_reuses_freed_chunk_slots_without_unbounded_growth() {
+        let store = ContentStore::new();
+        for i in 0..50usize {
+            store.replace_document(
+                "doc-churn".into(),
+                "/tmp/churn.txt".into(),
+                vec![format!("revision {i} alpha"), format!("revision {i} beta")],
+            );
+        }
+        let guard = store.inner.read().unwrap();
+        assert_eq!(guard.active_chunks, 2);
+        assert_eq!(
+            guard.chunks.len(),
+            2,
+            "chunk backing vector must reuse freed slots across re-ingestions"
+        );
     }
 }

@@ -3,6 +3,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -61,6 +62,10 @@ struct WorkerState {
 pub struct EmbeddingSupervisor {
     worker_lock: Mutex<WorkerState>,
     status_snapshot: Mutex<EmbeddingStatus>,
+    /// Live child PID tracked outside `worker_lock` so `shutdown()` can terminate a wedged
+    /// subprocess immediately without waiting on blocking `stdout.read_line()`.
+    active_child_pid: AtomicU32,
+    shutting_down: AtomicBool,
 }
 
 impl Default for EmbeddingSupervisor {
@@ -81,6 +86,8 @@ impl EmbeddingSupervisor {
                 last_error: None,
             }),
             status_snapshot: Mutex::new(EmbeddingStatus::default()),
+            active_child_pid: AtomicU32::new(0),
+            shutting_down: AtomicBool::new(false),
         }
     }
 
@@ -126,9 +133,11 @@ impl EmbeddingSupervisor {
         };
 
         let mut guard = self.worker_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.active_child_pid.store(0, Ordering::Release);
         if let Some(old) = guard.worker.take() {
             old.shutdown();
         }
+        self.shutting_down.store(false, Ordering::Release);
         guard.config = Some(cfg);
         guard.restart_timestamps.clear();
         guard.next_allowed_start = None;
@@ -223,6 +232,7 @@ impl EmbeddingSupervisor {
         })();
 
         if let Err(err) = &result {
+            self.active_child_pid.store(0, Ordering::Release);
             if let Some(old) = guard.worker.take() {
                 old.shutdown();
             }
@@ -238,7 +248,14 @@ impl EmbeddingSupervisor {
     }
 
     pub fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        // Immediately kill any live child OUTSIDE `worker_lock` to unblock any in-flight read_line().
+        let pid = self.active_child_pid.swap(0, Ordering::AcqRel);
+        if pid > 0 {
+            force_kill_pid(pid);
+        }
         let mut guard = self.worker_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.active_child_pid.store(0, Ordering::Release);
         if let Some(worker) = guard.worker.take() {
             worker.shutdown();
         }
@@ -249,15 +266,20 @@ impl EmbeddingSupervisor {
     }
 
     fn ensure_worker_started(&self, state: &mut WorkerState) -> Result<(), String> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("embedding supervisor is shutting down".to_string());
+        }
         if let Some(worker) = state.worker.as_mut() {
             match worker.child.try_wait() {
                 Ok(None) => return Ok(()),
                 Ok(Some(status)) => {
+                    self.active_child_pid.store(0, Ordering::Release);
                     let old = state.worker.take().unwrap();
                     old.shutdown();
                     record_crash(state, format!("embedding worker exited ({status})"));
                 }
                 Err(e) => {
+                    self.active_child_pid.store(0, Ordering::Release);
                     let old = state.worker.take().unwrap();
                     old.shutdown();
                     record_crash(state, format!("embedding worker poll error: {e}"));
@@ -312,6 +334,14 @@ impl EmbeddingSupervisor {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to spawn llama.cpp embedding helper: {e}"))?;
+        let child_pid = child.id();
+        self.active_child_pid.store(child_pid, Ordering::Release);
+        if self.shutting_down.load(Ordering::Acquire) {
+            self.active_child_pid.store(0, Ordering::Release);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("embedding supervisor is shutting down".to_string());
+        }
         let stdin = child
             .stdin
             .take()
@@ -325,6 +355,7 @@ impl EmbeddingSupervisor {
         let mut ready_line = String::new();
         let read_res = stdout.read_line(&mut ready_line);
         if read_res.is_err() || ready_line.trim().is_empty() {
+            self.active_child_pid.store(0, Ordering::Release);
             let _ = child.kill();
             let _ = child.wait();
             let msg = "embedding worker exited before emitting readiness banner".to_string();
@@ -339,6 +370,7 @@ impl EmbeddingSupervisor {
         let banner: Value = match serde_json::from_str(ready_line.trim()) {
             Ok(v) => v,
             Err(e) => {
+                self.active_child_pid.store(0, Ordering::Release);
                 let _ = child.kill();
                 let _ = child.wait();
                 let msg = format!("embedding worker emitted malformed readiness JSON: {e}");
@@ -352,6 +384,7 @@ impl EmbeddingSupervisor {
         };
 
         if banner.get("ready").and_then(Value::as_bool) != Some(true) {
+            self.active_child_pid.store(0, Ordering::Release);
             let _ = child.kill();
             let _ = child.wait();
             let msg = banner
@@ -377,6 +410,7 @@ impl EmbeddingSupervisor {
                 && m.get("text_only").and_then(Value::as_bool) == Some(cfg.text_only)
         });
         if !identity_ok {
+            self.active_child_pid.store(0, Ordering::Release);
             let _ = child.kill();
             let _ = child.wait();
             let msg =
@@ -408,6 +442,31 @@ impl EmbeddingSupervisor {
 impl Drop for EmbeddingSupervisor {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(unix)]
+fn force_kill_pid(pid: u32) {
+    if pid > 1 {
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn force_kill_pid(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    if pid == 0 {
+        return;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !handle.is_null() {
+            TerminateProcess(handle, 1);
+            CloseHandle(handle);
+        }
     }
 }
 
@@ -742,5 +801,59 @@ done
 
         sup.shutdown();
         assert!(!sup.status().running);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_preempts_hung_worker_without_deadlocking() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+
+        let dir = tempdir().unwrap();
+        let script = dir.path().join("hung-digup.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+echo '{"ready":true,"info":{"model":"google/embeddinggemma-2","revision":"rev1","runtime":"llama.cpp-vectors1","dtype":"text-q8_0+mmproj-q8_0","dim":4,"text_only":true}}'
+exec cat >/dev/null
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let sup = Arc::new(EmbeddingSupervisor::new());
+        sup.configure(EmbeddingConfigureParams {
+            helper_path: script.to_string_lossy().into_owned(),
+            helper_sha256: None,
+            model_directory: dir.path().to_string_lossy().into_owned(),
+            text_only: Some(true),
+            expected_model: None,
+            expected_revision: Some("rev1".into()),
+            expected_runtime: None,
+            expected_dtype: None,
+            expected_dim: Some(4),
+        })
+        .unwrap();
+
+        let sup_embed = Arc::clone(&sup);
+        let embed_thread = std::thread::spawn(move || sup_embed.embed_text("block forever"));
+
+        while sup.active_child_pid.load(Ordering::Acquire) == 0 {
+            std::thread::yield_now();
+        }
+
+        let t0 = Instant::now();
+        sup.shutdown();
+        let shutdown_ms = t0.elapsed().as_millis();
+        let embed_result = embed_thread.join().unwrap();
+
+        assert!(
+            embed_result.is_err(),
+            "hung embed_text must fail when supervisor shuts down"
+        );
+        assert!(
+            shutdown_ms < 300,
+            "shutdown must preempt hung worker quickly, took {shutdown_ms}ms"
+        );
     }
 }

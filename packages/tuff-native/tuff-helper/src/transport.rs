@@ -4,6 +4,7 @@ use std::io::{self, Read, Write};
 mod imp {
     use super::*;
     use std::fs;
+    use std::net::Shutdown;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::os::unix::io::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -16,6 +17,13 @@ mod imp {
 
     pub struct IpcReader(UnixStream);
     pub struct IpcWriter(UnixStream);
+    pub struct ConnShutdownHandle(UnixStream);
+
+    impl ConnShutdownHandle {
+        pub fn close(&self) {
+            let _ = self.0.shutdown(Shutdown::Both);
+        }
+    }
 
     impl Read for IpcReader {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -91,6 +99,7 @@ mod imp {
             let socket_path = PathBuf::from(address);
             if let Some(parent) = socket_path.parent()
                 && !parent.as_os_str().is_empty()
+                && !parent.exists()
             {
                 fs::create_dir_all(parent)?;
                 let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
@@ -129,11 +138,16 @@ mod imp {
             self.socket_path.to_string_lossy().into_owned()
         }
 
-        pub fn accept(&self) -> io::Result<(IpcReader, IpcWriter)> {
+        pub fn accept(&self) -> io::Result<(IpcReader, IpcWriter, ConnShutdownHandle)> {
             let (stream, _) = self.listener.accept()?;
             verify_peer_same_uid(&stream)?;
             let writer_stream = stream.try_clone()?;
-            Ok((IpcReader(stream), IpcWriter(writer_stream)))
+            let shutdown_stream = stream.try_clone()?;
+            Ok((
+                IpcReader(stream),
+                IpcWriter(writer_stream),
+                ConnShutdownHandle(shutdown_stream),
+            ))
         }
 
         pub fn wake_handle(&self) -> WakeHandle {
@@ -231,6 +245,17 @@ mod imp {
 
     pub struct IpcReader(Arc<PipeHandle>);
     pub struct IpcWriter(Arc<PipeHandle>);
+    pub struct ConnShutdownHandle(Arc<PipeHandle>);
+
+    impl ConnShutdownHandle {
+        pub fn close(&self) {
+            if !self.0.0.is_null() && self.0.0 != INVALID_HANDLE_VALUE {
+                unsafe {
+                    DisconnectNamedPipe(self.0.0);
+                }
+            }
+        }
+    }
 
     impl Read for IpcReader {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -312,7 +337,7 @@ mod imp {
             self.pipe_name.clone()
         }
 
-        pub fn accept(&self) -> io::Result<(IpcReader, IpcWriter)> {
+        pub fn accept(&self) -> io::Result<(IpcReader, IpcWriter, ConnShutdownHandle)> {
             let handle = {
                 let mut guard = self
                     .first_handle
@@ -333,7 +358,11 @@ mod imp {
                 }
             }
             let shared = Arc::new(PipeHandle(handle));
-            Ok((IpcReader(Arc::clone(&shared)), IpcWriter(shared)))
+            Ok((
+                IpcReader(Arc::clone(&shared)),
+                IpcWriter(Arc::clone(&shared)),
+                ConnShutdownHandle(shared),
+            ))
         }
 
         pub fn wake_handle(&self) -> WakeHandle {
@@ -401,4 +430,4 @@ mod imp {
     }
 }
 
-pub use imp::{IpcReader, IpcServer, IpcWriter, WakeHandle};
+pub use imp::{ConnShutdownHandle, IpcReader, IpcServer, IpcWriter, WakeHandle};

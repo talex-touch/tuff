@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufReader, BufWriter, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,7 +21,7 @@ use crate::protocol::{
     PingResult, RpcRequest, RpcResponse, ShutdownResult, VectorRemoveParams, VectorSearchParams,
     VectorUpsertItem, VectorUpsertParams, read_frame, write_frame,
 };
-use crate::transport::{IpcReader, IpcServer, IpcWriter, WakeHandle};
+use crate::transport::{ConnShutdownHandle, IpcReader, IpcServer, IpcWriter, WakeHandle};
 use crate::watchdog::{WatchdogConfig, install_signal_handlers, spawn_watchdog};
 
 const WORKER_POOL_SIZE: usize = 4;
@@ -54,7 +55,32 @@ struct DaemonState {
     started_at: Instant,
     shutdown: Arc<AtomicBool>,
     wake: WakeHandle,
+    active_conns: Arc<Mutex<HashMap<u64, ConnShutdownHandle>>>,
     max_frame_bytes: usize,
+}
+
+impl DaemonState {
+    fn close_all_connections(&self) {
+        let handles: Vec<ConnShutdownHandle> = {
+            let mut guard = self.active_conns.lock().unwrap_or_else(|e| e.into_inner());
+            guard.drain().map(|(_, h)| h).collect()
+        };
+        for handle in handles {
+            handle.close();
+        }
+    }
+}
+
+struct ConnRegistryGuard {
+    active_conns: Arc<Mutex<HashMap<u64, ConnShutdownHandle>>>,
+    conn_id: u64,
+}
+
+impl Drop for ConnRegistryGuard {
+    fn drop(&mut self) {
+        let mut guard = self.active_conns.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&self.conn_id);
+    }
 }
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
@@ -126,16 +152,20 @@ pub fn run_search_daemon(config: DaemonConfig) -> io::Result<()> {
     let backend: Arc<dyn SearchBackend> = Arc::new(BuiltinSearchBackend::new());
     let embedding = Arc::new(EmbeddingSupervisor::new());
 
+    let active_conns = Arc::new(Mutex::new(HashMap::new()));
+    let next_conn_id = AtomicU64::new(1);
+
     let state = Arc::new(DaemonState {
         backend,
         embedding,
         started_at: Instant::now(),
         shutdown: Arc::clone(&shutdown),
         wake: wake.clone(),
+        active_conns: Arc::clone(&active_conns),
         max_frame_bytes: config.max_frame_bytes,
     });
 
-    let wake_for_watchdog = wake.clone();
+    let state_for_watchdog = Arc::clone(&state);
     spawn_watchdog(
         WatchdogConfig {
             parent_pid: config.parent_pid,
@@ -143,7 +173,10 @@ pub fn run_search_daemon(config: DaemonConfig) -> io::Result<()> {
             watch_stdin: config.watch_stdin,
         },
         Arc::clone(&shutdown),
-        move || wake_for_watchdog.wake(),
+        move || {
+            state_for_watchdog.close_all_connections();
+            state_for_watchdog.wake.wake();
+        },
     );
 
     let pool = Arc::new(WorkerPool::new(WORKER_POOL_SIZE));
@@ -162,20 +195,40 @@ pub fn run_search_daemon(config: DaemonConfig) -> io::Result<()> {
         let _ = stdout.flush();
     }
 
-    let mut conn_handles = Vec::new();
+    let mut conn_handles: Vec<thread::JoinHandle<()>> = Vec::new();
     while !shutdown.load(Ordering::Acquire) {
+        // Reap finished connection thread handles to prevent unbounded growth over long uptime.
+        conn_handles.retain(|h| !h.is_finished());
+
         match server.accept() {
-            Ok((reader, writer)) => {
+            Ok((reader, writer, shutdown_handle)) => {
                 if shutdown.load(Ordering::Acquire) {
+                    shutdown_handle.close();
+                    break;
+                }
+                let conn_id = next_conn_id.fetch_add(1, Ordering::Relaxed);
+                {
+                    let mut guard = state.active_conns.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.insert(conn_id, shutdown_handle);
+                }
+                if shutdown.load(Ordering::Acquire) {
+                    state.close_all_connections();
                     break;
                 }
                 let state_c = Arc::clone(&state);
                 let pool_c = Arc::clone(&pool);
-                if let Ok(handle) = thread::Builder::new()
-                    .name("tuff-conn".into())
-                    .spawn(move || handle_connection(reader, writer, state_c, pool_c))
+                match thread::Builder::new()
+                    .name(format!("tuff-conn-{conn_id}"))
+                    .spawn(move || handle_connection(conn_id, reader, writer, state_c, pool_c))
                 {
-                    conn_handles.push(handle);
+                    Ok(handle) => conn_handles.push(handle),
+                    Err(_) => {
+                        let mut guard =
+                            state.active_conns.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(h) = guard.remove(&conn_id) {
+                            h.close();
+                        }
+                    }
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
@@ -187,7 +240,8 @@ pub fn run_search_daemon(config: DaemonConfig) -> io::Result<()> {
         }
     }
 
-    // Ensure embedded llama.cpp subprocess is cleanly stopped before process exit.
+    // Immediately shut down all idle/active client sockets and any supervised llama.cpp worker.
+    state.close_all_connections();
     state.embedding.shutdown();
     drop(server);
     drop(pool);
@@ -198,11 +252,16 @@ pub fn run_search_daemon(config: DaemonConfig) -> io::Result<()> {
 }
 
 fn handle_connection(
+    conn_id: u64,
     reader: IpcReader,
     writer: IpcWriter,
     state: Arc<DaemonState>,
     pool: Arc<WorkerPool>,
 ) {
+    let _conn_guard = ConnRegistryGuard {
+        active_conns: Arc::clone(&state.active_conns),
+        conn_id,
+    };
     let mut buf_reader = BufReader::with_capacity(64 * 1024, reader);
     let shared_writer = Arc::new(Mutex::new(BufWriter::with_capacity(64 * 1024, writer)));
 
@@ -262,6 +321,7 @@ fn handle_connection(
                 );
                 let _ = send_response(&shared_writer, &resp, state.max_frame_bytes);
                 if !state.shutdown.swap(true, Ordering::AcqRel) {
+                    state.close_all_connections();
                     state.wake.wake();
                 }
                 break;
@@ -576,5 +636,34 @@ mod tests {
             !sock_path.exists(),
             "socket file must be unlinked on shutdown"
         );
+    }
+
+    #[test]
+    fn shutdown_unblocks_idle_second_connection_without_hanging() {
+        let dir = tempdir().unwrap();
+        let sock_path = dir.path().join("idle-conn.sock");
+        let data_dir = dir.path().join("data");
+        let cfg = DaemonConfig::with_defaults(sock_path.to_string_lossy().into_owned(), data_dir);
+        let handle = thread::spawn(move || run_search_daemon(cfg).unwrap());
+
+        let mut control = loop {
+            match UnixStream::connect(&sock_path) {
+                Ok(s) => break s,
+                Err(_) => thread::yield_now(),
+            }
+        };
+        let _idle = UnixStream::connect(&sock_path).unwrap();
+        assert!(send_rpc(&mut control, 1, "ping", Value::Null).ok);
+
+        let t0 = Instant::now();
+        assert!(send_rpc(&mut control, 2, "shutdown", Value::Null).ok);
+        drop(control);
+        handle.join().unwrap();
+
+        assert!(
+            t0.elapsed() < Duration::from_millis(300),
+            "daemon must close idle connections immediately on shutdown"
+        );
+        assert!(!sock_path.exists());
     }
 }

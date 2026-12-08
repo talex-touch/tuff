@@ -361,6 +361,14 @@ export class TuffHelperClient {
     if (this.disposed || this.state === 'degraded' || this.state === 'unavailable') {
       return true
     }
+    if (
+      this.active &&
+      !this.active.closed &&
+      !this.active.socket.destroyed &&
+      this.state === 'ready'
+    ) {
+      return false
+    }
     return !this.getAvailability().available
   }
 
@@ -591,45 +599,48 @@ export class TuffHelperClient {
     signal?: AbortSignal,
     deadlineMs?: number
   ): Promise<ActiveInstance> {
-    if (this.active && !this.active.closed && !this.active.socket.destroyed) {
-      return this.active
-    }
-    if (this.disposed) {
-      throw new TuffHelperError('HELPER_STOPPED', 'TuffHelperClient is stopped')
-    }
-    if (this.state === 'degraded') {
-      throw new TuffHelperError(
-        'HELPER_UNAVAILABLE',
-        `tuff-helper restart budget exhausted (${this.lastFailureReason ?? 'repeated crashes'})`
-      )
-    }
-
-    const availability = this.getAvailability()
-    if (!availability.available) {
-      this.state = 'unavailable'
-      this.lastFailureReason = availability.reason ?? 'binary-unavailable'
-      throw new TuffHelperError(
-        'HELPER_UNAVAILABLE',
-        `tuff-helper binary unavailable: ${this.lastFailureReason}`
-      )
-    }
-
-    const now = Date.now()
-    if (this.backoffUntilMs > now) {
-      const waitMs = this.backoffUntilMs - now
-      if (deadlineMs !== undefined && now + waitMs >= deadlineMs) {
+    while (true) {
+      if (this.active && !this.active.closed && !this.active.socket.destroyed) {
+        return this.active
+      }
+      if (this.disposed) {
+        throw new TuffHelperError('HELPER_STOPPED', 'TuffHelperClient is stopped')
+      }
+      if (this.state === 'degraded') {
         throw new TuffHelperError(
           'HELPER_UNAVAILABLE',
-          `tuff-helper in restart backoff (${waitMs}ms remaining)`
+          `tuff-helper restart budget exhausted (${this.lastFailureReason ?? 'repeated crashes'})`
         )
       }
-      await waitCancellable(waitMs, signal)
-      if (this.disposed) {
-        throw new TuffHelperError('HELPER_STOPPED', 'TuffHelperClient stopped during backoff')
+      if (this.startingPromise) {
+        return await awaitWithSignalAndDeadline(this.startingPromise, signal, deadlineMs)
       }
-    }
 
-    if (!this.startingPromise) {
+      const availability = this.getAvailability()
+      if (!availability.available) {
+        this.state = 'unavailable'
+        this.lastFailureReason = availability.reason ?? 'binary-unavailable'
+        throw new TuffHelperError(
+          'HELPER_UNAVAILABLE',
+          `tuff-helper binary unavailable: ${this.lastFailureReason}`
+        )
+      }
+
+      const now = Date.now()
+      if (this.backoffUntilMs > now) {
+        const waitMs = this.backoffUntilMs - now
+        if (deadlineMs !== undefined && now + waitMs >= deadlineMs) {
+          throw new TuffHelperError(
+            'HELPER_UNAVAILABLE',
+            `tuff-helper in restart backoff (${waitMs}ms remaining)`
+          )
+        }
+        await waitCancellable(waitMs, signal)
+        // Re-evaluate active/disposed/degraded/startingPromise/backoff after wakeup so
+        // concurrent callers waking together never double-spawn or bypass maxRestartAttempts.
+        continue
+      }
+
       const starting = this.spawnAndConnect(availability.binaryPath)
       this.startingPromise = starting
       void starting.then(
@@ -644,9 +655,9 @@ export class TuffHelperClient {
           }
         }
       )
-    }
 
-    return await awaitWithSignalAndDeadline(this.startingPromise, signal, deadlineMs)
+      return await awaitWithSignalAndDeadline(starting, signal, deadlineMs)
+    }
   }
 
   private async spawnAndConnect(binaryPath: string): Promise<ActiveInstance> {
@@ -741,6 +752,21 @@ export class TuffHelperClient {
       throw error
     }
     if (this.startingChild === child) this.startingChild = null
+
+    if (
+      this.disposed ||
+      generation !== this.generation ||
+      child.exitCode !== null ||
+      child.signalCode !== null
+    ) {
+      socket.destroy()
+      forceTerminateChild(child)
+      cleanupUnixSocket(banner.socket)
+      throw new TuffHelperError(
+        this.disposed ? 'HELPER_STOPPED' : 'HELPER_EXITED',
+        'Client stopped or tuff-helper exited while connecting'
+      )
+    }
 
     const instance: ActiveInstance = {
       generation,

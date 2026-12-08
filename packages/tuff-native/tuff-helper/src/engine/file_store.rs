@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
 use std::time::{Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,8 @@ struct WalDeltaRecord {
 
 pub struct FileIndexStore {
     inner: RwLock<FileArenaInner>,
+    /// Serializes snapshot compaction and WAL appends without ever blocking `search()` readers.
+    wal_io_lock: Mutex<()>,
 }
 
 impl Default for FileIndexStore {
@@ -77,6 +79,7 @@ impl FileIndexStore {
     pub fn new() -> Self {
         Self {
             inner: RwLock::new(FileArenaInner::default()),
+            wal_io_lock: Mutex::new(()),
         }
     }
 
@@ -119,8 +122,10 @@ impl FileIndexStore {
         removed_prefixes: &[String],
         snapshot_path: Option<&str>,
     ) -> Result<FileIndexStats, String> {
+        let _io_guard =
+            snapshot_path.map(|_| self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner()));
         let wal_bytes_written = if let Some(snap) = snapshot_path {
-            // Persist WAL record OUTSIDE the write lock so search never stalls on disk I/O.
+            // Persist WAL record under `wal_io_lock`, strictly OUTSIDE `inner` RwLock.
             append_wal_record(
                 Path::new(snap),
                 &WalDeltaRecord {
@@ -403,9 +408,11 @@ impl FileIndexStore {
         }
     }
 
-    /// Snapshots entries under brief read lock, then serializes + syncs + atomically renames OUTSIDE lock.
+    /// Snapshots entries under brief read lock, then serializes + syncs + atomically renames OUTSIDE
+    /// `inner` RwLock while holding `wal_io_lock` so no concurrent WAL delta can be lost on rotation.
     pub fn save_snapshot(&self, snapshot_path: &str) -> Result<FileSaveSnapshotResult, String> {
         let started = Instant::now();
+        let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let payload = {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             SnapshotPayload {
@@ -475,8 +482,9 @@ impl FileIndexStore {
         })
     }
 
-    /// Reads, verifies CRC32, parses snapshot + WAL strictly OUTSIDE the write lock, then O(1) swaps.
+    /// Reads, verifies CRC32, parses snapshot + WAL strictly OUTSIDE `inner` write lock, then O(1) swaps.
     pub fn load_snapshot(&self, snapshot_path: &str) -> Result<FileIndexStats, String> {
+        let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let path = PathBuf::from(snapshot_path);
         let mut bytes = Vec::new();
         File::open(&path)
@@ -766,7 +774,8 @@ fn scan_directory_tree(
         return;
     }
     let dir_str = dir.to_string_lossy();
-    if is_path_excluded(&dir_str, filter) {
+    let dir_excluded = is_path_excluded(&dir_str, filter);
+    if dir_excluded && !has_allowed_descendant(&dir_str, filter) {
         return;
     }
 
@@ -792,6 +801,13 @@ fn scan_directory_tree(
         }
 
         let path = entry.path();
+        let path_str = path.to_string_lossy();
+        let child_excluded = is_path_excluded(&path_str, filter);
+        let child_has_allowed = child_excluded && has_allowed_descendant(&path_str, filter);
+        if child_excluded && !child_has_allowed {
+            continue;
+        }
+
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
             Err(_) => continue,
@@ -829,7 +845,7 @@ fn scan_directory_tree(
             .map(|d| d.as_secs().min(u32::MAX as u64) as u32)
             .unwrap_or(0);
 
-        if !is_dir || filter.include_dirs.unwrap_or(true) {
+        if !child_excluded && (!is_dir || filter.include_dirs.unwrap_or(true)) {
             out.push(make_entry(&dir_str, &name, is_dir, mtime_sec));
         }
 
@@ -847,19 +863,48 @@ fn is_linked_git_worktree(dir: &Path) -> bool {
     }
 }
 
-fn is_path_excluded(path: &str, filter: &ScanFilterOptions) -> bool {
-    if !filter.allow_path_prefixes.is_empty()
-        && !filter
-            .allow_path_prefixes
-            .iter()
-            .any(|allow| path.starts_with(allow.as_str()) || allow.starts_with(path))
-    {
+#[inline]
+fn is_prefix_match(path: &str, prefix: &str) -> bool {
+    if path == prefix {
         return true;
+    }
+    let prefix_clean = prefix.trim_end_matches(['/', '\\']);
+    if prefix_clean.is_empty() {
+        return path.starts_with('/');
+    }
+    if !path.starts_with(prefix_clean) {
+        return false;
+    }
+    matches!(
+        path.as_bytes().get(prefix_clean.len()),
+        None | Some(b'/') | Some(b'\\')
+    )
+}
+
+/// Canonical `scanner.rs` semantics: `allow_path_prefixes` overrides `exclude_path_prefixes`
+/// with strict path-separator boundary matching (never excluding unrelated sibling trees).
+fn is_path_excluded(path: &str, filter: &ScanFilterOptions) -> bool {
+    if filter.exclude_path_prefixes.is_empty() {
+        return false;
+    }
+    if filter
+        .allow_path_prefixes
+        .iter()
+        .any(|allow| !allow.is_empty() && is_prefix_match(path, allow))
+    {
+        return false;
     }
     filter
         .exclude_path_prefixes
         .iter()
-        .any(|prefix| !prefix.is_empty() && path.starts_with(prefix.as_str()))
+        .any(|ex| !ex.is_empty() && is_prefix_match(path, ex))
+}
+
+fn has_allowed_descendant(dir_path: &str, filter: &ScanFilterOptions) -> bool {
+    filter
+        .allow_path_prefixes
+        .iter()
+        .any(|allow| !allow.is_empty() && is_prefix_match(allow, dir_path) && allow != dir_path)
 }
 
 fn novelty_eligible(full_path: &str, name: &str, options: Option<&ReconcileOptions>) -> bool {
@@ -1172,5 +1217,134 @@ mod tests {
             verify_exists: None,
         });
         assert_eq!(delta_hit.items.len(), 1);
+    }
+
+    #[test]
+    fn allow_path_prefixes_overrides_exclusions_with_boundary_safety() {
+        let root = tempdir().unwrap();
+        let desktop = root.path().join("Desktop");
+        let library = root.path().join("Library");
+        let library_caches = library.join("Caches");
+        let icloud = library.join("Mobile Documents");
+        let library2 = root.path().join("Library2");
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&library_caches).unwrap();
+        fs::create_dir_all(&icloud).unwrap();
+        fs::create_dir_all(&library2).unwrap();
+
+        fs::write(desktop.join("todo.txt"), "ok").unwrap();
+        fs::write(library_caches.join("cache.bin"), "skip").unwrap();
+        fs::write(icloud.join("cloud_doc.md"), "keep").unwrap();
+        fs::write(library2.join("sibling.txt"), "keep").unwrap();
+
+        let filter = ScanFilterOptions {
+            exclude_path_prefixes: vec![library.to_string_lossy().into_owned()],
+            allow_path_prefixes: vec![icloud.to_string_lossy().into_owned()],
+            ..ScanFilterOptions::default()
+        };
+
+        let store = FileIndexStore::new();
+        store
+            .index_roots(&[root.path().to_string_lossy().into_owned()], Some(&filter))
+            .unwrap();
+
+        let names: HashSet<String> = store
+            .inner
+            .read()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        assert!(
+            names.contains("todo.txt"),
+            "Desktop must not be excluded by allow_path_prefixes"
+        );
+        assert!(
+            names.contains("sibling.txt"),
+            "Library2 must not match Library prefix"
+        );
+        assert!(
+            names.contains("cloud_doc.md"),
+            "allowed descendant under excluded Library must be indexed"
+        );
+        assert!(
+            !names.contains("cache.bin"),
+            "Library/Caches must remain excluded"
+        );
+    }
+
+    #[test]
+    fn concurrent_save_snapshot_and_apply_delta_never_loses_wal_records() {
+        use std::sync::Arc;
+
+        let dir = tempdir().unwrap();
+        let snap = dir.path().join("concurrent.snap");
+        let snap_str = snap.to_string_lossy().into_owned();
+        let store = Arc::new(FileIndexStore::new());
+
+        store
+            .apply_delta(
+                &[DeltaEntry {
+                    dir: "/tmp".into(),
+                    name: "seed.txt".into(),
+                    is_dir: false,
+                    mtime_sec: Some(1_700_000_000),
+                }],
+                &[],
+                &[],
+                Some(&snap_str),
+            )
+            .unwrap();
+
+        let store_snap = Arc::clone(&store);
+        let snap_for_saver = snap_str.clone();
+        let saver = std::thread::spawn(move || {
+            for _ in 0..8 {
+                store_snap.save_snapshot(&snap_for_saver).unwrap();
+            }
+        });
+
+        let store_delta = Arc::clone(&store);
+        let snap_for_delta = snap_str.clone();
+        let writer = std::thread::spawn(move || {
+            for i in 0..24u32 {
+                store_delta
+                    .apply_delta(
+                        &[DeltaEntry {
+                            dir: "/tmp".into(),
+                            name: format!("delta_{i:02}.rs"),
+                            is_dir: false,
+                            mtime_sec: Some(1_700_000_000 + i),
+                        }],
+                        &[],
+                        &[],
+                        Some(&snap_for_delta),
+                    )
+                    .unwrap();
+            }
+        });
+
+        saver.join().unwrap();
+        writer.join().unwrap();
+
+        let reloaded = FileIndexStore::new();
+        reloaded.load_snapshot(&snap_str).unwrap();
+        let indexed: HashSet<String> = reloaded
+            .inner
+            .read()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        assert!(indexed.contains("seed.txt"));
+        for i in 0..24u32 {
+            let expected = format!("delta_{i:02}.rs");
+            assert!(
+                indexed.contains(&expected),
+                "missing WAL entry {expected} after concurrent save_snapshot"
+            );
+        }
     }
 }
