@@ -23,6 +23,7 @@ import type {
   PrivacySummaryResult
 } from '@talex-touch/utils/transport/events/types'
 import type {
+  PrivacyDataOwner,
   PrivacyDataOwnerRegistry,
   PrivacyOwnerDeleteResult,
   PrivacyOwnerPreviewResult
@@ -130,6 +131,7 @@ const RETENTION_SET = new Set<string>(PRIVACY_RETENTION_CATEGORIES)
  * scheduled privacy maintenance rather than using a `PrivacyRetentionPolicyV1` preset.
  */
 const INDEPENDENT_RETENTION_SET = new Set<string>(['voice-insights'])
+const INDEPENDENT_RETENTION_TIMEOUT_MS = 10_000
 const NON_RETENTION_POLICY: PrivacyRetentionCategoryPolicy = Object.freeze({
   enabled: false,
   retentionMs: null
@@ -1060,16 +1062,22 @@ export function createPrivacyLifecycleService(
           INDEPENDENT_RETENTION_SET.has(category)
         )
         const scheduledCategories = Object.freeze([...categories, ...independentCategories])
+        const isExplicitlyCancelled = () => closing || externalSignal?.aborted === true
+        let independentAborted = false
         try {
           const policy = normalizeStoredPolicy(await loadPolicy())
-          const owners = new Set(
-            scheduledCategories
+          const standardOwners = new Set(
+            categories.map((category) => ownerFor(category)).filter((owner) => owner !== undefined)
+          )
+          const independentOwners = new Set(
+            independentCategories
               .map((category) => ownerFor(category))
               .filter((owner) => owner !== undefined)
           )
+          const invokedOwners = new Set<PrivacyDataOwner>()
           const results: PrivacyOwnerDeleteResult[] = []
           const independentResults: PrivacyOwnerDeleteResult[] = []
-          for (const owner of owners) {
+          for (const owner of standardOwners) {
             if (signal.aborted) break
             const expectedCategories = owner.categories.filter((category) => {
               if (RETENTION_SET.has(category)) {
@@ -1078,6 +1086,7 @@ export function createPrivacyLifecycleService(
               return INDEPENDENT_RETENTION_SET.has(category)
             })
             if (expectedCategories.length === 0) continue
+            invokedOwners.add(owner)
             let ownerResults: readonly PrivacyOwnerDeleteResult[] | null = null
             try {
               ownerResults = normalizeOwnerDeleteResults(
@@ -1118,8 +1127,70 @@ export function createPrivacyLifecycleService(
               results.push(runHistoryResult)
             }
           }
+          const standardPhaseAborted = signal.aborted
+
+          // Run independent-retention owners (e.g. voice-insights) under their own bounded
+          // sub-budget so slow earlier category owners cannot starve them, while still honoring
+          // explicit shutdown/external cancellation.
+          const pendingIndependentOwners = [...independentOwners].filter(
+            (owner) => !invokedOwners.has(owner)
+          )
+          if (pendingIndependentOwners.length > 0 && !isExplicitlyCancelled()) {
+            const independentController = new AbortController()
+            controllers.add(independentController)
+            const onIndependentExternalAbort = () =>
+              independentController.abort(externalSignal?.reason)
+            externalSignal?.addEventListener('abort', onIndependentExternalAbort, { once: true })
+            if (closing) {
+              independentController.abort(new Error('PRIVACY_SERVICE_DESTROYED'))
+            } else if (externalSignal?.aborted) {
+              independentController.abort(externalSignal.reason)
+            }
+            const independentTimeout = setTimeout(
+              () => independentController.abort(new Error('PRIVACY_OPERATION_TIMEOUT')),
+              Math.min(INDEPENDENT_RETENTION_TIMEOUT_MS, operationTimeoutMs as number)
+            )
+            try {
+              for (const owner of pendingIndependentOwners) {
+                if (independentController.signal.aborted) break
+                const expectedCategories = owner.categories.filter((category) =>
+                  INDEPENDENT_RETENTION_SET.has(category)
+                )
+                if (expectedCategories.length === 0) continue
+                let ownerResults: readonly PrivacyOwnerDeleteResult[] | null = null
+                try {
+                  ownerResults = normalizeOwnerDeleteResults(
+                    await owner.applyRetention(
+                      policy,
+                      operationNowMs,
+                      independentController.signal
+                    ),
+                    expectedCategories
+                  )
+                } catch {
+                  ownerResults = null
+                }
+                if (independentController.signal.aborted && ownerResults === null) {
+                  for (const category of expectedCategories) {
+                    independentResults.push(cancelledOwnerDelete(category))
+                  }
+                  break
+                }
+                const byCategory = new Map(ownerResults?.map((result) => [result.category, result]))
+                for (const category of expectedCategories) {
+                  independentResults.push(byCategory?.get(category) ?? failedOwnerDelete(category))
+                }
+              }
+            } finally {
+              independentAborted = independentController.signal.aborted
+              clearTimeout(independentTimeout)
+              controllers.delete(independentController)
+              externalSignal?.removeEventListener('abort', onIndependentExternalAbort)
+            }
+          }
+
           const allResults = [...results, ...independentResults]
-          const interrupted = signal.aborted
+          const interrupted = standardPhaseAborted || independentAborted || isExplicitlyCancelled()
           if (interrupted && !hasCompletedDeleteEvidence(allResults)) return cancelled()
           const partial =
             interrupted ||
@@ -1149,7 +1220,7 @@ export function createPrivacyLifecycleService(
             })
           })
         } catch (error) {
-          if (signal.aborted) return cancelled()
+          if (signal.aborted || independentAborted || isExplicitlyCancelled()) return cancelled()
           const reportId = report(
             'PRIVACY_CLEANUP_FAILED',
             'cleanup.scheduled',

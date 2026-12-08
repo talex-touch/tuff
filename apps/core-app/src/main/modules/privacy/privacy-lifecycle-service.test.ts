@@ -1167,4 +1167,95 @@ describe('privacyLifecycleService', () => {
       'CANARY_VOICE_RETENTION_FAILURE'
     )
   })
+
+  it('still executes voice-insights with its own sub-budget when an earlier category owner exhausts the scheduled cleanup timeout', async () => {
+    const slowClipboard = owner('clipboard-history', {
+      applyRetention: vi.fn(async (_policy, _nowMs, signal) => {
+        await new Promise<void>((resolve) => {
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return [
+          {
+            ...privacyOwnerCompletedDelete('clipboard-history'),
+            ok: false as const,
+            code: 'PRIVACY_OWNER_CANCELLED' as const,
+            cancelled: true as const
+          }
+        ]
+      })
+    })
+    let voiceSignalAbortedOnEntry: boolean | undefined
+    const voiceOwner = owner('voice-insights', {
+      applyRetention: vi.fn(async (_policy, _nowMs, signal) => {
+        voiceSignalAbortedOnEntry = signal.aborted
+        return [
+          privacyOwnerCompletedDelete('voice-insights', {
+            deletedItemCount: 2,
+            deletedByteCount: 512,
+            batches: 1
+          })
+        ]
+      })
+    })
+    const harness = createHarness({
+      owners: [slowClipboard, voiceOwner],
+      timeoutMs: 25
+    })
+
+    const result = await harness.service.runScheduledCleanup()
+    expect(voiceOwner.applyRetention).toHaveBeenCalledOnce()
+    expect(voiceSignalAbortedOnEntry).toBe(false)
+    expect(result).toEqual({
+      ok: true,
+      data: {
+        categories: [{ category: 'clipboard-history', deletedItemCount: 0, deletedByteCount: 0 }],
+        partial: true,
+        reportId: 'report_privacy_0001'
+      }
+    })
+    expect(harness.reportError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 'PRIVACY_CLEANUP_PARTIAL',
+        operation: 'cleanup.scheduled',
+        categories: expect.arrayContaining(['clipboard-history', 'voice-insights'])
+      })
+    )
+  })
+
+  it('does not start voice-insights when scheduled cleanup is explicitly cancelled by external shutdown signal', async () => {
+    const external = new AbortController()
+    const slowClipboard = owner('clipboard-history', {
+      applyRetention: vi.fn(async (_policy, _nowMs, signal) => {
+        external.abort(new Error('shutdown'))
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) {
+            resolve()
+            return
+          }
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return [
+          {
+            ...privacyOwnerCompletedDelete('clipboard-history'),
+            ok: false as const,
+            code: 'PRIVACY_OWNER_CANCELLED' as const,
+            cancelled: true as const
+          }
+        ]
+      })
+    })
+    const voiceOwner = owner('voice-insights')
+    const harness = createHarness({
+      owners: [slowClipboard, voiceOwner],
+      timeoutMs: 1_000
+    })
+
+    await expect(harness.service.runScheduledCleanup(external.signal)).resolves.toEqual({
+      ok: false,
+      code: 'PRIVACY_OPERATION_CANCELLED',
+      retryable: false,
+      cancelled: true
+    })
+    expect(voiceOwner.applyRetention).not.toHaveBeenCalled()
+  })
 })

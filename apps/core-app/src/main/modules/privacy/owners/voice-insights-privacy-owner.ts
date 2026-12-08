@@ -29,6 +29,7 @@ export interface VoiceRecognitionRetentionPurgeResult {
   readonly deletedRecords: number
   readonly deletedFiles: number
   readonly deletedBytes?: number
+  readonly failedAudioFiles?: number
 }
 
 export interface VoiceRecognitionPrivacyStore {
@@ -95,15 +96,18 @@ function disabledRetentionDelete(): PrivacyOwnerDeleteResult {
 function cancelledRetentionDelete(values?: {
   deletedItemCount?: number
   deletedByteCount?: number
+  failedItemCount?: number
   batches?: number
 }): PrivacyOwnerDeleteResult {
   const deletedItemCount = values?.deletedItemCount ?? 0
   const deletedByteCount = values?.deletedByteCount ?? 0
+  const failedItemCount = values?.failedItemCount ?? 0
   const batches = values?.batches ?? 0
   return Object.freeze({
     ...privacyOwnerCompletedDelete(CATEGORY, {
       deletedItemCount,
       deletedByteCount,
+      failedItemCount,
       batches,
       partial: deletedItemCount > 0 || deletedByteCount > 0 || batches > 0,
       cancelled: true
@@ -212,9 +216,38 @@ export function createVoiceInsightsPrivacyOwner(
         const result = await recordsStore.purgeExpired(retentionMs, nowMs, signal)
         const deletedItemCount = Math.max(result.deletedRecords, result.deletedFiles)
         const deletedByteCount = result.deletedBytes ?? 0
+        const failedItemCount =
+          typeof result.failedAudioFiles === 'number' &&
+          Number.isFinite(result.failedAudioFiles) &&
+          result.failedAudioFiles > 0
+            ? Math.floor(result.failedAudioFiles)
+            : 0
         const batches = result.deletedRecords > 0 || result.deletedFiles > 0 ? 1 : 0
         if (signal.aborted) {
-          return [cancelledRetentionDelete({ deletedItemCount, deletedByteCount, batches })]
+          return [
+            cancelledRetentionDelete({
+              deletedItemCount,
+              deletedByteCount,
+              failedItemCount,
+              batches
+            })
+          ]
+        }
+        if (failedItemCount > 0) {
+          return [
+            Object.freeze({
+              ...privacyOwnerCompletedDelete(CATEGORY, {
+                deletedItemCount,
+                deletedByteCount,
+                failedItemCount,
+                batches,
+                partial: deletedItemCount > 0 || deletedByteCount > 0 || batches > 0
+              }),
+              ok: false as const,
+              code: 'PRIVACY_OWNER_RESOURCE_DELETE_FAILED' as const,
+              retryable: true
+            })
+          ]
         }
         return [
           privacyOwnerCompletedDelete(CATEGORY, {

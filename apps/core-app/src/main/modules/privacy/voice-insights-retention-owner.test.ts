@@ -207,4 +207,72 @@ describe('voiceInsightsPrivacyOwner retention', () => {
       cancelled: false
     })
   })
+
+  it('treats already-absent expired WAVs as clean completion and reports stubborn WAV unlink failures as partial retryable resource failures', async () => {
+    const purgeExpired = vi
+      .fn()
+      .mockResolvedValueOnce({
+        deletedRecords: 1,
+        deletedFiles: 0,
+        deletedBytes: 0,
+        failedAudioFiles: 0
+      })
+      .mockResolvedValueOnce({
+        deletedRecords: 2,
+        deletedFiles: 1,
+        deletedBytes: 1_024,
+        failedAudioFiles: 1
+      })
+    const owner = createVoiceInsightsPrivacyOwner(
+      createInsightsStore(),
+      {
+        list: vi.fn(async () => []),
+        clear: vi.fn(async () => undefined),
+        purgeExpired
+      },
+      {
+        resolveHistoryRetentionMs: () => resolveVoiceHistoryRetentionMs('7d')
+      }
+    )
+
+    const [absentRaw] = await owner.applyRetention(
+      DEFAULT_PRIVACY_RETENTION_POLICY,
+      NOW_MS,
+      new AbortController().signal
+    )
+    const absent = normalizePrivacyOwnerDeleteResult(absentRaw, 'voice-insights')
+    expect(absent).toEqual({
+      ok: true,
+      code: 'PRIVACY_OWNER_COMPLETED',
+      retryable: false,
+      category: 'voice-insights',
+      deletedItemCount: 1,
+      deletedByteCount: 0,
+      failedItemCount: 0,
+      protectedItemCount: 0,
+      batches: 1,
+      partial: false,
+      cancelled: false
+    })
+
+    const [stubbornRaw] = await owner.applyRetention(
+      DEFAULT_PRIVACY_RETENTION_POLICY,
+      NOW_MS,
+      new AbortController().signal
+    )
+    const stubborn = normalizePrivacyOwnerDeleteResult(stubbornRaw, 'voice-insights')
+    expect(stubborn).toEqual({
+      ok: false,
+      code: 'PRIVACY_OWNER_RESOURCE_DELETE_FAILED',
+      retryable: true,
+      category: 'voice-insights',
+      deletedItemCount: 2,
+      deletedByteCount: 1_024,
+      failedItemCount: 1,
+      protectedItemCount: 0,
+      batches: 1,
+      partial: true,
+      cancelled: false
+    })
+  })
 })

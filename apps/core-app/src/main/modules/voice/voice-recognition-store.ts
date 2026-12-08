@@ -53,6 +53,7 @@ export interface VoiceRecognitionPurgeResult {
   deletedRecords: number
   deletedFiles: number
   deletedBytes: number
+  failedAudioFiles: number
 }
 
 export function subscribeVoiceRecognitionRecordMutations(
@@ -178,6 +179,20 @@ function toRecord(row: typeof schema.voiceRecognitionRecords.$inferSelect): Voic
 function isWithinDirectory(root: string, target: string): boolean {
   const relative = path.relative(root, target)
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
+}
+
+function emptyPurgeResult(): VoiceRecognitionPurgeResult {
+  return { deletedRecords: 0, deletedFiles: 0, deletedBytes: 0, failedAudioFiles: 0 }
+}
+
+async function isFileStillPresent(filePath: string): Promise<boolean> {
+  try {
+    await fs.lstat(filePath)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return code !== 'ENOENT' && code !== 'ENOTDIR'
+  }
 }
 
 /** Main-owned local recognition history. Audio URLs are controlled tfile resources, never paths. */
@@ -586,7 +601,8 @@ export class VoiceRecognitionStore {
 
   /**
    * Purges expired history rows (`capturedAt < nowMs - retentionMs`), unlinks their WAV files,
-   * and sweeps any unreferenced orphan files left in `voice/recordings`.
+   * and sweeps any unreferenced orphan files left in `voice/recordings` when querying the
+   * authoritative auxiliary database.
    */
   async purgeExpired(
     retentionMs: number | null,
@@ -600,14 +616,15 @@ export class VoiceRecognitionStore {
       retentionMs <= 0 ||
       !Number.isFinite(nowMs)
     ) {
-      return { deletedRecords: 0, deletedFiles: 0, deletedBytes: 0 }
+      return emptyPurgeResult()
     }
-    const db = resolveCurrentAuxDb()?.db
-    if (!db) return { deletedRecords: 0, deletedFiles: 0, deletedBytes: 0 }
+    const initialResolution = resolveCurrentAuxDb()
+    const db = initialResolution?.db
+    if (!db) return emptyPurgeResult()
 
     const tempFileService = await loadTempFileService()
     if (signal?.aborted) {
-      return { deletedRecords: 0, deletedFiles: 0, deletedBytes: 0 }
+      return emptyPurgeResult()
     }
     this.ensureNamespace(tempFileService)
     const cutoffMs = Math.floor(nowMs - retentionMs)
@@ -618,12 +635,13 @@ export class VoiceRecognitionStore {
       .where(lt(schema.voiceRecognitionRecords.capturedAt, cutoffMs))
       .limit(1)
     if (signal?.aborted) {
-      return { deletedRecords: 0, deletedFiles: 0, deletedBytes: 0 }
+      return emptyPurgeResult()
     }
 
     let expiredIds: string[] = []
     let expiredFiles: Array<{ path: string; audioBytes: number }> = []
     let survivingPaths: string[] = []
+    let canSweepOrphans = false
 
     if (hasExpired.length > 0) {
       const outcome = await scheduleAuxWrite(
@@ -632,12 +650,26 @@ export class VoiceRecognitionStore {
           if (signal?.aborted) {
             return {
               aborted: true as const,
+              canSweepOrphans: false,
               expiredIds: [] as string[],
               expiredFiles: [] as Array<{ path: string; audioBytes: number }>,
               survivingPaths: [] as string[]
             }
           }
+          const liveResolution = resolveCurrentAuxDb()
+          const queriedAuthoritativeAux = Boolean(
+            liveResolution?.isAux && (initialResolution.isAux || liveResolution.db === writeDb)
+          )
           return await writeDb.transaction(async (tx) => {
+            if (signal?.aborted) {
+              return {
+                aborted: true as const,
+                canSweepOrphans: false,
+                expiredIds: [] as string[],
+                expiredFiles: [] as Array<{ path: string; audioBytes: number }>,
+                survivingPaths: [] as string[]
+              }
+            }
             const expired = await tx
               .select({
                 id: schema.voiceRecognitionRecords.id,
@@ -646,16 +678,28 @@ export class VoiceRecognitionStore {
               })
               .from(schema.voiceRecognitionRecords)
               .where(lt(schema.voiceRecognitionRecords.capturedAt, cutoffMs))
+            if (signal?.aborted) {
+              return {
+                aborted: true as const,
+                canSweepOrphans: false,
+                expiredIds: [] as string[],
+                expiredFiles: [] as Array<{ path: string; audioBytes: number }>,
+                survivingPaths: [] as string[]
+              }
+            }
             if (expired.length > 0) {
               await tx
                 .delete(schema.voiceRecognitionRecords)
                 .where(lt(schema.voiceRecognitionRecords.capturedAt, cutoffMs))
             }
-            const surviving = await tx
-              .select({ audioPath: schema.voiceRecognitionRecords.audioPath })
-              .from(schema.voiceRecognitionRecords)
+            const surviving = queriedAuthoritativeAux
+              ? await tx
+                  .select({ audioPath: schema.voiceRecognitionRecords.audioPath })
+                  .from(schema.voiceRecognitionRecords)
+              : []
             return {
               aborted: false as const,
+              canSweepOrphans: queriedAuthoritativeAux,
               expiredIds: expired.map((row) => row.id),
               expiredFiles: expired.flatMap((row) =>
                 row.audioPath
@@ -669,16 +713,21 @@ export class VoiceRecognitionStore {
         { priority: 'background' }
       )
       if (outcome.aborted) {
-        return { deletedRecords: 0, deletedFiles: 0, deletedBytes: 0 }
+        return emptyPurgeResult()
       }
       expiredIds = outcome.expiredIds
       expiredFiles = outcome.expiredFiles
       survivingPaths = outcome.survivingPaths
-    } else {
+      canSweepOrphans = outcome.canSweepOrphans
+    } else if (initialResolution.isAux) {
       const surviving = await db
         .select({ audioPath: schema.voiceRecognitionRecords.audioPath })
         .from(schema.voiceRecognitionRecords)
+      if (signal?.aborted) {
+        return emptyPurgeResult()
+      }
       survivingPaths = surviving.flatMap((row) => (row.audioPath ? [row.audioPath] : []))
+      canSweepOrphans = true
     }
 
     if (expiredIds.length > 0) {
@@ -687,6 +736,7 @@ export class VoiceRecognitionStore {
 
     let deletedFiles = 0
     let deletedBytes = 0
+    const failedExpiredPaths = new Set<string>()
     for (const file of expiredFiles) {
       if (signal?.aborted) break
       try {
@@ -696,8 +746,16 @@ export class VoiceRecognitionStore {
         if (deleted) {
           deletedFiles += 1
           deletedBytes += file.audioBytes
+        } else if (await isFileStillPresent(file.path)) {
+          failedExpiredPaths.add(file.path)
+          voiceRecordLog.warn('Expired recognition audio remained on disk after unlink', {
+            meta: { code: 'VOICE_RECORD_EXPIRED_AUDIO_CLEANUP_FAILED' }
+          })
         }
       } catch (error) {
+        if (await isFileStillPresent(file.path)) {
+          failedExpiredPaths.add(file.path)
+        }
         voiceRecordLog.warn('Expired recognition audio cleanup failed', {
           meta: { code: 'VOICE_RECORD_EXPIRED_AUDIO_CLEANUP_FAILED' },
           error
@@ -705,7 +763,7 @@ export class VoiceRecognitionStore {
       }
     }
 
-    if (!signal?.aborted) {
+    if (!signal?.aborted && canSweepOrphans) {
       const orphanSweep = await this.sweepOrphanedAudioFiles(
         tempFileService,
         survivingPaths,
@@ -716,11 +774,19 @@ export class VoiceRecognitionStore {
       deletedBytes += orphanSweep.deletedBytes
     }
 
-    if (expiredIds.length > 0 || deletedFiles > 0) {
+    let failedAudioFiles = 0
+    for (const failedPath of failedExpiredPaths) {
+      if (await isFileStillPresent(failedPath)) {
+        failedAudioFiles += 1
+      }
+    }
+
+    if (expiredIds.length > 0 || deletedFiles > 0 || failedAudioFiles > 0) {
       voiceRecordLog.info('Voice recognition retention cleanup completed', {
         meta: {
           deletedRecords: expiredIds.length,
-          deletedFiles
+          deletedFiles,
+          ...(failedAudioFiles > 0 ? { failedAudioFiles } : {})
         }
       })
     }
@@ -728,7 +794,8 @@ export class VoiceRecognitionStore {
     return {
       deletedRecords: expiredIds.length,
       deletedFiles,
-      deletedBytes
+      deletedBytes,
+      failedAudioFiles
     }
   }
 
