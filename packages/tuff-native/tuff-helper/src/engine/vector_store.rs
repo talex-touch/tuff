@@ -321,12 +321,10 @@ pub fn dot_product_simd(a: &[f32], b: &[f32]) -> f32 {
     let mut s6 = 0.0f32;
     let mut s7 = 0.0f32;
 
-    let chunks_a = a.chunks_exact(8);
-    let chunks_b = b.chunks_exact(8);
-    let rem_a = chunks_a.remainder();
-    let rem_b = chunks_b.remainder();
+    let (chunks_a, rem_a) = a.as_chunks::<8>();
+    let (chunks_b, rem_b) = b.as_chunks::<8>();
 
-    for (ca, cb) in chunks_a.zip(chunks_b) {
+    for (ca, cb) in chunks_a.iter().zip(chunks_b.iter()) {
         s0 += ca[0] * cb[0];
         s1 += ca[1] * cb[1];
         s2 += ca[2] * cb[2];

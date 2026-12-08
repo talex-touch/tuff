@@ -578,10 +578,7 @@ fn eval_multi_token_record(
             }
         }
 
-        match tok_score {
-            Some(s) => score_sum += s,
-            None => return None,
-        }
+        score_sum += tok_score?;
     }
 
     let avg = score_sum / (token_count as f64);

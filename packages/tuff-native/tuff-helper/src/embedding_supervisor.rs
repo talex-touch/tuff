@@ -687,8 +687,8 @@ pub fn decode_base64_f32_vector(encoded: &str, expected_dim: usize) -> Result<Ve
     }
     let mut vec = Vec::with_capacity(expected_dim);
     let mut norm_sq = 0.0f64;
-    for chunk in bytes.chunks_exact(4) {
-        let val = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for &chunk in bytes.as_chunks::<4>().0 {
+        let val = f32::from_le_bytes(chunk);
         if !val.is_finite() {
             return Err("embedding helper returned non-finite float".to_string());
         }
@@ -707,7 +707,7 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
         return Err("invalid base64 length".to_string());
     }
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for quad in bytes.chunks_exact(4) {
+    for &quad in bytes.as_chunks::<4>().0 {
         let a = b64_val(quad[0])?;
         let b = b64_val(quad[1])?;
         out.push((a << 2) | (b >> 4));

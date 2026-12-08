@@ -865,9 +865,8 @@ impl VectorStore {
             cursor = end;
 
             let slot = next.metas.len();
-            for chunk in vslice.chunks_exact(4) {
-                next.slab
-                    .push(f32::from_le_bytes(chunk.try_into().unwrap()));
+            for &chunk in vslice.as_chunks::<4>().0 {
+                next.slab.push(f32::from_le_bytes(chunk));
             }
             next.id_to_slot.insert(id.clone(), slot);
             next.metas.push(VectorSlotMeta {

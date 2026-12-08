@@ -520,8 +520,10 @@ fn decode_utf16be_hex(hex: &str) -> Option<String> {
     }
     if bytes.len() >= 2 && bytes.len().is_multiple_of(2) {
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_be_bytes(c))
             .collect();
         return Some(String::from_utf16_lossy(&units));
     }
@@ -557,8 +559,10 @@ fn hex_nibble(b: u8) -> u8 {
 fn decode_pdf_bytes(bytes: &[u8], cmap: &HashMap<u32, String>) -> String {
     if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
         let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_be_bytes(c))
             .collect();
         return String::from_utf16_lossy(&units);
     }
@@ -567,8 +571,8 @@ fn decode_pdf_bytes(bytes: &[u8], cmap: &HashMap<u32, String>) -> String {
         if bytes.len() >= 2 && bytes.len().is_multiple_of(2) {
             let mut hits = 0usize;
             let mut mapped = String::new();
-            for chunk in bytes.chunks_exact(2) {
-                let code = u32::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+            for &chunk in bytes.as_chunks::<2>().0 {
+                let code = u32::from(u16::from_be_bytes(chunk));
                 if let Some(s) = cmap.get(&code) {
                     mapped.push_str(s);
                     hits += 1;
