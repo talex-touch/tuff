@@ -1,0 +1,672 @@
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, BufReader, BufWriter, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::content_parser::extract_and_chunk_file;
+use crate::embedding_supervisor::EmbeddingSupervisor;
+use crate::engine::{BuiltinSearchBackend, SearchBackend};
+use crate::protocol::{
+    CatalogRemoveParams, CatalogSearchParams, CatalogUpsertParams, ContentIngestFileParams,
+    ContentIngestFileResult, ContentSearchParams, DaemonReadyBanner, DaemonStatsResult,
+    EmbeddingConfigureParams, EmbeddingEmbedParams, FileApplyDeltaParams, FileIndexRootsParams,
+    FileReconcileSubtreesParams, FileSearchParams, FileSnapshotPathParams, PROTOCOL_VERSION,
+    PingResult, RpcRequest, RpcResponse, ShutdownResult, VectorRemoveParams, VectorSearchParams,
+    VectorUpsertItem, VectorUpsertParams, read_frame, write_frame,
+};
+use crate::transport::{ConnShutdownHandle, IpcReader, IpcServer, IpcWriter, WakeHandle};
+use crate::watchdog::{WatchdogConfig, install_signal_handlers, spawn_watchdog};
+
+const WORKER_POOL_SIZE: usize = 4;
+
+pub struct DaemonConfig {
+    pub socket_path: String,
+    pub parent_pid: Option<u32>,
+    pub data_dir: PathBuf,
+    pub watchdog_interval: Duration,
+    pub watch_stdin: bool,
+    pub max_frame_bytes: usize,
+}
+
+#[cfg(test)]
+impl DaemonConfig {
+    pub fn with_defaults(socket_path: String, data_dir: PathBuf) -> Self {
+        Self {
+            socket_path,
+            parent_pid: None,
+            data_dir,
+            watchdog_interval: Duration::from_millis(500),
+            watch_stdin: false,
+            max_frame_bytes: crate::protocol::DEFAULT_MAX_FRAME_BYTES,
+        }
+    }
+}
+
+struct DaemonState {
+    backend: Arc<dyn SearchBackend>,
+    embedding: Arc<EmbeddingSupervisor>,
+    started_at: Instant,
+    shutdown: Arc<AtomicBool>,
+    wake: WakeHandle,
+    active_conns: Arc<Mutex<HashMap<u64, ConnShutdownHandle>>>,
+    max_frame_bytes: usize,
+}
+
+impl DaemonState {
+    fn close_all_connections(&self) {
+        let handles: Vec<ConnShutdownHandle> = {
+            let mut guard = self.active_conns.lock().unwrap_or_else(|e| e.into_inner());
+            guard.drain().map(|(_, h)| h).collect()
+        };
+        for handle in handles {
+            handle.close();
+        }
+    }
+}
+
+struct ConnRegistryGuard {
+    active_conns: Arc<Mutex<HashMap<u64, ConnShutdownHandle>>>,
+    conn_id: u64,
+}
+
+impl Drop for ConnRegistryGuard {
+    fn drop(&mut self) {
+        let mut guard = self.active_conns.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&self.conn_id);
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+struct WorkerPool {
+    sender: Option<mpsc::Sender<Job>>,
+    handles: Vec<thread::JoinHandle<()>>,
+}
+
+impl WorkerPool {
+    fn new(size: usize) -> Self {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let rx = Arc::new(Mutex::new(rx));
+        let mut handles = Vec::with_capacity(size);
+        for idx in 0..size {
+            let rx_clone = Arc::clone(&rx);
+            if let Ok(handle) = thread::Builder::new()
+                .name(format!("tuff-rpc-{idx}"))
+                .spawn(move || {
+                    loop {
+                        let job = {
+                            let guard = rx_clone.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.recv()
+                        };
+                        match job {
+                            Ok(task) => task(),
+                            Err(_) => break,
+                        }
+                    }
+                })
+            {
+                handles.push(handle);
+            }
+        }
+        Self {
+            sender: Some(tx),
+            handles,
+        }
+    }
+
+    fn execute(&self, job: Job) {
+        if let Some(tx) = &self.sender
+            && tx.send(job).is_err()
+        {
+            // Pool shutting down.
+        }
+    }
+}
+
+impl Drop for WorkerPool {
+    fn drop(&mut self) {
+        self.sender.take();
+        for h in self.handles.drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
+pub fn run_search_daemon(config: DaemonConfig) -> io::Result<()> {
+    run_search_daemon_inner(config, None)
+}
+
+fn run_search_daemon_inner(
+    config: DaemonConfig,
+    ready_tx: Option<mpsc::Sender<()>>,
+) -> io::Result<()> {
+    install_signal_handlers();
+
+    if !config.data_dir.as_os_str().is_empty() {
+        fs::create_dir_all(&config.data_dir)?;
+    }
+
+    let server = IpcServer::bind(&config.socket_path)?;
+    let wake = server.wake_handle();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let backend: Arc<dyn SearchBackend> = Arc::new(BuiltinSearchBackend::new());
+    let embedding = Arc::new(EmbeddingSupervisor::new());
+
+    let active_conns = Arc::new(Mutex::new(HashMap::new()));
+    let next_conn_id = AtomicU64::new(1);
+
+    let state = Arc::new(DaemonState {
+        backend,
+        embedding,
+        started_at: Instant::now(),
+        shutdown: Arc::clone(&shutdown),
+        wake: wake.clone(),
+        active_conns: Arc::clone(&active_conns),
+        max_frame_bytes: config.max_frame_bytes,
+    });
+
+    let state_for_watchdog = Arc::clone(&state);
+    spawn_watchdog(
+        WatchdogConfig {
+            parent_pid: config.parent_pid,
+            poll_interval: config.watchdog_interval,
+            watch_stdin: config.watch_stdin,
+        },
+        Arc::clone(&shutdown),
+        move || {
+            state_for_watchdog.close_all_connections();
+            state_for_watchdog.wake.wake();
+        },
+    );
+
+    let pool = Arc::new(WorkerPool::new(WORKER_POOL_SIZE));
+
+    // Emit single deterministic JSON readiness line on stdout AFTER socket bind + 0o600 chmod.
+    let banner = DaemonReadyBanner {
+        ready: true,
+        pid: std::process::id(),
+        socket: server.address(),
+        protocol_version: PROTOCOL_VERSION,
+        backend: state.backend.backend_name().to_string(),
+    };
+    if let Ok(line) = serde_json::to_string(&banner) {
+        let mut stdout = io::stdout().lock();
+        let _ = writeln!(stdout, "{line}");
+        let _ = stdout.flush();
+    }
+    if let Some(tx) = ready_tx {
+        let _ = tx.send(());
+    }
+
+    let mut conn_handles: Vec<thread::JoinHandle<()>> = Vec::new();
+    while !shutdown.load(Ordering::Acquire) {
+        // Reap finished connection thread handles to prevent unbounded growth over long uptime.
+        conn_handles.retain(|h| !h.is_finished());
+
+        match server.accept() {
+            Ok((reader, writer, shutdown_handle)) => {
+                if shutdown.load(Ordering::Acquire) {
+                    shutdown_handle.close();
+                    break;
+                }
+                let conn_id = next_conn_id.fetch_add(1, Ordering::Relaxed);
+                {
+                    let mut guard = state.active_conns.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.insert(conn_id, shutdown_handle);
+                }
+                if shutdown.load(Ordering::Acquire) {
+                    state.close_all_connections();
+                    break;
+                }
+                let state_c = Arc::clone(&state);
+                let pool_c = Arc::clone(&pool);
+                match thread::Builder::new()
+                    .name(format!("tuff-conn-{conn_id}"))
+                    .spawn(move || handle_connection(conn_id, reader, writer, state_c, pool_c))
+                {
+                    Ok(handle) => conn_handles.push(handle),
+                    Err(_) => {
+                        let mut guard =
+                            state.active_conns.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(h) = guard.remove(&conn_id) {
+                            h.close();
+                        }
+                    }
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                if shutdown.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Immediately shut down all idle/active client sockets and any supervised llama.cpp worker.
+    state.close_all_connections();
+    state.embedding.shutdown();
+    drop(server);
+    drop(pool);
+    for h in conn_handles {
+        let _ = h.join();
+    }
+    Ok(())
+}
+
+fn handle_connection(
+    conn_id: u64,
+    reader: IpcReader,
+    writer: IpcWriter,
+    state: Arc<DaemonState>,
+    pool: Arc<WorkerPool>,
+) {
+    let _conn_guard = ConnRegistryGuard {
+        active_conns: Arc::clone(&state.active_conns),
+        conn_id,
+    };
+    let mut buf_reader = BufReader::with_capacity(64 * 1024, reader);
+    let shared_writer = Arc::new(Mutex::new(BufWriter::with_capacity(64 * 1024, writer)));
+
+    while !state.shutdown.load(Ordering::Acquire) {
+        let frame = match read_frame(&mut buf_reader, state.max_frame_bytes) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => break,
+            Err(err) => {
+                let resp = RpcResponse::err(0, "ERR_INVALID_FRAME", err.to_string());
+                let _ = send_response(&shared_writer, &resp, state.max_frame_bytes);
+                break;
+            }
+        };
+
+        let request: RpcRequest = match serde_json::from_slice(&frame) {
+            Ok(req) => req,
+            Err(err) => {
+                let resp = RpcResponse::err(0, "ERR_INVALID_JSON", err.to_string());
+                if send_response(&shared_writer, &resp, state.max_frame_bytes).is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
+
+        // Fast-path inline handling for sub-100us control methods and graceful shutdown.
+        match request.method.as_str() {
+            "ping" => {
+                let resp = RpcResponse::ok(
+                    request.id,
+                    PingResult {
+                        pong: true,
+                        pid: std::process::id(),
+                        uptime_ms: state.started_at.elapsed().as_millis() as u64,
+                        protocol_version: PROTOCOL_VERSION,
+                        backend: state.backend.backend_name().to_string(),
+                    },
+                );
+                if send_response(&shared_writer, &resp, state.max_frame_bytes).is_err() {
+                    break;
+                }
+                continue;
+            }
+            "embedding.status" => {
+                let resp = RpcResponse::ok(request.id, state.embedding.status());
+                if send_response(&shared_writer, &resp, state.max_frame_bytes).is_err() {
+                    break;
+                }
+                continue;
+            }
+            "shutdown" => {
+                let resp = RpcResponse::ok(
+                    request.id,
+                    ShutdownResult {
+                        shutting_down: true,
+                    },
+                );
+                let _ = send_response(&shared_writer, &resp, state.max_frame_bytes);
+                if !state.shutdown.swap(true, Ordering::AcqRel) {
+                    state.close_all_connections();
+                    state.wake.wake();
+                }
+                break;
+            }
+            _ => {}
+        }
+
+        let state_task = Arc::clone(&state);
+        let writer_task = Arc::clone(&shared_writer);
+        pool.execute(Box::new(move || {
+            let resp = dispatch_request(&state_task, request);
+            let _ = send_response(&writer_task, &resp, state_task.max_frame_bytes);
+        }));
+    }
+}
+
+fn send_response(
+    writer: &Arc<Mutex<BufWriter<IpcWriter>>>,
+    response: &RpcResponse,
+    max_frame_bytes: usize,
+) -> io::Result<()> {
+    let payload = serde_json::to_vec(response)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+    write_frame(&mut *guard, &payload, max_frame_bytes)
+}
+
+fn parse_params<T: DeserializeOwned>(id: u64, params: Value) -> Result<T, RpcResponse> {
+    serde_json::from_value(params)
+        .map_err(|e| RpcResponse::err(id, "ERR_INVALID_PARAMS", e.to_string()))
+}
+
+fn dispatch_request(state: &DaemonState, req: RpcRequest) -> RpcResponse {
+    let id = req.id;
+
+    match req.method.as_str() {
+        "stats" => RpcResponse::ok(
+            id,
+            DaemonStatsResult {
+                pid: std::process::id(),
+                uptime_ms: state.started_at.elapsed().as_millis() as u64,
+                protocol_version: PROTOCOL_VERSION,
+                backend: state.backend.backend_name().to_string(),
+                file: state.backend.file_stats(),
+                catalog: state.backend.catalog_stats(),
+                vector: state.backend.vector_stats(),
+                content: state.backend.content_stats(),
+                embedding: state.embedding.status(),
+            },
+        ),
+        "file.search" => match parse_params::<FileSearchParams>(id, req.params) {
+            Ok(p) => RpcResponse::ok(id, state.backend.file_search(&p)),
+            Err(resp) => resp,
+        },
+        "file.indexRoots" => match parse_params::<FileIndexRootsParams>(id, req.params) {
+            Ok(p) => match state.backend.file_index_roots(&p.roots, p.options.as_ref()) {
+                Ok(stats) => RpcResponse::ok(id, stats),
+                Err(msg) => RpcResponse::err(id, "ERR_FILE_INDEX_FAILED", msg),
+            },
+            Err(resp) => resp,
+        },
+        "file.applyDelta" => match parse_params::<FileApplyDeltaParams>(id, req.params) {
+            Ok(p) => match state.backend.file_apply_delta(
+                &p.upserts,
+                &p.removed_paths,
+                &p.removed_prefixes,
+                p.snapshot_path.as_deref(),
+            ) {
+                Ok(stats) => RpcResponse::ok(id, stats),
+                Err(msg) => RpcResponse::err(id, "ERR_FILE_DELTA_FAILED", msg),
+            },
+            Err(resp) => resp,
+        },
+        "file.reconcileSubtrees" => {
+            match parse_params::<FileReconcileSubtreesParams>(id, req.params) {
+                Ok(p) => match state.backend.file_reconcile_subtrees(
+                    &p.dirs,
+                    &p.extra_upserts,
+                    &p.removed_paths,
+                    &p.removed_prefixes,
+                    p.options.as_ref(),
+                ) {
+                    Ok(res) => RpcResponse::ok(id, res),
+                    Err(msg) => RpcResponse::err(id, "ERR_FILE_RECONCILE_FAILED", msg),
+                },
+                Err(resp) => resp,
+            }
+        }
+        "file.saveSnapshot" => match parse_params::<FileSnapshotPathParams>(id, req.params) {
+            Ok(p) => match state.backend.file_save_snapshot(&p.snapshot_path) {
+                Ok(res) => RpcResponse::ok(id, res),
+                Err(msg) => RpcResponse::err(id, "ERR_SNAPSHOT_SAVE_FAILED", msg),
+            },
+            Err(resp) => resp,
+        },
+        "file.loadSnapshot" => match parse_params::<FileSnapshotPathParams>(id, req.params) {
+            Ok(p) => match state.backend.file_load_snapshot(&p.snapshot_path) {
+                Ok(stats) => RpcResponse::ok(id, stats),
+                Err(msg) => RpcResponse::err(id, "ERR_SNAPSHOT_LOAD_FAILED", msg),
+            },
+            Err(resp) => resp,
+        },
+        "catalog.upsert" => match parse_params::<CatalogUpsertParams>(id, req.params) {
+            Ok(p) => RpcResponse::ok(id, state.backend.catalog_upsert(p.items)),
+            Err(resp) => resp,
+        },
+        "catalog.remove" => match parse_params::<CatalogRemoveParams>(id, req.params) {
+            Ok(p) => RpcResponse::ok(id, state.backend.catalog_remove(&p)),
+            Err(resp) => resp,
+        },
+        "catalog.search" => match parse_params::<CatalogSearchParams>(id, req.params) {
+            Ok(p) => RpcResponse::ok(id, state.backend.catalog_search(&p)),
+            Err(resp) => resp,
+        },
+        "vector.upsert" => match parse_params::<VectorUpsertParams>(id, req.params) {
+            Ok(p) => match state.backend.vector_upsert(p.items) {
+                Ok(res) => RpcResponse::ok(id, res),
+                Err(msg) => RpcResponse::err(id, "ERR_VECTOR_UPSERT_FAILED", msg),
+            },
+            Err(resp) => resp,
+        },
+        "vector.remove" => match parse_params::<VectorRemoveParams>(id, req.params) {
+            Ok(p) => RpcResponse::ok(id, state.backend.vector_remove(&p)),
+            Err(resp) => resp,
+        },
+        "vector.search" => match parse_params::<VectorSearchParams>(id, req.params) {
+            Ok(p) => match state.backend.vector_search(&p) {
+                Ok(res) => RpcResponse::ok(id, res),
+                Err(msg) => RpcResponse::err(id, "ERR_VECTOR_SEARCH_FAILED", msg),
+            },
+            Err(resp) => resp,
+        },
+        "content.ingestFile" => match parse_params::<ContentIngestFileParams>(id, req.params) {
+            Ok(p) => handle_content_ingest(state, id, p),
+            Err(resp) => resp,
+        },
+        "content.search" => match parse_params::<ContentSearchParams>(id, req.params) {
+            Ok(p) => RpcResponse::ok(id, state.backend.content_search(&p)),
+            Err(resp) => resp,
+        },
+        "embedding.configure" => match parse_params::<EmbeddingConfigureParams>(id, req.params) {
+            Ok(p) => match state.embedding.configure(p) {
+                Ok(status) => RpcResponse::ok(id, status),
+                Err(msg) => RpcResponse::err(id, "ERR_EMBEDDING_CONFIG_FAILED", msg),
+            },
+            Err(resp) => resp,
+        },
+        "embedding.embed" => match parse_params::<EmbeddingEmbedParams>(id, req.params) {
+            Ok(p) => match state.embedding.embed_text(&p.text) {
+                Ok(res) => {
+                    if let Some(upsert_id) = p.upsert_id {
+                        let source = p.upsert_source.unwrap_or_else(|| "embedding".to_string());
+                        let _ = state.backend.vector_upsert(vec![VectorUpsertItem {
+                            id: upsert_id,
+                            source,
+                            vector: res.vector.clone(),
+                            metadata: p.metadata,
+                        }]);
+                    }
+                    RpcResponse::ok(id, res)
+                }
+                Err(msg) => RpcResponse::err(id, "ERR_EMBEDDING_FAILED", msg),
+            },
+            Err(resp) => resp,
+        },
+        other => RpcResponse::err(
+            id,
+            "ERR_METHOD_NOT_FOUND",
+            format!("unknown RPC method: {other}"),
+        ),
+    }
+}
+
+fn handle_content_ingest(
+    state: &DaemonState,
+    id: u64,
+    params: ContentIngestFileParams,
+) -> RpcResponse {
+    let started = Instant::now();
+    // File read + PDF decompression + chunking run completely OUTSIDE any index lock.
+    let extracted = match extract_and_chunk_file(
+        &params.path,
+        params.max_bytes,
+        params.chunk_size,
+        params.chunk_overlap,
+    ) {
+        Ok(res) => res,
+        Err(err) => return RpcResponse::err(id, err.code, err.message),
+    };
+
+    let doc_id = params.doc_id.unwrap_or_else(|| params.path.clone());
+    let chunks_for_embed = if params.generate_embedding.unwrap_or(false) {
+        Some(extracted.chunks.clone())
+    } else {
+        None
+    };
+
+    let chunk_count = state.backend.content_replace_document(
+        doc_id.clone(),
+        params.path.clone(),
+        extracted.chunks,
+    );
+
+    let mut embedded_chunks = 0usize;
+    if let Some(chunks) = chunks_for_embed {
+        let mut to_upsert = Vec::new();
+        for (idx, chunk_text) in chunks.into_iter().enumerate() {
+            if let Ok(emb) = state.embedding.embed_text(&chunk_text) {
+                to_upsert.push(VectorUpsertItem {
+                    id: format!("{doc_id}#chunk:{idx}"),
+                    source: "content".to_string(),
+                    vector: emb.vector,
+                    metadata: Some(serde_json::json!({
+                        "docId": doc_id,
+                        "path": params.path,
+                        "chunkIndex": idx,
+                    })),
+                });
+                embedded_chunks += 1;
+            } else {
+                break;
+            }
+        }
+        if !to_upsert.is_empty() {
+            let _ = state.backend.vector_upsert(to_upsert);
+        }
+    }
+
+    RpcResponse::ok(
+        id,
+        ContentIngestFileResult {
+            doc_id,
+            path: params.path,
+            mime_type: extracted.mime_type,
+            bytes_read: extracted.bytes_read,
+            char_count: extracted.char_count,
+            chunk_count,
+            truncated: extracted.truncated,
+            embedded_chunks,
+            duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+        },
+    )
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::protocol::DEFAULT_MAX_FRAME_BYTES;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+    use tempfile::tempdir;
+
+    fn send_rpc(stream: &mut UnixStream, id: u64, method: &str, params: Value) -> RpcResponse {
+        let req = RpcRequest {
+            id,
+            method: method.into(),
+            params,
+        };
+        let bytes = serde_json::to_vec(&req).unwrap();
+        write_frame(stream, &bytes, DEFAULT_MAX_FRAME_BYTES).unwrap();
+        let resp_bytes = read_frame(stream, DEFAULT_MAX_FRAME_BYTES)
+            .unwrap()
+            .unwrap();
+        serde_json::from_slice(&resp_bytes).unwrap()
+    }
+
+    #[test]
+    fn uds_daemon_end_to_end_permissions_and_sub_2ms_latency() {
+        let dir = tempdir().unwrap();
+        let sock_path = dir.path().join("daemon.sock");
+        let data_dir = dir.path().join("data");
+        let sock_str = sock_path.to_string_lossy().into_owned();
+
+        let cfg = DaemonConfig::with_defaults(sock_str.clone(), data_dir);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let handle = thread::spawn(move || run_search_daemon_inner(cfg, Some(ready_tx)).unwrap());
+        ready_rx.recv().unwrap();
+
+        let mut stream = UnixStream::connect(&sock_path).unwrap();
+
+        // Verify strict 0600 socket permissions.
+        let mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "UDS socket must have 0600 permissions");
+
+        // Warmup ping
+        let pong = send_rpc(&mut stream, 1, "ping", Value::Null);
+        assert!(pong.ok);
+
+        // Measure 100 UDS RPC roundtrips (target p95 < 2ms)
+        let mut latencies_ms = Vec::with_capacity(100);
+        for i in 2..102u64 {
+            let t0 = Instant::now();
+            let resp = send_rpc(&mut stream, i, "ping", Value::Null);
+            assert!(resp.ok);
+            latencies_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        latencies_ms.sort_by(|a, b| a.total_cmp(b));
+        let p95 = latencies_ms[94];
+        assert!(p95 < 2.0, "UDS ping p95 {p95:.3}ms exceeded 2ms budget");
+
+        // Graceful shutdown
+        let shut = send_rpc(&mut stream, 200, "shutdown", Value::Null);
+        assert!(shut.ok);
+        drop(stream);
+        handle.join().unwrap();
+
+        assert!(
+            !sock_path.exists(),
+            "socket file must be unlinked on shutdown"
+        );
+    }
+
+    #[test]
+    fn shutdown_unblocks_idle_second_connection_without_hanging() {
+        let dir = tempdir().unwrap();
+        let sock_path = dir.path().join("idle-conn.sock");
+        let data_dir = dir.path().join("data");
+        let cfg = DaemonConfig::with_defaults(sock_path.to_string_lossy().into_owned(), data_dir);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let handle = thread::spawn(move || run_search_daemon_inner(cfg, Some(ready_tx)).unwrap());
+        ready_rx.recv().unwrap();
+
+        let mut control = UnixStream::connect(&sock_path).unwrap();
+        let _idle = UnixStream::connect(&sock_path).unwrap();
+        assert!(send_rpc(&mut control, 1, "ping", Value::Null).ok);
+
+        let t0 = Instant::now();
+        assert!(send_rpc(&mut control, 2, "shutdown", Value::Null).ok);
+        drop(control);
+        handle.join().unwrap();
+
+        assert!(
+            t0.elapsed() < Duration::from_millis(300),
+            "daemon must close idle connections immediately on shutdown"
+        );
+        assert!(!sock_path.exists());
+    }
+}
