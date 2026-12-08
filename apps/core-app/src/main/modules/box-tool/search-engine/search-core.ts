@@ -872,10 +872,17 @@ export class SearchEngineCore
       sink: context?.sink,
       sourceAppContext: caller.kind === 'core-box' ? resolvePreviousAppContext() : undefined
     })
-    const executionQuery: TuffQuery =
-      session.query.inputs && session.query.inputs.length > 0
-        ? { ...session.query, inputs: session.query.inputs.map((input) => ({ ...input })) }
-        : { ...session.query }
+    const executionQuery: TuffQuery = {
+      ...session.query,
+      ...(session.query.inputs
+        ? {
+            inputs:
+              session.query.inputs.length > 0
+                ? session.query.inputs.map((input) => ({ ...input }))
+                : []
+          }
+        : {})
+    }
     const result = this.executeSearch(executionQuery, session)
       .then(async (initialResult) => {
         await session.publishSnapshot(initialResult)

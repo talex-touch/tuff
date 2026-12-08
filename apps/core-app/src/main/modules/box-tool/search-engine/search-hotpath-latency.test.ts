@@ -19,7 +19,8 @@ import { createDbUtils, type DbUtils } from '../../../db/utils'
 import {
   checkLocalFileExistsAsync,
   invalidateLocalAssetExistsCache,
-  normalizeRenderableSource
+  normalizeRenderableSource,
+  normalizeTuffItemLocalAssets
 } from '../../../utils/local-renderable-assets'
 import { buildFeatureSearchTokens } from '../../plugin/adapters/feature-search-tokens'
 import { PluginFeaturesAdapter } from '../../plugin/adapters/plugin-features-adapter'
@@ -397,6 +398,28 @@ describe('search query hotpath contracts & latency SLA', () => {
 
       // Non-bypassed async check reflects refreshed negative cache entry
       expect(await checkLocalFileExistsAsync(existingPath)).toBe(false)
+
+      // Regression (#075): dropMissingFile must never return a ghost card from a 3s positive cache
+      const ephemeralPath = join(dir, 'ephemeral.txt')
+      await writeFile(ephemeralPath, 'live')
+      const ephemeralItem: TuffItem = {
+        id: ephemeralPath,
+        kind: 'file',
+        source: { id: FILE_INDEXED_SOURCE_ID, type: 'file', name: 'Files' },
+        render: {
+          mode: 'default',
+          basic: { title: 'ephemeral.txt', icon: { type: 'file', value: ephemeralPath } }
+        },
+        meta: { file: { path: ephemeralPath } }
+      }
+      const beforeUnlink = normalizeTuffItemLocalAssets(ephemeralItem, { dropMissingFile: true })
+      expect(beforeUnlink.item).not.toBeNull()
+      await rm(ephemeralPath)
+      const afterUnlink = normalizeTuffItemLocalAssets(ephemeralItem, { dropMissingFile: true })
+      expect(afterUnlink.item).toBeNull()
+      expect(afterUnlink.missingPaths).toEqual([ephemeralPath])
+      // Fresh negative verdict from dropMissingFile also purges cached renderable source entries
+      expect('missing' in normalizeRenderableSource(ephemeralPath)).toBe(true)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -635,15 +658,10 @@ describe('search query hotpath contracts & latency SLA', () => {
       // Pre-mark gather-filtered items to mirror post-gather hot path
       const gatherFiltered = filterSearchItemsOnce(items)
 
-      // Measure across 10 warm iterations, asserting zero sync DB/FS calls and <15ms per search
-      recorder.statements.length = 0
-      const existsSyncSpy = vi.spyOn(fs, 'existsSync')
-      const samplesMs: number[] = []
-
-      for (let run = 0; run < 10; run += 1) {
-        const start = performance.now()
+      // Untimed JIT warmup iterations so V8 tier-up doesn't skew p95 under parallel test load
+      const runWarmPass = async (runIndex: number): Promise<TuffItem[]> => {
         const signal = new AbortController().signal
-        await usageService.recordSearch(`bench-${run}`, query)
+        await usageService.recordSearch(`bench-${runIndex}`, query)
         const pluginResult: TuffSearchResult = await adapter.onSearch(query, signal)
         const batch = [...gatherFiltered, ...pluginResult.items.slice(0, 10)]
         const filtered = filterSearchItemsOnce(batch)
@@ -651,7 +669,22 @@ describe('search query hotpath contracts & latency SLA', () => {
           usageService.enrichUsageAndPinned(filtered),
           completionService.injectCompletionWeights(query.text, filtered)
         ])
-        const sorted = tuffSorter.sort(filtered, query, signal)
+        return tuffSorter.sort(filtered, query, signal)
+      }
+
+      for (let warm = 0; warm < 5; warm += 1) {
+        const warmed = await runWarmPass(warm)
+        expect(warmed.length).toBeGreaterThan(0)
+      }
+
+      // Measure across 30 timed warm iterations (true p95 immune to single-run scheduling noise)
+      recorder.statements.length = 0
+      const existsSyncSpy = vi.spyOn(fs, 'existsSync')
+      const samplesMs: number[] = []
+
+      for (let run = 0; run < 30; run += 1) {
+        const start = performance.now()
+        const sorted = await runWarmPass(run + 5)
         const elapsed = performance.now() - start
         samplesMs.push(elapsed)
         expect(sorted.length).toBeGreaterThan(0)

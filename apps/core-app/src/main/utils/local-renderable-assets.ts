@@ -89,9 +89,11 @@ export function invalidateLocalAssetExistsCache(filePath?: string): void {
   inFlightExistsProbes.delete(filePath)
 }
 
-function fileExists(filePath: string): boolean {
-  const cached = readExistsCache(filePath)
-  if (cached !== null) return cached
+function fileExists(filePath: string, bypassCache = false): boolean {
+  if (!bypassCache) {
+    const cached = readExistsCache(filePath)
+    if (cached !== null) return cached
+  }
   try {
     const exists = fs.existsSync(filePath)
     writeExistsCache(filePath, exists)
@@ -239,7 +241,10 @@ export function fallbackIcon(kind: LocalAssetFallbackKind = 'file'): ITuffIcon {
   return { type: 'class', value }
 }
 
-export function normalizeRenderableSource(source: string): NormalizeRenderableSourceResult {
+export function normalizeRenderableSource(
+  source: string,
+  options?: { bypassCache?: boolean }
+): NormalizeRenderableSourceResult {
   const raw = typeof source === 'string' ? source.trim() : ''
   if (!raw) {
     return { value: '', changed: raw !== source }
@@ -254,7 +259,7 @@ export function normalizeRenderableSource(source: string): NormalizeRenderableSo
     return { value: raw, changed: raw !== source }
   }
 
-  if (!fileExists(localPath)) {
+  if (!fileExists(localPath, options?.bypassCache === true)) {
     return {
       value: null,
       localPath,
@@ -271,7 +276,7 @@ export function normalizeRenderableSource(source: string): NormalizeRenderableSo
 }
 
 export function normalizeResultFilePath(filePath: string): NormalizeRenderableSourceResult {
-  return normalizeRenderableSource(filePath)
+  return normalizeRenderableSource(filePath, { bypassCache: true })
 }
 
 export function normalizeRenderableIcon(
