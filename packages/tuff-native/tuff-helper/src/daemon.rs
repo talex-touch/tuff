@@ -140,6 +140,13 @@ impl Drop for WorkerPool {
 }
 
 pub fn run_search_daemon(config: DaemonConfig) -> io::Result<()> {
+    run_search_daemon_inner(config, None)
+}
+
+fn run_search_daemon_inner(
+    config: DaemonConfig,
+    ready_tx: Option<mpsc::Sender<()>>,
+) -> io::Result<()> {
     install_signal_handlers();
 
     if !config.data_dir.as_os_str().is_empty() {
@@ -193,6 +200,9 @@ pub fn run_search_daemon(config: DaemonConfig) -> io::Result<()> {
         let mut stdout = io::stdout().lock();
         let _ = writeln!(stdout, "{line}");
         let _ = stdout.flush();
+    }
+    if let Some(tx) = ready_tx {
+        let _ = tx.send(());
     }
 
     let mut conn_handles: Vec<thread::JoinHandle<()>> = Vec::new();
@@ -596,15 +606,11 @@ mod tests {
         let sock_str = sock_path.to_string_lossy().into_owned();
 
         let cfg = DaemonConfig::with_defaults(sock_str.clone(), data_dir);
-        let handle = thread::spawn(move || run_search_daemon(cfg).unwrap());
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let handle = thread::spawn(move || run_search_daemon_inner(cfg, Some(ready_tx)).unwrap());
+        ready_rx.recv().unwrap();
 
-        // Wait for socket bind via connect retry without sleeping on happy path.
-        let mut stream = loop {
-            match UnixStream::connect(&sock_path) {
-                Ok(s) => break s,
-                Err(_) => thread::yield_now(),
-            }
-        };
+        let mut stream = UnixStream::connect(&sock_path).unwrap();
 
         // Verify strict 0600 socket permissions.
         let mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
@@ -644,14 +650,11 @@ mod tests {
         let sock_path = dir.path().join("idle-conn.sock");
         let data_dir = dir.path().join("data");
         let cfg = DaemonConfig::with_defaults(sock_path.to_string_lossy().into_owned(), data_dir);
-        let handle = thread::spawn(move || run_search_daemon(cfg).unwrap());
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let handle = thread::spawn(move || run_search_daemon_inner(cfg, Some(ready_tx)).unwrap());
+        ready_rx.recv().unwrap();
 
-        let mut control = loop {
-            match UnixStream::connect(&sock_path) {
-                Ok(s) => break s,
-                Err(_) => thread::yield_now(),
-            }
-        };
+        let mut control = UnixStream::connect(&sock_path).unwrap();
         let _idle = UnixStream::connect(&sock_path).unwrap();
         assert!(send_rpc(&mut control, 1, "ping", Value::Null).ok);
 

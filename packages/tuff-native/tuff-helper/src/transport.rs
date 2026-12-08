@@ -9,6 +9,28 @@ mod imp {
     use std::os::unix::io::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static UMASK_LOCK: Mutex<()> = Mutex::new(());
+
+    struct ScopedUmask {
+        prev: libc::mode_t,
+    }
+
+    impl ScopedUmask {
+        fn enter(mask: libc::mode_t) -> Self {
+            let prev = unsafe { libc::umask(mask) };
+            Self { prev }
+        }
+    }
+
+    impl Drop for ScopedUmask {
+        fn drop(&mut self) {
+            unsafe {
+                libc::umask(self.prev);
+            }
+        }
+    }
 
     pub struct IpcServer {
         listener: UnixListener,
@@ -119,13 +141,13 @@ mod imp {
                 }
             }
 
-            // Create the socket with 0o600 permissions atomically via umask + explicit chmod.
-            let prev_umask = unsafe { libc::umask(0o177) };
-            let bind_result = UnixListener::bind(&socket_path);
-            unsafe {
-                libc::umask(prev_umask);
-            }
-            let listener = bind_result?;
+            // Serialize process-global umask (0o077 denies all group/other bits without stripping
+            // owner +x from any concurrent mkdir), then narrow the socket explicitly to 0o600.
+            let listener = {
+                let _umask_lock = UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _scoped = ScopedUmask::enter(0o077);
+                UnixListener::bind(&socket_path)?
+            };
             fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))?;
 
             Ok(Self {

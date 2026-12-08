@@ -248,14 +248,14 @@ impl EmbeddingSupervisor {
     }
 
     pub fn shutdown(&self) {
-        self.shutting_down.store(true, Ordering::Release);
+        self.shutting_down.store(true, Ordering::SeqCst);
         // Immediately kill any live child OUTSIDE `worker_lock` to unblock any in-flight read_line().
-        let pid = self.active_child_pid.swap(0, Ordering::AcqRel);
+        let pid = self.active_child_pid.swap(0, Ordering::SeqCst);
         if pid > 0 {
             force_kill_pid(pid);
         }
         let mut guard = self.worker_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.active_child_pid.store(0, Ordering::Release);
+        self.active_child_pid.store(0, Ordering::SeqCst);
         if let Some(worker) = guard.worker.take() {
             worker.shutdown();
         }
@@ -266,7 +266,7 @@ impl EmbeddingSupervisor {
     }
 
     fn ensure_worker_started(&self, state: &mut WorkerState) -> Result<(), String> {
-        if self.shutting_down.load(Ordering::Acquire) {
+        if self.shutting_down.load(Ordering::SeqCst) {
             return Err("embedding supervisor is shutting down".to_string());
         }
         if let Some(worker) = state.worker.as_mut() {
@@ -335,9 +335,10 @@ impl EmbeddingSupervisor {
             .spawn()
             .map_err(|e| format!("failed to spawn llama.cpp embedding helper: {e}"))?;
         let child_pid = child.id();
-        self.active_child_pid.store(child_pid, Ordering::Release);
-        if self.shutting_down.load(Ordering::Acquire) {
-            self.active_child_pid.store(0, Ordering::Release);
+        // Dekker pair (SeqCst) with `shutdown()` prevents ARM64 Store-Load reordering.
+        self.active_child_pid.store(child_pid, Ordering::SeqCst);
+        if self.shutting_down.load(Ordering::SeqCst) {
+            self.active_child_pid.store(0, Ordering::SeqCst);
             let _ = child.kill();
             let _ = child.wait();
             return Err("embedding supervisor is shutting down".to_string());
