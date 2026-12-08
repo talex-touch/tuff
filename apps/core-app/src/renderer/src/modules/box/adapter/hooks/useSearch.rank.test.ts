@@ -775,4 +775,54 @@ describe('useSearch rendered ranking', () => {
       }
     }
   })
+
+  it('deduplicates .app file rows in O(1) and preserves pre-sorted arrival order', async () => {
+    const boxOptions = createBoxOptions()
+    const hook = useSearch(boxOptions, createClipboardOptions())
+    await flushPromises()
+
+    const fileBundleItem: TuffItem = {
+      id: '/Applications/Safari.app',
+      kind: 'file',
+      source: { id: 'file-provider', type: 'file' },
+      render: { mode: 'default', basic: { title: 'Safari.app' } },
+      meta: { file: { path: '/Applications/Safari.app' } },
+      scoring: { final: 100 }
+    } as TuffItem
+    const appBundleItem: TuffItem = {
+      id: 'app:safari',
+      kind: 'app',
+      source: { id: 'app-provider', type: 'application' },
+      render: { mode: 'default', basic: { title: 'Safari' } },
+      meta: { app: { path: '/Applications/Safari.app' } },
+      scoring: { final: 500 }
+    } as TuffItem
+    const duplicateFileLater: TuffItem = {
+      id: 'spotlight:/Applications/Safari.app',
+      kind: 'file',
+      source: { id: 'macos-spotlight-provider', type: 'file' },
+      render: { mode: 'default', basic: { title: 'Safari.app' } },
+      meta: { file: { path: '/Applications/Safari.app' } },
+      scoring: { final: 90 }
+    } as TuffItem
+
+    const stream = await runFirstBatch(hook, 'safari', [
+      fileBundleItem,
+      buildItem('note-1', 'file-provider', { final: 80 })
+    ])
+    // Incoming app replaces rendered .app file in place, and subsequent .app file is dropped
+    await pushDeferredBatch(stream, [
+      appBundleItem,
+      duplicateFileLater,
+      buildItem('note-2', 'file-provider', { final: 70 }),
+      buildItem('note-3', 'file-provider', { final: 60 })
+    ])
+
+    expect(hook.res.value.map((item) => item.id)).toEqual([
+      'app:safari',
+      'note-1',
+      'note-2',
+      'note-3'
+    ])
+  })
 })

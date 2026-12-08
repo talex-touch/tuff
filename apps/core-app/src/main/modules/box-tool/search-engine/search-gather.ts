@@ -10,12 +10,34 @@ import type {
 } from '@talex-touch/utils'
 import type { ProviderContext } from './types'
 import { performance } from 'node:perf_hooks'
-import { fileFilterService } from '@talex-touch/utils/common/file-filter-service'
 import { getLogger } from '@talex-touch/utils/common/logger'
 
 import chalk from 'chalk'
 import { analyticsModule } from '../../analytics'
+import { filterSearchItemsOnce } from './search-core-utils'
 import { searchLogger } from './search-logger'
+
+export type FastReadySearchProvider<C = ProviderContext> = ISearchProvider<C> & {
+  /**
+   * Optional runtime readiness hook for providers whose static priority is `'deferred'`
+   * (e.g. `file-provider` backed by Rust `NativeFileArena`), allowing dynamic promotion into the
+   * fast layer with 0ms deferred delay while keeping slow fallback backends deferred.
+   */
+  isFastReady?: () => boolean
+}
+
+export function isFastLayerProvider(provider: ISearchProvider<ProviderContext>): boolean {
+  if (provider.priority === 'fast') return true
+  const fastReady = (provider as FastReadySearchProvider<ProviderContext>).isFastReady
+  if (typeof fastReady === 'function') {
+    try {
+      return fastReady.call(provider) === true
+    } catch {
+      return false
+    }
+  }
+  return false
+}
 
 const gatherLog = getLogger('search-engine')
 
@@ -55,11 +77,10 @@ const defaultTuffGatherOptions: Required<ITuffGatherOptions> = {
   // Layered search options
   fastLayerTimeoutMs: 80,
   deferredLayerDelayMs: 50,
-  // Sized to the fast provider count (7 on darwin: app-destination, system-actions,
-  // context-actions, app, conversation, plugin-features, preview; the native file providers are
-  // deferred). At 3, the last wave could not start inside the 80ms window at all,
-  // so those providers only ever arrived as late results.
-  fastLayerConcurrency: 7,
+  // Sized to the fast provider count plus dynamically promoted fast-ready providers
+  // (e.g. file-provider backed by Rust NativeFileArena). Leaving headroom ensures no fast
+  // provider queues behind another wave inside the 80ms window.
+  fastLayerConcurrency: 10,
   deferredLayerConcurrency: 2
 }
 
@@ -117,7 +138,7 @@ async function runProviderSearchWithTimeout(
       timeoutState.promise,
       abortState.promise
     ])
-    result.items = fileFilterService.filterSearchItems(result.items)
+    result.items = filterSearchItemsOnce(result.items)
     return result
   } finally {
     clearTimeout(timeout)
@@ -375,9 +396,16 @@ function createLayeredSearchController(
       return 0
     }
 
-    // Split providers by priority
-    const fastProviders = providers.filter((p) => p.priority === 'fast')
-    const deferredProviders = providers.filter((p) => p.priority !== 'fast')
+    // Split providers by static priority or dynamic fast-layer readiness
+    const fastProviders: ISearchProvider<ProviderContext>[] = []
+    const deferredProviders: ISearchProvider<ProviderContext>[] = []
+    for (const provider of providers) {
+      if (isFastLayerProvider(provider)) {
+        fastProviders.push(provider)
+      } else {
+        deferredProviders.push(provider)
+      }
+    }
 
     searchLogger.logSearchPhase(
       'Layered Search',

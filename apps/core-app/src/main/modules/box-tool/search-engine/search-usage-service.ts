@@ -1,8 +1,9 @@
 import type { TuffItem, TuffQuery } from '@talex-touch/utils'
 import type { LibSQLDatabase } from 'drizzle-orm/libsql'
 import type * as schema from '../../../db/schema'
-import type { DbUtils, ExecuteRecordResult } from '../../../db/utils'
+import type { DbUtils, ExecuteRecordResult, UsageBehaviorRow } from '../../../db/utils'
 import { getLogger } from '@talex-touch/utils/common/logger'
+import { scheduleDbWrite } from '../../../db/db-write'
 import { getUsageStatsBatchCached, UsageStatsCache } from './usage-stats-cache'
 import { UsageStatsQueue } from './usage-stats-queue'
 import { recommendationExposureService } from './recommendation/recommendation-exposure-service'
@@ -17,6 +18,26 @@ const log = getLogger('search-engine')
 const VISIBLE_RESULTS_MAX_PER_REPORT = 100
 /** Bounded session-key-set map; evicted least-recently-reported first. */
 const VISIBLE_SESSION_MAX_ENTRIES = 20
+/** Bounded LRU cache for per-item 30d/7d behavior evidence on the search hot path. */
+const BEHAVIOR_CACHE_MAX_SIZE = 10_000
+const BEHAVIOR_CACHE_TTL_MS = 5 * 60 * 1_000
+const BEHAVIOR_CACHE_EMPTY_TTL_MS = 60 * 1_000
+/** Pinned state is explicitly invalidated on togglePin & retention cleanup; keep a 60s safety TTL. */
+const PINNED_CACHE_TTL_MS = 60_000
+/** Deferred batching for search-session usage logs so keystrokes never trigger sync SQLite writes. */
+const SEARCH_LOG_FLUSH_DELAY_MS = 2_000
+const SEARCH_LOG_FLUSH_BATCH_SIZE = 32
+const SEARCH_LOG_MAX_PENDING = 500
+
+export interface UsageIdentityKey {
+  sourceId: string
+  itemId: string
+}
+
+interface BehaviorCacheEntry {
+  data: UsageBehaviorRow | null
+  timestamp: number
+}
 
 export interface SearchUsageServiceDeps {
   getDbUtils: () => DbUtils | null
@@ -90,8 +111,16 @@ export interface RecordExecuteOptions {
 /** DB-backed search usage and pin enrichment, independent of SearchEngineCore. */
 export class SearchUsageService {
   private pinnedCache: { fetchedAt: number; pinnedSet: Set<string> } | null = null
+  private pinnedCacheGeneration = 0
+  private pinnedCacheInFlight: Promise<Set<string>> | null = null
   private statsCache: UsageStatsCache | null = null
   private statsQueue: UsageStatsQueue | null = null
+  private readonly behaviorCache = new Map<string, BehaviorCacheEntry>()
+  private behaviorCacheGeneration = 0
+  private readonly pendingSearchLogs: Array<typeof schema.usageLogs.$inferInsert> = []
+  private searchLogFlushTimer: NodeJS.Timeout | null = null
+  private searchLogFlushPromise: Promise<void> | null = null
+  private searchLogClearGeneration = 0
   private readonly executeAcceptedListeners = new Set<UsageExecuteAcceptedListener>()
   /**
    * Display-session → the canonical keys already counted as visible in it.
@@ -150,54 +179,251 @@ export class SearchUsageService {
   }
 
   invalidatePinnedCache(): void {
+    this.pinnedCacheGeneration += 1
     this.pinnedCache = null
+    this.pinnedCacheInFlight = null
+  }
+
+  private getBehaviorCacheKey(sourceId: string, itemId: string): string {
+    return `${sourceId}:${itemId}`
+  }
+
+  private invalidateBehaviorEntry(sourceId: string, itemId: string): void {
+    this.behaviorCache.delete(this.getBehaviorCacheKey(sourceId, itemId))
+    this.behaviorCacheGeneration += 1
+  }
+
+  private clearBehaviorCache(): void {
+    this.behaviorCache.clear()
+    this.behaviorCacheGeneration += 1
+  }
+
+  private clearSearchLogTimer(): void {
+    if (this.searchLogFlushTimer) {
+      clearTimeout(this.searchLogFlushTimer)
+      this.searchLogFlushTimer = null
+    }
+  }
+
+  private clearPendingSearchLogs(): void {
+    this.clearSearchLogTimer()
+    this.pendingSearchLogs.length = 0
+    this.searchLogClearGeneration += 1
+  }
+
+  private scheduleSearchLogFlush(delayMs = SEARCH_LOG_FLUSH_DELAY_MS): void {
+    if (
+      this.searchLogFlushTimer ||
+      this.searchLogFlushPromise ||
+      this.pendingSearchLogs.length === 0
+    ) {
+      return
+    }
+    this.searchLogFlushTimer = setTimeout(() => {
+      this.searchLogFlushTimer = null
+      void this.flushSearchLogs()
+    }, delayMs)
+    this.searchLogFlushTimer.unref?.()
+  }
+
+  private async flushSearchLogs(): Promise<void> {
+    while (this.searchLogFlushPromise) {
+      await this.searchLogFlushPromise
+    }
+    if (this.pendingSearchLogs.length === 0) return
+    const dbUtils = this.deps.getDbUtils()
+    if (!dbUtils) {
+      this.pendingSearchLogs.length = 0
+      return
+    }
+    const generation = this.searchLogClearGeneration
+    const batch = this.pendingSearchLogs.splice(0, this.pendingSearchLogs.length)
+    let run: Promise<void> | null = null
+    run = (async () => {
+      try {
+        await scheduleDbWrite(
+          'usage-logs.search.flush',
+          async () => {
+            if (generation !== this.searchLogClearGeneration) return
+            for (const entry of batch) {
+              await dbUtils.addUsageLog(entry)
+            }
+          },
+          {
+            priority: 'best_effort',
+            dropPolicy: 'drop',
+            maxQueueWaitMs: 10_000
+          }
+        )
+      } catch (error) {
+        const isDropped = error instanceof Error && error.name === 'DbWriteDroppedError'
+        if (isDropped) {
+          log.debug('Search usage log flush dropped under queue pressure', {
+            meta: { count: batch.length }
+          })
+        } else {
+          log.error('Failed to record search usage', { error })
+        }
+      }
+    })().finally(() => {
+      if (this.searchLogFlushPromise === run) {
+        this.searchLogFlushPromise = null
+      }
+      if (this.pendingSearchLogs.length > 0) {
+        this.scheduleSearchLogFlush()
+      }
+    })
+    this.searchLogFlushPromise = run
+    await run
+  }
+
+  private getBehaviorTtl(entry: BehaviorCacheEntry): number {
+    if (!entry.data || (entry.data.executeCount === 0 && entry.data.executeCount30 === 0)) {
+      return BEHAVIOR_CACHE_EMPTY_TTL_MS
+    }
+    return BEHAVIOR_CACHE_TTL_MS
+  }
+
+  private setBehaviorCacheEntry(
+    key: string,
+    data: UsageBehaviorRow | null,
+    timestamp: number
+  ): void {
+    if (this.behaviorCache.size >= BEHAVIOR_CACHE_MAX_SIZE && !this.behaviorCache.has(key)) {
+      const oldest = this.behaviorCache.keys().next().value
+      if (oldest !== undefined) {
+        this.behaviorCache.delete(oldest)
+      }
+    }
+    this.behaviorCache.delete(key)
+    this.behaviorCache.set(key, { data, timestamp })
+  }
+
+  private async getUsageBehaviorBatchCached(
+    dbUtils: DbUtils,
+    keys: readonly UsageIdentityKey[]
+  ): Promise<Map<string, UsageBehaviorRow>> {
+    const result = new Map<string, UsageBehaviorRow>()
+    if (keys.length === 0) return result
+
+    const now = Date.now()
+    const missingKeys: UsageIdentityKey[] = []
+    const seenMissing = new Set<string>()
+
+    for (const key of keys) {
+      const composite = this.getBehaviorCacheKey(key.sourceId, key.itemId)
+      const entry = this.behaviorCache.get(composite)
+      if (entry) {
+        const age = now - entry.timestamp
+        if (age >= 0 && age <= this.getBehaviorTtl(entry)) {
+          // LRU touch
+          this.behaviorCache.delete(composite)
+          this.behaviorCache.set(composite, entry)
+          if (entry.data) {
+            result.set(composite, entry.data)
+          }
+          continue
+        }
+        this.behaviorCache.delete(composite)
+      }
+
+      if (!seenMissing.has(composite)) {
+        seenMissing.add(composite)
+        missingKeys.push(key)
+      }
+    }
+
+    if (missingKeys.length === 0) {
+      return result
+    }
+
+    const generation = this.behaviorCacheGeneration
+    const fetched = await dbUtils.getUsageBehaviorBatch(missingKeys)
+    const fetchedAt = Date.now()
+    const returnedKeys = new Set<string>()
+
+    for (const row of fetched) {
+      const composite = this.getBehaviorCacheKey(row.sourceId, row.itemId)
+      returnedKeys.add(composite)
+      result.set(composite, row)
+      if (generation === this.behaviorCacheGeneration) {
+        this.setBehaviorCacheEntry(composite, row, fetchedAt)
+      }
+    }
+
+    if (generation === this.behaviorCacheGeneration) {
+      for (const missing of missingKeys) {
+        const composite = this.getBehaviorCacheKey(missing.sourceId, missing.itemId)
+        if (!returnedKeys.has(composite)) {
+          this.setBehaviorCacheEntry(composite, null, fetchedAt)
+        }
+      }
+    }
+
+    return result
   }
 
   invalidateRetentionCaches(): void {
     this.statsCache?.clear()
+    this.clearBehaviorCache()
+    this.clearPendingSearchLogs()
     this.invalidatePinnedCache()
   }
 
+  /**
+   * Buffer search-session usage logs off the keystroke hot path and flush them asynchronously
+   * through `scheduleDbWrite` so a keystroke never executes synchronous SQLite writes on main.
+   */
   async recordSearch(sessionId: string, query: TuffQuery): Promise<void> {
     const dbUtils = this.deps.getDbUtils()
     if (!dbUtils) return
-    try {
-      await dbUtils.addUsageLog({
-        sessionId,
-        itemId: 'search_session',
-        source: 'system',
-        action: 'search',
-        keyword: query.text,
-        timestamp: new Date(),
-        context: JSON.stringify(query.context || {})
-      })
-    } catch (error) {
-      log.error('Failed to record search usage', { error })
+    if (this.pendingSearchLogs.length >= SEARCH_LOG_MAX_PENDING) {
+      this.pendingSearchLogs.shift()
+    }
+    this.pendingSearchLogs.push({
+      sessionId,
+      itemId: 'search_session',
+      source: 'system',
+      action: 'search',
+      keyword: query.text,
+      timestamp: new Date(),
+      context: JSON.stringify(query.context || {})
+    })
+    if (this.pendingSearchLogs.length >= SEARCH_LOG_FLUSH_BATCH_SIZE) {
+      this.clearSearchLogTimer()
+      this.scheduleSearchLogFlush(0)
+    } else {
+      this.scheduleSearchLogFlush()
     }
   }
 
-  async injectUsageStats(items: TuffItem[]): Promise<void> {
+  async injectUsageStats(
+    items: TuffItem[],
+    resolvedKeys?: readonly UsageIdentityKey[]
+  ): Promise<void> {
     const dbUtils = this.deps.getDbUtils()
     if (!dbUtils || items.length === 0) return
     try {
-      const keys = items.map((item) => resolveUsageIdentity(item))
-      const stats = this.statsCache
-        ? await getUsageStatsBatchCached(dbUtils, this.statsCache, keys)
-        : await dbUtils.getUsageStatsBatch(keys)
-      // One batched behaviour read for the same keys — the reliable dated facts. No per-key query.
-      const behaviors = await dbUtils.getUsageBehaviorBatch(keys)
-      const behaviorByKey = new Map(behaviors.map((row) => [`${row.sourceId}:${row.itemId}`, row]))
+      const keys = resolvedKeys ?? items.map((item) => resolveUsageIdentity(item))
+      const [stats, behaviorByKey] = await Promise.all([
+        this.statsCache
+          ? getUsageStatsBatchCached(dbUtils, this.statsCache, keys as UsageIdentityKey[])
+          : dbUtils.getUsageStatsBatch(keys as UsageIdentityKey[]),
+        this.getUsageBehaviorBatchCached(dbUtils, keys)
+      ])
       const statsByItem = new Map(stats.map((stat) => [`${stat.sourceId}:${stat.itemId}`, stat]))
-      for (const item of items) {
-        const key = resolveUsageIdentity(item)
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index]
+        const key = keys[index]
         const meta = (item.meta ??= {})
         // Always stamp the statistical identity, even with no stored row: the renderer echoes the
         // facts it was handed, and a reader that has to guess would be free to mint a second
         // count under a rebuilt display id.
         meta._originalSourceId = key.sourceId
         meta._originalItemId = key.itemId
-        const stat = statsByItem.get(`${key.sourceId}:${key.itemId}`)
-        const behavior = behaviorByKey.get(`${key.sourceId}:${key.itemId}`)
+        const composite = `${key.sourceId}:${key.itemId}`
+        const stat = statsByItem.get(composite)
+        const behavior = behaviorByKey.get(composite)
         if (!stat && !behavior) continue
         const usageStats: UsageStatsSnapshot = {
           executeCount: stat?.executeCount ?? 0,
@@ -230,22 +456,47 @@ export class SearchUsageService {
     }
   }
 
-  async injectPinnedState(items: TuffItem[]): Promise<void> {
+  async injectPinnedState(
+    items: TuffItem[],
+    resolvedKeys?: readonly UsageIdentityKey[]
+  ): Promise<void> {
     const dbUtils = this.deps.getDbUtils()
     if (!dbUtils || items.length === 0) return
     try {
       const now = Date.now()
-      if (!this.pinnedCache || now - this.pinnedCache.fetchedAt >= 10_000) {
-        this.pinnedCache = {
-          fetchedAt: now,
-          pinnedSet: new Set(
-            (await dbUtils.getAllPinnedItems()).map((pin) => `${pin.sourceId}:${pin.itemId}`)
-          )
+      let pinnedSet: Set<string>
+      if (this.pinnedCache && now - this.pinnedCache.fetchedAt < PINNED_CACHE_TTL_MS) {
+        pinnedSet = this.pinnedCache.pinnedSet
+      } else {
+        if (!this.pinnedCacheInFlight) {
+          const generation = this.pinnedCacheGeneration
+          const loader = dbUtils
+            .getAllPinnedItems()
+            .then((rows) => {
+              const loaded = new Set(rows.map((pin) => `${pin.sourceId}:${pin.itemId}`))
+              if (generation === this.pinnedCacheGeneration) {
+                this.pinnedCache = {
+                  fetchedAt: Date.now(),
+                  pinnedSet: loaded
+                }
+              }
+              return loaded
+            })
+            .finally(() => {
+              if (this.pinnedCacheInFlight === loader) {
+                this.pinnedCacheInFlight = null
+              }
+            })
+          this.pinnedCacheInFlight = loader
         }
+        pinnedSet = await this.pinnedCacheInFlight
       }
-      for (const item of items) {
-        const key = resolveUsageIdentity(item)
-        if (this.pinnedCache.pinnedSet.has(`${key.sourceId}:${key.itemId}`)) {
+      if (pinnedSet.size === 0) return
+      const keys = resolvedKeys ?? items.map((item) => resolveUsageIdentity(item))
+      for (let index = 0; index < items.length; index += 1) {
+        const key = keys[index]
+        if (pinnedSet.has(`${key.sourceId}:${key.itemId}`)) {
+          const item = items[index]
           item.meta ??= {}
           item.meta.pinned = { isPinned: true, pinnedAt: now }
         }
@@ -253,6 +504,18 @@ export class SearchUsageService {
     } catch (error) {
       log.error('Failed to inject pinned state', { error })
     }
+  }
+
+  /**
+   * Resolve each item's statistical identity once and apply both usage stats and pinned state.
+   */
+  async enrichUsageAndPinned(items: TuffItem[]): Promise<void> {
+    if (items.length === 0 || !this.deps.getDbUtils()) return
+    const resolvedKeys = items.map((item) => resolveUsageIdentity(item))
+    await Promise.all([
+      this.injectUsageStats(items, resolvedKeys),
+      this.injectPinnedState(items, resolvedKeys)
+    ])
   }
 
   /**
@@ -403,8 +666,14 @@ export class SearchUsageService {
         : await resolvePreviousAppContext())
     })
 
+    const canonical = resolveUsageIdentity(item)
+
     // Notify before the write: consumers drop their caches now, so the next read cannot serve a
     // pre-execute snapshot even if the commit is still queued behind other writes.
+    this.invalidateBehaviorEntry(item.source.id, itemId)
+    if (canonical.sourceId !== item.source.id || canonical.itemId !== itemId) {
+      this.invalidateBehaviorEntry(canonical.sourceId, canonical.itemId)
+    }
     this.notifyExecuteAccepted({
       sourceId: item.source.id,
       itemId,
@@ -435,6 +704,11 @@ export class SearchUsageService {
 
     // Statistics caches are invalidated only for a write that actually changed the row.
     this.statsCache?.invalidate(item.source.id, itemId)
+    this.invalidateBehaviorEntry(item.source.id, itemId)
+    if (canonical.sourceId !== item.source.id || canonical.itemId !== itemId) {
+      this.statsCache?.invalidate(canonical.sourceId, canonical.itemId)
+      this.invalidateBehaviorEntry(canonical.sourceId, canonical.itemId)
+    }
     // Click side of hit-rate@k: only counts when this id was actually shown as
     // a recommendation in this session (no-op for plain search executes).
     recommendationExposureService.recordClick(item.source.id, itemId)
@@ -468,6 +742,10 @@ export class SearchUsageService {
    * block recommendations (its statistics are simply absent).
    */
   async flush(): Promise<void> {
+    this.clearSearchLogTimer()
+    while (this.pendingSearchLogs.length > 0 || this.searchLogFlushPromise) {
+      await this.flushSearchLogs()
+    }
     await this.statsQueue?.forceFlush()
     while (this.pendingExecutes.size > 0) {
       await Promise.allSettled([...this.pendingExecutes])
