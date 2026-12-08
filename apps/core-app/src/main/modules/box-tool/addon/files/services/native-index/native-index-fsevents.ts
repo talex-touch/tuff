@@ -742,17 +742,13 @@ export class NativeIndexFsEventsController {
           undefined,
           { eventId: event.eventId }
         )
-        if (
-          this.enqueueOverflowHotSubtreeCatchup(
-            [normalized],
-            activeRoots,
-            activeRootSet,
-            event.eventId,
-            false
-          )
-        ) {
-          queuedAny = true
-        }
+        this.enqueueOverflowHotSubtreeCatchup(
+          [normalized],
+          activeRoots,
+          activeRootSet,
+          event.eventId,
+          false
+        )
       }
 
       const existing = this.pendingEvents.get(normalized)

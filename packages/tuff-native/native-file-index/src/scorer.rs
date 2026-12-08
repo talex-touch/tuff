@@ -432,16 +432,29 @@ fn score_name_against_token(
     None
 }
 
+#[inline]
+fn normalize_slashes_in_place(buf: &mut String) {
+    if buf.as_bytes().contains(&b'\\') {
+        // SAFETY: replacing ASCII `\` (0x5C) with `/` (0x2F) always preserves valid UTF-8.
+        for b in unsafe { buf.as_bytes_mut() } {
+            if *b == b'\\' {
+                *b = b'/';
+            }
+        }
+    }
+}
+
+#[inline]
+fn write_search_dir_to(arena: &ArenaState, dir_id: u32, out: &mut String) {
+    arena.dirs.write_dir_to(dir_id, out);
+    normalize_slashes_in_place(out);
+}
+
 fn append_full_path_into(dir_buf: &str, name: &str, out: &mut String) {
     out.clear();
     out.push_str(dir_buf);
-    if !out.is_empty() && !out.ends_with(['/', '\\']) {
-        let sep = if out.contains('\\') && !out.contains('/') {
-            '\\'
-        } else {
-            '/'
-        };
-        out.push(sep);
+    if !out.is_empty() && !out.ends_with('/') {
+        out.push('/');
     }
     out.push_str(name);
 }
@@ -549,7 +562,7 @@ fn eval_multi_token_record(
                 tok_score = Some(0.76);
             } else if !tok.is_path && ti >= 64 {
                 if !*dir_loaded {
-                    arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                    write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
                     *dir_loaded = true;
                 }
                 if contains_ci(
@@ -563,7 +576,7 @@ fn eval_multi_token_record(
                 }
             } else if tok.is_path {
                 if !*dir_loaded {
-                    arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                    write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
                     *dir_loaded = true;
                 }
                 if let Some(ps) = score_path_against_query(
@@ -644,7 +657,7 @@ fn scan_record_range(
                     }
                     if (cached_dir_mask & tok.mask) == tok.mask {
                         if !cached_dir_written {
-                            arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                            write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
                             cached_dir_written = true;
                         }
                         if contains_ci(
@@ -737,7 +750,7 @@ fn scan_record_range(
                     if ps.dir_prefix.is_empty() {
                         cached_dir_has_prefix = (cached_dir_mask & (1u64 << 40)) != 0;
                     } else {
-                        arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                        write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
                         cached_dir_written = true;
                         cached_dir_has_prefix = is_subsequence_ci(
                             &scratch.dir_buf,
@@ -751,7 +764,7 @@ fn scan_record_range(
                             // Query ends with `/` or `\` (e.g. `repo-1/`): score ONCE per directory
                             // against `dir + sep` instead of running DP per file across millions of rows.
                             if !cached_dir_written {
-                                arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                                write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
                                 cached_dir_written = true;
                             }
                             append_full_path_into(&scratch.dir_buf, "", &mut scratch.path_buf);
@@ -773,7 +786,7 @@ fn scan_record_range(
                             }
                         } else if (cached_dir_mask & params.q_mask) == params.q_mask {
                             if !cached_dir_written {
-                                arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                                write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
                                 cached_dir_written = true;
                             }
                             if is_subsequence_ci(
@@ -851,7 +864,7 @@ fn scan_record_range(
                     }
                 } else {
                     if !cached_dir_written {
-                        arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                        write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
                         cached_dir_written = true;
                     }
                     score_path_against_query(
@@ -905,7 +918,7 @@ fn scan_record_range(
                 continue;
             }
             if cached_dir_contains_q < 0 {
-                arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
                 cached_dir_written = true;
                 cached_dir_contains_q = i8::from(contains_ci(
                     &scratch.dir_buf,
@@ -954,7 +967,7 @@ fn scan_record_range(
             }
             if (cached_dir_mask & params.q_mask) == params.q_mask {
                 if cached_dir_contains_q < 0 {
-                    arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                    write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
                     cached_dir_written = true;
                     cached_dir_contains_q = i8::from(contains_ci(
                         &scratch.dir_buf,
@@ -970,7 +983,7 @@ fn scan_record_range(
                         Some(s) => s,
                         None => {
                             if !cached_dir_written {
-                                arena.dirs.write_dir_to(rec.dir_id, &mut scratch.dir_buf);
+                                write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
                                 cached_dir_written = true;
                             }
                             let s = score_dir_buffer_against_query(
@@ -1542,9 +1555,13 @@ pub fn search_arena_candidates(
         return build_search_outcome(arena, top_k, "", &[], 0, evaluated, started);
     }
 
-    let q_lower = trimmed.to_lowercase();
+    let is_path_query = trimmed.contains('/') || trimmed.contains('\\');
+    let q_lower = if is_path_query {
+        trimmed.to_lowercase().replace('\\', "/")
+    } else {
+        trimmed.to_lowercase()
+    };
     let q_is_ascii = q_lower.is_ascii();
-    let is_path_query = q_lower.contains('/') || q_lower.contains('\\');
     let q_chars: Vec<char> = if q_is_ascii {
         Vec::new()
     } else {
@@ -2222,5 +2239,54 @@ mod tests {
         );
         assert!(verified.items.is_empty());
         assert_eq!(verified.stale_paths.len(), 1);
+    }
+
+    #[test]
+    fn windows_backslash_paths_match_forward_and_backslash_queries() {
+        let mut arena = ArenaState::new();
+        arena.replace_all(
+            vec![
+                RawScannedEntry {
+                    dir: r"C:\Users\runner\AppData\Local\Temp\project\sub".into(),
+                    name: "foo.ts".into(),
+                    is_dir: false,
+                    mtime_sec: 1000,
+                },
+                RawScannedEntry {
+                    dir: r"C:\Users\runner\repo-1".into(),
+                    name: "bar.rs".into(),
+                    is_dir: false,
+                    mtime_sec: 2000,
+                },
+            ],
+            1.0,
+        );
+
+        let fwd = search_arena(&arena, "project/foo", 10, None, None);
+        assert_eq!(fwd.items.len(), 1);
+        assert_eq!(
+            fwd.items[0].path,
+            r"C:\Users\runner\AppData\Local\Temp\project\sub\foo.ts"
+        );
+
+        let bwd = search_arena(&arena, r"project\foo", 10, None, None);
+        assert_eq!(bwd.items.len(), 1);
+        assert_eq!(bwd.items[0].name, "foo.ts");
+
+        let multi_seg = search_arena(&arena, "project/sub/foo", 10, None, None);
+        assert_eq!(multi_seg.items.len(), 1);
+        assert_eq!(multi_seg.items[0].name, "foo.ts");
+
+        let trailing_fwd = search_arena(&arena, "repo-1/", 10, None, None);
+        assert_eq!(trailing_fwd.items.len(), 1);
+        assert_eq!(trailing_fwd.items[0].name, "bar.rs");
+
+        let trailing_bwd = search_arena(&arena, r"repo-1\", 10, None, None);
+        assert_eq!(trailing_bwd.items.len(), 1);
+        assert_eq!(trailing_bwd.items[0].name, "bar.rs");
+
+        let multi_tok = search_arena(&arena, "project/sub foo", 10, None, None);
+        assert_eq!(multi_tok.items.len(), 1);
+        assert_eq!(multi_tok.items[0].name, "foo.ts");
     }
 }

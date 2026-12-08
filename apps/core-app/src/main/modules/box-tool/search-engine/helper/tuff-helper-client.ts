@@ -7,7 +7,6 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
-import { fileURLToPath } from 'node:url'
 import {
   encodeRpcFrame,
   parseDaemonReadyLine,
@@ -143,35 +142,36 @@ interface ActiveInstance {
 
 let cachedLocator: NativeLocatorModule | null | undefined
 
+function isValidNativeLocator(mod: Partial<NativeLocatorModule>): mod is NativeLocatorModule {
+  return (
+    typeof mod.getTuffHelperStatus === 'function' &&
+    typeof mod.buildTuffHelperSpawnArgs === 'function' &&
+    typeof mod.buildTuffHelperSpawnEnv === 'function'
+  )
+}
+
 function loadNativeLocator(): NativeLocatorModule | null {
   if (cachedLocator !== undefined) return cachedLocator
   const req = createRequire(import.meta.url)
-  const candidates: string[] = []
   try {
-    const pkgRoot = path.dirname(req.resolve('@talex-touch/tuff-native'))
-    candidates.push(path.join(pkgRoot, 'tuff-helper.js'))
-  } catch {
-    // Package entry not resolvable from current context.
-  }
-  const moduleDir = path.dirname(fileURLToPath(import.meta.url))
-  candidates.push(
-    path.resolve(moduleDir, '../../../../../../../../packages/tuff-native/tuff-helper.js')
-  )
-
-  for (const locatorPath of candidates) {
-    try {
-      const mod = req(locatorPath) as Partial<NativeLocatorModule>
-      if (
-        typeof mod.getTuffHelperStatus === 'function' &&
-        typeof mod.buildTuffHelperSpawnArgs === 'function' &&
-        typeof mod.buildTuffHelperSpawnEnv === 'function'
-      ) {
-        cachedLocator = mod as NativeLocatorModule
-        return cachedLocator
-      }
-    } catch {
-      // Try next candidate.
+    const mod = req('@talex-touch/tuff-native/tuff-helper') as Partial<NativeLocatorModule>
+    if (isValidNativeLocator(mod)) {
+      cachedLocator = mod
+      return cachedLocator
     }
+  } catch {
+    // Package export not resolvable from current context.
+  }
+  try {
+    const mod = req(
+      '../../../../../../../../packages/tuff-native/tuff-helper.js'
+    ) as Partial<NativeLocatorModule>
+    if (isValidNativeLocator(mod)) {
+      cachedLocator = mod
+      return cachedLocator
+    }
+  } catch {
+    // Monorepo source path not resolvable.
   }
   cachedLocator = null
   return null

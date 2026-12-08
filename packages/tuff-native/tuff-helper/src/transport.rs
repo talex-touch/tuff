@@ -215,16 +215,19 @@ mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
-        INVALID_HANDLE_VALUE,
+        CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED,
+        ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError,
+        HANDLE, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+        CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
     };
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
+    use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent};
 
     const PIPE_BUF_SIZE: u32 = 64 * 1024;
 
@@ -250,6 +253,30 @@ mod imp {
         }
     }
 
+    struct EventHandle(HANDLE);
+    unsafe impl Send for EventHandle {}
+    unsafe impl Sync for EventHandle {}
+
+    impl EventHandle {
+        fn new() -> io::Result<Self> {
+            let handle = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(handle))
+        }
+    }
+
+    impl Drop for EventHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
     struct PipeHandle(HANDLE);
     unsafe impl Send for PipeHandle {}
     unsafe impl Sync for PipeHandle {}
@@ -258,47 +285,70 @@ mod imp {
         fn drop(&mut self) {
             if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
                 unsafe {
-                    DisconnectNamedPipe(self.0);
+                    CancelIoEx(self.0, ptr::null());
                     CloseHandle(self.0);
                 }
             }
         }
     }
 
-    pub struct IpcReader(Arc<PipeHandle>);
-    pub struct IpcWriter(Arc<PipeHandle>);
+    pub struct IpcReader {
+        pipe: Arc<PipeHandle>,
+        event: EventHandle,
+    }
+
+    pub struct IpcWriter {
+        pipe: Arc<PipeHandle>,
+        event: EventHandle,
+    }
+
     pub struct ConnShutdownHandle(Arc<PipeHandle>);
 
     impl ConnShutdownHandle {
         pub fn close(&self) {
             if !self.0.0.is_null() && self.0.0 != INVALID_HANDLE_VALUE {
                 unsafe {
-                    DisconnectNamedPipe(self.0.0);
+                    // CancelIoEx unblocks any pending overlapped ReadFile on this pipe across
+                    // threads without discarding buffered outbound response frames.
+                    CancelIoEx(self.0.0, ptr::null());
                 }
             }
         }
     }
 
+    fn is_pipe_eof_error(err_code: u32) -> bool {
+        err_code == ERROR_BROKEN_PIPE
+            || err_code == ERROR_OPERATION_ABORTED
+            || err_code == ERROR_PIPE_NOT_CONNECTED
+    }
+
     impl Read for IpcReader {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let mut bytes_read: u32 = 0;
             let len = buf.len().min(u32::MAX as usize) as u32;
-            let ok = unsafe {
-                ReadFile(
-                    self.0.0,
-                    buf.as_mut_ptr(),
-                    len,
-                    &mut bytes_read,
-                    ptr::null_mut(),
-                )
-            };
+            unsafe {
+                ResetEvent(self.event.0);
+            }
+            let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+            ov.hEvent = self.event.0;
+            let ok =
+                unsafe { ReadFile(self.pipe.0, buf.as_mut_ptr(), len, ptr::null_mut(), &mut ov) };
             if ok == 0 {
-                let err = io::Error::last_os_error();
-                if err.raw_os_error() == Some(109) {
-                    // ERROR_BROKEN_PIPE => clean EOF
+                let err_code = unsafe { GetLastError() };
+                if is_pipe_eof_error(err_code) {
                     return Ok(0);
                 }
-                return Err(err);
+                if err_code != ERROR_IO_PENDING {
+                    return Err(io::Error::from_raw_os_error(err_code as i32));
+                }
+            }
+            let mut bytes_read: u32 = 0;
+            let got = unsafe { GetOverlappedResult(self.pipe.0, &ov, &mut bytes_read, 1) };
+            if got == 0 {
+                let err_code = unsafe { GetLastError() };
+                if is_pipe_eof_error(err_code) {
+                    return Ok(0);
+                }
+                return Err(io::Error::from_raw_os_error(err_code as i32));
             }
             Ok(bytes_read as usize)
         }
@@ -306,28 +356,31 @@ mod imp {
 
     impl Write for IpcWriter {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            let mut bytes_written: u32 = 0;
             let len = buf.len().min(u32::MAX as usize) as u32;
-            let ok = unsafe {
-                WriteFile(
-                    self.0.0,
-                    buf.as_ptr(),
-                    len,
-                    &mut bytes_written,
-                    ptr::null_mut(),
-                )
-            };
+            unsafe {
+                ResetEvent(self.event.0);
+            }
+            let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+            ov.hEvent = self.event.0;
+            let ok = unsafe { WriteFile(self.pipe.0, buf.as_ptr(), len, ptr::null_mut(), &mut ov) };
             if ok == 0 {
+                let err_code = unsafe { GetLastError() };
+                if err_code != ERROR_IO_PENDING {
+                    return Err(io::Error::from_raw_os_error(err_code as i32));
+                }
+            }
+            let mut bytes_written: u32 = 0;
+            let got = unsafe { GetOverlappedResult(self.pipe.0, &ov, &mut bytes_written, 1) };
+            if got == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(bytes_written as usize)
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            let ok = unsafe { FlushFileBuffers(self.0.0) };
-            if ok == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            // Overlapped WriteFile delivers directly to the kernel pipe buffer; FlushFileBuffers
+            // on a server named pipe blocks until the client drains every byte, which can stall
+            // pipelined RPC worker threads.
             Ok(())
         }
     }
@@ -360,6 +413,12 @@ mod imp {
         }
 
         pub fn accept(&self) -> io::Result<(IpcReader, IpcWriter, ConnShutdownHandle)> {
+            if self.closed.load(Ordering::Acquire) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "ipc server closed",
+                ));
+            }
             let handle = {
                 let mut guard = self
                     .first_handle
@@ -371,18 +430,42 @@ mod imp {
                     create_pipe_instance(&self.wide_name)?
                 }
             };
-            let connected = unsafe { ConnectNamedPipe(handle, ptr::null_mut()) };
+            let shared = Arc::new(PipeHandle(handle));
+            if self.closed.load(Ordering::Acquire) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "ipc server closed",
+                ));
+            }
+
+            let connect_event = EventHandle::new()?;
+            let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+            ov.hEvent = connect_event.0;
+            let connected = unsafe { ConnectNamedPipe(shared.0, &mut ov) };
             if connected == 0 {
                 let err_code = unsafe { GetLastError() };
-                if err_code != ERROR_PIPE_CONNECTED {
-                    unsafe { CloseHandle(handle) };
+                if err_code == ERROR_IO_PENDING {
+                    let mut transferred: u32 = 0;
+                    let got = unsafe { GetOverlappedResult(shared.0, &ov, &mut transferred, 1) };
+                    if got == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                } else if err_code != ERROR_PIPE_CONNECTED {
                     return Err(io::Error::from_raw_os_error(err_code as i32));
                 }
             }
-            let shared = Arc::new(PipeHandle(handle));
+
+            let reader_event = EventHandle::new()?;
+            let writer_event = EventHandle::new()?;
             Ok((
-                IpcReader(Arc::clone(&shared)),
-                IpcWriter(Arc::clone(&shared)),
+                IpcReader {
+                    pipe: Arc::clone(&shared),
+                    event: reader_event,
+                },
+                IpcWriter {
+                    pipe: Arc::clone(&shared),
+                    event: writer_event,
+                },
                 ConnShutdownHandle(shared),
             ))
         }
@@ -410,7 +493,7 @@ mod imp {
         let handle = unsafe {
             CreateNamedPipeW(
                 wide_name.as_ptr(),
-                PIPE_ACCESS_DUPLEX,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 PIPE_BUF_SIZE,

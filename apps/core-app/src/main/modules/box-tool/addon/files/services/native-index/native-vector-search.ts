@@ -18,7 +18,6 @@ const LEGACY_JSON_CANDIDATE_BUFFER = 8
 const MAX_CACHED_STORES = 2
 const MAX_NATIVE_VECTOR_CACHE_BYTES = 256 * 1024 * 1024
 const VECTOR_META_OVERHEAD_BYTES = 128
-const NATIVE_FILE_INDEX_SPECIFIER = '@talex-touch/tuff-native/file-index'
 
 interface CachedVectorStoreEntry {
   store: NativeVectorStoreHandle
@@ -52,11 +51,10 @@ async function loadNativeFileIndexModule(): Promise<ExtendedFileIndexModule | nu
   if (!cachedNativeModulePromise) {
     cachedNativeModulePromise = (async () => {
       try {
-        // Variable specifier keeps optional native bindings external to esbuild test worker bundles.
-        const specifier = NATIVE_FILE_INDEX_SPECIFIER
-        const mod = (await import(specifier)) as unknown as ExtendedFileIndexModule & {
-          default?: ExtendedFileIndexModule
-        }
+        const mod =
+          (await import('@talex-touch/tuff-native/file-index')) as unknown as ExtendedFileIndexModule & {
+            default?: ExtendedFileIndexModule
+          }
         if (typeof mod?.createNativeVectorStore === 'function') {
           return mod
         }
