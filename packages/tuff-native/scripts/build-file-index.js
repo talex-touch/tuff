@@ -8,7 +8,10 @@ const process = require('node:process')
 const rootDir = path.resolve(__dirname, '..')
 const workspaceDir = rootDir
 const crateDir = path.join(rootDir, 'native-file-index')
-const releaseDir = path.join(workspaceDir, 'target', 'release')
+const targetRoot = process.env.CARGO_TARGET_DIR
+  ? path.resolve(process.env.CARGO_TARGET_DIR)
+  : path.join(workspaceDir, 'target')
+const releaseDir = path.join(targetRoot, 'release')
 const outDir = path.join(rootDir, 'build', 'Release')
 const macosDeploymentTarget = '12.3'
 

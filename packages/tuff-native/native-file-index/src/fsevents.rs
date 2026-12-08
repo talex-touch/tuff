@@ -1,4 +1,5 @@
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FsEventsVolumeCheckpoint {
     pub supported: bool,
     pub volume_uuid: Option<String>,
@@ -6,6 +7,7 @@ pub struct FsEventsVolumeCheckpoint {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NativeFsEventItem {
     pub event_id: String,
     pub path: String,
@@ -13,6 +15,41 @@ pub struct NativeFsEventItem {
     pub action: String,
     pub flags: u32,
     pub is_history_done: bool,
+}
+
+/// Pure helper verifying that every watched root resolves a volume UUID matching `expected_uuid`
+/// and a live event ID >= `since_id`. Used by `validate_since_when` on macOS and unit-tested
+/// cross-platform for multi-root safety.
+pub fn validate_multi_root_checkpoints(
+    expected_uuid: &str,
+    since_id: u64,
+    checkpoints: &[FsEventsVolumeCheckpoint],
+) -> bool {
+    if expected_uuid.is_empty() || checkpoints.is_empty() {
+        return false;
+    }
+    for ck in checkpoints {
+        if !ck.supported {
+            return false;
+        }
+        let Some(ref live_uuid) = ck.volume_uuid else {
+            return false;
+        };
+        if !live_uuid.eq_ignore_ascii_case(expected_uuid) {
+            return false;
+        }
+        let Some(live_id) = ck
+            .current_event_id
+            .as_deref()
+            .and_then(|s| s.parse::<u64>().ok())
+        else {
+            return false;
+        };
+        if since_id > live_id {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(target_os = "macos")]
@@ -250,6 +287,9 @@ mod darwin {
         requested_since: Option<&str>,
         expected_volume_uuid: Option<&str>,
     ) -> Option<u64> {
+        if roots.is_empty() {
+            return None;
+        }
         let since_raw = requested_since?.trim();
         if since_raw.is_empty() {
             return None;
@@ -262,14 +302,14 @@ mod darwin {
         if expected_uuid.is_empty() {
             return None;
         }
-        let primary_root = roots.first()?;
-        let ck = get_volume_checkpoint(primary_root);
-        let live_uuid = ck.volume_uuid?;
-        if !live_uuid.eq_ignore_ascii_case(expected_uuid) {
-            return None;
-        }
-        let live_id = ck.current_event_id?.parse::<u64>().ok()?;
-        if since_id > live_id {
+        // Validate EVERY watched root's volume UUID and live event ID so multi-root streams
+        // spanning different volumes (e.g., APFS system volume + external drive) never replay
+        // a single-volume sinceWhen event ID across mismatched volumes.
+        let checkpoints: Vec<FsEventsVolumeCheckpoint> = roots
+            .iter()
+            .map(|root| get_volume_checkpoint(root))
+            .collect();
+        if !super::validate_multi_root_checkpoints(expected_uuid, since_id, &checkpoints) {
             return None;
         }
         Some(since_id)
@@ -424,3 +464,54 @@ mod darwin {
 }
 
 pub use darwin::{EventEmitFn, NativeStreamHandle, get_volume_checkpoint, start_stream};
+
+#[cfg(test)]
+mod tests {
+    use super::{FsEventsVolumeCheckpoint, validate_multi_root_checkpoints};
+
+    #[test]
+    fn multi_root_checkpoint_validation_rejects_mismatched_or_missing_secondary_volume_uuid() {
+        let ck_same_a = FsEventsVolumeCheckpoint {
+            supported: true,
+            volume_uuid: Some("AAA-111".to_string()),
+            current_event_id: Some("500".to_string()),
+        };
+        let ck_same_b = FsEventsVolumeCheckpoint {
+            supported: true,
+            volume_uuid: Some("aaa-111".to_string()),
+            current_event_id: Some("500".to_string()),
+        };
+        let ck_other_vol = FsEventsVolumeCheckpoint {
+            supported: true,
+            volume_uuid: Some("BBB-222".to_string()),
+            current_event_id: Some("500".to_string()),
+        };
+        let ck_missing_uuid = FsEventsVolumeCheckpoint {
+            supported: true,
+            volume_uuid: None,
+            current_event_id: Some("500".to_string()),
+        };
+
+        assert!(validate_multi_root_checkpoints(
+            "AAA-111",
+            100,
+            &[ck_same_a.clone(), ck_same_b]
+        ));
+        assert!(!validate_multi_root_checkpoints(
+            "AAA-111",
+            100,
+            &[ck_same_a.clone(), ck_other_vol]
+        ));
+        assert!(!validate_multi_root_checkpoints(
+            "AAA-111",
+            100,
+            &[ck_same_a.clone(), ck_missing_uuid]
+        ));
+        assert!(!validate_multi_root_checkpoints(
+            "AAA-111",
+            600,
+            &[ck_same_a]
+        ));
+        assert!(!validate_multi_root_checkpoints("AAA-111", 100, &[]));
+    }
+}

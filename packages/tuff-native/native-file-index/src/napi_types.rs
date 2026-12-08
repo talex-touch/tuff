@@ -1,16 +1,25 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use napi::bindgen_prelude::Function;
+use napi::Either;
+use napi::bindgen_prelude::{Float32Array, Function};
 use napi::threadsafe_function::{ThreadsafeCallContext, ThreadsafeFunctionCallMode};
 use napi::{Env, Error, Result, Status, Task};
 use napi_derive::napi;
 
 use crate::arena::ArenaState;
+use crate::catalog::{
+    CatalogItemInput, CatalogSearchHit, CatalogSearchOptions, CatalogSearchOutcome, CatalogStats,
+    UnifiedCatalog,
+};
+use crate::content_index::{
+    ContentChunkInput, ContentIndex, ContentIndexStats, ContentSearchHit, ContentSearchOptions,
+    ContentSearchOutcome,
+};
 use crate::darwin_app::NativeFrontmostAppInfo;
 use crate::darwin_spotlight::query_spotlight;
 use crate::fsevents::{
@@ -18,7 +27,34 @@ use crate::fsevents::{
     start_stream,
 };
 use crate::scanner::{RawScannedEntry, ScanFilterConfig, scan_roots_bulk, scan_roots_bulk_grouped};
-use crate::scorer::{NativeSearchMatchItem, search_arena};
+use crate::scorer::{
+    NativeSearchMatchItem, SearchArenaOptions, SearchVerifyFilter, search_arena_with_options,
+};
+use crate::snapshot::{
+    CompactSnapshotResult, WalStats, append_delta_wal, append_groups_wal, commit_snapshot_bytes,
+    encode_snapshot_bytes, get_wal_stats, load_snapshot_standalone,
+};
+use crate::vector_store::{
+    VectorEntryInput, VectorSearchHit, VectorSearchOptions, VectorSearchOutcome, VectorStore,
+    VectorStoreStats,
+};
+
+const FLAG_USER_DROPPED: u32 = 0x0000_0002;
+
+#[derive(Default)]
+pub struct FsEventsOverflowCounters {
+    pub dropped_events: AtomicU64,
+    pub dropped_batches: AtomicU64,
+    pub pending_signal: AtomicBool,
+}
+
+impl FsEventsOverflowCounters {
+    pub fn reset(&self) {
+        self.dropped_events.store(0, Ordering::Relaxed);
+        self.dropped_batches.store(0, Ordering::Relaxed);
+        self.pending_signal.store(false, Ordering::Release);
+    }
+}
 
 #[napi(object)]
 pub struct FileIndexCapabilities {
@@ -28,6 +64,10 @@ pub struct FileIndexCapabilities {
     pub has_native_fsevents: bool,
     pub has_native_spotlight: bool,
     pub has_native_frontmost_app: bool,
+    pub has_delta_wal: bool,
+    pub has_unified_catalog: bool,
+    pub has_vector_store: bool,
+    pub has_content_index: bool,
 }
 
 #[napi(object)]
@@ -98,6 +138,11 @@ pub struct JsSearchOptions {
     pub limit: Option<u32>,
     pub extensions: Option<Vec<String>>,
     pub type_filter: Option<String>,
+    pub enable_typo: Option<bool>,
+    pub verify_exists: Option<bool>,
+    pub watch_roots: Option<Vec<String>>,
+    pub verify_filter: Option<JsScanFilterOptions>,
+    pub candidate_pool_limit: Option<u32>,
 }
 
 #[napi(object)]
@@ -111,6 +156,9 @@ pub struct JsSearchMatchItem {
     pub score: f64,
     pub match_kind: String,
     pub matched_ranges: Vec<Vec<u32>>,
+    pub size: Option<f64>,
+    pub ctime_ms: Option<f64>,
+    pub verified: Option<bool>,
 }
 
 #[napi(object)]
@@ -120,6 +168,7 @@ pub struct JsSearchResult {
     pub bitmap_rejected: u32,
     pub evaluated_candidates: u32,
     pub duration_ms: f64,
+    pub stale_paths: Vec<String>,
 }
 
 #[napi(object)]
@@ -128,6 +177,30 @@ pub struct JsDeltaEntry {
     pub name: String,
     pub is_dir: bool,
     pub mtime_sec: Option<u32>,
+}
+
+#[napi(object)]
+pub struct JsWalStats {
+    pub wal_bytes: f64,
+    pub frame_count: u32,
+    pub total_ops: u32,
+    pub snapshot_bytes: f64,
+    pub needs_compaction: bool,
+}
+
+#[napi(object)]
+pub struct JsWalCompactOptions {
+    pub max_wal_bytes: Option<f64>,
+    pub max_wal_frames: Option<u32>,
+    pub force: Option<bool>,
+}
+
+#[napi(object)]
+pub struct JsCompactSnapshotResult {
+    pub compacted: bool,
+    pub snapshot_bytes: f64,
+    pub previous_wal_bytes: f64,
+    pub previous_wal_frames: u32,
 }
 
 #[napi(object)]
@@ -141,6 +214,7 @@ pub struct JsArenaReconcileOptions {
     pub novelty_exclude_segments: Option<Vec<String>>,
     pub novelty_require_extension: Option<bool>,
     pub novelty_exclude_dotfiles: Option<bool>,
+    pub wal_snapshot_path: Option<String>,
 }
 
 #[napi(object)]
@@ -183,6 +257,174 @@ pub struct JsFsEventsStartResult {
     pub checkpoint: JsFsEventsCheckpoint,
 }
 
+#[napi(object)]
+pub struct JsFsEventsOverflowStats {
+    pub dropped_events: f64,
+    pub dropped_batches: f64,
+}
+
+// --- NativeUnifiedCatalog N-API types ---
+
+#[napi(object)]
+pub struct JsCatalogItemInput {
+    pub id: String,
+    pub source: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub keywords: Option<Vec<String>>,
+    pub category: Option<String>,
+    pub pinned: Option<bool>,
+    pub frecency: Option<f64>,
+    pub usage_count: Option<u32>,
+    pub last_used_ms: Option<f64>,
+    pub priority: Option<f64>,
+}
+
+#[napi(object)]
+pub struct JsCatalogBoostEntry {
+    pub id: String,
+    pub boost: f64,
+}
+
+#[napi(object)]
+pub struct JsCatalogSearchOptions {
+    pub limit: Option<u32>,
+    pub sources: Option<Vec<String>>,
+    pub now_ms: Option<f64>,
+    pub enable_typo: Option<bool>,
+    pub pin_first: Option<bool>,
+    pub completion_boosts: Option<Vec<JsCatalogBoostEntry>>,
+}
+
+#[napi(object)]
+pub struct JsCatalogSearchHit {
+    pub id: String,
+    pub source: String,
+    pub title: String,
+    pub score: f64,
+    pub match_score: f64,
+    pub frecency_score: f64,
+    pub completion_boost: f64,
+    pub pinned: bool,
+    pub match_kind: String,
+    pub matched_ranges: Vec<Vec<u32>>,
+}
+
+#[napi(object)]
+pub struct JsCatalogSearchResult {
+    pub items: Vec<JsCatalogSearchHit>,
+    pub total_items: u32,
+    pub evaluated: u32,
+    pub duration_ms: f64,
+}
+
+#[napi(object)]
+pub struct JsCatalogStats {
+    pub total_items: u32,
+    pub pinned_count: u32,
+    pub source_counts: HashMap<String, u32>,
+    pub memory_bytes: f64,
+}
+
+// --- NativeVectorStore N-API types ---
+
+#[napi(object)]
+pub struct JsVectorEntryInput {
+    pub id: String,
+    pub source_id: String,
+    pub source_type: String,
+    pub model: String,
+    pub content_hash: Option<String>,
+    pub vector: Either<Float32Array, Vec<f64>>,
+}
+
+#[napi(object)]
+pub struct JsVectorSearchOptions {
+    pub limit: Option<u32>,
+    pub min_score: Option<f64>,
+    pub source_type: Option<String>,
+    pub model: Option<String>,
+    pub dedupe_by_source_id: Option<bool>,
+}
+
+#[napi(object)]
+pub struct JsVectorSearchHit {
+    pub id: String,
+    pub source_id: String,
+    pub source_type: String,
+    pub model: String,
+    pub content_hash: Option<String>,
+    pub score: f64,
+}
+
+#[napi(object)]
+pub struct JsVectorSearchResult {
+    pub items: Vec<JsVectorSearchHit>,
+    pub total_vectors: u32,
+    pub evaluated: u32,
+    pub duration_ms: f64,
+}
+
+#[napi(object)]
+pub struct JsVectorStats {
+    pub total_slots: u32,
+    pub active_count: u32,
+    pub dims: u32,
+    pub slab_bytes: f64,
+}
+
+// --- NativeContentIndex N-API types ---
+
+#[napi(object)]
+pub struct JsContentChunkInput {
+    pub doc_id: String,
+    pub chunk_index: u32,
+    pub source_type: String,
+    pub title: String,
+    pub text: String,
+    pub mtime_sec: Option<u32>,
+}
+
+#[napi(object)]
+pub struct JsContentSearchOptions {
+    pub limit: Option<u32>,
+    pub source_type: Option<String>,
+    pub dedupe_by_doc_id: Option<bool>,
+    pub prefix_match: Option<bool>,
+    pub snippet_max_chars: Option<u32>,
+}
+
+#[napi(object)]
+pub struct JsContentSearchHit {
+    pub doc_id: String,
+    pub chunk_index: u32,
+    pub source_type: String,
+    pub title: String,
+    pub snippet: String,
+    pub score: f64,
+    pub mtime_sec: u32,
+    pub matched_ranges: Vec<Vec<u32>>,
+}
+
+#[napi(object)]
+pub struct JsContentSearchResult {
+    pub items: Vec<JsContentSearchHit>,
+    pub total_docs: u32,
+    pub total_chunks: u32,
+    pub evaluated_chunks: u32,
+    pub duration_ms: f64,
+}
+
+#[napi(object)]
+pub struct JsContentIndexStats {
+    pub doc_count: u32,
+    pub chunk_count: u32,
+    pub term_count: u32,
+    pub memory_bytes: f64,
+}
+
+// --- Conversion helpers ---
+
 pub fn to_scan_config(options: Option<JsScanFilterOptions>) -> ScanFilterConfig {
     let Some(opt) = options else {
         return ScanFilterConfig::default();
@@ -216,6 +458,247 @@ pub fn to_scan_config(options: Option<JsScanFilterOptions>) -> ScanFilterConfig 
     }
 }
 
+pub fn to_search_options(options: Option<JsSearchOptions>) -> SearchArenaOptions {
+    let Some(opt) = options else {
+        return SearchArenaOptions::default();
+    };
+    let verify_exists = opt.verify_exists.unwrap_or(false);
+    let verify_filter = if verify_exists {
+        let cfg = to_scan_config(opt.verify_filter);
+        Some(SearchVerifyFilter {
+            watch_roots: opt.watch_roots.unwrap_or_default(),
+            exclude_names: cfg.exclude_names,
+            context_dependent_names: cfg.context_dependent_names,
+            project_markers: cfg.project_markers,
+            exclude_dir_suffixes: cfg.exclude_dir_suffixes,
+            exclude_hidden: cfg.exclude_hidden,
+            exclude_path_prefixes: cfg.exclude_path_prefixes,
+            allow_path_prefixes: cfg.allow_path_prefixes,
+            skip_linked_worktrees: cfg.skip_linked_worktrees,
+            candidate_pool_limit: opt.candidate_pool_limit.map(|v| v as usize),
+        })
+    } else {
+        None
+    };
+    SearchArenaOptions {
+        limit: opt.limit.unwrap_or(50) as usize,
+        extensions: opt.extensions,
+        type_filter: opt.type_filter,
+        enable_typo: opt.enable_typo.unwrap_or(true),
+        verify_exists,
+        verify_filter,
+    }
+}
+
+#[inline]
+pub fn to_js_wal_stats(s: WalStats) -> JsWalStats {
+    JsWalStats {
+        wal_bytes: s.wal_bytes as f64,
+        frame_count: s.frame_count,
+        total_ops: s.total_ops,
+        snapshot_bytes: s.snapshot_bytes as f64,
+        needs_compaction: s.needs_compaction,
+    }
+}
+
+#[inline]
+pub fn to_js_compact_result(r: CompactSnapshotResult) -> JsCompactSnapshotResult {
+    JsCompactSnapshotResult {
+        compacted: r.compacted,
+        snapshot_bytes: r.snapshot_bytes as f64,
+        previous_wal_bytes: r.previous_wal_bytes as f64,
+        previous_wal_frames: r.previous_wal_frames,
+    }
+}
+
+pub fn to_catalog_input(item: JsCatalogItemInput) -> CatalogItemInput {
+    CatalogItemInput {
+        id: item.id,
+        source: item.source,
+        title: item.title,
+        subtitle: item.subtitle,
+        keywords: item.keywords.unwrap_or_default(),
+        category: item.category,
+        pinned: item.pinned.unwrap_or(false),
+        frecency: item.frecency.unwrap_or(0.0),
+        usage_count: item.usage_count.unwrap_or(0),
+        last_used_ms: item.last_used_ms.unwrap_or(0.0),
+        priority: item.priority.unwrap_or(0.0),
+    }
+}
+
+pub fn to_catalog_search_options(options: Option<JsCatalogSearchOptions>) -> CatalogSearchOptions {
+    let Some(opt) = options else {
+        return CatalogSearchOptions::default();
+    };
+    CatalogSearchOptions {
+        limit: opt.limit.unwrap_or(50) as usize,
+        sources: opt.sources,
+        now_ms: opt.now_ms,
+        enable_typo: opt.enable_typo.unwrap_or(true),
+        pin_first: opt.pin_first.unwrap_or(true),
+        completion_boosts: opt
+            .completion_boosts
+            .unwrap_or_default()
+            .into_iter()
+            .map(|b| (b.id, b.boost))
+            .collect(),
+    }
+}
+
+pub fn to_js_catalog_result(out: CatalogSearchOutcome) -> JsCatalogSearchResult {
+    JsCatalogSearchResult {
+        items: out
+            .items
+            .into_iter()
+            .map(|h: CatalogSearchHit| JsCatalogSearchHit {
+                id: h.id,
+                source: h.source,
+                title: h.title,
+                score: h.score,
+                match_score: h.match_score,
+                frecency_score: h.frecency_score,
+                completion_boost: h.completion_boost,
+                pinned: h.pinned,
+                match_kind: h.match_kind,
+                matched_ranges: h.matched_ranges,
+            })
+            .collect(),
+        total_items: out.total_items as u32,
+        evaluated: out.evaluated as u32,
+        duration_ms: out.duration_ms,
+    }
+}
+
+pub fn to_js_catalog_stats(s: CatalogStats) -> JsCatalogStats {
+    JsCatalogStats {
+        total_items: s.total_items as u32,
+        pinned_count: s.pinned_count as u32,
+        source_counts: s
+            .source_counts
+            .into_iter()
+            .map(|(k, v)| (k, v as u32))
+            .collect(),
+        memory_bytes: s.memory_bytes as f64,
+    }
+}
+
+pub fn either_vec_to_f32(v: Either<Float32Array, Vec<f64>>) -> Vec<f32> {
+    match v {
+        Either::A(arr) => arr.as_ref().to_vec(),
+        Either::B(nums) => nums.into_iter().map(|x| x as f32).collect(),
+    }
+}
+
+pub fn to_vector_input(item: JsVectorEntryInput) -> VectorEntryInput {
+    VectorEntryInput {
+        id: item.id,
+        source_id: item.source_id,
+        source_type: item.source_type,
+        model: item.model,
+        content_hash: item.content_hash,
+        vector: either_vec_to_f32(item.vector),
+    }
+}
+
+pub fn to_vector_search_options(options: Option<JsVectorSearchOptions>) -> VectorSearchOptions {
+    let Some(opt) = options else {
+        return VectorSearchOptions::default();
+    };
+    VectorSearchOptions {
+        limit: opt.limit.unwrap_or(20) as usize,
+        min_score: opt.min_score.unwrap_or(0.3) as f32,
+        source_type: opt.source_type,
+        model: opt.model,
+        dedupe_by_source_id: opt.dedupe_by_source_id.unwrap_or(true),
+    }
+}
+
+pub fn to_js_vector_result(out: VectorSearchOutcome) -> JsVectorSearchResult {
+    JsVectorSearchResult {
+        items: out
+            .items
+            .into_iter()
+            .map(|h: VectorSearchHit| JsVectorSearchHit {
+                id: h.id,
+                source_id: h.source_id,
+                source_type: h.source_type,
+                model: h.model,
+                content_hash: h.content_hash,
+                score: h.score as f64,
+            })
+            .collect(),
+        total_vectors: out.total_vectors as u32,
+        evaluated: out.evaluated as u32,
+        duration_ms: out.duration_ms,
+    }
+}
+
+pub fn to_js_vector_stats(s: VectorStoreStats) -> JsVectorStats {
+    JsVectorStats {
+        total_slots: s.total_slots as u32,
+        active_count: s.active_count as u32,
+        dims: s.dims as u32,
+        slab_bytes: s.slab_bytes as f64,
+    }
+}
+
+pub fn to_content_chunk_input(item: JsContentChunkInput) -> ContentChunkInput {
+    ContentChunkInput {
+        doc_id: item.doc_id,
+        chunk_index: item.chunk_index,
+        source_type: item.source_type,
+        title: item.title,
+        text: item.text,
+        mtime_sec: item.mtime_sec.unwrap_or(0),
+    }
+}
+
+pub fn to_content_search_options(options: Option<JsContentSearchOptions>) -> ContentSearchOptions {
+    let Some(opt) = options else {
+        return ContentSearchOptions::default();
+    };
+    ContentSearchOptions {
+        limit: opt.limit.unwrap_or(20) as usize,
+        source_type: opt.source_type,
+        dedupe_by_doc_id: opt.dedupe_by_doc_id.unwrap_or(true),
+        prefix_match: opt.prefix_match.unwrap_or(true),
+        snippet_max_chars: opt.snippet_max_chars.unwrap_or(160) as usize,
+    }
+}
+
+pub fn to_js_content_result(out: ContentSearchOutcome) -> JsContentSearchResult {
+    JsContentSearchResult {
+        items: out
+            .items
+            .into_iter()
+            .map(|h: ContentSearchHit| JsContentSearchHit {
+                doc_id: h.doc_id,
+                chunk_index: h.chunk_index,
+                source_type: h.source_type,
+                title: h.title,
+                snippet: h.snippet,
+                score: h.score,
+                mtime_sec: h.mtime_sec,
+                matched_ranges: h.matched_ranges,
+            })
+            .collect(),
+        total_docs: out.total_docs as u32,
+        total_chunks: out.total_chunks as u32,
+        evaluated_chunks: out.evaluated_chunks as u32,
+        duration_ms: out.duration_ms,
+    }
+}
+
+pub fn to_js_content_stats(s: ContentIndexStats) -> JsContentIndexStats {
+    JsContentIndexStats {
+        doc_count: s.doc_count as u32,
+        chunk_count: s.chunk_count as u32,
+        term_count: s.term_count as u32,
+        memory_bytes: s.memory_bytes as f64,
+    }
+}
+
 #[inline]
 pub fn stats_from_arena(guard: &ArenaState, backend: &str) -> JsArenaIndexStats {
     JsArenaIndexStats {
@@ -223,7 +706,7 @@ pub fn stats_from_arena(guard: &ArenaState, backend: &str) -> JsArenaIndexStats 
         dir_count: guard.active_dirs as u32,
         active_count: (guard.active_files + guard.active_dirs) as u32,
         tombstone_count: guard.tombstones as u32,
-        arena_bytes: guard.memory_bytes() as u32,
+        arena_bytes: guard.memory_bytes().min(u32::MAX as usize) as u32,
         last_scan_ms: guard.last_scan_ms,
         backend: backend.to_string(),
     }
@@ -292,6 +775,7 @@ pub fn to_js_checkpoint(ck: FsEventsVolumeCheckpoint) -> JsFsEventsCheckpoint {
 pub fn start_fsevents_watcher(
     env: Env,
     handle: &Arc<Mutex<Option<NativeStreamHandle>>>,
+    overflow: &Arc<FsEventsOverflowCounters>,
     cleanup_registered: &AtomicBool,
     options: JsFsEventsStartOptions,
     on_events: Function<'_, Vec<JsFsEventItem>, ()>,
@@ -317,32 +801,64 @@ pub fn start_fsevents_watcher(
     if let Some(prev) = guard.take() {
         prev.stop();
     }
+    overflow.reset();
 
     let tsfn = on_events
         .build_threadsafe_function::<Vec<JsFsEventItem>>()
         .weak::<true>()
-        .max_queue_size::<256>()
+        .max_queue_size::<512>()
         .build_callback(|ctx: ThreadsafeCallContext<Vec<JsFsEventItem>>| Ok(ctx.value))?;
 
     let primary_root = options.roots.first().cloned().unwrap_or_default();
+    let roots_for_overflow = options.roots.clone();
+    let overflow_cb = Arc::clone(overflow);
+
     let stream_handle = start_stream(
         &options.roots,
         options.since_event_id.as_deref(),
         options.volume_uuid.as_deref(),
         options.latency_ms.unwrap_or(80.0),
         Box::new(move |events: Vec<NativeFsEventItem>| {
-            let js_events: Vec<JsFsEventItem> = events
-                .into_iter()
-                .map(|e| JsFsEventItem {
+            let orig_len = events.len();
+            let had_overflow = overflow_cb.pending_signal.swap(false, Ordering::AcqRel);
+            let mut js_events: Vec<JsFsEventItem> = Vec::with_capacity(
+                orig_len
+                    + if had_overflow {
+                        roots_for_overflow.len()
+                    } else {
+                        0
+                    },
+            );
+            if had_overflow {
+                for root in &roots_for_overflow {
+                    js_events.push(JsFsEventItem {
+                        event_id: "0".to_string(),
+                        path: root.clone(),
+                        kind: "dir".to_string(),
+                        action: "must-scan".to_string(),
+                        flags: FLAG_USER_DROPPED,
+                        is_history_done: false,
+                    });
+                }
+            }
+            for e in events {
+                js_events.push(JsFsEventItem {
                     event_id: e.event_id,
                     path: e.path,
                     kind: e.kind,
                     action: e.action,
                     flags: e.flags,
                     is_history_done: e.is_history_done,
-                })
-                .collect();
-            let _ = tsfn.call(js_events, ThreadsafeFunctionCallMode::NonBlocking);
+                });
+            }
+            let status = tsfn.call(js_events, ThreadsafeFunctionCallMode::NonBlocking);
+            if status != Status::Ok {
+                overflow_cb
+                    .dropped_events
+                    .fetch_add(orig_len as u64, Ordering::Relaxed);
+                overflow_cb.dropped_batches.fetch_add(1, Ordering::Relaxed);
+                overflow_cb.pending_signal.store(true, Ordering::Release);
+            }
         }),
     )
     .map_err(|e| Error::new(Status::GenericFailure, e))?;
@@ -362,6 +878,8 @@ pub fn stop_fsevents_watcher(handle: &Mutex<Option<NativeStreamHandle>>) -> Resu
     }
     Ok(())
 }
+
+// --- Async Tasks ---
 
 pub struct SpotlightQueryTask {
     pub query: String,
@@ -458,9 +976,7 @@ impl Task for ArenaIndexTask {
 pub struct ArenaSearchTask {
     pub state: Arc<RwLock<ArenaState>>,
     pub query: String,
-    pub limit: usize,
-    pub extensions: Option<Vec<String>>,
-    pub type_filter: Option<String>,
+    pub options: SearchArenaOptions,
 }
 
 impl Task for ArenaSearchTask {
@@ -472,13 +988,7 @@ impl Task for ArenaSearchTask {
             .state
             .read()
             .map_err(|_| Error::new(Status::GenericFailure, "Arena lock poisoned"))?;
-        let outcome = search_arena(
-            &guard,
-            &self.query,
-            self.limit,
-            self.extensions.as_ref(),
-            self.type_filter.as_deref(),
-        );
+        let outcome = search_arena_with_options(&guard, &self.query, &self.options);
         Ok(JsSearchResult {
             items: outcome
                 .items
@@ -493,12 +1003,16 @@ impl Task for ArenaSearchTask {
                     score: item.score,
                     match_kind: item.match_kind,
                     matched_ranges: item.matched_ranges,
+                    size: item.size,
+                    ctime_ms: item.ctime_ms,
+                    verified: if item.verified { Some(true) } else { None },
                 })
                 .collect(),
             total_indexed: outcome.total_indexed as u32,
             bitmap_rejected: outcome.bitmap_rejected as u32,
             evaluated_candidates: outcome.evaluated_candidates as u32,
             duration_ms: outcome.duration_ms,
+            stale_paths: outcome.stale_paths,
         })
     }
 
@@ -526,6 +1040,84 @@ impl Task for ArenaApplyDeltaTask {
             std::mem::take(&mut self.removed_paths),
             std::mem::take(&mut self.removed_prefixes),
         ))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ArenaAppendWalTask {
+    pub wal_io_lock: Arc<Mutex<()>>,
+    pub snapshot_path: PathBuf,
+    pub upserts: Vec<JsDeltaEntry>,
+    pub removed_paths: Vec<String>,
+    pub removed_prefixes: Vec<String>,
+}
+
+impl Task for ArenaAppendWalTask {
+    type Output = JsWalStats;
+    type JsValue = JsWalStats;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let raw = delta_to_raw(std::mem::take(&mut self.upserts));
+        let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let stats = append_delta_wal(
+            &self.snapshot_path,
+            &raw,
+            &self.removed_paths,
+            &self.removed_prefixes,
+        )
+        .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(to_js_wal_stats(stats))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ArenaCompactSnapshotTask {
+    pub state: Arc<RwLock<ArenaState>>,
+    pub wal_io_lock: Arc<Mutex<()>>,
+    pub snapshot_path: PathBuf,
+    pub max_wal_bytes: Option<u64>,
+    pub max_wal_frames: Option<u32>,
+    pub force: bool,
+}
+
+impl Task for ArenaCompactSnapshotTask {
+    type Output = JsCompactSnapshotResult;
+    type JsValue = JsCompactSnapshotResult;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        // Strict lock hierarchy: acquire `wal_io_lock` BEFORE `arena_read` so concurrent
+        // WAL appends never race with snapshot commit/WAL unlink, and drop `arena_read`
+        // BEFORE disk `sync_all()` + rename so `search()` and in-memory deltas stay unblocked.
+        let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let stats = get_wal_stats(&self.snapshot_path, self.max_wal_bytes, self.max_wal_frames)
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        let snapshot_missing = stats.snapshot_bytes == 0;
+        if !self.force && !snapshot_missing && !stats.needs_compaction {
+            return Ok(to_js_compact_result(CompactSnapshotResult {
+                compacted: false,
+                snapshot_bytes: stats.snapshot_bytes,
+                previous_wal_bytes: stats.wal_bytes,
+                previous_wal_frames: stats.frame_count,
+            }));
+        }
+        let encoded = {
+            let guard = arena_read(&self.state)?;
+            encode_snapshot_bytes(&guard)
+        };
+        let written = commit_snapshot_bytes(&encoded, &self.snapshot_path)
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(to_js_compact_result(CompactSnapshotResult {
+            compacted: true,
+            snapshot_bytes: written as u64,
+            previous_wal_bytes: stats.wal_bytes,
+            previous_wal_frames: stats.frame_count,
+        }))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -633,6 +1225,7 @@ fn path_matches_or_under(full_path: &str, prefix: &str) -> bool {
 
 pub struct ArenaReconcileSubtreesTask {
     pub state: Arc<RwLock<ArenaState>>,
+    pub wal_io_lock: Arc<Mutex<()>>,
     pub dirs: Vec<String>,
     pub extra_upserts: Vec<JsDeltaEntry>,
     pub removed_paths: Vec<String>,
@@ -642,6 +1235,7 @@ pub struct ArenaReconcileSubtreesTask {
     pub settle_mtime_cutoff_sec: Option<u32>,
     pub recent_file_cap: usize,
     pub novelty_filter: NoveltyEligibilityFilter,
+    pub wal_snapshot_path: Option<PathBuf>,
 }
 
 impl Task for ArenaReconcileSubtreesTask {
@@ -649,8 +1243,6 @@ impl Task for ArenaReconcileSubtreesTask {
     type JsValue = JsArenaReconcileResult;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        // Pre-classify each requested root before mutating the arena so an unreadable existing
-        // subtree is never silently wiped while confirmed-absent subtrees are cleanly removed.
         let mut scannable_dirs: Vec<String> = Vec::with_capacity(self.dirs.len());
         let mut absent_dirs: Vec<String> = Vec::new();
         let mut unreadable_dirs: Vec<String> = Vec::new();
@@ -673,7 +1265,6 @@ impl Task for ArenaReconcileSubtreesTask {
             }
         }
 
-        // Scan outside the arena write lock so concurrent search() queries remain unblocked.
         let outcome = if scannable_dirs.is_empty() {
             crate::scanner::ScanGroupedOutcome {
                 groups: Vec::new(),
@@ -720,53 +1311,9 @@ impl Task for ArenaReconcileSubtreesTask {
             ));
         }
 
-        let mut guard = arena_write(&self.state)?;
-
         let groups = outcome.groups;
         let scan_duration_ms = outcome.duration_ms;
         let scan_backend = outcome.backend;
-
-        let mut new_recent_file_paths: Vec<String> = Vec::new();
-        let mut settle_candidate_paths: Vec<String> = Vec::new();
-        let want_recent = self.recent_mtime_cutoff_sec.is_some();
-        let want_settle = self.settle_mtime_cutoff_sec.is_some();
-        if (want_recent || want_settle) && self.recent_file_cap > 0 {
-            for group in &groups {
-                for (name, is_dir, mtime_sec) in group.iter() {
-                    if is_dir {
-                        continue;
-                    }
-                    let recent_match = self
-                        .recent_mtime_cutoff_sec
-                        .is_some_and(|cutoff| mtime_sec >= cutoff);
-                    let settle_match = self
-                        .settle_mtime_cutoff_sec
-                        .is_some_and(|cutoff| mtime_sec >= cutoff);
-                    if !recent_match && !settle_match {
-                        continue;
-                    }
-                    if !self.novelty_filter.is_eligible(&group.dir, name) {
-                        continue;
-                    }
-                    let already_indexed = guard.has_dir_and_name(&group.dir, name);
-                    if !already_indexed {
-                        if recent_match && new_recent_file_paths.len() < self.recent_file_cap {
-                            let full_path = Path::new(&group.dir)
-                                .join(name)
-                                .to_string_lossy()
-                                .into_owned();
-                            new_recent_file_paths.push(full_path);
-                        }
-                    } else if settle_match && settle_candidate_paths.len() < self.recent_file_cap {
-                        let full_path = Path::new(&group.dir)
-                            .join(name)
-                            .to_string_lossy()
-                            .into_owned();
-                        settle_candidate_paths.push(full_path);
-                    }
-                }
-            }
-        }
 
         let mut prefixes = std::mem::take(&mut self.removed_prefixes);
         for dir in &scannable_dirs {
@@ -799,16 +1346,84 @@ impl Task for ArenaReconcileSubtreesTask {
             })
             .collect();
 
-        let apply_outcome = guard.reconcile_groups(
-            &prefixes,
-            &removed_paths,
-            groups,
-            filtered_extra_upserts,
-            scan_duration_ms,
-        );
+        // Snapshot WAL entries before `reconcile_groups` consumes `groups` (only for bounded deltas).
+        let wal_backup = if self.wal_snapshot_path.is_some()
+            && groups.iter().map(|g| g.len()).sum::<usize>() <= 50_000
+        {
+            Some((groups.clone(), filtered_extra_upserts.clone()))
+        } else {
+            None
+        };
+
+        let mut new_recent_file_paths: Vec<String> = Vec::new();
+        let mut settle_candidate_paths: Vec<String> = Vec::new();
+
+        let (stats, apply_outcome) = {
+            let mut guard = arena_write(&self.state)?;
+
+            let want_recent = self.recent_mtime_cutoff_sec.is_some();
+            let want_settle = self.settle_mtime_cutoff_sec.is_some();
+            if (want_recent || want_settle) && self.recent_file_cap > 0 {
+                for group in &groups {
+                    for (name, is_dir, mtime_sec) in group.iter() {
+                        if is_dir {
+                            continue;
+                        }
+                        let recent_match = self
+                            .recent_mtime_cutoff_sec
+                            .is_some_and(|cutoff| mtime_sec >= cutoff);
+                        let settle_match = self
+                            .settle_mtime_cutoff_sec
+                            .is_some_and(|cutoff| mtime_sec >= cutoff);
+                        if !recent_match && !settle_match {
+                            continue;
+                        }
+                        if !self.novelty_filter.is_eligible(&group.dir, name) {
+                            continue;
+                        }
+                        let already_indexed = guard.has_dir_and_name(&group.dir, name);
+                        if !already_indexed {
+                            if recent_match && new_recent_file_paths.len() < self.recent_file_cap {
+                                let full_path = Path::new(&group.dir)
+                                    .join(name)
+                                    .to_string_lossy()
+                                    .into_owned();
+                                new_recent_file_paths.push(full_path);
+                            }
+                        } else if settle_match
+                            && settle_candidate_paths.len() < self.recent_file_cap
+                        {
+                            let full_path = Path::new(&group.dir)
+                                .join(name)
+                                .to_string_lossy()
+                                .into_owned();
+                            settle_candidate_paths.push(full_path);
+                        }
+                    }
+                }
+            }
+
+            let apply_outcome = guard.reconcile_groups(
+                &prefixes,
+                &removed_paths,
+                groups,
+                filtered_extra_upserts,
+                scan_duration_ms,
+            );
+            (stats_from_arena(&guard, scan_backend), apply_outcome)
+        };
+
+        // Append incremental WAL frame OUTSIDE the arena write lock if mutations occurred.
+        if apply_outcome.mutated_count > 0
+            && let (Some(wal_snap), Some((wal_groups, wal_extra))) =
+                (self.wal_snapshot_path.as_ref(), wal_backup)
+        {
+            let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = append_groups_wal(wal_snap, &wal_groups, &wal_extra, &removed_paths, &prefixes);
+        }
 
         Ok(JsArenaReconcileResult {
-            stats: stats_from_arena(&guard, scan_backend),
+            stats,
             scanned_count: apply_outcome.scanned_count as u32,
             mutated_count: apply_outcome.mutated_count as u32,
             new_recent_file_paths,
@@ -823,6 +1438,7 @@ impl Task for ArenaReconcileSubtreesTask {
 
 pub struct ArenaSaveSnapshotTask {
     pub state: Arc<RwLock<ArenaState>>,
+    pub wal_io_lock: Arc<Mutex<()>>,
     pub snapshot_path: PathBuf,
 }
 
@@ -831,9 +1447,12 @@ impl Task for ArenaSaveSnapshotTask {
     type JsValue = u32;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let guard = arena_read(&self.state)?;
-        let bytes = guard
-            .save_snapshot(&self.snapshot_path)
+        let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let encoded = {
+            let guard = arena_read(&self.state)?;
+            encode_snapshot_bytes(&guard)
+        };
+        let bytes = commit_snapshot_bytes(&encoded, &self.snapshot_path)
             .map_err(|e| Error::new(Status::GenericFailure, e))?;
         Ok(bytes as u32)
     }
@@ -845,6 +1464,7 @@ impl Task for ArenaSaveSnapshotTask {
 
 pub struct ArenaLoadSnapshotTask {
     pub state: Arc<RwLock<ArenaState>>,
+    pub wal_io_lock: Arc<Mutex<()>>,
     pub snapshot_path: PathBuf,
 }
 
@@ -853,11 +1473,92 @@ impl Task for ArenaLoadSnapshotTask {
     type JsValue = JsArenaIndexStats;
 
     fn compute(&mut self) -> Result<Self::Output> {
+        // Read, verify CRC32, decode slabs, and replay WAL completely OUTSIDE `RwLock::write()`
+        // so concurrent `search()` queries stay completely unblocked during startup/reload.
+        let (loaded, _info) = {
+            let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+            load_snapshot_standalone(&self.snapshot_path)
+                .map_err(|e| Error::new(Status::GenericFailure, e))?
+        };
         let mut guard = arena_write(&self.state)?;
-        guard
-            .load_snapshot(&self.snapshot_path)
-            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        *guard = loaded;
         Ok(stats_from_arena(&guard, "snapshot"))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct CatalogSearchTask {
+    pub state: Arc<RwLock<UnifiedCatalog>>,
+    pub query: String,
+    pub options: CatalogSearchOptions,
+}
+
+impl Task for CatalogSearchTask {
+    type Output = JsCatalogSearchResult;
+    type JsValue = JsCatalogSearchResult;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let guard = self
+            .state
+            .read()
+            .map_err(|_| Error::new(Status::GenericFailure, "Catalog lock poisoned"))?;
+        Ok(to_js_catalog_result(
+            guard.search(&self.query, &self.options),
+        ))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct VectorSearchTask {
+    pub state: Arc<RwLock<VectorStore>>,
+    pub query_vector: Vec<f32>,
+    pub options: VectorSearchOptions,
+}
+
+impl Task for VectorSearchTask {
+    type Output = JsVectorSearchResult;
+    type JsValue = JsVectorSearchResult;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let guard = self
+            .state
+            .read()
+            .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
+        let outcome = guard
+            .search(&self.query_vector, &self.options)
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(to_js_vector_result(outcome))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ContentSearchTask {
+    pub state: Arc<RwLock<ContentIndex>>,
+    pub query: String,
+    pub options: ContentSearchOptions,
+}
+
+impl Task for ContentSearchTask {
+    type Output = JsContentSearchResult;
+    type JsValue = JsContentSearchResult;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let guard = self
+            .state
+            .read()
+            .map_err(|_| Error::new(Status::GenericFailure, "ContentIndex lock poisoned"))?;
+        Ok(to_js_content_result(
+            guard.search(&self.query, &self.options),
+        ))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {

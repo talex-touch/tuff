@@ -407,6 +407,11 @@ impl ArenaState {
     }
 
     #[inline]
+    pub fn full_path_char_mask(&self, rec: &HotRecord) -> u64 {
+        rec.char_mask | self.dirs.path_mask(rec.dir_id)
+    }
+
+    #[inline]
     pub fn cold_meta(&self, rec_idx: usize) -> Option<&ColdMeta> {
         let cold_idx = *self.cold_map.get(&(rec_idx as u32))?;
         self.cold_metas.get(cold_idx as usize)
@@ -741,7 +746,10 @@ impl ArenaState {
         };
 
         let is_ascii = name.is_ascii();
-        let mut char_mask = self.dirs.tail_mask(dir_id) | compute_char_mask_bytes(name.as_bytes());
+        // HotRecord.char_mask stores pure filename + lowercase + pinyin bits so non-path
+        // scans maintain high bitmap selectivity; full ancestor directory bits live on
+        // `DirNode.path_mask` and are combined with per-dir caching in `scorer.rs`.
+        let mut char_mask = compute_char_mask_bytes(name.as_bytes());
         let mut has_lower = false;
         let mut has_pinyin = false;
 
@@ -1091,6 +1099,12 @@ impl ArenaState {
 
     pub fn load_snapshot(&mut self, snapshot_path: &Path) -> Result<usize, String> {
         crate::snapshot::load_snapshot(self, snapshot_path)
+    }
+
+    pub fn load_snapshot_standalone(
+        snapshot_path: &Path,
+    ) -> Result<(Self, crate::snapshot::SnapshotLoadInfo), String> {
+        crate::snapshot::load_snapshot_standalone(snapshot_path)
     }
 }
 

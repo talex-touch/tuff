@@ -32,6 +32,10 @@ function getFileIndexSupport() {
       hasNativeFsevents: false,
       hasNativeSpotlight: false,
       hasNativeFrontmostApp: false,
+      hasDeltaWal: false,
+      hasUnifiedCatalog: false,
+      hasVectorStore: false,
+      hasContentIndex: false,
       reason: 'disabled-by-env',
     }
   }
@@ -43,6 +47,10 @@ function getFileIndexSupport() {
       hasNativeFsevents: false,
       hasNativeSpotlight: false,
       hasNativeFrontmostApp: false,
+      hasDeltaWal: false,
+      hasUnifiedCatalog: false,
+      hasVectorStore: false,
+      hasContentIndex: false,
       reason: loadError instanceof Error ? loadError.message : 'native-module-not-loaded',
     }
   }
@@ -112,6 +120,27 @@ function createNativeFsEventsWatcher() {
   return new binding.NativeFsEventsWatcher()
 }
 
+function createNativeUnifiedCatalog() {
+  const binding = getNativeBinding()
+  if (!binding || typeof binding.NativeUnifiedCatalog !== 'function')
+    return null
+  return new binding.NativeUnifiedCatalog()
+}
+
+function createNativeVectorStore(dims) {
+  const binding = getNativeBinding()
+  if (!binding || typeof binding.NativeVectorStore !== 'function')
+    return null
+  return new binding.NativeVectorStore(dims)
+}
+
+function createNativeContentIndex() {
+  const binding = getNativeBinding()
+  if (!binding || typeof binding.NativeContentIndex !== 'function')
+    return null
+  return new binding.NativeContentIndex()
+}
+
 module.exports = {
   getFileIndexSupport,
   getLoadError: () => loadError,
@@ -121,4 +150,7 @@ module.exports = {
   getFseventsVolumeCheckpoint,
   createNativeFileArena,
   createNativeFsEventsWatcher,
+  createNativeUnifiedCatalog,
+  createNativeVectorStore,
+  createNativeContentIndex,
 }

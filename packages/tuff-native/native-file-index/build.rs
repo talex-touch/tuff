@@ -1,5 +1,7 @@
 fn main() {
-    napi_build::setup();
+    if std::env::var_os("CARGO_FEATURE_NAPI_BINDINGS").is_some() {
+        napi_build::setup();
+    }
     #[cfg(target_os = "macos")]
     {
         println!("cargo:rustc-link-lib=framework=CoreServices");

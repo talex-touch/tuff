@@ -1,10 +1,28 @@
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NativeSpotlightHit {
     pub path: String,
     pub name: String,
     pub mtime_ms: f64,
     pub size: f64,
     pub is_dir: bool,
+}
+
+/// Escapes special MDQuery predicate characters (`\`, `"`, `*`, `?`) and strips control
+/// newlines/NULs so user input is treated strictly as a literal substring inside `"*...*"`.
+pub fn escape_mdquery_literal(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        match ch {
+            '\\' | '"' | '*' | '?' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '\0' | '\r' | '\n' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 #[cfg(target_os = "macos")]
@@ -149,7 +167,7 @@ pub fn query_spotlight(
         return Ok(Vec::new());
     };
 
-    let escaped = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
+    let escaped = escape_mdquery_literal(trimmed);
     let query_expr = format!("kMDItemFSName == \"*{escaped}*\"cd");
     let roots_owned = roots.to_vec();
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -318,4 +336,16 @@ pub fn query_spotlight(
     _timeout_ms: u64,
 ) -> Result<Vec<NativeSpotlightHit>, String> {
     Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape_mdquery_literal;
+
+    #[test]
+    fn escapes_mdquery_wildcards_quotes_backslashes_and_controls() {
+        assert_eq!(escape_mdquery_literal("foo*bar?baz"), r"foo\*bar\?baz");
+        assert_eq!(escape_mdquery_literal(r#"a"b\c*d?"#), r#"a\"b\\c\*d\?"#);
+        assert_eq!(escape_mdquery_literal("line1\nline2\r\0"), "line1 line2  ");
+    }
 }
