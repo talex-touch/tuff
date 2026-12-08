@@ -327,11 +327,25 @@ describe('native-index-store', () => {
     expect(compactSnapshotIfNeeded).toHaveBeenCalledTimes(1)
     expect(saveSnapshotAsync).toHaveBeenCalledTimes(1)
 
-    // Full persist() clears any stale WAL so older deltas cannot replay onto a fresh base snapshot.
+    // Full persist() clears any stale WAL and advances snapshotEpoch so superseded WAL appends are skipped.
     const paths = store.getPaths()!
+    const epochBeforeFullPersist = store.getSnapshotEpoch()
     await fs.writeFile(paths.walPath, 'stale-wal-before-full-save')
     expect(await store.persist(arena, checkpoint)).toBe(true)
     await expect(fs.stat(paths.walPath)).rejects.toThrow()
+    expect(store.getSnapshotEpoch()).toBe(epochBeforeFullPersist + 1)
+
+    appendDeltaWal.mockClear()
+    const staleResult = await store.appendDeltaWal(
+      arena,
+      [{ dir: '/watch', name: 'stale-before-rebuild.md', isDir: false, mtimeSec: 1_700_000_000 }],
+      [],
+      [],
+      checkpoint,
+      { expectedEpoch: epochBeforeFullPersist }
+    )
+    expect(staleResult).toEqual({ supported: true, persisted: false, skippedStaleEpoch: true })
+    expect(appendDeltaWal).not.toHaveBeenCalled()
 
     // wipe() cleans up .wal alongside snapshot & checkpoint.
     await fs.writeFile(paths.walPath, 'wal-leftover')

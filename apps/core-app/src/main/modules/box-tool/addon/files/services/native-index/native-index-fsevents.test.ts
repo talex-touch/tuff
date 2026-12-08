@@ -2663,6 +2663,80 @@ describe('native-index-fsevents', () => {
       )
     })
 
+    it('runs applyDeltaAsync and appendDeltaWal atomically inside a single runExclusivePersistence turn', async () => {
+      const order: string[] = []
+      const applyDeltaAsync = vi.fn(async () => {
+        order.push('applyDeltaAsync')
+        return createStats()
+      })
+      const appendDeltaWal = vi.fn(async () => {
+        order.push('appendDeltaWal')
+        return {
+          walBytes: 256,
+          frameCount: 1,
+          totalOps: 1,
+          snapshotBytes: 1024,
+          needsCompaction: true
+        }
+      })
+      const onDeltaApplied = vi.fn()
+
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta: () => createStats(),
+            applyDeltaAsync,
+            appendDeltaWal,
+            hasPath: () => false
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => ['/watch'],
+        getFilterOptions: () => buildNativeScanFilterOptions(['/watch']),
+        getCheckpoint: () => null,
+        setCheckpoint: vi.fn(),
+        getWalSnapshotPath: () => '/tmp/storage/file-index.arena.bin',
+        runExclusivePersistence: async (fn) => {
+          order.push('exclusive:enter')
+          const out = await fn()
+          order.push('exclusive:exit')
+          return out
+        },
+        isPathAdmitted: (p) => p.startsWith('/watch'),
+        normalizePath: (p) => p,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied,
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn: vi.fn(),
+        lstat: async () => ({
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          mtimeMs: 1_700_000_000_000
+        })
+      })
+
+      controller.handleFsEvents([createEvent('/watch/docs/inline-wal.md', { action: 'modified' })])
+      await controller.flushPendingEvents()
+
+      expect(order).toEqual([
+        'exclusive:enter',
+        'applyDeltaAsync',
+        'appendDeltaWal',
+        'exclusive:exit'
+      ])
+      expect(onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          walAppended: true,
+          walStats: expect.objectContaining({ needsCompaction: true })
+        })
+      )
+      expect(onDeltaApplied.mock.calls[0]?.[0]?.deltaPayload).toBeUndefined()
+    })
+
     it('recovers from Rust FSEvents dropped-event counter and FLAG_USER_DROPPED via bounded subtree catch-up', async () => {
       let dropped = 42
       const takeDroppedEventCount = vi.fn(() => {

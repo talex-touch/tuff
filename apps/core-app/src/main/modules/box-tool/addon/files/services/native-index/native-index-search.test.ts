@@ -212,6 +212,16 @@ describe('native-index-search', () => {
           size: 4096,
           ctimeMs: 1_700_000_000_000,
           verified: true
+        },
+        {
+          ...makeCandidate(1, {
+            path: '/watch/docs/nullable-meta.md',
+            name: 'nullable-meta.md',
+            extension: 'md'
+          }),
+          size: null,
+          ctimeMs: null,
+          verified: true
         }
       ],
       stalePaths: ['/watch/docs/vanished.md'],
@@ -265,7 +275,10 @@ describe('native-index-search', () => {
     })
     expect(readdir).not.toHaveBeenCalled()
     expect(onStalePathsDetected).toHaveBeenCalledWith(['/watch/docs/vanished.md'])
-    expect(result.items).toHaveLength(1)
-    expect(result.items[0]?.render.basic?.title).toBe('verified-report.md')
+    expect(result.items).toHaveLength(2)
+    expect(result.items.map((item) => item.render.basic?.title)).toEqual([
+      'verified-report.md',
+      'nullable-meta.md'
+    ])
   })
 })

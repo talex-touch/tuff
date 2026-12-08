@@ -116,8 +116,13 @@ function parseValidatedCheckpoint(
  */
 export class NativeIndexStore {
   private persistChain: Promise<void> = Promise.resolve()
+  private snapshotEpoch = 0
 
   constructor(private readonly deps: NativeIndexStoreDeps) {}
+
+  public getSnapshotEpoch(): number {
+    return this.snapshotEpoch
+  }
 
   public getPaths(): { snapshotPath: string; walPath: string; checkpointPath: string } | null {
     const dir = this.deps.getStorageDir()
@@ -232,6 +237,7 @@ export class NativeIndexStore {
           fs.rm(paths.walPath, { force: true }).catch(() => undefined),
           fs.rm(`${paths.walPath}.tmp`, { force: true }).catch(() => undefined)
         ])
+        this.snapshotEpoch += 1
         if (checkpoint) {
           await fs.writeFile(tempCheckpoint, JSON.stringify(checkpoint), 'utf8')
           await fs.rename(tempCheckpoint, paths.checkpointPath)
@@ -276,39 +282,81 @@ export class NativeIndexStore {
     return await next
   }
 
-  public async appendDeltaWal(
+  /**
+   * Appends a delta WAL frame when caller already holds `runExclusive`.
+   * Do NOT call outside `runExclusive`, as WAL appends must stay serialized with snapshot persists.
+   */
+  public async appendDeltaWalUnlocked(
     arena: NativeFileArenaHandle,
     upserts: NativeDeltaEntry[],
     removedPaths: string[],
     removedPrefixes: string[],
-    checkpoint: NativeFsCheckpointState | null
-  ): Promise<{ supported: boolean; persisted: boolean; walStats?: NativeWalStats }> {
+    checkpoint: NativeFsCheckpointState | null,
+    options?: { expectedEpoch?: number }
+  ): Promise<{
+    supported: boolean
+    persisted: boolean
+    skippedStaleEpoch?: boolean
+    walStats?: NativeWalStats
+  }> {
     const ext = arena as ExtendedNativeFileArenaHandle
     if (typeof ext.appendDeltaWal !== 'function' && typeof ext.appendDeltaWalSync !== 'function') {
       return { supported: false, persisted: false }
     }
     const paths = this.getPaths()
     if (!paths) return { supported: true, persisted: false }
+    if (options?.expectedEpoch !== undefined && options.expectedEpoch !== this.snapshotEpoch) {
+      return { supported: true, persisted: false, skippedStaleEpoch: true }
+    }
 
-    return await this.runExclusive(async () => {
-      const tempCheckpoint = `${paths.checkpointPath}.tmp`
-      try {
-        await fs.mkdir(path.dirname(paths.snapshotPath), { recursive: true })
-        const walStats =
-          typeof ext.appendDeltaWal === 'function'
-            ? await ext.appendDeltaWal(paths.snapshotPath, upserts, removedPaths, removedPrefixes)
-            : ext.appendDeltaWalSync!(paths.snapshotPath, upserts, removedPaths, removedPrefixes)
-        if (checkpoint) {
-          await fs.writeFile(tempCheckpoint, JSON.stringify(checkpoint), 'utf8')
-          await fs.rename(tempCheckpoint, paths.checkpointPath)
-        }
-        return { supported: true, persisted: true, walStats }
-      } catch (error) {
-        await fs.rm(tempCheckpoint, { force: true }).catch(() => undefined)
-        this.deps.logWarn('Failed to append native file index delta WAL', error)
-        return { supported: true, persisted: false }
+    const tempCheckpoint = `${paths.checkpointPath}.tmp`
+    try {
+      await fs.mkdir(path.dirname(paths.snapshotPath), { recursive: true })
+      const walStats =
+        typeof ext.appendDeltaWal === 'function'
+          ? await ext.appendDeltaWal(paths.snapshotPath, upserts, removedPaths, removedPrefixes)
+          : ext.appendDeltaWalSync!(paths.snapshotPath, upserts, removedPaths, removedPrefixes)
+      if (checkpoint) {
+        await fs.writeFile(tempCheckpoint, JSON.stringify(checkpoint), 'utf8')
+        await fs.rename(tempCheckpoint, paths.checkpointPath)
       }
-    })
+      return { supported: true, persisted: true, walStats }
+    } catch (error) {
+      await fs.rm(tempCheckpoint, { force: true }).catch(() => undefined)
+      this.deps.logWarn('Failed to append native file index delta WAL', error)
+      return { supported: true, persisted: false }
+    }
+  }
+
+  public async appendDeltaWal(
+    arena: NativeFileArenaHandle,
+    upserts: NativeDeltaEntry[],
+    removedPaths: string[],
+    removedPrefixes: string[],
+    checkpoint: NativeFsCheckpointState | null,
+    options?: { expectedEpoch?: number }
+  ): Promise<{
+    supported: boolean
+    persisted: boolean
+    skippedStaleEpoch?: boolean
+    walStats?: NativeWalStats
+  }> {
+    const ext = arena as ExtendedNativeFileArenaHandle
+    if (typeof ext.appendDeltaWal !== 'function' && typeof ext.appendDeltaWalSync !== 'function') {
+      return { supported: false, persisted: false }
+    }
+    if (!this.getPaths()) return { supported: true, persisted: false }
+
+    return await this.runExclusive(() =>
+      this.appendDeltaWalUnlocked(
+        arena,
+        upserts,
+        removedPaths,
+        removedPrefixes,
+        checkpoint,
+        options
+      )
+    )
   }
 
   public async compactSnapshotIfNeeded(

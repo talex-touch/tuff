@@ -34,6 +34,8 @@ export interface AppCatalogEntry {
   readonly title: string
   /** Stored keyword forms: cleaned plus the diacritic-folded twin, as `keyword_mappings` holds. */
   readonly keywords: ReadonlySet<string>
+  /** Above-the-line identity/name/alias/bundleId keywords safe for Rust typo matching (no path segments or descriptions). */
+  readonly nativeKeywords: ReadonlySet<string>
   /** Adjacent 2-grams of the single-word keywords, for typo recall. */
   readonly ngrams: ReadonlySet<string>
   /** Tokens the FTS row would carry (title, compact title, keywords, tags, path segments). */
@@ -225,15 +227,22 @@ export async function buildAppCatalogEntry(
     info.fileName,
     ...(info.alternateNames ?? []),
     info.bundleId,
-    info.uniqueId,
-    info.stableId,
-    row.path,
-    launchTarget,
-    info.displayPath,
     path.basename(row.path, path.extname(row.path) || undefined),
     path.basename(launchTarget, path.extname(launchTarget) || undefined)
   ]) {
     addKeyword(keywords, alias)
+  }
+  // Snapshot above-the-line non-path keywords for Rust NativeUnifiedCatalog so filesystem path
+  // segments and description words are never exposed to Rust typo matching (Contract #6).
+  const nativeKeywords = new Set<string>(keywords)
+  for (const pathLikeAlias of [
+    info.uniqueId,
+    info.stableId,
+    row.path,
+    launchTarget,
+    info.displayPath
+  ]) {
+    addKeyword(keywords, pathLikeAlias)
   }
   const ngrams = buildNgrams(keywords)
 
@@ -272,6 +281,7 @@ export async function buildAppCatalogEntry(
     }),
     title,
     keywords,
+    nativeKeywords,
     ngrams,
     ftsTokens,
     titleTokens
@@ -514,8 +524,13 @@ export class AppSearchCatalogService {
 
   private recallViaNativeCatalog(rawText: string): AppCatalogRecall | null {
     if (!this.nativeCatalog) return null
+    const normalizedQuery = rawText.normalize('NFC').toLowerCase()
+    // Fold diacritics and punctuation to align with `addKeyword`'s folded/normalized keyword forms.
+    const nativeQuery = foldSearchText(rawText) || normalizeSearchText(rawText) || normalizedQuery
+    if (!nativeQuery) return null
+    const allowPrefixPrecise = normalizedQuery.length <= PREFIX_LOOKUP_MAX_QUERY_LENGTH
     try {
-      const nativeResult = this.nativeCatalog.search(rawText.normalize('NFC'), {
+      const nativeResult = this.nativeCatalog.search(nativeQuery, {
         limit: MAX_CANDIDATE_COUNT,
         sources: [this.deps.providerId],
         nowMs: this.now(),
@@ -538,7 +553,13 @@ export class AppSearchCatalogService {
         if (kind === 'exact' || kind === 'keyword_exact' || kind === 'title_exact') {
           precise += 1
         } else if (kind === 'prefix' || kind === 'keyword_prefix' || kind === 'title_prefix') {
-          prefix += 1
+          if (allowPrefixPrecise) {
+            prefix += 1
+          } else {
+            // Prefix recall only counts as precise up to 5 chars (Contract #6); longer prefix
+            // hits mirror FTS prefix recall with fuzzy scoring enabled.
+            fts += 1
+          }
         } else if (kind === 'typo' || kind === 'ngram' || kind === 'fuzzy_typo') {
           ngram += 1
         } else if (kind === 'subsequence' || kind === 'acronym' || kind === 'initials') {
@@ -546,6 +567,12 @@ export class AppSearchCatalogService {
         } else {
           fts += 1
         }
+      }
+
+      // When Rust returns 0 hits (e.g. below-the-line path-piece exact match, multi-word typo,
+      // or subsequence fallback), fall back to the JS funnel so Contract #6 parity is lossless.
+      if (rows.length === 0) {
+        return null
       }
 
       return {
@@ -665,8 +692,7 @@ export class AppSearchCatalogService {
               id: catalogId,
               source: this.deps.providerId,
               title: entry.title,
-              subtitle: entry.row.path,
-              keywords: Array.from(entry.keywords),
+              keywords: Array.from(entry.nativeKeywords),
               category: 'app'
             })
           }

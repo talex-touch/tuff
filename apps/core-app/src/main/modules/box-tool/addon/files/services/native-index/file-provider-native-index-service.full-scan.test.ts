@@ -12,6 +12,19 @@ import { FileProviderNativeIndexService } from './file-provider-native-index-ser
 
 const mockedState = vi.hoisted(() => ({
   indexRootsImpl: null as ((roots: string[]) => Promise<NativeArenaIndexStats>) | null,
+  searchImpl: null as
+    | (() => Promise<{
+        items: Array<Record<string, unknown>>
+        stalePaths?: string[]
+        totalIndexed: number
+        bitmapRejected: number
+        evaluatedCandidates: number
+        durationMs: number
+      }>)
+    | null,
+  applyDeltaSpy: vi.fn(),
+  applyDeltaAsyncSpy: vi.fn(),
+  appendDeltaWalSpy: vi.fn(),
   volumeCheckpoint: {
     supported: true,
     volumeUuid: 'vol-full-scan-seq',
@@ -41,44 +54,75 @@ vi.mock('@talex-touch/tuff-native/file-index', () => ({
     hasNativeFrontmostApp: false
   }),
   getFseventsVolumeCheckpoint: () => mockedState.volumeCheckpoint,
-  createNativeFileArena: (): NativeFileArenaHandle => ({
-    indexRoots: async (roots: string[]) => {
-      if (mockedState.indexRootsImpl) {
-        return await mockedState.indexRootsImpl(roots)
-      }
-      return createMockStats()
-    },
-    replaceEntries: () => createMockStats(),
-    applyDelta: () => createMockStats(),
-    applyDeltaAsync: async () => createMockStats(),
-    reconcileSubtrees: async () => ({
-      stats: createMockStats(),
-      scannedCount: 1,
-      mutatedCount: 0,
-      newRecentFilePaths: [],
-      settleCandidatePaths: []
-    }),
-    hasPath: () => false,
-    search: async () => ({
-      items: [],
-      totalIndexed: 0,
-      bitmapRejected: 0,
-      evaluatedCandidates: 0,
-      durationMs: 0
-    }),
-    saveSnapshot: (snapshotPath: string) => {
-      void snapshotPath
-      return 16
-    },
-    saveSnapshotAsync: async (snapshotPath: string) => {
-      await fs.mkdir(path.dirname(snapshotPath), { recursive: true })
-      await fs.writeFile(snapshotPath, 'mock-snapshot')
-      return 16
-    },
-    loadSnapshot: () => createMockStats(),
-    loadSnapshotAsync: async () => createMockStats(),
-    getStats: () => createMockStats()
-  }),
+  createNativeFileArena: (): NativeFileArenaHandle =>
+    ({
+      indexRoots: async (roots: string[]) => {
+        if (mockedState.indexRootsImpl) {
+          return await mockedState.indexRootsImpl(roots)
+        }
+        return createMockStats()
+      },
+      replaceEntries: () => createMockStats(),
+      applyDelta: (upserts: unknown[], removedPaths: string[], removedPrefixes: string[]) => {
+        mockedState.applyDeltaSpy(upserts, removedPaths, removedPrefixes)
+        return createMockStats()
+      },
+      applyDeltaAsync: async (
+        upserts: unknown[],
+        removedPaths: string[],
+        removedPrefixes: string[]
+      ) => {
+        mockedState.applyDeltaAsyncSpy(upserts, removedPaths, removedPrefixes)
+        return createMockStats()
+      },
+      reconcileSubtrees: async () => ({
+        stats: createMockStats(),
+        scannedCount: 1,
+        mutatedCount: 0,
+        newRecentFilePaths: [],
+        settleCandidatePaths: []
+      }),
+      hasPath: () => false,
+      search: async () => {
+        if (mockedState.searchImpl) {
+          return (await mockedState.searchImpl()) as never
+        }
+        return {
+          items: [],
+          totalIndexed: 0,
+          bitmapRejected: 0,
+          evaluatedCandidates: 0,
+          durationMs: 0
+        }
+      },
+      appendDeltaWal: async (
+        snapshotPath: string,
+        upserts: unknown[],
+        removedPaths: string[],
+        removedPrefixes: string[]
+      ) => {
+        mockedState.appendDeltaWalSpy(snapshotPath, upserts, removedPaths, removedPrefixes)
+        return {
+          walBytes: 64,
+          frameCount: 1,
+          totalOps: upserts.length + removedPaths.length + removedPrefixes.length,
+          snapshotBytes: 16,
+          needsCompaction: false
+        }
+      },
+      saveSnapshot: (snapshotPath: string) => {
+        void snapshotPath
+        return 16
+      },
+      saveSnapshotAsync: async (snapshotPath: string) => {
+        await fs.mkdir(path.dirname(snapshotPath), { recursive: true })
+        await fs.writeFile(snapshotPath, 'mock-snapshot')
+        return 16
+      },
+      loadSnapshot: () => createMockStats(),
+      loadSnapshotAsync: async () => createMockStats(),
+      getStats: () => createMockStats()
+    }) as unknown as NativeFileArenaHandle,
   createNativeFsEventsWatcher: () => null,
   scanDirectoryBulk: async () => ({
     entries: [],
@@ -104,6 +148,10 @@ describe('FileProviderNativeIndexService mid-full-scan root invalidation sequenc
     await fs.mkdir(watchDir, { recursive: true })
     await fs.writeFile(path.join(watchDir, 'seed.md'), '# seed\n')
     mockedState.indexRootsImpl = null
+    mockedState.searchImpl = null
+    mockedState.applyDeltaSpy.mockClear()
+    mockedState.applyDeltaAsyncSpy.mockClear()
+    mockedState.appendDeltaWalSpy.mockClear()
   })
 
   afterEach(async () => {
@@ -112,6 +160,7 @@ describe('FileProviderNativeIndexService mid-full-scan root invalidation sequenc
       activeService = null
     }
     mockedState.indexRootsImpl = null
+    mockedState.searchImpl = null
     if (tmpRoot) {
       await fs.rm(tmpRoot, { recursive: true, force: true })
     }
@@ -127,7 +176,11 @@ describe('FileProviderNativeIndexService mid-full-scan root invalidation sequenc
       isPathAdmitted: (p) => normalizeFsPath(p).startsWith(watchDir),
       normalizePath: (p) => normalizeFsPath(p),
       buildItem: vi.fn() as never,
-      extractFilters: () => ({ text: '', extensionFilters: [], typeFilters: new Set() }),
+      extractFilters: (rawText) => ({
+        text: rawText,
+        extensionFilters: [],
+        typeFilters: new Set()
+      }),
       resolveExtensionsForTypeFilters: () => [],
       rootMustScanCooldownMs: 10 * 60 * 1000,
       createWatcher: () => ({
@@ -286,5 +339,33 @@ describe('FileProviderNativeIndexService mid-full-scan root invalidation sequenc
     ) as { deferredMustScanRoots?: string[] }
     expect(persistedAfterUnflushed.deferredMustScanRoots).toEqual([watchDir])
     expect(fsEvents.getPendingCount()).toBe(1)
+  })
+
+  it('evicts stale search paths via async applyDeltaAsync + Delta WAL without blocking main thread on sync applyDelta', async () => {
+    const service = createService()
+    activeService = service
+    await expect(service.start()).resolves.toBe(true)
+
+    const stalePath = path.join(watchDir, 'deleted-on-disk.md')
+    mockedState.searchImpl = async () => ({
+      items: [],
+      stalePaths: [stalePath],
+      totalIndexed: 1,
+      bitmapRejected: 0,
+      evaluatedCandidates: 1,
+      durationMs: 0.2
+    })
+
+    await service.search({ text: 'deleted' }, new AbortController().signal)
+    await (service as unknown as { store: { flush: () => Promise<void> } }).store.flush()
+
+    expect(mockedState.applyDeltaSpy).not.toHaveBeenCalled()
+    expect(mockedState.applyDeltaAsyncSpy).toHaveBeenCalledWith([], [stalePath], [])
+    expect(mockedState.appendDeltaWalSpy).toHaveBeenCalledWith(
+      path.join(storageDir, 'file-index.arena.bin'),
+      [],
+      [stalePath],
+      []
+    )
   })
 })

@@ -20,7 +20,8 @@ import {
 } from '../../../../search-engine/recommendation/file-recommendation-admission'
 import type {
   ExtendedNativeFileArenaHandle,
-  ExtendedNativeFsEventsWatcherHandle
+  ExtendedNativeFsEventsWatcherHandle,
+  NativeWalStats
 } from './native-index-extended-types'
 import { buildWatchRootsKey, type NativeFsCheckpointState } from './native-index-store'
 import {
@@ -60,9 +61,11 @@ export interface NativeFsDeltaSummary {
   stormCollapsed: boolean
   /** False when a reconcile completed without mutating any arena records. */
   mutated?: boolean
-  /** True when Rust `reconcileSubtrees` already appended the delta WAL frame. */
+  /** True when the delta WAL frame was already appended atomically with the arena mutation. */
   walAppended?: boolean
-  /** Delta records applied via `applyDelta` so the service can append kilobytes to the WAL. */
+  /** Latest WAL stats returned when the delta WAL was appended inline. */
+  walStats?: NativeWalStats
+  /** Delta records applied via `applyDelta` when WAL append was not performed inline. */
   deltaPayload?: NativeFsDeltaPayload
 }
 
@@ -1713,10 +1716,49 @@ export class NativeIndexFsEventsController {
       (upserts.length > 0 || removedPaths.length > 0 || collapsedRemovedPrefixes.length > 0) &&
       arena
     ) {
-      const stats: NativeArenaIndexStats =
-        typeof arena.applyDeltaAsync === 'function'
-          ? await arena.applyDeltaAsync(upserts, removedPaths, collapsedRemovedPrefixes)
-          : arena.applyDelta(upserts, removedPaths, collapsedRemovedPrefixes)
+      const extArena = arena as ExtendedNativeFileArenaHandle
+      const executeDelta = async (): Promise<{
+        stats: NativeArenaIndexStats
+        walAppended: boolean
+        walStats?: NativeWalStats
+      }> => {
+        const stats: NativeArenaIndexStats =
+          typeof arena.applyDeltaAsync === 'function'
+            ? await arena.applyDeltaAsync(upserts, removedPaths, collapsedRemovedPrefixes)
+            : arena.applyDelta(upserts, removedPaths, collapsedRemovedPrefixes)
+        const walSnapshotPath = this.deps.getWalSnapshotPath?.() ?? null
+        if (
+          walSnapshotPath &&
+          (typeof extArena.appendDeltaWal === 'function' ||
+            typeof extArena.appendDeltaWalSync === 'function')
+        ) {
+          try {
+            const walStats =
+              typeof extArena.appendDeltaWal === 'function'
+                ? await extArena.appendDeltaWal(
+                    walSnapshotPath,
+                    upserts,
+                    removedPaths,
+                    collapsedRemovedPrefixes
+                  )
+                : extArena.appendDeltaWalSync!(
+                    walSnapshotPath,
+                    upserts,
+                    removedPaths,
+                    collapsedRemovedPrefixes
+                  )
+            return { stats, walAppended: true, walStats }
+          } catch (error) {
+            this.deps.logWarn('Failed to append inline FSEvents delta WAL', error)
+          }
+        }
+        return { stats, walAppended: false }
+      }
+
+      const deltaOutcome = this.deps.runExclusivePersistence
+        ? await this.deps.runExclusivePersistence(executeDelta)
+        : await executeDelta()
+
       if (fallbackScannedRoots.length > 0) {
         this.recordRootScanCompleted(fallbackScannedRoots, {
           timestamp: this.nowFn(),
@@ -1734,16 +1776,21 @@ export class NativeIndexFsEventsController {
         hasSubtreeRecommendableFile,
         stormCollapsed,
         mutated: true,
-        walAppended: false,
-        deltaPayload: {
-          upserts,
-          removedPaths,
-          removedPrefixes: collapsedRemovedPrefixes
-        }
+        walAppended: deltaOutcome.walAppended,
+        ...(deltaOutcome.walStats ? { walStats: deltaOutcome.walStats } : {}),
+        ...(deltaOutcome.walAppended
+          ? {}
+          : {
+              deltaPayload: {
+                upserts,
+                removedPaths,
+                removedPrefixes: collapsedRemovedPrefixes
+              }
+            })
       }
       this.deps.logDebug('Applied native FSEvents delta', {
         ...summary,
-        activeCount: stats.activeCount
+        activeCount: deltaOutcome.stats.activeCount
       })
       this.deps.onDeltaApplied(summary)
     } else if (!hasUnappliedSubtrees) {

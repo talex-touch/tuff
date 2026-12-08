@@ -100,6 +100,7 @@ export class FileProviderNativeIndexService {
   private persistedCheckpointGeneration = 0
   private hasPersistedBaseSnapshot = false
   private pendingWalCompaction = false
+  private fullScanEpoch = 0
   private refreshInFlight: Promise<void> | null = null
 
   private readonly scanPolicy = new NativeScanPolicy()
@@ -283,6 +284,7 @@ export class FileProviderNativeIndexService {
     const normalized = this.deps.normalizePath(rawPath)
     if (!normalized || !this.deps.isPathAdmitted(normalized)) return false
     try {
+      const expectedFullScanEpoch = this.fullScanEpoch
       const stat = await fs.lstat(normalized)
       if (stat.isSymbolicLink() || stat.isDirectory()) return false
       const dir = path.dirname(normalized)
@@ -296,12 +298,12 @@ export class FileProviderNativeIndexService {
         isDir: false,
         mtimeSec: Math.max(0, Math.floor(stat.mtimeMs / 1000))
       }
-      if (typeof this.arena.applyDeltaAsync === 'function') {
-        await this.arena.applyDeltaAsync([entry], [], [])
-      } else {
-        this.arena.applyDelta([entry], [], [])
-      }
-      this.persistDeltaOrMarkDirty({ upserts: [entry], removedPaths: [], removedPrefixes: [] })
+      const applied = await this.applyDeltaAndPersistWal(
+        this.arena,
+        { upserts: [entry], removedPaths: [], removedPrefixes: [] },
+        expectedFullScanEpoch
+      )
+      if (!applied) return false
       this.deps.onIndexMutated?.({
         kind: 'delta',
         summary: {
@@ -378,16 +380,12 @@ export class FileProviderNativeIndexService {
       logDebug: this.deps.logDebug,
       onStalePathsDetected: (stalePaths) => {
         if (stalePaths.length === 0) return
-        try {
-          arena.applyDelta([], stalePaths, [])
-          this.persistDeltaOrMarkDirty({
-            upserts: [],
-            removedPaths: stalePaths,
-            removedPrefixes: []
-          })
-        } catch {
-          // Non-fatal eviction error; search results remain clean.
-        }
+        const expectedFullScanEpoch = this.fullScanEpoch
+        void this.applyDeltaAndPersistWal(
+          arena,
+          { upserts: [], removedPaths: stalePaths, removedPrefixes: [] },
+          expectedFullScanEpoch
+        ).catch(() => undefined)
       }
     })
   }
@@ -457,6 +455,7 @@ export class FileProviderNativeIndexService {
     const scanStartSeq = this.fsEvents.captureRootInvalidationSeq()
     const preScanCheckpoint = getFseventsVolumeCheckpoint(roots[0]!)
     const stats = await this.arena.indexRoots(roots, this.getFilterOptions())
+    this.fullScanEpoch += 1
 
     if (this.stopping) return
 
@@ -522,18 +521,70 @@ export class FileProviderNativeIndexService {
 
   private handleDeltaPersistence(summary: NativeFsDeltaSummary): void {
     if (summary.walAppended) {
-      this.pendingWalCompaction = true
+      if (summary.walStats === undefined || summary.walStats.needsCompaction) {
+        this.pendingWalCompaction = true
+      }
       this.markCheckpointDirty()
       return
     }
     if (summary.deltaPayload) {
-      this.persistDeltaOrMarkDirty(summary.deltaPayload)
+      this.persistDeltaOrMarkDirty(summary.deltaPayload, this.store.getSnapshotEpoch())
       return
     }
     this.markSnapshotDirty()
   }
 
-  private persistDeltaOrMarkDirty(payload: NativeFsDeltaPayload): void {
+  /**
+   * Applies an incremental delta asynchronously (never blocking the Electron main thread with
+   * synchronous `applyDelta` when `applyDeltaAsync` exists) and appends its WAL frame inside the
+   * same `store.runExclusive` critical section so `persistCurrentSnapshot()` can never interleave.
+   */
+  private async applyDeltaAndPersistWal(
+    arena: NativeFileArenaHandle,
+    payload: NativeFsDeltaPayload,
+    expectedFullScanEpoch: number
+  ): Promise<boolean> {
+    return await this.store.runExclusive(async () => {
+      if (this.stopping || this.arena !== arena || expectedFullScanEpoch !== this.fullScanEpoch) {
+        return false
+      }
+      if (typeof arena.applyDeltaAsync === 'function') {
+        await arena.applyDeltaAsync(payload.upserts, payload.removedPaths, payload.removedPrefixes)
+      } else {
+        arena.applyDelta(payload.upserts, payload.removedPaths, payload.removedPrefixes)
+      }
+      if (this.stopping || this.arena !== arena) {
+        return true
+      }
+      if (!this.hasPersistedBaseSnapshot || !this.store.supportsDeltaWal(arena)) {
+        this.markSnapshotDirty()
+        return true
+      }
+      const targetCheckpointGeneration = this.checkpointDirtyGeneration + 1
+      this.checkpointDirtyGeneration = targetCheckpointGeneration
+      const result = await this.store.appendDeltaWalUnlocked(
+        arena,
+        payload.upserts,
+        payload.removedPaths,
+        payload.removedPrefixes,
+        this.checkpoint
+      )
+      if (!result.supported || !result.persisted) {
+        this.markSnapshotDirty()
+        return true
+      }
+      if (targetCheckpointGeneration > this.persistedCheckpointGeneration) {
+        this.persistedCheckpointGeneration = targetCheckpointGeneration
+      }
+      if (result.walStats?.needsCompaction) {
+        this.pendingWalCompaction = true
+        this.scheduleSnapshotSave()
+      }
+      return true
+    })
+  }
+
+  private persistDeltaOrMarkDirty(payload: NativeFsDeltaPayload, expectedEpoch?: number): void {
     const arena = this.arena
     if (!arena || !this.hasPersistedBaseSnapshot || !this.store.supportsDeltaWal(arena)) {
       this.markSnapshotDirty()
@@ -547,10 +598,11 @@ export class FileProviderNativeIndexService {
         payload.upserts,
         payload.removedPaths,
         payload.removedPrefixes,
-        this.checkpoint
+        this.checkpoint,
+        expectedEpoch !== undefined ? { expectedEpoch } : undefined
       )
       .then((result) => {
-        if (this.stopping) return
+        if (this.stopping || result.skippedStaleEpoch) return
         if (!result.supported || !result.persisted) {
           this.markSnapshotDirty()
           return

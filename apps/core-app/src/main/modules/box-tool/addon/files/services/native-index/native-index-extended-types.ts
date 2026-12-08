@@ -55,9 +55,9 @@ export interface ExtendedNativeArenaSearchOptions extends NativeArenaSearchOptio
 }
 
 export interface ExtendedNativeArenaSearchMatchItem extends NativeArenaSearchMatchItem {
-  size?: number
-  ctimeMs?: number
-  verified?: boolean
+  size?: number | null
+  ctimeMs?: number | null
+  verified?: boolean | null
 }
 
 export interface ExtendedNativeArenaSearchResult extends Omit<NativeArenaSearchResult, 'items'> {
@@ -158,6 +158,13 @@ export interface NativeCatalogSearchResult {
   durationMs: number
 }
 
+export interface NativeCatalogStats {
+  totalItems: number
+  pinnedCount: number
+  sourceCounts: Record<string, number>
+  memoryBytes: number
+}
+
 export interface NativeUnifiedCatalogHandle {
   upsertItems: (items: NativeCatalogItemInput[]) => number
   replaceSource: (source: string, items: NativeCatalogItemInput[]) => number
@@ -173,7 +180,7 @@ export interface NativeUnifiedCatalogHandle {
     query: string,
     options?: NativeCatalogSearchOptions
   ) => Promise<NativeCatalogSearchResult>
-  getStats?: () => Record<string, number>
+  getStats?: () => NativeCatalogStats
 }
 
 export interface NativeVectorEntryInput {
@@ -222,7 +229,7 @@ export interface NativeVectorStoreHandle {
   removeById: (id: string) => boolean
   removeBySourceId: (sourceId: string) => number
   clear: () => void
-  compact?: () => number
+  compact?: () => void
   search: (
     queryVector: Float32Array | number[],
     options?: NativeVectorSearchOptions
