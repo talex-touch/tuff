@@ -1,5 +1,5 @@
 import type { GitHubRelease } from '@talex-touch/utils'
-import { resolveUpdateChannelLabel, splitUpdateTag } from '@talex-touch/utils'
+import { resolveUpdateChannelLabel } from '@talex-touch/utils'
 import type { AppPreviewChannel } from '@talex-touch/utils'
 import { normalizeSupportedUpdateChannel } from './channel'
 
@@ -15,6 +15,19 @@ export interface ComparableUpdateVersion {
   raw: string
   prereleaseFamily: string | null
   prereleaseIdentifiers: ComparableIdentifier[]
+}
+
+function splitSemverTag(raw: string): { version: string; channelLabel?: string } {
+  const withoutPrefix = raw.replace(/^v/i, '')
+  const plusIndex = withoutPrefix.indexOf('+')
+  const withoutBuild = plusIndex >= 0 ? withoutPrefix.slice(0, plusIndex) : withoutPrefix
+  const dashIndex = withoutBuild.indexOf('-')
+  if (dashIndex < 0) {
+    return { version: withoutBuild }
+  }
+  const version = withoutBuild.slice(0, dashIndex)
+  const channelLabel = withoutBuild.slice(dashIndex + 1)
+  return { version, channelLabel: channelLabel || undefined }
 }
 
 function normalizePrereleaseFamily(channelLabel?: string): string | null {
@@ -94,7 +107,7 @@ function comparePrerelease(a: ComparableUpdateVersion, b: ComparableUpdateVersio
 
 export function parseComparableUpdateVersion(versionStr: string): ComparableUpdateVersion {
   const raw = versionStr.trim()
-  const { version, channelLabel } = splitUpdateTag(raw)
+  const { version, channelLabel } = splitSemverTag(raw)
   const [major = 0, minor = 0, patch = 0] = (version || '')
     .split('.')
     .map((value) => Number.parseInt(value, 10) || 0)

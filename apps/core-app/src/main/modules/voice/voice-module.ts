@@ -39,6 +39,11 @@ import {
 import { withPermissionSafeApi } from '../../utils/safe-handler'
 import { withPermission } from '../permission/channel-guard'
 import { BaseModule } from '../abstract-base-module'
+import {
+  shouldAllowOptionalModuleBackgroundWork,
+  type StartupLazyAppSettingsLike
+} from '../startup-lazy-guard'
+import { getMainConfig, subscribeMainConfig } from '../storage'
 import { globalDictationController } from './global-dictation'
 import { captureUnavailableCode, voiceService } from './voice-service'
 import { getRecognitionStatus } from './voice-provider-runtime'
@@ -105,10 +110,9 @@ function projectVoiceRecordError(error: unknown, context: HandlerContext) {
   return { error: code, code, retryable }
 }
 
-async function resolveConfiguredHistoryRetentionMs(): Promise<number | null> {
+function resolveConfiguredHistoryRetentionMs(): number | null {
   try {
-    const storage = await import('../storage')
-    const setting = storage.getMainConfig(StorageList.APP_SETTING) as
+    const setting = getMainConfig(StorageList.APP_SETTING) as
       | { voiceInput?: { historyRetention?: unknown } }
       | undefined
     return resolveVoiceHistoryRetentionMs(setting?.voiceInput?.historyRetention)
@@ -133,6 +137,7 @@ export class VoiceModule extends BaseModule<TalexEvents> {
   private cleanups: Array<() => void> = []
   private commandGestureController: CommandVoiceGestureController | null = null
   private retentionStartupTimer: ReturnType<typeof setTimeout> | null = null
+  private historyRetentionActive = false
   private destroyed = false
 
   constructor() {
@@ -147,7 +152,6 @@ export class VoiceModule extends BaseModule<TalexEvents> {
     voiceLog.info('Initializing Voice module')
     voiceRecognitionStore.initialize()
     void voiceKeptRecordings.initialize()
-    this.scheduleHistoryRetentionCleanup()
     const mainWindow = runtime.window?.window
     this.cleanups.push(
       subscribeVoiceRecognitionRecordMutations((mutation) => {
@@ -161,7 +165,21 @@ export class VoiceModule extends BaseModule<TalexEvents> {
     )
     this.registerChannels()
     await this.adoptInstalledSpeechModel()
+    if (this.destroyed) {
+      return
+    }
+    try {
+      const disposeSettings = subscribeMainConfig(StorageList.APP_SETTING, (next) => {
+        this.syncHistoryRetentionCleanup(next as StartupLazyAppSettingsLike)
+      })
+      if (typeof disposeSettings === 'function') {
+        this.cleanups.push(disposeSettings)
+      }
+    } catch (error) {
+      voiceLog.warn('Voice retention settings subscription skipped', { error })
+    }
     this.cleanups.push(registerVoiceInputSignInDefault())
+    this.syncHistoryRetentionCleanup()
     globalDictationController.register()
     this.commandGestureController = new CommandVoiceGestureController(
       (payload) => getVoiceSurfacePort().handleVoiceCommandGesture(payload),
@@ -172,12 +190,62 @@ export class VoiceModule extends BaseModule<TalexEvents> {
     voiceLog.success('Voice module initialized')
   }
 
+  private readAppSettings(): StartupLazyAppSettingsLike | undefined {
+    try {
+      return getMainConfig(StorageList.APP_SETTING) as StartupLazyAppSettingsLike | undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  private syncHistoryRetentionCleanup(appSettings?: StartupLazyAppSettingsLike | null): void {
+    if (this.destroyed) {
+      this.stopHistoryRetentionCleanup()
+      return
+    }
+
+    const settings = appSettings !== undefined ? appSettings : this.readAppSettings()
+    const allowed = shouldAllowOptionalModuleBackgroundWork('voiceDictation', {
+      appSettings: settings
+    })
+    if (!allowed) {
+      this.stopHistoryRetentionCleanup()
+      return
+    }
+
+    if (this.historyRetentionActive) {
+      return
+    }
+
+    this.scheduleHistoryRetentionCleanup()
+  }
+
+  private stopHistoryRetentionCleanup(): void {
+    this.historyRetentionActive = false
+    if (this.retentionStartupTimer) {
+      clearTimeout(this.retentionStartupTimer)
+      this.retentionStartupTimer = null
+    }
+    try {
+      PollingService.getInstance().unregister(VOICE_HISTORY_RETENTION_TASK_ID)
+    } catch {
+      // Polling may not have been registered in isolated unit tests.
+    }
+  }
+
   private scheduleHistoryRetentionCleanup(): void {
-    if (typeof voiceRecognitionStore.purgeExpired !== 'function') return
+    if (
+      this.destroyed ||
+      this.historyRetentionActive ||
+      typeof voiceRecognitionStore.purgeExpired !== 'function'
+    ) {
+      return
+    }
+    this.historyRetentionActive = true
     const runCleanup = async (): Promise<void> => {
-      if (this.destroyed || isInStartupDegradeWindow()) return
+      if (this.destroyed || !this.historyRetentionActive || isInStartupDegradeWindow()) return
       try {
-        const retentionMs = await resolveConfiguredHistoryRetentionMs()
+        const retentionMs = resolveConfiguredHistoryRetentionMs()
         if (retentionMs === null) return
         const result = await voiceRecognitionStore.purgeExpired(retentionMs)
         if (result.deletedRecords > 0 || result.deletedFiles > 0) {
@@ -238,15 +306,7 @@ export class VoiceModule extends BaseModule<TalexEvents> {
 
   async onDestroy(): Promise<void> {
     this.destroyed = true
-    if (this.retentionStartupTimer) {
-      clearTimeout(this.retentionStartupTimer)
-      this.retentionStartupTimer = null
-    }
-    try {
-      PollingService.getInstance().unregister(VOICE_HISTORY_RETENTION_TASK_ID)
-    } catch {
-      // Polling may not have been registered in isolated unit tests.
-    }
+    this.stopHistoryRetentionCleanup()
     this.commandGestureController?.unregister()
     this.commandGestureController = null
     voiceService.dispose()

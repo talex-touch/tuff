@@ -72,6 +72,7 @@ export function buildAppIndexedSourceDescriptor(): IndexedSourceDescriptor {
       scan: true,
       watch: true,
       reconcile: true,
+      reset: true,
       clear: true,
       open: true
     },

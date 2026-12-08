@@ -1496,40 +1496,37 @@ export class UpdateServiceModule extends BaseModule<TalexEvents> {
       if (usedNetwork) {
         this.recordCheckTimestamp()
       }
-      updateLog.info('Update check fetched', {
-        meta: {
-          source: result.source,
-          channel: targetChannel,
-          hasUpdate: result.hasUpdate,
-          tag: result.release?.tag_name ?? null
-        }
-      })
-      this.reportUpdateTelemetry(result.hasUpdate ? 'check_found' : 'check_none', {
-        channel: targetChannel,
-        source: result.source,
-        tag: result.release?.tag_name ?? null,
-        itemKind: checkKind
-      })
-      if (result.hasUpdate && result.release) {
-        this.reportUpdateMessage(
-          'info',
-          'Update available',
-          `Found update ${result.release.tag_name}`,
-          {
+      const fetchedRelease = result.hasUpdate ? (result.release ?? null) : null
+      const isCandidate = Boolean(
+        fetchedRelease && this.isUpdateCandidate(fetchedRelease.tag_name, targetChannel)
+      )
+
+      const recordFetchOutcome = (hasUpdate: boolean, tag: string | null): void => {
+        updateLog.info('Update check fetched', {
+          meta: {
+            source: result.source,
             channel: targetChannel,
-            source: result.source
+            hasUpdate,
+            tag
           }
-        )
+        })
+        this.reportUpdateTelemetry(hasUpdate ? 'check_found' : 'check_none', {
+          channel: targetChannel,
+          source: result.source,
+          tag,
+          itemKind: checkKind
+        })
       }
 
-      if (result.hasUpdate && result.release) {
-        await this.persistRelease(targetChannel, result.release, result.source)
+      if (isCandidate && fetchedRelease) {
+        await this.persistRelease(targetChannel, fetchedRelease, result.source)
         if (!force && this.updateRepository) {
           const persistedForRelease = await this.updateRepository.getRecordByTag(
-            result.release.tag_name
+            fetchedRelease.tag_name
           )
           const persistedDecision = await this.buildResultFromRecord(persistedForRelease)
           if (persistedDecision && !persistedDecision.hasUpdate) {
+            recordFetchOutcome(false, fetchedRelease.tag_name)
             if (this.settings.cacheEnabled) {
               this.setCachedResult(targetChannel, persistedDecision)
             }
@@ -1537,37 +1534,49 @@ export class UpdateServiceModule extends BaseModule<TalexEvents> {
             return persistedDecision
           }
         }
-        if (compareUpdateVersions(result.release.tag_name, this.currentVersion) === 1) {
-          if (!force && this.settings.ignoredVersions.includes(result.release.tag_name)) {
-            const ignoredResult = {
-              hasUpdate: false,
-              error: 'Version ignored by user',
-              source: result.source
-            }
-
-            if (this.settings.cacheEnabled) {
-              this.setCachedResult(targetChannel, ignoredResult)
-            }
-
-            await this.finishCheckWithoutUpdate(checkingLifecycle)
-            return ignoredResult
+        if (!force && this.isVersionIgnored(fetchedRelease.tag_name)) {
+          recordFetchOutcome(false, fetchedRelease.tag_name)
+          const ignoredResult = {
+            hasUpdate: false,
+            error: 'Version ignored by user',
+            source: result.source
           }
 
           if (this.settings.cacheEnabled) {
-            this.setCachedResult(targetChannel, result)
+            this.setCachedResult(targetChannel, ignoredResult)
           }
 
-          const lifecycle = await this.markAvailableLifecycle(
-            result.release,
-            targetChannel,
-            checkingLifecycle
-          )
-          this.notifyRendererAboutUpdate(result, targetChannel, lifecycle)
-          void this.maybeAutoDownloadLifecycle(result.release)
-
-          return result
+          await this.finishCheckWithoutUpdate(checkingLifecycle)
+          return ignoredResult
         }
+
+        recordFetchOutcome(true, fetchedRelease.tag_name)
+        this.reportUpdateMessage(
+          'info',
+          'Update available',
+          `Found update ${fetchedRelease.tag_name}`,
+          {
+            channel: targetChannel,
+            source: result.source
+          }
+        )
+
+        if (this.settings.cacheEnabled) {
+          this.setCachedResult(targetChannel, result)
+        }
+
+        const lifecycle = await this.markAvailableLifecycle(
+          fetchedRelease,
+          targetChannel,
+          checkingLifecycle
+        )
+        this.notifyRendererAboutUpdate(result, targetChannel, lifecycle)
+        void this.maybeAutoDownloadLifecycle(fetchedRelease)
+
+        return result
       }
+
+      recordFetchOutcome(false, fetchedRelease?.tag_name ?? null)
 
       const noUpdateResult: UpdateCheckResult = {
         hasUpdate: false,
@@ -1965,17 +1974,29 @@ export class UpdateServiceModule extends BaseModule<TalexEvents> {
     return resolveUpdateChannelLabel(label)
   }
 
-  private isUpdateCandidate(version: string): boolean {
+  private isUpdateCandidate(
+    version: string,
+    targetChannel: AppPreviewChannel = this.getEffectiveChannel()
+  ): boolean {
     const trimmed = version.trim()
     if (!trimmed) {
       return false
     }
     const parsed = parseComparableUpdateVersion(trimmed)
-    const targetChannel = this.getEffectiveChannel()
     if (parsed.channel !== targetChannel) {
       return false
     }
     return compareUpdateVersions(parsed.raw, this.currentVersion) === 1
+  }
+
+  private isVersionIgnored(tag: string): boolean {
+    const normalizedTag = tag.trim().replace(/^v/i, '').toLowerCase()
+    if (!normalizedTag) {
+      return false
+    }
+    return this.settings.ignoredVersions.some(
+      (entry) => entry.trim().replace(/^v/i, '').toLowerCase() === normalizedTag
+    )
   }
 
   /**

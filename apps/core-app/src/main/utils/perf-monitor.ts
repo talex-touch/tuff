@@ -17,9 +17,7 @@ import {
   summarizeIncidentKinds
 } from './perf-monitor-aggregator'
 import {
-  IPC_ERROR_MS,
   IPC_LOG_THROTTLE_MS,
-  IPC_WARN_MS,
   LOOP_DIAGNOSTIC_CAUSE_THROTTLE_MS,
   LOOP_DIAGNOSTIC_ERROR_THROTTLE_MS,
   LOOP_DIAGNOSTIC_WARN_THROTTLE_MS,
@@ -35,6 +33,7 @@ import {
   PERF_SUMMARY_TOP_SLOW_MIN_MS,
   RECENT_CONTEXT_LAG_SLACK_MS,
   RENDERER_LOG_THROTTLE_MS,
+  resolveIpcHandlerThreshold,
   resolveUiThreshold,
   SEVERE_LAG_BURST_COOLDOWN_MS,
   SEVERE_LAG_BURST_THRESHOLD_MS,
@@ -683,8 +682,9 @@ export class PerfMonitor {
       RECENT_IPC_CAP
     )
 
+    const thresholds = resolveIpcHandlerThreshold(eventName)
     const severity =
-      durationMs >= IPC_ERROR_MS ? 'error' : durationMs >= IPC_WARN_MS ? 'warn' : null
+      durationMs >= thresholds.error ? 'error' : durationMs >= thresholds.warn ? 'warn' : null
     if (!severity) {
       this.updateAggregate(`handler:${eventName}`, now, durationMs, null)
       return
@@ -780,7 +780,7 @@ export class PerfMonitor {
     const isUiSignal = typeof report.kind === 'string' && report.kind.startsWith('ui.')
     const thresholds = isUiSignal
       ? resolveUiThreshold(report.kind)
-      : { warn: IPC_WARN_MS, error: IPC_ERROR_MS }
+      : resolveIpcHandlerThreshold(report.eventName)
 
     const explicitLevel = report.level === 'warn' || report.level === 'error' ? report.level : null
     const severity =

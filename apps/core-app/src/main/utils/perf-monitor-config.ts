@@ -1,7 +1,19 @@
 export const IPC_WARN_MS = 200
 export const IPC_ERROR_MS = 1_000
+export const NETWORK_IPC_WARN_MS = 1_000
+export const NETWORK_IPC_ERROR_MS = 10_000
 export const MAIN_WARN_MS = 200
 export const MAIN_ERROR_MS = 1_000
+
+const EXTERNAL_IO_IPC_THRESHOLDS: Readonly<Record<string, { warn: number; error: number }>> = {
+  // External HTTP/HTTPS I/O routinely spans 1-3s over the public internet; keep it observable
+  // at WARN past 1s and escalate to ERROR only for genuinely stalled requests.
+  'network:request': { warn: NETWORK_IPC_WARN_MS, error: NETWORK_IPC_ERROR_MS }
+}
+
+export function resolveIpcHandlerThreshold(eventName: string): { warn: number; error: number } {
+  return EXTERNAL_IO_IPC_THRESHOLDS[eventName] ?? { warn: IPC_WARN_MS, error: IPC_ERROR_MS }
+}
 
 const UI_DEFAULT_WARN_MS = 250
 const UI_DEFAULT_ERROR_MS = 1_500

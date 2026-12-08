@@ -33,6 +33,33 @@ describe('shared update version helpers', () => {
 
   it('keeps stable releases higher than preview releases of the same base version', () => {
     expect(compareUpdateVersions('2.4.9', '2.4.9-beta.99')).toBe(1)
+    expect(compareUpdateVersions('v2.4.16', '2.4.16-beta.1')).toBe(1)
+    expect(compareUpdateVersions('2.4.16-beta.1', 'v2.4.16')).toBe(-1)
+  })
+
+  it('treats identical beta versions as equal regardless of v-prefix, casing, whitespace, or build metadata', () => {
+    expect(compareUpdateVersions('v2.4.16-beta.1', '2.4.16-beta.1')).toBe(0)
+    expect(compareUpdateVersions('2.4.16-beta.1', 'v2.4.16-beta.1')).toBe(0)
+    expect(compareUpdateVersions('  V2.4.16-BETA.1  ', '2.4.16-beta.1')).toBe(0)
+    expect(compareUpdateVersions('v2.4.16-beta.1+20261208.abc', '2.4.16-beta.1')).toBe(0)
+    expect(compareUpdateVersions('v2.4.16+build.42', '2.4.16')).toBe(0)
+  })
+
+  it('compares beta prerelease numbers numerically rather than lexicographically', () => {
+    expect(compareUpdateVersions('v2.4.16-beta.2', '2.4.16-beta.1')).toBe(1)
+    expect(compareUpdateVersions('v2.4.16-beta.1', '2.4.16-beta.2')).toBe(-1)
+    expect(compareUpdateVersions('v2.4.16-beta.10', '2.4.16-beta.2')).toBe(1)
+    expect(compareUpdateVersions('v2.4.16-beta.2', '2.4.16-beta.10')).toBe(-1)
+    expect(compareUpdateVersions('v2.4.16-beta.1', '2.4.16-beta')).toBe(1)
+  })
+
+  it('preserves multi-hyphen prerelease tags and ignores build metadata in channel parsing', () => {
+    const withBuild = parseComparableUpdateVersion('v2.4.16-beta.1+sha123')
+    expect(withBuild.channel).toBe(AppPreviewChannel.BETA)
+    expect(withBuild.prereleaseFamily).toBe('preview')
+    expect(withBuild.prereleaseIdentifiers).toEqual([1])
+
+    expect(compareUpdateVersions('v2.4.16-beta.1-rc.2', '2.4.16-beta.1')).not.toBe(0)
   })
 
   it('selects the newest release even when the provider returns an unsorted list', () => {

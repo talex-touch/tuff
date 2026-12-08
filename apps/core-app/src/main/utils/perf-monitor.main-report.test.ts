@@ -129,4 +129,52 @@ describe('perf-monitor main report', () => {
     expect(incidents[incidents.length - 1]?.kind).toBe('main.clipboard.cache.hydrate.slow')
     expect(incidents[incidents.length - 1]?.severity).toBe('error')
   })
+
+  it('treats routine external network:request RTT (1.2s) as warn instead of error while keeping local IPC handlers strict', () => {
+    const monitor = perfMonitor as unknown as PerfMonitorInternals
+
+    // Routine internet RTT under 1s produces no slow-IPC incident.
+    perfMonitor.recordIpcHandler('network:request', 500, {
+      channelType: 'main',
+      sync: true,
+      code: 200
+    })
+    expect(monitor.incidents).toHaveLength(0)
+
+    // 1.2s external network request logs as warn, not error.
+    perfMonitor.recordIpcHandler('network:request', 1185, {
+      channelType: 'main',
+      sync: true,
+      code: 200
+    })
+    expect(monitor.incidents).toHaveLength(1)
+    expect(monitor.incidents[0]).toMatchObject({
+      kind: 'ipc.handler.slow',
+      severity: 'warn'
+    })
+
+    // Truly stalled external network request (>=10s) still escalates to error.
+    perfMonitor.recordIpcHandler('network:request', 10_500, {
+      channelType: 'main',
+      sync: true,
+      code: 200
+    })
+    expect(monitor.incidents).toHaveLength(2)
+    expect(monitor.incidents[1]).toMatchObject({
+      kind: 'ipc.handler.slow',
+      severity: 'error'
+    })
+
+    // Local IPC handlers still escalate to error past 1s.
+    perfMonitor.recordIpcHandler('storage:app:get', 1185, {
+      channelType: 'main',
+      sync: true,
+      code: 200
+    })
+    expect(monitor.incidents).toHaveLength(3)
+    expect(monitor.incidents[2]).toMatchObject({
+      kind: 'ipc.handler.slow',
+      severity: 'error'
+    })
+  })
 })
