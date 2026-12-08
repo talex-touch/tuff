@@ -46,7 +46,7 @@
     "eslint": "^9.39.4",
     "eslint-plugin-format": "^1.5.0",
     "typescript": "^5.9.3",
-    "unocss": "^66.7.5",
+    "unocss": "^66.13.1",
     "unplugin-auto-import": "^20.3.0",
     "unplugin-vue-components": "^30.0.0",
     "unplugin-vue-router": "^0.16.1",

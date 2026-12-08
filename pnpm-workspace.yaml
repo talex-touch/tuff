@@ -104,7 +104,7 @@ catalogs:
     '@vite-pwa/nuxt': ^1.1.1
     '@vueuse/nuxt': ^13.9.0
     nuxt: 4.6.4
-    unocss: ^66.7.5
+    unocss: ^66.13.1
     unplugin: ^2.3.11
     vite: ^7.3.7
   dev:
