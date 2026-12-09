@@ -74,6 +74,18 @@ describe('resolveStoreInstallFailureReason', () => {
       )
     ).toBe('store.installation.reasons.securityScanBlocked:null')
     expect(
+      resolveStoreInstallFailureReason(
+        'PLUGIN_SCAN_BLOCKED: PLUGIN_SCAN_FILE_LIMIT_EXCEEDED at assets/editor.main.js',
+        translate
+      )
+    ).toBe('store.installation.reasons.securityScanFileLimitExceeded:null')
+    expect(
+      resolveStoreInstallFailureReason(
+        'PLUGIN_SCAN_BLOCKED: PLUGIN_SCAN_TOTAL_LIMIT_EXCEEDED at assets/vendor.js',
+        translate
+      )
+    ).toBe('store.installation.reasons.securityScanTotalLimitExceeded:null')
+    expect(
       resolveStoreInstallFailureReason('PLUGIN_SCAN_UNAVAILABLE: engine failed', translate)
     ).toBe('store.installation.reasons.securityScanUnavailable:null')
     expect(

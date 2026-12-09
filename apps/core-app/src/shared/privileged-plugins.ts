@@ -121,25 +121,25 @@ export const HOST_CAPABILITY_PERMISSIONS: Readonly<
 })
 
 /**
- * Official first-party plugins permitted to register in-process renderer widgets.
- * Separate from `PRIVILEGED_PLUGIN_NAMES` (which is empty under the SDK 261130 unbundled
- * architecture) so official plugins installed from the Store can still render vetted in-process
- * widgets while untrusted third-party plugins remain fail-closed.
+ * High-risk manifest permission required for any plugin (first-party or third-party)
+ * to load and render custom in-process renderer widgets inside CoreBox.
  */
-const OFFICIAL_IN_PROCESS_WIDGET_EXTRAS = ['touch-intelligence', 'touch-translation'] as const
+export const IN_PROCESS_WIDGET_PERMISSION_ID = 'window.widget' as const
 
-export const TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES: readonly string[] = Object.freeze([
-  ...new Set([
-    ...Object.values(PRIVILEGED_PLUGIN_CAPABILITIES).flat(),
-    ...OFFICIAL_IN_PROCESS_WIDGET_EXTRAS
-  ])
-])
+/**
+ * Legacy name-based allowlist for in-process renderer widgets.
+ * Empty under the permission-governed architecture: in-process widget rendering is authorized
+ * via explicit user consent to the high-risk `window.widget` permission rather than a hardcoded
+ * plugin-name whitelist.
+ */
+export const TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES: readonly string[] = Object.freeze([])
 
 const TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES_LOWER: ReadonlySet<string> = new Set(
   TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES.map((name) => name.toLowerCase())
 )
 
 export const TRUSTED_WIDGET_PROVENANCE_SOURCES = Object.freeze([
+  'permission-granted',
   'nexus-attested',
   'bundled-seed',
   'dev-local'

@@ -249,19 +249,27 @@ describe('FileProviderNativeIndexService mid-full-scan root invalidation sequenc
 
     // 4. Pause a second full scan inside arena.indexRoots() and deliver a NEWER root must-scan
     //    (flushed into cooldown deferral) while indexRoots() is still in flight.
+    let markIndexEntered!: () => void
+    const indexEntered = new Promise<void>((resolve) => {
+      markIndexEntered = resolve
+    })
+    let indexReleased = false
     const indexGate: { resolve: ((stats: NativeArenaIndexStats) => void) | null } = {
       resolve: null
     }
-    mockedState.indexRootsImpl = () =>
-      new Promise<NativeArenaIndexStats>((resolve) => {
+    mockedState.indexRootsImpl = () => {
+      markIndexEntered()
+      if (indexReleased) {
+        return Promise.resolve(createMockStats())
+      }
+      return new Promise<NativeArenaIndexStats>((resolve) => {
         indexGate.resolve = resolve
       })
+    }
 
     const rebuildPromise = service.rebuild()
     try {
-      for (let i = 0; i < 50 && !indexGate.resolve; i += 1) {
-        await new Promise<void>((resolve) => setImmediate(resolve))
-      }
+      await indexEntered
       expect(indexGate.resolve).toBeTypeOf('function')
 
       deliverEvents!([
@@ -279,10 +287,12 @@ describe('FileProviderNativeIndexService mid-full-scan root invalidation sequenc
 
       // Complete the older full scan -> newer mid-scan root invalidation MUST stay preserved in
       // memory and in the persisted checkpoint!
+      indexReleased = true
       indexGate.resolve!(createMockStats())
       indexGate.resolve = null
       await expect(rebuildPromise).resolves.toBe(true)
     } finally {
+      indexReleased = true
       indexGate.resolve?.(createMockStats())
       await rebuildPromise.catch(() => undefined)
     }
@@ -297,21 +307,29 @@ describe('FileProviderNativeIndexService mid-full-scan root invalidation sequenc
     mockedState.indexRootsImpl = null
     await fsEvents.flushPendingEvents()
     // Re-trigger via performFullScan directly (as scheduleCatchupScan does, without calling fsEvents.start).
+    let markCatchupEntered!: () => void
+    const catchupEntered = new Promise<void>((resolve) => {
+      markCatchupEntered = resolve
+    })
+    let catchupReleased = false
     const catchupGate: { resolve: ((stats: NativeArenaIndexStats) => void) | null } = {
       resolve: null
     }
-    mockedState.indexRootsImpl = () =>
-      new Promise<NativeArenaIndexStats>((resolve) => {
+    mockedState.indexRootsImpl = () => {
+      markCatchupEntered()
+      if (catchupReleased) {
+        return Promise.resolve(createMockStats())
+      }
+      return new Promise<NativeArenaIndexStats>((resolve) => {
         catchupGate.resolve = resolve
       })
+    }
     const performFullScan = (
       service as unknown as { performFullScan: (roots: string[]) => Promise<void> }
     ).performFullScan.bind(service)
     const catchupPromise = performFullScan([watchDir])
     try {
-      for (let i = 0; i < 50 && !catchupGate.resolve; i += 1) {
-        await new Promise<void>((resolve) => setImmediate(resolve))
-      }
+      await catchupEntered
       expect(catchupGate.resolve).toBeTypeOf('function')
 
       deliverEvents!([
@@ -326,10 +344,12 @@ describe('FileProviderNativeIndexService mid-full-scan root invalidation sequenc
       ])
       expect(fsEvents.getPendingCount()).toBe(1)
 
+      catchupReleased = true
       catchupGate.resolve!(createMockStats())
       catchupGate.resolve = null
       await catchupPromise
     } finally {
+      catchupReleased = true
       catchupGate.resolve?.(createMockStats())
       await catchupPromise.catch(() => undefined)
     }

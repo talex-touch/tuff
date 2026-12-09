@@ -1,17 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import {
   HOST_CAPABILITY_PERMISSIONS,
+  IN_PROCESS_WIDGET_PERMISSION_ID,
   isHostCapabilityPermitted,
   isPrivilegedPluginFor,
   PRIVILEGED_PLUGIN_CAPABILITIES,
   PRIVILEGED_PLUGIN_NAMES,
   privilegedPluginFor,
-  SYSTEM_ACTION_PLUGIN_NAMES
+  SYSTEM_ACTION_PLUGIN_NAMES,
+  TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES
 } from '../../../shared/privileged-plugins'
 
 describe('host capability permission policy (SDK 261130 unbundled)', () => {
-  it('leaves PRIVILEGED_PLUGIN_NAMES empty so no plugin is locked as client-bundled', () => {
+  it('leaves PRIVILEGED_PLUGIN_NAMES and TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES empty (permission-gated)', () => {
     expect(PRIVILEGED_PLUGIN_NAMES).toEqual([])
+    expect(TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES).toEqual([])
+    expect(IN_PROCESS_WIDGET_PERMISSION_ID).toBe('window.widget')
   })
 
   it('defines a permission policy for every host capability', () => {

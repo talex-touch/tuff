@@ -357,7 +357,17 @@ export interface IPluginFeature {
    * CoreBox footer hint declaration for this feature entry.
    */
   footerHints?: TuffFooterHints
+  /**
+   * How pressing a user-bound global shortcut behaves for this feature:
+   * - `'toggle'` (default for `webcontent` and box-showing features): open when inactive, close when already active.
+   * - `'activate'`: always open/focus this feature on press.
+   * - `'event'` (default for headless actions): emit the trigger event with shortcut context without toggling CoreBox,
+   *   letting the plugin drive its own SDK behavior.
+   */
+  shortcutMode?: FeatureShortcutMode
 }
+
+export type FeatureShortcutMode = 'toggle' | 'activate' | 'event'
 
 export interface IFeatureInteraction {
   type: 'webcontent' | 'widget'

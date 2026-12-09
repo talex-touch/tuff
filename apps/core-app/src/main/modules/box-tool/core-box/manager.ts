@@ -1,4 +1,4 @@
-import type { TuffQuery as TuffQueryBase } from '@talex-touch/utils'
+import type { IProviderActivate, TuffQuery as TuffQueryBase } from '@talex-touch/utils'
 import type { IPluginFeature } from '@talex-touch/utils/plugin'
 import type { ProviderDeactivatedEvent } from '../../../core/eventbus/touch-event'
 import type { TouchPlugin } from '../../plugin/plugin'
@@ -52,6 +52,7 @@ export class CoreBoxManager {
   private lastTrigger: number = -1
   private _isUIMode: boolean = false // Rename to private property
   private currentFeature: IPluginFeature | null = null
+  private currentPluginName: string | null = null
   private readonly pollingService = PollingService.getInstance()
 
   private constructor() {
@@ -253,6 +254,7 @@ export class CoreBoxManager {
   ): void {
     this._isUIMode = true
     this.currentFeature = feature || null
+    this.currentPluginName = plugin?.name || null
     this.expand({ length: 10 })
     windowManager.attachUIView(url, plugin, query, feature)
     this.trigger(true)
@@ -263,12 +265,14 @@ export class CoreBoxManager {
     if (runtime?.app.isQuitting === true) {
       this._isUIMode = false
       this.currentFeature = null
+      this.currentPluginName = null
       return
     }
 
     if (this._isUIMode) {
       this._isUIMode = false
       this.currentFeature = null
+      this.currentPluginName = null
       windowManager.detachUIView()
       this.shrink()
 
@@ -291,6 +295,42 @@ export class CoreBoxManager {
 
   public getCurrentFeature(): IPluginFeature | null {
     return this.currentFeature
+  }
+
+  public getCurrentPluginName(): string | null {
+    return this.currentPluginName
+  }
+
+  /**
+   * Push full provider activation state from main to the CoreBox renderer so main-initiated
+   * activations (such as plugin feature global shortcuts) enter FEATURE / UI mode identically
+   * to selecting the feature inside CoreBox.
+   */
+  public syncActivationState(activations: IProviderActivate[] | null): void {
+    const runtime = getCoreBoxRuntimeOrNull()
+    const coreBoxWindow = windowManager.current?.window
+    if (!coreBoxWindow || coreBoxWindow.isDestroyed() || !runtime) {
+      return
+    }
+    const keyManager = resolveKeyManager(runtime.channel as { keyManager?: unknown })
+    const transport = getTuffTransportMain(runtime.channel, keyManager)
+    let plainActivations: IProviderActivate[] = []
+    if (activations && activations.length > 0) {
+      try {
+        plainActivations = JSON.parse(JSON.stringify(activations)) as IProviderActivate[]
+      } catch {
+        plainActivations = activations.map((item) => ({
+          id: item.id,
+          name: item.name,
+          hideResults: item.hideResults,
+          showInput: item.showInput,
+          forceMax: item.forceMax
+        }))
+      }
+    }
+    void transport.sendTo(coreBoxWindow.webContents, CoreBoxEvents.provider.activationChanged, {
+      activations: plainActivations
+    })
   }
 
   private applyExpandState(): void {

@@ -104,6 +104,8 @@ export const API_PERMISSION_MAPPINGS: ApiPermissionMapping[] = [
   { pattern: 'window:create', permissions: ['window.create'] },
   { pattern: 'window:open', permissions: ['window.create'] },
   { pattern: 'window:capture', permissions: ['window.capture'] },
+  { pattern: 'window:widget', permissions: ['window.widget'] },
+  { pattern: 'plugin:widget:*', permissions: ['window.widget'] },
   { pattern: 'screen:capture', permissions: ['window.capture'] },
 
   // Native APIs

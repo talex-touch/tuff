@@ -201,7 +201,10 @@ import {
   buildLoaderFatalPreflightFailure,
   buildRuntimeDriftPreflightFailure
 } from './plugin-preflight-helper'
-import { isReservedPrivilegedPluginName } from '../../../shared/privileged-plugins'
+import {
+  IN_PROCESS_WIDGET_PERMISSION_ID,
+  isReservedPrivilegedPluginName
+} from '../../../shared/privileged-plugins'
 import { LocalPluginProvider } from './providers/local-provider'
 
 import { inspectPluginRuntimeDrift } from './runtime/plugin-runtime-repair'
@@ -2740,6 +2743,35 @@ export class PluginModule extends BaseModule {
           internals.emitIssueDelta?.(plugin)
         }
 
+        const grantedPermissionIds = [
+          ...(typeof event.permissionId === 'string' ? [event.permissionId] : []),
+          ...(Array.isArray(event.permissionIds)
+            ? event.permissionIds.filter((value): value is string => typeof value === 'string')
+            : [])
+        ]
+        if (
+          plugin &&
+          (plugin.status === PluginStatus.ACTIVE || plugin.status === PluginStatus.ENABLED) &&
+          grantedPermissionIds.includes(IN_PROCESS_WIDGET_PERMISSION_ID)
+        ) {
+          const widgetFeatures = plugin
+            .getFeatures()
+            .filter((feature) => feature.interaction?.type === 'widget' && feature.interaction.path)
+          if (widgetFeatures.length > 0) {
+            plugin.issues = plugin.issues.filter(
+              (issue) =>
+                issue.code !== 'WIDGET_PERMISSION_DENIED' &&
+                issue.code !== 'WIDGET_PERMISSION_UNAVAILABLE'
+            )
+            void Promise.all(
+              widgetFeatures.map((feature) => widgetManager.registerWidget(plugin, feature))
+            ).then(() => {
+              const internals = manager as IPluginManagerWithInternals
+              internals.emitIssueDelta?.(plugin)
+            })
+          }
+        }
+
         const pendingPlugins = (manager as IPluginManagerWithInternals).pendingPermissionPlugins
         const pending = pendingPlugins?.get(pluginId)
         if (!pending?.autoRetry) return
@@ -2775,6 +2807,9 @@ export class PluginModule extends BaseModule {
           : []
         if (event.all === true || permissionIds.includes('storage.sqlite')) {
           void this.pluginSqliteResources.closePlugin(event.pluginId)
+        }
+        if (event.all === true || permissionIds.includes(IN_PROCESS_WIDGET_PERMISSION_ID)) {
+          void widgetManager.releasePlugin(event.pluginId)
         }
       }
       touchEventBus.on(TalexEvents.PERMISSION_REVOKED, onPermissionRevoked)

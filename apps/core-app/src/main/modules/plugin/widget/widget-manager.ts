@@ -15,6 +15,7 @@ import {
   resolveWidgetRuntime,
   resolveWidgetRuntimeStage
 } from '@talex-touch/utils/plugin/widget'
+import { normalizePermissionId } from '@talex-touch/utils/permission'
 import { getBooleanEnv } from '@talex-touch/utils/env'
 import { getTuffTransportMain } from '@talex-touch/utils/transport/main'
 import { PluginEvents } from '@talex-touch/utils/transport/events'
@@ -26,12 +27,11 @@ import { app } from 'electron'
 import fse from 'fs-extra'
 import { getRegisteredMainRuntime } from '../../../core/runtime-accessor'
 import { getCoreBoxWindow } from '../../box-tool/core-box/window'
+import { getPermissionModule } from '../../permission'
 import {
-  isReservedTrustedWidgetPluginName,
-  normalizePluginNameForCollision,
+  IN_PROCESS_WIDGET_PERMISSION_ID,
   type TrustedWidgetProvenance
 } from '../../../../shared/privileged-plugins'
-import { getPluginInstallSourceData } from '../plugin-install-source-tracker'
 import { compileWidgetSource } from './widget-compiler'
 import { pushWidgetFeatureIssue } from './widget-issue'
 import {
@@ -453,50 +453,22 @@ type WidgetRegistrationPayloadWithProvenance = WidgetRegistrationPayload & {
   provenance?: TrustedWidgetProvenance
 }
 
+export interface WidgetPermissionVerdict {
+  allowed: boolean
+  reason?: string
+  unavailable?: boolean
+}
+
 export interface WidgetManagerOptions {
-  resolveInstallSource?: (plugin: ITouchPlugin) => Promise<Record<string, unknown> | null>
-  isAppPackaged?: () => boolean
-  resolveBundledSeedDir?: () => string | null
+  checkWidgetPermission?: (plugin: ITouchPlugin) => WidgetPermissionVerdict
 }
 
-function readManifestFingerprintForProvenance(manifest: Record<string, unknown> | null): string {
-  if (!manifest) return ''
-  if (typeof manifest._signature === 'string' && manifest._signature.trim()) {
-    return manifest._signature.trim()
-  }
-  if (manifest._files && typeof manifest._files === 'object') {
-    return JSON.stringify(manifest._files)
-  }
-  return ''
-}
-
-function hasVerifiedRegistryInstallSource(
-  pluginName: string,
-  sourceRecord: Record<string, unknown> | null
-): boolean {
-  if (!sourceRecord || sourceRecord.official !== true) {
-    return false
-  }
-  const providerMetadata =
-    sourceRecord.providerMetadata && typeof sourceRecord.providerMetadata === 'object'
-      ? (sourceRecord.providerMetadata as Record<string, unknown>)
-      : null
-  if (!providerMetadata || providerMetadata.sourceType !== 'registry') {
-    return false
-  }
-  if (!providerMetadata.nexusAttestation || typeof providerMetadata.nexusAttestation !== 'object') {
-    return false
-  }
-  const normalizedTarget = normalizePluginNameForCollision(pluginName)
-  const declaredNames = [providerMetadata.pluginName, providerMetadata.slug].filter(
-    (entry): entry is string => typeof entry === 'string' && entry.trim().length > 0
-  )
-  if (declaredNames.length === 0) {
-    return false
-  }
-  return declaredNames.some(
-    (candidate) => normalizePluginNameForCollision(candidate) === normalizedTarget
-  )
+function isPluginWidgetPermissionDeclared(plugin: ITouchPlugin): boolean {
+  const declared = [
+    ...(plugin.declaredPermissions?.required ?? []),
+    ...(plugin.declaredPermissions?.optional ?? [])
+  ]
+  return declared.some((id) => normalizePermissionId(id) === IN_PROCESS_WIDGET_PERMISSION_ID)
 }
 
 export class WidgetManager {
@@ -509,75 +481,75 @@ export class WidgetManager {
     this.options = options
   }
 
-  private async readPluginInstallSourceRecord(
-    plugin: ITouchPlugin
-  ): Promise<Record<string, unknown> | null> {
-    if (this.options.resolveInstallSource) {
-      return await this.options.resolveInstallSource(plugin)
-    }
-    try {
-      const { pluginModule } = await import('../plugin-module')
-      const dbUtils = pluginModule.pluginManager?.dbUtils
-      if (!dbUtils) return null
-      const folderName = plugin.pluginPath ? path.basename(plugin.pluginPath) : plugin.name
-      const row = await getPluginInstallSourceData(dbUtils, plugin.name, folderName)
-      if (!row?.value || typeof row.value !== 'string') return null
-      const parsed = JSON.parse(row.value) as unknown
-      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
-    } catch {
-      return null
-    }
-  }
-
-  private async hasMatchingBundledOfficialSeed(plugin: ITouchPlugin): Promise<boolean> {
-    const seedRoot =
-      this.options.resolveBundledSeedDir?.() ??
-      (process.resourcesPath ? path.join(process.resourcesPath, 'official-plugins') : null)
-    if (!seedRoot || !plugin.pluginPath) return false
-    const seedManifestPath = path.join(seedRoot, plugin.name, 'manifest.json')
-    const pluginManifestPath = path.join(plugin.pluginPath, 'manifest.json')
-    try {
-      if (
-        !(await fse.pathExists(seedManifestPath)) ||
-        !(await fse.pathExists(pluginManifestPath))
-      ) {
-        return false
+  private resolveInProcessWidgetAuthorization(plugin: ITouchPlugin): {
+    allowed: boolean
+    code?: 'WIDGET_PERMISSION_DENIED' | 'WIDGET_PERMISSION_UNAVAILABLE'
+    reason?: string
+    provenance: TrustedWidgetProvenance
+  } {
+    if (this.options.checkWidgetPermission) {
+      const verdict = this.options.checkWidgetPermission(plugin)
+      if (!verdict.allowed) {
+        return {
+          allowed: false,
+          code: verdict.unavailable ? 'WIDGET_PERMISSION_UNAVAILABLE' : 'WIDGET_PERMISSION_DENIED',
+          reason:
+            verdict.reason ||
+            `Blocked in-process widget registration for "${plugin.name}": high-risk permission "${IN_PROCESS_WIDGET_PERMISSION_ID}" is not granted.`,
+          provenance: { verified: false, pluginName: plugin.name }
+        }
       }
-      const [seedManifest, pluginManifest] = await Promise.all([
-        fse.readJSON(seedManifestPath) as Promise<Record<string, unknown>>,
-        fse.readJSON(pluginManifestPath) as Promise<Record<string, unknown>>
-      ])
-      if (seedManifest?.name !== plugin.name || pluginManifest?.name !== plugin.name) {
-        return false
+      return {
+        allowed: true,
+        provenance: {
+          verified: true,
+          source: 'permission-granted',
+          pluginName: plugin.name
+        }
       }
-      const seedFingerprint = readManifestFingerprintForProvenance(seedManifest)
-      const pluginFingerprint = readManifestFingerprintForProvenance(pluginManifest)
-      return seedFingerprint.length > 0 && seedFingerprint === pluginFingerprint
-    } catch {
-      return false
     }
-  }
 
-  private async resolveTrustedWidgetProvenance(
-    plugin: ITouchPlugin
-  ): Promise<TrustedWidgetProvenance> {
-    if (!isReservedTrustedWidgetPluginName(plugin.name)) {
-      return { verified: false, pluginName: plugin.name }
+    if (!isPluginWidgetPermissionDeclared(plugin)) {
+      return {
+        allowed: false,
+        code: 'WIDGET_PERMISSION_DENIED',
+        reason: `Blocked in-process widget registration for "${plugin.name}": manifest must declare high-risk permission "${IN_PROCESS_WIDGET_PERMISSION_ID}".`,
+        provenance: { verified: false, pluginName: plugin.name }
+      }
     }
-    const isPackaged = this.options.isAppPackaged
-      ? this.options.isAppPackaged()
-      : Boolean(app?.isPackaged)
-    if (!isPackaged && plugin.dev?.enable === true && plugin.dev?.source === true) {
-      return { verified: true, source: 'dev-local', pluginName: plugin.name }
+
+    const permissionModule = getPermissionModule()
+    if (!permissionModule) {
+      return {
+        allowed: false,
+        code: 'WIDGET_PERMISSION_UNAVAILABLE',
+        reason: `Blocked in-process widget registration for "${plugin.name}": permission runtime is unavailable.`,
+        provenance: { verified: false, pluginName: plugin.name }
+      }
     }
-    const installSource = await this.readPluginInstallSourceRecord(plugin)
-    if (hasVerifiedRegistryInstallSource(plugin.name, installSource)) {
-      return { verified: true, source: 'nexus-attested', pluginName: plugin.name }
+
+    const checkResult = permissionModule
+      .getGuard()
+      .check(plugin.name, IN_PROCESS_WIDGET_PERMISSION_ID, plugin.sdkapi)
+    if (!checkResult.allowed) {
+      return {
+        allowed: false,
+        code: 'WIDGET_PERMISSION_DENIED',
+        reason:
+          checkResult.reason ||
+          `Blocked in-process widget registration for "${plugin.name}": high-risk permission "${IN_PROCESS_WIDGET_PERMISSION_ID}" is not granted.`,
+        provenance: { verified: false, pluginName: plugin.name }
+      }
     }
-    if (await this.hasMatchingBundledOfficialSeed(plugin)) {
-      return { verified: true, source: 'bundled-seed', pluginName: plugin.name }
+
+    return {
+      allowed: true,
+      provenance: {
+        verified: true,
+        source: 'permission-granted',
+        pluginName: plugin.name
+      }
     }
-    return { verified: false, pluginName: plugin.name }
   }
 
   private get transport() {
@@ -659,17 +631,20 @@ export class WidgetManager {
     const isDev = plugin.dev?.enable && plugin.dev?.source
     const interactionPath = feature.interaction?.path
     const widgetId = makeWidgetId(plugin.name, feature.id)
-    const provenance = await this.resolveTrustedWidgetProvenance(plugin)
-    if (isReservedTrustedWidgetPluginName(plugin.name) && !provenance.verified) {
+    const auth = this.resolveInProcessWidgetAuthorization(plugin)
+    if (!auth.allowed) {
       const failure = this.buildAndPushFailure(plugin, feature, {
         widgetId,
-        code: 'WIDGET_UNTRUSTED_PROVENANCE',
-        message: `Blocked in-process widget registration for "${plugin.name}": first-party provenance is not verified.`
+        code: auth.code ?? 'WIDGET_PERMISSION_DENIED',
+        message:
+          auth.reason ??
+          `Blocked in-process widget registration for "${plugin.name}": high-risk permission "${IN_PROCESS_WIDGET_PERMISSION_ID}" is not granted.`
       })
       await this.clearCachedWidgetRuntime(widgetId)
       await this.emitFailure(failure)
       return null
     }
+    const provenance = auth.provenance
     const cachedRegistration = this.cache.get(widgetId)
     if (cachedRegistration && !options?.emitAsUpdate && !canRuntimeCompileWidget(plugin)) {
       const payloadToEmit: WidgetRegistrationPayloadWithProvenance = provenance.verified

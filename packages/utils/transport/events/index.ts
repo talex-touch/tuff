@@ -102,6 +102,7 @@ import type { CoreBoxFocusFailurePayload, CoreBoxFocusProbeRequest, CoreBoxFocus
 
 import type {
   ActivationState,
+  CoreBoxActivationChangedPayload,
   AllowClipboardRequest,
   AllowClipboardResponse,
   AllowInputMonitoringResponse,
@@ -1338,6 +1339,15 @@ export const CoreBoxEvents = {
      * Get current activated providers.
      */
     getActivated: defineEvent('core-box').module('provider').event('get-activated').define<void, ActivationState>(),
+
+    /**
+     * Main-to-renderer push notifying CoreBox that provider activations changed outside renderer execute
+     * (e.g. a plugin feature global shortcut activating a webcontent or push feature).
+     */
+    activationChanged: defineEvent('core-box')
+      .module('provider')
+      .event('activation-changed')
+      .define<CoreBoxActivationChangedPayload, void>(),
 
     /**
      * Get details for multiple providers.

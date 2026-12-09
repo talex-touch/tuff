@@ -1554,6 +1554,23 @@ export interface TuffQuery {
    * @description 提供搜索的上下文数据
    */
   context?: TuffContext
+
+  /**
+   * Global shortcut trigger context when a plugin feature is invoked by an accelerator.
+   * Allows plugins (especially in `shortcutMode: 'event'`) to decide their own SDK behavior.
+   */
+  shortcut?: TuffQueryShortcutContext
+}
+
+export interface TuffQueryShortcutContext {
+  /** Addressable shortcut id (e.g. `feature.<plugin>.<feature>`). */
+  id: string
+  /** Trigger origin. */
+  source: 'global-shortcut'
+  /** Whether CoreBox was visible when the shortcut was pressed. */
+  boxVisible: boolean
+  /** Whether this exact plugin feature was already the active feature in CoreBox. */
+  isCurrentFeature: boolean
 }
 
 /**

@@ -1637,6 +1637,19 @@ export function useSearch(
       return
     }
 
+    // Plugin webcontent UI mode (`hideResults: true`): forward keystrokes directly to the attached
+    // plugin WebContentsView and skip running CoreBox's global search engine / ghost completion.
+    if (activeActivations.value?.some((activation) => activation.hideResults === true)) {
+      beginSearchSequence(inputs, options)
+      const query = buildCurrentQuery(searchVal.value, inputs, queryContext)
+      inputTransport.broadcast({
+        input: query.text,
+        query: clonePlainIpcValue(query),
+        source: 'renderer'
+      })
+      return
+    }
+
     if (!searchVal.value && !activeActivations.value?.length) {
       const hasInputs = inputs.length > 0
 

@@ -3,8 +3,14 @@
 // Fractal noise tiled at 140px, the texture TxStatusHint weaves into its wash.
 $grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='1.6' intercept='-0.2'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 
-.tx-base-surface {
+// Keep default `position: relative` at (0,0,0) specificity so host backdrop surfaces
+// (e.g. `.TxFlipOverlay-Surface`, `.tx-modal__surface`, `.tx-drawer__surface`) setting
+// `position: absolute; inset: 0` always win regardless of CSS chunk load order.
+:where(.tx-base-surface) {
   position: relative;
+}
+
+.tx-base-surface {
   border-radius: var(--tx-surface-radius, inherit);
   // Without a `radius` of its own the surface copies its host's outline, smooth corners
   // (`tx-squircle`) included; with one it keeps a circular corner of that radius.

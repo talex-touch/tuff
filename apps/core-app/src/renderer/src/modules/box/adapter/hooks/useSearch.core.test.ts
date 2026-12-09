@@ -3133,5 +3133,33 @@ describe('useSearch CoreBox reopen behavior', () => {
       const latestPayload = state.searchRequests.at(-1)?.payload
       expect(() => structuredClone(latestPayload)).not.toThrow()
     })
+
+    it('broadcasts input to attached webcontent UI views without firing global search when hideResults is true', async () => {
+      const hook = useSearch(createBoxOptions(), createClipboardOptions())
+      await flushPromises()
+
+      state.searchRequests.length = 0
+      state.send.mockClear()
+
+      hook.activeActivations.value = [
+        {
+          id: 'plugin-features',
+          name: 'clipboard-history',
+          hideResults: true,
+          showInput: true,
+          meta: {
+            pluginName: 'clipboard-history',
+            featureId: 'clipboard-history'
+          }
+        }
+      ]
+
+      hook.searchVal.value = 'ee'
+      await nextTick()
+      await flushPromises()
+      await hook.handleSearchImmediate({ force: true })
+
+      expect(state.searchRequests).toHaveLength(0)
+    })
   })
 })

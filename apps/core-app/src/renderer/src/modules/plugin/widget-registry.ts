@@ -36,7 +36,6 @@ import {
   recordWidgetSandboxEvidence
 } from './widget-diagnostics'
 import {
-  TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES,
   isTrustedWidgetProvenanceVerified,
   type TrustedWidgetProvenance
 } from '../../../../shared/privileged-plugins'
@@ -62,11 +61,15 @@ export { getWidgetSandboxAuditLog } from './widget-sandbox-policy'
 const widgetRegistryLog = createRendererLogger('WidgetRegistry')
 const injectedStyles = new Map<string, HTMLStyleElement>()
 const activeWidgetTimers = new Map<string, { timeouts: Set<number>; intervals: Set<number> }>()
-const TRUSTED_IN_PROCESS_WIDGET_PLUGINS = new Set<string>(TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES)
 const widgetSetupStatePatchLogCache = new Set<string>()
 
+/**
+ * Legacy helper retained for compatibility. In-process widgets are no longer gated on a hardcoded
+ * plugin-name whitelist; main-process `WidgetManager` authorizes plugins via the high-risk
+ * `window.widget` permission and attaches verified provenance before emitting payloads.
+ */
 export function isTrustedInProcessWidgetPlugin(pluginName: string | undefined): boolean {
-  return typeof pluginName === 'string' && TRUSTED_IN_PROCESS_WIDGET_PLUGINS.has(pluginName)
+  return typeof pluginName === 'string' && pluginName.trim().length > 0
 }
 
 function getWidgetTimers(widgetId: string) {
@@ -1932,14 +1935,6 @@ function assertTrustedInProcessWidgetPlugin(
   payload: WidgetRegistrationPayloadWithProvenance,
   options?: HandleWidgetRegisterOptions
 ): void {
-  if (!isTrustedInProcessWidgetPlugin(payload.pluginName)) {
-    throw recordWidgetSandboxDenial(
-      payload.widgetId,
-      payload.pluginName,
-      'dynamicExecution',
-      'untrusted-plugin-in-process-widget-blocked'
-    )
-  }
   const hasExplicitProvenance = Object.prototype.hasOwnProperty.call(payload, 'provenance')
   if (
     (options?.requireProvenance === true || hasExplicitProvenance) &&

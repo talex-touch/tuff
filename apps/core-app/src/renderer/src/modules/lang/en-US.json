@@ -4141,6 +4141,8 @@
         "trustReviewPending": "This version is still under review in the store.",
         "trustUnverified": "The package's signature couldn't be verified, so it wasn't installed.",
         "securityScanBlocked": "Blocked by static security scan: the package contains disallowed runtime or execution patterns.",
+        "securityScanFileLimitExceeded": "Blocked by static security scan: a script file in the package exceeds the 2 MiB single-file inspection limit.",
+        "securityScanTotalLimitExceeded": "Blocked by static security scan: total inspectable script size in the package exceeds the 16 MiB limit.",
         "securityScanUnavailable": "Security scan verification did not complete; installation was blocked fail-closed.",
         "packageIntegrityInvalid": "Package file integrity or manifest signature verification failed.",
         "packageNodeModulesForbidden": "Invalid package: third-party .tpex archives must not bundle node_modules.",
@@ -4302,6 +4304,8 @@
       "successMessage": "Plugin \"{name}\" installed successfully.",
       "unexpected": "Plugin installation hit an unexpected error. Please retry later.",
       "securityScanBlocked": "Installation blocked: this .tpex package failed static security scanning.",
+      "securityScanFileLimitExceeded": "Installation blocked: a script file inside this .tpex package exceeds the 2 MiB static scan limit.",
+      "securityScanTotalLimitExceeded": "Installation blocked: inspectable scripts inside this .tpex package exceed the 16 MiB static scan limit.",
       "securityScanUnavailable": "Installation blocked: security scan verification could not complete.",
       "integrityFailed": "Installation blocked: package integrity or file checksum verification failed.",
       "nodeModulesForbidden": "Installation blocked: .tpex packages must not bundle node_modules.",
@@ -4648,6 +4652,10 @@
           "presets": {
             "name": "Window Layout Presets",
             "desc": "Apply saved OS window geometry presets (requires SDK 261130+ high-risk approval)"
+          },
+          "widget": {
+            "name": "In-Process Widget Rendering",
+            "desc": "Render custom plugin components directly inside the CoreBox host renderer process (high-risk; grant only to trusted plugins)"
           }
         },
         "search": {
@@ -4891,7 +4899,9 @@
         "precompiledMismatch": "The widget's precompiled output doesn't match the manifest",
         "runtimeCompileDisabled": "Widgets can't be compiled at runtime here, so this one needs precompiled output",
         "unusedFiles": "Some files in the widgets folder aren't used by any feature",
-        "scanFailed": "The widgets folder couldn't be read"
+        "scanFailed": "The widgets folder couldn't be read",
+        "permissionDenied": "Blocked because the high-risk in-process widget permission (window.widget) has not been granted",
+        "permissionUnavailable": "Blocked because the permission runtime is unavailable to verify widget authorization"
       },
       "runtime": {
         "hook": "The plugin failed in {hook}",
@@ -4988,7 +4998,10 @@
         "binding": "Global shortcut",
         "behaviourRun": "Runs straight away, without opening the search box",
         "behaviourBox": "Opens the search box on this feature",
+        "behaviourBoxToggle": "Press to open this feature in the search box, press again to close",
         "behaviourView": "Opens the search box and loads this feature's view",
+        "behaviourViewToggle": "Press to open this feature's view, press again to close",
+        "behaviourEvent": "Dispatches a shortcut trigger event so the plugin controls its own behavior",
         "conflict": "Already taken by: {with}",
         "runtimeMissing": "Its feature or plugin isn't running",
         "invalid": "That combination cannot be used, try another",

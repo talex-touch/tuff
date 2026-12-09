@@ -332,6 +332,14 @@ export const PERMISSIONS: PermissionDefinition[] = [
     icon: 'LayoutPanelLeft',
     minSdkApi: HIGH_RISK_HOST_CAPABILITY_MIN_VERSION,
   },
+  {
+    id: 'window.widget',
+    category: PermissionCategory.WINDOW,
+    risk: PermissionRiskLevel.HIGH,
+    nameKey: 'permission.window.widget.name',
+    descKey: 'permission.window.widget.desc',
+    icon: 'Layers',
+  },
 
   // Media permissions
   {
@@ -526,6 +534,7 @@ export const PermissionIds = {
   WINDOW_CAPTURE: 'window.capture',
   WINDOW_MANAGE: 'window.manage',
   WINDOW_PRESETS: 'window.presets',
+  WINDOW_WIDGET: 'window.widget',
 
   // Media
   MEDIA_READ: 'media.read',
