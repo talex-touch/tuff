@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CrystalizedBallMotion, CrystalizedBallPreset } from '@talex-touch/tuffex'
+import type { CrystalizedBallMotion, CrystalizedBallPreset } from '@talex-touch/tuffex-fx/crystalized-ball'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 

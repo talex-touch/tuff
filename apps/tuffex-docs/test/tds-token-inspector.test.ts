@@ -90,7 +90,7 @@ describe('TDS single-source token inspector engine', () => {
     expect(TDS_TOKENS).toEqual(diskTokens)
     expect(TDS_TOKENS.themes.dark.shell['--shell-bg']).toBe('#141414')
     expect(TDS_TOKENS.themes.light.shell['--shell-bg']).toBe('#ffffff')
-    expect(TDS_TOKENS.materials.defaultSurface).toBe('refraction')
+    expect(TDS_TOKENS.materials.defaultSurface).toBe('solid')
     expect(TDS_CONVERGENCE_MAPPINGS).toEqual(diskTokens.convergence.mappings)
   })
 

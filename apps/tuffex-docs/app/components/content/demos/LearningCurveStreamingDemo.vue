@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { LearningCurveRun } from '@talex-touch/tuffex/charts'
+import type { LearningCurveRun } from '@talex-touch/tuffex-charts/charts'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TxLearningCurve } from '@talex-touch/tuffex/charts'
+import { TxLearningCurve } from '@talex-touch/tuffex-charts/charts'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { seedsOf } from './learning-curve-sample'
 

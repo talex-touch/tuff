@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { FlowEdge, FlowNode, FlowNodeStatus, TxFlowchartInstance } from '@talex-touch/tuffex/flowchart'
+import type { FlowEdge, FlowNode, FlowNodeStatus, TxFlowchartInstance } from '@talex-touch/tuffex-ai/flowchart'
 import { hasWindow } from '@talex-touch/utils/env'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 

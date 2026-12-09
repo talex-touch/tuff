@@ -699,11 +699,48 @@ export function getFrameworkCoverageSummary(): FrameworkCoverageSummary {
   }
 }
 
+const CHARTS_PACKAGE_MODULES = new Set(['charts', 'spark-chart', 'motion-metric'])
+const EDITORS_PACKAGE_MODULES = new Set(['code-editor', 'markdown-editor'])
+const TERMINAL_PACKAGE_MODULES = new Set(['terminal'])
+const LAYER1_PROMOTED_PRO_MODULES = new Set([
+  'allocation-bar',
+  'auto-sizer',
+  'base-anchor',
+  'command-palette',
+  'diff-table',
+  'edge-fade-mask',
+  'metric-card',
+  'resize-box',
+  'search-panel',
+  'signal-meter',
+  'stagger',
+  'transition',
+  'version-capsule',
+  'virtual-list',
+])
+
+export function resolveVuePackageForComponent(entry: Pick<FrameworkCompatEntry, 'id' | 'category'>): string {
+  if (entry.category === 'ai')
+    return '@talex-touch/tuffex-ai'
+  if (CHARTS_PACKAGE_MODULES.has(entry.id))
+    return '@talex-touch/tuffex-charts'
+  if (EDITORS_PACKAGE_MODULES.has(entry.id))
+    return '@talex-touch/tuffex-editors'
+  if (TERMINAL_PACKAGE_MODULES.has(entry.id))
+    return '@talex-touch/tuffex-terminal'
+  if (entry.category === 'pro' && !LAYER1_PROMOTED_PRO_MODULES.has(entry.id))
+    return '@talex-touch/tuffex-fx'
+  return '@talex-touch/tuffex'
+}
+
 export function buildFrameworkInstallSnippet(
   framework: DocsFramework,
   manager: PackageManager = 'pnpm',
+  entry?: Pick<FrameworkCompatEntry, 'id' | 'category'>,
 ): string {
-  const pkg = DOCS_FRAMEWORK_META[framework].packageName
+  const pkg = framework === 'vue' && entry
+    ? resolveVuePackageForComponent(entry)
+    : DOCS_FRAMEWORK_META[framework].packageName
   return formatInstallCommand({ kind: 'add', dev: false, rest: pkg }, manager)
 }
 
@@ -713,9 +750,10 @@ export function buildFrameworkImportSnippet(
 ): string {
   if (framework === 'vue') {
     const symbols = entry.vueExports.join(', ')
+    const pkg = resolveVuePackageForComponent(entry)
     return [
-      `import { ${symbols} } from '@talex-touch/tuffex/${entry.id}'`,
-      `import '@talex-touch/tuffex/${entry.id}/style.css'`,
+      `import { ${symbols} } from '${pkg}/${entry.id}'`,
+      `import '${pkg}/${entry.id}/style.css'`,
       `import '@talex-touch/tuffex/base.css'`,
     ].join('\n')
   }

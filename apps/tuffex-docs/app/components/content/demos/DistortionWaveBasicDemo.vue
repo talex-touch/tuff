@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DistortionWaveHandle, DistortionWavePaletteName, DistortionWaveType } from '@talex-touch/tuffex/distortion-wave'
+import type { DistortionWaveHandle, DistortionWavePaletteName, DistortionWaveType } from '@talex-touch/tuffex-fx/distortion-wave'
 import { computed, ref } from 'vue'
 import { TxButton, TxDistortionWave } from '#components'
 

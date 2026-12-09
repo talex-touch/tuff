@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "nuxt dev --port 3210 --host 127.0.0.1",
     "prepare": "nuxt prepare",
-    "build:packages": "pnpm -C \"../../packages/tuffex\" run build && pnpm -C \"../../packages/tuffex-wc\" run build && pnpm -C \"../../packages/tuffex-react\" run build",
+    "build:packages": "pnpm -C \"../../packages/tuffex\" run build && pnpm -C \"../../packages/tuffex-fx\" run build && pnpm -C \"../../packages/tuffex-ai\" run build && pnpm -C \"../../packages/tuffex-charts\" run build && pnpm -C \"../../packages/tuffex-editors\" run build && pnpm -C \"../../packages/tuffex-terminal\" run build && pnpm -C \"../../packages/tuffex-wc\" run build && pnpm -C \"../../packages/tuffex-react\" run build",
     "generate:only": "NODE_OPTIONS=\"--max-old-space-size=8192\" nuxt generate",
     "stage:cf": "node scripts/stage-cf-assets.mjs",
     "generate": "NODE_OPTIONS=\"--max-old-space-size=8192\" nuxt generate && node scripts/stage-cf-assets.mjs",
@@ -22,8 +22,13 @@
   "dependencies": {
     "@floating-ui/vue": "catalog:",
     "@talex-touch/tuffex": "workspace:*",
+    "@talex-touch/tuffex-ai": "workspace:*",
+    "@talex-touch/tuffex-charts": "workspace:*",
     "@talex-touch/tuffex-core": "workspace:*",
+    "@talex-touch/tuffex-editors": "workspace:*",
+    "@talex-touch/tuffex-fx": "workspace:*",
     "@talex-touch/tuffex-react": "workspace:*",
+    "@talex-touch/tuffex-terminal": "workspace:*",
     "@talex-touch/tuffex-wc": "workspace:*",
     "@talex-touch/utils": "workspace:*",
     "echarts": "catalog:",

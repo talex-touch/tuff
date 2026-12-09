@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { TxBubbleMap } from '@talex-touch/tuffex/charts/src/maps'
+import { TxBubbleMap } from '@talex-touch/tuffex-charts/charts/src/maps'
 import { computed, ref } from 'vue'
 import { useWorldGeo } from './use-world-geo'
 

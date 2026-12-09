@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AiElementMessage } from '@talex-touch/tuffex/ai-elements'
+import type { AiElementMessage } from '@talex-touch/tuffex-ai/ai-elements'
 import { computed } from 'vue'
 
 const { locale } = useI18n()

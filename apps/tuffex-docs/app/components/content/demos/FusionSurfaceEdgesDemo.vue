@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { FusionSurfaceBud, FusionSurfaceEdge } from '@talex-touch/tuffex/fusion-surface'
+import type { FusionSurfaceBud, FusionSurfaceEdge } from '@talex-touch/tuffex-fx/fusion-surface'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 const { locale } = useI18n()

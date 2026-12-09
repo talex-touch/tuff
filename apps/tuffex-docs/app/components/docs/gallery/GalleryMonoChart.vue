@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { MonoChartData, MonoChartSeriesMode } from '@talex-touch/tuffex/charts/src/mono-chart'
-import { TxMonoChart } from '@talex-touch/tuffex/charts/src/mono-chart'
+import type { MonoChartData, MonoChartSeriesMode } from '@talex-touch/tuffex-charts/charts/src/mono-chart'
+import { TxMonoChart } from '@talex-touch/tuffex-charts/charts/src/mono-chart'
 import { computed, ref } from 'vue'
 
 const { locale } = useI18n()

@@ -3,9 +3,9 @@
      Modified for Vue/TuffEx: consumer-authored pages, typed datasets, localized controls,
      accessible filters and source-equivalence documentation; no upstream image assets. -->
 <script setup lang="ts">
-import type { DitherChartVariant, DitherDataset, DitherHover, DitherPattern, DitherPeriod } from '@talex-touch/tuffex/charts'
-import { DITHER_CHART_VARIANTS, DITHER_PATTERNS, DITHER_SOURCE_DIFFERENCES, TxDitherChart } from '@talex-touch/tuffex/charts'
-import { TxFlipBook } from '@talex-touch/tuffex/flip-book'
+import type { DitherChartVariant, DitherDataset, DitherHover, DitherPattern, DitherPeriod } from '@talex-touch/tuffex-charts/charts'
+import { DITHER_CHART_VARIANTS, DITHER_PATTERNS, DITHER_SOURCE_DIFFERENCES, TxDitherChart } from '@talex-touch/tuffex-charts/charts'
+import { TxFlipBook } from '@talex-touch/tuffex-fx/flip-book'
 import { computed, ref, useId, watch } from 'vue'
 
 const { locale } = useI18n()

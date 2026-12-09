@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { MicroSlatsPreset } from '@talex-touch/tuffex'
+import type { MicroSlatsPreset } from '@talex-touch/tuffex-fx/micro-slats'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 

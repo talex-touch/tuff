@@ -20,11 +20,11 @@
 //   the template's own highlighted block; `window.getSelection()` is left alone.
 // - Apply anything. It stops at the suggestion and waits for a click.
 // - Scroll the page or take focus. Only the article's own scroller moves.
-import type { AiSuggestion } from '@talex-touch/tuffex/ai-elements'
-import type { PromptBarCommand, PromptBarSendPayload, PromptBarSource } from '@talex-touch/tuffex/prompt-bar'
+import type { AiSuggestion } from '@talex-touch/tuffex-ai/ai-elements'
+import type { PromptBarCommand, PromptBarSendPayload, PromptBarSource } from '@talex-touch/tuffex-ai/prompt-bar'
 import type { SelectionActionItem, SelectionActionState, SelectionPayload } from '@talex-touch/tuffex/selection-actions'
-import type { OrbState } from '@talex-touch/tuffex/thinking-orb'
-import type { ToolChipDiff } from '@talex-touch/tuffex/tool-chips'
+import type { OrbState } from '@talex-touch/tuffex-ai/thinking-orb'
+import type { ToolChipDiff } from '@talex-touch/tuffex-ai/tool-chips'
 import { useSelectionAnchor } from '@talex-touch/tuffex/selection-actions'
 import { hasWindow } from '@talex-touch/utils/env'
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'

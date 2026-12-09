@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { MarkdownEditorComment } from '@talex-touch/tuffex/markdown-editor'
+import type { MarkdownEditorComment } from '@talex-touch/tuffex-editors/markdown-editor'
 import { computed, ref, watch } from 'vue'
 import { createDemoAi, demoUploadImage } from './markdown-editor-demo-host'
 import { MARKDOWN_EDITOR_ZH_LABELS } from './markdown-editor-demo-labels'

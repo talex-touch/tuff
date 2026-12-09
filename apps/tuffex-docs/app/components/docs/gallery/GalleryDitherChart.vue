@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { DitherSeries } from '@talex-touch/tuffex/charts/src/dither-chart'
-import { TxDitherChart } from '@talex-touch/tuffex/charts/src/dither-chart'
+import type { DitherSeries } from '@talex-touch/tuffex-charts/charts/src/dither-chart'
+import { TxDitherChart } from '@talex-touch/tuffex-charts/charts/src/dither-chart'
 import { computed, ref } from 'vue'
 
 const { locale } = useI18n()

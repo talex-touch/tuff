@@ -7,7 +7,7 @@ import {
   TxChartGrid,
   TxChartLegendItem,
   TxLineSeries,
-} from '@talex-touch/tuffex/charts'
+} from '@talex-touch/tuffex-charts/charts'
 import { computed } from 'vue'
 import { CHART_ZH_LABELS } from '../../content/demos/chart-demo-locale'
 

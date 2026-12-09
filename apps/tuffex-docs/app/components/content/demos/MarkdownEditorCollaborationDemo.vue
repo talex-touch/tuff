@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { MarkdownEditorToolbarActionKey } from '@talex-touch/tuffex/markdown-editor'
+import type { MarkdownEditorToolbarActionKey } from '@talex-touch/tuffex-editors/markdown-editor'
 import type { DemoRoom, DemoRoomClient } from './markdown-editor-demo-room'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { MARKDOWN_EDITOR_ZH_LABELS } from './markdown-editor-demo-labels'

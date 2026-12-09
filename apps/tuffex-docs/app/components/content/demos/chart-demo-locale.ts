@@ -1,4 +1,4 @@
-import type { ChartLabels } from '@talex-touch/tuffex/charts'
+import type { ChartLabels } from '@talex-touch/tuffex-charts/charts'
 
 /**
  * A chart's accessible name and key instructions in Chinese. TuffEx renders

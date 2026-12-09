@@ -15,7 +15,7 @@
 import type { TxVersionCapsulePanel, TxVersionHistoryEntry } from '@talex-touch/tuffex/version-capsule'
 import type { DataTableColumn } from '@talex-touch/tuffex/data-table'
 import type { SegmentedSliderSegment } from '@talex-touch/tuffex/segmented-slider'
-import type { SparkPoint } from '@talex-touch/tuffex/spark-chart'
+import type { SparkPoint } from '@talex-touch/tuffex-charts/spark-chart'
 import type { TimelineItemColor } from '@talex-touch/tuffex/timeline'
 import { hasWindow } from '@talex-touch/utils/env'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'

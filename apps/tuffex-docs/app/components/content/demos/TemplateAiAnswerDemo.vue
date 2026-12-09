@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { AiSourceItem, AiSuggestion } from '@talex-touch/tuffex/ai-elements'
-import type { TxConversationStreamInstance } from '@talex-touch/tuffex/conversation-stream'
-import type { StreamState } from '@talex-touch/tuffex/stream-text'
+import type { AiSourceItem, AiSuggestion } from '@talex-touch/tuffex-ai/ai-elements'
+import type { TxConversationStreamInstance } from '@talex-touch/tuffex-ai/conversation-stream'
+import type { StreamState } from '@talex-touch/tuffex-ai/stream-text'
 import { hasWindow } from '@talex-touch/utils/env'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import TemplateFrame from './TemplateFrame.vue'

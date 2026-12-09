@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { FlipBookPage, FlipBookSettings, TxFlipBookInstance } from '@talex-touch/tuffex/flip-book'
-import { TxFlipBook } from '@talex-touch/tuffex/flip-book'
+import type { FlipBookPage, FlipBookSettings, TxFlipBookInstance } from '@talex-touch/tuffex-fx/flip-book'
+import { TxFlipBook } from '@talex-touch/tuffex-fx/flip-book'
 import { computed, ref, watch } from 'vue'
 
 const { locale } = useI18n()

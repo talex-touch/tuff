@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ChartPalette } from '@talex-touch/tuffex/charts'
-import { TxChartScrubber, TxSparkChart } from '@talex-touch/tuffex/spark-chart'
+import { ChartPalette } from '@talex-touch/tuffex-charts/charts'
+import { TxChartScrubber, TxSparkChart } from '@talex-touch/tuffex-charts/spark-chart'
 import { computed, ref } from 'vue'
 
 /* Twelve evenly spaced days. Both series stay inside one value band so the y

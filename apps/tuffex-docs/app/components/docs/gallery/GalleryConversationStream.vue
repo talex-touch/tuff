@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { TxConversationStreamInstance } from '@tuffex-components/conversation-stream'
+import type { TxConversationStreamInstance } from '@tuffex-ai-components/conversation-stream'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
 interface StreamTurn {

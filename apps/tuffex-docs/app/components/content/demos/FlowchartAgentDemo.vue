@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { FlowEdge, FlowNode, TxFlowchartInstance } from '@talex-touch/tuffex/flowchart'
+import type { FlowEdge, FlowNode, TxFlowchartInstance } from '@talex-touch/tuffex-ai/flowchart'
 import { computed, nextTick, onMounted, ref } from 'vue'
 
 const { locale } = useI18n()

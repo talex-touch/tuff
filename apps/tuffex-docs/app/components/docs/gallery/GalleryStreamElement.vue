@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AiSourceItem } from '@talex-touch/tuffex/ai-elements'
+import type { AiSourceItem } from '@talex-touch/tuffex-ai/ai-elements'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 const props = defineProps<{

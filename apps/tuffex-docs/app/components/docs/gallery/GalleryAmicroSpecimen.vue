@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import type { DitherSeries } from '@talex-touch/tuffex/charts/src/dither-chart'
-import type { MonoChartData, MonoChartSeriesMode } from '@talex-touch/tuffex/charts/src/mono-chart'
-import type { MotionControlValue } from '@tuffex-components/motion-control'
-import type { MotionDockId, MotionDockItem } from '@tuffex-components/motion-dock'
-import type { MotionFormValue } from '@tuffex-components/motion-form'
-import type { MotionTransitionVariant } from '@tuffex-components/motion-transition'
-import { TxDitherChart } from '@talex-touch/tuffex/charts/src/dither-chart'
-import { TxMonoChart } from '@talex-touch/tuffex/charts/src/mono-chart'
+import type { DitherSeries } from '@talex-touch/tuffex-charts/charts/src/dither-chart'
+import type { MonoChartData, MonoChartSeriesMode } from '@talex-touch/tuffex-charts/charts/src/mono-chart'
+import type { MotionControlValue } from '@tuffex-fx-components/motion-control'
+import type { MotionDockId, MotionDockItem } from '@tuffex-fx-components/motion-dock'
+import type { MotionFormValue } from '@tuffex-fx-components/motion-form'
+import type { MotionTransitionVariant } from '@tuffex-fx-components/motion-transition'
+import { TxDitherChart } from '@talex-touch/tuffex-charts/charts/src/dither-chart'
+import { TxMonoChart } from '@talex-touch/tuffex-charts/charts/src/mono-chart'
 import { computed, ref } from 'vue'
 import {
   TxButton,

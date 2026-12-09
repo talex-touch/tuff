@@ -5,7 +5,7 @@ import type {
   FlowEdgeMarker,
   FlowEdgeType,
   FlowNode,
-} from '@talex-touch/tuffex/flowchart'
+} from '@talex-touch/tuffex-ai/flowchart'
 import { computed, ref } from 'vue'
 
 const { locale } = useI18n()

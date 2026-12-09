@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { MotionButtonInstance, MotionButtonItem, MotionButtonSourceId, MotionButtonVariant } from '@talex-touch/tuffex/motion-button'
-import { MOTION_BUTTON_CATALOG, MOTION_BUTTON_VARIANTS, TxMotionButton } from '@talex-touch/tuffex/motion-button'
+import type { MotionButtonInstance, MotionButtonItem, MotionButtonSourceId, MotionButtonVariant } from '@talex-touch/tuffex-fx/motion-button'
+import { MOTION_BUTTON_CATALOG, MOTION_BUTTON_VARIANTS, TxMotionButton } from '@talex-touch/tuffex-fx/motion-button'
 import { hasNavigator } from '@talex-touch/utils/env'
 import { computed, onBeforeUnmount, ref, useId } from 'vue'
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { GradientAsciiPreset, GradientAsciiShape } from '@talex-touch/tuffex'
+import type { GradientAsciiPreset, GradientAsciiShape } from '@talex-touch/tuffex-fx/gradient-ascii'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 

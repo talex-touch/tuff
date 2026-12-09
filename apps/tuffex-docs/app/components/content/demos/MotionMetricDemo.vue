@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { MotionMetricData, MotionMetricLabels, MotionMetricReadout, MotionMetricSeries, MotionMetricVariant } from '@talex-touch/tuffex/motion-metric'
-import { MOTION_METRIC_CATALOG, MOTION_METRIC_COMPOSITES, MOTION_METRIC_INTERACTIONS } from '@talex-touch/tuffex/motion-metric'
+import type { MotionMetricData, MotionMetricLabels, MotionMetricReadout, MotionMetricSeries, MotionMetricVariant } from '@talex-touch/tuffex-charts/motion-metric'
+import { MOTION_METRIC_CATALOG, MOTION_METRIC_COMPOSITES, MOTION_METRIC_INTERACTIONS } from '@talex-touch/tuffex-charts/motion-metric'
 import { computed, ref, watch } from 'vue'
 const { locale } = useI18n()
 const zh = computed(() => locale.value.startsWith('zh'))

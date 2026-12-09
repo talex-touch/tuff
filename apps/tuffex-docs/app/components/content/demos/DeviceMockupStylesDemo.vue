@@ -7,13 +7,13 @@ import type {
   DeviceMockupPerspective,
   DeviceMockupPreset,
   DeviceMockupShadowVariant,
-} from '@talex-touch/tuffex/device-mockup'
+} from '@talex-touch/tuffex-fx/device-mockup'
 import type { TxSelectModelValue, TxSelectOption } from '@talex-touch/tuffex/select'
-import { DEVICE_MOCKUP_GRADIENTS } from '@talex-touch/tuffex/device-mockup'
-import { browserArc } from '@talex-touch/tuffex/device-mockup/presets/browser'
-import { macbookPro14 } from '@talex-touch/tuffex/device-mockup/presets/desktop'
-import { iphone17Pro } from '@talex-touch/tuffex/device-mockup/presets/ios'
-import { pixelWatch3 } from '@talex-touch/tuffex/device-mockup/presets/watch'
+import { DEVICE_MOCKUP_GRADIENTS } from '@talex-touch/tuffex-fx/device-mockup'
+import { browserArc } from '@talex-touch/tuffex-fx/device-mockup/presets/browser'
+import { macbookPro14 } from '@talex-touch/tuffex-fx/device-mockup/presets/desktop'
+import { iphone17Pro } from '@talex-touch/tuffex-fx/device-mockup/presets/ios'
+import { pixelWatch3 } from '@talex-touch/tuffex-fx/device-mockup/presets/watch'
 import { computed, ref } from 'vue'
 
 const { locale } = useI18n()

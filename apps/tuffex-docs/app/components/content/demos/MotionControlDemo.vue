@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { MotionControlItem, MotionControlLabels, MotionControlStatus, MotionControlValue, MotionControlVariant } from '@talex-touch/tuffex/motion-control'
-import { MOTION_CONTROL_SOURCES } from '@talex-touch/tuffex/motion-control'
+import type { MotionControlItem, MotionControlLabels, MotionControlStatus, MotionControlValue, MotionControlVariant } from '@talex-touch/tuffex-fx/motion-control'
+import { MOTION_CONTROL_SOURCES } from '@talex-touch/tuffex-fx/motion-control'
 import { hasDocument } from '@talex-touch/utils/env'
 import { computed, reactive, ref } from 'vue'
 

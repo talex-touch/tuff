@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { TxSankeyChart } from '@talex-touch/tuffex/charts/src/sankey'
+import { TxSankeyChart } from '@talex-touch/tuffex-charts/charts/src/sankey'
 import { computed } from 'vue'
 import { SANKEY_ZH_LABELS } from '../../content/demos/chart-demo-locale'
 

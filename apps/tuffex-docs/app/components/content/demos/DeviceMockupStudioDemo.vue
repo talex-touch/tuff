@@ -12,13 +12,13 @@ import type {
   DeviceMockupShadowVariant,
   DeviceMockupStageRatio,
   TxDeviceMockupInstance,
-} from '@talex-touch/tuffex/device-mockup'
+} from '@talex-touch/tuffex-fx/device-mockup'
 import type { TxSelectModelValue, TxSelectOption, TxSelectOptionGroup } from '@talex-touch/tuffex/select'
 import {
   DEVICE_MOCKUP_GRADIENTS,
   registerDeviceMockupPresets,
-} from '@talex-touch/tuffex/device-mockup'
-import { downloadDeviceMockupBlob } from '@talex-touch/tuffex/device-mockup/export'
+} from '@talex-touch/tuffex-fx/device-mockup'
+import { downloadDeviceMockupBlob } from '@talex-touch/tuffex-fx/device-mockup/export'
 import {
   ANDROID_DEVICE_PRESETS,
   BROWSER_DEVICE_PRESETS,
@@ -27,11 +27,11 @@ import {
   IOS_DEVICE_PRESETS,
   TABLET_DEVICE_PRESETS,
   WATCH_DEVICE_PRESETS,
-} from '@talex-touch/tuffex/device-mockup/presets'
+} from '@talex-touch/tuffex-fx/device-mockup/presets'
 import {
   DEVICE_MOCKUP_SCENES,
   appstoreHeroScene,
-} from '@talex-touch/tuffex/device-mockup/scenes'
+} from '@talex-touch/tuffex-fx/device-mockup/scenes'
 import { computed, onBeforeUnmount, ref } from 'vue'
 
 registerDeviceMockupPresets(DEVICE_MOCKUP_PRESETS)

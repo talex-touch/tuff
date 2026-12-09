@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { FusionSurfaceBud } from '@talex-touch/tuffex/fusion-surface'
+import type { FusionSurfaceBud } from '@talex-touch/tuffex-fx/fusion-surface'
 import { computed, ref } from 'vue'
 import { useGalleryLoop } from './use-gallery-loop'
 

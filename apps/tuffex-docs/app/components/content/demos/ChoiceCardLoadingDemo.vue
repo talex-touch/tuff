@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ChoiceStep } from '@talex-touch/tuffex/choice-card'
+import type { ChoiceStep } from '@talex-touch/tuffex-ai/choice-card'
 import { useDeferredLoading } from '@talex-touch/tuffex/skeleton'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 

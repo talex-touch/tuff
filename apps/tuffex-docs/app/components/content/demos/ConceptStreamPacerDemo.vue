@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { StreamRevealPreset, StreamState, TxStreamTextInstance } from '@talex-touch/tuffex/stream-text'
-import { STREAM_PACING_DEFAULTS, STREAM_REVEAL_DURATION_MS } from '@talex-touch/tuffex/stream-text'
+import type { StreamRevealPreset, StreamState, TxStreamTextInstance } from '@talex-touch/tuffex-ai/stream-text'
+import { STREAM_PACING_DEFAULTS, STREAM_REVEAL_DURATION_MS } from '@talex-touch/tuffex-ai/stream-text'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, triggerRef, watch } from 'vue'
 import ConceptFigure from './ConceptFigure.vue'
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { OrbState } from '@talex-touch/tuffex/thinking-orb'
-import { ORB_PALETTES, ORB_STATE_PALETTES, ORB_STATES } from '@talex-touch/tuffex/thinking-orb'
+import type { OrbState } from '@talex-touch/tuffex-ai/thinking-orb'
+import { ORB_PALETTES, ORB_STATE_PALETTES, ORB_STATES } from '@talex-touch/tuffex-ai/thinking-orb'
 import { computed } from 'vue'
 
 const { locale } = useI18n()

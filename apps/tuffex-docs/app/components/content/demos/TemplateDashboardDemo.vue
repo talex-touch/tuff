@@ -11,12 +11,12 @@
 // interactive template, so there is no scripted playback — `@enter` only holds
 // the charts back until the reader can see them draw.
 import type { AllocationSegment } from '@talex-touch/tuffex/allocation-bar'
-import type { TimeseriesData, TimeseriesMarker } from '@talex-touch/tuffex/charts'
+import type { TimeseriesData, TimeseriesMarker } from '@talex-touch/tuffex-charts/charts'
 import type { DataTableColumn, DataTableSortState } from '@talex-touch/tuffex/data-table'
-import type { InsightPage } from '@talex-touch/tuffex/insight-cards'
-import type { ChartTooltipRow, SparkPoint, SparkSeries } from '@talex-touch/tuffex/spark-chart'
+import type { InsightPage } from '@talex-touch/tuffex-ai/insight-cards'
+import type { ChartTooltipRow, SparkPoint, SparkSeries } from '@talex-touch/tuffex-charts/spark-chart'
 import type { StatCardInsight } from '@talex-touch/tuffex/stat-card'
-import { ChartPalette } from '@talex-touch/tuffex/charts'
+import { ChartPalette } from '@talex-touch/tuffex-charts/charts'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { TIMESERIES_ZH_LABELS } from './chart-demo-locale'

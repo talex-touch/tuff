@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DataMosaicField, DataMosaicHandle } from '@talex-touch/tuffex/data-mosaic'
+import type { DataMosaicField, DataMosaicHandle } from '@talex-touch/tuffex-fx/data-mosaic'
 import { computed, ref } from 'vue'
 import { TxButton, TxDataMosaic } from '#components'
 
