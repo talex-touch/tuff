@@ -118,6 +118,7 @@ const {
   activeItem,
   activeActivations,
   replaceSearchResults,
+  cancelPendingSearch,
   handleExecute,
   handleExit,
   handleSearchImmediate,
@@ -725,6 +726,7 @@ const unregUIModeExited = transport.on(CoreBoxEvents.ui.uiModeExited, handleUIMo
 // Handle main-initiated provider activations (e.g. global shortcut opening a webcontent or push feature)
 const unregActivationChanged = transport.on(CoreBoxEvents.provider.activationChanged, (payload) => {
   const activations = Array.isArray(payload?.activations) ? payload.activations : []
+  cancelPendingSearch()
   applyCoreBoxActivationState(activations)
   const pluginActivation = activations.find((activation) => activation.id === 'plugin-features')
   if (pluginActivation) {

@@ -476,10 +476,25 @@ export class WidgetManager {
   private readonly cache = new Map<string, WidgetRegistrationPayloadWithProvenance>()
   private readonly watchers = new Map<string, FSWatcher>()
   private readonly compileFailures = new Map<string, WidgetCompileFailureCache>()
+  private readonly pluginReleaseGenerations = new Map<string, number>()
   private readonly options: WidgetManagerOptions
 
   constructor(options: WidgetManagerOptions = {}) {
     this.options = options
+  }
+
+  private getPluginReleaseGeneration(pluginName: string): number {
+    return this.pluginReleaseGenerations.get(pluginName) ?? 0
+  }
+
+  private isWidgetRegistrationStillValid(
+    plugin: ITouchPlugin,
+    expectedGeneration: number
+  ): boolean {
+    if (this.getPluginReleaseGeneration(plugin.name) !== expectedGeneration) {
+      return false
+    }
+    return this.resolveInProcessWidgetAuthorization(plugin).allowed
   }
 
   private resolveInProcessWidgetAuthorization(plugin: ITouchPlugin): {
@@ -577,8 +592,19 @@ export class WidgetManager {
     feature: IPluginFeature,
     widgetId: string,
     compiledCache: WidgetCompiledCache | WidgetPrecompiledCache,
-    options?: { emitAsUpdate?: boolean; provenance?: TrustedWidgetProvenance }
+    options?: {
+      emitAsUpdate?: boolean
+      provenance?: TrustedWidgetProvenance
+      expectedGeneration?: number
+    }
   ): Promise<WidgetRegistrationPayload | null> {
+    if (
+      options?.expectedGeneration !== undefined &&
+      !this.isWidgetRegistrationStillValid(plugin, options.expectedGeneration)
+    ) {
+      return null
+    }
+
     const payload: WidgetRegistrationPayloadWithProvenance = {
       widgetId,
       pluginName: plugin.name,
@@ -615,6 +641,14 @@ export class WidgetManager {
       return null
     }
 
+    if (
+      options?.expectedGeneration !== undefined &&
+      !this.isWidgetRegistrationStillValid(plugin, options.expectedGeneration)
+    ) {
+      await this.unregisterWidget(widgetId)
+      return null
+    }
+
     this.cache.set(widgetId, payload)
     const sourcePath =
       'sourcePath' in compiledCache && compiledCache.sourcePath
@@ -632,6 +666,7 @@ export class WidgetManager {
     const isDev = plugin.dev?.enable && plugin.dev?.source
     const interactionPath = feature.interaction?.path
     const widgetId = makeWidgetId(plugin.name, feature.id)
+    const releaseGeneration = this.getPluginReleaseGeneration(plugin.name)
     const auth = this.resolveInProcessWidgetAuthorization(plugin)
     if (!auth.allowed) {
       const failure = this.buildAndPushFailure(plugin, feature, {
@@ -648,10 +683,17 @@ export class WidgetManager {
     const provenance = auth.provenance
     const cachedRegistration = this.cache.get(widgetId)
     if (cachedRegistration && !options?.emitAsUpdate && !canRuntimeCompileWidget(plugin)) {
+      if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+        return null
+      }
       const payloadToEmit: WidgetRegistrationPayloadWithProvenance = provenance.verified
         ? { ...cachedRegistration, provenance }
         : cachedRegistration
       await this.emitPayload('register', payloadToEmit)
+      if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+        await this.unregisterWidget(widgetId)
+        return null
+      }
       if (isDev) {
         plugin.logger.debug(`[WidgetManager] Widget cache hit for "${widgetId}"`)
       }
@@ -670,13 +712,16 @@ export class WidgetManager {
       const sourceHint: WidgetSourceHint = { widgetId }
       if (!isDev) {
         const precompiled = await loadPrecompiledWidget(plugin, feature, widgetId)
+        if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+          return null
+        }
         if (precompiled.cache) {
           const payload = await this.emitCompiledCache(
             plugin,
             feature,
             widgetId,
             precompiled.cache,
-            { ...options, provenance }
+            { ...options, provenance, expectedGeneration: releaseGeneration }
           )
           if (payload) {
             plugin.logger.info(
@@ -689,6 +734,9 @@ export class WidgetManager {
 
         if (canRuntimeCompileWidget(plugin)) {
           preloadedSource = await pluginWidgetLoader.loadWidget(plugin, feature)
+          if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+            return null
+          }
           if (preloadedSource) {
             sourceHint.filePath = preloadedSource.filePath
             sourceHint.hash = preloadedSource.hash
@@ -700,10 +748,14 @@ export class WidgetManager {
       const compiledCache = canUseTempCompiledCache
         ? await loadCompiledWidgetCache(plugin, sourceHint, Boolean(isDev))
         : null
+      if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+        return null
+      }
       if (compiledCache) {
         const payload = await this.emitCompiledCache(plugin, feature, widgetId, compiledCache, {
           ...options,
-          provenance
+          provenance,
+          expectedGeneration: releaseGeneration
         })
         if (payload && isDev) {
           plugin.logger.info(
@@ -730,6 +782,9 @@ export class WidgetManager {
       preloadedSource !== undefined
         ? preloadedSource
         : await pluginWidgetLoader.loadWidget(plugin, feature)
+    if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+      return null
+    }
     if (!source) {
       if (isDev) {
         plugin.logger.warn(`[WidgetManager] Widget source missing for feature \"${feature.id}\"`)
@@ -750,7 +805,14 @@ export class WidgetManager {
     const cached = this.cache.get(source.widgetId)
     if (cached && cached.hash === source.hash) {
       if (options?.emitAsUpdate) {
+        if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+          return null
+        }
         await this.emitPayload('update', cached)
+        if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+          await this.unregisterWidget(source.widgetId)
+          return null
+        }
       }
       if (isDev) {
         plugin.logger.debug(
@@ -763,45 +825,28 @@ export class WidgetManager {
     }
 
     const compiledCache = await loadCompiledWidgetCache(plugin, source, Boolean(isDev))
+    if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+      return null
+    }
     if (compiledCache) {
-      const payload: WidgetRegistrationPayload = {
-        widgetId: source.widgetId,
-        pluginName: source.pluginName,
-        featureId: source.featureId,
-        filePath: compiledCache.filePath,
-        runtime: compiledCache.runtime ?? source.runtime,
-        runtimeStage:
-          compiledCache.runtimeStage ??
-          resolveWidgetRuntimeStage(compiledCache.runtime ?? source.runtime),
-        hash: compiledCache.hash,
-        code: compiledCache.code,
-        styles: compiledCache.styles,
-        dependencies: compiledCache.dependencies
-      }
-
-      try {
-        await this.emitPayload(options?.emitAsUpdate ? 'update' : 'register', payload)
-      } catch (error) {
-        plugin.logger.error(
-          '[WidgetManager] Failed to send widget registration event',
-          error as Error
-        )
-        const failure = this.buildFailurePayload(plugin, feature, {
-          widgetId: source.widgetId,
-          code: 'WIDGET_REGISTER_FAILED',
-          message: `${(error as Error).message ?? 'send failed'}`,
-          filePath: compiledCache.filePath,
-          hash: compiledCache.hash
-        })
-        this.pushFailureIssue(plugin, feature, failure)
-        await this.clearCachedWidgetRuntime(source.widgetId)
-        await this.emitFailure(failure)
-        return null
-      }
-
-      this.cache.set(source.widgetId, payload)
-      this.watchWidgetFile(plugin, feature, payload.filePath)
-      if (isDev) {
+      const payload = await this.emitCompiledCache(
+        plugin,
+        feature,
+        source.widgetId,
+        {
+          ...compiledCache,
+          runtime: compiledCache.runtime ?? source.runtime,
+          runtimeStage:
+            compiledCache.runtimeStage ??
+            resolveWidgetRuntimeStage(compiledCache.runtime ?? source.runtime)
+        },
+        {
+          ...options,
+          provenance,
+          expectedGeneration: releaseGeneration
+        }
+      )
+      if (payload && isDev) {
         plugin.logger.info(
           `[WidgetManager] Widget ${options?.emitAsUpdate ? 'update' : 'register'} sent from compiled cache: ${source.widgetId}`
         )
@@ -887,6 +932,10 @@ export class WidgetManager {
       }
     }
 
+    if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+      return null
+    }
+
     if (!compiled) {
       const failure = this.buildFailurePayloadFromLatestIssue(plugin, feature, {
         widgetId: source.widgetId,
@@ -939,6 +988,10 @@ export class WidgetManager {
       }
     }
 
+    if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+      return null
+    }
+
     const payload: WidgetRegistrationPayloadWithProvenance = {
       widgetId: source.widgetId,
       pluginName: source.pluginName,
@@ -970,6 +1023,11 @@ export class WidgetManager {
       this.pushFailureIssue(plugin, feature, failure)
       await this.clearCachedWidgetRuntime(source.widgetId)
       await this.emitFailure(failure)
+      return null
+    }
+
+    if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+      await this.unregisterWidget(source.widgetId)
       return null
     }
 
@@ -1011,6 +1069,7 @@ export class WidgetManager {
   }
 
   async releasePlugin(pluginName: string): Promise<void> {
+    this.pluginReleaseGenerations.set(pluginName, this.getPluginReleaseGeneration(pluginName) + 1)
     const watcherKeys = Array.from(this.watchers.keys())
     for (const key of watcherKeys) {
       if (!key.startsWith(`${pluginName}::`)) continue

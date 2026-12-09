@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import type { CodeEditorLanguage } from '@talex-touch/tuffex/code-editor'
+import type { CodeEditorLanguage, CodeEditorViewMode } from '@talex-touch/tuffex/code-editor'
 import { TxCodeEditor } from '@talex-touch/tuffex/code-editor'
+import { useClipboard } from '@talex-touch/utils/plugin/sdk/clipboard'
 import { isDark } from '~/composables/dark'
 import { forceMaxCoreBox, useCoreBoxInput } from '~/composables/useCoreBoxInput'
-import { useJsonFormatter } from '~/composables/useJsonFormatter'
+import { formatClipboardError, useJsonFormatter } from '~/composables/useJsonFormatter'
 
 defineOptions({
   name: 'JsonPage',
@@ -22,6 +23,7 @@ const {
   toastMessage,
   toastType,
   consumeSkipAutoExecute,
+  showNotification,
   formatJson,
   minifyJson,
   validateJson,
@@ -44,9 +46,15 @@ interface CodeEditorHandle {
   getView?: () => unknown
 }
 
-interface ScrollableEditorView {
+interface CodeMirrorViewLike {
   scrollDOM?: HTMLElement
+  state?: {
+    replaceSelection?: (text: string) => unknown
+  }
+  dispatch?: (transaction: unknown) => void
 }
+
+const clipboard = useClipboard()
 
 // 监听 CoreBox 输入
 useCoreBoxInput((text) => {
@@ -61,18 +69,20 @@ const outputEditorLanguage = computed<CodeEditorLanguage>(() =>
 const outputSupportsStructuredMode = computed(
   () => outputLanguage.value === 'json' || outputLanguage.value === 'yaml',
 )
+const outputViewMode = ref<CodeEditorViewMode>('code')
+const editorsContainerRef = ref<HTMLElement | null>(null)
 const inputEditorRef = ref<CodeEditorHandle | null>(null)
 const outputEditorRef = ref<CodeEditorHandle | null>(null)
 const followScroll = ref(true)
 let focusTimer: number | undefined
-let scrollBindTimer: number | undefined
 let scrollSyncFrame: number | undefined
+let scrollReadyObserver: MutationObserver | null = null
 let syncingScroll = false
 let boundInputScrollDom: HTMLElement | null = null
 let boundOutputScrollDom: HTMLElement | null = null
 
 function getScrollDom(handle: CodeEditorHandle | null): HTMLElement | null {
-  const view = handle?.getView?.() as ScrollableEditorView | null | undefined
+  const view = handle?.getView?.() as CodeMirrorViewLike | null | undefined
   return view?.scrollDOM instanceof HTMLElement ? view.scrollDOM : null
 }
 
@@ -87,6 +97,26 @@ function focusInputEditor(): void {
       focusTimer = undefined
     }, 200)
   })
+}
+
+async function handleInputPaste(event: ClipboardEvent): Promise<void> {
+  // Always intercept native paste in the input pane so clipboard reads pass through the
+  // plugin clipboard SDK and stay subject to the manifest's `clipboard.read` permission gate.
+  event.preventDefault()
+  event.stopPropagation()
+  try {
+    const { text } = await clipboard.read()
+    const view = inputEditorRef.value?.getView?.() as CodeMirrorViewLike | null | undefined
+    if (view?.state?.replaceSelection && view.dispatch) {
+      view.dispatch(view.state.replaceSelection(text))
+    }
+    else {
+      inputJson.value = text
+    }
+  }
+  catch (error) {
+    showNotification(formatClipboardError(error, 'read'), 'error')
+  }
 }
 
 function syncScrollDom(source: HTMLElement, target: HTMLElement): void {
@@ -125,32 +155,43 @@ function unbindEditorScrollSync(): void {
   boundOutputScrollDom = null
 }
 
-function bindEditorScrollSync(retriesLeft = 10): void {
-  if (scrollBindTimer !== undefined) {
-    window.clearTimeout(scrollBindTimer)
-    scrollBindTimer = undefined
-  }
+function bindEditorScrollSync(): boolean {
   const inputDom = getScrollDom(inputEditorRef.value)
   const outputDom = getScrollDom(outputEditorRef.value)
   if (!inputDom || !outputDom) {
-    if (retriesLeft > 0) {
-      scrollBindTimer = window.setTimeout(() => bindEditorScrollSync(retriesLeft - 1), 80)
-    }
-    return
+    return false
   }
   if (inputDom === boundInputScrollDom && outputDom === boundOutputScrollDom)
-    return
+    return true
 
   unbindEditorScrollSync()
   boundInputScrollDom = inputDom
   boundOutputScrollDom = outputDom
   boundInputScrollDom.addEventListener('scroll', handleInputScroll, { passive: true })
   boundOutputScrollDom.addEventListener('scroll', handleOutputScroll, { passive: true })
+  return true
+}
+
+function observeEditorsForScrollSync(): void {
+  if (bindEditorScrollSync() || typeof MutationObserver === 'undefined' || !editorsContainerRef.value) {
+    return
+  }
+  scrollReadyObserver?.disconnect()
+  scrollReadyObserver = new MutationObserver(() => {
+    if (bindEditorScrollSync()) {
+      scrollReadyObserver?.disconnect()
+      scrollReadyObserver = null
+    }
+  })
+  scrollReadyObserver.observe(editorsContainerRef.value, {
+    childList: true,
+    subtree: true,
+  })
 }
 
 function toggleFollowScroll(): void {
   followScroll.value = !followScroll.value
-  bindEditorScrollSync(0)
+  observeEditorsForScrollSync()
   if (followScroll.value && boundInputScrollDom && boundOutputScrollDom) {
     syncScrollDom(boundInputScrollDom, boundOutputScrollDom)
   }
@@ -175,8 +216,14 @@ watch(
   { immediate: true },
 )
 
-watch([outputLanguage, isDiffMode], () => {
-  void nextTick(() => bindEditorScrollSync(4))
+watch(outputSupportsStructuredMode, (supported) => {
+  if (!supported && outputViewMode.value !== 'code') {
+    outputViewMode.value = 'code'
+  }
+})
+
+watch([outputLanguage, isDiffMode, outputViewMode], () => {
+  void nextTick(() => observeEditorsForScrollSync())
 })
 
 // Handle keyboard shortcuts
@@ -190,7 +237,7 @@ function handleKeydown(e: KeyboardEvent) {
 onMounted(async () => {
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('focus', focusInputEditor)
-  bindEditorScrollSync()
+  observeEditorsForScrollSync()
   await forceMaxCoreBox()
   focusInputEditor()
 })
@@ -198,12 +245,11 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('focus', focusInputEditor)
+  scrollReadyObserver?.disconnect()
+  scrollReadyObserver = null
   unbindEditorScrollSync()
   if (focusTimer !== undefined) {
     window.clearTimeout(focusTimer)
-  }
-  if (scrollBindTimer !== undefined) {
-    window.clearTimeout(scrollBindTimer)
   }
   if (scrollSyncFrame !== undefined) {
     window.cancelAnimationFrame(scrollSyncFrame)
@@ -313,9 +359,17 @@ onUnmounted(() => {
     </header>
 
     <!-- Main content -->
-    <div flex="~ 1" min-h-0 overflow-hidden>
+    <div ref="editorsContainerRef" flex="~ 1" min-h-0 overflow-hidden>
       <!-- Left: Input Editor -->
-      <div flex="~ col" w="1/2" min-h-0 border-r border-gray-200 dark:border-gray-700>
+      <div
+        flex="~ col"
+        w="1/2"
+        min-h-0
+        border-r
+        border-gray-200
+        dark:border-gray-700
+        @paste.capture="handleInputPaste"
+      >
         <TxCodeEditor
           ref="inputEditorRef"
           v-model="inputJson"
@@ -327,7 +381,7 @@ onUnmounted(() => {
           :lint="true"
           :search="true"
           class="json-pane-editor h-full w-full"
-          @focus="bindEditorScrollSync(0)"
+          @focus="observeEditorsForScrollSync"
         />
       </div>
 
@@ -336,6 +390,7 @@ onUnmounted(() => {
         <TxCodeEditor
           ref="outputEditorRef"
           v-model="outputJson"
+          v-model:view-mode="outputViewMode"
           :language="outputEditorLanguage"
           :theme="editorTheme"
           :read-only="!isDiffMode"
@@ -346,7 +401,7 @@ onUnmounted(() => {
           :search="true"
           :view-mode-toggle="outputSupportsStructuredMode"
           class="json-pane-editor h-full w-full"
-          @focus="bindEditorScrollSync(0)"
+          @focus="observeEditorsForScrollSync"
         />
 
         <!-- Floating Toast Notification -->

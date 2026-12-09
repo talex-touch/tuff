@@ -8,6 +8,8 @@ import App from './App.vue'
 
 import '@unocss/reset/tailwind.css'
 import '@talex-touch/tuffex/base.css'
+import '@talex-touch/tuffex/icon/style.css'
+import '@talex-touch/tuffex/code-editor/style.css'
 import './styles/main.css'
 import 'uno.css'
 

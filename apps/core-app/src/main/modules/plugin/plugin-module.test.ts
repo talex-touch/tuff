@@ -552,7 +552,12 @@ vi.mock('./plugin-loaders', () => ({
   createPluginLoader: vi.fn()
 }))
 vi.mock('./widget/widget-issue', () => ({ isWidgetFeatureEnabled: vi.fn() }))
-vi.mock('./widget/widget-manager', () => ({ widgetManager: {} }))
+vi.mock('./widget/widget-manager', () => ({
+  widgetManager: {
+    handlePermissionGranted: vi.fn(),
+    handlePermissionRevoked: vi.fn()
+  }
+}))
 vi.mock('./plugin-preflight-helper', () => ({
   applyLoadedPluginPreflightState: vi.fn(),
   applyPluginPreflightFailure: vi.fn(),

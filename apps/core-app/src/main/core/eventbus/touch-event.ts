@@ -611,11 +611,14 @@ export class ProviderDeactivatedEvent implements ITouchEvent<TalexEvents> {
 
 // Permission Event Classes
 export class PermissionGrantedEvent implements ITouchEvent<TalexEvents> {
-  name: TalexEvents = TalexEvents.PERMISSION_GRANTED
-  pluginId: string
+  readonly name: TalexEvents = TalexEvents.PERMISSION_GRANTED
+  readonly pluginId: string
+  readonly permissionIds: readonly string[]
 
-  constructor(pluginId: string) {
+  constructor(pluginId: string, permissionIds: readonly string[] = []) {
     this.pluginId = pluginId
+    this.permissionIds = Object.freeze([...permissionIds])
+    Object.freeze(this)
   }
 }
 

@@ -55,6 +55,12 @@ describe('plugin-apply-install-utils', () => {
       )
     ).toBe('plugin.dropInstall.securityScanTotalLimitExceeded:null')
     expect(
+      resolvePluginApplyInstallErrorMessage(
+        'PLUGIN_SCAN_UNAVAILABLE: PLUGIN_SCAN_TOTAL_LIMIT_EXCEEDED',
+        translate
+      )
+    ).toBe('plugin.dropInstall.securityScanTotalLimitExceeded:null')
+    expect(
       resolvePluginApplyInstallErrorMessage('PLUGIN_SCAN_UNAVAILABLE: fail-closed', translate)
     ).toBe('plugin.dropInstall.securityScanUnavailable:null')
     expect(

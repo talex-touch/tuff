@@ -867,4 +867,49 @@ describe('WidgetManager precompiled widgets', () => {
       await fs.remove(root)
     }
   })
+
+  it('aborts an in-flight widget registration if window.widget is revoked or plugin is released mid-compile', async () => {
+    let releaseCompile!: (value: {
+      code: string
+      styles: string
+      dependencies: string[]
+      runtime: 'vue'
+    }) => void
+    mocks.compileWidgetSource.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseCompile = resolve
+        })
+    )
+
+    const manager = new WidgetManager()
+    const plugin = createPlugin()
+    const feature = createFeature()
+
+    const pending = manager.registerWidget(plugin, feature)
+    await vi.waitFor(() => {
+      expect(mocks.compileWidgetSource).toHaveBeenCalledTimes(1)
+    })
+
+    mocks.permissionGuardCheck.mockReturnValue({
+      allowed: false,
+      code: 'PERMISSION_DENIED',
+      reason: 'revoked mid-flight',
+      permissionId: 'window.widget',
+      pluginId: plugin.name
+    })
+    await manager.releasePlugin(plugin.name)
+
+    releaseCompile({
+      code: 'module.exports = {}',
+      styles: '',
+      dependencies: [],
+      runtime: 'vue'
+    })
+
+    const result = await pending
+    expect(result).toBeNull()
+    expect(mocks.broadcastToWindow).not.toHaveBeenCalled()
+    expect(mocks.watch).not.toHaveBeenCalled()
+  })
 })

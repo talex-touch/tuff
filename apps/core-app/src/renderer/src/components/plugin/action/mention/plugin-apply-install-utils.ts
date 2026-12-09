@@ -33,6 +33,9 @@ export function resolvePluginApplyInstallErrorMessage(
   }
 
   if (normalized.startsWith('PLUGIN_SCAN_UNAVAILABLE')) {
+    if (normalized.includes('PLUGIN_SCAN_TOTAL_LIMIT_EXCEEDED')) {
+      return t('plugin.dropInstall.securityScanTotalLimitExceeded')
+    }
     return t('plugin.dropInstall.securityScanUnavailable')
   }
 

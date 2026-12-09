@@ -2738,7 +2738,7 @@ export class PluginModule extends BaseModule {
         if (plugin instanceof TouchPlugin && syncPermissionMissingIssue(plugin)) {
           internals.emitIssueDelta?.(plugin)
         }
-        widgetManager.handlePermissionGranted(plugin, event, (target) =>
+        widgetManager.handlePermissionGranted?.(plugin, event, (target) =>
           internals.emitIssueDelta?.(target)
         )
 
@@ -2771,7 +2771,7 @@ export class PluginModule extends BaseModule {
         if (event.all === true || permissionIds.includes('storage.sqlite')) {
           void this.pluginSqliteResources.closePlugin(event.pluginId)
         }
-        widgetManager.handlePermissionRevoked(event.pluginId, permissionIds, event.all === true)
+        widgetManager.handlePermissionRevoked?.(event.pluginId, permissionIds, event.all === true)
       }
 
       touchEventBus.on(TalexEvents.PERMISSION_GRANTED, onPermissionGranted)

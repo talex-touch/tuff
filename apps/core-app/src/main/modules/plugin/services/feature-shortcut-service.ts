@@ -3,6 +3,7 @@ import type { IProviderActivate, ITuffIcon, TuffQuery } from '@talex-touch/utils
 import { getLogger } from '@talex-touch/utils/common/logger'
 import { PluginStatus } from '@talex-touch/utils/plugin'
 import { coreBoxManager } from '../../box-tool/core-box/manager'
+import pluginFeaturesAdapter from '../adapters/plugin-features-adapter'
 import { pluginModule } from '../plugin-module'
 import { PluginViewLoader } from '../view/plugin-view-loader'
 import type { TouchPlugin } from '../plugin'
@@ -48,6 +49,7 @@ function resolveFeatureShowInputForShortcut(feature: IPluginFeature): boolean {
 function buildShortcutActivation(plugin: ITouchPlugin, feature: IPluginFeature): IProviderActivate {
   const icon = plugin.icon as ITuffIcon | undefined
   const isWebcontent = feature.interaction?.type === 'webcontent'
+  const featureItem = pluginFeaturesAdapter.createTuffItem(plugin, feature)
   return {
     id: PLUGIN_FEATURES_PROVIDER_ID,
     name: plugin.name,
@@ -65,7 +67,7 @@ function buildShortcutActivation(plugin: ITouchPlugin, feature: IPluginFeature):
       pluginName: plugin.name,
       featureId: feature.id,
       pluginIcon: plugin.icon,
-      feature
+      feature: featureItem
     },
     hideResults: isWebcontent,
     showInput: resolveFeatureShowInputForShortcut(feature),
@@ -176,7 +178,15 @@ export async function triggerFeatureShortcut(id: string): Promise<boolean> {
     coreBoxManager.syncActivationState?.([activation])
     coreBoxManager.trigger(true, { triggeredByShortcut: true })
     try {
-      await PluginViewLoader.loadPluginView(plugin as TouchPlugin, feature, query)
+      const loaded = await PluginViewLoader.loadPluginView(plugin as TouchPlugin, feature, query)
+      if (loaded === null) {
+        await coreBoxManager.searchEngine?.deactivateProviders?.()
+        coreBoxManager.syncActivationState?.(null)
+        featureShortcutLog.warn(
+          `Feature shortcut ignored, view failed to load: ${target.featureId}`
+        )
+        return false
+      }
       // Re-sync after view attach in case the CoreBox window was created lazily during trigger(true).
       coreBoxManager.syncActivationState?.([activation])
       return true
@@ -202,6 +212,10 @@ export async function triggerFeatureShortcut(id: string): Promise<boolean> {
     // "do not activate", not failure) into `{ accepted, shouldActivate }`; the shortcut ran when
     // `accepted`.
     const verdict = await plugin.triggerFeature(feature, query)
+    if (!verdict.accepted && opensBox) {
+      await coreBoxManager.searchEngine?.deactivateProviders?.()
+      coreBoxManager.syncActivationState?.(null)
+    }
     return verdict.accepted
   } catch (error) {
     if (opensBox) {

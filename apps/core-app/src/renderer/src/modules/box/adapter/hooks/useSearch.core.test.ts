@@ -3134,13 +3134,14 @@ describe('useSearch CoreBox reopen behavior', () => {
       expect(() => structuredClone(latestPayload)).not.toThrow()
     })
 
-    it('broadcasts input to attached webcontent UI views without firing global search when hideResults is true', async () => {
+    it('broadcasts input to attached webcontent UI views without firing global search and clears loading when hideResults is true', async () => {
       const hook = useSearch(createBoxOptions(), createClipboardOptions())
       await flushPromises()
 
       state.searchRequests.length = 0
       state.send.mockClear()
 
+      hook.loading.value = true
       hook.activeActivations.value = [
         {
           id: 'plugin-features',
@@ -3160,6 +3161,46 @@ describe('useSearch CoreBox reopen behavior', () => {
       await hook.handleSearchImmediate({ force: true })
 
       expect(state.searchRequests).toHaveLength(0)
+      expect(hook.loading.value).toBe(false)
+    })
+
+    it('cancels pending empty-query search via cancelPendingSearch so stale snapshots cannot overwrite external activations', async () => {
+      let resolvePending!: (result: TuffSearchResult) => void
+      state.searchResultForRequest = () =>
+        new Promise<TuffSearchResult>((resolve) => {
+          resolvePending = resolve
+        })
+
+      const hook = useSearch(createBoxOptions(), createClipboardOptions())
+      await flushPromises()
+
+      void hook.handleSearchImmediate({ force: true })
+      await flushPromises()
+      expect(resolvePending).toBeTypeOf('function')
+
+      hook.cancelPendingSearch()
+      const externalActivation = [
+        {
+          id: 'plugin-features',
+          name: 'clipboard-history',
+          hideResults: true,
+          showInput: true,
+          meta: {
+            pluginName: 'clipboard-history',
+            featureId: 'clipboard-history'
+          }
+        }
+      ]
+      hook.activeActivations.value = externalActivation
+
+      resolvePending({
+        ...createSearchResult('', 999),
+        activate: []
+      })
+      await flushPromises()
+
+      expect(hook.activeActivations.value).toEqual(externalActivation)
+      expect(hook.loading.value).toBe(false)
     })
   })
 })

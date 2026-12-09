@@ -155,7 +155,10 @@ export function resolveStoreInstallFailureReason(
     return t(`store.installation.reasons.${reasonKey}`)
   }
 
-  if (normalized.startsWith('PLUGIN_SCAN_BLOCKED')) {
+  if (
+    normalized.startsWith('PLUGIN_SCAN_BLOCKED') ||
+    normalized.startsWith('PLUGIN_SCAN_UNAVAILABLE')
+  ) {
     if (normalized.includes('PLUGIN_SCAN_FILE_LIMIT_EXCEEDED')) {
       return t('store.installation.reasons.securityScanFileLimitExceeded')
     }

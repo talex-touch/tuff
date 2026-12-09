@@ -248,4 +248,30 @@ describe('plugin security scan', () => {
       location: { path: 'secrets.js', line: 1 },
     })
   })
+
+  it('emits PLUGIN_SCAN_TOTAL_LIMIT_EXCEEDED for total byte overflow while preserving PLUGIN_SCAN_INPUT_LIMIT_EXCEEDED for file count overflow', () => {
+    const oversizedTotalFiles = Array.from({ length: 9 }, (_, index) => ({
+      path: `assets/chunk-${index}.bin`,
+      size: 2 * 1024 * 1024,
+      sha256: ARTIFACT_SHA256,
+      kind: 'binary' as const,
+    }))
+    const totalOverflow = scan(oversizedTotalFiles)
+    expect(totalOverflow).toMatchObject({
+      decision: 'unavailable',
+      failure: { code: 'PLUGIN_SCAN_TOTAL_LIMIT_EXCEEDED' },
+    })
+
+    const tooManyFiles = Array.from({ length: 4_097 }, (_, index) => ({
+      path: `assets/file-${index}.txt`,
+      size: 1,
+      sha256: ARTIFACT_SHA256,
+      kind: 'binary' as const,
+    }))
+    const fileCountOverflow = scan(tooManyFiles)
+    expect(fileCountOverflow).toMatchObject({
+      decision: 'unavailable',
+      failure: { code: 'PLUGIN_SCAN_INPUT_LIMIT_EXCEEDED' },
+    })
+  })
 })
