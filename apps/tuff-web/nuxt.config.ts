@@ -63,6 +63,11 @@ const tuffexUtilsDirectNitroAliases = Object.fromEntries(
   ]),
 )
 
+const tuffexFxSrcRoot = resolve(currentDir, '../../packages/tuffex-fx/src')
+const tuffexFxDistRoot = resolve(currentDir, '../../packages/tuffex-fx/dist')
+const tuffexFxEntry = useTuffexSource ? `${tuffexFxSrcRoot}/$1/index.ts` : `${tuffexFxDistRoot}/$1/index.js`
+const tuffexFxTypePathEntry = useTuffexSource ? `${tuffexFxSrcRoot}/*/index.ts` : `${tuffexFxDistRoot}/*/index.d.ts`
+
 const DEFERRED_CHUNK_PATTERN = /(?:^|\/)(?:mermaid|katex|EventHorizon|TouchAurora|TouchRay|TuffPromoVideoModal|FlipDialog|ogl|gsap|VortexBackground|simplex-noise)/i
 
 const tuffWebPrerenderRoutes = createTuffWebPrerenderRoutes(currentDir)
@@ -152,6 +157,7 @@ export default defineNuxtConfig({
       '@talex-touch/utils',
       '@talex-touch/tuffex',
       '@talex-touch/tuffex-core',
+      '@talex-touch/tuffex-fx',
     ],
   },
 
@@ -221,8 +227,14 @@ export default defineNuxtConfig({
     resolve: {
       alias: [
         { find: /^@talex-touch\/tuff-business$/, replacement: tuffBusinessSourceEntry },
+        { find: /^@tuffex-fx-components\/(.+)$/, replacement: tuffexFxEntry },
+        { find: /^@talex-touch\/tuffex-fx$/, replacement: useTuffexSource ? resolve(tuffexFxSrcRoot, 'index.ts') : resolve(tuffexFxDistRoot, 'index.js') },
+        { find: /^@talex-touch\/tuffex-fx\/style\.css$/, replacement: resolve(tuffexFxDistRoot, 'style.css') },
+        { find: /^@talex-touch\/tuffex-fx\/([^/]+)\/style\.css$/, replacement: resolve(tuffexFxDistRoot, '$1/style.css') },
+        { find: /^@talex-touch\/tuffex-fx\/([a-z0-9-]+)$/, replacement: tuffexFxEntry },
         { find: /^@tuffex-components\/(.+)$/, replacement: tuffexComponentEntry },
         { find: /^@talex-touch\/tuffex$/, replacement: useTuffexSource ? tuffexSourceEntry : tuffexDistEntry },
+        { find: /^@talex-touch\/tuffex\/mixins\.scss$/, replacement: resolve(currentDir, '../../packages/tuffex/packages/components/style/mixins.scss') },
         { find: /^@talex-touch\/tuffex\/utils\/(.+)$/, replacement: tuffexUtilsSubpathEntry },
         { find: /^@talex-touch\/tuffex\/utils$/, replacement: tuffexDistUtilsEntry },
         { find: /^@talex-touch\/tuffex\/base\.css$/, replacement: tuffexBaseStyleEntry },
@@ -251,6 +263,9 @@ export default defineNuxtConfig({
       compilerOptions: {
         paths: {
           '@talex-touch/tuff-business': [tuffBusinessSourceEntry],
+          '@tuffex-fx-components/*': [tuffexFxTypePathEntry],
+          '@talex-touch/tuffex-fx': [useTuffexSource ? resolve(tuffexFxSrcRoot, 'index.ts') : resolve(tuffexFxDistRoot, 'index.d.ts')],
+          '@talex-touch/tuffex-fx/*': [tuffexFxTypePathEntry],
           '@tuffex-components/*': [tuffexComponentTypePathEntry],
           '@talex-touch/tuffex': [useTuffexSource ? tuffexSourceEntry : tuffexDistEntry],
           '@talex-touch/tuffex/base.css': [tuffexBaseStyleEntry],

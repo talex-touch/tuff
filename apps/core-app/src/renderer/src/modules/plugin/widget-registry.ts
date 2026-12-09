@@ -18,7 +18,7 @@ import { PollingService } from '@talex-touch/utils/common/utils/polling'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { AppEvents, PluginEvents } from '@talex-touch/utils/transport/events'
 import * as Tuffex from '@talex-touch/tuffex'
-import * as TuffexAiElements from '@talex-touch/tuffex/ai-elements'
+import * as TuffexAiElements from '@talex-touch/tuffex-ai/ai-elements'
 import * as Vue from 'vue'
 import {
   getCustomRenderer,
@@ -946,7 +946,8 @@ const preloadedModuleCache: Record<string, unknown> = {
   '@talex-touch/utils/plugin': TalexPlugin,
   '@talex-touch/utils/plugin/sdk': TalexPluginSdk,
   '@talex-touch/tuffex': Tuffex,
-  '@talex-touch/tuffex/ai-elements': TuffexAiElements
+  '@talex-touch/tuffex/ai-elements': TuffexAiElements,
+  '@talex-touch/tuffex-ai/ai-elements': TuffexAiElements
 }
 
 function resolveTalexTouchModule(moduleName: string): unknown {

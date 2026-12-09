@@ -198,7 +198,7 @@ vi.mock('@talex-touch/tuffex/dropdown-menu', () => ({
   }
 }))
 
-vi.mock('@talex-touch/tuffex/terminal', () => ({
+vi.mock('@talex-touch/tuffex-terminal/terminal', () => ({
   TxTerminal: {
     name: 'TxTerminal',
     emits: ['ready', 'data', 'resize'],

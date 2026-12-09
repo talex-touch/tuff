@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useLiquidDrag } from '@talex-touch/tuffex/glass-surface'
+import { useLiquidDrag } from '@talex-touch/tuffex-fx/glass-surface'
 import { useReducedMotion } from '@talex-touch/tuffex/utils'
 import type { ComponentPublicInstance } from 'vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from 'vue'

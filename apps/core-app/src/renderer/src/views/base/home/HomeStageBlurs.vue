@@ -1,5 +1,5 @@
 <script lang="ts" name="HomeStageBlurs" setup>
-import { TxGradualBlur } from '@talex-touch/tuffex/gradual-blur'
+import { TxGradualBlur } from '@talex-touch/tuffex-fx/gradual-blur'
 
 /**
  * Top and bottom edge fades over `.HomePage-Body` while a conversation stream is active. Rendered

@@ -1,7 +1,7 @@
 <script lang="ts" name="HomePet" setup>
 import type { PetHost } from './usePetController'
 import type { PetPose } from './pet-motion'
-import { TxMiko } from '@talex-touch/tuffex/miko'
+import { TxMiko } from '@talex-touch/tuffex-ai/miko'
 import { hasDocument, hasWindow } from '@talex-touch/utils/env'
 import { computed, onActivated, onDeactivated, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'

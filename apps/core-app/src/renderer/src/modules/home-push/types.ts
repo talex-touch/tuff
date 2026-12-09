@@ -1,4 +1,4 @@
-import type { ChoiceOption, ChoiceStep } from '@talex-touch/tuffex/choice-card'
+import type { ChoiceOption, ChoiceStep } from '@talex-touch/tuffex-ai/choice-card'
 import type { LocalAiSessionTarget } from '~/modules/conversation/local-ai-session-entry'
 
 /** The guide's first-page categories, in display order (see `HOME_GUIDE_CATEGORY_IDS`). */

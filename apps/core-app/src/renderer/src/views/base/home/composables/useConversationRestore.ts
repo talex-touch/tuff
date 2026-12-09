@@ -1,5 +1,5 @@
-import type { TxConversationStreamInstance } from '@talex-touch/tuffex/conversation-stream'
-import { resetRemoteImagePolicy } from '@talex-touch/tuffex/stream-markdown'
+import type { TxConversationStreamInstance } from '@talex-touch/tuffex-ai/conversation-stream'
+import { resetRemoteImagePolicy } from '@talex-touch/tuffex-ai/stream-markdown'
 import type { Ref } from 'vue'
 import { nextTick, watch } from 'vue'
 import { useRoute } from 'vue-router'

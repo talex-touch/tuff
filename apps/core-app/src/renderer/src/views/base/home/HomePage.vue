@@ -1,5 +1,5 @@
 <script lang="ts" name="HomePage" setup>
-import type { CodeRunPayload } from '@talex-touch/tuffex/code-stream'
+import type { CodeRunPayload } from '@talex-touch/tuffex-ai/code-stream'
 import type {
   WorkspaceQueueDeliveryMode,
   WorkspaceQueuedInput

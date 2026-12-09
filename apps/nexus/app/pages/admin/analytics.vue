@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxCard } from '@talex-touch/tuffex/card'
-import type { MapGeoJson } from '@talex-touch/tuffex/charts'
+import type { MapGeoJson } from '@talex-touch/tuffex-charts/charts'
 import type { EChartsOption } from 'echarts'
 import { TxCheckbox } from '@talex-touch/tuffex/checkbox'
 import { TxEmptyState } from '@talex-touch/tuffex/empty-state'
@@ -21,14 +21,14 @@ import {
 } from '~/utils/admin-analytics'
 import { requestJson } from '~/utils/request'
 
-type TuffexChartsModule = typeof import('@talex-touch/tuffex/charts')
+type TuffexChartsModule = typeof import('@talex-touch/tuffex-charts/charts')
 type AnalyticsChartExportKey = 'TxBarChart' | 'TxBubbleMap' | 'TxChoroplethMap' | 'TxEChart'
 
 const emptyServerChartComponent = { render: () => null }
 function loadAnalyticsChart<K extends AnalyticsChartExportKey>(key: K): Promise<TuffexChartsModule[K]> {
   if (import.meta.server)
     return Promise.resolve(emptyServerChartComponent as unknown as TuffexChartsModule[K])
-  return import('@talex-touch/tuffex/charts').then(module => module[key])
+  return import('@talex-touch/tuffex-charts/charts').then(module => module[key])
 }
 
 // Keep `@talex-touch/tuffex/charts` (d3-geo/scale/shape + ECharts wrappers) out of the SSR Worker;

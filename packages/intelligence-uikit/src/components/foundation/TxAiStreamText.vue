@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import type { TxAiStreamTextProps } from '../../types'
-import type { StreamRevealPreset } from '@talex-touch/tuffex/stream-text'
+import type { StreamRevealPreset } from '@talex-touch/tuffex-ai/stream-text'
 import { computed } from 'vue'
-import { TxStreamText } from '@talex-touch/tuffex/stream-text'
+import { TxStreamText } from '@talex-touch/tuffex-ai/stream-text'
 
 defineOptions({
   name: 'TxAiStreamText',

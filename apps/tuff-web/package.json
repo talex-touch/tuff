@@ -23,6 +23,7 @@
     "@talex-touch/tuff-business": "workspace:*",
     "@talex-touch/tuffex": "workspace:*",
     "@talex-touch/tuffex-core": "workspace:*",
+    "@talex-touch/tuffex-fx": "workspace:*",
     "@talex-touch/utils": "workspace:*",
     "gsap": "catalog:",
     "h3": "catalog:",

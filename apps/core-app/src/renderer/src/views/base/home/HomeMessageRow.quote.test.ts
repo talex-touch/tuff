@@ -39,18 +39,18 @@ vi.mock('@talex-touch/intelligence-uikit', () => ({
   }
 }))
 
-vi.mock('@talex-touch/tuffex/message-actions', () => ({
+vi.mock('@talex-touch/tuffex-ai/message-actions', () => ({
   TxMessageActions: {
     props: ['copyText'],
     template: '<div data-testid="msg-actions-stub" :data-copy="copyText" />'
   }
 }))
 
-vi.mock('@talex-touch/tuffex/attachment-tray', () => ({
+vi.mock('@talex-touch/tuffex-ai/attachment-tray', () => ({
   TxAttachmentTray: { template: '<div />' }
 }))
 
-vi.mock('@talex-touch/tuffex/voice-clip', () => ({
+vi.mock('@talex-touch/tuffex-ai/voice-clip', () => ({
   TxVoiceClip: { template: '<div />' }
 }))
 

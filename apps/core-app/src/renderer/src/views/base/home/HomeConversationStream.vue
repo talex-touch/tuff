@@ -1,11 +1,14 @@
 <script lang="ts" name="HomeConversationStream" setup>
 import type { TxAiSpeakState } from '@talex-touch/intelligence-uikit'
-import type { TxConversationStreamInstance } from '@talex-touch/tuffex/conversation-stream'
-import type { CodeRunPayload, StreamMarkdownCodePreview } from '@talex-touch/tuffex/stream-markdown'
+import type { TxConversationStreamInstance } from '@talex-touch/tuffex-ai/conversation-stream'
+import type {
+  CodeRunPayload,
+  StreamMarkdownCodePreview
+} from '@talex-touch/tuffex-ai/stream-markdown'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
 import type { DictationClip } from './composer/useComposerDictation'
 import { aggregateTurnMetrics } from '@talex-touch/intelligence-uikit/utils'
-import { TxConversationStream } from '@talex-touch/tuffex/conversation-stream'
+import { TxConversationStream } from '@talex-touch/tuffex-ai/conversation-stream'
 import { computed, ref } from 'vue'
 import { VOICE_DRAFT_ID } from './composables/useHomeDictation'
 import HomeVoiceDraft from './composer/HomeVoiceDraft.vue'

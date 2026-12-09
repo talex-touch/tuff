@@ -1,4 +1,4 @@
-import type { AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
+import type { AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
 import type { AgentToolConfirmRequest } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 import type { ConversationError } from './conversation-error-display'
 import type { ConversationMessage, ConversationMessageStatus } from './useHomeConversation'

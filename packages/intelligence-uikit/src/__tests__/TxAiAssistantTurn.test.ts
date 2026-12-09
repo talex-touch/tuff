@@ -1,4 +1,4 @@
-import type { AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
+import type { AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
 import type { TxAiAssistantTurnProps, TxAiSegment, TxAiWidgetSandbox } from '../types'
 import { CHART_RESULT_PREFIX, FORM_RESULT_PREFIX, WIDGET_RESULT_PREFIX } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
@@ -8,7 +8,7 @@ import TxAiAssistantTurn from '../components/conversation/TxAiAssistantTurn.vue'
 
 // Canvas is the only external rendering boundary; tool cards and action controls are real.
 vi.mock('echarts', () => ({ init: () => ({ setOption() {}, resize() {}, dispose() {} }) }))
-vi.mock('@talex-touch/tuffex/thinking-orb', () => ({ TxThinkingOrb: { name: 'TxThinkingOrb', props: ['label'], template: '<span class="mock-thinking-orb">{{ label }}</span>' } }))
+vi.mock('@talex-touch/tuffex-ai/thinking-orb', () => ({ TxThinkingOrb: { name: 'TxThinkingOrb', props: ['label'], template: '<span class="mock-thinking-orb">{{ label }}</span>' } }))
 enableAutoUnmount(afterEach)
 
 function tool(overrides: Partial<AiToolCallPart> = {}): AiToolCallPart {

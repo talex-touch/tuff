@@ -21,11 +21,11 @@ import '@talex-touch/tuffex/checkbox/style.css'
 import '@talex-touch/tuffex/slider/style.css'
 import '@talex-touch/tuffex/card/style.css'
 import '@talex-touch/tuffex/badge/style.css'
-import '@talex-touch/tuffex/stream-markdown/style.css'
+import '@talex-touch/tuffex-ai/stream-markdown/style.css'
 import '@talex-touch/tuffex/base-anchor/style.css'
-import '@talex-touch/tuffex/base-surface/style.css'
+import '@talex-touch/tuffex-fx/base-surface/style.css'
 import '@talex-touch/tuffex/card-item/style.css'
-import '@talex-touch/tuffex/text-morph/style.css'
+import '@talex-touch/tuffex-fx/text-morph/style.css'
 
 const FORM_FIELD_TYPES = new Set([
   'Input',

@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import AskPanel from '../../../../../../../plugins/touch-intelligence/widgets/ask-panel.vue'
 
-vi.mock('@talex-touch/tuffex/ai-elements', () => ({
+vi.mock('@talex-touch/tuffex-ai/ai-elements', () => ({
   TxAiConversation: {
     name: 'TxAiConversation',
     props: ['messages'],

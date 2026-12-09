@@ -26,9 +26,16 @@ const TUFFEX_VARS_PATH = resolve(
 )
 const BASE_SURFACE_PATH = resolve(
   REPO_ROOT,
-  'packages/tuffex/packages/components/src/base-surface/src/TxBaseSurface.vue'
+  'packages/tuffex-fx/src/base-surface/src/TxBaseSurface.vue'
 )
-const TUFFEX_SRC_ROOT = resolve(REPO_ROOT, 'packages/tuffex/packages/components/src')
+const TUFFEX_SRC_ROOTS = [
+  resolve(REPO_ROOT, 'packages/tuffex/packages/components/src'),
+  resolve(REPO_ROOT, 'packages/tuffex-fx/src'),
+  resolve(REPO_ROOT, 'packages/tuffex-ai/src'),
+  resolve(REPO_ROOT, 'packages/tuffex-charts/src'),
+  resolve(REPO_ROOT, 'packages/tuffex-editors/src'),
+  resolve(REPO_ROOT, 'packages/tuffex-terminal/src')
+]
 const CORE_PRIMITIVES_DOC_PATH = resolve(REPO_ROOT, 'docs/design/tds/core-primitives.md')
 
 type Rgba = [number, number, number, number]
@@ -332,22 +339,22 @@ describe('WCAG 2.1 AA (>= 4.5:1) contrast contracts across all four theme ramps'
   }
 })
 
-describe('TDS default Refraction material & 36 Core Primitives integrity', () => {
-  it('pins default surface mode to refraction and default renderer to css in TxBaseSurface.vue', () => {
-    expect(catalog.materials.defaultSurface).toBe('refraction')
+describe('TDS default solid surface, opt-in Refraction material & 36 Core Primitives integrity', () => {
+  it('pins default surface mode to solid and default refraction renderer to css in TxBaseSurface.vue', () => {
+    expect(catalog.materials.defaultSurface).toBe('solid')
     expect(catalog.materials.refraction.rendererDefault).toBe('css')
-    expect(baseSurfaceSource).toMatch(/mode:\s*'refraction'/)
+    expect(baseSurfaceSource).toMatch(/mode:\s*'solid'/)
     expect(baseSurfaceSource).toMatch(/refractionRenderer:\s*'css'/)
   })
 
-  it('verifies every TDS Core primitive module exists under packages/tuffex/packages/components/src and is documented', () => {
+  it('verifies every TDS Core primitive module exists across TuffEx modular packages and is documented', () => {
     const { count, modules } = catalog.corePrimitives
     const corePrimitivesDoc = readFileSync(CORE_PRIMITIVES_DOC_PATH, 'utf8')
     expect(modules).toHaveLength(count)
     expect(new Set(modules).size).toBe(count)
     for (const mod of modules) {
-      const entry = resolve(TUFFEX_SRC_ROOT, mod, 'index.ts')
-      expect(existsSync(entry), `Missing TuffEx core primitive module: ${mod}/index.ts`).toBe(true)
+      const found = TUFFEX_SRC_ROOTS.some((root) => existsSync(resolve(root, mod, 'index.ts')))
+      expect(found, `Missing TuffEx core primitive module: ${mod}/index.ts`).toBe(true)
       expect(
         corePrimitivesDoc,
         `Module ${mod} missing from docs/design/tds/core-primitives.md`

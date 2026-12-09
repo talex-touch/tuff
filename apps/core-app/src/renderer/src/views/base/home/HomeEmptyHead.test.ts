@@ -12,7 +12,7 @@ vi.mock('vue-i18n', () => ({
 const mikoMounts = vi.fn()
 const mikoUnmounts = vi.fn()
 
-vi.mock('@talex-touch/tuffex/miko', () => ({
+vi.mock('@talex-touch/tuffex-ai/miko', () => ({
   TxMiko: defineComponent({
     name: 'TxMiko',
     props: {
@@ -33,7 +33,7 @@ vi.mock('@talex-touch/tuffex/miko', () => ({
   })
 }))
 
-vi.mock('@talex-touch/tuffex/motion-text', () => ({
+vi.mock('@talex-touch/tuffex-fx/motion-text', () => ({
   TxMotionText: defineComponent({
     name: 'TxMotionText',
     props: { text: { type: String, default: '' } },

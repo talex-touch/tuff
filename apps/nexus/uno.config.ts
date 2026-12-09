@@ -8,10 +8,10 @@ import {
   transformerVariantGroup,
 } from 'unocss'
 import presetWebFonts from '@unocss/preset-web-fonts'
-import { MARKDOWN_EDITOR_ICON_CLASSES } from '../../packages/tuffex/packages/components/src/markdown-editor/src/toolbar-icons'
+import { MARKDOWN_EDITOR_ICON_CLASSES } from '../../packages/tuffex-editors/src/markdown-editor/src/toolbar-icons'
 
 const markdownEditorToolbarIcons = fileURLToPath(
-  new URL('../../packages/tuffex/packages/components/src/markdown-editor/src/toolbar-icons.ts', import.meta.url),
+  new URL('../../packages/tuffex-editors/src/markdown-editor/src/toolbar-icons.ts', import.meta.url),
 )
 
 const useWebFonts = process.env.NUXT_DISABLE_WEB_FONTS !== 'true'

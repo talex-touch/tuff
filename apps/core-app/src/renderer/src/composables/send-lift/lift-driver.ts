@@ -1,5 +1,5 @@
 import type { LiftRect, LiftSpring } from './score'
-import { springSteps } from '@talex-touch/tuffex/fusion-surface'
+import { springSteps } from '@talex-touch/tuffex-fx/fusion-surface'
 import { fillAt, LIFT_SCORE, rampedSpring, rectGap, travelProgress } from './score'
 
 /**

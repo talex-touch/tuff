@@ -2,7 +2,7 @@ import type {
   AiMessagePart,
   AiReasoningPart,
   AiToolCallPart
-} from '@talex-touch/tuffex/ai-elements'
+} from '@talex-touch/tuffex-ai/ai-elements'
 import type {
   IntelligencePartEvent,
   IntelligenceStreamEvent,

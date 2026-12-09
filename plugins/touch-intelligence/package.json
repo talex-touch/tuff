@@ -24,6 +24,7 @@
   "dependencies": {
     "@talex-touch/tuff-intelligence": "workspace:^",
     "@talex-touch/tuffex": "workspace:^",
+    "@talex-touch/tuffex-ai": "workspace:^",
     "@talex-touch/utils": "workspace:^",
     "vue": "catalog:frontend"
   },

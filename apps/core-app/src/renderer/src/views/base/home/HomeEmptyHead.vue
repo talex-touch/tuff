@@ -1,7 +1,7 @@
 <script lang="ts" name="HomeEmptyHead" setup>
-import type { MikoState } from '@talex-touch/tuffex/miko'
-import { TxMiko } from '@talex-touch/tuffex/miko'
-import { TxMotionText } from '@talex-touch/tuffex/motion-text'
+import type { MikoState } from '@talex-touch/tuffex-ai/miko'
+import { TxMiko } from '@talex-touch/tuffex-ai/miko'
+import { TxMotionText } from '@talex-touch/tuffex-fx/motion-text'
 import { TxSkeleton } from '@talex-touch/tuffex/skeleton'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'

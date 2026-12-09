@@ -1,7 +1,7 @@
 <script lang="ts" name="HerdrConversationStage" setup>
 import type { StatusTone } from '@talex-touch/tuffex/status-badge'
-import type { CodeRunPayload } from '@talex-touch/tuffex/stream-markdown'
-import type { TerminalInstance, TerminalSize } from '@talex-touch/tuffex/terminal'
+import type { CodeRunPayload } from '@talex-touch/tuffex-ai/stream-markdown'
+import type { TerminalInstance, TerminalSize } from '@talex-touch/tuffex-terminal/terminal'
 import type {
   HerdrOscState,
   HerdrStreamClosedPayload,
@@ -16,7 +16,7 @@ import type { WorkspaceFileAiActionPayload } from '~/components/preview/workspac
 import { useThinkingTicker } from '@talex-touch/intelligence-uikit/utils'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxStatusHint } from '@talex-touch/tuffex/status-hint'
-import { TxTerminal } from '@talex-touch/tuffex/terminal'
+import { TxTerminal } from '@talex-touch/tuffex-terminal/terminal'
 import {
   computed,
   nextTick,

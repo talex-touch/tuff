@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TxAiMotionPreset, TxAiThinkingProps } from '../../types'
-import { TxTypingIndicator } from '@talex-touch/tuffex/chat'
+import { TxTypingIndicator } from '@talex-touch/tuffex-ai/chat'
 import { computed, onMounted, ref, watch } from 'vue'
 
 interface Props extends TxAiThinkingProps {

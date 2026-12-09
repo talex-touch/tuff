@@ -94,6 +94,39 @@ const tuffexUtilsDirectNitroAliases = Object.fromEntries(
       : resolve(tuffexDistRoot, `utils/internal/${subpath}.js`),
   ]),
 )
+const tuffexLayer2Specs = [
+  { slug: 'tuffex-fx', alias: '@tuffex-fx-components' },
+  { slug: 'tuffex-charts', alias: '@tuffex-charts-components' },
+] as const
+
+const tuffexLayer2ViteAliases = tuffexLayer2Specs.flatMap(({ slug, alias }) => {
+  const srcRoot = resolve(currentDir, `../../packages/${slug}/src`)
+  const distRoot = resolve(currentDir, `../../packages/${slug}/dist`)
+  const entryBase = useTuffexSource ? `${srcRoot}/$1/index.ts` : `${distRoot}/$1/index.js`
+  return [
+    { find: new RegExp(`^${alias}/(.+)$`), replacement: entryBase },
+    { find: new RegExp(`^@talex-touch/${slug}$`), replacement: useTuffexSource ? resolve(srcRoot, 'index.ts') : resolve(distRoot, 'index.js') },
+    { find: new RegExp(`^@talex-touch/${slug}/style\\.css$`), replacement: resolve(distRoot, 'style.css') },
+    { find: new RegExp(`^@talex-touch/${slug}/([^/]+)/style\\.css$`), replacement: resolve(distRoot, '$1/style.css') },
+    { find: new RegExp(`^@talex-touch/${slug}/([a-z0-9-]+)$`), replacement: entryBase },
+  ]
+})
+
+const tuffexLayer2TsPaths: Record<string, string[]> = Object.fromEntries(
+  tuffexLayer2Specs.flatMap(({ slug, alias }) => {
+    const srcRoot = resolve(currentDir, `../../packages/${slug}/src`)
+    const distRoot = resolve(currentDir, `../../packages/${slug}/dist`)
+    const compType = useTuffexSource ? `${srcRoot}/*/index.ts` : `${distRoot}/*/index.d.ts`
+    return [
+      [`${alias}/*`, [compType]],
+      [`@talex-touch/${slug}`, [useTuffexSource ? resolve(srcRoot, 'index.ts') : resolve(distRoot, 'index.d.ts')]],
+      [`@talex-touch/${slug}/style.css`, [resolve(distRoot, 'style.css')]],
+      [`@talex-touch/${slug}/*/style.css`, [resolve(distRoot, '*/style.css')]],
+      [`@talex-touch/${slug}/*`, [compType]],
+    ]
+  }),
+)
+
 const requireFromConfig = createRequire(import.meta.url)
 
 /**
@@ -478,6 +511,8 @@ export default defineNuxtConfig({
       '@talex-touch/utils',
       '@talex-touch/tuffex',
       '@talex-touch/tuffex-core',
+      '@talex-touch/tuffex-fx',
+      '@talex-touch/tuffex-charts',
     ],
   },
 
@@ -651,8 +686,10 @@ export default defineNuxtConfig({
         { find: /^next-auth\/core$/, replacement: nextAuthCoreEntry },
         ...(useVueDevtoolsApiNoop ? [{ find: /^@vue\/devtools-api$/, replacement: vueDevtoolsApiNoopEntry }] : []),
         { find: /^@talex-touch\/tuff-business$/, replacement: tuffBusinessSourceEntry },
+        ...tuffexLayer2ViteAliases,
         { find: /^@tuffex-components\/(.+)$/, replacement: tuffexComponentAutoImportEntry },
         { find: /^@talex-touch\/tuffex$/, replacement: useTuffexSource ? tuffexSourceEntry : tuffexDistEntry },
+        { find: /^@talex-touch\/tuffex\/mixins\.scss$/, replacement: resolve(currentDir, '../../packages/tuffex/packages/components/style/mixins.scss') },
         { find: /^@talex-touch\/tuffex\/utils\/(.+)$/, replacement: tuffexUtilsSubpathEntry },
         { find: /^@talex-touch\/tuffex\/utils$/, replacement: tuffexDistUtilsEntry },
         { find: /^@talex-touch\/tuffex\/base\.css$/, replacement: tuffexBaseStyleEntry },
@@ -682,6 +719,7 @@ export default defineNuxtConfig({
       compilerOptions: {
         paths: {
           '@talex-touch/tuff-business': [tuffBusinessSourceEntry],
+          ...tuffexLayer2TsPaths,
           '@tuffex-components/*': [tuffexComponentTypePathEntry],
           '@talex-touch/tuffex': [useTuffexSource ? tuffexSourceEntry : tuffexDistEntry],
           '@talex-touch/tuffex/base.css': [tuffexBaseStyleEntry],

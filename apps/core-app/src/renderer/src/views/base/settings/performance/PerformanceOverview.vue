@@ -3,7 +3,7 @@ import type { PerformanceResourceReport } from '@talex-touch/utils/transport/eve
 import type { PerformanceHistoryPoint } from './usePerformanceReport'
 import { TxCard } from '@talex-touch/tuffex/card'
 import { TxSkeleton } from '@talex-touch/tuffex/skeleton'
-import { TxSparkChart } from '@talex-touch/tuffex/spark-chart'
+import { TxSparkChart } from '@talex-touch/tuffex-charts/spark-chart'
 import { TxStatCard } from '@talex-touch/tuffex/stat-card'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'

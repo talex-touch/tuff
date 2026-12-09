@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { TerminalInstance, TerminalSize } from '@talex-touch/tuffex/terminal'
+import type { TerminalInstance, TerminalSize } from '@talex-touch/tuffex-terminal/terminal'
 import type { TerminalSessionHandle } from '@talex-touch/utils/transport/sdk/domains/terminal'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TxTerminal } from '@talex-touch/tuffex/terminal'
+import { TxTerminal } from '@talex-touch/tuffex-terminal/terminal'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { createTerminalSdk } from '@talex-touch/utils/transport/sdk/domains/terminal'
 import { nextTick, onBeforeUnmount, ref } from 'vue'

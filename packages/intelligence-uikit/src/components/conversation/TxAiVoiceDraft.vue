@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TxAiVoiceDraftProps } from '../../types'
-import { TxVoiceBeam } from '@talex-touch/tuffex/voice-beam'
+import { TxVoiceBeam } from '@talex-touch/tuffex-fx/voice-beam'
 import { computed } from 'vue'
 import { formatAiElapsed, voiceGlowDriveLevel } from '../../utils/composer-state'
 

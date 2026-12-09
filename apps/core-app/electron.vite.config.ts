@@ -63,20 +63,83 @@ const isTruthyEnv = (value: string | undefined): boolean => {
 const disableSentry = isTruthyEnv(process.env.SENTRY_DISABLE)
 const uploadSentrySourcemaps =
   isTruthyEnv(process.env.SENTRY_UPLOAD_SOURCEMAPS) && Boolean(process.env.SENTRY_AUTH_TOKEN)
+const tuffexLayer2Packages = [
+  'tuffex-fx',
+  'tuffex-ai',
+  'tuffex-charts',
+  'tuffex-editors',
+  'tuffex-terminal'
+]
+const tuffexLayer2Aliases = isProduction
+  ? []
+  : tuffexLayer2Packages.flatMap((pkg) => {
+      const pkgRoot = path.join(workspaceRoot, 'packages', pkg)
+      return [
+        {
+          find: new RegExp(`^@talex-touch/${pkg}/style\\.css$`),
+          replacement: path.join(pkgRoot, 'dist', 'style.css')
+        },
+        {
+          find: new RegExp(`^@talex-touch/${pkg}/([^/]+)/style\\.css$`),
+          replacement: path.join(pkgRoot, 'dist', '$1', 'style.css')
+        },
+        ...(pkg === 'tuffex-fx'
+          ? [
+              {
+                find: /^@talex-touch\/tuffex-fx\/surface-provider$/,
+                replacement: path.join(pkgRoot, 'src', 'surface-provider.ts')
+              },
+              {
+                find: /^@talex-touch\/tuffex-fx\/device-mockup\/(presets|scenes|export)$/,
+                replacement: path.join(pkgRoot, 'src', 'device-mockup', '$1', 'index.ts')
+              },
+              {
+                find: /^@talex-touch\/tuffex-fx\/device-mockup\/presets\/([a-z0-9-]+)$/,
+                replacement: path.join(pkgRoot, 'src', 'device-mockup', 'presets', '$1.ts')
+              }
+            ]
+          : []),
+        {
+          find: new RegExp(`^@talex-touch/${pkg}/charts/src/([a-z0-9-]+)$`),
+          replacement: path.join(pkgRoot, 'src', 'charts', 'src', '$1', 'index.ts')
+        },
+        {
+          find: new RegExp(`^@talex-touch/${pkg}/([a-z0-9-]+)$`),
+          replacement: path.join(pkgRoot, 'src', '$1', 'index.ts')
+        },
+        {
+          find: new RegExp(`^@talex-touch/${pkg}$`),
+          replacement: path.join(pkgRoot, 'src', 'index.ts')
+        }
+      ]
+    })
 const tuffexAliases = isProduction
   ? []
   : [
       { find: /^@talex-touch\/tuffex\/base\.css$/, replacement: tuffexBaseStyleEntry },
       {
+        find: /^@talex-touch\/tuffex\/mixins\.scss$/,
+        replacement: path.join(tuffexRoot, 'packages', 'components', 'style', 'mixins.scss')
+      },
+      {
         find: /^@talex-touch\/tuffex\/([^/]+)\/style\.css$/,
         replacement: tuffexComponentStyleEntry
+      },
+      {
+        find: /^@talex-touch\/tuffex\/unocss$/,
+        replacement: path.join(tuffexRoot, 'packages', 'utils', 'unocss-preset.ts')
+      },
+      {
+        find: /^@talex-touch\/tuffex\/utils\/([a-z0-9-]+)$/,
+        replacement: path.join(tuffexRoot, 'packages', 'utils', '$1.ts')
       },
       { find: /^@talex-touch\/tuffex\/utils$/, replacement: tuffexUtilsEntry },
       {
         find: /^@talex-touch\/tuffex\/([a-z0-9-]+)$/,
         replacement: path.join(tuffexRoot, 'packages', 'components', 'src', '$1', 'index.ts')
       },
-      { find: /^@talex-touch\/tuffex$/, replacement: tuffexSourceEntry }
+      { find: /^@talex-touch\/tuffex$/, replacement: tuffexSourceEntry },
+      ...tuffexLayer2Aliases
     ]
 const tuffBusinessAliases = [
   { find: /^@talex-touch\/tuff-business$/, replacement: tuffBusinessSourceEntry }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { PromptBarCommand, PromptBarMenuKind, PromptBarSource } from '@talex-touch/tuffex/prompt-bar'
+import type { PromptBarCommand, PromptBarMenuKind, PromptBarSource } from '@talex-touch/tuffex-ai/prompt-bar'
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 
 export type TxAiTokenMenuRow = PromptBarSource | PromptBarCommand

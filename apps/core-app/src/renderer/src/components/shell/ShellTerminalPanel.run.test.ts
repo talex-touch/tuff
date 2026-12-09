@@ -128,7 +128,7 @@ vi.mock('~/modules/herdr/useHerdrRuntime', () => ({
   }
 }))
 
-vi.mock('@talex-touch/tuffex/terminal', () => ({
+vi.mock('@talex-touch/tuffex-terminal/terminal', () => ({
   TxTerminal: defineComponent({
     name: 'TxTerminal',
     emits: ['ready', 'data', 'resize'],

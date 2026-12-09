@@ -1,5 +1,5 @@
-import type { AiAttachment, AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
-import type { ChatComposerAttachment } from '@talex-touch/tuffex/chat'
+import type { AiAttachment, AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
+import type { ChatComposerAttachment } from '@talex-touch/tuffex-ai/chat'
 import type { TxAiAttachment, TxAiMessageModel, TxAiMessagePart, TxAiSegment } from '../types'
 
 export type AiSendState = 'disabled' | 'send' | 'stop' | 'queue'

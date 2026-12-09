@@ -31,7 +31,7 @@ vi.mock('vue-router', () => ({
   })
 }))
 
-vi.mock('@talex-touch/tuffex/stream-markdown', () => ({
+vi.mock('@talex-touch/tuffex-ai/stream-markdown', () => ({
   TxStreamMarkdown: {
     name: 'TxStreamMarkdown',
     props: {

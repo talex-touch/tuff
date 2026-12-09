@@ -105,7 +105,7 @@ describe('trim-content-assets precomputed client manifest trimming', () => {
   it('keeps @talex-touch/tuffex/charts and GeoBubbleMap.client.vue behind import.meta.server-guarded async loaders', () => {
     const analyticsSource = readFileSync(join(nexusRoot, 'app/pages/admin/analytics.vue'), 'utf8')
     expect(analyticsSource).not.toMatch(/^import\s+\{[^}]+\}\s+from\s+['"]@talex-touch\/tuffex\/charts['"]/m)
-    expect(analyticsSource).toContain("import('@talex-touch/tuffex/charts')")
+    expect(analyticsSource).toContain("import('@talex-touch/tuffex-charts/charts')")
     expect(analyticsSource).toContain('if (import.meta.server)')
 
     for (const relPath of ['app/pages/dashboard/overview.vue', 'app/pages/dashboard/devices.vue']) {

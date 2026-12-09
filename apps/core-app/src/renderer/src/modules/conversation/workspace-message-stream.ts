@@ -1,6 +1,6 @@
 import type { MessageUpdateEvent } from '@talex-touch/pi-desktop-reuse/message-stream'
 import type { UiMessage } from '@talex-touch/pi-desktop-reuse/types/message-stream'
-import type { AiAttachment, AiMessagePart } from '@talex-touch/tuffex/ai-elements'
+import type { AiAttachment, AiMessagePart } from '@talex-touch/tuffex-ai/ai-elements'
 import type {
   WorkspaceAttachmentRef,
   WorkspaceHostMessage
