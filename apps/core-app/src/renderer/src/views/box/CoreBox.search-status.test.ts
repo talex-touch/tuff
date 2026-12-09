@@ -583,16 +583,25 @@ describe('CoreBox search status announcer', () => {
     const coreBox = await openCoreBox()
     const opening = await search('translate')
     const activate = [{ id: 'plugin-features', hideResults: true }]
-    snapshot(opening, 'translate', ['translate-feature'], { activate })
-    emit(opening, { type: 'complete', activate })
+    // Activate the hidden-input plugin view while the opening search is still in-flight:
+    // the live region must stay silent even though the results region is still busy.
+    snapshot(opening, 'translate', [], { activate })
     await flush()
     expect(coreBox.find('.box-input-stub').exists()).toBe(false)
 
-    // A query still runs under the plugin view, and waits past the cue's delay for its rows.
+    await wait(CUE_DELAY_MS)
+    expect(coreBox.get('.CoreBoxRes').attributes('aria-busy')).toBe('true')
+    expect(searchAnnouncer(coreBox).text()).toBe('')
+
+    // Once the view is active, further input forwards to the plugin view without firing a global search.
+    emit(opening, { type: 'complete', activate })
+    await flush()
+    const streamsBefore = state.searchStreams.length
     await search('translate this')
     await wait(CUE_DELAY_MS)
 
-    expect(coreBox.get('.CoreBoxRes').attributes('aria-busy')).toBe('true')
+    expect(state.searchStreams).toHaveLength(streamsBefore)
+    expect(coreBox.get('.CoreBoxRes').attributes('aria-busy')).toBeUndefined()
     expect(searchAnnouncer(coreBox).text()).toBe('')
   })
 
