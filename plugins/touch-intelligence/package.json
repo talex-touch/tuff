@@ -1,7 +1,7 @@
 {
   "name": "@talex-touch/touch-intelligence-plugin",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "CoreBox 智能问答、内置 AI 命令与本地自定义命令注册表",
   "license": "MIT",
   "packageManager": "pnpm@11.24.0",
@@ -46,7 +46,8 @@
         "intelligence.basic",
         "intelligence.context",
         "search.root-results",
-        "storage.plugin"
+        "storage.plugin",
+        "window.widget"
       ],
       "optional": [
         "clipboard.write"
