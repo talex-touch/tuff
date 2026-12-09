@@ -5,8 +5,14 @@ on:
     paths:
       - "packages/tuffex/**"
       - "packages/tuffex-core/**"
+      - "packages/tuffex-fx/**"
+      - "packages/tuffex-ai/**"
+      - "packages/tuffex-charts/**"
+      - "packages/tuffex-editors/**"
+      - "packages/tuffex-terminal/**"
       - "packages/tuffex-react/**"
       - "packages/tuffex-wc/**"
+      - "packages/eslint-plugin-tuffex/**"
       - "packages/utils/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -19,8 +25,14 @@ on:
     paths:
       - "packages/tuffex/**"
       - "packages/tuffex-core/**"
+      - "packages/tuffex-fx/**"
+      - "packages/tuffex-ai/**"
+      - "packages/tuffex-charts/**"
+      - "packages/tuffex-editors/**"
+      - "packages/tuffex-terminal/**"
       - "packages/tuffex-react/**"
       - "packages/tuffex-wc/**"
+      - "packages/eslint-plugin-tuffex/**"
       - "packages/utils/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -53,12 +65,113 @@ jobs:
       run-test: true
       run-build: true
       build-command: pnpm build
-      # Every audit in the command below gates this job. The comment that used to sit here said only two
-      # of them ran because audit:types was "broken by construction" and audit:size was
-      # over budget -- but the command below has run all four for some time, and as of
-      # 2026-08-20 audit:types passes and audit:size is green again (border-beam's
-      # measured outlier is recorded as a per-file exception in the audit script).
-      post-build-command: pnpm audit:exports && pnpm audit:exports:self-test && pnpm audit:readme && pnpm audit:readme:self-test && pnpm audit:types && pnpm audit:types:self-test && pnpm audit:size && pnpm audit:size:self-test && pnpm audit:changelog && pnpm audit:changelog:self-test && pnpm audit:colors && pnpm audit:colors:self-test
+      post-build-command: pnpm audit:dag && pnpm audit:dag:self-test && pnpm audit:exports && pnpm audit:exports:self-test && pnpm audit:readme && pnpm audit:readme:self-test && pnpm audit:types && pnpm audit:types:self-test && pnpm audit:size && pnpm audit:size:self-test && pnpm audit:changelog && pnpm audit:changelog:self-test && pnpm audit:colors && pnpm audit:colors:self-test && pnpm audit:ai-registry && pnpm audit:ai-registry:self-test
+
+  fx:
+    needs: [core, ci]
+    uses: ./.github/workflows/package-ci.yml
+    with:
+      package-name: tuffex-fx
+      package-path: packages/tuffex-fx
+      run-typecheck: true
+      typecheck-command: |
+        pnpm --dir ../.. --filter "@talex-touch/tuffex-core" run build
+        pnpm --dir ../.. --filter "@talex-touch/tuffex" run build
+        pnpm typecheck
+      run-lint: true
+      run-test: true
+      run-build: true
+      build-command: |
+        pnpm --dir ../.. --filter "@talex-touch/tuffex-core" run build
+        pnpm --dir ../.. --filter "@talex-touch/tuffex" run build
+        pnpm build
+
+  ai:
+    needs: [core, ci]
+    uses: ./.github/workflows/package-ci.yml
+    with:
+      package-name: tuffex-ai
+      package-path: packages/tuffex-ai
+      run-typecheck: true
+      typecheck-command: |
+        pnpm --dir ../.. --filter "@talex-touch/tuffex-core" run build
+        pnpm --dir ../.. --filter "@talex-touch/tuffex" run build
+        pnpm typecheck
+      run-lint: true
+      run-test: true
+      run-build: true
+      build-command: |
+        pnpm --dir ../.. --filter "@talex-touch/tuffex-core" run build
+        pnpm --dir ../.. --filter "@talex-touch/tuffex" run build
+        pnpm build
+
+  charts:
+    needs: [core, ci]
+    uses: ./.github/workflows/package-ci.yml
+    with:
+      package-name: tuffex-charts
+      package-path: packages/tuffex-charts
+      run-typecheck: true
+      typecheck-command: |
+        pnpm --dir ../.. --filter "@talex-touch/tuffex-core" run build
+        pnpm --dir ../.. --filter "@talex-touch/tuffex" run build
+        pnpm typecheck
+      run-lint: true
+      run-test: true
+      run-build: true
+      build-command: |
+        pnpm --dir ../.. --filter "@talex-touch/tuffex-core" run build
+        pnpm --dir ../.. --filter "@talex-touch/tuffex" run build
+        pnpm build
+
+  editors:
+    needs: [core, ci]
+    uses: ./.github/workflows/package-ci.yml
+    with:
+      package-name: tuffex-editors
+      package-path: packages/tuffex-editors
+      run-typecheck: true
+      typecheck-command: |
+        pnpm --dir ../.. --filter "@talex-touch/tuffex-core" run build
+        pnpm --dir ../.. --filter "@talex-touch/tuffex" run build
+        pnpm typecheck
+      run-lint: true
+      run-test: true
+      run-build: true
+      build-command: |
+        pnpm --dir ../.. --filter "@talex-touch/tuffex-core" run build
+        pnpm --dir ../.. --filter "@talex-touch/tuffex" run build
+        pnpm build
+
+  terminal:
+    needs: [core, ci]
+    uses: ./.github/workflows/package-ci.yml
+    with:
+      package-name: tuffex-terminal
+      package-path: packages/tuffex-terminal
+      run-typecheck: true
+      typecheck-command: |
+        pnpm --dir ../.. --filter "@talex-touch/tuffex-core" run build
+        pnpm --dir ../.. --filter "@talex-touch/tuffex" run build
+        pnpm typecheck
+      run-lint: true
+      run-test: true
+      run-build: true
+      build-command: |
+        pnpm --dir ../.. --filter "@talex-touch/tuffex-core" run build
+        pnpm --dir ../.. --filter "@talex-touch/tuffex" run build
+        pnpm build
+
+  eslint-plugin:
+    needs: ci
+    uses: ./.github/workflows/package-ci.yml
+    with:
+      package-name: eslint-plugin-tuffex
+      package-path: packages/eslint-plugin-tuffex
+      run-typecheck: true
+      run-lint: false
+      run-test: true
+      run-build: false
 
   react:
     needs: core
