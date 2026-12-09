@@ -133,6 +133,7 @@ vi.mock('../../modules/box/adapter/hooks/useSearch', async () => {
         replaceSearchResults: (items: TuffItem[]) => {
           state.results.value = items
         },
+        cancelPendingSearch: () => {},
         handleExecute: state.handleExecute,
         handleExit: async () => {},
         handleSearchImmediate: async () => {},

@@ -51,6 +51,7 @@ export interface IUseSearch {
   activeItem: ComputedRef<TuffItem>
   activeActivations: Ref<IProviderActivate[] | null>
   replaceSearchResults: (items: TuffItem[]) => void
+  cancelPendingSearch: () => void
   handleExecute: (item?: TuffItem, options?: { clearQuery?: boolean }) => Promise<void>
   handleExit: () => Promise<void>
   handleSearchImmediate: (options?: { force?: boolean }) => Promise<void>

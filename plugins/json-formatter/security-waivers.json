@@ -1,4 +1,4 @@
 {
-  "$comment": "No active waivers required: lean Monaco imports eliminated the >2MB core and TypeScript worker chunks, and expression-eval.ts replaced new Function with a safe zero-eval parser/evaluator.",
+  "$comment": "No active waivers required: switched from Monaco Editor to @talex-touch/tuffex TxCodeEditor (CodeMirror 6), eliminating >2MB bundle chunks, and expression-eval.ts uses a safe zero-eval parser/evaluator.",
   "waivers": []
 }

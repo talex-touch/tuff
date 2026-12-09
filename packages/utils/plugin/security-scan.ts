@@ -21,6 +21,7 @@ export type PluginSecurityFindingCode
 export type PluginSecurityScanFailureCode
   = | 'PLUGIN_SCAN_ARTIFACT_DIGEST_INVALID'
     | 'PLUGIN_SCAN_INPUT_LIMIT_EXCEEDED'
+    | 'PLUGIN_SCAN_TOTAL_LIMIT_EXCEEDED'
     | 'PLUGIN_SCAN_TIMEOUT'
     | 'PLUGIN_SCAN_ENGINE_ERROR'
     | 'PLUGIN_SCAN_PACKAGE_POLICY_REQUIRED'
@@ -517,7 +518,7 @@ export function scanPluginPackage(
           input,
           startedAt,
           clock(),
-          'PLUGIN_SCAN_INPUT_LIMIT_EXCEEDED',
+          'PLUGIN_SCAN_TOTAL_LIMIT_EXCEEDED',
           inspectedFiles,
           inspectedBytes,
         )

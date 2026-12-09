@@ -73,11 +73,6 @@ export default defineConfig(async ({ command }) => {
       },
     },
 
-    // Optimize Monaco Editor
-    optimizeDeps: {
-      include: ['monaco-editor'],
-    },
-
     build: {
       modulePreload: { polyfill: false },
       rollupOptions: {

@@ -137,6 +137,8 @@ export const PermissionKeys = {
   WINDOW_CREATE_DESC: 'permission.window.create.desc',
   WINDOW_CAPTURE_NAME: 'permission.window.capture.name',
   WINDOW_CAPTURE_DESC: 'permission.window.capture.desc',
+  WINDOW_WIDGET_NAME: 'permission.window.widget.name',
+  WINDOW_WIDGET_DESC: 'permission.window.widget.desc',
 
   // Media permissions
   MEDIA_READ_NAME: 'permission.media.read.name',

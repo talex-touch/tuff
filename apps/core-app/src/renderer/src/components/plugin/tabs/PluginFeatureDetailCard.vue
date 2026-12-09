@@ -238,14 +238,28 @@ onBeforeUnmount(() => {
 const shortcutBehaviourKey = computed(() => {
   const feature = props.feature
   if (!feature) return 'plugin.features.shortcut.behaviourRun'
-  if (feature.interaction?.type === 'webcontent') return 'plugin.features.shortcut.behaviourView'
-  if (feature.push) return 'plugin.features.shortcut.behaviourBox'
+  if (feature.shortcutMode === 'event') return 'plugin.features.shortcut.behaviourEvent'
+  const isToggle = feature.shortcutMode !== 'activate'
+  if (feature.interaction?.type === 'webcontent') {
+    return isToggle
+      ? 'plugin.features.shortcut.behaviourViewToggle'
+      : 'plugin.features.shortcut.behaviourView'
+  }
+  if (feature.push) {
+    return isToggle
+      ? 'plugin.features.shortcut.behaviourBoxToggle'
+      : 'plugin.features.shortcut.behaviourBox'
+  }
   if (feature.interaction?.showInput === false) return 'plugin.features.shortcut.behaviourRun'
   if (feature.interaction?.showInput === true || feature.interaction?.allowInput === true) {
-    return 'plugin.features.shortcut.behaviourBox'
+    return isToggle
+      ? 'plugin.features.shortcut.behaviourBoxToggle'
+      : 'plugin.features.shortcut.behaviourBox'
   }
   return feature.acceptedInputTypes?.length
-    ? 'plugin.features.shortcut.behaviourBox'
+    ? isToggle
+      ? 'plugin.features.shortcut.behaviourBoxToggle'
+      : 'plugin.features.shortcut.behaviourBox'
     : 'plugin.features.shortcut.behaviourRun'
 })
 

@@ -475,6 +475,10 @@ function issueWords(issue: PluginIssueLike, t: Translate, locale: string): Issue
       }
     case 'WIDGET_SCAN_FAILED':
       return { title: t('plugin.issues.widget.scanFailed') }
+    case 'WIDGET_PERMISSION_DENIED':
+      return { title: t('plugin.issues.widget.permissionDenied') }
+    case 'WIDGET_PERMISSION_UNAVAILABLE':
+      return { title: t('plugin.issues.widget.permissionUnavailable') }
   }
 
   // A load error copied from an activation failure arrives without the issue's source.

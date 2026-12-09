@@ -1,4 +1,5 @@
 import type { IPluginFeature, ITouchPlugin } from '@talex-touch/utils/plugin'
+import { PluginStatus } from '@talex-touch/utils/plugin'
 import type {
   WidgetPrecompiledManifestEntry,
   WidgetPrecompiledMeta,
@@ -15,6 +16,7 @@ import {
   resolveWidgetRuntime,
   resolveWidgetRuntimeStage
 } from '@talex-touch/utils/plugin/widget'
+import { normalizePermissionId } from '@talex-touch/utils/permission'
 import { getBooleanEnv } from '@talex-touch/utils/env'
 import { getTuffTransportMain } from '@talex-touch/utils/transport/main'
 import { PluginEvents } from '@talex-touch/utils/transport/events'
@@ -26,12 +28,11 @@ import { app } from 'electron'
 import fse from 'fs-extra'
 import { getRegisteredMainRuntime } from '../../../core/runtime-accessor'
 import { getCoreBoxWindow } from '../../box-tool/core-box/window'
+import { getPermissionModule } from '../../permission'
 import {
-  isReservedTrustedWidgetPluginName,
-  normalizePluginNameForCollision,
+  IN_PROCESS_WIDGET_PERMISSION_ID,
   type TrustedWidgetProvenance
 } from '../../../../shared/privileged-plugins'
-import { getPluginInstallSourceData } from '../plugin-install-source-tracker'
 import { compileWidgetSource } from './widget-compiler'
 import { pushWidgetFeatureIssue } from './widget-issue'
 import {
@@ -453,131 +454,118 @@ type WidgetRegistrationPayloadWithProvenance = WidgetRegistrationPayload & {
   provenance?: TrustedWidgetProvenance
 }
 
+export interface WidgetPermissionVerdict {
+  allowed: boolean
+  reason?: string
+  unavailable?: boolean
+}
+
 export interface WidgetManagerOptions {
-  resolveInstallSource?: (plugin: ITouchPlugin) => Promise<Record<string, unknown> | null>
-  isAppPackaged?: () => boolean
-  resolveBundledSeedDir?: () => string | null
+  checkWidgetPermission?: (plugin: ITouchPlugin) => WidgetPermissionVerdict
 }
 
-function readManifestFingerprintForProvenance(manifest: Record<string, unknown> | null): string {
-  if (!manifest) return ''
-  if (typeof manifest._signature === 'string' && manifest._signature.trim()) {
-    return manifest._signature.trim()
-  }
-  if (manifest._files && typeof manifest._files === 'object') {
-    return JSON.stringify(manifest._files)
-  }
-  return ''
-}
-
-function hasVerifiedRegistryInstallSource(
-  pluginName: string,
-  sourceRecord: Record<string, unknown> | null
-): boolean {
-  if (!sourceRecord || sourceRecord.official !== true) {
-    return false
-  }
-  const providerMetadata =
-    sourceRecord.providerMetadata && typeof sourceRecord.providerMetadata === 'object'
-      ? (sourceRecord.providerMetadata as Record<string, unknown>)
-      : null
-  if (!providerMetadata || providerMetadata.sourceType !== 'registry') {
-    return false
-  }
-  if (!providerMetadata.nexusAttestation || typeof providerMetadata.nexusAttestation !== 'object') {
-    return false
-  }
-  const normalizedTarget = normalizePluginNameForCollision(pluginName)
-  const declaredNames = [providerMetadata.pluginName, providerMetadata.slug].filter(
-    (entry): entry is string => typeof entry === 'string' && entry.trim().length > 0
-  )
-  if (declaredNames.length === 0) {
-    return false
-  }
-  return declaredNames.some(
-    (candidate) => normalizePluginNameForCollision(candidate) === normalizedTarget
-  )
+function isPluginWidgetPermissionDeclared(plugin: ITouchPlugin): boolean {
+  const declared = [
+    ...(plugin.declaredPermissions?.required ?? []),
+    ...(plugin.declaredPermissions?.optional ?? [])
+  ]
+  return declared.some((id) => normalizePermissionId(id) === IN_PROCESS_WIDGET_PERMISSION_ID)
 }
 
 export class WidgetManager {
   private readonly cache = new Map<string, WidgetRegistrationPayloadWithProvenance>()
   private readonly watchers = new Map<string, FSWatcher>()
   private readonly compileFailures = new Map<string, WidgetCompileFailureCache>()
+  private readonly pluginReleaseGenerations = new Map<string, number>()
   private readonly options: WidgetManagerOptions
 
   constructor(options: WidgetManagerOptions = {}) {
     this.options = options
   }
 
-  private async readPluginInstallSourceRecord(
-    plugin: ITouchPlugin
-  ): Promise<Record<string, unknown> | null> {
-    if (this.options.resolveInstallSource) {
-      return await this.options.resolveInstallSource(plugin)
-    }
-    try {
-      const { pluginModule } = await import('../plugin-module')
-      const dbUtils = pluginModule.pluginManager?.dbUtils
-      if (!dbUtils) return null
-      const folderName = plugin.pluginPath ? path.basename(plugin.pluginPath) : plugin.name
-      const row = await getPluginInstallSourceData(dbUtils, plugin.name, folderName)
-      if (!row?.value || typeof row.value !== 'string') return null
-      const parsed = JSON.parse(row.value) as unknown
-      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
-    } catch {
-      return null
-    }
+  private getPluginReleaseGeneration(pluginName: string): number {
+    return this.pluginReleaseGenerations.get(pluginName) ?? 0
   }
 
-  private async hasMatchingBundledOfficialSeed(plugin: ITouchPlugin): Promise<boolean> {
-    const seedRoot =
-      this.options.resolveBundledSeedDir?.() ??
-      (process.resourcesPath ? path.join(process.resourcesPath, 'official-plugins') : null)
-    if (!seedRoot || !plugin.pluginPath) return false
-    const seedManifestPath = path.join(seedRoot, plugin.name, 'manifest.json')
-    const pluginManifestPath = path.join(plugin.pluginPath, 'manifest.json')
-    try {
-      if (
-        !(await fse.pathExists(seedManifestPath)) ||
-        !(await fse.pathExists(pluginManifestPath))
-      ) {
-        return false
-      }
-      const [seedManifest, pluginManifest] = await Promise.all([
-        fse.readJSON(seedManifestPath) as Promise<Record<string, unknown>>,
-        fse.readJSON(pluginManifestPath) as Promise<Record<string, unknown>>
-      ])
-      if (seedManifest?.name !== plugin.name || pluginManifest?.name !== plugin.name) {
-        return false
-      }
-      const seedFingerprint = readManifestFingerprintForProvenance(seedManifest)
-      const pluginFingerprint = readManifestFingerprintForProvenance(pluginManifest)
-      return seedFingerprint.length > 0 && seedFingerprint === pluginFingerprint
-    } catch {
+  private isWidgetRegistrationStillValid(
+    plugin: ITouchPlugin,
+    expectedGeneration: number
+  ): boolean {
+    if (this.getPluginReleaseGeneration(plugin.name) !== expectedGeneration) {
       return false
     }
+    return this.resolveInProcessWidgetAuthorization(plugin).allowed
   }
 
-  private async resolveTrustedWidgetProvenance(
-    plugin: ITouchPlugin
-  ): Promise<TrustedWidgetProvenance> {
-    if (!isReservedTrustedWidgetPluginName(plugin.name)) {
-      return { verified: false, pluginName: plugin.name }
+  private resolveInProcessWidgetAuthorization(plugin: ITouchPlugin): {
+    allowed: boolean
+    code?: 'WIDGET_PERMISSION_DENIED' | 'WIDGET_PERMISSION_UNAVAILABLE'
+    reason?: string
+    provenance: TrustedWidgetProvenance
+  } {
+    if (this.options.checkWidgetPermission) {
+      const verdict = this.options.checkWidgetPermission(plugin)
+      if (!verdict.allowed) {
+        return {
+          allowed: false,
+          code: verdict.unavailable ? 'WIDGET_PERMISSION_UNAVAILABLE' : 'WIDGET_PERMISSION_DENIED',
+          reason:
+            verdict.reason ||
+            `Blocked in-process widget registration for "${plugin.name}": high-risk permission "${IN_PROCESS_WIDGET_PERMISSION_ID}" is not granted.`,
+          provenance: { verified: false, pluginName: plugin.name }
+        }
+      }
+      return {
+        allowed: true,
+        provenance: {
+          verified: true,
+          source: 'permission-granted',
+          pluginName: plugin.name
+        }
+      }
     }
-    const isPackaged = this.options.isAppPackaged
-      ? this.options.isAppPackaged()
-      : Boolean(app?.isPackaged)
-    if (!isPackaged && plugin.dev?.enable === true && plugin.dev?.source === true) {
-      return { verified: true, source: 'dev-local', pluginName: plugin.name }
+
+    if (!isPluginWidgetPermissionDeclared(plugin)) {
+      return {
+        allowed: false,
+        code: 'WIDGET_PERMISSION_DENIED',
+        reason: `Blocked in-process widget registration for "${plugin.name}": manifest must declare high-risk permission "${IN_PROCESS_WIDGET_PERMISSION_ID}".`,
+        provenance: { verified: false, pluginName: plugin.name }
+      }
     }
-    const installSource = await this.readPluginInstallSourceRecord(plugin)
-    if (hasVerifiedRegistryInstallSource(plugin.name, installSource)) {
-      return { verified: true, source: 'nexus-attested', pluginName: plugin.name }
+
+    const permissionModule = getPermissionModule()
+    if (!permissionModule) {
+      return {
+        allowed: false,
+        code: 'WIDGET_PERMISSION_UNAVAILABLE',
+        reason: `Blocked in-process widget registration for "${plugin.name}": permission runtime is unavailable.`,
+        provenance: { verified: false, pluginName: plugin.name }
+      }
     }
-    if (await this.hasMatchingBundledOfficialSeed(plugin)) {
-      return { verified: true, source: 'bundled-seed', pluginName: plugin.name }
+
+    const checkResult = permissionModule
+      .getGuard()
+      .check(plugin.name, IN_PROCESS_WIDGET_PERMISSION_ID, plugin.sdkapi)
+    if (!checkResult.allowed) {
+      return {
+        allowed: false,
+        code: 'WIDGET_PERMISSION_DENIED',
+        reason:
+          checkResult.reason ||
+          `Blocked in-process widget registration for "${plugin.name}": high-risk permission "${IN_PROCESS_WIDGET_PERMISSION_ID}" is not granted.`,
+        provenance: { verified: false, pluginName: plugin.name }
+      }
     }
-    return { verified: false, pluginName: plugin.name }
+
+    return {
+      allowed: true,
+      provenance: {
+        verified: true,
+        source: 'permission-granted',
+        pluginName: plugin.name
+      }
+    }
   }
 
   private get transport() {
@@ -604,8 +592,19 @@ export class WidgetManager {
     feature: IPluginFeature,
     widgetId: string,
     compiledCache: WidgetCompiledCache | WidgetPrecompiledCache,
-    options?: { emitAsUpdate?: boolean; provenance?: TrustedWidgetProvenance }
+    options?: {
+      emitAsUpdate?: boolean
+      provenance?: TrustedWidgetProvenance
+      expectedGeneration?: number
+    }
   ): Promise<WidgetRegistrationPayload | null> {
+    if (
+      options?.expectedGeneration !== undefined &&
+      !this.isWidgetRegistrationStillValid(plugin, options.expectedGeneration)
+    ) {
+      return null
+    }
+
     const payload: WidgetRegistrationPayloadWithProvenance = {
       widgetId,
       pluginName: plugin.name,
@@ -642,6 +641,14 @@ export class WidgetManager {
       return null
     }
 
+    if (
+      options?.expectedGeneration !== undefined &&
+      !this.isWidgetRegistrationStillValid(plugin, options.expectedGeneration)
+    ) {
+      await this.unregisterWidget(widgetId)
+      return null
+    }
+
     this.cache.set(widgetId, payload)
     const sourcePath =
       'sourcePath' in compiledCache && compiledCache.sourcePath
@@ -659,23 +666,34 @@ export class WidgetManager {
     const isDev = plugin.dev?.enable && plugin.dev?.source
     const interactionPath = feature.interaction?.path
     const widgetId = makeWidgetId(plugin.name, feature.id)
-    const provenance = await this.resolveTrustedWidgetProvenance(plugin)
-    if (isReservedTrustedWidgetPluginName(plugin.name) && !provenance.verified) {
+    const releaseGeneration = this.getPluginReleaseGeneration(plugin.name)
+    const auth = this.resolveInProcessWidgetAuthorization(plugin)
+    if (!auth.allowed) {
       const failure = this.buildAndPushFailure(plugin, feature, {
         widgetId,
-        code: 'WIDGET_UNTRUSTED_PROVENANCE',
-        message: `Blocked in-process widget registration for "${plugin.name}": first-party provenance is not verified.`
+        code: auth.code ?? 'WIDGET_PERMISSION_DENIED',
+        message:
+          auth.reason ??
+          `Blocked in-process widget registration for "${plugin.name}": high-risk permission "${IN_PROCESS_WIDGET_PERMISSION_ID}" is not granted.`
       })
       await this.clearCachedWidgetRuntime(widgetId)
       await this.emitFailure(failure)
       return null
     }
+    const provenance = auth.provenance
     const cachedRegistration = this.cache.get(widgetId)
     if (cachedRegistration && !options?.emitAsUpdate && !canRuntimeCompileWidget(plugin)) {
+      if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+        return null
+      }
       const payloadToEmit: WidgetRegistrationPayloadWithProvenance = provenance.verified
         ? { ...cachedRegistration, provenance }
         : cachedRegistration
       await this.emitPayload('register', payloadToEmit)
+      if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+        await this.unregisterWidget(widgetId)
+        return null
+      }
       if (isDev) {
         plugin.logger.debug(`[WidgetManager] Widget cache hit for "${widgetId}"`)
       }
@@ -694,13 +712,16 @@ export class WidgetManager {
       const sourceHint: WidgetSourceHint = { widgetId }
       if (!isDev) {
         const precompiled = await loadPrecompiledWidget(plugin, feature, widgetId)
+        if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+          return null
+        }
         if (precompiled.cache) {
           const payload = await this.emitCompiledCache(
             plugin,
             feature,
             widgetId,
             precompiled.cache,
-            { ...options, provenance }
+            { ...options, provenance, expectedGeneration: releaseGeneration }
           )
           if (payload) {
             plugin.logger.info(
@@ -713,6 +734,9 @@ export class WidgetManager {
 
         if (canRuntimeCompileWidget(plugin)) {
           preloadedSource = await pluginWidgetLoader.loadWidget(plugin, feature)
+          if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+            return null
+          }
           if (preloadedSource) {
             sourceHint.filePath = preloadedSource.filePath
             sourceHint.hash = preloadedSource.hash
@@ -724,10 +748,14 @@ export class WidgetManager {
       const compiledCache = canUseTempCompiledCache
         ? await loadCompiledWidgetCache(plugin, sourceHint, Boolean(isDev))
         : null
+      if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+        return null
+      }
       if (compiledCache) {
         const payload = await this.emitCompiledCache(plugin, feature, widgetId, compiledCache, {
           ...options,
-          provenance
+          provenance,
+          expectedGeneration: releaseGeneration
         })
         if (payload && isDev) {
           plugin.logger.info(
@@ -754,6 +782,9 @@ export class WidgetManager {
       preloadedSource !== undefined
         ? preloadedSource
         : await pluginWidgetLoader.loadWidget(plugin, feature)
+    if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+      return null
+    }
     if (!source) {
       if (isDev) {
         plugin.logger.warn(`[WidgetManager] Widget source missing for feature \"${feature.id}\"`)
@@ -774,7 +805,14 @@ export class WidgetManager {
     const cached = this.cache.get(source.widgetId)
     if (cached && cached.hash === source.hash) {
       if (options?.emitAsUpdate) {
+        if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+          return null
+        }
         await this.emitPayload('update', cached)
+        if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+          await this.unregisterWidget(source.widgetId)
+          return null
+        }
       }
       if (isDev) {
         plugin.logger.debug(
@@ -787,45 +825,28 @@ export class WidgetManager {
     }
 
     const compiledCache = await loadCompiledWidgetCache(plugin, source, Boolean(isDev))
+    if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+      return null
+    }
     if (compiledCache) {
-      const payload: WidgetRegistrationPayload = {
-        widgetId: source.widgetId,
-        pluginName: source.pluginName,
-        featureId: source.featureId,
-        filePath: compiledCache.filePath,
-        runtime: compiledCache.runtime ?? source.runtime,
-        runtimeStage:
-          compiledCache.runtimeStage ??
-          resolveWidgetRuntimeStage(compiledCache.runtime ?? source.runtime),
-        hash: compiledCache.hash,
-        code: compiledCache.code,
-        styles: compiledCache.styles,
-        dependencies: compiledCache.dependencies
-      }
-
-      try {
-        await this.emitPayload(options?.emitAsUpdate ? 'update' : 'register', payload)
-      } catch (error) {
-        plugin.logger.error(
-          '[WidgetManager] Failed to send widget registration event',
-          error as Error
-        )
-        const failure = this.buildFailurePayload(plugin, feature, {
-          widgetId: source.widgetId,
-          code: 'WIDGET_REGISTER_FAILED',
-          message: `${(error as Error).message ?? 'send failed'}`,
-          filePath: compiledCache.filePath,
-          hash: compiledCache.hash
-        })
-        this.pushFailureIssue(plugin, feature, failure)
-        await this.clearCachedWidgetRuntime(source.widgetId)
-        await this.emitFailure(failure)
-        return null
-      }
-
-      this.cache.set(source.widgetId, payload)
-      this.watchWidgetFile(plugin, feature, payload.filePath)
-      if (isDev) {
+      const payload = await this.emitCompiledCache(
+        plugin,
+        feature,
+        source.widgetId,
+        {
+          ...compiledCache,
+          runtime: compiledCache.runtime ?? source.runtime,
+          runtimeStage:
+            compiledCache.runtimeStage ??
+            resolveWidgetRuntimeStage(compiledCache.runtime ?? source.runtime)
+        },
+        {
+          ...options,
+          provenance,
+          expectedGeneration: releaseGeneration
+        }
+      )
+      if (payload && isDev) {
         plugin.logger.info(
           `[WidgetManager] Widget ${options?.emitAsUpdate ? 'update' : 'register'} sent from compiled cache: ${source.widgetId}`
         )
@@ -911,6 +932,10 @@ export class WidgetManager {
       }
     }
 
+    if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+      return null
+    }
+
     if (!compiled) {
       const failure = this.buildFailurePayloadFromLatestIssue(plugin, feature, {
         widgetId: source.widgetId,
@@ -963,6 +988,10 @@ export class WidgetManager {
       }
     }
 
+    if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+      return null
+    }
+
     const payload: WidgetRegistrationPayloadWithProvenance = {
       widgetId: source.widgetId,
       pluginName: source.pluginName,
@@ -994,6 +1023,11 @@ export class WidgetManager {
       this.pushFailureIssue(plugin, feature, failure)
       await this.clearCachedWidgetRuntime(source.widgetId)
       await this.emitFailure(failure)
+      return null
+    }
+
+    if (!this.isWidgetRegistrationStillValid(plugin, releaseGeneration)) {
+      await this.unregisterWidget(source.widgetId)
       return null
     }
 
@@ -1035,6 +1069,7 @@ export class WidgetManager {
   }
 
   async releasePlugin(pluginName: string): Promise<void> {
+    this.pluginReleaseGenerations.set(pluginName, this.getPluginReleaseGeneration(pluginName) + 1)
     const watcherKeys = Array.from(this.watchers.keys())
     for (const key of watcherKeys) {
       if (!key.startsWith(`${pluginName}::`)) continue
@@ -1256,6 +1291,46 @@ export class WidgetManager {
     const widgetId = makeWidgetId(plugin.name, feature.id)
     this.cache.delete(widgetId)
     await this.unregisterWidget(widgetId)
+  }
+
+  handlePermissionGranted(
+    plugin: ITouchPlugin | undefined,
+    event: Record<string, unknown>,
+    onUpdated?: (plugin: ITouchPlugin) => void
+  ): void {
+    const grantedPermissionIds = [
+      ...(typeof event.permissionId === 'string' ? [event.permissionId] : []),
+      ...(Array.isArray(event.permissionIds)
+        ? event.permissionIds.filter((value): value is string => typeof value === 'string')
+        : [])
+    ]
+    if (
+      !plugin ||
+      (plugin.status !== PluginStatus.ACTIVE && plugin.status !== PluginStatus.ENABLED) ||
+      !grantedPermissionIds.includes(IN_PROCESS_WIDGET_PERMISSION_ID)
+    ) {
+      return
+    }
+    const widgetFeatures = plugin
+      .getFeatures()
+      .filter((feature) => feature.interaction?.type === 'widget' && feature.interaction.path)
+    if (widgetFeatures.length === 0) return
+
+    plugin.issues = plugin.issues.filter(
+      (issue) =>
+        issue.code !== 'WIDGET_PERMISSION_DENIED' && issue.code !== 'WIDGET_PERMISSION_UNAVAILABLE'
+    )
+    void Promise.all(widgetFeatures.map((feature) => this.registerWidget(plugin, feature))).then(
+      () => {
+        onUpdated?.(plugin)
+      }
+    )
+  }
+
+  handlePermissionRevoked(pluginId: string, permissionIds: string[], all?: boolean): void {
+    if (all === true || permissionIds.includes(IN_PROCESS_WIDGET_PERMISSION_ID)) {
+      void this.releasePlugin(pluginId)
+    }
   }
 }
 

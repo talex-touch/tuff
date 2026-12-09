@@ -18,7 +18,6 @@ import {
 import {
   hasUnsafePluginNameEdgeChars,
   isReservedPrivilegedPluginName,
-  isReservedTrustedWidgetPluginName,
   normalizePluginNameForCollision
 } from '../../../shared/privileged-plugins'
 
@@ -65,8 +64,7 @@ export interface ResolverInstallOptions {
   allowUnstampedNpm?: boolean
   /**
    * Set ONLY by the main-process install pipeline after cryptographic Nexus attestation
-   * confirms official first-party provenance. Required before installing or overwriting
-   * any name reserved in `TRUSTED_IN_PROCESS_WIDGET_PLUGIN_NAMES`.
+   * confirms official first-party provenance.
    */
   verifiedOfficial?: boolean
 }
@@ -209,12 +207,6 @@ export class PluginResolver {
     }
     if (isReservedPrivilegedPluginName(manifest.name)) {
       return cb('privileged plugin name is reserved for the bundled runtime', 'error')
-    }
-    if (isReservedTrustedWidgetPluginName(manifest.name) && options?.verifiedOfficial !== true) {
-      return cb(
-        'official in-process widget plugin name requires verified first-party provenance',
-        'error'
-      )
     }
     const pluginsRoot = pluginModule.filePath!
     const existingEntries = await fse.readdir(pluginsRoot).catch(() => [] as string[])

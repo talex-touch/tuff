@@ -138,6 +138,10 @@ export class PermissionModule extends BaseModule {
       try {
         await this.store.grant(payload.pluginId, payload.permissionId, payload.grantedBy || 'user')
         this.broadcastUpdate(payload.pluginId)
+        touchEventBus.emit(
+          TalexEvents.PERMISSION_GRANTED,
+          new PermissionGrantedEvent(payload.pluginId, [payload.permissionId])
+        )
         return { success: true, backendState: this.store.getBackendStatus() }
       } catch (error) {
         return this.buildMutationFailure(error)
@@ -168,7 +172,7 @@ export class PermissionModule extends BaseModule {
         // Notify plugin module to retry enabling the plugin
         touchEventBus.emit(
           TalexEvents.PERMISSION_GRANTED,
-          new PermissionGrantedEvent(payload.pluginId)
+          new PermissionGrantedEvent(payload.pluginId, payload.permissionIds)
         )
 
         return { success: true, backendState: this.store.getBackendStatus() }
@@ -187,7 +191,7 @@ export class PermissionModule extends BaseModule {
         // Notify plugin module to retry enabling the plugin
         touchEventBus.emit(
           TalexEvents.PERMISSION_GRANTED,
-          new PermissionGrantedEvent(payload.pluginId)
+          new PermissionGrantedEvent(payload.pluginId, payload.permissionIds)
         )
 
         return { success: true, backendState: this.store.getBackendStatus() }

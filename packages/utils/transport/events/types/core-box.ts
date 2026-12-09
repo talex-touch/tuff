@@ -695,6 +695,14 @@ export interface ActivationState {
 }
 
 /**
+ * Main-to-renderer push payload carrying full provider activation metadata
+ * (for example, when a global shortcut activates a plugin webcontent or push feature).
+ */
+export interface CoreBoxActivationChangedPayload {
+  activations: IProviderActivate[]
+}
+
+/**
  * Request to get provider details.
  */
 export interface GetProviderDetailsRequest {

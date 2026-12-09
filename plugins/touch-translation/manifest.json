@@ -20,7 +20,8 @@
     "required": [
       "network.internet",
       "intelligence.basic",
-      "storage.plugin"
+      "storage.plugin",
+      "window.widget"
     ],
     "optional": [
       "clipboard.write"
@@ -30,6 +31,7 @@
     "network.internet": "供插件设置 Surface 访问用户显式配置的翻译服务；隔离 Prelude 不直接联网",
     "intelligence.basic": "通过宿主受控智能服务执行文本翻译与图片 OCR",
     "storage.plugin": "供插件设置 Surface 保存启用状态和非敏感翻译源配置；密钥由安全存储管理",
+    "window.widget": "在 CoreBox 内直接渲染多源翻译结果组件卡片",
     "clipboard.write": "将翻译结果复制到剪贴板"
   },
   "searchProviders": [],

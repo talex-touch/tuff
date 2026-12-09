@@ -411,6 +411,7 @@ function getRisk(permissionId: string): 'low' | 'medium' | 'high' {
     'window.capture',
     'window.manage',
     'window.presets',
+    'window.widget',
     'search.root-results'
   ]
   const mediumRisk = [
@@ -472,6 +473,7 @@ function getPermissionIcon(permissionId: string): string {
     'window.capture': 'i-carbon-screen',
     'window.manage': 'i-carbon-grid',
     'window.presets': 'i-carbon-workspace',
+    'window.widget': 'i-carbon-layers',
     'search.root-results': 'i-carbon-search',
     'media.read': 'i-carbon-image',
     'media.image-tools': 'i-carbon-image-service',

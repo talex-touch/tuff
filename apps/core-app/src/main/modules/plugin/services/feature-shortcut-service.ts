@@ -1,30 +1,109 @@
-import type { IPluginFeature } from '@talex-touch/utils/plugin'
-import type { TuffQuery } from '@talex-touch/utils'
+import type { FeatureShortcutMode, IPluginFeature, ITouchPlugin } from '@talex-touch/utils/plugin'
+import type { IProviderActivate, ITuffIcon, TuffQuery } from '@talex-touch/utils'
 import { getLogger } from '@talex-touch/utils/common/logger'
 import { PluginStatus } from '@talex-touch/utils/plugin'
 import { coreBoxManager } from '../../box-tool/core-box/manager'
+import pluginFeaturesAdapter from '../adapters/plugin-features-adapter'
 import { pluginModule } from '../plugin-module'
 import { PluginViewLoader } from '../view/plugin-view-loader'
 import type { TouchPlugin } from '../plugin'
 import { parseFeatureShortcutId } from './feature-shortcut-id'
 
 const featureShortcutLog = getLogger('plugin-system')
+const PLUGIN_FEATURES_PROVIDER_ID = 'plugin-features'
+
+/**
+ * Resolve how pressing a global shortcut behaves for this feature:
+ * - `'toggle'` (default for `webcontent` and box-showing features): open when inactive, close when already active.
+ * - `'activate'`: always open/focus this feature on press.
+ * - `'event'` (default for headless one-shot features): invoke the feature with shortcut context
+ *   without auto-opening or closing CoreBox so the plugin can drive its own SDK logic.
+ */
+export function resolveFeatureShortcutMode(feature: IPluginFeature): FeatureShortcutMode {
+  if (
+    feature.shortcutMode === 'toggle' ||
+    feature.shortcutMode === 'activate' ||
+    feature.shortcutMode === 'event'
+  ) {
+    return feature.shortcutMode
+  }
+  if (feature.interaction?.type === 'webcontent' || needsBox(feature)) {
+    return 'toggle'
+  }
+  return 'event'
+}
+
+function resolveFeatureShowInputForShortcut(feature: IPluginFeature): boolean {
+  if (typeof feature.interaction?.showInput === 'boolean') {
+    return feature.interaction.showInput
+  }
+  if (feature.interaction?.type === 'webcontent') {
+    return true
+  }
+  if (feature.interaction?.allowInput === true) {
+    return true
+  }
+  return Boolean(feature.acceptedInputTypes?.length)
+}
+
+function buildShortcutActivation(plugin: ITouchPlugin, feature: IPluginFeature): IProviderActivate {
+  const icon = plugin.icon as ITuffIcon | undefined
+  const isWebcontent = feature.interaction?.type === 'webcontent'
+  const featureItem = pluginFeaturesAdapter.createTuffItem(plugin, feature)
+  return {
+    id: PLUGIN_FEATURES_PROVIDER_ID,
+    name: plugin.name,
+    ...(icon
+      ? {
+          icon: {
+            type: icon.type,
+            value: icon.value,
+            color: icon.color,
+            colorful: icon.colorful
+          }
+        }
+      : {}),
+    meta: {
+      pluginName: plugin.name,
+      featureId: feature.id,
+      pluginIcon: plugin.icon,
+      feature: featureItem
+    },
+    hideResults: isWebcontent,
+    showInput: resolveFeatureShowInputForShortcut(feature),
+    forceMax: feature.interaction?.forceMax === true
+  }
+}
+
+function isFeatureCurrentlyActiveInBox(pluginName: string, featureId: string): boolean {
+  if (!coreBoxManager.showCoreBox) {
+    return false
+  }
+  if (coreBoxManager.isUIMode) {
+    const currentFeature = coreBoxManager.getCurrentFeature()
+    const currentPlugin = coreBoxManager.getCurrentPluginName()
+    if (currentFeature?.id === featureId && (!currentPlugin || currentPlugin === pluginName)) {
+      return true
+    }
+  }
+  const activations = coreBoxManager.searchEngine?.getActivationState?.() ?? null
+  if (!activations?.length) {
+    return false
+  }
+  return activations.some((activation) => {
+    if (activation.id !== PLUGIN_FEATURES_PROVIDER_ID) return false
+    const meta = activation.meta as { pluginName?: unknown; featureId?: unknown } | undefined
+    return meta?.pluginName === pluginName && meta?.featureId === featureId
+  })
+}
 
 /**
  * Run one plugin feature because the user pressed its global accelerator.
  *
- * The presentation is the feature's own declaration, not a choice made here, so a shortcut lands
- * a feature in exactly the state selecting it in CoreBox would:
- *
- * - a `webcontent` feature gets its view loaded, which needs the box on screen to host it;
- * - a feature that takes input (`acceptedInputTypes`, `allowInput`, an explicit `showInput`) opens
- *   the box so there is somewhere to type;
- * - a `push` feature opens the box too, because its whole output is the list it pushes there;
- * - anything else — the one-shot actions — runs silently, with no window at all.
- *
- * The alternatives were both worse: always opening the box puts a window in front of someone who
- * bound "toggle dark mode" to a key, and never opening it makes every input-taking feature a dead
- * binding.
+ * Host-managed modes (`toggle`, `activate`) synchronize provider activation state with CoreBox
+ * before opening the window so UI-mode (`webcontent`) and `push` features enter `BoxMode.FEATURE`
+ * cleanly instead of leaking keystrokes into global search. Plugins declaring `shortcutMode: 'event'`
+ * receive the shortcut trigger context directly and control presentation via the SDK.
  */
 export async function triggerFeatureShortcut(id: string): Promise<boolean> {
   const target = parseFeatureShortcutId(id)
@@ -52,7 +131,40 @@ export async function triggerFeatureShortcut(id: string): Promise<boolean> {
     return false
   }
 
-  const query: TuffQuery = { text: '', inputs: [] }
+  const mode = resolveFeatureShortcutMode(feature)
+  const isCurrentFeature = isFeatureCurrentlyActiveInBox(plugin.name, feature.id)
+  const query: TuffQuery = {
+    text: '',
+    inputs: [],
+    shortcut: {
+      id,
+      source: 'global-shortcut',
+      boxVisible: coreBoxManager.showCoreBox,
+      isCurrentFeature
+    }
+  }
+
+  // Plugin-owned trigger event: never force CoreBox open or closed; let the plugin decide via SDK.
+  if (mode === 'event') {
+    try {
+      const verdict = await plugin.triggerFeature(feature, query)
+      return verdict.accepted
+    } catch (error) {
+      featureShortcutLog.error('Feature shortcut failed to dispatch event to feature', { error })
+      return false
+    }
+  }
+
+  // Toggle mode: pressing the shortcut again while this exact feature is active closes CoreBox cleanly.
+  if (mode === 'toggle' && isCurrentFeature) {
+    await coreBoxManager.searchEngine?.deactivateProviders?.()
+    if (coreBoxManager.isUIMode) {
+      coreBoxManager.exitUIMode()
+    }
+    coreBoxManager.syncActivationState?.(null)
+    coreBoxManager.trigger(false, { triggeredByShortcut: true })
+    return true
+  }
 
   if (feature.interaction?.type === 'webcontent') {
     if (!feature.interaction.path) {
@@ -61,18 +173,38 @@ export async function triggerFeatureShortcut(id: string): Promise<boolean> {
       )
       return false
     }
+    const activation = buildShortcutActivation(plugin, feature)
+    await coreBoxManager.searchEngine?.activateProviders?.([activation])
+    coreBoxManager.syncActivationState?.([activation])
     coreBoxManager.trigger(true, { triggeredByShortcut: true })
     try {
-      await PluginViewLoader.loadPluginView(plugin as TouchPlugin, feature, query)
+      const loaded = await PluginViewLoader.loadPluginView(plugin as TouchPlugin, feature, query)
+      if (loaded === null) {
+        await coreBoxManager.searchEngine?.deactivateProviders?.()
+        coreBoxManager.syncActivationState?.(null)
+        featureShortcutLog.warn(
+          `Feature shortcut ignored, view failed to load: ${target.featureId}`
+        )
+        return false
+      }
+      // Re-sync after view attach in case the CoreBox window was created lazily during trigger(true).
+      coreBoxManager.syncActivationState?.([activation])
       return true
     } catch (error) {
+      await coreBoxManager.searchEngine?.deactivateProviders?.()
+      coreBoxManager.syncActivationState?.(null)
       featureShortcutLog.error('Feature shortcut failed to load the plugin view', { error })
       return false
     }
   }
 
-  if (needsBox(feature)) {
+  const opensBox = needsBox(feature)
+  if (opensBox) {
+    const activation = buildShortcutActivation(plugin, feature)
+    await coreBoxManager.searchEngine?.activateProviders?.([activation])
+    coreBoxManager.syncActivationState?.([activation])
     coreBoxManager.trigger(true, { triggeredByShortcut: true })
+    coreBoxManager.syncActivationState?.([activation])
   }
 
   try {
@@ -80,8 +212,16 @@ export async function triggerFeatureShortcut(id: string): Promise<boolean> {
     // "do not activate", not failure) into `{ accepted, shouldActivate }`; the shortcut ran when
     // `accepted`.
     const verdict = await plugin.triggerFeature(feature, query)
+    if (!verdict.accepted && opensBox) {
+      await coreBoxManager.searchEngine?.deactivateProviders?.()
+      coreBoxManager.syncActivationState?.(null)
+    }
     return verdict.accepted
   } catch (error) {
+    if (opensBox) {
+      await coreBoxManager.searchEngine?.deactivateProviders?.()
+      coreBoxManager.syncActivationState?.(null)
+    }
     featureShortcutLog.error('Feature shortcut failed to run the feature', { error })
     return false
   }

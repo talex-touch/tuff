@@ -1162,6 +1162,15 @@ export function useSearch(
     recommendationTimeoutSequence = null
   }
 
+  function cancelPendingSearch(): void {
+    cancelActiveSearchStream()
+    ++searchSequence
+    clearRecommendationTimeout()
+    inFlightQuery = null
+    loading.value = false
+    recommendationPending.value = false
+  }
+
   function beginSearchSequence(inputs: TuffQueryInput[], options: ExecuteSearchOptions): number {
     cancelActiveSearchStream()
     const currentSequence = ++searchSequence
@@ -1634,6 +1643,20 @@ export function useSearch(
       beginSearchSequence(inputs, options)
       const query = buildCurrentQuery(searchVal.value, inputs, queryContext)
       broadcastDivisionBoxInput(query)
+      return
+    }
+
+    // Plugin webcontent UI mode (`hideResults: true`): forward keystrokes directly to the attached
+    // plugin WebContentsView and skip running CoreBox's global search engine / ghost completion.
+    if (activeActivations.value?.some((activation) => activation.hideResults === true)) {
+      beginSearchSequence(inputs, options)
+      loading.value = false
+      const query = buildCurrentQuery(searchVal.value, inputs, queryContext)
+      inputTransport.broadcast({
+        input: query.text,
+        query: clonePlainIpcValue(query),
+        source: 'renderer'
+      })
       return
     }
 
@@ -2626,6 +2649,7 @@ export function useSearch(
     activeItem,
     activeActivations,
     replaceSearchResults,
+    cancelPendingSearch,
     handleExecute,
     handleExit,
     handleSearchImmediate,

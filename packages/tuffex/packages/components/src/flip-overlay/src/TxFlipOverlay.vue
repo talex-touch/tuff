@@ -822,7 +822,7 @@ const slotProps = computed<FlipOverlaySlotProps>(() => ({
   @include tx-squircle(var(--tx-flip-overlay-radius));
 }
 
-.TxFlipOverlay-Surface {
+.TxFlipOverlay-Card > .TxFlipOverlay-Surface {
   position: absolute;
   inset: 0;
   z-index: 0;

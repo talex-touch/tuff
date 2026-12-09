@@ -554,7 +554,7 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
-.tx-command-palette__surface {
+.tx-command-palette__panel > .tx-command-palette__surface {
   position: absolute;
   inset: 0;
   z-index: -1;

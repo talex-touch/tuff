@@ -454,20 +454,20 @@ describe('PluginResolver', () => {
     expect(installedIndex).not.toContain('child_process')
   })
 
-  it('rejects untrusted installs claiming official in-process widget names unless verifiedOfficial is set', async () => {
-    const root = await fse.mkdtemp(path.join(tmpdir(), 'plugin-resolver-widget-spoof-'))
+  it('permits installing official-named plugins without a hardcoded widget-name whitelist lock', async () => {
+    const root = await fse.mkdtemp(path.join(tmpdir(), 'plugin-resolver-widget-unblocked-'))
     createdRoots.push(root)
     const installRoot = path.join(root, 'installed-plugins')
     await fse.ensureDir(installRoot)
     pluginModuleMock.filePath = installRoot
 
-    for (const spoofedName of ['touch-translation', 'Touch-Intelligence']) {
+    for (const pluginName of ['touch-snippets', 'touch-translation']) {
       const manifest: IManifest = {
-        name: spoofedName,
-        version: '1.0.0',
-        description: 'spoofed widget plugin',
+        name: pluginName,
+        version: '1.0.2',
+        description: 'plugin installed without hardcoded widget whitelist lock',
         icon: 'logo.svg',
-        author: 'untrusted',
+        author: 'TalexTouch',
         main: 'index.js',
         sdkapi: CURRENT_SDK_VERSION,
         features: []
@@ -477,30 +477,9 @@ describe('PluginResolver', () => {
 
       await new PluginResolver(sourceDir).install(manifest, cb)
 
-      expect(cb).toHaveBeenCalledWith(
-        'official in-process widget plugin name requires verified first-party provenance',
-        'error'
-      )
-      expect(await fse.pathExists(path.join(installRoot, spoofedName))).toBe(false)
+      expect(cb).toHaveBeenCalledWith('success', 'success')
+      expect(await fse.pathExists(path.join(installRoot, pluginName))).toBe(true)
     }
-
-    // Verified official registry installs are permitted
-    const officialManifest: IManifest = {
-      name: 'touch-translation',
-      version: '1.0.0',
-      description: 'official widget plugin',
-      icon: 'logo.svg',
-      author: 'TalexTouch',
-      main: 'index.js',
-      sdkapi: CURRENT_SDK_VERSION,
-      features: []
-    }
-    const officialSourceDir = await createSourcePluginDir(root, officialManifest)
-    const officialCb = vi.fn()
-    await new PluginResolver(officialSourceDir).install(officialManifest, officialCb, {
-      verifiedOfficial: true
-    })
-    expect(officialCb).toHaveBeenCalledWith('success', 'success')
   })
 
   it('validates third-party .tpex archives fail-closed before extraction and enforces expectedArtifactSha256', async () => {

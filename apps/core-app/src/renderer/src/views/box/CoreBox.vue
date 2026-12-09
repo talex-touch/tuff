@@ -118,6 +118,7 @@ const {
   activeItem,
   activeActivations,
   replaceSearchResults,
+  cancelPendingSearch,
   handleExecute,
   handleExit,
   handleSearchImmediate,
@@ -398,6 +399,7 @@ const completionDisplay = computed(() => {
   if (
     !searchVal.value.trim() ||
     !activeItem.value ||
+    isUIMode.value ||
     boxOptions.mode === BoxMode.FEATURE ||
     !activeItem.value.render
   ) {
@@ -721,6 +723,28 @@ const handleUIModeExited = (payload?: { resetInput?: boolean }) => {
 }
 const unregUIModeExited = transport.on(CoreBoxEvents.ui.uiModeExited, handleUIModeExited)
 
+// Handle main-initiated provider activations (e.g. global shortcut opening a webcontent or push feature)
+const unregActivationChanged = transport.on(CoreBoxEvents.provider.activationChanged, (payload) => {
+  const activations = Array.isArray(payload?.activations) ? payload.activations : []
+  cancelPendingSearch()
+  applyCoreBoxActivationState(activations)
+  const pluginActivation = activations.find((activation) => activation.id === 'plugin-features')
+  if (pluginActivation) {
+    boxOptions.mode = BoxMode.FEATURE
+    const meta = pluginActivation.meta as { feature?: unknown } | undefined
+    if (meta?.feature) {
+      boxOptions.data = { ...(boxOptions.data ?? {}), feature: meta.feature }
+    }
+    if (pluginActivation.hideResults === true) {
+      searchVal.value = ''
+      replaceSearchResults([])
+    }
+  } else if (activations.length === 0 && boxOptions.mode === BoxMode.FEATURE) {
+    boxOptions.mode = BoxMode.INPUT
+    boxOptions.data = {}
+  }
+})
+
 async function deactivateProviderVoid(id?: string): Promise<void> {
   await deactivateProvider(id)
 }
@@ -797,6 +821,7 @@ onBeforeUnmount(() => {
   cleanupClipboard()
   cleanupVisibility()
   unregUIModeExited()
+  unregActivationChanged()
   unregFocusInput()
   unregPluginUiState()
   unregCopyPreview()

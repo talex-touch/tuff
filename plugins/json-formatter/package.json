@@ -22,13 +22,10 @@
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
-    "@guolao/vue-monaco-editor": "^1.5.5",
-    "@monaco-editor/loader": "^1.6.1",
     "@talex-touch/tuffex": "workspace:^",
     "@talex-touch/unplugin-export-plugin": "workspace:^",
     "@talex-touch/utils": "workspace:^",
     "@vueuse/core": "^14.4.0",
-    "monaco-editor": "^0.57.0",
     "nprogress": "^0.2.0",
     "vue": "catalog:frontend",
     "vue-router": "^5.5.0",
@@ -71,8 +68,7 @@
     "name": "json-formatter",
     "permissions": {
       "optional": [
-        "clipboard.write",
-        "network.internet"
+        "clipboard.write"
       ],
       "required": [
         "clipboard.read"

@@ -17,12 +17,11 @@
   },
   "permissions": {
     "required": ["clipboard.read"],
-    "optional": ["clipboard.write", "network.internet"]
+    "optional": ["clipboard.write"]
   },
   "permissionReasons": {
     "clipboard.read": "读取剪贴板中的 JSON 文本作为格式化输入",
-    "clipboard.write": "将格式化后的结果复制回系统剪贴板",
-    "network.internet": "可选：已禁用 Monaco 远端 $schema 请求，插件自身不联网；仅保留可选声明以兼容 Monaco JSON Worker 内置源码"
+    "clipboard.write": "将格式化后的结果复制回系统剪贴板"
   },
   "features": [
     {

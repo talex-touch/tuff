@@ -9,7 +9,6 @@ import { shouldSkipNodeModulesPath } from './plugin-install-copy-utils'
 import {
   hasUnsafePluginNameEdgeChars,
   isReservedPrivilegedPluginName,
-  isReservedTrustedWidgetPluginName,
   normalizePluginNameForCollision
 } from '../../../shared/privileged-plugins'
 
@@ -74,12 +73,6 @@ export async function installDevPluginFromPath(
     }
     if (isReservedPrivilegedPluginName(manifest.name)) {
       return { status: 'error', error: 'PRIVILEGED_PLUGIN_NAME_RESERVED' }
-    }
-    if (
-      isReservedTrustedWidgetPluginName(manifest.name) &&
-      options?.allowReservedOfficialDev !== true
-    ) {
-      return { status: 'error', error: 'OFFICIAL_WIDGET_PLUGIN_NAME_RESERVED' }
     }
 
     const pluginRoot = pluginModule.filePath

@@ -4141,6 +4141,8 @@
         "trustReviewPending": "这个版本仍在插件市场审核中。",
         "trustUnverified": "安装包的签名未通过校验，已停止安装。",
         "securityScanBlocked": "已被静态安全扫描拦截：插件包包含不允许的运行时逃逸或动态执行模式。",
+        "securityScanFileLimitExceeded": "已被静态安全扫描拦截：插件包内单个文件超过 2 MiB 扫描大小上限。",
+        "securityScanTotalLimitExceeded": "已被静态安全扫描拦截：插件包内待扫描文件总大小超过 16 MiB 上限。",
         "securityScanUnavailable": "安全扫描校验未能完成，系统已按默认拒绝策略阻止安装。",
         "packageIntegrityInvalid": "插件包文件完整性或清单签名校验失败。",
         "packageNodeModulesForbidden": "插件包不符合规范：第三方 .tpex 包禁止携带 node_modules。",
@@ -4302,6 +4304,8 @@
       "successMessage": "插件“{name}”已安装成功。",
       "unexpected": "插件安装遇到异常，请稍后重试。",
       "securityScanBlocked": "安装已拦截：该 .tpex 插件包未通过静态安全扫描。",
+      "securityScanFileLimitExceeded": "安装已拦截：该 .tpex 插件包中存在超过 2 MiB 静态扫描单文件上限的文件。",
+      "securityScanTotalLimitExceeded": "安装已拦截：该 .tpex 插件包待扫描文件总大小超过 16 MiB 静态扫描上限。",
       "securityScanUnavailable": "安装已拦截：安全扫描引擎未能完成校验（默认拒绝）。",
       "integrityFailed": "安装已拦截：插件包完整性或文件校验和不匹配。",
       "nodeModulesForbidden": "安装已拦截：.tpex 插件包禁止打包 node_modules。",
@@ -4648,6 +4652,10 @@
           "presets": {
             "name": "应用窗口布局预设",
             "desc": "批量调整并应用已保存的系统窗口几何预设（需 SDK 261130+ 高危授权）"
+          },
+          "widget": {
+            "name": "进程内组件渲染",
+            "desc": "在 CoreBox 宿主渲染进程内直接渲染插件自定义组件（高危权限，仅向信任插件授予）"
           }
         },
         "search": {
@@ -4891,7 +4899,9 @@
         "precompiledMismatch": "Widget 的预编译产物与清单不一致",
         "runtimeCompileDisabled": "此处不能在运行时编译 Widget，需要预编译产物",
         "unusedFiles": "widgets 目录中有文件未被任何功能使用",
-        "scanFailed": "无法读取 widgets 目录"
+        "scanFailed": "无法读取 widgets 目录",
+        "permissionDenied": "未授予高危「进程内组件渲染（window.widget）」权限，Widget 已拦截",
+        "permissionUnavailable": "权限服务不可用，无法验证 Widget 渲染授权"
       },
       "runtime": {
         "hook": "插件在 {hook} 中出错",
@@ -4988,7 +4998,10 @@
         "binding": "全局快捷键",
         "behaviourRun": "按下后直接执行，不打开搜索框",
         "behaviourBox": "按下后打开搜索框并进入该功能",
+        "behaviourBoxToggle": "按下后打开搜索框并进入该功能，再次按下关闭",
         "behaviourView": "按下后打开搜索框并载入该功能的界面",
+        "behaviourViewToggle": "按下后打开搜索框并载入该功能的界面，再次按下关闭",
+        "behaviourEvent": "按下后向插件派发快捷键事件，由插件自行控制行为",
         "conflict": "该组合键已被占用：{with}",
         "runtimeMissing": "所属功能或插件未运行",
         "invalid": "该组合键不可用，请换一个",

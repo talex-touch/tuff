@@ -1,17 +1,14 @@
 <script setup lang="ts">
-import type { editor as MonacoEditorNamespace } from 'monaco-editor'
-import type { Component } from 'vue'
+import type { CodeEditorLanguage, CodeEditorViewMode } from '@talex-touch/tuffex/code-editor'
+import { TxCodeEditor } from '@talex-touch/tuffex/code-editor'
 import { useClipboard } from '@talex-touch/utils/plugin/sdk/clipboard'
 import { isDark } from '~/composables/dark'
 import { forceMaxCoreBox, useCoreBoxInput } from '~/composables/useCoreBoxInput'
 import { formatClipboardError, useJsonFormatter } from '~/composables/useJsonFormatter'
-import { waitForMonacoReady } from '~/modules/monaco'
 
 defineOptions({
   name: 'JsonPage',
 })
-
-const clipboard = useClipboard()
 
 // Use composables
 const {
@@ -44,53 +41,94 @@ const {
   clearAll,
 } = useJsonFormatter()
 
+interface CodeEditorHandle {
+  focus?: () => void
+  getView?: () => unknown
+}
+
+interface CodeMirrorViewLike {
+  scrollDOM?: HTMLElement
+  state?: {
+    replaceSelection?: (text: string) => unknown
+  }
+  dispatch?: (transaction: unknown) => void
+}
+
+const clipboard = useClipboard()
+
 // 监听 CoreBox 输入
 useCoreBoxInput((text) => {
   inputJson.value = text
   focusInputEditor()
 })
 
-const editorTheme = computed(() => isDark.value ? 'vs-dark' : 'vs')
-const MonacoEditor = shallowRef<Component | null>(null)
-const inputEditor = shallowRef<MonacoEditorNamespace.IStandaloneCodeEditor | null>(null)
-const outputEditor = shallowRef<MonacoEditorNamespace.IStandaloneCodeEditor | null>(null)
+const editorTheme = computed(() => (isDark.value ? 'dark' : 'light'))
+const outputEditorLanguage = computed<CodeEditorLanguage>(() =>
+  outputLanguage.value === 'yaml' ? 'yaml' : 'json',
+)
+const outputSupportsStructuredMode = computed(
+  () => outputLanguage.value === 'json' || outputLanguage.value === 'yaml',
+)
+const outputViewMode = ref<CodeEditorViewMode>('code')
+const editorsContainerRef = ref<HTMLElement | null>(null)
+const inputEditorRef = ref<CodeEditorHandle | null>(null)
+const outputEditorRef = ref<CodeEditorHandle | null>(null)
 const followScroll = ref(true)
 let focusTimer: number | undefined
 let scrollSyncFrame: number | undefined
+let scrollReadyObserver: MutationObserver | null = null
 let syncingScroll = false
-let inputScrollDisposable: { dispose: () => void } | null = null
-let outputScrollDisposable: { dispose: () => void } | null = null
+let boundInputScrollDom: HTMLElement | null = null
+let boundOutputScrollDom: HTMLElement | null = null
+
+function getScrollDom(handle: CodeEditorHandle | null): HTMLElement | null {
+  const view = handle?.getView?.() as CodeMirrorViewLike | null | undefined
+  return view?.scrollDOM instanceof HTMLElement ? view.scrollDOM : null
+}
 
 function focusInputEditor(): void {
-  inputEditor.value?.focus()
+  inputEditorRef.value?.focus?.()
   void nextTick(() => {
     if (focusTimer !== undefined) {
       window.clearTimeout(focusTimer)
     }
     focusTimer = window.setTimeout(() => {
-      inputEditor.value?.focus()
+      inputEditorRef.value?.focus?.()
       focusTimer = undefined
     }, 200)
   })
 }
 
-function getScrollableHeight(editor: MonacoEditorNamespace.IStandaloneCodeEditor): number {
-  return Math.max(0, editor.getScrollHeight() - editor.getLayoutInfo().height)
+async function handleInputPaste(event: ClipboardEvent): Promise<void> {
+  // Always intercept native paste in the input pane so clipboard reads pass through the
+  // plugin clipboard SDK and stay subject to the manifest's `clipboard.read` permission gate.
+  event.preventDefault()
+  event.stopPropagation()
+  try {
+    const { text } = await clipboard.read()
+    const view = inputEditorRef.value?.getView?.() as CodeMirrorViewLike | null | undefined
+    if (view?.state?.replaceSelection && view.dispatch) {
+      view.dispatch(view.state.replaceSelection(text))
+    }
+    else {
+      inputJson.value = text
+    }
+  }
+  catch (error) {
+    showNotification(formatClipboardError(error, 'read'), 'error')
+  }
 }
 
-function syncEditorScroll(
-  source: MonacoEditorNamespace.IStandaloneCodeEditor,
-  target: MonacoEditorNamespace.IStandaloneCodeEditor,
-): void {
+function syncScrollDom(source: HTMLElement, target: HTMLElement): void {
   if (!followScroll.value || syncingScroll)
     return
 
-  const sourceScrollableHeight = getScrollableHeight(source)
-  const targetScrollableHeight = getScrollableHeight(target)
-  const ratio = sourceScrollableHeight > 0 ? source.getScrollTop() / sourceScrollableHeight : 0
+  const sourceMax = Math.max(0, source.scrollHeight - source.clientHeight)
+  const targetMax = Math.max(0, target.scrollHeight - target.clientHeight)
+  const ratio = sourceMax > 0 ? source.scrollTop / sourceMax : 0
 
   syncingScroll = true
-  target.setScrollTop(ratio * targetScrollableHeight)
+  target.scrollTop = ratio * targetMax
   if (scrollSyncFrame !== undefined) {
     window.cancelAnimationFrame(scrollSyncFrame)
   }
@@ -100,106 +138,64 @@ function syncEditorScroll(
   })
 }
 
-function bindEditorScrollSync(): void {
-  inputScrollDisposable?.dispose()
-  outputScrollDisposable?.dispose()
-  inputScrollDisposable = null
-  outputScrollDisposable = null
-
-  const input = inputEditor.value
-  const output = outputEditor.value
-  if (!input || !output)
-    return
-
-  inputScrollDisposable = input.onDidScrollChange((event) => {
-    if (event.scrollTopChanged)
-      syncEditorScroll(input, output)
-  })
-  outputScrollDisposable = output.onDidScrollChange((event) => {
-    if (event.scrollTopChanged)
-      syncEditorScroll(output, input)
-  })
+function handleInputScroll(): void {
+  if (boundInputScrollDom && boundOutputScrollDom)
+    syncScrollDom(boundInputScrollDom, boundOutputScrollDom)
 }
 
-function onOutputEditorMount(editor: MonacoEditorNamespace.IStandaloneCodeEditor): void {
-  outputEditor.value = editor
-  bindEditorScrollSync()
-  syncEditorScroll(inputEditor.value ?? editor, editor)
+function handleOutputScroll(): void {
+  if (boundInputScrollDom && boundOutputScrollDom)
+    syncScrollDom(boundOutputScrollDom, boundInputScrollDom)
+}
+
+function unbindEditorScrollSync(): void {
+  boundInputScrollDom?.removeEventListener('scroll', handleInputScroll)
+  boundOutputScrollDom?.removeEventListener('scroll', handleOutputScroll)
+  boundInputScrollDom = null
+  boundOutputScrollDom = null
+}
+
+function bindEditorScrollSync(): boolean {
+  const inputDom = getScrollDom(inputEditorRef.value)
+  const outputDom = getScrollDom(outputEditorRef.value)
+  if (!inputDom || !outputDom) {
+    return false
+  }
+  if (inputDom === boundInputScrollDom && outputDom === boundOutputScrollDom)
+    return true
+
+  unbindEditorScrollSync()
+  boundInputScrollDom = inputDom
+  boundOutputScrollDom = outputDom
+  boundInputScrollDom.addEventListener('scroll', handleInputScroll, { passive: true })
+  boundOutputScrollDom.addEventListener('scroll', handleOutputScroll, { passive: true })
+  return true
+}
+
+function observeEditorsForScrollSync(): void {
+  if (bindEditorScrollSync() || typeof MutationObserver === 'undefined' || !editorsContainerRef.value) {
+    return
+  }
+  scrollReadyObserver?.disconnect()
+  scrollReadyObserver = new MutationObserver(() => {
+    if (bindEditorScrollSync()) {
+      scrollReadyObserver?.disconnect()
+      scrollReadyObserver = null
+    }
+  })
+  scrollReadyObserver.observe(editorsContainerRef.value, {
+    childList: true,
+    subtree: true,
+  })
 }
 
 function toggleFollowScroll(): void {
   followScroll.value = !followScroll.value
-  if (followScroll.value && inputEditor.value && outputEditor.value) {
-    syncEditorScroll(inputEditor.value, outputEditor.value)
+  observeEditorsForScrollSync()
+  if (followScroll.value && boundInputScrollDom && boundOutputScrollDom) {
+    syncScrollDom(boundInputScrollDom, boundOutputScrollDom)
   }
 }
-
-if (!import.meta.env.SSR) {
-  waitForMonacoReady()
-    .then(() => import('@guolao/vue-monaco-editor'))
-    .then((mod) => {
-      MonacoEditor.value = mod.VueMonacoEditor
-    })
-}
-
-// Editor options
-const editorOptions = {
-  minimap: { enabled: false },
-  fontSize: 14,
-  lineNumbers: 'on' as const,
-  wordWrap: 'on' as const,
-  scrollBeyondLastLine: false,
-  automaticLayout: true,
-  tabSize: 2,
-  folding: true,
-  foldingStrategy: 'indentation' as const,
-  // Enable clipboard operations
-  copyWithSyntaxHighlighting: false,
-}
-
-// Handle editor mount to ensure paste works
-function onEditorMount(editor: MonacoEditorNamespace.IStandaloneCodeEditor) {
-  inputEditor.value = editor
-  bindEditorScrollSync()
-  // Focus the editor
-  editor.focus()
-
-  // Ensure paste action is available
-  editor.addAction({
-    id: 'paste-from-clipboard',
-    label: 'Paste',
-    keybindings: [
-      // Monaco KeyMod.CtrlCmd | Monaco KeyCode.KeyV
-      2048 | 52, // Ctrl/Cmd + V
-    ],
-    run: async () => {
-      try {
-        // Goes through the plugin clipboard SDK, not `navigator.clipboard`, so the read is
-        // subject to the manifest's `clipboard.read` permission gate like every other path.
-        const { text } = await clipboard.read()
-        const selection = editor.getSelection()
-        if (!selection) {
-          return
-        }
-        editor.executeEdits('paste', [
-          {
-            range: selection,
-            text,
-            forceMoveMarkers: true,
-          },
-        ])
-      }
-      catch (e) {
-        showNotification(formatClipboardError(e, 'read'), 'error')
-      }
-    },
-  })
-}
-
-const outputEditorOptions = computed(() => ({
-  ...editorOptions,
-  readOnly: !isDiffMode.value,
-}))
 
 // Watch input changes for auto-execution
 watch(
@@ -220,6 +216,16 @@ watch(
   { immediate: true },
 )
 
+watch(outputSupportsStructuredMode, (supported) => {
+  if (!supported && outputViewMode.value !== 'code') {
+    outputViewMode.value = 'code'
+  }
+})
+
+watch([outputLanguage, isDiffMode, outputViewMode], () => {
+  void nextTick(() => observeEditorsForScrollSync())
+})
+
 // Handle keyboard shortcuts
 function handleKeydown(e: KeyboardEvent) {
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -231,6 +237,7 @@ function handleKeydown(e: KeyboardEvent) {
 onMounted(async () => {
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('focus', focusInputEditor)
+  observeEditorsForScrollSync()
   await forceMaxCoreBox()
   focusInputEditor()
 })
@@ -238,8 +245,9 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('focus', focusInputEditor)
-  inputScrollDisposable?.dispose()
-  outputScrollDisposable?.dispose()
+  scrollReadyObserver?.disconnect()
+  scrollReadyObserver = null
+  unbindEditorScrollSync()
   if (focusTimer !== undefined) {
     window.clearTimeout(focusTimer)
   }
@@ -351,32 +359,49 @@ onUnmounted(() => {
     </header>
 
     <!-- Main content -->
-    <div flex="~ 1" min-h-0 overflow-hidden>
+    <div ref="editorsContainerRef" flex="~ 1" min-h-0 overflow-hidden>
       <!-- Left: Input Editor -->
-      <div flex="~ col" w="1/2" border-r border-gray-200 dark:border-gray-700>
-        <component
-          :is="MonacoEditor"
-          v-if="MonacoEditor"
-          v-model:value="inputJson"
+      <div
+        flex="~ col"
+        w="1/2"
+        min-h-0
+        border-r
+        border-gray-200
+        dark:border-gray-700
+        @paste.capture="handleInputPaste"
+      >
+        <TxCodeEditor
+          ref="inputEditorRef"
+          v-model="inputJson"
           language="json"
           :theme="editorTheme"
-          :options="editorOptions"
-          class="h-full w-full"
-          @mount="onEditorMount"
+          :line-numbers="true"
+          :line-wrapping="true"
+          :tab-size="2"
+          :lint="true"
+          :search="true"
+          class="json-pane-editor h-full w-full"
+          @focus="observeEditorsForScrollSync"
         />
       </div>
 
       <!-- Right: Output Editor -->
-      <div flex="~ col" w="1/2" relative>
-        <component
-          :is="MonacoEditor"
-          v-if="MonacoEditor"
-          v-model:value="outputJson"
-          :language="outputLanguage"
+      <div flex="~ col" w="1/2" relative min-h-0>
+        <TxCodeEditor
+          ref="outputEditorRef"
+          v-model="outputJson"
+          v-model:view-mode="outputViewMode"
+          :language="outputEditorLanguage"
           :theme="editorTheme"
-          :options="outputEditorOptions"
-          class="h-full w-full"
-          @mount="onOutputEditorMount"
+          :read-only="!isDiffMode"
+          :line-numbers="true"
+          :line-wrapping="true"
+          :tab-size="2"
+          :lint="outputSupportsStructuredMode"
+          :search="true"
+          :view-mode-toggle="outputSupportsStructuredMode"
+          class="json-pane-editor h-full w-full"
+          @focus="observeEditorsForScrollSync"
         />
 
         <!-- Floating Toast Notification -->
@@ -462,6 +487,23 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.json-pane-editor {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  --tx-code-editor-radius: 0px;
+  --tx-code-editor-min-height: 100%;
+}
+
+.json-pane-editor :deep(.tx-code-editor__view),
+.json-pane-editor :deep(.cm-editor),
+.json-pane-editor :deep(.cm-scroller) {
+  min-height: 0;
+  height: 100%;
+}
+
 .toolbar-btn {
   display: flex;
   align-items: center;

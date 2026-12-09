@@ -43,6 +43,24 @@ describe('plugin-apply-install-utils', () => {
       )
     ).toBe('plugin.dropInstall.securityScanBlocked:null')
     expect(
+      resolvePluginApplyInstallErrorMessage(
+        'PLUGIN_SCAN_BLOCKED: PLUGIN_SCAN_FILE_LIMIT_EXCEEDED at assets/editor.main.js',
+        translate
+      )
+    ).toBe('plugin.dropInstall.securityScanFileLimitExceeded:null')
+    expect(
+      resolvePluginApplyInstallErrorMessage(
+        'PLUGIN_SCAN_BLOCKED: PLUGIN_SCAN_TOTAL_LIMIT_EXCEEDED at assets/vendor.js',
+        translate
+      )
+    ).toBe('plugin.dropInstall.securityScanTotalLimitExceeded:null')
+    expect(
+      resolvePluginApplyInstallErrorMessage(
+        'PLUGIN_SCAN_UNAVAILABLE: PLUGIN_SCAN_TOTAL_LIMIT_EXCEEDED',
+        translate
+      )
+    ).toBe('plugin.dropInstall.securityScanTotalLimitExceeded:null')
+    expect(
       resolvePluginApplyInstallErrorMessage('PLUGIN_SCAN_UNAVAILABLE: fail-closed', translate)
     ).toBe('plugin.dropInstall.securityScanUnavailable:null')
     expect(

@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { config, mount } from '@vue/test-utils'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { h, nextTick } from 'vue'
@@ -701,6 +704,41 @@ describe('txFlipOverlay', () => {
     const tokens = classAttr.split(/\s+/).filter(Boolean)
     expect(tokens.filter(token => token === 'alpha')).toHaveLength(1)
     expect(tokens.filter(token => token === 'beta')).toHaveLength(1)
+
+    wrapper.unmount()
+  })
+
+  it('keeps overlay backdrop surface positioned absolutely even when TxBaseSurface CSS loads after it', async () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url))
+    const flipOverlaySource = fs.readFileSync(path.resolve(dir, '../src/TxFlipOverlay.vue'), 'utf8')
+    const baseSurfaceStyle = fs.readFileSync(
+      path.resolve(dir, '../../base-surface/src/style/index.scss'),
+      'utf8',
+    )
+
+    // Base surface default `position: relative` stays in `:where(...)` so any backdrop surface wins
+    // regardless of Vite CSS chunk ordering.
+    expect(baseSurfaceStyle).toMatch(/:where\(\.tx-base-surface\)\s*\{\s*position:\s*relative;/)
+
+    // Defense in depth: TxFlipOverlay also qualifies its surface under `.TxFlipOverlay-Card`.
+    const ruleMatch = flipOverlaySource.match(/([^\n{}]*\.TxFlipOverlay-Surface[^\n{}]*)\{([^}]*)\}/)
+    expect(ruleMatch).not.toBeNull()
+    const selector = ruleMatch![1]!.trim()
+    const body = ruleMatch![2]!
+    const classCount = (selector.match(/\.[\w-]+/g) || []).length
+    expect(classCount).toBeGreaterThanOrEqual(2)
+    expect(body).toMatch(/position:\s*absolute/)
+    expect(body).toMatch(/inset:\s*0/)
+
+    const wrapper = mount(TxFlipOverlay, {
+      props: { modelValue: true },
+      slots: { default: '<div>content</div>' },
+      attachTo: document.body,
+    })
+    await nextTick()
+
+    const surface = wrapper.find('.TxFlipOverlay-Surface').element as HTMLElement
+    expect(surface.matches(selector)).toBe(true)
 
     wrapper.unmount()
   })

@@ -853,40 +853,56 @@ describe('widget-registry runtime hosts', () => {
     expect(hostAction).toHaveBeenCalledWith({ actionId: 'widget-cleanup' })
   })
 
-  it('fail-closed rejects untrusted third-party plugins before evaluating widget code', async () => {
+  it('enforces main-verified permission provenance without a hardcoded plugin-name whitelist', async () => {
     expect(isTrustedInProcessWidgetPlugin('touch-intelligence')).toBe(true)
-    expect(isTrustedInProcessWidgetPlugin('touch-translation')).toBe(true)
-    expect(isTrustedInProcessWidgetPlugin('third-party-plugin')).toBe(false)
-    expect(isTrustedInProcessWidgetPlugin('Touch-Intelligence')).toBe(false)
+    expect(isTrustedInProcessWidgetPlugin('third-party-plugin')).toBe(true)
+    expect(isTrustedInProcessWidgetPlugin('')).toBe(false)
     expect(isTrustedInProcessWidgetPlugin(undefined)).toBe(false)
 
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined)
-    const untrusted = makePayload(
+    const unverifiedThirdParty = makePayload(
       'vue',
       'console.log("should-never-run"); module.exports = { setup: () => () => null }',
       'third-party-plugin'
     )
 
-    await expect(handleWidgetRegister(untrusted)).rejects.toThrow(
-      'untrusted-plugin-in-process-widget-blocked'
-    )
-    await expect(handleWidgetUpdate(untrusted)).rejects.toThrow(
-      'untrusted-plugin-in-process-widget-blocked'
-    )
+    await expect(
+      handleWidgetRegister(unverifiedThirdParty, { requireProvenance: true })
+    ).rejects.toThrow('untrusted-plugin-in-process-widget-provenance-blocked')
+    await expect(
+      handleWidgetUpdate(unverifiedThirdParty, { requireProvenance: true })
+    ).rejects.toThrow('untrusted-plugin-in-process-widget-provenance-blocked')
     expect(consoleLog).not.toHaveBeenCalled()
-    expect(await getRenderer(untrusted.widgetId)).toBeUndefined()
-    expect(getWidgetSandboxAuditLog(untrusted.widgetId)).toEqual(
+    expect(await getRenderer(unverifiedThirdParty.widgetId)).toBeUndefined()
+    expect(getWidgetSandboxAuditLog(unverifiedThirdParty.widgetId)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           operation: 'dynamicExecution',
           decision: 'denied',
-          reason: 'untrusted-plugin-in-process-widget-blocked'
+          reason: 'untrusted-plugin-in-process-widget-provenance-blocked'
         })
       ])
     )
+
+    // Any plugin (including third-party) succeeds once main verifies high-risk `window.widget` consent.
+    const grantedThirdParty = {
+      ...makePayload(
+        'vue',
+        'const { h } = require("vue"); module.exports = { setup: () => () => h("span", "granted") }',
+        'third-party-plugin'
+      ),
+      provenance: {
+        verified: true,
+        source: 'permission-granted' as const,
+        pluginName: 'third-party-plugin'
+      }
+    }
+    await expect(
+      handleWidgetRegister(grantedThirdParty, { requireProvenance: true })
+    ).resolves.toBeUndefined()
   })
 
-  it('rejects allowlisted widget payloads without verified provenance when provenance is required or forged', async () => {
+  it('rejects widget payloads with missing or mismatched provenance when provenance is required or explicit', async () => {
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined)
     const spoofed = makePayload(
       'vue',
@@ -901,7 +917,11 @@ describe('widget-registry runtime hosts', () => {
     await expect(
       handleWidgetRegister({
         ...spoofed,
-        provenance: { verified: true, source: 'nexus-attested', pluginName: 'touch-intelligence' }
+        provenance: {
+          verified: true,
+          source: 'permission-granted',
+          pluginName: 'touch-intelligence'
+        }
       })
     ).rejects.toThrow('untrusted-plugin-in-process-widget-provenance-blocked')
 
@@ -915,7 +935,11 @@ describe('widget-registry runtime hosts', () => {
             'const { h } = require("vue"); module.exports = { setup: () => () => h("span", "verified") }',
             'touch-translation'
           ),
-          provenance: { verified: true, source: 'nexus-attested', pluginName: 'touch-translation' }
+          provenance: {
+            verified: true,
+            source: 'permission-granted',
+            pluginName: 'touch-translation'
+          }
         },
         { requireProvenance: true }
       )

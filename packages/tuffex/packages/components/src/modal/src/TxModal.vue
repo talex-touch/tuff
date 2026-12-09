@@ -263,7 +263,7 @@ onUnmounted(() => {
   }
 }
 
-.tx-modal__surface {
+.tx-modal__content > .tx-modal__surface {
   position: absolute;
   inset: 0;
   z-index: -1;
