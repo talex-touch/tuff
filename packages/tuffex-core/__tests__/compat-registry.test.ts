@@ -14,9 +14,42 @@ import {
 } from '../src/compat-registry'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const tuffexSrcRoot = resolve(here, '../../tuffex/packages/components/src')
+const packagesRoot = resolve(here, '../..')
 
-function extractExportedModules(filePath: string, prefix: string): string[] {
+const MODULAR_BARRELS = [
+  resolve(packagesRoot, 'tuffex/packages/components/src/components.ts'),
+  resolve(packagesRoot, 'tuffex-fx/src/components.ts'),
+  resolve(packagesRoot, 'tuffex-ai/src/components.ts'),
+  resolve(packagesRoot, 'tuffex-charts/src/components.ts'),
+  resolve(packagesRoot, 'tuffex-editors/src/components.ts'),
+  resolve(packagesRoot, 'tuffex-terminal/src/components.ts'),
+] as const
+
+const LAYER1_LAYOUT_KIT_IDS = new Set([
+  'field',
+  'page-header',
+  'page-shell',
+  'section',
+])
+
+const LAYER1_PROMOTED_PRO_IDS = new Set([
+  'allocation-bar',
+  'auto-sizer',
+  'base-anchor',
+  'command-palette',
+  'diff-table',
+  'edge-fade-mask',
+  'metric-card',
+  'resize-box',
+  'search-panel',
+  'signal-meter',
+  'stagger',
+  'transition',
+  'version-capsule',
+  'virtual-list',
+])
+
+function extractExportedModules(filePath: string, prefix = './'): string[] {
   const source = readFileSync(filePath, 'utf-8')
   const re = new RegExp(`export \\* from ['"]${prefix.replaceAll('.', '\\.')}([^/]+)/index['"]`, 'g')
   return Array.from(source.matchAll(re), m => m[1]!)
@@ -52,15 +85,29 @@ const AI_TIER_D_IDS = [
 ] as const
 
 describe('compat-registry Single Source of Truth', () => {
-  const componentIds = extractExportedModules(resolve(tuffexSrcRoot, 'components.ts'), './')
-  const baseIds = new Set(extractExportedModules(resolve(tuffexSrcRoot, 'base/index.ts'), '../'))
-  const proIds = new Set(extractExportedModules(resolve(tuffexSrcRoot, 'pro/index.ts'), '../'))
-  const aiIds = new Set(extractExportedModules(resolve(tuffexSrcRoot, 'ai/index.ts'), '../'))
+  const layer1Ids = extractExportedModules(MODULAR_BARRELS[0])
+  const fxIds = extractExportedModules(MODULAR_BARRELS[1])
+  const aiList = extractExportedModules(MODULAR_BARRELS[2])
+  const chartsIds = extractExportedModules(MODULAR_BARRELS[3])
+  const editorsIds = extractExportedModules(MODULAR_BARRELS[4])
+  const terminalIds = extractExportedModules(MODULAR_BARRELS[5])
 
-  it('covers every single module exported by packages/tuffex/packages/components/src/components.ts with zero drift', () => {
+  const allModularIds = [...layer1Ids, ...fxIds, ...aiList, ...chartsIds, ...editorsIds, ...terminalIds]
+  const componentIds = allModularIds.filter(id => !LAYER1_LAYOUT_KIT_IDS.has(id))
+  const baseIds = new Set(layer1Ids.filter(id => !LAYER1_LAYOUT_KIT_IDS.has(id) && !LAYER1_PROMOTED_PRO_IDS.has(id)))
+  const proIds = new Set([...LAYER1_PROMOTED_PRO_IDS, ...fxIds, ...chartsIds, ...editorsIds, ...terminalIds])
+  const aiIds = new Set(aiList)
+
+  it('covers every multi-framework module exported across all 6 modular TuffEx packages with zero drift', () => {
+    expect(allModularIds).toHaveLength(211)
     expect(componentIds).toHaveLength(207)
     expect(COMPAT_REGISTRY).toHaveLength(componentIds.length)
     expect(COMPAT_MAP.size).toBe(componentIds.length)
+
+    const lifecycle = JSON.parse(readFileSync(resolve(packagesRoot, 'tuffex/components-lifecycle.json'), 'utf-8')) as {
+      components: Record<string, { package?: string }>
+    }
+    expect(Object.keys(lifecycle.components).sort()).toEqual([...allModularIds].sort())
 
     const registryIds = COMPAT_REGISTRY.map(entry => entry.id)
     const missing = componentIds.filter(id => !COMPAT_MAP.has(id))
