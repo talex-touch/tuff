@@ -5,6 +5,11 @@
 
 ## 2026-12-09
 
+### release/v2.4.16-beta.4: 浮层表面修复、`window.widget` 高危权限闭环、`json-formatter` 迁至 `TxCodeEditor` 与快捷键 UI 模式防泄漏（2026-12-09，PR `#2443`）
+
+- **浮层表面背景修复与进程内 Widget 高危权限闭环（PR `#2443` `2efd63a08`）**：将 TuffEx `.tx-base-surface` 默认 `position: relative` 降权至 `:where()` 并增强 `TxFlipOverlay` / `TxModal` / `TxCommandPalette` 表面层选择器特异性，根治浮层透明背景回归；新增高危非默认权限 `window.widget`（注册表、`PermissionGuard`、`validate-plugins.mjs`、权限页及 `touch-intelligence`/`touch-translation` 清单），移除硬编码白名单与来源锁定以解除 `touch-snippets` 更新受阻，补齐 `PermissionGrantedEvent` 权限列表实时恢复与 `WidgetManager` 跨 `await` 释放代际防竞态守卫。
+- **插件全局快捷键模式、CoreBox 界面模式隔离与 `json-formatter` 轻量化（PR `#2443` `2efd63a08`）**：新增 `toggle` / `activate` / `event` 快捷键触发模式、`TuffQuery.shortcut` 与 `CoreBoxEvents.provider.activationChanged`，同步可执行 `TuffItem` 激活态、在外部激活前取消在途空查询并在 `hideResults: true` 期间屏蔽全局搜索与补全；`json-formatter` 去除 Monaco 改用 `@talex-touch/tuffex` `TxCodeEditor`（含样式、Code/Tree 切换、`MutationObserver` 跟随滚动与 `clipboard.read` 粘贴闸门，`.tpex` 1.04 MB 免豁免通过静态扫描），并细分 `PLUGIN_SCAN_TOTAL_LIMIT_EXCEEDED` 与单文件/总大小超限提示。
+
 ### release/v2.4.16-beta.3: Rust `<100ms` 搜索引擎热路径、独立 `tuff-helper` 守护进程基础设施与跨平台索引管线（2026-12-09，PR `#2433`）
 
 - **Rust 搜索引擎 `<100ms` 全链路与扩展索引能力（PR `#2433` `59e1db821`）**：在 `packages/tuff-native/native-file-index` 新增 `NativeUnifiedCatalog`、SIMD `NativeVectorStore`、`NativeContentIndex`（BM25 + CJK 摘要）、`TUFFIDX4` 快照配套 `TWL1` Delta WAL 增量落盘/尾帧截断恢复/诚实持久化回报，以及 `SharedTierBudget` 跨线程层级剪枝与按目录缓存路径评分；235 万合成条目宽查询（`re`/`pkg-`/`repo-1/`）由 `102–245 ms` 降至 `4.9–7.8 ms`（全量常规 `p50=1.30ms / p95=1.71ms / max=27.98ms`），Apple M4 Pro 真机 169 万真实工作区文件端到端 60 次查询全部 `<100ms`（热轮 `p50=7.73ms / p95=44.72ms / max=45.23ms`）；同步修复 Windows 反斜杠目录的 `/` 路径查询归一化与高 `limit` / 9+ token 边界问题。
