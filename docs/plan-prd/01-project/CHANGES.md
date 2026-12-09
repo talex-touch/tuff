@@ -1,7 +1,14 @@
 # 变更日志
 
-> 更新时间：2026-12-08
+> 更新时间：2026-12-09
 > 定位：只保留当前阶段的高信号变更索引。早期流水记录已从文档树移除，可从 Git 历史追溯。
+
+## 2026-12-09
+
+### release/v2.4.16-beta.3: Rust `<100ms` 搜索引擎热路径、独立 `tuff-helper` 守护进程基础设施与跨平台索引管线（2026-12-09，PR `#2433`）
+
+- **Rust 搜索引擎 `<100ms` 全链路与扩展索引能力（PR `#2433` `59e1db821`）**：在 `packages/tuff-native/native-file-index` 新增 `NativeUnifiedCatalog`、SIMD `NativeVectorStore`、`NativeContentIndex`（BM25 + CJK 摘要）、`TUFFIDX4` 快照配套 `TWL1` Delta WAL 增量落盘/尾帧截断恢复/诚实持久化回报，以及 `SharedTierBudget` 跨线程层级剪枝与按目录缓存路径评分；235 万合成条目宽查询（`re`/`pkg-`/`repo-1/`）由 `102–245 ms` 降至 `4.9–7.8 ms`（全量常规 `p50=1.30ms / p95=1.71ms / max=27.98ms`），Apple M4 Pro 真机 169 万真实工作区文件端到端 60 次查询全部 `<100ms`（热轮 `p50=7.73ms / p95=44.72ms / max=45.23ms`）；同步修复 Windows 反斜杠目录的 `/` 路径查询归一化与高 `limit` / 9+ token 边界问题。
+- **独立进程 `tuff-helper` 基础设施、CoreApp 无阻塞热路径与三端 CI/打包接入（PR `#2433` `59e1db821`）**：落盘并随包验证 `packages/tuff-native/tuff-helper` 守护进程与 `TuffHelperClient` 基础设施（本版 CoreApp 文件搜索主路径仍沿用进程内原生 addon），支持 `0600` UDS / Windows `FILE_FLAG_OVERLAPPED` 全双工重叠命名管道与长度前缀帧协议（`file_20k p95=0.094ms`、`catalog_1k p95=0.027ms`）、独立嵌入工作池进程组 `SIGKILL` 超时守卫与扫描期并发 delta 重放；CoreApp 侧完成搜索热路径去阻塞（核心热路径基准 `p50=0.36ms / p95=0.47ms / max=0.83ms`）、256 MiB 向量缓存预算、`hasNativeFsevents && !watcherStartFailed` 安全所有权回退、iCloud Drive 覆盖补齐、8×8 Axiomatic Matrix 零违例与三端 CI/发布打包接线。
 
 ## 2026-12-08
 

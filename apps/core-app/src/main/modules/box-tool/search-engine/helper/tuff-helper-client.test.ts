@@ -133,6 +133,23 @@ async function waitForChildDisconnect(client: TuffHelperClient, timeoutMs = 2_00
   }
 }
 
+/**
+ * Waits for a passive observer socket to close after the peer daemon is killed.
+ * Avoids `events.once(socket, 'close')`, which rejects when Linux delivers `ECONNRESET`
+ * ahead of `'close'` on an abruptly terminated UDS peer.
+ */
+function watchSocketClose(socket: net.Socket): Promise<void> {
+  socket.on('error', () => {
+    // Expected peer reset (e.g. ECONNRESET) when the daemon terminates abruptly.
+  })
+  if (socket.destroyed) {
+    return Promise.resolve()
+  }
+  return new Promise((resolve) => {
+    socket.once('close', () => resolve())
+  })
+}
+
 function createSampleFlatePdf(text: string): Buffer {
   const streamContent = Buffer.from(`BT /F1 12 Tf (${text}) Tj ET`, 'utf8')
   const compressed = zlib.deflateSync(streamContent)
@@ -316,7 +333,7 @@ describe('TuffHelperClient fail-closed availability and env hardening', () => {
 
     const observer = net.createConnection(banner1.socket)
     await once(observer, 'connect')
-    const closedPromise = once(observer, 'close')
+    const closedPromise = watchSocketClose(observer)
     process.kill(banner1.pid, 'SIGKILL')
     await closedPromise
     await waitForChildDisconnect(client)
@@ -719,7 +736,7 @@ exec cat >/dev/null
       // Attach a passive observer socket to receive an immediate kernel close event on SIGKILL.
       const observer = net.createConnection(banner1.socket)
       await once(observer, 'connect')
-      const closedPromise = once(observer, 'close')
+      const closedPromise = watchSocketClose(observer)
 
       process.kill(pid1, 'SIGKILL')
       await closedPromise
@@ -865,6 +882,9 @@ process.stdin.resume()
         const banner = JSON.parse(readyLine) as { pid: number; socket: string }
         const idleSocket = net.createConnection(banner.socket)
         await once(idleSocket, 'connect')
+        idleSocket.on('error', () => {
+          // Expected peer reset when the daemon shuts down on SIGTERM.
+        })
 
         const exitPromise = once(child, 'exit')
         const t0 = performance.now()
@@ -908,7 +928,7 @@ process.stdin.resume()
       // Kill daemon, then fire two concurrent calls during backoff; both must share ONE respawned PID.
       const observer = net.createConnection(banner1.socket)
       await once(observer, 'connect')
-      const observerClosed = once(observer, 'close')
+      const observerClosed = watchSocketClose(observer)
       process.kill(banner1.pid, 'SIGKILL')
       await observerClosed
       await waitForChildDisconnect(client)
