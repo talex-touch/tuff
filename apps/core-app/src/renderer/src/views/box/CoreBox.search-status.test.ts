@@ -4,7 +4,9 @@ import type { IBoxOptions } from '../../modules/box/adapter'
 import type * as VueUse from '@vueuse/core'
 import type * as Vue from 'vue'
 import type { Ref } from 'vue'
+import { registerTxFxComponent } from '@talex-touch/tuffex/utils'
 import { TxPrismGlow } from '@talex-touch/tuffex-fx/prism-glow'
+import { TxTextTransformer } from '@talex-touch/tuffex-fx/text-transformer'
 import { TxStatusHint } from '@talex-touch/tuffex/status-hint'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
 import { mount, type VueWrapper } from '@vue/test-utils'
@@ -348,6 +350,7 @@ function searchAnnouncer(coreBox: VueWrapper) {
 }
 
 beforeEach(() => {
+  registerTxFxComponent('text-transformer', TxTextTransformer)
   vi.useFakeTimers()
   state.listeners.clear()
   state.searchStreams.length = 0

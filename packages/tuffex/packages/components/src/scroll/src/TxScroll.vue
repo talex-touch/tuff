@@ -156,7 +156,16 @@ function handleNativeTouchEnd(e: TouchEvent) {
 defineExpose({
   nativeScrollRef,
   scrollTo(x: number, y: number, _time = 0) {
-    nativeScrollRef.value?.scrollTo(x, y)
+    const el = nativeScrollRef.value
+    if (!el)
+      return
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo(x, y)
+    }
+    else {
+      el.scrollLeft = x
+      el.scrollTop = y
+    }
   },
   getScrollInfo(): TxScrollInfo {
     const el = nativeScrollRef.value

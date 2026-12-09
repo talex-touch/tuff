@@ -314,6 +314,9 @@ jobs:
       - name: Run repo-root tooling tests
         run: pnpm test:scripts
 
+      - name: Build tuffex packages for PR quality tests
+        run: pnpm run tuffex:build:all
+
       - name: Run PR quality gate
         run: pnpm quality:pr
 
