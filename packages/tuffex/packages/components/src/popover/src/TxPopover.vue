@@ -30,7 +30,7 @@ const props = withDefaults(defineProps<PopoverProps>(), {
   keepAliveContent: true,
   toggleOnReferenceClick: undefined,
   panelVariant: 'solid',
-  panelBackground: 'refraction',
+  panelBackground: undefined,
   panelShadow: 'soft',
   panelRadius: 18,
   panelPadding: 10,

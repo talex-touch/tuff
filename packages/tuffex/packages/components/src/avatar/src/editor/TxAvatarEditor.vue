@@ -71,7 +71,7 @@ const props = withDefaults(defineProps<AvatarEditorProps>(), {
   icoSizes: () => [...DEFAULT_ICO_SIZES],
   allowDownload: true,
   allowAdjustments: true,
-  surface: 'refraction',
+  surface: undefined,
 })
 
 const emit = defineEmits<AvatarEditorEmits>()

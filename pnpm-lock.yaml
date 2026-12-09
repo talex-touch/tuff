@@ -239,7 +239,6 @@ patchedDependencies:
   nitro-cloudflare-dev@0.2.2: c47392fbb49830b9eb6094045394a3e5cc9b54f556f303919d7acaf55e95cbf2
 
 importers:
-
   .:
     dependencies:
       electron:
@@ -393,6 +392,21 @@ importers:
       '@talex-touch/tuffex':
         specifier: workspace:^
         version: link:../../packages/tuffex
+      '@talex-touch/tuffex-ai':
+        specifier: workspace:^
+        version: link:../../packages/tuffex-ai
+      '@talex-touch/tuffex-charts':
+        specifier: workspace:^
+        version: link:../../packages/tuffex-charts
+      '@talex-touch/tuffex-editors':
+        specifier: workspace:^
+        version: link:../../packages/tuffex-editors
+      '@talex-touch/tuffex-fx':
+        specifier: workspace:^
+        version: link:../../packages/tuffex-fx
+      '@talex-touch/tuffex-terminal':
+        specifier: workspace:^
+        version: link:../../packages/tuffex-terminal
       '@talex-touch/utils':
         specifier: workspace:^
         version: link:../../packages/utils
@@ -692,9 +706,15 @@ importers:
       '@talex-touch/tuffex':
         specifier: workspace:*
         version: link:../../packages/tuffex
+      '@talex-touch/tuffex-charts':
+        specifier: workspace:*
+        version: link:../../packages/tuffex-charts
       '@talex-touch/tuffex-core':
         specifier: workspace:*
         version: link:../../packages/tuffex-core
+      '@talex-touch/tuffex-fx':
+        specifier: workspace:*
+        version: link:../../packages/tuffex-fx
       '@talex-touch/utils':
         specifier: workspace:*
         version: link:../../packages/utils
@@ -1008,6 +1028,9 @@ importers:
       '@talex-touch/tuffex-core':
         specifier: workspace:*
         version: link:../../packages/tuffex-core
+      '@talex-touch/tuffex-fx':
+        specifier: workspace:*
+        version: link:../../packages/tuffex-fx
       '@talex-touch/utils':
         specifier: workspace:*
         version: link:../../packages/utils
@@ -1117,12 +1140,27 @@ importers:
       '@talex-touch/tuffex':
         specifier: workspace:*
         version: link:../../packages/tuffex
+      '@talex-touch/tuffex-ai':
+        specifier: workspace:*
+        version: link:../../packages/tuffex-ai
+      '@talex-touch/tuffex-charts':
+        specifier: workspace:*
+        version: link:../../packages/tuffex-charts
       '@talex-touch/tuffex-core':
         specifier: workspace:*
         version: link:../../packages/tuffex-core
+      '@talex-touch/tuffex-editors':
+        specifier: workspace:*
+        version: link:../../packages/tuffex-editors
+      '@talex-touch/tuffex-fx':
+        specifier: workspace:*
+        version: link:../../packages/tuffex-fx
       '@talex-touch/tuffex-react':
         specifier: workspace:*
         version: link:../../packages/tuffex-react
+      '@talex-touch/tuffex-terminal':
+        specifier: workspace:*
+        version: link:../../packages/tuffex-terminal
       '@talex-touch/tuffex-wc':
         specifier: workspace:*
         version: link:../../packages/tuffex-wc
@@ -1230,6 +1268,7 @@ importers:
         specifier: catalog:dev
         version: 4.107.1(@cloudflare/workers-types@4.20260702.1)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
 
+  packages/eslint-plugin-tuffex: {}
   packages/intelligence-uikit:
     dependencies:
       '@lucide/vue':
@@ -1244,6 +1283,12 @@ importers:
       '@talex-touch/tuffex':
         specifier: workspace:*
         version: link:../tuffex
+      '@talex-touch/tuffex-ai':
+        specifier: workspace:*
+        version: link:../tuffex-ai
+      '@talex-touch/tuffex-fx':
+        specifier: workspace:*
+        version: link:../tuffex-fx
       '@talex-touch/utils':
         specifier: workspace:*
         version: link:../utils
@@ -1511,18 +1556,262 @@ importers:
 
   packages/tuffex:
     dependencies:
-      '@better-scroll/core':
-        specifier: ^2.5.1
-        version: 2.5.1
-      '@better-scroll/pull-down':
-        specifier: ^2.5.1
-        version: 2.5.1
-      '@better-scroll/pull-up':
-        specifier: ^2.5.1
-        version: 2.5.1
-      '@better-scroll/scroll-bar':
-        specifier: ^2.5.1
-        version: 2.5.1
+      '@floating-ui/vue':
+        specifier: ^1.1.11
+        version: 1.1.11(vue@3.5.45(typescript@5.9.3))
+      '@talex-touch/tuffex-core':
+        specifier: workspace:^
+        version: link:../tuffex-core
+      '@talex-touch/utils':
+        specifier: workspace:^
+        version: link:../utils
+      '@vue/reactivity':
+        specifier: ^3.5.27
+        version: 3.5.39
+      dompurify:
+        specifier: 3.5.1
+        version: 3.5.1
+      marked:
+        specifier: 'catalog:'
+        version: 17.0.6
+    devDependencies:
+      '@types/gulp':
+        specifier: ^4.0.18
+        version: 4.0.18
+      '@types/gulp-autoprefixer':
+        specifier: ^0.0.37
+        version: 0.0.37
+      '@types/gulp-sass':
+        specifier: ^6.0.0
+        version: 6.0.0
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      '@vitejs/plugin-vue':
+        specifier: ^6.0.7
+        version: 6.0.8(vite@7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))(vue@3.5.45(typescript@5.9.3))
+      '@vue/test-utils':
+        specifier: ^2.4.11
+        version: 2.4.11(@vue/compiler-dom@3.5.45)(@vue/server-renderer@3.5.45)(vue@3.5.45(typescript@5.9.3))
+      chalk:
+        specifier: ^5.6.2
+        version: 5.6.2
+      dotenv:
+        specifier: ^16.6.1
+        version: 16.6.1
+      esno:
+        specifier: ^4.8.0
+        version: 4.8.0
+      gulp:
+        specifier: ^5.0.1
+        version: 5.0.1
+      gulp-autoprefixer:
+        specifier: ^9.0.0
+        version: 9.0.0(gulp@5.0.1)
+      postcss:
+        specifier: 8.5.33
+        version: 8.5.33
+      sass:
+        specifier: ^1.101.0
+        version: 1.101.0
+      sucrase:
+        specifier: ^3.35.1
+        version: 3.35.1
+      ts-node:
+        specifier: ^10.9.2
+        version: 10.9.2(@types/node@24.13.2)(typescript@5.9.3)
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vite:
+        specifier: 7.3.7
+        version: 7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+      vite-plugin-dts:
+        specifier: ^4.5.4
+        version: 4.5.4(@types/node@24.13.2)(rollup@2.80.0)(supports-color@10.2.2)(typescript@5.9.3)(vite@7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.2)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6))(lightningcss@1.33.0)(sass@1.101.0)(supports-color@10.2.2)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+      vue:
+        specifier: catalog:frontend
+        version: 3.5.45(typescript@5.9.3)
+      vue-tsc:
+        specifier: ^3.3.6
+        version: 3.3.7(typescript@5.9.3)
+  packages/tuffex-ai:
+    dependencies:
+      '@talex-touch/tuffex':
+        specifier: workspace:^
+        version: link:../tuffex
+      '@talex-touch/tuffex-core':
+        specifier: workspace:^
+        version: link:../tuffex-core
+      '@talex-touch/utils':
+        specifier: workspace:^
+        version: link:../utils
+      dompurify:
+        specifier: 3.5.1
+        version: 3.5.1
+      marked:
+        specifier: 'catalog:'
+        version: 17.0.6
+    devDependencies:
+      '@shikijs/engine-javascript':
+        specifier: ^4.4.2
+        version: 4.4.2
+      '@types/katex':
+        specifier: ^0.16.8
+        version: 0.16.8
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      '@vitejs/plugin-vue':
+        specifier: ^6.0.7
+        version: 6.0.8(vite@7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))(vue@3.5.45(typescript@5.9.3))
+      '@vue/test-utils':
+        specifier: ^2.4.11
+        version: 2.4.11(@vue/compiler-dom@3.5.45)(@vue/server-renderer@3.5.45)(vue@3.5.45(typescript@5.9.3))
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6)
+      katex:
+        specifier: 0.18.10
+        version: 0.18.10
+      mermaid:
+        specifier: 'catalog:'
+        version: 12.4.1
+      sass:
+        specifier: ^1.101.0
+        version: 1.101.0
+      shiki:
+        specifier: ^4.4.2
+        version: 4.4.2
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vite:
+        specifier: 7.3.7
+        version: 7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+      vite-plugin-dts:
+        specifier: ^4.5.4
+        version: 4.5.4(@types/node@24.13.2)(rollup@2.80.0)(supports-color@10.2.2)(typescript@5.9.3)(vite@7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.2)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6))(lightningcss@1.33.0)(sass@1.101.0)(supports-color@10.2.2)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+      vue:
+        specifier: catalog:frontend
+        version: 3.5.45(typescript@5.9.3)
+      vue-tsc:
+        specifier: ^3.3.6
+        version: 3.3.7(typescript@5.9.3)
+  packages/tuffex-charts:
+    dependencies:
+      '@talex-touch/tuffex':
+        specifier: workspace:^
+        version: link:../tuffex
+      '@talex-touch/tuffex-core':
+        specifier: workspace:^
+        version: link:../tuffex-core
+      '@talex-touch/utils':
+        specifier: workspace:^
+        version: link:../utils
+      d3-array:
+        specifier: ^3.2.4
+        version: 3.2.4
+      d3-geo:
+        specifier: ^3.1.1
+        version: 3.1.1
+      d3-sankey:
+        specifier: ^0.12.3
+        version: 0.12.3
+      d3-scale:
+        specifier: ^4.0.2
+        version: 4.0.2
+      d3-shape:
+        specifier: ^3.2.0
+        version: 3.2.0
+    devDependencies:
+      '@types/d3-array':
+        specifier: ^3.2.2
+        version: 3.2.2
+      '@types/d3-geo':
+        specifier: ^3.1.1
+        version: 3.1.1
+      '@types/d3-sankey':
+        specifier: ^0.12.5
+        version: 0.12.5
+      '@types/d3-scale':
+        specifier: ^4.0.9
+        version: 4.0.9
+      '@types/d3-shape':
+        specifier: ^3.2.0
+        version: 3.2.0
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      '@vitejs/plugin-vue':
+        specifier: ^6.0.7
+        version: 6.0.8(vite@7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))(vue@3.5.45(typescript@5.9.3))
+      '@vue/test-utils':
+        specifier: ^2.4.11
+        version: 2.4.11(@vue/compiler-dom@3.5.45)(@vue/server-renderer@3.5.45)(vue@3.5.45(typescript@5.9.3))
+      echarts:
+        specifier: 'catalog:'
+        version: 6.1.0
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6)
+      sass:
+        specifier: ^1.101.0
+        version: 1.101.0
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vite:
+        specifier: 7.3.7
+        version: 7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+      vite-plugin-dts:
+        specifier: ^4.5.4
+        version: 4.5.4(@types/node@24.13.2)(rollup@2.80.0)(supports-color@10.2.2)(typescript@5.9.3)(vite@7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.2)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6))(lightningcss@1.33.0)(sass@1.101.0)(supports-color@10.2.2)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+      vue:
+        specifier: catalog:frontend
+        version: 3.5.45(typescript@5.9.3)
+      vue-tsc:
+        specifier: ^3.3.6
+        version: 3.3.7(typescript@5.9.3)
+  packages/tuffex-core:
+    dependencies:
+      '@floating-ui/dom':
+        specifier: ^1.7.6
+        version: 1.7.6
+      '@vue/reactivity':
+        specifier: ^3.5.27
+        version: 3.5.45
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6)
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vite:
+        specifier: 7.3.7
+        version: 7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+      vite-plugin-dts:
+        specifier: ^4.5.4
+        version: 4.5.4(@types/node@24.13.2)(rollup@2.80.0)(supports-color@10.2.2)(typescript@5.9.3)(vite@7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.2)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6))(lightningcss@1.33.0)(sass@1.101.0)(supports-color@10.2.2)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+
+  packages/tuffex-editors:
+    dependencies:
       '@codemirror/autocomplete':
         specifier: ^6.20.4
         version: 6.20.4
@@ -1553,100 +1842,31 @@ importers:
       '@codemirror/view':
         specifier: ^6.43.6
         version: 6.43.6
-      '@floating-ui/vue':
-        specifier: ^1.1.11
-        version: 1.1.11(vue@3.5.45(typescript@5.9.3))
       '@lezer/highlight':
         specifier: ^1.2.3
         version: 1.2.3
-      '@shikijs/engine-javascript':
-        specifier: ^4.4.2
-        version: 4.4.2
+      '@talex-touch/tuffex':
+        specifier: workspace:^
+        version: link:../tuffex
       '@talex-touch/tuffex-core':
         specifier: workspace:^
         version: link:../tuffex-core
       '@talex-touch/utils':
         specifier: workspace:^
         version: link:../utils
-      '@types/three':
-        specifier: ^0.186.0
-        version: 0.186.0
-      '@vue/reactivity':
-        specifier: ^3.5.27
-        version: 3.5.39
-      '@xterm/addon-fit':
-        specifier: ^0.11.0
-        version: 0.11.0
-      '@xterm/addon-image':
-        specifier: ^0.9.0
-        version: 0.9.0
-      '@xterm/addon-webgl':
-        specifier: ^0.19.0
-        version: 0.19.0
-      '@xterm/xterm':
-        specifier: ^6.0.0
-        version: 6.0.0
-      d3-array:
-        specifier: ^3.2.4
-        version: 3.2.4
-      d3-geo:
-        specifier: ^3.1.1
-        version: 3.1.1
-      d3-sankey:
-        specifier: ^0.12.3
-        version: 0.12.3
-      d3-scale:
-        specifier: ^4.0.2
-        version: 4.0.2
-      d3-shape:
-        specifier: ^3.2.0
-        version: 3.2.0
       dompurify:
         specifier: 3.5.1
         version: 3.5.1
-      gsap:
-        specifier: ^3.15.0
-        version: 3.15.0
-      katex:
-        specifier: 0.18.10
-        version: 0.18.10
       marked:
         specifier: 'catalog:'
         version: 17.0.6
-      mermaid:
-        specifier: 'catalog:'
-        version: 12.4.1
-      shiki:
-        specifier: ^4.4.2
-        version: 4.4.2
       yaml:
         specifier: 2.9.0
         version: 2.9.0
     devDependencies:
-      '@types/d3-array':
-        specifier: ^3.2.2
-        version: 3.2.2
-      '@types/d3-geo':
-        specifier: ^3.1.1
-        version: 3.1.1
-      '@types/d3-sankey':
-        specifier: ^0.12.5
-        version: 0.12.5
-      '@types/d3-scale':
-        specifier: ^4.0.9
-        version: 4.0.9
-      '@types/d3-shape':
-        specifier: ^3.2.0
-        version: 3.2.0
-      '@types/gulp':
-        specifier: ^4.0.18
-        version: 4.0.18
-      '@types/gulp-autoprefixer':
-        specifier: ^0.0.37
-        version: 0.0.37
-      '@types/gulp-sass':
-        specifier: ^6.0.0
-        version: 6.0.0
+      '@shikijs/engine-javascript':
+        specifier: ^4.4.2
+        version: 4.4.2
       '@types/katex':
         specifier: ^0.16.8
         version: 0.16.8
@@ -1659,39 +1879,18 @@ importers:
       '@vue/test-utils':
         specifier: ^2.4.11
         version: 2.4.11(@vue/compiler-dom@3.5.45)(@vue/server-renderer@3.5.45)(vue@3.5.45(typescript@5.9.3))
-      chalk:
-        specifier: ^5.6.2
-        version: 5.6.2
-      dotenv:
-        specifier: ^16.6.1
-        version: 16.6.1
-      echarts:
-        specifier: 'catalog:'
-        version: 6.1.0
-      esno:
-        specifier: ^4.8.0
-        version: 4.8.0
-      gulp:
-        specifier: ^5.0.1
-        version: 5.0.1
-      gulp-autoprefixer:
-        specifier: ^9.0.0
-        version: 9.0.0(gulp@5.0.1)
-      postcss:
-        specifier: 8.5.33
-        version: 8.5.33
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6)
+      katex:
+        specifier: 0.18.10
+        version: 0.18.10
       sass:
         specifier: ^1.101.0
         version: 1.101.0
-      sucrase:
-        specifier: ^3.35.1
-        version: 3.35.1
-      three:
-        specifier: 'catalog:'
-        version: 0.186.1
-      ts-node:
-        specifier: ^10.9.2
-        version: 10.9.2(@types/node@24.13.2)(typescript@5.9.3)
+      shiki:
+        specifier: ^4.4.2
+        version: 4.4.2
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -1710,22 +1909,42 @@ importers:
       vue-tsc:
         specifier: ^3.3.6
         version: 3.3.7(typescript@5.9.3)
-
-  packages/tuffex-core:
+  packages/tuffex-fx:
     dependencies:
-      '@floating-ui/dom':
-        specifier: ^1.7.6
-        version: 1.7.6
-      '@vue/reactivity':
-        specifier: ^3.5.27
-        version: 3.5.45
+      '@talex-touch/tuffex':
+        specifier: workspace:^
+        version: link:../tuffex
+      '@talex-touch/tuffex-core':
+        specifier: workspace:^
+        version: link:../tuffex-core
+      '@talex-touch/utils':
+        specifier: workspace:^
+        version: link:../utils
+      gsap:
+        specifier: 'catalog:'
+        version: 3.15.0
     devDependencies:
       '@types/node':
         specifier: 24.13.2
         version: 24.13.2
+      '@types/three':
+        specifier: ^0.186.0
+        version: 0.186.0
+      '@vitejs/plugin-vue':
+        specifier: ^6.0.7
+        version: 6.0.8(vite@7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))(vue@3.5.45(typescript@5.9.3))
+      '@vue/test-utils':
+        specifier: ^2.4.11
+        version: 2.4.11(@vue/compiler-dom@3.5.45)(@vue/server-renderer@3.5.45)(vue@3.5.45(typescript@5.9.3))
       jsdom:
         specifier: ^26.1.0
         version: 26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6)
+      sass:
+        specifier: ^1.101.0
+        version: 1.101.0
+      three:
+        specifier: 'catalog:'
+        version: 0.186.1
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -1738,7 +1957,12 @@ importers:
       vitest:
         specifier: ^3.2.7
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.2)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6))(lightningcss@1.33.0)(sass@1.101.0)(supports-color@10.2.2)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
-
+      vue:
+        specifier: catalog:frontend
+        version: 3.5.45(typescript@5.9.3)
+      vue-tsc:
+        specifier: ^3.3.6
+        version: 3.3.7(typescript@5.9.3)
   packages/tuffex-react:
     dependencies:
       '@floating-ui/dom':
@@ -1791,6 +2015,60 @@ importers:
         specifier: 'catalog:'
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.2)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6))(lightningcss@1.33.0)(sass@1.101.0)(supports-color@10.2.2)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
 
+  packages/tuffex-terminal:
+    dependencies:
+      '@talex-touch/tuffex':
+        specifier: workspace:^
+        version: link:../tuffex
+      '@talex-touch/tuffex-core':
+        specifier: workspace:^
+        version: link:../tuffex-core
+      '@xterm/addon-fit':
+        specifier: ^0.11.0
+        version: 0.11.0
+      '@xterm/addon-image':
+        specifier: ^0.9.0
+        version: 0.9.0
+      '@xterm/addon-webgl':
+        specifier: ^0.19.0
+        version: 0.19.0
+      '@xterm/xterm':
+        specifier: ^6.0.0
+        version: 6.0.0
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      '@vitejs/plugin-vue':
+        specifier: ^6.0.7
+        version: 6.0.8(vite@7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))(vue@3.5.45(typescript@5.9.3))
+      '@vue/test-utils':
+        specifier: ^2.4.11
+        version: 2.4.11(@vue/compiler-dom@3.5.45)(@vue/server-renderer@3.5.45)(vue@3.5.45(typescript@5.9.3))
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6)
+      sass:
+        specifier: ^1.101.0
+        version: 1.101.0
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vite:
+        specifier: 7.3.7
+        version: 7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+      vite-plugin-dts:
+        specifier: ^4.5.4
+        version: 4.5.4(@types/node@24.13.2)(rollup@2.80.0)(supports-color@10.2.2)(typescript@5.9.3)(vite@7.3.7(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.2)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6))(lightningcss@1.33.0)(sass@1.101.0)(supports-color@10.2.2)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+      vue:
+        specifier: catalog:frontend
+        version: 3.5.45(typescript@5.9.3)
+      vue-tsc:
+        specifier: ^3.3.6
+        version: 3.3.7(typescript@5.9.3)
   packages/tuffex-wc:
     dependencies:
       '@codemirror/autocomplete':
@@ -1832,9 +2110,27 @@ importers:
       '@shikijs/engine-javascript':
         specifier: ^4.4.2
         version: 4.5.0
+      '@talex-touch/tuffex':
+        specifier: workspace:^
+        version: link:../tuffex
+      '@talex-touch/tuffex-ai':
+        specifier: workspace:^
+        version: link:../tuffex-ai
+      '@talex-touch/tuffex-charts':
+        specifier: workspace:^
+        version: link:../tuffex-charts
       '@talex-touch/tuffex-core':
         specifier: workspace:^
         version: link:../tuffex-core
+      '@talex-touch/tuffex-editors':
+        specifier: workspace:^
+        version: link:../tuffex-editors
+      '@talex-touch/tuffex-fx':
+        specifier: workspace:^
+        version: link:../tuffex-fx
+      '@talex-touch/tuffex-terminal':
+        specifier: workspace:^
+        version: link:../tuffex-terminal
       '@talex-touch/utils':
         specifier: workspace:^
         version: link:../utils
@@ -2066,6 +2362,9 @@ importers:
       '@talex-touch/tuffex':
         specifier: workspace:^
         version: link:../../packages/tuffex
+      '@talex-touch/tuffex-editors':
+        specifier: workspace:^
+        version: link:../../packages/tuffex-editors
       '@talex-touch/unplugin-export-plugin':
         specifier: workspace:^
         version: link:../../packages/unplugin-export-plugin
@@ -2191,6 +2490,9 @@ importers:
       '@talex-touch/tuffex':
         specifier: workspace:^
         version: link:../../packages/tuffex
+      '@talex-touch/tuffex-ai':
+        specifier: workspace:^
+        version: link:../../packages/tuffex-ai
       '@talex-touch/utils':
         specifier: workspace:^
         version: link:../../packages/utils

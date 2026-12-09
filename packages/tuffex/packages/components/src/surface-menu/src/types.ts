@@ -1,7 +1,6 @@
+import type { TxBaseSurfaceMode, TxFlowLightVariant } from '../../../../utils/surface-provider'
 import type { BadgeVariant } from '../../badge/src/types'
 import type { BaseAnchorAnimationOptions, BaseAnchorClassValue, BaseAnchorPanelCardProps } from '../../base-anchor/src/types'
-import type { BaseSurfaceMode } from '../../base-surface/src/types'
-import type { FlowLightVariant } from '../../flow-light/src/types'
 import type { TxIconSource } from '../../icon/src/types'
 import type { PopoverPlacement } from '../../popover/src/types'
 import type {
@@ -15,7 +14,7 @@ import type {
 
 export type SurfaceMenuAlign = 'start' | 'end' | 'center'
 
-export type SurfaceMenuPanelBackground = 'refraction' | 'glass' | 'blur' | 'pure'
+export type SurfaceMenuPanelBackground = 'solid' | 'refraction' | 'glass' | 'blur' | 'pure'
 
 export interface SurfaceMenuItem {
   /** Optional stable identifier used as list key. */
@@ -60,16 +59,16 @@ export interface SurfaceMenuProps {
   iconSize?: number
   /** Preserves original SVG colors on the trigger icon. @default false */
   colorful?: boolean
-  /** Trigger surface material forwarded to `TxSurfaceIcon`. @default 'glass' */
+  /** Trigger surface material forwarded to `TxSurfaceIcon`. @default 'solid' */
   surface?: SurfaceIconSurface
-  /** `TxBaseSurface` mode when `surface="base"`. @default 'refraction' */
-  surfaceMode?: BaseSurfaceMode
-  /** Enables built-in `TxTouchSurface` liquid physics on the trigger. @default true */
+  /** Surface mode when `surface="base"`. @default 'solid' */
+  surfaceMode?: TxBaseSurfaceMode
+  /** Enables built-in liquid touch physics on the trigger. @default true */
   touch?: boolean
-  /** Optional spring/physics overrides forwarded to the trigger's built-in `TxTouchSurface`. */
+  /** Optional spring/physics overrides forwarded to the trigger's liquid touch physics. */
   touchProps?: SurfaceIconTouchOptions
-  /** Optional `TxFlowLight` variant forwarded to the trigger surface. @default false */
-  flowLight?: FlowLightVariant | false
+  /** Optional flow-light variant forwarded to the trigger surface. @default false */
+  flowLight?: TxFlowLightVariant | false
   /** Extra props forwarded to the trigger's underlying surface component. */
   surfaceProps?: Record<string, unknown>
   /** Trigger tile size (`sm`: 36px, `md`: 48px, `lg`: 60px, or custom numeric px). @default 'sm' */
@@ -119,7 +118,7 @@ export interface SurfaceMenuProps {
   maxHeight?: number
   /** Optional animation override (pass `{ type: 'none' }` to disable spring morphing). */
   animation?: BaseAnchorAnimationOptions
-  /** Panel surface material. @default 'refraction' */
+  /** Panel surface material. Inherits `<TxSurfaceProvider>` when omitted. @default 'solid' */
   panelBackground?: SurfaceMenuPanelBackground
   /** Panel border style. @default 'solid' */
   panelVariant?: 'solid' | 'dashed' | 'plain'

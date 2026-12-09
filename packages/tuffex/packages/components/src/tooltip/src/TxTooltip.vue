@@ -251,7 +251,7 @@ const resolvedAnchorProps = computed<BaseAnchorProps>(() => {
     matchReferenceWidth: false,
     useCard: true,
     panelVariant: 'solid',
-    panelBackground: 'refraction',
+    panelBackground: undefined,
     panelShadow: 'soft',
     panelRadius: 10,
     panelPadding: 8,

@@ -3,7 +3,7 @@ import { computed, nextTick, ref } from 'vue'
 import { stepSpring } from '../../../../utils/animation/spring'
 import { hasDocument, hasWindow } from '../../../../utils/env'
 import { createFrameLoop } from '../../../../utils/frame-loop'
-import { useLiquidTouch } from '../../touch-surface/src/use-liquid-touch'
+import { useLiquidTouch } from '../../../../utils/use-liquid-touch'
 
 export type SwitchVariant = 'default' | 'blur' | 'glass' | 'refraction'
 export type SwitchSize = 'small' | 'default' | 'large'

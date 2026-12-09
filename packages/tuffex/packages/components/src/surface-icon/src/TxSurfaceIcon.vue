@@ -3,12 +3,11 @@ import type { ComponentPublicInstance } from 'vue'
 import type { SurfaceIconEmits, SurfaceIconPresetSize, SurfaceIconProps } from './types'
 import { computed, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
 import { hasDocument, hasWindow } from '../../../../utils/env'
+import { TxSurfaceLayer, useTxFxComponent } from '../../../../utils/surface-provider'
+import { useLiquidTouch } from '../../../../utils/use-liquid-touch'
 import { useReducedMotion } from '../../../../utils/use-reduced-motion'
 import TxBadge from '../../badge/src/TxBadge.vue'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
-import TxGlassSurface from '../../glass-surface/src/TxGlassSurface.vue'
 import TxIcon from '../../icon/src/TxIcon.vue'
-import TxTouchSurface from '../../touch-surface/src/TxTouchSurface.vue'
 
 defineOptions({
   name: 'TxSurfaceIcon',
@@ -25,7 +24,7 @@ const props = withDefaults(defineProps<SurfaceIconProps>(), {
   radius: undefined,
   tone: 'neutral',
   surface: 'solid',
-  surfaceMode: 'refraction',
+  surfaceMode: 'solid',
   flowLight: false,
   surfaceProps: undefined,
   touch: true,
@@ -58,6 +57,7 @@ const PRESET_PX: Record<SurfaceIconPresetSize, number> = {
 
 const rootRef = ref<HTMLElement | null>(null)
 const touchRef = ref<ComponentPublicInstance | HTMLElement | null>(null)
+const glassSurfaceComponent = useTxFxComponent('glass-surface')
 const isHovered = ref(false)
 const isPressed = ref(false)
 const isDarkMode = ref(false)
@@ -186,20 +186,20 @@ const badgeOffsetStyle = computed<Record<string, string> | undefined>(() => {
   }
 })
 
-// Built-in TxTouchSurface liquid physics tuned for compact icon tiles (lean, lift, stretch, swell).
-const touchBindings = computed(() => ({
-  disabled: !isTouchActive.value,
-  hoverLift: 0.36,
-  pressGrow: 0.1,
-  lean: 0.14,
-  maxLean: 6,
-  stretch: 0.00012,
-  maxStretch: 0.09,
-  swell: 0.015,
-  stiffness: 250,
-  damping: 21,
-  ...(props.touchProps ?? {}),
-}))
+// Native liquid touch physics on the frame element (lean, lift, stretch, swell).
+useLiquidTouch(touchRef, {
+  disabled: () => !isTouchActive.value,
+  hoverLift: () => (typeof props.touchProps?.hoverLift === 'number' ? props.touchProps.hoverLift : 0.36),
+  pressGrow: () => (typeof props.touchProps?.pressGrow === 'number' ? props.touchProps.pressGrow : 0.1),
+  pressGrowY: () => (typeof props.touchProps?.pressGrowY === 'number' ? props.touchProps.pressGrowY : undefined),
+  lean: () => (typeof props.touchProps?.lean === 'number' ? props.touchProps.lean : 0.14),
+  maxLean: () => (typeof props.touchProps?.maxLean === 'number' ? props.touchProps.maxLean : 6),
+  stretch: () => (typeof props.touchProps?.stretch === 'number' ? props.touchProps.stretch : 0.00012),
+  maxStretch: () => (typeof props.touchProps?.maxStretch === 'number' ? props.touchProps.maxStretch : 0.09),
+  swell: () => (typeof props.touchProps?.swell === 'number' ? props.touchProps.swell : 0.015),
+  stiffness: () => (typeof props.touchProps?.stiffness === 'number' ? props.touchProps.stiffness : 250),
+  damping: () => (typeof props.touchProps?.damping === 'number' ? props.touchProps.damping : 21),
+})
 
 // Calibrated optical glass lens settings (`ior: 1.52`, `refraction: 1.35`, `zoom: 1.08`,
 // `dispersion: 0.025`, `rimSaturation: 1.15`, `frost: 6` optical blur + adaptive translucent tint).
@@ -241,9 +241,9 @@ const calibratedLensProps = computed(() => {
 
 const surfaceComponent = computed(() => {
   if (props.surface === 'base' || props.surface === 'blur')
-    return TxBaseSurface
-  if (props.surface === 'refraction')
-    return TxGlassSurface
+    return TxSurfaceLayer
+  if (props.surface === 'refraction' && glassSurfaceComponent.value)
+    return glassSurfaceComponent.value
   return 'span'
 })
 
@@ -251,23 +251,25 @@ const surfaceBindings = computed<Record<string, unknown>>(() => {
   const extra = props.surfaceProps ?? {}
   if (props.surface === 'blur') {
     return {
+      componentName: 'TxSurfaceIcon',
       mode: 'blur',
       radius: resolvedCssRadius.value,
       flowLight: props.flowLight,
       tag: 'span',
-      ...extra,
+      surfaceProps: extra,
     }
   }
   if (props.surface === 'base') {
     return {
+      componentName: 'TxSurfaceIcon',
       mode: props.surfaceMode,
       radius: resolvedCssRadius.value,
       flowLight: props.flowLight,
       tag: 'span',
-      ...extra,
+      surfaceProps: extra,
     }
   }
-  if (props.surface === 'refraction') {
+  if (props.surface === 'refraction' && glassSurfaceComponent.value) {
     return {
       ...calibratedLensProps.value,
       ...extra,
@@ -568,11 +570,9 @@ onBeforeUnmount(() => {
     @click="handleClick"
     @keydown="handleKeydown"
   >
-    <TxTouchSurface
+    <span
       ref="touchRef"
-      surface="span"
-      class="tx-surface-icon__frame"
-      v-bind="touchBindings"
+      class="tx-surface-icon__frame tx-touch-surface"
     >
       <component
         :is="surfaceComponent"
@@ -623,7 +623,7 @@ onBeforeUnmount(() => {
           />
         </slot>
       </span>
-    </TxTouchSurface>
+    </span>
 
     <span v-if="hasLabel && !isInsideLabel" class="tx-surface-icon__label tx-surface-icon__label--outside">
       <slot name="label">{{ label }}</slot>

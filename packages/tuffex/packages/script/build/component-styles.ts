@@ -59,10 +59,7 @@ const emptyStateStyleAliases = new Set([
  * static imports alone: the panel's own rules live in the editor's sheet, and the answer it
  * streams is a `TxStreamText`, whose sheet this edge brings.
  */
-const borrowedStyleDeps: Record<string, string[]> = {
-  'markdown-editor': ['stream-text'],
-  'stream-markdown': ['markdown-view'],
-}
+const borrowedStyleDeps: Record<string, string[]> = {}
 
 const externalDeps = Array.from(
   new Set([
@@ -245,15 +242,8 @@ async function writeComponentStyle(componentName: string, parts: ComponentStyleP
     : needsCharset && body.length > 0 ? `@charset "UTF-8";\n${body}` : body
 
   const dist = distPath()
-  await Promise.all([
-    mkdir(resolve(dist, 'es', componentName), { recursive: true }),
-    mkdir(resolve(dist, 'lib', componentName), { recursive: true }),
-  ])
-
-  await Promise.all([
-    writeFile(resolve(dist, 'es', componentName, 'style.css'), style),
-    writeFile(resolve(dist, 'lib', componentName, 'style.css'), style),
-  ])
+  await mkdir(resolve(dist, 'es', componentName), { recursive: true })
+  await writeFile(resolve(dist, 'es', componentName, 'style.css'), style)
 }
 
 export async function buildComponentStyles() {
@@ -319,14 +309,10 @@ export async function buildComponentStyles() {
     ),
     // Published beside the stylesheets: the on-demand plugin walks this to turn
     // one component import into the full set of stylesheets it needs.
-    ...['es', 'lib'].map(dir =>
-      writeFile(resolve(distPath(), dir, 'style-deps.json'), `${JSON.stringify(styleDeps, null, 2)}\n`),
-    ),
+    writeFile(resolve(distPath(), 'es', 'style-deps.json'), `${JSON.stringify(styleDeps, null, 2)}\n`),
     // And the siblings each one loads on first use: the plugin hands their closure to the loaded
     // entry, so it arrives with the code instead of with the page.
-    ...['es', 'lib'].map(dir =>
-      writeFile(resolve(distPath(), dir, 'style-lazy-deps.json'), `${JSON.stringify(lazyStyleDeps, null, 2)}\n`),
-    ),
+    writeFile(resolve(distPath(), 'es', 'style-lazy-deps.json'), `${JSON.stringify(lazyStyleDeps, null, 2)}\n`),
   ])
 
   await rm(tempOutDir, { recursive: true, force: true })

@@ -2,7 +2,6 @@
 import type { PickerColumn, PickerEmits, PickerProps, PickerValue } from './types'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useZIndexAllocator } from '../../../../utils/z-index-manager'
-import TxEdgeFadeMask from '../../edge-fade-mask/src/TxEdgeFadeMask.vue'
 
 // Resolved in setup: inject is only valid here, while allocation happens later.
 const zIndexAllocator = useZIndexAllocator()
@@ -983,12 +982,12 @@ onBeforeUnmount(() => {
       <div class="tx-picker__highlight" aria-hidden="true" />
 
       <div v-for="(col, colIndex) in columns" :key="col.key ?? colIndex" class="tx-picker__col">
-        <TxEdgeFadeMask
-          class="tx-picker__mask"
-          axis="vertical"
-          :size="fadeSizePx"
-          always
-          :observe-resize="false"
+        <div
+          class="tx-picker__mask tx-edge-fade-mask tx-edge-fade-mask--vertical tx-edge-fade-mask--always"
+          :style="{
+            WebkitMaskImage: `linear-gradient(to bottom, transparent 0, black ${fadeSizePx}px, black calc(100% - ${fadeSizePx}px), transparent 100%)`,
+            maskImage: `linear-gradient(to bottom, transparent 0, black ${fadeSizePx}px, black calc(100% - ${fadeSizePx}px), transparent 100%)`,
+          }"
         >
           <div
             :ref="(el) => (colRefs[colIndex] = el as HTMLElement)"
@@ -1021,7 +1020,7 @@ onBeforeUnmount(() => {
               {{ row.option.label }}
             </div>
           </div>
-        </TxEdgeFadeMask>
+        </div>
       </div>
     </div>
   </div>
@@ -1048,12 +1047,12 @@ onBeforeUnmount(() => {
             <div class="tx-picker__highlight" aria-hidden="true" />
 
             <div v-for="(col, colIndex) in columns" :key="col.key ?? colIndex" class="tx-picker__col">
-              <TxEdgeFadeMask
-                class="tx-picker__mask"
-                axis="vertical"
-                :size="fadeSizePx"
-                always
-                :observe-resize="false"
+              <div
+                class="tx-picker__mask tx-edge-fade-mask tx-edge-fade-mask--vertical tx-edge-fade-mask--always"
+                :style="{
+                  WebkitMaskImage: `linear-gradient(to bottom, transparent 0, black ${fadeSizePx}px, black calc(100% - ${fadeSizePx}px), transparent 100%)`,
+                  maskImage: `linear-gradient(to bottom, transparent 0, black ${fadeSizePx}px, black calc(100% - ${fadeSizePx}px), transparent 100%)`,
+                }"
               >
                 <div
                   :ref="(el) => (colRefs[colIndex] = el as HTMLElement)"
@@ -1086,7 +1085,7 @@ onBeforeUnmount(() => {
                     {{ row.option.label }}
                   </div>
                 </div>
-              </TxEdgeFadeMask>
+              </div>
             </div>
           </div>
         </div>

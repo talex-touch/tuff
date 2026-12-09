@@ -656,15 +656,13 @@ describe('txPicker wheel', () => {
     })
   })
 
-  it('wraps wheel viewports with TxEdgeFadeMask for top and bottom edge fading in inline and popup modes', async () => {
+  it('applies top and bottom CSS edge fading mask on wheel containers in inline and popup modes', async () => {
     const inline = mountWheel()
     await flushPromises()
 
-    const inlineMask = inline.find('.tx-edge-fade-mask.tx-picker__mask')
+    const inlineMask = inline.find('.tx-picker__mask')
     expect(inlineMask.exists()).toBe(true)
-    expect(inlineMask.classes()).toContain('tx-edge-fade-mask--vertical')
-    expect(inlineMask.classes()).toContain('tx-edge-fade-mask--always')
-    const inlineStyle = inlineMask.find('.tx-edge-fade-mask__viewport').attributes('style') ?? ''
+    const inlineStyle = inlineMask.attributes('style') ?? ''
     expect(inlineStyle).toContain('linear-gradient(to bottom, transparent 0, black')
     expect(inlineStyle).toContain('transparent 100%)')
     inline.unmount()
@@ -675,9 +673,9 @@ describe('txPicker wheel', () => {
     })
     await flushPromises()
 
-    const popupMask = document.body.querySelector('.tx-picker-popup .tx-edge-fade-mask.tx-picker__mask')
+    const popupMask = document.body.querySelector('.tx-picker-popup .tx-picker__mask')
     expect(popupMask).not.toBeNull()
-    expect(popupMask?.querySelector('.tx-edge-fade-mask__viewport')?.getAttribute('style')).toContain('transparent 100%)')
+    expect(popupMask?.getAttribute('style')).toContain('transparent 100%)')
     popup.unmount()
   })
 

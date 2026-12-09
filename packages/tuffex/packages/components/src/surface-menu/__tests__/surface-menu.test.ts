@@ -131,10 +131,10 @@ describe('txSurfaceMenu', () => {
     // Visible label supplies the accessible name, so aria-label is omitted unless explicitly passed.
     expect(triggerBtn.getAttribute('aria-label')).toBeNull()
 
-    // Icon-only default gets an explicit fallback accessible label.
+    // Icon-only default gets an explicit fallback accessible label and solid default surface.
     const iconOnly = mountMenu()
     expect(iconOnly.findComponent(TxSurfaceIcon).element.getAttribute('aria-label')).toBe('Open menu')
-    expect(iconOnly.findComponent(TxSurfaceIcon).props('surface')).toBe('glass')
+    expect(iconOnly.findComponent(TxSurfaceIcon).props('surface')).toBe('solid')
     expect(iconOnly.findComponent(TxSurfaceIcon).props('size')).toBe('sm')
 
     // Explicit `name` switches from inline ellipsis to TxIcon.
@@ -166,19 +166,26 @@ describe('txSurfaceMenu', () => {
     expect(customIcon.find('svg.tx-surface-menu__ellipsis').exists()).toBe(false)
   })
 
-  it('maps align/placement, defaults panelBackground to refraction with 20px concentric radius, and updates origin', async () => {
+  it('maps align/placement, defaults panelBackground to solid with 20px concentric radius, and renders refraction rim when requested', async () => {
     const endDefault = mountMenu({ modelValue: true })
     await nextTick()
     const endCard = queryCard()!
-    expect(endCard.classList.contains('is-bg-refraction')).toBe(true)
+    expect(endCard.classList.contains('is-bg-solid')).toBe(true)
     expect(endCard.getAttribute('data-align')).toBe('end')
     expect(endCard.getAttribute('data-side')).toBe('bottom')
     expect(endCard.style.getPropertyValue('--tx-sm-panel-radius')).toBe('20px')
     expect(endCard.style.getPropertyValue('--tx-sm-panel-padding')).toBe('6px')
     expect(endCard.style.getPropertyValue('--tx-sm-origin')).toBe('100% 0%')
-    expect(endCard.querySelector('.tx-surface-menu__refraction-rim')).not.toBeNull()
+    expect(endCard.querySelector('.tx-surface-menu__refraction-rim')).toBeNull()
     expect(endCard.querySelector('.tx-surface-menu__morph-glyph')).not.toBeNull()
     endDefault.unmount()
+
+    const refractionExplicit = mountMenu({ modelValue: true, panelBackground: 'refraction' })
+    await nextTick()
+    const refractionCard = queryCard()!
+    expect(refractionCard.classList.contains('is-bg-refraction')).toBe(true)
+    expect(refractionCard.querySelector('.tx-surface-menu__refraction-rim')).not.toBeNull()
+    refractionExplicit.unmount()
 
     const startAligned = mountMenu({ modelValue: true, align: 'start', panelBackground: 'glass' })
     await nextTick()

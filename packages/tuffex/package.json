@@ -5,7 +5,7 @@
     "node": ">=26.0.0"
   },
   "author": "TalexDreamSoul<TalexDreamSoul@gmail.com>",
-  "description": "TuffEx - Vue 3 UI source package for the Tuff ecosystem.",
+  "description": "TuffEx - Core Vue 3 UI component library & Layout Kit for the Tuff ecosystem (ESM-only, zero heavy deps).",
   "license": "(MIT AND Apache-2.0 AND ISC)",
   "repository": {
     "type": "git",
@@ -21,71 +21,54 @@
     "vue3",
     "components",
     "ui-library",
-    "animation",
-    "tactile",
-    "glassmorphism"
+    "layout-kit",
+    "design-system"
   ],
   "type": "module",
+  "bin": {
+    "tuffex": "./bin/tuffex.mjs"
+  },
   "sideEffects": [
     "**/*.css",
     "**/*.scss"
   ],
-  "main": "dist/lib/index.js",
+  "main": "dist/es/index.js",
   "module": "dist/es/index.js",
   "types": "dist/es/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/es/index.d.ts",
-      "import": "./dist/es/index.js",
-      "require": "./dist/lib/index.js"
+      "import": "./dist/es/index.js"
     },
     "./package.json": "./package.json",
     "./style.css": "./dist/es/components.css",
     "./base.css": "./dist/es/base.css",
     "./tokens.css": "./dist/es/tokens.css",
+    "./mixins.scss": "./dist/es/mixins.scss",
+    "./ai/component-registry.json": "./ai/component-registry.json",
+    "./ai/component-registry.md": "./ai/component-registry.md",
+    "./ai/SKILL.md": "./ai/SKILL.md",
+    "./blocks/blocks.json": "./packages/blocks/blocks.json",
+    "./unocss": {
+      "types": "./dist/es/packages/tuffex/packages/utils/unocss-preset.d.ts",
+      "import": "./dist/es/utils/internal/unocss-preset.js"
+    },
     "./utils": {
       "types": "./dist/es/utils/index.d.ts",
-      "import": "./dist/es/utils/index.js",
-      "require": "./dist/lib/utils/index.js"
+      "import": "./dist/es/utils/index.js"
+    },
+    "./utils/*": {
+      "types": "./dist/es/packages/tuffex/packages/utils/*.d.ts",
+      "import": "./dist/es/utils/internal/*.js"
     },
     "./vite": {
       "types": "./dist/vite/index.d.ts",
-      "import": "./dist/vite/index.js",
-      "require": "./dist/vite/index.cjs"
+      "import": "./dist/vite/index.js"
     },
-    "./*/style.css": {
-      "import": "./dist/es/*/style.css",
-      "require": "./dist/lib/*/style.css"
-    },
-    "./charts/src/*": {
-      "types": "./dist/es/charts/src/*/index.d.ts",
-      "import": "./dist/es/charts/src/*/index.js",
-      "require": "./dist/lib/charts/src/*/index.js"
-    },
-    "./device-mockup/presets": {
-      "types": "./dist/es/device-mockup/presets/index.d.ts",
-      "import": "./dist/es/device-mockup/presets/index.js",
-      "require": "./dist/lib/device-mockup/presets/index.js"
-    },
-    "./device-mockup/presets/*": {
-      "types": "./dist/es/device-mockup/presets/*/index.d.ts",
-      "import": "./dist/es/device-mockup/presets/*/index.js",
-      "require": "./dist/lib/device-mockup/presets/*/index.js"
-    },
-    "./device-mockup/scenes": {
-      "types": "./dist/es/device-mockup/scenes/index.d.ts",
-      "import": "./dist/es/device-mockup/scenes/index.js",
-      "require": "./dist/lib/device-mockup/scenes/index.js"
-    },
-    "./device-mockup/export": {
-      "types": "./dist/es/device-mockup/export/index.d.ts",
-      "import": "./dist/es/device-mockup/export/index.js",
-      "require": "./dist/lib/device-mockup/export/index.js"
-    },
+    "./*/style.css": "./dist/es/*/style.css",
     "./*": {
       "types": "./dist/es/*/index.d.ts",
-      "import": "./dist/es/*/index.js",
-      "require": "./dist/lib/*/index.js"
+      "import": "./dist/es/*/index.js"
     }
   },
   "scripts": {
@@ -97,6 +80,11 @@
     "lint:fix": "pnpm exec eslint --cache --fix .",
     "test": "pnpm -C ../tuffex-core run build && vitest run",
     "typecheck": "pnpm -C ../tuffex-core run build && vue-tsc --noEmit -p tsconfig.json",
+    "generate:ai-registry": "node ./scripts/generate-ai-registry.mjs",
+    "audit:ai-registry": "node ./scripts/generate-ai-registry.mjs --check",
+    "audit:ai-registry:self-test": "node ./scripts/generate-ai-registry.mjs --self-test",
+    "audit:dag": "node ./scripts/audit-package-dag.mjs",
+    "audit:dag:self-test": "node ./scripts/audit-package-dag.mjs --self-test",
     "audit:exports": "node ./scripts/audit-package-exports.mjs",
     "audit:exports:self-test": "node ./scripts/audit-package-exports.mjs --self-test",
     "audit:types": "node ./scripts/audit-package-types.mjs",
@@ -116,86 +104,41 @@
   },
   "files": [
     "dist",
+    "bin",
+    "ai",
+    "packages/cli",
+    "packages/blocks",
     "AMICRO-LICENSE",
     "AMICRO-APACHE-LICENSE",
     "LUCIDE-LICENSE",
     "REMIXICON-LICENSE"
   ],
   "peerDependencies": {
-    "echarts": "^6.1.0",
-    "three": ">=0.149.0",
     "vue": "^3.5.27"
   },
-  "peerDependenciesMeta": {
-    "echarts": {
-      "optional": true
-    },
-    "three": {
-      "optional": true
-    }
-  },
   "dependencies": {
-    "@better-scroll/core": "^2.5.1",
-    "@better-scroll/pull-down": "^2.5.1",
-    "@better-scroll/pull-up": "^2.5.1",
-    "@better-scroll/scroll-bar": "^2.5.1",
-    "@codemirror/autocomplete": "^6.20.4",
-    "@codemirror/commands": "^6.10.4",
-    "@codemirror/lang-javascript": "^6.2.5",
-    "@codemirror/lang-json": "^6.0.2",
-    "@codemirror/lang-yaml": "^6.1.3",
-    "@codemirror/language": "^6.13.1",
-    "@codemirror/lint": "^6.9.8",
-    "@codemirror/search": "^6.7.1",
-    "@codemirror/state": "^6.7.1",
-    "@codemirror/view": "^6.43.6",
     "@floating-ui/vue": "^1.1.11",
-    "@lezer/highlight": "^1.2.3",
-    "@shikijs/engine-javascript": "^4.4.2",
     "@talex-touch/tuffex-core": "workspace:^",
     "@talex-touch/utils": "workspace:^",
-    "@types/three": "^0.186.0",
     "@vue/reactivity": "^3.5.27",
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/addon-image": "^0.9.0",
-    "@xterm/addon-webgl": "^0.19.0",
-    "@xterm/xterm": "^6.0.0",
-    "d3-array": "^3.2.4",
-    "d3-geo": "^3.1.1",
-    "d3-sankey": "^0.12.3",
-    "d3-scale": "^4.0.2",
-    "d3-shape": "^3.2.0",
     "dompurify": "^3.5.1",
-    "gsap": "^3.15.0",
-    "katex": "~0.18.10",
-    "marked": "catalog:",
-    "mermaid": "catalog:",
-    "shiki": "^4.4.2",
-    "yaml": "^2.9.0"
+    "marked": "catalog:"
   },
   "devDependencies": {
-    "@types/d3-array": "^3.2.2",
-    "@types/d3-geo": "^3.1.1",
-    "@types/d3-sankey": "^0.12.5",
-    "@types/d3-scale": "^4.0.9",
-    "@types/d3-shape": "^3.2.0",
     "@types/gulp": "^4.0.18",
     "@types/gulp-autoprefixer": "^0.0.37",
     "@types/gulp-sass": "^6.0.0",
-    "@types/katex": "^0.16.8",
     "@types/node": "catalog:dev",
     "@vitejs/plugin-vue": "^6.0.7",
     "@vue/test-utils": "^2.4.11",
     "chalk": "^5.6.2",
     "dotenv": "^16.6.1",
-    "echarts": "catalog:",
     "esno": "^4.8.0",
     "gulp": "^5.0.1",
     "gulp-autoprefixer": "^9.0.0",
     "postcss": "8.5.23",
     "sass": "^1.101.0",
     "sucrase": "^3.35.1",
-    "three": "catalog:",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3",
     "vite": "^7.3.6",

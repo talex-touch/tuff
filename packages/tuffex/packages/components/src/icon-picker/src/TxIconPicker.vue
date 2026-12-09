@@ -1,10 +1,8 @@
 <script setup lang="ts">
-import type { Morph } from '../../icon-morph/src/engine/dom'
 import type { TxEmojiPack } from '../../icon/src/emoji-pack'
 import type { TxIconSource } from '../../icon/src/types'
 import type { IconPickerEntry, IconPickerLabels, IconPickerProps, IconPickerShape } from './types'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { createMorph } from '../../icon-morph/src/engine/dom'
+import { computed, nextTick, ref, watch } from 'vue'
 import TxIcon from '../../icon/src/TxIcon.vue'
 import TxPopover from '../../popover/src/TxPopover.vue'
 import { EMOJI_CATALOG, ICON_PICKER_CATEGORY_LABELS } from './catalog'
@@ -133,34 +131,12 @@ const open = ref(false)
 const fileBusy = ref(false)
 const panel = ref<InstanceType<typeof TxIconPickerPanel> | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
-const plate = ref<SVGPathElement | null>(null)
 
 const selected = computed<TxIconSource | null>(() => parseIconIdentifier(props.modelValue))
 
 /* ─── plate ─── */
 
-// The plate is path data rather than a CSS box, so it can be any of the
-// twelve shapes and morph between them; `border-radius` can only round a
-// rectangle. Rendered once from the initial shape and morphed from then on:
-// the engine owns `d` after mount, and a reactive binding would overwrite
-// its frames with the end state.
-const initialPlate = shapePath(props.shape)
-let morph: Morph | null = null
-
-onMounted(() => {
-  if (plate.value)
-    morph = createMorph(plate.value, initialPlate, { reducedMotion: 'user' })
-})
-
-watch(() => props.shape, (shape) => {
-  // The engine drops to an instant set under reduced motion.
-  morph?.morphTo(shapePath(shape), 'snappy')
-})
-
-onBeforeUnmount(() => {
-  morph?.destroy()
-  morph = null
-})
+const platePath = computed(() => shapePath(props.shape))
 
 // The glyph keeps one rendered size and is scaled to each plate's interior,
 // so a shape change eases the glyph with the plate instead of snapping its
@@ -309,7 +285,7 @@ defineExpose({
         :aria-expanded="open"
       >
         <svg class="tx-icon-picker__plate" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-          <path ref="plate" :d="initialPlate" />
+          <path :d="platePath" />
         </svg>
         <span class="tx-icon-picker__content" :style="contentStyle">
           <TxIcon

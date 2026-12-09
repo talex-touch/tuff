@@ -1,4 +1,4 @@
-import type { BaseSurfaceMode } from '../../../base-surface/src/types'
+import type { TxBaseSurfaceMode } from '../../../../../utils/surface-provider'
 import type { AvatarShape } from '../types'
 
 export type AvatarOutputFormat = 'png' | 'jpeg' | 'webp' | 'avif' | 'ico' | 'svg' | 'gif' | 'bmp'
@@ -340,7 +340,7 @@ export interface AvatarEditorConfig {
   icoSizes?: number[]
   allowDownload?: boolean
   allowAdjustments?: boolean
-  surface?: BaseSurfaceMode
+  surface?: TxBaseSurfaceMode
   fileName?: string
   labels?: Partial<AvatarEditorLabels>
   customConverter?: AvatarEditorCustomConverter

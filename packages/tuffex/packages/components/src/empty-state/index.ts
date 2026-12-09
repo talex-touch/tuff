@@ -3,6 +3,7 @@ import type {
   EmptyStateAlign,
   EmptyStateEmits,
   EmptyStateLayout,
+  EmptyStatePreset,
   EmptyStateProps,
   EmptyStateSize,
   EmptyStateSurface,
@@ -10,15 +11,17 @@ import type {
 } from './src/types'
 import { withInstall } from '../../../utils/withInstall'
 import component from './src/TxEmptyState.vue'
+import { TX_EMPTY_STATE_DEFAULTS, TX_EMPTY_STATE_VARIANTS } from './src/types'
 
 const TxEmptyState = withInstall(component)
 
-export { TxEmptyState }
+export { TX_EMPTY_STATE_DEFAULTS, TX_EMPTY_STATE_VARIANTS, TxEmptyState }
 export type {
   EmptyStateAction,
   EmptyStateAlign,
   EmptyStateEmits,
   EmptyStateLayout,
+  EmptyStatePreset,
   EmptyStateProps,
   EmptyStateSize,
   EmptyStateSurface,

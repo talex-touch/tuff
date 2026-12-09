@@ -1,7 +1,8 @@
 import type { BaseAnchorPanelCardProps } from '../../base-anchor/src/types'
 import { flushPromises, mount } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
+import { registerTxFxComponent, resetTxFxComponents } from '../../../../utils/surface-provider'
 import TxDropdownItem from '../src/TxDropdownItem.vue'
 import TxDropdownMenu from '../src/TxDropdownMenu.vue'
 import TxDropdownSubmenu from '../src/TxDropdownSubmenu.vue'
@@ -10,15 +11,29 @@ import TxDropdownSubmenu from '../src/TxDropdownSubmenu.vue'
  * The flow light through the real anchor family: DropdownMenu → Popover → Tooltip → BaseAnchor →
  * Card → BaseSurface, nothing stubbed but the glass layer's SVG renderer.
  */
-const GlassSurfaceStub = defineComponent({
-  name: 'TxGlassSurface',
-  template: '<div class="tx-glass-surface-stub" />',
+const MockFlowLight = defineComponent({
+  name: 'MockFlowLight',
+  props: {
+    variant: { type: [String, Boolean], default: false },
+    intensity: { type: Number, default: 1 },
+  },
+  setup(props) {
+    return () => h('span', {
+      class: ['tx-flow-light', typeof props.variant === 'string' ? `tx-flow-light--${props.variant}` : ''],
+      style: { '--tx-flow-light-intensity': String(props.intensity) },
+    })
+  },
 })
 
 const mounted: Array<{ unmount: () => void }> = []
 
+beforeEach(() => {
+  registerTxFxComponent('flow-light', MockFlowLight)
+})
+
 afterEach(() => {
   for (const wrapper of mounted.splice(0)) wrapper.unmount()
+  resetTxFxComponents()
   document.body.innerHTML = ''
 })
 
@@ -43,7 +58,6 @@ function mountMenu(rootCard?: BaseAnchorPanelCardProps, submenuCard?: BaseAnchor
         }),
       ],
     },
-    global: { stubs: { TxGlassSurface: GlassSurfaceStub } },
   })
   mounted.push(wrapper)
   return wrapper

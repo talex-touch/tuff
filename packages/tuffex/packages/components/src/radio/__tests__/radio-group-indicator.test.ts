@@ -3,10 +3,22 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { h, nextTick, ref } from 'vue'
-import TxGlassSurface from '../../glass-surface/src/TxGlassSurface.vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
+import { registerTxFxComponent, resetTxFxComponents } from '../../../../utils/surface-provider'
 import TxRadio from '../src/TxRadio.vue'
 import TxRadioGroup from '../src/TxRadioGroup.vue'
+
+const MockGlassSurface = defineComponent({
+  name: 'MockGlassSurface',
+  props: [
+    'engine', 'width', 'height', 'borderRadius', 'bezel', 'thickness',
+    'ior', 'refraction', 'zoom', 'dispersion', 'rimSaturation', 'saturation',
+    'rimLight', 'frost', 'backgroundOpacity',
+  ],
+  setup(_props, { slots }) {
+    return () => h('div', { class: 'mock-glass-surface' }, slots.default?.())
+  },
+})
 
 const here = dirname(fileURLToPath(import.meta.url))
 const groupSfcSource = readFileSync(resolve(here, '../src/TxRadioGroup.vue'), 'utf8')
@@ -83,12 +95,14 @@ function parseScalePair(value: string): [number, number] {
  */
 describe('txRadioGroup indicator placement', () => {
   beforeEach(() => {
+    registerTxFxComponent('glass-surface', MockGlassSurface)
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'],
     })
   })
 
   afterEach(() => {
+    resetTxFxComponents()
     vi.useRealTimers()
     vi.restoreAllMocks()
     document.documentElement.classList.remove('dark', 'light')
@@ -199,7 +213,7 @@ describe('txRadioGroup indicator placement', () => {
     expect(wrapper.find('.tx-radio-group__indicator-glass-carrier').exists()).toBe(false)
 
     // TxGlassSurface uses engine="lens" with 9px concentric borderRadius and calibrated edge optics.
-    const glassSurface = wrapper.findComponent(TxGlassSurface)
+    const glassSurface = wrapper.findComponent(MockGlassSurface)
     expect(glassSurface.exists()).toBe(true)
     expect(glassSurface.props('engine')).toBe('lens')
     expect(glassSurface.props('width')).toBe(58)
@@ -252,7 +266,7 @@ describe('txRadioGroup indicator placement', () => {
     vi.advanceTimersByTime(32)
     await nextTick()
 
-    const glassSurface = groupWrapper.findComponent(TxGlassSurface)
+    const glassSurface = groupWrapper.findComponent(MockGlassSurface)
     const refractionEl = groupWrapper.find('.tx-radio-group__indicator-refraction').element as HTMLElement
     expect(glassSurface.props('width')).toBe(44)
 
@@ -385,7 +399,7 @@ describe('txRadioGroup indicator placement', () => {
     await nextTick()
 
     // Pure CSS glass: NO TxGlassSurface SVG displacement filter!
-    expect(groupWrapper.findComponent(TxGlassSurface).exists()).toBe(false)
+    expect(groupWrapper.findComponent(MockGlassSurface).exists()).toBe(false)
     expect(groupWrapper.find('.tx-radio-group__indicator-refraction-carrier').exists()).toBe(false)
     expect(groupSfcSource).toContain('backdrop-filter: blur(1.2px) saturate(1.28) brightness(1.03);')
     expect(groupSfcSource).toContain('backdrop-filter: blur(1.2px) saturate(1.28) brightness(1.08);')
@@ -468,7 +482,7 @@ describe('txRadioGroup indicator placement', () => {
     mockElementMetrics(blurEl, 52, 28)
 
     // 1. Rest: plain & outline crisp (opacity 1), blur inactive (--tx-glass-lift unset), direct 1px blur token set, zero SVG filter.
-    expect(groupWrapper.findComponent(TxGlassSurface).exists()).toBe(false)
+    expect(groupWrapper.findComponent(MockGlassSurface).exists()).toBe(false)
     expect(carrier.exists()).toBe(true)
     expect(carrier.classes()).not.toContain('is-active')
     expect(groupWrapper.find('.tx-radio-group__indicator-plain').attributes('style') ?? '').toContain('opacity: 1')
@@ -690,7 +704,7 @@ describe('txRadioGroup indicator placement', () => {
     vi.advanceTimersByTime(32)
     await nextTick()
 
-    const glassSurface = wrapper.findComponent(TxGlassSurface)
+    const glassSurface = wrapper.findComponent(MockGlassSurface)
     expect(wrapper.classes()).not.toContain('is-dark')
     const lightRim = glassSurface.props('rimLight')
 

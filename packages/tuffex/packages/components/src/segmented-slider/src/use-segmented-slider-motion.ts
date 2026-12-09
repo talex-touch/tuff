@@ -6,7 +6,7 @@ import { stepSpring } from '../../../../utils/animation/spring'
 import { hasWindow } from '../../../../utils/env'
 import { createFrameLoop } from '../../../../utils/frame-loop'
 import { useReducedMotion } from '../../../../utils/use-reduced-motion'
-import { useLiquidTouch } from '../../touch-surface/src/use-liquid-touch'
+import { useLiquidTouch } from '../../../../utils/use-liquid-touch'
 
 export interface SegmentedSliderLensConfig {
   bezel: number

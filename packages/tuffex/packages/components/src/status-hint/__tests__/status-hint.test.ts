@@ -1,10 +1,27 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createSSRApp, h, nextTick } from 'vue'
+import { createSSRApp, defineComponent, h, nextTick } from 'vue'
 import { renderToString } from 'vue/server-renderer'
-import { resolveTransition } from '../../liquid/src/spring'
-import TxTextTransformer from '../../text-transformer/src/TxTextTransformer.vue'
+import { resolveTransition } from '../../../../utils/animation/spring'
+import { registerTxFxComponent, resetTxFxComponents } from '../../../../utils/surface-provider'
 import TxStatusHint from '../src/TxStatusHint.vue'
+
+const MockTextTransformer = defineComponent({
+  name: 'MockTextTransformer',
+  props: {
+    text: { type: [String, Number], default: '' },
+    durationMs: { type: Number, default: 320 },
+  },
+  setup(props, { attrs }) {
+    return () => h('span', {
+      'aria-live': 'polite',
+      ...attrs,
+      class: ['tx-text-transformer', 'is-morph', attrs.class],
+    }, [
+      h('span', { 'tx-morph-root': '' }, String(props.text)),
+    ])
+  },
+})
 
 // The suite's matchMedia stub answers `false` to every query, so the morph engine runs
 // (reduced motion off) and draws the value twice: a visually hidden copy plus aria-hidden
@@ -27,6 +44,7 @@ function pulseClasses(wrapper: ReturnType<typeof mount>): string[] {
 }
 
 afterEach(() => {
+  resetTxFxComponents()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
 })
@@ -125,25 +143,33 @@ describe('txStatusHint announcements', () => {
     }
   })
 
-  it('overrides the aria-live the transformer hard-codes on its root', () => {
+  it('overrides the aria-live the transformer hard-codes on its root when FX transformer is registered', () => {
+    registerTxFxComponent('text-transformer', MockTextTransformer)
     // TxTextTransformer writes aria-live="polite" on its own root. The text node here IS
     // that root, so `off` only holds because fallthrough attributes are merged last.
     const polite = mount(TxStatusHint, { props: { text: 'Copied' } })
     const quiet = mount(TxStatusHint, { props: { text: 'Copied', live: false } })
 
     for (const wrapper of [polite, quiet])
-      expect(wrapper.get('.tx-status-hint__text').element).toBe(wrapper.findComponent(TxTextTransformer).element)
+      expect(wrapper.get('.tx-status-hint__text').element).toBe(wrapper.findComponent(MockTextTransformer).element)
     expect(polite.get('.tx-status-hint__text').attributes('aria-live')).toBe('polite')
     expect(quiet.get('.tx-status-hint__text').attributes('aria-live')).toBe('off')
   })
 })
 
 describe('txStatusHint text', () => {
-  it('renders the text through the morph engine while animated', async () => {
+  it('renders native span by default and upgrades to registered text-transformer while animated', async () => {
+    const native = mount(TxStatusHint, { props: { text: 'Pinned' }, attachTo: document.body })
+    await nextTick()
+    expect(native.get('.tx-status-hint__text').text()).toBe('Pinned')
+    expect(native.findComponent(MockTextTransformer).exists()).toBe(false)
+    native.unmount()
+
+    registerTxFxComponent('text-transformer', MockTextTransformer)
     const wrapper = mount(TxStatusHint, { props: { text: 'Pinned' }, attachTo: document.body })
     await nextTick()
 
-    const transformer = wrapper.findComponent(TxTextTransformer)
+    const transformer = wrapper.findComponent(MockTextTransformer)
     expect(transformer.exists()).toBe(true)
     expect(transformer.classes()).toEqual(expect.arrayContaining(['tx-status-hint__text', 'is-morph']))
     expect(transformer.props('durationMs')).toBe(380)
@@ -151,9 +177,10 @@ describe('txStatusHint text', () => {
   })
 
   it('keeps one transformer across messages, so the text morphs instead of remounting', async () => {
+    registerTxFxComponent('text-transformer', MockTextTransformer)
     const wrapper = mount(TxStatusHint, { props: { text: 'Pinned', pulseKey: 1 }, attachTo: document.body })
     await nextTick()
-    const before = wrapper.findComponent(TxTextTransformer)
+    const before = wrapper.findComponent(MockTextTransformer)
     // By uid: VTU hands out a fresh `vm` proxy on every lookup, and a failing identity
     // check on the internal instance makes vitest diff two whole component graphs.
     const uid = before.vm.$.uid
@@ -162,18 +189,19 @@ describe('txStatusHint text', () => {
     await wrapper.setProps({ text: 'Unpinned', pulseKey: 2 })
     await nextTick()
 
-    const after = wrapper.findComponent(TxTextTransformer)
+    const after = wrapper.findComponent(MockTextTransformer)
     expect(after.vm.$.uid).toBe(uid)
     expect(after.element === element, 'the same root element').toBe(true)
     expect(accessibleText(wrapper.element)).toBe('Unpinned')
   })
 
   it('renders plain text, with no morph engine, when animated is false', async () => {
+    registerTxFxComponent('text-transformer', MockTextTransformer)
     const wrapper = mount(TxStatusHint, { props: { text: 'Copied', animated: false }, attachTo: document.body })
     await nextTick()
 
     expect(wrapper.classes()).not.toContain('is-animated')
-    expect(wrapper.findComponent(TxTextTransformer).exists()).toBe(false)
+    expect(wrapper.findComponent(MockTextTransformer).exists()).toBe(false)
     expect(wrapper.find('[tx-morph-root]').exists()).toBe(false)
     const text = wrapper.get('.tx-status-hint__text')
     expect(text.element.tagName).toBe('SPAN')

@@ -7,7 +7,7 @@ import { TxIconChip } from '../../icon-chip'
 import { GLIDE, timeScaleSpring } from '../../../../utils/animation/jelly'
 import { useIndicatorBox } from '../../../../utils/use-indicator-box'
 import { useJellyIndicator } from '../../../../utils/use-jelly-indicator'
-import { springSteps } from '../../liquid/src/spring'
+import { springSteps } from '../../../../utils/animation/spring'
 
 defineOptions({ name: 'TxSidebarNav' })
 

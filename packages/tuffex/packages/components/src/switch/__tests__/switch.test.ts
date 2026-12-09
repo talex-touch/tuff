@@ -4,11 +4,40 @@ import { mount } from '@vue/test-utils'
 import { compile } from 'sass'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
+import { registerTxFxComponent, resetTxFxComponents } from '../../../../utils/surface-provider'
 import TxForm from '../../form/src/TxForm.vue'
 import TxFormItem from '../../form/src/TxFormItem.vue'
-import { TxGlassSurface } from '../../glass-surface'
 import TxSwitch from '../src/TxSwitch.vue'
 import { rubberBandSwitchOverdrag } from '../src/use-switch-liquid'
+
+const MockGlassSurface = defineComponent({
+  name: 'MockGlassSurface',
+  props: [
+    'engine', 'width', 'height', 'borderRadius', 'bezel', 'thickness',
+    'ior', 'refraction', 'zoom', 'dispersion', 'rimSaturation', 'saturation',
+    'rimLight', 'frost', 'backgroundOpacity',
+  ],
+  setup(_props, { attrs, slots }) {
+    return () => h('div', { ...attrs, class: ['mock-glass-surface', attrs.class] }, slots.default?.())
+  },
+})
+
+const MockTextTransformer = defineComponent({
+  name: 'TxTextTransformer',
+  props: {
+    text: { type: [String, Number], default: '' },
+    durationMs: { type: Number, default: 280 },
+  },
+  setup(props, { attrs }) {
+    const chars = () => String(props.text).split('')
+    return () => h('span', { ...attrs, class: ['tx-text-transformer', attrs.class] }, [
+      h('span', { class: 'tx-text-transformer__morph' }, [
+        h('span', { 'tx-morph-sr': '' }, String(props.text)),
+        ...chars().map((c, idx) => h('span', { key: idx, 'tx-morph-item': '', 'aria-hidden': 'true' }, c)),
+      ]),
+    ])
+  },
+})
 
 describe('txSwitch', () => {
   it('renders active aria state and size class', () => {
@@ -40,7 +69,20 @@ describe('txSwitch', () => {
     expect(wrapper.classes()).not.toContain('has-label')
   })
 
-  it('renders a label prop through the text transformer', () => {
+  afterEach(() => {
+    resetTxFxComponents()
+  })
+
+  it('renders a label prop natively by default and upgrades through registered text-transformer FX', () => {
+    const plain = mount(TxSwitch, {
+      props: { label: 'Compact mode' },
+    })
+
+    expect(plain.classes()).toContain('has-label')
+    expect(plain.text()).toContain('Compact mode')
+    expect(plain.findComponent({ name: 'TxTextTransformer' }).exists()).toBe(false)
+
+    registerTxFxComponent('text-transformer', MockTextTransformer)
     const wrapper = mount(TxSwitch, {
       props: { label: 'Compact mode' },
     })
@@ -77,7 +119,8 @@ describe('txSwitch', () => {
     expect(wrapper.findComponent({ name: 'TxTextTransformer' }).exists()).toBe(false)
   })
 
-  it('morphs the label text when the label changes', async () => {
+  it('morphs the label text when the label changes with text-transformer registered', async () => {
+    registerTxFxComponent('text-transformer', MockTextTransformer)
     const wrapper = mount(TxSwitch, {
       props: { label: 'Off' },
       attachTo: document.body,
@@ -368,6 +411,7 @@ describe('txSwitch liquid surface variants (blur / glass / refraction)', () => {
   }
 
   beforeEach(() => {
+    registerTxFxComponent('glass-surface', MockGlassSurface)
     originalMatchMedia = window.matchMedia
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'],
@@ -375,6 +419,7 @@ describe('txSwitch liquid surface variants (blur / glass / refraction)', () => {
   })
 
   afterEach(() => {
+    resetTxFxComponents()
     vi.useRealTimers()
     vi.restoreAllMocks()
     window.matchMedia = originalMatchMedia
@@ -391,7 +436,7 @@ describe('txSwitch liquid surface variants (blur / glass / refraction)', () => {
     expect(wrapper.classes()).not.toContain('tuff-switch--refraction')
     expect(wrapper.find('.tuff-switch__capsule').exists()).toBe(false)
     expect(wrapper.find('.tuff-switch__surface').exists()).toBe(false)
-    expect(wrapper.findComponent(TxGlassSurface).exists()).toBe(false)
+    expect(wrapper.findComponent(MockGlassSurface).exists()).toBe(false)
   })
 
   it('renders pure CSS surfaces without TxGlassSurface SVG overhead for blur and glass variants', async () => {
@@ -405,7 +450,7 @@ describe('txSwitch liquid surface variants (blur / glass / refraction)', () => {
 
       expect(wrapper.classes()).toContain('tuff-switch--liquid')
       expect(wrapper.classes()).toContain(`tuff-switch--${variant}`)
-      expect(wrapper.findComponent(TxGlassSurface).exists()).toBe(false)
+      expect(wrapper.findComponent(MockGlassSurface).exists()).toBe(false)
       expect(wrapper.find(`.tuff-switch__surface--${variant}`).exists()).toBe(true)
       expect(wrapper.find('.tuff-switch__capsule').classes()).not.toContain('is-hidden')
       expect(wrapper.find('.tuff-switch__surface').classes()).not.toContain('is-active')
@@ -443,7 +488,7 @@ describe('txSwitch liquid surface variants (blur / glass / refraction)', () => {
       await nextTick()
       mockSwitchRects(wrapper, item.trackW, item.trackH, item.width, item.height)
 
-      const glass = wrapper.findComponent(TxGlassSurface)
+      const glass = wrapper.findComponent(MockGlassSurface)
       expect(wrapper.classes()).toContain('tuff-switch--liquid')
       expect(wrapper.classes()).toContain('tuff-switch--refraction')
       expect(wrapper.find('.tuff-switch__capsule').classes()).not.toContain('is-hidden')
@@ -492,7 +537,7 @@ describe('txSwitch liquid surface variants (blur / glass / refraction)', () => {
     const bodyEl = wrapper.find('.tuff-switch__body').element as HTMLElement
     const capsule = wrapper.find('.tuff-switch__capsule')
     const glassEl = wrapper.find('.tuff-switch__glass')
-    const glassCmp = wrapper.findComponent(TxGlassSurface)
+    const glassCmp = wrapper.findComponent(MockGlassSurface)
 
     // Idle hover: capsule stays 100% opaque (never vanishes on light pages), body gently lifts & leans.
     rootEl.dispatchEvent(pointerEvent('pointerenter', 26, 14, { buttons: 0 }))
@@ -707,7 +752,7 @@ describe('txSwitch liquid surface variants (blur / glass / refraction)', () => {
     })
     await nextTick()
 
-    const glass = wrapper.findComponent(TxGlassSurface)
+    const glass = wrapper.findComponent(MockGlassSurface)
     expect(wrapper.classes()).not.toContain('is-dark')
     expect(glass.props('saturation')).toBe(1.08)
     expect(glass.props('rimLight')).toBe(0.45)

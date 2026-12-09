@@ -44,7 +44,7 @@ const props = withDefaults(
     contentPadding: 8,
     optionPadding: 0,
     panelVariant: 'solid',
-    panelBackground: 'refraction',
+    panelBackground: undefined,
     panelShadow: 'soft',
     panelRadius: 18,
     panelPadding: 0,

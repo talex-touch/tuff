@@ -1,18 +1,9 @@
 import { mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import TxBlockLine from '../src/TxBlockLine.vue'
 import TxBlockSlot from '../src/TxBlockSlot.vue'
 import TxBlockSwitch from '../src/TxBlockSwitch.vue'
 import TxGroupBlock from '../src/TxGroupBlock.vue'
-
-vi.mock('gsap', () => ({
-  default: {
-    killTweensOf: vi.fn(),
-    fromTo: vi.fn((_el: HTMLElement, _from: unknown, to: { onComplete?: () => void }) => {
-      to.onComplete?.()
-    }),
-  },
-}))
 
 const storage = new Map<string, string>()
 

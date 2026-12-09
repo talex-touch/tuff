@@ -1,0 +1,86 @@
+{
+  "name": "@talex-touch/tuffex-terminal",
+  "version": "0.9.15",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "author": "TalexDreamSoul<TalexDreamSoul@gmail.com>",
+  "description": "TuffEx Terminal — xterm.js-powered terminal emulator component for Vue 3.",
+  "license": "(MIT AND Apache-2.0 AND ISC)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/talex-touch/tuff.git",
+    "directory": "packages/tuffex-terminal"
+  },
+  "homepage": "https://tuff.tagzxia.com",
+  "bugs": "https://github.com/talex-touch/tuff/issues",
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "tuff",
+    "tuffex",
+    "tuffex-terminal",
+    "talex-touch",
+    "vue3",
+    "terminal",
+    "xterm"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "**/*.css",
+    "**/*.scss"
+  ],
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json",
+    "./style.css": "./dist/style.css",
+    "./*/style.css": "./dist/*/style.css",
+    "./*": {
+      "types": "./dist/*/index.d.ts",
+      "import": "./dist/*/index.js"
+    }
+  },
+  "files": [
+    "README.md",
+    "dist"
+  ],
+  "scripts": {
+    "prepublishOnly": "pnpm run build",
+    "build": "vite build && node ./scripts/build-styles.mjs",
+    "dev": "vite build --watch",
+    "lint": "eslint --cache --max-warnings=0 --no-warn-ignored .",
+    "test": "vitest run --passWithNoTests",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.27"
+  },
+  "dependencies": {
+    "@talex-touch/tuffex": "workspace:^",
+    "@talex-touch/tuffex-core": "workspace:^",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-image": "^0.9.0",
+    "@xterm/addon-webgl": "^0.19.0",
+    "@xterm/xterm": "^6.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:dev",
+    "@vitejs/plugin-vue": "^6.0.7",
+    "@vue/test-utils": "^2.4.11",
+    "jsdom": "^26.1.0",
+    "sass": "^1.101.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.6",
+    "vite-plugin-dts": "^4.5.4",
+    "vitest": "^3.2.7",
+    "vue": "catalog:frontend",
+    "vue-tsc": "^3.3.6"
+  }
+}

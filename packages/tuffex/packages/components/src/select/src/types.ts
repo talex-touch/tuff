@@ -1,4 +1,5 @@
 import type { ComputedRef, InjectionKey } from 'vue'
+import type { TxBaseSurfaceMode } from '../../../../utils/surface-provider'
 import type { BaseAnchorAnimationOptions, BaseAnchorPanelCardProps } from '../../base-anchor/src/types'
 
 export type TxSelectValue = string | number
@@ -56,7 +57,7 @@ export interface TxSelectProps {
   optionPadding?: number
   animation?: BaseAnchorAnimationOptions
   panelVariant?: 'solid' | 'dashed' | 'plain'
-  panelBackground?: 'pure' | 'mask' | 'blur' | 'glass' | 'refraction' | 'acrylic' | 'mica' | 'flat' | 'plain'
+  panelBackground?: TxBaseSurfaceMode
   panelShadow?: 'none' | 'soft' | 'medium'
   panelRadius?: number
   panelPadding?: number

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import type { BaseSurfaceMode } from '../../base-surface/src/types'
+import type { TxBaseSurfaceMode } from '../../../../utils/surface-provider'
 import type { ImagePreviewItem, ImagePreviewMinimapSlotProps } from './types'
 import type { PreviewPoint, PreviewSize, PreviewView } from './zoom'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { hasDocument } from '../../../../utils/env'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
+import { TxSurfaceLayer } from '../../../../utils/surface-provider'
 import ImagePreviewContent from './ImagePreviewContent.vue'
 
 // Internal: the minimap of TxImagePreview, in the corner while a picture is zoomed in. It shows
@@ -28,7 +28,7 @@ const props = defineProps<{
   /** It takes the pointer; fading out, it does not. */
   shown: boolean
   /** The controls' surface. */
-  material: { mode?: BaseSurfaceMode, color?: string, opacity?: number, blur?: number }
+  material: { mode?: TxBaseSurfaceMode, color?: string, opacity?: number, blur?: number }
 }>()
 
 defineSlots<{
@@ -190,7 +190,7 @@ onBeforeUnmount(release)
 
 <template>
   <div class="tx-image-preview__minimap" :class="{ 'is-shown': shown }" aria-hidden="true" @wheel.stop="emit('wheel', $event)">
-    <TxBaseSurface class="tx-image-preview__surface tx-image-preview__control-surface" fake v-bind="material" />
+    <TxSurfaceLayer class="tx-image-preview__surface tx-image-preview__control-surface" component-name="TxImagePreviewMinimap" fake v-bind="material" />
     <div
       ref="mapRef"
       class="tx-image-preview__minimap-map"

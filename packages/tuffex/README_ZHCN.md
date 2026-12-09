@@ -87,52 +87,25 @@ import { createToastManager, useVibrate } from '@talex-touch/tuffex/utils'
 
 ## 组件梳理
 
-当前源码导出模块总数：**207**。
+当前源码导出模块总数：**119**。
 
-全部模块按三大套件划分，每个套件都有独立的分类入口：
+`@talex-touch/tuffex` 为 Layer 1 默认安装包（**基础组件 + Layout Kit**，零重依赖，纯 ESM，默认 `solid` 实色表面）。专有领域组件拆分至相互独立的 Layer 2 包：
 
-```ts
-import { TxButton } from '@talex-touch/tuffex/base'
-import { TxCommandPalette } from '@talex-touch/tuffex/pro'
-import { TxPromptBar } from '@talex-touch/tuffex/ai'
-```
+- `@talex-touch/tuffex-fx`（49 模块 + `<TxSurfaceProvider mode="refraction">` 折射/琉光按需注入，`gsap`、可选 `three`）
+- `@talex-touch/tuffex-ai`（37 模块：对话、智能体、流式 Markdown/文本、推理与工具调用）
+- `@talex-touch/tuffex-charts`（3 模块：`charts`、`spark-chart`、`motion-metric`，`d3-*`、可选 `echarts`）
+- `@talex-touch/tuffex-editors`（2 模块：`code-editor`、`markdown-editor`，`@codemirror/*`）
+- `@talex-touch/tuffex-terminal`（1 模块：`terminal`，`@xterm/*`）
 
-### base 基础组件
+### 核心基础与布局套件（`@talex-touch/tuffex`）
 
-通用、表单、布局、导航、数据展示、反馈与状态占位组件，从 `@talex-touch/tuffex/base` 引入。
-
+- `布局与结构 (18)`: `page-shell`, `page-header`, `section`, `field`, `container`, `flex`, `grid`, `grid-layout`, `stack`, `splitter`, `scroll`, `collapse`, `card`, `card-item`, `group-block`, `auto-sizer`, `resize-box`, `virtual-list`
 - `通用 (12)`: `button`, `icon`, `icon-chip`, `surface-icon`, `icon-picker`, `avatar`, `tag`, `badge`, `status-badge`, `kbd`, `divider`, `text`
 - `表单 (27)`: `form`, `modal-form`, `drawer-form`, `steps-form`, `input`, `textarea`, `number-input`, `search-input`, `tag-input`, `sensitive-input`, `scrub-field`, `select`, `flat-select`, `search-select`, `tree-select`, `cascader`, `picker`, `date-picker`, `radio`, `flat-radio`, `checkbox`, `switch`, `slider`, `segmented-slider`, `rating`, `file-uploader`, `image-uploader`
-- `布局 (11)`: `container`, `flex`, `grid`, `grid-layout`, `stack`, `splitter`, `scroll`, `collapse`, `card`, `card-item`, `group-block`
-- `导航 (11)`: `tabs`, `tab-bar`, `nav-bar`, `sidebar-nav`, `breadcrumb`, `steps`, `pagination`, `dropdown-menu`, `flat-dropdown`, `context-menu`, `surface-menu`
-- `数据展示 (13)`: `data-table`, `descriptions`, `tree`, `sortable-list`, `timeline`, `transfer`, `stat-card`, `cell-link`, `dot-indicator`, `filter-chips`, `markdown-view`, `image-gallery`, `image-preview`
-- `反馈 (14)`: `dialog`, `modal`, `drawer`, `popover`, `tooltip`, `toast`, `toast-panel`, `alert`, `status-hint`, `progress`, `progress-bar`, `spinner`, `loading-overlay`, `selection-actions`
+- `导航与浮层原语 (15)`: `tabs`, `tab-bar`, `nav-bar`, `sidebar-nav`, `breadcrumb`, `steps`, `pagination`, `dropdown-menu`, `flat-dropdown`, `context-menu`, `surface-menu`, `base-anchor`, `command-palette`, `search-panel`, `version-capsule`
+- `数据展示 (17)`: `data-table`, `diff-table`, `descriptions`, `tree`, `sortable-list`, `timeline`, `transfer`, `stat-card`, `metric-card`, `allocation-bar`, `signal-meter`, `cell-link`, `dot-indicator`, `filter-chips`, `markdown-view`, `image-gallery`, `image-preview`
+- `反馈与轻量过渡 (17)`: `dialog`, `modal`, `drawer`, `popover`, `tooltip`, `toast`, `toast-panel`, `alert`, `status-hint`, `progress`, `progress-bar`, `spinner`, `loading-overlay`, `selection-actions`, `edge-fade-mask`, `stagger`, `transition`
 - `状态占位 (13)`: `empty`, `empty-state`, `no-data`, `no-selection`, `search-empty`, `error-state`, `offline-state`, `permission-state`, `guide-state`, `blank-slate`, `loading-state`, `skeleton`, `layout-skeleton`
-
-### pro 进阶套件
-
-高级交互、可视化、视觉效果与底层原语，从 `@talex-touch/tuffex/pro` 引入。
-
-- `高级交互 (7)`: `command-palette`, `search-panel`, `markdown-editor`, `code-editor`, `terminal`, `virtual-list`, `version-capsule`
-- `动效复合控件 (3)`: `motion-control`, `motion-form`, `motion-metric`
-- `可视化 (7)`: `charts`, `spark-chart`, `metric-card`, `allocation-bar`, `diff-table`, `signal-meter`, `device-mockup`
-- `视觉效果 (31)`: `glass-surface`, `touch-surface`, `gradient-border`, `outline-border`, `border-beam`, `prism-glow`, `corner-overlay`, `gradual-blur`, `edge-fade-mask`, `glow-text`, `neon-text`, `keyframe-stroke-text`, `tuff-logo-stroke`, `text-morph`, `icon-morph`, `morph`, `text-transformer`, `transition`, `stagger`, `fusion`, `fusion-surface`, `flow-light`, `gradient-ascii`, `crystalized-ball`, `micro-slats`, `liquid`, `flip-overlay`, `fold-page`, `image-generation`, `metal-fx`, `voice-beam`
-- `Motion (16)`: `card-spread`, `carousel-3d`, `data-mosaic`, `deployment-deck`, `distortion-wave`, `flip-book`, `motion`, `motion-button`, `motion-dock`, `motion-loader`, `motion-text`, `motion-transition`, `paper-crumple`, `physics-motion`, `pixel-field`, `voice-ring`
-- `底层原语 (5)`: `base-surface`, `base-anchor`, `floating`, `auto-sizer`, `resize-box`
-
-Nexus 为 Motion 提供独立文档章节，统一涵盖按钮、复合控件与表单、卡片展开、3D 轮播、加载动效、动效图表、文字与描边、形变与流体、物理动效、悬停/指针/滚动与转场能力。安装仍使用 `pro` 或单组件子路径，不增加第四套安装器。`TxMonoChart` 与 `TxDitherChart` 沿用现有 `@talex-touch/tuffex/charts` SVG/d3 入口；Mono 文档位于 Data，Dither 位于 Motion。
-
-内容、图表数据与业务状态均由调用方提供。变化文本复用 TextMorph，弹簧复用已有编译器与积分器。`/utils` 导出的 `useMotionActivity` 按可见性、页面活动、KeepAlive 与减少动态效果偏好控制播放；暂停时保留静态内容。
-
-### ai AI 套件
-
-面向 AI 原生界面的对话、智能体、推理与上下文组件，从 `@talex-touch/tuffex/ai` 引入。
-
-- `对话 (9)`: `chat`, `prompt-bar`, `attachment-tray`, `mode-chip`, `message-actions`, `suggestion-chips`, `choice-card`, `conversation-stream`, `voice-clip`
-- `智能体 (11)`: `agents`, `agent-screen`, `agent-trace`, `task-rows`, `tool-call-card`, `tool-chips`, `tool-confirmation`, `approval-card`, `working-indicator`, `bot-avatar`, `miko`
-- `推理与生成 (11)`: `ai-elements`, `chain-of-thought`, `reasoning-disclosure`, `thinking-orb`, `matrix-loader`, `stream-element`, `stream-text`, `stream-markdown`, `code-stream`, `inline-citation`, `sources`
-- `上下文与洞察 (5)`: `context-cards`, `context-indicator`, `insight-cards`, `recommendation-card`, `fine-tune-card`
-- `流程编排 (1)`: `flowchart`
 
 参考来源：
 

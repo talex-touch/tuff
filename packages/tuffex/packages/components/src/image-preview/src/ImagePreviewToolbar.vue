@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import type { Ref } from 'vue'
-import type { BaseSurfaceMode } from '../../base-surface/src/types'
+import type { TxBaseSurfaceMode } from '../../../../utils/surface-provider'
 import type { PreviewMenuItem, PreviewMenuPlacer } from './menu'
 import type { ImagePreviewAction } from './types'
 import { computed, ref } from 'vue'
 import { hasDocument } from '../../../../utils/env'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
+import { TxSurfaceLayer } from '../../../../utils/surface-provider'
 import { ACTION_ICONS, PREVIEW_ICONS } from './icons'
 import ImagePreviewIcon from './ImagePreviewIcon.vue'
 import ImagePreviewMenu from './ImagePreviewMenu.vue'
@@ -37,7 +37,7 @@ const props = defineProps<{
   actionLabel: (action: ImagePreviewAction) => string
   actionDisabled: (action: ImagePreviewAction) => boolean
   /** The controls' surface. */
-  material: { mode?: BaseSurfaceMode, color?: string, opacity?: number, blur?: number }
+  material: { mode?: TxBaseSurfaceMode, color?: string, opacity?: number, blur?: number }
   /** A fade of the preview's own transition. */
   level: (shown: () => boolean, ms: number) => Ref<number>
 }>()
@@ -137,7 +137,7 @@ defineExpose({
 
 <template>
   <div ref="toolbarRef" class="tx-image-preview__toolbar tx-image-preview__chrome">
-    <TxBaseSurface class="tx-image-preview__surface tx-image-preview__control-surface" fake v-bind="material" />
+    <TxSurfaceLayer class="tx-image-preview__surface tx-image-preview__control-surface" component-name="TxImagePreviewToolbar" fake v-bind="material" />
     <div class="tx-image-preview__zoom">
       <button
         type="button"

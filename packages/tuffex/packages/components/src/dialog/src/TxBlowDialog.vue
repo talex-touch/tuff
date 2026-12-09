@@ -30,7 +30,7 @@ import {
 } from 'vue'
 import { createFocusReturn, trapTab } from '../../../../utils/focus-trap'
 import { useZIndexAllocator } from '../../../../utils/z-index-manager'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
+import { TxSurfaceLayer } from '../../../../utils/surface-provider'
 import { TxButton } from '../../button'
 import { createBlowBackgroundBlur, useDialogSurface } from './dialog-surface'
 
@@ -48,11 +48,11 @@ const props = withDefaults(defineProps<BlowDialogProps>(), {
   confirmText: 'Confirm',
   comp: undefined,
   render: undefined,
-  surface: 'refraction',
+  surface: undefined,
   surfaceColor: '',
 })
 
-const { surfaceMode, surfaceColor, surfaceOpacity } = useDialogSurface(props)
+const { surfaceColor, surfaceOpacity } = useDialogSurface(props)
 
 // The two phases the parts fade in (see the styles): the entrance, until it has played, and the close.
 const isEntering = ref(true)
@@ -164,11 +164,12 @@ provide('destroy', destroy)
         @keydown.tab="keepTab"
       >
         <div class="tx-blow-dialog__container">
-          <TxBaseSurface
+          <TxSurfaceLayer
             class="tx-blow-dialog__surface"
-            preset="card"
+            component-name="TxBlowDialog"
+            preset="dialog"
             fake
-            :mode="surfaceMode"
+            :mode="props.surface"
             :color="surfaceColor"
             :opacity="surfaceOpacity"
           />

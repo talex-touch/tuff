@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import type { CSSProperties } from 'vue'
-import type { BaseSurfaceMode } from '../../base-surface/src/types'
+import type { TxBaseSurfaceMode } from '../../../../utils/surface-provider'
 import type { PreviewMenuItem, PreviewMenuPlacer } from './menu'
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { hasDocument } from '../../../../utils/env'
 import { createRovingFocus } from '../../../../utils/roving-focus'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
+import { TxSurfaceLayer } from '../../../../utils/surface-provider'
 import ImagePreviewIcon from './ImagePreviewIcon.vue'
 import { MENU_MARGIN } from './menu'
 
@@ -28,7 +28,7 @@ const props = withDefaults(defineProps<{
   /** Where it goes; a new one places it afresh. */
   place: PreviewMenuPlacer
   /** The controls' surface. */
-  material: { mode?: BaseSurfaceMode, color?: string, opacity?: number, blur?: number }
+  material: { mode?: TxBaseSurfaceMode, color?: string, opacity?: number, blur?: number }
 }>(), {
   armed: true,
   start: 0,
@@ -173,7 +173,7 @@ defineExpose({
       @keydown="onKey"
     >
       <span class="tx-image-preview__menu-shadow tx-image-preview__part" aria-hidden="true" />
-      <TxBaseSurface class="tx-image-preview__surface tx-image-preview__control-surface" fake v-bind="material" />
+      <TxSurfaceLayer class="tx-image-preview__surface tx-image-preview__control-surface" component-name="TxImagePreviewMenu" fake v-bind="material" />
       <button
         v-for="item in items"
         :key="item.key"

@@ -7,7 +7,7 @@ defineOptions({
 })
 
 const props = withDefaults(defineProps<BlankSlateProps>(), {
-  size: 'large',
+  size: 'lg',
   layout: 'vertical',
   surface: 'plain',
 })

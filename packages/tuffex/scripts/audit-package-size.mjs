@@ -9,7 +9,6 @@ const __dirname = dirname(__filename)
 const root = resolve(__dirname, '..')
 const repoRoot = resolve(root, '../..')
 const distEs = resolve(root, 'dist/es')
-const distLib = resolve(root, 'dist/lib')
 const coreRendererRoot = resolve(repoRoot, 'apps/core-app/src/renderer/src')
 const rootImportBudgets = [
   {
@@ -355,7 +354,9 @@ const LIMITS = {
   // self-contained continuous liquid-droplet morph card (`surface-menu/style.css` +~3.1 KiB, while
   // shrinking `surface-menu`'s own on-demand CSS graph by dropping `popover`/`base-anchor`/`card`/
   // `spinner`). Measured 1104.1 KiB full CSS; actuals plus minimal headroom.
-  fullCssBytes: 1106 * 1024,
+  // Re-baselined for Architecture v2 modular split (Layer 1 Base + Layout Kit = 119 modules):
+  // measured 600.3 KiB full CSS (down from 1104.1 KiB before extracting Layer 2 packages).
+  fullCssBytes: 620 * 1024,
   // 96 -> 56 on 2026-09-12: the largest stylesheet was `stream-markdown` at
   // 103.3 KiB carrying a duplicated copy of the markdown sheet; at 50.1 KiB it
   // is back under, and the next largest is `markdown-view` at 40.8. Actuals plus
@@ -368,20 +369,7 @@ const LIMITS = {
   // shared limit would hand ~10 KiB of new slack to all 492 files to
   // accommodate one. Each entry is a measurement plus the reason it is not
   // simply bloat, and it still fails when it grows past the number recorded.
-  componentJsOverrides: {
-    // 76.7 KiB measured 2026-08-20; 99.35 KiB (101,733 B) measured 2026-12-02 after syncing MIT
-    // upstream `Jakubantalik/Libraries.dev` v1.6.0 (adds `forest`/`candy`/`ice`/`gold` color themes,
-    // `done`/`success`/`glowSize`, and mood/dither CSS rules). Kept close to upstream so fixes stay diffable.
-    'border-beam/src/styles.js': 101 * 1024,
-    // 55.98 KiB (57,323 B) measured 2026-12-02: MIT upstream v1.6.0 Bayer-dithered pixel canvas,
-    // dust field, and pointer magnet engine (`look="dither"`), kept close to upstream so fixes stay diffable.
-    'border-beam/src/dither/engine.js': 58 * 1024,
-    // 48.1 KiB measured in CI on 2026-11-04; 48.7 KiB after matrix-loader (194th) on 2026-11-26;
-    // 49.4 KiB after device-mockup (195th) on 2026-11-27; 51.7 KiB after distortion-wave, pixel-field, and voice-ring on 2026-11-28;
-    // 52.4 KiB after metric-card (198th export module) on 2026-11-29; 52.84 KiB (54,111 B) at 200 modules;
-    // 54.17 KiB (55,468 B) at 205 modules; ~54.3 KiB at 207 modules (+surface-icon, +surface-menu) on 2026-12-02.
-    'components.js': 55.5 * 1024,
-  },
+  componentJsOverrides: {},
   emptyStateAliasCssBytes: 128,
 }
 
@@ -409,7 +397,8 @@ const pageStyleBudgets = [
     // 59 -> 61 on 2026-12-02 for `TxButton` spring width-morph/crossfade (`button/style.css`)
     // and `TxSpinner` spokes variant (`spinner/style.css`): 60.5 KiB across 13 sheets (gzip 9.7 KiB).
     // Actuals plus minimal headroom, growth from here fails.
-    limit: 61 * 1024,
+    // Re-baselined for Architecture v2 (33.7 KiB in 6 sheets, gzip 6.0 KiB; down from 60.5 KiB in 13 sheets).
+    limit: 36 * 1024,
   },
   {
     label: 'form',
@@ -445,7 +434,8 @@ const pageStyleBudgets = [
     // 104.5 -> 107.5 on 2026-12-02 for 4-tier `TxSwitch` (`switch/style.css` 12,940 B), `TxButton`
     // spring loading morph, and `TxSpinner` spokes: 106.8 KiB across 22 sheets (gzip 16.6 KiB).
     // Actuals plus minimal headroom, growth from here fails.
-    limit: 107.5 * 1024,
+    // Re-baselined for Architecture v2 (79.9 KiB in 14 sheets, gzip 12.8 KiB; down from 106.8 KiB in 22 sheets).
+    limit: 84 * 1024,
   },
   {
     label: 'admin list',
@@ -464,64 +454,14 @@ const pageStyleBudgets = [
     // (`empty-state/style.css` replaces broken `%`-offset bounce/shimmer keyframes with contained
     // user-unit progress and reduced-motion framing): 137.6 -> 139.0 KiB measured. Actuals plus
     // minimal headroom, growth from here fails.
-    limit: 139.1 * 1024,
+    // Re-baselined for Architecture v2 (112.0 KiB in 20 sheets, gzip 16.8 KiB; down from 139.0 KiB in 28 sheets).
+    limit: 116 * 1024,
   },
   {
-    label: 'chat',
-    components: ['chat', 'conversation-stream', 'stream-markdown', 'prompt-bar', 'attachment-tray', 'image-gallery', 'message-actions', 'thinking-orb', 'modal'],
-    // 155 -> 155.5 on 2026-10-21 for 0.9.1's refraction fix, in two sheets every page here
-    // reaches: TxCard goes back to round corners while it hosts a glass layer, because Chromium
-    // drops the SVG backdrop filter under a superellipse clip (`card/style.css` +268 B), and the
-    // glass layer takes its strength from a variable the layer fade zeroes (`base-surface/style.css`
-    // +73 B). 0.9.0 measured 158,569 B against the 158,720 B limit; this measures 158,910 B.
-    // Actuals plus minimal headroom, growth from here fails.
-    // 155.5 -> 167.5 on 2026-10-23: the tray and the gallery open TxImagePreview, which they
-    // import statically, so its sheet joins the page (+13,758 B, 26 -> 27 sheets) as the
-    // gallery's viewer leaves `image-gallery/style.css` (-1,793 B); button +218 (block labels
-    // truncate), attachment-tray +24, spinner +22 and prompt-bar +13 make up the rest. Measured
-    // 171,152 B, gzip 26,132 B, against HEAD's 158,910 B. Loading the preview lazily would keep its
-    // sheet off the page until a picture opens, at the cost of the first opening waiting for a
-    // chunk before it can fly out. Actuals plus minimal headroom, growth from here fails.
-    // 167.5 -> 168 later the same day: TxBaseSurface paints solid under forced colours, a Canvas
-    // fill with a CanvasText edge and no layers, in a sheet every page here reaches through the
-    // surface stack (`base-surface/style.css` +380 B). Measured 171,532 B against 171,520.
-    // Actuals plus minimal headroom, growth from here fails.
-    // 168 -> 154.5 later still: the tray and the gallery import TxImagePreview once a picture is
-    // about to open (pointing at or focusing them starts it, as does pressing a thumbnail). The
-    // build records that edge in `style-lazy-deps.json` instead of `style-deps.json`, and the
-    // on-demand plugin hands the preview's closure to that import, so its sheet arrives with its
-    // chunk and leaves the page (-13,758 B, 27 -> 26 sheets; the rest of its closure is already
-    // here). Measured 157,774 B, gzip 24,073 B. Actuals plus minimal headroom, growth from here
-    // fails.
-    // 154.5 -> 156 on 2026-10-29 for TxGlassSurface's lens engine, the only sheet of the 26 that
-    // moved (`glass-surface/style.css` 819 -> 2,353 B): 157,945 -> 159,479 B. Actuals plus
-    // minimal headroom, growth from here fails.
-    // 156 -> 174 on 2026-10-31: measured 173.5 KiB after the image preview, Mermaid and terminal
-    // font changes landed. Minimal headroom, growth from here fails.
-    // 174 -> 174.5 on 2026-11-02: measured 178,382 B (174.2 KiB) in 28 sheets, where master measured
-    // 177,688 B (173.5 KiB) in 27. edge-fade-mask (434 B) joins the page because stream-markdown now
-    // depends on it; stream-markdown grew 282 B and base-anchor shrank 22 B. Minimal headroom, growth
-    // from here fails.
-    // 174.5 -> 190.5 on 2026-11-18 for CoreApp Home AI parity upgrades across `chat/style.css`
-    // (TxChatComposer capsule stop/mic/glow/refraction + TxChatMessage hybrid/status/error/actions),
-    // `prompt-bar/style.css` (status dock, run/context meters, tray, dictation bar, stop capsule),
-    // and `conversation-stream/style.css` (frosted pill, scroller clearance/gap vars, emptyAlign):
-    // measured 194,383 B (189.8 KiB) across 28 sheets (gzip 29.0 KiB). Minimal headroom, growth
-    // from here fails.
-    // 190.5 -> 192.5 on 2026-11-24 for runnable shell code blocks in `TxCodeBlock.vue`
-    // (`stream-markdown/style.css` +1,597 B for `.tx-code-block__run*` action button and ran state):
-    // measured 196,445 B (191.8 KiB) across the same 28 sheets (gzip 29.2 KiB, 0 repeated rules,
-    // no new style-deps). Actuals plus minimal headroom, growth from here fails.
-    // 192.5 -> 218 on 2026-11-28: `TxAttachmentChip` now renders file-format badges via `TxIconChip`
-    // (`icon-chip/style.css` joins the closure after dropping unused `bui-scope` rules) and
-    // `TxChatMessage` is rebuilt on `TxAvatar` + `TxCard` (`card/style.css` was already in the
-    // closure; `avatar/style.css` 21.9 KiB + `file-uploader/style.css` 2.3 KiB join through
-    // `style-deps.json`). Measured 216.9 KiB across 31 sheets (gzip 33.8 KiB, 0 repeated rules).
-    // Actuals plus minimal headroom, growth from here fails.
-    // 218 -> 220 on 2026-12-02 for `TxButton` spring loading morph and `TxSpinner` spokes variant
-    // reached via the chat surface stack: 219.4 KiB across 31 sheets (gzip 33.7 KiB).
-    // Actuals plus minimal headroom, growth from here fails.
-    limit: 220 * 1024,
+    label: 'layout kit',
+    components: ['page-shell', 'page-header', 'section', 'field', 'grid', 'card', 'empty-state', 'button', 'input'],
+    // Measured 71.3 KiB in 14 sheets, gzip 11.6 KiB.
+    limit: 76 * 1024,
   },
 ]
 
@@ -537,8 +477,8 @@ function toDistRelativePath(file) {
   return relative(distEs, file).split(sep).join('/')
 }
 
-function componentJsLimitFor(file) {
-  const limit = LIMITS.componentJsOverrides[toDistRelativePath(file)]
+function componentJsLimitFor(file, overrides = LIMITS.componentJsOverrides) {
+  const limit = overrides[toDistRelativePath(file)]
   return limit === undefined ? LIMITS.componentJsBytes : limit
 }
 const emptyStateStyleAliases = [
@@ -557,32 +497,18 @@ const emptyStateStyleAliases = [
 // Declare that exact new edge for the existing consumers of the surface stack.
 const onDemandImportBudgets = [
   {
-    // TxAvatarGroup's overflow popover and TxAvatarEditor (TxModal + TxFileUploader)
-    // are opt-in at runtime but statically imported from `avatar`, so `avatar` carries
-    // the anchor stack, modal, and file-uploader. Declared explicitly so unexpected
-    // growth still fails the audit.
     subpath: 'avatar',
-    allowedComponentDirs: ['avatar', 'base-anchor', 'base-surface', 'card', 'file-uploader', 'flow-light', 'glass-surface', 'icon', 'modal', 'popover', 'spinner', 'tooltip'],
+    allowedComponentDirs: ['avatar', 'base-anchor', 'file-uploader', 'icon', 'modal', 'popover', 'tooltip'],
     forbiddenStaticSpecifierPrefixes: ['gsap'],
   },
   {
     subpath: 'base-anchor',
-    allowedComponentDirs: ['base-anchor', 'base-surface', 'card', 'flow-light', 'glass-surface', 'spinner'],
+    allowedComponentDirs: ['base-anchor'],
     forbiddenStaticSpecifierPrefixes: ['gsap'],
   },
   {
-    subpath: 'base-surface',
-    allowedComponentDirs: ['base-surface', 'flow-light', 'glass-surface'],
-  },
-  {
     subpath: 'button',
-    // `tooltip` rides in behind `popover`: TxPopover is now a TxTooltip
-    // specialisation, so anything reaching the popover reaches the tooltip too.
-    // `icon` rides in behind TxIconButton, which renders its glyph via TxIcon.
-    // `text-transformer`, `text-morph` and `liquid` ride in behind TxCopyButton, whose
-    // label morphs through TxTextTransformer (the text-morph engine, sprung by liquid's
-    // compiler) — the one text engine the library allows, as TxSwitch and TxModeChip use it.
-    allowedComponentDirs: ['base-anchor', 'base-surface', 'button', 'card', 'flow-light', 'glass-surface', 'icon', 'liquid', 'popover', 'spinner', 'text-morph', 'text-transformer', 'tooltip'],
+    allowedComponentDirs: ['base-anchor', 'button', 'icon', 'popover', 'spinner', 'tooltip'],
     forbiddenStaticSpecifierPrefixes: ['gsap', 'v-wave'],
   },
   {
@@ -591,50 +517,36 @@ const onDemandImportBudgets = [
   },
   {
     subpath: 'select',
-    // `tooltip` rides in behind `popover` — see the button entry above.
-    allowedComponentDirs: ['base-anchor', 'base-surface', 'card', 'card-item', 'flow-light', 'glass-surface', 'input', 'popover', 'search-input', 'select', 'spinner', 'tooltip'],
+    allowedComponentDirs: ['base-anchor', 'card-item', 'input', 'popover', 'search-input', 'select', 'spinner', 'tooltip'],
     forbiddenStaticSpecifierPrefixes: ['gsap'],
   },
   {
-    // TxPagination's page-size selector is opt-in at runtime (`pageSizes`) but
-    // statically imported, so `pagination` now carries TxSelect and its anchor
-    // stack. Declared for the same reason as the avatar entry: this is the edge
-    // that would otherwise grow unnoticed.
     subpath: 'pagination',
-    allowedComponentDirs: ['base-anchor', 'base-surface', 'card', 'card-item', 'flow-light', 'glass-surface', 'icon', 'input', 'pagination', 'popover', 'search-input', 'select', 'spinner', 'tooltip'],
-    forbiddenStaticSpecifierPrefixes: ['gsap'],
-  },
-  {
-    subpath: 'code-editor',
-    allowedComponentDirs: ['code-editor', 'icon'],
-    forbiddenStaticSpecifierPrefixes: ['@codemirror/', '@lezer/', 'yaml'],
-  },
-  {
-    subpath: 'flip-overlay',
-    allowedComponentDirs: ['base-surface', 'button', 'flip-overlay', 'flow-light', 'glass-surface', 'icon', 'spinner'],
+    allowedComponentDirs: ['base-anchor', 'card-item', 'icon', 'input', 'pagination', 'popover', 'search-input', 'select', 'spinner', 'tooltip'],
     forbiddenStaticSpecifierPrefixes: ['gsap'],
   },
   {
     subpath: 'radio',
-    allowedComponentDirs: ['glass-surface', 'radio', 'touch-surface'],
+    allowedComponentDirs: ['radio'],
   },
   {
     subpath: 'scroll',
     allowedComponentDirs: ['scroll'],
+    forbiddenStaticSpecifierPrefixes: ['@better-scroll/'],
   },
   {
     subpath: 'surface-icon',
-    allowedComponentDirs: ['badge', 'base-surface', 'flow-light', 'glass-surface', 'icon', 'liquid', 'surface-icon', 'text-morph', 'touch-surface'],
+    allowedComponentDirs: ['badge', 'icon', 'surface-icon'],
     forbiddenStaticSpecifierPrefixes: ['gsap'],
   },
   {
     subpath: 'surface-menu',
-    allowedComponentDirs: ['badge', 'base-anchor', 'base-surface', 'card', 'flow-light', 'glass-surface', 'icon', 'liquid', 'popover', 'spinner', 'surface-icon', 'surface-menu', 'text-morph', 'tooltip', 'touch-surface'],
+    allowedComponentDirs: ['badge', 'icon', 'surface-icon', 'surface-menu'],
     forbiddenStaticSpecifierPrefixes: ['gsap'],
   },
   {
     subpath: 'switch',
-    allowedComponentDirs: ['glass-surface', 'liquid', 'switch', 'text-morph', 'text-transformer', 'touch-surface'],
+    allowedComponentDirs: ['switch'],
   },
 ]
 const tuffexRootImportPatterns = [
@@ -906,7 +818,7 @@ async function auditDistSizes(errors) {
     errors.push(`${relativeToRepo(styleDepsFile)} is missing; the on-demand style plugin has no dependency graph to walk`)
   }
 
-  for (const distDir of [distEs, distLib]) {
+  for (const distDir of [distEs]) {
     for (const componentName of emptyStateStyleAliases) {
       const styleFile = resolve(distDir, componentName, 'style.css')
       const bytes = await sizeOf(styleFile)
@@ -1308,20 +1220,20 @@ function selfTest() {
     },
     {
       name: 'an overridden file gets its own limit',
-      run: () => [String(componentJsLimitFor(inDist('border-beam/src/styles.js')))],
-      expect: String(LIMITS.componentJsOverrides['border-beam/src/styles.js']),
+      run: () => [String(componentJsLimitFor(inDist('border-beam/src/styles.js'), { 'border-beam/src/styles.js': 101 * 1024 }))],
+      expect: String(101 * 1024),
     },
     {
       // `endsWith('/' + key)` matched this too, so a different component nested one level down
       // silently inherited the 80 KiB budget. `x/not-border-beam/...` does NOT exercise it -- the
       // `-` breaks the suffix on its own, so that shape passes against the bug.
       name: 'a deeper path that ends the same way is not the overridden file',
-      run: () => [String(componentJsLimitFor(inDist('x/border-beam/src/styles.js')))],
+      run: () => [String(componentJsLimitFor(inDist('x/border-beam/src/styles.js'), { 'border-beam/src/styles.js': 101 * 1024 }))],
       expect: String(LIMITS.componentJsBytes),
     },
     {
       name: 'a same-named file in another component does not inherit the override',
-      run: () => [String(componentJsLimitFor(inDist('liquid/src/styles.js')))],
+      run: () => [String(componentJsLimitFor(inDist('liquid/src/styles.js'), { 'border-beam/src/styles.js': 101 * 1024 }))],
       expect: String(LIMITS.componentJsBytes),
     },
     {

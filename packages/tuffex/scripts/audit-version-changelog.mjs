@@ -284,72 +284,95 @@ if (process.argv.includes('--self-test')) {
   process.exit(selfTest() > 0 ? 1 : 0)
 }
 
-// Main execution
-const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
-const currentVersion = pkg.version
+export const TUFFEX_PACKAGE_BARRELS = [
+  { pkg: '@talex-touch/tuffex', barrel: resolve(root, 'packages/components/src/components.ts') },
+  { pkg: '@talex-touch/tuffex-fx', barrel: resolve(repoRoot, 'packages/tuffex-fx/src/components.ts') },
+  { pkg: '@talex-touch/tuffex-ai', barrel: resolve(repoRoot, 'packages/tuffex-ai/src/components.ts') },
+  { pkg: '@talex-touch/tuffex-charts', barrel: resolve(repoRoot, 'packages/tuffex-charts/src/components.ts') },
+  { pkg: '@talex-touch/tuffex-editors', barrel: resolve(repoRoot, 'packages/tuffex-editors/src/components.ts') },
+  { pkg: '@talex-touch/tuffex-terminal', barrel: resolve(repoRoot, 'packages/tuffex-terminal/src/components.ts') },
+]
 
-const compSource = readFileSync(resolve(root, 'packages/components/src/components.ts'), 'utf8')
-const exportedSlugs = [...compSource.matchAll(/^export \* from '\.\/([^/]+)\/index'/gm)].map(m => m[1])
-
-const lifecyclePath = resolve(root, 'components-lifecycle.json')
-if (!existsSync(lifecyclePath)) {
-  console.error(`Error: ${lifecyclePath} does not exist. Run migration or create lifecycle metadata.`)
-  process.exit(1)
+export function collectWorkspaceExportedSlugs() {
+  const slugs = []
+  for (const entry of TUFFEX_PACKAGE_BARRELS) {
+    if (!existsSync(entry.barrel))
+      continue
+    const src = readFileSync(entry.barrel, 'utf8')
+    for (const match of src.matchAll(/^export \* from '\.\/([a-z0-9-]+)\/index'/gm))
+      slugs.push(match[1])
+  }
+  return slugs
 }
-const lifecycleData = JSON.parse(readFileSync(lifecyclePath, 'utf8'))
 
-const changelogPath = resolve(root, 'CHANGELOG.md')
-const changelogText = existsSync(changelogPath) ? readFileSync(changelogPath, 'utf8') : ''
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 
-// The docs site holds the component pages and the changelog page. Missing, they would skip these
-// checks without a word, so their absence is an error.
-const docsComponentsDir = resolve(repoRoot, 'apps/tuffex-docs/content/docs/components')
-const zhChangelogPath = resolve(docsComponentsDir, 'changelog.zh.mdc')
-const enChangelogPath = resolve(docsComponentsDir, 'changelog.en.mdc')
-for (const required of [docsComponentsDir, zhChangelogPath, enChangelogPath]) {
-  if (!existsSync(required)) {
-    console.error(`Error: ${required} does not exist, so the docs since and changelog checks cannot run.`)
+if (isMain) {
+  // Main execution
+  const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
+  const currentVersion = pkg.version
+  const exportedSlugs = collectWorkspaceExportedSlugs()
+
+  const lifecyclePath = resolve(root, 'components-lifecycle.json')
+  if (!existsSync(lifecyclePath)) {
+    console.error(`Error: ${lifecyclePath} does not exist. Run migration or create lifecycle metadata.`)
     process.exit(1)
   }
-}
-const docsZhChangelogText = readFileSync(zhChangelogPath, 'utf8')
-const docsEnChangelogText = readFileSync(enChangelogPath, 'utf8')
+  const lifecycleData = JSON.parse(readFileSync(lifecyclePath, 'utf8'))
 
-const docFrontmatters = {}
-for (const slug of exportedSlugs) {
-  const zhDoc = resolve(docsComponentsDir, `${slug}.zh.mdc`)
-  const enDoc = resolve(docsComponentsDir, `${slug}.en.mdc`)
-  let zhSince
-  let enSince
-  if (existsSync(zhDoc)) {
-    const match = readFileSync(zhDoc, 'utf8').match(/^since:\s*(.+)$/m)
-    if (match) zhSince = match[1].trim()
+  const changelogPath = resolve(root, 'CHANGELOG.md')
+  const changelogText = existsSync(changelogPath) ? readFileSync(changelogPath, 'utf8') : ''
+
+  // The docs site holds the component pages and the changelog page. Missing, they would skip these
+  // checks without a word, so their absence is an error.
+  const docsComponentsDir = resolve(repoRoot, 'apps/tuffex-docs/content/docs/components')
+  const zhChangelogPath = resolve(docsComponentsDir, 'changelog.zh.mdc')
+  const enChangelogPath = resolve(docsComponentsDir, 'changelog.en.mdc')
+  for (const required of [docsComponentsDir, zhChangelogPath, enChangelogPath]) {
+    if (!existsSync(required)) {
+      console.error(`Error: ${required} does not exist, so the docs since and changelog checks cannot run.`)
+      process.exit(1)
+    }
   }
-  if (existsSync(enDoc)) {
-    const match = readFileSync(enDoc, 'utf8').match(/^since:\s*(.+)$/m)
-    if (match) enSince = match[1].trim()
+  const docsZhChangelogText = readFileSync(zhChangelogPath, 'utf8')
+  const docsEnChangelogText = readFileSync(enChangelogPath, 'utf8')
+
+  const docFrontmatters = {}
+  for (const slug of exportedSlugs) {
+    const zhDoc = resolve(docsComponentsDir, `${slug}.zh.mdc`)
+    const enDoc = resolve(docsComponentsDir, `${slug}.en.mdc`)
+    let zhSince
+    let enSince
+    if (existsSync(zhDoc)) {
+      const match = readFileSync(zhDoc, 'utf8').match(/^since:\s*(.+)$/m)
+      if (match) zhSince = match[1].trim()
+    }
+    if (existsSync(enDoc)) {
+      const match = readFileSync(enDoc, 'utf8').match(/^since:\s*(.+)$/m)
+      if (match) enSince = match[1].trim()
+    }
+    docFrontmatters[slug] = { zhSince, enSince }
   }
-  docFrontmatters[slug] = { zhSince, enSince }
-}
 
-const problems = auditVersionChangelog({
-  currentVersion,
-  exportedSlugs,
-  lifecycleData,
-  changelogText,
-  nexusZhChangelogText: docsZhChangelogText,
-  nexusEnChangelogText: docsEnChangelogText,
-  docFrontmatters,
-})
+  const problems = auditVersionChangelog({
+    currentVersion,
+    exportedSlugs,
+    lifecycleData,
+    changelogText,
+    nexusZhChangelogText: docsZhChangelogText,
+    nexusEnChangelogText: docsEnChangelogText,
+    docFrontmatters,
+  })
 
-if (problems.length) {
-  console.error(`\x1b[31m[audit:changelog] Found ${problems.length} problem(s):\x1b[0m`)
-  for (const p of problems) {
-    console.error(`  - ${p}`)
+  if (problems.length) {
+    console.error(`\x1b[31m[audit:changelog] Found ${problems.length} problem(s):\x1b[0m`)
+    for (const p of problems) {
+      console.error(`  - ${p}`)
+    }
+    process.exit(1)
   }
-  process.exit(1)
-}
 
-console.log(
-  `[audit:changelog] TuffEx version ${currentVersion} changelog and component lifecycle verified (${exportedSlugs.length} components).`
-)
+  console.log(
+    `[audit:changelog] TuffEx version ${currentVersion} changelog and component lifecycle verified (${exportedSlugs.length} components).`
+  )
+}

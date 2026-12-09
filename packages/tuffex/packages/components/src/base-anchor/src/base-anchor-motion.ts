@@ -1,8 +1,8 @@
 import type { ComputedRef, Ref } from 'vue'
 import type { BaseAnchorAnimationOptions, BaseAnchorAnimationType, BaseAnchorExitGeometry } from './types'
 import { computed } from 'vue'
+import { createCubicBezier, createSpringEase, parseCubicBezier, resolveGsapEase } from '../../../../utils/animation/easing'
 import { hasWindow } from '../../../../utils/env'
-import { createSpringEase, resolveGsapEase } from '../../../../utils/animation/easing'
 import { clamp01, LIQUID_DEFAULTS, liquidVelocityAt, resolveLiquidEase } from './base-anchor-liquid'
 
 type BaseAnchorSide = 'top' | 'bottom' | 'left' | 'right'
@@ -19,15 +19,378 @@ export type ResolvedBaseAnchorAnimation
   = Required<Omit<BaseAnchorAnimationOptions, 'outlineColor' | 'triggerRadius' | 'exit'>>
     & { outlineColor?: string, triggerRadius?: number, exit: ResolvedBaseAnchorExitGeometry }
 
-interface GsapTimeline {
-  to: (target: unknown, vars: Record<string, unknown>, position?: number) => GsapTimeline
+export interface AnchorTimeline {
+  to: (target: unknown, vars: Record<string, unknown>, position?: number) => AnchorTimeline
+  time: (seconds?: number) => number | AnchorTimeline
+  progress: (value?: number) => number | AnchorTimeline
+  duration: () => number
+  pause: () => AnchorTimeline
   kill: () => void
+  eventCallback: (name: 'onComplete') => (() => void) | undefined
 }
 
-interface GsapRuntime {
-  set: (target: unknown, vars: Record<string, unknown>) => void
-  timeline: (options?: { onComplete?: () => void }) => GsapTimeline
+type EaseFn = (t: number) => number
+
+interface TransformState {
+  x: number
+  y: number
+  scale: number
 }
+
+interface ActiveTween {
+  target: unknown
+  startSec: number
+  durationSec: number
+  ease: EaseFn
+  onUpdate?: () => void
+  fromNum: Record<string, number>
+  toNum: Record<string, number>
+  fromBlur?: number
+  toBlur?: number
+  hasBlur: boolean
+  isElement: boolean
+  initialized: boolean
+}
+
+const elementTransforms = new WeakMap<HTMLElement, TransformState>()
+
+function getTransformState(el: HTMLElement): TransformState {
+  let st = elementTransforms.get(el)
+  if (!st) {
+    st = { x: 0, y: 0, scale: 1 }
+    elementTransforms.set(el, st)
+  }
+  return st
+}
+
+function writeElementTransform(el: HTMLElement, st: TransformState): void {
+  el.style.transform = `translate3d(${st.x}px, ${st.y}px, 0) scale(${st.scale})`
+}
+
+function parseBlurPx(value: unknown): number {
+  if (typeof value !== 'string')
+    return 0
+  const m = /blur\(\s*([+-]?(?:\d+\.?\d*|\.\d+))px\s*\)/.exec(value)
+  return m ? Number.parseFloat(m[1]!) : 0
+}
+
+export function resolveAnchorEase(ease: unknown): EaseFn {
+  return resolveEaseFn(ease)
+}
+
+function resolveEaseFn(ease: unknown): EaseFn {
+  if (typeof ease === 'function')
+    return ease as EaseFn
+  const raw = typeof ease === 'string' ? ease.trim() : ''
+  if (!raw || raw === 'none' || raw === 'linear')
+    return t => clamp01(t)
+  if (raw === 'power2.in')
+    return t => t * t
+  if (raw === 'power2.out')
+    return t => 1 - (1 - t) * (1 - t)
+  if (raw === 'power2.inOut')
+    return t => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2)
+  if (raw === 'power3.in')
+    return t => t * t * t
+  if (raw === 'power3.out')
+    return t => 1 - (1 - t) ** 3
+  if (raw === 'power3.inOut')
+    return t => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2)
+  const backOutMatch = /^back\.out\(([^)]+)\)$/.exec(raw)
+  if (backOutMatch) {
+    const s = Number.parseFloat(backOutMatch[1]!) || 1.70158
+    return (t) => {
+      const x = t - 1
+      return 1 + (s + 1) * x * x * x + s * x * x
+    }
+  }
+  const cb = parseCubicBezier(raw)
+  if (cb)
+    return createCubicBezier(cb[0], cb[1], cb[2], cb[3])
+  const resolved = resolveGsapEase(raw)
+  if (typeof resolved === 'function')
+    return resolved
+  return t => 1 - (1 - t) * (1 - t)
+}
+
+function isHtmlElement(value: unknown): value is HTMLElement {
+  return Boolean(value && typeof value === 'object' && 'style' in value)
+}
+
+function applyElementVars(el: HTMLElement, vars: Record<string, unknown>): void {
+  const st = getTransformState(el)
+  let transformDirty = false
+  if (typeof vars.x === 'number') {
+    st.x = vars.x
+    transformDirty = true
+  }
+  if (typeof vars.y === 'number') {
+    st.y = vars.y
+    transformDirty = true
+  }
+  if (typeof vars.scale === 'number') {
+    st.scale = vars.scale
+    transformDirty = true
+  }
+  if (transformDirty)
+    writeElementTransform(el, st)
+  if (typeof vars.opacity === 'number')
+    el.style.opacity = String(vars.opacity)
+  if (typeof vars.filter === 'string')
+    el.style.filter = vars.filter
+  if (typeof vars.transformOrigin === 'string')
+    el.style.transformOrigin = vars.transformOrigin
+  if (typeof vars.willChange === 'string')
+    el.style.willChange = vars.willChange
+}
+
+let timelineObserver: ((tl: AnchorTimeline) => void) | null = null
+
+/**
+ * Optional test/instrumentation hook observing lightweight WAAPI/rAF anchor
+ * timelines without any external GSAP dependency.
+ */
+export function setBaseAnchorTimelineObserver(observer: ((tl: AnchorTimeline) => void) | null): void {
+  timelineObserver = observer
+}
+
+/** Reads the current tracked transform state for an animated anchor element. */
+export function getAnchorElementTransform(el: HTMLElement): Readonly<TransformState> {
+  return getTransformState(el)
+}
+
+interface AnchorRuntime {
+  set: (target: unknown, vars: Record<string, unknown>) => void
+  timeline: (options?: { onComplete?: () => void }) => AnchorTimeline
+}
+
+function createAnchorRuntime(): AnchorRuntime {
+  return {
+    set(target, vars) {
+      if (isHtmlElement(target)) {
+        applyElementVars(target, vars)
+        return
+      }
+      if (target && typeof target === 'object') {
+        const rec = target as Record<string, unknown>
+        for (const [k, v] of Object.entries(vars))
+          rec[k] = v
+      }
+    },
+    timeline(options = {}) {
+      const tweens: ActiveTween[] = []
+      let currentSec = 0
+      let paused = false
+      let killed = false
+      let completed = false
+      let rafId: number | null = null
+      let startedAtMs: number | null = null
+
+      const totalDuration = () =>
+        tweens.reduce((max, tw) => Math.max(max, tw.startSec + tw.durationSec), 0)
+
+      const cancelFrame = () => {
+        if (rafId != null && hasWindow()) {
+          window.cancelAnimationFrame(rafId)
+          rafId = null
+        }
+      }
+
+      const initTween = (tw: ActiveTween) => {
+        if (tw.initialized)
+          return
+        tw.initialized = true
+        if (tw.isElement) {
+          const el = tw.target as HTMLElement
+          const st = getTransformState(el)
+          for (const key of Object.keys(tw.toNum)) {
+            if (key === 'x')
+              tw.fromNum.x = st.x
+            else if (key === 'y')
+              tw.fromNum.y = st.y
+            else if (key === 'scale')
+              tw.fromNum.scale = st.scale
+            else if (key === 'opacity') {
+              const parsed = Number.parseFloat(el.style.opacity)
+              tw.fromNum.opacity = Number.isFinite(parsed) ? parsed : 1
+            }
+          }
+          if (tw.hasBlur)
+            tw.fromBlur = parseBlurPx(el.style.filter)
+        }
+        else if (tw.target && typeof tw.target === 'object') {
+          const rec = tw.target as Record<string, unknown>
+          for (const key of Object.keys(tw.toNum)) {
+            const cur = rec[key]
+            tw.fromNum[key] = typeof cur === 'number' && Number.isFinite(cur) ? cur : 0
+          }
+        }
+      }
+
+      const renderAt = (sec: number) => {
+        currentSec = Math.max(0, sec)
+        for (const tw of tweens) {
+          if (currentSec < tw.startSec && !tw.initialized)
+            continue
+          initTween(tw)
+          const rawP = tw.durationSec <= 0
+            ? (currentSec >= tw.startSec ? 1 : 0)
+            : clamp01((currentSec - tw.startSec) / tw.durationSec)
+          const eased = tw.ease(rawP)
+          if (tw.isElement) {
+            const el = tw.target as HTMLElement
+            const st = getTransformState(el)
+            let transformDirty = false
+            for (const [key, toVal] of Object.entries(tw.toNum)) {
+              const fromVal = tw.fromNum[key] ?? 0
+              const val = fromVal + (toVal - fromVal) * eased
+              if (key === 'x') {
+                st.x = val
+                transformDirty = true
+              }
+              else if (key === 'y') {
+                st.y = val
+                transformDirty = true
+              }
+              else if (key === 'scale') {
+                st.scale = val
+                transformDirty = true
+              }
+              else if (key === 'opacity') {
+                el.style.opacity = String(val)
+              }
+            }
+            if (transformDirty)
+              writeElementTransform(el, st)
+            if (tw.hasBlur) {
+              const fromB = tw.fromBlur ?? 0
+              const toB = tw.toBlur ?? 0
+              const blurVal = Math.max(0, fromB + (toB - fromB) * eased)
+              const rounded = Math.round(blurVal * 1000) / 1000
+              el.style.filter = `blur(${rounded}px)`
+            }
+          }
+          else if (tw.target && typeof tw.target === 'object') {
+            const rec = tw.target as Record<string, unknown>
+            for (const [key, toVal] of Object.entries(tw.toNum)) {
+              const fromVal = tw.fromNum[key] ?? 0
+              rec[key] = fromVal + (toVal - fromVal) * eased
+            }
+          }
+          tw.onUpdate?.()
+        }
+      }
+
+      const tick = (nowMs: number) => {
+        rafId = null
+        if (killed || paused)
+          return
+        if (startedAtMs == null)
+          startedAtMs = nowMs
+        const elapsedSec = Math.max(0, (nowMs - startedAtMs) / 1000)
+        const dur = totalDuration()
+        renderAt(elapsedSec)
+        if (elapsedSec >= dur) {
+          if (!completed) {
+            completed = true
+            options.onComplete?.()
+          }
+          return
+        }
+        if (hasWindow())
+          rafId = window.requestAnimationFrame(tick)
+      }
+
+      const scheduleTick = () => {
+        if (killed || paused || rafId != null || !hasWindow())
+          return
+        rafId = window.requestAnimationFrame(tick)
+      }
+
+      const api: AnchorTimeline = {
+        to(target, vars, position = 0) {
+          const durationSec = typeof vars.duration === 'number' ? Math.max(0, vars.duration) : 0
+          const ease = resolveEaseFn(vars.ease)
+          const onUpdate = typeof vars.onUpdate === 'function' ? vars.onUpdate as () => void : undefined
+          const toNum: Record<string, number> = {}
+          let hasBlur = false
+          let toBlur: number | undefined
+          for (const [k, v] of Object.entries(vars)) {
+            if (k === 'duration' || k === 'ease' || k === 'onUpdate')
+              continue
+            if (k === 'filter' && typeof v === 'string') {
+              hasBlur = true
+              toBlur = parseBlurPx(v)
+              continue
+            }
+            if (typeof v === 'number')
+              toNum[k] = v
+          }
+          tweens.push({
+            target,
+            startSec: Math.max(0, position),
+            durationSec,
+            ease,
+            onUpdate,
+            fromNum: {},
+            toNum,
+            toBlur,
+            hasBlur,
+            isElement: isHtmlElement(target),
+            initialized: false,
+          })
+          scheduleTick()
+          return api
+        },
+        time(seconds?: number) {
+          if (seconds === undefined)
+            return currentSec
+          renderAt(seconds)
+          const dur = totalDuration()
+          if (seconds >= dur && !completed && !killed) {
+            completed = true
+            cancelFrame()
+            options.onComplete?.()
+          }
+          return api
+        },
+        progress(value?: number) {
+          const dur = totalDuration()
+          if (value === undefined)
+            return dur > 0 ? clamp01(currentSec / dur) : 1
+          const p = clamp01(value)
+          renderAt(p * dur)
+          if (p >= 1 && !completed && !killed) {
+            completed = true
+            cancelFrame()
+            options.onComplete?.()
+          }
+          return api
+        },
+        duration() {
+          return totalDuration()
+        },
+        pause() {
+          paused = true
+          cancelFrame()
+          return api
+        },
+        kill() {
+          killed = true
+          cancelFrame()
+        },
+        eventCallback(name) {
+          return name === 'onComplete' ? options.onComplete : undefined
+        },
+      }
+
+      timelineObserver?.(api)
+      return api
+    },
+  }
+}
+
+const anchorMotionRuntime = createAnchorRuntime()
 
 interface BaseAnchorMotionOptions {
   clipRef: Ref<HTMLElement | null>
@@ -365,20 +728,8 @@ function resolveExitGeometry(
   }
 }
 
-let gsapRuntime: Promise<GsapRuntime> | null = null
-
-function loadGsap() {
-  if (!gsapRuntime) {
-    gsapRuntime = import('gsap').then((mod) => {
-      const runtime = mod.default ?? (mod as unknown as { gsap?: GsapRuntime }).gsap
-      return runtime as GsapRuntime
-    })
-  }
-  return gsapRuntime
-}
-
 export function useBaseAnchorMotion(options: BaseAnchorMotionOptions) {
-  let tl: GsapTimeline | null = null
+  let tl: AnchorTimeline | null = null
   let closePrepareTimer: ReturnType<typeof setTimeout> | null = null
   let liquidFrame: number | null = null
 
@@ -863,7 +1214,7 @@ export function useBaseAnchorMotion(options: BaseAnchorMotionOptions) {
    * edge so the spring can grow it out, boom holds it back for its zoom.
    * opacity has no beat of its own — the panel's fade is the arrow's fade.
    */
-  function prepareArrowOpen(gsap: GsapRuntime, type: BaseAnchorAnimationType) {
+  function prepareArrowOpen(gsap: AnchorRuntime, type: BaseAnchorAnimationType) {
     const arrowEl = options.arrowRef.value
     if (!options.showArrow.value || !arrowEl)
       return
@@ -896,7 +1247,7 @@ export function useBaseAnchorMotion(options: BaseAnchorMotionOptions) {
   }
 
   function addArrowOpenTween(
-    timeline: GsapTimeline,
+    timeline: AnchorTimeline,
     type: BaseAnchorAnimationType,
     duration: number,
     ease: ReturnType<typeof resolveGsapEase>,
@@ -949,7 +1300,7 @@ export function useBaseAnchorMotion(options: BaseAnchorMotionOptions) {
    * the panel, the way its landing pop came out, and only then lets the panel
    * slide — so it reports that delay back to its caller.
    */
-  function addArrowCloseTween(gsap: GsapRuntime, timeline: GsapTimeline, type: BaseAnchorAnimationType, duration: number) {
+  function addArrowCloseTween(gsap: AnchorRuntime, timeline: AnchorTimeline, type: BaseAnchorAnimationType, duration: number) {
     const arrowEl = options.arrowRef.value
     if (!options.showArrow.value || !arrowEl || type === 'none' || type === 'opacity')
       return 0
@@ -1012,7 +1363,7 @@ export function useBaseAnchorMotion(options: BaseAnchorMotionOptions) {
       return
     }
 
-    const gsap = await loadGsap()
+    const gsap = anchorMotionRuntime
     if (!options.isCurrentRun(currentRunId))
       return
 
@@ -1255,7 +1606,7 @@ export function useBaseAnchorMotion(options: BaseAnchorMotionOptions) {
       if (!options.isCurrentRun(currentRunId) || options.isOpen.value)
         return
 
-      const gsap = await loadGsap()
+      const gsap = anchorMotionRuntime
       if (!options.isCurrentRun(currentRunId) || options.isOpen.value)
         return
 

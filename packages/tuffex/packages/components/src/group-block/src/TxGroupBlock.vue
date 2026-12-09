@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { TxIconSource } from '../../icon'
 import type { GroupBlockEmits, GroupBlockProps } from './types'
-import gsap from 'gsap'
-import { computed, onMounted, ref, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { hasWindow } from '../../../../utils/env'
+import { useReducedMotion } from '../../../../utils/use-reduced-motion'
 import { TuffIcon } from '../../icon'
 
 defineOptions({
@@ -72,6 +72,20 @@ const expanded = ref(storedExpand.value ?? resolveDefaultExpand())
 const contentRef = ref<HTMLElement | null>(null)
 const isMounted = ref(false)
 const contentId = `tx-group-block-content-${useId()}`
+const reducedMotion = useReducedMotion()
+let activeAnimation: Animation | null = null
+let activeTimer: ReturnType<typeof setTimeout> | null = null
+
+function cancelContentAnimation(): void {
+  if (activeAnimation) {
+    activeAnimation.cancel()
+    activeAnimation = null
+  }
+  if (activeTimer != null) {
+    clearTimeout(activeTimer)
+    activeTimer = null
+  }
+}
 
 function toIcon(icon?: IconValue): TxIconSource | null {
   if (!icon)
@@ -102,7 +116,8 @@ function applyImmediate(state: boolean): void {
   if (!el)
     return
 
-  gsap.killTweensOf(el)
+  cancelContentAnimation()
+  el.style.overflow = ''
 
   if (state) {
     el.style.display = 'block'
@@ -121,45 +136,56 @@ function animateContent(state: boolean): void {
   if (!el)
     return
 
-  gsap.killTweensOf(el)
+  cancelContentAnimation()
+  if (reducedMotion.value || typeof el.animate !== 'function') {
+    applyImmediate(state)
+    return
+  }
+
   el.style.overflow = 'hidden'
 
   if (state) {
     el.style.display = 'block'
-    // Get the full height of the content
     const target = el.scrollHeight || 0
+    el.style.height = `${target}px`
+    el.style.opacity = '1'
 
-    gsap.fromTo(
-      el,
-      { height: 0, opacity: 0.2 },
-      {
-        height: target,
-        opacity: 1,
-        duration: 0.45,
-        ease: 'power3.out',
-        onComplete: () => {
-          el.style.height = 'auto'
-          el.style.overflow = '' // Restore overflow
-        },
-      },
+    const anim = el.animate(
+      [
+        { height: '0px', opacity: 0.2 },
+        { height: `${target}px`, opacity: 1 },
+      ],
+      { duration: 350, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
     )
+    activeAnimation = anim
+    anim.onfinish = () => {
+      if (activeAnimation !== anim)
+        return
+      activeAnimation = null
+      el.style.height = 'auto'
+      el.style.overflow = ''
+    }
   }
   else {
     const current = el.scrollHeight || el.offsetHeight || 0
+    el.style.height = '0px'
+    el.style.opacity = '0'
 
-    gsap.fromTo(
-      el,
-      { height: current, opacity: 1 },
-      {
-        height: 0,
-        opacity: 0,
-        duration: 0.35,
-        ease: 'power2.inOut',
-        onComplete: () => {
-          el.style.display = 'none'
-        },
-      },
+    const anim = el.animate(
+      [
+        { height: `${current}px`, opacity: 1 },
+        { height: '0px', opacity: 0 },
+      ],
+      { duration: 260, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' },
     )
+    activeAnimation = anim
+    anim.onfinish = () => {
+      if (activeAnimation !== anim)
+        return
+      activeAnimation = null
+      el.style.display = 'none'
+      el.style.overflow = ''
+    }
   }
 }
 
@@ -205,6 +231,10 @@ watch(
 onMounted(() => {
   applyImmediate(expanded.value)
   isMounted.value = true
+})
+
+onBeforeUnmount(() => {
+  cancelContentAnimation()
 })
 </script>
 

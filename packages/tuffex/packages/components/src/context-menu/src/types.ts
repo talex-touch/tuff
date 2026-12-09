@@ -1,10 +1,11 @@
+import type { TxBaseSurfaceMode } from '../../../../utils/surface-provider'
 import type { BaseAnchorAnimationOptions, BaseAnchorPanelCardProps, BaseAnchorPlacement } from '../../base-anchor/src/types'
 
 export type ContextMenuTrigger = 'contextmenu' | 'click' | 'both' | 'manual'
 export type ContextMenuAnchorMode = 'pointer' | 'reference'
 
 export type ContextMenuPanelVariant = 'solid' | 'dashed' | 'plain'
-export type ContextMenuPanelBackground = 'pure' | 'mask' | 'blur' | 'glass' | 'refraction' | 'acrylic' | 'mica' | 'flat' | 'plain'
+export type ContextMenuPanelBackground = TxBaseSurfaceMode
 export type ContextMenuPanelShadow = 'none' | 'soft' | 'medium'
 
 export interface ContextMenuPoint {
