@@ -23,11 +23,11 @@ import { DOCS_SOURCE_PATH_KEY } from '~/utils/docs-source-path'
 import { resetDemoMountQueue } from '~/utils/demo-mount-scheduler'
 import {
   parseTuffexRoute,
+  resolveTuffexBasePath,
   resolveTuffexComponentSlug,
   stripTrailingSlash,
   stripTuffexBase,
   toLocalizedTuffexPath,
-  TUFFEX_BASE_PATH,
 } from '~/utils/docs-route'
 
 /**
@@ -47,6 +47,8 @@ const LazyDocsKatexStyles = defineAsyncComponent(() => import('~/components/docs
 const NON_DOC_ASSET_RE = /\.(?:md|json|xml|txt|js|mjs|css|svg|png|jpe?g|webp|ico|woff2?)$/i
 
 const route = useRoute()
+const runtimeConfig = useRuntimeConfig()
+const activeBasePath = computed(() => resolveTuffexBasePath(runtimeConfig.app.baseURL))
 const { t } = useI18n()
 
 // Reuse the single SSR-awaited compiled SFC context provided by `layouts/docs.vue`
@@ -214,9 +216,11 @@ const rawMarkdownHref = computed(() => {
   const raw = displayMeta.value?.rawMarkdownPath?.trim()
   if (!raw)
     return ''
-  if (/^https?:\/\//i.test(raw) || raw.startsWith(`${TUFFEX_BASE_PATH}/`))
+  const basePath = activeBasePath.value
+  if (/^https?:\/\//i.test(raw) || (basePath && raw.startsWith(`${basePath}/`)))
     return raw
-  return `${TUFFEX_BASE_PATH}${raw.startsWith('/') ? raw : `/${raw}`}`
+  const normalized = raw.startsWith('/') ? raw : `/${raw}`
+  return basePath ? `${basePath}${normalized}` : normalized
 })
 
 const githubEditHref = computed(() => {
@@ -291,8 +295,14 @@ function resolveDelegatedProseLink(link: HTMLAnchorElement): {
   if (url.origin !== window.location.origin)
     return null
 
-  if (url.pathname !== TUFFEX_BASE_PATH && !url.pathname.startsWith(`${TUFFEX_BASE_PATH}/`))
+  const basePath = activeBasePath.value
+  if (basePath) {
+    if (url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`))
+      return null
+  }
+  else if (!/^\/(?:en|zh)(?:\/|$)/i.test(url.pathname)) {
     return null
+  }
 
   if (NON_DOC_ASSET_RE.test(url.pathname))
     return null

@@ -18,7 +18,6 @@ import { remarkMermaid } from './remark-mermaid'
 import { remarkShikiCodeProps } from './remark-shiki-code-props'
 
 const VIRTUAL_DOC_PAGES_ID = 'virtual:tuffex-doc-pages'
-const TUFFEX_BASE_URL = '/tuffex'
 
 const TUFFEX_REMARK_PLUGINS: Record<string, MdcPluginEntry> = {
   'remark-mermaid': { instance: remarkMermaid },
@@ -50,12 +49,12 @@ function walkMdcFiles(dir: string): string[] {
   return files.sort((a, b) => a.localeCompare(b))
 }
 
-function buildRawMarkdownPath(slug: string, locale: SupportedLocale): string {
+function buildRawMarkdownPath(slug: string, locale: SupportedLocale, baseUrl: string): string {
   if (!slug || slug === 'index')
-    return `${TUFFEX_BASE_URL}/${locale}/index.md`
+    return `${baseUrl}/${locale}/index.md`
   if (slug === 'concepts' || slug === 'concepts/index')
-    return `${TUFFEX_BASE_URL}/${locale}/concepts/index.md`
-  return `${TUFFEX_BASE_URL}/${locale}/${slug}.md`
+    return `${baseUrl}/${locale}/concepts/index.md`
+  return `${baseUrl}/${locale}/${slug}.md`
 }
 
 function firstString(...values: unknown[]): string | null {
@@ -131,7 +130,7 @@ function generateTuffexVirtualIndexCode(entries: MdcDocRouteEntry[]): string {
   ].join('\n')
 }
 
-function buildTuffexDocMeta(contentDocsDir: string, ctx: MdcMetaContext) {
+function buildTuffexDocMeta(contentDocsDir: string, ctx: MdcMetaContext, baseUrl: string) {
   const rel = ctx.filePath ? relative(contentDocsDir, ctx.filePath) : ''
   const mapped = rel ? contentFileToAppRoute(rel) : null
   const locale: SupportedLocale = mapped?.locale ?? 'en'
@@ -166,7 +165,7 @@ function buildTuffexDocMeta(contentDocsDir: string, ctx: MdcMetaContext) {
     ...(hideHero ? { hideHero: true } : {}),
     ...(hero === false ? { hero: false } : {}),
     toc: ctx.toc,
-    rawMarkdownPath: buildRawMarkdownPath(slug, locale),
+    rawMarkdownPath: buildRawMarkdownPath(slug, locale, baseUrl),
     demoNames: ctx.demoNames,
     hasMath: ctx.hasMath,
     hasMermaid: ctx.hasMermaid,
@@ -337,6 +336,9 @@ declare module '${VIRTUAL_DOC_PAGES_ID}' {
 `,
     })
 
+    const activeBaseUrl = (nuxt.options.app.baseURL || '/tuffex/').trim()
+    const normalizedMdcBaseUrl = activeBaseUrl === '/' ? '' : `/${activeBaseUrl.replace(/^\/+|\/+$/g, '')}`
+
     // Share one compiler plugin instance (and its compiled-SFC mtime cache!) across both
     // client and server Vite builds during `nuxt generate` so each `.mdc` compiles once.
     const mdcVuePlugin = createMdcVuePlugin({
@@ -346,12 +348,12 @@ declare module '${VIRTUAL_DOC_PAGES_ID}' {
       generateVirtualIndexCode: generateTuffexVirtualIndexCode,
       getCacheKeySalt: () => String(componentMapRevision),
       getCompileOptions: () => ({
-        baseURL: TUFFEX_BASE_URL,
+        baseURL: normalizedMdcBaseUrl,
         rootClass: 'tuffex-mdc-doc',
         remarkPlugins: TUFFEX_REMARK_PLUGINS,
         rehypePlugins: TUFFEX_REHYPE_PLUGINS,
         resolveComponentImport: pascalName => componentRegistry.get(pascalName) ?? null,
-        buildMeta: ctx => buildTuffexDocMeta(contentDocsDir, ctx),
+        buildMeta: ctx => buildTuffexDocMeta(contentDocsDir, ctx, normalizedMdcBaseUrl),
       }),
     })
 

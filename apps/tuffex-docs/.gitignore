@@ -1,6 +1,7 @@
 .nuxt/
 .output/
 .dist-cf/
+.dist-cf-domain/
 .data/
 dist/
 /dist

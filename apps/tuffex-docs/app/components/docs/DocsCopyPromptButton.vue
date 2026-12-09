@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, ref } from 'vue'
 import { TUFFEX_CURRENT_DOC_KEY } from '~/composables/useTuffexCurrentDoc'
+import { resolveTuffexBasePath } from '~/utils/docs-route'
 
 const { locale } = useI18n()
+const runtimeConfig = useRuntimeConfig()
+const basePath = computed(() => resolveTuffexBasePath(runtimeConfig.app.baseURL))
 const isZh = computed(() => locale.value === 'zh')
 
 const currentDoc = inject(TUFFEX_CURRENT_DOC_KEY, null)
@@ -26,9 +29,11 @@ async function handleCopyMarkdown() {
     let text = ''
     const rawPath = rawMarkdownPath.value?.trim()
     if (rawPath) {
-      const url = rawPath.startsWith('/tuffex/') || /^https?:\/\//i.test(rawPath)
+      const prefix = basePath.value
+      const normalized = rawPath.startsWith('/') ? rawPath : `/${rawPath}`
+      const url = /^https?:\/\//i.test(rawPath) || (prefix && rawPath.startsWith(`${prefix}/`))
         ? rawPath
-        : `/tuffex${rawPath.startsWith('/') ? rawPath : `/${rawPath}`}`
+        : `${prefix}${normalized}`
       try {
         const res = await fetch(url)
         if (res.ok)

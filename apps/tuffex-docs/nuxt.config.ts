@@ -133,6 +133,13 @@ const tuffexLayer2TsPaths: Record<string, string[]> = Object.fromEntries(
 
 const DEFERRED_CHUNK_PATTERN = /(?:^|\/)components\/content\/demos\/|demo-|Demo\.|demo-icons|tuffex-wc-|vendor-three|vendor-echarts|vendor-mermaid|vendor-react|echarts|mermaid|(?:^|[-_/])react(?:[-_./]|$)|Gallery.*Suite|katex/i
 
+const rawAppBaseUrl = (process.env.NUXT_APP_BASE_URL || '/tuffex/').trim()
+const normalizedAppBaseUrl = rawAppBaseUrl === '/' ? '/' : `/${rawAppBaseUrl.replace(/^\/+|\/+$/g, '')}/`
+const canonicalSiteOrigin = (
+  process.env.NUXT_PUBLIC_SITE_URL
+  || (normalizedAppBaseUrl === '/' ? 'https://tuffex.tagzxia.com' : 'https://tuff.tagzxia.com')
+).replace(/\/+$/, '')
+
 const tuffexPrerenderRoutes = createTuffexPrerenderRoutes(currentDir)
 
 export default defineNuxtConfig({
@@ -169,7 +176,7 @@ export default defineNuxtConfig({
   ],
 
   app: {
-    baseURL: '/tuffex/',
+    baseURL: normalizedAppBaseUrl,
     buildAssetsDir: '/_tuffex/',
     head: {
       viewport: 'width=device-width,initial-scale=1',
@@ -220,14 +227,14 @@ export default defineNuxtConfig({
     restructureDir: 'i18n',
     defaultLocale: 'en',
     strategy: 'no_prefix',
-    baseUrl: 'https://tuff.tagzxia.com',
+    baseUrl: canonicalSiteOrigin,
     detectBrowserLanguage: false,
     vueI18n: './i18n.config.ts',
   },
 
   runtimeConfig: {
     public: {
-      siteUrl: process.env.NUXT_PUBLIC_SITE_URL || 'https://tuff.tagzxia.com',
+      siteUrl: canonicalSiteOrigin,
     },
   },
 
