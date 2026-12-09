@@ -1,0 +1,31 @@
+{
+  "name": "@talex-touch/tuffex-v1-parity",
+  "type": "module",
+  "version": "1.0.0-alpha.0",
+  "private": true,
+  "description": "Cross-framework DOM, ARIA, keyboard, Shadow DOM, and architecture contract parity suite for TuffEx 1.0 (Vue 3, React 19, and Native Web Components).",
+  "license": "MIT",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint --max-warnings=0 --config ../eslint.config.mjs .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@talex-touch/tuffex-v1-machines": "workspace:*",
+    "@talex-touch/tuffex-v1-react": "workspace:*",
+    "@talex-touch/tuffex-v1-styles": "workspace:*",
+    "@talex-touch/tuffex-v1-tokens": "workspace:*",
+    "@talex-touch/tuffex-v1-vue": "workspace:*",
+    "@talex-touch/tuffex-v1-wc": "workspace:*",
+    "@types/node": "catalog:dev",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vue/test-utils": "^2.4.11",
+    "jsdom": "^26.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "catalog:dev",
+    "vitest": "catalog:",
+    "vue": "catalog:frontend"
+  }
+}
