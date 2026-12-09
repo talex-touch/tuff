@@ -201,10 +201,7 @@ import {
   buildLoaderFatalPreflightFailure,
   buildRuntimeDriftPreflightFailure
 } from './plugin-preflight-helper'
-import {
-  IN_PROCESS_WIDGET_PERMISSION_ID,
-  isReservedPrivilegedPluginName
-} from '../../../shared/privileged-plugins'
+import { isReservedPrivilegedPluginName } from '../../../shared/privileged-plugins'
 import { LocalPluginProvider } from './providers/local-provider'
 
 import { inspectPluginRuntimeDrift } from './runtime/plugin-runtime-repair'
@@ -1522,8 +1519,7 @@ export class PluginModule extends BaseModule {
   pluginManager?: IPluginManager
   installQueue?: PluginInstallQueue
   healthMonitor?: DevServerHealthMonitor
-  private permissionGrantedDisposer: (() => void) | null = null
-  private permissionRevokedDisposer: (() => void) | null = null
+  private permissionLifecycleDisposer: (() => void) | null = null
   private transport: ITuffTransportMain | null = null
   private transportDisposers: Array<() => void> = []
   private networkStatusCleanup: (() => void) | null = null
@@ -2727,7 +2723,7 @@ export class PluginModule extends BaseModule {
       })
     }
 
-    if (!this.permissionGrantedDisposer) {
+    if (!this.permissionLifecycleDisposer) {
       const onPermissionGranted = (event: unknown): void => {
         if (!isRecord(event) || typeof event.pluginId !== 'string' || event.pluginId.length === 0) {
           return
@@ -2738,41 +2734,15 @@ export class PluginModule extends BaseModule {
         if (!manager) return
 
         const plugin = manager.getPluginByName(pluginId)
-        if (plugin && plugin instanceof TouchPlugin && syncPermissionMissingIssue(plugin)) {
-          const internals = manager as IPluginManagerWithInternals
+        const internals = manager as IPluginManagerWithInternals
+        if (plugin instanceof TouchPlugin && syncPermissionMissingIssue(plugin)) {
           internals.emitIssueDelta?.(plugin)
         }
+        widgetManager.handlePermissionGranted(plugin, event, (target) =>
+          internals.emitIssueDelta?.(target)
+        )
 
-        const grantedPermissionIds = [
-          ...(typeof event.permissionId === 'string' ? [event.permissionId] : []),
-          ...(Array.isArray(event.permissionIds)
-            ? event.permissionIds.filter((value): value is string => typeof value === 'string')
-            : [])
-        ]
-        if (
-          plugin &&
-          (plugin.status === PluginStatus.ACTIVE || plugin.status === PluginStatus.ENABLED) &&
-          grantedPermissionIds.includes(IN_PROCESS_WIDGET_PERMISSION_ID)
-        ) {
-          const widgetFeatures = plugin
-            .getFeatures()
-            .filter((feature) => feature.interaction?.type === 'widget' && feature.interaction.path)
-          if (widgetFeatures.length > 0) {
-            plugin.issues = plugin.issues.filter(
-              (issue) =>
-                issue.code !== 'WIDGET_PERMISSION_DENIED' &&
-                issue.code !== 'WIDGET_PERMISSION_UNAVAILABLE'
-            )
-            void Promise.all(
-              widgetFeatures.map((feature) => widgetManager.registerWidget(plugin, feature))
-            ).then(() => {
-              const internals = manager as IPluginManagerWithInternals
-              internals.emitIssueDelta?.(plugin)
-            })
-          }
-        }
-
-        const pendingPlugins = (manager as IPluginManagerWithInternals).pendingPermissionPlugins
+        const pendingPlugins = internals.pendingPermissionPlugins
         const pending = pendingPlugins?.get(pluginId)
         if (!pending?.autoRetry) return
 
@@ -2793,13 +2763,6 @@ export class PluginModule extends BaseModule {
         })()
       }
 
-      touchEventBus.on(TalexEvents.PERMISSION_GRANTED, onPermissionGranted)
-      this.permissionGrantedDisposer = () => {
-        touchEventBus.off(TalexEvents.PERMISSION_GRANTED, onPermissionGranted)
-      }
-    }
-
-    if (!this.permissionRevokedDisposer) {
       const onPermissionRevoked = (event: unknown): void => {
         if (!isRecord(event) || typeof event.pluginId !== 'string') return
         const permissionIds = Array.isArray(event.permissionIds)
@@ -2808,12 +2771,13 @@ export class PluginModule extends BaseModule {
         if (event.all === true || permissionIds.includes('storage.sqlite')) {
           void this.pluginSqliteResources.closePlugin(event.pluginId)
         }
-        if (event.all === true || permissionIds.includes(IN_PROCESS_WIDGET_PERMISSION_ID)) {
-          void widgetManager.releasePlugin(event.pluginId)
-        }
+        widgetManager.handlePermissionRevoked(event.pluginId, permissionIds, event.all === true)
       }
+
+      touchEventBus.on(TalexEvents.PERMISSION_GRANTED, onPermissionGranted)
       touchEventBus.on(TalexEvents.PERMISSION_REVOKED, onPermissionRevoked)
-      this.permissionRevokedDisposer = () => {
+      this.permissionLifecycleDisposer = () => {
+        touchEventBus.off(TalexEvents.PERMISSION_GRANTED, onPermissionGranted)
         touchEventBus.off(TalexEvents.PERMISSION_REVOKED, onPermissionRevoked)
       }
     }
@@ -2833,12 +2797,9 @@ export class PluginModule extends BaseModule {
     const storageTeardownDisposer = this.storageTeardownDisposer
     this.storageTeardownDisposer = null
     runCleanup(storageTeardownDisposer)
-    const permissionGrantedDisposer = this.permissionGrantedDisposer
-    this.permissionGrantedDisposer = null
-    runCleanup(permissionGrantedDisposer)
-    const permissionRevokedDisposer = this.permissionRevokedDisposer
-    this.permissionRevokedDisposer = null
-    runCleanup(permissionRevokedDisposer)
+    const permissionLifecycleDisposer = this.permissionLifecycleDisposer
+    this.permissionLifecycleDisposer = null
+    runCleanup(permissionLifecycleDisposer)
     const networkStatusCleanup = this.networkStatusCleanup
     this.networkStatusCleanup = null
     runCleanup(networkStatusCleanup)

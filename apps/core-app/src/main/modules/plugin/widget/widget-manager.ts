@@ -1,4 +1,5 @@
 import type { IPluginFeature, ITouchPlugin } from '@talex-touch/utils/plugin'
+import { PluginStatus } from '@talex-touch/utils/plugin'
 import type {
   WidgetPrecompiledManifestEntry,
   WidgetPrecompiledMeta,
@@ -1231,6 +1232,46 @@ export class WidgetManager {
     const widgetId = makeWidgetId(plugin.name, feature.id)
     this.cache.delete(widgetId)
     await this.unregisterWidget(widgetId)
+  }
+
+  handlePermissionGranted(
+    plugin: ITouchPlugin | undefined,
+    event: Record<string, unknown>,
+    onUpdated?: (plugin: ITouchPlugin) => void
+  ): void {
+    const grantedPermissionIds = [
+      ...(typeof event.permissionId === 'string' ? [event.permissionId] : []),
+      ...(Array.isArray(event.permissionIds)
+        ? event.permissionIds.filter((value): value is string => typeof value === 'string')
+        : [])
+    ]
+    if (
+      !plugin ||
+      (plugin.status !== PluginStatus.ACTIVE && plugin.status !== PluginStatus.ENABLED) ||
+      !grantedPermissionIds.includes(IN_PROCESS_WIDGET_PERMISSION_ID)
+    ) {
+      return
+    }
+    const widgetFeatures = plugin
+      .getFeatures()
+      .filter((feature) => feature.interaction?.type === 'widget' && feature.interaction.path)
+    if (widgetFeatures.length === 0) return
+
+    plugin.issues = plugin.issues.filter(
+      (issue) =>
+        issue.code !== 'WIDGET_PERMISSION_DENIED' && issue.code !== 'WIDGET_PERMISSION_UNAVAILABLE'
+    )
+    void Promise.all(widgetFeatures.map((feature) => this.registerWidget(plugin, feature))).then(
+      () => {
+        onUpdated?.(plugin)
+      }
+    )
+  }
+
+  handlePermissionRevoked(pluginId: string, permissionIds: string[], all?: boolean): void {
+    if (all === true || permissionIds.includes(IN_PROCESS_WIDGET_PERMISSION_ID)) {
+      void this.releasePlugin(pluginId)
+    }
   }
 }
 

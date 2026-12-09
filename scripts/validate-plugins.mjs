@@ -63,6 +63,7 @@ const KNOWN_PERMISSION_IDS = new Set([
   'window.capture',
   'window.manage',
   'window.presets',
+  'window.widget',
   // Added when the drift below was measured: the registry had 27 ids, this set had 22.
   'storage.sqlite',
   'media.read',
