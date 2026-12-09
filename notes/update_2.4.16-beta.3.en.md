@@ -1,0 +1,20 @@
+# Tuff v2.4.16-beta.3 Release Notes
+
+## Summary Notes
+
+- Rust Sub-100ms Search Engine Hotpath (`#2433`): introduces `NativeUnifiedCatalog`, SIMD `NativeVectorStore` (with 256 MiB cache budget and LRU eviction), `NativeContentIndex` (BM25 + CJK snippets), Delta WAL snapshot compaction, multi-heteronym pinyin, Damerau-Levenshtein typo tolerance, and `SharedTierBudget` + per-directory path scoring caches; verified at `p50=1.30ms / p95=1.71ms / max=27.98ms` on 2.35M synthetic entries and `p50=7.73ms / p95=44.72ms / max=45.23ms` across 1.69M real workspace files.
+- Out-of-Process `tuff-helper` Daemon & Cross-Platform IPC (`#2433`): adds the standalone Rust `tuff-helper` daemon (`search-daemon`, `version`, `capabilities`) with framed UDS (`0600`) / Windows overlapped full-duplex Named Pipe transport, an isolated embedding worker lane with server-side deadline process-group cleanup, parent-death watchdog, and automatic `TuffHelperClient` respawn/fallback wired into three-OS CI and release packaging.
+- CoreBox Search Ownership, Ranking & Non-Blocking Pipeline (`#2433`): removes per-keystroke main-process blocking I/O and SQLite hotpath stalls across `SearchCore`, `TuffSorter`, `SearchUsageService`, `QueryCompletionService`, and `AppSearchCatalogService`, enforces safe platform watcher ownership (`hasNativeFsevents && !watcherStartFailed`) with iCloud Drive coverage, and delivers `HOTPATH_BENCHMARK_MS` `p50=0.36ms / p95=0.47ms / max=0.83ms`.
+
+## What's Changed
+
+- Rust `packages/tuff-native/native-file-index` search & indexing engine (`#2433`):
+  - Adds `SharedTierBudget` relaxed atomic tier floors and per-directory cached path scoring in `scorer.rs`, bringing 2.35M-entry broad queries (`re`, `pkg-`, `repo-1/`) from `102–245 ms` down to `4.9–7.8 ms` while normalizing `\`/`/` path separators across Windows and POSIX and enforcing 9+ token matching and `limit=500 + verifyExists` safety.
+  - Adds `NativeUnifiedCatalog` (multi-source pin/frecency/pinyin/typo search), `NativeVectorStore` (SIMD cosine top-K with pre-truncation `sourceId` deduplication), `NativeContentIndex` (BM25 + CJK snippet extraction with pre-truncation `docId` deduplication), and `TUFFIDX4` Delta WAL append/replay/torn-tail truncation and honest persistence reporting (`walAppended`, `persisted`, `persistError`).
+- Standalone `packages/tuff-native/tuff-helper` daemon & client (`#2433`):
+  - Ships `tuff-helper(.exe)` backed by `NativeFileIndexBackend` with length-prefixed framed RPC (`file.*`, `catalog.*`, `vector.*`, `content.*`, `embedding.*`), concurrent full-scan delta replay buffering, symlink-safe PDF/text content ingestion, and sub-millisecond UDS round-trips (`file_20k p95=0.094ms`, `catalog_1k p95=0.027ms`, `vector_500x768 p95=0.105ms`).
+  - Isolates `llama.cpp` embedding execution onto a dedicated worker pool with process-group `SIGKILL` deadlines so wedged embedding calls never starve interactive search, and uses `FILE_FLAG_OVERLAPPED` + `CancelIoEx` on Windows Named Pipes to avoid synchronous read/write deadlocks.
+  - Integrates `build:tuff-helper`, `test:tuff-helper`, and `TUFF_REQUIRE_NATIVE_HELPER=1` verification across `.github/workflows/native-protocol.yml`, `.github/workflows/build-and-release.yml`, and `apps/core-app/scripts/build-target/native-addons.js`.
+- CoreApp search hotpath, file/app providers & architecture hygiene (`#2433`):
+  - Wires `AppSearchCatalogService` to `NativeUnifiedCatalog` with deterministic exact/prefix/FTS below-the-line merging, caps `NativeSemanticVectorCache` at 256 MiB with streaming `COUNT(*)` pre-checks and JS paged fallback, batches `SearchUsageService` logs atomically, and offloads sync disk probes (`AppIconExistenceCache`, async `local-renderable-assets`).
+  - Hardens `FileProviderNativeIndexService` and `NativeIndexFsEventsController` with watcher-failure fallback, `reconcileNow` catch-up, case-insensitive macOS/Windows root matching, iCloud Drive uncovered-subtree Spotlight handoff, and clean watcher teardown/re-registration when toggling `contentIndexingEnabled`, while satisfying the 8×8 Axiomatic Design matrix and module-size ratchets (`file-provider.ts` `2650/2650`).
