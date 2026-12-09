@@ -1,7 +1,7 @@
 {
   "id": "com.tuffex.json-formatter",
   "name": "json-formatter",
-  "version": "1.0.9-beta.4",
+  "version": "1.0.9",
   "author": "TalexTouch Team",
   "sdkapi": 261011,
   "category": "utilities",

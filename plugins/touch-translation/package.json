@@ -1,7 +1,7 @@
 {
   "name": "@talex-touch/touch-translation-plugin",
   "type": "module",
-  "version": "1.0.18-beta.5",
+  "version": "1.0.18",
   "private": true,
   "packageManager": "pnpm@11.24.0",
   "description": "Multi-provider translation and screenshot OCR plugin for Tuff.",
@@ -71,7 +71,8 @@
       "required": [
         "network.internet",
         "intelligence.basic",
-        "storage.plugin"
+        "storage.plugin",
+        "window.widget"
       ]
     },
     "platforms": {
