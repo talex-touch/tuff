@@ -5,6 +5,43 @@ const { resolvePnpmBuildInvocation } = require('./lib/touch-translation-runtime-
 
 const TUFFEX_PACKAGE_NAME = '@talex-touch/tuffex'
 const REQUIRED_TUFFEX_ARTIFACTS = ['dist/es/index.d.ts', 'dist/es/index.js']
+const REQUIRED_TUFFEX_PACKAGES = [
+  {
+    name: '@talex-touch/tuffex-core',
+    dir: path.join('packages', 'tuffex-core'),
+    artifacts: ['dist/index.d.ts', 'dist/index.js']
+  },
+  {
+    name: TUFFEX_PACKAGE_NAME,
+    dir: path.join('packages', 'tuffex'),
+    artifacts: REQUIRED_TUFFEX_ARTIFACTS
+  },
+  {
+    name: '@talex-touch/tuffex-fx',
+    dir: path.join('packages', 'tuffex-fx'),
+    artifacts: ['dist/index.d.ts', 'dist/index.js']
+  },
+  {
+    name: '@talex-touch/tuffex-ai',
+    dir: path.join('packages', 'tuffex-ai'),
+    artifacts: ['dist/index.d.ts', 'dist/index.js']
+  },
+  {
+    name: '@talex-touch/tuffex-charts',
+    dir: path.join('packages', 'tuffex-charts'),
+    artifacts: ['dist/index.d.ts', 'dist/index.js']
+  },
+  {
+    name: '@talex-touch/tuffex-editors',
+    dir: path.join('packages', 'tuffex-editors'),
+    artifacts: ['dist/index.d.ts', 'dist/index.js']
+  },
+  {
+    name: '@talex-touch/tuffex-terminal',
+    dir: path.join('packages', 'tuffex-terminal'),
+    artifacts: ['dist/index.d.ts', 'dist/index.js']
+  }
+]
 
 function isTruthyFlag(value) {
   const normalized = String(value || '')
@@ -13,10 +50,10 @@ function isTruthyFlag(value) {
   return normalized === '1' || normalized === 'true'
 }
 
-function hasBuiltTuffexArtifacts(workspaceRoot) {
-  const tuffexRoot = path.join(workspaceRoot, 'packages', 'tuffex')
-  return REQUIRED_TUFFEX_ARTIFACTS.every((relativePath) => {
-    const fullPath = path.join(tuffexRoot, relativePath)
+function hasBuiltPackageArtifacts(workspaceRoot, pkgSpec) {
+  const pkgRoot = path.join(workspaceRoot, pkgSpec.dir)
+  return pkgSpec.artifacts.every((relativePath) => {
+    const fullPath = path.join(pkgRoot, relativePath)
     try {
       const stats = fs.statSync(fullPath)
       return stats.isFile() && stats.size > 0
@@ -24,6 +61,12 @@ function hasBuiltTuffexArtifacts(workspaceRoot) {
       return false
     }
   })
+}
+
+function hasBuiltTuffexArtifacts(workspaceRoot) {
+  return REQUIRED_TUFFEX_PACKAGES.every((pkgSpec) =>
+    hasBuiltPackageArtifacts(workspaceRoot, pkgSpec)
+  )
 }
 
 function shouldSkipTuffexBuild(options = {}) {
@@ -44,15 +87,15 @@ function ensureTuffexBuild(options = {}) {
   const decision = shouldSkipTuffexBuild({ env, workspaceRoot })
   if (decision.skip) {
     console.log(
-      `[typecheck:web] Reusing prebuilt ${TUFFEX_PACKAGE_NAME} artifacts (TUFF_SKIP_TUFFEX_BUILD=1)`
+      `[typecheck:web] Reusing prebuilt ${TUFFEX_PACKAGE_NAME} suite artifacts (TUFF_SKIP_TUFFEX_BUILD=1)`
     )
     return { built: false, skipped: true, reason: decision.reason }
   }
 
   const runPackageBuild =
     options.runPackageBuild ||
-    (() => {
-      const { executable, args } = resolvePnpmBuildInvocation(TUFFEX_PACKAGE_NAME, {
+    ((packageName) => {
+      const { executable, args } = resolvePnpmBuildInvocation(packageName, {
         comSpec: env.ComSpec,
         platform: options.platform
       })
@@ -63,12 +106,15 @@ function ensureTuffexBuild(options = {}) {
       })
     })
 
-  runPackageBuild(TUFFEX_PACKAGE_NAME)
+  for (const pkgSpec of REQUIRED_TUFFEX_PACKAGES) {
+    runPackageBuild(pkgSpec.name)
+  }
   return { built: true, skipped: false, reason: decision.reason }
 }
 
 module.exports = {
   REQUIRED_TUFFEX_ARTIFACTS,
+  REQUIRED_TUFFEX_PACKAGES,
   TUFFEX_PACKAGE_NAME,
   ensureTuffexBuild,
   hasBuiltTuffexArtifacts,

@@ -191,18 +191,18 @@ jobs:
         pnpm build
 
   wc:
-    needs: core
+    needs: [core, ci]
     uses: ./.github/workflows/package-ci.yml
     with:
       package-name: tuffex-wc
       package-path: packages/tuffex-wc
       run-typecheck: true
       typecheck-command: |
-        pnpm --dir ../.. --filter "@talex-touch/tuffex-core" run build
+        pnpm --dir ../.. run tuffex:build:all
         pnpm typecheck
       run-lint: true
       run-test: true
       run-build: true
       build-command: |
-        pnpm --dir ../.. --filter "@talex-touch/tuffex-core" run build
+        pnpm --dir ../.. run tuffex:build:all
         pnpm build

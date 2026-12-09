@@ -25,7 +25,7 @@
     "lint:changed": "node scripts/run-eslint-changed.mjs",
     "lint:staged": "lint-staged",
     "typecheck": "pnpm -F @talex-touch/core-app run typecheck",
-    "typecheck:all": "pnpm -F @talex-touch/unplugin-export-plugin run build && pnpm -F @talex-touch/tuffex-core run build && pnpm -F @talex-touch/tuffex run build && pnpm -F @talex-touch/tuffex-wc run build && pnpm -F @talex-touch/tuffex-react run build && pnpm -r --if-present --filter '!@talex-touch/tuffex' run typecheck",
+    "typecheck:all": "pnpm -F @talex-touch/unplugin-export-plugin run build && pnpm run tuffex:build:all && pnpm -F @talex-touch/tuffex-wc run build && pnpm -F @talex-touch/tuffex-react run build && pnpm -r --if-present --filter '!@talex-touch/tuffex' run typecheck",
     "test:plugins": "node scripts/test-plugins.mjs",
     "test:scripts": "vitest run --config vitest.workspace-scripts.config.mjs",
     "test:release-acceptance": "vitest run --config vitest.release-acceptance.config.mjs",
@@ -40,6 +40,7 @@
     "nexus:dev": "pnpm -F @talex-touch/tuff-nexus run dev:pure",
     "nexus:build": "pnpm -F @talex-touch/tuff-nexus run build",
     "tuffex:build": "pnpm -F @talex-touch/tuffex run build",
+    "tuffex:build:all": "pnpm -F @talex-touch/tuffex-core run build && pnpm -F @talex-touch/tuffex run build && pnpm --filter @talex-touch/tuffex-fx --filter @talex-touch/tuffex-ai --filter @talex-touch/tuffex-charts --filter @talex-touch/tuffex-editors --filter @talex-touch/tuffex-terminal run build",
     "unplugin:build": "pnpm -F @talex-touch/unplugin-export-plugin run build",
     "unplugin:publish": "pnpm -F @talex-touch/unplugin-export-plugin run release",
     "utils:publish": "pnpm -F @talex-touch/utils run publish",
@@ -122,6 +123,21 @@
     ],
     "packages/tuffex-core/**/*.{js,jsx,ts,tsx,mjs,cjs,cts,mts}": [
       "pnpm -C \"packages/tuffex-core\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
+    ],
+    "packages/tuffex-fx/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
+      "pnpm -C \"packages/tuffex-fx\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
+    ],
+    "packages/tuffex-ai/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
+      "pnpm -C \"packages/tuffex-ai\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
+    ],
+    "packages/tuffex-charts/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
+      "pnpm -C \"packages/tuffex-charts\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
+    ],
+    "packages/tuffex-editors/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
+      "pnpm -C \"packages/tuffex-editors\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
+    ],
+    "packages/tuffex-terminal/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
+      "pnpm -C \"packages/tuffex-terminal\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
     ],
     "packages/tuffex-react/**/*.{js,jsx,ts,tsx,mjs,cjs,cts,mts}": [
       "pnpm -C \"packages/tuffex-react\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"

@@ -17,6 +17,7 @@ import type { RouteLocationRaw, Router } from 'vue-router'
 import { createApp } from 'vue'
 import { flushTxForms, provideTxFormHost } from '@talex-touch/tuffex/form'
 import { TX_ICON_CONFIG_KEY } from '@talex-touch/tuffex/icon'
+import { registerTuffexFxSurface } from '@talex-touch/tuffex-fx/surface-provider'
 import { registerDefaultCustomRenderers } from '~/modules/box/custom-render'
 import type { I18nInstance } from '~/modules/lang/i18n'
 import { resolveLoadedMessageText } from '~/modules/lang/i18n'
@@ -46,6 +47,7 @@ import 'uno.css'
 import 'virtual:unocss-devtools'
 
 setRuntimeEnv(import.meta.env as Record<string, string | undefined>)
+registerTuffexFxSurface()
 
 const transport = useTuffTransport()
 const mainLog = createRendererLogger('RendererMain')
