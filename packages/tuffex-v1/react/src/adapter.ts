@@ -5,6 +5,10 @@ const ATTR_TO_REACT: Readonly<Record<string, string>> = {
   for: 'htmlFor',
   tabindex: 'tabIndex',
   readonly: 'readOnly',
+  novalidate: 'noValidate',
+  inputmode: 'inputMode',
+  autocomplete: 'autoComplete',
+  maxlength: 'maxLength',
 }
 
 /**

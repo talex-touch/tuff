@@ -43,6 +43,7 @@ import {
   resolveSurfaceContext,
   TxElement,
 } from './base.js'
+import { TX_V1_PHASE2_ELEMENTS } from './elements-phase2.js'
 
 function emitCustomEvent<T>(el: Element, name: string, detail: T): void {
   const EventCtor = globalThis.CustomEvent
@@ -409,7 +410,7 @@ export class TxFieldElement extends TxElement {
         const byId = targetId
           ? Array.from(this.querySelectorAll<HTMLElement>('[id]')).find(el => el.id === targetId) ?? null
           : null
-        const control = byId ?? this.querySelector<HTMLElement>('tx-input, tx-switch, tx-select, input, select, textarea')
+        const control = byId ?? this.querySelector<HTMLElement>('tx-input, tx-textarea, tx-checkbox, tx-switch, tx-select, tx-slider, input, select, textarea')
         control?.focus()
       })
       this.rootEl.append(labelEl)
@@ -1099,6 +1100,7 @@ export const TX_V1_ELEMENTS: Readonly<Record<string, CustomElementConstructor>> 
   'tx-stack': TxStackElement,
   'tx-heading': TxHeadingElement,
   'tx-text': TxTextElement,
+  ...TX_V1_PHASE2_ELEMENTS,
 }
 
 export function registerTuffexV1Elements(registry: CustomElementRegistry | undefined = globalThis.customElements): void {

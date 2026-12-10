@@ -11,7 +11,10 @@ const STYLE_PARTS = [
   'button',
   'card',
   'input-field',
+  'forms-extra',
   'interactive',
+  'display',
+  'overlay-extra',
   'layout',
 ]
 

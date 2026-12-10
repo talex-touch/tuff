@@ -3,7 +3,7 @@ import type { TxSurfaceRole } from './vocab.js'
 export interface TxComponentMeta {
   readonly name: string
   readonly tagName: string
-  readonly category: 'action' | 'surface' | 'form' | 'navigation' | 'overlay' | 'feedback' | 'layout' | 'typography'
+  readonly category: 'action' | 'surface' | 'form' | 'navigation' | 'overlay' | 'feedback' | 'display' | 'layout' | 'typography'
   readonly surfaceRole: TxSurfaceRole
   readonly parts: readonly string[]
   readonly since: string

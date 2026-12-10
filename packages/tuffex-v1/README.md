@@ -18,6 +18,13 @@ Clean-slate multi-framework incubation workspace for **TuffEx 1.0**, built on th
 
 ## Core Invariants
 
-1. **Default Solid + Structural Surface Isolation**: Content containers (`TxCard`) default to opaque `solid` and stay opaque even under `<TxSurfaceProvider mode="refraction" scope="chrome">`; only floating chrome (`TxSelect`, `TxDialog`) adopts `refraction`.
+1. **Default Solid + Structural Surface Isolation**: Content containers (`TxCard`) default to opaque `solid` and stay opaque even under `<TxSurfaceProvider mode="refraction" scope="chrome">`; only floating chrome (`TxSelect`, `TxDialog`, `TxDrawer`, `TxPopover`, `TxTooltip`) adopts `refraction`.
 2. **Zero CSS-in-JS Runtime Coupling**: Built `.js` outputs never import `.css` files, keeping Node ESM, SSR, Vitest, and edge workers crash-free.
 3. **Pure MIT & Zero Cross-Runtime Bloat**: React never pulls `@vue/reactivity`; Web Components never pull Vue or React.
+4. **36 Cross-Framework Components + AI Guardrail Registry (Phase 1 + Phase 2A)**:
+   - **Action & Surface (2)**: `TxButton`, `TxCard`
+   - **Forms (10)**: `TxInput`, `TxTextarea`, `TxField`, `TxSwitch`, `TxCheckbox`, `TxRadioGroup`, `TxSelect`, `TxSlider`, `TxPinInput`, `TxForm` (Standard Schema v1)
+   - **Display & Feedback (8)**: `TxEmptyState`, `TxBadge`, `TxTag`, `TxAlert`, `TxProgress`, `TxSpinner`, `TxSkeleton`, `TxAvatar`
+   - **Navigation & Floating Chrome Overlays (7)**: `TxTabs`, `TxAccordion`, `TxBreadcrumb`, `TxDialog`, `TxDrawer`, `TxPopover`, `TxTooltip`
+   - **Layout & Typography (9)**: `TxAppShell`, `TxPage`, `TxPageHeader`, `TxSection`, `TxGrid`, `TxStack`, `TxDivider`, `TxHeading`, `TxText`
+   - **AI Tooling**: `buildTuffexV1Registry()` machine-readable 36-component schema and `validateTuffexV1Markup()` static guardrail validator exported from `@talex-touch/tuffex-v1-machines`.
