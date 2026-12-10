@@ -1,0 +1,201 @@
+@layer components.tuffex {
+  [data-tx-component="icon-button"] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--tx-control-h-md);
+    height: var(--tx-control-h-md);
+    padding: 0;
+    border: 0;
+    border-radius: var(--tx-radius-md);
+    background-color: transparent;
+    color: var(--tx-color-text-regular);
+    cursor: pointer;
+  }
+
+  [data-tx-component="icon-button"]:hover:not(:disabled) {
+    background-color: var(--tx-color-surface-subtle);
+    color: var(--tx-color-text-primary);
+  }
+
+  [data-tx-component="search-input"],
+  [data-tx-component="number-input"] {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--tx-space-xs);
+    height: var(--tx-control-h-md);
+    padding-inline: var(--tx-space-sm);
+    border-radius: var(--tx-radius-md);
+    background-color: var(--tx-color-surface-solid);
+    box-shadow: inset 0 0 0 var(--tx-ring-width) var(--tx-color-border-default);
+  }
+
+  [data-tx-component="search-input"] [data-tx-part="control"],
+  [data-tx-component="number-input"] [data-tx-part="control"] {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--tx-color-text-primary);
+    font-family: inherit;
+    font-size: var(--tx-font-size-body-sm);
+    outline: none;
+  }
+
+  [data-tx-component="number-input"] [data-tx-part="decrement"],
+  [data-tx-component="number-input"] [data-tx-part="increment"],
+  [data-tx-component="search-input"] [data-tx-part="clear"] {
+    border: 0;
+    background: transparent;
+    color: var(--tx-color-text-secondary);
+    cursor: pointer;
+  }
+
+  [data-tx-component="segmented-control"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--tx-radius-md);
+    background-color: var(--tx-color-surface-recessed);
+    box-shadow: inset 0 0 0 var(--tx-ring-width) var(--tx-color-border-subtle);
+  }
+
+  [data-tx-component="segmented-control"] [data-tx-part="item"] {
+    height: var(--tx-control-h-sm);
+    padding-inline: var(--tx-space-md);
+    border: 0;
+    border-radius: var(--tx-radius-sm);
+    background: transparent;
+    color: var(--tx-color-text-regular);
+    font-family: inherit;
+    font-size: var(--tx-font-size-body-sm);
+    cursor: pointer;
+  }
+
+  [data-tx-component="segmented-control"] [data-tx-part="item"][data-state="active"] {
+    background-color: var(--tx-color-surface-solid);
+    color: var(--tx-color-text-primary);
+    box-shadow: var(--tx-shadow-sm);
+  }
+
+  [data-tx-component="combobox"],
+  [data-tx-component="date-picker"] {
+    position: relative;
+    display: inline-flex;
+    flex-direction: column;
+    min-width: 200px;
+  }
+
+  [data-tx-component="combobox"] [data-tx-part="listbox"],
+  [data-tx-component="date-picker"] [data-tx-part="content"] {
+    position: absolute;
+    inset-block-start: calc(100% + var(--tx-space-xs));
+    inset-inline-start: 0;
+    z-index: var(--tx-z-popover);
+    padding: var(--tx-space-xs);
+    border-radius: var(--tx-radius-lg);
+    background-color: var(--tx-color-surface-elevated);
+    box-shadow:
+      inset 0 0 0 var(--tx-ring-width) var(--tx-color-border-subtle),
+      var(--tx-shadow-md);
+  }
+
+  [data-tx-component="combobox"] [data-tx-part="listbox"][hidden],
+  [data-tx-component="date-picker"] [data-tx-part="content"][hidden] {
+    display: none;
+  }
+
+  [data-tx-component="combobox"] [data-tx-part="listbox"][data-surface="refraction"],
+  [data-tx-component="date-picker"] [data-tx-part="content"][data-surface="refraction"] {
+    background-color: color-mix(in oklch, var(--tx-color-surface-chrome) 78%, transparent);
+    backdrop-filter: blur(18px) saturate(160%);
+  }
+
+  [data-tx-component="calendar"] {
+    display: flex;
+    flex-direction: column;
+    gap: var(--tx-space-sm);
+    padding: var(--tx-space-sm);
+    border-radius: var(--tx-radius-lg);
+    background-color: var(--tx-color-surface-solid);
+  }
+
+  [data-tx-component="calendar"] [data-tx-part="grid"] {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 2px;
+  }
+
+  [data-tx-component="calendar"] [data-tx-part="day"] {
+    height: var(--tx-control-h-sm);
+    border: 0;
+    border-radius: var(--tx-radius-sm);
+    background: transparent;
+    color: var(--tx-color-text-primary);
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+  }
+
+  [data-tx-component="calendar"] [data-tx-part="day"][data-selected="true"] {
+    background-color: var(--tx-color-primary);
+    color: var(--tx-color-on-primary);
+  }
+
+  [data-tx-component="color-swatch"] {
+    width: var(--tx-control-h-xs);
+    height: var(--tx-control-h-xs);
+    border: 0;
+    border-radius: var(--tx-radius-full);
+    background-color: var(--tx-color-primary);
+    cursor: pointer;
+  }
+
+  [data-tx-component="color-swatch"][data-tone="success"] {
+    background-color: var(--tx-color-success);
+  }
+
+  [data-tx-component="color-swatch"][data-tone="warning"] {
+    background-color: var(--tx-color-warning);
+  }
+
+  [data-tx-component="color-swatch"][data-tone="danger"] {
+    background-color: var(--tx-color-danger);
+  }
+
+  [data-tx-component="file-dropzone"] {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--tx-space-sm);
+    padding: var(--tx-space-xl);
+    border-radius: var(--tx-radius-lg);
+    background-color: var(--tx-color-surface-recessed);
+    box-shadow: inset 0 0 0 var(--tx-ring-width) var(--tx-color-border-default);
+    cursor: pointer;
+  }
+
+  [data-tx-component="file-dropzone"][data-state="dragging"] {
+    box-shadow: inset 0 0 0 2px var(--tx-color-primary);
+  }
+
+  [data-tx-component="stepper"] {
+    display: flex;
+    align-items: center;
+    gap: var(--tx-space-md);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  [data-tx-component="stepper"][data-orientation="vertical"] {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  [data-tx-component="stepper"] [data-tx-part="step"][data-state="current"] {
+    color: var(--tx-color-primary);
+    font-weight: var(--tx-font-weight-semibold);
+  }
+}

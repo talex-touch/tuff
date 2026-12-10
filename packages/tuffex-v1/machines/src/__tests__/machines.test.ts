@@ -43,9 +43,11 @@ import {
   handleSwitchKeyDown,
   handleTabsKeyDown,
   handleTooltipKeyDown,
+  handleTuffexV1McpToolCall,
   isStandardSchema,
   resolveSurface,
   toggleAccordionValue,
+  TUFFEX_V1_MCP_TOOLS,
   TX_V1_COMPONENT_META,
   TX_V1_PHASE1_COMPONENT_META,
   validateStandardSchema,
@@ -143,15 +145,33 @@ describe('@talex-touch/tuffex-v1-machines', () => {
       expect(good.value.retries).toBe(3)
   })
 
-  it('registers all 36 phase-1 + phase-2 component metadata entries and builds machine-readable registry', () => {
+  it('registers all 64 core component metadata entries and serves MCP tools', () => {
     expect(TX_V1_PHASE1_COMPONENT_META).toHaveLength(16)
-    expect(TX_V1_COMPONENT_META).toHaveLength(36)
+    expect(TX_V1_COMPONENT_META).toHaveLength(64)
     const registry = buildTuffexV1Registry()
-    expect(registry.count).toBe(36)
+    expect(registry.count).toBe(64)
     expect(registry.enums.surface).toContain('solid')
     expect(registry.components.map(c => c.name)).toContain('TxPinInput')
     expect(registry.components.map(c => c.name)).toContain('TxAppShell')
-    expect(registry.components.map(c => c.name)).toContain('TxDrawer')
+    expect(registry.components.map(c => c.name)).toContain('TxDataTable')
+    expect(registry.components.map(c => c.name)).toContain('TxCommandPalette')
+    expect(registry.components.map(c => c.name)).toContain('TxSplitter')
+
+    // Zero-dependency MCP tool server contract
+    expect(TUFFEX_V1_MCP_TOOLS.map(t => t.name)).toEqual([
+      'tuffex_list_components',
+      'tuffex_get_component',
+      'tuffex_validate_sfc',
+      'tuffex_check_surface_isolation',
+    ])
+    const chromeList = handleTuffexV1McpToolCall('tuffex_list_components', { surfaceRole: 'chrome' })
+    expect(Number(chromeList.total)).toBeGreaterThanOrEqual(10)
+    const cmdMeta = handleTuffexV1McpToolCall('tuffex_get_component', { name: 'tx-command-palette' })
+    expect(cmdMeta.found).toBe(true)
+    const iso = handleTuffexV1McpToolCall('tuffex_check_surface_isolation', {
+      source: '<TxStatCard surface="refraction" />',
+    })
+    expect(iso.isolated).toBe(false)
   })
 
   it('handles Phase 2 form, display, overlay machines and chrome/content surface isolation', () => {

@@ -15,6 +15,9 @@ const STYLE_PARTS = [
   'interactive',
   'display',
   'overlay-extra',
+  'phase2b-data',
+  'phase2b-controls',
+  'phase2b-overlays',
   'layout',
 ]
 
