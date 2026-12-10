@@ -28,12 +28,14 @@ import {
   connectSwitch,
   connectTabs,
   connectText,
+  focusDialogContainer,
   handleDialogKeyDown,
   handleSelectKeyDown,
   handleSwitchKeyDown,
   handleTabsKeyDown,
+  trapDialogTabKey,
 } from '@talex-touch/tuffex-v1-machines'
-import { createElement, useId, useMemo, useState } from 'react'
+import { createElement, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { toReactProps } from './adapter.js'
 import { TxFieldContext, useTxFieldContext, useTxSurface } from './context.js'
 
@@ -229,7 +231,11 @@ export interface TxTabsProps {
 export function TxTabs(props: TxTabsProps) {
   const reactId = useId()
   const resolvedId = props.id ?? `tx-tabs-${reactId.replace(/:/g, '')}`
-  const [innerValue, setInnerValue] = useState(props.defaultValue ?? props.items[0]?.value ?? '')
+  const [innerValue, setInnerValue] = useState(
+    () => props.defaultValue ?? props.items.find(i => !i.disabled)?.value ?? '',
+  )
+  const triggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
+  const pendingFocusRef = useRef<string | null>(null)
   const currentValue = props.value !== undefined ? props.value : innerValue
 
   const api = connectTabs({
@@ -239,9 +245,21 @@ export function TxTabs(props: TxTabsProps) {
     orientation: props.orientation,
   })
 
-  const selectTab = (next: string) => {
+  useEffect(() => {
+    const target = pendingFocusRef.current
+    if (target) {
+      pendingFocusRef.current = null
+      triggerRefs.current.get(target)?.focus()
+    }
+  }, [api.activeValue])
+
+  const selectTab = (next: string, moveFocus = false) => {
+    if (moveFocus)
+      pendingFocusRef.current = next
     setInnerValue(next)
     props.onChange?.(next)
+    if (moveFocus && props.value !== undefined)
+      triggerRefs.current.get(next)?.focus()
   }
 
   return createElement(
@@ -255,7 +273,7 @@ export function TxTabs(props: TxTabsProps) {
           const next = handleTabsKeyDown(event.key, props.items, api.activeValue, props.orientation)
           if (next) {
             event.preventDefault()
-            selectTab(next)
+            selectTab(next, true)
           }
         },
       },
@@ -265,6 +283,12 @@ export function TxTabs(props: TxTabsProps) {
           {
             ...toReactProps(api.getTriggerProps(item)),
             key: item.value,
+            ref: (el: HTMLButtonElement | null) => {
+              if (el)
+                triggerRefs.current.set(item.value, el)
+              else
+                triggerRefs.current.delete(item.value)
+            },
             onClick: () => {
               if (!item.disabled)
                 selectTab(item.value)
@@ -404,6 +428,23 @@ export function TxDialog(props: TxDialogProps) {
   const surfaceConfig = useTxSurface()
   const reactId = useId()
   const resolvedId = props.id ?? `tx-dialog-${reactId.replace(/:/g, '')}`
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    if (!props.open)
+      return
+    const doc = globalThis.document
+    if (doc?.activeElement instanceof globalThis.HTMLElement)
+      previouslyFocusedRef.current = doc.activeElement
+    focusDialogContainer(panelRef.current)
+    return () => {
+      const target = previouslyFocusedRef.current
+      previouslyFocusedRef.current = null
+      if (target && target.isConnected && typeof target.focus === 'function')
+        target.focus()
+    }
+  }, [props.open])
 
   const api = connectDialog(
     {
@@ -432,12 +473,14 @@ export function TxDialog(props: TxDialogProps) {
               if (handleDialogKeyDown(event.key, props.open).shouldClose) {
                 event.preventDefault()
                 props.onClose?.()
+                return
               }
+              trapDialogTabKey(event, panelRef.current, globalThis.document?.activeElement ?? null)
             },
           },
           createElement(
             'div',
-            toReactProps(api.panelProps),
+            { ...toReactProps(api.panelProps), ref: panelRef },
             props.title ? createElement('h2', toReactProps(api.titleProps), props.title) : null,
             props.description ? createElement('p', toReactProps(api.descriptionProps), props.description) : null,
             props.children,

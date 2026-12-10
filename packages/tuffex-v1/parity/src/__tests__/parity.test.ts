@@ -1,5 +1,7 @@
 import type {
+  TxInputElement,
   TxSelectElement,
+  TxSwitchElement,
   TxTabsElement,
 } from '@talex-touch/tuffex-v1-wc'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -16,6 +18,7 @@ import {
   TxSwitch as ReactSwitch,
   TxTabs as ReactTabs,
 } from '@talex-touch/tuffex-v1-react'
+import { STYLES_CSS } from '@talex-touch/tuffex-v1-styles'
 import {
   TxButton as VueButton,
   TxCard as VueCard,
@@ -451,5 +454,129 @@ describe('tuffEx 1.0 Cross-Framework Parity (Vue 3 vs React 19 vs Native Shadow 
         expect(content).not.toMatch(/import\s+['"][^'"]+\.css['"]/)
       }
     }
+  })
+
+  it('excludes disabled first tab, moves focus on consecutive ArrowRight, traps Dialog focus, and preserves WC form/label contracts', async () => {
+    // 1. Closed Select content CSS explicitly hides [hidden]
+    expect(STYLES_CSS).toContain('[data-tx-component="select"] [data-tx-part="content"][hidden]')
+
+    // 2. Tabs: first item disabled -> all 3 select first enabled item & move focus on consecutive ArrowRight
+    const items = [
+      { value: 'disabled-first', label: 'Locked', disabled: true },
+      { value: 'alpha', label: 'Alpha' },
+      { value: 'beta', label: 'Beta' },
+    ] as const
+
+    const vueTabsHost = globalThis.document.createElement('div')
+    globalThis.document.body.append(vueTabsHost)
+    const vueTabs = mount(VueTabs, { attachTo: vueTabsHost, props: { id: 'tf-v', items } })
+    cleanupTasks.push(() => {
+      vueTabs.unmount()
+      vueTabsHost.remove()
+    })
+
+    const reactTabsHost = mountReact(createElement(ReactTabs, { id: 'tf-r', items }))
+    const wcTabsHost = mountWc('<tx-tabs id="tf-w"></tx-tabs>')
+    const wcTabs = wcTabsHost.querySelector('tx-tabs') as TxTabsElement
+    wcTabs.items = items
+
+    for (const root of [vueTabs.element as HTMLElement, reactTabsHost, wcTabs.shadowRoot!] as ParentNode[]) {
+      const triggers = Array.from(root.querySelectorAll('[role="tab"]'))
+      expect(triggers[0]!.getAttribute('aria-selected')).toBe('false')
+      expect(triggers[1]!.getAttribute('aria-selected')).toBe('true')
+      expect(triggers[1]!.getAttribute('tabindex')).toBe('0')
+    }
+
+    // Focus Alpha trigger and press ArrowRight -> focus moves to Beta
+    const vueAlpha = (vueTabs.element as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!
+    vueAlpha.focus()
+    await vueTabs.find('[role="tablist"]').trigger('keydown', { key: 'ArrowRight' })
+    await nextTick()
+    expect(globalThis.document.activeElement?.getAttribute('data-value')).toBe('beta')
+
+    const reactAlpha = reactTabsHost.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!
+    reactAlpha.focus()
+    act(() => {
+      reactTabsHost.querySelector('[role="tablist"]')!.dispatchEvent(
+        new globalThis.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      )
+    })
+    expect(globalThis.document.activeElement?.getAttribute('data-value')).toBe('beta')
+
+    const wcAlpha = wcTabs.shadowRoot!.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!
+    wcAlpha.focus()
+    wcTabs.shadowRoot!.querySelector('[role="tablist"]')!.dispatchEvent(
+      new globalThis.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    )
+    expect(wcTabs.shadowRoot!.activeElement?.getAttribute('data-value')).toBe('beta')
+
+    // 3. Dialog modal lifecycle: moves focus inside panel on open, traps Tab, restores focus on Escape close
+    const opener = globalThis.document.createElement('button')
+    opener.textContent = 'Open'
+    globalThis.document.body.append(opener)
+    cleanupTasks.push(() => opener.remove())
+    opener.focus()
+
+    function ReactModalHarness() {
+      const [open, setOpen] = useState(true)
+      return createElement(ReactDialog, { open, title: 'Trap', onClose: () => setOpen(false) })
+    }
+    const reactModalHost = mountReact(createElement(ReactModalHarness))
+    const reactPanel = reactModalHost.querySelector('[role="dialog"]') as HTMLElement
+    expect(globalThis.document.activeElement).toBe(reactPanel)
+    act(() => {
+      reactModalHost.querySelector('[data-tx-part="backdrop"]')!.dispatchEvent(
+        new globalThis.KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
+      )
+    })
+    expect(globalThis.document.activeElement).toBe(reactPanel)
+    act(() => {
+      reactModalHost.querySelector('[data-tx-part="backdrop"]')!.dispatchEvent(
+        new globalThis.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      )
+    })
+    expect(globalThis.document.activeElement).toBe(opener)
+
+    // 4. WC Form & Field contracts: cleared empty value survives re-render, reset restores defaults, label focuses control
+    const wcFormHost = mountWc(`
+      <form id="f-test">
+        <tx-field id="f-name" label="Project Name">
+          <tx-input id="i-name" name="project" value="initial"></tx-input>
+        </tx-field>
+        <tx-switch id="s-flag" checked></tx-switch>
+        <tx-button id="b-reset" type="reset">Reset</tx-button>
+      </form>
+    `)
+    const wcField = wcFormHost.querySelector('tx-field')!
+    const wcInput = wcFormHost.querySelector('#i-name') as TxInputElement
+    const wcSwitch = wcFormHost.querySelector('#s-flag') as TxSwitchElement
+    const wcResetBtn = wcFormHost.querySelector('#b-reset')!
+
+    // Cross-shadow label accessible name & click activation
+    expect(queryShadow(wcInput, 'input').getAttribute('aria-label')).toBe('Project Name')
+    queryShadow(wcField, 'label').click()
+    expect(wcInput.shadowRoot!.activeElement).toBe(queryShadow(wcInput, 'input'))
+
+    // Intentionally clearing input to '' survives attribute/context re-render
+    wcInput.value = ''
+    wcInput.setAttribute('placeholder', 'Enter name')
+    expect(wcInput.value).toBe('')
+    expect((queryShadow(wcInput, 'input') as HTMLInputElement).value).toBe('')
+
+    // formResetCallback restores default value & switch default checked state
+    wcSwitch.checked = false
+    expect(queryShadow(wcSwitch, '[role="switch"]').getAttribute('aria-checked')).toBe('false')
+    wcInput.formResetCallback()
+    wcSwitch.formResetCallback()
+    expect(wcInput.value).toBe('initial')
+    expect(queryShadow(wcSwitch, '[role="switch"]').getAttribute('aria-checked')).toBe('true')
+
+    // <tx-button type="reset"> triggers outer form reset
+    let resetFired = false
+    wcFormHost.querySelector('#f-test')!.addEventListener('reset', () => {
+      resetFired = true
+    })
+    queryShadow(wcResetBtn, 'button').click()
+    expect(resetFired).toBe(true)
   })
 })

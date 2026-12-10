@@ -28,10 +28,12 @@ import {
   connectTabs,
   connectText,
   createTxId,
+  focusDialogContainer,
   handleDialogKeyDown,
   handleSelectKeyDown,
   handleSwitchKeyDown,
   handleTabsKeyDown,
+  trapDialogTabKey,
 } from '@talex-touch/tuffex-v1-machines'
 import {
   applyDomAttrs,
@@ -92,14 +94,40 @@ export class TxSurfaceProviderElement extends BaseHTMLElement {
 // <tx-button>
 // ---------------------------------------------------------------------------
 export class TxButtonElement extends TxElement {
+  static formAssociated = true
   static observedAttributes = ['variant', 'tone', 'size', 'type', 'disabled', 'loading', 'block', 'aria-label']
+  private readonly internals: ElementInternals | null
   private buttonEl: HTMLButtonElement | null = null
+
+  constructor() {
+    super()
+    this.internals = attachFormInternals(this)
+  }
 
   protected render(): void {
     const doc = this.ownerDocument ?? globalThis.document
     if (!this.buttonEl) {
       this.buttonEl = doc.createElement('button')
       this.buttonEl.append(doc.createElement('slot'))
+      this.buttonEl.addEventListener('click', () => {
+        if (this.getBoolAttr('disabled') || this.getBoolAttr('loading'))
+          return
+        const kind = this.getStrAttr<'button' | 'submit' | 'reset'>('type') ?? 'button'
+        if (kind !== 'submit' && kind !== 'reset')
+          return
+        const form = this.internals?.form ?? this.closest('form')
+        if (!form)
+          return
+        if (kind === 'submit') {
+          if (typeof form.requestSubmit === 'function')
+            form.requestSubmit()
+          else
+            form.submit()
+        }
+        else {
+          form.reset()
+        }
+      })
       this.container.replaceChildren(this.buttonEl)
     }
 
@@ -167,7 +195,9 @@ export class TxInputElement extends TxElement {
   private readonly internals: ElementInternals | null
   private wrapperEl: HTMLDivElement | null = null
   private inputEl: HTMLInputElement | null = null
+  private defaultValue = ''
   private currentValue = ''
+  private hasUserEdited = false
 
   constructor() {
     super()
@@ -179,31 +209,90 @@ export class TxInputElement extends TxElement {
   }
 
   set value(next: string) {
+    this.hasUserEdited = true
     this.currentValue = String(next ?? '')
     if (this.inputEl && this.inputEl.value !== this.currentValue)
       this.inputEl.value = this.currentValue
     this.internals?.setFormValue?.(this.currentValue)
+    this.syncValidity()
+  }
+
+  override focus(options?: FocusOptions): void {
+    this.inputEl?.focus(options)
+  }
+
+  formResetCallback(): void {
+    this.hasUserEdited = false
+    this.currentValue = this.defaultValue
+    if (this.inputEl)
+      this.inputEl.value = this.currentValue
+    this.internals?.setFormValue?.(this.currentValue)
+    this.syncValidity()
+  }
+
+  override connectedCallback(): void {
+    this.defaultValue = this.getAttribute('value') ?? ''
+    if (!this.hasUserEdited)
+      this.currentValue = this.defaultValue
+    super.connectedCallback()
+  }
+
+  override attributeChangedCallback(name: string, oldValue: string | null, newValue: string | null): void {
+    if (name === 'value') {
+      this.defaultValue = newValue ?? ''
+      if (!this.hasUserEdited)
+        this.currentValue = this.defaultValue
+    }
+    super.attributeChangedCallback(name, oldValue, newValue)
+  }
+
+  private syncValidity(): void {
+    if (!this.inputEl || !this.internals || typeof this.internals.setValidity !== 'function')
+      return
+    const v = this.inputEl.validity
+    if (v.valid) {
+      this.internals.setValidity({})
+    }
+    else {
+      this.internals.setValidity(
+        {
+          valueMissing: v.valueMissing,
+          typeMismatch: v.typeMismatch,
+          patternMismatch: v.patternMismatch,
+          tooLong: v.tooLong,
+          tooShort: v.tooShort,
+          rangeUnderflow: v.rangeUnderflow,
+          rangeOverflow: v.rangeOverflow,
+          stepMismatch: v.stepMismatch,
+          badInput: v.badInput,
+          customError: v.customError,
+        },
+        this.inputEl.validationMessage || 'Invalid value',
+        this.inputEl,
+      )
+    }
   }
 
   protected render(): void {
     const doc = this.ownerDocument ?? globalThis.document
-    const attrVal = this.getAttribute('value')
-    if (attrVal !== null && this.currentValue === '')
-      this.currentValue = attrVal
 
     if (!this.wrapperEl || !this.inputEl) {
       this.wrapperEl = doc.createElement('div')
       this.inputEl = doc.createElement('input')
       this.inputEl.addEventListener('input', () => {
         const next = this.inputEl?.value ?? ''
+        this.hasUserEdited = true
         this.currentValue = next
         this.internals?.setFormValue?.(next)
+        this.syncValidity()
         emitCustomEvent(this, 'tx-input', { value: next })
       })
       this.inputEl.addEventListener('change', () => {
         const next = this.inputEl?.value ?? ''
+        this.hasUserEdited = true
         this.currentValue = next
         this.internals?.setFormValue?.(next)
+        this.syncValidity()
         emitCustomEvent(this, 'tx-change', { value: next })
       })
       this.wrapperEl.append(this.inputEl)
@@ -222,7 +311,7 @@ export class TxInputElement extends TxElement {
       readonly: this.getBoolAttr('readonly'),
       required: this.getBoolAttr('required'),
       describedBy: this.getStrAttr('described-by') ?? fieldCtx?.describedBy,
-      ariaLabel: this.getStrAttr('aria-label'),
+      ariaLabel: this.getStrAttr('aria-label') ?? fieldCtx?.label,
     })
 
     applyDomAttrs(this.wrapperEl, api.rootProps)
@@ -230,6 +319,7 @@ export class TxInputElement extends TxElement {
     if (this.inputEl.value !== this.currentValue)
       this.inputEl.value = this.currentValue
     this.internals?.setFormValue?.(this.currentValue)
+    this.syncValidity()
   }
 }
 
@@ -268,6 +358,7 @@ export class TxFieldElement extends TxElement {
       controlId: api.ids.controlId,
       validation: api.validation,
       describedBy: api.describedBy,
+      label: labelText,
     }
 
     this.rootEl = doc.createElement('div')
@@ -277,6 +368,10 @@ export class TxFieldElement extends TxElement {
       const labelEl = doc.createElement('label')
       applyDomAttrs(labelEl, api.labelProps)
       labelEl.textContent = labelText
+      labelEl.addEventListener('click', () => {
+        const control = this.querySelector('tx-input, tx-switch, input, button, select, textarea') as HTMLElement | null
+        control?.focus()
+      })
       this.rootEl.append(labelEl)
     }
 
@@ -314,7 +409,9 @@ export class TxSwitchElement extends TxElement {
   private readonly internals: ElementInternals | null
   private buttonEl: HTMLButtonElement | null = null
   private thumbEl: HTMLSpanElement | null = null
+  private defaultChecked = false
   private internalChecked = false
+  private hasUserToggled = false
 
   constructor() {
     super()
@@ -326,31 +423,42 @@ export class TxSwitchElement extends TxElement {
   }
 
   set checked(next: boolean) {
+    this.hasUserToggled = true
     this.internalChecked = Boolean(next)
-    if (this.internalChecked)
-      this.setAttribute('checked', '')
-    else
-      this.removeAttribute('checked')
+    this.internals?.setFormValue?.(this.internalChecked ? 'on' : null)
+    this.render()
+  }
+
+  override focus(options?: FocusOptions): void {
+    this.buttonEl?.focus(options)
+  }
+
+  formResetCallback(): void {
+    this.hasUserToggled = false
+    this.internalChecked = this.defaultChecked
+    this.internals?.setFormValue?.(this.internalChecked ? 'on' : null)
     this.render()
   }
 
   override attributeChangedCallback(name: string, oldValue: string | null, newValue: string | null): void {
-    if (name === 'checked')
-      this.internalChecked = this.getBoolAttr('checked')
+    if (name === 'checked') {
+      this.defaultChecked = this.getBoolAttr('checked')
+      if (!this.hasUserToggled)
+        this.internalChecked = this.defaultChecked
+    }
     super.attributeChangedCallback(name, oldValue, newValue)
   }
 
   override connectedCallback(): void {
-    this.internalChecked = this.getBoolAttr('checked')
+    this.defaultChecked = this.getBoolAttr('checked')
+    if (!this.hasUserToggled)
+      this.internalChecked = this.defaultChecked
     super.connectedCallback()
   }
 
   private commitToggle(next: boolean): void {
+    this.hasUserToggled = true
     this.internalChecked = next
-    if (next)
-      this.setAttribute('checked', '')
-    else
-      this.removeAttribute('checked')
     this.internals?.setFormValue?.(next ? 'on' : null)
     this.render()
     emitCustomEvent(this, 'tx-change', { checked: next })
@@ -380,12 +488,13 @@ export class TxSwitchElement extends TxElement {
     }
 
     const fieldCtx = resolveFieldContext(this)
+    const explicitLabelledBy = this.getStrAttr('aria-labelledby')
     const api = connectSwitch({
       id: this.getStrAttr('id') ?? fieldCtx?.controlId,
       checked: this.internalChecked,
       disabled: this.getBoolAttr('disabled'),
-      ariaLabel: this.getStrAttr('aria-label'),
-      ariaLabelledBy: this.getStrAttr('aria-labelledby'),
+      ariaLabel: this.getStrAttr('aria-label') ?? (!explicitLabelledBy ? fieldCtx?.label : undefined),
+      ariaLabelledBy: explicitLabelledBy,
       describedBy: this.getStrAttr('described-by') ?? fieldCtx?.describedBy,
     })
 
@@ -410,8 +519,8 @@ export class TxTabsElement extends TxElement {
 
   set items(next: readonly TabItemSpec[]) {
     this.itemsProp = Array.isArray(next) ? next : []
-    if (!this.currentValue && this.itemsProp[0])
-      this.currentValue = this.itemsProp[0].value
+    if (!this.currentValue)
+      this.currentValue = this.itemsProp.find(i => !i.disabled)?.value ?? ''
     if (this.isConnected)
       this.render()
   }
@@ -447,20 +556,26 @@ export class TxTabsElement extends TxElement {
     const attrVal = this.getStrAttr('value')
     if (attrVal !== undefined)
       this.currentValue = attrVal
-    else if (!this.currentValue && this.itemsProp[0])
-      this.currentValue = this.itemsProp[0].value
+    else if (!this.currentValue)
+      this.currentValue = this.itemsProp.find(i => !i.disabled)?.value ?? ''
     super.connectedCallback()
   }
 
-  private selectTab(next: string): void {
+  private selectTab(next: string, moveFocus = false): void {
     this.currentValue = next
     this.setAttribute('value', next)
-    this.render()
+    this.render(moveFocus ? next : undefined)
     emitCustomEvent(this, 'tx-change', { value: next })
   }
 
-  protected render(): void {
+  protected render(focusValue?: string): void {
     const doc = this.ownerDocument ?? globalThis.document
+    const prevActive = this.shadow.activeElement as HTMLElement | null
+    const prevFocusedTabValue = prevActive?.getAttribute?.('data-tx-part') === 'trigger'
+      ? prevActive.getAttribute('data-value') ?? undefined
+      : undefined
+    const desiredFocusValue = focusValue ?? prevFocusedTabValue
+
     const orientation = this.getStrAttr<'horizontal' | 'vertical'>('orientation') ?? 'horizontal'
     const api = connectTabs({
       id: this.getStrAttr('id') ?? this.generatedId,
@@ -478,10 +593,11 @@ export class TxTabsElement extends TxElement {
       const next = handleTabsKeyDown(event.key, this.itemsProp, api.activeValue, orientation)
       if (next) {
         event.preventDefault()
-        this.selectTab(next)
+        this.selectTab(next, true)
       }
     })
 
+    let triggerToFocus: HTMLButtonElement | null = null
     for (const item of this.itemsProp) {
       const triggerEl = doc.createElement('button')
       applyDomAttrs(triggerEl, api.getTriggerProps(item))
@@ -490,6 +606,8 @@ export class TxTabsElement extends TxElement {
         if (!item.disabled)
           this.selectTab(item.value)
       })
+      if (desiredFocusValue && item.value === desiredFocusValue)
+        triggerToFocus = triggerEl
       listEl.append(triggerEl)
     }
 
@@ -506,6 +624,7 @@ export class TxTabsElement extends TxElement {
     }
 
     this.container.replaceChildren(rootEl)
+    triggerToFocus?.focus()
   }
 }
 
@@ -571,6 +690,8 @@ export class TxSelectElement extends TxElement {
 
   protected render(): void {
     const doc = this.ownerDocument ?? globalThis.document
+    const prevActive = this.shadow.activeElement as HTMLElement | null
+    const restoreTriggerFocus = prevActive?.getAttribute?.('data-tx-part') === 'trigger'
     const disabled = this.getBoolAttr('disabled')
     const api = connectSelect(
       {
@@ -647,6 +768,8 @@ export class TxSelectElement extends TxElement {
 
     rootEl.append(triggerEl, contentEl)
     this.container.replaceChildren(rootEl)
+    if (restoreTriggerFocus)
+      triggerEl.focus()
   }
 }
 
@@ -656,11 +779,26 @@ export class TxSelectElement extends TxElement {
 export class TxDialogElement extends TxElement {
   static observedAttributes = ['id', 'open', 'title', 'description', 'surface']
   private readonly generatedId = createTxId('dialog')
+  private wasOpen = false
+  private previouslyFocused: HTMLElement | null = null
+
+  private restoreFocus(): void {
+    const target = this.previouslyFocused
+    this.previouslyFocused = null
+    if (target && target.isConnected && typeof target.focus === 'function')
+      target.focus()
+  }
 
   private close(): void {
     this.removeAttribute('open')
-    this.render()
     emitCustomEvent(this, 'tx-close', { open: false })
+  }
+
+  disconnectedCallback(): void {
+    if (this.wasOpen) {
+      this.wasOpen = false
+      this.restoreFocus()
+    }
   }
 
   protected render(): void {
@@ -668,6 +806,11 @@ export class TxDialogElement extends TxElement {
     const open = this.getBoolAttr('open')
     const titleText = this.getStrAttr('title')
     const descText = this.getStrAttr('description')
+
+    if (open && !this.wasOpen) {
+      if (doc?.activeElement instanceof globalThis.HTMLElement && doc.activeElement !== this)
+        this.previouslyFocused = doc.activeElement
+    }
 
     const api = connectDialog(
       {
@@ -682,6 +825,7 @@ export class TxDialogElement extends TxElement {
 
     const rootEl = doc.createElement('div')
     applyDomAttrs(rootEl, api.rootProps)
+    let panelEl: HTMLDivElement | null = null
 
     if (open) {
       const backdropEl = doc.createElement('div')
@@ -694,10 +838,13 @@ export class TxDialogElement extends TxElement {
         if (handleDialogKeyDown(event.key, open).shouldClose) {
           event.preventDefault()
           this.close()
+          return
         }
+        const active = (this.shadow.activeElement ?? doc?.activeElement ?? null) as Element | null
+        trapDialogTabKey(event, panelEl, active, [this])
       })
 
-      const panelEl = doc.createElement('div')
+      panelEl = doc.createElement('div')
       applyDomAttrs(panelEl, api.panelProps)
 
       if (titleText) {
@@ -719,6 +866,15 @@ export class TxDialogElement extends TxElement {
     }
 
     this.container.replaceChildren(rootEl)
+
+    if (open && !this.wasOpen && panelEl) {
+      this.wasOpen = true
+      focusDialogContainer(panelEl, [this])
+    }
+    else if (!open && this.wasOpen) {
+      this.wasOpen = false
+      this.restoreFocus()
+    }
   }
 }
 

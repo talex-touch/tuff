@@ -28,12 +28,14 @@ import {
   connectTabs,
   connectText,
   createTxId,
+  focusDialogContainer,
   handleDialogKeyDown,
   handleSelectKeyDown,
   handleSwitchKeyDown,
   handleTabsKeyDown,
+  trapDialogTabKey,
 } from '@talex-touch/tuffex-v1-machines'
-import { computed, defineComponent, h, provide, ref } from 'vue'
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { TX_FIELD_KEY, useTxFieldContext, useTxSurface } from './context.js'
 
 export const TxButton = defineComponent({
@@ -253,12 +255,18 @@ export const TxTabs = defineComponent({
   emits: ['update:modelValue', 'change'],
   setup(props, { emit, slots }) {
     const generatedId = createTxId('tabs', props.id)
-    const innerValue = ref(props.defaultValue ?? props.items[0]?.value ?? '')
+    const innerValue = ref(props.defaultValue ?? props.items.find(i => !i.disabled)?.value ?? '')
+    const triggerRefs = new Map<string, HTMLButtonElement>()
 
-    const selectTab = (next: string) => {
+    const selectTab = (next: string, moveFocus = false) => {
       innerValue.value = next
       emit('update:modelValue', next)
       emit('change', next)
+      if (moveFocus) {
+        void nextTick(() => {
+          triggerRefs.get(next)?.focus()
+        })
+      }
     }
 
     return () => {
@@ -279,7 +287,7 @@ export const TxTabs = defineComponent({
               const next = handleTabsKeyDown(event.key, props.items, api.activeValue, props.orientation)
               if (next) {
                 event.preventDefault()
-                selectTab(next)
+                selectTab(next, true)
               }
             },
           },
@@ -289,6 +297,12 @@ export const TxTabs = defineComponent({
               {
                 ...api.getTriggerProps(item),
                 key: item.value,
+                ref: (el: unknown) => {
+                  if (el)
+                    triggerRefs.set(item.value, el as HTMLButtonElement)
+                  else
+                    triggerRefs.delete(item.value)
+                },
                 onClick: () => {
                   if (!item.disabled)
                     selectTab(item.value)
@@ -434,6 +448,38 @@ export const TxDialog = defineComponent({
   setup(props, { emit, slots }) {
     const surfaceConfig = useTxSurface()
     const generatedId = createTxId('dialog', props.id)
+    const panelRef = ref<HTMLElement | null>(null)
+    let previouslyFocused: HTMLElement | null = null
+
+    const restoreFocus = () => {
+      const target = previouslyFocused
+      previouslyFocused = null
+      if (target && target.isConnected && typeof target.focus === 'function')
+        target.focus()
+    }
+
+    watch(
+      () => props.open,
+      (isOpen, wasOpen) => {
+        if (isOpen) {
+          const doc = globalThis.document
+          if (doc?.activeElement instanceof globalThis.HTMLElement)
+            previouslyFocused = doc.activeElement
+          void nextTick(() => {
+            focusDialogContainer(panelRef.value)
+          })
+        }
+        else if (wasOpen) {
+          restoreFocus()
+        }
+      },
+      { immediate: true },
+    )
+
+    onBeforeUnmount(() => {
+      if (props.open)
+        restoreFocus()
+    })
 
     const close = () => {
       emit('update:open', false)
@@ -466,15 +512,26 @@ export const TxDialog = defineComponent({
                   if (handleDialogKeyDown(event.key, props.open).shouldClose) {
                     event.preventDefault()
                     close()
+                    return
                   }
+                  trapDialogTabKey(event, panelRef.value, globalThis.document?.activeElement ?? null)
                 },
               },
               [
-                h('div', api.panelProps, [
-                  props.title ? h('h2', api.titleProps, props.title) : null,
-                  props.description ? h('p', api.descriptionProps, props.description) : null,
-                  slots.default?.(),
-                ]),
+                h(
+                  'div',
+                  {
+                    ...api.panelProps,
+                    ref: (el: unknown) => {
+                      panelRef.value = (el as HTMLElement | null) ?? null
+                    },
+                  },
+                  [
+                    props.title ? h('h2', api.titleProps, props.title) : null,
+                    props.description ? h('p', api.descriptionProps, props.description) : null,
+                    slots.default?.(),
+                  ],
+                ),
               ],
             )
           : null,

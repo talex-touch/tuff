@@ -111,6 +111,10 @@
       var(--tx-shadow-md);
   }
 
+  [data-tx-component="select"] [data-tx-part="content"][hidden] {
+    display: none;
+  }
+
   [data-tx-component="select"] [data-tx-part="content"][data-surface="refraction"] {
     background-color: color-mix(in oklch, var(--tx-color-surface-chrome) 78%, transparent);
     backdrop-filter: blur(18px) saturate(160%);

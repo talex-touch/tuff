@@ -343,9 +343,9 @@ export interface TabsMachineProps {
 export function connectTabs(props: TabsMachineProps) {
   const baseId = props.id && props.id.trim().length > 0 ? props.id.trim() : 'tx-tabs'
   const orientation = props.orientation ?? 'horizontal'
-  const activeValue = props.items.some(item => item.value === props.value)
+  const activeValue = props.items.some(item => item.value === props.value && !item.disabled)
     ? props.value
-    : (props.items.find(item => !item.disabled)?.value ?? props.items[0]?.value ?? '')
+    : (props.items.find(item => !item.disabled)?.value ?? '')
 
   return {
     activeValue,
@@ -660,6 +660,81 @@ export function connectDialog(
 
 export function handleDialogKeyDown(key: string, open: boolean): { shouldClose: boolean } {
   return { shouldClose: open && key === 'Escape' }
+}
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',')
+
+export function getFocusableElements(roots: readonly (ParentNode | null | undefined)[]): HTMLElement[] {
+  const seen = new Set<HTMLElement>()
+  const out: HTMLElement[] = []
+  for (const root of roots) {
+    if (!root)
+      continue
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))) {
+      if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true')
+        continue
+      if (!seen.has(el)) {
+        seen.add(el)
+        out.push(el)
+      }
+    }
+  }
+  return out
+}
+
+export function focusDialogContainer(
+  panel: HTMLElement | null | undefined,
+  extraRoots: readonly (ParentNode | null | undefined)[] = [],
+): void {
+  if (!panel)
+    return
+  const focusables = getFocusableElements([panel, ...extraRoots])
+  const first = focusables[0]
+  if (first)
+    first.focus()
+  else
+    panel.focus()
+}
+
+export function trapDialogTabKey(
+  event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'preventDefault'>,
+  panel: HTMLElement | null | undefined,
+  activeElement: Element | null,
+  extraRoots: readonly (ParentNode | null | undefined)[] = [],
+): boolean {
+  if (event.key !== 'Tab' || !panel)
+    return false
+  const focusables = getFocusableElements([panel, ...extraRoots])
+  if (focusables.length === 0) {
+    event.preventDefault()
+    panel.focus()
+    return true
+  }
+  const first = focusables[0]!
+  const last = focusables[focusables.length - 1]!
+  const currentIdx = activeElement ? focusables.indexOf(activeElement as HTMLElement) : -1
+  if (event.shiftKey) {
+    if (currentIdx <= 0) {
+      event.preventDefault()
+      last.focus()
+      return true
+    }
+  }
+  else {
+    if (currentIdx === -1 || currentIdx >= focusables.length - 1) {
+      event.preventDefault()
+      first.focus()
+      return true
+    }
+  }
+  return false
 }
 
 // ---------------------------------------------------------------------------

@@ -13,6 +13,7 @@ export interface TxFieldContextSnapshot {
   readonly controlId: string
   readonly validation: TxValidationState
   readonly describedBy?: string
+  readonly label?: string
 }
 
 const BOOLEAN_DOM_ATTRS = new Set(['disabled', 'hidden', 'readonly', 'required'])
