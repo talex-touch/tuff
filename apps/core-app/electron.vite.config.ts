@@ -116,6 +116,24 @@ const tuffexLayer2Aliases = isProduction
 const tuffexAliases = isProduction
   ? []
   : [
+      {
+        find: /^@talex-touch\/tuffex-core\/compat$/,
+        replacement: path.join(
+          workspaceRoot,
+          'packages',
+          'tuffex-core',
+          'src',
+          'compat-registry.ts'
+        )
+      },
+      {
+        find: /^@talex-touch\/tuffex-core\/(react|wc)$/,
+        replacement: path.join(workspaceRoot, 'packages', 'tuffex-core', 'src', '$1.ts')
+      },
+      {
+        find: /^@talex-touch\/tuffex-core$/,
+        replacement: path.join(workspaceRoot, 'packages', 'tuffex-core', 'src', 'index.ts')
+      },
       { find: /^@talex-touch\/tuffex\/base\.css$/, replacement: tuffexBaseStyleEntry },
       {
         find: /^@talex-touch\/tuffex\/mixins\.scss$/,
