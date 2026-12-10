@@ -1,0 +1,35 @@
+@layer theme, base, components;
+
+@layer base.tuffex {
+  :where([data-tx-component]),
+  :where([data-tx-component]) *,
+  :where([data-tx-component]) *::before,
+  :where([data-tx-component]) *::after {
+    box-sizing: border-box;
+  }
+
+  :where([data-tx-component]) {
+    font-family: var(--tx-font-sans);
+    color: var(--tx-color-text-primary);
+  }
+
+  :where([data-tx-component] :focus-visible),
+  :where([data-tx-component]:focus-visible) {
+    outline: var(--tx-focus-ring-width) solid var(--tx-color-primary);
+    outline-offset: var(--tx-focus-ring-offset);
+  }
+
+  @supports (corner-shape: superellipse(1.78)) {
+    :where([data-tx-squircle]) {
+      corner-shape: var(--tx-corner-shape);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :where([data-tx-component]),
+    :where([data-tx-component]) * {
+      animation-duration: 0.01ms;
+      transition-duration: 0.01ms;
+    }
+  }
+}

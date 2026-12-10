@@ -239,6 +239,7 @@ patchedDependencies:
   nitro-cloudflare-dev@0.2.2: c47392fbb49830b9eb6094045394a3e5cc9b54f556f303919d7acaf55e95cbf2
 
 importers:
+
   .:
     dependencies:
       electron:
@@ -1269,6 +1270,7 @@ importers:
         version: 4.107.1(@cloudflare/workers-types@4.20260702.1)(bufferutil@4.1.0)(utf-8-validate@6.0.6)
 
   packages/eslint-plugin-tuffex: {}
+
   packages/intelligence-uikit:
     dependencies:
       '@lucide/vue':
@@ -1638,6 +1640,7 @@ importers:
       vue-tsc:
         specifier: ^3.3.6
         version: 3.3.7(typescript@5.9.3)
+
   packages/tuffex-ai:
     dependencies:
       '@talex-touch/tuffex':
@@ -1704,6 +1707,7 @@ importers:
       vue-tsc:
         specifier: ^3.3.6
         version: 3.3.7(typescript@5.9.3)
+
   packages/tuffex-charts:
     dependencies:
       '@talex-touch/tuffex':
@@ -1782,6 +1786,7 @@ importers:
       vue-tsc:
         specifier: ^3.3.6
         version: 3.3.7(typescript@5.9.3)
+
   packages/tuffex-core:
     dependencies:
       '@floating-ui/dom':
@@ -1909,6 +1914,7 @@ importers:
       vue-tsc:
         specifier: ^3.3.6
         version: 3.3.7(typescript@5.9.3)
+
   packages/tuffex-fx:
     dependencies:
       '@talex-touch/tuffex':
@@ -1963,6 +1969,7 @@ importers:
       vue-tsc:
         specifier: ^3.3.6
         version: 3.3.7(typescript@5.9.3)
+
   packages/tuffex-react:
     dependencies:
       '@floating-ui/dom':
@@ -2069,6 +2076,157 @@ importers:
       vue-tsc:
         specifier: ^3.3.6
         version: 3.3.7(typescript@5.9.3)
+
+  packages/tuffex-v1/machines:
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      typescript:
+        specifier: catalog:dev
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.2)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6))(lightningcss@1.33.0)(sass@1.101.0)(supports-color@10.2.2)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+      zod:
+        specifier: 4.6.6
+        version: 4.6.6
+
+  packages/tuffex-v1/parity:
+    devDependencies:
+      '@talex-touch/tuffex-v1-machines':
+        specifier: workspace:*
+        version: link:../machines
+      '@talex-touch/tuffex-v1-react':
+        specifier: workspace:*
+        version: link:../react
+      '@talex-touch/tuffex-v1-styles':
+        specifier: workspace:*
+        version: link:../styles
+      '@talex-touch/tuffex-v1-tokens':
+        specifier: workspace:*
+        version: link:../tokens
+      '@talex-touch/tuffex-v1-vue':
+        specifier: workspace:*
+        version: link:../vue
+      '@talex-touch/tuffex-v1-wc':
+        specifier: workspace:*
+        version: link:../wc
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      '@types/react':
+        specifier: ^19.0.0
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: ^19.0.0
+        version: 19.3.0(@types/react@19.3.0)
+      '@vue/test-utils':
+        specifier: ^2.4.11
+        version: 2.4.11(@vue/compiler-dom@3.5.45)(@vue/server-renderer@3.5.45)(vue@3.5.45(typescript@5.9.3))
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: catalog:dev
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.2)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6))(lightningcss@1.33.0)(sass@1.101.0)(supports-color@10.2.2)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+      vue:
+        specifier: catalog:frontend
+        version: 3.5.45(typescript@5.9.3)
+
+  packages/tuffex-v1/react:
+    dependencies:
+      '@talex-touch/tuffex-v1-machines':
+        specifier: workspace:*
+        version: link:../machines
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      '@types/react':
+        specifier: ^19.0.0
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: ^19.0.0
+        version: 19.3.0(@types/react@19.3.0)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: catalog:dev
+        version: 5.9.3
+
+  packages/tuffex-v1/styles:
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      typescript:
+        specifier: catalog:dev
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.2)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6))(lightningcss@1.33.0)(sass@1.101.0)(supports-color@10.2.2)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+
+  packages/tuffex-v1/tokens:
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      typescript:
+        specifier: catalog:dev
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.2)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6))(lightningcss@1.33.0)(sass@1.101.0)(supports-color@10.2.2)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+
+  packages/tuffex-v1/vue:
+    dependencies:
+      '@talex-touch/tuffex-v1-machines':
+        specifier: workspace:*
+        version: link:../machines
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      typescript:
+        specifier: catalog:dev
+        version: 5.9.3
+      vue:
+        specifier: catalog:frontend
+        version: 3.5.45(typescript@5.9.3)
+
+  packages/tuffex-v1/wc:
+    dependencies:
+      '@talex-touch/tuffex-v1-machines':
+        specifier: workspace:*
+        version: link:../machines
+      '@talex-touch/tuffex-v1-styles':
+        specifier: workspace:*
+        version: link:../styles
+      '@talex-touch/tuffex-v1-tokens':
+        specifier: workspace:*
+        version: link:../tokens
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      typescript:
+        specifier: catalog:dev
+        version: 5.9.3
+
   packages/tuffex-wc:
     dependencies:
       '@codemirror/autocomplete':
@@ -3675,21 +3833,6 @@ packages:
   '@bcoe/v8-coverage@1.0.2':
     resolution: {integrity: sha512-6zABk/ECA/QYSCQ1NGiVwwbQerUCZ+TQbp64Q3AgmfNvurHH0j8TtXa1qbShXA6qqkpAj4V5W8pP6mLe1mcMqA==}
     engines: {node: '>=18'}
-
-  '@better-scroll/core@2.5.1':
-    resolution: {integrity: sha512-koKOuYA55dQ04FJRIVUpMGDr1hbCfWmfX0MGp1hKagkQSWSRpwblqACiwtggVauoj9aaJRJZ9hDsTM4weaavlg==}
-
-  '@better-scroll/pull-down@2.5.1':
-    resolution: {integrity: sha512-Y6XcGu2NlevPg3k9VBRRFvpmfoTA+rO96JGdog2qKHclIPNXnsVwsIHtZfAm9weE/f9UuC4BnB+VUFRlucfupg==}
-
-  '@better-scroll/pull-up@2.5.1':
-    resolution: {integrity: sha512-1hu3xSMxdB8T391KffpNZ7g93lMwZEHjfb1F1Y4KvIkciDt8nXqkGpqrZF+YwR+EJTgYcWqUO8kgmI6XXu7Pkg==}
-
-  '@better-scroll/scroll-bar@2.5.1':
-    resolution: {integrity: sha512-i6r60pWG/ztkFK2j5Gj54I0LJb2jGh5TWJNQBoW0gUkp28B+0JvBFTwZn9tF7beZCBorKR7Hvvu4O9A1TJy94Q==}
-
-  '@better-scroll/shared-utils@2.5.1':
-    resolution: {integrity: sha512-AplkfSjXVYP9LZiD6JsKgmgQJ/mG4uuLmBuwLz8W5OsYc7AYTfN8kw6GqZ5OwCGoXkVhBGyd8NeC4xwYItp0aw==}
 
   '@braintree/sanitize-url@7.1.2':
     resolution: {integrity: sha512-jigsZK+sMF/cuiB7sERuo9V7N9jx+dhmHHnQyDSVdpZwVutaBu7WvNYqMDLSgFgfB30n452TP3vjDAvFC973mA==}
@@ -17323,24 +17466,6 @@ snapshots:
       '@babel/helper-validator-identifier': 8.0.6
 
   '@bcoe/v8-coverage@1.0.2': {}
-
-  '@better-scroll/core@2.5.1':
-    dependencies:
-      '@better-scroll/shared-utils': 2.5.1
-
-  '@better-scroll/pull-down@2.5.1':
-    dependencies:
-      '@better-scroll/core': 2.5.1
-
-  '@better-scroll/pull-up@2.5.1':
-    dependencies:
-      '@better-scroll/core': 2.5.1
-
-  '@better-scroll/scroll-bar@2.5.1':
-    dependencies:
-      '@better-scroll/core': 2.5.1
-
-  '@better-scroll/shared-utils@2.5.1': {}
 
   '@braintree/sanitize-url@7.1.2': {}
 

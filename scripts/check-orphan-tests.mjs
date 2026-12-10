@@ -132,6 +132,10 @@ export const COVERAGE = [
   { root: 'packages/eslint-plugin-tuffex', workflow: '.github/workflows/package-tuffex-ci.yml', command: 'package-name: eslint-plugin-tuffex' },
   { root: 'packages/tuffex-react', workflow: '.github/workflows/package-tuffex-ci.yml', command: 'package-name: tuffex-react' },
   { root: 'packages/tuffex-wc', workflow: '.github/workflows/package-tuffex-ci.yml', command: 'package-name: tuffex-wc' },
+  { root: 'packages/tuffex-v1/tokens', workflow: '.github/workflows/package-tuffex-v1-ci.yml', command: 'pnpm -C packages/tuffex-v1/tokens run test' },
+  { root: 'packages/tuffex-v1/styles', workflow: '.github/workflows/package-tuffex-v1-ci.yml', command: 'pnpm -C packages/tuffex-v1/styles run test' },
+  { root: 'packages/tuffex-v1/machines', workflow: '.github/workflows/package-tuffex-v1-ci.yml', command: 'pnpm -C packages/tuffex-v1/machines run test' },
+  { root: 'packages/tuffex-v1/parity', workflow: '.github/workflows/package-tuffex-v1-ci.yml', command: 'pnpm -C packages/tuffex-v1/parity run test' },
   { root: 'packages/tuff-cli', workflow: '.github/workflows/package-tuff-cli-ci.yml', command: 'test-command: pnpm test' },
   { root: 'packages/tuff-cli-core', workflow: '.github/workflows/package-tuff-cli-ci.yml', command: 'test-command: pnpm test' },
   {

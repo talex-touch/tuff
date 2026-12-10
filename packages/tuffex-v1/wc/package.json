@@ -1,0 +1,44 @@
+{
+  "name": "@talex-touch/tuffex-v1-wc",
+  "type": "module",
+  "version": "1.0.0-alpha.0",
+  "description": "Zero-framework native Custom Elements v1 shell for TuffEx 1.0 with real Shadow DOM, adoptedStyleSheets, CSS ::part(), and ElementInternals.",
+  "license": "MIT",
+  "homepage": "https://tuffex.tagzxia.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/talex-touch/tuff.git",
+    "directory": "packages/tuffex-v1/wc"
+  },
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint --max-warnings=0 --config ../eslint.config.mjs ."
+  },
+  "dependencies": {
+    "@talex-touch/tuffex-v1-machines": "workspace:*",
+    "@talex-touch/tuffex-v1-styles": "workspace:*",
+    "@talex-touch/tuffex-v1-tokens": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:dev",
+    "typescript": "catalog:dev"
+  }
+}

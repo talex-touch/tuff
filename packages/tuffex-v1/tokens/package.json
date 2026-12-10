@@ -1,0 +1,51 @@
+{
+  "name": "@talex-touch/tuffex-v1-tokens",
+  "type": "module",
+  "version": "1.0.0-alpha.0",
+  "description": "W3C DTCG single-source design tokens for TuffEx 1.0 (CSS light-dark(), order-independent @layer, Tailwind v4, UnoCSS, and Shadow DOM CSS exports).",
+  "license": "MIT",
+  "homepage": "https://tuffex.tagzxia.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/talex-touch/tuff.git",
+    "directory": "packages/tuffex-v1/tokens"
+  },
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./tokens.css": "./dist/tokens.css",
+    "./tailwind.css": "./dist/tailwind.css",
+    "./unocss": {
+      "types": "./dist/unocss.d.ts",
+      "import": "./dist/unocss.js"
+    },
+    "./tokens.dtcg.json": "./tokens.dtcg.json",
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "tokens.dtcg.json"
+  ],
+  "engines": {
+    "node": ">=20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "build": "node scripts/build-tokens.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint --max-warnings=0 --config ../eslint.config.mjs .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:dev",
+    "typescript": "catalog:dev",
+    "vitest": "catalog:"
+  }
+}

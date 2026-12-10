@@ -1,0 +1,197 @@
+{
+  "$schema": "https://tr.designtokens.org/format/",
+  "$description": "TuffEx 1.0 W3C DTCG single source of truth. Monochrome architectural surfaces, WCAG AA Cobalt primary, Aurora AI accent, native light-dark() color pairs, and superellipse(1.78) geometry.",
+  "color": {
+    "surface": {
+      "solid": {
+        "$type": "color",
+        "$value": { "light": "#ffffff", "dark": "#141416" },
+        "$description": "Default opaque card/control surface"
+      },
+      "elevated": {
+        "$type": "color",
+        "$value": { "light": "#ffffff", "dark": "#1d1d20" },
+        "$description": "Floating popover/dialog/dropdown surface"
+      },
+      "recessed": {
+        "$type": "color",
+        "$value": { "light": "#f7f7f8", "dark": "#0c0c0d" },
+        "$description": "Page canvas / recessed well surface"
+      },
+      "subtle": {
+        "$type": "color",
+        "$value": { "light": "#eff0f2", "dark": "#1d1d20" },
+        "$description": "Hover / subtle fill surface"
+      },
+      "chrome": {
+        "$type": "color",
+        "$value": { "light": "#ffffff", "dark": "#18181b" },
+        "$description": "Opaque fallback for chrome surfaces before opt-in FX upgrades"
+      },
+      "scrim": {
+        "$type": "color",
+        "$value": { "light": "rgb(9 9 11 / 0.36)", "dark": "rgb(0 0 0 / 0.62)" },
+        "$description": "Modal backdrop scrim"
+      }
+    },
+    "text": {
+      "primary": {
+        "$type": "color",
+        "$value": { "light": "#18181b", "dark": "#f4f4f5" },
+        "$description": "Primary high-contrast ink"
+      },
+      "regular": {
+        "$type": "color",
+        "$value": { "light": "#3f3f46", "dark": "#d4d4d8" },
+        "$description": "Body & resting control ink (>= 4.5:1)"
+      },
+      "secondary": {
+        "$type": "color",
+        "$value": { "light": "#52525b", "dark": "#a1a1aa" },
+        "$description": "Helper / caption ink (>= 4.5:1)"
+      },
+      "muted": {
+        "$type": "color",
+        "$value": { "light": "#63636e", "dark": "#8f8f99" },
+        "$description": "Placeholder / disabled ink"
+      }
+    },
+    "border": {
+      "default": {
+        "$type": "color",
+        "$value": { "light": "#d4d4d8", "dark": "#323238" },
+        "$description": "Default 1px inset ring stroke"
+      },
+      "subtle": {
+        "$type": "color",
+        "$value": { "light": "#e4e4e7", "dark": "#26262b" },
+        "$description": "Subtle divider / card ring stroke"
+      },
+      "strong": {
+        "$type": "color",
+        "$value": { "light": "#a1a1aa", "dark": "#52525b" },
+        "$description": "Interactive hover border / high-emphasis ring"
+      }
+    },
+    "tone": {
+      "primary": {
+        "$type": "color",
+        "$value": { "light": "#0052cc", "dark": "#60a5fa" },
+        "$description": "WCAG AA Cobalt brand accent"
+      },
+      "onPrimary": {
+        "$type": "color",
+        "$value": { "light": "#ffffff", "dark": "#091326" },
+        "$description": "Ink painted on solid primary fill"
+      },
+      "success": {
+        "$type": "color",
+        "$value": { "light": "#166534", "dark": "#4ade80" },
+        "$description": "WCAG AA positive semantic tone"
+      },
+      "onSuccess": {
+        "$type": "color",
+        "$value": { "light": "#ffffff", "dark": "#052e16" },
+        "$description": "Ink painted on solid success fill"
+      },
+      "warning": {
+        "$type": "color",
+        "$value": { "light": "#92400e", "dark": "#fbbf24" },
+        "$description": "WCAG AA caution semantic tone"
+      },
+      "onWarning": {
+        "$type": "color",
+        "$value": { "light": "#ffffff", "dark": "#271203" },
+        "$description": "Ink painted on solid warning fill"
+      },
+      "danger": {
+        "$type": "color",
+        "$value": { "light": "#b91c1c", "dark": "#f87171" },
+        "$description": "WCAG AA destructive semantic tone"
+      },
+      "onDanger": {
+        "$type": "color",
+        "$value": { "light": "#ffffff", "dark": "#2b0808" },
+        "$description": "Ink painted on solid danger fill"
+      },
+      "info": {
+        "$type": "color",
+        "$value": { "light": "#1d4ed8", "dark": "#93c5fd" },
+        "$description": "WCAG AA informational semantic tone"
+      },
+      "onInfo": {
+        "$type": "color",
+        "$value": { "light": "#ffffff", "dark": "#091326" },
+        "$description": "Ink painted on solid info fill"
+      }
+    },
+    "ai": {
+      "auroraStart": {
+        "$type": "color",
+        "$value": { "light": "#0052cc", "dark": "#60a5fa" },
+        "$description": "TuffEx Aurora gradient stop 1 (AI streaming only)"
+      },
+      "auroraMid": {
+        "$type": "color",
+        "$value": { "light": "#4f46e5", "dark": "#818cf8" },
+        "$description": "TuffEx Aurora gradient stop 2 (AI streaming only)"
+      },
+      "auroraEnd": {
+        "$type": "color",
+        "$value": { "light": "#0891b2", "dark": "#22d3ee" },
+        "$description": "TuffEx Aurora gradient stop 3 (AI streaming only)"
+      }
+    }
+  },
+  "space": {
+    "none": { "$type": "dimension", "$value": "0px" },
+    "xs": { "$type": "dimension", "$value": "4px" },
+    "sm": { "$type": "dimension", "$value": "8px" },
+    "md": { "$type": "dimension", "$value": "12px" },
+    "lg": { "$type": "dimension", "$value": "16px" },
+    "xl": { "$type": "dimension", "$value": "24px" }
+  },
+  "controlHeight": {
+    "xs": { "$type": "dimension", "$value": "24px" },
+    "sm": { "$type": "dimension", "$value": "28px" },
+    "md": { "$type": "dimension", "$value": "32px" },
+    "lg": { "$type": "dimension", "$value": "38px" }
+  },
+  "radius": {
+    "sm": { "$type": "dimension", "$value": "6px" },
+    "md": { "$type": "dimension", "$value": "8px" },
+    "lg": { "$type": "dimension", "$value": "12px" },
+    "xl": { "$type": "dimension", "$value": "16px" },
+    "full": { "$type": "dimension", "$value": "9999px" }
+  },
+  "geometry": {
+    "cornerShape": { "$type": "other", "$value": "superellipse(1.78)" },
+    "cornerScale": { "$type": "number", "$value": "1.6" }
+  },
+  "typography": {
+    "fontSans": { "$type": "fontFamily", "$value": "ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" },
+    "fontMono": { "$type": "fontFamily", "$value": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" },
+    "sizeCaption": { "$type": "dimension", "$value": "12px" },
+    "sizeBodySm": { "$type": "dimension", "$value": "13px" },
+    "sizeBody": { "$type": "dimension", "$value": "14px" },
+    "sizeHeadingSm": { "$type": "dimension", "$value": "16px" },
+    "sizeHeadingMd": { "$type": "dimension", "$value": "18px" },
+    "sizeHeadingLg": { "$type": "dimension", "$value": "22px" },
+    "weightRegular": { "$type": "fontWeight", "$value": "400" },
+    "weightMedium": { "$type": "fontWeight", "$value": "500" },
+    "weightSemibold": { "$type": "fontWeight", "$value": "600" }
+  },
+  "zIndex": {
+    "sticky": { "$type": "number", "$value": "10" },
+    "overlay": { "$type": "number", "$value": "1000" },
+    "popover": { "$type": "number", "$value": "1100" },
+    "toast": { "$type": "number", "$value": "1200" },
+    "tooltip": { "$type": "number", "$value": "1300" }
+  },
+  "motion": {
+    "durationFast": { "$type": "duration", "$value": "120ms" },
+    "durationNormal": { "$type": "duration", "$value": "180ms" },
+    "easeStandard": { "$type": "cubicBezier", "$value": "cubic-bezier(0.2, 0, 0, 1)" },
+    "easeEmphasized": { "$type": "cubicBezier", "$value": "cubic-bezier(0.23, 1, 0.32, 1)" }
+  }
+}

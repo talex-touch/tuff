@@ -1,0 +1,84 @@
+name: TuffEx v1 Foundation CI
+
+on:
+  pull_request:
+    paths:
+      - "packages/tuffex-v1/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/package-tuffex-v1-ci.yml"
+  push:
+    branches:
+      - master
+      - main
+    paths:
+      - "packages/tuffex-v1/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/package-tuffex-v1-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  tuffex-v1:
+    name: CI - tuffex-v1 (tokens, styles, machines, vue, react, wc, parity)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup PNPM
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build L0 packages (tokens, styles, machines)
+        run: |
+          pnpm -C packages/tuffex-v1/tokens run build
+          pnpm -C packages/tuffex-v1/styles run build
+          pnpm -C packages/tuffex-v1/machines run build
+
+      - name: Build L1 framework shells (vue, react, wc)
+        run: |
+          pnpm -C packages/tuffex-v1/vue run build
+          pnpm -C packages/tuffex-v1/react run build
+          pnpm -C packages/tuffex-v1/wc run build
+
+      - name: Typecheck all TuffEx v1 packages
+        run: |
+          pnpm -C packages/tuffex-v1/tokens run typecheck
+          pnpm -C packages/tuffex-v1/styles run typecheck
+          pnpm -C packages/tuffex-v1/machines run typecheck
+          pnpm -C packages/tuffex-v1/vue run typecheck
+          pnpm -C packages/tuffex-v1/react run typecheck
+          pnpm -C packages/tuffex-v1/wc run typecheck
+          pnpm -C packages/tuffex-v1/parity run typecheck
+
+      - name: Lint all TuffEx v1 packages
+        run: |
+          pnpm -C packages/tuffex-v1/tokens run lint
+          pnpm -C packages/tuffex-v1/styles run lint
+          pnpm -C packages/tuffex-v1/machines run lint
+          pnpm -C packages/tuffex-v1/vue run lint
+          pnpm -C packages/tuffex-v1/react run lint
+          pnpm -C packages/tuffex-v1/wc run lint
+          pnpm -C packages/tuffex-v1/parity run lint
+
+      - name: Run TuffEx v1 unit & cross-framework parity tests
+        run: |
+          pnpm -C packages/tuffex-v1/tokens run test
+          pnpm -C packages/tuffex-v1/styles run test
+          pnpm -C packages/tuffex-v1/machines run test
+          pnpm -C packages/tuffex-v1/parity run test

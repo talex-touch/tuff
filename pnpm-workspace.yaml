@@ -1,6 +1,7 @@
 # Included workspace roots
 packages:
   - 'packages/*' # Shared SDK / utils / types / tuffex
+  - 'packages/tuffex-v1/*' # TuffEx 1.0 clean-slate multi-framework packages
   - packages/tuffex/packages/components # Nested tuffex component package
   - 'apps/core-app' # Electron main product
   - 'apps/screenshot-acceptance' # Standalone native screenshot acceptance app

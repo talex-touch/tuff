@@ -1,0 +1,45 @@
+{
+  "name": "@talex-touch/tuffex-v1-styles",
+  "type": "module",
+  "version": "1.0.0-alpha.0",
+  "description": "Framework-agnostic data-attribute CSS stylesheets in @layer components.tuffex shared across TuffEx 1.0 Vue, React, and Shadow DOM Web Components.",
+  "license": "MIT",
+  "homepage": "https://tuffex.tagzxia.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/talex-touch/tuff.git",
+    "directory": "packages/tuffex-v1/styles"
+  },
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./style.css": "./dist/style.css",
+    "./*.css": "./dist/*.css",
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "build": "node scripts/build-styles.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint --max-warnings=0 --config ../eslint.config.mjs .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:dev",
+    "typescript": "catalog:dev",
+    "vitest": "catalog:"
+  }
+}

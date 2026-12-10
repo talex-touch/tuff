@@ -1,0 +1,46 @@
+{
+  "name": "@talex-touch/tuffex-v1-vue",
+  "type": "module",
+  "version": "1.0.0-alpha.0",
+  "description": "Ultra-thin MIT Vue 3.5+ native shell for TuffEx 1.0 powered by @talex-touch/tuffex-v1-machines.",
+  "license": "MIT",
+  "homepage": "https://tuffex.tagzxia.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/talex-touch/tuff.git",
+    "directory": "packages/tuffex-v1/vue"
+  },
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint --max-warnings=0 --config ../eslint.config.mjs ."
+  },
+  "peerDependencies": {
+    "vue": "^3.5.0"
+  },
+  "dependencies": {
+    "@talex-touch/tuffex-v1-machines": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:dev",
+    "typescript": "catalog:dev",
+    "vue": "catalog:frontend"
+  }
+}
