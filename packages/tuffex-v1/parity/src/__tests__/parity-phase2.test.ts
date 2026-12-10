@@ -59,10 +59,10 @@ afterEach(() => {
 })
 
 describe('tuffEx 1.0 Phase 2 Cross-Framework Parity (Vue 3 vs React 19 vs Shadow DOM WC)', () => {
-  it('guarantees 100% 36-component export parity across machines, Vue 3, React 19, and WC', () => {
+  it('guarantees 100% 64-component export parity across machines, Vue 3, React 19, and WC', () => {
     const registry = buildTuffexV1Registry()
-    expect(registry.count).toBe(36)
-    expect(TX_V1_COMPONENT_META).toHaveLength(36)
+    expect(registry.count).toBe(64)
+    expect(TX_V1_COMPONENT_META).toHaveLength(64)
 
     for (const meta of TX_V1_COMPONENT_META) {
       expect(VuePkg, `Missing Vue export ${meta.name}`).toHaveProperty(meta.name)

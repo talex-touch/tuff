@@ -44,6 +44,7 @@ import {
   TxElement,
 } from './base.js'
 import { TX_V1_PHASE2_ELEMENTS } from './elements-phase2.js'
+import { TX_V1_PHASE2B_ELEMENTS } from './elements-phase2b.js'
 
 function emitCustomEvent<T>(el: Element, name: string, detail: T): void {
   const EventCtor = globalThis.CustomEvent
@@ -1101,6 +1102,7 @@ export const TX_V1_ELEMENTS: Readonly<Record<string, CustomElementConstructor>> 
   'tx-heading': TxHeadingElement,
   'tx-text': TxTextElement,
   ...TX_V1_PHASE2_ELEMENTS,
+  ...TX_V1_PHASE2B_ELEMENTS,
 }
 
 export function registerTuffexV1Elements(registry: CustomElementRegistry | undefined = globalThis.customElements): void {

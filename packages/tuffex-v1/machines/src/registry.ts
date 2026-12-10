@@ -2,6 +2,9 @@ import type { TxComponentMeta } from './meta.js'
 import { TX_V1_DISPLAY_EXTRA_META } from './machines-display.js'
 import { TX_V1_FORMS_EXTRA_META } from './machines-forms.js'
 import { TX_V1_OVERLAY_EXTRA_META } from './machines-overlay.js'
+import { TX_V1_PHASE2B_CONTROLS_META } from './machines-phase2b-controls.js'
+import { TX_V1_PHASE2B_DATA_META } from './machines-phase2b-data.js'
+import { TX_V1_PHASE2B_OVERLAYS_META } from './machines-phase2b-overlays.js'
 import { TX_V1_PHASE1_COMPONENT_META } from './machines.js'
 import {
   TX_FIELD_LAYOUTS,
@@ -18,6 +21,9 @@ export const TX_V1_COMPONENT_META: readonly TxComponentMeta[] = Object.freeze([
   ...TX_V1_FORMS_EXTRA_META,
   ...TX_V1_DISPLAY_EXTRA_META,
   ...TX_V1_OVERLAY_EXTRA_META,
+  ...TX_V1_PHASE2B_DATA_META,
+  ...TX_V1_PHASE2B_CONTROLS_META,
+  ...TX_V1_PHASE2B_OVERLAYS_META,
 ])
 
 export interface TuffexV1Registry {
