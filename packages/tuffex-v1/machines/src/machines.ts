@@ -27,7 +27,7 @@ export function resetTxIdCounterForTest(): void {
   idCounter = 0
 }
 
-function compactAttrs(attrs: TxDomAttrs): TxDomAttrs {
+export function compactAttrs(attrs: TxDomAttrs): TxDomAttrs {
   const out: TxDomAttrs = {}
   for (const [key, value] of Object.entries(attrs)) {
     if (value !== undefined)
@@ -967,7 +967,7 @@ export function connectText(props: { size?: 'xs' | 'sm' | 'md', tone?: TxTone } 
   }
 }
 
-export const TX_V1_COMPONENT_META = Object.freeze([
+export const TX_V1_PHASE1_COMPONENT_META = Object.freeze([
   BUTTON_META,
   CARD_META,
   INPUT_META,

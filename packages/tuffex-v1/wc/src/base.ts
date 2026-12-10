@@ -16,7 +16,7 @@ export interface TxFieldContextSnapshot {
   readonly label?: string
 }
 
-const BOOLEAN_DOM_ATTRS = new Set(['disabled', 'hidden', 'readonly', 'required'])
+const BOOLEAN_DOM_ATTRS = new Set(['disabled', 'hidden', 'readonly', 'required', 'novalidate'])
 const MANAGED_ATTRS_SYMBOL = Symbol('tx-managed-attrs')
 
 interface ManagedElement extends HTMLElement {

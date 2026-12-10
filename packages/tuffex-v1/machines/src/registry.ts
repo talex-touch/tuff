@@ -1,0 +1,146 @@
+import type { TxComponentMeta } from './meta.js'
+import { TX_V1_DISPLAY_EXTRA_META } from './machines-display.js'
+import { TX_V1_FORMS_EXTRA_META } from './machines-forms.js'
+import { TX_V1_OVERLAY_EXTRA_META } from './machines-overlay.js'
+import { TX_V1_PHASE1_COMPONENT_META } from './machines.js'
+import {
+  TX_FIELD_LAYOUTS,
+  TX_SIZES,
+  TX_SPACES,
+  TX_SURFACES,
+  TX_TONES,
+  TX_VALIDATION_STATES,
+  TX_VARIANTS,
+} from './vocab.js'
+
+export const TX_V1_COMPONENT_META: readonly TxComponentMeta[] = Object.freeze([
+  ...TX_V1_PHASE1_COMPONENT_META,
+  ...TX_V1_FORMS_EXTRA_META,
+  ...TX_V1_DISPLAY_EXTRA_META,
+  ...TX_V1_OVERLAY_EXTRA_META,
+])
+
+export interface TuffexV1Registry {
+  readonly schemaVersion: '1.0.0'
+  readonly count: number
+  readonly enums: {
+    readonly size: readonly string[]
+    readonly tone: readonly string[]
+    readonly variant: readonly string[]
+    readonly validation: readonly string[]
+    readonly surface: readonly string[]
+    readonly space: readonly string[]
+    readonly fieldLayout: readonly string[]
+  }
+  readonly components: readonly TxComponentMeta[]
+}
+
+export function buildTuffexV1Registry(): TuffexV1Registry {
+  return {
+    schemaVersion: '1.0.0',
+    count: TX_V1_COMPONENT_META.length,
+    enums: {
+      size: TX_SIZES,
+      tone: TX_TONES,
+      variant: TX_VARIANTS,
+      validation: TX_VALIDATION_STATES,
+      surface: TX_SURFACES,
+      space: TX_SPACES,
+      fieldLayout: TX_FIELD_LAYOUTS,
+    },
+    components: TX_V1_COMPONENT_META,
+  }
+}
+
+export interface TuffexMarkupDiagnostic {
+  readonly rule:
+    | 'no-style-block'
+    | 'no-hardcoded-hex'
+    | 'invalid-enum-value'
+    | 'chrome-only-refraction'
+  readonly severity: 'error' | 'warning'
+  readonly message: string
+}
+
+export interface TuffexMarkupValidationResult {
+  readonly valid: boolean
+  readonly diagnostics: readonly TuffexMarkupDiagnostic[]
+}
+
+const ENUM_ATTR_ALLOWLIST: Readonly<Record<string, ReadonlySet<string>>> = {
+  size: new Set(TX_SIZES),
+  tone: new Set(TX_TONES),
+  variant: new Set(TX_VARIANTS),
+  validation: new Set(TX_VALIDATION_STATES),
+  surface: new Set(TX_SURFACES),
+}
+
+const CHROME_COMPONENTS = new Set(
+  TX_V1_COMPONENT_META
+    .filter(meta => meta.surfaceRole === 'chrome')
+    .flatMap(meta => [meta.name, meta.tagName]),
+)
+
+const ALL_COMPONENT_NAMES = new Set(
+  TX_V1_COMPONENT_META.flatMap(meta => [meta.name, meta.tagName]),
+)
+
+/**
+ * Zero-dependency AI guardrail & MCP validator for TuffEx 1.0 templates (Vue / React / HTML WC).
+ * Detects hand-written <style> blocks, raw hex literals in markup, invalid enum props,
+ * and structural chrome/content surface violations (e.g. `surface="refraction"` on a content component).
+ */
+export function validateTuffexV1Markup(source: string): TuffexMarkupValidationResult {
+  const diagnostics: TuffexMarkupDiagnostic[] = []
+
+  if (/<style\b/i.test(source)) {
+    diagnostics.push({
+      rule: 'no-style-block',
+      severity: 'error',
+      message: 'Custom <style> blocks are disallowed in TuffEx 1.0 compositions; compose via Layout Kit, props, and semantic tokens.',
+    })
+  }
+
+  const hexMatches = source.match(/#[0-9a-f]{3,8}\b/gi)
+  if (hexMatches && hexMatches.length > 0) {
+    diagnostics.push({
+      rule: 'no-hardcoded-hex',
+      severity: 'error',
+      message: `Hardcoded hex color literal detected (${hexMatches[0]}). Use semantic --tx-* tokens or TxTone props instead.`,
+    })
+  }
+
+  const tagPattern = /<(Tx[A-Z][A-Za-z0-9]*|tx-[a-z0-9-]+)(?:\s([^>]*))?>/g
+  for (const match of source.matchAll(tagPattern)) {
+    const tag = match[1]!
+    const attrs = match[2] ?? ''
+    if (!ALL_COMPONENT_NAMES.has(tag))
+      continue
+
+    const attrPattern = /\b(size|tone|variant|validation|surface)\s*=\s*["']([^"']+)["']/g
+    for (const attrMatch of attrs.matchAll(attrPattern)) {
+      const attrName = attrMatch[1]!
+      const attrValue = attrMatch[2]!
+      const allowed = ENUM_ATTR_ALLOWLIST[attrName]
+      if (allowed && !allowed.has(attrValue)) {
+        diagnostics.push({
+          rule: 'invalid-enum-value',
+          severity: 'error',
+          message: `Invalid ${attrName}="${attrValue}" on <${tag}>. Allowed: ${Array.from(allowed).join(', ')}.`,
+        })
+      }
+      if (attrName === 'surface' && attrValue === 'refraction' && !CHROME_COMPONENTS.has(tag)) {
+        diagnostics.push({
+          rule: 'chrome-only-refraction',
+          severity: 'warning',
+          message: `Content component <${tag}> should stay solid/elevated/recessed; reserve surface="refraction" for chrome overlays.`,
+        })
+      }
+    }
+  }
+
+  return {
+    valid: diagnostics.every(d => d.severity !== 'error'),
+    diagnostics,
+  }
+}
