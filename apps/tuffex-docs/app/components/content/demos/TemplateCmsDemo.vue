@@ -107,6 +107,11 @@ const DAY = 24 * HOUR
 const FETCH_MS = 350
 const DEFAULT_SORT: DataTableSortState = { key: 'updatedAt', order: 'desc' }
 
+const TABLE_VARS = {
+  '--tx-data-table-row-hover-bg': 'var(--tx-bui-hover)',
+  '--tx-data-table-row-selected-bg': 'color-mix(in srgb, var(--tx-bui-accent) 8%, var(--tx-bg-color))',
+} as const
+
 const AUTHORS: Record<AuthorId, { name: Bi, hue: string }> = {
   lq: { name: { zh: '林乔', en: 'Lin Qiao' }, hue: 'var(--tx-chart-categorical-1, #4290f0)' },
   mo: { name: { zh: 'Mara Okafor', en: 'Mara Okafor' }, hue: 'var(--tx-chart-categorical-6, #d37536)' },
@@ -1336,19 +1341,47 @@ onBeforeUnmount(() => {
   <TemplateFrame :title="copy.frameTitle" :height="580">
     <template #default="{ width: stageW, height: stageH }">
       <StageSize :width="stageW" :height="stageH" @resize="onStageResize" />
-      <div ref="rootRef" class="cms" :class="`is-${mode}`">
-        <header class="cms__head">
-          <div class="cms__heading">
-            <span class="cms__logo" aria-hidden="true"><span class="i-carbon-catalog" /></span>
-            <div class="cms__heading-text">
-              <strong class="cms__title">{{ copy.heading }}</strong>
-              <span class="cms__subtitle">
-                <span v-for="(part, index) in headline" :key="index" class="cms__subtitle-part">{{ part }}</span>
+      <div
+        ref="rootRef"
+        class="box-border grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden bg-tx-base text-[13px] text-tx-primary"
+        :class="mode === 'narrow'
+          ? 'grid-cols-[minmax(0,1fr)] p-3'
+          : mode === 'wide'
+            ? 'grid-cols-[minmax(0,1fr)_340px] gap-x-4 px-5 pt-[18px] pb-4'
+            : 'grid-cols-[minmax(0,1fr)] px-4 pt-3.5 pb-3'"
+      >
+        <header
+          class="flex min-w-0 items-center justify-between"
+          :class="[
+            mode === 'narrow' ? 'gap-2.5' : 'gap-4',
+            mode === 'wide' && 'col-span-2',
+          ]"
+        >
+          <div class="flex min-w-0 items-center gap-2.5">
+            <span
+              class="inline-flex h-8 w-8 flex-none items-center justify-center rounded-[9px] bg-[color-mix(in_srgb,var(--tx-bui-accent)_12%,var(--tx-bg-color))] text-[15px] text-[var(--tx-bui-accent-ink)]"
+              aria-hidden="true"
+            >
+              <span class="i-carbon-catalog" />
+            </span>
+            <div v-if="mode !== 'narrow'" class="flex min-w-0 flex-col gap-0.5">
+              <strong class="text-[15px] font-semibold leading-[1.3]">{{ copy.heading }}</strong>
+              <span class="flex min-w-0 overflow-hidden whitespace-nowrap text-xs text-tx-subtle">
+                <template v-for="(part, index) in headline" :key="index">
+                  <span v-if="index > 0" class="mx-1.5 opacity-60" aria-hidden="true">·</span>
+                  <span>{{ part }}</span>
+                </template>
               </span>
             </div>
           </div>
-          <div class="cms__tools">
-            <div class="cms__search">
+          <div
+            class="flex items-center gap-2"
+            :class="mode === 'narrow' ? 'min-w-0 flex-1 justify-end [&_.tx-button]:min-w-8' : 'flex-none'"
+          >
+            <div
+              class="[&_.tx-input]:w-full"
+              :class="mode === 'narrow' ? 'min-w-0 flex-1' : mode === 'wide' ? 'w-[260px]' : 'w-[220px]'"
+            >
               <TxSearchInput
                 :model-value="pending.search"
                 :placeholder="copy.searchPlaceholder"
@@ -1357,12 +1390,15 @@ onBeforeUnmount(() => {
               />
             </div>
             <TxButton variant="primary" size="sm" icon="i-carbon-add" :aria-label="copy.newPostLabel" @click="openEditor(null)">
-              <span class="cms__new-label">{{ copy.newPost }}</span>
+              <span v-if="mode !== 'narrow'">{{ copy.newPost }}</span>
             </TxButton>
           </div>
         </header>
 
-        <div class="cms__chips">
+        <div
+          class="min-w-0 pt-2.5"
+          :class="mode === 'wide' && 'col-start-1 row-start-2'"
+        >
           <TxFilterChips
             :model-value="pending.status"
             :items="statusItems"
@@ -1371,8 +1407,14 @@ onBeforeUnmount(() => {
           />
         </div>
 
-        <section class="cms__main">
-          <div class="cms__table" :class="{ 'is-loading': showSkeleton }">
+        <section
+          class="relative flex min-h-0 min-w-0 flex-col gap-2.5 pt-1.5"
+          :class="mode === 'wide' && 'col-start-1 row-start-3'"
+        >
+          <div
+            class="flex min-h-0 flex-1 flex-col rounded-xl shadow-[0_0_0_1px_var(--tx-border-color-lighter)] [&_.tx-data-table]:min-h-0 [&_.tx-data-table]:flex-[0_1_auto] [&_.tx-data-table\_\_row.is-skeleton]:cursor-default [&_.tx-data-table\_\_row.is-skeleton]:pointer-events-none [&_.tx-data-table\_\_row.is-skeleton_.tx-data-table\_\_cell--select>*]:invisible [&_.tx-data-table\_\_row.is-focused>.tx-data-table\_\_cell]:bg-[color-mix(in_srgb,var(--tx-bui-accent)_6%,var(--tx-bg-color))] [&_.tx-data-table\_\_row.is-focused>.tx-data-table\_\_cell:first-child]:shadow-[inset_2px_0_0_var(--tx-bui-accent)]"
+            :style="TABLE_VARS"
+          >
             <TxDataTable
               v-model:selected-keys="selectedKeys"
               :columns="columns"
@@ -1390,18 +1432,23 @@ onBeforeUnmount(() => {
               @row-click="onRowClick"
             >
               <template #header-actions>
-                <span class="cms-sr-only">{{ copy.columns.actions }}</span>
+                <span class="sr-only">{{ copy.columns.actions }}</span>
               </template>
 
               <template #cell-title="{ row }">
-                <span v-if="row.skeleton" class="cms-skeleton cms-skeleton--title">
+                <span v-if="row.skeleton" class="inline-flex w-full flex-col items-start gap-1.5">
                   <TxSkeleton width="72%" :height="12" />
                   <TxSkeleton v-if="mode === 'narrow'" width="40%" :height="10" />
                 </span>
-                <span v-else class="cms-title">
-                  <span class="cms-title__line">
-                    <span v-if="row.pinned" class="cms-title__pin i-carbon-pin-filled" role="img" :aria-label="copy.pinned" />
-                    <span class="cms-title__text">{{ L(asArticle(row).title) }}</span>
+                <span v-else class="flex min-w-0 flex-col gap-[3px]">
+                  <span class="flex min-w-0 items-center gap-1.5 [&_.tx-tag]:flex-none">
+                    <span
+                      v-if="row.pinned"
+                      class="i-carbon-pin-filled flex-none text-xs text-[var(--tx-bui-orange)]"
+                      role="img"
+                      :aria-label="copy.pinned"
+                    />
+                    <span class="min-w-0 truncate font-medium">{{ L(asArticle(row).title) }}</span>
                     <TxTag
                       v-if="mode === 'column'"
                       :label="L(SECTION_META[asArticle(row).section].label)"
@@ -1409,7 +1456,7 @@ onBeforeUnmount(() => {
                       variant="soft"
                     />
                   </span>
-                  <span v-if="mode === 'narrow'" class="cms-title__meta">
+                  <span v-if="mode === 'narrow'" class="inline-flex items-center gap-1.5 text-xs text-tx-subtle">
                     <TxDotIndicator
                       :color="STATUS_META[asArticle(row).status].dot"
                       :label="L(STATUS_META[asArticle(row).status].label)"
@@ -1443,38 +1490,38 @@ onBeforeUnmount(() => {
               </template>
 
               <template #cell-author="{ row }">
-                <span v-if="row.skeleton" class="cms-skeleton">
+                <span v-if="row.skeleton" class="inline-flex w-full items-center gap-2">
                   <TxSkeleton variant="circle" width="22px" :height="22" />
                   <TxSkeleton width="56px" :height="10" />
                 </span>
-                <span v-else class="cms-author">
+                <span v-else class="inline-flex min-w-0 items-center gap-2">
                   <TxAvatar
                     :name="authorName(asArticle(row).authorId)"
                     :size="22"
                     :background-color="avatarColors(asArticle(row).authorId).bg"
                     :text-color="avatarColors(asArticle(row).authorId).ink"
                   />
-                  <span class="cms-author__name">{{ authorName(asArticle(row).authorId) }}</span>
+                  <span class="min-w-0 truncate">{{ authorName(asArticle(row).authorId) }}</span>
                 </span>
               </template>
 
               <template #cell-lang="{ row }">
                 <TxSkeleton v-if="row.skeleton" width="36px" :height="10" />
-                <span v-else class="cms-muted">{{ L(LANG_LABEL[asArticle(row).lang]) }}</span>
+                <span v-else class="whitespace-nowrap text-tx-subtle">{{ L(LANG_LABEL[asArticle(row).lang]) }}</span>
               </template>
 
               <template #cell-views="{ row }">
                 <TxSkeleton v-if="row.skeleton" width="40px" :height="10" />
-                <span v-else class="cms-number">{{ asArticle(row).views ? numberFormat.format(asArticle(row).views) : '—' }}</span>
+                <span v-else class="tabular-nums">{{ asArticle(row).views ? numberFormat.format(asArticle(row).views) : '—' }}</span>
               </template>
 
               <template #cell-updatedAt="{ row }">
                 <TxSkeleton v-if="row.skeleton" width="52px" :height="10" />
-                <span v-else class="cms-muted" :title="dateFormat.format(asArticle(row).updatedAt)">{{ relative(asArticle(row).updatedAt) }}</span>
+                <span v-else class="whitespace-nowrap text-tx-subtle" :title="dateFormat.format(asArticle(row).updatedAt)">{{ relative(asArticle(row).updatedAt) }}</span>
               </template>
 
               <template #cell-actions="{ row }">
-                <span v-if="!row.skeleton" class="cms-row-menu" :data-row="asArticle(row).id" @click.stop>
+                <span v-if="!row.skeleton" class="cms-row-menu inline-flex" :data-row="asArticle(row).id" @click.stop>
                   <TxDropdownMenu placement="bottom-end" :min-width="188" @close="onRowMenuClose(asArticle(row).id)">
                     <template #trigger>
                       <TxIconButton
@@ -1484,22 +1531,22 @@ onBeforeUnmount(() => {
                       />
                     </template>
                     <TxDropdownItem @select="onMenu(asArticle(row), 'edit')">
-                      <span class="cms-menu-item"><span class="i-carbon-edit" aria-hidden="true" />{{ copy.menu.edit }}</span>
+                      <span class="inline-flex items-center gap-2"><span class="i-carbon-edit" aria-hidden="true" />{{ copy.menu.edit }}</span>
                     </TxDropdownItem>
                     <TxDropdownItem @select="onMenu(asArticle(row), 'duplicate')">
-                      <span class="cms-menu-item"><span class="i-carbon-copy" aria-hidden="true" />{{ copy.menu.duplicate }}</span>
+                      <span class="inline-flex items-center gap-2"><span class="i-carbon-copy" aria-hidden="true" />{{ copy.menu.duplicate }}</span>
                     </TxDropdownItem>
                     <TxDropdownItem @select="onMenu(asArticle(row), 'publish')">
-                      <span class="cms-menu-item">
+                      <span class="inline-flex items-center gap-2">
                         <span :class="asArticle(row).status === 'published' ? 'i-carbon-undo' : 'i-carbon-send-alt'" aria-hidden="true" />
                         {{ asArticle(row).status === 'published' ? copy.menu.unpublish : copy.menu.publish }}
                       </span>
                     </TxDropdownItem>
                     <TxDropdownItem :disabled="asArticle(row).status === 'archived'" @select="onMenu(asArticle(row), 'archive')">
-                      <span class="cms-menu-item"><span class="i-carbon-archive" aria-hidden="true" />{{ copy.menu.archive }}</span>
+                      <span class="inline-flex items-center gap-2"><span class="i-carbon-archive" aria-hidden="true" />{{ copy.menu.archive }}</span>
                     </TxDropdownItem>
                     <TxDropdownItem danger @select="onMenu(asArticle(row), 'remove')">
-                      <span class="cms-menu-item"><span class="i-carbon-trash-can" aria-hidden="true" />{{ copy.menu.remove }}</span>
+                      <span class="inline-flex items-center gap-2"><span class="i-carbon-trash-can" aria-hidden="true" />{{ copy.menu.remove }}</span>
                     </TxDropdownItem>
                   </TxDropdownMenu>
                 </span>
@@ -1514,7 +1561,7 @@ onBeforeUnmount(() => {
                   @primary="clearFilters"
                 >
                   <template #icon>
-                    <span class="cms-empty-icon i-carbon-document-unknown" aria-hidden="true" />
+                    <span class="i-carbon-document-unknown text-[28px] text-tx-muted" aria-hidden="true" />
                   </template>
                 </TxSearchEmpty>
               </template>
@@ -1523,8 +1570,11 @@ onBeforeUnmount(() => {
 
           <div
             ref="toastRef"
-            class="cms__toast"
-            :class="{ 'is-open': toast.open }"
+            class="absolute bottom-11 z-[8]"
+            :class="[
+              mode === 'narrow' ? 'right-2 w-[calc(100%-16px)]' : 'right-3 w-[min(340px,calc(100%-24px))]',
+              toast.open ? 'pointer-events-auto' : 'pointer-events-none',
+            ]"
             :inert="toast.open ? undefined : true"
             @pointerenter="holdToast"
             @pointerleave="onToastLeave"
@@ -1532,22 +1582,32 @@ onBeforeUnmount(() => {
             @focusout="onToastFocusOut"
           >
             <TxToastPanel :open="toast.open" :stack="0" side="above" :tether-length="12" :aria-label="copy.toastLabel">
-              <div class="cms-toast">
-                <span class="cms-toast__icon" :class="toast.icon" aria-hidden="true" />
-                <span class="cms-toast__text">{{ toast.text }}</span>
-                <button v-if="toast.undoable" type="button" class="cms-toast__action" @click="undo">
+              <div class="flex items-center gap-2 text-[13px]">
+                <span class="flex-none text-[15px] text-[var(--tx-bui-green)]" :class="toast.icon" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate">{{ toast.text }}</span>
+                <button
+                  v-if="toast.undoable"
+                  type="button"
+                  class="inline-flex flex-none cursor-pointer items-center justify-center rounded-md border-0 bg-transparent px-2 py-[3px] font-inherit text-xs font-medium text-[var(--tx-bui-accent-ink)] hover:bg-[var(--tx-bui-accent-tint)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                  @click="undo"
+                >
                   {{ copy.undo }}
                 </button>
-                <button type="button" class="cms-toast__close" :aria-label="copy.dismiss" @click="closeToast">
+                <button
+                  type="button"
+                  class="inline-flex h-[22px] w-[22px] flex-none cursor-pointer items-center justify-center rounded-md border-0 bg-transparent font-inherit text-tx-subtle hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                  :aria-label="copy.dismiss"
+                  @click="closeToast"
+                >
                   <span class="i-carbon-close" aria-hidden="true" />
                 </button>
               </div>
             </TxToastPanel>
           </div>
 
-          <footer class="cms__foot">
-            <div v-if="selectedKeys.length" class="cms__bulk">
-              <span class="cms__bulk-count">{{ copy.selected(selectedKeys.length) }}</span>
+          <footer class="flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <div v-if="selectedKeys.length" class="flex flex-wrap items-center gap-1.5">
+              <span class="mr-1 text-xs font-medium text-[var(--tx-bui-accent-ink)]">{{ copy.selected(selectedKeys.length) }}</span>
               <TxButton size="sm" variant="secondary" icon="i-carbon-send-alt" @click="bulk('publish')">
                 {{ copy.bulk.publish }}
               </TxButton>
@@ -1557,12 +1617,17 @@ onBeforeUnmount(() => {
               <TxButton size="sm" variant="danger" icon="i-carbon-trash-can" @click="bulk('remove')">
                 {{ copy.bulk.remove }}
               </TxButton>
-              <button type="button" class="cms__text-button" @click="selectedKeys = []">
+              <button
+                type="button"
+                class="cursor-pointer rounded-md border-0 bg-transparent px-1.5 py-1 font-inherit text-xs text-tx-subtle hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                @click="selectedKeys = []"
+              >
                 {{ copy.bulk.clear }}
               </button>
             </div>
-            <span v-else class="cms__summary">{{ copy.summary(resultRows.length, shownPage, pageCount) }}</span>
+            <span v-else class="text-xs tabular-nums text-tx-subtle">{{ copy.summary(resultRows.length, shownPage, pageCount) }}</span>
             <TxPagination
+              :style="{ '--tx-pagination-radius': '8px' }"
               :current-page="pending.page"
               :page-size="pageSize"
               :total="resultRows.length"
@@ -1579,9 +1644,13 @@ onBeforeUnmount(() => {
           </footer>
         </section>
 
-        <aside v-if="mode === 'wide'" class="cms__inspector" :aria-label="copy.inspectorLabel">
+        <aside
+          v-if="mode === 'wide'"
+          class="col-start-2 row-span-2 row-start-2 mt-2.5 flex min-h-0 flex-col gap-3 overflow-y-auto rounded-xl bg-tx-recessed p-4 shadow-[0_0_0_1px_var(--tx-border-color-lighter)]"
+          :aria-label="copy.inspectorLabel"
+        >
           <template v-if="focused">
-            <div class="cms-inspector__bar">
+            <div class="flex flex-wrap items-center gap-1.5">
               <TxStatusBadge
                 size="sm"
                 :text="L(STATUS_META[focused.status].label)"
@@ -1589,10 +1658,10 @@ onBeforeUnmount(() => {
                 :icon="STATUS_META[focused.status].icon"
               />
               <TxTag :label="L(SECTION_META[focused.section].label)" :color="SECTION_META[focused.section].color" variant="soft" />
-              <span class="cms-inspector__lang">{{ L(LANG_LABEL[focused.lang]) }}</span>
+              <span class="ml-auto text-xs text-tx-subtle">{{ L(LANG_LABEL[focused.lang]) }}</span>
             </div>
-            <strong class="cms-inspector__title">{{ L(focused.title) }}</strong>
-            <span class="cms-inspector__link">
+            <strong class="text-[15px] font-semibold leading-[1.4]">{{ L(focused.title) }}</strong>
+            <span class="-mt-1.5 flex min-w-0">
               <TxCellLink
                 :href="postHref(focused)"
                 :label="`/blog/${focused.slug}`"
@@ -1600,20 +1669,20 @@ onBeforeUnmount(() => {
                 @open="onOpenLink(focused)"
               />
             </span>
-            <p class="cms-inspector__summary">
+            <p class="m-0 text-[13px] leading-[1.6] text-tx-regular">
               {{ L(focused.summary) }}
             </p>
 
             <TxDescriptions size="sm">
               <TxDescriptionsItem :label="copy.meta.author">
-                <span class="cms-author">
+                <span class="inline-flex min-w-0 items-center gap-2">
                   <TxAvatar
                     :name="authorName(focused.authorId)"
                     :size="20"
                     :background-color="avatarColors(focused.authorId).bg"
                     :text-color="avatarColors(focused.authorId).ink"
                   />
-                  <span class="cms-author__name">{{ authorName(focused.authorId) }}</span>
+                  <span class="min-w-0 truncate">{{ authorName(focused.authorId) }}</span>
                 </span>
               </TxDescriptionsItem>
               <TxDescriptionsItem :label="copy.meta.updated">
@@ -1623,20 +1692,20 @@ onBeforeUnmount(() => {
                 {{ focused.publishAt === null ? copy.meta.unscheduled : dateFormat.format(focused.publishAt) }}
               </TxDescriptionsItem>
               <TxDescriptionsItem :label="copy.meta.views">
-                <span class="cms-number">{{ focused.views ? numberFormat.format(focused.views) : '—' }}</span>
+                <span class="tabular-nums">{{ focused.views ? numberFormat.format(focused.views) : '—' }}</span>
               </TxDescriptionsItem>
             </TxDescriptions>
 
-            <div v-if="focused.tags.length" class="cms-inspector__tags">
+            <div v-if="focused.tags.length" class="flex flex-wrap gap-1">
               <TxTag v-for="tag in focused.tags" :key="tag" :label="`#${tag}`" variant="plain" />
             </div>
 
-            <div class="cms-inspector__preview">
-              <span class="cms-inspector__preview-label">{{ copy.preview }}</span>
+            <div class="flex min-h-[140px] flex-1 flex-col gap-1.5 overflow-auto rounded-[10px] bg-tx-base px-3.5 py-3 shadow-[0_0_0_1px_var(--tx-border-color-lighter)] [&_.markdown-body]:!text-[13px] [&_.markdown-body]:!leading-[1.65] [&_.markdown-body_h2]:mt-3 [&_.markdown-body_h2]:mb-1.5 [&_.markdown-body_h2]:text-sm">
+              <span class="text-xs font-medium text-tx-subtle">{{ copy.preview }}</span>
               <TxMarkdownView :content="L(focused.body)" />
             </div>
 
-            <div class="cms-inspector__actions">
+            <div class="flex gap-2">
               <TxButton variant="primary" size="sm" icon="i-carbon-edit" @click="openEditor(focused)">
                 {{ copy.edit }}
               </TxButton>
@@ -1647,13 +1716,13 @@ onBeforeUnmount(() => {
           </template>
           <TxNoSelection v-else size="small" :title="copy.noSelection" :description="copy.noSelectionDesc">
             <template #icon>
-              <span class="cms-empty-icon i-carbon-document-blank" aria-hidden="true" />
+              <span class="i-carbon-document-blank text-[28px] text-tx-muted" aria-hidden="true" />
             </template>
           </TxNoSelection>
         </aside>
 
         <TxDrawer v-model:visible="drawerOpen" :title="editorTitle" :close-label="copy.closeDrawer" size="min(560px, 94vw)">
-          <div class="cms-editor">
+          <div class="[&_.tx-flat-radio]:w-fit [&_.tx-flat-radio]:flex-none [&_.tuff-select]:w-full">
             <TxForm ref="formRef" :key="draft.id" :model="draft" :rules="rules" label-position="top">
               <TxFormItem :label="copy.form.title" prop="title">
                 <template #default="{ id, ariaInvalid, ariaDescribedby }">
@@ -1677,13 +1746,13 @@ onBeforeUnmount(() => {
                     :aria-describedby="ariaDescribedby"
                   >
                     <template #prefix>
-                      <span class="cms-editor__prefix">/blog/</span>
+                      <span class="mr-0.5 font-mono text-xs text-tx-muted">/blog/</span>
                     </template>
                   </TxInput>
                 </template>
               </TxFormItem>
 
-              <div class="cms-editor__pair">
+              <div class="grid grid-cols-1 gap-3.5 min-[460px]:grid-cols-2">
                 <TxFormItem :label="copy.form.section">
                   <TxSelect v-model="draft.section" :options="sectionOptions" />
                 </TxFormItem>
@@ -1696,7 +1765,7 @@ onBeforeUnmount(() => {
                 <TxTagInput v-model="draft.tags" :max="5" :placeholder="copy.form.tagsPlaceholder" />
               </TxFormItem>
 
-              <div class="cms-editor__pair">
+              <div class="grid grid-cols-1 gap-3.5 min-[460px]:grid-cols-2">
                 <TxFormItem :label="copy.form.publishAt">
                   <TxDatePicker
                     v-model="draft.publishDate"
@@ -1714,7 +1783,7 @@ onBeforeUnmount(() => {
                 </TxFormItem>
               </div>
 
-              <div class="cms-editor__switches">
+              <div class="flex flex-wrap gap-x-6 gap-y-2.5">
                 <TuffSwitch v-model="draft.pinned" :label="copy.form.pinned" />
                 <TuffSwitch v-model="draft.comments" :label="copy.form.comments" />
               </div>
@@ -1731,7 +1800,7 @@ onBeforeUnmount(() => {
               </TxFormItem>
 
               <TxFormItem :label="copy.form.body">
-                <div class="cms-editor__body">
+                <div class="[&_.tx-textarea]:w-full [&_.tx-textarea\_\_field]:font-mono [&_.tx-textarea\_\_field]:text-xs [&_.tx-textarea\_\_field]:leading-[1.6]">
                   <TxTextarea v-model="draft.body" :rows="9" />
                 </div>
               </TxFormItem>
@@ -1739,14 +1808,14 @@ onBeforeUnmount(() => {
           </div>
 
           <template #footer="{ close }">
-            <div class="cms-editor__footer">
+            <div class="flex items-center justify-end gap-2">
               <TxButton variant="ghost" size="sm" @click="close()">
                 {{ copy.cancel }}
               </TxButton>
               <TxSplitButton variant="primary" size="sm" icon="i-carbon-save" menu-icon="i-carbon-chevron-down" :menu-width="176" @click="save()">
                 {{ copy.save }}
                 <template #menu="{ close: closeMenu }">
-                  <div class="cms-editor__save-menu">
+                  <div class="flex flex-col gap-1 [&_.tx-button]:justify-start">
                     <TxButton size="sm" plain block icon="i-carbon-document" @click="closeMenu(); save('draft')">
                       {{ copy.saveAs.draft }}
                     </TxButton>
@@ -1766,604 +1835,3 @@ onBeforeUnmount(() => {
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.cms {
-  display: grid;
-  height: 100%;
-  box-sizing: border-box;
-  grid-template-areas:
-    'head'
-    'chips'
-    'main';
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr);
-  padding: 14px 16px 12px;
-  background: var(--tx-bg-color, #fff);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-/* Header ---------------------------------------------------------------- */
-
-.cms__head {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  grid-area: head;
-}
-
-.cms__heading {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 10px;
-}
-
-.cms__logo {
-  display: inline-flex;
-  width: 32px;
-  height: 32px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--tx-bui-accent, #0285ff) 12%, var(--tx-bg-color, #fff));
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 15px;
-}
-
-.cms__heading-text {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.cms__title {
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
-.cms__subtitle {
-  display: flex;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.cms__subtitle-part + .cms__subtitle-part::before {
-  margin: 0 6px;
-  content: '·';
-  opacity: 0.6;
-}
-
-.cms__tools {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-}
-
-.cms__search {
-  width: 220px;
-}
-
-.cms__search :deep(.tx-input) {
-  width: 100%;
-}
-
-.cms__chips {
-  min-width: 0;
-  padding-top: 10px;
-  grid-area: chips;
-}
-
-/* Table ------------------------------------------------------------------ */
-
-.cms__main {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 6px;
-  grid-area: main;
-}
-
-.cms__table {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-  border-radius: 12px;
-  box-shadow: 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-
-  /* Neutral paper rather than an accent-tinted list, like the records demo. */
-  --tx-data-table-row-hover-bg: var(--tx-bui-hover, #f4f5f6);
-  --tx-data-table-row-selected-bg: color-mix(in srgb, var(--tx-bui-accent, #0285ff) 8%, var(--tx-bg-color, #fff));
-}
-
-/* The table is its own scroll container (sticky header); flex sizing, not a
-   measured max-height, keeps it inside the stage at every size. */
-.cms__table :deep(.tx-data-table) {
-  min-height: 0;
-  flex: 0 1 auto;
-}
-
-.cms__table :deep(.tx-data-table__row.is-skeleton) {
-  cursor: default;
-  pointer-events: none;
-}
-
-.cms__table :deep(.tx-data-table__row.is-skeleton .tx-data-table__cell--select > *) {
-  visibility: hidden;
-}
-
-.cms__table :deep(.tx-data-table__row.is-focused > .tx-data-table__cell) {
-  background: color-mix(in srgb, var(--tx-bui-accent, #0285ff) 6%, var(--tx-bg-color, #fff));
-}
-
-.cms__table :deep(.tx-data-table__row.is-focused > .tx-data-table__cell:first-child) {
-  box-shadow: inset 2px 0 0 var(--tx-bui-accent, #0285ff);
-}
-
-.cms-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-}
-
-.cms-skeleton {
-  display: inline-flex;
-  width: 100%;
-  align-items: center;
-  gap: 8px;
-}
-
-.cms-skeleton--title {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-}
-
-.cms-title {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.cms-title__line {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-}
-
-.cms-title__pin {
-  flex: none;
-  color: var(--tx-bui-orange, #ef720c);
-  font-size: 12px;
-}
-
-.cms-title__text {
-  min-width: 0;
-  overflow: hidden;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cms-title__line :deep(.tx-tag) {
-  flex: none;
-}
-
-.cms-title__meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.cms-author {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-}
-
-.cms-author__name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cms-muted {
-  color: var(--tx-text-color-secondary, #909399);
-  white-space: nowrap;
-}
-
-.cms-number {
-  font-variant-numeric: tabular-nums;
-}
-
-.cms-row-menu {
-  display: inline-flex;
-}
-
-.cms-menu-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.cms-empty-icon {
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-size: 28px;
-}
-
-/* Footer ------------------------------------------------------------------ */
-
-.cms__foot {
-  display: flex;
-  min-height: 32px;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-}
-
-.cms__summary {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.cms__bulk {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.cms__bulk-count {
-  margin-right: 4px;
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.cms__text-button {
-  padding: 4px 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--tx-text-color-secondary, #909399);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-}
-
-.cms__text-button:hover {
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.cms__text-button:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-.cms__foot :deep(.tx-pagination) {
-  --tx-pagination-radius: 8px;
-}
-
-/* Toast ------------------------------------------------------------------- */
-
-.cms__toast {
-  position: absolute;
-  z-index: 8;
-  right: 12px;
-  bottom: 44px;
-  width: min(340px, calc(100% - 24px));
-  pointer-events: none;
-}
-
-.cms__toast.is-open {
-  pointer-events: auto;
-}
-
-.cms-toast {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.cms-toast__icon {
-  flex: none;
-  color: var(--tx-bui-green, #189a4d);
-  font-size: 15px;
-}
-
-.cms-toast__text {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cms-toast__action,
-.cms-toast__close {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  cursor: pointer;
-  font: inherit;
-}
-
-.cms-toast__action {
-  padding: 3px 8px;
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.cms-toast__action:hover {
-  background: var(--tx-bui-accent-tint, #e9f3ff);
-}
-
-.cms-toast__close {
-  width: 22px;
-  height: 22px;
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.cms-toast__close:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-}
-
-.cms-toast__action:focus-visible,
-.cms-toast__close:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-/* Inspector (wide) -------------------------------------------------------- */
-
-.cms__inspector {
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  overflow-y: auto;
-  border-radius: 12px;
-  background: var(--tx-fill-color-lighter, #fafafa);
-  box-shadow: 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  grid-area: inspector;
-}
-
-.cms-inspector__bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.cms-inspector__lang {
-  margin-left: auto;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.cms-inspector__title {
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.cms-inspector__link {
-  display: flex;
-  min-width: 0;
-  margin-top: -6px;
-}
-
-.cms-inspector__summary {
-  margin: 0;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.cms-inspector__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.cms-inspector__preview {
-  display: flex;
-  min-height: 140px;
-  flex: 1;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
-  overflow: auto;
-  border-radius: 10px;
-  background: var(--tx-bg-color, #fff);
-  box-shadow: 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-}
-
-.cms-inspector__preview-label {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.cms-inspector__preview :deep(.markdown-body) {
-  font-size: 13px;
-  line-height: 1.65;
-}
-
-.cms-inspector__preview :deep(.markdown-body h2) {
-  margin: 12px 0 6px;
-  font-size: 14px;
-}
-
-.cms-inspector__actions {
-  display: flex;
-  gap: 8px;
-}
-
-/* Editor drawer ----------------------------------------------------------- */
-
-/* The segmented control stretches its track by default, leaving its three
-   options bunched on the left of an empty bar. */
-.cms-editor :deep(.tx-flat-radio) {
-  width: fit-content;
-  flex: none;
-}
-
-.cms-editor__body :deep(.tx-textarea) {
-  width: 100%;
-}
-
-.cms-editor :deep(.tuff-select) {
-  width: 100%;
-}
-
-.cms-editor__prefix {
-  margin-right: 2px;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-family: var(--tx-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 12px;
-}
-
-/* The editor renders inside TxDrawer, which teleports out of the stage, so a
-   `@container template` rule never reaches it: it measures its own width. */
-.cms-editor {
-  container: cms-editor / inline-size;
-}
-
-.cms-editor__pair {
-  display: grid;
-  gap: 14px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-/* After the base rule: a container query adds no specificity, so placed before
-   it the two-column declaration would win at every width. */
-@container cms-editor (max-width: 419px) {
-  .cms-editor__pair {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.cms-editor__switches {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 24px;
-}
-
-.cms-editor__body :deep(.tx-textarea__field) {
-  font-family: var(--tx-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.cms-editor__footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.cms-editor__save-menu {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.cms-editor__save-menu :deep(.tx-button) {
-  justify-content: flex-start;
-}
-
-/* Layout ------------------------------------------------------------------ */
-
-@container template (max-width: 639px) {
-  .cms {
-    padding: 12px;
-  }
-
-  .cms__head {
-    gap: 10px;
-  }
-
-  .cms__search {
-    width: auto;
-    min-width: 0;
-    flex: 1;
-  }
-
-  .cms__tools {
-    min-width: 0;
-    flex: 1;
-    justify-content: flex-end;
-  }
-
-  .cms__heading-text {
-    display: none;
-  }
-
-  .cms__new-label {
-    display: none;
-  }
-
-  .cms__tools :deep(.tx-button) {
-    min-width: 32px;
-  }
-
-  .cms__toast {
-    right: 8px;
-    width: calc(100% - 16px);
-  }
-}
-
-@container template (min-width: 960px) {
-  .cms {
-    column-gap: 16px;
-    grid-template-areas:
-      'head head'
-      'chips inspector'
-      'main inspector';
-    grid-template-columns: minmax(0, 1fr) 340px;
-    grid-template-rows: auto auto minmax(0, 1fr);
-    padding: 18px 20px 16px;
-  }
-
-  .cms__inspector {
-    margin-top: 10px;
-  }
-
-  .cms__search {
-    width: 260px;
-  }
-}
-</style>

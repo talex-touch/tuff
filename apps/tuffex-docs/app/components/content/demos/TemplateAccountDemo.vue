@@ -256,33 +256,43 @@ defineExpose({ resetDemo })
 <template>
   <TemplateFrame :title="copy.frameTitle" :height="620">
     <template #default="{ width: stageSlotWidth }">
-      <div class="account">
+      <div
+        class="relative flex h-full min-h-0 flex-col gap-4 overflow-hidden bg-tx-base text-tx-primary motion-reduce:[&_*]:transition-none"
+        :class="mode === 'narrow' ? 'p-3' : mode === 'wide' ? 'px-7 py-6' : 'p-5'"
+      >
         <StageSize :width="stageSlotWidth" @resize="onStageResize" />
 
-        <header class="account__head">
+        <header class="flex shrink-0 items-center gap-3.5">
           <TxAvatar :name="L(NAME)" :size="56" />
-          <div class="account__who">
-            <strong class="account__name">{{ L(NAME) }}</strong>
-            <span class="account__mail">{{ EMAIL }}</span>
-            <span class="account__meta">
+          <div class="flex min-w-0 flex-col gap-0.5">
+            <strong class="text-base font-semibold text-tx-primary">{{ L(NAME) }}</strong>
+            <span class="text-[13px] text-tx-subtle">{{ EMAIL }}</span>
+            <span class="flex flex-wrap items-center gap-2">
               <TxStatusBadge size="sm" :text="copy.verified" status="success" icon="i-carbon-checkmark-filled" />
-              <span class="account__muted">{{ copy.lastSignIn(copy.minutes(12)) }}</span>
+              <span class="text-[13px] text-tx-subtle">{{ copy.lastSignIn(copy.minutes(12)) }}</span>
             </span>
           </div>
         </header>
 
-        <TxTabs v-model="tab" :placement="tabPlacement" :content-padding="0" borderless indicator-variant="block">
+        <TxTabs
+          v-model="tab"
+          class="min-h-0 flex-1"
+          :placement="tabPlacement"
+          :content-padding="0"
+          borderless
+          indicator-variant="block"
+        >
           <TxTabItemGroup name="Account">
             <TxTabItem name="profile" :icon-class="copy.tabIcons.profile">
               <template #name>
                 {{ copy.tabs.profile }}
               </template>
-              <div class="account__panel">
+              <div class="flex flex-col gap-3 pt-3">
                 <TuffInput v-model="profile.displayName" :aria-label="copy.profile.name" :placeholder="copy.profile.nameHint" />
                 <TuffInput :model-value="USERNAME" :aria-label="copy.profile.username" readonly />
                 <TuffInput :model-value="EMAIL" :aria-label="copy.profile.email" readonly />
                 <TxTextarea v-model="profile.bio" :aria-label="copy.profile.bio" :rows="3" resize="none" :placeholder="copy.profile.bioHint" />
-                <div class="account__actions">
+                <div class="flex justify-end">
                   <TxButton variant="primary" size="sm" @click="saveProfile">
                     {{ copy.profile.save }}
                   </TxButton>
@@ -294,7 +304,7 @@ defineExpose({ resetDemo })
               <template #name>
                 {{ copy.tabs.security }}
               </template>
-              <div class="account__panel">
+              <div class="flex flex-col gap-3 pt-3">
                 <TxGroupBlock :name="copy.security.twoFactor" :description="copy.security.twoFactorDesc" default-icon="i-carbon-locked" :collapsible="false">
                   <TxBlockSlot :title="copy.security.twoFactor" :description="twoFactor ? copy.security.on : copy.security.off" default-icon="i-carbon-security">
                     <TuffSwitch v-model="twoFactor" :aria-label="copy.security.twoFactor" />
@@ -312,7 +322,7 @@ defineExpose({ resetDemo })
               <template #name>
                 {{ copy.tabs.sessions }}
               </template>
-              <div class="account__panel">
+              <div class="flex flex-col gap-3 pt-3">
                 <TxDataTable
                   :columns="tableColumns"
                   :data="sessions"
@@ -321,19 +331,19 @@ defineExpose({ resetDemo })
                   sticky-header
                 >
                   <template #cell-device="{ row }">
-                    <span class="account__device">
+                    <span class="inline-flex flex-wrap items-center gap-1.5">
                       <span>{{ L(row.device) }}</span>
                       <TxTag v-if="row.current" :label="copy.sessions.current" variant="soft" />
                     </span>
                   </template>
                   <template #cell-app="{ row }">
-                    <span class="account__muted">{{ row.app }}</span>
+                    <span class="text-[13px] text-tx-subtle">{{ row.app }}</span>
                   </template>
                   <template #cell-location="{ row }">
-                    <span class="account__muted">{{ L(row.location) }}</span>
+                    <span class="text-[13px] text-tx-subtle">{{ L(row.location) }}</span>
                   </template>
                   <template #cell-lastActive="{ row }">
-                    <span class="account__muted">{{ row.current ? copy.sessions.now : copy.minutes(row.minutesAgo) }}</span>
+                    <span class="text-[13px] text-tx-subtle">{{ row.current ? copy.sessions.now : copy.minutes(row.minutesAgo) }}</span>
                   </template>
                   <template #cell-actions="{ row }">
                     <TxIconButton
@@ -346,12 +356,14 @@ defineExpose({ resetDemo })
                   </template>
                 </TxDataTable>
 
-                <TxCard variant="dashed" :padding="16" :radius="14" class="account__danger">
-                  <strong class="account__danger-title">{{ copy.sessions.danger }}</strong>
-                  <span class="account__muted">{{ copy.sessions.dangerDesc }}</span>
-                  <TxButton variant="danger" size="sm" :disabled="otherSessions.length === 0" @click="askRemoveOthers">
-                    {{ copy.sessions.removeOthers(otherSessions.length) }}
-                  </TxButton>
+                <TxCard variant="dashed" :padding="16" :radius="14">
+                  <TxStack direction="vertical" :gap="8" align="start">
+                    <strong class="text-sm font-semibold text-tx-danger">{{ copy.sessions.danger }}</strong>
+                    <span class="text-[13px] text-tx-subtle">{{ copy.sessions.dangerDesc }}</span>
+                    <TxButton variant="danger" size="sm" :disabled="otherSessions.length === 0" @click="askRemoveOthers">
+                      {{ copy.sessions.removeOthers(otherSessions.length) }}
+                    </TxButton>
+                  </TxStack>
                 </TxCard>
               </div>
             </TxTabItem>
@@ -360,7 +372,7 @@ defineExpose({ resetDemo })
               <template #name>
                 {{ copy.tabs.notifications }}
               </template>
-              <div class="account__panel">
+              <div class="flex flex-col gap-3 pt-3">
                 <TxGroupBlock :name="copy.notifications.product" default-icon="i-carbon-notification" :collapsible="false">
                   <TxBlockSlot :title="copy.notifications.product" :description="copy.notifications.productDesc" default-icon="i-carbon-rocket">
                     <TuffSwitch v-model="notify.product" :aria-label="copy.notifications.product" />
@@ -381,9 +393,9 @@ defineExpose({ resetDemo })
         </TxTabs>
 
         <TxModal v-model="confirmOpen" :title="modal.title">
-          <p class="account__modal-body">
-{{ modal.body }}
-</p>
+          <p class="m-0 text-sm leading-[1.6] text-tx-regular">
+            {{ modal.body }}
+          </p>
           <template #footer>
             <TxButton size="sm" variant="ghost" @click="confirmOpen = false">
               {{ copy.modal.cancel }}
@@ -401,102 +413,3 @@ defineExpose({ resetDemo })
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.account {
-  position: relative;
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-  gap: 16px;
-  padding: 20px;
-}
-
-.account__head {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.account__who {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.account__name {
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.account__mail,
-.account__muted {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 13px;
-}
-
-.account__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.account__panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-top: 12px;
-}
-
-.account__actions {
-  display: flex;
-  justify-content: flex-end;
-}
-
-.account__device {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.account__danger {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.account__danger-title {
-  color: var(--tx-color-danger, #f56c6c);
-  font-size: 14px;
-}
-
-.account__modal-body {
-  margin: 0;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 14px;
-  line-height: 1.6;
-}
-
-@container template (max-width: 639px) {
-  .account {
-    padding: 12px;
-  }
-}
-
-@container template (min-width: 960px) {
-  .account {
-    padding: 24px 28px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .account * {
-    transition: none;
-  }
-}
-</style>

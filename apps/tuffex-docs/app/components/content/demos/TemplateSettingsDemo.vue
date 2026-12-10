@@ -565,23 +565,31 @@ defineExpose({ resetDemo })
 const tabsAnimation = computed(() => (reducedMotion.value
   ? { size: false, nav: false, indicator: false, content: false }
   : undefined))
+
+function isNarrow(width: number): boolean {
+  return width > 0 && width < 640
+}
+
+const DESK_BG = 'radial-gradient(70% 80% at 15% 20%, color-mix(in srgb, var(--tx-color-primary) 42%, transparent), transparent 70%), radial-gradient(60% 70% at 90% 90%, color-mix(in srgb, var(--tx-color-warning) 34%, transparent), transparent 70%), var(--tx-bg-color-page)'
 </script>
 
 <template>
   <TemplateFrame :title="copy.title" @enter="onEnter">
     <template #default="{ width }">
       <div
-        class="settings"
-        :class="{ 'is-narrow': width > 0 && width < 640 }"
+        class="flex h-full min-h-0 min-w-0 overflow-hidden bg-tx-base text-[13px] text-tx-primary [--settings-line:var(--tx-border-color-lighter)] [--settings-nav:color-mix(in_srgb,var(--tx-fill-color-lighter)_70%,var(--tx-bg-color))]"
         @keydown="stopAutoplay"
         @pointerdown="stopAutoplay"
       >
         <!-- Below 640px the tabs move to the top: `navMinWidth` is an inline
              style, so only the prop can change it, not a container query. -->
         <TxTabs
-          class="settings__tabs"
+          class="min-h-0 min-w-0 flex-1 [&_.tx-tabs\_\_nav]:bg-[var(--settings-nav)] [&_.tx-tabs\_\_group-name]:px-4 [&_.tx-tabs\_\_group-name]:pb-0.5 [&_.tx-tabs\_\_group-name]:pt-2 [&_.tx-tabs\_\_group-name]:text-xs [&_.tx-tabs\_\_group-name]:font-medium [&_.tx-tab-item\_\_icon]:text-base [&_.tx-tab-header]:[--fake-color:var(--tx-bg-color)] [&_.tx-tab-header]:[--fake-opacity:1] [&_.tx-group-block]:mb-0 [&_.tx-group-block\_\_body_.tx-block-slot_.tx-block-slot\_\_slot]:mr-0 [&_.tx-block-slot\_\_content]:cursor-default"
+          :class="isNarrow(width)
+            ? '[&_.tx-tabs\_\_nav]:border-b-[var(--settings-line)] [&_.tx-tabs\_\_nav]:shadow-none [&_.tx-tabs\_\_group]:contents [&_.tx-tabs\_\_group-name]:hidden [&_.tx-tabs\_\_nav-inner]:px-1 [&_.tx-tabs\_\_nav-inner]:pb-0 [&_.tx-tabs\_\_nav-inner]:pt-1 [&_.tx-tab-item]:mx-0.5 [&_.tx-tab-item]:my-1 [&_.tx-tab-item]:flex-none [&_.tx-tab-item]:px-2.5 [&_.tx-tab-item]:py-[7px] [&_.tx-block-slot]:h-auto [&_.tx-block-slot]:min-h-[56px] [&_.tx-block-slot]:flex-wrap [&_.tx-block-slot]:gap-x-3 [&_.tx-block-slot]:gap-y-2 [&_.tx-block-slot]:px-3 [&_.tx-block-slot]:py-2.5 [&_.tx-block-slot\_\_content]:[flex:1_1_160px] [&_.tx-block-slot\_\_content>.tuff-icon]:hidden'
+            : '[&_.tx-tabs\_\_nav]:[box-shadow:inset_-1px_0_0_var(--settings-line)] [&_.tx-tabs\_\_nav-inner]:pt-1.5 [&_.tx-tab-item]:mx-2 [&_.tx-tab-item]:my-0.5 [&_.tx-tab-item]:px-2.5 [&_.tx-tab-item]:py-[7px]'"
           :model-value="page"
-          :placement="width > 0 && width < 640 ? 'top' : 'left'"
+          :placement="isNarrow(width) ? 'top' : 'left'"
           :nav-min-width="width >= 960 ? 216 : 184"
           :nav-max-width="width >= 960 ? 216 : 184"
           :content-padding="0"
@@ -592,19 +600,27 @@ const tabsAnimation = computed(() => (reducedMotion.value
           @update:model-value="setPage"
         >
           <template #nav-right>
-            <div class="settings__version">
-              <i class="i-carbon-checkmark-outline" aria-hidden="true" />
+            <div
+              class="items-center gap-1.5 px-2 py-3 text-xs text-tx-subtle"
+              :class="isNarrow(width) ? 'hidden' : 'flex'"
+            >
+              <i class="i-carbon-checkmark-outline text-tx-success" aria-hidden="true" />
               {{ copy.version }}
             </div>
           </template>
 
           <TxTabHeader>
-            <div class="settings__header">
-              <i :class="PAGE_ICONS[page]" class="settings__header-icon" aria-hidden="true" />
-              <h3>{{ copy.pages[page] }}</h3>
+            <div
+              class="flex h-[52px] w-full items-center gap-2.5 pr-3 [box-shadow:inset_0_-1px_0_var(--settings-line)]"
+              :class="isNarrow(width) ? 'pl-3.5 [&_.tx-button]:px-2' : width >= 960 ? 'pl-7' : 'pl-5'"
+            >
+              <i :class="PAGE_ICONS[page]" class="text-[17px] text-tx-subtle" aria-hidden="true" />
+              <h3 class="m-0 mr-auto text-[15px] font-semibold">
+                {{ copy.pages[page] }}
+              </h3>
               <!-- A hint, not a badge: each state morphs out of the last and
                    the change is announced politely. -->
-              <TxStatusHint class="settings__save" :text="copy.save[saveState]" :tone="saveTone" size="sm">
+              <TxStatusHint :text="copy.save[saveState]" :tone="saveTone" size="sm">
                 <template #icon>
                   <i :class="saveIcon" />
                 </template>
@@ -620,12 +636,15 @@ const tabsAnimation = computed(() => (reducedMotion.value
               <template #name>
                 {{ copy.pages.general }}
               </template>
-              <div class="settings__page">
+              <div
+                class="flex flex-col gap-3"
+                :class="isNarrow(width) ? 'p-3' : width >= 960 ? 'px-7 pb-7 pt-5' : 'px-5 pb-5 pt-4'"
+              >
                 <TxGroupBlock :name="copy.appearance.name" :description="copy.appearance.desc" default-icon="i-carbon-color-palette" :collapsible="false">
                   <!-- Raised above the rows after it: TxFlatSelect opens in
                        place, and each row is its own stacking context. -->
-                  <TxBlockSlot class="settings__row--raised" :title="copy.language.title" :description="copy.language.desc" default-icon="i-carbon-earth">
-                    <div class="settings__control settings__control--flat">
+                  <TxBlockSlot class="[--fake-fix-index:2]" :title="copy.language.title" :description="copy.language.desc" default-icon="i-carbon-earth">
+                    <div :class="isNarrow(width) ? 'w-[min(100%,240px)]' : 'w-[150px]'">
                       <TxFlatSelect v-model="settings.language" :placeholder="copy.language.placeholder">
                         <TxFlatSelectItem v-for="lang in LANGUAGES" :key="lang.value" :value="lang.value" :label="lang.label" />
                       </TxFlatSelect>
@@ -638,8 +657,8 @@ const tabsAnimation = computed(() => (reducedMotion.value
                       <TxFlatRadioItem value="system" :label="copy.theme.system" icon="i-carbon-screen" />
                     </TxFlatRadio>
                   </TxBlockSlot>
-                  <TxBlockSlot class="settings__row--still" :title="copy.opacity.title" :description="copy.opacity.desc" default-icon="i-carbon-brightness-contrast">
-                    <div class="settings__control">
+                  <TxBlockSlot class="active:[transform:none]" :title="copy.opacity.title" :description="copy.opacity.desc" default-icon="i-carbon-brightness-contrast">
+                    <div :class="isNarrow(width) ? 'w-[min(100%,240px)]' : 'w-[200px]'">
                       <TxSlider
                         v-model="settings.opacity"
                         :min="60"
@@ -657,8 +676,12 @@ const tabsAnimation = computed(() => (reducedMotion.value
                     <TuffSwitch v-model="settings.launchAtLogin" :aria-label="copy.login.title" />
                   </TxBlockSlot>
                   <TxBlockSlot :title="copy.hotkey.title" :description="copy.hotkey.desc" default-icon="i-carbon-keyboard">
-                    <div class="settings__hotkey">
-                      <span class="settings__keys" :class="{ 'is-recording': recording }" aria-live="polite">
+                    <div class="flex items-center gap-3">
+                      <span
+                        class="inline-flex items-center gap-1"
+                        :class="recording ? 'text-xs text-tx-brand' : ''"
+                        aria-live="polite"
+                      >
                         <template v-if="recording">{{ copy.hotkey.press }}</template>
                         <template v-else>
                           <TxKbd v-for="key in settings.hotkey" :key="key" size="md">{{ key }}</TxKbd>
@@ -684,23 +707,32 @@ const tabsAnimation = computed(() => (reducedMotion.value
               <template #name>
                 {{ copy.pages.corebox }}
               </template>
-              <div class="settings__page">
+              <div
+                class="flex flex-col gap-3"
+                :class="isNarrow(width) ? 'p-3' : width >= 960 ? 'px-7 pb-7 pt-5' : 'px-5 pb-5 pt-4'"
+              >
                 <TxGroupBlock :name="copy.search.name" :description="copy.search.desc" default-icon="i-carbon-search" :collapsible="false">
                   <TxBlockSlot :title="copy.recommendations.title" :description="copy.recommendations.desc" default-icon="i-carbon-idea">
                     <TuffSwitch v-model="settings.recommendations" :aria-label="copy.recommendations.title" />
                   </TxBlockSlot>
                   <TxBlockSlot :title="copy.autoPaste.title" :description="copy.autoPaste.desc" default-icon="i-carbon-paste">
-                    <div class="settings__control settings__control--select">
+                    <div class="[&_.tuff-select]:w-full" :class="isNarrow(width) ? 'w-[min(100%,240px)]' : 'w-[150px]'">
                       <TxSelect v-model="settings.autoPaste" :options="autoPasteOptions" />
                     </div>
                   </TxBlockSlot>
-                  <TxBlockSlot class="settings__row--tall settings__row--still" :title="copy.density.title" :description="copy.density.desc" default-icon="i-carbon-row">
-                    <div class="settings__control settings__control--density">
+                  <TxBlockSlot
+                    class="active:[transform:none]"
+                    :class="isNarrow(width) ? '[&_.tx-block-slot\_\_slot]:[flex:1_1_100%]' : 'h-[76px]'"
+                    :title="copy.density.title"
+                    :description="copy.density.desc"
+                    default-icon="i-carbon-row"
+                  >
+                    <div class="px-1.5 pb-5 pt-0" :class="isNarrow(width) ? 'w-full' : 'w-[220px]'">
                       <TxSegmentedSlider v-model="settings.density" :segments="densitySegments" :aria-label="copy.density.title" />
                     </div>
                   </TxBlockSlot>
                   <TxBlockSlot :title="copy.maxResults.title" :description="copy.maxResults.desc" default-icon="i-carbon-list">
-                    <div class="settings__control settings__control--number">
+                    <div class="w-[120px]">
                       <TxNumberInput
                         v-model="settings.maxResults"
                         :min="3"
@@ -715,7 +747,7 @@ const tabsAnimation = computed(() => (reducedMotion.value
 
                 <TxGroupBlock :name="copy.input.name" :description="copy.input.desc" default-icon="i-carbon-text-font" :collapsible="false">
                   <TxBlockSlot :title="copy.placeholder.title" :description="copy.placeholder.desc" default-icon="i-carbon-edit">
-                    <div class="settings__control settings__control--wide">
+                    <div :class="isNarrow(width) ? 'w-[min(100%,240px)]' : 'w-[240px]'">
                       <TxInput v-model="settings.placeholder" :aria-label="copy.placeholder.title" clearable />
                     </div>
                   </TxBlockSlot>
@@ -730,9 +762,12 @@ const tabsAnimation = computed(() => (reducedMotion.value
               <template #name>
                 {{ copy.pages.shortcuts }}
               </template>
-              <div class="settings__page">
-                <div class="settings__toolbar">
-                  <div class="settings__filter">
+              <div
+                class="flex flex-col gap-3"
+                :class="isNarrow(width) ? 'p-3' : width >= 960 ? 'px-7 pb-7 pt-5' : 'px-5 pb-5 pt-4'"
+              >
+                <div class="flex items-center justify-between gap-3 text-xs text-tx-subtle">
+                  <div :class="isNarrow(width) ? 'w-[min(100%,240px)]' : 'w-[240px]'">
                     <TxSearchInput v-model="shortcutFilter" :placeholder="copy.filterShortcuts" />
                   </div>
                   <span>{{ copy.shortcutCount(shortcutRows.length) }}</span>
@@ -744,8 +779,11 @@ const tabsAnimation = computed(() => (reducedMotion.value
                     :title="row.name"
                     :description="row.from"
                   >
-                    <div class="settings__shortcut" :class="{ 'is-off': !settings.shortcuts[row.id] }">
-                      <span class="settings__keys">
+                    <div class="flex items-center gap-3">
+                      <span
+                        class="inline-flex items-center gap-1"
+                        :class="!settings.shortcuts[row.id] ? 'opacity-45' : ''"
+                      >
                         <TxKbd v-for="key in row.keys" :key="key">{{ key }}</TxKbd>
                       </span>
                       <TuffSwitch v-model="settings.shortcuts[row.id]" size="small" :aria-label="copy.enableShortcut(row.name)" />
@@ -758,7 +796,7 @@ const tabsAnimation = computed(() => (reducedMotion.value
                     :description="copy.noShortcutHint"
                   >
                     <template #icon>
-                      <i class="i-carbon-keyboard settings__empty-icon" aria-hidden="true" />
+                      <i class="i-carbon-keyboard text-[26px] text-tx-muted" aria-hidden="true" />
                     </template>
                   </TxSearchEmpty>
                 </TxGroupBlock>
@@ -771,16 +809,19 @@ const tabsAnimation = computed(() => (reducedMotion.value
               <template #name>
                 {{ copy.pages.ai }}
               </template>
-              <div class="settings__page">
+              <div
+                class="flex flex-col gap-3"
+                :class="isNarrow(width) ? 'p-3' : width >= 960 ? 'px-7 pb-7 pt-5' : 'px-5 pb-5 pt-4'"
+              >
                 <TxAlert type="info" :title="copy.aiRoute.title" :message="copy.aiRoute.body" :closable="false" />
                 <TxGroupBlock :name="copy.model.name" :description="copy.model.desc" default-icon="i-carbon-machine-learning-model" :collapsible="false">
                   <TxBlockSlot :title="copy.provider.title" :description="copy.provider.desc" default-icon="i-carbon-cloud">
-                    <div class="settings__control settings__control--provider">
+                    <div class="[&_.tuff-select]:w-full" :class="isNarrow(width) ? 'w-[min(100%,240px)]' : 'w-[230px]'">
                       <TxSelect v-model="settings.provider" :options="copy.providers" />
                     </div>
                   </TxBlockSlot>
-                  <TxBlockSlot class="settings__row--still" :title="copy.temperature.title" :description="copy.temperature.desc" default-icon="i-carbon-temperature">
-                    <div class="settings__control">
+                  <TxBlockSlot class="active:[transform:none]" :title="copy.temperature.title" :description="copy.temperature.desc" default-icon="i-carbon-temperature">
+                    <div :class="isNarrow(width) ? 'w-[min(100%,240px)]' : 'w-[200px]'">
                       <TxSlider
                         v-model="settings.temperature"
                         :min="0"
@@ -798,7 +839,7 @@ const tabsAnimation = computed(() => (reducedMotion.value
                      tab rises above the field and would cut into the row
                      before it. -->
                 <TxGroupBlock :name="copy.byok.name" :description="copy.byok.desc" default-icon="i-carbon-password" :collapsible="false">
-                  <div class="settings__body">
+                  <div class="px-4 py-3.5">
                     <TxSensitiveInput
                       v-model="settings.apiKey"
                       :label="copy.apiKey.label"
@@ -810,7 +851,7 @@ const tabsAnimation = computed(() => (reducedMotion.value
                 </TxGroupBlock>
 
                 <TxGroupBlock :name="copy.context.name" :description="copy.context.desc" default-icon="i-carbon-data-base" :collapsible="false">
-                  <div class="settings__body settings__checks">
+                  <div class="flex flex-wrap gap-x-6 gap-y-2.5 px-4 py-3.5">
                     <TxCheckbox v-model="settings.contextClipboard" :label="copy.context.clipboard" />
                     <TxCheckbox v-model="settings.contextFiles" :label="copy.context.files" />
                     <TxCheckbox v-model="settings.contextWeb" :label="copy.context.web" />
@@ -823,23 +864,26 @@ const tabsAnimation = computed(() => (reducedMotion.value
               <template #name>
                 {{ copy.pages.privacy }}
               </template>
-              <div class="settings__page">
+              <div
+                class="flex flex-col gap-3"
+                :class="isNarrow(width) ? 'p-3' : width >= 960 ? 'px-7 pb-7 pt-5' : 'px-5 pb-5 pt-4'"
+              >
                 <TxAlert type="warning" :title="copy.privacyNote.title" :message="copy.privacyNote.body" :closable="false" />
                 <TxAlert v-if="cleared !== null" type="success" :title="copy.clear.done(cleared)" :close-label="copy.close" @close="cleared = null" />
 
                 <TxGroupBlock :name="copy.retention.name" :description="copy.retention.desc" default-icon="i-carbon-time" :collapsible="false">
-                  <div class="settings__body">
+                  <div class="px-4 py-3.5">
                     <TxRadioGroup
                       v-model="settings.retention"
                       type="card"
-                      class="settings__retention"
-                      :direction="width > 0 && width < 640 ? 'column' : 'row'"
+                      class="flex w-full [&_.tx-radio]:min-w-0 [&_.tx-radio]:flex-1"
+                      :direction="isNarrow(width) ? 'column' : 'row'"
                     >
                       <TxRadio v-for="option in copy.retentions" :key="option.value" :value="option.value">
-                        <div class="settings__radio-title">
+                        <div class="text-[13px] font-medium">
                           {{ option.title }}
                         </div>
-                        <div class="settings__radio-desc">
+                        <div class="mt-0.5 text-xs text-tx-subtle">
                           {{ option.desc }}
                         </div>
                       </TxRadio>
@@ -874,10 +918,16 @@ const tabsAnimation = computed(() => (reducedMotion.value
               <template #name>
                 {{ copy.pages.account }}
               </template>
-              <div class="settings__page">
+              <div
+                class="flex flex-col gap-3"
+                :class="isNarrow(width) ? 'p-3' : width >= 960 ? 'px-7 pb-7 pt-5' : 'px-5 pb-5 pt-4'"
+              >
                 <TxAlert v-if="signedOut" type="success" :title="copy.sessions.done" :close-label="copy.close" @close="signedOut = false" />
                 <TxGroupBlock :name="copy.profile.name" :description="copy.profile.desc" default-icon="i-carbon-user-avatar" :collapsible="false">
-                  <div class="settings__body settings__profile">
+                  <div
+                    class="grid items-center gap-x-4 gap-y-3 px-4 py-3.5"
+                    :class="isNarrow(width) ? 'grid-cols-[auto_minmax(0,1fr)]' : 'grid-cols-[auto_100px_minmax(0,1fr)]'"
+                  >
                     <TxAvatar
                       :src="avatar[0]?.url"
                       :name="displayName || copy.userName"
@@ -885,7 +935,7 @@ const tabsAnimation = computed(() => (reducedMotion.value
                       background-color="var(--tx-color-primary-light-9)"
                       text-color="var(--tx-color-primary)"
                     />
-                    <div class="settings__uploader">
+                    <div class="[&_.tx-image-uploader\_\_grid]:grid-cols-[repeat(2,88px)]">
                       <TxImageUploader
                         :model-value="avatar"
                         :multiple="false"
@@ -894,7 +944,10 @@ const tabsAnimation = computed(() => (reducedMotion.value
                         @update:model-value="onAvatarChange"
                       />
                     </div>
-                    <label class="settings__field">
+                    <label
+                      class="flex flex-col gap-1.5 text-[13px] text-tx-regular"
+                      :class="isNarrow(width) ? 'col-span-full' : ''"
+                    >
                       <span>{{ copy.profile.displayName }}</span>
                       <TxInput v-model="displayName" :aria-label="copy.profile.displayName" />
                     </label>
@@ -915,58 +968,85 @@ const tabsAnimation = computed(() => (reducedMotion.value
           </TxTabItemGroup>
         </TxTabs>
 
-        <aside v-if="width >= 960" class="settings__preview" :aria-label="copy.preview.title">
-          <header class="settings__preview-head">
-            <h3>{{ copy.preview.title }}</h3>
-            <p>{{ copy.preview.desc }}</p>
+        <aside
+          v-if="width >= 960"
+          class="flex w-[340px] shrink-0 flex-col gap-3.5 bg-[var(--settings-nav)] p-5 [box-shadow:inset_1px_0_0_var(--settings-line)]"
+          :aria-label="copy.preview.title"
+        >
+          <header>
+            <h3 class="m-0 text-sm font-semibold">
+              {{ copy.preview.title }}
+            </h3>
+            <p class="m-0 mt-0.5 text-xs text-tx-subtle">
+              {{ copy.preview.desc }}
+            </p>
           </header>
 
-          <div class="settings__desk">
-            <!-- `dark` on the window swaps in the tuffex dark tokens for its
+          <div
+            class="flex min-h-[300px] flex-1 items-start justify-center rounded-[14px] px-[18px] py-7 [box-shadow:inset_0_0_0_1px_var(--settings-line)]"
+            :style="{ background: DESK_BG }"
+          >
+            <!-- `data-theme="dark"` swaps in the tuffex dark tokens for its
                  subtree; a forced light window on a dark page swaps ink and
                  surface instead, since no token block restores light values
                  under `.dark`. -->
             <div
-              class="settings__mini"
-              :class="[`is-${settings.density}`, { 'dark': settings.theme === 'dark', 'is-light': settings.theme === 'light' }]"
+              class="w-full overflow-hidden rounded-xl bg-[color-mix(in_srgb,var(--mini-surface)_var(--mini-alpha,92%),transparent)] text-xs text-[var(--mini-ink)] backdrop-blur-[12px] [--mini-surface:var(--tx-bg-color)] [--mini-ink:var(--tx-text-color-primary)] [--mini-muted:var(--tx-text-color-secondary)] [--mini-line:var(--tx-border-color-lighter)] [box-shadow:0_0_0_1px_color-mix(in_srgb,var(--mini-ink)_12%,transparent),var(--tx-elevation-4,4px_8px_24px_rgba(0,0,0,0.08))]"
+              :class="[
+                settings.density === 'compact' ? '[--mini-row:30px]' : settings.density === 'roomy' ? '[--mini-row:42px]' : '[--mini-row:36px]',
+                settings.theme === 'dark'
+                  ? '[color-scheme:dark]'
+                  : settings.theme === 'light'
+                    ? '[color-scheme:light] [.dark_&]:[--mini-surface:var(--tx-text-color-primary)] [.dark_&]:[--mini-ink:var(--tx-bg-color)] [.dark_&]:[--mini-muted:color-mix(in_srgb,var(--tx-bg-color)_55%,var(--tx-text-color-primary))] [.dark_&]:[--mini-line:color-mix(in_srgb,var(--tx-bg-color)_12%,transparent)]'
+                    : '',
+              ]"
+              :data-theme="settings.theme === 'dark' ? 'dark' : settings.theme === 'light' ? 'light' : undefined"
               :style="{ '--mini-alpha': `${settings.opacity}%` }"
               aria-hidden="true"
             >
-              <div class="settings__mini-input">
+              <div class="flex h-10 items-center gap-2 px-3 [box-shadow:inset_0_-1px_0_var(--mini-line)]">
                 <TxIconChip :size="18" :radius="5" tone="ink" :font-size="10">
                   T
                 </TxIconChip>
-                <span class="settings__mini-placeholder">{{ settings.placeholder || '…' }}</span>
-                <span class="settings__mini-keys">{{ settings.hotkey.join('') }}</span>
+                <span class="min-w-0 flex-1 truncate text-[13px] text-[var(--mini-muted)]">{{ settings.placeholder || '…' }}</span>
+                <span class="font-mono text-[11px] text-[var(--mini-muted)]">{{ settings.hotkey.join('') }}</span>
               </div>
-              <ul v-if="settings.recommendations" class="settings__mini-list">
-                <li v-for="(row, index) in previewRows" :key="row.title" :class="{ 'is-active': index === 0 }">
-                  <i :class="row.icon" />
-                  <span class="settings__mini-title">{{ row.title }}</span>
-                  <span class="settings__mini-kind">{{ row.kind }}</span>
+              <ul v-if="settings.recommendations" class="m-0 list-none p-1.5">
+                <li
+                  v-for="(row, index) in previewRows"
+                  :key="row.title"
+                  class="flex h-[var(--mini-row)] items-center gap-2 rounded-lg px-2 transition-[height] duration-200 ease-[var(--tx-ease-out-strong,cubic-bezier(0.23,1,0.32,1))] motion-reduce:transition-none"
+                  :class="index === 0 ? 'bg-[color-mix(in_srgb,var(--tx-color-primary)_16%,transparent)]' : ''"
+                >
+                  <i :class="row.icon" class="shrink-0 text-sm text-[var(--mini-muted)]" />
+                  <span class="min-w-0 flex-1 truncate">{{ row.title }}</span>
+                  <span class="text-[11px] text-[var(--mini-muted)]">{{ row.kind }}</span>
                 </li>
-                <li v-if="previewMore" class="settings__mini-more">
+                <li
+                  v-if="previewMore"
+                  class="flex h-[var(--mini-row)] items-center justify-center gap-2 rounded-lg px-2 text-[11px] text-[var(--mini-muted)] transition-[height] duration-200 ease-[var(--tx-ease-out-strong,cubic-bezier(0.23,1,0.32,1))] motion-reduce:transition-none"
+                >
                   {{ copy.preview.more(previewMore) }}
                 </li>
               </ul>
-              <p v-else class="settings__mini-empty">
+              <p v-else class="m-0 px-3 py-[18px] text-center text-[var(--mini-muted)]">
                 {{ copy.preview.empty }}
               </p>
             </div>
           </div>
 
-          <p class="settings__summary">
+          <p class="m-0 text-xs leading-[1.6] text-tx-subtle">
             {{ previewSummary }}
           </p>
         </aside>
 
         <TxModal v-model="confirmOpen" :title="confirmView.title" :close-label="copy.close" width="420px">
-          <p class="settings__modal-body">
+          <p class="m-0 mb-3.5 text-[13px] leading-[1.6] text-tx-regular">
             {{ confirmView.body }}
           </p>
           <TxCheckbox v-if="confirmKind === 'clear'" v-model="clearPinned" :label="copy.modal.clear.pinned" />
           <template #footer>
-            <div class="settings__modal-actions">
+            <div class="flex justify-end gap-2">
               <TxButton variant="secondary" @click="confirmOpen = false">
                 {{ copy.modal.cancel }}
               </TxButton>
@@ -980,532 +1060,3 @@ const tabsAnimation = computed(() => (reducedMotion.value
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.settings {
-  --settings-line: var(--tx-border-color-lighter, #ebeef5);
-  --settings-nav: color-mix(in srgb, var(--tx-fill-color-lighter, #fafafa) 70%, var(--tx-bg-color, #ffffff));
-
-  display: flex;
-  height: 100%;
-  min-width: 0;
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-.settings__tabs {
-  min-width: 0;
-  flex: 1;
-}
-
-/* ─── navigation ─── */
-
-.settings__tabs :deep(.tx-tabs__nav) {
-  background: var(--settings-nav);
-  box-shadow: inset -1px 0 0 var(--settings-line);
-}
-
-.settings__tabs :deep(.tx-tabs__nav-inner) {
-  padding-top: 6px;
-}
-
-.settings__tabs :deep(.tx-tabs__group-name) {
-  padding: 8px 16px 2px;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.settings__tabs :deep(.tx-tab-item) {
-  margin: 2px 8px;
-  padding: 7px 10px;
-}
-
-.settings__tabs :deep(.tx-tab-item__icon) {
-  font-size: 16px;
-}
-
-.settings__version {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 12px 8px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.settings__version i {
-  color: var(--tx-color-success, #67c23a);
-}
-
-/* ─── header ─── */
-
-.settings__tabs :deep(.tx-tab-header) {
-  --fake-color: var(--tx-bg-color, #ffffff);
-  --fake-opacity: 1;
-}
-
-.settings__header {
-  display: flex;
-  width: 100%;
-  height: 52px;
-  align-items: center;
-  gap: 10px;
-  padding: 0 12px 0 20px;
-  box-shadow: inset 0 -1px 0 var(--settings-line);
-}
-
-.settings__header h3 {
-  margin: 0 auto 0 0;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.settings__header-icon {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 17px;
-}
-
-/* ─── pages ─── */
-
-.settings__page {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px 20px 20px;
-}
-
-/* Groups space themselves through the page gap, not their own margin. */
-.settings__page :deep(.tx-group-block) {
-  margin-bottom: 0;
-}
-
-/* The group reserves 32px on the right of each control to line up with its
-   collapse chevron; every group here is static, so the gutter goes. */
-.settings__page :deep(.tx-group-block__body .tx-block-slot .tx-block-slot__slot) {
-  margin-right: 0;
-}
-
-.settings__page :deep(.tx-block-slot__content) {
-  cursor: default;
-}
-
-.settings__row--raised {
-  --fake-fix-index: 2;
-}
-
-.settings__row--tall {
-  height: 76px;
-}
-
-/* A row shrinks on press; while a slider in it is being dragged the whole row
-   would stay shrunk, so rows holding one keep still. */
-.settings__page .settings__row--still:active {
-  transform: none;
-}
-
-.settings__control {
-  width: 200px;
-}
-
-.settings__control--flat {
-  width: 150px;
-}
-
-.settings__control--select {
-  width: 150px;
-}
-
-.settings__control--provider {
-  width: 230px;
-}
-
-.settings__control--number {
-  width: 120px;
-}
-
-.settings__control--wide {
-  width: 240px;
-}
-
-/* The labels hang below the track; the padding makes the pair one block so
-   the row centres both. */
-.settings__control--density {
-  width: 220px;
-  padding: 0 6px 20px;
-}
-
-.settings__control :deep(.tuff-select) {
-  width: 100%;
-}
-
-.settings__hotkey,
-.settings__shortcut {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.settings__keys {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.settings__keys.is-recording {
-  color: var(--tx-color-primary, #409eff);
-  font-size: 12px;
-}
-
-.settings__shortcut.is-off .settings__keys {
-  opacity: 0.45;
-}
-
-.settings__toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.settings__filter {
-  width: 240px;
-}
-
-.settings__empty-icon {
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-size: 26px;
-}
-
-.settings__body {
-  padding: 14px 16px;
-}
-
-.settings__checks {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 24px;
-}
-
-.settings__body .settings__retention {
-  display: flex;
-  width: 100%;
-}
-
-.settings__retention :deep(.tx-radio) {
-  min-width: 0;
-  flex: 1;
-}
-
-.settings__radio-title {
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.settings__radio-desc {
-  margin-top: 2px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.settings__profile {
-  display: grid;
-  align-items: center;
-  gap: 12px 16px;
-  grid-template-columns: auto 100px minmax(0, 1fr);
-}
-
-.settings__uploader :deep(.tx-image-uploader__grid) {
-  grid-template-columns: repeat(2, 88px);
-}
-
-.settings__field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 13px;
-}
-
-/* ─── live preview ─── */
-
-.settings__preview {
-  display: flex;
-  width: 340px;
-  flex: none;
-  flex-direction: column;
-  gap: 14px;
-  padding: 20px;
-  background: var(--settings-nav);
-  box-shadow: inset 1px 0 0 var(--settings-line);
-}
-
-.settings__preview-head h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.settings__preview-head p {
-  margin: 2px 0 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.settings__desk {
-  display: flex;
-  min-height: 300px;
-  flex: 1;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 28px 18px;
-  border-radius: 14px;
-  background:
-    radial-gradient(70% 80% at 15% 20%, color-mix(in srgb, var(--tx-color-primary, #409eff) 42%, transparent), transparent 70%),
-    radial-gradient(60% 70% at 90% 90%, color-mix(in srgb, var(--tx-color-warning, #e6a23c) 34%, transparent), transparent 70%),
-    var(--tx-bg-color-page, #f2f3f5);
-  box-shadow: inset 0 0 0 1px var(--settings-line);
-}
-
-/* Surface and ink as local variables, so the forced-light case below can swap
-   them without touching the markup. */
-.settings__mini {
-  --mini-surface: var(--tx-bg-color, #ffffff);
-  --mini-ink: var(--tx-text-color-primary, #303133);
-  --mini-muted: var(--tx-text-color-secondary, #909399);
-  --mini-line: var(--tx-border-color-lighter, #ebeef5);
-  --mini-row: 36px;
-
-  width: 100%;
-  overflow: hidden;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--mini-surface) var(--mini-alpha, 92%), transparent);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--mini-ink) 12%, transparent),
-    var(--tx-elevation-4, 4px 8px 24px rgba(0, 0, 0, 0.08));
-  color: var(--mini-ink);
-  font-size: 12px;
-}
-
-.dark .settings__mini.is-light {
-  --mini-surface: var(--tx-text-color-primary, #e5eaf3);
-  --mini-ink: var(--tx-bg-color, #141414);
-  --mini-muted: color-mix(in srgb, var(--tx-bg-color, #141414) 55%, var(--tx-text-color-primary, #e5eaf3));
-  --mini-line: color-mix(in srgb, var(--tx-bg-color, #141414) 12%, transparent);
-}
-
-.settings__mini.is-compact {
-  --mini-row: 30px;
-}
-
-.settings__mini.is-roomy {
-  --mini-row: 42px;
-}
-
-.settings__mini-input {
-  display: flex;
-  height: 40px;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
-  box-shadow: inset 0 -1px 0 var(--mini-line);
-}
-
-.settings__mini-placeholder {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  color: var(--mini-muted);
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.settings__mini-keys {
-  color: var(--mini-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
-}
-
-.settings__mini-list {
-  margin: 0;
-  padding: 6px;
-  list-style: none;
-}
-
-.settings__mini-list li {
-  display: flex;
-  height: var(--mini-row);
-  align-items: center;
-  gap: 8px;
-  padding: 0 8px;
-  border-radius: 8px;
-  transition: height 0.2s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.settings__mini-list li.is-active {
-  background: color-mix(in srgb, var(--tx-color-primary, #409eff) 16%, transparent);
-}
-
-.settings__mini-list i {
-  flex: none;
-  color: var(--mini-muted);
-  font-size: 14px;
-}
-
-.settings__mini-title {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.settings__mini-kind {
-  color: var(--mini-muted);
-  font-size: 11px;
-}
-
-.settings__mini-list .settings__mini-more {
-  justify-content: center;
-  color: var(--mini-muted);
-  font-size: 11px;
-}
-
-.settings__mini-empty {
-  margin: 0;
-  padding: 18px 12px;
-  color: var(--mini-muted);
-  text-align: center;
-}
-
-.settings__summary {
-  margin: 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-/* ─── modal (teleported, so token colours only) ─── */
-
-.settings__modal-body {
-  margin: 0 0 14px;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.settings__modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-/* ─── wide ─── */
-
-@container template (min-width: 960px) {
-  .settings__page {
-    padding: 20px 28px 28px;
-  }
-
-  .settings__header {
-    padding-left: 28px;
-  }
-}
-
-/* ─── narrow: tabs on top, rows wrap ─── */
-
-@container template (max-width: 639px) {
-  /* On top, TxTabs draws its own bottom border (the borderless rule only
-     clears the side one); it just takes the page's hairline colour. */
-  .settings__tabs :deep(.tx-tabs__nav) {
-    border-bottom-color: var(--settings-line);
-    box-shadow: none;
-  }
-
-  /* Group headings do not fit a single row of tabs: the groups dissolve and
-     their tabs join the row. */
-  .settings__tabs :deep(.tx-tabs__group) {
-    display: contents;
-  }
-
-  .settings__tabs :deep(.tx-tabs__group-name),
-  .settings__version {
-    display: none;
-  }
-
-  .settings__tabs :deep(.tx-tabs__nav-inner) {
-    padding: 4px 4px 0;
-  }
-
-  .settings__tabs :deep(.tx-tab-item) {
-    flex: none;
-    margin: 4px 2px;
-  }
-
-  .settings__header {
-    padding-left: 14px;
-  }
-
-  .settings__header :deep(.tx-button) {
-    padding-inline: 8px;
-  }
-
-  .settings__page {
-    padding: 12px;
-  }
-
-  .settings__page :deep(.tx-block-slot) {
-    height: auto;
-    min-height: 56px;
-    flex-wrap: wrap;
-    gap: 8px 12px;
-    padding: 10px 12px;
-  }
-
-  .settings__page :deep(.tx-block-slot__content) {
-    flex: 1 1 160px;
-  }
-
-  .settings__page :deep(.tx-block-slot__content > .tuff-icon) {
-    display: none;
-  }
-
-  .settings__control,
-  .settings__control--flat,
-  .settings__control--select,
-  .settings__control--provider,
-  .settings__control--wide,
-  .settings__filter {
-    width: min(100%, 240px);
-  }
-
-  /* The segmented slider has no intrinsic width, so a percentage of a
-     shrink-to-fit slot collapsed it to a dot with its labels stacked. Give it
-     the whole row under its label instead. */
-  .settings__row--tall :deep(.tx-block-slot__slot) {
-    flex: 1 1 100%;
-  }
-
-  .settings__control--density {
-    width: 100%;
-  }
-
-  .settings__profile {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .settings__profile .settings__field {
-    grid-column: 1 / -1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .settings__mini-list li {
-    transition: none;
-  }
-}
-</style>

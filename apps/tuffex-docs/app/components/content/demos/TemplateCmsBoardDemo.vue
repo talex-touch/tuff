@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import './TemplateCmsBoardDemo.css'
 // CMS template, editorial-board style: the publishing schedule behind the
 // Nexus blog, read as a flow from draft to published rather than row by row.
 //
@@ -1599,8 +1598,11 @@ onBeforeUnmount(() => {
       <StageSize :width="stageW" :height="stageH" @resize="onStageResize" />
       <div
         ref="rootRef"
-        class="board"
-        :class="[`is-${mode}`, { 'has-lane': showLane, 'is-dragging': drag.id }]"
+        class="relative box-border grid h-full min-h-0 grid-cols-[minmax(0,1fr)] overflow-hidden bg-tx-base text-[13px] text-tx-primary"
+        :class="[
+          showLane ? 'grid-rows-[auto_auto_minmax(0,1fr)_auto]' : 'grid-rows-[auto_auto_minmax(0,1fr)]',
+          mode === 'narrow' ? 'p-3' : mode === 'wide' ? 'px-5 pt-[18px] pb-4' : 'px-4 py-3.5',
+        ]"
         @pointerdown="stopAutoplay"
         @keydown="onKeydown"
         @focusin="onFocusIn"
@@ -1609,18 +1611,32 @@ onBeforeUnmount(() => {
         @dragleave="onBoardDragLeave"
         @dragend="onBoardDragEnd"
       >
-        <header class="board__head">
-          <div class="board__heading">
-            <span class="board__logo" aria-hidden="true"><span class="i-carbon-task-view" /></span>
-            <div class="board__heading-text">
-              <strong class="board__title">{{ copy.heading }}</strong>
-              <span class="board__subtitle">
-                <span v-for="(part, index) in headline" :key="index" class="board__subtitle-part">{{ part }}</span>
+        <header
+          class="flex min-w-0 items-center justify-between"
+          :class="mode === 'narrow' ? 'gap-2.5' : 'gap-4'"
+        >
+          <div class="flex min-w-0 items-center gap-2.5">
+            <span
+              class="inline-flex h-8 w-8 flex-none items-center justify-center rounded-[9px] bg-[color-mix(in_srgb,var(--tx-bui-accent)_12%,var(--tx-bg-color))] text-[15px] text-[var(--tx-bui-accent-ink)]"
+              aria-hidden="true"
+            >
+              <span class="i-carbon-task-view" />
+            </span>
+            <div v-if="mode !== 'narrow'" class="flex min-w-0 flex-col gap-0.5">
+              <strong class="text-[15px] font-semibold leading-[1.3]">{{ copy.heading }}</strong>
+              <span class="flex min-w-0 overflow-hidden whitespace-nowrap text-xs text-tx-subtle">
+                <template v-for="(part, index) in headline" :key="index">
+                  <span v-if="index > 0" class="mx-1.5 opacity-60" aria-hidden="true">·</span>
+                  <span>{{ part }}</span>
+                </template>
               </span>
             </div>
           </div>
-          <div class="board__tools">
-            <span v-if="mode !== 'narrow'" class="board__people" role="group" :aria-label="copy.online">
+          <div
+            class="flex items-center gap-2.5"
+            :class="mode === 'narrow' ? 'min-w-0 flex-1 justify-end [&_.tx-button]:min-w-8' : 'flex-none'"
+          >
+            <span v-if="mode !== 'narrow'" class="inline-flex" role="group" :aria-label="copy.online">
               <TxAvatarGroup :max="4" :size="26">
                 <TxAvatar
                   v-for="person in online"
@@ -1632,17 +1648,20 @@ onBeforeUnmount(() => {
                 />
               </TxAvatarGroup>
             </span>
-            <div class="board__search">
+            <div
+              class="[&_.tx-input]:w-full"
+              :class="mode === 'narrow' ? 'min-w-0 flex-1' : mode === 'wide' ? 'w-[240px]' : 'w-[200px]'"
+            >
               <TxSearchInput v-model="search" :placeholder="copy.searchPlaceholder" :aria-label="copy.searchLabel" />
             </div>
             <TxButton variant="primary" size="sm" icon="i-carbon-add" :aria-label="copy.newCardLabel" @click="startNewCard">
-              <span class="board__new-label">{{ copy.newCard }}</span>
+              <span v-if="mode !== 'narrow'">{{ copy.newCard }}</span>
             </TxButton>
           </div>
         </header>
 
-        <div class="board__filters">
-          <div class="board__chips">
+        <div class="flex min-w-0 items-center gap-2 pt-2.5">
+          <div class="min-w-0 flex-1">
             <TxFilterChips
               v-if="mode === 'narrow'"
               :model-value="narrowColumn"
@@ -1661,62 +1680,87 @@ onBeforeUnmount(() => {
           </div>
           <TxDropdownMenu placement="bottom-end" :min-width="200" :close-on-select="false" @close="onFilterMenuClose">
             <template #trigger>
-              <TxButton size="sm" variant="ghost" icon="i-carbon-filter" class="board__filter-trigger" :class="{ 'is-filtering': sections.length || (mode === 'narrow' && quick !== 'all') }">
+              <TxButton
+                size="sm"
+                variant="ghost"
+                icon="i-carbon-filter"
+                class="board__filter-trigger"
+                :class="(sections.length || (mode === 'narrow' && quick !== 'all')) && '!text-[var(--tx-bui-accent-ink)]'"
+              >
                 {{ mode === 'narrow' ? copy.filterMenu : copy.sections }}
-                <span v-if="sections.length" class="board__filter-count">{{ sections.length }}</span>
+                <span
+                  v-if="sections.length"
+                  class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--tx-bui-accent-tint)] px-1 text-[11px] tabular-nums text-[var(--tx-bui-accent-ink)]"
+                >{{ sections.length }}</span>
               </TxButton>
             </template>
             <template v-if="mode === 'narrow'">
               <TxDropdownItem v-for="filter in (['all', 'mine', 'due', 'comments'] as QuickFilter[])" :key="filter" @select="quick = filter">
                 {{ copy.quick[filter] }}
                 <template v-if="quick === filter" #right>
-                  <span class="i-carbon-checkmark board-check" aria-hidden="true" />
+                  <span class="i-carbon-checkmark text-tx-brand" aria-hidden="true" />
                 </template>
               </TxDropdownItem>
             </template>
             <TxDropdownItem @select="sections = []">
               {{ copy.allSections }}
               <template v-if="!sections.length" #right>
-                <span class="i-carbon-checkmark board-check" aria-hidden="true" />
+                <span class="i-carbon-checkmark text-tx-brand" aria-hidden="true" />
               </template>
             </TxDropdownItem>
             <TxDropdownItem v-for="(meta, key) in SECTION_META" :key="key" @select="toggleSection(key)">
-              <span class="board-menu-item">
-                <span class="board-menu-item__dot" :style="{ background: meta.color }" aria-hidden="true" />
+              <span class="inline-flex items-center gap-2">
+                <span class="h-2 w-2 flex-none rounded-full" :style="{ background: meta.color }" aria-hidden="true" />
                 {{ L(meta.label) }}
               </span>
               <template v-if="sections.includes(key)" #right>
-                <span class="i-carbon-checkmark board-check" aria-hidden="true" />
+                <span class="i-carbon-checkmark text-tx-brand" aria-hidden="true" />
               </template>
             </TxDropdownItem>
           </TxDropdownMenu>
-          <span v-if="mode === 'wide'" class="board__keys" role="note" :aria-label="copy.keysLabel">
-            <span class="board__key"><TxKbd>{{ copy.keys.space }}</TxKbd>{{ copy.keys.grab }}</span>
-            <span class="board__key"><TxKbd>↑</TxKbd><TxKbd>↓</TxKbd>{{ copy.keys.sort }}</span>
-            <span class="board__key"><TxKbd>←</TxKbd><TxKbd>→</TxKbd>{{ copy.keys.move }}</span>
+          <span
+            v-if="mode === 'wide'"
+            class="flex flex-none items-center gap-3 text-xs text-tx-subtle"
+            role="note"
+            :aria-label="copy.keysLabel"
+          >
+            <span class="inline-flex items-center gap-1"><TxKbd>{{ copy.keys.space }}</TxKbd>{{ copy.keys.grab }}</span>
+            <span class="inline-flex items-center gap-1"><TxKbd>↑</TxKbd><TxKbd>↓</TxKbd>{{ copy.keys.sort }}</span>
+            <span class="inline-flex items-center gap-1"><TxKbd>←</TxKbd><TxKbd>→</TxKbd>{{ copy.keys.move }}</span>
           </span>
         </div>
 
-        <div class="board__columns">
+        <div
+          class="mt-2.5 grid min-h-0 overflow-x-auto"
+          :class="mode === 'narrow'
+            ? 'grid-cols-[minmax(0,1fr)] gap-2.5'
+            : mode === 'wide'
+              ? 'grid-cols-[repeat(4,minmax(168px,1fr))] gap-3'
+              : 'grid-cols-[repeat(4,minmax(168px,1fr))] gap-2.5'"
+        >
           <section
             v-for="column in visibleColumns"
             :key="column"
-            class="board-col"
-            :class="{ 'is-drop-target': drag.overColumn === column }"
+            class="flex min-h-0 min-w-0 flex-col rounded-xl [&_.tx-sortable-list\_\_item]:!border-0 [&_.tx-sortable-list\_\_item]:!rounded-[10px] [&_.tx-sortable-list\_\_item]:!bg-transparent"
+            :class="drag.overColumn === column
+              ? 'bg-[color-mix(in_srgb,var(--tx-bui-accent)_7%,var(--tx-bui-canvas))] shadow-[inset_0_0_0_1.5px_color-mix(in_srgb,var(--tx-bui-accent)_55%,transparent)]'
+              : 'bg-[var(--tx-bui-canvas)]'"
             :aria-labelledby="headId(column)"
             data-board-drop
             @dragover="onColumnDragOver($event, column)"
             @drop="onColumnDrop($event, column)"
           >
-            <header class="board-col__head">
-              <span class="board-col__dot" :style="{ background: COLUMN_META[column].dot }" aria-hidden="true" />
-              <strong :id="headId(column)" class="board-col__name">{{ L(COLUMN_META[column].label) }}</strong>
+            <header class="flex min-w-0 flex-none items-center gap-1.5 pt-[9px] pr-2.5 pb-[7px] pl-3">
+              <span class="h-2 w-2 flex-none rounded-full" :style="{ background: COLUMN_META[column].dot }" aria-hidden="true" />
+              <strong :id="headId(column)" class="min-w-0 truncate text-[13px] font-semibold">{{ L(COLUMN_META[column].label) }}</strong>
               <TxBadge :value="board[column].length" :variant="column === 'review' && board.review.length > WIP_LIMIT ? 'warning' : 'default'" />
-              <span v-if="anyFilter" class="board-col__match">{{ copy.matched(matchCount(column), board[column].length) }}</span>
+              <span v-if="anyFilter" class="whitespace-nowrap text-xs tabular-nums text-tx-subtle">{{ copy.matched(matchCount(column), board[column].length) }}</span>
               <TxTooltip v-if="column === 'review'" :content="copy.wipHint(WIP_LIMIT)">
                 <span
-                  class="board-col__wip"
-                  :class="{ 'is-over': board.review.length > WIP_LIMIT }"
+                  class="ml-auto inline-flex items-center gap-[3px] whitespace-nowrap rounded-full px-1.5 py-px text-xs tabular-nums focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                  :class="board.review.length > WIP_LIMIT
+                    ? 'bg-tx-warning-soft text-[color-mix(in_srgb,var(--tx-color-warning)_45%,var(--tx-text-color-primary))] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--tx-color-warning)_45%,transparent)]'
+                    : 'text-tx-regular shadow-[inset_0_0_0_1px_var(--tx-bui-line-strong)]'"
                   tabindex="0"
                   :aria-label="copy.wipHint(WIP_LIMIT)"
                 >
@@ -1727,10 +1771,16 @@ onBeforeUnmount(() => {
               </TxTooltip>
             </header>
 
-            <div class="board-col__body">
-              <div v-if="column === 'draft' && creating" class="board-new">
+            <div
+              class="board-col__body relative flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto"
+              :class="mode === 'wide' ? 'px-2.5 pt-1.5 pb-3' : 'px-2 pt-1.5 pb-2.5'"
+            >
+              <div
+                v-if="column === 'draft' && creating"
+                class="board-new flex flex-col gap-2 rounded-[10px] bg-[var(--tx-bui-surface)] p-2 shadow-[0_0_0_1.5px_color-mix(in_srgb,var(--tx-bui-accent)_50%,transparent)] [&_.tx-input]:w-full"
+              >
                 <TxInput v-model="newTitle" :placeholder="copy.newPlaceholder" :aria-label="copy.newLabel" @keydown="onNewKeydown" />
-                <div class="board-new__actions">
+                <div class="flex gap-1.5">
                   <TxButton size="sm" variant="primary" @click="commitNew">
                     {{ copy.add }}
                   </TxButton>
@@ -1750,26 +1800,46 @@ onBeforeUnmount(() => {
               >
                 <template #item="{ item, index, grabbed, dragging }">
                   <div
-                    class="board-card"
-                    :class="{
-                      'is-dimmed': anyFilter && !matches(item, column),
-                      'is-remote': remoteId === item.id,
-                      'is-held': grabbed || dragging,
-                      'is-drop-before': dropBefore(column, index),
-                      'is-drop-after': dropAfter(column, index),
-                    }"
+                    class="relative flex flex-col gap-1.5 rounded-[10px] bg-[var(--tx-bui-surface)] transition-opacity duration-150 motion-reduce:transition-none"
+                    :class="[
+                      mode === 'wide' ? 'px-3 pt-0 pb-2.5' : 'px-2.5 pt-0 pb-[9px]',
+                      anyFilter && !matches(item, column) && 'opacity-35',
+                      remoteId === item.id
+                        ? 'shadow-[0_0_0_2px_color-mix(in_srgb,var(--tx-bui-accent)_70%,transparent),0_0_0_6px_color-mix(in_srgb,var(--tx-bui-accent)_18%,transparent)] motion-safe:animate-pulse'
+                        : grabbed || dragging
+                          ? 'shadow-[0_0_0_1.5px_color-mix(in_srgb,var(--tx-bui-accent)_60%,transparent)]'
+                          : 'shadow-[0_0_0_1px_var(--tx-bui-line)] hover:shadow-[0_0_0_1px_var(--tx-bui-line-strong),var(--tx-elevation-1,1px_2px_4px_rgba(0,0,0,0.04))]',
+                    ]"
                     :style="{ '--card-hue': SECTION_META[item.section].color }"
                     @click="openDetail(item.id)"
                   >
-                    <span class="board-card__cover" aria-hidden="true" />
-                    <div class="board-card__top">
+                    <span
+                      v-if="dropBefore(column, index)"
+                      class="pointer-events-none absolute -top-[5px] inset-x-1 h-0.5 rounded-[1px] bg-[var(--tx-bui-accent)]"
+                      aria-hidden="true"
+                    />
+                    <span
+                      v-if="dropAfter(column, index)"
+                      class="pointer-events-none absolute -bottom-[5px] inset-x-1 h-0.5 rounded-[1px] bg-[var(--tx-bui-accent)]"
+                      aria-hidden="true"
+                    />
+                    <span
+                      class="mb-0.5 h-1 rounded-t-[10px]"
+                      :class="mode === 'wide' ? '-mx-3' : '-mx-2.5'"
+                      :style="{ background: 'linear-gradient(90deg, var(--card-hue), color-mix(in srgb, var(--card-hue) 30%, transparent))' }"
+                      aria-hidden="true"
+                    />
+                    <div class="flex min-w-0 items-center gap-1.5">
                       <TxTag :label="L(SECTION_META[item.section].label)" :color="SECTION_META[item.section].color" variant="soft" />
-                      <span v-if="isOverdue(item, column)" class="board-card__overdue">
+                      <span
+                        v-if="isOverdue(item, column)"
+                        class="inline-flex items-center gap-[3px] whitespace-nowrap text-xs text-[color-mix(in_srgb,var(--tx-color-danger)_55%,var(--tx-text-color-primary))]"
+                      >
                         <span class="i-carbon-warning-alt" aria-hidden="true" />{{ copy.overdue }}
                       </span>
                       <!-- The list treats Enter / Space anywhere in a row as pick up; the
                            menu keeps them, and its click must not open the dialog. -->
-                      <span class="board-card__menu" @click.stop @keydown.enter.stop @keydown.space.stop>
+                      <span class="-my-0.5 -mr-1.5 ml-auto inline-flex" @click.stop @keydown.enter.stop @keydown.space.stop>
                         <TxDropdownMenu placement="bottom-end" :min-width="200" @close="onCardMenuClose(item.id)">
                           <template #trigger>
                             <TxIconButton
@@ -1780,10 +1850,10 @@ onBeforeUnmount(() => {
                             />
                           </template>
                           <TxDropdownItem @select="queueDetail(item.id)">
-                            <span class="board-menu-item"><span class="i-carbon-view" aria-hidden="true" />{{ copy.menu.open }}</span>
+                            <span class="inline-flex items-center gap-2"><span class="i-carbon-view" aria-hidden="true" />{{ copy.menu.open }}</span>
                           </TxDropdownItem>
                           <TxDropdownSubmenu>
-                            <span class="board-menu-item"><span class="i-carbon-arrow-right" aria-hidden="true" />{{ copy.menu.moveTo }}</span>
+                            <span class="inline-flex items-center gap-2"><span class="i-carbon-arrow-right" aria-hidden="true" />{{ copy.menu.moveTo }}</span>
                             <template #menu>
                               <TxDropdownItem
                                 v-for="target in COLUMNS"
@@ -1791,27 +1861,30 @@ onBeforeUnmount(() => {
                                 :disabled="target === column"
                                 @select="moveByMenu(item.id, target)"
                               >
-                                <span class="board-menu-item">
-                                  <span class="board-menu-item__dot" :style="{ background: COLUMN_META[target].dot }" aria-hidden="true" />
+                                <span class="inline-flex items-center gap-2">
+                                  <span class="h-2 w-2 flex-none rounded-full" :style="{ background: COLUMN_META[target].dot }" aria-hidden="true" />
                                   {{ L(COLUMN_META[target].label) }}
                                 </span>
                               </TxDropdownItem>
                             </template>
                           </TxDropdownSubmenu>
                           <TxDropdownItem @select="copyLink(item)">
-                            <span class="board-menu-item"><span class="i-carbon-link" aria-hidden="true" />{{ copy.menu.copyLink }}</span>
+                            <span class="inline-flex items-center gap-2"><span class="i-carbon-link" aria-hidden="true" />{{ copy.menu.copyLink }}</span>
                           </TxDropdownItem>
                           <TxDropdownItem danger @select="removeCard(item.id)">
-                            <span class="board-menu-item"><span class="i-carbon-trash-can" aria-hidden="true" />{{ copy.menu.remove }}</span>
+                            <span class="inline-flex items-center gap-2"><span class="i-carbon-trash-can" aria-hidden="true" />{{ copy.menu.remove }}</span>
                           </TxDropdownItem>
                         </TxDropdownMenu>
                       </span>
                     </div>
-                    <strong class="board-card__title">{{ L(item.title) }}</strong>
-                    <p v-if="mode === 'wide' && L(item.summary)" class="board-card__summary">
+                    <strong class="line-clamp-2 text-[13px] font-medium leading-[1.4]">{{ L(item.title) }}</strong>
+                    <p v-if="mode === 'wide' && L(item.summary)" class="m-0 line-clamp-2 text-xs leading-normal text-tx-subtle">
                       {{ L(item.summary) }}
                     </p>
-                    <div v-if="mode === 'wide'" class="board-card__checklist">
+                    <div
+                      v-if="mode === 'wide'"
+                      class="flex items-center gap-2 text-[11px] tabular-nums text-tx-subtle [&_.tx-progress-bar]:min-w-0 [&_.tx-progress-bar]:flex-1"
+                    >
                       <TxProgressBar
                         height="3px"
                         :percentage="checkDone(item) * 25"
@@ -1819,7 +1892,7 @@ onBeforeUnmount(() => {
                       />
                       <span>{{ checkDone(item) }}/{{ CHECKLIST.length }}</span>
                     </div>
-                    <div class="board-card__meta">
+                    <div class="flex min-w-0 items-center gap-2 text-xs text-tx-subtle [&_.tx-avatar]:flex-none">
                       <TxAvatar
                         :name="authorName(item.authorId)"
                         :size="20"
@@ -1828,47 +1901,60 @@ onBeforeUnmount(() => {
                       />
                       <span
                         v-if="cardDate(item, column)"
-                        class="board-card__date"
-                        :class="{ 'is-overdue': isOverdue(item, column) }"
+                        class="inline-flex min-w-0 items-center gap-[3px] whitespace-nowrap"
+                        :class="isOverdue(item, column) && 'text-[color-mix(in_srgb,var(--tx-color-danger)_55%,var(--tx-text-color-primary))]'"
                         :title="cardDate(item, column)!.label"
                       >
                         <span :class="cardDate(item, column)!.icon" aria-hidden="true" />
-                        <span class="board-sr-only">{{ cardDate(item, column)!.label }}</span>
-                        <span class="board-card__date-text" aria-hidden="true">{{ cardDate(item, column)!.text }}</span>
+                        <span class="sr-only">{{ cardDate(item, column)!.label }}</span>
+                        <span class="min-w-0 truncate" aria-hidden="true">{{ cardDate(item, column)!.text }}</span>
                       </span>
                       <span
                         v-if="item.commentCount"
-                        class="board-card__comments"
-                        :class="{ 'is-unread': item.unreadComments }"
+                        class="relative ml-auto inline-flex flex-none items-center gap-[3px] whitespace-nowrap tabular-nums"
+                        :class="item.unreadComments && 'text-[var(--tx-bui-accent-ink)]'"
                         :title="copy.commentCount(item.commentCount)"
                       >
                         <span class="i-carbon-chat" aria-hidden="true" />
-                        <span class="board-sr-only">{{ copy.commentSr(item.commentCount, item.unreadComments) }}</span>
+                        <span class="sr-only">{{ copy.commentSr(item.commentCount, item.unreadComments) }}</span>
                         <span aria-hidden="true">{{ item.commentCount }}</span>
-                        <span v-if="item.unreadComments" class="board-card__unread" aria-hidden="true" />
+                        <span v-if="item.unreadComments" class="h-1.5 w-1.5 rounded-full bg-[var(--tx-bui-accent)]" aria-hidden="true" />
                       </span>
                     </div>
                   </div>
                 </template>
               </TxSortableList>
 
-              <div v-if="!board[column].length" class="board-col__empty" :class="{ 'is-drop-target': drag.overColumn === column }">
+              <div
+                v-if="!board[column].length"
+                class="flex min-h-[72px] items-center justify-center rounded-[10px] p-3 text-center text-xs"
+                :class="drag.overColumn === column
+                  ? 'text-[var(--tx-bui-accent-ink)] shadow-[inset_0_0_0_1.5px_color-mix(in_srgb,var(--tx-bui-accent)_55%,transparent)]'
+                  : 'text-tx-subtle shadow-[inset_0_0_0_1px_var(--tx-bui-line-strong)]'"
+              >
                 {{ drag.id ? copy.emptyDrop : copy.emptyColumn }}
               </div>
 
-              <button v-if="column === 'draft' && !creating" type="button" class="board-col__add" @click="startNewCard">
+              <button
+                v-if="column === 'draft' && !creating"
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 py-1.5 font-inherit text-xs text-tx-regular hover:bg-[var(--tx-bui-hover)] hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                @click="startNewCard"
+              >
                 <span class="i-carbon-add" aria-hidden="true" />{{ copy.addCard }}
               </button>
             </div>
           </section>
         </div>
 
-        <section v-if="showLane" class="board-lane" :aria-label="copy.lane.label">
-          <header class="board-lane__head">
-            <strong class="board-lane__title">{{ copy.lane.title }}</strong>
-            <span class="board-lane__range">{{ laneRange }}</span>
-            <span class="board-lane__hint"><span class="i-carbon-draggable" aria-hidden="true" />{{ copy.lane.hint }}</span>
-            <span class="board-lane__nav">
+        <section v-if="showLane" class="mt-3 flex min-w-0 flex-col gap-2" :aria-label="copy.lane.label">
+          <header class="flex min-w-0 items-center gap-2.5">
+            <strong class="text-[13px] font-semibold">{{ copy.lane.title }}</strong>
+            <span class="text-xs text-tx-subtle">{{ laneRange }}</span>
+            <span class="inline-flex items-center gap-1 text-xs text-tx-subtle">
+              <span class="i-carbon-draggable" aria-hidden="true" />{{ copy.lane.hint }}
+            </span>
+            <span class="ml-auto inline-flex items-center gap-0.5">
               <TxIconButton icon="i-carbon-chevron-left" size="xs" :label="copy.lane.prev" :disabled="weekOffset <= -1" @click="weekOffset -= 1" />
               <TxButton size="sm" variant="ghost" :disabled="weekOffset === 0" @click="weekOffset = 0">
                 {{ copy.lane.current }}
@@ -1876,12 +1962,19 @@ onBeforeUnmount(() => {
               <TxIconButton icon="i-carbon-chevron-right" size="xs" :label="copy.lane.next" :disabled="weekOffset >= 1" @click="weekOffset += 1" />
             </span>
           </header>
-          <div class="board-lane__days">
+          <div class="grid h-[148px] grid-cols-7 gap-1.5">
             <div
               v-for="day in laneDays"
               :key="day.start"
-              class="board-day"
-              :class="{ 'is-past': day.past, 'is-today': day.today, 'is-over': drag.overDay === day.index }"
+              class="flex min-w-0 flex-col gap-1 overflow-y-auto rounded-[10px] px-[5px] pt-1.5 pb-[5px]"
+              :class="[
+                drag.overDay === day.index
+                  ? 'bg-[color-mix(in_srgb,var(--tx-bui-accent)_9%,var(--tx-bui-canvas))] shadow-[inset_0_0_0_1.5px_color-mix(in_srgb,var(--tx-bui-accent)_60%,transparent)]'
+                  : day.past
+                    ? 'bg-[color-mix(in_srgb,var(--tx-bui-canvas)_55%,transparent)]'
+                    : 'bg-[var(--tx-bui-canvas)]',
+                day.today && drag.overDay !== day.index && 'shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--tx-bui-accent)_40%,transparent)]',
+              ]"
               role="group"
               :aria-label="copy.lane.day(dayName(day), day.cards.length)"
               :title="day.past ? copy.lane.past : undefined"
@@ -1889,25 +1982,36 @@ onBeforeUnmount(() => {
               @dragover="onDayDragOver($event, day)"
               @drop="onDayDrop($event, day)"
             >
-              <span class="board-day__name">
+              <span
+                class="flex items-center gap-1.5 px-[3px] pb-0.5 text-xs font-medium"
+                :class="day.past ? 'text-tx-subtle' : 'text-tx-regular'"
+              >
                 {{ dayName(day) }}
-                <span v-if="day.today" class="board-day__today">{{ copy.lane.today }}</span>
+                <span
+                  v-if="day.today"
+                  class="rounded-full bg-[var(--tx-bui-accent-tint)] px-[5px] text-[11px] text-[var(--tx-bui-accent-ink)]"
+                >{{ copy.lane.today }}</span>
               </span>
               <button
                 v-for="card in day.cards"
                 :key="card.id"
                 type="button"
-                class="board-day__chip"
-                :class="{ 'is-published': columnOf(card.id) === 'published' }"
+                class="flex min-w-0 items-center gap-[5px] rounded-[5px] border-0 bg-[var(--tx-bui-surface)] px-1.5 py-1 text-left font-inherit text-xs text-inherit shadow-[0_0_0_1px_var(--tx-bui-line)] hover:shadow-[0_0_0_1px_var(--tx-bui-line-strong)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                :class="columnOf(card.id) === 'published' ? 'cursor-pointer' : 'cursor-grab'"
                 :draggable="columnOf(card.id) !== 'published'"
                 :data-lane-card="card.id"
                 :style="{ '--card-hue': SECTION_META[card.section].color }"
                 @click="openDetail(card.id)"
               >
-                <span class="board-day__dot" aria-hidden="true" />
-                <span class="board-day__time">{{ timeFormat.format(card.publishAt!) }}</span>
-                <span class="board-day__label">{{ L(card.title) }}</span>
-                <span v-if="columnOf(card.id) === 'published'" class="board-day__done i-carbon-checkmark" :aria-label="L(COLUMN_META.published.label)" role="img" />
+                <span class="h-1.5 w-1.5 flex-none rounded-full bg-[var(--card-hue)]" aria-hidden="true" />
+                <span class="flex-none tabular-nums text-tx-subtle">{{ timeFormat.format(card.publishAt!) }}</span>
+                <span class="min-w-0 truncate">{{ L(card.title) }}</span>
+                <span
+                  v-if="columnOf(card.id) === 'published'"
+                  class="i-carbon-checkmark ml-auto flex-none text-[var(--tx-bui-green)]"
+                  :aria-label="L(COLUMN_META.published.label)"
+                  role="img"
+                />
               </button>
             </div>
           </div>
@@ -1916,8 +2020,11 @@ onBeforeUnmount(() => {
         <!-- TxToastPanel fades rather than unmounts, so the wrapper is inert while
              closed: its buttons leave the tab order and the accessibility tree. -->
         <div
-          class="board__toast"
-          :class="{ 'is-open': toast.open }"
+          class="absolute bottom-3.5 z-[8]"
+          :class="[
+            mode === 'narrow' ? 'right-2 w-[calc(100%-16px)]' : 'right-4 w-[min(380px,calc(100%-32px))]',
+            toast.open ? 'pointer-events-auto' : 'pointer-events-none',
+          ]"
           :inert="toast.open ? undefined : true"
           @mouseenter="holdToast('hover')"
           @mouseleave="releaseToast('hover')"
@@ -1925,7 +2032,7 @@ onBeforeUnmount(() => {
           @focusout="onToastFocusOut"
         >
           <TxToastPanel :open="toast.open" :stack="0" side="above" :tether-length="12" :aria-label="copy.toastLabel">
-            <div class="board-toast" :class="{ 'is-warning': toast.tone === 'warning' }">
+            <div class="flex items-center gap-2 text-[13px]">
               <TxAvatar
                 v-if="toast.actor"
                 :name="authorName(toast.actor)"
@@ -1933,24 +2040,47 @@ onBeforeUnmount(() => {
                 :background-color="avatarColors(toast.actor).bg"
                 :text-color="avatarColors(toast.actor).ink"
               />
-              <span v-else class="board-toast__icon" :class="toast.icon" aria-hidden="true" />
-              <span class="board-toast__text">{{ toast.text }}</span>
-              <button v-if="toast.action" type="button" class="board-toast__action" @click="onToastAction">
+              <span
+                v-else
+                class="flex-none text-[15px]"
+                :class="[toast.icon, toast.tone === 'warning' ? 'text-[var(--tx-bui-orange)]' : 'text-[var(--tx-bui-green)]']"
+                aria-hidden="true"
+              />
+              <span class="min-w-0 flex-1 leading-[1.45]">{{ toast.text }}</span>
+              <button
+                v-if="toast.action"
+                type="button"
+                class="inline-flex flex-none cursor-pointer items-center justify-center rounded-md border-0 bg-transparent px-2 py-[3px] font-inherit text-xs font-medium text-[var(--tx-bui-accent-ink)] hover:bg-[var(--tx-bui-accent-tint)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                @click="onToastAction"
+              >
                 {{ toast.action === 'view' ? copy.view : copy.undo }}
               </button>
-              <button type="button" class="board-toast__close" :aria-label="copy.dismiss" @click="closeToast">
+              <button
+                type="button"
+                class="inline-flex h-[22px] w-[22px] flex-none cursor-pointer items-center justify-center rounded-md border-0 bg-transparent font-inherit text-tx-subtle hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                :aria-label="copy.dismiss"
+                @click="closeToast"
+              >
                 <span class="i-carbon-close" aria-hidden="true" />
               </button>
             </div>
           </TxToastPanel>
         </div>
 
-        <span class="board-sr-only" role="status" aria-live="polite">{{ announcement }}</span>
+        <span class="sr-only" role="status" aria-live="polite">{{ announcement }}</span>
 
         <TxModal v-model="detailOpen" :title="detailCard ? L(detailCard.title) : ''" :close-label="copy.detail.close" width="min(640px, calc(100vw - 48px))">
-          <div v-if="detailCard" class="board-detail" :style="{ '--card-hue': SECTION_META[detailCard.section].color }">
-            <span class="board-detail__cover" aria-hidden="true" />
-            <div class="board-detail__badges">
+          <div
+            v-if="detailCard"
+            class="-mx-1 -mt-1 flex max-h-[min(64vh,560px)] flex-col gap-3.5 overflow-y-auto px-1 pb-1 text-[13px]"
+            :style="{ '--card-hue': SECTION_META[detailCard.section].color }"
+          >
+            <span
+              class="h-1 flex-none rounded-full"
+              :style="{ background: 'linear-gradient(90deg, var(--card-hue), color-mix(in srgb, var(--card-hue) 25%, transparent))' }"
+              aria-hidden="true"
+            />
+            <div class="flex flex-wrap items-center gap-2">
               <TxStatusBadge
                 size="sm"
                 :text="L(COLUMN_META[detailColumn].label)"
@@ -1958,24 +2088,27 @@ onBeforeUnmount(() => {
                 :icon="COLUMN_META[detailColumn].icon"
               />
               <TxTag :label="L(SECTION_META[detailCard.section].label)" :color="SECTION_META[detailCard.section].color" variant="soft" />
-              <span v-if="isOverdue(detailCard, detailColumn)" class="board-card__overdue">
+              <span
+                v-if="isOverdue(detailCard, detailColumn)"
+                class="inline-flex items-center gap-[3px] whitespace-nowrap text-xs text-[color-mix(in_srgb,var(--tx-color-danger)_55%,var(--tx-text-color-primary))]"
+              >
                 <span class="i-carbon-warning-alt" aria-hidden="true" />{{ copy.overdue }}
               </span>
             </div>
-            <p v-if="L(detailCard.summary)" class="board-detail__summary">
+            <p v-if="L(detailCard.summary)" class="m-0 leading-[1.6] text-tx-regular">
               {{ L(detailCard.summary) }}
             </p>
 
-            <div class="board-detail__field">
-              <span class="board-detail__label">{{ copy.detail.stage }}</span>
+            <div class="flex min-w-0 flex-col gap-1.5 [&_.tx-flat-radio]:w-fit [&_.tx-flat-radio]:max-w-full">
+              <span class="flex items-center gap-1.5 text-xs font-medium text-tx-subtle">{{ copy.detail.stage }}</span>
               <TxFlatRadio :model-value="detailColumn" size="sm" :aria-label="copy.detail.stage" @update:model-value="setDetailColumn">
                 <TxFlatRadioItem v-for="column in COLUMNS" :key="column" :value="column" :label="L(COLUMN_META[column].label)" />
               </TxFlatRadio>
             </div>
 
-            <div class="board-detail__pair">
-              <div v-if="detailColumn === 'draft' || detailColumn === 'review'" class="board-detail__field">
-                <span class="board-detail__label">{{ copy.detail.due }}</span>
+            <div class="grid grid-cols-1 gap-3.5 min-[500px]:grid-cols-2">
+              <div v-if="detailColumn === 'draft' || detailColumn === 'review'" class="flex min-w-0 flex-col gap-1.5">
+                <span class="flex items-center gap-1.5 text-xs font-medium text-tx-subtle">{{ copy.detail.due }}</span>
                 <TxDatePicker
                   :model-value="toDateInput(detailCard.dueAt)"
                   variant="field"
@@ -1984,8 +2117,8 @@ onBeforeUnmount(() => {
                   @update:model-value="setDue"
                 />
               </div>
-              <div v-else class="board-detail__field">
-                <span class="board-detail__label">{{ copy.detail.publish }}</span>
+              <div v-else class="flex min-w-0 flex-col gap-1.5">
+                <span class="flex items-center gap-1.5 text-xs font-medium text-tx-subtle">{{ copy.detail.publish }}</span>
                 <TxDatePicker
                   v-if="detailColumn === 'scheduled'"
                   :model-value="toDateInput(detailCard.publishAt)"
@@ -1995,23 +2128,23 @@ onBeforeUnmount(() => {
                   :placeholder="copy.detail.pickDate"
                   @update:model-value="setPublish"
                 />
-                <span v-else-if="detailCard.publishAt !== null" class="board-detail__value">
+                <span v-else-if="detailCard.publishAt !== null" class="leading-8">
                   {{ copy.detail.publishedAt(fullFormat.format(detailCard.publishAt)) }}
                 </span>
               </div>
-              <div class="board-detail__field">
-                <span class="board-detail__label">{{ copy.detail.people }}</span>
-                <span class="board-detail__people">
-                  <span class="board-detail__person">
+              <div class="flex min-w-0 flex-col gap-1.5">
+                <span class="flex items-center gap-1.5 text-xs font-medium text-tx-subtle">{{ copy.detail.people }}</span>
+                <span class="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-1.5">
+                  <span class="inline-flex items-center gap-1.5">
                     <TxAvatar
                       :name="authorName(detailCard.authorId)"
                       :size="22"
                       :background-color="avatarColors(detailCard.authorId).bg"
                       :text-color="avatarColors(detailCard.authorId).ink"
                     />
-                    <span><em>{{ copy.detail.author }}</em>{{ authorName(detailCard.authorId) }}</span>
+                    <span><em class="mr-1 text-xs not-italic text-tx-subtle">{{ copy.detail.author }}</em>{{ authorName(detailCard.authorId) }}</span>
                   </span>
-                  <span class="board-detail__person">
+                  <span class="inline-flex items-center gap-1.5">
                     <TxAvatar
                       v-if="detailCard.reviewerId"
                       :name="authorName(detailCard.reviewerId)"
@@ -2019,18 +2152,18 @@ onBeforeUnmount(() => {
                       :background-color="avatarColors(detailCard.reviewerId).bg"
                       :text-color="avatarColors(detailCard.reviewerId).ink"
                     />
-                    <span><em>{{ copy.detail.reviewer }}</em>{{ detailCard.reviewerId ? authorName(detailCard.reviewerId) : copy.detail.unassigned }}</span>
+                    <span><em class="mr-1 text-xs not-italic text-tx-subtle">{{ copy.detail.reviewer }}</em>{{ detailCard.reviewerId ? authorName(detailCard.reviewerId) : copy.detail.unassigned }}</span>
                   </span>
                 </span>
               </div>
             </div>
 
-            <div class="board-detail__field">
-              <span class="board-detail__label">
+            <div class="flex min-w-0 flex-col gap-1.5">
+              <span class="flex items-center gap-1.5 text-xs font-medium text-tx-subtle">
                 {{ copy.detail.checklist }}
-                <span class="board-detail__count">{{ checkDone(detailCard) }}/{{ CHECKLIST.length }}</span>
+                <span class="tabular-nums text-tx-muted">{{ checkDone(detailCard) }}/{{ CHECKLIST.length }}</span>
               </span>
-              <div class="board-detail__checks">
+              <div class="grid grid-cols-1 gap-x-4 gap-y-2 min-[500px]:grid-cols-2">
                 <TxCheckbox
                   v-for="key in CHECKLIST"
                   :key="key"
@@ -2041,33 +2174,33 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div class="board-detail__field">
-              <span class="board-detail__label">
+            <div class="flex min-w-0 flex-col gap-1.5">
+              <span class="flex items-center gap-1.5 text-xs font-medium text-tx-subtle">
                 {{ copy.detail.comments }}
-                <span class="board-detail__count">{{ detailCard.commentCount }}</span>
+                <span class="tabular-nums text-tx-muted">{{ detailCard.commentCount }}</span>
               </span>
-              <span v-if="detailCard.commentCount > detailCard.comments.length" class="board-detail__older">
+              <span v-if="detailCard.commentCount > detailCard.comments.length" class="text-xs text-tx-subtle">
                 {{ copy.detail.older(detailCard.commentCount - detailCard.comments.length) }}
               </span>
-              <ul v-if="detailCard.comments.length" class="board-detail__comments">
-                <li v-for="comment in detailCard.comments" :key="comment.id" class="board-comment">
+              <ul v-if="detailCard.comments.length" class="m-0 flex list-none flex-col gap-2.5 p-0">
+                <li v-for="comment in detailCard.comments" :key="comment.id" class="flex gap-2">
                   <TxAvatar
                     :name="authorName(comment.author)"
                     :size="22"
                     :background-color="avatarColors(comment.author).bg"
                     :text-color="avatarColors(comment.author).ink"
                   />
-                  <span class="board-comment__body">
-                    <span class="board-comment__head">
+                  <span class="flex min-w-0 flex-col gap-0.5">
+                    <span class="flex flex-wrap gap-2 text-xs">
                       <strong>{{ comment.author === ME ? copy.detail.you : authorName(comment.author) }}</strong>
-                      <span>{{ fullFormat.format(comment.at) }}</span>
+                      <span class="text-tx-subtle">{{ fullFormat.format(comment.at) }}</span>
                     </span>
-                    <span class="board-comment__text">{{ L(comment.text) }}</span>
+                    <span class="leading-[1.55]">{{ L(comment.text) }}</span>
                   </span>
                 </li>
               </ul>
-              <span v-else class="board-detail__older">{{ copy.detail.noComments }}</span>
-              <div class="board-detail__compose">
+              <span v-else class="text-xs text-tx-subtle">{{ copy.detail.noComments }}</span>
+              <div class="flex items-center gap-2 [&_.tx-input]:min-w-0 [&_.tx-input]:flex-1">
                 <TxInput v-model="commentDraft" :placeholder="copy.detail.commentPlaceholder" :aria-label="copy.detail.commentLabel" @keydown="onCommentKeydown" />
                 <TxButton size="sm" variant="secondary" icon="i-carbon-send-alt" :disabled="!commentDraft.trim()" @click="sendComment">
                   {{ copy.detail.send }}
@@ -2077,11 +2210,11 @@ onBeforeUnmount(() => {
           </div>
 
           <template #footer>
-            <div v-if="detailCard" class="board-detail__footer">
+            <div v-if="detailCard" class="flex w-full items-center gap-2">
               <TxButton variant="danger" size="sm" icon="i-carbon-trash-can" @click="detailRemove">
                 {{ copy.detail.remove }}
               </TxButton>
-              <span class="board-detail__spacer" />
+              <span class="flex-1" />
               <TxButton variant="ghost" size="sm" @click="detailOpen = false">
                 {{ copy.detail.close }}
               </TxButton>

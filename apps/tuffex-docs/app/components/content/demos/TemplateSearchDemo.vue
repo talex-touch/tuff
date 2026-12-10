@@ -363,185 +363,94 @@ function onRootKeydown(event: KeyboardEvent): void {
 
 <template>
   <TemplateFrame :title="copy.title" :height="580">
-    <div class="tpl-search" @keydown="onRootKeydown">
-      <TxSearchInput
-        ref="searchRef"
-        v-model="query"
-        remote
-        :search-debounce="220"
-        :placeholder="copy.placeholder"
-        :aria-label="copy.searchLabel"
-        @search="onSearch"
-      />
-
-      <div class="tpl-search__filters">
-        <TxFilterChips v-model="kind" :items="kindItems" :aria-label="copy.kindLabel" />
-        <TxFilterChips v-model="range" :items="rangeItems" :aria-label="copy.rangeLabel" />
-      </div>
-
-      <TxSearchEmpty
-        v-if="!results.length"
-        size="small"
-        surface="card"
-        icon="i-carbon-search"
-        :title="copy.empty.title"
-        :description="copy.empty.description"
-        :primary-action="{ label: copy.empty.clear, icon: 'i-carbon-filter-remove' }"
-        @primary="resetFilters"
-      />
-
-      <ol v-else class="tpl-search__list" :aria-label="copy.listLabel">
-        <li v-for="hit in pageRows" :key="hit.id" class="tpl-search__item">
-          <div class="tpl-search__meta">
-            <span class="tpl-search__kind">{{ copy.kinds[hit.kind] }}</span>
-            <span>{{ hit.source[lang] }}</span>
-            <time :datetime="hit.updatedAt">{{ formatDate(hit.updatedAt) }}</time>
-          </div>
-          <h3 class="tpl-search__title">
-            <template v-for="(part, index) in segments(hit.title[lang])" :key="index">
-              <mark v-if="part.hit">{{ part.text }}</mark>
-              <span v-else>{{ part.text }}</span>
-            </template>
-          </h3>
-          <p class="tpl-search__summary">
-            <template v-for="(part, index) in segments(hit.summary[lang])" :key="index">
-              <mark v-if="part.hit">{{ part.text }}</mark>
-              <span v-else>{{ part.text }}</span>
-            </template>
-          </p>
-        </li>
-      </ol>
-
-      <footer class="tpl-search__foot">
-        <span class="tpl-search__count" aria-live="polite">{{ copy.count(results.length) }}</span>
-        <span class="tpl-search__hint"><kbd>/</kbd> {{ copy.hint }}</span>
-        <TxPagination
-          v-if="results.length"
-          v-model:current-page="page"
-          :page-size="PAGE_SIZE"
-          :total="results.length"
-          prev-icon="i-carbon-chevron-left"
-          next-icon="i-carbon-chevron-right"
-          :aria-label="copy.pagination.aria"
-          :prev-label="copy.pagination.prev"
-          :next-label="copy.pagination.next"
+    <template #default="{ width }">
+      <div
+        class="box-border flex h-full min-h-0 flex-col gap-3 overflow-hidden bg-tx-base text-[13px] text-tx-primary"
+        :class="width > 0 && width < 640 ? 'p-4' : 'px-[22px] py-[18px]'"
+        @keydown="onRootKeydown"
+      >
+        <TxSearchInput
+          ref="searchRef"
+          v-model="query"
+          remote
+          :search-debounce="220"
+          :placeholder="copy.placeholder"
+          :aria-label="copy.searchLabel"
+          @search="onSearch"
         />
-      </footer>
-    </div>
+
+        <div class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
+          <TxFilterChips v-model="kind" :items="kindItems" :aria-label="copy.kindLabel" />
+          <TxFilterChips v-model="range" :items="rangeItems" :aria-label="copy.rangeLabel" />
+        </div>
+
+        <TxSearchEmpty
+          v-if="!results.length"
+          size="small"
+          surface="card"
+          icon="i-carbon-search"
+          :title="copy.empty.title"
+          :description="copy.empty.description"
+          :primary-action="{ label: copy.empty.clear, icon: 'i-carbon-filter-remove' }"
+          @primary="resetFilters"
+        />
+
+        <ol
+          v-else
+          class="m-0 grid min-h-0 flex-1 content-start gap-2 overflow-auto p-0 list-none"
+          :class="width >= 960 ? 'grid-cols-2' : 'grid-cols-1'"
+          :aria-label="copy.listLabel"
+        >
+          <li
+            v-for="hit in pageRows"
+            :key="hit.id"
+            class="min-w-0 rounded-[10px] px-3.5 py-3 [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)]"
+          >
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-tx-subtle">
+              <span class="rounded-full bg-tx-tint px-2 py-px text-tx-primary">{{ copy.kinds[hit.kind] }}</span>
+              <span>{{ hit.source[lang] }}</span>
+              <time :datetime="hit.updatedAt">{{ formatDate(hit.updatedAt) }}</time>
+            </div>
+            <h3 class="mb-1 mt-1.5 text-sm font-semibold leading-[1.4]">
+              <template v-for="(part, index) in segments(hit.title[lang])" :key="index">
+                <mark
+                  v-if="part.hit"
+                  class="rounded-[3px] bg-[color-mix(in_srgb,var(--tx-color-primary)_22%,transparent)] px-0.5 text-inherit"
+                >{{ part.text }}</mark>
+                <span v-else>{{ part.text }}</span>
+              </template>
+            </h3>
+            <p class="m-0 line-clamp-2 leading-[1.55] text-tx-regular">
+              <template v-for="(part, index) in segments(hit.summary[lang])" :key="index">
+                <mark
+                  v-if="part.hit"
+                  class="rounded-[3px] bg-[color-mix(in_srgb,var(--tx-color-primary)_22%,transparent)] px-0.5 text-inherit"
+                >{{ part.text }}</mark>
+                <span v-else>{{ part.text }}</span>
+              </template>
+            </p>
+          </li>
+        </ol>
+
+        <footer class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 text-xs text-tx-subtle">
+          <span class="tabular-nums" aria-live="polite">{{ copy.count(results.length) }}</span>
+          <span class="inline-flex items-center gap-1">
+            <TxKbd size="sm">/</TxKbd>
+            {{ copy.hint }}
+          </span>
+          <TxPagination
+            v-if="results.length"
+            v-model:current-page="page"
+            :page-size="PAGE_SIZE"
+            :total="results.length"
+            prev-icon="i-carbon-chevron-left"
+            next-icon="i-carbon-chevron-right"
+            :aria-label="copy.pagination.aria"
+            :prev-label="copy.pagination.prev"
+            :next-label="copy.pagination.next"
+          />
+        </footer>
+      </div>
+    </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.tpl-search {
-  display: flex;
-  height: 100%;
-  box-sizing: border-box;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  background: var(--tx-bg-color, #fff);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-.tpl-search__filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-}
-
-.tpl-search__list {
-  display: grid;
-  min-height: 0;
-  flex: 1;
-  align-content: start;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  overflow: auto;
-  list-style: none;
-}
-
-.tpl-search__item {
-  min-width: 0;
-  padding: 12px 14px;
-  border-radius: 10px;
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-}
-
-.tpl-search__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.tpl-search__kind {
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.tpl-search__title {
-  margin: 6px 0 4px;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.tpl-search__summary {
-  display: -webkit-box;
-  margin: 0;
-  overflow: hidden;
-  color: var(--tx-text-color-regular, #606266);
-  line-height: 1.55;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.tpl-search mark {
-  padding: 0 2px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--tx-color-primary, #409eff) 22%, transparent);
-  color: inherit;
-}
-
-.tpl-search__foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.tpl-search__count {
-  font-variant-numeric: tabular-nums;
-}
-
-.tpl-search__hint kbd {
-  padding: 1px 5px;
-  border-radius: 4px;
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-light, #e4e7ed);
-  font-family: inherit;
-  font-size: 11px;
-}
-
-@container template (min-width: 640px) {
-  .tpl-search {
-    padding: 18px 22px;
-  }
-}
-
-@container template (min-width: 960px) {
-  .tpl-search__list {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-</style>

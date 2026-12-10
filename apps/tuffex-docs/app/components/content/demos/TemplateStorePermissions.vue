@@ -30,118 +30,30 @@ defineProps({
 </script>
 
 <template>
-  <ul class="store-perms" :class="{ 'is-compact': compact }">
-    <li v-for="row in rows" :key="row.id" class="store-perm">
-      <span class="store-perm__icon" aria-hidden="true"><span :class="row.icon" /></span>
-      <div class="store-perm__text">
-        <span class="store-perm__name">
-          {{ row.name }}
-          <code v-if="!compact" class="store-perm__id">{{ row.id }}</code>
-        </span>
-        <span class="store-perm__reason">{{ row.reason }}</span>
-        <span v-if="row.note" class="store-perm__note">{{ row.note }}</span>
-      </div>
-      <div class="store-perm__meta">
-        <TxStatusBadge :text="row.risk" :status="row.tone" :icon="row.riskIcon" size="sm" />
-        <TxTag v-if="row.tag" :label="row.tag" size="sm" variant="plain" />
+  <ul class="m-0 flex list-none flex-col gap-0.5 p-0">
+    <li
+      v-for="row in rows"
+      :key="row.id"
+      class="flex items-start gap-3 border-0 border-b border-solid border-tx-subtle last:border-b-0"
+      :class="compact ? 'py-2' : 'px-1 py-2.5'"
+    >
+      <span class="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] bg-tx-tint text-[15px] text-tx-regular" aria-hidden="true">
+        <span :class="row.icon" />
+      </span>
+      <div class="flex min-w-0 flex-1 flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
+        <div class="flex min-w-[min(160px,100%)] flex-1 flex-col gap-0.5">
+          <span class="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13px] font-medium leading-[1.5] text-tx-primary">
+            {{ row.name }}
+            <code v-if="!compact" class="font-mono text-[11px] font-normal text-tx-subtle">{{ row.id }}</code>
+          </span>
+          <span class="text-xs leading-[1.55] text-tx-regular">{{ row.reason }}</span>
+          <span v-if="row.note" class="text-xs text-tx-subtle">{{ row.note }}</span>
+        </div>
+        <div class="flex shrink-0 flex-wrap items-center gap-1">
+          <TxStatusBadge class="whitespace-nowrap" :text="row.risk" :status="row.tone" :icon="row.riskIcon" size="sm" />
+          <TxTag v-if="row.tag" :label="row.tag" size="sm" variant="plain" />
+        </div>
       </div>
     </li>
   </ul>
 </template>
-
-<style scoped>
-/* Rendered in the template and in teleported dialogs: only --tx-* tokens. */
-.store-perms {
-  display: flex;
-  margin: 0;
-  padding: 0;
-  flex-direction: column;
-  gap: 2px;
-  list-style: none;
-}
-
-.store-perm {
-  display: grid;
-  align-items: start;
-  gap: 4px 12px;
-  grid-template-columns: 30px minmax(0, 1fr) auto;
-  padding: 10px 4px;
-  border-bottom: 1px solid var(--tx-border-color-lighter, #ebeef5);
-}
-
-.store-perm:last-child {
-  border-bottom: 0;
-}
-
-.store-perms.is-compact .store-perm {
-  padding: 8px 0;
-}
-
-.store-perm__icon {
-  display: inline-flex;
-  width: 30px;
-  height: 30px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 15px;
-}
-
-.store-perm__text {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.store-perm__name {
-  display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 8px;
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1.5;
-}
-
-.store-perm__id {
-  color: var(--tx-text-color-secondary, #909399);
-  font-family: var(--tx-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 11px;
-  font-weight: 400;
-}
-
-.store-perm__reason {
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  line-height: 1.55;
-}
-
-.store-perm__note {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.store-perm__meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-}
-
-@container template (max-width: 639px) {
-  .store-perm {
-    grid-template-columns: 30px minmax(0, 1fr);
-  }
-
-  .store-perm__meta {
-    flex-direction: row;
-    align-items: center;
-    grid-column: 2;
-  }
-}
-</style>

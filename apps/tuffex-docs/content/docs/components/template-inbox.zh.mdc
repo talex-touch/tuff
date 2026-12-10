@@ -67,15 +67,6 @@ code: |
       </div>
     </TemplateFrame>
   </template>
-
-  <style scoped>
-  .inbox { display: grid; grid-template-columns: minmax(0, 1fr); }
-
-  @container template (min-width: 960px) {
-    /* 侧栏用固定宽度：只有列表和阅读区跟着分隔条变化 */
-    .inbox { grid-template-columns: 216px minmax(0, 1fr); }
-  }
-  </style>
 ---
 :::
 

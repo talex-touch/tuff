@@ -90,12 +90,6 @@ code: |
       </template>
     </TemplateFrame>
   </template>
-
-  <style scoped>
-  .pulse__kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  @container template (max-width: 639.98px) { .pulse__kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  @container template (min-width: 960px) { .pulse__kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
-  </style>
 ---
 :::
 
@@ -126,7 +120,15 @@ code: |
     <TemplateFrame title="Ops wall" :height="600" @enter="onEnter">
       <template #default="{ width, height }">
         <!-- A local dark scope: the tuffex, BUI and chart dark blocks accept data-theme on any element -->
-        <div class="ops" data-theme="dark" :style="{ gridTemplateRows: geometry(width, height).rows }">
+        <div
+          class="grid h-full min-h-0 bg-tx-base text-tx-primary"
+          data-theme="dark"
+          :style="{
+            colorScheme: 'dark',
+            '--tx-skeleton-base-color': 'var(--tx-chart-semantic-skeleton)',
+            gridTemplateRows: geometry(width, height).rows,
+          }"
+        >
           <header class="ops__head">
             <TxStatusBadge :status="healthy ? 'success' : 'warning'" :text="servicesText" />
             <TxModeChip :label="paused ? 'Paused' : 'Live'" :tone="paused ? 'warning' : 'success'" @click="paused = !paused" />
@@ -152,13 +154,6 @@ code: |
       </template>
     </TemplateFrame>
   </template>
-
-  <style scoped>
-  .ops {
-    color-scheme: dark; /* darkens the tooltips' canvas fallback and the scrollbars */
-    --tx-skeleton-base-color: var(--tx-chart-semantic-skeleton); /* tokens :root derives with var() are redeclared here */
-  }
-  </style>
 ---
 :::
 

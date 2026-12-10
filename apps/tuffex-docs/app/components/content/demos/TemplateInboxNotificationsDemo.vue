@@ -1468,18 +1468,18 @@ onBeforeUnmount(() => {
       <StageSize :width="stageW" :height="stageH" @resize="onStageResize" />
 
       <DefineSettings>
-        <div class="notice-prefs">
-          <section class="notice-prefs__group">
-            <div class="notice-prefs__row">
-              <span :id="`${uid}-quiet`" class="notice-prefs__title">{{ copy.prefs.quiet }}</span>
+        <div class="flex flex-col gap-3.5 text-[13px] [&_.tx-flat-radio]:w-fit">
+          <section class="flex flex-col gap-2.5">
+            <div class="flex min-w-0 items-center gap-2.5 [&>:last-child]:ml-auto">
+              <span :id="`${uid}-quiet`" class="text-[13px] font-semibold text-tx-primary">{{ copy.prefs.quiet }}</span>
               <TuffSwitch v-model="dnd.schedule" size="small" :aria-labelledby="`${uid}-quiet`" />
             </div>
-            <div class="notice-prefs__times" :class="{ 'is-off': !dnd.schedule }">
-              <label class="notice-prefs__time">
+            <div class="flex flex-wrap gap-x-3 gap-y-2" :class="!dnd.schedule ? 'opacity-55' : ''">
+              <label class="inline-flex items-center gap-1.5 text-xs text-tx-regular [&_.tuff-select]:w-[104px]">
                 <span>{{ copy.prefs.from }}</span>
                 <TxSelect v-model="dnd.from" :options="slotOptions" :eager="false" :disabled="!dnd.schedule" />
               </label>
-              <label class="notice-prefs__time">
+              <label class="inline-flex items-center gap-1.5 text-xs text-tx-regular [&_.tuff-select]:w-[104px]">
                 <span>{{ copy.prefs.to }}</span>
                 <TxSelect v-model="dnd.to" :options="slotOptions" :eager="false" :disabled="!dnd.schedule" />
               </label>
@@ -1487,21 +1487,25 @@ onBeforeUnmount(() => {
             <TxFlatRadio v-model="dnd.days" size="sm" :disabled="!dnd.schedule" :aria-label="copy.prefs.daysLabel">
               <TxFlatRadioItem v-for="(label, rule) in copy.prefs.days" :key="rule" :value="rule" :label="label" />
             </TxFlatRadio>
-            <div class="notice-prefs__row">
-              <span :id="`${uid}-bypass`" class="notice-prefs__text">{{ copy.prefs.bypass }}</span>
+            <div class="flex min-w-0 items-center gap-2.5 [&>:last-child]:ml-auto">
+              <span :id="`${uid}-bypass`" class="min-w-0 truncate text-tx-regular">{{ copy.prefs.bypass }}</span>
               <TuffSwitch v-model="dnd.bypass" size="small" :aria-labelledby="`${uid}-bypass`" />
             </div>
           </section>
 
-          <section class="notice-prefs__group">
-            <span class="notice-prefs__title">{{ copy.prefs.sources }}</span>
-            <div v-for="source in SOURCES" :key="source" class="notice-prefs__row">
+          <section class="flex flex-col gap-2.5 border-0 border-t border-solid border-tx-subtle pt-3.5">
+            <span class="text-[13px] font-semibold text-tx-primary">{{ copy.prefs.sources }}</span>
+            <div v-for="source in SOURCES" :key="source" class="flex min-w-0 items-center gap-2.5 [&>:last-child]:ml-auto">
               <TxIconChip :size="22" :tone="SOURCE_META[source].tone" variant="soft">
                 <span :class="SOURCE_META[source].icon" />
               </TxIconChip>
-              <span :id="`${uid}-source-${source}`" class="notice-prefs__text">{{ L(SOURCE_META[source].label) }}</span>
+              <span :id="`${uid}-source-${source}`" class="min-w-0 truncate text-tx-regular">{{ L(SOURCE_META[source].label) }}</span>
               <TxTooltip v-if="source === 'security'" :content="copy.prefs.sourceLocked">
-                <span class="notice-prefs__locked" tabindex="0" :aria-label="copy.prefs.sourceLocked">
+                <span
+                  class="inline-flex rounded-full focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-2"
+                  tabindex="0"
+                  :aria-label="copy.prefs.sourceLocked"
+                >
                   <TuffSwitch :model-value="true" size="small" disabled :aria-labelledby="`${uid}-source-${source}`" />
                 </span>
               </TxTooltip>
@@ -1515,12 +1519,12 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <section class="notice-prefs__group">
-            <span class="notice-prefs__title">{{ snoozedList.length ? copy.prefs.snoozedSummary(snoozedList.length) : copy.prefs.none }}</span>
-            <span v-for="notice in snoozedList" :key="notice.id" class="notice-prefs__snoozed">
+          <section class="flex flex-col gap-2.5 border-0 border-t border-solid border-tx-subtle pt-3.5">
+            <span class="text-[13px] font-semibold text-tx-primary">{{ snoozedList.length ? copy.prefs.snoozedSummary(snoozedList.length) : copy.prefs.none }}</span>
+            <span v-for="notice in snoozedList" :key="notice.id" class="flex min-w-0 items-center gap-1.5 text-xs text-tx-regular">
               <span class="i-carbon-snooze" aria-hidden="true" />
-              <span class="notice-prefs__snoozed-title">{{ L(notice.title) }}</span>
-              <span class="notice-prefs__snoozed-when">{{ snoozeText(notice.snoozedUntil!) }}</span>
+              <span class="min-w-0 flex-1 truncate">{{ L(notice.title) }}</span>
+              <span class="shrink-0 text-tx-subtle">{{ snoozeText(notice.snoozedUntil!) }}</span>
             </span>
           </section>
         </div>
@@ -1528,26 +1532,39 @@ onBeforeUnmount(() => {
 
       <div
         ref="rootRef"
-        class="notices"
-        :class="[`is-${mode}`, { 'is-selecting': selecting }]"
+        class="relative box-border grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden bg-tx-base text-[13px] text-tx-primary"
+        :class="mode === 'wide'
+          ? 'grid-cols-[minmax(0,760px)_340px] justify-center gap-x-5 px-5 py-[18px]'
+          : mode === 'narrow'
+            ? 'grid-cols-[minmax(0,1fr)] p-3'
+            : 'grid-cols-[minmax(0,1fr)] px-4 py-3.5'"
         @keydown="onKeydown"
         @focusin="onFocusIn"
       >
-        <header class="notices__head">
-          <div class="notices__brand">
-            <span class="notices__logo" aria-hidden="true"><span :class="dndActive ? 'i-carbon-notification-off' : 'i-carbon-notification'" /></span>
-            <strong class="notices__title">{{ copy.heading }}</strong>
+        <header
+          class="col-start-1 row-start-1 flex min-w-0 items-center"
+          :class="mode === 'wide' ? 'col-span-2 gap-3' : mode === 'narrow' ? 'gap-2' : 'gap-3'"
+        >
+          <div class="flex min-w-0 items-center gap-2">
+            <span
+              class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-[color-mix(in_srgb,var(--tx-bui-accent,var(--tx-color-primary))_12%,var(--tx-bg-color))] text-base text-[var(--tx-bui-accent-ink,var(--tx-color-primary))]"
+              aria-hidden="true"
+            ><span :class="dndActive ? 'i-carbon-notification-off' : 'i-carbon-notification'" /></span>
+            <strong class="whitespace-nowrap font-semibold" :class="mode === 'narrow' ? 'text-sm' : 'text-[15px]'">{{ copy.heading }}</strong>
             <TxBadge v-if="unreadCount" variant="primary" :value="unreadCount" :aria-label="copy.unread(unreadCount)" />
           </div>
 
-          <span v-if="mode === 'wide'" class="notices__keys" role="note" :aria-label="copy.keysLabel">
-            <span class="notices__key"><TxKbd>J</TxKbd><TxKbd>K</TxKbd>{{ copy.keys.move }}</span>
-            <span class="notices__key"><TxKbd>E</TxKbd>{{ copy.keys.read }}</span>
-            <span class="notices__key"><TxKbd>X</TxKbd>{{ copy.keys.select }}</span>
+          <span v-if="mode === 'wide'" class="flex shrink-0 items-center gap-3 text-xs text-tx-subtle" role="note" :aria-label="copy.keysLabel">
+            <span class="inline-flex items-center gap-1"><TxKbd>J</TxKbd><TxKbd>K</TxKbd>{{ copy.keys.move }}</span>
+            <span class="inline-flex items-center gap-1"><TxKbd>E</TxKbd>{{ copy.keys.read }}</span>
+            <span class="inline-flex items-center gap-1"><TxKbd>X</TxKbd>{{ copy.keys.select }}</span>
           </span>
 
-          <div class="notices__tools">
-            <span v-if="silenced && dndActive && mode !== 'narrow'" class="notices__silenced">{{ copy.dnd.silenced(silenced) }}</span>
+          <div
+            class="ml-auto flex min-w-0 shrink-0 items-center"
+            :class="mode === 'narrow' ? 'gap-1' : 'gap-2'"
+          >
+            <span v-if="silenced && dndActive && mode !== 'narrow'" class="whitespace-nowrap text-xs text-tx-subtle">{{ copy.dnd.silenced(silenced) }}</span>
             <!-- No aria-pressed: the label already names the state, and a pressed
                  toggle has to keep one label (the narrow icon button does). -->
             <TxModeChip
@@ -1588,8 +1605,11 @@ onBeforeUnmount(() => {
           </div>
         </header>
 
-        <div class="notices__filters">
-          <div class="notices__chips">
+        <div
+          class="col-start-1 row-start-2 flex min-w-0 items-center pt-2.5"
+          :class="mode === 'narrow' ? 'gap-2' : 'gap-3'"
+        >
+          <div class="min-w-0 flex-1">
             <TxFilterChips :model-value="kindFilter" :items="kindItems" :aria-label="copy.filtersLabel" @update:model-value="onKind" />
           </div>
           <TuffSwitch v-model="unreadOnly" size="small" :label="copy.unreadOnly" />
@@ -1600,8 +1620,13 @@ onBeforeUnmount(() => {
              TxToastPanel fades rather than unmounts, so the wrapper is inert
              while closed. -->
         <div
-          class="notices__toast"
-          :class="{ 'is-open': toast.open }"
+          class="absolute col-start-1 row-start-3 z-[6]"
+          :class="[
+            toast.open ? 'pointer-events-auto' : 'pointer-events-none',
+            mode === 'narrow'
+              ? (selecting ? 'inset-x-2 bottom-24 w-auto' : 'inset-x-2 bottom-2 w-auto')
+              : (selecting ? 'bottom-[60px] right-3 w-[min(360px,calc(100%-24px))]' : 'bottom-3 right-3 w-[min(360px,calc(100%-24px))]'),
+          ]"
           :inert="toast.open ? undefined : true"
           @mouseenter="holdToast('hover')"
           @mouseleave="releaseToast('hover')"
@@ -1609,7 +1634,7 @@ onBeforeUnmount(() => {
           @focusout="onToastFocusOut"
         >
           <TxToastPanel :open="toast.open" :stack="toast.action === 'view' ? 1 : 0" side="above" :tether-length="10" :aria-label="copy.toastLabel">
-            <div class="notice-toast">
+            <div class="flex items-center gap-2.5">
               <TxAvatar
                 v-if="toast.actor"
                 :name="L(PEOPLE[toast.actor].name)"
@@ -1620,26 +1645,36 @@ onBeforeUnmount(() => {
               <TxIconChip v-else-if="toast.title" :size="28" :tone="toast.tone" variant="soft" shape="circle">
                 <span :class="toast.icon" />
               </TxIconChip>
-              <span v-else class="notice-toast__icon" :class="toast.icon" aria-hidden="true" />
-              <span class="notice-toast__text">
-                <span v-if="toast.title" class="notice-toast__title">{{ toast.title }}</span>
-                <span class="notice-toast__body">{{ toast.text }}</span>
+              <span v-else class="shrink-0 text-[15px] text-[var(--tx-bui-accent,var(--tx-color-primary))]" :class="toast.icon" aria-hidden="true" />
+              <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span v-if="toast.title" class="text-xs text-tx-subtle">{{ toast.title }}</span>
+                <span class="truncate text-[13px] font-medium">{{ toast.text }}</span>
               </span>
-              <button v-if="toast.action" type="button" class="notice-toast__action" @click="onToastAction">
+              <button
+                v-if="toast.action"
+                type="button"
+                class="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent px-2 py-[3px] font-inherit text-xs font-medium text-[var(--tx-bui-accent-ink,var(--tx-color-primary))] hover:bg-[var(--tx-bui-accent-tint,var(--tx-color-primary-light-9))] focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+                @click="onToastAction"
+              >
                 {{ toast.action === 'view' ? copy.view : copy.undo }}
               </button>
-              <button type="button" class="notice-toast__close" :aria-label="copy.dismiss" @click="closeToast">
+              <button
+                type="button"
+                class="inline-flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent font-inherit text-tx-subtle hover:bg-tx-tint focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+                :aria-label="copy.dismiss"
+                @click="closeToast"
+              >
                 <span class="i-carbon-close" aria-hidden="true" />
               </button>
             </div>
           </TxToastPanel>
         </div>
 
-        <section class="notices__main">
-          <div ref="feedRef" class="notice-feed" role="region" :aria-label="copy.feedLabel">
+        <section class="relative col-start-1 row-start-3 mt-2 flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[14px] [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)]">
+          <div ref="feedRef" class="relative min-h-0 flex-1 overflow-y-auto px-1.5 pb-2.5" role="region" :aria-label="copy.feedLabel">
             <template v-if="groups.length">
-              <section v-for="group in groups" :key="group.key" class="notice-group" :aria-labelledby="`${uid}-group-${group.key}`">
-                <div class="notice-group__head">
+              <section v-for="group in groups" :key="group.key" :aria-labelledby="`${uid}-group-${group.key}`">
+                <div class="sticky top-0 z-[2] -mx-1.5 mb-1 flex min-h-[34px] items-center gap-2 border-0 border-b border-solid border-tx-subtle bg-tx-base px-3.5">
                   <TxCheckbox
                     v-if="selecting"
                     :model-value="groupState(group.items).all"
@@ -1647,12 +1682,12 @@ onBeforeUnmount(() => {
                     :aria-label="copy.selectGroup(copy.groups[group.key])"
                     @update:model-value="toggleGroup(group.items)"
                   />
-                  <span :id="`${uid}-group-${group.key}`" class="notice-group__title" role="heading" aria-level="3">{{ copy.groups[group.key] }}</span>
-                  <span class="notice-group__count">{{ copy.groupUnread(group.items.filter(notice => notice.unread).length) }}</span>
+                  <span :id="`${uid}-group-${group.key}`" class="text-xs font-semibold" role="heading" aria-level="3">{{ copy.groups[group.key] }}</span>
+                  <span class="text-xs text-tx-subtle">{{ copy.groupUnread(group.items.filter(notice => notice.unread).length) }}</span>
                   <button
                     v-if="group.items.some(notice => notice.unread)"
                     type="button"
-                    class="notice-link notice-group__action"
+                    class="ml-auto cursor-pointer rounded-md border-0 bg-transparent px-1.5 py-[3px] font-inherit text-xs font-medium text-[var(--tx-bui-accent-ink,var(--tx-color-primary))] hover:bg-[var(--tx-bui-accent-tint,var(--tx-color-primary-light-9))] focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
                     @click="markAllRead(group.items.filter(notice => notice.unread).map(notice => notice.id))"
                   >
                     {{ copy.markGroupRead }}
@@ -1663,12 +1698,11 @@ onBeforeUnmount(() => {
                   v-for="notice in group.items"
                   :id="rowId(notice.id)"
                   :key="notice.id"
-                  class="notice-row"
-                  :class="{
-                    'is-unread': notice.unread,
-                    'is-muted': muted[notice.source] !== null,
-                    'is-fresh': fresh.has(notice.id),
-                  }"
+                  class="relative mb-0.5 outline-none transition-colors duration-700 motion-reduce:transition-none [--tx-card-item-active-bg:color-mix(in_srgb,var(--tx-bui-accent,var(--tx-color-primary))_9%,var(--tx-bg-color))] [--tx-card-item-hover-bg:var(--tx-bui-hover,var(--tx-fill-color-light))] focus-visible:[box-shadow:inset_0_0_0_2px_color-mix(in_srgb,var(--tx-color-primary)_45%,transparent)]"
+                  :class="[
+                    muted[notice.source] !== null ? 'opacity-55' : '',
+                    fresh.has(notice.id) ? 'bg-[color-mix(in_srgb,var(--tx-bui-accent,var(--tx-color-primary))_11%,transparent)]' : '',
+                  ]"
                   role="article"
                   :aria-labelledby="`${rowId(notice.id)}-title`"
                   :aria-describedby="`${rowId(notice.id)}-body`"
@@ -1679,7 +1713,7 @@ onBeforeUnmount(() => {
                   @click="onRowClick(notice)"
                 >
                   <template #avatar>
-                    <span class="notice-row__lead">
+                    <span class="relative inline-flex h-[34px] w-[34px] items-center justify-center">
                       <TxCheckbox
                         v-if="selecting"
                         :model-value="selected.has(notice.id)"
@@ -1700,19 +1734,23 @@ onBeforeUnmount(() => {
                           <span :class="notice.icon" />
                         </TxIconChip>
                       </template>
-                      <span v-if="notice.unread && !selecting" class="notice-row__dot">
-                        <TxDotIndicator color="var(--tx-bui-accent, #0285ff)" :size="8" />
+                      <span v-if="notice.unread && !selecting" class="absolute -left-[3px] -top-0.5 inline-flex rounded-full [box-shadow:0_0_0_2px_var(--tx-bg-color)]">
+                        <TxDotIndicator color="var(--tx-bui-accent, var(--tx-color-primary))" :size="8" />
                       </span>
                     </span>
                   </template>
 
                   <template #title>
-                    <span :id="`${rowId(notice.id)}-title`" class="notice-row__title">{{ L(notice.title) }}</span>
+                    <span :id="`${rowId(notice.id)}-title`" :class="notice.unread ? 'font-semibold' : 'font-medium'">{{ L(notice.title) }}</span>
                   </template>
 
                   <template #right>
-                    <time class="notice-row__time" :datetime="new Date(notice.at).toISOString()">{{ rowTime(notice) }}</time>
-                    <span class="notice-row__menu" @click.stop>
+                    <time
+                      class="whitespace-nowrap text-xs tabular-nums"
+                      :class="notice.unread ? 'text-[var(--tx-bui-accent-ink,var(--tx-color-primary))]' : 'text-tx-subtle'"
+                      :datetime="new Date(notice.at).toISOString()"
+                    >{{ rowTime(notice) }}</time>
+                    <span class="-my-1 -mr-1 inline-flex" @click.stop>
                       <TxDropdownMenu placement="bottom-end" :min-width="200" @close="onRowMenuClose(notice.id)">
                         <template #trigger>
                           <!-- In the tab order only on the row that holds focus, so tabbing
@@ -1725,13 +1763,13 @@ onBeforeUnmount(() => {
                           />
                         </template>
                         <TxDropdownItem @select="notice.unread = !notice.unread">
-                          <span class="notice-menu-item">
+                          <span class="inline-flex items-center gap-2">
                             <span :class="notice.unread ? 'i-carbon-checkmark-outline' : 'i-carbon-notification-new'" aria-hidden="true" />
                             {{ notice.unread ? copy.menu.read : copy.menu.unread }}
                           </span>
                         </TxDropdownItem>
                         <TxDropdownSubmenu>
-                          <span class="notice-menu-item"><span class="i-carbon-snooze" aria-hidden="true" />{{ copy.menu.snooze }}</span>
+                          <span class="inline-flex items-center gap-2"><span class="i-carbon-snooze" aria-hidden="true" />{{ copy.menu.snooze }}</span>
                           <template #menu>
                             <TxDropdownItem v-for="(label, key) in copy.snooze" :key="key" @select="snooze([notice.id], key)">
                               {{ label }}
@@ -1739,7 +1777,7 @@ onBeforeUnmount(() => {
                           </template>
                         </TxDropdownSubmenu>
                         <TxDropdownSubmenu v-if="notice.source !== 'security'">
-                          <span class="notice-menu-item"><span class="i-carbon-notification-off" aria-hidden="true" />{{ copy.menu.mute }}</span>
+                          <span class="inline-flex items-center gap-2"><span class="i-carbon-notification-off" aria-hidden="true" />{{ copy.menu.mute }}</span>
                           <template #menu>
                             <TxDropdownItem v-for="(label, key) in copy.mute" :key="key" @select="muteSource(notice.source, key)">
                               {{ label }}
@@ -1747,30 +1785,37 @@ onBeforeUnmount(() => {
                           </template>
                         </TxDropdownSubmenu>
                         <TxDropdownItem v-else disabled>
-                          <span class="notice-menu-item"><span class="i-carbon-security" aria-hidden="true" />{{ copy.menu.muteLocked }}</span>
+                          <span class="inline-flex items-center gap-2"><span class="i-carbon-security" aria-hidden="true" />{{ copy.menu.muteLocked }}</span>
                         </TxDropdownItem>
                         <TxDropdownItem danger @select="remove([notice.id])">
-                          <span class="notice-menu-item"><span class="i-carbon-trash-can" aria-hidden="true" />{{ copy.menu.remove }}</span>
+                          <span class="inline-flex items-center gap-2"><span class="i-carbon-trash-can" aria-hidden="true" />{{ copy.menu.remove }}</span>
                         </TxDropdownItem>
                       </TxDropdownMenu>
                     </span>
                   </template>
 
                   <template #description>
-                    <span :id="`${rowId(notice.id)}-body`" class="notice-row__body">{{ L(notice.body) }}</span>
+                    <span :id="`${rowId(notice.id)}-body`" class="line-clamp-2 text-xs leading-[1.5] text-tx-regular">{{ L(notice.body) }}</span>
                     <!-- Controls inside the row keep their own clicks: a click here must
                          not also mark the row read and hand it to the host. -->
-                    <span class="notice-row__foot" @click.stop>
+                    <span class="mt-1.5 flex flex-wrap items-center gap-1.5 empty:hidden" @click.stop>
                       <TxTag v-if="mode !== 'narrow'" :label="L(KIND_META[notice.kind].label)" :color="KIND_META[notice.kind].color" variant="soft" />
-                      <span v-if="notice.urgent" class="notice-row__urgent">
+                      <span
+                        v-if="notice.urgent"
+                        class="inline-flex items-center gap-[3px] whitespace-nowrap text-xs text-[color-mix(in_srgb,var(--tx-color-danger)_55%,var(--tx-text-color-primary))]"
+                      >
                         <span class="i-carbon-warning-alt" aria-hidden="true" />{{ copy.urgent }}
                       </span>
-                      <span v-if="muted[notice.source] !== null" class="notice-row__muted">
+                      <span v-if="muted[notice.source] !== null" class="inline-flex items-center gap-[3px] whitespace-nowrap text-xs text-tx-subtle">
                         <span class="i-carbon-notification-off" aria-hidden="true" />{{ copy.muted }}
                       </span>
                       <template v-if="notice.result">
                         <TxStatusBadge size="sm" :text="L(notice.result.text)" :status="notice.result.tone" :icon="notice.result.icon" />
-                        <button type="button" class="notice-link" @click="undoResult(notice)">
+                        <button
+                          type="button"
+                          class="cursor-pointer rounded-md border-0 bg-transparent px-1.5 py-[3px] font-inherit text-xs font-medium text-[var(--tx-bui-accent-ink,var(--tx-color-primary))] hover:bg-[var(--tx-bui-accent-tint,var(--tx-color-primary-light-9))] focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+                          @click="undoResult(notice)"
+                        >
                           {{ copy.undo }}
                         </button>
                       </template>
@@ -1787,7 +1832,7 @@ onBeforeUnmount(() => {
                         </TxButton>
                       </template>
                     </span>
-                    <span v-if="replyingId === notice.id" class="notice-reply" @click.stop>
+                    <span v-if="replyingId === notice.id" class="notice-reply mt-2 flex items-center gap-1.5 [&_.tx-input]:min-w-0 [&_.tx-input]:flex-1" @click.stop>
                       <TxInput
                         v-model="replyDraft"
                         :placeholder="copy.reply.placeholder(actorName(notice))"
@@ -1806,7 +1851,7 @@ onBeforeUnmount(() => {
               </section>
             </template>
 
-            <div v-else class="notice-feed__empty">
+            <div v-else class="flex min-h-[260px] items-center justify-center p-4">
               <TxEmptyState
                 v-if="kindFilter !== 'all' || unreadOnly"
                 variant="custom"
@@ -1817,7 +1862,7 @@ onBeforeUnmount(() => {
                 @primary="clearFilters"
               >
                 <template #icon>
-                  <span class="notice-empty-icon i-carbon-filter" aria-hidden="true" />
+                  <span class="i-carbon-filter text-[28px] text-tx-muted" aria-hidden="true" />
                 </template>
               </TxEmptyState>
               <TxEmptyState
@@ -1830,21 +1875,21 @@ onBeforeUnmount(() => {
                 @secondary="snoozeOpen = ['snoozed']"
               >
                 <template #icon>
-                  <span class="notice-empty-icon i-carbon-notification" aria-hidden="true" />
+                  <span class="i-carbon-notification text-[28px] text-tx-muted" aria-hidden="true" />
                 </template>
               </TxEmptyState>
             </div>
 
-            <TxCollapse v-if="snoozedList.length" v-model="snoozeOpen" class="notice-snoozed">
+            <TxCollapse v-if="snoozedList.length" v-model="snoozeOpen" class="mx-1.5 mt-2.5">
               <TxCollapseItem name="snoozed" :title="copy.snoozed(snoozedList.length)">
-                <div class="notice-snoozed__list">
-                  <div v-for="notice in snoozedList" :key="notice.id" class="notice-snoozed__row">
+                <div class="flex flex-col gap-2">
+                  <div v-for="notice in snoozedList" :key="notice.id" class="flex min-w-0 items-center gap-2.5">
                     <TxIconChip :size="24" :tone="notice.tone" variant="soft" shape="circle">
                       <span :class="notice.icon" />
                     </TxIconChip>
-                    <span class="notice-snoozed__text">
-                      <span class="notice-snoozed__title">{{ L(notice.title) }}</span>
-                      <span class="notice-snoozed__when">{{ copy.snoozedUntil(snoozeText(notice.snoozedUntil!)) }}</span>
+                    <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span class="truncate text-[13px]">{{ L(notice.title) }}</span>
+                      <span class="text-xs text-tx-subtle">{{ copy.snoozedUntil(snoozeText(notice.snoozedUntil!)) }}</span>
                     </span>
                     <TxButton size="sm" variant="ghost" icon="i-carbon-undo" @click="unsnooze(notice)">
                       {{ copy.unsnooze }}
@@ -1855,14 +1900,14 @@ onBeforeUnmount(() => {
             </TxCollapse>
           </div>
 
-          <div v-if="selecting" class="notice-bulk">
+          <div v-if="selecting" class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-0 border-t border-solid border-tx-subtle bg-tx-base px-3 py-2">
             <TxCheckbox
               :model-value="allState.all"
               :indeterminate="allState.some"
               :label="copy.bulk.selectAll"
               @update:model-value="toggleGroup(visible)"
             />
-            <span class="notice-bulk__count">{{ copy.bulk.selected(selectedIds.length) }}</span>
+            <span class="mr-1 text-xs font-medium tabular-nums text-[var(--tx-bui-accent-ink,var(--tx-color-primary))]">{{ copy.bulk.selected(selectedIds.length) }}</span>
             <TxButton size="sm" variant="secondary" icon="i-carbon-checkmark-outline" :disabled="!selectedIds.length" @click="onBulkAction(() => { markAllRead(selectedIds); clearSelection() })">
               {{ copy.bulk.read }}
             </TxButton>
@@ -1879,667 +1924,21 @@ onBeforeUnmount(() => {
             <TxButton size="sm" variant="danger" icon="i-carbon-trash-can" :disabled="!selectedIds.length" @click="onBulkAction(() => remove(selectedIds))">
               {{ copy.bulk.remove }}
             </TxButton>
-            <TxButton class="notice-bulk__done" size="sm" variant="ghost" @click="stopSelecting">
+            <TxButton class="notice-bulk__done ml-auto" size="sm" variant="ghost" @click="stopSelecting">
               {{ copy.bulk.done }}
             </TxButton>
           </div>
         </section>
 
-        <aside v-if="mode === 'wide'" class="notices__settings" :aria-label="copy.settings">
-          <strong class="notices__settings-title">{{ copy.settings }}</strong>
+        <aside
+          v-if="mode === 'wide'"
+          class="col-start-2 row-span-2 row-start-2 mt-2.5 flex min-h-0 flex-col gap-3 overflow-y-auto rounded-[14px] bg-tx-recessed px-4 py-3.5 [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)]"
+          :aria-label="copy.settings"
+        >
+          <strong class="text-sm font-semibold">{{ copy.settings }}</strong>
           <ReuseSettings />
         </aside>
       </div>
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.notices {
-  position: relative;
-  display: grid;
-  height: 100%;
-  box-sizing: border-box;
-  grid-template-areas:
-    'head'
-    'filters'
-    'main';
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr);
-  padding: 14px 16px 14px;
-  background: var(--tx-bg-color, #fff);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-/* Header ---------------------------------------------------------------- */
-
-.notices__head {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 12px;
-  grid-area: head;
-}
-
-.notices__brand {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-}
-
-.notices__logo {
-  display: inline-flex;
-  width: 32px;
-  height: 32px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--tx-bui-accent, #0285ff) 12%, var(--tx-bg-color, #fff));
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 16px;
-}
-
-.notices__title {
-  font-size: 15px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.notices__keys {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 12px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.notices__key {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.notices__tools {
-  display: flex;
-  min-width: 0;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-}
-
-.notices__silenced {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.notices__filters {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 12px;
-  padding-top: 10px;
-  grid-area: filters;
-}
-
-.notices__chips {
-  min-width: 0;
-  flex: 1;
-}
-
-/* Feed ------------------------------------------------------------------- */
-
-.notices__main {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  flex-direction: column;
-  margin-top: 8px;
-  overflow: hidden;
-  border-radius: 14px;
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  grid-area: main;
-}
-
-.notice-feed {
-  position: relative;
-  min-height: 0;
-  flex: 1;
-  padding: 0 6px 10px;
-  overflow-y: auto;
-}
-
-.notice-group__head {
-  position: sticky;
-  z-index: 2;
-  top: 0;
-  display: flex;
-  min-height: 34px;
-  align-items: center;
-  gap: 8px;
-  margin: 0 -6px 4px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--tx-border-color-lighter, #ebeef5);
-  background: var(--tx-bg-color, #fff);
-}
-
-.notice-group__title {
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.notice-group__count {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.notice-group__action {
-  margin-left: auto;
-}
-
-.notice-link {
-  padding: 3px 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--tx-bui-accent-ink, #0170dd);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.notice-link:hover {
-  background: var(--tx-bui-accent-tint, #e9f3ff);
-}
-
-.notice-link:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-/* Rows paint their own hover on the neutral BUI ramp: TxCardItem's default
-   wash is invisible on the dark stage. */
-.notice-row {
-  --tx-card-item-hover-bg: var(--tx-bui-hover, #f4f5f6);
-  --tx-card-item-active-bg: color-mix(in srgb, var(--tx-bui-accent, #0285ff) 9%, var(--tx-bg-color, #fff));
-
-  position: relative;
-  margin-bottom: 2px;
-  outline: none;
-}
-
-.notice-feed .notice-row:focus-visible {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tx-color-primary, #409eff) 45%, transparent);
-}
-
-.notice-row.is-muted {
-  opacity: 0.55;
-}
-
-.notice-row__lead {
-  position: relative;
-  display: inline-flex;
-  width: 34px;
-  height: 34px;
-  align-items: center;
-  justify-content: center;
-}
-
-.notice-row__dot {
-  position: absolute;
-  top: -2px;
-  left: -3px;
-  display: inline-flex;
-  border-radius: 999px;
-  box-shadow: 0 0 0 2px var(--tx-bg-color, #fff);
-}
-
-.notice-row__title {
-  font-weight: 500;
-}
-
-.notice-row.is-unread .notice-row__title {
-  font-weight: 600;
-}
-
-.notice-row__time {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.notice-row.is-unread .notice-row__time {
-  color: var(--tx-bui-accent-ink, #0170dd);
-}
-
-.notice-row__menu {
-  display: inline-flex;
-  margin: -4px -4px -4px 0;
-}
-
-.notice-row__body {
-  display: -webkit-box;
-  overflow: hidden;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  line-height: 1.5;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.notice-row__foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-}
-
-.notice-row__foot:empty {
-  display: none;
-}
-
-.notice-row__urgent,
-.notice-row__muted {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.notice-row__urgent {
-  color: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 55%, var(--tx-text-color-primary, #303133));
-}
-
-.notice-row__muted {
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.notice-reply {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.notice-reply :deep(.tx-input) {
-  min-width: 0;
-  flex: 1;
-}
-
-.notice-menu-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.notice-feed__empty {
-  display: flex;
-  min-height: 260px;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-}
-
-.notice-empty-icon {
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-size: 28px;
-}
-
-.notice-snoozed {
-  margin: 10px 6px 0;
-}
-
-.notice-snoozed__list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.notice-snoozed__row {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 10px;
-}
-
-.notice-snoozed__text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.notice-snoozed__title {
-  overflow: hidden;
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.notice-snoozed__when {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-/* Bulk bar ---------------------------------------------------------------- */
-
-.notice-bulk {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--tx-border-color-lighter, #ebeef5);
-  background: var(--tx-bg-color, #fff);
-}
-
-.notice-bulk__count {
-  margin-right: 4px;
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.notice-bulk__done {
-  margin-left: auto;
-}
-
-/* Toast: bottom right of the feed. Placed on the feed's grid area, so an
-   absolutely positioned child of the root measures against the feed itself
-   (not the stage, which also holds the settings column when expanded) and
-   is not clipped by the feed's rounded frame. */
-
-.notices__toast {
-  position: absolute;
-  z-index: 6;
-  right: 12px;
-  bottom: 12px;
-  width: min(360px, calc(100% - 24px));
-  grid-area: main;
-  pointer-events: none;
-}
-
-/* Above the bulk bar while it is showing. */
-.notices.is-selecting .notices__toast {
-  bottom: 60px;
-}
-
-.notices__toast.is-open {
-  pointer-events: auto;
-}
-
-.notice-toast {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.notice-toast__icon {
-  flex: none;
-  color: var(--tx-bui-accent, #0285ff);
-  font-size: 15px;
-}
-
-.notice-toast__text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.notice-toast__title {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.notice-toast__body {
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.notice-toast__action,
-.notice-toast__close {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  cursor: pointer;
-  font: inherit;
-}
-
-.notice-toast__action {
-  padding: 3px 8px;
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.notice-toast__action:hover {
-  background: var(--tx-bui-accent-tint, #e9f3ff);
-}
-
-.notice-toast__close {
-  width: 22px;
-  height: 22px;
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.notice-toast__close:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-}
-
-.notice-toast__action:focus-visible,
-.notice-toast__close:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-/* Settings (side column when expanded, popover otherwise) --------------- */
-
-.notices__settings {
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px 16px;
-  overflow-y: auto;
-  border-radius: 14px;
-  background: var(--tx-fill-color-lighter, #fafafa);
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  grid-area: settings;
-}
-
-.notices__settings-title {
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.notice-prefs {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  font-size: 13px;
-}
-
-.notice-prefs__group {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.notice-prefs__group + .notice-prefs__group {
-  padding-top: 14px;
-  border-top: 1px solid var(--tx-border-color-lighter, #ebeef5);
-}
-
-.notice-prefs__row {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 10px;
-}
-
-.notice-prefs__row > :last-child {
-  margin-left: auto;
-}
-
-.notice-prefs__title {
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.notice-prefs__text {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--tx-text-color-regular, #606266);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.notice-prefs__times {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-}
-
-.notice-prefs__times.is-off {
-  opacity: 0.55;
-}
-
-.notice-prefs__time {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-}
-
-.notice-prefs__time :deep(.tuff-select) {
-  width: 104px;
-}
-
-.notice-prefs :deep(.tx-flat-radio) {
-  width: fit-content;
-}
-
-.notice-prefs__locked {
-  display: inline-flex;
-  border-radius: 999px;
-}
-
-.notice-prefs__locked:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 2px;
-}
-
-.notice-prefs__snoozed {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-}
-
-.notice-prefs__snoozed-title {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.notice-prefs__snoozed-when {
-  flex: none;
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-/* Motion ----------------------------------------------------------------- */
-
-@media (prefers-reduced-motion: no-preference) {
-  .notice-row.is-fresh {
-    animation: notice-fresh 2.4s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
-  }
-}
-
-@keyframes notice-fresh {
-  0%,
-  30% {
-    background: color-mix(in srgb, var(--tx-bui-accent, #0285ff) 11%, transparent);
-  }
-}
-
-/* Layout ------------------------------------------------------------------ */
-
-/* After the base rules: a container query adds no specificity. */
-@container template (max-width: 639px) {
-  .notices {
-    padding: 12px;
-  }
-
-  .notices__head {
-    gap: 8px;
-  }
-
-  .notices__title {
-    font-size: 14px;
-  }
-
-  .notices__tools {
-    gap: 4px;
-  }
-
-  .notices__filters {
-    gap: 8px;
-  }
-
-  .notices__toast {
-    right: 8px;
-    bottom: 8px;
-    left: 8px;
-    width: auto;
-  }
-
-  .notices.is-selecting .notices__toast {
-    bottom: 96px;
-  }
-}
-
-@container template (min-width: 960px) {
-  .notices {
-    justify-content: center;
-    column-gap: 20px;
-    grid-template-areas:
-      'head head'
-      'filters settings'
-      'main settings';
-    grid-template-columns: minmax(0, 760px) 340px;
-    padding: 18px 20px 18px;
-  }
-
-  .notices__settings {
-    margin-top: 10px;
-  }
-}
-</style>

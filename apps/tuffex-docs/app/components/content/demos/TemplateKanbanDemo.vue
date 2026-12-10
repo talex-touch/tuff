@@ -582,19 +582,24 @@ onBeforeUnmount(() => {
 
 <template>
   <TemplateFrame :title="copy.frameTitle" :height="600" @enter="play">
-    <template #default>
-      <div ref="rootRef" class="kb" @keydown="onKeydown" @focusout="onFocusOut">
-        <header class="kb-head">
-          <div class="kb-title">
-            <strong class="kb-heading">{{ copy.heading }}</strong>
-            <span class="kb-sub">{{ copy.sub }}</span>
+    <template #default="{ width }">
+      <div
+        ref="rootRef"
+        class="relative box-border flex h-full min-h-0 flex-col gap-3 overflow-hidden bg-tx-base p-4 text-[13px] text-tx-primary"
+        @keydown="onKeydown"
+        @focusout="onFocusOut"
+      >
+        <header class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5">
+          <div class="flex min-w-0 items-baseline gap-2.5">
+            <strong class="text-sm font-semibold">{{ copy.heading }}</strong>
+            <span class="m-0 text-xs text-tx-subtle">{{ copy.sub }}</span>
           </div>
-          <p id="kb-hint" class="kb-hint">
-{{ copy.hint }}
-</p>
+          <p id="kb-hint" class="m-0 text-xs text-tx-subtle">
+            {{ copy.hint }}
+          </p>
         </header>
 
-        <div class="kb-chips">
+        <div class="min-w-0">
           <TxFilterChips
             :model-value="filter"
             :items="filterItems"
@@ -603,27 +608,44 @@ onBeforeUnmount(() => {
           />
         </div>
 
-        <div class="kb-board" role="group" :aria-label="copy.boardLabel">
+        <div
+          class="grid min-h-0 flex-1 gap-2.5"
+          :class="width === 0 || width >= 760
+            ? 'grid-cols-4 grid-rows-[minmax(0,1fr)] overflow-hidden'
+            : width >= 640
+              ? 'grid-cols-2 content-start overflow-y-auto'
+              : 'grid-cols-[minmax(0,1fr)] content-start overflow-y-auto'"
+          role="group"
+          :aria-label="copy.boardLabel"
+        >
           <section
             v-for="column in COLUMNS"
             :key="column"
-            class="kb-col"
-            :class="{ 'is-drop': dropAt?.column === column }"
+            class="flex min-w-0 flex-col gap-2 rounded-[14px] bg-tx-tint p-2.5"
+            :class="[
+              dropAt?.column === column
+                ? 'shadow-[inset_0_0_0_1px_var(--tx-color-primary)]'
+                : 'shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)]',
+              (width === 0 || width >= 760) && 'min-h-0',
+            ]"
             :data-column="column"
             :aria-labelledby="`kb-col-${column}`"
             @dragover="onColumnDragOver($event, column)"
             @drop="onColumnDrop($event, column)"
           >
-            <header class="kb-col__head">
-              <span :id="`kb-col-${column}`" class="kb-col__title">{{ copy.columns[column] }}</span>
+            <header class="flex items-center justify-between gap-2">
+              <span :id="`kb-col-${column}`" class="text-[13px] font-semibold">{{ copy.columns[column] }}</span>
               <TxBadge :value="board[column].length" />
             </header>
 
-            <div class="kb-col__cards">
+            <div
+              class="flex min-h-0 flex-col gap-2"
+              :class="(width === 0 || width >= 760) && 'flex-1 overflow-y-auto'"
+            >
               <template v-for="(id, index) in board[column]" :key="id">
-                <div v-if="isDropAt(column, index)" class="kb-drop" aria-hidden="true" />
+                <div v-if="isDropAt(column, index)" class="h-[3px] rounded-[2px] bg-tx-primary" aria-hidden="true" />
                 <article
-                  class="kb-card"
+                  class="flex cursor-grab flex-col gap-2 rounded-[10px] bg-tx-elevated px-3 py-2.5 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tx-color-primary)]"
                   role="button"
                   tabindex="0"
                   draggable="true"
@@ -631,24 +653,27 @@ onBeforeUnmount(() => {
                   :aria-label="cardLabel(CARD_BY_ID.get(id)!, column)"
                   :aria-roledescription="copy.cardRole"
                   aria-describedby="kb-hint"
-                  :class="{
-                    'is-picked': picked?.id === id,
-                    'is-dragging': dragId === id,
-                    'is-dimmed': !matches(CARD_BY_ID.get(id)!, filter),
-                  }"
+                  :class="[
+                    picked?.id === id
+                      ? 'shadow-[0_0_0_2px_var(--tx-color-primary)]'
+                      : 'shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)]',
+                    dragId === id
+                      ? 'opacity-45'
+                      : !matches(CARD_BY_ID.get(id)!, filter) && 'opacity-40',
+                  ]"
                   @click="openDetail(id)"
                   @dragstart="onDragStart($event, id)"
                   @dragend="onDragEnd"
                 >
-                  <span class="kb-card__top">
+                  <span>
                     <TxDotIndicator :color="PRIORITY_COLOR[CARD_BY_ID.get(id)!.priority]" :size="6" :label="copy.priority[CARD_BY_ID.get(id)!.priority]" />
                   </span>
-                  <span class="kb-card__title">{{ L(CARD_BY_ID.get(id)!.title) }}</span>
-                  <span class="kb-card__tags">
+                  <span class="text-[13px] leading-[1.4]">{{ L(CARD_BY_ID.get(id)!.title) }}</span>
+                  <span class="flex flex-wrap gap-1.5">
                     <TxTag v-for="tag in CARD_BY_ID.get(id)!.tags" :key="tag.en" :label="L(tag)" variant="soft" />
                   </span>
                   <TxProgressBar :percentage="shown[id] ?? 0" />
-                  <span class="kb-card__foot">
+                  <span class="flex items-center justify-between gap-2">
                     <TxStatusBadge
                       size="sm"
                       :status="dueHint(CARD_BY_ID.get(id)!, column).tone"
@@ -663,43 +688,63 @@ onBeforeUnmount(() => {
                   </span>
                 </article>
               </template>
-              <div v-if="isDropAt(column, board[column].length)" class="kb-drop" aria-hidden="true" />
+              <div v-if="isDropAt(column, board[column].length)" class="h-[3px] rounded-[2px] bg-tx-primary" aria-hidden="true" />
             </div>
           </section>
         </div>
 
-        <p class="kb-sr" aria-live="polite">
-{{ live }}
-</p>
+        <p class="sr-only" aria-live="polite">
+          {{ live }}
+        </p>
 
         <TxDrawer v-model:visible="detailOpen" :title="detailTitle" size="min(480px, 94vw)">
-          <div v-if="detailCard" class="kb-detail">
-            <p class="kb-detail__summary">
-{{ L(detailCard.summary) }}
-</p>
-            <dl class="kb-detail__meta">
-              <div>
-                <dt>{{ copy.detail.column }}</dt>
-                <dd>{{ copy.columns[columnOf(detailCard.id)] }}</dd>
+          <div v-if="detailCard" class="flex flex-col gap-3.5">
+            <p class="m-0 leading-normal">
+              {{ L(detailCard.summary) }}
+            </p>
+            <dl class="m-0 grid grid-cols-[minmax(0,1fr)] gap-2.5">
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-tx-subtle">
+                  {{ copy.detail.column }}
+                </dt>
+                <dd class="m-0 min-w-0">
+                  {{ copy.columns[columnOf(detailCard.id)] }}
+                </dd>
               </div>
-              <div>
-                <dt>{{ copy.detail.assignee }}</dt>
-                <dd>{{ L(ASSIGNEES[detailCard.assignee].name) }}</dd>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-tx-subtle">
+                  {{ copy.detail.assignee }}
+                </dt>
+                <dd class="m-0 min-w-0">
+                  {{ L(ASSIGNEES[detailCard.assignee].name) }}
+                </dd>
               </div>
-              <div>
-                <dt>{{ copy.detail.due }}</dt>
-                <dd>{{ dateFormat.format(detailCard.due) }}</dd>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-tx-subtle">
+                  {{ copy.detail.due }}
+                </dt>
+                <dd class="m-0 min-w-0">
+                  {{ dateFormat.format(detailCard.due) }}
+                </dd>
               </div>
-              <div>
-                <dt>{{ copy.detail.priority }}</dt>
-                <dd>{{ copy.priority[detailCard.priority] }}</dd>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-tx-subtle">
+                  {{ copy.detail.priority }}
+                </dt>
+                <dd class="m-0 min-w-0">
+                  {{ copy.priority[detailCard.priority] }}
+                </dd>
               </div>
-              <div>
-                <dt>{{ copy.detail.progress }}</dt>
-                <dd><TxProgressBar :percentage="shown[detailCard.id] ?? 0" /></dd>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-tx-subtle">
+                  {{ copy.detail.progress }}
+                </dt>
+                <dd class="m-0 min-w-0">
+                  <TxProgressBar :percentage="shown[detailCard.id] ?? 0" />
+                </dd>
               </div>
             </dl>
-            <div class="kb-detail__moves">
+            <div class="flex flex-wrap gap-2">
               <TxButton
                 variant="secondary"
                 size="sm"
@@ -723,7 +768,7 @@ onBeforeUnmount(() => {
         </TxDrawer>
 
         <div
-          class="kb-toast"
+          class="pointer-events-none absolute inset-x-4 bottom-4 [&>*]:pointer-events-auto"
           :inert="!toast.open"
           @pointerenter="holdToast('pointer')"
           @pointerleave="releaseToast('pointer')"
@@ -731,248 +776,13 @@ onBeforeUnmount(() => {
           @focusout="releaseToast('focus')"
         >
           <TxToastPanel :open="toast.open" side="above" :stack="0" :aria-label="copy.toastLabel">
-            <span class="kb-toast__text">{{ toast.text }}</span>
+            <span class="min-w-0 flex-1">{{ toast.text }}</span>
             <TxButton v-if="toast.undoable" size="sm" variant="secondary" @click="undo">
-{{ copy.undo }}
-</TxButton>
+              {{ copy.undo }}
+            </TxButton>
           </TxToastPanel>
         </div>
       </div>
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.kb {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  height: 100%;
-  min-height: 0;
-  box-sizing: border-box;
-  padding: 16px;
-  background: var(--tx-bg-color, #fff);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-.kb-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px 16px;
-}
-
-.kb-title {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-}
-
-.kb-heading {
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.kb-sub,
-.kb-hint {
-  margin: 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.kb-board {
-  display: grid;
-  gap: 10px;
-  flex: 1;
-  min-height: 0;
-  grid-template-columns: minmax(0, 1fr);
-  align-content: start;
-  overflow-y: auto;
-}
-
-.kb-col {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  padding: 10px;
-  border-radius: 14px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-}
-
-.kb-col.is-drop {
-  box-shadow: inset 0 0 0 1px var(--tx-color-primary, #409eff);
-}
-
-.kb-col__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.kb-col__title {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.kb-col__cards {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-height: 0;
-}
-
-.kb-drop {
-  height: 3px;
-  border-radius: 2px;
-  background: var(--tx-color-primary, #409eff);
-}
-
-.kb-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--tx-bg-color-overlay, #fff);
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  cursor: grab;
-  outline: none;
-}
-
-.kb-card:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 2px;
-}
-
-.kb-card.is-picked {
-  box-shadow: 0 0 0 2px var(--tx-color-primary, #409eff);
-}
-
-.kb-card.is-dragging {
-  opacity: 0.45;
-}
-
-.kb-card.is-dimmed {
-  opacity: 0.4;
-}
-
-.kb-card__title {
-  font-size: 13px;
-  line-height: 1.4;
-}
-
-.kb-card__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.kb-card__foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.kb-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.kb-detail__summary {
-  margin: 0;
-  line-height: 1.5;
-}
-
-.kb-detail__meta {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  margin: 0;
-}
-
-.kb-detail__meta div {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.kb-detail__meta dt {
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.kb-detail__meta dd {
-  margin: 0;
-  min-width: 0;
-}
-
-.kb-detail__moves {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.kb-toast {
-  position: absolute;
-  right: 16px;
-  bottom: 16px;
-  left: 16px;
-  pointer-events: none;
-}
-
-.kb-toast > * {
-  pointer-events: auto;
-}
-
-.kb-toast__text {
-  flex: 1;
-  min-width: 0;
-}
-
-.kb-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border: 0;
-}
-
-/* Under 640px the columns stack; from 640 two per row; from 760 the four
-   columns sit side by side and each one scrolls inside the stage. */
-@container template (min-width: 640px) {
-  .kb-board {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@container template (min-width: 760px) {
-  .kb-board {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    grid-template-rows: minmax(0, 1fr);
-    overflow: hidden;
-  }
-
-  .kb-col {
-    min-height: 0;
-  }
-
-  .kb-col__cards {
-    flex: 1;
-    overflow-y: auto;
-  }
-}
-</style>

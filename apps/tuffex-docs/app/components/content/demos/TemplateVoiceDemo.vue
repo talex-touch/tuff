@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import './TemplateVoiceDemo.css'
 // Voice template: Tuff's voice notes. A list of recordings, a recorder whose
 // glow follows the voice, a transcript that arrives while people talk, and an
 // AI summary with to-dos once the recording stops.
@@ -1319,24 +1318,38 @@ defineExpose({ resetDemo })
 <template>
   <TemplateFrame :title="copy.title" :height="560" @enter="onEnter">
     <template #default="{ width }">
-      <div ref="rootRef" class="vnote" :data-pane="pane">
-        <header class="vnote__head">
-          <span class="vnote__mark" aria-hidden="true">
+      <div
+        ref="rootRef"
+        class="relative box-border flex h-full min-h-0 flex-col overflow-hidden bg-tx-base text-[13px] leading-[1.5] text-tx-primary"
+        :data-pane="pane"
+      >
+        <header
+          class="flex min-w-0 flex-none items-center gap-2 border-b border-b-solid border-tx-subtle"
+          :class="[
+            layoutOf(width) === 'narrow' ? 'px-3 py-2' : 'px-3.5 py-2.5',
+            width > 0 && width < 420 && 'flex-wrap gap-y-1.5',
+          ]"
+        >
+          <span
+            class="inline-flex h-[26px] w-[26px] flex-none items-center justify-center rounded-lg bg-[color-mix(in_srgb,var(--tx-color-danger)_14%,transparent)] text-[15px] text-tx-danger"
+            aria-hidden="true"
+          >
             <span class="i-carbon-microphone-filled" />
           </span>
-          <span class="vnote__title">{{ copy.title }}</span>
+          <span class="min-w-0 truncate text-[14px] font-semibold">{{ copy.title }}</span>
           <TxTag
-            class="vnote__sample"
+            class="flex-none"
             :label="copy.sample"
             :title="copy.sampleLong"
             icon="i-carbon-information"
             variant="plain"
             size="sm"
           />
-          <span class="vnote__spacer" />
+          <span class="min-w-0 flex-1" />
           <TxFlatRadio
             v-if="layoutOf(width) === 'narrow'"
-            class="vnote__tabs"
+            class="flex-none"
+            :class="width > 0 && width < 420 && 'ml-auto'"
             size="sm"
             :model-value="pane"
             @update:model-value="selectPane"
@@ -1344,36 +1357,57 @@ defineExpose({ resetDemo })
             <TxFlatRadioItem value="list" :label="`${copy.tabs.list} · ${rows.length}`" />
             <TxFlatRadioItem value="detail" :label="copy.tabs.detail" />
           </TxFlatRadio>
-          <span v-else class="vnote__hint">
-            <span class="i-carbon-microphone-off" aria-hidden="true" />
+          <span v-else class="min-w-0 truncate text-[12px] text-tx-regular">
+            <span class="i-carbon-microphone-off mr-[5px] inline-block align-[-2px] text-[13px]" aria-hidden="true" />
             {{ copy.simulated }}
           </span>
         </header>
 
-        <div class="vnote__body">
-          <aside class="vnote-list" :aria-label="copy.listTitle">
-            <div class="vnote-list__head">
+        <div
+          class="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]"
+          :class="layoutOf(width) === 'narrow'
+            ? 'grid-cols-[minmax(0,1fr)]'
+            : layoutOf(width) === 'wide'
+              ? 'grid-cols-[264px_minmax(0,1fr)]'
+              : 'grid-cols-[232px_minmax(0,1fr)]'"
+        >
+          <aside
+            class="min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] bg-[color-mix(in_srgb,var(--tx-bg-color-page)_45%,var(--tx-bg-color))]"
+            :class="[
+              layoutOf(width) === 'narrow' && pane === 'detail' ? 'hidden' : 'grid',
+              layoutOf(width) === 'narrow' ? 'border-r-0' : 'border-r border-r-solid border-tx-subtle',
+            ]"
+            :aria-label="copy.listTitle"
+          >
+            <div class="flex items-center justify-between gap-2 px-3.5 pt-2.5 pb-1.5 text-[12px] font-semibold text-tx-subtle">
               <span>{{ copy.listTitle }}</span>
-              <span class="vnote-list__count">{{ rows.length }}</span>
+              <span class="box-border min-w-5 rounded-full bg-tx-tint px-1.5 text-center text-[11px] leading-[18px] tabular-nums">{{ rows.length }}</span>
             </div>
-            <ul class="vnote-list__rows">
+            <ul class="m-0 flex min-h-0 list-none flex-col gap-1 overflow-y-auto overscroll-contain px-2.5 pt-0.5 pb-2.5">
               <li
                 v-for="row in rows"
                 :key="row.id"
-                class="vnote-row"
-                :class="{ 'is-selected': selected === row.id, 'is-recording': row.id === 'live' && live.phase === 'recording' }"
+                class="relative grid cursor-pointer grid-cols-[minmax(0,1fr)] gap-1.5 rounded-xl py-[9px] pr-2.5 pl-3 transition-[background-color,box-shadow] duration-200 ease-out motion-reduce:transition-none"
+                :class="selected === row.id
+                  ? 'bg-tx-base [box-shadow:0_0_0_1px_var(--tx-border-color-lighter),0_6px_14px_-12px_rgba(0,0,0,0.35)]'
+                  : 'hover:bg-[color-mix(in_srgb,var(--tx-fill-color-light)_80%,transparent)]'"
                 @click="select(row.id, true)"
               >
+                <span
+                  v-if="selected === row.id"
+                  class="pointer-events-none absolute top-3 bottom-3 left-0 w-[3px] rounded-r-[3px] bg-tx-primary"
+                  aria-hidden="true"
+                />
                 <button
                   type="button"
-                  class="vnote-row__select"
+                  class="grid min-w-0 cursor-pointer gap-px rounded-[6px] border-0 bg-transparent p-0 text-start text-inherit [font:inherit] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[var(--tx-color-primary)]"
                   :aria-current="selected === row.id ? 'true' : undefined"
                   @click.stop="select(row.id, true)"
                 >
-                  <span class="vnote-row__title">{{ row.title }}</span>
-                  <span v-if="row.date" class="vnote-row__date">{{ row.date }}</span>
+                  <span class="truncate font-semibold">{{ row.title }}</span>
+                  <span v-if="row.date" class="text-[11px] text-tx-subtle">{{ row.date }}</span>
                 </button>
-                <div class="vnote-row__clip" @click.stop="select(row.id, false)">
+                <div class="flex min-w-0" @click.stop="select(row.id, false)">
                   <TxVoiceClip
                     :src="row.src"
                     :peaks="row.peaks"
@@ -1384,17 +1418,40 @@ defineExpose({ resetDemo })
                     :seek-label="copy.clip.seek(row.title)"
                   />
                 </div>
-                <span class="vnote-row__meta">{{ row.meta }}</span>
+                <span
+                  class="flex items-center gap-[5px] text-[11px]"
+                  :class="row.id === 'live' && live.phase === 'recording'
+                    ? 'text-[color-mix(in_srgb,var(--tx-color-danger)_78%,var(--tx-text-color-primary))]'
+                    : 'text-tx-subtle'"
+                >
+                  <span
+                    v-if="row.id === 'live' && live.phase === 'recording'"
+                    class="h-1.5 w-1.5 flex-none animate-pulse rounded-full bg-[var(--tx-color-danger)] motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                  {{ row.meta }}
+                </span>
               </li>
             </ul>
-            <p class="vnote-list__note">
+            <p class="m-0 border-t border-t-solid border-tx-subtle px-3.5 pt-2 pb-2.5 text-[11px] leading-[1.45] text-tx-regular">
               {{ copy.synthNote }}
             </p>
           </aside>
 
-          <div class="vnote-main">
+          <div
+            class="min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)]"
+            :class="[
+              layoutOf(width) === 'narrow' && pane === 'list' ? 'hidden' : 'grid',
+              layoutOf(width) === 'wide'
+                ? 'grid-cols-[minmax(0,1fr)_minmax(300px,36%)] gap-x-4 gap-y-3 px-4 py-3.5'
+                : layoutOf(width) === 'narrow'
+                  ? 'grid-cols-[minmax(0,1fr)] gap-2.5 px-3 pt-2.5'
+                  : 'grid-cols-[minmax(0,1fr)] gap-3 px-3.5 pt-3',
+            ]"
+          >
             <TxVoiceBeam
-              class="vnote-rec"
+              class="isolate rounded-2xl bg-tx-elevated [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter),0_8px_20px_-16px_rgba(0,0,0,0.4)]"
+              :class="layoutOf(width) === 'wide' && 'col-start-1 row-start-1'"
               :theme="theme"
               :level="beamLevel"
               :active="beamActive"
@@ -1403,58 +1460,107 @@ defineExpose({ resetDemo })
               :organic="1"
               :border-radius="16"
             >
-              <div class="vnote-rec__body">
+              <div
+                class="relative z-[5] flex min-w-0 items-center"
+                :class="layoutOf(width) === 'narrow' ? 'gap-2.5 p-3' : 'gap-3 px-4 py-3.5'"
+              >
                 <button
                   type="button"
-                  class="vnote-key"
-                  :class="`is-${recorder.key}`"
+                  class="relative inline-flex h-11 w-11 flex-none items-center justify-center rounded-full border-0 p-0 transition-[background-color,transform] duration-200 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[3px] focus-visible:outline-[var(--tx-color-primary)] motion-reduce:transition-none"
+                  :class="recorder.key === 'busy'
+                    ? 'cursor-progress bg-tx-tint text-tx-subtle [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)]'
+                    : 'cursor-pointer bg-[color-mix(in_srgb,var(--tx-color-danger)_12%,var(--tx-bg-color))] text-tx-danger [box-shadow:inset_0_0_0_1px_color-mix(in_srgb,var(--tx-color-danger)_34%,transparent)] hover:bg-[color-mix(in_srgb,var(--tx-color-danger)_20%,var(--tx-bg-color))] active:scale-[0.94]'"
                   :aria-label="recorder.keyLabel"
                   :title="recorder.keyLabel"
                   :disabled="recorder.key === 'busy'"
                   @click="onKey"
                 >
-                  <span class="vnote-key__glyph" aria-hidden="true" />
+                  <span
+                    v-if="recorder.key === 'stop'"
+                    class="pointer-events-none absolute -inset-1 animate-pulse rounded-full border-2 border-solid border-[color-mix(in_srgb,var(--tx-color-danger)_45%,transparent)] motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                  <span
+                    class="box-border"
+                    :class="recorder.key === 'busy'
+                      ? 'h-[18px] w-[18px] animate-spin rounded-full border-2 border-solid border-[color-mix(in_srgb,currentColor_28%,transparent)] !border-t-current bg-transparent motion-reduce:animate-none'
+                      : recorder.key === 'stop'
+                        ? 'h-3.5 w-3.5 rounded-[4px] bg-current transition-all duration-200 motion-reduce:transition-none'
+                        : 'h-4 w-4 rounded-full bg-current transition-all duration-200 motion-reduce:transition-none'"
+                    aria-hidden="true"
+                  />
                 </button>
-                <div class="vnote-rec__text">
-                  <span class="vnote-rec__title" aria-live="polite">{{ recorder.title }}</span>
-                  <span class="vnote-rec__sub">{{ recorder.sub }}</span>
+                <div class="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-px">
+                  <span class="truncate text-[14px] font-semibold" aria-live="polite">{{ recorder.title }}</span>
+                  <span class="truncate text-[12px] text-tx-subtle">{{ recorder.sub }}</span>
                 </div>
-                <span class="vnote-rec__clock">{{ recorder.clock }}</span>
+                <span
+                  class="flex-none font-semibold tracking-[-0.01em] tabular-nums"
+                  :class="layoutOf(width) === 'narrow' ? 'text-[18px]' : 'text-[22px]'"
+                >
+                  {{ recorder.clock }}
+                </span>
               </div>
             </TxVoiceBeam>
 
-            <div ref="detailRef" class="vnote-detail" @scroll="onScroll('detail', $event)">
+            <div
+              ref="detailRef"
+              :class="layoutOf(width) === 'wide'
+                ? 'contents'
+                : 'grid min-h-0 min-w-0 content-start grid-cols-[minmax(0,1fr)] gap-3.5 overflow-y-auto overscroll-contain pb-3.5'"
+              @scroll="onScroll('detail', $event)"
+            >
               <section
                 ref="transcriptRef"
-                class="vnote-transcript"
+                class="min-w-0"
+                :class="layoutOf(width) === 'wide' && 'col-start-1 row-start-2 min-h-0 overflow-y-auto overscroll-contain'"
                 :aria-label="copy.transcript.title"
                 @scroll="onScroll('transcript', $event)"
               >
-                <div ref="transcriptBodyRef" class="vnote-transcript__body">
-                  <div class="vnote-section-head">
+                <div ref="transcriptBodyRef">
+                  <div class="mb-2.5 flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-tx-subtle">
                     <span class="i-carbon-chat" aria-hidden="true" />
                     <span>{{ copy.transcript.title }}</span>
-                    <span v-if="selected === 'live' && live.phase === 'recording'" class="vnote-live">
+                    <span
+                      v-if="selected === 'live' && live.phase === 'recording'"
+                      class="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--tx-color-danger)_12%,transparent)] px-[7px] text-[11px] leading-[18px] text-[color-mix(in_srgb,var(--tx-color-danger)_78%,var(--tx-text-color-primary))]"
+                    >
+                      <span
+                        class="h-1.5 w-1.5 flex-none animate-pulse rounded-full bg-[var(--tx-color-danger)] motion-reduce:animate-none"
+                        aria-hidden="true"
+                      />
                       {{ copy.transcript.live }}
                     </span>
-                    <span v-if="lineViews.length > 0" class="vnote-section-head__meta">
+                    <span v-if="lineViews.length > 0" class="ml-auto whitespace-nowrap font-normal">
                       {{ copy.speakerCount(speakersIn(lineViews)) }}
                     </span>
                   </div>
-                  <p v-if="lineViews.length === 0" class="vnote-empty">
+                  <p v-if="lineViews.length === 0" class="m-0 rounded-xl border border-dashed border-tx-strong px-4 py-3.5 text-center text-[12px] text-tx-subtle">
                     {{ transcriptNote }}
                   </p>
-                  <ol v-else class="vnote-lines">
-                    <li v-for="line in lineViews" :key="line.key" class="vnote-line">
-                      <span class="vnote-avatar" :class="`is-s${line.speaker}`" aria-hidden="true">
+                  <ol v-else class="m-0 grid list-none gap-3 p-0">
+                    <li
+                      v-for="line in lineViews"
+                      :key="line.key"
+                      class="grid grid-cols-[26px_minmax(0,1fr)] gap-2.5 transition-opacity duration-200 motion-reduce:transition-none"
+                    >
+                      <span
+                        class="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[12px] font-semibold text-[var(--tx-status-chip-on)]"
+                        :class="line.speaker === 0
+                          ? 'bg-[var(--tx-status-chip-info)]'
+                          : line.speaker === 1
+                            ? 'bg-[var(--tx-status-chip-warning)]'
+                            : 'bg-[var(--tx-status-chip-success)]'"
+                        aria-hidden="true"
+                      >
                         {{ initialOf(line.speaker) }}
                       </span>
-                      <div class="vnote-line__body">
-                        <div class="vnote-line__meta">
-                          <span class="vnote-line__name">{{ copy.speakers[line.speaker] }}</span>
-                          <span class="vnote-line__at">{{ formatClock(line.at) }}</span>
+                      <div class="grid min-w-0 gap-0.5">
+                        <div class="flex items-baseline gap-2 text-[12px]">
+                          <span class="font-semibold">{{ copy.speakers[line.speaker] }}</span>
+                          <span class="text-[11px] tabular-nums text-tx-subtle">{{ formatClock(line.at) }}</span>
                         </div>
-                        <div class="vnote-line__text">
+                        <div class="leading-[1.6] text-tx-regular [overflow-wrap:anywhere]">
                           <TxStreamText
                             :content="line.text"
                             :streaming="line.live"
@@ -1470,15 +1576,16 @@ defineExpose({ resetDemo })
 
               <section
                 ref="summaryRef"
-                class="vnote-summary"
+                class="min-w-0 rounded-[14px] border border-solid border-tx-subtle bg-[color-mix(in_srgb,var(--tx-bg-color-page)_45%,var(--tx-bg-color))]"
+                :class="layoutOf(width) === 'wide' && 'col-start-2 row-start-1 row-end-3 min-h-0 overflow-y-auto overscroll-contain'"
                 :aria-label="copy.summary.title"
                 :aria-busy="summaryMode === 'thinking' || summaryMode === 'streaming' ? 'true' : undefined"
                 @scroll="onScroll('summary', $event)"
                 @pointerenter="botHover = true"
                 @pointerleave="botHover = false"
               >
-                <div ref="summaryBodyRef" class="vnote-summary__body">
-                  <div class="vnote-summary__head">
+                <div ref="summaryBodyRef" class="grid grid-cols-[minmax(0,1fr)] gap-3 p-3.5">
+                  <div class="flex min-w-0 items-center gap-2.5">
                     <TxBotAvatar
                       :size="30"
                       :state="botState"
@@ -1486,13 +1593,13 @@ defineExpose({ resetDemo })
                       :theme="theme"
                       :aria-label="copy.summary.bot"
                     />
-                    <span class="vnote-summary__titles">
-                      <span class="vnote-summary__title">{{ copy.summary.title }}</span>
-                      <span class="vnote-summary__status">{{ summaryStatus }}</span>
+                    <span class="grid min-w-0 flex-1">
+                      <span class="font-semibold">{{ copy.summary.title }}</span>
+                      <span class="truncate text-[11px] text-tx-subtle">{{ summaryStatus }}</span>
                     </span>
                     <TxTag
                       v-if="translated"
-                      class="vnote-summary__tag"
+                      class="flex-none"
                       :label="copy.summary.translated"
                       icon="i-carbon-translate"
                       variant="plain"
@@ -1500,44 +1607,52 @@ defineExpose({ resetDemo })
                     />
                   </div>
 
-                  <p v-if="summaryMode === 'waiting'" class="vnote-empty">
+                  <p v-if="summaryMode === 'waiting'" class="m-0 rounded-xl border border-dashed border-tx-strong px-4 py-3.5 text-center text-[12px] text-tx-subtle">
                     {{ copy.summary.waiting }}
                   </p>
-                  <p v-else-if="summaryMode === 'short'" class="vnote-empty">
+                  <p v-else-if="summaryMode === 'short'" class="m-0 rounded-xl border border-dashed border-tx-strong px-4 py-3.5 text-center text-[12px] text-tx-subtle">
                     {{ copy.summary.short }}
                   </p>
-                  <div v-else-if="summaryMode === 'thinking'" class="vnote-skeleton">
+                  <div v-else-if="summaryMode === 'thinking'" class="grid gap-[9px] pt-0.5 pb-1">
                     <TxSkeleton width="92%" :height="10" />
                     <TxSkeleton width="78%" :height="10" />
                     <TxSkeleton width="60%" :height="10" />
                   </div>
                   <template v-else>
-                    <ul class="vnote-points">
-                      <li v-for="point in pointViews" :key="point.key" class="vnote-point">
+                    <ul class="m-0 grid list-none gap-1.5 p-0">
+                      <li
+                        v-for="point in pointViews"
+                        :key="point.key"
+                        class="relative pl-3.5 leading-[1.6] [overflow-wrap:anywhere]"
+                      >
+                        <span
+                          class="pointer-events-none absolute top-[calc(0.8em_-_2.5px)] left-0.5 h-[5px] w-[5px] rounded-full bg-tx-primary"
+                          aria-hidden="true"
+                        />
                         <TxStreamText :content="point.text" :streaming="point.live" :locale="summaryLocale" />
                       </li>
                     </ul>
-                    <div v-if="todoViews.length > 0" class="vnote-todos">
-                      <span class="vnote-todos__head">{{ copy.summary.todos }} · {{ todoViews.length }}</span>
-                      <ul class="vnote-todos__list">
+                    <div v-if="todoViews.length > 0" class="grid gap-1.5">
+                      <span class="text-[12px] font-semibold text-tx-subtle">{{ copy.summary.todos }} · {{ todoViews.length }}</span>
+                      <ul class="m-0 grid list-none gap-1.5 p-0">
                         <li
                           v-for="todo in todoViews"
                           :key="todo.key"
-                          class="vnote-todo"
-                          :class="{ 'is-done': checked[todo.key] === true }"
+                          class="grid min-w-0 gap-0.5 rounded-[10px] bg-tx-base px-2.5 py-2 [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)] transition-opacity duration-200 motion-reduce:transition-none"
                         >
                           <TxCheckbox
+                            class="!items-start !text-start [&_.tx-checkbox\_\_box]:mt-px [&_.tx-checkbox\_\_box]:flex-none [&_.tx-checkbox\_\_label]:!text-[13px] [&_.tx-checkbox\_\_label]:leading-[1.5] [&_.tx-checkbox\_\_label]:!text-tx-primary [&.is-checked_.tx-checkbox\_\_label]:!text-tx-subtle [&.is-checked_.tx-checkbox\_\_label]:line-through"
                             :model-value="checked[todo.key] === true"
                             :label="todo.text"
                             @update:model-value="setChecked(todo.key, $event)"
                           />
-                          <span class="vnote-todo__meta">{{ todo.meta }}</span>
+                          <span class="pl-[26px] text-[11px] text-tx-subtle">{{ todo.meta }}</span>
                         </li>
                       </ul>
                     </div>
                     <TxSuggestionChips
                       v-if="summaryMode === 'ready'"
-                      class="vnote-follow"
+                      class="mt-0.5"
                       layout="list"
                       :suggestions="suggestions"
                       @select="onSuggestion"
@@ -1552,8 +1667,13 @@ defineExpose({ resetDemo })
         <!-- Keeps its box while closed, so it is inert until it opens; pointer
              or focus on it holds it open, otherwise it closes by itself. -->
         <div
-          class="vnote-toast"
-          :class="{ 'is-open': toast.open }"
+          class="absolute z-[6]"
+          :class="[
+            toast.open ? 'pointer-events-auto' : 'pointer-events-none',
+            layoutOf(width) === 'narrow'
+              ? 'inset-x-3 bottom-3 w-auto'
+              : 'top-[54px] right-3.5 w-[min(300px,calc(100%_-_28px))]',
+          ]"
           :inert="toast.open ? undefined : true"
           @mouseenter="holdToast('hover')"
           @mouseleave="releaseToast('hover')"
@@ -1561,10 +1681,19 @@ defineExpose({ resetDemo })
           @focusout="onToastFocusOut"
         >
           <TxToastPanel :open="toast.open" :tether="false" :stack="0" :aria-label="copy.toast.label">
-            <div class="vnote-toast__card">
-              <span class="vnote-toast__icon" :class="[toast.icon, `is-${toast.tone}`]" aria-hidden="true" />
-              <span class="vnote-toast__text">{{ toast.text }}</span>
-              <button type="button" class="vnote-toast__close" :aria-label="copy.toast.dismiss" @click="closeToast">
+            <div class="flex items-center gap-2 text-[12.5px]">
+              <span
+                class="flex-none text-[15px]"
+                :class="[toast.icon, toast.tone === 'success' ? 'text-tx-success' : 'text-tx-brand']"
+                aria-hidden="true"
+              />
+              <span class="min-w-0 flex-1 font-medium">{{ toast.text }}</span>
+              <button
+                type="button"
+                class="inline-flex h-[22px] w-[22px] flex-none cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent p-0 text-[13px] text-tx-muted hover:bg-tx-tint hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                :aria-label="copy.toast.dismiss"
+                @click="closeToast"
+              >
                 <span class="i-carbon-close" aria-hidden="true" />
               </button>
             </div>

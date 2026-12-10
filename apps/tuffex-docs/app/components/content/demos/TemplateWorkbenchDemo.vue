@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import './TemplateWorkbenchDemo.css'
 // Workbench template: a VS Code–style workbench for building a Tuff plugin,
 // touch-translate. The explorer opens files into editor tabs, the bottom panel
 // runs a simulated `pnpm dev` (tuff dev) in a read-only TxTerminal, and at
@@ -1667,15 +1666,13 @@ defineExpose({ resetDemo })
            shortcuts below keep working wherever the reader clicked. -->
       <div
         ref="rootRef"
-        class="workbench"
-        :class="`is-${layout}`"
-        :style="{ '--workbench-panel-h': `${panelBodyHeight}px` }"
+        class="relative grid h-full min-h-0 min-w-0 grid-rows-[40px_minmax(0,1fr)_26px] overflow-hidden bg-[color-mix(in_srgb,var(--tx-bg-color-page)_55%,var(--tx-bg-color))] text-[13px] text-tx-primary outline-none"
         tabindex="-1"
         @keydown.capture="onKeydownCapture"
         @keydown="onKeydown"
         @pointerdown.capture="onPointerdownCapture"
       >
-        <header class="workbench__titlebar">
+        <header class="flex min-w-0 items-center gap-1.5 border-0 border-b border-solid border-tx-subtle pr-2 pl-1.5">
           <TxIconButton
             data-workbench-explorer-toggle
             size="xs"
@@ -1684,13 +1681,13 @@ defineExpose({ resetDemo })
             :pressed="explorerShown"
             @click="toggleExplorer"
           />
-          <TxIconChip class="workbench__mark" :size="22" tone="accent" :font-size="13">
+          <TxIconChip class="ml-0.5 shrink-0" :size="22" tone="accent" :font-size="13">
             <span class="i-carbon-translate" />
           </TxIconChip>
-          <span class="workbench__project">{{ PROJECT }}</span>
-          <TxTag class="workbench__branch" size="sm" variant="soft" icon="i-carbon-branch" :label="BRANCH" />
-          <span class="workbench__spacer" />
-          <span class="workbench__dev">
+          <span class="min-w-0 truncate text-[13px] font-semibold">{{ PROJECT }}</span>
+          <TxTag v-if="layout !== 'narrow'" class="ml-1 shrink-0" size="sm" variant="soft" icon="i-carbon-branch" :label="BRANCH" />
+          <span class="min-w-0 flex-1" />
+          <span class="mr-1 inline-flex shrink-0 items-center text-xs">
             <TxWorkingIndicator v-if="devBusy" variant="dots" :label="devBusy" :show-elapsed="false" />
             <TxStatusBadge v-else size="sm" :status="devBadge.tone" :text="devBadge.text" />
           </span>
@@ -1711,12 +1708,22 @@ defineExpose({ resetDemo })
           />
         </header>
 
-        <div class="workbench__main">
-          <aside v-show="explorerShown" ref="explorerRef" class="workbench__explorer" :aria-label="copy.explorer.label">
-            <div class="workbench__explorer-head">
+        <div class="relative flex min-h-0 min-w-0">
+          <aside
+            v-show="explorerShown"
+            ref="explorerRef"
+            class="flex min-h-0 flex-none flex-col border-0 border-r border-solid border-tx-subtle bg-[color-mix(in_srgb,var(--tx-bg-color-page)_55%,var(--tx-bg-color))]"
+            :class="layout === 'narrow'
+              ? 'absolute inset-y-0 left-0 z-5 w-[min(248px,82%)] shadow-[0_16px_36px_-12px_rgb(0_0_0_/_0.35)]'
+              : layout === 'wide'
+                ? 'w-[220px]'
+                : 'w-[188px]'"
+            :aria-label="copy.explorer.label"
+          >
+            <div class="flex h-[34px] flex-none items-center px-3.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-tx-subtle">
               {{ copy.explorer.title }}
             </div>
-            <div class="workbench__explorer-body">
+            <div class="min-h-0 flex-1 overflow-auto px-1.5 pb-2.5 [&_.tx-tree\_\_item:focus-visible]:[box-shadow:inset_0_0_0_2px_color-mix(in_srgb,var(--tx-color-primary)_60%,transparent)] [&_.tx-tree\_\_item]:rounded-md [&_.tx-tree\_\_list]:gap-0">
               <TxTree
                 :nodes="TREE"
                 :model-value="activePath ?? ''"
@@ -1726,27 +1733,47 @@ defineExpose({ resetDemo })
                 @update:expanded-keys="onExpandedKeys"
               >
                 <template #item="{ node, hasChildren, expanded: isOpen }">
-                  <span class="workbench-tree__row" :class="[isFilePath(node.key) ? `is-${fileTone(node.key)}` : 'is-folder', { 'is-active': node.key === activePath }]">
-                    <span class="workbench-tree__caret" :class="hasChildren ? (isOpen ? 'i-carbon-chevron-down' : 'i-carbon-chevron-right') : ''" aria-hidden="true" />
-                    <span class="workbench-tree__icon" :class="treeIcon(node.key, isOpen)" aria-hidden="true" />
-                    <span class="workbench-tree__label">{{ node.label }}</span>
-                    <span v-if="isDirtyKey(node.key)" class="workbench-dot" />
-                    <span v-if="isDirtyKey(node.key)" class="workbench-sr">{{ copy.tabs.unsaved }}</span>
+                  <span
+                    class="flex h-6 min-w-0 cursor-pointer select-none items-center gap-[5px] rounded-md pr-2 pl-0.5 text-[12.5px] hover:bg-[color-mix(in_srgb,var(--tx-fill-color)_70%,transparent)]"
+                    :class="node.key === activePath
+                      ? 'bg-[color-mix(in_srgb,var(--tx-color-primary)_14%,transparent)] text-tx-primary'
+                      : 'text-tx-regular'"
+                  >
+                    <span class="w-3.5 shrink-0 text-xs text-tx-subtle" :class="hasChildren ? (isOpen ? 'i-carbon-chevron-down' : 'i-carbon-chevron-right') : ''" aria-hidden="true" />
+                    <span
+                      class="shrink-0 text-sm"
+                      :class="[
+                        treeIcon(node.key, isOpen),
+                        !isFilePath(node.key)
+                          ? 'text-tx-subtle'
+                          : fileTone(node.key) === 'manifest'
+                            ? 'text-tx-brand'
+                            : fileTone(node.key) === 'locale'
+                              ? 'text-tx-success'
+                              : 'text-tx-warning',
+                      ]"
+                      aria-hidden="true"
+                    />
+                    <span class="min-w-0 flex-1 truncate">{{ node.label }}</span>
+                    <span v-if="isDirtyKey(node.key)" class="inline-block h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--tx-text-color-regular)]" />
+                    <span v-if="isDirtyKey(node.key)" class="sr-only">{{ copy.tabs.unsaved }}</span>
                   </span>
                 </template>
               </TxTree>
             </div>
           </aside>
 
-          <section class="workbench__editor" :aria-label="copy.editor.label">
-            <div class="workbench__tabbar">
-              <div ref="tabStripRef" class="workbench__tabs" role="tablist" :aria-label="copy.tabs.label">
+          <section class="grid min-h-0 min-w-0 flex-1 grid-rows-[34px_minmax(0,1fr)_auto] bg-[var(--tx-fill-color-blank)]" :aria-label="copy.editor.label">
+            <div class="flex min-w-0 items-stretch border-0 border-b border-solid border-tx-subtle bg-[color-mix(in_srgb,var(--tx-bg-color-page)_55%,var(--tx-bg-color))]">
+              <div ref="tabStripRef" class="relative flex min-w-0 flex-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist" :aria-label="copy.tabs.label">
                 <div
                   v-for="path in openTabs"
                   :id="tabId(path)"
                   :key="path"
-                  class="workbench-tab"
-                  :class="[`is-${fileTone(path)}`, { 'is-active': path === activePath, 'is-dirty': isDirty(path) }]"
+                  class="group relative inline-flex flex-none cursor-pointer select-none items-center gap-1.5 whitespace-nowrap border-0 border-r border-solid border-tx-subtle pr-1.5 pl-3 text-xs outline-none focus-visible:[box-shadow:inset_0_0_0_2px_color-mix(in_srgb,var(--tx-color-primary)_60%,transparent)]"
+                  :class="path === activePath
+                    ? '-mb-px bg-[var(--tx-fill-color-blank)] text-tx-primary'
+                    : 'text-tx-subtle hover:bg-[color-mix(in_srgb,var(--tx-fill-color)_70%,transparent)]'"
                   role="tab"
                   :aria-selected="path === activePath"
                   :aria-controls="paneId(path)"
@@ -1756,27 +1783,52 @@ defineExpose({ resetDemo })
                   @auxclick="onTabAuxclick($event, path)"
                   @keydown="onTabKeydown($event, path)"
                 >
-                  <span class="workbench-tab__icon" :class="fileIcon(path)" aria-hidden="true" />
-                  <span class="workbench-tab__name">{{ files[path].name }}</span>
-                  <span v-if="isDirty(path)" class="workbench-sr">{{ copy.tabs.unsaved }}</span>
+                  <span v-if="path === activePath" class="pointer-events-none absolute inset-x-0 top-0 h-0.5 bg-tx-primary" aria-hidden="true" />
+                  <span
+                    class="shrink-0 text-sm"
+                    :class="[
+                      fileIcon(path),
+                      fileTone(path) === 'manifest'
+                        ? 'text-tx-brand'
+                        : fileTone(path) === 'locale'
+                          ? 'text-tx-success'
+                          : 'text-tx-warning',
+                    ]"
+                    aria-hidden="true"
+                  />
+                  <span>{{ files[path].name }}</span>
+                  <span v-if="isDirty(path)" class="sr-only">{{ copy.tabs.unsaved }}</span>
                   <!-- Pointer only: keyboard users close a tab with Delete, and a
                        button nested in a tab would be a second stop per tab. -->
-                  <span class="workbench-tab__close" aria-hidden="true" @click.stop="closeTab(path)">
-                    <span class="workbench-dot" />
-                    <span class="workbench-tab__x i-carbon-close" />
+                  <span
+                    class="inline-grid h-[18px] w-[18px] shrink-0 place-items-center rounded text-tx-subtle hover:bg-[color-mix(in_srgb,var(--tx-fill-color)_70%,transparent)] hover:text-tx-primary"
+                    aria-hidden="true"
+                    @click.stop="closeTab(path)"
+                  >
+                    <span v-if="isDirty(path)" class="col-start-1 row-start-1 inline-block h-[7px] w-[7px] rounded-full bg-[var(--tx-text-color-regular)] group-hover:opacity-0" />
+                    <span
+                      class="i-carbon-close col-start-1 row-start-1 text-xs"
+                      :class="isDirty(path)
+                        ? 'opacity-0 group-hover:opacity-100'
+                        : (path === activePath ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')"
+                    />
                   </span>
                 </div>
               </div>
-              <TxCodeEditorToolbar class="workbench__tools" :actions="toolbarActions" @action="onToolbarAction" />
+              <TxCodeEditorToolbar
+                class="flex-none px-1.5 text-tx-subtle [&_.tx-code-editor-toolbar\_\_action:focus-visible]:-outline-offset-2 [&_.tx-code-editor-toolbar\_\_action:focus-visible]:outline-2 [&_.tx-code-editor-toolbar\_\_action:focus-visible]:outline-[color-mix(in_srgb,var(--tx-color-primary)_60%,transparent)] [&_.tx-code-editor-toolbar\_\_action:hover:not(:disabled)]:text-tx-primary [&_.tx-code-editor-toolbar\_\_action]:h-[26px] [&_.tx-code-editor-toolbar\_\_action]:w-[26px] [&_.tx-code-editor-toolbar\_\_action]:justify-center [&_.tx-code-editor-toolbar\_\_action]:rounded-md [&_.tx-code-editor-toolbar\_\_action]:border-transparent [&_.tx-code-editor-toolbar\_\_action]:p-0 [&_.tx-code-editor-toolbar\_\_actions]:flex-nowrap [&_.tx-code-editor-toolbar\_\_actions]:gap-0.5 [&_.tx-code-editor-toolbar\_\_label]:sr-only"
+                :actions="toolbarActions"
+                @action="onToolbarAction"
+              />
             </div>
 
-            <div class="workbench__editors">
+            <div class="relative min-h-0 min-w-0">
               <div
                 v-for="path in openTabs"
                 v-show="path === activePath"
                 :id="paneId(path)"
                 :key="path"
-                class="workbench__pane"
+                class="workbench__pane absolute inset-0 flex flex-col [&_.cm-content]:min-h-0 [&_.cm-scroller]:overflow-auto [&_.cm-scroller]:text-[12.5px] [&_.tx-code-editor.is-focused]:shadow-none [&_.tx-code-editor]:h-full [&_.tx-code-editor]:min-h-0 [&_.tx-code-editor]:flex-1 [&_.tx-code-editor]:rounded-none [&_.tx-code-editor]:border-0 [&_.tx-code-editor\_\_view]:min-h-0"
                 role="tabpanel"
                 :aria-labelledby="tabId(path)"
               >
@@ -1788,26 +1840,26 @@ defineExpose({ resetDemo })
                   @update:model-value="(value: string) => onEditorInput(path, value)"
                 />
               </div>
-              <div v-if="!activePath" class="workbench__pane is-empty">
+              <div v-if="!activePath" class="workbench__pane absolute inset-0 flex flex-col items-center justify-center p-4">
                 <TxEmptyState variant="custom" size="small" :title="copy.tabs.emptyTitle" :description="copy.tabs.emptyDesc">
                   <template #icon>
-                    <span class="workbench-empty-icon i-carbon-document-blank" aria-hidden="true" />
+                    <span class="i-carbon-document-blank text-[28px] text-tx-subtle" aria-hidden="true" />
                   </template>
                 </TxEmptyState>
               </div>
             </div>
 
-            <section class="workbench__panel" :aria-label="copy.panel.label">
-              <div class="workbench__panel-head">
-                <div class="workbench__panel-tabs" role="tablist" :aria-label="copy.panel.label">
+            <section class="flex min-w-0 flex-col border-0 border-t border-solid border-tx-subtle bg-[color-mix(in_srgb,var(--tx-bg-color-page)_55%,var(--tx-bg-color))]" :aria-label="copy.panel.label">
+              <div class="flex h-8 min-w-0 flex-none items-center gap-0.5 pr-1.5 pl-0.5">
+                <div class="flex h-full min-w-0 items-stretch" role="tablist" :aria-label="copy.panel.label">
                   <button
                     v-for="tab in PANEL_TABS"
                     :id="panelTabId(tab)"
                     :key="tab"
                     type="button"
                     role="tab"
-                    class="workbench-ptab"
-                    :class="{ 'is-active': panelTab === tab }"
+                    class="relative inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap border-0 bg-transparent px-2.5 font-inherit text-[11px] font-semibold uppercase tracking-[0.05em] hover:text-tx-primary focus-visible:rounded-md focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-[color-mix(in_srgb,var(--tx-color-primary)_60%,transparent)]"
+                    :class="panelTab === tab ? 'text-tx-primary' : 'text-tx-subtle'"
                     :aria-selected="panelTab === tab"
                     :aria-controls="panelBodyId(tab)"
                     :tabindex="panelTab === tab ? 0 : -1"
@@ -1815,10 +1867,19 @@ defineExpose({ resetDemo })
                     @keydown="onPanelTabKeydown"
                   >
                     {{ tab === 'terminal' ? copy.panel.terminal : copy.panel.problems }}
-                    <span v-if="tab === 'problems' && problems.length" class="workbench-ptab__count" :class="{ 'is-error': errorCount > 0 }">{{ problems.length }}</span>
+                    <span
+                      v-if="tab === 'problems' && problems.length"
+                      class="inline-grid h-4 min-w-4 place-items-center rounded-lg px-[5px] text-[10px] tracking-normal"
+                      :class="errorCount > 0
+                        ? 'bg-[color-mix(in_srgb,var(--tx-color-danger)_16%,transparent)] text-tx-danger'
+                        : 'bg-[color-mix(in_srgb,var(--tx-color-warning)_18%,transparent)] text-tx-warning'"
+                    >
+                      {{ problems.length }}
+                    </span>
+                    <span v-if="panelTab === tab" class="pointer-events-none absolute inset-x-2.5 bottom-0 h-0.5 rounded-[1px] bg-tx-primary" aria-hidden="true" />
                   </button>
                 </div>
-                <span class="workbench__spacer" />
+                <span class="min-w-0 flex-1" />
                 <TxIconButton
                   size="xs"
                   :icon="devState === 'stopped' ? 'i-carbon-play-filled-alt' : 'i-carbon-restart'"
@@ -1833,11 +1894,16 @@ defineExpose({ resetDemo })
                   @click="togglePanel"
                 />
               </div>
-              <div v-show="panelOpen" ref="panelBodyRef" class="workbench__panel-body">
+              <div
+                v-show="panelOpen"
+                ref="panelBodyRef"
+                class="flex min-h-0 flex-col border-0 border-t border-solid border-tx-subtle bg-[var(--tx-fill-color-blank)]"
+                :style="{ height: `${panelBodyHeight}px` }"
+              >
                 <div
                   v-show="panelTab === 'terminal'"
                   :id="panelBodyId('terminal')"
-                  class="workbench__terminal"
+                  class="flex min-h-0 flex-1 [&_.tx-terminal]:min-h-0 [&_.tx-terminal]:rounded-none [&_.tx-terminal]:bg-[var(--tx-fill-color-blank)] [&_.tx-terminal]:px-2.5 [&_.tx-terminal]:py-1.5 [&_.tx-terminal]:shadow-none"
                   role="tabpanel"
                   :aria-labelledby="panelTabId('terminal')"
                 >
@@ -1846,22 +1912,30 @@ defineExpose({ resetDemo })
                 <div
                   v-show="panelTab === 'problems'"
                   :id="panelBodyId('problems')"
-                  class="workbench__problems"
+                  class="min-h-0 flex-1 overflow-auto py-1"
                   role="tabpanel"
                   :aria-labelledby="panelTabId('problems')"
                 >
-                  <ul v-if="problems.length" class="workbench-problems">
+                  <ul v-if="problems.length" class="m-0 list-none p-0">
                     <li v-for="problem in problems" :key="problem.key">
-                      <button type="button" class="workbench-problem" :class="`is-${problem.severity}`" @click="revealProblem(problem)">
-                        <span class="workbench-problem__icon" :class="problem.severity === 'error' ? 'i-carbon-error-filled' : 'i-carbon-warning-alt-filled'" aria-hidden="true" />
-                        <span class="workbench-sr">{{ problem.severity === 'error' ? copy.panel.error : copy.panel.warning }}</span>
-                        <span class="workbench-problem__text">{{ problem.text }}</span>
-                        <span class="workbench-problem__where">manifest.json:{{ problem.line }}:{{ problem.column }}</span>
+                      <button
+                        type="button"
+                        class="flex w-full min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent px-3 py-1 text-left font-inherit text-xs text-tx-primary hover:bg-[color-mix(in_srgb,var(--tx-fill-color)_70%,transparent)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[color-mix(in_srgb,var(--tx-color-primary)_60%,transparent)]"
+                        @click="revealProblem(problem)"
+                      >
+                        <span
+                          class="shrink-0 text-sm"
+                          :class="problem.severity === 'error' ? 'i-carbon-error-filled text-tx-danger' : 'i-carbon-warning-alt-filled text-tx-warning'"
+                          aria-hidden="true"
+                        />
+                        <span class="sr-only">{{ problem.severity === 'error' ? copy.panel.error : copy.panel.warning }}</span>
+                        <span class="min-w-0 flex-[0_1_auto] truncate">{{ problem.text }}</span>
+                        <span class="shrink-0 font-mono text-[11px] text-tx-subtle">manifest.json:{{ problem.line }}:{{ problem.column }}</span>
                       </button>
                     </li>
                   </ul>
-                  <p v-else class="workbench-problems__none">
-                    <span class="i-carbon-checkmark-outline" aria-hidden="true" />
+                  <p v-else class="m-0 flex items-center gap-1.5 px-3 py-2 text-xs text-tx-subtle">
+                    <span class="i-carbon-checkmark-outline text-sm text-tx-success" aria-hidden="true" />
                     {{ copy.panel.none }}
                   </p>
                 </div>
@@ -1869,28 +1943,33 @@ defineExpose({ resetDemo })
             </section>
           </section>
 
-          <aside v-if="previewShown" ref="previewRef" class="workbench__preview" :aria-label="copy.preview.title">
-            <div class="workbench-preview__head">
-              <span class="workbench-preview__title">{{ copy.preview.title }}</span>
+          <aside
+            v-if="previewShown"
+            ref="previewRef"
+            class="flex min-h-0 w-[clamp(260px,28%,340px)] flex-none flex-col border-0 border-l border-solid border-tx-subtle bg-[color-mix(in_srgb,var(--tx-bg-color-page)_55%,var(--tx-bg-color))]"
+            :aria-label="copy.preview.title"
+          >
+            <div class="flex h-[34px] flex-none items-center justify-between gap-2 pr-2.5 pl-3.5">
+              <span class="min-w-0 truncate text-[11px] font-semibold uppercase tracking-[0.06em] text-tx-subtle">{{ copy.preview.title }}</span>
               <TxStatusBadge size="sm" :status="previewBadge.tone" :text="previewBadge.text" />
             </div>
-            <div class="workbench-preview__box">
+            <div class="mx-2.5 mb-2.5 flex min-h-0 flex-1 flex-col gap-2 rounded-[14px] bg-tx-base p-2.5 shadow-[0_0_0_1px_var(--tx-border-color-lighter),0_12px_28px_-20px_rgb(0_0_0_/_0.45)]">
               <TxSearchInput
                 v-model="previewQuery"
-                class="workbench-preview__search"
+                class="flex-none"
                 :placeholder="copy.preview.placeholder"
                 :disabled="!loaded"
                 @search="triggerFirst"
               />
               <TxStatusHint
                 v-if="loaded && brokenAt"
-                class="workbench-preview__stale"
+                class="flex-none"
                 size="sm"
                 tone="warning"
                 :live="false"
                 :text="copy.preview.stale(brokenAt.line)"
               />
-              <div class="workbench-preview__results">
+              <div class="flex min-h-0 flex-1 flex-col overflow-auto [&>.tx-empty-state]:my-auto">
                 <TxEmptyState
                   v-if="!loaded && devState === 'stopped'"
                   variant="custom"
@@ -1901,7 +1980,7 @@ defineExpose({ resetDemo })
                   @primary="startFromPreview"
                 >
                   <template #icon>
-                    <span class="workbench-empty-icon i-carbon-plug" aria-hidden="true" />
+                    <span class="i-carbon-plug text-[28px] text-tx-subtle" aria-hidden="true" />
                   </template>
                 </TxEmptyState>
                 <TxEmptyState
@@ -1912,7 +1991,7 @@ defineExpose({ resetDemo })
                   :description="copy.preview.bootingDesc"
                 >
                   <template #icon>
-                    <span class="workbench-empty-icon i-carbon-renew" aria-hidden="true" />
+                    <span class="i-carbon-renew text-[28px] text-tx-subtle" aria-hidden="true" />
                   </template>
                 </TxEmptyState>
                 <TxEmptyState
@@ -1923,7 +2002,7 @@ defineExpose({ resetDemo })
                   :description="copy.preview.brokenDesc(brokenAt?.line ?? 1)"
                 >
                   <template #icon>
-                    <span class="workbench-empty-icon is-danger i-carbon-warning-alt" aria-hidden="true" />
+                    <span class="i-carbon-warning-alt text-[28px] text-tx-danger" aria-hidden="true" />
                   </template>
                 </TxEmptyState>
                 <TxSearchEmpty
@@ -1935,20 +2014,27 @@ defineExpose({ resetDemo })
                   @primary="openKeywordSlot"
                 >
                   <template #icon>
-                    <span class="workbench-empty-icon i-carbon-search" aria-hidden="true" />
+                    <span class="i-carbon-search text-[28px] text-tx-subtle" aria-hidden="true" />
                   </template>
                 </TxSearchEmpty>
-                <ul v-else class="workbench-preview__list" :aria-label="copy.preview.results">
+                <ul v-else class="m-0 flex list-none flex-col gap-0.5 p-0" :aria-label="copy.preview.results">
                   <li v-for="(hit, index) in previewHits" :key="hit.feature.id">
-                    <button type="button" class="workbench-hit" :class="{ 'is-first': index === 0 }" @click="triggerFeature(hit)">
+                    <button
+                      type="button"
+                      class="flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-[10px] border-0 p-2 text-left font-inherit text-tx-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[color-mix(in_srgb,var(--tx-color-primary)_60%,transparent)]"
+                      :class="index === 0
+                        ? 'bg-[color-mix(in_srgb,var(--tx-color-primary)_10%,transparent)] hover:bg-[color-mix(in_srgb,var(--tx-color-primary)_15%,transparent)]'
+                        : 'bg-transparent hover:bg-[color-mix(in_srgb,var(--tx-fill-color)_70%,transparent)]'"
+                      @click="triggerFeature(hit)"
+                    >
                       <TxIconChip :size="30" :tone="lookOf(hit.feature.id).tone" variant="soft" :font-size="16">
                         <span :class="lookOf(hit.feature.id).icon" />
                       </TxIconChip>
-                      <span class="workbench-hit__text">
-                        <span class="workbench-hit__name">{{ hit.feature.name }}</span>
-                        <span class="workbench-hit__desc">{{ hit.feature.desc || PROJECT }}</span>
+                      <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span class="truncate text-[13px] font-semibold">{{ hit.feature.name }}</span>
+                        <span class="truncate text-[11.5px] text-tx-subtle">{{ hit.feature.desc || PROJECT }}</span>
                       </span>
-                      <TxTag v-if="hit.keyword" class="workbench-hit__tag" size="sm" variant="soft" :label="hit.keyword" />
+                      <TxTag v-if="hit.keyword" class="shrink-0" size="sm" variant="soft" :label="hit.keyword" />
                       <TxKbd v-if="index === 0" size="sm">
                         ↵
                       </TxKbd>
@@ -1956,26 +2042,38 @@ defineExpose({ resetDemo })
                   </li>
                 </ul>
               </div>
-              <p class="workbench-preview__foot">
+              <p class="m-0 flex-none border-0 border-t border-solid border-tx-subtle pt-2 text-[11px] leading-[1.4] text-tx-subtle">
                 {{ copy.preview.foot }}
               </p>
             </div>
           </aside>
         </div>
 
-        <footer class="workbench__statusbar">
-          <TxStatusHint class="workbench__hint" size="sm" :text="hint.text" :tone="hint.tone" :pulse-key="hint.pulse" />
-          <span class="workbench__spacer" />
-          <button type="button" class="workbench__status-item" :aria-label="copy.status.problems(errorCount, warningCount)" @click="showPanelTab('problems')">
-            <span class="workbench__status-icon is-error i-carbon-error-filled" aria-hidden="true" />
+        <footer class="flex min-w-0 items-center gap-1.5 whitespace-nowrap border-0 border-t border-solid border-tx-subtle pr-2 pl-[3px] text-[11.5px] text-tx-subtle">
+          <TxStatusHint
+            class="min-w-0 flex-[0_1_auto]"
+            :style="{ '--tx-status-hint-radius': '5px' }"
+            size="sm"
+            :text="hint.text"
+            :tone="hint.tone"
+            :pulse-key="hint.pulse"
+          />
+          <span class="min-w-0 flex-1" />
+          <button
+            type="button"
+            class="inline-flex h-5 flex-none cursor-pointer items-center gap-1 rounded border-0 bg-transparent px-[5px] font-inherit text-inherit hover:bg-[color-mix(in_srgb,var(--tx-fill-color)_70%,transparent)] hover:text-tx-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[color-mix(in_srgb,var(--tx-color-primary)_60%,transparent)]"
+            :aria-label="copy.status.problems(errorCount, warningCount)"
+            @click="showPanelTab('problems')"
+          >
+            <span class="i-carbon-error-filled text-[13px] text-tx-danger" aria-hidden="true" />
             <span aria-hidden="true">{{ errorCount }}</span>
-            <span class="workbench__status-icon is-warning i-carbon-warning-alt" aria-hidden="true" />
+            <span class="i-carbon-warning-alt text-[13px] text-tx-warning" aria-hidden="true" />
             <span aria-hidden="true">{{ warningCount }}</span>
           </button>
-          <span v-if="activeFile" class="workbench__status-item is-meta">{{ copy.status.spaces }}</span>
-          <span v-if="activeFile" class="workbench__status-item is-meta">UTF-8</span>
-          <span v-if="activeFile" class="workbench__status-item">{{ copy.lang[activeFile.lang] }}</span>
-          <span class="workbench__status-item is-keys">
+          <span v-if="activeFile && layout !== 'narrow'" class="inline-flex h-5 flex-none items-center gap-1 rounded px-[5px]">{{ copy.status.spaces }}</span>
+          <span v-if="activeFile && layout !== 'narrow'" class="inline-flex h-5 flex-none items-center gap-1 rounded px-[5px]">UTF-8</span>
+          <span v-if="activeFile" class="inline-flex h-5 flex-none items-center gap-1 rounded px-[5px]">{{ copy.lang[activeFile.lang] }}</span>
+          <span v-if="layout === 'wide'" class="inline-flex h-5 flex-none items-center gap-[5px] rounded px-[5px]">
             <TxKbd size="sm">{{ MOD }}S</TxKbd>{{ copy.status.save }}
             <TxKbd size="sm">{{ MOD }}J</TxKbd>{{ copy.status.terminal }}
           </span>
@@ -1985,8 +2083,8 @@ defineExpose({ resetDemo })
              than unmounts), so it is inert until it opens. Pointer or focus
              on it holds it open; otherwise it closes by itself. -->
         <div
-          class="workbench__toast"
-          :class="{ 'is-open': toast.open }"
+          class="absolute right-3 bottom-9 z-6 w-[min(340px,calc(100%-24px))]"
+          :class="toast.open ? 'pointer-events-auto' : 'pointer-events-none'"
           :inert="toast.open ? undefined : true"
           @mouseenter="holdToast('hover')"
           @mouseleave="releaseToast('hover')"
@@ -1994,10 +2092,15 @@ defineExpose({ resetDemo })
           @focusout="onToastFocusOut"
         >
           <TxToastPanel :open="toast.open" :tether="false" :stack="0" :aria-label="copy.toast.label">
-            <div class="workbench-toast" :class="{ 'is-danger': toast.danger }">
-              <span class="workbench-toast__icon" :class="toast.icon" aria-hidden="true" />
-              <span class="workbench-toast__text">{{ toast.text }}</span>
-              <button type="button" class="workbench-toast__close" :aria-label="copy.toast.dismiss" @click="closeToast($event)">
+            <div class="flex items-center gap-2 text-[13px]">
+              <span class="shrink-0 text-[15px]" :class="[toast.icon, toast.danger ? 'text-tx-danger' : 'text-tx-success']" aria-hidden="true" />
+              <span class="min-w-0 flex-1 leading-[1.45]">{{ toast.text }}</span>
+              <button
+                type="button"
+                class="inline-flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-tx-subtle hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                :aria-label="copy.toast.dismiss"
+                @click="closeToast($event)"
+              >
                 <span class="i-carbon-close" aria-hidden="true" />
               </button>
             </div>

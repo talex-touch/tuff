@@ -17,6 +17,23 @@ type Kind = 'app' | 'plugin' | 'file' | 'clipboard' | 'ai' | 'system'
 type Scope = 'all' | Kind
 type ResultKind = Kind | 'calc'
 type ActionKey = 'open' | 'reveal' | 'pin' | 'disable'
+type Layout = 'narrow' | 'column' | 'wide'
+
+function layoutOf(width: number): Layout {
+  if (width === 0)
+    return 'column'
+  return width < 640 ? 'narrow' : width < 960 ? 'column' : 'wide'
+}
+
+const WALLPAPER_STYLE = {
+  background: [
+    'radial-gradient(58% 70% at 10% 14%, color-mix(in srgb, var(--tx-color-primary) 38%, transparent), transparent 72%)',
+    'radial-gradient(48% 60% at 92% 8%, color-mix(in srgb, var(--tx-color-success) 24%, transparent), transparent 72%)',
+    'radial-gradient(64% 70% at 78% 100%, color-mix(in srgb, var(--tx-color-warning) 26%, transparent), transparent 72%)',
+    'radial-gradient(56% 60% at 14% 104%, color-mix(in srgb, var(--tx-color-danger) 18%, transparent), transparent 72%)',
+    'var(--tx-bg-color-page)',
+  ].join(', '),
+}
 
 interface CatalogEntry {
   id: string
@@ -607,649 +624,258 @@ defineExpose({ resetDemo })
 
 <template>
   <TemplateFrame :title="copy.title" @enter="onEnter">
-    <div class="launcher" @keydown="onRootKeydown" @pointerdown="stopAutoplay">
-      <div class="launcher__wallpaper" aria-hidden="true" />
+    <template #default="{ width }">
+      <div
+        class="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden text-[13px] text-tx-primary"
+        @keydown="onRootKeydown"
+        @pointerdown="stopAutoplay"
+      >
+        <div class="absolute inset-0" :style="WALLPAPER_STYLE" aria-hidden="true" />
 
-      <div class="launcher__menubar" aria-hidden="true">
-        <span class="launcher__brand">
-          <TxIconChip :size="16" :radius="5" tone="ink" :font-size="10">T</TxIconChip>
-          Tuff
-        </span>
-        <span v-for="menu in copy.menus" :key="menu" class="launcher__menu">{{ menu }}</span>
-        <span class="launcher__tray">
-          <i class="i-carbon-search" />
-          <i class="i-carbon-wifi" />
-          <i class="i-carbon-battery-full" />
-          <span>{{ copy.clock }}</span>
-        </span>
-      </div>
+        <div
+          class="relative flex h-[26px] flex-none items-center gap-4 bg-[color-mix(in_srgb,var(--tx-bg-color)_58%,transparent)] px-3.5 text-xs text-tx-regular backdrop-blur-[18px]"
+          aria-hidden="true"
+        >
+          <span class="inline-flex items-center gap-1.5 font-semibold text-tx-primary">
+            <TxIconChip :size="16" :radius="5" tone="ink" :font-size="10">T</TxIconChip>
+            Tuff
+          </span>
+          <template v-if="layoutOf(width) !== 'narrow'">
+            <span v-for="menu in copy.menus" :key="menu">{{ menu }}</span>
+          </template>
+          <span class="ml-auto inline-flex items-center gap-3 tabular-nums [&_i]:text-sm">
+            <i v-if="layoutOf(width) !== 'narrow'" class="i-carbon-search" />
+            <i v-if="layoutOf(width) !== 'narrow'" class="i-carbon-wifi" />
+            <i class="i-carbon-battery-full" />
+            <span>{{ copy.clock }}</span>
+          </span>
+        </div>
 
-      <div class="launcher__stage">
-        <div class="launcher__window">
-          <TxGlassSurface width="100%" height="100%" :border-radius="18" :blur="14" :saturation="1.4">
-            <div class="launcher__panel">
-              <!-- The listbox is always open, so it is not a popup that Escape closes:
-                   past the two layers below, the press may collapse the stage. -->
-              <div class="launcher__search" data-template-esc="self">
-                <TxIconChip :size="30" :radius="9" tone="ink" :font-size="14" aria-hidden="true">
-                  T
-                </TxIconChip>
-                <TxSearchInput
-                  v-model="query"
-                  :placeholder="copy.placeholder"
-                  :aria-label="copy.inputLabel"
-                  role="combobox"
-                  :aria-expanded="results.length ? 'true' : 'false'"
-                  aria-autocomplete="list"
-                  :aria-controls="listId"
-                  :aria-activedescendant="active ? optionId(activeIndex) : undefined"
-                  @keydown="onInputKeydown"
-                />
-                <TxKbd class="launcher__esc">
-                  Esc
-                </TxKbd>
-              </div>
-
-              <div class="launcher__scopes">
-                <TxFilterChips :model-value="scope" :items="scopeChips" :aria-label="copy.scopeLabel" @update:model-value="onScope" />
-              </div>
-
-              <div class="launcher__body">
-                <div class="launcher__column">
-                  <div class="launcher__caption" aria-hidden="true">
-                    {{ caption }}
-                  </div>
-                  <div
-                    v-if="results.length"
-                    :id="listId"
-                    ref="listRef"
-                    class="launcher__list"
-                    role="listbox"
-                    :aria-label="copy.listLabel"
-                  >
-                    <div
-                      v-for="(result, index) in results"
-                      :id="optionId(index)"
-                      :key="result.id"
-                      class="launcher__option"
-                      :class="{ 'is-active': index === activeIndex }"
-                      role="option"
-                      :aria-selected="index === activeIndex"
-                      :data-index="index"
-                      @pointermove="activeIndex = index"
-                      @click="activate(result)"
-                    >
-                      <TxIconChip :size="30" :radius="9" :tone="result.tone" variant="soft" class="launcher__glyph" :class="{ 'is-logo': result.logo }">
-                        <TemplateLauncherBrandLogo v-if="result.brand" :name="result.brand" />
-                        <i v-else :class="result.icon" />
-                      </TxIconChip>
-                      <span class="launcher__option-text">
-                        <span class="launcher__option-title">
-                          <template v-for="(part, partIndex) in segments(result.title)" :key="partIndex">
-                            <mark v-if="part.hit">{{ part.text }}</mark>
-                            <template v-else>{{ part.text }}</template>
-                          </template>
-                        </span>
-                        <span class="launcher__option-sub">{{ result.subtitle }}</span>
-                      </span>
-                      <TxTag class="launcher__kind" :label="copy.kinds[result.kind]" size="sm" variant="soft" color="var(--tx-text-color-secondary)" />
-                      <span class="launcher__quick" aria-hidden="true">
-                        <TxKbd v-if="index < 5">⌘{{ index + 1 }}</TxKbd>
-                      </span>
-                    </div>
-                  </div>
-                  <div v-else class="launcher__empty">
-                    <TxSearchEmpty
-                      size="small"
-                      :title="copy.emptyTitle(query.trim())"
-                      :description="copy.emptyBody"
-                      :primary-action="{ label: copy.ask, variant: 'primary', size: 'sm', icon: 'i-carbon-chat-bot' }"
-                      @primary="askAi"
-                    >
-                      <template #icon>
-                        <i class="i-carbon-search launcher__empty-icon" aria-hidden="true" />
-                      </template>
-                    </TxSearchEmpty>
-                  </div>
+        <div
+          class="relative flex min-h-0 flex-1 items-start justify-center"
+          :class="layoutOf(width) === 'narrow'
+            ? 'px-2.5 py-3'
+            : layoutOf(width) === 'wide'
+              ? 'px-6 pt-12 pb-[26px]'
+              : 'px-6 py-[26px]'"
+        >
+          <div
+            class="rounded-[18px] shadow-[0_0_0_1px_color-mix(in_srgb,var(--tx-text-color-primary)_12%,transparent),var(--tx-elevation-5,6px_14px_40px_rgba(0,0,0,0.11))]"
+            :class="layoutOf(width) === 'narrow'
+              ? 'h-full w-full'
+              : layoutOf(width) === 'wide'
+                ? 'h-[min(560px,calc(100%-96px))] w-[min(880px,100%)]'
+                : 'h-[min(440px,100%)] w-[min(700px,100%)]'"
+          >
+            <TxGlassSurface width="100%" height="100%" :border-radius="18" :blur="14" :saturation="1.4">
+              <div class="flex h-full w-full flex-col rounded-[inherit] bg-[color-mix(in_srgb,var(--tx-bg-color)_76%,transparent)]">
+                <!-- The listbox is always open, so it is not a popup that Escape closes:
+                     past the two layers below, the press may collapse the stage. -->
+                <div
+                  class="flex h-[58px] flex-none items-center gap-2.5 px-4 [&_.tx-input]:[--fake-opacity:0] [&_.tx-input]:!h-10 [&_.tx-input]:!border-0 [&_.tx-input]:!bg-transparent [&_.tx-input]:!px-0.5 [&_.tx-input]:!py-0 [&_.tx-input:focus-within]:!shadow-none [&_.tx-search-input\_\_icon]:!hidden"
+                  :class="layoutOf(width) === 'narrow' ? '[&_.tx-input\_\_inner]:!text-[15px]' : '[&_.tx-input\_\_inner]:!text-[17px]'"
+                  data-template-esc="self"
+                >
+                  <TxIconChip :size="30" :radius="9" tone="ink" :font-size="14" aria-hidden="true">
+                    T
+                  </TxIconChip>
+                  <TxSearchInput
+                    v-model="query"
+                    class="min-w-0 flex-1"
+                    :placeholder="copy.placeholder"
+                    :aria-label="copy.inputLabel"
+                    role="combobox"
+                    :aria-expanded="results.length ? 'true' : 'false'"
+                    aria-autocomplete="list"
+                    :aria-controls="listId"
+                    :aria-activedescendant="active ? optionId(activeIndex) : undefined"
+                    @keydown="onInputKeydown"
+                  />
+                  <TxKbd v-if="layoutOf(width) !== 'narrow'" class="flex-none opacity-70">
+                    Esc
+                  </TxKbd>
                 </div>
 
-                <aside class="launcher__preview" :aria-label="active?.title">
-                  <div v-if="active" class="launcher__preview-head">
-                    <TxIconChip :size="44" :radius="12" :tone="active.tone" variant="soft" class="launcher__glyph launcher__glyph--lg" :class="{ 'is-logo': active.logo }">
-                      <TemplateLauncherBrandLogo v-if="active.brand" :name="active.brand" />
-                      <i v-else :class="active.icon" />
-                    </TxIconChip>
-                    <div class="launcher__preview-title">
-                      <strong>{{ active.title }}</strong>
-                      <span>{{ active.subtitle }}</span>
+                <div class="flex-none px-3 shadow-[inset_0_-1px_0_color-mix(in_srgb,var(--tx-text-color-primary)_8%,transparent)]">
+                  <TxFilterChips :model-value="scope" :items="scopeChips" :aria-label="copy.scopeLabel" @update:model-value="onScope" />
+                </div>
+
+                <div class="flex min-h-0 flex-1">
+                  <div
+                    class="flex min-w-0 flex-none flex-col"
+                    :class="layoutOf(width) === 'narrow'
+                      ? 'w-full'
+                      : layoutOf(width) === 'wide'
+                        ? 'w-[380px] shadow-[inset_-1px_0_0_color-mix(in_srgb,var(--tx-text-color-primary)_8%,transparent)]'
+                        : 'w-[46%] shadow-[inset_-1px_0_0_color-mix(in_srgb,var(--tx-text-color-primary)_8%,transparent)]'"
+                  >
+                    <div class="px-[18px] pt-2.5 pb-1 text-xs font-medium text-tx-subtle" aria-hidden="true">
+                      {{ caption }}
+                    </div>
+                    <div
+                      v-if="results.length"
+                      :id="listId"
+                      ref="listRef"
+                      class="relative min-h-0 flex-1 overflow-y-auto px-2 pt-0.5 pb-2 [scrollbar-width:thin]"
+                      role="listbox"
+                      :aria-label="copy.listLabel"
+                    >
+                      <div
+                        v-for="(result, index) in results"
+                        :id="optionId(index)"
+                        :key="result.id"
+                        class="flex h-[46px] cursor-pointer items-center gap-2.5 rounded-[10px] pl-1.5 pr-2"
+                        :class="index === activeIndex && 'bg-[color-mix(in_srgb,var(--tx-color-primary)_14%,transparent)]'"
+                        role="option"
+                        :aria-selected="index === activeIndex"
+                        :data-index="index"
+                        @pointermove="activeIndex = index"
+                        @click="activate(result)"
+                      >
+                        <TxIconChip
+                          :size="30"
+                          :radius="9"
+                          :tone="result.tone"
+                          variant="soft"
+                          class="text-[13px]"
+                          :class="result.logo && '!bg-tx-base'"
+                        >
+                          <TemplateLauncherBrandLogo v-if="result.brand" :name="result.brand" />
+                          <i v-else :class="result.icon" />
+                        </TxIconChip>
+                        <span class="flex min-w-0 flex-1 flex-col gap-px">
+                          <span class="truncate text-[13px] font-medium">
+                            <template v-for="(part, partIndex) in segments(result.title)" :key="partIndex">
+                              <mark v-if="part.hit" class="bg-transparent text-tx-brand">{{ part.text }}</mark>
+                              <template v-else>{{ part.text }}</template>
+                            </template>
+                          </span>
+                          <span class="truncate text-xs text-tx-subtle">{{ result.subtitle }}</span>
+                        </span>
+                        <TxTag
+                          v-if="layoutOf(width) !== 'narrow'"
+                          class="flex-none"
+                          :label="copy.kinds[result.kind]"
+                          size="sm"
+                          variant="soft"
+                          color="var(--tx-text-color-secondary)"
+                        />
+                        <span
+                          class="inline-flex w-9 flex-none justify-end"
+                          :class="index === activeIndex ? 'opacity-100' : 'opacity-60'"
+                          aria-hidden="true"
+                        >
+                          <TxKbd v-if="index < 5">⌘{{ index + 1 }}</TxKbd>
+                        </span>
+                      </div>
+                    </div>
+                    <div v-else class="flex min-h-0 flex-1 items-center justify-center px-3 pb-6">
+                      <TxSearchEmpty
+                        size="small"
+                        :title="copy.emptyTitle(query.trim())"
+                        :description="copy.emptyBody"
+                        :primary-action="{ label: copy.ask, variant: 'primary', size: 'sm', icon: 'i-carbon-chat-bot' }"
+                        @primary="askAi"
+                      >
+                        <template #icon>
+                          <i class="i-carbon-search text-[28px] text-tx-muted" aria-hidden="true" />
+                        </template>
+                      </TxSearchEmpty>
                     </div>
                   </div>
-                  <!-- One instance, only its content swaps: a remount would
-                       blank it while the sanitiser loads again. -->
-                  <TxMarkdownView class="launcher__markdown" :content="previewContent" />
-                </aside>
-              </div>
 
-              <footer class="launcher__footer">
-                <span class="launcher__status" role="status" aria-live="polite">
-                  <i v-if="flash" class="i-carbon-checkmark-outline" aria-hidden="true" />
-                  {{ status }}
-                </span>
-                <span class="launcher__hint"><TxKbd>↵</TxKbd>{{ copy.open }}</span>
-                <TxDropdownMenu v-model="actionsOpen" placement="top-end" :min-width="208">
-                  <template #trigger>
-                    <button type="button" class="launcher__hint launcher__hint--button" :aria-label="copy.actionsLabel">
-                      <TxKbd>⌘K</TxKbd>{{ copy.actions }}
-                    </button>
-                  </template>
-                  <TxDropdownItem
-                    v-for="action in actionItems"
-                    :key="action"
-                    :danger="action === 'disable'"
-                    @select="runAction(action)"
+                  <aside
+                    v-if="layoutOf(width) !== 'narrow'"
+                    class="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-[18px]"
+                    :aria-label="active?.title"
                   >
-                    {{ copy.actionNames[action] }}
-                  </TxDropdownItem>
-                </TxDropdownMenu>
-                <TxStatusBadge class="launcher__indexing" :text="copy.indexing" status="info" icon="i-carbon-renew" size="sm" />
-              </footer>
-            </div>
-          </TxGlassSurface>
+                    <div v-if="active" class="flex items-center gap-3">
+                      <TxIconChip
+                        :size="44"
+                        :radius="12"
+                        :tone="active.tone"
+                        variant="soft"
+                        class="text-[19px]"
+                        :class="active.logo && '!bg-tx-base'"
+                      >
+                        <TemplateLauncherBrandLogo v-if="active.brand" :name="active.brand" />
+                        <i v-else :class="active.icon" />
+                      </TxIconChip>
+                      <div class="flex min-w-0 flex-col gap-0.5">
+                        <strong class="truncate text-[15px] font-semibold">{{ active.title }}</strong>
+                        <span class="text-xs text-tx-subtle">{{ active.subtitle }}</span>
+                      </div>
+                    </div>
+                    <!-- One instance, only its content swaps: a remount would
+                         blank it while the sanitiser loads again. -->
+                    <TxMarkdownView
+                      class="[&_.markdown-body]:!text-[13px] [&_.markdown-body]:!leading-[1.65] [&_.markdown-body]:text-tx-regular [&_.markdown-body>:first-child]:mt-0 [&_.markdown-body_h3]:mt-0 [&_.markdown-body_h3]:mb-2 [&_.markdown-body_h3]:text-base [&_.markdown-body_h3]:text-tx-primary [&_.markdown-body_blockquote]:mt-0 [&_.markdown-body_blockquote]:mb-2.5 [&_.markdown-body_blockquote]:rounded-r-lg [&_.markdown-body_blockquote]:border-l-[3px] [&_.markdown-body_blockquote]:px-3 [&_.markdown-body_blockquote]:py-2 [&_.markdown-body_pre]:mt-0 [&_.markdown-body_pre]:mb-2.5 [&_.markdown-body_pre]:px-3 [&_.markdown-body_pre]:py-2.5"
+                      :content="previewContent"
+                    />
+                  </aside>
+                </div>
+
+                <footer class="flex h-10 flex-none items-center gap-3 pl-4 pr-3 text-xs text-tx-subtle shadow-[inset_0_1px_0_color-mix(in_srgb,var(--tx-text-color-primary)_8%,transparent)]">
+                  <span class="mr-auto inline-flex min-w-0 items-center gap-1.5 truncate" role="status" aria-live="polite">
+                    <i v-if="flash" class="i-carbon-checkmark-outline flex-none text-sm text-tx-success" aria-hidden="true" />
+                    {{ status }}
+                  </span>
+                  <span v-if="layoutOf(width) !== 'narrow'" class="inline-flex flex-none items-center gap-1.5">
+                    <TxKbd>↵</TxKbd>{{ copy.open }}
+                  </span>
+                  <TxDropdownMenu v-model="actionsOpen" placement="top-end" :min-width="208">
+                    <template #trigger>
+                      <button
+                        type="button"
+                        class="inline-flex flex-none cursor-pointer items-center gap-1.5 rounded-lg border-0 bg-transparent px-1 py-0.5 font-inherit text-inherit hover:bg-[color-mix(in_srgb,var(--tx-text-color-primary)_6%,transparent)] hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                        :aria-label="copy.actionsLabel"
+                      >
+                        <TxKbd>⌘K</TxKbd>{{ copy.actions }}
+                      </button>
+                    </template>
+                    <TxDropdownItem
+                      v-for="action in actionItems"
+                      :key="action"
+                      :danger="action === 'disable'"
+                      @select="runAction(action)"
+                    >
+                      {{ copy.actionNames[action] }}
+                    </TxDropdownItem>
+                  </TxDropdownMenu>
+                  <TxStatusBadge
+                    v-if="layoutOf(width) !== 'narrow'"
+                    :text="copy.indexing"
+                    status="info"
+                    icon="i-carbon-renew"
+                    size="sm"
+                  />
+                </footer>
+              </div>
+            </TxGlassSurface>
+          </div>
+        </div>
+
+        <div
+          v-if="layoutOf(width) === 'wide'"
+          class="absolute bottom-3.5 left-1/2 flex -translate-x-1/2 items-center gap-2.5 rounded-[20px] bg-[color-mix(in_srgb,var(--tx-bg-color)_46%,transparent)] px-3 py-2 backdrop-blur-[18px] shadow-[0_0_0_1px_color-mix(in_srgb,var(--tx-text-color-primary)_10%,transparent),var(--tx-elevation-3,2px_4px_14px_rgba(0,0,0,0.06))]"
+          aria-hidden="true"
+        >
+          <TxIconChip
+            v-for="app in DOCK"
+            :key="app.id"
+            :size="40"
+            :radius="11"
+            tone="neutral"
+            class="text-[19px] !bg-tx-base"
+          >
+            <TemplateLauncherBrandLogo :name="app.brand" />
+          </TxIconChip>
+          <span class="h-7 w-px bg-[color-mix(in_srgb,var(--tx-text-color-primary)_14%,transparent)]" />
+          <TxIconChip :size="40" :radius="11" tone="ink" :font-size="17" class="text-[19px]">
+            T
+          </TxIconChip>
         </div>
       </div>
-
-      <div class="launcher__dock" aria-hidden="true">
-        <TxIconChip v-for="app in DOCK" :key="app.id" :size="40" :radius="11" tone="neutral" class="launcher__dock-app">
-          <TemplateLauncherBrandLogo :name="app.brand" />
-        </TxIconChip>
-        <span class="launcher__dock-divider" />
-        <TxIconChip :size="40" :radius="11" tone="ink" :font-size="17" class="launcher__dock-app">
-          T
-        </TxIconChip>
-      </div>
-    </div>
+    </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.launcher {
-  /* Wallpaper blobs: token hues, dimmer on the dark theme where a saturated
-     wash reads as neon rather than light. */
-  --wp-primary: 46%;
-  --wp-success: 30%;
-  --wp-warning: 34%;
-  --wp-danger: 22%;
-
-  position: relative;
-  display: flex;
-  height: 100%;
-  min-width: 0;
-  flex-direction: column;
-  overflow: hidden;
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-.dark .launcher {
-  --wp-primary: 34%;
-  --wp-success: 20%;
-  --wp-warning: 18%;
-  --wp-danger: 16%;
-}
-
-.launcher__wallpaper {
-  position: absolute;
-  background:
-    radial-gradient(58% 70% at 10% 14%, color-mix(in srgb, var(--tx-color-primary, #409eff) var(--wp-primary), transparent), transparent 72%),
-    radial-gradient(48% 60% at 92% 8%, color-mix(in srgb, var(--tx-color-success, #67c23a) var(--wp-success), transparent), transparent 72%),
-    radial-gradient(64% 70% at 78% 100%, color-mix(in srgb, var(--tx-color-warning, #e6a23c) var(--wp-warning), transparent), transparent 72%),
-    radial-gradient(56% 60% at 14% 104%, color-mix(in srgb, var(--tx-color-danger, #f56c6c) var(--wp-danger), transparent), transparent 72%),
-    var(--tx-bg-color-page, #f2f3f5);
-  inset: 0;
-}
-
-/* ─── desktop chrome ─── */
-
-.launcher__menubar {
-  position: relative;
-  display: flex;
-  height: 26px;
-  flex: none;
-  align-items: center;
-  gap: 16px;
-  padding: 0 14px;
-  background: color-mix(in srgb, var(--tx-bg-color, #ffffff) 58%, transparent);
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-}
-
-.launcher__brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--tx-text-color-primary, #303133);
-  font-weight: 600;
-}
-
-.launcher__tray {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-}
-
-.launcher__tray i {
-  font-size: 14px;
-}
-
-.launcher__stage {
-  position: relative;
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 26px 24px;
-}
-
-.launcher__window {
-  width: min(700px, 100%);
-  height: min(440px, 100%);
-  border-radius: 18px;
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--tx-text-color-primary, #303133) 12%, transparent),
-    var(--tx-elevation-5, 6px 14px 40px rgba(0, 0, 0, 0.11));
-}
-
-/* The glass does the refraction; this tint is what keeps text readable over a
-   busy wallpaper on every engine, including the blur-only fallback. */
-.launcher__panel {
-  display: flex;
-  width: 100%;
-  height: 100%;
-  flex-direction: column;
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--tx-bg-color, #ffffff) 76%, transparent);
-}
-
-/* ─── search row ─── */
-
-.launcher__search {
-  display: flex;
-  height: 58px;
-  flex: none;
-  align-items: center;
-  gap: 10px;
-  padding: 0 16px;
-}
-
-.launcher__search :deep(.tx-input) {
-  --fake-opacity: 0;
-
-  height: 40px;
-  padding: 0 2px;
-  border: 0;
-  background: transparent;
-}
-
-.launcher .launcher__search :deep(.tx-input:focus-within) {
-  box-shadow: none;
-}
-
-.launcher__search :deep(.tx-input__inner) {
-  font-size: 17px;
-}
-
-/* The chip already names the launcher; the field's own magnifier would be a
-   second leading glyph. */
-.launcher__search :deep(.tx-search-input__icon) {
-  display: none;
-}
-
-.launcher__esc {
-  flex: none;
-  opacity: 0.7;
-}
-
-.launcher__scopes {
-  flex: none;
-  padding: 0 12px;
-  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--tx-text-color-primary, #303133) 8%, transparent);
-}
-
-/* ─── results + preview ─── */
-
-.launcher__body {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-}
-
-.launcher__column {
-  display: flex;
-  width: 46%;
-  min-width: 0;
-  flex: none;
-  flex-direction: column;
-  box-shadow: inset -1px 0 0 color-mix(in srgb, var(--tx-text-color-primary, #303133) 8%, transparent);
-}
-
-.launcher__caption {
-  padding: 10px 18px 4px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.launcher__list {
-  position: relative;
-  min-height: 0;
-  flex: 1;
-  overflow-y: auto;
-  padding: 2px 8px 8px;
-  scrollbar-width: thin;
-}
-
-.launcher__option {
-  display: flex;
-  height: 46px;
-  align-items: center;
-  gap: 10px;
-  padding: 0 8px 0 6px;
-  border-radius: 10px;
-  cursor: pointer;
-}
-
-.launcher__option.is-active {
-  background: color-mix(in srgb, var(--tx-color-primary, #409eff) 14%, transparent);
-}
-
-.launcher__glyph {
-  font-size: 13px;
-}
-
-.launcher__glyph--lg {
-  font-size: 19px;
-}
-
-/* Brand logos carry their own colours; they sit on a plain plate. */
-.launcher .launcher__glyph.is-logo {
-  background: var(--tx-bg-color, #ffffff);
-}
-
-.launcher__option-text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.launcher__option-title {
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.launcher__option-title mark {
-  background: none;
-  color: var(--tx-color-primary, #409eff);
-}
-
-.launcher__option-sub {
-  overflow: hidden;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.launcher__kind {
-  flex: none;
-}
-
-.launcher__quick {
-  display: inline-flex;
-  width: 36px;
-  flex: none;
-  justify-content: flex-end;
-  opacity: 0.6;
-}
-
-.launcher__option.is-active .launcher__quick {
-  opacity: 1;
-}
-
-.launcher__empty {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  padding: 0 12px 24px;
-}
-
-.launcher__empty-icon {
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-size: 28px;
-}
-
-.launcher__preview {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 12px;
-  padding: 18px 20px;
-  overflow-y: auto;
-}
-
-.launcher__preview-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.launcher__preview-title {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.launcher__preview-title strong {
-  overflow: hidden;
-  font-size: 15px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.launcher__preview-title span {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-/* The docs' markdown sheet also matches `.markdown-body` and would set it at
-   16px; the preview is a side panel and reads at 13px. */
-.launcher__markdown :deep(.markdown-body) {
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 13px;
-  line-height: 1.65;
-}
-
-.launcher__markdown :deep(.markdown-body > :first-child) {
-  margin-top: 0;
-}
-
-.launcher__markdown :deep(.markdown-body h3) {
-  margin: 0 0 8px;
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 16px;
-}
-
-.launcher__markdown :deep(.markdown-body blockquote) {
-  margin: 0 0 10px;
-  padding: 8px 12px;
-  border-left-width: 3px;
-  border-radius: 0 8px 8px 0;
-}
-
-.launcher__markdown :deep(.markdown-body pre) {
-  margin: 0 0 10px;
-  padding: 10px 12px;
-}
-
-/* ─── footer ─── */
-
-.launcher__footer {
-  display: flex;
-  height: 40px;
-  flex: none;
-  align-items: center;
-  gap: 12px;
-  padding: 0 12px 0 16px;
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--tx-text-color-primary, #303133) 8%, transparent);
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.launcher__status {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-  margin-right: auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.launcher__status i {
-  flex: none;
-  color: var(--tx-color-success, #67c23a);
-  font-size: 14px;
-}
-
-.launcher__hint {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-}
-
-.launcher__hint--button {
-  padding: 2px 4px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  font: inherit;
-}
-
-.launcher__hint--button:hover {
-  background: color-mix(in srgb, var(--tx-text-color-primary, #303133) 6%, transparent);
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.launcher__hint--button:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-/* ─── dock (wide only) ─── */
-
-.launcher__dock {
-  position: absolute;
-  bottom: 14px;
-  left: 50%;
-  display: none;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border-radius: 20px;
-  background: color-mix(in srgb, var(--tx-bg-color, #ffffff) 46%, transparent);
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--tx-text-color-primary, #303133) 10%, transparent),
-    var(--tx-elevation-3, 2px 4px 14px rgba(0, 0, 0, 0.06));
-  transform: translateX(-50%);
-}
-
-.launcher__dock-app {
-  font-size: 19px;
-}
-
-.launcher__dock .launcher__dock-app:not(.is-ink) {
-  background: var(--tx-bg-color, #ffffff);
-}
-
-.launcher__dock-divider {
-  width: 1px;
-  height: 28px;
-  background: color-mix(in srgb, var(--tx-text-color-primary, #303133) 14%, transparent);
-}
-
-/* ─── wide ─── */
-
-@container template (min-width: 960px) {
-  .launcher__stage {
-    padding-top: 48px;
-  }
-
-  .launcher__window {
-    width: min(880px, 100%);
-    height: min(560px, calc(100% - 96px));
-  }
-
-  .launcher__column {
-    width: 380px;
-  }
-
-  .launcher__dock {
-    display: flex;
-  }
-}
-
-/* ─── narrow ─── */
-
-@container template (max-width: 639px) {
-  .launcher__menu,
-  .launcher__tray i:not(:last-of-type) {
-    display: none;
-  }
-
-  .launcher__stage {
-    padding: 12px 10px;
-  }
-
-  .launcher__window {
-    width: 100%;
-    height: 100%;
-  }
-
-  .launcher__esc,
-  .launcher__preview,
-  .launcher__kind,
-  .launcher__hint:not(.launcher__hint--button),
-  .launcher__indexing {
-    display: none;
-  }
-
-  .launcher__column {
-    width: 100%;
-    box-shadow: none;
-  }
-
-  .launcher__search :deep(.tx-input__inner) {
-    font-size: 15px;
-  }
-}
-</style>

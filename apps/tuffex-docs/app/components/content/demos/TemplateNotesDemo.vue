@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import './TemplateNotesDemo.css'
 // Notes template: a team notes app in the style of Notion or Bear — notebooks
 // in a tree, one note in TxMarkdownEditor (the 0.9 rewrite: toolbar, slash
 // menu, selection bar, comments, status bar), who is here, and the note's
@@ -1142,8 +1141,12 @@ onBeforeUnmount(() => {
     <template #default="{ width: stageW, height: stageH }">
       <StageSize :width="stageW" :height="stageH" @resize="onStageResize" />
       <div
-        class="tpl-notes"
-        :class="`is-${mode}`"
+        class="relative box-border grid h-full min-h-0 grid-rows-[minmax(0,1fr)] overflow-hidden bg-tx-base text-[13px] text-tx-primary"
+        :class="mode === 'narrow'
+          ? 'grid-cols-[minmax(0,1fr)]'
+          : mode === 'wide'
+            ? (stageW >= 1200 ? 'grid-cols-[240px_minmax(0,1fr)_272px]' : 'grid-cols-[220px_minmax(0,1fr)_248px]')
+            : 'grid-cols-[208px_minmax(0,1fr)]'"
         @pointerdown.capture="takeOver"
         @keydown.capture="takeOver"
         @focusin="takeOver"
@@ -1152,29 +1155,48 @@ onBeforeUnmount(() => {
         <!-- One tree for every width: a column beside the note, or a panel
              that slides over it below 640px (not TxDrawer, which would take
              Tab and Escape on the whole document). -->
-        <div v-if="mode === 'narrow'" class="tpl-notes__scrim" :class="{ 'is-open': navOpen }" aria-hidden="true" @click="closeNav" />
+        <div
+          v-if="mode === 'narrow'"
+          class="absolute inset-0 z-4 bg-[color-mix(in_srgb,var(--tx-bg-color-page)_72%,transparent)] transition-opacity duration-200 motion-reduce:transition-none"
+          :class="navOpen ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'"
+          aria-hidden="true"
+          @click="closeNav"
+        />
         <aside
           ref="navRef"
-          class="tpl-notes__nav"
-          :class="{ 'is-drawer': mode === 'narrow', 'is-open': navOpen }"
+          class="flex min-h-0 min-w-0 flex-col outline-none"
+          :class="mode === 'narrow'
+            ? [
+              'absolute inset-y-0 left-0 z-5 w-[min(280px,86%)] bg-tx-base shadow-[var(--tx-elevation-4,5px_10px_30px_rgba(0,0,0,0.14))] transition-[transform,visibility] duration-220 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none',
+              navOpen ? 'visible translate-x-0' : 'invisible -translate-x-[104%]',
+            ]
+            : 'bg-[color-mix(in_srgb,var(--tx-bg-color-page)_45%,var(--tx-bg-color))] shadow-[inset_-1px_0_0_var(--tx-border-color-lighter)]'"
           :aria-label="copy.navLabel"
           :tabindex="mode === 'narrow' ? -1 : undefined"
           :inert="mode === 'narrow' && !navOpen ? true : undefined"
         >
-          <div class="tpl-notes__nav-head">
-            <span class="tpl-notes__space-mark" aria-hidden="true"><span class="i-carbon-collaborate" /></span>
-            <strong class="tpl-notes__space">{{ copy.space }}</strong>
-            <button v-if="mode === 'narrow'" type="button" class="tpl-notes__icon-button" :aria-label="copy.closeNav" @click="closeNav">
+          <div class="flex min-w-0 items-center gap-2 pt-3 pr-2.5 pb-1 pl-3">
+            <span class="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md bg-[color-mix(in_srgb,var(--tx-color-primary)_16%,transparent)] text-[13px] text-tx-brand" aria-hidden="true">
+              <span class="i-carbon-collaborate" />
+            </span>
+            <strong class="min-w-0 flex-1 truncate text-[13px] font-semibold">{{ copy.space }}</strong>
+            <button
+              v-if="mode === 'narrow'"
+              type="button"
+              class="inline-flex h-[30px] w-[30px] shrink-0 cursor-pointer items-center justify-center rounded-lg border-0 bg-transparent p-0 text-base text-tx-regular hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+              :aria-label="copy.closeNav"
+              @click="closeNav"
+            >
               <span class="i-carbon-close" aria-hidden="true" />
             </button>
           </div>
-          <div class="tpl-notes__nav-tools">
+          <div class="flex flex-col gap-2 px-2.5 py-2">
             <TxSearchInput v-model="query" :placeholder="copy.filter" :aria-label="copy.filter" />
             <TxButton size="sm" variant="secondary" icon="i-carbon-add" block @click="newNote">
               {{ copy.newNote }}
             </TxButton>
           </div>
-          <div class="tpl-notes__tree">
+          <div class="min-h-0 flex-1 overflow-y-auto px-1.5 pt-0.5 pb-2.5 [&_.tx-tree\_\_list]:gap-px">
             <TxTree
               :nodes="treeNodes"
               :model-value="activeId"
@@ -1188,49 +1210,57 @@ onBeforeUnmount(() => {
             >
               <template #item="{ node, expanded: open, hasChildren, toggleExpand }">
                 <div
-                  class="tpl-notes-row"
-                  :class="{ 'is-notebook': hasChildren, 'is-current': node.key === activeId }"
+                  class="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-lg py-[5px] pr-2 text-[13px] leading-[1.4] hover:bg-tx-tint"
+                  :class="[
+                    hasChildren ? 'pl-1.5 font-semibold text-tx-primary' : 'pl-5',
+                    node.key === activeId
+                      ? 'bg-tx-primary-soft font-medium text-[color-mix(in_srgb,var(--tx-color-primary)_55%,var(--tx-text-color-primary))]'
+                      : (!hasChildren ? 'text-tx-regular' : ''),
+                  ]"
                   :title="node.label"
                 >
                   <span
                     v-if="hasChildren"
-                    class="tpl-notes-row__caret i-carbon-chevron-right"
-                    :class="{ 'is-open': open }"
+                    class="i-carbon-chevron-right shrink-0 text-xs text-tx-subtle transition-transform duration-150 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none"
+                    :class="open ? 'rotate-90' : ''"
                     aria-hidden="true"
                     @click.stop="toggleExpand()"
                   />
-                  <span class="tpl-notes-row__icon" :class="hasChildren ? 'i-carbon-notebook' : 'i-carbon-document'" aria-hidden="true" />
-                  <span class="tpl-notes-row__label">{{ node.label }}</span>
-                  <span v-if="hasChildren" class="tpl-notes-row__count">{{ node.children?.length ?? 0 }}</span>
-                  <span v-else-if="peersIn(node.key).length" class="tpl-notes-row__peers" aria-hidden="true">
+                  <span class="shrink-0 text-sm text-tx-subtle" :class="hasChildren ? 'i-carbon-notebook' : 'i-carbon-document'" aria-hidden="true" />
+                  <span class="min-w-0 flex-1 truncate">{{ node.label }}</span>
+                  <span v-if="hasChildren" class="shrink-0 text-[11px] font-normal tabular-nums text-tx-muted">{{ node.children?.length ?? 0 }}</span>
+                  <span v-else-if="peersIn(node.key).length" class="inline-flex shrink-0 gap-[3px]" aria-hidden="true">
                     <span
                       v-for="id in peersIn(node.key)"
                       :key="id"
-                      class="tpl-notes-row__peer"
+                      class="h-1.5 w-1.5 rounded-full"
                       :style="{ background: PEOPLE[id].color }"
                     />
                   </span>
                 </div>
               </template>
               <template #empty>
-                <p class="tpl-notes-empty">
+                <p class="m-0 p-2 text-xs text-tx-subtle">
                   {{ copy.noMatch }}
                 </p>
               </template>
             </TxTree>
           </div>
-          <p class="tpl-notes__nav-foot">
+          <p class="m-0 border-0 border-t border-solid border-tx-subtle px-3 pt-2 pb-2.5 text-[11px] leading-[1.5] text-tx-subtle">
             {{ copy.navFoot }}
           </p>
         </aside>
 
-        <section class="tpl-notes__main" :aria-label="activeTitle">
-          <header class="tpl-notes__head">
+        <section class="relative flex min-h-0 min-w-0 flex-col" :aria-label="activeTitle">
+          <header
+            class="box-border flex min-h-[48px] min-w-0 items-center"
+            :class="mode === 'narrow' ? 'gap-1.5 px-2.5 py-2' : stageW >= 1200 ? 'gap-2 px-4 py-2' : 'gap-2 px-3 py-2'"
+          >
             <button
               v-if="mode === 'narrow'"
               ref="menuButtonRef"
               type="button"
-              class="tpl-notes__icon-button"
+              class="inline-flex h-[30px] w-[30px] shrink-0 cursor-pointer items-center justify-center rounded-lg border-0 bg-transparent p-0 text-base text-tx-regular hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
               :aria-label="copy.openNav"
               :aria-expanded="navOpen ? 'true' : 'false'"
               @click="openNav"
@@ -1238,31 +1268,39 @@ onBeforeUnmount(() => {
               <span class="i-carbon-menu" aria-hidden="true" />
             </button>
             <!-- TxBreadcrumb hardcodes aria-label="Breadcrumb"; the attribute here replaces it. -->
-            <TxBreadcrumb class="tpl-notes__crumbs" :items="crumbs" :aria-label="copy.crumbs" @click="onCrumb" />
-            <span v-if="mode !== 'narrow'" class="tpl-notes__edited">
-              <span class="i-carbon-time" aria-hidden="true" />
-              <span class="tpl-notes__edited-text">{{ editedLine }}</span>
+            <TxBreadcrumb
+              class="min-w-0 flex-[0_1_auto] [&_.tx-breadcrumb\_\_item:last-child]:min-w-0 [&_.tx-breadcrumb\_\_item:last-child]:flex-[0_1_auto] [&_.tx-breadcrumb\_\_item]:flex-none [&_.tx-breadcrumb\_\_link--current]:block [&_.tx-breadcrumb\_\_link--current]:min-w-0 [&_.tx-breadcrumb\_\_link--current]:truncate [&_.tx-breadcrumb\_\_link--current]:font-semibold [&_.tx-breadcrumb\_\_link]:whitespace-nowrap [&_.tx-breadcrumb\_\_link]:px-1.5 [&_.tx-breadcrumb\_\_link]:py-[3px] [&_.tx-breadcrumb\_\_link]:text-[13px] [&_.tx-breadcrumb\_\_list]:min-w-0 [&_.tx-breadcrumb\_\_separator]:mx-0.5 [&_.tx-breadcrumb\_\_separator]:text-sm"
+              :items="crumbs"
+              :aria-label="copy.crumbs"
+              @click="onCrumb"
+            />
+            <span v-if="mode !== 'narrow'" class="inline-flex min-w-0 flex-[0_100_auto] items-center gap-1 overflow-hidden whitespace-nowrap text-xs text-tx-subtle">
+              <span class="i-carbon-time shrink-0" aria-hidden="true" />
+              <span class="min-w-0 truncate">{{ editedLine }}</span>
             </span>
-            <span class="tpl-notes__people" role="group" :aria-label="presenceLabel">
+            <span class="ml-auto inline-flex shrink-0" role="group" :aria-label="presenceLabel">
               <TxAvatarGroup :max="4" :size="24" :overlap="6">
                 <TxAvatar
                   v-for="id in present"
                   :key="id"
-                  class="tpl-notes__avatar"
-                  :class="{ 'is-joining': id === 'lin' && linJoining }"
+                  class="transition-transform duration-300 motion-reduce:transition-none"
+                  :class="id === 'lin' && linJoining ? 'scale-105' : ''"
                   :name="personName(id)"
                   :background-color="PEOPLE[id].color"
-                  text-color="#fff"
+                  text-color="var(--tx-color-white)"
                 />
               </TxAvatarGroup>
             </span>
-            <TxButton v-if="mode !== 'narrow'" class="tpl-notes__share" size="sm" variant="secondary" icon="i-carbon-share" @click="share">
+            <TxButton v-if="mode !== 'narrow'" class="shrink-0" size="sm" variant="secondary" icon="i-carbon-share" @click="share">
               {{ copy.share }}
             </TxButton>
             <TxIconButton v-else icon="i-carbon-share" size="sm" :label="copy.share" @click="share" />
           </header>
 
-          <div class="tpl-notes__doc">
+          <div
+            class="isolate flex min-h-0 min-w-0 flex-1 flex-col"
+            :class="mode === 'narrow' ? 'px-2 pb-2' : stageW >= 1200 ? 'px-4 pb-4' : 'px-3 pb-3'"
+          >
             <!-- Keyed per note: each note gets its own document, history and
                  subscription, and a remount re-announces who is here. -->
             <TxMarkdownEditor
@@ -1270,7 +1308,7 @@ onBeforeUnmount(() => {
               ref="editorRef"
               v-model="activeNote.body"
               v-model:comments="activeNote.comments"
-              class="tpl-notes__editor"
+              class="min-h-0 flex-1 [&_.tx-markdown-editor\_\_main]:flex-1"
               :labels="labels"
               :placeholder="copy.placeholder"
               :aria-label="copy.editorLabel"
@@ -1285,8 +1323,11 @@ onBeforeUnmount(() => {
 
           <!-- TxToastPanel fades rather than unmounts, so the wrapper is inert while closed. -->
           <div
-            class="tpl-notes__toast"
-            :class="{ 'is-open': toast.open }"
+            class="absolute z-3"
+            :class="[
+              mode === 'narrow' ? 'inset-x-[18px] bottom-[50px] w-auto' : 'right-6 bottom-14 w-[min(300px,calc(100%-48px))]',
+              toast.open ? 'pointer-events-auto' : 'pointer-events-none',
+            ]"
             :inert="toast.open ? undefined : true"
             @mouseenter="holdToast('hover')"
             @mouseleave="releaseToast('hover')"
@@ -1294,10 +1335,15 @@ onBeforeUnmount(() => {
             @focusout="onToastFocusOut"
           >
             <TxToastPanel :open="toast.open" :tether="false" :stack="0" :aria-label="copy.toastLabel">
-              <div class="tpl-notes__toast-card">
-                <span class="tpl-notes__toast-icon" :class="toast.icon" aria-hidden="true" />
-                <span class="tpl-notes__toast-text">{{ toast.text }}</span>
-                <button type="button" class="tpl-notes__toast-close" :aria-label="copy.dismiss" @click="closeToast">
+              <div class="flex items-center gap-2 text-[12.5px]">
+                <span class="shrink-0 text-[15px] text-tx-brand" :class="toast.icon" aria-hidden="true" />
+                <span class="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{{ toast.text }}</span>
+                <button
+                  type="button"
+                  class="inline-flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 text-[13px] text-tx-muted hover:bg-tx-tint hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                  :aria-label="copy.dismiss"
+                  @click="closeToast"
+                >
                   <span class="i-carbon-close" aria-hidden="true" />
                 </button>
               </div>
@@ -1305,21 +1351,25 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <aside class="tpl-notes__panel" :aria-label="copy.panel">
-          <section class="tpl-notes__section">
-            <h3 class="tpl-notes__section-title">
+        <aside
+          v-if="mode === 'wide'"
+          class="flex min-h-0 min-w-0 flex-col gap-[18px] overflow-y-auto bg-[color-mix(in_srgb,var(--tx-bg-color-page)_45%,var(--tx-bg-color))] px-3.5 pt-3.5 pb-4 shadow-[inset_1px_0_0_var(--tx-border-color-lighter)]"
+          :aria-label="copy.panel"
+        >
+          <section>
+            <h3 class="m-0 mb-2 text-[11px] font-semibold uppercase tracking-[0.04em] text-tx-subtle">
               {{ copy.properties }}
             </h3>
             <TxDescriptions :columns="1" size="sm">
               <TxDescriptionsItem :label="copy.props.createdBy">
-                <span class="tpl-notes__person">
+                <span class="inline-flex min-w-0 items-center gap-1.5">
                   <TxAvatar
                     :name="personName(activeNote.createdBy)"
                     :size="18"
                     :background-color="PEOPLE[activeNote.createdBy].color"
-                    text-color="#fff"
+                    text-color="var(--tx-color-white)"
                   />
-                  <span class="tpl-notes__person-name">{{ personName(activeNote.createdBy) }}</span>
+                  <span class="min-w-0 truncate">{{ personName(activeNote.createdBy) }}</span>
                 </span>
               </TxDescriptionsItem>
               <TxDescriptionsItem :label="copy.props.notebook">
@@ -1329,14 +1379,14 @@ onBeforeUnmount(() => {
                 {{ copy.updated(copy.ago[activeNote.edited], personName(activeNote.editedBy)) }}
               </TxDescriptionsItem>
               <TxDescriptionsItem :label="copy.props.words">
-                <span class="tpl-notes__num">{{ words }}</span>
+                <span class="tabular-nums">{{ words }}</span>
               </TxDescriptionsItem>
               <TxDescriptionsItem :label="copy.props.comments">
                 {{ copy.threads(openThreads) }}
               </TxDescriptionsItem>
               <TxDescriptionsItem :label="copy.props.tags">
                 <!-- A new note has none: the list shows its own empty value. -->
-                <span v-if="activeNote.tags.length" class="tpl-notes__tags">
+                <span v-if="activeNote.tags.length" class="flex flex-wrap gap-1">
                   <TxTag
                     v-for="tag in activeNote.tags"
                     :key="tag"
@@ -1350,21 +1400,23 @@ onBeforeUnmount(() => {
             </TxDescriptions>
           </section>
 
-          <section class="tpl-notes__section">
-            <h3 class="tpl-notes__section-title">
+          <section>
+            <h3 class="m-0 mb-2 text-[11px] font-semibold uppercase tracking-[0.04em] text-tx-subtle">
               {{ copy.activity }}
             </h3>
-            <ol class="tpl-notes__events">
-              <li v-for="entry in events" :key="entry.id" class="tpl-notes__event" :class="{ 'is-live': entry.live }">
+            <ol class="m-0 flex list-none flex-col gap-2.5 p-0">
+              <li v-for="entry in events" :key="entry.id" class="grid grid-cols-[20px_minmax(0,1fr)] items-start gap-x-2 gap-y-px">
                 <TxAvatar
-                  class="tpl-notes__event-avatar"
+                  class="row-span-2"
                   :name="personName(entry.who)"
                   :size="20"
                   :background-color="PEOPLE[entry.who].color"
-                  text-color="#fff"
+                  text-color="var(--tx-color-white)"
                 />
-                <span class="tpl-notes__event-text"><strong>{{ personName(entry.who) }}</strong> {{ eventText(entry) }}</span>
-                <span class="tpl-notes__event-ago">{{ copy.ago[entry.ago] }}</span>
+                <span class="text-xs leading-[1.45] text-tx-regular [overflow-wrap:anywhere]">
+                  <strong class="font-semibold text-tx-primary">{{ personName(entry.who) }}</strong> {{ eventText(entry) }}
+                </span>
+                <span class="text-[11px] text-tx-muted">{{ copy.ago[entry.ago] }}</span>
               </li>
             </ol>
           </section>

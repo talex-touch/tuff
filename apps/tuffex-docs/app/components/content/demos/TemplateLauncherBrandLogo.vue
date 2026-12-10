@@ -27,15 +27,5 @@ const src = computed(() => BRAND_URLS[props.name])
 </script>
 
 <template>
-  <img class="launcher-brand-logo" :src="src" alt="" aria-hidden="true">
+  <img class="block h-[1.2em] w-[1.2em] object-contain pointer-events-none" :src="src" alt="" aria-hidden="true">
 </template>
-
-<style scoped>
-.launcher-brand-logo {
-  display: block;
-  width: 1.2em;
-  height: 1.2em;
-  object-fit: contain;
-  pointer-events: none;
-}
-</style>

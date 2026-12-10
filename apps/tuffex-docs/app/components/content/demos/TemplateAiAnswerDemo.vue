@@ -531,22 +531,43 @@ defineExpose({ resetDemo })
 function askMessage(turn: Turn) {
   return { id: `${state.session}-message-${turn.id}`, role: 'user' as const, content: turn.question }
 }
+
+const LOGO_STYLE = {
+  background: [
+    'radial-gradient(circle at 50% 50%, var(--tx-stream-caret-start, var(--tx-color-primary)) 0 32%, transparent 34%)',
+    'radial-gradient(circle at 50% 50%, transparent 0 52%, var(--tx-stream-caret-end, var(--tx-color-info)) 54% 66%, transparent 68%)',
+  ].join(', '),
+}
 </script>
 
 <template>
   <TemplateFrame :title="copy.title" :height="560" @enter="onEnter">
-    <template #default>
-      <div class="aa-root" @pointerdown.capture="onReaderInput" @keydown.capture="onReaderInput">
-        <header class="aa-head">
-          <span class="aa-logo" aria-hidden="true" />
-          <span class="aa-head__title">{{ copy.title }}</span>
-          <span class="aa-head__status" :class="{ 'is-busy': answering }" role="status">
+    <template #default="{ width }">
+      <div
+        class="flex h-full min-h-0 flex-col overflow-hidden text-tx-primary"
+        @pointerdown.capture="onReaderInput"
+        @keydown.capture="onReaderInput"
+      >
+        <header
+          class="flex flex-none items-center gap-2.5 border-b border-b-solid border-tx-subtle"
+          :class="width > 0 && width < 640 ? 'px-3 py-2' : 'px-4 py-2.5'"
+        >
+          <span class="h-[18px] w-[18px] flex-none rounded-full" :style="LOGO_STYLE" aria-hidden="true" />
+          <span class="text-sm font-semibold" :class="width > 0 && width < 640 ? 'mr-auto' : ''">{{ copy.title }}</span>
+          <span
+            class="text-xs"
+            :class="[
+              width > 0 && width < 640 ? 'hidden' : 'mr-auto',
+              answering ? 'text-tx-brand' : 'text-tx-subtle',
+            ]"
+            role="status"
+          >
             {{ answering ? copy.answering : copy.ready }}
           </span>
           <TxIconButton icon="i-carbon-renew" size="sm" :label="copy.reset" @click="resetDemo" />
         </header>
 
-        <div class="aa-stream">
+        <div class="relative min-h-0 flex-1 [&_.tx-conversation-stream\_\_pill]:bg-[var(--tx-bui-surface,var(--tx-bg-color))]">
           <TxConversationStream
             :key="state.session"
             ref="streamRef"
@@ -557,23 +578,31 @@ function askMessage(turn: Turn) {
             :streaming="answering && !reduced"
           >
             <template #item="{ item }">
-              <div class="aa-row" :class="`is-${item.kind}`">
+              <div
+                class="mx-auto max-w-[760px]"
+                :class="item.kind === 'tail' ? 'p-0' : (width > 0 && width < 640 ? 'px-3 py-2' : 'px-4 py-2.5')"
+              >
                 <TxChatMessage
                   v-if="item.kind === 'ask' && state.turns[item.turn]"
-                  class="aa-ask"
+                  class="[&_.tx-chat-message\_\_bubble]:max-w-[min(460px,86%)] [&_.tx-chat-message\_\_bubble]:flex-[0_1_auto] [&_.tx-chat-message\_\_bubble]:rounded-[14px_4px_14px_14px] [&_.tx-chat-message\_\_plain]:text-[13px]"
                   :message="askMessage(state.turns[item.turn]!)"
                   :markdown="false"
                 >
                   <template #avatar>
-                    <span class="aa-avatar" aria-hidden="true">{{ copy.you }}</span>
+                    <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--tx-fill-color)] text-[11px] text-tx-regular" aria-hidden="true">{{ copy.you }}</span>
                   </template>
                 </TxChatMessage>
 
-                <div v-else-if="item.kind === 'reply' && state.turns[item.turn]" class="aa-reply">
-                  <span class="aa-logo is-avatar" aria-hidden="true" />
+                <div v-else-if="item.kind === 'reply' && state.turns[item.turn]" class="flex items-start gap-2.5">
+                  <span
+                    class="mt-0.5 h-6 w-6 flex-none rounded-full"
+                    :class="width > 0 && width < 640 ? 'hidden' : ''"
+                    :style="LOGO_STYLE"
+                    aria-hidden="true"
+                  />
                   <TxStreamElement
                     :key="state.turns[item.turn]!.gen"
-                    class="aa-answer"
+                    class="min-w-0 flex-1"
                     :content="state.turns[item.turn]!.received"
                     :streaming="state.turns[item.turn]!.live"
                     :sources="copy.sources"
@@ -584,8 +613,8 @@ function askMessage(turn: Turn) {
                   >
                     <!-- Everything that belongs to a finished answer waits for it. -->
                     <template #footer="{ done }">
-                      <div v-if="done" class="aa-footer">
-                        <span v-if="state.turns[item.turn]!.stopped" class="aa-stopped">{{ copy.stopped }}</span>
+                      <div v-if="done" class="mt-3 flex flex-col items-start gap-2.5">
+                        <span v-if="state.turns[item.turn]!.stopped" class="text-xs text-tx-subtle">{{ copy.stopped }}</span>
                         <TxMessageActions
                           :copy-text="state.turns[item.turn]!.received"
                           :regenerable="state.turns[item.turn] === lastTurn"
@@ -602,7 +631,11 @@ function askMessage(turn: Turn) {
                             :title="copy.helpful"
                             @click="state.turns[item.turn]!.feedback = state.turns[item.turn]!.feedback === 'up' ? null : 'up'"
                           >
-                            <span class="i-carbon-thumbs-up aa-thumb" :class="{ 'is-on': state.turns[item.turn]!.feedback === 'up' }" aria-hidden="true" />
+                            <span
+                              class="i-carbon-thumbs-up inline-block h-3.5 w-3.5"
+                              :class="{ 'text-tx-brand': state.turns[item.turn]!.feedback === 'up' }"
+                              aria-hidden="true"
+                            />
                           </button>
                           <button
                             type="button"
@@ -612,7 +645,11 @@ function askMessage(turn: Turn) {
                             :title="copy.unhelpful"
                             @click="state.turns[item.turn]!.feedback = state.turns[item.turn]!.feedback === 'down' ? null : 'down'"
                           >
-                            <span class="i-carbon-thumbs-down aa-thumb" :class="{ 'is-on': state.turns[item.turn]!.feedback === 'down' }" aria-hidden="true" />
+                            <span
+                              class="i-carbon-thumbs-down inline-block h-3.5 w-3.5"
+                              :class="{ 'text-tx-brand': state.turns[item.turn]!.feedback === 'down' }"
+                              aria-hidden="true"
+                            />
                           </button>
                         </TxMessageActions>
                         <TxSources
@@ -639,12 +676,15 @@ function askMessage(turn: Turn) {
           </TxConversationStream>
         </div>
 
-        <footer class="aa-composer">
-          <div class="aa-composer__inner">
-            <div class="aa-composer__bar">
-              <span class="aa-hint" role="status">{{ state.hint }}</span>
+        <footer
+          class="flex-none"
+          :class="width > 0 && width < 640 ? 'px-3 pt-1.5 pb-2.5' : 'px-4 pt-2 pb-3.5'"
+        >
+          <div class="mx-auto flex max-w-[760px] flex-col gap-1.5">
+            <div class="flex min-h-7 items-center justify-between gap-3">
+              <span class="min-w-0 truncate text-xs text-tx-subtle" role="status">{{ state.hint }}</span>
               <TxButton v-if="sourcing" size="sm" variant="secondary" @click="stop">
-                <span class="i-carbon-stop-filled-alt aa-stop" aria-hidden="true" />
+                <span class="i-carbon-stop-filled-alt mr-1 inline-block h-3 w-3" aria-hidden="true" />
                 {{ copy.stop }}
               </TxButton>
             </div>
@@ -661,197 +701,3 @@ function askMessage(turn: Turn) {
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.aa-root {
-  display: flex;
-  height: 100%;
-  min-height: 0;
-  flex-direction: column;
-  color: var(--tx-text-color-primary);
-}
-
-.aa-head {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--tx-border-color-lighter);
-}
-
-.aa-head__title {
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.aa-head__status {
-  margin-right: auto;
-  font-size: 12px;
-  color: var(--tx-text-color-secondary);
-}
-
-.aa-head__status.is-busy {
-  color: var(--tx-color-primary);
-}
-
-/* The Tuff mark: a soft core in a ring, the stream caret's colours. */
-.aa-logo {
-  width: 18px;
-  height: 18px;
-  flex: none;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 50% 50%, var(--tx-stream-caret-start, #5b8def) 0 32%, transparent 34%),
-    radial-gradient(circle at 50% 50%, transparent 0 52%, var(--tx-stream-caret-end, #a46cf0) 54% 66%, transparent 68%);
-}
-
-.aa-logo.is-avatar {
-  width: 24px;
-  height: 24px;
-  margin-top: 2px;
-}
-
-.aa-stream {
-  position: relative;
-  min-height: 0;
-  flex: 1;
-}
-
-/* The stream's pill defaults to --tx-fill-color-blank, which is transparent in
-   dark mode and would sit see-through on top of the transcript. */
-.aa-stream :deep(.tx-conversation-stream__pill) {
-  background: var(--tx-bui-surface, #fff);
-}
-
-.aa-row {
-  max-width: 760px;
-  margin: 0 auto;
-  padding: 10px 16px;
-}
-
-.aa-row.is-tail {
-  padding: 0;
-}
-
-/* A question reads as a compact bubble on the right, not a full-width band. */
-.aa-ask :deep(.tx-chat-message__bubble) {
-  max-width: min(460px, 86%);
-  flex: 0 1 auto;
-  border-radius: 14px 4px 14px 14px;
-}
-
-.aa-ask :deep(.tx-chat-message__plain) {
-  font-size: 13px;
-}
-
-.aa-avatar {
-  display: inline-flex;
-  width: 24px;
-  height: 24px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: var(--tx-fill-color);
-  font-size: 11px;
-  color: var(--tx-text-color-regular);
-}
-
-.aa-reply {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-
-.aa-answer {
-  min-width: 0;
-  flex: 1;
-}
-
-.aa-footer {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  margin-top: 12px;
-}
-
-.aa-stopped {
-  font-size: 12px;
-  color: var(--tx-text-color-secondary);
-}
-
-.aa-thumb {
-  display: inline-block;
-  width: 14px;
-  height: 14px;
-}
-
-.aa-thumb.is-on {
-  color: var(--tx-color-primary);
-}
-
-.aa-composer {
-  flex: none;
-  padding: 8px 16px 14px;
-}
-
-.aa-composer__inner {
-  display: flex;
-  max-width: 760px;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0 auto;
-}
-
-.aa-composer__bar {
-  display: flex;
-  min-height: 28px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.aa-hint {
-  min-width: 0;
-  overflow: hidden;
-  font-size: 12px;
-  color: var(--tx-text-color-secondary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.aa-stop {
-  display: inline-block;
-  width: 12px;
-  height: 12px;
-  margin-right: 4px;
-}
-
-@container template (max-width: 639px) {
-  .aa-head {
-    padding: 8px 12px;
-  }
-
-  .aa-head__status {
-    display: none;
-  }
-
-  /* The hidden status no longer pushes the reset button to the end. */
-  .aa-head__title {
-    margin-right: auto;
-  }
-
-  .aa-row {
-    padding: 8px 12px;
-  }
-
-  .aa-logo.is-avatar {
-    display: none;
-  }
-
-  .aa-composer {
-    padding: 6px 12px 10px;
-  }
-}
-</style>

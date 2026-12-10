@@ -508,10 +508,11 @@ function zoomIn(width: number, height: number): number {
  * deck zooms to fill what it got. The stage's height is a number the container
  * query cannot read, hence the class and the custom property.
  */
-function stageAttrs(width: number, height: number) {
+function stageState(width: number, height: number): { layout: Layout, split: boolean, zoom: number } {
+  const layout = layoutOf(width)
   let split = false
   let zoom = 1
-  if (layoutOf(width) === 'wide' && height > 0) {
+  if (layout === 'wide' && height > 0) {
     const inner = width - WIDE.pad * 2
     // The row over the metrics, which the hero shares with the deck or sits atop.
     const row = height - WIDE.pad * 2 - (bandHeights.metrics || WIDE.metrics) - WIDE.gap
@@ -520,8 +521,21 @@ function stageAttrs(width: number, height: number) {
     const fit = split ? beside : zoomIn(inner, row - (bandHeights.hero || WIDE.hero) - WIDE.gap)
     zoom = Math.min(DECK_ZOOM_MAX, Math.max(1, fit))
   }
-  return { class: { 'is-split': split }, style: { '--sc-deck-zoom': zoom.toFixed(3) } }
+  return { layout, split, zoom }
 }
+
+function titleFontSize(layout: Layout, split: boolean): string {
+  if (layout === 'narrow')
+    return 'clamp(20px, 6.4cqi, 26px)'
+  if (layout === 'wide')
+    return split ? 'clamp(30px, 3.3cqi, 46px)' : 'clamp(34px, 3.9cqi, 56px)'
+  return 'clamp(22px, 3.6cqi, 28px)'
+}
+
+const STAGE_BG = 'radial-gradient(110% 70% at 100% 0%, color-mix(in srgb, var(--tx-color-primary) 16%, transparent) 0%, transparent 60%), radial-gradient(90% 60% at 0% 100%, color-mix(in srgb, var(--tx-color-info) 14%, transparent) 0%, transparent 60%), var(--tx-bg-color-page)'
+const SPARK_BG = 'linear-gradient(135deg, var(--tx-color-primary), var(--tx-color-danger) 50%, var(--tx-color-warning))'
+const GLOW_BG = 'radial-gradient(90% 70% at 50% 0%, color-mix(in srgb, var(--tx-color-primary) 10%, transparent), transparent 70%)'
+const METRIC_BG = 'linear-gradient(180deg, color-mix(in srgb, var(--tx-text-color-primary) 5%, transparent), color-mix(in srgb, var(--tx-text-color-primary) 2%, transparent))'
 
 // ── Deck ─────────────────────────────────────────────────────────────────────
 
@@ -717,19 +731,46 @@ defineExpose({ resetDemo })
     <template #default="{ width, height }">
       <div
         ref="rootRef"
-        class="sc"
-        v-bind="stageAttrs(width, height)"
+        class="relative h-full min-h-0 overflow-hidden text-[13px] text-tx-primary [color-scheme:dark] [--tx-chart-grid-line:color-mix(in_srgb,var(--tx-chart-text-primary)_20%,transparent)] [--tx-disabled-bg-color:var(--tx-fill-color-light)] [--tx-disabled-border-color:var(--tx-border-color-light)] [--tx-disabled-text-color:var(--tx-text-color-placeholder)] [--tx-skeleton-base-color:var(--tx-chart-semantic-skeleton)]"
+        :style="{
+          background: STAGE_BG,
+          '--sc-deck-zoom': stageState(width, height).zoom.toFixed(3),
+        }"
         data-theme="dark"
         @pointerdown.capture="onReaderInput"
         @keydown.capture="onReaderInput"
         @keydown="onKeydown"
       >
         <!-- Inert under the changelog, which is modal to the stage only. -->
-        <div class="sc__page" :inert="logOpen ? true : undefined">
-          <div ref="heroRef" class="sc-hero">
+        <div
+          class="box-border grid h-full overflow-y-auto"
+          :class="stageState(width, height).layout === 'narrow'
+            ? 'grid-cols-[minmax(0,1fr)] grid-rows-none gap-2.5 p-3.5'
+            : stageState(width, height).split
+              ? 'grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] grid-rows-[1fr_auto] gap-x-6 gap-y-3.5 p-[22px]'
+              : stageState(width, height).layout === 'wide'
+                ? 'grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto] gap-3.5 p-[22px]'
+                : 'grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto] gap-2.5 p-3.5'"
+          :inert="logOpen ? true : undefined"
+        >
+          <div
+            ref="heroRef"
+            class="relative grid content-center rounded-[18px]"
+            :class="stageState(width, height).layout === 'narrow'
+              ? 'grid-cols-[minmax(0,1fr)] gap-y-2 px-3 pb-3.5 pt-3'
+              : stageState(width, height).split
+                ? 'col-start-1 row-start-1 grid-cols-[minmax(0,1fr)] self-center gap-y-3 py-6 pl-4 pr-3'
+                : stageState(width, height).layout === 'wide'
+                  ? 'grid-cols-[minmax(0,1fr)_auto] gap-x-8 gap-y-2.5 px-[26px] pb-6 pt-[22px]'
+                  : 'grid-cols-[minmax(0,1fr)_auto] gap-x-6 gap-y-1.5 px-[18px] pb-4 pt-3.5'"
+          >
             <TxFlowLight variant="corners" />
-            <p class="sc-hero__eyebrow">
-              <span class="sc-hero__spark" aria-hidden="true" />
+            <p class="relative col-start-1 row-start-1 m-0 inline-flex items-center gap-[7px] justify-self-start rounded-full bg-[color-mix(in_srgb,var(--tx-text-color-primary)_6%,transparent)] py-[3px] pl-2 pr-2.5 text-[11.5px] font-medium leading-[1.5] text-tx-regular [box-shadow:inset_0_0_0_1px_color-mix(in_srgb,var(--tx-text-color-primary)_10%,transparent)]">
+              <span
+                class="h-1.5 w-1.5 rounded-full [box-shadow:0_0_8px_color-mix(in_srgb,var(--tx-color-primary)_60%,transparent)]"
+                :style="{ background: SPARK_BG }"
+                aria-hidden="true"
+              />
               {{ copy.eyebrow }}
             </p>
             <!-- Hidden until its reveal starts. A replay requested off screen waits
@@ -739,8 +780,12 @@ defineExpose({ resetDemo })
                  reset() clears the request. -->
             <TxMotionText
               ref="headlineRef"
-              class="sc-hero__title"
-              :class="{ 'is-shown': headlineShown }"
+              class="col-start-1 row-start-2 m-0 block font-semibold tracking-[-0.01em] text-tx-primary motion-reduce:opacity-100 [&_.tx-motion-text\_\_mask.is-line]:min-h-0"
+              :class="headlineShown ? 'opacity-100' : 'opacity-0'"
+              :style="{
+                '--tx-motion-text-font-size': titleFontSize(stageState(width, height).layout, stageState(width, height).split),
+                '--tx-motion-text-line-height': '1.2',
+              }"
               tag="h2"
               variant="text-reveal"
               trigger="manual"
@@ -750,16 +795,40 @@ defineExpose({ resetDemo })
               @animation-start="headlineShown = true"
               @animation-complete="headlineRef?.reset()"
             />
-            <p class="sc-hero__lead" :class="{ 'is-shown': leadShown }">
+            <p
+              class="relative col-start-1 row-start-3 m-0 leading-[1.55] text-tx-subtle motion-reduce:translate-y-0 motion-reduce:opacity-100 motion-reduce:transition-none"
+              :class="[
+                stageState(width, height).split
+                  ? 'max-w-[40ch] text-[15px]'
+                  : stageState(width, height).layout === 'wide'
+                    ? 'max-w-[60ch] text-[15px]'
+                    : 'max-w-[52ch] text-[13.5px]',
+                leadShown
+                  ? 'translate-y-0 opacity-100 [transition:opacity_0.5s_ease,transform_0.6s_cubic-bezier(0.2,0.8,0.2,1)]'
+                  : 'translate-y-1.5 opacity-0',
+              ]"
+            >
               {{ copy.lead }}
             </p>
-            <div class="sc-hero__actions" :class="{ 'is-shown': actionsShown }">
+            <div
+              class="relative flex gap-2 motion-reduce:visible motion-reduce:translate-y-0 motion-reduce:opacity-100 motion-reduce:transition-none"
+              :class="[
+                stageState(width, height).layout === 'narrow'
+                  ? 'mt-1 flex-row flex-wrap justify-self-start'
+                  : stageState(width, height).split
+                    ? 'mt-2 flex-row flex-wrap justify-self-start'
+                    : 'col-start-2 row-span-3 row-start-1 flex-col items-stretch self-center',
+                actionsShown
+                  ? 'visible translate-y-0 opacity-100 [transition:opacity_0.5s_ease,transform_0.6s_cubic-bezier(0.2,0.8,0.2,1)]'
+                  : 'invisible translate-y-1.5 opacity-0',
+              ]"
+            >
               <TxMotionButton
                 ref="logTrigger"
-                class="sc-cta sc-cta--primary"
+                class="font-semibold shadow-none [--tx-fill-color-light:var(--tx-text-color-primary)] [--tx-text-color-regular:var(--tx-bg-color-page)]"
                 variant="slide-arrow"
                 active-icon="arrow-right"
-                hover-background="#ffffff"
+                hover-background="var(--tx-text-color-primary)"
                 :label="copy.openLog"
                 aria-haspopup="dialog"
                 :aria-expanded="logOpen"
@@ -771,29 +840,33 @@ defineExpose({ resetDemo })
                 </template>
               </TxMotionButton>
               <TxMotionButton
-                class="sc-cta"
+                class="[--tx-fill-color-light:color-mix(in_srgb,var(--tx-text-color-primary)_8%,transparent)] [--tx-text-color-regular:var(--tx-text-color-primary)] [box-shadow:inset_0_0_0_1px_color-mix(in_srgb,var(--tx-text-color-primary)_10%,transparent)]"
                 variant="rotate"
                 icon="refresh"
-                hover-background="rgb(255 255 255 / 14%)"
+                hover-background="color-mix(in srgb, var(--tx-text-color-primary) 14%, transparent)"
                 :label="copy.replay"
                 @click="resetDemo"
               />
             </div>
           </div>
 
-          <div class="sc-deck">
+          <div
+            class="relative flex min-w-0 flex-col"
+            :class="stageState(width, height).split ? 'col-start-2 row-start-1' : ''"
+          >
             <!-- The light falls from the top edge onto the cards, away from the
                  caption. It grows with the stage on expand, which must not
                  retract it, hence collapse-on-grow off. -->
             <TxPrismGlow
-              class="sc-deck__glow"
+              class="flex flex-1 flex-col justify-center rounded-[18px] [box-shadow:inset_0_0_0_1px_color-mix(in_srgb,var(--tx-text-color-primary)_6%,transparent)]"
+              :style="{ background: GLOW_BG }"
               :active="glowOn"
               placement="top"
               :intensity="0.7"
               :duration="8"
               :collapse-on-grow="false"
             >
-              <div class="sc-deck__stage">
+              <div>
                 <!-- First in the tab order, as a carousel's rotation control should
                      be, and outside the hold area, so pointing at it does not pause
                      the very tour it starts. Its data flag exempts it from the
@@ -802,14 +875,26 @@ defineExpose({ resetDemo })
                 <button
                   v-if="entered && !reduced"
                   type="button"
-                  class="sc-autoplay"
+                  class="absolute right-2.5 top-2.5 z-[1] inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-0 bg-[color-mix(in_srgb,var(--tx-text-color-primary)_8%,transparent)] p-0 text-xs text-tx-primary hover:bg-[color-mix(in_srgb,var(--tx-text-color-primary)_14%,transparent)] focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-2"
                   data-autoplay-toggle
                   :aria-label="autoplay ? copy.pause : copy.play"
-                  :style="{ '--sc-turn': `${AUTOPLAY_MS}ms` }"
                   @click="autoplay = !autoplay"
                 >
-                  <svg v-if="turning" :key="slideTick" class="sc-autoplay__ring" viewBox="0 0 28 28" aria-hidden="true">
-                    <circle cx="14" cy="14" r="12" pathLength="100" />
+                  <svg v-if="turning" :key="slideTick" class="pointer-events-none absolute inset-0 h-full w-full -rotate-90" viewBox="0 0 28 28" aria-hidden="true">
+                    <circle
+                      cx="14"
+                      cy="14"
+                      r="12"
+                      pathLength="100"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-opacity="0.7"
+                      stroke-width="2"
+                      stroke-dasharray="100"
+                      stroke-dashoffset="100"
+                    >
+                      <animate attributeName="stroke-dashoffset" from="100" to="0" :dur="`${AUTOPLAY_MS}ms`" fill="freeze" />
+                    </circle>
                   </svg>
                   <span :class="autoplay ? 'i-carbon-pause-filled' : 'i-carbon-play-filled-alt'" aria-hidden="true" />
                 </button>
@@ -817,14 +902,18 @@ defineExpose({ resetDemo })
                      on it ends the tour: a deck that turns under focus moves the
                      card the reader is on. -->
                 <div
-                  class="sc-deck__hold"
                   @pointerenter="deckHover = true"
                   @pointerleave="deckHover = false"
                   @focusin="autoplay = false"
                 >
                   <TxCarousel3D
                     v-model="current"
-                    class="sc-deck__carousel"
+                    class="bg-transparent pb-1.5 pt-1 text-inherit [&_.tx-carousel-3d\_\_caption]:grid [&_.tx-carousel-3d\_\_caption]:px-4 [&_.tx-carousel-3d\_\_caption]:pb-0 [&_.tx-carousel-3d\_\_caption]:pt-0.5 [&_.tx-carousel-3d\_\_caption]:font-normal [&_.tx-carousel-3d\_\_dot.is-active_span]:bg-[var(--tx-text-color-primary)] [&_.tx-carousel-3d\_\_slide]:rounded-[14px] [&_.tx-carousel-3d\_\_slide]:bg-tx-elevated [&_.tx-carousel-3d\_\_slide]:[box-shadow:0_12px_28px_rgb(0_0_0/45%)]"
+                    :class="stageState(width, height).layout === 'narrow'
+                      ? '[&_.tx-carousel-3d\_\_caption]:min-h-[56px]'
+                      : stageState(width, height).layout === 'wide'
+                        ? '[&_.tx-carousel-3d\_\_caption]:min-h-[48px] [&_.tx-carousel-3d\_\_spatial]:[zoom:var(--sc-deck-zoom,1)]'
+                        : '[&_.tx-carousel-3d\_\_caption]:min-h-[40px]'"
                     variant="card-carousel"
                     :items="cards"
                     :size="layoutOf(width) === 'wide' ? 'lg' : 'md'"
@@ -836,11 +925,23 @@ defineExpose({ resetDemo })
                   >
                     <template #item="{ item, index, active }">
                       <!-- The slide is a button named by the title: only spans in here. -->
-                      <span class="sc-card" :class="{ 'is-active': active }" :style="{ background: ART[index] }">
-                        <span class="sc-card__icon" aria-hidden="true">
+                      <span
+                        class="relative box-border flex h-full flex-col items-start justify-between rounded-[inherit] text-left text-tx-on-primary after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:content-['']"
+                        :class="[
+                          layoutOf(width) === 'wide' ? 'p-[11px]' : 'p-[9px]',
+                          active
+                            ? 'after:[box-shadow:inset_0_0_0_2px_rgb(255_255_255/85%)]'
+                            : 'after:[box-shadow:inset_0_0_0_1px_rgb(255_255_255/14%)]',
+                        ]"
+                        :style="{ background: ART[index] }"
+                      >
+                        <span class="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[rgb(255_255_255/22%)] text-sm" aria-hidden="true">
                           <span :class="FEATURES[index]?.icon" />
                         </span>
-                        <span class="sc-card__title">{{ item.title }}</span>
+                        <span
+                          class="line-clamp-2 font-semibold leading-[1.25] [text-shadow:0_1px_2px_rgb(0_0_0/30%)]"
+                          :class="layoutOf(width) === 'wide' ? 'text-[13px]' : 'text-xs'"
+                        >{{ item.title }}</span>
                       </span>
                     </template>
                     <!-- The caption region is always aria-live, so a deck that turns
@@ -848,10 +949,15 @@ defineExpose({ resetDemo })
                          assistive tech; the live line below speaks instead, and only
                          for the reader's own moves. -->
                     <template #caption="{ item }">
-                      <Transition name="sc-swap">
-                        <span :key="item.id" class="sc-caption" aria-hidden="true">
-                          <span class="sc-caption__title">{{ item.title }}</span>
-                          <span class="sc-caption__line">{{ item.description }}</span>
+                      <Transition
+                        enter-active-class="transition-[opacity,transform] duration-200 ease motion-reduce:transition-none"
+                        leave-active-class="transition-[opacity,transform] duration-200 ease motion-reduce:transition-none"
+                        enter-from-class="translate-y-1 opacity-0"
+                        leave-to-class="-translate-y-1 opacity-0"
+                      >
+                        <span :key="item.id" class="col-start-1 row-start-1 flex min-w-0 flex-col items-center gap-0.5" aria-hidden="true">
+                          <span class="font-semibold text-tx-primary" :class="layoutOf(width) === 'wide' ? 'text-base' : 'text-sm'">{{ item.title }}</span>
+                          <span class="text-tx-subtle" :class="layoutOf(width) === 'wide' ? 'text-[13.5px]' : 'text-[12.5px]'">{{ item.description }}</span>
                         </span>
                       </Transition>
                     </template>
@@ -859,69 +965,106 @@ defineExpose({ resetDemo })
                 </div>
               </div>
             </TxPrismGlow>
-            <p class="sc-sr" aria-live="polite">
+            <p class="sr-only" aria-live="polite">
               {{ announcement }}
             </p>
           </div>
 
-          <div ref="metricsRef" class="sc-metrics" role="group" :aria-label="copy.metricsLabel">
+          <div
+            ref="metricsRef"
+            class="grid"
+            :class="[
+              stageState(width, height).layout === 'narrow'
+                ? 'grid-cols-1 gap-2.5'
+                : stageState(width, height).layout === 'wide'
+                  ? 'grid-cols-3 gap-3.5'
+                  : 'grid-cols-3 gap-2.5',
+              stageState(width, height).split ? 'col-span-full row-start-2' : '',
+            ]"
+            role="group"
+            :aria-label="copy.metricsLabel"
+          >
             <TxMotionMetric
               v-for="card in metricCards"
               :key="card.id"
-              class="sc-metric"
+              class="rounded-[14px] border-[color-mix(in_srgb,var(--tx-text-color-primary)_8%,transparent)] text-tx-primary [--tx-mm-gap:8px] [--tx-mm-pad:12px_14px] [&_.tx-mm-header]:flex-wrap [&_.tx-mm-header]:items-center [&_.tx-mm-header]:gap-x-2 [&_.tx-mm-header]:gap-y-1 [&_.tx-mm-regions]:gap-1.5 [&_.tx-mm-regions]:text-[11.5px] [&_.tx-mm-regions]:text-tx-subtle [&_.tx-mm-regions_span]:bg-[color-mix(in_srgb,var(--tx-text-color-primary)_6%,transparent)] [&_.tx-mm-regions_span]:px-2 [&_.tx-mm-regions_span]:py-0.5 [&_.tx-mm-value_small]:text-xs [&_.tx-mm-value_small]:text-tx-success"
+              :class="layoutOf(width) === 'wide' ? '[--tx-mm-number:26px]' : '[--tx-mm-number:22px]'"
+              :style="{ background: METRIC_BG }"
               variant="mono-users"
               size="sm"
               :data="card.data"
               :format-value="FORMAT[card.id]"
             >
               <template #header>
-                <span class="sc-metric__title">{{ card.data.title }}</span>
+                <span class="text-xs font-medium text-tx-regular">{{ card.data.title }}</span>
               </template>
               <template #avatar>
-                <span class="sc-metric__tag">{{ copy.sampleTag }}</span>
+                <span class="shrink-0 whitespace-nowrap rounded-full px-[7px] py-px text-[10.5px] text-tx-muted [box-shadow:inset_0_0_0_1px_color-mix(in_srgb,var(--tx-text-color-primary)_10%,transparent)]">{{ copy.sampleTag }}</span>
               </template>
             </TxMotionMetric>
           </div>
         </div>
 
-        <div class="sc-scrim" :class="{ 'is-open': logOpen }" aria-hidden="true" @click="closeLog(true)" />
+        <div
+          class="absolute inset-0 z-[2] bg-[color-mix(in_srgb,var(--tx-bg-color-page)_60%,transparent)] transition-opacity duration-200 ease motion-reduce:transition-none"
+          :class="logOpen ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'"
+          aria-hidden="true"
+          @click="closeLog(true)"
+        />
         <div
           :id="logId"
           ref="logRef"
-          class="sc-log"
-          :class="{ 'is-open': logOpen }"
+          class="absolute z-[3] box-border flex flex-col overflow-hidden rounded-2xl bg-tx-elevated outline-none [box-shadow:0_0_0_1px_color-mix(in_srgb,var(--tx-text-color-primary)_9%,transparent),0_18px_48px_rgb(0_0_0/55%)] motion-reduce:transition-none"
+          :class="[
+            layoutOf(width) === 'narrow'
+              ? 'inset-x-2 bottom-2 top-auto max-h-[82%] w-auto'
+              : 'inset-y-2.5 right-2.5 w-[min(360px,calc(100%-20px))]',
+            logOpen
+              ? 'visible translate-x-0 translate-y-0 opacity-100 [transition:opacity_0.2s_ease,transform_0.26s_cubic-bezier(0.2,0.8,0.2,1),visibility_0s]'
+              : layoutOf(width) === 'narrow'
+                ? 'invisible translate-y-[18px] opacity-0 [transition:opacity_0.2s_ease,transform_0.26s_cubic-bezier(0.2,0.8,0.2,1),visibility_0s_linear_0.26s]'
+                : 'invisible translate-x-[18px] opacity-0 [transition:opacity_0.2s_ease,transform_0.26s_cubic-bezier(0.2,0.8,0.2,1),visibility_0s_linear_0.26s]',
+          ]"
           role="dialog"
           :aria-labelledby="`${logId}-title`"
           tabindex="-1"
           :inert="logOpen ? undefined : true"
         >
           <TxFlowLight variant="rim" />
-          <header class="sc-log__head">
-            <div class="sc-log__heading">
-              <h3 :id="`${logId}-title`" class="sc-log__title">
+          <header class="relative flex items-start gap-2.5 pb-2.5 pl-[18px] pr-3 pt-4">
+            <div class="min-w-0 flex-1">
+              <h3 :id="`${logId}-title`" class="m-0 text-[15px] font-semibold leading-[1.4] text-tx-primary">
                 {{ copy.logTitle }}
               </h3>
-              <p class="sc-log__sub">
+              <p class="m-0 mt-0.5 text-xs text-tx-muted">
                 {{ copy.logSub }}
               </p>
             </div>
-            <button type="button" class="sc-log__close" :aria-label="copy.close" @click="closeLog(true)">
+            <button
+              type="button"
+              class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border-0 bg-transparent p-0 text-[15px] text-tx-subtle hover:bg-[color-mix(in_srgb,var(--tx-text-color-primary)_8%,transparent)] hover:text-tx-primary focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+              :aria-label="copy.close"
+              @click="closeLog(true)"
+            >
               <span class="i-carbon-close" aria-hidden="true" />
             </button>
           </header>
-          <div class="sc-log__body">
-            <section v-for="group in LOG" :key="group.kind" class="sc-log__group">
-              <h4 class="sc-log__kind" :class="`is-${group.kind}`">
+          <div class="relative min-h-0 flex-1 overflow-y-auto px-[18px] pb-4 pt-1">
+            <section v-for="group in LOG" :key="group.kind" class="mt-3.5 first:mt-0">
+              <h4
+                class="mb-1.5 mt-0 flex items-center gap-1.5 text-xs font-semibold tracking-[0.02em]"
+                :class="group.kind === 'new' ? 'text-tx-info' : group.kind === 'improved' ? 'text-tx-brand' : 'text-tx-warning'"
+              >
                 <span :class="group.icon" aria-hidden="true" />
                 {{ copy.kinds[group.kind] }}
               </h4>
-              <ul class="sc-log__list">
+              <ul class="m-0 grid gap-[5px] py-0 pl-[18px] pr-0 text-[12.5px] leading-[1.5] text-tx-regular [&_li::marker]:text-[color-mix(in_srgb,var(--tx-text-color-primary)_28%,transparent)]">
                 <li v-for="entry in group.entries" :key="entry.en">
                   {{ pick(entry) }}
                 </li>
               </ul>
             </section>
-            <p class="sc-log__note">
+            <p class="mb-0 mt-4 text-[11.5px] text-tx-muted">
               {{ copy.logNote }}
             </p>
           </div>
@@ -930,771 +1073,3 @@ defineExpose({ resetDemo })
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-/* A release page, dark in both site themes. The five tokens below are derived
-   with var() at :root and not redeclared by the dark blocks, so this local
-   dark scope would otherwise keep their light values. */
-.sc {
-  --sc-pad: 14px;
-  --sc-gap: 10px;
-  --tx-disabled-bg-color: var(--tx-fill-color-light);
-  --tx-disabled-text-color: var(--tx-text-color-placeholder);
-  --tx-disabled-border-color: var(--tx-border-color-light);
-  --tx-chart-grid-line: color-mix(in srgb, var(--tx-chart-text-primary) 20%, transparent);
-  --tx-skeleton-base-color: var(--tx-chart-semantic-skeleton);
-
-  position: relative;
-  height: 100%;
-  overflow: hidden;
-  background:
-    radial-gradient(110% 70% at 100% 0%, #1b1533 0%, transparent 60%),
-    radial-gradient(90% 60% at 0% 100%, #0f1a2e 0%, transparent 60%),
-    #0b0c10;
-  color: #e9eaee;
-  color-scheme: dark;
-  font-size: 13px;
-}
-
-/* Page ---------------------------------------------------------------------- */
-
-/* Rows are `auto 1fr auto`, not minmax(0, 1fr): a stage too short for the deck
-   scrolls rather than letting the carousel spill over the metrics. */
-.sc__page {
-  display: grid;
-  height: 100%;
-  box-sizing: border-box;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto 1fr auto;
-  gap: var(--sc-gap);
-  padding: var(--sc-pad);
-  overflow-y: auto;
-}
-
-/* Hero ---------------------------------------------------------------------- */
-
-/* The flow light is positioned, so everything drawn over it is positioned too:
-   in-flow content would paint under it. */
-.sc-hero {
-  position: relative;
-  display: grid;
-  grid-template-areas:
-    'eyebrow actions'
-    'title actions'
-    'lead actions';
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-content: center;
-  column-gap: 24px;
-  row-gap: 6px;
-  padding: 14px 18px 16px;
-  border-radius: 18px;
-}
-
-.sc-hero__eyebrow {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-self: start;
-  gap: 7px;
-  margin: 0;
-  padding: 3px 10px 3px 8px;
-  border-radius: 999px;
-  background: rgb(255 255 255 / 6%);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%);
-  color: #c9cbd3;
-  font-size: 11.5px;
-  font-weight: 500;
-  grid-area: eyebrow;
-  line-height: 1.5;
-}
-
-.sc-hero__spark {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #0894ff, #c959dd 50%, #ff9004);
-  box-shadow: 0 0 8px rgb(201 89 221 / 60%);
-}
-
-/* (0,4,0) with the scope attribute, over TxMotionText's own (0,2,0) defaults.
-   Its lines are `white-space: pre`, so each size is checked against the band's
-   narrowest width; line height 1.2 matches the mask height set below. */
-.sc .sc-hero .sc-hero__title {
-  --tx-motion-text-font-size: clamp(22px, 3.6cqi, 28px);
-  --tx-motion-text-line-height: 1.2;
-
-  display: block;
-  margin: 0;
-  color: #fff;
-  font-weight: 650;
-  grid-area: title;
-  letter-spacing: -0.01em;
-  opacity: 0;
-}
-
-.sc .sc-hero .sc-hero__title.is-shown {
-  opacity: 1;
-}
-
-/* Each revealed line sits in a mask with min-height 1.5em; at a tighter line
-   height the lines stand taller than the text and jump when the reveal ends. */
-.sc-hero__title :deep(.tx-motion-text__mask.is-line) {
-  min-height: 0;
-}
-
-/* Fades in only: hiding for a replay is instant, so it never dips mid-fade. */
-.sc-hero__lead {
-  position: relative;
-  max-width: 52ch;
-  margin: 0;
-  color: #b4b7c2;
-  font-size: 13.5px;
-  grid-area: lead;
-  line-height: 1.55;
-  opacity: 0;
-  transform: translateY(6px);
-}
-
-.sc-hero__lead.is-shown {
-  opacity: 1;
-  transform: none;
-  transition: opacity 0.5s ease, transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-/* `visibility`, not only opacity: invisible buttons must not take focus. */
-.sc-hero__actions {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  align-self: center;
-  gap: 8px;
-  grid-area: actions;
-  opacity: 0;
-  transform: translateY(6px);
-  visibility: hidden;
-}
-
-.sc-hero__actions.is-shown {
-  opacity: 1;
-  transform: none;
-  transition: opacity 0.5s ease, transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
-  visibility: visible;
-}
-
-/* TxMotionButton paints from these two tokens; redeclared on the button itself. */
-.sc .sc-cta {
-  --tx-fill-color-light: rgb(255 255 255 / 8%);
-  --tx-text-color-regular: #e9eaee;
-
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%);
-}
-
-.sc .sc-cta--primary {
-  --tx-fill-color-light: #f3f4f7;
-  --tx-text-color-regular: #0b0c10;
-
-  box-shadow: none;
-  font-weight: 600;
-}
-
-/* Deck ---------------------------------------------------------------------- */
-
-.sc-deck {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-}
-
-/* The glow root fills the deck's row and centres the stage in it; its field
-   paints over this background and under the carousel. It is also what the
-   autoplay button is positioned against. */
-.sc .sc-deck__glow {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  justify-content: center;
-  border-radius: 18px;
-  background: radial-gradient(90% 70% at 50% 0%, rgb(140 120 255 / 7%), transparent 70%);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 6%);
-}
-
-.sc .sc-deck__carousel {
-  padding: 4px 0 6px;
-  background: transparent;
-  color: inherit;
-}
-
-/* The default shadow is tinted with the text colour, which on a dark page is a
-   pale halo. */
-.sc .sc-deck__carousel :deep(.tx-carousel-3d__slide) {
-  border-radius: 14px;
-  background: #1b1d26;
-  box-shadow: 0 12px 28px rgb(0 0 0 / 45%);
-}
-
-/* One grid cell, so the outgoing and incoming captions cross-fade in place and
-   the dots below never move. */
-.sc .sc-deck__carousel :deep(.tx-carousel-3d__caption) {
-  display: grid;
-  min-height: 40px;
-  padding: 2px 16px 0;
-  font-weight: 400;
-}
-
-.sc .sc-deck__carousel :deep(.tx-carousel-3d__dot.is-active span) {
-  background: #fff;
-}
-
-/* The card's art covers the slide's own active ring, so it draws its own. */
-.sc-card {
-  position: relative;
-  display: flex;
-  height: 100%;
-  box-sizing: border-box;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: space-between;
-  padding: 9px;
-  border-radius: inherit;
-  color: #fff;
-  text-align: left;
-}
-
-.sc-card::after {
-  position: absolute;
-  border-radius: inherit;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 14%);
-  content: '';
-  inset: 0;
-  pointer-events: none;
-}
-
-.sc-card.is-active::after {
-  box-shadow: inset 0 0 0 2px rgb(255 255 255 / 85%);
-}
-
-.sc-card__icon {
-  display: inline-flex;
-  width: 24px;
-  height: 24px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  background: rgb(255 255 255 / 22%);
-  font-size: 14px;
-}
-
-.sc-card__title {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  font-size: 12px;
-  font-weight: 600;
-  -webkit-line-clamp: 2;
-  line-height: 1.25;
-  text-shadow: 0 1px 2px rgb(0 0 0 / 30%);
-}
-
-.sc-caption {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  grid-area: 1 / 1;
-}
-
-.sc-caption__title {
-  color: #f3f4f7;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.sc-caption__line {
-  color: #a9acb8;
-  font-size: 12.5px;
-}
-
-.sc-swap-enter-active,
-.sc-swap-leave-active {
-  transition: opacity 0.2s ease, transform 0.2s ease;
-}
-
-.sc-swap-enter-from {
-  opacity: 0;
-  transform: translateY(4px);
-}
-
-.sc-swap-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
-}
-
-/* The deck's top right corner, clear of the cards: they sit centred in a band
-   twice their height, and even fanned out, a neighbour's top edge stays below
-   90px. */
-.sc-autoplay {
-  position: absolute;
-  z-index: 1;
-  top: 10px;
-  right: 10px;
-  display: inline-flex;
-  width: 28px;
-  height: 28px;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: rgb(255 255 255 / 8%);
-  color: #e9eaee;
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.sc-autoplay:hover {
-  background: rgb(255 255 255 / 14%);
-}
-
-.sc-autoplay:focus-visible {
-  outline: 2px solid var(--tx-color-primary);
-  outline-offset: 2px;
-}
-
-.sc-autoplay__ring {
-  position: absolute;
-  width: 100%;
-  height: 100%;
-  inset: 0;
-  pointer-events: none;
-  transform: rotate(-90deg);
-}
-
-.sc-autoplay__ring circle {
-  animation: sc-ring-fill var(--sc-turn) linear forwards;
-  fill: none;
-  stroke: rgb(255 255 255 / 70%);
-  stroke-dasharray: 100;
-  stroke-dashoffset: 100;
-  stroke-width: 2;
-}
-
-.sc-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: 0;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-}
-
-/* Metrics ------------------------------------------------------------------- */
-
-.sc-metrics {
-  display: grid;
-  gap: var(--sc-gap);
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-/* Sized so a figure and its delta share one line in a 640px stage: a delta
-   that wraps adds a line to every card in the row, and the column band has
-   no height to spare at 680. */
-.sc .sc-metric {
-  --tx-mm-pad: 12px 14px;
-  --tx-mm-gap: 8px;
-  --tx-mm-number: 22px;
-
-  border-color: rgb(255 255 255 / 8%);
-  border-radius: 14px;
-  background: linear-gradient(180deg, rgb(255 255 255 / 5%), rgb(255 255 255 / 2%));
-  color: #eef0f4;
-}
-
-/* In a narrow card the tag drops under the title rather than squeezing it. */
-.sc-metric :deep(.tx-mm-header) {
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-}
-
-.sc-metric__title {
-  color: #c3c6d0;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.sc-metric__tag {
-  flex: none;
-  padding: 1px 7px;
-  border-radius: 999px;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%);
-  color: #8b8e99;
-  font-size: 10.5px;
-  white-space: nowrap;
-}
-
-/* Every delta here is an improvement; the component leaves it in body grey, at
-   `smaller` of the figure. */
-.sc-metric :deep(.tx-mm-value small) {
-  color: var(--tx-color-success);
-  font-size: 12px;
-}
-
-.sc-metric :deep(.tx-mm-regions) {
-  gap: 6px;
-  color: #b4b7c2;
-  font-size: 11.5px;
-}
-
-.sc-metric :deep(.tx-mm-regions span) {
-  padding: 2px 8px;
-  background: rgb(255 255 255 / 6%);
-}
-
-/* Changelog ----------------------------------------------------------------- */
-
-.sc-scrim {
-  position: absolute;
-  z-index: 2;
-  background: rgb(4 5 9 / 55%);
-  inset: 0;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s ease;
-}
-
-.sc-scrim.is-open {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* Stays mounted; while closed it is hidden and inert, out of the tab order. */
-.sc-log {
-  position: absolute;
-  z-index: 3;
-  top: 10px;
-  right: 10px;
-  bottom: 10px;
-  display: flex;
-  width: min(360px, calc(100% - 20px));
-  box-sizing: border-box;
-  flex-direction: column;
-  overflow: hidden;
-  border-radius: 16px;
-  background: #14151b;
-  box-shadow: 0 0 0 1px rgb(255 255 255 / 9%), 0 18px 48px rgb(0 0 0 / 55%);
-  opacity: 0;
-  transform: translateX(18px);
-  transition: opacity 0.2s ease, transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s linear 0.26s;
-  visibility: hidden;
-}
-
-.sc-log.is-open {
-  opacity: 1;
-  transform: none;
-  transition: opacity 0.2s ease, transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s;
-  visibility: visible;
-}
-
-.sc-log:focus {
-  outline: none;
-}
-
-.sc-log__head {
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 16px 12px 10px 18px;
-}
-
-.sc-log__heading {
-  min-width: 0;
-  flex: 1;
-}
-
-.sc-log__title {
-  margin: 0;
-  color: #fff;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.sc-log__sub {
-  margin: 2px 0 0;
-  color: #8b8e99;
-  font-size: 12px;
-}
-
-.sc-log__close {
-  display: inline-flex;
-  width: 28px;
-  height: 28px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: #b4b7c2;
-  cursor: pointer;
-  font-size: 15px;
-}
-
-.sc-log__close:hover {
-  background: rgb(255 255 255 / 8%);
-  color: #fff;
-}
-
-.sc-log__close:focus-visible {
-  outline: 2px solid var(--tx-color-primary);
-  outline-offset: 1px;
-}
-
-.sc-log__body {
-  position: relative;
-  min-height: 0;
-  flex: 1;
-  padding: 4px 18px 16px;
-  overflow-y: auto;
-}
-
-.sc-log__group + .sc-log__group {
-  margin-top: 14px;
-}
-
-.sc-log__kind {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 6px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-
-.sc-log__kind.is-new {
-  color: #7dd3fc;
-}
-
-.sc-log__kind.is-improved {
-  color: #c4b5fd;
-}
-
-.sc-log__kind.is-fixed {
-  color: #fcd34d;
-}
-
-.sc-log__list {
-  display: grid;
-  gap: 5px;
-  margin: 0;
-  padding: 0 0 0 18px;
-  color: #c9cbd3;
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.sc-log__list li::marker {
-  color: rgb(255 255 255 / 28%);
-}
-
-.sc-log__note {
-  margin: 16px 0 0;
-  color: #7d808b;
-  font-size: 11.5px;
-}
-
-/* Bands --------------------------------------------------------------------- */
-
-/* Narrow: everything stacks and the page scrolls; the changelog is a bottom
-   sheet. The caption keeps room for a description that wraps to two lines. */
-@container template (max-width: 639.98px) {
-  .sc__page {
-    grid-template-rows: none;
-  }
-
-  .sc-hero {
-    grid-template-areas:
-      'eyebrow'
-      'title'
-      'lead'
-      'actions';
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 8px;
-    padding: 12px 12px 14px;
-  }
-
-  .sc .sc-hero .sc-hero__title {
-    --tx-motion-text-font-size: clamp(20px, 6.4cqi, 26px);
-  }
-
-  .sc-hero__actions {
-    flex-direction: row;
-    flex-wrap: wrap;
-    justify-self: start;
-    margin-top: 4px;
-  }
-
-  .sc .sc-deck__carousel :deep(.tx-carousel-3d__caption) {
-    min-height: 56px;
-  }
-
-  .sc-metrics {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .sc-log {
-    top: auto;
-    right: 8px;
-    bottom: 8px;
-    left: 8px;
-    width: auto;
-    max-height: 82%;
-    transform: translateY(18px);
-  }
-}
-
-/* Wide (expanded): keynote-sized type, and a deck at `lg` that zooms to the
-   room it gets — `--sc-deck-zoom`, worked out from the stage's size. The hero
-   stays above the deck, as in the column, which suits a tall stage; `.is-split`
-   moves it beside the deck when that leaves the deck more room. The values the
-   zoom is worked out from are `WIDE` in the script. */
-@container template (min-width: 960px) {
-  .sc {
-    --sc-pad: 22px;
-    --sc-gap: 14px;
-  }
-
-  .sc-hero {
-    column-gap: 32px;
-    row-gap: 10px;
-    padding: 22px 26px 24px;
-  }
-
-  .sc .sc-hero .sc-hero__title {
-    --tx-motion-text-font-size: clamp(34px, 3.9cqi, 56px);
-  }
-
-  .sc-hero__lead {
-    max-width: 60ch;
-    font-size: 15px;
-  }
-
-  /* Only the band zooms: the caption and dots under it keep the page's type. */
-  .sc .sc-deck__carousel :deep(.tx-carousel-3d__spatial) {
-    zoom: var(--sc-deck-zoom, 1);
-  }
-
-  /* A fixed height the zoom can count on: both caption lines at the sizes
-     below come to 43.5px in PingFang SC, first in the site's stack, and the
-     rest is for fonts with taller lines. */
-  .sc .sc-deck__carousel :deep(.tx-carousel-3d__caption) {
-    min-height: 48px;
-  }
-
-  .sc-caption__title {
-    font-size: 16px;
-  }
-
-  .sc-caption__line {
-    font-size: 13.5px;
-  }
-
-  .sc-card {
-    padding: 11px;
-  }
-
-  .sc-card__title {
-    font-size: 13px;
-  }
-
-  .sc .sc-metric {
-    --tx-mm-number: 26px;
-  }
-
-  /* Split: the hero beside the deck, hugging its text so the corner light
-     frames it rather than the column's empty ends; the metrics across the
-     bottom. */
-  .sc.is-split .sc__page {
-    column-gap: 24px;
-    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
-    grid-template-rows: 1fr auto;
-  }
-
-  .sc.is-split .sc-hero {
-    align-self: center;
-    grid-column: 1;
-    grid-row: 1;
-    grid-template-areas:
-      'eyebrow'
-      'title'
-      'lead'
-      'actions';
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 12px;
-    padding: 24px 12px 24px 16px;
-  }
-
-  /* The longest line, "A smarter clipboard.", is 9.5em: at 3.3cqi it still
-     fits a 0.8fr column at 960px. */
-  .sc.is-split .sc-hero .sc-hero__title {
-    --tx-motion-text-font-size: clamp(30px, 3.3cqi, 46px);
-  }
-
-  .sc.is-split .sc-hero__lead {
-    max-width: 40ch;
-  }
-
-  .sc.is-split .sc-hero__actions {
-    flex-direction: row;
-    flex-wrap: wrap;
-    justify-self: start;
-    margin-top: 8px;
-  }
-
-  .sc.is-split .sc-deck {
-    grid-column: 2;
-    grid-row: 1;
-  }
-
-  .sc.is-split .sc-metrics {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-}
-
-/* Matches the state reduced motion already settles in script; also covers the
-   frame before it runs. Each rule repeats the specificity it overrides. */
-@media (prefers-reduced-motion: reduce) {
-  .sc .sc-hero .sc-hero__title,
-  .sc-hero__lead,
-  .sc-hero__lead.is-shown,
-  .sc-hero__actions,
-  .sc-hero__actions.is-shown {
-    opacity: 1;
-    transform: none;
-    transition: none;
-    visibility: visible;
-  }
-
-  .sc-scrim,
-  .sc-log,
-  .sc-log.is-open,
-  .sc-swap-enter-active,
-  .sc-swap-leave-active {
-    transition: none;
-  }
-}
-
-@keyframes sc-ring-fill {
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-</style>

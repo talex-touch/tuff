@@ -178,6 +178,21 @@ const GREEN = 'var(--tx-bui-green, #3ecf7c)'
 const ORANGE = 'var(--tx-bui-orange, #ff9a3d)'
 const ACCENT = 'var(--tx-bui-accent, #3b9dff)'
 
+// Five tokens derived from others with var() in :root and not redeclared by the
+// dark blocks; keep them bound locally inside this always-dark scope.
+const OPS_DARK_TOKENS = {
+  '--tx-disabled-bg-color': 'var(--tx-fill-color-light)',
+  '--tx-disabled-text-color': 'var(--tx-text-color-placeholder)',
+  '--tx-disabled-border-color': 'var(--tx-border-color-light)',
+  '--tx-chart-grid-line': 'color-mix(in srgb, var(--tx-chart-text-primary) 20%, transparent)',
+  '--tx-skeleton-base-color': 'var(--tx-chart-semantic-skeleton)',
+  colorScheme: 'dark',
+} as const
+
+const MAP_STAGE_STYLE = {
+  '--tx-chart-map-area': 'color-mix(in srgb, var(--tx-bui-ink) 11%, var(--tx-bui-surface))',
+} as const
+
 // ── Copy ─────────────────────────────────────────────────────────────────────
 
 const copy = computed(() => zh.value
@@ -892,27 +907,54 @@ defineExpose({ resetDemo })
     <template #default="{ width, height }">
       <div
         ref="rootRef"
-        class="ops"
         data-theme="dark"
-        :class="[`is-${layoutOf(width)}`, { 'is-live': live, 'is-degraded': degraded }]"
-        :style="{ gridTemplateRows: geometry(width, height).rows }"
+        class="box-border grid h-full min-h-0 grid-cols-[minmax(0,1fr)] bg-[var(--tx-bui-page)] text-[13px] text-[var(--tx-bui-ink)]"
+        :class="layoutOf(width) === 'narrow'
+          ? 'auto-rows-max content-start gap-2.5 overflow-x-hidden overflow-y-auto p-3 [scrollbar-width:thin]'
+          : layoutOf(width) === 'wide'
+            ? 'gap-3 overflow-hidden p-4'
+            : 'gap-2.5 overflow-hidden p-3'"
+        :style="[OPS_DARK_TOKENS, layoutOf(width) === 'narrow' ? undefined : { gridTemplateRows: geometry(width, height).rows }]"
       >
-        <header class="ops__head">
-          <span class="ops__live" :class="{ 'is-off': !live, 'is-latin': !zh }">
-            <span class="ops__live-dot" aria-hidden="true" />
+        <header
+          class="flex min-w-0 items-center gap-2.5"
+          :class="layoutOf(width) === 'narrow' && 'flex-wrap gap-y-2'"
+        >
+          <span
+            class="inline-flex flex-none items-center gap-1.5 rounded-full px-2 py-[3px] text-[11px] font-semibold"
+            :class="[
+              live
+                ? 'bg-[color-mix(in_srgb,var(--tx-bui-red)_16%,transparent)] text-[var(--tx-bui-red)]'
+                : 'bg-[var(--tx-bui-field)] text-[var(--tx-bui-ink-3)]',
+              !zh && 'tracking-[0.08em]',
+            ]"
+          >
+            <span class="relative h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true">
+              <span
+                v-if="live"
+                class="pointer-events-none absolute -inset-[3px] rounded-full shadow-[0_0_0_2px_currentColor] motion-safe:animate-ping"
+              />
+            </span>
             {{ copy.live }}
           </span>
-          <span class="ops__title">{{ copy.title }}</span>
-          <span class="ops__scope">{{ copy.scope }}</span>
-          <span class="ops__spacer" />
-          <span class="ops__clock">{{ clock }} <span class="ops__zone">{{ copy.zone }}</span></span>
+          <span
+            class="flex-none font-semibold"
+            :class="layoutOf(width) === 'wide' ? 'text-[15px]' : 'text-sm'"
+          >{{ copy.title }}</span>
+          <span class="min-w-0 truncate text-xs text-[var(--tx-bui-ink-3)]">{{ copy.scope }}</span>
+          <span v-if="layoutOf(width) !== 'narrow'" class="flex-1" />
+          <span class="flex-none font-mono text-[13px] tabular-nums text-[var(--tx-bui-ink)]">
+            {{ clock }} <span class="text-[11px] text-[var(--tx-bui-ink-3)]">{{ copy.zone }}</span>
+          </span>
           <TxStatusBadge
             size="sm"
             :status="healthyCount === SERVICES.length ? 'success' : 'warning'"
             :icon="healthyCount === SERVICES.length ? 'i-carbon-checkmark-filled' : 'i-carbon-warning-alt'"
             :text="copy.servicesOk(healthyCount, SERVICES.length)"
           />
-          <span v-if="reduced" class="ops__still">{{ copy.still(clock.slice(0, 5)) }}</span>
+          <span v-if="reduced" class="min-w-0 flex-[0_1_auto] truncate text-xs text-[var(--tx-bui-ink-2)]">
+            {{ copy.still(clock.slice(0, 5)) }}
+          </span>
           <TxModeChip
             v-else
             :label="paused ? copy.paused : copy.running"
@@ -923,15 +965,46 @@ defineExpose({ resetDemo })
           />
         </header>
 
-        <section class="ops__kpis" :aria-label="copy.kpiLabel">
-          <div v-for="kpi in visibleKpis(layoutOf(width))" :key="kpi.key" class="ops-kpi" :class="`is-${kpiTone(kpi.key)}`">
-            <span class="ops-kpi__label">{{ kpi.label }}</span>
-            <span class="ops-kpi__row">
-              <span class="ops-kpi__value">
+        <section
+          class="grid min-h-0"
+          :class="layoutOf(width) === 'narrow'
+            ? 'grid-cols-2 gap-2.5'
+            : layoutOf(width) === 'wide'
+              ? 'grid-cols-6 gap-3'
+              : 'grid-cols-4 gap-2.5'"
+          :aria-label="copy.kpiLabel"
+        >
+          <div
+            v-for="kpi in visibleKpis(layoutOf(width))"
+            :key="kpi.key"
+            class="relative box-border flex min-h-0 min-w-0 flex-col justify-between gap-0.5 overflow-hidden rounded-xl bg-[var(--tx-bui-surface)] shadow-[var(--tx-bui-shadow-hairline,0_0_0_1px_var(--tx-border-color-lighter))]"
+            :class="layoutOf(width) === 'narrow'
+              ? 'min-h-[88px] px-3 py-[9px]'
+              : layoutOf(width) === 'wide'
+                ? 'px-3.5 py-3'
+                : 'px-3 py-[9px]'"
+          >
+            <span class="truncate text-xs text-[var(--tx-bui-ink-2)]">{{ kpi.label }}</span>
+            <span class="flex min-w-0 items-end gap-2">
+              <span
+                class="inline-flex min-w-0 flex-none items-baseline gap-1 font-semibold leading-[1.15] tracking-[-0.01em] tabular-nums text-[var(--tx-bui-ink)]"
+                :class="width >= 1200
+                  ? 'text-[40px]'
+                  : layoutOf(width) === 'wide'
+                    ? 'text-[32px]'
+                    : 'text-[26px]'"
+              >
                 <TxTextMorph :text="kpi.value" :decimals="kpi.decimals" :locale="localeTag" />
-                <span v-if="kpi.unit" class="ops-kpi__unit">{{ kpi.unit }}</span>
+                <span v-if="kpi.unit" class="text-xs font-medium tracking-normal text-[var(--tx-bui-ink-3)]">{{ kpi.unit }}</span>
               </span>
-              <span class="ops-kpi__spark">
+              <span
+                class="mb-[3px] block min-w-0 flex-1"
+                :class="width >= 1200
+                  ? 'h-[38px]'
+                  : layoutOf(width) === 'wide'
+                    ? 'h-8'
+                    : 'h-[26px]'"
+              >
                 <TxSparkChart
                   v-if="entered"
                   :series="kpiSeries[kpi.key]"
@@ -946,28 +1019,51 @@ defineExpose({ resetDemo })
                 />
               </span>
             </span>
-            <span class="ops-kpi__delta">
+            <span
+              class="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-xs tabular-nums"
+              :class="kpiTone(kpi.key) === 'up'
+                ? 'text-[var(--tx-bui-green)]'
+                : kpiTone(kpi.key) === 'down'
+                  ? 'text-[var(--tx-bui-orange)]'
+                  : 'text-[var(--tx-bui-ink-2)]'"
+            >
               <template v-if="kpi.sub">{{ kpi.sub }}</template>
               <template v-else>
                 <span
-                  class="ops-kpi__arrow"
+                  class="flex-none text-xs"
                   :class="(kpi.key === 'sync' && degraded ? 124.6 : KPI_DELTA[kpi.key]) >= 0 ? 'i-carbon-arrow-up-right' : 'i-carbon-arrow-down-right'"
                   aria-hidden="true"
                 />
                 {{ deltaText(kpi.key) }}
-                <span class="ops-kpi__versus">{{ copy.versus }}</span>
+                <span class="truncate text-[var(--tx-bui-ink-3)]">{{ copy.versus }}</span>
               </template>
             </span>
           </div>
         </section>
 
-        <div class="ops__middle">
-          <section class="ops-panel ops-map">
-            <div class="ops-panel__head">
-              <span class="ops-panel__title">{{ copy.mapTitle }}</span>
-              <span class="ops-panel__sub">{{ copy.mapSub(CITIES.length) }}</span>
+        <div
+          class="grid min-h-0"
+          :class="layoutOf(width) === 'narrow'
+            ? 'grid-cols-[minmax(0,1fr)] auto-rows-max gap-2.5'
+            : layoutOf(width) === 'wide'
+              ? 'grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] gap-3'
+              : 'grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] gap-2.5'"
+        >
+          <section
+            class="relative box-border flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl bg-[var(--tx-bui-surface)] shadow-[var(--tx-bui-shadow-hairline,0_0_0_1px_var(--tx-border-color-lighter))]"
+            :class="layoutOf(width) === 'wide' ? 'gap-3 px-4 py-3' : 'gap-2 px-3 py-2.5'"
+          >
+            <div class="flex h-5 flex-none items-center justify-between gap-2">
+              <span
+                class="truncate font-semibold"
+                :class="layoutOf(width) === 'wide' ? 'text-[13px]' : 'text-[12.5px]'"
+              >{{ copy.mapTitle }}</span>
+              <span class="flex-none text-xs tabular-nums text-[var(--tx-bui-ink-3)]">{{ copy.mapSub(CITIES.length) }}</span>
             </div>
-            <div class="ops-map__stage" :style="{ height: `${geometry(width, height).map}px` }">
+            <div
+              class="relative flex-none [&_.tx-map\_\_bubble]:cursor-pointer"
+              :style="[MAP_STAGE_STYLE, { height: `${geometry(width, height).map}px` }]"
+            >
               <TxBubbleMap
                 v-if="entered && world"
                 :geo-json="world"
@@ -986,14 +1082,14 @@ defineExpose({ resetDemo })
                 @bubble-click="onBubbleClick"
               >
                 <template #tooltip="{ row }">
-                  <span class="ops-tip">
-                    <strong>{{ row.name }}</strong>
+                  <span class="flex flex-col gap-0.5 text-xs tabular-nums text-[var(--tx-bui-ink)]">
+                    <strong class="font-semibold">{{ row.name }}</strong>
                     <span>{{ integerFormat.format(row.online) }} {{ copy.onlineUnit }}</span>
-                    <span class="ops-tip__muted">{{ signed(row.change) }} {{ copy.vsYesterday }}</span>
+                    <span class="text-[var(--tx-bui-ink-3)]">{{ signed(row.change) }} {{ copy.vsYesterday }}</span>
                   </span>
                 </template>
               </TxBubbleMap>
-              <p v-else-if="worldFailed" class="ops-map__note">
+              <p v-else-if="worldFailed" class="m-0 grid h-full place-items-center text-xs text-[var(--tx-bui-ink-2)]">
                 {{ copy.mapFailed }}
               </p>
               <TxSkeleton v-else :height="geometry(width, height).map" :radius="10" />
@@ -1001,7 +1097,8 @@ defineExpose({ resetDemo })
           </section>
 
           <section
-            class="ops-panel ops-focus"
+            class="relative box-border flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl bg-[var(--tx-bui-surface)] shadow-[var(--tx-bui-shadow-hairline,0_0_0_1px_var(--tx-border-color-lighter))] [&_.tx-bui-insight-cards\_\_prose]:min-h-[41px]"
+            :class="layoutOf(width) === 'wide' ? 'gap-3 px-4 py-3' : 'gap-2 px-3 py-2.5'"
             @pointerenter="focusHold = true"
             @pointerleave="focusHold = false"
             @focusin="focusHold = true"
@@ -1016,8 +1113,8 @@ defineExpose({ resetDemo })
               @update:active-index="onFocusIndex"
             >
               <template #default="{ page }">
-                <div v-if="page.key === 'peak'" class="ops-card">
-                  <div class="ops-card__metrics">
+                <div v-if="page.key === 'peak'" class="flex flex-col gap-2">
+                  <div class="flex gap-[18px]">
                     <TxInsightMetric
                       :label="cityRows[0]?.name ?? ''"
                       :color="ChartPalette.categoricalVar(0)"
@@ -1033,9 +1130,9 @@ defineExpose({ resetDemo })
                       :detail="`${integerFormat.format(cityRows[3]?.online ?? 0)} ${copy.onlineUnit}`"
                     />
                   </div>
-                  <div class="ops-card__chart">
-                    <span class="ops-card__caption">{{ copy.eastChina }}</span>
-                    <div class="ops-card__spark">
+                  <div class="flex flex-col gap-0.5 rounded-lg bg-[var(--tx-bui-inset)] px-2 pt-1.5 pb-0.5 shadow-[var(--tx-bui-shadow-hairline,0_0_0_1px_var(--tx-border-color-lighter))]">
+                    <span class="text-[11px] text-[var(--tx-bui-ink-3)]">{{ copy.eastChina }}</span>
+                    <div :class="layoutOf(width) === 'wide' ? 'h-16' : 'h-10'">
                       <TxSparkChart
                         v-if="entered"
                         :series="eastSeries"
@@ -1050,18 +1147,25 @@ defineExpose({ resetDemo })
                   </div>
                 </div>
 
-                <div v-else-if="page.key === 'ai'" class="ops-card">
+                <div v-else-if="page.key === 'ai'" class="flex flex-col gap-2">
                   <TxAllocationBar v-model="route" :segments="routeSegments" :aria-label="copy.routeLabel" />
                 </div>
 
-                <ol v-else class="ops-card ops-rank">
-                  <li v-for="(plugin, index) in topPlugins" :key="plugin.name" class="ops-rank__row">
-                    <span class="ops-rank__index">{{ index + 1 }}</span>
-                    <span class="ops-rank__name">{{ plugin.name }}</span>
-                    <span class="ops-rank__bar" aria-hidden="true">
-                      <span class="ops-rank__fill" :style="{ width: `${Math.round((plugin.installs / topPlugins[0]!.installs) * 100)}%` }" />
+                <ol v-else class="m-0 flex list-none flex-col gap-2 p-0">
+                  <li
+                    v-for="(plugin, index) in topPlugins"
+                    :key="plugin.name"
+                    class="grid grid-cols-[16px_minmax(0,1fr)_minmax(40px,1.2fr)_auto] items-center gap-2 text-[12.5px]"
+                  >
+                    <span class="tabular-nums text-[var(--tx-bui-ink-3)]">{{ index + 1 }}</span>
+                    <span class="truncate">{{ plugin.name }}</span>
+                    <span class="h-1.5 overflow-hidden rounded-full bg-[var(--tx-bui-field)]" aria-hidden="true">
+                      <span
+                        class="block h-full rounded-[inherit] bg-[var(--tx-chart-categorical-1)]"
+                        :style="{ width: `${Math.round((plugin.installs / topPlugins[0]!.installs) * 100)}%` }"
+                      />
                     </span>
-                    <span class="ops-rank__count">{{ plugin.installs }}{{ copy.installsUnit ? ` ${copy.installsUnit}` : '' }}</span>
+                    <span class="tabular-nums text-[var(--tx-bui-ink-2)]">{{ plugin.installs }}{{ copy.installsUnit ? ` ${copy.installsUnit}` : '' }}</span>
                   </li>
                 </ol>
               </template>
@@ -1069,17 +1173,33 @@ defineExpose({ resetDemo })
           </section>
         </div>
 
-        <div class="ops__bottom">
+        <div
+          class="grid min-h-0"
+          :class="layoutOf(width) === 'narrow'
+            ? 'grid-cols-[minmax(0,1fr)] auto-rows-max gap-2.5'
+            : layoutOf(width) === 'wide'
+              ? 'grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.1fr)] gap-3'
+              : 'grid-cols-[minmax(0,1.5fr)_minmax(0,0.9fr)_minmax(0,1fr)] gap-2.5'"
+        >
           <section
-            class="ops-panel ops-flow"
+            class="relative box-border flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl bg-[var(--tx-bui-surface)] shadow-[var(--tx-bui-shadow-hairline,0_0_0_1px_var(--tx-border-color-lighter))]"
+            :class="layoutOf(width) === 'wide' ? 'gap-3 px-4 py-3' : 'gap-2 px-3 py-2.5'"
             @pointerenter="flowHold = true"
             @pointerleave="flowHold = false"
           >
-            <div class="ops-panel__head">
-              <span class="ops-panel__title">{{ copy.flowTitle }}</span>
-              <span class="ops-panel__sub">{{ copy.flowSub }}</span>
+            <div class="flex h-5 flex-none items-center justify-between gap-2">
+              <span
+                class="truncate font-semibold"
+                :class="layoutOf(width) === 'wide' ? 'text-[13px]' : 'text-[12.5px]'"
+              >{{ copy.flowTitle }}</span>
+              <span class="flex-none text-xs tabular-nums text-[var(--tx-bui-ink-3)]">{{ copy.flowSub }}</span>
             </div>
-            <div class="ops-flow__stage" role="group" :aria-label="copy.flowLabel">
+            <div
+              class="relative min-h-0 [&_.tx-sankey\_\_label]:!text-[11px]"
+              :class="layoutOf(width) === 'narrow' ? 'h-[200px] flex-none' : 'flex-1'"
+              role="group"
+              :aria-label="copy.flowLabel"
+            >
               <TxSankeyChart
                 v-if="entered"
                 :nodes="flowNodeSets[layoutOf(width) === 'wide' ? 'wide' : 'compact']"
@@ -1095,8 +1215,8 @@ defineExpose({ resetDemo })
                 :labels="zh ? SANKEY_ZH_LABELS : undefined"
               >
                 <template #tooltip="{ params }">
-                  <span class="ops-tip">
-                    <strong>{{ params.name }}</strong>
+                  <span class="flex flex-col gap-0.5 text-xs tabular-nums text-[var(--tx-bui-ink)]">
+                    <strong class="font-semibold">{{ params.name }}</strong>
                     <span>
                       {{ formatCount(params.type === 'link' ? params.link?.value ?? 0 : flowValueOf(params.name)) }}
                       {{ copy.perMinute }}
@@ -1107,44 +1227,88 @@ defineExpose({ resetDemo })
             </div>
           </section>
 
-          <section class="ops-panel ops-health">
-            <div class="ops-panel__head">
-              <span class="ops-panel__title">{{ copy.healthTitle }}</span>
-              <span class="ops-panel__sub">{{ healthyCount }}/{{ SERVICES.length }}</span>
+          <section
+            class="relative box-border flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl bg-[var(--tx-bui-surface)] shadow-[var(--tx-bui-shadow-hairline,0_0_0_1px_var(--tx-border-color-lighter))]"
+            :class="layoutOf(width) === 'wide' ? 'gap-3 px-4 py-3' : 'gap-2 px-3 py-2.5'"
+          >
+            <div class="flex h-5 flex-none items-center justify-between gap-2">
+              <span
+                class="truncate font-semibold"
+                :class="layoutOf(width) === 'wide' ? 'text-[13px]' : 'text-[12.5px]'"
+              >{{ copy.healthTitle }}</span>
+              <span class="flex-none text-xs tabular-nums text-[var(--tx-bui-ink-3)]">{{ healthyCount }}/{{ SERVICES.length }}</span>
             </div>
-            <ul class="ops-health__list">
-              <li v-for="service in visibleServices(layoutOf(width))" :key="service.key" class="ops-health__row" :class="{ 'is-slow': service.slow }">
-                <span class="ops-health__dot" aria-hidden="true">
+            <ul
+              class="m-0 flex min-h-0 list-none flex-col p-0"
+              :class="layoutOf(width) === 'wide' ? 'gap-2' : 'gap-[5px]'"
+            >
+              <li
+                v-for="service in visibleServices(layoutOf(width))"
+                :key="service.key"
+                class="flex min-h-[19px] items-center gap-2"
+                :class="layoutOf(width) === 'wide' ? 'text-[13px]' : 'text-[12.5px]'"
+              >
+                <span
+                  class="relative inline-flex flex-none"
+                  :class="live && service.slow && 'text-[var(--tx-bui-orange)]'"
+                  aria-hidden="true"
+                >
                   <TxDotIndicator :color="service.tone" :size="7" />
+                  <span
+                    v-if="live && service.slow"
+                    class="pointer-events-none absolute -inset-[3px] rounded-full shadow-[0_0_0_2px_currentColor] motion-safe:animate-ping"
+                  />
                 </span>
-                <span class="ops-health__name">{{ service.name }}</span>
-                <span class="ops-health__meta">{{ service.meta }}</span>
+                <span class="min-w-0 flex-1 truncate">{{ service.name }}</span>
+                <span
+                  class="flex-none text-xs tabular-nums"
+                  :class="service.slow ? 'text-[var(--tx-bui-orange)]' : 'text-[var(--tx-bui-ink-3)]'"
+                >{{ service.meta }}</span>
                 <TxSignalMeter :value="service.level" :tone="service.tone" :label="`${service.name}: ${service.state}`" />
               </li>
-              <li v-if="layoutOf(width) === 'column'" class="ops-health__more">
+              <li v-if="layoutOf(width) === 'column'" class="text-xs text-[var(--tx-bui-ink-3)]">
                 {{ copy.moreHealthy(SERVICES.length - 4) }}
               </li>
             </ul>
           </section>
 
           <section
-            class="ops-panel ops-events"
+            class="relative box-border flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl bg-[var(--tx-bui-surface)] shadow-[var(--tx-bui-shadow-hairline,0_0_0_1px_var(--tx-border-color-lighter))]"
+            :class="layoutOf(width) === 'wide' ? 'gap-3 px-4 py-3' : 'gap-2 px-3 py-2.5'"
             @pointerenter="tickerHold = true"
             @pointerleave="tickerHold = false"
           >
-            <div class="ops-panel__head">
-              <span class="ops-panel__title">{{ copy.eventsTitle }}</span>
+            <div class="flex h-5 flex-none items-center justify-between gap-2">
+              <span
+                class="truncate font-semibold"
+                :class="layoutOf(width) === 'wide' ? 'text-[13px]' : 'text-[12.5px]'"
+              >{{ copy.eventsTitle }}</span>
             </div>
             <!-- No live region: an event every few seconds would talk over everything. -->
-            <TxTransition class="ops-events__ticker" group preset="slide-fade" tag="ul" :duration="260" :appear="false">
+            <TxTransition
+              class="relative min-h-0 overflow-hidden [&>ul]:relative [&>ul]:m-0 [&>ul]:flex [&>ul]:list-none [&>ul]:flex-col [&>ul]:gap-1 [&>ul]:p-0 [&_.tx-slide-fade-leave-active]:absolute [&_.tx-slide-fade-leave-active]:inset-x-0"
+              :class="layoutOf(width) === 'narrow' ? 'min-h-[84px] flex-none' : 'flex-1'"
+              group
+              preset="slide-fade"
+              tag="ul"
+              :duration="260"
+              :appear="false"
+            >
               <li
                 v-for="item in visibleEvents(layoutOf(width))"
                 :key="item.id"
-                class="ops-events__item"
-                :class="`is-${item.kind}`"
+                class="flex min-w-0 items-baseline gap-2"
+                :class="layoutOf(width) === 'wide' ? 'text-[12.5px] leading-5' : 'text-xs leading-[18px]'"
               >
-                <span class="ops-events__time">{{ clockOf(item.at) }}</span>
-                <span class="ops-events__text">{{ eventText(item) }}</span>
+                <span class="flex-none font-mono text-[11px] tabular-nums text-[var(--tx-bui-ink-3)]">{{ clockOf(item.at) }}</span>
+                <span
+                  class="min-w-0 truncate"
+                  :class="item.kind === 'alert'
+                    ? 'font-medium text-[var(--tx-bui-orange)]'
+                    : item.kind === 'recover'
+                      ? 'text-[var(--tx-bui-green)]'
+                      : 'text-[var(--tx-bui-ink-2)]'"
+                >{{ eventText(item) }}</span>
               </li>
             </TxTransition>
           </section>
@@ -1153,667 +1317,3 @@ defineExpose({ resetDemo })
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-/* A wall, not a page: dark in both site themes, panels on a darker ground,
-   every row sized so the column and wide layouts fill the stage without a
-   scrollbar. The five tokens below are derived from others with var() in
-   :root and not redeclared by the dark blocks, so they would keep their
-   light values inside this local dark scope. */
-.ops {
-  --ops-pad: 12px;
-  --ops-gap: 10px;
-  --tx-disabled-bg-color: var(--tx-fill-color-light);
-  --tx-disabled-text-color: var(--tx-text-color-placeholder);
-  --tx-disabled-border-color: var(--tx-border-color-light);
-  --tx-chart-grid-line: color-mix(in srgb, var(--tx-chart-text-primary) 20%, transparent);
-  --tx-skeleton-base-color: var(--tx-chart-semantic-skeleton);
-
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--ops-gap);
-  box-sizing: border-box;
-  height: 100%;
-  padding: var(--ops-pad);
-  overflow: hidden;
-  background: var(--tx-bui-page, #0f0f10);
-  color: var(--tx-bui-ink, #e9eaec);
-  color-scheme: dark;
-  font-size: 13px;
-}
-
-/* Header ------------------------------------------------------------------- */
-
-.ops__head {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 10px;
-}
-
-.ops__live {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--tx-bui-red, #ff5c5c) 16%, transparent);
-  color: var(--tx-bui-red, #ff5c5c);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.ops__live.is-latin {
-  letter-spacing: 0.08em;
-}
-
-.ops__live.is-off {
-  background: var(--tx-bui-field, #232427);
-  color: var(--tx-bui-ink-3, #86898f);
-}
-
-.ops__live-dot {
-  position: relative;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: currentColor;
-}
-
-.ops__title {
-  flex: none;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.ops__scope {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--tx-bui-ink-3, #86898f);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ops__spacer {
-  flex: 1;
-}
-
-.ops__clock {
-  flex: none;
-  color: var(--tx-bui-ink, #e9eaec);
-  font-family: var(--tx-bui-font-mono, ui-monospace, monospace);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-
-.ops__zone {
-  color: var(--tx-bui-ink-3, #86898f);
-  font-size: 11px;
-}
-
-.ops__still {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--tx-bui-ink-2, #b4b7bd);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* KPIs --------------------------------------------------------------------- */
-
-.ops__kpis {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--ops-gap);
-  min-height: 0;
-}
-
-.ops-kpi,
-.ops-panel {
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-  box-sizing: border-box;
-  border-radius: 12px;
-  background: var(--tx-bui-surface, #18191b);
-  box-shadow: var(--tx-bui-shadow-hairline, 0 0 0 1px #2a2b2e);
-}
-
-.ops-kpi {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 2px;
-  padding: 9px 12px;
-  overflow: hidden;
-}
-
-.ops-kpi__label {
-  overflow: hidden;
-  color: var(--tx-bui-ink-2, #b4b7bd);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ops-kpi__row {
-  display: flex;
-  min-width: 0;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.ops-kpi__value {
-  display: inline-flex;
-  min-width: 0;
-  flex: none;
-  align-items: baseline;
-  gap: 4px;
-  color: var(--tx-bui-ink, #e9eaec);
-  font-size: 26px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.15;
-}
-
-.ops-kpi__unit {
-  color: var(--tx-bui-ink-3, #86898f);
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0;
-}
-
-/* A fixed box, so the tile keeps its size before the strip draws. */
-.ops-kpi__spark {
-  display: block;
-  min-width: 0;
-  height: 26px;
-  flex: 1;
-  margin-bottom: 3px;
-}
-
-.ops-kpi__delta {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 4px;
-  overflow: hidden;
-  color: var(--tx-bui-ink-2, #b4b7bd);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.ops-kpi.is-up .ops-kpi__delta {
-  color: var(--tx-bui-green, #3ecf7c);
-}
-
-.ops-kpi.is-down .ops-kpi__delta {
-  color: var(--tx-bui-orange, #ff9a3d);
-}
-
-.ops-kpi__arrow {
-  flex: none;
-  font-size: 12px;
-}
-
-.ops-kpi__versus {
-  overflow: hidden;
-  color: var(--tx-bui-ink-3, #86898f);
-  text-overflow: ellipsis;
-}
-
-/* Panels ------------------------------------------------------------------- */
-
-.ops__middle,
-.ops__bottom {
-  display: grid;
-  gap: var(--ops-gap);
-  min-height: 0;
-}
-
-.ops__middle {
-  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
-}
-
-.ops__bottom {
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 0.9fr) minmax(0, 1fr);
-}
-
-/* Padding 10 + title row 20 + gap 8 + padding 10 = PANEL_CHROME.column. */
-.ops-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  overflow: hidden;
-}
-
-.ops-panel__head {
-  display: flex;
-  height: 20px;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ops-panel__title {
-  overflow: hidden;
-  font-size: 12.5px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ops-panel__sub {
-  flex: none;
-  color: var(--tx-bui-ink-3, #86898f);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Map ---------------------------------------------------------------------- */
-
-/* The dark land fill (#2b2c31) sits too close to the panel's own surface to
-   read; one step lighter, still derived from the scope's tokens. */
-.ops-map__stage {
-  --tx-chart-map-area: color-mix(in srgb, var(--tx-bui-ink, #e9eaec) 11%, var(--tx-bui-surface, #18191b));
-
-  position: relative;
-  flex: none;
-}
-
-.ops-map__note {
-  display: grid;
-  height: 100%;
-  place-items: center;
-  margin: 0;
-  color: var(--tx-bui-ink-2, #b4b7bd);
-  font-size: 12px;
-}
-
-/* No transition on the radius here: bubbles jump with each refresh, which on a
-   wall reads as "new data" rather than a stutter. */
-.ops-map__stage :deep(.tx-map__bubble) {
-  cursor: pointer;
-}
-
-.ops-tip {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  color: var(--tx-bui-ink, #e9eaec);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.ops-tip strong {
-  font-weight: 600;
-}
-
-.ops-tip__muted {
-  color: var(--tx-bui-ink-3, #86898f);
-}
-
-/* Focus -------------------------------------------------------------------- */
-
-/* Every page reserves the same prose height, so rotating never shifts the card. */
-.ops-focus :deep(.tx-bui-insight-cards__prose) {
-  min-height: calc(12.5px * 1.625 * 2);
-}
-
-.ops-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ops-card__metrics {
-  display: flex;
-  gap: 18px;
-}
-
-.ops-card__chart {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px 2px;
-  border-radius: 8px;
-  background: var(--tx-bui-inset, #141517);
-  box-shadow: var(--tx-bui-shadow-hairline, 0 0 0 1px #2a2b2e);
-}
-
-.ops-card__caption {
-  color: var(--tx-bui-ink-3, #86898f);
-  font-size: 11px;
-}
-
-.ops-card__spark {
-  height: 40px;
-}
-
-.ops-rank {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.ops-rank__row {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) minmax(40px, 1.2fr) auto;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-}
-
-.ops-rank__index {
-  color: var(--tx-bui-ink-3, #86898f);
-  font-variant-numeric: tabular-nums;
-}
-
-.ops-rank__name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ops-rank__bar {
-  height: 6px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--tx-bui-field, #232427);
-}
-
-.ops-rank__fill {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--tx-chart-categorical-1, #4290f0);
-}
-
-.ops-rank__count {
-  color: var(--tx-bui-ink-2, #b4b7bd);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Sankey ------------------------------------------------------------------- */
-
-.ops-flow__stage {
-  position: relative;
-  min-height: 0;
-  flex: 1;
-}
-
-.ops-flow__stage :deep(.tx-sankey__label) {
-  font-size: 11px;
-}
-
-/* Health ------------------------------------------------------------------- */
-
-.ops-health__list {
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-  gap: 5px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.ops-health__row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 19px;
-  font-size: 12.5px;
-}
-
-.ops-health__dot {
-  position: relative;
-  display: inline-flex;
-  flex: none;
-}
-
-.ops-health__name {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ops-health__meta {
-  flex: none;
-  color: var(--tx-bui-ink-3, #86898f);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.ops-health__row.is-slow .ops-health__meta {
-  color: var(--tx-bui-orange, #ff9a3d);
-}
-
-.ops-health__more {
-  color: var(--tx-bui-ink-3, #86898f);
-  font-size: 12px;
-}
-
-/* Ticker ------------------------------------------------------------------- */
-
-.ops-events :deep(.ops-events__ticker) {
-  position: relative;
-  min-height: 0;
-  flex: 1;
-  overflow: hidden;
-}
-
-.ops-events :deep(.ops-events__ticker > ul) {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.ops-events__item {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 12px;
-  line-height: 18px;
-}
-
-/* A leaving row stops taking space, so the rest slide up under the new one. */
-.ops-events__item.tx-slide-fade-leave-active {
-  position: absolute;
-  right: 0;
-  left: 0;
-}
-
-.ops-events__time {
-  flex: none;
-  color: var(--tx-bui-ink-3, #86898f);
-  font-family: var(--tx-bui-font-mono, ui-monospace, monospace);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.ops-events__text {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--tx-bui-ink-2, #b4b7bd);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ops-events__item.is-alert .ops-events__text {
-  color: var(--tx-bui-orange, #ff9a3d);
-  font-weight: 500;
-}
-
-.ops-events__item.is-recover .ops-events__text {
-  color: var(--tx-bui-green, #3ecf7c);
-}
-
-/* Pulses: only while live, never under reduced motion ----------------------- */
-
-@media (prefers-reduced-motion: no-preference) {
-  .ops.is-live .ops__live-dot::after,
-  .ops.is-live .ops-health__row.is-slow .ops-health__dot::after {
-    position: absolute;
-    border-radius: 999px;
-    box-shadow: 0 0 0 2px currentColor;
-    content: '';
-    inset: -3px;
-    animation: ops-pulse 1.6s ease-out infinite;
-  }
-
-  .ops.is-live .ops-health__row.is-slow .ops-health__dot {
-    color: var(--tx-bui-orange, #ff9a3d);
-  }
-}
-
-@keyframes ops-pulse {
-  from {
-    opacity: 0.7;
-    transform: scale(0.6);
-  }
-
-  to {
-    opacity: 0;
-    transform: scale(1.8);
-  }
-}
-
-/* Breakpoints -------------------------------------------------------------- */
-
-/* Narrow: one column that scrolls inside the stage. The rows have to be
-   max-content: auto rows in a grid of definite height only grow into the free
-   space, so with more content than stage they were squeezed below it and the
-   panels overlapped instead of scrolling. */
-@container template (max-width: 639.98px) {
-  .ops {
-    grid-template-rows: none;
-    grid-auto-rows: max-content;
-    align-content: start;
-    overflow-x: hidden;
-    overflow-y: auto;
-    scrollbar-width: thin;
-  }
-
-  .ops__head {
-    flex-wrap: wrap;
-    row-gap: 8px;
-  }
-
-  .ops__spacer {
-    display: none;
-  }
-
-  .ops__kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .ops-kpi {
-    min-height: 88px;
-  }
-
-  .ops__middle,
-  .ops__bottom {
-    grid-template-columns: minmax(0, 1fr);
-    grid-auto-rows: max-content;
-  }
-
-  .ops-flow__stage {
-    flex: none;
-    height: 200px;
-  }
-
-  /* At least four rows of events, however the ticker is mid-transition. */
-  .ops-events :deep(.ops-events__ticker) {
-    flex: none;
-    min-height: calc(4 * 18px + 3 * 4px);
-  }
-}
-
-@container template (min-width: 960px) {
-  .ops {
-    --ops-pad: 16px;
-    --ops-gap: 12px;
-  }
-
-  .ops__title {
-    font-size: 15px;
-  }
-
-  .ops__kpis {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-  }
-
-  .ops-kpi {
-    padding: 12px 14px;
-  }
-
-  .ops-kpi__value {
-    font-size: 32px;
-  }
-
-  .ops-kpi__spark {
-    height: 32px;
-  }
-
-  .ops__middle {
-    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
-  }
-
-  .ops__bottom {
-    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1.1fr);
-  }
-
-  /* Padding 12 + title row 20 + gap 12 + padding 12 = PANEL_CHROME.wide. */
-  .ops-panel {
-    gap: 12px;
-    padding: 12px 16px;
-  }
-
-  .ops-panel__title {
-    font-size: 13px;
-  }
-
-  .ops-health__list {
-    gap: 8px;
-  }
-
-  .ops-health__row {
-    font-size: 13px;
-  }
-
-  .ops-events__item {
-    font-size: 12.5px;
-    line-height: 20px;
-  }
-
-  .ops-card__spark {
-    height: 64px;
-  }
-}
-
-@container template (min-width: 1200px) {
-  .ops-kpi__value {
-    font-size: 40px;
-  }
-
-  .ops-kpi__spark {
-    height: 38px;
-  }
-}
-</style>

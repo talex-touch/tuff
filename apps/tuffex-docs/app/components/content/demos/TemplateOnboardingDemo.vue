@@ -1130,6 +1130,14 @@ onBeforeUnmount(() => {
 })
 
 defineExpose({ resetDemo })
+
+function isNarrow(width: number): boolean {
+  return width > 0 && width < 640
+}
+
+const RAIL_BG = 'radial-gradient(90% 55% at 0% 0%, color-mix(in srgb, var(--tx-color-primary) var(--wp-primary), transparent), transparent 72%), radial-gradient(70% 50% at 100% 42%, color-mix(in srgb, var(--tx-color-success) var(--wp-success), transparent), transparent 72%), radial-gradient(90% 50% at 30% 100%, color-mix(in srgb, var(--tx-color-danger) var(--wp-danger), transparent), transparent 72%), var(--tx-bg-color-page)'
+const DONE_DESK_BG = 'radial-gradient(70% 80% at 15% 20%, color-mix(in srgb, var(--tx-color-primary) 36%, transparent), transparent 70%), radial-gradient(60% 70% at 90% 90%, color-mix(in srgb, var(--tx-color-warning) 28%, transparent), transparent 70%), var(--tx-bg-color-page)'
+const PREVIEW_DESK_BG = 'radial-gradient(70% 80% at 15% 20%, color-mix(in srgb, var(--tx-color-primary) 42%, transparent), transparent 70%), radial-gradient(60% 70% at 90% 90%, color-mix(in srgb, var(--tx-color-warning) 34%, transparent), transparent 70%), var(--tx-bg-color-page)'
 </script>
 
 <template>
@@ -1137,27 +1145,48 @@ defineExpose({ resetDemo })
     <template #default="{ width }">
       <div
         ref="rootRef"
-        class="onb"
-        :class="{ 'is-narrow': width > 0 && width < 640, 'is-wide': width >= 960, 'has-preview': width >= 1200 }"
+        class="relative grid h-full min-h-0 min-w-0 overflow-hidden bg-tx-base text-[13px] text-tx-primary [--onb-line:var(--tx-border-color-lighter)]"
+        :class="isNarrow(width)
+          ? 'grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]'
+          : width >= 1200
+            ? 'grid-cols-[300px_minmax(0,1fr)_380px]'
+            : width >= 960
+              ? 'grid-cols-[300px_minmax(0,1fr)]'
+              : 'grid-cols-[264px_minmax(0,1fr)]'"
+        :style="siteDark
+          ? { '--wp-primary': '20%', '--wp-success': '10%', '--wp-danger': '9%' }
+          : { '--wp-primary': '26%', '--wp-success': '16%', '--wp-danger': '14%' }"
         @pointerdown="onPointerdown"
         @keydown="onKeydown"
         @keyup="onKeyup"
         @focusout="onFocusout"
       >
         <!-- ─── brand rail (≥ 640) ─── -->
-        <aside v-if="!(width > 0 && width < 640)" class="onb__rail">
-          <div class="onb__brand">
+        <aside
+          v-if="!isNarrow(width)"
+          class="flex min-h-0 flex-col overflow-x-hidden overflow-y-auto [box-shadow:inset_-1px_0_0_var(--onb-line)]"
+          :class="width >= 960 ? 'gap-[22px] px-[26px] pb-5 pt-7' : 'gap-[18px] px-5 pb-4 pt-[22px]'"
+          :style="{ background: RAIL_BG }"
+        >
+          <div class="flex flex-col gap-2">
             <!-- The logo's own aria-label is hard-coded English; the name is
                  already the heading beside it. -->
-            <span class="onb__logo" :style="{ '--onb-logo': `${width >= 960 ? 72 : 56}px` }" aria-hidden="true">
+            <span
+              class="mb-1 block"
+              :class="width >= 960 ? 'h-[72px] w-[72px]' : 'h-14 w-14'"
+              aria-hidden="true"
+            >
               <TxTuffLogoStroke v-if="entered" :key="introKey" :size="width >= 960 ? 72 : 56" mode="once" />
             </span>
-            <h2 class="onb__welcome">
-              <span class="onb__sr">{{ copy.welcome }}</span>
+            <h2
+              class="m-0 flex items-center font-semibold leading-[1.3]"
+              :class="width >= 960 ? 'min-h-11 text-[32px]' : 'min-h-[34px] text-2xl'"
+            >
+              <span class="sr-only">{{ copy.welcome }}</span>
               <TxKeyframeStrokeText
                 v-if="entered"
                 :key="introKey"
-                class="onb__welcome-stroke"
+                class="max-w-full"
                 aria-hidden="true"
                 :text="copy.welcome"
                 :font-size="width >= 960 ? 32 : 24"
@@ -1166,9 +1195,12 @@ defineExpose({ resetDemo })
                 stroke-color="var(--tx-color-primary)"
                 fill-color="var(--tx-text-color-primary)"
               />
-              <span v-else class="onb__welcome-still" aria-hidden="true">{{ copy.welcome }}</span>
+              <span v-else class="opacity-0" aria-hidden="true">{{ copy.welcome }}</span>
             </h2>
-            <p class="onb__tagline">
+            <p
+              class="m-0 leading-[1.55] text-tx-regular"
+              :class="width >= 960 ? 'text-sm' : 'text-[13px]'"
+            >
               <TxGlowText v-if="glowOn" mode="text-clip" :repeat="false" :active="!reducedMotion" color="var(--tx-color-primary)" :duration-ms="1800">
                 {{ copy.tagline }}
               </TxGlowText>
@@ -1178,7 +1210,7 @@ defineExpose({ resetDemo })
             </p>
           </div>
 
-          <TxSteps class="onb__steps" direction="vertical" size="small" :active="step" :aria-label="copy.stepsLabel">
+          <TxSteps class="[&_.tx-step\_\_description]:truncate" direction="vertical" size="small" :active="step" :aria-label="copy.stepsLabel">
             <TxStep
               v-for="(key, index) in STEPS"
               :key="key"
@@ -1190,7 +1222,7 @@ defineExpose({ resetDemo })
             />
           </TxSteps>
 
-          <div class="onb__rail-foot">
+          <div class="mt-auto flex">
             <TxButton data-onb-tour size="sm" variant="ghost" :icon="touring ? 'i-carbon-stop' : 'i-carbon-play'" @click="toggleTour">
               {{ touring ? copy.stop : copy.watch }}
             </TxButton>
@@ -1198,16 +1230,22 @@ defineExpose({ resetDemo })
         </aside>
 
         <!-- ─── narrow header ─── -->
-        <header v-else class="onb__top">
-          <div class="onb__top-row">
+        <header v-else class="flex flex-col gap-2 bg-tx-canvas px-3 pb-2 pt-2.5 [box-shadow:inset_0_-1px_0_var(--onb-line)]">
+          <div class="flex items-center gap-2.5">
             <TxIconChip :size="26" :radius="8" tone="ink" :font-size="12">
               T
             </TxIconChip>
-            <span class="onb__top-title">{{ copy.setup }}</span>
-            <span class="onb__count">{{ copy.stepOf(step + 1, STEPS.length) }}</span>
+            <span class="min-w-0 flex-1 text-sm font-semibold">{{ copy.setup }}</span>
+            <span class="text-xs tabular-nums text-tx-subtle">{{ copy.stepOf(step + 1, STEPS.length) }}</span>
             <TxIconButton data-onb-tour size="sm" :icon="touring ? 'i-carbon-stop' : 'i-carbon-play'" :label="touring ? copy.stop : copy.watch" @click="toggleTour" />
           </div>
-          <TxSteps class="onb__steps onb__steps--row" direction="horizontal" size="small" :active="step" :aria-label="copy.stepsLabel">
+          <TxSteps
+            class="[&_.tx-step\_\_content]:absolute [&_.tx-step\_\_content]:h-px [&_.tx-step\_\_content]:w-px [&_.tx-step\_\_content]:overflow-hidden [&_.tx-step\_\_content]:whitespace-nowrap [&_.tx-step\_\_content]:[clip:rect(0,0,0,0)]"
+            direction="horizontal"
+            size="small"
+            :active="step"
+            :aria-label="copy.stepsLabel"
+          >
             <TxStep
               v-for="(key, index) in STEPS"
               :key="key"
@@ -1220,32 +1258,50 @@ defineExpose({ resetDemo })
         </header>
 
         <!-- ─── the step pane ─── -->
-        <main class="onb__main">
-          <div class="onb__progress">
-            <TxProgressBar class="onb__bar" :percentage="progressPct" height="4px" :aria-label="copy.progress" />
-            <span class="onb__count onb__count--bar">{{ copy.stepOf(step + 1, STEPS.length) }}</span>
+        <main class="relative flex min-h-0 min-w-0 flex-col bg-tx-base">
+          <div
+            class="flex shrink-0 items-center gap-3"
+            :class="isNarrow(width) ? 'px-3 pb-0 pt-2.5' : width >= 960 ? 'px-8 pb-0 pt-5' : 'px-6 pb-0 pt-4'"
+          >
+            <TxProgressBar class="min-w-0 flex-1" :percentage="progressPct" height="4px" :aria-label="copy.progress" />
+            <span :class="isNarrow(width) ? 'hidden' : 'text-xs tabular-nums text-tx-subtle'">{{ copy.stepOf(step + 1, STEPS.length) }}</span>
           </div>
 
-          <div ref="scrollRef" class="onb__scroll">
-            <TxTransition preset="slide-fade" :appear="false" class="onb__stage">
+          <div ref="scrollRef" class="min-h-0 flex-1 overflow-y-auto">
+            <TxTransition
+              preset="slide-fade"
+              :appear="false"
+              class="mx-auto box-border"
+              :class="isNarrow(width) ? 'max-w-[440px] px-3 pb-5 pt-3.5' : width >= 960 ? 'max-w-[540px] px-6 pb-6 pt-7' : 'max-w-[440px] px-6 pb-6 pt-4'"
+            >
               <!-- 1 · sign in -->
-              <section v-if="stepKey === 'signin'" key="signin" class="onb__step">
-                <header class="onb__head">
-                  <h3 ref="headingRef" tabindex="-1">
+              <section v-if="stepKey === 'signin'" key="signin" class="flex flex-col gap-3">
+                <header class="mb-1 flex flex-col gap-1">
+                  <h3
+                    ref="headingRef"
+                    class="m-0 flex items-center gap-2 text-lg font-semibold leading-[1.35] focus:outline-none focus-visible:rounded-md focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-[3px]"
+                    tabindex="-1"
+                  >
                     {{ copy.signin.title }}
                   </h3>
-                  <p>{{ copy.signin.subtitle }}</p>
+                  <p class="m-0 text-[13px] leading-[1.55] text-tx-regular">
+                    {{ copy.signin.subtitle }}
+                  </p>
                 </header>
 
-                <div v-if="account" class="onb__signed">
+                <div v-if="account" class="flex items-center gap-2.5">
                   <TxStatusBadge :text="account === 'offline' ? copy.signin.offlineState : copy.signin.signedIn(copy.methods[account])" status="success" size="sm" />
-                  <button type="button" class="onb__text-button" @click="changeMethod">
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded-md border-0 bg-transparent px-1 py-0.5 font-inherit text-xs text-tx-brand hover:underline"
+                    @click="changeMethod"
+                  >
                     {{ copy.signin.change }}
                   </button>
                 </div>
 
-                <div class="onb__passkey">
-                  <TxBorderBeam class="onb__beam" size="sm" :theme="siteBeamTheme" :active="beamOn && !reducedMotion" :border-radius="10">
+                <div class="relative rounded-xl has-[:focus-visible]:[outline:2px_solid_var(--tx-color-primary)] has-[:focus-visible]:outline-offset-2 [&_.tx-button\_\_inner]:gap-2">
+                  <TxBorderBeam class="block" size="sm" :theme="siteBeamTheme" :active="beamOn && !reducedMotion" :border-radius="10">
                     <TxButton
                       block
                       size="lg"
@@ -1259,21 +1315,24 @@ defineExpose({ resetDemo })
                       {{ copy.signin.passkey }}
                     </TxButton>
                   </TxBorderBeam>
-                  <TxBadge class="onb__last" variant="primary">
+                  <TxBadge class="pointer-events-none absolute right-3 top-1/2 z-[2] -translate-y-1/2 px-1.5 py-px text-[11px]" variant="primary">
                     {{ copy.signin.lastUsed }}
                   </TxBadge>
                 </div>
-                <p :id="passkeyHintId" class="onb__hint" aria-live="polite">
+                <p :id="passkeyHintId" class="m-0 text-xs leading-[1.5] text-tx-subtle empty:hidden" aria-live="polite">
                   {{ pending === 'passkey' ? copy.signin.passkeyPrompt : pending === 'github' || pending === 'linuxdo' ? copy.signin.redirect : copy.signin.passkeyHint }}
                 </p>
 
-                <div class="onb__oauth">
+                <div
+                  class="grid gap-2.5 [&_.tx-button\_\_inner]:gap-2"
+                  :class="isNarrow(width) ? 'grid-cols-1' : 'grid-cols-2'"
+                >
                   <TxButton variant="secondary" :loading="pending === 'github'" :disabled="busy && pending !== 'github'" @click="signIn('github')">
                     <i class="i-carbon-logo-github" aria-hidden="true" />
                     GitHub
                   </TxButton>
                   <TxButton variant="secondary" :loading="pending === 'linuxdo'" :disabled="busy && pending !== 'linuxdo'" @click="signIn('linuxdo')">
-                    <svg class="onb__linuxdo" viewBox="0 0 120 120" aria-hidden="true">
+                    <svg class="h-4 w-4 shrink-0" viewBox="0 0 120 120" aria-hidden="true">
                       <clipPath :id="linuxdoClip">
                         <circle cx="60" cy="60" r="47" />
                       </clipPath>
@@ -1286,14 +1345,17 @@ defineExpose({ resetDemo })
                   </TxButton>
                 </div>
 
-                <div class="onb__or" role="presentation">
+                <div
+                  class="flex items-center gap-3 text-xs text-tx-subtle before:h-px before:flex-1 before:bg-[var(--onb-line)] before:content-[''] after:h-px after:flex-1 after:bg-[var(--onb-line)] after:content-['']"
+                  role="presentation"
+                >
                   <span>{{ copy.signin.or }}</span>
                 </div>
 
                 <TxForm
                   v-if="!magicSent"
                   ref="formRef"
-                  class="onb__email"
+                  class="[--tx-form-gap:10px] [&_.tx-input]:w-full"
                   :model="emailForm"
                   :rules="emailRules"
                   label-position="top"
@@ -1316,15 +1378,19 @@ defineExpose({ resetDemo })
                     {{ copy.signin.continueEmail }}
                   </TxButton>
                 </TxForm>
-                <div v-else class="onb__sent" role="status">
+                <div
+                  v-else
+                  class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-2.5 rounded-xl bg-tx-recessed p-3.5 [box-shadow:inset_0_0_0_1px_var(--onb-line)]"
+                  role="status"
+                >
                   <TxIconChip :size="32" :radius="9" tone="accent" variant="soft">
                     <i class="i-carbon-email" />
                   </TxIconChip>
-                  <div class="onb__sent-text">
-                    <strong>{{ copy.signin.sentTitle }}</strong>
-                    <span>{{ copy.signin.sentBody(emailForm.email) }}</span>
+                  <div class="flex flex-col gap-0.5">
+                    <strong class="text-[13px] font-semibold">{{ copy.signin.sentTitle }}</strong>
+                    <span class="text-xs leading-[1.5] text-tx-regular">{{ copy.signin.sentBody(emailForm.email) }}</span>
                   </div>
-                  <div class="onb__sent-actions">
+                  <div class="col-span-full flex flex-wrap justify-end gap-2">
                     <TxButton size="sm" variant="ghost" @click="changeEmail">
                       {{ copy.signin.changeEmail }}
                     </TxButton>
@@ -1334,48 +1400,59 @@ defineExpose({ resetDemo })
                   </div>
                 </div>
 
-                <div class="onb__offline">
+                <div class="flex items-start gap-2 pt-3 [box-shadow:inset_0_1px_0_var(--onb-line)] [&_.tx-button]:shrink-0">
                   <TxButton size="sm" variant="ghost" icon="i-carbon-cloud-offline" :disabled="busy" @click="goOffline">
                     {{ copy.signin.offline }}
                   </TxButton>
-                  <span>{{ copy.signin.offlineDesc }}</span>
+                  <span class="pt-1 text-xs leading-[1.5] text-tx-subtle">{{ copy.signin.offlineDesc }}</span>
                 </div>
               </section>
 
               <!-- 2 · workspace -->
-              <section v-else-if="stepKey === 'workspace'" key="workspace" class="onb__step">
-                <header class="onb__head">
-                  <h3 ref="headingRef" tabindex="-1">
+              <section v-else-if="stepKey === 'workspace'" key="workspace" class="flex flex-col gap-3">
+                <header class="mb-1 flex flex-col gap-1">
+                  <h3
+                    ref="headingRef"
+                    class="m-0 flex items-center gap-2 text-lg font-semibold leading-[1.35] focus:outline-none focus-visible:rounded-md focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-[3px]"
+                    tabindex="-1"
+                  >
                     {{ copy.workspace.title }}
                   </h3>
-                  <p>{{ copy.workspace.subtitle }}</p>
+                  <p class="m-0 text-[13px] leading-[1.55] text-tx-regular">
+                    {{ copy.workspace.subtitle }}
+                  </p>
                 </header>
 
-                <TxRadioGroup v-model="wsMode" class="onb__cards" type="card" :direction="width > 0 && width < 640 ? 'column' : 'row'" :disabled="busy">
+                <TxRadioGroup
+                  v-model="wsMode"
+                  class="w-full gap-2.5 [&_.tx-radio]:min-w-0 [&_.tx-radio]:flex-1"
+                  type="card"
+                  :direction="isNarrow(width) ? 'column' : 'row'"
+                  :disabled="busy"
+                >
                   <TxRadio value="create">
-                    <span class="onb__card-title">
+                    <span class="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] font-semibold text-tx-primary">
                       <i class="i-carbon-workspace" aria-hidden="true" />
                       {{ copy.workspace.create }}
                     </span>
-                    <span class="onb__card-desc">{{ copy.workspace.createDesc }}</span>
+                    <span class="text-xs leading-[1.45] text-tx-subtle">{{ copy.workspace.createDesc }}</span>
                   </TxRadio>
                   <TxRadio value="join">
-                    <span class="onb__card-title">
+                    <span class="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] font-semibold text-tx-primary">
                       <i class="i-carbon-user-multiple" aria-hidden="true" />
                       {{ copy.workspace.join }}
                     </span>
-                    <span class="onb__card-desc">{{ copy.workspace.joinDesc }}</span>
+                    <span class="text-xs leading-[1.45] text-tx-subtle">{{ copy.workspace.joinDesc }}</span>
                   </TxRadio>
                 </TxRadioGroup>
 
-                <div v-if="wsMode === 'create'" class="onb__panel">
-                  <div class="onb__ws-row">
-                    <label class="onb__field onb__field--grow">
-                      <span class="onb__label">{{ copy.workspace.name }}</span>
+                <div v-if="wsMode === 'create'" class="flex flex-col gap-3">
+                  <div class="flex items-end gap-3">
+                    <label class="flex min-w-0 flex-1 flex-col gap-1.5">
+                      <span class="text-[13px] text-tx-regular">{{ copy.workspace.name }}</span>
                       <TxInput v-model="wsName" :placeholder="copy.workspace.defaultName" clearable />
                     </label>
                     <TxAvatar
-                      class="onb__ws-avatar"
                       :name="wsName.trim() || copy.workspace.defaultName"
                       :size="40"
                       shape="rounded"
@@ -1383,39 +1460,39 @@ defineExpose({ resetDemo })
                       :text-color="SWATCH_TINT[wsSwatch].ink"
                     />
                   </div>
-                  <div class="onb__field">
-                    <span :id="swatchLabelId" class="onb__label">{{ copy.workspace.color }}</span>
+                  <div class="flex min-w-0 flex-col gap-1.5">
+                    <span :id="swatchLabelId" class="text-[13px] text-tx-regular">{{ copy.workspace.color }}</span>
                     <TxFlatRadio v-model="wsSwatch" size="sm" :aria-labelledby="swatchLabelId">
                       <TxFlatRadioItem v-for="swatch in SWATCHES" :key="swatch" :value="swatch" :label="copy.workspace.swatches[swatch]">
                         <template #icon>
-                          <span class="onb__swatch" :style="{ '--onb-swatch': SWATCH_TINT[swatch].ink }" />
+                          <span class="inline-block h-2.5 w-2.5 rounded-full" :style="{ background: SWATCH_TINT[swatch].ink }" />
                         </template>
                       </TxFlatRadioItem>
                     </TxFlatRadio>
                   </div>
-                  <div class="onb__field">
-                    <span class="onb__label">{{ copy.workspace.invites }}</span>
+                  <div class="flex min-w-0 flex-col gap-1.5">
+                    <span class="text-[13px] text-tx-regular">{{ copy.workspace.invites }}</span>
                     <TxTagInput
                       :model-value="invites"
                       :max="5"
                       :placeholder="copy.workspace.invitePlaceholder"
                       @update:model-value="onInvites"
                     />
-                    <span class="onb__hint is-warning" aria-live="polite">
+                    <span class="m-0 text-xs leading-[1.5] text-[color-mix(in_srgb,var(--tx-color-warning)_55%,var(--tx-text-color-primary))] empty:hidden" aria-live="polite">
                       {{ ignoredInvites.length ? copy.workspace.ignored(ignoredInvites.join(zh ? '、' : ', ')) : '' }}
                     </span>
                   </div>
                 </div>
 
-                <TxCard v-else class="onb__invite" :radius="14" :padding="14">
-                  <div class="onb__invite-row">
+                <TxCard v-else :radius="14" :padding="14">
+                  <div class="flex items-center gap-3">
                     <TxAvatar :name="personName(TEAM[0]!.name)" :size="36" :background-color="SWATCH_TINT.primary.bg" :text-color="SWATCH_TINT.primary.ink" />
-                    <div class="onb__invite-text">
-                      <strong>{{ copy.workspace.inviteTitle }}</strong>
-                      <span>{{ copy.workspace.inviteMeta }}</span>
+                    <div class="flex min-w-0 flex-col gap-0.5">
+                      <strong class="text-[13px] font-semibold">{{ copy.workspace.inviteTitle }}</strong>
+                      <span class="text-xs text-tx-subtle">{{ copy.workspace.inviteMeta }}</span>
                     </div>
                   </div>
-                  <div class="onb__invite-row onb__invite-row--end">
+                  <div class="mt-3 flex items-center justify-between gap-3">
                     <TxAvatarGroup :max="4" :size="24" :overlap="6">
                       <TxAvatar
                         v-for="member in TEAM"
@@ -1434,31 +1511,37 @@ defineExpose({ resetDemo })
               </section>
 
               <!-- 3 · preferences -->
-              <section v-else-if="stepKey === 'prefs'" key="prefs" class="onb__step">
-                <header class="onb__head">
-                  <h3 ref="headingRef" tabindex="-1">
+              <section v-else-if="stepKey === 'prefs'" key="prefs" class="flex flex-col gap-3">
+                <header class="mb-1 flex flex-col gap-1">
+                  <h3
+                    ref="headingRef"
+                    class="m-0 flex items-center gap-2 text-lg font-semibold leading-[1.35] focus:outline-none focus-visible:rounded-md focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-[3px]"
+                    tabindex="-1"
+                  >
                     {{ copy.prefs.title }}
                   </h3>
-                  <p>{{ copy.prefs.subtitle }}</p>
+                  <p class="m-0 text-[13px] leading-[1.55] text-tx-regular">
+                    {{ copy.prefs.subtitle }}
+                  </p>
                 </header>
 
-                <div class="onb__row">
-                  <div class="onb__row-text">
-                    <span class="onb__row-title">{{ copy.prefs.hotkey }}</span>
-                    <span class="onb__row-desc">{{ copy.prefs.hotkeyDesc }}</span>
+                <div class="flex min-h-9 items-center justify-between gap-3" :class="isNarrow(width) ? 'flex-wrap' : ''">
+                  <div class="flex min-w-0 flex-col gap-0.5">
+                    <span class="text-[13px] font-medium">{{ copy.prefs.hotkey }}</span>
+                    <span class="text-xs text-tx-subtle">{{ copy.prefs.hotkeyDesc }}</span>
                   </div>
-                  <div class="onb__hotkey">
+                  <div class="flex shrink-0 items-center gap-2.5">
                     <!-- The ring only exists while the field listens: a
                          rotating border says "recording" without words. -->
-                    <TxGradientBorder v-if="recording || flashShortcut" class="onb__keys-ring" border-radius="10px" padding="3px 6px">
-                      <span class="onb__keys">
+                    <TxGradientBorder v-if="recording || flashShortcut" border-radius="10px" padding="3px 6px">
+                      <span class="inline-flex min-h-[26px] items-center gap-1 whitespace-nowrap text-xs text-tx-brand">
                         <template v-if="recording">{{ copy.prefs.listening }}</template>
                         <template v-else>
                           <TxKbd v-for="part in hotkeyParts(hotkey)" :key="part.id" size="md">{{ part.label }}</TxKbd>
                         </template>
                       </span>
                     </TxGradientBorder>
-                    <span v-else class="onb__keys onb__keys--rest">
+                    <span v-else class="inline-flex min-h-[26px] items-center gap-1 whitespace-nowrap px-1.5 py-[3px] text-xs text-tx-brand">
                       <TxKbd v-for="part in hotkeyParts(hotkey)" :key="part.id" size="md">{{ part.label }}</TxKbd>
                     </span>
                     <TxButton
@@ -1473,12 +1556,18 @@ defineExpose({ resetDemo })
                     </TxButton>
                   </div>
                 </div>
-                <p class="onb__hint onb__hint--tight" :class="{ 'is-warning': recordHint === 'modifier' || recordHint === 'reserved' }" aria-live="polite">
+                <p
+                  class="-mt-1.5 mb-0 text-xs leading-[1.5] empty:hidden"
+                  :class="recordHint === 'modifier' || recordHint === 'reserved'
+                    ? 'text-[color-mix(in_srgb,var(--tx-color-warning)_55%,var(--tx-text-color-primary))]'
+                    : 'text-tx-subtle'"
+                  aria-live="polite"
+                >
                   {{ copy.prefs.hints[recordHint] }}
                 </p>
 
-                <div class="onb__row">
-                  <span class="onb__row-title">{{ copy.prefs.theme }}</span>
+                <div class="flex min-h-9 items-center justify-between gap-3" :class="isNarrow(width) ? 'flex-wrap' : ''">
+                  <span class="text-[13px] font-medium">{{ copy.prefs.theme }}</span>
                   <TxFlatRadio v-model="theme" size="sm" :aria-label="copy.prefs.theme">
                     <TxFlatRadioItem value="light" :label="copy.prefs.themes.light" icon="i-carbon-sun" />
                     <TxFlatRadioItem value="dark" :label="copy.prefs.themes.dark" icon="i-carbon-moon" />
@@ -1486,8 +1575,8 @@ defineExpose({ resetDemo })
                   </TxFlatRadio>
                 </div>
 
-                <div class="onb__row">
-                  <span class="onb__row-title">{{ copy.prefs.language }}</span>
+                <div class="flex min-h-9 items-center justify-between gap-3" :class="isNarrow(width) ? 'flex-wrap' : ''">
+                  <span class="text-[13px] font-medium">{{ copy.prefs.language }}</span>
                   <TxFlatRadio v-model="lang" size="sm" :aria-label="copy.prefs.language">
                     <TxFlatRadioItem value="system" :label="copy.prefs.languages.system" />
                     <TxFlatRadioItem value="zh" :label="copy.prefs.languages.zh" />
@@ -1495,65 +1584,85 @@ defineExpose({ resetDemo })
                   </TxFlatRadio>
                 </div>
 
-                <div class="onb__field">
-                  <span class="onb__label">{{ copy.prefs.usage }}</span>
-                  <TxRadioGroup v-model="usage" class="onb__cards" type="card" :direction="width > 0 && width < 640 ? 'column' : 'row'">
+                <div class="flex min-w-0 flex-col gap-1.5">
+                  <span class="text-[13px] text-tx-regular">{{ copy.prefs.usage }}</span>
+                  <TxRadioGroup
+                    v-model="usage"
+                    class="w-full gap-2.5 [&_.tx-radio]:min-w-0 [&_.tx-radio]:flex-1"
+                    type="card"
+                    :direction="isNarrow(width) ? 'column' : 'row'"
+                  >
                     <TxRadio value="guided">
-                      <span class="onb__card-title">
+                      <span class="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] font-semibold text-tx-primary">
                         <i class="i-carbon-compass" aria-hidden="true" />
                         {{ copy.prefs.guided }}
                         <TxTag :label="copy.prefs.recommended" size="sm" variant="soft" />
                       </span>
-                      <span class="onb__card-desc">{{ copy.prefs.guidedDesc }}</span>
+                      <span class="text-xs leading-[1.45] text-tx-subtle">{{ copy.prefs.guidedDesc }}</span>
                     </TxRadio>
                     <TxRadio value="self">
-                      <span class="onb__card-title">
+                      <span class="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] font-semibold text-tx-primary">
                         <i class="i-carbon-idea" aria-hidden="true" />
                         {{ copy.prefs.self }}
                       </span>
-                      <span class="onb__card-desc">{{ copy.prefs.selfDesc }}</span>
+                      <span class="text-xs leading-[1.45] text-tx-subtle">{{ copy.prefs.selfDesc }}</span>
                     </TxRadio>
                   </TxRadioGroup>
                 </div>
 
-                <div class="onb__row">
-                  <div class="onb__row-text">
-                    <span class="onb__row-title">{{ copy.prefs.autoStart }}</span>
-                    <span class="onb__row-desc">{{ copy.prefs.autoStartDesc }}</span>
+                <div class="flex min-h-9 items-center justify-between gap-3" :class="isNarrow(width) ? 'flex-wrap' : ''">
+                  <div class="flex min-w-0 flex-col gap-0.5">
+                    <span class="text-[13px] font-medium">{{ copy.prefs.autoStart }}</span>
+                    <span class="text-xs text-tx-subtle">{{ copy.prefs.autoStartDesc }}</span>
                   </div>
                   <TuffSwitch v-model="autoStart" :aria-label="copy.prefs.autoStart" />
                 </div>
-                <div class="onb__row">
-                  <div class="onb__row-text">
-                    <span class="onb__row-title">{{ copy.prefs.tray }}</span>
-                    <span class="onb__row-desc">{{ copy.prefs.trayDesc }}</span>
+                <div class="flex min-h-9 items-center justify-between gap-3" :class="isNarrow(width) ? 'flex-wrap' : ''">
+                  <div class="flex min-w-0 flex-col gap-0.5">
+                    <span class="text-[13px] font-medium">{{ copy.prefs.tray }}</span>
+                    <span class="text-xs text-tx-subtle">{{ copy.prefs.trayDesc }}</span>
                   </div>
                   <TuffSwitch v-model="showTray" :aria-label="copy.prefs.tray" />
                 </div>
               </section>
 
               <!-- 4 · permissions -->
-              <section v-else-if="stepKey === 'perms'" key="perms" class="onb__step">
-                <header class="onb__head">
-                  <h3 ref="headingRef" tabindex="-1">
+              <section v-else-if="stepKey === 'perms'" key="perms" class="flex flex-col gap-3">
+                <header class="mb-1 flex flex-col gap-1">
+                  <h3
+                    ref="headingRef"
+                    class="m-0 flex items-center gap-2 text-lg font-semibold leading-[1.35] focus:outline-none focus-visible:rounded-md focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-[3px]"
+                    tabindex="-1"
+                  >
                     {{ copy.perms.title }}
                     <TxTag :label="copy.perms.simulated" size="sm" variant="soft" color="var(--tx-text-color-regular)" />
                   </h3>
-                  <p>{{ copy.perms.subtitle }}</p>
+                  <p class="m-0 text-[13px] leading-[1.55] text-tx-regular">
+                    {{ copy.perms.subtitle }}
+                  </p>
                 </header>
 
-                <p v-if="tourHint && perms.files !== 'granted'" class="onb__callout" role="status">
-                  <i class="i-carbon-information" aria-hidden="true" />
+                <p
+                  v-if="tourHint && perms.files !== 'granted'"
+                  class="m-0 flex items-start gap-2 rounded-[10px] bg-tx-primary-soft px-3 py-2.5 text-xs leading-[1.5] text-[color-mix(in_srgb,var(--tx-color-primary)_50%,var(--tx-text-color-primary))]"
+                  role="status"
+                >
+                  <i class="i-carbon-information mt-0.5 shrink-0 text-sm" aria-hidden="true" />
                   {{ copy.perms.tourHint }}
                 </p>
 
-                <ul class="onb__perms">
-                  <li v-for="key in PERM_KEYS" :key="key" class="onb__perm">
+                <ul class="m-0 flex list-none flex-col p-0">
+                  <li
+                    v-for="key in PERM_KEYS"
+                    :key="key"
+                    class="flex items-start gap-3 py-3 [&+&]:[box-shadow:inset_0_1px_0_var(--onb-line)]"
+                    :class="isNarrow(width) ? 'flex-wrap' : ''"
+                  >
                     <TxIconChip :size="32" :radius="9" :tone="PERM_META[key].tone" variant="soft">
                       <i :class="PERM_META[key].icon" />
                     </TxIconChip>
-                    <div class="onb__perm-text">
-                      <span class="onb__perm-title">
+                    <div class="flex min-w-0 flex-1 flex-col gap-[3px]">
+                      <span class="inline-flex items-center gap-1.5 text-[13px] font-semibold">
                         {{ copy.perms.rows[key].title }}
                         <TxTag
                           :label="PERM_META[key].required ? copy.perms.required : copy.perms.optional"
@@ -1562,12 +1671,18 @@ defineExpose({ resetDemo })
                           :color="PERM_META[key].required ? 'var(--tx-color-danger)' : 'var(--tx-text-color-regular)'"
                         />
                       </span>
-                      <span class="onb__perm-desc">{{ copy.perms.rows[key].desc }}</span>
-                      <span v-if="perms[key] === 'pending'" class="onb__perm-note">{{ copy.perms.granting }}</span>
-                      <span v-else-if="perms[key] === 'denied'" class="onb__perm-note is-danger">{{ copy.perms.deniedHint }}</span>
-                      <span v-else-if="key === 'screen' && perms.screen === 'granted'" class="onb__perm-note">{{ copy.perms.restart }}</span>
+                      <span class="text-xs leading-[1.5] text-tx-subtle">{{ copy.perms.rows[key].desc }}</span>
+                      <span v-if="perms[key] === 'pending'" class="text-xs leading-[1.5] text-tx-regular">{{ copy.perms.granting }}</span>
+                      <span
+                        v-else-if="perms[key] === 'denied'"
+                        class="text-xs leading-[1.5] text-[color-mix(in_srgb,var(--tx-color-danger)_55%,var(--tx-text-color-primary))]"
+                      >{{ copy.perms.deniedHint }}</span>
+                      <span v-else-if="key === 'screen' && perms.screen === 'granted'" class="text-xs leading-[1.5] text-tx-regular">{{ copy.perms.restart }}</span>
                     </div>
-                    <div class="onb__perm-side">
+                    <div
+                      class="flex shrink-0 gap-2"
+                      :class="isNarrow(width) ? 'w-full flex-row items-center justify-between pl-11' : 'flex-col items-end'"
+                    >
                       <TxStatusBadge :text="copy.perms.status[perms[key]]" :status="PERM_TONE[perms[key]]" size="sm" />
                       <TxButton
                         v-if="perms[key] !== 'granted'"
@@ -1583,24 +1698,28 @@ defineExpose({ resetDemo })
                   </li>
                 </ul>
 
-                <div class="onb__perm-summary">
+                <div class="flex items-center gap-3 text-xs tabular-nums text-tx-regular [&>:first-child]:min-w-0 [&>:first-child]:flex-1">
                   <TxProgressBar :percentage="Math.round((grantedCount / PERM_KEYS.length) * 100)" height="4px" :aria-label="copy.perms.summary(grantedCount, PERM_KEYS.length)" />
                   <span>{{ copy.perms.summary(grantedCount, PERM_KEYS.length) }}</span>
                 </div>
-                <p class="onb__privacy">
-                  <i class="i-carbon-locked" aria-hidden="true" />
+                <p class="m-0 flex items-start gap-2 text-xs leading-[1.55] text-tx-regular">
+                  <i class="i-carbon-locked mt-0.5 shrink-0 text-sm text-tx-subtle" aria-hidden="true" />
                   <span>{{ copy.perms.privacy }}</span>
                 </p>
-                <p class="onb__hint">
+                <p class="m-0 text-xs leading-[1.5] text-tx-subtle empty:hidden">
                   {{ copy.perms.jit }}
                 </p>
               </section>
 
               <!-- 5 · done -->
-              <section v-else key="done" class="onb__step onb__done">
-                <header class="onb__head">
-                  <h3 ref="headingRef" tabindex="-1" class="onb__done-title">
-                    <span class="onb__sr">{{ copy.done.title }}</span>
+              <section v-else key="done" class="flex flex-col gap-3">
+                <header class="mb-1 flex flex-col gap-1">
+                  <h3
+                    ref="headingRef"
+                    tabindex="-1"
+                    class="m-0 flex min-h-11 items-center gap-2 text-lg font-semibold leading-[1.35] focus:outline-none focus-visible:rounded-md focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-[3px] [&_.tx-keyframe-stroke-text]:max-w-full"
+                  >
+                    <span class="sr-only">{{ copy.done.title }}</span>
                     <TxKeyframeStrokeText
                       aria-hidden="true"
                       :text="copy.done.title"
@@ -1611,57 +1730,76 @@ defineExpose({ resetDemo })
                       fill-color="var(--tx-text-color-primary)"
                     />
                   </h3>
-                  <p>{{ copy.done.subtitle }}</p>
+                  <p class="m-0 text-[13px] leading-[1.55] text-tx-regular">
+                    {{ copy.done.subtitle }}
+                  </p>
                 </header>
 
-                <p class="onb__done-hint">
+                <p class="m-0 text-sm text-tx-regular">
                   <TxGlowText mode="text-clip" :repeat="false" :active="!reducedMotion" color="var(--tx-color-primary)" :duration-ms="1600" :delay-ms="700">
                     {{ copy.done.hint(combo) }}
                   </TxGlowText>
                 </p>
 
-                <div class="onb__bigkeys" role="group" :aria-label="copy.done.keysLabel(combo)">
+                <div class="flex justify-center gap-2.5 py-1.5" role="group" :aria-label="copy.done.keysLabel(combo)">
                   <TxKbd
                     v-for="part in heldParts"
                     :key="part.id"
-                    class="onb__bigkey"
-                    :class="{ 'is-lit': part.lit }"
+                    class="!rounded-xl !px-3.5 transition-transform duration-[120ms] ease-[var(--tx-ease-out-strong,cubic-bezier(0.23,1,0.32,1))] motion-reduce:transition-none"
+                    :class="[
+                      isNarrow(width) ? '!h-12 !min-w-12 !text-[19px]' : '!h-14 !min-w-14 !text-[22px]',
+                      part.lit ? 'translate-y-0.5' : '',
+                    ]"
                     size="md"
                     :tone="part.lit ? 'primary' : 'default'"
                   >
                     {{ part.label }}
                   </TxKbd>
                 </div>
-                <div class="onb__done-actions">
+                <div class="flex flex-wrap items-center justify-center gap-x-3 gap-y-2">
                   <TxButton size="sm" variant="secondary" icon="i-carbon-mac-command" :disabled="summoned || pressing" @click="simulatePress">
                     {{ copy.done.simulate }}
                   </TxButton>
-                  <span class="onb__hint" aria-live="polite">{{ summoned ? copy.done.summoned : copy.done.tryIt }}</span>
+                  <span class="m-0 text-xs leading-[1.5] text-tx-subtle empty:hidden" aria-live="polite">{{ summoned ? copy.done.summoned : copy.done.tryIt }}</span>
                 </div>
 
-                <div v-if="summoned && width < 1200" class="onb__done-desk">
+                <div
+                  v-if="summoned && width < 1200"
+                  class="rounded-2xl p-[18px] [box-shadow:inset_0_0_0_1px_var(--onb-line)]"
+                  :style="{ background: DONE_DESK_BG }"
+                >
                   <TxBorderBeam size="md" :theme="miniBeamTheme" :active="!reducedMotion" :border-radius="14">
                     <TemplateOnboardingCoreBox v-bind="miniProps" />
                   </TxBorderBeam>
                 </div>
 
-                <ul class="onb__summary">
+                <ul
+                  class="m-0 grid list-none gap-x-3 gap-y-1 p-0 [&_.tx-card-item]:[--tx-card-item-padding:6px_4px] [&_.tx-card-item\_\_subtitle]:text-tx-regular [&_.tx-card-item\_\_title]:font-medium"
+                  :class="isNarrow(width) ? 'grid-cols-1' : 'grid-cols-2'"
+                >
                   <li v-for="row in summaryRows" :key="row.id">
                     <TxCardItem :icon-class="row.icon" :title="row.title" :subtitle="row.value" :avatar-size="30" avatar-shape="rounded" />
                   </li>
                 </ul>
-                <p class="onb__hint">
+                <p class="m-0 text-xs leading-[1.5] text-tx-subtle empty:hidden">
                   {{ copy.done.change }}
                 </p>
               </section>
             </TxTransition>
           </div>
 
-          <footer class="onb__footer">
+          <footer
+            class="flex h-[60px] shrink-0 items-center gap-3 [box-shadow:inset_0_1px_0_var(--onb-line)] [&_.tx-button\_\_inner]:gap-1.5"
+            :class="isNarrow(width) ? 'px-3' : width >= 960 ? 'px-8' : 'px-6'"
+          >
             <TxButton size="sm" variant="ghost" icon="i-carbon-arrow-left" :disabled="step === 0 || busy" @click="back">
               {{ copy.back }}
             </TxButton>
-            <span class="onb__blocked" aria-live="polite">{{ blockedText }}</span>
+            <span
+              class="min-w-0 flex-1 truncate text-right text-xs text-tx-subtle"
+              :class="isNarrow(width) ? 'hidden' : ''"
+              aria-live="polite"
+            >{{ blockedText }}</span>
             <TxButton v-if="stepKey !== 'done'" size="sm" variant="primary" :disabled="!canContinue || busy" @click="next">
               {{ copy.next }}
               <i class="i-carbon-arrow-right" aria-hidden="true" />
@@ -1677,8 +1815,8 @@ defineExpose({ resetDemo })
           <!-- The panel keeps its box while closed (it fades rather than
                unmounts), so it is inert until it opens. -->
           <div
-            class="onb__note"
-            :class="{ 'is-open': noteOpen }"
+            class="absolute bottom-[72px] left-1/2 z-[5] w-[min(340px,calc(100%-24px))] -translate-x-1/2"
+            :class="noteOpen ? 'pointer-events-auto' : 'pointer-events-none'"
             :inert="noteOpen ? undefined : true"
             @mouseenter="holdNote('hover')"
             @mouseleave="releaseNote('hover')"
@@ -1686,13 +1824,13 @@ defineExpose({ resetDemo })
             @focusout="onNoteFocusOut"
           >
             <TxToastPanel :open="noteOpen" :tether="false" :stack="0" :aria-label="copy.latest">
-              <div v-if="noteShown" class="onb__note-body">
+              <div v-if="noteShown" class="flex items-center gap-2.5">
                 <TxIconChip :size="30" :radius="9" tone="accent" variant="soft">
                   <i class="i-carbon-checkmark-outline" />
                 </TxIconChip>
-                <div class="onb__note-text">
-                  <strong>{{ noteView.title }}</strong>
-                  <span>{{ noteView.body }}</span>
+                <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <strong class="text-[13px] font-medium">{{ noteView.title }}</strong>
+                  <span class="text-xs leading-[1.45] text-tx-subtle">{{ noteView.body }}</span>
                 </div>
               </div>
             </TxToastPanel>
@@ -1700,30 +1838,41 @@ defineExpose({ resetDemo })
         </main>
 
         <!-- ─── live preview (≥ 1200) ─── -->
-        <aside v-if="width >= 1200" class="onb__preview" :aria-label="copy.preview.title">
-          <header class="onb__preview-head">
-            <h3>{{ copy.preview.title }}</h3>
-            <p>{{ copy.preview.desc }}</p>
+        <aside
+          v-if="width >= 1200"
+          class="flex min-h-0 flex-col gap-3.5 overflow-y-auto bg-[color-mix(in_srgb,var(--tx-fill-color-lighter)_70%,var(--tx-bg-color))] px-5 py-6 [box-shadow:inset_1px_0_0_var(--onb-line)]"
+          :aria-label="copy.preview.title"
+        >
+          <header>
+            <h3 class="m-0 text-sm font-semibold">
+              {{ copy.preview.title }}
+            </h3>
+            <p class="m-0 mt-0.5 text-xs text-tx-subtle">
+              {{ copy.preview.desc }}
+            </p>
           </header>
-          <div class="onb__desk">
-            <div class="onb__desk-bar" aria-hidden="true">
-              <span class="onb__desk-brand">
+          <div
+            class="flex flex-col gap-4 overflow-hidden rounded-[14px] pb-4 [box-shadow:inset_0_0_0_1px_var(--onb-line)]"
+            :style="{ background: PREVIEW_DESK_BG }"
+          >
+            <div class="flex h-6 items-center justify-between bg-[color-mix(in_srgb,var(--tx-bg-color)_58%,transparent)] px-3 text-[11px] text-tx-regular" aria-hidden="true">
+              <span class="inline-flex items-center gap-1.5 font-semibold">
                 <TxIconChip :size="14" :radius="4" tone="ink" :font-size="9">T</TxIconChip>
                 Tuff
               </span>
               <span>12:04</span>
             </div>
-            <div class="onb__desk-stage">
+            <div class="px-[18px] pb-0 pt-[18px]">
               <TxBorderBeam v-if="summoned && stepKey === 'done'" size="md" :theme="miniBeamTheme" :active="!reducedMotion" :border-radius="14">
                 <TemplateOnboardingCoreBox v-bind="miniProps" />
               </TxBorderBeam>
               <TemplateOnboardingCoreBox v-else v-bind="miniProps" />
             </div>
-            <div class="onb__desk-perms">
+            <div class="flex flex-wrap justify-center gap-1.5 px-3">
               <TxStatusBadge v-for="key in PERM_KEYS" :key="key" :text="copy.preview.perm[key]" :status="PERM_TONE[perms[key]]" size="sm" />
             </div>
           </div>
-          <p class="onb__preview-summary">
+          <p class="m-0 text-xs leading-[1.6] text-tx-subtle">
             {{ previewSummary }}
           </p>
         </aside>
@@ -1731,970 +1880,3 @@ defineExpose({ resetDemo })
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.onb {
-  --onb-line: var(--tx-border-color-lighter, #ebeef5);
-  /* Wallpaper blobs: token hues, dimmer on the dark theme, where a saturated
-     wash reads as neon rather than light. */
-  --wp-primary: 26%;
-  --wp-success: 16%;
-  --wp-danger: 14%;
-
-  position: relative;
-  display: grid;
-  height: 100%;
-  min-width: 0;
-  grid-template-columns: 264px minmax(0, 1fr);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-.dark .onb {
-  --wp-primary: 20%;
-  --wp-success: 10%;
-  --wp-danger: 9%;
-}
-
-.onb.is-wide {
-  grid-template-columns: 300px minmax(0, 1fr);
-}
-
-.onb.has-preview {
-  grid-template-columns: 300px minmax(0, 1fr) 380px;
-}
-
-.onb.is-narrow {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-}
-
-.onb__sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-}
-
-/* ─── brand rail ─── */
-
-/* The wallpaper is the rail's own background, so it covers the visible rail
-   even when the rail scrolls. */
-.onb__rail {
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-  gap: 18px;
-  overflow: hidden auto;
-  padding: 22px 20px 16px;
-  background:
-    radial-gradient(90% 55% at 0% 0%, color-mix(in srgb, var(--tx-color-primary, #409eff) var(--wp-primary), transparent), transparent 72%),
-    radial-gradient(70% 50% at 100% 42%, color-mix(in srgb, var(--tx-color-success, #67c23a) var(--wp-success), transparent), transparent 72%),
-    radial-gradient(90% 50% at 30% 100%, color-mix(in srgb, var(--tx-color-danger, #f56c6c) var(--wp-danger), transparent), transparent 72%),
-    var(--tx-bg-color-page, #f2f3f5);
-  box-shadow: inset -1px 0 0 var(--onb-line);
-}
-
-.onb__brand {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.onb__logo {
-  display: block;
-  width: var(--onb-logo, 56px);
-  height: var(--onb-logo, 56px);
-  margin-bottom: 4px;
-}
-
-.onb__welcome {
-  display: flex;
-  min-height: 34px;
-  align-items: center;
-  margin: 0;
-  font-size: 24px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
-.onb__welcome-stroke {
-  max-width: 100%;
-}
-
-/* Holds the heading's line until the stroke mounts on entry. */
-.onb__welcome-still {
-  opacity: 0;
-}
-
-.onb__tagline {
-  margin: 0;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 13px;
-  line-height: 1.55;
-}
-
-.onb__steps :deep(.tx-step__description) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.onb__rail-foot {
-  display: flex;
-  margin-top: auto;
-}
-
-/* ─── narrow header ─── */
-
-.onb__top {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px 8px;
-  background: var(--tx-bg-color-page, #f2f3f5);
-  box-shadow: inset 0 -1px 0 var(--onb-line);
-}
-
-.onb__top-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.onb__top-title {
-  min-width: 0;
-  flex: 1;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.onb__count {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Five titles do not fit a phone row: the markers stay, the names go to the
-   accessibility tree only. */
-.onb__steps--row :deep(.tx-step__content) {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-}
-
-/* ─── step pane ─── */
-
-.onb__main {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  flex-direction: column;
-  background: var(--tx-bg-color, #ffffff);
-}
-
-.onb__progress {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 12px;
-  padding: 16px 24px 0;
-}
-
-.onb__bar {
-  min-width: 0;
-  flex: 1;
-}
-
-.onb.is-narrow .onb__count--bar {
-  display: none;
-}
-
-.onb.is-narrow .onb__progress {
-  padding: 10px 12px 0;
-}
-
-.onb__scroll {
-  min-height: 0;
-  flex: 1;
-  overflow-y: auto;
-}
-
-.onb__stage {
-  box-sizing: border-box;
-  max-width: 440px;
-  margin: 0 auto;
-  padding: 16px 24px 24px;
-}
-
-.onb.is-wide .onb__stage {
-  max-width: 540px;
-  padding-top: 28px;
-}
-
-.onb.is-narrow .onb__stage {
-  padding: 14px 12px 20px;
-}
-
-.onb__step {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.onb__head {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 4px;
-}
-
-.onb__head h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.onb__head h3:focus {
-  outline: none;
-}
-
-.onb__head h3:focus-visible {
-  border-radius: 6px;
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 3px;
-}
-
-.onb__head p {
-  margin: 0;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 13px;
-  line-height: 1.55;
-}
-
-.onb__hint {
-  margin: 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.onb__hint--tight {
-  margin-top: -6px;
-}
-
-.onb__hint.is-warning {
-  color: color-mix(in srgb, var(--tx-color-warning, #e6a23c) 55%, var(--tx-text-color-primary, #303133));
-}
-
-.onb__hint:empty {
-  display: none;
-}
-
-/* ─── sign in ─── */
-
-.onb__signed {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.onb__text-button {
-  padding: 2px 4px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--tx-color-primary, #409eff);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-}
-
-.onb__text-button:hover {
-  text-decoration: underline;
-}
-
-.onb__passkey {
-  position: relative;
-  border-radius: 12px;
-}
-
-/* The beam clips its content, the button's focus outline with it; the ring
-   is redrawn outside the clip. */
-.onb__passkey:has(:focus-visible) {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 2px;
-}
-
-.onb__beam {
-  display: block;
-}
-
-.onb__passkey :deep(.tx-button__inner) {
-  gap: 8px;
-}
-
-.onb__last {
-  position: absolute;
-  top: 50%;
-  right: 12px;
-  z-index: 2;
-  padding: 1px 6px;
-  font-size: 11px;
-  pointer-events: none;
-  transform: translateY(-50%);
-}
-
-.onb__oauth {
-  display: grid;
-  gap: 10px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.onb__oauth :deep(.tx-button__inner) {
-  gap: 8px;
-}
-
-.onb__linuxdo {
-  width: 16px;
-  height: 16px;
-  flex: none;
-}
-
-.onb__or {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.onb__or::before,
-.onb__or::after {
-  height: 1px;
-  flex: 1;
-  background: var(--onb-line);
-  content: '';
-}
-
-.onb__email {
-  --tx-form-gap: 10px;
-}
-
-.onb__email :deep(.tx-input) {
-  width: 100%;
-}
-
-.onb__sent {
-  display: grid;
-  align-items: start;
-  gap: 10px 12px;
-  grid-template-columns: auto minmax(0, 1fr);
-  padding: 14px;
-  border-radius: 12px;
-  background: var(--tx-fill-color-lighter, #fafafa);
-  box-shadow: inset 0 0 0 1px var(--onb-line);
-}
-
-.onb__sent-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.onb__sent-text strong {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.onb__sent-text span {
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.onb__sent-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-  grid-column: 1 / -1;
-}
-
-.onb__offline {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding-top: 12px;
-  box-shadow: inset 0 1px 0 var(--onb-line);
-}
-
-.onb__offline > span {
-  padding-top: 4px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.onb__offline :deep(.tx-button) {
-  flex: none;
-}
-
-/* ─── workspace ─── */
-
-.onb__cards {
-  width: 100%;
-  gap: 10px;
-}
-
-.onb__cards :deep(.tx-radio) {
-  min-width: 0;
-  flex: 1;
-}
-
-.onb__card-title {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 6px;
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.onb__card-desc {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.onb__panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.onb__ws-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-}
-
-.onb__field {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.onb__field--grow {
-  flex: 1;
-}
-
-.onb__label {
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 13px;
-}
-
-.onb__swatch {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--onb-swatch);
-}
-
-.onb__invite-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.onb__invite-row--end {
-  justify-content: space-between;
-  margin-top: 12px;
-}
-
-.onb__invite-text {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.onb__invite-text strong {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.onb__invite-text span {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-/* ─── preferences ─── */
-
-.onb__row {
-  display: flex;
-  min-height: 36px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.onb__row-text {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.onb__row-title {
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.onb__row-desc {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.onb__hotkey {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 10px;
-}
-
-.onb__keys {
-  display: inline-flex;
-  min-height: 26px;
-  align-items: center;
-  gap: 4px;
-  color: var(--tx-color-primary, #409eff);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-/* The same box the ring's padding gives it, so nothing moves when the ring
-   comes and goes. */
-.onb__keys--rest {
-  padding: 3px 6px;
-}
-
-/* ─── permissions ─── */
-
-.onb__callout {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--tx-color-primary-light-9, #ecf5ff);
-  color: color-mix(in srgb, var(--tx-color-primary, #409eff) 50%, var(--tx-text-color-primary, #303133));
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.onb__callout i {
-  flex: none;
-  margin-top: 2px;
-  font-size: 14px;
-}
-
-.onb__perms {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.onb__perm {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 12px 0;
-}
-
-.onb__perm + .onb__perm {
-  box-shadow: inset 0 1px 0 var(--onb-line);
-}
-
-.onb__perm-text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.onb__perm-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.onb__perm-desc {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.onb__perm-note {
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.onb__perm-note.is-danger {
-  color: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 55%, var(--tx-text-color-primary, #303133));
-}
-
-.onb__perm-side {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.onb__perm-summary {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.onb__perm-summary > :first-child {
-  min-width: 0;
-  flex: 1;
-}
-
-.onb__privacy {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin: 0;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  line-height: 1.55;
-}
-
-.onb__privacy i {
-  flex: none;
-  margin-top: 2px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 14px;
-}
-
-/* ─── done ─── */
-
-.onb__done-title {
-  min-height: 44px;
-}
-
-.onb__done-title :deep(.tx-keyframe-stroke-text) {
-  max-width: 100%;
-}
-
-.onb__done-hint {
-  margin: 0;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 14px;
-}
-
-.onb__bigkeys {
-  display: flex;
-  justify-content: center;
-  gap: 10px;
-  padding: 6px 0;
-}
-
-/* TxKbd tops out at 26px; the keycaps outrank its scoped size rule. */
-.onb .onb__bigkey {
-  min-width: 56px;
-  height: 56px;
-  padding: 0 14px;
-  border-radius: 12px;
-  font-size: 22px;
-  transition: transform 0.12s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.onb .onb__bigkey.is-lit {
-  transform: translateY(2px);
-}
-
-.onb__done-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 8px 12px;
-}
-
-.onb__done-desk {
-  padding: 18px;
-  border-radius: 16px;
-  background:
-    radial-gradient(70% 80% at 15% 20%, color-mix(in srgb, var(--tx-color-primary, #409eff) 36%, transparent), transparent 70%),
-    radial-gradient(60% 70% at 90% 90%, color-mix(in srgb, var(--tx-color-warning, #e6a23c) 28%, transparent), transparent 70%),
-    var(--tx-bg-color-page, #f2f3f5);
-  box-shadow: inset 0 0 0 1px var(--onb-line);
-}
-
-.onb__summary {
-  display: grid;
-  gap: 4px 12px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.onb__summary :deep(.tx-card-item) {
-  --tx-card-item-padding: 6px 4px;
-}
-
-.onb__summary :deep(.tx-card-item__title) {
-  font-weight: 500;
-}
-
-/* The values are what the reader checks here, so they get resting ink. */
-.onb__summary :deep(.tx-card-item__subtitle) {
-  color: var(--tx-text-color-regular, #606266);
-}
-
-/* ─── footer ─── */
-
-.onb__footer {
-  display: flex;
-  height: 60px;
-  flex: none;
-  align-items: center;
-  gap: 12px;
-  padding: 0 24px;
-  box-shadow: inset 0 1px 0 var(--onb-line);
-}
-
-.onb.is-narrow .onb__footer {
-  padding: 0 12px;
-}
-
-.onb__blocked {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.onb__footer :deep(.tx-button__inner) {
-  gap: 6px;
-}
-
-/* ─── feedback ─── */
-
-.onb__note {
-  position: absolute;
-  bottom: 72px;
-  left: 50%;
-  z-index: 5;
-  width: min(340px, calc(100% - 24px));
-  pointer-events: none;
-  transform: translateX(-50%);
-}
-
-.onb__note.is-open {
-  pointer-events: auto;
-}
-
-.onb__note-body {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.onb__note-text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.onb__note-text strong {
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.onb__note-text span {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-/* ─── live preview ─── */
-
-.onb__preview {
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-  gap: 14px;
-  overflow-y: auto;
-  padding: 24px 20px;
-  background: color-mix(in srgb, var(--tx-fill-color-lighter, #fafafa) 70%, var(--tx-bg-color, #ffffff));
-  box-shadow: inset 1px 0 0 var(--onb-line);
-}
-
-.onb__preview-head h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.onb__preview-head p {
-  margin: 2px 0 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.onb__desk {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  overflow: hidden;
-  padding-bottom: 16px;
-  border-radius: 14px;
-  background:
-    radial-gradient(70% 80% at 15% 20%, color-mix(in srgb, var(--tx-color-primary, #409eff) 42%, transparent), transparent 70%),
-    radial-gradient(60% 70% at 90% 90%, color-mix(in srgb, var(--tx-color-warning, #e6a23c) 34%, transparent), transparent 70%),
-    var(--tx-bg-color-page, #f2f3f5);
-  box-shadow: inset 0 0 0 1px var(--onb-line);
-}
-
-.onb__desk-bar {
-  display: flex;
-  height: 24px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 12px;
-  background: color-mix(in srgb, var(--tx-bg-color, #ffffff) 58%, transparent);
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 11px;
-}
-
-.onb__desk-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-}
-
-.onb__desk-stage {
-  padding: 18px 18px 0;
-}
-
-.onb__desk-perms {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 12px;
-}
-
-.onb__preview-summary {
-  margin: 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-/* ─── narrow ─── */
-
-@container template (max-width: 639px) {
-  .onb__oauth {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .onb__row {
-    flex-wrap: wrap;
-  }
-
-  .onb__perm {
-    flex-wrap: wrap;
-  }
-
-  .onb__perm-side {
-    width: 100%;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    padding-left: 44px;
-  }
-
-  .onb__summary {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .onb__blocked {
-    display: none;
-  }
-
-  .onb .onb__bigkey {
-    min-width: 48px;
-    height: 48px;
-    font-size: 19px;
-  }
-}
-
-/* ─── wide ─── */
-
-@container template (min-width: 960px) {
-  .onb__rail {
-    gap: 22px;
-    padding: 28px 26px 20px;
-  }
-
-  .onb__welcome {
-    min-height: 44px;
-    font-size: 32px;
-  }
-
-  .onb__tagline {
-    font-size: 14px;
-  }
-
-  .onb__progress {
-    padding: 20px 32px 0;
-  }
-
-  .onb__footer {
-    padding: 0 32px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .onb .onb__bigkey {
-    transition: none;
-  }
-}
-</style>

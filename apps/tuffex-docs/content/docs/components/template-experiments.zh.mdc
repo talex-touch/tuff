@@ -111,13 +111,6 @@ code: |
       </template>
     </TemplateFrame>
   </template>
-
-  <style scoped>
-  /* 只按 TemplateFrame 的容器宽度换版式：< 640 三个页签，640–959 侧栏页签，≥ 960 三区同屏 */
-  @container template (min-width: 960px) {
-    .exp-body { grid-template-areas: 'chart side' 'runs side'; }
-  }
-  </style>
 ---
 :::
 

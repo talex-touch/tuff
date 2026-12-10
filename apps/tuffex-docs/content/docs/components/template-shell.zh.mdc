@@ -87,21 +87,6 @@ code: |
       </div>
     </TemplateFrame>
   </template>
-
-  <style scoped>
-  .shell__overview {
-    display: grid;
-    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
-  }
-
-  @container template (min-width: 960px) {
-    .shell__overview { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) 288px; }
-  }
-
-  @container template (max-width: 639px) {
-    .shell__sidebar { display: none; }
-  }
-  </style>
 ---
 :::
 
@@ -221,20 +206,6 @@ code: |
       </div>
     </TemplateFrame>
   </template>
-
-  <style scoped>
-  .console__grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  }
-
-  .console__navbar { display: none; }
-
-  @container template (max-width: 639px) {
-    .console__bar { display: none; }
-    .console__navbar { display: block; }
-  }
-  </style>
 ---
 :::
 

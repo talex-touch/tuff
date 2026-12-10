@@ -10,6 +10,7 @@ import {
   transformerVariantGroup,
 } from 'unocss'
 import { MARKDOWN_EDITOR_ICON_CLASSES } from '../../packages/tuffex-editors/src/markdown-editor/src/toolbar-icons'
+import { presetTuffex } from '../../packages/tuffex/packages/utils/unocss-preset'
 
 const appRootDir = fileURLToPath(new URL('./app', import.meta.url))
 const markdownEditorToolbarIcons = fileURLToPath(
@@ -122,6 +123,7 @@ export default defineConfig({
   ],
   presets: [
     presetWind(),
+    presetTuffex(),
     presetAttributify({ prefixedOnly: true }),
     presetIcons({
       scale: 1.2,

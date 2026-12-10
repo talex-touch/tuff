@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import './TemplateFilesDemo.css'
 // Files template: the Tuff workspace's synced folders plus the per-plugin
 // storage partition, in a file manager.
 //
@@ -2207,25 +2206,35 @@ onBeforeUnmount(() => {
       <StageSize :width="stageW" :height="stageH" @resize="onStageResize" />
 
       <DefinePreview v-slot="{ item, compact }">
-        <div class="files-preview" :class="{ 'is-compact': compact }">
-          <div class="files-preview__stage">
-            <img v-if="item.kind === 'image' && thumbOf(item)" class="files-preview__image" :src="thumbOf(item)" :alt="item.name" draggable="false">
-            <div v-else-if="item.preview && item.kind === 'markdown'" class="files-preview__doc">
+        <div class="flex min-w-0 flex-col gap-2.5 text-[13px]">
+          <div
+            class="flex min-h-[160px] items-center justify-center overflow-auto rounded-[10px] bg-tx-recessed shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)]"
+            :class="compact ? 'max-h-[320px]' : 'max-h-[min(56vh,460px)]'"
+          >
+            <img
+              v-if="item.kind === 'image' && thumbOf(item)"
+              class="block max-w-full object-contain"
+              :class="compact ? 'max-h-[320px]' : 'max-h-[min(56vh,460px)]'"
+              :src="thumbOf(item)"
+              :alt="item.name"
+              draggable="false"
+            >
+            <div v-else-if="item.preview && item.kind === 'markdown'" class="w-full self-stretch px-4 py-3 [&_.markdown-body]:text-[13px] [&_.markdown-body]:leading-[1.65] [&_.markdown-body_h1]:mt-1 [&_.markdown-body_h1]:mb-2 [&_.markdown-body_h1]:border-0 [&_.markdown-body_h1]:p-0 [&_.markdown-body_h1]:text-[15px]">
               <TxMarkdownView :content="L(item.preview)" />
             </div>
-            <pre v-else-if="item.preview" class="files-preview__text">{{ L(item.preview) }}</pre>
+            <pre v-else-if="item.preview" class="m-0 box-border w-full self-stretch whitespace-pre-wrap break-words px-3.5 py-3 font-mono text-xs leading-[1.6]">{{ L(item.preview) }}</pre>
             <TxEmptyState v-else variant="custom" size="small" :title="copy.preview.unsupported" :description="copy.preview.unsupportedDesc">
               <template #icon>
-                <span class="files-empty-icon" :class="KIND_META[item.kind].icon" aria-hidden="true" />
+                <span class="text-[28px] text-tx-muted" :class="KIND_META[item.kind].icon" aria-hidden="true" />
               </template>
             </TxEmptyState>
           </div>
-          <div class="files-preview__meta">
+          <div class="flex flex-col gap-0.5 text-xs tabular-nums text-tx-subtle">
             <span>{{ copy.kinds[item.kind] }}<template v-if="item.dims"> · {{ item.dims[0] }}×{{ item.dims[1] }}</template> · {{ formatSize(sizeOf(item)) }}</span>
             <span>{{ copy.preview.modified(relative(item.modifiedAt)) }}<template v-if="item.source"> · {{ copy.sources[item.source] }}</template></span>
           </div>
-          <div v-if="compact && item.kind === 'image' && siblingsOf(item).length > 1" class="files-preview__siblings">
-            <span class="files-preview__label">{{ copy.preview.siblings }}</span>
+          <div v-if="compact && item.kind === 'image' && siblingsOf(item).length > 1" class="flex flex-col gap-1.5 [&_.tx-image-gallery\_\_grid]:grid-cols-[repeat(auto-fill,minmax(56px,1fr))] [&_.tx-image-gallery\_\_grid]:gap-1.5">
+            <span class="text-xs font-medium text-tx-subtle">{{ copy.preview.siblings }}</span>
             <TxImageGallery
               :items="siblingsOf(item)"
               :preview-title="copy.preview.gallery.title"
@@ -2241,7 +2250,7 @@ onBeforeUnmount(() => {
               :preview-props="copy.preview.galleryPreview"
             />
           </div>
-          <div v-if="compact" class="files-preview__actions">
+          <div v-if="compact" class="flex flex-wrap gap-2">
             <TxButton size="sm" variant="primary" icon="i-carbon-launch" @click="openItem(item)">
               {{ copy.preview.open }}
             </TxButton>
@@ -2254,18 +2263,23 @@ onBeforeUnmount(() => {
 
       <DefineContent>
         <div
-          class="files-area"
+          class="relative flex h-full min-h-0 flex-col"
           @dragenter="onAreaDragEnter"
           @dragleave="onAreaDragLeave"
           @drop="onAreaDrop"
           @contextmenu="onContextMenu"
         >
-          <div class="files-scroll">
+          <div class="files-scroll relative min-h-0 flex-1 overflow-y-auto rounded-xl shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)]">
             <template v-if="items.length">
               <div
                 v-if="view === 'grid'"
                 ref="gridRef"
-                class="files-grid"
+                class="box-border grid min-h-full content-start gap-2 p-2.5 outline-none"
+                :class="mode === 'narrow'
+                  ? 'grid-cols-[repeat(auto-fill,minmax(96px,1fr))]'
+                  : mode === 'wide'
+                    ? 'grid-cols-[repeat(auto-fill,minmax(120px,1fr))]'
+                    : 'grid-cols-[repeat(auto-fill,minmax(112px,1fr))]'"
                 role="listbox"
                 aria-multiselectable="true"
                 :aria-label="copy.gridLabel(displayName(current))"
@@ -2276,8 +2290,12 @@ onBeforeUnmount(() => {
                   v-for="node in items"
                   :id="`${uid}-file-${node.id}`"
                   :key="node.id"
-                  class="file-tile"
-                  :class="{ 'is-selected': selected.has(node.id), 'is-folder': isFolder(node), 'is-drop': dropFolder === node.id }"
+                  class="group relative flex min-w-0 cursor-default select-none flex-col gap-1 rounded-xl px-1.5 pt-1.5 pb-2 outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--tx-color-primary)]"
+                  :class="dropFolder === node.id
+                    ? 'bg-[color-mix(in_srgb,var(--tx-bui-accent)_14%,transparent)] shadow-[inset_0_0_0_1.5px_var(--tx-bui-accent)]'
+                    : selected.has(node.id)
+                      ? 'bg-[color-mix(in_srgb,var(--tx-bui-accent)_10%,transparent)] [box-shadow:inset_0_0_0_1.5px_color-mix(in_srgb,var(--tx-bui-accent)_55%,transparent)]'
+                      : 'hover:bg-[var(--tx-bui-hover)]'"
                   role="option"
                   :aria-selected="selected.has(node.id)"
                   :aria-labelledby="`${uid}-file-${node.id}-name ${uid}-file-${node.id}-new ${uid}-file-${node.id}-meta`"
@@ -2293,9 +2311,19 @@ onBeforeUnmount(() => {
                   @dragleave="onFolderDragLeave(node.id)"
                   @drop="isFolder(node) && onFolderDrop($event, node.id)"
                 >
-                  <span class="file-tile__thumb">
+                  <span
+                    class="relative flex items-center justify-center rounded-md [&_.tx-corner-overlay]:flex [&_.tx-corner-overlay]:max-h-full [&_.tx-corner-overlay]:max-w-full"
+                    :class="mode === 'wide' ? 'h-[84px]' : 'h-[72px]'"
+                  >
                     <TxCornerOverlay placement="bottom-right" :offset-x="6" :offset-y="6">
-                      <img v-if="thumbOf(node)" class="file-tile__image" :src="thumbOf(node)" alt="" draggable="false">
+                      <img
+                        v-if="thumbOf(node)"
+                        class="block max-w-full rounded-md object-contain shadow-[0_0_0_1px_var(--tx-border-color-lighter),var(--tx-elevation-1)]"
+                        :class="mode === 'wide' ? 'max-h-[84px]' : 'max-h-[72px]'"
+                        :src="thumbOf(node)"
+                        alt=""
+                        draggable="false"
+                      >
                       <TxIconChip v-else :size="44" :tone="KIND_META[node.kind].tone" variant="soft" :radius="12">
                         <span :class="KIND_META[node.kind].icon" />
                       </TxIconChip>
@@ -2307,7 +2335,12 @@ onBeforeUnmount(() => {
                          so it stays out of the Tab order; it is named because a
                          click focuses it. The option takes its own name from the
                          file name, 新 tag and size, so this one is not read into it. -->
-                    <span class="file-tile__check" @click.stop @dblclick.stop>
+                    <span
+                      class="absolute top-0.5 left-0.5 inline-flex rounded-md bg-tx-base p-0.5 transition-opacity duration-120 motion-reduce:transition-none"
+                      :class="selected.has(node.id) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus:opacity-100'"
+                      @click.stop
+                      @dblclick.stop
+                    >
                       <TxCheckbox
                         :model-value="selected.has(node.id)"
                         tabindex="-1"
@@ -2315,22 +2348,31 @@ onBeforeUnmount(() => {
                         @update:model-value="toggleSelected(node.id)"
                       />
                     </span>
-                    <span v-if="node.isNew" :id="`${uid}-file-${node.id}-new`" class="file-tile__new">
-                      <TxTag :label="copy.isNew" color="var(--tx-bui-accent, #0285ff)" variant="soft" />
+                    <span v-if="node.isNew" :id="`${uid}-file-${node.id}-new`" class="absolute top-0.5 right-0.5 inline-flex">
+                      <TxTag :label="copy.isNew" color="var(--tx-bui-accent)" variant="soft" />
                     </span>
                   </span>
-                  <span v-if="renamingId === node.id" class="files-rename" @click.stop @dblclick.stop>
+                  <span v-if="renamingId === node.id" class="files-rename flex min-w-0 flex-col gap-0.5 [&_.tx-input]:h-[26px] [&_.tx-input]:w-full" @click.stop @dblclick.stop>
                     <TxInput v-model="renameDraft" :aria-label="copy.rename.label" @keydown="onRenameKeydown" @blur="onRenameBlur" />
-                    <span v-if="renameError" class="files-rename__error" role="alert">{{ renameError }}</span>
+                    <span v-if="renameError" class="text-xs leading-[1.3] text-[color-mix(in_srgb,var(--tx-color-danger)_55%,var(--tx-text-color-primary))]" role="alert">{{ renameError }}</span>
                   </span>
-                  <span v-else :id="`${uid}-file-${node.id}-name`" class="file-tile__name" :title="displayName(node)">
+                  <span v-else :id="`${uid}-file-${node.id}-name`" class="line-clamp-2 text-center text-[13px] leading-[1.35] break-normal [overflow-wrap:anywhere]" :title="displayName(node)">
                     <template v-for="(part, index) in nameParts(displayName(node))" :key="index">{{ part }}<wbr></template>
                   </span>
-                  <span :id="`${uid}-file-${node.id}-meta`" class="file-tile__meta">{{ isFolder(node) ? copy.folderItems(childrenOf(node.id).length) : formatSize(node.size) }}</span>
+                  <span :id="`${uid}-file-${node.id}-meta`" class="text-center text-[11px] tabular-nums text-tx-subtle">{{ isFolder(node) ? copy.folderItems(childrenOf(node.id).length) : formatSize(node.size) }}</span>
                 </div>
               </div>
 
-              <div v-else class="files-table" @pointerdown.capture="onListPointer" @keydown="onTableKeydown">
+              <div
+                v-else
+                class="files-table flex h-full flex-col [&_.tx-data-table]:min-h-0 [&_.tx-data-table]:flex-[0_1_auto] [&_.tx-data-table]:rounded-xl"
+                :style="{
+                  '--tx-data-table-row-hover-bg': 'var(--tx-bui-hover)',
+                  '--tx-data-table-row-selected-bg': 'color-mix(in srgb, var(--tx-bui-accent) 8%, var(--tx-bg-color))',
+                }"
+                @pointerdown.capture="onListPointer"
+                @keydown="onTableKeydown"
+              >
                 <TxDataTable
                   :selected-keys="selectedKeys"
                   :columns="listColumns"
@@ -2348,33 +2390,33 @@ onBeforeUnmount(() => {
                   @row-click="onRowClick"
                 >
                   <template #cell-name="{ row }">
-                    <span class="files-cell" :data-file="asNode(row).id">
+                    <span class="inline-flex w-full min-w-0 items-center gap-2" :data-file="asNode(row).id">
                       <TxIconChip v-if="isFolder(asNode(row))" :size="20" tone="accent" variant="soft">
                         <span class="i-carbon-folder" />
                       </TxIconChip>
                       <TxIconChip v-else :size="16" :label="badgeLabel(asNode(row))" :tone="KIND_META[asNode(row).kind].tone" />
-                      <span v-if="renamingId === asNode(row).id" class="files-rename" @click.stop>
+                      <span v-if="renamingId === asNode(row).id" class="files-rename flex min-w-0 flex-col gap-0.5 [&_.tx-input]:h-[26px] [&_.tx-input]:w-full" @click.stop>
                         <TxInput v-model="renameDraft" :aria-label="copy.rename.label" @keydown="onRenameKeydown" @blur="onRenameBlur" />
-                        <span v-if="renameError" class="files-rename__error" role="alert">{{ renameError }}</span>
+                        <span v-if="renameError" class="text-xs leading-[1.3] text-[color-mix(in_srgb,var(--tx-color-danger)_55%,var(--tx-text-color-primary))]" role="alert">{{ renameError }}</span>
                       </span>
-                      <span v-else class="files-cell__name">{{ displayName(asNode(row)) }}</span>
-                      <TxTag v-if="asNode(row).isNew" :label="copy.isNew" color="var(--tx-bui-accent, #0285ff)" variant="soft" />
+                      <span v-else class="min-w-0 truncate">{{ displayName(asNode(row)) }}</span>
+                      <TxTag v-if="asNode(row).isNew" :label="copy.isNew" color="var(--tx-bui-accent)" variant="soft" />
                     </span>
                   </template>
                   <template #cell-size="{ row }">
-                    <span class="files-number">{{ isFolder(asNode(row)) ? copy.folderItems(childrenOf(asNode(row).id).length) : formatSize(asNode(row).size) }}</span>
+                    <span class="whitespace-nowrap tabular-nums">{{ isFolder(asNode(row)) ? copy.folderItems(childrenOf(asNode(row).id).length) : formatSize(asNode(row).size) }}</span>
                   </template>
                   <template #cell-kind="{ row }">
-                    <span class="files-muted">{{ copy.kinds[asNode(row).kind] }}</span>
+                    <span class="whitespace-nowrap text-tx-subtle">{{ copy.kinds[asNode(row).kind] }}</span>
                   </template>
                   <template #cell-modified="{ row }">
-                    <span class="files-muted" :title="dateFormat.format(asNode(row).modifiedAt)">{{ relative(asNode(row).modifiedAt) }}</span>
+                    <span class="whitespace-nowrap text-tx-subtle" :title="dateFormat.format(asNode(row).modifiedAt)">{{ relative(asNode(row).modifiedAt) }}</span>
                   </template>
                 </TxDataTable>
               </div>
             </template>
 
-            <div v-else class="files-empty">
+            <div v-else class="files-empty flex h-full min-h-[240px] items-center justify-center p-4">
               <TxSearchEmpty
                 v-if="needle"
                 size="small"
@@ -2384,7 +2426,7 @@ onBeforeUnmount(() => {
                 @primary="search = ''"
               >
                 <template #icon>
-                  <span class="files-empty-icon i-carbon-search" aria-hidden="true" />
+                  <span class="i-carbon-search text-[28px] text-tx-muted" aria-hidden="true" />
                 </template>
               </TxSearchEmpty>
               <TxEmptyState
@@ -2397,7 +2439,7 @@ onBeforeUnmount(() => {
                 @primary="pickFiles"
               >
                 <template #icon>
-                  <span class="files-empty-icon i-carbon-folder-open" aria-hidden="true" />
+                  <span class="i-carbon-folder-open text-[28px] text-tx-muted" aria-hidden="true" />
                 </template>
               </TxEmptyState>
             </div>
@@ -2405,7 +2447,10 @@ onBeforeUnmount(() => {
 
           <!-- Files from the desktop land on the uploader laid over the area. It
                stays mounted while hidden so the Upload button can open its picker. -->
-          <div v-show="dropDepth > 0" class="files-drop">
+          <div
+            v-show="dropDepth > 0"
+            class="files-drop absolute inset-0 z-6 flex rounded-xl bg-tx-base p-2 [&_.tx-file-uploader]:flex-1 [&_.tx-file-uploader\_\_button]:hidden [&_.tx-file-uploader\_\_drop]:box-border [&_.tx-file-uploader\_\_drop]:h-full [&_.tx-file-uploader\_\_drop]:justify-center [&_.tx-file-uploader\_\_drop]:border-[1.5px] [&_.tx-file-uploader\_\_list]:hidden"
+          >
             <TxFileUploader
               ref="uploaderRef"
               :model-value="[]"
@@ -2418,8 +2463,11 @@ onBeforeUnmount(() => {
             />
           </div>
 
-          <div v-if="selected.size" class="files-bulk">
-            <span class="files-bulk__count">{{ copy.selected(selected.size, formatSize(selectedSize)) }}</span>
+          <div
+            v-if="selected.size"
+            class="mt-2 flex flex-none flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl bg-[color-mix(in_srgb,var(--tx-bui-accent)_7%,var(--tx-bg-color))] py-1.5 pr-2 pl-3 [box-shadow:inset_0_0_0_1px_color-mix(in_srgb,var(--tx-bui-accent)_22%,transparent)]"
+          >
+            <span class="mr-1 text-xs font-medium tabular-nums text-[var(--tx-bui-accent-ink)]">{{ copy.selected(selected.size, formatSize(selectedSize)) }}</span>
             <TxButton size="sm" variant="secondary" icon="i-carbon-download" @click="download([...selected])">
               {{ copy.menu.download }}
             </TxButton>
@@ -2429,14 +2477,14 @@ onBeforeUnmount(() => {
             <TxButton size="sm" variant="danger" icon="i-carbon-trash-can" @click="removeIds([...selected])">
               {{ copy.menu.remove }}
             </TxButton>
-            <TxIconButton class="files-bulk__clear" icon="i-carbon-close" size="xs" :label="copy.clearSelection" @click="clearSelection" />
+            <TxIconButton class="ml-auto" icon="i-carbon-close" size="xs" :label="copy.clearSelection" @click="clearSelection" />
           </div>
 
           <!-- TxToastPanel fades rather than unmounts: while closed the wrapper
                is inert, so its buttons leave the Tab order. -->
           <div
-            class="files__toast"
-            :class="{ 'is-open': toast.open }"
+            class="absolute right-2.5 bottom-2.5 z-8 w-[min(360px,calc(100%-20px))]"
+            :class="toast.open ? 'pointer-events-auto' : 'pointer-events-none'"
             :inert="toast.open ? undefined : true"
             @mouseenter="holdToast('hover')"
             @mouseleave="releaseToast('hover')"
@@ -2444,13 +2492,23 @@ onBeforeUnmount(() => {
             @focusout="onToastFocusOut"
           >
             <TxToastPanel :open="toast.open" :stack="0" side="above" :tether-length="10" :aria-label="copy.toastLabel">
-              <div class="files-toast">
-                <span class="files-toast__icon" :class="toast.icon" aria-hidden="true" />
-                <span class="files-toast__text">{{ toast.text }}</span>
-                <button v-if="toast.undoable" type="button" class="files-toast__action" @click="undo">
+              <div class="flex items-center gap-2 text-[13px]">
+                <span class="shrink-0 text-[15px] text-[var(--tx-bui-green)]" :class="toast.icon" aria-hidden="true" />
+                <span class="min-w-0 flex-1 leading-[1.45]">{{ toast.text }}</span>
+                <button
+                  v-if="toast.undoable"
+                  type="button"
+                  class="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent px-2 py-[3px] font-inherit text-xs font-medium text-[var(--tx-bui-accent-ink)] hover:bg-[var(--tx-bui-accent-tint)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                  @click="undo"
+                >
                   {{ copy.undo }}
                 </button>
-                <button type="button" class="files-toast__close" :aria-label="copy.dismiss" @click="closeToast">
+                <button
+                  type="button"
+                  class="inline-flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent font-inherit text-tx-subtle hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                  :aria-label="copy.dismiss"
+                  @click="closeToast"
+                >
                   <span class="i-carbon-close" aria-hidden="true" />
                 </button>
               </div>
@@ -2461,26 +2519,35 @@ onBeforeUnmount(() => {
 
       <div
         ref="rootRef"
-        class="files"
-        :class="[`is-${mode}`, { 'has-pane': showPane }]"
+        class="relative box-border grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden bg-tx-base text-[13px] text-tx-primary"
+        :class="mode === 'narrow' ? 'p-2.5' : mode === 'wide' ? 'px-[18px] py-4' : 'px-3.5 pt-3 pb-3.5'"
         @dragover="onRootDragOver"
         @drop="onRootDrop"
       >
-        <header class="files__bar">
-          <div class="files__path">
+        <header class="flex min-w-0 items-center" :class="mode === 'narrow' ? 'gap-2' : 'gap-3'">
+          <div
+            class="flex min-w-0 items-center gap-1 overflow-hidden [&_.tx-breadcrumb]:min-w-0 [&_.tx-breadcrumb]:overflow-hidden [&_.tx-breadcrumb\_\_link]:whitespace-nowrap [&_.tx-breadcrumb\_\_link]:text-[13px]"
+            :class="mode === 'narrow' ? 'flex-[0_1_auto]' : 'flex-1'"
+          >
             <TxIconButton v-if="mode === 'narrow'" class="files__back" icon="i-carbon-arrow-left" size="sm" :label="copy.back" :disabled="!current.parentId" @click="goUp" />
             <TxDropdownMenu v-if="mode === 'narrow' && crumbs.length > 1" placement="bottom-start" :min-width="200" @close="onAncestorsMenuClose">
               <template #trigger>
                 <TxIconButton class="files__ancestors" icon="i-carbon-overflow-menu-horizontal" size="sm" :label="copy.ancestors" />
               </template>
               <TxDropdownItem v-for="node in crumbs.slice(0, -1)" :key="node.id" @select="navigate(node.id)">
-                <span class="files-menu-item"><span class="i-carbon-folder" aria-hidden="true" />{{ displayName(node) }}</span>
+                <span class="inline-flex items-center gap-2"><span class="i-carbon-folder" aria-hidden="true" />{{ displayName(node) }}</span>
               </TxDropdownItem>
             </TxDropdownMenu>
             <TxBreadcrumb :items="breadcrumbItems" separator-icon="i-carbon-chevron-right" @click="onCrumb" />
           </div>
-          <div class="files__tools">
-            <div class="files__search">
+          <div
+            class="flex items-center"
+            :class="mode === 'narrow' ? 'min-w-0 flex-1 justify-end gap-1.5' : 'flex-none gap-2'"
+          >
+            <div
+              class="[&_.tx-input]:w-full"
+              :class="mode === 'narrow' ? 'min-w-0 max-w-[180px] flex-1' : mode === 'wide' ? 'w-[240px]' : 'w-[200px]'"
+            >
               <TxSearchInput v-model="search" :placeholder="copy.searchPlaceholder" :aria-label="copy.searchLabel" />
             </div>
             <TxFlatRadio v-model="view" size="sm" :aria-label="copy.view.label">
@@ -2490,44 +2557,62 @@ onBeforeUnmount(() => {
             <TxButton v-if="mode === 'wide' && !currentInPlugin" size="sm" variant="secondary" icon="i-carbon-folder-add" @click="createFolder">
               {{ copy.newFolder }}
             </TxButton>
-            <div class="files__upload">
+            <div class="relative" :class="mode === 'narrow' ? '[&_.tx-button]:min-w-8' : ''">
               <TxButton size="sm" variant="primary" icon="i-carbon-upload" :aria-label="copy.uploadLabel" @click="pickFiles">
-                <span class="files__upload-label">{{ copy.upload }}</span>
+                <span v-if="mode !== 'narrow'">{{ copy.upload }}</span>
               </TxButton>
               <!-- Progress changes several times a second: the tray itself stays
                    silent and the sr-only status below announces start and end. -->
               <div
-                class="files__tray"
-                :class="{ 'is-open': trayOpen }"
+                class="absolute top-[calc(100%+2px)] right-0 z-12 [&_.tx-toast-panel]:items-end [&_.tx-toast-panel\_\_tether]:mr-[34px]"
+                :class="[
+                  mode === 'narrow' ? 'w-[min(300px,calc(100cqw-20px))]' : 'w-[320px]',
+                  trayOpen ? 'pointer-events-auto' : 'pointer-events-none',
+                ]"
                 :inert="trayOpen ? undefined : true"
                 @pointerenter="trayHover = true"
                 @pointerleave="onTrayLeave"
               >
                 <TxToastPanel :open="trayOpen" :stack="jobs.length > 1 ? 1 : 0" :tether-length="10" live="off" aria-live="off" :aria-label="copy.tray.label">
-                  <div class="files-tray">
-                    <div class="files-tray__head">
-                      <span class="files-tray__icon" :class="traySync ? 'i-carbon-laptop' : 'i-carbon-cloud-upload'" aria-hidden="true" />
-                      <strong class="files-tray__title">{{ trayTitle }}</strong>
-                      <button type="button" class="files-tray__close" :aria-label="copy.tray.dismiss" @click="closeTray">
+                  <div class="flex flex-col gap-0.5">
+                    <div class="flex items-center gap-2 pb-1.5 pl-0.5">
+                      <span class="shrink-0 text-[15px] text-[var(--tx-bui-accent-ink)]" :class="traySync ? 'i-carbon-laptop' : 'i-carbon-cloud-upload'" aria-hidden="true" />
+                      <strong class="min-w-0 flex-1 text-[13px] font-semibold">{{ trayTitle }}</strong>
+                      <button
+                        type="button"
+                        class="inline-flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-tx-subtle hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                        :aria-label="copy.tray.dismiss"
+                        @click="closeTray"
+                      >
                         <span class="i-carbon-close" aria-hidden="true" />
                       </button>
                     </div>
-                    <TxCardItem v-for="job in jobs" :key="job.id" class="files-tray__row" align="center">
+                    <TxCardItem
+                      v-for="job in jobs"
+                      :key="job.id"
+                      :style="{ '--tx-card-item-padding': '6px 4px', '--tx-card-item-gap': '10px' }"
+                      align="center"
+                    >
                       <template #avatar>
                         <TxIconChip :size="28" :tone="job.status === 'error' ? 'red' : KIND_META[job.art ? 'image' : kindFromName(job.name, job.file?.type)].tone" variant="soft">
                           <span :class="job.status === 'error' ? 'i-carbon-warning-alt' : KIND_META[job.art ? 'image' : kindFromName(job.name, job.file?.type)].icon" />
                         </TxIconChip>
                       </template>
                       <template #title>
-                        <span class="files-tray__name">{{ job.name }}</span>
+                        <span class="font-medium">{{ job.name }}</span>
                       </template>
                       <template #right>
-                        <span v-if="job.status === 'done'" class="files-tray__done i-carbon-checkmark-filled" aria-hidden="true" />
+                        <span v-if="job.status === 'done'" class="i-carbon-checkmark-filled text-[var(--tx-bui-green)]" aria-hidden="true" />
                       </template>
                       <template #description>
                         <template v-if="job.status === 'error'">
-                          <span class="files-tray__error">{{ copy.tray[job.error!] }}</span>
-                          <button v-if="job.file" type="button" class="files-link" @click="retryInWorkspace(job)">
+                          <span class="block text-[color-mix(in_srgb,var(--tx-color-danger)_55%,var(--tx-text-color-primary))]">{{ copy.tray[job.error!] }}</span>
+                          <button
+                            v-if="job.file"
+                            type="button"
+                            class="mt-1 cursor-pointer border-0 bg-transparent px-0 py-0.5 font-inherit text-xs font-medium text-[var(--tx-bui-accent-ink)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                            @click="retryInWorkspace(job)"
+                          >
                             {{ copy.tray.toWorkspace }}
                           </button>
                         </template>
@@ -2551,9 +2636,16 @@ onBeforeUnmount(() => {
           </div>
         </header>
 
-        <div class="files__body">
-          <aside v-if="mode !== 'narrow'" class="files-side">
-            <div class="files-side__tree">
+        <div
+          class="mt-2.5 grid min-h-0"
+          :class="mode === 'narrow'
+            ? 'grid-cols-[minmax(0,1fr)] gap-3'
+            : mode === 'wide'
+              ? 'grid-cols-[240px_minmax(0,1fr)] gap-3.5'
+              : 'grid-cols-[208px_minmax(0,1fr)] gap-3'"
+        >
+          <aside v-if="mode !== 'narrow'" class="flex min-h-0 flex-col gap-2.5 rounded-xl bg-tx-recessed px-1.5 pt-2 pb-2.5 shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)]">
+            <div class="min-h-0 flex-1 overflow-y-auto [&_.tx-tree\_\_list]:gap-px">
               <TxTree
                 :nodes="treeNodes"
                 :model-value="current.id"
@@ -2564,8 +2656,12 @@ onBeforeUnmount(() => {
               >
                 <template #item="{ node, level, expanded, hasChildren, selected: isSelected, toggleExpand }">
                   <span
-                    class="files-tree-row"
-                    :class="{ 'is-selected': isSelected, 'is-drop': dropFolder === node.key }"
+                    class="box-border flex h-7 min-w-0 cursor-pointer items-center gap-1 rounded-lg pr-2 pl-0.5 text-[13px]"
+                    :class="dropFolder === node.key
+                      ? 'bg-[color-mix(in_srgb,var(--tx-bui-accent)_14%,transparent)] [box-shadow:inset_0_0_0_1.5px_color-mix(in_srgb,var(--tx-bui-accent)_60%,transparent)]'
+                      : isSelected
+                        ? 'bg-[color-mix(in_srgb,var(--tx-bui-accent)_12%,transparent)] text-[var(--tx-bui-accent-ink)]'
+                        : 'hover:bg-[var(--tx-bui-hover)]'"
                     @dragover="onFolderDragOver($event, String(node.key))"
                     @dragleave="onFolderDragLeave(String(node.key))"
                     @drop="onFolderDrop($event, String(node.key))"
@@ -2574,61 +2670,66 @@ onBeforeUnmount(() => {
                     <button
                       v-if="hasChildren"
                       type="button"
-                      class="files-tree-row__caret"
-                      :class="{ 'is-open': expanded }"
+                      class="inline-flex h-[18px] w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-[5px] border-0 bg-transparent p-0 text-xs text-tx-subtle"
+                      :class="expanded ? '[&_span]:rotate-90' : ''"
                       tabindex="-1"
                       aria-hidden="true"
                       @click.stop="toggleExpand()"
                     >
                       <span class="i-carbon-chevron-right" />
                     </button>
-                    <span v-else class="files-tree-row__caret" aria-hidden="true" />
+                    <span v-else class="inline-flex h-[18px] w-[18px] shrink-0" aria-hidden="true" />
                     <span
-                      class="files-tree-row__icon"
+                      class="shrink-0 text-[15px] text-[var(--tx-bui-accent)]"
                       :class="level === 0 ? (node.key === ROOT_PLUGINS ? 'i-carbon-plug' : 'i-carbon-workspace') : expanded ? 'i-carbon-folder-open' : 'i-carbon-folder'"
                       aria-hidden="true"
                     />
-                    <span class="files-tree-row__label">{{ node.label }}</span>
-                    <span v-if="level > 0 && fileCount(String(node.key))" class="files-tree-row__count">{{ fileCount(String(node.key)) }}</span>
+                    <span class="min-w-0 flex-1 truncate">{{ node.label }}</span>
+                    <span v-if="level > 0 && fileCount(String(node.key))" class="shrink-0 text-xs tabular-nums text-tx-subtle">{{ fileCount(String(node.key)) }}</span>
                   </span>
                 </template>
               </TxTree>
             </div>
 
-            <div class="files-quota">
-              <span class="files-quota__title">
+            <div class="flex flex-none flex-col gap-1.5 border-0 border-t border-solid border-tx-subtle px-1.5 pt-2.5">
+              <span class="flex items-center gap-1.5 text-xs font-semibold">
                 <span class="i-carbon-plug" aria-hidden="true" />{{ copy.quota.title }}
-                <span class="files-quota__hint">{{ copy.quota.hint }}</span>
+                <span class="font-normal text-tx-subtle">{{ copy.quota.hint }}</span>
               </span>
               <button
                 v-for="usage in pluginUsage"
                 :key="usage.id"
                 type="button"
-                class="files-quota__row"
-                :class="{ 'is-current': usage.id === current.id, 'is-near': usage.near }"
+                class="grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-lg border-0 px-1.5 py-[5px] text-left font-inherit text-inherit focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)] [&_.tx-progress-bar]:col-span-full"
+                :class="usage.id === current.id ? 'bg-[color-mix(in_srgb,var(--tx-bui-accent)_9%,transparent)]' : 'bg-transparent hover:bg-[var(--tx-bui-hover)]'"
                 @click="navigate(usage.id)"
               >
-                <span class="files-quota__name">{{ usage.name }}</span>
-                <span class="files-quota__used">{{ formatSize(usage.used) }}</span>
+                <span class="min-w-0 truncate text-xs">{{ usage.name }}</span>
+                <span
+                  class="text-xs tabular-nums"
+                  :class="usage.near ? 'text-[color-mix(in_srgb,var(--tx-color-warning)_45%,var(--tx-text-color-primary))]' : 'text-tx-subtle'"
+                >
+                  {{ formatSize(usage.used) }}
+                </span>
                 <TxProgressBar
                   :percentage="Math.min(100, usage.used / PLUGIN_MAX_TOTAL * 100)"
                   height="4px"
-                  :color="usage.near ? 'var(--tx-color-warning, #e6a23c)' : 'var(--tx-bui-accent, #0285ff)'"
+                  :color="usage.near ? 'var(--tx-color-warning)' : 'var(--tx-bui-accent)'"
                   :aria-label="copy.quota.barLabel(usage.name, formatSize(usage.used))"
                 />
               </button>
-              <span class="files-quota__workspace">{{ copy.quota.workspace(formatSize(workspaceUsed)) }}</span>
+              <span class="px-1.5 pt-0.5 text-xs text-tx-subtle">{{ copy.quota.workspace(formatSize(workspaceUsed)) }}</span>
             </div>
           </aside>
 
-          <section class="files-main">
-            <header class="files-main__head">
-              <span class="files-main__count">{{ copy.items(items.length) }}</span>
+          <section class="flex min-h-0 min-w-0 flex-col gap-2">
+            <header class="flex min-h-[30px] min-w-0 items-center gap-2.5 [&>.tx-popover\_\_reference]:ml-auto">
+              <span class="shrink-0 text-xs text-tx-subtle">{{ copy.items(items.length) }}</span>
               <template v-if="currentUsage">
-                <span class="files-main__quota">
-                  <span class="files-main__quota-text">
+                <span class="flex min-w-0 flex-1 flex-col gap-1">
+                  <span class="truncate text-xs tabular-nums">
                     {{ copy.quota.used(formatSize(currentUsage.used), '100 MB') }}
-                    <span class="files-main__quota-rules">· {{ copy.quota.rules(currentUsage.files) }}</span>
+                    <span v-if="mode !== 'narrow'" class="text-tx-subtle">· {{ copy.quota.rules(currentUsage.files) }}</span>
                   </span>
                   <TxProgressBar
                     :segments="usageSegments"
@@ -2642,39 +2743,39 @@ onBeforeUnmount(() => {
               <TxDropdownMenu placement="bottom-end" :min-width="190" @close="onSortMenuClose">
                 <template #trigger>
                   <TxButton class="files-main__sort-trigger" size="sm" variant="ghost" :icon="sort.order === 'asc' ? 'i-carbon-sort-ascending' : 'i-carbon-sort-descending'">
-                    <span class="files-main__sort">{{ copy.sortedBy(copy.sort[sort.key]) }}</span>
+                    <span v-if="mode !== 'narrow'" class="text-xs">{{ copy.sortedBy(copy.sort[sort.key]) }}</span>
                   </TxButton>
                 </template>
                 <TxDropdownItem v-for="key in (['name', 'modified', 'size', 'kind'] as SortKey[])" :key="key" @select="setSort(key)">
                   {{ copy.sort[key] }}
                   <template v-if="sort.key === key" #right>
-                    <span :class="sort.order === 'asc' ? 'i-carbon-sort-ascending' : 'i-carbon-sort-descending'" class="files-check" aria-hidden="true" />
+                    <span :class="sort.order === 'asc' ? 'i-carbon-sort-ascending' : 'i-carbon-sort-descending'" class="text-tx-brand" aria-hidden="true" />
                   </template>
                 </TxDropdownItem>
               </TxDropdownMenu>
             </header>
 
-            <div class="files-main__body">
+            <div class="relative min-h-0 flex-1 [&_.tx-splitter]:rounded-none [&_.tx-splitter]:border-0 [&_.tx-splitter]:bg-transparent [&_.tx-splitter\_\_bar::before]:inset-x-1 [&_.tx-splitter\_\_bar::before]:inset-y-0 [&_.tx-splitter\_\_bar::before]:rounded-none [&_.tx-splitter\_\_bar::before]:bg-[var(--tx-border-color-lighter)] [&_.tx-splitter\_\_bar::before]:opacity-100 [&_.tx-splitter\_\_grip]:h-[30px] [&_.tx-splitter\_\_grip]:w-[5px] [&_.tx-splitter\_\_grip]:rounded-full [&_.tx-splitter\_\_grip]:border-0 [&_.tx-splitter\_\_grip]:bg-[var(--tx-border-color)] [&_.tx-splitter\_\_grip]:shadow-none [&_.tx-splitter\_\_grip]:backdrop-blur-none [&_.tx-splitter\_\_pane]:relative [&_.tx-splitter\_\_pane]:overflow-hidden">
               <TxSplitter v-if="showPane" v-model="split" :min="0.45" :max="0.75" :bar-size="9">
                 <template #a>
                   <ReuseContent />
                 </template>
                 <template #b>
-                  <aside class="files-pane" :aria-label="copy.preview.title">
+                  <aside class="box-border flex h-full flex-col gap-2.5 overflow-y-auto py-1 pr-1 pl-3 [&_.tx-empty-state]:m-auto" :aria-label="copy.preview.title">
                     <template v-if="paneItem && !isFolder(paneItem)">
-                      <strong class="files-pane__title">{{ paneItem.name }}</strong>
+                      <strong class="truncate text-sm font-semibold">{{ paneItem.name }}</strong>
                       <ReusePreview :item="paneItem" :compact="true" />
                     </template>
                     <template v-else-if="paneItem">
-                      <strong class="files-pane__title">{{ displayName(paneItem) }}</strong>
-                      <span class="files-pane__summary">{{ copy.preview.folderSummary(childrenOf(paneItem.id).length, formatSize(sizeOf(paneItem))) }}</span>
+                      <strong class="truncate text-sm font-semibold">{{ displayName(paneItem) }}</strong>
+                      <span class="text-xs text-tx-subtle">{{ copy.preview.folderSummary(childrenOf(paneItem.id).length, formatSize(sizeOf(paneItem))) }}</span>
                     </template>
                     <TxNoSelection v-else size="small" :title="copy.preview.noSelection">
                       <template #icon>
-                        <span class="files-empty-icon i-carbon-document-view" aria-hidden="true" />
+                        <span class="i-carbon-document-view text-[28px] text-tx-muted" aria-hidden="true" />
                       </template>
                       <template #description>
-                        <span class="files-pane__hint"><TxKbd>{{ copy.keys.space }}</TxKbd>{{ copy.preview.noSelectionDesc }}</span>
+                        <span class="inline-flex flex-wrap items-center justify-center gap-1 text-xs text-tx-subtle"><TxKbd>{{ copy.keys.space }}</TxKbd>{{ copy.preview.noSelectionDesc }}</span>
                       </template>
                     </TxNoSelection>
                   </aside>
@@ -2687,89 +2788,89 @@ onBeforeUnmount(() => {
 
         <!-- One menu for every tile and for the empty area. It renders a
              two-node fragment, hence the wrapper for positioning. -->
-        <div class="files__menu">
+        <div class="absolute top-0 left-0 h-0 w-0">
           <TxContextMenu ref="menuRef" trigger="manual" :width="228" @close="onMenuClose">
             <template #menu>
               <template v-if="menu.target === 'items' && menuNodes.length">
-                <TxContextMenuItem v-if="menuSingle" class="files-menu" :shortcut="copy.keys.enter" @select="menuAction('open')">
+                <TxContextMenuItem v-if="menuSingle" :style="{ '--tx-card-item-hover-bg': 'var(--tx-bui-hover)' }" :shortcut="copy.keys.enter" @select="menuAction('open')">
                   <template #avatar>
-                    <span class="files-menu__icon i-carbon-launch" aria-hidden="true" />
+                    <span class="i-carbon-launch text-[15px] text-tx-subtle" aria-hidden="true" />
                   </template>
                   {{ copy.menu.open }}
                 </TxContextMenuItem>
-                <TxContextMenuItem v-if="menuSingle && !isFolder(menuSingle)" class="files-menu" :shortcut="copy.keys.space" @select="menuAction('preview')">
+                <TxContextMenuItem v-if="menuSingle && !isFolder(menuSingle)" :style="{ '--tx-card-item-hover-bg': 'var(--tx-bui-hover)' }" :shortcut="copy.keys.space" @select="menuAction('preview')">
                   <template #avatar>
-                    <span class="files-menu__icon i-carbon-view" aria-hidden="true" />
+                    <span class="i-carbon-view text-[15px] text-tx-subtle" aria-hidden="true" />
                   </template>
                   {{ copy.menu.preview }}
                 </TxContextMenuItem>
-                <TxContextMenuItem v-if="menuSingle" class="files-menu" shortcut="F2" @select="menuAction('rename')">
+                <TxContextMenuItem v-if="menuSingle" :style="{ '--tx-card-item-hover-bg': 'var(--tx-bui-hover)' }" shortcut="F2" @select="menuAction('rename')">
                   <template #avatar>
-                    <span class="files-menu__icon i-carbon-edit" aria-hidden="true" />
+                    <span class="i-carbon-edit text-[15px] text-tx-subtle" aria-hidden="true" />
                   </template>
                   {{ copy.menu.rename }}
                 </TxContextMenuItem>
-                <TxContextMenuItem v-if="menuSingle" class="files-menu" @select="menuAction('copy')">
+                <TxContextMenuItem v-if="menuSingle" :style="{ '--tx-card-item-hover-bg': 'var(--tx-bui-hover)' }" @select="menuAction('copy')">
                   <template #avatar>
-                    <span class="files-menu__icon i-carbon-copy" aria-hidden="true" />
+                    <span class="i-carbon-copy text-[15px] text-tx-subtle" aria-hidden="true" />
                   </template>
                   {{ copy.menu.copyPath }}
                 </TxContextMenuItem>
-                <TxContextMenuItem v-if="!menuInPlugin" class="files-menu" @select="menuAction('move')">
+                <TxContextMenuItem v-if="!menuInPlugin" :style="{ '--tx-card-item-hover-bg': 'var(--tx-bui-hover)' }" @select="menuAction('move')">
                   <template #avatar>
-                    <span class="files-menu__icon i-carbon-folder-move-to" aria-hidden="true" />
+                    <span class="i-carbon-folder-move-to text-[15px] text-tx-subtle" aria-hidden="true" />
                   </template>
                   {{ copy.menu.moveTo }}
                 </TxContextMenuItem>
-                <TxContextMenuItem class="files-menu" @select="menuAction('download')">
+                <TxContextMenuItem :style="{ '--tx-card-item-hover-bg': 'var(--tx-bui-hover)' }" @select="menuAction('download')">
                   <template #avatar>
-                    <span class="files-menu__icon i-carbon-download" aria-hidden="true" />
+                    <span class="i-carbon-download text-[15px] text-tx-subtle" aria-hidden="true" />
                   </template>
                   {{ menuNodes.length > 1 ? copy.menu.count(copy.menu.download, menuNodes.length) : copy.menu.download }}
                 </TxContextMenuItem>
                 <TxContextMenuDivider />
-                <TxContextMenuItem class="files-menu" danger shortcut="⌫" @select="menuAction('remove')">
+                <TxContextMenuItem :style="{ '--tx-card-item-hover-bg': 'var(--tx-bui-hover)' }" danger shortcut="⌫" @select="menuAction('remove')">
                   <template #avatar>
-                    <span class="files-menu__icon i-carbon-trash-can" aria-hidden="true" />
+                    <span class="i-carbon-trash-can text-[15px] text-tx-subtle" aria-hidden="true" />
                   </template>
                   {{ menuNodes.length > 1 ? copy.menu.count(copy.menu.remove, menuNodes.length) : copy.menu.remove }}
                 </TxContextMenuItem>
               </template>
               <template v-else>
-                <TxContextMenuItem class="files-menu" :disabled="currentInPlugin" @select="menuNewFolder">
+                <TxContextMenuItem :style="{ '--tx-card-item-hover-bg': 'var(--tx-bui-hover)' }" :disabled="currentInPlugin" @select="menuNewFolder">
                   <template #avatar>
-                    <span class="files-menu__icon i-carbon-folder-add" aria-hidden="true" />
+                    <span class="i-carbon-folder-add text-[15px] text-tx-subtle" aria-hidden="true" />
                   </template>
                   {{ copy.menu.newFolder }}
                   <template v-if="currentInPlugin" #description>
                     {{ copy.menu.flatOnly }}
                   </template>
                 </TxContextMenuItem>
-                <TxContextMenuItem class="files-menu" @select="pickFiles">
+                <TxContextMenuItem :style="{ '--tx-card-item-hover-bg': 'var(--tx-bui-hover)' }" @select="pickFiles">
                   <template #avatar>
-                    <span class="files-menu__icon i-carbon-upload" aria-hidden="true" />
+                    <span class="i-carbon-upload text-[15px] text-tx-subtle" aria-hidden="true" />
                   </template>
                   {{ copy.menu.upload }}
                 </TxContextMenuItem>
                 <TxContextMenuDivider />
                 <TxContextMenuSubmenu>
-                  <span class="files-menu__label"><span class="files-menu__icon i-carbon-sort-descending" aria-hidden="true" />{{ copy.menu.sort }}</span>
+                  <span class="inline-flex items-center gap-2.5"><span class="i-carbon-sort-descending text-[15px] text-tx-subtle" aria-hidden="true" />{{ copy.menu.sort }}</span>
                   <template #menu>
-                    <TxContextMenuItem v-for="key in (['name', 'modified', 'size', 'kind'] as SortKey[])" :key="key" class="files-menu" @select="setSort(key)">
+                    <TxContextMenuItem v-for="key in (['name', 'modified', 'size', 'kind'] as SortKey[])" :key="key" :style="{ '--tx-card-item-hover-bg': 'var(--tx-bui-hover)' }" @select="setSort(key)">
                       {{ copy.sort[key] }}
                       <template v-if="sort.key === key" #right>
-                        <span :class="sort.order === 'asc' ? 'i-carbon-sort-ascending' : 'i-carbon-sort-descending'" class="files-check" aria-hidden="true" />
+                        <span :class="sort.order === 'asc' ? 'i-carbon-sort-ascending' : 'i-carbon-sort-descending'" class="text-tx-brand" aria-hidden="true" />
                       </template>
                     </TxContextMenuItem>
                   </template>
                 </TxContextMenuSubmenu>
                 <TxContextMenuSubmenu>
-                  <span class="files-menu__label"><span class="files-menu__icon i-carbon-grid" aria-hidden="true" />{{ copy.menu.view }}</span>
+                  <span class="inline-flex items-center gap-2.5"><span class="i-carbon-grid text-[15px] text-tx-subtle" aria-hidden="true" />{{ copy.menu.view }}</span>
                   <template #menu>
-                    <TxContextMenuItem v-for="option in (['grid', 'list'] as ViewMode[])" :key="option" class="files-menu" @select="view = option">
+                    <TxContextMenuItem v-for="option in (['grid', 'list'] as ViewMode[])" :key="option" :style="{ '--tx-card-item-hover-bg': 'var(--tx-bui-hover)' }" @select="view = option">
                       {{ copy.view[option] }}
                       <template v-if="view === option" #right>
-                        <span class="i-carbon-checkmark files-check" aria-hidden="true" />
+                        <span class="i-carbon-checkmark text-tx-brand" aria-hidden="true" />
                       </template>
                     </TxContextMenuItem>
                   </template>
@@ -2779,26 +2880,26 @@ onBeforeUnmount(() => {
           </TxContextMenu>
         </div>
 
-        <span class="files-sr-only" role="status" aria-live="polite">{{ announcement }}</span>
+        <span class="sr-only" role="status" aria-live="polite">{{ announcement }}</span>
 
         <TxModal v-model="previewOpen" :title="previewItem?.name ?? ''" :close-label="copy.close" width="min(760px, calc(100vw - 48px))">
-          <div v-if="previewItem" ref="previewRef" class="files-quicklook" tabindex="-1" @keydown="onPreviewKeydown">
+          <div v-if="previewItem" ref="previewRef" class="flex flex-col gap-2.5 outline-none" tabindex="-1" @keydown="onPreviewKeydown">
             <ReusePreview :item="previewItem" :compact="false" />
-            <div class="files-quicklook__nav">
+            <div class="flex items-center gap-2">
               <TxIconButton icon="i-carbon-chevron-left" size="sm" :label="copy.preview.prev" :disabled="previewList.length < 2" @click="stepPreview(-1)" />
-              <span class="files-quicklook__position">{{ copy.preview.position(previewIndex + 1, previewList.length) }}</span>
+              <span class="text-xs tabular-nums text-tx-subtle">{{ copy.preview.position(previewIndex + 1, previewList.length) }}</span>
               <TxIconButton icon="i-carbon-chevron-right" size="sm" :label="copy.preview.next" :disabled="previewList.length < 2" @click="stepPreview(1)" />
-              <span class="files-quicklook__keys"><TxKbd>←</TxKbd><TxKbd>→</TxKbd><TxKbd>{{ copy.keys.space }}</TxKbd></span>
+              <span class="ml-auto inline-flex gap-1"><TxKbd>←</TxKbd><TxKbd>→</TxKbd><TxKbd>{{ copy.keys.space }}</TxKbd></span>
             </div>
           </div>
         </TxModal>
 
         <TxModal v-model="moveOpen" :title="copy.move.title(moveIds.length)" :close-label="copy.close" width="min(420px, calc(100vw - 48px))">
-          <div class="files-move">
-            <p class="files-move__hint">
+          <div class="flex flex-col gap-2.5">
+            <p class="m-0 text-xs leading-[1.5] text-tx-subtle">
               {{ copy.move.hint }}
             </p>
-            <div class="files-move__tree">
+            <div class="max-h-[300px] overflow-y-auto rounded-[10px] p-1.5 shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)] [&_.tx-tree\_\_list]:gap-px">
               <TxTree
                 :nodes="moveTree"
                 :model-value="moveTarget ?? undefined"
@@ -2806,21 +2907,27 @@ onBeforeUnmount(() => {
                 @update:model-value="onMoveSelect"
               >
                 <template #item="{ node, expanded, hasChildren, selected: isSelected, toggleExpand }">
-                  <span class="files-tree-row" :class="{ 'is-selected': isSelected, 'is-disabled': node.disabled }">
+                  <span
+                    class="box-border flex h-7 min-w-0 items-center gap-1 rounded-lg pr-2 pl-0.5 text-[13px]"
+                    :class="[
+                      node.disabled ? 'cursor-not-allowed opacity-45' : 'cursor-pointer',
+                      isSelected ? 'bg-[color-mix(in_srgb,var(--tx-bui-accent)_12%,transparent)] text-[var(--tx-bui-accent-ink)]' : 'hover:bg-[var(--tx-bui-hover)]',
+                    ]"
+                  >
                     <button
                       v-if="hasChildren"
                       type="button"
-                      class="files-tree-row__caret"
-                      :class="{ 'is-open': expanded }"
+                      class="inline-flex h-[18px] w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-[5px] border-0 bg-transparent p-0 text-xs text-tx-subtle"
+                      :class="expanded ? '[&_span]:rotate-90' : ''"
                       tabindex="-1"
                       aria-hidden="true"
                       @click.stop="toggleExpand()"
                     >
                       <span class="i-carbon-chevron-right" />
                     </button>
-                    <span v-else class="files-tree-row__caret" aria-hidden="true" />
-                    <span class="files-tree-row__icon" :class="expanded ? 'i-carbon-folder-open' : 'i-carbon-folder'" aria-hidden="true" />
-                    <span class="files-tree-row__label">{{ node.label }}</span>
+                    <span v-else class="inline-flex h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                    <span class="shrink-0 text-[15px] text-[var(--tx-bui-accent)]" :class="expanded ? 'i-carbon-folder-open' : 'i-carbon-folder'" aria-hidden="true" />
+                    <span class="min-w-0 flex-1 truncate">{{ node.label }}</span>
                   </span>
                 </template>
               </TxTree>

@@ -19,7 +19,7 @@ const ratio = defineModel<number>({ default: 0.72 })
   <TxSplitter
     v-if="split"
     v-model="ratio"
-    class="template-automation-split"
+    class="h-full min-h-0 !border-0 !rounded-none !bg-transparent [&_.tx-splitter\_\_bar]:shadow-[inset_0_1px_0_var(--tx-border-color-lighter)] [&_.tx-splitter\_\_grip]:!h-1 [&_.tx-splitter\_\_grip]:!w-9 [&_.tx-splitter\_\_grip]:!border-0 [&_.tx-splitter\_\_grip]:!rounded-full [&_.tx-splitter\_\_grip]:!bg-[var(--tx-border-color)] [&_.tx-splitter\_\_grip]:!shadow-none [&_.tx-splitter\_\_grip]:![backdrop-filter:none]"
     direction="vertical"
     :min="0.5"
     :max="0.8"
@@ -31,36 +31,7 @@ const ratio = defineModel<number>({ default: 0.72 })
       <slot name="b" />
     </template>
   </TxSplitter>
-  <div v-else class="template-automation-split template-automation-split--single">
+  <div v-else class="h-full min-h-0">
     <slot name="a" />
   </div>
 </template>
-
-<style scoped>
-.template-automation-split--single {
-  height: 100%;
-}
-
-/* The splitter draws its own frame; here it is a pane of the app, so the frame
-   goes and the grip becomes a quiet handle on the dividing line. */
-.template-automation-split.tx-splitter {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-.template-automation-split :deep(.tx-splitter__bar) {
-  box-shadow: inset 0 1px 0 var(--tx-border-color-lighter, #ebeef5);
-}
-
-.template-automation-split :deep(.tx-splitter__grip) {
-  width: 36px;
-  height: 4px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--tx-border-color, #dcdfe6);
-  box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-</style>

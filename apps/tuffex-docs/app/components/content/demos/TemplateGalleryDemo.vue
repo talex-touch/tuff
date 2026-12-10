@@ -908,6 +908,29 @@ async function writeClipboard(text: string): Promise<void> {
 const detailOpen = ref(false)
 const detailId = ref<string | null>(null)
 const detailRef = ref<HTMLElement | null>(null)
+const detailNarrow = ref(false)
+
+watch(detailRef, (el, _prev, onCleanup) => {
+  if (!el) {
+    detailNarrow.value = false
+    return
+  }
+  const syncWidth = (width: number): void => {
+    if (width > 0)
+      detailNarrow.value = width <= 640
+  }
+  detailNarrow.value = mode.value === 'narrow'
+  syncWidth(el.getBoundingClientRect().width)
+  if (typeof ResizeObserver !== 'function')
+    return
+  const observer = new ResizeObserver((entries) => {
+    syncWidth(entries[entries.length - 1]?.contentRect.width ?? 0)
+  })
+  observer.observe(el)
+  onCleanup(() => {
+    observer.disconnect()
+  })
+})
 
 const detailIndex = computed(() => visible.value.findIndex(art => art.id === detailId.value))
 const current = computed(() => (detailId.value ? artworks.value.find(art => art.id === detailId.value) ?? null : null))
@@ -1113,20 +1136,42 @@ onBeforeUnmount(() => {
   <TemplateFrame :title="copy.frameTitle" :height="580" @enter="onEnter">
     <template #default="{ width: stageW, height: stageH }">
       <StageSize :width="stageW" :height="stageH" @resize="onStageResize" />
-      <div class="gallery" :class="`is-${mode}`" :style="{ '--thumb-min': `${THUMB_MIN[thumbSize]}px` }">
-        <header class="gallery__head">
-          <div class="gallery__heading">
-            <span class="gallery__logo" aria-hidden="true"><span class="i-carbon-image-copy" /></span>
-            <div class="gallery__heading-text">
-              <span class="gallery__title-row">
-                <strong class="gallery__title">{{ copy.heading }}</strong>
+      <div
+        class="grid h-full min-h-0 box-border overflow-hidden grid-rows-[auto_auto_minmax(0,1fr)] bg-tx-base text-tx-primary text-[13px]"
+        :class="mode === 'narrow'
+          ? 'grid-cols-[minmax(0,1fr)] p-3'
+          : mode === 'wide'
+            ? 'grid-cols-[minmax(0,1fr)_280px] gap-x-4 px-5 pt-[18px] pb-5'
+            : 'grid-cols-[minmax(0,1fr)] px-4 pt-3.5 pb-4'"
+        :style="{ '--thumb-min': `${THUMB_MIN[thumbSize]}px` }"
+      >
+        <header
+          class="flex min-w-0 items-center justify-between"
+          :class="[mode === 'narrow' ? 'gap-2.5' : 'gap-4', mode === 'wide' ? 'col-span-2' : '']"
+        >
+          <div class="flex min-w-0 items-center gap-2.5">
+            <span
+              class="inline-flex h-8 w-8 flex-none items-center justify-center rounded-[9px] bg-[color-mix(in_srgb,var(--tx-chart-categorical-3,var(--tx-color-danger))_14%,var(--tx-bg-color))] text-[15px] text-[color-mix(in_srgb,var(--tx-chart-categorical-3,var(--tx-color-danger))_80%,var(--tx-text-color-primary))]"
+              aria-hidden="true"
+            >
+              <span class="i-carbon-image-copy" />
+            </span>
+            <div
+              class="min-w-0 flex-col gap-0.5"
+              :class="mode === 'narrow' ? 'hidden' : 'flex'"
+            >
+              <span class="inline-flex items-center gap-2">
+                <strong class="text-[15px] font-semibold leading-[1.3]">{{ copy.heading }}</strong>
                 <TxBadge :value="artworks.length" />
               </span>
-              <span class="gallery__subtitle">{{ copy.source }} · {{ copy.works(artworks.length) }}</span>
+              <span class="truncate text-xs text-tx-subtle">{{ copy.source }} · {{ copy.works(artworks.length) }}</span>
             </div>
           </div>
-          <div class="gallery__tools">
-            <span v-if="mode !== 'narrow'" class="gallery__crew">
+          <div
+            class="flex items-center gap-2.5"
+            :class="mode === 'narrow' ? 'min-w-0 flex-1 justify-end' : 'flex-none'"
+          >
+            <span v-if="mode !== 'narrow'" class="inline-flex items-center gap-2">
               <TxAvatarGroup :max="3" :size="26" :overlap="7">
                 <TxAvatar
                   v-for="id in contributors"
@@ -1136,19 +1181,20 @@ onBeforeUnmount(() => {
                   :text-color="avatarColors(id).ink"
                 />
               </TxAvatarGroup>
-              <span class="gallery__crew-label">{{ copy.creators(contributors.length) }}</span>
+              <span class="text-xs text-tx-subtle">{{ copy.creators(contributors.length) }}</span>
             </span>
             <TxTooltip :content="copy.likedToggle(likedCount)">
               <TxIconButton
                 shape="pill"
                 size="sm"
+                :class="onlyLiked ? '!text-[var(--tx-bui-red,var(--tx-color-danger))]' : undefined"
                 :pressed="onlyLiked"
                 :label="copy.likedToggle(likedCount)"
                 @click="onlyLiked = !onlyLiked"
               >
-                <span class="gallery__liked-inner">
+                <span class="inline-flex items-center gap-1.5 text-xs tabular-nums">
                   <span :class="onlyLiked ? 'i-carbon-favorite-filled' : 'i-carbon-favorite'" aria-hidden="true" />
-                  <span class="gallery__liked-count">{{ likedCount }}</span>
+                  <span>{{ likedCount }}</span>
                 </span>
               </TxIconButton>
             </TxTooltip>
@@ -1158,9 +1204,9 @@ onBeforeUnmount(() => {
                   <TxIconButton icon="i-carbon-upload" size="sm" :label="copy.uploadLabel" />
                 </TxTooltip>
               </template>
-              <div class="gallery-upload">
-                <strong class="gallery-upload__title">{{ copy.uploadTitle }}</strong>
-                <p class="gallery-upload__hint">
+              <div class="flex flex-col gap-2">
+                <strong class="text-[13px] font-semibold">{{ copy.uploadTitle }}</strong>
+                <p class="m-0 text-xs leading-[1.5] text-tx-subtle">
                   {{ copy.uploadHint }}
                 </p>
                 <TxImageUploader
@@ -1175,7 +1221,7 @@ onBeforeUnmount(() => {
           </div>
         </header>
 
-        <div class="gallery__chips">
+        <div class="min-w-0 pt-2.5" :class="mode === 'wide' ? 'col-start-1 row-start-2' : undefined">
           <TxFilterChips
             :model-value="collection"
             :items="collectionItems"
@@ -1185,60 +1231,97 @@ onBeforeUnmount(() => {
           />
         </div>
 
-        <section class="gallery__wall">
-          <div class="gallery__toolbar">
+        <section
+          class="relative mt-1.5 min-h-0 min-w-0 overflow-hidden rounded-2xl bg-tx-recessed [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)]"
+          :class="mode === 'wide' ? 'col-start-1 row-start-3' : undefined"
+        >
+          <div class="absolute top-2.5 right-2.5 left-2.5 z-[3]">
             <TxGlassSurface width="100%" :height="46" :border-radius="14" :background-opacity="0.62" :blur="14">
-              <div class="gallery-toolbar">
-                <div v-if="mode !== 'narrow'" class="gallery-toolbar__size">
-                  <span class="gallery-toolbar__label">{{ copy.thumb }}</span>
-                  <div class="gallery-toolbar__slider">
+              <div
+                class="flex h-full w-full box-border items-center gap-3 pr-2 text-tx-primary"
+                :class="mode === 'narrow' ? 'pl-2' : 'pl-3.5'"
+              >
+                <div v-if="mode !== 'narrow'" class="flex items-center gap-2.5">
+                  <span class="whitespace-nowrap text-xs text-tx-regular">{{ copy.thumb }}</span>
+                  <div class="w-24 px-2.5">
                     <TxSegmentedSlider
+                      class="!min-h-5 !py-0.5"
+                      :style="{
+                        '--tx-segmented-slider-height': '20px',
+                        '--tx-segmented-slider-dot-size': '12px',
+                        '--tx-segmented-slider-dot-active-size': '16px',
+                      }"
                       :model-value="thumbSize"
                       :segments="sizeSegments"
                       :show-labels="false"
                       @update:model-value="onThumbSize"
                     />
                   </div>
-                  <span class="gallery-toolbar__value">{{ thumbSize.toUpperCase() }}</span>
+                  <span class="min-w-[18px] font-mono text-[11px] text-tx-subtle">{{ thumbSize.toUpperCase() }}</span>
                 </div>
-                <span v-if="mode !== 'narrow'" class="gallery-toolbar__rule" aria-hidden="true" />
+                <span
+                  v-if="mode !== 'narrow'"
+                  class="h-[18px] w-px flex-none bg-[color-mix(in_srgb,var(--tx-text-color-primary)_14%,transparent)]"
+                  aria-hidden="true"
+                />
                 <TxFlatRadio v-model="layout" size="sm" :aria-label="copy.layoutLabel">
                   <TxFlatRadioItem value="grid" icon="i-carbon-grid" :aria-label="copy.layout.grid" :title="copy.layout.grid" />
                   <TxFlatRadioItem value="masonry" icon="i-carbon-column" :aria-label="copy.layout.masonry" :title="copy.layout.masonry" />
                   <TxFlatRadioItem value="list" icon="i-carbon-list" :aria-label="copy.layout.list" :title="copy.layout.list" />
                 </TxFlatRadio>
-                <span class="gallery-toolbar__rule" aria-hidden="true" />
+                <span
+                  class="h-[18px] w-px flex-none bg-[color-mix(in_srgb,var(--tx-text-color-primary)_14%,transparent)]"
+                  aria-hidden="true"
+                />
                 <TxDropdownMenu placement="bottom-start" :min-width="168">
                   <template #trigger>
-                    <button type="button" class="gallery-toolbar__sort" aria-haspopup="menu">
+                    <button
+                      type="button"
+                      class="inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border-0 bg-transparent px-2.5 text-xs font-medium text-tx-primary [font-family:inherit] hover:bg-[color-mix(in_srgb,var(--tx-text-color-primary)_8%,transparent)] focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:[outline-offset:1px]"
+                      aria-haspopup="menu"
+                    >
                       <span class="i-carbon-sort-descending" aria-hidden="true" />
                       {{ copy.sortLabel(copy.sort[sortKey]) }}
-                      <span class="i-carbon-chevron-down gallery-toolbar__chevron" aria-hidden="true" />
+                      <span class="i-carbon-chevron-down text-xs opacity-60" aria-hidden="true" />
                     </button>
                   </template>
                   <TxDropdownItem v-for="key in SORT_KEYS" :key="key" @select="sortKey = key">
-                    <span class="gallery-menu-item">
+                    <span class="inline-flex items-center gap-2">
                       <span :class="SORT_ICON[key]" aria-hidden="true" />
                       {{ copy.sort[key] }}
                     </span>
                     <template v-if="key === sortKey" #right>
-                      <span class="i-carbon-checkmark gallery-menu-check" aria-hidden="true" />
+                      <span class="i-carbon-checkmark text-tx-brand" aria-hidden="true" />
                     </template>
                   </TxDropdownItem>
                 </TxDropdownMenu>
-                <span v-if="mode !== 'narrow'" class="gallery-toolbar__count">{{ copy.count(visible.length) }}</span>
+                <span v-if="mode !== 'narrow'" class="ml-auto whitespace-nowrap pr-1.5 text-xs tabular-nums text-tx-regular">
+                  {{ copy.count(visible.length) }}
+                </span>
               </div>
             </TxGlassSurface>
           </div>
 
-          <div ref="scrollHost" class="gallery__scroll">
-            <TxEdgeFadeMask axis="vertical" :size="28">
-              <div class="gallery__content" :class="`is-${layout}`">
+          <div
+            ref="scrollHost"
+            class="absolute inset-0 motion-reduce:[&_.tx-stagger-enter-active]:!transition-none motion-reduce:[&_.tx-stagger-leave-active]:!transition-none"
+          >
+            <TxEdgeFadeMask class="h-full" axis="vertical" :size="28">
+              <div :class="mode === 'narrow' ? 'px-2.5 pt-[66px] pb-3.5' : 'px-3.5 pt-[68px] pb-4'">
                 <TxStagger
                   v-if="visible.length"
                   :key="staggerKey"
                   tag="ul"
-                  class="gallery-grid"
+                  class="m-0 list-none p-0"
+                  :class="layout === 'list'
+                    ? 'flex flex-col gap-0.5'
+                    : layout === 'masonry'
+                      ? (mode === 'narrow'
+                        ? 'block [column-count:2] [column-gap:14px] [column-width:auto]'
+                        : 'block [column-gap:14px] [column-width:var(--thumb-min,150px)]')
+                      : (mode === 'narrow'
+                        ? 'grid grid-cols-2 gap-x-3.5 gap-y-4'
+                        : 'grid gap-x-3.5 gap-y-4 [grid-template-columns:repeat(auto-fill,minmax(var(--thumb-min,150px),1fr))]')"
                   :appear="staggerAppear"
                   :duration="280"
                   :delay-step="28"
@@ -1246,30 +1329,64 @@ onBeforeUnmount(() => {
                   <li
                     v-for="art in visible"
                     :key="art.id"
-                    class="gallery-card"
-                    :class="[`is-${art.orientation}`, { 'is-liked': art.liked }]"
+                    class="group relative min-w-0"
+                    :class="layout === 'list'
+                      ? 'flex flex-row items-center gap-3.5 rounded-xl p-2 hover:bg-[var(--tx-bui-hover,var(--tx-fill-color-light))]'
+                      : layout === 'masonry'
+                        ? 'mb-4 inline-flex w-full break-inside-avoid flex-col gap-2'
+                        : 'flex flex-col gap-2'"
                   >
-                    <div class="gallery-card__media">
+                    <div
+                      class="relative overflow-hidden bg-[var(--tx-fill-color)] [box-shadow:0_0_0_1px_color-mix(in_srgb,var(--tx-text-color-primary)_8%,transparent)]"
+                      :class="layout === 'list'
+                        ? 'w-[92px] flex-none rounded-[9px] aspect-[16/10]'
+                        : layout === 'masonry'
+                          ? ['rounded-xl', art.orientation === 'landscape' ? 'aspect-[16/10]' : art.orientation === 'portrait' ? 'aspect-[3/4]' : 'aspect-square']
+                          : 'rounded-xl aspect-[4/3]'"
+                    >
                       <button
                         type="button"
-                        class="gallery-card__open"
+                        class="block h-full w-full cursor-zoom-in border-0 bg-transparent p-0 focus-visible:rounded-xl focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:[outline-offset:-2px] [&:focus-visible_img]:scale-[1.04] motion-reduce:[&:focus-visible_img]:scale-100"
                         :aria-label="copy.open(L(art.title), artistName(art.artist))"
                         @click="openDetail(art.id)"
                       >
-                        <img :src="art.url" alt="" loading="lazy" decoding="async" draggable="false">
+                        <img
+                          class="block h-full w-full object-cover transition-transform duration-400 ease-[var(--tx-ease-out-strong,cubic-bezier(0.23,1,0.32,1))] group-hover:scale-[1.04] motion-reduce:!transition-none motion-reduce:group-hover:scale-100"
+                          :src="art.url"
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          draggable="false"
+                        >
                       </button>
-                      <div v-if="layout !== 'list'" class="gallery-card__scrim" aria-hidden="true">
+                      <div
+                        v-if="layout !== 'list'"
+                        class="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-1.5 px-2.5 pt-[22px] pb-2 text-[11px] text-[var(--tx-bui-tooltip-fg,var(--tx-bg-color))] opacity-0 transition-opacity duration-200 [background:linear-gradient(to_top,color-mix(in_srgb,var(--tx-bui-tooltip-bg,var(--tx-text-color-primary))_72%,transparent),transparent)] group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:!transition-none"
+                        :style="{
+                          '--tx-rating-star-filled': 'var(--tx-bui-orange, var(--tx-color-warning))',
+                          '--tx-rating-star-empty': 'color-mix(in srgb, var(--tx-bui-tooltip-fg, var(--tx-bg-color)) 40%, transparent)',
+                        }"
+                        aria-hidden="true"
+                      >
                         <TxRating v-if="art.votes" :model-value="displayRating(art.rating)" readonly :size="12" :gap="1" :precision="0.5" />
-                        <span v-if="art.votes" class="gallery-card__score">{{ art.rating.toFixed(1) }}</span>
-                        <span class="gallery-card__tag">{{ L(COLLECTIONS[art.collection].label) }}</span>
+                        <span v-if="art.votes" class="tabular-nums">{{ art.rating.toFixed(1) }}</span>
+                        <span class="ml-auto truncate">{{ L(COLLECTIONS[art.collection].label) }}</span>
                       </div>
-                      <span v-if="art.isNew && layout !== 'list'" class="gallery-card__new">
+                      <span
+                        v-if="art.isNew && layout !== 'list'"
+                        class="absolute top-2 left-2 rounded-full bg-tx-elevated [box-shadow:var(--tx-elevation-1)]"
+                      >
                         <TxBadge variant="primary">{{ copy.isNew }}</TxBadge>
                       </span>
-                      <span v-if="layout !== 'list'" class="gallery-card__like">
+                      <span
+                        v-if="layout !== 'list'"
+                        class="absolute top-1.5 right-1.5 rounded-full bg-[color-mix(in_srgb,var(--tx-bg-color-overlay)_88%,transparent)] transition-opacity duration-200 [box-shadow:var(--tx-elevation-1)] group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:!transition-none [&_.tx-icon-button\_\_icon]:!text-[14px]"
+                        :class="art.liked ? 'opacity-100' : 'opacity-0'"
+                      >
                         <TxIconButton
                           size="xs"
                           shape="circle"
+                          :class="art.liked ? '!text-[var(--tx-bui-red,var(--tx-color-danger))]' : '!text-tx-regular'"
                           :icon="art.liked ? 'i-carbon-favorite-filled' : 'i-carbon-favorite'"
                           :pressed="art.liked"
                           :label="copy.like(L(art.title))"
@@ -1277,33 +1394,50 @@ onBeforeUnmount(() => {
                         />
                       </span>
                     </div>
-                    <div class="gallery-card__meta">
-                      <span class="gallery-card__title">
+                    <div
+                      class="flex min-w-0 flex-col gap-1 px-0.5"
+                      :class="layout === 'list' ? 'flex-1' : undefined"
+                    >
+                      <span class="flex min-w-0 items-center gap-1.5 truncate font-medium">
                         {{ L(art.title) }}
                         <TxBadge v-if="art.isNew && layout === 'list'" variant="primary">{{ copy.isNew }}</TxBadge>
                       </span>
-                      <span class="gallery-card__byline">
+                      <span class="flex min-w-0 items-center gap-1.5 text-xs text-tx-subtle">
                         <TxAvatar
                           :name="artistName(art.artist)"
                           :size="18"
                           :background-color="avatarColors(art.artist).bg"
                           :text-color="avatarColors(art.artist).ink"
                         />
-                        <span class="gallery-card__artist">{{ artistName(art.artist) }}</span>
-                        <span class="gallery-card__likes">
+                        <span class="min-w-0 truncate">{{ artistName(art.artist) }}</span>
+                        <span
+                          class="ml-auto inline-flex flex-none items-center gap-[3px] tabular-nums"
+                          :class="art.liked ? 'text-[var(--tx-bui-red,var(--tx-color-danger))]' : undefined"
+                        >
                           <span :class="art.liked ? 'i-carbon-favorite-filled' : 'i-carbon-favorite'" aria-hidden="true" />
                           {{ compact.format(art.likes) }}
                         </span>
                       </span>
                     </div>
-                    <div v-if="layout === 'list'" class="gallery-card__extra">
-                      <TxTag :label="L(COLLECTIONS[art.collection].label)" :color="COLLECTIONS[art.collection].dot" variant="soft" />
-                      <span v-if="art.votes" class="gallery-card__rating">
+                    <div v-if="layout === 'list'" class="flex flex-none items-center gap-3 [&_.tx-icon-button\_\_icon]:!text-[14px]">
+                      <TxTag
+                        :class="mode === 'narrow' ? '!hidden' : undefined"
+                        :label="L(COLLECTIONS[art.collection].label)"
+                        :color="COLLECTIONS[art.collection].dot"
+                        variant="soft"
+                      />
+                      <span
+                        v-if="art.votes"
+                        class="items-center gap-1.5 text-xs tabular-nums text-tx-subtle"
+                        :class="mode === 'narrow' ? 'hidden' : 'inline-flex'"
+                        :style="{ '--tx-rating-star-filled': 'var(--tx-bui-orange, var(--tx-color-warning))' }"
+                      >
                         <TxRating :model-value="displayRating(art.rating)" readonly :size="12" :gap="1" :precision="0.5" :star-label="copy.detail.star" />
                         {{ art.rating.toFixed(1) }}
                       </span>
                       <TxIconButton
                         size="xs"
+                        :class="art.liked ? '!text-[var(--tx-bui-red,var(--tx-color-danger))]' : undefined"
                         :icon="art.liked ? 'i-carbon-favorite-filled' : 'i-carbon-favorite'"
                         :pressed="art.liked"
                         :label="copy.like(L(art.title))"
@@ -1314,6 +1448,7 @@ onBeforeUnmount(() => {
                 </TxStagger>
                 <TxEmptyState
                   v-else
+                  class="!pt-10"
                   variant="custom"
                   size="small"
                   :title="copy.emptyTitle"
@@ -1322,19 +1457,27 @@ onBeforeUnmount(() => {
                   @primary="onlyLiked = false"
                 >
                   <template #icon>
-                    <span class="gallery-empty-icon i-carbon-favorite" aria-hidden="true" />
+                    <span class="i-carbon-favorite text-[28px] text-[var(--tx-bui-red,var(--tx-color-danger))]" aria-hidden="true" />
                   </template>
                 </TxEmptyState>
               </div>
             </TxEdgeFadeMask>
           </div>
 
-          <div class="gallery__toast" :class="{ 'is-open': wallToast.open }">
+          <div
+            class="absolute bottom-3.5 left-1/2 z-[4] w-[min(320px,calc(100%-28px))] -translate-x-1/2"
+            :class="wallToast.open ? 'pointer-events-auto' : 'pointer-events-none'"
+          >
             <TxToastPanel :open="wallToast.open" :tether="false" :stack="0" :aria-label="copy.toastLabel">
-              <div class="gallery-toast">
-                <span class="gallery-toast__icon" :class="wallToast.icon" aria-hidden="true" />
-                <span class="gallery-toast__text">{{ wallToast.text }}</span>
-                <button type="button" class="gallery-toast__close" :aria-label="copy.dismiss" @click="wallToast.open = false">
+              <div class="flex items-center gap-2 text-[13px]">
+                <span class="flex-none text-[15px] text-[var(--tx-bui-red,var(--tx-color-danger))]" :class="wallToast.icon" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate">{{ wallToast.text }}</span>
+                <button
+                  type="button"
+                  class="inline-flex h-[22px] w-[22px] flex-none cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-tx-subtle hover:bg-tx-tint focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:[outline-offset:1px]"
+                  :aria-label="copy.dismiss"
+                  @click="wallToast.open = false"
+                >
                   <span class="i-carbon-close" aria-hidden="true" />
                 </button>
               </div>
@@ -1342,35 +1485,55 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <aside v-if="mode === 'wide'" class="gallery__side">
-          <div class="gallery-side__intro">
-            <span class="gallery-side__icon" aria-hidden="true"><span :class="COLLECTIONS[collection].icon" /></span>
+        <aside
+          v-if="mode === 'wide'"
+          class="col-start-2 row-start-2 row-span-2 mt-2.5 flex min-h-0 min-w-0 flex-col gap-[18px] overflow-y-auto rounded-2xl bg-tx-recessed p-4 [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)]"
+        >
+          <div class="flex gap-3">
+            <span
+              class="inline-flex h-9 w-9 flex-none items-center justify-center rounded-[10px] bg-tx-base text-[17px] [box-shadow:0_0_0_1px_var(--tx-border-color-lighter)]"
+              aria-hidden="true"
+            >
+              <span :class="COLLECTIONS[collection].icon" />
+            </span>
             <div>
-              <strong class="gallery-side__title">{{ L(COLLECTIONS[collection].label) }}</strong>
-              <p class="gallery-side__blurb">
+              <strong class="text-sm font-semibold">{{ L(COLLECTIONS[collection].label) }}</strong>
+              <p class="mt-1 mb-0 text-xs leading-[1.55] text-tx-subtle">
                 {{ L(COLLECTIONS[collection].blurb) }}
               </p>
             </div>
           </div>
 
-          <dl class="gallery-side__stats">
-            <div>
-              <dt>{{ copy.side.works }}</dt>
-              <dd>{{ collectionStats.works }}</dd>
+          <dl class="m-0 grid grid-cols-3 gap-2">
+            <div class="flex flex-col gap-0.5 rounded-[10px] bg-tx-base p-2.5 [box-shadow:0_0_0_1px_var(--tx-border-color-lighter)]">
+              <dt class="text-xs text-tx-subtle">
+                {{ copy.side.works }}
+              </dt>
+              <dd class="m-0 text-base font-semibold tabular-nums">
+                {{ collectionStats.works }}
+              </dd>
             </div>
-            <div>
-              <dt>{{ copy.side.likes }}</dt>
-              <dd>{{ compact.format(collectionStats.likes) }}</dd>
+            <div class="flex flex-col gap-0.5 rounded-[10px] bg-tx-base p-2.5 [box-shadow:0_0_0_1px_var(--tx-border-color-lighter)]">
+              <dt class="text-xs text-tx-subtle">
+                {{ copy.side.likes }}
+              </dt>
+              <dd class="m-0 text-base font-semibold tabular-nums">
+                {{ compact.format(collectionStats.likes) }}
+              </dd>
             </div>
-            <div>
-              <dt>{{ copy.side.rating }}</dt>
-              <dd>{{ collectionStats.average ? collectionStats.average.toFixed(1) : '—' }}</dd>
+            <div class="flex flex-col gap-0.5 rounded-[10px] bg-tx-base p-2.5 [box-shadow:0_0_0_1px_var(--tx-border-color-lighter)]">
+              <dt class="text-xs text-tx-subtle">
+                {{ copy.side.rating }}
+              </dt>
+              <dd class="m-0 text-base font-semibold tabular-nums">
+                {{ collectionStats.average ? collectionStats.average.toFixed(1) : '—' }}
+              </dd>
             </div>
           </dl>
 
-          <div class="gallery-side__block">
-            <span class="gallery-side__label">{{ copy.side.contributors }}</span>
-            <div class="gallery-side__crew">
+          <div class="flex flex-col gap-2">
+            <span class="text-xs font-medium text-tx-subtle">{{ copy.side.contributors }}</span>
+            <div class="flex items-center gap-2.5">
               <TxAvatarGroup :max="6" :size="28" :overlap="8">
                 <TxAvatar
                   v-for="id in contributors"
@@ -1380,20 +1543,20 @@ onBeforeUnmount(() => {
                   :text-color="avatarColors(id).ink"
                 />
               </TxAvatarGroup>
-              <span class="gallery-side__muted">{{ copy.creators(contributors.length) }}</span>
+              <span class="m-0 text-xs leading-[1.5] text-tx-subtle">{{ copy.creators(contributors.length) }}</span>
             </div>
           </div>
 
-          <div v-if="collectionStats.tags.length" class="gallery-side__block">
-            <span class="gallery-side__label">{{ copy.side.tags }}</span>
-            <div class="gallery-side__tags">
+          <div v-if="collectionStats.tags.length" class="flex flex-col gap-2">
+            <span class="text-xs font-medium text-tx-subtle">{{ copy.side.tags }}</span>
+            <div class="flex flex-wrap gap-1.5">
               <TxTag v-for="tag in collectionStats.tags" :key="tag" :label="`#${L(TAGS[tag])}`" variant="plain" />
             </div>
           </div>
 
-          <div class="gallery-side__block gallery-side__upload">
-            <span class="gallery-side__label">{{ copy.side.upload }}</span>
-            <p class="gallery-side__muted">
+          <div class="flex flex-col gap-2 [&_.tx-image-uploader\_\_grid]:!grid-cols-3">
+            <span class="text-xs font-medium text-tx-subtle">{{ copy.side.upload }}</span>
+            <p class="m-0 text-xs leading-[1.5] text-tx-subtle">
               {{ copy.uploadHint }}
             </p>
             <TxImageUploader
@@ -1407,36 +1570,47 @@ onBeforeUnmount(() => {
         </aside>
 
         <TxModal v-model="detailOpen" :title="current ? L(current.title) : ''" :close-label="copy.close" width="min(960px, calc(100vw - 48px))">
-          <div v-if="current" ref="detailRef" class="gallery-detail" tabindex="-1" @keydown="onDetailKeydown">
-            <div class="gallery-detail__media">
-              <div class="gallery-detail__stage">
-                <img :src="current.url" :alt="L(current.title)" draggable="false">
-                <span class="gallery-detail__nav is-prev">
+          <div
+            v-if="current"
+            ref="detailRef"
+            class="grid max-h-[calc(100dvh-150px)] gap-5 overflow-y-auto outline-none"
+            :class="detailNarrow ? 'grid-cols-[minmax(0,1fr)]' : 'grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]'"
+            tabindex="-1"
+            @keydown="onDetailKeydown"
+          >
+            <div class="flex min-w-0 flex-col gap-2">
+              <div
+                class="relative flex items-center justify-center overflow-hidden rounded-[14px] bg-tx-recessed [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)]"
+                :class="detailNarrow ? 'h-[min(40dvh,320px)]' : 'h-[min(52dvh,460px)]'"
+              >
+                <img class="max-h-full max-w-full object-contain" :src="current.url" :alt="L(current.title)" draggable="false">
+                <span class="absolute top-1/2 left-2.5 -translate-y-1/2 rounded-full bg-[color-mix(in_srgb,var(--tx-bg-color-overlay)_86%,transparent)] [box-shadow:var(--tx-elevation-2)]">
                   <TxIconButton icon="i-carbon-chevron-left" shape="circle" size="sm" :label="copy.detail.prev" @click="step(-1)" />
                 </span>
-                <span class="gallery-detail__nav is-next">
+                <span class="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-full bg-[color-mix(in_srgb,var(--tx-bg-color-overlay)_86%,transparent)] [box-shadow:var(--tx-elevation-2)]">
                   <TxIconButton icon="i-carbon-chevron-right" shape="circle" size="sm" :label="copy.detail.next" @click="step(1)" />
                 </span>
               </div>
-              <div class="gallery-detail__caption">
+              <div class="flex justify-between gap-3 font-mono text-[11px] text-tx-subtle">
                 <span>{{ captionOf(current) }}</span>
-                <span class="gallery-detail__position">{{ copy.detail.position(detailIndex + 1, visible.length) }}</span>
+                <span class="tabular-nums">{{ copy.detail.position(detailIndex + 1, visible.length) }}</span>
               </div>
             </div>
 
-            <div class="gallery-detail__info">
-              <div class="gallery-detail__artist">
+            <div class="flex min-w-0 flex-col gap-4">
+              <div class="flex items-center gap-2.5">
                 <TxAvatar
                   :name="artistName(current.artist)"
                   :size="34"
                   :background-color="avatarColors(current.artist).bg"
                   :text-color="avatarColors(current.artist).ink"
                 />
-                <div class="gallery-detail__artist-text">
+                <div class="flex min-w-0 flex-1 flex-col gap-0.5 text-[13px]">
                   <strong>{{ artistName(current.artist) }}</strong>
-                  <span>{{ copy.detail.by(dateFormat.format(current.createdAt)) }}</span>
+                  <span class="text-xs text-tx-subtle">{{ copy.detail.by(dateFormat.format(current.createdAt)) }}</span>
                 </div>
                 <TxIconButton
+                  :class="current.liked ? '!text-[var(--tx-bui-red,var(--tx-color-danger))]' : undefined"
                   :icon="current.liked ? 'i-carbon-favorite-filled' : 'i-carbon-favorite'"
                   :pressed="current.liked"
                   size="sm"
@@ -1445,40 +1619,50 @@ onBeforeUnmount(() => {
                 />
               </div>
 
-              <div class="gallery-detail__rating">
-                <span class="gallery-detail__label">{{ copy.detail.myRating }}</span>
+              <div
+                class="flex flex-wrap items-center gap-x-3 gap-y-2"
+                :style="{
+                  '--tx-rating-star-filled': 'var(--tx-bui-orange, var(--tx-color-warning))',
+                  '--tx-rating-star-hover': 'var(--tx-bui-orange, var(--tx-color-warning))',
+                }"
+              >
+                <span class="text-xs font-medium text-tx-subtle">{{ copy.detail.myRating }}</span>
                 <TxRating
                   :model-value="current.myRating"
                   :size="20"
                   :star-label="copy.detail.star"
                   @update:model-value="rate(current, $event)"
                 />
-                <span v-if="current.votes" class="gallery-detail__muted">{{ copy.detail.community(current.rating.toFixed(1), current.votes) }}</span>
+                <span v-if="current.votes" class="text-xs text-tx-subtle">{{ copy.detail.community(current.rating.toFixed(1), current.votes) }}</span>
               </div>
 
-              <div v-if="current.tags.length" class="gallery-detail__tags">
+              <div v-if="current.tags.length" class="flex flex-wrap gap-1.5">
                 <TxTag :label="L(COLLECTIONS[current.collection].label)" :color="COLLECTIONS[current.collection].dot" variant="soft" />
                 <TxTag v-for="tag in current.tags" :key="tag" :label="L(TAGS[tag])" variant="plain" />
               </div>
 
-              <div v-if="paletteOf(current).length" class="gallery-detail__palette">
-                <span class="gallery-detail__label">{{ copy.detail.palette }}</span>
-                <div class="gallery-detail__swatches">
+              <div v-if="paletteOf(current).length" class="flex flex-col gap-2">
+                <span class="text-xs font-medium text-tx-subtle">{{ copy.detail.palette }}</span>
+                <div class="flex flex-wrap gap-1.5">
                   <button
                     v-for="hex in paletteOf(current)"
                     :key="hex"
                     type="button"
-                    class="gallery-detail__swatch"
+                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border-0 bg-tx-tint py-1 pr-2 pl-1 font-mono text-[11px] text-tx-regular hover:bg-[var(--tx-fill-color)] focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:[outline-offset:1px]"
                     :aria-label="copy.detail.copyHex(hex)"
                     @click="copyHex(hex)"
                   >
-                    <span class="gallery-detail__chip" :style="{ background: hex }" aria-hidden="true" />
-                    <span class="gallery-detail__hex">{{ hex.toUpperCase() }}</span>
+                    <span
+                      class="h-[18px] w-[18px] rounded-full [box-shadow:inset_0_0_0_1px_color-mix(in_srgb,var(--tx-text-color-primary)_14%,transparent)]"
+                      :style="{ background: hex }"
+                      aria-hidden="true"
+                    />
+                    <span>{{ hex.toUpperCase() }}</span>
                   </button>
                 </div>
               </div>
 
-              <div class="gallery-detail__actions">
+              <div class="relative flex flex-wrap gap-2">
                 <TxButton variant="primary" size="sm" :icon="primaryLabel(current).icon" @click="primaryAction(current)">
                   {{ primaryLabel(current).text }}
                 </TxButton>
@@ -1486,18 +1670,21 @@ onBeforeUnmount(() => {
                   {{ copy.detail.copyColors }}
                 </TxButton>
                 <!-- Hangs under the buttons that produced it; the modal hides the wall's own toast. -->
-                <div class="gallery-detail__toast" :class="{ 'is-open': detailToast.open }">
+                <div
+                  class="absolute top-full left-0 z-[2] w-[min(300px,100%)]"
+                  :class="detailToast.open ? 'pointer-events-auto' : 'pointer-events-none'"
+                >
                   <TxToastPanel :open="detailToast.open" :stack="0" :tether-length="10" :aria-label="copy.detail.feedback">
-                    <div class="gallery-toast">
-                      <span class="gallery-toast__icon" :class="detailToast.icon" aria-hidden="true" />
-                      <span class="gallery-toast__text">{{ detailToast.text }}</span>
+                    <div class="flex items-center gap-2 text-[13px]">
+                      <span class="flex-none text-[15px] text-[var(--tx-bui-red,var(--tx-color-danger))]" :class="detailToast.icon" aria-hidden="true" />
+                      <span class="min-w-0 flex-1 truncate">{{ detailToast.text }}</span>
                     </div>
                   </TxToastPanel>
                 </div>
               </div>
 
-              <div class="gallery-detail__variants">
-                <span class="gallery-detail__label">{{ copy.detail.variants }}</span>
+              <div class="flex flex-col gap-2 [&_.tx-image-gallery\_\_grid]:!grid-cols-4 [&_.tx-image-gallery\_\_grid]:!gap-2 [&_.tx-image-gallery\_\_thumb]:!rounded-[10px]">
+                <span class="text-xs font-medium text-tx-subtle">{{ copy.detail.variants }}</span>
                 <TxImageGallery
                   :items="currentVariants"
                   :preview-title="copy.detail.variantTitle"
@@ -1520,984 +1707,3 @@ onBeforeUnmount(() => {
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.gallery {
-  display: grid;
-  height: 100%;
-  box-sizing: border-box;
-  grid-template-areas:
-    'head'
-    'chips'
-    'wall';
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr);
-  padding: 14px 16px 16px;
-  background: var(--tx-bg-color, #fff);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-/* Header ---------------------------------------------------------------- */
-
-.gallery__head {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  grid-area: head;
-}
-
-.gallery__heading {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 10px;
-}
-
-.gallery__logo {
-  display: inline-flex;
-  width: 32px;
-  height: 32px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--tx-chart-categorical-3, #e8649d) 14%, var(--tx-bg-color, #fff));
-  color: color-mix(in srgb, var(--tx-chart-categorical-3, #e8649d) 80%, var(--tx-text-color-primary, #303133));
-  font-size: 15px;
-}
-
-.gallery__heading-text {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.gallery__title-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.gallery__title {
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
-.gallery__subtitle {
-  overflow: hidden;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.gallery__tools {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 10px;
-}
-
-.gallery__crew {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.gallery__crew-label {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.gallery__liked-inner {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.gallery__tools :deep(.tx-icon-button.is-pressed) {
-  color: var(--tx-bui-red, #e3474c);
-}
-
-.gallery-upload {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.gallery-upload__title {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.gallery-upload__hint {
-  margin: 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.gallery__chips {
-  min-width: 0;
-  padding-top: 10px;
-  grid-area: chips;
-}
-
-/* Wall ------------------------------------------------------------------- */
-
-.gallery__wall {
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-  margin-top: 6px;
-  overflow: hidden;
-  border-radius: 16px;
-  background: var(--tx-fill-color-lighter, #fafafa);
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  grid-area: wall;
-}
-
-.gallery__toolbar {
-  position: absolute;
-  z-index: 3;
-  top: 10px;
-  right: 10px;
-  left: 10px;
-}
-
-.gallery-toolbar {
-  display: flex;
-  width: 100%;
-  height: 100%;
-  box-sizing: border-box;
-  align-items: center;
-  gap: 12px;
-  padding: 0 8px 0 14px;
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.gallery-toolbar__size {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.gallery-toolbar__label,
-.gallery-toolbar__count {
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.gallery-toolbar__count {
-  margin-left: auto;
-  padding-right: 6px;
-  font-variant-numeric: tabular-nums;
-}
-
-.gallery-toolbar__slider {
-  width: 96px;
-  padding: 0 10px;
-}
-
-.gallery-toolbar__slider :deep(.tx-segmented-slider) {
-  --tx-segmented-slider-height: 20px;
-  --tx-segmented-slider-dot-size: 12px;
-  --tx-segmented-slider-dot-active-size: 16px;
-
-  min-height: 20px;
-  padding: 2px 0;
-}
-
-.gallery-toolbar__value {
-  min-width: 18px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-family: var(--tx-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 11px;
-}
-
-.gallery-toolbar__rule {
-  width: 1px;
-  height: 18px;
-  flex: none;
-  background: color-mix(in srgb, var(--tx-text-color-primary, #303133) 14%, transparent);
-}
-
-.gallery-toolbar__sort {
-  display: inline-flex;
-  height: 28px;
-  align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--tx-text-color-primary, #303133);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.gallery-toolbar__sort:hover {
-  background: color-mix(in srgb, var(--tx-text-color-primary, #303133) 8%, transparent);
-}
-
-.gallery-toolbar__sort:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-.gallery-toolbar__chevron {
-  font-size: 12px;
-  opacity: 0.6;
-}
-
-.gallery-menu-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.gallery-menu-check {
-  color: var(--tx-color-primary, #409eff);
-}
-
-.gallery__scroll {
-  position: absolute;
-  inset: 0;
-}
-
-.gallery__scroll :deep(.tx-edge-fade-mask) {
-  height: 100%;
-}
-
-.gallery__content {
-  padding: 68px 14px 16px;
-}
-
-/* Grid, masonry and list share one card; the container picks the layout. */
-.gallery__scroll :deep(.gallery-grid) {
-  display: grid;
-  margin: 0;
-  padding: 0;
-  gap: 16px 14px;
-  grid-template-columns: repeat(auto-fill, minmax(var(--thumb-min, 150px), 1fr));
-  list-style: none;
-}
-
-.gallery__content.is-masonry :deep(.gallery-grid) {
-  display: block;
-  column-gap: 14px;
-  column-width: var(--thumb-min, 150px);
-}
-
-.gallery__content.is-list :deep(.gallery-grid) {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.gallery-card {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.gallery__content.is-masonry .gallery-card {
-  display: inline-flex;
-  width: 100%;
-  margin-bottom: 16px;
-  break-inside: avoid;
-}
-
-.gallery-card__media {
-  position: relative;
-  overflow: hidden;
-  border-radius: 12px;
-  aspect-ratio: 4 / 3;
-  background: var(--tx-fill-color, #f0f2f5);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--tx-text-color-primary, #303133) 8%, transparent);
-}
-
-.gallery__content.is-masonry .gallery-card.is-landscape .gallery-card__media {
-  aspect-ratio: 16 / 10;
-}
-
-.gallery__content.is-masonry .gallery-card.is-portrait .gallery-card__media {
-  aspect-ratio: 3 / 4;
-}
-
-.gallery__content.is-masonry .gallery-card.is-square .gallery-card__media {
-  aspect-ratio: 1;
-}
-
-.gallery-card__open {
-  display: block;
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: zoom-in;
-}
-
-.gallery-card__open img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  transition: transform 0.4s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.gallery-card:hover .gallery-card__open img,
-.gallery-card__open:focus-visible img {
-  transform: scale(1.04);
-}
-
-.gallery-card__open:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: -2px;
-  border-radius: 12px;
-}
-
-/* An inverted-surface scrim reads on any artwork in either theme. */
-.gallery-card__scrim {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 22px 10px 8px;
-  background: linear-gradient(to top, color-mix(in srgb, var(--tx-bui-tooltip-bg, #25272b) 72%, transparent), transparent);
-  color: var(--tx-bui-tooltip-fg, #f6f7f8);
-  font-size: 11px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s ease;
-
-  --tx-rating-star-filled: var(--tx-bui-orange, #ef720c);
-  --tx-rating-star-empty: color-mix(in srgb, var(--tx-bui-tooltip-fg, #f6f7f8) 40%, transparent);
-}
-
-.gallery-card:hover .gallery-card__scrim,
-.gallery-card:focus-within .gallery-card__scrim {
-  opacity: 1;
-}
-
-.gallery-card__score {
-  font-variant-numeric: tabular-nums;
-}
-
-.gallery-card__tag {
-  margin-left: auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.gallery-card__new {
-  position: absolute;
-  top: 8px;
-  left: 8px;
-  border-radius: 999px;
-  background: var(--tx-bg-color-overlay, #fff);
-  box-shadow: var(--tx-elevation-1, 1px 2px 4px rgba(0, 0, 0, 0.04));
-}
-
-.gallery-card__like {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 88%, transparent);
-  box-shadow: var(--tx-elevation-1, 1px 2px 4px rgba(0, 0, 0, 0.04));
-  opacity: 0;
-  transition: opacity 0.2s ease;
-}
-
-.gallery-card:hover .gallery-card__like,
-.gallery-card:focus-within .gallery-card__like,
-.gallery-card.is-liked .gallery-card__like {
-  opacity: 1;
-}
-
-.gallery-card__like :deep(.tx-icon-button) {
-  color: var(--tx-text-color-regular, #606266);
-}
-
-.gallery-card__like :deep(.tx-icon-button.is-pressed),
-.gallery-card__extra :deep(.tx-icon-button.is-pressed) {
-  color: var(--tx-bui-red, #e3474c);
-}
-
-.gallery-card__like :deep(.tx-icon-button__icon),
-.gallery-card__extra :deep(.tx-icon-button__icon) {
-  font-size: 14px;
-}
-
-.gallery-card__meta {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 4px;
-  padding: 0 2px;
-}
-
-.gallery-card__title {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-  overflow: hidden;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.gallery-card__byline {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.gallery-card__artist {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.gallery-card__likes {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 3px;
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-}
-
-.gallery-card.is-liked .gallery-card__likes {
-  color: var(--tx-bui-red, #e3474c);
-}
-
-/* List rows */
-.gallery__content.is-list .gallery-card {
-  flex-direction: row;
-  align-items: center;
-  gap: 14px;
-  padding: 8px;
-  border-radius: 12px;
-}
-
-.gallery__content.is-list .gallery-card:hover {
-  background: var(--tx-bui-hover, #f4f5f6);
-}
-
-.gallery__content.is-list .gallery-card__media {
-  width: 92px;
-  flex: none;
-  aspect-ratio: 16 / 10;
-  border-radius: 9px;
-}
-
-.gallery__content.is-list .gallery-card__meta {
-  min-width: 0;
-  flex: 1;
-}
-
-.gallery-card__extra {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 12px;
-}
-
-.gallery-card__rating {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-
-  --tx-rating-star-filled: var(--tx-bui-orange, #ef720c);
-}
-
-.gallery-empty-icon {
-  color: var(--tx-bui-red, #e3474c);
-  font-size: 28px;
-}
-
-.gallery__content :deep(.tx-empty-state) {
-  padding-top: 40px;
-}
-
-/* Toast */
-.gallery__toast {
-  position: absolute;
-  z-index: 4;
-  bottom: 14px;
-  left: 50%;
-  width: min(320px, calc(100% - 28px));
-  pointer-events: none;
-  translate: -50% 0;
-}
-
-.gallery__toast.is-open {
-  pointer-events: auto;
-}
-
-.gallery-toast {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.gallery-toast__icon {
-  flex: none;
-  color: var(--tx-bui-red, #e3474c);
-  font-size: 15px;
-}
-
-.gallery-toast__text {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.gallery-toast__close {
-  display: inline-flex;
-  width: 22px;
-  height: 22px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--tx-text-color-secondary, #909399);
-  cursor: pointer;
-}
-
-.gallery-toast__close:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-}
-
-.gallery-toast__close:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-/* Side panel (wide) ------------------------------------------------------ */
-
-.gallery__side {
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-  gap: 18px;
-  padding: 16px;
-  overflow-y: auto;
-  border-radius: 16px;
-  background: var(--tx-fill-color-lighter, #fafafa);
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  grid-area: side;
-}
-
-.gallery-side__intro {
-  display: flex;
-  gap: 12px;
-}
-
-.gallery-side__icon {
-  display: inline-flex;
-  width: 36px;
-  height: 36px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 10px;
-  background: var(--tx-bg-color, #fff);
-  box-shadow: 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  font-size: 17px;
-}
-
-.gallery-side__title {
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.gallery-side__blurb {
-  margin: 4px 0 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.55;
-}
-
-.gallery-side__stats {
-  display: grid;
-  margin: 0;
-  gap: 8px;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.gallery-side__stats > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 10px;
-  border-radius: 10px;
-  background: var(--tx-bg-color, #fff);
-  box-shadow: 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-}
-
-.gallery-side__stats dt {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.gallery-side__stats dd {
-  margin: 0;
-  font-size: 16px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-}
-
-.gallery-side__block {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.gallery-side__label {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.gallery-side__crew {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.gallery-side__muted {
-  margin: 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.gallery-side__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.gallery-side__upload :deep(.tx-image-uploader__grid) {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-/* Detail modal (teleported: only --tx-* tokens reach it) ----------------- */
-
-.gallery-detail {
-  display: grid;
-  outline: none;
-  max-height: calc(100dvh - 150px);
-  gap: 20px;
-  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
-  overflow-y: auto;
-  container-name: gallery-detail;
-  container-type: inline-size;
-}
-
-.gallery-detail__media {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.gallery-detail__stage {
-  position: relative;
-  display: flex;
-  height: min(52dvh, 460px);
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border-radius: 14px;
-  background: var(--tx-fill-color-lighter, #fafafa);
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-}
-
-.gallery-detail__stage img {
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-}
-
-.gallery-detail__nav {
-  position: absolute;
-  top: 50%;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 86%, transparent);
-  box-shadow: var(--tx-elevation-2, 1px 2px 8px rgba(0, 0, 0, 0.05));
-  translate: 0 -50%;
-}
-
-.gallery-detail__nav.is-prev {
-  left: 10px;
-}
-
-.gallery-detail__nav.is-next {
-  right: 10px;
-}
-
-.gallery-detail__caption {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-family: var(--tx-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 11px;
-}
-
-.gallery-detail__position {
-  font-variant-numeric: tabular-nums;
-}
-
-.gallery-detail__info {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.gallery-detail__artist {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.gallery-detail__artist-text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 13px;
-}
-
-.gallery-detail__artist-text span,
-.gallery-detail__muted {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.gallery-detail__artist :deep(.tx-icon-button.is-pressed) {
-  color: var(--tx-bui-red, #e3474c);
-}
-
-.gallery-detail__rating {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-
-  --tx-rating-star-filled: var(--tx-bui-orange, #ef720c);
-  --tx-rating-star-hover: var(--tx-bui-orange, #ef720c);
-}
-
-.gallery-detail__label {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.gallery-detail__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.gallery-detail__palette,
-.gallery-detail__variants {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.gallery-detail__swatches {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.gallery-detail__swatch {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px 4px 4px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-regular, #606266);
-  cursor: pointer;
-  font-family: var(--tx-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 11px;
-}
-
-.gallery-detail__swatch:hover {
-  background: var(--tx-fill-color, #f0f2f5);
-}
-
-.gallery-detail__swatch:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-.gallery-detail__chip {
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-text-color-primary, #303133) 14%, transparent);
-}
-
-.gallery-detail__actions {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.gallery-detail__toast {
-  position: absolute;
-  z-index: 2;
-  top: 100%;
-  left: 0;
-  width: min(300px, 100%);
-  pointer-events: none;
-}
-
-.gallery-detail__toast.is-open {
-  pointer-events: auto;
-}
-
-.gallery-detail__variants :deep(.tx-image-gallery__grid) {
-  gap: 8px;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
-.gallery-detail__variants :deep(.tx-image-gallery__thumb) {
-  border-radius: 10px;
-}
-
-@container gallery-detail (max-width: 640px) {
-  .gallery-detail {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .gallery-detail__stage {
-    height: min(40dvh, 320px);
-  }
-}
-
-/* Layout ----------------------------------------------------------------- */
-
-@container template (max-width: 639px) {
-  .gallery {
-    padding: 12px;
-  }
-
-  .gallery__heading-text {
-    display: none;
-  }
-
-  .gallery__head {
-    gap: 10px;
-  }
-
-  .gallery__tools {
-    min-width: 0;
-    flex: 1;
-    justify-content: flex-end;
-  }
-
-  .gallery-toolbar {
-    padding-left: 8px;
-  }
-
-  .gallery__content {
-    padding: 66px 10px 14px;
-  }
-
-  .gallery__content.is-grid :deep(.gallery-grid) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .gallery__content.is-masonry :deep(.gallery-grid) {
-    column-count: 2;
-    column-width: auto;
-  }
-
-  .gallery__content.is-list .gallery-card__rating {
-    display: none;
-  }
-
-  .gallery__content.is-list .gallery-card__extra :deep(.tx-tag) {
-    display: none;
-  }
-}
-
-@container template (min-width: 960px) {
-  .gallery {
-    column-gap: 16px;
-    grid-template-areas:
-      'head head'
-      'chips side'
-      'wall side';
-    grid-template-columns: minmax(0, 1fr) 280px;
-    padding: 18px 20px 20px;
-  }
-
-  .gallery__side {
-    margin-top: 10px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .gallery-card__open img,
-  .gallery-card__scrim,
-  .gallery-card__like {
-    transition: none;
-  }
-
-  .gallery-card:hover .gallery-card__open img,
-  .gallery-card__open:focus-visible img {
-    transform: none;
-  }
-
-  .gallery__scroll :deep(.tx-stagger-enter-active),
-  .gallery__scroll :deep(.tx-stagger-leave-active) {
-    transition: none;
-  }
-}
-</style>
