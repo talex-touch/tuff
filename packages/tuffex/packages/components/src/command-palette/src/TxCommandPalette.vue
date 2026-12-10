@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import type { BaseSurfaceMode } from '../../base-surface/src/types'
 import type { TxIconSource } from '../../icon'
 import type { CommandPaletteEmits, CommandPaletteItem, CommandPaletteProps } from './types'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { createFocusReturn, markDialogLeaving, trapTab } from '../../../../utils/focus-trap'
+import { TxSurfaceLayer, useTxSurface } from '../../../../utils/surface-provider'
 import { isTopmostModalDialog, useZIndexAllocator } from '../../../../utils/z-index-manager'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
 import { TxIcon } from '../../icon'
 
 // Resolved in setup: inject is only valid here, while allocation happens later.
@@ -21,23 +20,20 @@ const props = withDefaults(defineProps<CommandPaletteProps>(), {
   autoFocus: true,
   closeOnSelect: true,
   ariaLabel: 'Command palette',
-  surface: 'refraction',
+  surface: undefined,
   surfaceColor: '',
 })
 
-const SURFACE_MODES: readonly string[] = ['pure', 'mask', 'blur', 'glass', 'refraction', 'acrylic', 'mica', 'flat', 'plain']
-
-const surfaceMode = computed<BaseSurfaceMode>(() =>
-  SURFACE_MODES.includes(props.surface) ? props.surface : 'refraction',
-)
+const paletteSurface = useTxSurface(() => props.surface, {
+  componentName: 'TxCommandPalette',
+  fallbackMode: 'solid',
+  warnOnDegrade: false,
+})
 
 const surfaceColor = computed(() => props.surfaceColor || 'var(--tx-bg-color-overlay, var(--tx-bg-color, #fff))')
 
-// As on TxModal: mask keeps a near-opaque fill, and the other materials sit over the colour at
-// half strength, so text stays legible and the page still shows through to be blurred and
-// refracted.
 const surfaceOpacity = computed(() => {
-  const fallback = surfaceMode.value === 'mask' ? 0.96 : 0.5
+  const fallback = paletteSurface.requestedMode.value === 'mask' ? 0.96 : 0.5
   const value = typeof props.surfaceOpacity === 'number' ? props.surfaceOpacity : fallback
   if (!Number.isFinite(value))
     return fallback
@@ -426,11 +422,12 @@ function onKeydown(e: KeyboardEvent) {
           :class="panelClass"
           :style="{ '--tx-command-palette-max': `${maxHeight}px` }"
         >
-          <TxBaseSurface
+          <TxSurfaceLayer
             class="tx-command-palette__surface"
-            preset="card"
+            component-name="TxCommandPalette"
+            preset="panel"
             fake
-            :mode="surfaceMode"
+            :mode="props.surface"
             :color="surfaceColor"
             :opacity="surfaceOpacity"
           />

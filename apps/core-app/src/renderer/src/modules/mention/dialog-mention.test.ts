@@ -157,7 +157,7 @@ describe('dialog-mention with TuffEx dialogs', () => {
 
     const tip = document.body.querySelector<HTMLElement>('.tx-touch-tip')
     expect(tip).toBeTruthy()
-    expect(tip?.querySelector('.tx-base-surface--refraction')).toBeTruthy()
+    expect(tip?.querySelector('.tx-surface-layer--solid[data-surface="solid"]')).toBeTruthy()
 
     const buttons = Array.from(
       document.body.querySelectorAll<HTMLButtonElement>('.tx-touch-tip__btn')
@@ -208,7 +208,9 @@ describe('dialog-mention with TuffEx dialogs', () => {
     const closeBtn = document.body.querySelector<HTMLButtonElement>('.tx-bottom-dialog__close')
     expect(closeBtn?.getAttribute('aria-label')).toBe('Close')
     expect(
-      document.body.querySelector('.tx-bottom-dialog .tx-base-surface--refraction')
+      document.body.querySelector(
+        '.tx-bottom-dialog .tx-surface-layer--solid[data-surface="solid"]'
+      )
     ).toBeTruthy()
 
     const rows = document.body.querySelectorAll<HTMLButtonElement>('.tx-bottom-dialog__row')
@@ -287,7 +289,9 @@ describe('dialog-mention with TuffEx dialogs', () => {
     await nextTick()
     expect(closed).toBe(false)
     expect(
-      document.body.querySelector('.tx-popper-dialog .tx-base-surface--refraction')
+      document.body.querySelector(
+        '.tx-popper-dialog .tx-surface-layer--solid[data-surface="solid"]'
+      )
     ).toBeTruthy()
     const customPopperBtn = document.body.querySelector<HTMLButtonElement>('.custom-popper-close')
     expect(customPopperBtn).toBeTruthy()

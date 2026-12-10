@@ -1,4 +1,4 @@
-import type { AiMessagePart, AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
+import type { AiMessagePart, AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
 import type { ConversationMessage } from './useHomeConversation'
 import {
   CHART_RESULT_PREFIX,

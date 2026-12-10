@@ -1,4 +1,4 @@
-import type { MarkdownEditorLabels } from '@talex-touch/tuffex/markdown-editor'
+import type { MarkdownEditorLabels } from '@talex-touch/tuffex-editors/markdown-editor'
 
 /**
  * The editor's text in Chinese. TuffEx renders English by default and owns no

@@ -1,0 +1,115 @@
+{
+  "name": "@talex-touch/tuffex-fx",
+  "version": "0.9.15",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "author": "TalexDreamSoul<TalexDreamSoul@gmail.com>",
+  "description": "TuffEx FX — refraction, liquid glass, flow-light, motion, 3D, visual stage effects, and device-mockup components for Vue 3.",
+  "license": "(MIT AND Apache-2.0 AND ISC)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/talex-touch/tuff.git",
+    "directory": "packages/tuffex-fx"
+  },
+  "homepage": "https://tuff.tagzxia.com",
+  "bugs": "https://github.com/talex-touch/tuff/issues",
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "tuff",
+    "tuffex",
+    "tuffex-fx",
+    "talex-touch",
+    "vue3",
+    "glassmorphism",
+    "refraction",
+    "motion",
+    "shaders",
+    "device-mockup"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "**/*.css",
+    "**/*.scss"
+  ],
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json",
+    "./style.css": "./dist/style.css",
+    "./surface-provider": {
+      "types": "./dist/surface-provider.d.ts",
+      "import": "./dist/surface-provider.js"
+    },
+    "./device-mockup/presets": {
+      "types": "./dist/device-mockup/presets/index.d.ts",
+      "import": "./dist/device-mockup/presets/index.js"
+    },
+    "./device-mockup/presets/*": {
+      "types": "./dist/device-mockup/presets/*/index.d.ts",
+      "import": "./dist/device-mockup/presets/*/index.js"
+    },
+    "./device-mockup/scenes": {
+      "types": "./dist/device-mockup/scenes/index.d.ts",
+      "import": "./dist/device-mockup/scenes/index.js"
+    },
+    "./device-mockup/export": {
+      "types": "./dist/device-mockup/export/index.d.ts",
+      "import": "./dist/device-mockup/export/index.js"
+    },
+    "./*/style.css": "./dist/*/style.css",
+    "./*": {
+      "types": "./dist/*/index.d.ts",
+      "import": "./dist/*/index.js"
+    }
+  },
+  "files": [
+    "README.md",
+    "dist"
+  ],
+  "scripts": {
+    "prepublishOnly": "pnpm run build",
+    "build": "vite build && node ./scripts/build-styles.mjs",
+    "dev": "vite build --watch",
+    "lint": "eslint --cache --max-warnings=0 --no-warn-ignored .",
+    "test": "vitest run --passWithNoTests",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "three": ">=0.149.0",
+    "vue": "^3.5.27"
+  },
+  "peerDependenciesMeta": {
+    "three": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "@talex-touch/tuffex": "workspace:^",
+    "@talex-touch/tuffex-core": "workspace:^",
+    "@talex-touch/utils": "workspace:^",
+    "gsap": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:dev",
+    "@types/three": "^0.186.0",
+    "@vitejs/plugin-vue": "^6.0.7",
+    "@vue/test-utils": "^2.4.11",
+    "jsdom": "^26.1.0",
+    "sass": "^1.101.0",
+    "three": "catalog:",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.6",
+    "vite-plugin-dts": "^4.5.4",
+    "vitest": "^3.2.7",
+    "vue": "catalog:frontend",
+    "vue-tsc": "^3.3.6"
+  }
+}

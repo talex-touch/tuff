@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { ChartSemanticColorName } from '@talex-touch/tuffex/charts'
-import { ChartPalette } from '@talex-touch/tuffex/charts'
+import type { ChartSemanticColorName } from '@talex-touch/tuffex-charts/charts'
+import { ChartPalette } from '@talex-touch/tuffex-charts/charts'
 import { computed } from 'vue'
 
 const { locale } = useI18n()

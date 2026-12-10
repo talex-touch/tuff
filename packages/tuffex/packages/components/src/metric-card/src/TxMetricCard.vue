@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { PropType } from 'vue'
-import type { BaseSurfaceRefractionTone } from '../../base-surface/src/types'
-import type { TxCardBackground, TxCardShadow } from '../../card/src/types'
+import type { TxCardBackground, TxCardRefractionTone, TxCardShadow } from '../../card/src/types'
 import type {
   MetricCardChart,
   MetricCardDelta,
@@ -14,6 +13,7 @@ import type {
   MetricCardTone,
 } from './types'
 import { computed, ref, useId } from 'vue'
+import { useTxSurface } from '../../../../utils/surface-provider'
 import TxCard from '../../card/src/TxCard.vue'
 import TxSkeleton from '../../skeleton/src/TxSkeleton.vue'
 import { buildChartGeometry, formatCompactNumber, nearestPointIndex } from './geometry'
@@ -33,10 +33,10 @@ const props = defineProps({
   delta: { type: Object as PropType<MetricCardDelta>, default: undefined },
   chart: { type: Object as PropType<MetricCardChart>, default: undefined },
   size: { type: String as PropType<MetricCardSize>, default: 'md' },
-  surface: { type: String as PropType<TxCardBackground>, default: 'refraction' },
+  surface: { type: String as PropType<TxCardBackground>, default: undefined },
   shadow: { type: String as PropType<TxCardShadow>, default: 'none' },
   specular: { type: Boolean, default: undefined },
-  refractionTone: { type: String as PropType<BaseSurfaceRefractionTone>, default: 'mist' },
+  refractionTone: { type: String as PropType<TxCardRefractionTone>, default: 'mist' },
   refractionStrength: { type: Number, default: 44 },
   radius: { type: Number, default: 20 },
   clickable: { type: Boolean, default: false },
@@ -110,12 +110,15 @@ const cardStyle = computed<Record<string, string>>(() => {
   return style
 })
 
+const resolvedSurface = useTxSurface(() => props.surface, { componentName: 'TxMetricCard' })
+const resolvedSurfaceMode = computed(() => resolvedSurface.mode.value)
+
 const surfaceRefractionTone = computed(() =>
-  props.surface === 'refraction' ? props.refractionTone : undefined,
+  resolvedSurface.requestedMode.value === 'refraction' ? props.refractionTone : undefined,
 )
 
 const surfaceRefractionStrength = computed(() =>
-  props.surface === 'refraction' ? props.refractionStrength : undefined,
+  resolvedSurface.requestedMode.value === 'refraction' ? props.refractionStrength : undefined,
 )
 
 function handleCardClick(ev: MouseEvent): void {
@@ -199,7 +202,7 @@ function xTickAnchor(position: number): 'start' | 'middle' | 'end' {
     :class="[
       `tx-metric-card--${size}`,
       `tx-metric-card--tone-${tone}`,
-      `tx-metric-card--surface-${surface}`,
+      `tx-metric-card--surface-${resolvedSurfaceMode}`,
       {
         'is-clickable': clickable,
         'is-disabled': disabled,

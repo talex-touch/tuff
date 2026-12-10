@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { TxButton } from '@talex-touch/tuffex/button'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import { TxFlipOverlay } from '@talex-touch/tuffex/flip-overlay'
+import { TxFlipOverlay } from '@talex-touch/tuffex-fx/flip-overlay'
 import type { TxAiToolChartSpec } from '../../types'
 
 defineOptions({ name: 'TxAiToolChart' })

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import type { PropType } from 'vue'
-import type { ResolvedTransition } from '../../liquid/src/spring'
+import type { ResolvedTransition } from '../../../../utils/animation/spring'
 import type { StatusTone } from '../../status-badge/src/types'
 import type { StatusHintProps, StatusHintSize } from './types'
 import { computed, onMounted, shallowRef, watch } from 'vue'
+import { resolveTransition } from '../../../../utils/animation/spring'
+import { useTxFxComponent } from '../../../../utils/surface-provider'
 import { TxIcon } from '../../icon'
-import { resolveTransition } from '../../liquid/src/spring'
-import TxTextTransformer from '../../text-transformer/src/TxTextTransformer.vue'
 
 defineOptions({ name: 'TxStatusHint' })
 
@@ -39,6 +39,7 @@ const GLYPHS: Partial<Record<StatusTone, string>> = {
 const glyph = computed(() => GLYPHS[props.tone] ?? '')
 
 const TEXT_MORPH_MS = 380
+const textTransformerComponent = useTxFxComponent('text-transformer')
 
 // Which replay is showing: 0 until the first change after mount (the entrance plays then),
 // then 1 and 2 in turn. The two classes name two identical keyframe sets, so switching
@@ -86,8 +87,9 @@ const rootStyle = computed(() => spring.value
     <!-- `aria-live` falls through onto the transformer's root and overrides the `polite` it
          hard-codes there (fallthrough attributes are merged last), so `live=false` leaves no
          live region anywhere inside. -->
-    <TxTextTransformer
-      v-if="animated"
+    <component
+      :is="textTransformerComponent"
+      v-if="animated && textTransformerComponent"
       class="tx-status-hint__text"
       :text="text"
       :duration-ms="TEXT_MORPH_MS"

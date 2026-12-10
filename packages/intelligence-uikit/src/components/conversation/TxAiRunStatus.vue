@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { MikoState } from '@talex-touch/tuffex/miko'
+import type { MikoState } from '@talex-touch/tuffex-ai/miko'
 import type { TxAiRunStatusProps } from '../../types'
-import { TxMiko } from '@talex-touch/tuffex/miko'
-import { TxTextMorph } from '@talex-touch/tuffex/text-morph'
+import { TxMiko } from '@talex-touch/tuffex-ai/miko'
+import { TxTextMorph } from '@talex-touch/tuffex-fx/text-morph'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
   deriveAiRunStep,

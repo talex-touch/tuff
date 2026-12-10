@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { Carousel3DVariant } from '@talex-touch/tuffex/carousel-3d'
-import { CAROUSEL_3D_VARIANTS, TxCarousel3D } from '@talex-touch/tuffex/carousel-3d'
+import type { Carousel3DVariant } from '@talex-touch/tuffex-fx/carousel-3d'
+import { CAROUSEL_3D_VARIANTS, TxCarousel3D } from '@talex-touch/tuffex-fx/carousel-3d'
 import { computed, reactive, ref } from 'vue'
 
 const { locale } = useI18n()

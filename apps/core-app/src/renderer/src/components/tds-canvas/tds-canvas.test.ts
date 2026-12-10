@@ -57,7 +57,7 @@ vi.mock('@talex-touch/tuffex/popover', () => ({
   }
 }))
 
-vi.mock('@talex-touch/tuffex/touch-surface', () => ({
+vi.mock('@talex-touch/tuffex-fx/touch-surface', () => ({
   TxTouchSurface: {
     props: ['surface', 'engine'],
     template: '<div :data-touch-surface="surface" :data-glass-engine="engine"><slot /></div>'

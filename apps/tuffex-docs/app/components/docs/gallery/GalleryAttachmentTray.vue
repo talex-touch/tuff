@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AiAttachment } from '@tuffex-components/ai-elements'
+import type { AiAttachment } from '@tuffex-ai-components/ai-elements'
 import { computed, ref } from 'vue'
 import { tileImage } from './tile-image'
 

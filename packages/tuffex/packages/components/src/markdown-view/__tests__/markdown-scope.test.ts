@@ -9,7 +9,6 @@ const componentsRoot = resolve(here, '../..')
 
 const css = readFileSync(resolve(componentsRoot, 'markdown-view/src/github-markdown.css'), 'utf8')
 const markdownView = readFileSync(resolve(componentsRoot, 'markdown-view/src/TxMarkdownView.vue'), 'utf8')
-const streamMarkdown = readFileSync(resolve(componentsRoot, 'stream-markdown/src/TxStreamMarkdown.vue'), 'utf8')
 
 /**
  * This sheet is vendored from github-markdown-css and imported as a *global*
@@ -97,8 +96,7 @@ describe('vendored markdown stylesheet scope', () => {
     expect(css.slice(css.indexOf('*/'))).not.toContain('.tx-markdown-view, .tx-stream-md')
   })
 
-  it('puts the marker on both roots that render .markdown-body', () => {
+  it('puts the marker on TxMarkdownView root that renders .markdown-body', () => {
     expect(markdownView).toContain('class="tx-md tx-markdown-view"')
-    expect(streamMarkdown).toContain('class="tx-md tx-stream-md"')
   })
 })

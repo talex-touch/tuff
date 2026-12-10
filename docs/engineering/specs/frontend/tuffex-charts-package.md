@@ -1,23 +1,22 @@
-# TuffEx Charts Package
+# TuffEx Charts Package (`@talex-touch/tuffex-charts`)
 
-> **状态（2026-12-03 同步）：独立包 `packages/tuffex-charts` 已合并入 `@talex-touch/tuffex`（commit `0fad5b79e`）**
+> **Status (Architecture v2)**: `@talex-touch/tuffex-charts` is a standalone Layer 2 workspace package at `packages/tuffex-charts`, part of the modular 3-layer TuffEx split (see [TuffEx Package Architecture](./tuffex-package-architecture.md)).
 >
-> - 图表源码现统一位于 `packages/tuffex/packages/components/src/charts/`，通过 `@talex-touch/tuffex` 导出（`./charts/src/*`），组件文档已迁移至独立文档站 `apps/tuffex-docs`（PR `#2345`）。
-> - 本地磁盘若残留旧 `packages/tuffex-charts/` 目录（仅含未跟踪的 `.eslintcache` / `dist/`，0 个 git 跟踪文件），属历史幽灵目录待清理。下文主题与组件契约仍适用于 `@talex-touch/tuffex` 内的 Charts 模块（注：合并后同时提供 ECharts 宿主封装）。
-
-> Contracts for the former `packages/tuffex-charts` (@talex-touch/tuffex-charts) — the kumo-parity chart family, now housed under `packages/tuffex/packages/components/src/charts/`. Reference sources live in the `research/kumo-reference/` directory of the archived task record [`08-30-tuffex-charts`](https://github.com/talex-touch/tuff/tree/0ca5b37b8c4a8e177b6dc0ac06f30e51c5ea748e/.trellis/tasks/archive/2026-08/08-30-tuffex-charts/research/kumo-reference) (kumo is MIT; attribute ports in code comments).
+> - Houses `charts`, `spark-chart`, and `motion-metric` (`packages/tuffex-charts/src/`).
+> - Exports root (`@talex-touch/tuffex-charts`), component subpaths (`@talex-touch/tuffex-charts/charts`, `@talex-touch/tuffex-charts/spark-chart`, `@talex-touch/tuffex-charts/motion-metric`), deep chart family subpaths (`@talex-touch/tuffex-charts/charts/src/*`), and CSS (`./style.css`, `./*/style.css`).
+> - Reference sources for kumo-parity charts live in the `research/kumo-reference/` directory of archived task record [`08-30-tuffex-charts`](https://github.com/talex-touch/tuff/tree/0ca5b37b8c4a8e177b6dc0ac06f30e51c5ea748e/.trellis/tasks/archive/2026-08/08-30-tuffex-charts/research/kumo-reference) (kumo is MIT; attribute ports in code comments).
 
 ---
 
 ## Package Boundaries
 
-- **No echarts, ever.** The whole point of the package is kumo's API shape without its echarts engine. Renderer is Vue-emitted SVG; math comes only from d3 micro-modules (`d3-scale`/`d3-shape`/`d3-sankey`/`d3-geo` + transitive `d3-array`). Verify with `pnpm --filter @talex-touch/tuffex-charts why echarts` (empty) — and run a positive control (`why vue`) so an empty result is meaningful.
-- **No runtime dependency on @talex-touch/tuffex.** Every CSS variable carries a light-mode fallback; small helpers (withInstall, shimmer keyframes) are re-declared locally with a comment saying why.
-- Nexus consumes the package **always from source** via a vite alias + tsconfig path (the tuff-business pattern in `apps/nexus/nuxt.config.ts`), so there is no dist build-ordering dependency.
+- **Layer 2 unidirectional DAG**: depends **only** on `@talex-touch/tuffex-core` (Layer 0), `@talex-touch/tuffex` (Layer 1), `@talex-touch/utils`, and D3 micro-modules (`d3-array`, `d3-geo`, `d3-sankey`, `d3-scale`, `d3-shape`). Never imports sibling Layer 2 packages (`tuffex-fx`, `tuffex-ai`, `tuffex-editors`, `tuffex-terminal`).
+- **ECharts is strictly an optional peer dependency**: the SVG D3 chart primitives, `TxSparkChart`, and `TxMotionMetric` require zero ECharts runtime; only the optional ECharts host wrappers (`TxEChart`, `TxHeatmapChart`, `charts/src/echart`) dynamically load `echarts` when installed by the consumer.
+- **ESM-only build**: outputs `dist/index.js`, `dist/*/index.js`, `dist/charts/src/*/index.js`, `.d.ts` declarations, `dist/style.css`, and per-component `dist/*/style.css`.
 
 ## Theming Contract
 
-- Components read colors **only** through `--tx-chart-*` variables (`src/style/tokens.scss`), themed under both `.dark` and `[data-theme='dark']`. There is no `isDarkMode` prop anywhere — do not add one.
+- Components read colors **only** through `--tx-chart-*` and `--tx-*` variables, themed under both `.dark` and `[data-theme='dark']`. Theme observation uses `useAutoTheme` from `@talex-touch/tuffex/utils`. There is no `isDarkMode` prop anywhere — do not add one.
 - `ChartPalette` (JS literals, kumo-compatible signatures with `isDark` params) exists for consumers outside chart components. `categoricalVar(i)` returns theme-following `var()` references for templates.
 - Continuous color interpolation (choropleth ramp) happens in CSS via `color-mix(in oklab, …)` between `--tx-chart-map-scale-*` stops — never parse colors in JS for theming.
 
@@ -40,4 +39,4 @@ Registered in the parity appendix of the archived task record [`08-30-tuffex-cha
 
 ## Docs
 
-Six-page Charts group under `apps/nexus/content/docs/dev/components/` (charts / chart-colors / timeseries-chart / maps / sankey-chart / custom-chart × zh/en), category `Charts` wired in DocsSidebar + TAXONOMY + both locales. Map demos fetch world GeoJSON from a CDN at runtime — the package ships no geo data by design.
+Component documentation and interactive demos live in `apps/tuffex-docs/content/docs/components/` (charts / chart-colors / timeseries-chart / maps / sankey-chart / custom-chart / spark-chart / motion-metric × zh/en). Map demos fetch world GeoJSON from a CDN at runtime — the package ships no geo data by design.

@@ -5,7 +5,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { AssistantEvents } from '@talex-touch/utils/transport/events/assistant'
-import { ORB_STATES } from '@talex-touch/tuffex/thinking-orb'
+import { ORB_STATES } from '@talex-touch/tuffex-ai/thinking-orb'
 import {
   voiceApiEvents,
   type VoiceAsrStreamEvent
@@ -28,7 +28,7 @@ vi.mock('@talex-touch/utils/transport', () => ({
   })
 }))
 
-vi.mock('@talex-touch/tuffex/border-beam', () => ({
+vi.mock('@talex-touch/tuffex-fx/border-beam', () => ({
   TxBorderBeam: defineComponent({
     name: 'TxBorderBeam',
     props: {
@@ -49,12 +49,12 @@ vi.mock('@talex-touch/tuffex/border-beam', () => ({
   })
 }))
 
-vi.mock('@talex-touch/tuffex/thinking-orb', async () => ({
+vi.mock('@talex-touch/tuffex-ai/thinking-orb', async () => ({
   // The real list, not a copy: the panel's job is to roll through every shape the package
   // publishes, so a hand-written nine here would keep passing after a tenth was added.
   ORB_STATES: (
-    await vi.importActual<typeof import('@talex-touch/tuffex/thinking-orb')>(
-      '@talex-touch/tuffex/thinking-orb'
+    await vi.importActual<typeof import('@talex-touch/tuffex-ai/thinking-orb')>(
+      '@talex-touch/tuffex-ai/thinking-orb'
     )
   ).ORB_STATES,
   TxThinkingOrb: defineComponent({

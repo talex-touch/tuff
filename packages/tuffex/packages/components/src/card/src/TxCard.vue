@@ -1,32 +1,44 @@
 <script setup lang="ts">
-import type { TxCardProps } from './types'
+import type { TxSize } from '@talex-touch/tuffex-core'
+import type { TxCardFxOptions, TxCardProps } from './types'
+import { normalizeTxSize } from '@talex-touch/tuffex-core'
 import { computed, onBeforeUnmount, ref, toRef, watch } from 'vue'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
+import {
+  normalizeSurfaceFxOptions,
+  TxSurfaceLayer,
+  useTxSurface,
+} from '../../../../utils/surface-provider'
 import TxSpinner from '../../spinner/src/TxSpinner.vue'
 
 defineOptions({ name: 'TxCard' })
 
 const props = withDefaults(defineProps<TxCardProps>(), {
   variant: 'solid',
-  background: 'refraction',
+  surface: undefined,
+  background: undefined,
+  fx: undefined,
   shadow: 'none',
-  size: 'medium',
-  glassBlur: true,
-  glassBlurAmount: 22,
-  glassOverlay: true,
-  glassOverlayOpacity: 0.18,
+  size: 'md',
+  glassBlur: undefined,
+  glassBlurAmount: undefined,
+  glassOverlay: undefined,
+  glassOverlayOpacity: undefined,
   maskOpacity: 0.75,
   fallbackMaskOpacity: 0.26,
   surfaceMoving: false,
-  refractionStrength: 62,
-  refractionProfile: 'filmic',
-  refractionTone: 'vivid',
-  refractionAngle: -24,
-  refractionLightFollowMouse: false,
-  refractionLightFollowIntensity: 0.45,
-  refractionLightSpring: true,
-  refractionLightSpringStiffness: 0.15,
-  refractionLightSpringDamping: 0.6,
+  refractionStrength: undefined,
+  refractionProfile: undefined,
+  refractionTone: undefined,
+  refractionAngle: undefined,
+  refractionRenderer: undefined,
+  refractionGlassOpacity: undefined,
+  refractionLightFollowMouse: undefined,
+  refractionLightFollowIntensity: undefined,
+  refractionLightSpring: undefined,
+  refractionLightSpringStiffness: undefined,
+  refractionLightSpringDamping: undefined,
+  flowLight: undefined,
+  flowLightIntensity: undefined,
   clickable: false,
   specular: undefined,
   loading: false,
@@ -44,29 +56,64 @@ const emit = defineEmits<{
 }>()
 
 const variant = toRef(props, 'variant')
-const background = toRef(props, 'background')
 const shadow = toRef(props, 'shadow')
-const size = toRef(props, 'size')
 const clickable = toRef(props, 'clickable')
 const loading = toRef(props, 'loading')
 const disabled = toRef(props, 'disabled')
 const inertial = toRef(props, 'inertial')
-const glassBlur = toRef(props, 'glassBlur')
-const glassBlurAmount = toRef(props, 'glassBlurAmount')
-const glassOverlay = toRef(props, 'glassOverlay')
-const glassOverlayOpacity = toRef(props, 'glassOverlayOpacity')
 const maskOpacity = toRef(props, 'maskOpacity')
 const fallbackMaskOpacity = toRef(props, 'fallbackMaskOpacity')
 const externalSurfaceMoving = toRef(props, 'surfaceMoving')
-const refractionStrength = toRef(props, 'refractionStrength')
-const refractionProfile = toRef(props, 'refractionProfile')
-const refractionTone = toRef(props, 'refractionTone')
-const refractionAngle = toRef(props, 'refractionAngle')
-const refractionLightFollowMouse = toRef(props, 'refractionLightFollowMouse')
-const refractionLightFollowIntensity = toRef(props, 'refractionLightFollowIntensity')
-const refractionLightSpring = toRef(props, 'refractionLightSpring')
-const refractionLightSpringStiffness = toRef(props, 'refractionLightSpringStiffness')
-const refractionLightSpringDamping = toRef(props, 'refractionLightSpringDamping')
+
+const resolvedSize = computed<TxSize>(() => normalizeTxSize(props.size, 'TxCard', 'md'))
+
+const explicitSurface = computed(() => props.surface ?? props.background)
+
+const surfaceCtx = useTxSurface(explicitSurface, {
+  componentName: 'TxCard',
+  fallbackMode: 'solid',
+})
+
+const effectiveSurface = computed(() => surfaceCtx.mode.value)
+const requestedSurface = computed(() => surfaceCtx.requestedMode.value)
+
+const localFx = computed<TxCardFxOptions>(() => {
+  if (!props.fx)
+    return {}
+  if (typeof props.fx === 'string')
+    return { tone: props.fx }
+  return props.fx
+})
+
+const providerFx = computed(() => normalizeSurfaceFxOptions(surfaceCtx.config.value.fx))
+
+const resolvedGlassBlur = computed(() => localFx.value.glassBlur ?? props.glassBlur ?? true)
+const resolvedGlassBlurAmount = computed(() => localFx.value.glassBlurAmount ?? localFx.value.blur ?? props.glassBlurAmount ?? providerFx.value.blur ?? 22)
+const resolvedGlassOverlay = computed(() => localFx.value.glassOverlay ?? props.glassOverlay ?? true)
+const resolvedGlassOverlayOpacity = computed(() => localFx.value.glassOverlayOpacity ?? props.glassOverlayOpacity ?? 0.18)
+const resolvedRefractionStrength = computed(() => localFx.value.strength ?? props.refractionStrength ?? providerFx.value.strength ?? 62)
+const resolvedRefractionProfile = computed(() => localFx.value.profile ?? props.refractionProfile ?? providerFx.value.profile ?? 'filmic')
+const resolvedRefractionTone = computed(() => localFx.value.tone ?? props.refractionTone ?? providerFx.value.tone ?? 'vivid')
+const resolvedRefractionAngle = computed(() => localFx.value.angle ?? props.refractionAngle ?? -24)
+const resolvedRefractionRenderer = computed(() => localFx.value.renderer ?? props.refractionRenderer ?? providerFx.value.renderer)
+const resolvedRefractionGlassOpacity = computed(() => localFx.value.glassOpacity ?? props.refractionGlassOpacity)
+const resolvedRefractionLightFollowMouse = computed(() => localFx.value.lightFollowMouse ?? props.refractionLightFollowMouse ?? false)
+const resolvedRefractionLightFollowIntensity = computed(() => localFx.value.lightFollowIntensity ?? props.refractionLightFollowIntensity ?? 0.45)
+const resolvedRefractionLightSpring = computed(() => localFx.value.lightSpring ?? props.refractionLightSpring ?? true)
+const resolvedRefractionLightSpringStiffness = computed(() => localFx.value.lightSpringStiffness ?? props.refractionLightSpringStiffness ?? 0.15)
+const resolvedRefractionLightSpringDamping = computed(() => localFx.value.lightSpringDamping ?? props.refractionLightSpringDamping ?? 0.6)
+const resolvedFlowLight = computed(() => {
+  if (localFx.value.flowLight !== undefined)
+    return localFx.value.flowLight
+  if (props.flowLight !== undefined)
+    return props.flowLight
+  const inherited = providerFx.value.flowLight
+  if (inherited === 'corners' || inherited === 'rim' || inherited === 'aurora')
+    return inherited
+  return false
+})
+const resolvedFlowLightIntensity = computed(() => localFx.value.flowLightIntensity ?? props.flowLightIntensity ?? providerFx.value.flowLightIntensity)
+
 const motionX = ref(0)
 const motionY = ref(0)
 const surfaceMoving = ref(false)
@@ -74,15 +121,15 @@ const lightPointX = ref(0.5)
 const lightPointY = ref(0.5)
 const lightRatioX = ref(0)
 const lightRatioY = ref(0)
-// The specular light, in percent of the card; it trails the pointer by exponential smoothing.
 const specularX = ref(50)
 const specularY = ref(50)
 const specularLit = ref(false)
-// A card that answers clicks shows where the pointer is; any card can opt in or out.
+
 const specularEnabled = computed(() => !props.disabled && (props.specular ?? props.clickable))
-// The surface draws the SVG glass layer: glass, or refraction with the svg renderer.
+
 const hasGlassLayer = computed(() =>
-  props.background === 'glass' || (props.background === 'refraction' && props.refractionRenderer === 'svg'),
+  effectiveSurface.value === 'glass'
+  || (effectiveSurface.value === 'refraction' && resolvedRefractionRenderer.value === 'svg'),
 )
 
 const resolvedRadius = computed(() => {
@@ -94,9 +141,11 @@ const resolvedRadius = computed(() => {
 const resolvedPadding = computed(() => {
   if (typeof props.padding === 'number')
     return props.padding
-  if (props.size === 'small')
+  if (resolvedSize.value === 'xs')
+    return 8
+  if (resolvedSize.value === 'sm')
     return 10
-  if (props.size === 'large')
+  if (resolvedSize.value === 'lg')
     return 16
   return 12
 })
@@ -107,88 +156,83 @@ const resolvedSpinnerSize = computed(() => {
   return 12
 })
 
-const surfaceMode = computed<'pure' | 'mask' | 'blur' | 'glass' | 'refraction' | 'acrylic' | 'mica' | 'flat' | 'plain'>(() => {
-  return background.value
-})
-
 const surfaceRefractionProfile = computed<'soft' | 'filmic' | 'cinematic' | undefined>(() => {
-  if (background.value !== 'refraction')
+  if (requestedSurface.value !== 'refraction')
     return undefined
-  return refractionProfile.value
+  return resolvedRefractionProfile.value
 })
 
 const surfaceRefractionTone = computed<'mist' | 'balanced' | 'vivid' | undefined>(() => {
-  if (background.value !== 'refraction')
+  if (requestedSurface.value !== 'refraction')
     return undefined
-  return refractionTone.value
+  return resolvedRefractionTone.value
 })
 
 const surfaceBlur = computed(() => {
-  if (background.value === 'blur')
+  if (requestedSurface.value === 'blur')
     return 30
-  // TxBaseSurface blurs acrylic three times as wide: 30px, as wide as the card's blur.
-  if (background.value === 'acrylic')
+  if (requestedSurface.value === 'acrylic')
     return 10
-  if (background.value === 'glass' || background.value === 'refraction')
-    return glassBlur.value ? glassBlurAmount.value : 0
+  if (requestedSurface.value === 'glass' || requestedSurface.value === 'refraction')
+    return resolvedGlassBlur.value ? resolvedGlassBlurAmount.value : 0
   return 0
 })
 
 const surfaceOverlayOpacity = computed(() => {
-  if (background.value !== 'glass' && background.value !== 'refraction')
+  if (requestedSurface.value !== 'glass' && requestedSurface.value !== 'refraction')
     return 0
-  return glassOverlay.value ? glassOverlayOpacity.value : 0
+  return resolvedGlassOverlay.value ? resolvedGlassOverlayOpacity.value : 0
 })
 
 const surfaceRefractionStrength = computed<number | undefined>(() => {
-  if (background.value !== 'refraction')
+  if (requestedSurface.value !== 'refraction')
     return undefined
-  const baseStrength = clamp(refractionStrength.value, 0, 100)
-  if (!refractionLightFollowMouse.value) {
+  const baseStrength = clamp(resolvedRefractionStrength.value, 0, 100)
+  if (!resolvedRefractionLightFollowMouse.value)
     return baseStrength
-  }
-  const intensity = clamp(refractionLightFollowIntensity.value, 0, 1)
+  const intensity = clamp(resolvedRefractionLightFollowIntensity.value, 0, 1)
   const distance = clamp(Math.hypot(lightRatioX.value, lightRatioY.value), 0, 1)
   return clamp(baseStrength + distance * 16 * intensity, 0, 100)
 })
 
 const surfaceRefractionAngle = computed<number | undefined>(() => {
-  if (background.value !== 'refraction')
+  if (requestedSurface.value !== 'refraction')
     return undefined
-  const baseAngle = normalizeAngleDeg(refractionAngle.value)
-  if (!refractionLightFollowMouse.value) {
+  const baseAngle = normalizeAngleDeg(resolvedRefractionAngle.value)
+  if (!resolvedRefractionLightFollowMouse.value)
     return baseAngle
-  }
-  if (Math.abs(lightRatioX.value) < 0.01 && Math.abs(lightRatioY.value) < 0.01) {
+  if (Math.abs(lightRatioX.value) < 0.01 && Math.abs(lightRatioY.value) < 0.01)
     return baseAngle
-  }
-  const intensity = clamp(refractionLightFollowIntensity.value, 0, 1)
+  const intensity = clamp(resolvedRefractionLightFollowIntensity.value, 0, 1)
   const pointerAngle = Math.atan2(lightRatioY.value, lightRatioX.value) * (180 / Math.PI)
   return lerpAngleDeg(baseAngle, pointerAngle, intensity)
 })
 
 const surfaceRefractionLightX = computed<number | undefined>(() => {
-  if (background.value !== 'refraction' || !refractionLightFollowMouse.value) {
+  if (requestedSurface.value !== 'refraction' || !resolvedRefractionLightFollowMouse.value)
     return undefined
-  }
   return lightPointX.value
 })
 
 const surfaceRefractionLightY = computed<number | undefined>(() => {
-  if (background.value !== 'refraction' || !refractionLightFollowMouse.value) {
+  if (requestedSurface.value !== 'refraction' || !resolvedRefractionLightFollowMouse.value)
     return undefined
-  }
   return lightPointY.value
 })
 
 const surfaceColor = computed(() => {
-  if (background.value !== 'mask' && background.value !== 'acrylic' && background.value !== 'mica')
+  if (
+    requestedSurface.value !== 'mask'
+    && requestedSurface.value !== 'acrylic'
+    && requestedSurface.value !== 'mica'
+  ) {
     return undefined
+  }
   return 'var(--tx-card-fake-background, var(--tx-bg-color-overlay, #fff))'
 })
 
 const surfaceOpacity = computed<number | undefined>(() => {
-  if (background.value === 'mask' || background.value === 'acrylic')
+  if (requestedSurface.value === 'mask' || requestedSurface.value === 'acrylic')
     return clamp(maskOpacity.value, 0, 1)
   return undefined
 })
@@ -212,7 +256,6 @@ let specularTargetX = 50
 let specularTargetY = 50
 let reducedMotionQuery: MediaQueryList | null | undefined
 
-/** Per 60 Hz frame, the share of the way the specular light closes to the pointer. */
 const SPECULAR_SMOOTHING = 0.18
 
 function clamp(n: number, min: number, max: number) {
@@ -249,8 +292,6 @@ function stopRaf() {
 }
 
 function tickFrame(ts: number) {
-  // Δ: this frame's interval in 60 Hz frames. Floored at 0.1, not 0.5, which still
-  // ran both springs a fifth fast on a 144 Hz display.
   const dt = lastTs ? clamp((ts - lastTs) / 16.6667, 0.1, 2) : 1
   lastTs = ts
 
@@ -274,8 +315,6 @@ function tickFrame(ts: number) {
     velocityX *= damp
     velocityY *= damp
 
-    // The position step takes Δ as well. Without it a 120 Hz display took two
-    // whole steps per 60 Hz frame, a stiffer spring that overshot further.
     motionX.value += velocityX * dt
     motionY.value += velocityY * dt
 
@@ -290,10 +329,10 @@ function tickFrame(ts: number) {
     }
   }
 
-  if (refractionLightFollowMouse.value && background.value === 'refraction') {
-    if (refractionLightSpring.value) {
-      const springStiffness = clamp(refractionLightSpringStiffness.value, 0.01, 0.55)
-      const springDamping = clamp(refractionLightSpringDamping.value, 0.55, 0.99)
+  if (resolvedRefractionLightFollowMouse.value && requestedSurface.value === 'refraction') {
+    if (resolvedRefractionLightSpring.value) {
+      const springStiffness = clamp(resolvedRefractionLightSpringStiffness.value, 0.01, 0.55)
+      const springDamping = clamp(resolvedRefractionLightSpringDamping.value, 0.55, 0.99)
 
       lightVelocityX += (lightTargetX - lightPointX.value) * springStiffness * dt
       lightVelocityY += (lightTargetY - lightPointY.value) * springStiffness * dt
@@ -321,7 +360,6 @@ function tickFrame(ts: number) {
   }
 
   if (specularLit.value) {
-    // α per 60 Hz frame, compounded over Δ frames so every refresh rate trails alike.
     const follow = 1 - (1 - SPECULAR_SMOOTHING) ** dt
     specularX.value += (specularTargetX - specularX.value) * follow
     specularY.value += (specularTargetY - specularY.value) * follow
@@ -334,9 +372,8 @@ function tickFrame(ts: number) {
   }
 
   if (motionSettled && lightSettled && specularSettled) {
-    if (props.inertial) {
+    if (props.inertial)
       surfaceMoving.value = false
-    }
     lastTs = 0
     rafId = null
     return
@@ -352,9 +389,9 @@ function ensureRaf() {
 }
 
 function updateRefractionLight(ev: MouseEvent) {
-  if (!refractionLightFollowMouse.value)
+  if (!resolvedRefractionLightFollowMouse.value)
     return
-  if (background.value !== 'refraction')
+  if (requestedSurface.value !== 'refraction')
     return
 
   const el = ev.currentTarget as HTMLElement | null
@@ -369,7 +406,7 @@ function updateRefractionLight(ev: MouseEvent) {
   const localY = clamp(ev.clientY - rect.top, 0, rect.height)
   lightTargetX = localX / rect.width
   lightTargetY = localY / rect.height
-  if (!refractionLightSpring.value) {
+  if (!resolvedRefractionLightSpring.value) {
     lightPointX.value = lightTargetX
     lightPointY.value = lightTargetY
     lightRatioX.value = clamp(lightPointX.value * 2 - 1, -1, 1)
@@ -394,8 +431,6 @@ function updateSpecular(ev: MouseEvent) {
 
   specularTargetX = clamp((ev.clientX - rect.left) / rect.width, 0, 1) * 100
   specularTargetY = clamp((ev.clientY - rect.top) / rect.height, 0, 1) * 100
-  // Coming in, the light starts under the pointer rather than sliding over from where it last
-  // went out; with reduced motion it never slides at all.
   if (!specularLit.value || prefersReducedMotion()) {
     specularX.value = specularTargetX
     specularY.value = specularTargetY
@@ -444,10 +479,10 @@ function onMouseLeave() {
   specularLit.value = false
   if (props.disabled)
     return
-  if (refractionLightFollowMouse.value && background.value === 'refraction') {
+  if (resolvedRefractionLightFollowMouse.value && requestedSurface.value === 'refraction') {
     lightTargetX = 0.5
     lightTargetY = 0.5
-    if (!refractionLightSpring.value) {
+    if (!resolvedRefractionLightSpring.value) {
       lightPointX.value = 0.5
       lightPointY.value = 0.5
       lightRatioX.value = 0
@@ -481,10 +516,9 @@ function resetRefractionLightState() {
   lightVelocityY = 0
 }
 
-watch([background, refractionLightFollowMouse], ([bg, follow]) => {
-  if (bg !== 'refraction' || !follow) {
+watch([requestedSurface, resolvedRefractionLightFollowMouse], ([bg, follow]) => {
+  if (bg !== 'refraction' || !follow)
     resetRefractionLightState()
-  }
 })
 
 watch(specularEnabled, (enabled) => {
@@ -517,8 +551,6 @@ function onClick(ev: MouseEvent) {
 }
 
 function onKeydown(ev: KeyboardEvent) {
-  // Only activate from keys on the card itself; ignore Enter/Space bubbling up
-  // from focusable slot content so typing in nested controls stays untouched.
   if (ev.target !== ev.currentTarget)
     return
   if (props.disabled || !props.clickable)
@@ -535,9 +567,9 @@ function onKeydown(ev: KeyboardEvent) {
     class="tx-card"
     :class="[
       `is-${variant}`,
-      `is-bg-${background}`,
+      `is-bg-${effectiveSurface}`,
       `is-shadow-${shadow}`,
-      `is-${size}`,
+      `is-${resolvedSize}`,
       {
         'is-clickable': clickable,
         'is-loading': loading,
@@ -546,6 +578,8 @@ function onKeydown(ev: KeyboardEvent) {
         'has-glass-layer': hasGlassLayer,
       },
     ]"
+    :data-surface="effectiveSurface"
+    :data-surface-degraded="surfaceCtx.degraded.value ? 'true' : undefined"
     :style="{
       '--tx-card-radius': `${resolvedRadius}px`,
       '--tx-card-padding': `${resolvedPadding}px`,
@@ -561,9 +595,10 @@ function onKeydown(ev: KeyboardEvent) {
     @mousemove="onMouseMove"
     @mouseleave="onMouseLeave"
   >
-    <TxBaseSurface
+    <TxSurfaceLayer
       class="tx-card__surface"
-      :mode="surfaceMode"
+      component-name="TxCard"
+      :mode="explicitSurface"
       preset="card"
       :moving="mergedSurfaceMoving"
       :fallback-mask-opacity="fallbackMaskOpacity"
@@ -576,12 +611,12 @@ function onKeydown(ev: KeyboardEvent) {
       :refraction-profile="surfaceRefractionProfile"
       :refraction-tone="surfaceRefractionTone"
       :refraction-angle="surfaceRefractionAngle"
-      :refraction-renderer="refractionRenderer"
-      :refraction-glass-opacity="refractionGlassOpacity"
+      :refraction-renderer="resolvedRefractionRenderer"
+      :refraction-glass-opacity="resolvedRefractionGlassOpacity"
       :refraction-light-x="surfaceRefractionLightX"
       :refraction-light-y="surfaceRefractionLightY"
-      :flow-light="flowLight"
-      :flow-light-intensity="flowLightIntensity"
+      :flow-light="resolvedFlowLight"
+      :flow-light-intensity="resolvedFlowLightIntensity"
       aria-hidden="true"
     />
 
@@ -623,31 +658,22 @@ function onKeydown(ev: KeyboardEvent) {
   display: flex;
   flex-direction: column;
   width: 100%;
+  min-width: 0;
   padding: var(--tx-card-padding, 12px);
   box-sizing: border-box;
-  // `scale` is the standalone property, not a `transform` function, and that is
-  // load-bearing: `transform` here is driven by a rAF spring (`motionX/Y`), so
-  // putting a transition on it would fight the per-frame writes and turn the
-  // inertial follow sticky. The standalone `scale` composites separately and
-  // can be eased on its own.
-  transition: box-shadow 0.18s ease,
-    scale 0.13s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
+  transition: scale 0.13s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
   transform: translate3d(var(--tx-card-dx, 0px), var(--tx-card-dy, 0px), 0);
   scale: var(--tx-card-press-scale, 1);
   touch-action: pan-y;
-  // Read by the layers inside the border; set on every card so a nested one never inherits it.
   --tx-card-border-width: 0px;
+  --tx-card-surface-inset: 0px;
+  --tx-card-ring-color: color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 72%, transparent);
   @include tx-squircle(var(--tx-card-radius, 14px));
 
   &.is-inertial {
     will-change: transform;
   }
 
-  // With the SVG glass layer the card and its surface keep circular corners of their plain radii.
-  // Chromium drops a backdrop `url()` filter under a smooth-corner (`corner-shape`) overflow clip in
-  // some nestings, and still pays for it every frame: the surface's own clip inside a rounded
-  // container, or a host that clips the card (`overflow: hidden`, as the console's panels do).
-  // The two outlines differ by about 0.3px at R = 18px.
   &.has-glass-layer {
     border-radius: var(--tx-card-radius, 14px);
     corner-shape: round;
@@ -658,27 +684,46 @@ function onKeydown(ev: KeyboardEvent) {
     corner-shape: round;
   }
 
-  &.is-solid,
-  &.is-dashed {
+  &.is-solid {
     --tx-card-border-width: 1px;
-    border: var(--tx-card-border-width) solid color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 72%, transparent);
+    --tx-card-surface-inset: 1px;
+    border: 0;
+    box-shadow: inset 0 0 0 1px var(--tx-card-ring-color);
+
+    @media (forced-colors: active) {
+      --tx-card-surface-inset: 0px;
+      border: 1px solid CanvasText;
+    }
   }
 
   &.is-dashed {
-    border-style: dashed;
+    --tx-card-border-width: 1px;
+    --tx-card-surface-inset: 0px;
+    border: var(--tx-card-border-width) dashed var(--tx-card-ring-color);
   }
 
   &.is-plain {
+    --tx-card-border-width: 0px;
+    --tx-card-surface-inset: 0px;
     border: none;
+    box-shadow: none;
   }
 
   &.is-bg-glass,
   &.is-bg-acrylic,
   &.is-bg-refraction {
-    border-color: color-mix(in srgb, rgba(255, 255, 255, 0.26) 55%, var(--tx-border-color-light, #e4e7ed));
+    --tx-card-ring-color: color-mix(in srgb, rgba(255, 255, 255, 0.26) 55%, var(--tx-border-color-light, #e4e7ed));
   }
 
-  &.is-shadow-none {
+  &.is-bg-elevated.is-shadow-none {
+    box-shadow: 2px 4px 14px rgba(0, 0, 0, 0.06);
+  }
+
+  &.is-solid.is-bg-elevated.is-shadow-none {
+    box-shadow: inset 0 0 0 1px var(--tx-card-ring-color), 2px 4px 14px rgba(0, 0, 0, 0.06);
+  }
+
+  &.is-shadow-none:not(.is-solid):not(.is-bg-elevated) {
     box-shadow: none;
   }
 
@@ -686,12 +731,20 @@ function onKeydown(ev: KeyboardEvent) {
     box-shadow: 5px 10px 26px rgba(0, 0, 0, 0.14);
   }
 
+  &.is-solid.is-shadow-soft {
+    box-shadow: inset 0 0 0 1px var(--tx-card-ring-color), 5px 10px 26px rgba(0, 0, 0, 0.14);
+  }
+
   &.is-shadow-medium {
     box-shadow: 11px 22px 56px rgba(0, 0, 0, 0.18);
   }
 
+  &.is-solid.is-shadow-medium {
+    box-shadow: inset 0 0 0 1px var(--tx-card-ring-color), 11px 22px 56px rgba(0, 0, 0, 0.18);
+  }
+
   &:hover:not(.is-disabled):not(.is-plain) {
-    border-color: color-mix(
+    --tx-card-ring-color: color-mix(
       in srgb,
       var(--tx-color-primary, #409eff) 36%,
       color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 72%, transparent)
@@ -702,13 +755,6 @@ function onKeydown(ev: KeyboardEvent) {
     cursor: pointer;
   }
 
-  // A card that says it is pressable has to answer the press. Only clickable
-  // cards react: giving every card a press state would promise an action that
-  // a plain surface does not have.
-  //
-  // 0.985 rather than something visible-on-paper: the card is a large surface,
-  // and the same ratio that reads as a nudge on a button reads as the whole
-  // page lurching here.
   &.is-clickable:active:not(.is-disabled) {
     --tx-card-press-scale: 0.985;
   }
@@ -723,22 +769,14 @@ function onKeydown(ev: KeyboardEvent) {
     cursor: not-allowed;
   }
 
-  // Required of any declared transition, and the card had none before the press
-  // state was added. The press scale is *kept* and only its easing dropped:
-  // it reports "this went down", which a reduced-motion user needs as much as
-  // anyone — what they asked to be spared is the travel, not the feedback.
   @media (prefers-reduced-motion: reduce) {
     transition: none;
   }
 }
 
-// The surface, the cover and the loading veil fill the card inside its border, so they take the
-// card's smoothed corner less the border width and stay concentric with it. Copying the card's
-// own radius would put the outer curve on the inner edge and leave a crescent of whatever is
-// behind the card between the border and the layer at every corner.
 .tx-card__surface {
   position: absolute;
-  inset: 0;
+  inset: var(--tx-card-surface-inset, 0px);
   z-index: 0;
   pointer-events: none;
   transform: translateZ(0);
@@ -747,13 +785,9 @@ function onKeydown(ev: KeyboardEvent) {
   @include tx-squircle(var(--tx-card-radius, 14px), $inset: var(--tx-card-border-width, 0px));
 }
 
-// The specular light: a wide, faint light under the content that trails the pointer, and where
-// it crosses the border a tighter, brighter one drawn only in the ring the border occupies, as
-// if the light grazed a bevelled edge. White at 6% only reads on a dark surface, so light themes
-// leave it undrawn; high contrast has no light to show.
 .tx-card__specular {
   position: absolute;
-  inset: 0;
+  inset: var(--tx-card-surface-inset, 0px);
   z-index: 0;
   display: none;
   pointer-events: none;
@@ -786,7 +820,6 @@ function onKeydown(ev: KeyboardEvent) {
     @include tx-squircle(var(--tx-card-radius, 14px));
   }
 
-  // A dashed border would light up its gaps along with its dashes.
   .is-dashed > &::after {
     display: none;
   }
@@ -795,7 +828,6 @@ function onKeydown(ev: KeyboardEvent) {
     transition: none;
   }
 
-  // Outweighs the dark rule below by the `html` in each selector the mixin writes.
   @include tx-when-high-contrast {
     display: none;
   }
@@ -808,7 +840,7 @@ function onKeydown(ev: KeyboardEvent) {
 .tx-card__cover {
   position: relative;
   z-index: 1;
-  margin: calc(var(--tx-card-padding, 12px) * -1);
+  margin: calc(var(--tx-card-padding, 12px) * -1 + var(--tx-card-surface-inset, 0px));
   margin-bottom: var(--tx-card-padding, 12px);
   overflow: hidden;
   @include tx-squircle(var(--tx-card-radius, 14px), $inset: var(--tx-card-border-width, 0px));
@@ -824,6 +856,7 @@ function onKeydown(ev: KeyboardEvent) {
   position: relative;
   z-index: 1;
   min-height: 0;
+  min-width: 0;
   width: 100%;
 }
 
@@ -835,7 +868,7 @@ function onKeydown(ev: KeyboardEvent) {
 
 .tx-card__loading {
   position: absolute;
-  inset: 0;
+  inset: var(--tx-card-surface-inset, 0px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -843,7 +876,6 @@ function onKeydown(ev: KeyboardEvent) {
   z-index: 2;
   @include tx-squircle(var(--tx-card-radius, 14px), $inset: var(--tx-card-border-width, 0px));
 
-  // High contrast: an opaque veil over the card's content.
   @include tx-when-high-contrast {
     background: var(--tx-bg-color-overlay, #fff);
   }

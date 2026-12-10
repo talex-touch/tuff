@@ -1,18 +1,14 @@
+import type { AnchorTimeline } from '../src/base-anchor-motion'
 import type { BaseAnchorAnimationOptions } from '../src/types'
 import type { VueWrapper } from '@vue/test-utils'
 import { flushPromises, mount } from '@vue/test-utils'
-import gsap from 'gsap'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, nextTick } from 'vue'
+import { nextTick } from 'vue'
+import { setBaseAnchorTimelineObserver } from '../src/base-anchor-motion'
 import TxBaseAnchor from '../src/TxBaseAnchor.vue'
 
-const CardStub = defineComponent({
-  name: 'TxCard',
-  template: '<div><slot /></div>',
-})
-
 const mountedAnchors: Array<{ unmount: () => void }> = []
-const timelines: gsap.core.Timeline[] = []
+const timelines: AnchorTimeline[] = []
 const frames = new Map<number, FrameRequestCallback>()
 let frameId = 0
 let now = 1000
@@ -73,7 +69,6 @@ function mountAnchor(animation: BaseAnchorAnimationOptions): AnchorFixture {
       reference: '<button>Reference</button>',
       default: '<button class="panel-action">Panel action</button>',
     },
-    global: { stubs: { TxCard: CardStub } },
   })
   mountedAnchors.push(wrapper)
   const root = document.body.querySelector<HTMLElement>('.tx-base-anchor')!
@@ -144,15 +139,14 @@ describe('txBaseAnchor retained-root parking', () => {
       removeEventListener: () => {},
       dispatchEvent: () => false,
     }))
-    const realTimeline = gsap.timeline.bind(gsap)
-    vi.spyOn(gsap, 'timeline').mockImplementation((options) => {
-      const timeline = realTimeline({ ...options, paused: true })
+    setBaseAnchorTimelineObserver((timeline) => {
+      timeline.pause()
       timelines.push(timeline)
-      return timeline
     })
   })
 
   afterEach(() => {
+    setBaseAnchorTimelineObserver(null)
     while (mountedAnchors.length)
       mountedAnchors.pop()?.unmount()
     for (const timeline of timelines)

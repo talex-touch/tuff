@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TxAiContextMeterProps } from '../../types'
-import { TxTextMorph } from '@talex-touch/tuffex/text-morph'
+import { TxTextMorph } from '@talex-touch/tuffex-fx/text-morph'
 import { computed } from 'vue'
 import {
   calculateAiContextPercent,

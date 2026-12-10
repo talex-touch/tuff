@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { LearningCurveRun } from '@talex-touch/tuffex/charts'
-import { TxLearningCurve } from '@talex-touch/tuffex/charts'
+import type { LearningCurveRun } from '@talex-touch/tuffex-charts/charts'
+import { TxLearningCurve } from '@talex-touch/tuffex-charts/charts'
 import { computed } from 'vue'
 import { trainingLoss } from './learning-curve-sample'
 

@@ -1,4 +1,4 @@
-import type { AiAttachment } from '@talex-touch/tuffex/ai-elements'
+import type { AiAttachment } from '@talex-touch/tuffex-ai/ai-elements'
 import type { HerdrTerminalPutResult } from '@talex-touch/utils/transport/sdk/domains/herdr'
 import type { Ref } from 'vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'

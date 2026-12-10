@@ -1,5 +1,5 @@
 <script lang="ts" name="SettingsPage" setup>
-import { TxGradualBlur } from '@talex-touch/tuffex/gradual-blur'
+import { TxGradualBlur } from '@talex-touch/tuffex-fx/gradual-blur'
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import TuffAsideTemplate from '~/components/tuff/template/TuffAsideTemplate.vue'

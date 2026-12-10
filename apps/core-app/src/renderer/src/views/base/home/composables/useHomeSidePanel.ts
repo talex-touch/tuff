@@ -1,4 +1,4 @@
-import type { StreamMarkdownCodePreview } from '@talex-touch/tuffex/stream-markdown'
+import type { StreamMarkdownCodePreview } from '@talex-touch/tuffex-ai/stream-markdown'
 import type { Ref } from 'vue'
 import { hasWindow } from '@talex-touch/utils/env'
 import { computed, getCurrentScope, onScopeDispose, ref, watch } from 'vue'

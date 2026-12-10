@@ -1,5 +1,5 @@
 <script lang="ts" name="HomePushCardSlot" setup>
-import type { ChoiceSelectPayload, ChoiceStep } from '@talex-touch/tuffex/choice-card'
+import type { ChoiceSelectPayload, ChoiceStep } from '@talex-touch/tuffex-ai/choice-card'
 import HomePushCard from './HomePushCard.vue'
 
 /**

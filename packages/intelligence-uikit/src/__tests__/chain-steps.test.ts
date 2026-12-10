@@ -1,4 +1,4 @@
-import type { AiMessagePart } from '@talex-touch/tuffex/ai-elements'
+import type { AiMessagePart } from '@talex-touch/tuffex-ai/ai-elements'
 import { describe, expect, it } from 'vitest'
 import { toMessageSegments } from '../utils/chain-steps'
 

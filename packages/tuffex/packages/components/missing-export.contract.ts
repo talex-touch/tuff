@@ -43,7 +43,6 @@
 // (guarded by its install test), not a missing type export. Being exported, or being
 // an `*Instance` type, is not by itself a reason to register; apply the question.
 
-import type { AgentsListGroup } from './src/agents/index'
 import type {
   BaseAnchorClassValue,
   BaseAnchorPanelCardProps,
@@ -54,7 +53,6 @@ import type {
 import type { AvatarPresetSize, AvatarShape } from './src/avatar/index'
 import type { CardItemAvatarShape } from './src/card-item/index'
 import type { CascaderKey, CascaderPath } from './src/cascader/index'
-import type { ChatMessageAttachment, ChatMessageAttachmentImage, ChatMessageRole } from './src/chat/index'
 import type { CommandPaletteClassValue } from './src/command-palette/index'
 import type {
   ContextMenuAnchorMode,
@@ -69,12 +67,6 @@ import type { DatePickerVariant } from './src/date-picker/index'
 import type { DividerGradient, DividerProps } from './src/divider/index'
 import type { TxFlatRadioContext, TxFlatRadioSize } from './src/flat-radio/index'
 import type {
-  GradualBlurAnimated,
-  GradualBlurCurve,
-  GradualBlurPosition,
-  GradualBlurTarget,
-} from './src/gradual-blur/index'
-import type {
   Breakpoint,
   GridGap,
   GridItemProps,
@@ -83,7 +75,6 @@ import type {
   TxGridInstance,
   TxGridItemInstance,
 } from './src/grid/index'
-import type { IconMorphProps } from './src/icon-morph/index'
 import type { TxIconButtonProps } from './src/button/index'
 import type { TxImageGalleryInstance } from './src/image-gallery/index'
 import type { KbdProps } from './src/kbd/index'
@@ -102,8 +93,6 @@ import type { TooltipAnchorProps } from './src/tooltip/index'
 // Referencing every name in an exported tuple keeps them "used" and makes any
 // missing re-export a hard compile error at exactly the deleted name.
 export type MissingExportContract = [
-  // agents
-  AgentsListGroup<unknown>,
   // avatar
   AvatarPresetSize,
   AvatarShape,
@@ -118,10 +107,6 @@ export type MissingExportContract = [
   // cascader
   CascaderKey,
   CascaderPath,
-  // chat
-  ChatMessageAttachment,
-  ChatMessageAttachmentImage,
-  ChatMessageRole,
   // command-palette
   CommandPaletteClassValue,
   // context-menu
@@ -140,11 +125,6 @@ export type MissingExportContract = [
   // flat-radio
   TxFlatRadioContext,
   TxFlatRadioSize,
-  // gradual-blur
-  GradualBlurAnimated,
-  GradualBlurCurve,
-  GradualBlurPosition,
-  GradualBlurTarget,
   // grid
   Breakpoint,
   GridGap,
@@ -155,8 +135,6 @@ export type MissingExportContract = [
   TxGridItemInstance,
   // button (icon-button lives in the button entry)
   TxIconButtonProps,
-  // icon-morph
-  IconMorphProps,
   // image-gallery
   TxImageGalleryInstance,
   // kbd

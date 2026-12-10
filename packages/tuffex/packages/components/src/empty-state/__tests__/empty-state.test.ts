@@ -1,5 +1,7 @@
+import { resetTxVocabWarnings } from '@talex-touch/tuffex-core'
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { TX_EMPTY_STATE_DEFAULTS, TX_EMPTY_STATE_VARIANTS } from '../index'
 import TxEmptyState from '../src/TxEmptyState.vue'
 import txEmptyStateSource from '../src/TxEmptyState.vue?raw'
 
@@ -187,5 +189,77 @@ describe('txEmptyState', () => {
     })
 
     expect(wrapper.find('.tx-empty-state__icon').exists()).toBe(false)
+  })
+
+  it('exports Kumo-style TX_EMPTY_STATE_VARIANTS and TX_EMPTY_STATE_DEFAULTS', () => {
+    expect(TX_EMPTY_STATE_DEFAULTS).toEqual({
+      preset: 'empty',
+      size: 'md',
+      layout: 'vertical',
+      align: 'center',
+      surface: 'plain',
+    })
+    expect(Object.keys(TX_EMPTY_STATE_VARIANTS.preset)).toEqual([
+      'empty',
+      'no-data',
+      'no-selection',
+      'search-empty',
+      'error',
+      'offline',
+      'permission',
+      'loading',
+      'guide',
+    ])
+    expect(Object.keys(TX_EMPTY_STATE_VARIANTS.size)).toEqual(['xs', 'sm', 'md', 'lg'])
+  })
+
+  it('supports semantic preset prop and normalizes canonical and legacy sizes via normalizeTxSize', () => {
+    resetTxVocabWarnings()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    try {
+      for (const preset of ['empty', 'no-data', 'no-selection', 'search-empty', 'error', 'offline', 'permission', 'loading', 'guide'] as const) {
+        const wrapper = mount(TxEmptyState, {
+          props: {
+            preset,
+            size: 'sm',
+          },
+        })
+
+        expect(wrapper.attributes('data-preset')).toBe(preset)
+        expect(wrapper.attributes('data-size')).toBe('sm')
+        expect(wrapper.classes()).toContain(`tx-empty-state--variant-${preset}`)
+        expect(wrapper.classes()).toContain('tx-empty-state--size-sm')
+      }
+      expect(warnSpy).not.toHaveBeenCalled()
+
+      // preset takes precedence over legacy variant prop
+      const override = mount(TxEmptyState, {
+        props: {
+          preset: 'offline',
+          variant: 'no-data',
+          size: 'xs',
+        },
+      })
+      expect(override.attributes('data-preset')).toBe('offline')
+      expect(override.attributes('data-size')).toBe('xs')
+      expect(override.classes()).toContain('tx-empty-state--size-xs')
+      expect(override.text()).toContain('You are offline')
+
+      // Legacy size maps to canonical size with one dev warning
+      const legacy = mount(TxEmptyState, {
+        props: {
+          preset: 'permission',
+          size: 'large',
+        },
+      })
+      expect(legacy.attributes('data-size')).toBe('lg')
+      expect(legacy.classes()).toContain('tx-empty-state--size-lg')
+      expect(legacy.classes()).toContain('tx-empty-state--size-large')
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      warnSpy.mockRestore()
+    }
   })
 })

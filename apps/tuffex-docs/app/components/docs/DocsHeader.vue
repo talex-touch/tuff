@@ -3,11 +3,14 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch 
 import DocsLocaleToggle from '~/components/docs/DocsLocaleToggle.vue'
 import DocsThemeToggle from '~/components/docs/DocsThemeToggle.vue'
 import { prefetchDocPage } from '~/composables/useTuffexCurrentDoc'
-import { resolveLocaleFromPath } from '~/utils/docs-route'
+import { resolveLocaleFromPath, resolveTuffexBasePath, SITE_ORIGIN } from '~/utils/docs-route'
 
 const LazyDocsDrawer = defineAsyncComponent(() => import('~/components/docs/DocsDrawer.vue'))
 
 const route = useRoute()
+const runtimeConfig = useRuntimeConfig()
+const basePath = computed(() => resolveTuffexBasePath(runtimeConfig.app.baseURL))
+const ecosystemOrigin = computed(() => (basePath.value ? '' : SITE_ORIGIN))
 const { t } = useI18n()
 
 const docsLocale = computed(() => resolveLocaleFromPath(route.path))
@@ -27,11 +30,11 @@ const mobileMenuOpen = ref(false)
 const mobileMenuMounted = ref(false)
 let scrollRaf: number | null = null
 
-// Cross-app links back to Nexus on the same origin MUST use native <a> / external links!
+// Cross-app links back to Nexus use native <a> links (absolute when hosted on standalone tuffex.tagzxia.com).
 const nexusLinks = computed(() => [
-  { href: `/${docsLocale.value}/docs`, label: t('nav.docs', isZh.value ? 'Tuff 文档' : 'Tuff Docs') },
-  { href: '/store', label: t('nav.store', isZh.value ? '插件市场' : 'Store') },
-  { href: '/updates', label: t('nav.updates', isZh.value ? '更新日志' : 'Updates') },
+  { href: `${ecosystemOrigin.value}/${docsLocale.value}/docs`, label: t('nav.docs', isZh.value ? 'Tuff 文档' : 'Tuff Docs') },
+  { href: `${ecosystemOrigin.value}/store`, label: t('nav.store', isZh.value ? '插件市场' : 'Store') },
+  { href: `${ecosystemOrigin.value}/updates`, label: t('nav.updates', isZh.value ? '更新日志' : 'Updates') },
 ])
 
 function openSearch() {
@@ -81,7 +84,7 @@ onBeforeUnmount(() => {
     <!-- R3: Fixed width & ::before opacity-only transition (NEVER animating backdrop-filter or width!) -->
     <div class="docs-header__pill" :class="{ 'is-scrolled': scrolled }">
       <div class="docs-header__left">
-        <a href="/" class="docs-header__brand" :aria-label="isZh ? '返回 Tuff 首页' : 'Back to Tuff Home'">
+        <a :href="`${ecosystemOrigin}/`" class="docs-header__brand" :aria-label="isZh ? '返回 Tuff 首页' : 'Back to Tuff Home'">
           <span class="docs-header__logo" aria-hidden="true">T</span>
           <span class="docs-header__brand-name">Tuff</span>
         </a>

@@ -12,11 +12,11 @@
 //
 // Every number is sample data and says so. The curves come from a seeded
 // generator, so the server and every reload draw the same runs.
-import type { EChartEventParams, HeatmapLabels, HeatmapSelection, LearningCurveLabels, LearningCurveRun } from '@talex-touch/tuffex/charts'
+import type { EChartEventParams, HeatmapLabels, HeatmapSelection, LearningCurveLabels, LearningCurveRun } from '@talex-touch/tuffex-charts/charts'
 import type { DataTableColumn } from '@talex-touch/tuffex/data-table'
 import type { TxFlatRadioValue } from '@talex-touch/tuffex/flat-radio'
 import type { StatusTone } from '@talex-touch/tuffex/status-badge'
-import { ChartPalette } from '@talex-touch/tuffex/charts'
+import { ChartPalette } from '@talex-touch/tuffex-charts/charts'
 import { hasWindow } from '@talex-touch/utils/env'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'

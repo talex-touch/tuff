@@ -2,7 +2,6 @@
 import type { Middleware } from '@floating-ui/vue'
 import type { StyleValue } from 'vue'
 import type { HoverBridgeBox } from '../../../../utils/hover-intent'
-import type { TxCardProps } from '../../card/src/types'
 import type { LiquidMetrics } from './base-anchor-liquid'
 import type { BaseAnchorClassValue, BaseAnchorProps, BaseAnchorVirtualReference } from './types'
 import { arrow, autoUpdate, flip, offset as offsetMw, shift, size, useFloating } from '@floating-ui/vue'
@@ -10,8 +9,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useAttrs, useId, w
 import { useAnchorDelayService } from '../../../../utils/anchor-delay'
 import { hasWindow } from '../../../../utils/env'
 import { hoverBridgeAt } from '../../../../utils/hover-intent'
+import { TxSurfaceLayer, useTxSurface } from '../../../../utils/surface-provider'
 import { useZIndexAllocator } from '../../../../utils/z-index-manager'
-import TxCard from '../../card/src/TxCard.vue'
 import { beadPinchRatio, beadSpanAt, createLiquidMetrics, geometryAt, itemOpacityAt, LIQUID_DEFAULTS, neckClipAt } from './base-anchor-liquid'
 import { useBaseAnchorMotion } from './base-anchor-motion'
 
@@ -38,7 +37,7 @@ const props = withDefaults(defineProps<BaseAnchorProps>(), {
   animation: () => ({}),
   useCard: true,
   panelVariant: 'plain',
-  panelBackground: 'refraction',
+  panelBackground: undefined,
   panelShadow: 'soft',
   panelRadius: 18,
   panelPadding: 10,
@@ -142,7 +141,7 @@ const parkedFloatingStyle = {
 const cleanupAutoUpdate = ref<(() => void) | null>(null)
 const cleanupResizeObserver = ref<(() => void) | null>(null)
 const lastOpenedAt = ref(0)
-const panelSurfaceMoving = ref(false)
+const panelSurfaceMovingState = ref(false)
 interface RectSnapshot { x: number, y: number, width: number, height: number }
 let lastReferenceRect: RectSnapshot | null = null
 let panelSurfaceMoveTimer: ReturnType<typeof setTimeout> | null = null
@@ -264,32 +263,57 @@ const floatingAttrs = computed(() => {
   return next
 })
 
-const panelCardProps = computed<Partial<TxCardProps>>(() => {
-  const shouldFallbackSurface = props.surfaceMotionAdaptation === 'auto'
-    ? panelSurfaceMoving.value
-    : props.surfaceMotionAdaptation === 'manual'
-      ? props.panelCard?.surfaceMoving
-      : false
-  // The refraction veil is driven by `glassOverlayOpacity` (via the surface's
-  // overlay-opacity input); `maskOpacity` never reaches refraction mode — the
-  // 0.78 this used to pass was dead intent, which left panels at a ~0.19 veil
-  // with barely any material body. 0.38 lands the frosted presence at ~0.42
-  // effective while the 琉光 displacement stays clearly visible through it.
-  const refractionSurfaceDefaults = props.panelBackground === 'refraction'
-    ? {
-        glassOverlayOpacity: 0.38,
-      }
-    : undefined
-  return {
-    ...(refractionSurfaceDefaults ?? {}),
-    ...(props.panelCard ?? {}),
-    variant: props.panelVariant,
-    background: props.panelBackground,
-    shadow: props.panelShadow,
-    radius: props.panelRadius,
-    padding: props.panelPadding,
-    surfaceMoving: shouldFallbackSurface,
+const anchorSurface = useTxSurface(() => props.panelBackground, {
+  componentName: 'TxBaseAnchor',
+  fallbackMode: 'solid',
+  warnOnDegrade: false,
+})
+
+const effectivePanelBackground = computed(() => anchorSurface.mode.value)
+const requestedPanelBackground = computed(() => anchorSurface.requestedMode.value)
+
+const panelSurfaceMoving = computed(() => {
+  if (props.surfaceMotionAdaptation === 'auto')
+    return panelSurfaceMovingState.value
+  if (props.surfaceMotionAdaptation === 'manual')
+    return Boolean(props.panelCard?.surfaceMoving)
+  return false
+})
+
+const panelSurfaceBlur = computed(() => {
+  const mode = requestedPanelBackground.value
+  if (mode === 'blur')
+    return 30
+  if (mode === 'acrylic')
+    return 10
+  if (mode === 'glass' || mode === 'refraction')
+    return props.panelCard?.glassBlur === false ? 0 : (props.panelCard?.glassBlurAmount ?? 22)
+  return 0
+})
+
+const panelSurfaceOverlayOpacity = computed(() => {
+  const mode = requestedPanelBackground.value
+  if (mode !== 'glass' && mode !== 'refraction')
+    return 0
+  if (props.panelCard?.glassOverlay === false)
+    return 0
+  return props.panelCard?.glassOverlayOpacity ?? (mode === 'refraction' ? 0.38 : 0.18)
+})
+
+const panelSurfaceColor = computed(() => {
+  const mode = requestedPanelBackground.value
+  if (mode !== 'mask' && mode !== 'acrylic' && mode !== 'mica')
+    return undefined
+  return 'var(--tx-card-fake-background, var(--tx-bg-color-overlay, #fff))'
+})
+
+const panelSurfaceOpacity = computed<number | undefined>(() => {
+  const mode = requestedPanelBackground.value
+  if (mode === 'mask' || mode === 'acrylic') {
+    const raw = props.panelCard?.maskOpacity ?? 0.75
+    return Math.max(0, Math.min(1, raw))
   }
+  return undefined
 })
 
 const arrowStyle = computed<Record<string, string>>(() => {
@@ -459,11 +483,11 @@ function clearPanelSurfaceMoveTimer() {
 
 function setPanelSurfaceMoving(value: boolean) {
   if (!props.useCard) {
-    panelSurfaceMoving.value = false
+    panelSurfaceMovingState.value = false
     clearPanelSurfaceMoveTimer()
     return
   }
-  panelSurfaceMoving.value = value
+  panelSurfaceMovingState.value = value
   if (!value)
     clearPanelSurfaceMoveTimer()
 }
@@ -471,10 +495,10 @@ function setPanelSurfaceMoving(value: boolean) {
 function pulsePanelSurfaceMoving(duration = 96) {
   if (!props.useCard)
     return
-  panelSurfaceMoving.value = true
+  panelSurfaceMovingState.value = true
   clearPanelSurfaceMoveTimer()
   panelSurfaceMoveTimer = setTimeout(() => {
-    panelSurfaceMoving.value = false
+    panelSurfaceMovingState.value = false
     panelSurfaceMoveTimer = null
   }, Math.max(40, duration))
 }
@@ -499,7 +523,7 @@ const {
   arrowSize: computed(() => props.arrowSize ?? 10),
   showArrow: computed(() => props.showArrow),
   animation: computed(() => props.animation),
-  panelBackground: computed(() => props.panelBackground),
+  panelBackground: effectivePanelBackground,
   useCard: computed(() => props.useCard),
   keepAliveContent: computed(() => props.keepAliveContent),
   isOpen: open,
@@ -1023,7 +1047,7 @@ async function applyOpenState(v: boolean) {
             return
           const referenceMoved = hasReferenceMoved()
           update()
-          if (referenceMoved && open.value && props.panelBackground !== 'refraction') {
+          if (referenceMoved && open.value && effectivePanelBackground.value !== 'refraction') {
             pulsePanelSurfaceMoving(120)
           }
           if (referenceMoved && hasActiveTimeline() && open.value)
@@ -1271,21 +1295,48 @@ onBeforeUnmount(() => {
           >
             <slot :side="side" />
           </div>
-          <TxCard
+          <div
             v-else-if="props.useCard"
-            class="tx-base-anchor__card"
-            v-bind="panelCardProps"
+            class="tx-base-anchor__card tx-card"
+            :class="[
+              `is-${props.panelVariant}`,
+              `is-bg-${effectivePanelBackground}`,
+              `is-shadow-${props.panelShadow}`,
+            ]"
+            :data-surface="effectivePanelBackground"
+            :style="{
+              '--tx-card-radius': `${props.panelRadius}px`,
+              '--tx-card-padding': `${props.panelPadding}px`,
+            }"
           >
-            <!--
-              Fade layer for the expand motion: Chrome drops a backdrop-filter
-              for as long as any ancestor's opacity animates, so the panel fade
-              must happen INSIDE the card — the glass stays at full opacity and
-              is revealed by the growing box while only this layer fades.
-            -->
-            <div class="tx-base-anchor__body">
-              <slot :side="side" />
+            <TxSurfaceLayer
+              class="tx-base-anchor__surface tx-card__surface"
+              component-name="TxBaseAnchor"
+              preset="panel"
+              :mode="props.panelBackground"
+              :moving="panelSurfaceMoving"
+              :fallback-mask-opacity="props.panelCard?.fallbackMaskOpacity ?? 0.26"
+              :radius="props.panelRadius"
+              :color="panelSurfaceColor"
+              :opacity="panelSurfaceOpacity"
+              :blur="panelSurfaceBlur"
+              :overlay-opacity="panelSurfaceOverlayOpacity"
+              :refraction-strength="props.panelCard?.refractionStrength"
+              :refraction-profile="props.panelCard?.refractionProfile"
+              :refraction-tone="props.panelCard?.refractionTone"
+              :refraction-angle="props.panelCard?.refractionAngle"
+              :refraction-renderer="props.panelCard?.refractionRenderer"
+              :refraction-glass-opacity="props.panelCard?.refractionGlassOpacity"
+              :flow-light="props.panelCard?.flowLight ?? false"
+              :flow-light-intensity="props.panelCard?.flowLightIntensity"
+              aria-hidden="true"
+            />
+            <div class="tx-card__body tx-base-anchor__card-body">
+              <div class="tx-base-anchor__body">
+                <slot :side="side" />
+              </div>
             </div>
-          </TxCard>
+          </div>
           <slot v-else :side="side" />
           <svg
             v-if="props.useCard && outlinePath && !usesLiquidMotion"
@@ -1308,7 +1359,7 @@ onBeforeUnmount(() => {
             ref="arrowRef"
             class="tx-base-anchor__arrow"
             :data-side="side"
-            :data-bg="props.panelBackground"
+            :data-bg="effectivePanelBackground"
             :style="arrowStyle"
             aria-hidden="true"
           />
@@ -1503,16 +1554,66 @@ html[data-tx-contrast='high'] .tx-base-anchor__arrow:is([data-bg='blur'], [data-
   still a child of the unscrolled card, stays put and keeps covering the panel.
 */
 .tx-base-anchor__card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   width: 100%;
+  padding: var(--tx-card-padding, 10px);
+  border-radius: var(--tx-card-radius, 18px);
+  box-sizing: border-box;
   max-height: var(--tx-ba-max-height, 420px);
   overflow: hidden;
+  --tx-anchor-surface-inset: 0px;
+  --tx-anchor-ring: color-mix(in srgb, var(--tx-border-color-light, #e4e7ed) 72%, transparent);
 }
 
-/* `min-height: 0` is already the card's own, repeated here as the pairing this
-   scroll depends on: without it the flex item refuses to shrink and nothing
-   scrolls. */
-.tx-base-anchor__card :deep(.tx-card__body) {
+.tx-base-anchor__card.is-solid {
+  --tx-anchor-surface-inset: 1px;
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--tx-anchor-ring);
+}
+
+@media (forced-colors: active) {
+  .tx-base-anchor__card.is-solid {
+    --tx-anchor-surface-inset: 0px;
+    border: 1px solid CanvasText;
+  }
+}
+
+.tx-base-anchor__card.is-dashed {
+  --tx-anchor-surface-inset: 0px;
+  border: 1px dashed var(--tx-anchor-ring);
+}
+
+.tx-base-anchor__card.is-shadow-soft {
+  box-shadow: 5px 10px 26px rgba(0, 0, 0, 0.14);
+}
+
+.tx-base-anchor__card.is-solid.is-shadow-soft {
+  box-shadow: inset 0 0 0 1px var(--tx-anchor-ring), 5px 10px 26px rgba(0, 0, 0, 0.14);
+}
+
+.tx-base-anchor__card.is-shadow-medium {
+  box-shadow: 11px 22px 56px rgba(0, 0, 0, 0.18);
+}
+
+.tx-base-anchor__card.is-solid.is-shadow-medium {
+  box-shadow: inset 0 0 0 1px var(--tx-anchor-ring), 11px 22px 56px rgba(0, 0, 0, 0.18);
+}
+
+.tx-base-anchor__surface {
+  position: absolute;
+  inset: var(--tx-anchor-surface-inset, 0px);
+  z-index: 0;
+  border-radius: max(0px, calc(var(--tx-card-radius, 18px) - var(--tx-anchor-surface-inset, 0px)));
+  pointer-events: none;
+}
+
+.tx-base-anchor__card-body {
+  position: relative;
+  z-index: 1;
   min-height: 0;
+  width: 100%;
   overflow: auto;
 }
 

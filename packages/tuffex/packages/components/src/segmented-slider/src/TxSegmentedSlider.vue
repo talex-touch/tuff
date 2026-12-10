@@ -2,7 +2,7 @@
 import type { SegmentedSliderEmits, SegmentedSliderProps, SegmentedSliderSegment } from './types'
 import { computed, onMounted, ref } from 'vue'
 import { useMorphWindow } from '../../../../utils/use-morph-window'
-import { TxGlassSurface } from '../../glass-surface'
+import { useTxFxComponent } from '../../../../utils/surface-provider'
 import { useSegmentedSliderMotion } from './use-segmented-slider-motion'
 
 defineOptions({
@@ -15,7 +15,7 @@ const props = withDefaults(defineProps<SegmentedSliderProps>(), {
   disabled: false,
   showLabels: true,
   vertical: false,
-  thumbVariant: 'refraction',
+  thumbVariant: 'solid',
 })
 
 const emit = defineEmits<SegmentedSliderEmits>()
@@ -24,6 +24,7 @@ const sliderRef = ref<HTMLDivElement | null>(null)
 const trackRef = ref<HTMLDivElement | null>(null)
 const thumbBodyRef = ref<HTMLDivElement | null>(null)
 const focusVisible = ref(false)
+const glassSurfaceComponent = useTxFxComponent('glass-surface')
 
 const useBlurThumb = computed(() => props.thumbVariant === 'blur')
 const useCssGlassThumb = computed(() => props.thumbVariant === 'glass')
@@ -237,8 +238,9 @@ onMounted(() => {
             :class="{ 'is-active': motion.surfaceActive.value }"
             aria-hidden="true"
           />
-          <TxGlassSurface
-            v-else-if="useRefractionThumb"
+          <component
+            :is="glassSurfaceComponent"
+            v-else-if="useRefractionThumb && glassSurfaceComponent"
             class="tx-segmented-slider__glass"
             :class="{ 'is-active': motion.surfaceActive.value }"
             engine="lens"
@@ -256,6 +258,12 @@ onMounted(() => {
             :saturation="motion.glassLensProps.value.saturation"
             :frost="motion.glassLensProps.value.frost"
             :background-opacity="0"
+            aria-hidden="true"
+          />
+          <span
+            v-else-if="useRefractionThumb"
+            class="tx-segmented-slider__css-glass"
+            :class="{ 'is-active': motion.surfaceActive.value }"
             aria-hidden="true"
           />
         </div>

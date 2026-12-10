@@ -4,12 +4,17 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch 
 import {
   buildCanonicalTuffexUrl,
   resolveLocaleFromPath,
+  resolveTuffexBasePath,
+  SITE_ORIGIN,
   toLocalizedTuffexPath,
 } from '~/utils/docs-route'
 
 const LazyDocsSearchModal = defineAsyncComponent(() => import('~/components/docs/DocsSearchModal.vue'))
 
 const route = useRoute()
+const runtimeConfig = useRuntimeConfig()
+const siteOrigin = computed(() => String(runtimeConfig.public?.siteUrl || SITE_ORIGIN))
+const activeBasePath = computed(() => resolveTuffexBasePath(runtimeConfig.app.baseURL))
 const { locale } = useI18n()
 
 const routeLocale = computed(() => resolveLocaleFromPath(route.path))
@@ -31,9 +36,9 @@ watch(
   { immediate: true },
 )
 
-const canonicalUrl = computed(() => buildCanonicalTuffexUrl(route.path))
-const enAlternateUrl = computed(() => buildCanonicalTuffexUrl(toLocalizedTuffexPath(route.path, 'en')))
-const zhAlternateUrl = computed(() => buildCanonicalTuffexUrl(toLocalizedTuffexPath(route.path, 'zh')))
+const canonicalUrl = computed(() => buildCanonicalTuffexUrl(route.path, siteOrigin.value, activeBasePath.value))
+const enAlternateUrl = computed(() => buildCanonicalTuffexUrl(toLocalizedTuffexPath(route.path, 'en'), siteOrigin.value, activeBasePath.value))
+const zhAlternateUrl = computed(() => buildCanonicalTuffexUrl(toLocalizedTuffexPath(route.path, 'zh'), siteOrigin.value, activeBasePath.value))
 
 const speculationRulesJson = JSON.stringify({
   prerender: [

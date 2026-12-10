@@ -22,9 +22,23 @@ import { isTuffexSourceRequested } from '../build/tuffex-dev-mode'
  * component pulls no tuffex chunk. The plugin, by contrast, ran on every route.
  */
 
-const COMPONENTS_SRC = fileURLToPath(
-  new URL('../../../packages/tuffex/packages/components/src', import.meta.url),
-)
+const PACKAGE_COMPONENT_ROOTS = [
+  {
+    packageName: '@talex-touch/tuffex',
+    sourcePrefix: '@tuffex-components',
+    dir: fileURLToPath(new URL('../../../packages/tuffex/packages/components/src', import.meta.url)),
+  },
+  {
+    packageName: '@talex-touch/tuffex-fx',
+    sourcePrefix: '@tuffex-fx-components',
+    dir: fileURLToPath(new URL('../../../packages/tuffex-fx/src', import.meta.url)),
+  },
+  {
+    packageName: '@talex-touch/tuffex-charts',
+    sourcePrefix: '@tuffex-charts-components',
+    dir: fileURLToPath(new URL('../../../packages/tuffex-charts/src', import.meta.url)),
+  },
+]
 
 /** Components are exported as `TxFoo` / `TuffFoo`; everything else is a type, a key or a helper. */
 const COMPONENT_NAME = /^(?:Tx|Tuff)[A-Z][A-Za-z0-9]*$/
@@ -34,7 +48,7 @@ const COMPONENT_NAME = /^(?:Tx|Tuff)[A-Z][A-Za-z0-9]*$/
  * real barrels wholesale, so walking them would register every component a
  * second time under the same name and trip the collision check below.
  */
-const AGGREGATE_DIRECTORIES = new Set(['ai', 'base', 'pro', 'utils'])
+const AGGREGATE_DIRECTORIES = new Set(['ai', 'base', 'pro', 'utils', '__tests__'])
 
 /**
  * Reads the component names a barrel exports, following `export * from './x'`
@@ -99,42 +113,44 @@ export default defineNuxtModule({
       nuxt.options.dev === true && process.env.NODE_ENV !== 'test',
       process.env,
     )
-    const componentSpecifierPrefix = useTuffexSource ? '@tuffex-components' : '@talex-touch/tuffex'
-    const directories = readdirSync(COMPONENTS_SRC).filter((entry) => {
-      if (AGGREGATE_DIRECTORIES.has(entry))
-        return false
-      const barrel = join(COMPONENTS_SRC, entry, 'index.ts')
-      try {
-        return statSync(barrel).isFile()
-      }
-      catch {
-        return false
-      }
-    })
-
-    /** name -> directory, so a collision can name both sides. */
+    /** name -> package/directory, so a collision can name both sides. */
     const claimed = new Map<string, string>()
     const collisions: string[] = []
 
-    for (const directory of directories.sort()) {
-      for (const name of readBarrelExports(join(COMPONENTS_SRC, directory, 'index.ts'))) {
-        const owner = claimed.get(name)
-        if (owner) {
-          // Two barrels exporting one name is ambiguous, and picking a winner
-          // silently is how a component starts rendering as something else.
-          collisions.push(`${name}: ${owner} and ${directory}`)
-          continue
+    for (const pkgRoot of PACKAGE_COMPONENT_ROOTS) {
+      const componentSpecifierPrefix = useTuffexSource ? pkgRoot.sourcePrefix : pkgRoot.packageName
+      const directories = readdirSync(pkgRoot.dir).filter((entry) => {
+        if (AGGREGATE_DIRECTORIES.has(entry))
+          return false
+        const barrel = join(pkgRoot.dir, entry, 'index.ts')
+        try {
+          return statSync(barrel).isFile()
         }
-        claimed.set(name, directory)
+        catch {
+          return false
+        }
+      })
 
-        addComponent({
-          name,
-          // Source mode keeps the live workspace alias for component editing. Dist mode
-          // points at the same built subpath as explicit TuffEx imports, avoiding a second
-          // copy of the component in the dev module graph.
-          filePath: `${componentSpecifierPrefix}/${directory}`,
-          export: name,
-        })
+      for (const directory of directories.sort()) {
+        for (const name of readBarrelExports(join(pkgRoot.dir, directory, 'index.ts'))) {
+          const owner = claimed.get(name)
+          if (owner) {
+            // Two barrels exporting one name is ambiguous, and picking a winner
+            // silently is how a component starts rendering as something else.
+            collisions.push(`${name}: ${owner} and ${pkgRoot.packageName}/${directory}`)
+            continue
+          }
+          claimed.set(name, `${pkgRoot.packageName}/${directory}`)
+
+          addComponent({
+            name,
+            // Source mode keeps the live workspace alias for component editing. Dist mode
+            // points at the same built subpath as explicit TuffEx imports, avoiding a second
+            // copy of the component in the dev module graph.
+            filePath: `${componentSpecifierPrefix}/${directory}`,
+            export: name,
+          })
+        }
       }
     }
 

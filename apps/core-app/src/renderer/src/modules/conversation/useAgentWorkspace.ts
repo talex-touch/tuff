@@ -1,4 +1,4 @@
-import type { AiAttachment } from '@talex-touch/tuffex/ai-elements'
+import type { AiAttachment } from '@talex-touch/tuffex-ai/ai-elements'
 import type { ReasoningEffortSetting } from '@talex-touch/utils/intelligence/reasoning-effort'
 import type {
   AgentWorkspaceSdk,

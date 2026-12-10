@@ -807,14 +807,14 @@ function handleRowKeydown(event: KeyboardEvent, row: any, index: number) {
         <tr v-if="showOverlay && !displayRows.length" class="tx-data-table__loading-row" aria-hidden="true">
           <td :colspan="colspan">
             <slot name="empty">
-              <TxEmptyState variant="no-data" :title="emptyText" size="small" layout="vertical" />
+              <TxEmptyState variant="no-data" :title="emptyText" size="sm" layout="vertical" />
             </slot>
           </td>
         </tr>
         <tr v-if="!displayRows.length && !loading">
           <td :colspan="colspan" class="tx-data-table__empty">
             <slot name="empty">
-              <TxEmptyState variant="no-data" :title="emptyText" size="small" layout="vertical" />
+              <TxEmptyState variant="no-data" :title="emptyText" size="sm" layout="vertical" />
             </slot>
           </td>
         </tr>

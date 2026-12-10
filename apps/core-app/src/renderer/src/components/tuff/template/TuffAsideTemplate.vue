@@ -1,5 +1,5 @@
 <script setup lang="ts" name="TuffAsideTemplate">
-import { TxGradualBlur } from '@talex-touch/tuffex/gradual-blur'
+import { TxGradualBlur } from '@talex-touch/tuffex-fx/gradual-blur'
 import { TxScroll } from '@talex-touch/tuffex/scroll'
 import { useI18n } from 'vue-i18n'
 import TuffAsideSearchBar from './TuffAsideSearchBar.vue'

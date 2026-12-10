@@ -1,6 +1,6 @@
-import type { AiAttachmentFile, AiMessagePart } from '@talex-touch/tuffex/ai-elements'
-import type { ConversationStreamLoadResult } from '@talex-touch/tuffex/conversation-stream'
-import type { PromptBarCommand, PromptBarModel, PromptBarSource } from '@talex-touch/tuffex/prompt-bar'
+import type { AiAttachmentFile, AiMessagePart } from '@talex-touch/tuffex-ai/ai-elements'
+import type { ConversationStreamLoadResult } from '@talex-touch/tuffex-ai/conversation-stream'
+import type { PromptBarCommand, PromptBarModel, PromptBarSource } from '@talex-touch/tuffex-ai/prompt-bar'
 import type {
   TxAiComposerAttachment,
   TxAiContextMeterProps,

@@ -6,9 +6,9 @@ import type {
   HerdrProjectedToolCall
 } from '@talex-touch/utils/transport/sdk/domains/herdr'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TxContextChunk, type ContextChunk } from '@talex-touch/tuffex/context-cards'
+import { TxContextChunk, type ContextChunk } from '@talex-touch/tuffex-ai/context-cards'
 import { TxRowSkeleton } from '@talex-touch/tuffex/skeleton'
-import { TxStreamMarkdown } from '@talex-touch/tuffex/stream-markdown'
+import { TxStreamMarkdown } from '@talex-touch/tuffex-ai/stream-markdown'
 import { normalizeLocale } from '@talex-touch/utils/i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'

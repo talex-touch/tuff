@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { BadgeProps } from './types'
 import { computed, ref, useSlots, watch } from 'vue'
-import TxTextMorph from '../../text-morph/src/TxTextMorph.vue'
+import { useTxFxComponent } from '../../../../utils/surface-provider'
 
 defineOptions({
   name: 'TxBadge',
@@ -37,6 +37,7 @@ const customStyle = computed(() => {
   it for free and the measurement round-trip has nothing left to do.
 */
 const slots = useSlots()
+const textMorphComponent = useTxFxComponent('text-morph')
 const numericValue = computed(() => (typeof props.value === 'number' ? props.value : null))
 const isNumeric = computed(() => numericValue.value !== null && !slots.default)
 
@@ -66,12 +67,16 @@ watch(
   >
     <span v-if="dot" class="tx-badge__dot" />
     <slot v-else>
-      <TxTextMorph
-        v-if="numericValue !== null"
+      <component
+        :is="textMorphComponent"
+        v-if="numericValue !== null && textMorphComponent"
         class="tx-badge__number"
         :text="numericValue"
         :duration-ms="260"
       />
+      <span v-else-if="numericValue !== null" class="tx-badge__number">
+        {{ numericValue }}
+      </span>
       <template v-else>
         {{ value }}
       </template>

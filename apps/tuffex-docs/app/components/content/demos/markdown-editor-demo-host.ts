@@ -1,4 +1,4 @@
-import type { MarkdownEditorAi, MarkdownEditorAiAction, MarkdownEditorAiRequest, MarkdownEditorUploadImage } from '@talex-touch/tuffex/markdown-editor'
+import type { MarkdownEditorAi, MarkdownEditorAiAction, MarkdownEditorAiRequest, MarkdownEditorUploadImage } from '@talex-touch/tuffex-editors/markdown-editor'
 
 /**
  * What a host gives the editor, simulated so the demo runs offline and costs

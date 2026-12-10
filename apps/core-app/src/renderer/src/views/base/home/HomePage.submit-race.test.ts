@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { AiAttachment } from '@talex-touch/tuffex/ai-elements'
+import type { AiAttachment } from '@talex-touch/tuffex-ai/ai-elements'
 import type { PropType, SetupContext } from 'vue'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
 import type {
@@ -182,31 +182,31 @@ const StreamPaint = {
       ])
   }
 }
-vi.mock('@talex-touch/tuffex/attachment-tray', () => ({ TxAttachmentTray: AttachmentPaint }))
-vi.mock('@talex-touch/tuffex/border-beam', () => ({ TxBorderBeam: Paint }))
-vi.mock('@talex-touch/tuffex/chain-of-thought', () => ({ TxChainOfThought: Paint }))
-vi.mock('@talex-touch/tuffex/choice-card', () => ({ TxChoiceCard: Paint }))
-vi.mock('@talex-touch/tuffex/message-actions', () => ({ TxMessageActions: Paint }))
-vi.mock('@talex-touch/tuffex/gradual-blur', () => ({ TxGradualBlur: Paint }))
+vi.mock('@talex-touch/tuffex-ai/attachment-tray', () => ({ TxAttachmentTray: AttachmentPaint }))
+vi.mock('@talex-touch/tuffex-fx/border-beam', () => ({ TxBorderBeam: Paint }))
+vi.mock('@talex-touch/tuffex-ai/chain-of-thought', () => ({ TxChainOfThought: Paint }))
+vi.mock('@talex-touch/tuffex-ai/choice-card', () => ({ TxChoiceCard: Paint }))
+vi.mock('@talex-touch/tuffex-ai/message-actions', () => ({ TxMessageActions: Paint }))
+vi.mock('@talex-touch/tuffex-fx/gradual-blur', () => ({ TxGradualBlur: Paint }))
 vi.mock('@talex-touch/tuffex/modal', () => ({ TxModal: Paint }))
 vi.mock('@talex-touch/tuffex/skeleton', async () => {
   // Mock factories run before static imports; this paint-only ref must come from the active Vue module.
   const { ref } = await import('vue')
   return { TxSkeleton: Paint, useDeferredLoading: () => ref(false) }
 })
-vi.mock('@talex-touch/tuffex/thinking-orb', () => ({ TxThinkingOrb: Paint }))
-vi.mock('@talex-touch/tuffex/conversation-stream', () => ({ TxConversationStream: StreamPaint }))
-vi.mock('@talex-touch/tuffex/stream-markdown', () => ({
+vi.mock('@talex-touch/tuffex-ai/thinking-orb', () => ({ TxThinkingOrb: Paint }))
+vi.mock('@talex-touch/tuffex-ai/conversation-stream', () => ({ TxConversationStream: StreamPaint }))
+vi.mock('@talex-touch/tuffex-ai/stream-markdown', () => ({
   TxCodeBlock: Paint,
   TxStreamMarkdown: TextPaint,
   resetRemoteImagePolicy: () => {}
 }))
-vi.mock('@talex-touch/tuffex/tool-call-card', () => ({ TxToolCallCard: Paint }))
-vi.mock('@talex-touch/tuffex/tool-confirmation', () => ({ TxToolConfirmation: Paint }))
-vi.mock('@talex-touch/tuffex/voice-beam', () => ({ TxVoiceBeam: Paint }))
-vi.mock('@talex-touch/tuffex/voice-clip', () => ({ TxVoiceClip: Paint }))
-vi.mock('@talex-touch/tuffex/miko', () => ({ TxMiko: Paint }))
-vi.mock('@talex-touch/tuffex/motion-text', () => ({ TxMotionText: Paint }))
+vi.mock('@talex-touch/tuffex-ai/tool-call-card', () => ({ TxToolCallCard: Paint }))
+vi.mock('@talex-touch/tuffex-ai/tool-confirmation', () => ({ TxToolConfirmation: Paint }))
+vi.mock('@talex-touch/tuffex-fx/voice-beam', () => ({ TxVoiceBeam: Paint }))
+vi.mock('@talex-touch/tuffex-ai/voice-clip', () => ({ TxVoiceClip: Paint }))
+vi.mock('@talex-touch/tuffex-ai/miko', () => ({ TxMiko: Paint }))
+vi.mock('@talex-touch/tuffex-fx/motion-text', () => ({ TxMotionText: Paint }))
 vi.mock('~/components/icon/AppLogo.vue', () => ({ default: Paint }))
 vi.mock('./composer/ComposerToolbar.vue', () => ({ default: ToolbarPaint }))
 vi.mock('./HomeTopBar.vue', () => ({ default: Paint }))
@@ -489,23 +489,23 @@ afterAll(() => {
     '~/utils/renderer-log',
     '~/modules/platform/renderer-platform',
     '~/modules/shortcuts/main-window-shortcuts',
-    '@talex-touch/tuffex/attachment-tray',
-    '@talex-touch/tuffex/border-beam',
-    '@talex-touch/tuffex/chain-of-thought',
-    '@talex-touch/tuffex/choice-card',
-    '@talex-touch/tuffex/message-actions',
-    '@talex-touch/tuffex/gradual-blur',
+    '@talex-touch/tuffex-ai/attachment-tray',
+    '@talex-touch/tuffex-fx/border-beam',
+    '@talex-touch/tuffex-ai/chain-of-thought',
+    '@talex-touch/tuffex-ai/choice-card',
+    '@talex-touch/tuffex-ai/message-actions',
+    '@talex-touch/tuffex-fx/gradual-blur',
     '@talex-touch/tuffex/modal',
     '@talex-touch/tuffex/skeleton',
-    '@talex-touch/tuffex/thinking-orb',
-    '@talex-touch/tuffex/conversation-stream',
-    '@talex-touch/tuffex/stream-markdown',
-    '@talex-touch/tuffex/tool-call-card',
-    '@talex-touch/tuffex/tool-confirmation',
-    '@talex-touch/tuffex/voice-beam',
-    '@talex-touch/tuffex/voice-clip',
-    '@talex-touch/tuffex/miko',
-    '@talex-touch/tuffex/motion-text',
+    '@talex-touch/tuffex-ai/thinking-orb',
+    '@talex-touch/tuffex-ai/conversation-stream',
+    '@talex-touch/tuffex-ai/stream-markdown',
+    '@talex-touch/tuffex-ai/tool-call-card',
+    '@talex-touch/tuffex-ai/tool-confirmation',
+    '@talex-touch/tuffex-fx/voice-beam',
+    '@talex-touch/tuffex-ai/voice-clip',
+    '@talex-touch/tuffex-ai/miko',
+    '@talex-touch/tuffex-fx/motion-text',
     '~/components/icon/AppLogo.vue',
     './composer/ComposerToolbar.vue',
     './HomeTopBar.vue',

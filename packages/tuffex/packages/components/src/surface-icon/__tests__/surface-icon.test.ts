@@ -5,13 +5,29 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import * as sass from 'sass'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { createApp, defineComponent, h, nextTick } from 'vue'
+import {
+  registerTxFxComponent,
+  resetTxFxComponents,
+  resetTxSurfaceRenderers,
+  resetTxSurfaceWarnings,
+  TxSurfaceLayer,
+} from '../../../../utils/surface-provider'
 import TxBadge from '../../badge/src/TxBadge.vue'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
-import TxGlassSurface from '../../glass-surface/src/TxGlassSurface.vue'
 import TxIcon from '../../icon/src/TxIcon.vue'
-import TxTouchSurface from '../../touch-surface/src/TxTouchSurface.vue'
 import { SurfaceIcon, TxSurfaceIcon } from '../index'
+
+const MockGlassSurface = defineComponent({
+  name: 'MockGlassSurface',
+  props: [
+    'engine', 'width', 'height', 'borderRadius', 'bezel', 'thickness',
+    'ior', 'refraction', 'zoom', 'dispersion', 'rimLight', 'rimSaturation',
+    'saturation', 'frost', 'backgroundOpacity',
+  ],
+  setup(_props, { slots }) {
+    return () => h('div', { class: 'mock-glass-surface' }, slots.default?.())
+  },
+})
 
 const here = dirname(fileURLToPath(import.meta.url))
 const styleFile = resolve(here, '../style/index.scss')
@@ -66,6 +82,9 @@ describe('txSurfaceIcon', () => {
   })
 
   afterEach(() => {
+    resetTxFxComponents()
+    resetTxSurfaceRenderers()
+    resetTxSurfaceWarnings()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
     document.documentElement.className = ''
@@ -141,29 +160,29 @@ describe('txSurfaceIcon', () => {
     expect(customDefaultRadius.classes()).not.toContain('tx-surface-icon--round')
   })
 
-  it('mounts built-in TxTouchSurface across all 7 switchable surface materials', async () => {
+  it('supports all 7 switchable surface materials with native liquid touch and optional FX glass lens', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    registerTxFxComponent('glass-surface', MockGlassSurface)
+
     const none = mount(TxSurfaceIcon, { props: { name: 'star', surface: 'none' } })
     expect(none.find('.tx-surface-icon__surface--none').exists()).toBe(true)
-    expect(none.findComponent(TxTouchSurface).exists()).toBe(true)
-    expect(none.findComponent(TxTouchSurface).props('disabled')).toBe(false)
+    expect(none.classes()).toContain('tx-surface-icon--touch')
 
     const solid = mount(TxSurfaceIcon, { props: { name: 'star' } })
     expect(solid.find('.tx-surface-icon__surface--solid').exists()).toBe(true)
-    expect(solid.findComponent(TxTouchSurface).props('disabled')).toBe(false)
+    expect(solid.classes()).toContain('tx-surface-icon--touch')
 
     const tinted = mount(TxSurfaceIcon, { props: { name: 'star', surface: 'tinted', tone: 'primary' } })
     expect(tinted.find('.tx-surface-icon__surface--tinted').exists()).toBe(true)
-    expect(tinted.findComponent(TxTouchSurface).exists()).toBe(true)
 
     const blur = mount(TxSurfaceIcon, {
       props: { name: 'star', surface: 'blur', flowLight: 'rim', radius: 14 },
     })
-    const blurBase = blur.findComponent(TxBaseSurface)
+    const blurBase = blur.findComponent(TxSurfaceLayer)
     expect(blurBase.exists()).toBe(true)
     expect(blurBase.props('mode')).toBe('blur')
     expect(blurBase.props('flowLight')).toBe('rim')
     expect(blurBase.props('radius')).toBe('14px')
-    expect(blur.findComponent(TxTouchSurface).props('disabled')).toBe(false)
 
     const base = mount(TxSurfaceIcon, {
       props: {
@@ -174,7 +193,7 @@ describe('txSurfaceIcon', () => {
         radius: 16,
       },
     })
-    const baseSurface = base.findComponent(TxBaseSurface)
+    const baseSurface = base.findComponent(TxSurfaceLayer)
     expect(baseSurface.exists()).toBe(true)
     expect(baseSurface.props('mode')).toBe('acrylic')
     expect(baseSurface.props('flowLight')).toBe('rim')
@@ -189,12 +208,10 @@ describe('txSurfaceIcon', () => {
         touchProps: { maxLean: 8, pressGrow: 0.14 },
       },
     })
-    // Pure G2 crystal CSS glass: zero TxGlassSurface SVG filter so native corner-shape superellipse stays active,
-    // while still riding inside the built-in TxTouchSurface with custom tuning forwarded.
+    // Pure G2 crystal CSS glass: zero glass-surface SVG filter so native corner-shape superellipse stays active.
     expect(glass.find('.tx-surface-icon__surface--glass').exists()).toBe(true)
-    expect(glass.findComponent(TxGlassSurface).exists()).toBe(false)
-    expect(glass.findComponent(TxTouchSurface).props('maxLean')).toBe(8)
-    expect(glass.findComponent(TxTouchSurface).props('pressGrow')).toBe(0.14)
+    expect(glass.findComponent(MockGlassSurface).exists()).toBe(false)
+    expect(glass.classes()).toContain('tx-surface-icon--touch')
 
     const refraction = mount(TxSurfaceIcon, {
       attachTo: document.body,
@@ -204,7 +221,7 @@ describe('txSurfaceIcon', () => {
         size: 'md',
       },
     })
-    const glassSurface = refraction.findComponent(TxGlassSurface)
+    const glassSurface = refraction.findComponent(MockGlassSurface)
     expect(glassSurface.exists()).toBe(true)
     expect(glassSurface.props('engine')).toBe('lens')
     expect(glassSurface.props('width')).toBe(48)
@@ -217,7 +234,6 @@ describe('txSurfaceIcon', () => {
     expect(glassSurface.props('frost')).toBe(6)
     expect(glassSurface.props('backgroundOpacity')).toBe(0.24)
     expect(glassSurface.props('rimLight')).toBe(0.2)
-    expect(refraction.findComponent(TxTouchSurface).props('disabled')).toBe(false)
 
     // Ancestor `.dark` mutation dynamically updates calibrated lens parameters.
     document.documentElement.classList.add('dark')
@@ -228,12 +244,11 @@ describe('txSurfaceIcon', () => {
     expect(glassSurface.props('backgroundOpacity')).toBe(0.36)
     expect(glassSurface.props('saturation')).toBe(1.14)
 
-    // Disabling built-in touch disables TxTouchSurface without changing the active material.
+    // Disabling built-in touch drops touch class without changing the active material.
     const noTouch = mount(TxSurfaceIcon, {
       props: { name: 'star', surface: 'glass', touch: false },
     })
     expect(noTouch.classes()).not.toContain('tx-surface-icon--touch')
-    expect(noTouch.findComponent(TxTouchSurface).props('disabled')).toBe(true)
   })
 
   it('anchors 2A status badges strictly on the surface frame across all 4 corners', () => {
@@ -287,6 +302,7 @@ describe('txSurfaceIcon', () => {
   })
 
   it('places labels outside or inside the surface according to labelPlacement', () => {
+    registerTxFxComponent('glass-surface', MockGlassSurface)
     const outsideEnd = mount(TxSurfaceIcon, {
       props: { name: 'star', label: 'Files', labelPlacement: 'end' },
     })
@@ -301,7 +317,7 @@ describe('txSurfaceIcon', () => {
     expect(insideEnd.classes()).toContain('tx-surface-icon--label-inside-end')
     expect(insideEnd.classes()).toContain('tx-surface-icon--inside-label')
     expect(insideEnd.find('.tx-surface-icon__frame .tx-surface-icon__label--inside').text()).toBe('Explore')
-    expect(insideEnd.findComponent(TxGlassSurface).props('width')).toBe('auto')
+    expect(insideEnd.findComponent(MockGlassSurface).props('width')).toBe('auto')
 
     const insideBottom = mount(TxSurfaceIcon, {
       props: { name: 'star', labelPlacement: 'inside-bottom' },
@@ -360,7 +376,7 @@ describe('txSurfaceIcon', () => {
       props: { name: 'star', interactive: false },
     })
     expect(staticTile.element.tagName).toBe('DIV')
-    expect(staticTile.findComponent(TxTouchSurface).props('disabled')).toBe(true)
+    expect(staticTile.classes()).not.toContain('tx-surface-icon--touch')
     await staticTile.trigger('click')
     expect(staticTile.emitted('click')).toBeUndefined()
 
@@ -368,7 +384,7 @@ describe('txSurfaceIcon', () => {
       props: { name: 'star', disabled: true },
     })
     expect(disabledTile.attributes('aria-disabled')).toBe('true')
-    expect(disabledTile.findComponent(TxTouchSurface).props('disabled')).toBe(true)
+    expect(disabledTile.classes()).not.toContain('tx-surface-icon--touch')
     await disabledTile.trigger('click')
     expect(disabledTile.emitted('click')).toBeUndefined()
 

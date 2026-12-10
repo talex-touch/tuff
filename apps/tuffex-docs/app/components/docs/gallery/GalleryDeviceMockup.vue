@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import type { DeviceMockupPreset } from '@talex-touch/tuffex/device-mockup'
-import { browserArc } from '@talex-touch/tuffex/device-mockup/presets/browser'
-import { macbookPro14 } from '@talex-touch/tuffex/device-mockup/presets/desktop'
-import { iphone17Pro } from '@talex-touch/tuffex/device-mockup/presets/ios'
-import { pixelWatch3 } from '@talex-touch/tuffex/device-mockup/presets/watch'
+import type { DeviceMockupPreset } from '@talex-touch/tuffex-fx/device-mockup'
+import { browserArc } from '@talex-touch/tuffex-fx/device-mockup/presets/browser'
+import { macbookPro14 } from '@talex-touch/tuffex-fx/device-mockup/presets/desktop'
+import { iphone17Pro } from '@talex-touch/tuffex-fx/device-mockup/presets/ios'
+import { pixelWatch3 } from '@talex-touch/tuffex-fx/device-mockup/presets/watch'
 import { computed, ref } from 'vue'
 import { useGalleryLoop } from './use-gallery-loop'
 

@@ -4,7 +4,7 @@ import { onMounted, onUnmounted, ref, useId, watchEffect } from 'vue'
 import { lockBodyScroll, unlockBodyScroll } from '../../../../utils/body-scroll-lock'
 import { createFocusReturn, trapTab } from '../../../../utils/focus-trap'
 import { useZIndexAllocator } from '../../../../utils/z-index-manager'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
+import { TxSurfaceLayer } from '../../../../utils/surface-provider'
 import { TxButton } from '../../button'
 import { useDialogSurface } from './dialog-surface'
 
@@ -20,11 +20,11 @@ const props = withDefaults(defineProps<TouchTipProps>(), {
   message: '',
   messageHtml: '',
   buttons: () => [],
-  surface: 'refraction',
+  surface: undefined,
   surfaceColor: '',
 })
 
-const { surfaceMode, surfaceColor, surfaceOpacity } = useDialogSurface(props)
+const { surfaceColor, surfaceOpacity } = useDialogSurface(props)
 
 interface ButtonState {
   content: string
@@ -186,11 +186,12 @@ onUnmounted(() => {
           @keydown.esc.prevent="forClose"
           @keydown.tab="keepTab"
         >
-          <TxBaseSurface
+          <TxSurfaceLayer
             class="tx-touch-tip__surface"
-            preset="card"
+            component-name="TxTouchTip"
+            preset="dialog"
             fake
-            :mode="surfaceMode"
+            :mode="props.surface"
             :color="surfaceColor"
             :opacity="surfaceOpacity"
           />

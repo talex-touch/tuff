@@ -1,3 +1,5 @@
+import type { TxBaseSurfaceMode } from '../../../../utils/surface-provider'
+
 export interface TxSearchSelectOption {
   value: string | number
   label: string
@@ -20,7 +22,7 @@ export interface TxSearchSelectProps {
   dropdownOffset?: number
 
   panelVariant?: 'solid' | 'dashed' | 'plain'
-  panelBackground?: 'pure' | 'mask' | 'blur' | 'glass' | 'refraction' | 'acrylic' | 'mica' | 'flat' | 'plain'
+  panelBackground?: TxBaseSurfaceMode
   panelShadow?: 'none' | 'soft' | 'medium'
   panelRadius?: number
   panelPadding?: number

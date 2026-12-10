@@ -1,4 +1,4 @@
-import type { AiMessagePart } from '@talex-touch/tuffex/ai-elements'
+import type { AiMessagePart } from '@talex-touch/tuffex-ai/ai-elements'
 import type { StoredConversationMessage } from './conversation-store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkspaceMessageAssembler } from './workspace-message-assembler'

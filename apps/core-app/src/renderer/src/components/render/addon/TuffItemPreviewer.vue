@@ -10,7 +10,7 @@ import { FileType, getFileTypeFromPath } from '@talex-touch/utils'
 import { TxScroll } from '@talex-touch/tuffex/scroll'
 import { TxDropdownItem, TxDropdownMenu } from '@talex-touch/tuffex/dropdown-menu'
 import { TxSelect } from '@talex-touch/tuffex/select'
-import { TxTextTransformer } from '@talex-touch/tuffex/text-transformer'
+import { TxTextTransformer } from '@talex-touch/tuffex-fx/text-transformer'
 import { getCurrentRendererPlatformState } from '~/modules/platform/renderer-platform'
 import {
   AudioPreview,

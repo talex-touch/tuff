@@ -2,7 +2,7 @@
 import type { ITouchPlugin } from '@talex-touch/utils/plugin'
 import type { ShortcutWarning, ShortcutWithStatus } from '~/modules/channel/main/shortcon'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TxCodeEditor } from '@talex-touch/tuffex/code-editor'
+import { TxCodeEditor } from '@talex-touch/tuffex-editors/code-editor'
 import { TxEmpty } from '@talex-touch/tuffex/empty'
 import { TxTag } from '@talex-touch/tuffex/tag'
 import { useAppSdk } from '@talex-touch/utils/renderer'

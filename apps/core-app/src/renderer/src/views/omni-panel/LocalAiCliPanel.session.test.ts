@@ -115,7 +115,7 @@ vi.mock('@talex-touch/tuffex/markdown-view', () => ({
   })
 }))
 
-vi.mock('@talex-touch/tuffex/terminal', () => ({
+vi.mock('@talex-touch/tuffex-terminal/terminal', () => ({
   TxTerminal: defineComponent({
     name: 'TxTerminal',
     props: {

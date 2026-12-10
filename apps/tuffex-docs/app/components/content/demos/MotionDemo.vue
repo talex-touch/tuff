@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { MotionVariant } from '@talex-touch/tuffex/motion'
-import { MOTION_VARIANTS, TxMotion, useCanvasSetup, useIsMobile, useLoopFlag, useMousePosition, useReducedMotion, useScreenSize, useStagger, useWebHaptics } from '@talex-touch/tuffex/motion'
+import type { MotionVariant } from '@talex-touch/tuffex-fx/motion'
+import { MOTION_VARIANTS, TxMotion, useCanvasSetup, useIsMobile, useLoopFlag, useMousePosition, useReducedMotion, useScreenSize, useStagger, useWebHaptics } from '@talex-touch/tuffex-fx/motion'
 import { computed, ref, watch } from 'vue'
 const { locale } = useI18n()
 const copy = computed(() => locale.value === 'zh' ? {

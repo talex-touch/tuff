@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ComponentPublicInstance } from 'vue'
-import { useLiquidDrag } from '@talex-touch/tuffex/glass-surface'
+import { useLiquidDrag } from '@talex-touch/tuffex-fx/glass-surface'
 import { computed, ref } from 'vue'
 import GlassSurfaceLensStage from './GlassSurfaceLensStage.vue'
 

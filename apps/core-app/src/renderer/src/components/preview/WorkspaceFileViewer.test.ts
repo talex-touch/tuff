@@ -66,7 +66,7 @@ vi.mock('@talex-touch/utils/renderer', () => ({
   useAppSdk: () => ({ showInFolder: vi.fn(async () => {}) })
 }))
 
-vi.mock('@talex-touch/tuffex/border-beam', () => ({
+vi.mock('@talex-touch/tuffex-fx/border-beam', () => ({
   TxBorderBeam: {
     props: ['active', 'size', 'theme', 'colorVariant', 'borderRadius', 'strength'],
     template:
@@ -74,14 +74,14 @@ vi.mock('@talex-touch/tuffex/border-beam', () => ({
   }
 }))
 
-vi.mock('@talex-touch/tuffex/touch-surface', () => ({
+vi.mock('@talex-touch/tuffex-fx/touch-surface', () => ({
   TxTouchSurface: {
     props: ['surface', 'engine'],
     template: '<div :data-touch-surface="surface" :data-glass-engine="engine"><slot /></div>'
   }
 }))
 
-vi.mock('@talex-touch/tuffex/markdown-editor', () => ({
+vi.mock('@talex-touch/tuffex-editors/markdown-editor', () => ({
   TxMarkdownEditor: {
     props: ['modelValue', 'mode', 'theme', 'readonly', 'toolbar', 'statusBar', 'bubble', 'slash'],
     emits: ['update:modelValue', 'blur'],

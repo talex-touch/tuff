@@ -3,7 +3,7 @@ import type { MarkdownViewProps } from './types'
 import { hasDocument, hasWindow } from '@talex-touch/tuffex-core'
 import { Marked } from 'marked'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { cjkEmphasisExtension } from '../../stream-markdown/src/cjk-emphasis-extension'
+import { cjkEmphasisExtension } from '../../../../utils/cjk-emphasis-extension'
 
 defineOptions({
   name: 'TxMarkdownView',

@@ -97,7 +97,7 @@ describe('txPopover', () => {
       // Full delegation: the anchor's own default (spring expand) rules.
       animation: {},
       panelVariant: 'solid',
-      panelBackground: 'refraction',
+      panelBackground: undefined,
       panelShadow: 'soft',
       panelRadius: 18,
       panelPadding: 10,

@@ -90,7 +90,7 @@ jobs:
           pnpm -F @talex-touch/tuff-cli-core build
           pnpm -F @talex-touch/unplugin-export-plugin build
           pnpm -F @talex-touch/tuff-cli build
-          pnpm -F @talex-touch/tuffex build
+          pnpm run tuffex:build:all
 
       - name: Validate Official Plugins
         run: |

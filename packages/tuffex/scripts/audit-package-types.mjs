@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -125,7 +125,7 @@ if (process.argv.includes('--self-test')) {
 }
 
 const workspace = await mkdtemp(join(tmpdir(), 'tuffex-types-'))
-
+try {
 // Install the tarball, not the source directory.
 //
 // `file:${root}` made pnpm read the raw package.json, workspace protocol and all, so the
@@ -223,7 +223,6 @@ await writeFile(
       '@talex-touch/tuffex': `file:${tarball}`,
       typescript: '^5.9.3',
       vue: '^3.5.33',
-      echarts: '^6.1.0',
     },
     ...(Object.keys(overrides).length ? { pnpm: { overrides } } : {}),
   }),
@@ -248,7 +247,11 @@ await writeFile(join(workspace, 'index.ts'), SAMPLE_SOURCE)
 
 await writeFile(join(workspace, 'tsconfig.json'), JSON.stringify(TSCONFIG))
 
-await runPnpm(['install', '--ignore-scripts', '--silent'], workspace)
+await runPnpm(['install', '--ignore-scripts', '--prefer-offline', '--silent'], workspace)
 await runPnpm(['exec', 'tsc', '--noEmit', '-p', 'tsconfig.json'], workspace)
 
 console.log('[audit-package-types] package subpath declarations compile in an external project')
+}
+finally {
+  await rm(workspace, { recursive: true, force: true })
+}

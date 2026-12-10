@@ -1,4 +1,4 @@
-import type { AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
+import type { AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
 import type { FormFieldValue } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 import type { OpenUIAction, TxAiSegment, TxAiWorkingLabels } from '@talex-touch/intelligence-uikit'
 import {

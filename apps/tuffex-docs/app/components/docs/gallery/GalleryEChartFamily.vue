@@ -13,7 +13,7 @@ function lazyEChart(exportName: string) {
   return defineAsyncComponent(() => {
     if (import.meta.server)
       return Promise.resolve({ render: () => null } as Component)
-    return import('@talex-touch/tuffex/charts/src/echart').then(m => (m as unknown as Record<string, Component>)[exportName]!)
+    return import('@talex-touch/tuffex-charts/charts/src/echart').then(m => (m as unknown as Record<string, Component>)[exportName]!)
   })
 }
 

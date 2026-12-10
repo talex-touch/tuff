@@ -1,5 +1,5 @@
 <script lang="ts">
-import { TxAiConversation } from '@talex-touch/tuffex/ai-elements'
+import { TxAiConversation } from '@talex-touch/tuffex-ai/ai-elements'
 import { computed, defineComponent, nextTick, ref, watch } from 'vue'
 
 const INTELLIGENCE_SETTINGS_RECOVERY_CODES = new Set([

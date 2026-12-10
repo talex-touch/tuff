@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxCard } from '@talex-touch/tuffex/card'
-import { TxIconMorph } from '@talex-touch/tuffex/icon-morph'
+import { TxIconMorph } from '@talex-touch/tuffex-fx/icon-morph'
 import { TxSlider } from '@talex-touch/tuffex/slider'
 import { computed, ref } from 'vue'
 

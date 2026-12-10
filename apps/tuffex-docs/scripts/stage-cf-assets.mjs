@@ -12,14 +12,32 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
-const CANONICAL_ORIGIN = (process.env.NUXT_PUBLIC_SITE_URL || 'https://tuff.tagzxia.com').replace(/\/+$/, '')
-const BASE_PATH = '/tuffex'
+const DEFAULT_CANONICAL_ORIGIN = (process.env.NUXT_PUBLIC_SITE_URL || 'https://tuff.tagzxia.com').replace(/\/+$/, '')
 const MAX_EARLY_HINTS_LINK_LENGTH = 1190 // Strictly < 1,200 chars including `Link: `
 
-const ENTRY_SCRIPT_RE = /<script[^>]*\btype="module"[^>]*\bsrc="(\/tuffex\/_tuffex\/[^"]+\.js)"/
 const STYLESHEET_TAG_RE = /<link\b[^>]*\brel=(['"])stylesheet\1[^>]*>/gi
-const STYLESHEET_HREF_RE = /\bhref=(['"])(\/tuffex\/_tuffex\/[^"']+\.css)\1/i
 const PRINT_MEDIA_RE = /\bmedia=(['"])print\1/i
+
+function normalizeBasePath(raw) {
+  if (raw === undefined || raw === null)
+    return '/tuffex'
+  const trimmed = String(raw).trim()
+  if (!trimmed || trimmed === '/')
+    return ''
+  return `/${trimmed.replace(/^\/+|\/+$/g, '')}`
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function createAssetRegexes(basePath) {
+  const escaped = escapeRegExp(basePath)
+  return {
+    entryScriptRe: new RegExp(`<script[^>]*\\btype="module"[^>]*\\bsrc="(${escaped}\\/_tuffex\\/[^"]+\\.js)"`),
+    stylesheetHrefRe: new RegExp(`\\bhref=(['"])(${escaped}\\/_tuffex\\/[^"']+\\.css)\\1`, 'i'),
+  }
+}
 
 const DOC_FILE_PATTERN = /\.(md|mdc)$/i
 const LOCALE_SUFFIX_PATTERN = /\.(en|zh)$/i
@@ -161,7 +179,7 @@ function parseFrontmatter(raw) {
   return fm
 }
 
-function mapContentFile(relativePath) {
+function mapContentFile(relativePath, basePath) {
   const posix = toPosix(relativePath).replace(/^\/+/, '')
   if (!DOC_FILE_PATTERN.test(posix))
     return null
@@ -170,60 +188,60 @@ function mapContentFile(relativePath) {
   if (!localeMatch)
     return null
   const locale = localeMatch[1].toLowerCase()
-  const basePath = withoutExt.replace(LOCALE_SUFFIX_PATTERN, '')
+  const docBase = withoutExt.replace(LOCALE_SUFFIX_PATTERN, '')
 
-  if (basePath === 'components/index') {
+  if (docBase === 'components/index') {
     return {
       locale,
       slug: '',
       route: `/${locale}`,
       rawTargets: [`${locale}/index.md`, `${locale}.md`],
-      canonicalRawPath: `${BASE_PATH}/${locale}/index.md`,
+      canonicalRawPath: `${basePath}/${locale}/index.md`,
     }
   }
-  if (basePath.startsWith('components/')) {
-    const slug = basePath.slice('components/'.length)
+  if (docBase.startsWith('components/')) {
+    const slug = docBase.slice('components/'.length)
     return {
       locale,
       slug,
       route: `/${locale}/${slug}`,
       rawTargets: [`${locale}/${slug}.md`],
-      canonicalRawPath: `${BASE_PATH}/${locale}/${slug}.md`,
+      canonicalRawPath: `${basePath}/${locale}/${slug}.md`,
     }
   }
-  if (basePath === 'concepts/index') {
+  if (docBase === 'concepts/index') {
     return {
       locale,
       slug: 'concepts',
       route: `/${locale}/concepts`,
       rawTargets: [`${locale}/concepts/index.md`, `${locale}/concepts.md`],
-      canonicalRawPath: `${BASE_PATH}/${locale}/concepts/index.md`,
+      canonicalRawPath: `${basePath}/${locale}/concepts/index.md`,
     }
   }
-  if (basePath.startsWith('concepts/')) {
+  if (docBase.startsWith('concepts/')) {
     return {
       locale,
-      slug: basePath,
-      route: `/${locale}/${basePath}`,
-      rawTargets: [`${locale}/${basePath}.md`],
-      canonicalRawPath: `${BASE_PATH}/${locale}/${basePath}.md`,
+      slug: docBase,
+      route: `/${locale}/${docBase}`,
+      rawTargets: [`${locale}/${docBase}.md`],
+      canonicalRawPath: `${basePath}/${locale}/${docBase}.md`,
     }
   }
-  if (basePath === 'composition') {
+  if (docBase === 'composition') {
     return {
       locale,
       slug: 'composition',
       route: `/${locale}/composition`,
       rawTargets: [`${locale}/composition.md`],
-      canonicalRawPath: `${BASE_PATH}/${locale}/composition.md`,
+      canonicalRawPath: `${basePath}/${locale}/composition.md`,
     }
   }
   return {
     locale,
-    slug: basePath,
-    route: `/${locale}/${basePath}`,
-    rawTargets: [`${locale}/${basePath}.md`],
-    canonicalRawPath: `${BASE_PATH}/${locale}/${basePath}.md`,
+    slug: docBase,
+    route: `/${locale}/${docBase}`,
+    rawTargets: [`${locale}/${docBase}.md`],
+    canonicalRawPath: `${basePath}/${locale}/${docBase}.md`,
   }
 }
 
@@ -239,11 +257,11 @@ function resolveSuite(slug, category) {
   return 'base'
 }
 
-function collectContentRecords(contentDocsDir) {
+function collectContentRecords(contentDocsDir, basePath) {
   const records = []
   for (const file of walkFiles(contentDocsDir)) {
     const rel = relative(contentDocsDir, file)
-    const mapped = mapContentFile(rel)
+    const mapped = mapContentFile(rel, basePath)
     if (!mapped)
       continue
     const raw = readFileSync(file, 'utf8')
@@ -268,10 +286,10 @@ function collectContentRecords(contentDocsDir) {
   return records.sort((a, b) => a.route.localeCompare(b.route))
 }
 
-function buildLlmsTxt(records) {
+function buildLlmsTxt(records, canonicalOrigin, basePath) {
   const enRecords = records.filter(r => r.locale === 'en')
   const line = (item) => {
-    const url = `${CANONICAL_ORIGIN}${item.canonicalRawPath}`
+    const url = `${canonicalOrigin}${item.canonicalRawPath}`
     return item.description ? `- [${item.title}](${url}): ${item.description}` : `- [${item.title}](${url})`
   }
 
@@ -290,7 +308,7 @@ function buildLlmsTxt(records) {
   const lines = [
     '# TuffEx Component Documentation',
     '',
-    `> TuffEx (\`@talex-touch/tuffex\`) is the Vue 3, React, and Web Components UI library behind Tuff. Each link points to the canonical raw Markdown source under \`${CANONICAL_ORIGIN}${BASE_PATH}/\`.`,
+    `> TuffEx (\`@talex-touch/tuffex\`) is the Vue 3, React, and Web Components UI library behind Tuff. Each link points to the canonical raw Markdown source under \`${canonicalOrigin}${basePath}/\`.`,
     '',
     '## Overview',
     ...overview.map(line),
@@ -330,7 +348,7 @@ function escapeXml(value) {
     .replace(/'/g, '&apos;')
 }
 
-function buildSitemapXml(records) {
+function buildSitemapXml(records, canonicalOrigin, basePath) {
   const bySlug = new Map()
   for (const rec of records) {
     const group = bySlug.get(rec.slug) || {}
@@ -340,15 +358,15 @@ function buildSitemapXml(records) {
 
   const urls = []
   for (const rec of records) {
-    const loc = `${CANONICAL_ORIGIN}${BASE_PATH}${rec.route}`
+    const loc = `${canonicalOrigin}${basePath}${rec.route}`
     const pair = bySlug.get(rec.slug) || {}
     const alternates = []
     if (pair.en)
-      alternates.push(`    <xhtml:link rel="alternate" hreflang="en" href="${escapeXml(`${CANONICAL_ORIGIN}${BASE_PATH}${pair.en}`)}" />`)
+      alternates.push(`    <xhtml:link rel="alternate" hreflang="en" href="${escapeXml(`${canonicalOrigin}${basePath}${pair.en}`)}" />`)
     if (pair.zh)
-      alternates.push(`    <xhtml:link rel="alternate" hreflang="zh" href="${escapeXml(`${CANONICAL_ORIGIN}${BASE_PATH}${pair.zh}`)}" />`)
+      alternates.push(`    <xhtml:link rel="alternate" hreflang="zh" href="${escapeXml(`${canonicalOrigin}${basePath}${pair.zh}`)}" />`)
     if (pair.en)
-      alternates.push(`    <xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(`${CANONICAL_ORIGIN}${BASE_PATH}${pair.en}`)}" />`)
+      alternates.push(`    <xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(`${canonicalOrigin}${basePath}${pair.en}`)}" />`)
     urls.push([
       '  <url>',
       `    <loc>${escapeXml(loc)}</loc>`,
@@ -366,14 +384,15 @@ function buildSitemapXml(records) {
   ].join('\n')
 }
 
-function extractEarlyHintTargets(html) {
-  const entry = html.match(ENTRY_SCRIPT_RE)?.[1] ?? null
+function extractEarlyHintTargets(html, basePath) {
+  const { entryScriptRe, stylesheetHrefRe } = createAssetRegexes(basePath)
+  const entry = html.match(entryScriptRe)?.[1] ?? null
   const styles = []
   for (const match of html.matchAll(STYLESHEET_TAG_RE)) {
     const tag = match[0]
     if (PRINT_MEDIA_RE.test(tag))
       continue
-    const href = tag.match(STYLESHEET_HREF_RE)?.[2]
+    const href = tag.match(stylesheetHrefRe)?.[2]
     if (href && !styles.includes(href))
       styles.push(href)
   }
@@ -406,7 +425,7 @@ function formatEarlyHintsLinkHeader({ entry, styles }, maxValueLength = MAX_EARL
   return value
 }
 
-function buildRootLocaleRedirectHtml() {
+function buildRootLocaleRedirectHtml(canonicalOrigin, basePath) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -414,7 +433,7 @@ function buildRootLocaleRedirectHtml() {
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>TuffEx Documentation</title>
   <meta name="robots" content="noindex">
-  <link rel="canonical" href="${CANONICAL_ORIGIN}${BASE_PATH}/en">
+  <link rel="canonical" href="${canonicalOrigin}${basePath}/en">
   <script>
     (function () {
       var target = 'en';
@@ -431,21 +450,21 @@ function buildRootLocaleRedirectHtml() {
           }
         }
       } catch (_) {}
-      window.location.replace('${BASE_PATH}/' + target + window.location.search + window.location.hash);
+      window.location.replace('${basePath}/' + target + window.location.search + window.location.hash);
     })();
   </script>
   <noscript>
-    <meta http-equiv="refresh" content="0;url=${BASE_PATH}/en">
+    <meta http-equiv="refresh" content="0;url=${basePath}/en">
   </noscript>
 </head>
 <body>
-  <p>Redirecting to <a href="${BASE_PATH}/en">TuffEx Documentation</a>…</p>
+  <p>Redirecting to <a href="${basePath}/en">TuffEx Documentation</a>…</p>
 </body>
 </html>
 `
 }
 
-function buildHeadersFile(tuffexStageDir) {
+function buildHeadersFile(tuffexStageDir, basePath, stageDirName) {
   const sampleCandidates = [
     join(tuffexStageDir, 'en.html'),
     join(tuffexStageDir, 'en/button.html'),
@@ -455,44 +474,45 @@ function buildHeadersFile(tuffexStageDir) {
   ]
   const samples = sampleCandidates
     .filter(file => existsSync(file))
-    .map(file => extractEarlyHintTargets(readFileSync(file, 'utf8')))
+    .map(file => extractEarlyHintTargets(readFileSync(file, 'utf8'), basePath))
 
   const linkValue = formatEarlyHintsLinkHeader(intersectEarlyHintTargets(samples))
   const linkLine = linkValue ? `\n  Link: ${linkValue}` : ''
+  const rootRoute = basePath || '/'
 
-  return `# Cloudflare Workers Static Assets headers for tuff-tuffex-docs (assets.directory = ".dist-cf")
+  return `# Cloudflare Workers Static Assets headers for tuff-tuffex-docs (assets.directory = "${stageDirName}")
 # Generated by scripts/stage-cf-assets.mjs
 
-/tuffex/_tuffex/*
+${basePath}/_tuffex/*
   Cache-Control: public, max-age=31536000, immutable
 
-/tuffex/_i18n/*
+${basePath}/_i18n/*
   Cache-Control: public, max-age=31536000, immutable
 
-/tuffex
+${rootRoute}
   Cache-Control: public, max-age=60, s-maxage=3600, stale-while-revalidate=86400${linkLine}
 
-/tuffex/en
+${basePath}/en
   Cache-Control: public, max-age=60, s-maxage=3600, stale-while-revalidate=86400${linkLine}
 
-/tuffex/en/*
+${basePath}/en/*
   Cache-Control: public, max-age=60, s-maxage=3600, stale-while-revalidate=86400${linkLine}
 
-/tuffex/zh
+${basePath}/zh
   Cache-Control: public, max-age=60, s-maxage=3600, stale-while-revalidate=86400${linkLine}
 
-/tuffex/zh/*
+${basePath}/zh/*
   Cache-Control: public, max-age=60, s-maxage=3600, stale-while-revalidate=86400${linkLine}
 
-/tuffex/search-index.*.json
+${basePath}/search-index.*.json
   Content-Type: application/json; charset=utf-8
   Cache-Control: public, max-age=300, s-maxage=3600, stale-while-revalidate=86400
 
-/tuffex/llms.txt
+${basePath}/llms.txt
   Content-Type: text/plain; charset=utf-8
   Cache-Control: public, max-age=300, s-maxage=3600, stale-while-revalidate=86400
 
-/tuffex/sitemap.xml
+${basePath}/sitemap.xml
   Content-Type: application/xml; charset=utf-8
   Cache-Control: public, max-age=300, s-maxage=3600, stale-while-revalidate=86400
 `
@@ -534,47 +554,48 @@ function stripForbiddenBuildArtifacts(stageRoot) {
   return removed
 }
 
-function runHardAssertions(stageRoot) {
+function runHardAssertions(stageRoot, { basePath, canonicalOrigin, stageDirName }) {
   const errors = []
+  const prefix = basePath ? `${basePath.replace(/^\/+/, '')}/` : ''
 
   const requiredFiles = [
     '_headers',
-    'tuffex/index.html',
-    'tuffex/en.html',
-    'tuffex/zh.html',
-    'tuffex/en/button.html',
-    'tuffex/zh/button.html',
-    'tuffex/404.html',
-    'tuffex/llms.txt',
-    'tuffex/search-index.en.json',
-    'tuffex/search-index.zh.json',
-    'tuffex/sitemap.xml',
-    'tuffex/en/button.md',
-    'tuffex/zh/button.md',
+    `${prefix}index.html`,
+    `${prefix}en.html`,
+    `${prefix}zh.html`,
+    `${prefix}en/button.html`,
+    `${prefix}zh/button.html`,
+    `${prefix}404.html`,
+    `${prefix}llms.txt`,
+    `${prefix}search-index.en.json`,
+    `${prefix}search-index.zh.json`,
+    `${prefix}sitemap.xml`,
+    `${prefix}en/button.md`,
+    `${prefix}zh/button.md`,
   ]
 
   for (const rel of requiredFiles) {
     const full = join(stageRoot, rel)
     if (!existsSync(full) || statSync(full).size === 0)
-      errors.push(`Missing or empty required artifact: .dist-cf/${rel}`)
+      errors.push(`Missing or empty required artifact: ${stageDirName}/${rel}`)
   }
 
   // Check SSR 404 is not an empty CSR shell
-  const notFoundFile = join(stageRoot, 'tuffex/404.html')
+  const notFoundFile = join(stageRoot, `${prefix}404.html`)
   if (existsSync(notFoundFile)) {
     const html404 = readFileSync(notFoundFile, 'utf8')
     if (/<div id="__nuxt"><\/div>/.test(html404))
-      errors.push('tuffex/404.html is an empty CSR shell (<div id="__nuxt"></div>); must be SSR-rendered from /__not-found')
+      errors.push(`${prefix}404.html is an empty CSR shell (<div id="__nuxt"></div>); must be SSR-rendered from /__not-found`)
   }
 
   // Check llms.txt never leaks localhost
-  const llmsFile = join(stageRoot, 'tuffex/llms.txt')
+  const llmsFile = join(stageRoot, `${prefix}llms.txt`)
   if (existsSync(llmsFile)) {
     const llms = readFileSync(llmsFile, 'utf8')
     if (/https?:\/\/localhost\b/i.test(llms))
-      errors.push('tuffex/llms.txt contains localhost URLs; must use canonical production origin')
-    if (!llms.includes(`${CANONICAL_ORIGIN}${BASE_PATH}/`))
-      errors.push(`tuffex/llms.txt does not contain canonical ${CANONICAL_ORIGIN}${BASE_PATH}/ URLs`)
+      errors.push(`${prefix}llms.txt contains localhost URLs; must use canonical production origin`)
+    if (!llms.includes(`${canonicalOrigin}${basePath}/`))
+      errors.push(`${prefix}llms.txt does not contain canonical ${canonicalOrigin}${basePath}/ URLs`)
   }
 
   // Check _headers Link lines strictly < 1,200 chars
@@ -594,31 +615,32 @@ function runHardAssertions(stageRoot) {
     { label: 'MDCRenderer', re: /\bMDCRenderer\b/ },
     { label: 'toHast', re: /\btoHast\b/ },
   ]
+  const bundlePrefix = `${prefix}_tuffex/`
 
   for (const entry of walkEntries(stageRoot)) {
     const rel = toPosix(relative(stageRoot, entry.path))
     const base = rel.split('/').pop() || ''
 
     if (entry.isDir && (base === '__nuxt_content' || rel.endsWith('api/_build')))
-      errors.push(`Forbidden directory present in .dist-cf: ${rel}`)
+      errors.push(`Forbidden directory present in ${stageDirName}: ${rel}`)
 
     if (!entry.isDir) {
       if (base === '_payload.json')
-        errors.push(`Forbidden _payload.json present in .dist-cf (docs compile to ES modules): ${rel}`)
+        errors.push(`Forbidden _payload.json present in ${stageDirName} (docs compile to ES modules): ${rel}`)
       if (/sqlite3.*\.wasm$/i.test(base))
-        errors.push(`Forbidden SQLite WASM binary present in .dist-cf: ${rel}`)
+        errors.push(`Forbidden SQLite WASM binary present in ${stageDirName}: ${rel}`)
       if (/sqlite3-worker1-.*\.js$/i.test(base))
-        errors.push(`Forbidden SQLite worker JS present in .dist-cf: ${rel}`)
+        errors.push(`Forbidden SQLite worker JS present in ${stageDirName}: ${rel}`)
       if (/\.wasm$/i.test(base))
-        errors.push(`Unexpected WASM binary present in .dist-cf: ${rel}`)
+        errors.push(`Unexpected WASM binary present in ${stageDirName}: ${rel}`)
       if (/^dump\..*\.sql$/i.test(base))
-        errors.push(`Forbidden SQL dump present in .dist-cf: ${rel}`)
+        errors.push(`Forbidden SQL dump present in ${stageDirName}: ${rel}`)
       if (rel.includes('__nuxt_content/'))
-        errors.push(`Forbidden __nuxt_content artifact present in .dist-cf: ${rel}`)
+        errors.push(`Forbidden __nuxt_content artifact present in ${stageDirName}: ${rel}`)
       if (rel.includes('api/_build/'))
-        errors.push(`Forbidden api/_build artifact present in .dist-cf: ${rel}`)
+        errors.push(`Forbidden api/_build artifact present in ${stageDirName}: ${rel}`)
 
-      if (rel.startsWith('tuffex/_tuffex/') && base.endsWith('.js')) {
+      if (rel.startsWith(bundlePrefix) && base.endsWith('.js')) {
         const jsSource = readFileSync(entry.path, 'utf8')
         for (const check of FORBIDDEN_JS_PATTERNS) {
           if (check.re.test(jsSource))
@@ -636,21 +658,29 @@ function runHardAssertions(stageRoot) {
   }
 }
 
-export function stageCfAssets(appRoot) {
+export function stageCfAssets(appRoot, options = {}) {
+  const basePath = normalizeBasePath(options.basePath ?? process.env.NUXT_APP_BASE_URL ?? '/tuffex')
+  const canonicalOrigin = (
+    options.canonicalOrigin
+    ?? process.env.NUXT_PUBLIC_SITE_URL
+    ?? (basePath === '' ? 'https://tuffex.tagzxia.com' : DEFAULT_CANONICAL_ORIGIN)
+  ).replace(/\/+$/, '')
+  const stageDirName = options.stageDirName ?? process.env.TUFFEX_CF_STAGE_DIR ?? '.dist-cf'
+
   const outputPublic = join(appRoot, '.output/public')
-  const stageRoot = join(appRoot, '.dist-cf')
-  const tuffexStageDir = join(stageRoot, 'tuffex')
+  const stageRoot = join(appRoot, stageDirName)
+  const tuffexStageDir = basePath ? join(stageRoot, basePath.replace(/^\/+/, '')) : stageRoot
   const contentDocsDir = join(appRoot, 'content/docs')
 
   if (!existsSync(outputPublic))
     throw new Error(`[stage-cf-assets] missing Nitro output directory: ${outputPublic}. Run \`nuxt generate\` first.`)
 
-  // 1. Recreate clean .dist-cf/tuffex/ from .output/public/** (Fix C1: Nitro strips baseURL on disk)
+  // 1. Recreate clean staged directory from .output/public/** (Fix C1: Nitro strips baseURL on disk)
   rmSync(stageRoot, { recursive: true, force: true })
   mkdirSync(tuffexStageDir, { recursive: true })
 
-  const nestedBaseDir = join(outputPublic, 'tuffex')
-  const sourceDir = existsSync(join(nestedBaseDir, 'en.html')) || existsSync(join(nestedBaseDir, 'en/button.html'))
+  const nestedBaseDir = basePath ? join(outputPublic, basePath.replace(/^\/+/, '')) : outputPublic
+  const sourceDir = basePath && (existsSync(join(nestedBaseDir, 'en.html')) || existsSync(join(nestedBaseDir, 'en/button.html')))
     ? nestedBaseDir
     : outputPublic
 
@@ -669,18 +699,18 @@ export function stageCfAssets(appRoot) {
     rmSync(join(tuffexStageDir, '__not-found'), { recursive: true, force: true })
   }
 
-  // 3. Ensure /tuffex/index.html exists (locale redirect entry if @nuxtjs/i18n ignored `/`)
+  // 3. Ensure root index.html exists (locale redirect entry if @nuxtjs/i18n ignored `/`)
   const rootIndexHtml = join(tuffexStageDir, 'index.html')
   if (!existsSync(rootIndexHtml))
-    writeFileSync(rootIndexHtml, buildRootLocaleRedirectHtml())
+    writeFileSync(rootIndexHtml, buildRootLocaleRedirectHtml(canonicalOrigin, basePath))
 
   // 4. Strip any dump.*.sql, __nuxt_content/**, api/_build/**
   const removed = stripForbiddenBuildArtifacts(stageRoot)
 
   // 5. Generate static llms.txt, search-index.{en,zh}.json, sitemap.xml, and raw .md twins
-  const records = collectContentRecords(contentDocsDir)
-  writeFileSync(join(tuffexStageDir, 'llms.txt'), buildLlmsTxt(records))
-  writeFileSync(join(tuffexStageDir, 'sitemap.xml'), buildSitemapXml(records))
+  const records = collectContentRecords(contentDocsDir, basePath)
+  writeFileSync(join(tuffexStageDir, 'llms.txt'), buildLlmsTxt(records, canonicalOrigin, basePath))
+  writeFileSync(join(tuffexStageDir, 'sitemap.xml'), buildSitemapXml(records, canonicalOrigin, basePath))
 
   for (const locale of ['en', 'zh']) {
     const items = records
@@ -712,15 +742,16 @@ export function stageCfAssets(appRoot) {
     }
   }
 
-  // 6. Write .dist-cf/_headers at root of assets.directory with Early Hints (< 1,200 chars)
-  const headersContent = buildHeadersFile(tuffexStageDir)
+  // 6. Write _headers at root of assets.directory with Early Hints (< 1,200 chars)
+  const headersContent = buildHeadersFile(tuffexStageDir, basePath, stageDirName)
   writeFileSync(join(stageRoot, '_headers'), headersContent)
 
   // 7. Hard CI assertions
-  runHardAssertions(stageRoot)
+  runHardAssertions(stageRoot, { basePath, canonicalOrigin, stageDirName })
 
+  const displayDir = basePath ? `${stageDirName}/${basePath.replace(/^\/+/, '')}/` : `${stageDirName}/`
   console.log(
-    `[stage-cf-assets] staged .dist-cf/tuffex/ successfully: `
+    `[stage-cf-assets] staged ${displayDir} successfully: `
     + `${records.length} docs, ${rawMdCount} raw .md files, llms.txt, search-index.{en,zh}.json, sitemap.xml, 404.html, _headers`
     + (removed.length ? ` (stripped ${removed.length} build-only entries)` : ''),
   )

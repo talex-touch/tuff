@@ -4,7 +4,19 @@ export type SupportedLocale = 'en' | 'zh'
 
 export const TUFFEX_BASE_PATH = '/tuffex'
 export const SITE_ORIGIN = 'https://tuff.tagzxia.com'
+export const TUFFEX_DOMAIN_ORIGIN = 'https://tuffex.tagzxia.com'
 export const LOCALE_COOKIE_NAME = 'tuff_locale'
+
+/**
+ * Normalizes a Nuxt `app.baseURL` value into a path prefix (`''` for root `'/'`,
+ * `'/tuffex'` for `'/tuffex/'`).
+ */
+export function resolveTuffexBasePath(baseURL?: string | null): string {
+  const raw = (baseURL ?? TUFFEX_BASE_PATH).trim()
+  if (!raw || raw === '/')
+    return ''
+  return `/${raw.replace(/^\/+|\/+$/g, '')}`
+}
 export const LOCALE_STORAGE_KEY = 'tuff_locale_preference'
 export const LOCALE_MANUAL_STORAGE_KEY = 'tuff_locale_preference_manual'
 
@@ -186,15 +198,21 @@ export function resolveTuffexComponentSlug(rawPath: string | null | undefined): 
 }
 
 /**
- * Builds the canonical production URL under `https://tuff.tagzxia.com/tuffex...`
+ * Builds the canonical production URL under the active origin + basePath
+ * (`https://tuff.tagzxia.com/tuffex...` or `https://tuffex.tagzxia.com/...`)
  * with zero trailing slash and zero duplicate `/tuffex/tuffex/`.
  */
-export function buildCanonicalTuffexUrl(rawPath: string, origin = SITE_ORIGIN): string {
+export function buildCanonicalTuffexUrl(
+  rawPath: string,
+  origin = SITE_ORIGIN,
+  basePath = TUFFEX_BASE_PATH,
+): string {
   const cleanOrigin = origin.replace(/\/+$/, '')
+  const cleanBase = resolveTuffexBasePath(basePath)
   const cleanRoute = stripTuffexBase(rawPath)
   if (cleanRoute === '/')
-    return `${cleanOrigin}${TUFFEX_BASE_PATH}`
-  return `${cleanOrigin}${TUFFEX_BASE_PATH}${cleanRoute}`
+    return cleanBase ? `${cleanOrigin}${cleanBase}` : `${cleanOrigin}/`
+  return `${cleanOrigin}${cleanBase}${cleanRoute}`
 }
 
 /**

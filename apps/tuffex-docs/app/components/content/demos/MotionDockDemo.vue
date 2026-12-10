@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { MotionDockId, MotionDockItem, MotionDockReorder } from '@talex-touch/tuffex/motion-dock'
+import type { MotionDockId, MotionDockItem, MotionDockReorder } from '@talex-touch/tuffex-fx/motion-dock'
 import { computed, ref, useId, watch } from 'vue'
 
 const { locale } = useI18n()

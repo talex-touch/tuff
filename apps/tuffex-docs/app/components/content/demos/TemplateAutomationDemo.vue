@@ -12,10 +12,10 @@
 //
 // Node coordinates and the canvas height come from the frame's measured size —
 // TxFlowchart takes pixels, which no container query can reach.
-import type { FineTuneTypeOption, FineTuneValues } from '@talex-touch/tuffex/fine-tune-card'
+import type { FineTuneTypeOption, FineTuneValues } from '@talex-touch/tuffex-ai/fine-tune-card'
 import type { TxFlatSelectValue } from '@talex-touch/tuffex/flat-select'
-import type { FlowEdge, FlowNode } from '@talex-touch/tuffex/flowchart'
-import type { TaskRowDetail, TaskRowItem, TaskRowStatus } from '@talex-touch/tuffex/task-rows'
+import type { FlowEdge, FlowNode } from '@talex-touch/tuffex-ai/flowchart'
+import type { TaskRowDetail, TaskRowItem, TaskRowStatus } from '@talex-touch/tuffex-ai/task-rows'
 import type { TimelineItemColor } from '@talex-touch/tuffex/timeline'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'

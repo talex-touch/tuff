@@ -1,5 +1,4 @@
-import type { BaseSurfaceRefractionTone } from '../../base-surface/src/types'
-import type { TxCardBackground, TxCardShadow } from '../../card/src/types'
+import type { TxCardBackground, TxCardRefractionTone, TxCardShadow } from '../../card/src/types'
 
 export type MetricCardSize = 'sm' | 'md' | 'lg'
 
@@ -179,14 +178,14 @@ export interface MetricCardProps {
   chart?: MetricCardChart
   /** Density tier. @default 'md' */
   size?: MetricCardSize
-  /** Surface material forwarded to `TxCard`. @default 'refraction' */
+  /** Surface material forwarded to `TxCard`. Inherits `<TxSurfaceProvider>` when omitted. @default 'solid' */
   surface?: TxCardBackground
   /** Elevation shadow forwarded to `TxCard`. @default 'none' */
   shadow?: TxCardShadow
   /** Dark-mode pointer specular edge glint forwarded to `TxCard`. Defaults to `clickable`. */
   specular?: boolean
   /** Refraction tone preset when `surface="refraction"`. @default 'mist' */
-  refractionTone?: BaseSurfaceRefractionTone
+  refractionTone?: TxCardRefractionTone
   /** Refraction intensity (0–100) when `surface="refraction"`. @default 44 */
   refractionStrength?: number
   /** Outer corner radius in pixels. @default 20 */

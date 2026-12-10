@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { PhysicsMotionTrigger, PhysicsMotionVariant, TxPhysicsMotionInstance } from '@talex-touch/tuffex/physics-motion'
-import { PHYSICS_MOTION_SOURCES, PHYSICS_MOTION_VARIANTS } from '@talex-touch/tuffex/physics-motion'
+import type { PhysicsMotionTrigger, PhysicsMotionVariant, TxPhysicsMotionInstance } from '@talex-touch/tuffex-fx/physics-motion'
+import { PHYSICS_MOTION_SOURCES, PHYSICS_MOTION_VARIANTS } from '@talex-touch/tuffex-fx/physics-motion'
 import { computed, ref } from 'vue'
 
 const { locale } = useI18n()

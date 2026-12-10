@@ -15,6 +15,8 @@ export * from './machines/switch'
 export * from './machines/tabs'
 // Core reactivity primitives (@vue/reactivity + signal helpers)
 export * from './reactivity'
+// Framework-agnostic surface contract & canonical prop vocabularies
+export * from './surface'
 export * from './utils/animation/auto-resize'
 // Animation primitives
 export * from './utils/animation/easing'
@@ -39,6 +41,8 @@ export * from './utils/hover-intent'
 export * from './utils/roving-focus'
 export * from './utils/selection'
 export * from './utils/shown-box'
+export * from './utils/svg-sanitizer'
 export * from './utils/vibrate'
 
 export * from './utils/z-index-manager'
+export * from './vocab'

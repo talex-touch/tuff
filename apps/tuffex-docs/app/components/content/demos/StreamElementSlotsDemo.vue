@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { StreamPart, TxStreamElementInstance } from '@talex-touch/tuffex/stream-element'
-import type { StreamState } from '@talex-touch/tuffex/stream-text'
+import type { StreamPart, TxStreamElementInstance } from '@talex-touch/tuffex-ai/stream-element'
+import type { StreamState } from '@talex-touch/tuffex-ai/stream-text'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const { locale } = useI18n()

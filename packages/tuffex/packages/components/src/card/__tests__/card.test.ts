@@ -1,10 +1,21 @@
-import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
-import { defineComponent } from 'vue'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h } from 'vue'
+import {
+  registerTxFxComponent,
+  registerTxSurfaceRenderer,
+  resetTxFxComponents,
+  resetTxSurfaceRenderers,
+  resetTxSurfaceWarnings,
+  TxSurfaceLayer,
+  TxSurfaceProvider,
+} from '../../../../utils/surface-provider'
+import { TX_CARD_DEFAULTS, TX_CARD_VARIANTS } from '../index'
 import TxCard from '../src/TxCard.vue'
+import txCardSource from '../src/TxCard.vue?raw'
 
-const BaseSurfaceStub = defineComponent({
-  name: 'TxBaseSurface',
+const MockFxSurface = defineComponent({
+  name: 'MockFxSurface',
   props: [
     'mode',
     'moving',
@@ -20,8 +31,24 @@ const BaseSurfaceStub = defineComponent({
     'refractionAngle',
     'refractionLightX',
     'refractionLightY',
+    'flowLight',
+    'flowLightIntensity',
   ],
-  template: '<div class="base-surface-stub" />',
+  template: '<div class="mock-fx-surface" :data-mode="mode" />',
+})
+
+const MockFlowLight = defineComponent({
+  name: 'MockFlowLight',
+  props: {
+    variant: { type: [String, Boolean], default: false },
+    intensity: { type: Number, default: 1 },
+  },
+  setup(props) {
+    return () => h('span', {
+      class: ['tx-flow-light', typeof props.variant === 'string' ? `tx-flow-light--${props.variant}` : ''],
+      style: { '--tx-flow-light-intensity': String(props.intensity) },
+    })
+  },
 })
 
 const SpinnerStub = defineComponent({
@@ -38,7 +65,6 @@ function mountCard(options: Parameters<typeof mount<typeof TxCard>>[1] = {}) {
     global: {
       ...(options.global ?? {}),
       stubs: {
-        TxBaseSurface: BaseSurfaceStub,
         TxSpinner: SpinnerStub,
         ...(options.global?.stubs ?? {}),
       },
@@ -46,8 +72,25 @@ function mountCard(options: Parameters<typeof mount<typeof TxCard>>[1] = {}) {
   })
 }
 
+function registerMockFx() {
+  registerTxSurfaceRenderer({
+    id: 'mock-fx',
+    modes: ['refraction', 'glass'],
+    component: MockFxSurface,
+  })
+}
+
+afterEach(() => {
+  resetTxSurfaceRenderers()
+  resetTxFxComponents()
+  resetTxSurfaceWarnings()
+  vi.restoreAllMocks()
+})
+
+enableAutoUnmount(afterEach)
+
 describe('txCard', () => {
-  it('renders default classes, surface mode, dimensions, and default slot', () => {
+  it('renders default solid surface classes, canonical md size, dimensions, and default slot', () => {
     const wrapper = mountCard({
       slots: {
         default: '<p>Card body</p>',
@@ -57,17 +100,39 @@ describe('txCard', () => {
     expect(wrapper.classes()).toEqual(expect.arrayContaining([
       'tx-card',
       'is-solid',
-      'is-bg-refraction',
+      'is-bg-solid',
       'is-shadow-none',
-      'is-medium',
+      'is-md',
     ]))
+    expect(wrapper.attributes('data-surface')).toBe('solid')
     expect(wrapper.text()).toContain('Card body')
     expect(wrapper.attributes('style')).toContain('--tx-card-radius: 18px')
     expect(wrapper.attributes('style')).toContain('--tx-card-padding: 12px')
-    expect(wrapper.findComponent(BaseSurfaceStub).props('mode')).toBe('refraction')
+    expect(wrapper.findComponent(TxSurfaceLayer).attributes('data-surface')).toBe('solid')
+    expect(TX_CARD_DEFAULTS.surface).toBe('solid')
+    expect(TX_CARD_DEFAULTS.size).toBe('md')
+    expect(TX_CARD_VARIANTS.surface.refraction).toBeDefined()
   })
 
-  it('renders structural slots and size-specific padding', () => {
+  it('upgrades automatically under <TxSurfaceProvider mode="refraction"> when FX renderer is registered', () => {
+    registerMockFx()
+
+    const wrapper = mount(defineComponent({
+      setup: () => () => h(TxSurfaceProvider, { mode: 'refraction', fx: 'balanced' }, {
+        default: () => h(TxCard, null, { default: () => 'Upgraded body' }),
+      }),
+    }))
+
+    const card = wrapper.find('.tx-card')
+    expect(card.classes()).toContain('is-bg-refraction')
+    expect(card.attributes('data-surface')).toBe('refraction')
+    const fx = wrapper.findComponent(MockFxSurface)
+    expect(fx.exists()).toBe(true)
+    expect(fx.props('mode')).toBe('refraction')
+    expect(fx.props('refractionTone')).toBe('balanced')
+  })
+
+  it('renders structural slots and normalizes canonical and legacy sizes', () => {
     const wrapper = mountCard({
       props: {
         size: 'large',
@@ -81,12 +146,17 @@ describe('txCard', () => {
       },
     })
 
+    expect(wrapper.classes()).toContain('is-lg')
     expect(wrapper.find('.tx-card__cover').exists()).toBe(true)
     expect(wrapper.find('.tx-card__header').text()).toContain('Header')
     expect(wrapper.find('.tx-card__body').text()).toContain('Body')
     expect(wrapper.find('.tx-card__footer').text()).toContain('Footer')
     expect(wrapper.attributes('style')).toContain('--tx-card-radius: 24px')
     expect(wrapper.attributes('style')).toContain('--tx-card-padding: 16px')
+
+    const compact = mountCard({ props: { size: 'xs' } })
+    expect(compact.classes()).toContain('is-xs')
+    expect(compact.attributes('style')).toContain('--tx-card-padding: 8px')
   })
 
   it('emits click only when clickable and enabled', async () => {
@@ -159,7 +229,10 @@ describe('txCard', () => {
     expect(wrapper.find('.spinner-stub').attributes('data-size')).toBe('20')
   })
 
-  it('maps mask and glass backgrounds to surface props', () => {
+  it('maps mask and glass backgrounds to TxSurfaceLayer and registered FX renderers', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    registerMockFx()
+
     const mask = mountCard({
       props: {
         background: 'mask',
@@ -167,7 +240,7 @@ describe('txCard', () => {
       },
     })
 
-    expect(mask.findComponent(BaseSurfaceStub).props()).toMatchObject({
+    expect(mask.findComponent(TxSurfaceLayer).props()).toMatchObject({
       mode: 'mask',
       opacity: 1,
       color: 'var(--tx-card-fake-background, var(--tx-bg-color-overlay, #fff))',
@@ -181,23 +254,27 @@ describe('txCard', () => {
       },
     })
 
-    expect(glass.findComponent(BaseSurfaceStub).props()).toMatchObject({
+    expect(glass.findComponent(MockFxSurface).props()).toMatchObject({
       mode: 'glass',
       blur: 0,
       overlayOpacity: 0,
     })
   })
 
-  it('maps refraction props and light-follow state to BaseSurface', async () => {
+  it('maps refraction props, canonical fx options, and light-follow state to registered FX surface', async () => {
+    registerMockFx()
+
     const wrapper = mountCard({
       props: {
-        background: 'refraction',
-        refractionStrength: 140,
-        refractionProfile: 'cinematic',
-        refractionTone: 'balanced',
-        refractionAngle: 540,
-        refractionLightFollowMouse: true,
-        refractionLightSpring: false,
+        surface: 'refraction',
+        fx: {
+          strength: 140,
+          profile: 'cinematic',
+          tone: 'balanced',
+          angle: 540,
+          lightFollowMouse: true,
+          lightSpring: false,
+        },
       },
     })
 
@@ -219,7 +296,7 @@ describe('txCard', () => {
       clientY: 100,
     })
 
-    const surfaceProps = wrapper.findComponent(BaseSurfaceStub).props()
+    const surfaceProps = wrapper.findComponent(MockFxSurface).props()
     expect(surfaceProps).toMatchObject({
       mode: 'refraction',
       refractionStrength: 100,
@@ -232,6 +309,7 @@ describe('txCard', () => {
   })
 
   it('does not start surface motion on mouseleave when disabled', async () => {
+    registerMockFx()
     const wrapper = mountCard({
       props: {
         disabled: true,
@@ -243,10 +321,11 @@ describe('txCard', () => {
     await wrapper.trigger('mouseleave')
 
     // A disabled card must stay fully inert: no moving=true flash to the surface.
-    expect(wrapper.findComponent(BaseSurfaceStub).props('moving')).toBe(false)
+    expect(wrapper.findComponent(MockFxSurface).props('moving')).toBe(false)
   })
 
   it('still starts return motion on mouseleave when enabled', async () => {
+    registerMockFx()
     const wrapper = mountCard({
       props: {
         inertial: true,
@@ -257,6 +336,38 @@ describe('txCard', () => {
     await wrapper.trigger('mouseleave')
 
     // Guard must not over-block: an enabled inertial card still returns to rest.
-    expect(wrapper.findComponent(BaseSurfaceStub).props('moving')).toBe(true)
+    expect(wrapper.findComponent(MockFxSurface).props('moving')).toBe(true)
+  })
+
+  it('delegates flowLight to registered flow-light FX component and draws none by default', () => {
+    registerTxFxComponent('flow-light', MockFlowLight)
+
+    const lit = mountCard({
+      props: { surface: 'solid', flowLight: 'aurora', flowLightIntensity: 0.6 },
+      slots: { default: 'Body' },
+    })
+    const light = lit.find('.tx-card__surface .tx-flow-light--aurora')
+    expect(light.exists()).toBe(true)
+    expect((light.element as HTMLElement).style.getPropertyValue('--tx-flow-light-intensity')).toBe('0.6')
+
+    const plain = mountCard({ props: { surface: 'solid' }, slots: { default: 'Body' } })
+    expect(plain.find('.tx-flow-light').exists()).toBe(false)
+  })
+
+  it('keeps concentric squircle radius unclobbered and insets surface/specular layers inside the solid 1px inset ring', () => {
+    const wrapper = mountCard({ props: { radius: 24 } })
+    const surfaceEl = wrapper.find('.tx-card__surface').element as HTMLElement
+
+    // Core TxSurfaceLayer must not emit inline border-radius (which would override @include tx-squircle).
+    expect(surfaceEl.style.borderRadius).toBe('')
+    expect(surfaceEl.style.getPropertyValue('--tx-surface-radius')).toBe('24px')
+
+    // Solid variant must inset background/specular/loading/cover by 1px so the inset ring is never covered,
+    // and reset the surface inset to 0px in forced-colors mode where a real 1px border takes over.
+    expect(txCardSource).toMatch(/&\.is-solid\s*\{[\s\S]*?--tx-card-surface-inset:\s*1px;[\s\S]*?@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*?--tx-card-surface-inset:\s*0px;[\s\S]*?border:\s*1px solid CanvasText;/)
+    expect(txCardSource).toMatch(/\.tx-card__surface\s*\{[\s\S]*?inset:\s*var\(--tx-card-surface-inset,\s*0px\);/)
+    expect(txCardSource).toMatch(/\.tx-card__specular\s*\{[\s\S]*?inset:\s*var\(--tx-card-surface-inset,\s*0px\);/)
+    expect(txCardSource).toMatch(/\.tx-card__loading\s*\{[\s\S]*?inset:\s*var\(--tx-card-surface-inset,\s*0px\);/)
+    expect(txCardSource).toContain('margin: calc(var(--tx-card-padding, 12px) * -1 + var(--tx-card-surface-inset, 0px));')
   })
 })

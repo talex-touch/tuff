@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CodeEditorToolbarAction, CodeEditorToolbarActionKey } from '@talex-touch/tuffex/code-editor'
+import type { CodeEditorToolbarAction, CodeEditorToolbarActionKey } from '@talex-touch/tuffex-editors/code-editor'
 import { computed, ref } from 'vue'
 
 const { locale } = useI18n()

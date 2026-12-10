@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "blocks": [
+    {
+      "name": "page-crud",
+      "title": "CRUD Resource Page",
+      "description": "Full list-filter-inspect-create resource management page built with TxPageShell, TxPageHeader, TxSection, TxDataTable, TxDrawer, and TxEmptyState with zero custom CSS.",
+      "category": "page",
+      "entry": "page-crud/CrudResourcePage.vue",
+      "files": [
+        "page-crud/CrudResourcePage.vue"
+      ],
+      "dependencies": [
+        "@talex-touch/tuffex"
+      ],
+      "components": [
+        "TxButton",
+        "TxDataTable",
+        "TxDrawer",
+        "TxEmptyState",
+        "TxField",
+        "TxGrid",
+        "TxInput",
+        "TxPageHeader",
+        "TxPageShell",
+        "TxSection",
+        "TxSelect"
+      ],
+      "tags": [
+        "crud",
+        "table",
+        "filters",
+        "drawer",
+        "admin",
+        "list"
+      ]
+    },
+    {
+      "name": "settings-page",
+      "title": "Settings Page",
+      "description": "Structured multi-section application settings page with form validation, responsive 2-up grids, save/reset bar, and danger zone using TxPageShell, TxSection, TxField, and TxGrid.",
+      "category": "page",
+      "entry": "settings-page/SettingsPage.vue",
+      "files": [
+        "settings-page/SettingsPage.vue"
+      ],
+      "dependencies": [
+        "@talex-touch/tuffex"
+      ],
+      "components": [
+        "TxButton",
+        "TxCard",
+        "TxField",
+        "TxGrid",
+        "TxInput",
+        "TxPageHeader",
+        "TxPageShell",
+        "TxSection",
+        "TxSelect",
+        "TxSwitch"
+      ],
+      "tags": [
+        "settings",
+        "preferences",
+        "form",
+        "sections",
+        "validation"
+      ]
+    },
+    {
+      "name": "detail-drawer",
+      "title": "Detail Inspector & Editor Drawer",
+      "description": "Slide-over resource inspector with read-only metadata summary, inline edit mode, validation, and sticky footer actions built from TxDrawer, TxSection, TxDescriptions, and TxField.",
+      "category": "overlay",
+      "entry": "detail-drawer/DetailDrawer.vue",
+      "files": [
+        "detail-drawer/DetailDrawer.vue"
+      ],
+      "dependencies": [
+        "@talex-touch/tuffex"
+      ],
+      "components": [
+        "TxButton",
+        "TxDescriptions",
+        "TxDescriptionsItem",
+        "TxDrawer",
+        "TxEmptyState",
+        "TxField",
+        "TxGrid",
+        "TxInput",
+        "TxSection",
+        "TxSelect",
+        "TxTag"
+      ],
+      "tags": [
+        "drawer",
+        "detail",
+        "inspector",
+        "editor",
+        "overlay"
+      ]
+    },
+    {
+      "name": "ai-workspace",
+      "title": "AI Workspace Page",
+      "description": "Three-pane AI assistant workspace with thread list navigation, starter prompts, conversation viewport, prompt composer, and inspectable context/trace aside panel.",
+      "category": "ai",
+      "entry": "ai-workspace/AiWorkspacePage.vue",
+      "files": [
+        "ai-workspace/AiWorkspacePage.vue"
+      ],
+      "dependencies": [
+        "@talex-touch/tuffex"
+      ],
+      "optionalDependencies": [
+        "@talex-touch/tuffex-ai"
+      ],
+      "components": [
+        "TxButton",
+        "TxCard",
+        "TxEmptyState",
+        "TxField",
+        "TxGrid",
+        "TxInput",
+        "TxPageHeader",
+        "TxPageShell",
+        "TxSection",
+        "TxSelect",
+        "TxTag"
+      ],
+      "tags": [
+        "ai",
+        "chat",
+        "workspace",
+        "assistant",
+        "agent"
+      ]
+    }
+  ]
+}

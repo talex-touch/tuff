@@ -6,21 +6,21 @@ import type {
   AiChainStep,
   AiMessagePart,
   AiToolCallPart,
-} from '@talex-touch/tuffex/ai-elements'
+} from '@talex-touch/tuffex-ai/ai-elements'
 import type {
   ChatComposerAttachment,
   ChatMessageModel,
-} from '@talex-touch/tuffex/chat'
+} from '@talex-touch/tuffex-ai/chat'
 import type {
   ConversationStreamItemKey,
   ConversationStreamLoadResult,
-} from '@talex-touch/tuffex/conversation-stream'
+} from '@talex-touch/tuffex-ai/conversation-stream'
 import type {
   PromptBarCommand,
   PromptBarModel,
   PromptBarSource,
-} from '@talex-touch/tuffex/prompt-bar'
-import type { MikoState } from '@talex-touch/tuffex/miko'
+} from '@talex-touch/tuffex-ai/prompt-bar'
+import type { MikoState } from '@talex-touch/tuffex-ai/miko'
 import type { AiRunStep, AiSendState } from './utils/composer-state'
 import type { TxAiRailTurn } from './utils/message-rail'
 

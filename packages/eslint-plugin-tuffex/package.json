@@ -1,0 +1,41 @@
+{
+  "name": "@talex-touch/eslint-plugin-tuffex",
+  "version": "0.1.0",
+  "description": "ESLint 9 flat-config guardrails for building product UIs with TuffEx (@talex-touch/tuffex).",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "module": "./src/index.mjs",
+  "types": "./src/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.mts",
+      "import": "./src/index.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "eslint": ">=9.0.0"
+  },
+  "peerDependenciesMeta": {
+    "vue-eslint-parser": {
+      "optional": true
+    }
+  },
+  "keywords": [
+    "eslint",
+    "eslint-plugin",
+    "tuffex",
+    "vue",
+    "design-system",
+    "flat-config"
+  ]
+}

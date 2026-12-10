@@ -9,11 +9,11 @@ import {
   transformerDirectives,
   transformerVariantGroup,
 } from 'unocss'
-import { MARKDOWN_EDITOR_ICON_CLASSES } from '../../packages/tuffex/packages/components/src/markdown-editor/src/toolbar-icons'
+import { MARKDOWN_EDITOR_ICON_CLASSES } from '../../packages/tuffex-editors/src/markdown-editor/src/toolbar-icons'
 
 const appRootDir = fileURLToPath(new URL('./app', import.meta.url))
 const markdownEditorToolbarIcons = fileURLToPath(
-  new URL('../../packages/tuffex/packages/components/src/markdown-editor/src/toolbar-icons.ts', import.meta.url),
+  new URL('../../packages/tuffex-editors/src/markdown-editor/src/toolbar-icons.ts', import.meta.url),
 )
 
 const ICON_TOKEN_RE = /\bi-(?:carbon|logos)-[a-z0-9-]+\b/g

@@ -20,9 +20,9 @@
 // tour for good — except on the deck's own pause button, which comes first in
 // the tab order and can start it again. The prism light unmounts off screen.
 // Reduced motion renders the final state and starts no timer.
-import type { MotionCardItem } from '@talex-touch/tuffex/card-spread'
-import type { MotionMetricData } from '@talex-touch/tuffex/motion-metric'
-import type { TxMotionTextInstance } from '@talex-touch/tuffex/motion-text'
+import type { MotionCardItem } from '@talex-touch/tuffex-fx/card-spread'
+import type { MotionMetricData } from '@talex-touch/tuffex-charts/motion-metric'
+import type { TxMotionTextInstance } from '@talex-touch/tuffex-fx/motion-text'
 import type { ComponentPublicInstance } from 'vue'
 import { hasDocument, hasWindow } from '@talex-touch/utils/env'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { TxNeonTextInstance } from '@talex-touch/tuffex/neon-text'
+import type { TxNeonTextInstance } from '@talex-touch/tuffex-fx/neon-text'
 import { computed, ref } from 'vue'
 
 const { locale } = useI18n()

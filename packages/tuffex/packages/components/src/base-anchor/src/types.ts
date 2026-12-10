@@ -1,5 +1,10 @@
+import type {
+  TxSurfaceFxIntensity,
+  TxSurfaceFxProfile,
+  TxSurfaceFxRenderer,
+} from '@talex-touch/tuffex-core'
 import type { AnchorDelayNode } from '../../../../utils/anchor-delay'
-import type { TxCardProps } from '../../card/src/types'
+import type { TxBaseSurfaceMode, TxFlowLightVariant } from '../../../../utils/surface-provider'
 
 export type BaseAnchorPlacement
   = | 'top' | 'top-start' | 'top-end'
@@ -84,29 +89,28 @@ export interface BaseAnchorAnimationOptions {
   beadVelocityRef?: number
 }
 
-export type BaseAnchorPanelCardProps = Partial<Pick<
-  TxCardProps,
-  | 'glassBlur'
-  | 'glassBlurAmount'
-  | 'glassOverlay'
-  | 'glassOverlayOpacity'
-  | 'maskOpacity'
-  | 'fallbackMaskOpacity'
-  | 'surfaceMoving'
-  | 'refractionStrength'
-  | 'refractionProfile'
-  | 'refractionTone'
-  | 'refractionAngle'
-  | 'refractionRenderer'
-  | 'refractionGlassOpacity'
-  | 'refractionLightFollowMouse'
-  | 'refractionLightFollowIntensity'
-  | 'refractionLightSpring'
-  | 'refractionLightSpringStiffness'
-  | 'refractionLightSpringDamping'
-  | 'flowLight'
-  | 'flowLightIntensity'
->>
+export interface BaseAnchorPanelCardProps {
+  glassBlur?: boolean
+  glassBlurAmount?: number
+  glassOverlay?: boolean
+  glassOverlayOpacity?: number
+  maskOpacity?: number
+  fallbackMaskOpacity?: number
+  surfaceMoving?: boolean
+  refractionStrength?: number
+  refractionProfile?: TxSurfaceFxProfile
+  refractionTone?: TxSurfaceFxIntensity
+  refractionAngle?: number
+  refractionRenderer?: TxSurfaceFxRenderer
+  refractionGlassOpacity?: number
+  refractionLightFollowMouse?: boolean
+  refractionLightFollowIntensity?: number
+  refractionLightSpring?: boolean
+  refractionLightSpringStiffness?: number
+  refractionLightSpringDamping?: number
+  flowLight?: TxFlowLightVariant | false
+  flowLightIntensity?: number
+}
 
 export type BaseAnchorClassValue = string | Record<string, boolean> | BaseAnchorClassValue[]
 
@@ -149,7 +153,7 @@ export interface BaseAnchorProps {
   // panel styling
   useCard?: boolean
   panelVariant?: 'solid' | 'dashed' | 'plain'
-  panelBackground?: 'pure' | 'mask' | 'blur' | 'glass' | 'refraction' | 'acrylic' | 'mica' | 'flat' | 'plain'
+  panelBackground?: TxBaseSurfaceMode
   panelShadow?: 'none' | 'soft' | 'medium'
   panelRadius?: number
   panelPadding?: number

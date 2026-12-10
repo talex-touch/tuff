@@ -32,7 +32,7 @@ export const RELATIVE_PATHS = Object.freeze({
   shellTokensScss: 'apps/core-app/src/renderer/src/styles/shell-tokens.scss',
   tuffexVariablesScss: 'packages/tuffex/packages/components/style/variables.scss',
   buiTokensScss: 'packages/tuffex/packages/components/style/bui-tokens.scss',
-  baseSurfaceVue: 'packages/tuffex/packages/components/src/base-surface/src/TxBaseSurface.vue',
+  baseSurfaceVue: 'packages/tuffex-fx/src/base-surface/src/TxBaseSurface.vue',
   tuffexComponentsSrc: 'packages/tuffex/packages/components/src',
   themePresetsTs: 'packages/utils/tds-theme/presets.ts',
   rendererThemePresetsTs: 'apps/core-app/src/renderer/src/modules/tds-theme/presets.ts',
@@ -454,12 +454,21 @@ export function verifyTdsTokensSync(options = {}) {
     return readFileSync(fullPath, 'utf8')
   }
 
+  const tuffexComponentSrcRoots = [
+    RELATIVE_PATHS.tuffexComponentsSrc,
+    'packages/tuffex-fx/src',
+    'packages/tuffex-ai/src',
+    'packages/tuffex-charts/src',
+    'packages/tuffex-editors/src',
+    'packages/tuffex-terminal/src',
+  ]
+
   const hasModuleEntry = (mod) => {
     if (Array.isArray(overrides.existingModules))
       return overrides.existingModules.includes(mod)
     if (overrides.existingModules instanceof Set)
       return overrides.existingModules.has(mod)
-    return existsSync(path.join(rootDir, RELATIVE_PATHS.tuffexComponentsSrc, mod, 'index.ts'))
+    return tuffexComponentSrcRoots.some(srcRoot => existsSync(path.join(rootDir, srcRoot, mod, 'index.ts')))
   }
 
   const errors = []
@@ -657,12 +666,12 @@ export function verifyTdsTokensSync(options = {}) {
     }
   }
 
-  // Verify default Refraction material pin in TxBaseSurface.vue
-  if (catalog.materials.defaultSurface !== 'refraction' || !/mode:\s*'refraction'/.test(baseSurfaceSource)) {
+  // Verify default solid surface pin in TxBaseSurface.vue
+  if (catalog.materials.defaultSurface !== 'solid' || !/mode:\s*'solid'/.test(baseSurfaceSource)) {
     errors.push({
       scope: 'material-default',
       token: 'materials.defaultSurface',
-      message: 'TxBaseSurface.vue or tokens.json drifted from default surface mode "refraction"',
+      message: 'TxBaseSurface.vue or tokens.json drifted from default surface mode "solid"',
     })
   }
   if (

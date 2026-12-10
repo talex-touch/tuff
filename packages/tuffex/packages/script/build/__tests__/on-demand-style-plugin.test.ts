@@ -431,4 +431,33 @@ describe('style imports on a dev server', () => {
     expect(distResult?.moduleSideEffects).toBe(true)
     expect(distResult?.code).toContain(`import '../../style.css';`)
   })
+
+  it('injects component stylesheets for Layer 2 split packages and skips non-component subpaths', () => {
+    const plugin = tuffexOnDemandStylePlugin({ styleDeps })
+    hookOf(plugin.configResolved).call({} as never, { command: 'build' } as never)
+
+    const staticResult = hookOf(plugin.transform).call(
+      { parse: parseAst } as never,
+      [
+        `import { TxGlassSurface } from '@talex-touch/tuffex-fx/glass-surface'`,
+        `import { TxSurfaceProvider } from '@talex-touch/tuffex-fx/surface-provider'`,
+        `import { TxChoroplethMap } from '@talex-touch/tuffex-charts/charts/src/maps'`,
+        `import { presetTuffex } from '@talex-touch/tuffex/unocss'`,
+        `export { TxGlassSurface, TxSurfaceProvider, TxChoroplethMap, presetTuffex }`,
+      ].join('\n'),
+      '/app/src/Layer2View.vue',
+    ) as { code: string, moduleSideEffects?: boolean } | null
+    expect(staticResult?.code).toContain(`import '@talex-touch/tuffex-fx/glass-surface/style.css';`)
+    expect(staticResult?.code).toContain(`import '@talex-touch/tuffex-charts/charts/style.css';`)
+    expect(staticResult?.code).not.toContain('surface-provider/style.css')
+    expect(staticResult?.code).not.toContain('unocss/style.css')
+    expect(staticResult?.moduleSideEffects).toBe(true)
+
+    const dynamicResult = hookOf(plugin.transform).call(
+      { parse: parseAst } as never,
+      `export const load = () => import('@talex-touch/tuffex-ai/stream-markdown')`,
+      '/app/src/AiView.vue',
+    ) as { code: string } | null
+    expect(dynamicResult?.code).toContain(`import('@talex-touch/tuffex-ai/stream-markdown/style.css')`)
+  })
 })

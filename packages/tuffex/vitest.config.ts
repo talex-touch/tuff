@@ -31,6 +31,14 @@ export default defineConfig({
           include: ['packages/script/build/__tests__/**/*.test.ts'],
         },
       },
+      {
+        extends: true,
+        test: {
+          name: 'cli',
+          environment: 'node',
+          include: ['packages/cli/__tests__/**/*.test.ts'],
+        },
+      },
     ],
   },
 })

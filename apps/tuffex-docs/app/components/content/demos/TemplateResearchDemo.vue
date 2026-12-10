@@ -13,12 +13,12 @@
 // - Nothing touches the docs page: citations scroll the rail's own scroller,
 //   the answer column follows through useStickToBottom, and nothing calls
 //   focus() or scrollIntoView().
-import type { AiAttachment, AiChainStep, AiElementMessage, AiSourceItem, AiSuggestion } from '@talex-touch/tuffex/ai-elements'
-import type { ContextChunk, ContextChunkOpenPayload } from '@talex-touch/tuffex/context-cards'
-import type { InsightMetricTone, InsightPage } from '@talex-touch/tuffex/insight-cards'
-import type { PromptBarCommand, PromptBarModel, PromptBarSendPayload, PromptBarSource } from '@talex-touch/tuffex/prompt-bar'
-import type { RecommendationOption } from '@talex-touch/tuffex/recommendation-card'
-import { useStickToBottom } from '@talex-touch/tuffex/conversation-stream'
+import type { AiAttachment, AiChainStep, AiElementMessage, AiSourceItem, AiSuggestion } from '@talex-touch/tuffex-ai/ai-elements'
+import type { ContextChunk, ContextChunkOpenPayload } from '@talex-touch/tuffex-ai/context-cards'
+import type { InsightMetricTone, InsightPage } from '@talex-touch/tuffex-ai/insight-cards'
+import type { PromptBarCommand, PromptBarModel, PromptBarSendPayload, PromptBarSource } from '@talex-touch/tuffex-ai/prompt-bar'
+import type { RecommendationOption } from '@talex-touch/tuffex-ai/recommendation-card'
+import { useStickToBottom } from '@talex-touch/tuffex-ai/conversation-stream'
 import { hasWindow } from '@talex-touch/utils/env'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'

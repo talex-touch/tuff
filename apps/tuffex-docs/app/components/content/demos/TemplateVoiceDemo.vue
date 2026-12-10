@@ -23,8 +23,8 @@ import './TemplateVoiceDemo.css'
 // summarized. Choosing another recording settles the live one at once: what
 // was heard is summarized in place, with no toast. Reduced motion shows the
 // finished recording without a timer.
-import type { AiSuggestion } from '@talex-touch/tuffex/ai-elements'
-import type { BotAvatarState } from '@talex-touch/tuffex/bot-avatar'
+import type { AiSuggestion } from '@talex-touch/tuffex-ai/ai-elements'
+import type { BotAvatarState } from '@talex-touch/tuffex-ai/bot-avatar'
 import type { TxFlatRadioValue } from '@talex-touch/tuffex/flat-radio'
 import type { VoiceClipSample } from './voice-clip-sample'
 import { hasWindow } from '@talex-touch/utils/env'

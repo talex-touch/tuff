@@ -50,7 +50,7 @@ describe('txBlankSlate', () => {
     const empty = wrapper.findComponent(EmptyStateStub)
     expect(empty.props()).toMatchObject({
       variant: 'blank-slate',
-      size: 'large',
+      size: 'lg',
       layout: 'vertical',
       surface: 'plain',
       title: 'Create project',

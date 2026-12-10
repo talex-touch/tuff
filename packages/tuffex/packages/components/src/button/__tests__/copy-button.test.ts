@@ -222,7 +222,7 @@ describe('txCopyButton icon-only width', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       let width = 0
       if (this.classList.contains('tx-copy-button')) {
-        const label = this.querySelector('.tx-text-transformer__layer--current')?.textContent?.trim() ?? ''
+        const label = this.querySelector('.tx-text-transformer__layer--current, .tx-copy-button__label')?.textContent?.trim() ?? ''
         width = 14 + 16 + (label ? 6 + label.length * 8 : 0)
       }
       return { x: 0, y: 0, top: 0, left: 0, right: width, bottom: 30, width, height: 30, toJSON: () => ({}) } as DOMRect

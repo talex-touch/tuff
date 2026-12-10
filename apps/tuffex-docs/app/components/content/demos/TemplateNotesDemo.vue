@@ -34,9 +34,9 @@ import type {
   MarkdownEditorToolbarActionKey,
   MarkdownEditorUser,
   MarkdownTextChange,
-} from '@talex-touch/tuffex/markdown-editor'
+} from '@talex-touch/tuffex-editors/markdown-editor'
 import type { TreeKey, TreeNode } from '@talex-touch/tuffex/tree'
-import { mapMarkdownPosition, markdownStats } from '@talex-touch/tuffex/markdown-editor'
+import { mapMarkdownPosition, markdownStats } from '@talex-touch/tuffex-editors/markdown-editor'
 import { hasWindow } from '@talex-touch/utils/env'
 import { computed, defineComponent, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'

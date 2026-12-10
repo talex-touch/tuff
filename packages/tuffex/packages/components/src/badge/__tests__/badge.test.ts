@@ -1,6 +1,7 @@
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
+import { registerTxFxComponent, resetTxFxComponents } from '../../../../utils/surface-provider'
 import TxBadge from '../src/TxBadge.vue'
 import txBadgeSource from '../src/TxBadge.vue?raw'
 
@@ -50,7 +51,10 @@ describe('txBadge', () => {
     })
   })
 
+  enableAutoUnmount(afterEach)
+
   afterEach(() => {
+    resetTxFxComponents()
     vi.unstubAllGlobals()
   })
 
@@ -121,24 +125,56 @@ describe('txBadge', () => {
     expect(wrapper.find('.tx-badge__dot').exists()).toBe(true)
   })
 
-  it('rolls numeric values through the morph engine and renders strings as plain text', async () => {
+  it('renders numeric values natively by default and upgrades through registered text-morph FX', async () => {
     const numeric = mount(TxBadge, { props: { value: 8 }, attachTo: document.body })
     await nextTick()
 
     expect(numeric.find('.tx-badge__number').exists()).toBe(true)
-    expect(numeric.find('[tx-morph-sr]').text()).toBe('8')
-    // A digit gets the nested slot it slides inside; that is what distinguishes a
-    // place-value roll from a plain character swap.
-    expect(numeric.find('[tx-morph-slot][tx-morph-kind="digit"]').exists()).toBe(true)
+    expect(numeric.find('.tx-badge__number').text()).toBe('8')
 
     const text = mount(TxBadge, { props: { value: 'New' } })
     expect(text.find('.tx-badge__number').exists()).toBe(false)
     expect(text.text()).toBe('New')
-
     numeric.unmount()
+
+    const MockTextMorph = defineComponent({
+      name: 'MockTextMorph',
+      props: { text: { type: [String, Number], default: '' }, numbers: { type: Boolean, default: false } },
+      setup(props) {
+        return () => {
+          const str = String(props.text)
+          return h('span', { class: 'mock-text-morph', 'data-numbers': String(props.numbers) }, [
+            h('span', { 'tx-morph-sr': '' }, str),
+            ...str.split('').map((ch, i) => h('span', { key: i, 'tx-morph-slot': '', 'tx-morph-kind': 'digit' }, ch)),
+          ])
+        }
+      },
+    })
+    registerTxFxComponent('text-morph', MockTextMorph)
+
+    const upgraded = mount(TxBadge, { props: { value: 8 }, attachTo: document.body })
+    await nextTick()
+    expect(upgraded.find('[tx-morph-sr]').text()).toBe('8')
+    expect(upgraded.find('[tx-morph-slot][tx-morph-kind="digit"]').exists()).toBe(true)
+    upgraded.unmount()
   })
 
-  it('grows the number in place rather than swapping it when the value gains a digit', async () => {
+  it('updates numeric values in place when the value gains a digit', async () => {
+    const MockTextMorph = defineComponent({
+      name: 'MockTextMorph',
+      props: { text: { type: [String, Number], default: '' } },
+      setup(props) {
+        return () => {
+          const str = String(props.text)
+          return h('span', { class: 'mock-text-morph' }, [
+            h('span', { 'tx-morph-sr': '' }, str),
+            ...str.split('').map((ch, i) => h('span', { key: i, 'tx-morph-slot': '' }, ch)),
+          ])
+        }
+      },
+    })
+    registerTxFxComponent('text-morph', MockTextMorph)
+
     const wrapper = mount(TxBadge, { props: { value: 9 }, attachTo: document.body })
     await nextTick()
 

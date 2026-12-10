@@ -18,10 +18,10 @@
 // screen and in a visible tab. Reduced motion renders a still snapshot and
 // starts no timer at all.
 import type { AllocationSegment } from '@talex-touch/tuffex/allocation-bar'
-import type { MapGeoJson, SankeyLinkData, SankeyNodeData } from '@talex-touch/tuffex/charts'
-import type { InsightPage } from '@talex-touch/tuffex/insight-cards'
-import type { SparkPoint } from '@talex-touch/tuffex/spark-chart'
-import { ChartPalette } from '@talex-touch/tuffex/charts'
+import type { MapGeoJson, SankeyLinkData, SankeyNodeData } from '@talex-touch/tuffex-charts/charts'
+import type { InsightPage } from '@talex-touch/tuffex-ai/insight-cards'
+import type { SparkPoint } from '@talex-touch/tuffex-charts/spark-chart'
+import { ChartPalette } from '@talex-touch/tuffex-charts/charts'
 import { hasDocument, hasWindow } from '@talex-touch/utils/env'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'

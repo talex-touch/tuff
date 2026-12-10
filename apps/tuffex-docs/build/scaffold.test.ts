@@ -180,6 +180,28 @@ describe('tuffex-docs phase 1 scaffold', () => {
       const llms = readFileSync(join(stageRoot, 'tuffex/llms.txt'), 'utf8')
       expect(llms).toContain('https://tuff.tagzxia.com/tuffex/en/button.md')
       expect(llms).not.toContain('localhost')
+
+      // Root custom-domain mode (tuffex.tagzxia.com)
+      const rootSampleHtml = sampleHtml.replaceAll('/tuffex/_tuffex/', '/_tuffex/')
+      writeFileSync(join(fixtureRoot, '.output/public/en.html'), rootSampleHtml)
+      writeFileSync(join(fixtureRoot, '.output/public/zh.html'), rootSampleHtml)
+      writeFileSync(join(fixtureRoot, '.output/public/en/button.html'), rootSampleHtml)
+      writeFileSync(join(fixtureRoot, '.output/public/zh/button.html'), rootSampleHtml)
+      writeFileSync(join(fixtureRoot, '.output/public/zh/base-suite.html'), rootSampleHtml)
+      stageCfAssets(fixtureRoot, {
+        basePath: '',
+        canonicalOrigin: 'https://tuffex.tagzxia.com',
+        stageDirName: '.dist-cf-domain',
+      })
+      const domainRoot = join(fixtureRoot, '.dist-cf-domain')
+      expect(existsSync(join(domainRoot, 'en/button.html'))).toBe(true)
+      expect(existsSync(join(domainRoot, '404.html'))).toBe(true)
+      const domainHeaders = readFileSync(join(domainRoot, '_headers'), 'utf8')
+      expect(domainHeaders).toContain('/_tuffex/*')
+      expect(domainHeaders).toContain('/en/*')
+      expect(domainHeaders).toContain('Link: </_tuffex/entry.abc.js>; rel=modulepreload; crossorigin, </_tuffex/entry.abc.css>; rel=preload; as=style; crossorigin')
+      const domainLlms = readFileSync(join(domainRoot, 'llms.txt'), 'utf8')
+      expect(domainLlms).toContain('https://tuffex.tagzxia.com/en/button.md')
     }
     finally {
       rmSync(fixtureRoot, { recursive: true, force: true })

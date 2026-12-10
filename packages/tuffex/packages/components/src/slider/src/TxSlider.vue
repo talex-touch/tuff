@@ -3,7 +3,7 @@ import type { SliderEmits, SliderProps } from './types'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useMorphWindow } from '../../../../utils/use-morph-window'
 import { useReducedMotion } from '../../../../utils/use-reduced-motion'
-import { TxGlassSurface } from '../../glass-surface'
+import { useTxFxComponent } from '../../../../utils/surface-provider'
 import {
   DEFAULT_SLIDER_GLASS_HEIGHT,
   DEFAULT_SLIDER_GLASS_WIDTH,
@@ -26,7 +26,7 @@ const props = withDefaults(defineProps<SliderProps>(), {
   overdrag: false,
   showValue: false,
   thumbSurface: true,
-  thumbVariant: 'refraction',
+  thumbVariant: 'solid',
   showTooltip: true,
   tooltipTrigger: 'drag',
   tooltipPlacement: 'top',
@@ -55,6 +55,7 @@ const inputRef = ref<HTMLInputElement | null>(null)
 const mainRef = ref<HTMLDivElement | null>(null)
 const touchBodyRef = ref<HTMLDivElement | null>(null)
 const tooltipRef = ref<HTMLDivElement | null>(null)
+const glassSurfaceComponent = useTxFxComponent('glass-surface')
 const suspended = ref(false)
 const trackingActive = computed(() => props.active && !suspended.value)
 const reducedMotion = useReducedMotion()
@@ -745,8 +746,9 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
             :class="{ 'is-active': surfaceActive }"
             aria-hidden="true"
           />
-          <TxGlassSurface
-            v-else-if="useRefractionThumb"
+          <component
+            :is="glassSurfaceComponent"
+            v-else-if="useRefractionThumb && glassSurfaceComponent"
             class="tx-slider__glass"
             :class="{ 'is-active': surfaceActive }"
             engine="lens"
@@ -764,6 +766,12 @@ onBeforeUnmount(() => { mounted = false; suspended.value = true; stopResources()
             :saturation="glassLensProps.saturation"
             :frost="glassLensProps.frost"
             :background-opacity="0"
+            aria-hidden="true"
+          />
+          <span
+            v-else-if="useRefractionThumb"
+            class="tx-slider__css-glass"
+            :class="{ 'is-active': surfaceActive }"
             aria-hidden="true"
           />
         </div>

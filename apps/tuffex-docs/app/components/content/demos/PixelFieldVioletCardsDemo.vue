@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { PixelFieldInteraction, PixelFieldPaletteName, PixelFieldPreset, PixelFieldStage } from '@talex-touch/tuffex/pixel-field'
+import type { PixelFieldInteraction, PixelFieldPaletteName, PixelFieldPreset, PixelFieldStage } from '@talex-touch/tuffex-fx/pixel-field'
 import { computed, ref } from 'vue'
 import { TxButton, TxPixelField } from '#components'
 

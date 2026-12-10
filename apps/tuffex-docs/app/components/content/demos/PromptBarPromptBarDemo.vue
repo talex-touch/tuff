@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { PromptBarSendPayload } from '@tuffex-components/prompt-bar'
+import type { PromptBarSendPayload } from '@tuffex-ai-components/prompt-bar'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 

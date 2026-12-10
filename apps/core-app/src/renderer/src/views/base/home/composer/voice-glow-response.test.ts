@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TxVoiceBeam } from '@talex-touch/tuffex/voice-beam'
+import { TxVoiceBeam } from '@talex-touch/tuffex-fx/voice-beam'
 import {
   VOICE_GLOW_ORGANIC,
   VOICE_GLOW_RESPONSE,

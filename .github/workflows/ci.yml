@@ -51,6 +51,11 @@ jobs:
               - 'apps/nexus/**'
               - 'packages/tuffex/**'
               - 'packages/tuffex-core/**'
+              - 'packages/tuffex-fx/**'
+              - 'packages/tuffex-ai/**'
+              - 'packages/tuffex-charts/**'
+              - 'packages/tuffex-editors/**'
+              - 'packages/tuffex-terminal/**'
               - '.github/workflows/ci.yml'
 
       # A contribution policy, so it only makes sense on the incoming change, not on the branch.
@@ -309,6 +314,9 @@ jobs:
       - name: Run repo-root tooling tests
         run: pnpm test:scripts
 
+      - name: Build tuffex packages for PR quality tests
+        run: pnpm run tuffex:build:all
+
       - name: Run PR quality gate
         run: pnpm quality:pr
 
@@ -536,7 +544,7 @@ jobs:
       # per-component style.css files, which resolve into dist/ the same way.
       - name: Build tuffex
         if: ${{ matrix.app == 'nexus' || matrix.app == 'core-app' }}
-        run: pnpm -C packages/tuffex build
+        run: pnpm run tuffex:build:all
 
       # The plugin SQLite sandbox tests need out/main/plugin-sqlite-worker.js, and only
       # electron-vite build produces it: the worker is a rollup input in the main-process build

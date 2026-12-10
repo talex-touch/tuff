@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import type { BaseSurfaceMode } from '../../base-surface/src/types'
+import type { TxBaseSurfaceMode } from '../../../../utils/surface-provider'
 import type { ImagePreviewItem, ImagePreviewThumbnailSlotProps } from './types'
 import type { PreviewSize } from './zoom'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { hasDocument } from '../../../../utils/env'
 import { usePressScrub } from '../../../../utils/press-scrub'
 import { useReducedMotion } from '../../../../utils/use-reduced-motion'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
+import { TxSurfaceLayer } from '../../../../utils/surface-provider'
 import ImagePreviewContent from './ImagePreviewContent.vue'
 
 // Internal: the strip along the bottom of TxImagePreview, a thumbnail for each picture, the
@@ -26,7 +26,7 @@ const props = defineProps<{
   label: string
   formatter: (current: number, total: number, name?: string) => string
   /** The controls' surface. */
-  material: { mode?: BaseSurfaceMode, color?: string, opacity?: number, blur?: number }
+  material: { mode?: TxBaseSurfaceMode, color?: string, opacity?: number, blur?: number }
 }>()
 
 defineSlots<{
@@ -283,7 +283,7 @@ onBeforeUnmount(() => {
     @pointercancel="scrub.pointercancel"
     @lostpointercapture="scrub.lostpointercapture"
   >
-    <TxBaseSurface class="tx-image-preview__surface tx-image-preview__control-surface" fake v-bind="material" />
+    <TxSurfaceLayer class="tx-image-preview__surface tx-image-preview__control-surface" component-name="TxImagePreviewStrip" fake v-bind="material" />
     <button
       v-for="dot in dots"
       :key="dot.index"

@@ -24,7 +24,7 @@ const props = withDefaults(defineProps<TxSearchSelectProps>(), {
   dropdownOffset: 6,
 
   panelVariant: 'solid',
-  panelBackground: 'refraction',
+  panelBackground: undefined,
   panelShadow: 'soft',
   panelRadius: 18,
   panelPadding: 6,

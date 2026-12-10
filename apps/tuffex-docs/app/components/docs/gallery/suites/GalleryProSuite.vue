@@ -22,7 +22,7 @@ const GalleryDeviceMockup = defineAsyncComponent(() => import('../GalleryDeviceM
 const GalleryEdgeMarquee = defineAsyncComponent(() => import('../GalleryEdgeMarquee.vue'))
 const GalleryVirtualList = defineAsyncComponent(() => import('../GalleryVirtualList.vue'))
 const GalleryImageGeneration = defineAsyncComponent(async () => {
-  const { TxImageGeneration } = await import('@talex-touch/tuffex/image-generation')
+  const { TxImageGeneration } = await import('@talex-touch/tuffex-fx/image-generation')
   return TxImageGeneration
 })
 

@@ -42,7 +42,7 @@ vi.mock('@talex-touch/tuffex/button', () => ({
     }
   })
 }))
-vi.mock('@talex-touch/tuffex/terminal', () => ({
+vi.mock('@talex-touch/tuffex-terminal/terminal', () => ({
   TxTerminal: defineComponent({
     setup(_props, { expose }) {
       const output = ref('')

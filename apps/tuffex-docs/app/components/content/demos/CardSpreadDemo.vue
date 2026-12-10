@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { CardSpreadVariant, MotionCardItem } from '@talex-touch/tuffex/card-spread'
-import { CARD_SPREAD_VARIANTS, TxCardSpread } from '@talex-touch/tuffex/card-spread'
+import type { CardSpreadVariant, MotionCardItem } from '@talex-touch/tuffex-fx/card-spread'
+import { CARD_SPREAD_VARIANTS, TxCardSpread } from '@talex-touch/tuffex-fx/card-spread'
 import { computed, reactive, ref } from 'vue'
 
 const { locale } = useI18n()

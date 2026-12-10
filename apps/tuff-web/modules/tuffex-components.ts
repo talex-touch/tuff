@@ -5,12 +5,21 @@ import { fileURLToPath } from 'node:url'
 import { addComponent, addPluginTemplate, defineNuxtModule } from 'nuxt/kit'
 import { isTuffexSourceRequested } from '../build/tuffex-dev-mode'
 
-const COMPONENTS_SRC = fileURLToPath(
-  new URL('../../../packages/tuffex/packages/components/src', import.meta.url),
-)
+const PACKAGE_COMPONENT_ROOTS = [
+  {
+    packageName: '@talex-touch/tuffex',
+    sourcePrefix: '@tuffex-components',
+    dir: fileURLToPath(new URL('../../../packages/tuffex/packages/components/src', import.meta.url)),
+  },
+  {
+    packageName: '@talex-touch/tuffex-fx',
+    sourcePrefix: '@tuffex-fx-components',
+    dir: fileURLToPath(new URL('../../../packages/tuffex-fx/src', import.meta.url)),
+  },
+]
 
 const COMPONENT_NAME = /^(?:Tx|Tuff)[A-Z][A-Za-z0-9]*$/
-const AGGREGATE_DIRECTORIES = new Set(['ai', 'base', 'pro', 'utils'])
+const AGGREGATE_DIRECTORIES = new Set(['ai', 'base', 'pro', 'utils', '__tests__'])
 
 function readBarrelExports(barrel: string, followStar = true): string[] {
   let source: string
@@ -61,36 +70,38 @@ export default defineNuxtModule({
       nuxt.options.dev === true && process.env.NODE_ENV !== 'test',
       process.env,
     )
-    const componentSpecifierPrefix = useTuffexSource ? '@tuffex-components' : '@talex-touch/tuffex'
-    const directories = readdirSync(COMPONENTS_SRC).filter((entry) => {
-      if (AGGREGATE_DIRECTORIES.has(entry))
-        return false
-      const barrel = join(COMPONENTS_SRC, entry, 'index.ts')
-      try {
-        return statSync(barrel).isFile()
-      }
-      catch {
-        return false
-      }
-    })
-
     const claimed = new Map<string, string>()
     const collisions: string[] = []
 
-    for (const directory of directories.sort()) {
-      for (const name of readBarrelExports(join(COMPONENTS_SRC, directory, 'index.ts'))) {
-        const owner = claimed.get(name)
-        if (owner) {
-          collisions.push(`${name}: ${owner} and ${directory}`)
-          continue
+    for (const pkgRoot of PACKAGE_COMPONENT_ROOTS) {
+      const componentSpecifierPrefix = useTuffexSource ? pkgRoot.sourcePrefix : pkgRoot.packageName
+      const directories = readdirSync(pkgRoot.dir).filter((entry) => {
+        if (AGGREGATE_DIRECTORIES.has(entry))
+          return false
+        const barrel = join(pkgRoot.dir, entry, 'index.ts')
+        try {
+          return statSync(barrel).isFile()
         }
-        claimed.set(name, directory)
+        catch {
+          return false
+        }
+      })
 
-        addComponent({
-          name,
-          filePath: `${componentSpecifierPrefix}/${directory}`,
-          export: name,
-        })
+      for (const directory of directories.sort()) {
+        for (const name of readBarrelExports(join(pkgRoot.dir, directory, 'index.ts'))) {
+          const owner = claimed.get(name)
+          if (owner) {
+            collisions.push(`${name}: ${owner} and ${pkgRoot.packageName}/${directory}`)
+            continue
+          }
+          claimed.set(name, `${pkgRoot.packageName}/${directory}`)
+
+          addComponent({
+            name,
+            filePath: `${componentSpecifierPrefix}/${directory}`,
+            export: name,
+          })
+        }
       }
     }
 

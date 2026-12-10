@@ -1,6 +1,6 @@
 import type { PropSchema } from '../runtime/coerce'
+import TxStreamText from '@tuffex-ai-src/stream-text/src/TxStreamText.vue'
 import TxMarkdownView from '@tuffex-src/markdown-view/src/TxMarkdownView.vue'
-import TxStreamText from '@tuffex-src/stream-text/src/TxStreamText.vue'
 import { computed, defineComponent, h, useHost } from 'vue'
 import { coercePropsBySchema } from '../runtime/coerce'
 import {

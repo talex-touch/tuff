@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { MotionLoaderSize, MotionLoaderVariant } from '@talex-touch/tuffex/motion-loader'
-import { MOTION_LOADER_SOURCES } from '@talex-touch/tuffex/motion-loader'
+import type { MotionLoaderSize, MotionLoaderVariant } from '@talex-touch/tuffex-fx/motion-loader'
+import { MOTION_LOADER_SOURCES } from '@talex-touch/tuffex-fx/motion-loader'
 import { computed, ref, useId } from 'vue'
 
 const { locale } = useI18n()

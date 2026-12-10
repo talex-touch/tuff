@@ -38,6 +38,8 @@
     "@openuidev/lang-core": "^1.0.2",
     "@talex-touch/tuff-intelligence": "workspace:*",
     "@talex-touch/tuffex": "workspace:*",
+    "@talex-touch/tuffex-ai": "workspace:*",
+    "@talex-touch/tuffex-fx": "workspace:*",
     "@talex-touch/utils": "workspace:*",
     "echarts": "catalog:",
     "zod": "4.6.6"

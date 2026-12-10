@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { MatrixLoaderEra, MatrixLoaderShape, MatrixLoaderState } from '@talex-touch/tuffex/matrix-loader'
+import type { MatrixLoaderEra, MatrixLoaderShape, MatrixLoaderState } from '@talex-touch/tuffex-ai/matrix-loader'
 import { computed, ref } from 'vue'
 
 const { locale } = useI18n()

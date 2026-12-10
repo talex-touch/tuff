@@ -1,4 +1,4 @@
-import type { MapGeoJson } from '@talex-touch/tuffex/charts/src/maps'
+import type { MapGeoJson } from '@talex-touch/tuffex-charts/charts/src/maps'
 import { onMounted, shallowRef } from 'vue'
 import { MINI_WORLD_GEO } from '../mini-world-geo'
 

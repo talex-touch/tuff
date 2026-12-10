@@ -81,18 +81,6 @@ function componentModuleFileName(chunk) {
   return '[name].js'
 }
 
-const deviceMockupSubpathEntries = {
-  'device-mockup/presets/index': './src/device-mockup/presets/index.ts',
-  'device-mockup/presets/ios/index': './src/device-mockup/presets/ios/index.ts',
-  'device-mockup/presets/android/index': './src/device-mockup/presets/android/index.ts',
-  'device-mockup/presets/tablet/index': './src/device-mockup/presets/tablet/index.ts',
-  'device-mockup/presets/desktop/index': './src/device-mockup/presets/desktop/index.ts',
-  'device-mockup/presets/watch/index': './src/device-mockup/presets/watch/index.ts',
-  'device-mockup/presets/browser/index': './src/device-mockup/presets/browser/index.ts',
-  'device-mockup/scenes/index': './src/device-mockup/scenes/index.ts',
-  'device-mockup/export/index': './src/device-mockup/export/index.ts',
-}
-
 export default defineConfig({
   css: {
     postcss: {
@@ -123,7 +111,6 @@ export default defineConfig({
         'utils/index': './src/utils/index.ts',
         ...utilInternalEntries,
         ...componentEntries,
-        ...deviceMockupSubpathEntries,
       },
       output: [
         {
@@ -134,22 +121,6 @@ export default defineConfig({
           preserveModules: true,
           preserveModulesRoot: 'src',
         },
-        {
-          exports: 'named',
-          format: 'cjs',
-          dir: `${distRoot}/lib`,
-          entryFileNames: componentModuleFileName,
-          preserveModules: true,
-          preserveModulesRoot: 'src',
-        },
-        // 开启umd打包模式
-        // {
-        //   name: 'vuecomp',
-        //   exports: 'named',
-        //   format: 'umd',
-        //   dir: '../../dist/umd',
-        //   entryFileNames: '[name].js',
-        // }
       ],
     },
     lib: {

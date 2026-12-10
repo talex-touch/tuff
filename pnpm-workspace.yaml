@@ -24,6 +24,7 @@ packages:
   - '!apps/**/dist/**'
   - '!apps/**/.output/**' # Nuxt output
   - '!apps/**/.dist-cf/**' # Cloudflare Workers Static Assets staging
+  - '!apps/**/.dist-cf-domain/**' # Cloudflare Workers standalone domain staging
   - '!apps/**/.nuxt/**' # Nuxt dev cache
   - '!apps/**/.vitepress/**'
   - '!packages/**/dist/**'

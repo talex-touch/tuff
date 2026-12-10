@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
-import { TxGrid, TxGridItem } from '../index'
+import { TX_GRID_DEFAULTS, TX_GRID_VARIANTS, TxGrid, TxGridItem } from '../index'
 
 function setWindowWidth(width: number) {
   Object.defineProperty(window, 'innerWidth', {
@@ -132,5 +132,52 @@ describe('txGrid', () => {
 
     expect(app.component).toHaveBeenCalledWith('TxGrid', TxGrid)
     expect(app.component).toHaveBeenCalledWith('TxGridItem', TxGridItem)
+  })
+
+  it('exports Kumo-style variant schema and defaults for CSS-only responsive presets', () => {
+    expect(TX_GRID_DEFAULTS).toEqual({ gap: 'md' })
+    expect(Object.keys(TX_GRID_VARIANTS.variant)).toEqual(['2up', '3up', '4up', '2-1', '1-2', 'side-by-side'])
+    expect(Object.keys(TX_GRID_VARIANTS.gap)).toEqual(['none', 'xs', 'sm', 'md', 'lg', 'xl'])
+  })
+
+  it('renders CSS-only responsive presets with gap tokens and attaches zero window resize listeners', () => {
+    const add = vi.spyOn(window, 'addEventListener')
+    const remove = vi.spyOn(window, 'removeEventListener')
+
+    for (const variant of ['2up', '3up', '4up', '2-1', '1-2', 'side-by-side'] as const) {
+      const wrapper = mount(TxGrid, {
+        props: {
+          variant,
+          gap: 'lg',
+        },
+      })
+
+      const el = wrapper.find('.tx-grid')
+      expect(el.classes()).toContain('tx-grid--preset')
+      expect(el.classes()).toContain(`tx-grid--variant-${variant}`)
+      expect(el.classes()).toContain('tx-grid--gap-lg')
+      expect(el.attributes('data-variant')).toBe(variant)
+      expect(el.attributes('data-gap')).toBe('lg')
+      // Preset mode must not inline JS-computed grid-template-columns
+      expect(el.attributes('style') ?? '').not.toContain('grid-template-columns')
+      wrapper.unmount()
+    }
+
+    expect(add).not.toHaveBeenCalledWith('resize', expect.any(Function), expect.anything())
+    expect(remove).not.toHaveBeenCalledWith('resize', expect.any(Function))
+  })
+
+  it('supports semantic gap tokens in legacy numeric cols mode too', () => {
+    const wrapper = mount(TxGrid, {
+      props: {
+        cols: 2,
+        gap: 'sm',
+      },
+    })
+
+    const style = wrapper.find('.tx-grid').attributes('style')
+    expect(style).toContain('grid-template-columns: repeat(2, minmax(0, 1fr));')
+    expect(style).toContain('row-gap: 8px;')
+    expect(style).toContain('column-gap: 8px;')
   })
 })
