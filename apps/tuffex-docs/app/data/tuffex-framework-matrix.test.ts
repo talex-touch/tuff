@@ -42,21 +42,26 @@ import {
 } from './tuffex-framework-showcases'
 
 const repoRoot = join(import.meta.dirname, '../../../..')
-const componentsIndexPath = join(repoRoot, 'packages/tuffex/packages/components/src/components.ts')
-const baseIndexPath = join(repoRoot, 'packages/tuffex/packages/components/src/base/index.ts')
-const proIndexPath = join(repoRoot, 'packages/tuffex/packages/components/src/pro/index.ts')
-const aiIndexPath = join(repoRoot, 'packages/tuffex/packages/components/src/ai/index.ts')
+const MODULAR_COMPONENT_BARRELS = [
+  join(repoRoot, 'packages/tuffex/packages/components/src/components.ts'),
+  join(repoRoot, 'packages/tuffex-fx/src/components.ts'),
+  join(repoRoot, 'packages/tuffex-ai/src/components.ts'),
+  join(repoRoot, 'packages/tuffex-charts/src/components.ts'),
+  join(repoRoot, 'packages/tuffex-editors/src/components.ts'),
+  join(repoRoot, 'packages/tuffex-terminal/src/components.ts'),
+] as const
+const VUE_ONLY_LAYOUT_KIT_SLUGS = new Set(['field', 'page-header', 'page-shell', 'section'])
 const componentExportPattern = /export\s+\*\s+from\s+['"]\.\/([^/'"]+)\/index['"]/g
-const suiteExportPattern = /export\s+\*\s+from\s+['"]\.\.\/([^/'"]+)\/index['"]/g
 
-function readExportedComponentSlugs() {
-  const source = readFileSync(componentsIndexPath, 'utf8')
+function readBarrelSlugs(filePath: string) {
+  const source = readFileSync(filePath, 'utf8')
   return Array.from(source.matchAll(componentExportPattern), match => match[1]!).sort((a, b) => a.localeCompare(b))
 }
 
-function readSuiteSlugs(filePath: string) {
-  const source = readFileSync(filePath, 'utf8')
-  return Array.from(source.matchAll(suiteExportPattern), match => match[1]!).sort((a, b) => a.localeCompare(b))
+function readAllExportedComponentSlugs() {
+  return MODULAR_COMPONENT_BARRELS
+    .flatMap(filePath => readBarrelSlugs(filePath))
+    .sort((a, b) => a.localeCompare(b))
 }
 
 const BASE_TIER_D_SLUGS = [
@@ -89,25 +94,26 @@ const AI_TIER_D_SLUGS = [
 ] as const
 
 describe('tuffex-framework-matrix', () => {
-  it('covers every single exported module in packages/tuffex/packages/components/src/components.ts', () => {
-    const exportedSlugs = readExportedComponentSlugs()
+  it('covers every exported multi-framework module across all 6 modular TuffEx packages', () => {
+    const allExportedSlugs = readAllExportedComponentSlugs()
+    const exportedCompatSlugs = allExportedSlugs.filter(slug => !VUE_ONLY_LAYOUT_KIT_SLUGS.has(slug))
     const matrixSlugs = TUFFEX_FRAMEWORK_MATRIX.map(entry => entry.id).sort((a, b) => a.localeCompare(b))
 
-    expect(exportedSlugs).toHaveLength(207)
-    expect(matrixSlugs).toEqual(exportedSlugs)
-    expect(TUFFEX_FRAMEWORK_MAP.size).toBe(exportedSlugs.length)
+    expect(allExportedSlugs).toHaveLength(211)
+    expect(exportedCompatSlugs).toHaveLength(207)
+    expect(matrixSlugs).toEqual(exportedCompatSlugs)
+    expect(TUFFEX_FRAMEWORK_MAP.size).toBe(exportedCompatSlugs.length)
   })
 
   it('achieves 207/207 Vue, React, and Web Components parity across Base (101), Pro (69), and AI (37) suites', () => {
-    const baseSlugs = readSuiteSlugs(baseIndexPath)
-    const proSlugs = readSuiteSlugs(proIndexPath)
-    const aiSlugs = readSuiteSlugs(aiIndexPath)
-    expect(baseSlugs).toHaveLength(101)
-    expect(proSlugs).toHaveLength(69)
-    expect(aiSlugs).toHaveLength(37)
-
-    const expectedAll = [...baseSlugs, ...proSlugs, ...aiSlugs].sort((a, b) => a.localeCompare(b))
+    const expectedAll = readAllExportedComponentSlugs().filter(slug => !VUE_ONLY_LAYOUT_KIT_SLUGS.has(slug))
     expect(expectedAll).toHaveLength(207)
+    expect(readBarrelSlugs(MODULAR_COMPONENT_BARRELS[0])).toHaveLength(119)
+    expect(readBarrelSlugs(MODULAR_COMPONENT_BARRELS[1])).toHaveLength(49)
+    expect(readBarrelSlugs(MODULAR_COMPONENT_BARRELS[2])).toHaveLength(37)
+    expect(readBarrelSlugs(MODULAR_COMPONENT_BARRELS[3])).toHaveLength(3)
+    expect(readBarrelSlugs(MODULAR_COMPONENT_BARRELS[4])).toHaveLength(2)
+    expect(readBarrelSlugs(MODULAR_COMPONENT_BARRELS[5])).toHaveLength(1)
 
     expect(READY_COMPONENT_IDS).toHaveLength(207)
     expect(PHASE_1_READY_IDS).toHaveLength(207)
@@ -280,6 +286,20 @@ describe('tuffex-framework-matrix', () => {
     expect(buildFrameworkImportSnippet(button, 'react')).toContain("import { TxButton } from '@talex-touch/tuffex-react'")
     expect(buildFrameworkImportSnippet(button, 'wc')).toContain("from '@talex-touch/tuffex-wc'")
     expect(buildFrameworkImportSnippet(button, 'wc')).toContain('<tx-button>')
+
+    const glass = getComponentFrameworkEntry('glass-surface')!
+    const streamMd = getComponentFrameworkEntry('stream-markdown')!
+    const charts = getComponentFrameworkEntry('charts')!
+    const codeEditor = getComponentFrameworkEntry('code-editor')!
+    const terminal = getComponentFrameworkEntry('terminal')!
+    const commandPalette = getComponentFrameworkEntry('command-palette')!
+    expect(buildFrameworkImportSnippet(glass, 'vue')).toContain("from '@talex-touch/tuffex-fx/glass-surface'")
+    expect(buildFrameworkImportSnippet(glass, 'vue')).toContain("import '@talex-touch/tuffex-fx/glass-surface/style.css'")
+    expect(buildFrameworkImportSnippet(streamMd, 'vue')).toContain("from '@talex-touch/tuffex-ai/stream-markdown'")
+    expect(buildFrameworkImportSnippet(charts, 'vue')).toContain("from '@talex-touch/tuffex-charts/charts'")
+    expect(buildFrameworkImportSnippet(codeEditor, 'vue')).toContain("from '@talex-touch/tuffex-editors/code-editor'")
+    expect(buildFrameworkImportSnippet(terminal, 'vue')).toContain("from '@talex-touch/tuffex-terminal/terminal'")
+    expect(buildFrameworkImportSnippet(commandPalette, 'vue')).toContain("from '@talex-touch/tuffex/command-palette'")
 
     expect(DOCS_FRAMEWORK_META.vue.packageName).toBe('@talex-touch/tuffex')
     expect(DOCS_FRAMEWORK_META.react.packageName).toBe('@talex-touch/tuffex-react')

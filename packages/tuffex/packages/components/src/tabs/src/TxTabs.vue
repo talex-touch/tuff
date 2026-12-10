@@ -3,10 +3,11 @@ import type { PropType } from 'vue'
 import { Comment, Fragment, computed, defineComponent, h, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import type { JellyBounds, JellyIndicatorFrame, JellyRect } from '../../../../utils/use-jelly-indicator'
 import type { TabsAnimation, TabsProps } from './types'
+import { useAutoResize } from '../../../../utils/animation/auto-resize'
+import { useFlip } from '../../../../utils/animation/flip'
 import { timeScaleSpring } from '../../../../utils/animation/jelly'
+import { springSteps } from '../../../../utils/animation/spring'
 import { useJellyIndicator } from '../../../../utils/use-jelly-indicator'
-import { springSteps } from '../../liquid/src/spring'
-import TxAutoSizer from '../../auto-sizer/src/TxAutoSizer.vue'
 import TxTabHeader from './TxTabHeader.vue'
 import TxTabItem from './TxTabItem.vue'
 
@@ -117,7 +118,8 @@ export default defineComponent({
   setup(props, { slots, emit, expose }) {
     const activeName = ref('')
     const slotWrapper = ref<any>()
-    const autoSizerRef = ref<any>()
+    const autoSizerOuterRef = ref<HTMLElement | null>(null)
+    const autoSizerInnerRef = ref<HTMLElement | null>(null)
     const indicatorRevealed = ref(false)
 
     const placement = computed(() => {
@@ -276,46 +278,58 @@ export default defineComponent({
       return widthAnimEnabled.value || heightAnimEnabled.value
     })
 
+    const { refresh: refreshAutoSize, size: autoSize } = useAutoResize(autoSizerOuterRef, autoSizerInnerRef, {
+      width: () => widthAnimEnabled.value,
+      height: () => heightAnimEnabled.value,
+      applyStyle: true,
+      applyMode: 'auto',
+      styleTarget: 'outer',
+      observeTarget: 'both',
+      rounding: 'ceil',
+      immediate: true,
+      rafBatch: true,
+      durationMs: () => animationSize.value.durationMs,
+      easing: () => animationSize.value.easing,
+      clearStyleOnFinish: true,
+    })
+
+    const { flip: rawAutoFlip } = useFlip(autoSizerOuterRef, {
+      mode: 'size',
+      duration: () => animationSize.value.durationMs,
+      easing: () => animationSize.value.easing,
+      includeScale: false,
+      size: {
+        width: () => widthAnimEnabled.value,
+        height: () => heightAnimEnabled.value,
+      },
+    })
+
     async function runAutoHeight(action: () => void) {
       if (!sizeAnimEnabled.value) {
         action()
         return
       }
-
-      const api = autoSizerRef.value
-      if (api?.flip) {
-        await api.flip(async () => {
-          action()
-        })
-        return
-      }
-
-      action()
-      api?.refresh?.()
+      await rawAutoFlip(async () => {
+        action()
+      })
     }
 
     async function exposedFlip(action: () => void | Promise<void>) {
-      const api = autoSizerRef.value
-      if (api?.flip)
-        return api.flip(action)
-      return action()
+      return rawAutoFlip(action)
     }
 
-    async function exposedAction(fn: any, optionsOrDetect?: any) {
-      const api = autoSizerRef.value
-      if (api?.action)
-        return api.action(fn, optionsOrDetect)
-      await fn(undefined)
+    async function exposedAction(fn: any, _optionsOrDetect?: any) {
+      await rawAutoFlip(async () => {
+        await fn(autoSizerOuterRef.value ?? undefined)
+      })
       return { changedKeys: [] as string[] }
     }
 
     expose({
-      refresh: () => autoSizerRef.value?.refresh?.(),
+      refresh: () => refreshAutoSize(),
       flip: exposedFlip,
       action: exposedAction,
-      // TxAutoSizer exposes `size` as a Ref, which Vue's expose proxy unwraps via
-      // proxyRefs. Reading `.value` here would double-unwrap and always return undefined.
-      size: () => autoSizerRef.value?.size,
+      size: () => autoSize.value,
     })
 
     const tabNodeCache = ref<any[]>([])
@@ -409,7 +423,7 @@ export default defineComponent({
       const run = () => {
         layoutResizeRaf = null
         if (sizeAnimEnabled.value)
-          void autoSizerRef.value?.refresh?.()
+          void refreshAutoSize()
         void nextTick(() => syncPointerToActive({ reveal: false, animate: false }))
       }
 
@@ -864,20 +878,21 @@ export default defineComponent({
         : 'tx-tabs__auto-sizer overflow-hidden'
 
       const content = h(
-        TxAutoSizer,
+        'div',
         {
-          ref: (el: any) => (autoSizerRef.value = el),
-          width: widthAnimEnabled.value,
-          height: heightAnimEnabled.value,
-          durationMs: animationSize.value.durationMs,
-          easing: animationSize.value.easing,
-          observeTarget: 'both',
-          innerClass: contentScrollable.value ? 'tx-tabs__auto-sizer-inner--fill' : undefined,
-          outerClass,
+          ref: (el: any) => (autoSizerOuterRef.value = el as HTMLElement | null),
+          class: ['tx-auto-sizer', outerClass],
         },
-        {
-          default: () => selectSlot,
-        },
+        [
+          h(
+            'div',
+            {
+              ref: (el: any) => (autoSizerInnerRef.value = el as HTMLElement | null),
+              class: ['tx-auto-sizer__inner', contentScrollable.value ? 'tx-tabs__auto-sizer-inner--fill' : undefined],
+            },
+            [selectSlot],
+          ),
+        ],
       )
 
       const navStyle = isVertical.value

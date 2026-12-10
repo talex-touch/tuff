@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { TxTextMorph } from '@talex-touch/tuffex/text-morph'
+import { TxTextMorph } from '@talex-touch/tuffex-fx/text-morph'
 import { TxTooltip } from '@talex-touch/tuffex/tooltip'
 
 /**

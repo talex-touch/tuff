@@ -4,7 +4,13 @@ import { defineConfig } from 'vite'
 import dts from 'vite-plugin-dts'
 
 const tuffexSrcDir = fileURLToPath(new URL('../tuffex/packages/components/src', import.meta.url))
+const tuffexFxSrcDir = fileURLToPath(new URL('../tuffex-fx/src', import.meta.url))
+const tuffexAiSrcDir = fileURLToPath(new URL('../tuffex-ai/src', import.meta.url))
+const tuffexChartsSrcDir = fileURLToPath(new URL('../tuffex-charts/src', import.meta.url))
+const tuffexEditorsSrcDir = fileURLToPath(new URL('../tuffex-editors/src', import.meta.url))
+const tuffexTerminalSrcDir = fileURLToPath(new URL('../tuffex-terminal/src', import.meta.url))
 const tuffexStyleDir = fileURLToPath(new URL('../tuffex/packages/components/style', import.meta.url))
+const tuffexUtilsDir = fileURLToPath(new URL('../tuffex/packages/utils', import.meta.url))
 const utilsDir = fileURLToPath(new URL('../utils', import.meta.url))
 
 const externalDeps = [
@@ -228,7 +234,17 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: '@tuffex-src', replacement: tuffexSrcDir },
+      { find: '@tuffex-fx-src', replacement: tuffexFxSrcDir },
+      { find: '@tuffex-ai-src', replacement: tuffexAiSrcDir },
+      { find: '@tuffex-charts-src', replacement: tuffexChartsSrcDir },
+      { find: '@tuffex-editors-src', replacement: tuffexEditorsSrcDir },
+      { find: '@tuffex-terminal-src', replacement: tuffexTerminalSrcDir },
       { find: '@tuffex-style', replacement: tuffexStyleDir },
+      { find: /^@talex-touch\/tuffex\/mixins\.scss$/, replacement: `${tuffexStyleDir}/mixins.scss` },
+      { find: /^@talex-touch\/tuffex\/utils\/(.+)$/, replacement: `${tuffexUtilsDir}/$1.ts` },
+      { find: /^@talex-touch\/tuffex\/utils$/, replacement: `${tuffexUtilsDir}/index.ts` },
+      { find: /^@talex-touch\/tuffex\/([a-z0-9-]+)$/, replacement: `${tuffexSrcDir}/$1/index.ts` },
+      { find: /^@talex-touch\/tuffex$/, replacement: `${tuffexSrcDir}/index.ts` },
       { find: '@talex-touch/utils', replacement: utilsDir },
     ],
   },
@@ -307,14 +323,14 @@ export default defineConfig({
           // Keep dynamically imported icon-picker glyph tables & lazy image-generation effects on-demand
           if (
             normalized.includes('/packages/tuffex/packages/components/src/icon-picker/src/generated/')
-            || normalized.includes('/packages/tuffex/packages/components/src/image-generation/')
+            || normalized.includes('/packages/tuffex-fx/src/image-generation/')
           ) {
             return undefined
           }
           // Partition TuffEx Vue components into strictly cycle-free layered chunks so
           // each chunk stays comfortably under Nexus's 600 KB client chunk budget and
           // element wrappers (`tier-*` / `base-*` / `pro-*` / `ai-*`) import them strictly one-way.
-          const tuffexCompMatch = normalized.match(/\/packages\/tuffex\/packages\/components\/src\/([^/]+)\//)
+          const tuffexCompMatch = normalized.match(/\/packages\/(?:tuffex\/packages\/components|tuffex-(?:fx|ai|charts|editors|terminal))\/src\/([^/]+)\//)
           if (tuffexCompMatch) {
             if (TUFFEX_WC_AI_SHARED_LEAF_FILES.some(suffix => normalized.endsWith(suffix)))
               return 'tuffex-shared'

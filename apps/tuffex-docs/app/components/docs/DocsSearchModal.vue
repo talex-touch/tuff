@@ -89,11 +89,12 @@ async function ensureIndexLoaded(targetLocale: SupportedLocale) {
   loading.value = true
   loadError.value = false
   try {
-    // Primary static file staged to `.dist-cf/tuffex/search-index.${locale}.json`.
+    // Primary static file staged to `<basePath>/search-index.${locale}.json`.
     // Fall back to static `#build/tuffex-docs-nav` chunk when running `nuxt dev`.
     let payload: unknown = null
     try {
-      payload = await $fetch(`/tuffex/search-index.${targetLocale}.json`)
+      const basePrefix = (useRuntimeConfig().app.baseURL || '/tuffex/').replace(/\/+$/, '')
+      payload = await $fetch(`${basePrefix}/search-index.${targetLocale}.json`)
     }
     catch {
       payload = await loadTuffexDocsNav(targetLocale)

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { TimeseriesData } from '@talex-touch/tuffex/charts'
-import { ChartPalette, TxChartLegendItem, TxTimeseriesChart } from '@talex-touch/tuffex/charts'
+import type { TimeseriesData } from '@talex-touch/tuffex-charts/charts'
+import { ChartPalette, TxChartLegendItem, TxTimeseriesChart } from '@talex-touch/tuffex-charts/charts'
 import { computed, ref } from 'vue'
 import { chartTimeFormats, TIMESERIES_ZH_LABELS } from './chart-demo-locale'
 

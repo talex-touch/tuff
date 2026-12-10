@@ -1,12 +1,12 @@
 <script lang="ts" setup>
 import type { CSSProperties } from 'vue'
-import type { BaseSurfaceMode } from '../../base-surface/src/types'
+import type { TxBaseSurfaceMode } from '../../../../utils/surface-provider'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { isFormFieldTarget } from '../../../../utils/escape-key'
 import { createFocusReturn, markDialogLeaving, trapTab } from '../../../../utils/focus-trap'
 import { useGuardedClose } from '../../../../utils/guarded-close'
+import { TxSurfaceLayer, useTxSurface } from '../../../../utils/surface-provider'
 import { isTopmostModalDialog, useZIndexAllocator } from '../../../../utils/z-index-manager'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
 
 // Resolved in setup: inject is only valid here, while allocation happens later.
 const zIndexAllocator = useZIndexAllocator()
@@ -28,8 +28,8 @@ const props = withDefaults(
     fullscreen?: boolean
     /** Accessible label for the header's close button. @default 'Close' */
     closeLabel?: string
-    /** Material of the panel. @default 'refraction' */
-    surface?: BaseSurfaceMode
+    /** Material of the panel. Inherits `<TxSurfaceProvider>` when omitted. @default 'solid' */
+    surface?: TxBaseSurfaceMode
     /** Colour laid under the material; follows the theme by default. */
     surfaceColor?: string
     /** Opacity of that colour (0–1): 0.96 under `mask`, 0.5 under the other materials. */
@@ -46,24 +46,21 @@ const props = withDefaults(
     width: '480px',
     fullscreen: false,
     closeLabel: 'Close',
-    surface: 'refraction',
+    surface: undefined,
     surfaceColor: '',
   },
 )
 
-const SURFACE_MODES: readonly string[] = ['pure', 'mask', 'blur', 'glass', 'refraction', 'acrylic', 'mica', 'flat', 'plain']
-
-const surfaceMode = computed<BaseSurfaceMode>(() =>
-  SURFACE_MODES.includes(props.surface) ? props.surface : 'refraction',
-)
+const modalSurface = useTxSurface(() => props.surface, {
+  componentName: 'TxModal',
+  fallbackMode: 'solid',
+  warnOnDegrade: false,
+})
 
 const surfaceColor = computed(() => props.surfaceColor || 'var(--tx-bg-color-overlay, var(--tx-bg-color, #fff))')
 
-// As on TxFlipOverlay: mask keeps a near-opaque fill, and the other materials sit over the
-// colour at half strength, so text stays legible and the page still shows through to be
-// blurred and refracted.
 const surfaceOpacity = computed(() => {
-  const fallback = surfaceMode.value === 'mask' ? 0.96 : 0.5
+  const fallback = modalSurface.requestedMode.value === 'mask' ? 0.96 : 0.5
   const value = typeof props.surfaceOpacity === 'number' ? props.surfaceOpacity : fallback
   if (!Number.isFinite(value))
     return fallback
@@ -171,11 +168,12 @@ onUnmounted(() => {
         @click.self="requestClose('mask')"
       >
         <div class="tx-modal__content" :class="{ 'tx-modal__content--fullscreen': fullscreen }" :style="contentStyle">
-          <TxBaseSurface
+          <TxSurfaceLayer
             class="tx-modal__surface"
-            preset="card"
+            component-name="TxModal"
+            preset="modal"
             fake
-            :mode="surfaceMode"
+            :mode="props.surface"
             :color="surfaceColor"
             :opacity="surfaceOpacity"
           />

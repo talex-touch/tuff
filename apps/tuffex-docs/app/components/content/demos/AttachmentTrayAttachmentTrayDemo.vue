@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AiAttachment, AiAttachmentFile } from '@tuffex-components/ai-elements'
+import type { AiAttachment, AiAttachmentFile } from '@tuffex-ai-components/ai-elements'
 import { computed, ref } from 'vue'
 
 const { locale } = useI18n()

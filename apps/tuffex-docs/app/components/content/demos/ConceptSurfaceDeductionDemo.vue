@@ -4,7 +4,7 @@ import {
   setSurfacePowerSaving,
   SURFACE_MOTION_SETTLE_MS,
   SURFACE_POINTER_SPEED_THRESHOLD,
-} from '@talex-touch/tuffex/base-surface'
+} from '@talex-touch/tuffex-fx/base-surface'
 import { useReducedMotion } from '@talex-touch/tuffex/utils'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, triggerRef, watch } from 'vue'
 import ConceptFigure from './ConceptFigure.vue'

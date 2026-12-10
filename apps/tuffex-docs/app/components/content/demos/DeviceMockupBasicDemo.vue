@@ -3,10 +3,10 @@ import type {
   DeviceMockupMetrics,
   DeviceMockupOrientation,
   DeviceMockupPreset,
-} from '@talex-touch/tuffex/device-mockup'
+} from '@talex-touch/tuffex-fx/device-mockup'
 import type { TxSelectModelValue, TxSelectOptionGroup } from '@talex-touch/tuffex/select'
 import type { CSSProperties } from 'vue'
-import { registerDeviceMockupPresets } from '@talex-touch/tuffex/device-mockup'
+import { registerDeviceMockupPresets } from '@talex-touch/tuffex-fx/device-mockup'
 import {
   ANDROID_DEVICE_PRESETS,
   BROWSER_DEVICE_PRESETS,
@@ -15,7 +15,7 @@ import {
   IOS_DEVICE_PRESETS,
   TABLET_DEVICE_PRESETS,
   WATCH_DEVICE_PRESETS,
-} from '@talex-touch/tuffex/device-mockup/presets'
+} from '@talex-touch/tuffex-fx/device-mockup/presets'
 import { computed, ref } from 'vue'
 
 registerDeviceMockupPresets(DEVICE_MOCKUP_PRESETS)

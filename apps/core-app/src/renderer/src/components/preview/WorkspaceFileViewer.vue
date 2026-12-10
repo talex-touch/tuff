@@ -1,12 +1,12 @@
 <script lang="ts" name="WorkspaceFileViewer" setup>
-import type { MarkdownEditorLabels } from '@talex-touch/tuffex/markdown-editor'
+import type { MarkdownEditorLabels } from '@talex-touch/tuffex-editors/markdown-editor'
 import type { SelectionActionItem, SelectionPayload } from '@talex-touch/tuffex/selection-actions'
 import type { WorkspaceReadFileResult } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
-import { TxBorderBeam } from '@talex-touch/tuffex/border-beam'
+import { TxBorderBeam } from '@talex-touch/tuffex-fx/border-beam'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxDropdownItem, TxDropdownMenu } from '@talex-touch/tuffex/dropdown-menu'
-import { TxMarkdownEditor } from '@talex-touch/tuffex/markdown-editor'
+import { TxMarkdownEditor } from '@talex-touch/tuffex-editors/markdown-editor'
 import { TxPopover } from '@talex-touch/tuffex/popover'
 import {
   registerSelectionHighlight,
@@ -15,8 +15,8 @@ import {
 } from '@talex-touch/tuffex/selection-actions'
 import { TxSkeleton } from '@talex-touch/tuffex/skeleton'
 import { TxSpinner } from '@talex-touch/tuffex/spinner'
-import { segmentWords, useStreamPacer, type StreamPacer } from '@talex-touch/tuffex/stream-text'
-import { TxTouchSurface } from '@talex-touch/tuffex/touch-surface'
+import { segmentWords, useStreamPacer, type StreamPacer } from '@talex-touch/tuffex-ai/stream-text'
+import { TxTouchSurface } from '@talex-touch/tuffex-fx/touch-surface'
 import { hasDocument, hasWindow, isElectronRenderer } from '@talex-touch/utils/env'
 import { normalizeLocale } from '@talex-touch/utils/i18n'
 import { useAppSdk } from '@talex-touch/utils/renderer'

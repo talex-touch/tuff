@@ -3,13 +3,12 @@ import type { FormControlSize } from '../../../../utils/form-field'
 import type { JellyRect } from '../../../../utils/use-jelly-indicator'
 import type { SwitchSize, SwitchVariant } from './use-switch-liquid'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useSlots, watch } from 'vue'
+import { springSteps } from '../../../../utils/animation/spring'
 import { useTxFormField } from '../../../../utils/form-field'
+import { useTxFxComponent } from '../../../../utils/surface-provider'
 import { useJellyIndicator } from '../../../../utils/use-jelly-indicator'
 import { useMorphWindow } from '../../../../utils/use-morph-window'
 import { useReducedMotion } from '../../../../utils/use-reduced-motion'
-import { TxGlassSurface } from '../../glass-surface'
-import { springSteps } from '../../liquid/src/spring'
-import { TxTextTransformer } from '../../text-transformer'
 import { useSwitchLiquid } from './use-switch-liquid'
 
 defineOptions({
@@ -52,6 +51,8 @@ const emit = defineEmits<{
 }>()
 
 const slots = useSlots()
+const glassSurfaceComponent = useTxFxComponent('glass-surface')
+const textTransformerComponent = useTxFxComponent('text-transformer')
 
 const isActive = computed({
   get: () => props.modelValue,
@@ -309,8 +310,8 @@ watch(reducedMotion, (reduced) => {
     @click="toggle"
   >
     <span v-if="hasLabel && labelPlacement === 'start'" :id="labelId" class="tuff-switch__label">
-      <!-- The prop path animates; slot content is arbitrary nodes we cannot diff. -->
-      <TxTextTransformer v-if="!slots.default" :text="label ?? ''" />
+      <component :is="textTransformerComponent" v-if="!slots.default && textTransformerComponent" :text="label ?? ''" />
+      <span v-else-if="!slots.default">{{ label ?? '' }}</span>
       <slot v-else />
     </span>
 
@@ -334,8 +335,9 @@ watch(reducedMotion, (reduced) => {
             class="tuff-switch__capsule"
             :class="{ 'is-hidden': liquid.glassActive.value }"
           />
-          <TxGlassSurface
-            v-if="isRefraction"
+          <component
+            :is="glassSurfaceComponent"
+            v-if="isRefraction && glassSurfaceComponent"
             class="tuff-switch__surface tuff-switch__glass"
             :class="{ 'is-active': liquid.glassActive.value }"
             engine="lens"
@@ -366,7 +368,8 @@ watch(reducedMotion, (reduced) => {
     </span>
 
     <span v-if="hasLabel && labelPlacement === 'end'" :id="labelId" class="tuff-switch__label">
-      <TxTextTransformer v-if="!slots.default" :text="label ?? ''" />
+      <component :is="textTransformerComponent" v-if="!slots.default && textTransformerComponent" :text="label ?? ''" />
+      <span v-else-if="!slots.default">{{ label ?? '' }}</span>
       <slot v-else />
     </span>
   </button>

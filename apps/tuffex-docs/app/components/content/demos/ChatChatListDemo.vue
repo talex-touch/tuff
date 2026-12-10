@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ChatMessageModel } from '@talex-touch/tuffex/chat'
+import type { ChatMessageModel } from '@talex-touch/tuffex-ai/chat'
 import { computed, ref } from 'vue'
 
 const { locale } = useI18n()

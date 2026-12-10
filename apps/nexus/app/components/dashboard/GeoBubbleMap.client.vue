@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { MapGeoJson } from '@talex-touch/tuffex/charts'
+import type { MapGeoJson } from '@talex-touch/tuffex-charts/charts'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TxBubbleMap } from '@talex-touch/tuffex/charts'
+import { TxBubbleMap } from '@talex-touch/tuffex-charts/charts'
 import { TxEmptyState } from '@talex-touch/tuffex/empty-state'
 import { TxSkeleton } from '@talex-touch/tuffex/skeleton'
 import { computed } from 'vue'

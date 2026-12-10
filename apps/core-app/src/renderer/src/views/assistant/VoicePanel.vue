@@ -16,8 +16,8 @@ import {
   VOICE_CAPTURE_UNAVAILABLE_CODES
 } from '@talex-touch/utils/transport/sdk/domains/voice'
 import { DEFAULT_VOICE_POLISH_STRENGTH } from '@talex-touch/utils/common/storage/entity/app-settings'
-import { TxBorderBeam } from '@talex-touch/tuffex/border-beam'
-import { ORB_STATES, TxThinkingOrb } from '@talex-touch/tuffex/thinking-orb'
+import { TxBorderBeam } from '@talex-touch/tuffex-fx/border-beam'
+import { ORB_STATES, TxThinkingOrb } from '@talex-touch/tuffex-ai/thinking-orb'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getPreloadProcessInfo } from '~/modules/preload/process-info'
 import {

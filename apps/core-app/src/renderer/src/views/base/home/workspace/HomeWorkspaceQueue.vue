@@ -5,7 +5,7 @@ import type {
   WorkspaceQueuedInput
 } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
 import type { IntelligenceMessageAttachment } from '@talex-touch/utils/types/intelligence'
-import type { AiAttachment } from '@talex-touch/tuffex/ai-elements'
+import type { AiAttachment } from '@talex-touch/tuffex-ai/ai-elements'
 import type { WorkspaceQueueAction } from '~/modules/conversation/useAgentWorkspace'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxModal } from '@talex-touch/tuffex/modal'

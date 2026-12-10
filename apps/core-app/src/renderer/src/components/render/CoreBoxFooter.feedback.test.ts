@@ -2,6 +2,8 @@
 import type { TuffItem } from '@talex-touch/utils'
 import type { Ref } from 'vue'
 import { TxStatusHint } from '@talex-touch/tuffex/status-hint'
+import { registerTxFxComponent, resetTxFxComponents } from '@talex-touch/tuffex/utils'
+import { TxTextTransformer } from '@talex-touch/tuffex-fx/text-transformer'
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, defineComponent, h, nextTick, shallowRef } from 'vue'
@@ -102,11 +104,13 @@ function replayClasses(wrapper: { classes: () => string[] }): string[] {
 describe('CoreBox footer feedback', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    registerTxFxComponent('text-transformer', TxTextTransformer)
     clearCoreBoxFooterFeedback()
     monitor.indexProgress.value = null
   })
 
   afterEach(() => {
+    resetTxFxComponents()
     clearCoreBoxFooterFeedback()
     vi.useRealTimers()
   })
@@ -381,11 +385,13 @@ describe('CoreBox footer feedback', () => {
 describe('CoreBox footer on screen', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    registerTxFxComponent('text-transformer', TxTextTransformer)
     clearCoreBoxFooterFeedback()
     monitor.indexProgress.value = null
   })
 
   afterEach(() => {
+    resetTxFxComponents()
     clearCoreBoxFooterFeedback()
     vi.useRealTimers()
   })

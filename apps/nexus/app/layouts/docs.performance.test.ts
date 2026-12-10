@@ -11,7 +11,7 @@ describe('docs layout performance boundaries', () => {
   })
 
   it('uses pure CSS linear-gradient edge scrims with zero fixed backdrop-filter blur layers', () => {
-    expect(layout).not.toContain('@talex-touch/tuffex/gradual-blur')
+    expect(layout).not.toContain('@talex-touch/tuffex-fx/gradual-blur')
     expect(layout).not.toContain('<TxGradualBlur')
     expect(layout).not.toContain('docs-edge-blur__layer')
     expect(layout).not.toContain('backdrop-filter')

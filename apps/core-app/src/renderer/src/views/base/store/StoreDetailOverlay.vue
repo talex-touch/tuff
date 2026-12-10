@@ -20,11 +20,11 @@ import {
   useAppSdk
 } from '@talex-touch/utils/renderer'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TxFlowLight } from '@talex-touch/tuffex/flow-light'
+import { TxFlowLight } from '@talex-touch/tuffex-fx/flow-light'
 import { TxRating } from '@talex-touch/tuffex/rating'
 import { TxSpinner } from '@talex-touch/tuffex/spinner'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
-import { TxTouchSurface } from '@talex-touch/tuffex/touch-surface'
+import { TxTouchSurface } from '@talex-touch/tuffex-fx/touch-surface'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import StoreDetailSkeleton from '~/components/store/StoreDetailSkeleton.vue'

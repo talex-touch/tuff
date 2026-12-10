@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
+import type { AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
 import type { TxAiSegment } from '../types'
 import type { FormFieldValue } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'

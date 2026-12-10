@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { MatrixLoaderState } from '@tuffex-components/matrix-loader'
+import type { MatrixLoaderState } from '@tuffex-ai-components/matrix-loader'
 import { computed, ref } from 'vue'
 import { useGalleryLoop } from './use-gallery-loop'
 

@@ -1,7 +1,7 @@
 {
   "$schema": "./components-lifecycle.schema.json",
   "currentVersion": "0.9.15",
-  "totalComponents": 207,
+  "totalComponents": 211,
   "versions": [
     {
       "version": "0.9.15",
@@ -730,1037 +730,1268 @@
     "agent-screen": {
       "slug": "agent-screen",
       "since": "0.6.0",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "agent-trace": {
       "slug": "agent-trace",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "agents": {
       "slug": "agents",
       "since": "0.3.4",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "ai-elements": {
       "slug": "ai-elements",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "alert": {
       "slug": "alert",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "allocation-bar": {
       "slug": "allocation-bar",
       "since": "0.3.9",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "approval-card": {
       "slug": "approval-card",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "attachment-tray": {
       "slug": "attachment-tray",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "auto-sizer": {
       "slug": "auto-sizer",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "avatar": {
       "slug": "avatar",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "badge": {
       "slug": "badge",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "base-anchor": {
       "slug": "base-anchor",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "base-surface": {
       "slug": "base-surface",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "blank-slate": {
       "slug": "blank-slate",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "border-beam": {
       "slug": "border-beam",
       "since": "0.3.9",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "bot-avatar": {
       "slug": "bot-avatar",
       "since": "0.6.2",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "breadcrumb": {
       "slug": "breadcrumb",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "button": {
       "slug": "button",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "card": {
       "slug": "card",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "card-item": {
       "slug": "card-item",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "card-spread": {
       "slug": "card-spread",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "carousel-3d": {
       "slug": "carousel-3d",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "cascader": {
       "slug": "cascader",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "cell-link": {
       "slug": "cell-link",
       "since": "0.3.9",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "chain-of-thought": {
       "slug": "chain-of-thought",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "charts": {
       "slug": "charts",
       "since": "0.6.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-charts"
     },
     "chat": {
       "slug": "chat",
       "since": "0.3.4",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "checkbox": {
       "slug": "checkbox",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "choice-card": {
       "slug": "choice-card",
       "since": "0.6.0",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "code-editor": {
       "slug": "code-editor",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-editors"
     },
     "code-stream": {
       "slug": "code-stream",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "collapse": {
       "slug": "collapse",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "command-palette": {
       "slug": "command-palette",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "container": {
       "slug": "container",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "context-cards": {
       "slug": "context-cards",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "context-indicator": {
       "slug": "context-indicator",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "context-menu": {
       "slug": "context-menu",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "conversation-stream": {
       "slug": "conversation-stream",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "corner-overlay": {
       "slug": "corner-overlay",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "crystalized-ball": {
       "slug": "crystalized-ball",
       "since": "0.9.14",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "data-mosaic": {
       "slug": "data-mosaic",
       "since": "0.9.11",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "data-table": {
       "slug": "data-table",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "date-picker": {
       "slug": "date-picker",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "deployment-deck": {
       "slug": "deployment-deck",
       "since": "0.9.14",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "descriptions": {
       "slug": "descriptions",
       "since": "0.6.3",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "device-mockup": {
       "slug": "device-mockup",
       "since": "0.9.6",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "dialog": {
       "slug": "dialog",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "diff-table": {
       "slug": "diff-table",
       "since": "0.3.9",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "distortion-wave": {
       "slug": "distortion-wave",
       "since": "0.9.6",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "divider": {
       "slug": "divider",
       "since": "0.3.7",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "dot-indicator": {
       "slug": "dot-indicator",
       "since": "0.3.9",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "drawer": {
       "slug": "drawer",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "drawer-form": {
       "slug": "drawer-form",
       "since": "0.9.2",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "dropdown-menu": {
       "slug": "dropdown-menu",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "edge-fade-mask": {
       "slug": "edge-fade-mask",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "empty": {
       "slug": "empty",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "empty-state": {
       "slug": "empty-state",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "error-state": {
       "slug": "error-state",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
+    },
+    "field": {
+      "slug": "field",
+      "since": "0.9.15",
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "file-uploader": {
       "slug": "file-uploader",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "filter-chips": {
       "slug": "filter-chips",
       "since": "0.3.9",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "fine-tune-card": {
       "slug": "fine-tune-card",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "flat-dropdown": {
       "slug": "flat-dropdown",
       "since": "0.3.9",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "flat-radio": {
       "slug": "flat-radio",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "flat-select": {
       "slug": "flat-select",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "flex": {
       "slug": "flex",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "flip-book": {
       "slug": "flip-book",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "flip-overlay": {
       "slug": "flip-overlay",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "floating": {
       "slug": "floating",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "flow-light": {
       "slug": "flow-light",
       "since": "0.8.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "flowchart": {
       "slug": "flowchart",
       "since": "0.6.0",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "fold-page": {
       "slug": "fold-page",
       "since": "0.9.5",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "form": {
       "slug": "form",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "fusion": {
       "slug": "fusion",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "fusion-surface": {
       "slug": "fusion-surface",
       "since": "0.6.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "glass-surface": {
       "slug": "glass-surface",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "glow-text": {
       "slug": "glow-text",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "gradient-ascii": {
       "slug": "gradient-ascii",
       "since": "0.9.14",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "gradient-border": {
       "slug": "gradient-border",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "gradual-blur": {
       "slug": "gradual-blur",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "grid": {
       "slug": "grid",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "grid-layout": {
       "slug": "grid-layout",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "group-block": {
       "slug": "group-block",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "guide-state": {
       "slug": "guide-state",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "icon": {
       "slug": "icon",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "icon-chip": {
       "slug": "icon-chip",
       "since": "0.3.9",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "icon-morph": {
       "slug": "icon-morph",
       "since": "0.6.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "icon-picker": {
       "slug": "icon-picker",
       "since": "0.6.0",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "image-gallery": {
       "slug": "image-gallery",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "image-generation": {
       "slug": "image-generation",
       "since": "0.6.2",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "image-preview": {
       "slug": "image-preview",
       "since": "0.9.2",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "image-uploader": {
       "slug": "image-uploader",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "inline-citation": {
       "slug": "inline-citation",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "input": {
       "slug": "input",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "insight-cards": {
       "slug": "insight-cards",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "kbd": {
       "slug": "kbd",
       "since": "0.3.7",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "keyframe-stroke-text": {
       "slug": "keyframe-stroke-text",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "layout-skeleton": {
       "slug": "layout-skeleton",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "liquid": {
       "slug": "liquid",
       "since": "0.3.9",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "loading-overlay": {
       "slug": "loading-overlay",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "loading-state": {
       "slug": "loading-state",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "markdown-editor": {
       "slug": "markdown-editor",
       "since": "0.3.9",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-editors"
     },
     "markdown-view": {
       "slug": "markdown-view",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "matrix-loader": {
       "slug": "matrix-loader",
       "since": "0.9.6",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "message-actions": {
       "slug": "message-actions",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "metal-fx": {
       "slug": "metal-fx",
       "since": "0.6.2",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "metric-card": {
       "slug": "metric-card",
       "since": "0.9.10",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "micro-slats": {
       "slug": "micro-slats",
       "since": "0.9.14",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "miko": {
       "slug": "miko",
       "since": "0.9.3",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "modal": {
       "slug": "modal",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "modal-form": {
       "slug": "modal-form",
       "since": "0.9.2",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "mode-chip": {
       "slug": "mode-chip",
       "since": "0.6.0",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "morph": {
       "slug": "morph",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "motion": {
       "slug": "motion",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "motion-button": {
       "slug": "motion-button",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "motion-control": {
       "slug": "motion-control",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "motion-dock": {
       "slug": "motion-dock",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "motion-form": {
       "slug": "motion-form",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "motion-loader": {
       "slug": "motion-loader",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "motion-metric": {
       "slug": "motion-metric",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-charts"
     },
     "motion-text": {
       "slug": "motion-text",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "motion-transition": {
       "slug": "motion-transition",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "nav-bar": {
       "slug": "nav-bar",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "neon-text": {
       "slug": "neon-text",
       "since": "0.9.10",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "no-data": {
       "slug": "no-data",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "no-selection": {
       "slug": "no-selection",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "number-input": {
       "slug": "number-input",
       "since": "0.3.7",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "offline-state": {
       "slug": "offline-state",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "outline-border": {
       "slug": "outline-border",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
+    },
+    "page-header": {
+      "slug": "page-header",
+      "since": "0.9.15",
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
+    },
+    "page-shell": {
+      "slug": "page-shell",
+      "since": "0.9.15",
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "pagination": {
       "slug": "pagination",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "paper-crumple": {
       "slug": "paper-crumple",
       "since": "0.9.14",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "permission-state": {
       "slug": "permission-state",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "physics-motion": {
       "slug": "physics-motion",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "picker": {
       "slug": "picker",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "pixel-field": {
       "slug": "pixel-field",
       "since": "0.9.6",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "popover": {
       "slug": "popover",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "prism-glow": {
       "slug": "prism-glow",
       "since": "0.6.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "progress": {
       "slug": "progress",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "progress-bar": {
       "slug": "progress-bar",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "prompt-bar": {
       "slug": "prompt-bar",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "radio": {
       "slug": "radio",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "rating": {
       "slug": "rating",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "reasoning-disclosure": {
       "slug": "reasoning-disclosure",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "recommendation-card": {
       "slug": "recommendation-card",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "resize-box": {
       "slug": "resize-box",
       "since": "0.3.9",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "scroll": {
       "slug": "scroll",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "scrub-field": {
       "slug": "scrub-field",
       "since": "0.3.9",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "search-empty": {
       "slug": "search-empty",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "search-input": {
       "slug": "search-input",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "search-panel": {
       "slug": "search-panel",
       "since": "0.3.9",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "search-select": {
       "slug": "search-select",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
+    },
+    "section": {
+      "slug": "section",
+      "since": "0.9.15",
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "segmented-slider": {
       "slug": "segmented-slider",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "select": {
       "slug": "select",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "selection-actions": {
       "slug": "selection-actions",
       "since": "0.3.9",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "sensitive-input": {
       "slug": "sensitive-input",
       "since": "0.6.0",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "sidebar-nav": {
       "slug": "sidebar-nav",
       "since": "0.3.9",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "signal-meter": {
       "slug": "signal-meter",
       "since": "0.3.9",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "skeleton": {
       "slug": "skeleton",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "slider": {
       "slug": "slider",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "sortable-list": {
       "slug": "sortable-list",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "sources": {
       "slug": "sources",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "spark-chart": {
       "slug": "spark-chart",
       "since": "0.3.9",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-charts"
     },
     "spinner": {
       "slug": "spinner",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "splitter": {
       "slug": "splitter",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "stack": {
       "slug": "stack",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "stagger": {
       "slug": "stagger",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "stat-card": {
       "slug": "stat-card",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "status-badge": {
       "slug": "status-badge",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "status-hint": {
       "slug": "status-hint",
       "since": "0.6.1",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "steps": {
       "slug": "steps",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "steps-form": {
       "slug": "steps-form",
       "since": "0.9.2",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "stream-element": {
       "slug": "stream-element",
       "since": "0.6.3",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "stream-markdown": {
       "slug": "stream-markdown",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "stream-text": {
       "slug": "stream-text",
       "since": "0.6.3",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "suggestion-chips": {
       "slug": "suggestion-chips",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "surface-icon": {
       "slug": "surface-icon",
       "since": "0.9.14",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "surface-menu": {
       "slug": "surface-menu",
       "since": "0.9.14",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "switch": {
       "slug": "switch",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "tab-bar": {
       "slug": "tab-bar",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "tabs": {
       "slug": "tabs",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "tag": {
       "slug": "tag",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "tag-input": {
       "slug": "tag-input",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "task-rows": {
       "slug": "task-rows",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "terminal": {
       "slug": "terminal",
       "since": "0.7.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-terminal"
     },
     "text": {
       "slug": "text",
       "since": "0.9.3",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "text-morph": {
       "slug": "text-morph",
       "since": "0.6.0",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "text-transformer": {
       "slug": "text-transformer",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "textarea": {
       "slug": "textarea",
       "since": "0.3.7",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "thinking-orb": {
       "slug": "thinking-orb",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "timeline": {
       "slug": "timeline",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "toast": {
       "slug": "toast",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "toast-panel": {
       "slug": "toast-panel",
       "since": "0.6.0",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "tool-call-card": {
       "slug": "tool-call-card",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "tool-chips": {
       "slug": "tool-chips",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "tool-confirmation": {
       "slug": "tool-confirmation",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "tooltip": {
       "slug": "tooltip",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "touch-surface": {
       "slug": "touch-surface",
       "since": "0.9.3",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "transfer": {
       "slug": "transfer",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "transition": {
       "slug": "transition",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "tree": {
       "slug": "tree",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "tree-select": {
       "slug": "tree-select",
       "since": "0.3.4",
-      "suite": "base"
+      "suite": "base",
+      "package": "@talex-touch/tuffex"
     },
     "tuff-logo-stroke": {
       "slug": "tuff-logo-stroke",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "version-capsule": {
       "slug": "version-capsule",
       "since": "0.3.9",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "virtual-list": {
       "slug": "virtual-list",
       "since": "0.3.4",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex"
     },
     "voice-beam": {
       "slug": "voice-beam",
       "since": "0.6.2",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "voice-clip": {
       "slug": "voice-clip",
       "since": "0.8.0",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     },
     "voice-ring": {
       "slug": "voice-ring",
       "since": "0.9.6",
-      "suite": "pro"
+      "suite": "pro",
+      "package": "@talex-touch/tuffex-fx"
     },
     "working-indicator": {
       "slug": "working-indicator",
       "since": "0.3.9",
-      "suite": "ai"
+      "suite": "ai",
+      "package": "@talex-touch/tuffex-ai"
     }
   }
 }

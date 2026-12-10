@@ -8,7 +8,16 @@
     "moduleResolution": "bundler",
     "paths": {
       "@tuffex-src/*": ["../tuffex/packages/components/src/*"],
+      "@tuffex-fx-src/*": ["../tuffex-fx/src/*"],
+      "@tuffex-ai-src/*": ["../tuffex-ai/src/*"],
+      "@tuffex-charts-src/*": ["../tuffex-charts/src/*"],
+      "@tuffex-editors-src/*": ["../tuffex-editors/src/*"],
+      "@tuffex-terminal-src/*": ["../tuffex-terminal/src/*"],
       "@tuffex-style/*": ["../tuffex/packages/components/style/*"],
+      "@talex-touch/tuffex/utils": ["../tuffex/packages/utils/index.ts"],
+      "@talex-touch/tuffex/utils/*": ["../tuffex/packages/utils/*.ts"],
+      "@talex-touch/tuffex": ["../tuffex/packages/components/src/index.ts"],
+      "@talex-touch/tuffex/*": ["../tuffex/packages/components/src/*/index.ts"],
       "@talex-touch/utils/*": ["../utils/*"],
       "@talex-touch/utils": ["../utils/index.ts"]
     },

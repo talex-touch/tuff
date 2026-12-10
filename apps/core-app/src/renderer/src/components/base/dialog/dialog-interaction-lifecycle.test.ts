@@ -272,7 +272,7 @@ describe('base dialog interaction and lifecycle contracts', () => {
     const dialog = document.body.querySelector<HTMLElement>('.tx-blow-dialog')
     const confirm = getButton('Confirm')
     expect(document.activeElement).toBe(dialog)
-    expect(dialog?.querySelector('.tx-base-surface--refraction')).toBeTruthy()
+    expect(dialog?.querySelector('.tx-surface-layer--solid[data-surface="solid"]')).toBeTruthy()
     expect(app.style.transform).toBe('scale(1.25)')
     expect(document.body.style.overflow).toBe('')
 
@@ -290,7 +290,7 @@ describe('base dialog interaction and lifecycle contracts', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
-  it('TxPopperDialog uses refraction surface, renders Confirm, closes on Escape, and restores focus', async () => {
+  it('TxPopperDialog uses default solid surface, renders Confirm, closes on Escape, and restores focus', async () => {
     vi.useFakeTimers()
 
     const trigger = document.createElement('button')
@@ -310,7 +310,7 @@ describe('base dialog interaction and lifecycle contracts', () => {
     mountedWrappers.push(wrapper)
 
     const dialog = document.body.querySelector<HTMLElement>('.tx-popper-dialog')
-    expect(dialog?.querySelector('.tx-base-surface--refraction')).toBeTruthy()
+    expect(dialog?.querySelector('.tx-surface-layer--solid[data-surface="solid"]')).toBeTruthy()
     expect(document.activeElement).toBe(dialog)
     expect(getButton('Confirm')).toBeTruthy()
 

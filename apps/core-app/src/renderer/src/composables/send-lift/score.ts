@@ -1,5 +1,5 @@
-import type { FusionSurfaceTransition } from '@talex-touch/tuffex/fusion-surface'
-import { springSteps } from '@talex-touch/tuffex/fusion-surface'
+import type { FusionSurfaceTransition } from '@talex-touch/tuffex-fx/fusion-surface'
+import { springSteps } from '@talex-touch/tuffex-fx/fusion-surface'
 
 /**
  * The send lift's score — the send, the way iMessage does it: the typed text is lifted out of the

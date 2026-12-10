@@ -1,15 +1,20 @@
+import type { AnchorTimeline } from '../src/base-anchor-motion'
 import type { BaseAnchorAnimationOptions } from '../src/types'
 import type { VueWrapper } from '@vue/test-utils'
 import { flushPromises, mount } from '@vue/test-utils'
-import gsap from 'gsap'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, nextTick } from 'vue'
-import { EXPAND_BOUNCE_PX, expandBounceBudget, expandSpringFor } from '../src/base-anchor-motion'
+import { nextTick } from 'vue'
+import {
+  EXPAND_BOUNCE_PX,
+  expandBounceBudget,
+  expandSpringFor,
+  getAnchorElementTransform,
+  setBaseAnchorTimelineObserver,
+} from '../src/base-anchor-motion'
 import TxBaseAnchor from '../src/TxBaseAnchor.vue'
 
-const CardStub = defineComponent({ name: 'TxCard', template: '<div><slot /></div>' })
 const mountedAnchors: VueWrapper[] = []
-const timelines: gsap.core.Timeline[] = []
+const timelines: AnchorTimeline[] = []
 const frames = new Map<number, FrameRequestCallback>()
 let frameId = 0
 let now = 1000
@@ -60,12 +65,11 @@ function mountAnchor(animation: BaseAnchorAnimationOptions): AnchorFixture {
       placement: 'bottom',
       disableFlip: true,
       showArrow: false,
-      panelBackground: 'pure',
+      panelBackground: 'solid',
       virtualReference: { getBoundingClientRect: () => rect(40, 100, 200, 40) },
       animation,
     },
     slots: { reference: '<button>Reference</button>', default: '<button class="panel-action">Panel action</button>' },
-    global: { stubs: { TxCard: CardStub } },
   })
   mountedAnchors.push(wrapper)
   const root = document.body.querySelector<HTMLElement>('.tx-base-anchor')!
@@ -115,15 +119,14 @@ beforeEach(() => {
     removeEventListener: () => {},
     dispatchEvent: () => false,
   }))
-  const realTimeline = gsap.timeline.bind(gsap)
-  vi.spyOn(gsap, 'timeline').mockImplementation((options) => {
-    const timeline = realTimeline({ ...options, paused: true })
+  setBaseAnchorTimelineObserver((timeline) => {
+    timeline.pause()
     timelines.push(timeline)
-    return timeline
   })
 })
 
 afterEach(() => {
+  setBaseAnchorTimelineObserver(null)
   while (mountedAnchors.length)
     mountedAnchors.pop()?.unmount()
   for (const timeline of timelines)
@@ -140,7 +143,7 @@ describe('base anchor animation phases', () => {
     const anchor = mountAnchor({ type: 'boom', closeType: 'expand', duration: 400, closeDuration: 240, ease: 'none', closeEase: 'none', scale: 0.8, blur: 10, opacity: 0 })
     const { timeline: open } = await openTimeline(anchor)
     open.time(0.2)
-    expect(Number(gsap.getProperty(anchor.content, 'scaleX'))).toBeCloseTo(0.9)
+    expect(getAnchorElementTransform(anchor.content).scale).toBeCloseTo(0.9)
     expect(anchor.content.style.filter).toBe('blur(5px)')
     expect(anchor.clip.style.height).toBe('')
     open.progress(1)
@@ -163,14 +166,14 @@ describe('base anchor animation phases', () => {
     const anchor = mountAnchor({ type: 'boom', closeType: 'boom', duration: 400, closeDuration: 240, ease: 'none', closeEase: 'none', scale: 0.8, blur: 10, opacity: 0.2, exit })
     const { timeline: open } = await openTimeline(anchor)
     open.time(0.2)
-    expect(Number(gsap.getProperty(anchor.content, 'scaleX'))).toBeCloseTo(0.9)
+    expect(getAnchorElementTransform(anchor.content).scale).toBeCloseTo(0.9)
     expect(anchor.content.style.filter).toBe('blur(5px)')
     expect(Number.parseFloat(anchor.content.style.opacity)).toBeCloseTo(0.6)
     open.progress(1)
     await drain()
     const { timeline: close } = await closeTimeline(anchor)
     close.time(0.12)
-    expect(Number(gsap.getProperty(anchor.content, 'scaleX'))).toBeCloseTo(0.8)
+    expect(getAnchorElementTransform(anchor.content).scale).toBeCloseTo(0.8)
     expect(Number.parseFloat(anchor.content.style.filter.match(/blur\(([-\d.]+)px\)/)![1]!)).toBeCloseTo(blur)
     expect(Number.parseFloat(anchor.content.style.opacity)).toBeCloseTo(opacity)
   })
@@ -182,7 +185,7 @@ describe('base anchor animation phases', () => {
     await drain()
     const { timeline: close } = await closeTimeline(anchor)
     close.time(0.12)
-    const scale = Number(gsap.getProperty(anchor.content, 'scaleX'))
+    const scale = getAnchorElementTransform(anchor.content).scale
     expect(scale).toBeGreaterThan(0)
     expect(scale).toBeLessThan(1)
     expect(anchor.content.style.filter).toBe('blur(0px)')
@@ -203,7 +206,7 @@ describe('base anchor animation phases', () => {
       const { timeline: close } = await closeTimeline(anchor)
       close.progress(0.5)
       expect(anchor.clip.style.height).toBe('')
-      expect(Number(gsap.getProperty(anchor.content, 'scaleX'))).toBeLessThan(1)
+      expect(getAnchorElementTransform(anchor.content).scale).toBeLessThan(1)
       close.progress(1)
       await drain()
     }
@@ -229,7 +232,7 @@ describe('base anchor animation phases', () => {
 })
 
 /** Steps an open timeline and reads the box: its tallest frame, and when it first reaches full size. */
-function sampleBox(anchor: AnchorFixture, open: gsap.core.Timeline, natural: number) {
+function sampleBox(anchor: AnchorFixture, open: AnchorTimeline, natural: number) {
   let peak = 0
   let firstFull = Number.POSITIVE_INFINITY
   for (let ms = 0; ms <= 400; ms += 2) {

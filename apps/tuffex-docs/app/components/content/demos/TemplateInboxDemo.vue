@@ -9,7 +9,7 @@
 // never on document, and step aside while an editable element has focus.
 // Three mails arrive after the stage first scrolls into view; with reduced
 // motion they are simply there from the start.
-import type { AiAttachment } from '@talex-touch/tuffex/ai-elements'
+import type { AiAttachment } from '@talex-touch/tuffex-ai/ai-elements'
 import type { FilterChipItem, FilterChipValue } from '@talex-touch/tuffex/filter-chips'
 import type { SidebarNavGroup, SidebarNavItem, SidebarNavValue } from '@talex-touch/tuffex/sidebar-nav'
 import { useDeferredLoading } from '@talex-touch/tuffex/skeleton'

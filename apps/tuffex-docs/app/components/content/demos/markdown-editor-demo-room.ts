@@ -6,13 +6,13 @@ import type {
   MarkdownEditorSelection,
   MarkdownEditorUser,
   MarkdownTextChange,
-} from '@talex-touch/tuffex/markdown-editor'
+} from '@talex-touch/tuffex-editors/markdown-editor'
 import {
   applyMarkdownChanges,
   composeMarkdownChanges,
   mapMarkdownPosition,
   transformMarkdownChanges,
-} from '@talex-touch/tuffex/markdown-editor'
+} from '@talex-touch/tuffex-editors/markdown-editor'
 
 /**
  * A collaboration session that runs in the page, so the demo needs no server:

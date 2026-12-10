@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { PaperCrumpleReleaseMode, TxPaperCrumpleInstance } from '@talex-touch/tuffex'
+import type { PaperCrumpleReleaseMode, TxPaperCrumpleInstance } from '@talex-touch/tuffex-fx/paper-crumple'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 

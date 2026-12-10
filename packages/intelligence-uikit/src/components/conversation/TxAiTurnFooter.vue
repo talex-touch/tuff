@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { TxMessageActions } from '@talex-touch/tuffex/message-actions'
+import { TxMessageActions } from '@talex-touch/tuffex-ai/message-actions'
 import { TxPopover } from '@talex-touch/tuffex/popover'
 import { computed, nextTick, ref, watch } from 'vue'
 import type { TxAiTurnFooterProps } from '../../types'

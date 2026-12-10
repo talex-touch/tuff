@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { AiMessagePart, AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
+import type { AiMessagePart, AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
 import { describeToolCallError, toMessageSegments } from '@talex-touch/intelligence-uikit/utils'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -58,7 +58,7 @@ vi.mock('@talex-touch/intelligence-uikit', async (importOriginal) => {
   }
 })
 
-vi.mock('@talex-touch/tuffex/tool-call-card', () => ({
+vi.mock('@talex-touch/tuffex-ai/tool-call-card', () => ({
   TxToolCallCard: {
     props: {
       toolCall: { type: Object, required: true },
@@ -69,13 +69,13 @@ vi.mock('@talex-touch/tuffex/tool-call-card', () => ({
   }
 }))
 
-vi.mock('@talex-touch/tuffex/message-actions', () => ({
+vi.mock('@talex-touch/tuffex-ai/message-actions', () => ({
   TxMessageActions: { template: '<div />' }
 }))
-vi.mock('@talex-touch/tuffex/attachment-tray', () => ({
+vi.mock('@talex-touch/tuffex-ai/attachment-tray', () => ({
   TxAttachmentTray: { template: '<div />' }
 }))
-vi.mock('@talex-touch/tuffex/voice-clip', () => ({
+vi.mock('@talex-touch/tuffex-ai/voice-clip', () => ({
   TxVoiceClip: { template: '<div />' }
 }))
 

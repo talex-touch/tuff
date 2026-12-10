@@ -5,7 +5,7 @@
  * where each bar sits (`localMidnight`, see there) and the hidden padding series that keeps the
  * first and last bars whole.
  */
-import type { TimeseriesData } from '@talex-touch/tuffex/charts'
+import type { TimeseriesData } from '@talex-touch/tuffex-charts/charts'
 import type {
   UsageInsights,
   UsageTotals

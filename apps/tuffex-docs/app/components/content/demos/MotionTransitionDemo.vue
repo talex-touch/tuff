@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { MotionTransitionCompletion, MotionTransitionVariant } from '@talex-touch/tuffex/pro'
+import type { MotionTransitionCompletion, MotionTransitionVariant } from '@talex-touch/tuffex-fx/motion-transition'
 import { computed, reactive, ref, useId } from 'vue'
 
 const { locale } = useI18n()

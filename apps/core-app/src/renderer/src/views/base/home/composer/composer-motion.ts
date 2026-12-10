@@ -1,6 +1,6 @@
-import type { ResolvedTransition, SpringConfig } from '@talex-touch/tuffex/liquid'
+import type { ResolvedTransition, SpringConfig } from '@talex-touch/tuffex-fx/liquid'
 import { prefersReducedMotion as uikitPrefersReducedMotion } from '@talex-touch/intelligence-uikit/utils'
-import { resolveTransition } from '@talex-touch/tuffex/liquid'
+import { resolveTransition } from '@talex-touch/tuffex-fx/liquid'
 import { hasWindow } from '@talex-touch/utils/env'
 
 /**

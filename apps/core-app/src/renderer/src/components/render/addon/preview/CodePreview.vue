@@ -1,11 +1,11 @@
 <script setup lang="ts" name="CodePreview">
 import type { TuffItem } from '@talex-touch/utils'
-import type { CodeEditorLanguage } from '@talex-touch/tuffex/code-editor'
+import type { CodeEditorLanguage } from '@talex-touch/tuffex-editors/code-editor'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isElectronRenderer } from '@talex-touch/utils/env'
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { TxCodeEditor } from '@talex-touch/tuffex/code-editor'
+import { TxCodeEditor } from '@talex-touch/tuffex-editors/code-editor'
 import { createRendererLogger } from '~/utils/renderer-log'
 import { decodeText, readPreviewBytes, type TextEncodingSelection } from './text-encoding'
 

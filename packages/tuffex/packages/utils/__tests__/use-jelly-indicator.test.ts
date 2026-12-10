@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 // Test-only: utils cannot import components (its build's rootDir is utils), so
 // the glide hosts pass `springSteps` in, and so does this suite.
-import { springSteps } from '../../components/src/liquid/src/spring'
+import { springSteps } from '../animation/spring'
 import { JELLY } from '../animation/jelly'
 import { useJellyIndicator } from '../use-jelly-indicator'
 

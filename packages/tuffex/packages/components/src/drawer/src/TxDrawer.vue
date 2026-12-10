@@ -1,20 +1,18 @@
 <script setup lang="ts">
 import type { CSSProperties, Slots } from 'vue'
-import type { BaseSurfaceMode } from '../../base-surface/src/types'
 import type { DrawerDirection, DrawerEmits, DrawerProps } from './types'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, useSlots, watch } from 'vue'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
-import TxDivider from '../../divider/src/TxDivider.vue'
 import { isFormFieldTarget } from '../../../../utils/escape-key'
 import { createFocusReturn, trapTab } from '../../../../utils/focus-trap'
 import { useGuardedClose } from '../../../../utils/guarded-close'
+import { TxSurfaceLayer, useTxSurface } from '../../../../utils/surface-provider'
 import { isTopmostModalDialog, useZIndexAllocator } from '../../../../utils/z-index-manager'
+import TxDivider from '../../divider/src/TxDivider.vue'
 
 // Resolved in setup: inject is only valid here, while allocation happens later.
 const zIndexAllocator = useZIndexAllocator()
 
 const MOBILE_BREAKPOINT = 768
-const SURFACE_MODES: readonly string[] = ['pure', 'mask', 'blur', 'glass', 'refraction', 'acrylic', 'mica', 'flat', 'plain']
 const DRAWER_Z_INDEX_SEED = 10000
 
 /**
@@ -38,7 +36,7 @@ const props = withDefaults(defineProps<DrawerProps>(), {
   closeOnPressEscape: true,
   maskEffect: 'blur',
   panelTransparent: false,
-  surface: 'pure',
+  surface: undefined,
   surfaceColor: '',
   mobileAdapt: true,
   full: false,
@@ -73,17 +71,16 @@ const effectiveDirection = computed<DrawerDirection>(() => {
   return props.direction
 })
 
-const surfaceMode = computed<BaseSurfaceMode>(() =>
-  SURFACE_MODES.includes(props.surface) ? props.surface : 'pure',
-)
+const drawerSurface = useTxSurface(() => props.surface, {
+  componentName: 'TxDrawer',
+  fallbackMode: 'solid',
+  warnOnDegrade: false,
+})
 
 const surfaceColor = computed(() => props.surfaceColor || 'var(--tx-drawer-panel-background)')
 
-// pure, the default, paints the colour solid whatever this says. mask keeps a near-opaque fill,
-// and the other materials sit over the colour at half strength, so text stays legible and the
-// page still shows through to be blurred and refracted. `panelTransparent` thins either.
 const surfaceOpacity = computed(() => {
-  const fallback = surfaceMode.value === 'mask'
+  const fallback = drawerSurface.requestedMode.value === 'mask'
     ? (props.panelTransparent ? 0.78 : 0.96)
     : (props.panelTransparent ? 0.3 : 0.5)
   const value = typeof props.surfaceOpacity === 'number' ? props.surfaceOpacity : fallback
@@ -256,12 +253,13 @@ onUnmounted(() => {
         @transitionend.self="trackPanelSlide"
         @transitioncancel.self="trackPanelSlide"
       >
-        <TxBaseSurface
+        <TxSurfaceLayer
           v-if="shouldRenderContent"
           class="tx-drawer__surface"
-          preset="card"
+          component-name="TxDrawer"
+          preset="drawer"
           fake
-          :mode="surfaceMode"
+          :mode="props.surface"
           :color="surfaceColor"
           :opacity="surfaceOpacity"
           :moving="panelSlides > 0"

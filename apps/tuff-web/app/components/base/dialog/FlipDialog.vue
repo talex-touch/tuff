@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { FlipOverlayProps, TxFlipOverlayInstance } from '@talex-touch/tuffex/flip-overlay'
-import { TxFlipOverlay } from '@talex-touch/tuffex/flip-overlay'
+import type { FlipOverlayProps, TxFlipOverlayInstance } from '@talex-touch/tuffex-fx/flip-overlay'
+import { TxFlipOverlay } from '@talex-touch/tuffex-fx/flip-overlay'
 import {
   computed,
   getCurrentInstance,

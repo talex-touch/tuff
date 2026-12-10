@@ -1,5 +1,5 @@
 <script lang="ts" name="HomeRunDock" setup>
-import type { MikoState } from '@talex-touch/tuffex/miko'
+import type { MikoState } from '@talex-touch/tuffex-ai/miko'
 import type { RunStep } from './run-status'
 import { TxAiContextMeter, TxAiRunStatus } from '@talex-touch/intelligence-uikit'
 import { computed } from 'vue'

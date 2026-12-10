@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { CodeEditorLanguage, CodeEditorViewMode } from '@talex-touch/tuffex/code-editor'
-import { TxCodeEditor } from '@talex-touch/tuffex/code-editor'
+import type { CodeEditorLanguage, CodeEditorViewMode } from '@talex-touch/tuffex-editors/code-editor'
+import { TxCodeEditor } from '@talex-touch/tuffex-editors/code-editor'
 import { useClipboard } from '@talex-touch/utils/plugin/sdk/clipboard'
 import { isDark } from '~/composables/dark'
 import { forceMaxCoreBox, useCoreBoxInput } from '~/composables/useCoreBoxInput'

@@ -1,9 +1,21 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { h, nextTick, ref } from 'vue'
-import TxGlassSurface from '../../glass-surface/src/TxGlassSurface.vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
+import { registerTxFxComponent, resetTxFxComponents } from '../../../../utils/surface-provider'
 import TxSegmentedSlider from '../src/TxSegmentedSlider.vue'
 import sliderSource from '../src/TxSegmentedSlider.vue?raw'
+
+const MockGlassSurface = defineComponent({
+  name: 'MockGlassSurface',
+  props: [
+    'engine', 'width', 'height', 'borderRadius', 'bezel', 'thickness',
+    'ior', 'refraction', 'zoom', 'dispersion', 'rimSaturation', 'saturation',
+    'rimLight', 'frost', 'backgroundOpacity',
+  ],
+  setup(_props, { attrs, slots }) {
+    return () => h('div', { ...attrs, class: ['mock-glass-surface', attrs.class] }, slots.default?.())
+  },
+})
 
 const segments = [
   { value: 0, label: 'Small' },
@@ -246,12 +258,14 @@ describe('txSegmentedSlider stops and keyboard', () => {
 
 describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
   beforeEach(() => {
+    registerTxFxComponent('glass-surface', MockGlassSurface)
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'],
     })
   })
 
   afterEach(() => {
+    resetTxFxComponents()
     vi.useRealTimers()
     vi.restoreAllMocks()
     document.documentElement.classList.remove('dark', 'light')
@@ -260,7 +274,7 @@ describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
     document.body.removeAttribute('data-theme')
   })
 
-  it('defaults to refraction with a 26x22 rest capsule + fixed-box engine="lens" droplet and meets ergonomics contracts', () => {
+  it('defaults to solid and configures refraction 26x22 rest capsule + fixed-box engine="lens" droplet cleanly', () => {
     expect(sliderSource).toContain('touch-action: pan-y;')
     expect(sliderSource).toContain('touch-action: pan-x;')
     expect(sliderSource).not.toContain('touch-action: none;')
@@ -276,8 +290,15 @@ describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
     expect(activeIdx).toBeGreaterThan(sharedStart)
     expect(sliderSource.slice(activeIdx, sliderSource.indexOf('}', activeIdx))).toContain('opacity: 1;')
 
-    const wrapper = mount(TxSegmentedSlider, {
+    const defaultWrapper = mount(TxSegmentedSlider, {
       props: { modelValue: 1, segments },
+    })
+    expect(defaultWrapper.classes()).toContain('is-thumb-solid')
+    expect(defaultWrapper.findComponent(MockGlassSurface).exists()).toBe(false)
+    defaultWrapper.unmount()
+
+    const wrapper = mount(TxSegmentedSlider, {
+      props: { modelValue: 1, segments, thumbVariant: 'refraction' },
     })
 
     expect(wrapper.classes()).toContain('is-thumb-refraction')
@@ -288,7 +309,7 @@ describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
     expect(capsule.exists()).toBe(true)
     expect(capsule.classes()).not.toContain('is-hidden')
 
-    const glass = wrapper.findComponent(TxGlassSurface)
+    const glass = wrapper.findComponent(MockGlassSurface)
     expect(glass.exists()).toBe(true)
     expect(glass.props('engine')).toBe('lens')
     expect(glass.props('width')).toBe(26)
@@ -307,9 +328,9 @@ describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
     expect(glass.props('backgroundOpacity')).toBe(0)
 
     const verticalWrapper = mount(TxSegmentedSlider, {
-      props: { modelValue: 1, segments, vertical: true },
+      props: { modelValue: 1, segments, vertical: true, thumbVariant: 'refraction' },
     })
-    const verticalGlass = verticalWrapper.findComponent(TxGlassSurface)
+    const verticalGlass = verticalWrapper.findComponent(MockGlassSurface)
     expect(verticalGlass.props('width')).toBe(22)
     expect(verticalGlass.props('height')).toBe(26)
     expect(verticalGlass.props('borderRadius')).toBe(11)
@@ -326,6 +347,7 @@ describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
           'modelValue': model.value,
           'onUpdate:modelValue': (v: number | string) => { model.value = v },
           segments,
+          'thumbVariant': 'refraction',
         })
       },
     }, { attachTo: document.body })
@@ -403,7 +425,7 @@ describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
       await nextTick()
 
       expect(wrapper.classes()).toContain(`is-thumb-${c.variant}`)
-      expect(wrapper.findComponent(TxGlassSurface).exists()).toBe(false)
+      expect(wrapper.findComponent(MockGlassSurface).exists()).toBe(false)
 
       const thumb = wrapper.find('.tx-segmented-slider__thumb')
       const capsule = wrapper.find('.tx-segmented-slider__capsule')
@@ -459,6 +481,7 @@ describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
           'modelValue': model.value,
           'onUpdate:modelValue': (v: number | string) => { model.value = v },
           segments,
+          'thumbVariant': 'refraction',
         })
       },
     }, { attachTo: document.body })
@@ -503,11 +526,11 @@ describe('txSegmentedSlider Liquid Glass & mobile scrubbing', () => {
   it('observes DOM .dark / data-theme and stays instant under prefers-reduced-motion: reduce', async () => {
     const wrapper = mount(TxSegmentedSlider, {
       attachTo: document.body,
-      props: { modelValue: 0, segments },
+      props: { modelValue: 0, segments, thumbVariant: 'refraction' },
     })
     await nextTick()
 
-    const glass = wrapper.findComponent(TxGlassSurface)
+    const glass = wrapper.findComponent(MockGlassSurface)
     const lightRim = glass.props('rimLight') as number
     document.documentElement.classList.add('dark')
     await nextTick()

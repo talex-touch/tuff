@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { resolveLocaleFromPath } from '~/utils/docs-route'
+import { resolveLocaleFromPath, resolveTuffexBasePath, SITE_ORIGIN } from '~/utils/docs-route'
 
 const route = useRoute()
+const runtimeConfig = useRuntimeConfig()
+const basePath = computed(() => resolveTuffexBasePath(runtimeConfig.app.baseURL))
+const ecosystemOrigin = computed(() => (basePath.value ? '' : SITE_ORIGIN))
+const llmsHref = computed(() => `${basePath.value}/llms.txt`)
 const docsLocale = computed(() => resolveLocaleFromPath(route.path))
 const isZh = computed(() => docsLocale.value === 'zh')
 const year = new Date().getFullYear()
@@ -45,16 +49,16 @@ const year = new Date().getFullYear()
           <div class="docs-footer__col-title">
             {{ isZh ? '生态系统' : 'Ecosystem' }}
           </div>
-          <a href="/" class="docs-footer__link">
+          <a :href="`${ecosystemOrigin}/`" class="docs-footer__link">
             {{ isZh ? 'Tuff 首页' : 'Tuff Home' }}
           </a>
-          <a :href="`/${docsLocale}/docs`" class="docs-footer__link">
+          <a :href="`${ecosystemOrigin}/${docsLocale}/docs`" class="docs-footer__link">
             {{ isZh ? 'Tuff 产品文档' : 'Tuff Product Docs' }}
           </a>
-          <a href="/store" class="docs-footer__link">
+          <a :href="`${ecosystemOrigin}/store`" class="docs-footer__link">
             {{ isZh ? '插件市场' : 'Plugin Store' }}
           </a>
-          <a href="/updates" class="docs-footer__link">
+          <a :href="`${ecosystemOrigin}/updates`" class="docs-footer__link">
             {{ isZh ? '版本更新' : 'Updates' }}
           </a>
         </div>
@@ -66,7 +70,7 @@ const year = new Date().getFullYear()
           <a href="https://github.com/talex-touch/tuff" target="_blank" rel="noopener noreferrer" class="docs-footer__link">
             GitHub
           </a>
-          <a href="/tuffex/llms.txt" target="_blank" rel="noopener noreferrer" class="docs-footer__link">
+          <a :href="llmsHref" target="_blank" rel="noopener noreferrer" class="docs-footer__link">
             llms.txt
           </a>
           <NuxtLink :to="`/${docsLocale}/concepts`" class="docs-footer__link">

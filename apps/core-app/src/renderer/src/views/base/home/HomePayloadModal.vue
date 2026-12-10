@@ -1,6 +1,6 @@
 <script lang="ts" name="HomePayloadModal" setup>
 import { TxModal } from '@talex-touch/tuffex/modal'
-import { TxCodeBlock } from '@talex-touch/tuffex/stream-markdown'
+import { TxCodeBlock } from '@talex-touch/tuffex-ai/stream-markdown'
 import { inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { homeMessageContextKey } from './composables/home-message-context'

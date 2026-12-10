@@ -1,4 +1,4 @@
-import type { AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
+import type { AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
 import type { TxAiSegment, TxAiWorkingLabels } from '../types'
 
 /**

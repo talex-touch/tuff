@@ -1,4 +1,4 @@
-import type { BaseSurfaceMode } from '../../base-surface/src/types'
+import type { TxBaseSurfaceMode } from '../../../../utils/surface-provider'
 
 /**
  * Direction from which the drawer appears.
@@ -131,11 +131,10 @@ export interface DrawerProps {
   panelTransparent?: boolean
 
   /**
-   * Material of the panel. `pure` paints `surfaceColor` solid; `mask`, `blur`, `acrylic`,
-   * `glass` and `refraction` let the page show through.
-   * @default 'pure'
+   * Material of the panel. Defaults to `'solid'` (or inherits `<TxSurfaceProvider>`).
+   * @default 'solid'
    */
-  surface?: BaseSurfaceMode
+  surface?: TxBaseSurfaceMode
 
   /**
    * Colour laid under the material.

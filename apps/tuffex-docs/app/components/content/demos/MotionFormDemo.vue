@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { MotionFormLabels, MotionFormStatus, MotionFormValue, MotionFormVariant } from '@talex-touch/tuffex/motion-form'
+import type { MotionFormLabels, MotionFormStatus, MotionFormValue, MotionFormVariant } from '@talex-touch/tuffex-fx/motion-form'
 import { TxCheckbox } from '@talex-touch/tuffex/checkbox'
 import { TxInput } from '@talex-touch/tuffex/input'
-import { MOTION_FORM_VARIANTS, TxMotionForm } from '@talex-touch/tuffex/motion-form'
+import { MOTION_FORM_VARIANTS, TxMotionForm } from '@talex-touch/tuffex-fx/motion-form'
 import { TxSelect } from '@talex-touch/tuffex/select'
 import { computed, onBeforeUnmount, reactive, ref, useId } from 'vue'
 

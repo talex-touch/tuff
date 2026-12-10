@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { BorderBeamColorVariant, BorderBeamLook, BorderBeamMood } from '@talex-touch/tuffex'
+import type { BorderBeamColorVariant, BorderBeamLook, BorderBeamMood } from '@talex-touch/tuffex-fx/border-beam'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 

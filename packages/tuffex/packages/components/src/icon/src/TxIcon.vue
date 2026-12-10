@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 import type { TxIconConfig, TxIconSource } from './types'
-import { sanitizePluginSvg, validateSwatchColor } from '@talex-touch/utils/core-box'
+import { sanitizePluginSvg, validateSwatchColor } from '@talex-touch/tuffex-core'
 import { computed, inject, ref, watch } from 'vue'
 import { shouldRenderSvgAsMask } from './svg-color-mode'
 import { TX_ICON_CONFIG_KEY } from './types'

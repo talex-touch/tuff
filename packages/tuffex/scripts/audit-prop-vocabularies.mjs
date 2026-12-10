@@ -1,29 +1,89 @@
 /**
- * Inventories the string vocabularies behind the `size` and `status` props.
+ * Inventories the string vocabularies behind `size`, `status`, `tone`, `variant`,
+ * and `validation` props across TuffEx components.
  *
- * "The sizes are inconsistent" has been true and unactionable for a long time,
- * because nobody could say how inconsistent. This prints the answer: which
- * spellings exist, and which components use each. Reading it takes seconds;
- * deriving it by hand takes an afternoon, which is why it never got derived.
- *
- * Report-only, deliberately. A guard that failed on a new vocabulary would be
- * wrong here: many `status` unions are domain vocabularies that only share a
- * prop name — avatar's away/busy/offline/online, status-badge's
- * denied/granted/notDetermined/unsupported — and flagging those as drift would
- * bury the one split that is real. Deciding which vocabulary wins is a
- * breaking change to a published package, so this reports and stops.
+ * Default mode is report-only. Pass `--strict` to fail if:
+ *   1. Any component mixes two spellings of the same size tier (`sm`/`small`, etc.).
+ *   2. Any migrated core component drifts outside canonical `TxSize`, `TxTone`,
+ *      `TxVariant`, or `TxValidationState` vocabularies.
+ *   3. Any migrated core component accepts `TxLegacy*` / `Tx*Input` without invoking
+ *      its corresponding `normalizeTx*` runtime normalizer.
+ *   4. Any Kumo-aligned Layout Kit / core surface component omits `TX_*_VARIANTS`
+ *      or `TX_*_DEFAULTS` exports.
  *
  * Usage:
  *   pnpm -C packages/tuffex audit:vocab
+ *   pnpm -C packages/tuffex audit:vocab -- --strict
  *   pnpm -C packages/tuffex audit:vocab:self-test
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import process from 'node:process'
+import { fileURLToPath } from 'node:url'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const componentsRoot = join(scriptDir, '..', 'packages', 'components', 'src')
+
+export const CANONICAL_SIZES = new Set(['xs', 'sm', 'md', 'lg'])
+export const CANONICAL_TONES = new Set(['neutral', 'primary', 'success', 'warning', 'danger', 'info'])
+export const CANONICAL_VARIANTS = new Set(['solid', 'soft', 'outline', 'ghost'])
+export const CANONICAL_VALIDATION_STATES = new Set(['default', 'error', 'warning', 'success'])
+
+const CORE_TYPE_VOCABULARIES = new Map([
+  ['TxSize', [...CANONICAL_SIZES].sort()],
+  ['TxSizeInput', [...CANONICAL_SIZES].sort()],
+  ['TxTone', [...CANONICAL_TONES].sort()],
+  ['TxToneInput', [...CANONICAL_TONES].sort()],
+  ['TxVariant', [...CANONICAL_VARIANTS].sort()],
+  ['TxVariantInput', [...CANONICAL_VARIANTS].sort()],
+  ['TxValidationState', [...CANONICAL_VALIDATION_STATES].sort()],
+  ['TxValidationStateInput', [...CANONICAL_VALIDATION_STATES].sort()],
+])
+
+/**
+ * Core components migrated to canonical `TxSize` / `TxTone` / `TxVariant` / `TxValidationState`.
+ */
+export const MIGRATED_CORE_COMPONENTS = new Set([
+  'page-shell',
+  'page-header',
+  'section',
+  'field',
+  'grid',
+  'empty-state',
+  'card',
+  'button',
+  'descriptions',
+  'sensitive-input',
+  'select',
+  'textarea',
+  'tag',
+  'status-hint',
+])
+
+/**
+ * Components that must export single-source-of-truth `TX_*_VARIANTS` and `TX_*_DEFAULTS`.
+ */
+export const VARIANT_SCHEMA_REQUIRED_COMPONENTS = new Set([
+  'page-shell',
+  'page-header',
+  'section',
+  'field',
+  'grid',
+  'empty-state',
+  'card',
+])
+
+/**
+ * Components whose `variant` prop intentionally carries a domain-specific layout/outline
+ * or published backward-compat vocabulary rather than `TxVariant` (`solid|soft|outline|ghost`).
+ */
+const DOMAIN_VARIANT_COMPONENTS = new Set([
+  'grid', // responsive layout presets: 2up | 3up | 4up | 2-1 | 1-2 | side-by-side
+  'empty-state', // legacy alias for preset: empty | no-data | ...
+  'card', // container outline: solid | dashed | plain
+  'button', // published TxButtonProps['variant'] preserves 'primary' for audit:types
+  'tag', // tag visual style
+])
 
 /**
  * Every string union bound to `prop`, as a sorted, de-duplicated tuple.
@@ -55,14 +115,22 @@ export function extractVocabularies(source, prop) {
   // it and gives up on a vocabulary that is really there. Depth is capped rather
   // than cycle-tracked because these chains are two links at most.
   const resolve = (name, depth = 0) => {
-    if (depth > 3 || !aliases.has(name)) return []
-    const body = aliases.get(name)
-    const direct = values(body)
-    if (direct.length > 1) return direct
-    for (const [, referenced] of body.matchAll(/\b([A-Z]\w+)\b/g)) {
-      const chased = resolve(referenced, depth + 1)
-      if (chased.length > 1) return chased
+    if (depth > 3)
+      return []
+    if (aliases.has(name)) {
+      const body = aliases.get(name)
+      const direct = values(body)
+      if (direct.length > 1)
+        return direct
+      for (const [, referenced] of body.matchAll(/\b([A-Z]\w+)\b/g)) {
+        const chased = resolve(referenced, depth + 1)
+        if (chased.length > 1)
+          return chased
+      }
+      return []
     }
+    if (CORE_TYPE_VOCABULARIES.has(name))
+      return [...CORE_TYPE_VOCABULARIES.get(name)]
     return []
   }
 
@@ -71,7 +139,8 @@ export function extractVocabularies(source, prop) {
     const annotation = match[1].trim()
     // `DrawerProps['size'] | DrawerProps['width']` is an indexed access on a
     // function parameter, not a union of literals — its quotes are key names.
-    if (annotation.includes("['") || annotation.includes('["')) continue
+    if (annotation.includes("['") || annotation.includes('["'))
+      continue
     const inline = values(annotation)
     if (inline.length > 1) {
       found.push(inline)
@@ -80,7 +149,8 @@ export function extractVocabularies(source, prop) {
     const alias = /^(\w+)/.exec(annotation)?.[1]
     if (alias) {
       const chased = resolve(alias)
-      if (chased.length > 1) found.push(chased)
+      if (chased.length > 1)
+        found.push(chased)
     }
   }
   return found
@@ -90,31 +160,150 @@ function walk(dir) {
   const found = []
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry)
-    if (statSync(full).isDirectory())
+    if (statSync(full).isDirectory()) {
+      if (entry === '__tests__' || entry === 'node_modules' || entry === 'dist')
+        continue
       found.push(...walk(full))
-    else if ((full.endsWith('.ts') || full.endsWith('.vue')) && !full.endsWith('.d.ts'))
+    }
+    else if ((full.endsWith('.ts') || full.endsWith('.vue')) && !full.endsWith('.d.ts')) {
       found.push(full)
+    }
   }
   return found
 }
 
-function inventory(prop) {
-  const byVocabulary = new Map()
-  // A component is read as one unit: the union lives in types.ts and the prop it
-  // annotates lives in the .vue, so per-file extraction resolves neither.
+function collectComponents(root = componentsRoot) {
   const byComponent = new Map()
-  for (const file of walk(componentsRoot).sort()) {
-    const component = relative(componentsRoot, file).split('/')[0]
+  for (const file of walk(root).sort()) {
+    const component = relative(root, file).split('/')[0]
     byComponent.set(component, (byComponent.get(component) ?? '') + '\n' + readFileSync(file, 'utf8'))
   }
+  return byComponent
+}
+
+function inventory(prop, byComponent = collectComponents()) {
+  const byVocabulary = new Map()
   for (const [component, source] of byComponent) {
     for (const values of extractVocabularies(source, prop)) {
       const key = values.join(' | ')
-      if (!byVocabulary.has(key)) byVocabulary.set(key, new Set())
+      if (!byVocabulary.has(key))
+        byVocabulary.set(key, new Set())
       byVocabulary.get(key).add(component)
     }
   }
   return [...byVocabulary.entries()].sort((a, b) => b[1].size - a[1].size || a[0].localeCompare(b[0]))
+}
+
+const MIXED_TIERS = [
+  ['sm', 'small'],
+  ['sm', 'mini'],
+  ['md', 'medium'],
+  ['lg', 'large'],
+  ['xl', 'xlarge'],
+]
+
+/**
+ * A union carrying both spellings of one tier is the defect worth naming.
+ *
+ * A cross-component difference is survivable: `TxAvatar` in `large`/`small`
+ * and `TxStatusBadge` in `sm` never meet. A single component offering `sm` and
+ * `small` is not — it puts both spellings in the same template and buys
+ * nothing, since they render identically. `TxButton` typed six values for
+ * three heights until 2026-09-17; see `button/src/size.ts`.
+ */
+function mixedSpellings(rows) {
+  const offenders = []
+  for (const [vocabulary, components] of rows) {
+    const values = new Set(vocabulary.split(' | '))
+    const pairs = MIXED_TIERS.filter(([short, long]) => values.has(short) && values.has(long))
+    if (pairs.length)
+      offenders.push({ vocabulary, components: [...components].sort(), pairs })
+  }
+  return offenders
+}
+
+/**
+ * Validates strict canonical vocabulary compliance over a `Map<componentName, combinedSource>`.
+ * Exported so `--self-test` can verify strict pass/fail logic deterministically.
+ */
+export function auditStrict(byComponent) {
+  const violations = []
+
+  const sizeRows = inventory('size', byComponent)
+  for (const offender of mixedSpellings(sizeRows)) {
+    violations.push(
+      `[mixed-size-tier] ${offender.components.join(', ')} mixes redundant size spellings (${offender.pairs.map(p => p.join('/')).join(', ')}) in "${offender.vocabulary}"`,
+    )
+  }
+
+  for (const [component, source] of byComponent) {
+    if (!MIGRATED_CORE_COMPONENTS.has(component))
+      continue
+
+    // 1. Canonical TxSize check
+    for (const values of extractVocabularies(source, 'size')) {
+      const nonCanonical = values.filter(value => !CANONICAL_SIZES.has(value))
+      if (nonCanonical.length) {
+        violations.push(
+          `[${component}] size prop contains non-canonical values (${nonCanonical.join(', ')}); expected subset of TxSize (xs | sm | md | lg)`,
+        )
+      }
+    }
+
+    // 2. Canonical TxTone check
+    for (const values of extractVocabularies(source, 'tone')) {
+      const nonCanonical = values.filter(value => !CANONICAL_TONES.has(value))
+      if (nonCanonical.length) {
+        violations.push(
+          `[${component}] tone prop contains non-canonical values (${nonCanonical.join(', ')}); expected subset of TxTone (neutral | primary | success | warning | danger | info)`,
+        )
+      }
+    }
+
+    // 3. Canonical TxVariant check (for visual variant props outside domain-variant allowlist)
+    if (!DOMAIN_VARIANT_COMPONENTS.has(component)) {
+      for (const values of extractVocabularies(source, 'variant')) {
+        const nonCanonical = values.filter(value => !CANONICAL_VARIANTS.has(value))
+        if (nonCanonical.length) {
+          violations.push(
+            `[${component}] variant prop contains non-canonical values (${nonCanonical.join(', ')}); expected subset of TxVariant (solid | soft | outline | ghost)`,
+          )
+        }
+      }
+    }
+
+    // 4. Canonical TxValidationState check
+    for (const values of extractVocabularies(source, 'validation')) {
+      const nonCanonical = values.filter(value => !CANONICAL_VALIDATION_STATES.has(value))
+      if (nonCanonical.length) {
+        violations.push(
+          `[${component}] validation prop contains non-canonical values (${nonCanonical.join(', ')}); expected subset of TxValidationState (default | error | warning | success)`,
+        )
+      }
+    }
+
+    // 5. Legacy compat types must call their corresponding runtime normalizer
+    if (/\b(?:TxLegacySize|TxSizeInput)\b/.test(source) && !/\bnormalizeTxSize\b/.test(source)) {
+      violations.push(`[${component}] uses TxLegacySize/TxSizeInput without calling normalizeTxSize()`)
+    }
+    if (/\b(?:TxLegacyTone|TxToneInput)\b/.test(source) && !/\bnormalizeTxTone\b/.test(source)) {
+      violations.push(`[${component}] uses TxLegacyTone/TxToneInput without calling normalizeTxTone()`)
+    }
+    if (/\b(?:TxLegacyVariant|TxVariantInput)\b/.test(source) && !/\bnormalizeTxVariant\b/.test(source)) {
+      violations.push(`[${component}] uses TxLegacyVariant/TxVariantInput without calling normalizeTxVariant()`)
+    }
+
+    // 6. Kumo-style TX_*_VARIANTS & TX_*_DEFAULTS check on Layout Kit + upgraded core components
+    if (VARIANT_SCHEMA_REQUIRED_COMPONENTS.has(component)) {
+      const hasVariants = /\bexport\s+const\s+TX_[A-Z0-9_]+_VARIANTS\b/.test(source)
+      const hasDefaults = /\bexport\s+const\s+TX_[A-Z0-9_]+_DEFAULTS\b/.test(source)
+      if (!hasVariants || !hasDefaults) {
+        violations.push(`[${component}] must export both TX_*_VARIANTS and TX_*_DEFAULTS`)
+      }
+    }
+  }
+
+  return violations
 }
 
 function selfTest() {
@@ -133,7 +322,7 @@ function selfTest() {
       expect: [['lg', 'md', 'sm']],
     },
     {
-      label: "empty-string member is not a spelling",
+      label: 'empty-string member is not a spelling',
       source: `status?: 'success' | 'error' | ''`,
       prop: 'status',
       expect: [['error', 'success']],
@@ -177,6 +366,12 @@ function selfTest() {
       prop: 'size',
       expect: [],
     },
+    {
+      label: 'canonical TxSize core type resolves cleanly',
+      source: `interface P { size?: TxSize }`,
+      prop: 'size',
+      expect: [['lg', 'md', 'sm', 'xs']],
+    },
   ]
   for (const testCase of cases) {
     const actual = extractVocabularies(testCase.source, testCase.prop)
@@ -188,45 +383,72 @@ function selfTest() {
       console.error(`       actual   ${JSON.stringify(actual)}`)
     }
   }
+
+  const strictCases = [
+    {
+      label: 'strict passes canonical migrated core component with TX_*_VARIANTS/DEFAULTS',
+      components: new Map([
+        ['field', `
+          export const TX_FIELD_VARIANTS = {}
+          export const TX_FIELD_DEFAULTS = {}
+          interface FieldProps { size?: TxSize; tone?: TxTone; variant?: TxVariant; validation?: TxValidationState }
+        `],
+      ]),
+      expectCount: 0,
+    },
+    {
+      label: 'strict rejects legacy size literal union on migrated core component',
+      components: new Map([
+        ['field', `
+          export const TX_FIELD_VARIANTS = {}
+          export const TX_FIELD_DEFAULTS = {}
+          interface FieldProps { size?: 'small' | 'large' }
+        `],
+      ]),
+      expectCount: 1,
+    },
+    {
+      label: 'strict rejects non-canonical tone and variant on migrated core component',
+      components: new Map([
+        ['section', `
+          export const TX_SECTION_VARIANTS = {}
+          export const TX_SECTION_DEFAULTS = {}
+          interface SectionProps { tone?: 'brand' | 'error'; variant?: 'filled' | 'text' }
+        `],
+      ]),
+      expectCount: 2,
+    },
+    {
+      label: 'strict rejects TxSizeInput without normalizeTxSize call and missing variant exports',
+      components: new Map([
+        ['empty-state', `interface EmptyStateProps { size?: TxSizeInput }`],
+      ]),
+      expectCount: 2,
+    },
+  ]
+
+  for (const strictCase of strictCases) {
+    const actual = auditStrict(strictCase.components)
+    if (actual.length !== strictCase.expectCount) {
+      failures += 1
+      console.error(`  FAIL ${strictCase.label}`)
+      console.error(`       expected ${strictCase.expectCount} violation(s), got ${actual.length}: ${JSON.stringify(actual)}`)
+    }
+  }
+
+  const total = cases.length + strictCases.length
   console.log(
     failures
-      ? `\nprop-vocabulary self-test: ${failures} of ${cases.length} cases failed`
-      : `prop-vocabulary self-test: ${cases.length} cases pass`,
+      ? `\nprop-vocabulary self-test: ${failures} of ${total} cases failed`
+      : `prop-vocabulary self-test: ${total} cases pass`,
   )
   return failures
 }
 
-const MIXED_TIERS = [
-  ['sm', 'small'],
-  ['sm', 'mini'],
-  ['md', 'medium'],
-  ['lg', 'large'],
-  ['xl', 'xlarge'],
-]
-
-/**
- * A union carrying both spellings of one tier is the defect worth naming.
- *
- * A cross-component difference is survivable: `TxAvatar` in `large`/`small`
- * and `TxStatusBadge` in `sm` never meet. A single component offering `sm` and
- * `small` is not — it puts both spellings in the same template and buys
- * nothing, since they render identically. `TxButton` typed six values for
- * three heights until 2026-09-17; see `button/src/size.ts`.
- */
-function mixedSpellings(rows) {
-  const offenders = []
-  for (const [vocabulary, components] of rows) {
-    const values = new Set(vocabulary.split(' | '))
-    const pairs = MIXED_TIERS.filter(([short, long]) => values.has(short) && values.has(long))
-    if (pairs.length)
-      offenders.push({ vocabulary, components: [...components].sort(), pairs })
-  }
-  return offenders
-}
-
 function report() {
-  const sizeRows = inventory('size')
-  for (const [prop, rows] of [['size', sizeRows], ['status', inventory('status')]]) {
+  const byComponent = collectComponents()
+  const sizeRows = inventory('size', byComponent)
+  for (const [prop, rows] of [['size', sizeRows], ['status', inventory('status', byComponent)]]) {
     console.log(`\n=== \`${prop}\` vocabularies (${rows.length} distinct) ===`)
     for (const [vocabulary, components] of rows)
       console.log(`  ${vocabulary}\n      ${[...components].sort().join(', ')}`)
@@ -255,7 +477,25 @@ function report() {
   )
 }
 
+function runStrict() {
+  const byComponent = collectComponents()
+  const violations = auditStrict(byComponent)
+  const audited = [...MIGRATED_CORE_COMPONENTS].filter(name => byComponent.has(name)).sort()
+
+  if (violations.length) {
+    console.error(`\x1B[31m[audit:vocab --strict] ${violations.length} violation(s) found:\x1B[0m`)
+    for (const violation of violations)
+      console.error(`  - ${violation}`)
+    process.exit(1)
+  }
+
+  console.log(`[audit:vocab --strict] PASS (${audited.length} migrated core components verified: ${audited.join(', ')})`)
+}
+
 if (process.argv.includes('--self-test'))
   process.exit(selfTest() > 0 ? 1 : 0)
 
-report()
+if (process.argv.includes('--strict'))
+  runStrict()
+else
+  report()

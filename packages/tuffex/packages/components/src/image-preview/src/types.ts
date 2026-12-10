@@ -1,6 +1,6 @@
 import type { Component } from 'vue'
 import type { PreviewSize, PreviewView } from './zoom'
-import type { BaseSurfaceMode } from '../../base-surface/src/types'
+import type { TxBaseSurfaceMode } from '../../../../utils/surface-provider'
 
 interface ImagePreviewItemBase {
   /** Shown in the top bar, and the picture's alt text when `alt` is absent. */
@@ -132,16 +132,16 @@ export interface ImagePreviewProps {
   minimap?: boolean
   /** How far a page turn and the flight out of `origin` overshoot before they settle, 0 to 1. @default 0.2 */
   bounce?: number
-  /** The material behind the picture. @default 'refraction' */
-  maskSurface?: BaseSurfaceMode
+  /** The material behind the picture. Inherits `<TxSurfaceProvider>` when omitted. @default 'solid' */
+  maskSurface?: TxBaseSurfaceMode
   /** The colour of that material. @default 'rgb(10, 10, 12)' */
   maskColor?: string
   /** The opacity of that colour, 0 to 1. @default 0.35 */
   maskOpacity?: number
   /** How far that material blurs the page behind it (px). @default 12 */
   maskBlur?: number
-  /** The material of the buttons, the toolbar and the menu. @default 'blur' */
-  controlSurface?: BaseSurfaceMode
+  /** The material of the buttons, the toolbar and the menu. @default 'solid' */
+  controlSurface?: TxBaseSurfaceMode
   /** The colour of that material. @default 'rgb(64, 64, 70)' */
   controlColor?: string
   /** The opacity of that colour, 0 to 1. @default 0.6 */

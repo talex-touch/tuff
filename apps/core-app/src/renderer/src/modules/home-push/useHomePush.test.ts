@@ -1,4 +1,4 @@
-import type { ChoiceSelectPayload } from '@talex-touch/tuffex/choice-card'
+import type { ChoiceSelectPayload } from '@talex-touch/tuffex-ai/choice-card'
 import type { StreamController } from '@talex-touch/utils/transport'
 import type { ClipboardItem } from '@talex-touch/utils/transport/events'
 import type { LocalAiCliSessionSummary } from '@talex-touch/utils/transport/events/local-ai-cli'

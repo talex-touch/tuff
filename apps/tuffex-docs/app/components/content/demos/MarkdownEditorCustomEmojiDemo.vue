@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { TxEmojiPack } from '@talex-touch/tuffex/markdown-editor'
+import type { TxEmojiPack } from '@talex-touch/tuffex-editors/markdown-editor'
 import { computed, ref, watch } from 'vue'
 import { MARKDOWN_EDITOR_ZH_LABELS } from './markdown-editor-demo-labels'
 

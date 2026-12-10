@@ -1,3 +1,4 @@
+import type { TxBaseSurfaceMode } from '../../../../utils/surface-provider'
 import type { BaseAnchorAnimationOptions, BaseAnchorClassValue, BaseAnchorPanelCardProps, BaseAnchorVirtualReference } from '../../base-anchor/src/types'
 
 export type PopoverPlacement
@@ -46,7 +47,7 @@ export interface PopoverProps {
   toggleOnReferenceClick?: boolean
 
   panelVariant?: 'solid' | 'dashed' | 'plain'
-  panelBackground?: 'pure' | 'mask' | 'blur' | 'glass' | 'refraction' | 'acrylic' | 'mica' | 'flat' | 'plain'
+  panelBackground?: TxBaseSurfaceMode
   panelShadow?: 'none' | 'soft' | 'medium'
   panelRadius?: number
   panelPadding?: number

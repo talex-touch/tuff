@@ -25,7 +25,7 @@ import { computed, onMounted, onUnmounted, ref, useId, watchEffect } from 'vue'
 import { lockBodyScroll, unlockBodyScroll } from '../../../../utils/body-scroll-lock'
 import { createFocusReturn, trapTab } from '../../../../utils/focus-trap'
 import { useZIndexAllocator } from '../../../../utils/z-index-manager'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
+import { TxSurfaceLayer } from '../../../../utils/surface-provider'
 import { TxSpinner } from '../../spinner'
 import { useDialogSurface } from './dialog-surface'
 
@@ -44,11 +44,11 @@ const props = withDefaults(defineProps<BottomDialogProps>(), {
   icon: '',
   index: 0,
   closeLabel: 'Close',
-  surface: 'refraction',
+  surface: undefined,
   surfaceColor: '',
 })
 
-const { surfaceMode, surfaceColor, surfaceOpacity } = useDialogSurface(props)
+const { surfaceColor, surfaceOpacity } = useDialogSurface(props)
 
 /**
  * Internal button state interface.
@@ -257,11 +257,12 @@ async function forClose(): Promise<void> {
         @keydown.esc.prevent="forClose"
         @keydown.tab="keepTab"
       >
-        <TxBaseSurface
+        <TxSurfaceLayer
           class="tx-bottom-dialog__surface"
-          preset="card"
+          component-name="TxBottomDialog"
+          preset="dialog"
           fake
-          :mode="surfaceMode"
+          :mode="props.surface"
           :color="surfaceColor"
           :opacity="surfaceOpacity"
         />

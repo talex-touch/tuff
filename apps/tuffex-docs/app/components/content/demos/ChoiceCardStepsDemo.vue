@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ChoiceOption, ChoiceSelectPayload, ChoiceStep } from '@talex-touch/tuffex/choice-card'
+import type { ChoiceOption, ChoiceSelectPayload, ChoiceStep } from '@talex-touch/tuffex-ai/choice-card'
 import { computed, ref } from 'vue'
 
 type CategoryId = 'write' | 'plan' | 'learn' | 'organize'

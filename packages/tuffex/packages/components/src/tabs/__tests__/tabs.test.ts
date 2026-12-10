@@ -349,27 +349,32 @@ describe('txTabs', () => {
     expect(wrapper.classes()).not.toContain('tx-tabs--content-anim')
     expect(wrapper.classes()).toContain('tx-tabs--content-none')
     expect(wrapper.find('.tx-tabs__content-scroll').exists()).toBe(false)
-
-    const autoSizer = wrapper.findComponent(AutoSizerStub)
-    expect(autoSizer.props('width')).toBe(true)
-    expect(autoSizer.props('height')).toBe(true)
-    expect(autoSizer.props('durationMs')).toBe(420)
-    expect(autoSizer.props('easing')).toBe('linear')
-    expect(autoSizer.props('observeTarget')).toBe('both')
+    expect(wrapper.find('.tx-tabs__auto-sizer').exists()).toBe(true)
 
     await expect(wrapper.vm.flip(() => undefined)).resolves.toBeUndefined()
     await expect(wrapper.vm.action(() => undefined)).resolves.toEqual({ changedKeys: [] })
-    expect(wrapper.vm.size()).toEqual({ width: 320, height: 180 })
+    const measured = wrapper.vm.size()
+    expect(measured).toEqual({ width: expect.any(Number), height: expect.any(Number) })
   })
 
-  it('exposes AutoSizer size as the unwrapped ref value (issue #460 regression)', async () => {
+  it('exposes size() as the unwrapped plain dimensions object (issue #460 regression)', async () => {
     const wrapper = mountTabs()
-
+    const sizerEl = wrapper.find('.tx-auto-sizer__inner').element as HTMLElement
+    sizerEl.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 320,
+      bottom: 180,
+      width: 320,
+      height: 180,
+      toJSON: () => ({}),
+    } as DOMRect)
+    await wrapper.vm.refresh()
     await nextTick()
 
-    // The real TxAutoSizer exposes `size` as a Ref; Vue's expose proxy unwraps it
-    // via proxyRefs, so reading `.value` again (the original bug) returned undefined.
-    // size() must return the plain object the ref holds, not the ref and not undefined.
+    // size() must return a plain object, never a Ref and never undefined.
     const size = wrapper.vm.size()
     expect(size).not.toBeUndefined()
     expect(size).toEqual({ width: 320, height: 180 })

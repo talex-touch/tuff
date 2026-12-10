@@ -157,7 +157,6 @@ defineExpose({ close, openDownload, openHistory, downloadRef, historyRef })
       :match-reference-width="false"
       :keep-alive-content="false"
       panel-variant="solid"
-      panel-background="refraction"
       panel-shadow="soft"
       :panel-radius="16"
       :panel-padding="8"

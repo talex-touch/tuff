@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import type { Component } from 'vue'
 import type { ImagePreviewLoadingPreset } from './types'
 import { onErrorCaptured, shallowRef } from 'vue'
-import { useLazyComponent } from '../../../../utils/use-lazy-component'
+import { useTxFxComponent } from '../../../../utils/surface-provider'
 
-// Internal: loaded on demand so three.js (an optional peer) stays off the static path.
+// Internal: optional FX loading effect resolved via the FX component registry
+// so Layer 1 image-preview has zero static/dynamic import into @talex-touch/tuffex-fx.
 defineOptions({ name: 'TxImagePreviewEffect' })
 
 defineProps<{
@@ -13,23 +13,18 @@ defineProps<{
 }>()
 
 const failed = shallowRef(false)
-const effect = useLazyComponent<Component>(
-  () => import('../../image-generation/src/TxImageGeneration.vue').then(module => module.default),
-  () => {},
-)
+const effectComponent = useTxFxComponent('image-generation')
 
 onErrorCaptured(() => {
   failed.value = true
   return false
 })
-
-effect.load()
 </script>
 
 <template>
   <component
-    :is="effect.component.value"
-    v-if="effect.component.value && !failed"
+    :is="effectComponent"
+    v-if="effectComponent && !failed"
     class="tx-image-preview__effect"
     :preset="preset"
     theme="dark"

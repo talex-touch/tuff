@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { AiSourceItem, AiSuggestion } from '@talex-touch/tuffex/ai-elements'
-import type { TxStreamElementInstance } from '@talex-touch/tuffex/stream-element'
-import type { StreamRevealPreset, StreamState } from '@talex-touch/tuffex/stream-text'
+import type { AiSourceItem, AiSuggestion } from '@talex-touch/tuffex-ai/ai-elements'
+import type { TxStreamElementInstance } from '@talex-touch/tuffex-ai/stream-element'
+import type { StreamRevealPreset, StreamState } from '@talex-touch/tuffex-ai/stream-text'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const { locale } = useI18n()

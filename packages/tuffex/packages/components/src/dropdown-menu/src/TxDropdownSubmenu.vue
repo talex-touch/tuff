@@ -21,7 +21,7 @@ const props = withDefaults(defineProps<DropdownSubmenuProps>(), {
   animation: () => ({}),
 
   panelVariant: 'solid',
-  panelBackground: 'refraction',
+  panelBackground: undefined,
   panelShadow: 'soft',
   panelRadius: 14,
   panelPadding: 6,

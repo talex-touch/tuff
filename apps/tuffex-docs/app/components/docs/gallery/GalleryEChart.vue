@@ -6,7 +6,7 @@ import { computed, defineAsyncComponent } from 'vue'
 const TxEChart = defineAsyncComponent(() => {
   if (import.meta.server)
     return Promise.resolve({ render: () => null } as any)
-  return import('@talex-touch/tuffex/charts/src/echart').then(m => m.TxEChart)
+  return import('@talex-touch/tuffex-charts/charts/src/echart').then(m => m.TxEChart)
 })
 
 const { locale } = useI18n()

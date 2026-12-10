@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { TerminalInstance, TerminalSize } from '@talex-touch/tuffex/terminal'
+import type { TerminalInstance, TerminalSize } from '@talex-touch/tuffex-terminal/terminal'
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 
 const { locale } = useI18n()

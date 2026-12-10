@@ -32,7 +32,23 @@ function isComponentSubpath(componentName: string) {
   return componentName !== 'base.css'
     && componentName !== 'style.css'
     && componentName !== 'utils'
+    && componentName !== 'unocss'
+    && componentName !== 'ai'
     && !componentName.endsWith('.css')
+}
+
+const LAYER_2_PACKAGE_RE = /^(@talex-touch\/tuffex-(?:fx|ai|charts|editors|terminal))\/([a-z0-9-]+)(?:\/(.*))?$/
+
+function layer2StyleSpecifierFromImport(specifier: string): string | undefined {
+  const match = LAYER_2_PACKAGE_RE.exec(specifier)
+  if (!match)
+    return undefined
+  const pkgName = match[1]!
+  const firstSeg = match[2]!
+  const rest = match[3]
+  if (firstSeg === 'style' || firstSeg === 'surface-provider' || rest === 'style.css' || specifier.endsWith('.css'))
+    return undefined
+  return `${pkgName}/${firstSeg}/style.css`
 }
 
 function componentNameFromSpecifier(specifier: string): string | undefined {
@@ -438,20 +454,27 @@ export function tuffexOnDemandStylePlugin(options: TuffexOnDemandStylePluginOpti
           map: null,
         }
       }
-      if (!options.componentDistRoot && !code.includes('@talex-touch/tuffex/'))
+      if (!options.componentDistRoot && !code.includes('@talex-touch/tuffex/') && !code.includes('@talex-touch/tuffex-'))
         return null
       const ast = this.parse(code)
       const componentNames = new Set<string>()
       const existingStyles = new Set<string>()
+      const layer2StylesNeeded = new Set<string>()
+      const existingLayer2Styles = new Set<string>()
       for (const node of ast.body) {
         if (node.type !== 'ImportDeclaration' || typeof node.source.value !== 'string')
           continue
         const style = /^@talex-touch\/tuffex\/([a-z0-9-]+)\/style\.css$/.exec(node.source.value)?.[1]
         if (style)
           existingStyles.add(style)
+        if (/^@talex-touch\/tuffex-(?:fx|ai|charts|editors|terminal)\/[a-z0-9-]+\/style\.css$/.test(node.source.value))
+          existingLayer2Styles.add(node.source.value)
         const name = componentNameFromSpecifier(node.source.value)
         if (name)
           componentNames.add(name)
+        const l2Style = layer2StyleSpecifierFromImport(node.source.value)
+        if (l2Style)
+          layer2StylesNeeded.add(l2Style)
       }
       if (distComponentName) {
         const file = id.split('?')[0]!
@@ -469,19 +492,40 @@ export function tuffexOnDemandStylePlugin(options: TuffexOnDemandStylePluginOpti
         return styleImports ? { code: `${styleImports}\n${code}`, map: null, moduleSideEffects: true } : null
       }
       const closure = closureOf([...componentNames])
-      const styleImports = createStyleImports(closure, existingStyles)
+      const layer1StyleImports = createStyleImports(closure, existingStyles)
+      const layer2StyleImports = [...layer2StylesNeeded]
+        .filter(spec => !existingLayer2Styles.has(spec))
+        .sort()
+        .map(spec => `import '${spec}';`)
+        .join('\n')
+      const styleImports = [layer1StyleImports, layer2StyleImports].filter(Boolean).join('\n')
       for (const name of closure)
         existingStyles.add(name)
-      const dynamicImports = componentImportSites(ast, specifier => componentNameFromSpecifier(specifier))
-      if (componentNames.size || dynamicImports.length)
-        dependents.set(id.split('?')[0]!, [...componentNames, ...dynamicImports.map(site => site.name)])
+      for (const spec of layer2StylesNeeded)
+        existingLayer2Styles.add(spec)
+      const dynamicImports = componentImportSites(ast, (specifier) => {
+        const l1 = componentNameFromSpecifier(specifier)
+        if (l1)
+          return l1
+        const l2 = layer2StyleSpecifierFromImport(specifier)
+        return l2 ? `l2:${l2}` : undefined
+      })
+      const l1DynamicNames = dynamicImports.map(site => site.name).filter(name => !name.startsWith('l2:'))
+      if (componentNames.size || l1DynamicNames.length)
+        dependents.set(id.split('?')[0]!, [...componentNames, ...l1DynamicNames])
       if (!styleImports && !dynamicImports.length)
         return null
-      const rewritten = withStyleImports(code, dynamicImports, name => closureOf([name])
-        .filter(style => !existingStyles.has(style))
-        .map(style => `@talex-touch/tuffex/${style}/style.css`))
+      const rewritten = withStyleImports(code, dynamicImports, (name) => {
+        if (name.startsWith('l2:')) {
+          const spec = name.slice(3)
+          return existingLayer2Styles.has(spec) ? [] : [spec]
+        }
+        return closureOf([name])
+          .filter(style => !existingStyles.has(style))
+          .map(style => `@talex-touch/tuffex/${style}/style.css`)
+      })
       return {
-        code: `${styleImports}\n${rewritten}`,
+        code: styleImports ? `${styleImports}\n${rewritten}` : rewritten,
         map: null,
         ...(styleImports ? { moduleSideEffects: true } : {}),
       }

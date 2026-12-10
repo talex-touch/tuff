@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
+import type { AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
 import type { TxAiToolCallProps } from '../../types'
-import { TxToolCallCard } from '@talex-touch/tuffex/tool-call-card'
+import { TxToolCallCard } from '@talex-touch/tuffex-ai/tool-call-card'
 import TxAiLoadingHint from '../foundation/TxAiLoadingHint.vue'
 
 defineOptions({

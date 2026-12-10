@@ -4,7 +4,7 @@ import type {
   AiMessagePart,
   AiReasoningPart,
   AiToolCallPart,
-} from '@talex-touch/tuffex/ai-elements'
+} from '@talex-touch/tuffex-ai/ai-elements'
 
 /** Trimmed so a step title stays one readable line. */
 const TITLE_LIMIT = 48

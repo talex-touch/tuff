@@ -1,6 +1,6 @@
 import type { ComputedRef } from 'vue'
+import { hasNavigator } from '@talex-touch/tuffex-core'
 import { ref } from 'vue'
-import { hasNavigator } from '@talex-touch/utils/env'
 
 type BetterScroll = any
 

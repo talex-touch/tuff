@@ -91,52 +91,25 @@ import { createToastManager, useVibrate } from '@talex-touch/tuffex/utils'
 
 ## Component Inventory
 
-Current source-of-truth export modules: **207**.
+Current source-of-truth export modules: **119**.
 
-Every module ships in exactly one of three suites, each exposed as its own category entry:
+`@talex-touch/tuffex` is the Layer 1 default install (**Base + Layout Kit**, zero heavy dependencies, ESM-only, default `solid` surface). Specialized domains live in mutually independent Layer 2 packages:
 
-```ts
-import { TxButton } from '@talex-touch/tuffex/base'
-import { TxCommandPalette } from '@talex-touch/tuffex/pro'
-import { TxPromptBar } from '@talex-touch/tuffex/ai'
-```
+- `@talex-touch/tuffex-fx` (49 modules + `<TxSurfaceProvider mode="refraction">` opt-in refraction/glass renderer, `gsap`, optional `three`)
+- `@talex-touch/tuffex-ai` (37 modules: chat, agents, streaming markdown/text, reasoning, tool-call, approval)
+- `@talex-touch/tuffex-charts` (3 modules: `charts`, `spark-chart`, `motion-metric`, `d3-*`, optional `echarts`)
+- `@talex-touch/tuffex-editors` (2 modules: `code-editor`, `markdown-editor`, `@codemirror/*`)
+- `@talex-touch/tuffex-terminal` (1 module: `terminal`, `@xterm/*`)
 
-### base — Basics
+### Core Base & Layout Kit (`@talex-touch/tuffex`)
 
-General, form, layout, navigation, data, feedback and status components. Import from `@talex-touch/tuffex/base`.
-
+- `Layout Kit & Structure (18)`: `page-shell`, `page-header`, `section`, `field`, `container`, `flex`, `grid`, `grid-layout`, `stack`, `splitter`, `scroll`, `collapse`, `card`, `card-item`, `group-block`, `auto-sizer`, `resize-box`, `virtual-list`
 - `General (12)`: `button`, `icon`, `icon-chip`, `surface-icon`, `icon-picker`, `avatar`, `tag`, `badge`, `status-badge`, `kbd`, `divider`, `text`
 - `Form (27)`: `form`, `modal-form`, `drawer-form`, `steps-form`, `input`, `textarea`, `number-input`, `search-input`, `tag-input`, `sensitive-input`, `scrub-field`, `select`, `flat-select`, `search-select`, `tree-select`, `cascader`, `picker`, `date-picker`, `radio`, `flat-radio`, `checkbox`, `switch`, `slider`, `segmented-slider`, `rating`, `file-uploader`, `image-uploader`
-- `Layout (11)`: `container`, `flex`, `grid`, `grid-layout`, `stack`, `splitter`, `scroll`, `collapse`, `card`, `card-item`, `group-block`
-- `Navigation (11)`: `tabs`, `tab-bar`, `nav-bar`, `sidebar-nav`, `breadcrumb`, `steps`, `pagination`, `dropdown-menu`, `flat-dropdown`, `context-menu`, `surface-menu`
-- `Data Display (13)`: `data-table`, `descriptions`, `tree`, `sortable-list`, `timeline`, `transfer`, `stat-card`, `cell-link`, `dot-indicator`, `filter-chips`, `markdown-view`, `image-gallery`, `image-preview`
-- `Feedback (14)`: `dialog`, `modal`, `drawer`, `popover`, `tooltip`, `toast`, `toast-panel`, `alert`, `status-hint`, `progress`, `progress-bar`, `spinner`, `loading-overlay`, `selection-actions`
+- `Navigation & Overlay Primitives (15)`: `tabs`, `tab-bar`, `nav-bar`, `sidebar-nav`, `breadcrumb`, `steps`, `pagination`, `dropdown-menu`, `flat-dropdown`, `context-menu`, `surface-menu`, `base-anchor`, `command-palette`, `search-panel`, `version-capsule`
+- `Data Display (17)`: `data-table`, `diff-table`, `descriptions`, `tree`, `sortable-list`, `timeline`, `transfer`, `stat-card`, `metric-card`, `allocation-bar`, `signal-meter`, `cell-link`, `dot-indicator`, `filter-chips`, `markdown-view`, `image-gallery`, `image-preview`
+- `Feedback & Motion Primitives (17)`: `dialog`, `modal`, `drawer`, `popover`, `tooltip`, `toast`, `toast-panel`, `alert`, `status-hint`, `progress`, `progress-bar`, `spinner`, `loading-overlay`, `selection-actions`, `edge-fade-mask`, `stagger`, `transition`
 - `Status & Empty (13)`: `empty`, `empty-state`, `no-data`, `no-selection`, `search-empty`, `error-state`, `offline-state`, `permission-state`, `guide-state`, `blank-slate`, `loading-state`, `skeleton`, `layout-skeleton`
-
-### pro — Advanced
-
-Advanced interaction, visualization, effects and low-level primitives. Import from `@talex-touch/tuffex/pro`.
-
-- `Interaction (7)`: `command-palette`, `search-panel`, `markdown-editor`, `code-editor`, `terminal`, `virtual-list`, `version-capsule`
-- `Animated controls (3)`: `motion-control`, `motion-form`, `motion-metric`
-- `Visualization (7)`: `charts`, `spark-chart`, `metric-card`, `allocation-bar`, `diff-table`, `signal-meter`, `device-mockup`
-- `Effects (31)`: `glass-surface`, `touch-surface`, `gradient-border`, `outline-border`, `border-beam`, `prism-glow`, `corner-overlay`, `gradual-blur`, `edge-fade-mask`, `glow-text`, `neon-text`, `keyframe-stroke-text`, `tuff-logo-stroke`, `text-morph`, `icon-morph`, `morph`, `text-transformer`, `transition`, `stagger`, `fusion`, `fusion-surface`, `flow-light`, `gradient-ascii`, `crystalized-ball`, `micro-slats`, `liquid`, `flip-overlay`, `fold-page`, `image-generation`, `metal-fx`, `voice-beam`
-- `Motion (16)`: `card-spread`, `carousel-3d`, `data-mosaic`, `deployment-deck`, `distortion-wave`, `flip-book`, `motion`, `motion-button`, `motion-dock`, `motion-loader`, `motion-text`, `motion-transition`, `paper-crumple`, `physics-motion`, `pixel-field`, `voice-ring`
-- `Primitives (5)`: `base-surface`, `base-anchor`, `floating`, `auto-sizer`, `resize-box`
-
-Nexus presents the Motion family in its own documentation suite: Buttons, Controls & Forms, Card Spreads, 3D Carousels, Loaders, Motion Charts, Text & Stroke, Morph & Fluid, Physics, Hover/Pointer/Scroll, and Transitions. Installation stays within `pro` or the component subpaths; there is no fourth suite installer. `TxMonoChart` and `TxDitherChart` use the existing `@talex-touch/tuffex/charts` SVG/d3 entry, with Mono documented under Data and Dither under Motion.
-
-Motion content, chart data and business state come from the caller. Changing text reuses TextMorph and springs reuse the existing shared compiler/integrator. `useMotionActivity` is exported from `/utils` to gate playback on visibility, document activity, KeepAlive and reduced-motion preference; static content remains available while playback is suspended.
-
-### ai — AI
-
-Chat, agent, reasoning and context components for AI-native interfaces. Import from `@talex-touch/tuffex/ai`.
-
-- `Chat (9)`: `chat`, `prompt-bar`, `attachment-tray`, `mode-chip`, `message-actions`, `suggestion-chips`, `choice-card`, `conversation-stream`, `voice-clip`
-- `Agents (11)`: `agents`, `agent-screen`, `agent-trace`, `task-rows`, `tool-call-card`, `tool-chips`, `tool-confirmation`, `approval-card`, `working-indicator`, `bot-avatar`, `miko`
-- `Reasoning (11)`: `ai-elements`, `chain-of-thought`, `reasoning-disclosure`, `thinking-orb`, `matrix-loader`, `stream-element`, `stream-text`, `stream-markdown`, `code-stream`, `inline-citation`, `sources`
-- `Context & Insight (5)`: `context-cards`, `context-indicator`, `insight-cards`, `recommendation-card`, `fine-tune-card`
-- `Flow (1)`: `flowchart`
 
 Reference:
 

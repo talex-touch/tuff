@@ -21,7 +21,7 @@ const props = withDefaults(defineProps<DropdownMenuProps>(), {
   maxHeight: 420,
   unlimitedHeight: false,
   panelVariant: 'solid',
-  panelBackground: 'refraction',
+  panelBackground: undefined,
   panelShadow: 'soft',
   panelRadius: 18,
   panelPadding: 8,

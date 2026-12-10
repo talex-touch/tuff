@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { TxChoroplethMap } from '@talex-touch/tuffex/charts/src/maps'
+import { TxChoroplethMap } from '@talex-touch/tuffex-charts/charts/src/maps'
 import { computed, shallowRef } from 'vue'
 import { useWorldGeo } from './use-world-geo'
 

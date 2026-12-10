@@ -1,5 +1,5 @@
 import type { Component, VNode } from 'vue'
-import type { BaseSurfaceMode } from '../../base-surface/src/types'
+import type { TxBaseSurfaceMode } from '../../../../utils/surface-provider'
 
 declare const trustedDialogHtmlBrand: unique symbol
 
@@ -88,10 +88,10 @@ export interface DialogButton {
  */
 export interface DialogSurfaceProps {
   /**
-   * Material of the panel.
-   * @default 'refraction'
+   * Material of the panel. When omitted, inherits `<TxSurfaceProvider>` (defaults to `'solid'`).
+   * @default 'solid'
    */
-  surface?: BaseSurfaceMode
+  surface?: TxBaseSurfaceMode
 
   /**
    * Colour laid under the material; follows the theme by default.

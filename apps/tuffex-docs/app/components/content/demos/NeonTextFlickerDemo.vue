@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { NeonTextFlicker } from '@talex-touch/tuffex/neon-text'
+import type { NeonTextFlicker } from '@talex-touch/tuffex-fx/neon-text'
 import { computed } from 'vue'
 
 const { locale } = useI18n()

@@ -1,4 +1,4 @@
-import type { StreamMarkdownCodePreview } from '@talex-touch/tuffex/stream-markdown'
+import type { StreamMarkdownCodePreview } from '@talex-touch/tuffex-ai/stream-markdown'
 import type { Ref } from 'vue'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
 import type { SidePanelWorkspaceKind } from './useHomeSidePanel'

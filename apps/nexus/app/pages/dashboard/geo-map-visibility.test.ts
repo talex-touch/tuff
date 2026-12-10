@@ -208,7 +208,7 @@ async function mountPage(page: 'overview' | 'devices', coordinates: [number | nu
     'vue': vue,
     '@talex-touch/tuffex/button': { TxButton: button },
     '@talex-touch/tuffex/checkbox': { TxCheckbox: passive },
-    '@talex-touch/tuffex/charts': { TxBubbleMap: bubbleMap },
+    '@talex-touch/tuffex-charts/charts': { TxBubbleMap: bubbleMap },
     '@talex-touch/tuffex/dropdown-menu': { TxDropdownMenu: dropdown, TxDropdownItem: dropdownItem },
     '@talex-touch/tuffex/empty-state': tuffexEmptyState,
     '@talex-touch/tuffex/input': { TuffInput: passive },

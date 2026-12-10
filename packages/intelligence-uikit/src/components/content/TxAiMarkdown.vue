@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TxAiMarkdownProps } from '../../types'
-import { TxStreamMarkdown } from '@talex-touch/tuffex/stream-markdown'
+import { TxStreamMarkdown } from '@talex-touch/tuffex-ai/stream-markdown'
 import { ref, watch } from 'vue'
 import TxAiReveal from '../foundation/TxAiReveal.vue'
 

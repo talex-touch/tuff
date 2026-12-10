@@ -33,7 +33,7 @@ const props = withDefaults(defineProps<ContextMenuProps>(), {
   animation: () => ({}),
   keepAliveContent: true,
   panelVariant: 'solid',
-  panelBackground: 'refraction',
+  panelBackground: undefined,
   panelShadow: 'medium',
   panelRadius: 14,
   panelPadding: 6,

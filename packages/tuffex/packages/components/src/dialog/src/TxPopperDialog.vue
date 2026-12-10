@@ -13,7 +13,7 @@ import {
 } from 'vue'
 import { createFocusReturn, trapTab } from '../../../../utils/focus-trap'
 import { useZIndexAllocator } from '../../../../utils/z-index-manager'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
+import { TxSurfaceLayer } from '../../../../utils/surface-provider'
 import { TxButton } from '../../button'
 import { useDialogSurface } from './dialog-surface'
 
@@ -31,11 +31,11 @@ const props = withDefaults(defineProps<PopperDialogProps>(), {
   confirmText: 'Confirm',
   comp: undefined,
   render: undefined,
-  surface: 'refraction',
+  surface: undefined,
   surfaceColor: '',
 })
 
-const { surfaceMode, surfaceColor, surfaceOpacity } = useDialogSurface(props)
+const { surfaceColor, surfaceOpacity } = useDialogSurface(props)
 
 const titleId = useId()
 const contentId = useId()
@@ -125,11 +125,12 @@ provide('destroy', destroy)
         @keydown.tab="keepTab"
       >
         <div class="tx-popper-dialog__container">
-          <TxBaseSurface
+          <TxSurfaceLayer
             class="tx-popper-dialog__surface"
-            preset="card"
+            component-name="TxPopperDialog"
+            preset="dialog"
             fake
-            :mode="surfaceMode"
+            :mode="props.surface"
             :color="surfaceColor"
             :opacity="surfaceOpacity"
           />

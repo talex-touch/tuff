@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@talex-touch/tuffex": "workspace:^",
+    "@talex-touch/tuffex-editors": "workspace:^",
     "@talex-touch/unplugin-export-plugin": "workspace:^",
     "@talex-touch/utils": "workspace:^",
     "@vueuse/core": "^14.4.0",

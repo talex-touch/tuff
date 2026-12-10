@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
+import type { AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
 import type { TxAiSegment, TxAiWorkingLabels } from '../../types'
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, reactive, ref, useId, watch } from 'vue'
 import { TxEdgeFadeMask } from '@talex-touch/tuffex/edge-fade-mask'

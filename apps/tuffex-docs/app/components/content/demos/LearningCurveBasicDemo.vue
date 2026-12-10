@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { LearningCurveRun } from '@talex-touch/tuffex/charts'
-import { ChartPalette, TxChartLegendItem, TxLearningCurve } from '@talex-touch/tuffex/charts'
+import type { LearningCurveRun } from '@talex-touch/tuffex-charts/charts'
+import { ChartPalette, TxChartLegendItem, TxLearningCurve } from '@talex-touch/tuffex-charts/charts'
 import { TxSlider } from '@talex-touch/tuffex/slider'
 import { TxSwitch } from '@talex-touch/tuffex/switch'
 import { computed, ref } from 'vue'

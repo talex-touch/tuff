@@ -5,7 +5,7 @@ import type { TabBarEmits, TabBarIndicator, TabBarItem, TabBarSize, TabBarValue 
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useIndicatorBox } from '../../../../utils/use-indicator-box'
 import { useJellyIndicator } from '../../../../utils/use-jelly-indicator'
-import { springSteps } from '../../liquid/src/spring'
+import { springSteps } from '../../../../utils/animation/spring'
 
 defineOptions({ name: 'TxTabBar' })
 

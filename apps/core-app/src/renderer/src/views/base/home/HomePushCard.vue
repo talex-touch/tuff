@@ -1,6 +1,6 @@
 <script lang="ts" name="HomePushCard" setup>
-import type { ChoiceSelectPayload, ChoiceStep } from '@talex-touch/tuffex/choice-card'
-import { TxChoiceCard } from '@talex-touch/tuffex/choice-card'
+import type { ChoiceSelectPayload, ChoiceStep } from '@talex-touch/tuffex-ai/choice-card'
+import { TxChoiceCard } from '@talex-touch/tuffex-ai/choice-card'
 
 /**
  * The card under the composer on an untouched Home: the two-page guide, or 「为你准备」 once there

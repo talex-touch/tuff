@@ -1,6 +1,6 @@
 <script lang="ts" name="HomeVoiceDraft" setup>
 import type { DictationClip } from './useComposerDictation'
-import { TxVoiceClip } from '@talex-touch/tuffex/voice-clip'
+import { TxVoiceClip } from '@talex-touch/tuffex-ai/voice-clip'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { describeDictationNotice } from './dictation-notice'

@@ -1,4 +1,4 @@
-import type { MapGeoJson } from '@talex-touch/tuffex/charts'
+import type { MapGeoJson } from '@talex-touch/tuffex-charts/charts'
 
 /**
  * Inline low-detail world geometry for the docs map gallery specimen.

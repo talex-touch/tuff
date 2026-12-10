@@ -1,3 +1,4 @@
+import type { TxBaseSurfaceMode } from '../../../../utils/surface-provider'
 import type { BaseAnchorAnimationOptions, BaseAnchorClassValue, BaseAnchorPanelCardProps } from '../../base-anchor/src/types'
 
 export type DropdownPlacement
@@ -44,7 +45,7 @@ export interface DropdownMenuProps {
   panelCard?: BaseAnchorPanelCardProps
 
   panelVariant?: 'solid' | 'dashed' | 'plain'
-  panelBackground?: 'pure' | 'mask' | 'blur' | 'glass' | 'refraction' | 'acrylic' | 'mica' | 'flat' | 'plain'
+  panelBackground?: TxBaseSurfaceMode
   panelShadow?: 'none' | 'soft' | 'medium'
   panelRadius?: number
   panelPadding?: number
@@ -97,7 +98,7 @@ export interface DropdownSubmenuProps {
   panelCard?: BaseAnchorPanelCardProps
 
   panelVariant?: 'solid' | 'dashed' | 'plain'
-  panelBackground?: 'pure' | 'mask' | 'blur' | 'glass' | 'refraction' | 'acrylic' | 'mica' | 'flat' | 'plain'
+  panelBackground?: TxBaseSurfaceMode
   panelShadow?: 'none' | 'soft' | 'medium'
   panelRadius?: number
   panelPadding?: number

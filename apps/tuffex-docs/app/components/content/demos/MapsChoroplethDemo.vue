@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { MapGeoJson } from '@talex-touch/tuffex/charts'
-import { TxChoroplethMap } from '@talex-touch/tuffex/charts'
+import type { MapGeoJson } from '@talex-touch/tuffex-charts/charts'
+import { TxChoroplethMap } from '@talex-touch/tuffex-charts/charts'
 import { computed, onMounted, ref, shallowRef } from 'vue'
 
 // `country` joins on the GeoJSON's English names; `iso` names the region in the page's language.

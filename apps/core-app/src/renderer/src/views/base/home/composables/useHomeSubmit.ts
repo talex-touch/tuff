@@ -1,5 +1,5 @@
-import type { AiAttachment } from '@talex-touch/tuffex/ai-elements'
-import type { TxConversationStreamInstance } from '@talex-touch/tuffex/conversation-stream'
+import type { AiAttachment } from '@talex-touch/tuffex-ai/ai-elements'
+import type { TxConversationStreamInstance } from '@talex-touch/tuffex-ai/conversation-stream'
 import type {
   WorkspaceQueueDeliveryMode,
   WorkspaceSubmitDisposition

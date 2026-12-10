@@ -23,7 +23,7 @@ import {
   PROVIDER_ICON_CLASSES,
   PROVIDER_ID_ICON_CLASSES
 } from './src/renderer/src/modules/intelligence/provider-icons'
-import { MARKDOWN_EDITOR_ICON_CLASSES } from '../../packages/tuffex/packages/components/src/markdown-editor/src/toolbar-icons'
+import { MARKDOWN_EDITOR_ICON_CLASSES } from '../../packages/tuffex-editors/src/markdown-editor/src/toolbar-icons'
 
 /**
  * Icon classes that only ever appear inside plain `.ts` modules.
@@ -95,10 +95,7 @@ const BROWSER_TAB_PRESENTATION_MODULE = fileURLToPath(
   new URL('./src/renderer/src/modules/browser-workspace/tab-presentation.ts', import.meta.url)
 )
 const MARKDOWN_EDITOR_ICONS_MODULE = fileURLToPath(
-  new URL(
-    '../../packages/tuffex/packages/components/src/markdown-editor/src/toolbar-icons.ts',
-    import.meta.url
-  )
+  new URL('../../packages/tuffex-editors/src/markdown-editor/src/toolbar-icons.ts', import.meta.url)
 )
 
 export default defineConfig({

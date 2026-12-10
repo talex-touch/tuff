@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { VoiceRingEmotion, VoiceRingState, VoiceRingType } from '@talex-touch/tuffex/voice-ring'
-import { useVoiceRingMicrophone } from '@talex-touch/tuffex/voice-ring'
+import type { VoiceRingEmotion, VoiceRingState, VoiceRingType } from '@talex-touch/tuffex-fx/voice-ring'
+import { useVoiceRingMicrophone } from '@talex-touch/tuffex-fx/voice-ring'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { TxButton, TxVoiceRing } from '#components'
 

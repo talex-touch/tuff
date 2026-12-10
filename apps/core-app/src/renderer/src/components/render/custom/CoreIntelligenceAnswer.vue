@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { TuffItem } from '@talex-touch/utils'
-import type { AiElementMessage } from '@talex-touch/tuffex/ai-elements'
-import { TxAiConversation } from '@talex-touch/tuffex/ai-elements'
+import type { AiElementMessage } from '@talex-touch/tuffex-ai/ai-elements'
+import { TxAiConversation } from '@talex-touch/tuffex-ai/ai-elements'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { ClipboardEvents, CoreBoxEvents } from '@talex-touch/utils/transport/events'

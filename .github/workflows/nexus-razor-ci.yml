@@ -10,6 +10,11 @@ on:
       - 'packages/tuff-intelligence/**'
       - 'packages/tuffex/**'
       - 'packages/tuffex-core/**'
+      - 'packages/tuffex-fx/**'
+      - 'packages/tuffex-ai/**'
+      - 'packages/tuffex-charts/**'
+      - 'packages/tuffex-editors/**'
+      - 'packages/tuffex-terminal/**'
       - 'packages/utils/**'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -27,6 +32,11 @@ on:
       - 'packages/tuff-intelligence/**'
       - 'packages/tuffex/**'
       - 'packages/tuffex-core/**'
+      - 'packages/tuffex-fx/**'
+      - 'packages/tuffex-ai/**'
+      - 'packages/tuffex-charts/**'
+      - 'packages/tuffex-editors/**'
+      - 'packages/tuffex-terminal/**'
       - 'packages/utils/**'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -125,9 +135,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build workspace prerequisites
-        run: |
-          pnpm -C packages/tuffex-core run build
-          pnpm -C packages/tuffex run build
+        run: pnpm run tuffex:build:all
 
       - name: Run unit tests
         run: pnpm -C apps/tuff-web exec vitest run
@@ -196,9 +204,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build workspace prerequisites
-        run: |
-          pnpm -C packages/tuffex-core run build
-          pnpm -C packages/tuffex run build
+        run: pnpm run tuffex:build:all
 
       - name: Typecheck Nexus Console
         run: pnpm -C apps/nexus-console run typecheck

@@ -1,4 +1,4 @@
-import { hasNavigator } from '@talex-touch/utils/env'
+import { hasNavigator } from '@talex-touch/tuffex-core'
 
 interface UADataBrand {
   brand: string

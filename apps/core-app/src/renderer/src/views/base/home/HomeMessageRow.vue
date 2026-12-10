@@ -1,13 +1,16 @@
 <script lang="ts" name="HomeMessageRow" setup>
 import { TxAiAssistantTurn, formatTokenCount } from '@talex-touch/intelligence-uikit'
 import type { TxAiSpeakState, TxAiTurnMetrics } from '@talex-touch/intelligence-uikit'
-import type { CodeRunPayload, StreamMarkdownCodePreview } from '@talex-touch/tuffex/stream-markdown'
-import { TxAttachmentTray } from '@talex-touch/tuffex/attachment-tray'
-import { TxContextChunk, type ContextChunk } from '@talex-touch/tuffex/context-cards'
-import { TxMessageActions } from '@talex-touch/tuffex/message-actions'
-import { TxToolCallCard } from '@talex-touch/tuffex/tool-call-card'
-import { TxVoiceClip } from '@talex-touch/tuffex/voice-clip'
-import type { AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
+import type {
+  CodeRunPayload,
+  StreamMarkdownCodePreview
+} from '@talex-touch/tuffex-ai/stream-markdown'
+import { TxAttachmentTray } from '@talex-touch/tuffex-ai/attachment-tray'
+import { TxContextChunk, type ContextChunk } from '@talex-touch/tuffex-ai/context-cards'
+import { TxMessageActions } from '@talex-touch/tuffex-ai/message-actions'
+import { TxToolCallCard } from '@talex-touch/tuffex-ai/tool-call-card'
+import { TxVoiceClip } from '@talex-touch/tuffex-ai/voice-clip'
+import type { AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
 import { computed, inject, nextTick, ref, unref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useWidgetSandbox } from '~/modules/widget-sandbox/use-widget-sandbox'

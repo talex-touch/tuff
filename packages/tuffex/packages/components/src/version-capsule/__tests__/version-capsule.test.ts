@@ -28,8 +28,10 @@ const PopoverStub = defineComponent({
   `,
 })
 
+const mountedWrappers: Array<ReturnType<typeof mount>> = []
+
 function mountCapsule(props: Record<string, unknown> = {}, slots?: Record<string, string>) {
-  return mount(TxVersionCapsule, {
+  const wrapper = mount(TxVersionCapsule, {
     attachTo: document.body,
     props: {
       version: 'v2.4.13-beta.19',
@@ -46,9 +48,14 @@ function mountCapsule(props: Record<string, unknown> = {}, slots?: Record<string
       },
     },
   })
+  mountedWrappers.push(wrapper)
+  return wrapper
 }
 
 afterEach(() => {
+  while (mountedWrappers.length > 0) {
+    mountedWrappers.pop()?.unmount()
+  }
   document.body.innerHTML = ''
 })
 

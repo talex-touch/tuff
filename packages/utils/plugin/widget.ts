@@ -40,11 +40,13 @@ export const WIDGET_ALLOWED_PACKAGES = [
   "@talex-touch/utils/plugin/sdk",
   "@talex-touch/tuffex",
   "@talex-touch/tuffex/ai-elements",
+  "@talex-touch/tuffex-ai/ai-elements",
 ] as const;
 
 export const WIDGET_ALLOWED_PACKAGE_PREFIXES = [
   "@talex-touch/utils/core-box/",
   "@talex-touch/tuffex/",
+  "@talex-touch/tuffex-ai/",
 ] as const;
 
 export type WidgetAllowedPackage = (typeof WIDGET_ALLOWED_PACKAGES)[number];

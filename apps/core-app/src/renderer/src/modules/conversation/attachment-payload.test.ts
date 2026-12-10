@@ -1,4 +1,4 @@
-import type { AiAttachment } from '@talex-touch/tuffex/ai-elements'
+import type { AiAttachment } from '@talex-touch/tuffex-ai/ai-elements'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { toModelAttachments } from './attachment-payload'
 

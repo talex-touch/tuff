@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DeploymentDeckStage } from '@talex-touch/tuffex'
+import type { DeploymentDeckStage } from '@talex-touch/tuffex-fx/deployment-deck'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 

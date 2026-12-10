@@ -3,7 +3,7 @@ import type { AgentToolConfirmRequest } from '@talex-touch/utils/transport/sdk/d
 import type { WorkspacePendingRun } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
 import type { AgentWorkspaceError } from '~/modules/conversation/useAgentWorkspace'
 import type { DictationClip } from './composer/useComposerDictation'
-import { TxToolConfirmation } from '@talex-touch/tuffex/tool-confirmation'
+import { TxToolConfirmation } from '@talex-touch/tuffex-ai/tool-confirmation'
 import { useI18n } from 'vue-i18n'
 import HomeVoiceDraft from './composer/HomeVoiceDraft.vue'
 import HomeRunApproval from './workspace/HomeRunApproval.vue'

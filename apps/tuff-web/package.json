@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "nuxt dev --port 3220 --host 127.0.0.1",
     "prepare": "nuxt prepare",
-    "build:packages": "pnpm -C \"../../packages/utils\" run build && pnpm -C \"../../packages/tuffex-core\" run build && pnpm -C \"../../packages/tuffex\" run build",
+    "build:packages": "pnpm -C \"../../packages/utils\" run build && pnpm -C \"../..\" run tuffex:build:all",
     "generate:only": "NODE_OPTIONS=\"--max-old-space-size=8192\" nuxt generate",
     "stage:cf": "node scripts/stage-cf-assets.mjs",
     "generate": "NODE_OPTIONS=\"--max-old-space-size=8192\" nuxt generate && node scripts/stage-cf-assets.mjs",
@@ -23,6 +23,7 @@
     "@talex-touch/tuff-business": "workspace:*",
     "@talex-touch/tuffex": "workspace:*",
     "@talex-touch/tuffex-core": "workspace:*",
+    "@talex-touch/tuffex-fx": "workspace:*",
     "@talex-touch/utils": "workspace:*",
     "gsap": "catalog:",
     "h3": "catalog:",

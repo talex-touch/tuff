@@ -1,8 +1,10 @@
+import type {
+  TxBaseSurfaceMode,
+  TxFlowLightVariant,
+  TxTouchSurfaceOptions,
+} from '../../../../utils/surface-provider'
 import type { BadgeVariant } from '../../badge/src/types'
-import type { BaseSurfaceMode } from '../../base-surface/src/types'
-import type { FlowLightVariant } from '../../flow-light/src/types'
 import type { TxIconSource } from '../../icon/src/types'
-import type { TouchSurfaceProps } from '../../touch-surface/src/types'
 
 export type SurfaceIconPresetSize = 'sm' | 'md' | 'lg'
 export type SurfaceIconSize = SurfaceIconPresetSize | number
@@ -11,7 +13,7 @@ export type SurfaceIconSurface = 'none' | 'solid' | 'tinted' | 'blur' | 'glass' 
 
 export type SurfaceIconTone = 'neutral' | 'primary' | 'success' | 'warning' | 'danger' | 'info'
 
-export type SurfaceIconTouchOptions = Omit<TouchSurfaceProps, 'surface' | 'disabled'>
+export type SurfaceIconTouchOptions = TxTouchSurfaceOptions
 
 export type SurfaceIconLabelPlacement
   = | 'bottom'
@@ -49,10 +51,10 @@ export interface SurfaceIconProps {
   tone?: SurfaceIconTone
   /** Switchable surface material backing the icon tile (always rides inside built-in `TxTouchSurface`). @default 'solid' */
   surface?: SurfaceIconSurface
-  /** `TxBaseSurface` mode when `surface="base"`. @default 'refraction' */
-  surfaceMode?: BaseSurfaceMode
-  /** Optional `TxFlowLight` variant forwarded to `TxBaseSurface` (`surface="base"` or `surface="blur"`). @default false */
-  flowLight?: FlowLightVariant | false
+  /** `TxSurfaceLayer` mode when `surface="base"`. @default 'solid' */
+  surfaceMode?: TxBaseSurfaceMode
+  /** Optional flow-light variant forwarded when an FX renderer is registered. @default false */
+  flowLight?: TxFlowLightVariant | false
   /** Extra props forwarded to the underlying `TxBaseSurface` or `TxGlassSurface`. */
   surfaceProps?: Record<string, unknown>
   /** Enables built-in `TxTouchSurface` liquid physics (hover lift, magnetic lean, velocity stretch, press swell). @default true */

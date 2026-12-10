@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { MotionTextItem, MotionTextRevealDirection, MotionTextTrigger, MotionTextVariant, TxMotionTextInstance } from '@talex-touch/tuffex/motion-text'
-import { MOTION_TEXT_VARIANTS, TxMotionText } from '@talex-touch/tuffex/motion-text'
+import type { MotionTextItem, MotionTextRevealDirection, MotionTextTrigger, MotionTextVariant, TxMotionTextInstance } from '@talex-touch/tuffex-fx/motion-text'
+import { MOTION_TEXT_VARIANTS, TxMotionText } from '@talex-touch/tuffex-fx/motion-text'
 import { computed, ref } from 'vue'
 
 const { locale } = useI18n()

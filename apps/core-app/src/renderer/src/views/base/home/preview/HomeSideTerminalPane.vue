@@ -1,7 +1,7 @@
 <script lang="ts" name="HomeSideTerminalPane" setup>
-import type { TerminalInstance, TerminalSize } from '@talex-touch/tuffex/terminal'
+import type { TerminalInstance, TerminalSize } from '@talex-touch/tuffex-terminal/terminal'
 import type { TerminalSessionHandle } from '@talex-touch/utils/transport/sdk/domains/terminal'
-import { TxTerminal } from '@talex-touch/tuffex/terminal'
+import { TxTerminal } from '@talex-touch/tuffex-terminal/terminal'
 import { isElectronRenderer } from '@talex-touch/utils/env'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { createTerminalSdk } from '@talex-touch/utils/transport/sdk/domains/terminal'

@@ -1,20 +1,24 @@
 <script setup lang="ts">
-import type { EmptyStateAction, EmptyStateEmits, EmptyStateProps, EmptyStateSize, EmptyStateVariant } from './types'
+import type { TxSize } from '@talex-touch/tuffex-core'
+import type { EmptyStateAction, EmptyStateEmits, EmptyStateProps, EmptyStateVariant } from './types'
+import { normalizeTxSize } from '@talex-touch/tuffex-core'
 import { computed, useSlots } from 'vue'
 import { TxButton } from '../../button'
 import { TxIcon } from '../../icon'
 import { TxSpinner } from '../../spinner'
+import { TX_EMPTY_STATE_DEFAULTS } from './types'
 
 defineOptions({
   name: 'TxEmptyState',
 })
 
 const props = withDefaults(defineProps<EmptyStateProps>(), {
-  variant: 'empty',
-  layout: 'vertical',
-  align: 'center',
-  size: 'medium',
-  surface: 'plain',
+  preset: undefined,
+  variant: undefined,
+  layout: TX_EMPTY_STATE_DEFAULTS.layout,
+  align: TX_EMPTY_STATE_DEFAULTS.align,
+  size: TX_EMPTY_STATE_DEFAULTS.size,
+  surface: TX_EMPTY_STATE_DEFAULTS.surface,
   actionSize: 'sm',
   loading: false,
 })
@@ -80,7 +84,11 @@ const variantDefaults: Record<EmptyStateVariant, { title: string, description: s
   },
 }
 
-const variantInfo = computed(() => variantDefaults[props.variant])
+const resolvedVariant = computed<EmptyStateVariant>(() => {
+  const candidate = props.preset ?? props.variant ?? TX_EMPTY_STATE_DEFAULTS.preset
+  return candidate in variantDefaults ? candidate : TX_EMPTY_STATE_DEFAULTS.preset
+})
+const variantInfo = computed(() => variantDefaults[resolvedVariant.value])
 const title = computed(() => (props.title !== undefined ? props.title : variantInfo.value.title))
 const description = computed(() => (props.description !== undefined ? props.description : variantInfo.value.description))
 
@@ -116,16 +124,27 @@ const hasIconProp = computed(() => {
   return true
 })
 const showSpinner = computed(() => props.loading && !hasIconSlot.value && !hasIconProp.value)
-const useIllustration = computed(() => props.icon !== null && !hasIconSlot.value && !hasIconProp.value && !showSpinner.value && illustrationVariants.has(props.variant))
-const illustrationVariant = computed(() => (useIllustration.value ? props.variant : ''))
+const useIllustration = computed(() => props.icon !== null && !hasIconSlot.value && !hasIconProp.value && !showSpinner.value && illustrationVariants.has(resolvedVariant.value))
+const illustrationVariant = computed(() => (useIllustration.value ? resolvedVariant.value : ''))
 
-const sizeMap: Record<EmptyStateSize, number> = {
-  small: 28,
-  medium: 36,
-  large: 44,
+const normalizedSize = computed<TxSize>(() =>
+  normalizeTxSize(props.size, 'TxEmptyState', TX_EMPTY_STATE_DEFAULTS.size),
+)
+
+const legacySizeClass = computed(() => {
+  if (props.size === 'small' || props.size === 'medium' || props.size === 'large')
+    return `tx-empty-state--size-${props.size}`
+  return null
+})
+
+const sizeMap: Record<TxSize, number> = {
+  xs: 24,
+  sm: 28,
+  md: 36,
+  lg: 44,
 }
 
-const resolvedIconSize = computed(() => props.iconSize ?? sizeMap[props.size])
+const resolvedIconSize = computed(() => props.iconSize ?? sizeMap[normalizedSize.value])
 
 const showIcon = computed(() => hasIconSlot.value || showSpinner.value || useIllustration.value || !!iconName.value || !!iconSource.value)
 const showTitle = computed(() => !!slots.title || !!title.value)
@@ -143,10 +162,13 @@ function getActionSize(action?: EmptyStateAction) {
     :class="[
       `tx-empty-state--layout-${layout}`,
       `tx-empty-state--align-${align}`,
-      `tx-empty-state--size-${size}`,
-      `tx-empty-state--variant-${variant}`,
+      `tx-empty-state--size-${normalizedSize}`,
+      legacySizeClass,
+      `tx-empty-state--variant-${resolvedVariant}`,
       { 'tx-empty-state--card': surface === 'card' },
     ]"
+    :data-preset="resolvedVariant"
+    :data-size="normalizedSize"
   >
     <div v-if="showIcon" class="tx-empty-state__icon">
       <slot name="icon">
@@ -357,6 +379,7 @@ function getActionSize(action?: EmptyStateAction) {
 <style lang="scss">
 .tx-empty-state {
   width: 100%;
+  min-width: 0;
   display: flex;
   gap: var(--tx-empty-state-gap, 14px);
   padding: var(--tx-empty-state-padding, 20px);
@@ -387,6 +410,15 @@ function getActionSize(action?: EmptyStateAction) {
   text-align: right;
 }
 
+.tx-empty-state--size-xs {
+  --tx-empty-state-gap: 8px;
+  --tx-empty-state-padding: 12px;
+  --tx-empty-state-title-size: 13px;
+  --tx-empty-state-desc-size: 12px;
+  --tx-empty-state-illus-size: 44px;
+}
+
+.tx-empty-state--size-sm,
 .tx-empty-state--size-small {
   --tx-empty-state-gap: 10px;
   --tx-empty-state-padding: 16px;
@@ -395,6 +427,7 @@ function getActionSize(action?: EmptyStateAction) {
   --tx-empty-state-illus-size: 52px;
 }
 
+.tx-empty-state--size-md,
 .tx-empty-state--size-medium {
   --tx-empty-state-gap: 14px;
   --tx-empty-state-padding: 20px;
@@ -403,6 +436,7 @@ function getActionSize(action?: EmptyStateAction) {
   --tx-empty-state-illus-size: 64px;
 }
 
+.tx-empty-state--size-lg,
 .tx-empty-state--size-large {
   --tx-empty-state-gap: 18px;
   --tx-empty-state-padding: 26px;

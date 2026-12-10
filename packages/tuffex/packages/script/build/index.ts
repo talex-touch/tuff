@@ -4,7 +4,7 @@ import autoPrefixer from 'gulp-autoprefixer'
 import * as sassLang from 'sass'
 import { Buffer } from 'node:buffer'
 import { Transform } from 'node:stream'
-import { mkdir, readdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'path'
 import { fileURLToPath } from 'url'
 import { delPath } from './del.ts'
@@ -18,9 +18,10 @@ import '../../../config/env.ts'
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
 
-const componentPath =resolve(__dirname, '../../components')
+const componentPath = resolve(__dirname, '../../components')
 const baseStyleSourcePath = resolve(componentPath, 'style/index.scss')
 const tokensStyleSourcePath = resolve(componentPath, 'style/tokens.scss')
+const mixinsStyleSourcePath = resolve(componentPath, 'style/mixins.scss')
 
 /**
  * Every step writes into a staging directory, whose files are moved over `dist`
@@ -108,18 +109,16 @@ function sass() {
 }
 
 export const buildStyle = () => {
-return src(`${componentPath}/src/**/src/style/**/*.scss`)
-.pipe(sass())
-.pipe(autoPrefixer())
-.pipe(dest(`${distPath()}/lib`))
-.pipe(dest(`${distPath()}/es`))
+  return src(`${componentPath}/src/**/src/style/**/*.scss`)
+    .pipe(sass())
+    .pipe(autoPrefixer())
+    .pipe(dest(`${distPath()}/es`))
 }
 
 export const buildBaseStyle = () => {
   return src([`${componentPath}/style/index.scss`, `${componentPath}/style/tokens.scss`])
     .pipe(sass())
     .pipe(autoPrefixer())
-    .pipe(dest(`${distPath()}/lib`))
     .pipe(dest(`${distPath()}/es`))
 }
 
@@ -158,7 +157,7 @@ export const buildVitePlugin = async () => {
       emptyOutDir: true,
       target: 'node20',
       minify: false,
-      lib: { entry: source, formats: ['es', 'cjs'], fileName: format => `index.${format === 'es' ? 'js' : 'cjs'}` },
+      lib: { entry: source, formats: ['es'], fileName: () => 'index.js' },
       rollupOptions: {
         // Vite is the host's own; everything else here is a node builtin.
         external: (id: string) => id === 'vite' || id.startsWith('node:'),
@@ -190,8 +189,6 @@ async function readBaseStyle(): Promise<string> {
   const generatedCandidates = [
     resolve(distPath(), 'es/index.css'),
     resolve(distPath(), 'es/base.css'),
-    resolve(distPath(), 'lib/index.css'),
-    resolve(distPath(), 'lib/base.css'),
   ]
 
   for (const candidate of generatedCandidates) {
@@ -208,7 +205,6 @@ async function readBaseStyle(): Promise<string> {
 async function readTokensStyle(): Promise<string> {
   const generatedCandidates = [
     resolve(distPath(), 'es/tokens.css'),
-    resolve(distPath(), 'lib/tokens.css'),
   ]
 
   for (const candidate of generatedCandidates) {
@@ -224,35 +220,15 @@ async function readTokensStyle(): Promise<string> {
 
 export const buildStyleEntry = async () => {
   const dist = distPath()
-  await mkdir(dist, { recursive: true })
+  await mkdir(resolve(dist, 'es'), { recursive: true })
   const [baseStyle, tokensStyle] = await Promise.all([readBaseStyle(), readTokensStyle()])
   await Promise.all([
     writeFile(resolve(dist, 'es/base.css'), baseStyle),
-    writeFile(resolve(dist, 'lib/base.css'), baseStyle),
     writeFile(resolve(dist, 'es/tokens.css'), tokensStyle),
-    writeFile(resolve(dist, 'lib/tokens.css'), tokensStyle),
+    copyFile(mixinsStyleSourcePath, resolve(dist, 'es/mixins.scss')),
     rm(resolve(dist, 'es/index.css'), { force: true }),
-    rm(resolve(dist, 'lib/index.css'), { force: true }),
   ])
   await writeFile(resolve(dist, 'style.css'), '@import "./es/components.css";\n')
-}
-
-/**
- * The package declares `"type": "module"`, so Node parses every `.js` under it as
- * ESM — including `dist/lib`, which the component build emits as CommonJS. Any
- * consumer resolving the `require` condition therefore died on load with
- * "exports is not defined in ES module scope".
- *
- * Scoping the subtree with its own manifest is the fix that does not touch the
- * emitted code: renaming to `.cjs` would also mean rewriting every internal
- * `require('./x.js')` specifier the build produces.
- */
-export const writeCjsScopeManifest = async () => {
-  await mkdir(resolve(distPath(), 'lib'), { recursive: true })
-  await writeFile(
-    resolve(distPath(), 'lib/package.json'),
-    `${JSON.stringify({ type: 'commonjs' }, null, 2)}\n`,
-  )
 }
 
 const steps: TaskFunction = series(
@@ -266,7 +242,6 @@ const steps: TaskFunction = series(
   async () => buildComponentStyles(),
   async () => buildStyleEntry(),
   async () => buildVitePlugin(),
-  async () => writeCjsScopeManifest(),
   async () => publishDist(),
 )
 

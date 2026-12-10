@@ -17,10 +17,10 @@ import './TemplateWorkbenchDemo.css'
 // whole script synchronously, with no timers.
 //
 // Every terminal line is simulated and every duration is sample data.
-import type { CodeEditorToolbarAction, CodeEditorToolbarActionKey } from '@talex-touch/tuffex/code-editor'
+import type { CodeEditorToolbarAction, CodeEditorToolbarActionKey } from '@talex-touch/tuffex-editors/code-editor'
 import type { IconChipTone } from '@talex-touch/tuffex/icon-chip'
 import type { StatusTone } from '@talex-touch/tuffex/status-badge'
-import type { TerminalInstance } from '@talex-touch/tuffex/terminal'
+import type { TerminalInstance } from '@talex-touch/tuffex-terminal/terminal'
 import type { TreeKey, TreeNode } from '@talex-touch/tuffex/tree'
 import type { ComponentPublicInstance } from 'vue'
 import { hasDocument, hasNavigator, hasWindow } from '@talex-touch/utils/env'

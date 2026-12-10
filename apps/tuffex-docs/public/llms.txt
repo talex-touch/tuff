@@ -1,0 +1,82 @@
+# TuffEx
+
+> TuffEx v0.9.15 is a modular Vue 3 UI component library with semantic `--tx-*` design tokens, default `solid` surfaces, opt-in optical refraction via `@talex-touch/tuffex-fx`, and a zero-CSS Layout Kit.
+
+## Key Architectural Rules
+
+- Default surface is `solid` (semantic surface + 1px inset ring). Opt into refraction globally via `<TxSurfaceProvider mode="refraction">` from `@talex-touch/tuffex-fx`.
+- Use canonical vocabularies: `TxSize` (`xs | sm | md | lg`), `TxTone` (`neutral | primary | success | warning | danger | info`), `TxVariant` (`solid | soft | outline | ghost`), `TxValidationState` (`default | error | warning | success`).
+- Use semantic UnoCSS utilities from `presetTuffex()` (`bg-tx-*`, `text-tx-*`, `border-tx-*`, `ring-tx-*`). Avoid primitive color palettes, hex literals, and `dark:` prefixes.
+- Never nest `<TxCard>` inside `<TxCard>`; group content with `<TxSection>`.
+
+## Packages
+
+- `@talex-touch/tuffex` (core, 170 components): Base Vue 3 UI primitives and zero-CSS Layout Kit with default solid surfaces and zero heavy dependencies.
+- `@talex-touch/tuffex-fx` (fx, 55 components): Opt-in optical refraction/glass/liquid surfaces, TxSurfaceProvider refraction renderer, motion primitives, 3D, and device mockups.
+- `@talex-touch/tuffex-ai` (ai, 49 components): AI-native chat lists, streaming markdown/text, tool-call cards, reasoning disclosures, approval cards, and agent traces.
+- `@talex-touch/tuffex-charts` (charts, 34 components): D3-powered data visualizations and spark charts themed via --tx-* CSS custom properties.
+- `@talex-touch/tuffex-editors` (editors, 3 components): CodeMirror 6 code editor and rich markdown editor components.
+- `@talex-touch/tuffex-terminal` (terminal, 1 components): Xterm.js interactive terminal emulator component.
+
+## Machine-Readable Registry & CLI
+
+- [Full Component Registry JSON](/api/component-registry.json): Versioned schema with props, defaults, variants, slots, deprecations, blocks, and search indices.
+- `npx tuffex ls [--tier core|fx|ai|charts|editors|terminal|all] [--json]` — List components (defaults to the curated core tier).
+- `npx tuffex doc <ComponentName> [--json]` — Inspect exact import path, props, variants, slots, deprecation warnings, and examples.
+- `npx tuffex blocks` — List zero-CSS copy-paste layout blocks.
+- `npx tuffex add <block-name> [--dir src/components/tuffex-blocks]` — Copy a layout block into your project.
+
+## Core Recommended Components (45)
+
+- `TxAlert` (feedback) — `import { TxAlert } from '@talex-touch/tuffex'`
+- `TxAvatar` (data) — `import { TxAvatar } from '@talex-touch/tuffex'`
+- `TxBadge` (data) — `import { TxBadge } from '@talex-touch/tuffex'`
+- `TxBreadcrumb` (navigation) — `import { TxBreadcrumb } from '@talex-touch/tuffex'`
+- `TxButton` (actions) — `import { TxButton } from '@talex-touch/tuffex'`
+- `TxCard` (surface) — `import { TxCard } from '@talex-touch/tuffex'`
+- `TxCheckbox` (forms) — `import { TxCheckbox } from '@talex-touch/tuffex'`
+- `TxContextMenu` (actions) — `import { TxContextMenu } from '@talex-touch/tuffex'`
+- `TxDataTable` (data) — `import { TxDataTable } from '@talex-touch/tuffex'`
+- `TxDescriptions` (data) — `import { TxDescriptions } from '@talex-touch/tuffex'`
+- `TxDivider` (surface) — `import { TxDivider } from '@talex-touch/tuffex'`
+- `TxDrawer` (feedback) — `import { TxDrawer } from '@talex-touch/tuffex'`
+- `TxDropdownMenu` (actions) — `import { TxDropdownMenu } from '@talex-touch/tuffex'`
+- `TxEmptyState` (feedback) — `import { TxEmptyState } from '@talex-touch/tuffex'`
+- `TxField` (layout) — `import { TxField } from '@talex-touch/tuffex'`
+- `TxFlex` (layout) — `import { TxFlex } from '@talex-touch/tuffex'`
+- `TxForm` (forms) — `import { TxForm } from '@talex-touch/tuffex'`
+- `TxGrid` (layout) — `import { TxGrid } from '@talex-touch/tuffex'`
+- `TxIcon` (actions) — `import { TxIcon } from '@talex-touch/tuffex'`
+- `TxInput` (forms) — `import { TxInput } from '@talex-touch/tuffex'`
+- `TxKbd` (data) — `import { TxKbd } from '@talex-touch/tuffex'`
+- `TxModal` (feedback) — `import { TxModal } from '@talex-touch/tuffex'`
+- `TxPageHeader` (layout) — `import { TxPageHeader } from '@talex-touch/tuffex'`
+- `TxPageShell` (layout) — `import { TxPageShell } from '@talex-touch/tuffex'`
+- `TxPagination` (navigation) — `import { TxPagination } from '@talex-touch/tuffex'`
+- `TxPopover` (feedback) — `import { TxPopover } from '@talex-touch/tuffex'`
+- `TxRadioGroup` (forms) — `import { TxRadioGroup } from '@talex-touch/tuffex'`
+- `TxSearchInput` (forms) — `import { TxSearchInput } from '@talex-touch/tuffex'`
+- `TxSection` (layout) — `import { TxSection } from '@talex-touch/tuffex'`
+- `TxSelect` (forms) — `import { TxSelect } from '@talex-touch/tuffex'`
+- `TxSensitiveInput` (forms) — `import { TxSensitiveInput } from '@talex-touch/tuffex'`
+- `TxSidebarNav` (navigation) — `import { TxSidebarNav } from '@talex-touch/tuffex'`
+- `TxSkeleton` (feedback) — `import { TxSkeleton } from '@talex-touch/tuffex'`
+- `TxSlider` (forms) — `import { TxSlider } from '@talex-touch/tuffex'`
+- `TxSpinner` (feedback) — `import { TxSpinner } from '@talex-touch/tuffex'`
+- `TxStack` (layout) — `import { TxStack } from '@talex-touch/tuffex'`
+- `TxStatCard` (data) — `import { TxStatCard } from '@talex-touch/tuffex'`
+- `TxStatusBadge` (data) — `import { TxStatusBadge } from '@talex-touch/tuffex'`
+- `TxSteps` (navigation) — `import { TxSteps } from '@talex-touch/tuffex'`
+- `TxSwitch` (forms) — `import { TxSwitch } from '@talex-touch/tuffex'`
+- `TxTabs` (navigation) — `import { TxTabs } from '@talex-touch/tuffex'`
+- `TxTag` (data) — `import { TxTag } from '@talex-touch/tuffex'`
+- `TxTextarea` (forms) — `import { TxTextarea } from '@talex-touch/tuffex'`
+- `TxToastHost` (feedback) — `import { TxToastHost } from '@talex-touch/tuffex'`
+- `TxTooltip` (feedback) — `import { TxTooltip } from '@talex-touch/tuffex'`
+
+## Copy-Paste Layout Blocks
+
+- `page-crud` (`page-crud/CrudResourcePage.vue`): Full list-filter-inspect-create resource management page built with TxPageShell, TxPageHeader, TxSection, TxDataTable, TxDrawer, and TxEmptyState with zero custom CSS.
+- `settings-page` (`settings-page/SettingsPage.vue`): Structured multi-section application settings page with form validation, responsive 2-up grids, save/reset bar, and danger zone using TxPageShell, TxSection, TxField, and TxGrid.
+- `detail-drawer` (`detail-drawer/DetailDrawer.vue`): Slide-over resource inspector with read-only metadata summary, inline edit mode, validation, and sticky footer actions built from TxDrawer, TxSection, TxDescriptions, and TxField.
+- `ai-workspace` (`ai-workspace/AiWorkspacePage.vue`): Three-pane AI assistant workspace with thread list navigation, starter prompts, conversation viewport, prompt composer, and inspectable context/trace aside panel.

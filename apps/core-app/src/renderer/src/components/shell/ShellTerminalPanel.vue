@@ -1,5 +1,5 @@
 <script lang="ts" setup name="ShellTerminalPanel">
-import type { TerminalInstance, TerminalSize } from '@talex-touch/tuffex/terminal'
+import type { TerminalInstance, TerminalSize } from '@talex-touch/tuffex-terminal/terminal'
 import type {
   HerdrOscState,
   HerdrStreamClosedPayload,
@@ -12,7 +12,7 @@ import type {
 import type { HerdrDrawerTab, HerdrTabViewMode } from '~/modules/herdr/useHerdrRuntime'
 import { TxDropdownItem, TxDropdownMenu } from '@talex-touch/tuffex/dropdown-menu'
 import { TxKbd } from '@talex-touch/tuffex/kbd'
-import { TxTerminal } from '@talex-touch/tuffex/terminal'
+import { TxTerminal } from '@talex-touch/tuffex-terminal/terminal'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { createTerminalSdk } from '@talex-touch/utils/transport/sdk/domains/terminal'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'

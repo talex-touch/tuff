@@ -3,7 +3,7 @@ import type { FilterChipItem, FilterChipValue } from '@talex-touch/tuffex/filter
 import type { UsageInsights } from '@talex-touch/utils/transport/sdk/domains/intelligence'
 import type { TrendMetric, TrendSeriesStyles } from './audit-trend'
 import { TxCard } from '@talex-touch/tuffex/card'
-import { TxChartLegendItem, TxTimeseriesChart } from '@talex-touch/tuffex/charts'
+import { TxChartLegendItem, TxTimeseriesChart } from '@talex-touch/tuffex-charts/charts'
 import { TxFilterChips } from '@talex-touch/tuffex/filter-chips'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'

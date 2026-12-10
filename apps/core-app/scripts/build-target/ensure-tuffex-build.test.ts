@@ -6,28 +6,34 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 const require = createRequire(import.meta.url)
 
-const { ensureTuffexBuild, shouldSkipTuffexBuild } = require('../ensure-tuffex-build.cjs') as {
-  ensureTuffexBuild: (options: {
-    env?: Record<string, string | undefined>
-    workspaceRoot: string
-    runPackageBuild?: (packageName: string) => void
-  }) => { built: boolean; skipped: boolean; reason: string }
-  shouldSkipTuffexBuild: (options: {
-    env?: Record<string, string | undefined>
-    workspaceRoot: string
-  }) => { skip: boolean; reason: string }
-}
+const { REQUIRED_TUFFEX_PACKAGES, ensureTuffexBuild, shouldSkipTuffexBuild } =
+  require('../ensure-tuffex-build.cjs') as {
+    REQUIRED_TUFFEX_PACKAGES: Array<{ name: string; dir: string; artifacts: string[] }>
+    ensureTuffexBuild: (options: {
+      env?: Record<string, string | undefined>
+      workspaceRoot: string
+      runPackageBuild?: (packageName: string) => void
+    }) => { built: boolean; skipped: boolean; reason: string }
+    shouldSkipTuffexBuild: (options: {
+      env?: Record<string, string | undefined>
+      workspaceRoot: string
+    }) => { skip: boolean; reason: string }
+  }
 
 const tempRoots: string[] = []
+const EXPECTED_PACKAGES = REQUIRED_TUFFEX_PACKAGES.map((pkg) => pkg.name)
 
 function createWorkspaceFixture(withBuiltArtifacts: boolean): string {
   const workspaceRoot = mkdtempSync(path.join(tmpdir(), 'tuff-ensure-tuffex-'))
   tempRoots.push(workspaceRoot)
   if (withBuiltArtifacts) {
-    const esDir = path.join(workspaceRoot, 'packages', 'tuffex', 'dist', 'es')
-    mkdirSync(esDir, { recursive: true })
-    writeFileSync(path.join(esDir, 'index.d.ts'), 'export {}\n')
-    writeFileSync(path.join(esDir, 'index.js'), 'export {}\n')
+    for (const pkg of REQUIRED_TUFFEX_PACKAGES) {
+      for (const rel of pkg.artifacts) {
+        const full = path.join(workspaceRoot, pkg.dir, rel)
+        mkdirSync(path.dirname(full), { recursive: true })
+        writeFileSync(full, 'export {}\n')
+      }
+    }
   }
   return workspaceRoot
 }
@@ -39,7 +45,7 @@ afterEach(() => {
 })
 
 describe('ensureTuffexBuild', () => {
-  it('builds @talex-touch/tuffex for standalone local runs when TUFF_SKIP_TUFFEX_BUILD is unset', () => {
+  it('builds the @talex-touch/tuffex package suite for standalone local runs when TUFF_SKIP_TUFFEX_BUILD is unset', () => {
     const workspaceRoot = createWorkspaceFixture(true)
     const builtPackages: string[] = []
 
@@ -50,10 +56,10 @@ describe('ensureTuffexBuild', () => {
     })
 
     expect(result).toEqual({ built: true, skipped: false, reason: 'flag-not-set' })
-    expect(builtPackages).toEqual(['@talex-touch/tuffex'])
+    expect(builtPackages).toEqual(EXPECTED_PACKAGES)
   })
 
-  it('reuses prebuilt @talex-touch/tuffex artifacts when TUFF_SKIP_TUFFEX_BUILD=1 and dist exists', () => {
+  it('reuses prebuilt @talex-touch/tuffex suite artifacts when TUFF_SKIP_TUFFEX_BUILD=1 and dist exists', () => {
     const workspaceRoot = createWorkspaceFixture(true)
     const builtPackages: string[] = []
 
@@ -67,7 +73,7 @@ describe('ensureTuffexBuild', () => {
     expect(builtPackages).toEqual([])
   })
 
-  it('still builds @talex-touch/tuffex when TUFF_SKIP_TUFFEX_BUILD=1 but dist artifacts are missing', () => {
+  it('still builds the @talex-touch/tuffex package suite when TUFF_SKIP_TUFFEX_BUILD=1 but dist artifacts are missing', () => {
     const workspaceRoot = createWorkspaceFixture(false)
     const builtPackages: string[] = []
 
@@ -82,6 +88,6 @@ describe('ensureTuffexBuild', () => {
     })
 
     expect(result).toEqual({ built: true, skipped: false, reason: 'artifacts-missing' })
-    expect(builtPackages).toEqual(['@talex-touch/tuffex'])
+    expect(builtPackages).toEqual(EXPECTED_PACKAGES)
   })
 })

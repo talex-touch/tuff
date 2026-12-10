@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChartPalette, TxArcSeries, TxChart, TxChartTooltip } from '@talex-touch/tuffex/charts'
+import { ChartPalette, TxArcSeries, TxChart, TxChartTooltip } from '@talex-touch/tuffex-charts/charts'
 import { computed, ref } from 'vue'
 import { CHART_ZH_LABELS } from '../../content/demos/chart-demo-locale'
 

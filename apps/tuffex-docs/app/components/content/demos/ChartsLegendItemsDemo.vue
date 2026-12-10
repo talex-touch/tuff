@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChartPalette, TxChartLegendItem } from '@talex-touch/tuffex/charts'
+import { ChartPalette, TxChartLegendItem } from '@talex-touch/tuffex-charts/charts'
 import { computed, ref } from 'vue'
 
 const { locale } = useI18n()

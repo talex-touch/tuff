@@ -1,4 +1,4 @@
-import type { AiToolCallPart } from '@talex-touch/tuffex/ai-elements'
+import type { AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
 import type { FormSpec, WidgetSpec } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 import { CHART_RESULT_PREFIX, FORM_RESULT_PREFIX, WIDGET_RESULT_PREFIX } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 import type { TxAiToolChartSpec } from '../types'

@@ -7,7 +7,7 @@ import { hasDocument } from '../../../../utils/env'
 import { trapTab } from '../../../../utils/focus-trap'
 import { useReducedMotion } from '../../../../utils/use-reduced-motion'
 import { isTopmostModalDialog } from '../../../../utils/z-index-manager'
-import TxBaseSurface from '../../base-surface/src/TxBaseSurface.vue'
+import { TxSurfaceLayer } from '../../../../utils/surface-provider'
 import { PREVIEW_ICONS } from './icons'
 import ImagePreviewIcon from './ImagePreviewIcon.vue'
 import ImagePreviewMenu from './ImagePreviewMenu.vue'
@@ -48,11 +48,11 @@ const props = withDefaults(defineProps<ImagePreviewProps>(), {
   indicator: 'thumbnails',
   minimap: true,
   bounce: 0.2,
-  maskSurface: 'refraction',
+  maskSurface: undefined,
   maskColor: 'rgb(10, 10, 12)',
   maskOpacity: 0.35,
   maskBlur: 12,
-  controlSurface: 'blur',
+  controlSurface: undefined,
   controlColor: 'rgb(64, 64, 70)',
   controlOpacity: 0.6,
   controlBlur: 16,
@@ -571,7 +571,7 @@ defineExpose({
       @wheel="gestures.onWheel"
       @contextmenu="onContextMenu"
     >
-      <TxBaseSurface class="tx-image-preview__backdrop tx-image-preview__surface" fake v-bind="maskMaterial" aria-hidden="true" />
+      <TxSurfaceLayer class="tx-image-preview__backdrop tx-image-preview__surface" component-name="TxImagePreview" fake v-bind="maskMaterial" aria-hidden="true" />
 
       <div
         ref="stageRef"
@@ -613,7 +613,7 @@ defineExpose({
           <span v-if="count > 1" class="tx-image-preview__counter">{{ counterText }}</span>
         </div>
         <button type="button" class="tx-image-preview__button" :aria-label="closeLabel" @click="requestClose()">
-          <TxBaseSurface class="tx-image-preview__surface tx-image-preview__control-surface" tag="span" fake v-bind="controlMaterial" />
+          <TxSurfaceLayer class="tx-image-preview__surface tx-image-preview__control-surface" component-name="TxImagePreview" tag="span" fake v-bind="controlMaterial" />
           <ImagePreviewIcon :paths="PREVIEW_ICONS.close" />
         </button>
       </div>
@@ -626,7 +626,7 @@ defineExpose({
         :aria-disabled="current <= 0 || undefined"
         @click="step(-1)"
       >
-        <TxBaseSurface class="tx-image-preview__surface tx-image-preview__control-surface" tag="span" fake v-bind="controlMaterial" />
+        <TxSurfaceLayer class="tx-image-preview__surface tx-image-preview__control-surface" component-name="TxImagePreview" tag="span" fake v-bind="controlMaterial" />
         <ImagePreviewIcon :paths="PREVIEW_ICONS.previous" />
       </button>
 
@@ -697,13 +697,13 @@ defineExpose({
         :aria-disabled="current >= count - 1 || undefined"
         @click="step(1)"
       >
-        <TxBaseSurface class="tx-image-preview__surface tx-image-preview__control-surface" tag="span" fake v-bind="controlMaterial" />
+        <TxSurfaceLayer class="tx-image-preview__surface tx-image-preview__control-surface" component-name="TxImagePreview" tag="span" fake v-bind="controlMaterial" />
         <ImagePreviewIcon :paths="PREVIEW_ICONS.next" />
       </button>
 
       <div class="tx-image-preview__status" role="status" aria-live="polite" aria-atomic="true">
         <div v-if="statusText" class="tx-image-preview__status-pill">
-          <TxBaseSurface class="tx-image-preview__surface tx-image-preview__control-surface" fake v-bind="controlMaterial" />
+          <TxSurfaceLayer class="tx-image-preview__surface tx-image-preview__control-surface" component-name="TxImagePreview" fake v-bind="controlMaterial" />
           <span class="tx-image-preview__status-text tx-image-preview__part">{{ statusText }}</span>
         </div>
       </div>

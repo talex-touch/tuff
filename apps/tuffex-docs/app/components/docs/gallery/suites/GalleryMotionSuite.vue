@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DeploymentDeckStage } from '@talex-touch/tuffex'
+import type { DeploymentDeckStage } from '@talex-touch/tuffex-fx/deployment-deck'
 import type { Component } from 'vue'
 import { computed, defineAsyncComponent, onMounted, ref, shallowRef } from 'vue'
 import './GalleryBaseSuite.css'

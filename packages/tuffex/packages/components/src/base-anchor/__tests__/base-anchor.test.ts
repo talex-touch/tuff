@@ -1,15 +1,16 @@
+import type { AnchorTimeline } from '../src/base-anchor-motion'
 import type { BaseAnchorAnimationOptions, BaseAnchorProps } from '../src/types'
 import type { VueWrapper } from '@vue/test-utils'
 import { flushPromises, mount } from '@vue/test-utils'
-import gsap from 'gsap'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, nextTick } from 'vue'
+import { nextTick } from 'vue'
 import { createCubicBezier, createSpringEase } from '../../../../utils/animation/easing'
+import { getAnchorElementTransform, resolveAnchorEase, setBaseAnchorTimelineObserver } from '../src/base-anchor-motion'
 import TxBaseAnchor from '../src/TxBaseAnchor.vue'
+import txBaseAnchorSource from '../src/TxBaseAnchor.vue?raw'
 
-const CardStub = defineComponent({ name: 'TxCard', template: '<div><slot /></div>' })
 const mountedAnchors: Array<{ unmount: () => void }> = []
-const timelines: gsap.core.Timeline[] = []
+const timelines: AnchorTimeline[] = []
 const frames = new Map<number, FrameRequestCallback>()
 let frameId = 0
 let now = 1000
@@ -53,7 +54,7 @@ function mountAnchor(props: BaseAnchorProps = {}, attrs: Record<string, unknown>
       placement: 'bottom',
       disableFlip: true,
       showArrow: false,
-      panelBackground: 'pure',
+      panelBackground: 'solid',
       animation: { type: 'none' },
       virtualReference: { getBoundingClientRect: () => rect(40, 100, 200, 40) },
       ...props,
@@ -62,7 +63,6 @@ function mountAnchor(props: BaseAnchorProps = {}, attrs: Record<string, unknown>
       reference: '<button class="reference-button">Reference</button>',
       default: '<button class="panel-action">Panel action</button>',
     },
-    global: { stubs: { TxCard: CardStub } },
   })
   mountedAnchors.push(wrapper)
   const root = Array.from(document.body.querySelectorAll<HTMLElement>('.tx-base-anchor')).at(-1)!
@@ -122,15 +122,14 @@ beforeEach(() => {
     removeEventListener: () => {},
     dispatchEvent: () => false,
   }))
-  const realTimeline = gsap.timeline.bind(gsap)
-  vi.spyOn(gsap, 'timeline').mockImplementation((options) => {
-    const timeline = realTimeline({ ...options, paused: true })
+  setBaseAnchorTimelineObserver((timeline) => {
+    timeline.pause()
     timelines.push(timeline)
-    return timeline
   })
 })
 
 afterEach(() => {
+  setBaseAnchorTimelineObserver(null)
   while (mountedAnchors.length)
     mountedAnchors.pop()?.unmount()
   for (const timeline of timelines)
@@ -225,6 +224,18 @@ describe('txBaseAnchor', () => {
     expect(anchor.root.style.width).toBe('480px')
     expect(anchor.root.style.maxWidth).toBe('')
   })
+
+  it('insets solid panel surface inside the 1px inset ring without inline border-radius clobbering', async () => {
+    const anchor = mountAnchor({ modelValue: true, panelVariant: 'solid', panelRadius: 20 })
+    await until(() => anchor.clip.style.visibility === 'visible')
+    const surface = anchor.root.querySelector<HTMLElement>('.tx-base-anchor__surface')!
+    expect(surface).toBeTruthy()
+    expect(surface.style.borderRadius).toBe('')
+    expect(surface.style.getPropertyValue('--tx-surface-radius')).toBe('20px')
+
+    expect(txBaseAnchorSource).toMatch(/\.tx-base-anchor__card\.is-solid\s*\{[\s\S]*?--tx-anchor-surface-inset:\s*1px;[\s\S]*?box-shadow:\s*inset 0 0 0 1px var\(--tx-anchor-ring\);/)
+    expect(txBaseAnchorSource).toMatch(/\.tx-base-anchor__surface\s*\{[\s\S]*?inset:\s*var\(--tx-anchor-surface-inset,\s*0px\);[\s\S]*?border-radius:\s*max\(0px,\s*calc\(var\(--tx-card-radius,\s*18px\)\s*-\s*var\(--tx-anchor-surface-inset,\s*0px\)\)\);/)
+  })
 })
 
 describe('txBaseAnchor rendered motion', () => {
@@ -238,14 +249,14 @@ describe('txBaseAnchor rendered motion', () => {
     const springProgress = createSpringEase(10, 0.6)(0.125)
     const sample = type === 'opacity'
       ? Number.parseFloat(anchor.content.style.opacity)
-      : Number(gsap.getProperty(anchor.content, 'scaleX'))
+      : getAnchorElementTransform(anchor.content).scale
     expect(sample).toBeCloseTo(type === 'opacity' ? springProgress : 0.8 + 0.2 * springProgress, 4)
     let peak = 0
     for (let index = 1; index < 40; index++) {
       open.progress(index / 40)
       const value = type === 'opacity'
         ? Number.parseFloat(anchor.content.style.opacity)
-        : Number(gsap.getProperty(anchor.content, 'scaleX'))
+        : getAnchorElementTransform(anchor.content).scale
       peak = Math.max(peak, value)
     }
     if (type !== 'opacity')
@@ -257,20 +268,20 @@ describe('txBaseAnchor rendered motion', () => {
     const eased = createCubicBezier(0.4, 0, 1, 1)(0.5)
     const value = type === 'opacity'
       ? Number.parseFloat(anchor.content.style.opacity)
-      : Number(gsap.getProperty(anchor.content, 'scaleX'))
+      : getAnchorElementTransform(anchor.content).scale
     expect(value).toBeCloseTo(type === 'opacity' ? 1 - eased : 1 - 0.2 * eased, 4)
   })
 
-  it('uses native GSAP easing for the real box rather than replacing it with the spring parser', async () => {
+  it('uses built-in easing curves for the real box rather than replacing them with the spring parser', async () => {
     const anchor = mountAnchor({ modelValue: false, animation: { type: 'expand', duration: 400, closeDuration: 240, ease: 'back.out(2)', closeEase: 'power3.in', scale: 0.8, opacity: 0 } })
     const { timeline: open } = await openTimeline(anchor)
     open.progress(0.5)
-    expect(Number.parseFloat(anchor.clip.style.height)).toBeCloseTo(146 * gsap.parseEase('back.out(2)')(0.5), 4)
+    expect(Number.parseFloat(anchor.clip.style.height)).toBeCloseTo(146 * resolveAnchorEase('back.out(2)')(0.5), 4)
     open.progress(1)
     await drain()
     const { timeline: close } = await closeTimeline(anchor)
     close.progress(0.5)
-    expect(Number.parseFloat(anchor.clip.style.height)).toBeCloseTo(146 * (1 - gsap.parseEase('power3.in')(0.5)), 4)
+    expect(Number.parseFloat(anchor.clip.style.height)).toBeCloseTo(146 * (1 - resolveAnchorEase('power3.in')(0.5)), 4)
   })
 
   it.each([

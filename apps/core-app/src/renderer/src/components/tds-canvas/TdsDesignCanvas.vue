@@ -1,6 +1,6 @@
 <script lang="ts" name="TdsDesignCanvas" setup>
 import { TxPopover } from '@talex-touch/tuffex/popover'
-import { TxTouchSurface } from '@talex-touch/tuffex/touch-surface'
+import { TxTouchSurface } from '@talex-touch/tuffex-fx/touch-surface'
 import { hasDocument, hasWindow, useReducedMotion } from '@talex-touch/tuffex/utils'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { SHELL_MENU_CARD } from '~/components/shell/shell-menu-panel'

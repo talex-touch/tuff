@@ -4,7 +4,7 @@ import type { TxFlatRadioProps, TxFlatRadioSize, TxFlatRadioValue } from './type
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, toRefs, useId, watch } from 'vue'
 import { drawnScale } from '../../../../utils/drawn-scale'
 import { useJellyIndicator } from '../../../../utils/use-jelly-indicator'
-import { springSteps } from '../../liquid/src/spring'
+import { springSteps } from '../../../../utils/animation/spring'
 import { FLAT_RADIO_KEY } from './types'
 
 defineOptions({ name: 'TxFlatRadio' })

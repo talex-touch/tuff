@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { MapGeoJson } from '@talex-touch/tuffex/charts'
-import { TxBubbleMap } from '@talex-touch/tuffex/charts'
+import type { MapGeoJson } from '@talex-touch/tuffex-charts/charts'
+import { TxBubbleMap } from '@talex-touch/tuffex-charts/charts'
 import { computed, onMounted, ref, shallowRef } from 'vue'
 
 interface Colo { city: string, lon: number, lat: number, requests: number }

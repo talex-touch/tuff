@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { writeClipboardText } from '../../../../utils/clipboard'
-import { TxTextTransformer } from '../../text-transformer'
+import { useTxFxComponent } from '../../../../utils/surface-provider'
 
 defineOptions({
   name: 'TxCopyButton',
@@ -53,6 +53,7 @@ const WIDTH_MS = 300
 const EASE_OUT_STRONG = 'cubic-bezier(0.23, 1, 0.32, 1)'
 
 const rootRef = ref<HTMLButtonElement | null>(null)
+const textTransformerComponent = useTxFxComponent('text-transformer')
 const state = ref<CopyState>('idle')
 const copying = ref(false)
 const morphing = ref(false)
@@ -230,7 +231,15 @@ onBeforeUnmount(() => {
         <!-- Between two labels the morph keeps the shared characters and tweens
              its own width; to and from nothing it has neither, so the icon-only
              button crossfades with a blur and FLIPs its width instead. -->
-        <TxTextTransformer :text="shownLabel" :mode="iconOnly ? 'fade' : 'morph'" :duration-ms="300" :blur-px="4" />
+        <component
+          :is="textTransformerComponent"
+          v-if="textTransformerComponent"
+          :text="shownLabel"
+          :mode="iconOnly ? 'fade' : 'morph'"
+          :duration-ms="300"
+          :blur-px="4"
+        />
+        <span v-else class="tx-copy-button__text">{{ shownLabel }}</span>
       </slot>
     </span>
     <!-- A polite live region so screen-reader users hear the outcome; swapping

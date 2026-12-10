@@ -1,9 +1,9 @@
 <script setup lang="ts" generic="T extends SortableListItem">
-import type { ResolvedTransition } from '../../liquid/src/spring'
+import type { ResolvedTransition } from '../../../../utils/animation/spring'
 import type { SortableListEmits, SortableListItem, SortableListLabels, SortableListProps } from './types'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { hasWindow } from '../../../../utils/env'
-import { resolveTransition } from '../../liquid/src/spring'
+import { resolveTransition } from '../../../../utils/animation/spring'
 
 defineOptions({
   name: 'TxSortableList',

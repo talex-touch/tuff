@@ -1,9 +1,21 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
-import TxGlassSurface from '../../glass-surface/src/TxGlassSurface.vue'
+import { defineComponent, h, nextTick } from 'vue'
+import { registerTxFxComponent, resetTxFxComponents } from '../../../../utils/surface-provider'
 import TxSlider from '../src/TxSlider.vue'
 import txSliderSource from '../src/TxSlider.vue?raw'
+
+const MockGlassSurface = defineComponent({
+  name: 'MockGlassSurface',
+  props: [
+    'engine', 'width', 'height', 'borderRadius', 'bezel', 'thickness',
+    'ior', 'refraction', 'zoom', 'dispersion', 'rimSaturation', 'saturation',
+    'rimLight', 'frost', 'backgroundOpacity',
+  ],
+  setup(_props, { attrs, slots }) {
+    return () => h('div', { ...attrs, class: ['mock-glass-surface', attrs.class] }, slots.default?.())
+  },
+})
 
 function setMainMetrics(wrapper: ReturnType<typeof mount>) {
   const main = wrapper.find('.tx-slider__main').element as HTMLElement
@@ -397,7 +409,7 @@ describe('txSlider pill thumb & stylesheet contracts', () => {
     ])
   })
 
-  it('offers the 4-tier TxBaseSurface-aligned thumbVariant split and defaults to refraction', () => {
+  it('offers the 4-tier surface-aligned thumbVariant split and defaults to solid', () => {
     const blurBead = ruleBody(source, '&__blur {')
     expect(blurBead).toContain('backdrop-filter: blur(4px) saturate(1.25);')
 
@@ -406,7 +418,8 @@ describe('txSlider pill thumb & stylesheet contracts', () => {
     expect(varIn(base(), '--_g-cbr')).toBe('1.04')
     expect(varIn(ruleBody(source, '&.is-dark {'), '--_g-cbr')).toBe('1.1')
 
-    expect(mount(TxSlider, { props: { modelValue: 40 } }).classes()).toContain('is-thumb-refraction')
+    expect(mount(TxSlider, { props: { modelValue: 40 } }).classes()).toContain('is-thumb-solid')
+    expect(mount(TxSlider, { props: { modelValue: 40, thumbVariant: 'refraction' } }).classes()).toContain('is-thumb-refraction')
     expect(mount(TxSlider, { props: { modelValue: 40, thumbVariant: 'glass' } }).classes()).toContain('is-thumb-glass')
     expect(mount(TxSlider, { props: { modelValue: 40, thumbVariant: 'blur' } }).classes()).toContain('is-thumb-blur')
     expect(mount(TxSlider, { props: { modelValue: 40, thumbVariant: 'solid' } }).classes()).toContain('is-thumb-solid')
@@ -494,6 +507,7 @@ describe('txSlider Liquid Glass & useLiquidTouch motion', () => {
   })
 
   afterEach(() => {
+    resetTxFxComponents()
     vi.useRealTimers()
     vi.restoreAllMocks()
     document.documentElement.classList.remove('dark', 'light')
@@ -503,16 +517,17 @@ describe('txSlider Liquid Glass & useLiquidTouch motion', () => {
   })
 
   it('wires crystal-clear engine="lens" with clean rest capsule and zero per-frame box resize', async () => {
+    registerTxFxComponent('glass-surface', MockGlassSurface)
     const wrapper = mount(TxSlider, {
       attachTo: document.body,
-      props: { modelValue: 40, showTooltip: false },
+      props: { modelValue: 40, showTooltip: false, thumbVariant: 'refraction' },
     })
     setMainMetrics(wrapper)
     await nextTick()
 
     const surface = wrapper.find('.tx-slider__surface')
     const capsule = wrapper.find('.tx-slider__capsule')
-    const glass = wrapper.findComponent(TxGlassSurface)
+    const glass = wrapper.findComponent(MockGlassSurface)
 
     // Rest state: clean capsule visible, glass lens dormant (opacity driven by --tx-glass-lift = 0).
     expect(surface.classes()).not.toContain('is-glass-active')
@@ -556,9 +571,10 @@ describe('txSlider Liquid Glass & useLiquidTouch motion', () => {
   })
 
   it('integrates useLiquidTouch for PC hover lift/lean and ~1.22x press/drag loupe swell', async () => {
+    registerTxFxComponent('glass-surface', MockGlassSurface)
     const wrapper = mount(TxSlider, {
       attachTo: document.body,
-      props: { modelValue: 40, showTooltip: false },
+      props: { modelValue: 40, showTooltip: false, thumbVariant: 'refraction' },
     })
     setMainMetrics(wrapper)
     await nextTick()
@@ -619,9 +635,10 @@ describe('txSlider Liquid Glass & useLiquidTouch motion', () => {
   })
 
   it('tracks direct drag 1:1 with zero lag while springing smoothly on click-to-jump and keyboard steps', async () => {
+    registerTxFxComponent('glass-surface', MockGlassSurface)
     const wrapper = mount(TxSlider, {
       attachTo: document.body,
-      props: { modelValue: 20, min: 0, max: 100, showTooltip: false },
+      props: { modelValue: 20, min: 0, max: 100, showTooltip: false, thumbVariant: 'refraction' },
     })
     setMainMetrics(wrapper)
     await nextTick()
@@ -699,7 +716,7 @@ describe('txSlider Liquid Glass & useLiquidTouch motion', () => {
       await nextTick()
       mockTouchBodyMetrics(wrapper, 80)
 
-      expect(wrapper.findComponent(TxGlassSurface).exists()).toBe(false)
+      expect(wrapper.findComponent(MockGlassSurface).exists()).toBe(false)
       const capsule = wrapper.find('.tx-slider__capsule')
       const surface = wrapper.find('.tx-slider__surface')
       expect(capsule.classes()).not.toContain('is-hidden')
@@ -745,13 +762,14 @@ describe('txSlider Liquid Glass & useLiquidTouch motion', () => {
   })
 
   it('detects live DOM .dark / data-theme changes via MutationObserver and updates lens rimLight', async () => {
+    registerTxFxComponent('glass-surface', MockGlassSurface)
     const wrapper = mount(TxSlider, {
       attachTo: document.body,
-      props: { modelValue: 40, showTooltip: false },
+      props: { modelValue: 40, showTooltip: false, thumbVariant: 'refraction' },
     })
     await nextTick()
 
-    const glass = wrapper.findComponent(TxGlassSurface)
+    const glass = wrapper.findComponent(MockGlassSurface)
     expect(wrapper.classes()).not.toContain('is-dark')
     const lightRim = glass.props('rimLight') as number
 

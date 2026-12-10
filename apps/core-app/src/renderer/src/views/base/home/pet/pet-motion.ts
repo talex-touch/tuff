@@ -1,4 +1,4 @@
-import type { MikoState } from '@talex-touch/tuffex/miko'
+import type { MikoState } from '@talex-touch/tuffex-ai/miko'
 import type { PetBounds, PetSurface } from './pet-physics'
 import { COMPOSER_INSET, FOOT_PAD, PET_WIDTH } from './pet-physics'
 

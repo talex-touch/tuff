@@ -1,37 +1,9 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import TxScroll from '../src/TxScroll.vue'
 
-const betterScrollMock = vi.hoisted(() => {
-  const instances: BetterScrollMock[] = []
-
-  class BetterScrollMock {
-    static use = vi.fn()
-
-    x = 0
-    y = 0
-    maxScrollX = 0
-    maxScrollY = -1
-    refresh = vi.fn()
-    destroy = vi.fn()
-    scrollTo = vi.fn()
-    on = vi.fn()
-
-    constructor() {
-      instances.push(this)
-    }
-  }
-
-  return { BetterScrollMock, instances }
-})
-
-vi.mock('@better-scroll/core', () => ({ default: betterScrollMock.BetterScrollMock }))
-vi.mock('@better-scroll/scroll-bar', () => ({ default: {} }))
-
 afterEach(() => {
-  betterScrollMock.instances.length = 0
-  betterScrollMock.BetterScrollMock.use.mockClear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -173,127 +145,44 @@ describe('txScroll', () => {
     expect(wrapper.emitted('pulling-down')).toHaveLength(2)
   })
 
-  it('coalesces BetterScroll refresh requests into one animation frame', async () => {
-    let resizeCallback: ResizeObserverCallback | null = null
-    let mutationCallback: MutationCallback | null = null
-    let rafCallback: FrameRequestCallback | null = null
-
-    vi.stubGlobal(
-      'ResizeObserver',
-      vi.fn((callback: ResizeObserverCallback) => {
-        resizeCallback = callback
-        return { observe: vi.fn(), disconnect: vi.fn() }
-      }),
-    )
-    vi.stubGlobal(
-      'MutationObserver',
-      vi.fn((callback: MutationCallback) => {
-        mutationCallback = callback
-        return { observe: vi.fn(), disconnect: vi.fn() }
-      }),
-    )
-
-    const requestAnimationFrameMock = vi.fn((callback: FrameRequestCallback) => {
-      rafCallback = callback
-      return 1
-    })
-    const cancelAnimationFrameMock = vi.fn()
-    vi.stubGlobal('requestAnimationFrame', requestAnimationFrameMock)
-    vi.stubGlobal('cancelAnimationFrame', cancelAnimationFrameMock)
-    Object.defineProperty(window, 'requestAnimationFrame', {
-      configurable: true,
-      value: requestAnimationFrameMock,
-    })
-    Object.defineProperty(window, 'cancelAnimationFrame', {
-      configurable: true,
-      value: cancelAnimationFrameMock,
-    })
-
-    const wrapper = mount(TxScroll, {
-      props: {
-        nativeAutoFallback: false,
-      },
-    })
-
-    await nextTick()
-    await flushPromises()
-    await nextTick()
-
-    const betterScroll = betterScrollMock.instances[0]
-    expect(betterScroll).toBeTruthy()
-
-    expect(requestAnimationFrameMock).toHaveBeenCalledTimes(1)
-    rafCallback?.(0)
-    betterScroll.refresh.mockClear()
-    requestAnimationFrameMock.mockClear()
-    rafCallback = null
-
-    resizeCallback?.([], {} as ResizeObserver)
-    mutationCallback?.([], {} as MutationObserver)
-    resizeCallback?.([], {} as ResizeObserver)
-
-    expect(requestAnimationFrameMock).toHaveBeenCalledTimes(1)
-    expect(betterScroll.refresh).not.toHaveBeenCalled()
-
-    rafCallback?.(16)
-    expect(betterScroll.refresh).toHaveBeenCalledTimes(1)
-
-    wrapper.unmount()
-  })
-
-  it('clamps a top over-scroll bounce to scrollTop 0 instead of mirroring the offset', async () => {
-    const wrapper = mount(TxScroll, {
-      props: {
-        nativeAutoFallback: false,
-      },
-    })
-
-    await nextTick()
-    await flushPromises()
-    await nextTick()
-
-    const betterScroll = betterScrollMock.instances[0]
-    expect(betterScroll).toBeTruthy()
-
-    const scrollHandler = betterScroll.on.mock.calls.find(call => call[0] === 'scroll')?.[1] as
-      | ((pos: { x: number, y: number }) => void)
-      | undefined
-    expect(scrollHandler).toBeTypeOf('function')
-
-    // Normal downward scroll: BetterScroll reports a negative translate offset,
-    // which must surface as a positive scrollTop.
-    scrollHandler!({ x: -4, y: -10 })
-    expect(wrapper.emitted('scroll')?.at(-1)?.[0]).toEqual({ scrollTop: 10, scrollLeft: 4 })
-
-    // Over-scroll bounce past the top pushes pos.y positive; it must clamp to 0
-    // rather than mirror into a positive scrollTop (the old Math.abs bug).
-    scrollHandler!({ x: 3, y: 6 })
-    expect(wrapper.emitted('scroll')?.at(-1)?.[0]).toEqual({ scrollTop: 0, scrollLeft: 0 })
-  })
-
-  it('does not rebuild BetterScroll when re-rendered with an equal inline options literal', async () => {
+  it('uses unified native scrolling even when legacy nativeAutoFallback=false or options prop is passed', async () => {
     const wrapper = mount(TxScroll, {
       props: {
         nativeAutoFallback: false,
         options: { tap: true },
       },
+      slots: { default: '<p>Scrollable</p>' },
     })
 
     await nextTick()
-    await flushPromises()
-    await nextTick()
+    expect(wrapper.classes()).toContain('is-native')
+    const native = wrapper.find('.tx-scroll__native').element as HTMLElement
+    expect(native).toBeTruthy()
 
-    expect(betterScrollMock.instances).toHaveLength(1)
-    const first = betterScrollMock.instances[0]
-
-    // A parent re-render passing a fresh literal of identical content must not
-    // tear down and re-create BetterScroll (which would drop scroll position).
+    // Re-rendering with an equal inline options literal preserves the scroll element & position.
+    native.scrollTop = 42
     await wrapper.setProps({ options: { tap: true } })
     await nextTick()
-    await flushPromises()
-    await nextTick()
+    expect((wrapper.find('.tx-scroll__native').element as HTMLElement)).toBe(native)
+    expect(native.scrollTop).toBe(42)
 
-    expect(betterScrollMock.instances).toHaveLength(1)
-    expect(first.destroy).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('clamps negative over-scroll bounce offsets to 0 on native scroll events', async () => {
+    const wrapper = mount(TxScroll)
+    const native = wrapper.find('.tx-scroll__native').element as HTMLElement
+
+    Object.defineProperty(native, 'scrollTop', { configurable: true, value: -12 })
+    Object.defineProperty(native, 'scrollLeft', { configurable: true, value: -5 })
+    await wrapper.find('.tx-scroll__native').trigger('scroll')
+    expect(wrapper.emitted('scroll')?.at(-1)?.[0]).toEqual({ scrollTop: 0, scrollLeft: 0 })
+
+    Object.defineProperty(native, 'scrollTop', { configurable: true, value: 18 })
+    Object.defineProperty(native, 'scrollLeft', { configurable: true, value: 6 })
+    await wrapper.find('.tx-scroll__native').trigger('scroll')
+    expect(wrapper.emitted('scroll')?.at(-1)?.[0]).toEqual({ scrollTop: 18, scrollLeft: 6 })
+
+    wrapper.unmount()
   })
 })

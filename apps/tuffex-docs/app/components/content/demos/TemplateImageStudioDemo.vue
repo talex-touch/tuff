@@ -17,10 +17,10 @@ import './TemplateImageStudioDemo.css'
 //   has no reduced-motion mode, so under reduced motion tiles are plain images.
 // - Playback starts from the frame's `@enter`: it picks a style and a ratio,
 //   types a prompt and presses Generate. Any reader input takes over.
-import type { AiSuggestion } from '@talex-touch/tuffex/ai-elements'
+import type { AiSuggestion } from '@talex-touch/tuffex-ai/ai-elements'
 import type { TxFlatRadioValue } from '@talex-touch/tuffex/flat-radio'
 import type { TxFlatSelectValue } from '@talex-touch/tuffex/flat-select'
-import type { ImageGenerationCycleEvent, ImageGenerationHandle, ImageGenerationPreset } from '@talex-touch/tuffex/image-generation'
+import type { ImageGenerationCycleEvent, ImageGenerationHandle, ImageGenerationPreset } from '@talex-touch/tuffex-fx/image-generation'
 import type { ImagePreviewItem } from '@talex-touch/tuffex/image-preview'
 import type { SegmentedSliderSegment } from '@talex-touch/tuffex/segmented-slider'
 import { hasDocument, hasNavigator, hasWindow } from '@talex-touch/utils/env'

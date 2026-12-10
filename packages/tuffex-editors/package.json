@@ -1,0 +1,116 @@
+{
+  "name": "@talex-touch/tuffex-editors",
+  "version": "0.9.15",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "author": "TalexDreamSoul<TalexDreamSoul@gmail.com>",
+  "description": "TuffEx Editors — CodeMirror-powered code editor and rich/source markdown editor components for Vue 3.",
+  "license": "(MIT AND Apache-2.0 AND ISC)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/talex-touch/tuff.git",
+    "directory": "packages/tuffex-editors"
+  },
+  "homepage": "https://tuff.tagzxia.com",
+  "bugs": "https://github.com/talex-touch/tuff/issues",
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "tuff",
+    "tuffex",
+    "tuffex-editors",
+    "talex-touch",
+    "vue3",
+    "codemirror",
+    "code-editor",
+    "markdown-editor"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "**/*.css",
+    "**/*.scss"
+  ],
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json",
+    "./style.css": "./dist/style.css",
+    "./*/style.css": "./dist/*/style.css",
+    "./*": {
+      "types": "./dist/*/index.d.ts",
+      "import": "./dist/*/index.js"
+    }
+  },
+  "files": [
+    "README.md",
+    "dist"
+  ],
+  "scripts": {
+    "prepublishOnly": "pnpm run build",
+    "build": "vite build && node ./scripts/build-styles.mjs",
+    "dev": "vite build --watch",
+    "lint": "eslint --cache --max-warnings=0 --no-warn-ignored .",
+    "test": "vitest run --passWithNoTests",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "@shikijs/engine-javascript": "^4.4.2",
+    "katex": "~0.18.10",
+    "shiki": "^4.4.2",
+    "vue": "^3.5.27"
+  },
+  "peerDependenciesMeta": {
+    "@shikijs/engine-javascript": {
+      "optional": true
+    },
+    "katex": {
+      "optional": true
+    },
+    "shiki": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.10.4",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-yaml": "^6.1.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/search": "^6.7.1",
+    "@codemirror/state": "^6.7.1",
+    "@codemirror/view": "^6.43.6",
+    "@lezer/highlight": "^1.2.3",
+    "@talex-touch/tuffex": "workspace:^",
+    "@talex-touch/tuffex-core": "workspace:^",
+    "@talex-touch/utils": "workspace:^",
+    "dompurify": "^3.5.1",
+    "marked": "catalog:",
+    "yaml": "^2.9.0"
+  },
+  "devDependencies": {
+    "@shikijs/engine-javascript": "^4.4.2",
+    "@types/katex": "^0.16.8",
+    "@types/node": "catalog:dev",
+    "@vitejs/plugin-vue": "^6.0.7",
+    "@vue/test-utils": "^2.4.11",
+    "jsdom": "^26.1.0",
+    "katex": "~0.18.10",
+    "sass": "^1.101.0",
+    "shiki": "^4.4.2",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.6",
+    "vite-plugin-dts": "^4.5.4",
+    "vitest": "^3.2.7",
+    "vue": "catalog:frontend",
+    "vue-tsc": "^3.3.6"
+  }
+}

@@ -1,4 +1,5 @@
 import type { DefineTxElementOptions, TxCustomElementConstructor, TxElementBundle } from '../runtime/factory'
+import { registerTuffexFxSurface } from '@tuffex-fx-src/surface-provider'
 import { AI_A_BUNDLES } from './ai-a'
 import { AI_BC_BUNDLES } from './ai-bc'
 import { AI_D_BUNDLES } from './ai-d'
@@ -56,6 +57,7 @@ export interface RegisterTuffexElementsOptions extends Omit<DefineTxElementOptio
 export function registerTuffexElements(
   options: RegisterTuffexElementsOptions = {},
 ): Record<string, TxCustomElementConstructor> {
+  registerTuffexFxSurface()
   const prefix = (options.prefix ?? 'tx').replace(/-+$/, '')
   const includeSet = options.include ? new Set(options.include) : null
   const excludeSet = options.exclude ? new Set(options.exclude) : null

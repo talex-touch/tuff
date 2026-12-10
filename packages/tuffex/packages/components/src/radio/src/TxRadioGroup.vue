@@ -3,7 +3,7 @@ import type { ComponentPublicInstance } from 'vue'
 import type { TxRadioGroupProps, TxRadioIndicatorVariant, TxRadioValue } from './types'
 import { computed, provide, ref, shallowRef, toRefs } from 'vue'
 import { useTxFormField } from '../../../../utils/form-field'
-import { TxGlassSurface } from '../../glass-surface'
+import { useTxFxComponent } from '../../../../utils/surface-provider'
 import { useRadioGroupIndicator } from './radio-group-indicator'
 import { useRadioGroupModel } from './radio-group-model'
 
@@ -71,6 +71,7 @@ const updateModelOnSettled = computed(() => {
 })
 
 const groupRef = ref<HTMLElement | null>(null)
+const glassSurfaceComponent = useTxFxComponent('glass-surface')
 const refractionSurfaceRef = ref<ComponentPublicInstance | HTMLElement | null>(null)
 const glassSurfaceRef = ref<HTMLElement | null>(null)
 const blurSurfaceRef = ref<HTMLElement | null>(null)
@@ -198,7 +199,9 @@ provide('tx-radio-group', ctx)
       :style="refractionCarrierStyle"
       aria-hidden="true"
     >
-      <TxGlassSurface
+      <component
+        :is="glassSurfaceComponent"
+        v-if="glassSurfaceComponent"
         ref="refractionSurfaceRef"
         class="tx-radio-group__indicator-refraction"
         engine="lens"
@@ -216,6 +219,11 @@ provide('tx-radio-group', ctx)
         :saturation="glassLensProps.saturation"
         :frost="glassLensProps.frost"
         :background-opacity="0"
+      />
+      <span
+        v-else
+        ref="refractionSurfaceRef"
+        class="tx-radio-group__indicator-refraction tx-radio-group__indicator-glass"
       />
     </div>
 
