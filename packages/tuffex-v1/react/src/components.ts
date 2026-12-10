@@ -29,6 +29,7 @@ import {
   connectTabs,
   connectText,
   focusDialogContainer,
+  getDeepActiveElement,
   handleDialogKeyDown,
   handleSelectKeyDown,
   handleSwitchKeyDown,
@@ -247,19 +248,18 @@ export function TxTabs(props: TxTabsProps) {
 
   useEffect(() => {
     const target = pendingFocusRef.current
-    if (target) {
-      pendingFocusRef.current = null
-      triggerRefs.current.get(target)?.focus()
-    }
-  }, [api.activeValue])
+    if (!target)
+      return
+    pendingFocusRef.current = null
+    if (api.activeValue === target)
+      triggerRefs.current.get(api.activeValue)?.focus()
+  })
 
   const selectTab = (next: string, moveFocus = false) => {
     if (moveFocus)
       pendingFocusRef.current = next
     setInnerValue(next)
     props.onChange?.(next)
-    if (moveFocus && props.value !== undefined)
-      triggerRefs.current.get(next)?.focus()
   }
 
   return createElement(
@@ -475,7 +475,8 @@ export function TxDialog(props: TxDialogProps) {
                 props.onClose?.()
                 return
               }
-              trapDialogTabKey(event, panelRef.current, globalThis.document?.activeElement ?? null)
+              const domRoot = (panelRef.current?.getRootNode?.() ?? globalThis.document) as Document | ShadowRoot | null
+              trapDialogTabKey(event, panelRef.current, getDeepActiveElement(domRoot))
             },
           },
           createElement(

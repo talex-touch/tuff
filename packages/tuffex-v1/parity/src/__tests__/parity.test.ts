@@ -505,10 +505,15 @@ describe('tuffEx 1.0 Cross-Framework Parity (Vue 3 vs React 19 vs Native Shadow 
 
     const wcAlpha = wcTabs.shadowRoot!.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!
     wcAlpha.focus()
-    wcTabs.shadowRoot!.querySelector('[role="tablist"]')!.dispatchEvent(
+    wcAlpha.dispatchEvent(
       new globalThis.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
     )
     expect(wcTabs.shadowRoot!.activeElement?.getAttribute('data-value')).toBe('beta')
+    // Second ArrowRight from the newly focused trigger wraps back to alpha (skipping disabled)
+    ;(wcTabs.shadowRoot!.activeElement as HTMLElement).dispatchEvent(
+      new globalThis.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    )
+    expect(wcTabs.shadowRoot!.activeElement?.getAttribute('data-value')).toBe('alpha')
 
     // 3. Dialog modal lifecycle: moves focus inside panel on open, traps Tab, restores focus on Escape close
     const opener = globalThis.document.createElement('button')
@@ -524,11 +529,11 @@ describe('tuffEx 1.0 Cross-Framework Parity (Vue 3 vs React 19 vs Native Shadow 
     const reactModalHost = mountReact(createElement(ReactModalHarness))
     const reactPanel = reactModalHost.querySelector('[role="dialog"]') as HTMLElement
     expect(globalThis.document.activeElement).toBe(reactPanel)
+    const tabEvent = new globalThis.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
     act(() => {
-      reactModalHost.querySelector('[data-tx-part="backdrop"]')!.dispatchEvent(
-        new globalThis.KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
-      )
+      reactModalHost.querySelector('[data-tx-part="backdrop"]')!.dispatchEvent(tabEvent)
     })
+    expect(tabEvent.defaultPrevented).toBe(true)
     expect(globalThis.document.activeElement).toBe(reactPanel)
     act(() => {
       reactModalHost.querySelector('[data-tx-part="backdrop"]')!.dispatchEvent(

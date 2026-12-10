@@ -343,9 +343,10 @@ export interface TabsMachineProps {
 export function connectTabs(props: TabsMachineProps) {
   const baseId = props.id && props.id.trim().length > 0 ? props.id.trim() : 'tx-tabs'
   const orientation = props.orientation ?? 'horizontal'
-  const activeValue = props.items.some(item => item.value === props.value && !item.disabled)
-    ? props.value
-    : (props.items.find(item => !item.disabled)?.value ?? '')
+  const activeItem
+    = props.items.find(item => item.value === props.value && !item.disabled)
+      ?? props.items.find(item => !item.disabled)
+  const activeValue = activeItem?.value ?? ''
 
   return {
     activeValue,
@@ -360,7 +361,7 @@ export function connectTabs(props: TabsMachineProps) {
       'data-tx-part': 'list',
     }),
     getTriggerProps(item: TabItemSpec) {
-      const selected = item.value === activeValue
+      const selected = activeItem !== undefined && !item.disabled && item.value === activeItem.value
       const triggerId = `${baseId}-tab-${item.value}`
       const panelId = `${baseId}-panel-${item.value}`
       return compactAttrs({
@@ -378,7 +379,7 @@ export function connectTabs(props: TabsMachineProps) {
       })
     },
     getPanelProps(item: TabItemSpec) {
-      const selected = item.value === activeValue
+      const selected = activeItem !== undefined && !item.disabled && item.value === activeItem.value
       const triggerId = `${baseId}-tab-${item.value}`
       const panelId = `${baseId}-panel-${item.value}`
       return compactAttrs({
@@ -671,22 +672,86 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',')
 
+export function getDeepActiveElement(
+  root: Document | ShadowRoot | null | undefined,
+): Element | null {
+  let current: Element | null = root?.activeElement ?? null
+  const visited = new Set<Element>()
+  while (current && !visited.has(current)) {
+    visited.add(current)
+    const shadowActive = current.shadowRoot?.activeElement ?? null
+    if (!shadowActive || shadowActive === current)
+      break
+    current = shadowActive
+  }
+  return current
+}
+
+function isTabbableElement(el: HTMLElement): boolean {
+  if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true' || el.hasAttribute('disabled'))
+    return false
+  const rawTabIndex = el.getAttribute('tabindex')
+  if (rawTabIndex !== null) {
+    const parsed = Number.parseInt(rawTabIndex, 10)
+    if (Number.isNaN(parsed) || parsed < 0)
+      return false
+    return true
+  }
+  return el.matches(FOCUSABLE_SELECTOR)
+}
+
+function collectComposedFocusables(
+  node: ParentNode,
+  seen: Set<HTMLElement>,
+  out: HTMLElement[],
+): void {
+  const children = Array.from(node.children ?? []) as HTMLElement[]
+  for (const child of children) {
+    if (child.hasAttribute('hidden') || child.getAttribute('aria-hidden') === 'true')
+      continue
+    if (child.tagName === 'SLOT' && typeof (child as HTMLSlotElement).assignedElements === 'function') {
+      const assigned = (child as HTMLSlotElement).assignedElements({ flatten: true }) as HTMLElement[]
+      for (const slotted of assigned) {
+        if (slotted.hasAttribute('hidden') || slotted.getAttribute('aria-hidden') === 'true')
+          continue
+        if (isTabbableElement(slotted) && !seen.has(slotted)) {
+          seen.add(slotted)
+          out.push(slotted)
+        }
+        if (slotted.shadowRoot)
+          collectComposedFocusables(slotted.shadowRoot, seen, out)
+        collectComposedFocusables(slotted, seen, out)
+      }
+      continue
+    }
+    if (isTabbableElement(child) && !seen.has(child)) {
+      seen.add(child)
+      out.push(child)
+    }
+    if (child.shadowRoot)
+      collectComposedFocusables(child.shadowRoot, seen, out)
+    collectComposedFocusables(child, seen, out)
+  }
+}
+
 export function getFocusableElements(roots: readonly (ParentNode | null | undefined)[]): HTMLElement[] {
   const seen = new Set<HTMLElement>()
-  const out: HTMLElement[] = []
+  const collected: HTMLElement[] = []
   for (const root of roots) {
     if (!root)
       continue
-    for (const el of Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))) {
-      if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true')
-        continue
-      if (!seen.has(el)) {
-        seen.add(el)
-        out.push(el)
-      }
-    }
+    collectComposedFocusables(root, seen, collected)
   }
-  return out
+  // Sort by HTML sequential focus navigation order: positive tabindex ascending first, then 0 in DOM order.
+  return collected
+    .map((el, order) => {
+      const raw = el.getAttribute('tabindex')
+      const parsed = raw !== null ? Number.parseInt(raw, 10) : 0
+      const tabOrder = !Number.isNaN(parsed) && parsed > 0 ? parsed : Number.POSITIVE_INFINITY
+      return { el, order, tabOrder }
+    })
+    .sort((a, b) => (a.tabOrder - b.tabOrder) || (a.order - b.order))
+    .map(entry => entry.el)
 }
 
 export function focusDialogContainer(

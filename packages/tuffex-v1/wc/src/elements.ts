@@ -29,6 +29,7 @@ import {
   connectText,
   createTxId,
   focusDialogContainer,
+  getDeepActiveElement,
   handleDialogKeyDown,
   handleSelectKeyDown,
   handleSwitchKeyDown,
@@ -98,10 +99,47 @@ export class TxButtonElement extends TxElement {
   static observedAttributes = ['variant', 'tone', 'size', 'type', 'disabled', 'loading', 'block', 'aria-label']
   private readonly internals: ElementInternals | null
   private buttonEl: HTMLButtonElement | null = null
+  private fieldsetDisabled = false
 
   constructor() {
     super()
     this.internals = attachFormInternals(this)
+  }
+
+  formDisabledCallback(disabled: boolean): void {
+    this.fieldsetDisabled = disabled
+    if (this.isConnected)
+      this.render()
+  }
+
+  private resolveForm(): HTMLFormElement | null {
+    if (this.internals && 'form' in this.internals)
+      return this.internals.form
+    if (this.hasAttribute('form'))
+      return null
+    return this.closest('form')
+  }
+
+  private activateFormAction(): void {
+    if (this.getBoolAttr('disabled') || this.fieldsetDisabled || this.getBoolAttr('loading'))
+      return
+    const kind = this.getStrAttr<'button' | 'submit' | 'reset'>('type') ?? 'button'
+    if (kind !== 'submit' && kind !== 'reset')
+      return
+    const form = this.resolveForm()
+    if (!form)
+      return
+    const formProto = globalThis.HTMLFormElement?.prototype
+    if (kind === 'submit') {
+      if (typeof formProto?.requestSubmit === 'function')
+        formProto.requestSubmit.call(form)
+    }
+    else {
+      if (typeof formProto?.reset === 'function')
+        formProto.reset.call(form)
+      else
+        form.reset()
+    }
   }
 
   protected render(): void {
@@ -109,24 +147,18 @@ export class TxButtonElement extends TxElement {
     if (!this.buttonEl) {
       this.buttonEl = doc.createElement('button')
       this.buttonEl.append(doc.createElement('slot'))
-      this.buttonEl.addEventListener('click', () => {
-        if (this.getBoolAttr('disabled') || this.getBoolAttr('loading'))
+      this.buttonEl.addEventListener('click', (innerEvent: MouseEvent) => {
+        if (innerEvent.defaultPrevented)
           return
-        const kind = this.getStrAttr<'button' | 'submit' | 'reset'>('type') ?? 'button'
-        if (kind !== 'submit' && kind !== 'reset')
+        if (this.getBoolAttr('disabled') || this.fieldsetDisabled || this.getBoolAttr('loading'))
           return
-        const form = this.internals?.form ?? this.closest('form')
-        if (!form)
-          return
-        if (kind === 'submit') {
-          if (typeof form.requestSubmit === 'function')
-            form.requestSubmit()
-          else
-            form.submit()
+        // Append a one-shot host bubble listener after any user click listeners so callers can preventDefault().
+        const onHostClick = (hostEvent: Event) => {
+          if (hostEvent.defaultPrevented)
+            return
+          this.activateFormAction()
         }
-        else {
-          form.reset()
-        }
+        this.addEventListener('click', onHostClick, { once: true })
       })
       this.container.replaceChildren(this.buttonEl)
     }
@@ -136,7 +168,7 @@ export class TxButtonElement extends TxElement {
       tone: this.getStrAttr<TxTone>('tone'),
       size: this.getStrAttr<TxSize>('size'),
       type: this.getStrAttr<'button' | 'submit' | 'reset'>('type'),
-      disabled: this.getBoolAttr('disabled'),
+      disabled: this.getBoolAttr('disabled') || this.fieldsetDisabled,
       loading: this.getBoolAttr('loading'),
       block: this.getBoolAttr('block'),
       ariaLabel: this.getStrAttr('aria-label'),
@@ -223,9 +255,13 @@ export class TxInputElement extends TxElement {
 
   formResetCallback(): void {
     this.hasUserEdited = false
-    this.currentValue = this.defaultValue
-    if (this.inputEl)
-      this.inputEl.value = this.currentValue
+    if (this.inputEl) {
+      this.inputEl.value = this.defaultValue
+      this.currentValue = this.inputEl.value
+    }
+    else {
+      this.currentValue = this.defaultValue
+    }
     this.internals?.setFormValue?.(this.currentValue)
     this.syncValidity()
   }
@@ -369,7 +405,11 @@ export class TxFieldElement extends TxElement {
       applyDomAttrs(labelEl, api.labelProps)
       labelEl.textContent = labelText
       labelEl.addEventListener('click', () => {
-        const control = this.querySelector('tx-input, tx-switch, input, button, select, textarea') as HTMLElement | null
+        const targetId = this.latestContext?.controlId
+        const byId = targetId
+          ? Array.from(this.querySelectorAll<HTMLElement>('[id]')).find(el => el.id === targetId) ?? null
+          : null
+        const control = byId ?? this.querySelector<HTMLElement>('tx-input, tx-switch, tx-select, input, select, textarea')
         control?.focus()
       })
       this.rootEl.append(labelEl)
@@ -794,6 +834,13 @@ export class TxDialogElement extends TxElement {
     emitCustomEvent(this, 'tx-close', { open: false })
   }
 
+  private rootEl: HTMLDivElement | null = null
+  private backdropEl: HTMLDivElement | null = null
+  private panelEl: HTMLDivElement | null = null
+  private titleEl: HTMLHeadingElement | null = null
+  private descEl: HTMLParagraphElement | null = null
+  private slotEl: HTMLSlotElement | null = null
+
   disconnectedCallback(): void {
     if (this.wasOpen) {
       this.wasOpen = false
@@ -808,8 +855,9 @@ export class TxDialogElement extends TxElement {
     const descText = this.getStrAttr('description')
 
     if (open && !this.wasOpen) {
-      if (doc?.activeElement instanceof globalThis.HTMLElement && doc.activeElement !== this)
-        this.previouslyFocused = doc.activeElement
+      const deepActive = getDeepActiveElement(doc)
+      if (deepActive instanceof globalThis.HTMLElement && deepActive !== this)
+        this.previouslyFocused = deepActive
     }
 
     const api = connectDialog(
@@ -823,53 +871,77 @@ export class TxDialogElement extends TxElement {
       resolveSurfaceContext(this),
     )
 
-    const rootEl = doc.createElement('div')
-    applyDomAttrs(rootEl, api.rootProps)
-    let panelEl: HTMLDivElement | null = null
+    if (!this.rootEl) {
+      this.rootEl = doc.createElement('div')
+      this.container.replaceChildren(this.rootEl)
+    }
+    applyDomAttrs(this.rootEl, api.rootProps)
 
     if (open) {
-      const backdropEl = doc.createElement('div')
-      applyDomAttrs(backdropEl, api.backdropProps)
-      backdropEl.addEventListener('click', (event: MouseEvent) => {
-        if (event.target === event.currentTarget)
-          this.close()
-      })
-      backdropEl.addEventListener('keydown', (event: KeyboardEvent) => {
-        if (handleDialogKeyDown(event.key, open).shouldClose) {
-          event.preventDefault()
-          this.close()
-          return
-        }
-        const active = (this.shadow.activeElement ?? doc?.activeElement ?? null) as Element | null
-        trapDialogTabKey(event, panelEl, active, [this])
-      })
+      if (!this.backdropEl || !this.panelEl || !this.slotEl) {
+        this.backdropEl = doc.createElement('div')
+        this.backdropEl.addEventListener('click', (event: MouseEvent) => {
+          if (event.target === event.currentTarget)
+            this.close()
+        })
+        this.backdropEl.addEventListener('keydown', (event: KeyboardEvent) => {
+          if (handleDialogKeyDown(event.key, this.getBoolAttr('open')).shouldClose) {
+            event.preventDefault()
+            this.close()
+            return
+          }
+          const active = getDeepActiveElement(this.shadow) ?? getDeepActiveElement(doc)
+          trapDialogTabKey(event, this.panelEl, active, [this])
+        })
 
-      panelEl = doc.createElement('div')
-      applyDomAttrs(panelEl, api.panelProps)
+        this.panelEl = doc.createElement('div')
+        this.slotEl = doc.createElement('slot')
+        this.panelEl.append(this.slotEl)
+        this.backdropEl.append(this.panelEl)
+        this.rootEl.replaceChildren(this.backdropEl)
+      }
+
+      applyDomAttrs(this.backdropEl, api.backdropProps)
+      applyDomAttrs(this.panelEl, api.panelProps)
 
       if (titleText) {
-        const titleEl = doc.createElement('h2')
-        applyDomAttrs(titleEl, api.titleProps)
-        titleEl.textContent = titleText
-        panelEl.append(titleEl)
+        if (!this.titleEl) {
+          this.titleEl = doc.createElement('h2')
+          this.panelEl.insertBefore(this.titleEl, this.descEl ?? this.slotEl)
+        }
+        applyDomAttrs(this.titleEl, api.titleProps)
+        this.titleEl.textContent = titleText
       }
-      if (descText) {
-        const descEl = doc.createElement('p')
-        applyDomAttrs(descEl, api.descriptionProps)
-        descEl.textContent = descText
-        panelEl.append(descEl)
+      else if (this.titleEl) {
+        this.titleEl.remove()
+        this.titleEl = null
       }
 
-      panelEl.append(doc.createElement('slot'))
-      backdropEl.append(panelEl)
-      rootEl.append(backdropEl)
+      if (descText) {
+        if (!this.descEl) {
+          this.descEl = doc.createElement('p')
+          this.panelEl.insertBefore(this.descEl, this.slotEl)
+        }
+        applyDomAttrs(this.descEl, api.descriptionProps)
+        this.descEl.textContent = descText
+      }
+      else if (this.descEl) {
+        this.descEl.remove()
+        this.descEl = null
+      }
+    }
+    else {
+      this.rootEl.replaceChildren()
+      this.backdropEl = null
+      this.panelEl = null
+      this.titleEl = null
+      this.descEl = null
+      this.slotEl = null
     }
 
-    this.container.replaceChildren(rootEl)
-
-    if (open && !this.wasOpen && panelEl) {
+    if (open && !this.wasOpen && this.panelEl) {
       this.wasOpen = true
-      focusDialogContainer(panelEl, [this])
+      focusDialogContainer(this.panelEl, [this])
     }
     else if (!open && this.wasOpen) {
       this.wasOpen = false

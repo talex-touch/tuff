@@ -257,14 +257,17 @@ export const TxTabs = defineComponent({
     const generatedId = createTxId('tabs', props.id)
     const innerValue = ref(props.defaultValue ?? props.items.find(i => !i.disabled)?.value ?? '')
     const triggerRefs = new Map<string, HTMLButtonElement>()
+    let latestActiveValue = ''
 
     const selectTab = (next: string, moveFocus = false) => {
+      const previousActive = latestActiveValue
       innerValue.value = next
       emit('update:modelValue', next)
       emit('change', next)
       if (moveFocus) {
         void nextTick(() => {
-          triggerRefs.get(next)?.focus()
+          if (latestActiveValue && (latestActiveValue !== previousActive || latestActiveValue === next))
+            triggerRefs.get(latestActiveValue)?.focus()
         })
       }
     }
@@ -277,6 +280,7 @@ export const TxTabs = defineComponent({
         value: currentValue,
         orientation: props.orientation,
       })
+      latestActiveValue = api.activeValue
 
       return h('div', api.rootProps, [
         h(
