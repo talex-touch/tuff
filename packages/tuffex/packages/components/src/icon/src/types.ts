@@ -70,3 +70,5 @@ export interface TxIconConfig {
 }
 
 export const TX_ICON_CONFIG_KEY: InjectionKey<TxIconConfig> = Symbol('tx-icon-config')
+
+export type { TxCustomEmoji, TxEmojiPack } from './emoji-pack'
