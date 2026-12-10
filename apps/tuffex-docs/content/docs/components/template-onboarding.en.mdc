@@ -87,18 +87,6 @@ code: |
       </template>
     </TemplateFrame>
   </template>
-
-  <style scoped>
-  .onb {
-    display: grid;
-    grid-template-columns: 264px minmax(0, 1fr);
-    height: 100%;
-  }
-
-  .onb.is-narrow {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  </style>
 ---
 :::
 

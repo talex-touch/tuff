@@ -906,6 +906,42 @@ const tabsAnimation = computed(() =>
   reduced.value ? { size: false, nav: false, indicator: false, content: false } : undefined,
 )
 
+const MD_CLASS = '[&_.markdown-body]:!text-[13px] [&_.markdown-body]:!leading-[1.65] [&_.markdown-body_p]:![margin:0_0_8px] [&_.markdown-body_ul]:![margin:0_0_8px] [&_.markdown-body_ul]:!pl-[1.3em] [&_.markdown-body_ol]:![margin:0_0_8px] [&_.markdown-body_ol]:!pl-[1.3em] [&_.markdown-body_table]:!text-[12.5px] [&_.markdown-body_h3]:![margin:0_0_8px] [&_.markdown-body_h3]:!text-[13px]'
+
+const RAIL_SOURCES_CLASS = String.raw`[&_.tx-sources\_\_link]:bg-[var(--tx-bui-surface)] [&_.tx-sources\_\_link:hover]:!bg-[var(--tx-bui-hover)]`
+
+const TABS_RAIL_CLASS = String.raw`min-h-0 flex-1 [&_.tx-tabs\_\_nav]:[box-shadow:inset_0_-1px_0_var(--tx-bui-line)] [&_.tx-tabs\_\_nav-inner]:!px-1.5 [&_.tx-tabs\_\_nav-inner]:!py-1 [&_.tx-tab-item]:!mx-0.5 [&_.tx-tab-item]:!my-1 [&_.tx-tab-item]:!px-2.5 [&_.tx-tab-item]:!py-1.5 [&_.tx-tab-item\_\_name]:inline-flex [&_.tx-tab-item\_\_name]:items-center [&_.tx-tab-item\_\_name]:gap-1.5 [&_.tx-tab-item\_\_name]:!text-[12.5px]`
+
+const HIGHLIGHT_SOURCE_CLASS: Record<number, string> = {
+  1: String.raw`[&_.tx-sources\_\_item:nth-child(1)_.tx-sources\_\_link]:!border-[var(--tx-bui-accent)] [&_.tx-sources\_\_item:nth-child(1)_.tx-sources\_\_link]:[box-shadow:0_0_0_2px_color-mix(in_srgb,var(--tx-bui-accent)_28%,transparent)]`,
+  2: String.raw`[&_.tx-sources\_\_item:nth-child(2)_.tx-sources\_\_link]:!border-[var(--tx-bui-accent)] [&_.tx-sources\_\_item:nth-child(2)_.tx-sources\_\_link]:[box-shadow:0_0_0_2px_color-mix(in_srgb,var(--tx-bui-accent)_28%,transparent)]`,
+  3: String.raw`[&_.tx-sources\_\_item:nth-child(3)_.tx-sources\_\_link]:!border-[var(--tx-bui-accent)] [&_.tx-sources\_\_item:nth-child(3)_.tx-sources\_\_link]:[box-shadow:0_0_0_2px_color-mix(in_srgb,var(--tx-bui-accent)_28%,transparent)]`,
+  4: String.raw`[&_.tx-sources\_\_item:nth-child(4)_.tx-sources\_\_link]:!border-[var(--tx-bui-accent)] [&_.tx-sources\_\_item:nth-child(4)_.tx-sources\_\_link]:[box-shadow:0_0_0_2px_color-mix(in_srgb,var(--tx-bui-accent)_28%,transparent)]`,
+  5: String.raw`[&_.tx-sources\_\_item:nth-child(5)_.tx-sources\_\_link]:!border-[var(--tx-bui-accent)] [&_.tx-sources\_\_item:nth-child(5)_.tx-sources\_\_link]:[box-shadow:0_0_0_2px_color-mix(in_srgb,var(--tx-bui-accent)_28%,transparent)]`,
+  6: String.raw`[&_.tx-sources\_\_item:nth-child(6)_.tx-sources\_\_link]:!border-[var(--tx-bui-accent)] [&_.tx-sources\_\_item:nth-child(6)_.tx-sources\_\_link]:[box-shadow:0_0_0_2px_color-mix(in_srgb,var(--tx-bui-accent)_28%,transparent)]`,
+}
+
+const FLASH_SOURCE_CLASS: Record<number, string> = {
+  1: String.raw`[&_.tx-sources\_\_item:nth-child(1)_.tx-sources\_\_link]:!border-[var(--tx-bui-accent)] [&_.tx-sources\_\_item:nth-child(1)_.tx-sources\_\_link]:!bg-[var(--tx-bui-accent-tint)] [&_.tx-sources\_\_item:nth-child(1)_.tx-sources\_\_link]:transition-colors [&_.tx-sources\_\_item:nth-child(1)_.tx-sources\_\_link]:duration-300 [&_.tx-sources\_\_item:nth-child(1)_.tx-sources\_\_link]:motion-reduce:transition-none`,
+  2: String.raw`[&_.tx-sources\_\_item:nth-child(2)_.tx-sources\_\_link]:!border-[var(--tx-bui-accent)] [&_.tx-sources\_\_item:nth-child(2)_.tx-sources\_\_link]:!bg-[var(--tx-bui-accent-tint)] [&_.tx-sources\_\_item:nth-child(2)_.tx-sources\_\_link]:transition-colors [&_.tx-sources\_\_item:nth-child(2)_.tx-sources\_\_link]:duration-300 [&_.tx-sources\_\_item:nth-child(2)_.tx-sources\_\_link]:motion-reduce:transition-none`,
+  3: String.raw`[&_.tx-sources\_\_item:nth-child(3)_.tx-sources\_\_link]:!border-[var(--tx-bui-accent)] [&_.tx-sources\_\_item:nth-child(3)_.tx-sources\_\_link]:!bg-[var(--tx-bui-accent-tint)] [&_.tx-sources\_\_item:nth-child(3)_.tx-sources\_\_link]:transition-colors [&_.tx-sources\_\_item:nth-child(3)_.tx-sources\_\_link]:duration-300 [&_.tx-sources\_\_item:nth-child(3)_.tx-sources\_\_link]:motion-reduce:transition-none`,
+  4: String.raw`[&_.tx-sources\_\_item:nth-child(4)_.tx-sources\_\_link]:!border-[var(--tx-bui-accent)] [&_.tx-sources\_\_item:nth-child(4)_.tx-sources\_\_link]:!bg-[var(--tx-bui-accent-tint)] [&_.tx-sources\_\_item:nth-child(4)_.tx-sources\_\_link]:transition-colors [&_.tx-sources\_\_item:nth-child(4)_.tx-sources\_\_link]:duration-300 [&_.tx-sources\_\_item:nth-child(4)_.tx-sources\_\_link]:motion-reduce:transition-none`,
+  5: String.raw`[&_.tx-sources\_\_item:nth-child(5)_.tx-sources\_\_link]:!border-[var(--tx-bui-accent)] [&_.tx-sources\_\_item:nth-child(5)_.tx-sources\_\_link]:!bg-[var(--tx-bui-accent-tint)] [&_.tx-sources\_\_item:nth-child(5)_.tx-sources\_\_link]:transition-colors [&_.tx-sources\_\_item:nth-child(5)_.tx-sources\_\_link]:duration-300 [&_.tx-sources\_\_item:nth-child(5)_.tx-sources\_\_link]:motion-reduce:transition-none`,
+  6: String.raw`[&_.tx-sources\_\_item:nth-child(6)_.tx-sources\_\_link]:!border-[var(--tx-bui-accent)] [&_.tx-sources\_\_item:nth-child(6)_.tx-sources\_\_link]:!bg-[var(--tx-bui-accent-tint)] [&_.tx-sources\_\_item:nth-child(6)_.tx-sources\_\_link]:transition-colors [&_.tx-sources\_\_item:nth-child(6)_.tx-sources\_\_link]:duration-300 [&_.tx-sources\_\_item:nth-child(6)_.tx-sources\_\_link]:motion-reduce:transition-none`,
+}
+
+const HIGHLIGHT_CHUNK_CLASS: Record<number, string> = {
+  1: '[&_.tx-bui-context-chunk:nth-of-type(1)]:![box-shadow:0_0_0_2px_var(--tx-bui-accent),var(--tx-bui-shadow-card)] [&_.tx-bui-context-chunk:nth-of-type(1)]:transition-shadow [&_.tx-bui-context-chunk:nth-of-type(1)]:duration-300 [&_.tx-bui-context-chunk:nth-of-type(1)]:motion-reduce:transition-none',
+  2: '[&_.tx-bui-context-chunk:nth-of-type(2)]:![box-shadow:0_0_0_2px_var(--tx-bui-accent),var(--tx-bui-shadow-card)] [&_.tx-bui-context-chunk:nth-of-type(2)]:transition-shadow [&_.tx-bui-context-chunk:nth-of-type(2)]:duration-300 [&_.tx-bui-context-chunk:nth-of-type(2)]:motion-reduce:transition-none',
+  3: '[&_.tx-bui-context-chunk:nth-of-type(3)]:![box-shadow:0_0_0_2px_var(--tx-bui-accent),var(--tx-bui-shadow-card)] [&_.tx-bui-context-chunk:nth-of-type(3)]:transition-shadow [&_.tx-bui-context-chunk:nth-of-type(3)]:duration-300 [&_.tx-bui-context-chunk:nth-of-type(3)]:motion-reduce:transition-none',
+}
+
+const railHighlightClasses = computed(() => [
+  highlightSource.value ? HIGHLIGHT_SOURCE_CLASS[highlightSource.value] : undefined,
+  state.flash ? FLASH_SOURCE_CLASS[state.flash] : undefined,
+  highlightChunk.value ? HIGHLIGHT_CHUNK_CLASS[highlightChunk.value] : undefined,
+])
+
 // ---------------------------------------------------------------------------
 // Timeline
 // ---------------------------------------------------------------------------
@@ -1214,20 +1250,29 @@ defineExpose({ resetDemo })
 <template>
   <TemplateFrame :title="copy.title" :height="560" @enter="onEnter">
     <template #default="{ width }">
-      <div class="rs" :class="`is-${layoutOf(width)}`">
-        <header class="rs-head">
-          <span class="rs-head__icon" aria-hidden="true">
+      <div
+        class="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--tx-bui-page)] text-[13px] text-[var(--tx-bui-ink)] [&_.tx-sources\_\_domain]:!flex-[0_1_auto] [&_.tx-sources\_\_domain]:min-w-0 [&_.tx-sources\_\_domain]:max-w-[45%] [&_.tx-sources\_\_domain]:overflow-hidden [&_.tx-sources\_\_domain]:text-ellipsis [&_.tx-sources\_\_domain]:whitespace-nowrap"
+      >
+        <header
+          class="flex h-[52px] flex-none items-center [box-shadow:inset_0_-1px_0_var(--tx-bui-line)]"
+          :class="layoutOf(width) === 'narrow' ? 'gap-2 pl-2.5 pr-2' : 'gap-2.5 pl-3.5 pr-3'"
+        >
+          <span
+            class="h-[30px] w-[30px] flex-none place-items-center rounded-[9px] bg-[var(--tx-bui-accent-tint)] text-[16px] text-[var(--tx-bui-accent-ink)]"
+            :class="layoutOf(width) === 'narrow' ? 'hidden' : 'grid'"
+            aria-hidden="true"
+          >
             <span class="i-carbon-microscope" />
           </span>
-          <div class="rs-head__title">
-            <span class="rs-head__crumb">
+          <div class="flex min-w-0 flex-1 flex-col gap-px leading-[1.3]">
+            <span class="flex min-w-0 items-center gap-1 whitespace-nowrap text-[13px] text-[var(--tx-bui-ink-2)]">
               {{ copy.crumb }}
-              <span class="rs-head__sep i-carbon-chevron-right" aria-hidden="true" />
-              <span class="rs-head__thread">{{ copy.thread }}</span>
+              <span class="i-carbon-chevron-right flex-none text-[12px] text-[var(--tx-bui-ink-3)]" aria-hidden="true" />
+              <span class="truncate font-semibold text-[var(--tx-bui-ink)]">{{ copy.thread }}</span>
             </span>
-            <span class="rs-head__meta">{{ modelName }}</span>
+            <span class="text-[12px] text-[var(--tx-bui-ink-3)]">{{ modelName }}</span>
           </div>
-          <div class="rs-head__status">
+          <div class="flex flex-none items-center">
             <TxWorkingIndicator
               v-if="headStatus.working"
               variant="orbit"
@@ -1239,27 +1284,36 @@ defineExpose({ resetDemo })
           <TxIconButton icon="i-carbon-renew" size="sm" :label="copy.rerun" @click="resetDemo" />
         </header>
 
-        <div class="rs-cols">
-          <section class="rs-main">
+        <div class="flex min-h-0 min-w-0 flex-1">
+          <!-- No overflow clipping here: the prompt bar's menus open upward over it. -->
+          <section class="flex min-w-0 flex-1 flex-col">
             <div
               ref="mainScrollRef"
-              class="rs-main__scroll"
+              class="min-h-0 flex-1 overflow-y-auto"
               @scroll.passive="stick.handleScroll"
               @wheel.passive="stick.handleWheel"
             >
-              <div :key="generation" ref="mainContentRef" class="rs-main__content">
-                <div class="rs-q">
-                  <p class="rs-q__text">
+              <div
+                :key="generation"
+                ref="mainContentRef"
+                class="mx-auto box-border flex w-full max-w-[680px] flex-col gap-[18px]"
+                :class="layoutOf(width) === 'narrow' ? 'px-3.5 pt-3.5 pb-2.5' : 'px-5 pt-[18px] pb-3'"
+              >
+                <div class="flex flex-col gap-1.5">
+                  <p
+                    class="m-0 font-semibold leading-[1.45]"
+                    :class="layoutOf(width) === 'narrow' ? 'text-[15px]' : 'text-[16px]'"
+                  >
                     {{ copy.question }}
                   </p>
-                  <p class="rs-q__meta">
+                  <p class="m-0 text-[12px] text-[var(--tx-bui-ink-3)]">
                     {{ copy.questionMeta }}
                   </p>
                 </div>
 
                 <TxChainOfThought
                   v-if="steps.length > 0"
-                  class="rs-cot"
+                  class="-mt-1.5"
                   :steps="steps"
                   :streaming="state.phase === 'research'"
                   :default-open="false"
@@ -1268,13 +1322,13 @@ defineExpose({ resetDemo })
                   @toggle="state.cotOpen = $event"
                 />
 
-                <section v-if="state.tokens > 0" class="rs-sec">
-                  <p class="rs-sec__label">
+                <section v-if="state.tokens > 0" class="flex flex-col gap-2">
+                  <p class="m-0 flex items-center gap-2 text-[12px] font-semibold text-[var(--tx-bui-ink-2)]">
                     {{ copy.answerLabel }}
                   </p>
-                  <p class="rs-answer">
+                  <p class="m-0 text-[14px] leading-[1.75]">
                     <template v-for="cluster in answerClusters" :key="cluster.first">
-                      <span v-if="cluster.first < state.tokens" :class="{ 'rs-answer__glue': cluster.glue }">
+                      <span v-if="cluster.first < state.tokens" :class="{ 'whitespace-nowrap': cluster.glue }">
                         <template v-for="member in cluster.members" :key="member.index">
                           <template v-if="member.index < state.tokens">
                             <TxInlineCitation
@@ -1284,16 +1338,20 @@ defineExpose({ resetDemo })
                               :appear="!reduced"
                               @open="onCite($event, width)"
                             />
-                            <span v-else class="rs-answer__word">{{ member.token.text }}</span>
+                            <span v-else class="transition-opacity duration-200 motion-reduce:transition-none">{{ member.token.text }}</span>
                           </template>
                         </template>
                       </span>
                     </template>
-                    <span v-if="!answerDone" class="rs-answer__caret" aria-hidden="true" />
+                    <span
+                      v-if="!answerDone"
+                      class="ml-0.5 inline-block h-[13px] w-0.5 translate-y-0.5 rounded-full bg-[var(--tx-bui-ink)]"
+                      aria-hidden="true"
+                    />
                   </p>
                   <TxSources
                     v-if="layoutOf(width) === 'narrow' && answerDone"
-                    class="rs-stack"
+                    :style="{ '--tx-sources-stack-ring': 'var(--tx-bui-page)' }"
                     :sources="sources"
                     variant="stack"
                     :label-formatter="copy.sourcesLabel"
@@ -1301,10 +1359,12 @@ defineExpose({ resetDemo })
                   />
                 </section>
 
-                <section v-if="state.tableChars > 0" class="rs-sec">
-                  <p class="rs-sec__label">
+                <section v-if="state.tableChars > 0" class="flex flex-col gap-2">
+                  <p class="m-0 flex items-center gap-2 text-[12px] font-semibold text-[var(--tx-bui-ink-2)]">
                     {{ copy.tableLabel }}
-                    <span class="rs-sample">{{ copy.sample }}</span>
+                    <span class="rounded-[5px] bg-[var(--tx-bui-orange-tint)] px-1.5 py-px text-[11px] font-medium text-[var(--tx-bui-ink-2)]">
+                      {{ copy.sample }}
+                    </span>
                     <TxInlineCitation
                       :source="sourceOf('bench')"
                       label="6"
@@ -1313,7 +1373,7 @@ defineExpose({ resetDemo })
                     />
                   </p>
                   <TxStreamMarkdown
-                    class="rs-md"
+                    :class="MD_CLASS"
                     :content="tableShown"
                     :streaming="state.phase === 'table'"
                     :copy-table-text="copy.copyTable"
@@ -1322,11 +1382,11 @@ defineExpose({ resetDemo })
                 </section>
 
                 <template v-if="state.insightsReady && layoutOf(width) !== 'full'">
-                  <section class="rs-sec">
-                    <p class="rs-sec__label">
+                  <section class="flex flex-col gap-2">
+                    <p class="m-0 flex items-center gap-2 text-[12px] font-semibold text-[var(--tx-bui-ink-2)]">
                       {{ copy.insightsLabel }}
                     </p>
-                    <div class="rs-insights">
+                    <div class="flex flex-col gap-3.5">
                       <TxInsightCards
                         v-model:active-index="state.insightIndex"
                         :pages="insightPages"
@@ -1336,7 +1396,10 @@ defineExpose({ resetDemo })
                         @follow-up="onInsightFollowUp"
                       >
                         <template #default="{ page }">
-                          <div class="rs-metrics">
+                          <div
+                            class="flex rounded-[var(--tx-bui-radius-card,10px)] bg-[var(--tx-bui-surface)] p-3 [box-shadow:var(--tx-bui-shadow-hairline)]"
+                            :class="layoutOf(width) === 'narrow' ? 'flex-col gap-2.5' : 'gap-4'"
+                          >
                             <TxInsightMetric
                               v-for="metric in metricsOf(page.key)"
                               :key="metric.label"
@@ -1346,7 +1409,7 @@ defineExpose({ resetDemo })
                               :detail="metric.detail"
                             />
                           </div>
-                          <p class="rs-metrics__note">
+                          <p class="m-0 mt-1.5 text-[11.5px] text-[var(--tx-bui-ink-3)]">
                             {{ copy.insightNote }}
                           </p>
                         </template>
@@ -1363,18 +1426,18 @@ defineExpose({ resetDemo })
                     </div>
                   </section>
 
-                  <section v-if="layoutOf(width) === 'narrow' && notesText" class="rs-sec">
-                    <p class="rs-sec__label">
+                  <section v-if="layoutOf(width) === 'narrow' && notesText" class="flex flex-col gap-2">
+                    <p class="m-0 flex items-center gap-2 text-[12px] font-semibold text-[var(--tx-bui-ink-2)]">
                       {{ copy.notesLabel }}
                     </p>
-                    <div class="rs-note">
-                      <TxMarkdownView class="rs-md" :content="notesText" />
+                    <div class="flex flex-col gap-1.5 rounded-[var(--tx-bui-radius-card,10px)] bg-[var(--tx-bui-surface)] px-3.5 py-3 [box-shadow:var(--tx-bui-shadow-card)]">
+                      <TxMarkdownView :class="MD_CLASS" :content="notesText" />
                       <TxMessageActions :copy-text="notesText" :appear="!reduced" v-bind="copy.noteActions" />
                     </div>
                   </section>
 
-                  <section class="rs-sec">
-                    <p class="rs-sec__label">
+                  <section class="flex flex-col gap-2">
+                    <p class="m-0 flex items-center gap-2 text-[12px] font-semibold text-[var(--tx-bui-ink-2)]">
                       {{ copy.followLabel }}
                     </p>
                     <TxSuggestionChips
@@ -1385,14 +1448,17 @@ defineExpose({ resetDemo })
                   </section>
                 </template>
 
-                <section v-if="state.thread.length > 0" class="rs-sec rs-thread">
+                <section
+                  v-if="state.thread.length > 0"
+                  class="flex flex-col gap-2 [&_.tx-ai-message\_\_body]:!bg-[var(--tx-bui-surface)] [&_.tx-ai-message--user_.tx-ai-message\_\_body]:!w-auto [&_.tx-ai-message--user_.tx-ai-message\_\_body]:!max-w-[86%] [&_.tx-ai-message--user_.tx-ai-message\_\_body]:!border-transparent [&_.tx-ai-message--user_.tx-ai-message\_\_body]:!bg-[var(--tx-bui-accent-tint)]"
+                >
                   <TxAiConversation :messages="threadMessages" :markdown="false">
                     <template #default="{ message }">
-                      <p v-if="replyView(message.id)?.user" class="rs-thread__q">
+                      <p v-if="replyView(message.id)?.user" class="m-0 whitespace-pre-wrap text-[13px] leading-[1.6]">
                         {{ replyView(message.id)?.question }}
                       </p>
                       <TxTypingIndicator v-else-if="replyView(message.id)?.typing" :text="copy.typing" />
-                      <div v-else class="rs-thread__a">
+                      <div v-else class="flex flex-col gap-2">
                         <TxReasoningDisclosure
                           :text="replyView(message.id)?.reasoning"
                           :duration-ms="replyView(message.id)?.durationMs"
@@ -1401,7 +1467,7 @@ defineExpose({ resetDemo })
                           :duration-formatter="copy.thoughtFor"
                         />
                         <TxStreamMarkdown
-                          class="rs-md"
+                          :class="MD_CLASS"
                           :content="replyView(message.id)?.text ?? ''"
                           :streaming="replyView(message.id)?.streaming"
                           :copy-table-text="copy.copyTable"
@@ -1414,11 +1480,14 @@ defineExpose({ resetDemo })
               </div>
             </div>
 
-            <div class="rs-composer">
-              <p class="rs-status" role="status">
+            <div
+              class="flex-none [&>*]:mx-auto [&>*]:max-w-[680px]"
+              :class="layoutOf(width) === 'narrow' ? 'px-2.5 pb-2.5' : 'px-4 pb-3.5'"
+            >
+              <p class="mx-auto my-0 flex min-h-6 items-center gap-1.5 text-[12px] text-[var(--tx-bui-ink-2)]" role="status">
                 <template v-if="state.status">
-                  <span class="rs-status__icon i-carbon-launch" aria-hidden="true" />
-                  <span class="rs-status__text">{{ state.status }}</span>
+                  <span class="i-carbon-launch flex-none text-[var(--tx-bui-accent-ink)]" aria-hidden="true" />
+                  <span class="min-w-0 truncate transition-opacity duration-200 motion-reduce:transition-none">{{ state.status }}</span>
                 </template>
               </p>
               <TxPromptBar
@@ -1452,7 +1521,8 @@ defineExpose({ resetDemo })
           <aside
             v-if="layoutOf(width) === 'column' || layoutOf(width) === 'wide'"
             ref="railRef"
-            class="rs-rail"
+            class="flex min-h-0 flex-none flex-col bg-[var(--tx-bui-canvas)] [box-shadow:inset_1px_0_0_var(--tx-bui-line)]"
+            :class="[layoutOf(width) === 'wide' ? 'w-[320px]' : 'w-[284px]', RAIL_SOURCES_CLASS, railHighlightClasses]"
             :aria-label="copy.railLabel"
             :data-hl-source="highlightSource"
             :data-hl-chunk="highlightChunk"
@@ -1461,6 +1531,7 @@ defineExpose({ resetDemo })
             <TxTabs
               :key="generation"
               v-model="state.railTab"
+              :class="TABS_RAIL_CLASS"
               placement="top"
               borderless
               :content-padding="0"
@@ -1469,10 +1540,10 @@ defineExpose({ resetDemo })
               <TxTabItem name="sources">
                 <template #name>
                   {{ copy.railSources }}
-                  <span class="rs-count">{{ state.sourcesReady ? SOURCE_IDS.length : '…' }}</span>
+                  <span class="text-[11.5px] tabular-nums text-[var(--tx-bui-ink-3)]">{{ state.sourcesReady ? SOURCE_IDS.length : '…' }}</span>
                 </template>
                 <template #default>
-                  <div class="rs-pane">
+                  <div class="p-3">
                     <TxSources
                       v-if="state.sourcesReady"
                       :sources="sources"
@@ -1480,7 +1551,7 @@ defineExpose({ resetDemo })
                       :label-formatter="copy.sourcesLabel"
                       @open="onOpenSource"
                     />
-                    <div v-else class="rs-skeleton" aria-hidden="true">
+                    <div v-else class="flex flex-col gap-2.5" aria-hidden="true">
                       <TxSkeleton :width="120" :height="12" />
                       <TxSkeleton v-for="n in 4" :key="n" :height="32" :radius="10" />
                     </div>
@@ -1490,13 +1561,13 @@ defineExpose({ resetDemo })
               <TxTabItem name="chunks">
                 <template #name>
                   {{ copy.railChunks }}
-                  <span class="rs-count">{{ state.chunksReady ? chunks.length : '…' }}</span>
+                  <span class="text-[11.5px] tabular-nums text-[var(--tx-bui-ink-3)]">{{ state.chunksReady ? chunks.length : '…' }}</span>
                 </template>
                 <template #default>
-                  <div class="rs-pane">
+                  <div class="p-3">
                     <TxContextCards
                       v-if="state.chunksReady"
-                      class="rs-chunks"
+                      :style="{ '--tx-bui-context-cards-max-width': '100%' }"
                       :chunks="chunks"
                       :title="copy.chunksTitle"
                       :total="32"
@@ -1504,17 +1575,17 @@ defineExpose({ resetDemo })
                       @open="onOpenChunk"
                     >
                       <template #chunk-title="{ chunk }">
-                        <span class="rs-chunk-title">
-                          <span class="rs-chunk-title__text">{{ chunk.title }}</span>
+                        <span class="inline-flex min-w-0 items-center gap-2">
+                          <span class="truncate">{{ chunk.title }}</span>
                           <TxSignalMeter
                             :value="RELEVANCE[chunks.indexOf(chunk)] ?? 1"
-                            tone="var(--tx-bui-accent, #0285ff)"
+                            tone="var(--tx-bui-accent, var(--tx-color-primary))"
                             :label="copy.relevance(RELEVANCE[chunks.indexOf(chunk)] ?? 1)"
                           />
                         </span>
                       </template>
                     </TxContextCards>
-                    <div v-else class="rs-skeleton" aria-hidden="true">
+                    <div v-else class="flex flex-col gap-2.5" aria-hidden="true">
                       <TxSkeleton v-for="n in 3" :key="n" :height="96" :radius="10" />
                     </div>
                   </div>
@@ -1525,13 +1596,13 @@ defineExpose({ resetDemo })
                   {{ copy.notesLabel }}
                 </template>
                 <template #default>
-                  <div class="rs-pane">
-                    <div v-if="notesText" class="rs-note">
-                      <TxMarkdownView class="rs-md" :content="notesText" />
+                  <div class="p-3">
+                    <div v-if="notesText" class="flex flex-col gap-1.5 rounded-[var(--tx-bui-radius-card,10px)] bg-[var(--tx-bui-surface)] px-3.5 py-3 [box-shadow:var(--tx-bui-shadow-card)]">
+                      <TxMarkdownView :class="MD_CLASS" :content="notesText" />
                       <TxMessageActions :copy-text="notesText" :appear="!reduced" v-bind="copy.noteActions" />
                     </div>
-                    <p v-else class="rs-empty">
-                      <span class="i-carbon-notebook" aria-hidden="true" />
+                    <p v-else class="m-0 flex items-start gap-2 rounded-[10px] p-3 text-[12px] leading-[1.5] text-[var(--tx-bui-ink-3)] [box-shadow:inset_0_0_0_1px_var(--tx-bui-line)]">
+                      <span class="i-carbon-notebook mt-0.5 flex-none text-[14px]" aria-hidden="true" />
                       {{ copy.notesEmpty }}
                     </p>
                   </div>
@@ -1544,24 +1615,25 @@ defineExpose({ resetDemo })
           <template v-if="layoutOf(width) === 'full'">
             <aside
               ref="railRef"
-              class="rs-rail rs-evidence"
+              class="flex w-[320px] min-h-0 flex-none flex-col bg-[var(--tx-bui-canvas)] [box-shadow:inset_1px_0_0_var(--tx-bui-line)]"
+              :class="[RAIL_SOURCES_CLASS, railHighlightClasses]"
               :aria-label="copy.railLabel"
               :data-hl-source="highlightSource"
               :data-hl-chunk="highlightChunk"
               :data-flash="state.flash || undefined"
             >
-              <div :key="generation" class="rs-evidence__scroll">
-                <section v-if="notesText" class="rs-block">
-                  <p class="rs-block__title">
+              <div :key="generation" class="rs-evidence__scroll flex min-h-0 flex-1 flex-col gap-[18px] overflow-y-auto px-3.5 pt-3.5 pb-[18px]">
+                <section v-if="notesText" class="flex flex-col gap-2">
+                  <p class="m-0 px-0.5 text-[13px] font-semibold">
                     {{ copy.notesLabel }}
                   </p>
-                  <div class="rs-note">
-                    <TxMarkdownView class="rs-md" :content="notesText" />
+                  <div class="flex flex-col gap-1.5 rounded-[var(--tx-bui-radius-card,10px)] bg-[var(--tx-bui-surface)] px-3.5 py-3 [box-shadow:var(--tx-bui-shadow-card)]">
+                    <TxMarkdownView :class="MD_CLASS" :content="notesText" />
                     <TxMessageActions :copy-text="notesText" :appear="!reduced" v-bind="copy.noteActions" />
                   </div>
                 </section>
-                <section class="rs-block">
-                  <p class="rs-block__title">
+                <section class="flex flex-col gap-2">
+                  <p class="m-0 px-0.5 text-[13px] font-semibold">
                     {{ copy.railSources }}
                   </p>
                   <TxSources
@@ -1571,14 +1643,14 @@ defineExpose({ resetDemo })
                     :label-formatter="copy.sourcesLabel"
                     @open="onOpenSource"
                   />
-                  <div v-else class="rs-skeleton" aria-hidden="true">
+                  <div v-else class="flex flex-col gap-2.5" aria-hidden="true">
                     <TxSkeleton v-for="n in 4" :key="n" :height="32" :radius="10" />
                   </div>
                 </section>
-                <section class="rs-block">
+                <section class="flex flex-col gap-2">
                   <TxContextCards
                     v-if="state.chunksReady"
-                    class="rs-chunks"
+                    :style="{ '--tx-bui-context-cards-max-width': '100%' }"
                     :chunks="chunks"
                     :title="copy.chunksTitle"
                     :total="32"
@@ -1586,17 +1658,17 @@ defineExpose({ resetDemo })
                     @open="onOpenChunk"
                   >
                     <template #chunk-title="{ chunk }">
-                      <span class="rs-chunk-title">
-                        <span class="rs-chunk-title__text">{{ chunk.title }}</span>
+                      <span class="inline-flex min-w-0 items-center gap-2">
+                        <span class="truncate">{{ chunk.title }}</span>
                         <TxSignalMeter
                           :value="RELEVANCE[chunks.indexOf(chunk)] ?? 1"
-                          tone="var(--tx-bui-accent, #0285ff)"
+                          tone="var(--tx-bui-accent, var(--tx-color-primary))"
                           :label="copy.relevance(RELEVANCE[chunks.indexOf(chunk)] ?? 1)"
                         />
                       </span>
                     </template>
                   </TxContextCards>
-                  <div v-else class="rs-skeleton" aria-hidden="true">
+                  <div v-else class="flex flex-col gap-2.5" aria-hidden="true">
                     <TxSkeleton :width="120" :height="12" />
                     <TxSkeleton v-for="n in 3" :key="n" :height="96" :radius="10" />
                   </div>
@@ -1604,8 +1676,11 @@ defineExpose({ resetDemo })
               </div>
             </aside>
 
-            <aside class="rs-side" :aria-label="copy.insightsRail">
-              <div class="rs-side__scroll">
+            <aside
+              class="flex w-[300px] min-h-0 flex-none flex-col bg-[var(--tx-bui-canvas)] [box-shadow:inset_1px_0_0_var(--tx-bui-line)]"
+              :aria-label="copy.insightsRail"
+            >
+              <div class="flex min-h-0 flex-1 flex-col gap-[18px] overflow-y-auto px-3.5 pt-3.5 pb-[18px]">
                 <template v-if="state.insightsReady">
                   <TxInsightCards
                     v-model:active-index="state.insightIndex"
@@ -1616,7 +1691,7 @@ defineExpose({ resetDemo })
                     @follow-up="onInsightFollowUp"
                   >
                     <template #default="{ page }">
-                      <div class="rs-metrics">
+                      <div class="flex gap-4 rounded-[var(--tx-bui-radius-card,10px)] bg-[var(--tx-bui-surface)] p-3 [box-shadow:var(--tx-bui-shadow-hairline)]">
                         <TxInsightMetric
                           v-for="metric in metricsOf(page.key)"
                           :key="metric.label"
@@ -1626,7 +1701,7 @@ defineExpose({ resetDemo })
                           :detail="metric.detail"
                         />
                       </div>
-                      <p class="rs-metrics__note">
+                      <p class="m-0 mt-1.5 text-[11.5px] text-[var(--tx-bui-ink-3)]">
                         {{ copy.insightNote }}
                       </p>
                     </template>
@@ -1640,8 +1715,8 @@ defineExpose({ resetDemo })
                     v-bind="copy.rec"
                     @accept="onAccept($event, width)"
                   />
-                  <div class="rs-block">
-                    <p class="rs-block__title">
+                  <div class="flex flex-col gap-2">
+                    <p class="m-0 px-0.5 text-[13px] font-semibold">
                       {{ copy.followLabel }}
                     </p>
                     <TxSuggestionChips
@@ -1651,7 +1726,7 @@ defineExpose({ resetDemo })
                     />
                   </div>
                 </template>
-                <div v-else class="rs-skeleton" aria-hidden="true">
+                <div v-else class="flex flex-col gap-2.5" aria-hidden="true">
                   <TxSkeleton :width="80" :height="12" />
                   <TxSkeleton :height="148" :radius="10" />
                   <TxSkeleton :height="132" :radius="10" />
@@ -1664,558 +1739,3 @@ defineExpose({ resetDemo })
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped lang="scss">
-.rs {
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-  background: var(--tx-bui-page, #fafafb);
-  color: var(--tx-bui-ink, #1f2124);
-  font-size: 13px;
-}
-
-/* --- header ---------------------------------------------------------------- */
-
-.rs-head {
-  display: flex;
-  height: 52px;
-  flex: none;
-  align-items: center;
-  gap: 10px;
-  padding: 0 12px 0 14px;
-  box-shadow: inset 0 -1px 0 var(--tx-bui-line, #ecedef);
-}
-
-.rs-head__icon {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  flex: none;
-  place-items: center;
-  border-radius: 9px;
-  background: var(--tx-bui-accent-tint, #e9f3ff);
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 16px;
-}
-
-.rs-head__title {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 1px;
-  line-height: 1.3;
-}
-
-.rs-head__crumb {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 4px;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 13px;
-  white-space: nowrap;
-}
-
-.rs-head__sep {
-  flex: none;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-}
-
-.rs-head__thread {
-  overflow: hidden;
-  color: var(--tx-bui-ink, #1f2124);
-  font-weight: 600;
-  text-overflow: ellipsis;
-}
-
-.rs-head__meta {
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-}
-
-.rs-head__status {
-  display: flex;
-  flex: none;
-  align-items: center;
-}
-
-/* --- columns --------------------------------------------------------------- */
-
-.rs-cols {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-}
-
-/* No overflow clipping here: the prompt bar's menus open upward over it. */
-.rs-main {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
-.rs-main__scroll {
-  min-height: 0;
-  flex: 1;
-  overflow-y: auto;
-}
-
-.rs-main__content {
-  display: flex;
-  max-width: 680px;
-  flex-direction: column;
-  gap: 18px;
-  margin: 0 auto;
-  padding: 18px 20px 12px;
-}
-
-.rs-composer {
-  flex: none;
-  padding: 0 16px 14px;
-}
-
-.rs-composer > * {
-  max-width: 680px;
-  margin-inline: auto;
-}
-
-.rs-status {
-  display: flex;
-  min-height: 24px;
-  align-items: center;
-  gap: 6px;
-  margin: 0 auto;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 12px;
-}
-
-.rs-status__icon {
-  flex: none;
-  color: var(--tx-bui-accent-ink, #0170dd);
-}
-
-.rs-status__text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  animation: rs-fade 0.2s ease-out;
-}
-
-/* --- answer column --------------------------------------------------------- */
-
-.rs-q {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.rs-q__text {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.rs-q__meta {
-  margin: 0;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-}
-
-.rs-cot {
-  margin-top: -6px;
-}
-
-.rs-sec {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.rs-sec__label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.rs-sample {
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--tx-bui-orange-tint, #fdf1e5);
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.rs-answer {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.75;
-}
-
-.rs-answer__word {
-  animation: rs-word 420ms cubic-bezier(0.22, 0.61, 0.25, 1) both;
-}
-
-.rs-answer__glue {
-  white-space: nowrap;
-}
-
-/* A settled bar rather than a blinking one: it marks where text is still
-   arriving without competing with the words resolving beside it. */
-.rs-answer__caret {
-  display: inline-block;
-  width: 2px;
-  height: 13px;
-  margin-left: 2px;
-  border-radius: 999px;
-  background: var(--tx-bui-ink, #1f2124);
-  transform: translateY(2px);
-}
-
-.rs-stack {
-  --tx-sources-stack-ring: var(--tx-bui-page, #fafafb);
-}
-
-.rs-md :deep(.markdown-body) {
-  font-size: 13px;
-  line-height: 1.65;
-}
-
-.rs-md :deep(.markdown-body p),
-.rs-md :deep(.markdown-body ul),
-.rs-md :deep(.markdown-body ol) {
-  margin: 0 0 8px;
-}
-
-.rs-md :deep(.markdown-body ul),
-.rs-md :deep(.markdown-body ol) {
-  padding-left: 1.3em;
-}
-
-.rs-md :deep(.markdown-body table) {
-  font-size: 12.5px;
-}
-
-.rs-md :deep(.markdown-body h3) {
-  margin: 0 0 8px;
-  font-size: 13px;
-}
-
-.rs-insights {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.rs-metrics {
-  display: flex;
-  gap: 16px;
-  padding: 12px;
-  border-radius: var(--tx-bui-radius-card, 10px);
-  background: var(--tx-bui-surface, #fff);
-  box-shadow: var(--tx-bui-shadow-hairline, 0 0 0 1px #ecedef);
-}
-
-.rs-metrics__note {
-  margin: 6px 0 0;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 11.5px;
-}
-
-.rs-note {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
-  border-radius: var(--tx-bui-radius-card, 10px);
-  background: var(--tx-bui-surface, #fff);
-  box-shadow: var(--tx-bui-shadow-card, 0 0 0 1px #ecedef);
-}
-
-.rs-thread :deep(.tx-ai-message--user .tx-ai-message__body) {
-  width: auto;
-  max-width: 86%;
-  background: var(--tx-bui-accent-tint, #e9f3ff);
-  border-color: transparent;
-}
-
-.rs-thread :deep(.tx-ai-message__body) {
-  background: var(--tx-bui-surface, #fff);
-}
-
-.rs-thread__q {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-}
-
-.rs-thread__a {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-/* --- rail (column and wide) ------------------------------------------------ */
-
-.rs-rail {
-  display: flex;
-  width: 284px;
-  min-height: 0;
-  flex: none;
-  flex-direction: column;
-  background: var(--tx-bui-canvas, #f1f2f3);
-  box-shadow: inset 1px 0 0 var(--tx-bui-line, #ecedef);
-}
-
-.rs.is-wide .rs-rail {
-  width: 320px;
-}
-
-.rs-rail :deep(.tx-tabs__nav) {
-  box-shadow: inset 0 -1px 0 var(--tx-bui-line, #ecedef);
-}
-
-.rs-rail :deep(.tx-tabs__nav-inner) {
-  padding: 4px 6px;
-}
-
-.rs-rail :deep(.tx-tab-item) {
-  margin: 4px 2px;
-  padding: 6px 10px;
-}
-
-.rs-rail :deep(.tx-tab-item__name) {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-}
-
-.rs-count {
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
-}
-
-.rs-pane {
-  padding: 12px;
-}
-
-/* Source rows are outlined on the page; on the rail's grey they read as holes
-   unless they get the surface colour the chunk cards beside them have. */
-.rs-rail :deep(.tx-sources__link) {
-  background: var(--tx-bui-surface, #fff);
-}
-
-.rs-rail :deep(.tx-sources__link:hover) {
-  background: var(--tx-bui-hover, #f4f5f6);
-}
-
-.rs-chunks {
-  --tx-bui-context-cards-max-width: 100%;
-}
-
-.rs-chunk-title {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-}
-
-.rs-chunk-title__text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.rs-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.rs-empty {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin: 0;
-  padding: 12px;
-  border-radius: 10px;
-  box-shadow: inset 0 0 0 1px var(--tx-bui-line, #ecedef);
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.rs-empty > span {
-  flex: none;
-  margin-top: 2px;
-  font-size: 14px;
-}
-
-/* TxSources keeps the whole domain and squeezes the title, which in a
-   300px rail left 「Apple Vi…」 beside a full developer.apple.com. Here the
-   title matters more, so the domain gives way first. */
-.rs :deep(.tx-sources__domain) {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 45%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* A citation lands on its entry: ring it, and pulse once when motion is on.
-   TxSources exposes no per-row state, so the rail carries the index. */
-@for $i from 1 through 6 {
-  .rs-rail[data-hl-source='#{$i}'] :deep(.tx-sources__item:nth-child(#{$i}) .tx-sources__link) {
-    border-color: var(--tx-bui-accent, #0285ff);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--tx-bui-accent, #0285ff) 28%, transparent);
-    animation: rs-pulse 0.9s ease-out;
-  }
-
-  .rs-rail[data-flash='#{$i}'] :deep(.tx-sources__item:nth-child(#{$i}) .tx-sources__link) {
-    animation: rs-flash 0.9s ease-out;
-  }
-}
-
-@for $i from 1 through 3 {
-  .rs-rail[data-hl-chunk='#{$i}'] :deep(.tx-bui-context-chunk:nth-of-type(#{$i})) {
-    box-shadow:
-      0 0 0 2px var(--tx-bui-accent, #0285ff),
-      var(--tx-bui-shadow-card, 0 0 0 1px #ecedef);
-    animation: rs-pulse 0.9s ease-out;
-  }
-}
-
-/* --- full width: evidence + insights columns ------------------------------- */
-
-.rs-evidence {
-  width: 320px;
-}
-
-.rs-evidence__scroll,
-.rs-side__scroll {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 18px;
-  padding: 14px 14px 18px;
-  overflow-y: auto;
-}
-
-.rs-side {
-  display: flex;
-  width: 300px;
-  min-height: 0;
-  flex: none;
-  flex-direction: column;
-  background: var(--tx-bui-canvas, #f1f2f3);
-  box-shadow: inset 1px 0 0 var(--tx-bui-line, #ecedef);
-}
-
-.rs-block {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.rs-block__title {
-  margin: 0;
-  padding: 0 2px;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-/* --- container tiers ------------------------------------------------------- */
-
-@container template (max-width: 639px) {
-  .rs-head {
-    gap: 8px;
-    padding: 0 8px 0 10px;
-  }
-
-  .rs-head__icon {
-    display: none;
-  }
-
-  .rs-main__content {
-    padding: 14px 14px 10px;
-  }
-
-  .rs-q__text {
-    font-size: 15px;
-  }
-
-  .rs-composer {
-    padding: 0 10px 10px;
-  }
-
-  .rs-metrics {
-    flex-direction: column;
-    gap: 10px;
-  }
-}
-
-@keyframes rs-word {
-  from {
-    opacity: 0;
-    filter: blur(4px);
-  }
-}
-
-@keyframes rs-fade {
-  from {
-    opacity: 0;
-  }
-}
-
-@keyframes rs-pulse {
-  from {
-    box-shadow: 0 0 0 7px color-mix(in srgb, var(--tx-bui-accent, #0285ff) 0%, transparent);
-  }
-
-  30% {
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--tx-bui-accent, #0285ff) 30%, transparent);
-  }
-}
-
-@keyframes rs-flash {
-  30% {
-    border-color: var(--tx-bui-accent, #0285ff);
-    background: var(--tx-bui-accent-tint, #e9f3ff);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rs-answer__word,
-  .rs-status__text {
-    animation: none;
-  }
-
-  @for $i from 1 through 6 {
-    .rs-rail[data-hl-source='#{$i}'] :deep(.tx-sources__item:nth-child(#{$i}) .tx-sources__link),
-    .rs-rail[data-flash='#{$i}'] :deep(.tx-sources__item:nth-child(#{$i}) .tx-sources__link) {
-      animation: none;
-    }
-  }
-
-  @for $i from 1 through 3 {
-    .rs-rail[data-hl-chunk='#{$i}'] :deep(.tx-bui-context-chunk:nth-of-type(#{$i})) {
-      animation: none;
-    }
-  }
-}
-</style>

@@ -68,15 +68,6 @@ code: |
       </div>
     </TemplateFrame>
   </template>
-
-  <style scoped>
-  .inbox { display: grid; grid-template-columns: minmax(0, 1fr); }
-
-  @container template (min-width: 960px) {
-    /* A fixed-width sidebar: only the list and the reader follow the divider */
-    .inbox { grid-template-columns: 216px minmax(0, 1fr); }
-  }
-  </style>
 ---
 :::
 

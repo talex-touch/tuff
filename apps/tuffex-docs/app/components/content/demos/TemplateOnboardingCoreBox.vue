@@ -20,133 +20,38 @@ defineProps<{
   <!-- `data-theme="dark"` swaps the tuffex tokens for this subtree; a forced
        light window on a dark page swaps ink and surface below instead, since
        no token block restores light values under a dark page. -->
-  <div class="onb-mini" :data-theme="dark ? 'dark' : light ? 'light' : undefined" aria-hidden="true">
+  <div
+    class="h-[164px] w-full rounded-[14px] text-xs text-[var(--mini-ink)] [--mini-surface:var(--tx-bg-color)] [--mini-ink:var(--tx-text-color-primary)] [--mini-muted:var(--tx-text-color-secondary)] [--mini-line:var(--tx-border-color-lighter)] [box-shadow:0_0_0_1px_color-mix(in_srgb,var(--mini-ink)_12%,transparent),var(--tx-elevation-4,4px_8px_24px_rgba(0,0,0,0.08))]"
+    :class="dark
+      ? '[color-scheme:dark]'
+      : light
+        ? '[color-scheme:light] [.dark_&]:[--mini-surface:var(--tx-text-color-primary)] [.dark_&]:[--mini-ink:var(--tx-bg-color)] [.dark_&]:[--mini-muted:color-mix(in_srgb,var(--tx-bg-color)_55%,var(--tx-text-color-primary))] [.dark_&]:[--mini-line:color-mix(in_srgb,var(--tx-bg-color)_12%,transparent)]'
+        : ''"
+    :data-theme="dark ? 'dark' : light ? 'light' : undefined"
+    aria-hidden="true"
+  >
     <TxGlassSurface width="100%" height="100%" :border-radius="14" :blur="12" :saturation="1.4">
-      <div class="onb-mini__panel">
-        <div class="onb-mini__input">
+      <div class="flex h-full w-full flex-col rounded-[inherit] bg-[color-mix(in_srgb,var(--mini-surface)_80%,transparent)]">
+        <div class="flex h-10 shrink-0 items-center gap-2 px-3 [box-shadow:inset_0_-1px_0_var(--mini-line)]">
           <TxIconChip :size="18" :radius="5" tone="ink" :font-size="10">
             T
           </TxIconChip>
-          <span class="onb-mini__placeholder">{{ placeholder }}</span>
-          <span class="onb-mini__keys">{{ keys }}</span>
+          <span class="min-w-0 flex-1 truncate text-[13px] text-[var(--mini-muted)]">{{ placeholder }}</span>
+          <span class="shrink-0 font-mono text-[11px] text-[var(--mini-muted)]">{{ keys }}</span>
         </div>
-        <ul class="onb-mini__list">
-          <li v-for="(row, index) in rows" :key="row.title" :class="{ 'is-active': index === 0 }">
-            <i :class="row.icon" />
-            <span class="onb-mini__title">{{ row.title }}</span>
-            <span class="onb-mini__kind">{{ row.kind }}</span>
+        <ul class="m-0 list-none p-1.5">
+          <li
+            v-for="(row, index) in rows"
+            :key="row.title"
+            class="flex h-[34px] items-center gap-2 rounded-lg px-2"
+            :class="index === 0 ? 'bg-[color-mix(in_srgb,var(--tx-color-primary)_16%,transparent)]' : ''"
+          >
+            <i :class="row.icon" class="shrink-0 text-sm text-[var(--mini-muted)]" />
+            <span class="min-w-0 flex-1 truncate">{{ row.title }}</span>
+            <span class="text-[11px] text-[var(--mini-muted)]">{{ row.kind }}</span>
           </li>
         </ul>
       </div>
     </TxGlassSurface>
   </div>
 </template>
-
-<style scoped>
-.onb-mini {
-  --mini-surface: var(--tx-bg-color, #ffffff);
-  --mini-ink: var(--tx-text-color-primary, #303133);
-  --mini-muted: var(--tx-text-color-secondary, #909399);
-  --mini-line: var(--tx-border-color-lighter, #ebeef5);
-
-  width: 100%;
-  height: 164px;
-  border-radius: 14px;
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--mini-ink) 12%, transparent),
-    var(--tx-elevation-4, 4px 8px 24px rgba(0, 0, 0, 0.08));
-  color: var(--mini-ink);
-  font-size: 12px;
-}
-
-.onb-mini[data-theme='dark'] {
-  color-scheme: dark;
-}
-
-.onb-mini[data-theme='light'] {
-  color-scheme: light;
-}
-
-:is(.dark, [data-theme='dark']) .onb-mini[data-theme='light'] {
-  --mini-surface: var(--tx-text-color-primary, #e5eaf3);
-  --mini-ink: var(--tx-bg-color, #141414);
-  --mini-muted: color-mix(in srgb, var(--tx-bg-color, #141414) 55%, var(--tx-text-color-primary, #e5eaf3));
-  --mini-line: color-mix(in srgb, var(--tx-bg-color, #141414) 12%, transparent);
-}
-
-/* The glass refracts; this tint keeps the rows readable over a busy
-   wallpaper on every engine, the blur-only fallback included. */
-.onb-mini__panel {
-  display: flex;
-  width: 100%;
-  height: 100%;
-  flex-direction: column;
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--mini-surface) 80%, transparent);
-}
-
-.onb-mini__input {
-  display: flex;
-  height: 40px;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
-  box-shadow: inset 0 -1px 0 var(--mini-line);
-}
-
-.onb-mini__placeholder {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  color: var(--mini-muted);
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.onb-mini__keys {
-  flex: none;
-  color: var(--mini-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
-}
-
-.onb-mini__list {
-  margin: 0;
-  padding: 6px;
-  list-style: none;
-}
-
-.onb-mini__list li {
-  display: flex;
-  height: 34px;
-  align-items: center;
-  gap: 8px;
-  padding: 0 8px;
-  border-radius: 8px;
-}
-
-.onb-mini__list li.is-active {
-  background: color-mix(in srgb, var(--tx-color-primary, #409eff) 16%, transparent);
-}
-
-.onb-mini__list i {
-  flex: none;
-  color: var(--mini-muted);
-  font-size: 14px;
-}
-
-.onb-mini__title {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.onb-mini__kind {
-  color: var(--mini-muted);
-  font-size: 11px;
-}
-</style>

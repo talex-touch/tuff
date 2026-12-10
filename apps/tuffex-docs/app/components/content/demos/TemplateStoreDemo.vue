@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import './TemplateStoreDemo.css'
 // Store template: the Tuff plugin store inside the desktop client — a featured
 // carousel, categories, search with suggestions, plugin cards, details
 // (screenshots, permissions with their reasons, versions, reviews) and the
@@ -946,7 +945,18 @@ function shotsOf(plugin: Plugin): ImageGalleryItem[] {
 
 function glyphStyle(plugin: Plugin): Record<string, string> {
   const [c0, c1] = CATEGORIES[plugin.category].art
-  return { '--store-glyph-from': c1, '--store-glyph-to': c0 }
+  return { background: `linear-gradient(145deg, ${c1}, ${c0})` }
+}
+
+// Tuffex derives these five tokens only at :root. The always-dark carousel
+// scope derives them again so controls inside it follow dark values on light pages.
+const CAROUSEL_DARK_STYLE: Record<string, string> = {
+  colorScheme: 'dark',
+  '--tx-disabled-bg-color': 'var(--tx-fill-color-light)',
+  '--tx-disabled-text-color': 'var(--tx-text-color-placeholder)',
+  '--tx-disabled-border-color': 'var(--tx-border-color-light)',
+  '--tx-chart-grid-line': 'color-mix(in srgb, var(--tx-chart-text-primary) 20%, transparent)',
+  '--tx-skeleton-base-color': 'var(--tx-chart-semantic-skeleton)',
 }
 
 /* ─── Copy ────────────────────────────────────────────────────────────── */
@@ -2335,29 +2345,47 @@ onBeforeUnmount(clearTimers)
       <StageSize :width="stageW" :height="stageH" @resize="onStageResize" />
       <div
         ref="rootRef"
-        class="store"
-        :class="[`is-${mode}`, { 'is-reading': mode !== 'wide' && detailOpen }]"
+        class="relative box-border grid h-full min-h-0 overflow-hidden bg-tx-base text-[13px] text-tx-primary"
+        :class="mode === 'wide'
+          ? (stageW >= 1200 ? 'grid-cols-[224px_minmax(0,1fr)_400px] grid-rows-[auto_minmax(0,1fr)]' : 'grid-cols-[208px_minmax(0,1fr)_360px] grid-rows-[auto_minmax(0,1fr)]')
+          : 'grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)]'"
         @keydown="onRootKeydown"
         @pointerdown="stopAutoplay"
       >
-        <header class="store__head">
-          <div class="store__brand">
-            <span class="store__logo" aria-hidden="true"><span class="i-carbon-store" /></span>
-            <div class="store__brand-text">
-              <strong class="store__title">{{ copy.brand }}</strong>
-              <span class="store__subtitle">{{ copy.subtitle(PLUGINS.length) }}</span>
+        <header
+          class="flex min-w-0 items-center"
+          :class="mode === 'wide'
+            ? 'col-span-3 row-start-1 gap-3 border-0 border-b border-solid border-tx-subtle px-5 py-3'
+            : mode === 'narrow'
+              ? 'row-start-1 flex-wrap gap-x-2.5 gap-y-2 px-3 pt-2.5 pb-1.5'
+              : 'row-start-1 gap-3 px-4 pt-3 pb-2'"
+        >
+          <div class="flex min-w-0 flex-none items-center gap-2.5">
+            <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-tx-primary-soft text-base text-[color-mix(in_srgb,var(--tx-color-primary)_60%,var(--tx-text-color-primary))]" aria-hidden="true">
+              <span class="i-carbon-store" />
+            </span>
+            <div class="flex min-w-0 flex-col gap-0.5">
+              <strong class="text-[15px] font-semibold leading-[1.3]">{{ copy.brand }}</strong>
+              <span v-if="mode !== 'narrow'" class="whitespace-nowrap text-xs text-tx-subtle">{{ copy.subtitle(PLUGINS.length) }}</span>
             </div>
           </div>
           <TxFilterChips
             v-if="mode !== 'wide'"
-            class="store__views"
+            class="m-0 flex-none"
+            :class="mode === 'narrow' ? 'ml-auto' : ''"
             :model-value="view"
             :items="viewItems"
             role="tablist"
             :aria-label="copy.viewsLabel"
             @update:model-value="onViewChip"
           />
-          <div class="store__search">
+          <div
+            :class="mode === 'narrow'
+              ? 'order-3 ml-0 w-full min-w-0'
+              : mode === 'wide'
+                ? 'ml-auto w-[360px] min-w-[180px]'
+                : 'ml-auto w-[min(280px,42%)] min-w-[180px]'"
+          >
             <TxSearchSelect
               :key="searchKey"
               model-value=""
@@ -2372,7 +2400,11 @@ onBeforeUnmount(clearTimers)
           </div>
         </header>
 
-        <div v-if="mode !== 'wide' && view === 'discover' && !detailOpen" class="store__filters">
+        <div
+          v-if="mode !== 'wide' && view === 'discover' && !detailOpen"
+          class="row-start-2 min-w-0 pb-0.5"
+          :class="mode === 'narrow' ? 'px-3' : 'px-4'"
+        >
           <TxFilterChips
             :model-value="category"
             :items="categoryItems"
@@ -2383,7 +2415,8 @@ onBeforeUnmount(clearTimers)
 
         <TxSidebarNav
           v-if="mode === 'wide'"
-          class="store__side"
+          class="col-start-1 row-start-2 flex min-h-0 flex-col overflow-y-auto rounded-none bg-tx-base shadow-[inset_-1px_0_0_var(--tx-border-color-lighter)]"
+          :style="{ '--tx-bui-sidebar-nav-width': '100%' }"
           :model-value="navValue"
           :items="navItems"
           :groups="navGroups"
@@ -2392,7 +2425,16 @@ onBeforeUnmount(clearTimers)
         />
 
         <!-- Discover ------------------------------------------------------ -->
-        <div v-if="(mode === 'wide' || !detailOpen) && view === 'discover'" ref="browseRef" class="store-browse">
+        <div
+          v-if="(mode === 'wide' || !detailOpen) && view === 'discover'"
+          ref="browseRef"
+          class="store-browse min-h-0 min-w-0 overflow-y-auto outline-none"
+          :class="mode === 'wide'
+            ? 'col-start-2 row-start-2 px-5 pt-4 pb-[22px]'
+            : mode === 'narrow'
+              ? 'row-start-3 px-3 pt-1 pb-3.5'
+              : 'row-start-3 px-4 pt-1.5 pb-[18px]'"
+        >
           <!-- The art is dark in either docs theme, so the whole carousel is a
                dark-theme scope: the tuffex dark token block matches the
                attribute on any element (the `.dark` class would also switch on
@@ -2401,7 +2443,9 @@ onBeforeUnmount(clearTimers)
           <section
             v-if="!searching"
             ref="carouselRef"
-            class="store-carousel"
+            class="relative isolate overflow-hidden rounded-2xl bg-tx-canvas text-tx-primary"
+            :class="mode === 'narrow' ? 'h-[148px]' : mode === 'wide' ? 'h-[208px]' : 'h-[176px]'"
+            :style="CAROUSEL_DARK_STYLE"
             data-theme="dark"
             role="region"
             aria-roledescription="carousel"
@@ -2412,48 +2456,86 @@ onBeforeUnmount(clearTimers)
             @focusout="onCarouselFocusOut"
             @keydown="onCarouselKeydown"
           >
-            <div class="store-carousel__controls">
+            <div class="absolute top-3 right-3 z-2 flex gap-0.5 rounded-full bg-[color-mix(in_srgb,var(--tx-bg-color-page)_65%,transparent)] p-[3px]">
               <button
                 type="button"
-                class="store-carousel__button"
+                class="inline-flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-sm text-tx-primary hover:bg-[color-mix(in_srgb,var(--tx-text-color-primary)_18%,transparent)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-text-color-primary)]"
                 :aria-label="carouselPlaying ? copy.carousel.pause : copy.carousel.play"
                 @click="toggleCarousel"
               >
                 <span :class="carouselPlaying ? 'i-carbon-pause-filled' : 'i-carbon-play-filled'" aria-hidden="true" />
               </button>
-              <button type="button" class="store-carousel__button" :aria-label="copy.carousel.prev" @click="goToSlide(slideIndex - 1)">
+              <button
+                type="button"
+                class="inline-flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-sm text-tx-primary hover:bg-[color-mix(in_srgb,var(--tx-text-color-primary)_18%,transparent)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-text-color-primary)]"
+                :aria-label="copy.carousel.prev"
+                @click="goToSlide(slideIndex - 1)"
+              >
                 <span class="i-carbon-chevron-left" aria-hidden="true" />
               </button>
-              <button type="button" class="store-carousel__button" :aria-label="copy.carousel.next" @click="goToSlide(slideIndex + 1)">
+              <button
+                type="button"
+                class="inline-flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-sm text-tx-primary hover:bg-[color-mix(in_srgb,var(--tx-text-color-primary)_18%,transparent)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-text-color-primary)]"
+                :aria-label="copy.carousel.next"
+                @click="goToSlide(slideIndex + 1)"
+              >
                 <span class="i-carbon-chevron-right" aria-hidden="true" />
               </button>
             </div>
-            <div class="store-carousel__track" :aria-live="carouselPlaying ? 'off' : 'polite'">
+            <div class="absolute inset-0" :aria-live="carouselPlaying ? 'off' : 'polite'">
               <div
                 v-for="(slide, index) in slides"
                 :key="slide.id"
-                class="store-slide"
-                :class="{ 'is-current': index === slideIndex }"
+                class="absolute inset-0 transition-opacity duration-450 ease-[var(--tx-ease-out-strong)] motion-reduce:transition-none"
+                :class="index === slideIndex ? 'z-1 opacity-100' : 'opacity-0'"
                 role="group"
                 aria-roledescription="slide"
                 :aria-label="copy.carousel.slide(index + 1, slides.length)"
                 :inert="index === slideIndex ? undefined : true"
               >
-                <img class="store-slide__art" :src="slide.art" alt="" draggable="false">
-                <div class="store-slide__body">
-                  <span class="store-glyph is-md" :style="glyphStyle(slide.plugin)" aria-hidden="true"><span :class="slide.plugin.icon" /></span>
-                  <div class="store-slide__text">
-                    <span class="store-slide__eyebrow">{{ copy.carousel.pick }} · {{ L(CATEGORIES[slide.plugin.category].label) }}</span>
-                    <strong class="store-slide__name">{{ L(slide.plugin.name) }}</strong>
-                    <p class="store-slide__headline">
+                <img class="absolute inset-0 h-full w-full object-cover" :src="slide.art" alt="" draggable="false">
+                <div
+                  class="relative box-border grid h-full content-center grid-cols-[auto_minmax(0,1fr)]"
+                  :class="mode === 'narrow'
+                    ? 'gap-x-3 gap-y-2.5 px-4 pt-3.5 pb-9'
+                    : mode === 'wide'
+                      ? 'gap-x-3.5 gap-y-3 py-[22px] pr-[140px] pl-7'
+                      : 'gap-x-3.5 gap-y-3 py-[18px] pr-[132px] pl-[22px]'"
+                >
+                  <span
+                    class="col-start-1 row-start-1 inline-flex shrink-0 items-center justify-center text-[var(--tx-color-white)] [box-shadow:inset_0_0_0_1px_color-mix(in_srgb,var(--tx-color-white)_16%,transparent)]"
+                    :class="mode === 'narrow' ? 'h-11 w-11 rounded-[13px] text-[21px]' : 'h-14 w-14 rounded-2xl text-[26px]'"
+                    :style="glyphStyle(slide.plugin)"
+                    aria-hidden="true"
+                  >
+                    <span :class="slide.plugin.icon" />
+                  </span>
+                  <div
+                    class="col-start-2 row-start-1 flex min-w-0 max-w-[460px] flex-col gap-[3px]"
+                    :class="mode === 'narrow' ? 'pr-[84px]' : ''"
+                  >
+                    <span class="text-xs opacity-82">{{ copy.carousel.pick }} · {{ L(CATEGORIES[slide.plugin.category].label) }}</span>
+                    <strong
+                      class="font-semibold leading-[1.3]"
+                      :class="mode === 'narrow' ? 'text-base' : mode === 'wide' ? 'text-xl' : 'text-lg'"
+                    >
+                      {{ L(slide.plugin.name) }}
+                    </strong>
+                    <p v-if="mode !== 'narrow'" class="m-0 text-[13px] leading-[1.5] opacity-92">
                       {{ L(slide.headline) }}
                     </p>
                   </div>
-                  <div class="store-slide__actions">
-                    <TemplateStoreAction :view="actionOf(slide.plugin)" compact @press="onAction(slide.plugin)" @cancel="cancelDownload(slide.plugin)" />
+                  <div class="col-start-2 row-start-2 flex min-w-0 items-center gap-2">
+                    <TemplateStoreAction
+                      :class="actionOf(slide.plugin).kind === 'progress' ? 'max-w-[220px]' : ''"
+                      :view="actionOf(slide.plugin)"
+                      compact
+                      @press="onAction(slide.plugin)"
+                      @cancel="cancelDownload(slide.plugin)"
+                    />
                     <button
                       type="button"
-                      class="store-slide__more"
+                      class="inline-flex h-[26px] cursor-pointer items-center whitespace-nowrap rounded-lg border-0 bg-[color-mix(in_srgb,var(--tx-text-color-primary)_16%,transparent)] px-3 font-inherit text-xs font-medium text-tx-primary hover:bg-[color-mix(in_srgb,var(--tx-text-color-primary)_26%,transparent)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-text-color-primary)]"
                       data-opener="slide"
                       :data-plugin="slide.plugin.id"
                       @click="openDetail(slide.plugin.id, 'slide')"
@@ -2464,56 +2546,75 @@ onBeforeUnmount(clearTimers)
                 </div>
               </div>
             </div>
-            <div class="store-carousel__dots">
+            <div class="absolute right-3 bottom-2.5 z-2 flex gap-0.5">
               <button
                 v-for="(slide, index) in slides"
                 :key="slide.id"
                 type="button"
-                class="store-carousel__dot"
-                :class="{ 'is-current': index === slideIndex }"
+                class="inline-flex h-[22px] w-[22px] cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-text-color-primary)]"
                 :aria-label="copy.carousel.goTo(index + 1)"
                 :aria-current="index === slideIndex ? 'true' : undefined"
                 @click="goToSlide(index)"
-              />
+              >
+                <span
+                  class="h-[7px] rounded-full transition-[width] duration-200 ease-[var(--tx-ease-out-strong)] motion-reduce:transition-none"
+                  :class="index === slideIndex ? 'w-4 bg-[var(--tx-text-color-primary)]' : 'w-[7px] bg-[color-mix(in_srgb,var(--tx-text-color-primary)_45%,transparent)]'"
+                  aria-hidden="true"
+                />
+              </button>
             </div>
           </section>
 
-          <div v-if="!searching && updatablePlugins.length" class="store-banner">
+          <div v-if="!searching && updatablePlugins.length" class="mt-3 flex items-center justify-between gap-2.5 rounded-xl bg-tx-primary-soft py-[7px] pr-2 pl-2.5">
             <TxStatusBadge :text="copy.updateBanner(updatablePlugins.length)" status="info" icon="i-carbon-upgrade" size="sm" />
-            <button type="button" class="store-banner__link" @click="showUpdates">
+            <button
+              type="button"
+              class="inline-flex cursor-pointer items-center gap-0.5 rounded-lg border-0 bg-transparent px-1.5 py-1 font-inherit text-[13px] font-medium text-[color-mix(in_srgb,var(--tx-color-primary)_50%,var(--tx-text-color-primary))] hover:bg-[color-mix(in_srgb,var(--tx-color-primary)_12%,transparent)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+              @click="showUpdates"
+            >
               {{ copy.viewUpdates }}
               <span class="i-carbon-chevron-right" aria-hidden="true" />
             </button>
           </div>
 
-          <section class="store-section" :aria-label="sectionTitle">
-            <div class="store-section__head">
-              <h3 class="store-section__title">
+          <section class="mt-4" :aria-label="sectionTitle">
+            <div class="mb-2.5 flex min-w-0 flex-wrap items-center gap-2">
+              <h3 class="m-0 text-sm font-semibold leading-[1.4]">
                 {{ sectionTitle }}
               </h3>
-              <span class="store-section__count">{{ visiblePlugins.length }}</span>
+              <span class="text-xs tabular-nums text-tx-subtle">{{ visiblePlugins.length }}</span>
               <TxButton v-if="searching" size="sm" variant="ghost" icon="i-carbon-close" @click="clearSearch">
                 {{ copy.clearSearch }}
               </TxButton>
-              <TxFlatRadio v-model="sortKey" class="store-section__sort" size="sm" :aria-label="copy.sortLabel">
+              <TxFlatRadio v-model="sortKey" :class="mode === 'narrow' ? 'ml-0' : 'ml-auto'" size="sm" :aria-label="copy.sortLabel">
                 <TxFlatRadioItem v-for="key in SORT_KEYS" :key="key" :value="key" :label="copy.sort[key]" />
               </TxFlatRadio>
             </div>
 
-            <ul v-if="visiblePlugins.length" class="store-grid">
-              <li v-for="plugin in visiblePlugins" :key="plugin.id" class="store-grid__cell">
-                <TxCard class="store-card" variant="solid" size="small" :radius="14">
-                  <span class="store-card__icon">
+            <ul
+              v-if="visiblePlugins.length"
+              class="m-0 grid list-none p-0"
+              :class="mode === 'narrow' ? 'grid-cols-[minmax(0,1fr)] gap-2' : 'grid-cols-[repeat(auto-fill,minmax(214px,1fr))] gap-3'"
+            >
+              <li v-for="plugin in visiblePlugins" :key="plugin.id" class="flex min-w-0">
+                <TxCard
+                  class="h-full [&_.tx-card\_\_body]:grid [&_.tx-card\_\_body]:flex-1 [&_.tx-card\_\_body]:grid-cols-[40px_minmax(0,1fr)_auto] [&[data-narrow]_.tx-card\_\_body]:grid-rows-[auto_auto] [&[data-narrow]_.tx-card\_\_body]:items-center [&[data-narrow]_.tx-card\_\_body]:gap-x-3 [&[data-narrow]_.tx-card\_\_body]:gap-y-0.5 [&:not([data-narrow])_.tx-card\_\_body]:content-start [&:not([data-narrow])_.tx-card\_\_body]:grid-rows-[auto_auto_auto_minmax(0,1fr)] [&:not([data-narrow])_.tx-card\_\_body]:gap-x-2.5 [&:not([data-narrow])_.tx-card\_\_body]:gap-y-2"
+                  :data-narrow="mode === 'narrow' ? '' : undefined"
+                  variant="solid"
+                  size="small"
+                  :radius="14"
+                >
+                  <span class="flex" :class="mode === 'narrow' ? 'col-start-1 row-start-1 row-span-2' : 'col-start-1 row-start-1'">
                     <TxIconChip :size="40" :radius="11" :tone="CATEGORIES[plugin.category].tone" variant="soft">
-                      <span :class="plugin.icon" class="store-card__glyph" />
+                      <span :class="plugin.icon" class="text-[19px]" />
                     </TxIconChip>
                   </span>
-                  <div class="store-card__heading">
+                  <div class="flex min-w-0 flex-col justify-center gap-0.5" :class="mode === 'narrow' ? 'col-start-2 row-start-1' : 'col-start-2 col-span-2 row-start-1'">
                     <!-- The title opens the details; its ::after stretches over
                          the whole card, and the action row sits above it. -->
                     <button
                       type="button"
-                      class="store-card__open"
+                      class="block max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left font-inherit text-sm font-semibold leading-[1.35] text-tx-primary after:absolute after:inset-[calc(-1*var(--tx-card-padding,10px))] after:rounded-[var(--tx-card-radius,14px)] after:content-empty focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-1 focus-visible:after:outline-[var(--tx-color-primary)]"
                       data-opener="card"
                       :data-plugin="plugin.id"
                       :aria-label="copy.openDetail(L(plugin.name))"
@@ -2521,26 +2622,32 @@ onBeforeUnmount(clearTimers)
                     >
                       {{ L(plugin.name) }}
                     </button>
-                    <span class="store-card__author">
-                      <span v-if="isOfficial(plugin)" class="i-carbon-certificate-check store-card__badge" aria-hidden="true" />
+                    <span class="flex min-w-0 items-center gap-1 truncate text-xs text-tx-subtle">
+                      <span v-if="isOfficial(plugin)" class="i-carbon-certificate-check shrink-0 text-[13px] text-tx-brand" aria-hidden="true" />
                       {{ authorName(plugin) }} · {{ isOfficial(plugin) ? copy.official : copy.community }}
                     </span>
                   </div>
-                  <p class="store-card__summary">
+                  <p v-if="mode !== 'narrow'" class="col-span-3 row-start-2 m-0 line-clamp-2 min-h-[3.1em] text-xs leading-[1.55] text-tx-regular">
                     {{ L(plugin.summary) }}
                   </p>
-                  <div class="store-card__stats">
-                    <span class="store-card__stars" aria-hidden="true">
+                  <div
+                    class="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs tabular-nums text-tx-subtle"
+                    :class="mode === 'narrow' ? 'col-start-2 row-start-2' : 'col-span-3 row-start-3'"
+                  >
+                    <span class="inline-flex shrink-0" :style="{ '--tx-rating-star-filled': 'var(--tx-bui-orange)' }" aria-hidden="true">
                       <TxRating :model-value="displayRating(plugin.rating)" readonly :size="12" :gap="1" :precision="0.5" />
                     </span>
                     <span aria-hidden="true">{{ plugin.rating.toFixed(1) }} · {{ copy.installsShort(compactNumber.format(plugin.installs)) }}</span>
-                    <span class="store-sr">{{ copy.ratingText(plugin.rating.toFixed(1), fullNumber.format(plugin.reviews)) }}, {{ copy.installsShort(fullNumber.format(plugin.installs)) }}</span>
+                    <span class="sr-only">{{ copy.ratingText(plugin.rating.toFixed(1), fullNumber.format(plugin.reviews)) }}, {{ copy.installsShort(fullNumber.format(plugin.installs)) }}</span>
                   </div>
-                  <div class="store-card__tags">
+                  <div v-if="mode !== 'narrow'" class="relative z-1 col-start-1 col-span-2 row-start-4 flex min-w-0 flex-wrap items-center self-end gap-1">
                     <TxTag :label="L(CATEGORIES[plugin.category].label)" size="sm" variant="soft" color="var(--tx-text-color-secondary)" />
                     <TxTag v-if="plugin.channel !== 'RELEASE'" :label="plugin.channel" size="sm" variant="outline" :color="CHANNEL_COLOR[plugin.channel]" />
                   </div>
-                  <div class="store-card__action">
+                  <div
+                    class="relative z-1 flex min-w-0 justify-end"
+                    :class="mode === 'narrow' ? 'col-start-3 row-start-1 row-span-2 self-center' : 'col-start-3 row-start-4 self-end'"
+                  >
                     <TemplateStoreAction :view="actionOf(plugin)" compact @press="onAction(plugin)" @cancel="cancelDownload(plugin)" />
                   </div>
                 </TxCard>
@@ -2555,12 +2662,12 @@ onBeforeUnmount(clearTimers)
               @primary="clearSearch"
             >
               <template #icon>
-                <span class="store-empty-icon i-carbon-search" aria-hidden="true" />
+                <span class="i-carbon-search text-[28px] text-tx-subtle" aria-hidden="true" />
               </template>
             </TxSearchEmpty>
           </section>
 
-          <p class="store-browse__note">
+          <p class="mt-[18px] mb-0 text-xs leading-[1.55] text-tx-subtle">
             {{ copy.footnote }}
           </p>
         </div>
@@ -2569,17 +2676,22 @@ onBeforeUnmount(clearTimers)
         <div
           v-else-if="mode === 'wide' || !detailOpen"
           ref="installedRef"
-          class="store-installed"
+          class="store-installed min-h-0 min-w-0 overflow-y-auto outline-none"
+          :class="mode === 'wide'
+            ? 'col-start-2 row-start-2 px-5 pt-4 pb-[22px]'
+            : mode === 'narrow'
+              ? 'row-start-3 px-3 pt-1 pb-3.5'
+              : 'row-start-3 px-4 pt-1.5 pb-[18px]'"
           role="region"
           tabindex="-1"
           :aria-label="copy.views.installed"
         >
-          <div class="store-installed__head">
-            <div class="store-installed__heading">
-              <h3 class="store-section__title">
+          <div class="mt-1.5 mb-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+            <div class="mr-auto flex min-w-0 flex-col gap-0.5">
+              <h3 class="m-0 text-sm font-semibold leading-[1.4]">
                 {{ updatesOnly ? copy.nav.updates : copy.views.installed }}
               </h3>
-              <span class="store-installed__summary">{{ copy.installedSummary(installedPlugins.length, updatablePlugins.length) }}</span>
+              <span class="text-xs text-tx-subtle">{{ copy.installedSummary(installedPlugins.length, updatablePlugins.length) }}</span>
             </div>
             <TxTag v-if="updatesOnly" :label="copy.updatesOnly" size="sm" variant="soft" closable :close-aria-label="copy.showAll" @close="updatesOnly = false" />
             <TxButton size="sm" variant="secondary" icon="i-carbon-renew" :loading="checking" @click="checkUpdates">
@@ -2587,18 +2699,23 @@ onBeforeUnmount(clearTimers)
             </TxButton>
           </div>
 
-          <ul v-if="installedRows.length" class="store-rows">
+          <ul v-if="installedRows.length" class="m-0 flex list-none flex-col gap-1.5 p-0">
             <li v-for="plugin in installedRows" :key="plugin.id">
-              <TxCardItem class="store-row" :class="{ 'is-off': !stateOf(plugin).enabled }" align="center">
+              <TxCardItem
+                class="border-[var(--tx-border-color-lighter)]"
+                :class="!stateOf(plugin).enabled ? '[&_.tx-bui-icon-chip]:opacity-50' : ''"
+                :style="{ '--tx-card-item-padding': '8px 10px' }"
+                align="center"
+              >
                 <template #avatar>
                   <TxIconChip :size="34" :radius="10" :tone="CATEGORIES[plugin.category].tone" variant="soft">
-                    <span :class="plugin.icon" class="store-row__glyph" />
+                    <span :class="plugin.icon" class="text-[17px]" />
                   </TxIconChip>
                 </template>
                 <template #title>
                   <button
                     type="button"
-                    class="store-row__name"
+                    class="max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left font-inherit text-[13px] font-semibold text-tx-primary hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tx-color-primary)]"
                     data-opener="row"
                     :data-plugin="plugin.id"
                     :aria-label="copy.openDetail(L(plugin.name))"
@@ -2614,8 +2731,15 @@ onBeforeUnmount(clearTimers)
                   </template>
                 </template>
                 <template #right>
-                  <div class="store-row__tools">
-                    <TemplateStoreAction v-if="rowNeedsAction(plugin)" class="store-row__action" :view="actionOf(plugin)" compact @press="onAction(plugin)" @cancel="cancelDownload(plugin)" />
+                  <div class="flex items-center gap-2">
+                    <TemplateStoreAction
+                      v-if="rowNeedsAction(plugin)"
+                      :class="mode === 'narrow' ? 'min-w-0 max-w-[120px]' : 'min-w-[96px] max-w-[160px]'"
+                      :view="actionOf(plugin)"
+                      compact
+                      @press="onAction(plugin)"
+                      @cancel="cancelDownload(plugin)"
+                    />
                     <TxSwitch
                       :model-value="stateOf(plugin).enabled"
                       size="small"
@@ -2628,10 +2752,10 @@ onBeforeUnmount(clearTimers)
                         <TxIconButton icon="i-carbon-overflow-menu-horizontal" size="sm" :label="copy.more(L(plugin.name))" />
                       </template>
                       <TxDropdownItem @select="fromMenu(() => openConfirm('uninstall', plugin))">
-                        <span class="store-menu-row"><span class="i-carbon-trash-can" aria-hidden="true" />{{ copy.menu.uninstall }}</span>
+                        <span class="inline-flex items-center gap-2"><span class="i-carbon-trash-can" aria-hidden="true" />{{ copy.menu.uninstall }}</span>
                       </TxDropdownItem>
                       <TxDropdownItem @select="fromMenu(() => copyPluginId(plugin))">
-                        <span class="store-menu-row"><span class="i-carbon-copy" aria-hidden="true" />{{ copy.menu.copyId }}</span>
+                        <span class="inline-flex items-center gap-2"><span class="i-carbon-copy" aria-hidden="true" />{{ copy.menu.copyId }}</span>
                       </TxDropdownItem>
                     </TxDropdownMenu>
                   </div>
@@ -2651,7 +2775,7 @@ onBeforeUnmount(clearTimers)
             <!-- A static glyph: the built-in illustrations loop forever and
                  have no reduced-motion stop. -->
             <template #icon>
-              <span class="store-empty-icon i-carbon-plug" aria-hidden="true" />
+              <span class="i-carbon-plug text-[28px] text-tx-subtle" aria-hidden="true" />
             </template>
           </TxEmptyState>
         </div>
@@ -2660,33 +2784,58 @@ onBeforeUnmount(clearTimers)
         <section
           v-if="detailShown"
           ref="detailRef"
-          class="store-detail"
-          :class="{ 'is-panel': mode === 'wide' }"
+          class="store-detail flex min-h-0 min-w-0 flex-col outline-none"
+          :class="mode === 'wide'
+            ? 'col-start-3 row-start-2 bg-[color-mix(in_srgb,var(--tx-bg-color-page)_45%,var(--tx-bg-color))] shadow-[inset_1px_0_0_var(--tx-border-color-lighter)]'
+            : 'row-start-3 bg-tx-base'"
           tabindex="-1"
           :aria-label="copy.detail.label(L(current.name))"
         >
-          <div v-if="mode !== 'wide'" class="store-detail__bar">
+          <div
+            v-if="mode !== 'wide'"
+            class="flex min-w-0 items-center gap-2 border-0 border-b border-solid border-tx-subtle pb-1.5"
+            :class="mode === 'narrow' ? 'px-2' : 'px-3'"
+          >
             <TxButton size="sm" variant="ghost" icon="i-carbon-arrow-left" @click="closeDetail()">
               {{ copy.detail.back }}
             </TxButton>
-            <span class="store-detail__crumb">{{ copy.brand }} › {{ L(CATEGORIES[current.category].label) }} › {{ L(current.name) }}</span>
+            <span class="min-w-0 truncate text-xs text-tx-subtle">{{ copy.brand }} › {{ L(CATEGORIES[current.category].label) }} › {{ L(current.name) }}</span>
           </div>
 
-          <div ref="detailScrollRef" class="store-detail__scroll">
-            <div class="store-detail__head">
+          <div
+            ref="detailScrollRef"
+            class="min-h-0 flex-1 overflow-y-auto"
+            :class="mode === 'narrow' ? 'px-3 pt-3 pb-5' : mode === 'wide' ? 'px-[18px] pt-4 pb-6' : 'px-4 pt-3.5 pb-[22px]'"
+          >
+            <div class="flex min-w-0 items-center gap-3.5">
               <TxCornerOverlay placement="bottom-right" :offset-x="-5" :offset-y="-5">
-                <span class="store-glyph is-lg" :style="glyphStyle(current)" aria-hidden="true"><span :class="current.icon" /></span>
+                <span
+                  class="inline-flex shrink-0 items-center justify-center text-[var(--tx-color-white)] [box-shadow:inset_0_0_0_1px_color-mix(in_srgb,var(--tx-color-white)_16%,transparent)]"
+                  :class="mode === 'narrow' ? 'h-[52px] w-[52px] rounded-[15px] text-[25px]' : 'h-16 w-16 rounded-[18px] text-[30px]'"
+                  :style="glyphStyle(current)"
+                  aria-hidden="true"
+                >
+                  <span :class="current.icon" />
+                </span>
                 <template v-if="isOfficial(current)" #overlay>
-                  <span class="store-glyph__badge"><span class="i-carbon-certificate-check" /></span>
+                  <span class="inline-flex h-[22px] w-[22px] items-center justify-center rounded-full bg-tx-base text-base text-tx-brand shadow-[0_0_0_2px_var(--tx-bg-color)]">
+                    <span class="i-carbon-certificate-check" />
+                  </span>
                 </template>
               </TxCornerOverlay>
-              <div class="store-detail__identity">
-                <h3 class="store-detail__name">
+              <div class="flex min-w-0 flex-col gap-[5px]">
+                <h3 class="m-0 text-lg font-semibold leading-[1.3]">
                   {{ L(current.name) }}
                 </h3>
-                <div class="store-detail__byline">
+                <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-tx-subtle">
                   <TxTooltip :content="isOfficial(current) ? copy.officialTip : copy.communityTip">
-                    <span class="store-detail__source" :class="{ 'is-community': !isOfficial(current) }" tabindex="0">
+                    <span
+                      class="inline-flex items-center gap-1 rounded-full py-px pr-2 pl-1.5 font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tx-color-primary)]"
+                      :class="isOfficial(current)
+                        ? 'bg-tx-primary-soft text-[color-mix(in_srgb,var(--tx-color-primary)_50%,var(--tx-text-color-primary))]'
+                        : 'bg-tx-warning-soft text-[color-mix(in_srgb,var(--tx-color-warning)_45%,var(--tx-text-color-primary))]'"
+                      tabindex="0"
+                    >
                       <span :class="isOfficial(current) ? 'i-carbon-certificate-check' : 'i-carbon-user-multiple'" aria-hidden="true" />
                       {{ isOfficial(current) ? copy.official : copy.community }}
                     </span>
@@ -2698,43 +2847,48 @@ onBeforeUnmount(clearTimers)
               </div>
             </div>
 
-            <p class="store-detail__summary">
+            <p class="mt-3 mb-0 text-[13px] leading-[1.6] text-tx-regular">
               {{ L(current.summary) }}
             </p>
 
-            <div class="store-detail__stats">
-              <span class="store-card__stars" aria-hidden="true">
+            <div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs tabular-nums text-tx-subtle">
+              <span class="inline-flex shrink-0" :style="{ '--tx-rating-star-filled': 'var(--tx-bui-orange)' }" aria-hidden="true">
                 <TxRating :model-value="displayRating(current.rating)" readonly :size="13" :gap="1" :precision="0.5" />
               </span>
               <span aria-hidden="true">{{ current.rating.toFixed(1) }} · {{ copy.detail.reviewCount(fullNumber.format(current.reviews)) }} · {{ copy.installsShort(compactNumber.format(current.installs)) }}</span>
-              <span class="store-sr">{{ copy.ratingText(current.rating.toFixed(1), fullNumber.format(current.reviews)) }}, {{ copy.installsShort(fullNumber.format(current.installs)) }}</span>
+              <span class="sr-only">{{ copy.ratingText(current.rating.toFixed(1), fullNumber.format(current.reviews)) }}, {{ copy.installsShort(fullNumber.format(current.installs)) }}</span>
               <TxTag :label="copy.sample" size="sm" variant="plain" />
             </div>
 
-            <div class="store-detail__actions">
-              <TemplateStoreAction :view="actionOf(current)" @press="onAction(current)" @cancel="cancelDownload(current)" />
+            <div class="mt-3 flex items-start gap-2">
+              <TemplateStoreAction
+                :class="actionOf(current).kind === 'progress' ? 'max-w-[320px]' : ''"
+                :view="actionOf(current)"
+                @press="onAction(current)"
+                @cancel="cancelDownload(current)"
+              />
               <TxDropdownMenu v-if="stateOf(current).version && stateOf(current).phase === 'idle'" placement="bottom-end" :min-width="200" @open="rememberMenuTrigger">
                 <template #trigger>
                   <TxIconButton icon="i-carbon-overflow-menu-horizontal" size="sm" :label="copy.more(L(current.name))" />
                 </template>
                 <TxDropdownItem @select="fromMenu(() => setEnabled(current, !stateOf(current).enabled))">
-                  <span class="store-menu-row">
+                  <span class="inline-flex items-center gap-2">
                     <span :class="stateOf(current).enabled ? 'i-carbon-pause' : 'i-carbon-play'" aria-hidden="true" />
                     {{ stateOf(current).enabled ? copy.menu.disable : copy.menu.enable }}
                   </span>
                 </TxDropdownItem>
                 <TxDropdownItem danger @select="fromMenu(() => openConfirm('uninstall', current))">
-                  <span class="store-menu-row"><span class="i-carbon-trash-can" aria-hidden="true" />{{ copy.menu.uninstall }}</span>
+                  <span class="inline-flex items-center gap-2"><span class="i-carbon-trash-can" aria-hidden="true" />{{ copy.menu.uninstall }}</span>
                 </TxDropdownItem>
                 <TxDropdownItem @select="fromMenu(() => copyPluginId(current))">
-                  <span class="store-menu-row"><span class="i-carbon-copy" aria-hidden="true" />{{ copy.menu.copyId }}</span>
+                  <span class="inline-flex items-center gap-2"><span class="i-carbon-copy" aria-hidden="true" />{{ copy.menu.copyId }}</span>
                 </TxDropdownItem>
               </TxDropdownMenu>
             </div>
 
             <TxTabs
               v-model="detailTab"
-              class="store-detail__tabs"
+              class="mt-3.5 [&_.tx-tabs\_\_nav-inner]:px-0 [&_.tx-tabs\_\_nav-inner]:py-1"
               placement="top"
               borderless
               :content-padding="0"
@@ -2746,13 +2900,13 @@ onBeforeUnmount(clearTimers)
                 <template #name>
                   {{ copy.detail.tabs.overview }}
                 </template>
-                <div class="store-pane">
-                  <div class="store-block">
-                    <h4 class="store-block__title">
+                <div class="flex flex-col gap-4 pt-3">
+                  <div class="flex flex-col gap-2">
+                    <h4 class="m-0 text-[13px] font-semibold">
                       {{ copy.detail.screenshots }}
                     </h4>
                     <TxImageGallery
-                      class="store-shots"
+                      class="[&_.tx-image-gallery\_\_grid]:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] [&_.tx-image-gallery\_\_grid]:gap-2 [&_.tx-image-gallery\_\_thumb]:aspect-[16/10] [&_.tx-image-gallery\_\_thumb]:rounded-[10px]"
                       :items="shotsOf(current)"
                       :preview-title="copy.detail.gallery.title"
                       :previous-label="copy.detail.gallery.prev"
@@ -2767,38 +2921,54 @@ onBeforeUnmount(clearTimers)
                       :preview-props="copy.detail.gallery.preview"
                     />
                   </div>
-                  <div class="store-block">
-                    <h4 class="store-block__title">
+                  <div class="flex flex-col gap-2">
+                    <h4 class="m-0 text-[13px] font-semibold">
                       {{ copy.detail.features }}
                     </h4>
-                    <ul class="store-features">
-                      <li v-for="item in current.features" :key="item.name.en" class="store-feature">
-                        <span class="store-feature__name">{{ L(item.name) }}</span>
-                        <span class="store-feature__triggers">
+                    <ul class="m-0 flex list-none flex-col gap-1.5 p-0">
+                      <li v-for="item in current.features" :key="item.name.en" class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-[10px] bg-tx-tint px-2.5 py-[7px]">
+                        <span class="min-w-[7em] font-medium">{{ L(item.name) }}</span>
+                        <span class="flex flex-wrap gap-1">
                           <TxKbd v-for="trigger in item.triggers.slice(0, 4)" :key="trigger">{{ trigger }}</TxKbd>
                         </span>
                       </li>
                     </ul>
-                    <p class="store-block__hint">
+                    <p class="m-0 text-xs leading-[1.55] text-tx-subtle">
                       {{ copy.detail.triggerHint }}
                     </p>
                   </div>
-                  <dl class="store-facts">
-                    <div>
-                      <dt>{{ copy.detail.facts.id }}</dt>
-                      <dd><code>{{ current.id }}</code></dd>
+                  <dl class="m-0 grid gap-2" :class="mode === 'narrow' ? 'grid-cols-[minmax(0,1fr)]' : 'grid-cols-2'">
+                    <div class="flex min-w-0 flex-col gap-0.5 rounded-[10px] px-2.5 py-2 shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)]">
+                      <dt class="text-xs text-tx-subtle">
+                        {{ copy.detail.facts.id }}
+                      </dt>
+                      <dd class="m-0 text-xs [overflow-wrap:anywhere]">
+                        <code class="font-mono text-[11px]">{{ current.id }}</code>
+                      </dd>
                     </div>
-                    <div>
-                      <dt>{{ copy.detail.facts.version }}</dt>
-                      <dd>v{{ current.version }} · {{ current.channel }}</dd>
+                    <div class="flex min-w-0 flex-col gap-0.5 rounded-[10px] px-2.5 py-2 shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)]">
+                      <dt class="text-xs text-tx-subtle">
+                        {{ copy.detail.facts.version }}
+                      </dt>
+                      <dd class="m-0 text-xs [overflow-wrap:anywhere]">
+                        v{{ current.version }} · {{ current.channel }}
+                      </dd>
                     </div>
-                    <div>
-                      <dt>{{ copy.detail.facts.size }}</dt>
-                      <dd>{{ current.size.toFixed(1) }} MB</dd>
+                    <div class="flex min-w-0 flex-col gap-0.5 rounded-[10px] px-2.5 py-2 shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)]">
+                      <dt class="text-xs text-tx-subtle">
+                        {{ copy.detail.facts.size }}
+                      </dt>
+                      <dd class="m-0 text-xs [overflow-wrap:anywhere]">
+                        {{ current.size.toFixed(1) }} MB
+                      </dd>
                     </div>
-                    <div>
-                      <dt>{{ copy.detail.facts.updated }}</dt>
-                      <dd>{{ daysAgo(current.days) }}</dd>
+                    <div class="flex min-w-0 flex-col gap-0.5 rounded-[10px] px-2.5 py-2 shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)]">
+                      <dt class="text-xs text-tx-subtle">
+                        {{ copy.detail.facts.updated }}
+                      </dt>
+                      <dd class="m-0 text-xs [overflow-wrap:anywhere]">
+                        {{ daysAgo(current.days) }}
+                      </dd>
                     </div>
                   </dl>
                 </div>
@@ -2807,10 +2977,10 @@ onBeforeUnmount(clearTimers)
               <TxTabItem name="permissions">
                 <template #name>
                   {{ copy.detail.tabs.permissions }}
-                  <span class="store-tab-count">{{ current.required.length + current.optional.length }}</span>
+                  <span class="ml-1 text-[11px] tabular-nums text-tx-subtle">{{ current.required.length + current.optional.length }}</span>
                 </template>
-                <div class="store-pane">
-                  <p class="store-block__hint">
+                <div class="flex flex-col gap-4 pt-3">
+                  <p class="m-0 text-xs leading-[1.55] text-tx-subtle">
                     {{ copy.detail.permissionsIntro }}
                   </p>
                   <TemplateStorePermissions :rows="[...permissionRows(current.required, true), ...permissionRows(current.optional, false)]" />
@@ -2820,10 +2990,13 @@ onBeforeUnmount(clearTimers)
               <TxTabItem name="versions">
                 <template #name>
                   {{ copy.detail.tabs.versions }}
-                  <span class="store-tab-count">{{ releasesOf(current).length }}</span>
+                  <span class="ml-1 text-[11px] tabular-nums text-tx-subtle">{{ releasesOf(current).length }}</span>
                 </template>
-                <div class="store-pane">
-                  <TxTimeline class="store-versions">
+                <div class="flex flex-col gap-4 pt-3">
+                  <TxTimeline
+                    class="[&_.tx-timeline-item--vertical]:pb-4 [&_.tx-timeline-item\_\_time]:text-xs [&_.tx-timeline-item\_\_title]:font-mono [&_.tx-timeline-item\_\_title]:text-xs [&_.tx-timeline-item\_\_title]:font-semibold [&[data-wide]_.tx-timeline-item\_\_dot]:border-[color-mix(in_srgb,var(--tx-bg-color-page)_45%,var(--tx-bg-color))] [&:not([data-wide])_.tx-timeline-item\_\_dot]:border-[var(--tx-bg-color)]"
+                    :data-wide="mode === 'wide' ? '' : undefined"
+                  >
                     <TxTimelineItem
                       v-for="(release, index) in releasesOf(current)"
                       :key="release.version"
@@ -2832,14 +3005,14 @@ onBeforeUnmount(clearTimers)
                       :color="index === 0 ? 'primary' : 'default'"
                       :active="index === 0"
                     >
-                      <span class="store-release">
+                      <span class="flex flex-wrap items-center gap-1.5 text-xs leading-[1.5] text-tx-regular">
                         <TxTag :label="release.channel" size="sm" variant="outline" :color="CHANNEL_COLOR[release.channel]" />
                         <TxTag v-if="stateOf(current).version === release.version" :label="copy.detail.installedTag" size="sm" variant="soft" />
                         <span>{{ L(release.note) }}</span>
                       </span>
                     </TxTimelineItem>
                   </TxTimeline>
-                  <p class="store-block__hint">
+                  <p class="m-0 text-xs leading-[1.55] text-tx-subtle">
                     {{ copy.detail.versionsNote }}
                   </p>
                 </div>
@@ -2848,53 +3021,58 @@ onBeforeUnmount(clearTimers)
               <TxTabItem name="reviews">
                 <template #name>
                   {{ copy.detail.tabs.reviews }}
-                  <span class="store-tab-count">{{ compactNumber.format(current.reviews) }}</span>
+                  <span class="ml-1 text-[11px] tabular-nums text-tx-subtle">{{ compactNumber.format(current.reviews) }}</span>
                 </template>
-                <div class="store-pane">
-                  <div class="store-reviews__summary">
-                    <div class="store-reviews__score">
-                      <strong aria-hidden="true">{{ current.rating.toFixed(1) }}</strong>
-                      <span class="store-card__stars" aria-hidden="true">
+                <div class="flex flex-col gap-4 pt-3">
+                  <div
+                    class="grid items-center gap-4 rounded-xl p-3 shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)]"
+                    :class="mode === 'narrow' ? 'grid-cols-[minmax(0,1fr)]' : 'grid-cols-[auto_minmax(0,1fr)]'"
+                  >
+                    <div class="flex min-w-[88px] flex-col items-center gap-1">
+                      <strong class="text-[28px] font-semibold leading-none tracking-[-0.01em] tabular-nums" aria-hidden="true">{{ current.rating.toFixed(1) }}</strong>
+                      <span class="inline-flex shrink-0" :style="{ '--tx-rating-star-filled': 'var(--tx-bui-orange)' }" aria-hidden="true">
                         <TxRating :model-value="displayRating(current.rating)" readonly :size="14" :gap="1" :precision="0.5" />
                       </span>
-                      <span class="store-reviews__count">{{ copy.detail.reviewCount(fullNumber.format(current.reviews)) }}</span>
-                      <span class="store-sr">{{ copy.ratingText(current.rating.toFixed(1), fullNumber.format(current.reviews)) }}</span>
+                      <span class="text-xs text-tx-subtle">{{ copy.detail.reviewCount(fullNumber.format(current.reviews)) }}</span>
+                      <span class="sr-only">{{ copy.ratingText(current.rating.toFixed(1), fullNumber.format(current.reviews)) }}</span>
                     </div>
-                    <ul class="store-dist" :aria-label="copy.detail.distribution">
-                      <li v-for="(percent, index) in distribution(current.rating)" :key="index" class="store-dist__row">
-                        <span class="store-dist__label" aria-hidden="true">{{ 5 - index }}<span class="i-carbon-star-filled" /></span>
+                    <ul class="m-0 flex list-none flex-col gap-1 p-0" :aria-label="copy.detail.distribution">
+                      <li v-for="(percent, index) in distribution(current.rating)" :key="index" class="grid grid-cols-[24px_minmax(0,1fr)_34px] items-center gap-2 text-xs tabular-nums text-tx-subtle">
+                        <span class="inline-flex items-center gap-0.5" aria-hidden="true">{{ 5 - index }}<span class="i-carbon-star-filled text-[10px] text-[var(--tx-bui-orange)]" /></span>
                         <TxProgressBar :percentage="percent" height="6px" :aria-label="copy.detail.distributionRow(5 - index, percent)" />
-                        <span class="store-dist__value" aria-hidden="true">{{ percent }}%</span>
+                        <span class="text-right" aria-hidden="true">{{ percent }}%</span>
                       </li>
                     </ul>
                   </div>
 
-                  <ul class="store-review-list">
-                    <li v-for="review in reviewsOf(current)" :key="review.key" class="store-review">
+                  <ul class="m-0 flex list-none flex-col p-0">
+                    <li v-for="review in reviewsOf(current)" :key="review.key" class="flex gap-2.5 border-0 border-b border-solid border-tx-subtle py-3">
                       <TxAvatar
                         :name="L(REVIEWERS[review.author].name)"
                         :size="28"
                         :background-color="reviewerColors(review.author).bg"
                         :text-color="reviewerColors(review.author).ink"
                       />
-                      <div class="store-review__main">
-                        <div class="store-review__head">
-                          <strong>{{ L(REVIEWERS[review.author].name) }}</strong>
-                          <span class="store-card__stars" aria-hidden="true">
+                      <div class="flex min-w-0 flex-1 flex-col gap-1">
+                        <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                          <strong class="text-[13px] font-semibold">{{ L(REVIEWERS[review.author].name) }}</strong>
+                          <span class="inline-flex shrink-0" :style="{ '--tx-rating-star-filled': 'var(--tx-bui-orange)' }" aria-hidden="true">
                             <TxRating :model-value="review.stars" readonly :size="11" :gap="1" />
                           </span>
-                          <span class="store-sr">{{ copy.detail.starLabel(review.stars) }}</span>
-                          <span class="store-review__time">{{ reviewTime(review) }}</span>
+                          <span class="sr-only">{{ copy.detail.starLabel(review.stars) }}</span>
+                          <span class="text-tx-subtle">{{ reviewTime(review) }}</span>
                           <TxTag v-if="review.pending" :label="copy.detail.pending" size="sm" variant="soft" color="var(--tx-color-warning)" />
                         </div>
-                        <p class="store-review__body">
+                        <p class="m-0 text-[13px] leading-[1.6] text-tx-regular">
                           {{ review.body }}
                         </p>
                         <button
                           v-if="!review.pending"
                           type="button"
-                          class="store-review__helpful"
-                          :class="{ 'is-on': helpfulVotes[review.key] }"
+                          class="inline-flex cursor-pointer items-center self-start gap-1 rounded-full border-0 px-2 py-[3px] font-inherit text-xs focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                          :class="helpfulVotes[review.key]
+                            ? 'bg-tx-primary-soft text-[color-mix(in_srgb,var(--tx-color-primary)_50%,var(--tx-text-color-primary))]'
+                            : 'bg-transparent text-tx-regular hover:bg-tx-tint'"
                           :aria-pressed="helpfulVotes[review.key] ? 'true' : 'false'"
                           :aria-label="copy.detail.helpfulLabel(helpfulCount(review))"
                           @click="toggleHelpful(review)"
@@ -2905,26 +3083,26 @@ onBeforeUnmount(clearTimers)
                       </div>
                     </li>
                   </ul>
-                  <p class="store-block__hint">
+                  <p class="m-0 text-xs leading-[1.55] text-tx-subtle">
                     {{ copy.detail.reviewsNote }}
                   </p>
 
-                  <div class="store-review-form">
-                    <h4 class="store-block__title">
+                  <div class="flex flex-col gap-2 rounded-xl bg-tx-recessed p-3 shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)]">
+                    <h4 class="m-0 text-[13px] font-semibold">
                       {{ copy.detail.writeTitle }}
                     </h4>
-                    <div class="store-review-form__rating">
-                      <span class="store-review-form__label">{{ copy.detail.ratingLabel }}</span>
+                    <div class="flex items-center gap-2.5" :style="{ '--tx-rating-star-filled': 'var(--tx-bui-orange)', '--tx-rating-star-hover': 'var(--tx-bui-orange)' }">
+                      <span class="text-xs font-medium text-tx-subtle">{{ copy.detail.ratingLabel }}</span>
                       <TxRating v-model="draft.stars" :size="20" :star-label="copy.detail.starLabel" />
                     </div>
                     <TxTextarea v-model="draft.body" :rows="3" :max-length="500" show-count resize="none" :placeholder="copy.detail.placeholder" />
-                    <div class="store-review-form__foot">
-                      <span class="store-block__hint">{{ copy.detail.submitHint }}</span>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="m-0 text-xs leading-[1.55] text-tx-subtle">{{ copy.detail.submitHint }}</span>
                       <TxButton size="sm" variant="primary" icon="i-carbon-send-alt" @click="submitReview(current)">
                         {{ copy.detail.submit }}
                       </TxButton>
                     </div>
-                    <p v-if="draft.error" class="store-review-form__error" role="alert">
+                    <p v-if="draft.error" class="m-0 text-xs text-[color-mix(in_srgb,var(--tx-color-danger)_55%,var(--tx-text-color-primary))]" role="alert">
                       {{ draft.error }}
                     </p>
                   </div>
@@ -2938,8 +3116,8 @@ onBeforeUnmount(clearTimers)
              than unmounts), so it is inert until it opens. Pointer or focus
              on it holds it open; otherwise it closes by itself. -->
         <div
-          class="store__toast"
-          :class="{ 'is-open': toast.open }"
+          class="absolute bottom-3.5 left-1/2 z-6 w-[min(400px,calc(100%-28px))] -translate-x-1/2"
+          :class="toast.open ? 'pointer-events-auto' : 'pointer-events-none'"
           :inert="toast.open ? undefined : true"
           @mouseenter="holdToast('hover')"
           @mouseleave="releaseToast('hover')"
@@ -2947,13 +3125,18 @@ onBeforeUnmount(clearTimers)
           @focusout="onToastFocusOut"
         >
           <TxToastPanel :open="toast.open" :tether="false" :stack="0" :aria-label="copy.toast.label">
-            <div class="store-toast" :class="{ 'is-danger': toast.danger }">
-              <span class="store-toast__icon" :class="toast.icon" aria-hidden="true" />
-              <span class="store-toast__text">{{ toast.text }}</span>
+            <div class="flex items-center gap-2 text-[13px]">
+              <span class="shrink-0 text-[15px]" :class="[toast.icon, toast.danger ? 'text-tx-danger' : 'text-tx-success']" aria-hidden="true" />
+              <span class="min-w-0 flex-1 leading-[1.45]">{{ toast.text }}</span>
               <TxButton v-if="toast.action" size="sm" variant="secondary" @click="runToastAction">
                 {{ toast.action.label }}
               </TxButton>
-              <button type="button" class="store-toast__close" :aria-label="copy.toast.dismiss" @click="closeToast">
+              <button
+                type="button"
+                class="inline-flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-tx-subtle hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                :aria-label="copy.toast.dismiss"
+                @click="closeToast"
+              >
                 <span class="i-carbon-close" aria-hidden="true" />
               </button>
             </div>
@@ -2961,61 +3144,67 @@ onBeforeUnmount(clearTimers)
         </div>
 
         <TxModal v-model="confirm.open" :title="confirmTitle" :close-label="copy.modal.close" width="min(520px, calc(100vw - 32px))" @close="onConfirmDismiss">
-          <div v-if="confirmPlugin" class="store-confirm">
-            <div class="store-confirm__plugin">
-              <span class="store-glyph is-sm" :style="glyphStyle(confirmPlugin)" aria-hidden="true"><span :class="confirmPlugin.icon" /></span>
-              <div class="store-confirm__plugin-text">
-                <strong>{{ L(confirmPlugin.name) }}</strong>
-                <span>v{{ confirmPlugin.version }} · {{ authorName(confirmPlugin) }} · {{ confirmPlugin.id }}</span>
+          <div v-if="confirmPlugin" class="flex max-h-[min(60vh,460px)] flex-col gap-2.5 overflow-y-auto text-[13px] text-tx-primary">
+            <div class="flex min-w-0 items-center gap-2.5 rounded-xl bg-tx-tint p-2.5">
+              <span
+                class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] text-lg text-[var(--tx-color-white)] [box-shadow:inset_0_0_0_1px_color-mix(in_srgb,var(--tx-color-white)_16%,transparent)]"
+                :style="glyphStyle(confirmPlugin)"
+                aria-hidden="true"
+              >
+                <span :class="confirmPlugin.icon" />
+              </span>
+              <div class="flex min-w-0 flex-col gap-0.5">
+                <strong class="text-sm font-semibold">{{ L(confirmPlugin.name) }}</strong>
+                <span class="text-xs text-tx-subtle [overflow-wrap:anywhere]">v{{ confirmPlugin.version }} · {{ authorName(confirmPlugin) }} · {{ confirmPlugin.id }}</span>
               </div>
             </div>
 
             <template v-if="confirm.kind === 'permission'">
               <!-- Not TxAlert: role="alert" would be announced a second time
                    over the dialog's own name. -->
-              <p v-if="!isOfficial(confirmPlugin)" class="store-confirm__warn">
-                <span class="i-carbon-warning-alt" aria-hidden="true" />
+              <p v-if="!isOfficial(confirmPlugin)" class="m-0 flex items-start gap-2 rounded-[10px] bg-tx-warning-soft px-2.5 py-2 leading-[1.5] text-[color-mix(in_srgb,var(--tx-color-warning)_45%,var(--tx-text-color-primary))]">
+                <span class="i-carbon-warning-alt mt-[3px] shrink-0" aria-hidden="true" />
                 {{ copy.modal.unofficial(L(confirmPlugin.name)) }}
               </p>
-              <p class="store-confirm__lead">
+              <p class="m-0 leading-[1.6]">
                 {{ copy.modal.permissionLead(L(confirmPlugin.name)) }}
               </p>
               <TemplateStorePermissions :rows="confirmRequiredRows" compact />
-              <p v-if="confirmOptionalNames" class="store-confirm__note">
+              <p v-if="confirmOptionalNames" class="m-0 text-xs leading-[1.55] text-tx-subtle">
                 {{ copy.modal.optionalNote(confirmOptionalNames) }}
               </p>
-              <p class="store-confirm__lead">
+              <p class="m-0 leading-[1.6]">
                 {{ copy.modal.chooseHow }}
               </p>
             </template>
 
             <template v-else-if="confirm.kind === 'update'">
-              <p class="store-confirm__lead">
+              <p class="m-0 leading-[1.6]">
                 {{ copy.modal.updateLead(L(confirmPlugin.name), stateOf(confirmPlugin).version ?? '', confirmPlugin.version) }}
               </p>
-              <p class="store-confirm__lead">
+              <p class="m-0 leading-[1.6]">
                 {{ copy.modal.updateWill }}
               </p>
-              <ul class="store-confirm__points">
+              <ul class="m-0 pl-[18px] leading-[1.7] text-tx-regular">
                 <li v-for="point in copy.modal.updatePoints" :key="point">
                   {{ point }}
                 </li>
               </ul>
               <template v-if="confirmAddedRows.length">
-                <h4 class="store-confirm__subhead">
+                <h4 class="mt-1 mb-0 text-[13px] font-semibold">
                   {{ copy.modal.newPermissions }}
                 </h4>
                 <TemplateStorePermissions :rows="confirmAddedRows" compact />
               </template>
             </template>
 
-            <p v-else class="store-confirm__lead">
+            <p v-else class="m-0 leading-[1.6]">
               {{ copy.modal.uninstallLead(L(confirmPlugin.name)) }}
             </p>
           </div>
 
           <template #footer>
-            <div class="store-confirm__actions">
+            <div class="flex flex-wrap justify-end gap-2">
               <template v-if="confirm.kind === 'permission'">
                 <TxButton size="sm" variant="ghost" @click="rejectInstall">
                   {{ copy.modal.reject }}

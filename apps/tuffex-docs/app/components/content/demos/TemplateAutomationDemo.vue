@@ -809,11 +809,26 @@ function nodeBadge(id: NodeId): { tone: 'success' | 'danger' | 'muted' | 'info',
   }
 }
 
-const edges = computed<FlowEdge[]>(() => EDGE_LIST.map(([from, to]) => ({
-  from,
-  to,
-  dashed: flight.value === `${from}>${to}`,
-})))
+const edges = computed<FlowEdge[]>(() => EDGE_LIST.map(([from, to]) => {
+  const active = flight.value === `${from}>${to}`
+  return {
+    from,
+    to,
+    dashed: active,
+    animated: active,
+    active,
+  }
+}))
+
+function nodeIconClass(id: NodeId): string {
+  if (id === 'trigger')
+    return 'bg-[color-mix(in_srgb,var(--tx-chart-categorical-4)_14%,transparent)] text-[var(--tx-chart-categorical-4)]'
+  if (id === 'fallback')
+    return 'bg-[var(--tx-bui-orange-tint)] text-[var(--tx-bui-orange)]'
+  if (id === 'notify')
+    return 'bg-[var(--tx-bui-green-tint)] text-[var(--tx-bui-green)]'
+  return 'bg-[var(--tx-bui-accent-tint)] text-[var(--tx-bui-accent-ink)]'
+}
 
 const TASK_STATUS: Record<NodeState, TaskRowStatus> = {
   idle: 'pending',
@@ -960,10 +975,12 @@ function flowNodes(width: number, height: number): FlowNode[] {
   }
   renderedNodes = NODE_IDS.map((id) => {
     const offset = offsets[id]
+    const state = states[id]
     return {
       id,
       x: Math.round(clamp(base[id][0] + (offset?.dx ?? 0), nodeW / 2 + 8, w - nodeW / 2 - 8)),
       y: Math.round(clamp(base[id][1] + (offset?.dy ?? 0), 8, h - CARD_HEIGHT - 8)),
+      status: state === 'running' ? 'running' : state === 'error' ? 'error' : 'idle',
     }
   })
   return renderedNodes
@@ -993,23 +1010,42 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
 <template>
   <TemplateFrame :title="copy.frameTitle" :height="560" @enter="onEnter">
     <template #default="{ width, height }">
-      <div class="flow">
-        <header class="flow__header">
-          <div class="flow__brand">
-            <span class="flow__mark" aria-hidden="true">
+      <div
+        class="relative h-full min-h-0 bg-tx-base text-[13px] text-tx-primary"
+        :class="layoutOf(width) === 'narrow'
+          ? 'block overflow-x-hidden overflow-y-auto'
+          : 'grid grid-rows-[auto_minmax(0,1fr)] overflow-hidden'"
+      >
+        <header
+          class="box-border flex items-center shadow-[0_1px_0_var(--tx-border-color-lighter)]"
+          :class="layoutOf(width) === 'narrow' ? 'h-auto flex-wrap gap-2.5 px-3 py-2.5' : 'h-14 gap-4 px-4'"
+        >
+          <div
+            class="flex min-w-0 items-center gap-2.5"
+            :class="layoutOf(width) === 'narrow' ? 'basis-full' : 'flex-1'"
+          >
+            <span
+              class="inline-flex h-[34px] w-[34px] flex-none items-center justify-center rounded-[10px] bg-[var(--tx-bui-accent-tint)] text-lg text-[var(--tx-bui-accent-ink)]"
+              aria-hidden="true"
+            >
               <span class="i-carbon-workflow-automation" />
             </span>
-            <div class="flow__titles">
-              <span class="flow__title-row">
-                <span class="flow__title">{{ copy.title }}</span>
+            <div class="flex min-w-0 flex-col gap-[3px]">
+              <span class="flex min-w-0 items-center gap-2.5 [&_.tx-bui-working-indicator\_\_label]:!text-xs">
+                <span class="truncate text-sm font-semibold leading-[1.3]">{{ copy.title }}</span>
                 <TxWorkingIndicator v-if="running" :label="copy.running" :started-at="startedAt" />
                 <TxStatusBadge v-else size="sm" :status="headerStatus.tone" :text="headerStatus.text" />
               </span>
-              <span class="flow__subtitle">{{ config.enabled ? copy.subtitle : copy.pausedSubtitle }}</span>
+              <span class="truncate text-xs text-tx-subtle">{{ config.enabled ? copy.subtitle : copy.pausedSubtitle }}</span>
             </div>
           </div>
 
-          <TxSteps v-if="layoutOf(width) === 'wide'" class="flow__steps" size="small" :active="currentStep">
+          <TxSteps
+            v-if="layoutOf(width) === 'wide'"
+            class="min-w-0 flex-[0_1_400px]"
+            size="small"
+            :active="currentStep"
+          >
             <TxStep
               v-for="(label, index) in copy.steps"
               :key="label"
@@ -1019,7 +1055,10 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
             />
           </TxSteps>
 
-          <div class="flow__controls">
+          <div
+            class="flex items-center gap-3.5"
+            :class="layoutOf(width) === 'narrow' ? 'w-full justify-between' : 'flex-none'"
+          >
             <TxSwitch v-model="config.enabled" size="small" :label="copy.autoRun" />
             <TxButton
               v-if="!running"
@@ -1042,13 +1081,22 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
           </div>
         </header>
 
-        <div class="flow__body">
-          <aside v-if="layoutOf(width) === 'wide'" class="flow__history">
-            <div class="flow__section-head">
-              <span class="flow__section-title">{{ copy.history }}</span>
-              <span class="flow__section-meta">{{ history.length }}</span>
+        <div
+          :class="layoutOf(width) === 'narrow'
+            ? 'block'
+            : layoutOf(width) === 'wide'
+              ? 'grid min-h-0 grid-cols-[232px_minmax(0,1fr)_340px]'
+              : 'grid min-h-0 grid-cols-[minmax(0,1fr)_300px]'"
+        >
+          <aside
+            v-if="layoutOf(width) === 'wide'"
+            class="min-h-0 overflow-y-auto px-4 py-3.5 shadow-[inset_-1px_0_0_var(--tx-border-color-lighter)] [scrollbar-width:thin]"
+          >
+            <div class="mb-3 flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-tx-regular">{{ copy.history }}</span>
+              <span class="text-xs tabular-nums text-tx-muted">{{ history.length }}</span>
             </div>
-            <TxTimeline class="flow__timeline">
+            <TxTimeline class="[&_.tx-timeline-item\_\_dot]:!border-[var(--tx-bg-color)] [&_.tx-timeline-item--vertical]:!pb-4 [&_.tx-timeline-item\_\_header]:!mb-0.5 [&_.tx-timeline-item\_\_title]:!text-[13px] [&_.tx-timeline-item\_\_description]:!text-xs [&_.tx-timeline-item\_\_description]:!leading-[1.45]">
               <TxTimelineItem
                 v-for="entry in history"
                 :key="entry.id"
@@ -1062,13 +1110,17 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
             </TxTimeline>
           </aside>
 
-          <div class="flow__center">
+          <div
+            class="relative min-h-0 min-w-0"
+            :class="layoutOf(width) === 'narrow' && 'h-[420px]'"
+          >
             <TemplateAutomationSplit v-model="splitRatio" :split="layoutOf(width) === 'wide'">
               <template #a>
-                <div class="flow__canvas">
+                <div class="relative h-full [&_.tx-bui-flowchart]:!rounded-none [&_.tx-bui-flowchart]:!shadow-none">
                   <TxFlowchart
                     :nodes="flowNodes(width, height)"
                     :edges="edges"
+                    :selected-id="selected"
                     :height="canvasSize(width, height).h"
                     :node-width="nodeWidth(width)"
                     :aria-label="copy.canvas"
@@ -1078,19 +1130,30 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
                   >
                     <template #node="{ node }">
                       <div
-                        class="flow-node"
-                        :class="[`is-${states[node.id as NodeId]}`, { 'is-selected': selected === node.id }]"
+                        class="box-border flex h-[62px] items-center gap-2.5 pl-2.5 pr-3"
                         :data-node="node.id"
                       >
-                        <span class="flow-node__icon" aria-hidden="true">
+                        <span
+                          class="inline-flex h-8 w-8 flex-none items-center justify-center rounded-[9px] text-base"
+                          :class="[
+                            nodeIconClass(node.id as NodeId),
+                            (states[node.id as NodeId] === 'skipped' || states[node.id as NodeId] === 'cancelled') && 'opacity-55',
+                          ]"
+                          aria-hidden="true"
+                        >
                           <span :class="NODE_ICONS[node.id as NodeId]" />
                         </span>
-                        <span class="flow-node__text">
+                        <span
+                          class="flex min-w-0 flex-1 flex-col"
+                          :class="(states[node.id as NodeId] === 'skipped' || states[node.id as NodeId] === 'cancelled') && 'opacity-55'"
+                        >
                           <!-- The state rides on the short category line, so the
                                title and its result keep the card's full width. -->
-                          <span class="flow-node__top">
-                            <span class="flow-node__kind">{{ copy.kinds[node.id as NodeId] }}</span>
-                            <span class="flow-node__status">
+                          <span class="flex min-h-4 items-center justify-between gap-2">
+                            <span class="truncate text-[10.5px] font-medium leading-[1.3] text-[var(--tx-bui-ink-3)]">
+                              {{ copy.kinds[node.id as NodeId] }}
+                            </span>
+                            <span class="inline-flex h-4 flex-none items-center [&_.tx-status-badge]:[--tx-status-chip-size:12px] [&_.tx-status-badge]:!gap-1 [&_.tx-status-badge]:!rounded-md [&_.tx-status-badge]:!py-0.5 [&_.tx-status-badge]:!pr-1.5 [&_.tx-status-badge]:!pl-0.5 [&_.tx-status-badge]:!text-[11px] [&_.tx-bui-working-indicator\_\_label]:!text-[11px] [&_.tx-bui-dot-indicator]:!gap-[5px] [&_.tx-bui-dot-indicator]:!text-[11px]">
                               <TxWorkingIndicator
                                 v-if="states[node.id as NodeId] === 'running'"
                                 variant="dots"
@@ -1105,19 +1168,26 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
                               />
                               <TxDotIndicator
                                 v-else-if="node.id === 'trigger'"
-                                color="var(--tx-bui-green, #189a4d)"
+                                color="var(--tx-bui-green)"
                                 :size="6"
                                 :label="copy.badge.listening"
                               />
                             </span>
                           </span>
-                          <span class="flow-node__title">{{ copy.nodes[node.id as NodeId] }}</span>
-                          <span class="flow-node__meta">{{ nodeMeta(node.id as NodeId) }}</span>
+                          <span class="truncate text-[13px] font-semibold leading-[1.35] text-[var(--tx-bui-ink)]">
+                            {{ copy.nodes[node.id as NodeId] }}
+                          </span>
+                          <span class="truncate text-[11.5px] leading-[1.35] tabular-nums text-[var(--tx-bui-ink-2)]">
+                            {{ nodeMeta(node.id as NodeId) }}
+                          </span>
                         </span>
                       </div>
                     </template>
                   </TxFlowchart>
-                  <p class="flow__hint">
+                  <p
+                    v-if="layoutOf(width) !== 'narrow'"
+                    class="pointer-events-none absolute bottom-2.5 left-3.5 m-0 inline-flex items-center gap-1.5 text-[11.5px] text-[var(--tx-bui-ink-3)]"
+                  >
                     <span class="i-carbon-draggable" aria-hidden="true" />
                     {{ copy.hint }}
                   </p>
@@ -1125,7 +1195,7 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
               </template>
 
               <template #b>
-                <div ref="logScroller" class="flow__log">
+                <div ref="logScroller" class="box-border h-full overflow-auto px-4 pt-3 pb-3.5 [scrollbar-width:thin]">
                   <TxCodeStream
                     :code="logCode"
                     :filename="`run-${runId}.log`"
@@ -1140,10 +1210,18 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
             </TemplateAutomationSplit>
           </div>
 
-          <aside class="flow__rail" :aria-label="copy.railLabel">
+          <aside
+            class="box-border flex min-h-0 flex-col"
+            :class="layoutOf(width) === 'narrow'
+              ? 'gap-3 px-3.5 py-3 shadow-[inset_0_1px_0_var(--tx-border-color-lighter)]'
+              : layoutOf(width) === 'wide'
+                ? 'gap-[18px] overflow-y-auto px-4 py-3.5 shadow-[inset_1px_0_0_var(--tx-border-color-lighter)] [scrollbar-width:thin]'
+                : 'gap-3 px-3.5 py-3 shadow-[inset_1px_0_0_var(--tx-border-color-lighter)]'"
+            :aria-label="copy.railLabel"
+          >
             <TxFlatRadio
               v-if="layoutOf(width) !== 'wide'"
-              class="flow__tabs"
+              class="w-full flex-none [&_.tx-flat-radio-item]:flex-1 [&_.tx-flat-radio-item]:justify-center"
               size="sm"
               :model-value="railTab"
               @update:model-value="selectTab"
@@ -1152,29 +1230,33 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
               <TxFlatRadioItem value="run" :label="copy.tabs.run" />
             </TxFlatRadio>
 
-            <section v-if="layoutOf(width) === 'wide' || railTab === 'inspector'" class="flow__inspector">
-              <div class="flow__inspector-head">
-                <span class="flow-node__icon" :class="`is-${selected}`" aria-hidden="true">
+            <section v-if="layoutOf(width) === 'wide' || railTab === 'inspector'" class="flex flex-col gap-1">
+              <div class="mb-1.5 flex items-center gap-2.5">
+                <span
+                  class="inline-flex h-8 w-8 flex-none items-center justify-center rounded-[9px] text-base"
+                  :class="nodeIconClass(selected)"
+                  aria-hidden="true"
+                >
                   <span :class="NODE_ICONS[selected]" />
                 </span>
-                <span class="flow__inspector-titles">
-                  <span class="flow__inspector-title">{{ copy.nodes[selected] }}</span>
-                  <span class="flow__inspector-kind">{{ copy.kinds[selected] }}</span>
+                <span class="flex min-w-0 flex-col">
+                  <span class="text-[13px] font-semibold">{{ copy.nodes[selected] }}</span>
+                  <span class="text-xs text-tx-subtle">{{ copy.kinds[selected] }}</span>
                 </span>
               </div>
 
               <template v-if="selected === 'trigger'">
-                <div class="flow-field">
-                  <span class="flow-field__label">{{ copy.fields.watch }}</span>
-                  <TxFlatSelect v-model="config.trigger.watch" class="flow-field__select">
+                <div class="flex min-h-[38px] items-center justify-between gap-3">
+                  <span class="min-w-0 text-[12.5px] text-tx-regular">{{ copy.fields.watch }}</span>
+                  <TxFlatSelect v-model="config.trigger.watch" class="w-[146px] flex-none">
                     <TxFlatSelectItem v-for="option in options.watch" :key="option.value" :value="option.value" :label="option.label" />
                   </TxFlatSelect>
                 </div>
-                <div class="flow-field">
-                  <span class="flow-field__label">{{ copy.fields.debounce }}</span>
+                <div class="flex min-h-[38px] items-center justify-between gap-3">
+                  <span class="min-w-0 text-[12.5px] text-tx-regular">{{ copy.fields.debounce }}</span>
                   <TxScrubField
                     v-model="config.trigger.debounce"
-                    class="flow-field__scrub"
+                    class="w-[146px] flex-none"
                     label="↔"
                     :min="0"
                     :max="2000"
@@ -1184,28 +1266,28 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
                     :value-label="copy.fields.value(copy.fields.debounce)"
                   />
                 </div>
-                <div class="flow-field">
-                  <span class="flow-field__label">{{ copy.fields.onlyHidden }}</span>
+                <div class="flex min-h-[38px] items-center justify-between gap-3">
+                  <span class="min-w-0 text-[12.5px] text-tx-regular">{{ copy.fields.onlyHidden }}</span>
                   <TxSwitch v-model="config.trigger.onlyHidden" size="small" :aria-label="copy.fields.onlyHidden" />
                 </div>
-                <p class="flow__note">
-                  <span class="i-carbon-information" aria-hidden="true" />
+                <p class="mt-1.5 mb-0 flex gap-1.5 rounded-lg bg-tx-tint px-2.5 py-2 text-xs leading-normal text-tx-subtle">
+                  <span class="i-carbon-information mt-0.5 flex-none text-[13px]" aria-hidden="true" />
                   {{ copy.notes.trigger(config.trigger.onlyHidden) }}
                 </p>
               </template>
 
               <template v-else-if="selected === 'ocr'">
-                <div class="flow-field">
-                  <span class="flow-field__label">{{ copy.fields.engine }}</span>
-                  <TxFlatSelect v-model="config.ocr.engine" class="flow-field__select">
+                <div class="flex min-h-[38px] items-center justify-between gap-3">
+                  <span class="min-w-0 text-[12.5px] text-tx-regular">{{ copy.fields.engine }}</span>
+                  <TxFlatSelect v-model="config.ocr.engine" class="w-[146px] flex-none">
                     <TxFlatSelectItem v-for="option in options.engine" :key="option.value" :value="option.value" :label="option.label" />
                   </TxFlatSelect>
                 </div>
-                <div class="flow-field">
-                  <span class="flow-field__label">{{ copy.fields.minConfidence }}</span>
+                <div class="flex min-h-[38px] items-center justify-between gap-3">
+                  <span class="min-w-0 text-[12.5px] text-tx-regular">{{ copy.fields.minConfidence }}</span>
                   <TxScrubField
                     v-model="config.ocr.minConfidence"
-                    class="flow-field__scrub"
+                    class="w-[146px] flex-none"
                     label="≥"
                     :min="50"
                     :max="99"
@@ -1215,28 +1297,28 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
                     :value-label="copy.fields.value(copy.fields.minConfidence)"
                   />
                 </div>
-                <div class="flow-field">
-                  <span class="flow-field__label">{{ copy.fields.detectLanguage }}</span>
+                <div class="flex min-h-[38px] items-center justify-between gap-3">
+                  <span class="min-w-0 text-[12.5px] text-tx-regular">{{ copy.fields.detectLanguage }}</span>
                   <TxSwitch v-model="config.ocr.detectLanguage" size="small" :aria-label="copy.fields.detectLanguage" />
                 </div>
-                <p class="flow__note">
-                  <span class="i-carbon-information" aria-hidden="true" />
+                <p class="mt-1.5 mb-0 flex gap-1.5 rounded-lg bg-tx-tint px-2.5 py-2 text-xs leading-normal text-tx-subtle">
+                  <span class="i-carbon-information mt-0.5 flex-none text-[13px]" aria-hidden="true" />
                   {{ copy.notes.ocr(engineConfidence) }}
                 </p>
               </template>
 
               <template v-else-if="selected === 'fallback'">
-                <div class="flow-field">
-                  <span class="flow-field__label">{{ copy.fields.model }}</span>
-                  <TxFlatSelect v-model="config.fallback.model" class="flow-field__select">
+                <div class="flex min-h-[38px] items-center justify-between gap-3">
+                  <span class="min-w-0 text-[12.5px] text-tx-regular">{{ copy.fields.model }}</span>
+                  <TxFlatSelect v-model="config.fallback.model" class="w-[146px] flex-none">
                     <TxFlatSelectItem v-for="option in options.model" :key="option.value" :value="option.value" :label="option.label" />
                   </TxFlatSelect>
                 </div>
-                <div class="flow-field">
-                  <span class="flow-field__label">{{ copy.fields.timeout }}</span>
+                <div class="flex min-h-[38px] items-center justify-between gap-3">
+                  <span class="min-w-0 text-[12.5px] text-tx-regular">{{ copy.fields.timeout }}</span>
                   <TxScrubField
                     v-model="config.fallback.timeout"
-                    class="flow-field__scrub"
+                    class="w-[146px] flex-none"
                     label="↔"
                     :min="1"
                     :max="30"
@@ -1245,34 +1327,34 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
                     :value-label="copy.fields.value(copy.fields.timeout)"
                   />
                 </div>
-                <div class="flow-field">
-                  <span class="flow-field__label">{{ copy.fields.keepLayout }}</span>
+                <div class="flex min-h-[38px] items-center justify-between gap-3">
+                  <span class="min-w-0 text-[12.5px] text-tx-regular">{{ copy.fields.keepLayout }}</span>
                   <TxSwitch v-model="config.fallback.keepLayout" size="small" :aria-label="copy.fields.keepLayout" />
                 </div>
-                <p class="flow__note">
-                  <span class="i-carbon-information" aria-hidden="true" />
+                <p class="mt-1.5 mb-0 flex gap-1.5 rounded-lg bg-tx-tint px-2.5 py-2 text-xs leading-normal text-tx-subtle">
+                  <span class="i-carbon-information mt-0.5 flex-none text-[13px]" aria-hidden="true" />
                   {{ copy.notes.fallback(config.ocr.minConfidence, engineConfidence) }}
                 </p>
               </template>
 
               <template v-else-if="selected === 'translate'">
-                <div class="flow-field">
-                  <span class="flow-field__label">{{ copy.fields.target }}</span>
-                  <TxFlatSelect v-model="config.translate.target" class="flow-field__select">
+                <div class="flex min-h-[38px] items-center justify-between gap-3">
+                  <span class="min-w-0 text-[12.5px] text-tx-regular">{{ copy.fields.target }}</span>
+                  <TxFlatSelect v-model="config.translate.target" class="w-[146px] flex-none">
                     <TxFlatSelectItem v-for="option in options.target" :key="option.value" :value="option.value" :label="option.label" />
                   </TxFlatSelect>
                 </div>
-                <div class="flow-field">
-                  <span class="flow-field__label">{{ copy.fields.provider }}</span>
-                  <TxFlatSelect v-model="config.translate.provider" class="flow-field__select">
+                <div class="flex min-h-[38px] items-center justify-between gap-3">
+                  <span class="min-w-0 text-[12.5px] text-tx-regular">{{ copy.fields.provider }}</span>
+                  <TxFlatSelect v-model="config.translate.provider" class="w-[146px] flex-none">
                     <TxFlatSelectItem v-for="option in options.provider" :key="option.value" :value="option.value" :label="option.label" />
                   </TxFlatSelect>
                 </div>
-                <div class="flow-field">
-                  <span class="flow-field__label">{{ copy.fields.maxTokens }}</span>
+                <div class="flex min-h-[38px] items-center justify-between gap-3">
+                  <span class="min-w-0 text-[12.5px] text-tx-regular">{{ copy.fields.maxTokens }}</span>
                   <TxScrubField
                     v-model="config.translate.maxTokens"
-                    class="flow-field__scrub"
+                    class="w-[146px] flex-none"
                     label="↔"
                     :min="128"
                     :max="2048"
@@ -1281,12 +1363,12 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
                     :value-label="copy.fields.value(copy.fields.maxTokens)"
                   />
                 </div>
-                <div class="flow-field">
-                  <span class="flow-field__label">{{ copy.fields.rateLimit }}</span>
+                <div class="flex min-h-[38px] items-center justify-between gap-3">
+                  <span class="min-w-0 text-[12.5px] text-tx-regular">{{ copy.fields.rateLimit }}</span>
                   <TxSwitch v-model="config.translate.rateLimit" size="small" :aria-label="copy.fields.rateLimit" />
                 </div>
-                <p class="flow__note">
-                  <span class="i-carbon-information" aria-hidden="true" />
+                <p class="mt-1.5 mb-0 flex gap-1.5 rounded-lg bg-tx-tint px-2.5 py-2 text-xs leading-normal text-tx-subtle">
+                  <span class="i-carbon-information mt-0.5 flex-none text-[13px]" aria-hidden="true" />
                   {{ copy.notes.translate(config.translate.rateLimit) }}
                 </p>
               </template>
@@ -1294,7 +1376,7 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
               <template v-else>
                 <TxFineTuneCard
                   v-model:values="config.notify"
-                  class="flow__fine-tune"
+                  class="!max-w-none"
                   :defaults="NOTIFY_DEFAULTS"
                   :title="copy.fineTune.title"
                   :layout-label="copy.fineTune.layout"
@@ -1308,22 +1390,41 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
                   :type-options="options.type"
                   :ranges="FINE_TUNE_RANGES"
                 />
-                <div class="flow-preview">
-                  <span class="flow-preview__label">{{ copy.preview }}</span>
+                <div class="mt-2 flex flex-col gap-2">
+                  <span class="text-xs text-tx-subtle">{{ copy.preview }}</span>
                   <div
-                    class="flow-preview__panel"
-                    :class="[`is-${config.notify.type ?? 'toast'}`, `is-${config.notify.layout}`]"
+                    class="w-[min(var(--flow-preview-width),100%)] [&_.tx-toast-panel\_\_card]:box-border [&_.tx-toast-panel\_\_card]:min-h-[min(var(--flow-preview-height),120px)] [&_.tx-toast-panel\_\_card]:rounded-[var(--flow-preview-radius)] [&_.tx-toast-panel\_\_card]:opacity-[var(--flow-preview-opacity)]"
+                    :class="config.notify.type === 'banner'
+                      ? '[&_.tx-toast-panel\_\_card]:!shadow-[inset_3px_0_0_var(--tx-color-primary),0_0_0_1px_var(--tx-border-color-lighter)]'
+                      : config.notify.type === 'hud'
+                        ? '[&_.tx-toast-panel\_\_card]:!bg-[color-mix(in_srgb,var(--tx-text-color-primary)_90%,transparent)] [&_.tx-toast-panel\_\_card]:!shadow-[var(--tx-elevation-3,2px_4px_14px_rgba(0,0,0,0.06))] [&_.tx-toast-panel\_\_card]:!text-[var(--tx-bg-color)]'
+                        : undefined"
                     :style="previewStyle"
                   >
                     <TxToastPanel :tether="false" :stack="0" live="off" :aria-label="copy.preview">
-                      <div class="flow-preview__card">
-                        <span class="flow-preview__icon i-carbon-translate" aria-hidden="true" />
-                        <span class="flow-preview__text">
+                      <div
+                        class="flex min-w-0 items-center gap-2.5"
+                        :class="config.notify.layout === 'col'
+                          ? 'flex-col text-center'
+                          : config.notify.layout === 'grid'
+                            ? 'flex-wrap'
+                            : undefined"
+                      >
+                        <span
+                          class="i-carbon-translate flex-none text-lg"
+                          :class="config.notify.type === 'hud' ? 'text-inherit' : 'text-tx-brand'"
+                          aria-hidden="true"
+                        />
+                        <span class="flex min-w-0 flex-1 flex-col gap-0.5 text-xs">
                           <strong>{{ copy.toastTitle }}</strong>
-                          <span>{{ translation }}</span>
+                          <span class="truncate opacity-75">{{ translation }}</span>
                         </span>
-                        <span v-if="config.notify.layout === 'grid'" class="flow-preview__actions">
-                          <span v-for="action in copy.previewActions" :key="action" class="flow-preview__action">{{ action }}</span>
+                        <span v-if="config.notify.layout === 'grid'" class="flex basis-full gap-1.5">
+                          <span
+                            v-for="action in copy.previewActions"
+                            :key="action"
+                            class="flex-1 rounded-md bg-tx-tint py-1 text-center text-xs"
+                          >{{ action }}</span>
                         </span>
                       </div>
                     </TxToastPanel>
@@ -1332,12 +1433,16 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
               </template>
             </section>
 
-            <section v-if="layoutOf(width) === 'wide' || railTab === 'run'" class="flow__run">
-              <div class="flow__section-head">
-                <span class="flow__section-title">{{ runHeading.title }}</span>
+            <section
+              v-if="layoutOf(width) === 'wide' || railTab === 'run'"
+              class="flex min-h-0 flex-col"
+              :class="layoutOf(width) === 'wide' ? 'flex-none' : 'flex-1'"
+            >
+              <div class="mb-2.5 flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-tx-regular">{{ runHeading.title }}</span>
                 <TxStatusBadge size="sm" :status="runHeading.tone" :text="runHeading.text" />
               </div>
-              <div class="flow__tasks">
+              <div class="flex-none">
                 <TxTaskRows
                   variant="list"
                   :rows="taskRows"
@@ -1345,7 +1450,12 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
                   :error-text="copy.failed"
                 />
               </div>
-              <div v-if="layoutOf(width) !== 'wide'" ref="logScroller" class="flow__log flow__log--rail">
+              <div
+                v-if="layoutOf(width) !== 'wide'"
+                ref="logScroller"
+                class="mt-3 box-border overflow-auto p-0 [scrollbar-width:thin] [&_.tx-bui-code-stream\_\_body]:overflow-x-hidden [&_.tx-bui-code-stream\_\_content]:min-w-0 [&_.tx-bui-code-stream\_\_content]:pl-[calc(10px+2ch)] [&_.tx-bui-code-stream\_\_content]:[text-indent:-2ch] [&_.tx-bui-code-stream\_\_content]:whitespace-pre-wrap [&_.tx-bui-code-stream\_\_content]:[overflow-wrap:anywhere]"
+                :class="layoutOf(width) === 'narrow' ? 'h-[200px] flex-none' : 'min-h-24 flex-1'"
+              >
                 <TxCodeStream
                   :code="logCode"
                   :filename="`run-${runId}.log`"
@@ -1362,8 +1472,11 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
 
         <div
           ref="flowToastRef"
-          class="flow__toast"
-          :class="{ 'is-open': toastOpen }"
+          class="absolute z-[4]"
+          :class="[
+            layoutOf(width) === 'narrow' ? 'inset-x-3 top-[84px] w-auto' : 'top-11 right-3 w-[300px]',
+            toastOpen ? 'pointer-events-auto' : 'pointer-events-none',
+          ]"
           :inert="toastOpen ? undefined : true"
           @pointerenter="holdToast"
           @pointerleave="onToastLeave"
@@ -1373,16 +1486,21 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
           <TxToastPanel :open="toastOpen" :stack="1" :aria-label="copy.toastLabel">
             <!-- Hangs from the Run button, not from the panel's middle. -->
             <template #tether>
-              <span class="flow__toast-tether" aria-hidden="true" />
+              <span class="mr-9 h-4 w-0 flex-none self-end border-l border-dashed border-tx-strong" aria-hidden="true" />
             </template>
-            <div class="flow-toast">
-              <span class="flow-toast__icon i-carbon-checkmark-filled" aria-hidden="true" />
-              <span class="flow-toast__body">
-                <strong>{{ copy.toastTitle }}</strong>
-                <span class="flow-toast__text">{{ translation }}</span>
-                <span class="flow-toast__meta">#{{ lastRunId }} · {{ copy.outcome[outcome ?? 'success'] }} · {{ seconds(lastDuration) }}</span>
+            <div class="flex items-start gap-2.5">
+              <span class="i-carbon-checkmark-filled mt-px flex-none text-base text-tx-success" aria-hidden="true" />
+              <span class="flex min-w-0 flex-1 flex-col gap-0.5 text-xs">
+                <strong class="text-[13px] font-semibold">{{ copy.toastTitle }}</strong>
+                <span class="leading-[1.45] text-tx-regular">{{ translation }}</span>
+                <span class="tabular-nums text-tx-muted">#{{ lastRunId }} · {{ copy.outcome[outcome ?? 'success'] }} · {{ seconds(lastDuration) }}</span>
               </span>
-              <button type="button" class="flow-toast__close" :aria-label="copy.dismiss" @click="toastOpen = false">
+              <button
+                type="button"
+                class="-mt-0.5 -mr-1 inline-flex h-[22px] w-[22px] flex-none cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 text-[13px] text-tx-muted hover:bg-tx-tint hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                :aria-label="copy.dismiss"
+                @click="toastOpen = false"
+              >
                 <span class="i-carbon-close" aria-hidden="true" />
               </button>
             </div>
@@ -1392,748 +1510,3 @@ function selectTab(value: TxFlatSelectValue | TxFlatSelectValue[]): void {
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-/* An editor, not a page: header on top, then panes edge to edge, divided by
-   hairlines. Only the narrow layout scrolls, because there the panes stack. */
-.flow {
-  position: relative;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  height: 100%;
-  overflow: hidden;
-  background: var(--tx-bg-color, #fff);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-/* Header ------------------------------------------------------------------- */
-
-.flow__header {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  box-sizing: border-box;
-  height: 56px;
-  padding: 0 16px;
-  box-shadow: 0 1px 0 var(--tx-border-color-lighter, #ebeef5);
-}
-
-.flow__brand {
-  display: flex;
-  flex: 1 1 0;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.flow__mark {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: var(--tx-bui-accent-tint, #e9f3ff);
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 18px;
-}
-
-.flow__titles {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.flow__title-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.flow__title {
-  overflow: hidden;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.flow__title-row :deep(.tx-bui-working-indicator__label) {
-  font-size: 12px;
-}
-
-.flow__subtitle {
-  overflow: hidden;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.flow__steps {
-  flex: 0 1 400px;
-  min-width: 0;
-}
-
-.flow__controls {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 14px;
-}
-
-/* Body --------------------------------------------------------------------- */
-
-.flow__body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
-  min-height: 0;
-}
-
-.flow__center {
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-}
-
-.flow__canvas {
-  position: relative;
-  height: 100%;
-}
-
-/* The canvas is a pane of the editor rather than a card on it. */
-.flow__canvas :deep(.tx-bui-flowchart) {
-  border-radius: 0;
-  box-shadow: none;
-}
-
-/* The edge a payload is travelling along. Dashed alone would say "optional";
-   the accent and the march say "in flight". */
-.flow__canvas :deep(.tx-bui-flowchart__edge.is-dashed) {
-  stroke: var(--tx-bui-accent, #0285ff);
-  stroke-width: 1.75px;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .flow__canvas :deep(.tx-bui-flowchart__edge.is-dashed) {
-    animation: flow-march 0.6s linear infinite;
-  }
-}
-
-@keyframes flow-march {
-  to {
-    stroke-dashoffset: -8;
-  }
-}
-
-.flow__canvas :deep(.tx-bui-flowchart__node:has(.flow-node.is-selected) .tx-bui-flowchart__card) {
-  box-shadow:
-    0 0 0 2px var(--tx-bui-accent, #0285ff),
-    var(--tx-elevation-3, 2px 4px 14px rgba(0, 0, 0, 0.06));
-}
-
-.flow__canvas :deep(.tx-bui-flowchart__node:has(.flow-node.is-running) .tx-bui-flowchart__card) {
-  box-shadow:
-    0 0 0 1px var(--tx-bui-accent, #0285ff),
-    0 0 0 5px color-mix(in srgb, var(--tx-bui-accent, #0285ff) 14%, transparent);
-}
-
-.flow__canvas :deep(.tx-bui-flowchart__node:has(.flow-node.is-error) .tx-bui-flowchart__card) {
-  box-shadow:
-    0 0 0 1px var(--tx-bui-red, #e3474c),
-    0 0 0 5px color-mix(in srgb, var(--tx-bui-red, #e3474c) 14%, transparent);
-}
-
-.flow__hint {
-  position: absolute;
-  bottom: 10px;
-  left: 14px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 11.5px;
-  pointer-events: none;
-}
-
-/* Node card ---------------------------------------------------------------- */
-
-.flow-node {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  box-sizing: border-box;
-  height: 62px;
-  padding: 0 12px 0 10px;
-}
-
-.flow-node__icon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: var(--tx-bui-accent-tint, #e9f3ff);
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 16px;
-}
-
-.flow-node[data-node='trigger'] .flow-node__icon,
-.flow-node__icon.is-trigger {
-  background: color-mix(in srgb, var(--tx-chart-categorical-4, #8d58ee) 14%, transparent);
-  color: var(--tx-chart-categorical-4, #8d58ee);
-}
-
-.flow-node[data-node='fallback'] .flow-node__icon,
-.flow-node__icon.is-fallback {
-  background: var(--tx-bui-orange-tint, #fdf1e5);
-  color: var(--tx-bui-orange, #ef720c);
-}
-
-.flow-node[data-node='notify'] .flow-node__icon,
-.flow-node__icon.is-notify {
-  background: var(--tx-bui-green-tint, #e8f5ed);
-  color: var(--tx-bui-green, #189a4d);
-}
-
-.flow-node__text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.flow-node__top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 16px;
-}
-
-.flow-node__kind {
-  overflow: hidden;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.flow-node__title,
-.flow-node__meta {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.flow-node__title {
-  color: var(--tx-bui-ink, #1f2124);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.flow-node__meta {
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 11.5px;
-  line-height: 1.35;
-  font-variant-numeric: tabular-nums;
-}
-
-.flow-node__status {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  height: 16px;
-}
-
-/* The badge's own variable brings its disc down with the text, which is how
-   it is meant to be compressed for a dense row. */
-.flow-node__status :deep(.tx-status-badge) {
-  --tx-status-chip-size: 12px;
-
-  gap: 4px;
-  padding: 2px 6px 2px 2px;
-  border-radius: 6px;
-  font-size: 11px;
-}
-
-.flow-node__status :deep(.tx-bui-working-indicator__label) {
-  font-size: 11px;
-}
-
-.flow-node__status :deep(.tx-bui-dot-indicator) {
-  gap: 5px;
-  font-size: 11px;
-}
-
-/* A step the run went around reads as quieter, not as broken. */
-.flow-node.is-skipped .flow-node__icon,
-.flow-node.is-skipped .flow-node__text,
-.flow-node.is-cancelled .flow-node__icon,
-.flow-node.is-cancelled .flow-node__text {
-  opacity: 0.55;
-}
-
-/* History (wide) ----------------------------------------------------------- */
-
-.flow__history {
-  min-height: 0;
-  padding: 14px 16px;
-  overflow-y: auto;
-  box-shadow: inset -1px 0 0 var(--tx-border-color-lighter, #ebeef5);
-  scrollbar-width: thin;
-}
-
-.flow__section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.flow__section-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--tx-text-color-regular, #606266);
-}
-
-.flow__section-meta {
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-/* The dot's ring is hard-coded white in the component; on this pane it has
-   to be the pane itself, or dark mode shows a white halo round every run. */
-.flow__timeline :deep(.tx-timeline-item__dot) {
-  border-color: var(--tx-bg-color, #fff);
-}
-
-.flow__timeline :deep(.tx-timeline-item--vertical) {
-  padding-bottom: 16px;
-}
-
-.flow__timeline :deep(.tx-timeline-item__header) {
-  margin-bottom: 2px;
-}
-
-.flow__timeline :deep(.tx-timeline-item__title) {
-  font-size: 13px;
-}
-
-.flow__timeline :deep(.tx-timeline-item__description) {
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-/* Rail --------------------------------------------------------------------- */
-
-.flow__rail {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  box-sizing: border-box;
-  min-height: 0;
-  padding: 12px 14px;
-  box-shadow: inset 1px 0 0 var(--tx-border-color-lighter, #ebeef5);
-}
-
-.flow__tabs {
-  flex: none;
-  width: 100%;
-}
-
-.flow__tabs :deep(.tx-flat-radio-item) {
-  flex: 1;
-  justify-content: center;
-}
-
-.flow__inspector {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.flow__inspector-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 6px;
-}
-
-.flow__inspector-titles {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.flow__inspector-title {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.flow__inspector-kind {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.flow-field {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 38px;
-}
-
-.flow-field__label {
-  min-width: 0;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12.5px;
-}
-
-.flow-field__select {
-  flex: none;
-  width: 146px;
-}
-
-.flow-field__scrub {
-  flex: none;
-  width: 146px;
-}
-
-.flow__note {
-  display: flex;
-  gap: 6px;
-  margin: 6px 0 0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.flow__note > span {
-  flex: none;
-  margin-top: 2px;
-  font-size: 13px;
-}
-
-.flow__fine-tune {
-  max-width: none;
-}
-
-.flow-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.flow-preview__label {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.flow-preview__panel {
-  width: min(var(--flow-preview-width), 100%);
-}
-
-.flow-preview__panel :deep(.tx-toast-panel__card) {
-  box-sizing: border-box;
-  min-height: min(var(--flow-preview-height), 120px);
-  border-radius: var(--flow-preview-radius);
-  opacity: var(--flow-preview-opacity);
-}
-
-.flow-preview__panel.is-banner :deep(.tx-toast-panel__card) {
-  box-shadow:
-    inset 3px 0 0 var(--tx-color-primary, #409eff),
-    0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-}
-
-/* HUD is the inverted surface: ink becomes the fill. */
-.flow-preview__panel.is-hud :deep(.tx-toast-panel__card) {
-  background: color-mix(in srgb, var(--tx-text-color-primary, #303133) 90%, transparent);
-  box-shadow: var(--tx-elevation-3, 2px 4px 14px rgba(0, 0, 0, 0.06));
-  color: var(--tx-bg-color, #fff);
-}
-
-.flow-preview__card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.flow-preview__panel.is-col .flow-preview__card {
-  flex-direction: column;
-  text-align: center;
-}
-
-.flow-preview__panel.is-grid .flow-preview__card {
-  flex-wrap: wrap;
-}
-
-.flow-preview__icon {
-  flex: none;
-  color: var(--tx-color-primary, #409eff);
-  font-size: 18px;
-}
-
-.flow-preview__panel.is-hud .flow-preview__icon {
-  color: inherit;
-}
-
-.flow-preview__text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  font-size: 12px;
-}
-
-.flow-preview__text span {
-  overflow: hidden;
-  opacity: 0.75;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.flow-preview__actions {
-  display: flex;
-  flex-basis: 100%;
-  gap: 6px;
-}
-
-.flow-preview__action {
-  flex: 1;
-  padding: 4px 0;
-  border-radius: 6px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  font-size: 12px;
-  text-align: center;
-}
-
-.flow__run {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.flow__run .flow__section-head {
-  margin-bottom: 10px;
-}
-
-.flow__tasks {
-  flex: none;
-}
-
-/* The log owns its scrolling: TxCodeStream never scrolls vertically itself. */
-.flow__log {
-  box-sizing: border-box;
-  height: 100%;
-  padding: 12px 16px 14px;
-  overflow: auto;
-  scrollbar-width: thin;
-}
-
-.flow__log--rail {
-  flex: 1;
-  min-height: 96px;
-  margin-top: 12px;
-  padding: 0;
-}
-
-/* A log line is wider than the rail. A horizontal scroll would hide every
-   tail behind an overlay scrollbar, so lines wrap here instead, under a
-   hanging indent that keeps each entry's timestamp at the left edge. */
-.flow__log--rail :deep(.tx-bui-code-stream__body) {
-  overflow-x: hidden;
-}
-
-.flow__log--rail :deep(.tx-bui-code-stream__content) {
-  min-width: 0;
-  padding-left: calc(10px + 2ch);
-  text-indent: -2ch;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-/* Toast -------------------------------------------------------------------- */
-
-/* Hangs under the Run button. It keeps its box while closed (that is how the
-   panel avoids a layout jump), so it lets clicks through until it opens. */
-.flow__toast {
-  position: absolute;
-  z-index: 4;
-  top: 44px;
-  right: 12px;
-  width: 300px;
-  pointer-events: none;
-}
-
-.flow__toast.is-open {
-  pointer-events: auto;
-}
-
-.flow__toast-tether {
-  flex: none;
-  align-self: flex-end;
-  width: 0;
-  height: 16px;
-  margin-right: 36px;
-  border-left: 1px dashed var(--tx-border-color, #dcdfe6);
-}
-
-.flow-toast {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-
-.flow-toast__icon {
-  flex: none;
-  margin-top: 1px;
-  color: var(--tx-color-success, #67c23a);
-  font-size: 16px;
-}
-
-.flow-toast__body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  font-size: 12px;
-}
-
-.flow-toast__body strong {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.flow-toast__text {
-  color: var(--tx-text-color-regular, #606266);
-  line-height: 1.45;
-}
-
-.flow-toast__meta {
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-variant-numeric: tabular-nums;
-}
-
-.flow-toast__close {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  margin: -2px -4px 0 0;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  cursor: pointer;
-  font-size: 13px;
-}
-
-.flow-toast__close:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.flow-toast__close:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-/* Breakpoints -------------------------------------------------------------- */
-
-/* Narrow: the panes stack and the template scrolls as one page. */
-@container template (max-width: 639.98px) {
-  .flow {
-    display: block;
-    overflow-x: hidden;
-    overflow-y: auto;
-  }
-
-  .flow__header {
-    flex-wrap: wrap;
-    height: auto;
-    padding: 10px 12px;
-    gap: 10px;
-  }
-
-  .flow__brand {
-    flex-basis: 100%;
-  }
-
-  .flow__controls {
-    justify-content: space-between;
-    width: 100%;
-  }
-
-  .flow__body {
-    display: block;
-  }
-
-  .flow__center {
-    height: 420px;
-  }
-
-  .flow__hint {
-    display: none;
-  }
-
-  .flow__rail {
-    box-shadow: inset 0 1px 0 var(--tx-border-color-lighter, #ebeef5);
-  }
-
-  .flow__log--rail {
-    flex: none;
-    height: 200px;
-  }
-
-  /* Under the wrapped header, still hanging from the Run button. */
-  .flow__toast {
-    top: 84px;
-    right: 12px;
-    left: 12px;
-    width: auto;
-  }
-}
-
-@container template (min-width: 960px) {
-  .flow__body {
-    grid-template-columns: 232px minmax(0, 1fr) 340px;
-  }
-
-  .flow__rail {
-    gap: 18px;
-    padding: 14px 16px;
-    overflow-y: auto;
-    scrollbar-width: thin;
-  }
-
-  .flow__run {
-    flex: none;
-  }
-}
-</style>

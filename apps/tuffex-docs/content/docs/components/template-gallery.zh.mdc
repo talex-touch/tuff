@@ -68,17 +68,6 @@ code: |
       </TxModal>
     </TemplateFrame>
   </template>
-
-  <style scoped>
-  .wall :deep(.tx-stagger) {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(var(--thumb-min), 1fr));
-  }
-
-  @container template (max-width: 639px) {
-    .wall :deep(.tx-stagger) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  }
-  </style>
 ---
 :::
 

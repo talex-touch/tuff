@@ -676,9 +676,12 @@ defineExpose({ resetDemo })
 <template>
   <TemplateFrame :title="copy.title" :height="580" @enter="onEnter">
     <template #default="{ width }">
-      <div class="shell" @keydown="onKeydown" @pointerdown="stopAutoplay">
+      <div class="flex h-full min-h-0 min-w-0 overflow-hidden text-[13px] text-tx-primary" @keydown="onKeydown" @pointerdown="stopAutoplay">
         <TxSidebarNav
-          class="shell__sidebar"
+          v-if="!(width > 0 && width < 640)"
+          class="flex h-full flex-none flex-col overflow-y-auto rounded-none bg-tx-base shadow-[inset_-1px_0_0_var(--tx-border-color-lighter)]"
+          :class="width >= 960 ? 'px-2.5 py-3' : ''"
+          :style="{ '--tx-bui-sidebar-nav-width': width >= 960 ? '232px' : '200px' }"
           :model-value="section"
           :items="navItems"
           :groups="navGroups"
@@ -691,44 +694,68 @@ defineExpose({ resetDemo })
           @item-action="onItemAction"
         >
           <template #footer>
-            <div class="shell__sync" :class="{ 'is-paused': syncPaused }">
-              <span class="shell__sync-dot" aria-hidden="true" />
+            <div class="mt-auto flex items-center gap-2 px-2 pt-2.5 pb-0.5 text-xs text-tx-subtle">
+              <span
+                class="h-[7px] w-[7px] shrink-0 rounded-full"
+                :class="syncPaused
+                  ? 'bg-[var(--tx-color-warning)] [box-shadow:0_0_0_3px_color-mix(in_srgb,var(--tx-color-warning)_18%,transparent)]'
+                  : 'bg-[var(--tx-color-success)] [box-shadow:0_0_0_3px_color-mix(in_srgb,var(--tx-color-success)_18%,transparent)]'"
+                aria-hidden="true"
+              />
               {{ syncPaused ? copy.paused : copy.synced }}
             </div>
           </template>
         </TxSidebarNav>
 
-        <div class="shell__main">
-          <header class="shell__topbar">
-            <div class="shell__burger">
+        <div class="relative flex min-h-0 min-w-0 flex-1 flex-col bg-[color-mix(in_srgb,var(--tx-bg-color-page)_70%,var(--tx-bg-color))]">
+          <header
+            class="relative z-2 flex flex-none items-center gap-2 bg-tx-base shadow-[inset_0_-1px_0_var(--tx-border-color-lighter)]"
+            :class="width > 0 && width < 640 ? 'h-[52px] pr-2 pl-2.5' : width >= 960 ? 'h-14 pr-4 pl-6' : 'h-[52px] pr-3 pl-4'"
+          >
+            <div v-if="width > 0 && width < 640">
               <TxDropdownMenu v-model="navMenuOpen" placement="bottom-start" :min-width="200">
                 <template #trigger>
                   <TxIconButton icon="i-carbon-menu" size="sm" :label="copy.openNav" />
                 </template>
                 <TxDropdownItem v-for="item in navItems" :key="item.value" @select="goTo(item.value as Section)">
-                  <span class="shell__menu-row">
-                    <i :class="item.icon" aria-hidden="true" />
+                  <span class="inline-flex items-center gap-2.5 text-[13px]">
+                    <i :class="item.icon" class="text-[15px] opacity-80" aria-hidden="true" />
                     {{ item.label }}
                   </span>
                   <template v-if="item.badge" #right>
-                    <span class="shell__menu-count">{{ item.badge }}</span>
+                    <span class="min-w-[18px] rounded-full bg-tx-primary-soft px-1.5 text-center text-[11px] font-semibold leading-[18px] text-tx-brand">{{ item.badge }}</span>
                   </template>
                 </TxDropdownItem>
               </TxDropdownMenu>
             </div>
 
-            <TxBreadcrumb class="shell__crumbs" :items="crumbs" @click="onCrumb" />
+            <TxBreadcrumb
+              class="min-w-0 [&_.tx-breadcrumb\_\_link]:whitespace-nowrap [&_.tx-breadcrumb\_\_link]:text-[13px] [&[data-narrow]_.tx-breadcrumb\_\_item:not(:last-child)]:hidden"
+              :class="width > 0 && width < 640 ? 'ml-0' : '-ml-2'"
+              :data-narrow="width > 0 && width < 640 ? '' : undefined"
+              :items="crumbs"
+              @click="onCrumb"
+            />
 
-            <div class="shell__tools">
-              <div class="shell__filter">
+            <div class="ml-auto flex items-center gap-1.5">
+              <div
+                v-if="!(width > 0 && width < 640)"
+                class="mr-0.5"
+                :class="width >= 960 ? 'w-[240px]' : 'w-[188px]'"
+              >
                 <TxSearchInput v-model="filter" :placeholder="filterPlaceholder" :disabled="!filterable" />
               </div>
-              <TxTooltip :content="copy.palette">
-                <button type="button" class="shell__palette" :aria-label="copy.openPalette" @click="openPalette">
+              <TxTooltip v-if="!(width > 0 && width < 640)" :content="copy.palette">
+                <button
+                  type="button"
+                  class="inline-flex cursor-pointer items-center rounded-lg border-0 bg-transparent p-[3px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                  :aria-label="copy.openPalette"
+                  @click="openPalette"
+                >
                   <TxKbd>⌘K</TxKbd>
                 </button>
               </TxTooltip>
-              <div class="shell__bell">
+              <div class="relative inline-flex [&_.tx-icon-button\_\_icon]:text-[17px]">
                 <TxIconButton
                   icon="i-carbon-notification"
                   size="sm"
@@ -736,50 +763,68 @@ defineExpose({ resetDemo })
                   :pressed="toastOpen"
                   @click="toggleNotifications"
                 />
-                <TxBadge class="shell__bell-count" variant="error" :value="unread" :open="unread > 0" aria-hidden="true" />
+                <TxBadge
+                  class="pointer-events-none absolute -top-0.5 -right-[3px] min-w-4 px-1 py-px text-[10.5px] font-semibold"
+                  :style="{ '--tx-badge-bg': 'color-mix(in srgb, var(--tx-color-danger) 16%, var(--tx-bg-color))' }"
+                  variant="error"
+                  :value="unread"
+                  :open="unread > 0"
+                  aria-hidden="true"
+                />
               </div>
               <TxDropdownMenu v-model="userMenuOpen" placement="bottom-end" :min-width="232">
                 <template #trigger>
-                  <button type="button" class="shell__user" :aria-label="copy.account">
+                  <button
+                    type="button"
+                    class="inline-flex cursor-pointer rounded-full border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                    :aria-label="copy.account"
+                  >
                     <TxAvatar :name="copy.user.name" size="small" status="online" :background-color="tint(0).bg" :text-color="tint(0).ink" />
                   </button>
                 </template>
-                <div class="shell__who">
-                  <strong>{{ copy.user.name }}</strong>
-                  <span>{{ copy.user.role }}</span>
+                <div class="mb-0.5 flex flex-col gap-0.5 px-2.5 pt-1.5 pb-2.5 shadow-[inset_0_-1px_0_var(--tx-border-color-lighter)]">
+                  <strong class="text-[13px] font-semibold">{{ copy.user.name }}</strong>
+                  <span class="text-xs text-tx-subtle">{{ copy.user.role }}</span>
                 </div>
                 <TxDropdownItem @select="openPalette">
-                  <span class="shell__menu-row"><i class="i-carbon-search" aria-hidden="true" />{{ copy.menuPalette }}</span>
+                  <span class="inline-flex items-center gap-2.5 text-[13px]"><i class="i-carbon-search text-[15px] opacity-80" aria-hidden="true" />{{ copy.menuPalette }}</span>
                   <template #right>
                     <TxKbd>⌘K</TxKbd>
                   </template>
                 </TxDropdownItem>
                 <TxDropdownItem @select="toggleSync">
-                  <span class="shell__menu-row">
-                    <i :class="syncPaused ? 'i-carbon-play' : 'i-carbon-pause'" aria-hidden="true" />
+                  <span class="inline-flex items-center gap-2.5 text-[13px]">
+                    <i :class="syncPaused ? 'i-carbon-play' : 'i-carbon-pause'" class="text-[15px] opacity-80" aria-hidden="true" />
                     {{ copy.menuSync(syncPaused) }}
                   </span>
                 </TxDropdownItem>
                 <TxDropdownItem danger @select="showNote('signout')">
-                  <span class="shell__menu-row"><i class="i-carbon-logout" aria-hidden="true" />{{ copy.menuSignOut }}</span>
+                  <span class="inline-flex items-center gap-2.5 text-[13px]"><i class="i-carbon-logout text-[15px] opacity-80" aria-hidden="true" />{{ copy.menuSignOut }}</span>
                 </TxDropdownItem>
               </TxDropdownMenu>
             </div>
 
             <!-- The tray keeps its box while closed (TxToastPanel fades rather
                  than unmounts), so it is inert until it opens. -->
-            <div class="shell__toast" :class="{ 'is-open': toastOpen }" :inert="toastOpen ? undefined : true">
+            <div
+              class="absolute top-[calc(50%+18px)]"
+              :class="[
+                width > 0 && width < 640 ? 'right-2 w-[min(300px,calc(100%-16px))]' : width >= 960 ? 'right-4 w-[300px]' : 'right-3 w-[300px]',
+                toastOpen ? 'pointer-events-auto' : 'pointer-events-none',
+              ]"
+              :inert="toastOpen ? undefined : true"
+            >
               <TxToastPanel :open="toastOpen" :stack="unread > 0 ? 1 : 0" :aria-label="copy.latest">
                 <template #tether>
-                  <span class="shell__tether" aria-hidden="true" />
+                  <span class="mr-[53px] h-3.5 w-0 flex-none self-end border-0 border-l border-dashed border-tx-strong" aria-hidden="true" />
                 </template>
-                <div class="shell__note">
+                <div class="flex items-center gap-2.5">
                   <TxIconChip :size="30" :radius="9" :tone="noteView.tone" variant="soft">
                     <i :class="noteView.icon" />
                   </TxIconChip>
-                  <div class="shell__note-text">
-                    <strong>{{ noteView.title }}</strong>
-                    <span>{{ noteView.body }}</span>
+                  <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <strong class="text-[13px] font-medium">{{ noteView.title }}</strong>
+                    <span class="text-xs leading-[1.45] text-tx-subtle">{{ noteView.body }}</span>
                   </div>
                   <TxButton v-if="noteView.target" size="sm" variant="secondary" @click="goTo(noteView.target)">
                     {{ copy.view }}
@@ -789,18 +834,39 @@ defineExpose({ resetDemo })
             </div>
           </header>
 
-          <div class="shell__scroll">
+          <div class="min-h-0 flex-1 overflow-y-auto">
             <!-- One grid whose areas move with the container width: each card
                  is written once and only its placement changes. -->
-            <div v-if="section === 'overview'" class="shell__overview">
-              <div class="shell__head">
-                <h2>{{ copy.sections.overview }}</h2>
-                <p>{{ copy.greeting }}</p>
+            <div
+              v-if="section === 'overview'"
+              class="box-border grid min-h-full content-start"
+              :class="width > 0 && width < 640
+                ? 'grid-cols-[minmax(0,1fr)] gap-3 p-3'
+                : width >= 960
+                  ? 'grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_288px] grid-rows-[auto_auto_minmax(0,1fr)] gap-4 px-6 pt-5 pb-6'
+                  : 'grid-cols-[minmax(0,1.12fr)_minmax(0,1fr)] grid-rows-[auto_auto_1fr] gap-3 p-4'"
+            >
+              <div v-if="width >= 960" class="col-span-2 row-start-1 flex flex-col gap-0.5">
+                <h2 class="m-0 text-base font-semibold leading-[1.4]">
+                  {{ copy.sections.overview }}
+                </h2>
+                <p class="m-0 text-xs text-tx-subtle">
+                  {{ copy.greeting }}
+                </p>
               </div>
 
-              <div class="shell__stats">
+              <div
+                class="gap-3"
+                :class="width > 0 && width < 640
+                  ? 'order-1 flex overflow-x-auto snap-x snap-mandatory [scrollbar-width:none]'
+                  : width >= 960
+                    ? 'col-span-2 row-start-2 grid grid-cols-4'
+                    : 'col-span-2 grid grid-cols-3'"
+              >
                 <TxStatCard
-                  class="shell__stat"
+                  class="min-h-[104px] rounded-[14px] p-3.5"
+                  :class="width > 0 && width < 640 ? 'flex-[0_0_72%] snap-start' : ''"
+                  :style="{ '--fake-opacity': 1 }"
                   :value="launches"
                   :label="copy.stats.launches"
                   icon-class="i-carbon-rocket text-[var(--tx-color-primary)]"
@@ -811,21 +877,27 @@ defineExpose({ resetDemo })
                   </template>
                 </TxStatCard>
                 <TxStatCard
-                  class="shell__stat"
+                  class="min-h-[104px] rounded-[14px] p-3.5"
+                  :class="width > 0 && width < 640 ? 'flex-[0_0_72%] snap-start' : ''"
+                  :style="{ '--fake-opacity': 1 }"
                   :value="enabledPlugins"
                   :label="copy.stats.plugins"
                   icon-class="i-carbon-plug text-[var(--tx-color-success)]"
                   :insight="pluginsInsight"
                 />
                 <TxStatCard
-                  class="shell__stat"
+                  class="min-h-[104px] rounded-[14px] p-3.5"
+                  :class="width > 0 && width < 640 ? 'flex-[0_0_72%] snap-start' : ''"
+                  :style="{ '--fake-opacity': 1 }"
                   value="38 ms"
                   :label="copy.stats.latency"
                   icon-class="i-carbon-meter text-[var(--tx-color-warning)]"
                   :insight="latencyInsight"
                 />
                 <TxStatCard
-                  class="shell__stat shell__stat--extra"
+                  v-if="width >= 960"
+                  class="min-h-[104px] rounded-[14px] p-3.5"
+                  :style="{ '--fake-opacity': 1 }"
                   value="82%"
                   :label="copy.stats.coverage"
                   variant="progress"
@@ -835,14 +907,31 @@ defineExpose({ resetDemo })
                 />
               </div>
 
-              <section class="shell__card shell__activity" :aria-label="copy.activity">
-                <header class="shell__card-head">
-                  <h3>{{ copy.activity }}</h3>
-                  <span class="shell__card-meta">{{ feedRows.length }}</span>
+              <section
+                class="flex min-w-0 flex-col gap-3 rounded-[14px] bg-tx-base p-3.5 shadow-[0_0_0_1px_var(--tx-border-color-lighter)]"
+                :class="width > 0 && width < 640
+                  ? 'order-3'
+                  : width >= 960
+                    ? 'col-start-1 row-start-3'
+                    : 'col-start-1 row-start-2 row-span-2'"
+                :aria-label="copy.activity"
+              >
+                <header class="flex items-start justify-between gap-3">
+                  <h3 class="m-0 text-[13px] font-semibold leading-[1.4]">
+                    {{ copy.activity }}
+                  </h3>
+                  <span class="text-xs tabular-nums text-tx-subtle">{{ feedRows.length }}</span>
                 </header>
-                <div class="shell__feed">
+                <div
+                  class="[&_.tx-timeline--vertical]:pl-[22px] [&_.tx-timeline-item--vertical:last-child]:pb-0 [&_.tx-timeline-item--vertical::before]:-bottom-2.5 [&_.tx-timeline-item--vertical::before]:-left-4 [&_.tx-timeline-item--vertical::before]:top-[9px] [&_.tx-timeline-item--vertical::before]:w-px [&_.tx-timeline-item--vertical::before]:bg-[var(--tx-border-color-lighter)] [&_.tx-timeline-item--vertical]:pb-3.5 [&_.tx-timeline-item\_\_description]:text-xs [&_.tx-timeline-item\_\_description]:leading-[1.5] [&_.tx-timeline-item\_\_dot]:-left-[22px] [&_.tx-timeline-item\_\_dot]:top-[3px] [&_.tx-timeline-item\_\_dot]:box-content [&_.tx-timeline-item\_\_dot]:h-[9px] [&_.tx-timeline-item\_\_dot]:w-[9px] [&_.tx-timeline-item\_\_dot]:border-2 [&_.tx-timeline-item\_\_dot]:border-solid [&_.tx-timeline-item\_\_dot]:border-[var(--tx-bg-color)] [&_.tx-timeline-item\_\_dot]:shadow-none [&_.tx-timeline-item\_\_header]:mb-0.5 [&_.tx-timeline-item\_\_header]:justify-between [&_.tx-timeline-item\_\_time]:flex-none [&_.tx-timeline-item\_\_time]:text-xs [&_.tx-timeline-item\_\_time]:tabular-nums [&_.tx-timeline-item\_\_title]:min-w-0 [&_.tx-timeline-item\_\_title]:truncate [&_.tx-timeline-item\_\_title]:text-[13px] [&_.tx-timeline-item\_\_title]:font-medium"
+                  :class="width > 0 && width < 640 ? 'flex-none overflow-visible' : '-mr-1.5 min-h-0 flex-1 basis-0 overflow-y-auto pr-1.5 [contain:size]'"
+                >
                   <TxTimeline v-if="feedRows.length">
-                    <TransitionGroup name="shell-feed">
+                    <TransitionGroup
+                      enter-active-class="transition-[opacity,transform] duration-300 ease-[var(--tx-ease-out-strong)] motion-reduce:transition-none"
+                      move-class="transition-[opacity,transform] duration-300 ease-[var(--tx-ease-out-strong)] motion-reduce:transition-none"
+                      enter-from-class="opacity-0 -translate-y-1.5"
+                    >
                       <TxTimelineItem
                         v-for="row in feedRows"
                         :key="row.id"
@@ -863,22 +952,32 @@ defineExpose({ resetDemo })
                     @primary="filter = ''"
                   >
                     <template #icon>
-                      <i class="i-carbon-search shell__empty-icon" aria-hidden="true" />
+                      <i class="i-carbon-search text-[28px] text-tx-muted" aria-hidden="true" />
                     </template>
                   </TxSearchEmpty>
                 </div>
               </section>
 
-              <section class="shell__card shell__traffic" :aria-label="copy.queries">
-                <header class="shell__card-head">
+              <section
+                class="flex min-w-0 flex-col gap-3 rounded-[14px] bg-tx-base p-3.5 shadow-[0_0_0_1px_var(--tx-border-color-lighter)]"
+                :class="width > 0 && width < 640
+                  ? 'order-2'
+                  : width >= 960
+                    ? 'col-start-2 row-start-3'
+                    : 'col-start-2 row-start-2'"
+                :aria-label="copy.queries"
+              >
+                <header class="flex items-start justify-between gap-3">
                   <div>
-                    <h3>{{ copy.queries }}</h3>
-                    <span class="shell__card-meta">{{ copy.queriesSub }}</span>
+                    <h3 class="m-0 text-[13px] font-semibold leading-[1.4]">
+                      {{ copy.queries }}
+                    </h3>
+                    <span class="text-xs tabular-nums text-tx-subtle">{{ copy.queriesSub }}</span>
                   </div>
-                  <strong class="shell__figure">{{ queriesTotal }}</strong>
+                  <strong class="text-xl font-semibold leading-[1.2] tabular-nums">{{ queriesTotal }}</strong>
                 </header>
                 <TxChartScrubber
-                  class="shell__chart"
+                  :class="width >= 960 ? 'min-h-[160px] flex-1 basis-0' : 'h-[72px] flex-none'"
                   :point-count="HOURLY.length"
                   :active-index="scrubIndex"
                   :rows="scrubRows"
@@ -896,24 +995,34 @@ defineExpose({ resetDemo })
                     :padding="width >= 960 ? CHART_PADDING.wide : CHART_PADDING.column"
                   />
                 </TxChartScrubber>
-                <ol class="shell__top">
-                  <li v-for="(row, index) in TOP_QUERIES" :key="row.query">
-                    <span class="shell__top-rank">{{ index + 1 }}</span>
-                    <code>{{ row.query }}</code>
-                    <span class="shell__top-hits">{{ numberFormat.format(row.hits) }}</span>
+                <ol v-if="width >= 960" class="m-0 list-none p-0">
+                  <li
+                    v-for="(row, index) in TOP_QUERIES"
+                    :key="row.query"
+                    class="flex items-center gap-2.5 py-1.5 [&+li]:shadow-[inset_0_1px_0_var(--tx-border-color-lighter)]"
+                  >
+                    <span class="w-4 text-xs tabular-nums text-tx-muted">{{ index + 1 }}</span>
+                    <code class="flex-1 font-mono text-xs">{{ row.query }}</code>
+                    <span class="text-xs tabular-nums text-tx-subtle">{{ numberFormat.format(row.hits) }}</span>
                   </li>
                 </ol>
               </section>
 
               <!-- In the column this wrapper dissolves (display: contents) and
                    its cards take their own grid areas; wide, it is the rail. -->
-              <div class="shell__rail">
-                <section class="shell__card shell__team" :aria-label="copy.team">
-                  <header class="shell__card-head">
-                    <h3>{{ copy.team }}</h3>
-                    <span class="shell__card-meta">3 / {{ team.length }}</span>
+              <div :class="width >= 960 ? 'col-start-3 row-start-1 row-span-3 flex min-h-0 flex-col gap-4' : 'contents'">
+                <section
+                  v-if="width >= 960"
+                  class="flex min-w-0 flex-col gap-3 rounded-[14px] bg-tx-base p-3.5 shadow-[0_0_0_1px_var(--tx-border-color-lighter)]"
+                  :aria-label="copy.team"
+                >
+                  <header class="flex items-start justify-between gap-3">
+                    <h3 class="m-0 text-[13px] font-semibold leading-[1.4]">
+                      {{ copy.team }}
+                    </h3>
+                    <span class="text-xs tabular-nums text-tx-subtle">3 / {{ team.length }}</span>
                   </header>
-                  <div class="shell__team-row">
+                  <div class="flex items-center justify-between gap-3">
                     <TxAvatarGroup :max="4" size="small">
                       <TxAvatar
                         v-for="(name, index) in team"
@@ -930,32 +1039,48 @@ defineExpose({ resetDemo })
                   </div>
                 </section>
 
-                <section class="shell__card shell__services" :aria-label="copy.services">
-                  <header class="shell__card-head">
-                    <h3>{{ copy.services }}</h3>
+                <section
+                  class="flex min-w-0 flex-col gap-3 rounded-[14px] bg-tx-base p-3.5 shadow-[0_0_0_1px_var(--tx-border-color-lighter)]"
+                  :class="width > 0 && width < 640
+                    ? 'order-4'
+                    : width >= 960
+                      ? 'flex-1'
+                      : 'col-start-2 row-start-3'"
+                  :aria-label="copy.services"
+                >
+                  <header class="flex items-start justify-between gap-3">
+                    <h3 class="m-0 text-[13px] font-semibold leading-[1.4]">
+                      {{ copy.services }}
+                    </h3>
                   </header>
-                  <ul class="shell__list">
-                    <li v-for="service in services" :key="service.id" class="shell__row">
-                      <i :class="service.icon" class="shell__row-icon" aria-hidden="true" />
-                      <span class="shell__row-text">
-                        <span class="shell__row-name">{{ service.name }}</span>
-                        <span class="shell__row-detail">{{ service.detail }}</span>
+                  <ul class="m-0 flex list-none flex-col gap-2.5 p-0">
+                    <li v-for="service in services" :key="service.id" class="flex items-center gap-2.5">
+                      <i :class="service.icon" class="shrink-0 text-[15px] text-tx-subtle" aria-hidden="true" />
+                      <span class="flex min-w-0 flex-1 flex-col">
+                        <span class="truncate text-[13px]">{{ service.name }}</span>
+                        <span v-if="width >= 960" class="truncate text-xs text-tx-subtle">{{ service.detail }}</span>
                       </span>
                       <TxStatusBadge :text="service.status" :status="service.tone" size="sm" />
                     </li>
                   </ul>
                 </section>
 
-                <section class="shell__card shell__devices" :aria-label="copy.devices">
-                  <header class="shell__card-head">
-                    <h3>{{ copy.devices }}</h3>
+                <section
+                  v-if="width >= 960"
+                  class="flex min-w-0 flex-col gap-3 rounded-[14px] bg-tx-base p-3.5 shadow-[0_0_0_1px_var(--tx-border-color-lighter)]"
+                  :aria-label="copy.devices"
+                >
+                  <header class="flex items-start justify-between gap-3">
+                    <h3 class="m-0 text-[13px] font-semibold leading-[1.4]">
+                      {{ copy.devices }}
+                    </h3>
                   </header>
-                  <ul class="shell__list">
-                    <li v-for="device in devices" :key="device.id" class="shell__row">
-                      <i :class="device.icon" class="shell__row-icon" aria-hidden="true" />
-                      <span class="shell__row-text">
-                        <span class="shell__row-name">{{ device.name }}</span>
-                        <span class="shell__row-detail">{{ device.detail }}</span>
+                  <ul class="m-0 flex list-none flex-col gap-2.5 p-0">
+                    <li v-for="device in devices" :key="device.id" class="flex items-center gap-2.5">
+                      <i :class="device.icon" class="shrink-0 text-[15px] text-tx-subtle" aria-hidden="true" />
+                      <span class="flex min-w-0 flex-1 flex-col">
+                        <span class="truncate text-[13px]">{{ device.name }}</span>
+                        <span class="truncate text-xs text-tx-subtle">{{ device.detail }}</span>
                       </span>
                     </li>
                   </ul>
@@ -963,21 +1088,33 @@ defineExpose({ resetDemo })
               </div>
             </div>
 
-            <div v-else-if="section === 'plugins'" class="shell__page">
-              <div class="shell__head">
-                <h2>{{ copy.sections.plugins }}</h2>
-                <p>{{ copy.pluginsSub(plugins.length, pendingPlugins) }}</p>
+            <div
+              v-else-if="section === 'plugins'"
+              class="flex flex-col gap-3.5"
+              :class="width > 0 && width < 640 ? 'p-3' : width >= 960 ? 'px-6 py-5' : 'p-4'"
+            >
+              <div class="flex flex-col gap-0.5">
+                <h2 class="m-0 text-base font-semibold leading-[1.4]">
+                  {{ copy.sections.plugins }}
+                </h2>
+                <p class="m-0 text-xs text-tx-subtle">
+                  {{ copy.pluginsSub(plugins.length, pendingPlugins) }}
+                </p>
               </div>
-              <ul v-if="pluginRows.length" class="shell__plugins">
-                <li v-for="plugin in pluginRows" :key="plugin.id" class="shell__plugin" :class="{ 'is-off': !plugin.enabled }">
+              <ul v-if="pluginRows.length" class="m-0 flex list-none flex-col rounded-[14px] bg-tx-base py-1 shadow-[0_0_0_1px_var(--tx-border-color-lighter)]">
+                <li
+                  v-for="plugin in pluginRows"
+                  :key="plugin.id"
+                  class="flex items-center gap-3 px-3.5 py-[9px] [&+li]:shadow-[inset_0_1px_0_var(--tx-border-color-lighter)]"
+                >
                   <TxIconChip :size="32" :radius="9" :tone="plugin.tone" variant="soft">
                     <i :class="plugin.icon" />
                   </TxIconChip>
-                  <span class="shell__plugin-text">
-                    <span class="shell__plugin-name">{{ plugin.name }}</span>
-                    <span class="shell__plugin-id">{{ plugin.id }}</span>
+                  <span class="flex min-w-0 flex-1 flex-col gap-px" :class="!plugin.enabled ? 'opacity-60' : ''">
+                    <span class="truncate text-[13px] font-medium">{{ plugin.name }}</span>
+                    <span class="truncate font-mono text-[11.5px] text-tx-subtle">{{ plugin.id }}</span>
                   </span>
-                  <span class="shell__plugin-meta">
+                  <span v-if="!(width > 0 && width < 640)" class="inline-flex shrink-0 items-center gap-2">
                     <TxTag :label="`v${plugin.version}`" size="sm" variant="soft" color="var(--tx-text-color-secondary)" />
                     <TxStatusBadge :text="copy.pluginStatus[plugin.status]" :status="plugin.statusTone" size="sm" />
                   </span>
@@ -998,12 +1135,16 @@ defineExpose({ resetDemo })
                 @primary="filter = ''"
               >
                 <template #icon>
-                  <i class="i-carbon-plug shell__empty-icon" aria-hidden="true" />
+                  <i class="i-carbon-plug text-[28px] text-tx-muted" aria-hidden="true" />
                 </template>
               </TxSearchEmpty>
             </div>
 
-            <div v-else class="shell__page shell__page--empty">
+            <div
+              v-else
+              class="box-border flex h-full flex-col items-center justify-center gap-3.5 [&_.tx-empty-state]:max-w-[360px]"
+              :class="width > 0 && width < 640 ? 'p-3' : width >= 960 ? 'px-6 py-5' : 'p-4'"
+            >
               <TxEmptyState
                 :title="emptyState.title"
                 :description="emptyState.body"
@@ -1015,7 +1156,10 @@ defineExpose({ resetDemo })
                 <!-- A static glyph: the built-in illustrations loop forever and
                      have no reduced-motion stop. -->
                 <template #icon>
-                  <span class="shell__empty-plate" aria-hidden="true">
+                  <span
+                    class="inline-flex h-[52px] w-[52px] items-center justify-center rounded-2xl bg-tx-primary-soft text-2xl text-tx-brand [box-shadow:0_0_0_1px_color-mix(in_srgb,var(--tx-color-primary)_18%,transparent)]"
+                    aria-hidden="true"
+                  >
                     <i :class="emptyState.icon" />
                   </span>
                 </template>
@@ -1033,10 +1177,10 @@ defineExpose({ resetDemo })
           @select="onCommand"
         >
           <template #footer>
-            <div class="shell__palette-foot">
-              <span><TxKbd>↑</TxKbd><TxKbd>↓</TxKbd>{{ copy.paletteKeys.move }}</span>
-              <span><TxKbd>↵</TxKbd>{{ copy.paletteKeys.run }}</span>
-              <span><TxKbd>Esc</TxKbd>{{ copy.paletteKeys.close }}</span>
+            <div class="flex gap-4 border-0 border-t border-solid border-tx-subtle px-4 py-2.5 text-xs text-tx-subtle">
+              <span class="inline-flex items-center gap-1"><TxKbd>↑</TxKbd><TxKbd>↓</TxKbd>{{ copy.paletteKeys.move }}</span>
+              <span class="inline-flex items-center gap-1"><TxKbd>↵</TxKbd>{{ copy.paletteKeys.run }}</span>
+              <span class="inline-flex items-center gap-1"><TxKbd>Esc</TxKbd>{{ copy.paletteKeys.close }}</span>
             </div>
           </template>
         </TxCommandPalette>
@@ -1044,832 +1188,3 @@ defineExpose({ resetDemo })
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.shell {
-  --shell-line: var(--tx-border-color-lighter, #ebeef5);
-  --shell-card: var(--tx-bg-color, #ffffff);
-  /* The content canvas sits one step below the cards so they read as objects
-     on a surface without a shadow each. */
-  --shell-canvas: color-mix(in srgb, var(--tx-bg-color-page, #f2f3f5) 70%, var(--tx-bg-color, #ffffff));
-
-  display: flex;
-  height: 100%;
-  min-width: 0;
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-/* ─── sidebar ─── */
-
-/* The BUI card chrome (radius, raised shadow) comes off: the sidebar is a
-   column of the frame, not a card sitting inside it. */
-.shell__sidebar {
-  --tx-bui-sidebar-nav-width: 200px;
-
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  height: 100%;
-  overflow-y: auto;
-  border-radius: 0;
-  background: var(--tx-bg-color, #ffffff);
-  box-shadow: inset -1px 0 0 var(--shell-line);
-}
-
-.shell__sync {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: auto;
-  padding: 10px 8px 2px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.shell__sync-dot {
-  width: 7px;
-  height: 7px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--tx-color-success, #67c23a);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tx-color-success, #67c23a) 18%, transparent);
-}
-
-.shell__sync.is-paused .shell__sync-dot {
-  background: var(--tx-color-warning, #e6a23c);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tx-color-warning, #e6a23c) 18%, transparent);
-}
-
-/* ─── top bar ─── */
-
-.shell__main {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  background: var(--shell-canvas);
-}
-
-.shell__topbar {
-  --shell-topbar-end: 12px;
-
-  position: relative;
-  z-index: 2;
-  display: flex;
-  height: 52px;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  padding: 0 var(--shell-topbar-end) 0 16px;
-  background: var(--tx-bg-color, #ffffff);
-  box-shadow: inset 0 -1px 0 var(--shell-line);
-}
-
-.shell__burger {
-  display: none;
-}
-
-.shell__crumbs {
-  min-width: 0;
-  margin-left: -8px;
-}
-
-.shell__crumbs :deep(.tx-breadcrumb__link) {
-  font-size: 13px;
-  white-space: nowrap;
-}
-
-.shell__tools {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
-}
-
-.shell__filter {
-  width: 188px;
-  margin-right: 2px;
-}
-
-.shell__palette {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  cursor: pointer;
-}
-
-.shell__palette:focus-visible,
-.shell__user:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-.shell__bell {
-  position: relative;
-  display: inline-flex;
-}
-
-.shell__bell :deep(.tx-icon-button__icon) {
-  font-size: 17px;
-}
-
-/* The count rides the bell's corner. The badge is a soft pill, so it gets an
-   opaque base or the glyph under it would show through. */
-.shell__bell .shell__bell-count {
-  --tx-badge-bg: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 16%, var(--tx-bg-color, #ffffff));
-
-  position: absolute;
-  top: -2px;
-  right: -3px;
-  min-width: 16px;
-  padding: 1px 4px;
-  font-size: 10.5px;
-  font-weight: 600;
-  pointer-events: none;
-}
-
-.shell__user {
-  display: inline-flex;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  cursor: pointer;
-}
-
-/* Rendered in the menu panel, which teleports out from under .shell, so the
-   --shell-* aliases do not reach it: tokens only. */
-.shell__who {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 10px 10px;
-  margin-bottom: 2px;
-  box-shadow: inset 0 -1px 0 var(--tx-border-color-lighter, #ebeef5);
-}
-
-.shell__who strong {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.shell__who span {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.shell__menu-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 13px;
-}
-
-.shell__menu-row i {
-  font-size: 15px;
-  opacity: 0.8;
-}
-
-.shell__menu-count {
-  min-width: 18px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--tx-color-primary-light-9, #ecf5ff);
-  color: var(--tx-color-primary, #409eff);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 18px;
-  text-align: center;
-}
-
-/* ─── notification tray ─── */
-
-/* Right edge flush with the bar's padding, so the tether below lands on the
-   bell's centre at every width: 32px avatar + 6px gap + half the 32px bell.
-   The top clears the bell's bottom edge whatever the bar's height. */
-.shell__toast {
-  position: absolute;
-  top: calc(50% + 18px);
-  right: var(--shell-topbar-end);
-  width: 300px;
-  pointer-events: none;
-}
-
-.shell__toast.is-open {
-  pointer-events: auto;
-}
-
-.shell__tether {
-  width: 0;
-  height: 14px;
-  flex: none;
-  align-self: flex-end;
-  margin-right: 53px;
-  border-left: 1px dashed var(--tx-border-color, #dcdfe6);
-}
-
-.shell__note {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.shell__note-text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.shell__note-text strong {
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.shell__note-text span {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-/* ─── overview grid ─── */
-
-.shell__scroll {
-  min-height: 0;
-  flex: 1;
-  overflow-y: auto;
-}
-
-.shell__overview {
-  display: grid;
-  min-height: 100%;
-  box-sizing: border-box;
-  grid-template-areas:
-    'stats stats'
-    'activity traffic'
-    'activity services';
-  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
-  grid-template-rows: auto auto 1fr;
-  align-content: start;
-  gap: 12px;
-  padding: 16px;
-}
-
-/* The breadcrumb already names the page in the column; the greeting only
-   earns its row when there is width to spare. */
-.shell__overview > .shell__head {
-  display: none;
-}
-
-.shell__head {
-  grid-area: head;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.shell__head h2 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.shell__head p {
-  margin: 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.shell__stats {
-  grid-area: stats;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.shell__stats .shell__stat {
-  --fake-opacity: 1;
-
-  min-height: 104px;
-  padding: 14px;
-  border-radius: 14px;
-}
-
-.shell__stats .shell__stat--extra {
-  display: none;
-}
-
-.shell__card {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px;
-  border-radius: 14px;
-  background: var(--shell-card);
-  box-shadow: 0 0 0 1px var(--shell-line);
-}
-
-.shell__card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.shell__card-head h3 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.shell__card-meta {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.shell__activity {
-  grid-area: activity;
-}
-
-.shell__traffic {
-  grid-area: traffic;
-}
-
-.shell__rail {
-  display: contents;
-}
-
-.shell__services {
-  grid-area: services;
-}
-
-.shell__team,
-.shell__devices {
-  display: none;
-}
-
-/* Size containment: the feed scrolls inside whatever height the grid gives
-   the card, instead of its entries stretching the rows it spans. */
-.shell__feed {
-  min-height: 0;
-  flex: 1 1 0;
-  margin-right: -6px;
-  padding-right: 6px;
-  overflow-y: auto;
-  contain: size;
-}
-
-/* Timeline, compacted for a card: tighter rhythm, a hairline rail and dots
-   ringed in the card colour instead of the component's fixed white. */
-.shell__feed :deep(.tx-timeline--vertical) {
-  padding-left: 22px;
-}
-
-.shell__feed :deep(.tx-timeline-item--vertical) {
-  padding-bottom: 14px;
-}
-
-.shell__feed :deep(.tx-timeline-item--vertical:last-child) {
-  padding-bottom: 0;
-}
-
-.shell__feed :deep(.tx-timeline-item--vertical::before) {
-  top: 9px;
-  bottom: -10px;
-  left: -16px;
-  width: 1px;
-  background: var(--shell-line);
-}
-
-.shell__feed :deep(.tx-timeline-item__dot) {
-  top: 3px;
-  left: -22px;
-  width: 9px;
-  height: 9px;
-  box-sizing: content-box;
-  border: 2px solid var(--shell-card);
-  box-shadow: none;
-}
-
-.shell__feed :deep(.tx-timeline-item__header) {
-  justify-content: space-between;
-  margin-bottom: 2px;
-}
-
-.shell__feed :deep(.tx-timeline-item__title) {
-  min-width: 0;
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.shell__feed :deep(.tx-timeline-item__time) {
-  flex: none;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.shell__feed :deep(.tx-timeline-item__description) {
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.shell__feed :deep(.shell-feed-enter-active),
-.shell__feed :deep(.shell-feed-move) {
-  transition:
-    opacity 0.32s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)),
-    transform 0.32s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.shell__feed :deep(.shell-feed-enter-from) {
-  opacity: 0;
-  transform: translateY(-6px);
-}
-
-.shell__empty-icon {
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-size: 28px;
-}
-
-.shell__figure {
-  font-size: 20px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-}
-
-.shell__chart {
-  height: 72px;
-  flex: none;
-}
-
-.shell__top {
-  display: none;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.shell__top li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 0;
-}
-
-.shell__top li + li {
-  box-shadow: inset 0 1px 0 var(--shell-line);
-}
-
-.shell__top-rank {
-  width: 16px;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.shell__top code {
-  flex: 1;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-}
-
-.shell__top-hits {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.shell__list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.shell__row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.shell__row-icon {
-  flex: none;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 15px;
-}
-
-.shell__row-text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
-.shell__row-name {
-  overflow: hidden;
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* One line per service in the column; the detail joins it in the rail. */
-.shell__row-detail {
-  display: none;
-  overflow: hidden;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.shell__team-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-/* ─── plugins & empty sections ─── */
-
-.shell__page {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 16px;
-}
-
-.shell__page--empty {
-  height: 100%;
-  box-sizing: border-box;
-  align-items: center;
-  justify-content: center;
-}
-
-.shell__page--empty :deep(.tx-empty-state) {
-  max-width: 360px;
-}
-
-.shell__empty-plate {
-  display: inline-flex;
-  width: 52px;
-  height: 52px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 16px;
-  background: var(--tx-color-primary-light-9, #ecf5ff);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--tx-color-primary, #409eff) 18%, transparent);
-  color: var(--tx-color-primary, #409eff);
-  font-size: 24px;
-}
-
-.shell__plugins {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 4px 0;
-  border-radius: 14px;
-  background: var(--shell-card);
-  box-shadow: 0 0 0 1px var(--shell-line);
-  list-style: none;
-}
-
-.shell__plugin {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 9px 14px;
-}
-
-.shell__plugin + .shell__plugin {
-  box-shadow: inset 0 1px 0 var(--shell-line);
-}
-
-.shell__plugin.is-off .shell__plugin-text {
-  opacity: 0.6;
-}
-
-.shell__plugin-text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.shell__plugin-name {
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.shell__plugin-id {
-  overflow: hidden;
-  color: var(--tx-text-color-secondary, #909399);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.shell__plugin-meta {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-}
-
-/* ─── palette footer (teleported, so token colours only) ─── */
-
-.shell__palette-foot {
-  display: flex;
-  gap: 16px;
-  padding: 10px 16px;
-  border-top: 1px solid var(--tx-border-color-lighter, #ebeef5);
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.shell__palette-foot span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-/* ─── wide: the expanded overlay ─── */
-
-@container template (min-width: 960px) {
-  .shell__sidebar {
-    --tx-bui-sidebar-nav-width: 232px;
-
-    padding: 12px 10px;
-  }
-
-  .shell__topbar {
-    --shell-topbar-end: 16px;
-
-    height: 56px;
-    padding-left: 24px;
-  }
-
-  .shell__filter {
-    width: 240px;
-  }
-
-  .shell__overview {
-    grid-template-areas:
-      'head head rail'
-      'stats stats rail'
-      'activity traffic rail';
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) 288px;
-    grid-template-rows: auto auto minmax(0, 1fr);
-    gap: 16px;
-    padding: 20px 24px 24px;
-  }
-
-  .shell__overview > .shell__head {
-    display: flex;
-  }
-
-  .shell__stats {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-
-  .shell__stats .shell__stat--extra {
-    display: flex;
-  }
-
-  .shell__rail {
-    grid-area: rail;
-    display: flex;
-    min-height: 0;
-    flex-direction: column;
-    gap: 16px;
-  }
-
-  .shell__team,
-  .shell__devices {
-    display: flex;
-  }
-
-  .shell__services {
-    flex: 1;
-  }
-
-  .shell__row-detail {
-    display: block;
-  }
-
-  .shell__chart {
-    min-height: 160px;
-    flex: 1 1 0;
-  }
-
-  .shell__top {
-    display: block;
-  }
-
-  .shell__page {
-    padding: 20px 24px;
-  }
-}
-
-/* ─── narrow ─── */
-
-@container template (max-width: 639px) {
-  .shell__sidebar {
-    display: none;
-  }
-
-  .shell__burger {
-    display: block;
-  }
-
-  .shell__topbar {
-    --shell-topbar-end: 8px;
-
-    padding-left: 10px;
-  }
-
-  .shell__crumbs {
-    margin-left: 0;
-  }
-
-  .shell__crumbs :deep(.tx-breadcrumb__item:not(:last-child)) {
-    display: none;
-  }
-
-  .shell__filter,
-  .shell__palette {
-    display: none;
-  }
-
-  .shell__toast {
-    width: min(300px, calc(100% - 16px));
-  }
-
-  .shell__overview {
-    grid-template-areas:
-      'stats'
-      'traffic'
-      'activity'
-      'services';
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: none;
-    padding: 12px;
-  }
-
-  /* A deliberate carousel: three cards side by side do not fit a phone
-     column, and stacked they would push everything else off screen. */
-  .shell__stats {
-    display: flex;
-    overflow-x: auto;
-    scroll-snap-type: x mandatory;
-    scrollbar-width: none;
-  }
-
-  .shell__stats .shell__stat {
-    flex: 0 0 72%;
-    scroll-snap-align: start;
-  }
-
-  /* Stacked, the card has no row height to fill, so the feed goes back to
-     its natural size. */
-  .shell__feed {
-    flex: none;
-    overflow: visible;
-    contain: none;
-  }
-
-  .shell__plugin-meta {
-    display: none;
-  }
-
-  .shell__page {
-    padding: 12px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .shell__feed :deep(.shell-feed-enter-active),
-  .shell__feed :deep(.shell-feed-move) {
-    transition: none;
-  }
-}
-</style>

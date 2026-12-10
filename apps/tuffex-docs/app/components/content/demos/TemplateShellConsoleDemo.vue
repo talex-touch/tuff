@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import './TemplateShellConsoleDemo.css'
 // Shell template, second style: a top-nav console. A global bar (product and
 // workspace switchers, search, help, notifications, account) and a row of
 // section tabs with who is online sit over a page header and a project grid
@@ -1115,723 +1114,890 @@ const tabsAnimation = computed(() => (reducedMotion.value
 
 <template>
   <TemplateFrame :title="copy.title" :height="580" @enter="onEnter">
-    <div ref="rootRef" class="console" @keydown="onKeydown" @pointerdown="stopAutoplay">
-      <!-- ─── row 1: the global bar (≥ 640) ─── -->
-      <header class="console__bar">
-        <div class="console__start">
-          <TxDropdownMenu v-model="productMenuOpen" placement="bottom-start" :min-width="340" @close="onMenuClose('product')">
-            <template #trigger>
-              <TxIconButton data-console-trigger="product" icon="i-carbon-app-switcher" size="sm" :label="copy.products" />
-            </template>
-            <div class="console__menu-head">
-              {{ copy.productsHead }}
-            </div>
-            <!-- A grid wrapper is transparent to the menu's arrow keys: they
-                 walk every [role=menuitem] in DOM order. -->
-            <div class="console__apps">
-              <TxDropdownItem v-for="product in PRODUCTS" :key="product.id" @select="openProduct(product.id)">
-                <span class="console__app" :class="{ 'is-current': product.id === 'console' }">
-                  <TxIconChip :size="30" :radius="9" :tone="product.tone" variant="soft">
-                    <i :class="product.icon" />
-                  </TxIconChip>
-                  <span class="console__app-text">
-                    <span class="console__app-name">{{ L(product.short ?? product.name) }}</span>
-                    <span class="console__app-desc">
-                      {{ product.id === 'console' ? copy.current : L(product.desc) }}
+    <template #default="{ width }">
+      <div
+        ref="rootRef"
+        class="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden text-[13px] text-tx-primary [&_.tx-status-badge]:flex-none [&_.tx-status-badge]:whitespace-nowrap"
+        @keydown="onKeydown"
+        @pointerdown="stopAutoplay"
+      >
+        <!-- ─── row 1: the global bar (≥ 640) ─── -->
+        <header
+          v-if="!(width > 0 && width < 640)"
+          class="flex flex-none items-center justify-between gap-3 bg-tx-base shadow-[inset_0_-1px_0_var(--tx-border-color-lighter)]"
+          :class="width >= 960 ? 'h-14 pr-4 pl-3.5' : 'h-[52px] pr-3 pl-2.5'"
+        >
+          <div class="flex min-w-0 items-center gap-1.5">
+            <TxDropdownMenu v-model="productMenuOpen" placement="bottom-start" :min-width="340" @close="onMenuClose('product')">
+              <template #trigger>
+                <TxIconButton data-console-trigger="product" icon="i-carbon-app-switcher" size="sm" :label="copy.products" />
+              </template>
+              <div class="px-2.5 pt-1.5 pb-0.5 text-xs font-medium text-tx-subtle">
+                {{ copy.productsHead }}
+              </div>
+              <!-- A grid wrapper is transparent to the menu's arrow keys: they
+                   walk every [role=menuitem] in DOM order. -->
+              <div class="grid grid-cols-2 gap-1">
+                <TxDropdownItem v-for="product in PRODUCTS" :key="product.id" @select="openProduct(product.id)">
+                  <span class="flex min-w-0 items-center gap-2.5">
+                    <TxIconChip :size="30" :radius="9" :tone="product.tone" variant="soft">
+                      <i :class="product.icon" />
+                    </TxIconChip>
+                    <span class="flex min-w-0 flex-col gap-0.5">
+                      <span class="truncate text-[13px] font-medium">{{ L(product.short ?? product.name) }}</span>
+                      <span
+                        class="truncate text-xs font-normal"
+                        :class="product.id === 'console' ? 'text-tx-brand' : 'text-tx-subtle'"
+                      >
+                        {{ product.id === 'console' ? copy.current : L(product.desc) }}
+                      </span>
                     </span>
+                  </span>
+                </TxDropdownItem>
+              </div>
+              <div class="px-2.5 pt-1.5 pb-0.5 text-xs font-medium text-tx-subtle">
+                {{ copy.recentHead }}
+              </div>
+              <TxDropdownItem v-for="project in projectViews.slice(0, 3)" :key="project.id" @select="openProject(project.id)">
+                <span class="inline-flex min-w-0 items-center gap-2.5 text-[13px]">
+                  <i :class="project.icon" class="shrink-0 text-[15px] opacity-80" aria-hidden="true" />
+                  <span class="truncate text-[13px] font-medium">{{ project.name }}</span>
+                </span>
+                <template #right>
+                  <span class="text-xs font-normal text-tx-subtle">{{ L(KIND_META[project.kind].label) }}</span>
+                </template>
+              </TxDropdownItem>
+            </TxDropdownMenu>
+
+            <span class="ml-1 inline-flex shrink-0 items-center gap-2 text-sm font-semibold">
+              <TxIconChip :size="22" :radius="7" tone="ink" :font-size="11">
+                N
+              </TxIconChip>
+              Tuff
+            </span>
+            <span class="mx-1 h-5 w-px shrink-0 bg-[var(--tx-border-color-lighter)]" aria-hidden="true" />
+
+            <TxDropdownMenu v-model="workspaceMenuOpen" placement="bottom-start" :min-width="268" @close="onMenuClose('workspace')">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-[10px] border-0 bg-transparent py-1 pr-2 pl-1 font-inherit text-inherit hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                  data-console-trigger="workspace"
+                  :aria-label="copy.switchWorkspace(workspaceName)"
+                >
+                  <TxIconChip :size="24" :radius="7" :tone="currentWorkspace.tone" variant="soft" :font-size="10">
+                    {{ L(currentWorkspace.mark) }}
+                  </TxIconChip>
+                  <span class="truncate text-[13px] font-medium">{{ workspaceName }}</span>
+                  <span v-if="width >= 960" class="shrink-0 text-tx-regular">· {{ regionName }}</span>
+                  <i class="i-carbon-chevron-down shrink-0 text-sm text-tx-subtle" aria-hidden="true" />
+                </button>
+              </template>
+              <div class="px-2.5 pt-1.5 pb-0.5 text-xs font-medium text-tx-subtle">
+                {{ copy.workspacesHead }}
+              </div>
+              <TxDropdownItem v-for="ws in WORKSPACES" :key="ws.id" @select="switchWorkspace(ws.id)">
+                <span class="inline-flex min-w-0 items-center gap-2.5 text-[13px]">
+                  <TxIconChip :size="24" :radius="7" :tone="ws.tone" variant="soft" :font-size="10">
+                    {{ L(ws.mark) }}
+                  </TxIconChip>
+                  <span class="flex min-w-0 flex-col gap-0.5">
+                    <span class="truncate text-[13px] font-medium">{{ L(ws.name) }}</span>
+                    <span class="truncate text-xs font-normal text-tx-subtle">{{ L(ws.kind) }} · {{ copy.people(MEMBERSHIP[ws.id].length) }}</span>
+                  </span>
+                </span>
+                <template v-if="ws.id === workspace" #right>
+                  <i class="i-carbon-checkmark text-[15px] text-tx-brand" aria-hidden="true" />
+                  <span class="sr-only">{{ copy.current }}</span>
+                </template>
+              </TxDropdownItem>
+              <TxDropdownSubmenu :min-width="176">
+                <span class="inline-flex min-w-0 items-center gap-2.5 text-[13px]">
+                  <i class="i-carbon-location shrink-0 text-[15px] opacity-80" aria-hidden="true" />
+                  <span class="truncate text-[13px] font-medium">{{ copy.region }}</span>
+                </span>
+                <template #right>
+                  <span class="text-xs font-normal text-tx-subtle">{{ regionName }}</span>
+                </template>
+                <template #menu>
+                  <div class="px-2.5 pt-1.5 pb-0.5 text-xs font-medium text-tx-subtle">
+                    {{ copy.region }} · {{ copy.regionSample }}
+                  </div>
+                  <TxDropdownItem v-for="option in REGIONS" :key="option.id" @select="setRegion(option.id)">
+                    <span class="inline-flex min-w-0 items-center gap-2.5 text-[13px]">
+                      <i class="i-carbon-earth shrink-0 text-[15px] opacity-80" aria-hidden="true" />
+                      <span class="truncate text-[13px] font-medium">{{ L(option.name) }}</span>
+                    </span>
+                    <template v-if="option.id === region" #right>
+                      <i class="i-carbon-checkmark text-[15px] text-tx-brand" aria-hidden="true" />
+                      <span class="sr-only">{{ copy.current }}</span>
+                    </template>
+                  </TxDropdownItem>
+                </template>
+              </TxDropdownSubmenu>
+              <TxDropdownItem @select="showNote('newWorkspace')">
+                <span class="inline-flex min-w-0 items-center gap-2.5 text-[13px]">
+                  <i class="i-carbon-add shrink-0 text-[15px] opacity-80" aria-hidden="true" />
+                  <span class="truncate text-[13px] font-medium">{{ copy.newWorkspace }}</span>
+                </span>
+              </TxDropdownItem>
+            </TxDropdownMenu>
+          </div>
+
+          <div class="flex flex-none items-center gap-1.5">
+            <button
+              ref="searchTriggerRef"
+              type="button"
+              class="inline-flex h-8 cursor-pointer items-center rounded-[10px] border-0 font-inherit text-tx-regular focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+              :class="width > 0 && width < 760
+                ? 'w-8 justify-center bg-transparent p-0 text-base hover:bg-tx-tint'
+                : [
+                  'gap-2 bg-tx-tint pr-[5px] pl-2.5 text-left text-[13px] shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)] hover:shadow-[inset_0_0_0_1px_var(--tx-border-color)]',
+                  width >= 960 ? 'w-[320px]' : 'w-[220px]',
+                ]"
+              :aria-label="copy.openPalette"
+              @click="openPalette()"
+            >
+              <i class="i-carbon-search shrink-0" aria-hidden="true" />
+              <span v-if="width === 0 || width >= 760" class="min-w-0 flex-1 truncate">
+                {{ width >= 960 ? copy.searchWide : copy.search }}
+              </span>
+              <TxKbd v-if="width === 0 || width >= 760">
+                ⌘K
+              </TxKbd>
+            </button>
+            <button
+              v-if="width >= 960"
+              type="button"
+              class="inline-flex cursor-pointer items-center rounded-lg border-0 bg-transparent px-2 py-1.5 font-inherit text-[13px] text-tx-regular hover:bg-tx-tint hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+              @click="showNote('link', { arg: copy.docs })"
+            >
+              {{ copy.docs }}
+            </button>
+            <button
+              v-if="width >= 960"
+              type="button"
+              class="inline-flex cursor-pointer items-center rounded-lg border-0 bg-transparent px-2 py-1.5 font-inherit text-[13px] text-tx-regular hover:bg-tx-tint hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+              @click="showNote('link', { arg: copy.changelog })"
+            >
+              {{ copy.changelog }}
+            </button>
+            <TxTooltip :content="copy.help">
+              <TxIconButton icon="i-carbon-help" size="sm" :label="copy.help" @click="showNote('help')" />
+            </TxTooltip>
+
+            <TxDropdownMenu v-model="noticeMenuOpen" placement="bottom-end" :min-width="320" @close="onMenuClose('notice')">
+              <template #trigger>
+                <TxCornerOverlay placement="top-right" :offset-x="-4" :offset-y="-3">
+                  <TxIconButton data-console-trigger="notice" icon="i-carbon-notification" size="sm" :label="copy.notifications(unread)" />
+                  <template #overlay>
+                    <TxBadge
+                      class="min-w-4 px-1 py-px text-[10.5px] font-semibold"
+                      :style="{ '--tx-badge-bg': 'color-mix(in srgb, var(--tx-color-danger) 16%, var(--tx-bg-color))' }"
+                      variant="error"
+                      :value="unread"
+                      :open="unread > 0"
+                    />
+                  </template>
+                </TxCornerOverlay>
+              </template>
+              <div class="px-2.5 pt-1.5 pb-0.5 text-xs font-medium text-tx-subtle">
+                {{ copy.noticesHead }}
+              </div>
+              <TxDropdownItem v-for="notice in noticeViews" :key="notice.id" @select="openNotice(notice.id)">
+                <span class="flex min-w-0 items-start gap-2">
+                  <span
+                    class="mt-[5px] h-[7px] w-[7px] shrink-0 rounded-full"
+                    :class="notice.unread ? 'bg-tx-primary' : 'bg-transparent'"
+                    aria-hidden="true"
+                  />
+                  <i :class="notice.icon" class="mt-px shrink-0 text-[15px] text-tx-subtle" aria-hidden="true" />
+                  <span class="flex min-w-0 flex-col gap-0.5">
+                    <span class="whitespace-normal text-[13px] font-medium leading-[1.4]">
+                      <span v-if="notice.unread" class="sr-only">{{ copy.unread }}</span>{{ notice.text }}
+                    </span>
+                    <span class="truncate text-xs font-normal text-tx-subtle">{{ notice.time }}</span>
                   </span>
                 </span>
               </TxDropdownItem>
-            </div>
-            <div class="console__menu-head">
-              {{ copy.recentHead }}
-            </div>
-            <TxDropdownItem v-for="project in projectViews.slice(0, 3)" :key="project.id" @select="openProject(project.id)">
-              <span class="console__menu-row">
-                <i :class="project.icon" aria-hidden="true" />
-                <span class="console__menu-label">{{ project.name }}</span>
-              </span>
-              <template #right>
-                <span class="console__menu-value">{{ L(KIND_META[project.kind].label) }}</span>
-              </template>
-            </TxDropdownItem>
-          </TxDropdownMenu>
-
-          <span class="console__brand">
-            <TxIconChip :size="22" :radius="7" tone="ink" :font-size="11">
-              N
-            </TxIconChip>
-            Tuff
-          </span>
-          <span class="console__divider" aria-hidden="true" />
-
-          <TxDropdownMenu v-model="workspaceMenuOpen" placement="bottom-start" :min-width="268" @close="onMenuClose('workspace')">
-            <template #trigger>
-              <button type="button" class="console__ws" data-console-trigger="workspace" :aria-label="copy.switchWorkspace(workspaceName)">
-                <TxIconChip :size="24" :radius="7" :tone="currentWorkspace.tone" variant="soft" :font-size="10">
-                  {{ L(currentWorkspace.mark) }}
-                </TxIconChip>
-                <span class="console__ws-name">{{ workspaceName }}</span>
-                <span class="console__ws-region">· {{ regionName }}</span>
-                <i class="i-carbon-chevron-down console__ws-caret" aria-hidden="true" />
-              </button>
-            </template>
-            <div class="console__menu-head">
-              {{ copy.workspacesHead }}
-            </div>
-            <TxDropdownItem v-for="ws in WORKSPACES" :key="ws.id" @select="switchWorkspace(ws.id)">
-              <span class="console__menu-row">
-                <TxIconChip :size="24" :radius="7" :tone="ws.tone" variant="soft" :font-size="10">
-                  {{ L(ws.mark) }}
-                </TxIconChip>
-                <span class="console__menu-stack">
-                  <span class="console__menu-label">{{ L(ws.name) }}</span>
-                  <span class="console__menu-desc">{{ L(ws.kind) }} · {{ copy.people(MEMBERSHIP[ws.id].length) }}</span>
+              <TxDropdownItem :close-on-select="false" :disabled="unread === 0" @select="markAllRead">
+                <span class="inline-flex min-w-0 items-center gap-2.5 text-[13px]">
+                  <i class="i-carbon-checkmark-outline shrink-0 text-[15px] opacity-80" aria-hidden="true" />
+                  <span class="truncate text-[13px] font-medium">{{ copy.markAllRead }}</span>
                 </span>
-              </span>
-              <template v-if="ws.id === workspace" #right>
-                <i class="i-carbon-checkmark console__check" aria-hidden="true" />
-                <span class="console__sr">{{ copy.current }}</span>
-              </template>
-            </TxDropdownItem>
-            <TxDropdownSubmenu :min-width="176">
-              <span class="console__menu-row">
-                <i class="i-carbon-location" aria-hidden="true" />
-                <span class="console__menu-label">{{ copy.region }}</span>
-              </span>
-              <template #right>
-                <span class="console__menu-value">{{ regionName }}</span>
-              </template>
-              <template #menu>
-                <div class="console__menu-head">
-                  {{ copy.region }} · {{ copy.regionSample }}
-                </div>
-                <TxDropdownItem v-for="option in REGIONS" :key="option.id" @select="setRegion(option.id)">
-                  <span class="console__menu-row">
-                    <i class="i-carbon-earth" aria-hidden="true" />
-                    <span class="console__menu-label">{{ L(option.name) }}</span>
-                  </span>
-                  <template v-if="option.id === region" #right>
-                    <i class="i-carbon-checkmark console__check" aria-hidden="true" />
-                    <span class="console__sr">{{ copy.current }}</span>
-                  </template>
-                </TxDropdownItem>
-              </template>
-            </TxDropdownSubmenu>
-            <TxDropdownItem @select="showNote('newWorkspace')">
-              <span class="console__menu-row">
-                <i class="i-carbon-add" aria-hidden="true" />
-                <span class="console__menu-label">{{ copy.newWorkspace }}</span>
-              </span>
-            </TxDropdownItem>
-          </TxDropdownMenu>
-        </div>
+              </TxDropdownItem>
+            </TxDropdownMenu>
 
-        <div class="console__end">
-          <button ref="searchTriggerRef" type="button" class="console__search" :aria-label="copy.openPalette" @click="openPalette()">
-            <i class="i-carbon-search" aria-hidden="true" />
-            <span class="console__search-text">
-              <span class="console__search-short">{{ copy.search }}</span>
-              <span class="console__search-long">{{ copy.searchWide }}</span>
-            </span>
-            <TxKbd class="console__search-kbd">
-              ⌘K
-            </TxKbd>
-          </button>
-          <button type="button" class="console__link" @click="showNote('link', { arg: copy.docs })">
-            {{ copy.docs }}
-          </button>
-          <button type="button" class="console__link" @click="showNote('link', { arg: copy.changelog })">
-            {{ copy.changelog }}
-          </button>
-          <TxTooltip :content="copy.help">
-            <TxIconButton icon="i-carbon-help" size="sm" :label="copy.help" @click="showNote('help')" />
-          </TxTooltip>
-
-          <TxDropdownMenu v-model="noticeMenuOpen" placement="bottom-end" :min-width="320" @close="onMenuClose('notice')">
-            <template #trigger>
-              <TxCornerOverlay placement="top-right" :offset-x="-4" :offset-y="-3">
-                <TxIconButton data-console-trigger="notice" icon="i-carbon-notification" size="sm" :label="copy.notifications(unread)" />
-                <template #overlay>
-                  <TxBadge class="console__count" variant="error" :value="unread" :open="unread > 0" />
-                </template>
-              </TxCornerOverlay>
-            </template>
-            <div class="console__menu-head">
-              {{ copy.noticesHead }}
-            </div>
-            <TxDropdownItem v-for="notice in noticeViews" :key="notice.id" @select="openNotice(notice.id)">
-              <span class="console__notice">
-                <span class="console__notice-dot" :class="{ 'is-unread': notice.unread }" aria-hidden="true" />
-                <i :class="notice.icon" class="console__notice-icon" aria-hidden="true" />
-                <span class="console__menu-stack">
-                  <span class="console__notice-text">
-                    <span v-if="notice.unread" class="console__sr">{{ copy.unread }}</span>{{ notice.text }}
-                  </span>
-                  <span class="console__menu-desc">{{ notice.time }}</span>
-                </span>
-              </span>
-            </TxDropdownItem>
-            <TxDropdownItem :close-on-select="false" :disabled="unread === 0" @select="markAllRead">
-              <span class="console__menu-row">
-                <i class="i-carbon-checkmark-outline" aria-hidden="true" />
-                <span class="console__menu-label">{{ copy.markAllRead }}</span>
-              </span>
-            </TxDropdownItem>
-          </TxDropdownMenu>
-
-          <TxDropdownMenu v-model="accountMenuOpen" placement="bottom-end" :min-width="240" @close="onMenuClose('account')">
-            <template #trigger>
-              <button type="button" class="console__user" data-console-trigger="account" :aria-label="copy.account">
-                <TxAvatar :name="personName('mia')" size="small" status="online" :background-color="tint('mia').bg" :text-color="tint('mia').ink" />
-              </button>
-            </template>
-            <div class="console__who">
-              <strong>{{ personName('mia') }}</strong>
-              <span>{{ PEOPLE.mia?.email }}</span>
-              <span>{{ workspaceName }} · {{ L(ROLE_LABEL[myRole]) }}</span>
-            </div>
-            <TxDropdownItem @select="showNote('profile')">
-              <span class="console__menu-row"><i class="i-carbon-user-avatar" aria-hidden="true" /><span class="console__menu-label">{{ copy.profile }}</span></span>
-            </TxDropdownItem>
-            <TxDropdownItem @select="openPalette(menuTrigger('account'))">
-              <span class="console__menu-row"><i class="i-carbon-search" aria-hidden="true" /><span class="console__menu-label">{{ copy.palette }}</span></span>
-              <template #right>
-                <TxKbd>⌘K</TxKbd>
-              </template>
-            </TxDropdownItem>
-            <TxDropdownItem @select="showNote('help')">
-              <span class="console__menu-row"><i class="i-carbon-keyboard" aria-hidden="true" /><span class="console__menu-label">{{ copy.shortcuts }}</span></span>
-            </TxDropdownItem>
-            <TxDropdownItem danger @select="showNote('signout')">
-              <span class="console__menu-row"><i class="i-carbon-logout" aria-hidden="true" /><span class="console__menu-label">{{ copy.signOut }}</span></span>
-            </TxDropdownItem>
-          </TxDropdownMenu>
-        </div>
-      </header>
-
-      <!-- ─── row 1, narrow: its side cells are buttons, so the menus move
-           into a drawer instead of nesting inside them ─── -->
-      <TxNavBar class="console__navbar" :safe-area-top="false" :z-index="3" @click-left="drawerOpen = true" @click-right="openPalette()">
-        <template #left>
-          <span class="console__nav-icon">
-            <i class="i-carbon-menu" aria-hidden="true" />
-            <span v-if="unread" class="console__nav-dot" aria-hidden="true" />
-          </span>
-          <span class="console__sr">{{ copy.openMenu(unread) }}</span>
-        </template>
-        <template #title>
-          <div class="console__nav-title">
-            {{ detail ? detail.name : copy.sections[section] }} · {{ workspaceName }}
-          </div>
-        </template>
-        <template #right>
-          <span class="console__nav-icon">
-            <i class="i-carbon-search" aria-hidden="true" />
-          </span>
-          <span class="console__sr">{{ copy.openPalette }}</span>
-        </template>
-      </TxNavBar>
-
-      <!-- ─── row 2: section tabs, and the page under them ─── -->
-      <TxTabs
-        class="console__tabs"
-        :model-value="section"
-        placement="top"
-        :content-padding="0"
-        borderless
-        indicator-variant="line"
-        :animation="tabsAnimation"
-        @update:model-value="onTabChange"
-      >
-        <template #nav-right>
-          <div class="console__presence">
-            <TxAvatarGroup :max="3" :size="24" :overlap="6">
-              <TxAvatar
-                v-for="member in onlineMembers"
-                :key="member.id"
-                :name="member.name"
-                status="online"
-                :background-color="tint(member.id).bg"
-                :text-color="tint(member.id).ink"
-              />
-            </TxAvatarGroup>
-            <span class="console__presence-text">
-              <TxTextMorph :text="copy.online(onlineMembers.length)" />
-            </span>
-          </div>
-        </template>
-
-        <TxTabHeader>
-          <div class="console__head">
-            <div class="console__head-main">
-              <TxBreadcrumb class="console__crumbs" :items="crumbs" @click="onCrumb" />
-              <p class="console__head-sub">
-                <span v-if="section === 'overview' && !detail" class="console__greeting">
-                  {{ copy.greeting(workspaceName, releasesThisWeek) }}
-                </span>
-                <span :class="{ 'console__head-plain': section === 'overview' && !detail }">{{ headSub }}</span>
-              </p>
-            </div>
-            <div class="console__head-actions">
-              <TxButton class="console__invite" size="sm" variant="secondary" icon="i-carbon-user-follow" @click="invite">
-                {{ copy.invite }}
-              </TxButton>
-              <TxSplitButton
-                class="console__new"
-                size="sm"
-                variant="primary"
-                icon="i-carbon-add"
-                :menu-width="184"
-                @click="createProject('plugin')"
-                @menu-open-change="onNewMenuChange"
-              >
-                {{ copy.newProject }}
-                <template #menu-icon>
-                  <i class="tx-split-button__menu-icon i-carbon-chevron-down" aria-hidden="true" />
-                  <span class="console__sr">{{ copy.newProjectMenu }}</span>
-                </template>
-                <template #menu="{ close }">
-                  <div class="console__new-menu">
-                    <TxButton
-                      v-for="kind in KINDS"
-                      :key="kind"
-                      size="sm"
-                      plain
-                      block
-                      :icon="KIND_META[kind].icon"
-                      @click="close(); createProject(kind)"
-                    >
-                      {{ copy.newKind(L(KIND_META[kind].label)) }}
-                    </TxButton>
-                  </div>
-                </template>
-              </TxSplitButton>
-              <TxIconButton class="console__new-compact" icon="i-carbon-add" size="sm" :label="copy.newProject" @click="createProject('plugin')" />
-            </div>
-          </div>
-        </TxTabHeader>
-
-        <TxTabItem name="overview">
-          <template #name>
-            {{ copy.sections.overview }}
-          </template>
-          <div class="console__overview">
-            <section class="console__block console__recent" :aria-label="copy.recentProjects">
-              <header class="console__block-head">
-                <h3>{{ copy.recentProjects }}</h3>
-                <button type="button" class="console__more" @click="goTo('projects')">
-                  {{ copy.viewAll }}
-                  <i class="i-carbon-arrow-right" aria-hidden="true" />
-                </button>
-              </header>
-              <TransitionGroup tag="div" name="console-card" class="console__grid">
-                <TxCard
-                  v-for="project in projectViews"
-                  :key="project.id"
-                  class="console__card"
-                  clickable
-                  :radius="14"
-                  :padding="14"
-                  @click="openProject(project.id)"
+            <TxDropdownMenu v-model="accountMenuOpen" placement="bottom-end" :min-width="240" @close="onMenuClose('account')">
+              <template #trigger>
+                <button
+                  type="button"
+                  class="ml-0.5 inline-flex cursor-pointer rounded-full border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                  data-console-trigger="account"
+                  :aria-label="copy.account"
                 >
-                  <div class="console__card-top">
-                    <TxIconChip :size="32" :radius="9" :tone="project.tone" variant="soft">
-                      <i :class="project.icon" />
-                    </TxIconChip>
-                    <div class="console__card-title">
-                      <strong>{{ project.name }}</strong>
-                      <span>{{ project.meta }}</span>
-                    </div>
-                  </div>
-                  <div class="console__card-status">
-                    <TxStatusBadge :text="project.statusText" :status="project.statusTone" size="sm" />
-                    <span class="console__card-line">{{ project.line }}</span>
-                  </div>
-                  <TxProgressBar
-                    v-if="project.status === 'building'"
-                    class="console__card-progress"
-                    :percentage="project.progress"
-                    height="4px"
-                    :aria-label="copy.buildProgress(project.name)"
-                  />
-                  <div class="console__card-foot">
-                    <TxAvatarGroup :max="3" :size="22" :overlap="6">
-                      <TxAvatar
-                        v-for="editor in project.editors"
-                        :key="editor"
-                        :name="personName(editor)"
-                        :background-color="tint(editor).bg"
-                        :text-color="tint(editor).ink"
-                      />
-                    </TxAvatarGroup>
-                    <span>{{ project.editing }}</span>
-                  </div>
-                </TxCard>
-              </TransitionGroup>
-            </section>
+                  <TxAvatar :name="personName('mia')" size="small" status="online" :background-color="tint('mia').bg" :text-color="tint('mia').ink" />
+                </button>
+              </template>
+              <div class="mb-0.5 flex flex-col gap-0.5 px-2.5 pt-1.5 pb-2.5 shadow-[inset_0_-1px_0_var(--tx-border-color-lighter)]">
+                <strong class="text-[13px] font-semibold">{{ personName('mia') }}</strong>
+                <span class="text-xs text-tx-subtle">{{ PEOPLE.mia?.email }}</span>
+                <span class="text-xs text-tx-subtle">{{ workspaceName }} · {{ L(ROLE_LABEL[myRole]) }}</span>
+              </div>
+              <TxDropdownItem @select="showNote('profile')">
+                <span class="inline-flex min-w-0 items-center gap-2.5 text-[13px]"><i class="i-carbon-user-avatar shrink-0 text-[15px] opacity-80" aria-hidden="true" /><span class="truncate text-[13px] font-medium">{{ copy.profile }}</span></span>
+              </TxDropdownItem>
+              <TxDropdownItem @select="openPalette(menuTrigger('account'))">
+                <span class="inline-flex min-w-0 items-center gap-2.5 text-[13px]"><i class="i-carbon-search shrink-0 text-[15px] opacity-80" aria-hidden="true" /><span class="truncate text-[13px] font-medium">{{ copy.palette }}</span></span>
+                <template #right>
+                  <TxKbd>⌘K</TxKbd>
+                </template>
+              </TxDropdownItem>
+              <TxDropdownItem @select="showNote('help')">
+                <span class="inline-flex min-w-0 items-center gap-2.5 text-[13px]"><i class="i-carbon-keyboard shrink-0 text-[15px] opacity-80" aria-hidden="true" /><span class="truncate text-[13px] font-medium">{{ copy.shortcuts }}</span></span>
+              </TxDropdownItem>
+              <TxDropdownItem danger @select="showNote('signout')">
+                <span class="inline-flex min-w-0 items-center gap-2.5 text-[13px]"><i class="i-carbon-logout shrink-0 text-[15px] opacity-80" aria-hidden="true" /><span class="truncate text-[13px] font-medium">{{ copy.signOut }}</span></span>
+              </TxDropdownItem>
+            </TxDropdownMenu>
+          </div>
+        </header>
 
-            <section class="console__block console__queue" :aria-label="copy.queue">
-              <header class="console__block-head">
-                <h3>{{ copy.queue }}</h3>
-                <span class="console__block-meta">{{ queueViews.length }}</span>
-              </header>
-              <ul class="console__rows">
-                <li v-for="project in queueViews" :key="project.id">
-                  <TxCardItem role="button" clickable :title="project.name" :subtitle="project.line" @click="openProject(project.id)">
-                    <template #avatar>
-                      <TxIconChip :size="30" :radius="9" :tone="project.tone" variant="soft">
+        <!-- ─── row 1, narrow: its side cells are buttons, so the menus move
+             into a drawer instead of nesting inside them ─── -->
+        <TxNavBar
+          v-if="width > 0 && width < 640"
+          class="flex-none"
+          :safe-area-top="false"
+          :z-index="3"
+          @click-left="drawerOpen = true"
+          @click-right="openPalette()"
+        >
+          <template #left>
+            <span class="relative inline-flex h-[34px] w-[34px] items-center justify-center rounded-[10px] text-lg">
+              <i class="i-carbon-menu" aria-hidden="true" />
+              <span v-if="unread" class="absolute top-1.5 right-1.5 h-[7px] w-[7px] rounded-full bg-[var(--tx-color-danger)] shadow-[0_0_0_2px_var(--tx-bg-color)]" aria-hidden="true" />
+            </span>
+            <span class="sr-only">{{ copy.openMenu(unread) }}</span>
+          </template>
+          <template #title>
+            <div class="truncate text-center text-sm font-semibold">
+              {{ detail ? detail.name : copy.sections[section] }} · {{ workspaceName }}
+            </div>
+          </template>
+          <template #right>
+            <span class="relative inline-flex h-[34px] w-[34px] items-center justify-center rounded-[10px] text-lg">
+              <i class="i-carbon-search" aria-hidden="true" />
+            </span>
+            <span class="sr-only">{{ copy.openPalette }}</span>
+          </template>
+        </TxNavBar>
+
+        <!-- ─── row 2: section tabs, and the page under them ─── -->
+        <TxTabs
+          class="h-auto min-h-0 flex-1 [&_.tx-tab-header]:shadow-[inset_0_-1px_0_var(--tx-border-color-lighter)] [&_.tx-tab-header]:[--fake-color:var(--tx-bg-color)] [&_.tx-tab-header]:[--fake-opacity:1] [&_.tx-tab-item.is-active_.tx-tab-item\_\_name]:font-semibold [&_.tx-tab-item.is-active]:[--fake-color:transparent] [&_.tx-tab-item]:mx-0.5 [&_.tx-tab-item]:px-2 [&_.tx-tab-item]:py-3 [&_.tx-tab-item\_\_name]:inline-flex [&_.tx-tab-item\_\_name]:items-center [&_.tx-tab-item\_\_name]:gap-1.5 [&_.tx-tab-item\_\_name]:whitespace-nowrap [&_.tx-tabs\_\_content-scroll]:bg-[color-mix(in_srgb,var(--tx-bg-color-page)_70%,var(--tx-bg-color))] [&_.tx-tabs\_\_content-wrapper]:p-0 [&_.tx-tabs\_\_nav-extra]:pr-3 [&_.tx-tabs\_\_nav-extra]:pl-2 [&_.tx-tabs\_\_nav]:border-b-[var(--tx-border-color-lighter)] [&_.tx-tabs\_\_nav]:bg-tx-base [&[data-console-band=column]_.tx-tabs\_\_nav-inner]:px-2.5 [&[data-console-band=narrow]_.tx-tabs\_\_nav-extra]:hidden [&[data-console-band=narrow]_.tx-tabs\_\_nav-inner]:px-1 [&[data-console-band=wide]_.tx-tabs\_\_nav-inner]:px-4"
+          :data-console-band="width > 0 && width < 640 ? 'narrow' : width >= 960 ? 'wide' : 'column'"
+          :model-value="section"
+          placement="top"
+          :content-padding="0"
+          borderless
+          indicator-variant="line"
+          :animation="tabsAnimation"
+          @update:model-value="onTabChange"
+        >
+          <template #nav-right>
+            <div class="flex items-center gap-2">
+              <TxAvatarGroup :max="3" :size="24" :overlap="6">
+                <TxAvatar
+                  v-for="member in onlineMembers"
+                  :key="member.id"
+                  :name="member.name"
+                  status="online"
+                  :background-color="tint(member.id).bg"
+                  :text-color="tint(member.id).ink"
+                />
+              </TxAvatarGroup>
+              <span class="whitespace-nowrap text-xs text-tx-regular">
+                <TxTextMorph :text="copy.online(onlineMembers.length)" />
+              </span>
+            </div>
+          </template>
+
+          <TxTabHeader>
+            <div
+              class="flex w-full items-center gap-3"
+              :class="width > 0 && width < 640 ? 'min-h-[52px] px-3 py-1.5' : width >= 960 ? 'min-h-[60px] px-6 py-2.5' : 'min-h-[60px] px-4 py-2'"
+            >
+              <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                <TxBreadcrumb
+                  class="-ml-2 min-w-0 [&_.tx-breadcrumb\_\_link--current]:text-[15px] [&_.tx-breadcrumb\_\_link--current]:font-semibold [&_.tx-breadcrumb\_\_link]:whitespace-nowrap [&_.tx-breadcrumb\_\_link]:text-[13px] [&[data-narrow]_.tx-breadcrumb\_\_item:not(:last-child)]:hidden"
+                  :data-narrow="width > 0 && width < 640 ? '' : undefined"
+                  :items="crumbs"
+                  @click="onCrumb"
+                />
+                <p class="m-0 truncate text-xs text-tx-subtle">
+                  <template v-if="width >= 960 && section === 'overview' && !detail">
+                    {{ copy.greeting(workspaceName, releasesThisWeek) }}
+                  </template>
+                  <template v-else>
+                    {{ headSub }}
+                  </template>
+                </p>
+              </div>
+              <div class="flex flex-none items-center gap-2">
+                <TxButton v-if="!(width > 0 && width < 640)" size="sm" variant="secondary" icon="i-carbon-user-follow" @click="invite">
+                  {{ copy.invite }}
+                </TxButton>
+                <TxSplitButton
+                  v-if="!(width > 0 && width < 640)"
+                  class="console__new"
+                  size="sm"
+                  variant="primary"
+                  icon="i-carbon-add"
+                  :menu-width="184"
+                  @click="createProject('plugin')"
+                  @menu-open-change="onNewMenuChange"
+                >
+                  {{ copy.newProject }}
+                  <template #menu-icon>
+                    <i class="tx-split-button__menu-icon i-carbon-chevron-down" aria-hidden="true" />
+                    <span class="sr-only">{{ copy.newProjectMenu }}</span>
+                  </template>
+                  <template #menu="{ close }">
+                    <div class="flex flex-col gap-0.5 [&_.tx-button]:justify-start">
+                      <TxButton
+                        v-for="kind in KINDS"
+                        :key="kind"
+                        size="sm"
+                        plain
+                        block
+                        :icon="KIND_META[kind].icon"
+                        @click="close(); createProject(kind)"
+                      >
+                        {{ copy.newKind(L(KIND_META[kind].label)) }}
+                      </TxButton>
+                    </div>
+                  </template>
+                </TxSplitButton>
+                <TxIconButton v-else icon="i-carbon-add" size="sm" :label="copy.newProject" @click="createProject('plugin')" />
+              </div>
+            </div>
+          </TxTabHeader>
+
+          <TxTabItem name="overview">
+            <template #name>
+              {{ copy.sections.overview }}
+            </template>
+            <div
+              class="box-border grid content-start"
+              :class="width >= 960
+                ? 'grid-cols-[minmax(0,1fr)_300px] grid-rows-[auto_1fr] gap-x-6 gap-y-5 px-6 pt-5 pb-6'
+                : (width > 0 && width < 640 ? 'grid-cols-[minmax(0,1fr)] gap-4 p-3' : 'grid-cols-[minmax(0,1fr)] gap-4 p-4')"
+            >
+              <section class="flex min-w-0 flex-col gap-2.5" :class="width >= 960 ? 'col-start-1 row-start-1' : ''" :aria-label="copy.recentProjects">
+                <header class="flex items-center justify-between gap-3">
+                  <h3 class="m-0 text-[13px] font-semibold">
+                    {{ copy.recentProjects }}
+                  </h3>
+                  <button
+                    type="button"
+                    class="inline-flex cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-1 py-0.5 font-inherit text-xs text-tx-regular hover:text-tx-brand focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                    @click="goTo('projects')"
+                  >
+                    {{ copy.viewAll }}
+                    <i class="i-carbon-arrow-right" aria-hidden="true" />
+                  </button>
+                </header>
+                <TransitionGroup
+                  tag="div"
+                  class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3"
+                  enter-active-class="transition-[opacity,transform] duration-300 ease-[var(--tx-ease-out-strong)] motion-reduce:transition-none"
+                  move-class="transition-[opacity,transform] duration-300 ease-[var(--tx-ease-out-strong)] motion-reduce:transition-none"
+                  enter-from-class="opacity-0 translate-y-1.5 scale-[0.98]"
+                >
+                  <TxCard
+                    v-for="project in projectViews.slice(0, width > 0 && width < 640 ? 4 : width >= 1200 ? 8 : 6)"
+                    :key="project.id"
+                    class="[&_.tx-card\_\_body]:flex [&_.tx-card\_\_body]:flex-col [&_.tx-card\_\_body]:gap-2.5"
+                    :style="{ '--tx-surface-color': 'var(--tx-bg-color)' }"
+                    clickable
+                    :radius="14"
+                    :padding="14"
+                    @click="openProject(project.id)"
+                  >
+                    <div class="flex min-w-0 items-center gap-2.5">
+                      <TxIconChip :size="32" :radius="9" :tone="project.tone" variant="soft">
                         <i :class="project.icon" />
                       </TxIconChip>
-                    </template>
-                    <template #right>
+                      <div class="flex min-w-0 flex-col gap-0.5">
+                        <strong class="truncate text-sm font-semibold">{{ project.name }}</strong>
+                        <span class="truncate text-xs text-tx-subtle">{{ project.meta }}</span>
+                      </div>
+                    </div>
+                    <div class="flex min-w-0 items-center gap-2">
                       <TxStatusBadge :text="project.statusText" :status="project.statusTone" size="sm" />
-                    </template>
-                    <template v-if="project.status === 'building'" #description>
-                      <TxProgressBar :percentage="project.progress" height="4px" :aria-label="copy.buildProgress(project.name)" />
-                    </template>
-                  </TxCardItem>
-                </li>
-              </ul>
-            </section>
+                      <span class="truncate text-xs text-tx-regular">{{ project.line }}</span>
+                    </div>
+                    <TxProgressBar
+                      v-if="project.status === 'building'"
+                      :percentage="project.progress"
+                      height="4px"
+                      :aria-label="copy.buildProgress(project.name)"
+                    />
+                    <div class="flex min-w-0 items-center gap-2 text-xs text-tx-subtle">
+                      <TxAvatarGroup :max="3" :size="22" :overlap="6">
+                        <TxAvatar
+                          v-for="editor in project.editors"
+                          :key="editor"
+                          :name="personName(editor)"
+                          :background-color="tint(editor).bg"
+                          :text-color="tint(editor).ink"
+                        />
+                      </TxAvatarGroup>
+                      <span class="truncate">{{ project.editing }}</span>
+                    </div>
+                  </TxCard>
+                </TransitionGroup>
+              </section>
 
-            <!-- In the column this wrapper dissolves (display: contents) and
-                 only the feed keeps a grid area; wide, it is the rail. A div,
-                 not an aside: `display: contents` drops a landmark in some
-                 engines. -->
-            <div class="console__rail">
-              <section class="console__block console__online" :aria-label="copy.onlineHead">
-                <header class="console__block-head">
-                  <h3>{{ copy.onlineHead }}</h3>
-                  <span class="console__block-meta">{{ onlineMembers.length }} / {{ members.length }}</span>
+              <section v-if="width >= 960" class="col-start-1 row-start-2 flex min-w-0 flex-col gap-2.5" :aria-label="copy.queue">
+                <header class="flex items-center justify-between gap-3">
+                  <h3 class="m-0 text-[13px] font-semibold">
+                    {{ copy.queue }}
+                  </h3>
+                  <span class="text-xs tabular-nums text-tx-subtle">{{ queueViews.length }}</span>
                 </header>
-                <ul class="console__rows">
-                  <li v-for="member in onlineMembers" :key="member.id">
-                    <TxCardItem :title="member.name" :subtitle="L(ROLE_LABEL[member.role])" align="center">
+                <ul class="m-0 flex list-none flex-col gap-0.5 rounded-[14px] bg-tx-base p-1 shadow-[0_0_0_1px_var(--tx-border-color-lighter)] [&_.tx-card-item\_\_desc]:mt-2 [&_.tx-card-item\_\_title]:font-medium">
+                  <li v-for="project in queueViews" :key="project.id">
+                    <TxCardItem role="button" clickable :title="project.name" :subtitle="project.line" @click="openProject(project.id)">
                       <template #avatar>
-                        <TxAvatar :name="member.name" :size="28" status="online" :background-color="tint(member.id).bg" :text-color="tint(member.id).ink" />
+                        <TxIconChip :size="30" :radius="9" :tone="project.tone" variant="soft">
+                          <i :class="project.icon" />
+                        </TxIconChip>
+                      </template>
+                      <template #right>
+                        <TxStatusBadge :text="project.statusText" :status="project.statusTone" size="sm" />
+                      </template>
+                      <template v-if="project.status === 'building'" #description>
+                        <TxProgressBar :percentage="project.progress" height="4px" :aria-label="copy.buildProgress(project.name)" />
                       </template>
                     </TxCardItem>
                   </li>
                 </ul>
               </section>
 
-              <section class="console__block console__weekly" :aria-label="copy.weekly">
-                <header class="console__block-head">
-                  <h3>{{ copy.weekly }}</h3>
-                  <span class="console__block-meta">{{ copy.builds(weeklyTotal) }} · {{ copy.sample }}</span>
-                </header>
-                <div class="console__spark">
-                  <TxSparkChart :series="weeklySeries" :aria-label="`${copy.weekly} · ${copy.sample}`" :padding="SPARK_PADDING" />
-                </div>
-              </section>
+              <!-- In the column this wrapper dissolves (display: contents) and
+                   only the feed keeps a grid area; wide, it is the rail. A div,
+                   not an aside: `display: contents` drops a landmark in some
+                   engines. -->
+              <div :class="width >= 960 ? 'col-start-2 row-start-1 row-span-2 flex min-w-0 flex-col gap-5' : 'contents'">
+                <section v-if="width >= 960" class="flex min-w-0 flex-col gap-2.5" :aria-label="copy.onlineHead">
+                  <header class="flex items-center justify-between gap-3">
+                    <h3 class="m-0 text-[13px] font-semibold">
+                      {{ copy.onlineHead }}
+                    </h3>
+                    <span class="text-xs tabular-nums text-tx-subtle">{{ onlineMembers.length }} / {{ members.length }}</span>
+                  </header>
+                  <ul class="m-0 flex list-none flex-col gap-0.5 rounded-[14px] bg-tx-base p-1 shadow-[0_0_0_1px_var(--tx-border-color-lighter)] [&_.tx-card-item\_\_desc]:mt-2 [&_.tx-card-item\_\_title]:font-medium">
+                    <li v-for="member in onlineMembers" :key="member.id">
+                      <TxCardItem :title="member.name" :subtitle="L(ROLE_LABEL[member.role])" align="center">
+                        <template #avatar>
+                          <TxAvatar :name="member.name" :size="28" status="online" :background-color="tint(member.id).bg" :text-color="tint(member.id).ink" />
+                        </template>
+                      </TxCardItem>
+                    </li>
+                  </ul>
+                </section>
 
-              <section class="console__block console__feed" :aria-label="copy.activity">
-                <header class="console__block-head">
-                  <h3>{{ copy.activity }}</h3>
+                <section v-if="width >= 960" class="flex min-w-0 flex-col gap-2.5" :aria-label="copy.weekly">
+                  <header class="flex items-center justify-between gap-3">
+                    <h3 class="m-0 text-[13px] font-semibold">
+                      {{ copy.weekly }}
+                    </h3>
+                    <span class="text-xs tabular-nums text-tx-subtle">{{ copy.builds(weeklyTotal) }} · {{ copy.sample }}</span>
+                  </header>
+                  <div class="h-[72px] rounded-[14px] bg-tx-base px-3 py-2.5 shadow-[0_0_0_1px_var(--tx-border-color-lighter)]">
+                    <TxSparkChart :series="weeklySeries" :aria-label="`${copy.weekly} · ${copy.sample}`" :padding="SPARK_PADDING" />
+                  </div>
+                </section>
+
+                <section class="flex min-w-0 flex-col gap-2.5" :aria-label="copy.activity">
+                  <header class="flex items-center justify-between gap-3">
+                    <h3 class="m-0 text-[13px] font-semibold">
+                      {{ copy.activity }}
+                    </h3>
+                  </header>
+                  <TransitionGroup
+                    tag="ul"
+                    class="m-0 flex list-none flex-col gap-0.5 rounded-[14px] bg-tx-base p-1 shadow-[0_0_0_1px_var(--tx-border-color-lighter)] [&_.tx-card-item\_\_desc]:mt-2 [&_.tx-card-item\_\_title]:font-medium"
+                    enter-active-class="transition-[opacity,transform] duration-300 ease-[var(--tx-ease-out-strong)] motion-reduce:transition-none"
+                    move-class="transition-[opacity,transform] duration-300 ease-[var(--tx-ease-out-strong)] motion-reduce:transition-none"
+                    enter-from-class="opacity-0 -translate-y-1.5"
+                  >
+                    <li v-for="entry in activityViews.slice(0, 5)" :key="entry.id">
+                      <TxCardItem :title="entry.text" :subtitle="entry.time" align="center">
+                        <template #avatar>
+                          <TxAvatar :name="personName(entry.actor)" :size="26" :background-color="tint(entry.actor).bg" :text-color="tint(entry.actor).ink" />
+                        </template>
+                      </TxCardItem>
+                    </li>
+                  </TransitionGroup>
+                </section>
+              </div>
+            </div>
+          </TxTabItem>
+
+          <TxTabItem name="projects">
+            <template #name>
+              {{ copy.sections.projects }}
+              <TxBadge class="px-1.5 py-0 text-[11px]" :value="wsProjects.length" />
+            </template>
+
+            <div
+              v-if="detail"
+              class="flex flex-col gap-3.5"
+              :class="width > 0 && width < 640 ? 'p-3' : width >= 960 ? 'px-6 py-5' : 'p-4'"
+            >
+              <div class="flex items-center gap-3">
+                <TxIconChip :size="44" :radius="12" :tone="detail.tone" variant="soft">
+                  <i :class="detail.icon" />
+                </TxIconChip>
+                <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <h3 class="m-0 text-base font-semibold">
+                    {{ detail.name }}
+                  </h3>
+                  <span class="text-xs text-tx-subtle">{{ detail.meta }}</span>
+                </div>
+                <TxStatusBadge :text="detail.statusText" :status="detail.statusTone" />
+              </div>
+              <div class="flex flex-col gap-2 text-[13px] text-tx-regular">
+                <span>{{ detail.line }}</span>
+                <TxProgressBar
+                  v-if="detail.status === 'building'"
+                  :percentage="detail.progress"
+                  height="6px"
+                  :aria-label="copy.buildProgress(detail.name)"
+                />
+              </div>
+              <dl
+                class="m-0 grid gap-3"
+                :class="width > 0 && width < 640 ? 'grid-cols-[minmax(0,1fr)]' : 'grid-cols-3'"
+              >
+                <div class="flex flex-col gap-1 rounded-xl bg-tx-base px-3.5 py-3 shadow-[0_0_0_1px_var(--tx-border-color-lighter)]">
+                  <dt class="text-xs text-tx-subtle">
+                    {{ copy.facts.builds }}
+                  </dt>
+                  <dd class="m-0 text-base font-semibold tabular-nums">
+                    {{ detail.status === 'draft' ? '—' : weekly[weekly.length - 1] }}
+                  </dd>
+                </div>
+                <div class="flex flex-col gap-1 rounded-xl bg-tx-base px-3.5 py-3 shadow-[0_0_0_1px_var(--tx-border-color-lighter)]">
+                  <dt class="text-xs text-tx-subtle">
+                    {{ copy.facts.duration }}
+                  </dt>
+                  <dd class="m-0 text-base font-semibold tabular-nums">
+                    {{ detail.status === 'draft' ? '—' : copy.durationValue }}
+                  </dd>
+                </div>
+                <div class="flex flex-col gap-1 rounded-xl bg-tx-base px-3.5 py-3 shadow-[0_0_0_1px_var(--tx-border-color-lighter)]">
+                  <dt class="text-xs text-tx-subtle">
+                    {{ copy.facts.updated }}
+                  </dt>
+                  <dd class="m-0 text-base font-semibold tabular-nums">
+                    {{ copy.ago(detail.minutes) }}
+                  </dd>
+                </div>
+              </dl>
+              <p class="-mt-1.5 mb-0 text-xs text-tx-subtle">
+                {{ copy.sample }}
+              </p>
+
+              <section class="flex min-w-0 flex-col gap-2.5" :aria-label="copy.versions">
+                <header class="flex items-center justify-between gap-3">
+                  <h3 class="m-0 text-[13px] font-semibold">
+                    {{ copy.versions }}
+                  </h3>
                 </header>
-                <TransitionGroup tag="ul" name="console-row" class="console__rows">
-                  <li v-for="entry in activityViews.slice(0, 5)" :key="entry.id">
-                    <TxCardItem :title="entry.text" :subtitle="entry.time" align="center">
+                <ul v-if="versionHistory(detail).length" class="m-0 flex list-none flex-col gap-0.5 p-0 [&_.tx-card-item\_\_desc]:mt-2 [&_.tx-card-item\_\_title]:font-medium">
+                  <li v-for="entry in versionHistory(detail)" :key="entry.version">
+                    <TxCardItem :title="`v${entry.version}`" :subtitle="entry.when" align="center">
                       <template #avatar>
-                        <TxAvatar :name="personName(entry.actor)" :size="26" :background-color="tint(entry.actor).bg" :text-color="tint(entry.actor).ink" />
+                        <TxIconChip :size="26" :radius="8" tone="neutral" variant="soft">
+                          <i class="i-carbon-deploy" />
+                        </TxIconChip>
+                      </template>
+                      <template #right>
+                        <TxStatusBadge :text="L(STATUS_META[entry.status].label)" :status="STATUS_META[entry.status].tone" size="sm" />
                       </template>
                     </TxCardItem>
                   </li>
-                </TransitionGroup>
+                </ul>
+                <p v-else class="m-0 text-xs text-tx-subtle">
+                  {{ copy.notPublished }}
+                </p>
+              </section>
+
+              <section class="flex min-w-0 flex-col gap-2.5" :aria-label="copy.collaborators">
+                <header class="flex items-center justify-between gap-3">
+                  <h3 class="m-0 text-[13px] font-semibold">
+                    {{ copy.collaborators }}
+                  </h3>
+                </header>
+                <ul class="m-0 flex list-none flex-col gap-0.5 p-0 [&_.tx-card-item\_\_desc]:mt-2 [&_.tx-card-item\_\_title]:font-medium">
+                  <li v-for="editor in detail.editors" :key="editor">
+                    <TxCardItem :title="`${personName(editor)}${editor === 'mia' ? copy.you : ''}`" :subtitle="L(PRESENCE_LABEL[presence[editor] ?? 'offline'])" align="center">
+                      <template #avatar>
+                        <TxAvatar :name="personName(editor)" :size="28" :status="presence[editor] ?? 'offline'" :background-color="tint(editor).bg" :text-color="tint(editor).ink" />
+                      </template>
+                    </TxCardItem>
+                  </li>
+                </ul>
               </section>
             </div>
-          </div>
-        </TxTabItem>
 
-        <TxTabItem name="projects">
-          <template #name>
-            {{ copy.sections.projects }}
-            <TxBadge class="console__tab-count" :value="wsProjects.length" />
-          </template>
-
-          <div v-if="detail" class="console__page console__detail">
-            <div class="console__detail-head">
-              <TxIconChip :size="44" :radius="12" :tone="detail.tone" variant="soft">
-                <i :class="detail.icon" />
-              </TxIconChip>
-              <div class="console__detail-title">
-                <h3>{{ detail.name }}</h3>
-                <span>{{ detail.meta }}</span>
+            <div
+              v-else
+              class="flex flex-col gap-3.5"
+              :class="width > 0 && width < 640 ? 'p-3' : width >= 960 ? 'px-6 py-5' : 'p-4'"
+            >
+              <div class="flex gap-3" :class="width > 0 && width < 640 ? 'flex-col items-stretch' : 'items-center'">
+                <div class="min-w-0 flex-1">
+                  <TxFilterChips :model-value="kindFilter" :items="kindChips" :aria-label="copy.filterLabel" @update:model-value="kindFilter = $event as KindFilter" />
+                </div>
+                <div class="flex-none" :class="width > 0 && width < 640 ? 'w-full' : 'w-[220px]'">
+                  <TxSearchInput v-model="query" :placeholder="copy.filterPlaceholder" :aria-label="copy.filterPlaceholder" />
+                </div>
               </div>
-              <TxStatusBadge :text="detail.statusText" :status="detail.statusTone" />
-            </div>
-            <div class="console__detail-line">
-              <span>{{ detail.line }}</span>
-              <TxProgressBar
-                v-if="detail.status === 'building'"
-                :percentage="detail.progress"
-                height="6px"
-                :aria-label="copy.buildProgress(detail.name)"
-              />
-            </div>
-            <dl class="console__facts">
-              <div>
-                <dt>{{ copy.facts.builds }}</dt>
-                <dd>{{ detail.status === 'draft' ? '—' : weekly[weekly.length - 1] }}</dd>
-              </div>
-              <div>
-                <dt>{{ copy.facts.duration }}</dt>
-                <dd>{{ detail.status === 'draft' ? '—' : copy.durationValue }}</dd>
-              </div>
-              <div>
-                <dt>{{ copy.facts.updated }}</dt>
-                <dd>{{ copy.ago(detail.minutes) }}</dd>
-              </div>
-            </dl>
-            <p class="console__sample">
-              {{ copy.sample }}
-            </p>
-
-            <section class="console__block" :aria-label="copy.versions">
-              <header class="console__block-head">
-                <h3>{{ copy.versions }}</h3>
-              </header>
-              <ul v-if="versionHistory(detail).length" class="console__rows">
-                <li v-for="entry in versionHistory(detail)" :key="entry.version">
-                  <TxCardItem :title="`v${entry.version}`" :subtitle="entry.when" align="center">
+              <ul v-if="filteredProjects.length" class="m-0 flex list-none flex-col gap-0.5 rounded-[14px] bg-tx-base p-1 shadow-[0_0_0_1px_var(--tx-border-color-lighter)] [&_.tx-card-item\_\_desc]:mt-2 [&_.tx-card-item\_\_title]:font-medium">
+                <li v-for="project in filteredProjects" :key="project.id">
+                  <TxCardItem role="button" clickable :title="project.name" :subtitle="project.meta" align="center" @click="openProject(project.id)">
                     <template #avatar>
-                      <TxIconChip :size="26" :radius="8" tone="neutral" variant="soft">
-                        <i class="i-carbon-deploy" />
+                      <TxIconChip :size="32" :radius="9" :tone="project.tone" variant="soft">
+                        <i :class="project.icon" />
                       </TxIconChip>
                     </template>
                     <template #right>
-                      <TxStatusBadge :text="L(STATUS_META[entry.status].label)" :status="STATUS_META[entry.status].tone" size="sm" />
+                      <span v-if="width >= 960" class="whitespace-nowrap text-xs text-tx-subtle">{{ project.line }}</span>
+                      <TxStatusBadge :text="project.statusText" :status="project.statusTone" size="sm" />
                     </template>
                   </TxCardItem>
                 </li>
               </ul>
-              <p v-else class="console__muted">
-                {{ copy.notPublished }}
-              </p>
-            </section>
-
-            <section class="console__block" :aria-label="copy.collaborators">
-              <header class="console__block-head">
-                <h3>{{ copy.collaborators }}</h3>
-              </header>
-              <ul class="console__rows">
-                <li v-for="editor in detail.editors" :key="editor">
-                  <TxCardItem :title="`${personName(editor)}${editor === 'mia' ? copy.you : ''}`" :subtitle="L(PRESENCE_LABEL[presence[editor] ?? 'offline'])" align="center">
-                    <template #avatar>
-                      <TxAvatar :name="personName(editor)" :size="28" :status="presence[editor] ?? 'offline'" :background-color="tint(editor).bg" :text-color="tint(editor).ink" />
-                    </template>
-                  </TxCardItem>
-                </li>
-              </ul>
-            </section>
-          </div>
-
-          <div v-else class="console__page">
-            <div class="console__toolbar">
-              <div class="console__chips">
-                <TxFilterChips :model-value="kindFilter" :items="kindChips" :aria-label="copy.filterLabel" @update:model-value="kindFilter = $event as KindFilter" />
-              </div>
-              <div class="console__filter">
-                <TxSearchInput v-model="query" :placeholder="copy.filterPlaceholder" :aria-label="copy.filterPlaceholder" />
-              </div>
-            </div>
-            <ul v-if="filteredProjects.length" class="console__rows console__list">
-              <li v-for="project in filteredProjects" :key="project.id">
-                <TxCardItem role="button" clickable :title="project.name" :subtitle="project.meta" align="center" @click="openProject(project.id)">
-                  <template #avatar>
-                    <TxIconChip :size="32" :radius="9" :tone="project.tone" variant="soft">
-                      <i :class="project.icon" />
-                    </TxIconChip>
-                  </template>
-                  <template #right>
-                    <span class="console__list-line">{{ project.line }}</span>
-                    <TxStatusBadge :text="project.statusText" :status="project.statusTone" size="sm" />
-                  </template>
-                </TxCardItem>
-              </li>
-            </ul>
-            <TxSearchEmpty
-              v-else
-              size="small"
-              :title="copy.noProjects"
-              :description="copy.noProjectsHint"
-              :primary-action="{ label: copy.clear, variant: 'secondary', size: 'sm' }"
-              @primary="kindFilter = 'all'; query = ''"
-            >
-              <template #icon>
-                <i class="i-carbon-folders console__empty-icon" aria-hidden="true" />
-              </template>
-            </TxSearchEmpty>
-          </div>
-        </TxTabItem>
-
-        <TxTabItem name="activity">
-          <template #name>
-            {{ copy.sections.activity }}
-          </template>
-          <div class="console__page">
-            <ul v-if="activityViews.length" class="console__rows console__list">
-              <li v-for="entry in activityViews" :key="entry.id">
-                <TxCardItem :title="entry.text" :subtitle="entry.time" align="center">
-                  <template #avatar>
-                    <TxAvatar :name="personName(entry.actor)" :size="30" :background-color="tint(entry.actor).bg" :text-color="tint(entry.actor).ink" />
-                  </template>
-                </TxCardItem>
-              </li>
-            </ul>
-            <TxEmptyState v-else size="small" :title="copy.noActivity" :description="copy.noActivityHint">
-              <template #icon>
-                <span class="console__empty-plate" aria-hidden="true"><i class="i-carbon-activity" /></span>
-              </template>
-            </TxEmptyState>
-          </div>
-        </TxTabItem>
-
-        <TxTabItem name="members">
-          <template #name>
-            {{ copy.sections.members }}
-          </template>
-          <div class="console__page">
-            <ul class="console__rows console__list">
-              <li v-for="member in members" :key="member.id">
-                <TxCardItem :title="`${member.name}${member.id === 'mia' ? copy.you : ''}`" :subtitle="member.email" align="center">
-                  <template #avatar>
-                    <TxAvatar :name="member.name" :size="32" :status="member.presence" :background-color="tint(member.id).bg" :text-color="tint(member.id).ink" />
-                  </template>
-                  <template #right>
-                    <span class="console__presence-state" :class="`is-${member.presence}`">{{ L(PRESENCE_LABEL[member.presence]) }}</span>
-                    <TxTag :label="L(ROLE_LABEL[member.role])" size="sm" variant="soft" :color="member.role === 'owner' ? 'var(--tx-color-primary)' : 'var(--tx-text-color-regular)'" />
-                  </template>
-                </TxCardItem>
-              </li>
-            </ul>
-          </div>
-        </TxTabItem>
-
-        <TxTabItem name="settings" :disabled="!isOwner">
-          <template #name>
-            <i v-if="!isOwner" class="i-carbon-locked console__tab-lock" aria-hidden="true" />
-            {{ copy.sections.settings }}
-            <span v-if="!isOwner" class="console__sr">{{ copy.lockedNote }}</span>
-          </template>
-          <div class="console__page console__page--empty">
-            <TxEmptyState :title="copy.settingsTitle" :description="copy.settingsBody">
-              <template #icon>
-                <span class="console__empty-plate" aria-hidden="true"><i class="i-carbon-settings" /></span>
-              </template>
-            </TxEmptyState>
-          </div>
-        </TxTabItem>
-      </TxTabs>
-
-      <!-- The panel keeps its box while closed (it fades rather than
-           unmounts), so it is inert until it opens. -->
-      <div
-        class="console__note"
-        :class="{ 'is-open': noteOpen }"
-        :inert="noteOpen ? undefined : true"
-        @mouseenter="holdNote('hover')"
-        @mouseleave="releaseNote('hover')"
-        @focusin="holdNote('focus')"
-        @focusout="onNoteFocusOut"
-      >
-        <TxToastPanel :open="noteOpen" :tether="false" :stack="0" :aria-label="copy.latest">
-          <div v-if="noteShown" class="console__note-body">
-            <TxIconChip :size="30" :radius="9" :tone="noteView.tone" variant="soft">
-              <i :class="noteView.icon" />
-            </TxIconChip>
-            <div class="console__note-text">
-              <strong>{{ noteView.title }}</strong>
-              <span>{{ noteView.body }}</span>
-            </div>
-            <TxButton v-if="noteTarget" size="sm" variant="secondary" @click="viewNoteTarget">
-              {{ copy.view }}
-            </TxButton>
-          </div>
-        </TxToastPanel>
-      </div>
-
-      <TxDrawer v-model:visible="drawerOpen" :title="copy.menu" :close-label="copy.closeMenu" direction="left" size="70%">
-        <div class="console-drawer">
-          <section>
-            <h4>{{ copy.workspacesHead }}</h4>
-            <button
-              v-for="ws in WORKSPACES"
-              :key="ws.id"
-              type="button"
-              class="console-drawer__row"
-              :aria-pressed="ws.id === workspace"
-              @click="fromDrawer(() => switchWorkspace(ws.id))"
-            >
-              <TxIconChip :size="24" :radius="7" :tone="ws.tone" variant="soft" :font-size="10">
-                {{ L(ws.mark) }}
-              </TxIconChip>
-              <span class="console-drawer__label">{{ L(ws.name) }}</span>
-              <i v-if="ws.id === workspace" class="i-carbon-checkmark" aria-hidden="true" />
-            </button>
-          </section>
-          <section>
-            <h4>{{ copy.noticesHead }}</h4>
-            <button
-              v-for="notice in noticeViews"
-              :key="notice.id"
-              type="button"
-              class="console-drawer__row"
-              @click="fromDrawer(() => openNotice(notice.id))"
-            >
-              <span class="console__notice-dot" :class="{ 'is-unread': notice.unread }" aria-hidden="true" />
-              <span class="console-drawer__label">
-                <span v-if="notice.unread" class="console__sr">{{ copy.unread }}</span>{{ notice.text }}
-              </span>
-            </button>
-          </section>
-          <section>
-            <h4>{{ copy.productsHead }}</h4>
-            <div class="console-drawer__apps">
-              <button
-                v-for="product in PRODUCTS"
-                :key="product.id"
-                type="button"
-                class="console-drawer__app"
-                :aria-current="product.id === 'console' ? 'true' : undefined"
-                @click="fromDrawer(() => openProduct(product.id))"
+              <TxSearchEmpty
+                v-else
+                size="small"
+                :title="copy.noProjects"
+                :description="copy.noProjectsHint"
+                :primary-action="{ label: copy.clear, variant: 'secondary', size: 'sm' }"
+                @primary="kindFilter = 'all'; query = ''"
               >
-                <i :class="product.icon" aria-hidden="true" />
-                {{ L(product.short ?? product.name) }}
-              </button>
+                <template #icon>
+                  <i class="i-carbon-folders text-[28px] text-tx-muted" aria-hidden="true" />
+                </template>
+              </TxSearchEmpty>
             </div>
-          </section>
-          <section>
-            <h4>{{ personName('mia') }}</h4>
-            <button type="button" class="console-drawer__row" @click="fromDrawer(invite)">
-              <i class="i-carbon-user-follow" aria-hidden="true" />
-              <span class="console-drawer__label">{{ copy.invite }}</span>
-            </button>
-            <button type="button" class="console-drawer__row is-danger" @click="fromDrawer(() => showNote('signout'))">
-              <i class="i-carbon-logout" aria-hidden="true" />
-              <span class="console-drawer__label">{{ copy.signOut }}</span>
-            </button>
-          </section>
-        </div>
-      </TxDrawer>
+          </TxTabItem>
 
-      <TxCommandPalette
-        v-model="paletteOpen"
-        :commands="commands"
-        :placeholder="copy.paletteSearch"
-        :empty-text="copy.paletteEmpty"
-        :aria-label="copy.palette"
-        @select="onCommand"
-      >
-        <template #footer>
-          <div class="console__palette-foot">
-            <span><TxKbd>↑</TxKbd><TxKbd>↓</TxKbd>{{ copy.paletteKeys.move }}</span>
-            <span><TxKbd>↵</TxKbd>{{ copy.paletteKeys.run }}</span>
-            <span><TxKbd>Esc</TxKbd>{{ copy.paletteKeys.close }}</span>
+          <TxTabItem name="activity">
+            <template #name>
+              {{ copy.sections.activity }}
+            </template>
+            <div
+              class="flex flex-col gap-3.5"
+              :class="width > 0 && width < 640 ? 'p-3' : width >= 960 ? 'px-6 py-5' : 'p-4'"
+            >
+              <ul v-if="activityViews.length" class="m-0 flex list-none flex-col gap-0.5 rounded-[14px] bg-tx-base p-1 shadow-[0_0_0_1px_var(--tx-border-color-lighter)] [&_.tx-card-item\_\_desc]:mt-2 [&_.tx-card-item\_\_title]:font-medium">
+                <li v-for="entry in activityViews" :key="entry.id">
+                  <TxCardItem :title="entry.text" :subtitle="entry.time" align="center">
+                    <template #avatar>
+                      <TxAvatar :name="personName(entry.actor)" :size="30" :background-color="tint(entry.actor).bg" :text-color="tint(entry.actor).ink" />
+                    </template>
+                  </TxCardItem>
+                </li>
+              </ul>
+              <TxEmptyState v-else size="small" :title="copy.noActivity" :description="copy.noActivityHint">
+                <template #icon>
+                  <span class="inline-flex h-12 w-12 items-center justify-center rounded-[14px] bg-tx-primary-soft text-[22px] text-tx-brand [box-shadow:0_0_0_1px_color-mix(in_srgb,var(--tx-color-primary)_18%,transparent)]" aria-hidden="true"><i class="i-carbon-activity" /></span>
+                </template>
+              </TxEmptyState>
+            </div>
+          </TxTabItem>
+
+          <TxTabItem name="members">
+            <template #name>
+              {{ copy.sections.members }}
+            </template>
+            <div
+              class="flex flex-col gap-3.5"
+              :class="width > 0 && width < 640 ? 'p-3' : width >= 960 ? 'px-6 py-5' : 'p-4'"
+            >
+              <ul class="m-0 flex list-none flex-col gap-0.5 rounded-[14px] bg-tx-base p-1 shadow-[0_0_0_1px_var(--tx-border-color-lighter)] [&_.tx-card-item\_\_desc]:mt-2 [&_.tx-card-item\_\_title]:font-medium">
+                <li v-for="member in members" :key="member.id">
+                  <TxCardItem :title="`${member.name}${member.id === 'mia' ? copy.you : ''}`" :subtitle="member.email" align="center">
+                    <template #avatar>
+                      <TxAvatar :name="member.name" :size="32" :status="member.presence" :background-color="tint(member.id).bg" :text-color="tint(member.id).ink" />
+                    </template>
+                    <template #right>
+                      <span class="text-xs" :class="member.presence === 'online' ? 'text-tx-success' : 'text-tx-subtle'">{{ L(PRESENCE_LABEL[member.presence]) }}</span>
+                      <TxTag :label="L(ROLE_LABEL[member.role])" size="sm" variant="soft" :color="member.role === 'owner' ? 'var(--tx-color-primary)' : 'var(--tx-text-color-regular)'" />
+                    </template>
+                  </TxCardItem>
+                </li>
+              </ul>
+            </div>
+          </TxTabItem>
+
+          <TxTabItem name="settings" :disabled="!isOwner">
+            <template #name>
+              <i v-if="!isOwner" class="i-carbon-locked text-[13px]" aria-hidden="true" />
+              {{ copy.sections.settings }}
+              <span v-if="!isOwner" class="sr-only">{{ copy.lockedNote }}</span>
+            </template>
+            <div
+              class="box-border flex h-full flex-col items-center justify-center gap-3.5 [&_.tx-empty-state]:max-w-[360px]"
+              :class="width > 0 && width < 640 ? 'p-3' : width >= 960 ? 'px-6 py-5' : 'p-4'"
+            >
+              <TxEmptyState :title="copy.settingsTitle" :description="copy.settingsBody">
+                <template #icon>
+                  <span class="inline-flex h-12 w-12 items-center justify-center rounded-[14px] bg-tx-primary-soft text-[22px] text-tx-brand [box-shadow:0_0_0_1px_color-mix(in_srgb,var(--tx-color-primary)_18%,transparent)]" aria-hidden="true"><i class="i-carbon-settings" /></span>
+                </template>
+              </TxEmptyState>
+            </div>
+          </TxTabItem>
+        </TxTabs>
+
+        <!-- The panel keeps its box while closed (it fades rather than
+             unmounts), so it is inert until it opens. -->
+        <div
+          class="absolute z-5 w-[min(320px,calc(100%-24px))]"
+          :class="[
+            width > 0 && width < 640 ? 'right-3 bottom-3' : 'right-4 bottom-4',
+            noteOpen ? 'pointer-events-auto' : 'pointer-events-none',
+          ]"
+          :inert="noteOpen ? undefined : true"
+          @mouseenter="holdNote('hover')"
+          @mouseleave="releaseNote('hover')"
+          @focusin="holdNote('focus')"
+          @focusout="onNoteFocusOut"
+        >
+          <TxToastPanel :open="noteOpen" :tether="false" :stack="0" :aria-label="copy.latest">
+            <div v-if="noteShown" class="flex items-center gap-2.5">
+              <TxIconChip :size="30" :radius="9" :tone="noteView.tone" variant="soft">
+                <i :class="noteView.icon" />
+              </TxIconChip>
+              <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                <strong class="text-[13px] font-medium">{{ noteView.title }}</strong>
+                <span class="text-xs leading-[1.45] text-tx-subtle">{{ noteView.body }}</span>
+              </div>
+              <TxButton v-if="noteTarget" size="sm" variant="secondary" @click="viewNoteTarget">
+                {{ copy.view }}
+              </TxButton>
+            </div>
+          </TxToastPanel>
+        </div>
+
+        <TxDrawer v-model:visible="drawerOpen" :title="copy.menu" :close-label="copy.closeMenu" direction="left" size="70%">
+          <div class="flex flex-col gap-[18px] px-0.5 pt-1 pb-3">
+            <section class="flex flex-col gap-0.5">
+              <h4 class="m-0 mb-1 px-2.5 text-xs font-medium text-tx-subtle">
+                {{ copy.workspacesHead }}
+              </h4>
+              <button
+                v-for="ws in WORKSPACES"
+                :key="ws.id"
+                type="button"
+                class="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[10px] border-0 bg-transparent px-2.5 py-2 text-left font-inherit text-[13px] text-tx-primary hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                :aria-pressed="ws.id === workspace"
+                @click="fromDrawer(() => switchWorkspace(ws.id))"
+              >
+                <TxIconChip :size="24" :radius="7" :tone="ws.tone" variant="soft" :font-size="10">
+                  {{ L(ws.mark) }}
+                </TxIconChip>
+                <span class="min-w-0 flex-1 leading-[1.4]">{{ L(ws.name) }}</span>
+                <i v-if="ws.id === workspace" class="i-carbon-checkmark shrink-0 text-base" aria-hidden="true" />
+              </button>
+            </section>
+            <section class="flex flex-col gap-0.5">
+              <h4 class="m-0 mb-1 px-2.5 text-xs font-medium text-tx-subtle">
+                {{ copy.noticesHead }}
+              </h4>
+              <button
+                v-for="notice in noticeViews"
+                :key="notice.id"
+                type="button"
+                class="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[10px] border-0 bg-transparent px-2.5 py-2 text-left font-inherit text-[13px] text-tx-primary hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                @click="fromDrawer(() => openNotice(notice.id))"
+              >
+                <span
+                  class="h-[7px] w-[7px] shrink-0 rounded-full"
+                  :class="notice.unread ? 'bg-tx-primary' : 'bg-transparent'"
+                  aria-hidden="true"
+                />
+                <span class="min-w-0 flex-1 leading-[1.4]">
+                  <span v-if="notice.unread" class="sr-only">{{ copy.unread }}</span>{{ notice.text }}
+                </span>
+              </button>
+            </section>
+            <section class="flex flex-col gap-0.5">
+              <h4 class="m-0 mb-1 px-2.5 text-xs font-medium text-tx-subtle">
+                {{ copy.productsHead }}
+              </h4>
+              <div class="grid grid-cols-2 gap-1.5 px-1">
+                <button
+                  v-for="product in PRODUCTS"
+                  :key="product.id"
+                  type="button"
+                  class="flex cursor-pointer items-center gap-2 rounded-[10px] border-0 p-2.5 text-left font-inherit text-[13px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                  :class="product.id === 'console' ? 'bg-tx-primary-soft text-tx-brand' : 'bg-tx-tint text-tx-primary'"
+                  :aria-current="product.id === 'console' ? 'true' : undefined"
+                  @click="fromDrawer(() => openProduct(product.id))"
+                >
+                  <i :class="product.icon" aria-hidden="true" />
+                  {{ L(product.short ?? product.name) }}
+                </button>
+              </div>
+            </section>
+            <section class="flex flex-col gap-0.5">
+              <h4 class="m-0 mb-1 px-2.5 text-xs font-medium text-tx-subtle">
+                {{ personName('mia') }}
+              </h4>
+              <button
+                type="button"
+                class="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[10px] border-0 bg-transparent px-2.5 py-2 text-left font-inherit text-[13px] text-tx-primary hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                @click="fromDrawer(invite)"
+              >
+                <i class="i-carbon-user-follow shrink-0 text-base" aria-hidden="true" />
+                <span class="min-w-0 flex-1 leading-[1.4]">{{ copy.invite }}</span>
+              </button>
+              <button
+                type="button"
+                class="flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[10px] border-0 bg-transparent px-2.5 py-2 text-left font-inherit text-[13px] text-tx-danger hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                @click="fromDrawer(() => showNote('signout'))"
+              >
+                <i class="i-carbon-logout shrink-0 text-base" aria-hidden="true" />
+                <span class="min-w-0 flex-1 leading-[1.4]">{{ copy.signOut }}</span>
+              </button>
+            </section>
           </div>
-        </template>
-      </TxCommandPalette>
-    </div>
+        </TxDrawer>
+
+        <TxCommandPalette
+          v-model="paletteOpen"
+          :commands="commands"
+          :placeholder="copy.paletteSearch"
+          :empty-text="copy.paletteEmpty"
+          :aria-label="copy.palette"
+          @select="onCommand"
+        >
+          <template #footer>
+            <div class="flex gap-4 border-0 border-t border-solid border-tx-subtle px-4 py-2.5 text-xs text-tx-subtle">
+              <span class="inline-flex items-center gap-1"><TxKbd>↑</TxKbd><TxKbd>↓</TxKbd>{{ copy.paletteKeys.move }}</span>
+              <span class="inline-flex items-center gap-1"><TxKbd>↵</TxKbd>{{ copy.paletteKeys.run }}</span>
+              <span class="inline-flex items-center gap-1"><TxKbd>Esc</TxKbd>{{ copy.paletteKeys.close }}</span>
+            </div>
+          </template>
+        </TxCommandPalette>
+      </div>
+    </template>
   </TemplateFrame>
 </template>

@@ -352,7 +352,7 @@ const copy = computed(() => COPY[lang.value])
 
 // Every column after the name hugs its content; the name takes the rest.
 function buildColumns(text: Copy): Record<'full' | 'narrow', DataTableColumn[]> {
-  const pick = (width: number): DataTableColumn => ({ key: 'pick', title: text.columns.pick, width, cellClass: 'exp-cell-pick', headerClass: 'exp-cell-pick' })
+  const pick = (width: number): DataTableColumn => ({ key: 'pick', title: text.columns.pick, width, cellClass: '!px-0', headerClass: '!px-0' })
   const name: DataTableColumn = { key: 'name', title: text.columns.name }
   const status: DataTableColumn = { key: 'status', title: text.columns.status, nowrap: true }
   return {
@@ -360,12 +360,12 @@ function buildColumns(text: Copy): Record<'full' | 'narrow', DataTableColumn[]> 
       pick(44),
       name,
       status,
-      { key: 'lr', title: 'lr', nowrap: true, cellClass: 'exp-cell-mono' },
-      { key: 'batch', title: 'batch', nowrap: true, cellClass: 'exp-cell-mono' },
-      { key: 'best', title: text.columns.best, nowrap: true, cellClass: 'exp-cell-mono' },
-      { key: 'duration', title: text.columns.duration, nowrap: true, cellClass: 'exp-cell-num' },
+      { key: 'lr', title: 'lr', nowrap: true, cellClass: 'font-mono text-xs tabular-nums' },
+      { key: 'batch', title: 'batch', nowrap: true, cellClass: 'font-mono text-xs tabular-nums' },
+      { key: 'best', title: text.columns.best, nowrap: true, cellClass: 'font-mono text-xs tabular-nums' },
+      { key: 'duration', title: text.columns.duration, nowrap: true, cellClass: 'tabular-nums' },
     ],
-    narrow: [pick(40), name, status, { key: 'best', title: text.columns.bestShort, nowrap: true, cellClass: 'exp-cell-mono' }],
+    narrow: [pick(40), name, status, { key: 'best', title: text.columns.bestShort, nowrap: true, cellClass: 'font-mono text-xs tabular-nums' }],
   }
 }
 
@@ -898,16 +898,22 @@ defineExpose({ resetDemo })
 <template>
   <TemplateFrame :title="copy.title" :height="STAGE_H" @enter="onEnter">
     <template #default="{ width, height }">
-      <div class="exp">
-        <header class="exp-head">
-          <span class="exp-head__mark" aria-hidden="true">
+      <div class="relative flex h-full min-h-0 flex-col overflow-hidden bg-tx-base text-[13px] text-tx-primary [--exp-focus:var(--tx-color-primary)]">
+        <header
+          class="box-border flex min-w-0 flex-none items-center shadow-[0_1px_0_var(--tx-border-color-lighter)]"
+          :class="layoutOf(width) === 'narrow' ? 'flex-wrap gap-x-2.5 gap-y-2 px-3 py-2.5' : 'h-14 flex-nowrap gap-3 px-3.5 py-0'"
+        >
+          <span
+            class="inline-flex h-[30px] w-[30px] flex-none items-center justify-center rounded-[9px] bg-[var(--tx-bui-accent-tint,var(--tx-color-primary-light-9))] text-base text-[var(--tx-bui-accent-ink,var(--tx-color-primary))]"
+            aria-hidden="true"
+          >
             <span class="i-carbon-chart-multi-line" />
           </span>
-          <div class="exp-head__brand">
-            <span class="exp-head__title">{{ PROJECT }}</span>
-            <span class="exp-head__subtitle">{{ copy.subtitle }}</span>
+          <div class="flex min-w-0 flex-auto flex-col gap-0.5">
+            <span class="truncate text-sm font-semibold leading-[18px]">{{ PROJECT }}</span>
+            <span class="truncate text-xs leading-4 text-tx-regular">{{ copy.subtitle }}</span>
           </div>
-          <span class="exp-head__status">
+          <span class="inline-flex flex-none items-center gap-2 [&_.tx-bui-working-indicator\_\_label]:text-xs">
             <!-- The indicator's label is a live region: the step count stays out of it. -->
             <TxWorkingIndicator
               v-if="live.status === 'running'"
@@ -923,12 +929,15 @@ defineExpose({ resetDemo })
               :text="live.status === 'done' ? copy.finished(LIVE_ID) : copy.halted(LIVE_ID)"
             />
             <span
-              v-if="live.status === 'running' && layoutOf(width) !== 'narrow'"
-              class="exp-head__step"
+              v-if="live.status === 'running' && (width === 0 || width >= 760)"
+              class="whitespace-nowrap font-mono text-xs tabular-nums text-tx-regular"
               aria-hidden="true"
             >{{ formatStep(live.step) }} / {{ formatStep(TOTAL_STEPS) }}</span>
           </span>
-          <div class="exp-head__controls">
+          <div
+            class="flex min-w-0 items-center"
+            :class="layoutOf(width) === 'narrow' ? 'flex-[1_0_100%] flex-wrap justify-between gap-2' : 'flex-none flex-nowrap justify-end gap-2.5'"
+          >
             <TxFlatRadio
               :model-value="metric"
               size="sm"
@@ -952,7 +961,7 @@ defineExpose({ resetDemo })
         <TxFlatRadio
           v-if="layoutOf(width) === 'narrow'"
           :model-value="narrowTab"
-          class="exp-tabs"
+          class="mx-3 mt-2 flex flex-none [&_.tx-flat-radio-item]:min-w-0 [&_.tx-flat-radio-item]:flex-1"
           :aria-label="copy.tabsLabel"
           @update:model-value="setNarrowTab"
         >
@@ -961,13 +970,27 @@ defineExpose({ resetDemo })
           <TxFlatRadioItem value="sweep" :label="copy.tabs.sweep" />
         </TxFlatRadio>
 
-        <div class="exp-body">
-          <section v-show="shows('chart', layoutOf(width))" class="exp-chart" :aria-label="copy.chartRegion">
-            <div class="exp-legend" role="group" :aria-label="copy.legendLabel">
+        <div
+          class="relative min-h-0 flex-1"
+          :class="layoutOf(width) === 'narrow'
+            ? 'flex flex-col overflow-x-hidden overflow-y-auto'
+            : layoutOf(width) === 'wide'
+              ? 'grid grid-cols-[minmax(0,1fr)_320px] grid-rows-[minmax(0,1fr)_266px] overflow-hidden'
+              : 'grid grid-cols-[minmax(0,1fr)_292px] grid-rows-[minmax(0,1fr)_266px] overflow-hidden'"
+        >
+          <section
+            v-show="shows('chart', layoutOf(width))"
+            class="relative flex min-w-0 flex-col gap-2"
+            :class="layoutOf(width) === 'narrow'
+              ? 'flex-none px-3 pt-3 pb-1.5'
+              : 'col-start-1 row-start-1 min-h-0 overflow-hidden px-3.5 pt-3 pb-1.5'"
+            :aria-label="copy.chartRegion"
+          >
+            <div class="flex min-h-4 flex-wrap items-center gap-x-3.5 gap-y-1.5" role="group" :aria-label="copy.legendLabel">
               <TxChartLegendItem
                 v-for="run in RUNS"
                 :key="run.id"
-                class="exp-legend__item"
+                class="rounded focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-[var(--exp-focus)] focus-visible:outline-offset-[3px] [&_.tx-chart-legend-item\_\_value:empty]:hidden"
                 :name="run.id"
                 :color="RUN_COLOR[run.id]"
                 :value="layoutOf(width) === 'wide' ? legendValue(run.id) : undefined"
@@ -980,7 +1003,7 @@ defineExpose({ resetDemo })
                 @blur="hovered = null"
               />
             </div>
-            <div class="exp-chart__plot">
+            <div class="relative min-w-0">
               <TxLearningCurve
                 v-model:window="view"
                 :runs="curveRuns"
@@ -995,23 +1018,37 @@ defineExpose({ resetDemo })
                 :aria-description="chartName"
                 :labels="copy.curveLabels"
               />
-              <p v-if="!compared.length" class="exp-chart__empty">
+              <p
+                v-if="!compared.length"
+                class="pointer-events-none absolute top-6 right-6 bottom-12 left-[72px] m-0 flex items-center justify-center text-center text-tx-regular"
+              >
                 {{ copy.empty }}
               </p>
-              <button v-if="view" type="button" class="exp-zoom" @click="resetZoom">
-                <span class="i-carbon-zoom-reset" aria-hidden="true" />
-                <span class="exp-zoom__text">{{ zoomLabel }}</span>
-                <span class="exp-sr">{{ copy.showAll }}</span>
-                <span class="i-carbon-close" aria-hidden="true" />
+              <button
+                v-if="view"
+                type="button"
+                class="box-border absolute top-0 right-0 z-[2] inline-flex h-6 max-w-[calc(100%-96px)] cursor-pointer items-center gap-1.5 rounded-full border border-solid border-tx-line bg-tx-elevated px-2 text-xs text-tx-regular font-[inherit] hover:bg-tx-tint hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-[var(--exp-focus)] focus-visible:outline-offset-2"
+                @click="resetZoom"
+              >
+                <span class="i-carbon-zoom-reset flex-none" aria-hidden="true" />
+                <span class="min-w-0 truncate tabular-nums">{{ zoomLabel }}</span>
+                <span class="sr-only">{{ copy.showAll }}</span>
+                <span class="i-carbon-close flex-none" aria-hidden="true" />
               </button>
             </div>
           </section>
 
-          <div class="exp-side">
+          <div
+            :class="layoutOf(width) === 'narrow'
+              ? 'contents'
+              : layoutOf(width) === 'wide'
+                ? 'col-start-2 row-start-1 row-span-2 flex min-h-0 flex-col overflow-x-hidden overflow-y-auto shadow-[inset_1px_0_0_var(--tx-border-color-lighter)]'
+                : 'col-start-2 row-start-1 flex min-h-0 flex-col overflow-x-hidden overflow-y-auto shadow-[inset_1px_0_0_var(--tx-border-color-lighter)]'"
+          >
             <TxFlatRadio
               v-if="layoutOf(width) === 'column'"
               :model-value="sideTab"
-              class="exp-side__tabs"
+              class="mx-3 mt-2.5 flex-none self-start"
               size="sm"
               :aria-label="copy.sideTabsLabel"
               @update:model-value="setSideTab"
@@ -1020,15 +1057,24 @@ defineExpose({ resetDemo })
               <TxFlatRadioItem value="config" :label="copy.sideTabs.config" />
             </TxFlatRadio>
 
-            <section v-show="shows('sweep', layoutOf(width))" class="exp-sweep" :aria-label="copy.sweepTitle">
-              <div v-if="layoutOf(width) !== 'column'" class="exp-section-head">
-                <span class="i-carbon-heat-map exp-section-head__icon" aria-hidden="true" />
-                <span class="exp-section-head__title">{{ copy.sweepTitle }}</span>
-                <span class="exp-section-head__meta">{{ copy.sweepMeta }}</span>
+            <section
+              v-show="shows('sweep', layoutOf(width))"
+              class="flex min-w-0 flex-none flex-col"
+              :class="layoutOf(width) === 'narrow'
+                ? 'order-2 gap-2 p-3'
+                : layoutOf(width) === 'wide'
+                  ? 'gap-2 px-3.5 pt-3 pb-2.5'
+                  : 'gap-1.5 px-3 pt-2 pb-2.5'"
+              :aria-label="copy.sweepTitle"
+            >
+              <div v-if="layoutOf(width) !== 'column'" class="flex min-w-0 items-center gap-2 leading-5">
+                <span class="i-carbon-heat-map flex-none text-[15px] text-tx-regular" aria-hidden="true" />
+                <span class="flex-none whitespace-nowrap font-semibold">{{ copy.sweepTitle }}</span>
+                <span class="min-w-0 truncate text-xs text-tx-regular">{{ copy.sweepMeta }}</span>
               </div>
               <!-- Keeps the chart's height while ECharts loads. -->
               <div
-                class="exp-heat"
+                class="relative min-w-0"
                 :style="{ height: `${heatHeight(layoutOf(width), height)}px` }"
                 @pointerdown.capture="onHeatPress"
               >
@@ -1050,18 +1096,27 @@ defineExpose({ resetDemo })
                   @click="onHeatClick($event, layoutOf(width))"
                 />
               </div>
-              <p class="exp-sweep__note">
+              <p class="m-0 text-xs leading-[17px] text-tx-regular">
                 {{ boxedNote }}
               </p>
             </section>
 
-            <section v-show="shows('config', layoutOf(width))" class="exp-config" :aria-label="copy.configTitle(focused)">
-              <div class="exp-section-head">
-                <span class="exp-dot" :style="{ background: RUN_COLOR[focused] }" aria-hidden="true" />
-                <span class="exp-section-head__title">{{ copy.configTitle(focused) }}</span>
-                <TxTag class="exp-section-head__tag" :label="copy.sample" variant="plain" size="sm" />
+            <section
+              v-show="shows('config', layoutOf(width))"
+              class="flex min-w-0 flex-none flex-col gap-2"
+              :class="layoutOf(width) === 'narrow'
+                ? 'order-3 p-3 shadow-[inset_0_1px_0_var(--tx-border-color-lighter)]'
+                : layoutOf(width) === 'wide'
+                  ? 'px-3.5 pt-3 pb-3.5 shadow-[inset_0_1px_0_var(--tx-border-color-lighter)]'
+                  : 'px-3 pt-2 pb-3 shadow-none'"
+              :aria-label="copy.configTitle(focused)"
+            >
+              <div class="flex min-w-0 items-center gap-2 leading-5">
+                <span class="h-2 w-2 flex-none rounded-full" :style="{ background: RUN_COLOR[focused] }" aria-hidden="true" />
+                <span class="flex-none whitespace-nowrap font-semibold">{{ copy.configTitle(focused) }}</span>
+                <TxTag class="ml-auto flex-none" :label="copy.sample" variant="plain" size="sm" />
               </div>
-              <TxDescriptions class="exp-config__list" size="sm" :columns="layoutOf(width) === 'narrow' ? 2 : 1">
+              <TxDescriptions class="[--tx-descriptions-gap:6px]" size="sm" :columns="layoutOf(width) === 'narrow' ? 2 : 1">
                 <TxDescriptionsItem v-for="item in configItems" :key="item.key" :label="item.label">
                   {{ item.value }}
                 </TxDescriptionsItem>
@@ -1071,7 +1126,12 @@ defineExpose({ resetDemo })
 
           <section
             v-show="shows('runs', layoutOf(width))"
-            class="exp-runs"
+            class="min-w-0 [&_.tx-data-table]:border-0 [&_.tx-data-table]:rounded-none [&_.tx-data-table\_\_th]:py-[7px] [&_.tx-data-table\_\_cell]:py-[7px] [&_tr.is-focus]:![--tx-data-table-row-tint:color-mix(in_srgb,var(--tx-color-primary)_8%,transparent)] [&_tr.is-focus:hover]:![--tx-data-table-row-tint:color-mix(in_srgb,var(--tx-color-primary)_12%,transparent)]"
+            :class="layoutOf(width) === 'narrow'
+              ? 'order-1 flex-none pt-2'
+              : layoutOf(width) === 'wide'
+                ? 'col-start-1 row-start-2 min-h-0 border-t border-t-solid border-tx-subtle pt-0'
+                : 'col-span-2 row-start-2 min-h-0 border-t border-t-solid border-tx-subtle pt-0'"
             :aria-label="copy.runsRegion"
             @pointerover="onRunsPointer"
             @pointerleave="hovered = null"
@@ -1088,7 +1148,7 @@ defineExpose({ resetDemo })
               @row-click="({ row }) => focusRun(row.id, layoutOf(width))"
             >
               <template #header-pick>
-                <span class="exp-pick">
+                <span class="flex h-5 items-center justify-center [&_.tx-checkbox:focus-visible]:rounded-[5px] [&_.tx-checkbox:focus-visible]:outline-2 [&_.tx-checkbox:focus-visible]:outline-solid [&_.tx-checkbox:focus-visible]:outline-[var(--exp-focus)] [&_.tx-checkbox:focus-visible]:outline-offset-2">
                   <TxCheckbox
                     :model-value="allCompared"
                     :indeterminate="someCompared"
@@ -1099,7 +1159,11 @@ defineExpose({ resetDemo })
               </template>
               <!-- The tick only compares; a click on the rest of the row focuses the run. -->
               <template #cell-pick="{ row }">
-                <span class="exp-pick" :style="PICK_STYLE[row.id as RunId]" @click.stop>
+                <span
+                  class="flex h-5 items-center justify-center [&_.tx-checkbox:focus-visible]:rounded-[5px] [&_.tx-checkbox:focus-visible]:outline-2 [&_.tx-checkbox:focus-visible]:outline-solid [&_.tx-checkbox:focus-visible]:outline-[var(--exp-focus)] [&_.tx-checkbox:focus-visible]:outline-offset-2"
+                  :style="PICK_STYLE[row.id as RunId]"
+                  @click.stop
+                >
                   <TxCheckbox
                     :model-value="compared.includes(row.id)"
                     :aria-label="copy.compareRun(row.id)"
@@ -1108,13 +1172,13 @@ defineExpose({ resetDemo })
                 </span>
               </template>
               <template #cell-name="{ row }">
-                <span class="exp-run" :data-run="row.id">
-                  <span class="exp-run__id">{{ row.id }}</span>
-                  <span v-if="layoutOf(width) === 'narrow'" class="exp-run__meta">lr {{ row.lr }} · bs {{ row.batch }}</span>
+                <span class="flex min-w-0 flex-col gap-px" :data-run="row.id">
+                  <span class="font-mono" :class="{ 'font-semibold': row.id === focused }">{{ row.id }}</span>
+                  <span v-if="layoutOf(width) === 'narrow'" class="font-mono text-xs text-tx-regular">lr {{ row.lr }} · bs {{ row.batch }}</span>
                 </span>
               </template>
               <template #cell-status="{ row }">
-                <span class="exp-status">
+                <span class="flex items-center">
                   <TxStatusBadge
                     size="sm"
                     :status="STATUS_TONE[row.status as RunStatus]"
@@ -1124,11 +1188,14 @@ defineExpose({ resetDemo })
                 </span>
               </template>
               <template #cell-best="{ row }">
-                <span class="exp-best" :class="{ 'is-leader': row.leader }">
+                <span
+                  class="inline-flex items-center gap-1 whitespace-nowrap"
+                  :class="row.leader ? 'font-semibold text-[var(--tx-bui-accent-ink,var(--tx-color-primary))]' : ''"
+                >
                   {{ formatBest(row.best) }}
                   <template v-if="row.leader">
-                    <span class="i-carbon-trophy exp-best__icon" aria-hidden="true" />
-                    <span class="exp-sr">{{ copy.leader }}</span>
+                    <span class="i-carbon-trophy flex-none text-sm text-tx-warning" aria-hidden="true" />
+                    <span class="sr-only">{{ copy.leader }}</span>
                   </template>
                 </span>
               </template>
@@ -1139,8 +1206,13 @@ defineExpose({ resetDemo })
         <!-- Keeps its box while closed, so it is inert until it opens; pointer
              or focus on it holds it open, otherwise it closes by itself. -->
         <div
-          class="exp-toast"
-          :class="{ 'is-open': toast.open }"
+          class="absolute z-[4]"
+          :class="[
+            toast.open ? 'pointer-events-auto' : 'pointer-events-none',
+            layoutOf(width) === 'narrow'
+              ? 'right-3 bottom-3 left-3'
+              : 'top-16 right-3.5 bottom-auto left-auto w-[min(320px,calc(100%-28px))]',
+          ]"
           :inert="toast.open ? undefined : true"
           @mouseenter="holdToast('hover')"
           @mouseleave="releaseToast('hover')"
@@ -1148,14 +1220,19 @@ defineExpose({ resetDemo })
           @focusout="onToastFocusOut"
         >
           <TxToastPanel :open="toast.open" :tether="false" :stack="0" :aria-label="copy.toastLabel">
-            <div class="exp-toast__card">
+            <div class="flex items-center gap-2 text-[12.5px]">
               <span
-                class="exp-toast__icon"
-                :class="[`is-${toast.tone}`, toast.tone === 'info' ? 'i-carbon-information' : 'i-carbon-checkmark-filled']"
+                class="flex-none text-[15px]"
+                :class="toast.tone === 'info' ? 'i-carbon-information text-tx-brand' : 'i-carbon-checkmark-filled text-tx-success'"
                 aria-hidden="true"
               />
-              <span class="exp-toast__text">{{ toast.text }}</span>
-              <button type="button" class="exp-toast__close" :aria-label="copy.dismiss" @click="closeToast">
+              <span class="min-w-0 flex-1 font-medium">{{ toast.text }}</span>
+              <button
+                type="button"
+                class="inline-flex h-[22px] w-[22px] flex-none cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 text-[13px] text-tx-muted hover:bg-tx-tint hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-[var(--exp-focus)] focus-visible:outline-offset-px"
+                :aria-label="copy.dismiss"
+                @click="closeToast"
+              >
                 <span class="i-carbon-close" aria-hidden="true" />
               </button>
             </div>
@@ -1165,598 +1242,3 @@ defineExpose({ resetDemo })
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-/* A board: a header, then the chart beside the sweep, over the runs, divided
-   by hairlines. Narrow first; the column and wide layouts are at the end. */
-.exp {
-  --exp-hairline: var(--tx-border-color-lighter, #ebeef5);
-  /* Read here: the compare checkboxes repoint --tx-color-primary to their run. */
-  --exp-focus: var(--tx-color-primary, #409eff);
-
-  position: relative;
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--tx-bg-color, #fff);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-.exp-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  border: 0;
-  white-space: nowrap;
-}
-
-/* Header ------------------------------------------------------------------- */
-
-/* Narrow: the project and r6's state on one row, the controls on the next. */
-.exp-head {
-  display: flex;
-  min-width: 0;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 10px;
-  box-sizing: border-box;
-  padding: 10px 12px;
-  box-shadow: 0 1px 0 var(--exp-hairline);
-}
-
-.exp-head__mark {
-  display: inline-flex;
-  width: 30px;
-  height: 30px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9px;
-  background: var(--tx-bui-accent-tint, #e9f3ff);
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 16px;
-}
-
-.exp-head__brand {
-  display: flex;
-  min-width: 0;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.exp-head__title,
-.exp-head__subtitle {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.exp-head__title {
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 18px;
-}
-
-.exp-head__subtitle {
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  line-height: 16px;
-}
-
-.exp-head__status {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-}
-
-.exp-head__status :deep(.tx-bui-working-indicator__label) {
-  font-size: 12px;
-}
-
-.exp-head__step {
-  color: var(--tx-text-color-regular, #606266);
-  font-family: var(--tx-font-mono, ui-monospace, 'SF Mono', monospace);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.exp-head__controls {
-  display: flex;
-  min-width: 0;
-  flex: 1 0 100%;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-/* Narrow tabs, stretched across the stage. */
-.exp .exp-tabs {
-  display: flex;
-  flex: none;
-  margin: 8px 12px 0;
-}
-
-.exp-tabs :deep(.tx-flat-radio-item) {
-  min-width: 0;
-  flex: 1 1 0;
-}
-
-/* Body --------------------------------------------------------------------- */
-
-/* Narrow: one scrolling column. Positioned, so chart tooltips stay inside it. */
-.exp-body {
-  position: relative;
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-  overflow-x: hidden;
-  overflow-y: auto;
-}
-
-.exp-side {
-  display: contents;
-}
-
-/* Chart -------------------------------------------------------------------- */
-
-.exp-chart {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  flex: none;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 12px 6px;
-}
-
-.exp-legend {
-  display: flex;
-  min-height: 16px;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-}
-
-/* TxChartLegendItem draws no focus ring of its own. */
-.exp-legend__item {
-  border-radius: 4px;
-}
-
-.exp-legend__item:focus-visible {
-  outline: 2px solid var(--exp-focus);
-  outline-offset: 3px;
-}
-
-/* Without a reading the value span still renders, and its gap trails the name. */
-.exp-legend__item :deep(.tx-chart-legend-item__value:empty) {
-  display: none;
-}
-
-.exp-chart__plot {
-  position: relative;
-  min-width: 0;
-}
-
-/* Over the plot area, inside the chart's padding for its axes. */
-.exp-chart__empty {
-  position: absolute;
-  inset: 24px 24px 48px 72px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 0;
-  color: var(--tx-text-color-regular, #606266);
-  text-align: center;
-  pointer-events: none;
-}
-
-/* TxLearningCurve zooms by a drag, ⌘/Ctrl + wheel or the keys, and a double-click
-   resets it, but nothing on screen says so; the chip does. It sits in the chart's
-   top padding. */
-.exp-zoom {
-  position: absolute;
-  z-index: 2;
-  top: 0;
-  right: 0;
-  display: inline-flex;
-  max-width: calc(100% - 96px);
-  height: 24px;
-  align-items: center;
-  gap: 6px;
-  box-sizing: border-box;
-  padding: 0 8px;
-  border: 1px solid var(--tx-border-color-light, #e4e7ed);
-  border-radius: 999px;
-  background: var(--tx-bg-color-overlay, #fff);
-  color: var(--tx-text-color-regular, #606266);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-}
-
-.exp-zoom:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.exp-zoom:focus-visible {
-  outline: 2px solid var(--exp-focus);
-  outline-offset: 2px;
-}
-
-.exp-zoom > [class^='i-carbon'] {
-  flex: none;
-}
-
-.exp-zoom__text {
-  min-width: 0;
-  overflow: hidden;
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Sweep and config --------------------------------------------------------- */
-
-.exp-sweep,
-.exp-config {
-  display: flex;
-  min-width: 0;
-  flex: none;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-}
-
-/* Narrow order: the runs table first, the config under whichever tab shows it. */
-.exp-sweep {
-  order: 2;
-}
-
-.exp-config {
-  order: 3;
-  box-shadow: inset 0 1px 0 var(--exp-hairline);
-}
-
-.exp-section-head {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-  line-height: 20px;
-}
-
-.exp-section-head__icon {
-  flex: none;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 15px;
-}
-
-.exp-section-head__title {
-  flex: none;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.exp-section-head__meta {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.exp-section-head__tag {
-  flex: none;
-  margin-left: auto;
-}
-
-.exp-dot {
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border-radius: 50%;
-}
-
-.exp-heat {
-  position: relative;
-  min-width: 0;
-}
-
-.exp-sweep__note {
-  margin: 0;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  line-height: 17px;
-}
-
-.exp-config__list {
-  --tx-descriptions-gap: 6px;
-}
-
-/* Runs --------------------------------------------------------------------- */
-
-.exp-runs {
-  order: 1;
-  min-width: 0;
-  flex: none;
-  padding-top: 8px;
-}
-
-/* The strip is a pane, not a card: no frame, tighter rows. */
-.exp-runs :deep(.tx-data-table) {
-  border: 0;
-  border-radius: 0;
-}
-
-.exp-runs :deep(:is(.tx-data-table__th, .tx-data-table__cell)) {
-  padding-block: 7px;
-}
-
-.exp-runs :deep(.exp-cell-pick) {
-  padding-inline: 0;
-}
-
-.exp-runs :deep(.exp-cell-mono) {
-  font-family: var(--tx-font-mono, ui-monospace, 'SF Mono', monospace);
-  font-size: 12px;
-}
-
-.exp-runs :deep(:is(.exp-cell-mono, .exp-cell-num)) {
-  font-variant-numeric: tabular-nums;
-}
-
-/* The focused run, whose config is the one shown, keeps a tint; hovering deepens it. */
-.exp-runs :deep(.tx-data-table__table > tbody > tr.tx-data-table__row.is-focus) {
-  --tx-data-table-row-tint: color-mix(in srgb, var(--tx-color-primary, #409eff) 8%, transparent);
-}
-
-.exp-runs :deep(.tx-data-table.is-hover .tx-data-table__table > tbody > tr.tx-data-table__row.is-focus:hover) {
-  --tx-data-table-row-tint: color-mix(in srgb, var(--tx-color-primary, #409eff) 12%, transparent);
-}
-
-.exp-runs :deep(tr.is-focus .exp-run__id) {
-  font-weight: 600;
-}
-
-.exp-pick {
-  display: flex;
-  height: 20px;
-  align-items: center;
-  justify-content: center;
-}
-
-.exp-pick :deep(.tx-checkbox:focus-visible) {
-  border-radius: 5px;
-  outline: 2px solid var(--exp-focus);
-  outline-offset: 2px;
-}
-
-.exp-run {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.exp-run__id {
-  font-family: var(--tx-font-mono, ui-monospace, 'SF Mono', monospace);
-}
-
-.exp-run__meta {
-  color: var(--tx-text-color-regular, #606266);
-  font-family: var(--tx-font-mono, ui-monospace, 'SF Mono', monospace);
-  font-size: 12px;
-}
-
-.exp-status {
-  display: flex;
-  align-items: center;
-}
-
-.exp-best {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-}
-
-.exp-best.is-leader {
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-weight: 600;
-}
-
-.exp-best__icon {
-  flex: none;
-  color: var(--tx-color-warning, #e6a23c);
-  font-size: 14px;
-}
-
-/* Toast -------------------------------------------------------------------- */
-
-/* Narrow: along the bottom edge. It keeps its box while closed, so it lets
-   clicks through until it opens. */
-.exp-toast {
-  position: absolute;
-  z-index: 4;
-  right: 12px;
-  bottom: 12px;
-  left: 12px;
-  pointer-events: none;
-}
-
-.exp-toast.is-open {
-  pointer-events: auto;
-}
-
-.exp-toast__card {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-}
-
-.exp-toast__icon {
-  flex: none;
-  font-size: 15px;
-}
-
-.exp-toast__icon.is-success {
-  color: var(--tx-color-success, #67c23a);
-}
-
-.exp-toast__icon.is-info {
-  color: var(--tx-color-primary, #409eff);
-}
-
-.exp-toast__text {
-  min-width: 0;
-  flex: 1;
-  font-weight: 500;
-}
-
-.exp-toast__close {
-  display: inline-flex;
-  width: 22px;
-  height: 22px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  cursor: pointer;
-  font-size: 13px;
-}
-
-.exp-toast__close:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.exp-toast__close:focus-visible {
-  outline: 2px solid var(--exp-focus);
-  outline-offset: 1px;
-}
-
-/* Column (640–959): a 56px header over the chart beside one side tab, with the
-   runs strip along the bottom. -------------------------------------------- */
-
-@container template (min-width: 640px) {
-  .exp-head {
-    height: 56px;
-    flex-wrap: nowrap;
-    gap: 12px;
-    padding: 0 14px;
-  }
-
-  .exp-head__controls {
-    flex: none;
-    flex-wrap: nowrap;
-    justify-content: flex-end;
-    gap: 10px;
-  }
-
-  .exp-body {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 292px;
-    /* The second row is TABLE_H in the script. */
-    grid-template-rows: minmax(0, 1fr) 266px;
-    grid-template-areas:
-      'chart side'
-      'runs runs';
-    overflow: hidden;
-  }
-
-  .exp-chart {
-    min-height: 0;
-    grid-area: chart;
-    padding: 12px 14px 6px;
-    overflow: hidden;
-  }
-
-  .exp-side {
-    display: flex;
-    min-height: 0;
-    grid-area: side;
-    flex-direction: column;
-    overflow-x: hidden;
-    overflow-y: auto;
-    box-shadow: inset 1px 0 0 var(--exp-hairline);
-  }
-
-  .exp-side__tabs {
-    flex: none;
-    align-self: flex-start;
-    margin: 10px 12px 0;
-  }
-
-  .exp-sweep {
-    gap: 6px;
-    padding: 8px 12px 10px;
-  }
-
-  .exp-config {
-    padding: 8px 12px 12px;
-    box-shadow: none;
-  }
-
-  /* A border, not an inset shadow: the sticky header row would paint over a shadow. */
-  .exp-runs {
-    min-height: 0;
-    grid-area: runs;
-    padding-top: 0;
-    border-top: 1px solid var(--exp-hairline);
-  }
-
-  .exp-toast {
-    top: 64px;
-    right: 14px;
-    bottom: auto;
-    left: auto;
-    width: min(320px, calc(100% - 28px));
-  }
-}
-
-/* The step readout gives way first in a tight header. */
-@container template (max-width: 759.98px) {
-  .exp-head__step {
-    display: none;
-  }
-}
-
-/* Wide (≥ 960): the sweep and the config stack in a full-height side column. */
-@container template (min-width: 960px) {
-  .exp-body {
-    grid-template-columns: minmax(0, 1fr) 320px;
-    grid-template-areas:
-      'chart side'
-      'runs side';
-  }
-
-  .exp-sweep {
-    gap: 8px;
-    padding: 12px 14px 10px;
-  }
-
-  .exp-config {
-    padding: 12px 14px 14px;
-    box-shadow: inset 0 1px 0 var(--exp-hairline);
-  }
-}
-</style>

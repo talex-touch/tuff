@@ -1395,8 +1395,19 @@ onBeforeUnmount(() => {
   <TemplateFrame :title="copy.frameTitle" :height="580" @enter="onEnter">
     <template #default="{ width: stageW, height: stageH }">
       <StageSize :width="stageW" :height="stageH" @resize="onStageResize" />
-      <div class="inbox" :class="[`is-${mode}`, { 'is-reading': readerOpen }]" @keydown="onKeydown">
-        <aside v-if="mode === 'wide'" class="inbox__nav">
+      <div
+        class="box-border grid h-full min-h-0 overflow-hidden bg-tx-base text-[13px] text-tx-primary"
+        :class="mode === 'wide'
+          ? 'grid-cols-[216px_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-x-3.5 pb-[18px] pl-3 pr-[18px] pt-4'
+          : mode === 'narrow'
+            ? 'grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)] p-3'
+            : 'grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)] px-4 pb-4 pt-3.5'"
+        @keydown="onKeydown"
+      >
+        <aside
+          v-if="mode === 'wide'"
+          class="row-span-2 min-h-0 overflow-y-auto [&_.tx-bui-sidebar-nav]:box-border [&_.tx-bui-sidebar-nav]:min-h-full [&_.tx-bui-sidebar-nav]:bg-transparent [&_.tx-bui-sidebar-nav]:shadow-none [&_.tx-bui-sidebar-nav]:[--tx-bui-sidebar-nav-width:100%]"
+        >
           <TxSidebarNav
             :model-value="view"
             :items="navItems"
@@ -1409,35 +1420,47 @@ onBeforeUnmount(() => {
             @action="startCompose"
           >
             <template #footer>
-              <div class="inbox-nav__footer">
-                <TxDotIndicator color="var(--tx-bui-green, #189a4d)" :size="6" :label="copy.synced" />
+              <div class="px-2.5 pb-1 pt-2.5 text-xs text-tx-subtle">
+                <TxDotIndicator color="var(--tx-bui-green, var(--tx-color-success))" :size="6" :label="copy.synced" />
               </div>
             </template>
           </TxSidebarNav>
         </aside>
 
-        <header class="inbox__head">
-          <div class="inbox__brand">
-            <span class="inbox__logo" aria-hidden="true"><span class="i-carbon-email" /></span>
-            <div class="inbox__brand-text">
-              <strong class="inbox__title">{{ copy.account }}</strong>
-              <span class="inbox__subtitle">{{ copy.address }}</span>
+        <header
+          class="flex min-w-0 items-center gap-3.5"
+          :class="mode === 'narrow' ? '[&_.tx-button]:min-w-8' : ''"
+        >
+          <div
+            class="min-w-0 shrink-0 items-center gap-2.5"
+            :class="mode === 'wide' ? 'hidden' : 'flex'"
+          >
+            <span
+              class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-[color-mix(in_srgb,var(--tx-bui-accent,var(--tx-color-primary))_12%,var(--tx-bg-color))] text-[15px] text-[var(--tx-bui-accent-ink,var(--tx-color-primary))]"
+              aria-hidden="true"
+            ><span class="i-carbon-email" /></span>
+            <div :class="mode === 'narrow' ? 'hidden' : 'flex flex-col gap-0.5'">
+              <strong class="text-[15px] font-semibold leading-[1.3]">{{ copy.account }}</strong>
+              <span class="text-xs text-tx-subtle">{{ copy.address }}</span>
             </div>
           </div>
-          <div class="inbox__search">
+          <div
+            class="min-w-0 flex-1 [&_.tx-input]:w-full"
+            :class="mode === 'narrow' ? 'ml-auto max-w-none' : mode === 'wide' ? 'ml-0 max-w-[380px]' : 'ml-auto max-w-[320px]'"
+          >
             <TxSearchInput v-model="search" :placeholder="copy.searchPlaceholder" :aria-label="copy.searchLabel" />
           </div>
-          <div v-if="mode === 'wide'" class="inbox__keys" role="group" :aria-label="copy.shortcuts">
-            <span class="inbox__key"><TxKbd>J</TxKbd><TxKbd>K</TxKbd>{{ copy.keys.next }}</span>
-            <span class="inbox__key"><TxKbd>E</TxKbd>{{ copy.keys.archive }}</span>
-            <span class="inbox__key"><TxKbd>S</TxKbd>{{ copy.keys.star }}</span>
+          <div v-if="mode === 'wide'" class="ml-auto flex shrink-0 items-center gap-3 text-xs text-tx-subtle" role="group" :aria-label="copy.shortcuts">
+            <span class="inline-flex items-center gap-1"><TxKbd>J</TxKbd><TxKbd>K</TxKbd>{{ copy.keys.next }}</span>
+            <span class="inline-flex items-center gap-1"><TxKbd>E</TxKbd>{{ copy.keys.archive }}</span>
+            <span class="inline-flex items-center gap-1"><TxKbd>S</TxKbd>{{ copy.keys.star }}</span>
           </div>
           <TxButton v-else variant="primary" size="sm" icon="i-carbon-edit" :aria-label="copy.compose" @click="startCompose">
-            <span class="inbox__compose-label">{{ copy.compose }}</span>
+            <span :class="mode === 'narrow' ? 'hidden' : ''">{{ copy.compose }}</span>
           </TxButton>
         </header>
 
-        <div v-if="mode !== 'wide'" class="inbox__chips">
+        <div v-if="mode !== 'wide'" class="min-w-0 pt-2.5">
           <TxFilterChips
             :model-value="view"
             :items="folderChips"
@@ -1446,14 +1469,27 @@ onBeforeUnmount(() => {
           />
         </div>
 
-        <section class="inbox__main">
+        <section
+          class="relative min-h-0 min-w-0 overflow-hidden rounded-[14px] [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)] [&_.tx-splitter]:border-0 [&_.tx-splitter]:rounded-none [&_.tx-splitter]:bg-transparent [&_.tx-splitter\_\_bar::before]:inset-x-1 [&_.tx-splitter\_\_bar::before]:inset-y-0 [&_.tx-splitter\_\_bar::before]:rounded-none [&_.tx-splitter\_\_bar::before]:bg-[var(--tx-border-color-lighter)] [&_.tx-splitter\_\_bar::before]:opacity-100 [&_.tx-splitter\_\_bar:focus-visible::before]:bg-tx-primary [&_.tx-splitter\_\_grip]:h-[30px] [&_.tx-splitter\_\_grip]:w-[5px] [&_.tx-splitter\_\_grip]:rounded-full [&_.tx-splitter\_\_grip]:border-0 [&_.tx-splitter\_\_grip]:bg-[var(--tx-border-color)] [&_.tx-splitter\_\_grip]:shadow-none [&_.tx-splitter\_\_grip]:backdrop-blur-none [&_.tx-splitter\_\_pane]:relative [&_.tx-splitter\_\_pane]:overflow-hidden"
+          :class="[
+            mode === 'wide' ? 'mt-3' : 'mt-1.5',
+            mode === 'narrow'
+              ? '[&_.tx-splitter]:relative [&_.tx-splitter]:block [&_.tx-splitter\_\_bar]:hidden [&_.tx-splitter\_\_pane--a]:h-full [&_.tx-splitter\_\_pane--b]:absolute [&_.tx-splitter\_\_pane--b]:inset-0 [&_.tx-splitter\_\_pane--b]:z-[4] [&_.tx-splitter\_\_pane--b]:transition-[transform,visibility] [&_.tx-splitter\_\_pane--b]:duration-[280ms] [&_.tx-splitter\_\_pane--b]:ease-[var(--tx-ease-out-strong,cubic-bezier(0.23,1,0.32,1))] motion-reduce:[&_.tx-splitter\_\_pane--b]:transition-none'
+              : '',
+            mode === 'narrow' && readerOpen
+              ? '[&_.tx-splitter\_\_pane--b]:translate-x-0 [&_.tx-splitter\_\_pane--b]:visible'
+              : mode === 'narrow'
+                ? '[&_.tx-splitter\_\_pane--b]:translate-x-full [&_.tx-splitter\_\_pane--b]:invisible'
+                : '',
+          ]"
+        >
           <TxSplitter v-model="split" :min="0.3" :max="0.62" :bar-size="9">
             <template #a>
-              <div class="inbox-list">
-                <div class="inbox-list__head">
-                  <span class="inbox-list__title">{{ viewTitle }}</span>
+              <div class="flex h-full flex-col">
+                <div class="flex h-11 shrink-0 items-center gap-2 border-0 border-b border-solid border-tx-subtle pl-3.5 pr-2.5">
+                  <span class="text-sm font-semibold">{{ viewTitle }}</span>
                   <TxBadge v-if="viewUnread" variant="primary" :value="viewUnread" />
-                  <span class="inbox-list__tools">
+                  <span class="ml-auto inline-flex">
                     <TxDropdownMenu placement="bottom-end" :min-width="176">
                       <template #trigger>
                         <TxIconButton icon="i-carbon-sort-descending" size="xs" :label="copy.sortLabel" />
@@ -1461,24 +1497,28 @@ onBeforeUnmount(() => {
                       <TxDropdownItem v-for="option in SORT_MODES" :key="option" @select="sortMode = option">
                         {{ copy.sort[option] }}
                         <template v-if="sortMode === option" #right>
-                          <span class="i-carbon-checkmark inbox-check" aria-hidden="true" />
+                          <span class="i-carbon-checkmark text-tx-brand" aria-hidden="true" />
                         </template>
                       </TxDropdownItem>
                       <TxDropdownItem @select="attachmentsOnly = !attachmentsOnly">
                         {{ copy.attachmentsOnly }}
                         <template v-if="attachmentsOnly" #right>
-                          <span class="i-carbon-checkmark inbox-check" aria-hidden="true" />
+                          <span class="i-carbon-checkmark text-tx-brand" aria-hidden="true" />
                         </template>
                       </TxDropdownItem>
                     </TxDropdownMenu>
                   </span>
                 </div>
 
-                <div class="inbox-list__body">
-                  <div v-if="showSkeleton" class="inbox-list__skeleton" aria-hidden="true">
-                    <div v-for="row in 6" :key="row" class="inbox-row is-skeleton">
+                <div class="relative min-h-0 flex-1">
+                  <div v-if="showSkeleton" class="flex flex-col" aria-hidden="true">
+                    <div
+                      v-for="row in 6"
+                      :key="row"
+                      class="box-border flex h-[76px] w-full cursor-default items-center gap-3 border-0 border-b border-solid border-[var(--tx-border-color-extra-light)] py-[9px] pl-3.5 pr-3"
+                    >
                       <TxSkeleton variant="circle" width="32px" :height="32" />
-                      <div class="inbox-row__skeleton-lines">
+                      <div class="flex min-w-0 flex-1 flex-col gap-2">
                         <TxSkeleton width="38%" :height="10" />
                         <TxSkeleton width="72%" :height="10" />
                         <TxSkeleton width="56%" :height="8" />
@@ -1488,7 +1528,7 @@ onBeforeUnmount(() => {
                   <template v-else-if="listItems.length">
                     <div
                       ref="listboxRef"
-                      class="inbox-list__listbox"
+                      class="absolute inset-0 outline-none focus-visible:[box-shadow:inset_0_0_0_2px_color-mix(in_srgb,var(--tx-color-primary)_45%,transparent)]"
                       role="listbox"
                       tabindex="0"
                       :aria-label="copy.listLabel(viewTitle)"
@@ -1498,15 +1538,17 @@ onBeforeUnmount(() => {
                         <template #item="{ item, index }">
                           <div
                             :id="optionId(item.id)"
-                            class="inbox-row"
-                            :class="{ 'is-unread': item.unread, 'is-selected': item.id === selectedId }"
+                            class="relative box-border flex h-full w-full cursor-pointer items-center gap-3 border-0 border-b border-solid border-[var(--tx-border-color-extra-light)] py-[9px] pl-3.5 pr-3 hover:bg-[var(--tx-bui-hover,var(--tx-fill-color-light))]"
+                            :class="item.id === selectedId
+                              ? 'bg-[color-mix(in_srgb,var(--tx-bui-accent,var(--tx-color-primary))_9%,var(--tx-bg-color))] [box-shadow:inset_2px_0_0_var(--tx-bui-accent,var(--tx-color-primary))]'
+                              : ''"
                             role="option"
                             :aria-selected="item.id === selectedId"
                             :aria-setsize="listItems.length"
                             :aria-posinset="index + 1"
                             @click="select(item.id)"
                           >
-                            <span class="inbox-row__avatar">
+                            <span class="relative mt-0.5 inline-flex shrink-0 self-start">
                               <TxAvatar
                                 v-if="SENDERS[item.sender as SenderId].system"
                                 src="/logo.svg"
@@ -1521,23 +1563,35 @@ onBeforeUnmount(() => {
                                 :background-color="avatarColors(item.to ?? item.sender).bg"
                                 :text-color="avatarColors(item.to ?? item.sender).ink"
                               />
-                              <span v-if="item.unread" class="inbox-row__dot">
-                                <TxDotIndicator color="var(--tx-bui-accent, #0285ff)" :size="7" />
+                              <span v-if="item.unread" class="absolute -left-[5px] -top-[3px] inline-flex rounded-full [box-shadow:0_0_0_2px_var(--tx-bg-color)]">
+                                <TxDotIndicator color="var(--tx-bui-accent, var(--tx-color-primary))" :size="7" />
                               </span>
                             </span>
-                            <span class="inbox-row__text">
-                              <span class="inbox-row__line">
-                                <span class="inbox-row__sender">{{ item.to ? copy.to(senderName(item.to)) : senderName(item.sender) }}</span>
-                                <span v-if="item.attachments.length" class="inbox-row__clip i-carbon-attachment" aria-hidden="true" />
-                                <span class="inbox-row__time">{{ listTime(item.receivedAt) }}</span>
+                            <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <span class="flex h-[18px] min-w-0 items-center gap-1.5">
+                                <span
+                                  class="min-w-0 truncate text-xs"
+                                  :class="item.unread ? 'font-semibold text-tx-primary' : 'text-tx-regular'"
+                                >{{ item.to ? copy.to(senderName(item.to)) : senderName(item.sender) }}</span>
+                                <span v-if="item.attachments.length" class="i-carbon-attachment shrink-0 text-xs text-tx-muted" aria-hidden="true" />
+                                <span
+                                  class="ml-auto shrink-0 text-xs tabular-nums"
+                                  :class="item.unread ? 'text-[var(--tx-bui-accent-ink,var(--tx-color-primary))]' : 'text-tx-subtle'"
+                                >{{ listTime(item.receivedAt) }}</span>
                               </span>
-                              <span class="inbox-row__subject">{{ L(item.subject) }}</span>
-                              <span class="inbox-row__line">
-                                <span class="inbox-row__snippet">{{ L(item.snippet) }}</span>
-                                <span v-if="item.labels[0] && mode !== 'narrow'" class="inbox-row__label">
+                              <span
+                                class="min-w-0 truncate text-[13px] leading-[18px]"
+                                :class="item.unread ? 'font-semibold' : ''"
+                              >{{ L(item.subject) }}</span>
+                              <span class="flex h-[18px] min-w-0 items-center gap-1.5">
+                                <span class="min-w-0 flex-1 truncate text-xs text-tx-subtle">{{ L(item.snippet) }}</span>
+                                <span v-if="item.labels[0] && mode !== 'narrow'" class="inline-flex shrink-0 [&_.tx-tag]:py-0.5">
                                   <TxTag :label="L(LABEL_META[item.labels[0] as Label].label)" :color="LABEL_META[item.labels[0] as Label].color" variant="soft" />
                                 </span>
-                                <span class="inbox-row__star" @click.stop>
+                                <span
+                                  class="-my-1 -mr-1 inline-flex shrink-0 [&_.tx-icon-button]:text-tx-muted [&_.tx-icon-button.is-pressed]:bg-transparent [&_.tx-icon-button.is-pressed]:text-[var(--tx-bui-orange,var(--tx-color-warning))] [&_.tx-icon-button\_\_icon]:text-sm"
+                                  @click.stop
+                                >
                                   <TxIconButton
                                     :icon="item.starred ? 'i-carbon-star-filled' : 'i-carbon-star'"
                                     :pressed="item.starred"
@@ -1554,7 +1608,7 @@ onBeforeUnmount(() => {
                       </TxVirtualList>
                     </div>
                   </template>
-                  <div v-else class="inbox-list__empty">
+                  <div v-else class="flex h-full items-center justify-center p-4">
                     <TxSearchEmpty
                       v-if="search"
                       size="small"
@@ -1564,19 +1618,22 @@ onBeforeUnmount(() => {
                       @primary="clearSearch"
                     >
                       <template #icon>
-                        <span class="inbox-empty-icon i-carbon-search" aria-hidden="true" />
+                        <span class="i-carbon-search text-[28px] text-tx-muted" aria-hidden="true" />
                       </template>
                     </TxSearchEmpty>
                     <TxEmptyState v-else variant="custom" size="small" :title="copy.emptyFolder" :description="copy.emptyFolderDesc">
                       <template #icon>
-                        <span class="inbox-empty-icon i-carbon-email" aria-hidden="true" />
+                        <span class="i-carbon-email text-[28px] text-tx-muted" aria-hidden="true" />
                       </template>
                     </TxEmptyState>
                   </div>
 
-                  <div class="inbox-list__toast" :class="{ 'is-open': toast.open }">
+                  <div
+                    class="absolute inset-x-2.5 top-0 z-[3]"
+                    :class="toast.open ? 'pointer-events-auto' : 'pointer-events-none'"
+                  >
                     <TxToastPanel :open="toast.open" :stack="toast.sender ? 1 : 0" :tether-length="10" :aria-label="copy.toastLabel">
-                      <div class="inbox-toast">
+                      <div class="flex items-center gap-2.5">
                         <TxAvatar
                           v-if="toast.sender && SENDERS[toast.sender].system"
                           src="/logo.svg"
@@ -1591,15 +1648,25 @@ onBeforeUnmount(() => {
                           :background-color="avatarColors(toast.sender).bg"
                           :text-color="avatarColors(toast.sender).ink"
                         />
-                        <span v-else class="inbox-toast__icon" :class="toast.icon" aria-hidden="true" />
-                        <span class="inbox-toast__text">
-                          <span v-if="toast.title" class="inbox-toast__title">{{ toast.title }}</span>
-                          <span class="inbox-toast__body">{{ toast.text }}</span>
+                        <span v-else class="shrink-0 text-[15px] text-[var(--tx-bui-accent,var(--tx-color-primary))]" :class="toast.icon" aria-hidden="true" />
+                        <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span v-if="toast.title" class="text-xs text-tx-subtle">{{ toast.title }}</span>
+                          <span class="truncate text-[13px] font-medium">{{ toast.text }}</span>
                         </span>
-                        <button v-if="toast.action" type="button" class="inbox-toast__action" @click="onToastAction">
+                        <button
+                          v-if="toast.action"
+                          type="button"
+                          class="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent px-2 py-[3px] font-inherit text-xs font-medium text-[var(--tx-bui-accent-ink,var(--tx-color-primary))] hover:bg-[var(--tx-bui-accent-tint,var(--tx-color-primary-light-9))] focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+                          @click="onToastAction"
+                        >
                           {{ toast.action === 'view' ? copy.view : copy.undo }}
                         </button>
-                        <button type="button" class="inbox-toast__close" :aria-label="copy.dismiss" @click="closeToast">
+                        <button
+                          type="button"
+                          class="inline-flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent font-inherit text-tx-subtle hover:bg-tx-tint focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+                          :aria-label="copy.dismiss"
+                          @click="closeToast"
+                        >
                           <span class="i-carbon-close" aria-hidden="true" />
                         </button>
                       </div>
@@ -1610,29 +1677,38 @@ onBeforeUnmount(() => {
             </template>
 
             <template #b>
-              <div class="inbox-reader">
+              <div class="box-border flex h-full flex-col bg-tx-base [&_.tx-empty-state]:m-auto">
                 <template v-if="composing">
-                  <div class="inbox-reader__head">
-                    <button v-if="mode === 'narrow'" type="button" class="inbox-reader__back" :aria-label="copy.back" @click="composing = false; readerOpen = false">
+                  <div
+                    class="flex min-h-11 shrink-0 items-center gap-2.5 pr-3 pt-2"
+                    :class="mode === 'narrow' ? 'pl-3' : 'pl-[18px]'"
+                  >
+                    <button
+                      v-if="mode === 'narrow'"
+                      type="button"
+                      class="-ml-2 inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border-0 bg-transparent text-tx-regular hover:bg-tx-tint focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+                      :aria-label="copy.back"
+                      @click="composing = false; readerOpen = false"
+                    >
                       <span class="i-carbon-arrow-left" aria-hidden="true" />
                     </button>
-                    <strong class="inbox-reader__subject">{{ copy.composeTitle }}</strong>
+                    <strong class="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold leading-[1.4]">{{ copy.composeTitle }}</strong>
                     <TxButton variant="ghost" size="sm" @click="composing = false">
                       {{ copy.cancel }}
                     </TxButton>
                   </div>
-                  <div class="inbox-compose">
-                    <label class="inbox-compose__field">
+                  <div class="flex flex-col gap-2.5 px-[18px] py-3">
+                    <label class="grid grid-cols-[56px_minmax(0,1fr)] items-center gap-2.5 text-xs text-tx-subtle">
                       <span>{{ copy.composeTo }}</span>
                       <TxInput v-model="composeDraft.to" placeholder="kenji.sato@example.com" />
                     </label>
-                    <label class="inbox-compose__field">
+                    <label class="grid grid-cols-[56px_minmax(0,1fr)] items-center gap-2.5 text-xs text-tx-subtle">
                       <span>{{ copy.composeSubject }}</span>
                       <TxInput v-model="composeDraft.subject" />
                     </label>
                   </div>
-                  <div class="inbox-reader__spacer" />
-                  <div class="inbox-reader__composer">
+                  <div class="flex-1" />
+                  <div class="shrink-0 border-0 border-t border-solid border-[var(--tx-border-color-extra-light)] px-3.5 pb-3.5 pt-2.5">
                     <TxChatComposer
                       v-model="composeDraft.body"
                       :placeholder="copy.composePlaceholder"
@@ -1644,18 +1720,27 @@ onBeforeUnmount(() => {
                       @send="sendCompose"
                     >
                       <template #footer>
-                        <span class="inbox-reader__hint"><TxKbd>{{ sendKey }}</TxKbd><TxKbd>Enter</TxKbd>{{ copy.sendHint }}</span>
+                        <span class="inline-flex flex-wrap items-center gap-1 text-xs text-tx-muted"><TxKbd>{{ sendKey }}</TxKbd><TxKbd>Enter</TxKbd>{{ copy.sendHint }}</span>
                       </template>
                     </TxChatComposer>
                   </div>
                 </template>
 
                 <template v-else-if="selected">
-                  <div class="inbox-reader__head">
-                    <button v-if="mode === 'narrow'" type="button" class="inbox-reader__back" :aria-label="copy.back" @click="readerOpen = false">
+                  <div
+                    class="flex min-h-11 shrink-0 items-center gap-2.5 pr-3 pt-2 [&_.tx-message-actions\_\_btn.is-on]:text-[var(--tx-bui-orange,var(--tx-color-warning))]"
+                    :class="mode === 'narrow' ? 'pl-3' : 'pl-[18px]'"
+                  >
+                    <button
+                      v-if="mode === 'narrow'"
+                      type="button"
+                      class="-ml-2 inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border-0 bg-transparent text-tx-regular hover:bg-tx-tint focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+                      :aria-label="copy.back"
+                      @click="readerOpen = false"
+                    >
                       <span class="i-carbon-arrow-left" aria-hidden="true" />
                     </button>
-                    <strong class="inbox-reader__subject">{{ L(selected.subject) }}</strong>
+                    <strong class="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold leading-[1.4]">{{ L(selected.subject) }}</strong>
                     <TxMessageActions
                       :copy-text="plainText(L(selected.body))"
                       :appear="false"
@@ -1688,10 +1773,10 @@ onBeforeUnmount(() => {
                           </button>
                         </template>
                         <TxDropdownItem @select="markUnread(selected)">
-                          <span class="inbox-menu-item"><span class="i-carbon-email-new" aria-hidden="true" />{{ copy.markUnread }}</span>
+                          <span class="inline-flex items-center gap-2"><span class="i-carbon-email-new" aria-hidden="true" />{{ copy.markUnread }}</span>
                         </TxDropdownItem>
                         <TxDropdownSubmenu>
-                          <span class="inbox-menu-item"><span class="i-carbon-folder-move-to" aria-hidden="true" />{{ copy.moveTo }}</span>
+                          <span class="inline-flex items-center gap-2"><span class="i-carbon-folder-move-to" aria-hidden="true" />{{ copy.moveTo }}</span>
                           <template #menu>
                             <TxDropdownItem
                               v-for="folder in FOLDERS.filter(item => item !== 'sent')"
@@ -1699,18 +1784,21 @@ onBeforeUnmount(() => {
                               :disabled="selected.folder === folder"
                               @select="moveTo(selected, folder)"
                             >
-                              <span class="inbox-menu-item"><span :class="FOLDER_META[folder].icon" aria-hidden="true" />{{ L(FOLDER_META[folder].label) }}</span>
+                              <span class="inline-flex items-center gap-2"><span :class="FOLDER_META[folder].icon" aria-hidden="true" />{{ L(FOLDER_META[folder].label) }}</span>
                             </TxDropdownItem>
                           </template>
                         </TxDropdownSubmenu>
                         <TxDropdownItem @select="toggleMute(selected)">
-                          <span class="inbox-menu-item"><span class="i-carbon-notification-off" aria-hidden="true" />{{ selected.muted ? copy.unmute : copy.mute }}</span>
+                          <span class="inline-flex items-center gap-2"><span class="i-carbon-notification-off" aria-hidden="true" />{{ selected.muted ? copy.unmute : copy.mute }}</span>
                         </TxDropdownItem>
                       </TxDropdownMenu>
                     </TxMessageActions>
                   </div>
 
-                  <div class="inbox-reader__from">
+                  <div
+                    class="flex shrink-0 items-center gap-2.5 border-0 border-b border-solid border-tx-subtle pb-3 pt-2.5"
+                    :class="mode === 'narrow' ? 'px-3' : 'px-[18px]'"
+                  >
                     <TxAvatar
                       v-if="SENDERS[selected.sender].system"
                       src="/logo.svg"
@@ -1725,14 +1813,20 @@ onBeforeUnmount(() => {
                       :background-color="avatarColors(selected.sender).bg"
                       :text-color="avatarColors(selected.sender).ink"
                     />
-                    <span class="inbox-reader__who">
-                      <span class="inbox-reader__line">
-                        <span class="inbox-reader__name">{{ senderName(selected.sender) }}</span>
-                        <span class="inbox-reader__address">&lt;{{ SENDERS[selected.sender].address }}&gt;</span>
+                    <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span class="flex min-w-0 items-baseline gap-1.5">
+                        <span class="shrink-0 whitespace-nowrap font-medium">{{ senderName(selected.sender) }}</span>
+                        <span
+                          class="min-w-0 truncate text-xs text-tx-subtle"
+                          :class="mode === 'narrow' ? 'hidden' : ''"
+                        >&lt;{{ SENDERS[selected.sender].address }}&gt;</span>
                       </span>
-                      <span class="inbox-reader__meta">{{ selected.to ? copy.to(senderName(selected.to)) : copy.toMe }} · {{ fullFormat.format(selected.receivedAt) }}</span>
+                      <span class="text-xs text-tx-subtle">{{ selected.to ? copy.to(senderName(selected.to)) : copy.toMe }} · {{ fullFormat.format(selected.receivedAt) }}</span>
                     </span>
-                    <span class="inbox-reader__labels">
+                    <span
+                      class="shrink-0 gap-1"
+                      :class="mode === 'narrow' ? 'hidden' : 'flex'"
+                    >
                       <TxTag
                         v-for="label in selected.labels"
                         :key="label"
@@ -1743,13 +1837,16 @@ onBeforeUnmount(() => {
                     </span>
                   </div>
 
-                  <div class="inbox-reader__scroll">
-                    <div class="inbox-reader__body">
+                  <div
+                    class="min-h-0 flex-1 overflow-y-auto pb-4 pt-1"
+                    :class="mode === 'narrow' ? 'px-3' : 'px-[18px]'"
+                  >
+                    <div class="[&_.markdown-body]:text-[13px] [&_.markdown-body]:leading-[1.7] [&_.markdown-body_pre]:px-3 [&_.markdown-body_pre]:py-2.5 [&_.markdown-body_h2]:mb-1.5 [&_.markdown-body_h2]:mt-3.5 [&_.markdown-body_h2]:text-sm [&_.markdown-body_table]:my-2.5 [&_.markdown-body_table]:text-xs [&_.markdown-body_th]:px-2.5 [&_.markdown-body_th]:py-1.5 [&_.markdown-body_td]:px-2.5 [&_.markdown-body_td]:py-1.5">
                       <TxMarkdownView :content="L(selected.body)" />
                     </div>
 
-                    <div v-if="selected.attachments.length" class="inbox-reader__section">
-                      <span class="inbox-reader__section-title">{{ copy.attachmentsTitle(selected.attachments.length) }}</span>
+                    <div v-if="selected.attachments.length" class="mt-4 flex flex-col gap-2">
+                      <span class="text-xs font-medium text-tx-subtle">{{ copy.attachmentsTitle(selected.attachments.length) }}</span>
                       <TxAttachmentTray
                         :attachments="selected.attachments"
                         :size-formatter="formatSize"
@@ -1769,22 +1866,29 @@ onBeforeUnmount(() => {
                       />
                     </div>
 
-                    <div v-if="threadCount" class="inbox-reader__section">
-                      <span class="inbox-reader__section-title">{{ copy.thread(threadCount) }}</span>
-                      <article v-for="entry in selected.thread" :key="entry.id" class="inbox-thread" :class="{ 'is-mine': entry.from === 'me' }">
-                        <span class="inbox-thread__head">
+                    <div v-if="threadCount" class="mt-4 flex flex-col gap-2">
+                      <span class="text-xs font-medium text-tx-subtle">{{ copy.thread(threadCount) }}</span>
+                      <article
+                        v-for="entry in selected.thread"
+                        :key="entry.id"
+                        class="flex flex-col gap-1 rounded-[10px] px-3 py-2.5 [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)]"
+                        :class="entry.from === 'me'
+                          ? 'bg-[color-mix(in_srgb,var(--tx-bui-accent,var(--tx-color-primary))_7%,var(--tx-bg-color))]'
+                          : 'bg-tx-recessed'"
+                      >
+                        <span class="flex justify-between gap-3 text-xs">
                           <strong>{{ senderName(entry.from) }}</strong>
-                          <span>{{ fullFormat.format(entry.at) }}</span>
+                          <span class="text-tx-subtle">{{ fullFormat.format(entry.at) }}</span>
                         </span>
-                        <p class="inbox-thread__body">
+                        <p class="m-0 whitespace-pre-wrap text-[13px] leading-[1.6]">
                           {{ L(entry.body) }}
                         </p>
                       </article>
                     </div>
                   </div>
 
-                  <div ref="composerHost" class="inbox-reader__composer">
-                    <input ref="fileInput" class="inbox-reader__file" type="file" multiple tabindex="-1" aria-hidden="true" @change="onFileInput">
+                  <div ref="composerHost" class="shrink-0 border-0 border-t border-solid border-[var(--tx-border-color-extra-light)] px-3.5 pb-3.5 pt-2.5">
+                    <input ref="fileInput" class="hidden" type="file" multiple tabindex="-1" aria-hidden="true" @change="onFileInput">
                     <TxChatComposer
                       v-model="replyText"
                       :placeholder="copy.replyPlaceholder(senderName(selected.sender))"
@@ -1820,7 +1924,7 @@ onBeforeUnmount(() => {
                         />
                       </template>
                       <template #footer>
-                        <span class="inbox-reader__hint"><TxKbd>{{ sendKey }}</TxKbd><TxKbd>Enter</TxKbd>{{ copy.sendHint }}</span>
+                        <span class="inline-flex flex-wrap items-center gap-1 text-xs text-tx-muted"><TxKbd>{{ sendKey }}</TxKbd><TxKbd>Enter</TxKbd>{{ copy.sendHint }}</span>
                       </template>
                     </TxChatComposer>
                   </div>
@@ -1828,10 +1932,10 @@ onBeforeUnmount(() => {
 
                 <TxNoSelection v-else size="small" :title="copy.noSelection">
                   <template #icon>
-                    <span class="inbox-empty-icon i-carbon-email" aria-hidden="true" />
+                    <span class="i-carbon-email text-[28px] text-tx-muted" aria-hidden="true" />
                   </template>
                   <template #description>
-                    <span class="inbox-reader__hint">
+                    <span class="inline-flex flex-wrap items-center gap-1 text-xs text-tx-muted">
                       <TxKbd>J</TxKbd><TxKbd>K</TxKbd>{{ copy.noSelectionDesc }}
                     </span>
                   </template>
@@ -1844,808 +1948,3 @@ onBeforeUnmount(() => {
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.inbox {
-  display: grid;
-  height: 100%;
-  box-sizing: border-box;
-  grid-template-areas:
-    'head'
-    'chips'
-    'main';
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr);
-  padding: 14px 16px 16px;
-  background: var(--tx-bg-color, #fff);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-/* Header ---------------------------------------------------------------- */
-
-.inbox__head {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 14px;
-  grid-area: head;
-}
-
-.inbox__brand {
-  display: flex;
-  min-width: 0;
-  flex: none;
-  align-items: center;
-  gap: 10px;
-}
-
-.inbox__logo {
-  display: inline-flex;
-  width: 32px;
-  height: 32px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--tx-bui-accent, #0285ff) 12%, var(--tx-bg-color, #fff));
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 15px;
-}
-
-.inbox__brand-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.inbox__title {
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
-.inbox__subtitle {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.inbox__search {
-  min-width: 0;
-  max-width: 320px;
-  flex: 1;
-  margin-left: auto;
-}
-
-.inbox__search :deep(.tx-input) {
-  width: 100%;
-}
-
-.inbox__keys {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 12px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.inbox__key {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.inbox__chips {
-  min-width: 0;
-  padding-top: 10px;
-  grid-area: chips;
-}
-
-/* Main: one splitter, flush with the stage ------------------------------- */
-
-.inbox__main {
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-  margin-top: 6px;
-  overflow: hidden;
-  border-radius: 14px;
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  grid-area: main;
-}
-
-.inbox__main :deep(.tx-splitter) {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-.inbox__main :deep(.tx-splitter__bar)::before {
-  inset: 0 4px;
-  border-radius: 0;
-  background: var(--tx-border-color-lighter, #ebeef5);
-  opacity: 1;
-}
-
-.inbox__main :deep(.tx-splitter__bar:focus-visible)::before {
-  background: var(--tx-color-primary, #409eff);
-}
-
-.inbox__main :deep(.tx-splitter__grip) {
-  width: 5px;
-  height: 30px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--tx-border-color, #dcdfe6);
-  box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-.inbox__main :deep(.tx-splitter__pane) {
-  position: relative;
-  overflow: hidden;
-}
-
-/* List ------------------------------------------------------------------- */
-
-.inbox-list {
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-}
-
-.inbox-list__head {
-  display: flex;
-  height: 44px;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  padding: 0 10px 0 14px;
-  border-bottom: 1px solid var(--tx-border-color-lighter, #ebeef5);
-}
-
-.inbox-list__tools {
-  display: inline-flex;
-  margin-left: auto;
-}
-
-.inbox-list__title {
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.inbox-check {
-  color: var(--tx-color-primary, #409eff);
-}
-
-.inbox-list__body {
-  position: relative;
-  min-height: 0;
-  flex: 1;
-}
-
-.inbox-list__listbox {
-  position: absolute;
-  inset: 0;
-  outline: none;
-}
-
-.inbox-list__listbox:focus-visible {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tx-color-primary, #409eff) 45%, transparent);
-}
-
-.inbox-list__skeleton {
-  display: flex;
-  flex-direction: column;
-}
-
-.inbox-list__empty {
-  display: flex;
-  height: 100%;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-}
-
-.inbox-row {
-  position: relative;
-  display: flex;
-  width: 100%;
-  height: 100%;
-  box-sizing: border-box;
-  align-items: center;
-  gap: 12px;
-  /* Three 18px lines and two 2px gaps: exactly the 76px row TxVirtualList
-     positions by. */
-  padding: 9px 12px 9px 14px;
-  border-bottom: 1px solid var(--tx-border-color-extra-light, #f2f6fc);
-  cursor: pointer;
-}
-
-.inbox-row.is-skeleton {
-  height: 76px;
-  cursor: default;
-}
-
-.inbox-row__skeleton-lines {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.inbox-row:hover {
-  background: var(--tx-bui-hover, #f4f5f6);
-}
-
-.inbox-row.is-selected {
-  background: color-mix(in srgb, var(--tx-bui-accent, #0285ff) 9%, var(--tx-bg-color, #fff));
-  box-shadow: inset 2px 0 0 var(--tx-bui-accent, #0285ff);
-}
-
-.inbox-row__avatar {
-  position: relative;
-  display: inline-flex;
-  flex: none;
-  align-self: flex-start;
-  margin-top: 2px;
-}
-
-.inbox-row__dot {
-  position: absolute;
-  top: -3px;
-  left: -5px;
-  display: inline-flex;
-  border-radius: 999px;
-  box-shadow: 0 0 0 2px var(--tx-bg-color, #fff);
-}
-
-.inbox-row__text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.inbox-row__line {
-  display: flex;
-  height: 18px;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-}
-
-.inbox-row__sender,
-.inbox-row__subject,
-.inbox-row__snippet {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.inbox-row__sender {
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-}
-
-.inbox-row__clip {
-  flex: none;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-size: 12px;
-}
-
-.inbox-row__time {
-  flex: none;
-  margin-left: auto;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.inbox-row__subject {
-  font-size: 13px;
-  line-height: 18px;
-}
-
-.inbox-row__label :deep(.tx-tag) {
-  padding-top: 2px;
-  padding-bottom: 2px;
-}
-
-.inbox-row__snippet {
-  flex: 1;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.inbox-row.is-unread .inbox-row__sender {
-  color: var(--tx-text-color-primary, #303133);
-  font-weight: 600;
-}
-
-.inbox-row.is-unread .inbox-row__subject {
-  font-weight: 600;
-}
-
-.inbox-row.is-unread .inbox-row__time {
-  color: var(--tx-bui-accent-ink, #0170dd);
-}
-
-.inbox-row__label,
-.inbox-row__star {
-  display: inline-flex;
-  flex: none;
-}
-
-.inbox-row__star {
-  margin: -4px -4px -4px 0;
-}
-
-.inbox-row__star :deep(.tx-icon-button) {
-  color: var(--tx-text-color-placeholder, #a8abb2);
-}
-
-.inbox-row__star :deep(.tx-icon-button.is-pressed) {
-  background: transparent;
-  color: var(--tx-bui-orange, #ef720c);
-}
-
-.inbox-row__star :deep(.tx-icon-button__icon) {
-  font-size: 14px;
-}
-
-.inbox-empty-icon {
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-size: 28px;
-}
-
-/* Toast: hangs below the list header it reports into. */
-.inbox-list__toast {
-  position: absolute;
-  z-index: 3;
-  top: 0;
-  right: 10px;
-  left: 10px;
-  pointer-events: none;
-}
-
-.inbox-list__toast.is-open {
-  pointer-events: auto;
-}
-
-.inbox-toast {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.inbox-toast__icon {
-  flex: none;
-  color: var(--tx-bui-accent, #0285ff);
-  font-size: 15px;
-}
-
-.inbox-toast__text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.inbox-toast__title {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.inbox-toast__body {
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.inbox-toast__action,
-.inbox-toast__close {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  cursor: pointer;
-  font: inherit;
-}
-
-.inbox-toast__action {
-  padding: 3px 8px;
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.inbox-toast__action:hover {
-  background: var(--tx-bui-accent-tint, #e9f3ff);
-}
-
-.inbox-toast__close {
-  width: 22px;
-  height: 22px;
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.inbox-toast__close:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-}
-
-.inbox-toast__action:focus-visible,
-.inbox-toast__close:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-/* Reader ----------------------------------------------------------------- */
-
-.inbox-reader {
-  display: flex;
-  height: 100%;
-  box-sizing: border-box;
-  flex-direction: column;
-  background: var(--tx-bg-color, #fff);
-}
-
-.inbox-reader :deep(.tx-empty-state) {
-  margin: auto;
-}
-
-.inbox-reader__head {
-  display: flex;
-  min-height: 44px;
-  flex: none;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px 0 18px;
-}
-
-.inbox-reader__back {
-  display: inline-flex;
-  width: 28px;
-  height: 28px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  margin-left: -8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--tx-text-color-regular, #606266);
-  cursor: pointer;
-}
-
-.inbox-reader__back:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-}
-
-.inbox-reader__back:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-.inbox-reader__subject {
-  display: -webkit-box;
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.4;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.inbox-reader__head :deep(.tx-message-actions__btn.is-on) {
-  color: var(--tx-bui-orange, #ef720c);
-}
-
-.inbox-menu-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.inbox-reader__from {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 18px 12px;
-  border-bottom: 1px solid var(--tx-border-color-lighter, #ebeef5);
-}
-
-.inbox-reader__who {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.inbox-reader__line {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.inbox-reader__name {
-  flex: none;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.inbox-reader__address {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.inbox-reader__meta {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.inbox-reader__labels {
-  display: flex;
-  flex: none;
-  gap: 4px;
-}
-
-.inbox-reader__scroll {
-  min-height: 0;
-  flex: 1;
-  padding: 4px 18px 16px;
-  overflow-y: auto;
-}
-
-/* The reading pane is dense UI, not a docs page: body copy at 13px. */
-.inbox-reader__body :deep(.markdown-body) {
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.inbox-reader__body :deep(.markdown-body pre) {
-  padding: 10px 12px;
-}
-
-.inbox-reader__body :deep(.markdown-body h2) {
-  margin: 14px 0 6px;
-  font-size: 14px;
-}
-
-.inbox-reader__body :deep(.markdown-body table) {
-  margin: 10px 0;
-  font-size: 12px;
-}
-
-.inbox-reader__body :deep(.markdown-body th),
-.inbox-reader__body :deep(.markdown-body td) {
-  padding: 6px 10px;
-}
-
-.inbox-reader__section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 16px;
-}
-
-.inbox-reader__section-title {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.inbox-thread {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--tx-fill-color-lighter, #fafafa);
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-}
-
-.inbox-thread.is-mine {
-  background: color-mix(in srgb, var(--tx-bui-accent, #0285ff) 7%, var(--tx-bg-color, #fff));
-}
-
-.inbox-thread__head {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 12px;
-}
-
-.inbox-thread__head span {
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.inbox-thread__body {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-}
-
-.inbox-reader__spacer {
-  flex: 1;
-}
-
-.inbox-reader__composer {
-  flex: none;
-  padding: 10px 14px 14px;
-  border-top: 1px solid var(--tx-border-color-extra-light, #f2f6fc);
-}
-
-.inbox-reader__file {
-  display: none;
-}
-
-.inbox-reader__hint {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-size: 12px;
-}
-
-.inbox-compose {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 18px;
-}
-
-.inbox-compose__field {
-  display: grid;
-  align-items: center;
-  gap: 10px;
-  grid-template-columns: 56px minmax(0, 1fr);
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.inbox-nav__footer {
-  padding: 10px 10px 4px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-/* Layout ----------------------------------------------------------------- */
-
-@container template (max-width: 639px) {
-  .inbox {
-    padding: 12px;
-  }
-
-  .inbox__brand-text,
-  .inbox__compose-label {
-    display: none;
-  }
-
-  .inbox__search {
-    max-width: none;
-  }
-
-  .inbox__head :deep(.tx-button) {
-    min-width: 32px;
-  }
-
-  /* One pane at a time: the list fills the stage and the reader slides over
-     it. Same DOM as the split view, so selection and drafts carry across. */
-  .inbox__main :deep(.tx-splitter) {
-    position: relative;
-    display: block;
-  }
-
-  .inbox__main :deep(.tx-splitter__bar) {
-    display: none;
-  }
-
-  .inbox__main :deep(.tx-splitter__pane--a) {
-    height: 100%;
-  }
-
-  .inbox__main :deep(.tx-splitter__pane--b) {
-    position: absolute;
-    z-index: 4;
-    inset: 0;
-    transform: translateX(100%);
-    visibility: hidden;
-    transition:
-      transform 0.28s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)),
-      visibility 0.28s;
-  }
-
-  .inbox.is-reading .inbox__main :deep(.tx-splitter__pane--b) {
-    transform: none;
-    visibility: visible;
-  }
-
-  .inbox-reader__head {
-    padding-left: 12px;
-  }
-
-  .inbox-reader__from,
-  .inbox-reader__scroll {
-    padding-right: 12px;
-    padding-left: 12px;
-  }
-
-  .inbox-reader__labels,
-  .inbox-reader__address {
-    display: none;
-  }
-}
-
-@container template (min-width: 960px) {
-  .inbox {
-    column-gap: 14px;
-    grid-template-areas:
-      'nav head'
-      'nav main';
-    grid-template-columns: 216px minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    padding: 16px 18px 18px 12px;
-  }
-
-  .inbox__nav {
-    min-height: 0;
-    overflow-y: auto;
-    grid-area: nav;
-  }
-
-  .inbox__nav :deep(.tx-bui-sidebar-nav) {
-    --tx-bui-sidebar-nav-width: 100%;
-
-    min-height: 100%;
-    box-sizing: border-box;
-    background: transparent;
-    box-shadow: none;
-  }
-
-  .inbox__brand {
-    display: none;
-  }
-
-  .inbox__search {
-    max-width: 380px;
-    margin-left: 0;
-  }
-
-  .inbox__keys {
-    margin-left: auto;
-  }
-
-  .inbox__main {
-    margin-top: 12px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .inbox__main :deep(.tx-splitter__pane--b) {
-    transition: none;
-  }
-}
-</style>

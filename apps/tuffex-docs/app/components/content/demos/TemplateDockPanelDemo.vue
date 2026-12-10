@@ -119,6 +119,13 @@ const MEMBERS = [
   { id: 'tr', name: 'Tom Reed', bg: 'var(--tx-chart-categorical-4, #8d58ee)' },
 ] as const
 
+const COVER_GRADIENTS: Record<OutputItem['coverTheme'], string> = {
+  amber: 'radial-gradient(circle at 76% 18%, color-mix(in srgb, var(--tx-color-white) 48%, transparent), transparent 52%), linear-gradient(128deg, var(--tx-color-warning) 0%, color-mix(in srgb, var(--tx-color-warning) 82%, var(--tx-color-white)) 44%, var(--tx-status-chip-warning) 80%, color-mix(in srgb, var(--tx-status-chip-warning) 76%, var(--tx-color-black)) 100%)',
+  emerald: 'radial-gradient(circle at 80% 20%, color-mix(in srgb, var(--tx-color-white) 42%, transparent), transparent 52%), linear-gradient(132deg, color-mix(in srgb, var(--tx-status-chip-success) 82%, var(--tx-color-black)) 0%, var(--tx-status-chip-success) 48%, color-mix(in srgb, var(--tx-status-chip-success) 62%, var(--tx-color-black)) 100%)',
+  indigo: 'radial-gradient(circle at 78% 22%, color-mix(in srgb, var(--tx-color-white) 42%, transparent), transparent 54%), linear-gradient(132deg, var(--tx-status-chip-info) 0%, var(--tx-color-primary) 52%, color-mix(in srgb, var(--tx-status-chip-info) 62%, var(--tx-color-black)) 100%)',
+  slate: 'radial-gradient(circle at 78% 20%, color-mix(in srgb, var(--tx-color-white) 30%, transparent), transparent 54%), linear-gradient(132deg, color-mix(in srgb, var(--tx-status-chip-muted) 56%, var(--tx-color-black)) 0%, color-mix(in srgb, var(--tx-status-chip-muted) 78%, var(--tx-color-black)) 54%, color-mix(in srgb, var(--tx-status-chip-muted) 40%, var(--tx-color-black)) 100%)',
+}
+
 const PROJECTS: ProjectSeed[] = [
   {
     id: 'billing',
@@ -1747,45 +1754,55 @@ defineExpose({ resetDemo })
     <template #default="{ width: frameW, height: frameH }">
       <StageSize :width="frameW" :height="frameH" @resize="onStageResize" />
       <div
-        class="dp-shell"
-        :class="{ 'is-dragging': isDragging, 'is-narrow': isNarrow, 'is-wide': isWide }"
+        class="relative flex h-full min-h-0 select-none flex-col overflow-hidden bg-tx-canvas text-[13px] leading-[1.45] text-tx-primary"
+        :class="isDragging && 'cursor-grabbing'"
         @keydown="onRootKeydown"
       >
         <!-- Top workspace tab chrome -->
-        <header class="dp-chrome">
-          <div v-if="isWide" class="dp-chrome__lights" aria-hidden="true">
-            <span class="dp-chrome__dot" />
-            <span class="dp-chrome__dot" />
-            <span class="dp-chrome__dot" />
+        <header class="flex h-10 shrink-0 items-center gap-2 px-2.5 pb-0 pt-1.5">
+          <div v-if="isWide" class="inline-flex items-center gap-1.5 pb-1.5 pl-0.5 pr-1 pt-0" aria-hidden="true">
+            <span class="h-[9px] w-[9px] rounded-full bg-[var(--tx-border-color)]" />
+            <span class="h-[9px] w-[9px] rounded-full bg-[var(--tx-border-color)]" />
+            <span class="h-[9px] w-[9px] rounded-full bg-[var(--tx-border-color)]" />
           </div>
 
-          <div v-if="isWide" class="dp-chrome__assistant" aria-hidden="true">
+          <div v-if="isWide" class="inline-flex items-center gap-2 pb-1.5 text-xs text-tx-subtle" aria-hidden="true">
             <span class="i-carbon-side-panel-open" />
-            <span class="dp-chrome__assistant-pill">
+            <span class="inline-flex items-center gap-[5px] rounded-md px-2 py-[3px] font-medium text-tx-regular">
               <span class="i-carbon-bot" />
               {{ copy.assistant }}
             </span>
           </div>
 
-          <div class="dp-tabs" role="tablist" :aria-label="copy.frameTitle">
+          <div class="flex min-w-0 flex-1 items-end gap-1 overflow-hidden" role="tablist" :aria-label="copy.frameTitle">
             <button
               v-for="tab in PROJECTS"
               :key="tab.id"
               type="button"
               role="tab"
-              class="dp-tab"
-              :class="{ 'is-active': activeProjectId === tab.id }"
+              class="inline-flex h-8 max-w-[172px] min-w-0 cursor-pointer items-center gap-[7px] whitespace-nowrap rounded-t-lg border-0 px-2.5 text-xs font-medium [font-family:inherit] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--tx-color-primary)]"
+              :class="activeProjectId === tab.id
+                ? 'bg-tx-base text-tx-primary [box-shadow:0_-1px_0_0_var(--tx-border-color-lighter),-1px_0_0_0_var(--tx-border-color-lighter),1px_0_0_0_var(--tx-border-color-lighter)]'
+                : 'bg-transparent text-tx-subtle hover:bg-[color-mix(in_srgb,var(--tx-fill-color-light)_75%,transparent)] hover:text-tx-regular'"
               :aria-selected="activeProjectId === tab.id"
               @click="selectProject(tab.id)"
             >
               <TxIconChip :size="14" :tone="tab.tabTone" :radius="4" />
-              <span class="dp-tab__label">{{ L(tab.tabLabel) }}</span>
-              <span v-if="activeProjectId === tab.id" class="dp-tab__close i-carbon-close" aria-hidden="true" />
+              <span class="min-w-0 truncate">{{ L(tab.tabLabel) }}</span>
+              <span v-if="activeProjectId === tab.id" class="i-carbon-close shrink-0 text-xs text-tx-muted" aria-hidden="true" />
             </button>
           </div>
 
-          <div class="dp-chrome__right">
-            <span class="dp-hint" :class="{ 'is-armed': dockPreviewArmed }">
+          <div class="inline-flex shrink-0 items-center gap-1.5 pb-1.5">
+            <span
+              class="items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium"
+              :class="[
+                frameW > 0 && frameW < 640 ? 'hidden' : 'inline-flex',
+                dockPreviewArmed
+                  ? 'bg-tx-primary-soft text-[color-mix(in_srgb,var(--tx-color-primary)_55%,var(--tx-text-color-primary))]'
+                  : 'bg-tx-tint text-tx-subtle',
+              ]"
+            >
               {{ statusHintText }}
             </span>
             <TxTooltip :content="copy.replay">
@@ -1800,18 +1817,22 @@ defineExpose({ resetDemo })
         </header>
 
         <!-- Main workspace surface: Chat | Open File | Docked Right Column + Floating Overlay -->
-        <div ref="workspaceRef" class="dp-workspace">
+        <div
+          ref="workspaceRef"
+          class="relative mx-1.5 mb-1.5 mt-0 flex min-h-0 flex-1 overflow-hidden rounded-[10px] bg-tx-base [box-shadow:0_0_0_1px_var(--tx-border-color-lighter)]"
+          :class="isDragging ? 'select-none' : 'select-text'"
+        >
           <!-- Column 1: Chat / Thread -->
-          <section class="dp-chat">
-            <div class="dp-chat__bar">
-              <div class="dp-chat__crumb">
-                <span class="dp-chat__mark" :class="project.markIcon" aria-hidden="true" />
-                <span class="dp-chat__project">{{ L(project.tabLabel) }}</span>
-                <span class="dp-chat__sep i-carbon-chevron-right" aria-hidden="true" />
-                <span class="dp-chat__topic">{{ L(project.topic) }}</span>
+          <section class="flex min-h-0 min-w-0 flex-1 flex-col bg-tx-base">
+            <div class="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-b-solid border-tx-subtle py-0 pl-3.5 pr-3">
+              <div class="inline-flex min-w-0 items-center gap-1.5 text-[12.5px]">
+                <span class="shrink-0 text-sm text-tx-brand" :class="project.markIcon" aria-hidden="true" />
+                <span class="whitespace-nowrap font-semibold text-tx-primary">{{ L(project.tabLabel) }}</span>
+                <span class="i-carbon-chevron-right shrink-0 text-xs text-tx-muted" aria-hidden="true" />
+                <span class="min-w-0 truncate text-tx-subtle">{{ L(project.topic) }}</span>
               </div>
 
-              <div class="dp-chat__actions">
+              <div class="inline-flex shrink-0 items-center gap-1.5">
                 <TxAvatarGroup v-if="isWide" :max="3" :size="20" :overlap="6">
                   <TxAvatar
                     v-for="member in MEMBERS"
@@ -1833,7 +1854,7 @@ defineExpose({ resetDemo })
                 </TxTooltip>
 
                 <TxTooltip :content="copy.togglePanel">
-                  <span class="dp-panel-trigger">
+                  <span class="relative inline-flex">
                     <TxIconButton
                       :icon="panelMode === 'docked' ? 'i-carbon-open-panel-filled-right' : 'i-carbon-open-panel-right'"
                       :label="copy.togglePanel"
@@ -1843,7 +1864,7 @@ defineExpose({ resetDemo })
                     />
                     <span
                       v-if="remainingNeeds > 0 && panelMode !== 'docked'"
-                      class="dp-panel-trigger__dot"
+                      class="pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-tx-primary [box-shadow:0_0_0_1.5px_var(--tx-bg-color)]"
                       aria-hidden="true"
                     />
                   </span>
@@ -1851,17 +1872,19 @@ defineExpose({ resetDemo })
               </div>
             </div>
 
-            <div class="dp-chat__stream">
+            <div class="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-5 py-[18px]">
               <article
                 v-for="msg in allMessages"
                 :key="msg.id"
-                class="dp-msg"
-                :class="`is-${msg.role}`"
+                class="flex max-w-[560px] flex-col gap-2"
+                :class="msg.role === 'user'
+                  ? 'self-start rounded-xl bg-tx-tint px-[13px] py-2.5 text-tx-primary'
+                  : 'text-tx-regular'"
               >
-                <p class="dp-msg__text">
+                <p class="m-0 text-pretty">
                   {{ L(msg.text) }}
                 </p>
-                <ul v-if="msg.bullets?.length" class="dp-msg__list">
+                <ul v-if="msg.bullets?.length" class="m-0 flex list-disc flex-col gap-1 pl-4 text-[12.5px] text-tx-regular">
                   <li v-for="(bullet, bIdx) in msg.bullets" :key="bIdx">
                     {{ L(bullet) }}
                   </li>
@@ -1869,29 +1892,34 @@ defineExpose({ resetDemo })
                 <button
                   v-if="msg.artifactId"
                   type="button"
-                  class="dp-inline-card"
-                  :class="{ 'is-open': openFileId === msg.artifactId }"
+                  class="flex w-full max-w-[340px] cursor-pointer items-center gap-2.5 rounded-[10px] border-0 px-[11px] py-2 text-left text-[13px] leading-[1.45] text-inherit [font-family:inherit] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tx-color-primary)]"
+                  :class="openFileId === msg.artifactId
+                    ? 'bg-tx-primary-soft [box-shadow:inset_0_0_0_1px_color-mix(in_srgb,var(--tx-color-primary)_36%,transparent)]'
+                    : 'bg-tx-base [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)] hover:bg-tx-recessed hover:[box-shadow:inset_0_0_0_1px_var(--tx-border-color-light)]'"
                   @click="openOutput(msg.artifactId)"
                 >
                   <template v-for="art in project.outputs.filter(o => o.id === msg.artifactId)" :key="art.id">
                     <TxIconChip :size="22" :tone="art.tone" variant="soft" :radius="6">
                       <span :class="art.icon" />
                     </TxIconChip>
-                    <span class="dp-inline-card__meta">
-                      <span class="dp-inline-card__title">{{ L(art.title) }}</span>
-                      <span class="dp-inline-card__sub">{{ L(art.subtitle) }}</span>
+                    <span class="flex min-w-0 flex-1 flex-col gap-px">
+                      <span class="truncate text-[12.5px] font-medium text-tx-primary">{{ L(art.title) }}</span>
+                      <span class="text-[11px] text-tx-subtle">{{ L(art.subtitle) }}</span>
                     </span>
-                    <span class="dp-inline-card__action">{{ copy.openPreview }}</span>
+                    <span class="shrink-0 text-[11px] font-medium text-tx-brand">{{ copy.openPreview }}</span>
                   </template>
                 </button>
               </article>
             </div>
 
-            <form class="dp-composer" @submit.prevent="sendPrompt">
+            <form
+              class="mx-4 mb-3.5 mt-0 flex shrink-0 items-center gap-2 rounded-[11px] bg-tx-recessed py-1.5 pl-3 pr-2 [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)] focus-within:[box-shadow:inset_0_0_0_1.5px_var(--tx-color-primary)]"
+              @submit.prevent="sendPrompt"
+            >
               <input
                 v-model="draft"
                 type="text"
-                class="dp-composer__input"
+                class="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-tx-primary outline-none [font-family:inherit] placeholder:text-tx-muted"
                 :placeholder="copy.promptPlaceholder"
                 :aria-label="copy.promptPlaceholder"
               >
@@ -1907,159 +1935,176 @@ defineExpose({ resetDemo })
 
           <!-- Column 2: Open File Preview (sits smoothly between chat and docked panel) -->
           <div
-            class="dp-file-slot"
-            :class="{ 'is-open': Boolean(activeFile), 'is-overlay': isNarrow && Boolean(activeFile) }"
+            class="h-full shrink-0 overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+            :class="isNarrow && activeFile
+              ? 'absolute inset-0 z-[12] w-full bg-tx-base'
+              : activeFile
+                ? 'relative border-l border-l-solid border-tx-subtle'
+                : 'relative'"
             :style="!isNarrow ? { width: activeFile ? `${fileColumnWidth}px` : '0px' } : undefined"
           >
-            <section
-              v-if="activeFile"
-              class="dp-file"
-              :style="!isNarrow ? { width: `${fileColumnWidth}px` } : undefined"
-              :aria-label="L(activeFile.title)"
+            <Transition
+              enter-active-class="transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:duration-0"
+              enter-from-class="opacity-0 translate-x-3"
+              enter-to-class="opacity-100 translate-x-0"
             >
-              <div class="dp-file__bar">
-                <span class="dp-file__pill">
-                  <span class="dp-file__pill-icon" :class="activeFile.icon" aria-hidden="true" />
-                  <span class="dp-file__pill-title">{{ L(activeFile.title) }}</span>
-                  <button
-                    type="button"
-                    class="dp-file__pill-close"
-                    :aria-label="copy.closeFile"
-                    @click="closeOutput"
-                  >
-                    <span class="i-carbon-close" aria-hidden="true" />
-                  </button>
-                </span>
-
-                <div class="dp-file__tools">
-                  <TxTooltip :content="copy.share">
-                    <TxIconButton
-                      icon="i-carbon-share"
-                      :label="copy.share"
-                      size="xs"
-                      @click="showToast(copy.sharedToast(L(activeFile.title)))"
-                    />
-                  </TxTooltip>
-                  <TxTooltip :content="copy.download">
-                    <TxIconButton
-                      icon="i-carbon-download"
-                      :label="copy.download"
-                      size="xs"
-                      @click="showToast(copy.exportedToast(L(activeFile.title)))"
-                    />
-                  </TxTooltip>
-                </div>
-              </div>
-
-              <div class="dp-file__body">
-                <div class="dp-cover" :class="`is-${activeFile.coverTheme}`">
-                  <span class="dp-cover__chip">
-                    <span :class="activeFile.icon" aria-hidden="true" />
-                    {{ L(activeFile.title) }}
+              <section
+                v-if="activeFile"
+                class="flex h-full min-h-0 flex-col bg-tx-base"
+                :style="!isNarrow ? { width: `${fileColumnWidth}px` } : undefined"
+                :aria-label="L(activeFile.title)"
+              >
+                <div class="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-b-solid border-tx-subtle py-0 pl-3 pr-2.5">
+                  <span class="inline-flex max-w-[75%] min-w-0 items-center gap-1.5 rounded-[7px] bg-tx-tint py-[3px] pl-2 pr-1.5 text-xs font-medium text-tx-primary">
+                    <span class="shrink-0 text-[13px] text-tx-brand" :class="activeFile.icon" aria-hidden="true" />
+                    <span class="min-w-0 truncate">{{ L(activeFile.title) }}</span>
+                    <button
+                      type="button"
+                      class="inline-flex h-[18px] w-[18px] shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 text-tx-subtle hover:bg-[var(--tx-border-color-lighter)] hover:text-tx-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                      :aria-label="copy.closeFile"
+                      @click="closeOutput"
+                    >
+                      <span class="i-carbon-close" aria-hidden="true" />
+                    </button>
                   </span>
-                  <div class="dp-cover__headline">
-                    <span class="dp-cover__eyebrow">{{ L(activeFile.subtitle) }}</span>
-                    <strong class="dp-cover__title">{{ L(activeFile.title) }}</strong>
+
+                  <div class="inline-flex shrink-0 items-center gap-1">
+                    <TxTooltip :content="copy.share">
+                      <TxIconButton
+                        icon="i-carbon-share"
+                        :label="copy.share"
+                        size="xs"
+                        @click="showToast(copy.sharedToast(L(activeFile.title)))"
+                      />
+                    </TxTooltip>
+                    <TxTooltip :content="copy.download">
+                      <TxIconButton
+                        icon="i-carbon-download"
+                        :label="copy.download"
+                        size="xs"
+                        @click="showToast(copy.exportedToast(L(activeFile.title)))"
+                      />
+                    </TxTooltip>
                   </div>
                 </div>
 
-                <p class="dp-file__summary">
-                  {{ L(activeFile.summary) }}
-                </p>
-
-                <div class="dp-metrics">
-                  <div v-for="(metric, mIdx) in activeFile.metrics" :key="mIdx" class="dp-metric">
-                    <div class="dp-metric__head">
-                      <span class="dp-metric__label">{{ L(metric.label) }}</span>
-                      <span class="dp-metric__val">{{ metric.value }}</span>
-                    </div>
-                    <div class="dp-metric__track" aria-hidden="true">
-                      <span class="dp-metric__fill" :style="{ width: `${metric.pct}%` }" />
+                <div class="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-3.5">
+                  <div
+                    class="relative flex h-[152px] shrink-0 flex-col justify-between overflow-hidden rounded-[10px] px-3.5 pb-4 pt-3 text-[var(--tx-status-chip-on)]"
+                    :style="{ backgroundImage: COVER_GRADIENTS[activeFile.coverTheme] }"
+                  >
+                    <span class="inline-flex items-center gap-[5px] self-start rounded-md bg-[color-mix(in_srgb,var(--tx-color-black)_22%,transparent)] px-2 py-[3px] text-[11px] font-medium">
+                      <span :class="activeFile.icon" aria-hidden="true" />
+                      {{ L(activeFile.title) }}
+                    </span>
+                    <div class="mb-3 flex flex-col items-center gap-[3px] text-center">
+                      <span class="text-[11px] opacity-[0.88]">{{ L(activeFile.subtitle) }}</span>
+                      <strong class="text-balance text-xl font-semibold tracking-[-0.01em]">{{ L(activeFile.title) }}</strong>
                     </div>
                   </div>
-                </div>
 
-                <ul class="dp-file__notes">
-                  <li v-for="(note, nIdx) in activeFile.notes" :key="nIdx">
-                    {{ L(note) }}
-                  </li>
-                </ul>
-              </div>
-            </section>
+                  <p class="m-0 text-pretty text-[12.5px] text-tx-regular">
+                    {{ L(activeFile.summary) }}
+                  </p>
+
+                  <div class="flex flex-col gap-[9px]">
+                    <div v-for="(metric, mIdx) in activeFile.metrics" :key="mIdx" class="flex flex-col gap-1">
+                      <div class="flex items-center justify-between gap-2 text-xs">
+                        <span class="min-w-0 truncate text-tx-regular">{{ L(metric.label) }}</span>
+                        <span class="shrink-0 font-medium tabular-nums text-tx-primary">{{ metric.value }}</span>
+                      </div>
+                      <div class="h-[5px] overflow-hidden rounded-full bg-tx-tint" aria-hidden="true">
+                        <span class="block h-full rounded-full bg-tx-primary" :style="{ width: `${metric.pct}%` }" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <ul class="mx-0 mb-0 mt-0.5 flex list-disc flex-col gap-1.5 pl-4 text-xs text-tx-subtle">
+                    <li v-for="(note, nIdx) in activeFile.notes" :key="nIdx">
+                      {{ L(note) }}
+                    </li>
+                  </ul>
+                </div>
+              </section>
+            </Transition>
           </div>
 
           <!-- Column 3: Docked Right Column Slot (opens on edge-drag preview OR docked mode) -->
           <aside
             ref="dockSlotRef"
-            class="dp-dock-slot"
-            :class="{
-              'is-open': dockSlotOpen,
-              'is-preview': panelMode === 'floating' && dockPreviewArmed,
-              'is-settling': settlingToDock,
-              'is-closing': dockClosingSnapshot,
-            }"
+            class="relative h-full shrink-0 overflow-hidden bg-tx-base transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+            :class="dockSlotOpen
+              ? (panelMode === 'floating' && dockPreviewArmed
+                ? 'border-l border-l-solid [border-left-color:color-mix(in_srgb,var(--tx-color-primary)_32%,var(--tx-border-color-lighter))]'
+                : 'border-l border-l-solid border-tx-subtle')
+              : ''"
             :style="{ width: dockSlotOpen ? `${dockColumnWidth}px` : '0px' }"
             :aria-hidden="!dockSlotOpen"
           >
             <!-- Translucent ghost preview shown beneath the floating card while dragging past edge -->
             <div
               v-if="panelMode === 'floating' && (dockPreviewArmed || settlingToDock)"
-              class="dp-panel dp-panel--ghost"
+              class="pointer-events-none relative flex h-full min-h-0 flex-col bg-tx-base text-tx-primary transition-opacity duration-[220ms] ease-out motion-reduce:transition-none"
+              :class="settlingToDock ? 'opacity-0' : 'opacity-[0.36]'"
               :style="{ width: `${dockColumnWidth}px` }"
               aria-hidden="true"
             >
-              <div class="dp-panel__head">
-                <div class="dp-panel__title">
-                  <span class="dp-panel__mark" :class="project.markIcon" />
-                  <span>{{ L(project.tabLabel) }}</span>
+              <div class="flex h-11 shrink-0 items-center justify-between gap-2 py-0 pl-[13px] pr-2.5">
+                <div class="inline-flex min-w-0 items-center gap-[7px] text-[13px] font-semibold">
+                  <span class="shrink-0 text-sm text-tx-brand" :class="project.markIcon" />
+                  <span class="min-w-0 truncate">{{ L(project.tabLabel) }}</span>
                 </div>
-                <div class="dp-panel__head-actions">
-                  <span class="dp-ghost-icon i-carbon-search" />
-                  <span class="dp-ghost-icon i-carbon-popup" />
-                </div>
-              </div>
-
-              <div class="dp-panel__section">
-                <div class="dp-row">
-                  <span class="dp-row__icon i-carbon-mail-all" />
-                  <span class="dp-row__label">{{ copy.needsYou }}</span>
-                  <span class="dp-row__right">
-                    <span class="dp-blue-dot" />
-                    <span class="dp-row__count">{{ remainingNeeds }}</span>
+                <div class="inline-flex shrink-0 items-center gap-0.5">
+                  <span class="inline-flex h-6 w-6 items-center justify-center text-sm text-tx-subtle">
+                    <span class="i-carbon-search" />
+                  </span>
+                  <span class="inline-flex h-6 w-6 items-center justify-center text-sm text-tx-subtle">
+                    <span class="i-carbon-popup" />
                   </span>
                 </div>
-                <div class="dp-row">
-                  <span class="dp-row__icon i-carbon-in-progress" />
-                  <span class="dp-row__label">{{ copy.activeTasks }}</span>
-                  <span class="dp-row__count">+{{ project.activeCount - 3 }}</span>
+              </div>
+
+              <div class="flex flex-col gap-0.5 px-2 pb-2.5 pt-1.5">
+                <div class="flex min-h-[30px] items-center gap-2 rounded-[7px] px-1.5 py-1 text-left text-[12.5px] text-tx-primary">
+                  <span class="i-carbon-mail-all shrink-0 text-sm text-tx-subtle" />
+                  <span class="min-w-0 flex-1 truncate">{{ copy.needsYou }}</span>
+                  <span class="inline-flex shrink-0 items-center gap-[5px]">
+                    <span class="h-1.5 w-1.5 rounded-full bg-tx-primary" />
+                    <span class="text-xs font-medium tabular-nums text-tx-primary">{{ remainingNeeds }}</span>
+                  </span>
                 </div>
-                <div class="dp-row">
-                  <span class="dp-row__icon i-carbon-group" />
-                  <span class="dp-row__label">{{ copy.members }}</span>
+                <div class="flex min-h-[30px] items-center gap-2 rounded-[7px] px-1.5 py-1 text-left text-[12.5px] text-tx-primary">
+                  <span class="i-carbon-in-progress shrink-0 text-sm text-tx-subtle" />
+                  <span class="min-w-0 flex-1 truncate">{{ copy.activeTasks }}</span>
+                  <span class="text-xs font-medium tabular-nums text-tx-primary">+{{ project.activeCount - 3 }}</span>
+                </div>
+                <div class="flex min-h-[30px] items-center gap-2 rounded-[7px] px-1.5 py-1 text-left text-[12.5px] text-tx-primary">
+                  <span class="i-carbon-group shrink-0 text-sm text-tx-subtle" />
+                  <span class="min-w-0 flex-1 truncate">{{ copy.members }}</span>
                 </div>
               </div>
 
-              <div class="dp-panel__section">
-                <div class="dp-panel__sec-label">
-                  {{ copy.outputs }} <span>{{ project.outputsTotal }}</span>
+              <div class="flex flex-col gap-0.5 border-t border-t-solid border-tx-subtle px-2 py-2.5">
+                <div class="flex items-center gap-[5px] px-1.5 pb-1 pt-0 text-[11px] font-medium text-tx-subtle">
+                  {{ copy.outputs }} <span class="tabular-nums text-tx-muted">{{ project.outputsTotal }}</span>
                 </div>
-                <div v-for="item in project.outputs" :key="item.id" class="dp-row">
+                <div v-for="item in project.outputs" :key="item.id" class="flex min-h-[30px] items-center gap-2 rounded-[7px] px-1.5 py-1 text-left text-[12.5px] text-tx-primary">
                   <TxIconChip :size="16" :tone="item.tone" variant="soft" :radius="4">
                     <span :class="item.icon" />
                   </TxIconChip>
-                  <span class="dp-row__label">{{ L(item.title) }}</span>
-                  <span class="dp-row__age">{{ L(item.age) }}</span>
+                  <span class="min-w-0 flex-1 truncate">{{ L(item.title) }}</span>
+                  <span class="shrink-0 text-[11px] tabular-nums text-tx-muted">{{ L(item.age) }}</span>
                 </div>
               </div>
 
-              <div class="dp-panel__section">
-                <div class="dp-panel__sec-label">
-                  {{ copy.sources }} <span>{{ project.sourcesTotal }}</span>
+              <div class="flex flex-col gap-0.5 border-t border-t-solid border-tx-subtle px-2 py-2.5">
+                <div class="flex items-center gap-[5px] px-1.5 pb-1 pt-0 text-[11px] font-medium text-tx-subtle">
+                  {{ copy.sources }} <span class="tabular-nums text-tx-muted">{{ project.sourcesTotal }}</span>
                 </div>
-                <div v-for="src in project.sources" :key="src.id" class="dp-row">
-                  <span class="dp-row__icon" :class="src.icon" />
-                  <span class="dp-row__label">{{ L(src.name) }}</span>
-                  <span v-if="src.live" class="dp-row__live">{{ copy.live }}</span>
+                <div v-for="src in project.sources" :key="src.id" class="flex min-h-[30px] items-center gap-2 rounded-[7px] px-1.5 py-1 text-left text-[12.5px] text-tx-primary">
+                  <span class="shrink-0 text-sm text-tx-subtle" :class="src.icon" />
+                  <span class="min-w-0 flex-1 truncate">{{ L(src.name) }}</span>
+                  <span v-if="src.live" class="shrink-0 text-[11px] font-medium text-tx-subtle">{{ copy.live }}</span>
                 </div>
               </div>
             </div>
@@ -2067,23 +2112,30 @@ defineExpose({ resetDemo })
             <!-- Live docked Project Panel (also stays mounted briefly during slide-out on undock) -->
             <div
               v-else-if="panelMode === 'docked' || dockClosingSnapshot"
-              class="dp-panel dp-panel--docked"
+              class="relative flex h-full min-h-0 flex-col bg-tx-base text-tx-primary"
+              :class="dockClosingSnapshot && 'translate-x-[18px] opacity-[0.72] transition-[transform,opacity] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'"
               :style="{ width: `${dockColumnWidth}px` }"
             >
               <!-- Drag seam on left edge of docked panel to pull back into float -->
               <div
-                class="dp-dock-seam"
+                class="group absolute inset-y-0 left-0 z-[4] flex w-2 cursor-ew-resize items-center pl-px"
                 :title="copy.dockEdgeAria"
                 aria-hidden="true"
                 @pointerdown="onDockedDragStart"
-              />
+              >
+                <span class="h-9 w-[3px] rounded-full bg-[var(--tx-border-color)] opacity-0 transition-opacity duration-150 group-hover:opacity-100 motion-reduce:transition-none" />
+              </div>
 
-              <div class="dp-panel__head is-draggable" @pointerdown="onDockedDragStart">
-                <div class="dp-panel__title">
-                  <span class="dp-panel__mark" :class="project.markIcon" aria-hidden="true" />
-                  <span>{{ L(project.tabLabel) }}</span>
+              <div
+                class="flex h-11 shrink-0 items-center justify-between gap-2 py-0 pl-[13px] pr-2.5"
+                :class="isDragging ? 'cursor-grabbing' : 'cursor-grab'"
+                @pointerdown="onDockedDragStart"
+              >
+                <div class="inline-flex min-w-0 items-center gap-[7px] text-[13px] font-semibold">
+                  <span class="shrink-0 text-sm text-tx-brand" :class="project.markIcon" aria-hidden="true" />
+                  <span class="min-w-0 truncate">{{ L(project.tabLabel) }}</span>
                 </div>
-                <div class="dp-panel__head-actions">
+                <div class="inline-flex shrink-0 items-center gap-0.5">
                   <TxTooltip :content="copy.searchOutputs">
                     <TxIconButton
                       icon="i-carbon-search"
@@ -2104,49 +2156,53 @@ defineExpose({ resetDemo })
                 </div>
               </div>
 
-              <div v-if="searchOpen" class="dp-panel__search">
+              <div v-if="searchOpen" class="shrink-0 px-2.5 pb-2 pt-0">
                 <input
                   v-model="searchQuery"
                   type="search"
-                  class="dp-panel__search-input"
+                  class="h-7 w-full rounded-[7px] border-0 bg-tx-tint px-[9px] text-xs text-tx-primary [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)] outline-none [font-family:inherit] focus:[box-shadow:inset_0_0_0_1.5px_var(--tx-color-primary)]"
                   :placeholder="copy.searchPlaceholder"
                   :aria-label="copy.searchPlaceholder"
                 >
               </div>
 
-              <div class="dp-panel__scroll">
-                <div class="dp-panel__section">
+              <div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
+                <div class="flex flex-col gap-0.5 px-2 pb-2.5 pt-1.5">
                   <button
                     type="button"
-                    class="dp-row is-button"
+                    class="flex min-h-[30px] w-full cursor-pointer items-center gap-2 rounded-[7px] border-0 bg-transparent px-1.5 py-1 text-left text-[12.5px] text-tx-primary [font-family:inherit] hover:bg-tx-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--tx-color-primary)]"
                     :aria-expanded="needsExpanded"
                     @click="needsExpanded = !needsExpanded"
                   >
-                    <span class="dp-row__icon i-carbon-mail-all" aria-hidden="true" />
-                    <span class="dp-row__label">{{ copy.needsYou }}</span>
-                    <span class="dp-row__right">
-                      <span v-if="remainingNeeds > 0" class="dp-blue-dot" aria-hidden="true" />
-                      <span class="dp-row__count">{{ remainingNeeds }}</span>
+                    <span class="i-carbon-mail-all shrink-0 text-sm text-tx-subtle" aria-hidden="true" />
+                    <span class="min-w-0 flex-1 truncate">{{ copy.needsYou }}</span>
+                    <span class="inline-flex shrink-0 items-center gap-[5px]">
+                      <span v-if="remainingNeeds > 0" class="h-1.5 w-1.5 rounded-full bg-tx-primary" aria-hidden="true" />
+                      <span class="text-xs font-medium tabular-nums text-tx-primary">{{ remainingNeeds }}</span>
                     </span>
                   </button>
 
-                  <div v-if="needsExpanded" class="dp-needs-list">
+                  <div v-if="needsExpanded" class="flex flex-col gap-0.5 pb-1.5 pl-6 pr-1 pt-0.5">
                     <button
                       v-for="(need, nIdx) in project.needsItems"
                       :key="nIdx"
                       type="button"
-                      class="dp-need-item"
-                      :class="{ 'is-done': resolvedNeeds[`${project.id}:${nIdx}`] }"
+                      class="flex w-full cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 py-1 text-left text-[11.5px] [font-family:inherit] hover:bg-tx-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--tx-color-primary)]"
+                      :class="resolvedNeeds[`${project.id}:${nIdx}`] ? 'text-tx-muted line-through' : 'text-tx-regular'"
                       @click="toggleNeedResolved(nIdx)"
                     >
-                      <span class="dp-need-item__check i-carbon-checkmark-outline" aria-hidden="true" />
+                      <span
+                        class="i-carbon-checkmark-outline shrink-0 text-[13px]"
+                        :class="resolvedNeeds[`${project.id}:${nIdx}`] ? 'text-tx-success' : 'text-tx-brand'"
+                        aria-hidden="true"
+                      />
                       <span>{{ L(need) }}</span>
                     </button>
                   </div>
 
-                  <div class="dp-row">
-                    <span class="dp-row__icon i-carbon-in-progress" aria-hidden="true" />
-                    <span class="dp-row__label">{{ copy.activeTasks }}</span>
+                  <div class="flex min-h-[30px] items-center gap-2 rounded-[7px] px-1.5 py-1 text-left text-[12.5px] text-tx-primary">
+                    <span class="i-carbon-in-progress shrink-0 text-sm text-tx-subtle" aria-hidden="true" />
+                    <span class="min-w-0 flex-1 truncate">{{ copy.activeTasks }}</span>
                     <TxAvatarGroup :max="3" :size="20" :overlap="5">
                       <TxAvatar
                         v-for="member in MEMBERS"
@@ -2158,9 +2214,9 @@ defineExpose({ resetDemo })
                     </TxAvatarGroup>
                   </div>
 
-                  <div class="dp-row">
-                    <span class="dp-row__icon i-carbon-group" aria-hidden="true" />
-                    <span class="dp-row__label">{{ copy.members }}</span>
+                  <div class="flex min-h-[30px] items-center gap-2 rounded-[7px] px-1.5 py-1 text-left text-[12.5px] text-tx-primary">
+                    <span class="i-carbon-group shrink-0 text-sm text-tx-subtle" aria-hidden="true" />
+                    <span class="min-w-0 flex-1 truncate">{{ copy.members }}</span>
                     <TxAvatarGroup :max="3" :size="20" :overlap="5">
                       <TxAvatar
                         v-for="member in MEMBERS.slice(2)"
@@ -2173,38 +2229,38 @@ defineExpose({ resetDemo })
                   </div>
                 </div>
 
-                <div class="dp-panel__section">
-                  <div class="dp-panel__sec-label">
-                    {{ copy.outputs }} <span>{{ project.outputsTotal }}</span>
+                <div class="flex flex-col gap-0.5 border-t border-t-solid border-tx-subtle px-2 py-2.5">
+                  <div class="flex items-center gap-[5px] px-1.5 pb-1 pt-0 text-[11px] font-medium text-tx-subtle">
+                    {{ copy.outputs }} <span class="tabular-nums text-tx-muted">{{ project.outputsTotal }}</span>
                   </div>
                   <button
                     v-for="item in filteredOutputs"
                     :key="item.id"
                     type="button"
-                    class="dp-row is-button"
-                    :class="{ 'is-selected': openFileId === item.id }"
+                    class="flex min-h-[30px] w-full cursor-pointer items-center gap-2 rounded-[7px] border-0 px-1.5 py-1 text-left text-[12.5px] text-tx-primary [font-family:inherit] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--tx-color-primary)]"
+                    :class="openFileId === item.id ? 'bg-tx-primary-soft' : 'bg-transparent hover:bg-tx-tint'"
                     @click="openOutput(item.id)"
                   >
                     <TxIconChip :size="16" :tone="item.tone" variant="soft" :radius="4">
                       <span :class="item.icon" />
                     </TxIconChip>
-                    <span class="dp-row__label">{{ L(item.title) }}</span>
-                    <span class="dp-row__age">{{ L(item.age) }}</span>
+                    <span class="min-w-0 flex-1 truncate">{{ L(item.title) }}</span>
+                    <span class="shrink-0 text-[11px] tabular-nums text-tx-muted">{{ L(item.age) }}</span>
                   </button>
-                  <p v-if="searchQuery && !filteredOutputs.length" class="dp-panel__empty">
+                  <p v-if="searchQuery && !filteredOutputs.length" class="mx-1.5 my-1 text-xs text-tx-muted">
                     {{ copy.noMatches }}
                   </p>
                 </div>
 
-                <div class="dp-panel__section">
-                  <div class="dp-panel__sec-label">
-                    {{ copy.sources }} <span>{{ project.sourcesTotal }}</span>
+                <div class="flex flex-col gap-0.5 border-t border-t-solid border-tx-subtle px-2 py-2.5">
+                  <div class="flex items-center gap-[5px] px-1.5 pb-1 pt-0 text-[11px] font-medium text-tx-subtle">
+                    {{ copy.sources }} <span class="tabular-nums text-tx-muted">{{ project.sourcesTotal }}</span>
                   </div>
-                  <div v-for="src in filteredSources" :key="src.id" class="dp-row">
-                    <span class="dp-row__icon" :class="src.icon" aria-hidden="true" />
-                    <span class="dp-row__label">{{ L(src.name) }}</span>
-                    <span v-if="src.live" class="dp-row__live">{{ copy.live }}</span>
-                    <span v-else class="dp-row__age">{{ L(src.detail) }}</span>
+                  <div v-for="src in filteredSources" :key="src.id" class="flex min-h-[30px] items-center gap-2 rounded-[7px] px-1.5 py-1 text-left text-[12.5px] text-tx-primary">
+                    <span class="shrink-0 text-sm text-tx-subtle" :class="src.icon" aria-hidden="true" />
+                    <span class="min-w-0 flex-1 truncate">{{ L(src.name) }}</span>
+                    <span v-if="src.live" class="shrink-0 text-[11px] font-medium text-tx-subtle">{{ copy.live }}</span>
+                    <span v-else class="shrink-0 text-[11px] tabular-nums text-tx-muted">{{ L(src.detail) }}</span>
                   </div>
                 </div>
               </div>
@@ -2212,194 +2268,229 @@ defineExpose({ resetDemo })
           </aside>
 
           <!-- Dynamic Island WebGL SDF liquid fusion layer (0% idle GPU; seamless card + wall bridge) -->
-          <span ref="themeProbeRef" class="dp-theme-probe" aria-hidden="true" />
+          <span
+            ref="themeProbeRef"
+            class="pointer-events-none invisible absolute h-0 w-0 border border-solid border-tx-line bg-tx-elevated [color:var(--tx-bg-color)]"
+            aria-hidden="true"
+          />
           <canvas
             ref="wellCanvasRef"
-            class="dp-fusion-canvas"
+            class="pointer-events-none absolute inset-0 z-[19] h-full w-full"
             aria-hidden="true"
           />
 
           <!-- Floating Project Panel Overlay (and spring-flight surface during release-to-dock) -->
-          <div
-            v-if="panelMode === 'floating' || settlingToDock"
-            ref="floatCardRef"
-            class="dp-float"
-            :class="{
-              'is-dragging': isDragging,
-              'is-fused-surface': fusionSurfaceActive,
-              'is-armed': dockPreviewArmed && !settlingToDock,
-              'is-settling': settlingToDock,
-              'is-entering': undockEntering,
-            }"
-            :style="floatingCardStyle"
-            role="region"
-            :aria-label="L(project.tabLabel)"
+          <Transition
+            :enter-active-class="undockEntering ? 'transition-[opacity,translate,scale] duration-[340ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:duration-0' : ''"
+            :enter-from-class="undockEntering ? 'opacity-0 [translate:26px_-8px] [scale:0.96]' : ''"
+            :enter-to-class="undockEntering ? 'opacity-100 [translate:0_0] [scale:1]' : ''"
           >
-            <!-- Right-edge grab handle: drag past the workspace right edge to dock -->
             <div
-              v-if="!settlingToDock"
-              class="dp-float__edge-right"
-              :title="copy.dragEdgeAria"
-              :aria-label="copy.dragEdgeAria"
-              @pointerdown="onFloatingDragStart($event, 'edge')"
+              v-if="panelMode === 'floating' || settlingToDock"
+              ref="floatCardRef"
+              class="absolute top-[52px] z-20 overflow-hidden rounded-[14px] origin-right [will-change:transform,width,height,left,top]"
+              :class="[
+                fusionSurfaceActive
+                  ? 'bg-transparent [box-shadow:none]'
+                  : settlingToDock
+                    ? 'bg-tx-elevated [box-shadow:0_0_0_1px_var(--tx-border-color-lighter),0_12px_30px_-6px_color-mix(in_srgb,var(--tx-color-black)_calc(var(--dp-shadow-strength,1)_*_14%),transparent)]'
+                    : dockPreviewArmed
+                      ? 'bg-tx-elevated [box-shadow:0_0_0_1px_var(--tx-border-color-light),0_16px_36px_-6px_color-mix(in_srgb,var(--tx-color-black)_16%,transparent),0_4px_12px_-2px_color-mix(in_srgb,var(--tx-color-black)_8%,transparent)]'
+                      : 'bg-tx-elevated [box-shadow:0_0_0_1px_var(--tx-border-color-light),0_14px_36px_-6px_color-mix(in_srgb,var(--tx-color-black)_18%,transparent),0_4px_12px_-2px_color-mix(in_srgb,var(--tx-color-black)_10%,transparent)]',
+                settlingToDock ? 'right-auto max-h-none' : 'right-3.5 max-h-[calc(100%-68px)]',
+              ]"
+              :style="floatingCardStyle"
+              role="region"
+              :aria-label="L(project.tabLabel)"
             >
-              <span class="dp-float__edge-pill" aria-hidden="true" />
-            </div>
-
-            <div class="dp-panel dp-panel--floating">
+              <!-- Right-edge grab handle: drag past the workspace right edge to dock -->
               <div
-                class="dp-panel__head is-draggable"
-                @pointerdown="onFloatingDragStart($event, 'header')"
+                v-if="!settlingToDock"
+                class="group absolute inset-y-3 right-0 z-[6] flex w-3 cursor-ew-resize items-center justify-end pr-0.5"
+                :title="copy.dragEdgeAria"
+                :aria-label="copy.dragEdgeAria"
+                @pointerdown="onFloatingDragStart($event, 'edge')"
               >
-                <div class="dp-panel__title">
-                  <span class="dp-panel__mark" :class="project.markIcon" aria-hidden="true" />
-                  <span>{{ L(project.tabLabel) }}</span>
-                </div>
-                <div class="dp-panel__head-actions">
-                  <TxTooltip :content="copy.searchOutputs">
-                    <TxIconButton
-                      icon="i-carbon-search"
-                      :label="copy.searchOutputs"
-                      size="xs"
-                      :pressed="searchOpen"
-                      @click="searchOpen = !searchOpen"
-                    />
-                  </TxTooltip>
-                  <TxTooltip :content="copy.dockPanel">
-                    <TxIconButton
-                      icon="i-carbon-open-panel-right"
-                      :label="copy.dockPanel"
-                      size="xs"
-                      @click="toggleDockMode"
-                    />
-                  </TxTooltip>
-                </div>
+                <span
+                  class="h-[30px] w-[3px] rounded-full transition-[opacity,transform] duration-[140ms] ease-out motion-reduce:transition-none"
+                  :class="dockPreviewArmed && !settlingToDock
+                    ? 'scale-y-125 bg-tx-primary opacity-100'
+                    : isDragging
+                      ? 'bg-[var(--tx-border-color)] opacity-100'
+                      : 'bg-[var(--tx-border-color)] opacity-0 group-hover:opacity-100'"
+                  aria-hidden="true"
+                />
               </div>
 
-              <div v-if="searchOpen" class="dp-panel__search">
-                <input
-                  v-model="searchQuery"
-                  type="search"
-                  class="dp-panel__search-input"
-                  :placeholder="copy.searchPlaceholder"
-                  :aria-label="copy.searchPlaceholder"
+              <div
+                class="relative flex h-full min-h-0 flex-col text-tx-primary"
+                :class="fusionSurfaceActive ? 'bg-transparent [box-shadow:none]' : 'bg-tx-elevated'"
+              >
+                <div
+                  class="flex h-11 shrink-0 items-center justify-between gap-2 py-0 pl-[13px] pr-2.5"
+                  :class="isDragging ? 'cursor-grabbing' : 'cursor-grab'"
+                  @pointerdown="onFloatingDragStart($event, 'header')"
                 >
-              </div>
+                  <div class="inline-flex min-w-0 items-center gap-[7px] text-[13px] font-semibold">
+                    <span class="shrink-0 text-sm text-tx-brand" :class="project.markIcon" aria-hidden="true" />
+                    <span class="min-w-0 truncate">{{ L(project.tabLabel) }}</span>
+                  </div>
+                  <div class="inline-flex shrink-0 items-center gap-0.5">
+                    <TxTooltip :content="copy.searchOutputs">
+                      <TxIconButton
+                        icon="i-carbon-search"
+                        :label="copy.searchOutputs"
+                        size="xs"
+                        :pressed="searchOpen"
+                        @click="searchOpen = !searchOpen"
+                      />
+                    </TxTooltip>
+                    <TxTooltip :content="copy.dockPanel">
+                      <TxIconButton
+                        icon="i-carbon-open-panel-right"
+                        :label="copy.dockPanel"
+                        size="xs"
+                        @click="toggleDockMode"
+                      />
+                    </TxTooltip>
+                  </div>
+                </div>
 
-              <div class="dp-panel__scroll">
-                <div class="dp-panel__section">
-                  <button
-                    type="button"
-                    class="dp-row is-button"
-                    :aria-expanded="needsExpanded"
-                    @click="needsExpanded = !needsExpanded"
+                <div v-if="searchOpen" class="shrink-0 px-2.5 pb-2 pt-0">
+                  <input
+                    v-model="searchQuery"
+                    type="search"
+                    class="h-7 w-full rounded-[7px] border-0 bg-tx-tint px-[9px] text-xs text-tx-primary [box-shadow:inset_0_0_0_1px_var(--tx-border-color-lighter)] outline-none [font-family:inherit] focus:[box-shadow:inset_0_0_0_1.5px_var(--tx-color-primary)]"
+                    :placeholder="copy.searchPlaceholder"
+                    :aria-label="copy.searchPlaceholder"
                   >
-                    <span class="dp-row__icon i-carbon-mail-all" aria-hidden="true" />
-                    <span class="dp-row__label">{{ copy.needsYou }}</span>
-                    <span class="dp-row__right">
-                      <span v-if="remainingNeeds > 0" class="dp-blue-dot" aria-hidden="true" />
-                      <span class="dp-row__count">{{ remainingNeeds }}</span>
-                    </span>
-                  </button>
+                </div>
 
-                  <div v-if="needsExpanded" class="dp-needs-list">
+                <div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
+                  <div class="flex flex-col gap-0.5 px-2 pb-2.5 pt-1.5">
                     <button
-                      v-for="(need, nIdx) in project.needsItems"
-                      :key="nIdx"
                       type="button"
-                      class="dp-need-item"
-                      :class="{ 'is-done': resolvedNeeds[`${project.id}:${nIdx}`] }"
-                      @click="toggleNeedResolved(nIdx)"
+                      class="flex min-h-[30px] w-full cursor-pointer items-center gap-2 rounded-[7px] border-0 bg-transparent px-1.5 py-1 text-left text-[12.5px] text-tx-primary [font-family:inherit] hover:bg-tx-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--tx-color-primary)]"
+                      :aria-expanded="needsExpanded"
+                      @click="needsExpanded = !needsExpanded"
                     >
-                      <span class="dp-need-item__check i-carbon-checkmark-outline" aria-hidden="true" />
-                      <span>{{ L(need) }}</span>
+                      <span class="i-carbon-mail-all shrink-0 text-sm text-tx-subtle" aria-hidden="true" />
+                      <span class="min-w-0 flex-1 truncate">{{ copy.needsYou }}</span>
+                      <span class="inline-flex shrink-0 items-center gap-[5px]">
+                        <span v-if="remainingNeeds > 0" class="h-1.5 w-1.5 rounded-full bg-tx-primary" aria-hidden="true" />
+                        <span class="text-xs font-medium tabular-nums text-tx-primary">{{ remainingNeeds }}</span>
+                      </span>
                     </button>
+
+                    <div v-if="needsExpanded" class="flex flex-col gap-0.5 pb-1.5 pl-6 pr-1 pt-0.5">
+                      <button
+                        v-for="(need, nIdx) in project.needsItems"
+                        :key="nIdx"
+                        type="button"
+                        class="flex w-full cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 py-1 text-left text-[11.5px] [font-family:inherit] hover:bg-tx-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--tx-color-primary)]"
+                        :class="resolvedNeeds[`${project.id}:${nIdx}`] ? 'text-tx-muted line-through' : 'text-tx-regular'"
+                        @click="toggleNeedResolved(nIdx)"
+                      >
+                        <span
+                          class="i-carbon-checkmark-outline shrink-0 text-[13px]"
+                          :class="resolvedNeeds[`${project.id}:${nIdx}`] ? 'text-tx-success' : 'text-tx-brand'"
+                          aria-hidden="true"
+                        />
+                        <span>{{ L(need) }}</span>
+                      </button>
+                    </div>
+
+                    <div class="flex min-h-[30px] items-center gap-2 rounded-[7px] px-1.5 py-1 text-left text-[12.5px] text-tx-primary">
+                      <span class="i-carbon-in-progress shrink-0 text-sm text-tx-subtle" aria-hidden="true" />
+                      <span class="min-w-0 flex-1 truncate">{{ copy.activeTasks }}</span>
+                      <TxAvatarGroup :max="3" :size="20" :overlap="5">
+                        <TxAvatar
+                          v-for="member in MEMBERS"
+                          :key="member.id"
+                          :name="member.name"
+                          :size="20"
+                          :background-color="member.bg"
+                        />
+                      </TxAvatarGroup>
+                    </div>
+
+                    <div class="flex min-h-[30px] items-center gap-2 rounded-[7px] px-1.5 py-1 text-left text-[12.5px] text-tx-primary">
+                      <span class="i-carbon-group shrink-0 text-sm text-tx-subtle" aria-hidden="true" />
+                      <span class="min-w-0 flex-1 truncate">{{ copy.members }}</span>
+                      <TxAvatarGroup :max="3" :size="20" :overlap="5">
+                        <TxAvatar
+                          v-for="member in MEMBERS.slice(2)"
+                          :key="member.id"
+                          :name="member.name"
+                          :size="20"
+                          :background-color="member.bg"
+                        />
+                      </TxAvatarGroup>
+                    </div>
                   </div>
 
-                  <div class="dp-row">
-                    <span class="dp-row__icon i-carbon-in-progress" aria-hidden="true" />
-                    <span class="dp-row__label">{{ copy.activeTasks }}</span>
-                    <TxAvatarGroup :max="3" :size="20" :overlap="5">
-                      <TxAvatar
-                        v-for="member in MEMBERS"
-                        :key="member.id"
-                        :name="member.name"
-                        :size="20"
-                        :background-color="member.bg"
-                      />
-                    </TxAvatarGroup>
+                  <div class="flex flex-col gap-0.5 border-t border-t-solid border-tx-subtle px-2 py-2.5">
+                    <div class="flex items-center gap-[5px] px-1.5 pb-1 pt-0 text-[11px] font-medium text-tx-subtle">
+                      {{ copy.outputs }} <span class="tabular-nums text-tx-muted">{{ project.outputsTotal }}</span>
+                    </div>
+                    <button
+                      v-for="item in filteredOutputs"
+                      :key="item.id"
+                      type="button"
+                      class="flex min-h-[30px] w-full cursor-pointer items-center gap-2 rounded-[7px] border-0 px-1.5 py-1 text-left text-[12.5px] text-tx-primary [font-family:inherit] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--tx-color-primary)]"
+                      :class="openFileId === item.id ? 'bg-tx-primary-soft' : 'bg-transparent hover:bg-tx-tint'"
+                      @click="openOutput(item.id)"
+                    >
+                      <TxIconChip :size="16" :tone="item.tone" variant="soft" :radius="4">
+                        <span :class="item.icon" />
+                      </TxIconChip>
+                      <span class="min-w-0 flex-1 truncate">{{ L(item.title) }}</span>
+                      <span class="shrink-0 text-[11px] tabular-nums text-tx-muted">{{ L(item.age) }}</span>
+                    </button>
+                    <p v-if="searchQuery && !filteredOutputs.length" class="mx-1.5 my-1 text-xs text-tx-muted">
+                      {{ copy.noMatches }}
+                    </p>
                   </div>
 
-                  <div class="dp-row">
-                    <span class="dp-row__icon i-carbon-group" aria-hidden="true" />
-                    <span class="dp-row__label">{{ copy.members }}</span>
-                    <TxAvatarGroup :max="3" :size="20" :overlap="5">
-                      <TxAvatar
-                        v-for="member in MEMBERS.slice(2)"
-                        :key="member.id"
-                        :name="member.name"
-                        :size="20"
-                        :background-color="member.bg"
-                      />
-                    </TxAvatarGroup>
-                  </div>
-                </div>
-
-                <div class="dp-panel__section">
-                  <div class="dp-panel__sec-label">
-                    {{ copy.outputs }} <span>{{ project.outputsTotal }}</span>
-                  </div>
-                  <button
-                    v-for="item in filteredOutputs"
-                    :key="item.id"
-                    type="button"
-                    class="dp-row is-button"
-                    :class="{ 'is-selected': openFileId === item.id }"
-                    @click="openOutput(item.id)"
-                  >
-                    <TxIconChip :size="16" :tone="item.tone" variant="soft" :radius="4">
-                      <span :class="item.icon" />
-                    </TxIconChip>
-                    <span class="dp-row__label">{{ L(item.title) }}</span>
-                    <span class="dp-row__age">{{ L(item.age) }}</span>
-                  </button>
-                  <p v-if="searchQuery && !filteredOutputs.length" class="dp-panel__empty">
-                    {{ copy.noMatches }}
-                  </p>
-                </div>
-
-                <div class="dp-panel__section">
-                  <div class="dp-panel__sec-label">
-                    {{ copy.sources }} <span>{{ project.sourcesTotal }}</span>
-                  </div>
-                  <div v-for="src in filteredSources" :key="src.id" class="dp-row">
-                    <span class="dp-row__icon" :class="src.icon" aria-hidden="true" />
-                    <span class="dp-row__label">{{ L(src.name) }}</span>
-                    <span v-if="src.live" class="dp-row__live">{{ copy.live }}</span>
-                    <span v-else class="dp-row__age">{{ L(src.detail) }}</span>
+                  <div class="flex flex-col gap-0.5 border-t border-t-solid border-tx-subtle px-2 py-2.5">
+                    <div class="flex items-center gap-[5px] px-1.5 pb-1 pt-0 text-[11px] font-medium text-tx-subtle">
+                      {{ copy.sources }} <span class="tabular-nums text-tx-muted">{{ project.sourcesTotal }}</span>
+                    </div>
+                    <div v-for="src in filteredSources" :key="src.id" class="flex min-h-[30px] items-center gap-2 rounded-[7px] px-1.5 py-1 text-left text-[12.5px] text-tx-primary">
+                      <span class="shrink-0 text-sm text-tx-subtle" :class="src.icon" aria-hidden="true" />
+                      <span class="min-w-0 flex-1 truncate">{{ L(src.name) }}</span>
+                      <span v-if="src.live" class="shrink-0 text-[11px] font-medium text-tx-subtle">{{ copy.live }}</span>
+                      <span v-else class="shrink-0 text-[11px] tabular-nums text-tx-muted">{{ L(src.detail) }}</span>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
+          </Transition>
 
           <!-- Decorative playback pointer (only during scripted @enter demo) -->
           <div
             v-if="ghostCursor.visible"
-            class="dp-cursor"
-            :class="`is-${ghostCursor.kind}`"
+            class="pointer-events-none absolute left-0 top-0 z-[35] transition-transform duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
             :style="{ transform: `translate3d(${ghostCursor.x}px, ${ghostCursor.y}px, 0)` }"
             aria-hidden="true"
           >
-            <span v-if="ghostCursor.kind === 'resize'" class="dp-cursor__resize">
+            <span
+              v-if="ghostCursor.kind === 'resize'"
+              class="-ml-3 -mt-3 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--tx-text-color-primary)] text-[13px] [color:var(--tx-bg-color)] [box-shadow:0_0_0_2px_var(--tx-bg-color),0_4px_10px_color-mix(in_srgb,var(--tx-color-black)_22%,transparent)]"
+            >
               <span class="i-carbon-arrows-horizontal" />
             </span>
-            <span v-else class="dp-cursor__dot" />
+            <span
+              v-else
+              class="-ml-2 -mt-2 block h-4 w-4 rounded-full bg-[color-mix(in_srgb,var(--tx-text-color-primary)_82%,transparent)] transition-transform duration-[120ms] ease-out [box-shadow:0_0_0_2px_var(--tx-bg-color),0_3px_8px_color-mix(in_srgb,var(--tx-color-black)_20%,transparent)] motion-reduce:transition-none"
+              :class="ghostCursor.kind === 'press' && 'scale-[0.76]'"
+            />
           </div>
 
           <!-- Stage-scoped feedback toast (inert while closed) -->
           <div
-            class="dp-toast-host"
+            class="absolute bottom-4 right-4 z-30"
             :inert="!toast.open"
             @pointerenter="onToastPointerEnter"
             @pointerleave="onToastPointerLeave"
@@ -2407,1129 +2498,13 @@ defineExpose({ resetDemo })
             @focusout="onToastFocusOut"
           >
             <TxToastPanel :open="toast.open" side="above" :stack="0" :tether="false">
-              <span class="dp-toast-text">{{ toast.text }}</span>
+              <span class="text-[12.5px] text-tx-primary">{{ toast.text }}</span>
             </TxToastPanel>
           </div>
         </div>
 
-        <span class="dp-sr" role="status" aria-live="polite">{{ liveText }}</span>
+        <span class="sr-only" role="status" aria-live="polite">{{ liveText }}</span>
       </div>
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.dp-shell {
-  position: relative;
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-  background: var(--tx-bg-color-page, #f4f5f7);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-  line-height: 1.45;
-  overflow: hidden;
-  user-select: none;
-}
-
-.dp-shell.is-dragging {
-  cursor: grabbing;
-}
-
-/* ── Top workspace tab chrome ── */
-.dp-chrome {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 40px;
-  padding: 6px 10px 0;
-  flex-shrink: 0;
-}
-
-.dp-chrome__lights {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 4px 6px 2px;
-}
-
-.dp-chrome__dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--tx-border-color, #dcdfe6);
-}
-
-.dp-chrome__assistant {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding-bottom: 6px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.dp-chrome__assistant-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border-radius: 6px;
-  color: var(--tx-text-color-regular, #606266);
-  font-weight: 500;
-}
-
-.dp-tabs {
-  display: flex;
-  align-items: flex-end;
-  gap: 4px;
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-}
-
-.dp-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  max-width: 172px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 8px 8px 0 0;
-  background: transparent;
-  color: var(--tx-text-color-secondary, #909399);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.dp-tab:hover:not(.is-active) {
-  background: color-mix(in srgb, var(--tx-fill-color-light, #f5f7fa) 75%, transparent);
-  color: var(--tx-text-color-regular, #606266);
-}
-
-.dp-tab.is-active {
-  background: var(--tx-bg-color, #ffffff);
-  color: var(--tx-text-color-primary, #303133);
-  box-shadow: 0 -1px 0 0 var(--tx-border-color-lighter, #ebeef5), -1px 0 0 0 var(--tx-border-color-lighter, #ebeef5), 1px 0 0 0 var(--tx-border-color-lighter, #ebeef5);
-}
-
-.dp-tab:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: -2px;
-}
-
-.dp-tab__label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.dp-tab__close {
-  font-size: 12px;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-}
-
-.dp-chrome__right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding-bottom: 6px;
-  flex-shrink: 0;
-}
-
-.dp-hint {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.dp-hint.is-armed {
-  background: var(--tx-color-primary-light-9, #ecf5ff);
-  color: color-mix(in srgb, var(--tx-color-primary, #409eff) 55%, var(--tx-text-color-primary, #303133));
-}
-
-@container template (max-width: 639px) {
-  .dp-hint {
-    display: none;
-  }
-}
-
-/* ── Main Workspace Container ── */
-.dp-workspace {
-  position: relative;
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  margin: 0 6px 6px;
-  border-radius: 10px;
-  background: var(--tx-bg-color, #ffffff);
-  box-shadow: 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  overflow: hidden;
-  user-select: text;
-}
-
-.dp-shell.is-dragging .dp-workspace {
-  user-select: none;
-}
-
-/* ── Column 1: Chat ── */
-.dp-chat {
-  display: flex;
-  min-width: 0;
-  flex: 1 1 0%;
-  flex-direction: column;
-  background: var(--tx-bg-color, #ffffff);
-}
-
-.dp-chat__bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 44px;
-  padding: 0 12px 0 14px;
-  border-bottom: 1px solid var(--tx-border-color-lighter, #ebeef5);
-  flex-shrink: 0;
-}
-
-.dp-chat__crumb {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 12.5px;
-}
-
-.dp-chat__mark {
-  flex-shrink: 0;
-  font-size: 14px;
-  color: var(--tx-color-primary, #409eff);
-}
-
-.dp-chat__project {
-  font-weight: 600;
-  color: var(--tx-text-color-primary, #303133);
-  white-space: nowrap;
-}
-
-.dp-chat__sep {
-  flex-shrink: 0;
-  font-size: 12px;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-}
-
-.dp-chat__topic {
-  color: var(--tx-text-color-secondary, #909399);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dp-chat__actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.dp-panel-trigger {
-  position: relative;
-  display: inline-flex;
-}
-
-.dp-panel-trigger__dot {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--tx-color-primary, #409eff);
-  box-shadow: 0 0 0 1.5px var(--tx-bg-color, #ffffff);
-  pointer-events: none;
-}
-
-.dp-chat__stream {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  flex-direction: column;
-  gap: 14px;
-  padding: 18px 20px;
-  overflow-y: auto;
-}
-
-.dp-msg {
-  display: flex;
-  max-width: 560px;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.dp-msg.is-user {
-  align-self: flex-start;
-  padding: 10px 13px;
-  border-radius: 12px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.dp-msg.is-assistant {
-  color: var(--tx-text-color-regular, #606266);
-}
-
-.dp-msg__text {
-  margin: 0;
-  text-wrap: pretty;
-}
-
-.dp-msg__list {
-  margin: 0;
-  padding-left: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 12.5px;
-  color: var(--tx-text-color-regular, #606266);
-}
-
-.dp-inline-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  max-width: 340px;
-  padding: 8px 11px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--tx-bg-color, #ffffff);
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  color: inherit;
-  cursor: pointer;
-  font: inherit;
-  text-align: left;
-}
-
-.dp-inline-card:hover {
-  background: var(--tx-fill-color-lighter, #fafafa);
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-light, #e4e7ed);
-}
-
-.dp-inline-card.is-open {
-  background: var(--tx-color-primary-light-9, #ecf5ff);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-color-primary, #409eff) 36%, transparent);
-}
-
-.dp-inline-card:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 2px;
-}
-
-.dp-inline-card__meta {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.dp-inline-card__title {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--tx-text-color-primary, #303133);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dp-inline-card__sub {
-  font-size: 11px;
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.dp-inline-card__action {
-  flex-shrink: 0;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--tx-color-primary, #409eff);
-}
-
-.dp-composer {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 16px 14px;
-  padding: 6px 8px 6px 12px;
-  border-radius: 11px;
-  background: var(--tx-fill-color-lighter, #fafafa);
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  flex-shrink: 0;
-}
-
-.dp-composer:focus-within {
-  box-shadow: inset 0 0 0 1.5px var(--tx-color-primary, #409eff);
-}
-
-.dp-composer__input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--tx-text-color-primary, #303133);
-  font: inherit;
-  font-size: 13px;
-  outline: none;
-}
-
-.dp-composer__input::placeholder {
-  color: var(--tx-text-color-placeholder, #a8abb2);
-}
-
-/* ── Column 2: Open File Preview Slot ── */
-.dp-file-slot {
-  position: relative;
-  flex-shrink: 0;
-  height: 100%;
-  overflow: hidden;
-  border-left: 0 solid var(--tx-border-color-lighter, #ebeef5);
-  transition: width 300ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.dp-file-slot.is-open {
-  border-left-width: 1px;
-}
-
-.dp-file-slot.is-overlay {
-  position: absolute;
-  inset: 0;
-  width: 100% !important;
-  z-index: 12;
-  border-left-width: 0;
-  background: var(--tx-bg-color, #ffffff);
-}
-
-.dp-file {
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-  background: var(--tx-bg-color, #ffffff);
-  animation: dp-file-in 260ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@keyframes dp-file-in {
-  from {
-    opacity: 0;
-    transform: translate3d(12px, 0, 0);
-  }
-}
-
-.dp-file__bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 44px;
-  padding: 0 10px 0 12px;
-  border-bottom: 1px solid var(--tx-border-color-lighter, #ebeef5);
-  flex-shrink: 0;
-}
-
-.dp-file__pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 75%;
-  padding: 3px 6px 3px 8px;
-  border-radius: 7px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.dp-file__pill-icon {
-  flex-shrink: 0;
-  font-size: 13px;
-  color: var(--tx-color-primary, #409eff);
-}
-
-.dp-file__pill-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dp-file__pill-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--tx-text-color-secondary, #909399);
-  cursor: pointer;
-}
-
-.dp-file__pill-close:hover {
-  background: var(--tx-border-color-lighter, #ebeef5);
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.dp-file__tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.dp-file__body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  flex-direction: column;
-  gap: 14px;
-  padding: 14px;
-  overflow-y: auto;
-}
-
-.dp-cover {
-  position: relative;
-  display: flex;
-  height: 152px;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 12px 14px 16px;
-  border-radius: 10px;
-  color: #ffffff;
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.dp-cover.is-amber {
-  background:
-    radial-gradient(circle at 76% 18%, rgba(255, 232, 168, 0.85), transparent 52%),
-    linear-gradient(128deg, #e5a928 0%, #efcb74 44%, #d96926 80%, #b74219 100%);
-}
-
-.dp-cover.is-emerald {
-  background:
-    radial-gradient(circle at 80% 20%, rgba(167, 243, 208, 0.72), transparent 52%),
-    linear-gradient(132deg, #1b7f5f 0%, #2ea47a 48%, #155c47 100%);
-}
-
-.dp-cover.is-indigo {
-  background:
-    radial-gradient(circle at 78% 22%, rgba(196, 181, 253, 0.7), transparent 54%),
-    linear-gradient(132deg, #3c4cc2 0%, #6366f1 52%, #292d78 100%);
-}
-
-.dp-cover.is-slate {
-  background:
-    radial-gradient(circle at 78% 20%, rgba(148, 163, 184, 0.55), transparent 54%),
-    linear-gradient(132deg, #273242 0%, #3d4d63 54%, #1a212c 100%);
-}
-
-.dp-cover__chip {
-  display: inline-flex;
-  align-items: center;
-  align-self: flex-start;
-  gap: 5px;
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: rgba(20, 20, 24, 0.22);
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.dp-cover__headline {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  text-align: center;
-  margin-bottom: 12px;
-}
-
-.dp-cover__eyebrow {
-  font-size: 11px;
-  opacity: 0.88;
-}
-
-.dp-cover__title {
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  text-wrap: balance;
-}
-
-.dp-file__summary {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--tx-text-color-regular, #606266);
-  text-wrap: pretty;
-}
-
-.dp-metrics {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.dp-metric {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.dp-metric__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-}
-
-.dp-metric__label {
-  color: var(--tx-text-color-regular, #606266);
-}
-
-.dp-metric__val {
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.dp-metric__track {
-  height: 5px;
-  border-radius: 999px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  overflow: hidden;
-}
-
-.dp-metric__fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--tx-color-primary, #409eff);
-}
-
-.dp-file__notes {
-  margin: 2px 0 0;
-  padding-left: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-/* ── Column 3: Docked Right Column Slot ── */
-.dp-dock-slot {
-  position: relative;
-  flex-shrink: 0;
-  height: 100%;
-  overflow: hidden;
-  border-left: 0 solid var(--tx-border-color-lighter, #ebeef5);
-  background: var(--tx-bg-color, #ffffff);
-  transition: width 300ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.dp-dock-slot.is-open {
-  border-left-width: 1px;
-}
-
-.dp-dock-slot.is-preview {
-  border-left-color: color-mix(in srgb, var(--tx-color-primary, #409eff) 32%, var(--tx-border-color-lighter, #ebeef5));
-}
-
-.dp-dock-seam {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 8px;
-  z-index: 4;
-  cursor: ew-resize;
-}
-
-.dp-dock-seam:hover::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 1px;
-  width: 3px;
-  height: 36px;
-  border-radius: 999px;
-  background: var(--tx-border-color, #dcdfe6);
-  transform: translateY(-50%);
-}
-
-/* ── Project Panel Content (shared across Ghost, Docked & Floating) ── */
-.dp-panel {
-  position: relative;
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-  background: var(--tx-bg-color, #ffffff);
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.dp-panel--ghost {
-  opacity: 0.36;
-  pointer-events: none;
-  transition: opacity 220ms ease-out;
-}
-
-.dp-dock-slot.is-settling .dp-panel--ghost {
-  opacity: 0;
-}
-
-.dp-dock-slot.is-closing .dp-panel--docked {
-  transform: translate3d(18px, 0, 0);
-  opacity: 0.72;
-  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease-out;
-}
-
-.dp-panel__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 44px;
-  padding: 0 10px 0 13px;
-  flex-shrink: 0;
-}
-
-.dp-panel__head.is-draggable {
-  cursor: grab;
-}
-
-.dp-shell.is-dragging .dp-panel__head.is-draggable {
-  cursor: grabbing;
-}
-
-.dp-panel__title {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.dp-panel__title span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dp-panel__mark {
-  flex-shrink: 0;
-  font-size: 14px;
-  color: var(--tx-color-primary, #409eff);
-}
-
-.dp-panel__head-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.dp-ghost-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  font-size: 14px;
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.dp-panel__search {
-  padding: 0 10px 8px;
-  flex-shrink: 0;
-}
-
-.dp-panel__search-input {
-  width: 100%;
-  height: 28px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 7px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  color: var(--tx-text-color-primary, #303133);
-  font: inherit;
-  font-size: 12px;
-  outline: none;
-}
-
-.dp-panel__search-input:focus {
-  box-shadow: inset 0 0 0 1.5px var(--tx-color-primary, #409eff);
-}
-
-.dp-panel__scroll {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  flex-direction: column;
-  overflow-y: auto;
-}
-
-.dp-panel__section {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px 10px;
-}
-
-.dp-panel__section + .dp-panel__section {
-  border-top: 1px solid var(--tx-border-color-lighter, #ebeef5);
-  padding-top: 10px;
-}
-
-.dp-panel__sec-label {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 6px 4px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.dp-panel__sec-label span {
-  font-variant-numeric: tabular-nums;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-}
-
-.dp-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 30px;
-  padding: 4px 6px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--tx-text-color-primary, #303133);
-  font: inherit;
-  font-size: 12.5px;
-  text-align: left;
-}
-
-.dp-row.is-button {
-  width: 100%;
-  cursor: pointer;
-}
-
-.dp-row.is-button:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-}
-
-.dp-row.is-button.is-selected {
-  background: var(--tx-color-primary-light-9, #ecf5ff);
-}
-
-.dp-row.is-button:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: -2px;
-}
-
-.dp-row__icon {
-  flex-shrink: 0;
-  font-size: 14px;
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.dp-row__label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dp-row__right {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-}
-
-.dp-blue-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--tx-color-primary, #409eff);
-}
-
-.dp-row__count {
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.dp-row__age {
-  flex-shrink: 0;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-}
-
-.dp-row__live {
-  flex-shrink: 0;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.dp-needs-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 2px 4px 6px 24px;
-}
-
-.dp-need-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--tx-text-color-regular, #606266);
-  cursor: pointer;
-  font: inherit;
-  font-size: 11.5px;
-  text-align: left;
-}
-
-.dp-need-item:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-}
-
-.dp-need-item.is-done {
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  text-decoration: line-through;
-}
-
-.dp-need-item__check {
-  flex-shrink: 0;
-  font-size: 13px;
-  color: var(--tx-color-primary, #409eff);
-}
-
-.dp-need-item.is-done .dp-need-item__check {
-  color: var(--tx-color-success, #67c23a);
-}
-
-.dp-panel__empty {
-  margin: 4px 6px;
-  font-size: 12px;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-}
-
-/* ── Dynamic Island WebGL SDF Liquid Fusion Layer ── */
-.dp-theme-probe {
-  position: absolute;
-  width: 0;
-  height: 0;
-  pointer-events: none;
-  visibility: hidden;
-  background-color: var(--tx-bg-color-overlay, var(--tx-bg-color, #ffffff));
-  border: 1px solid var(--tx-border-color-light, #e4e7ed);
-  color: var(--tx-bg-color, #ffffff);
-}
-
-.dp-fusion-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 19;
-  pointer-events: none;
-}
-
-/* ── Floating Project Panel Overlay ── */
-.dp-float {
-  --dp-shadow-strength: 1;
-  position: absolute;
-  top: 52px;
-  right: 14px;
-  z-index: 20;
-  max-height: calc(100% - 68px);
-  border-radius: 14px;
-  background: var(--tx-bg-color-overlay, var(--tx-bg-color, #ffffff));
-  box-shadow:
-    0 0 0 1px var(--tx-border-color-light, #e4e7ed),
-    0 14px 36px -6px color-mix(in srgb, #000000 calc(var(--dp-shadow-strength) * 18%), transparent),
-    0 4px 12px -2px color-mix(in srgb, #000000 calc(var(--dp-shadow-strength) * 10%), transparent);
-  overflow: hidden;
-  transform-origin: right center;
-  will-change: transform, width, height, left, top;
-}
-
-.dp-float .dp-panel--floating {
-  height: 100%;
-  background: var(--tx-bg-color-overlay, var(--tx-bg-color, #ffffff));
-}
-
-.dp-float.is-armed {
-  box-shadow:
-    0 0 0 1px var(--tx-border-color-light, #e4e7ed),
-    0 16px 36px -6px rgba(0, 0, 0, 0.16),
-    0 4px 12px -2px rgba(0, 0, 0, 0.08);
-}
-
-.dp-float.is-settling {
-  right: auto;
-  max-height: none;
-  box-shadow:
-    0 0 0 1px var(--tx-border-color-lighter, #ebeef5),
-    0 12px 30px -6px color-mix(in srgb, #000000 calc(var(--dp-shadow-strength) * 14%), transparent);
-}
-
-/* Hand off card background & hairline seamlessly to the unified WebGL metaball silhouette */
-.dp-float.is-fused-surface,
-.dp-float.is-fused-surface .dp-panel--floating {
-  background: transparent;
-  box-shadow: none;
-}
-
-.dp-float.is-entering {
-  animation: dp-float-pop 340ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@keyframes dp-float-pop {
-  from {
-    opacity: 0;
-    transform: translate3d(26px, -8px, 0) scale(0.96);
-  }
-}
-
-.dp-float__edge-right {
-  position: absolute;
-  top: 12px;
-  right: 0;
-  bottom: 12px;
-  width: 12px;
-  z-index: 6;
-  cursor: ew-resize;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding-right: 2px;
-}
-
-.dp-float__edge-pill {
-  width: 3px;
-  height: 30px;
-  border-radius: 999px;
-  background: var(--tx-border-color, #dcdfe6);
-  opacity: 0;
-  transition: opacity 140ms ease-out, transform 140ms ease-out;
-}
-
-.dp-float__edge-right:hover .dp-float__edge-pill,
-.dp-float.is-dragging .dp-float__edge-pill,
-.dp-float.is-armed .dp-float__edge-pill {
-  opacity: 1;
-}
-
-.dp-float.is-armed .dp-float__edge-pill {
-  background: var(--tx-color-primary, #409eff);
-  transform: scaleY(1.25);
-}
-
-/* ── Decorative Ghost Cursor (scripted @enter demo only) ── */
-.dp-cursor {
-  position: absolute;
-  top: 0;
-  left: 0;
-  z-index: 35;
-  pointer-events: none;
-  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.dp-cursor__dot {
-  display: block;
-  width: 16px;
-  height: 16px;
-  margin: -8px 0 0 -8px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--tx-text-color-primary, #303133) 82%, transparent);
-  box-shadow: 0 0 0 2px var(--tx-bg-color, #ffffff), 0 3px 8px rgba(0, 0, 0, 0.2);
-  transition: transform 120ms ease-out;
-}
-
-.dp-cursor.is-press .dp-cursor__dot {
-  transform: scale(0.76);
-}
-
-.dp-cursor__resize {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  margin: -12px 0 0 -12px;
-  border-radius: 999px;
-  background: var(--tx-text-color-primary, #303133);
-  color: var(--tx-bg-color, #ffffff);
-  box-shadow: 0 0 0 2px var(--tx-bg-color, #ffffff), 0 4px 10px rgba(0, 0, 0, 0.22);
-  font-size: 13px;
-}
-
-/* ── Toast & SR-only ── */
-.dp-toast-host {
-  position: absolute;
-  right: 16px;
-  bottom: 16px;
-  z-index: 30;
-}
-
-.dp-toast-text {
-  font-size: 12.5px;
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.dp-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .dp-file-slot,
-  .dp-dock-slot,
-  .dp-panel--ghost,
-  .dp-dock-slot.is-closing .dp-panel--docked,
-  .dp-float__edge-pill,
-  .dp-cursor,
-  .dp-cursor__dot {
-    transition: none;
-  }
-
-  .dp-file,
-  .dp-float.is-entering {
-    animation: none;
-  }
-}
-</style>

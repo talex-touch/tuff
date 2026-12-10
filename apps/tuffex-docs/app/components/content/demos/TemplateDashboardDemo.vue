@@ -862,24 +862,43 @@ defineExpose({ resetDemo })
 <template>
   <TemplateFrame :title="copy.frameTitle" :height="600" @enter="entered = true">
     <template #default="{ width, height }">
-      <div class="pulse">
-        <header class="pulse__header">
-          <div class="pulse__brand">
-            <span class="pulse__mark" aria-hidden="true">
+      <div
+        class="box-border grid h-full min-h-0 grid-cols-[minmax(0,1fr)] content-start overflow-x-hidden overflow-y-auto bg-tx-canvas text-[13px] text-tx-primary [scrollbar-width:thin]"
+        :class="layoutOf(width) === 'narrow'
+          ? 'gap-2.5 px-3 pb-3'
+          : layoutOf(width) === 'wide'
+            ? 'gap-4 px-5 pb-5'
+            : 'gap-3 px-4 pb-4'"
+      >
+        <header
+          class="sticky top-0 z-[3] flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 bg-tx-base py-3 shadow-[0_1px_0_var(--tx-border-color-lighter)]"
+          :class="layoutOf(width) === 'narrow'
+            ? '-mx-3 px-3'
+            : layoutOf(width) === 'wide'
+              ? '-mx-5 px-5'
+              : '-mx-4 px-4'"
+        >
+          <div class="flex min-w-0 flex-1 items-center gap-2.5">
+            <span
+              class="inline-flex h-9 w-9 flex-none items-center justify-center rounded-[10px] bg-tx-primary-soft text-lg text-tx-brand"
+              aria-hidden="true"
+            >
               <span class="i-carbon-activity" />
             </span>
-            <div class="pulse__titles">
-              <span class="pulse__title-row">
-                <span class="pulse__title">Tuff Pulse</span>
+            <div class="flex min-w-0 flex-col gap-[3px]">
+              <span class="flex items-center gap-2">
+                <span class="whitespace-nowrap text-sm font-semibold leading-[1.3]">Tuff Pulse</span>
                 <TxStatusBadge size="sm" status="warning" icon="i-carbon-warning-alt" :text="copy.degraded" />
               </span>
-              <span class="pulse__subtitle">{{ copy.subtitle }}</span>
+              <span v-if="layoutOf(width) !== 'narrow'" class="truncate text-xs text-tx-subtle">{{ copy.subtitle }}</span>
             </div>
           </div>
 
-          <div class="pulse__controls">
+          <div
+            class="flex items-center gap-2.5"
+            :class="layoutOf(width) === 'narrow' ? 'w-full flex-wrap' : 'flex-none'"
+          >
             <TxFlatRadio
-              class="pulse__range"
               size="lg"
               :model-value="range"
               :aria-label="copy.rangeLabel"
@@ -889,7 +908,7 @@ defineExpose({ resetDemo })
               <TxFlatRadioItem value="30d" :label="copy.ranges['30d']" />
               <TxFlatRadioItem value="90d" :label="copy.ranges['90d']" />
             </TxFlatRadio>
-            <div class="pulse__dates">
+            <div :class="layoutOf(width) === 'narrow' ? 'min-w-0 flex-[1_1_220px]' : 'w-[252px]'">
               <TxDatePicker
                 :model-value="dateValue"
                 variant="field"
@@ -905,7 +924,15 @@ defineExpose({ resetDemo })
           </div>
         </header>
 
-        <section class="pulse__kpis" :aria-label="copy.kpiLabel">
+        <section
+          class="grid"
+          :class="layoutOf(width) === 'narrow'
+            ? 'grid-cols-2 gap-2.5'
+            : layoutOf(width) === 'wide'
+              ? 'grid-cols-5 gap-4'
+              : 'grid-cols-4 gap-3'"
+          :aria-label="copy.kpiLabel"
+        >
           <TxStatCard
             v-for="kpi in visibleKpis(layoutOf(width))"
             :key="kpi.key"
@@ -915,35 +942,48 @@ defineExpose({ resetDemo })
             :insight="kpi.insight"
           >
             <template #value>
-              <span class="pulse__kpi-value">
+              <span class="inline-flex items-baseline gap-1.5">
                 <TxTextMorph :text="kpi.value" :locale="localeTag" />
-                <span v-if="kpi.unit" class="pulse__kpi-unit">{{ kpi.unit }}</span>
+                <span v-if="kpi.unit" class="text-xs font-medium tracking-normal text-tx-subtle">{{ kpi.unit }}</span>
               </span>
             </template>
           </TxStatCard>
         </section>
 
-        <div class="pulse__main">
-          <section class="pulse__panel pulse__trend">
-            <div class="pulse__panel-head">
-              <div class="pulse__panel-titles">
-                <span class="pulse__panel-title">{{ copy.trendTitle }}</span>
-                <span class="pulse__panel-sub">{{ hourly ? copy.byHour : copy.byDay }}</span>
+        <div
+          class="grid"
+          :class="layoutOf(width) === 'narrow'
+            ? 'grid-cols-[minmax(0,1fr)] gap-2.5'
+            : layoutOf(width) === 'wide'
+              ? 'grid-cols-[minmax(0,1fr)_272px_340px] gap-4'
+              : 'grid-cols-[minmax(0,1fr)_264px] gap-3'"
+        >
+          <section
+            class="relative flex min-w-0 flex-col gap-2.5 rounded-2xl bg-tx-base shadow-[0_0_0_1px_var(--tx-border-color-lighter)]"
+            :class="layoutOf(width) === 'wide' ? 'px-5 pt-4 pb-2.5' : 'px-4 pt-3.5 pb-2'"
+          >
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex min-w-0 flex-col gap-0.5">
+                <span class="text-[13px] font-semibold">{{ copy.trendTitle }}</span>
+                <span class="text-xs text-tx-subtle">{{ hourly ? copy.byHour : copy.byDay }}</span>
               </div>
               <button
                 v-if="zoom"
                 type="button"
-                class="pulse__chip"
+                class="inline-flex h-[26px] flex-none cursor-pointer items-center gap-1.5 rounded-full border-0 bg-tx-primary-soft pl-[9px] pr-2 font-inherit text-xs tabular-nums text-tx-brand hover:bg-[var(--tx-color-primary-light-8)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tx-color-primary)]"
                 :aria-label="copy.resetZoom"
                 @click="zoom = null"
               >
                 <span class="i-carbon-zoom-reset" aria-hidden="true" />
                 <span>{{ copy.zoomed }} · {{ zoomLabel }}</span>
-                <span class="pulse__chip-close i-carbon-close" aria-hidden="true" />
+                <span class="i-carbon-close text-xs opacity-70" aria-hidden="true" />
               </button>
             </div>
 
-            <div class="pulse__legend">
+            <div
+              class="flex flex-wrap items-center gap-y-1.5 text-tx-regular [&_.tx-chart-legend-item:focus-visible]:rounded [&_.tx-chart-legend-item:focus-visible]:outline-2 [&_.tx-chart-legend-item:focus-visible]:outline-offset-[3px] [&_.tx-chart-legend-item:focus-visible]:outline-[var(--tx-color-primary)]"
+              :class="layoutOf(width) === 'wide' ? 'gap-x-7' : 'gap-x-[18px]'"
+            >
               <TxChartLegendItem
                 v-for="item in legend"
                 :key="item.name"
@@ -958,7 +998,7 @@ defineExpose({ resetDemo })
                 @pointerenter="legendHover = item.name"
                 @pointerleave="legendHover = null"
               />
-              <span class="pulse__hint">
+              <span v-if="layoutOf(width) !== 'narrow'" class="ml-auto inline-flex items-center gap-1 text-xs text-tx-muted">
                 <span class="i-carbon-cursor-1" aria-hidden="true" />
                 {{ copy.brushHint }}
               </span>
@@ -983,17 +1023,20 @@ defineExpose({ resetDemo })
             />
           </section>
 
-          <aside class="pulse__panel pulse__rail">
+          <aside
+            class="relative flex min-w-0 flex-col divide-y divide-solid divide-[var(--tx-border-color-extra-light)] rounded-2xl bg-tx-base py-1 shadow-[0_0_0_1px_var(--tx-border-color-lighter)]"
+            :class="layoutOf(width) === 'wide' ? 'px-[18px]' : 'px-4'"
+          >
             <div
-              class="pulse__block"
+              class="flex flex-col gap-2.5 py-2.5"
               @pointerenter="shareActive = true"
               @pointerleave="shareActive = false"
               @focusin="shareActive = true"
               @focusout="onShareFocusOut"
             >
-              <div class="pulse__block-head">
-                <span class="pulse__block-title">{{ copy.share }}</span>
-                <span class="pulse__block-figure">{{ activeShare.label }} · {{ activeShare.percent.toFixed(1) }}%</span>
+              <div class="flex items-baseline justify-between gap-2">
+                <span class="text-xs font-semibold text-tx-regular">{{ copy.share }}</span>
+                <span class="text-xs tabular-nums text-tx-subtle">{{ activeShare.label }} · {{ activeShare.percent.toFixed(1) }}%</span>
               </div>
               <TxAllocationBar
                 v-model="platformKey"
@@ -1003,26 +1046,30 @@ defineExpose({ resetDemo })
               />
             </div>
 
-            <div class="pulse__block">
-              <div class="pulse__block-head">
-                <span class="pulse__block-title">{{ copy.health }}</span>
+            <div class="flex flex-col gap-2.5 py-2.5">
+              <div class="flex items-baseline justify-between gap-2">
+                <span class="text-xs font-semibold text-tx-regular">{{ copy.health }}</span>
               </div>
-              <ul class="pulse__health">
-                <li v-for="service in services" :key="service.key" class="pulse__health-row">
+              <ul class="m-0 flex list-none flex-col gap-1.5 p-0">
+                <li
+                  v-for="service in services"
+                  :key="service.key"
+                  class="flex items-center gap-2 [&_.tx-bui-dot-indicator]:min-w-0 [&_.tx-bui-dot-indicator]:flex-1 [&_.tx-bui-dot-indicator]:text-[12.5px] [&_.tx-bui-dot-indicator]:text-tx-primary"
+                >
                   <TxDotIndicator :color="service.tone" :label="service.name" />
-                  <span class="pulse__health-meta">{{ service.meta }}</span>
+                  <span class="whitespace-nowrap text-xs tabular-nums text-tx-subtle">{{ service.meta }}</span>
                   <TxSignalMeter :value="service.level" :tone="service.tone" :label="`${service.name}: ${service.state}`" />
                 </li>
               </ul>
             </div>
 
-            <div class="pulse__block">
-              <div class="pulse__block-head">
-                <span class="pulse__block-title">{{ copy.quota }}</span>
-                <span class="pulse__block-figure">68K / 100K</span>
+            <div class="flex flex-col gap-2.5 py-2.5">
+              <div class="flex items-baseline justify-between gap-2">
+                <span class="text-xs font-semibold text-tx-regular">{{ copy.quota }}</span>
+                <span class="text-xs tabular-nums text-tx-subtle">68K / 100K</span>
               </div>
               <TxProgressBar :segments="usage" :segments-total="100" height="8px" :aria-label="copy.quotaLabel" />
-              <div class="pulse__usage-legend">
+              <div class="flex flex-wrap gap-x-3 gap-y-1 [&_.tx-bui-dot-indicator]:gap-1.5 [&_.tx-bui-dot-indicator]:text-xs [&_.tx-bui-dot-indicator]:text-tx-subtle">
                 <TxDotIndicator
                   v-for="route in usage"
                   :key="route.key"
@@ -1034,7 +1081,10 @@ defineExpose({ resetDemo })
             </div>
           </aside>
 
-          <section v-if="layoutOf(width) === 'wide'" class="pulse__panel pulse__insights">
+          <section
+            v-if="layoutOf(width) === 'wide'"
+            class="relative min-w-0 rounded-2xl bg-tx-base px-[18px] pt-4 pb-20 shadow-[0_0_0_1px_var(--tx-border-color-lighter)] [&_.tx-bui-insight-cards\_\_prose]:min-h-[61px]"
+          >
             <TxInsightCards
               v-model:active-index="insightIndex"
               :pages="insightPages"
@@ -1044,8 +1094,8 @@ defineExpose({ resetDemo })
               @follow-up="onFollowUp"
             >
               <template #default="{ page }">
-                <div v-if="page.key === 'compare'" class="pulse-insight">
-                  <div class="pulse-insight__metrics">
+                <div v-if="page.key === 'compare'" class="flex min-h-[206px] flex-col gap-2">
+                  <div class="flex gap-4">
                     <TxInsightMetric
                       label="Linux"
                       :color="ChartPalette.categoricalVar(2)"
@@ -1061,12 +1111,12 @@ defineExpose({ resetDemo })
                       :detail="`${compact(WINDOWS_DAILY)} ${copy.perDay}`"
                     />
                   </div>
-                  <div class="pulse-insight__chart">
-                    <div class="pulse-insight__bar">
-                      <span class="pulse-insight__caption">{{ scrubLabel(compareHover) }}</span>
+                  <div class="overflow-hidden rounded-[var(--tx-bui-radius-control,8px)] bg-[var(--tx-bui-inset)] shadow-[var(--tx-bui-shadow-hairline,0_0_0_1px_var(--tx-border-color-lighter))]">
+                    <div class="flex items-center justify-between gap-2 border-b border-solid border-[var(--tx-bui-line)] px-2.5 py-1.5">
+                      <span class="text-[11px] tabular-nums text-[var(--tx-bui-ink-3)]">{{ scrubLabel(compareHover) }}</span>
                     </div>
                     <TxChartScrubber
-                      class="pulse-insight__stage"
+                      class="h-32"
                       :point-count="LINUX_CHANGE.length"
                       :rows="compareRows"
                       :time-label="scrubLabel(compareHover)"
@@ -1078,14 +1128,14 @@ defineExpose({ resetDemo })
                   </div>
                 </div>
 
-                <div v-else-if="page.key === 'anomaly'" class="pulse-insight">
-                  <div class="pulse-insight__chart">
-                    <div class="pulse-insight__bar">
-                      <span class="pulse-insight__caption">{{ scrubLabel(anomalyHover) }}</span>
-                      <span class="pulse-insight__badge">Windows</span>
+                <div v-else-if="page.key === 'anomaly'" class="flex min-h-[206px] flex-col gap-2">
+                  <div class="overflow-hidden rounded-[var(--tx-bui-radius-control,8px)] bg-[var(--tx-bui-inset)] shadow-[var(--tx-bui-shadow-hairline,0_0_0_1px_var(--tx-border-color-lighter))]">
+                    <div class="flex items-center justify-between gap-2 border-b border-solid border-[var(--tx-bui-line)] px-2.5 py-1.5">
+                      <span class="text-[11px] tabular-nums text-[var(--tx-bui-ink-3)]">{{ scrubLabel(anomalyHover) }}</span>
+                      <span class="rounded-full bg-[var(--tx-bui-field)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--tx-bui-ink-2)]">Windows</span>
                     </div>
                     <TxChartScrubber
-                      class="pulse-insight__stage"
+                      class="h-32"
                       :point-count="WINDOWS_CRASHES.length"
                       :rows="anomalyRows"
                       :time-label="scrubLabel(anomalyHover)"
@@ -1095,29 +1145,33 @@ defineExpose({ resetDemo })
                       <TxSparkChart v-if="entered" :series="anomalySeries" grid :padding="{ top: 16, bottom: 12 }" :aria-label="copy.kpi.crash" />
                     </TxChartScrubber>
                   </div>
-                  <div class="pulse-insight__footline">
-                    <span class="pulse-insight__hero">{{ CRASH_PEAK }}</span>
-                    <span class="pulse-insight__note">{{ copy.kpi.crashUnit }}</span>
-                    <code class="pulse-insight__mono">{{ CRASH_EXCESS }}</code>
+                  <div class="flex items-baseline gap-1.5">
+                    <span class="text-[20px] font-semibold tracking-[-0.01em] tabular-nums text-[var(--tx-bui-ink)]">{{ CRASH_PEAK }}</span>
+                    <span class="text-[11.5px] text-[var(--tx-bui-ink-3)]">{{ copy.kpi.crashUnit }}</span>
+                    <code class="ml-auto font-mono text-[11.5px] text-[var(--tx-bui-red)]">{{ CRASH_EXCESS }}</code>
                   </div>
                 </div>
 
-                <div v-else class="pulse-insight">
+                <div v-else class="flex min-h-[206px] flex-col gap-2">
                   <TxAllocationBar v-model="aiRoute" :segments="aiSegments" detail :aria-label="copy.quotaLabel" />
                 </div>
               </template>
             </TxInsightCards>
 
-            <div class="pulse__follow-up" :class="{ 'is-open': followUpOpen }">
+            <div
+              class="absolute inset-x-4 bottom-3"
+              :class="followUpOpen ? 'pointer-events-auto' : 'pointer-events-none'"
+              :inert="followUpOpen ? undefined : true"
+            >
               <TxToastPanel :open="followUpOpen" :stack="0" :aria-label="copy.sentTo">
                 <!-- The pill it answers sits at the left edge, so the tether does too. -->
                 <template #tether>
-                  <span class="pulse__follow-up-tether" aria-hidden="true" />
+                  <span class="ml-7 h-3.5 w-0 flex-none self-start border-l border-dashed border-tx-strong" aria-hidden="true" />
                 </template>
-                <div class="pulse__follow-up-card">
-                  <span class="pulse__follow-up-icon i-carbon-send" aria-hidden="true" />
-                  <span class="pulse__follow-up-text">
-                    <strong>{{ copy.sentTo }}</strong>
+                <div class="flex items-start gap-2 text-xs">
+                  <span class="i-carbon-send mt-0.5 flex-none text-sm text-tx-brand" aria-hidden="true" />
+                  <span class="flex min-w-0 flex-col gap-0.5 text-tx-subtle">
+                    <strong class="font-semibold text-tx-primary">{{ copy.sentTo }}</strong>
                     <span>{{ followUpText }}</span>
                   </span>
                 </div>
@@ -1126,13 +1180,18 @@ defineExpose({ resetDemo })
           </section>
         </div>
 
-        <section class="pulse__panel pulse__table">
-          <div class="pulse__panel-head pulse__table-head">
-            <div class="pulse__panel-titles">
-              <span class="pulse__panel-title">{{ copy.tableTitle }}</span>
-              <span class="pulse__panel-sub">{{ copy.tableSub(windowLabel) }}</span>
+        <section class="relative min-w-0 overflow-hidden rounded-2xl bg-tx-base shadow-[0_0_0_1px_var(--tx-border-color-lighter)] [&_.tx-data-table]:!rounded-none">
+          <div
+            class="flex items-center justify-between gap-3"
+            :class="layoutOf(width) === 'wide' ? 'px-5 pt-4 pb-3' : 'px-4 pt-3.5 pb-3'"
+          >
+            <div class="flex min-w-0 flex-col gap-0.5">
+              <span class="text-[13px] font-semibold">{{ copy.tableTitle }}</span>
+              <span class="text-xs text-tx-subtle">{{ copy.tableSub(windowLabel) }}</span>
             </div>
-            <span class="pulse__table-meta">{{ copy.tableMeta(pluginRows.length, integerFormat.format(installsShown)) }}</span>
+            <span v-if="layoutOf(width) !== 'narrow'" class="whitespace-nowrap text-xs text-tx-subtle">
+              {{ copy.tableMeta(pluginRows.length, integerFormat.format(installsShown)) }}
+            </span>
           </div>
 
           <TxDataTable
@@ -1145,31 +1204,34 @@ defineExpose({ resetDemo })
             :empty-text="copy.table.empty"
           >
             <template #cell-name="{ row }">
-              <span class="pulse-plugin">
-                <span class="pulse-plugin__icon" aria-hidden="true">
+              <span class="flex min-w-0 items-center gap-2.5">
+                <span
+                  class="inline-flex h-7 w-7 flex-none items-center justify-center rounded-lg bg-tx-tint text-[15px] text-tx-regular"
+                  aria-hidden="true"
+                >
                   <span :class="(row as PluginRow).icon" />
                 </span>
-                <span class="pulse-plugin__text">
-                  <span class="pulse-plugin__name">{{ (row as PluginRow).name }}</span>
-                  <span class="pulse-plugin__id">{{ (row as PluginRow).id }}</span>
+                <span class="flex min-w-0 flex-col">
+                  <span class="truncate font-medium">{{ (row as PluginRow).name }}</span>
+                  <span class="truncate font-mono text-[11px] text-tx-muted">{{ (row as PluginRow).id }}</span>
                 </span>
               </span>
             </template>
 
             <template #cell-category="{ value }">
-              <span class="pulse__muted">{{ value }}</span>
+              <span class="text-tx-subtle">{{ value }}</span>
             </template>
 
             <template #cell-version="{ value }">
-              <code class="pulse__mono">{{ value }}</code>
+              <code class="font-mono text-xs tabular-nums text-tx-regular">{{ value }}</code>
             </template>
 
             <template #cell-installs="{ value }">
-              <span class="pulse__number">{{ integerFormat.format(value as number) }}</span>
+              <span class="tabular-nums">{{ integerFormat.format(value as number) }}</span>
             </template>
 
             <template #cell-trend="{ row }">
-              <span class="pulse__spark">
+              <span class="block h-7 w-full">
                 <TxSparkChart
                   v-if="entered"
                   :series="(row as PluginRow).trend"
@@ -1183,19 +1245,19 @@ defineExpose({ resetDemo })
             </template>
 
             <template #cell-crashFree="{ value }">
-              <span class="pulse__crash">
+              <span class="inline-flex items-center gap-2">
                 <TxSignalMeter
                   :value="crashLevel(value as number).bars"
                   :tone="crashLevel(value as number).tone"
                   :label="copy.crashLabel(`${(value as number).toFixed(2)}%`)"
                 />
-                <span class="pulse__mono">{{ (value as number).toFixed(2) }}%</span>
+                <span class="font-mono text-xs tabular-nums text-tx-regular">{{ (value as number).toFixed(2) }}%</span>
               </span>
             </template>
 
             <template #cell-rating="{ value }">
-              <span class="pulse__rating">
-                <span class="i-carbon-star-filled" aria-hidden="true" />
+              <span class="inline-flex items-center gap-1 tabular-nums">
+                <span class="i-carbon-star-filled text-xs text-tx-warning" aria-hidden="true" />
                 {{ (value as number).toFixed(1) }}
               </span>
             </template>
@@ -1213,629 +1275,3 @@ defineExpose({ resetDemo })
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-/* A grey page with white panels, like any analytics tool: the panels are the
-   objects, the page is the ground. The body scrolls; the dashboard is taller
-   than the column stage and the wide layout on a laptop. */
-.pulse {
-  --pulse-pad: 16px;
-
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-content: start;
-  gap: 12px;
-  box-sizing: border-box;
-  height: 100%;
-  padding: 0 var(--pulse-pad) var(--pulse-pad);
-  overflow-x: hidden;
-  overflow-y: auto;
-  background: var(--tx-bg-color-page, #f2f3f5);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-  scrollbar-width: thin;
-}
-
-/* Header ------------------------------------------------------------------- */
-
-/* The app's top bar: white on the grey page, pinned while the board scrolls
-   under it, and separated by a hairline rather than a shadow. */
-.pulse__header {
-  position: sticky;
-  z-index: 3;
-  top: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  margin: 0 calc(var(--pulse-pad) * -1);
-  padding: 12px var(--pulse-pad);
-  background: var(--tx-bg-color, #fff);
-  box-shadow: 0 1px 0 var(--tx-border-color-lighter, #ebeef5);
-}
-
-/* The brand takes whatever the controls leave, so a long subtitle truncates
-   instead of pushing the controls onto a second row. */
-.pulse__brand {
-  display: flex;
-  flex: 1 1 0;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.pulse__mark {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: var(--tx-color-primary-light-9, #ecf5ff);
-  color: var(--tx-color-primary, #409eff);
-  font-size: 18px;
-}
-
-.pulse__titles {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.pulse__title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.pulse__title {
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-
-.pulse__subtitle {
-  overflow: hidden;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pulse__controls {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 10px;
-}
-
-.pulse__dates {
-  width: 252px;
-}
-
-/* KPIs --------------------------------------------------------------------- */
-
-.pulse__kpis {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.pulse__kpi-value {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.pulse__kpi-unit {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0;
-}
-
-/* Panels ------------------------------------------------------------------- */
-
-.pulse__main {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 264px;
-  gap: 12px;
-}
-
-.pulse__panel {
-  position: relative;
-  min-width: 0;
-  border-radius: 16px;
-  background: var(--tx-bg-color, #fff);
-  box-shadow: 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-}
-
-.pulse__panel-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.pulse__panel-titles {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.pulse__panel-title {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.pulse__panel-sub {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.pulse__trend {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px 8px;
-}
-
-.pulse__chip {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 8px 0 9px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--tx-color-primary-light-9, #ecf5ff);
-  color: var(--tx-color-primary, #409eff);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.pulse__chip:hover {
-  background: var(--tx-color-primary-light-8, #d9ecff);
-}
-
-.pulse__chip:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 2px;
-}
-
-.pulse__chip-close {
-  font-size: 12px;
-  opacity: 0.7;
-}
-
-.pulse__legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 18px;
-  color: var(--tx-text-color-regular, #606266);
-}
-
-.pulse__legend :deep(.tx-chart-legend-item:focus-visible) {
-  border-radius: 4px;
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 3px;
-}
-
-.pulse__hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-size: 12px;
-}
-
-/* Rail --------------------------------------------------------------------- */
-
-.pulse__rail {
-  display: flex;
-  flex-direction: column;
-  padding: 4px 16px;
-}
-
-.pulse__block {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 10px 0;
-}
-
-.pulse__block + .pulse__block {
-  border-top: 1px solid var(--tx-border-color-extra-light, #f2f6fc);
-}
-
-.pulse__block-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.pulse__block-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--tx-text-color-regular, #606266);
-}
-
-.pulse__block-figure {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.pulse__health {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.pulse__health-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.pulse__health-row :deep(.tx-bui-dot-indicator) {
-  flex: 1;
-  min-width: 0;
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 12.5px;
-}
-
-.pulse__health-meta {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.pulse__usage-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-}
-
-.pulse__usage-legend :deep(.tx-bui-dot-indicator) {
-  gap: 6px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-/* Insights (wide) ---------------------------------------------------------- */
-
-.pulse__insights {
-  padding: 14px 16px;
-}
-
-/* Every page reserves the same prose and card height, so paging through the
-   insights never changes the row's height under the chart beside it. */
-.pulse__insights :deep(.tx-bui-insight-cards__prose) {
-  min-height: calc(12.5px * 1.625 * 3);
-}
-
-.pulse-insight {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-height: 206px;
-}
-
-.pulse-insight__metrics {
-  display: flex;
-  gap: 16px;
-}
-
-.pulse-insight__chart {
-  overflow: hidden;
-  border-radius: var(--tx-bui-radius-control, 8px);
-  background: var(--tx-bui-inset, #f7f8f9);
-  box-shadow: var(--tx-bui-shadow-hairline, 0 0 0 1px #ecedef);
-}
-
-.pulse-insight__bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--tx-bui-line, #ecedef);
-}
-
-.pulse-insight__caption {
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.pulse-insight__badge {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--tx-bui-field, #f2f2f3);
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 10.5px;
-  font-weight: 500;
-}
-
-.pulse-insight__stage {
-  height: 128px;
-}
-
-.pulse-insight__footline {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.pulse-insight__hero {
-  color: var(--tx-bui-ink, #1f2124);
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  font-variant-numeric: tabular-nums;
-}
-
-.pulse-insight__note {
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 11.5px;
-}
-
-.pulse-insight__mono {
-  margin-left: auto;
-  color: var(--tx-bui-red, #e3474c);
-  font-family: var(--tx-bui-font-mono, ui-monospace, monospace);
-  font-size: 11.5px;
-}
-
-/* Anchored under the follow-up pill; it keeps its box while closed, so it
-   floats over the panel instead of reserving a row, and lets clicks through. */
-.pulse__follow-up {
-  position: absolute;
-  right: 16px;
-  bottom: 12px;
-  left: 16px;
-  pointer-events: none;
-}
-
-.pulse__follow-up.is-open {
-  pointer-events: auto;
-}
-
-.pulse__follow-up-tether {
-  flex: none;
-  align-self: flex-start;
-  width: 0;
-  height: 14px;
-  margin-left: 28px;
-  border-left: 1px dashed var(--tx-border-color, #dcdfe6);
-}
-
-.pulse__follow-up-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.pulse__follow-up-icon {
-  flex: none;
-  margin-top: 2px;
-  color: var(--tx-color-primary, #409eff);
-  font-size: 14px;
-}
-
-.pulse__follow-up-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.pulse__follow-up-text strong {
-  color: var(--tx-text-color-primary, #303133);
-  font-weight: 600;
-}
-
-/* Table -------------------------------------------------------------------- */
-
-/* The table sits flush in its panel; the panel's corners do the clipping. */
-.pulse__table {
-  overflow: hidden;
-}
-
-.pulse__table-head {
-  align-items: center;
-  padding: 14px 16px 12px;
-}
-
-.pulse__table-meta {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.pulse__table :deep(.tx-data-table) {
-  border-radius: 0;
-}
-
-.pulse-plugin {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.pulse-plugin__icon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 15px;
-}
-
-.pulse-plugin__text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.pulse-plugin__name,
-.pulse-plugin__id {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pulse-plugin__name {
-  font-weight: 500;
-}
-
-.pulse-plugin__id {
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-family: var(--tx-font-mono, ui-monospace, "SF Mono", monospace);
-  font-size: 11px;
-}
-
-.pulse__muted {
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.pulse__mono {
-  color: var(--tx-text-color-regular, #606266);
-  font-family: var(--tx-font-mono, ui-monospace, "SF Mono", monospace);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.pulse__number {
-  font-variant-numeric: tabular-nums;
-}
-
-/* A fixed box, so the rows are the same height before and after the sparks draw. */
-.pulse__spark {
-  display: block;
-  width: 100%;
-  height: 28px;
-}
-
-.pulse__crash {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.pulse__rating {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-variant-numeric: tabular-nums;
-}
-
-.pulse__rating span {
-  color: var(--tx-color-warning, #e6a23c);
-  font-size: 12px;
-}
-
-/* Breakpoints -------------------------------------------------------------- */
-
-@container template (max-width: 639.98px) {
-  .pulse {
-    --pulse-pad: 12px;
-
-    gap: 10px;
-  }
-
-  .pulse__subtitle,
-  .pulse__hint {
-    display: none;
-  }
-
-  .pulse__controls {
-    flex-wrap: wrap;
-    width: 100%;
-  }
-
-  /* Beside the range switch when there is room for the whole date span,
-     otherwise on a row of its own. */
-  .pulse__dates {
-    flex: 1 1 220px;
-    width: auto;
-    min-width: 0;
-  }
-
-  .pulse__kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
-
-  .pulse__main {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-  }
-
-  .pulse__table-meta {
-    display: none;
-  }
-}
-
-@container template (min-width: 960px) {
-  .pulse {
-    --pulse-pad: 20px;
-
-    gap: 16px;
-  }
-
-  .pulse__kpis {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 16px;
-  }
-
-  .pulse__main {
-    grid-template-columns: minmax(0, 1fr) 272px 340px;
-    gap: 16px;
-  }
-
-  .pulse__trend {
-    padding: 16px 20px 10px;
-  }
-
-  .pulse__legend {
-    gap: 6px 28px;
-  }
-
-  .pulse__rail {
-    padding: 4px 18px;
-  }
-
-  .pulse__insights {
-    /* Room at the foot for the follow-up panel to surface into. */
-    padding: 16px 18px 80px;
-  }
-
-  .pulse__table-head {
-    padding: 16px 20px 12px;
-  }
-}
-</style>

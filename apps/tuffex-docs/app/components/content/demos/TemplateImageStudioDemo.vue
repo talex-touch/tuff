@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import './TemplateImageStudioDemo.css'
 // ImageStudio template: an image studio making assets for Tuff — wallpapers
 // for a theme, an icon for a plugin. Parameters sit in a rail (a sheet below
 // 640px), the prompt above a grid of generating tiles, and earlier sets in a
@@ -1682,8 +1681,7 @@ onBeforeUnmount(() => {
       <StageSize :width="stageW" :height="stageH" @resize="onStageResize" />
       <div
         ref="rootRef"
-        class="img-studio"
-        :class="[`is-${mode}`, { 'is-offscreen': !onScreen }]"
+        class="relative flex h-full min-h-0 box-border flex-col overflow-hidden bg-tx-base text-tx-primary text-[13px] outline-none"
         tabindex="-1"
         @pointerdown.capture="onReaderInput"
         @click.capture="releaseScript"
@@ -1691,21 +1689,40 @@ onBeforeUnmount(() => {
         @focusin="onReaderInput"
         @keydown="onRootKeydown"
       >
-        <header class="img-studio__head">
-          <span class="img-studio__logo" aria-hidden="true"><span class="i-carbon-image-reference" /></span>
-          <div class="img-studio__heading">
-            <strong class="img-studio__title">{{ copy.heading }}</strong>
-            <span class="img-studio__subtitle">{{ copy.subtitle }}</span>
+        <header
+          class="flex min-w-0 flex-none items-center border-b border-b-solid border-tx-subtle"
+          :class="mode === 'narrow' ? 'gap-2 px-2.5 py-2' : 'gap-2.5 px-3.5 py-2.5'"
+        >
+          <span
+            class="h-[30px] w-[30px] flex-none items-center justify-center rounded-[9px] bg-tx-primary-soft text-base text-tx-brand"
+            :class="mode === 'narrow' ? 'hidden' : 'inline-flex'"
+            aria-hidden="true"
+          >
+            <span class="i-carbon-image-reference" />
+          </span>
+          <div class="flex min-w-0 flex-1 flex-col gap-px">
+            <strong class="truncate text-sm font-semibold leading-[1.3]">{{ copy.heading }}</strong>
+            <span
+              class="truncate text-xs leading-[1.3] text-tx-subtle"
+              :class="mode === 'narrow' ? 'hidden' : 'block'"
+            >
+              {{ copy.subtitle }}
+            </span>
           </div>
-          <span class="img-studio__sample">{{ copy.sample }}</span>
+          <span class="flex-none whitespace-nowrap rounded-full bg-tx-tint px-2 py-0.5 text-[11px] leading-4 text-tx-subtle">
+            {{ copy.sample }}
+          </span>
           <!-- Hidden from assistive tech: the tiles carry their own status and the toast announces the end. -->
-          <span v-if="progress" class="img-studio__progress" aria-hidden="true">
-            <span class="img-studio__pulse" />
-            <span class="img-studio__progress-text">{{ progress }}</span>
+          <span v-if="progress" class="inline-flex flex-none items-center gap-1.5 whitespace-nowrap text-xs tabular-nums text-tx-brand" aria-hidden="true">
+            <span
+              class="h-1.5 w-1.5 flex-none rounded-full bg-tx-primary"
+              :class="onScreen ? 'animate-pulse motion-reduce:animate-none' : 'animate-none'"
+            />
+            <span :class="mode === 'narrow' ? 'hidden' : undefined">{{ progress }}</span>
           </span>
           <TxButton
             v-if="mode === 'narrow'"
-            class="img-studio__params-toggle"
+            class="img-studio__params-toggle !min-w-0 !flex-none"
             variant="secondary"
             size="sm"
             icon="i-carbon-settings-adjust"
@@ -1714,55 +1731,89 @@ onBeforeUnmount(() => {
             :aria-controls="ids.params"
             @click="openSheet"
           >
-            <span class="img-studio__params-summary">{{ paramsSummary }}</span>
+            <span class="whitespace-nowrap" :class="stageW > 0 && stageW < 420 ? 'hidden' : undefined">{{ paramsSummary }}</span>
           </TxButton>
           <TxIconButton icon="i-carbon-renew" size="sm" :label="copy.replay" @click="resetDemo" />
         </header>
 
-        <div class="img-studio__body">
+        <div
+          class="relative grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)]"
+          :class="mode === 'narrow'
+            ? 'grid-cols-[minmax(0,1fr)]'
+            : mode === 'wide'
+              ? 'grid-cols-[236px_minmax(0,1fr)_220px]'
+              : 'grid-cols-[236px_minmax(0,1fr)]'"
+        >
           <!-- One parameter panel for every width: a rail, or a sheet over the
                results below 640px (not TxDrawer, which would take Tab and
                Escape on the whole document). -->
-          <div v-if="mode === 'narrow'" class="img-studio__scrim" :class="{ 'is-open': sheetOpen }" aria-hidden="true" @click="closeSheet" />
+          <div
+            v-if="mode === 'narrow'"
+            class="absolute inset-0 z-[4] bg-[color-mix(in_srgb,var(--tx-bg-color-page)_72%,transparent)] transition-opacity duration-200 motion-reduce:!transition-none"
+            :class="sheetOpen ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'"
+            aria-hidden="true"
+            @click="closeSheet"
+          />
           <aside
             :id="ids.params"
             ref="paramsRef"
-            class="img-studio__params"
-            :class="{ 'is-sheet': mode === 'narrow', 'is-open': sheetOpen }"
+            class="flex min-h-0 min-w-0 box-border flex-col gap-3.5 overflow-x-hidden overflow-y-auto px-3.5 pt-3 pb-3.5 outline-none [scrollbar-width:thin]"
+            :class="mode === 'narrow'
+              ? [
+                'absolute inset-y-0 left-0 z-[5] w-[min(288px,88%)] bg-tx-base [box-shadow:var(--tx-elevation-4)] motion-reduce:!transition-none',
+                sheetOpen
+                  ? 'visible translate-x-0 [transition:transform_0.22s_cubic-bezier(0.2,0.8,0.2,1)]'
+                  : 'invisible -translate-x-[104%] [transition:transform_0.22s_cubic-bezier(0.2,0.8,0.2,1),visibility_0s_linear_0.22s]',
+              ]
+              : 'border-r border-r-solid border-tx-subtle bg-[color-mix(in_srgb,var(--tx-bg-color-page)_45%,var(--tx-bg-color))]'"
             :aria-label="copy.params"
             :tabindex="mode === 'narrow' ? -1 : undefined"
             :inert="mode === 'narrow' && !sheetOpen ? true : undefined"
           >
-            <div class="img-studio__params-head">
-              <span class="img-studio__section">{{ copy.params }}</span>
+            <div class="flex min-h-6 items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-tx-subtle">{{ copy.params }}</span>
               <TxIconButton v-if="mode === 'narrow'" icon="i-carbon-close" size="xs" :label="copy.closeParams" @click="closeSheet" />
             </div>
 
             <!-- A label, not a heading: the trigger is a button, so the label names it. -->
-            <label class="img-studio-field">
-              <span class="img-studio-field__label">{{ copy.style }}</span>
-              <TxFlatSelect :model-value="form.style" :placeholder="copy.style" @update:model-value="onStyle">
+            <label class="flex min-w-0 flex-none flex-col gap-1.5">
+              <span class="text-xs text-tx-subtle">{{ copy.style }}</span>
+              <TxFlatSelect class="!block !w-full !min-w-0" :model-value="form.style" :placeholder="copy.style" @update:model-value="onStyle">
                 <TxFlatSelectItem v-for="key in STYLES" :key="key" :value="key" :label="copy.styles[key]" />
               </TxFlatSelect>
             </label>
 
-            <div class="img-studio-field">
-              <span :id="ids.ratio" class="img-studio-field__label">{{ copy.ratio }}</span>
-              <TxFlatRadio :model-value="form.ratio" size="sm" :aria-labelledby="ids.ratio" @update:model-value="onRatio">
-                <TxFlatRadioItem v-for="key in RATIOS" :key="key" :value="key" :label="key">
+            <div class="flex min-w-0 flex-none flex-col gap-1.5">
+              <span :id="ids.ratio" class="text-xs text-tx-subtle">{{ copy.ratio }}</span>
+              <TxFlatRadio class="!flex !w-full" :model-value="form.ratio" size="sm" :aria-labelledby="ids.ratio" @update:model-value="onRatio">
+                <TxFlatRadioItem
+                  v-for="key in RATIOS"
+                  :key="key"
+                  class="!min-w-0 !flex-1 !justify-center"
+                  :value="key"
+                  :label="key"
+                >
                   <template #icon>
-                    <span class="img-studio-ratio" :class="`is-${RATIO_SHAPE[key]}`" aria-hidden="true" />
+                    <span
+                      class="inline-block box-border rounded-[2px] border-[1.5px] border-solid border-current"
+                      :class="RATIO_SHAPE[key] === 'square'
+                        ? 'h-[11px] w-[11px]'
+                        : RATIO_SHAPE[key] === 'landscape'
+                          ? 'h-[9px] w-[15px]'
+                          : 'h-[15px] w-[9px]'"
+                      aria-hidden="true"
+                    />
                   </template>
                 </TxFlatRadioItem>
               </TxFlatRadio>
             </div>
 
-            <div class="img-studio-field">
-              <div class="img-studio-field__row">
-                <span :id="ids.count" class="img-studio-field__label">{{ copy.count }}</span>
-                <span class="img-studio-field__value">{{ copy.countValue(form.count) }}</span>
+            <div class="flex min-w-0 flex-none flex-col gap-1.5">
+              <div class="flex items-baseline justify-between gap-2">
+                <span :id="ids.count" class="text-xs text-tx-subtle">{{ copy.count }}</span>
+                <span class="text-xs tabular-nums">{{ copy.countValue(form.count) }}</span>
               </div>
-              <div class="img-studio-field__slider">
+              <div class="px-2.5">
                 <TxSegmentedSlider
                   :model-value="form.count"
                   :segments="countSegments"
@@ -1773,10 +1824,11 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div class="img-studio-field">
-              <span :id="ids.seed" class="img-studio-field__label">{{ copy.seed }}</span>
-              <div class="img-studio-field__seed">
+            <div class="flex min-w-0 flex-none flex-col gap-1.5">
+              <span :id="ids.seed" class="text-xs text-tx-subtle">{{ copy.seed }}</span>
+              <div class="flex min-w-0 items-center gap-1.5">
                 <TxNumberInput
+                  class="!min-w-0 !flex-auto"
                   :model-value="form.seed"
                   :min="0"
                   :max="SEED_MAX"
@@ -1788,9 +1840,9 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <TxCollapse :model-value="advanced" class="img-studio__advanced" @update:model-value="onAdvanced">
+            <TxCollapse :model-value="advanced" class="flex-none" @update:model-value="onAdvanced">
               <TxCollapseItem name="advanced" :title="copy.advanced">
-                <div class="img-studio__scrubs">
+                <div class="flex flex-col gap-2 pt-0.5">
                   <TxScrubField
                     :model-value="form.guidance"
                     :label="copy.guidance"
@@ -1809,16 +1861,23 @@ onBeforeUnmount(() => {
                     @update:model-value="onSteps"
                   />
                 </div>
-                <p class="img-studio__note">
-                  <span class="i-carbon-information" aria-hidden="true" />
+                <p class="mt-2.5 mb-0 flex gap-1.5 text-[11.5px] leading-[1.5] text-tx-subtle">
+                  <span class="i-carbon-information mt-0.5 flex-none text-[13px]" aria-hidden="true" />
                   <span>{{ copy.advancedNote }}</span>
                 </p>
               </TxCollapseItem>
             </TxCollapse>
           </aside>
 
-          <section class="img-studio__main" :inert="mode === 'narrow' && sheetOpen ? true : undefined">
-            <div class="img-studio__composer" :class="{ 'is-pressing': pressing }">
+          <section
+            class="flex min-h-0 min-w-0 flex-col gap-2.5"
+            :class="mode === 'narrow' ? 'p-2.5' : 'px-3.5 pt-3 pb-3.5'"
+            :inert="mode === 'narrow' && sheetOpen ? true : undefined"
+          >
+            <div
+              class="img-studio__composer flex min-w-0 flex-none flex-col gap-2 [&.is-pressing_.tx-bui-prompt-bar\_\_send]:!scale-[0.94]"
+              :class="{ 'is-pressing': pressing }"
+            >
               <!-- The prompt stays after a send, so the next set can start from it. -->
               <TxPromptBar
                 v-model="draft"
@@ -1835,8 +1894,8 @@ onBeforeUnmount(() => {
 
             <div
               ref="resultsRef"
-              class="img-studio__results"
-              :class="{ 'is-scroll': grid.scroll }"
+              class="grid min-h-0 min-w-0 flex-1 box-border gap-2.5 overflow-x-hidden overflow-y-auto p-0.5 [grid-template-columns:repeat(var(--cols,2),var(--tile-w,160px))] [justify-content:safe_center] [scrollbar-gutter:stable_both-edges] [scrollbar-width:thin]"
+              :class="grid.scroll ? 'content-start' : '[align-content:safe_center]'"
               :style="gridStyle"
               role="list"
               :aria-label="copy.results"
@@ -1846,8 +1905,7 @@ onBeforeUnmount(() => {
                 <div
                   v-for="tile in set.tiles"
                   :key="tile.id"
-                  class="img-studio-tile"
-                  :class="`is-${tile.status}`"
+                  class="group relative isolate overflow-hidden rounded-xl bg-tx-tint [aspect-ratio:var(--tile-ratio,1/1)] focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:[outline-offset:-2px]"
                   :data-tile-id="tile.id"
                   role="listitem"
                   :aria-label="tileName(set, tile)"
@@ -1857,7 +1915,7 @@ onBeforeUnmount(() => {
                   <TxImageGeneration
                     v-if="!reduced && tile.gen"
                     :ref="(el) => setGenRef(tile.id, el)"
-                    class="img-studio-tile__gen"
+                    class="!absolute !inset-0 !z-0 !block !h-full !w-full !rounded-[inherit]"
                     :preset="EFFECT[set.params.style]"
                     :images="tile.src"
                     :border-radius="12"
@@ -1867,20 +1925,36 @@ onBeforeUnmount(() => {
                   <img
                     v-if="tile.shownSrc"
                     :key="tile.shownSrc"
-                    class="img-studio-tile__img"
+                    class="absolute inset-0 z-[1] block h-full w-full select-none object-cover transition-opacity duration-[180ms] motion-reduce:!transition-none"
+                    :class="tile.status === 'done' ? 'opacity-100' : 'opacity-0'"
                     :src="tile.shownSrc"
                     :alt="copy.tileAlt(set.prompt, tile.index + 1)"
                     draggable="false"
                   >
-                  <span v-if="tile.status !== 'done'" class="img-studio-tile__status">
-                    <span class="img-studio__pulse" aria-hidden="true" />
+                  <span
+                    v-if="tile.status !== 'done'"
+                    class="absolute bottom-2 left-2 z-[3] block max-w-[calc(100%-16px)] box-border truncate rounded-full bg-[color-mix(in_srgb,var(--tx-bg-color)_88%,transparent)] px-2 py-[3px] text-[11px] leading-4 text-tx-primary"
+                  >
+                    <span
+                      class="mr-0.5 inline-block h-1.5 w-1.5 rounded-full bg-tx-primary align-[1px]"
+                      :class="onScreen ? 'animate-pulse motion-reduce:animate-none' : 'animate-none'"
+                      aria-hidden="true"
+                    />
                     {{ tile.variant > 0 ? copy.varying : copy.generating }}
                   </span>
-                  <span v-if="applied[set.subject] === tile.id" class="img-studio-tile__badge">
-                    <span class="i-carbon-checkmark-filled" aria-hidden="true" />
+                  <span
+                    v-if="applied[set.subject] === tile.id"
+                    class="absolute bottom-2 left-2 z-[3] max-w-[calc(100%-16px)] box-border truncate rounded-full bg-[color-mix(in_srgb,var(--tx-bg-color)_88%,transparent)] px-2 py-[3px] text-[11px] font-medium leading-4 text-tx-success"
+                    :class="tile.status !== 'done' ? 'hidden' : 'block'"
+                  >
+                    <span class="i-carbon-checkmark-filled align-[-2px]" aria-hidden="true" />
                     {{ copy.badge[set.subject] }}
                   </span>
-                  <div class="img-studio-tile__actions" role="group" :aria-label="copy.actions(tile.index + 1)">
+                  <div
+                    class="absolute top-1.5 right-1.5 z-[4] flex max-w-[calc(100%-12px)] box-border flex-wrap justify-end gap-0.5 rounded-[9px] bg-[color-mix(in_srgb,var(--tx-bg-color)_88%,transparent)] p-[3px] opacity-0 transition-opacity duration-150 [box-shadow:0_1px_4px_rgba(0,0,0,0.12)] group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 motion-reduce:!transition-none"
+                    role="group"
+                    :aria-label="copy.actions(tile.index + 1)"
+                  >
                     <TxIconButton
                       icon="i-carbon-zoom-in"
                       size="xs"
@@ -1915,24 +1989,43 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <aside v-if="mode === 'wide'" class="img-studio__history" :aria-label="copy.historyLabel">
-            <span class="img-studio__section">{{ copy.history }}</span>
-            <ol class="img-studio__history-list">
+          <aside
+            v-if="mode === 'wide'"
+            class="flex min-h-0 min-w-0 flex-col gap-2 border-l border-l-solid border-tx-subtle bg-[color-mix(in_srgb,var(--tx-bg-color-page)_45%,var(--tx-bg-color))] py-3 pr-2.5 pl-3"
+            :aria-label="copy.historyLabel"
+          >
+            <span class="text-xs font-semibold text-tx-subtle">{{ copy.history }}</span>
+            <ol class="m-0 flex min-h-0 flex-1 list-none flex-col gap-1 overflow-x-hidden overflow-y-auto p-0 [scrollbar-width:thin]">
               <li v-for="set in sets" :key="set.id">
                 <button
                   type="button"
-                  class="img-studio-set"
-                  :class="{ 'is-active': set.id === activeId }"
+                  class="grid w-full box-border cursor-pointer grid-cols-[52px_minmax(0,1fr)] grid-rows-[auto_auto] items-center gap-x-2.5 gap-y-0.5 rounded-[10px] border-0 p-1.5 text-left text-inherit [font:inherit] focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:[outline-offset:-2px]"
+                  :class="set.id === activeId
+                    ? 'bg-[color-mix(in_srgb,var(--tx-color-primary)_9%,transparent)]'
+                    : 'bg-transparent hover:bg-tx-tint'"
                   :aria-current="set.id === activeId ? 'true' : undefined"
                   @click="restoreSet(set.id)"
                 >
-                  <span class="img-studio-set__thumbs" :class="`is-${set.tiles.length}`" aria-hidden="true">
-                    <span v-for="tile in set.tiles" :key="tile.id" class="img-studio-set__thumb">
-                      <img v-if="tile.shownSrc" :src="tile.shownSrc" alt="" draggable="false">
+                  <span
+                    class="grid h-[52px] w-[52px] gap-0.5 overflow-hidden rounded-lg bg-tx-tint [grid-row:1/span_2]"
+                    :class="set.tiles.length === 1
+                      ? 'grid-cols-1 grid-rows-1'
+                      : set.tiles.length === 2
+                        ? 'grid-cols-2 grid-rows-1'
+                        : 'grid-cols-2 grid-rows-2'"
+                    aria-hidden="true"
+                  >
+                    <span
+                      v-for="(tile, tileIdx) in set.tiles"
+                      :key="tile.id"
+                      class="relative min-h-0 min-w-0 overflow-hidden bg-[var(--tx-fill-color)]"
+                      :class="set.tiles.length === 3 && tileIdx === 0 ? 'row-span-2' : undefined"
+                    >
+                      <img v-if="tile.shownSrc" class="absolute inset-0 block h-full w-full object-cover" :src="tile.shownSrc" alt="" draggable="false">
                     </span>
                   </span>
-                  <span class="img-studio-set__prompt">{{ set.prompt }}</span>
-                  <span class="img-studio-set__meta">{{ historyMeta(set) }}</span>
+                  <span class="line-clamp-2 text-xs leading-[1.4] [overflow-wrap:anywhere]">{{ set.prompt }}</span>
+                  <span class="break-keep text-[11px] leading-[1.4] text-tx-subtle [overflow-wrap:anywhere]">{{ historyMeta(set) }}</span>
                 </button>
               </li>
             </ol>
@@ -1941,8 +2034,8 @@ onBeforeUnmount(() => {
 
         <!-- TxToastPanel fades rather than unmounts, so the wrapper is inert while closed. -->
         <div
-          class="img-studio__toast"
-          :class="{ 'is-open': toast.open }"
+          class="img-studio__toast absolute bottom-3.5 left-1/2 z-[6] w-[min(320px,calc(100%-28px))] -translate-x-1/2"
+          :class="toast.open ? 'pointer-events-auto' : 'pointer-events-none'"
           :inert="toast.open ? undefined : true"
           @mouseenter="holdToast('hover')"
           @mouseleave="releaseToast('hover')"
@@ -1950,13 +2043,23 @@ onBeforeUnmount(() => {
           @focusout="onToastFocusOut"
         >
           <TxToastPanel :open="toast.open" :stack="0" :tether="false" :aria-label="copy.toastLabel">
-            <div class="img-studio-toast">
-              <span class="img-studio-toast__icon" :class="toast.icon" aria-hidden="true" />
-              <span class="img-studio-toast__text">{{ toast.text }}</span>
-              <button v-if="toast.undoable" type="button" class="img-studio-toast__action" @click="undoToast">
+            <div class="flex items-center gap-2 text-[12.5px]">
+              <span class="flex-none text-[15px] text-tx-success" :class="toast.icon" aria-hidden="true" />
+              <span class="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{{ toast.text }}</span>
+              <button
+                v-if="toast.undoable"
+                type="button"
+                class="h-6 flex-none cursor-pointer rounded-md border-0 bg-transparent px-2 font-semibold text-tx-brand [font-family:inherit] [font-size:inherit] hover:bg-tx-primary-soft focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:[outline-offset:1px]"
+                @click="undoToast"
+              >
                 {{ copy.undo }}
               </button>
-              <button type="button" class="img-studio-toast__close" :aria-label="copy.dismiss" @click="dismissToast">
+              <button
+                type="button"
+                class="inline-flex h-[22px] w-[22px] flex-none cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 text-[13px] text-tx-muted hover:bg-tx-tint hover:text-tx-primary focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:[outline-offset:1px]"
+                :aria-label="copy.dismiss"
+                @click="dismissToast"
+              >
                 <span class="i-carbon-close" aria-hidden="true" />
               </button>
             </div>

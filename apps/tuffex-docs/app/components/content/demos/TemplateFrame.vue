@@ -222,69 +222,86 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="template-frame not-prose" :style="{ '--template-frame-height': `${props.height}px` }">
-    <div class="template-frame__toolbar">
-      <span class="template-frame__readout" aria-hidden="true">
-        <span class="template-frame__readout-icon i-carbon-screen" />
+  <div class="template-frame not-prose flex flex-col gap-2.5">
+    <div class="flex items-center justify-between gap-3">
+      <span class="inline-flex items-center gap-1.5 text-tx-muted font-mono text-xs tabular-nums" aria-hidden="true">
+        <span class="i-carbon-screen text-[13px]" />
         {{ width }} × {{ bodyHeight }}
       </span>
       <button
         ref="expandButtonRef"
         type="button"
-        class="template-frame__button"
+        class="inline-flex items-center gap-1.5 border-0 rounded-full bg-transparent px-2.5 py-[5px] text-xs font-medium leading-[1.4] text-tx-subtle cursor-pointer transition-colors enabled:hover:bg-tx-tint enabled:hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tx-color-primary)] disabled:cursor-default disabled:opacity-45"
         :aria-label="copy.expandLabel"
         :disabled="expanded"
         @click="expand"
       >
-        <span class="template-frame__button-icon i-carbon-maximize" aria-hidden="true" />
+        <span class="i-carbon-maximize text-[13px]" aria-hidden="true" />
         {{ copy.expand }}
       </button>
     </div>
 
-    <div ref="stageRef" class="template-frame__stage">
-      <div v-if="expanded" class="template-frame__placeholder">
+    <div ref="stageRef" class="relative" :style="{ height: `${props.height}px` }">
+      <div
+        v-if="expanded"
+        class="flex h-full flex-col items-center justify-center gap-2.5 rounded-[14px] text-[13px] text-tx-subtle shadow-[inset_0_0_0_1px_var(--tx-border-color-lighter)]"
+      >
         <span>{{ copy.placeholder }}</span>
-        <button type="button" class="template-frame__button" @click="collapse">
-          <span class="template-frame__button-icon i-carbon-minimize" aria-hidden="true" />
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 border-0 rounded-full bg-transparent px-2.5 py-[5px] text-xs font-medium leading-[1.4] text-tx-subtle cursor-pointer transition-colors hover:bg-tx-tint hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tx-color-primary)]"
+          @click="collapse"
+        >
+          <span class="i-carbon-minimize text-[13px]" aria-hidden="true" />
           {{ copy.collapse }}
         </button>
       </div>
 
       <Teleport to="body" :disabled="!expanded">
         <div
-          class="template-frame__host not-prose"
-          :class="{ 'is-expanded': expanded }"
+          class="not-prose"
+          :class="expanded ? 'fixed inset-0 flex justify-center p-3 sm:p-6' : 'h-full'"
           :style="expanded ? { zIndex: OVERLAY_Z_INDEX } : undefined"
           @keydown="onOverlayKeydown"
         >
-          <div v-if="expanded" class="template-frame__backdrop" aria-hidden="true" @click="collapse" />
+          <div
+            v-if="expanded"
+            class="absolute inset-0 bg-[color-mix(in_srgb,var(--tx-bg-color-page)_86%,transparent)] backdrop-blur-[12px]"
+            aria-hidden="true"
+            @click="collapse"
+          />
           <div
             ref="panelRef"
-            class="template-frame__panel"
+            :class="expanded ? 'relative flex h-full w-full max-w-[1440px] flex-col gap-2.5 outline-none' : 'flex h-full flex-col'"
             :role="expanded ? 'dialog' : undefined"
             :aria-modal="expanded ? 'true' : undefined"
             :aria-label="expanded ? props.title : undefined"
             :tabindex="expanded ? -1 : undefined"
           >
-            <div v-if="expanded" class="template-frame__overlay-bar">
-              <span class="template-frame__overlay-title">{{ props.title }}</span>
-              <span class="template-frame__readout" aria-hidden="true">
-                <span class="template-frame__readout-icon i-carbon-screen" />
+            <div v-if="expanded" class="flex items-center gap-3 px-1">
+              <span class="mr-auto text-sm font-semibold text-tx-primary">{{ props.title }}</span>
+              <span class="inline-flex items-center gap-1.5 text-tx-muted font-mono text-xs tabular-nums" aria-hidden="true">
+                <span class="i-carbon-screen text-[13px]" />
                 {{ width }} × {{ bodyHeight }}
               </span>
               <button
                 ref="collapseButtonRef"
                 type="button"
-                class="template-frame__button"
+                class="inline-flex items-center gap-1.5 border-0 rounded-full bg-transparent px-2.5 py-[5px] text-xs font-medium leading-[1.4] text-tx-subtle cursor-pointer transition-colors hover:bg-tx-tint hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tx-color-primary)]"
                 :aria-label="copy.collapseLabel"
                 @click="collapse"
               >
-                <span class="template-frame__button-icon i-carbon-minimize" aria-hidden="true" />
+                <span class="i-carbon-minimize text-[13px]" aria-hidden="true" />
                 {{ copy.collapse }}
-                <kbd class="template-frame__kbd">Esc</kbd>
+                <kbd class="rounded px-[5px] py-px text-[11px] leading-[1.4] text-tx-muted ring-tx-line">Esc</kbd>
               </button>
             </div>
-            <div ref="bodyRef" class="template-frame__body">
+            <div
+              ref="bodyRef"
+              class="template-frame__body relative min-h-0 flex-1 overflow-hidden rounded-[14px] bg-tx-base"
+              :class="expanded ? 'shadow-[var(--tx-elevation-5,6px_14px_40px_rgba(0,0,0,0.11))]' : 'shadow-[0_0_0_1px_var(--tx-border-color-lighter)]'"
+              :style="{ containerName: 'template', containerType: 'inline-size' }"
+            >
               <slot :expanded="expanded" :width="width" :height="bodyHeight" />
             </div>
           </div>
@@ -293,183 +310,3 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
-
-<style scoped>
-.template-frame {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.template-frame__toolbar,
-.template-frame__overlay-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.template-frame__toolbar {
-  justify-content: space-between;
-}
-
-.template-frame__readout {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.template-frame__readout-icon {
-  font-size: 13px;
-}
-
-.template-frame__button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--tx-text-color-secondary, #909399);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.4;
-}
-
-.template-frame__button:hover:not(:disabled) {
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.template-frame__button:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 2px;
-}
-
-.template-frame__button:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-.template-frame__button-icon {
-  font-size: 13px;
-}
-
-.template-frame__kbd {
-  padding: 1px 5px;
-  border-radius: 4px;
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-light, #e4e7ed);
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-family: inherit;
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-.template-frame__stage {
-  position: relative;
-  height: var(--template-frame-height);
-}
-
-.template-frame__placeholder {
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  border-radius: 14px;
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 13px;
-}
-
-/* In the docs column the host simply fills the stage. */
-.template-frame__host {
-  height: 100%;
-}
-
-.template-frame__panel {
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-}
-
-.template-frame__body {
-  position: relative;
-  min-height: 0;
-  flex: 1;
-  overflow: hidden;
-  border-radius: 14px;
-  background: var(--tx-bg-color, #ffffff);
-  box-shadow: 0 0 0 1px var(--tx-border-color-lighter, #ebeef5);
-  container-name: template;
-  container-type: inline-size;
-}
-
-/* Expanded: the same host, moved under <body>. */
-.template-frame__host.is-expanded {
-  position: fixed;
-  display: flex;
-  justify-content: center;
-  padding: 24px;
-  inset: 0;
-  animation: template-frame-in 0.18s ease-out;
-}
-
-.template-frame__backdrop {
-  position: absolute;
-  /* The page colour rather than a black scrim: on the dark docs theme a 50%
-     black barely dims the column underneath, and its text read straight
-     through around the panel. */
-  background: color-mix(in srgb, var(--tx-bg-color-page, #f2f3f5) 86%, transparent);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  inset: 0;
-}
-
-.template-frame__host.is-expanded .template-frame__panel {
-  position: relative;
-  width: min(1440px, 100%);
-  gap: 10px;
-  outline: none;
-}
-
-.template-frame__overlay-bar {
-  padding: 0 4px;
-}
-
-.template-frame__overlay-title {
-  margin-right: auto;
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.template-frame__host.is-expanded .template-frame__body {
-  box-shadow: var(--tx-elevation-5, 6px 14px 40px rgba(0, 0, 0, 0.11));
-}
-
-@keyframes template-frame-in {
-  from {
-    opacity: 0;
-  }
-}
-
-@media (max-width: 640px) {
-  .template-frame__host.is-expanded {
-    padding: 12px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .template-frame__host.is-expanded {
-    animation: none;
-  }
-}
-</style>

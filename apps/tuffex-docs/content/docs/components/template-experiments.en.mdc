@@ -111,13 +111,6 @@ code: |
       </template>
     </TemplateFrame>
   </template>
-
-  <style scoped>
-  /* Layout follows TemplateFrame's container width only: < 640 three tabs, 640–959 side tabs, ≥ 960 all three regions */
-  @container template (min-width: 960px) {
-    .exp-body { grid-template-areas: 'chart side' 'runs side'; }
-  }
-  </style>
 ---
 :::
 

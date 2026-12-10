@@ -39,7 +39,13 @@ const emit = defineEmits<{ press: [], cancel: [] }>()
 <template>
   <!-- One stable root: when the button turns into a progress bar, the store
        hands focus to the cancel button inside the same root. -->
-  <div class="store-action" :class="[`is-${view.kind}`, { 'is-compact': compact }]">
+  <div
+    class="store-action flex min-w-0"
+    :class="[
+      view.kind === 'button' && !compact ? 'flex-col items-start gap-1' : 'items-center justify-end gap-1.5',
+      view.kind === 'progress' ? 'w-full' : '',
+    ]"
+  >
     <template v-if="view.kind === 'button'">
       <TxButton
         size="sm"
@@ -51,13 +57,13 @@ const emit = defineEmits<{ press: [], cancel: [] }>()
       >
         {{ view.label }}
       </TxButton>
-      <span v-if="view.error && !compact" class="store-action__error">{{ view.error }}</span>
+      <span v-if="view.error && !compact" class="max-w-[280px] text-xs leading-[1.45] text-[color-mix(in_srgb,var(--tx-color-danger)_55%,var(--tx-text-color-primary))]">{{ view.error }}</span>
     </template>
     <template v-else>
-      <div class="store-action__progress">
-        <span class="store-action__status">
-          <span class="store-action__phase">{{ view.status }}</span>
-          <span v-if="view.detail && !compact" class="store-action__detail">{{ view.detail }}</span>
+      <div class="flex min-w-0 flex-1 flex-col gap-1">
+        <span class="flex min-w-0 justify-between gap-2 whitespace-nowrap text-xs leading-[1.3] tabular-nums text-tx-regular">
+          <span class="truncate">{{ view.status }}</span>
+          <span v-if="view.detail && !compact" class="shrink-0 text-tx-subtle">{{ view.detail }}</span>
         </span>
         <TxProgressBar
           :percentage="view.percentage ?? 0"
@@ -70,8 +76,7 @@ const emit = defineEmits<{ press: [], cancel: [] }>()
            keyboard reader who pressed Install keeps focus here until the
            plugin is ready. -->
       <TxIconButton
-        class="store-action__cancel"
-        :class="{ 'is-locked': !view.cancellable }"
+        :class="!view.cancellable ? 'cursor-default opacity-40' : ''"
         icon="i-carbon-close"
         size="xs"
         :label="view.cancelLabel"
@@ -81,65 +86,3 @@ const emit = defineEmits<{ press: [], cancel: [] }>()
     </template>
   </div>
 </template>
-
-<style scoped>
-.store-action {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.store-action.is-button:not(.is-compact) {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-}
-
-.store-action.is-progress {
-  width: 100%;
-}
-
-.store-action__progress {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.store-action__status {
-  display: flex;
-  min-width: 0;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-
-.store-action__phase {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.store-action__detail {
-  flex: none;
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.store-action__cancel.is-locked {
-  cursor: default;
-  opacity: 0.4;
-}
-
-.store-action__error {
-  max-width: 280px;
-  color: color-mix(in srgb, var(--tx-color-danger, #f56c6c) 55%, var(--tx-text-color-primary, #303133));
-  font-size: 12px;
-  line-height: 1.45;
-}
-</style>

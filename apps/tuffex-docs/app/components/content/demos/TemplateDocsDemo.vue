@@ -1532,40 +1532,53 @@ onBeforeUnmount(() => {
       <StageSize :width="stageW" :height="stageH" @resize="onStageResize" />
       <div
         ref="rootRef"
-        class="docs"
-        :class="`is-${mode}`"
+        class="relative box-border grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden bg-tx-base text-[13px] text-tx-primary [--docs-line:var(--tx-border-color-lighter)] [--docs-rail:color-mix(in_srgb,var(--tx-bg-color-page)_45%,var(--tx-bg-color))] [--docs-ease:var(--tx-ease-out-strong,cubic-bezier(0.23,1,0.32,1))]"
+        :class="mode === 'narrow'
+          ? 'grid-cols-[minmax(0,1fr)]'
+          : stageW >= 1200
+            ? 'grid-cols-[248px_minmax(0,1fr)_232px]'
+            : mode === 'wide'
+              ? 'grid-cols-[232px_minmax(0,1fr)_212px]'
+              : 'grid-cols-[208px_minmax(0,1fr)]'"
         @keydown="onRootKeydown"
         @pointerdown="onRootInput"
         @wheel.passive="onRootInput"
         @touchstart.passive="onRootInput"
       >
-        <header class="docs__top">
+        <header
+          class="col-span-full row-start-1 flex min-w-0 items-center border-0 border-b border-solid border-tx-subtle"
+          :class="mode === 'narrow' ? 'gap-1.5 px-2.5 py-2' : mode === 'wide' ? 'gap-2.5 px-[18px] py-2.5' : 'gap-2.5 px-3.5 py-2.5'"
+        >
           <button
             v-if="mode === 'narrow'"
             ref="menuButtonRef"
             type="button"
-            class="docs__icon-button"
+            class="inline-flex h-[30px] w-[30px] shrink-0 cursor-pointer items-center justify-center rounded-lg border-0 bg-transparent p-0 text-base text-tx-regular hover:bg-tx-tint focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
             :aria-label="copy.openNav"
             :aria-expanded="navOpen ? 'true' : 'false'"
             @click="openNav"
           >
             <span class="i-carbon-menu" aria-hidden="true" />
           </button>
-          <div class="docs__brand">
-            <span class="docs__logo" aria-hidden="true"><span class="i-carbon-book" /></span>
-            <strong class="docs__title">{{ copy.brand }}</strong>
+          <div class="flex min-w-0 shrink-0 items-center gap-2">
+            <span
+              class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-tx-success-soft text-[15px] text-[color-mix(in_srgb,var(--tx-color-success)_45%,var(--tx-text-color-primary))]"
+              aria-hidden="true"
+            ><span class="i-carbon-book" /></span>
+            <strong class="whitespace-nowrap text-sm font-semibold">{{ copy.brand }}</strong>
           </div>
           <button
             ref="searchButtonRef"
             type="button"
-            class="docs__search"
+            class="ml-auto box-border flex h-8 cursor-pointer items-center gap-2 rounded-[9px] border-0 bg-tx-tint pl-2.5 pr-1.5 font-inherit text-[13px] text-tx-regular [box-shadow:inset_0_0_0_1px_var(--docs-line)] hover:bg-[var(--tx-fill-color)] focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+            :class="mode === 'narrow' ? 'w-auto min-w-0 flex-1' : mode === 'wide' ? 'w-[380px]' : 'w-[min(300px,50%)]'"
             :aria-label="copy.searchLabel"
             aria-keyshortcuts="Meta+K Control+K"
             @click="openPalette"
           >
-            <span class="i-carbon-search docs__search-icon" aria-hidden="true" />
-            <span class="docs__search-text">{{ copy.search }}</span>
-            <TxKbd class="docs__search-kbd">
+            <span class="i-carbon-search shrink-0 text-sm" aria-hidden="true" />
+            <span class="min-w-0 flex-1 truncate text-left">{{ copy.search }}</span>
+            <TxKbd :class="mode === 'narrow' ? 'hidden' : 'shrink-0'">
               ⌘K
             </TxKbd>
           </button>
@@ -1574,25 +1587,43 @@ onBeforeUnmount(() => {
         <!-- One tree for every width: a column beside the article, or a
              panel that slides over it below 640px (not TxDrawer, which
              would take Tab and Escape on the whole document). -->
-        <div v-if="mode === 'narrow'" class="docs__scrim" :class="{ 'is-open': navOpen }" aria-hidden="true" @click="closeNav" />
+        <div
+          v-if="mode === 'narrow'"
+          class="absolute inset-0 z-[4] bg-[color-mix(in_srgb,var(--tx-bg-color-page)_72%,transparent)] transition-opacity duration-200 ease motion-reduce:transition-none"
+          :class="navOpen ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'"
+          aria-hidden="true"
+          @click="closeNav"
+        />
         <aside
           ref="navRef"
-          class="docs__nav"
-          :class="{ 'is-drawer': mode === 'narrow', 'is-open': navOpen }"
+          class="flex min-h-0 min-w-0 flex-col bg-tx-base outline-none"
+          :class="mode === 'narrow'
+            ? [
+                'absolute inset-y-0 left-0 z-[5] w-[min(300px,86%)] [box-shadow:var(--tx-elevation-4,5px_10px_30px_rgba(0,0,0,0.14))] motion-reduce:transition-none',
+                navOpen
+                  ? 'visible translate-x-0 transition-transform duration-[220ms] ease-[var(--docs-ease)]'
+                  : 'invisible -translate-x-[104%] [transition:transform_0.22s_var(--docs-ease),visibility_0s_linear_0.22s]',
+              ]
+            : 'col-start-1 row-start-2 [box-shadow:inset_-1px_0_0_var(--docs-line)]'"
           :aria-label="copy.navLabel"
           :tabindex="mode === 'narrow' ? -1 : undefined"
           :inert="mode === 'narrow' && !navOpen ? true : undefined"
         >
-          <div v-if="mode === 'narrow'" class="docs__nav-head">
+          <div v-if="mode === 'narrow'" class="flex items-center justify-between pl-3.5 pr-2 pt-2.5 text-sm">
             <strong>{{ copy.navTitle }}</strong>
-            <button type="button" class="docs__icon-button" :aria-label="copy.closeNav" @click="closeNav">
+            <button
+              type="button"
+              class="inline-flex h-[30px] w-[30px] shrink-0 cursor-pointer items-center justify-center rounded-lg border-0 bg-transparent p-0 text-base text-tx-regular hover:bg-tx-tint focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+              :aria-label="copy.closeNav"
+              @click="closeNav"
+            >
               <span class="i-carbon-close" aria-hidden="true" />
             </button>
           </div>
-          <div class="docs__filter">
+          <div class="px-2.5 pb-1.5 pt-2.5">
             <TxSearchInput v-model="navQuery" :placeholder="copy.filter" />
           </div>
-          <div class="docs__tree">
+          <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-3 [&_.tx-tree\_\_list]:gap-px">
             <TxTree
               :nodes="treeNodes"
               :model-value="articleId"
@@ -1605,22 +1636,29 @@ onBeforeUnmount(() => {
             >
               <template #item="{ node, expanded: open, hasChildren, toggleExpand }">
                 <div
-                  class="docs-tree-row"
-                  :class="{ 'is-group': hasChildren, 'is-current': node.key === articleId }"
+                  class="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-lg py-[5px] pr-2 text-[13px] leading-[1.4]"
+                  :class="[
+                    hasChildren ? 'pl-1.5 font-semibold text-tx-primary hover:bg-tx-tint' : 'pl-5',
+                    node.key === articleId
+                      ? 'bg-tx-primary-soft font-medium text-[color-mix(in_srgb,var(--tx-color-primary)_55%,var(--tx-text-color-primary))]'
+                      : !hasChildren
+                        ? 'text-tx-regular hover:bg-tx-tint'
+                        : '',
+                  ]"
                   :title="node.label"
                 >
                   <span
                     v-if="hasChildren"
-                    class="docs-tree-row__caret i-carbon-chevron-right"
-                    :class="{ 'is-open': open }"
+                    class="i-carbon-chevron-right shrink-0 text-xs text-tx-subtle transition-transform duration-150 ease-[var(--docs-ease)] motion-reduce:transition-none"
+                    :class="open ? 'rotate-90' : ''"
                     aria-hidden="true"
                     @click.stop="toggleExpand()"
                   />
-                  <span v-if="hasChildren" class="docs-tree-row__icon" :class="node.icon" aria-hidden="true" />
-                  <span class="docs-tree-row__label">{{ node.label }}</span>
+                  <span v-if="hasChildren" class="shrink-0 text-sm text-tx-subtle" :class="node.icon" aria-hidden="true" />
+                  <span class="min-w-0 truncate">{{ node.label }}</span>
                   <TxBadge
                     v-if="!hasChildren && isArticleId(String(node.key)) && ARTICLES[node.key as ArticleId].badge"
-                    class="docs-tree-row__badge"
+                    class="ml-auto shrink-0"
                     :variant="ARTICLES[node.key as ArticleId].badge === 'new' ? 'primary' : 'success'"
                   >
                     {{ copy.badges[ARTICLES[node.key as ArticleId].badge!] }}
@@ -1628,7 +1666,7 @@ onBeforeUnmount(() => {
                 </div>
               </template>
               <template #empty>
-                <p class="docs-tree-empty">
+                <p class="m-0 p-2 text-xs text-tx-subtle">
                   {{ copy.filterEmpty }}
                 </p>
               </template>
@@ -1636,44 +1674,69 @@ onBeforeUnmount(() => {
           </div>
         </aside>
 
-        <div class="docs__main">
-          <div class="docs__toolbar">
-            <TxBreadcrumb class="docs__crumbs" :items="crumbs" @click="onCrumb" />
+        <div
+          class="relative row-start-2 flex min-h-0 min-w-0 flex-col"
+          :class="mode === 'narrow' ? 'col-start-1' : 'col-start-2'"
+        >
+          <div class="flex min-w-0 items-center gap-2 py-1.5 pl-2 pr-3">
+            <TxBreadcrumb
+              class="min-w-0 flex-1 overflow-hidden [&_.tx-breadcrumb\_\_list]:min-w-0 [&_.tx-breadcrumb\_\_link]:whitespace-nowrap [&_.tx-breadcrumb\_\_link]:px-1.5 [&_.tx-breadcrumb\_\_link]:py-[3px] [&_.tx-breadcrumb\_\_link]:text-xs"
+              :class="mode === 'narrow' ? '[&_.tx-breadcrumb\_\_item:first-child]:hidden' : ''"
+              :items="crumbs"
+              @click="onCrumb"
+            />
             <TxDropdownMenu v-if="mode !== 'wide' && outline.length" placement="bottom-end" :min-width="220" :max-height="320">
               <template #trigger>
-                <button ref="tocButtonRef" type="button" class="docs__toc" aria-haspopup="menu" :aria-label="copy.outlineMenu(currentHeading)">
+                <button
+                  ref="tocButtonRef"
+                  type="button"
+                  class="inline-flex h-7 max-w-[220px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border-0 bg-tx-tint px-2 font-inherit text-xs text-tx-regular hover:bg-[var(--tx-fill-color)] focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+                  aria-haspopup="menu"
+                  :aria-label="copy.outlineMenu(currentHeading)"
+                >
                   <span class="i-carbon-list" aria-hidden="true" />
-                  <span class="docs__toc-text">{{ currentHeading }}</span>
-                  <span class="i-carbon-chevron-down docs__toc-chevron" aria-hidden="true" />
+                  <span class="min-w-0 truncate">{{ currentHeading }}</span>
+                  <span class="i-carbon-chevron-down shrink-0 text-xs opacity-60" aria-hidden="true" />
                 </button>
               </template>
               <TxDropdownItem v-for="(heading, index) in outline" :key="`${articleId}-${index}`" @select="onTocSelect(index)">
-                <span class="docs-toc-item" :class="{ 'is-sub': heading.level === 3 }">{{ heading.text }}</span>
+                <span :class="heading.level === 3 ? 'pl-3 text-tx-regular' : ''">{{ heading.text }}</span>
                 <template v-if="index === activeIndex" #right>
-                  <span class="i-carbon-checkmark docs-toc-item__check" aria-hidden="true" />
+                  <span class="i-carbon-checkmark text-tx-brand" aria-hidden="true" />
                 </template>
               </TxDropdownItem>
             </TxDropdownMenu>
           </div>
-          <div class="docs__progress" aria-hidden="true">
+          <div class="flex h-0.5 shrink-0 bg-[var(--docs-line)] [&>*]:w-full [&_.tx-progress-bar\_\_track]:rounded-none [&_.tx-progress-bar\_\_track]:bg-transparent" aria-hidden="true">
             <TxProgressBar :percentage="progress" height="2px" />
           </div>
 
           <div
             ref="scrollerRef"
-            class="docs__scroll"
+            class="min-h-0 flex-1 overflow-y-auto outline-none focus-visible:[box-shadow:inset_0_0_0_2px_color-mix(in_srgb,var(--tx-color-primary)_40%,transparent)]"
             tabindex="0"
             role="region"
             :aria-label="copy.articleLabel(L(article.title))"
             @scroll.passive="onScroll"
           >
-            <article class="docs-article">
-              <header class="docs-article__head">
-                <span class="docs-article__group">{{ L(group.label) }}</span>
-                <h2 ref="titleRef" class="docs-article__title" tabindex="-1">
+            <article
+              class="mx-auto"
+              :class="[
+                stageW >= 1200 ? 'max-w-[720px]' : 'max-w-[760px]',
+                mode === 'narrow' ? 'px-3.5 pb-6 pt-3.5' : mode === 'wide' ? 'px-8 pb-8 pt-[22px]' : 'px-[22px] pb-7 pt-[18px]',
+              ]"
+            >
+              <header class="mb-[18px] flex flex-col gap-1.5">
+                <span class="text-xs font-medium text-tx-subtle">{{ L(group.label) }}</span>
+                <h2
+                  ref="titleRef"
+                  class="m-0 font-semibold leading-[1.3] outline-none"
+                  :class="mode === 'narrow' ? 'text-[19px]' : 'text-[22px]'"
+                  tabindex="-1"
+                >
                   {{ L(article.title) }}
                 </h2>
-                <div class="docs-article__meta">
+                <div class="flex flex-wrap items-center gap-2 text-xs text-tx-subtle">
                   <TxAvatarGroup :max="3" :size="22" :overlap="6">
                     <TxAvatar
                       v-for="id in contributors"
@@ -1688,24 +1751,29 @@ onBeforeUnmount(() => {
               </header>
 
               <!-- Link clicks are delegated here (see onBodyClick). -->
-              <div ref="bodyRef" class="docs-article__body" @click="onBodyClick" @auxclick="onBodyAuxClick">
-                <TxMarkdownView class="docs-md" :content="markdown" />
+              <div
+                ref="bodyRef"
+                class="[&_.markdown-body]:bg-transparent [&_.markdown-body]:text-sm [&_.markdown-body]:leading-[1.75] [&_.markdown-body]:text-tx-regular [&_.markdown-body>:first-child]:mt-0 [&_.markdown-body_h2]:mb-2.5 [&_.markdown-body_h2]:mt-7 [&_.markdown-body_h2]:border-0 [&_.markdown-body_h2]:border-b [&_.markdown-body_h2]:border-solid [&_.markdown-body_h2]:border-tx-subtle [&_.markdown-body_h2]:pb-1.5 [&_.markdown-body_h2]:text-lg [&_.markdown-body_h2]:font-semibold [&_.markdown-body_h2]:leading-[1.4] [&_.markdown-body_h2]:text-tx-primary [&_.markdown-body_h3]:mb-2 [&_.markdown-body_h3]:mt-5 [&_.markdown-body_h3]:text-[15px] [&_.markdown-body_h3]:font-semibold [&_.markdown-body_h3]:leading-[1.45] [&_.markdown-body_h3]:text-tx-primary [&_.markdown-body_p]:mb-3 [&_.markdown-body_p]:mt-0 [&_.markdown-body_ul]:mb-3 [&_.markdown-body_ul]:mt-0 [&_.markdown-body_ol]:mb-3 [&_.markdown-body_ol]:mt-0 [&_.markdown-body_table]:mb-3 [&_.markdown-body_table]:mt-0 [&_.markdown-body_table]:text-[13px] [&_.markdown-body_pre]:mb-3 [&_.markdown-body_pre]:mt-0 [&_.markdown-body_pre]:overflow-x-auto [&_.markdown-body_pre]:rounded-[10px] [&_.markdown-body_pre]:border-0 [&_.markdown-body_pre]:bg-tx-recessed [&_.markdown-body_pre]:px-3.5 [&_.markdown-body_pre]:py-3 [&_.markdown-body_pre]:[box-shadow:inset_0_0_0_1px_var(--docs-line)] [&_.markdown-body_pre_code]:text-xs [&_.markdown-body_pre_code]:leading-[1.6] [&_.markdown-body_pre_code]:text-tx-primary [&_.markdown-body_strong]:font-semibold [&_.markdown-body_strong]:text-tx-primary [&_.markdown-body_a]:text-[color-mix(in_srgb,var(--tx-color-primary)_60%,var(--tx-text-color-primary))] [&_.markdown-body_a]:underline [&_.markdown-body_a]:[text-decoration-color:color-mix(in_srgb,var(--tx-color-primary)_45%,transparent)] [&_.markdown-body_a]:underline-offset-[3px] [&_.markdown-body_:not(pre)>code]:rounded-md [&_.markdown-body_:not(pre)>code]:bg-tx-tint [&_.markdown-body_:not(pre)>code]:px-[0.4em] [&_.markdown-body_:not(pre)>code]:py-[0.12em] [&_.markdown-body_:not(pre)>code]:text-[0.9em] [&_.markdown-body_:not(pre)>code]:text-tx-primary [&_.markdown-body_th]:border [&_.markdown-body_th]:border-solid [&_.markdown-body_th]:border-tx-subtle [&_.markdown-body_th]:bg-tx-recessed [&_.markdown-body_th]:px-3 [&_.markdown-body_th]:py-1.5 [&_.markdown-body_th]:font-semibold [&_.markdown-body_th]:text-tx-primary [&_.markdown-body_td]:border [&_.markdown-body_td]:border-solid [&_.markdown-body_td]:border-tx-subtle [&_.markdown-body_td]:px-3 [&_.markdown-body_td]:py-1.5 [&_.markdown-body_tr]:bg-transparent [&_.markdown-body_kbd]:rounded-[5px] [&_.markdown-body_kbd]:border-0 [&_.markdown-body_kbd]:bg-tx-tint [&_.markdown-body_kbd]:px-1.5 [&_.markdown-body_kbd]:py-px [&_.markdown-body_kbd]:text-xs [&_.markdown-body_kbd]:text-tx-primary [&_.markdown-body_kbd]:[box-shadow:inset_0_-1px_0_var(--tx-border-color)] [&_.markdown-alert]:mb-3 [&_.markdown-alert]:mt-0 [&_.markdown-alert]:rounded-r-[10px] [&_.markdown-alert]:border-0 [&_.markdown-alert]:border-l-[3px] [&_.markdown-alert]:border-solid [&_.markdown-alert]:border-l-[var(--tx-color-primary)] [&_.markdown-alert]:bg-tx-primary-soft [&_.markdown-alert]:px-3 [&_.markdown-alert]:py-2.5 [&_.markdown-alert_.markdown-alert-title]:mb-1 [&_.markdown-alert_.markdown-alert-title]:mt-0 [&_.markdown-alert_.markdown-alert-title]:flex [&_.markdown-alert_.markdown-alert-title]:items-center [&_.markdown-alert_.markdown-alert-title]:gap-1.5 [&_.markdown-alert_.markdown-alert-title]:text-[13px] [&_.markdown-alert_.markdown-alert-title]:font-semibold [&_.markdown-alert_.markdown-alert-title]:leading-[1.5] [&_.markdown-alert_.markdown-alert-title]:text-[color-mix(in_srgb,var(--tx-color-primary)_50%,var(--tx-text-color-primary))] [&_.markdown-alert-warning]:border-l-[var(--tx-color-warning)] [&_.markdown-alert-warning]:bg-tx-warning-soft [&_.markdown-alert-warning_.markdown-alert-title]:text-[color-mix(in_srgb,var(--tx-color-warning)_45%,var(--tx-text-color-primary))] [&_.markdown-alert-tip]:border-l-[var(--tx-color-success)] [&_.markdown-alert-tip]:bg-tx-success-soft [&_.markdown-alert-tip_.markdown-alert-title]:text-[color-mix(in_srgb,var(--tx-color-success)_45%,var(--tx-text-color-primary))] [&_.markdown-alert>:last-child]:mb-0"
+                @click="onBodyClick"
+                @auxclick="onBodyAuxClick"
+              >
+                <TxMarkdownView :content="markdown" />
               </div>
 
-              <section ref="feedbackRef" class="docs-feedback" :aria-label="copy.feedback.label">
-                <div class="docs-feedback__row">
-                  <strong class="docs-feedback__title">{{ copy.feedback.title }}</strong>
+              <section ref="feedbackRef" class="mt-7 flex flex-col gap-2 rounded-xl px-4 py-3.5 [box-shadow:inset_0_0_0_1px_var(--docs-line)]" :aria-label="copy.feedback.label">
+                <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                  <strong class="text-sm font-semibold">{{ copy.feedback.title }}</strong>
                   <TxFlatRadio :model-value="feedback.vote" size="sm" :aria-label="copy.feedback.title" @update:model-value="onVote">
                     <TxFlatRadioItem value="up" icon="i-carbon-thumbs-up" :label="copy.feedback.up" />
                     <TxFlatRadioItem value="down" icon="i-carbon-thumbs-down" :label="copy.feedback.down" />
                   </TxFlatRadio>
                 </div>
-                <p class="docs-feedback__share">
+                <p class="m-0 text-xs text-tx-subtle">
                   {{ copy.feedback.share(article.helpful) }}
                 </p>
-                <div v-if="feedback.vote === 'down' && !feedback.sent" class="docs-feedback__form">
-                  <span class="docs-feedback__label">{{ copy.feedback.reasonsTitle }}</span>
-                  <div class="docs-feedback__reasons">
+                <div v-if="feedback.vote === 'down' && !feedback.sent" class="mt-1 flex flex-col gap-2">
+                  <span class="text-xs font-medium text-tx-regular">{{ copy.feedback.reasonsTitle }}</span>
+                  <div class="flex flex-wrap gap-x-4 gap-y-1.5">
                     <TxCheckbox v-model="feedback.outdated" :label="copy.feedback.reasons.outdated" />
                     <TxCheckbox v-model="feedback.example" :label="copy.feedback.reasons.example" />
                     <TxCheckbox v-model="feedback.steps" :label="copy.feedback.reasons.steps" />
@@ -1717,16 +1785,20 @@ onBeforeUnmount(() => {
                     </TxButton>
                   </div>
                 </div>
-                <p v-else-if="feedback.sent" class="docs-feedback__done" role="status">
+                <p v-else-if="feedback.sent" class="m-0 flex items-center gap-1.5 text-[13px] text-[color-mix(in_srgb,var(--tx-color-success)_45%,var(--tx-text-color-primary))]" role="status">
                   <span class="i-carbon-checkmark-outline" aria-hidden="true" />
                   {{ copy.feedback.received }}
                 </p>
               </section>
 
-              <nav class="docs-pager" :aria-label="copy.pager.label">
+              <nav
+                class="mt-4 grid gap-2.5"
+                :class="mode === 'narrow' ? 'grid-cols-1' : 'grid-cols-2'"
+                :aria-label="copy.pager.label"
+              >
                 <TxCardItem
                   v-if="neighbours.prev"
-                  class="docs-pager__item"
+                  class="border-tx-subtle [--tx-card-item-hover-bg:var(--tx-fill-color-light)]"
                   clickable
                   role="link"
                   icon-class="i-carbon-arrow-left"
@@ -1736,7 +1808,8 @@ onBeforeUnmount(() => {
                 />
                 <TxCardItem
                   v-if="neighbours.next"
-                  class="docs-pager__item is-next"
+                  class="flex-row-reverse border-tx-subtle text-right [--tx-card-item-hover-bg:var(--tx-fill-color-light)]"
+                  :class="mode === 'narrow' ? 'col-auto' : 'col-start-2'"
                   clickable
                   role="link"
                   icon-class="i-carbon-arrow-right"
@@ -1746,15 +1819,15 @@ onBeforeUnmount(() => {
                 />
               </nav>
 
-              <section class="docs-related" :aria-label="copy.related">
-                <h3 class="docs-related__title">
+              <section class="mt-5" :aria-label="copy.related">
+                <h3 class="mb-2 mt-0 text-[13px] font-semibold">
                   {{ copy.related }}
                 </h3>
-                <div class="docs-related__list">
+                <div class="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2">
                   <TxCardItem
                     v-for="id in relatedArticles"
                     :key="id"
-                    class="docs-related__item"
+                    class="border-tx-subtle [--tx-card-item-hover-bg:var(--tx-fill-color-light)]"
                     clickable
                     role="link"
                     icon-class="i-carbon-document"
@@ -1765,7 +1838,7 @@ onBeforeUnmount(() => {
                 </div>
               </section>
 
-              <p class="docs-article__note">
+              <p class="mb-0 mt-5 text-xs leading-[1.55] text-tx-subtle">
                 {{ copy.sample }}
               </p>
             </article>
@@ -1775,8 +1848,8 @@ onBeforeUnmount(() => {
                unmounts), so it is inert until it opens. Pointer or focus on
                it holds it open; otherwise it closes by itself. -->
           <div
-            class="docs__toast"
-            :class="{ 'is-open': toast.open }"
+            class="absolute bottom-3.5 left-1/2 z-[6] w-[min(380px,calc(100%-28px))] -translate-x-1/2"
+            :class="toast.open ? 'pointer-events-auto' : 'pointer-events-none'"
             :inert="toast.open ? undefined : true"
             @mouseenter="holdToast('hover')"
             @mouseleave="releaseToast('hover')"
@@ -1784,10 +1857,15 @@ onBeforeUnmount(() => {
             @focusout="onToastFocusOut"
           >
             <TxToastPanel :open="toast.open" :tether="false" :stack="0" :aria-label="copy.toast.label">
-              <div class="docs-toast">
-                <span class="docs-toast__icon" :class="toast.icon" aria-hidden="true" />
-                <span class="docs-toast__text">{{ toast.text }}</span>
-                <button type="button" class="docs-toast__close" :aria-label="copy.toast.dismiss" @click="closeToast">
+              <div class="flex items-center gap-2 text-[13px]">
+                <span class="shrink-0 text-[15px] text-tx-brand" :class="toast.icon" aria-hidden="true" />
+                <span class="min-w-0 flex-1 leading-[1.45] [overflow-wrap:anywhere]">{{ toast.text }}</span>
+                <button
+                  type="button"
+                  class="inline-flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-tx-subtle hover:bg-tx-tint focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+                  :aria-label="copy.toast.dismiss"
+                  @click="closeToast"
+                >
                   <span class="i-carbon-close" aria-hidden="true" />
                 </button>
               </div>
@@ -1795,15 +1873,18 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <aside v-if="mode === 'wide'" class="docs__rail">
-          <nav class="docs-outline" :aria-label="copy.outline">
-            <p class="docs-outline__title">
+        <aside
+          v-if="mode === 'wide'"
+          class="col-start-3 row-start-2 flex min-h-0 flex-col items-start gap-3.5 overflow-y-auto bg-[var(--docs-rail)] px-3.5 py-4 [box-shadow:inset_1px_0_0_var(--docs-line)]"
+        >
+          <nav class="w-full" :aria-label="copy.outline">
+            <p class="mb-2 mt-0 text-xs font-semibold text-tx-subtle">
               {{ copy.outline }}
             </p>
-            <div ref="outlineRef" class="docs-outline__list">
+            <div ref="outlineRef" class="relative flex flex-col pl-2.5 [box-shadow:inset_2px_0_0_var(--docs-line)]">
               <span
-                class="docs-outline__marker"
-                :class="{ 'is-revealed': indicatorRevealed }"
+                class="absolute left-0 top-0 w-0.5 rounded-[2px] bg-tx-primary motion-reduce:transition-none"
+                :class="indicatorRevealed ? 'transition-[transform,height] duration-200 ease-[var(--docs-ease)]' : ''"
                 :style="indicatorStyle"
                 aria-hidden="true"
               />
@@ -1812,8 +1893,13 @@ onBeforeUnmount(() => {
                 :key="`${articleId}-${index}`"
                 :ref="element => setOutlineItem(element, index)"
                 type="button"
-                class="docs-outline__item"
-                :class="{ 'is-sub': heading.level === 3, 'is-active': index === activeIndex }"
+                class="block w-full cursor-pointer rounded-md border-0 bg-transparent py-1 pr-1.5 text-left font-inherit text-xs leading-[1.45] hover:bg-tx-tint hover:text-tx-primary focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+                :class="[
+                  heading.level === 3 ? 'pl-[18px]' : 'pl-1.5',
+                  index === activeIndex
+                    ? 'font-medium text-[color-mix(in_srgb,var(--tx-color-primary)_55%,var(--tx-text-color-primary))]'
+                    : 'text-tx-regular',
+                ]"
                 :aria-current="index === activeIndex ? 'true' : undefined"
                 @click="scrollToHeading(index)"
               >
@@ -1821,9 +1907,9 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </nav>
-          <div class="docs-rail__meta">
-            <span><span class="i-carbon-time" aria-hidden="true" /> {{ copy.readTime(readMinutes(markdown, zh)) }}</span>
-            <span><span class="i-carbon-recently-viewed" aria-hidden="true" /> {{ copy.updated(dateFormat.format(NOW - article.days * DAY)) }}</span>
+          <div class="flex w-full flex-col gap-1.5 border-0 border-t border-solid border-tx-subtle pt-3 text-xs text-tx-subtle">
+            <span class="inline-flex items-center gap-1.5"><span class="i-carbon-time" aria-hidden="true" /> {{ copy.readTime(readMinutes(markdown, zh)) }}</span>
+            <span class="inline-flex items-center gap-1.5"><span class="i-carbon-recently-viewed" aria-hidden="true" /> {{ copy.updated(dateFormat.format(NOW - article.days * DAY)) }}</span>
           </div>
           <TxButton size="sm" variant="ghost" icon="i-carbon-edit" @click="notify(copy.editHint, 'i-carbon-edit')">
             {{ copy.edit }}
@@ -1840,10 +1926,10 @@ onBeforeUnmount(() => {
           @close="onPaletteClose"
         >
           <template #footer>
-            <div class="docs-palette-foot">
-              <span><TxKbd>↑</TxKbd><TxKbd>↓</TxKbd>{{ copy.palette.keys.move }}</span>
-              <span><TxKbd>↵</TxKbd>{{ copy.palette.keys.open }}</span>
-              <span><TxKbd>Esc</TxKbd>{{ copy.palette.keys.close }}</span>
+            <div class="flex gap-4 border-0 border-t border-solid border-tx-subtle px-4 py-2.5 text-xs text-tx-subtle">
+              <span class="inline-flex items-center gap-1"><TxKbd>↑</TxKbd><TxKbd>↓</TxKbd>{{ copy.palette.keys.move }}</span>
+              <span class="inline-flex items-center gap-1"><TxKbd>↵</TxKbd>{{ copy.palette.keys.open }}</span>
+              <span class="inline-flex items-center gap-1"><TxKbd>Esc</TxKbd>{{ copy.palette.keys.close }}</span>
             </div>
           </template>
         </TxCommandPalette>
@@ -1851,927 +1937,3 @@ onBeforeUnmount(() => {
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.docs {
-  --docs-line: var(--tx-border-color-lighter, #ebeef5);
-  --docs-rail: color-mix(in srgb, var(--tx-bg-color-page, #f2f3f5) 45%, var(--tx-bg-color, #fff));
-  --docs-ease: var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
-
-  position: relative;
-  display: grid;
-  height: 100%;
-  box-sizing: border-box;
-  grid-template-areas:
-    'top top'
-    'nav main';
-  grid-template-columns: 208px minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-  overflow: hidden;
-  background: var(--tx-bg-color, #fff);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-/* Top bar ---------------------------------------------------------------- */
-
-.docs__top {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--docs-line);
-  grid-area: top;
-}
-
-.docs__brand {
-  display: flex;
-  min-width: 0;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-}
-
-.docs__logo {
-  display: inline-flex;
-  width: 28px;
-  height: 28px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  background: var(--tx-color-success-light-9, #f0f9eb);
-  color: color-mix(in srgb, var(--tx-color-success, #67c23a) 45%, var(--tx-text-color-primary, #303133));
-  font-size: 15px;
-}
-
-.docs__title {
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.docs__search {
-  display: flex;
-  width: min(300px, 50%);
-  height: 32px;
-  box-sizing: border-box;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-  padding: 0 6px 0 10px;
-  border: 0;
-  border-radius: 9px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  box-shadow: inset 0 0 0 1px var(--docs-line);
-  color: var(--tx-text-color-regular, #606266);
-  cursor: pointer;
-  font: inherit;
-  font-size: 13px;
-}
-
-.docs__search:hover {
-  background: var(--tx-fill-color, #f0f2f5);
-}
-
-.docs__search:focus-visible,
-.docs__icon-button:focus-visible,
-.docs__toc:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-.docs__search-icon {
-  flex: none;
-  font-size: 14px;
-}
-
-.docs__search-text {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.docs__search-kbd {
-  flex: none;
-}
-
-.docs__icon-button {
-  display: inline-flex;
-  width: 30px;
-  height: 30px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--tx-text-color-regular, #606266);
-  cursor: pointer;
-  font-size: 16px;
-}
-
-.docs__icon-button:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-}
-
-/* Contents --------------------------------------------------------------- */
-
-.docs__nav {
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  flex-direction: column;
-  background: var(--tx-bg-color, #fff);
-  box-shadow: inset -1px 0 0 var(--docs-line);
-  grid-area: nav;
-  outline: none;
-}
-
-.docs__nav-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 8px 0 14px;
-  font-size: 14px;
-}
-
-.docs__filter {
-  padding: 10px 10px 6px;
-}
-
-.docs__tree {
-  min-height: 0;
-  flex: 1;
-  padding: 0 8px 12px;
-  overflow-y: auto;
-}
-
-.docs__tree :deep(.tx-tree__list) {
-  gap: 1px;
-}
-
-.docs-tree-row {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px 5px 20px;
-  border-radius: 8px;
-  color: var(--tx-text-color-regular, #606266);
-  cursor: pointer;
-  font-size: 13px;
-  line-height: 1.4;
-}
-
-.docs-tree-row:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-}
-
-.docs-tree-row.is-group {
-  padding-left: 6px;
-  color: var(--tx-text-color-primary, #303133);
-  font-weight: 600;
-}
-
-.docs-tree-row.is-current {
-  background: var(--tx-color-primary-light-9, #ecf5ff);
-  color: color-mix(in srgb, var(--tx-color-primary, #409eff) 55%, var(--tx-text-color-primary, #303133));
-  font-weight: 500;
-}
-
-.docs-tree-row__caret {
-  flex: none;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  transition: transform 0.15s var(--docs-ease);
-}
-
-.docs-tree-row__caret.is-open {
-  transform: rotate(90deg);
-}
-
-.docs-tree-row__icon {
-  flex: none;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 14px;
-}
-
-.docs-tree-row__label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.docs-tree-row__badge {
-  flex: none;
-  margin-left: auto;
-}
-
-.docs-tree-empty {
-  margin: 0;
-  padding: 8px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-/* Below 640px the same aside slides over the article. */
-.docs__nav.is-drawer {
-  position: absolute;
-  z-index: 5;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: min(300px, 86%);
-  box-shadow: var(--tx-elevation-4, 5px 10px 30px rgba(0, 0, 0, 0.14));
-  grid-area: auto;
-  transform: translateX(-104%);
-  transition:
-    transform 0.22s var(--docs-ease),
-    visibility 0s linear 0.22s;
-  visibility: hidden;
-}
-
-.docs__nav.is-drawer.is-open {
-  transform: none;
-  transition: transform 0.22s var(--docs-ease);
-  visibility: visible;
-}
-
-.docs__scrim {
-  position: absolute;
-  z-index: 4;
-  background: color-mix(in srgb, var(--tx-bg-color-page, #f2f3f5) 72%, transparent);
-  inset: 0;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s ease;
-}
-
-.docs__scrim.is-open {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* Article ---------------------------------------------------------------- */
-
-.docs__main {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  flex-direction: column;
-  grid-area: main;
-}
-
-.docs__toolbar {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px 6px 8px;
-}
-
-.docs__crumbs {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-}
-
-.docs__crumbs :deep(.tx-breadcrumb__list) {
-  min-width: 0;
-}
-
-.docs__crumbs :deep(.tx-breadcrumb__link) {
-  padding: 3px 6px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.docs__toc {
-  display: inline-flex;
-  max-width: 220px;
-  height: 28px;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 8px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-regular, #606266);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-}
-
-.docs__toc:hover {
-  background: var(--tx-fill-color, #f0f2f5);
-}
-
-.docs__toc-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.docs__toc-chevron {
-  flex: none;
-  font-size: 12px;
-  opacity: 0.6;
-}
-
-.docs-toc-item.is-sub {
-  padding-left: 12px;
-  color: var(--tx-text-color-regular, #606266);
-}
-
-.docs-toc-item__check {
-  color: var(--tx-color-primary, #409eff);
-}
-
-/* A hairline under the sticky toolbar, filled as the article is read. */
-.docs__progress {
-  display: flex;
-  height: 2px;
-  flex: none;
-  background: var(--docs-line);
-}
-
-.docs__progress > * {
-  width: 100%;
-}
-
-.docs__progress :deep(.tx-progress-bar__track) {
-  border-radius: 0;
-  background: transparent;
-}
-
-.docs__scroll {
-  min-height: 0;
-  flex: 1;
-  overflow-y: auto;
-  outline: none;
-}
-
-.docs__scroll:focus-visible {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tx-color-primary, #409eff) 40%, transparent);
-}
-
-.docs-article {
-  max-width: 760px;
-  margin: 0 auto;
-  padding: 18px 22px 28px;
-}
-
-.docs-article__head {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 18px;
-}
-
-.docs-article__group {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.docs-article__title {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 1.3;
-  outline: none;
-}
-
-.docs-article__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-/* The article body. TxMarkdownView and the docs' own markdown sheet both
-   set `.markdown-body` at 16px; an article in a stage reads at 14px. */
-.docs-md :deep(.markdown-body) {
-  background: transparent;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 14px;
-  line-height: 1.75;
-}
-
-.docs-md :deep(.markdown-body > :first-child) {
-  margin-top: 0;
-}
-
-.docs-md :deep(.markdown-body h2) {
-  margin: 28px 0 10px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--docs-line);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.docs-md :deep(.markdown-body h3) {
-  margin: 20px 0 8px;
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.docs-md :deep(.markdown-body p),
-.docs-md :deep(.markdown-body ul),
-.docs-md :deep(.markdown-body ol),
-.docs-md :deep(.markdown-body table),
-.docs-md :deep(.markdown-body pre) {
-  margin: 0 0 12px;
-}
-
-.docs-md :deep(.markdown-body strong) {
-  color: var(--tx-text-color-primary, #303133);
-  font-weight: 600;
-}
-
-.docs-md :deep(.markdown-body a) {
-  color: color-mix(in srgb, var(--tx-color-primary, #409eff) 60%, var(--tx-text-color-primary, #303133));
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--tx-color-primary, #409eff) 45%, transparent);
-  text-underline-offset: 3px;
-}
-
-.docs-md :deep(.markdown-body :not(pre) > code) {
-  padding: 0.12em 0.4em;
-  border-radius: 6px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 0.9em;
-}
-
-.docs-md :deep(.markdown-body pre) {
-  /* A long manifest line scrolls inside its block; left visible it widened
-     the whole reading pane. */
-  overflow-x: auto;
-  padding: 12px 14px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--tx-fill-color-lighter, #fafafa);
-  box-shadow: inset 0 0 0 1px var(--docs-line);
-}
-
-.docs-md :deep(.markdown-body pre code) {
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.docs-md :deep(.markdown-body table) {
-  font-size: 13px;
-}
-
-.docs-md :deep(.markdown-body th),
-.docs-md :deep(.markdown-body td) {
-  padding: 6px 12px;
-  border: 1px solid var(--docs-line);
-}
-
-.docs-md :deep(.markdown-body th) {
-  background: var(--tx-fill-color-lighter, #fafafa);
-  color: var(--tx-text-color-primary, #303133);
-  font-weight: 600;
-}
-
-.docs-md :deep(.markdown-body tr) {
-  background: transparent;
-}
-
-.docs-md :deep(.markdown-body kbd) {
-  padding: 1px 6px;
-  border: 0;
-  border-radius: 5px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  box-shadow: inset 0 -1px 0 var(--tx-border-color, #dcdfe6);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 12px;
-}
-
-/* Callouts: same-hue ink on each hue's own tint, readable in both themes. */
-.docs-md :deep(.markdown-alert) {
-  margin: 0 0 12px;
-  padding: 10px 12px;
-  border-left: 3px solid var(--tx-color-primary, #409eff);
-  border-radius: 0 10px 10px 0;
-  background: var(--tx-color-primary-light-9, #ecf5ff);
-}
-
-.docs-md :deep(.markdown-alert .markdown-alert-title) {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 4px;
-  color: color-mix(in srgb, var(--tx-color-primary, #409eff) 50%, var(--tx-text-color-primary, #303133));
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.5;
-}
-
-.docs-md :deep(.markdown-alert-warning) {
-  border-left-color: var(--tx-color-warning, #e6a23c);
-  background: var(--tx-color-warning-light-9, #fdf6ec);
-}
-
-.docs-md :deep(.markdown-alert-warning .markdown-alert-title) {
-  color: color-mix(in srgb, var(--tx-color-warning, #e6a23c) 45%, var(--tx-text-color-primary, #303133));
-}
-
-.docs-md :deep(.markdown-alert-tip) {
-  border-left-color: var(--tx-color-success, #67c23a);
-  background: var(--tx-color-success-light-9, #f0f9eb);
-}
-
-.docs-md :deep(.markdown-alert-tip .markdown-alert-title) {
-  color: color-mix(in srgb, var(--tx-color-success, #67c23a) 45%, var(--tx-text-color-primary, #303133));
-}
-
-.docs-md :deep(.markdown-alert > :last-child) {
-  margin-bottom: 0;
-}
-
-/* Feedback, previous / next, related ------------------------------------- */
-
-.docs-feedback {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 28px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  box-shadow: inset 0 0 0 1px var(--docs-line);
-}
-
-.docs-feedback__row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-}
-
-.docs-feedback__title {
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.docs-feedback__share {
-  margin: 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.docs-feedback__form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-.docs-feedback__label {
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.docs-feedback__reasons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 16px;
-}
-
-.docs-feedback__done {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: color-mix(in srgb, var(--tx-color-success, #67c23a) 45%, var(--tx-text-color-primary, #303133));
-  font-size: 13px;
-}
-
-.docs-pager {
-  display: grid;
-  gap: 10px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin-top: 16px;
-}
-
-/* On the opaque article the component's default hover wash is invisible. */
-.docs-pager__item,
-.docs-related__item {
-  --tx-card-item-hover-bg: var(--tx-fill-color-light, #f5f7fa);
-
-  border-color: var(--docs-line);
-}
-
-.docs-pager__item.is-next {
-  flex-direction: row-reverse;
-  grid-column: 2;
-  text-align: right;
-}
-
-.docs-related {
-  margin-top: 20px;
-}
-
-.docs-related__title {
-  margin: 0 0 8px;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.docs-related__list {
-  display: grid;
-  gap: 8px;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-}
-
-.docs-article__note {
-  margin: 20px 0 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.55;
-}
-
-/* On this page (expanded) ------------------------------------------------ */
-
-.docs__rail {
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 14px;
-  padding: 16px 14px;
-  overflow-y: auto;
-  background: var(--docs-rail);
-  box-shadow: inset 1px 0 0 var(--docs-line);
-  grid-area: rail;
-}
-
-.docs-outline {
-  width: 100%;
-}
-
-.docs-outline__title {
-  margin: 0 0 8px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.docs-outline__list {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  padding-left: 10px;
-  box-shadow: inset 2px 0 0 var(--docs-line);
-}
-
-.docs-outline__marker {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--tx-color-primary, #409eff);
-}
-
-.docs-outline__marker.is-revealed {
-  transition:
-    transform 0.2s var(--docs-ease),
-    height 0.2s var(--docs-ease);
-}
-
-.docs-outline__item {
-  display: block;
-  width: 100%;
-  padding: 4px 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--tx-text-color-regular, #606266);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  line-height: 1.45;
-  text-align: left;
-}
-
-.docs-outline__item.is-sub {
-  padding-left: 18px;
-}
-
-.docs-outline__item:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.docs-outline__item.is-active {
-  color: color-mix(in srgb, var(--tx-color-primary, #409eff) 55%, var(--tx-text-color-primary, #303133));
-  font-weight: 500;
-}
-
-.docs-outline__item:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-.docs-rail__meta {
-  display: flex;
-  width: 100%;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 12px;
-  border-top: 1px solid var(--docs-line);
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.docs-rail__meta > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-/* Toast ------------------------------------------------------------------ */
-
-.docs__toast {
-  position: absolute;
-  z-index: 6;
-  bottom: 14px;
-  left: 50%;
-  width: min(380px, calc(100% - 28px));
-  pointer-events: none;
-  translate: -50% 0;
-}
-
-.docs__toast.is-open {
-  pointer-events: auto;
-}
-
-.docs-toast {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.docs-toast__icon {
-  flex: none;
-  color: var(--tx-color-primary, #409eff);
-  font-size: 15px;
-}
-
-.docs-toast__text {
-  min-width: 0;
-  flex: 1;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.docs-toast__close {
-  display: inline-flex;
-  width: 22px;
-  height: 22px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--tx-text-color-secondary, #909399);
-  cursor: pointer;
-}
-
-.docs-toast__close:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-}
-
-.docs-toast__close:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-.docs-palette-foot {
-  display: flex;
-  gap: 16px;
-  padding: 10px 16px;
-  border-top: 1px solid var(--tx-border-color-lighter, #ebeef5);
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.docs-palette-foot span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-/* Narrow: under 640px ------------------------------------------------------ */
-
-@container template (max-width: 639px) {
-  .docs {
-    grid-template-areas:
-      'top'
-      'main';
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .docs__top {
-    gap: 6px;
-    padding: 8px 10px;
-  }
-
-  .docs__search {
-    width: auto;
-    min-width: 0;
-    flex: 1;
-  }
-
-  .docs__search-kbd {
-    display: none;
-  }
-
-  .docs__crumbs :deep(.tx-breadcrumb__item:first-child) {
-    display: none;
-  }
-
-  .docs-article {
-    padding: 14px 14px 24px;
-  }
-
-  .docs-article__title {
-    font-size: 19px;
-  }
-
-  .docs-pager {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .docs-pager__item.is-next {
-    grid-column: auto;
-  }
-}
-
-/* Expanded: 960px and up -------------------------------------------------- */
-
-@container template (min-width: 960px) {
-  .docs {
-    grid-template-areas:
-      'top top top'
-      'nav main rail';
-    grid-template-columns: 232px minmax(0, 1fr) 212px;
-  }
-
-  .docs__top {
-    padding: 10px 18px;
-  }
-
-  .docs__search {
-    width: 380px;
-  }
-
-  .docs-article {
-    padding: 22px 32px 32px;
-  }
-}
-
-@container template (min-width: 1200px) {
-  .docs {
-    grid-template-columns: 248px minmax(0, 1fr) 232px;
-  }
-
-  .docs-article {
-    max-width: 720px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .docs__nav.is-drawer,
-  .docs__nav.is-drawer.is-open,
-  .docs__scrim,
-  .docs-outline__marker.is-revealed,
-  .docs-tree-row__caret {
-    transition: none;
-  }
-}
-</style>

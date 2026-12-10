@@ -1276,12 +1276,9 @@ function flash(blockId: string): void {
   clearTimeout(flashTimer)
   void nextTick(() => {
     flashBlock.value = blockId
-    // Without motion there is no animationend to take the ring off again.
-    if (prefersReducedMotion()) {
-      flashTimer = setTimeout(() => {
-        flashBlock.value = null
-      }, FLASH_STILL_MS)
-    }
+    flashTimer = setTimeout(() => {
+      flashBlock.value = null
+    }, prefersReducedMotion() ? FLASH_STILL_MS : 1200)
   })
 }
 
@@ -1577,34 +1574,51 @@ defineExpose({ resetDemo })
     <template #default="{ width, expanded }">
       <div
         ref="rootRef"
-        class="cp"
-        :class="[`is-${layoutOf(width)}`, { 'is-collapsed': sideCollapsed && layoutOf(width) !== 'narrow' }]"
+        class="relative flex h-full min-h-0 flex-col overflow-hidden bg-tx-canvas text-[13px] text-tx-primary"
         :data-expanded="expanded ? 'true' : undefined"
         @pointerdown="onRootPointerDown"
         @keydown="onRootKeydown"
       >
-        <header class="cp-bar">
-          <span class="cp-bar__file">
-            <span class="cp-bar__icon i-carbon-document" aria-hidden="true" />
-            <span class="cp-bar__path">
-              <span class="cp-bar__dir">{{ copy.path }} /</span>
-              <strong>README.md</strong>
+        <header
+          class="flex h-11 min-w-0 flex-none items-center border-b border-b-solid border-tx-subtle"
+          :class="layoutOf(width) === 'narrow' ? 'gap-2 pl-2.5 pr-1.5' : 'gap-3 pl-3.5 pr-2.5'"
+        >
+          <span class="inline-flex min-w-0 items-center gap-2">
+            <span class="i-carbon-document flex-none text-[15px] text-tx-subtle" aria-hidden="true" />
+            <span class="truncate text-[13px]">
+              <span
+                class="mr-1 text-tx-muted"
+                :class="layoutOf(width) === 'narrow' ? 'hidden' : ''"
+              >{{ copy.path }} /</span>
+              <strong class="font-semibold">README.md</strong>
             </span>
           </span>
-          <span class="cp-bar__state" :class="{ 'is-dirty': dirtyCount > 0 }">
-            <span class="cp-bar__dot" aria-hidden="true" />
+          <span
+            class="inline-flex flex-none items-center gap-1.5 whitespace-nowrap text-xs text-tx-subtle"
+            :class="width > 0 && width < 420 ? 'hidden' : ''"
+          >
+            <span
+              class="h-1.5 w-1.5 rounded-full"
+              :class="dirtyCount > 0 ? 'bg-[var(--tx-color-warning)]' : 'bg-[var(--tx-color-success)]'"
+              aria-hidden="true"
+            />
             {{ dirtyCount > 0 ? copy.unsaved(dirtyCount) : copy.saved }}
           </span>
-          <span v-if="layoutOf(width) === 'wide' || layoutOf(width) === 'full'" class="cp-bar__count">
+          <span
+            v-if="layoutOf(width) === 'wide' || layoutOf(width) === 'full'"
+            class="flex-none text-xs tabular-nums text-tx-muted"
+          >
             {{ copy.words(wordCount) }}
           </span>
-          <span class="cp-bar__spacer" />
+          <span class="flex-1" />
           <button
             v-if="layoutOf(width) === 'narrow'"
             ref="sheetToggleRef"
             type="button"
-            class="cp-bar__pill"
-            :class="{ 'has-pending': pendingCount > 0 }"
+            class="inline-flex h-7 flex-none cursor-pointer items-center gap-1.5 rounded-full border-0 bg-tx-base px-2.5 font-inherit text-xs font-medium transition-colors hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[var(--tx-color-primary)]"
+            :class="pendingCount > 0
+              ? 'text-tx-brand [box-shadow:inset_0_0_0_1px_color-mix(in_srgb,var(--tx-color-primary)_45%,transparent)]'
+              : 'text-tx-primary ring-tx-line'"
             :aria-expanded="sheetOpen"
             :aria-controls="sheetId"
             @click="sheetOpen ? closeSheet() : openSheet()"
@@ -1615,17 +1629,23 @@ defineExpose({ resetDemo })
           <TxIconButton icon="i-carbon-renew" size="sm" :label="copy.rerun" @click="resetDemo" />
         </header>
 
-        <div class="cp-body">
-          <nav v-if="layoutOf(width) === 'full'" class="cp-toc" :aria-label="copy.tocTitle">
-            <p class="cp-toc__title">
+        <div class="flex min-h-0 min-w-0 flex-1">
+          <nav
+            v-if="layoutOf(width) === 'full'"
+            class="flex w-[196px] flex-none flex-col gap-0.5 border-r border-r-solid border-tx-subtle px-3 py-[18px]"
+            :aria-label="copy.tocTitle"
+          >
+            <p class="mx-0 mt-0 mb-1.5 px-2 text-xs font-medium text-tx-muted">
               {{ copy.tocTitle }}
             </p>
             <button
               v-for="id in HEADINGS"
               :key="id"
               type="button"
-              class="cp-toc__item"
-              :class="{ 'is-active': activeHeading === id }"
+              class="cursor-pointer rounded-lg border-0 bg-transparent px-2 py-1.5 text-left font-inherit text-[13px] transition-colors hover:bg-tx-tint hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+              :class="activeHeading === id
+                ? 'font-medium text-tx-primary shadow-[inset_2px_0_0_var(--tx-color-primary)]'
+                : 'text-tx-subtle'"
               :aria-current="activeHeading === id ? 'true' : undefined"
               @click="jumpToHeading(id)"
             >
@@ -1633,50 +1653,82 @@ defineExpose({ resetDemo })
             </button>
           </nav>
 
-          <main class="cp-main">
-            <div ref="docRef" :key="generation" class="cp-doc" :aria-label="copy.docLabel" role="region">
-              <article ref="articleRef" class="cp-doc__article" :lang="lang">
+          <main class="relative min-h-0 min-w-0 flex-1">
+            <div
+              ref="docRef"
+              :key="generation"
+              class="h-full overflow-x-hidden overflow-y-auto [scrollbar-width:thin]"
+              :aria-label="copy.docLabel"
+              role="region"
+            >
+              <!-- The page being written: a plain reading column. The bottom padding leaves
+                   room for the bar under the last line when the article is scrolled to its end. -->
+              <article
+                ref="articleRef"
+                class="mx-auto box-border max-w-[680px]"
+                :class="layoutOf(width) === 'narrow'
+                  ? 'px-4 pt-4 pb-[72px]'
+                  : width >= 960
+                    ? 'px-10 pt-7 pb-20'
+                    : 'px-6 pt-5 pb-[72px]'"
+                :lang="lang"
+              >
                 <template v-for="row in DOC_ROWS" :key="row.id">
-                  <ul v-if="row.type === 'list'" class="cp-doc__list">
+                  <ul v-if="row.type === 'list'" class="mx-0 mt-2.5 mb-0 list-disc pl-[1.3em]">
                     <li
                       v-for="id in row.ids"
                       :key="id"
-                      class="cp-doc__block is-li"
-                      :class="{ 'is-flash': flashBlock === id }"
+                      class="mx-0 mt-0.5 mb-0 rounded-[6px] leading-[1.7] text-tx-primary transition-[background-color,box-shadow] duration-500 first:mt-0 motion-reduce:transition-none"
+                      :class="[
+                        width >= 960 ? 'text-sm' : 'text-[13.5px]',
+                        flashBlock === id ? 'bg-tx-success-soft shadow-[0_0_0_2px_var(--tx-color-success)]' : '',
+                      ]"
                       :data-block="id"
-                      @animationend="flashBlock = null"
                     >
                       <span
-                        class="cp-doc__text"
-                        :class="{ 'is-picked': pickedBlock === id }"
+                        class="rounded-[3px] [box-decoration-break:clone] [-webkit-box-decoration-break:clone]"
+                        :class="pickedBlock === id
+                          ? 'bg-[color-mix(in_srgb,var(--tx-color-primary)_16%,transparent)] [box-shadow:0_0_0_2px_color-mix(in_srgb,var(--tx-color-primary)_16%,transparent)]'
+                          : ''"
                         :data-block-text="id"
-                      ><template v-for="(segment, index) in segmentsOf(id)" :key="index"><strong v-if="segment.kind === 'strong'">{{ segment.text }}</strong><code v-else-if="segment.kind === 'code'">{{ segment.text }}</code><template v-else>{{ segment.text }}</template></template></span>
+                      ><template v-for="(segment, index) in segmentsOf(id)" :key="index"><strong v-if="segment.kind === 'strong'" class="font-semibold">{{ segment.text }}</strong><code v-else-if="segment.kind === 'code'" class="rounded bg-tx-recessed px-1 py-px font-mono text-[0.9em]">{{ segment.text }}</code><template v-else>{{ segment.text }}</template></template></span>
                     </li>
                   </ul>
                   <pre
                     v-else-if="BLOCKS[row.id]?.kind === 'code'"
-                    class="cp-doc__block is-code"
-                    :class="{ 'is-flash': flashBlock === row.id }"
+                    class="mx-0 mt-2.5 mb-0 overflow-x-auto rounded-[6px] px-3 py-2.5 font-mono text-xs leading-[1.6] transition-[background-color,box-shadow] duration-500 motion-reduce:transition-none"
+                    :class="flashBlock === row.id
+                      ? 'bg-tx-success-soft shadow-[0_0_0_2px_var(--tx-color-success)]'
+                      : 'bg-tx-recessed ring-tx-line'"
                     :data-block="row.id"
-                    @animationend="flashBlock = null"
                   ><code
-                    class="cp-doc__text"
-                    :class="{ 'is-picked': pickedBlock === row.id }"
+                    class="rounded-[3px] p-0 text-[length:inherit] [box-decoration-break:clone] [-webkit-box-decoration-break:clone]"
+                    :class="pickedBlock === row.id
+                      ? 'bg-[color-mix(in_srgb,var(--tx-color-primary)_16%,transparent)] [box-shadow:0_0_0_2px_color-mix(in_srgb,var(--tx-color-primary)_16%,transparent)]'
+                      : 'bg-transparent'"
                     :data-block-text="row.id"
                   >{{ texts[row.id] }}</code></pre>
                   <component
                     :is="blockTag(row.id)"
                     v-else
-                    class="cp-doc__block"
-                    :class="[`is-${BLOCKS[row.id]?.kind}`, { 'is-flash': flashBlock === row.id }]"
+                    class="rounded-[6px] transition-[background-color,box-shadow] duration-500 motion-reduce:transition-none"
+                    :class="[
+                      BLOCKS[row.id]?.kind === 'h1'
+                        ? ['m-0 font-semibold leading-[1.35]', width >= 960 ? 'text-[20px]' : 'text-[18px]']
+                        : BLOCKS[row.id]?.kind === 'h2'
+                          ? 'mx-0 mt-[22px] mb-0 text-sm font-semibold leading-[1.4]'
+                          : ['mx-0 mt-2.5 mb-0 leading-[1.7] text-tx-primary', width >= 960 ? 'text-sm' : 'text-[13.5px]'],
+                      flashBlock === row.id ? 'bg-tx-success-soft shadow-[0_0_0_2px_var(--tx-color-success)]' : '',
+                    ]"
                     :data-block="row.id"
-                    @animationend="flashBlock = null"
                   >
                     <span
-                      class="cp-doc__text"
-                      :class="{ 'is-picked': pickedBlock === row.id }"
+                      class="rounded-[3px] [box-decoration-break:clone] [-webkit-box-decoration-break:clone]"
+                      :class="pickedBlock === row.id
+                        ? 'bg-[color-mix(in_srgb,var(--tx-color-primary)_16%,transparent)] [box-shadow:0_0_0_2px_color-mix(in_srgb,var(--tx-color-primary)_16%,transparent)]'
+                        : ''"
                       :data-block-text="row.id"
-                    ><template v-for="(segment, index) in segmentsOf(row.id)" :key="index"><strong v-if="segment.kind === 'strong'">{{ segment.text }}</strong><code v-else-if="segment.kind === 'code'">{{ segment.text }}</code><template v-else>{{ segment.text }}</template></template></span>
+                    ><template v-for="(segment, index) in segmentsOf(row.id)" :key="index"><strong v-if="segment.kind === 'strong'" class="font-semibold">{{ segment.text }}</strong><code v-else-if="segment.kind === 'code'" class="rounded bg-tx-recessed px-1 py-px font-mono text-[0.9em]">{{ segment.text }}</code><template v-else>{{ segment.text }}</template></template></span>
                   </component>
                 </template>
               </article>
@@ -1685,8 +1737,11 @@ defineExpose({ resetDemo })
             <!-- Keeps its box while closed, so it is inert until it opens; pointer
                  or focus on it holds it open, otherwise it closes by itself. -->
             <div
-              class="cp-toast"
-              :class="{ 'is-open': toast.open }"
+              class="absolute left-4 z-[3] w-[min(340px,calc(100%-32px))]"
+              :class="[
+                toast.open ? 'pointer-events-auto' : 'pointer-events-none',
+                layoutOf(width) === 'narrow' ? 'top-3' : 'bottom-3.5',
+              ]"
               :inert="toast.open ? undefined : true"
               @mouseenter="holdToast('hover')"
               @mouseleave="releaseToast('hover')"
@@ -1694,18 +1749,23 @@ defineExpose({ resetDemo })
               @focusout="onToastFocusOut"
             >
               <TxToastPanel :open="toast.open" :tether="false" :stack="0" :aria-label="copy.toastLabel">
-                <div class="cp-toast__card">
-                  <span class="cp-toast__icon i-carbon-checkmark-filled" aria-hidden="true" />
-                  <span class="cp-toast__text">{{ copy.toast }}</span>
+                <div class="flex items-center gap-2 text-[12.5px]">
+                  <span class="i-carbon-checkmark-filled flex-none text-[15px] text-tx-success" aria-hidden="true" />
+                  <span class="min-w-0 flex-1 font-medium">{{ copy.toast }}</span>
                   <button
                     v-if="toastCard && canUndo(toastCard)"
                     type="button"
-                    class="cp-toast__undo"
+                    class="inline-flex h-6 flex-none cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent px-2 font-inherit text-xs font-medium text-tx-brand transition-colors hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
                     @click="undoCard(toastCard)"
                   >
                     {{ copy.undo }}
                   </button>
-                  <button type="button" class="cp-toast__close" :aria-label="copy.dismiss" @click="closeToast">
+                  <button
+                    type="button"
+                    class="inline-flex h-[22px] w-[22px] flex-none cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent font-inherit text-tx-muted transition-colors hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-[var(--tx-color-primary)]"
+                    :aria-label="copy.dismiss"
+                    @click="closeToast"
+                  >
                     <span class="i-carbon-close" aria-hidden="true" />
                   </button>
                 </div>
@@ -1715,10 +1775,10 @@ defineExpose({ resetDemo })
 
           <aside
             v-if="layoutOf(width) !== 'narrow' && sideCollapsed"
-            class="cp-rail"
+            class="flex w-12 flex-none flex-col items-center gap-2.5 border-l border-l-solid border-tx-subtle bg-tx-recessed py-3"
             :aria-label="copy.copilotLabel"
           >
-            <span class="cp-rail__orb">
+            <span class="grid h-7 w-7 flex-none place-items-center rounded-lg bg-tx-base ring-tx-line">
               <TxThinkingOrb
                 :state="orbState"
                 :size="20"
@@ -1727,7 +1787,11 @@ defineExpose({ resetDemo })
                 :label="copy.copilot"
               />
             </span>
-            <span v-if="pendingCount > 0" class="cp-rail__count" aria-hidden="true">
+            <span
+              v-if="pendingCount > 0"
+              class="grid h-5 min-w-5 place-items-center rounded-full bg-tx-primary-soft px-[5px] text-[11px] font-semibold tabular-nums text-tx-brand"
+              aria-hidden="true"
+            >
               {{ pendingCount }}
             </span>
             <TxIconButton
@@ -1738,17 +1802,25 @@ defineExpose({ resetDemo })
             />
           </aside>
 
+          <!-- Opaque on purpose: the chips and messages inside are transparent in dark mode.
+               No overflow clipping here — the prompt bar's menus open upward over the chat.
+               Narrow: sheet over the lower part of the page; keeps `is-sheet` for sheetTop(). -->
           <aside
             v-else-if="layoutOf(width) !== 'narrow' || sheetOpen"
             :id="sheetId"
             ref="sheetRef"
             :key="`side-${generation}`"
-            class="cp-side"
-            :class="{ 'is-sheet': layoutOf(width) === 'narrow' }"
+            class="flex min-h-0 flex-none flex-col bg-tx-recessed"
+            :class="layoutOf(width) === 'narrow'
+              ? 'is-sheet absolute inset-x-0 bottom-0 z-[4] h-[68%] w-auto rounded-t-[14px] border-t border-t-solid border-tx-subtle shadow-[var(--tx-elevation-4,4px_10px_28px_rgba(0,0,0,0.1))]'
+              : [
+                'border-l border-l-solid border-tx-subtle',
+                layoutOf(width) === 'full' ? 'w-[380px]' : layoutOf(width) === 'wide' ? 'w-[360px]' : 'w-[300px]',
+              ]"
             :aria-label="copy.copilotLabel"
           >
-            <div class="cp-side__head">
-              <span class="cp-side__orb">
+            <div class="flex h-[46px] flex-none items-center gap-2 pl-3 pr-2">
+              <span class="grid h-7 w-7 flex-none place-items-center rounded-lg bg-tx-base ring-tx-line">
                 <TxThinkingOrb
                   :state="orbState"
                   :size="20"
@@ -1757,9 +1829,9 @@ defineExpose({ resetDemo })
                   :label="copy.copilot"
                 />
               </span>
-              <span class="cp-side__name">{{ copy.copilot }}</span>
+              <span class="min-w-0 flex-1 truncate text-[13px] font-semibold text-tx-primary">{{ copy.copilot }}</span>
               <TxModeChip
-                class="cp-side__mode"
+                class="flex-none"
                 :label="readonly ? copy.mode.readonly : copy.mode.edit"
                 :icon="readonly ? 'i-carbon-view' : 'i-carbon-locked'"
                 :tone="readonly ? 'info' : 'muted'"
@@ -1782,14 +1854,14 @@ defineExpose({ resetDemo })
               />
             </div>
 
-            <div class="cp-side__context">
-              <span class="cp-side__sees">{{ copy.sees(seenCount) }}</span>
+            <div class="flex flex-none flex-wrap items-center gap-1.5 border-b border-b-solid border-tx-subtle px-3 pb-2.5">
+              <span class="w-full text-xs text-tx-muted">{{ copy.sees(seenCount) }}</span>
               <TxTag label="README.md" icon="i-carbon-document" variant="plain" size="sm" />
               <TxTag
                 v-if="target"
                 :label="copy.selectionChip(selectionSize)"
                 icon="i-carbon-text-selection"
-                color="var(--tx-bui-accent, #0285ff)"
+                color="var(--tx-color-primary)"
                 variant="soft"
                 size="sm"
                 closable
@@ -1800,48 +1872,55 @@ defineExpose({ resetDemo })
                 :label="copy.clipboardChip"
                 icon="i-carbon-paste"
                 :variant="seesClipboard ? 'soft' : 'plain'"
-                :color="seesClipboard ? 'var(--tx-bui-green, #189a4d)' : undefined"
+                :color="seesClipboard ? 'var(--tx-color-success)' : undefined"
                 size="sm"
-                class="cp-side__clip"
-                :class="{ 'is-off': !seesClipboard }"
+                class="cursor-pointer"
+                :class="!seesClipboard ? 'line-through' : ''"
                 :aria-pressed="seesClipboard"
                 @click="seesClipboard = !seesClipboard"
               />
             </div>
 
-            <div ref="chatRef" class="cp-side__chat">
-              <div v-if="cards.length === 0" class="cp-empty">
-                <p class="cp-empty__title">
+            <div ref="chatRef" class="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-3 [scrollbar-width:thin]">
+              <div v-if="cards.length === 0" class="flex flex-col gap-1.5 rounded-xl bg-tx-base p-3 ring-tx-line">
+                <p class="m-0 flex items-center gap-1.5 text-[13px] font-semibold text-tx-primary">
                   <span class="i-carbon-text-selection" aria-hidden="true" />
                   {{ copy.emptyTitle }}
                 </p>
-                <p class="cp-empty__text">
+                <p class="m-0 text-[12.5px] leading-[1.6] text-tx-subtle">
                   {{ copy.emptyText }}
                 </p>
-                <p class="cp-empty__label">
+                <p class="mx-0 mt-1.5 mb-0 text-xs font-medium text-tx-muted">
                   {{ copy.starters }}
                 </p>
                 <TxSuggestionChips :suggestions="startSuggestions" layout="list" @select="onSuggestion" />
               </div>
 
-              <div v-for="card in cards" :key="card.id" class="cp-turn">
-                <TxChatMessage class="cp-echo" :message="echoMessage(card)" :markdown="false">
+              <div v-for="card in cards" :key="card.id" class="flex flex-col gap-2">
+                <TxChatMessage
+                  class="[&_.tx-chat-message\_\_bubble]:max-w-[88%] [&_.tx-chat-message\_\_bubble]:flex-[0_1_auto] [&_.tx-chat-message\_\_bubble]:rounded-[12px_4px_12px_12px] [&_.tx-chat-message\_\_plain]:text-[12.5px]"
+                  :message="echoMessage(card)"
+                  :markdown="false"
+                >
                   <template #avatar>
-                    <span class="cp-avatar" aria-hidden="true">
+                    <span class="grid h-full w-full place-items-center text-[13px] text-tx-subtle" aria-hidden="true">
                       <span class="i-carbon-user" />
                     </span>
                   </template>
                 </TxChatMessage>
 
-                <div class="cp-answer" :class="[`is-${card.kind}`, `is-${card.phase}`]">
-                  <div class="cp-answer__who">
-                    <span class="cp-answer__mark" aria-hidden="true">
+                <div
+                  class="flex flex-col gap-2 rounded-xl bg-tx-base px-3 py-2.5 ring-tx-line"
+                  :class="card.phase === 'discarded' ? 'opacity-70' : ''"
+                >
+                  <div class="flex items-center gap-1.5">
+                    <span class="grid h-5 w-5 flex-none place-items-center rounded-[6px] bg-tx-primary-soft text-xs text-tx-brand" aria-hidden="true">
                       <span :class="card.action ? ACTION_ICONS[card.action] : 'i-carbon-chat-bot'" />
                     </span>
-                    <span class="cp-answer__name">{{ copy.copilot }}</span>
+                    <span class="min-w-0 flex-1 text-xs font-semibold text-tx-primary">{{ copy.copilot }}</span>
                     <TxStatusBadge
                       v-if="cardStatus(card)"
-                      class="cp-answer__status"
+                      class="flex-none"
                       size="sm"
                       :text="cardStatus(card)!.text"
                       :status="cardStatus(card)!.status"
@@ -1851,22 +1930,23 @@ defineExpose({ resetDemo })
                   <TxTypingIndicator v-if="card.phase === 'thinking'" :text="thinkingText(card)" />
 
                   <template v-else-if="card.kind === 'rewrite'">
-                    <div class="cp-diff">
-                      <p class="cp-diff__row is-before">
-                        <span class="cp-diff__label">{{ copy.before }}</span>
-                        <del class="cp-diff__text"><template v-for="(segment, index) in parseInline(card.original)" :key="index"><code v-if="segment.kind === 'code'">{{ segment.text }}</code><template v-else>{{ segment.text }}</template></template></del>
+                    <div class="flex flex-col gap-1.5">
+                      <p class="m-0 flex flex-col gap-0.5">
+                        <span class="text-[11px] font-medium text-tx-muted">{{ copy.before }}</span>
+                        <!-- Struck through and underlined, not only red and green. -->
+                        <del class="rounded-[6px] bg-tx-danger-soft px-1.5 py-1 text-[13px] leading-[1.6] text-tx-subtle line-through decoration-[color-mix(in_srgb,var(--tx-color-danger)_70%,transparent)] [box-decoration-break:clone] [-webkit-box-decoration-break:clone]"><template v-for="(segment, index) in parseInline(card.original)" :key="index"><code v-if="segment.kind === 'code'" class="font-mono text-[0.9em]">{{ segment.text }}</code><template v-else>{{ segment.text }}</template></template></del>
                       </p>
-                      <p class="cp-diff__row is-after">
-                        <span class="cp-diff__label">{{ copy.after }}</span>
-                        <ins class="cp-diff__text"><template v-for="(segment, index) in parseInline(cardText(card))" :key="index"><code v-if="segment.kind === 'code'">{{ segment.text }}</code><template v-else>{{ segment.text }}</template></template></ins>
+                      <p class="m-0 flex flex-col gap-0.5">
+                        <span class="text-[11px] font-medium text-tx-muted">{{ copy.after }}</span>
+                        <ins class="rounded-[6px] bg-tx-success-soft px-1.5 py-1 text-[13px] leading-[1.6] text-tx-primary underline decoration-[color-mix(in_srgb,var(--tx-color-success)_60%,transparent)] underline-offset-[3px] [box-decoration-break:clone] [-webkit-box-decoration-break:clone]"><template v-for="(segment, index) in parseInline(cardText(card))" :key="index"><code v-if="segment.kind === 'code'" class="font-mono text-[0.9em]">{{ segment.text }}</code><template v-else>{{ segment.text }}</template></template></ins>
                       </p>
                     </div>
-                    <p v-if="card.prompt || card.scope !== 'block'" class="cp-answer__note">
-                      <span class="i-carbon-information" aria-hidden="true" />
+                    <p v-if="card.prompt || card.scope !== 'block'" class="m-0 flex items-start gap-1.5 text-xs leading-[1.5] text-tx-subtle">
+                      <span class="i-carbon-information mt-0.5 flex-none" aria-hidden="true" />
                       {{ card.prompt ? copy.asked(card.prompt) : card.scope === 'first' ? copy.scope.first : copy.scope.partial }}
                     </p>
                     <template v-if="card.phase !== 'streaming'">
-                      <div v-if="card.phase === 'ready'" class="cp-answer__actions">
+                      <div v-if="card.phase === 'ready'" class="flex flex-wrap gap-1.5">
                         <TxButton variant="primary" size="sm" icon="i-carbon-checkmark" :disabled="readonly" @click="applyCard(card)">
                           {{ copy.apply }}
                         </TxButton>
@@ -1874,21 +1954,21 @@ defineExpose({ resetDemo })
                           {{ copy.discard }}
                         </TxButton>
                       </div>
-                      <div v-else-if="canUndo(card)" class="cp-answer__actions">
+                      <div v-else-if="canUndo(card)" class="flex flex-wrap gap-1.5">
                         <TxButton variant="ghost" size="sm" icon="i-carbon-undo" @click="undoCard(card)">
                           {{ copy.undo }}
                         </TxButton>
                       </div>
-                      <div class="cp-answer__foot">
-                        <TxDiffChips :diffs="DIFFS" :stagger-step="0" @select="revealBlock(card.blockId)" />
+                      <div class="flex flex-wrap items-center justify-between gap-1.5 [&_.tx-bui-diff-chips]:w-auto">
+                        <TxDiffChips class="w-auto" :diffs="DIFFS" :stagger-step="0" @select="revealBlock(card.blockId)" />
                         <TxMessageActions
                           :copy-text="plain(card.body)"
                           :appear="!reduced"
                           v-bind="copy.messageActions"
                         />
                       </div>
-                      <p v-if="card.phase === 'ready'" class="cp-answer__hint" :class="{ 'is-readonly': readonly }">
-                        <span class="i-carbon-locked" aria-hidden="true" />
+                      <p v-if="card.phase === 'ready'" class="m-0 flex items-center gap-1.5 text-xs text-tx-subtle">
+                        <span class="i-carbon-locked flex-none text-tx-warning" aria-hidden="true" />
                         {{ readonly ? copy.readonlyApply : copy.applyHint }}
                       </p>
                     </template>
@@ -1896,27 +1976,27 @@ defineExpose({ resetDemo })
 
                   <TxStreamMarkdown
                     v-else-if="card.kind === 'explain'"
-                    class="cp-md"
+                    class="[&_.markdown-body]:text-[13px] [&_.markdown-body]:leading-[1.65] [&_.markdown-body_p]:mx-0 [&_.markdown-body_p]:mt-0 [&_.markdown-body_p]:mb-2 [&_.markdown-body_p:last-child]:mb-0"
                     :content="cardText(card)"
                     :streaming="card.phase === 'streaming'"
                   />
 
-                  <p v-else class="cp-answer__say" :class="{ 'is-note': card.kind === 'note' }">
+                  <p v-else class="m-0 text-[12.5px] leading-[1.6] text-tx-subtle">
                     {{ card.body }}
                   </p>
                 </div>
               </div>
 
-              <p v-if="readonly" class="cp-side__readonly">
-                <span class="i-carbon-view" aria-hidden="true" />
+              <p v-if="readonly" class="m-0 flex items-center gap-1.5 text-xs text-tx-subtle">
+                <span class="i-carbon-view flex-none" aria-hidden="true" />
                 {{ copy.readonlyHint }}
               </p>
             </div>
 
-            <div class="cp-side__foot">
+            <div class="flex flex-none flex-col gap-2 px-3 pt-2 pb-3">
               <TxSuggestionChips
                 v-if="nextSuggestions.length > 0 && !working"
-                class="cp-side__next"
+                class="min-w-0"
                 :suggestions="nextSuggestions"
                 @select="onSuggestion"
               />
@@ -1941,7 +2021,7 @@ defineExpose({ resetDemo })
           </aside>
         </div>
 
-        <div class="cp-anchor">
+        <div class="absolute top-0 left-0 h-0 w-0">
           <TxSelectionActions
             ref="barRef"
             :selection="barSelection"
@@ -1961,7 +2041,7 @@ defineExpose({ resetDemo })
             @retry="retryCard(activeCard)"
           >
             <template #action-icon="{ action }">
-              <span class="cp-bar-icon" :class="ACTION_ICONS[action.id] ?? 'i-carbon-edit'" aria-hidden="true" />
+              <span class="text-sm" :class="ACTION_ICONS[action.id] ?? 'i-carbon-edit'" aria-hidden="true" />
             </template>
           </TxSelectionActions>
         </div>
@@ -1969,808 +2049,3 @@ defineExpose({ resetDemo })
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.cp {
-  position: relative;
-  display: grid;
-  grid-template-rows: 44px minmax(0, 1fr);
-  height: 100%;
-  background: var(--tx-bui-page, #fafafb);
-  color: var(--tx-bui-ink, #1f2124);
-  font-size: 13px;
-}
-
-/* --- host toolbar ---------------------------------------------------------- */
-
-.cp-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  padding: 0 10px 0 14px;
-  box-shadow: inset 0 -1px 0 var(--tx-bui-line, #ecedef);
-}
-
-.cp-bar__file {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.cp-bar__icon {
-  flex: none;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 15px;
-}
-
-.cp-bar__path {
-  overflow: hidden;
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cp-bar__dir {
-  margin-right: 4px;
-  color: var(--tx-bui-ink-3, #9a9da3);
-}
-
-.cp-bar__path strong {
-  font-weight: 600;
-}
-
-.cp-bar__state {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.cp-bar__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--tx-bui-green, #189a4d);
-}
-
-.cp-bar__state.is-dirty .cp-bar__dot {
-  background: var(--tx-bui-orange, #ef720c);
-}
-
-.cp-bar__count {
-  flex: none;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.cp-bar__spacer {
-  flex: 1;
-}
-
-.cp-bar__pill {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--tx-bui-surface, #fff);
-  box-shadow: var(--tx-bui-shadow-hairline, 0 0 0 1px #ecedef);
-  color: var(--tx-bui-ink, #1f2124);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.cp-bar__pill:hover {
-  background: var(--tx-bui-hover, #f4f5f6);
-}
-
-.cp-bar__pill.has-pending {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx-bui-accent, #0285ff) 45%, transparent);
-  color: var(--tx-bui-accent-ink, #0170dd);
-}
-
-.cp-bar__pill:focus-visible {
-  outline: 2px solid var(--tx-bui-accent, #0285ff);
-  outline-offset: 2px;
-}
-
-/* --- body ------------------------------------------------------------------ */
-
-.cp-body {
-  display: flex;
-  min-height: 0;
-}
-
-.cp-toc {
-  display: flex;
-  width: 196px;
-  flex: none;
-  flex-direction: column;
-  gap: 2px;
-  padding: 18px 12px;
-  box-shadow: inset -1px 0 0 var(--tx-bui-line, #ecedef);
-}
-
-.cp-toc__title {
-  margin: 0 0 6px;
-  padding: 0 8px;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.cp-toc__item {
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--tx-bui-ink-2, #62656b);
-  cursor: pointer;
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-}
-
-.cp-toc__item:hover {
-  background: var(--tx-bui-hover, #f4f5f6);
-  color: var(--tx-bui-ink, #1f2124);
-}
-
-.cp-toc__item.is-active {
-  box-shadow: inset 2px 0 0 var(--tx-bui-accent, #0285ff);
-  color: var(--tx-bui-ink, #1f2124);
-  font-weight: 500;
-}
-
-.cp-toc__item:focus-visible {
-  outline: 2px solid var(--tx-bui-accent, #0285ff);
-  outline-offset: 1px;
-}
-
-.cp-main {
-  position: relative;
-  min-width: 0;
-  flex: 1;
-}
-
-.cp-doc {
-  height: 100%;
-  overflow-x: hidden;
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
-
-/* The page being written: a plain reading column. The bottom padding leaves
-   room for the bar under the last line when the article is scrolled to its end. */
-.cp-doc__article {
-  box-sizing: border-box;
-  max-width: 680px;
-  margin: 0 auto;
-  padding: 20px 24px 72px;
-}
-
-.cp-doc__block {
-  margin: 0;
-  border-radius: 6px;
-}
-
-.cp-doc__block + .cp-doc__block,
-.cp-doc__list + .cp-doc__block,
-.cp-doc__block + .cp-doc__list {
-  margin-top: 10px;
-}
-
-.cp-doc__block.is-h1 {
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.cp-doc__block.is-h2 {
-  margin-top: 22px;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.cp-doc__block.is-p,
-.cp-doc__block.is-li {
-  color: var(--tx-bui-ink, #1f2124);
-  font-size: 13.5px;
-  line-height: 1.7;
-}
-
-.cp-doc__list {
-  margin: 10px 0 0;
-  padding-left: 1.3em;
-}
-
-.cp-doc__block.is-li + .cp-doc__block.is-li {
-  margin-top: 2px;
-}
-
-.cp-doc__block.is-code {
-  margin-top: 10px;
-  padding: 10px 12px;
-  overflow-x: auto;
-  background: var(--tx-bui-inset, #f7f8f9);
-  box-shadow: var(--tx-bui-shadow-hairline, 0 0 0 1px #ecedef);
-  font-family: var(--tx-bui-font-mono, ui-monospace, monospace);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.cp-doc__text {
-  border-radius: 3px;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
-}
-
-.cp-doc__text code {
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: var(--tx-bui-field, #f2f2f3);
-  font-family: var(--tx-bui-font-mono, ui-monospace, monospace);
-  font-size: 0.9em;
-}
-
-.cp-doc__block.is-code .cp-doc__text {
-  padding: 0;
-  background: transparent;
-  font-size: inherit;
-}
-
-.cp-doc__text strong {
-  font-weight: 600;
-}
-
-/* What the copilot is working on: a template-made selection or a pinned one. */
-.cp-doc__text.is-picked {
-  background: color-mix(in srgb, var(--tx-bui-accent, #0285ff) 16%, transparent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--tx-bui-accent, #0285ff) 16%, transparent);
-}
-
-.cp-doc__block.is-flash {
-  box-shadow: 0 0 0 2px var(--tx-bui-green, #189a4d);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .cp-doc__block.is-flash {
-    animation: cp-flash 1.2s ease-out forwards;
-  }
-}
-
-@keyframes cp-flash {
-  from {
-    background: color-mix(in srgb, var(--tx-bui-green, #189a4d) 18%, transparent);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--tx-bui-green, #189a4d) 55%, transparent);
-  }
-
-  to {
-    background: transparent;
-    box-shadow: 0 0 0 3px transparent;
-  }
-}
-
-/* --- toast ----------------------------------------------------------------- */
-
-/* Keeps its box while closed (that is how the panel avoids a layout jump), so
-   it lets clicks through until it opens. */
-.cp-toast {
-  position: absolute;
-  z-index: 3;
-  bottom: 14px;
-  left: 16px;
-  width: min(340px, calc(100% - 32px));
-  pointer-events: none;
-}
-
-.cp-toast.is-open {
-  pointer-events: auto;
-}
-
-.cp-toast__card {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-}
-
-.cp-toast__icon {
-  flex: none;
-  color: var(--tx-bui-green, #189a4d);
-  font-size: 15px;
-}
-
-.cp-toast__text {
-  min-width: 0;
-  flex: 1;
-  font-weight: 500;
-}
-
-.cp-toast__undo,
-.cp-toast__close {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  cursor: pointer;
-  font: inherit;
-}
-
-.cp-toast__undo {
-  height: 24px;
-  padding: 0 8px;
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.cp-toast__close {
-  width: 22px;
-  height: 22px;
-  color: var(--tx-bui-ink-3, #9a9da3);
-}
-
-.cp-toast__undo:hover,
-.cp-toast__close:hover {
-  background: var(--tx-bui-hover, #f4f5f6);
-}
-
-.cp-toast__undo:focus-visible,
-.cp-toast__close:focus-visible {
-  outline: 2px solid var(--tx-bui-accent, #0285ff);
-  outline-offset: 1px;
-}
-
-/* --- collapsed rail -------------------------------------------------------- */
-
-.cp-rail {
-  display: flex;
-  width: 48px;
-  flex: none;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 0;
-  background: var(--tx-bui-canvas, #f1f2f3);
-  box-shadow: inset 1px 0 0 var(--tx-bui-line, #ecedef);
-}
-
-.cp-rail__orb,
-.cp-side__orb {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  flex: none;
-  place-items: center;
-  border-radius: 8px;
-  background: var(--tx-bui-surface, #fff);
-  box-shadow: var(--tx-bui-shadow-hairline, 0 0 0 1px #ecedef);
-}
-
-.cp-rail__count {
-  display: grid;
-  min-width: 20px;
-  height: 20px;
-  place-items: center;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--tx-bui-accent-tint, #e9f3ff);
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-/* --- side panel ------------------------------------------------------------ */
-
-/* Opaque on purpose: the chips and messages inside are transparent in dark mode.
-   No overflow clipping here — the prompt bar's menus open upward over the chat. */
-.cp-side {
-  display: flex;
-  width: 300px;
-  min-height: 0;
-  flex: none;
-  flex-direction: column;
-  background: var(--tx-bui-canvas, #f1f2f3);
-  box-shadow: inset 1px 0 0 var(--tx-bui-line, #ecedef);
-}
-
-.cp-side__head {
-  display: flex;
-  height: 46px;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  padding: 0 8px 0 12px;
-}
-
-.cp-side__name {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cp-side__mode {
-  flex: none;
-}
-
-.cp-side__context {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 0 12px 10px;
-  box-shadow: inset 0 -1px 0 var(--tx-bui-line, #ecedef);
-}
-
-.cp-side__sees {
-  width: 100%;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-}
-
-.cp-side__clip {
-  cursor: pointer;
-}
-
-.cp-side__clip.is-off {
-  text-decoration: line-through;
-}
-
-.cp-side__chat {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 14px;
-  padding: 12px;
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
-
-.cp-side__readonly {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 12px;
-}
-
-.cp-side__foot {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 12px 12px;
-}
-
-.cp-side__next {
-  min-width: 0;
-}
-
-/* --- empty state ----------------------------------------------------------- */
-
-.cp-empty {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px;
-  border-radius: 12px;
-  background: var(--tx-bui-surface, #fff);
-  box-shadow: var(--tx-bui-shadow-hairline, 0 0 0 1px #ecedef);
-}
-
-.cp-empty__title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.cp-empty__text {
-  margin: 0;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 12.5px;
-  line-height: 1.6;
-}
-
-.cp-empty__label {
-  margin: 6px 0 0;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-/* --- turns ----------------------------------------------------------------- */
-
-.cp-turn {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.cp-echo :deep(.tx-chat-message__bubble) {
-  max-width: 88%;
-  flex: 0 1 auto;
-  border-radius: 12px 4px 12px 12px;
-}
-
-.cp-echo :deep(.tx-chat-message__plain) {
-  font-size: 12.5px;
-}
-
-.cp-avatar {
-  display: grid;
-  width: 100%;
-  height: 100%;
-  place-items: center;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 13px;
-}
-
-.cp-answer {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--tx-bui-surface, #fff);
-  box-shadow: var(--tx-bui-shadow-hairline, 0 0 0 1px #ecedef);
-}
-
-.cp-answer.is-discarded {
-  opacity: 0.7;
-}
-
-.cp-answer__who {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.cp-answer__mark {
-  display: grid;
-  width: 20px;
-  height: 20px;
-  flex: none;
-  place-items: center;
-  border-radius: 6px;
-  background: var(--tx-bui-accent-tint, #e9f3ff);
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 12px;
-}
-
-.cp-answer__name {
-  min-width: 0;
-  flex: 1;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.cp-answer__status {
-  flex: none;
-}
-
-.cp-diff {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.cp-diff__row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 0;
-}
-
-.cp-diff__label {
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.cp-diff__text {
-  padding: 4px 6px;
-  border-radius: 6px;
-  font-size: 13px;
-  line-height: 1.6;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
-}
-
-/* Struck through and underlined, not only red and green. */
-.cp-diff__row.is-before .cp-diff__text {
-  background: var(--tx-bui-red-tint, #fdecec);
-  color: var(--tx-bui-ink-2, #62656b);
-  text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, var(--tx-bui-red, #e3474c) 70%, transparent);
-}
-
-.cp-diff__row.is-after .cp-diff__text {
-  background: var(--tx-bui-green-tint, #e8f5ed);
-  color: var(--tx-bui-ink, #1f2124);
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--tx-bui-green, #189a4d) 60%, transparent);
-  text-underline-offset: 3px;
-}
-
-.cp-diff__text code {
-  font-family: var(--tx-bui-font-mono, ui-monospace, monospace);
-  font-size: 0.9em;
-}
-
-.cp-answer__note {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin: 0;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.cp-answer__note > span {
-  flex: none;
-  margin-top: 2px;
-}
-
-.cp-answer__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.cp-answer__foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.cp-answer__foot :deep(.tx-bui-diff-chips) {
-  width: auto;
-}
-
-.cp-answer__hint {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 12px;
-}
-
-.cp-answer__hint > span {
-  flex: none;
-  color: var(--tx-bui-orange, #ef720c);
-}
-
-.cp-answer__say {
-  margin: 0;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 12.5px;
-  line-height: 1.6;
-}
-
-.cp-md :deep(.markdown-body) {
-  font-size: 13px;
-  line-height: 1.65;
-}
-
-.cp-md :deep(.markdown-body p) {
-  margin: 0 0 8px;
-}
-
-.cp-md :deep(.markdown-body p:last-child) {
-  margin-bottom: 0;
-}
-
-/* --- the bar's icons ------------------------------------------------------- */
-
-.cp-anchor {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 0;
-  height: 0;
-}
-
-.cp-bar-icon {
-  font-size: 14px;
-}
-
-/* --- container tiers ------------------------------------------------------- */
-
-/* Narrow: the copilot is a sheet over the lower part of the page, opened from
-   the toolbar pill. Not a drawer — it stays inside the template. */
-@container template (max-width: 639.98px) {
-  .cp-bar {
-    gap: 8px;
-    padding: 0 6px 0 10px;
-  }
-
-  .cp-bar__dir {
-    display: none;
-  }
-
-  .cp-doc__article {
-    padding: 16px 16px 72px;
-  }
-
-  .cp-side.is-sheet {
-    position: absolute;
-    z-index: 4;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    width: auto;
-    height: 68%;
-    border-radius: 14px 14px 0 0;
-    box-shadow:
-      0 -1px 0 var(--tx-bui-line, #ecedef),
-      var(--tx-elevation-4, 4px 10px 28px rgba(0, 0, 0, 0.1));
-  }
-
-  .cp-toast {
-    top: 12px;
-    bottom: auto;
-  }
-}
-
-@container template (max-width: 419.98px) {
-  .cp-bar__state {
-    display: none;
-  }
-}
-
-@container template (min-width: 960px) {
-  .cp-side {
-    width: 360px;
-  }
-
-  .cp-doc__article {
-    padding: 28px 40px 80px;
-  }
-
-  .cp-doc__block.is-h1 {
-    font-size: 20px;
-  }
-
-  .cp-doc__block.is-p,
-  .cp-doc__block.is-li {
-    font-size: 14px;
-  }
-}
-
-@container template (min-width: 1200px) {
-  .cp-side {
-    width: 380px;
-  }
-}
-</style>

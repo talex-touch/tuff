@@ -752,9 +752,18 @@ const agentNotes = ref<Record<string, boolean>>({})
 const codeFlash = ref(false)
 const streamRef = ref<TxConversationStreamInstance | null>(null)
 
+const SCREEN_BG_STYLE = {
+  background: [
+    'radial-gradient(circle at 18% 12%, color-mix(in srgb, var(--tx-color-primary) 34%, transparent), transparent 55%)',
+    'radial-gradient(circle at 88% 90%, color-mix(in srgb, var(--tx-color-warning) 26%, transparent), transparent 50%)',
+    'var(--tx-fill-color-lighter)',
+  ].join(', '),
+}
+
 let entered = false
 let followUps = 0
 let timers: ReturnType<typeof setTimeout>[] = []
+let codeFlashTimer: ReturnType<typeof setTimeout> | undefined
 
 function later(ms: number, run: () => void): void {
   const id = setTimeout(() => {
@@ -1440,14 +1449,12 @@ function jumpToCode(): void {
     return
   streamRef.value?.scrollToIndex(index)
   codeFlash.value = false
+  clearTimeout(codeFlashTimer)
   void nextTick(() => {
     codeFlash.value = true
-    // Without motion there is no animationend to clear the ring.
-    if (reduced.value) {
-      later(1600, () => {
-        codeFlash.value = false
-      })
-    }
+    codeFlashTimer = setTimeout(() => {
+      codeFlash.value = false
+    }, reduced.value ? 1600 : 1100)
   })
 }
 
@@ -1457,6 +1464,7 @@ function jumpToCode(): void {
 
 function resetDemo(): void {
   clearTimers()
+  clearTimeout(codeFlashTimer)
   Object.assign(state, initialState())
   draft.value = ''
   attachments.value = []
@@ -1475,7 +1483,10 @@ function resetDemo(): void {
 
 watch(locale, resetDemo)
 
-onBeforeUnmount(clearTimers)
+onBeforeUnmount(() => {
+  clearTimers()
+  clearTimeout(codeFlashTimer)
+})
 
 defineExpose({ resetDemo })
 </script>
@@ -1483,13 +1494,17 @@ defineExpose({ resetDemo })
 <template>
   <TemplateFrame :title="copy.title" :height="560" @enter="onEnter">
     <template #default="{ width }">
-      <div class="ac" :class="`is-${layoutOf(width)}`">
-        <aside v-if="layoutOf(width) === 'full'" class="ac-agents" :aria-label="copy.agentsTitle">
-          <p class="ac-agents__title">
+      <div class="flex h-full min-h-0 overflow-hidden bg-tx-canvas text-[13px] text-tx-primary">
+        <aside
+          v-if="layoutOf(width) === 'full'"
+          class="flex w-[220px] min-h-0 flex-none flex-col border-r border-r-solid border-tx-subtle bg-tx-recessed"
+          :aria-label="copy.agentsTitle"
+        >
+          <p class="m-0 flex h-[52px] flex-none items-center gap-1.5 border-b border-b-solid border-tx-subtle px-4 text-[13px] font-semibold text-tx-primary">
             {{ copy.agentsTitle }}
-            <span class="ac-agents__count">{{ agents.length }}</span>
+            <span class="font-medium tabular-nums text-tx-muted">{{ agents.length }}</span>
           </p>
-          <div class="ac-agents__list">
+          <div class="min-h-0 flex-1 overflow-y-auto px-2 py-2.5">
             <TxAgentsList
               :agents="agents"
               :selected-id="selectedAgent"
@@ -1501,9 +1516,12 @@ defineExpose({ resetDemo })
           </div>
         </aside>
 
-        <div class="ac-body">
-          <header class="ac-head">
-            <span class="ac-head__orb">
+        <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+          <header
+            class="flex h-[52px] flex-none items-center border-b border-b-solid border-tx-subtle"
+            :class="layoutOf(width) === 'narrow' ? 'gap-2 pl-2.5 pr-2' : 'gap-2.5 pl-3.5 pr-3'"
+          >
+            <span class="grid h-[30px] w-[30px] flex-none place-items-center rounded-[9px] bg-tx-base ring-tx-line">
               <TxThinkingOrb
                 :state="orbState"
                 :size="20"
@@ -1512,11 +1530,14 @@ defineExpose({ resetDemo })
                 :label="isBuilder ? phaseLabel : copy.idleAgent"
               />
             </span>
-            <div class="ac-head__who">
-              <span class="ac-head__name">{{ activeAgent.name }}</span>
-              <span class="ac-head__meta">{{ headMeta }}</span>
+            <div class="flex min-w-0 flex-1 flex-col gap-px leading-[1.3]">
+              <span class="truncate text-[13px] font-semibold text-tx-primary">{{ activeAgent.name }}</span>
+              <span
+                class="truncate text-xs text-tx-muted"
+                :class="width > 0 && width < 480 ? 'hidden' : ''"
+              >{{ headMeta }}</span>
             </div>
-            <div class="ac-head__status">
+            <div class="flex flex-none items-center">
               <TxWorkingIndicator
                 v-if="isBuilder && working"
                 :label="phaseLabel"
@@ -1526,7 +1547,8 @@ defineExpose({ resetDemo })
             </div>
             <TxContextIndicator
               v-if="isBuilder"
-              class="ac-head__context"
+              class="flex-none text-xs text-tx-subtle"
+              :class="width > 0 && width < 480 ? 'hidden' : ''"
               :used-tokens="state.context"
               :max-tokens="MAX_TOKENS"
               :label="copy.contextLabel"
@@ -1535,9 +1557,16 @@ defineExpose({ resetDemo })
             <TxIconButton icon="i-carbon-renew" size="sm" :label="copy.rerun" @click="resetDemo" />
           </header>
 
-          <div class="ac-cols">
-            <section class="ac-main">
-              <div v-show="isBuilder" class="ac-stream">
+          <div class="flex min-h-0 min-w-0 flex-1">
+            <!-- No overflow clipping on this column: the prompt bar's @ and / menus open
+                 about 220px upward over the transcript. -->
+            <section class="flex min-h-0 min-w-0 flex-1 flex-col">
+              <!-- The stream's pill defaults to --tx-fill-color-blank, which is transparent in
+                   dark mode and would sit see-through on top of the transcript. -->
+              <div
+                v-show="isBuilder"
+                class="relative min-h-0 flex-1 [&_.tx-conversation-stream\_\_pill]:bg-[var(--tx-bui-surface,var(--tx-bg-color))]"
+              >
                 <TxConversationStream
                   :key="generation"
                   ref="streamRef"
@@ -1548,30 +1577,39 @@ defineExpose({ resetDemo })
                   :streaming="working && !reduced"
                 >
                   <template #item="{ item }">
-                    <div class="ac-item" :class="[`is-${item.kind}`, { 'is-first': item.id === 'request' }]">
-                      <div v-if="item.kind !== 'tail'" class="ac-item__inner">
+                    <div
+                      :class="item.kind === 'tail'
+                        ? 'h-2.5 p-0'
+                        : [
+                          layoutOf(width) === 'narrow' ? 'px-3' : layoutOf(width) === 'full' ? 'px-7' : 'px-[18px]',
+                          item.id === 'request'
+                            ? (layoutOf(width) === 'narrow' ? 'pt-4 pb-1.5' : 'pt-4 pb-[7px]')
+                            : (layoutOf(width) === 'narrow' ? 'py-1.5' : 'py-[7px]'),
+                        ]"
+                    >
+                      <div v-if="item.kind !== 'tail'" class="mx-auto max-w-[760px]">
                         <TxChatMessage
                           v-if="item.kind === 'user'"
-                          class="ac-user"
+                          class="[&_.tx-chat-message\_\_bubble]:max-w-[min(460px,86%)] [&_.tx-chat-message\_\_bubble]:flex-[0_1_auto] [&_.tx-chat-message\_\_bubble]:rounded-[14px_4px_14px_14px] [&_.tx-chat-message\_\_plain]:text-[13px]"
                           :message="userMessage(item.id)"
                           :markdown="false"
                         >
                           <template #avatar>
-                            <span class="ac-avatar is-user" aria-hidden="true">
+                            <span class="grid h-full w-full flex-none place-items-center rounded-[7px] text-sm text-tx-subtle" aria-hidden="true">
                               <span class="i-carbon-user" />
                             </span>
                           </template>
                         </TxChatMessage>
 
                         <template v-else-if="item.kind === 'plan'">
-                          <div class="ac-who">
-                            <span class="ac-avatar is-agent" aria-hidden="true">
+                          <div class="mb-1 flex items-center gap-2">
+                            <span class="grid h-[22px] w-[22px] flex-none place-items-center rounded-[7px] bg-tx-primary-soft text-[13px] text-tx-brand" aria-hidden="true">
                               <span class="i-carbon-plug" />
                             </span>
-                            <span class="ac-who__name">{{ copy.agents.builder.name }}</span>
-                            <span class="ac-who__meta">{{ modelName }}</span>
+                            <span class="text-[12.5px] font-semibold text-tx-primary">{{ copy.agents.builder.name }}</span>
+                            <span class="text-xs text-tx-muted">{{ modelName }}</span>
                           </div>
-                          <div class="ac-turn">
+                          <div class="flex flex-col gap-2" :class="layoutOf(width) === 'narrow' ? 'pl-0' : 'pl-[30px]'">
                             <TxAgentTrace
                               :rows="planRows"
                               :working="!state.planDone"
@@ -1583,16 +1621,23 @@ defineExpose({ resetDemo })
                           </div>
                         </template>
 
-                        <div v-else-if="item.kind === 'ask'" class="ac-turn">
-                          <p class="ac-say">
+                        <div
+                          v-else-if="item.kind === 'ask'"
+                          class="flex flex-col gap-2"
+                          :class="layoutOf(width) === 'narrow' ? 'pl-0' : 'pl-[30px]'"
+                        >
+                          <p class="m-0 text-[13px] leading-[1.6] text-tx-primary">
                             {{ copy.askLead }}
                           </p>
                           <!-- Once answered, the questionnaire folds into one line of
                                what was decided; the card has done its job. -->
-                          <div v-if="state.askSent" class="ac-decision">
+                          <div
+                            v-if="state.askSent"
+                            class="flex flex-wrap items-center gap-2 self-start rounded-[10px] bg-tx-base px-2.5 py-2 text-[12.5px] text-tx-subtle ring-tx-line"
+                          >
                             <TxStatusBadge :text="copy.askSent" status="success" size="sm" />
-                            <span class="ac-decision__text">{{ copy.askSentLine(ttlLabel, kindsLabel) }}</span>
-                            <span class="ac-decision__note">{{ state.askAuto ? copy.askTookDefaults : copy.askTookYours }}</span>
+                            <span>{{ copy.askSentLine(ttlLabel, kindsLabel) }}</span>
+                            <span class="text-xs text-tx-muted">{{ state.askAuto ? copy.askTookDefaults : copy.askTookYours }}</span>
                           </div>
                           <template v-else>
                             <TxApprovalCard
@@ -1607,14 +1652,18 @@ defineExpose({ resetDemo })
                               @update:sent="onAskSent"
                               @answer="takeOverAsk"
                             />
-                            <p class="ac-hint">
-                              <span class="i-carbon-time" aria-hidden="true" />
+                            <p class="m-0 flex items-center gap-1.5 text-xs leading-[1.5] text-tx-muted">
+                              <span class="i-carbon-time flex-none" aria-hidden="true" />
                               {{ askHint }}
                             </p>
                           </template>
                         </div>
 
-                        <div v-else-if="item.kind === 'search'" class="ac-turn">
+                        <div
+                          v-else-if="item.kind === 'search'"
+                          class="flex flex-col gap-2"
+                          :class="layoutOf(width) === 'narrow' ? 'pl-0' : 'pl-[30px]'"
+                        >
                           <TxToolCallCard
                             :tool-call="searchCall"
                             default-expanded
@@ -1623,7 +1672,11 @@ defineExpose({ resetDemo })
                           />
                         </div>
 
-                        <div v-else-if="item.kind === 'gate'" class="ac-turn">
+                        <div
+                          v-else-if="item.kind === 'gate'"
+                          class="flex flex-col gap-2"
+                          :class="layoutOf(width) === 'narrow' ? 'pl-0' : 'pl-[30px]'"
+                        >
                           <template v-if="state.gate === 'waiting'">
                             <TxToolConfirmation
                               tool-name="apply_patch"
@@ -1637,23 +1690,28 @@ defineExpose({ resetDemo })
                               @approve="onAllow"
                               @deny="onDeny"
                             />
-                            <p class="ac-hint is-gate">
-                              <span class="ac-hint__lock i-carbon-locked" aria-hidden="true" />
+                            <p class="m-0 flex items-center gap-1.5 text-xs leading-[1.5] text-tx-subtle">
+                              <span class="i-carbon-locked flex-none text-tx-warning" aria-hidden="true" />
                               {{ copy.gateHint }}
                             </p>
                           </template>
-                          <div v-else class="ac-decision">
+                          <div
+                            v-else
+                            class="flex flex-wrap items-center gap-2 self-start rounded-[10px] bg-tx-base px-2.5 py-2 text-[12.5px] text-tx-subtle ring-tx-line"
+                          >
                             <TxStatusBadge :text="decision.badge" :status="decision.status" size="sm" />
-                            <span class="ac-decision__tool">apply_patch</span>
-                            <span class="ac-decision__text">{{ decision.text }}</span>
+                            <span class="font-mono text-xs text-tx-primary">apply_patch</span>
+                            <span>{{ decision.text }}</span>
                           </div>
                         </div>
 
                         <div
                           v-else-if="item.kind === 'code'"
-                          class="ac-turn ac-code"
-                          :class="{ 'is-flash': codeFlash }"
-                          @animationend="codeFlash = false"
+                          class="flex flex-col gap-2 rounded-xl [&_.tx-bui-code-stream]:transition-shadow [&_.tx-bui-code-stream]:duration-500 motion-reduce:[&_.tx-bui-code-stream]:transition-none"
+                          :class="[
+                            layoutOf(width) === 'narrow' ? 'pl-0' : 'pl-[30px]',
+                            codeFlash ? '[&_.tx-bui-code-stream]:ring-tx-focus' : '',
+                          ]"
                         >
                           <TxCodeStream
                             :code="CODE"
@@ -1667,7 +1725,11 @@ defineExpose({ resetDemo })
                           />
                         </div>
 
-                        <div v-else-if="item.kind === 'test'" class="ac-turn">
+                        <div
+                          v-else-if="item.kind === 'test'"
+                          class="flex flex-col gap-2"
+                          :class="layoutOf(width) === 'narrow' ? 'pl-0' : 'pl-[30px]'"
+                        >
                           <TxToolCallCard
                             :tool-call="testCall"
                             default-expanded
@@ -1676,15 +1738,19 @@ defineExpose({ resetDemo })
                           />
                         </div>
 
-                        <div v-else-if="item.kind === 'summary'" class="ac-turn">
+                        <div
+                          v-else-if="item.kind === 'summary'"
+                          class="flex flex-col gap-2"
+                          :class="layoutOf(width) === 'narrow' ? 'pl-0' : 'pl-[30px]'"
+                        >
                           <TxTypingIndicator v-if="state.summaryTyping" :text="copy.typing" />
                           <template v-else>
                             <TxStreamMarkdown
-                              class="ac-md"
+                              class="text-tx-primary [&_.markdown-body]:text-[13px] [&_.markdown-body]:leading-[1.65] [&_.markdown-body_p]:mx-0 [&_.markdown-body_p]:mt-0 [&_.markdown-body_p]:mb-2 [&_.markdown-body_ul]:mx-0 [&_.markdown-body_ul]:mt-0 [&_.markdown-body_ul]:mb-2 [&_.markdown-body_ul]:pl-[1.3em] [&_.markdown-body_li+li]:mt-0.5"
                               :content="summaryShown"
                               :streaming="!state.summaryDone"
                             />
-                            <div v-if="state.summaryDone" class="ac-wrap">
+                            <div v-if="state.summaryDone" class="flex flex-col items-start gap-1.5">
                               <TxToolChips
                                 :rows="runRows"
                                 :diffs="state.outcome === 'applied' ? DIFFS : []"
@@ -1704,21 +1770,21 @@ defineExpose({ resetDemo })
                           </template>
                         </div>
 
-                        <p v-else-if="item.kind === 'system'" class="ac-system">
+                        <p v-else-if="item.kind === 'system'" class="m-0 flex items-center justify-center gap-1.5 text-xs text-tx-muted">
                           <span class="i-carbon-stop-filled-alt" aria-hidden="true" />
                           {{ stopText }}
                         </p>
 
                         <template v-else-if="item.kind === 'reply'">
-                          <div class="ac-who">
-                            <span class="ac-avatar is-agent" aria-hidden="true">
+                          <div class="mb-1 flex items-center gap-2">
+                            <span class="grid h-[22px] w-[22px] flex-none place-items-center rounded-[7px] bg-tx-primary-soft text-[13px] text-tx-brand" aria-hidden="true">
                               <span class="i-carbon-plug" />
                             </span>
-                            <span class="ac-who__name">{{ copy.agents.builder.name }}</span>
+                            <span class="text-[12.5px] font-semibold text-tx-primary">{{ copy.agents.builder.name }}</span>
                           </div>
-                          <div class="ac-turn">
+                          <div class="flex flex-col gap-2" :class="layoutOf(width) === 'narrow' ? 'pl-0' : 'pl-[30px]'">
                             <TxTypingIndicator v-if="state.replying[item.id]" :text="copy.thinking" />
-                            <p v-else class="ac-say is-reply">
+                            <p v-else class="m-0 text-[13px] leading-[1.6] text-tx-subtle">
                               {{ copy.reply }}
                             </p>
                           </div>
@@ -1729,30 +1795,36 @@ defineExpose({ resetDemo })
                 </TxConversationStream>
               </div>
 
-              <div v-if="!isBuilder" class="ac-idle">
-                <div class="ac-idle__card">
-                  <span class="ac-idle__icon" aria-hidden="true">
+              <div v-if="!isBuilder" class="grid min-h-0 flex-1 place-items-center overflow-y-auto p-6">
+                <div class="flex w-[min(360px,100%)] flex-col items-start gap-1.5">
+                  <span
+                    class="mb-1 grid h-10 w-10 place-items-center rounded-xl border border-solid border-tx-subtle bg-tx-base text-xl text-tx-subtle shadow-sm"
+                    aria-hidden="true"
+                  >
                     <span :class="AGENT_ICONS[selectedAgent]" />
                   </span>
-                  <p class="ac-idle__name">
+                  <p class="m-0 text-base font-semibold text-tx-primary">
                     {{ activeAgent.name }}
                   </p>
-                  <p class="ac-idle__desc">
+                  <p class="mx-0 mt-0 mb-2.5 text-[13px] text-tx-subtle">
                     {{ activeAgent.description }}
                   </p>
-                  <p class="ac-idle__label">
+                  <p class="m-0 text-xs font-medium text-tx-muted">
                     {{ copy.tryAsking }}
                   </p>
-                  <TxSuggestionChips :suggestions="starters" layout="list" @select="onStarter" />
-                  <p v-if="agentNotes[selectedAgent]" class="ac-idle__note" role="status">
+                  <TxSuggestionChips class="w-full" :suggestions="starters" layout="list" @select="onStarter" />
+                  <p v-if="agentNotes[selectedAgent]" class="mx-0 mt-1.5 mb-0 text-xs text-tx-subtle" role="status">
                     {{ copy.idleNote }}
                   </p>
                 </div>
               </div>
 
-              <div class="ac-composer">
-                <div v-if="layoutOf(width) === 'narrow' && isBuilder && state.tasksShown" class="ac-strip">
-                  <div v-if="stripOpen" :id="stripId" class="ac-strip__panel">
+              <div
+                class="flex-none [&>*]:mx-auto [&>*]:max-w-[760px]"
+                :class="layoutOf(width) === 'narrow' ? 'px-2.5 pt-1.5 pb-2.5' : 'px-4 pt-2 pb-3.5'"
+              >
+                <div v-if="layoutOf(width) === 'narrow' && isBuilder && state.tasksShown" class="mb-2 flex flex-col gap-1.5">
+                  <div v-if="stripOpen" :id="stripId" class="max-h-[188px] overflow-y-auto p-0.5">
                     <TxTaskRows
                       :rows="taskRows"
                       done-text=""
@@ -1764,14 +1836,18 @@ defineExpose({ resetDemo })
                   </div>
                   <button
                     type="button"
-                    class="ac-strip__toggle"
+                    class="flex w-full cursor-pointer items-center gap-2 rounded-[10px] border-0 bg-tx-base px-2.5 py-1.5 text-left font-inherit text-xs text-tx-subtle ring-tx-line transition-colors hover:bg-tx-tint focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[var(--tx-color-primary)]"
                     :aria-expanded="stripOpen"
                     :aria-controls="stripId"
                     @click="stripOpen = !stripOpen"
                   >
-                    <span class="i-carbon-list-checked" aria-hidden="true" />
-                    <span class="ac-strip__text">{{ stripText }}</span>
-                    <span class="ac-strip__chevron i-carbon-chevron-down" :class="{ 'is-open': stripOpen }" aria-hidden="true" />
+                    <span class="i-carbon-list-checked flex-none" aria-hidden="true" />
+                    <span class="min-w-0 flex-1 truncate">{{ stripText }}</span>
+                    <span
+                      class="i-carbon-chevron-down flex-none transition-transform duration-200 ease-out motion-reduce:transition-none"
+                      :class="stripOpen ? 'rotate-180' : ''"
+                      aria-hidden="true"
+                    />
                   </button>
                 </div>
                 <TxPromptBar
@@ -1811,20 +1887,25 @@ defineExpose({ resetDemo })
               </div>
             </section>
 
-            <aside v-if="layoutOf(width) !== 'narrow'" class="ac-side" :aria-label="copy.sideLabel">
-              <div v-if="layoutOf(width) === 'column'" class="ac-side__tabs">
-                <TxFlatRadio v-model="sideTab" size="sm">
+            <aside
+              v-if="layoutOf(width) !== 'narrow'"
+              class="flex min-h-0 flex-none flex-col border-l border-l-solid border-tx-subtle bg-tx-recessed"
+              :class="layoutOf(width) === 'wide' || layoutOf(width) === 'full' ? 'w-[320px]' : 'w-[272px]'"
+              :aria-label="copy.sideLabel"
+            >
+              <div v-if="layoutOf(width) === 'column'" class="flex px-3 pt-3 pb-1">
+                <TxFlatRadio v-model="sideTab" size="sm" class="w-full [&_.tx-flat-radio-item]:flex-1 [&_.tx-flat-radio-item]:text-xs">
                   <TxFlatRadioItem value="tasks" :label="`${copy.side.tasks} ${doneCount}/4`" />
                   <TxFlatRadioItem value="changes" :label="changesReady ? `${copy.side.changes} ${DIFFS.length}` : copy.side.changes" />
                   <TxFlatRadioItem value="preview" :label="copy.side.preview" />
                 </TxFlatRadio>
               </div>
 
-              <div :key="generation" class="ac-side__scroll">
-                <section v-if="layoutOf(width) !== 'column' || sideTab === 'tasks'" class="ac-panel">
-                  <p v-if="layoutOf(width) !== 'column'" class="ac-panel__title">
+              <div :key="generation" class="flex min-h-0 flex-1 flex-col gap-[18px] overflow-y-auto px-3 pt-2.5 pb-4">
+                <section v-if="layoutOf(width) !== 'column' || sideTab === 'tasks'" class="flex flex-col gap-2">
+                  <p v-if="layoutOf(width) !== 'column'" class="m-0 flex items-baseline gap-1.5 px-0.5 text-[12.5px] font-semibold text-tx-primary">
                     {{ copy.side.planTitle }}
-                    <span class="ac-panel__count">{{ doneCount }}/4</span>
+                    <span class="font-medium tabular-nums text-tx-muted">{{ doneCount }}/4</span>
                   </p>
                   <TxTaskRows
                     v-if="state.tasksShown"
@@ -1838,32 +1919,32 @@ defineExpose({ resetDemo })
                   <TxSkeleton v-else :lines="4" :height="40" :radius="20" :gap="8" />
                 </section>
 
-                <section v-if="layoutOf(width) !== 'column' || sideTab === 'changes'" class="ac-panel">
-                  <p v-if="layoutOf(width) !== 'column'" class="ac-panel__title">
+                <section v-if="layoutOf(width) !== 'column' || sideTab === 'changes'" class="flex flex-col gap-2">
+                  <p v-if="layoutOf(width) !== 'column'" class="m-0 flex items-baseline gap-1.5 px-0.5 text-[12.5px] font-semibold text-tx-primary">
                     {{ copy.side.changes }}
-                    <span v-if="changesReady" class="ac-panel__count">{{ DIFFS.length }}</span>
+                    <span v-if="changesReady" class="font-medium tabular-nums text-tx-muted">{{ DIFFS.length }}</span>
                   </p>
                   <template v-if="changesReady">
-                    <p class="ac-panel__lead">
+                    <p class="m-0 px-0.5 text-xs text-tx-subtle">
                       {{ state.outcome === 'patch' ? copy.changesPatch : copy.changesTotal }}
                     </p>
                     <TxDiffChips :diffs="DIFFS" @select="jumpToCode" />
-                    <p v-if="state.outcome === 'applied'" class="ac-panel__hint">
+                    <p v-if="state.outcome === 'applied'" class="m-0 px-0.5 text-xs text-tx-muted">
                       {{ copy.changesHint }}
                     </p>
                   </template>
-                  <p v-else class="ac-panel__empty">
-                    <span class="i-carbon-document-tasks" aria-hidden="true" />
+                  <p v-else class="m-0 flex items-start gap-2 rounded-[10px] p-3 text-xs leading-[1.5] text-tx-muted ring-tx-line">
+                    <span class="i-carbon-document-tasks mt-0.5 flex-none text-sm" aria-hidden="true" />
                     {{ copy.changesEmpty }}
                   </p>
                 </section>
 
-                <section v-if="layoutOf(width) !== 'column' || sideTab === 'preview'" class="ac-panel">
-                  <p v-if="layoutOf(width) !== 'column'" class="ac-panel__title">
+                <section v-if="layoutOf(width) !== 'column' || sideTab === 'preview'" class="flex flex-col gap-2">
+                  <p v-if="layoutOf(width) !== 'column'" class="m-0 flex items-baseline gap-1.5 px-0.5 text-[12.5px] font-semibold text-tx-primary">
                     {{ copy.side.preview }}
                   </p>
                   <TxAgentScreen
-                    class="ac-screen"
+                    class="[&_.tx-bui-agent-screen\_\_cursor]:transition-[left,top] [&_.tx-bui-agent-screen\_\_cursor]:duration-600 [&_.tx-bui-agent-screen\_\_cursor]:ease-[var(--tx-ease-out-strong,cubic-bezier(0.23,1,0.32,1))] motion-reduce:[&_.tx-bui-agent-screen\_\_cursor]:transition-none [&_.tx-bui-agent-screen\_\_label]:text-xs"
                     state="working"
                     :cursor="state.screen === 'working' ? screenCursor : undefined"
                     ratio="4 / 3"
@@ -1872,24 +1953,32 @@ defineExpose({ resetDemo })
                   >
                     <!-- A painted stand-in for the plugin: CoreBox filtered to the
                          clipboard, with the new countdown on the secret row. -->
-                    <div v-if="state.screen === 'working'" class="ac-scr">
-                      <div class="ac-scr__win">
-                        <div class="ac-scr__search">
-                          <span class="i-carbon-search" aria-hidden="true" />
-                          <span class="ac-scr__query">{{ copy.screen.query }}</span>
-                          <span class="ac-scr__kbd">⌘K</span>
+                    <div
+                      v-if="state.screen === 'working'"
+                      class="grid h-full w-full place-items-center"
+                      :style="SCREEN_BG_STYLE"
+                    >
+                      <div class="flex w-[86%] flex-col gap-[3px] rounded-lg border border-solid border-tx-subtle bg-tx-base p-1.5 text-[9px] shadow-sm">
+                        <div class="flex items-center gap-[5px] rounded-[5px] bg-tx-recessed px-1.5 py-1 text-tx-muted">
+                          <span class="i-carbon-search flex-none" aria-hidden="true" />
+                          <span class="flex-1 text-tx-primary">{{ copy.screen.query }}</span>
+                          <span class="text-[8px]">⌘K</span>
                         </div>
-                        <div v-for="row in copy.screen.rows" :key="row.title" class="ac-scr__row">
-                          <span class="ac-scr__glyph" />
-                          <span class="ac-scr__title">{{ row.title }}</span>
-                          <span class="ac-scr__tag">{{ row.tag }}</span>
+                        <div
+                          v-for="row in copy.screen.rows"
+                          :key="row.title"
+                          class="flex items-center gap-[5px] rounded-[5px] px-[5px] py-[3px] text-tx-subtle"
+                        >
+                          <span class="grid h-[11px] w-[11px] flex-none place-items-center rounded-[3px] bg-tx-tint" />
+                          <span class="min-w-0 flex-1 truncate">{{ row.title }}</span>
+                          <span class="flex-none text-[8px] text-tx-muted">{{ row.tag }}</span>
                         </div>
-                        <div class="ac-scr__row is-secret">
-                          <span class="ac-scr__glyph is-lock">
+                        <div class="flex items-center gap-[5px] rounded-[5px] bg-tx-warning-soft px-[5px] py-[3px] text-tx-primary">
+                          <span class="grid h-[11px] w-[11px] flex-none place-items-center rounded-[3px] bg-transparent text-tx-warning">
                             <span class="i-carbon-locked" aria-hidden="true" />
                           </span>
-                          <span class="ac-scr__title is-mono">sk-a1••••••••9f</span>
-                          <span class="ac-scr__burn">
+                          <span class="min-w-0 flex-1 truncate font-mono">sk-a1••••••••9f</span>
+                          <span class="inline-flex flex-none items-center gap-0.5 text-[8px] font-medium text-tx-warning">
                             <span class="i-carbon-fire" aria-hidden="true" />
                             {{ copy.screen.burn }}
                           </span>
@@ -1898,15 +1987,27 @@ defineExpose({ resetDemo })
                     </div>
                     <!-- Nothing to preview yet: a ghost of the window plus the
                          reason, so the frame never reads as a broken image. -->
-                    <div v-else class="ac-scr is-waiting">
-                      <div class="ac-scr__win is-ghost" aria-hidden="true">
-                        <span class="ac-scr__ghost is-bar" />
-                        <span v-for="n in 4" :key="n" class="ac-scr__ghost" />
+                    <div
+                      v-else
+                      class="relative grid h-full w-full place-items-center"
+                      :style="SCREEN_BG_STYLE"
+                    >
+                      <div
+                        class="flex w-[86%] flex-col gap-1.5 rounded-lg bg-[color-mix(in_srgb,var(--tx-bg-color)_60%,transparent)] p-2 text-[9px] ring-tx-strong"
+                        aria-hidden="true"
+                      >
+                        <span class="block h-3.5 w-full rounded bg-tx-recessed" />
+                        <span
+                          v-for="n in 4"
+                          :key="n"
+                          class="block h-2 rounded bg-tx-tint"
+                          :class="n % 2 === 0 ? 'w-[62%]' : 'w-[78%]'"
+                        />
                       </div>
-                      <p class="ac-scr__hint" :class="{ 'is-gate': previewWaitsForGate }">
-                        <span v-if="previewWaitsForGate" class="i-carbon-locked" aria-hidden="true" />
-                        <span v-else-if="previewSkipped" class="i-carbon-document-tasks" aria-hidden="true" />
-                        <span v-else class="i-carbon-time" aria-hidden="true" />
+                      <p class="absolute top-1/2 left-1/2 m-0 flex w-max max-w-[80%] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-lg border border-solid border-tx-subtle bg-tx-base px-2.5 py-1.5 text-xs leading-[1.4] text-tx-subtle shadow-sm">
+                        <span v-if="previewWaitsForGate" class="i-carbon-locked flex-none text-tx-warning" aria-hidden="true" />
+                        <span v-else-if="previewSkipped" class="i-carbon-document-tasks flex-none text-tx-muted" aria-hidden="true" />
+                        <span v-else class="i-carbon-time flex-none text-tx-muted" aria-hidden="true" />
                         {{ previewHint }}
                       </p>
                     </div>
@@ -1920,768 +2021,3 @@ defineExpose({ resetDemo })
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-.ac {
-  display: flex;
-  height: 100%;
-  background: var(--tx-bui-page, #fafafb);
-  color: var(--tx-bui-ink, #1f2124);
-  font-size: 13px;
-}
-
-/* --- agents column (≥ 1200) ------------------------------------------------ */
-
-.ac-agents {
-  display: flex;
-  width: 220px;
-  flex: none;
-  flex-direction: column;
-  background: var(--tx-bui-canvas, #f1f2f3);
-  box-shadow: inset -1px 0 0 var(--tx-bui-line, #ecedef);
-}
-
-.ac-agents__title {
-  display: flex;
-  height: 52px;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  padding: 0 16px;
-  box-shadow: inset 0 -1px 0 var(--tx-bui-line, #ecedef);
-  color: var(--tx-bui-ink, #1f2124);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.ac-agents__count {
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
-}
-
-.ac-agents__list {
-  min-height: 0;
-  flex: 1;
-  padding: 10px 8px;
-}
-
-/* --- header ---------------------------------------------------------------- */
-
-.ac-body {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
-.ac-head {
-  display: flex;
-  height: 52px;
-  flex: none;
-  align-items: center;
-  gap: 10px;
-  padding: 0 12px 0 14px;
-  box-shadow: inset 0 -1px 0 var(--tx-bui-line, #ecedef);
-}
-
-.ac-head__orb {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  flex: none;
-  place-items: center;
-  border-radius: 9px;
-  background: var(--tx-bui-surface, #fff);
-  box-shadow: var(--tx-bui-shadow-hairline, 0 0 0 1px #ecedef);
-}
-
-.ac-head__who {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 1px;
-  line-height: 1.3;
-}
-
-.ac-head__name {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.ac-head__meta {
-  overflow: hidden;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ac-head__status {
-  display: flex;
-  flex: none;
-  align-items: center;
-}
-
-.ac-head__context {
-  flex: none;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 12px;
-}
-
-/* --- columns --------------------------------------------------------------- */
-
-.ac-cols {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-}
-
-/* No overflow clipping on this column: the prompt bar's @ and / menus open
-   about 220px upward over the transcript. */
-.ac-main {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
-.ac-stream {
-  position: relative;
-  min-height: 0;
-  flex: 1;
-}
-
-/* The stream's pill defaults to --tx-fill-color-blank, which is transparent in
-   dark mode and would sit see-through on top of the transcript. */
-.ac-stream :deep(.tx-conversation-stream__pill) {
-  background: var(--tx-bui-surface, #fff);
-}
-
-.ac-composer {
-  flex: none;
-  padding: 8px 16px 14px;
-}
-
-.ac-composer > * {
-  max-width: 760px;
-  margin-inline: auto;
-}
-
-/* --- transcript rows ------------------------------------------------------- */
-
-.ac-item {
-  padding: 7px 18px;
-}
-
-.ac-item.is-first {
-  padding-top: 16px;
-}
-
-.ac-item.is-tail {
-  height: 10px;
-  padding: 0;
-}
-
-.ac-item__inner {
-  max-width: 760px;
-  margin: 0 auto;
-}
-
-.ac-user :deep(.tx-chat-message__bubble) {
-  max-width: min(460px, 86%);
-  flex: 0 1 auto;
-  border-radius: 14px 4px 14px 14px;
-}
-
-.ac-user :deep(.tx-chat-message__plain) {
-  font-size: 13px;
-}
-
-.ac-avatar {
-  display: grid;
-  width: 22px;
-  height: 22px;
-  flex: none;
-  place-items: center;
-  border-radius: 7px;
-  font-size: 13px;
-}
-
-.ac-avatar.is-agent {
-  background: var(--tx-bui-accent-tint, #e9f3ff);
-  color: var(--tx-bui-accent-ink, #0170dd);
-}
-
-.ac-avatar.is-user {
-  width: 100%;
-  height: 100%;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 14px;
-}
-
-.ac-who {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 4px;
-}
-
-.ac-who__name {
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.ac-who__meta {
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-}
-
-/* Everything the agent does sits under its name, clear of the avatar. */
-.ac-turn {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-left: 30px;
-}
-
-.ac-say {
-  margin: 0;
-  color: var(--tx-bui-ink, #1f2124);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.ac-say.is-reply {
-  color: var(--tx-bui-ink-2, #62656b);
-}
-
-.ac-hint {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.ac-hint.is-gate {
-  color: var(--tx-bui-ink-2, #62656b);
-}
-
-.ac-hint__lock {
-  flex: none;
-  color: var(--tx-bui-orange, #ef720c);
-}
-
-.ac-decision {
-  display: flex;
-  flex-wrap: wrap;
-  align-self: flex-start;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--tx-bui-surface, #fff);
-  box-shadow: var(--tx-bui-shadow-hairline, 0 0 0 1px #ecedef);
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 12.5px;
-}
-
-.ac-decision__note {
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-}
-
-.ac-decision__tool {
-  color: var(--tx-bui-ink, #1f2124);
-  font-family: var(--tx-bui-font-mono, ui-monospace, monospace);
-  font-size: 12px;
-}
-
-.ac-code {
-  border-radius: 12px;
-}
-
-.ac-code.is-flash :deep(.tx-bui-code-stream) {
-  animation: ac-flash 1.1s ease-out;
-}
-
-.ac-md {
-  color: var(--tx-bui-ink, #1f2124);
-}
-
-.ac-md :deep(.markdown-body) {
-  font-size: 13px;
-  line-height: 1.65;
-}
-
-.ac-md :deep(.markdown-body p),
-.ac-md :deep(.markdown-body ul) {
-  margin: 0 0 8px;
-}
-
-.ac-md :deep(.markdown-body ul) {
-  padding-left: 1.3em;
-}
-
-.ac-md :deep(.markdown-body li + li) {
-  margin-top: 2px;
-}
-
-.ac-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-}
-
-.ac-system {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  margin: 0;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-}
-
-/* --- idle agent ------------------------------------------------------------ */
-
-.ac-idle {
-  display: grid;
-  min-height: 0;
-  flex: 1;
-  place-items: center;
-  padding: 24px;
-  overflow-y: auto;
-}
-
-.ac-idle__card {
-  display: flex;
-  width: min(360px, 100%);
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-}
-
-.ac-idle__icon {
-  display: grid;
-  width: 40px;
-  height: 40px;
-  place-items: center;
-  margin-bottom: 4px;
-  border-radius: 12px;
-  background: var(--tx-bui-surface, #fff);
-  box-shadow: var(--tx-bui-shadow-card, 0 0 0 1px #ecedef);
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 20px;
-}
-
-.ac-idle__name {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.ac-idle__desc {
-  margin: 0 0 10px;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 13px;
-}
-
-.ac-idle__label {
-  margin: 0;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.ac-idle__card :deep(.tx-suggestion-chips) {
-  width: 100%;
-}
-
-.ac-idle__note {
-  margin: 6px 0 0;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 12px;
-}
-
-/* --- narrow status strip --------------------------------------------------- */
-
-.ac-strip {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.ac-strip__panel {
-  max-height: 188px;
-  padding: 2px;
-  overflow-y: auto;
-}
-
-.ac-strip__toggle {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--tx-bui-surface, #fff);
-  box-shadow: var(--tx-bui-shadow-hairline, 0 0 0 1px #ecedef);
-  color: var(--tx-bui-ink-2, #62656b);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-}
-
-.ac-strip__toggle:hover {
-  background: var(--tx-bui-hover, #f4f5f6);
-}
-
-.ac-strip__toggle:focus-visible {
-  outline: 2px solid var(--tx-bui-accent, #0285ff);
-  outline-offset: 2px;
-}
-
-.ac-strip__text {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ac-strip__chevron {
-  flex: none;
-  transition: transform 0.2s ease;
-}
-
-.ac-strip__chevron.is-open {
-  transform: rotate(180deg);
-}
-
-/* --- side panel ------------------------------------------------------------ */
-
-.ac-side {
-  display: flex;
-  width: 272px;
-  min-height: 0;
-  flex: none;
-  flex-direction: column;
-  background: var(--tx-bui-canvas, #f1f2f3);
-  box-shadow: inset 1px 0 0 var(--tx-bui-line, #ecedef);
-}
-
-.ac.is-wide .ac-side,
-.ac.is-full .ac-side {
-  width: 320px;
-}
-
-.ac-side__tabs {
-  display: flex;
-  padding: 12px 12px 4px;
-}
-
-.ac-side__tabs :deep(.tx-flat-radio) {
-  width: 100%;
-}
-
-.ac-side__tabs :deep(.tx-flat-radio-item) {
-  flex: 1 1 0;
-  font-size: 12px;
-}
-
-.ac-side__scroll {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 18px;
-  padding: 10px 12px 16px;
-  overflow-y: auto;
-}
-
-.ac-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ac-panel__title {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  margin: 0;
-  padding: 0 2px;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.ac-panel__count {
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
-}
-
-.ac-panel__lead {
-  margin: 0;
-  padding: 0 2px;
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 12px;
-}
-
-.ac-panel__hint {
-  margin: 0;
-  padding: 0 2px;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-}
-
-.ac-panel__empty {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin: 0;
-  padding: 12px;
-  border-radius: 10px;
-  box-shadow: inset 0 0 0 1px var(--tx-bui-line, #ecedef);
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.ac-panel__empty > span {
-  flex: none;
-  margin-top: 2px;
-  font-size: 14px;
-}
-
-/* --- painted plugin preview ------------------------------------------------ */
-
-.ac-screen :deep(.tx-bui-agent-screen__cursor) {
-  transition:
-    left 0.6s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)),
-    top 0.6s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.ac-screen :deep(.tx-bui-agent-screen__label) {
-  font-size: 12px;
-}
-
-.ac-scr {
-  display: grid;
-  width: 100%;
-  height: 100%;
-  place-items: center;
-  background:
-    radial-gradient(circle at 18% 12%, color-mix(in srgb, var(--tx-bui-accent, #0285ff) 34%, transparent), transparent 55%),
-    radial-gradient(circle at 88% 90%, color-mix(in srgb, var(--tx-bui-orange, #ef720c) 26%, transparent), transparent 50%),
-    var(--tx-bui-canvas, #f1f2f3);
-}
-
-.ac-scr.is-waiting {
-  position: relative;
-}
-
-.ac-scr__win {
-  display: flex;
-  width: 86%;
-  flex-direction: column;
-  gap: 3px;
-  padding: 6px;
-  border-radius: 8px;
-  background: var(--tx-bui-surface, #fff);
-  box-shadow: var(--tx-bui-shadow-raised, 0 0 0 1px #ecedef, 2px 4px 10px #0000000b);
-  font-size: 9px;
-}
-
-.ac-scr__win.is-ghost {
-  gap: 6px;
-  padding: 8px;
-  background: color-mix(in srgb, var(--tx-bui-surface, #fff) 60%, transparent);
-  box-shadow: inset 0 0 0 1px var(--tx-bui-line-strong, #e0e2e5);
-}
-
-.ac-scr__ghost {
-  display: block;
-  width: 78%;
-  height: 8px;
-  border-radius: 4px;
-  background: var(--tx-bui-hover-2, #e7e9eb);
-}
-
-.ac-scr__ghost:nth-child(odd) {
-  width: 62%;
-}
-
-.ac-scr__ghost.is-bar {
-  width: 100%;
-  height: 14px;
-  background: var(--tx-bui-field, #f2f2f3);
-}
-
-.ac-scr__hint {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  display: flex;
-  width: max-content;
-  max-width: 80%;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: var(--tx-bui-surface, #fff);
-  box-shadow: var(--tx-bui-shadow-raised, 0 0 0 1px #ecedef, 2px 4px 10px #0000000b);
-  color: var(--tx-bui-ink-2, #62656b);
-  font-size: 12px;
-  line-height: 1.4;
-  transform: translate(-50%, -50%);
-}
-
-.ac-scr__hint > span:first-child {
-  flex: none;
-  color: var(--tx-bui-ink-3, #9a9da3);
-}
-
-.ac-scr__hint.is-gate > span:first-child {
-  color: var(--tx-bui-orange, #ef720c);
-}
-
-.ac-scr__search {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 6px;
-  border-radius: 5px;
-  background: var(--tx-bui-field, #f2f2f3);
-  color: var(--tx-bui-ink-3, #9a9da3);
-}
-
-.ac-scr__query {
-  flex: 1;
-  color: var(--tx-bui-ink, #1f2124);
-}
-
-.ac-scr__kbd {
-  font-size: 8px;
-}
-
-.ac-scr__row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 5px;
-  border-radius: 5px;
-  color: var(--tx-bui-ink-2, #62656b);
-}
-
-.ac-scr__row.is-secret {
-  background: var(--tx-bui-orange-tint, #fdf1e5);
-  color: var(--tx-bui-ink, #1f2124);
-}
-
-.ac-scr__glyph {
-  display: grid;
-  width: 11px;
-  height: 11px;
-  flex: none;
-  place-items: center;
-  border-radius: 3px;
-  background: var(--tx-bui-hover-2, #e7e9eb);
-}
-
-.ac-scr__glyph.is-lock {
-  background: transparent;
-  color: var(--tx-bui-orange, #ef720c);
-}
-
-.ac-scr__title {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ac-scr__title.is-mono {
-  font-family: var(--tx-bui-font-mono, ui-monospace, monospace);
-}
-
-.ac-scr__tag {
-  flex: none;
-  color: var(--tx-bui-ink-3, #9a9da3);
-  font-size: 8px;
-}
-
-.ac-scr__burn {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 2px;
-  color: var(--tx-bui-orange, #ef720c);
-  font-size: 8px;
-  font-weight: 500;
-}
-
-/* --- container tiers ------------------------------------------------------- */
-
-@container template (max-width: 639px) {
-  .ac-head {
-    gap: 8px;
-    padding: 0 8px 0 10px;
-  }
-
-  .ac-item {
-    padding: 6px 12px;
-  }
-
-  .ac-turn {
-    padding-left: 0;
-  }
-
-  .ac-composer {
-    padding: 6px 10px 10px;
-  }
-}
-
-@container template (max-width: 479px) {
-  .ac-head__meta,
-  .ac-head__context {
-    display: none;
-  }
-}
-
-@container template (min-width: 1200px) {
-  .ac-item {
-    padding-inline: 28px;
-  }
-}
-
-@keyframes ac-flash {
-  from {
-    box-shadow: 0 0 0 3px var(--tx-bui-accent, #0285ff);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ac-strip__chevron,
-  .ac-screen :deep(.tx-bui-agent-screen__cursor) {
-    transition: none;
-  }
-
-  .ac-code.is-flash :deep(.tx-bui-code-stream) {
-    animation: none;
-    box-shadow: 0 0 0 2px var(--tx-bui-accent, #0285ff);
-  }
-}
-</style>

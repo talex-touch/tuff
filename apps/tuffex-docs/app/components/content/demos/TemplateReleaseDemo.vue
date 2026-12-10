@@ -1116,14 +1116,33 @@ defineExpose({ resetDemo })
 <template>
   <TemplateFrame :title="copy.title" :height="600" @enter="onEnter">
     <template #default="{ width, height }">
-      <div class="rel" :class="`is-${layoutOf(width)}`">
-        <header class="rel-head">
-          <span class="rel-head__mark" aria-hidden="true">
+      <div
+        class="relative grid h-full min-h-0 overflow-hidden bg-tx-base text-[13px] text-tx-primary"
+        :class="layoutOf(width) === 'narrow'
+          ? 'grid-rows-[auto_auto_auto_minmax(0,1fr)]'
+          : layoutOf(width) === 'wide'
+            ? 'grid-rows-[auto_minmax(0,1fr)]'
+            : 'grid-rows-[auto_auto_minmax(0,1fr)]'"
+      >
+        <header
+          class="box-border flex min-h-[54px] min-w-0 items-center gap-2.5 [box-shadow:0_1px_0_var(--tx-border-color-lighter)]"
+          :class="layoutOf(width) === 'narrow' ? 'flex-wrap gap-y-2 px-3 py-2.5' : 'px-3.5 py-2'"
+        >
+          <span
+            class="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] bg-[var(--tx-bui-accent-tint,var(--tx-color-primary-light-9))] text-base text-[var(--tx-bui-accent-ink,var(--tx-color-primary))]"
+            aria-hidden="true"
+          >
             <span class="i-carbon-deployment-pattern" />
           </span>
-          <span class="rel-head__title">{{ copy.heading }}</span>
+          <span class="shrink-0 whitespace-nowrap text-sm font-semibold">{{ copy.heading }}</span>
           <!-- Escape inside an open panel closes the panel only. -->
-          <div class="rel-capsule" @keydown="onCapsuleKeydown">
+          <div
+            class="shrink-0 [&_.tx-version-capsule]:[--tx-version-capsule-font-size:13px] [&_.tx-version-capsule]:[--tx-version-capsule-gap:7px] [&_.tx-version-capsule]:[--tx-version-capsule-height:32px] [&_.tx-version-capsule]:[--tx-version-capsule-padding:0_12px] [&_.tx-version-capsule]:[--tx-version-capsule-panel-offset:8px]"
+            :class="layoutOf(width) === 'narrow'
+              ? '[&_.tx-version-capsule]:[--tx-version-capsule-panel-width:min(360px,calc(100cqw-24px))] [&_.tx-version-capsule\_\_panel--end]:left-0 [&_.tx-version-capsule\_\_panel--end]:right-auto'
+              : '[&_.tx-version-capsule]:[--tx-version-capsule-panel-width:360px]'"
+            @keydown="onCapsuleKeydown"
+          >
             <TxVersionCapsule
               v-model:panel="capsulePanel"
               :version="VERSION"
@@ -1155,16 +1174,16 @@ defineExpose({ resetDemo })
             </TxVersionCapsule>
           </div>
           <TxTag
-            class="rel-head__sample"
+            class="shrink-0"
             :label="layoutOf(width) === 'wide' ? copy.sample : copy.sampleTag"
             :title="copy.sample"
             icon="i-carbon-information"
             variant="plain"
             size="sm"
           />
-          <span class="rel-head__spacer" />
-          <span v-if="layoutOf(width) === 'wide'" class="rel-head__build">{{ copy.build }}</span>
-          <span class="rel-head__status">
+          <span :class="layoutOf(width) === 'narrow' ? 'hidden' : 'flex-1'" />
+          <span v-if="layoutOf(width) === 'wide'" class="shrink-0 text-xs tabular-nums text-tx-subtle">{{ copy.build }}</span>
+          <span class="inline-flex shrink-0 items-center [&_.tx-bui-working-indicator\_\_label]:text-xs">
             <TxWorkingIndicator v-if="ciRunning" :label="copy.pipeline" :started-at="startedAt" />
             <TxStatusBadge v-else size="sm" :status="headerStatus.tone" :text="headerStatus.text" />
           </span>
@@ -1179,7 +1198,11 @@ defineExpose({ resetDemo })
           </TxButton>
         </header>
 
-        <div v-if="layoutOf(width) !== 'wide'" class="rel-steps">
+        <div
+          v-if="layoutOf(width) !== 'wide'"
+          class="[box-shadow:0_1px_0_var(--tx-border-color-lighter)] [&_.tx-step\_\_description]:tabular-nums"
+          :class="layoutOf(width) === 'narrow' ? 'px-3 pb-1.5 pt-2' : 'px-[18px] pb-2 pt-2.5'"
+        >
           <TxSteps size="small" :active="-1" :aria-label="copy.stepsLabel">
             <TxStep
               v-for="key in STEP_KEYS"
@@ -1196,7 +1219,7 @@ defineExpose({ resetDemo })
         <TxFlatRadio
           v-if="layoutOf(width) === 'narrow'"
           v-model="narrowTab"
-          class="rel-tabs is-narrow"
+          class="mx-3 my-2 shrink-0"
           size="sm"
           :aria-label="copy.tabsLabel"
         >
@@ -1206,8 +1229,21 @@ defineExpose({ resetDemo })
           <TxFlatRadioItem value="notes" :label="copy.tabs.notes" />
         </TxFlatRadio>
 
-        <div class="rel-body">
-          <aside v-if="layoutOf(width) === 'wide'" class="rel-pipeline" :aria-label="copy.stepsLabel">
+        <div
+          class="grid min-h-0"
+          :class="layoutOf(width) === 'narrow'
+            ? 'grid-cols-[minmax(0,1fr)]'
+            : width >= 1200
+              ? 'grid-cols-[220px_minmax(0,1fr)_340px]'
+              : layoutOf(width) === 'wide'
+                ? 'grid-cols-[184px_minmax(0,1fr)_300px]'
+                : 'grid-cols-[minmax(0,1fr)_300px]'"
+        >
+          <aside
+            v-if="layoutOf(width) === 'wide'"
+            class="min-h-0 overflow-y-auto py-4 pl-[18px] pr-4 [box-shadow:inset_-1px_0_0_var(--tx-border-color-lighter)] [&_.tx-step\_\_description]:tabular-nums"
+            :aria-label="copy.stepsLabel"
+          >
             <TxSteps size="small" direction="vertical" :active="-1">
               <TxStep
                 v-for="key in STEP_KEYS"
@@ -1221,11 +1257,11 @@ defineExpose({ resetDemo })
             </TxSteps>
           </aside>
 
-          <section v-show="layoutOf(width) !== 'narrow' || narrowTab !== 'rollout'" class="rel-main">
+          <section v-show="layoutOf(width) !== 'narrow' || narrowTab !== 'rollout'" class="flex min-h-0 min-w-0 flex-col">
             <TxFlatRadio
               v-if="layoutOf(width) === 'column'"
               v-model="mainTab"
-              class="rel-tabs"
+              class="mx-3.5 mt-2.5 shrink-0"
               size="sm"
               :aria-label="copy.tabsLabel"
             >
@@ -1234,8 +1270,19 @@ defineExpose({ resetDemo })
               <TxFlatRadioItem value="notes" :label="copy.tabs.notes" />
             </TxFlatRadio>
 
-            <div class="rel-panels">
-              <div v-show="layoutOf(width) === 'wide' || activeTab(layoutOf(width)) === 'artifacts'" class="rel-artifacts">
+            <div
+              class="relative min-h-0 flex-1"
+              :class="layoutOf(width) === 'wide'
+                ? 'grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]'
+                : 'flex flex-col'"
+            >
+              <div
+                v-show="layoutOf(width) === 'wide' || activeTab(layoutOf(width)) === 'artifacts'"
+                class="min-h-0 overflow-auto [scrollbar-width:thin] [&_.tx-status-badge]:whitespace-nowrap"
+                :class="layoutOf(width) === 'wide'
+                  ? 'col-span-2 row-start-1 px-4 pb-3 pt-3.5 [box-shadow:0_1px_0_var(--tx-border-color-lighter)]'
+                  : 'px-3.5 pb-3.5 pt-2.5'"
+              >
                 <TxDataTable
                   :columns="columnsFor(tableMode(width))"
                   :data="artifactRows"
@@ -1245,18 +1292,18 @@ defineExpose({ resetDemo })
                   :max-height="layoutOf(width) === 'wide' ? tableMaxHeight(height) : undefined"
                 >
                   <template #cell-platform="{ row }">
-                    <span class="rel-platform">
-                      <span class="rel-platform__icon" aria-hidden="true">
+                    <span class="flex min-w-0 items-center gap-2.5">
+                      <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-tx-tint text-[15px] text-tx-regular" aria-hidden="true">
                         <span :class="(row as ArtifactRow).icon" />
                       </span>
-                      <span class="rel-platform__text">
-                        <span class="rel-platform__name">{{ (row as ArtifactRow).name }}</span>
-                        <span v-if="tableMode(width) === 'full'" class="rel-platform__meta rel-mono is-muted">{{ (row as ArtifactRow).file }} · {{ (row as ArtifactRow).size }}</span>
-                        <span v-else-if="tableMode(width) === 'compact'" class="rel-platform__meta rel-mono is-muted">{{ (row as ArtifactRow).size }} · {{ (row as ArtifactRow).ext }}</span>
-                        <span v-else class="rel-sha is-inline">
-                          <code class="rel-mono">{{ shortHash((row as ArtifactRow).hash) }} · {{ (row as ArtifactRow).size }}</code>
+                      <span class="flex min-w-0 flex-col gap-px">
+                        <span class="truncate font-medium">{{ (row as ArtifactRow).name }}</span>
+                        <span v-if="tableMode(width) === 'full'" class="truncate font-mono text-[11.5px] tabular-nums text-tx-subtle">{{ (row as ArtifactRow).file }} · {{ (row as ArtifactRow).size }}</span>
+                        <span v-else-if="tableMode(width) === 'compact'" class="truncate font-mono text-[11.5px] tabular-nums text-tx-subtle">{{ (row as ArtifactRow).size }} · {{ (row as ArtifactRow).ext }}</span>
+                        <span v-else class="inline-flex min-w-0 items-center gap-1.5 text-tx-subtle">
+                          <code class="font-mono text-xs tabular-nums">{{ shortHash((row as ArtifactRow).hash) }} · {{ (row as ArtifactRow).size }}</code>
                           <TxCopyButton
-                            class="rel-copy"
+                            class="h-6 w-6 shrink-0 rounded-md p-0 [&_.tx-copy-button\_\_label]:hidden"
                             size="sm"
                             :text="`SAMPLE-${(row as ArtifactRow).hash}`"
                             :copy-label="copy.shaCopy((row as ArtifactRow).name)"
@@ -1267,10 +1314,10 @@ defineExpose({ resetDemo })
                     </span>
                   </template>
                   <template #cell-sha="{ row }">
-                    <span class="rel-sha">
-                      <code class="rel-mono rel-sha__digest">{{ hashDigest((row as ArtifactRow).hash) }}</code>
+                    <span class="inline-flex min-w-0 items-center gap-1.5">
+                      <code class="whitespace-nowrap font-mono text-xs tabular-nums">{{ hashDigest((row as ArtifactRow).hash) }}</code>
                       <TxCopyButton
-                        class="rel-copy"
+                        class="h-6 w-6 shrink-0 rounded-md p-0 [&_.tx-copy-button\_\_label]:hidden"
                         size="sm"
                         :text="`SAMPLE-${(row as ArtifactRow).hash}`"
                         :copy-label="copy.shaCopy((row as ArtifactRow).name)"
@@ -1290,7 +1337,12 @@ defineExpose({ resetDemo })
                 </TxDataTable>
               </div>
 
-              <div v-show="layoutOf(width) === 'wide' || activeTab(layoutOf(width)) === 'log'" ref="logRef" class="rel-log">
+              <div
+                v-show="layoutOf(width) === 'wide' || activeTab(layoutOf(width)) === 'log'"
+                ref="logRef"
+                class="box-border min-h-0 overflow-auto [scrollbar-width:thin] [&_.tx-bui-code-stream\_\_body]:overflow-x-hidden [&_.tx-bui-code-stream\_\_content]:min-w-0 [&_.tx-bui-code-stream\_\_content]:whitespace-pre-wrap [&_.tx-bui-code-stream\_\_content]:pl-[calc(10px+2ch)] [&_.tx-bui-code-stream\_\_content]:[overflow-wrap:anywhere] [&_.tx-bui-code-stream\_\_content]:[text-indent:-2ch]"
+                :class="layoutOf(width) === 'wide' ? 'col-start-1 row-start-2 px-4 pb-4 pt-3' : 'flex-1 px-3.5 pb-3.5 pt-2.5'"
+              >
                 <TxCodeStream
                   :code="logCode"
                   :filename="`release-${BUILD.slice(1)}.log`"
@@ -1302,21 +1354,38 @@ defineExpose({ resetDemo })
                 />
               </div>
 
-              <div v-show="layoutOf(width) === 'wide' || activeTab(layoutOf(width)) === 'notes'" class="rel-notes">
-                <p class="rel-notes__title">
+              <div
+                v-show="layoutOf(width) === 'wide' || activeTab(layoutOf(width)) === 'notes'"
+                class="min-h-0 overflow-auto px-4 pb-4 pt-3 [scrollbar-width:thin]"
+                :class="layoutOf(width) === 'wide' ? 'col-start-2 row-start-2 [box-shadow:inset_1px_0_0_var(--tx-border-color-lighter)]' : 'flex-1'"
+              >
+                <p class="mb-1.5 mt-0 text-xs tabular-nums text-tx-subtle">
                   {{ copy.notesTitle(notesTag) }}
                 </p>
-                <TxMarkdownView class="rel-notes__body" :content="notesContent" />
+                <div class="[&_.markdown-body]:text-[13px] [&_.markdown-body]:leading-[1.65] [&_.markdown-body_h3]:mb-1 [&_.markdown-body_h3]:mt-3 [&_.markdown-body_h3]:text-[13px] [&_.markdown-body_h3]:font-semibold [&_.markdown-body_h3:first-child]:mt-0 [&_.markdown-body_ul]:m-0 [&_.markdown-body_ul]:pl-[1.3em]">
+                  <TxMarkdownView :content="notesContent" />
+                </div>
               </div>
             </div>
           </section>
 
           <aside
             v-show="layoutOf(width) !== 'narrow' || narrowTab === 'rollout'"
-            class="rel-rail"
+            class="flex min-h-0 flex-col overflow-y-auto [scrollbar-width:thin]"
+            :class="layoutOf(width) === 'narrow'
+              ? 'gap-3 px-3.5 pb-4 pt-3'
+              : layoutOf(width) === 'wide'
+                ? 'gap-3.5 px-4 pb-[18px] pt-3.5 [box-shadow:inset_1px_0_0_var(--tx-border-color-lighter)]'
+                : 'gap-3 px-3.5 pb-4 pt-3 [box-shadow:inset_1px_0_0_var(--tx-border-color-lighter)]'"
             :aria-label="copy.rolloutTitle"
           >
-            <div v-if="gate === 'waiting'" class="rel-gate">
+            <div
+              v-if="gate === 'waiting'"
+              class="flex shrink-0 flex-col gap-1.5"
+              :class="layoutOf(width) !== 'narrow'
+                ? '[&_.tx-tool-confirmation\_\_actions]:flex-wrap [&_.tx-tool-confirmation\_\_actions]:gap-y-2 [&_.tx-tool-confirmation\_\_allow]:whitespace-nowrap [&_.tx-tool-confirmation\_\_buttons]:ml-auto [&_.tx-tool-confirmation\_\_deny]:whitespace-nowrap [&_.tx-tool-confirmation\_\_remember]:[flex:1_1_100%]'
+                : ''"
+            >
               <TxToolConfirmation
                 :key="gateKey"
                 tool-name="rollout.start"
@@ -1330,15 +1399,15 @@ defineExpose({ resetDemo })
                 @approve="onApprove"
                 @deny="onDeny"
               />
-              <p class="rel-hint">
-                <span class="rel-hint__lock i-carbon-locked" aria-hidden="true" />
+              <p class="m-0 flex items-center gap-1.5 text-xs leading-[1.5] text-tx-regular">
+                <span class="i-carbon-locked shrink-0 text-tx-warning" aria-hidden="true" />
                 {{ copy.gateHint }}
               </p>
             </div>
 
-            <section class="rel-card rel-rollout" :class="{ 'is-halted': rollout.halted }">
-              <div class="rel-card__head">
-                <span class="rel-card__title">{{ copy.rolloutTitle }}</span>
+            <section class="flex shrink-0 flex-col gap-2.5 [&_.tx-alert]:px-2.5 [&_.tx-alert]:py-2 [&_.tx-alert]:text-[12.5px]">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-tx-regular">{{ copy.rolloutTitle }}</span>
                 <TxStatusBadge size="sm" :status="headerStatus.tone" :text="headerStatus.text" />
               </div>
 
@@ -1349,22 +1418,25 @@ defineExpose({ resetDemo })
                 :message="copy.haltedAlert(rollout.current)"
               />
 
-              <div class="rel-share">
-                <span class="rel-share__figure">
-                  <span class="rel-share__label">{{ copy.current }}</span>
-                  <span class="rel-share__value">
+              <div class="flex items-end justify-between gap-3">
+                <span class="flex flex-col gap-0.5">
+                  <span class="text-xs text-tx-subtle">{{ copy.current }}</span>
+                  <span
+                    class="inline-flex items-baseline gap-0.5 font-semibold leading-[1.1] tracking-[-0.01em] tabular-nums"
+                    :class="[layoutOf(width) === 'wide' ? 'text-[34px]' : 'text-[30px]', rollout.halted ? 'text-tx-subtle' : '']"
+                  >
                     <TxTextMorph :text="rollout.current" :locale="localeTag" />
-                    <span class="rel-share__unit">%</span>
+                    <span class="text-sm font-medium tracking-normal text-tx-subtle">%</span>
                   </span>
                 </span>
-                <span v-if="rollout.started && rollout.current < 100" class="rel-share__figure is-target">
-                  <span class="rel-share__label">{{ copy.target }}</span>
-                  <span class="rel-share__target">{{ rollout.target }}%</span>
+                <span v-if="rollout.started && rollout.current < 100" class="flex flex-col items-end gap-0.5">
+                  <span class="text-xs text-tx-subtle">{{ copy.target }}</span>
+                  <span class="text-base font-semibold tabular-nums">{{ rollout.target }}%</span>
                 </span>
               </div>
               <TxProgressBar :percentage="rollout.current" height="6px" :aria-label="copy.progressLabel" />
 
-              <div class="rel-stages">
+              <div class="px-[18px] pb-[22px] pt-0.5">
                 <TxSegmentedSlider
                   :model-value="rollout.target"
                   :segments="stageSegments"
@@ -1374,9 +1446,9 @@ defineExpose({ resetDemo })
                 />
               </div>
 
-              <div class="rel-rollout__actions">
+              <div class="flex flex-col items-start gap-1.5">
                 <template v-if="gate === 'denied'">
-                  <p class="rel-note">
+                  <p class="m-0 flex items-center gap-1.5 text-xs leading-[1.5] text-tx-subtle">
                     {{ copy.deniedNote }}
                   </p>
                   <TxButton variant="primary" size="sm" icon="i-carbon-rocket" @click="reopenGate">
@@ -1393,7 +1465,7 @@ defineExpose({ resetDemo })
                   >
                     {{ copy.resume }}
                   </TxButton>
-                  <p v-if="!guardrailsPass" class="rel-note">
+                  <p v-if="!guardrailsPass" class="m-0 flex items-center gap-1.5 text-xs leading-[1.5] text-tx-subtle">
                     {{ copy.reasons.failing }}
                   </p>
                 </template>
@@ -1407,10 +1479,10 @@ defineExpose({ resetDemo })
                   >
                     {{ copy.promote(Number(rollout.target)) }}
                   </TxButton>
-                  <p v-if="promoteReason" class="rel-note">
+                  <p v-if="promoteReason" class="m-0 flex items-center gap-1.5 text-xs leading-[1.5] text-tx-subtle">
                     {{ promoteReason }}
                   </p>
-                  <p v-if="autoHalt" class="rel-note is-auto">
+                  <p v-if="autoHalt" class="m-0 flex items-center gap-1.5 text-xs leading-[1.5] text-tx-regular">
                     <span class="i-carbon-security" aria-hidden="true" />
                     {{ copy.autoHaltOn }}
                   </p>
@@ -1418,28 +1490,28 @@ defineExpose({ resetDemo })
               </div>
             </section>
 
-            <section class="rel-card">
-              <div class="rel-card__head">
-                <span class="rel-card__title">{{ copy.guardrailsTitle }}</span>
+            <section class="flex shrink-0 flex-col gap-2.5 border-0 border-t border-solid border-[var(--tx-border-color-extra-light)] pt-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-tx-regular">{{ copy.guardrailsTitle }}</span>
               </div>
-              <ul class="rel-guards">
-                <li v-for="(row, index) in guardrails" :key="row.key" class="rel-guard">
-                  <span class="rel-guard__name">{{ row.label }}</span>
+              <ul class="m-0 flex list-none flex-col gap-2 p-0">
+                <li v-for="(row, index) in guardrails" :key="row.key" class="grid grid-cols-[minmax(0,1fr)_auto_auto_auto] items-center gap-2 text-[12.5px]">
+                  <span class="truncate">{{ row.label }}</span>
                   <template v-if="rollout.started && index < guardrailsShown">
-                    <span class="rel-guard__value" :class="{ 'is-fail': !row.pass }">{{ row.value }}</span>
-                    <span class="rel-guard__target">{{ row.target }}</span>
+                    <span class="font-medium tabular-nums" :class="!row.pass ? 'text-tx-danger' : ''">{{ row.value }}</span>
+                    <span class="text-xs tabular-nums text-tx-subtle">{{ row.target }}</span>
                     <TxSignalMeter
                       :value="row.level"
                       :tone="LEVEL_TONE[row.level]"
                       :label="`${row.label}: ${row.value} · ${row.pass ? copy.pass : copy.fail}`"
                     />
                   </template>
-                  <span v-else class="rel-guard__pending">{{ copy.collecting }}</span>
+                  <span v-else class="col-[2/-1] text-xs text-tx-muted">{{ copy.collecting }}</span>
                 </li>
               </ul>
-              <div v-if="layoutOf(width) === 'wide' && guardrailsReady" class="rel-trend">
-                <span class="rel-trend__label">{{ copy.trendLabel }}</span>
-                <div class="rel-trend__chart">
+              <div v-if="layoutOf(width) === 'wide' && guardrailsReady" class="flex flex-col gap-1">
+                <span class="text-[11.5px] text-tx-subtle">{{ copy.trendLabel }}</span>
+                <div class="h-14">
                   <TxSparkChart
                     :series="crashTrend"
                     :domain="[99, 100]"
@@ -1452,18 +1524,18 @@ defineExpose({ resetDemo })
               </div>
               <TxSwitch
                 v-model="dip"
-                class="rel-dip"
+                class="text-[12.5px]"
                 size="small"
                 :disabled="!rollout.started"
                 :label="copy.simulateDip"
               />
             </section>
 
-            <section class="rel-card">
-              <div class="rel-card__head">
-                <span class="rel-card__title">{{ copy.timelineTitle }}</span>
+            <section class="flex shrink-0 flex-col gap-2.5 border-0 border-t border-solid border-[var(--tx-border-color-extra-light)] pt-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-tx-regular">{{ copy.timelineTitle }}</span>
               </div>
-              <TxTimeline class="rel-timeline">
+              <TxTimeline class="[&_.tx-timeline-item--vertical]:pb-3 [&_.tx-timeline-item\_\_dot]:border-tx-base [&_.tx-timeline-item\_\_time]:text-[11.5px] [&_.tx-timeline-item\_\_time]:tabular-nums [&_.tx-timeline-item\_\_title]:text-[12.5px]">
                 <TxTimelineItem
                   v-for="(entry, index) in visibleTimeline(layoutOf(width))"
                   :key="entry.id"
@@ -1480,8 +1552,11 @@ defineExpose({ resetDemo })
         <!-- Keeps its box while closed, so it is inert until it opens; pointer
              or focus on it holds it open, otherwise it closes by itself. -->
         <div
-          class="rel-toast"
-          :class="{ 'is-open': toast.open }"
+          class="absolute z-[4] w-[min(300px,calc(100%-28px))]"
+          :class="[
+            toast.open ? 'pointer-events-auto' : 'pointer-events-none',
+            layoutOf(width) === 'narrow' ? 'right-3 top-3' : layoutOf(width) === 'wide' ? 'right-4 top-[66px]' : 'right-3.5 top-[62px]',
+          ]"
           :inert="toast.open ? undefined : true"
           @mouseenter="holdToast('hover')"
           @mouseleave="releaseToast('hover')"
@@ -1489,14 +1564,25 @@ defineExpose({ resetDemo })
           @focusout="onToastFocusOut"
         >
           <TxToastPanel :open="toast.open" :tether="false" :stack="0" :aria-label="copy.toast.toastLabel">
-            <div class="rel-toast__card">
+            <div class="flex items-center gap-2 text-[12.5px]">
               <span
-                class="rel-toast__icon"
-                :class="[`is-${toast.tone}`, toast.tone === 'warning' ? 'i-carbon-warning-alt' : toast.tone === 'info' ? 'i-carbon-information' : 'i-carbon-checkmark-filled']"
+                class="shrink-0 text-[15px]"
+                :class="[
+                  toast.tone === 'warning'
+                    ? 'i-carbon-warning-alt text-tx-warning'
+                    : toast.tone === 'info'
+                      ? 'i-carbon-information text-tx-brand'
+                      : 'i-carbon-checkmark-filled text-tx-success',
+                ]"
                 aria-hidden="true"
               />
-              <span class="rel-toast__text">{{ toast.text }}</span>
-              <button type="button" class="rel-toast__close" :aria-label="copy.dismiss" @click="closeToast">
+              <span class="min-w-0 flex-1 font-medium">{{ toast.text }}</span>
+              <button
+                type="button"
+                class="inline-flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 text-[13px] text-tx-muted hover:bg-tx-tint hover:text-tx-primary focus-visible:[outline:2px_solid_var(--tx-color-primary)] focus-visible:outline-offset-1"
+                :aria-label="copy.dismiss"
+                @click="closeToast"
+              >
                 <span class="i-carbon-close" aria-hidden="true" />
               </button>
             </div>
@@ -1510,8 +1596,8 @@ defineExpose({ resetDemo })
           width="min(440px, calc(100vw - 40px))"
           @update:model-value="modal.open = $event"
         >
-          <div class="rel-modal">
-            <p class="rel-modal__lead">
+          <div class="flex flex-col gap-2.5 text-[13px] leading-[1.6]">
+            <p class="m-0">
               <template v-if="modal.kind === 'halt'">
                 {{ copy.modal.haltBody(rollout.current) }}
               </template>
@@ -1523,23 +1609,23 @@ defineExpose({ resetDemo })
               </template>
             </p>
             <template v-if="modal.kind === 'promote'">
-              <p class="rel-modal__label">
+              <p class="m-0 text-xs font-medium text-tx-subtle">
                 {{ copy.modal.checks }}
               </p>
-              <ul class="rel-modal__checks">
-                <li v-for="row in guardrails" :key="row.key">
-                  <span class="i-carbon-checkmark-filled" aria-hidden="true" />
-                  <span class="rel-modal__check-name">{{ row.label }}</span>
-                  <span class="rel-mono">{{ row.value }} · {{ row.target }}</span>
+              <ul class="m-0 flex list-none flex-col gap-1.5 p-0">
+                <li v-for="row in guardrails" :key="row.key" class="flex items-center gap-2">
+                  <span class="i-carbon-checkmark-filled shrink-0 text-tx-success" aria-hidden="true" />
+                  <span class="min-w-0 flex-1">{{ row.label }}</span>
+                  <span class="font-mono text-xs tabular-nums">{{ row.value }} · {{ row.target }}</span>
                 </li>
               </ul>
             </template>
-            <p class="rel-modal__note">
+            <p class="m-0 text-xs text-tx-subtle">
               {{ copy.modal.demoNote }}
             </p>
           </div>
           <template #footer>
-            <div class="rel-modal__footer">
+            <div class="flex justify-end gap-2">
               <TxButton variant="secondary" size="sm" @click="modal.open = false">
                 {{ copy.modal.cancel }}
               </TxButton>
@@ -1557,776 +1643,3 @@ defineExpose({ resetDemo })
     </template>
   </TemplateFrame>
 </template>
-
-<style scoped>
-/* A console: header, a pipeline strip, then panes divided by hairlines. */
-.rel {
-  position: relative;
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
-  height: 100%;
-  overflow: hidden;
-  background: var(--tx-bg-color, #fff);
-  color: var(--tx-text-color-primary, #303133);
-  font-size: 13px;
-}
-
-/* Header ------------------------------------------------------------------- */
-
-.rel-head {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 10px;
-  box-sizing: border-box;
-  min-height: 54px;
-  padding: 8px 14px;
-  box-shadow: 0 1px 0 var(--tx-border-color-lighter, #ebeef5);
-}
-
-.rel-head__mark {
-  display: inline-flex;
-  width: 30px;
-  height: 30px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9px;
-  background: var(--tx-bui-accent-tint, #e9f3ff);
-  color: var(--tx-bui-accent-ink, #0170dd);
-  font-size: 16px;
-}
-
-.rel-head__title {
-  flex: none;
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-/* The capsule's own 44px / 14px scale is a hero size; in a console header it
-   steps down to a 32px control. */
-.rel-capsule {
-  flex: none;
-}
-
-.rel-capsule :deep(.tx-version-capsule) {
-  --tx-version-capsule-height: 32px;
-  --tx-version-capsule-font-size: 13px;
-  --tx-version-capsule-padding: 0 12px;
-  --tx-version-capsule-gap: 7px;
-  --tx-version-capsule-panel-width: 360px;
-  --tx-version-capsule-panel-offset: 8px;
-}
-
-.rel-head__sample {
-  flex: none;
-}
-
-.rel-head__spacer {
-  flex: 1;
-}
-
-.rel-head__build {
-  flex: none;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.rel-head__status {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-}
-
-.rel-head__status :deep(.tx-bui-working-indicator__label) {
-  font-size: 12px;
-}
-
-/* Pipeline strip ----------------------------------------------------------- */
-
-.rel-steps {
-  padding: 10px 18px 8px;
-  box-shadow: 0 1px 0 var(--tx-border-color-lighter, #ebeef5);
-}
-
-.rel-steps :deep(.tx-step__description),
-.rel-pipeline :deep(.tx-step__description) {
-  font-variant-numeric: tabular-nums;
-}
-
-/* Body --------------------------------------------------------------------- */
-
-.rel-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
-  min-height: 0;
-}
-
-.rel-main {
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  flex-direction: column;
-}
-
-.rel-tabs {
-  flex: none;
-  margin: 10px 14px 0;
-}
-
-.rel-tabs.is-narrow {
-  margin: 8px 12px;
-}
-
-.rel-panels {
-  position: relative;
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
-.rel-artifacts {
-  min-height: 0;
-  padding: 10px 14px 14px;
-  overflow: auto;
-  scrollbar-width: thin;
-}
-
-/* The log owns its scrolling: TxCodeStream never scrolls vertically itself. */
-.rel-log {
-  box-sizing: border-box;
-  min-height: 0;
-  flex: 1;
-  padding: 10px 14px 14px;
-  overflow: auto;
-  scrollbar-width: thin;
-}
-
-/* A log line is wider than the column. Lines wrap under a hanging indent that
-   keeps each entry's timestamp at the left edge. */
-.rel-log :deep(.tx-bui-code-stream__body) {
-  overflow-x: hidden;
-}
-
-.rel-log :deep(.tx-bui-code-stream__content) {
-  min-width: 0;
-  padding-left: calc(10px + 2ch);
-  text-indent: -2ch;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.rel-notes {
-  min-height: 0;
-  flex: 1;
-  padding: 12px 16px 16px;
-  overflow: auto;
-  scrollbar-width: thin;
-}
-
-.rel-notes__title {
-  margin: 0 0 6px;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.rel-notes__body :deep(.markdown-body) {
-  font-size: 13px;
-  line-height: 1.65;
-}
-
-.rel-notes__body :deep(.markdown-body h3) {
-  margin: 12px 0 4px;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.rel-notes__body :deep(.markdown-body h3:first-child) {
-  margin-top: 0;
-}
-
-.rel-notes__body :deep(.markdown-body ul) {
-  margin: 0;
-  padding-left: 1.3em;
-}
-
-/* Table cells -------------------------------------------------------------- */
-
-.rel-platform {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 10px;
-}
-
-.rel-platform__icon {
-  display: inline-flex;
-  width: 28px;
-  height: 28px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 15px;
-}
-
-.rel-platform__text {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.rel-platform__name {
-  overflow: hidden;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.rel-mono {
-  font-family: var(--tx-font-mono, ui-monospace, "SF Mono", monospace);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.rel-mono.is-muted {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 11.5px;
-}
-
-.rel-platform__meta {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* A status is one short word; it never breaks inside its pill. */
-.rel-artifacts :deep(.tx-status-badge) {
-  white-space: nowrap;
-}
-
-.rel-sha {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-}
-
-.rel-sha.is-inline {
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-/* The column header already says it is a sample; the digest stays on one line. */
-.rel-sha__digest {
-  white-space: nowrap;
-}
-
-/* Icon-only: the label is the button's accessible name, not its face. */
-.rel-sha .rel-copy {
-  width: 24px;
-  height: 24px;
-  flex: none;
-  padding: 0;
-  border-radius: 6px;
-}
-
-.rel-copy :deep(.tx-copy-button__label) {
-  display: none;
-}
-
-/* Rail --------------------------------------------------------------------- */
-
-.rel-rail {
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px 14px 16px;
-  overflow-y: auto;
-  box-shadow: inset 1px 0 0 var(--tx-border-color-lighter, #ebeef5);
-  scrollbar-width: thin;
-}
-
-.rel-gate {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  gap: 6px;
-}
-
-/* In the side rail the gate is ~280px wide: its checkbox gets a row of its own
-   and the two buttons keep their labels on one line. The narrow tab is full
-   width and keeps the component's own footer. */
-@container template (min-width: 640px) {
-  .rel-gate :deep(.tx-tool-confirmation__actions) {
-    flex-wrap: wrap;
-    row-gap: 8px;
-  }
-
-  .rel-gate :deep(.tx-tool-confirmation__remember) {
-    flex: 1 1 100%;
-  }
-
-  .rel-gate :deep(.tx-tool-confirmation__buttons) {
-    margin-left: auto;
-  }
-
-  .rel-gate :deep(.tx-tool-confirmation__deny),
-  .rel-gate :deep(.tx-tool-confirmation__allow) {
-    white-space: nowrap;
-  }
-}
-
-.rel-hint {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.rel-hint__lock {
-  flex: none;
-  color: var(--tx-color-warning, #e6a23c);
-}
-
-.rel-card {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.rel-card + .rel-card {
-  padding-top: 12px;
-  border-top: 1px solid var(--tx-border-color-extra-light, #f2f6fc);
-}
-
-.rel-card__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.rel-card__title {
-  color: var(--tx-text-color-regular, #606266);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.rel-share {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.rel-share__figure {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.rel-share__figure.is-target {
-  align-items: flex-end;
-}
-
-.rel-share__label {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.rel-share__value {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 2px;
-  font-size: 30px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.1;
-}
-
-.rel-share__unit {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 14px;
-  font-weight: 500;
-  letter-spacing: 0;
-}
-
-.rel-share__target {
-  font-size: 16px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-}
-
-/* The slider's first and last labels hang past its track and below it. */
-.rel-stages {
-  padding: 2px 18px 22px;
-}
-
-.rel-rollout__actions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-}
-
-.rel-note {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.rel-note.is-auto {
-  color: var(--tx-text-color-regular, #606266);
-}
-
-.rel-rollout :deep(.tx-alert) {
-  padding: 8px 10px;
-  font-size: 12.5px;
-}
-
-.rel-rollout.is-halted .rel-share__value {
-  color: var(--tx-text-color-secondary, #909399);
-}
-
-.rel-guards {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.rel-guard {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-}
-
-.rel-guard__name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.rel-guard__value {
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
-}
-
-.rel-guard__value.is-fail {
-  color: var(--tx-color-danger, #f56c6c);
-}
-
-.rel-guard__target {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.rel-guard__pending {
-  grid-column: 2 / -1;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  font-size: 12px;
-}
-
-.rel-trend {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.rel-trend__label {
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 11.5px;
-}
-
-.rel-trend__chart {
-  height: 56px;
-}
-
-.rel-dip {
-  font-size: 12.5px;
-}
-
-/* The dot's ring is hard-coded white in the component; on this pane it has to
-   be the pane itself, or dark mode shows a white halo round every entry. */
-.rel-timeline :deep(.tx-timeline-item__dot) {
-  border-color: var(--tx-bg-color, #fff);
-}
-
-.rel-timeline :deep(.tx-timeline-item--vertical) {
-  padding-bottom: 12px;
-}
-
-.rel-timeline :deep(.tx-timeline-item__title) {
-  font-size: 12.5px;
-}
-
-.rel-timeline :deep(.tx-timeline-item__time) {
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Toast -------------------------------------------------------------------- */
-
-/* Under the header's right end, where the actions that cause it sit. It keeps
-   its box while closed, so it lets clicks through until it opens. */
-.rel-toast {
-  position: absolute;
-  z-index: 4;
-  top: 62px;
-  right: 14px;
-  width: min(300px, calc(100% - 28px));
-  pointer-events: none;
-}
-
-.rel-toast.is-open {
-  pointer-events: auto;
-}
-
-.rel-toast__card {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-}
-
-.rel-toast__icon {
-  flex: none;
-  font-size: 15px;
-}
-
-.rel-toast__icon.is-success {
-  color: var(--tx-color-success, #67c23a);
-}
-
-.rel-toast__icon.is-warning {
-  color: var(--tx-color-warning, #e6a23c);
-}
-
-.rel-toast__icon.is-info {
-  color: var(--tx-color-primary, #409eff);
-}
-
-.rel-toast__text {
-  min-width: 0;
-  flex: 1;
-  font-weight: 500;
-}
-
-.rel-toast__close {
-  display: inline-flex;
-  width: 22px;
-  height: 22px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--tx-text-color-placeholder, #a8abb2);
-  cursor: pointer;
-  font-size: 13px;
-}
-
-.rel-toast__close:hover {
-  background: var(--tx-fill-color-light, #f5f7fa);
-  color: var(--tx-text-color-primary, #303133);
-}
-
-.rel-toast__close:focus-visible {
-  outline: 2px solid var(--tx-color-primary, #409eff);
-  outline-offset: 1px;
-}
-
-/* Modal (teleported; the slot keeps these scoped styles) -------------------- */
-
-.rel-modal {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.rel-modal__lead {
-  margin: 0;
-}
-
-.rel-modal__label {
-  margin: 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.rel-modal__checks {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.rel-modal__checks li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.rel-modal__checks li > span:first-child {
-  flex: none;
-  color: var(--tx-color-success, #67c23a);
-}
-
-.rel-modal__check-name {
-  min-width: 0;
-  flex: 1;
-}
-
-.rel-modal__note {
-  margin: 0;
-  color: var(--tx-text-color-secondary, #909399);
-  font-size: 12px;
-}
-
-.rel-modal__footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-/* Breakpoints -------------------------------------------------------------- */
-
-/* Narrow: header wraps, steps keep their titles, and the rail becomes the first
-   tab so the approval gate is the first thing the reader sees. */
-@container template (max-width: 639.98px) {
-  .rel {
-    grid-template-rows: auto auto auto minmax(0, 1fr);
-  }
-
-  .rel-head {
-    flex-wrap: wrap;
-    row-gap: 8px;
-    padding: 10px 12px;
-  }
-
-  .rel-head__spacer {
-    display: none;
-  }
-
-  .rel-steps {
-    padding: 8px 12px 6px;
-  }
-
-  .rel-body {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .rel-rail {
-    box-shadow: none;
-  }
-
-  /* Both capsule panels open from its left edge here; right-aligned, the
-     history panel would run off the stage. */
-  .rel-capsule :deep(.tx-version-capsule__panel--end) {
-    right: auto;
-    left: 0;
-  }
-
-  .rel-capsule :deep(.tx-version-capsule) {
-    --tx-version-capsule-panel-width: min(360px, calc(100cqw - 24px));
-  }
-
-  .rel-toast {
-    top: 12px;
-    right: 12px;
-  }
-}
-
-@container template (min-width: 960px) {
-  .rel {
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-
-  /* Side columns stay at the column layout's rail width until the stage can
-     spare more, so the table's pane is never narrower than it is in the column. */
-  .rel-body {
-    grid-template-columns: 184px minmax(0, 1fr) 300px;
-  }
-
-  .rel-pipeline {
-    min-height: 0;
-    padding: 16px 16px 16px 18px;
-    overflow-y: auto;
-    box-shadow: inset -1px 0 0 var(--tx-border-color-lighter, #ebeef5);
-  }
-
-  .rel-panels {
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-    grid-template-areas:
-      'artifacts artifacts'
-      'log notes';
-  }
-
-  .rel-artifacts {
-    grid-area: artifacts;
-    padding: 14px 16px 12px;
-    box-shadow: 0 1px 0 var(--tx-border-color-lighter, #ebeef5);
-  }
-
-  .rel-log {
-    grid-area: log;
-    padding: 12px 16px 16px;
-  }
-
-  .rel-notes {
-    grid-area: notes;
-    box-shadow: inset 1px 0 0 var(--tx-border-color-lighter, #ebeef5);
-  }
-
-  .rel-rail {
-    gap: 14px;
-    padding: 14px 16px 18px;
-  }
-
-  .rel-share__value {
-    font-size: 34px;
-  }
-
-  .rel-toast {
-    top: 66px;
-    right: 16px;
-  }
-}
-
-@container template (min-width: 1200px) {
-  .rel-body {
-    grid-template-columns: 220px minmax(0, 1fr) 340px;
-  }
-}
-</style>
