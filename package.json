@@ -13,7 +13,7 @@
   "scripts": {
     "prepare": "husky",
     "preinstall": "npx only-allow pnpm",
-    "postinstall": "node scripts/sync-core-package.mjs && node scripts/patch-nuxt-content-serialize.mjs",
+    "postinstall": "node scripts/sync-core-package.mjs",
     "sync:core-pkg": "node scripts/sync-core-package.mjs",
     "check": "node scripts/check.mjs",
     "plugins:validate": "tsx scripts/validate-plugin-package-policy.ts && node scripts/validate-plugins.mjs",
@@ -39,8 +39,6 @@
     "core:dev": "pnpm -F @talex-touch/core-app run dev",
     "nexus:dev": "pnpm --parallel --filter @talex-touch/nexus-api --filter @talex-touch/nexus-console --filter @talex-touch/tuff-web run dev",
     "nexus:build": "pnpm -F @talex-touch/nexus-api run build && pnpm -F @talex-touch/nexus-console run build && pnpm -F @talex-touch/tuff-web run build",
-    "nexus:legacy:dev": "pnpm -F @talex-touch/tuff-nexus run dev:pure",
-    "nexus:legacy:build": "pnpm -F @talex-touch/tuff-nexus run build",
     "tuffex:build": "pnpm -F @talex-touch/tuffex run build",
     "tuffex:build:all": "pnpm -F @talex-touch/tuffex-core run build && pnpm -F @talex-touch/tuffex run build && pnpm --filter @talex-touch/tuffex-fx --filter @talex-touch/tuffex-ai --filter @talex-touch/tuffex-charts --filter @talex-touch/tuffex-editors --filter @talex-touch/tuffex-terminal run build",
     "unplugin:build": "pnpm -F @talex-touch/unplugin-export-plugin run build",
@@ -90,8 +88,17 @@
     "apps/core-app/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
       "pnpm -C \"apps/core-app\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
     ],
-    "apps/nexus/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
-      "pnpm -C \"apps/nexus\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
+    "apps/nexus-api/**/*.{js,jsx,ts,tsx,mjs,cjs,cts,mts}": [
+      "pnpm -C \"apps/nexus-api\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
+    ],
+    "apps/nexus-console/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
+      "pnpm -C \"apps/nexus-console\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
+    ],
+    "apps/tuff-web/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
+      "pnpm -C \"apps/tuff-web\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
+    ],
+    "apps/tuffex-docs/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
+      "pnpm -C \"apps/tuffex-docs\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
     ],
     "apps/tuff-analyse/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
       "pnpm -C \"apps/tuff-analyse\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"

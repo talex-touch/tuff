@@ -5,7 +5,6 @@ packages:
   - packages/tuffex/packages/components # Nested tuffex component package
   - 'apps/core-app' # Electron main product
   - 'apps/screenshot-acceptance' # Standalone native screenshot acceptance app
-  - 'apps/nexus' # Documentation & ecosystem site (Nuxt, legacy rollback net)
   - 'apps/nexus-api' # Standalone Nitro / H3 Cloudflare Workers API backend
   - 'apps/tuff-web' # Standalone Nuxt 4 Pure SSG public web & compiled docs
   - 'apps/nexus-console' # Standalone Vite + Vue 3 SPA auth/dashboard/admin console
@@ -135,7 +134,6 @@ allowBuilds:
   '@parcel/watcher': true
   '@sentry/cli': true
   '@talex-touch/tuff-native': true
-  better-sqlite3: true
   bufferutil: true
   electron: true
   electron-winstaller: true
@@ -146,7 +144,6 @@ allowBuilds:
   protobufjs: true
   sharp: true
   uiohook-napi: true
-  unrs-resolver: true
   utf-8-validate: true
   vue-demi: true
   workerd: true
@@ -248,7 +245,7 @@ overrides:
   uuid: 14.0.1
   vite@^7.0.0: 7.3.7
   vue-i18n: 11.4.24
-  # Nuxt (#app) and apps/nexus sfc-typed-router must share one vue-router copy so
+  # Nuxt (#app) and workspace Vue apps must share one vue-router copy so
   # RouteNamedMap and NavigationGuard types do not split across two resolved versions.
   vue-router: ^5.5.0
   ws: 8.23.0
@@ -272,4 +269,3 @@ peerDependencyRules:
 
 patchedDependencies:
   app-builder-lib@26.15.3: patches/app-builder-lib@26.15.3.patch
-  nitro-cloudflare-dev@0.2.2: patches/nitro-cloudflare-dev@0.2.2.patch

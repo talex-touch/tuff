@@ -32,7 +32,6 @@ function isWorkspaceDirectory(relativePath) {
 function collectWorkspaceDirectories() {
   const directWorkspaces = [
     'apps/core-app',
-    'apps/nexus',
     'apps/nexus-api',
     'apps/tuff-web',
     'apps/nexus-console',

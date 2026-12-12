@@ -12,7 +12,7 @@ const diffCheckPaths = [
   'scripts/intelligence',
   'packages/tuff-intelligence/src',
   'apps/core-app/src/main/modules/ai',
-  'apps/nexus/server/utils',
+  'apps/nexus-api/server/utils',
   'docs/plan-prd/TODO.md',
   'docs/plan-prd/01-project/CHANGES.md',
 ]
@@ -48,10 +48,18 @@ function runParallel(groups) {
     process.exit(failed.status ?? 1)
 }
 
+const NEXUS_API_INTELLIGENCE_TESTS = [
+  'server/utils/asrTranscriptionService.test.ts',
+  'server/utils/sceneOrchestrator.billing.test.ts',
+  'server/utils/tuffIntelligenceProviderAdapters.test.ts',
+  'test/llm-protocol-adapter.test.ts',
+  'test/module-a.test.ts',
+]
+
 function dev() {
   runParallel([
     ['pnpm', ['-C', 'packages/tuff-intelligence', 'exec', 'vitest', 'run', 'src/resolvers/intelligence-resolvers.test.ts']],
-    ['pnpm', ['-C', 'apps/nexus', 'exec', 'vitest', 'run', 'server/utils/providerSceneSeed.test.ts', 'server/utils/sceneOrchestrator.test.ts', 'server/utils/sceneOrchestrator.billing.test.ts', 'server/utils/asrTranscriptionService.test.ts', 'server/utils/tuffIntelligenceLabService.invoke.test.ts', 'server/utils/tuffIntelligenceAbilityAggregation.test.ts', 'server/utils/tuffIntelligenceProviderAdapters.test.ts']],
+    ['pnpm', ['-C', 'apps/nexus-api', 'exec', 'vitest', 'run', ...NEXUS_API_INTELLIGENCE_TESTS]],
     ['pnpm', ['-C', 'apps/core-app', 'exec', 'vitest', 'run', 'src/main/modules/ai/intelligence-config.test.ts', 'src/main/modules/ai/intelligence-sdk.test.ts', 'src/main/modules/ai/intelligence-shared-resolver-contract.test.ts']],
   ])
 }
@@ -63,7 +71,7 @@ function changed() {
 
 function release() {
   run('pnpm', ['-C', 'packages/tuff-intelligence', 'exec', 'tsc', '--noEmit'])
-  run('pnpm', ['-C', 'apps/nexus', 'exec', 'vitest', 'run', 'server/utils/providerSceneSeed.test.ts', 'server/utils/sceneOrchestrator.test.ts', 'server/utils/sceneOrchestrator.billing.test.ts', 'server/utils/asrTranscriptionService.test.ts', 'server/utils/tuffIntelligenceLabService.invoke.test.ts', 'server/utils/tuffIntelligenceAbilityAggregation.test.ts', 'server/utils/tuffIntelligenceProviderAdapters.test.ts'])
+  run('pnpm', ['-C', 'apps/nexus-api', 'exec', 'vitest', 'run', ...NEXUS_API_INTELLIGENCE_TESTS])
   run('pnpm', ['-C', 'apps/core-app', 'exec', 'vitest', 'run', 'src/main/modules/ai/intelligence-config.test.ts', 'src/main/modules/ai/intelligence-sdk.test.ts', 'src/main/modules/ai/intelligence-shared-resolver-contract.test.ts'])
 }
 

@@ -23,8 +23,13 @@ const rootImportBudgets = [
     allow: ['modules/plugin/widget-registry.ts'],
   },
   {
-    label: 'Nexus app',
-    root: resolve(repoRoot, 'apps/nexus/app'),
+    label: 'Tuff Web app',
+    root: resolve(repoRoot, 'apps/tuff-web/app'),
+    limit: 0,
+  },
+  {
+    label: 'Nexus Console app',
+    root: resolve(repoRoot, 'apps/nexus-console/src'),
     limit: 0,
   },
   {
@@ -45,13 +50,13 @@ const fullStyleImportBudgets = [
     limit: 0,
   },
   {
-    label: 'Nexus app',
-    root: resolve(repoRoot, 'apps/nexus/app'),
+    label: 'Tuff Web app',
+    root: resolve(repoRoot, 'apps/tuff-web/app'),
     limit: 0,
   },
   {
-    label: 'Nexus config',
-    root: resolve(repoRoot, 'apps/nexus'),
+    label: 'Nexus Console app',
+    root: resolve(repoRoot, 'apps/nexus-console/src'),
     limit: 0,
   },
   {

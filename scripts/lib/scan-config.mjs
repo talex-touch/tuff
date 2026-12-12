@@ -1,6 +1,8 @@
 export const WORKSPACE_SCAN_ROOTS = [
   'apps/core-app',
-  'apps/nexus',
+  'apps/nexus-api',
+  'apps/nexus-console',
+  'apps/tuff-web',
   'packages',
   'plugins',
 ]
@@ -8,8 +10,9 @@ export const WORKSPACE_SCAN_ROOTS = [
 export const LEGACY_SCAN_ROOTS = [
   'apps/core-app/src',
   'apps/core-app/scripts',
-  'apps/nexus/server',
-  'apps/nexus/app',
+  'apps/nexus-api/server',
+  'apps/nexus-console/src',
+  'apps/tuff-web/app',
   'packages',
   'plugins',
 ]
@@ -22,22 +25,6 @@ export const SCOPE_GUARD_EXEMPT_FILES = new Set([
   'apps/core-app/eslint.config.mjs',
   'apps/core-app/generator-information.ts',
   'apps/core-app/uno.config.ts',
-  'apps/nexus/sentry.server.config.ts',
-  'apps/nexus/content.config.ts',
-  'apps/nexus/eslint.config.js',
-  'apps/nexus/i18n/locales/en.ts',
-  'apps/nexus/i18n/locales/legal/en.ts',
-  'apps/nexus/i18n/locales/legal/zh.ts',
-  'apps/nexus/i18n/locales/zh.ts',
-  'apps/nexus/i18n.config.ts',
-  'apps/nexus/nuxt.config.ts',
-  'apps/nexus/sentry.client.config.ts',
-  'apps/nexus/test/mocks/nuxt-imports.ts',
-  'apps/nexus/types/cloudflare-env.d.ts',
-  'apps/nexus/types/sidebase-auth.d.ts',
-  'apps/nexus/types/sync-api.d.ts',
-  'apps/nexus/uno.config.ts',
-  'apps/nexus/vitest.config.ts',
 ])
 
 export const DEFAULT_IGNORE_DIRS = new Set([

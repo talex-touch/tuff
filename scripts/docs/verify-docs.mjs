@@ -25,7 +25,7 @@ export const MARKDOWN_SCOPE_EXCLUSIONS = Object.freeze([
   { reason: 'agent-or-platform-instructions', test: file => /(?:^|\/)(?:AGENTS|CLAUDE|GEMINI|COPILOT|CODEX)\.md$/i.test(file) || /^\.(?:agents|claude|codex|github|omp)\//.test(file) },
   { reason: 'raw-evidence-or-report', test: file => /^(?:evidence|reports?|raw)(?:\/|$)/i.test(file) || /^docs\/(?:report|engineering\/reports)\//.test(file) },
   { reason: 'generated-build-cache-dependency-runtime', test: file => /^(?:dist|build|coverage|\.cache|cache|node_modules|vendor|runtime|generated)(?:\/|$)/.test(file) },
-  { reason: 'design-fixture', test: file => /\.pen$/i.test(file) || /^scripts\/docs\/fixtures\//.test(file) || /^apps\/nexus\/examples\//.test(file) },
+  { reason: 'design-fixture', test: file => /\.pen$/i.test(file) || /^scripts\/docs\/fixtures\//.test(file) || /^apps\/(?:nexus|tuff-web)\/examples\//.test(file) },
 ])
 
 function diagnostic(ruleId, file, point, message) {

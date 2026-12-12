@@ -8,6 +8,7 @@ export default antfu(
       '.output/**',
       '.wrangler/**',
       'dist/**',
+      'examples/**',
     ],
     vue: true,
     formatters: false,

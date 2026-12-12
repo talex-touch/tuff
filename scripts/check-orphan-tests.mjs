@@ -49,7 +49,7 @@ export function shouldSkipDirectory(name, skip = SKIP_DIRECTORIES) {
 /**
  * Distinguishes generated native/tooling `build/` output (such as node-gyp's
  * `packages/tuff-native/build`) from authored `build/` source directories that
- * hold build scripts and their unit tests (`apps/nexus/build`, `apps/tuff-web/build`,
+ * hold build scripts and their unit tests (`apps/tuff-web/build`,
  * `apps/tuffex-docs/build`, `packages/tuffex/packages/script/build`).
  */
 export function isGeneratedBuildDirectory(dirPath, exists = fs.existsSync) {
@@ -87,11 +87,6 @@ export const COVERAGE = [
     exclude: ['scripts/search-index-stress'],
     workflow: '.github/workflows/ci.yml',
     command: 'pnpm -C "apps/core-app" exec vitest run',
-  },
-  {
-    root: 'apps/nexus',
-    workflow: '.github/workflows/ci.yml',
-    command: 'pnpm -C "apps/nexus" exec vitest run',
   },
   {
     root: 'apps/nexus-api',
