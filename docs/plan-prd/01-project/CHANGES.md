@@ -1,7 +1,16 @@
 # 变更日志
 
-> 更新时间：2026-12-09
+> 更新时间：2026-12-12
 > 定位：只保留当前阶段的高信号变更索引。早期流水记录已从文档树移除，可从 Git 历史追溯。
+
+## 2026-12-12
+
+### release/v2.4.16: 正式版发布、官方插件验签信任根轮换、Nexus Razor 治理收敛与 TuffEx 发包/v1 预览（2026-12-12，PR `#2445`–`#2455`）
+
+- **`v2.4.16` 正式版发布准备与原生单测稳定化**：将根清单与 `apps/core-app/package.json` 由 `2.4.16-beta.4` 提升至 `2.4.16`，补齐汇总 `beta.1`–`beta.4` 及后续安全/工程收敛的双语正式版说明 `notes/update_2.4.16.{zh,en}.md`；修复 `packages/tuff-native/file-index.test.js` 在 Windows 托管 CI 上的 `< 5ms` 耗时偶发抖动。
+- **官方插件验签信任根轮换与商店发布闭环（PR `#2452` `d74d5a6f8`、PR `#2445` `c4d4b8dd6`）**：在 CoreApp `signature-verifier.ts` 新增轮换后的 Ed25519 公钥 `nexus-plugin-attestation-2026-12`（保留 `2026-01` 兼容），同步更新生产 `tuff-nexus-api` 签发密钥并完成 `json-formatter 1.0.9`、`touch-intelligence 1.2.1` 与 `touch-translation 1.0.18` 线上发布与过审。
+- **Nexus 经典登录页恢复与 Razor 解耦收敛（PR `#2451` `dcd77b98b`、PR `#2453`）**：恢复 `apps/nexus-console` 经典深色登录/注册/设备重授权 UI 并部署上线；解除 `package.json`、信任根检查、插件边界测试与主干 CI 对旧 `apps/nexus` 的硬绑定，将 `tuff-nexus-maintenance` 定时任务原生合入 `tuff-nexus-api` 并开通 Razor `master` 自动部署。
+- **TuffEx 0.x 发包链补全与 1.0 隔离预览（PR `#2446`–`#2450`、PR `#2454`）**：完成 TuffEx 0.x 实色默认表面、6 包拆分、5 个垂直包（`fx`/`ai`/`charts`/`editors`/`terminal`）发包链补齐与三端 Nuxt 组件扫描器统一；落盘 TuffEx 1.0 64 组件基础套件、MCP 校验工具与 `apps/tuffex-docs` 隔离 `/v1` 预览页。
 
 ## 2026-12-09
 
