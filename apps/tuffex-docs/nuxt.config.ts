@@ -323,6 +323,7 @@ export default defineNuxtConfig({
     resolve: {
       alias: [
         ...tuffexLayer2ViteAliases,
+        { find: /^@tuffex-v1-machines$/, replacement: resolve(currentDir, '../../packages/tuffex-v1/machines/src/index.ts') },
         { find: /^@tuffex-components\/(.+)$/, replacement: tuffexComponentEntry },
         { find: /^@talex-touch\/tuffex$/, replacement: useTuffexSource ? tuffexSourceEntry : tuffexDistEntry },
         { find: /^@talex-touch\/tuffex\/mixins\.scss$/, replacement: resolve(currentDir, '../../packages/tuffex/packages/components/style/mixins.scss') },
@@ -355,6 +356,7 @@ export default defineNuxtConfig({
       compilerOptions: {
         paths: {
           ...tuffexLayer2TsPaths,
+          '@tuffex-v1-machines': [resolve(currentDir, '../../packages/tuffex-v1/machines/src/index.ts')],
           '@tuffex-components/*': [tuffexComponentTypePathEntry],
           '@talex-touch/tuffex': [useTuffexSource ? tuffexSourceEntry : tuffexDistEntry],
           '@talex-touch/tuffex/base.css': [tuffexBaseStyleEntry],
