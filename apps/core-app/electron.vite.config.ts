@@ -264,6 +264,7 @@ function widgetSandboxRuntimePlugin(): Plugin {
     }
   }
 }
+const TUFFEX_WORKSPACE_PACKAGE_RE = /\/packages\/tuffex(?:-[a-z0-9-]+)?\//
 const tuffexDevPlugins: Plugin[] = isProduction
   ? []
   : [
@@ -272,7 +273,8 @@ const tuffexDevPlugins: Plugin[] = isProduction
         enforce: 'pre',
         resolveId(source) {
           if (!source.startsWith('/@fs/')) return
-          if (!source.includes('/packages/tuffex/')) return
+          const normalized = source.replaceAll('\\', '/')
+          if (!TUFFEX_WORKSPACE_PACKAGE_RE.test(normalized)) return
           const queryIndex = source.indexOf('?')
           const pathPart = queryIndex === -1 ? source : source.slice(0, queryIndex)
           const suffix = queryIndex === -1 ? '' : source.slice(queryIndex)
@@ -282,9 +284,9 @@ const tuffexDevPlugins: Plugin[] = isProduction
     ]
 const vueSetupExtendPlugin = VueSetupExtend() as Plugin
 const shouldSkipSetupExtend = (id: string) => {
-  const cleanId = id.split('?', 1)[0]
+  const cleanId = id.split('?', 1)[0].replaceAll('\\', '/')
   return (
-    cleanId.includes('/packages/tuffex/') ||
+    TUFFEX_WORKSPACE_PACKAGE_RE.test(cleanId) ||
     cleanId.includes('/packages/tuff-business/') ||
     cleanId.includes('/packages/intelligence-uikit/')
   )
