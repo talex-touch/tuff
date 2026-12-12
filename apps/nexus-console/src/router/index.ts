@@ -125,7 +125,10 @@ export function createConsoleRouter(history?: RouterHistory) {
     if (to.meta.requiresAuth || to.meta.requiresAdmin || to.meta.guestOnly)
       await session.ensureLoaded()
 
-    if (to.meta.guestOnly && session.isAuthenticated.value) {
+    const forceReauth = to.query.force_reauth === '1'
+      || (Array.isArray(to.query.force_reauth) && to.query.force_reauth[0] === '1')
+
+    if (to.meta.guestOnly && session.isAuthenticated.value && !forceReauth) {
       const target = resolveSafeRedirectUrl(to.query.redirect_url ?? to.query.callbackUrl, '/dashboard')
       return target
     }

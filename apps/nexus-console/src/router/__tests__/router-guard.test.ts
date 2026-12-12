@@ -76,6 +76,17 @@ describe('console router guards & route inventory', () => {
     expect(router.currentRoute.value.path).toBe('/dashboard/devices')
   })
 
+  it('allows authenticated visitors on /sign-in when force_reauth=1 is set', async () => {
+    setSessionUserForTest(USER_ACCOUNT)
+    const router = createConsoleRouter(createMemoryHistory())
+    await router.push('/sign-in?reason=reauth&force_reauth=1&redirect_url=%2Fdevice-auth%3Fcode%3DABCD%26auth%3Dlong%26reauth%3D1')
+    await router.isReady()
+
+    expect(router.currentRoute.value.path).toBe('/sign-in')
+    expect(router.currentRoute.value.query.force_reauth).toBe('1')
+    expect(router.currentRoute.value.query.redirect_url).toBe('/device-auth?code=ABCD&auth=long&reauth=1')
+  })
+
   it('preserves redirect_url and state query params across /login and /sign-up aliases', async () => {
     setSessionUserForTest(null)
     const router = createConsoleRouter(createMemoryHistory())

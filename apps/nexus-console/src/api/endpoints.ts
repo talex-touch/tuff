@@ -127,8 +127,8 @@ export const consoleApi = {
     apiPatch<AuthUser>(API_ROUTES.auth.profile, payload, undefined, { withCsrf: true }),
   verifyEmail: (payload: { email: string, token: string }) =>
     apiPost<{ success: boolean }>(API_ROUTES.auth.verify, payload),
-  bindEmail: (payload: { email: string }) =>
-    apiPost<{ success?: boolean, ok?: boolean, email?: string }>(
+  bindEmail: (payload: { email?: string, skip?: boolean }) =>
+    apiPost<{ success?: boolean, ok?: boolean, email?: string, skipped?: boolean }>(
       API_ROUTES.auth.bindEmail,
       payload,
       undefined,
