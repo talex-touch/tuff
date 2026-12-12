@@ -475,6 +475,12 @@ jobs:
       - name: Verify contrast audit parser self-test
         run: pnpm -C apps/nexus audit:contrast:self-test
 
+      - name: Build tuffex for legacy apps/nexus suite
+        run: pnpm run tuffex:build:all
+
+      - name: Run legacy apps/nexus vitest suite
+        run: pnpm -C "apps/nexus" exec vitest run
+
       # Blocking. It was briefly continue-on-error because wiring it up is what discovered
       # the build was broken — nitro could not resolve @panva/hkdf from next-auth against a
       # root node_modules path that only existed under shamefully-hoist (#1151, #1099

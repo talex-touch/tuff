@@ -80,22 +80,19 @@ const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/
  * out of a wider one. `workflow` and `command` are verified against the file on disk.
  */
 export const COVERAGE = [
-  // `${{ matrix.app }}` is GitHub Actions syntax being matched literally, not a JS template.
-  /* eslint-disable no-template-curly-in-string */
   {
     root: 'apps/core-app',
     // apps/core-app/vitest.config.ts excludes scripts/search-index-stress/** so the blanket
     // apps/core-app root must not falsely mark those stress-harness tests as CI-covered.
     exclude: ['scripts/search-index-stress'],
     workflow: '.github/workflows/ci.yml',
-    command: 'pnpm -C "apps/${{ matrix.app }}" exec vitest run',
+    command: 'pnpm -C "apps/core-app" exec vitest run',
   },
   {
     root: 'apps/nexus',
     workflow: '.github/workflows/ci.yml',
-    command: 'pnpm -C "apps/${{ matrix.app }}" exec vitest run',
+    command: 'pnpm -C "apps/nexus" exec vitest run',
   },
-  /* eslint-enable no-template-curly-in-string */
   {
     root: 'apps/nexus-api',
     workflow: '.github/workflows/nexus-razor-ci.yml',
