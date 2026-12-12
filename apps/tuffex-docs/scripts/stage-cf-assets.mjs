@@ -12,7 +12,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
-const DEFAULT_CANONICAL_ORIGIN = (process.env.NUXT_PUBLIC_SITE_URL || 'https://tuffex.tagzxia.com').replace(/\/+$/, '')
+const DEFAULT_CANONICAL_ORIGIN = (process.env.NUXT_PUBLIC_SITE_URL || 'https://tuff.tagzxia.com').replace(/\/+$/, '')
 const MAX_EARLY_HINTS_LINK_LENGTH = 1190 // Strictly < 1,200 chars including `Link: `
 
 const STYLESHEET_TAG_RE = /<link\b[^>]*\brel=(['"])stylesheet\1[^>]*>/gi

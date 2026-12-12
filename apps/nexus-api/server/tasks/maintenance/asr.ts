@@ -35,15 +35,29 @@ export default defineTask<Record<string, unknown>>({
     } as unknown as H3Event
 
     const startedAt = Date.now()
-    await holdMaintenanceRun(db, ASR_RESULT_CLEANUP_LEASE_KEY, new Date(startedAt), ASR_CRON_HOLD_MS)
-    const cleanup = await runExpiredAsrResultCleanup(syntheticEvent, () => reconcileExpiredAsrSettlements(syntheticEvent))
-    return {
-      result: {
-        ok: true,
-        task: 'asr',
-        durationMs: Date.now() - startedAt,
-        cleanup,
-      },
+    try {
+      await holdMaintenanceRun(db, ASR_RESULT_CLEANUP_LEASE_KEY, new Date(startedAt), ASR_CRON_HOLD_MS)
+      const cleanup = await runExpiredAsrResultCleanup(syntheticEvent, () => reconcileExpiredAsrSettlements(syntheticEvent))
+      return {
+        result: {
+          ok: true,
+          task: 'asr',
+          durationMs: Date.now() - startedAt,
+          cleanup,
+        },
+      }
+    }
+    catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error('[maintenance:asr] Scheduled task failed:', error)
+      return {
+        result: {
+          ok: false,
+          task: 'asr',
+          durationMs: Date.now() - startedAt,
+          error: message,
+        },
+      }
     }
   },
 })

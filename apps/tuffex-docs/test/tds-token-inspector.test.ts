@@ -58,11 +58,17 @@ function loadSfcComponent(relativePath: string, modules: Record<string, unknown>
 }
 
 const currentLocale = ref<'en' | 'zh'>('en')
+const currentBaseURL = ref<string>('/')
 let TdsTokenInspectorDemo: Component
 
 beforeAll(() => {
   vi.stubGlobal('useI18n', () => ({
     locale: currentLocale,
+  }))
+  vi.stubGlobal('useRuntimeConfig', () => ({
+    app: {
+      baseURL: currentBaseURL.value,
+    },
   }))
   const ConceptFigure = loadSfcComponent('app/components/content/demos/ConceptFigure.vue', {
     vue,
@@ -78,8 +84,13 @@ afterAll(() => {
   vi.unstubAllGlobals()
 })
 
-async function renderInspector(props: Record<string, unknown> = {}, locale: 'en' | 'zh' = 'en') {
+async function renderInspector(
+  props: Record<string, unknown> = {},
+  locale: 'en' | 'zh' = 'en',
+  baseURL = '/',
+) {
   currentLocale.value = locale
+  currentBaseURL.value = baseURL
   return renderToString(createSSRApp({
     render: () => h(TdsTokenInspectorDemo, props),
   }))
@@ -160,8 +171,10 @@ describe('TDS single-source token inspector engine', () => {
     expect(TDS_CORE_PRIMITIVES).toHaveLength(36)
     expect(TDS_CORE_PRIMITIVES.map(item => item.slug)).toEqual(diskTokens.corePrimitives.modules)
     for (const item of TDS_CORE_PRIMITIVES) {
-      expect(item.docPath).toBe(`/tuffex/en/${item.slug}`)
-      expect(getCorePrimitiveDocPath(item.slug, 'zh')).toBe(`/tuffex/zh/${item.slug}`)
+      expect(item.docPath).toBe(`/en/${item.slug}`)
+      expect(getCorePrimitiveDocPath(item.slug, 'zh')).toBe(`/zh/${item.slug}`)
+      expect(getCorePrimitiveDocPath(item.slug, 'en', '/')).toBe(`/en/${item.slug}`)
+      expect(getCorePrimitiveDocPath(item.slug, 'zh', '/tuffex/')).toBe(`/tuffex/zh/${item.slug}`)
       expect(item.component).toMatch(/^Tx[A-Z]/)
     }
 
@@ -198,17 +211,17 @@ describe('TdsTokenInspectorDemo SFC rendering', () => {
     expect(html).toContain('#0b0b0d')
     expect(html).toContain('#e8e8ec')
 
-    // Exact 36 Core Primitive cards with /tuffex/en/<slug> links
+    // Exact 36 Core Primitive cards with root-base /en/<slug> links
     const primitiveMatches = html.match(/data-tds-primitive="[^"]+"/g) ?? []
     expect(primitiveMatches).toHaveLength(36)
     for (const slug of diskTokens.corePrimitives.modules) {
       expect(html).toContain(`data-tds-primitive="${slug}"`)
-      expect(html).toContain(`href="/tuffex/en/${slug}"`)
+      expect(html).toContain(`href="/en/${slug}"`)
     }
     expect(html).toContain('Showing 36 / 36')
   })
 
-  it('switches themes, opaque mode, filters, and Chinese locale cleanly', async () => {
+  it('switches themes, opaque mode, filters, subpath baseURL, and Chinese locale cleanly', async () => {
     const hcZhHtml = await renderInspector({
       initialTheme: 'highContrastDark',
       initialSurface: 'opaque',
@@ -221,8 +234,13 @@ describe('TdsTokenInspectorDemo SFC rendering', () => {
     expect(hcZhHtml).toContain('data-tds-contrast-id="hcDark.textPrimary.onBg"')
     expect(hcZhHtml).toContain('18.42:1')
     expect(hcZhHtml).toContain('显示 4 / 36')
-    expect(hcZhHtml).toContain('href="/tuffex/zh/stream-text"')
+    expect(hcZhHtml).toContain('href="/zh/stream-text"')
     const aiCards = hcZhHtml.match(/data-tds-primitive="[^"]+"/g) ?? []
     expect(aiCards).toHaveLength(4)
+
+    const subpathHtml = await renderInspector({
+      initialCategory: 'ai',
+    }, 'en', '/tuffex/')
+    expect(subpathHtml).toContain('href="/tuffex/en/stream-text"')
   })
 })

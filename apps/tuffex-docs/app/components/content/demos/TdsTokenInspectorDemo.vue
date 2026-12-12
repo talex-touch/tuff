@@ -36,6 +36,10 @@ const props = withDefaults(defineProps<{
 
 const { locale } = useI18n()
 const isZh = computed(() => locale.value === 'zh')
+const activeBasePath = computed(() => {
+  const runtimeConfig = typeof useRuntimeConfig === 'function' ? useRuntimeConfig() : null
+  return runtimeConfig?.app?.baseURL ?? '/'
+})
 
 const activeTheme = ref<TdsThemeKey>(props.initialTheme)
 const surfaceMode = ref<TdsSurfaceMode>(props.initialSurface)
@@ -492,7 +496,7 @@ defineExpose({ resetDemo })
           <a
             v-for="item in filteredPrimitives"
             :key="item.slug"
-            :href="getCorePrimitiveDocPath(item.slug, isZh ? 'zh' : 'en')"
+            :href="getCorePrimitiveDocPath(item.slug, isZh ? 'zh' : 'en', activeBasePath)"
             class="tds-ins__core-card"
             :data-tds-primitive="item.slug"
             :title="`${copy.openDoc}: ${item.component}`"
