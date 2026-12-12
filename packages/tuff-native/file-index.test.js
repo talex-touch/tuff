@@ -9,6 +9,14 @@ const test = require('node:test')
 
 const nativeFileIndex = require('./file-index')
 
+let numericTempSeq = 0
+
+function createNumericTempDir(prefix) {
+  const dirPath = path.join(os.tmpdir(), `${prefix}${process.pid}-${Date.now()}-${++numericTempSeq}`)
+  fs.mkdirSync(dirPath, { recursive: true })
+  return fs.realpathSync(dirPath)
+}
+
 function cleanupTempDir(dirPath) {
   fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 }
@@ -40,7 +48,7 @@ test('NativeFileArena indexes, searches (exact/fzf/pinyin/UTF-16), mutates delta
   const arena = nativeFileIndex.createNativeFileArena()
   assert.ok(arena, 'NativeFileArena should be constructed')
 
-  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tuff-arena-test-')))
+  const tmp = createNumericTempDir('tuff-arena-test-')
   try {
     const nmDir = path.join(tmp, 'node_modules', 'pkg')
     fs.mkdirSync(nmDir, { recursive: true })
@@ -71,9 +79,11 @@ test('NativeFileArena indexes, searches (exact/fzf/pinyin/UTF-16), mutates delta
     assert.equal(fzf.items[0].name, 'file-provider-search-result-service.ts')
 
     const cq = await arena.search('cq', { limit: 10 })
-    assert.equal(cq.items.length, 1)
-    assert.equal(cq.items[0].name, '重庆架构方案😀.md')
-    assert.deepEqual(cq.items[0].matchedRanges, [[0, 2]])
+    // Exclude accidental ancestor path matches if host os.tmpdir() contains "cq".
+    const cqNameHits = cq.items.filter(item => item.matchKind !== 'path')
+    assert.equal(cqNameHits.length, 1)
+    assert.equal(cqNameHits[0].name, '重庆架构方案😀.md')
+    assert.deepEqual(cqNameHits[0].matchedRanges, [[0, 2]])
 
     const extFilter = await arena.search('', { limit: 5, extensions: ['.md'], typeFilter: 'file' })
     assert.equal(extFilter.items.length, 1)
@@ -124,15 +134,16 @@ test('NativeFileArena indexes, searches (exact/fzf/pinyin/UTF-16), mutates delta
     reloaded.applyDelta([{ dir: tmp, name: '微信测试.txt', isDir: false, mtimeSec: 123456 }], [], [])
     assert.equal(reloaded.hasPath(liveNew), true)
     const wx = await reloaded.search('wx', { limit: 10 })
-    assert.equal(wx.items.length, 1)
-    assert.equal(wx.items[0].path, liveNew)
-    assert.equal(wx.items[0].mtimeSec, 123456)
-    assert.equal(wx.items[0].mtimeMs, 123456000)
+    const wxNameHits = wx.items.filter(item => item.matchKind !== 'path')
+    assert.equal(wxNameHits.length, 1)
+    assert.equal(wxNameHits[0].path, liveNew)
+    assert.equal(wxNameHits[0].mtimeSec, 123456)
+    assert.equal(wxNameHits[0].mtimeMs, 123456000)
 
     reloaded.applyDelta([], [liveNew], [])
     assert.equal(reloaded.hasPath(liveNew), false)
     const afterDelete = await reloaded.search('wx', { limit: 10 })
-    assert.equal(afterDelete.items.length, 0)
+    assert.equal(afterDelete.items.filter(item => item.matchKind !== 'path').length, 0)
   }
   finally {
     cleanupTempDir(tmp)
